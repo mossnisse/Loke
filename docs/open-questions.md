@@ -162,18 +162,6 @@ reproduction before a change.
   rule would remove the differences, but each is a precision choice that needs
   a probe program before it changes.
 
-## Compiler source audit continuation
-
-The per-file source reviews were removed from the repository; these points
-remain from them:
-
-- **Measure first.** Batching later-read queries per block in `cfg.odin`,
-  ranges per binding for callback arguments, stopping carrier-shape sibling
-  walks after overflow, keyed precision for slices reached through a carrier,
-  a worklist for the private-declaration closure in `doc.odin`, opt-in
-  provenance profiling counters, and grouping disposable compiler state for
-  checkpoints.
-
 ## Compiler review of 2026-11-27
 
 A review of `a07b8f4d` for simplifications and optimizations found no bug with
@@ -184,9 +172,6 @@ calls and cycles per procedure. The hooks inflate small procedures called
 often, so the shares rank the entries rather than predict a saving: writing
 LLVM text without `fmt`, given 6.5–11.5%, saved nothing measurable
 ([comments.md](comments.md#compiler-review-proposals-not-taken-2026-11-27)).
-An entry without a share was read from the code and not measured.
-
-Compile time:
 
 - **A body's flow graph is built four or five times** (32–41% in
   `build_flow_pass`; 5388 builds for the 1074 bodies of `dense.loke`): for
@@ -202,15 +187,6 @@ Compile time:
   [Effects](../src/global_effects.odin#L649),
   [thread facts](../src/thread_summaries.odin#L129),
   [replay](../src/provenance_effect.odin#L58)
-
-Generated code, not measured:
-
-- **Drop glue is written out at each drop**, and a procedure's cleanups at
-  each `return` and `or_return`, while containers already share a thunk per
-  type with the same body.
-  [emit_drop_place](../src/emit_llvm_lifecycle.odin#L457),
-  [container_drop_thunk](../src/emit_llvm_containers.odin#L98),
-  [emit_epilogue](../src/emit_llvm_stmt.odin#L1043)
 
 ## Formatting through a known writer
 

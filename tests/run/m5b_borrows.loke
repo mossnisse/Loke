@@ -43,6 +43,15 @@ disjoint_ranges :: proc() {
 	fmt.println(sum(low) + sum(high));
 }
 
+// And through a pointer, as the ranges of the array it points at.
+disjoint_ranges_through_pointer :: proc(p: ^mut [6]int) {
+	low: []mut int = p^[mut 0:3];
+	high: []mut int = p^[mut 3:6];
+	low[0] = 100;
+	high[0] = 200 + low[1];
+	fmt.println(sum(low) + sum(high));
+}
+
 disjoint_index_and_range :: proc() {
 	xs := [4]int{1, 2, 3, 4};
 	tail := xs[2:4];
@@ -112,6 +121,8 @@ main :: proc() {
 	disjoint_fields();
 	nested_fields();
 	disjoint_ranges();
+	ys := [6]int{0, 1, 2, 3, 4, 5};
+	disjoint_ranges_through_pointer(&mut ys);
 	disjoint_index_and_range();
 	copies_share_one_loan();
 	last_use_across_branches(true);

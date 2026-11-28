@@ -362,6 +362,11 @@ checklist.
 
 ### Changed
 
+- A slice of an array reached through a pointer borrows only its range when the bounds are
+  constants, as a slice of a named array does
+  ([Places and overlap](docs/design.md#places-and-overlap)), so `p^[mut 0:2]` and `p^[mut 2:4]`
+  may be live at once, and a write to `p^[3]` is allowed beside the first. Each borrowed the
+  whole array, and the second was `L0641`.
 - `lokec -fmt` indents the later values of a statement wrapped after a comma, as in `x, y :=`
   over `1,` and `2;`, one level deeper, where the last went back to the statement's level. A
   block after a header or signature that spans lines, `if (a &&` over `b) {`, indents from the

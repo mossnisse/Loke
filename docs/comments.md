@@ -5250,6 +5250,20 @@ and each was declined that day or the next.
   The integer constants the semantic arena holds were the cheap part: each took
   core:math/big's default of 32 digits, 0.9 to 4.4 MB a program, and now starts
   at the 3 it allows (`bi_new`).
+- **Shared drop glue and exits.** A drop is written out where it happens, and a
+  procedure's cleanups at each `return` and `or_return`, where a container's
+  elements share one thunk per type. Counted on 2026-11-28 in the IR of
+  `-emit-ll` runs, the drops are 127 of 33,039 lines in `bench/geometry.loke`,
+  783 of 27,170 in `bench/dense.loke`, and 2,034 of 26,998 in
+  `examples/corpus_runner.loke`, 0.4 to 7.5%; every exit after a procedure's
+  first repeats 63, 570, and 1,852 lines, drops included. Most drops are
+  short, a `string`'s 3 lines and an `Option(string)`'s 10, where a call would
+  be one; the longest, `corpus_runner`'s `Job`, is 36 lines at each of 8 drops.
+  Clang compiles all of `corpus_runner`'s module in 0.23 s at `-O0` and 0.9 s
+  at `-O2`, so sharing every drop and exit would save hundredths of a second,
+  and no gain at run time is known. An exit shared between returns would also
+  need a chain of cleanup blocks, since each return leaves a different set of
+  scopes.
 
 ### Borrow solver changes not made (2026-11-28)
 
@@ -5273,6 +5287,40 @@ one backing allocation per block table, enumerating set bits in
 `merge_escape_event`, and per-body scratch in `stored_thread_facts`. None is
 made. A profile of a program whose solve is a larger share can bring one
 back.
+
+### Compiler source audit proposals not taken (2026-11-28)
+
+The per-file source reviews of 2026-11-19 left performance hypotheses to
+measure first. Timed with a clock in a build at `-o:speed`, in `-emit-ll` runs of
+`bench/dense.loke`, `bench/geometry.loke`, `examples/corpus_runner.loke`, and
+`bench/workspace`, which take 130 to 340 ms, none is worth its change:
+
+- **Batching later-read queries per block** (`settle_last_uses` in `cfg.odin`).
+  Every required result and possible last use takes its block's exit row and
+  walks the rest of the block again, which a straight-line block with one per
+  statement makes quadratic. All of it takes 0.01 to 0.03 ms a program.
+- **Ranges per binding for callback arguments** (`passed_values`). Only a
+  callback whose summary reads or writes a `thread_local` asks, and it was not
+  called once in these programs.
+- **Stopping carrier-shape walks once a shape overflows.** A shape is built once
+  per type, and building them all takes 0.12 to 0.17 ms a program.
+- **A worklist for the private declarations an interface file shows**
+  (`api_package` in `doc.odin`). Every package of `core/` and `base/` settles in
+  at most two passes over its items, the second finding nothing new, so a
+  worklist would save one walk.
+- **Provenance statistics behind an option.** Each flow graph build reads the
+  clock about six times for the [profiling
+  probe](compiler-architecture.md#normalized-provenance-input), some 32,000 reads
+  in a run of `dense.loke`, under 1 ms.
+- **Grouping the disposable state a checkpoint drops.** `restore_checkpoint`
+  keeps the live semantic arena, zeroes the emission arena, and recreates the
+  analysis arenas through `destroy_analysis_arenas` and
+  `init_analysis_arenas`, where a new scratch arena is added. One field holding
+  them would change the 40 uses of those five fields to save two statements.
+
+The audit's last point, a constant range of an array reached through a pointer,
+was a precision change rather than a cost, and is made: such a slice borrows
+its range ([Places and overlap](design.md#places-and-overlap)).
 
 ### `-opt=speed` unswitches loops
 

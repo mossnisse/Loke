@@ -627,4 +627,52 @@ chosen_past_tellable_places :: proc(s: ^mut Many, t: ^mut Many, i: int) -> int {
 	return value^;
 }
 
+// A constant range is a place of its own through a pointer, as it is of a named
+// array (design.md "Places and overlap"); an unknown one covers the array.
+Cells :: struct { cells: [4]int }
+
+fill :: proc(low: []mut int, high: []int) { low[0] = high[0]; }
+
+ranges_overlap :: proc(h: ^mut Cells) {
+	low := h^.cells[mut 0:3];
+	high := h^.cells[mut 2:4];
+	low[0] = high[0];
+}
+
+range_beside_its_element :: proc(h: ^mut Cells) {
+	part := h^.cells[mut 0:2];
+	h^.cells[1] = 3;
+	part[0] = 1;
+}
+
+range_not_constant :: proc(h: ^mut Cells, n: int) {
+	low := h^.cells[mut 0:n];
+	high := h^.cells[3:];
+	low[0] = high[0];
+}
+
+ranges_overlap_as_arguments :: proc(h: ^mut Cells) {
+	fill(h^.cells[mut :3], h^.cells[2:]);
+}
+
+// Legal: constant ranges apart from each other and from an element.
+ranges_beside :: proc(h: ^mut Cells, p: ^mut [dynamic]int) -> int {
+	left := h^.cells[mut 0:2];
+	right := h^.cells[mut 2:4];
+	left[0] = right[0];
+	right[1] = 2;
+	low := h^.cells[mut 0:2];
+	high := h^.cells[2:4];
+	tail := h^.cells[3:];
+	low[0] = high[1] + tail[0];
+	cell := &mut h^.cells[3];
+	head := h^.cells[mut :1];
+	head[0] = cell^;
+	fill(h^.cells[mut :2], h^.cells[2:]);
+	front := p^[mut 0:2];
+	back := p^[2:4];
+	front[0] = back[0];
+	return h^.cells[0];
+}
+
 main :: proc() {}
