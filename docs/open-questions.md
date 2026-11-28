@@ -165,10 +165,15 @@ a failing case. One of its entries remains; the rest were made or
   `-o:speed`, that is 44 ms of a 370 ms `-emit-ll` run of `bench/dense.loke`
   and 31 of 270 for `examples/corpus_runner.loke`, 4 ms of each in the solve
   and the rest in building. Open is whether the bodies to build can be known
-  first: those a task may run, from the calls the effects pass resolved, and
-  those that lend a global's own storage, which nothing records before this
-  pass. A body left out wrongly would be a data race accepted, so the set
-  needs a test that compares it with the facts of every body.
+  first: those a task may run, from the calls the effects pass resolved;
+  those the parent calls inside a `parallel` block, whose allocator use the
+  window is checked against, as `parallel { spawn worker(a); parent_only(a); }`
+  is `L0732` from `parent_only`'s summary though no task reaches it; the
+  `thread_local` [drop hooks](../src/thread_summaries.odin#L373) every thread
+  runs at exit; and those that lend a global's own storage, which nothing
+  records before this pass. A body left out wrongly would be a data race
+  accepted, so the set needs a test that compares it with the facts of every
+  body.
   [Thread facts](../src/thread_summaries.odin#L129)
 
 ## Formatting through a known writer

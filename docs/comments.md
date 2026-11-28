@@ -2572,10 +2572,15 @@ globals a call writes, not what it writes through an argument, so they cannot
 say that `xs[next(inout n)]` leaves `xs` alone; a summary of what a body
 writes through each parameter could, and that is the
 [open question about calls](open-questions.md#compositional-loan-construction),
-not one of its own. Nor is a program known that the answer would accept:
-probes of 2026-11-28 that store to, compound-assign, mutably borrow, and pass
-`&mut h^.cells[f()]` beside a live `&mut h^.count`, and the same with an index
-`look(h)` that reads the carrier, are all accepted as written.
+not one of its own. Nor is a program known that the answer would accept.
+Probes of 2026-11-28 that store to, compound-assign, mutably borrow, and pass
+`&mut h^.cells[f()]` beside a live `p := &mut h^.count`, where `f` takes no
+argument, are all accepted as written. With the index `look(h)`, for
+`look :: proc(h: ^Holder) -> int`, each is `L0641`, and so is `i := look(h);`
+as a statement of its own beside `p`: passing `h` uses all of what it points
+to ([Weakening and reborrows](design.md#weakening-and-reborrows)), whatever
+field the callee reads, so the error is the call's, which the same
+per-parameter summary would narrow, and not the index's.
 
 ### A dynamic array's length conflicts with a mutable pointer to its element
 
