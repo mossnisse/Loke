@@ -5320,7 +5320,9 @@ measure first. Timed with a clock in a build at `-o:speed`, in `-emit-ll` runs o
 
 The audit's last point, a constant range of an array reached through a pointer,
 was a precision change rather than a cost, and is made: such a slice borrows
-its range ([Places and overlap](design.md#places-and-overlap)).
+its range ([Places and overlap](design.md#places-and-overlap)). A reslice of a
+view still borrows the whole view, which stays
+[open](open-questions.md#compositional-loan-construction).
 
 ### `-opt=speed` unswitches loops
 

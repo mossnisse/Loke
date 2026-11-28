@@ -632,6 +632,7 @@ chosen_past_tellable_places :: proc(s: ^mut Many, t: ^mut Many, i: int) -> int {
 Cells :: struct { cells: [4]int }
 
 fill :: proc(low: []mut int, high: []int) { low[0] = high[0]; }
+fill_both :: proc(low: []mut int, high: []mut int) { low[0] = high[0]; }
 
 ranges_overlap :: proc(h: ^mut Cells) {
 	low := h^.cells[mut 0:3];
@@ -655,8 +656,12 @@ ranges_overlap_as_arguments :: proc(h: ^mut Cells) {
 	fill(h^.cells[mut :3], h^.cells[2:]);
 }
 
+ranges_overlap_as_mutable_arguments :: proc(h: ^mut Cells) {
+	fill_both(h^.cells[mut :3], h^.cells[mut 2:]);
+}
+
 // Legal: constant ranges apart from each other and from an element.
-ranges_beside :: proc(h: ^mut Cells, p: ^mut [dynamic]int) -> int {
+ranges_beside :: proc(h: ^mut Cells, p: ^mut [dynamic]int, pp: ^mut ^mut [4]int) -> int {
 	left := h^.cells[mut 0:2];
 	right := h^.cells[mut 2:4];
 	left[0] = right[0];
@@ -669,6 +674,16 @@ ranges_beside :: proc(h: ^mut Cells, p: ^mut [dynamic]int) -> int {
 	head := h^.cells[mut :1];
 	head[0] = cell^;
 	fill(h^.cells[mut :2], h^.cells[2:]);
+	fill_both(h^.cells[mut :2], h^.cells[mut 2:]);
+	part := h^.cells[mut 0:2];
+	h^.cells[3] = 1;
+	part[1] = 2;
+	view := h^.cells[0:2];
+	h^.cells[3] = 4;
+	h^.cells[2] = view[1];
+	first := pp^^[mut 0:2];
+	second := pp^^[mut 2:4];
+	first[0] = second[0];
 	front := p^[mut 0:2];
 	back := p^[2:4];
 	front[0] = back[0];

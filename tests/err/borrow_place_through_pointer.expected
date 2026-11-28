@@ -108,14 +108,17 @@ L0641
 @625:2
 `s` cannot be used here: a mutable reborrow of it is still in use
 L0641
-@638:10
+@639:10
 `h` cannot be used here: a mutable reborrow of it is still in use
 L0641
-@644:2
+@645:2
 `h` cannot be used here: a mutable reborrow of it is still in use
 L0641
-@650:10
+@651:10
 `h` cannot be used here: a mutable reborrow of it is still in use
 L0641
-@655:7
+@656:7
 `h` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@660:30
+`h` cannot be used here: a mutable reborrow of it is still in use

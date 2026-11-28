@@ -134,6 +134,17 @@ against a model written apart from the compiler. Still open:
   at a constant index; a record whose carriers have no one type on each path,
   stored into a view parameter's element, joins into the parameter itself; and
   storage below the second load, or through a view, is one slot.
+- **Constant ranges of a view.** A constant range of an array, named or
+  reached through a pointer, is a place of its own, so `a[mut 0:2]` and
+  `p^[mut 2:4]` beside it are disjoint ([Places and
+  overlap](design.md#places-and-overlap)). A reslice of a view is not:
+  `v[mut 0:2]` reborrows all of `v` mutably, so `v[mut 2:4]` beside it is
+  `L0641`, for a parameter `v: []mut int` and for a local view of a local array
+  alike. The specification names ranges of a fixed or dynamic array only, so
+  this is within it, and
+  [`split_at_mut`](standard-library.md#splitting-a-mutable-slice) splits a
+  view. Open is whether a view's constant ranges should be places too, which
+  would extend that sentence of the specification to views.
 
 Language changes should be evaluated separately. The proposed [written public
 borrow contracts](design-review-2026-10-31.md#public-borrow-contracts-should-stand-on-their-own) could
