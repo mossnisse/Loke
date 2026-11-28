@@ -147,7 +147,10 @@ on the carried facts; the events, diagnostics, and summary outputs that do are
 recorded as event operations
 ([provenance_event.odin](../src/provenance_event.odin)) and materialized again,
 interleaved with one more replay, once the facts settle. Superseded diagnostics
-are discarded, so each diagnostic appears once.
+are discarded, so each diagnostic appears once. The pass collecting global
+effects reads only lists the construction walk fills, the writes, reads,
+calls, and stored procedure values of a body, so its build stops after the
+walk (`collect_body_effects`).
 
 Provenance construction keeps what a body does apart from the facts that grow
 while it is analyzed; [normalized provenance

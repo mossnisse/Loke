@@ -55,7 +55,9 @@ Prov_Effect_Program :: struct {
 
 // design.md "Allocator regions and region provenance": saturate flow-insensitive
 // facts before producing the graph consumed by the borrow and region solvers.
-build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mode) -> (^Flow_Graph, ^Prov_Effect_Program) {
+// `walk_only` stops after the construction walk, for a caller that reads only
+// what the walk itself records (`collect_body_effects`).
+build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mode, walk_only := false) -> (^Flow_Graph, ^Prov_Effect_Program) {
 	stats := &k.c.provenance_stats
 	stats.body_builds += 1
 	allocator := k.c.analysis_allocator
@@ -67,9 +69,9 @@ build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mod
 	initial.effect_program = nil
 	program.input, program.construction = initial.input, initial
 	weight := prov_fact_weight(&initial.facts)
-	if weight == 0 {
+	if weight == 0 || walk_only {
 		// The walk recorded no carried fact, so replay could change nothing: this
-		// graph is final.
+		// graph is final. A caller asking for the walk alone reads no fact.
 		stats.normalization_time += time.tick_since(started)
 		stats.peak_build_bytes = max(stats.peak_build_bytes, scratch_arena_used(&k.c.analysis_arena) - initial_bytes)
 		return initial, program

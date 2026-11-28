@@ -2559,6 +2559,24 @@ is found before its right operand in the same way, as `xs[0]` in
   is what the statement is for, and a write that replaces the storage a later
   destination is in was already an error of its own.
 
+### An index that calls may write the carrier it indexes
+
+A place found through carriers has its indices evaluated after the carriers
+were read. Where an index may run a program's code, a call or a hook, the
+compiler takes it to write the carrier being indexed, and holds the carrier
+as it was read (`prov_capture`): mutably for a place written or mutably
+borrowed, read-only for a place only read. It does not ask the
+[global write effects](design.md#global-write-effects) what the call writes,
+which a 2026-11-01 review of the checker proposed. Those effects name the
+globals a call writes, not what it writes through an argument, so they cannot
+say that `xs[next(inout n)]` leaves `xs` alone; a summary of what a body
+writes through each parameter could, and that is the
+[open question about calls](open-questions.md#compositional-loan-construction),
+not one of its own. Nor is a program known that the answer would accept:
+probes of 2026-11-28 that store to, compound-assign, mutably borrow, and pass
+`&mut h^.cells[f()]` beside a live `&mut h^.count`, and the same with an index
+`look(h)` that reads the carrier, are all accepted as written.
+
 ### A dynamic array's length conflicts with a mutable pointer to its element
 
 `n := d^.len();` beside a live `y := &mut d^[0]` is rejected, though the call reads only the header
@@ -2582,6 +2600,20 @@ works out to let a store replace what one element holds, so the rule costs no
 new analysis, and through any other view an element stays a possible alias of
 every other, as before. Tracking a start for every copy would accept more,
 but would make legality depend on how far a value's history is followed.
+
+A constant range of a view is not a place of its own: `v[mut 0:2]` reborrows
+all of `v`, so `v[mut 2:4]` beside it is `L0641`, where the same two ranges of
+an array are disjoint, named or reached through a pointer
+([Places and overlap](design.md#places-and-overlap)). Making them places was
+considered on 2026-11-28 and declined. An element has no other spelling, which
+is why the rule above exists; a range has
+[`split_at_mut`](standard-library.md#splitting-a-mutable-slice), which divides
+a view at any index, constant or not, wherever the view starts, and checks the
+length once. A rule for ranges would cover less than that, only constant
+bounds on a view whose start is known, and would need more than the element
+rule has: the view a reslice makes starts inside another view, so each of its
+elements would have to be placed against the ranges and elements of the one it
+came from, through every reslice between them.
 
 ### Each required result is asked about
 
@@ -5148,7 +5180,8 @@ declined on 2026-11-21 after reading the code they would change.
 
 The [compiler review of
 2026-11-27](open-questions.md#compiler-review-of-2026-11-27) proposed these,
-and each was declined that day or the next.
+and each was declined that day or the next, but for the part of the last that
+was made.
 
 - **LLVM text without `fmt`.** Under Odin's instrumentation hooks,
   `fmt.sbprintf` took 6.5–11.5% of an `-emit-ll` run, and nearly every format
@@ -5265,6 +5298,22 @@ and each was declined that day or the next.
   need a chain of cleanup blocks, since each return leaves a different set of
   scopes.
 
+- **A body's construction kept across the passes.** The review counted four
+  or five builds of a body's flow graph: for lifecycle, global effects, result
+  summaries, thread summaries, and diagnosis. Keeping one construction for
+  them is what [Provenance replay and precise
+  publication](#provenance-replay-and-precise-publication) already declines:
+  each pass's walk reads something the one before it had not settled. What the
+  global-effects pass could drop was everything after its walk, since it reads
+  only lists the walk fills, and it now stops there. Timed with a clock in a
+  build at `-o:speed`, five `-emit-ll` runs each, the pass went from 37 to 33
+  ms for the 1074 bodies of `bench/dense.loke`, 38 to 34 for
+  `bench/geometry.loke`, 24.5 to 20 for `examples/corpus_runner.loke`, and
+  18.7 to 15.3 for `bench/workspace`, 1 to 2% of each run, and every program's
+  IR is the same. A lighter walk for that pass would be a second walk to keep
+  in step with the first. The thread-fact pass
+  [stays open](open-questions.md#compiler-review-of-2026-11-27).
+
 ### Borrow solver changes not made (2026-11-28)
 
 The compiler source audit of 2026-11-18 listed changes to the root and region
@@ -5321,8 +5370,8 @@ measure first. Timed with a clock in a build at `-o:speed`, in `-emit-ll` runs o
 The audit's last point, a constant range of an array reached through a pointer,
 was a precision change rather than a cost, and is made: such a slice borrows
 its range ([Places and overlap](design.md#places-and-overlap)). A reslice of a
-view still borrows the whole view, which stays
-[open](open-questions.md#compositional-loan-construction).
+view still borrows the whole view, and
+[stays so](#a-views-constant-elements-are-places-only-where-its-start-is-known).
 
 ### `-opt=speed` unswitches loops
 

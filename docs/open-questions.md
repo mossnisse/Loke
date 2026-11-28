@@ -29,10 +29,9 @@ A review of the root and region provenance checker on 2026-11-01 asked where its
 special cases come from, and which generalizations would remove classes of them
 rather than instances. One slot vector per root and per-block region sets were
 tried and measured, and [not adopted](comments.md#provenance-slots-and-regions-stay-apart).
-These remain. None fixes a bug or accepts a new program, except where it says so,
-and estimates have been poor: the
-[borrow matrix](../tests/borrow_matrix_test.odin), whose model is written apart from
-the compiler, is the oracle for any of them.
+This remains. It fixes no bug and accepts no new program, and estimates have
+been poor: the [borrow matrix](../tests/borrow_matrix_test.odin), whose model
+is written apart from the compiler, is the oracle for it.
 
 - **Place loans beside root loans (P3).** A borrow of a named place is a loan
   of its root and path; one through carriers is a `Prov_Place_Loan`, a
@@ -47,17 +46,6 @@ the compiler, is the oracle for any of them.
   resolve a place loan to loans of the roots its carriers reach, as
   `resolve_content_reads` already materializes loaded reborrows after the
   forward pass, leaving one check.
-- **An index's syntax as evidence (P3).** `prov_indices_may_write` takes any
-  index that may run a program's code to write the carrier being indexed, so a
-  place written or mutably borrowed through such an index reborrows the whole
-  carrier mutably (`prov_capture`), where the
-  [global write effects](design.md#global-write-effects) already say what a
-  call writes. A place only read is not affected: its capture is a read-only
-  reborrow, which an index that reads does not conflict with. Asking the
-  effects would accept more programs, not remove a special case, and a call
-  may also write through an argument, which those effects do not cover.
-  Whether that precision is worth an effect for writes through arguments is
-  open.
 
 ### Carrier and region tracking as principles
 
@@ -121,8 +109,10 @@ against a model written apart from the compiler. Still open:
   change to the language, not only to the analysis: whether a caller is
   accepted would then depend on what the callee's body touches, so editing a
   body could reject its callers, as [global write
-  effects](design.md#global-write-effects) already can. Decide it together
-  with [written public borrow
+  effects](design.md#global-write-effects) already can. The same summary
+  would say what a call in an index writes through its arguments, which is
+  [taken as anything](comments.md#an-index-that-calls-may-write-the-carrier-it-indexes)
+  today. Decide it together with [written public borrow
   contracts](design-review-2026-10-31.md#public-borrow-contracts-should-stand-on-their-own).
 - **Caller storage contents.** A store through a parameter's loan lands in the
   caller slots for the storage it names (`publish_into_caller`), and a later
@@ -134,17 +124,6 @@ against a model written apart from the compiler. Still open:
   at a constant index; a record whose carriers have no one type on each path,
   stored into a view parameter's element, joins into the parameter itself; and
   storage below the second load, or through a view, is one slot.
-- **Constant ranges of a view.** A constant range of an array, named or
-  reached through a pointer, is a place of its own, so `a[mut 0:2]` and
-  `p^[mut 2:4]` beside it are disjoint ([Places and
-  overlap](design.md#places-and-overlap)). A reslice of a view is not:
-  `v[mut 0:2]` reborrows all of `v` mutably, so `v[mut 2:4]` beside it is
-  `L0641`, for a parameter `v: []mut int` and for a local view of a local array
-  alike. The specification names ranges of a fixed or dynamic array only, so
-  this is within it, and
-  [`split_at_mut`](standard-library.md#splitting-a-mutable-slice) splits a
-  view. Open is whether a view's constant ranges should be places too, which
-  would extend that sentence of the specification to views.
 
 Language changes should be evaluated separately. The proposed [written public
 borrow contracts](design-review-2026-10-31.md#public-borrow-contracts-should-stand-on-their-own) could
@@ -176,28 +155,21 @@ reproduction before a change.
 ## Compiler review of 2026-11-27
 
 A review of `a07b8f4d` for simplifications and optimizations found no bug with
-a failing case. Shares are inclusive time of an `-emit-ll` run of
-`bench/dense.loke`, `bench/geometry.loke`, and `examples/corpus_runner.loke`,
-from a compiler built at `-o:speed` with Odin's instrumentation hooks counting
-calls and cycles per procedure. The hooks inflate small procedures called
-often, so the shares rank the entries rather than predict a saving: writing
-LLVM text without `fmt`, given 6.5–11.5%, saved nothing measurable
-([comments.md](comments.md#compiler-review-proposals-not-taken-2026-11-27)).
+a failing case. One of its entries remains; the rest were made or
+[declined](comments.md#compiler-review-proposals-not-taken-2026-11-27).
 
-- **A body's flow graph is built four or five times** (32–41% in
-  `build_flow_pass`; 5388 builds for the 1074 bodies of `dense.loke`): for
-  lifecycle, global effects, result summaries, thread summaries, and diagnosis.
-  The global-effects pass (11–15%) builds a replayed graph and reads only lists
-  the construction walk fills, so it could stop after the walk; replay and
-  materialization are about 7% over all builds, so that alone saves little.
-  The thread-fact pass (14–16% once a program has a `parallel` statement)
-  builds and solves every body, and only those a `parallel` block reaches are
-  read, apart from `lent_globals`, which every body's solve fills. What is open
-  is whether the effects pass can take a lighter walk, or a body's construction
-  can be kept across the passes.
-  [Effects](../src/global_effects.odin#L649),
-  [thread facts](../src/thread_summaries.odin#L129),
-  [replay](../src/provenance_effect.odin#L58)
+- **The thread-fact pass builds every body.** Once a program has a `parallel`
+  statement, the pass builds and solves each body again, and only those a
+  `parallel` block reaches are read, apart from `lent_globals`, which every
+  body's solve fills. Timed with a clock on 2026-11-28 in a compiler built at
+  `-o:speed`, that is 44 ms of a 370 ms `-emit-ll` run of `bench/dense.loke`
+  and 31 of 270 for `examples/corpus_runner.loke`, 4 ms of each in the solve
+  and the rest in building. Open is whether the bodies to build can be known
+  first: those a task may run, from the calls the effects pass resolved, and
+  those that lend a global's own storage, which nothing records before this
+  pass. A body left out wrongly would be a data race accepted, so the set
+  needs a test that compares it with the facts of every body.
+  [Thread facts](../src/thread_summaries.odin#L129)
 
 ## Formatting through a known writer
 
@@ -208,6 +180,9 @@ LLVM text without `fmt`, given 6.5–11.5%, saved nothing measurable
   `Sink` call inside it only later, after the last inliner run over that
   procedure; `-max-devirt-iterations`, `-O3`, and `alwaysinline` on the thunk
   leave the call. The call would have to be direct before optimization.
+  Timed on 2026-11-28 with a sink that copies into a fixed buffer, 200 million
+  writes of `", "` take 530 ms through `fmt.format_to` and 80 ms through
+  `w.write`, about 2 ns a formatted piece.
   [emit_sink_write_bytes](../src/emit_llvm_format.odin#L586)
 
 ## LLVM source review follow-ups

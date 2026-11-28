@@ -646,7 +646,9 @@ collect_body_effects :: proc(k: ^Checker) -> []Body_Effects {
 		if !body.clean {
 			continue
 		}
-		graph := build_flow_graph(k, body.literal, .Prov_Summary)
+		// Every list read here is filled by the construction walk, and none by
+		// the facts a full build goes on to settle.
+		graph, _ := build_provenance_replay(k, body.literal, .Prov_Summary, walk_only = true)
 		effects := Body_Effects {
 			symbol     = body.literal.symbol,
 			type       = symbol_of(c, body.literal.symbol).proc_type,
