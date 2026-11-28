@@ -98,8 +98,12 @@ Open :: struct {
 	kind:  Token_Kind,
 	inner: int,
 	line:  int,
+	// The indentation of the line its statement began on.
+	from:  int,
 	// `@(...)`, whose arguments keep their written spacing.
 	attribute: bool,
+	// A `{` holding statements rather than list items.
+	statements: bool,
 	// The clause the bracket opened in, which goes on when it closes.
 	clause: Clause,
 }
@@ -134,6 +138,12 @@ Layout :: struct {
 	// unfinished one.
 	indent:     int,
 	continued:  bool,
+	// The indentation of the statement whose bracket, opened on an earlier
+	// line, the current line closed; -1 when it closed none. A `{` after it
+	// indents from there, as after `if (a &&` and `b) {`.
+	resumed:    int,
+	// For each token, whether it is a `{` holding statements.
+	statements: []bool,
 }
 
 @(private = "file")
@@ -144,11 +154,14 @@ layout :: proc(text: string, tokens: []Token, comments: []Span) -> string {
 		newline = strings.contains(text, "\r\n") ? "\r\n" : "\n",
 		opens   = make([dynamic]Open),
 		last    = Token{kind = .EOF},
+		resumed = -1,
+		statements = statement_braces(tokens),
 	}
 	defer delete(l.opens)
+	defer delete(l.statements)
 	previous_hi: u32 = 0
 	next_comment := 0
-	for token in tokens {
+	for token, index in tokens {
 		for next_comment < len(comments) && comments[next_comment].lo < token.lo {
 			comment := comments[next_comment]
 			next_comment += 1
@@ -177,7 +190,7 @@ layout :: proc(text: string, tokens: []Token, comments: []Span) -> string {
 		case:
 			strings.write_string(&l.out, gap)
 		}
-		write_token(&l, token)
+		write_token(&l, token, l.statements[index])
 		previous_hi = token.hi
 	}
 	strings.write_string(&l.out, l.newline)
@@ -196,6 +209,7 @@ break_line :: proc(l: ^Layout, gap: string) -> bool {
 	}
 	l.line += 1
 	l.continued = false
+	l.resumed = -1
 	return true
 }
 
@@ -224,26 +238,54 @@ indent :: proc(l: ^Layout, first: Token, comment: bool) {
 }
 
 // Whether the last line with a token left its statement unfinished, outside
-// any `(` or `[`, whose own indentation is enough. A comma ends a list item,
-// except in a `where` clause.
+// any `(` or `[`, whose own indentation is enough. A comma ends a list item
+// and a `case` label, but not a `where` clause or a statement such as
+// `x, y := 1, 2;`.
 @(private = "file")
 continues :: proc(l: ^Layout, top: Open) -> bool {
 	if l.last_finishes {
 		return false
 	}
+	statements := len(l.opens) == 0 || top.statements
 	#partial switch l.last.kind {
 	case .EOF, .Semicolon, .Lbrace, .Rbrace, .Lparen, .Lbracket:
 		return false
 	case .Comma:
-		if l.clause != .Where {
+		if l.clause != .Where && !(l.clause == .None && statements) {
 			return false
 		}
 	}
 	return len(l.opens) == 0 || top.kind == .Lbrace && top.line < l.last_line
 }
 
+// Marks each `{` with a `;` directly inside it: a block or a declaration body,
+// where a struct, enum, or literal separates its items with commas
+// (grammar.md "Records"). A block without one has no statement a comma
+// could continue.
 @(private = "file")
-write_token :: proc(l: ^Layout, token: Token) {
+statement_braces :: proc(tokens: []Token) -> []bool {
+	marks := make([]bool, len(tokens))
+	opens := make([dynamic]int)
+	defer delete(opens)
+	for token, index in tokens {
+		#partial switch token.kind {
+		case .Lparen, .Lbracket, .Lbrace:
+			append(&opens, index)
+		case .Rparen, .Rbracket, .Rbrace:
+			if len(opens) > 0 {
+				pop(&opens)
+			}
+		case .Semicolon:
+			if len(opens) > 0 && tokens[opens[len(opens) - 1]].kind == .Lbrace {
+				marks[opens[len(opens) - 1]] = true
+			}
+		}
+	}
+	return marks
+}
+
+@(private = "file")
+write_token :: proc(l: ^Layout, token: Token, statements: bool) {
 	if l.last_line != l.line || l.last.kind == .EOF {
 		l.line_first = token
 	}
@@ -261,13 +303,14 @@ write_token :: proc(l: ^Layout, token: Token) {
 	case .Semicolon:
 		l.clause = .None
 	case .Lparen, .Lbracket, .Lbrace:
-		// Brackets opened together on one line indent their contents once, and
-		// one opened on a continued line, such as a `where` clause's `{`, indents
-		// from the line its statement began on.
-		inner := l.indent + 1
-		if l.continued && token.kind == .Lbrace {
-			inner -= 1
+		// Brackets opened together on one line indent their contents once, and a
+		// `{` indents from the line its statement began on, which a `where`
+		// clause's `{` and a header's `b) {` are not.
+		from := l.continued ? l.indent - 1 : l.indent
+		if token.kind == .Lbrace && l.resumed >= 0 {
+			from = l.resumed
 		}
+		inner := token.kind == .Lbrace ? from + 1 : l.indent + 1
 		if len(l.opens) > 0 && l.opens[len(l.opens) - 1].line == l.line {
 			inner = l.opens[len(l.opens) - 1].inner
 		}
@@ -276,12 +319,18 @@ write_token :: proc(l: ^Layout, token: Token) {
 		}
 		// A `{` ends the `where` clause it follows.
 		outer := token.kind == .Lbrace && l.clause == .Where ? Clause.None : l.clause
-		append(&l.opens, Open{kind = token.kind, inner = inner, line = l.line, attribute = l.last.kind == .At, clause = outer})
+		append(&l.opens, Open{
+			kind = token.kind, inner = inner, line = l.line, from = from,
+			attribute = l.last.kind == .At, statements = statements, clause = outer,
+		})
 		l.clause = .None
 	case .Rparen, .Rbracket, .Rbrace:
 		open := pop(&l.opens)
 		finishes = open.attribute
 		l.clause = open.clause
+		if open.line < l.line && (l.resumed < 0 || open.from < l.resumed) {
+			l.resumed = open.from
+		}
 	}
 	operand := ends_operand(l)
 	l.postfix = (token.kind == .Caret || token.kind == .Question) && operand

@@ -39,51 +39,12 @@ Demand :: struct {
 	next:  int,
 }
 
-// Lists `pkg`'s procedures, generic instances and local procedures included,
-// in the order their bodies are written.
+// Lists a procedure with a body to write (`name_package_symbols`).
 @(private)
-list_package_procs :: proc(e: ^Emitter, pkg: ^Package) {
-	for file in pkg.files {
-		for item in file.active_items {
-			#partial switch v in item {
-			case ^Decl:
-				// design.md "Test procedures": only a test build calls one.
-				if len(v.symbols) > 0 && !omitted_with_test(e.c, v.symbols[0]) {
-					list_proc(e, v.symbols[0], decl_proc_literal(v))
-				}
-			case ^Item_Impl:
-				for member in v.members {
-					if d, is_decl := member.(^Decl); is_decl && len(d.symbols) > 0 {
-						list_proc(e, d.symbols[0], decl_proc_literal(d))
-					}
-				}
-			}
-		}
-	}
-	for literal in pkg.hoisted_procs {
-		if !omitted_with_test(e.c, literal.symbol) {
-			list_proc(e, literal.symbol, literal, templates = true)
-		}
-	}
-	for instance in pkg.instances {
-		if !omitted_with_test(e.c, instance.symbol) {
-			list_proc(e, instance.symbol, decl_proc_literal(instance.decl))
-		}
-	}
-}
-
-// A template has only its instances' bodies, and a generic method of an
-// instantiated `impl` is still one; a local procedure is listed as it is.
-@(private = "file")
-list_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, literal: ^Expr_Proc, templates := false) {
-	symbol := symbol_of(e.c, symbol_id)
-	if symbol == nil || literal == nil || literal.body == nil || compile_time_only_procedure(e.c, symbol) ||
-	   !templates && symbol_is_template(e.c, symbol_id) {
-		return
-	}
+list_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, literal: ^Expr_Proc) {
 	// compiler-architecture.md "CPU dispatch": what a copy for a higher level may
 	// copy in turn, which a foreign entry's guard is not.
-	if !convention_is_foreign(proc_convention_of(e, symbol)) {
+	if !convention_is_foreign(proc_convention_of(e, symbol_of(e.c, symbol_id))) {
 		e.bodies[symbol_id] = literal
 	}
 	append(&e.demand.procs, Listed_Proc{symbol_id, literal})

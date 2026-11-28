@@ -1092,12 +1092,24 @@ main :: proc() {
   {
   y;
   }
+  a, b :=
+  1,
+  2;
+  if (x &&
+  y) {
+  y;
+  }
   r := `+"`raw\n`"+` + f(
   x,
   );
 }
 
 rt :: proc "c"(code: i32) -> ! ---;
+
+S :: proc(a: int,
+b: int) -> int {
+return a;
+}
 
 T :: enum {
   A = 1 +
@@ -1191,12 +1203,24 @@ main :: proc() {
 	{
 		y;
 	}
+	a, b :=
+		1,
+		2;
+	if (x &&
+		y) {
+		y;
+	}
 	r := `+"`raw\n`"+` + f(
 		x,
 	);
 }
 
 rt :: proc "c" (code: i32) -> ! ---;
+
+S :: proc(a: int,
+	b: int) -> int {
+	return a;
+}
 
 T :: enum {
 	A = 1 +

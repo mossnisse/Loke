@@ -465,9 +465,9 @@ Implementation order:
 
 1. Keep the existing formatter, documentation, and debugger regression coverage
    green through compiler-service changes.
-2. Add automatic column alignment when hand-maintained alignment becomes a
-   demonstrated burden, settling the remaining
-   [formatting questions](open-questions.md#formatting) with examples first.
+2. Revisit automatic column alignment, [rejected](comments.md#formatting) for
+   the lines a rename would move in a diff, only if hand-maintained alignment
+   becomes a demonstrated burden.
 3. **Formatting and documentation in the editor — shipped.** `loke-lsp`
    calls the procedures behind `-fmt` and `-api` on unsaved text, and hover
    shows doc comments as `-doc` does; formatting the result again leaves it

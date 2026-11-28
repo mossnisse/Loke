@@ -3766,10 +3766,14 @@ with it, so a call to it is as unlikely through the dispatch as without one.
   opened together. A closing bracket sits at its opener's level and a `case` at
   its `switch`'s. A line that continues an unfinished statement outside any `(`
   or `[` goes one deeper; a `{` that starts a line does not continue the one
-  above, and only in a `where` clause does a comma leave a line unfinished, since
-  the tokens do not say which `{` holds a list and which a block. A file-scope
-  `when` body stays at column zero when written there, as `core/`'s long platform
-  blocks are.
+  above. A comma leaves a line unfinished in a `where` clause and in a
+  statement, as `x, y :=` over `1,` and `2;` is, but not between a list's items
+  or a `case`'s labels: a `{` with a `;` directly inside holds statements, and
+  a struct, enum, or literal holds none (grammar.md "Records"). A block after a
+  header that spans lines, `if (a &&` over `b) {`, indents from the line its
+  statement began on, as a `where` clause's `{` does, so its `}` lines up with
+  the `if`. A file-scope `when` body stays at column zero when written there, as
+  `core/`'s long platform blocks are.
 - **Spacing between tokens** is one space after a comma, around `::`, `:=`,
   assignment, comparison, logical, range, and arrow operators, and none inside
   brackets, before `,`, `;`, `)`, and `]`, or after a prefix operator. An
@@ -3804,7 +3808,14 @@ same tree in both places, the result must hold nothing left to rewrite, and its
 `-dump-ast` text must equal the input's, or it reports an internal error instead of
 writing.
 
-Possible refinements are recorded in [open-questions.md "Formatting"](open-questions.md#formatting).
+A line that continues an expression inside a `(` or `[` stays at the bracket's
+level; `gofmt` indents one more when the line it continues began inside the
+bracket too. That was declined on 2026-11-28. The line that opens a bracket
+usually ends unfinished itself, as `if (bytes.len() >= 7 && ... &&` does in
+`core/path`, and the rule cannot move the first line after it without moving
+the bracket's ordinary items, so that condition's second line would stay at the
+bracket's level and the three after it go one deeper. The bracket's level
+already sets the lines apart from the statement's.
 
 ### An operator over a runtime choice of constants runs at the destination's type
 
@@ -5225,6 +5236,18 @@ and each was declined that day or the next.
   them with `for event in block.prov`. Reading them with `for &event` changed
   the solver's time on `bench/dense.loke` and `examples/corpus_runner.loke`
   by less than its run-to-run spread, about 1 ms of 9 to 12.
+- **Smaller syntax.** Counted on 2026-11-28 with an allocator wrapped around
+  the syntax arena, for `-emit-ll` runs of `bench/dense.loke`,
+  `bench/geometry.loke`, `examples/corpus_runner.loke`, and `bench/workspace`,
+  whose peaks are 37 to 101 MB. The buffers a parsed list outgrows are 0.48 MB
+  of the 41.8 MB the parser allocates for all of `core/`, `base/`, and the two
+  `bench/` programs, 1.2%, and an incremental checkpoint copies that share
+  too. The `Const_Value` each `Expr_Base` embeds is 112 bytes, 2.5 to 6.0 MB a
+  program, about a quarter of its syntax and 6% of its peak. Moving it out of
+  the node would change its 190 uses to save that, which no program needs yet.
+  The integer constants the semantic arena holds were the cheap part: each took
+  core:math/big's default of 32 digits, 0.9 to 4.4 MB a program, and now starts
+  at the 3 it allows (`bi_new`).
 
 ### Borrow solver changes not made (2026-11-28)
 

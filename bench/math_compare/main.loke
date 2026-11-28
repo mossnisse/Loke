@@ -24,55 +24,55 @@ next :: proc(state: inout u64) -> f64 {
 // Print the sums outside the timer so the optimizer must retain the results.
 sample :: proc($T: type, fn: proc(x: T, y: T) -> T, xs: []T, ys: []T,
 	rounds: int, dependent: bool) -> (ns: f64, sum: f64) {
-		a, b, c, d := 0.0, 0.0, 0.0, 0.0;
-		previous := T(0);
-		start := time.tick_now();
-		foreach (_ in 0 ..< rounds) {
-			if (dependent) {
-				foreach (i in 0 ..< COUNT) {
-					previous = fn(xs[i] + previous*T(1.0e-12), ys[i]);
-				}
-			} else {
-				for (i := 0; i < COUNT; i += 4) {
-					a += f64(fn(xs[i], ys[i]));
-					b += f64(fn(xs[i+1], ys[i+1]));
-					c += f64(fn(xs[i+2], ys[i+2]));
-					d += f64(fn(xs[i+3], ys[i+3]));
-				}
+	a, b, c, d := 0.0, 0.0, 0.0, 0.0;
+	previous := T(0);
+	start := time.tick_now();
+	foreach (_ in 0 ..< rounds) {
+		if (dependent) {
+			foreach (i in 0 ..< COUNT) {
+				previous = fn(xs[i] + previous*T(1.0e-12), ys[i]);
+			}
+		} else {
+			for (i := 0; i < COUNT; i += 4) {
+				a += f64(fn(xs[i], ys[i]));
+				b += f64(fn(xs[i+1], ys[i+1]));
+				c += f64(fn(xs[i+2], ys[i+2]));
+				d += f64(fn(xs[i+3], ys[i+3]));
 			}
 		}
-		elapsed := i64(start.elapsed());
-		return {f64(elapsed)/f64(rounds*COUNT), a+b+c+d+f64(previous)};
 	}
+	elapsed := i64(start.elapsed());
+	return {f64(elapsed)/f64(rounds*COUNT), a+b+c+d+f64(previous)};
+}
 
 compare :: proc($T: type, name: string, low: f64, span: f64,
 	platform: proc(x: T, y: T) -> T, deterministic: proc(x: T, y: T) -> T,
 	grid: bool, dependent: bool) {
-		xs: [COUNT]T = {};
-		ys: [COUNT]T = {};
-		state: u64 = 42;
-		foreach (i in 0 ..< COUNT) {
-			u := next(inout state);
-			if (grid) { u = (f64(i)+0.5)/f64(COUNT); }
-			xs[i] = T(low + span*u);
-			ys[i] = T(-10.0 + 20.0*next(inout state));
-		}
-		_, warm_a := sample(T, platform, xs[:], ys[:], 4, dependent);
-		_, warm_b := sample(T, deterministic, xs[:], ys[:], 4, dependent);
-		fmt.println("warm", name, warm_a, warm_b);
-		foreach (trial in 0 ..< 5) {
-			// Reverse order each trial to reduce systematic warmup/order bias.
-			if (trial % 2 == 0) {
-				ns_a, sum_a := sample(T, platform, xs[:], ys[:], ROUNDS, dependent);
-				ns_b, sum_b := sample(T, deterministic, xs[:], ys[:], ROUNDS, dependent);
-				fmt.println(name, trial, ns_a, ns_b, sum_a, sum_b);
-			} else {
-				ns_b, sum_b := sample(T, deterministic, xs[:], ys[:], ROUNDS, dependent);
-				ns_a, sum_a := sample(T, platform, xs[:], ys[:], ROUNDS, dependent);
-				fmt.println(name, trial, ns_a, ns_b, sum_a, sum_b);
-			}
+	xs: [COUNT]T = {};
+	ys: [COUNT]T = {};
+	state: u64 = 42;
+	foreach (i in 0 ..< COUNT) {
+		u := next(inout state);
+		if (grid) { u = (f64(i)+0.5)/f64(COUNT); }
+		xs[i] = T(low + span*u);
+		ys[i] = T(-10.0 + 20.0*next(inout state));
+	}
+	_, warm_a := sample(T, platform, xs[:], ys[:], 4, dependent);
+	_, warm_b := sample(T, deterministic, xs[:], ys[:], 4, dependent);
+	fmt.println("warm", name, warm_a, warm_b);
+	foreach (trial in 0 ..< 5) {
+		// Reverse order each trial to reduce systematic warmup/order bias.
+		if (trial % 2 == 0) {
+			ns_a, sum_a := sample(T, platform, xs[:], ys[:], ROUNDS, dependent);
+			ns_b, sum_b := sample(T, deterministic, xs[:], ys[:], ROUNDS, dependent);
+			fmt.println(name, trial, ns_a, ns_b, sum_a, sum_b);
+		} else {
+			ns_b, sum_b := sample(T, deterministic, xs[:], ys[:], ROUNDS, dependent);
+			ns_a, sum_a := sample(T, platform, xs[:], ys[:], ROUNDS, dependent);
+			fmt.println(name, trial, ns_a, ns_b, sum_a, sum_b);
 		}
 	}
+}
 
 main :: proc() {
 	grid := false;

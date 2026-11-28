@@ -173,8 +173,6 @@ remain from them:
   a worklist for the private-declaration closure in `doc.odin`, opt-in
   provenance profiling counters, and grouping disposable compiler state for
   checkpoints.
-- **Unifying the LLVM naming and emission walks** around one procedure
-  eligibility decision.
 
 ## Compiler review of 2026-11-27
 
@@ -204,15 +202,6 @@ Compile time:
   [Effects](../src/global_effects.odin#L649),
   [thread facts](../src/thread_summaries.odin#L129),
   [replay](../src/provenance_effect.odin#L58)
-- **Memory, not measured.** A parsed list grows from eight slots inside the
-  syntax arena and leaves each outgrown buffer behind, which an incremental
-  checkpoint then copies ([parser.odin](../src/parser.odin#L1357)). Each
-  `Expr_Base` embeds a whole `Const_Value` ([ast.odin](../src/ast.odin#L10)),
-  and an integer constant in the semantic arena takes 32 digits
-  ([bigint.odin](../src/bigint.odin#L66)). Peak memory of an `-emit-ll` run
-  was 38 MB for `bench/workspace`, 58 MB for `examples/corpus_runner.loke`,
-  and 94 and 101 MB for `bench/dense.loke` and `bench/geometry.loke`
-  (2026-11-28); how much of it these account for is not known.
 
 Generated code, not measured:
 
@@ -683,16 +672,6 @@ whose ranges are known before the loop) does not reach a loop such as
 `hand_multiply`'s, where nothing bounds `n` before the loops; versioning the
 loop would, at the cost of a second copy of it. A descending index, `xs[last - i]`, is not vectorized
 with `-%` either, so its checks are not what holds it.
-
-## Formatting
-
-The current formatter rules and rationale are in [comments.md
-"Formatting"](comments.md#formatting).
-
-Open: indenting a continued line inside brackets, which `core/` leaves at the
-bracket's level; and indenting the later values of a wrapped multi-value
-statement (`x, y :=` above `1,` and `2;`), whose commas read as a list's, since
-the tokens do not tell a block's `{` from a list's.
 
 ## Anonymous unions and their follow-ups (2026-10-18)
 

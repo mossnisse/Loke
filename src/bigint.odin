@@ -25,9 +25,20 @@ storage_allocator :: proc(c: Value_Storage) -> mem.Allocator {
 	return context.allocator
 }
 
+// An integer for a result in `context.allocator`, with room for the fewest
+// digits core:math/big allows, 3, which an operation grows as it needs. Left to
+// itself core:math/big gives each result 32, about 260 bytes, where nearly every
+// constant uses one, and the semantic arena cannot take the rest back.
+@(private = "file")
+bi_new :: proc() -> Big_Int {
+	r: Big_Int
+	big.internal_int_grow(&r, 0)
+	return r
+}
+
 // Evaluator storage charges every digit an integer holds (eval_memory.odin),
-// and core:math/big gives each result room for 32 whatever it needs. A result
-// built there keeps only the digits it uses; the rest goes back for reuse.
+// and an operation may leave room for more digits than it used. A result built
+// there keeps only the digits it uses; the rest goes back for reuse.
 @(private = "file")
 bi_settle :: proc(c: Value_Storage, r: ^Big_Int) {
 	if is_eval_storage(c) {
@@ -54,7 +65,7 @@ bi_zero :: proc(c: Value_Storage) -> Big_Int {
 bi_clone :: proc(storage: Value_Storage, value: Big_Int) -> Big_Int {
 	context.allocator = storage_allocator(storage)
 	value := value
-	result: Big_Int
+	result := bi_new()
 	big.int_copy(&result, &value, minimize = true)
 	return result
 }
@@ -65,7 +76,7 @@ bi_from_u64 :: proc(c: Value_Storage, v: u64) -> Big_Int { return bi_from_int(c,
 @(private = "file")
 bi_from_int :: proc(c: Value_Storage, v: $T) -> Big_Int where intrinsics.type_is_integer(T) {
 	context.allocator = storage_allocator(c)
-	r: Big_Int
+	r := bi_new()
 	big.int_set_from_integer(&r, v)
 	bi_settle(c, &r)
 	return r
@@ -73,7 +84,7 @@ bi_from_int :: proc(c: Value_Storage, v: $T) -> Big_Int where intrinsics.type_is
 
 bi_pow2 :: proc(c: Value_Storage, power: int) -> Big_Int {
 	context.allocator = storage_allocator(c)
-	r: Big_Int
+	r := bi_new()
 	big.power_of_two(&r, power)
 	bi_settle(c, &r)
 	return r
@@ -81,7 +92,7 @@ bi_pow2 :: proc(c: Value_Storage, power: int) -> Big_Int {
 
 bi_pow :: proc(c: Value_Storage, base, power: int) -> Big_Int {
 	context.allocator = storage_allocator(c)
-	r: Big_Int
+	r := bi_new()
 	big.int_pow_int(&r, base, power)
 	bi_settle(c, &r)
 	return r
@@ -107,7 +118,7 @@ bi_divide_out :: proc(c: Value_Storage, v: Big_Int, factor: int, most: int) -> (
 	result = bi_clone(c, v)
 	for step in ([2]struct{divisor: big.DIGIT, width: int}{{chunk, width}, {big.DIGIT(factor), 1}}) {
 		for count + step.width <= most && !bi_is_zero(result) {
-			quotient: Big_Int
+			quotient := bi_new()
 			remainder, _ := big.int_divmod_digit(&quotient, &result, step.divisor)
 			if remainder != 0 {
 				bi_release(quotient)
@@ -180,7 +191,7 @@ bi_parse_int_literal :: proc(c: Value_Storage, text: string) -> (value: Big_Int,
 bi_atoi :: proc(c: Value_Storage, digits: string, radix: int) -> (Big_Int, bool) {
 	if len(digits) <= 512 {
 		context.allocator = storage_allocator(c)
-		r: Big_Int
+		r := bi_new()
 		err := big.int_atoi(&r, digits, i8(radix))
 		bi_settle(c, &r)
 		return r, err == nil
@@ -228,7 +239,7 @@ bi_binary :: proc(
 ) -> Big_Int {
 	context.allocator = storage_allocator(c)
 	a, b := a, b
-	r: Big_Int
+	r := bi_new()
 	op(&r, &a, &b)
 	bi_settle(c, &r)
 	return r
@@ -249,7 +260,7 @@ bi_unary :: proc(
 ) -> Big_Int {
 	context.allocator = storage_allocator(c)
 	a := a
-	r: Big_Int
+	r := bi_new()
 	op(&r, &a)
 	bi_settle(c, &r)
 	return r
@@ -279,6 +290,7 @@ bi_rem :: proc(c: Value_Storage, a, b: Big_Int) -> Big_Int { return bi_binary(c,
 bi_quo_rem :: proc(c: Value_Storage, a, b: Big_Int) -> (quotient, remainder: Big_Int) {
 	context.allocator = storage_allocator(c)
 	a, b := a, b
+	quotient, remainder = bi_new(), bi_new()
 	bi_school_div(&quotient, &remainder, &a, &b)
 	bi_settle(c, &quotient)
 	bi_settle(c, &remainder)
@@ -337,7 +349,7 @@ bi_school_rem :: proc(dest, a, b: ^Big_Int, allocator := context.allocator) -> b
 bi_shl :: proc(c: Value_Storage, a: Big_Int, count: int) -> Big_Int {
 	context.allocator = storage_allocator(c)
 	a := a
-	r: Big_Int
+	r := bi_new()
 	big.int_shl(&r, &a, count)
 	bi_settle(c, &r)
 	return r
@@ -362,7 +374,7 @@ bi_shr :: proc(c: Value_Storage, a: Big_Int, count: int) -> Big_Int {
 bi_shr_logical :: proc(c: Value_Storage, a: Big_Int, count: int) -> Big_Int {
 	context.allocator = storage_allocator(c)
 	a := a
-	r: Big_Int
+	r := bi_new()
 	big.int_shr(&r, &a, count)
 	// core:math/big clamps the source rather than the result, which leaves a
 	// shift below one 60-bit digit with a stale leading zero digit.
@@ -432,7 +444,7 @@ bi_pattern :: proc(v: Big_Int, bits: int) -> u128 {
 // The value a `bits`-wide two's-complement pattern holds.
 bi_from_pattern :: proc(c: Value_Storage, pattern: u128, bits: int, signed: bool) -> Big_Int {
 	context.allocator = storage_allocator(c)
-	r: Big_Int
+	r := bi_new()
 	if signed {
 		shift := uint(128 - bits)
 		big.int_set_from_integer(&r, i128(pattern << shift) >> shift)

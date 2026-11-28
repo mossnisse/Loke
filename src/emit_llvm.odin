@@ -112,9 +112,6 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	}
 	name_synth_procs(&e)
 	name_witnesses(&e)
-	for id in order {
-		list_package_procs(&e, package_of(c, id))
-	}
 	begin_demand(&e)
 	emit_foreign_declarations(&e)
 	emit_static_locals(&e)
@@ -355,7 +352,7 @@ backend_fail :: proc(e: ^Emitter, message: string) {
 }
 
 // `pkg`'s file-scope variables. Its procedures are written on demand
-// (`list_package_procs`).
+// (`name_package_symbols`).
 @(private = "file")
 emit_package_globals :: proc(e: ^Emitter, pkg: ^Package) {
 	for file in pkg.files {
@@ -371,7 +368,7 @@ emit_package_globals :: proc(e: ^Emitter, pkg: ^Package) {
 	}
 }
 
-// The body of a procedure `list_package_procs` listed.
+// The body of a procedure `name_package_symbols` listed.
 @(private)
 emit_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, literal: ^Expr_Proc) {
 	symbol := symbol_of(e.c, symbol_id)

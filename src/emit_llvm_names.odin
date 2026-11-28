@@ -32,6 +32,9 @@ symbol_name :: proc(e: ^Emitter, id: Symbol_Id) -> string {
 	return "null"
 }
 
+// Names what `pkg` defines, and lists its procedures in the order their
+// bodies are written: generic instances and local procedures included, and
+// neither a template nor a test procedure another build calls.
 @(private)
 name_package_symbols :: proc(e: ^Emitter, pkg: ^Package) {
 	for file in pkg.files {
@@ -45,27 +48,14 @@ name_package_symbols :: proc(e: ^Emitter, pkg: ^Package) {
 							: claim_name(e, llvm_global_name(pkg, identifier_text(e.c, sym.name)))
 					}
 				}
-				// Only a template's instances are named and emitted.
-				if decl_proc_literal(v) != nil && len(v.symbols) > 0 && !symbol_is_template(e.c, v.symbols[0]) {
-					if sym := symbol_of(e.c, v.symbols[0]); sym != nil && sym.exported {
-						e.names[v.symbols[0]] = llvm_external_name(sym.link_name)
-					} else {
-						e.names[v.symbols[0]] = claim_name(e, llvm_proc_name(pkg, v.names[0].text))
-					}
+				if len(v.symbols) > 0 {
+					name_proc(e, pkg, v.symbols[0], decl_proc_literal(v), v.names[0].text)
 				}
 			case ^Item_Impl:
 				for member in v.members {
-					d, is_decl := member.(^Decl)
-					if !is_decl || decl_proc_literal(d) == nil || len(d.symbols) == 0 {
-						continue
+					if d, is_decl := member.(^Decl); is_decl && len(d.symbols) > 0 {
+						name_proc(e, pkg, d.symbols[0], decl_proc_literal(d))
 					}
-					sym := symbol_of(e.c, d.symbols[0])
-					if sym == nil {
-						continue
-					}
-					e.names[d.symbols[0]] = sym.exported \
-						? llvm_external_name(sym.link_name) \
-						: claim_name(e, llvm_proc_name(pkg, qualified_member_name(e, sym)))
 				}
 			case ^Item_Foreign_Block:
 				// design.md "Foreign system": foreign members keep their link names.
@@ -81,27 +71,41 @@ name_package_symbols :: proc(e: ^Emitter, pkg: ^Package) {
 		}
 	}
 	for literal, index in pkg.hoisted_procs {
-		if omitted_with_test(e.c, literal.symbol) {
-			continue
-		}
 		// The index keeps two bodies' same-named local procedures apart.
 		written := "lambda"
 		if sym := symbol_of(e.c, literal.symbol); sym != nil && sym.decl != nil {
 			written = llvm_safe(identifier_text(e.c, sym.name))
 		}
-		e.names[literal.symbol] = claim_name(e, llvm_proc_name(pkg, fmt.aprintf("%s.%d", written, index)))
+		name_proc(e, pkg, literal.symbol, literal, fmt.aprintf("%s.%d", written, index), templates = true)
 	}
 	for instance in pkg.instances {
-		if omitted_with_test(e.c, instance.symbol) {
-			continue
-		}
-		spelled: string
-		if instance.template == INVALID_SYMBOL {
-			spelled = qualified_member_name(e, symbol_of(e.c, instance.symbol))
-		} else {
+		spelled := ""
+		if instance.template != INVALID_SYMBOL {
 			spelled = instance_spelling(e, instance.template, instance.args)
 		}
-		e.names[instance.symbol] = claim_name(e, llvm_proc_name(pkg, spelled))
+		name_proc(e, pkg, instance.symbol, decl_proc_literal(instance.decl), spelled)
+	}
+}
+
+// Names a procedure `spelled`, or an impl member by its qualified name when
+// `spelled` is "", and lists it if it has a body to write. A template has only
+// its instances' bodies, and a generic method of an instantiated `impl` is
+// still one; a local procedure is named as it is. An `@(intrinsic)` is named
+// though nothing is written for it.
+@(private = "file")
+name_proc :: proc(e: ^Emitter, pkg: ^Package, symbol_id: Symbol_Id, literal: ^Expr_Proc, spelled := "", templates := false) {
+	symbol := symbol_of(e.c, symbol_id)
+	// design.md "Test procedures": only a test build calls one.
+	if symbol == nil || literal == nil || !templates && symbol_is_template(e.c, symbol_id) || omitted_with_test(e.c, symbol_id) {
+		return
+	}
+	if symbol.exported {
+		e.names[symbol_id] = llvm_external_name(symbol.link_name)
+	} else {
+		e.names[symbol_id] = claim_name(e, llvm_proc_name(pkg, spelled != "" ? spelled : qualified_member_name(e, symbol)))
+	}
+	if literal.body != nil && !compile_time_only_procedure(e.c, symbol) {
+		list_proc(e, symbol_id, literal)
 	}
 }
 

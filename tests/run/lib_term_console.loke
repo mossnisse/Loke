@@ -68,8 +68,8 @@ invalid :: proc(event: Result(term.Key_Event, io.Error)) {
 	case .err(error):
 		if (!io.is(error, .Invalid_Data) || io.operation_of(error) != .Read_Key ||
 			io.native_code_of(error) != 0) {
-				panic("wrong malformed key error");
-			}
+			panic("wrong malformed key error");
+		}
 		fmt.println(error);
 	}
 }

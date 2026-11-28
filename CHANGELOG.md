@@ -362,6 +362,14 @@ checklist.
 
 ### Changed
 
+- `lokec -fmt` indents the later values of a statement wrapped after a comma, as in `x, y :=`
+  over `1,` and `2;`, one level deeper, where the last went back to the statement's level. A
+  block after a header or signature that spans lines, `if (a &&` over `b) {`, indents from the
+  line its statement began on, so its `}` lines up with the `if`; its contents went one level
+  deeper than the header's last line, and its `}` sat there too
+  ([Formatting](docs/comments.md#formatting)).
+- Compile-time integers start with room for 3 digits rather than 32, which lowers an `-emit-ll`
+  run's peak memory by about 2 MB: 91 MB for `bench/dense.loke`, from 93.
 - The default allocator takes `malloc`, `realloc`, and `free` for an alignment up to 16, which
   `malloc` already gives on x64 Windows, and `_aligned_malloc` only above it, as a
   `Simd(f32, 8)` needs. A dynamic array grown to 100 elements 200,000 times takes 107 ms at

@@ -77,9 +77,9 @@ volume_length :: proc(path: string_view) -> int {
 		(bytes[5] | u8(0x20)) == u8('n') &&
 		(bytes[6] | u8(0x20)) == u8('c') &&
 		(bytes.len() == 7 || bytes[7] == u8('\\'))) {
-			if (bytes.len() == 7) { return 0; }
-			at = 8;
-		}
+		if (bytes.len() == 7) { return 0; }
+		at = 8;
+	}
 	server := next_separator(bytes, at);
 	if (server == at || server == bytes.len()) { return 0; }
 	share := next_separator(bytes, server + 1);

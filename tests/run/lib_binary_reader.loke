@@ -23,29 +23,29 @@ U64_MAX :: ~u64(0);
 // reader still stands.
 refused :: proc(name: string_view, error: binary.Error, r: binary.Reader,
 	before: binary.Reader, code: binary.Code, length: u64) {
-		if (error.code != code) { fail(name, "code", error.code, code); }
-		if (error.length != length) { fail(name, "length", error.length, length); }
-		if (error.offset != r.offset()) { fail(name, "offset", error.offset, r.offset()); }
-		if (r.offset() != before.offset() || r.remaining() != before.remaining()) {
-			fail(name, "moved", r.offset(), before.offset());
-		}
+	if (error.code != code) { fail(name, "code", error.code, code); }
+	if (error.length != length) { fail(name, "length", error.length, length); }
+	if (error.offset != r.offset()) { fail(name, "offset", error.offset, r.offset()); }
+	if (r.offset() != before.offset() || r.remaining() != before.remaining()) {
+		fail(name, "moved", r.offset(), before.offset());
 	}
+}
 
 expect_failure :: proc(name: string_view, outcome: Result($T, binary.Error), r: binary.Reader,
 	before: binary.Reader, code: binary.Code, length: u64) {
-		switch (outcome) {
-		case .ok(_): fail(name, "was accepted");
-		case .err(error): refused(name, error, r, before, code, length);
-		}
+	switch (outcome) {
+	case .ok(_): fail(name, "was accepted");
+	case .err(error): refused(name, error, r, before, code, length);
 	}
+}
 
 expect_status_failure :: proc(name: string_view, outcome: Status(binary.Error), r: binary.Reader,
 	before: binary.Reader, code: binary.Code, length: u64) {
-		switch (outcome) {
-		case .ok: fail(name, "was accepted");
-		case .err(error): refused(name, error, r, before, code, length);
-		}
+	switch (outcome) {
+	case .ok: fail(name, "was accepted");
+	case .err(error): refused(name, error, r, before, code, length);
 	}
+}
 
 // ---- fields
 
