@@ -1,0 +1,39 @@
+// design.md "Materialization": an ordinary use of a constant is substituted
+// with no storage involved. A field or element over the by-value limit is
+// copied out of the constant's value, which once failed in the backend with
+// "a resolved place has no storage".
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+Inner :: struct { f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17: f64 }
+Outer :: struct { x: int, inner: Inner }
+Wrap :: struct { a: int, inner: Inner }
+Pair :: struct { a, b: Inner }
+Bits :: struct { words: [17]u64 }
+
+P :: Outer{x = 1, inner = Inner{f1 = 1, f17 = 17}};
+ROWS :: [2]Inner{Inner{f1 = 3}, Inner{f17 = 4}};
+PAIR :: Pair{a = Inner{f1 = 5}, b = Inner{f17 = 6}};
+ZERO :: Outer{};
+
+main :: proc() {
+	d := P.inner;
+	fmt.println(d.f1, d.f17);
+	d = ROWS[1];
+	fmt.println(d.f1, d.f17);
+	z := ZERO.inner;
+	fmt.println(z.f1, z.f17);
+
+	w := Wrap{a = 2, inner = P.inner};
+	fmt.println(w.a, w.inner.f17);
+	rows := [2]Inner{P.inner, ROWS[0]};
+	fmt.println(rows[0].f17, rows[1].f1);
+
+	bits := unsafe.transmute(Bits, P.inner);
+	fmt.println(bits.words[0] == unsafe.transmute(u64, 1.0), bits.words[16] == unsafe.transmute(u64, 17.0));
+
+	a, b := PAIR;
+	fmt.println(a.f1, b.f17);
+}

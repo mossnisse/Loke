@@ -358,6 +358,11 @@ emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := fa
 	if entry := materialization_of(e.c, expr); entry != nil {
 		return entry.name
 	}
+	// Any other use of a named constant is substituted, so there is no storage
+	// to name: a copy of a large field reads it out of the value itself.
+	if constant_symbol_of(e.c, expr) != INVALID_SYMBOL {
+		return value_address(e, as_type, const_operand(e, expr_base(expr).const_value, as_type))
+	}
 	#partial switch v in expr {
 	case ^Expr_Ident:
 		// A default argument selecting from a parameter to its left.

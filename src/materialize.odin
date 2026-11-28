@@ -19,7 +19,6 @@ Materialized :: struct {
 }
 
 // The symbol directly named by a constant expression.
-@(private = "file")
 constant_symbol_of :: proc(c: ^Compiler, e: Expr) -> Symbol_Id {
 	base := expr_base(e)
 	if base == nil || !base_is_const(base) {

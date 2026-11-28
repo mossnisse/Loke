@@ -1126,6 +1126,11 @@ checklist.
   ([Maps](docs/design.md#maps)). It read only the low word, so
   keys that differed only in the high word hashed alike, and inserting `n` of them into a map
   probed quadratically: 80000 keys `u128(i) << 64` took 5.7 s, and now take 0.06 s.
+- A field or element of a named constant that is over the by-value limit is copied out of it,
+  as `d := P.inner;` or `Wrap{inner = P.inner}` do
+  ([Materialization](docs/design.md#materialization)). The compiler stopped with `L0405`,
+  "a resolved place has no storage", and no source location: for a field over 4096 bytes in
+  0.10.0, and over 128 bytes since that limit was lowered.
 
 ## [0.10.0] - 2026-11-16
 
