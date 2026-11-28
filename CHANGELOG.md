@@ -366,7 +366,10 @@ checklist.
   over `1,` and `2;`, one level deeper, where the last went back to the statement's level. A
   block after a header or signature that spans lines, `if (a &&` over `b) {`, indents from the
   line its statement began on, so its `}` lines up with the `if`; its contents went one level
-  deeper than the header's last line, and its `}` sat there too
+  deeper than the header's last line, and its `}` sat there too. That holds for a header that
+  begins inside a block opened on its line, `if (a) { if (b &&`, and across a result list that
+  opens on the line closing the parameters. A literal's `{` on a continued line indents its
+  items from that line, as a `(` does; they sat at the statement's level, and its `}` above it
   ([Formatting](docs/comments.md#formatting)).
 - Compile-time integers start with room for 3 digits rather than 32, which lowers an `-emit-ll`
   run's peak memory by about 2 MB: 91 MB for `bench/dense.loke`, from 93.

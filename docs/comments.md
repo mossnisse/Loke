@@ -3772,7 +3772,9 @@ with it, so a call to it is as unlikely through the dispatch as without one.
   a struct, enum, or literal holds none (grammar.md "Records"). A block after a
   header that spans lines, `if (a &&` over `b) {`, indents from the line its
   statement began on, as a `where` clause's `{` does, so its `}` lines up with
-  the `if`. A file-scope `when` body stays at column zero when written there, as
+  the `if`; a statement begun inside a block opened on the same line, as in
+  `if (a) { if (b &&`, began at that block's depth. A literal's `{` on a
+  continued line indents from that line, as a `(` does. A file-scope `when` body stays at column zero when written there, as
   `core/`'s long platform blocks are.
 - **Spacing between tokens** is one space after a comma, around `::`, `:=`,
   assignment, comparison, logical, range, and arrow operators, and none inside

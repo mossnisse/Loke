@@ -139,8 +139,9 @@ Layout :: struct {
 	indent:     int,
 	continued:  bool,
 	// The indentation of the statement whose bracket, opened on an earlier
-	// line, the current line closed; -1 when it closed none. A `{` after it
-	// indents from there, as after `if (a &&` and `b) {`.
+	// line, the current line closed; -1 when it closed none. A bracket after
+	// it belongs to that statement, and a `{` indents from there, as after
+	// `if (a &&` and `b) {` or a result list after `b: int) -> (`.
 	resumed:    int,
 	// For each token, whether it is a `{` holding statements.
 	statements: []bool,
@@ -303,17 +304,25 @@ write_token :: proc(l: ^Layout, token: Token, statements: bool) {
 	case .Semicolon:
 		l.clause = .None
 	case .Lparen, .Lbracket, .Lbrace:
-		// Brackets opened together on one line indent their contents once, and a
-		// `{` indents from the line its statement began on, which a `where`
-		// clause's `{` and a header's `b) {` are not.
+		// The statement began on a line this one continues or closed a bracket
+		// of, or in a block opened earlier on this line, as the inner `if` of
+		// `if (a) { if (b &&` does.
 		from := l.continued ? l.indent - 1 : l.indent
-		if token.kind == .Lbrace && l.resumed >= 0 {
+		if l.resumed >= 0 {
 			from = l.resumed
 		}
-		inner := token.kind == .Lbrace ? from + 1 : l.indent + 1
-		if len(l.opens) > 0 && l.opens[len(l.opens) - 1].line == l.line {
-			inner = l.opens[len(l.opens) - 1].inner
+		top: Open
+		together := len(l.opens) > 0 && l.opens[len(l.opens) - 1].line == l.line
+		if together {
+			top = l.opens[len(l.opens) - 1]
+			from = top.kind == .Lbrace ? top.inner : top.from
 		}
+		// Brackets opened together on one line indent their contents once. A
+		// block indents from the line its statement began on, which a `where`
+		// clause's `{` and a header's `b) {` are not; a literal, like a `(`,
+		// from its own line.
+		block := token.kind == .Lbrace && (statements || l.clause == .Where || l.resumed >= 0)
+		inner := together ? top.inner : block ? from + 1 : l.indent + 1
 		if token.kind == .Lbrace && len(l.opens) == 0 && flat_when(l, token) {
 			inner = 0
 		}
