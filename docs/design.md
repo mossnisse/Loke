@@ -8732,7 +8732,7 @@ valid across a call that writes, reads, or borrows it again, as it does beside
 another thread's; what one body does to the variable by name is still checked.
 
 ```loke
-@(synchronized) console: Console;   // file scope; `Console` serializes its own writes
+@(synchronized) console: Console;   // file scope; `Console` owns no storage and serializes its writes
 
 handle :: proc() -> ^mut Console { return &mut console; }
 
@@ -8740,6 +8740,29 @@ first := handle();
 second := handle();             // allowed: no write of `console` where `first` is live
 first.put("a");
 second.put("b");
+```
+
+The vouching covers each access, not how long storage lasts. A call that may
+write the variable still ends a borrow of a
+[managed](#managed-values-and-storage) part of it, or of anything inside one,
+such as a dynamic array's elements or a string's bytes: the write may release
+that storage, and no lock keeps a borrow on the same thread valid across it. A
+borrow of the variable's other bytes, or of what a pointer or view stored in it
+names, is not ended, and a call that only reads the variable ends none.
+
+```loke
+Recent :: struct { count: int, lines: [dynamic]string }
+
+@(synchronized) recent: Recent;
+
+forget :: proc() { recent.lines.clear(); recent.lines.shrink(); }
+
+n := &mut recent.count;
+forget();                       // allowed: `count` is the variable's own bytes
+n^ += 1;
+last := &recent.lines[0];
+forget();                       // ERROR: `recent` cannot be modified by `forget` here
+fmt.println(last^);
 ```
 
 The write effect also warns about likely data races. Passing a named procedure that
@@ -11661,11 +11684,11 @@ checked](#what-is-not-checked). A constant holding a synchronized field is never
 
 On a variable it says that the package vouches for every access to the variable
 and through the carriers stored in it, so a call that writes or reads it
-conflicts with no borrow of it, a spawned entry's write to it is not reported as
-a likely race (see [Global write effects](#global-write-effects) for both), and
-a `parallel` block's tasks may use it (see [Globals while tasks
-run](#globals-while-tasks-run)). Since no variable is [public](#public), only
-the declaring package reaches one directly.
+conflicts with no borrow of it but one of storage it owns, a spawned entry's
+write to it is not reported as a likely race (see [Global write
+effects](#global-write-effects) for both), and a `parallel` block's tasks may
+use it (see [Globals while tasks run](#globals-while-tasks-run)). Since no
+variable is [public](#public), only the declaring package reaches one directly.
 
 `sync.Atomic(T).value`, `thread.Mutex(T).value`, and `thread.Monitor(T).value`
 are synchronized, and so are the variables through which `core:log` publishes

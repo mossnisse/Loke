@@ -101,12 +101,44 @@ reset_ends_root :: proc(root: Prov_Root, event: Prov_Event) -> bool {
 	return region_is_empty(root.region) || regions_may_overlap(root.region, event.region)
 }
 
+// Whether an `Access` reaches what `loan` borrows: an overlapping place of its
+// root, which one that only releases what the root owns must also be part of.
+access_reaches :: proc(graph: ^Flow_Graph, loan: Prov_Loan, event: Prov_Event) -> bool {
+	return loan.root == event.root && paths_overlap(loan.path, event.path) &&
+	       (!event.owned_only || loan_borrows_owned_storage(graph, loan))
+}
+
+// design.md "Global write effects": whether `loan` is of storage its root owns
+// outside itself, or of a value that owns some, which a write of the root may
+// release. The loan's path is followed while it stays in the root's own bytes,
+// through fields, variants, and fixed array elements. Where that ends, a managed
+// value is an owner or holds one, and any other names nothing the root owns,
+// being plain bytes of it or what a carrier stored in it points to.
 @(private = "file")
-access_conflicts :: proc(loan: Prov_Loan, event: Prov_Event) -> bool {
-	if loan.root != event.root || !paths_overlap(loan.path, event.path) {
-		return false
+loan_borrows_owned_storage :: proc(graph: ^Flow_Graph, loan: Prov_Loan) -> bool {
+	c := graph.k.c
+	sym := symbol_of(c, graph.roots[int(loan.root)].symbol)
+	if sym == nil {
+		return true
 	}
-	return event.access != .Read || loan.mutable
+	current := sym.type
+	for step in loan.path {
+		kind := underlying_kind(c, current)
+		if kind != .Struct && kind != .Union && kind != .Array || shared_payload_type(c, current) != INVALID_TYPE {
+			break
+		}
+		next, named := prov_type_along(c, current, {step})
+		if named == 0 {
+			break
+		}
+		current = next
+	}
+	return type_is_managed(c, current)
+}
+
+@(private = "file")
+access_conflicts :: proc(graph: ^Flow_Graph, loan: Prov_Loan, event: Prov_Event) -> bool {
+	return access_reaches(graph, loan, event) && (event.access != .Read || loan.mutable)
 }
 
 @(private = "file")
@@ -127,7 +159,7 @@ check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use
 		it := live_loans(state, live)
 		for slot, index in next_live_loan(&it) {
 			loan := graph.loans[index]
-			if !access_conflicts(loan, event) || event.access == .Read && graph.prov_slots[slot].read_only_hold {
+			if !access_conflicts(graph, loan, event) || event.access == .Read && graph.prov_slots[slot].read_only_hold {
 				continue
 			}
 			state.diagnostic_precision |= state.precision[slot]
@@ -616,6 +648,13 @@ report_borrow_conflict :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov
 		)
 	}
 	add_borrow_notes(state, root, loan, later)
+	if event.owned_only {
+		add_notef(
+			k.c, root.span,
+			"%s is `@(synchronized)`, which covers each access to it but not how long the storage it owns lasts, and the write may release that storage",
+			root_label(root),
+		)
+	}
 	note_last_use_move(k.c, event.verb)
 }
 

@@ -118,3 +118,75 @@ count_through_a_slot :: proc() -> int {
 	counter := Counter{};
 	return across_vouched_calls((dyn Shape)(&counter));
 }
+
+// The vouching covers each access, not how long the storage the variable owns
+// lasts. A call that writes one still ends a borrow of a managed part of it, or
+// of anything inside one, since the write may release that storage. Its plain
+// bytes, and what a view stored in it names, stay borrowed across the call, and
+// a call that only reads it releases nothing.
+Cell :: struct { n: int, name: string }
+Store :: struct { count: int, items: [dynamic]int, cells: [4]Cell, view: []int }
+@(synchronized) store: Store;
+@(synchronized) title: string;
+
+store_release :: proc() { store.items.clear(); store.items.shrink(); store.count += 1; }
+store_count :: proc() -> int { return store.count + store.items.len(); }
+store_handle :: proc() -> ^mut Store { return &mut store; }
+retitle :: proc() { title = "another title"; }
+impl Store { all :: proc(self: ^) -> []int { return self.items; } }
+
+store_in_place :: proc() -> int {
+	n := &mut store.count;
+	cell := &mut store.cells[1].n;
+	view := store.view;
+	store_release();
+	n^ += 1;
+	cell^ += 1;
+	return view.len();
+}
+store_beside_a_read :: proc() -> int {
+	p := &mut store.items[0];
+	p^ += store_count();
+	return p^;
+}
+store_elements :: proc() -> int {
+	view: []int = store.items;
+	store_release();
+	return view[0];
+}
+store_element :: proc() -> int {
+	p := &store.items[0];
+	store_release();
+	return p^;
+}
+store_whole :: proc() -> int {
+	whole := &mut store;
+	store_release();
+	return whole.count;
+}
+store_through_a_handle :: proc() -> int {
+	view: []int = store_handle().items;
+	store_release();
+	return view[0];
+}
+store_through_a_method :: proc() -> int {
+	view := store.all();
+	store_release();
+	return view[0];
+}
+store_managed_field :: proc() -> int {
+	name := &store.cells[1].name;
+	store_release();
+	return name.len();
+}
+store_bytes :: proc() -> int {
+	view: string_view = title;
+	retitle();
+	return view.len();
+}
+store_two_handles :: proc() -> int {
+	first := store_handle();
+	second := store_handle();
+	first.count += 1;
+	return second.count;
+}

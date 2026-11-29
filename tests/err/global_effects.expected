@@ -31,3 +31,27 @@ L0512
 L0512
 @110:12
 `plain` cannot be modified by `plain_handle` here: a mutable pointer of it is still in use
+L0512
+@154:2
+`store` cannot be modified by `store_release` here: a read-only slice of it is still in use
+L0512
+@159:2
+`store` cannot be modified by `store_release` here: a read-only pointer of it is still in use
+L0512
+@164:2
+`store` cannot be modified by `store_release` here: a mutable pointer of it is still in use
+L0512
+@169:2
+`store` cannot be modified by `store_release` here
+L0512
+@174:2
+`store` cannot be modified by `store_release` here: a read-only borrow of it is still in use
+L0512
+@179:2
+`store` cannot be modified by `store_release` here: a read-only pointer of it is still in use
+L0512
+@184:2
+`title` cannot be modified by `retitle` here: a read-only string view of it is still in use
+L0512
+@189:12
+`store` cannot be modified by `store_handle` here: a mutable pointer of it is still in use

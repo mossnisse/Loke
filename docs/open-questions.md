@@ -14,17 +14,6 @@ audit](nondeterminism-audit.md). The language design reviews of 2026-10-03 and
 
 ## Provenance architecture
 
-The review of `b8499982` left one follow-up to the
-[synchronized variable exemption](design.md#global-write-effects).
-
-- **Preserve the lifetime of interior borrows.** A caller can hold one mutex
-  across borrowing a slice of a synchronized dynamic array, calling a helper
-  that shrinks the array, and using the slice. All accesses are serialized.
-  If shrinking relocates or releases the allocation, the earlier slice loses
-  its backing storage. The compiler accepts the call today. How should the
-  write effect preserve that lifetime check while still allowing multiple
-  handles to the fieldless standard logger?
-
 A review of the root and region provenance checker on 2026-11-01 asked where its
 special cases come from, and which generalizations would remove classes of them
 rather than instances. One slot vector per root and per-block region sets were
@@ -372,19 +361,6 @@ about the attribute are open:
   checking every write to the field. A program whose record holds both a queue
   it sends from and an arena's owners should decide it.
 
-## What a file-scope `when` waits on
-
-[when statement](design.md#when-statement) makes a condition that calls
-`is_copyable` wait while any pending branch in its package or one it imports
-holds a lifecycle hook, whatever type the hook's block is for. So
-`is_copyable(int)` in one package waits on `impl H { d :: hook(drop) ... }` in a
-`when` of a package it imports, and is an error when that `when` stalls, though
-no hook of `H` could change the answer. The same coarseness applies to a member
-whose receiver the walk cannot type, which waits on any pending block declaring
-a member of that name. Narrowing either needs a rule for which subjects a block
-may extend: the subject is a type expression that may itself wait, alias
-another, or be generic. Found on 2026-11-07 while reviewing `6017278d`.
-
 ## Compile-time code generation
 
 The current language evaluates ordinary procedures at compile time, treats
@@ -613,10 +589,6 @@ when a program wants methods on a family of shapes.
 
 What [Parametric aliases](design.md#parametric-aliases) left open:
 
-- **The alias's spelling in diagnostics.** A message names a type by its
-  expansion, so `Io_Result(int)` reads `Result(int, Io_Error)`. Keeping the
-  written spelling needs the syntax a type came from wherever a message names
-  one, since the interned type is shared with every other spelling of it.
 - **An `impl` over an alias's applications.** `impl Io_Result($T)` is `L0746`.
   Read as `impl Result($T, Io_Error)`, its pattern would take names from the
   alias's package and the `impl`'s at once, which generic `impl` installation

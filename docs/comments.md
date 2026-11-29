@@ -227,6 +227,22 @@ is still checked: there the package is reading its own code, and the ordinary
 rule costs nothing. A copy hook still may not write one, since that rule is about
 how many copies run, not about borrows.
 
+The exemption stops at storage the variable owns. A package's lock orders the
+accesses of different threads; it cannot keep a slice of a synchronized dynamic
+array valid across a call, on the same thread and under the same lock, that
+shrinks or grows the array. Before, such a call was accepted and the slice read
+released memory. So a call that may write the variable still ends a borrow of a
+managed part of it or of anything inside one. The test is the borrowed place's
+type and not the variable's: a pointer to the whole of a record that holds a
+buffer reaches the buffer, so it is ended, while one to a counter beside the
+buffer is not. That keeps what the exemption was added for, since the standard
+logger has no fields and the published provider is a view. A sink that keeps a
+buffer in a synchronized variable and is reached again through its own handle
+is rejected, and should be: the second handle may reallocate the buffer the
+first is writing. Storage a pointer or view in the variable names is not the
+variable's to release, and stays vouched for. Refusing the exemption to every
+variable of a managed type would be simpler and would reject the counter too.
+
 ### Foreign threads attach as they enter
 
 A thread Loke did not start, such as an audio library's device thread, calls
@@ -1022,6 +1038,25 @@ branch may declare it. A typo there keeps its diagnostic at its declaration, not
 as an unanswerable condition. It also means that binding forms the walk fails to
 recognize cost only a wait on a branch declaring that very name, never a false
 error on a name no branch mentions.
+
+`is_copyable` waits while any pending branch, in its package or one it
+imports, holds a lifecycle hook, whatever type the hook's block extends; a
+member whose receiver the walk cannot type waits on any pending block that
+declares that name. Narrowing either was considered and declined. Which types
+a block's hooks can change depends on what its subject denotes, and the subject
+is a type expression that may itself wait on a pending branch, alias another
+type, or be generic, so a narrower wait needs a second walk resolving subjects,
+with its own rule for when they wait. What it would accept is small. A wait on
+a branch that is later selected, such as one on `LOKE_OS`, costs one round. A
+wait on another package's branch becomes an error only when that branch
+stalls, which is already an error of its own, so the narrower rule would remove
+a second diagnostic, not accept a program. What remains is a cycle through the
+branch holding the hook: the condition's own branch, as in `when
+(is_copyable(int)) { impl H { d :: hook(drop) ... } }`, or a branch whose
+condition reads what the first one selects. Each is reported as waiting on a
+hook (L0389), and is written without the cycle by selecting on what decides the
+type, a build constant or configuration key, rather than on its copyability,
+or, for a generic, by a `where` bound on the hook.
 
 ### Build-selected services and explicit runtime state
 
@@ -1859,10 +1894,19 @@ applications is left out for now: generic `impl` installation matches a written
 pattern in the `impl`'s scope, and an alias's pattern needs the alias's scope
 for its body and the `impl`'s for its arguments.
 
-Diagnostics and `typeid` names spell the expansion. A type is interned once,
-whatever spelling reached it, so keeping the alias's name would need the written
-syntax at every message; that is left open in
-[Parametric aliases](open-questions.md#parametric-aliases).
+Diagnostics and `typeid` names spell the expansion, and that is settled, not
+left for later. A type is interned once, whatever spelling reached it, so
+keeping the alias's name would mean carrying the written syntax beside the type
+through every check that may end in a message: initialization, arguments,
+overloads, returns, inference. A message would then name one type two ways
+depending on the route that reached it, while `typeid`, reflection, and
+printing name it one way. The expansion costs little. It is the alias's body
+with the arguments written in, so it is no longer than the body, and it shows
+what the alias hides, which is often what a mismatch is about: `cannot
+initialise string with Result(int, Io_Error)` names the error type a caller
+must handle. Clang keeps both spellings, `'X' (aka 'Y')`, for C++ typedefs
+whose expansions can run to pages of template arguments; an alias here cannot
+grow that way.
 
 The bundled packages do not declare one. `core:io` and eleven others spell
 `Result(T, Error)` in full, 51 times in their interface files, 17 of them in

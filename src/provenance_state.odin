@@ -365,6 +365,9 @@ Prov_Event :: struct {
 	// access when it starts (`prov_reserve_place`). A conflict with the read is
 	// reported as one with that access. `Read` reserves nothing.
 	starts:  Access_Kind,
+	// `Access`: a call's write of a `@(synchronized)` variable, which conflicts
+	// only with a loan of storage the variable owns (`loan_borrows_owned_storage`).
+	owned_only: bool,
 	// `Retain`: the destination's storage kind; `verb` names it.
 	retain: Retain_Kind,
 	span:    Span,

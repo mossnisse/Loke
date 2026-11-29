@@ -1380,7 +1380,7 @@ event_loans :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) -> []int
 			break
 		}
 		for index in root_loans(state, event.root) {
-			if paths_overlap(graph.loans[index].path, event.path) {
+			if access_reaches(graph, graph.loans[index], event) {
 				append(&state.released_indices, index)
 			}
 		}

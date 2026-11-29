@@ -280,6 +280,20 @@ checklist.
   check for a use after a move read the right operand first, so `xs[take(move(t))] += t.n`
   compiled and read `t` after it was moved. It is now `L0500`, as `t.n += weigh(move(t))` is.
   Upgrade by reading the value into a local before the statement.
+- A call that may write a `@(synchronized)` variable ends a borrow of storage the variable owns
+  ([Global write effects](docs/design.md#global-write-effects)). Such a call conflicted with no
+  borrow of the variable, so a slice of a synchronized dynamic array stayed in use across a call
+  that shrank or grew the array, and read released memory. A borrow of a managed part of the
+  variable, or of anything inside one, that is live across the call is now `L0512`; a borrow of
+  its other bytes, or of what a pointer or view stored in it names, is still allowed, as is any
+  borrow across a call that only reads the variable. Upgrade by taking the borrow after the
+  call, or by copying what is needed out before it:
+
+  ```
+  @(synchronized) lines: [dynamic]string;
+  last := &lines[0]; trim(); fmt.println(last^);    // before: `trim` writes `lines`
+  trim(); last := &lines[0]; fmt.println(last^);    // after
+  ```
 
 ### Added
 

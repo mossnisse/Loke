@@ -781,6 +781,10 @@ prov_effect_call :: proc(
 		for global in writes {
 			if prov_effect_is_access(graph, global) {
 				prov_access(graph, prov_root_for_symbol(graph, global), nil, .Invalidate, span, name)
+			} else if !prov_effect_may_release(graph, global) {
+				continue
+			} else if root := prov_root_for_symbol(graph, global); root != NO_ROOT {
+				prov_emit(graph, Prov_Event{kind = .Access, root = root, access = .Invalidate, owned_only = true, span = span, verb = name})
 			}
 		}
 	}
@@ -804,6 +808,17 @@ prov_effect_call :: proc(
 prov_effect_is_access :: proc(graph: ^Flow_Graph, global: Symbol_Id) -> bool {
 	sym := symbol_of(graph.k.c, global)
 	return sym == nil || !sym.synchronized && !(graph.task_effects && sym.duration == .Thread_Local)
+}
+
+// design.md "Global write effects": whether a settled write of `global`, which
+// is no access, may still release storage a borrow is of. The package of a
+// `@(synchronized)` variable vouches for each access to it, not for how long
+// what it owns lasts, so the write ends the loans of that storage
+// (`loan_borrows_owned_storage`).
+@(private = "file")
+prov_effect_may_release :: proc(graph: ^Flow_Graph, global: Symbol_Id) -> bool {
+	sym := symbol_of(graph.k.c, global)
+	return sym != nil && sym.synchronized && type_is_managed(graph.k.c, sym.type)
 }
 
 // A task of a pooled block: the procedure that runs it, and how diagnostics
