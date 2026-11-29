@@ -842,7 +842,8 @@ Keep these contracts:
   (`thread_fact_bodies`): what a body with a block calls, what a task runs,
   each `thread_local` owner's drop hooks, each body naming a global it could
   lend, and everything those call, since a summary settles over its callees'.
-  A reader of `reach` or `use` goes through `thread_body_summary` or
+  Only those bodies settle (`part_fixpoint_make`'s `settled`), so a body left
+  out keeps empty summaries. A reader of `reach` or `use` goes through `thread_body_summary` or
   `thread_part_summary`, which stop the compiler at a body left out: read as
   it is, such a body would reach and use nothing, and a data race would be
   accepted. A compiler built with `-define:LOKE_RECHECK_PROVENANCE=true` also

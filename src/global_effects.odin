@@ -450,13 +450,15 @@ proc_parameter_type :: proc(c: ^Compiler, proc_type: Type_Id, index: int) -> Typ
 	return info.parameters[index]
 }
 
-// A body fixed point visits the latest woken body first. Every body is
-// queued, to be visited first to last.
+// A body fixed point visits the latest woken body first. Every body in
+// `settled`, every one when nil, is queued, to be visited first to last.
 @(private)
-body_queue_make :: proc(count: int) -> Worklist {
+body_queue_make :: proc(count: int, settled: []bool = nil) -> Worklist {
 	queue := worklist_make(count, context.temp_allocator, latest_first = true)
 	for index := count - 1; index >= 0; index -= 1 {
-		worklist_wake(&queue, index)
+		if settled == nil || settled[index] {
+			worklist_wake(&queue, index)
+		}
 	}
 	return queue
 }
@@ -472,14 +474,20 @@ Part_Fixpoint :: struct {
 	queue:   Worklist,
 }
 
+// `settled` says which bodies take part, every one when nil; it must be closed
+// under the parts and closing parts of those it holds (`thread_fact_bodies`).
+// One left out is never visited, so its summaries stay empty.
 @(private)
-part_fixpoint_make :: proc(c: ^Compiler, parts: [][]Call_Part) -> Part_Fixpoint {
+part_fixpoint_make :: proc(c: ^Compiler, parts: [][]Call_Part, settled: []bool = nil) -> Part_Fixpoint {
 	closing := make([][]Call_Part, len(parts), context.temp_allocator)
 	readers := make([][dynamic]int, len(parts), context.temp_allocator)
 	for &list in readers {
 		list = make([dynamic]int, context.temp_allocator)
 	}
 	for index in 0 ..< len(parts) {
+		if settled != nil && !settled[index] {
+			continue
+		}
 		closing[index] = closing_parts(c, index)
 		for part in parts[index] {
 			append(&readers[part.body], index)
@@ -488,7 +496,7 @@ part_fixpoint_make :: proc(c: ^Compiler, parts: [][]Call_Part) -> Part_Fixpoint 
 			append(&readers[part.body], index)
 		}
 	}
-	return {closing, readers, body_queue_make(len(parts))}
+	return {closing, readers, body_queue_make(len(parts), settled)}
 }
 
 @(private)

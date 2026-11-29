@@ -102,6 +102,9 @@ compute_thread_summaries :: proc(k: ^Checker) {
 		recheck_thread_facts(k, facts)
 	}
 	for body, index in facts {
+		if !program.thread_bodies[index] {
+			continue
+		}
 		whole, own := &program.whole[index], &program.own[index]
 		whole.reach = slice.clone(body.whole_reach.list[:], c.semantic_allocator)
 		whole.use = body.whole_use
@@ -297,13 +300,16 @@ handle_call_regions :: proc(c: ^Compiler, call: ^Effect_Call) {
 	}
 }
 
-// `built` says which bodies have facts, every one when nil: a body with facts
-// reads only those of bodies that have them (`thread_fact_bodies`).
+// `built` says which bodies have facts and settle, every one when nil: a body
+// with facts reads only those of bodies that have them (`thread_fact_bodies`).
 @(private = "file")
 settle_thread_facts :: proc(c: ^Compiler, facts: []Thread_Body, built: []bool) {
 	program := &c.effect_program
 	parts := make([][]Call_Part, len(facts), context.temp_allocator)
 	for &body, index in facts {
+		if built != nil && !built[index] {
+			continue
+		}
 		list := make([dynamic]Call_Part, 0, len(body.calls), context.temp_allocator)
 		for each in body.parts {
 			append(&list, ..each)
@@ -322,7 +328,7 @@ settle_thread_facts :: proc(c: ^Compiler, facts: []Thread_Body, built: []bool) {
 			body.regions = make([]Region_Set, len(summary.called), context.temp_allocator)
 		}
 	}
-	settle := part_fixpoint_make(c, parts)
+	settle := part_fixpoint_make(c, parts, built)
 	for index in worklist_pop(&settle.queue) {
 		body := &facts[index]
 		grew := false
