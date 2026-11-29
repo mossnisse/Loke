@@ -1,0 +1,28 @@
+package main;
+import "core:fmt";
+
+// Map inserts and lookups with integer keys: N inserts of scrambled keys, then
+// 2N lookups of which half hit.
+
+N :: 4_000_000;
+
+mix :: proc(i: u64) -> u64 {
+	z := i *% 0x9E3779B97F4A7C15;
+	z = (z ~ (z >> uint(30))) *% 0xBF58476D1CE4E5B9;
+	z = (z ~ (z >> uint(27))) *% 0x94D049BB133111EB;
+	return z ~ (z >> uint(31));
+}
+
+main :: proc() {
+	m: map[u64]u64 = {};
+	foreach (i in 0 ..< N) { m[mix(u64(i))] = u64(i); }
+	hits := 0;
+	sum := u64(0);
+	foreach (i in 0 ..< 2 * N) {
+		if (case .some(v) = m.lookup_value(mix(u64(i)))) {
+			hits += 1;
+			sum +%= v;
+		}
+	}
+	fmt.println(m.len(), hits, sum);
+}

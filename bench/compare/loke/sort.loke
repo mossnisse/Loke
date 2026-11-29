@@ -1,0 +1,22 @@
+package main;
+import "core:fmt";
+import "core:slice";
+
+// Sorting 10 million pseudo-random 64-bit integers with the standard library.
+
+N :: 10_000_000;
+
+main :: proc() {
+	data := make([dynamic]u64, N);
+	x := u64(88172645463325252);
+	foreach (i in 0 ..< N) {
+		x = x ~ (x << uint(13));
+		x = x ~ (x >> uint(7));
+		x = x ~ (x << uint(17));
+		data[i] = x;
+	}
+	slice.sort(data[mut :]);
+	acc := u64(0);
+	foreach (i in 0 ..< N) { acc = acc *% 31 +% data[i]; }
+	fmt.println(slice.is_sorted(data[:]), acc);
+}

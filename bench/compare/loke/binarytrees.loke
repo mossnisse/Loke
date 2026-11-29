@@ -1,0 +1,41 @@
+package main;
+import "core:fmt";
+
+// binary-trees from the Computer Language Benchmarks Game, single-threaded:
+// many small heap allocations and frees through the default allocator.
+
+MAX_DEPTH :: 18;
+MIN_DEPTH :: 4;
+
+Node :: struct { left, right: Option(Box(Node)) }
+
+build :: proc(depth: int) -> Node {
+	if (depth == 0) { return Node{left = .none, right = .none}; }
+	return Node{left = .some(box(build(depth - 1))), right = .some(box(build(depth - 1)))};
+}
+
+check :: proc(n: ^Node) -> int {
+	total := 1;
+	if (case .some(l) = n.left) { total += check(l); }
+	if (case .some(r) = n.right) { total += check(r); }
+	return total;
+}
+
+main :: proc() {
+	stretch := MAX_DEPTH + 1;
+	{
+		t := build(stretch);
+		fmt.println("stretch tree of depth", stretch, "check:", check(&t));
+	}
+	long_lived := build(MAX_DEPTH);
+	for (depth := MIN_DEPTH; depth <= MAX_DEPTH; depth += 2) {
+		iterations := 1 << uint(MAX_DEPTH - depth + MIN_DEPTH);
+		total := 0;
+		foreach (_ in 0 ..< iterations) {
+			t := build(depth);
+			total += check(&t);
+		}
+		fmt.println(iterations, "trees of depth", depth, "check:", total);
+	}
+	fmt.println("long lived tree of depth", MAX_DEPTH, "check:", check(&long_lived));
+}

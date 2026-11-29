@@ -1,0 +1,53 @@
+package main;
+import "core:fmt";
+
+// fannkuch-redux from the Computer Language Benchmarks Game, single-threaded:
+// small fixed integer arrays, index-heavy loops.
+
+N :: 11;
+
+main :: proc() {
+	perm: [N]int = {};
+	perm1: [N]int = {};
+	count: [N]int = {};
+	foreach (i in 0 ..< N) { perm1[i] = i; }
+	max_flips := 0;
+	checksum := 0;
+	perm_count := 0;
+	r := N;
+	for (;;) {
+		for (; r != 1; r -= 1) { count[r - 1] = r; }
+		foreach (i in 0 ..< N) { perm[i] = perm1[i]; }
+		flips := 0;
+		k := perm[0];
+		for (; k != 0;) {
+			i := 0;
+			j := k;
+			for (; i < j;) {
+				t := perm[i];
+				perm[i] = perm[j];
+				perm[j] = t;
+				i += 1;
+				j -= 1;
+			}
+			flips += 1;
+			k = perm[0];
+		}
+		if (flips > max_flips) { max_flips = flips; }
+		if (perm_count % 2 == 0) { checksum += flips; } else { checksum -= flips; }
+		for (;;) {
+			if (r == N) {
+				fmt.println(checksum);
+				fmt.println("Pfannkuchen(", N, ") =", max_flips);
+				return;
+			}
+			p0 := perm1[0];
+			foreach (i in 0 ..< r) { perm1[i] = perm1[i + 1]; }
+			perm1[r] = p0;
+			count[r] -= 1;
+			if (count[r] > 0) { break; }
+			r += 1;
+		}
+		perm_count += 1;
+	}
+}
