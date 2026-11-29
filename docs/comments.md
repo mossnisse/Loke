@@ -2763,6 +2763,22 @@ A formatter uses the sink during its call. A logger provider lends static
 storage for process lifetime. Neither requires an owned closure, and neither
 view has a null state.
 
+A view costs a call for each formatted piece, even where the sink's type is
+known. At `-opt=speed`, `fmt.format_to(w, ", ")` ends in a direct call to the
+sink's witness thunk, which LLVM does not inline, though it inlines
+`w.write(", ".bytes())`. The `Formattable` call becomes direct first and the
+`Sink` call inside it only later, after the last inliner run over that
+procedure; `-max-devirt-iterations`, `-O3`, and `alwaysinline` on the thunk
+leave the call. Timed on 2026-11-28 with a sink that copies into a fixed
+buffer, 200 million writes of `", "` take 530 ms through `fmt.format_to` and
+80 ms through `w.write`: about 2 ns a formatted piece. The call would have to
+be direct before optimization, which means formatting specialized by sink,
+every `format` method once for each sink type it is used with, or an inliner
+of the compiler's own for the `core:fmt` entry points. Neither is taken for 2
+ns a piece: a sink that grows a buffer or writes a file spends more than that
+on the piece, and a loop that writes fixed text to a sink it knows can call
+`w.write`.
+
 ### A writer sink, not a file sink
 
 [`log.Writer_Sink`](standard-library.md#writer-sink) takes any `io.Writer`
@@ -3715,6 +3731,28 @@ that no declaration can shadow. Loke has none: `size_of`, `static_assert`, and
 every other built-in procedure is a predeclared identifier, shadowed like any
 other, and element counts are receiver members. One lexical form means one
 lookup rule, and a shadowed built-in reads as what it is.
+
+### The syntax is not shaped for a language model's tokens
+
+Whether the syntax could be made cheaper in tokens for a language model,
+without becoming worse for people, was an open question until 2026-11-29. It
+is not pursued, and nothing was measured for it:
+
+- A model writes best what the code it was trained on looks like. Loke's
+  syntax stays close to Odin's and the C family's, and each difference above
+  has a reason a person can check. A denser notation would be new to every
+  model as it would be to every reader, and the tokens saved would be paid
+  back in mistakes.
+- A token count belongs to one tokenizer. Tokenizers differ between models and
+  change with them, so a syntax tuned to one is tuned to nothing that lasts,
+  while the syntax itself is under the [version
+  policy](releasing.md#version-policy).
+- What a model, like a person, should not have to do is read a whole program
+  to change a part of it, and that is not decided by syntax. A package's
+  [interface file](compiler-guide.md#interface-files) states its public API
+  without its source, [every file names its
+  package](#every-file-names-its-package), and a diagnostic carries a code and
+  a position.
 
 ## Features kept close to Odin
 
@@ -5183,10 +5221,9 @@ declined on 2026-11-21 after reading the code they would change.
 
 ### Compiler review proposals not taken (2026-11-27)
 
-The [compiler review of
-2026-11-27](open-questions.md#compiler-review-of-2026-11-27) proposed these,
-and each was declined that day or the next, but for the part of the last that
-was made.
+The compiler review of 2026-11-27, of `a07b8f4d`, found no bug with a failing
+case and proposed simplifications and optimizations. These were declined that
+day or the next, but for the parts of the last that were made.
 
 - **LLVM text without `fmt`.** Under Odin's instrumentation hooks,
   `fmt.sbprintf` took 6.5–11.5% of an `-emit-ll` run, and nearly every format
@@ -5316,8 +5353,24 @@ was made.
   `bench/geometry.loke`, 24.5 to 20 for `examples/corpus_runner.loke`, and
   18.7 to 15.3 for `bench/workspace`, 1 to 2% of each run, and every program's
   IR is the same. A lighter walk for that pass would be a second walk to keep
-  in step with the first. The thread-fact pass
-  [stays open](open-questions.md#compiler-review-of-2026-11-27).
+  in step with the first.
+
+  The thread-fact pass built every body's graph, 44 ms of a 370 ms run of
+  `bench/dense.loke`, though a `parallel` block's checks read the summaries of
+  few. Since 2026-11-29 it builds [only
+  those](compiler-architecture.md#ownership-lifecycle-and-provenance), which
+  the write effects list before any is built: 58 of the 1074 bodies of
+  `bench/dense.loke` and 82 of the 644 of `examples/corpus_runner.loke`.
+  Fastest of seven `-emit-ll` runs, twice each, in a build at `-o:speed`,
+  `dense` went from 385 and 383 ms to 328 and 323 and `corpus_runner` from 277
+  and 287 to 246 and 245, with the same IR; `bench/geometry.loke`, which has
+  no `parallel` statement in it or in a package it imports, took 304 and 313
+  before and 308 and 294 after. A body left out wrongly would be a data race
+  accepted, so reading the summary of one stops the compiler, and a compiler
+  built with `-define:LOKE_RECHECK_PROVENANCE=true` compares the chosen
+  bodies' summaries with those of every body built: over the test, example,
+  tutorial, bench, and package inputs, 1690 of them, it found no difference,
+  and the diagnostics and IR are those of the parent commit's compiler.
 
 ### Borrow solver changes not made (2026-11-28)
 

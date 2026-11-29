@@ -87,16 +87,20 @@ unknown_as_receiver :: proc(set: ^Region_Set) {
 	}
 }
 
-// Each clean body's graph is built once more, with the result summaries
-// settled, recording its own reach and allocator use and its calls; then both
-// settle over the calls as the write effects do, each callback taken from
-// where its caller passes it and given the regions its callee passes it.
+// The graph of each clean body a check reads these summaries of
+// (`Effect_Program.thread_bodies`) is built once more, with the result
+// summaries settled, recording its own reach and allocator use and its calls;
+// then both settle over the calls as the write effects do, each callback taken
+// from where its caller passes it and given the regions its callee passes it.
 compute_thread_summaries :: proc(k: ^Checker) {
 	c := k.c
 	program := &c.effect_program
 	c.lent_globals = make(map[Symbol_Id]Span, c.semantic_allocator)
-	facts := collect_thread_facts(k)
-	settle_thread_facts(c, facts)
+	facts := collect_thread_facts(k, program.thread_bodies)
+	settle_thread_facts(c, facts, program.thread_bodies)
+	when LOKE_RECHECK_PROVENANCE {
+		recheck_thread_facts(k, facts)
+	}
 	for body, index in facts {
 		whole, own := &program.whole[index], &program.own[index]
 		whole.reach = slice.clone(body.whole_reach.list[:], c.semantic_allocator)
@@ -111,8 +115,40 @@ compute_thread_summaries :: proc(k: ^Checker) {
 	collect_thread_exit_drops(c)
 }
 
+// `LOKE_RECHECK_PROVENANCE`: the summaries of the bodies chosen are those they
+// have when every body is built, and no global is lent only by a body left
+// out. Which statement lends one may differ, as the first found is kept.
 @(private = "file")
-collect_thread_facts :: proc(k: ^Checker) -> []Thread_Body {
+recheck_thread_facts :: proc(k: ^Checker, chosen: []Thread_Body) {
+	c := k.c
+	lent := c.lent_globals
+	c.lent_globals = make(map[Symbol_Id]Span, context.temp_allocator)
+	every := collect_thread_facts(k, nil)
+	settle_thread_facts(c, every, nil)
+	same_reach :: proc(a, b: Effect_List) -> bool {
+		return slice.equal(a.list[:], b.list[:])
+	}
+	for body, index in chosen {
+		if !c.effect_program.thread_bodies[index] {
+			continue
+		}
+		all := every[index]
+		if !same_reach(body.reach, all.reach) || !same_reach(body.whole_reach, all.whole_reach) ||
+		   body.use != all.use || body.whole_use != all.whole_use || !slice.equal(body.regions, all.regions) {
+			recheck_panic(c, c.effect_program.bodies[index].symbol, "has other thread summaries when every body is built")
+		}
+	}
+	for global in c.lent_globals {
+		if global not_in lent {
+			recheck_panic(c, global, "is lent only by a body whose thread summaries were left out")
+		}
+	}
+	c.lent_globals = lent
+}
+
+// `wanted` says which bodies to build, every one when nil.
+@(private = "file")
+collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> []Thread_Body {
 	c := k.c
 	program := &c.effect_program
 	facts := make([]Thread_Body, len(program.bodies), context.temp_allocator)
@@ -123,7 +159,7 @@ collect_thread_facts :: proc(k: ^Checker) -> []Thread_Body {
 	c.thread_facts_pending = true
 	for body in c.checked_bodies {
 		index, found := program.index_of[body.literal.symbol]
-		if !body.clean || !found {
+		if !body.clean || !found || (wanted != nil && !wanted[index]) {
 			continue
 		}
 		graph := build_flow_graph(k, body.literal, .Prov_Summary)
@@ -193,10 +229,17 @@ note_lent_global :: proc(c: ^Compiler, global: Symbol_Id, span: Span) {
 	if global == INVALID_SYMBOL || global in c.lent_globals {
 		return
 	}
-	sym := symbol_of(c, global)
-	if sym != nil && sym.kind == .Var && symbol_outlives_bodies(sym) && !sym.synchronized {
+	if global_is_lendable(c, global) {
 		c.lent_globals[global] = span
 	}
+}
+
+// A file-scope or `static` variable, whose package does not vouch for every
+// access to it.
+@(private)
+global_is_lendable :: proc(c: ^Compiler, global: Symbol_Id) -> bool {
+	sym := symbol_of(c, global)
+	return sym != nil && sym.kind == .Var && symbol_outlives_bodies(sym) && !sym.synchronized
 }
 
 // What `slot` reaches, into `out`; with `lends`, where the borrows it carries
@@ -254,14 +297,25 @@ handle_call_regions :: proc(c: ^Compiler, call: ^Effect_Call) {
 	}
 }
 
+// `built` says which bodies have facts, every one when nil: a body with facts
+// reads only those of bodies that have them (`thread_fact_bodies`).
 @(private = "file")
-settle_thread_facts :: proc(c: ^Compiler, facts: []Thread_Body) {
+settle_thread_facts :: proc(c: ^Compiler, facts: []Thread_Body, built: []bool) {
 	program := &c.effect_program
 	parts := make([][]Call_Part, len(facts), context.temp_allocator)
 	for &body, index in facts {
 		list := make([dynamic]Call_Part, 0, len(body.calls), context.temp_allocator)
 		for each in body.parts {
 			append(&list, ..each)
+		}
+		if built != nil {
+			for part in list {
+				assert(built[part.body] && (part.via < 0 || built[part.via]), "a thread summary settles over a body left out")
+			}
+			for call in body.calls {
+				target, found := program.index_of[call.callee]
+				assert(!found || built[target], "a thread summary settles over a callee left out")
+			}
 		}
 		parts[index] = list[:]
 		if summary := c.callback_summaries[program.bodies[index].symbol]; summary != nil {
@@ -373,27 +427,43 @@ called_position :: proc(summary: ^Callback_Summary, parameter: int) -> int {
 collect_thread_exit_drops :: proc(c: ^Compiler) {
 	drops := make([dynamic]Thread_Exit_Drop, 0, 4, c.semantic_allocator)
 	owner := []Region_Set{{default = true}}
+	for exit in thread_exit_hooks(c) {
+		summary := thread_body_summary(c, exit.hook)
+		reach := make([]Global_Effect, len(summary.reach), c.semantic_allocator)
+		for reached, at in summary.reach {
+			reach[at] = Global_Effect{global = reached.global, source = Effect_Source{via = exit.hook, span = symbol_of(c, exit.variable).span}}
+		}
+		append(&drops, Thread_Exit_Drop {
+			variable = exit.variable,
+			hook     = exit.hook,
+			writes   = summary.writes,
+			reads    = summary.reads,
+			reach    = reach,
+			use      = substituted_region(summary.use, owner),
+		})
+	}
+	c.thread_exit_drops = drops[:]
+}
+
+// Each `thread_local` owner with each drop hook its thread's exit runs.
+@(private)
+thread_exit_hooks :: proc(c: ^Compiler) -> []Thread_Exit_Hook {
+	out := make([dynamic]Thread_Exit_Hook, context.temp_allocator)
 	for sym, index in c.symbols {
 		if sym == nil || sym.kind != .Var || sym.duration != .Thread_Local {
 			continue
 		}
 		for hook in type_drop_hooks(c, sym.type) {
-			summary := body_summary(c, hook)
-			reach := make([]Global_Effect, len(summary.reach), c.semantic_allocator)
-			for reached, at in summary.reach {
-				reach[at] = Global_Effect{global = reached.global, source = Effect_Source{via = hook, span = sym.span}}
-			}
-			append(&drops, Thread_Exit_Drop {
-				variable = Symbol_Id(index),
-				hook     = hook,
-				writes   = summary.writes,
-				reads    = summary.reads,
-				reach    = reach,
-				use      = substituted_region(summary.use, owner),
-			})
+			append(&out, Thread_Exit_Hook{Symbol_Id(index), hook})
 		}
 	}
-	c.thread_exit_drops = drops[:]
+	return out[:]
+}
+
+@(private)
+Thread_Exit_Hook :: struct {
+	variable: Symbol_Id,
+	hook:     Symbol_Id,
 }
 
 @(private)

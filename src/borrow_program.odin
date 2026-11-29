@@ -9,7 +9,8 @@ import "core:slice"
 // Built with `-define:LOKE_RECHECK_PROVENANCE=true`, the compiler also builds
 // the diagnosing graph of each body whose summary solve reported for it, and
 // stops where the two disagree (compiler-architecture.md "Disposable
-// control-flow graphs").
+// control-flow graphs"). It also builds the thread facts of the bodies left
+// out of them (`recheck_thread_facts`).
 LOKE_RECHECK_PROVENANCE :: #config(LOKE_RECHECK_PROVENANCE, false)
 
 // A body whose checking failed is skipped, so provenance adds no noise to it.
@@ -181,6 +182,13 @@ recheck_body_report :: proc(k: ^Checker, literal: ^Expr_Proc, report: Body_Repor
 		panic("a body's summary solve and its diagnosing graph report differently")
 	}
 	truncate_diagnostics(c, first)
+}
+
+// `LOKE_RECHECK_PROVENANCE`: stops the compiler where a shortcut disagrees with
+// what it stands for.
+@(private)
+recheck_panic :: proc(c: ^Compiler, symbol: Symbol_Id, what: string) -> ! {
+	fmt.panicf("provenance recheck: `%s` %s", identifier_text(c, symbol_of(c, symbol).name), what)
 }
 
 @(private = "file")

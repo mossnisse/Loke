@@ -95,6 +95,9 @@ Effect_Program :: struct {
 	// of it for a body that calls none.
 	whole:         []Body_Summary,
 	own:           []Body_Summary,
+	// Per body, whether the thread summaries settle it (`thread_fact_bodies`);
+	// nil when no check reads them.
+	thread_bodies: []bool,
 }
 
 // design.md "Global write effects", "Globals while tasks run": the globals a
@@ -126,6 +129,30 @@ part_summary :: proc(c: ^Compiler, part: Call_Part) -> ^Body_Summary {
 	return &program.whole[part.body] if part.whole else &program.own[part.body]
 }
 
+// `body_summary` and `part_summary` for a reader of `reach` or `use`, which
+// only the bodies in `thread_bodies` have. One left out would read as reaching
+// and using nothing, and a data race would be accepted, so the compiler stops
+// instead.
+@(private)
+thread_body_summary :: proc(c: ^Compiler, body: Symbol_Id) -> Body_Summary {
+	if index, found := c.effect_program.index_of[body]; found {
+		assert_thread_body(c, index)
+	}
+	return body_summary(c, body)
+}
+
+@(private)
+thread_part_summary :: proc(c: ^Compiler, part: Call_Part) -> ^Body_Summary {
+	assert_thread_body(c, part.body)
+	return part_summary(c, part)
+}
+
+@(private)
+assert_thread_body :: proc(c: ^Compiler, index: int) {
+	bodies := c.effect_program.thread_bodies
+	assert(index < len(bodies) && bodies[index], "a thread summary is read of a body it was not settled for")
+}
+
 // Globals in the order found, which diagnostics show, with a bit for each by its
 // dense number: a body near `main` may reach most of a program's.
 @(private = "file")
@@ -147,6 +174,10 @@ Body_Effects :: struct {
 	calls:     []Effect_Call,
 	// The `hook(copy)`s it may run, which take no part in the other summaries.
 	copy_hooks: []Symbol_Id,
+	// For `thread_fact_bodies`: it has a `parallel` statement, and it names a
+	// global whose own storage it could lend.
+	has_parallel:   bool,
+	names_lendable: bool,
 }
 
 // design.md "Global write effects": `own` leaves out what received callbacks run,
@@ -474,6 +505,7 @@ global_is_thread_local :: proc(c: ^Compiler, global: Symbol_Id) -> bool {
 // thread summaries settle them.
 @(private)
 callback_region :: proc(c: ^Compiler, part: Call_Part) -> Region_Set {
+	assert_thread_body(c, part.via)
 	summary := c.callback_summaries[c.effect_program.bodies[part.via].symbol]
 	if part.callback >= len(summary.regions) {
 		return Region_Set{unknown = true}
@@ -504,7 +536,7 @@ effect_call_description :: proc(c: ^Compiler, target: Effect_Call, verb, dropped
 effect_call_reach :: proc(c: ^Compiler, body: Symbol_Id, target: Effect_Call) -> []Global_Effect {
 	out := effect_list_make(context.temp_allocator)
 	for part in call_parts(c, body, target, open = true) {
-		for reached in part_summary(c, part).reach {
+		for reached in thread_part_summary(c, part).reach {
 			add_global_effect(&out, reached.global, reached.source)
 		}
 	}
@@ -632,6 +664,7 @@ compute_global_writes :: proc(k: ^Checker) {
 		}
 	}
 	c.global_writes_ready = true
+	program.thread_bodies = thread_fact_bodies(c, bodies) if c.thread_summaries_wanted else nil
 	warn_thread_races(c, bodies)
 	reject_copy_hook_writes(c)
 }
@@ -658,6 +691,8 @@ collect_body_effects :: proc(k: ^Checker) -> []Body_Effects {
 			reads      = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
 			copy_hooks = slice.clone(graph.effect_copy_hooks[:], context.temp_allocator),
 			calls      = slice.clone(graph.effect_calls[:], context.temp_allocator),
+			has_parallel   = graph.has_parallel,
+			names_lendable = c.thread_summaries_wanted && graph_names_lendable_global(graph),
 		}
 		// The graph's storage is reset below; what each call's values may be is
 		// kept by site. A task's call on its worker is resolved at its `spawn`.
@@ -680,6 +715,86 @@ collect_body_effects :: proc(k: ^Checker) -> []Body_Effects {
 	}
 	c.effect_program.used_as_value = used_as_value
 	return bodies[:]
+}
+
+// design.md "Globals while tasks run": the bodies whose thread summaries some
+// check reads, found before any is built, since each costs a graph
+// (`collect_thread_facts`). A window reads those of what its body calls, a
+// task's those of the procedure it runs, every thread's exit those of its
+// `thread_local` owners' drop hooks, and a global is lent by a body that names
+// it: one that gets the borrow from a call gets it from a body that lent it
+// first. Each summary settles over those of what its body calls, so the set is
+// closed under the calls.
+@(private = "file")
+thread_fact_bodies :: proc(c: ^Compiler, bodies: []Body_Effects) -> []bool {
+	Wanted :: struct {
+		c:       ^Compiler,
+		bodies:  []bool,
+		pending: [dynamic]int,
+	}
+	want :: proc(wanted: ^Wanted, index: int) {
+		if index >= 0 && !wanted.bodies[index] {
+			wanted.bodies[index] = true
+			append(&wanted.pending, index)
+		}
+	}
+	want_symbol :: proc(wanted: ^Wanted, body: Symbol_Id) {
+		if index, found := wanted.c.effect_program.index_of[body]; found {
+			want(wanted, index)
+		}
+	}
+	want_parts :: proc(wanted: ^Wanted, parts: []Call_Part) {
+		for part in parts {
+			want(wanted, part.body)
+			want(wanted, part.via)
+		}
+	}
+	wanted := Wanted{c, make([]bool, len(bodies), c.semantic_allocator), make([dynamic]int, context.temp_allocator)}
+	if c.every_thread_summary {
+		slice.fill(wanted.bodies, true)
+		return wanted.bodies
+	}
+	for body, index in bodies {
+		if body.names_lendable {
+			want(&wanted, index)
+		}
+		// Every call of the body stands for those inside its blocks.
+		if body.has_parallel {
+			for call in body.calls {
+				want_parts(&wanted, call_parts(c, body.symbol, call, open = true))
+			}
+		}
+	}
+	for _, task in c.spawn_calls {
+		want_symbol(&wanted, task.run)
+		if task.call != nil {
+			want_symbol(&wanted, task.call.resolution.symbol)
+		}
+	}
+	for exit in thread_exit_hooks(c) {
+		want_symbol(&wanted, exit.hook)
+	}
+	for len(wanted.pending) > 0 {
+		index := pop(&wanted.pending)
+		for call in bodies[index].calls {
+			want_parts(&wanted, call_parts(c, bodies[index].symbol, call, open = false))
+			want_symbol(&wanted, call.callee)
+		}
+		want_parts(&wanted, closing_parts(c, index))
+	}
+	return wanted.bodies
+}
+
+// Whether the body names a global whose own storage `note_lent_global` could
+// record as lent: a root is made for each global a body names.
+@(private = "file")
+graph_names_lendable_global :: proc(graph: ^Flow_Graph) -> bool {
+	for root in graph.roots {
+		if root.kind == .Static && global_is_lendable(graph.k.c, root.symbol) {
+			return true
+		}
+	}
+	return false
 }
 
 // A body writes what it writes itself and what anything it may call writes, and

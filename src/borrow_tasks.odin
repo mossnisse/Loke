@@ -696,7 +696,7 @@ note_value_targets :: proc(state: ^Prov_Solve, call: ^Expr_Call, global: Symbol_
 check_task_globals :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^Shared_Reports) {
 	c := state.k.c
 	call := state.graph.task_sites[event.slot].call
-	summary := body_summary(c, event.symbol)
+	summary := thread_body_summary(c, event.symbol)
 	for global in summary.writes {
 		sym := symbol_of(c, global)
 		if sym == nil || sym.duration == .Thread_Local || sym.synchronized || !first_report(shared, event.span, global) {
@@ -814,7 +814,7 @@ note_reach_chain :: proc(c: ^Compiler, reached: Global_Effect) {
 			add_notef(c, source.span, "through `%s`", identifier_text(c, via.name))
 		}
 		next, found := Effect_Source{}, false
-		for entry in body_summary(c, source.via).reach {
+		for entry in thread_body_summary(c, source.via).reach {
 			if entry.global == reached.global {
 				next, found = entry.source, true
 				break

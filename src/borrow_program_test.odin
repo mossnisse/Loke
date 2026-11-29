@@ -79,3 +79,58 @@ apply :: proc(values: []int, pick: proc(values: []int) -> []int) -> []int { retu
 	expect_builds(t, builds, 3)
 	testing.expect_value(t, len(p.c.diagnostics), 0)
 }
+
+// A thread summary costs a graph, so one is settled only for a body some check
+// reads it of: what a body with a `parallel` block calls, what a task runs,
+// what those call, and a body naming a global it could lend. A body none of
+// them reaches is left out.
+@(test)
+thread_summaries_settle_only_the_bodies_a_check_reads :: proc(t: ^testing.T) {
+	root := session_fixture(t, "thread-summary-bodies")
+	if root == "" { return }
+	defer remove_tree(root)
+	path := join_path({root, "main.loke"}, context.temp_allocator)
+	if !write_session_source(t, path, `package main;
+import "core:thread";
+tf_total: int;
+tf_worker :: proc(n: int) -> int { return tf_helper(n); }
+tf_helper :: proc(n: int) -> int { return n + 1; }
+tf_beside :: proc() -> int { return 2; }
+tf_lender :: proc() -> ^int { return &tf_total; }
+tf_apart :: proc(n: int) -> int { return n * 2; }
+tf_outside :: proc() -> int { return tf_apart(1); }
+main :: proc() {
+    a: int;
+    parallel {
+        spawn a = tf_worker(1);
+        _ = tf_beside();
+    }
+    _ = a + thread.processor_count();
+}
+`) { return }
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+	if !testing.expect(t, check_session(&s, path, false), "checking failed") {
+		report(&s.compiler)
+		return
+	}
+	c := &s.compiler
+	named :: proc(c: ^Compiler, name: string) -> Symbol_Id {
+		for sym, index in c.symbols {
+			if sym != nil && identifier_text(c, sym.name) == name { return Symbol_Id(index) }
+		}
+		return INVALID_SYMBOL
+	}
+	program := &c.effect_program
+	Case :: struct { name: string, settled: bool }
+	cases := []Case{{"tf_worker", true}, {"tf_helper", true}, {"tf_beside", true}, {"tf_lender", true}, {"tf_apart", false}, {"tf_outside", false}}
+	for entry in cases {
+		index, found := program.index_of[named(c, entry.name)]
+		if testing.expectf(t, found, "`%s` has no body", entry.name) {
+			testing.expectf(t, program.thread_bodies[index] == entry.settled, "`%s`: settled is %v", entry.name, !entry.settled)
+		}
+	}
+	_, lent := c.lent_globals[named(c, "tf_total")]
+	testing.expect(t, lent, "`tf_total` is not recorded as lent")
+}

@@ -94,8 +94,10 @@ Prov_State :: struct {
 	// The call being spawned belongs to a pooled block.
 	spawning_pooled: bool,
 	// design.md "Globals while tasks run": how many `parallel` blocks enclose
-	// the statement being walked, and each block's hidden scope by its index.
+	// the statement being walked, whether there was any, and each block's
+	// hidden scope by its index.
 	parallel_depth:   int,
+	has_parallel:     bool,
 	parallel_scopes:  [dynamic]Symbol_Id,
 	has_window_event: bool,
 	// The effects being recorded are a spawned call's, which run on its task;

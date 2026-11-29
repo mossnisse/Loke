@@ -1013,6 +1013,7 @@ walk_flow_stmt :: proc(graph: ^Flow_Graph, stmt: Stmt, extend := false, lends :=
 		// The provenance modes check what runs while the block's tasks may.
 		if graph.mode != .Lifecycle {
 			graph.parallel_depth += 1
+			graph.has_parallel = true
 			prov_enter_parallel(graph, s)
 		}
 		walk_flow_block(graph, s.lowered != nil ? s.lowered : s.body)

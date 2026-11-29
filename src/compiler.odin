@@ -358,6 +358,9 @@ Compiler :: struct {
 	// costs a graph per body, so only a program that a check reads them for
 	// pays for it.
 	thread_summaries_wanted: bool,
+	// Settle them for every body rather than those a check reads
+	// (`thread_fact_bodies`), for a test that reads any body's.
+	every_thread_summary:    bool,
 	thread_exit_drops:    []Thread_Exit_Drop,
 	thread_facts_pending: bool,
 	// design.md "Globals while tasks run": the file-scope and `static` variables

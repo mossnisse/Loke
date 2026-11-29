@@ -425,6 +425,11 @@ checklist.
   than copied from a 46 KB constant in the executable. An interface applied to the same types
   again is answered from the first check that held. Together the front end takes 9% less time
   on `bench/geometry.loke`, 7% on `bench/dense.loke`, and 4% on `examples/corpus_runner.loke`.
+- A program with a `parallel` statement, its own or one in a package it imports such as
+  `core:process` or `core:math/dense`, checks faster: the summaries a block's checks read are
+  built only for the procedures those checks reach, 58 of the 1074 in `bench/dense.loke`, rather
+  than for every one. An `-emit-ll` run of `bench/dense.loke` takes 325 ms, from 384, and one of
+  `examples/corpus_runner.loke` 245 ms, from 280.
 - A switch over a union of more than 128 bytes in a place, through a packed record or not, reads
   its tag where the place stores it, rather than copying the whole union first. At `-opt=none`,
   2 million switches over a `union { data: [8192]u8, code: int }` take 24 ms, from 322 ms;

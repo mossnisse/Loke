@@ -16,7 +16,7 @@ summarized :: proc(t: ^testing.T, p: ^Checked, body: string) -> bool {
 		return false
 	}
 	k := Checker{c = &p.c}
-	p.c.thread_summaries_wanted = true
+	p.c.thread_summaries_wanted, p.c.every_thread_summary = true, true
 	analyze_program_provenance(&k)
 	return testing.expectf(t, p.c.error_count == 0, "provenance rejected the program: %v", p.c.diagnostics[:])
 }

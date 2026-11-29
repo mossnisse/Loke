@@ -846,7 +846,7 @@ prov_window_effect_use :: proc(graph: ^Flow_Graph, target: Effect_Call, span: Sp
 		return
 	}
 	for part in call_parts(c, graph.literal.symbol, target, open = true) {
-		from := part_summary(c, part).use
+		from := thread_part_summary(c, part).use
 		if part.callback >= 0 {
 			from = callback_allocator_use(from, callback_region(c, part), target.regions)
 		} else {

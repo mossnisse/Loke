@@ -152,44 +152,6 @@ reproduction before a change.
   rule would remove the differences, but each is a precision choice that needs
   a probe program before it changes.
 
-## Compiler review of 2026-11-27
-
-A review of `a07b8f4d` for simplifications and optimizations found no bug with
-a failing case. One of its entries remains; the rest were made or
-[declined](comments.md#compiler-review-proposals-not-taken-2026-11-27).
-
-- **The thread-fact pass builds every body.** Once a program has a `parallel`
-  statement, the pass builds and solves each body again, and only those a
-  `parallel` block reaches are read, apart from `lent_globals`, which every
-  body's solve fills. Timed with a clock on 2026-11-28 in a compiler built at
-  `-o:speed`, that is 44 ms of a 370 ms `-emit-ll` run of `bench/dense.loke`
-  and 31 of 270 for `examples/corpus_runner.loke`, 4 ms of each in the solve
-  and the rest in building. Open is whether the bodies to build can be known
-  first: those a task may run, from the calls the effects pass resolved;
-  those the parent calls inside a `parallel` block, whose allocator use the
-  window is checked against, as `parallel { spawn worker(a); parent_only(a); }`
-  is `L0732` from `parent_only`'s summary though no task reaches it; the
-  `thread_local` [drop hooks](../src/thread_summaries.odin#L373) every thread
-  runs at exit; and those that lend a global's own storage, which nothing
-  records before this pass. A body left out wrongly would be a data race
-  accepted, so the set needs a test that compares it with the facts of every
-  body.
-  [Thread facts](../src/thread_summaries.odin#L129)
-
-## Formatting through a known writer
-
-- **A sink's `write` stays a call under `fmt.format_to`.** At `-opt=speed`,
-  `fmt.format_to(w, ", ")` with a known sink ends in a direct call to the
-  sink's witness thunk, which LLVM does not inline, though it inlines
-  `w.write(", ".bytes())`. The `Formattable` call becomes direct first and the
-  `Sink` call inside it only later, after the last inliner run over that
-  procedure; `-max-devirt-iterations`, `-O3`, and `alwaysinline` on the thunk
-  leave the call. The call would have to be direct before optimization.
-  Timed on 2026-11-28 with a sink that copies into a fixed buffer, 200 million
-  writes of `", "` take 530 ms through `fmt.format_to` and 80 ms through
-  `w.write`, about 2 ns a formatted piece.
-  [emit_sink_write_bytes](../src/emit_llvm_format.odin#L586)
-
 ## LLVM source review follow-ups
 
 - **Returning a large value.** A result over 128 bytes is written through a
@@ -453,14 +415,6 @@ every `drop` hook and `defer` would have to be correct under, and the temptation
 to use it as ordinary error handling in place of
 [`or_return`](design.md#or_return-operator). Nothing in
 [design.md](design.md) requires it.
-
-## LLM optimization
-
-Could the syntax be made token-efficient for language models without making
-it worse for people? How a model reads and writes code differs from how a
-person does: models are trained on human-written code yet process it
-differently. Encapsulation and abstraction stay important either way, so that
-a model can work on one part of a program without reading the rest.
 
 ## Open questions in `core:math`
 

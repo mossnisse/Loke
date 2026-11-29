@@ -502,7 +502,7 @@ behavioral controls for all of it.
 | What a call leaves in its arguments | `prov_leave_region`, `prov_region_escape_into`, `content_loans`, `prov_mutable_reach`, `prov_load_writable` |
 | `thread_local` borrows crossing calls, and callbacks | `Compiler.thread_local_writes`, `Callback_Write`, `Callback_Read`, `CALLBACK_RESULT`, `prov_callback_result`, `prov_callback_returned` |
 | Global write and read effects and the callbacks a call passes | `compute_global_writes`, `Body_Summary`, `Called_Parameter`, `Callback_Summary`, `call_parts`, `indirect_call_targets`, `callable_type_targets` in `global_effects.odin`; `prov_copy_effects`, `prov_effect_call` in `provenance_global_effects.odin`; `Expr_Base.copied_as` |
-| Thread summaries for `parallel` blocks | `compute_thread_summaries`, `body_global_reach` in `thread_summaries.odin`; `Body_Summary.reach` and `use`, `Compiler.thread_facts_pending`, `thread_summaries_wanted` |
+| Thread summaries for `parallel` blocks | `compute_thread_summaries`, `body_global_reach` in `thread_summaries.odin`; `thread_fact_bodies` in `global_effects.odin`; `Body_Summary.reach` and `use`, `Effect_Program.thread_bodies`, `Compiler.thread_facts_pending`, `thread_summaries_wanted` |
 | Bounded merges and the diagnostics that say *may* | `precision.odin`, `Carrier_Path.cut`, `PROV_OFFSET_LIMIT`, `PROV_OFFSET_TOTAL`, `L0641`, `L0646`, `L0647`, `L0730` |
 
 Keep these contracts:
@@ -831,14 +831,23 @@ Keep these contracts:
   type ([Global write effects](design.md#global-write-effects)), and each
   summary part keeps the call or hook it came through, so a rejection names
   its origin.
-- **Thread facts are opt-in.** Once the result summaries settle,
-  `compute_thread_summaries` builds each body's graph once more for the
+- **Thread facts are opt-in, and built by need.** Once the result summaries
+  settle, `compute_thread_summaries` builds a body's graph once more for the
   summaries a `parallel` block's checks read ([Globals while tasks
   run](design.md#globals-while-tasks-run), [Allocators and
   tasks](design.md#allocators-and-tasks)). Those facts are recorded only while
   `thread_facts_pending` is set, and the pass runs only when checking a block
-  set `thread_summaries_wanted`: it adds 10 to 20 percent to the front end,
-  which only a program with a block should pay.
+  set `thread_summaries_wanted`. It builds only the bodies some check reads
+  the summaries of, which the write effects list before any is built
+  (`thread_fact_bodies`): what a body with a block calls, what a task runs,
+  each `thread_local` owner's drop hooks, each body naming a global it could
+  lend, and everything those call, since a summary settles over its callees'.
+  A reader of `reach` or `use` goes through `thread_body_summary` or
+  `thread_part_summary`, which stop the compiler at a body left out: read as
+  it is, such a body would reach and use nothing, and a data race would be
+  accepted. A compiler built with `-define:LOKE_RECHECK_PROVENANCE=true` also
+  builds every body's facts, and stops where a chosen body's summaries differ
+  or a global is lent only by a body left out.
 - **Temporaries end with their statement.** The statement-end walk runs
   resets against only the owners whose cleanup is still pending, popping
   registrations as they run and restoring them for other exits. Owned
