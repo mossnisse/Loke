@@ -21,7 +21,8 @@ Compilation_Settings :: struct {
 	// predeclared constants take their value from these.
 	opt_mode:            Opt_Mode,
 	build_mode:          Build_Mode,
-	// `-cpu`, which `target` is resolved at.
+	// `-target` and `-cpu`, which `target` is resolved from.
+	target_id:           Target_Id,
 	cpu:                 Cpu_Level,
 	// `-g`: emit debug information (`emit_llvm_debug.odin`).
 	debug_info:          bool,

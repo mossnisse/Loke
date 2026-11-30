@@ -1,0 +1,9 @@
+package main;
+
+// design.md "@(export)": on Linux an executable writes `main` itself, so an
+// export of that name is a diagnostic rather than the linker's duplicate.
+
+@(export, link_name="main")
+startup :: proc "c" () -> i32 { return 1; }
+
+main :: proc() {}

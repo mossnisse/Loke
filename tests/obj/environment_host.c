@@ -5,10 +5,9 @@
  * Loke's, and the host must get its own back. The exit code names the first
  * check that failed.
  *
- * The thread is started as `concurrent_host.c` starts its workers, through
- * the CRT, so no Windows SDK header is involved; the main thread spins on an
- * atomic flag instead of joining it. */
-#include <process.h>
+ * The thread is started as `host_thread.h` starts one, and the main thread
+ * spins on an atomic flag instead of joining it. */
+#include "host_thread.h"
 #include <stdatomic.h>
 #include <xmmintrin.h>
 
@@ -50,7 +49,7 @@ static int thread_status = 99;
 static atomic_int finished;
 
 /* A foreign thread with its own environment from before it attaches. */
-static unsigned __stdcall worker(void *argument) {
+static host_thread_result HOST_THREAD_CALL worker(void *argument) {
 	int probe;
 	unsigned after;
 	(void)argument;
@@ -88,7 +87,7 @@ static int check(void) {
 	if (!visited) {
 		return 5;
 	}
-	if (_beginthreadex(0, 0, worker, 0, 0, 0) == 0) {
+	if (!host_thread_start(worker, 0)) {
 		return 90;
 	}
 	while (!atomic_load(&finished)) {

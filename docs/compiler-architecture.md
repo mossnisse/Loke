@@ -1027,17 +1027,21 @@ applies allocator policy, including non-unwinding `.Trap` failure.
 string's reference-counted allocation directly.
 
 Platform declarations use `when (LOKE_OS == .Windows)`; filenames such as
-`_windows.loke` have no selection effect. Windows x64 is currently the only
-target. `Target_Info` (`src/build_config.odin`) describes it, and the checker,
-emitter and driver ask it rather than assume Windows: the triple, the
-`LOKE_OS`, `LOKE_ARCH` and `LOKE_ENDIAN` members, the C ABI `abi_pass`
-classifies for, the object and debug formats (which pick NASM's `-f`, the
-lld that links bitcode, the COFF scan for `L0755`, and CodeView with its natvis
-rules), the entry symbol, the executable and object extensions, the layout
-widths, and the [CPU level](compiler-guide.md#cpu-levels). The host is a
-separate matter: `HOST_EXE_EXT` and the list separator serve a search of
-`PATH`, and `runs_on_host` decides whether a test build or the layout probe
-can be run where the compiler is.
+`_windows.loke` have no selection effect. The [targets](compiler-guide.md#targets)
+are Windows x64 and Linux x86-64, named by `Target_Id`; a build is for the
+host's, `HOST_TARGET`, and `unsupported_target` refuses another before any
+work. `target_info` (`src/build_config.odin`) describes the chosen one as a
+`Target_Info`, and the checker, emitter and driver ask it rather than assume a
+platform: the triple, which every Clang command passes as `--target`, the
+`LOKE_OS`, `LOKE_ARCH` and `LOKE_ENDIAN` members, the C ABI `abi_classify`
+classifies for (Win64 or System V), the object and debug formats (which pick
+NASM's `-f`, the lld that links bitcode, the COFF scan for `L0755`, and
+CodeView with its natvis rules or DWARF), the entry symbol, the executable and
+object extensions, the libraries a link adds, the layout widths, and the
+[CPU level](compiler-guide.md#cpu-levels). The host is a separate matter:
+`HOST_EXE_EXT` and the list separator serve a search of `PATH`, and
+`runs_on_host` decides whether a test build or the layout probe can be run
+where the compiler is.
 Every Clang command takes its code-generation flags from
 `append_codegen_flags`, so the module and the runtime cannot disagree on the
 level or on `-ffp-contract=off`. `runtime/cpu.c` is the one runtime file
@@ -1306,7 +1310,7 @@ be file-private. Paths below are relative to `src/`.
 | `speculation.odin` | Probes, whose diagnostics roll back, the one sanctioned commit from inside a probe, settling a declaration once for the program, and diagnostics held aside meanwhile. |
 | `bigint.odin`, `const_ops.odin`, `const_float.odin`, `zero.odin` | Exact integer constants, shared constant operations and conversions, exact float operations and encodings, zero-value rules and constants, and required-result classification. |
 | `overload.odin`, `impl.odin`, `operators.odin`, `customization.odin` | Candidate ranking, methods/extensions, operators/delegates and comparability, and the built-in `len`/`cap`/`hash` receiver members. |
-| `attributes.odin`, `abi.odin`, `foreign.odin`, `layout.odin` | Attribute validation, foreign ABI safety and Win64 classification, foreign declarations/imports, and canonical layout. |
+| `attributes.odin`, `abi.odin`, `foreign.odin`, `layout.odin` | Attribute validation, foreign ABI safety and Win64 and System V classification, foreign declarations/imports, and canonical layout. |
 | `enums.odin`, `union.odin`, `optional.odin`, `erased.odin` | Enums, unions, extraction/failure protocol, erased views, and witnesses. |
 | `variadic_lend.odin` | Which arguments and spreads a `..^T` pack lends, how each is checked, ranked, and held, and which loans of the pack a call may not keep. |
 | `slice.odin`, `container.odin`, `text.odin`, `simd.odin`, `atomics.odin` | The slice type, its shared ABI type and queries; managed-container, text, SIMD, and atomic semantics, and the member tables of the built-in carriers. |
@@ -1380,8 +1384,8 @@ be file-private. Paths below are relative to `src/`.
 | `emission_contract.odin` | Read-only validation of the checked-program boundary. |
 | `emit_llvm.odin` | Module orchestration, emitter state, procedures, instruction plumbing, and memoised private thunks. |
 | `emit_llvm_names.odin` | LLVM symbol names: the naming pass, mangling, escaping, and linkage. |
-| `emit_llvm_entry.odin` | Program entry: `wmain` for an executable and a test build, an object's CPU check, and the provider initializer. |
-| `emit_llvm_abi.odin` | LLVM type spelling and foreign signatures, arguments, and returns; a foreign entry's guard, which attaches the thread and sets the floating-point environment, and `-debug`'s check after a foreign call. |
+| `emit_llvm_entry.odin` | Program entry: the target's, `wmain` or `main`, for an executable and a test build, an object's CPU check, and the provider initializer. |
+| `emit_llvm_abi.odin` | LLVM type spelling and foreign signatures, arguments, and returns, lowered from `abi_classify`'s result to coerced values, `byval` and `sret`; a foreign entry's guard, which attaches the thread and sets the floating-point environment, and `-debug`'s check after a foreign call. |
 | `emit_llvm_union.odin` | Union storage, construction, widening, `u.as(.name)`, and tag and payload reads. |
 | `emit_llvm_stmt.odin` | Statements, control flow, local bindings, assignment, and returns. |
 | `emit_llvm_place.odin` | Places: loads and stores, temporaries, and the addresses of expressions. |
@@ -1566,7 +1570,11 @@ alone. A host-specific piece of the harness lives in a `_windows.odin` or
 Unit tests live beside the compiler implementation in `src/*_test.odin`.
 `session_test.odin` and `incremental_test.odin` compare diagnostics, semantic
 registries, and IR with fresh batch checks, and verify invalidation and memory
-reclamation. The integration harness is in `tests/`:
+reclamation. The integration harness is in `tests/`, and checks each case for
+the host's target, `TARGET` in `corpus_test.odin`: a `<case>.<target>.expected`
+(or `.expected-err`, `.expected-compile`) beside the shared expectation
+replaces it on that target, and a `<case>.targets` file, one target name per
+line, restricts the case to those it lists.
 
 | Cases | Checks |
 | --- | --- |

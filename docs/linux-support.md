@@ -47,8 +47,8 @@ Later work, each with the reason it waits:
 | 0 | [Host port](#0-host-port) | Implemented and tested locally on Linux |
 | 1 | [Linux CI and a compiling test harness](#1-linux-ci-and-a-compiling-test-harness) | Implemented and tested locally on Linux; awaiting its CI run |
 | 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Implemented and checked locally on Windows; awaiting its CI run |
-| 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Next |
-| 4 | [Executables](#4-executables) | Not started |
+| 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
+| 4 | [Executables](#4-executables) | Next |
 | 5 | [Standard library backends](#5-standard-library-backends) | Not started |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Not started |
 | 7 | [Numerical certification](#7-numerical-certification) | Not started |
@@ -311,12 +311,50 @@ the compiler can link a Linux executable itself.
   after six integer arguments to exercise the change from registers to
   memory. Include calls through a callback and a variadic C callee.
 
+**Implemented.** `Target_Id` and `target_info` in
+[build_config.odin](../src/build_config.odin) describe both targets, and
+`-target` names one; `unsupported_target` refuses any but the host's in
+`run`, before a tool runs or a file is written. Every Clang command starts
+with the target's `--target`, and a link adds the target's libraries, which
+`-print-toolchain` prints as `link=` lines. `abi_classify` in
+[abi.odin](../src/abi.odin) classifies by the System V eightbyte rules,
+counting registers so that a record that no longer fits goes to memory while
+a later scalar still takes one; [emit_llvm_abi.odin](../src/emit_llvm_abi.odin)
+lowers its result to `byval`, `sret`, `signext`/`zeroext` and coerced
+first-class values, and classifies a variadic call's extra arguments too. The
+runtime builds for Linux: `LOKE_RT_THREAD_LOCAL`, `posix_memalign` with a
+copying resize, a `newlocale` numeric locale, byte `argv`, standard error
+always present, and empty trace hooks. The corpus harness reads
+`<case>.<target>.expected` beside a shared expectation and skips a case whose
+`<case>.targets` does not list the target.
+
+Decisions settled: the target names, the refusal and the Linux artifact names
+are in [Targets](compiler-guide.md#targets); `stdcall` is rejected off Windows
+([Calling conventions](design.md#calling-conventions); `L0618`); integers over
+64 bits and `f16` stay rejected at the C boundary on both targets; libgcc,
+Clang's default, supplies the `f16` conversions and CPU detection the runtime
+needs; and an `argv` byte that is not UTF-8 becomes U+FFFD. Two pieces of
+milestone 4 came with the target: the `main(argc, argv)` entry with `main` as
+its reserved export name, and the `-lm -pthread` link flags. So that every
+bundled package checks on Linux, milestone 5's packages got Linux arms ahead
+of their backends: `core:time`'s clocks and sleep and `core:random` are real,
+`core:term` reads and writes descriptors, and the rest report `Unsupported`
+([milestone 5](#5-standard-library-backends) says which).
+
+**Local result.** On Windows, the IR of 1,095 `.loke` files, by default and
+with `-g -opt=speed -cpu=x86-64-v3`, was identical before and after, and the
+Windows gate passed. On Linux under WSL (Ubuntu 24.04, Clang 18), the unit,
+LSP and integration suites passed with `LOKE_TEST_REQUIRE_TOOLS=1`, including
+the [ABI conformance fixture](../tests/obj/abi_host.c), whose Loke and
+Clang-built C each call the other with every record class, in registers and
+after them, through a callback and a variadic callee.
+
 ### 4. Executables
 
-- A `main(argc, argv)` entry, and `main` as the reserved export name there.
-- The Linux link: `-lm`, `-pthread`, `ld.lld` beside Clang for the bitcode
-  runtime, no natvis or subsystem arguments, GNU and lld wording for an
-  undefined symbol.
+- The Linux link: `ld.lld` beside Clang for the bitcode runtime, no natvis or
+  subsystem arguments, GNU and lld wording for an undefined symbol. Milestone
+  3 added the `main(argc, argv)` entry, with `main` reserved, and `-lm
+  -pthread`.
 - Use milestone 3's toolchain discovery for the executable link. Check that
   the readiness reported by `-print-toolchain` agrees with a real build.
 - Define the default output for file and directory inputs, tree tests, and
@@ -337,6 +375,15 @@ the compiler can link a Linux executable itself.
   Linux gate in milestone 6. Enable package-dependent cases as each backend lands.
 
 ### 5. Standard library backends
+
+Until this milestone, the Linux arms milestone 3 added stand in: `core:fs` and
+`core:process` report every operation as `Unsupported`, as do `core:os`'s
+environment, working directory and executable path, and `core:term`'s raw
+mode (`Not_A_Terminal`); `core:thread` starts no thread, so `thread.spawn`
+panics, and its locks do nothing; and the local time zone is UTC. `core:io`
+maps no `errno`, so `core:term`'s errors other than a closed pipe are `Other`.
+Each stub sits where its backend goes, behind the same private procedures as
+the Windows arm.
 
 Port one package at a time, starting with the dependencies other backends
 need. Keep each implementation behind the package's existing public contract.
@@ -416,13 +463,6 @@ ruling. A settled one is written where it belongs: language rules in
 
 | Milestone | Decision | Recommendation |
 | --- | --- | --- |
-| 3 | Target names and diagnostics | Accept a short list of names. For a known but unsupported pair, report the host, requested target and supported native pair |
-| 3 | `"stdcall"` on Linux | Reject it: [Calling conventions](design.md#calling-conventions) gives it meaning only "on targets that support it", and a silent no-op hides a binding written for Windows |
-| 3 | Integers over 64 bits and `f16` at the C boundary | Keep both rejected until a use needs them, so one rule covers both targets |
-| 3 | Per-target corpus expectations | Allow a target-specific sibling for each expected output the harness reads, including stderr. Share the fixture and all other expectations |
-| 3 | Linux object names | Use `hello.o` for an object built from `hello.loke` |
-| 3 | Compiler support library | Verify that the library Clang selects supplies the required `f16` helpers and CPU detection when linking the C hosts |
-| 3 | `argv` bytes that are not UTF-8 | Apply the Windows replacement rule to invalid bytes and exercise it through process startup in milestone 4 |
 | 4 | Default Linux executable and test names | For `hello.loke`, use `hello` and `hello.test`. For a directory input, use a sibling executable with an explicit suffix, e.g. `diamond.out` for `diamond/`. Resolve `.` to the same default. A filesystem root still requires `-o` |
 | 4 | `SIGPIPE` | Ignore it at startup, so a write to a closed pipe is an error the program sees, as on Windows |
 | 4 | The compiler's 64 MiB stack limit reaching the programs it starts | Restore the limit it found in the child, before `execve` |

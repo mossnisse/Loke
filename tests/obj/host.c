@@ -15,9 +15,15 @@ int widget_pass_wide(int (*probe)(struct Widget_Wide wide));
 void loke_rt_v1_thread_attach(void);
 void loke_rt_v1_thread_detach(void);
 
-/* The copy a Windows x64 caller passes by reference is 16-byte aligned. */
+/* The copy a Windows x64 caller passes by reference is 16-byte aligned. System V
+ * copies it to the stack, aligned to eight bytes, and makes no such promise. */
 static int wide_misalignment(struct Widget_Wide wide) {
+#if defined(_WIN32)
 	return (int)((unsigned long long)&wide & 15);
+#else
+	(void)wide;
+	return 0;
+#endif
 }
 
 int main(void) {

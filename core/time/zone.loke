@@ -491,4 +491,23 @@ system_failed :: proc() -> ! {
 	panic("time: Windows could not read the system's time zone");
 }
 
+} else {
+
+// linux-support.md "5. Standard library backends": until the local zone is read
+// from the system's TZif files, the system zone is UTC.
+@(private)
+System_Zone :: struct {
+	unused: u8,
+}
+
+@(private)
+read_system_zone :: proc() -> System_Zone {
+	return System_Zone{};
+}
+
+@(private)
+system_rule :: proc(zone: ^System_Zone, year: int) -> Year_Rule {
+	return Year_Rule{};
+}
+
 }

@@ -14,7 +14,8 @@ import "core:io";
 import "core:mem";
 import "core:unsafe";
 
-// No non-Windows backend yet; `LOKE_OS` is a fixed `.Windows`.
+// linux-support.md "5. Standard library backends": the other arm reports
+// `Unsupported` until this target has a backend.
 when (LOKE_OS == .Windows) {
 
 /**
@@ -208,6 +209,40 @@ from_wide :: proc(
 		code := io.Code.Out_Of_Memory if error == .Out_Of_Memory else io.Code.Invalid_Data;
 		return .err(io.make_error(code, operation));
 	}
+}
+
+} else {
+
+/// The value of `name`, or `.none` when it is not set at all.
+get_environment :: proc(
+	name: string_view, allocator: Allocator = mem.default_allocator(),
+) -> Result(Option(string), io.Error) {
+	return .err(io.make_error(.Unsupported, .Environment));
+}
+
+/// A variable set to the empty string is present and empty.
+set_environment :: proc(name: string_view, value: string_view) -> Status(io.Error) {
+	return .err(io.make_error(.Unsupported, .Environment));
+}
+
+unset_environment :: proc(name: string_view) -> Status(io.Error) {
+	return .err(io.make_error(.Unsupported, .Environment));
+}
+
+working_directory :: proc(
+	allocator: Allocator = mem.default_allocator(),
+) -> Result(string, io.Error) {
+	return .err(io.make_error(.Unsupported, .Working_Directory));
+}
+
+set_working_directory :: proc(path: string_view) -> Status(io.Error) {
+	return .err(io.make_error(.Unsupported, .Working_Directory));
+}
+
+executable_path :: proc(
+	allocator: Allocator = mem.default_allocator(),
+) -> Result(string, io.Error) {
+	return .err(io.make_error(.Unsupported, .Executable_Path));
 }
 
 }

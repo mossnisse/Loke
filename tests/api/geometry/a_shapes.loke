@@ -131,6 +131,8 @@ impl Scratch {
 @(test)
 scaling_keeps_the_origin :: proc() {}
 
+when (LOKE_OS == .Windows) {
+
 foreign import kernel32 "system:kernel32.lib";
 
 foreign kernel32 {
@@ -138,8 +140,6 @@ foreign kernel32 {
 	@(link_name="GetLastError")
 	last_error :: proc "stdcall" () -> u32 ---;
 }
-
-when (LOKE_OS == .Windows) {
 
 /// The separator on this target.
 SEPARATOR :: '\\';

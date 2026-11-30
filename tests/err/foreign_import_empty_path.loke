@@ -14,12 +14,12 @@ foreign import kernel "system:kernel32";
 foreign import kernel_lib "system:kernel32.lib";
 
 // A branch that is not selected is not checked.
-when (LOKE_OS == .Linux) {
+when (LOKE_OS == .Darwin) {
 	foreign import unselected "";
 }
 
 foreign kernel {
-	GetLastError :: proc "stdcall" () -> u32 ---;
+	GetLastError :: proc "c" () -> u32 ---;
 }
 
 main :: proc() {

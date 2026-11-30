@@ -198,7 +198,7 @@ run_next :: proc(state: ^mut Pool_State, within: rawptr) -> bool {
 
 // What `rt_run_task` calls: the procedure the frame leads with.
 @(private)
-run_frame :: proc "stdcall" (frame: rawptr) -> u32 {
+run_frame :: proc "c" (frame: rawptr) -> u32 {
 	(^Start_Header)(frame)^.run(frame);
 	return 0;
 }
@@ -206,7 +206,7 @@ run_frame :: proc "stdcall" (frame: rawptr) -> u32 {
 // A worker: runs queued tasks, oldest first, until the pool stops. Every
 // block that used the pool has joined by then, so the queue is empty.
 @(private)
-pool_worker :: proc "stdcall" (raw: rawptr) -> u32 {
+pool_worker :: proc "c" (raw: rawptr) -> u32 {
 	worker_of = raw;
 	state := (^mut Pool_State)(raw);
 	rt_lock(rawptr(&state^.word.value));

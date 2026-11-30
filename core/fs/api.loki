@@ -328,4 +328,23 @@ impl Directory_Reader {
 	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) ---;
 }
 
+} else {
+
+// The open enumeration `read_directory` returns.
+@(move_only)
+Directory_Reader :: struct {
+	// and fields private to the package
+}
+
+impl Directory_Reader {
+	// A best-effort close, as `File`'s is.
+	release :: hook(drop) proc(self: inout Directory_Reader) ---;
+
+	// Ends the enumeration.
+	close :: proc(self: inout Directory_Reader) -> Status(io.Error) ---;
+
+	// The next entry, or `.none` after the last.
+	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) ---;
+}
+
 }

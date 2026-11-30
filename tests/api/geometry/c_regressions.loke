@@ -38,14 +38,19 @@ PI_IS_LARGE :: true;
 
 }
 
+// The block's convention and result requirement reach its members. `stdcall`
+// exists on Windows alone (design.md "Calling conventions").
+when (LOKE_OS == .Windows) {
+
 foreign import user32 "system:user32.lib";
 
-// The block's convention and result requirement reach its members.
 @(require_results, default_calling_convention="stdcall")
 foreign user32 {
 	/// The double-click time, in milliseconds.
 	@(link_name="GetDoubleClickTime")
 	double_click_time :: proc() -> u32 ---;
+}
+
 }
 
 // A public group shows its private members.

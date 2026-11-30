@@ -1347,17 +1347,148 @@ from_utf16_error :: proc(error: utf16.Error, operation: io.Operation) -> io.Erro
 
 } else {
 
-// No non-Windows backend exists yet: `LOKE_OS` is a fixed `.Windows`, so this
-// branch is never selected, and it holds only the two names the portable half
-// above spells out — `File` is written once against `Handle` rather than once
-// per target.
+// linux-support.md "5. Standard library backends": until this target has a
+// backend, every operation reaching the file system is `Unsupported`, so no
+// file or reader is ever open here. The arm holds what the portable half above
+// calls: `File` is written once against `Handle` rather than once per target.
 //
-// `Directory_Reader` is the exception, and a second target owes a whole one:
-// the public type and its `impl` live in the Windows arm because the record the
-// platform fills *is* the reader's state, and there is no portable shape to put
-// outside the `when` until a second one exists to generalize against. Two arms
-// is when that shape becomes knowable; one arm plus a guess is not.
+// `Directory_Reader` is the exception: the public type and its `impl` live in
+// each arm because the record the platform fills *is* the reader's state, and
+// the backend that fills this one decides its shape.
 @(private) Handle :: int;
 @(private) NO_HANDLE :: 0;
+
+@(private)
+unsupported :: proc(operation: io.Operation) -> io.Error {
+	return io.make_error(.Unsupported, operation);
+}
+
+@(private)
+open_native :: proc(path: string_view, options: Open_Options) -> Result(File, io.Error) {
+	return .err(unsupported(.Open));
+}
+
+@(private)
+close_handle :: proc(handle: Handle) -> Status(io.Error) { return .err(unsupported(.Close)); }
+
+@(private)
+flush_handle :: proc(handle: Handle) -> Status(io.Error) { return .err(unsupported(.Flush)); }
+
+@(private)
+read_handle :: proc(handle: Handle, destination: []mut u8) -> Result(int, io.Error) {
+	return .err(unsupported(.Read));
+}
+
+@(private)
+read_handle_at :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Result(int, io.Error) {
+	return .err(unsupported(.Read));
+}
+
+@(private)
+write_handle :: proc(handle: Handle, source: []u8) -> Result(int, io.Error) {
+	return .err(unsupported(.Write));
+}
+
+@(private)
+write_handle_at :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, io.Error) {
+	return .err(unsupported(.Write));
+}
+
+@(private)
+seek_handle :: proc(handle: Handle, offset: i64, origin: Seek_Origin) -> Result(u64, io.Error) {
+	return .err(unsupported(.Seek));
+}
+
+@(private)
+set_size_handle :: proc(handle: Handle, append: bool, size: i64) -> Status(io.Error) {
+	return .err(unsupported(.Set_Size));
+}
+
+@(private)
+lock_handle :: proc(handle: Handle, mode: Lock_Mode, wait: bool) -> Result(bool, io.Error) {
+	return .err(unsupported(.Lock));
+}
+
+@(private)
+unlock_handle :: proc(handle: Handle) -> Status(io.Error) { return .err(unsupported(.Unlock)); }
+
+@(private)
+metadata_handle :: proc(handle: Handle) -> Result(Metadata, io.Error) {
+	return .err(unsupported(.Metadata));
+}
+
+@(private)
+metadata_native :: proc(path: string_view) -> Result(Metadata, io.Error) {
+	return .err(unsupported(.Metadata));
+}
+
+@(private)
+full_path_native :: proc(path: string_view, operation: io.Operation) -> Result(string, io.Error) {
+	return .err(unsupported(operation));
+}
+
+@(private)
+remove_native :: proc(path: string_view) -> Status(io.Error) { return .err(unsupported(.Remove)); }
+
+@(private)
+rename_native :: proc(old_path: string_view, new_path: string_view) -> Status(io.Error) {
+	return .err(unsupported(.Rename));
+}
+
+@(private)
+replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error) {
+	return .err(unsupported(.Write));
+}
+
+@(private)
+create_directory_native :: proc(path: string_view) -> Status(io.Error) {
+	return .err(unsupported(.Create_Directory));
+}
+
+@(private)
+remove_directory_native :: proc(path: string_view) -> Status(io.Error) {
+	return .err(unsupported(.Remove_Directory));
+}
+
+/// The open enumeration `read_directory` returns.
+@(move_only) Directory_Reader :: struct {
+	@(private) handle: Handle,
+	// The current entry's decoded name, as the Windows reader keeps it: built
+	// with the caller's allocator, so the inferred contract of `read_directory`
+	// is the same on every target.
+	@(private) name:   strings.String_Builder,
+}
+
+impl Directory_Reader {
+	/// A best-effort close, as `File`'s is.
+	release :: hook(drop) proc(self: inout Directory_Reader) {
+		_ = self.close();
+	}
+
+	/// Ends the enumeration.
+	close :: proc(self: inout Directory_Reader) -> Status(io.Error) {
+		self.handle = NO_HANDLE;
+	}
+
+	/// The next entry, or `.none` after the last.
+	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) {
+		return .err(unsupported(.Read_Directory));
+	}
+}
+
+@(private)
+open_directory :: proc(path: string_view) -> Result(Handle, io.Error) {
+	return .err(unsupported(.Read_Directory));
+}
+
+@(private)
+read_directory_native :: proc(
+	path: string_view, allocator: Allocator,
+) -> Result(Directory_Reader, io.Error) {
+	reader: Directory_Reader = {};
+	reader.name = strings.init(allocator);
+	reader.handle = open_directory(path) or_return;
+	return move(reader);
+}
 
 }

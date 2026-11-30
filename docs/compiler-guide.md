@@ -8,6 +8,7 @@ examples under `tests/` require a source checkout.
 
 - [Inputs and output paths](#inputs-and-output-paths)
 - [Common options](#common-options)
+- [Targets](#targets)
 - [Build configuration](#build-configuration)
 - [Import collections](#import-collections)
 - [Projects](#projects)
@@ -97,9 +98,10 @@ These actions take a tree, and every other takes a file or one directory:
 
 | Option | Purpose and default |
 | --- | --- |
-| `-o <path>` | Set the executable or object output path. Defaults to the input path with `.exe`, `.obj`, or, for a test build, `.test.exe`. With a tree input, it names a directory; see [Testing a tree](#testing-a-tree). |
+| `-o <path>` | Set the executable or object output path. Defaults to the input path with the [target's](#targets) extension: `.exe`, `.obj`, or, for a test build, `.test.exe` on Windows, and none, `.o`, or `.test` on Linux. With a tree input, it names a directory; see [Testing a tree](#testing-a-tree). |
 | `-test` | Build the root package's tests and run each in its own process, or do so for each package of a tree; see [Running tests](#running-tests). |
 | `-opt=<mode>` | Set optimization: `none` (default), `minimal`, `size`, `speed`, or `aggressive`. These map to Clang `-O0`, `-O1`, `-Os`, `-O2`, and `-O3`; `speed` also unswitches loops, as `-O3` does, so that a checked index whose test does not vary in a loop does not hold the loop back. Above `none`, when `lld-link.exe` is installed beside Clang, as the LLVM installer does, the runtime is linked as bitcode and optimized with the program; `-print-toolchain` reports this as `lto=yes`. |
+| `-target=<name>` | Name the platform to build for: `windows-amd64` or `linux-amd64`. Default: the host's own, the only one supported; see [Targets](#targets). |
 | `-cpu=<level>` | Set the instruction set the build may use: `x86-64` (default), `x86-64-v2`, or `x86-64-v3`; see [CPU levels](#cpu-levels). |
 | `-panic=unwind\|abort` | Select whether a panic runs registered cleanup before termination. Default: `unwind`. |
 | `-define:NAME=VALUE` | Supply a project-wide `build_config` value. Repeat for different names. |
@@ -112,7 +114,7 @@ These actions take a tree, and every other takes a file or one directory:
 | `-migrate`, `-migrate-check` | Rewrite spellings an earlier release accepted, in a file, a directory's `.loke` files, or those of each package of a [tree](#trees), leaving everything else as written; `-migrate-check` only lists the files that would change and exits 1 if there are any. It moves a record's attributes to its [declaration](design.md#attributes) and a mutable slice's `mut` into its [brackets](design.md#slices), and refuses a record that has no declaration or a comment it cannot carry with the attributes. |
 | `-doc` | Print the package's public API as Markdown and stop: the [doc comments](design.md#doc-comments) of its `package` clauses, then each public declaration's signature and public struct field, with its doc comment, then a page for each package of the project it imports. A doc comment is a `///` line or a `/** */` block; other comments are not shown. A standard-library directory works too: `lokec core\strings -doc`. |
 | `-api`, `-api-check` | Write the [interface file](#interface-files) `api.loki` in the directory of the root package and of each package of the project it imports, and stop; `-api-check` writes nothing, lists the interface files `-api` would change, and exits 1 if there are any. The input must be a directory, or a [tree](#trees), where each package answers for its own file. |
-| `-g` | Emit debug information at any `-opt` level: procedures, local variables, `static` and `thread_local` ones included, file-scope variables, named with their package's key as procedures are (`core:log.selected`), and their types, and a line for each statement, loop update, and block's closing `}`. An executable gets a `.pdb` beside it, carrying natvis rules that show a string's text, a map's entries, and the value a `dyn` points at in Visual Studio and WinDbg, and a panic prints the Loke call stack after its report. |
+| `-g` | Emit debug information at any `-opt` level: procedures, local variables, `static` and `thread_local` ones included, file-scope variables, named with their package's key as procedures are (`core:log.selected`), and their types, and a line for each statement, loop update, and block's closing `}`. On Linux it is DWARF, in the executable. On Windows it is CodeView: an executable gets a `.pdb` beside it, carrying natvis rules that show a string's text, a map's entries, and the value a `dyn` points at in Visual Studio and WinDbg, and a panic prints the Loke call stack after its report. |
 | `-debug` | Set `LOKE_DEBUG` to `true`, and check each call to a foreign procedure, or through a procedure value with a foreign calling convention: one that returns with the [floating-point environment](design.md#floating-point-operators) changed panics, naming the procedure. It does not imply `-g`, and `-g` does not imply it. |
 
 Under `-g`, 128-bit integers and enums are shown as two unsigned 64-bit fields,
@@ -125,6 +127,35 @@ For an optimized executable:
 ```powershell
 .\lokec.exe examples\word_frequency.loke -opt=speed -o word_frequency.exe
 ```
+
+## Targets
+
+A build is for one target, which `-target` names; without it, the target is
+the host's own. Only the host's own is supported: `lokec` builds for Windows
+x64 on Windows and for Linux x86-64 on Linux, and refuses another pair before
+it runs any tool or writes any file, leaving the `-o` path as it was:
+
+```text
+error: cannot build for `linux-amd64` on this windows-amd64 host: a build is only for the host's own target, `windows-amd64`
+```
+
+| `-target` | Windows x64: `windows-amd64` | Linux x86-64: `linux-amd64` |
+| --- | --- | --- |
+| `LOKE_OS` | `.Windows` | `.Linux` |
+| Clang target | `x86_64-pc-windows-msvc` | `x86_64-pc-linux-gnu` |
+| C ABI | Win64 | System V x86-64 |
+| Entry | `wmain`, with UTF-16 arguments | `main`, with the bytes the process was given |
+| Executable, object, test build | `.exe`, `.obj`, `.test.exe` | no extension, `.o`, `.test` |
+| C runtime | Microsoft's static one; see [C runtime](#c-runtime) | glibc, linked dynamically |
+| `-g` | CodeView in a `.pdb`, with natvis rules | DWARF 5, in the executable |
+| Calling conventions | `c` and `stdcall`, which lower alike | `c`; `stdcall` is an error |
+
+Linux is a target in progress ([Linux support plan](linux-support.md)): an
+object for a C host is supported, and an executable's link has not yet been
+made a promise. On Linux, `core:fs`, `core:process`, `core:os`'s environment,
+working directory and executable path, and `core:term`'s raw mode report
+`Unsupported`, `core:thread` starts no thread, and the local time zone is UTC,
+until their [backends](linux-support.md#5-standard-library-backends) land.
 
 ## Copy-cost diagnostics
 
@@ -552,7 +583,7 @@ A run takes at most one of these, or of `-fmt`, `-migrate`, `-api`, and their
 | `-emit-ll` | Check the program and write LLVM IR, without invoking Clang or linking. The `.ll` path is derived from `-o`. It is the module a build compiles, which holds what the entry point, an export, or a test reaches: a procedure nothing calls is checked and not written. |
 | `-keep-temps` | Keep the build's temporaries: the generated LLVM IR, the `-g` natvis rules, `-check-layout`'s probe, and any object NASM assembled for a `.asm` foreign import. Normally they are removed after the Clang step. |
 | `-check-layout` | Build and run an LLVM layout probe and compare sizes, alignments, and field offsets with the compiler's calculations. The probe is a temporary beside the `-o` path, named `<name>.layout.exe`, and the output itself is left alone. Requires the native toolchain. |
-| `-print-toolchain` | Print the Clang, MSVC toolset, and flags a link would use on this machine (one `flag=` line per word; outside a developer prompt they name the MSVC toolset and Windows SDK, whose headers include `windows.h`), whether an optimized build links the runtime as bitcode (`lto=yes`), and whether a link could run at all (`ready=yes`), then stop. Takes no input. |
+| `-print-toolchain` | Print the Clang the build uses, on Windows the MSVC toolset, the flags that compile for the [target](#targets) on this machine (one `flag=` line per word, starting with Clang's `--target`; on Windows, outside a developer prompt, they also name the MSVC toolset and Windows SDK, whose headers include `windows.h`), the libraries a link adds (one `link=` line per word), whether an optimized build links the runtime as bitcode (`lto=yes`), and whether a link could run at all (`ready=yes`), then stop. Takes no input. |
 
 The parsing modes take a **file**, not a package directory:
 
@@ -586,11 +617,13 @@ An executable links Microsoft's static C runtime, the one the MSVC compiler's
 runs on a machine without the Visual C++ redistributable.
 
 The Loke runtime's symbols all begin with `loke_rt_`, and an executable's entry
-is `wmain`, which converts the arguments, attaches the initial thread,
-initializes the providers, and calls `main`; a test build's selects its test
-before initializing the providers. An
+is `wmain` on Windows and `main` on Linux, which converts the arguments,
+attaches the initial thread, initializes the providers, and calls `main`; a
+test build's selects its test before initializing the providers. On Linux an
+argument's bytes that are not UTF-8 each become U+FFFD, as an unpaired
+surrogate does on Windows. An
 [`@(export)`](design.md#export) may not use the `loke_rt_` prefix, and an
-executable or test build may not export `wmain`.
+executable or test build may not export its entry's name.
 
 A [foreign](design.md#foreign-system) declaration may bind a name the compiler
 declares itself: a runtime entry, or an LLVM intrinsic a built-in calls, such
@@ -630,6 +663,10 @@ optimization, by clang's `-flto` or MSVC's `/GL`: a library built that way
 draws no warning whatever its runtime. An object build links nothing, so the
 C host's link chooses its runtime.
 
+On Linux an executable links glibc dynamically, with `-lm` and `-pthread`, and
+Clang's default support library, libgcc, which has the `f16` conversions and
+the CPU detection the runtime calls. No foreign input is read for its runtime.
+
 ## Building an object for a C host
 
 ```powershell
@@ -649,9 +686,17 @@ clang tests\obj\host.c widget.obj @runtimeSources -I runtime -rtlib=compiler-rt 
 if ($LASTEXITCODE -eq 0) { .\widget-host.exe }
 ```
 
-The host exits with code `0` on success. `-rtlib=compiler-rt` supplies the
-128-bit arithmetic helpers the runtime needs. Outside a developer prompt, add
-the `flag=` values `lokec -print-toolchain` prints, in order: they name the
+The host exits with code `0` on success. `-rtlib=compiler-rt`, the `link=`
+value `lokec -print-toolchain` prints, supplies the 128-bit arithmetic helpers
+the runtime needs. On Linux, build the object as `widget.o` and add the
+`flag=` and `link=` values it prints there:
+
+```sh
+clang tests/obj/host.c widget.o runtime/*.c -I runtime --target=x86_64-pc-linux-gnu -march=x86-64 -ffp-contract=off -lm -pthread -o widget-host
+```
+
+On Windows, outside a developer prompt, add the `flag=` values
+`lokec -print-toolchain` prints, in order: they name the
 MSVC toolset and Windows SDK with Clang's `-Xmicrosoft-visualc-tools-root`,
 `-Xmicrosoft-windows-sdk-root`, and `-Xmicrosoft-windows-sdk-version`, so Clang
 takes headers and libraries from them and keeps its own intrinsic headers ahead

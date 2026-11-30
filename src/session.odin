@@ -13,7 +13,7 @@ Compilation_Config :: struct {
 }
 
 DEFAULT_COMPILATION_CONFIG :: Compilation_Config{
-	settings = {copy_cost_threshold = 512, copy_cost_enabled = true, panic_unwind = true},
+	settings = {copy_cost_threshold = 512, copy_cost_enabled = true, panic_unwind = true, target_id = HOST_TARGET},
 }
 
 // Never copy a live session: its allocators point into it (compiler-architecture.md "Reusable batch sessions").

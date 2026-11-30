@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+
 __declspec(dllimport) void OutputDebugStringW(const wchar_t *text);
 __declspec(dllimport) int MultiByteToWideChar(
 	unsigned code_page, unsigned long flags, const char *bytes, int count, wchar_t *wide, int capacity);
@@ -23,8 +25,8 @@ __declspec(dllimport) int MultiByteToWideChar(
  * attached debugger instead, a line at a time, since each `OutputDebugStringW`
  * shows as an entry of its own. Per thread, as the lines are. The text is
  * UTF-8, which the `A` form would read in the ANSI code page. */
-static __declspec(thread) char pending[512];
-static __declspec(thread) size_t pending_used;
+static LOKE_RT_THREAD_LOCAL char pending[512];
+static LOKE_RT_THREAD_LOCAL size_t pending_used;
 static int exit_flush_registered;
 
 static int has_stderr(void) {
@@ -72,11 +74,25 @@ static void flush_at_exit(void) {
 	send_pending();
 }
 
+#else
+
+/* A Linux process always has descriptor 2 to write to, if perhaps a closed
+ * one, and no debugger to send to instead. */
+static int has_stderr(void) {
+	return 1;
+}
+
+static void send_pending(void) {
+}
+
+#endif
+
 void loke_rt_err_write(const char *bytes, size_t count) {
 	if (has_stderr()) {
 		fwrite(bytes, 1, count, stderr);
 		return;
 	}
+#if defined(_WIN32)
 	if (!__atomic_load_n(&exit_flush_registered, __ATOMIC_RELAXED) &&
 	    !__atomic_exchange_n(&exit_flush_registered, 1, __ATOMIC_RELAXED)) {
 		atexit(flush_at_exit);
@@ -90,6 +106,7 @@ void loke_rt_err_write(const char *bytes, size_t count) {
 			send_pending_prefix(character_boundary());
 		}
 	}
+#endif
 }
 
 void loke_rt_err_puts(const char *text) {

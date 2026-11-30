@@ -16,7 +16,19 @@ foreign_param_is_pointer :: proc(modes: []Param_Mode, by_ptr: []bool, index: int
 }
 
 report_unknown_convention :: proc(k: ^Checker, convention: string, span: Span) {
-	errorf(k.c, span, "L0618", "unknown calling convention `%s`; the accepted conventions are `c` and `stdcall`", convention)
+	accepted := k.c.target.os == .Windows ? "the accepted conventions are `c` and `stdcall`" : "the accepted convention is `c`"
+	errorf(k.c, span, "L0618", "unknown calling convention `%s`; %s", convention, accepted)
+}
+
+// design.md "Calling conventions": `stdcall` exists only on a target that
+// supports it, Windows. Elsewhere a binding written for Windows is reported, not
+// quietly given the C convention.
+convention_on_target :: proc(k: ^Checker, convention: string, span: Span) -> bool {
+	if convention == "stdcall" && k.c.target.os != .Windows {
+		errorf(k.c, span, "L0618", "the %s target has no `stdcall` calling convention; write `c`", k.c.target.name)
+		return false
+	}
+	return true
 }
 
 // design.md "Calling conventions": the default is spelled as an empty string.
@@ -36,6 +48,9 @@ check_signature_convention :: proc(
 	}
 	if !convention_is_foreign(convention) {
 		report_unknown_convention(k, convention, span)
+		return
+	}
+	if !convention_on_target(k, convention, span) {
 		return
 	}
 	for param, index in params {
@@ -250,48 +265,212 @@ abi_walk :: proc(
 	return false, "not foreign-ABI-safe", ""
 }
 
+// How a C call passes one argument or its result.
 Abi_Pass :: enum {
 	Direct,   // a scalar or pointer, passed as its own LLVM type
 	Bool_I1,  // a direct C `_Bool`: `i1 zeroext` in the signature, one byte stored
-	Reg_Int,  // an aggregate of size 1/2/4/8, passed in one integer register `iN`
-	Indirect, // any other aggregate: a pointer to caller-owned storage, `sret` result
+	Coerce,   // an aggregate in registers, read as its `pieces`
+	Indirect, // Win64: any other aggregate, as a pointer to a caller-owned copy
+	Memory,   // System V: any other aggregate, copied to the stack (`byval`)
 }
 
-// How the target's C ABI passes a value of `type`.
-abi_pass :: proc(c: ^Compiler, type: Type_Id) -> Abi_Pass {
+// One register's worth of an aggregate passed in registers: an integer of
+// `bytes` bytes, or in an SSE register an `f64`, or one or two `f32` lanes.
+Abi_Piece :: struct {
+	sse:    bool,
+	bytes:  u8,
+	floats: u8,
+}
+
+// How the target's C ABI passes one value. A result that is `Indirect` or
+// `Memory` is written through a hidden leading `sret` pointer.
+Abi_Arg :: struct {
+	pass:   Abi_Pass,
+	pieces: [2]Abi_Piece,
+	count:  u8,
+	// System V: an integer narrower than 32 bits that the caller widens, as
+	// Clang does, `signext` when it is signed and `zeroext` otherwise.
+	extend: string,
+}
+
+// The argument registers a System V call has left; a value that does not fit
+// whole goes to memory. Win64 assigns registers by position and needs none.
+Abi_Registers :: struct {
+	int_left, sse_left: int,
+}
+
+// System V x86-64 "Parameter Passing": six integer and eight SSE argument
+// registers.
+abi_registers :: proc() -> Abi_Registers {
+	return {int_left = 6, sse_left = 8}
+}
+
+// How the target's C ABI passes a value of `type`: as an argument with the
+// registers `regs` still has, taking what it uses, or as a result when `regs`
+// is nil.
+abi_classify :: proc(c: ^Compiler, type: Type_Id, regs: ^Abi_Registers = nil) -> Abi_Arg {
 	switch c.target.c_abi {
 	case .Win64:
-		return win64_pass(c, type)
+		return win64_classify(c, type)
+	case .Sysv:
+		return sysv_classify(c, type, regs)
 	}
-	return .Direct
+	return {}
+}
+
+// Takes an integer register for an argument that is a pointer whatever its
+// type, the hidden `sret` pointer among them.
+abi_take_pointer :: proc(regs: ^Abi_Registers) {
+	if regs != nil && regs.int_left > 0 {
+		regs.int_left -= 1
+	}
 }
 
 // How diagnostics name a C ABI.
 @(rodata)
 C_ABI_NAMES := [C_Abi]string {
 	.Win64 = "Win64",
+	.Sysv  = "System V x86-64",
 }
 
 @(private = "file")
-win64_pass :: proc(c: ^Compiler, type: Type_Id) -> Abi_Pass {
+win64_classify :: proc(c: ^Compiler, type: Type_Id) -> Abi_Arg {
 	under := type_underlying(c, type)
 	info := type_of(c, under)
 	if info == nil {
-		return .Direct
+		return {}
 	}
 	#partial switch info.kind {
 	case .Bool:
-		return .Bool_I1
+		return {pass = .Bool_I1}
 	case .Struct, .Array, .Union:
-		switch type_size(c, under) {
+		switch size := type_size(c, under); size {
 		case 1, 2, 4, 8:
-			return .Reg_Int
+			return {pass = .Coerce, pieces = {0 = {bytes = u8(size)}}, count = 1}
 		}
-		return .Indirect
+		return {pass = .Indirect}
 	}
-	return .Direct
+	return {}
 }
 
-abi_reg_bits :: proc(c: ^Compiler, type: Type_Id) -> u64 {
-	return type_size(c, type_underlying(c, type)) * 8
+// System V x86-64 "Classification": a scalar takes a register of its class;
+// an aggregate of at most two eightbytes whose fields all sit at their
+// natural alignment takes one register per eightbyte, integer where an
+// eightbyte holds anything but floating point, if all of them are free.
+@(private = "file")
+sysv_classify :: proc(c: ^Compiler, type: Type_Id, regs: ^Abi_Registers) -> Abi_Arg {
+	under := type_underlying(c, type)
+	info := type_of(c, under)
+	if info == nil {
+		return {}
+	}
+	#partial switch info.kind {
+	case .Bool:
+		abi_take_pointer(regs)
+		return {pass = .Bool_I1}
+	case .Float:
+		if regs != nil && regs.sse_left > 0 {
+			regs.sse_left -= 1
+		}
+		return {}
+	case .Struct, .Array, .Union:
+	case:
+		abi_take_pointer(regs)
+		if (info.kind == .Int || info.kind == .Enum) && type_bits(c, under) < 32 {
+			return {extend = type_signed(c, under) ? "signext" : "zeroext"}
+		}
+		return {}
+	}
+	size := type_size(c, under)
+	eightbytes: [2]Sysv_Eightbyte
+	if size > 16 || !sysv_classify_into(c, under, 0, &eightbytes) {
+		return {pass = .Memory}
+	}
+	arg := Abi_Arg{pass = .Coerce, count = u8((size + 7) / 8)}
+	// Padding alone classifies nothing, and crosses nowhere.
+	for arg.count > 1 && eightbytes[arg.count - 1].class == .None {
+		arg.count -= 1
+	}
+	ints, sses := 0, 0
+	for index in 0 ..< int(arg.count) {
+		eightbyte := eightbytes[index]
+		bytes := u8(min(8, size - 8 * u64(index)))
+		if eightbyte.class == .Sse {
+			sses += 1
+			arg.pieces[index] = {sse = true, bytes = bytes, floats = eightbyte.double ? 0 : (eightbyte.floats == 1 ? 1 : 2)}
+		} else {
+			ints += 1
+			arg.pieces[index] = {bytes = bytes}
+		}
+	}
+	if regs != nil {
+		if ints > regs.int_left || sses > regs.sse_left {
+			return {pass = .Memory}
+		}
+		regs.int_left -= ints
+		regs.sse_left -= sses
+	}
+	return arg
+}
+
+@(private = "file")
+Sysv_Class :: enum u8 {
+	None,
+	Int,
+	Sse,
+}
+
+// What one eightbyte of an aggregate holds: for an SSE one, an `f64`, or the
+// `f32` lanes as a mask, bit 0 for the low four bytes.
+@(private = "file")
+Sysv_Eightbyte :: struct {
+	class:  Sysv_Class,
+	double: bool,
+	floats: u8,
+}
+
+// Merges each scalar of `type`, at `offset` in the aggregate, into the class of
+// its eightbyte; false when one sits off its natural alignment, which puts the
+// aggregate in memory. The checker admits no type wider than 64 bits.
+@(private = "file")
+sysv_classify_into :: proc(c: ^Compiler, type: Type_Id, offset: u64, eightbytes: ^[2]Sysv_Eightbyte) -> bool {
+	under := type_underlying(c, type)
+	info := type_of(c, under)
+	if info == nil || offset % type_align(c, under) != 0 {
+		return false
+	}
+	#partial switch info.kind {
+	case .Struct:
+		for field, index in info.fields {
+			if sym := symbol_of(c, field); sym != nil {
+				sysv_classify_into(c, sym.type, offset + type_field_offset(c, under, index), eightbytes) or_return
+			}
+		}
+		return true
+	case .Array:
+		step := type_size(c, info.element)
+		for index in 0 ..< u64(info.count) {
+			sysv_classify_into(c, info.element, offset + index * step, eightbytes) or_return
+		}
+		return true
+	case .Union:
+		// Only an `Option` shaped as a nullable pointer crosses (`abi_walk`).
+		for at := offset; at < offset + type_size(c, under); at += 8 {
+			eightbytes[at / 8].class = .Int
+		}
+		return true
+	case .Float:
+		eightbyte := &eightbytes[offset / 8]
+		if eightbyte.class == .None {
+			eightbyte.class = .Sse
+		}
+		if info.bits == 32 {
+			eightbyte.floats |= 1 << ((offset % 8) / 4)
+		} else {
+			eightbyte.double = true
+		}
+		return true
+	}
+	eightbytes[offset / 8].class = .Int
+	return true
 }

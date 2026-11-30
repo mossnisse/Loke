@@ -1,0 +1,9 @@
+L0336
+@6:6
+`rt_last_error` is not public in package `os`
+L0336
+@7:6
+`rt_last_error` is not public in package `fs`
+L0336
+@8:6
+`GetLastError` is not public in package `term`

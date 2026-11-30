@@ -27,7 +27,7 @@ L0757
 @76:14
 marks a parameter, not a `..` pack
 L0757
-@80:27
+@80:21
 cannot mark a foreign procedure's parameter
 L0758
 @87:10

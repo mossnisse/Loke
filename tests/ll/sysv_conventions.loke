@@ -1,0 +1,46 @@
+package main; import "core:fmt";
+
+// design.md "Calling conventions" / "Parameter semantics and ABI lowering"
+//: the System V x86-64 classification of a foreign `"c"` signature, pinned
+// against what clang emits for the equivalent C declaration. An aggregate of
+// up to two eightbytes travels in one register per eightbyte, integer unless
+// the eightbyte holds only floating point, as one LLVM pair where clang splits
+// it into two parameters; a larger one, or one with a field off its alignment,
+// is copied to the stack (`byval`), and such a result uses a hidden `sret`
+// pointer. An aggregate that does not fit in the registers left goes to the
+// stack, and a later argument still takes a register. An integer narrower than
+// 32 bits is widened by the caller. `tests/obj/abi_lib.loke` calls each shape
+// against Clang-compiled C.
+
+S4  :: struct { a: i32 }
+I12 :: struct { a: i32, b: i32, c: i32 }
+DL  :: struct { d: f64, n: i64 }
+F3  :: struct { x: f32, y: f32, z: f32 }
+FI  :: struct { f: f32, i: i32 }
+B3  :: struct { a: u8, b: u8, c: u8 }
+S24 :: struct { a: i64, b: i64, c: i64 }
+@(packed) Pk :: struct { tag: u8, n: u32 }
+
+one     :: proc "c" (s: S4) -> S4 { return s; }
+ints    :: proc "c" (s: I12) -> I12 { return s; }
+mixed   :: proc "c" (s: DL) -> DL { return s; }
+floats  :: proc "c" (s: F3) -> F3 { return s; }
+merged  :: proc "c" (s: FI) -> i32 { return s.i; }
+odd     :: proc "c" (s: B3) -> B3 { return s; }
+memory  :: proc "c" (s: S24) -> S24 { return s; }
+packed  :: proc "c" (s: Pk) -> u32 { return s.n; }
+narrow  :: proc "c" (a: i8, b: u16, c: bool) -> i16 { return i16(a); }
+late    :: proc "c" (a: i64, b: i64, c: i64, d: i64, e: i64, v: I12, f: i64) -> i64 { return f; }
+
+main :: proc() {
+	fmt.println(one(S4{1}).a);
+	fmt.println(ints(I12{1, 2, 3}).c);
+	fmt.println(mixed(DL{1.5, 2}).n);
+	fmt.println(floats(F3{1.0, 2.0, 3.0}).z);
+	fmt.println(merged(FI{1.0, 2}));
+	fmt.println(odd(B3{1, 2, 3}).b);
+	fmt.println(memory(S24{1, 2, 3}).c);
+	fmt.println(packed(Pk{1, 2}));
+	fmt.println(narrow(-1, 2, true));
+	fmt.println(late(1, 2, 3, 4, 5, I12{1, 2, 3}, 6));
+}

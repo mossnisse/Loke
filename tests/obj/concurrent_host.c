@@ -10,11 +10,9 @@
  * increment, so the synchronisation being tested is the synchronisation being
  * used.
  *
- * `_beginthreadex` is the CRT entry point rather than `CreateThread`, so no
- * Windows SDK header is involved. The thread handles are deliberately not
- * closed: closing one needs that header too, and the process exits immediately
- * after the check. */
-#include <process.h>
+ * The threads start as `host_thread.h` starts them, and are deliberately not
+ * closed: the process exits immediately after the check. */
+#include "host_thread.h"
 
 void loke_rt_v1_thread_attach(void);
 void loke_rt_v1_thread_detach(void);
@@ -26,7 +24,7 @@ enum { THREADS = 8, ITERATIONS = 20000 };
 
 static int worker_index[THREADS];
 
-static unsigned __stdcall worker(void *argument) {
+static host_thread_result HOST_THREAD_CALL worker(void *argument) {
 	int index = *(int *)argument;
 	loke_rt_v1_thread_attach();
 	conc_worker(index, ITERATIONS);
@@ -37,12 +35,10 @@ static unsigned __stdcall worker(void *argument) {
 int main(void) {
 	int i;
 	int status;
-	uintptr_t handle;
 	loke_rt_v1_thread_attach();
 	for (i = 0; i < THREADS; i += 1) {
 		worker_index[i] = i;
-		handle = _beginthreadex(0, 0, worker, &worker_index[i], 0, 0);
-		if (handle == 0) {
+		if (!host_thread_start(worker, &worker_index[i])) {
 			loke_rt_v1_thread_detach();
 			/* A thread that never started would make the check spin, so this is a
 			 * failure of the harness rather than of what it tests. */

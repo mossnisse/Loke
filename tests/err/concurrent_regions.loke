@@ -77,7 +77,7 @@ pack :: proc(@(concurrent_regions) jobs: ..Job) {}
 
 foreign import kernel32 "system:kernel32.lib";
 foreign kernel32 {
-	Sleep :: proc "stdcall" (@(concurrent_regions) milliseconds: u32) ---;
+	Sleep :: proc "c" (@(concurrent_regions) milliseconds: u32) ---;
 }
 
 main :: proc() {

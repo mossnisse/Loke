@@ -9,7 +9,7 @@ Implicit_Alias :: distinct Implicit;
 Nested :: struct { values: [2]Wide }
 
 bad_value :: proc "c" (value: Wide) -> Wide { return value; }
-bad_unsigned :: proc "stdcall" (value: Unsigned) {}
+bad_unsigned :: proc "c" (value: Unsigned) {}
 bad_implicit :: proc "c" (value: Implicit) {}
 bad_alias :: proc "c" (a: Alias, b: Implicit_Alias) {}
 bad_nested :: proc "c" (value: Nested) {}

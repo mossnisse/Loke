@@ -2,6 +2,7 @@
 // synthesized enum types.
 package lokec
 
+import "core:fmt"
 import "core:reflect"
 import "core:strings"
 
@@ -74,20 +75,24 @@ Target_Endian :: enum u8 {
 	Big,
 }
 
-// How a C call passes its arguments and result (`abi_pass`).
+// How a C call passes its arguments and result (`abi_classify`).
 C_Abi :: enum u8 {
 	Win64,
+	Sysv,
 }
 
 // What the link takes and what NASM writes (`NASM_FORMATS`).
 Object_Format :: enum u8 {
 	Coff,
+	Elf,
 }
 
 // What a `-g` module asks its debugger to read: CodeView, which the linker
-// puts in a PDB beside the executable, with the natvis rules it carries.
+// puts in a PDB beside the executable, with the natvis rules it carries, or
+// DWARF, which stays in the executable.
 Debug_Format :: enum u8 {
 	Codeview,
+	Dwarf,
 }
 
 // The target a compilation is for, at the CPU level the driver selected.
@@ -122,26 +127,56 @@ Target_Info :: struct {
 	cpu:           Cpu_Level,
 }
 
-// The one target so far, whatever the host. compiler-guide.md "C runtime":
-// `wmain` takes the arguments as UTF-16.
-windows_x64_target :: proc(cpu: Cpu_Level) -> Target_Info {
-	return Target_Info {
-		name          = "Windows x64",
-		triple        = "x86_64-pc-windows-msvc",
-		os            = .Windows,
-		arch          = .Amd64,
-		endian        = .Little,
-		c_abi         = .Win64,
-		object_format = .Coff,
-		debug_format  = .Codeview,
-		entry_symbol  = "wmain",
-		exe_ext       = ".exe",
-		object_ext    = ".obj",
-		pointer_bits  = 64,
-		int_bits      = 64,
-		max_align     = 16,
-		cpu           = cpu,
+// compiler-guide.md "Targets": what `-target` names. A build is for the
+// host's own target unless it names another, and only that one is supported.
+Target_Id :: enum u8 {
+	Windows_Amd64,
+	Linux_Amd64,
+}
+
+// `-target`'s spellings, also the release bundles' platform names.
+@(rodata)
+TARGET_NAMES := [Target_Id]string {
+	.Windows_Amd64 = "windows-amd64",
+	.Linux_Amd64   = "linux-amd64",
+}
+
+HOST_TARGET :: Target_Id.Windows_Amd64 when ODIN_OS == .Windows else Target_Id.Linux_Amd64
+
+// The target a build for `id` is compiled for, at the CPU level selected.
+// compiler-guide.md "C runtime": `wmain` takes the arguments as UTF-16, `main`
+// as the bytes the process was given.
+target_info :: proc(id: Target_Id, cpu: Cpu_Level) -> Target_Info {
+	target := Target_Info {
+		pointer_bits = 64,
+		int_bits     = 64,
+		max_align    = 16,
+		arch         = .Amd64,
+		endian       = .Little,
+		cpu          = cpu,
 	}
+	switch id {
+	case .Windows_Amd64:
+		target.name          = "Windows x64"
+		target.triple        = "x86_64-pc-windows-msvc"
+		target.os            = .Windows
+		target.c_abi         = .Win64
+		target.object_format = .Coff
+		target.debug_format  = .Codeview
+		target.entry_symbol  = "wmain"
+		target.exe_ext       = ".exe"
+		target.object_ext    = ".obj"
+	case .Linux_Amd64:
+		target.name          = "Linux x86-64"
+		target.triple        = "x86_64-pc-linux-gnu"
+		target.os            = .Linux
+		target.c_abi         = .Sysv
+		target.object_format = .Elf
+		target.debug_format  = .Dwarf
+		target.entry_symbol  = "main"
+		target.object_ext    = ".o"
+	}
+	return target
 }
 
 // What a build in `mode` writes, from its stem: `-o`'s default and a tree's
@@ -159,6 +194,20 @@ artifact_extension :: proc(target: Target_Info, mode: Build_Mode) -> string {
 // test build or the layout probe can be run.
 runs_on_host :: proc(target: Target_Info) -> bool {
 	return target.os == HOST_OS && target.arch == HOST_ARCH
+}
+
+// compiler-guide.md "Targets": why the compiler running here cannot build for
+// `id`, or "" when it can. Only the host's own target is supported, and
+// asked before any tool runs or any file is written.
+unsupported_target :: proc(id: Target_Id) -> string {
+	if runs_on_host(target_info(id, .X86_64)) {
+		return ""
+	}
+	host := fmt.tprintf("%v-%v", HOST_OS, HOST_ARCH)
+	return fmt.tprintf(
+		"cannot build for `%s` on this %s host: a build is only for the host's own target, `%s`",
+		TARGET_NAMES[id], strings.to_lower(host, context.temp_allocator), TARGET_NAMES[HOST_TARGET],
+	)
 }
 
 @(private = "file")

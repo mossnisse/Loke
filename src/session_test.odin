@@ -194,7 +194,8 @@ temporary_documentation :: proc(s: ^Compilation_Session) -> string {
 // escaped import path binds what it decodes to; a comment spelling `proc` is
 // not the keyword, nor one before a convention a convention; a foreign member
 // keeps its block's convention, `"c"` by default; and a raw string keeps the CR
-// it holds, which no checkout can then turn into a line end.
+// it holds, which no checkout can then turn into a line end. Checked for
+// Windows on any host, the target that has `stdcall`.
 @(test)
 interface_file_keeps_what_the_source_means :: proc(t: ^testing.T) {
 	root := session_fixture(t, "interface")
@@ -212,7 +213,9 @@ interface_file_keeps_what_the_source_means :: proc(t: ^testing.T) {
 	if !write_session_source(t, path, text) { return }
 	s: Compilation_Session
 	defer destroy_session(&s)
-	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+	config := session_test_config()
+	config.target_id = .Windows_Amd64
+	if !testing.expect(t, init_session(&s, config)) { return }
 	if !testing.expect(t, check_session(&s, root, documentation = true)) { report(&s.compiler); return }
 	context.allocator = context.temp_allocator
 	written, ok := interface_of_source(&s.compiler, path)

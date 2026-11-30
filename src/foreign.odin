@@ -14,10 +14,11 @@ FOREIGN_DEFAULT_CONVENTION :: "c"
 foreign_default_convention :: proc(k: ^Checker, block: ^Item_Foreign_Block) -> string {
 	if attribute, written := find_attribute(block.attributes, "default_calling_convention"); written {
 		if convention, is_string := attribute_string_text(k.c, attribute); is_string {
-			if convention_is_foreign(convention) {
+			if !convention_is_foreign(convention) {
+				report_unknown_convention(k, convention, attribute.span)
+			} else if convention_on_target(k, convention, attribute.span) {
 				return convention
 			}
-			report_unknown_convention(k, convention, attribute.span)
 		}
 	}
 	return FOREIGN_DEFAULT_CONVENTION

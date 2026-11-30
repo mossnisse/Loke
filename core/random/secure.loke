@@ -78,4 +78,33 @@ fill_native :: proc(destination: []mut u8) -> bool {
 		BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 }
 
+} else {
+
+foreign import libc "system:c";
+
+@(private)
+foreign libc {
+	@(link_name="getrandom")
+	rt_getrandom :: proc "c" (buffer: [^]u8, length: uint, flags: u32) -> int ---;
+	@(link_name="__errno_location")
+	rt_errno :: proc "c" () -> ^i32 ---;
+}
+
+@(private) EINTR :: i32(4);
+
+// `getrandom` with no flags waits only until the kernel's pool is first ready,
+// and may answer fewer bytes than asked, or be interrupted by a signal while
+// it waits; both ask again for the rest.
+@(private)
+fill_native :: proc(destination: []mut u8) -> bool {
+	filled := 0;
+	for (filled < destination.len()) {
+		got := rt_getrandom(unsafe.raw_data(destination[mut filled:]), uint(destination.len() - filled), 0);
+		if (got < 0 && rt_errno()^ == EINTR) { continue; }
+		if (got <= 0) { return false; }
+		filled += got;
+	}
+	return true;
+}
+
 }

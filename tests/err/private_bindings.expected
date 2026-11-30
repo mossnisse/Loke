@@ -1,15 +1,12 @@
 L0336
-@8:2
+@9:2
 `rt_exit` is not public in package `os`
 L0336
-@9:6
-`rt_last_error` is not public in package `os`
-L0336
 @10:6
-`rt_last_error` is not public in package `fs`
+`rt_args_count` is not public in package `os`
 L0336
-@11:6
-`GetLastError` is not public in package `term`
+@11:2
+`rt_flush_stdout` is not public in package `term`
 L0336
 @12:6
 `rt_exp_f64` is not public in package `math`

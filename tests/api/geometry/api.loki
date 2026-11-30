@@ -107,11 +107,11 @@ impl Corner_Iterator {
 	next :: proc(self: inout Corner_Iterator) -> Option(int) ---;
 }
 
+when (LOKE_OS == .Windows) {
+
 // The calling thread's last error code.
 @(link_name="GetLastError")
 last_error :: proc "stdcall" () -> u32 ---;
-
-when (LOKE_OS == .Windows) {
 
 // The separator on this target.
 SEPARATOR :: '\\';
@@ -162,10 +162,14 @@ PI_IS_LARGE :: true;
 
 }
 
+when (LOKE_OS == .Windows) {
+
 // The double-click time, in milliseconds.
 @(link_name="GetDoubleClickTime")
 @(require_results)
 double_click_time :: proc "stdcall" () -> u32 ---;
+
+}
 
 // Private to the package, but a public declaration names it.
 small :: proc(value: int) -> int ---;

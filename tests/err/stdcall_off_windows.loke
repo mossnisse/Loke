@@ -1,0 +1,17 @@
+package main;
+
+// design.md "Calling conventions": `stdcall` exists only on a target that
+// supports it, and Linux x86-64 does not, so a binding written for Windows is
+// reported rather than quietly given the C convention. A block's default is
+// reported once, at the attribute, and its members take `c`.
+
+Callback :: proc "stdcall" (value: i32) -> i32;
+
+foreign import libc "system:c";
+
+@(default_calling_convention="stdcall")
+foreign libc {
+	abs :: proc(value: i32) -> i32 ---;
+}
+
+main :: proc() {}

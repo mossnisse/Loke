@@ -11,6 +11,11 @@ checklist.
 
 ### Breaking changes
 
+- `proc "stdcall"` is `L0618` on a target without the convention, Linux x86-64 among them
+  ([Calling conventions](docs/design.md#calling-conventions)); on Windows x64 it is unchanged,
+  the same convention as `c`. Upgrade: write `c`, or keep a Windows binding inside
+  `when (LOKE_OS == .Windows)`.
+
 - A `@(cross_thread)` argument, one for `thread.spawn` included, may not be in an allocator
   region the checker cannot name, such as an `Allocator` read from a global
   ([Concurrency and the memory model](docs/design.md#concurrency-and-the-memory-model)). Only a
@@ -297,6 +302,14 @@ checklist.
 
 ### Added
 
+- Linux x86-64 is a target: `lokec` built on Linux makes ELF objects for a C host, with the
+  System V C ABI at the foreign boundary, a `main` entry, DWARF for `-g`, and a runtime built
+  for glibc. `-target=windows-amd64|linux-amd64` names the target; only the host's own is
+  supported, and another is refused before any file is written
+  ([Targets](docs/compiler-guide.md#targets)). Several bundled packages report `Unsupported`
+  there for now ([Linux support plan](docs/linux-support.md#5-standard-library-backends)).
+- `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
+  adds as `link=` lines, so a C host links with what the compiler reports.
 - `@(concurrent_regions)` on a parameter promises that the argument's allocator regions accept
   concurrent use, so a procedure may share storage it was given
   ([`@(concurrent_regions)`](docs/design.md#concurrent_regions)). A helper lent a queue could

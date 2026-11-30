@@ -18,6 +18,54 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* A locale object, and the C library's calls that read or write a float in
+ * one: Microsoft's `_l` functions, or POSIX's thread locale, set around the
+ * call, since glibc has `strtod_l` but no `snprintf_l`. */
+#if defined(_WIN32)
+typedef _locale_t numeric_locale;
+
+static numeric_locale new_c_numeric(void) {
+	return _create_locale(LC_NUMERIC, "C");
+}
+
+static void free_numeric(numeric_locale locale) {
+	_free_locale(locale);
+}
+
+static double strtod_in(const char *text, numeric_locale locale) {
+	return _strtod_l(text, 0, locale);
+}
+
+/* The spelling's length, or -1 when it does not fit in `size`. */
+static int spell_in(char *out, size_t size, numeric_locale locale, const char *format, int precision, double value) {
+	return _snprintf_s_l(out, size, _TRUNCATE, format, locale, precision, value);
+}
+#else
+typedef locale_t numeric_locale;
+
+static numeric_locale new_c_numeric(void) {
+	return newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+}
+
+static void free_numeric(numeric_locale locale) {
+	freelocale(locale);
+}
+
+static double strtod_in(const char *text, numeric_locale locale) {
+	locale_t previous = uselocale(locale);
+	double value = strtod(text, 0);
+	uselocale(previous);
+	return value;
+}
+
+static int spell_in(char *out, size_t size, numeric_locale locale, const char *format, int precision, double value) {
+	locale_t previous = uselocale(locale);
+	int used = snprintf(out, size, format, precision, value);
+	uselocale(previous);
+	return used < 0 || (size_t)used >= size ? -1 : used;
+}
+#endif
+
 /* The "C" numeric locale, made once and shared by every thread. The process
  * locale is mutable through `setlocale`, and under a decimal-comma one plain
  * `printf` and `strtod` spell and read `1,5`: every spelling of a float here,
@@ -29,21 +77,21 @@
  * `_l` functions read a null locale as the current one, so carrying on would
  * quietly bring back the comma it exists to rule out. A later call tries
  * again. */
-static _locale_t try_c_numeric(int32_t *failure) {
-	static _locale_t cached;
-	_locale_t found = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+static numeric_locale try_c_numeric(int32_t *failure) {
+	static numeric_locale cached;
+	numeric_locale found = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
 	if (found != 0) {
 		return found;
 	}
 	errno = 0;
-	_locale_t made = _create_locale(LC_NUMERIC, "C");
+	numeric_locale made = new_c_numeric();
 	if (made == 0) {
 		*failure = errno == ENOMEM ? LOKE_RT_NUMERIC_OUT_OF_MEMORY : LOKE_RT_NUMERIC_UNAVAILABLE;
 		return 0;
 	}
-	_locale_t expected = 0;
+	numeric_locale expected = 0;
 	if (!__atomic_compare_exchange_n(&cached, &expected, made, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-		_free_locale(made);
+		free_numeric(made);
 		return expected;
 	}
 	return made;
@@ -54,9 +102,9 @@ static void no_c_numeric(void) {
 	loke_rt_v1_panic("cannot create the \"C\" numeric locale for float text");
 }
 
-static _locale_t c_numeric(void) {
+static numeric_locale c_numeric(void) {
 	int32_t failure = 0;
-	_locale_t made = try_c_numeric(&failure);
+	numeric_locale made = try_c_numeric(&failure);
 	if (made == 0) {
 		no_c_numeric();
 	}
@@ -238,8 +286,8 @@ static double nearest_f16(double x) {
 	return ldexp(nearbyint(ldexp(x, -unit)), unit);
 }
 
-static int reads_back(const char *sci, double value, int bits, _locale_t locale) {
-	double back = _strtod_l(sci, 0, locale);
+static int reads_back(const char *sci, double value, int bits, numeric_locale locale) {
+	double back = strtod_in(sci, locale);
 	switch (bits) {
 	case 16:
 		return nearest_f16(back) == value;
@@ -280,7 +328,7 @@ static int64_t spell_float(uint8_t *out, double value, int bits) {
 		return 3;
 	}
 	int32_t failure = 0;
-	_locale_t locale = try_c_numeric(&failure);
+	numeric_locale locale = try_c_numeric(&failure);
 	if (locale == 0) {
 		return -(int64_t)failure;
 	}
@@ -289,7 +337,7 @@ static int64_t spell_float(uint8_t *out, double value, int bits) {
 	char sci[32];
 	int widest = bits == 16 ? 5 : bits == 32 ? 9 : 17;
 	for (int precision = 1;; precision++) {
-		_snprintf_s_l(sci, sizeof(sci), _TRUNCATE, "%.*e", locale, precision - 1, value);
+		spell_in(sci, sizeof(sci), locale, "%.*e", precision - 1, value);
 		if (precision == widest || reads_back(sci, value, bits, locale)) {
 			break;
 		}
@@ -341,7 +389,7 @@ void loke_rt_v1_fmt_fixed(const loke_rt_writer_v1 *w, double value, int64_t digi
 	}
 	digits = digits < 0 ? 0 : digits > 40 ? 40 : digits;
 	char out[352];
-	int used = _snprintf_s_l(out, sizeof(out), _TRUNCATE, "%.*f", c_numeric(), (int)digits, value);
+	int used = spell_in(out, sizeof(out), c_numeric(), "%.*f", (int)digits, value);
 	if (used > 0) {
 		loke_rt_v1_fmt_bytes(w, (const uint8_t *)out, used);
 	}

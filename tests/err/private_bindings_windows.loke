@@ -1,0 +1,9 @@
+package main; import "core:fs"; import "core:os"; import "core:term";
+
+// As private_bindings.loke, for the bindings of each package's Windows arm.
+
+main :: proc() {
+	_ = os.rt_last_error();
+	_ = fs.rt_last_error();
+	_ = term.GetLastError();
+}

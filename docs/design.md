@@ -2852,7 +2852,8 @@ Loke has three calling conventions:
   error.
 - `c`, written `proc "c"`: the target C ABI's default calling convention.
 - `stdcall`, written `proc "stdcall"`: the Microsoft stdcall convention on
-  targets that support it.
+  targets that support it. Windows x64 does, where it is the same convention as
+  `c`; on a target that does not, such as Linux x86-64, it is an error.
 
 The default calling convention is `loke`, unless a declaration is within a
 foreign block, where it is `c`.
@@ -11081,9 +11082,9 @@ width, so they are 64-bit on a 64-bit target while C `int` remains 32-bit there.
 Bindings must use the type the C declaration resolves to: typically `i32` for C
 `int`, `i64` for C `long long`, and Loke `int` for types such as `ptrdiff_t`.
 
-On Windows x64, integers wider than 64 bits and zero-sized structs are not
-foreign-ABI-safe, including as enum backings or nested record fields. A pointer
-to such a type remains permitted.
+On Windows x64 and Linux x86-64, integers wider than 64 bits and zero-sized
+structs are not foreign-ABI-safe, including as enum backings or nested record
+fields. A pointer to such a type remains permitted.
 
 Managed containers, `string`, slices, dynamic arrays, maps, boxes, other tagged
 unions, `dyn Interface`, [`Simd(T, N)`](#simd-vectors), and records

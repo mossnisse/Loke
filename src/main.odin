@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:reflect"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -23,11 +24,13 @@ options:
     -h, --help    print this message and stop
     -version      print the compiler version and stop
     -print-toolchain
-                  print the clang, MSVC toolset, and flags a link would use
-                  here, and whether one could run at all, then stop
+                  print the clang, toolset (MSVC's on Windows), and flags a
+                  build and a link would use here, and whether one could run
+                  at all, then stop
     -o <path>     output path (default: input name with .exe, .obj or .test.exe
-                  by build mode); with a tree, the directory that takes the
-                  place of the one holding it
+                  by build mode on Windows, and nothing, .o or .test on
+                  Linux); with a tree, the directory that takes the place of
+                  the one holding it
     -test         build the root package's @(test) procedures into a test
                   executable, run each in its own process, and report them;
                   with a tree, do so for each package that declares a test
@@ -77,11 +80,14 @@ options:
                   optimization level, mapped to clang -O0/-O1/-Os/-O2/-O3;
                   speed also unswitches loops
                   (default: none)
+    -target=windows-amd64|linux-amd64
+                  the platform to build for; only the host's own is supported
+                  (default: the host's)
     -cpu=x86-64|x86-64-v2|x86-64-v3
                   the instruction set the build may use; an executable checks
                   at startup that the processor has it (default: x86-64)
-    -g            emit debug information, at any -opt level: an executable
-                  gets a .pdb beside it
+    -g            emit debug information, at any -opt level: on Windows an
+                  executable gets a .pdb beside it
     -debug        set LOKE_DEBUG to true
     -build-mode=exe|obj|test
                   build an executable, a relocatable object, or a test
@@ -185,8 +191,16 @@ run :: proc() -> int {
 	case .Version:
 		fmt.printfln("lokec %s", VERSION_WITH_REVISION)
 		return 0
+	}
+	// Before any tool runs or anything is written, so a rejected pair leaves
+	// `-o` alone.
+	if reason := unsupported_target(opts.config.target_id); reason != "" {
+		fmt.eprintfln("error: %s", reason)
+		return 2
+	}
+	#partial switch opts.action {
 	case .Print_Toolchain:
-		return print_toolchain(windows_x64_target(opts.config.cpu))
+		return print_toolchain(target_info(opts.config.target_id, opts.config.cpu))
 	}
 
 	opts.config.defines, opts.config.collections = opts.defines[:], opts.collections[:]
@@ -367,6 +381,8 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 			opts.config.panic_unwind = (choice("-panic", arg[len("-panic="):], "unwind", "abort") or_return) == 0
 		case strings.has_prefix(arg, "-opt="):
 			opts.config.opt_mode = enum_choice(Opt_Mode, "-opt", arg[len("-opt="):]) or_return
+		case strings.has_prefix(arg, "-target="):
+			opts.config.target_id = Target_Id(choice("-target", arg[len("-target="):], ..slice.enumerated_array(&TARGET_NAMES)) or_return)
 		case strings.has_prefix(arg, "-cpu="):
 			cpu, known := parse_cpu_level(arg[len("-cpu="):])
 			if !known {

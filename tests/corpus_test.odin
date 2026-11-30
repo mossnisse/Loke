@@ -52,6 +52,12 @@
 // Any case may sit beside a `.flags` file of extra compiler options, one per
 // line, which is how `-define` and `-collection` are exercised.
 //
+// The compiler builds for the host's own target, `TARGET`. An expectation
+// that differs on one target sits beside the shared one, named for it:
+// `<case>.linux-amd64.expected` replaces `<case>.expected` there, and so on
+// for `.expected-err` and `.expected-compile`. A case that exercises one
+// platform lists the targets it runs on, one per line, in `<case>.targets`.
+//
 // The valid-syntax corpus in tests/syntax/ is checked in-process instead, by
 // src/syntax_corpus_test.odin — it asserts on spans and token streams, which are
 // not visible from stdout.
@@ -84,6 +90,9 @@ HOST_EXE :: ".exe" when ODIN_OS == .Windows else ""
 LOKEC_DEFAULT :: "lokec" + HOST_EXE
 // The PowerShell this host always has.
 POWERSHELL :: "powershell" when ODIN_OS == .Windows else "pwsh"
+// What the compiler builds for here: the host's own target, as `-target`
+// names it.
+TARGET :: "windows-amd64" when ODIN_OS == .Windows else "linux-amd64"
 TMP :: "tests/tmp"
 
 // `os.process_exec` passes the command line to `CreateProcess` with no explicit
@@ -195,6 +204,20 @@ builds_executables :: proc(t: ^testing.T) -> bool {
 		return true
 	} else {
 		log.info("the compiler cannot link a program for this host yet; skipping")
+		return false
+	}
+}
+
+// Whether the compiler builds for Windows here, which a test of something only
+// that target has needs: CodeView and natvis, cdb, the MSVC C runtime, the
+// Windows SDK. Elsewhere the test stops here, saying so. No tool is missing,
+// so LOKE_TEST_REQUIRE_TOOLS leaves this alone.
+@(private)
+targets_windows :: proc(t: ^testing.T, what: string) -> bool {
+	when ODIN_OS == .Windows {
+		return true
+	} else {
+		log.infof("%s is the Windows target's alone; skipping", what)
 		return false
 	}
 }
@@ -917,6 +940,9 @@ emit_ll_writes_no_natvis :: proc(t: ^testing.T) {
 // No debugger runs here, so this pins the rules and their delivery only.
 @(test)
 a_debug_build_carries_its_natvis :: proc(t: ^testing.T) {
+	if !targets_windows(t, "natvis") {
+		return
+	}
 	if _, _, has_clang := host_toolchain(); !has_clang {
 		skipped_capability(t, "no usable clang, so nothing is linked")
 		return
@@ -946,6 +972,9 @@ a_debug_build_carries_its_natvis :: proc(t: ^testing.T) {
 // is `cdb` or WinDbg's `cdbX64` alias on PATH, or the SDK's own copy.
 @(test)
 a_debugger_shows_values :: proc(t: ^testing.T) {
+	if !targets_windows(t, "cdb") {
+		return
+	}
 	cdb := os.get_env("LOKE_CDB", context.temp_allocator)
 	candidates := cdb != "" ? []string{cdb} : []string{"cdb", "cdbX64", `C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe`}
 	cdb = ""
@@ -1411,7 +1440,10 @@ generated_ir_keeps_its_shape :: proc(t: ^testing.T) {
 	}
 
 	for path in cases {
-		expected, expected_err := os.read_entire_file(expected_path(path), context.allocator)
+		if !runs_on_target(path) {
+			continue
+		}
+		expected, expected_err := read_expected(expected_path(path))
 		if !testing.expectf(t, expected_err == nil, "%s: missing .expected file", path) {
 			continue
 		}
@@ -2345,7 +2377,7 @@ object_build_links_into_a_c_host :: proc(t: ^testing.T) {
 	// host an undefined symbol and no hint. This needs no toolchain, so it runs
 	// before the skip below.
 	assembly_cases := [][2]string {
-		{"tests/obj/asm_import.loke", "nasm -f win64"},
+		{"tests/obj/asm_import.loke", "nasm -f win64" when ODIN_OS == .Windows else "nasm -f elf64"},
 		{"tests/obj/asm_import_gnu.loke", "clang -c"},
 	}
 	for assembly_case in assembly_cases {
@@ -2446,16 +2478,18 @@ object_build_links_into_a_c_host :: proc(t: ^testing.T) {
 }
 
 // A C host linked with an object build: the host's entry, the object, and the
-// seed runtime sources. `-rtlib=compiler-rt` is the same choice the compiler's
-// own link makes: the runtime's 128-bit division helpers are not in the MSVC
-// CRT.
+// seed runtime sources, with the libraries the compiler's own link adds,
+// which `-print-toolchain` reports as `link=` lines: on Windows compiler-rt,
+// for the `f16` helpers the MSVC CRT lacks.
 c_host_link_command :: proc(clang, host, obj, exe: string, include_flags: []string) -> []string {
 	command := make([dynamic]string, context.temp_allocator)
-	append(&command, clang, host, obj, "-o", exe, "-Wno-override-module", "-rtlib=compiler-rt")
+	append(&command, clang, host, obj, "-o", exe, "-Wno-override-module")
 	runtime_sources, _ := filepath.glob("runtime/*.c", context.temp_allocator)
 	append(&command, ..runtime_sources)
 	append(&command, "-I", "runtime")
 	append(&command, ..include_flags)
+	_, _, _, links := toolchain_report()
+	append(&command, ..links)
 	return command[:]
 }
 
@@ -2543,6 +2577,99 @@ foreign_entries_run_in_lokes_environment :: proc(t: ^testing.T) {
 	)
 }
 
+// compiler-guide.md "Targets": an object build is the host target's format,
+// and a build for the other target is refused before anything is written.
+@(test)
+a_build_is_for_the_host_target :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	obj := fmt.tprintf("%s/target-header.obj", TMP)
+	state, _, stderr, err := exec(
+		os.Process_Desc{command = []string{compiler_path(), "tests/obj/lib.loke", "-build-mode=obj", "-o", obj}},
+		context.allocator,
+	)
+	if !testing.expectf(t, err == nil && state.exit_code == 0, "the object build failed:\n%s", string(stderr)) {
+		return
+	}
+	header, _ := os.read_entire_file(obj, context.temp_allocator)
+	when ODIN_OS == .Windows {
+		// An x64 COFF object starts with its machine type, 0x8664.
+		testing.expectf(t, len(header) > 2 && header[0] == 0x64 && header[1] == 0x86, "not an x64 COFF object: % x", header[:min(len(header), 4)])
+	} else {
+		// ELF, 64-bit, little-endian, relocatable, x86-64.
+		testing.expectf(
+			t,
+			len(header) > 20 && string(header[:4]) == "\x7fELF" && header[4] == 2 && header[5] == 1 && header[16] == 1 && header[18] == 0x3e,
+			"not an x86-64 ELF relocatable object: % x", header[:min(len(header), 20)],
+		)
+	}
+
+	other :: "linux-amd64" when ODIN_OS == .Windows else "windows-amd64"
+	kept := fmt.tprintf("%s/target-other.obj", TMP)
+	if !testing.expect(t, os.write_entire_file(kept, transmute([]byte)string("kept")) == nil, "cannot write the sentinel output") {
+		return
+	}
+	os.remove(fmt.tprintf("%s/target-other.ll", TMP))
+	for mode in ([]string{"-build-mode=obj", "-emit-ll", "-print-toolchain"}) {
+		refused, _, refused_stderr, refused_err := exec(
+			os.Process_Desc{command = []string{compiler_path(), "tests/obj/lib.loke", mode, "-target=" + other, "-o", kept}},
+			context.allocator,
+		)
+		if !testing.expectf(t, refused_err == nil, "cannot run %s", compiler_path()) {
+			return
+		}
+		testing.expectf(
+			t,
+			refused.exit_code == 2 && strings.contains(string(refused_stderr), fmt.tprintf("cannot build for `%s`", other)) &&
+			strings.contains(string(refused_stderr), fmt.tprintf("`%s`", TARGET)),
+			"%s for %s was not refused naming both targets:\n%s", mode, other, string(refused_stderr),
+		)
+	}
+	contents, _ := os.read_entire_file(kept, context.temp_allocator)
+	testing.expectf(t, string(contents) == "kept", "a refused build wrote its output: %q", string(contents))
+	ll, _ := os.read_entire_file(fmt.tprintf("%s/target-other.ll", TMP), context.temp_allocator)
+	testing.expectf(t, ll == nil, "a refused build wrote IR")
+}
+
+// design.md "Foreign-ABI-safe types": Loke and Clang-compiled C agree on how
+// each kind of record crosses the target's C ABI, as an argument and as a
+// result, in both directions, through a procedure pointer, to a C variadic,
+// and where the argument registers run out. `abi_host.c` exits with the
+// number of the first check that failed.
+@(test)
+records_cross_the_c_abi_as_clang_passes_them :: proc(t: ^testing.T) {
+	clang, include_flags, found := host_toolchain()
+	if !found {
+		skipped_capability(t, "no clang or MSVC toolset, so no C host calls into Loke")
+		return
+	}
+	os.make_directory(TMP)
+	for opt in ([]string{"-opt=none", "-opt=speed"}) {
+		obj := fmt.tprintf("%s/abi%s.obj", TMP, opt)
+		state, _, stderr, err := exec(
+			os.Process_Desc{command = []string{compiler_path(), "tests/obj/abi_lib.loke", "-build-mode=obj", opt, "-o", obj}},
+			context.allocator,
+		)
+		if !testing.expectf(t, err == nil && state.exit_code == 0, "the ABI object build (%s) failed:\n%s", opt, string(stderr)) {
+			continue
+		}
+		exe := fmt.tprintf("%s/abi-host%s.exe", TMP, opt)
+		link_state, _, link_stderr, link_err := exec(
+			os.Process_Desc{command = c_host_link_command(clang, "tests/obj/abi_host.c", obj, exe, include_flags)},
+			context.allocator,
+		)
+		if !testing.expectf(t, link_err == nil && link_state.exit_code == 0, "the ABI host link (%s) failed:\n%s", opt, string(link_stderr)) {
+			continue
+		}
+		run_state, _, run_stderr, run_err := exec(os.Process_Desc{command = []string{launch_path(exe)}}, context.allocator)
+		testing.expectf(t, run_err == nil, "cannot run %s", exe)
+		testing.expectf(
+			t, run_state.exit_code == 0,
+			"a record crossed the C ABI wrong (%s): check %d (see `abi_host.c`)\n%s",
+			opt, run_state.exit_code, string(run_stderr),
+		)
+	}
+}
+
 // design.md "Values that outlive every scope": a C thread that never attaches
 // is attached by the first export it calls, so detaching it drops its
 // thread-local value; a call back into Loke from that drop neither attaches it
@@ -2589,6 +2716,9 @@ foreign_threads_attach_as_they_enter :: proc(t: ^testing.T) {
 // failing allocator both times, promptly; a hang is killed and fails.
 @(test)
 output_returns_a_failed_collection :: proc(t: ^testing.T) {
+	if !builds_executables(t) {
+		return
+	}
 	clang, include_flags, found := host_toolchain()
 	if !found {
 		skipped_capability(t, "no clang or MSVC toolset, so the failing allocator is never built")
@@ -2627,6 +2757,9 @@ output_returns_a_failed_collection :: proc(t: ^testing.T) {
 // carry two runtimes and need the Visual C++ redistributable.
 @(test)
 a_foreign_object_for_the_dynamic_crt_is_warned_about :: proc(t: ^testing.T) {
+	if !targets_windows(t, "the MSVC C runtime") {
+		return
+	}
 	clang, include_flags, found := host_toolchain()
 	if !found {
 		skipped_capability(t, "no clang or MSVC toolset, so no foreign object is compiled")
@@ -2676,7 +2809,7 @@ a_foreign_object_for_the_dynamic_crt_is_warned_about :: proc(t: ^testing.T) {
 // creation failing, and exits 0 from the panic.
 @(test)
 numeric_locale_failure_panics :: proc(t: ^testing.T) {
-	clang, include_flags, found := host_toolchain()
+	clang, include_flags, found, links := toolchain_report()
 	if !found {
 		skipped_capability(t, "no clang or MSVC toolset, so the locale fault host is never built")
 		return
@@ -2684,8 +2817,9 @@ numeric_locale_failure_panics :: proc(t: ^testing.T) {
 	os.make_directory(TMP)
 	exe := fmt.tprintf("%s/numeric-locale-fault.exe", TMP)
 	command := make([dynamic]string, context.temp_allocator)
-	append(&command, clang, "tests/obj/numeric_locale_fault.c", "-I", "runtime", "-o", exe, "-rtlib=compiler-rt")
+	append(&command, clang, "tests/obj/numeric_locale_fault.c", "-I", "runtime", "-o", exe)
 	append(&command, ..include_flags)
+	append(&command, ..links)
 	cc_state, _, cc_stderr, cc_err := exec(os.Process_Desc{command = command[:]}, context.allocator)
 	if !testing.expectf(t, cc_err == nil && cc_state.exit_code == 0, "cannot build the locale fault host:\n%s", string(cc_stderr)) {
 		return
@@ -2823,6 +2957,9 @@ the_reported_toolchain_agrees_with_a_real_build :: proc(t: ^testing.T) {
 // removed, a developer prompt reports flags too, and they alone are tried.
 @(test)
 the_reported_flags_compile_a_windows_c_host :: proc(t: ^testing.T) {
+	if !targets_windows(t, "the Windows SDK") {
+		return
+	}
 	inherited, _ := os.environ(context.temp_allocator)
 	plain := make([dynamic]string, context.temp_allocator)
 	for entry in inherited {
@@ -2864,7 +3001,7 @@ the_reported_flags_compile_a_windows_c_host :: proc(t: ^testing.T) {
 // this machine. The test skips rather than fails when it says no.
 @(private)
 host_toolchain :: proc(env: []string = nil) -> (clang: string, flags: []string, ok: bool) {
-	clang, flags, ok = toolchain_report(env)
+	clang, flags, ok, _ = toolchain_report(env)
 	if !ok {
 		return "", nil, false
 	}
@@ -2876,7 +3013,7 @@ host_toolchain :: proc(env: []string = nil) -> (clang: string, flags: []string, 
 // only a link uses, and clang on any host reads IR for a Windows target.
 @(private)
 host_clang :: proc() -> (clang: string, ok: bool) {
-	clang, _, _ = toolchain_report()
+	clang, _, _, _ = toolchain_report()
 	if clang == "" {
 		return "", false
 	}
@@ -2885,9 +3022,10 @@ host_clang :: proc() -> (clang: string, ok: bool) {
 }
 
 // The `-print-toolchain` report: its clang, its `flag=` lines in the order
-// printed (the harness never has to know which of them pair up), and `ready`.
+// printed (the harness never has to know which of them pair up), `ready`, and
+// its `link=` lines, which only a link takes.
 @(private)
-toolchain_report :: proc(env: []string = nil) -> (clang: string, flags: []string, ready: bool) {
+toolchain_report :: proc(env: []string = nil) -> (clang: string, flags: []string, ready: bool, links: []string) {
 	state, stdout, _, err := exec(
 		os.Process_Desc{command = []string{compiler_path(), "-print-toolchain"}, env = env},
 		context.allocator,
@@ -2896,6 +3034,7 @@ toolchain_report :: proc(env: []string = nil) -> (clang: string, flags: []string
 		return
 	}
 	out := make([dynamic]string, context.temp_allocator)
+	link := make([dynamic]string, context.temp_allocator)
 	for line in strings.split_lines(string(stdout), context.temp_allocator) {
 		key, _, value := strings.partition(strings.trim_space(line), "=")
 		switch key {
@@ -2903,11 +3042,13 @@ toolchain_report :: proc(env: []string = nil) -> (clang: string, flags: []string
 			clang = strings.clone(value, context.temp_allocator)
 		case "flag":
 			append(&out, strings.clone(value, context.temp_allocator))
+		case "link":
+			append(&link, strings.clone(value, context.temp_allocator))
 		case "ready":
 			ready = value == "yes"
 		}
 	}
-	return clang, out[:], ready
+	return clang, out[:], ready, link[:]
 }
 
 // A manifest found by walking up must have the identity a dependency's path to
@@ -2959,8 +3100,15 @@ syntax_errors_recover :: proc(t: ^testing.T) {
 }
 
 @(private)
-check_diagnostics :: proc(t: ^testing.T, cases: []string, mode: string, sentinel: string) {
-	testing.expect(t, len(cases) > 0, "no diagnostic cases found")
+check_diagnostics :: proc(t: ^testing.T, all_cases: []string, mode: string, sentinel: string) {
+	testing.expect(t, len(all_cases) > 0, "no diagnostic cases found")
+	kept := make([dynamic]string, 0, len(all_cases), context.temp_allocator)
+	for path in all_cases {
+		if runs_on_target(path) {
+			append(&kept, path)
+		}
+	}
+	cases := kept[:]
 	jobs := make([]Exec, len(cases), context.temp_allocator)
 	for path, i in cases {
 		command := make([dynamic]string, context.temp_allocator)
@@ -3143,7 +3291,14 @@ Program_Case :: struct {
 // `.expected-compile` pins the compiler's own output the same way, so an empty
 // one asserts a build without warnings, which the exit code alone cannot.
 @(private)
-run_programs :: proc(t: ^testing.T, cases: []Program_Case, trap := false) {
+run_programs :: proc(t: ^testing.T, all_cases: []Program_Case, trap := false) {
+	kept := make([dynamic]Program_Case, 0, len(all_cases), context.temp_allocator)
+	for c in all_cases {
+		if runs_on_target(c.path) {
+			append(&kept, c)
+		}
+	}
+	cases := kept[:]
 	compiles := make([]Exec, len(cases), context.temp_allocator)
 	for c, i in cases {
 		command := make([dynamic]string, context.temp_allocator)
@@ -3163,7 +3318,7 @@ run_programs :: proc(t: ^testing.T, cases: []Program_Case, trap := false) {
 		if !testing.expectf(t, job.state.exit_code == 0, "%s: compile failed\n%s", c.path, string(job.stderr)) {
 			continue
 		}
-		diagnostics, diagnostics_err := os.read_entire_file(fmt.tprintf("%s-compile", c.expected_file), context.temp_allocator)
+		diagnostics, diagnostics_err := read_expected(fmt.tprintf("%s-compile", c.expected_file), context.temp_allocator)
 		if diagnostics_err == nil {
 			testing.expectf(
 				t,
@@ -3191,7 +3346,7 @@ run_programs :: proc(t: ^testing.T, cases: []Program_Case, trap := false) {
 			testing.expectf(t, run.state.exit_code == 0, "%s: exited with %d", c.path, run.state.exit_code)
 		}
 
-		expected, expected_err := os.read_entire_file(c.expected_file, context.temp_allocator)
+		expected, expected_err := read_expected(c.expected_file, context.temp_allocator)
 		testing.expectf(t, expected_err == nil || trap, "%s: missing .expected file", c.path)
 		if expected_err == nil || trap {
 			testing.expectf(
@@ -3205,7 +3360,7 @@ run_programs :: proc(t: ^testing.T, cases: []Program_Case, trap := false) {
 			)
 		}
 
-		errors, errors_err := os.read_entire_file(fmt.tprintf("%s-err", c.expected_file), context.temp_allocator)
+		errors, errors_err := read_expected(fmt.tprintf("%s-err", c.expected_file), context.temp_allocator)
 		testing.expectf(t, errors_err == nil || !trap, "%s: missing .expected-err naming the panic", c.path)
 		if errors_err == nil {
 			testing.expectf(
@@ -3224,7 +3379,7 @@ run_programs :: proc(t: ^testing.T, cases: []Program_Case, trap := false) {
 // message substring, and `@line:column` span.
 @(private)
 check_one_diagnostic_case :: proc(t: ^testing.T, path, expected_file, sentinel: string, job: Exec) {
-	expected, expected_err := os.read_entire_file(expected_file, context.temp_allocator)
+	expected, expected_err := read_expected(expected_file, context.temp_allocator)
 	if !testing.expectf(t, expected_err == nil, "%s: missing .expected file", path) {
 		return
 	}
@@ -3372,6 +3527,35 @@ extra_flags :: proc(path: string) -> []string {
 @(private)
 expected_path :: proc(path: string) -> string {
 	return fmt.tprintf("%s.expected", strings.trim_suffix(path, ".loke"))
+}
+
+// An expectation file as `TARGET` reads it: its own sibling,
+// `<case>.<target>.expected...`, where one exists, else the shared one.
+@(private)
+read_expected :: proc(path: string, allocator := context.allocator) -> ([]byte, os.Error) {
+	if at := strings.last_index(path, ".expected"); at >= 0 {
+		own := fmt.tprintf("%s.%s%s", path[:at], TARGET, path[at:])
+		if os.exists(own) {
+			return os.read_entire_file(own, allocator)
+		}
+	}
+	return os.read_entire_file(path, allocator)
+}
+
+// Whether a case runs on `TARGET`: it does unless a `<case>.targets` file
+// lists the targets it runs on and leaves this one out.
+@(private)
+runs_on_target :: proc(path: string) -> bool {
+	text, err := os.read_entire_file(fmt.tprintf("%s.targets", strings.trim_suffix(path, ".loke")), context.temp_allocator)
+	if err != nil {
+		return true
+	}
+	for line in strings.split_lines(normalise(string(text)), context.temp_allocator) {
+		if strings.trim_space(line) == TARGET {
+			return true
+		}
+	}
+	return false
 }
 
 // As the compiler's own `join_path` and `path_dir` in src/packages.odin.

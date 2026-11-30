@@ -1,13 +1,13 @@
-package main; import "core:fs"; import "core:math"; import "core:os"; import "core:term";
+package main; import "core:math"; import "core:os"; import "core:term";
 
 // These packages are file-wide `@(public)`, and a foreign block inherits that
 // default. Their bindings are marked `@(private)`, so the `rt_*` procedures are
-// not part of any package API.
+// not part of any package API. private_bindings_windows.loke checks the
+// bindings only Windows has.
 
 main :: proc() {
 	os.rt_exit(0);
-	_ = os.rt_last_error();
-	_ = fs.rt_last_error();
-	_ = term.GetLastError();
+	_ = os.rt_args_count();
+	term.rt_flush_stdout();
 	_ = math.rt_exp_f64(1.5);
 }

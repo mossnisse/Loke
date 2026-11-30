@@ -5,7 +5,7 @@ package main;
 foreign import system "system:kernel32.lib";
 
 foreign system {
-	@(export) GetTickCount :: proc "stdcall" () -> u32 ---;
+	@(export) GetTickCount :: proc "c" () -> u32 ---;
 	@(export) foreign_counter: i32;
 }
 

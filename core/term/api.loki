@@ -156,4 +156,35 @@ impl Raw_Mode {
 	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) ---;
 }
 
+} else {
+
+/*
+	The scoped resource of raw mode. linux-support.md "5. Standard library
+	backends": until raw mode is built on termios, `begin_raw` answers
+	`Not_A_Terminal` on this target, so no value of this type is live.
+*/
+@(move_only)
+Raw_Mode :: struct {
+	// and fields private to the package
+}
+
+/*
+	Raw mode for the duration of the returned value. Redirected input is
+	`Not_A_Terminal`.
+*/
+begin_raw :: proc(
+	input: Input = stdin(), options: Raw_Options = {},
+) -> Result(Raw_Mode, io.Error) ---;
+
+impl Raw_Mode {
+	// Restores the previous mode, best-effort; `close` reports a failure.
+	release :: hook(drop) proc(self: inout Raw_Mode) ---;
+
+	// Restores the previous mode.
+	close :: proc(self: inout Raw_Mode) -> Status(io.Error) ---;
+
+	// One key event.
+	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) ---;
+}
+
 }

@@ -24,7 +24,7 @@ Point :: struct { x: f64 }
 
 foreign kernel32 {
 	@(cold)
-	GetTickCount :: proc "stdcall" () -> u32 ---;
+	GetTickCount :: proc "c" () -> u32 ---;
 }
 
 main :: proc() {

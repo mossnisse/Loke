@@ -250,6 +250,9 @@ debug_module_trailer :: proc(d: ^Debug_Info, out: ^strings.Builder) {
 		// natvis rules the linker puts in it.
 		fmt.sbprintln(out, `!2 = !{i32 2, !"CodeView", i32 1}`)
 		c.natvis = strings.to_string(d.natvis)
+	case .Dwarf:
+		// The version Clang 18 and later default to on Linux.
+		fmt.sbprintln(out, `!2 = !{i32 7, !"Dwarf Version", i32 5}`)
 	}
 	fmt.sbprintln(out, "!3 = !DISubroutineType(types: !{})")
 	strings.write_string(out, strings.to_string(d.meta))

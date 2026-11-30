@@ -10,6 +10,8 @@
  */
 #include "loke_rt.h"
 
+#if defined(_WIN32)
+
 #include <stdio.h>
 #include <string.h>
 
@@ -189,3 +191,15 @@ void loke_rt_v1_panic_trace(void) {
 	}
 	loke_rt_err_flush();
 }
+
+#else
+
+/* No trace yet off Windows: a panic prints its report line alone
+ * (linux-support.md "6. Debugging and stack traces"). */
+void loke_rt_v1_enable_panic_trace(void) {
+}
+
+void loke_rt_v1_panic_trace(void) {
+}
+
+#endif

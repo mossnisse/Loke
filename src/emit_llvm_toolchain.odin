@@ -13,8 +13,9 @@ import "core:strings"
 
 import "subprocess"
 
+// How the host is told to install Clang.
 @(private = "file")
-CLANG_MISSING :: "cannot run `%s`: install LLVM (`winget install LLVM.LLVM`) or set LOKE_CLANG"
+CLANG_MISSING :: "cannot run `%s`: install LLVM (`winget install LLVM.LLVM`) or set LOKE_CLANG" when ODIN_OS == .Windows else "cannot run `%s`: install Clang 18 or later and lld, or set LOKE_CLANG"
 
 Emission_Options :: struct {
 	output:      string,
@@ -175,12 +176,10 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 	}
 	append(&command, ..runtime_inputs)
 	append(&command, ..foreign_inputs)
-	// The module's triple differs from clang's default only in the MSVC suffix.
+	// On Windows, clang adds the MSVC version it finds to the triple it is
+	// given, so the module's, which has none, differs.
 	append(&command, "-Wno-override-module")
-	if c.target.os == .Windows {
-		// `f16` conversions need compiler-rt's helpers, which the MSVC CRT lacks.
-		append(&command, "-rtlib=compiler-rt")
-	}
+	append(&command, ..target_link_flags(c.target))
 	// Only the runtime's sources read its headers. Linking prebuilt objects,
 	// clang would warn that `-I` went unused, ahead of a failed link's errors.
 	if !prebuilt {
@@ -236,7 +235,7 @@ append_codegen_flags :: proc(command: ^[dynamic]string, target: Target_Info, opt
 	if opt_mode == .Speed {
 		append(command, ..SPEED_CLANG_FLAGS)
 	}
-	append_target_flags(command, target.cpu)
+	append_target_flags(command, target)
 }
 
 // comments.md "`-opt=speed` unswitches loops": a checked index leaves a branch
@@ -256,13 +255,14 @@ OPT_CLANG_FLAGS := [Opt_Mode]string {
 }
 
 // So the module, the runtime, and a C host compiling the runtime cannot disagree
-// on the instruction set. `-ffp-contract=off` is not a default: for C, clang's
-// is `on`, which fuses `a*b + c` within an expression, and for IR input the
-// option still sets the backend's fusion mode (design.md "Floating-point
-// operators").
+// on the target or the instruction set. `-ffp-contract=off` is not a default:
+// for C, clang's is `on`, which fuses `a*b + c` within an expression, and for
+// IR input the option still sets the backend's fusion mode (design.md
+// "Floating-point operators").
 @(private = "file")
-append_target_flags :: proc(command: ^[dynamic]string, cpu: Cpu_Level) {
-	append(command, strings.concatenate({"-march=", cpu_level_name(cpu)}, context.temp_allocator))
+append_target_flags :: proc(command: ^[dynamic]string, target: Target_Info) {
+	append(command, strings.concatenate({"--target=", target.triple}, context.temp_allocator))
+	append(command, strings.concatenate({"-march=", cpu_level_name(target.cpu)}, context.temp_allocator))
 	append(command, "-ffp-contract=off")
 }
 
@@ -416,6 +416,7 @@ assembly_object_path :: proc(source, exe_path: string, target: Target_Info) -> s
 @(private = "file", rodata)
 NASM_FORMATS := [Object_Format]string {
 	.Coff = "win64",
+	.Elf  = "elf64",
 }
 
 // -------------------------------------------------------------- discovery --
@@ -431,15 +432,20 @@ print_toolchain :: proc(target: Target_Info) -> int {
 		context.allocator,
 	)
 	fmt.printfln("clang=%s", clang)
-	fmt.printfln("msvc=%s", msvc_tools_dir())
+	if target.os == .Windows {
+		fmt.printfln("msvc=%s", msvc_tools_dir())
+	}
 	fmt.printfln("lto=%s", links_runtime_bitcode(clang, .Speed, target) ? "yes" : "no")
 
 	toolchain, complete := target_toolchain_flags(target)
 	flags := make([dynamic]string)
-	append_target_flags(&flags, target.cpu)
+	append_target_flags(&flags, target)
 	append(&flags, ..toolchain)
 	for flag in flags {
 		fmt.printfln("flag=%s", flag)
+	}
+	for flag in target_link_flags(target) {
+		fmt.printfln("link=%s", flag)
 	}
 
 	ready := probe == nil && complete
@@ -447,31 +453,61 @@ print_toolchain :: proc(target: Target_Info) -> int {
 	return 0
 }
 
+// LOKE_CLANG, else where LLVM's Windows installer puts clang, else `clang` as
+// PATH finds it. On Linux the distribution's is on PATH, and is named by
+// where it is, so the lld beside it can be found (`links_runtime_bitcode`).
 @(private)
 find_clang :: proc() -> string {
 	if configured := os.get_env("LOKE_CLANG", context.allocator); configured != "" {
 		return configured
 	}
-	candidates := []string {
-		`C:\Program Files\LLVM\bin\clang.exe`,
-		`C:\Program Files (x86)\LLVM\bin\clang.exe`,
-	}
-	for candidate in candidates {
-		if os.is_file(candidate) {
-			return candidate
+	when ODIN_OS == .Windows {
+		candidates := []string {
+			`C:\Program Files\LLVM\bin\clang.exe`,
+			`C:\Program Files (x86)\LLVM\bin\clang.exe`,
+		}
+		for candidate in candidates {
+			if os.is_file(candidate) {
+				return candidate
+			}
+		}
+	} else {
+		if found := find_on_path("clang"); found != "" {
+			return found
 		}
 	}
 	return "clang"
 }
 
+// What a link for `target` adds to clang's defaults: the support library and
+// system libraries the runtime calls into, which a C host's link of the
+// runtime needs too (`-print-toolchain`'s `link=` lines). The MSVC CRT lacks
+// the `f16` conversions, which compiler-rt has; on Linux, libgcc, which clang
+// links by default, has them and the CPU detection, and the C library keeps
+// its math and threads apart.
+@(private)
+target_link_flags :: proc(target: Target_Info) -> []string {
+	return LINK_FLAGS[target.os]
+}
+
+@(private = "file", rodata)
+LINK_FLAGS := [Target_Os][]string {
+	.Windows = {"-rtlib=compiler-rt"},
+	.Linux   = {"-lm", "-pthread"},
+	.Darwin  = nil,
+}
+
 // What clang needs beyond its defaults to build for `target` here, and whether
-// a link could find all of it.
+// a link could find all of it. On Linux, clang finds the C library and its
+// headers itself.
 @(private)
 target_toolchain_flags :: proc(target: Target_Info) -> (flags: []string, complete: bool) {
 	switch target.os {
 	case .Windows:
 		return msvc_toolchain_flags()
-	case .Linux, .Darwin:
+	case .Linux:
+		return nil, true
+	case .Darwin:
 	}
 	return nil, false
 }

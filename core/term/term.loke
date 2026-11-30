@@ -39,21 +39,16 @@ impl Input {
 		this suits redirected input and ASCII; `read_line` is what a program should
 		use for interactive text.
 	*/
-	// ponytail: bytes, through `ReadFile`. A UTF-8 console reader needs a buffer
-	// that survives between calls, which this deliberately non-owning value does
-	// not have.
+	// ponytail: bytes, through `read_native`. A UTF-8 console reader needs a
+	// buffer that survives between calls, which this deliberately non-owning
+	// value does not have.
 	read :: proc(self: inout Input, destination: []mut u8) -> Result(int, io.Error) {
 		if (destination.len() == 0) { return 0; }
-		read: u32 = 0;
-		if (ReadFile(self.handle, unsafe.raw_data(destination), chunk(destination.len()), &mut read, nil) == 0) {
-			// A closed pipe is the end of input; `ReadFile` has stored a count of zero.
-			error := from_last_error(.Read);
-			if (!io.is(error, .Broken_Pipe)) { return .err(error); }
-		}
+		read := read_native(self.handle, destination) or_return;
 		if (read == 0) {
 			return .err(io.make_error(.End_Of_Input, .Read));
 		}
-		return int(read);
+		return read;
 	}
 }
 
@@ -64,22 +59,18 @@ impl Output {
 		page is UTF-8. Redirected output is the bytes given. What `core:fmt` holds
 		for standard output is flushed first.
 	*/
-	// Through `WriteFile`. `core:fmt` buffers standard output and this does not,
-	// so without the flush redirected output comes out of order.
+	// Through `write_native`. `core:fmt` buffers standard output and this does
+	// not, so without the flush redirected output comes out of order.
 	write :: proc(self: inout Output, source: []u8) -> Result(int, io.Error) {
 		if (source.len() == 0) { return 0; }
 		rt_flush_stdout();
-		written: u32 = 0;
-		if (WriteFile(self.handle, unsafe.raw_data(source), chunk(source.len()), &mut written, nil) == 0) {
-			return .err(from_last_error(.Write));
-		}
-		return int(written);
+		return write_native(self.handle, source);
 	}
 }
 
-stdin :: proc() -> Input { return Input{GetStdHandle(STD_INPUT_HANDLE)}; }
-stdout :: proc() -> Output { return Output{GetStdHandle(STD_OUTPUT_HANDLE)}; }
-stderr :: proc() -> Output { return Output{GetStdHandle(STD_ERROR_HANDLE)}; }
+stdin :: proc() -> Input { return Input{standard_handle(0)}; }
+stdout :: proc() -> Output { return Output{standard_handle(1)}; }
+stderr :: proc() -> Output { return Output{standard_handle(2)}; }
 
 // The seed runtime is part of every link, as `core:os` relies on too.
 @(private)
@@ -99,11 +90,7 @@ read_line :: proc(
 	allocator: Allocator = mem.default_allocator(),
 	options: io.Line_Options = {},
 ) -> Result(string, io.Error) {
-	source := stdin();
-	if (is_console(source.handle)) {
-		return read_console_line(source.handle, allocator, options);
-	}
-	return io.read_line(inout source, allocator, options);
+	return read_standard_line(stdin(), allocator, options);
 }
 
 /**
@@ -215,6 +202,45 @@ Input_Record :: struct {
 	virtual_scan:  u16,
 	unicode_char:  u16,
 	control_state: u32,
+}
+
+// The handle of standard input, output or error, by its C descriptor: -10, -11
+// and -12 to `GetStdHandle`.
+@(private)
+standard_handle :: proc(descriptor: u32) -> int {
+	return GetStdHandle(STD_INPUT_HANDLE - descriptor);
+}
+
+@(private)
+read_native :: proc(handle: int, destination: []mut u8) -> Result(int, io.Error) {
+	read: u32 = 0;
+	if (ReadFile(handle, unsafe.raw_data(destination), chunk(destination.len()), &mut read, nil) == 0) {
+		// A closed pipe is the end of input; `ReadFile` has stored a count of zero.
+		error := from_last_error(.Read);
+		if (!io.is(error, .Broken_Pipe)) { return .err(error); }
+	}
+	return int(read);
+}
+
+@(private)
+write_native :: proc(handle: int, source: []u8) -> Result(int, io.Error) {
+	written: u32 = 0;
+	if (WriteFile(handle, unsafe.raw_data(source), chunk(source.len()), &mut written, nil) == 0) {
+		return .err(from_last_error(.Write));
+	}
+	return int(written);
+}
+
+// A real console is read as UTF-16 and converted; anything else as bytes.
+@(private)
+read_standard_line :: proc(
+	source: Input, allocator: Allocator, options: io.Line_Options,
+) -> Result(string, io.Error) {
+	if (is_console(source.handle)) {
+		return read_console_line(source.handle, allocator, options);
+	}
+	input := source;
+	return io.read_line(inout input, allocator, options);
 }
 
 // Whether the handle is a real console rather than a pipe or a file. It is also
@@ -512,6 +538,99 @@ key_for :: proc(code: int) -> Key {
 		return Key.from_int(int(Key.F1) + (code - 112)) or_else Key.Unknown;
 	}
 	return .Character;
+}
+
+} else {
+
+foreign import libc "system:c";
+
+@(private)
+foreign libc {
+	@(link_name="read")
+	rt_read :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint) -> int ---;
+	@(link_name="write")
+	rt_write :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint) -> int ---;
+	@(link_name="__errno_location")
+	rt_errno :: proc "c" () -> ^i32 ---;
+}
+
+@(private) EINTR :: i32(4);
+@(private) EPIPE :: i32(32);
+
+// A handle is the descriptor itself.
+@(private)
+standard_handle :: proc(descriptor: u32) -> int { return int(descriptor); }
+
+// The error the last call left, as `io` names it. linux-support.md "5. Standard
+// library backends": `core:io` has no table for `errno` yet, so only a closed
+// pipe has its own code.
+@(private)
+errno_error :: proc(operation: io.Operation) -> io.Error {
+	native := rt_errno()^;
+	return io.make_error(.Broken_Pipe if native == EPIPE else .Other, operation, u32(native));
+}
+
+@(private)
+read_native :: proc(handle: int, destination: []mut u8) -> Result(int, io.Error) {
+	for (;;) {
+		read := rt_read(i32(handle), unsafe.raw_data(destination), uint(destination.len()));
+		if (read >= 0) { return read; }
+		if (rt_errno()^ != EINTR) { return .err(errno_error(.Read)); }
+	}
+}
+
+@(private)
+write_native :: proc(handle: int, source: []u8) -> Result(int, io.Error) {
+	for (;;) {
+		written := rt_write(i32(handle), unsafe.raw_data(source), uint(source.len()));
+		if (written >= 0) { return written; }
+		if (rt_errno()^ != EINTR) { return .err(errno_error(.Write)); }
+	}
+}
+
+// A terminal delivers the bytes typed, which are UTF-8.
+@(private)
+read_standard_line :: proc(
+	source: Input, allocator: Allocator, options: io.Line_Options,
+) -> Result(string, io.Error) {
+	input := source;
+	return io.read_line(inout input, allocator, options);
+}
+
+/**
+	The scoped resource of raw mode. linux-support.md "5. Standard library
+	backends": until raw mode is built on termios, `begin_raw` answers
+	`Not_A_Terminal` on this target, so no value of this type is live.
+*/
+@(move_only) Raw_Mode :: struct {
+	@(private) live: bool,
+}
+
+/**
+	Raw mode for the duration of the returned value. Redirected input is
+	`Not_A_Terminal`.
+*/
+begin_raw :: proc(
+	input: Input = stdin(), options: Raw_Options = {},
+) -> Result(Raw_Mode, io.Error) {
+	return .err(io.make_error(.Not_A_Terminal, .Terminal_Mode));
+}
+
+impl Raw_Mode {
+	/// Restores the previous mode, best-effort; `close` reports a failure.
+	release :: hook(drop) proc(self: inout Raw_Mode) {
+		_ = self.close();
+	}
+
+	/// Restores the previous mode.
+	close :: proc(self: inout Raw_Mode) -> Status(io.Error) {
+		self.live = false;
+	}
+
+	/// One key event.
+	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) {
+		return .err(io.make_error(.Not_A_Terminal, .Read_Key));
+	}
 }
 
 }

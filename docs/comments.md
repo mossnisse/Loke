@@ -3825,6 +3825,38 @@ Loke wrappers where useful. Staying close to Odin's declaration model makes
 bindings easier to port, while explicit foreign-string and nullable-pointer
 types keep ownership and representation promises visible.
 
+### `stdcall` is an error where it means nothing
+
+[Calling conventions](design.md#calling-conventions) gives `stdcall` a meaning
+only on a target that has it, and Windows x64 does, as a second name for `c`.
+On Linux x86-64 it is `L0618` rather than `c` again: a binding written
+`stdcall` names a Windows library, and a silent `c` would carry it into a link
+that then fails on a missing symbol, far from the declaration. Bundled
+packages keep such bindings inside `when (LOKE_OS == .Windows)`, where they
+belong anyway.
+
+### A two-register record is one LLVM value
+
+On System V x86-64 a record of up to 16 bytes travels in one or two
+registers, each eightbyte classified INTEGER or SSE. Clang lowers such a
+parameter to two scalar parameters; the emitter passes one first-class
+`{A, B}` struct instead, which LLVM's x86-64 lowering spreads over the same
+two registers. The two differ only when the registers run out after the
+first half, and the classification counts registers before it decides, so a
+record that would not fit whole goes to memory as a `byval` copy, as the ABI
+says and as Clang does. One value per parameter keeps the signature's shape
+the same as on Win64, where a parameter is always one value, and the
+conformance fixture `tests/obj/abi_host.c` checks it against Clang-compiled C
+across register exhaustion.
+
+### Linux links Clang's default support library
+
+The runtime calls the compiler support library for `f16` conversions and CPU
+detection. Windows asks for compiler-rt because the MSVC runtime has neither;
+on Linux, libgcc, which Clang links by default, has both, as linking the C
+hosts showed, so the link adds nothing for it. Naming `-rtlib=compiler-rt`
+there would require a package many distributions install apart from Clang.
+
 ### Every file names its package
 
 Every file starts with a `package` clause, though the files of one directory

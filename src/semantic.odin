@@ -847,7 +847,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 		return
 	}
 	c.semantic_initialized = true
-	c.target = windows_x64_target(c.cpu)
+	c.target = target_info(c.target_id, c.cpu)
 	// A growing virtual arena: `mem.Dynamic_Arena` rejects allocations over its
 	// block size, and `append`/`make` swallow the error.
 	if err := virtual.arena_init_growing(&c.semantic_arena); err != nil {

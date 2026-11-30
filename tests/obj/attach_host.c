@@ -2,9 +2,9 @@
  * scope"). Its worker thread never calls `loke_rt_v1_thread_attach`: entering
  * an export attaches it. The exit code names the first check that failed.
  *
- * The thread is started through the CRT, as `concurrent_host.c` starts its
- * workers, and the main thread spins on an atomic flag instead of joining it. */
-#include <process.h>
+ * The thread is started as `host_thread.h` starts one, and the main thread
+ * spins on an atomic flag instead of joining it. */
+#include "host_thread.h"
 #include <stdatomic.h>
 
 void loke_rt_v1_thread_detach(void);
@@ -55,7 +55,7 @@ static int run(void) {
 	return 0;
 }
 
-static unsigned __stdcall worker(void *argument) {
+static host_thread_result HOST_THREAD_CALL worker(void *argument) {
 	(void)argument;
 	thread_status = run();
 	atomic_store(&finished, 1);
@@ -63,7 +63,7 @@ static unsigned __stdcall worker(void *argument) {
 }
 
 int main(void) {
-	if (_beginthreadex(0, 0, worker, 0, 0, 0) == 0) {
+	if (!host_thread_start(worker, 0)) {
 		return 90;
 	}
 	while (!atomic_load(&finished)) {

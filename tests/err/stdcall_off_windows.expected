@@ -1,0 +1,7 @@
+L0618
+the Linux x86-64 target has no `stdcall` calling convention; write `c`
+@8:13
+
+L0618
+the Linux x86-64 target has no `stdcall` calling convention; write `c`
+@12:3

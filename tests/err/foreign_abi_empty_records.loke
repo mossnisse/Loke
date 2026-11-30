@@ -8,7 +8,7 @@ Carrier :: struct { empty: Empty, marker: i32 }
 Nested :: struct { carriers: [2]Carrier }
 
 bad_empty :: proc "c" (value: Empty) -> Empty { return value; }
-bad_aligned :: proc "stdcall" (value: Aligned) {}
+bad_aligned :: proc "c" (value: Aligned) {}
 bad_array :: proc "c" (value: Zero_Array) {}
 bad_nested :: proc "c" (value: Nested) {}
 Callbacks :: struct { empty: proc "c" (value: Empty) -> Empty }

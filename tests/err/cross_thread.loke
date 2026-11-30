@@ -59,7 +59,7 @@ plain :: proc(@(cross_thread) count: int) {}
 foreign import kernel32 "system:kernel32.lib";
 foreign kernel32 {
 	@(link_name="Sleep")
-	sleep :: proc "stdcall" (@(cross_thread) milliseconds: u32) ---;
+	sleep :: proc "c" (@(cross_thread) milliseconds: u32) ---;
 }
 
 starts :: proc(@(cross_thread) entry: proc()) {}

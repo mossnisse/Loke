@@ -7,19 +7,33 @@
  */
 #include "loke_rt.h"
 
-#include <malloc.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 
 /* Alignment is honoured exactly, so a caller asking for 32 gets 32 rather than
  * whatever the CRT's default happens to be. `malloc` already answers 16 on
- * x64 Windows, so only a larger alignment takes `_aligned_malloc`, whose
- * header costs bytes and time on every block. A block is freed and resized
- * with the alignment it was allocated with (`unsafe.free` in design.md "The
- * `unsafe` package"), so the same test picks the matching release. */
+ * x64 Windows and on x86-64 glibc, so only a larger alignment takes the
+ * aligned allocator, whose bookkeeping costs bytes and time on every block. A
+ * block is freed and resized with the alignment it was allocated with
+ * (`unsafe.free` in design.md "The `unsafe` package"), so the same test picks
+ * the matching release. */
 enum { MALLOC_ALIGN = 16 };
 
 static int over_aligned(uint64_t align) {
 	return align > MALLOC_ALIGN;
+}
+
+static void *aligned_block(uint64_t size, uint64_t align) {
+#if defined(_WIN32)
+	return _aligned_malloc((size_t)size, (size_t)align);
+#else
+	void *block = 0;
+	return posix_memalign(&block, (size_t)align, (size_t)size) == 0 ? block : 0;
+#endif
 }
 
 static void *sys_alloc(void *state, uint64_t size, uint64_t align) {
@@ -27,11 +41,12 @@ static void *sys_alloc(void *state, uint64_t size, uint64_t align) {
 	if (size == 0) {
 		return 0;
 	}
-	return over_aligned(align) ? _aligned_malloc((size_t)size, (size_t)align) : malloc((size_t)size);
+	return over_aligned(align) ? aligned_block(size, align) : malloc((size_t)size);
 }
 
 /* On failure the old block is untouched and still owned by the caller, which is
- * what `realloc` and `_aligned_realloc` already guarantee. */
+ * what `realloc` and `_aligned_realloc` already guarantee. POSIX has no
+ * aligned resize, so there a new block takes the bytes both sizes hold. */
 static void *sys_resize(void *state, void *ptr, uint64_t old_size, uint64_t new_size, uint64_t align) {
 	(void)state;
 	(void)old_size;
@@ -41,18 +56,33 @@ static void *sys_resize(void *state, void *ptr, uint64_t old_size, uint64_t new_
 	if (ptr == 0) {
 		return sys_alloc(state, new_size, align);
 	}
-	return over_aligned(align) ? _aligned_realloc(ptr, (size_t)new_size, (size_t)align)
-	                           : realloc(ptr, (size_t)new_size);
+	if (!over_aligned(align)) {
+		return realloc(ptr, (size_t)new_size);
+	}
+#if defined(_WIN32)
+	return _aligned_realloc(ptr, (size_t)new_size, (size_t)align);
+#else
+	void *moved = aligned_block(new_size, align);
+	if (moved != 0) {
+		memcpy(moved, ptr, (size_t)(old_size < new_size ? old_size : new_size));
+		free(ptr);
+	}
+	return moved;
+#endif
 }
 
 static void sys_free(void *state, void *ptr, uint64_t size, uint64_t align) {
 	(void)state;
 	(void)size;
+#if defined(_WIN32)
 	if (over_aligned(align)) {
 		_aligned_free(ptr);
-	} else {
-		free(ptr);
+		return;
 	}
+#else
+	(void)align;
+#endif
+	free(ptr);
 }
 
 /* The system heap has no region: individual allocations are freed one at a
@@ -157,8 +187,8 @@ void loke_rt_v1_provider_init_end(void) {
  * an `Allocator_Error` takes the note into the error value, and turning an
  * error back into a status or a policy call restores it, so a failure the
  * program handled leaves nothing behind for a later report. */
-static __declspec(thread) const loke_rt_allocator_v1 *refused_by;
-static __declspec(thread) uint64_t refused_size;
+static LOKE_RT_THREAD_LOCAL const loke_rt_allocator_v1 *refused_by;
+static LOKE_RT_THREAD_LOCAL uint64_t refused_size;
 
 static void *note_request(const loke_rt_allocator_v1 *a, uint64_t size, void *result) {
 	refused_by = result == 0 ? a : 0;

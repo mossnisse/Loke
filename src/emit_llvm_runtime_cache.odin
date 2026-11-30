@@ -146,9 +146,6 @@ runtime_build_manifest :: proc(runtime_dir: string, target: Target_Info, command
 		stamp, _ = os.modification_time_by_path(find_on_path(clang))
 	}
 	fmt.sbprintfln(&b, "clang modified %d", time.to_unix_nanoseconds(stamp))
-	// The commands take clang's default target, which the module's triple
-	// overrides.
-	fmt.sbprintfln(&b, "target %s", target.triple)
 	// clang reads it when the commands name no toolset (`msvc_toolchain_flags`).
 	fmt.sbprintfln(&b, "INCLUDE %s", os.get_env("INCLUDE", context.temp_allocator))
 	entries, err := os.read_all_directory_by_path(runtime_dir, context.temp_allocator)
@@ -236,6 +233,7 @@ links_runtime_bitcode :: proc(clang: string, opt_mode: Opt_Mode, target: Target_
 @(private = "file", rodata)
 LLD_NAMES := [Object_Format]string {
 	.Coff = "lld-link",
+	.Elf  = "ld.lld",
 }
 
 // Why the sources did not compile, or "" when they did. Not reported: the link

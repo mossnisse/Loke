@@ -9,17 +9,17 @@
 #include <stdio.h>
 
 /* Per thread: a panic ends the whole process, so nothing is shared. */
-static __declspec(thread) loke_rt_frame_v1 *frames;
-static __declspec(thread) int32_t panicking;
+static LOKE_RT_THREAD_LOCAL loke_rt_frame_v1 *frames;
+static LOKE_RT_THREAD_LOCAL int32_t panicking;
 /* NOT_ATTACHED before the thread first enters Loke and after it detaches;
  * DETACHING while detach runs its thread-local drops, so a call into Loke that a
  * drop makes through C neither attaches the thread again nor detaches it
  * twice. */
 enum { NOT_ATTACHED, ATTACHED, DETACHING };
-static __declspec(thread) int32_t attached;
+static LOKE_RT_THREAD_LOCAL int32_t attached;
 /* Whether the thread has set up its thread-local storage, which it does once
  * however often it attaches again. */
-static __declspec(thread) int32_t storage_ready;
+static LOKE_RT_THREAD_LOCAL int32_t storage_ready;
 
 /* design.md "Values that outlive every scope": every entry Loke code has from
  * foreign code calls this, so a thread attaches the first time it enters.

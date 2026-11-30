@@ -294,4 +294,47 @@ sleep_native :: proc(remaining: Duration) {
 	rt_sleep(u32(math.min(milliseconds, i64(0x7FFFFFFF))));
 }
 
+} else {
+
+foreign import libc "system:c";
+
+// A `struct timespec`: seconds and nanoseconds, each a `long`.
+@(private)
+Timespec :: struct {
+	seconds:     i64,
+	nanoseconds: i64,
+}
+
+@(private)
+foreign libc {
+	@(link_name="clock_gettime")
+	rt_clock_gettime :: proc "c" (clock: i32, time: rawptr) -> i32 ---;
+	@(link_name="nanosleep")
+	rt_nanosleep :: proc "c" (request: rawptr, remaining: rawptr) -> i32 ---;
+}
+
+@(private) CLOCK_REALTIME :: i32(0);
+@(private) CLOCK_MONOTONIC :: i32(1);
+
+// Neither clock fails for a valid clock and address.
+@(private)
+clock_nanoseconds :: proc(clock: i32) -> i64 {
+	time := Timespec{};
+	_ = rt_clock_gettime(clock, &mut time);
+	return time.seconds * 1000000000 + time.nanoseconds;
+}
+
+@(private)
+system_nanoseconds :: proc() -> i64 { return clock_nanoseconds(CLOCK_REALTIME); }
+
+@(private)
+monotonic_nanoseconds :: proc() -> i64 { return clock_nanoseconds(CLOCK_MONOTONIC); }
+
+// A signal can end `nanosleep` early, and `sleep`'s loop asks again.
+@(private)
+sleep_native :: proc(remaining: Duration) {
+	request := Timespec{i64(remaining) / i64(SECOND), i64(remaining) % i64(SECOND)};
+	_ = rt_nanosleep(&mut request, nil);
+}
+
 }

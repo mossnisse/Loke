@@ -25,7 +25,7 @@ impl Point {
 
 foreign kernel32 {
 	@(cpu_dispatch="x86-64-v3")
-	GetTickCount :: proc "stdcall" () -> u32 ---;
+	GetTickCount :: proc "c" () -> u32 ---;
 }
 
 main :: proc() {

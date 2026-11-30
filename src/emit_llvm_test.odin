@@ -876,7 +876,7 @@ artifact_extension_ignores_dotted_parent_directories :: proc(t: ^testing.T) {
 @(test)
 assembly_temporaries_include_the_source_identity :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	target := windows_x64_target(.X86_64)
+	target := target_info(.Windows_Amd64, .X86_64)
 	first := assembly_object_path(`C:\one\helper.asm`, `C:\out\program.exe`, target)
 	second := assembly_object_path(`C:\two\helper.asm`, `C:\out\program.exe`, target)
 	again := assembly_object_path(`c:\ONE\helper.asm`, `C:\out\program.exe`, target)
@@ -1077,7 +1077,7 @@ rename_directory_does_not_wait_on_an_existing_target :: proc(t: ^testing.T) {
 runtime_bitcode_keeps_the_cpu_check_native :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	sources := []string{"runtime/alloc.c", "runtime/cpu.c", "runtime/panic.c"}
-	target := windows_x64_target(.X86_64)
+	target := target_info(.Windows_Amd64, .X86_64)
 	has :: proc(command: []string, word: string) -> bool {
 		for each in command {
 			if each == word { return true }

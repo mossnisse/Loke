@@ -311,6 +311,19 @@ quote_argument :: proc(line: inout strings.String_Builder, argument: string_view
 	return line.try_append("\"");
 }
 
+// UTF-8 in, zero-terminated UTF-16 out; text containing U+0000 is
+// `Invalid_Data`.
+@(private)
+wide :: proc(text: string_view) -> Result([dynamic]u16, io.Error) {
+	switch (utf16.encode(text, mem.default_allocator())) {
+	case .ok(units):
+		return move(units);
+	case .err(error):
+		code := io.Code.Invalid_Data if error == .Contains_Zero else io.Code.Out_Of_Memory;
+		return .err(io.make_error(code, .Spawn));
+	}
+}
+
 when (LOKE_OS == .Windows) {
 
 foreign import kernel32 "system:kernel32.lib";
@@ -682,22 +695,51 @@ write_native :: proc(handle: Handle, source: []u8) -> Result(int, io.Error) {
 // One call moves at most this many bytes: the count is a `DWORD`.
 @(private) MAX_CHUNK :: 0x3FFFFFFF;
 
-// UTF-8 in, zero-terminated UTF-16 out; text containing U+0000 is
-// `Invalid_Data`.
 @(private)
-wide :: proc(text: string_view) -> Result([dynamic]u16, io.Error) {
-	switch (utf16.encode(text, mem.default_allocator())) {
-	case .ok(units):
-		return move(units);
-	case .err(error):
-		code := io.Code.Invalid_Data if error == .Contains_Zero else io.Code.Out_Of_Memory;
-		return .err(io.make_error(code, .Spawn));
-	}
+from_last_error :: proc(operation: io.Operation) -> io.Error {
+	return io.from_native_code(rt_last_error(), operation);
+}
+
+} else {
+
+// linux-support.md "5. Standard library backends": until this target has a
+// backend, starting a program is `Unsupported`, so no child or pipe is ever
+// open here.
+@(private) Handle :: int;
+@(private) NO_HANDLE :: 0;
+
+@(private)
+spawn_native :: proc(command: Command, application: []u16) -> Result(Child, io.Error) {
+	return .err(from_last_error(.Spawn));
+}
+
+@(private)
+wide_file :: proc(path: string_view) -> Result([dynamic]u16, io.Error) {
+	return .err(from_last_error(.Spawn));
+}
+
+@(private)
+wait_native :: proc(handle: Handle) -> Result(i32, io.Error) { return .err(from_last_error(.Wait)); }
+
+@(private)
+kill_native :: proc(handle: Handle) -> Status(io.Error) { return .err(from_last_error(.Kill)); }
+
+@(private)
+close_handle :: proc(handle: Handle) -> bool { return true; }
+
+@(private)
+read_native :: proc(handle: Handle, destination: []mut u8) -> Result(int, io.Error) {
+	return .err(from_last_error(.Read));
+}
+
+@(private)
+write_native :: proc(handle: Handle, source: []u8) -> Result(int, io.Error) {
+	return .err(from_last_error(.Write));
 }
 
 @(private)
 from_last_error :: proc(operation: io.Operation) -> io.Error {
-	return io.from_native_code(rt_last_error(), operation);
+	return io.make_error(.Unsupported, operation);
 }
 
 }

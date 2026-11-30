@@ -176,6 +176,9 @@ runtime_abi_matches_header :: proc(t: ^testing.T) {
 // keeps these builds away from the objects the corpus links against.
 @(test)
 runtime_cache_follows_build_inputs :: proc(t: ^testing.T) {
+	if !builds_executables(t) {
+		return
+	}
 	clang, flags, found := host_toolchain()
 	if !found {
 		skipped_capability(t, "no usable clang, so no runtime object is ever built")
@@ -208,9 +211,15 @@ runtime_cache_follows_build_inputs :: proc(t: ^testing.T) {
 	with_clang :: proc(inherited: []string, clang: string) -> []string {
 		return with_env(inherited, "LOKE_CLANG", clang)
 	}
-	respelled, _ := strings.replace_all(clang, "\\", "/", context.temp_allocator)
-	if respelled == clang {
-		respelled, _ = strings.replace_all(clang, "/", "\\", context.temp_allocator)
+	// Another spelling of the same clang.
+	respelled: string
+	when ODIN_OS == .Windows {
+		respelled, _ = strings.replace_all(clang, "\\", "/", context.temp_allocator)
+		if respelled == clang {
+			respelled, _ = strings.replace_all(clang, "/", "\\", context.temp_allocator)
+		}
+	} else {
+		respelled = strings.concatenate({filepath.dir(clang), "/./", filepath.base(clang)}, context.temp_allocator)
 	}
 	// Links through the private compiler, `count` at once, and answers whether
 	// every one succeeded.

@@ -44,7 +44,7 @@ foreign libc {
 	first :: proc() ---;
 	second :: proc() ---;
 	third :: proc() ---;
-	own :: proc "stdcall" () ---;
+	own :: proc "c" () ---;
 }
 
 @(default_calling_convention="")

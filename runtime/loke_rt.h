@@ -34,6 +34,13 @@ extern "C" {
 /* An entry that ends the program, reached only on a failure path. The
  * generated declarations say the same (`FAILURE_ATTRIBUTES` in the emitter),
  * so the code that calls it is laid out and inlined as unlikely. */
+/* Per-thread storage, as each C library spells it. */
+#if defined(_WIN32)
+#define LOKE_RT_THREAD_LOCAL __declspec(thread)
+#else
+#define LOKE_RT_THREAD_LOCAL _Thread_local
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 #define LOKE_RT_FAILURE __attribute__((cold, noreturn))
 #elif defined(_MSC_VER)
@@ -541,9 +548,13 @@ void loke_rt_v1_thread_detach(void);
 /* Calls `run(frame)` on this thread. core:thread's pool runs a queued task this
  * way when a joining worker helps, so the compiler's effect analysis does not
  * follow the call to every task the program could start; the join carries the
- * effects of its own block's tasks instead. `run` is a `proc "stdcall"`, which
- * is the C convention on x64. */
+ * effects of its own block's tasks instead. On Windows `run` is a
+ * `proc "stdcall"`, which is the C convention on x64; elsewhere a `proc "c"`. */
+#if defined(_WIN32)
 typedef uint32_t (__stdcall *loke_rt_task_entry_v1)(void *frame);
+#else
+typedef uint32_t (*loke_rt_task_entry_v1)(void *frame);
+#endif
 void loke_rt_v1_run_task(loke_rt_task_entry_v1 run, void *frame);
 /* Supplied by every generated module. A thread's first attach invokes the
  * first, which installs the addresses its thread-local initializers hold, and
@@ -564,8 +575,10 @@ LOKE_RT_FAILURE void loke_rt_v1_panic(const char *message);
 void loke_rt_v1_panic_begin(const char *message);
 LOKE_RT_FAILURE void loke_rt_v1_panic_end(void);
 
-/* A `-g` executable's `wmain` enables the stack trace a panic prints after its
- * report line: each Loke frame, newest first, from the PDB. */
+/* A `-g` executable's entry enables the stack trace a panic prints after its
+ * report line: each Loke frame, newest first, from the PDB. On Linux both do
+ * nothing until the trace reads DWARF (linux-support.md "6. Debugging and stack
+ * traces"). */
 void loke_rt_v1_enable_panic_trace(void);
 void loke_rt_v1_panic_trace(void);
 
@@ -605,14 +618,19 @@ int32_t loke_rt_v1_cpu_dispatch(int32_t level);
 
 /* --------------------------------------------------- process arguments -- */
 
-/* design.md "Program entry and exit". The generated `wmain`
- * calls the initializer once, before the initial thread attaches; the two
- * foreign-ABI-safe getters are what `core:os` reads as ordinary Loke
+/* design.md "Program entry and exit". The generated entry, `wmain` on Windows
+ * and `main` on Linux, calls the initializer once, before the initial thread
+ * attaches, with the vector it was given: UTF-16 on Windows, bytes on Linux.
+ * The two foreign-ABI-safe getters are what `core:os` reads as ordinary Loke
  * source over a foreign block. An object build calls neither: its foreign host
- * owns startup, so `os.args` reports no arguments there. The initializer also
- * puts the C library's stdout and stderr in binary mode; a host decides that
- * for itself. */
+ * owns startup, so `os.args` reports no arguments there. On Windows the
+ * initializer also puts the C library's stdout and stderr in binary mode; a
+ * host decides that for itself. */
+#if defined(_WIN32)
 void loke_rt_v1_args_init(int32_t argc, const uint16_t **argv);
+#else
+void loke_rt_v1_args_init(int32_t argc, const char **argv);
+#endif
 int64_t loke_rt_v1_args_count(void);
 const char *loke_rt_v1_args_get(int64_t index, int64_t *len);
 

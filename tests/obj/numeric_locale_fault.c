@@ -1,8 +1,8 @@
 // standard-library "`core:fmt`": printed float text is the "C" locale's, and
 // failing to create that locale panics rather than falling back to the process
-// locale. A Loke program cannot make `_create_locale` fail, so this host
-// compiles its own copy of `runtime/format.c` with that call redirected and
-// sets a decimal-comma locale. The fallible entry point behind
+// locale. A Loke program cannot make `_create_locale` or `newlocale` fail, so
+// this host compiles its own copy of `runtime/format.c` with that call
+// redirected and sets a decimal-comma locale. The fallible entry point behind
 // `fmt.try_spell_f64` must report the failure, as out of memory when the
 // creation failed to allocate and as unavailable otherwise; printing a float
 // must then panic. `corpus_test.odin` runs it and expects exit 0: the panic
@@ -15,18 +15,35 @@
 
 static int fail_with_enomem;
 
-static _locale_t failing_create_locale(int category, const char *name) {
-    (void)category;
-    (void)name;
+static void *failing_locale(void) {
     if (fail_with_enomem) {
         errno = ENOMEM;
     }
     return 0;
 }
 
+#if defined(_WIN32)
+static _locale_t failing_create_locale(int category, const char *name) {
+    (void)category;
+    (void)name;
+    return (_locale_t)failing_locale();
+}
+
 #define _create_locale failing_create_locale
 #include "format.c"
 #undef _create_locale
+#else
+static locale_t failing_newlocale(int mask, const char *name, locale_t base) {
+    (void)mask;
+    (void)name;
+    (void)base;
+    return (locale_t)failing_locale();
+}
+
+#define newlocale failing_newlocale
+#include "format.c"
+#undef newlocale
+#endif
 
 void loke_rt_v1_panic(const char *message) {
     printf("panic: %s\n", message);
@@ -55,8 +72,11 @@ void loke_rt_err_write(const char *bytes, size_t count) {
 int main(void) {
     // Any decimal-comma locale shows the fallback; without one a print would
     // still return, which fails the same way.
-    if (setlocale(LC_NUMERIC, "de-DE") == 0) {
-        setlocale(LC_NUMERIC, "fr-FR");
+    const char *commas[] = {"de-DE", "fr-FR", "de_DE.UTF-8", "fr_FR.UTF-8"};
+    for (size_t i = 0; i < sizeof commas / sizeof commas[0]; i++) {
+        if (setlocale(LC_NUMERIC, commas[i]) != 0) {
+            break;
+        }
     }
     uint8_t spelled[LOKE_RT_FLOAT_SPELLING_MAX];
     if (loke_rt_v1_try_spell_f64(spelled, 1.5) != -LOKE_RT_NUMERIC_UNAVAILABLE) {

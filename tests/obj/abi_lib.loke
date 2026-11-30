@@ -1,0 +1,139 @@
+// design.md "Foreign-ABI-safe types": records cross a C boundary as the
+// target's C ABI passes them, both ways. `abi_host.c`, compiled by Clang,
+// calls each export with known fields and checks what comes back, and
+// `abi_run_imports` calls the host's C procedures and checks theirs. Every
+// procedure answers its arguments' fields changed in a known way, so a field
+// read from the wrong register or offset shows. The records cover each System
+// V class: integer, SSE, both in one record, two `f32` lanes in one register,
+// a record in memory by size or by a field off its alignment, and a record
+// that no longer fits in the registers left, whose later arguments still take
+// the registers it did not. The exit code is the first failed check.
+package abi;
+
+Ints3 :: struct { a: i32, b: i32, c: i32 }
+Pair :: struct { d: f64, n: i64 }
+Floats3 :: struct { x: f32, y: f32, z: f32 }
+Mixed :: struct { f: f32, i: i32 }
+Doubles :: struct { a: f64, b: f64 }
+Big :: struct { a: i64, b: i64, c: i64 }
+Bytes3 :: struct { a: u8, b: u8, c: u8 }
+@(packed) Packed :: struct { tag: u8, n: u32 }
+
+PairStep :: proc "c" (p: Pair, f: Floats3) -> Pair;
+
+foreign import host "system:c";
+
+foreign host {
+	c_ints3 :: proc "c" (v: Ints3) -> Ints3 ---;
+	c_pair :: proc "c" (v: Pair) -> Pair ---;
+	c_floats3 :: proc "c" (v: Floats3) -> Floats3 ---;
+	c_mixed :: proc "c" (v: Mixed) -> Mixed ---;
+	c_doubles :: proc "c" (v: Doubles) -> Doubles ---;
+	c_big :: proc "c" (v: Big) -> Big ---;
+	c_bytes3 :: proc "c" (v: Bytes3) -> Bytes3 ---;
+	c_packed :: proc "c" (v: Packed) -> Packed ---;
+	c_narrow :: proc "c" (a: i8, b: u16, c: bool) -> i16 ---;
+	c_pair_first :: proc "c" (p: Pair, a: i64) -> f64 ---;
+	c_pair_late :: proc "c" (a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, p: Pair) -> f64 ---;
+	c_split :: proc "c" (a: i64, b: i64, c: i64, d: i64, e: i64, v: Ints3, f: i64) -> i64 ---;
+	c_sse_late :: proc "c" (a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, v: Doubles, h: f64) -> f64 ---;
+	c_sum :: proc "c" (count: i32, @(c_vararg) args: ..) -> f64 ---;
+	c_pair_step :: proc "c" (p: Pair, f: Floats3) -> Pair ---;
+}
+
+@(export)
+abi_ints3 :: proc "c" (v: Ints3) -> Ints3 { return Ints3{v.a + 1, v.b + 2, v.c + 3}; }
+
+@(export)
+abi_pair :: proc "c" (v: Pair) -> Pair { return Pair{v.d * 2.0, v.n - 1}; }
+
+@(export)
+abi_floats3 :: proc "c" (v: Floats3) -> Floats3 { return Floats3{v.z, v.x, v.y + 0.5}; }
+
+@(export)
+abi_mixed :: proc "c" (v: Mixed) -> Mixed { return Mixed{v.f + 1.0, v.i * 2}; }
+
+@(export)
+abi_doubles :: proc "c" (v: Doubles) -> Doubles { return Doubles{v.b, v.a}; }
+
+@(export)
+abi_big :: proc "c" (v: Big) -> Big { return Big{v.c, v.b, v.a}; }
+
+@(export)
+abi_bytes3 :: proc "c" (v: Bytes3) -> Bytes3 { return Bytes3{v.c, v.a, v.b}; }
+
+@(export)
+abi_packed :: proc "c" (v: Packed) -> Packed { return Packed{v.tag + 1, v.n + 1}; }
+
+@(export)
+abi_narrow :: proc "c" (a: i8, b: u16, c: bool) -> i32 {
+	result := i32(a) * 2 + i32(b);
+	if (!c) { return -result; }
+	return result;
+}
+
+@(export)
+abi_pair_late :: proc "c" (a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, p: Pair) -> f64 {
+	return f64(a + b + c + d + e + f + p.n) + p.d;
+}
+
+@(export)
+abi_split :: proc "c" (a: i64, b: i64, c: i64, d: i64, e: i64, v: Ints3, f: i64) -> i64 {
+	return a + b * 10 + c * 100 + d * 1000 + e * 10000 + i64(v.a + v.b + v.c) * 100000 + f * 10000000;
+}
+
+@(export)
+abi_sse_late :: proc "c" (a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, v: Doubles, h: f64) -> f64 {
+	return a + b + c + d + e + f + g + v.a * 100.0 + v.b * 1000.0 + h * 10000.0;
+}
+
+// Calls a C procedure through a pointer the host passes.
+@(export)
+abi_call_step :: proc "c" (step: PairStep, p: Pair, f: Floats3) -> Pair {
+	return step(p, f);
+}
+
+// The Loke side of `c_pair_step`, which the host calls through a pointer.
+@(export)
+abi_step :: proc "c" (p: Pair, f: Floats3) -> Pair {
+	return Pair{p.d + f64(f.x + f.y + f.z), p.n * 3};
+}
+
+@(export)
+abi_step_pointer :: proc "c" () -> PairStep {
+	return abi_step;
+}
+
+// 0 when every call to the host's C procedures gave the expected result,
+// else the number of the first that did not.
+@(export)
+abi_run_imports :: proc "c" () -> i32 {
+	i := c_ints3(Ints3{1, 2, 3});
+	if (i.a != 11 || i.b != 22 || i.c != 33) { return 1; }
+	p := c_pair(Pair{1.25, 7});
+	if (p.d != 2.5 || p.n != 8) { return 2; }
+	f := c_floats3(Floats3{1.0, 2.0, 3.0});
+	if (f.x != 2.0 || f.y != 3.0 || f.z != 4.0) { return 3; }
+	m := c_mixed(Mixed{1.5, 4});
+	if (m.f != 3.0 || m.i != 5) { return 4; }
+	d := c_doubles(Doubles{1.0, 2.0});
+	if (d.a != 3.0 || d.b != -1.0) { return 5; }
+	b := c_big(Big{1, 2, 3});
+	if (b.a != 6 || b.b != 2 || b.c != -1) { return 6; }
+	y := c_bytes3(Bytes3{1, 2, 3});
+	if (y.a != 2 || y.b != 4 || y.c != 6) { return 7; }
+	k := c_packed(Packed{9, 0x01020304});
+	if (k.tag != 10 || k.n != 0x01020305) { return 8; }
+	if (c_narrow(-3, 60000, true) != -2) { return 9; }
+	if (c_narrow(5, 1, false) != 4) { return 10; }
+	if (c_pair_first(Pair{0.5, 40}, 2) != 42.5) { return 11; }
+	if (c_pair_late(1, 2, 3, 4, 5, 6, Pair{0.25, 100}) != 121.25) { return 12; }
+	if (c_split(1, 2, 3, 4, 5, Ints3{1, 2, 3}, 7) != 70654321) { return 13; }
+	if (c_sse_late(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, Doubles{0.5, 0.25}, 0.125) != 1578.0) { return 14; }
+	// 1 + 2.5 + 3 (an `f32` promoted) + 4 (an `i8` promoted) + 5.5 + 6
+	small: i8 = 4;
+	if (c_sum(6, i32(1), 2.5, f32(3.0), small, Pair{5.5, 6}) != 22.0) { return 15; }
+	s := c_pair_step(Pair{1.0, 2}, Floats3{0.5, 0.25, 0.125});
+	if (s.d != 1.875 || s.n != 4) { return 16; }
+	return 0;
+}

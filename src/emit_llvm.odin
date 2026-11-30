@@ -204,6 +204,8 @@ Function_State :: struct {
 	abi_foreign: bool,
 	// The hidden `sret` pointer, which the result slot aliases, or "".
 	abi_sret:    string,
+	// A foreign-convention body's classification (`emit_foreign_signature`).
+	abi:         Foreign_Abi,
 	defer_flags: []string,
 	cleanups:    [dynamic][dynamic]Deferred,
 	// design.md "Borrows and lifetimes": one frame per full expression, since a

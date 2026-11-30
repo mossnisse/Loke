@@ -43,9 +43,8 @@ emit_foreign_declarations :: proc(e: ^Emitter) {
 		if e.defined[name] {
 			continue
 		}
-		// A return attribute is the declaration's, not the type's.
 		signature := sym.kind == .Proc \
-			? strings.trim_prefix(foreign_function_type(e, type_of(e.c, sym.proc_type)), "zeroext ") \
+			? foreign_function_type(e, type_of(e.c, sym.proc_type)) \
 			: fmt.aprintf("global %s", llvm_type(e, sym.type))
 		if register_declaration(e, name, signature, id) {
 			emit_foreign_declare(e, sym, name)
@@ -268,14 +267,99 @@ intrinsic_suffix_of :: proc(e: ^Emitter, type: Type_Id) -> string {
 
 // ----------------------------------------------------------- foreign calls --
 
+// How a foreign signature's result and each of its arguments cross under the
+// target's C classification (`abi_classify`), assigned in the order the call
+// passes them: the hidden `sret` pointer, then each argument, those past the
+// fixed parameters of a C variadic call (`extra`) last.
+@(private)
+Foreign_Abi :: struct {
+	result: Abi_Arg,
+	params: []Abi_Arg,
+}
+
+@(private)
+foreign_abi :: proc(e: ^Emitter, info: ^Type_Info, result: Type_Id, parameters: []Type_Id, extra: []Type_Id = nil) -> Foreign_Abi {
+	regs := abi_registers()
+	out := Foreign_Abi{params = make([]Abi_Arg, len(parameters) + len(extra))}
+	if result != INVALID_TYPE && !info.result_inout {
+		out.result = abi_classify(e.c, result)
+		if through_sret(out.result) {
+			abi_take_pointer(&regs)
+		}
+	}
+	for parameter, index in parameters {
+		if foreign_param_is_pointer(info.param_modes, info.param_by_ptr, index) {
+			abi_take_pointer(&regs)
+		} else {
+			out.params[index] = abi_classify(e.c, parameter, &regs)
+		}
+	}
+	for type, index in extra {
+		out.params[len(parameters) + index] = abi_classify(e.c, type, &regs)
+	}
+	return out
+}
+
+// Whether a result classified so is written through a hidden `sret` pointer.
+@(private = "file")
+through_sret :: proc(arg: Abi_Arg) -> bool {
+	return arg.pass == .Indirect || arg.pass == .Memory
+}
+
+// The LLVM type an aggregate crossing in registers is read as: one piece, or
+// a pair, which LLVM passes in the two registers its members take.
+@(private = "file")
+coerce_type :: proc(arg: Abi_Arg) -> string {
+	piece :: proc(piece: Abi_Piece) -> string {
+		if !piece.sse {
+			return fmt.aprintf("i%d", int(piece.bytes) * 8)
+		}
+		switch piece.floats {
+		case 0: return "double"
+		case 1: return "float"
+		}
+		return "<2 x float>"
+	}
+	if arg.count == 1 {
+		return piece(arg.pieces[0])
+	}
+	return strings.concatenate({"{ ", piece(arg.pieces[0]), ", ", piece(arg.pieces[1]), " }"})
+}
+
+// The size and alignment LLVM gives `coerce_type`. A pair's first piece is a
+// whole eightbyte, so the pair takes sixteen bytes.
+@(private = "file")
+coerce_layout :: proc(arg: Abi_Arg) -> (size: u64, align: u64) {
+	if arg.count == 2 {
+		return 16, 8
+	}
+	piece := arg.pieces[0]
+	if piece.sse {
+		return piece.floats == 1 ? 4 : 8, piece.floats == 1 ? 4 : 8
+	}
+	size = 1
+	for size < u64(piece.bytes) {
+		size *= 2
+	}
+	return size, size
+}
+
+// A `Memory` argument's copy: aligned as its type, to at least eight bytes.
+@(private = "file")
+memory_align :: proc(e: ^Emitter, type: Type_Id) -> u64 {
+	return max(8, type_align(e.c, type))
+}
+
 // The `define` signature of a foreign-convention procedure's body under the
-// target's C classification (`abi_pass`), which no caller may inline
-// (`emit_entry_guard`). A result larger than one register becomes a hidden
-// leading `sret` pointer and a `void` return; `e.abi_sret` records it.
+// target's C classification, which no caller may inline (`emit_entry_guard`).
+// A result that crosses in memory becomes a hidden leading `sret` pointer and a
+// `void` return; `e.abi_sret` records it, and `e.abi` the classification the
+// body's parameters and return follow.
 @(private)
 emit_foreign_signature :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name: string) {
 	ret, params, sret := foreign_signature(e, symbol)
 	e.abi_sret = sret
+	e.abi = foreign_abi(e, type_of(e.c, symbol.proc_type), symbol.result, symbol.params)
 	fmt.sbprintf(&e.b, "define %s%s %s(%s) noinline", llvm_linkage(llvm_name), ret, llvm_name, strings.join(params, ", "))
 	// design.md "@(cold)": the body is `noinline` already.
 	fmt.sbprintln(&e.b, cold_attributes(symbol) != "" ? " cold {" : " {")
@@ -298,16 +382,20 @@ foreign_signature :: proc(e: ^Emitter, symbol: ^Symbol) -> (ret: string, params:
 
 // The return type and the parameters of a foreign signature, the hidden `sret`
 // pointer first when the result takes one, and a C variadic's `...` last. A
-// `declare` spells the parameters with their attributes; `named` adds the names
-// a `define` gives them, and the `sret` pointer's is returned. Without
-// `attributes`, they are the bare types a variadic call's function type names.
+// `declare` spells them with their attributes; `named` adds the names a
+// `define` gives the parameters, and the `sret` pointer's is returned. Without
+// `attributes`, they are the bare types a function type names.
 @(private = "file")
 foreign_parameters :: proc(
 	e: ^Emitter, info: ^Type_Info, result: Type_Id, parameters: []Type_Id, named: bool, attributes := true,
 ) -> (ret: string, params: []string, sret: string) {
 	out := make([dynamic]string, 0, len(parameters) + 2)
+	abi := foreign_abi(e, info, result, parameters)
 	indirect: bool
-	ret, indirect = foreign_result_llvm(e, result, info)
+	ret, indirect = foreign_result_llvm(e, result, info, abi.result)
+	if !attributes {
+		ret = bare_result(ret)
+	}
 	if indirect {
 		pointer := attributes ? sret_parameter(e, result) : "ptr"
 		if named {
@@ -317,7 +405,7 @@ foreign_parameters :: proc(
 		append(&out, pointer)
 	}
 	for parameter, index in parameters {
-		spelled := foreign_param_llvm(e, info, parameter, index, attributes)
+		spelled := foreign_param_llvm(e, info, parameter, index, abi.params[index], attributes)
 		append(&out, named ? fmt.aprintf("%s %%arg%d", spelled, index) : spelled)
 	}
 	if info.c_vararg {
@@ -363,7 +451,7 @@ emit_entry_guard :: proc(e: ^Emitter, llvm_name, ret: string, params: []string, 
 			return "  ret void"
 		}
 		fmt.sbprintfln(&e.b, "  %s = call %s %s(%s)", result, ret, body, arguments)
-		return fmt.aprintf("  ret %s %s", strings.trim_prefix(ret, "zeroext "), result)
+		return fmt.aprintf("  ret %s %s", bare_result(ret), result)
 	}
 
 	arguments := strings.join(params, ", ")
@@ -427,76 +515,102 @@ emit_foreign_environment_check :: proc(e: ^Emitter, symbol: ^Symbol) {
 	place_label(e, after)
 }
 
-// A foreign procedure's LLVM return type, or `void` and `indirect` for a result
-// through an `sret` pointer the signature adds.
+// A foreign procedure's LLVM return type, with its attribute, or `void` and
+// `indirect` for a result through an `sret` pointer the signature adds.
 @(private = "file")
-foreign_result_llvm :: proc(e: ^Emitter, result: Type_Id, info: ^Type_Info) -> (ret: string, indirect: bool) {
+foreign_result_llvm :: proc(e: ^Emitter, result: Type_Id, info: ^Type_Info, arg: Abi_Arg) -> (ret: string, indirect: bool) {
 	if result == INVALID_TYPE {
 		return "void", false
 	}
 	if info != nil && info.result_inout {
 		return "ptr", false
 	}
-	switch abi_pass(e.c, result) {
-	case .Indirect:
+	switch arg.pass {
+	case .Indirect, .Memory:
 		return "void", true
-	case .Reg_Int:
-		return fmt.aprintf("i%d", abi_reg_bits(e.c, result)), false
+	case .Coerce:
+		return coerce_type(arg), false
 	case .Bool_I1:
 		return "zeroext i1", false
 	case .Direct:
+		if arg.extend != "" {
+			return fmt.aprintf("%s %s", arg.extend, llvm_type(e, result)), false
+		}
 		return llvm_type(e, result), false
 	}
 	unreachable()
 }
 
+// A return type without the attribute `foreign_result_llvm` may give it, as a
+// `ret` or a function type names it.
 @(private = "file")
-foreign_param_llvm :: proc(e: ^Emitter, info: ^Type_Info, parameter: Type_Id, index: int, attributes: bool) -> string {
+bare_result :: proc(ret: string) -> string {
+	for attribute in ([]string{"zeroext ", "signext "}) {
+		if strings.has_prefix(ret, attribute) {
+			return ret[len(attribute):]
+		}
+	}
+	return ret
+}
+
+@(private = "file")
+foreign_param_llvm :: proc(e: ^Emitter, info: ^Type_Info, parameter: Type_Id, index: int, arg: Abi_Arg, attributes: bool) -> string {
 	// design.md: a `self: ^` receiver, `inout T`, and `@(by_ptr) T` cross as a pointer.
 	if foreign_param_is_pointer(info.param_modes, info.param_by_ptr, index) {
 		return "ptr"
 	}
-	switch abi_pass(e.c, parameter) {
+	switch arg.pass {
 	case .Bool_I1:
 		// A parameter attribute follows the type, unlike the return attribute.
 		return attributes ? "i1 zeroext" : "i1"
-	case .Reg_Int:
-		return fmt.aprintf("i%d", abi_reg_bits(e.c, parameter))
+	case .Coerce:
+		return coerce_type(arg)
 	case .Indirect:
 		return "ptr"
+	case .Memory:
+		return attributes ? memory_parameter(e, parameter) : "ptr"
 	case .Direct:
+		if attributes && arg.extend != "" {
+			return fmt.aprintf("%s %s", llvm_type(e, parameter), arg.extend)
+		}
 		return llvm_type(e, parameter)
 	}
 	unreachable()
 }
 
+// A `Memory` argument as a declaration, a definition (with its name after it),
+// or a call (with the operand) spells it.
+@(private = "file")
+memory_parameter :: proc(e: ^Emitter, type: Type_Id) -> string {
+	return fmt.aprintf("ptr byval(%s) align %d", llvm_type(e, type), memory_align(e, type))
+}
+
 // Materializes a foreign value parameter's addressable storage from its incoming
-// register, and returns the slot the body binds to. A register-sized aggregate is
-// stored byte-exact through an integer; a larger one is already a caller-owned
-// pointer the immutable value parameter uses directly.
+// register, and returns the slot the body binds to. An aggregate in registers is
+// stored byte-exact as the type it crossed as; one in memory is already a
+// pointer to storage the immutable value parameter uses directly.
 @(private)
 emit_foreign_param_slot :: proc(e: ^Emitter, parameter: Type_Id, index: int) -> string {
 	arg := fmt.aprintf("%%arg%d", index)
-	pass := abi_pass(e.c, parameter)
-	if pass == .Indirect {
+	abi := e.abi.params[index]
+	switch abi.pass {
+	case .Indirect, .Memory:
 		return arg
+	case .Coerce:
+		slot, align := coerce_slot(e, parameter, abi, fmt.aprintf("%%p%d.%d", index, next_id(e)))
+		fmt.sbprintfln(&e.b, "  store %s %s, ptr %s, align %d", coerce_type(abi), arg, slot, align)
+		return slot
+	case .Bool_I1, .Direct:
 	}
 	slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
 	alloca_named(e, slot, llvm_type(e, parameter))
-	if pass == .Reg_Int {
-		fmt.sbprintfln(
-			&e.b, "  store i%d %s, ptr %s, align %d",
-			abi_reg_bits(e.c, parameter), arg, slot, type_align(e.c, parameter),
-		)
-	} else {
-		store(e, parameter, arg, slot)
-	}
+	store(e, parameter, arg, slot)
 	return slot
 }
 
-// The classified `ret` of a foreign-convention procedure: a
-// register-sized aggregate result is read back byte-exact as an integer, a
-// larger one has already been written through `sret`.
+// The classified `ret` of a foreign-convention procedure: an aggregate in
+// registers is read back byte-exact as the type it crosses as, one in memory
+// has already been written through `sret`.
 @(private)
 emit_foreign_return :: proc(e: ^Emitter) {
 	if e.result_type == INVALID_TYPE {
@@ -510,29 +624,51 @@ emit_foreign_return :: proc(e: ^Emitter) {
 		fmt.sbprintfln(&e.b, "  ret ptr %s", v)
 		return
 	}
-	switch abi_pass(e.c, result) {
-	case .Indirect:
+	abi := e.abi.result
+	switch abi.pass {
+	case .Indirect, .Memory:
 		fmt.sbprintln(&e.b, "  ret void")
-	case .Reg_Int:
-		bits := abi_reg_bits(e.c, result)
-		v := emit_value(e, "load i%d, ptr %s, align %d", bits, slot, type_align(e.c, result))
-		fmt.sbprintfln(&e.b, "  ret i%d %s", bits, v)
+	case .Coerce:
+		coerced := coerce_type(abi)
+		v: string
+		// The result slot is the result's own type.
+		if size, _ := coerce_layout(abi); size <= type_size(e.c, result) {
+			v = emit_value(e, "load %s, ptr %s, align %d", coerced, slot, type_align(e.c, result))
+		} else {
+			v = coerce_reinterpret(e, result, abi, load_place(e, result, slot), to_coerced = true)
+		}
+		fmt.sbprintfln(&e.b, "  ret %s %s", coerced, v)
 	case .Bool_I1, .Direct:
 		v := load_place(e, result, slot)
 		fmt.sbprintfln(&e.b, "  ret %s %s", llvm_type(e, result), v)
 	}
 }
 
-// A register-sized aggregate read back byte-exact as the integer that crosses for
-// it, or that integer read back as the aggregate, through a slot of its own.
+// Storage for an aggregate crossing in registers, under `slot`, and the
+// alignment it is accessed at: its own type, unless the type it crosses as is
+// larger, which then gives the storage, so a whole store or load of either
+// stays inside it.
 @(private = "file")
-reg_int_reinterpret :: proc(e: ^Emitter, type: Type_Id, value: string, to_int: bool) -> string {
-	slot := temp(e)
+coerce_slot :: proc(e: ^Emitter, type: Type_Id, arg: Abi_Arg, slot: string) -> (string, u64) {
+	size, coerced_align := coerce_layout(arg)
 	align := type_align(e.c, type)
-	whole, word := llvm_type(e, type), fmt.aprintf("i%d", abi_reg_bits(e.c, type))
-	alloca_named(e, slot, whole)
-	fmt.sbprintfln(&e.b, "  store %s %s, ptr %s, align %d", to_int ? whole : word, value, slot, align)
-	return emit_value(e, "load %s, ptr %s, align %d", to_int ? word : whole, slot, align)
+	if size <= type_size(e.c, type) {
+		alloca_named(e, slot, llvm_type(e, type))
+		return slot, align
+	}
+	align = max(align, coerced_align)
+	alloca_named(e, slot, fmt.aprintf("%s, align %d", coerce_type(arg), align))
+	return slot, align
+}
+
+// An aggregate read back byte-exact as the type it crosses in registers as, or
+// that read back as the aggregate, through a slot of its own.
+@(private = "file")
+coerce_reinterpret :: proc(e: ^Emitter, type: Type_Id, arg: Abi_Arg, value: string, to_coerced: bool) -> string {
+	slot, align := coerce_slot(e, type, arg, temp(e))
+	whole, coerced := llvm_type(e, type), coerce_type(arg)
+	fmt.sbprintfln(&e.b, "  store %s %s, ptr %s, align %d", to_coerced ? whole : coerced, value, slot, align)
+	return emit_value(e, "load %s, ptr %s, align %d", to_coerced ? coerced : whole, slot, align)
 }
 
 // A value copied to storage for the call, as the `ptr <slot>` operand that
@@ -549,18 +685,24 @@ foreign_spill_operand :: proc(e: ^Emitter, type: Type_Id, operand: string, align
 @(private = "file")
 WIN64_INDIRECT_ALIGN :: 16
 
-// A by-value argument under the ordinary classification, as a `<type> <value>`
-// operand.
+// A by-value argument under its classification, as a `<type> <value>` operand.
 @(private = "file")
-foreign_value_operand :: proc(e: ^Emitter, type: Type_Id, operand: string) -> string {
-	switch abi_pass(e.c, type) {
+foreign_value_operand :: proc(e: ^Emitter, type: Type_Id, arg: Abi_Arg, operand: string) -> string {
+	switch arg.pass {
 	case .Bool_I1:
 		return fmt.aprintf("i1 zeroext %s", operand)
-	case .Reg_Int:
-		return fmt.aprintf("i%d %s", abi_reg_bits(e.c, type), reg_int_reinterpret(e, type, operand, to_int = true))
+	case .Coerce:
+		return fmt.aprintf("%s %s", coerce_type(arg), coerce_reinterpret(e, type, arg, operand, to_coerced = true))
 	case .Indirect:
 		return foreign_spill_operand(e, type, operand, max(WIN64_INDIRECT_ALIGN, type_align(e.c, type)))
+	case .Memory:
+		slot := temporary_slot(e, type, memory_align(e, type))
+		store(e, type, operand, slot)
+		return fmt.aprintf("%s %s", memory_parameter(e, type), slot)
 	case .Direct:
+		if arg.extend != "" {
+			return fmt.aprintf("%s %s %s", llvm_type(e, type), arg.extend, operand)
+		}
 		return fmt.aprintf("%s %s", llvm_type(e, type), operand)
 	}
 	unreachable()
@@ -569,7 +711,7 @@ foreign_value_operand :: proc(e: ^Emitter, type: Type_Id, operand: string) -> st
 // design.md "`@(c_vararg)`": the C default argument promotions. Returns the
 // promoted `<type> <value>` operand.
 @(private = "file")
-emit_c_vararg_promote :: proc(e: ^Emitter, type: Type_Id, operand: string) -> string {
+emit_c_vararg_promote :: proc(e: ^Emitter, type: Type_Id, arg: Abi_Arg, operand: string) -> string {
 	under := type_underlying(e.c, type)
 	info := type_of(e.c, under)
 	if info == nil {
@@ -590,14 +732,14 @@ emit_c_vararg_promote :: proc(e: ^Emitter, type: Type_Id, operand: string) -> st
 		}
 	case .Struct, .Union:
 		// The checker rejects a fixed array here, as at any C boundary.
-		return foreign_value_operand(e, under, operand)
+		return foreign_value_operand(e, under, arg, operand)
 	}
 	return fmt.aprintf("%s %s", llvm_type(e, type), operand)
 }
 
 // A foreign procedure's LLVM function type, `<ret> (<parameters>)`, with `...`
-// for C variadics: the `declare`'s parameter types without their attributes,
-// which a variadic call names explicitly.
+// for C variadics: the `declare`'s types without their attributes, which a
+// variadic call names explicitly.
 @(private = "file")
 foreign_function_type :: proc(e: ^Emitter, callee_type: ^Type_Info) -> string {
 	ret, params, _ := foreign_parameters(e, callee_type, callee_type.result, callee_type.parameters, named = false, attributes = false)
@@ -607,7 +749,7 @@ foreign_function_type :: proc(e: ^Emitter, callee_type: ^Type_Info) -> string {
 // The operands of a foreign call, ahead of them the `sret` pointer it writes its
 // result through, if any.
 @(private = "file")
-foreign_arguments :: proc(e: ^Emitter, callee_type: ^Type_Info, operands: []string, bound: []Expr, sret: string) -> []string {
+foreign_arguments :: proc(e: ^Emitter, callee_type: ^Type_Info, abi: Foreign_Abi, operands: []string, bound: []Expr, sret: string) -> []string {
 	args := make([dynamic]string, 0, len(operands) + 1)
 	if sret != "" {
 		append(&args, fmt.aprintf("%s %s", sret_parameter(e, callee_type.result), sret))
@@ -616,7 +758,7 @@ foreign_arguments :: proc(e: ^Emitter, callee_type: ^Type_Info, operands: []stri
 		// design.md "`@(c_vararg)`": arguments past the fixed parameters are concrete
 		// C variadics with the default promotions applied here.
 		if callee_type.c_vararg && index >= len(callee_type.parameters) {
-			append(&args, emit_c_vararg_promote(e, expr_base(bound[index]).type, operand))
+			append(&args, emit_c_vararg_promote(e, expr_base(bound[index]).type, abi.params[index], operand))
 			continue
 		}
 		parameter := callee_type.parameters[index]
@@ -627,7 +769,7 @@ foreign_arguments :: proc(e: ^Emitter, callee_type: ^Type_Info, operands: []stri
 		case foreign_param_is_pointer(callee_type.param_modes, callee_type.param_by_ptr, index):
 			append(&args, foreign_spill_operand(e, parameter, operand))
 		case:
-			append(&args, foreign_value_operand(e, parameter, operand))
+			append(&args, foreign_value_operand(e, parameter, abi.params[index], operand))
 		}
 	}
 	return args[:]
@@ -636,7 +778,7 @@ foreign_arguments :: proc(e: ^Emitter, callee_type: ^Type_Info, operands: []stri
 // What a foreign call's result is to its caller, from what the call returned or
 // wrote through `sret`.
 @(private = "file")
-foreign_call_result :: proc(e: ^Emitter, callee_type: ^Type_Info, call, sret: string) -> string {
+foreign_call_result :: proc(e: ^Emitter, callee_type: ^Type_Info, arg: Abi_Arg, call, sret: string) -> string {
 	result := callee_type.result
 	if result == INVALID_TYPE {
 		return "0"
@@ -644,12 +786,12 @@ foreign_call_result :: proc(e: ^Emitter, callee_type: ^Type_Info, call, sret: st
 	if callee_type.result_inout {
 		return call
 	}
-	#partial switch abi_pass(e.c, result) {
-	case .Indirect:
+	#partial switch arg.pass {
+	case .Indirect, .Memory:
 		// Only the call writes `sret`, so a large result goes on naming it.
 		return load_temporary(e, result, sret)
-	case .Reg_Int:
-		return reg_int_reinterpret(e, result, call, to_int = false)
+	case .Coerce:
+		return coerce_reinterpret(e, result, arg, call, to_coerced = false)
 	}
 	return call
 }
@@ -659,15 +801,24 @@ emit_foreign_call :: proc(
 	e: ^Emitter, callee: string, callee_type: ^Type_Info, operands: []string,
 	symbol: ^Symbol, bound: []Expr,
 ) -> string {
-	ret, indirect := foreign_result_llvm(e, callee_type.result, callee_type)
+	// A C variadic call's extra arguments take registers too.
+	extra := make([]Type_Id, max(0, len(operands) - len(callee_type.parameters)))
+	for &type, index in extra {
+		type = expr_base(bound[len(callee_type.parameters) + index]).type
+	}
+	abi := foreign_abi(e, callee_type, callee_type.result, callee_type.parameters, extra)
+	ret, indirect := foreign_result_llvm(e, callee_type.result, callee_type, abi.result)
 	// Storage for the full expression, as an ordinary call's: a later statement
 	// reuses a large one.
 	sret := indirect ? temporary_slot(e, callee_type.result) : ""
-	args := strings.join(foreign_arguments(e, callee_type, operands, bound, sret), ", ")
+	args := strings.join(foreign_arguments(e, callee_type, abi, operands, bound, sret), ", ")
 
 	// A variadic call names the explicit function type in place of the plain
-	// return type; a fixed call names only the return type.
-	head := callee_type.c_vararg ? foreign_function_type(e, callee_type) : ret
+	// return type, after its attribute; a fixed call names only the return type.
+	head := ret
+	if callee_type.c_vararg {
+		head = strings.concatenate({strings.trim_suffix(ret, bare_result(ret)), foreign_function_type(e, callee_type)})
+	}
 	call := ""
 	if ret == "void" {
 		fmt.sbprintfln(&e.b, "  call %s %s(%s)", head, callee, args)
@@ -675,5 +826,5 @@ emit_foreign_call :: proc(
 		call = emit_value(e, "call %s %s(%s)", head, callee, args)
 	}
 	emit_foreign_environment_check(e, symbol)
-	return foreign_call_result(e, callee_type, call, sret)
+	return foreign_call_result(e, callee_type, abi.result, call, sret)
 }

@@ -19,7 +19,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
 __declspec(dllimport) void OutputDebugStringA(const char *text);
+#endif
 
 #pragma clang attribute push(__attribute__((target("arch=x86-64"))), apply_to = function)
 
@@ -80,12 +82,14 @@ void loke_rt_v1_require_cpu(int32_t level) {
 	}
 	/* `loke_rt_err_write`'s fallback, which this file cannot call: the rest of
 	 * the runtime is built for the level. */
+#if defined(_WIN32)
 	if (_fileno(stderr) < 0) {
 		OutputDebugStringA(report);
-	} else {
-		fputs(report, stderr);
-		fflush(stderr);
+		_Exit(3);
 	}
+#endif
+	fputs(report, stderr);
+	fflush(stderr);
 	_Exit(3);
 }
 

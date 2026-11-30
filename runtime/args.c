@@ -1,26 +1,19 @@
 /* Process arguments (design.md "Program entry and exit").
  *
- * Windows hands `wmain` a UTF-16 argument vector, and Loke text is UTF-8 by
- * invariant. The conversion happens once, here, before the initial thread
- * attaches — so `os.args` is a read of cached, already-valid UTF-8 rather than a
- * conversion at every use, and no Loke package needs an initializer to run.
+ * Windows hands `wmain` a UTF-16 argument vector, Linux hands `main` bytes, and
+ * Loke text is UTF-8 by invariant. The conversion happens once, here, before
+ * the initial thread attaches — so `os.args` is a read of cached, already-valid
+ * UTF-8 rather than a conversion at every use, and no Loke package needs an
+ * initializer to run.
  *
  * The two getters are deliberately foreign-ABI-safe: `core:os` is
  * ordinary Loke source over a foreign block, with no compiler knowledge.
  */
 #include "loke_rt.h"
 
-#include <fcntl.h>
-#include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-__declspec(dllimport) int WideCharToMultiByte(
-	unsigned code_page, unsigned long flags, const wchar_t *wide, int count,
-	char *bytes, int capacity, const char *default_char, int *used_default);
-
-#define CP_UTF8 65001u
 
 /* One converted argument: zero-terminated, with its byte length cached so a
  * lookup never scans. */
@@ -31,6 +24,19 @@ typedef struct {
 
 static int32_t arg_count;
 static arg_entry *arg_values;
+
+#if defined(_WIN32)
+
+#include <fcntl.h>
+#include <io.h>
+
+__declspec(dllimport) int WideCharToMultiByte(
+	unsigned code_page, unsigned long flags, const wchar_t *wide, int count,
+	char *bytes, int capacity, const char *default_char, int *used_default);
+
+#define CP_UTF8 65001u
+
+typedef uint16_t arg_unit;
 
 /* One zero-terminated UTF-16 argument to UTF-8. Without `WC_ERR_INVALID_CHARS`
  * an unpaired surrogate becomes U+FFFD, which is what Loke needs: a `string`
@@ -49,15 +55,12 @@ static arg_entry to_utf8(const uint16_t *wide) {
 	return entry;
 }
 
-/* Called from the generated `wmain` before the initial thread attaches.
- *
- * It also puts the C library's stdout and stderr, which `core:fmt` and panics
- * write through, in binary mode: the UCRT opens them in text mode, which turns
- * each `\n` into `\r\n`, while `core:term` writes the handles directly. Binary
- * keeps both writers' bytes as given, as on every other platform
- * (standard-library.md "Standard byte streams and line input"). */
-void loke_rt_v1_args_init(int32_t argc, const uint16_t **argv) {
-	int32_t index;
+/* The UCRT opens stdout and stderr, which `core:fmt` and panics write through,
+ * in text mode, which turns each `\n` into `\r\n`, while `core:term` writes
+ * the handles directly. Binary keeps both writers' bytes as given, as on every
+ * other platform (standard-library.md "Standard byte streams and line
+ * input"). */
+static void binary_standard_streams(void) {
 	/* A windowed process started outside a terminal has neither: descriptor
 	 * -2 (compiler-guide.md "Windowed programs"). */
 	if (_fileno(stdout) >= 0) {
@@ -66,6 +69,51 @@ void loke_rt_v1_args_init(int32_t argc, const uint16_t **argv) {
 	if (_fileno(stderr) >= 0) {
 		_setmode(_fileno(stderr), _O_BINARY);
 	}
+}
+
+#else
+
+typedef char arg_unit;
+
+/* One zero-terminated argument as UTF-8, each byte that begins no valid
+ * sequence replaced by U+FFFD, as Windows replaces an unpaired surrogate: a
+ * Linux argument is any bytes but zero. */
+static arg_entry to_utf8(const char *bytes) {
+	arg_entry entry;
+	int64_t len = (int64_t)strlen(bytes);
+	/* Each replaced byte grows to three. */
+	entry.bytes = (char *)malloc((size_t)(len * 3 + 1));
+	if (entry.bytes == 0) {
+		loke_rt_v1_abort("cannot convert the argument vector");
+	}
+	int64_t used = 0;
+	for (int64_t at = 0; at < len;) {
+		int32_t rune;
+		int64_t step = loke_rt_v1_rune_at((const uint8_t *)bytes, len, at, &rune);
+		if (step == 0) {
+			memcpy(entry.bytes + used, "\xEF\xBF\xBD", 3);
+			used += 3;
+			at += 1;
+			continue;
+		}
+		memcpy(entry.bytes + used, bytes + at, (size_t)step);
+		used += step;
+		at += step;
+	}
+	entry.bytes[used] = 0;
+	entry.len = used;
+	return entry;
+}
+
+static void binary_standard_streams(void) {
+}
+
+#endif
+
+/* Called from the generated entry before the initial thread attaches. */
+void loke_rt_v1_args_init(int32_t argc, const arg_unit **argv) {
+	int32_t index;
+	binary_standard_streams();
 	if (argc < 0) {
 		argc = 0;
 	}
