@@ -49,7 +49,11 @@ package, pass its directory:
 
 Use `-o <path>` to choose an output location. Without it, `examples\hello.loke`
 produces `examples\hello.exe`, and `tests\pkg\diamond` produces
-`tests\pkg\diamond.exe`. Object builds use `.obj` instead. Create the
+`tests\pkg\diamond.exe`. Object builds use `.obj` instead; other targets'
+extensions are in [Targets](#targets). A Linux executable has none, so a
+directory's or an extensionless file's takes `.out`: `hello` produces
+`hello.out`. A default is never the input itself: a source
+named like its artifact, such as `hello.exe`, needs `-o`. Create the
 destination directory first if it does not exist, and quote paths containing
 spaces. Output files at the selected path can be overwritten.
 
@@ -145,7 +149,7 @@ error: cannot build for `linux-amd64` on this windows-amd64 host: a build is onl
 | Clang target | `x86_64-pc-windows-msvc` | `x86_64-pc-linux-gnu` |
 | C ABI | Win64 | System V x86-64 |
 | Entry | `wmain`, with UTF-16 arguments | `main`, with the bytes the process was given |
-| Executable, object, test build | `.exe`, `.obj`, `.test.exe` | no extension (`.out` for a directory's), `.o`, `.test` |
+| Executable, object, test build | `.exe`, `.obj`, `.test.exe` | no extension (`.out` for a directory's or an extensionless file's), `.o`, `.test` |
 | C runtime | Microsoft's static one; see [C runtime](#c-runtime) | glibc, linked dynamically |
 | `-g` | CodeView in a `.pdb`, with natvis rules | DWARF 5, in the executable |
 | Calling conventions | `c` and `stdcall`, which lower alike | `c`; `stdcall` is an error |

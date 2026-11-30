@@ -845,9 +845,10 @@ default_output_keeps_a_dotted_directory_name :: proc(t: ^testing.T) {
 	)
 }
 
-// compiler-guide.md "Targets": a Linux executable has no extension, so a
-// directory's would be the directory itself, which the linker cannot write;
-// it takes `.out`. A file's stem is not its own path, and takes none.
+// compiler-guide.md "Inputs and output paths": a Linux executable has no
+// extension, so a directory's or an extensionless file's would be the input
+// itself; it takes `.out`. Another file's stem is not its own path, and takes
+// none.
 @(test)
 default_output_gives_a_directory_executable_an_extension :: proc(t: ^testing.T) {
 	extension := artifact_extension(target_info(.Linux_Amd64, .X86_64), .Exe)
@@ -860,6 +861,16 @@ default_output_gives_a_directory_executable_an_extension :: proc(t: ^testing.T) 
 	)
 	file := default_output_path("examples/hello.loke", extension)
 	testing.expectf(t, file == "examples/hello", "a file defaulted to %q", file)
+	bare := default_output_path("examples/hello", extension)
+	testing.expectf(t, bare == "examples/hello.out", "an extensionless file defaulted to %q", bare)
+}
+
+// A source spelled with its artifact's extension has no default: the linker
+// would replace it.
+@(test)
+default_output_is_never_the_input :: proc(t: ^testing.T) {
+	actual := default_output_path("examples/hello.exe", ".exe")
+	testing.expectf(t, actual == "", "a source named like its executable defaulted to %q", actual)
 }
 
 // `.` and `..` name a directory without spelling any component of it, so the

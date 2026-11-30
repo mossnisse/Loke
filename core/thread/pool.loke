@@ -206,7 +206,7 @@ run_frame :: proc "c" (frame: rawptr) -> u32 {
 // A worker: runs queued tasks, oldest first, until the pool stops. Every
 // block that used the pool has joined by then, so the queue is empty.
 @(private)
-pool_worker :: proc "c" (raw: rawptr) -> u32 {
+pool_worker :: proc "c" (raw: rawptr) -> Thread_Exit {
 	worker_of = raw;
 	state := (^mut Pool_State)(raw);
 	rt_lock(rawptr(&state^.word.value));
@@ -217,5 +217,5 @@ pool_worker :: proc "c" (raw: rawptr) -> u32 {
 	}
 	rt_unlock(rawptr(&state^.word.value));
 	rt_detach();
-	return 0;
+	return {};
 }

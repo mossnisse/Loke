@@ -14,14 +14,19 @@ foreign libc {
 // which the main thread's grows and which `core:thread` gives each thread it
 // creates. So the limit is set before anything runs, to `COMPILER_STACK`
 // whether it was less or more, as far as the hard limit allows. A child gets
-// the limit this process found back (`subprocess.inherited_stack_limit`).
+// the limit this process found back (`subprocess.inherited_stack_limit`), but
+// only once it changed: a denied change leaves nothing to restore, and a
+// restore the child is denied too would fail it before it runs.
 @(init, private = "file")
 reserve_stack :: proc "contextless" () {
-	limit: linux.RLimit
-	if linux.getrlimit(.STACK, &limit) == .NONE && limit.cur != COMPILER_STACK {
-		subprocess.inherited_stack_limit = limit
-		limit.cur = min(COMPILER_STACK, limit.max)
-		linux.setrlimit(.STACK, &limit)
+	found: linux.RLimit
+	if linux.getrlimit(.STACK, &found) != .NONE || found.cur == COMPILER_STACK {
+		return
+	}
+	limit := found
+	limit.cur = min(COMPILER_STACK, limit.max)
+	if linux.setrlimit(.STACK, &limit) == .NONE {
+		subprocess.inherited_stack_limit = found
 	}
 }
 

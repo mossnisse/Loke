@@ -29,8 +29,9 @@ options:
                   at all, then stop
     -o <path>     output path (default: input name with .exe, .obj or .test.exe
                   by build mode on Windows, and nothing, .o or .test on
-                  Linux); with a tree, the directory that takes the place of
-                  the one holding it
+                  Linux, where a directory or an extensionless file takes
+                  .out; never the input itself); with a tree, the directory
+                  that takes the place of the one holding it
     -test         build the root package's @(test) procedures into a test
                   executable, run each in its own process, and report them;
                   with a tree, do so for each package that declares a test
@@ -264,7 +265,7 @@ run_action :: proc(s: ^Compilation_Session, opts: ^Options) -> int {
 	if opts.emission.output == "" {
 		opts.emission.output = default_output_path(opts.input, artifact_extension(c.target, opts.config.build_mode))
 		if opts.emission.output == "" {
-			fmt.eprintln("error: a root directory input needs -o")
+			fmt.eprintfln("error: `%s` has no default output path; pass -o", opts.input)
 			return 2
 		}
 	}
@@ -449,16 +450,14 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 
 // Directories keep their final component; files shed their extension. `.`, `..`
 // and a bare volume name no component until resolved, and a root has none.
-// `extension` is the artifact's (`artifact_extension`); a directory's stem is
-// the directory itself, so an artifact with none, a Linux executable, takes
-// `.out` there (compiler-guide.md "Targets").
+// `extension` is the artifact's (`artifact_extension`). An artifact with none, a
+// Linux executable, takes `.out` where the stem is the input itself, a
+// directory or an extensionless file, and no default may be the input, which
+// the linker would replace (compiler-guide.md "Inputs and output paths").
 default_output_path :: proc(input, extension: string) -> string {
 	stem := strings.trim_suffix(input, filepath.ext(input))
-	extension := extension
-	if os.is_dir(input) {
-		if extension == "" {
-			extension = ".out"
-		}
+	is_dir := os.is_dir(input)
+	if is_dir {
 		stem = strings.trim_right(input, "/\\")
 		base := filepath.base(stem)
 		if stem == "" || base == "." || base == ".." || stem == filepath.volume_name(input) {
@@ -472,5 +471,10 @@ default_output_path :: proc(input, extension: string) -> string {
 			return ""
 		}
 	}
-	return strings.concatenate({stem, extension}, context.temp_allocator)
+	extension := extension
+	if extension == "" && (is_dir || stem == input) {
+		extension = ".out"
+	}
+	output := strings.concatenate({stem, extension}, context.temp_allocator)
+	return "" if output == input else output
 }

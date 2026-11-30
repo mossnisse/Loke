@@ -32,8 +32,7 @@ foreign kernel32 {
 	// every target.
 	@(link_name="CreateThread")
 	rt_create_thread :: proc "stdcall" (
-		attributes: rawptr, stack_size: uint, start: proc "c" (parameter: rawptr) -> u32,
-		parameter: rawptr, flags: u32, thread_id: rawptr,
+		attributes: rawptr, stack_size: uint, start: Thread_Entry, parameter: rawptr, flags: u32, thread_id: rawptr,
 	) -> int ---;
 	@(link_name="WaitForSingleObject")
 	rt_wait :: proc "stdcall" (handle: int, milliseconds: u32) -> u32 ---;
@@ -51,24 +50,26 @@ foreign kernel32 {
 	rt_processor_count :: proc "stdcall" (group: u16) -> u32 ---;
 }
 
+// What a thread's entry returns, as each system declares it (`Thread_Entry`).
+@(private) Thread_Exit :: u32;
+
 } else {
 
 // Threads are pthreads, and a handle is the `pthread_t`, which is never zero;
 // locks and conditions are futex words, which keep the one-word,
-// zero-initialized layout the Windows ones have.
+// zero-initialized layout the Windows ones have. The bindings take glibc's own
+// types, `pthread_t` an unsigned long, so a program binding the same symbols
+// as C declares them builds with this package (design.md "`@(export)`").
 foreign import libc "system:c";
 
 @(private)
 foreign libc {
-	// The entry returns a `u32` where pthreads expects a pointer. Its value is
-	// never read, since every join passes no place for it, and the System V
-	// ABI returns either in the same register.
 	@(link_name="pthread_create")
 	rt_pthread_create :: proc "c" (
-		thread: ^mut int, attributes: rawptr, start: proc "c" (parameter: rawptr) -> u32, parameter: rawptr,
+		thread: ^mut uint, attributes: rawptr, start: Thread_Entry, argument: rawptr,
 	) -> i32 ---;
 	@(link_name="pthread_join")
-	rt_pthread_join :: proc "c" (thread: int, result: rawptr) -> i32 ---;
+	rt_pthread_join :: proc "c" (thread: uint, result: rawptr) -> i32 ---;
 	@(link_name="sysconf")
 	rt_sysconf :: proc "c" (name: i32) -> int ---;
 	@(link_name="syscall")
@@ -77,22 +78,23 @@ foreign libc {
 
 @(private) SC_NPROCESSORS_ONLN :: i32(84);
 
+@(private) Thread_Exit :: rawptr;
+
 // `CreateThread`'s shape, so the callers above serve both targets: the
 // attributes, stack size, flags and identifier are always the defaults.
 @(private)
 rt_create_thread :: proc(
-	attributes: rawptr, stack_size: uint, start: proc "c" (parameter: rawptr) -> u32,
-	parameter: rawptr, flags: u32, thread_id: rawptr,
+	attributes: rawptr, stack_size: uint, start: Thread_Entry, parameter: rawptr, flags: u32, thread_id: rawptr,
 ) -> int {
-	handle := 0;
+	handle := uint(0);
 	if (rt_pthread_create(&mut handle, nil, start, parameter) != 0) { return 0; }
-	return handle;
+	return int(handle);
 }
 
 // Every wait is a join, which also releases the thread, so closing is nothing.
 @(private)
 rt_wait :: proc(handle: int, milliseconds: u32) -> u32 {
-	_ = rt_pthread_join(handle, nil);
+	_ = rt_pthread_join(uint(handle), nil);
 	return 0;
 }
 
@@ -186,6 +188,10 @@ foreign loke_runtime {
 	rt_run_task :: proc "c" (run: proc "c" (frame: rawptr) -> u32, frame: rawptr) ---;
 }
 
+// A thread's entry. Its result is never read: every join passes no place
+// for it.
+@(private) Thread_Entry :: proc "c" (parameter: rawptr) -> Thread_Exit;
+
 @(private) INFINITE :: u32(0xFFFFFFFF);
 @(private) ALL_PROCESSOR_GROUPS :: u16(0xFFFF);
 
@@ -251,10 +257,10 @@ impl Start($T) {
 }
 
 @(private)
-thread_main :: proc "c" (raw: rawptr) -> u32 {
+thread_main :: proc "c" (raw: rawptr) -> Thread_Exit {
 	(^Start_Header)(raw)^.run(raw);
 	rt_detach();
-	return 0;
+	return {};
 }
 
 // Runs `entry(arg)` on a new thread. The argument is moved in, and any borrow it

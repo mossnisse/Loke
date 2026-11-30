@@ -304,8 +304,9 @@ checklist.
 
 - Linux x86-64 is a target: `lokec` built on Linux makes executables, test builds and ELF
   objects for a C host, with the System V C ABI at the foreign boundary, a `main` entry, DWARF
-  for `-g`, and a runtime built for glibc. A directory's executable defaults to
-  `<directory>.out`, an executable ignores `SIGPIPE`, and `core:thread` runs on pthreads.
+  for `-g`, and a runtime built for glibc. A directory's or an extensionless file's executable
+  defaults to `<input>.out`, an executable ignores `SIGPIPE`, and `core:thread` runs on
+  pthreads, binding them with glibc's own types, so a program may bind them too.
   `-target=windows-amd64|linux-amd64` names the target; only the host's own is supported, and
   another is refused before any file is written ([Targets](docs/compiler-guide.md#targets)).
   Several bundled packages report `Unsupported` there for now
@@ -781,6 +782,9 @@ checklist.
 
 ### Fixed
 
+- The default output is never the input itself: a source named like its artifact, such as
+  `hello.exe`, needs `-o` rather than being replaced by the link
+  ([Inputs and output paths](docs/compiler-guide.md#inputs-and-output-paths)).
 - A record over 4096 bytes that has a `hook(copy)` can be copied
   ([Lifecycle hooks and resource types](docs/design.md#lifecycle-hooks-and-resource-types)).
   Any copy of one, `other := wide;` or `wide.clone()`, stopped the build with `L0403`: the

@@ -1,0 +1,35 @@
+// A program binding `pthread_create` as glibc declares it builds with
+// core:thread, which binds it too: a foreign symbol declared twice must have
+// one type (L0600), so the package takes C's own.
+package main;
+
+import "core:fmt";
+import "core:thread";
+
+foreign import libc "system:c";
+
+foreign libc {
+	pthread_create :: proc "c" (
+		thread: ^mut uint, attributes: rawptr,
+		start: proc "c" (argument: rawptr) -> rawptr, argument: rawptr,
+	) -> i32 ---;
+	pthread_join :: proc "c" (thread: uint, result: rawptr) -> i32 ---;
+}
+
+counted := 0;
+
+count :: proc "c" (argument: rawptr) -> rawptr {
+	counted += 1;
+	return nil;
+}
+
+work :: proc() {}
+
+main :: proc() {
+	worker := thread.spawn(work);
+	worker.join();
+	handle := uint(0);
+	if (pthread_create(&mut handle, nil, count, nil) != 0) { panic("pthread_create failed"); }
+	_ = pthread_join(handle, nil);
+	fmt.println(counted);
+}
