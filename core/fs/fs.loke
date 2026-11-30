@@ -17,6 +17,7 @@
 @(public)
 package fs;
 
+import "core:cstrings";
 import "core:encoding/utf16";
 import "core:io";
 import "core:mem";
@@ -59,8 +60,9 @@ Seek_Origin :: enum {Start, Current, End}
 Lock_Mode :: enum {Shared, Exclusive}
 
 /**
-	`Other` is reserved; no operation produces it today. A reparse point reads
-	by its directory bit until links are supported as such.
+	`Other` is reserved; no operation produces it today. Until links are
+	supported as such, a link reads by its directory bit, and on Linux, where
+	it has none, by whether it leads to a directory.
 */
 // standard-library.md "Filesystem operations".
 Kind :: enum {File, Directory, Other}
@@ -481,13 +483,15 @@ create_directory :: proc(path: string_view) -> Status(io.Error) {
 
 /**
 	Every missing parent, then the directory itself. An existing directory is not
-	a failure. The parents are those of the path Windows normalizes this one to,
-	so an element that a later `..` takes away is never created or looked up.
+	a failure. The parents are those of the path the system normalizes this one
+	to: on Windows an element that a later `..` takes away is never created or
+	looked up, while Linux, which does not normalize, looks up every element.
 */
-// The walk is over the path Windows normalizes this one to, so it creates only
-// the elements that remain (standard-library.md "`core:fs`"): a prefix of the
-// path as written can hold an element a later `..` takes away. Both that path
-// and an extended-length one separate elements with `\` alone.
+// The walk is over the path the system normalizes this one to, so it creates
+// only the elements the system looks up (standard-library.md "`core:fs`"): on
+// Windows a prefix of the path as written can hold an element a later `..`
+// takes away. `walk_path_native` gives that path, whose elements are separated
+// by `WALK_SEPARATOR` alone.
 //
 // It goes up from the whole path while a parent is missing, then down creating
 // each one, so existing directories above the first missing one are never
@@ -495,24 +499,24 @@ create_directory :: proc(path: string_view) -> Status(io.Error) {
 // — `C:` is a drive and a UNC prefix is a share — so the walk stops at whatever
 // `path.volume` finds.
 create_directories :: proc(path: string_view) -> Status(io.Error) {
-	full := full_path_native(path, .Create_Directory) or_return;
+	full := walk_path_native(path, .Create_Directory) or_return;
 	bytes := full.bytes();
 	floor := lexical.volume(full).len();
 	// A separator ending the path names the directory before it, except the one
 	// ending the volume: `C:\` is the root, while `C:` is the drive's current
 	// directory.
 	end := bytes.len();
-	for (; end > floor + 1 && bytes[end - 1] == u8('\\'); end -= 1) {}
+	for (; end > floor + 1 && bytes[end - 1] == WALK_SEPARATOR; end -= 1) {}
 	at := deepest_directory(full, floor, end) or_return;
 	for (next := at + 1; next < end; next += 1) {
-		if (bytes[next] == u8('\\')) { ensure_directory(full[0:next]) or_return; }
+		if (bytes[next] == WALK_SEPARATOR) { ensure_directory(full[0:next]) or_return; }
 	}
 	if (at < end) { ensure_directory(full[0:end]) or_return; }
 }
 
 // Where the directory nearest the end of `full[0:end]` that is there, or can be
-// made, ends. `Not_Found` from creating one is a missing parent — or a file
-// where a parent should be, which the step up then reports as `Already_Exists`.
+// made, ends. A missing parent is stepped over — and so is a file where a
+// parent should be, which the step up then reports as `Already_Exists`.
 @(private)
 deepest_directory :: proc(full: string_view, floor: int, end: int) -> Result(int, io.Error) {
 	bytes := full.bytes();
@@ -522,17 +526,18 @@ deepest_directory :: proc(full: string_view, floor: int, end: int) -> Result(int
 		case .ok: return at;
 		case .err(error):
 			parent := at - 1;
-			for (; parent > floor && bytes[parent] != u8('\\'); parent -= 1) {}
-			if (!io.is(error, .Not_Found) || parent <= floor) { return .err(error); }
+			for (; parent > floor && bytes[parent] != WALK_SEPARATOR; parent -= 1) {}
+			if (!is_missing_parent(error) || parent <= floor) { return .err(error); }
 			at = parent;
 		}
 	}
 }
 
 // The postcondition is that a directory is there, so a failed creation is
-// settled by asking. `CreateDirectoryW` answers `Already_Exists` for an existing
-// directory and an existing non-directory alike, and `Permission_Denied` for a
-// volume root, which always exists; only a directory satisfies the operation.
+// settled by asking. Creating one answers `Already_Exists` for an existing
+// directory and an existing non-directory alike, and Windows answers
+// `Permission_Denied` for a volume root, which always exists; only a directory
+// satisfies the operation.
 @(private)
 ensure_directory :: proc(path: string_view) -> Status(io.Error) {
 	switch (create_directory(path)) {
@@ -595,9 +600,74 @@ Directory_Entry :: struct {
 	kind: Kind,
 }
 
+// A fault for a test (comments.md "Standard-library API choices"): built with
+// `-define:CORE_FS_FAIL_FIRST_UNLOCK=true`, the program's first native release
+// fails and leaves the lock held, which no real call can be made to do. In
+// any other build the flag is false and the fault is not compiled.
+@(private) FAIL_FIRST_UNLOCK :: build_config(CORE_FS_FAIL_FIRST_UNLOCK, false);
+
+when (FAIL_FIRST_UNLOCK) {
+	@(private) failed_an_unlock: bool = false;
+}
+
 @(private)
-is_separator :: proc(value: u8) -> bool {
-	return value == u8('\\') || value == u8('/');
+unlock_handle :: proc(handle: Handle) -> Status(io.Error) {
+	when (FAIL_FIRST_UNLOCK) {
+		if (!failed_an_unlock) {
+			failed_an_unlock = true;
+			return .err(io.make_error(.Other, .Unlock));
+		}
+	}
+	return unlock_native(handle);
+}
+
+// How many names `replace_atomic` tries before reporting `Already_Exists`.
+@(private) TEMPORARY_ATTEMPTS :: 16;
+
+// `.replace-<process>-<attempt>.tmp` in the target's directory, in
+// hexadecimal: the process id keeps two programs apart, and the attempt steps
+// past a name already taken. The name is short and independent of the target's,
+// since a target near the filesystem's limit on one name's length leaves no
+// room for a suffix.
+@(private)
+temporary_name :: proc(path: string_view, attempt: int) -> Result(string, io.Error) {
+	bytes := path.bytes();
+	floor := lexical.volume(path).len();
+	at := bytes.len();
+	for (; at > floor && !is_separator(bytes[at - 1]); at -= 1) {}
+	process: [8]u8 = {};
+	step: [8]u8 = {};
+	return scratch_join([]string_view{
+		path[0:at], ".replace-", hexadecimal(process[mut :], current_process_id()), "-",
+		hexadecimal(step[mut :], u64(attempt)), ".tmp",
+	}, .Open);
+}
+
+// `value` in lowercase hexadecimal, written at the end of `buffer` and viewed
+// from there. Eight digits hold any `u32`.
+@(private)
+hexadecimal :: proc(buffer: []mut u8, value: u64) -> string_view {
+	at := buffer.len();
+	rest := value;
+	for (;;) {
+		at -= 1;
+		digit := u8(rest & 0xF);
+		buffer[at] = digit + u8('0') if digit < 10 else digit - 10 + u8('a');
+		rest = rest >> 4;
+		if (rest == 0) { break; }
+	}
+	return string_view.from_utf8(buffer[at:buffer.len()]) or_else "";
+}
+
+// standard-library "Shared I/O contract": scratch text as one string from the
+// default allocator, whose failure is `Out_Of_Memory` rather than a panic.
+@(private)
+scratch_join :: proc(parts: []string_view, operation: io.Operation) -> Result(string, io.Error) {
+	builder: strings.String_Builder = {};
+	foreach (part in parts) {
+		builder.try_append(part) or_return io.from_allocator_error(operation);
+	}
+	return builder.try_finish() or_return io.from_allocator_error(operation);
 }
 
 // ------------------------------------------------------------- the platform --
@@ -950,24 +1020,8 @@ lock_handle :: proc(handle: Handle, mode: Lock_Mode, wait: bool) -> Result(bool,
 	return true;
 }
 
-// A fault for a test (comments.md "Standard-library API choices"): built with
-// `-define:CORE_FS_FAIL_FIRST_UNLOCK=true`, the program's first native release
-// fails and leaves the lock held, which no real call can be made to do. In
-// any other build the flag is false and the fault is not compiled.
-@(private) FAIL_FIRST_UNLOCK :: build_config(CORE_FS_FAIL_FIRST_UNLOCK, false);
-
-when (FAIL_FIRST_UNLOCK) {
-	@(private) failed_an_unlock: bool = false;
-}
-
 @(private)
-unlock_handle :: proc(handle: Handle) -> Status(io.Error) {
-	when (FAIL_FIRST_UNLOCK) {
-		if (!failed_an_unlock) {
-			failed_an_unlock = true;
-			return .err(io.make_error(.Other, .Unlock));
-		}
-	}
+unlock_native :: proc(handle: Handle) -> Status(io.Error) {
 	place := at_offset(LOCK_OFFSET);
 	if (rt_unlock_file(handle, 0, 1, 0, &mut place) == 0) {
 		return .err(from_last_error(.Unlock));
@@ -1108,44 +1162,6 @@ replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error)
 	}
 }
 
-// How many names `replace_atomic` tries before reporting `Already_Exists`.
-@(private) TEMPORARY_ATTEMPTS :: 16;
-
-// `.replace-<process>-<attempt>.tmp` in the target's directory, in
-// hexadecimal: the process id keeps two programs apart, and the attempt steps
-// past a name already taken. The name is short and independent of the target's,
-// since a target near the filesystem's limit on one name's length leaves no
-// room for a suffix.
-@(private)
-temporary_name :: proc(path: string_view, attempt: int) -> Result(string, io.Error) {
-	bytes := path.bytes();
-	floor := lexical.volume(path).len();
-	at := bytes.len();
-	for (; at > floor && !is_separator(bytes[at - 1]); at -= 1) {}
-	process: [8]u8 = {};
-	step: [8]u8 = {};
-	return scratch_join([]string_view{
-		path[0:at], ".replace-", hexadecimal(process[mut :], u64(rt_current_process_id())), "-",
-		hexadecimal(step[mut :], u64(attempt)), ".tmp",
-	}, .Open);
-}
-
-// `value` in lowercase hexadecimal, written at the end of `buffer` and viewed
-// from there. Eight digits hold any `u32`.
-@(private)
-hexadecimal :: proc(buffer: []mut u8, value: u64) -> string_view {
-	at := buffer.len();
-	rest := value;
-	for (;;) {
-		at -= 1;
-		digit := u8(rest & 0xF);
-		buffer[at] = digit + u8('0') if digit < 10 else digit - 10 + u8('a');
-		rest = rest >> 4;
-		if (rest == 0) { break; }
-	}
-	return string_view.from_utf8(buffer[at:buffer.len()]) or_else "";
-}
-
 // Gives the file open as `handle` the name in `information`, replacing a file
 // already there. POSIX semantics let it replace a target another process holds
 // open with delete sharing, as a virus scanner or search indexer briefly does to
@@ -1184,11 +1200,26 @@ rename_information :: proc(path: string_view) -> Result([dynamic]u16, io.Error) 
 	return move(information);
 }
 
+@(private)
+is_separator :: proc(value: u8) -> bool {
+	return value == u8('\\') || value == u8('/');
+}
+
+@(private) current_process_id :: proc() -> u64 { return u64(rt_current_process_id()); }
+
+// Both the normalized path and an extended-length one separate elements with
+// `\` alone.
+@(private) WALK_SEPARATOR :: u8('\\');
+
+// Creating a directory under a missing parent is `Not_Found`, and so is
+// creating one under a file.
+@(private) is_missing_parent :: proc(error: io.Error) -> bool { return io.is(error, .Not_Found); }
+
 // The path Windows normalizes `path` to before it looks up any element, by the
 // rules every other call applies on its own (standard-library.md "`core:fs`"),
 // or an extended-length path as written, since Windows does not normalize one.
 @(private)
-full_path_native :: proc(path: string_view, operation: io.Operation) -> Result(string, io.Error) {
+walk_path_native :: proc(path: string_view, operation: io.Operation) -> Result(string, io.Error) {
 	if (strings.starts_with(path, "\\\\?\\")) {
 		return scratch_join([]string_view{path}, operation);
 	}
@@ -1328,17 +1359,6 @@ read_directory_native :: proc(
 	return move(reader);
 }
 
-// standard-library "Shared I/O contract": scratch text as one string from the
-// default allocator, whose failure is `Out_Of_Memory` rather than a panic.
-@(private)
-scratch_join :: proc(parts: []string_view, operation: io.Operation) -> Result(string, io.Error) {
-	builder: strings.String_Builder = {};
-	foreach (part in parts) {
-		builder.try_append(part) or_return io.from_allocator_error(operation);
-	}
-	return builder.try_finish() or_return io.from_allocator_error(operation);
-}
-
 @(private)
 from_utf16_error :: proc(error: utf16.Error, operation: io.Operation) -> io.Error {
 	code := io.Code.Out_Of_Memory if error == .Out_Of_Memory else io.Code.Invalid_Data;
@@ -1347,115 +1367,524 @@ from_utf16_error :: proc(error: utf16.Error, operation: io.Operation) -> io.Erro
 
 } else {
 
-// linux-support.md "5. Standard library backends": until this target has a
-// backend, every operation reaching the file system is `Unsupported`, so no
-// file or reader is ever open here. The arm holds what the portable half above
-// calls: `File` is written once against `Handle` rather than once per target.
-//
-// `Directory_Reader` is the exception: the public type and its `impl` live in
-// each arm because the record the platform fills *is* the reader's state, and
-// the backend that fills this one decides its shape.
+// glibc 2.28 or later, bound by its own names and types, so a program binding
+// the same symbols as C declares them builds with this package. `statx`
+// rather than `stat` has one layout on every architecture and says which
+// fields the file system filled.
+foreign import libc "system:c";
+
+@(private)
+foreign libc {
+	@(link_name="open")
+	rt_open :: proc "c" (path: cstring_view, flags: i32, @(c_vararg) mode: ..) -> i32 ---;
+	@(link_name="close")
+	rt_close :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="read")
+	rt_read :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint) -> int ---;
+	@(link_name="write")
+	rt_write :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint) -> int ---;
+	@(link_name="pread")
+	rt_pread :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint, offset: i64) -> int ---;
+	@(link_name="pwrite")
+	rt_pwrite :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint, offset: i64) -> int ---;
+	@(link_name="lseek")
+	rt_lseek :: proc "c" (descriptor: i32, offset: i64, whence: i32) -> i64 ---;
+	@(link_name="fsync")
+	rt_fsync :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="ftruncate")
+	rt_ftruncate :: proc "c" (descriptor: i32, size: i64) -> i32 ---;
+	@(link_name="flock")
+	rt_flock :: proc "c" (descriptor: i32, operation: i32) -> i32 ---;
+	@(link_name="statx")
+	rt_statx :: proc "c" (
+		directory: i32, path: cstring_view, flags: i32, mask: u32, data: ^mut Statx,
+	) -> i32 ---;
+	@(link_name="unlink")
+	rt_unlink :: proc "c" (path: cstring_view) -> i32 ---;
+	@(link_name="rename")
+	rt_rename :: proc "c" (old_path: cstring_view, new_path: cstring_view) -> i32 ---;
+	@(link_name="renameat2")
+	rt_renameat2 :: proc "c" (
+		old_directory: i32, old_path: cstring_view, new_directory: i32, new_path: cstring_view, flags: u32,
+	) -> i32 ---;
+	@(link_name="mkdir")
+	rt_mkdir :: proc "c" (path: cstring_view, mode: u32) -> i32 ---;
+	@(link_name="rmdir")
+	rt_rmdir :: proc "c" (path: cstring_view) -> i32 ---;
+	@(link_name="opendir")
+	rt_opendir :: proc "c" (path: cstring_view) -> rawptr ---;
+	@(link_name="readdir")
+	rt_readdir :: proc "c" (stream: rawptr) -> [^]u8 ---;
+	@(link_name="closedir")
+	rt_closedir :: proc "c" (stream: rawptr) -> i32 ---;
+	@(link_name="dirfd")
+	rt_dirfd :: proc "c" (stream: rawptr) -> i32 ---;
+	@(link_name="getpid")
+	rt_getpid :: proc "c" () -> i32 ---;
+	@(link_name="strlen")
+	rt_strlen :: proc "c" (text: cstring_view) -> uint ---;
+	@(link_name="__errno_location")
+	rt_errno :: proc "c" () -> ^mut i32 ---;
+}
+
+@(private) O_RDONLY :: 0;
+@(private) O_WRONLY :: 0o1;
+@(private) O_RDWR :: 0o2;
+@(private) O_CREAT :: 0o100;
+@(private) O_EXCL :: 0o200;
+@(private) O_TRUNC :: 0o1000;
+@(private) O_APPEND :: 0o2000;
+@(private) O_DIRECTORY :: 0o200000;
+@(private) O_CLOEXEC :: 0o2000000;
+// What a new file or directory allows before the umask takes its share, as
+// for any other program.
+@(private) NEW_FILE_MODE :: u32(0o666);
+@(private) NEW_DIRECTORY_MODE :: u32(0o777);
+
+@(private) LOCK_SH :: 1;
+@(private) LOCK_EX :: 2;
+@(private) LOCK_NB :: 4;
+@(private) LOCK_UN :: 8;
+
+@(private) AT_FDCWD :: i32(-100);
+@(private) AT_SYMLINK_NOFOLLOW :: i32(0x100);
+@(private) AT_EMPTY_PATH :: i32(0x1000);
+@(private) STATX_TYPE :: u32(0x1);
+@(private) STATX_MTIME :: u32(0x40);
+@(private) STATX_SIZE :: u32(0x200);
+@(private) METADATA_FIELDS :: STATX_TYPE | STATX_MTIME | STATX_SIZE;
+@(private) S_IFMT :: u16(0o170000);
+@(private) S_IFDIR :: u16(0o040000);
+@(private) S_IFLNK :: u16(0o120000);
+@(private) RENAME_NOREPLACE :: u32(1);
+
+@(private) EINTR :: i32(4);
+@(private) EAGAIN :: i32(11);
+@(private) EEXIST :: i32(17);
+@(private) ENOTDIR :: i32(20);
+@(private) EINVAL :: i32(22);
+
+// `struct dirent`: the entry's type at byte 18, its name from byte 19.
+@(private) DIRENT_TYPE :: 18;
+@(private) DIRENT_NAME :: 19;
+@(private) DT_UNKNOWN :: u8(0);
+@(private) DT_DIR :: u8(4);
+@(private) DT_LNK :: u8(10);
+
+// `struct statx_timestamp`.
+@(private)
+Statx_Time :: struct {
+	seconds:     i64,
+	nanoseconds: u32,
+	reserved:    i32,
+}
+
+// `struct statx`: 256 bytes. `rest` holds the device numbers and the spare
+// space the kernel may grow into.
+@(private)
+Statx :: struct {
+	mask:            u32,
+	block_size:      u32,
+	attributes:      u64,
+	links:           u32,
+	user:            u32,
+	group:           u32,
+	mode:            u16,
+	spare:           u16,
+	inode:           u64,
+	size:            u64,
+	blocks:          u64,
+	attributes_mask: u64,
+	accessed:        Statx_Time,
+	created:         Statx_Time,
+	changed:         Statx_Time,
+	modified:        Statx_Time,
+	rest:            [32]u32,
+}
+
+// A handle is the descriptor plus one: the zero `File` must be closed, and
+// descriptor 0 is a real one.
 @(private) Handle :: int;
 @(private) NO_HANDLE :: 0;
 
+@(private) descriptor :: proc(handle: Handle) -> i32 { return i32(handle - 1); }
+
+@(private) errno :: proc() -> i32 { return rt_errno()^; }
+
+// The error the last call left, as a portable code.
 @(private)
-unsupported :: proc(operation: io.Operation) -> io.Error {
-	return io.make_error(.Unsupported, operation);
+errno_error :: proc(operation: io.Operation) -> io.Error {
+	return io.from_native_code(u32(errno()), operation);
+}
+
+// Every path crosses here exactly once, as a zero-terminated copy the kernel
+// receives as written: Linux does no lexical normalization, so each element,
+// `..` included, is looked up in turn (standard-library.md "`core:fs`"). A
+// zero inside the path would end it early, so it is `Invalid_Path`, as on
+// Windows.
+@(private)
+c_path :: proc(path: string_view, operation: io.Operation) -> Result(cstrings.C_String, io.Error) {
+	if (path.len() == 0) {
+		return .err(io.make_error(.Invalid_Path, operation));
+	}
+	switch (cstrings.from_string(path)) {
+	case .ok(encoded):
+		return move(encoded);
+	case .err(error):
+		code := io.Code.Out_Of_Memory if error == .Out_Of_Memory else io.Code.Invalid_Path;
+		return .err(io.make_error(code, operation));
+	}
+}
+
+// `open`, again while a signal interrupts it, as one can while a FIFO waits
+// for its other end. The descriptor is not inherited by a program this one
+// starts, so neither is a lock on it.
+@(private)
+open_descriptor :: proc(path: cstring_view, flags: int, operation: io.Operation) -> Result(Handle, io.Error) {
+	for (;;) {
+		opened := rt_open(path, i32(flags | O_CLOEXEC), NEW_FILE_MODE);
+		if (opened >= 0) { return Handle(opened) + 1; }
+		if (errno() != EINTR) { return .err(errno_error(operation)); }
+	}
 }
 
 @(private)
 open_native :: proc(path: string_view, options: Open_Options) -> Result(File, io.Error) {
-	return .err(unsupported(.Open));
+	encoded := c_path(path, .Open) or_return;
+	flags := O_RDONLY;
+	switch (options.access) {
+	case .Read:
+	case .Write:      flags = O_WRONLY;
+	case .Read_Write: flags = O_RDWR;
+	}
+	// The kernel starts every write on an append descriptor at the end.
+	if (options.append) { flags |= O_APPEND; }
+	switch (options.disposition) {
+	case .Open_Existing:
+	case .Open_Or_Create:     flags |= O_CREAT;
+	case .Create_New:         flags |= O_CREAT | O_EXCL;
+	case .Create_Or_Truncate: flags |= O_CREAT | O_TRUNC;
+	case .Truncate_Existing:  flags |= O_TRUNC;
+	}
+	handle := open_descriptor(encoded.view(), flags, .Open) or_return;
+	return File{handle, options.access, options.append, false};
 }
 
+// The descriptor is released even when `close` reports an interruption, so
+// that is not a failure.
 @(private)
-close_handle :: proc(handle: Handle) -> Status(io.Error) { return .err(unsupported(.Close)); }
+close_handle :: proc(handle: Handle) -> Status(io.Error) {
+	if (rt_close(descriptor(handle)) != 0 && errno() != EINTR) {
+		return .err(errno_error(.Close));
+	}
+}
 
-@(private)
-flush_handle :: proc(handle: Handle) -> Status(io.Error) { return .err(unsupported(.Flush)); }
+// The offset `read_native` and `write_native` take for "at the position".
+@(private) AT_POSITION :: i64(-1);
 
 @(private)
 read_handle :: proc(handle: Handle, destination: []mut u8) -> Result(int, io.Error) {
-	return .err(unsupported(.Read));
+	return read_native(handle, destination, AT_POSITION);
 }
 
 @(private)
 read_handle_at :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Result(int, io.Error) {
-	return .err(unsupported(.Read));
+	return read_native(handle, destination, offset);
+}
+
+// A read of no bytes is the end of the file, or of a pipe whose writers are
+// gone, and a positional one starting there reads none either.
+@(private)
+read_native :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Result(int, io.Error) {
+	buffer := unsafe.raw_data(destination);
+	count := uint(destination.len());
+	for (;;) {
+		read := rt_read(descriptor(handle), buffer, count) if offset == AT_POSITION
+			else rt_pread(descriptor(handle), buffer, count, offset);
+		if (read > 0) { return read; }
+		if (read == 0) { return .err(io.make_error(.End_Of_Input, .Read)); }
+		if (errno() != EINTR) { return .err(errno_error(.Read)); }
+	}
 }
 
 @(private)
 write_handle :: proc(handle: Handle, source: []u8) -> Result(int, io.Error) {
-	return .err(unsupported(.Write));
+	return write_native(handle, source, AT_POSITION);
 }
 
 @(private)
 write_handle_at :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, io.Error) {
-	return .err(unsupported(.Write));
+	return write_native(handle, source, offset);
 }
 
+@(private)
+write_native :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, io.Error) {
+	buffer := unsafe.raw_data(source);
+	count := uint(source.len());
+	for (;;) {
+		written := rt_write(descriptor(handle), buffer, count) if offset == AT_POSITION
+			else rt_pwrite(descriptor(handle), buffer, count, offset);
+		if (written >= 0) { return written; }
+		if (errno() != EINTR) { return .err(errno_error(.Write)); }
+	}
+}
+
+// `Seek_Origin`'s members are in the order of `SEEK_SET`, `SEEK_CUR`, and
+// `SEEK_END`.
 @(private)
 seek_handle :: proc(handle: Handle, offset: i64, origin: Seek_Origin) -> Result(u64, io.Error) {
-	return .err(unsupported(.Seek));
+	position := rt_lseek(descriptor(handle), offset, i32(int(origin)));
+	if (position < 0) {
+		return .err(errno_error(.Seek));
+	}
+	return u64(position);
 }
 
+@(private)
+flush_handle :: proc(handle: Handle) -> Status(io.Error) {
+	if (rt_fsync(descriptor(handle)) != 0) {
+		return .err(errno_error(.Flush));
+	}
+}
+
+// An append descriptor holds the right to write, so it changes the size
+// itself; a file whose attributes allow only appending refuses with `EPERM`.
 @(private)
 set_size_handle :: proc(handle: Handle, append: bool, size: i64) -> Status(io.Error) {
-	return .err(unsupported(.Set_Size));
+	for (rt_ftruncate(descriptor(handle), size) != 0) {
+		if (errno() != EINTR) { return .err(errno_error(.Set_Size)); }
+	}
 }
 
+// `flock` locks belong to the open file, not the process, so two handles in
+// one program contend as two programs do, and the last close releases one.
+// They are advisory, as the contract is.
 @(private)
 lock_handle :: proc(handle: Handle, mode: Lock_Mode, wait: bool) -> Result(bool, io.Error) {
-	return .err(unsupported(.Lock));
+	operation := LOCK_EX if mode == .Exclusive else LOCK_SH;
+	if (!wait) { operation |= LOCK_NB; }
+	for (rt_flock(descriptor(handle), i32(operation)) != 0) {
+		code := errno();
+		if (!wait && code == EAGAIN) { return false; }
+		if (code != EINTR) { return .err(errno_error(.Lock)); }
+	}
+	return true;
 }
 
 @(private)
-unlock_handle :: proc(handle: Handle) -> Status(io.Error) { return .err(unsupported(.Unlock)); }
+unlock_native :: proc(handle: Handle) -> Status(io.Error) {
+	if (rt_flock(descriptor(handle), i32(LOCK_UN)) != 0) {
+		return .err(errno_error(.Unlock));
+	}
+}
 
 @(private)
 metadata_handle :: proc(handle: Handle) -> Result(Metadata, io.Error) {
-	return .err(unsupported(.Metadata));
+	data: Statx = {};
+	if (rt_statx(descriptor(handle), "", AT_EMPTY_PATH, METADATA_FIELDS, &mut data) != 0) {
+		return .err(errno_error(.Metadata));
+	}
+	return Metadata{kind_of(data.mode), data.size, modified_time(data)};
 }
 
 @(private)
 metadata_native :: proc(path: string_view) -> Result(Metadata, io.Error) {
-	return .err(unsupported(.Metadata));
+	encoded := c_path(path, .Metadata) or_return;
+	return metadata_at(AT_FDCWD, encoded.view(), .Metadata);
+}
+
+// What `metadata` answers for `name` in `directory`: the entry itself, so a
+// link is described rather than followed, except for its kind.
+@(private)
+metadata_at :: proc(directory: i32, name: cstring_view, operation: io.Operation) -> Result(Metadata, io.Error) {
+	data: Statx = {};
+	if (rt_statx(directory, name, AT_SYMLINK_NOFOLLOW, METADATA_FIELDS, &mut data) != 0) {
+		return .err(errno_error(operation));
+	}
+	kind := kind_of(data.mode);
+	if (is_link(data)) { kind = linked_kind(directory, name); }
+	return Metadata{kind, data.size, modified_time(data)};
+}
+
+@(private) is_link :: proc(data: Statx) -> bool { return (data.mode & S_IFMT) == S_IFLNK; }
+
+// A link has no directory bit to read, as Windows' links do, so it is a
+// `Directory` when it leads to one and a `File` otherwise, a link whose
+// target is missing included (standard-library.md "Filesystem operations").
+@(private)
+linked_kind :: proc(directory: i32, name: cstring_view) -> Kind {
+	target: Statx = {};
+	if (rt_statx(directory, name, 0, STATX_TYPE, &mut target) != 0) { return .File; }
+	return kind_of(target.mode);
+}
+
+// Everything that is not a directory is a `File`, a device or a FIFO
+// included, as on Windows.
+@(private)
+kind_of :: proc(mode: u16) -> Kind {
+	if ((mode & S_IFMT) == S_IFDIR) { return .Directory; }
+	return .File;
+}
+
+// Nanoseconds from 1970 in an `i64` cover 1677 to 2262; a time outside that
+// saturates at its end rather than overflowing (design.md "Integer
+// overflow"). A file system that keeps no such time leaves the field out of
+// the mask.
+@(private)
+modified_time :: proc(data: Statx) -> Option(time.Time) {
+	if ((data.mask & STATX_MTIME) == 0) { return .none; }
+	latest: i64 = 0x7FFFFFFFFFFFFFFF;
+	earliest: i64 = -latest - 1;
+	per_second: i64 = 1000000000;
+	seconds := data.modified.seconds;
+	fraction := i64(data.modified.nanoseconds);
+	if (seconds > (latest - fraction) / per_second) { return time.from_unix_nanoseconds(latest); }
+	if (seconds < earliest / per_second) { return time.from_unix_nanoseconds(earliest); }
+	return time.from_unix_nanoseconds(seconds * per_second + fraction);
 }
 
 @(private)
-full_path_native :: proc(path: string_view, operation: io.Operation) -> Result(string, io.Error) {
-	return .err(unsupported(operation));
+remove_native :: proc(path: string_view) -> Status(io.Error) {
+	encoded := c_path(path, .Remove) or_return;
+	if (rt_unlink(encoded.view()) != 0) {
+		return .err(errno_error(.Remove));
+	}
 }
 
-@(private)
-remove_native :: proc(path: string_view) -> Status(io.Error) { return .err(unsupported(.Remove)); }
-
+// standard-library "Filesystem operations". `rename` replaces a file, or a
+// link, at the new name. A directory, which a link is not, never replaces
+// anything, so it moves only to a free name; a file system without that flag
+// gets a check first, which another program can race. A rename to another
+// file system is refused (`EXDEV`) rather than done as a copy.
 @(private)
 rename_native :: proc(old_path: string_view, new_path: string_view) -> Status(io.Error) {
-	return .err(unsupported(.Rename));
+	from := c_path(old_path, .Rename) or_return;
+	to := c_path(new_path, .Rename) or_return;
+	source: Statx = {};
+	if (rt_statx(AT_FDCWD, from.view(), AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut source) == 0 && kind_of(source.mode) == .Directory) {
+		if (rt_renameat2(AT_FDCWD, from.view(), AT_FDCWD, to.view(), RENAME_NOREPLACE) != 0) {
+			if (errno() != EINVAL) { return .err(errno_error(.Rename)); }
+			target: Statx = {};
+			if (rt_statx(AT_FDCWD, to.view(), AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut target) == 0) {
+				return .err(io.from_native_code(u32(EEXIST), .Rename));
+			}
+			if (rt_rename(from.view(), to.view()) != 0) { return .err(errno_error(.Rename)); }
+		}
+	} else if (rt_rename(from.view(), to.view()) != 0) {
+		return .err(errno_error(.Rename));
+	}
+	sync_directory(new_path, .Rename) or_return;
+	if (lexical.directory(old_path) != lexical.directory(new_path)) {
+		sync_directory(old_path, .Rename) or_return;
+	}
 }
 
+// A name switch is durable once the directory holding the name is flushed,
+// which Linux leaves to the program. A file system that cannot flush a
+// directory answers `EINVAL`, and that is as far as it honors the request.
+@(private)
+sync_directory :: proc(path: string_view, operation: io.Operation) -> Status(io.Error) {
+	encoded := c_path(lexical.directory(path), operation) or_return;
+	handle := open_descriptor(encoded.view(), O_RDONLY | O_DIRECTORY, operation) or_return;
+	defer { _ = rt_close(descriptor(handle)); }
+	if (rt_fsync(descriptor(handle)) != 0 && errno() != EINVAL) {
+		return .err(errno_error(operation));
+	}
+}
+
+// standard-library "Atomic replacement": write and flush a new file beside
+// the target, rename it over the target, then flush the directory so the
+// switch itself is durable.
 @(private)
 replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error) {
-	return .err(unsupported(.Write));
+	target := c_path(path, .Rename) or_return;
+	for (attempt := 0; ; attempt += 1) {
+		temporary := c_path(temporary_name(path, attempt) or_return, .Open) or_return;
+		handle: Handle = NO_HANDLE;
+		switch (open_descriptor(temporary.view(), O_WRONLY | O_CREAT | O_EXCL, .Open)) {
+		case .ok(opened): handle = opened;
+		case .err(error):
+			// Another writer's temporary file, or one a crash left: try the next name.
+			if (io.is(error, .Already_Exists) && attempt + 1 < TEMPORARY_ATTEMPTS) { continue; }
+			return .err(error);
+		}
+		file := File{handle, .Write, false, false};
+		renamed := false;
+		// Cleanup runs in reverse: the file closes, then a temporary that never
+		// took the target's name is removed. Once it has, the old name may already
+		// be another writer's temporary file.
+		defer if (!renamed) { _ = rt_unlink(temporary.view()); }
+		defer { _ = file.close(); }
+		io.write_all(inout file, data) or_return;
+		file.flush() or_return;
+		if (rt_rename(temporary.view(), target.view()) != 0) {
+			return .err(errno_error(.Rename));
+		}
+		renamed = true;
+		// The target now holds the new content; a failed flush withdraws only the
+		// durability promise.
+		return sync_directory(path, .Flush);
+	}
+}
+
+@(private) current_process_id :: proc() -> u64 { return u64(rt_getpid()); }
+
+// Only `/` separates, and `\` is part of a name (`core:path`).
+@(private) is_separator :: proc(value: u8) -> bool { return value == u8('/'); }
+
+@(private) WALK_SEPARATOR :: u8('/');
+
+// Creating a directory under a missing parent is `Not_Found`, and under a
+// file `ENOTDIR`, which Windows answers as a missing parent.
+@(private)
+is_missing_parent :: proc(error: io.Error) -> bool {
+	return io.is(error, .Not_Found) || io.native_code_of(error) == u32(ENOTDIR);
+}
+
+// The path as written: the kernel looks up every element of it.
+@(private)
+walk_path_native :: proc(path: string_view, operation: io.Operation) -> Result(string, io.Error) {
+	if (path.len() == 0) {
+		return .err(io.make_error(.Invalid_Path, operation));
+	}
+	return scratch_join([]string_view{path}, operation);
 }
 
 @(private)
 create_directory_native :: proc(path: string_view) -> Status(io.Error) {
-	return .err(unsupported(.Create_Directory));
+	encoded := c_path(path, .Create_Directory) or_return;
+	if (rt_mkdir(encoded.view(), NEW_DIRECTORY_MODE) != 0) {
+		return .err(errno_error(.Create_Directory));
+	}
 }
 
+// `rmdir` refuses a link (`ENOTDIR`), so one that leads to a directory is
+// unlinked instead, as Windows removes a directory link: the operation acts
+// on the name and leaves the target (standard-library.md "Filesystem
+// operations").
 @(private)
 remove_directory_native :: proc(path: string_view) -> Status(io.Error) {
-	return .err(unsupported(.Remove_Directory));
+	encoded := c_path(path, .Remove_Directory) or_return;
+	if (rt_rmdir(encoded.view()) == 0) { return .ok; }
+	code := errno();
+	if (code == ENOTDIR) {
+		entry: Statx = {};
+		if (rt_statx(AT_FDCWD, encoded.view(), AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut entry) == 0
+			&& is_link(entry) && linked_kind(AT_FDCWD, encoded.view()) == .Directory) {
+			if (rt_unlink(encoded.view()) == 0) { return .ok; }
+			return .err(errno_error(.Remove_Directory));
+		}
+	}
+	return .err(io.from_native_code(u32(code), .Remove_Directory));
 }
 
 /// The open enumeration `read_directory` returns.
+// The directory stream glibc keeps, and the current entry's name, which the
+// borrowed view a caller holds reads. The name is copied with the caller's
+// allocator, as the Windows reader decodes it, so the inferred contract of
+// `read_directory` is the same on every target.
 @(move_only) Directory_Reader :: struct {
-	@(private) handle: Handle,
-	// The current entry's decoded name, as the Windows reader keeps it: built
-	// with the caller's allocator, so the inferred contract of `read_directory`
-	// is the same on every target.
+	@(private) stream: rawptr,
 	@(private) name:   strings.String_Builder,
 }
 
@@ -1465,29 +1894,74 @@ impl Directory_Reader {
 		_ = self.close();
 	}
 
-	/// Ends the enumeration.
 	close :: proc(self: inout Directory_Reader) -> Status(io.Error) {
-		self.handle = NO_HANDLE;
+		if (self.stream == nil) { return .ok; }
+		stream := self.stream;
+		self.stream = nil;
+		if (rt_closedir(stream) != 0) {
+			return .err(errno_error(.Read_Directory));
+		}
 	}
 
-	/// The next entry, or `.none` after the last.
+	/**
+		The next entry, or `.none` at the end of the directory. `.` and `..` are
+		skipped. Entries come in the filesystem's own order, which is
+		unspecified; sort a collected listing for a stable one. The directory is
+		not snapshotted: an entry added, removed, or renamed during the walk may
+		be yielded, missed, or yielded under both names, and the walk does not
+		fail because of it.
+	*/
 	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) {
-		return .err(unsupported(.Read_Directory));
+		if (self.stream == nil) { return .ok(.none); }
+		for (;;) {
+			// `readdir` answers null at the end and on a failure alike, and only
+			// `errno` tells them apart.
+			rt_errno()^ = 0;
+			entry := rt_readdir(self.stream);
+			if (entry == nil) {
+				if (errno() == 0) { return .ok(.none); }
+				return .err(errno_error(.Read_Directory));
+			}
+			name := unsafe.cstring_view(entry[DIRENT_NAME:]);
+			bytes := entry[DIRENT_NAME:DIRENT_NAME + int(rt_strlen(name))];
+			if (bytes[0] == u8('.') && (bytes.len() == 1 || (bytes.len() == 2 && bytes[1] == u8('.')))) {
+				continue;
+			}
+			// A name is any bytes but `/` and zero; the library's contract is
+			// UTF-8, so one that is not is reported rather than changed.
+			text := string_view.from_utf8(bytes) or_return io.make_error(.Invalid_Data, .Read_Directory);
+			self.name.clear();
+			self.name.try_append(text) or_return io.from_allocator_error(.Read_Directory);
+			kind := entry_kind(rt_dirfd(self.stream), name, entry[DIRENT_TYPE]);
+			return .ok(.some(Directory_Entry{self.name.view(), kind}));
+		}
 	}
 }
 
+// The entry's type, when the file system records it, decides, except for a
+// link, whose kind is what it leads to. An entry removed since it was listed
+// is a `File`: a yielded name does not promise the entry is still there.
 @(private)
-open_directory :: proc(path: string_view) -> Result(Handle, io.Error) {
-	return .err(unsupported(.Read_Directory));
+entry_kind :: proc(directory: i32, name: cstring_view, recorded: u8) -> Kind {
+	if (recorded == DT_DIR) { return .Directory; }
+	if (recorded != DT_LNK && recorded != DT_UNKNOWN) { return .File; }
+	switch (metadata_at(directory, name, .Read_Directory)) {
+	case .ok(found): return found.kind;
+	case .err: return .File;
+	}
 }
 
 @(private)
 read_directory_native :: proc(
 	path: string_view, allocator: Allocator,
 ) -> Result(Directory_Reader, io.Error) {
+	encoded := c_path(path, .Read_Directory) or_return;
 	reader: Directory_Reader = {};
 	reader.name = strings.init(allocator);
-	reader.handle = open_directory(path) or_return;
+	reader.stream = rt_opendir(encoded.view());
+	if (reader.stream == nil) {
+		return .err(errno_error(.Read_Directory));
+	}
 	return move(reader);
 }
 

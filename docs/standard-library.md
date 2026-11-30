@@ -3287,8 +3287,16 @@ when (LOKE_LOG_LEVEL <= .Debug) {
 private, its zero value is closed, it disables cloning, and its `drop` closes a
 live handle.
 
-Every operation passes its path to Windows as given: `core:fs` neither
-rewrites it nor adds a `\\?\` prefix, `read_directory` only appends the
+Every operation passes its path to the system as given: `core:fs` never
+cleans or resolves it itself. An empty path, or one holding U+0000, is
+`Invalid_Path`.
+
+On Linux the kernel does no normalization: it looks up each element in turn,
+`..` included, so `local/link/../marker.txt` names `marker.txt` in the
+directory holding whatever `link` leads to, and `create_directories` walks the
+path as written. Only `/` separates elements.
+
+On Windows `core:fs` adds no `\\?\` prefix, `read_directory` only appends the
 search pattern `*`, after a `\` where one is needed, and `create_directories`
 asks Windows for the normalized path first and creates directories along it.
 Windows normalizes an ordinary path lexically before it looks up any element
@@ -3607,10 +3615,12 @@ directory.
 `create_directories` succeeds when the path ends up naming a directory, so an
 existing directory and a volume root such as `C:\` are not failures, while an
 existing file is `Already_Exists`. It creates the missing directories of the
-path that remains after [native normalization](#corefs), so
+path that remains after [native normalization](#corefs), so on Windows
 `a/skipped/../made` makes whichever of `a` and `a/made` is missing and never
-looks up `skipped`, which may be missing or a file. An extended-length path is
-walked as written. A path ending in a drive's colon, such as `C:`, names that
+looks up `skipped`, which may be missing or a file, while on Linux it makes
+whichever of `a`, `a/skipped`, and `a/made` is missing. An extended-length
+path is walked as written. A file where the path needs a directory, before
+its last element as at it, is `Already_Exists`. A path ending in a drive's colon, such as `C:`, names that
 drive's current directory for `read_directory` as for every other operation.
 Removing an existing file with `remove_directory` is `Invalid_Path`; the
 operation requires a directory and preserves the native error number.
@@ -3628,18 +3638,22 @@ link, or a junction, behaves as follows:
 
 - A link anywhere before the last element of a path is followed, so
   `create_directories` succeeds through a junction. The elements are those
-  that remain after [native normalization](#corefs): a link that a later `..`
-  takes away is never reached, so `..` steps back along the path as written,
-  not out of the link's target.
+  that remain after [native normalization](#corefs): on Windows a link that a
+  later `..` takes away is never reached, so `..` steps back along the path as
+  written, not out of the link's target; on Linux `..` after a link steps out
+  of its target.
 - `metadata` and a directory entry describe the link itself, by its directory
   bit: a junction or a directory link is a `Directory` and a file link is a
   `File`, whether or not the target exists. Likewise `exists` is true for a
-  link whose target is missing.
+  link whose target is missing. A Linux link has no directory bit: it is a
+  `Directory` when it leads to a directory and a `File` otherwise, a link
+  whose target is missing included.
 - `open` and the whole-file reads, writes, and appends act on the target, and
   `read_directory` enumerates the target.
 - `remove`, `remove_directory`, `rename`, and `replace_atomic` act on the name,
   never the target. `remove` deletes a file link and `remove_directory` a
-  junction or directory link, leaving the target. `rename` moves the link, and
+  junction or directory link, a Linux link that leads to a directory
+  included, leaving the target. `rename` moves the link, and
   when `new_path` names a file link it replaces that link. `replace_atomic` puts
   an ordinary file in place of a file link at `path`, leaving the old target
   unchanged.

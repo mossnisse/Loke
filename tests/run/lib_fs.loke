@@ -1,5 +1,6 @@
 package main;
 
+import "core:cstrings";
 import "core:fmt";
 import "core:fs";
 import "core:io";
@@ -76,10 +77,10 @@ main :: proc() {
 	fmt.println(succeeded(fs.write_text(file, "första\n")));
 	// An existing file is not an already-satisfied directory creation.
 	fmt.println(io.is(failure_of(fs.create_directories(file)), .Already_Exists));
-	// A file is not a removable directory: keep ERROR_DIRECTORY's path identity.
+	// A file is not a removable directory: keep the native error's path identity.
 	switch (fs.remove_directory(file)) {
 	case .ok:  fmt.println(false);
-	case .err(error): fmt.println(io.is(error, .Invalid_Path), io.operation_of(error) == .Remove_Directory, io.native_code_of(error) == 267);
+	case .err(error): fmt.println(io.is(error, .Invalid_Path), io.operation_of(error) == .Remove_Directory, io.native_code_of(error) == NOT_A_DIRECTORY);
 	}
 	switch (fs.read_text(file)) {
 	case .ok(text):
@@ -267,8 +268,7 @@ main :: proc() {
 	fmt.println(fs.read_text(file) or_else panic("a file the test just wrote could not be read"));
 
 	// A volume root always exists, though Windows refuses to create it.
-	volume_root := strings.join([]string_view{path.volume(directory), ""}, "\\");
-	fmt.println(succeeded(fs.create_directories(volume_root)));
+	fmt.println(succeeded(fs.create_directories(root_of(directory))));
 
 	// Renaming, then reading through the new name.
 	renamed := in_root(directory, "renamed.txt");
@@ -277,10 +277,11 @@ main :: proc() {
 
 	// The directory reader yields every entry once, and skips `.` and `..`.
 	fmt.println(count_entries(directory) or_else -1);
-	// A bare drive names that drive's current directory, not its root.
+	// A name for the current directory lists it: on Windows a bare drive names
+	// that drive's current directory, not its root.
 	previous := os.working_directory() or_else panic("a file the test just wrote could not be read");
 	fmt.println(succeeded(os.set_working_directory(directory)));
-	fmt.println(count_entries(path.volume(directory)) or_else -1);
+	fmt.println(count_entries(current_directory(directory)) or_else -1);
 	fmt.println(succeeded(os.set_working_directory(previous)));
 
 	// Renaming replaces an existing file, even one another program holds open,
@@ -311,7 +312,7 @@ main :: proc() {
 	fmt.println(succeeded(os.set_working_directory(previous)));
 	fmt.println(fs.read_text(saved) or_else panic("a file the test just wrote could not be read"));
 	// A missing directory fails before anything is written.
-	switch (fs.replace_atomic_text(in_root(directory, "missing\\manifest.txt"), "no")) {
+	switch (fs.replace_atomic_text(in_root(in_root(directory, "missing"), "manifest.txt"), "no")) {
 	case .ok:  fmt.println(false);
 	case .err(missing_directory): fmt.println(io.is(missing_directory, .Not_Found));
 	}
@@ -334,25 +335,19 @@ main :: proc() {
 	fmt.println(succeeded(held.close()));
 	fmt.println(fs.read_text(saved) or_else panic("a file the test just wrote could not be read"));
 	// A name near the filesystem's 255-unit limit on one name leaves no room for
-	// a suffix, so the temporary name must not be built from it. The whole path
-	// passes 260 units, hence the extended-length prefix.
-	long_name := strings.join([]string_view{"\\\\?\\", directory, "\\", strings.repeat("a", 250)}, "");
+	// a suffix, so the temporary name must not be built from it.
+	long_name := long_path(directory, strings.repeat("a", 250));
 	fmt.println(succeeded(fs.write_text(long_name, "old")));
 	fmt.println(succeeded(fs.replace_atomic_text(long_name, "new")));
 	fmt.println(fs.read_text(long_name) or_else panic("a file the test just wrote could not be read"));
 	fmt.println(succeeded(fs.remove(long_name)));
 	fmt.println((count_entries(directory) or_else -1) == before + 1);
-	// A junction reads as a `Directory`, from `metadata` and from an enumeration
-	// alike, and `create_directories` goes through it into its target
-	// (standard-library "Filesystem operations"). `mklink /J` needs no
-	// privilege, which a symbolic link would. `remove_directory` removes the
-	// junction and leaves its target.
+	// A directory link reads as a `Directory`, from `metadata` and from an
+	// enumeration alike, and `create_directories` goes through it into its
+	// target (standard-library "Filesystem operations"). `remove_directory`
+	// removes the link and leaves its target.
 	junction := in_root(directory, "junction");
-	made := process.run(process.Command{
-		program = "cmd", arguments = []string_view{"/c", "mklink", "/J", junction, nested},
-		stdout = .Null, stderr = .Null,
-	}) or_else -1;
-	fmt.println(made == 0);
+	fmt.println(link_directory(junction, nested));
 	switch (fs.metadata(junction)) {
 	case .ok(junction_info): fmt.println(int(junction_info.kind));
 	case .err: fmt.println(-1);
@@ -447,4 +442,62 @@ clean_up :: proc(directory: string_view) {
 	_ = fs.remove_directory(in_root(in_root(directory, "nested"), "through"));
 	_ = fs.remove_directory(in_root(directory, "nested"));
 	_ = fs.remove_directory(directory);
+}
+
+// What differs between the targets: names and native numbers, and how a
+// directory link is made.
+when (LOKE_OS == .Windows) {
+
+// ERROR_DIRECTORY.
+NOT_A_DIRECTORY :: 267;
+
+// A volume root, which always exists though Windows refuses to create it.
+root_of :: proc(directory: string_view) -> string {
+	return strings.join([]string_view{path.volume(directory), ""}, "\\");
+}
+
+// A bare drive, which names that drive's current directory.
+current_directory :: proc(directory: string_view) -> string_view { return path.volume(directory); }
+
+// The whole path passes 260 units, hence the extended-length prefix.
+long_path :: proc(directory: string_view, name: string_view) -> string {
+	return strings.join([]string_view{"\\\\?\\", directory, "\\", name}, "");
+}
+
+// A junction: `mklink /J` needs no privilege, which a symbolic link would.
+link_directory :: proc(link: string_view, target: string_view) -> bool {
+	made := process.run(process.Command{
+		program = "cmd", arguments = []string_view{"/c", "mklink", "/J", link, target},
+		stdout = .Null, stderr = .Null,
+	}) or_else -1;
+	return made == 0;
+}
+
+} else {
+
+// ENOTDIR.
+NOT_A_DIRECTORY :: 20;
+
+root_of :: proc(directory: string_view) -> string { return strings.copy("/"); }
+
+current_directory :: proc(directory: string_view) -> string_view { return "."; }
+
+long_path :: proc(directory: string_view, name: string_view) -> string {
+	return path.join([]string_view{directory, name});
+}
+
+foreign import libc "system:c";
+
+foreign libc {
+	@(link_name="symlink")
+	rt_symlink :: proc "c" (target: cstring_view, link: cstring_view) -> i32 ---;
+}
+
+// A symbolic link, which needs no privilege.
+link_directory :: proc(link: string_view, target: string_view) -> bool {
+	from := cstrings.from_string(target) or_else panic("a path the test built holds a zero");
+	to := cstrings.from_string(link) or_else panic("a path the test built holds a zero");
+	return rt_symlink(from.view(), to.view()) == 0;
+}
+
 }

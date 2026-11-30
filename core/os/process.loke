@@ -316,7 +316,7 @@ foreign libc {
 	@(link_name="strlen")
 	rt_strlen :: proc "c" (text: cstring_view) -> uint ---;
 	@(link_name="__errno_location")
-	rt_errno :: proc "c" () -> ^i32 ---;
+	rt_errno :: proc "c" () -> ^mut i32 ---;
 }
 
 @(private) ERANGE :: i32(34);

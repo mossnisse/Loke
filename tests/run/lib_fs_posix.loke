@@ -1,0 +1,173 @@
+package main;
+
+import "core:cstrings";
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:mem";
+import "core:os";
+import "core:path";
+import "core:strings";
+
+// Linux does not normalize a path: the kernel looks up each element in turn,
+// `..` included, so `..` after a link steps out of the link's target, and
+// `create_directories` makes every element it walks, one a later `..` takes
+// away included. `\` is part of a name. The Windows counterparts are
+// `lib_fs_link_normalization` and `lib_fs_create_normalization`
+// (standard-library "`core:fs`" and "Filesystem operations").
+//
+// The link `local/link` leads to `target/child`, so `local/link/../marker.txt`
+// names `target/marker.txt`.
+
+foreign import libc "system:c";
+
+foreign libc {
+	@(link_name="symlink")
+	rt_symlink :: proc "c" (target: cstring_view, link: cstring_view) -> i32 ---;
+}
+
+succeeded :: proc(outcome: Status(io.Error)) -> bool {
+	switch (outcome) {
+	case .ok:  return true;
+	case .err(error):
+		fmt.eprintln(error);
+		return false;
+	}
+}
+
+report :: proc(outcome: Status(io.Error)) {
+	switch (outcome) {
+	case .ok: fmt.println("ok");
+	case .err(error): fmt.println(io.code_of(error), io.operation_of(error));
+	}
+}
+
+// The file's text, or the code that refused it.
+read :: proc(file: string_view) {
+	switch (fs.read_text(file)) {
+	case .ok(text): fmt.println(text);
+	case .err(error): fmt.println(io.code_of(error));
+	}
+}
+
+// A new directory under the one the environment names, under a name only this
+// run holds.
+root :: proc() -> string {
+	base := os.working_directory() or_else panic("no working directory");
+	switch (os.get_environment("TEMP")) {
+	case .ok(outcome):
+		switch (outcome) {
+		case .some(found): base = found;
+		case .none:
+		}
+	case .err:
+	}
+	foreach (attempt in 0 ..< 10000) {
+		digits := fmt.to_string(mem.default_allocator(), attempt);
+		name := strings.join([]string_view{"loke_fs_posix-", digits});
+		candidate := path.join([]string_view{base, name});
+		switch (fs.create_directory(candidate)) {
+		case .ok: return candidate;
+		case .err(error):
+			if (!io.is(error, .Already_Exists)) { panic("a scratch directory could not be created"); }
+		}
+	}
+	panic("every scratch directory name is taken");
+}
+
+// Spelled out rather than through `path.join`, which would remove a `..`.
+spelled :: proc(parts: []string_view) -> string {
+	return strings.join(parts, "");
+}
+
+in_root :: proc(directory: string_view, name: string_view) -> string {
+	return path.join([]string_view{directory, name});
+}
+
+exists :: proc(directory: string_view, name: string_view) -> bool {
+	return fs.exists(in_root(directory, name)) or_else true;
+}
+
+link :: proc(at: string_view, target: string_view) -> bool {
+	from := cstrings.from_string(target) or_else panic("a path the test built holds a zero");
+	to := cstrings.from_string(at) or_else panic("a path the test built holds a zero");
+	return rt_symlink(from.view(), to.view()) == 0;
+}
+
+clean_up :: proc(directory: string_view) {
+	foreach (name in []string_view{
+		"local/link", "local/marker.txt", "target/child/inside.txt", "target/child",
+		"target/marker.txt", "target/made", "target", "local",
+		"made", "skipped", "file.txt", "relative/made", "relative/skipped", "relative",
+		"trailing", "back\\slash", "moved/inside.txt", "moved", "empty",
+	}) {
+		full := in_root(directory, name);
+		if (!succeeded(fs.remove(full))) { _ = fs.remove_directory(full); }
+	}
+	_ = fs.remove_directory(directory);
+}
+
+main :: proc() {
+	directory := root();
+	local := in_root(directory, "local");
+	target := in_root(directory, "target");
+	child := in_root(target, "child");
+	linked := in_root(local, "link");
+	fmt.println(succeeded(fs.create_directories(local)), succeeded(fs.create_directories(child)));
+	fmt.println(succeeded(fs.write_text(in_root(local, "marker.txt"), "local")));
+	fmt.println(succeeded(fs.write_text(in_root(target, "marker.txt"), "target-parent")));
+	fmt.println(succeeded(fs.write_text(in_root(child, "inside.txt"), "inside")));
+	fmt.println(link(linked, child));
+
+	// The link is followed, and `..` then steps out of its target.
+	read(spelled([]string_view{linked, "/inside.txt"}));
+	read(spelled([]string_view{linked, "/../marker.txt"}));
+	// So does every operation: this makes `target/made`.
+	fmt.println(succeeded(fs.create_directories(spelled([]string_view{linked, "/../made"}))));
+	fmt.println(exists(local, "made"), exists(target, "made"));
+	// The link reads as the directory it leads to, from an enumeration too.
+	switch (fs.metadata(linked)) {
+	case .ok(info): fmt.println(info.kind == .Directory);
+	case .err: fmt.println(false);
+	}
+
+	// Every element of the path is made, one `..` takes away included.
+	report(fs.create_directories(spelled([]string_view{directory, "/skipped/../made"})));
+	fmt.println(exists(directory, "made"), exists(directory, "skipped"));
+
+	// A file the path goes through is in the way, as on Windows.
+	file := in_root(directory, "file.txt");
+	fmt.println(succeeded(fs.write_text(file, "not a directory")));
+	report(fs.create_directories(spelled([]string_view{file, "/after"})));
+	report(fs.create_directories(spelled([]string_view{file, "/deeper/after"})));
+	report(fs.create_directories(spelled([]string_view{file, "/../after"})));
+
+	// A relative path is looked up from the current directory.
+	previous := os.working_directory() or_else panic("the test cannot find its directory");
+	fmt.println(succeeded(os.set_working_directory(directory)));
+	report(fs.create_directories("relative/skipped/../made/"));
+	fmt.println(succeeded(os.set_working_directory(previous)));
+	fmt.println(exists(directory, "relative/made"), exists(directory, "relative/skipped"));
+
+	// Trailing separators name the directory before them.
+	report(fs.create_directories(spelled([]string_view{directory, "/trailing//"})));
+	fmt.println(exists(directory, "trailing"));
+
+	// `\` is part of a name, not a separator.
+	report(fs.create_directories(in_root(directory, "back\\slash")));
+	fmt.println(exists(directory, "back\\slash"), exists(directory, "back"));
+
+	// A directory moves to a free name, but never replaces another, even an
+	// empty one, which the kernel alone would allow.
+	full := in_root(directory, "full");
+	empty := in_root(directory, "empty");
+	fmt.println(succeeded(fs.create_directory(full)), succeeded(fs.create_directory(empty)));
+	fmt.println(succeeded(fs.write_text(in_root(full, "inside.txt"), "kept")));
+	report(fs.rename(full, empty));
+	read(in_root(full, "inside.txt"));
+	fmt.println(succeeded(fs.rename(full, in_root(directory, "moved"))));
+	read(in_root(in_root(directory, "moved"), "inside.txt"));
+
+	clean_up(directory);
+	fmt.println(fs.exists(directory) or_else true);
+}

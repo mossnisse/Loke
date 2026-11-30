@@ -49,7 +49,7 @@ Later work, each with the reason it waits:
 | 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Implemented and checked locally on Windows; awaiting its CI run |
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 5 | [Standard library backends](#5-standard-library-backends) | In progress; steps 1 to 5 and 7 implemented and tested locally on Windows and Linux |
+| 5 | [Standard library backends](#5-standard-library-backends) | In progress; steps 1 to 7 implemented and tested locally on Windows and Linux |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Not started |
 | 7 | [Numerical certification](#7-numerical-certification) | Not started |
 | 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
@@ -406,10 +406,11 @@ the default paths fail without their changes. The Windows gate passes.
 
 ### 5. Standard library backends
 
-Until this milestone, the Linux arms milestone 3 added stand in: `core:fs` and
-`core:process` report every operation as `Unsupported`, as does `core:term`'s
-raw mode (`Not_A_Terminal`); and the local time zone is UTC. Each stub sits
-where its backend goes, behind the same private procedures as the Windows arm.
+Until this milestone, the Linux arms milestone 3 added stand in: `core:process`
+reports every operation as `Unsupported`, and `core:term`'s raw mode
+`Not_A_Terminal`; and the local time zone is UTC. `core:fs` stood in the same
+way until step 6. Each stub sits where its backend goes, behind the same
+private procedures as the Windows arm.
 The cases these stubs fail list `windows-amd64` in their `.targets`, or ask
 `has_backend`, until the backend lands.
 
@@ -426,7 +427,7 @@ need. Keep each implementation behind the package's existing public contract.
    [file-link fixture](../tests/os/file_links.loke) into host-side setup so
    it can run before `core:process` is ready. On Linux CI, create real
    symlinks and run the shared checks for reading and writing through a link,
-   and for removing, renaming or replacing it while preserving its target.
+   and for removing, renaming or replacing it while preserving its target. Done.
 7. `core:thread` and its pool: pthreads for threads, a futex for locks. Done.
 8. `core:process`: spawn, pipes, `:` in `PATH`, no quoting.
 9. `core:term`: termios raw mode, keys decoded from escape sequences, the
@@ -447,6 +448,14 @@ stays a Windows case and `lib_path_posix` is its Linux counterpart. A
 reaches only that `Once`'s waiters. `lib_process` and
 `lib_environment_shrink` run on both targets, with each target's error number
 and invalid path, and so does the empty-value environment test.
+`core:fs` binds glibc 2.28's `statx` and `renameat2` and passes each path to
+the kernel as written, so `..` after a link leaves the link's target, as for
+every other Linux program; `lib_fs_posix` pins that, the Linux counterpart of
+the two Windows normalization cases. A link reads as the kind it leads to,
+`remove_directory` unlinks a link to a directory, a directory never replaces
+another, and a rename flushes the directories it changed. The file-link
+fixture gets its links from the harness on both hosts. `lib_fs_lock` waits
+for `core:process`, which it runs itself through.
 
 **Check.** Each package's `-test` and `run/lib_*` cases pass on Linux.
 Build every example and run the existing driven cases. Exercise the
@@ -509,7 +518,7 @@ ruling. A settled one is written where it belongs: language rules in
 | 5 | `core:path`: the target's semantics only, or both callable | The target's, as the library's portable-contract rule implies; a program that must parse the other kind is a separate need |
 | 5 | The local zone | A TZif reader in Loke, and a look at whether `Year_Rule` can hold its transitions |
 | 6 | Symbolizing a stack trace | Compare a vendored libbacktrace with a line-table reader of the runtime's own, by size and by what a stripped binary gives |
-| 8 | The glibc a released `lokec` needs | Build on the oldest runner image still supported, and state the floor |
+| 8 | The glibc a released `lokec` needs | Build on the oldest runner image still supported, and state the floor; programs using `core:fs` need 2.28 for `statx` and `renameat2` |
 
 ## Risks
 

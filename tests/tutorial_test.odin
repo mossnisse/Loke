@@ -52,16 +52,13 @@ Tutorial_Program :: struct {
 
 // Why a tutorial program cannot run on this host's target yet, or "". The
 // pages are written for Windows until linux-support.md "8. Tooling, release,
-// documentation", and some programs need a backend Linux lacks until "5.
-// Standard library backends".
+// documentation".
 @(private = "file")
 not_runnable_here :: proc(name: string) -> string {
 	when ODIN_OS != .Windows {
 		switch name {
 		case "c_runtime", "nullable_c":
 			return "it links the Windows C runtime's library by name"
-		case "owned_resource", "tally":
-			return "it reads a file through core:fs"
 		}
 	}
 	return ""

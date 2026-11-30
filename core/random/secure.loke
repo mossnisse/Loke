@@ -87,7 +87,7 @@ foreign libc {
 	@(link_name="getrandom")
 	rt_getrandom :: proc "c" (buffer: [^]u8, length: uint, flags: u32) -> int ---;
 	@(link_name="__errno_location")
-	rt_errno :: proc "c" () -> ^i32 ---;
+	rt_errno :: proc "c" () -> ^mut i32 ---;
 }
 
 @(private) EINTR :: i32(4);

@@ -42,8 +42,9 @@ Seek_Origin :: enum {Start, Current, End}
 Lock_Mode :: enum {Shared, Exclusive}
 
 /*
-	`Other` is reserved; no operation produces it today. A reparse point reads
-	by its directory bit until links are supported as such.
+	`Other` is reserved; no operation produces it today. Until links are
+	supported as such, a link reads by its directory bit, and on Linux, where
+	it has none, by whether it leads to a directory.
 */
 Kind :: enum {File, Directory, Other}
 
@@ -263,8 +264,9 @@ create_directory :: proc(path: string_view) -> Status(io.Error) ---;
 
 /*
 	Every missing parent, then the directory itself. An existing directory is not
-	a failure. The parents are those of the path Windows normalizes this one to,
-	so an element that a later `..` takes away is never created or looked up.
+	a failure. The parents are those of the path the system normalizes this one
+	to: on Windows an element that a later `..` takes away is never created or
+	looked up, while Linux, which does not normalize, looks up every element.
 */
 create_directories :: proc(path: string_view) -> Status(io.Error) ---;
 
@@ -340,10 +342,16 @@ impl Directory_Reader {
 	// A best-effort close, as `File`'s is.
 	release :: hook(drop) proc(self: inout Directory_Reader) ---;
 
-	// Ends the enumeration.
 	close :: proc(self: inout Directory_Reader) -> Status(io.Error) ---;
 
-	// The next entry, or `.none` after the last.
+	/*
+		The next entry, or `.none` at the end of the directory. `.` and `..` are
+		skipped. Entries come in the filesystem's own order, which is
+		unspecified; sort a collected listing for a stable one. The directory is
+		not snapshotted: an entry added, removed, or renamed during the walk may
+		be yielded, missed, or yielded under both names, and the walk does not
+		fail because of it.
+	*/
 	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) ---;
 }
 

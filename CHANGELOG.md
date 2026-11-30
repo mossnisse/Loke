@@ -311,9 +311,13 @@ checklist.
   through glibc, under a runtime lock its own calls and the CPU dispatch check share, and the
   working directory, and reads the executable's path from `/proc/self/exe`; `core:path` follows Linux's rules, with `/` the only
   separator and no volumes; and a thread waiting on a `sync.Once` sleeps on a futex.
+  `core:fs` works on Linux: it passes paths to the kernel unnormalized, so `..` after a link
+  leaves the link's target, locks with `flock`, flushes the directory after a rename, reads
+  a link as a `Directory` when it leads to one, and never lets a directory replace another
+  ([`core:fs`](docs/standard-library.md#corefs)).
   `-target=windows-amd64|linux-amd64` names the target; only the host's own is supported, and
   another is refused before any file is written ([Targets](docs/compiler-guide.md#targets)).
-  `core:fs`, `core:process`, and `core:term`'s raw mode report `Unsupported` there for now
+  `core:process` and `core:term`'s raw mode report `Unsupported` there for now
   ([Linux support plan](docs/linux-support.md#5-standard-library-backends)).
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.

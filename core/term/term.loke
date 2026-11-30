@@ -551,7 +551,7 @@ foreign libc {
 	@(link_name="write")
 	rt_write :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint) -> int ---;
 	@(link_name="__errno_location")
-	rt_errno :: proc "c" () -> ^i32 ---;
+	rt_errno :: proc "c" () -> ^mut i32 ---;
 }
 
 @(private) EINTR :: i32(4);

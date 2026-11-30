@@ -5,24 +5,30 @@ import "core:fs";
 import "core:io";
 import "core:os";
 import "core:path";
-import "core:process";
-import "core:strings";
 
 // Reads and writes go through a file link to its target, while `remove`,
 // `rename`, and `replace_atomic` act on the link's name and leave the target
-// as it was (standard-library "Filesystem operations").
+// as it was; a link is described by its own kind, and `remove_directory`
+// removes a directory link alone (standard-library "Filesystem operations").
 //
-// Creating a file link needs a privilege a junction does not, so this is not a
-// `tests/run` case: `file_links_act_on_their_names` in `tests/os_test.odin`
-// first asks whether this machine may create one, and runs the case only then.
-// Here a link that cannot be made is a failure like any other.
+// Creating a file link on Windows needs a privilege a junction does not, so
+// this is not a `tests/run` case: `file_links_act_on_their_names` in
+// `tests/os_test.odin` makes the links, if this machine may, in the directory
+// it passes as the only argument:
+//
+//   target.txt       holding "original"
+//   read.txt, rename.txt, replace.txt   links to target.txt
+//   dangling.txt     a link to missing.txt, which is not there
+//   directory/       an empty directory
+//   directory-link   a directory link to directory
 
 succeeded :: proc(outcome: Status(io.Error)) -> bool {
 	switch (outcome) {
 	case .ok:  return true;
-	case .err: return false;
+	case .err(error):
+		fmt.eprintln(error);
+		return false;
 	}
-	return false;
 }
 
 // Whether `file` reads as exactly `text`.
@@ -33,56 +39,36 @@ holds :: proc(file: string_view, text: string_view) -> bool {
 	}
 }
 
-make_file_link :: proc(link: string_view, target: string_view) -> bool {
-	made := process.run(process.Command{
-		program = "cmd", arguments = []string_view{"/c", "mklink", link, target},
-		stdout = .Null, stderr = .Null,
-	}) or_else -1;
-	return made == 0;
-}
-
-root :: proc() -> string {
-	switch (os.get_environment("TEMP")) {
-	case .ok(outcome):
-		switch (outcome) {
-		case .some(base): return path.join([]string_view{base, "loke_fs_links"});
-		case .none:
-		}
-	case .err:
+kind_of :: proc(name: string_view) -> int {
+	switch (fs.metadata(name)) {
+	case .ok(info): return int(info.kind);
+	case .err(error):
+		fmt.eprintln(error);
+		return -1;
 	}
-	return strings.copy("loke_fs_links");
 }
 
-in_root :: proc(directory: string_view, name: string_view) -> string {
-	return path.join([]string_view{directory, name});
+in_root :: proc(name: string_view) -> string {
+	return path.join([]string_view{os.args[1], name});
 }
 
 main :: proc() {
-	directory := root();
-	target := in_root(directory, "target.txt");
-	link := in_root(directory, "link.txt");
-	renamed := in_root(directory, "renamed.txt");
-	other := in_root(directory, "other.txt");
-	// A leftover directory from an interrupted earlier run is not a failure.
-	_ = fs.remove(link);
-	_ = fs.remove(renamed);
-	_ = fs.remove(other);
-	_ = fs.remove(target);
-	_ = fs.remove_directory(directory);
-	fmt.println(succeeded(fs.create_directory(directory)));
-	fmt.println(succeeded(fs.write_text(target, "original")));
+	target := in_root("target.txt");
+	read_link := in_root("read.txt");
+	rename_link := in_root("rename.txt");
+	replace_link := in_root("replace.txt");
+	renamed := in_root("renamed.txt");
+	other := in_root("other.txt");
 
 	// A read goes through the link; `remove` deletes the link alone.
-	fmt.println(make_file_link(link, target));
-	fmt.println(holds(link, "original"));
-	fmt.println(succeeded(fs.remove(link)));
-	fmt.println(fs.exists(link) or_else true);
+	fmt.println(holds(read_link, "original"));
+	fmt.println(succeeded(fs.remove(read_link)));
+	fmt.println(fs.exists(read_link) or_else true);
 	fmt.println(holds(target, "original"));
 
 	// A renamed link still leads to the target.
-	fmt.println(make_file_link(link, target));
-	fmt.println(succeeded(fs.rename(link, renamed)));
-	fmt.println(fs.exists(link) or_else true);
+	fmt.println(succeeded(fs.rename(rename_link, renamed)));
+	fmt.println(fs.exists(rename_link) or_else true);
 	fmt.println(succeeded(fs.write_text(renamed, "written")));
 	fmt.println(holds(target, "written"));
 
@@ -92,11 +78,18 @@ main :: proc() {
 	fmt.println(holds(renamed, "other"), holds(target, "written"));
 
 	// So does an atomic replacement, and the file it leaves is no link.
-	fmt.println(make_file_link(link, target));
-	fmt.println(succeeded(fs.replace_atomic_text(link, "replaced")));
-	fmt.println(holds(link, "replaced"), holds(target, "written"));
-	fmt.println(succeeded(fs.write_text(link, "again")), holds(target, "written"));
+	fmt.println(succeeded(fs.replace_atomic_text(replace_link, "replaced")));
+	fmt.println(holds(replace_link, "replaced"), holds(target, "written"));
+	fmt.println(succeeded(fs.write_text(replace_link, "again")), holds(target, "written"));
 
-	fmt.println(succeeded(fs.remove(link)), succeeded(fs.remove(renamed)), succeeded(fs.remove(target)));
-	fmt.println(succeeded(fs.remove_directory(directory)));
+	// A file link whose target is missing is still there, and still a `File`.
+	dangling := in_root("dangling.txt");
+	fmt.println(fs.exists(dangling) or_else false, kind_of(dangling));
+
+	// A directory link is a `Directory`, and `remove_directory` removes the
+	// link and leaves its target.
+	linked := in_root("directory-link");
+	fmt.println(kind_of(linked));
+	fmt.println(succeeded(fs.remove_directory(linked)));
+	fmt.println(fs.exists(linked) or_else true, fs.exists(in_root("directory")) or_else false);
 }

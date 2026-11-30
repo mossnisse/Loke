@@ -4078,7 +4078,12 @@ boundaries and API shapes follow a few common choices:
   directory is there; `Other` would make it fail through every one. Every
   other operation already goes through the link, so reporting the link's own
   directory bit is consistent with them, costs nothing, and leaves `Other`
-  free for link support to give a meaning to.
+  free for link support to give a meaning to. A Linux link has no directory
+  bit, so it reads as what it leads to, which is the bit a Windows directory
+  link carries in practice; a dangling one is a `File`, as a Windows file
+  link is whatever its target. For the same reason `remove_directory` unlinks
+  a Linux link to a directory, which `rmdir` refuses, so a program that
+  removes a Windows directory link removes a Linux one the same way.
 - **Positional I/O leaves the position unspecified.** On a handle not
   opened for overlapped I/O, Windows moves the file pointer to just past the
   bytes a positional `ReadFile` or `WriteFile` moved, while POSIX `pread` and
@@ -4098,7 +4103,11 @@ boundaries and API shapes follow a few common choices:
   other locks, as `flock`'s is. SQLite keeps its lock bytes apart from the
   bytes it reads and writes for the same reason. Each handle holds one lock and a second is refused, because
   the platforms disagree about the second: Windows stacks it and needs two
-  unlocks, and `flock` converts the first without promising atomicity.
+  unlocks, and `flock` converts the first without promising atomicity. Linux
+  locks with `flock` rather than `fcntl`: an `fcntl` lock belongs to the
+  process, so two handles in one program would share it and closing either
+  would release it, while a `flock` lock belongs to the open file, as the
+  contract's handle does.
 - **A failed release is a build-time fault.** Nothing a program does makes
   `UnlockFileEx` fail on a handle that holds its lock, yet what a failed
   `unlock` leaves behind is a promise: the lock stays held and a retry
@@ -4109,12 +4118,15 @@ boundaries and API shapes follow a few common choices:
   A public hook would put a test's needs into every caller's API, and
   interposing on the system call would depend on how the program is linked.
   A constant that defaults to false compiles to nothing in every other build.
-- **Paths keep Windows' own normalization.** `core:fs` hands a path to
-  Windows unchanged, so it names what it names to a shell or any other
-  Windows program. Following each link before a later `..`, as POSIX does, would mean
-  resolving the path one element at a time, a system call per element, and
-  would make `fs` disagree with the native tools about which file a path
-  names. A caller that wants no normalization already has the
+- **Paths keep the system's own normalization.** `core:fs` hands a path to
+  the system unchanged, so it names what it names to a shell or any other
+  program there. On Windows that normalizes it lexically, and on Linux, which
+  does no normalization, the kernel looks up every element, so `..` after a
+  link leaves the link's target, as it does for `ls`. A lexical cleaner of
+  `fs`'s own on either system would make it disagree with the native tools.
+  On Windows, following each link before a later `..`, as Linux does, would
+  mean resolving the path one element at a time, a system call per element.
+  A caller that wants no normalization there already has the
   extended-length `\\?\` form, which Windows passes on as written.
   `create_directories`, the one operation that walks the prefixes of its
   path, takes them from what `GetFullPathNameW` returns rather than from a

@@ -202,12 +202,13 @@ skipped_capability :: proc(t: ^testing.T, reason: string) {
 // is missing, so LOKE_TEST_REQUIRE_TOOLS leaves this alone.
 @(private)
 has_backend :: proc(t: ^testing.T, name: string) -> bool {
-	when ODIN_OS == .Windows {
-		return true
-	} else {
-		log.infof("%s has no backend for this target yet; skipping", name)
-		return false
+	when ODIN_OS != .Windows {
+		if name == "core:process" {
+			log.infof("%s has no backend for this target yet; skipping", name)
+			return false
+		}
 	}
+	return true
 }
 
 // Whether the compiler builds for Windows here, which a test of something only
@@ -3244,10 +3245,11 @@ scratch_paths_leave_existing_data_alone :: proc(t: ^testing.T) {
 		source, expected, taken: string,
 		is_directory:            bool,
 	}
-	cases := []Scratch_Case {
-		{"tests/run/lib_fs.loke", "tests/run/lib_fs.expected", "loke_fs_case-0", true},
+	all_cases := []Scratch_Case {
+		{"tests/run/lib_fs.loke","tests/run/lib_fs.expected", "loke_fs_case-0", true},
 		{"tests/run/lib_fs_create_normalization.loke", "tests/run/lib_fs_create_normalization.expected", "loke_fs_create_normalization-0", true},
 		{"tests/run/lib_fs_link_normalization.loke", "tests/run/lib_fs_link_normalization.expected", "loke_fs_link_normalization-0", true},
+		{"tests/run/lib_fs_posix.loke", "tests/run/lib_fs_posix.expected", "loke_fs_posix-0", true},
 		{"tests/run/lib_fs_lock.loke", "tests/run/lib_fs_lock.expected", "loke_fs_lock-0", true},
 		{"tests/run/lib_fs_positional.loke", "tests/run/lib_fs_positional.expected", "loke_fs_positional-0", true},
 		{"tests/run/lib_fs_set_size.loke", "tests/run/lib_fs_set_size.expected", "loke_fs_set_size-0", true},
@@ -3256,6 +3258,13 @@ scratch_paths_leave_existing_data_alone :: proc(t: ^testing.T) {
 		{"tests/run/lib_binary_writer.loke", "tests/run/lib_binary_writer.expected", "loke_lib_binary_writer-0.tmp", false},
 		{"examples/binary_records.loke", "tests/examples/binary_records.expected", "loke_binary_records-0.tmp", false},
 	}
+	selected := make([dynamic]Scratch_Case, context.temp_allocator)
+	for c in all_cases {
+		if runs_on_target(c.source) {
+			append(&selected, c)
+		}
+	}
+	cases := selected[:]
 	inherited, environ_err := os.environ(context.allocator)
 	if !testing.expect(t, environ_err == nil, "cannot read this process's environment") {
 		return
@@ -3984,7 +3993,7 @@ example_streaming_reads_its_input :: proc(t: ^testing.T) {
 // since its usage error exits 2.
 @(test)
 example_corpus_runner_checks_a_corpus :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:fs") {
+	if !has_backend(t, "core:fs") || !has_backend(t, "core:process") {
 		return
 	}
 	os.make_directory(TMP)
