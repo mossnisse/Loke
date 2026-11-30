@@ -123,9 +123,6 @@ main :: proc() {
 
 @(test)
 an_index_sum_is_checked_for_overflow_and_bounds :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	os.make_directory(INDEX_SUM_DIR)
 	source := INDEX_SUM_DIR + "/sums.loke"

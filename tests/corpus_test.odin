@@ -87,6 +87,8 @@ import "../src/subprocess"
 // The suffix of a program this host runs: the harness's own tools, and LLVM's
 // beside Clang. What the compiler names a program it builds is the target's.
 HOST_EXE :: ".exe" when ODIN_OS == .Windows else ""
+// What an object for the host's target is named with, as `artifact_extension`.
+HOST_OBJ :: ".obj" when ODIN_OS == .Windows else ".o"
 LOKEC_DEFAULT :: "lokec" + HOST_EXE
 // The PowerShell this host always has.
 POWERSHELL :: "powershell" when ODIN_OS == .Windows else "pwsh"
@@ -194,16 +196,16 @@ skipped_capability :: proc(t: ^testing.T, reason: string) {
 	log.infof("%s; skipping what needs it", reason)
 }
 
-// Whether the compiler can link a program for this host. Until it targets
-// Linux (linux-support.md "4. Executables"), only Windows can, and a test that
-// needs a program stops here elsewhere, saying so. No tool is missing, so
-// LOKE_TEST_REQUIRE_TOOLS leaves this alone.
+// Whether bundled package `name` has its backend for this host's target.
+// Linux has stand-ins until linux-support.md "5. Standard library backends"
+// lands each, and a test that needs one stops here there, saying so. No tool
+// is missing, so LOKE_TEST_REQUIRE_TOOLS leaves this alone.
 @(private)
-builds_executables :: proc(t: ^testing.T) -> bool {
+has_backend :: proc(t: ^testing.T, name: string) -> bool {
 	when ODIN_OS == .Windows {
 		return true
 	} else {
-		log.info("the compiler cannot link a program for this host yet; skipping")
+		log.infof("%s has no backend for this target yet; skipping", name)
 		return false
 	}
 }
@@ -285,9 +287,6 @@ perf_script_validates_and_cleans_up :: proc(t: ^testing.T) {
 	)
 
 	// A compiler that always fails stops the first measurement.
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	source := fmt.tprintf("%s/perf-failing-compiler.loke", TMP)
 	_ = os.write_entire_file(source, transmute([]u8)string("package main;\nimport \"core:os\";\nmain :: proc() { os.exit(1); }\n"))
@@ -319,7 +318,9 @@ perf_script_validates_and_cleans_up :: proc(t: ^testing.T) {
 // failure nor stays behind.
 @(test)
 perf_script_compares_and_checks_every_run :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	// linux-support.md "8. Tooling, release, documentation": its peak working
+	// set comes from psapi.
+	if !targets_windows(t, "perf.ps1") {
 		return
 	}
 	os.make_directory(TMP)
@@ -513,9 +514,6 @@ driver_rejects_invalid_modes :: proc(t: ^testing.T) {
 // directory must replace the bundled one rather than adding to it.
 @(test)
 seed_runtime_is_found_from_anywhere :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	cwd := os.get_working_directory(context.temp_allocator) or_else ""
 	compiler := compiler_path()
@@ -656,9 +654,13 @@ missing_foreign_program :: proc(t: ^testing.T, name: string) -> (source: string,
 	source = fmt.tprintf("%s/%s.loke", TMP, name)
 	text := `package main;
 
-foreign import kernel32 "system:kernel32.lib";
+when (LOKE_OS == .Windows) {
+	foreign import system "system:kernel32.lib";
+} else {
+	foreign import system "system:c";
+}
 
-foreign kernel32 {
+foreign system {
 	@(link_name="LokeNoSuchKernelFunction")
 	missing :: proc "c" () -> i32 ---;
 }
@@ -675,9 +677,6 @@ main :: proc() {
 // draw clang's unused-argument warning first.
 @(test)
 a_failed_link_reports_no_unused_arguments :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	source, written := missing_foreign_program(t, "missing-foreign")
 	if !written {
 		return
@@ -855,9 +854,6 @@ expect_diagnostic_env :: proc(t: ^testing.T, command: []string, env: []string, e
 // Temporary extensions can name the requested executable on Windows.
 @(test)
 a_temporary_path_alias_preserves_the_output :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	for extension, index in ([]string{"ll", "LL", "natvis", "NATVIS"}) {
 		out := fmt.tprintf("%s/path-alias-output-%d.%s", TMP, index, extension)
@@ -881,6 +877,9 @@ a_temporary_path_alias_preserves_the_output :: proc(t: ^testing.T) {
 
 	// The linker reads the natvis rules while it writes the executable, so
 	// rules that would share its path are kept beside it instead.
+	if !targets_windows(t, "natvis") {
+		return
+	}
 	out := fmt.tprintf("%s/path-alias-kept.natvis", TMP)
 	rules := fmt.tprintf("%s.natvis", out)
 	os.remove(out)
@@ -1183,9 +1182,6 @@ is_digits :: proc(s: string) -> bool {
 
 @(test)
 programs_run :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	paths, _ := filepath.glob("tests/run/*.loke")
 	testing.expect(t, len(paths) > 0, "no run cases found; is the working directory the repo root?")
@@ -1204,9 +1200,6 @@ programs_run :: proc(t: ^testing.T) {
 // lets a case named for one failure pass on any other.
 @(test)
 programs_trap :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	paths, _ := filepath.glob("tests/trap/*.loke")
 	testing.expect(t, len(paths) > 0, "no runtime-trap cases found")
@@ -1221,9 +1214,6 @@ programs_trap :: proc(t: ^testing.T) {
 // each in a process of its own, so the report names every outcome.
 @(test)
 test_builds_report_each_test :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	entries, _ := filepath.glob("tests/test/*")
 	cases := make([dynamic]string, context.temp_allocator)
@@ -1270,9 +1260,6 @@ test_builds_report_each_test :: proc(t: ^testing.T) {
 // test before the providers start, so a factory never sees the name.
 @(test)
 a_test_executable_runs_one_test_by_name :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	Run :: struct {
 		args:   []string,
@@ -1329,9 +1316,6 @@ a_test_executable_runs_one_test_by_name :: proc(t: ^testing.T) {
 // in them must compile as a root, and every test in them must pass.
 @(test)
 library_packages_pass_their_tests :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	trees := []string{"core/...", "base/..."}
 	jobs := make([]Exec, len(trees), context.temp_allocator)
@@ -1363,9 +1347,6 @@ library_packages_pass_their_tests :: proc(t: ^testing.T) {
 // totals them. `-o` stands in for the directory holding the tree.
 @(test)
 a_tree_tests_each_package :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	out := fmt.tprintf("%s/tree", TMP)
 	remove_tree(out)
@@ -1390,11 +1371,11 @@ a_tree_tests_each_package :: proc(t: ^testing.T) {
 		built: bool,
 	}
 	for output in ([]Output {
-		{"test_tree.test.exe", true},
-		{"test_tree/a_failing.test.exe", true},
-		{"test_tree/d_nested/inner.test.exe", true},
-		{"test_tree/b_untested.test.exe", false},
-		{"test_tree/c_broken.test.exe", false},
+		{"test_tree.test" + HOST_EXE, true},
+		{"test_tree/a_failing.test" + HOST_EXE, true},
+		{"test_tree/d_nested/inner.test" + HOST_EXE, true},
+		{"test_tree/b_untested.test" + HOST_EXE, false},
+		{"test_tree/c_broken.test" + HOST_EXE, false},
 	}) {
 		path := fmt.tprintf("%s/%s", out, output.path)
 		testing.expectf(t, os.exists(path) == output.built, "%s: built is %v", output.path, !output.built)
@@ -1591,9 +1572,6 @@ generated_ir_is_reproducible :: proc(t: ^testing.T) {
 // themselves produce is a tests/run case.
 @(test)
 layout_agrees_with_llvm :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	cases, _ := filepath.glob("tests/layout/*.loke")
 	testing.expect(t, len(cases) > 0, "no layout cases found")
@@ -1623,9 +1601,6 @@ layout_agrees_with_llvm :: proc(t: ^testing.T) {
 // still runs. `-g` leaves no PDB behind for it.
 @(test)
 the_layout_probe_leaves_the_output_alone :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	if _, _, has_clang := host_toolchain(); !has_clang {
 		skipped_capability(t, "no usable clang, so nothing is linked")
 		return
@@ -1657,9 +1632,6 @@ the_layout_probe_leaves_the_output_alone :: proc(t: ^testing.T) {
 // declared records as well.
 @(test)
 the_layout_probe_covers_carrier_kinds :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	if _, _, has_clang := host_toolchain(); !has_clang {
 		skipped_capability(t, "no usable clang, so nothing is linked")
 		return
@@ -1681,14 +1653,100 @@ the_layout_probe_covers_carrier_kinds :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(string(probe), "getelementptr (%loke.string, ptr null, i64 1)"), "no probe asks for a string's size:\n%s", string(probe))
 }
 
+// compiler-guide.md "Targets": without `-o`, a file's executable is its stem
+// with the target's extension, and a directory's is a sibling named after it,
+// which on Linux, whose executables have none, takes `.out` rather than the
+// directory's own path. `lokec .` names the same sibling as the directory's
+// name does.
+@(test)
+a_build_without_an_output_path_runs_from_its_default :: proc(t: ^testing.T) {
+	DIRECTORY_EXE :: ".exe" when ODIN_OS == .Windows else ".out"
+	root := absolute(fmt.tprintf("%s/default-output", TMP))
+	remove_tree(root)
+	package_dir := fmt.tprintf("%s/diamond", root)
+	goldens := make([dynamic]string, context.temp_allocator)
+	copy_package_sources("tests/pkg/diamond", package_dir, &goldens)
+	hello, _ := os.read_entire_file("examples/hello.loke", context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/hello.loke", root), hello)
+	diamond, _ := os.read_entire_file("tests/pkg/diamond.expected", context.temp_allocator)
+
+	Build :: struct {
+		input, working_dir, exe, expected: string,
+	}
+	package_exe := strings.concatenate({package_dir, DIRECTORY_EXE}, context.temp_allocator)
+	for build in ([]Build {
+		{package_dir, "", package_exe, string(diamond)},
+		{".", package_dir, package_exe, string(diamond)},
+		{"hello.loke", root, fmt.tprintf("%s/hello%s", root, HOST_EXE), "The answer is 42"},
+	}) {
+		os.remove(build.exe)
+		state, _, stderr, err := exec(
+			os.Process_Desc{command = []string{compiler_path(), build.input}, working_dir = build.working_dir},
+			context.allocator,
+		)
+		label := fmt.tprintf("`lokec %s` in %q", build.input, build.working_dir)
+		if !testing.expectf(t, err == nil && state.exit_code == 0, "%s failed:\n%s", label, string(stderr)) {
+			continue
+		}
+		run_state, stdout, _, run_err := exec(os.Process_Desc{command = []string{build.exe}}, context.allocator)
+		if !testing.expectf(t, run_err == nil, "%s left nothing to run at %s", label, build.exe) {
+			continue
+		}
+		testing.expectf(
+			t, run_state.exit_code == 0 && normalise(string(stdout)) == normalise(build.expected),
+			"%s: %s exited with %d and printed %q", label, build.exe, run_state.exit_code, string(stdout),
+		)
+	}
+}
+
+// standard-library.md "Standard byte streams and line input": a write to
+// standard output whose reader has gone is `Broken_Pipe`, an error the program
+// sees, as on Windows, rather than the end of the process, which on Linux
+// takes ignoring SIGPIPE at startup.
+@(test)
+a_closed_pipe_is_an_error_the_program_sees :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	source := fmt.tprintf("%s/closed-pipe.loke", TMP)
+	text := `package main; import "core:io"; import "core:term";
+
+main :: proc() {
+	out := term.stdout();
+	switch (out.write("lost\n".bytes())) {
+	case .ok: panic("a write to a pipe with no reader succeeded");
+	case .err(error): if (!io.is(error, .Broken_Pipe)) { panic("the write failed, but not as Broken_Pipe"); }
+	}
+}
+`
+	if !testing.expectf(t, os.write_entire_file(source, transmute([]u8)text) == nil, "cannot write %s", source) {
+		return
+	}
+	exe := fmt.tprintf("%s/closed-pipe%s", TMP, HOST_EXE)
+	state, _, stderr, err := exec(os.Process_Desc{command = []string{compiler_path(), source, "-o", exe}}, context.allocator)
+	if !testing.expectf(t, err == nil && state.exit_code == 0, "cannot build %s:\n%s", source, string(stderr)) {
+		return
+	}
+	reader, writer, pipe_err := os.pipe()
+	if !testing.expectf(t, pipe_err == nil, "cannot make a pipe: %v", pipe_err) {
+		return
+	}
+	os.close(reader)
+	process, start_err := os.process_start(os.Process_Desc{command = []string{launch_path(exe)}, stdout = writer})
+	os.close(writer)
+	if !testing.expectf(t, start_err == nil, "cannot run %s: %v", exe, start_err) {
+		return
+	}
+	run_state, wait_err := os.process_wait(process, DEADLINE)
+	testing.expectf(
+		t, wait_err == nil && run_state.exited && run_state.exit_code == 0,
+		"writing to a pipe with no reader ended %s: exited %v with %d", exe, run_state.exited, run_state.exit_code,
+	)
+}
+
 // Multi-file and import behaviour cannot be expressed by the one-file corpora:
 // each case is a directory passed to the compiler as one root, and may hold
 // imported subdirectories of its own.
 @(test)
 packages_run :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	paths := case_directories(t, "tests/pkg")
 	cases := make([]Program_Case, len(paths), context.temp_allocator)
@@ -2191,9 +2249,6 @@ collect_interface_checks :: proc(dir: string, jobs: ^[dynamic]Exec) {
 // initial thread attaches.
 @(test)
 process_arguments_reach_os_args :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	exe := fmt.tprintf("%s/os-args.exe", TMP)
 	state, _, stderr, err := exec(
@@ -2232,7 +2287,7 @@ process_arguments_reach_os_args :: proc(t: ^testing.T) {
 // parent to hand over an environment block, which the glob corpus cannot express.
 @(test)
 empty_environment_values_are_values :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	if !has_backend(t, "core:os environment") {
 		return
 	}
 	os.make_directory(TMP)
@@ -2286,9 +2341,6 @@ empty_environment_values_are_values :: proc(t: ^testing.T) {
 // not outlive it. Skips rather than fails when `nasm` is not installed.
 @(test)
 assembled_inputs_reach_the_link_and_not_the_output_directory :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	nasm := os.get_env("LOKE_NASM", context.temp_allocator)
 	if nasm == "" {
@@ -2358,7 +2410,7 @@ assembled_inputs_reach_the_link_and_not_the_output_directory :: proc(t: ^testing
 // digest it gave them.
 @(private)
 assembled_objects :: proc(dir: string) -> []string {
-	matches, _ := filepath.glob(fmt.tprintf("%s/helper.*.obj", dir), context.temp_allocator)
+	matches, _ := filepath.glob(fmt.tprintf("%s/helper.*%s", dir, HOST_OBJ), context.temp_allocator)
 	return matches
 }
 
@@ -2716,7 +2768,7 @@ foreign_threads_attach_as_they_enter :: proc(t: ^testing.T) {
 // failing allocator both times, promptly; a hang is killed and fails.
 @(test)
 output_returns_a_failed_collection :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	if !has_backend(t, "core:process") {
 		return
 	}
 	clang, include_flags, found := host_toolchain()
@@ -3187,7 +3239,7 @@ exec_all :: proc(jobs: []Exec) {
 // and nothing else may be left behind.
 @(test)
 scratch_paths_leave_existing_data_alone :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	if !has_backend(t, "core:fs") {
 		return
 	}
 	os.make_directory(TMP)
@@ -3596,9 +3648,6 @@ Example_Check :: enum {
 // test rather than quietly going unchecked.
 @(test)
 examples_compile_and_run :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 
 	Entry :: struct {
@@ -3662,6 +3711,10 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 		if entry.check != .Output {
 			continue
 		}
+		// The one `.Output` example whose run needs a backend (`has_backend`).
+		if entry.name == "binary_records" && !has_backend(t, "core:fs") {
+			continue
+		}
 		expect_example_output(
 			t, source, exe, nil, "",
 			fmt.tprintf("tests/examples/%s.expected", entry.name),
@@ -3685,9 +3738,6 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 // chose, which is what lets it be replayed.
 @(test)
 example_dice_replays_its_seed :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	exe := fmt.tprintf("%s/example-dice.exe", TMP)
 	if !compile_example(t, "examples/dice.loke", exe, nil) {
@@ -3716,9 +3766,6 @@ example_dice_replays_its_seed :: proc(t: ^testing.T) {
 // on every run, so that run only has to read its own stamp back.
 @(test)
 example_timestamps_reads_its_stamps :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	os.make_directory(TMP)
 	exe := fmt.tprintf("%s/example-timestamps.exe", TMP)
 	if !compile_example(t, "examples/timestamps.loke", exe, nil) {
@@ -3814,7 +3861,7 @@ expect_documented_example :: proc(t: ^testing.T, page, example: string) {
 // in a directory nothing else touches.
 @(test)
 example_greeting_appends_to_its_file :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	if !has_backend(t, "core:fs") {
 		return
 	}
 	os.make_directory(TMP)
@@ -3884,7 +3931,7 @@ run_greeting :: proc(t: ^testing.T, dir, input: string) -> bool {
 // different path out of `run`, and three of them report through stderr.
 @(test)
 example_streaming_reads_its_input :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	if !has_backend(t, "core:fs") {
 		return
 	}
 	os.make_directory(TMP)
@@ -3940,7 +3987,7 @@ example_streaming_reads_its_input :: proc(t: ^testing.T) {
 // since its usage error exits 2.
 @(test)
 example_corpus_runner_checks_a_corpus :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	if !has_backend(t, "core:fs") {
 		return
 	}
 	os.make_directory(TMP)
@@ -4010,7 +4057,7 @@ example_corpus_runner_checks_a_corpus :: proc(t: ^testing.T) {
 // lexical errors.
 @(test)
 example_lexer_agrees_with_lokec :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	if !has_backend(t, "core:fs") {
 		return
 	}
 	os.make_directory(TMP)

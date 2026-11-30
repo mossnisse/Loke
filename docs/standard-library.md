@@ -3712,7 +3712,9 @@ prompt(label: string_view, allocator := mem.default_allocator(),
 values do not own and cannot close the process standard handles. They work when
 the handles are redirected to pipes or files. A process may have none, as a
 [windowed program](compiler-guide.md#windowed-programs) started from Explorer
-does; writing to an absent handle returns an error.
+does; writing to an absent handle returns an error. Writing to a pipe whose
+reader has gone returns `Broken_Pipe` rather than ending the process: an
+executable's startup ignores `SIGPIPE` on Linux.
 
 Standard output and standard error carry exactly the bytes a program writes,
 whether through `term`, `core:fmt`, or a panic report: `\n` is never turned

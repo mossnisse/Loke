@@ -60,7 +60,7 @@ static arg_entry to_utf8(const uint16_t *wide) {
  * the handles directly. Binary keeps both writers' bytes as given, as on every
  * other platform (standard-library.md "Standard byte streams and line
  * input"). */
-static void binary_standard_streams(void) {
+static void prepare_standard_streams(void) {
 	/* A windowed process started outside a terminal has neither: descriptor
 	 * -2 (compiler-guide.md "Windowed programs"). */
 	if (_fileno(stdout) >= 0) {
@@ -72,6 +72,8 @@ static void binary_standard_streams(void) {
 }
 
 #else
+
+#include <signal.h>
 
 typedef char arg_unit;
 
@@ -105,7 +107,13 @@ static arg_entry to_utf8(const char *bytes) {
 	return entry;
 }
 
-static void binary_standard_streams(void) {
+/* A write to a pipe whose reader has gone ends the process with SIGPIPE
+ * unless the signal is ignored; ignored, the write fails with EPIPE, which
+ * `core:term` reports as `Broken_Pipe`, as a Windows write to a closed pipe
+ * fails. Only an executable's entry calls this: a C host keeps its own
+ * disposition. */
+static void prepare_standard_streams(void) {
+	signal(SIGPIPE, SIG_IGN);
 }
 
 #endif
@@ -113,7 +121,7 @@ static void binary_standard_streams(void) {
 /* Called from the generated entry before the initial thread attaches. */
 void loke_rt_v1_args_init(int32_t argc, const arg_unit **argv) {
 	int32_t index;
-	binary_standard_streams();
+	prepare_standard_streams();
 	if (argc < 0) {
 		argc = 0;
 	}

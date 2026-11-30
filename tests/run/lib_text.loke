@@ -9,7 +9,11 @@ import "core:strings";
 // `core:cstrings` and `core:encoding/utf16` (standard-library
 // "`core:cstrings`" and "Package layout").
 
-foreign import libc "system:legacy_stdio_definitions.lib";
+when (LOKE_OS == .Windows) {
+	foreign import libc "system:legacy_stdio_definitions.lib";
+} else {
+	foreign import libc "system:c";
+}
 
 foreign libc {
 	strlen :: proc "c" (s: cstring_view) -> uint ---;

@@ -5,7 +5,11 @@ package main;
 // Output goes through the C runtime, so this program uses only `printf` to keep
 // the stream ordering deterministic.
 
-foreign import libc "system:legacy_stdio_definitions.lib";
+when (LOKE_OS == .Windows) {
+	foreign import libc "system:legacy_stdio_definitions.lib";
+} else {
+	foreign import libc "system:c";
+}
 
 foreign libc {
 	printf :: proc "c" (fmt: cstring_view, @(c_vararg) args: ..) -> i32 ---;

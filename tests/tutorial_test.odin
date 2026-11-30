@@ -1,6 +1,7 @@
 package tests
 
 import "core:fmt"
+import "core:log"
 import "core:os"
 import "core:path/filepath"
 import "core:strconv"
@@ -49,11 +50,25 @@ Tutorial_Program :: struct {
 	runs:        [dynamic]Tutorial_Run,
 }
 
+// Why a tutorial program cannot run on this host's target yet, or "". The
+// pages are written for Windows until linux-support.md "8. Tooling, release,
+// documentation", and some programs need a backend Linux lacks until "5.
+// Standard library backends".
+@(private = "file")
+not_runnable_here :: proc(name: string) -> string {
+	when ODIN_OS != .Windows {
+		switch name {
+		case "c_runtime", "nullable_c":
+			return "it links the Windows C runtime's library by name"
+		case "owned_resource", "tally":
+			return "it reads a file through core:fs"
+		}
+	}
+	return ""
+}
+
 @(test)
 tutorials_compile_and_run :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	root := fmt.tprintf("%s/tutorials", TMP)
 	os.make_directory(TMP)
 	remove_tree(root)
@@ -76,6 +91,10 @@ tutorials_compile_and_run :: proc(t: ^testing.T) {
 
 	for name, program in programs {
 		label := fmt.tprintf("%s: %s", program.page, name)
+		if reason := not_runnable_here(name); reason != "" {
+			log.infof("%s: %s; skipping", label, reason)
+			continue
+		}
 		if !testing.expectf(
 			t, program.rejected != (len(program.runs) > 0),
 			"%s needs an error= block, or output= and panic= blocks, but not both", label,

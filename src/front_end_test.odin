@@ -845,6 +845,23 @@ default_output_keeps_a_dotted_directory_name :: proc(t: ^testing.T) {
 	)
 }
 
+// compiler-guide.md "Targets": a Linux executable has no extension, so a
+// directory's would be the directory itself, which the linker cannot write;
+// it takes `.out`. A file's stem is not its own path, and takes none.
+@(test)
+default_output_gives_a_directory_executable_an_extension :: proc(t: ^testing.T) {
+	extension := artifact_extension(target_info(.Linux_Amd64, .X86_64), .Exe)
+	directory := default_output_path("tests/pkg/diamond", extension)
+	testing.expectf(
+		t,
+		directory == "tests/pkg/diamond.out" || directory == `tests\pkg\diamond.out`,
+		"a directory defaulted to %q",
+		directory,
+	)
+	file := default_output_path("examples/hello.loke", extension)
+	testing.expectf(t, file == "examples/hello", "a file defaulted to %q", file)
+}
+
 // `.` and `..` name a directory without spelling any component of it, so the
 // sibling executable takes its name from the resolved path rather than from the
 // dots themselves — `..exe` is not a name.

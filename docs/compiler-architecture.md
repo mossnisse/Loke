@@ -1574,7 +1574,10 @@ reclamation. The integration harness is in `tests/`, and checks each case for
 the host's target, `TARGET` in `corpus_test.odin`: a `<case>.<target>.expected`
 (or `.expected-err`, `.expected-compile`) beside the shared expectation
 replaces it on that target, and a `<case>.targets` file, one target name per
-line, restricts the case to those it lists.
+line, restricts the case to those it lists. A test of something only Windows
+has asks `targets_windows`, and one that needs a bundled package's backend,
+which Linux may lack until [Standard library backends](linux-support.md#5-standard-library-backends),
+asks `has_backend`; both skip elsewhere, saying so.
 
 | Cases | Checks |
 | --- | --- |

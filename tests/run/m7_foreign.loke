@@ -1,11 +1,15 @@
 package main; import "core:fmt";
 
 // design.md "Foreign system": a program calls real C library
-// routines through a foreign block. `legacy_stdio_definitions.lib` is part of
-// the MSVC toolchain the compiler already links against; the CRT symbols
-// resolve there. `@(link_name)` binds a Loke name to a different C symbol.
+// routines through a foreign block. On Windows `legacy_stdio_definitions.lib`
+// is part of the MSVC toolchain the compiler already links against, and the
+// CRT symbols resolve there; on Linux they are the C library's. `@(link_name)` binds a Loke name to a different C symbol.
 
-foreign import libc "system:legacy_stdio_definitions.lib";
+when (LOKE_OS == .Windows) {
+	foreign import libc "system:legacy_stdio_definitions.lib";
+} else {
+	foreign import libc "system:c";
+}
 
 foreign libc {
 	strlen :: proc "c" (s: cstring_view) -> uint ---;

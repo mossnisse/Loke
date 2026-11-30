@@ -302,12 +302,14 @@ checklist.
 
 ### Added
 
-- Linux x86-64 is a target: `lokec` built on Linux makes ELF objects for a C host, with the
-  System V C ABI at the foreign boundary, a `main` entry, DWARF for `-g`, and a runtime built
-  for glibc. `-target=windows-amd64|linux-amd64` names the target; only the host's own is
-  supported, and another is refused before any file is written
-  ([Targets](docs/compiler-guide.md#targets)). Several bundled packages report `Unsupported`
-  there for now ([Linux support plan](docs/linux-support.md#5-standard-library-backends)).
+- Linux x86-64 is a target: `lokec` built on Linux makes executables, test builds and ELF
+  objects for a C host, with the System V C ABI at the foreign boundary, a `main` entry, DWARF
+  for `-g`, and a runtime built for glibc. A directory's executable defaults to
+  `<directory>.out`, an executable ignores `SIGPIPE`, and `core:thread` runs on pthreads.
+  `-target=windows-amd64|linux-amd64` names the target; only the host's own is supported, and
+  another is refused before any file is written ([Targets](docs/compiler-guide.md#targets)).
+  Several bundled packages report `Unsupported` there for now
+  ([Linux support plan](docs/linux-support.md#5-standard-library-backends)).
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.
 - `@(concurrent_regions)` on a parameter promises that the argument's allocator regions accept

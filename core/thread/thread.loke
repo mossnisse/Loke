@@ -11,9 +11,9 @@
 // standard-library "`core:thread`", design.md "Concurrency and the memory
 // model".
 //
-// Ordinary Loke over kernel32 and two runtime entry points. The kernel32 calls
-// sit behind `when (LOKE_OS == .Windows)`, as in `core:process`; the other arm
-// has the same procedures, in Loke.
+// Ordinary Loke over the system's threads and two runtime entry points:
+// kernel32 behind `when (LOKE_OS == .Windows)`, as in `core:process`, and on
+// Linux pthreads and futexes, behind procedures of the same names.
 @(public)
 package thread;
 
@@ -53,28 +53,55 @@ foreign kernel32 {
 
 } else {
 
-// linux-support.md "5. Standard library backends": until `core:thread` starts
-// threads with pthreads, no thread starts here, so `spawn` and `Pool.init`
-// panic as they do when the system refuses one. A C host's threads can still
-// enter the program, so the locks and the condition are real, on futexes.
+// Threads are pthreads, and a handle is the `pthread_t`, which is never zero;
+// locks and conditions are futex words, which keep the one-word,
+// zero-initialized layout the Windows ones have.
+foreign import libc "system:c";
+
+@(private)
+foreign libc {
+	// The entry returns a `u32` where pthreads expects a pointer. Its value is
+	// never read, since every join passes no place for it, and the System V
+	// ABI returns either in the same register.
+	@(link_name="pthread_create")
+	rt_pthread_create :: proc "c" (
+		thread: ^mut int, attributes: rawptr, start: proc "c" (parameter: rawptr) -> u32, parameter: rawptr,
+	) -> i32 ---;
+	@(link_name="pthread_join")
+	rt_pthread_join :: proc "c" (thread: int, result: rawptr) -> i32 ---;
+	@(link_name="sysconf")
+	rt_sysconf :: proc "c" (name: i32) -> int ---;
+	@(link_name="syscall")
+	rt_syscall :: proc "c" (number: int, @(c_vararg) args: ..) -> int ---;
+}
+
+@(private) SC_NPROCESSORS_ONLN :: i32(84);
+
+// `CreateThread`'s shape, so the callers above serve both targets: the
+// attributes, stack size, flags and identifier are always the defaults.
 @(private)
 rt_create_thread :: proc(
 	attributes: rawptr, stack_size: uint, start: proc "c" (parameter: rawptr) -> u32,
 	parameter: rawptr, flags: u32, thread_id: rawptr,
 ) -> int {
+	handle := 0;
+	if (rt_pthread_create(&mut handle, nil, start, parameter) != 0) { return 0; }
+	return handle;
+}
+
+// Every wait is a join, which also releases the thread, so closing is nothing.
+@(private)
+rt_wait :: proc(handle: int, milliseconds: u32) -> u32 {
+	_ = rt_pthread_join(handle, nil);
 	return 0;
 }
 
-@(private) rt_wait :: proc(handle: int, milliseconds: u32) -> u32 { return 0; }
 @(private) rt_close :: proc(handle: int) -> i32 { return 1; }
-@(private) rt_processor_count :: proc(group: u16) -> u32 { return 1; }
-
-foreign import libc "system:c";
 
 @(private)
-foreign libc {
-	@(link_name="syscall")
-	rt_syscall :: proc "c" (number: int, @(c_vararg) args: ..) -> int ---;
+rt_processor_count :: proc(group: u16) -> u32 {
+	count := rt_sysconf(SC_NPROCESSORS_ONLN);
+	return u32(count) if count > 0 else 0;
 }
 
 @(private) SYS_FUTEX :: 202;

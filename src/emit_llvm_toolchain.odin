@@ -201,8 +201,10 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 		// unoptimized build depends on its version.
 		report := strings.concatenate({string(stdout), string(stderr)})
 		// With nothing foreign linked, an undefined name is the runtime's fault.
+		// Microsoft's linker, lld, and GNU ld word it as these do.
 		if len(foreign_inputs) > 0 &&
-		   (strings.contains(report, "unresolved external symbol") || strings.contains(report, "undefined symbol")) {
+		   (strings.contains(report, "unresolved external symbol") || strings.contains(report, "undefined symbol") ||
+		    strings.contains(report, "undefined reference")) {
 			errorf(c, NO_SPAN, "L0633", "a foreign link name was not found in any imported library:\n%s", report)
 			return 2
 		}

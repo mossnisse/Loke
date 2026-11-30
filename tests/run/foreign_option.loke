@@ -4,7 +4,11 @@ import "core:fmt";
 // design.md "Foreign-ABI-safe types": an `Option` of a pointer or a
 // `cstring_view` is C's nullable pointer, in both directions. `strchr` answers
 // NULL when the character is absent.
-foreign import libc "system:legacy_stdio_definitions.lib";
+when (LOKE_OS == .Windows) {
+	foreign import libc "system:legacy_stdio_definitions.lib";
+} else {
+	foreign import libc "system:c";
+}
 foreign libc {
 	strchr :: proc "c" (s: cstring_view, ch: i32) -> Option(cstring_view) ---;
 }

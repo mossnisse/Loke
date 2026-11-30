@@ -8,7 +8,7 @@ import "core:testing"
 
 @(test)
 file_links_act_on_their_names :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
+	if !has_backend(t, "core:fs") {
 		return
 	}
 	os.make_directory(TMP)

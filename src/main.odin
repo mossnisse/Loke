@@ -449,10 +449,16 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 
 // Directories keep their final component; files shed their extension. `.`, `..`
 // and a bare volume name no component until resolved, and a root has none.
-// `extension` is the artifact's (`artifact_extension`).
+// `extension` is the artifact's (`artifact_extension`); a directory's stem is
+// the directory itself, so an artifact with none, a Linux executable, takes
+// `.out` there (compiler-guide.md "Targets").
 default_output_path :: proc(input, extension: string) -> string {
 	stem := strings.trim_suffix(input, filepath.ext(input))
+	extension := extension
 	if os.is_dir(input) {
+		if extension == "" {
+			extension = ".out"
+		}
 		stem = strings.trim_right(input, "/\\")
 		base := filepath.base(stem)
 		if stem == "" || base == "." || base == ".." || stem == filepath.volume_name(input) {

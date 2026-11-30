@@ -1,6 +1,11 @@
 package main; import "core:fmt";
 
-foreign import system "system:kernel32.lib";
+// Any library will do: the name resolves to this program's own definition.
+when (LOKE_OS == .Windows) {
+	foreign import system "system:kernel32.lib";
+} else {
+	foreign import system "system:c";
+}
 
 // design.md "@(export)": an `impl` member's symbol is a real definition, so a
 // foreign binding of its name links to it.

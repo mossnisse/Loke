@@ -98,7 +98,7 @@ These actions take a tree, and every other takes a file or one directory:
 
 | Option | Purpose and default |
 | --- | --- |
-| `-o <path>` | Set the executable or object output path. Defaults to the input path with the [target's](#targets) extension: `.exe`, `.obj`, or, for a test build, `.test.exe` on Windows, and none, `.o`, or `.test` on Linux. With a tree input, it names a directory; see [Testing a tree](#testing-a-tree). |
+| `-o <path>` | Set the executable or object output path. Defaults to the input path with the [target's](#targets) extension: `.exe`, `.obj`, or, for a test build, `.test.exe` on Windows, and none, `.o`, or `.test` on Linux, where a directory's executable, which would otherwise be the directory itself, is `<directory>.out`. With a tree input, it names a directory; see [Testing a tree](#testing-a-tree). |
 | `-test` | Build the root package's tests and run each in its own process, or do so for each package of a tree; see [Running tests](#running-tests). |
 | `-opt=<mode>` | Set optimization: `none` (default), `minimal`, `size`, `speed`, or `aggressive`. These map to Clang `-O0`, `-O1`, `-Os`, `-O2`, and `-O3`; `speed` also unswitches loops, as `-O3` does, so that a checked index whose test does not vary in a loop does not hold the loop back. Above `none`, when `lld-link.exe` is installed beside Clang, as the LLVM installer does, the runtime is linked as bitcode and optimized with the program; `-print-toolchain` reports this as `lto=yes`. |
 | `-target=<name>` | Name the platform to build for: `windows-amd64` or `linux-amd64`. Default: the host's own, the only one supported; see [Targets](#targets). |
@@ -145,17 +145,22 @@ error: cannot build for `linux-amd64` on this windows-amd64 host: a build is onl
 | Clang target | `x86_64-pc-windows-msvc` | `x86_64-pc-linux-gnu` |
 | C ABI | Win64 | System V x86-64 |
 | Entry | `wmain`, with UTF-16 arguments | `main`, with the bytes the process was given |
-| Executable, object, test build | `.exe`, `.obj`, `.test.exe` | no extension, `.o`, `.test` |
+| Executable, object, test build | `.exe`, `.obj`, `.test.exe` | no extension (`.out` for a directory's), `.o`, `.test` |
 | C runtime | Microsoft's static one; see [C runtime](#c-runtime) | glibc, linked dynamically |
 | `-g` | CodeView in a `.pdb`, with natvis rules | DWARF 5, in the executable |
 | Calling conventions | `c` and `stdcall`, which lower alike | `c`; `stdcall` is an error |
 
-Linux is a target in progress ([Linux support plan](linux-support.md)): an
-object for a C host is supported, and an executable's link has not yet been
-made a promise. On Linux, `core:fs`, `core:process`, `core:os`'s environment,
-working directory and executable path, and `core:term`'s raw mode report
-`Unsupported`, `core:thread` starts no thread, and the local time zone is UTC,
-until their [backends](linux-support.md#5-standard-library-backends) land.
+On Linux an executable ignores `SIGPIPE`, so a write to a closed pipe is an
+error the program sees, as on Windows, and a program `lokec` starts, a test
+build or the layout probe, gets the stack limit `lokec` was started with,
+not the larger one it sets itself.
+
+Linux is a target in progress ([Linux support plan](linux-support.md)). On
+Linux, `core:fs`, `core:process`, `core:os`'s environment, working directory
+and executable path, and `core:term`'s raw mode report `Unsupported`, and the
+local time zone is UTC, until their
+[backends](linux-support.md#5-standard-library-backends) land; `core:path`
+follows Windows' rules, and a panic prints no stack trace.
 
 ## Copy-cost diagnostics
 

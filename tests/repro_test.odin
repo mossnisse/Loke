@@ -58,9 +58,6 @@ check_generated_block :: proc(t: ^testing.T, path: string, expected: string) {
 // copies (design.md "@(cpu_dispatch=<string>)").
 @(test)
 repro_functions_round_correctly :: proc(t: ^testing.T) {
-	if !builds_executables(t) {
-		return
-	}
 	root := fmt.tprintf("%s/repro_probe", TMP)
 	dir := fmt.tprintf("%s/repro", root)
 	os.make_directory(TMP)

@@ -10,7 +10,7 @@ Wide :: enum i128 { A = 123 }
 Implicit :: enum { A }
 
 echo :: proc "c" (value: Code) -> Code { return value; }
-echo_alias :: proc "stdcall" (value: Alias_Code) -> Alias_Code { return value; }
+echo_alias :: proc "c" (value: Alias_Code) -> Alias_Code { return value; }
 borrow :: proc "c" (a: ^Empty, b: inout Empty, c: ^Wide, d: ^Implicit) {}
 
 main :: proc() {

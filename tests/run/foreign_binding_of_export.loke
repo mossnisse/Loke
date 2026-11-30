@@ -6,7 +6,12 @@ package main; import "core:fmt";
 
 Pair :: struct { a, b: i32 }
 
-foreign import system "system:kernel32.lib";
+// Any library will do: the name resolves to this program's own definition.
+when (LOKE_OS == .Windows) {
+	foreign import system "system:kernel32.lib";
+} else {
+	foreign import system "system:c";
+}
 
 foreign system {
 	@(link_name="pair_of") bound_pair :: proc "c" (a: i32) -> Pair ---;

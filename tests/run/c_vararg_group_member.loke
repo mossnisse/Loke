@@ -4,7 +4,11 @@ package main;
 // other. Its trailing arguments rank as built-in conversions, and a member that
 // takes them by a typed parameter is chosen over it.
 
-foreign import libc "system:legacy_stdio_definitions.lib";
+when (LOKE_OS == .Windows) {
+	foreign import libc "system:legacy_stdio_definitions.lib";
+} else {
+	foreign import libc "system:c";
+}
 
 foreign libc {
 	printf :: proc "c" (fmt: cstring_view, @(c_vararg) args: ..) -> i32 ---;

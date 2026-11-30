@@ -3,6 +3,7 @@ package lokec
 import "core:c"
 import "core:sys/linux"
 import "core:sys/posix"
+import "subprocess"
 
 foreign import libc "system:c"
 foreign libc {
@@ -12,12 +13,13 @@ foreign libc {
 // Linux has no reservation to link in: a stack is sized by the soft limit, to
 // which the main thread's grows and which `core:thread` gives each thread it
 // creates. So the limit is set before anything runs, to `COMPILER_STACK`
-// whether it was less or more, as far as the hard limit allows. A child
-// inherits it.
+// whether it was less or more, as far as the hard limit allows. A child gets
+// the limit this process found back (`subprocess.inherited_stack_limit`).
 @(init, private = "file")
 reserve_stack :: proc "contextless" () {
 	limit: linux.RLimit
 	if linux.getrlimit(.STACK, &limit) == .NONE && limit.cur != COMPILER_STACK {
+		subprocess.inherited_stack_limit = limit
 		limit.cur = min(COMPILER_STACK, limit.max)
 		linux.setrlimit(.STACK, &limit)
 	}

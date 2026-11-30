@@ -30,6 +30,11 @@ end :: proc(_: os.Process, group: Tree) {
 @(private = "file")
 PR_SET_PDEATHSIG :: 1
 
+// The stack limit this process started with, which a child gets back before
+// it runs: the compiler raises its own, and a program it starts, whose threads
+// the C library sizes by the limit, would otherwise inherit that.
+inherited_stack_limit: Maybe(linux.RLimit)
+
 // `os.process_start`, but the child leads a process group of its own, so `end`
 // can reach every process it starts. It joins the group before it runs, as
 // only it can once it has. A group is outside the terminal's foreground one, so
@@ -105,6 +110,9 @@ start :: proc(
 		}
 		if errno == .NONE && working_dir != nil {
 			errno = linux.chdir(working_dir)
+		}
+		if limit, raised := inherited_stack_limit.?; raised && errno == .NONE {
+			errno = linux.setrlimit(.STACK, &limit)
 		}
 		if errno == .NONE {
 			errno = linux.execve(executable, raw_data(arguments), raw_data(environment))

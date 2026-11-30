@@ -48,8 +48,8 @@ Later work, each with the reason it waits:
 | 1 | [Linux CI and a compiling test harness](#1-linux-ci-and-a-compiling-test-harness) | Implemented and tested locally on Linux; awaiting its CI run |
 | 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Implemented and checked locally on Windows; awaiting its CI run |
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 4 | [Executables](#4-executables) | Next |
-| 5 | [Standard library backends](#5-standard-library-backends) | Not started |
+| 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
+| 5 | [Standard library backends](#5-standard-library-backends) | Next; `core:thread` done |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Not started |
 | 7 | [Numerical certification](#7-numerical-certification) | Not started |
 | 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
@@ -374,24 +374,54 @@ after them, through a callback and a variadic callee.
   [symbolized panic trace](../tests/trap/panic_trace.expected-err) joins the
   Linux gate in milestone 6. Enable package-dependent cases as each backend lands.
 
+**Implemented.** The link needed nothing new: milestone 3's target flags,
+`ld.lld` beside Clang for the bitcode runtime and the absence of natvis and
+subsystem arguments already made it, and GNU ld's "undefined reference" now
+counts as a missing foreign name (`L0633`) as lld's wording does. A
+directory's default executable is `<directory>.out`, by
+`default_output_path` in [main.odin](../src/main.odin), for `lokec .` too; a
+file's is its stem, and tree tests and the layout probe take `.test` and
+`.layout` from the target's extensions. An executable's startup ignores
+`SIGPIPE` ([args.c](../runtime/args.c)), and a child of the compiler gets back
+the stack limit the compiler was started with
+([subprocess_linux.odin](../src/subprocess/subprocess_linux.odin)). So that the
+`run`, `trap` and `pkg` cases that start threads pass, `core:thread`'s Linux
+arm starts pthreads, ahead of milestone 5.
+
+The harness builds executables on both hosts. A case that needs a Windows
+library, `stdcall`, the Windows `core:path` rules, a panic's stack trace, or a
+backend Linux lacks lists `windows-amd64` in its `.targets`; a test that needs
+a backend asks `has_backend`, and a tutorial program `not_runnable_here`. The C
+runtime cases that named `legacy_stdio_definitions.lib` import `system:c` on
+Linux, so they call glibc through the System V ABI.
+
+**Local result.** On Linux under WSL (Ubuntu 24.04, Clang 18), the unit, LSP
+and integration suites pass with `LOKE_TEST_REQUIRE_TOOLS=1`: 54 more `run`,
+`trap` and `pkg` cases than before run, including every `parallel` and
+`core:thread` one; [hello.loke](../examples/hello.loke) and the
+[diamond package](../tests/pkg/diamond) build without `-o`, by name and as
+`lokec .`, and run from their default paths; `-check-layout` agrees on the
+[layout corpus](../tests/layout). New tests for `SIGPIPE`, the stack limit and
+the default paths fail without their changes. The Windows gate passes.
+
 ### 5. Standard library backends
 
 Until this milestone, the Linux arms milestone 3 added stand in: `core:fs` and
 `core:process` report every operation as `Unsupported`, as do `core:os`'s
 environment, working directory and executable path, and `core:term`'s raw
-mode (`Not_A_Terminal`); `core:thread` starts no thread, so `thread.spawn`
-panics, though its locks and monitors are real, on futexes, since a C host's
-threads can enter the program; and the local time zone is UTC. `core:io`
-maps no `errno`, so `core:term`'s errors other than a closed pipe are `Other`.
-Each stub sits where its backend goes, behind the same private procedures as
-the Windows arm.
+mode (`Not_A_Terminal`); and the local time zone is UTC. `core:io` maps no
+`errno`, so `core:term`'s errors other than a closed pipe are `Other`. Each
+stub sits where its backend goes, behind the same private procedures as the
+Windows arm. `core:thread` is done: pthreads for threads, and a futex word for
+each lock and condition. The cases these stubs fail list `windows-amd64` in
+their `.targets`, or ask `has_backend`, until the backend lands.
 
 Port one package at a time, starting with the dependencies other backends
 need. Keep each implementation behind the package's existing public contract.
 
 1. `core:io`'s error table for `errno`, used by the OS and filesystem APIs.
 2. `core:os` environment, working directory and `/proc/self/exe`.
-3. `core:time` clocks and sleep, and `core:random` entropy from `getrandom`.
+3. `core:time` clocks and sleep, and `core:random` entropy from `getrandom`. Done in milestone 3.
 4. `core:sync` parking and `core:math`'s system math bindings.
 5. `core:path`.
 6. `core:fs`, including `Directory_Reader`. Move link creation for the
@@ -399,7 +429,7 @@ need. Keep each implementation behind the package's existing public contract.
    it can run before `core:process` is ready. On Linux CI, create real
    symlinks and run the shared checks for reading and writing through a link,
    and for removing, renaming or replacing it while preserving its target.
-7. `core:thread` and its pool: pthreads for threads, a futex for locks.
+7. `core:thread` and its pool: pthreads for threads, a futex for locks. Done.
 8. `core:process`: spawn, pipes, `:` in `PATH`, no quoting.
 9. `core:term`: termios raw mode, keys decoded from escape sequences, the
    terminal restored on a signal.
@@ -464,9 +494,6 @@ ruling. A settled one is written where it belongs: language rules in
 
 | Milestone | Decision | Recommendation |
 | --- | --- | --- |
-| 4 | Default Linux executable and test names | For `hello.loke`, use `hello` and `hello.test`. For a directory input, use a sibling executable with an explicit suffix, e.g. `diamond.out` for `diamond/`. Resolve `.` to the same default. A filesystem root still requires `-o` |
-| 4 | `SIGPIPE` | Ignore it at startup, so a write to a closed pipe is an error the program sees, as on Windows |
-| 4 | The compiler's 64 MiB stack limit reaching the programs it starts | Restore the limit it found in the child, before `execve` |
 | 5 | `core:path`: the target's semantics only, or both callable | The target's, as the library's portable-contract rule implies; a program that must parse the other kind is a separate need |
 | 5 | The local zone | A TZif reader in Loke, and a look at whether `Year_Rule` can hold its transitions |
 | 6 | Symbolizing a stack trace | Compare a vendored libbacktrace with a line-table reader of the runtime's own, by size and by what a stripped binary gives |
