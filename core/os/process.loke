@@ -216,8 +216,8 @@ get_environment :: proc(
 	encoded := c_environment_name(name) or_return;
 	// The value stays in glibc's environment, which a change may free, so it is
 	// copied before the lock is released.
-	_ = rt_read_lock(rawptr(&environment_lock));
-	defer _ = rt_unlock(rawptr(&environment_lock));
+	rt_environment_lock(0);
+	defer rt_environment_unlock();
 	switch (rt_getenv(encoded.view())) {
 	case .some(value): return .ok(.some(from_c(value, allocator, .Environment) or_return));
 	case .none: return .ok(.none);
@@ -228,8 +228,8 @@ get_environment :: proc(
 set_environment :: proc(name: string_view, value: string_view) -> Status(io.Error) {
 	encoded_name := c_environment_name(name) or_return;
 	encoded_value := c_text(value, .Environment) or_return;
-	_ = rt_write_lock(rawptr(&environment_lock));
-	defer _ = rt_unlock(rawptr(&environment_lock));
+	rt_environment_lock(1);
+	defer rt_environment_unlock();
 	if (rt_setenv(encoded_name.view(), encoded_value.view(), 1) != 0) {
 		return .err(errno_error(.Environment));
 	}
@@ -237,8 +237,8 @@ set_environment :: proc(name: string_view, value: string_view) -> Status(io.Erro
 
 unset_environment :: proc(name: string_view) -> Status(io.Error) {
 	encoded := c_environment_name(name) or_return;
-	_ = rt_write_lock(rawptr(&environment_lock));
-	defer _ = rt_unlock(rawptr(&environment_lock));
+	rt_environment_lock(1);
+	defer rt_environment_unlock();
 	if (rt_unsetenv(encoded.view()) != 0) {
 		return .err(errno_error(.Environment));
 	}
@@ -315,12 +315,6 @@ foreign libc {
 	rt_readlink :: proc "c" (path: cstring_view, buffer: [^]u8, size: uint) -> int ---;
 	@(link_name="strlen")
 	rt_strlen :: proc "c" (text: cstring_view) -> uint ---;
-	@(link_name="pthread_rwlock_rdlock")
-	rt_read_lock :: proc "c" (lock: rawptr) -> i32 ---;
-	@(link_name="pthread_rwlock_wrlock")
-	rt_write_lock :: proc "c" (lock: rawptr) -> i32 ---;
-	@(link_name="pthread_rwlock_unlock")
-	rt_unlock :: proc "c" (lock: rawptr) -> i32 ---;
 	@(link_name="__errno_location")
 	rt_errno :: proc "c" () -> ^i32 ---;
 }
@@ -328,11 +322,17 @@ foreign libc {
 @(private) ERANGE :: i32(34);
 
 // glibc's environment is one array that `setenv` may reallocate while `getenv`
-// walks it, so every access here holds this `pthread_rwlock_t`: reads share
-// it, changes take it alone. Its initializer is all zeros. C code in the same
-// process that changes the environment bypasses it, as it bypasses any other
-// language's lock.
-@(private, synchronized) environment_lock: [7]u64 = {};
+// walks it, so every access here holds the runtime's lock: reads share it,
+// changes take it alone. The runtime's CPU dispatch check reads the
+// environment under it too. C code in the same process that changes the
+// environment bypasses it, as it bypasses any other language's lock.
+@(private)
+foreign loke_runtime {
+	@(link_name="loke_rt_v1_environment_lock")
+	rt_environment_lock :: proc "c" (exclusive: i32) ---;
+	@(link_name="loke_rt_v1_environment_unlock")
+	rt_environment_unlock :: proc "c" () ---;
+}
 
 @(private)
 errno_error :: proc(operation: io.Operation) -> io.Error {

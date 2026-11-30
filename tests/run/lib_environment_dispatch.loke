@@ -1,0 +1,39 @@
+// compiler-guide.md "CPU levels": the runtime's dispatch check reads
+// `LOKE_DISPATCH_CPU` under the lock `core:os` changes the environment under
+// (standard-library.md "`core:os` additions"). glibc reallocates its array to
+// add a variable, so a check reading it unlocked walks freed memory while
+// another thread adds them, which on glibc 2.39 crashed every run.
+package main;
+
+import "core:fmt";
+import "core:mem";
+import "core:os";
+import "core:sync";
+import "core:thread";
+
+@(private)
+foreign loke_runtime {
+	@(link_name="loke_rt_v1_cpu_dispatch")
+	rt_cpu_dispatch :: proc "c" (level: i32) -> i32 ---;
+}
+
+stop: sync.Atomic(int);
+
+add :: proc() {
+	foreach (index in 0..<3000) {
+		_ = os.set_environment(fmt.to_string(mem.default_allocator(), "LOKE_DISPATCH_RACE", index), "x");
+	}
+	stop.store(1);
+}
+
+main :: proc() {
+	expected := rt_cpu_dispatch(0);
+	adder := thread.spawn(add);
+	checks := 0;
+	wrong := 0;
+	for (; stop.load() == 0; checks += 1) {
+		if (rt_cpu_dispatch(0) != expected) { wrong += 1; }
+	}
+	adder.join();
+	fmt.println("misread", wrong, checks > 0);
+}

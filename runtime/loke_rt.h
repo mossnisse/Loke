@@ -616,6 +616,15 @@ void loke_rt_v1_require_cpu(int32_t level);
  * more often by threads racing on that first use. */
 int32_t loke_rt_v1_cpu_dispatch(int32_t level);
 
+#if !defined(_WIN32)
+/* standard-library.md "`core:os` additions": the lock `core:os` holds around
+ * every use of glibc's environment, shared (0) to read and exclusive (1) to
+ * change it, which the dispatch check above shares. Being in the runtime, it
+ * is one lock for every Loke object in a process. Baseline code. */
+void loke_rt_v1_environment_lock(int32_t exclusive);
+void loke_rt_v1_environment_unlock(void);
+#endif
+
 /* --------------------------------------------------- process arguments -- */
 
 /* design.md "Program entry and exit". The generated entry, `wmain` on Windows

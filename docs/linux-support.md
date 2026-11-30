@@ -436,9 +436,11 @@ need. Keep each implementation behind the package's existing public contract.
 
 **Done so far.** `io.from_native_code` maps `errno` by a second table with the
 Windows one's codes, and `core:term`'s Linux arm uses it. `core:os` calls
-glibc's `getenv`, `setenv` and `unsetenv` under a `pthread_rwlock_t` of its
-own, since `setenv` may reallocate the array `getenv` walks; `core:process`
-must take the same lock when it reads the environment to start a child.
+glibc's `getenv`, `setenv` and `unsetenv` under the runtime's
+`pthread_rwlock_t` ([cpu.c](../runtime/cpu.c)), since `setenv` may reallocate
+the array `getenv` walks; the CPU dispatch check reads `LOKE_DISPATCH_CPU`
+under it too, and `core:process` must take it when it reads the environment
+to start a child.
 `core:path` has no volumes on Linux and only `/` separates, so `lib_path`
 stays a Windows case and `lib_path_posix` is its Linux counterpart. A
 `sync.Once` waiter sleeps on the state word itself as a futex, so a wake

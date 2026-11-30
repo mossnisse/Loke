@@ -21,6 +21,8 @@
 
 #if defined(_WIN32)
 __declspec(dllimport) void OutputDebugStringA(const char *text);
+#else
+#include <pthread.h>
 #endif
 
 #pragma clang attribute push(__attribute__((target("arch=x86-64"))), apply_to = function)
@@ -47,24 +49,50 @@ int32_t loke_rt_v1_cpu_supports(int32_t level) {
 	}
 }
 
+#if !defined(_WIN32)
+/* glibc's environment is one array that `setenv` may reallocate while `getenv`
+ * walks it, so `core:os` takes this lock around every access, and so does the
+ * dispatch check below. It is here because that check must stay baseline. */
+static pthread_rwlock_t environment_lock = PTHREAD_RWLOCK_INITIALIZER;
+
+void loke_rt_v1_environment_lock(int32_t exclusive) {
+	if (exclusive) {
+		pthread_rwlock_wrlock(&environment_lock);
+	} else {
+		pthread_rwlock_rdlock(&environment_lock);
+	}
+}
+
+void loke_rt_v1_environment_unlock(void) {
+	pthread_rwlock_unlock(&environment_lock);
+}
+#endif
+
+/* The level `LOKE_DISPATCH_CPU` names: LEVEL_COUNT when it is unset, so it caps
+ * nothing, and -1 when it names no level. */
+static int32_t dispatch_cap(void) {
+#if !defined(_WIN32)
+	loke_rt_v1_environment_lock(0);
+#endif
+	const char *cap = getenv("LOKE_DISPATCH_CPU");
+	int32_t allowed = cap == NULL ? LEVEL_COUNT : -1;
+	for (int32_t index = 0; cap != NULL && index < LEVEL_COUNT; index++) {
+		if (strcmp(cap, level_names[index]) == 0) {
+			allowed = index;
+		}
+	}
+#if !defined(_WIN32)
+	loke_rt_v1_environment_unlock();
+#endif
+	return allowed;
+}
+
 /* design.md "@(cpu_dispatch=<string>)": whether a dispatched procedure runs its
  * copy for `level`. `LOKE_DISPATCH_CPU` caps the level for testing: with it
  * set, only a copy for the level it names or a lower one runs, and with a value
  * naming no level, none does. */
 int32_t loke_rt_v1_cpu_dispatch(int32_t level) {
-	const char *cap = getenv("LOKE_DISPATCH_CPU");
-	if (cap != NULL) {
-		int32_t allowed = -1;
-		for (int32_t index = 0; index < LEVEL_COUNT; index++) {
-			if (strcmp(cap, level_names[index]) == 0) {
-				allowed = index;
-			}
-		}
-		if (level > allowed) {
-			return 0;
-		}
-	}
-	return loke_rt_v1_cpu_supports(level);
+	return level <= dispatch_cap() && loke_rt_v1_cpu_supports(level);
 }
 
 void loke_rt_v1_require_cpu(int32_t level) {
