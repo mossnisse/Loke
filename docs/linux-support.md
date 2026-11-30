@@ -207,9 +207,12 @@ callers are the list milestone 4 works through. Host pieces of the harness
 live in `_windows.odin` and `_linux.odin` files, and `HOST_EXE` and
 `POWERSHELL` name the host's tools. The language server harness catches
 `SIGPIPE` with a handler, not `SIG_IGN`, so the programs it starts keep the
-default that milestone 4's decision concerns. Two compiler faults surfaced: the language
-server spelled `/home/a` as `file:////home/a`, and a runtime directory Linux
+default that milestone 4's decision concerns. Three compiler faults surfaced: the language
+server spelled `/home/a` as `file:////home/a` and read `/c:/a` back as the
+relative `c:/a`, and a runtime directory Linux
 would not list was reported missing, since Odin's `stat` opens the path there.
+The IR shape test assembles every module with Clang here too: it asks only
+that Clang runs, not that a Windows link could.
 
 **Local result.** Under WSL, on the native file system, the 251 compiler and
 48 language server unit tests and 120 integration tests passed; the

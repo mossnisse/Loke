@@ -1404,10 +1404,10 @@ generated_ir_keeps_its_shape :: proc(t: ^testing.T) {
 	testing.expect(t, len(cases) > 0, "no IR cases found")
 
 	// Cloned out of the temporary allocator: this outlives the loop below.
-	found_clang, _, has_clang := host_toolchain()
+	found_clang, has_clang := host_clang()
 	clang := strings.clone(found_clang)
 	if !has_clang {
-		skipped_capability(t, "no usable clang, so the generated IR is never assembled")
+		skipped_capability(t, "no clang runs, so the generated IR is never assembled")
 	}
 
 	for path in cases {
@@ -2864,17 +2864,38 @@ the_reported_flags_compile_a_windows_c_host :: proc(t: ^testing.T) {
 // this machine. The test skips rather than fails when it says no.
 @(private)
 host_toolchain :: proc(env: []string = nil) -> (clang: string, flags: []string, ok: bool) {
+	clang, flags, ok = toolchain_report(env)
+	if !ok {
+		return "", nil, false
+	}
+	return
+}
+
+// clang as `-print-toolchain` names it, once it is seen to run. Assembling IR
+// needs nothing more: `ready` also asks for the Windows SDK and MSVC, which
+// only a link uses, and clang on any host reads IR for a Windows target.
+@(private)
+host_clang :: proc() -> (clang: string, ok: bool) {
+	clang, _, _ = toolchain_report()
+	if clang == "" {
+		return "", false
+	}
+	state, _, _, err := exec(os.Process_Desc{command = []string{clang, "--version"}}, context.allocator)
+	return clang, err == nil && state.exit_code == 0
+}
+
+// The `-print-toolchain` report: its clang, its `flag=` lines in the order
+// printed (the harness never has to know which of them pair up), and `ready`.
+@(private)
+toolchain_report :: proc(env: []string = nil) -> (clang: string, flags: []string, ready: bool) {
 	state, stdout, _, err := exec(
 		os.Process_Desc{command = []string{compiler_path(), "-print-toolchain"}, env = env},
 		context.allocator,
 	)
 	if err != nil || state.exit_code != 0 {
-		return "", nil, false
+		return
 	}
-	// `flag=` lines are passed through in the order they were printed; the
-	// harness never has to know which of them pair up.
 	out := make([dynamic]string, context.temp_allocator)
-	ready := false
 	for line in strings.split_lines(string(stdout), context.temp_allocator) {
 		key, _, value := strings.partition(strings.trim_space(line), "=")
 		switch key {
@@ -2886,10 +2907,7 @@ host_toolchain :: proc(env: []string = nil) -> (clang: string, flags: []string, 
 			ready = value == "yes"
 		}
 	}
-	if !ready {
-		return "", nil, false
-	}
-	return clang, out[:], true
+	return clang, out[:], ready
 }
 
 // A manifest found by walking up must have the identity a dependency's path to

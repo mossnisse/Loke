@@ -57,11 +57,13 @@ json_strings_are_escaped_and_valid :: proc(t: ^testing.T) {
 @(test)
 file_uris_and_paths_round_trip :: proc(t: ^testing.T) {
 	Case :: struct { uri, path: string }
+	// Only Windows has drives; elsewhere `/c:` is a directory under the root.
+	when ODIN_OS == .Windows { ROOT :: "" } else { ROOT :: "/" }
 	for c in ([]Case{
-		{"file:///c%3A/code/loke/main.loke", "c:/code/loke/main.loke"},
-		{"file:///C:/My%20Files/%23x.loke", "C:/My Files/#x.loke"},
+		{"file:///c%3A/code/loke/main.loke", ROOT + "c:/code/loke/main.loke"},
+		{"file:///C:/My%20Files/%23x.loke", ROOT + "C:/My Files/#x.loke"},
 		{"file://server/share/a.loke", "//server/share/a.loke"},
-		{"file://localhost/C:/a.loke", "C:/a.loke"},
+		{"file://localhost/C:/a.loke", ROOT + "C:/a.loke"},
 	}) {
 		path, ok := uri_to_path(c.uri)
 		defer delete(path)
@@ -83,6 +85,13 @@ file_uris_and_paths_round_trip :: proc(t: ^testing.T) {
 	back, ok := uri_to_path(rooted)
 	defer delete(back)
 	testing.expect(t, ok && back == "/home/me/a b.loke")
+	when ODIN_OS != .Windows {
+		drive_like := path_to_uri("/c:/project/main.loke")
+		defer delete(drive_like)
+		drive_back, drive_ok := uri_to_path(drive_like)
+		defer delete(drive_back)
+		testing.expectf(t, drive_ok && drive_back == "/c:/project/main.loke", "%s gave %q", drive_like, drive_back)
+	}
 }
 
 @(test)

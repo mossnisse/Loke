@@ -13,8 +13,9 @@ Position :: struct { line, character: int }
 Range :: struct { start, end: Position }
 
 // A local path for a `file:` URI, `/`-separated, or false for another scheme.
-// `file:///c%3A/x` and `file:///C:/x` give the same drive path; an authority
-// other than `localhost` is a UNC host.
+// On Windows `file:///c%3A/x` and `file:///C:/x` give the same drive path;
+// elsewhere a drive is just a directory under the root, so both keep it. An
+// authority other than `localhost` is a UNC host.
 uri_to_path :: proc(uri: string, allocator := context.allocator) -> (string, bool) {
 	SCHEME :: "file://"
 	if len(uri) < len(SCHEME) || !strings.equal_fold(uri[:len(SCHEME)], SCHEME) { return "", false }
@@ -29,7 +30,7 @@ uri_to_path :: proc(uri: string, allocator := context.allocator) -> (string, boo
 		host, host_ok := percent_decode(authority, context.temp_allocator)
 		if !host_ok { return "", false }
 		return strings.concatenate({"//", host, decoded}, allocator), true
-	case len(decoded) >= 3 && decoded[0] == '/' && is_letter(decoded[1]) && decoded[2] == ':':
+	case ODIN_OS == .Windows && len(decoded) >= 3 && decoded[0] == '/' && is_letter(decoded[1]) && decoded[2] == ':':
 		decoded = decoded[1:]
 	}
 	return strings.clone(decoded, allocator), true
