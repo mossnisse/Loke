@@ -854,9 +854,10 @@ artifact_extension_ignores_dotted_parent_directories :: proc(t: ^testing.T) {
 @(test)
 assembly_temporaries_include_the_source_identity :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	first := assembly_object_path(`C:\one\helper.asm`, `C:\out\program.exe`)
-	second := assembly_object_path(`C:\two\helper.asm`, `C:\out\program.exe`)
-	again := assembly_object_path(`c:\ONE\helper.asm`, `C:\out\program.exe`)
+	target := windows_x64_target(.X86_64)
+	first := assembly_object_path(`C:\one\helper.asm`, `C:\out\program.exe`, target)
+	second := assembly_object_path(`C:\two\helper.asm`, `C:\out\program.exe`, target)
+	again := assembly_object_path(`c:\ONE\helper.asm`, `C:\out\program.exe`, target)
 	testing.expectf(t, first != second, "different assembly sources collide at %q", first)
 	testing.expectf(t, (first == again) == PATHS_FOLD_CASE, "a source path in another case produced %q and %q", first, again)
 }
@@ -1073,8 +1074,8 @@ runtime_bitcode_keeps_the_cpu_check_native :: proc(t: ^testing.T) {
 		testing.expect(t, has(bitcode[1], "runtime/cpu.c") && !has(bitcode[1], "-flto"), "the CPU check is not machine code of its own")
 		testing.expect(t, has(bitcode[1], "-O2") && has(bitcode[1], "-march=x86-64"), "the CPU check lost the build's code-generation flags")
 	}
-	testing.expect(t, !links_runtime_bitcode(`C:\Program Files\LLVM\bin\clang.exe`, .None), "an unoptimized build links bitcode")
-	testing.expect(t, !links_runtime_bitcode("clang", .Speed), "a clang found on PATH, with no directory, was taken to have lld-link beside it")
+	testing.expect(t, !links_runtime_bitcode(`C:\Program Files\LLVM\bin\clang.exe`, .None, target), "an unoptimized build links bitcode")
+	testing.expect(t, !links_runtime_bitcode("clang", .Speed, target), "a clang found on PATH, with no directory, was taken to have lld-link beside it")
 }
 
 // What `main`'s frame holds at `-opt=none` for a literal of `count` entries: its unwind

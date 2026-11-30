@@ -56,31 +56,116 @@ cpu_has_fma :: proc(cpu: Cpu_Level) -> bool {
 	return cpu == .X86_64_V3
 }
 
-// The one target, at the CPU level the driver selected. Checker and emitter
-// read the same widths, so `int` cannot mean 64 bits in one and 32 in the other.
+// design.md "Build constants": the members of `LOKE_OS`, `LOKE_ARCH` and
+// `LOKE_ENDIAN`, in their order.
+Target_Os :: enum u8 {
+	Windows,
+	Linux,
+	Darwin,
+}
+
+Target_Arch :: enum u8 {
+	Amd64,
+	Arm64,
+}
+
+Target_Endian :: enum u8 {
+	Little,
+	Big,
+}
+
+// How a C call passes its arguments and result (`abi_pass`).
+C_Abi :: enum u8 {
+	Win64,
+}
+
+// What the link takes and what NASM writes (`NASM_FORMATS`).
+Object_Format :: enum u8 {
+	Coff,
+}
+
+// What a `-g` module asks its debugger to read: CodeView, which the linker
+// puts in a PDB beside the executable, with the natvis rules it carries.
+Debug_Format :: enum u8 {
+	Codeview,
+}
+
+// The target a compilation is for, at the CPU level the driver selected.
+// Checker, emitter and driver read the same record, so `int` cannot mean 64
+// bits in one and 32 in another, and nothing else decides what the target is.
+// The host is a separate matter: see `HOST_EXE_EXT` and `runs_on_host`.
 Target_Info :: struct {
-	triple:       string,
-	pointer_bits: u16,
-	int_bits:     u16,
+	// How a diagnostic names the target, e.g. "Windows x64".
+	name:          string,
+	triple:        string,
+	os:            Target_Os,
+	arch:          Target_Arch,
+	endian:        Target_Endian,
+	c_abi:         C_Abi,
+	object_format: Object_Format,
+	debug_format:  Debug_Format,
+	// The symbol the C runtime calls, which an executable and a test build
+	// define (`emit_entry`), and which no export may then take.
+	entry_symbol:  string,
+	// The extensions of an executable and of a relocatable object.
+	exe_ext:       string,
+	object_ext:    string,
+	pointer_bits:  u16,
+	int_bits:      u16,
 	// The widest alignment a scalar takes. On x86-64 a 128-bit integer is
 	// 16-aligned and nothing is wider, which is what LLVM's own data layout for
 	// this triple says.
-	max_align:    u16,
+	max_align:     u16,
 	// compiler-guide.md "CPU levels": the level the code generator may use. A
 	// level changes no result: arithmetic is never contracted at any of them
 	// (design.md "Floating-point operators").
-	cpu:          Cpu_Level,
+	cpu:           Cpu_Level,
 }
 
+// The one target so far, whatever the host. compiler-guide.md "C runtime":
+// `wmain` takes the arguments as UTF-16.
 windows_x64_target :: proc(cpu: Cpu_Level) -> Target_Info {
 	return Target_Info {
-		triple       = "x86_64-pc-windows-msvc",
-		pointer_bits = 64,
-		int_bits     = 64,
-		max_align    = 16,
-		cpu          = cpu,
+		name          = "Windows x64",
+		triple        = "x86_64-pc-windows-msvc",
+		os            = .Windows,
+		arch          = .Amd64,
+		endian        = .Little,
+		c_abi         = .Win64,
+		object_format = .Coff,
+		debug_format  = .Codeview,
+		entry_symbol  = "wmain",
+		exe_ext       = ".exe",
+		object_ext    = ".obj",
+		pointer_bits  = 64,
+		int_bits      = 64,
+		max_align     = 16,
+		cpu           = cpu,
 	}
 }
+
+// What a build in `mode` writes, from its stem: `-o`'s default and a tree's
+// test executables (`default_output_path`, `tree_output_path`).
+artifact_extension :: proc(target: Target_Info, mode: Build_Mode) -> string {
+	switch mode {
+	case .Exe:  return target.exe_ext
+	case .Obj:  return target.object_ext
+	case .Test: return strings.concatenate({".test", target.exe_ext}, context.temp_allocator)
+	}
+	return target.exe_ext
+}
+
+// Whether a program built for `target` runs where the compiler does, so a
+// test build or the layout probe can be run.
+runs_on_host :: proc(target: Target_Info) -> bool {
+	return target.os == HOST_OS && target.arch == HOST_ARCH
+}
+
+@(private = "file")
+HOST_OS :: Target_Os.Windows when ODIN_OS == .Windows else Target_Os.Linux when ODIN_OS == .Linux else Target_Os.Darwin
+
+@(private = "file")
+HOST_ARCH :: Target_Arch.Amd64 when ODIN_ARCH == .amd64 else Target_Arch.Arm64
 
 LOKE_VERSION_STRING :: "0.10.0"
 
@@ -114,13 +199,13 @@ enum_const :: proc(c: ^Compiler, type: Type_Id, index: int) -> Symbol {
 	return Symbol{kind = .Const, type = type, const_value = member.const_value}
 }
 
-// Windows x64 is the only target, so architecture, OS, endianness, and vendor
-// are fixed at their first member. The driver-backed enums take their member
-// names from the driver's own enums, so the two lists cannot drift apart.
+// The target decides architecture, OS and endianness; the vendor is fixed. The
+// enums take their member names from the driver's own, so the two lists
+// cannot drift apart.
 predeclare_build_config :: proc(c: ^Compiler) {
-	define_universe(c, "LOKE_ARCH", enum_const(c, synth_enum(c, "Arch", {"Amd64", "Arm64"}), 0))
-	define_universe(c, "LOKE_OS", enum_const(c, synth_enum(c, "Os", {"Windows", "Linux", "Darwin"}), 0))
-	define_universe(c, "LOKE_ENDIAN", enum_const(c, synth_enum(c, "Endian", {"Little", "Big"}), 0))
+	define_universe(c, "LOKE_ARCH", enum_const(c, synth_enum(c, "Arch", reflect.enum_field_names(Target_Arch)), int(c.target.arch)))
+	define_universe(c, "LOKE_OS", enum_const(c, synth_enum(c, "Os", reflect.enum_field_names(Target_Os)), int(c.target.os)))
+	define_universe(c, "LOKE_ENDIAN", enum_const(c, synth_enum(c, "Endian", reflect.enum_field_names(Target_Endian)), int(c.target.endian)))
 	define_universe(c, "LOKE_BUILD_MODE", enum_const(c, synth_enum(c, "Build_Mode", reflect.enum_field_names(Build_Mode)), int(c.build_mode)))
 	define_universe(c, "LOKE_OPTIMIZATION_MODE", enum_const(c, synth_enum(c, "Optimization_Mode", reflect.enum_field_names(Opt_Mode)), int(c.opt_mode)))
 	c.log_level_type = synth_enum(c, "log.Level", reflect.enum_field_names(Log_Level))

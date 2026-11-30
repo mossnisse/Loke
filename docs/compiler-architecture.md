@@ -1027,21 +1027,29 @@ applies allocator policy, including non-unwinding `.Trap` failure.
 string's reference-counted allocation directly.
 
 Platform declarations use `when (LOKE_OS == .Windows)`; filenames such as
-`_windows.loke` have no selection effect. Windows is currently the only target.
-`Target_Info` (`src/build_config.odin`) describes it: the triple, the layout
-widths, and the [CPU level](compiler-guide.md#cpu-levels).
+`_windows.loke` have no selection effect. Windows x64 is currently the only
+target. `Target_Info` (`src/build_config.odin`) describes it, and the checker,
+emitter and driver ask it rather than assume Windows: the triple, the
+`LOKE_OS`, `LOKE_ARCH` and `LOKE_ENDIAN` members, the C ABI `abi_pass`
+classifies for, the object and debug formats (which pick NASM's `-f`, the
+lld that links bitcode, the COFF scan for `L0755`, and CodeView with its natvis
+rules), the entry symbol, the executable and object extensions, the layout
+widths, and the [CPU level](compiler-guide.md#cpu-levels). The host is a
+separate matter: `HOST_EXE_EXT` and the list separator serve a search of
+`PATH`, and `runs_on_host` decides whether a test build or the layout probe
+can be run where the compiler is.
 Every Clang command takes its code-generation flags from
 `append_codegen_flags`, so the module and the runtime cannot disagree on the
 level or on `-ffp-contract=off`. `runtime/cpu.c` is the one runtime file
 compiled as baseline code whatever the level, because the startup check runs
 before anything the level permits; the detection it asks for,
 compiler-rt's `__builtin_cpu_supports`, comes prebuilt for every x64
-processor. Its callers are baseline too: `wmain`, and
+processor. Its callers are baseline too: the entry (`wmain`), and
 in an object build the `@llvm.global_ctors` entry `emit_object_cpu_check`
 adds, both through explicit `"target-features"` lists.
 
 `prebuilt_runtime_objects` caches C objects under
-`runtime/prebuilt/<cpu>-<mode>-<hash>/`. The key covers the clang path, flags
+`runtime/prebuilt/<triple>-<cpu>-<mode>-<hash>/`. The key covers the target's triple, the clang path, flags
 (including the CPU level's `-march` and the MSVC toolset and Windows SDK they
 name), the value of `INCLUDE`, the modification time of the clang the command runs, found on `PATH`
 for a bare name, and runtime source/header names and contents. Installed sets are immutable for concurrent links; changed inputs

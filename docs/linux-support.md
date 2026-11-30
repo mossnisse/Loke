@@ -46,8 +46,8 @@ Later work, each with the reason it waits:
 | --- | --- | --- |
 | 0 | [Host port](#0-host-port) | Implemented and tested locally on Linux |
 | 1 | [Linux CI and a compiling test harness](#1-linux-ci-and-a-compiling-test-harness) | Implemented and tested locally on Linux; awaiting its CI run |
-| 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Next |
-| 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Not started |
+| 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Implemented and checked locally on Windows; awaiting its CI run |
+| 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Next |
 | 4 | [Executables](#4-executables) | Not started |
 | 5 | [Standard library backends](#5-standard-library-backends) | Not started |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Not started |
@@ -237,6 +237,30 @@ object format, machine type, exported symbols and executable subsystem, then
 run the Windows gate against its existing expected output and exit statuses.
 Two builds of [m3_eval.loke](../tests/run/m3_eval.loke) with the same compiler
 and output path produced different PE timestamps and executable hashes.
+
+**Implemented.** `Target_Info` in [build_config.odin](../src/build_config.odin)
+carries a name for diagnostics, the OS, architecture, endianness, C ABI,
+object and debug formats, entry symbol, and executable and object
+extensions. The build constants take their members and values from it;
+`abi_pass` classifies by its C ABI, and the reasons `L0619` gives name it;
+the entry and `L0635` take its entry symbol; NASM's `-f`, the lld that links
+bitcode and the COFF scan behind `L0755` follow its object format; the
+CodeView flag and natvis rules follow its debug format; `artifact_extension`
+names what `-o`, a tree's tests, the layout probe and an assembled `.asm`
+default to; and the runtime cache's key and directory name hold its triple.
+The host is apart from it: `HOST_EXE_EXT` and the host's list separator serve
+`find_on_path`, and `runs_on_host` guards running a test build and the layout
+probe. Left for milestone 3: Clang still takes its default target, and
+`find_clang`'s candidates and the missing-Clang hint are Windows'.
+
+**Local result.** Every `.loke` file and package directory in the tree was
+compiled with `-emit-ll` by the compiler before and after the change: 5,555
+compilations in four modes (default; `-g -opt=speed -cpu=x86-64-v3`; object
+for [tests/obj](../tests/obj); `-build-mode=test -g` for each directory).
+Their IR, output and exit status were identical. Executables, a `-g` build, a
+windowed program, a test build and objects built by both had the same headers,
+machine type, subsystem, entry point and symbols, apart from timestamps.
+The Windows gate passed, and on Linux the three suites still pass.
 
 ### 3. Linux objects: target, C ABI, runtime
 

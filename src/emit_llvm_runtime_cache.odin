@@ -38,7 +38,7 @@ runtime_link_inputs :: proc(
 	bitcode: bool,
 	prebuilt: bool,
 ) {
-	bitcode = links_runtime_bitcode(clang, opt_mode)
+	bitcode = links_runtime_bitcode(clang, opt_mode, target)
 	if objects := prebuilt_runtime_objects(runtime_dir, sources, toolchain, target, opt_mode, bitcode); objects != nil {
 		return objects, bitcode, true
 	}
@@ -59,12 +59,13 @@ prebuilt_runtime_objects :: proc(
 	bitcode: bool,
 ) -> []string {
 	commands := runtime_compile_commands(runtime_dir, sources, toolchain, target, opt_mode, bitcode)
-	manifest, identified := runtime_build_manifest(runtime_dir, commands)
+	manifest, identified := runtime_build_manifest(runtime_dir, target, commands)
 	if !identified {
 		return runtime_cache_failed(runtime_dir, "cannot read the runtime sources in `%s`", runtime_dir)
 	}
-	// The manifest decides; the level and mode in the name are for a reader.
-	name := fmt.tprintf("%s-%v-%16x", cpu_level_name(target.cpu), opt_mode, hash.fnv64a(transmute([]byte)manifest))
+	// The manifest decides; the triple, level and mode in the name are for a
+	// reader.
+	name := fmt.tprintf("%s-%s-%v-%16x", target.triple, cpu_level_name(target.cpu), opt_mode, hash.fnv64a(transmute([]byte)manifest))
 	dir := join_path({runtime_dir, "prebuilt", name})
 	objects := make([]string, len(sources))
 	for source, index in sources {
@@ -128,7 +129,7 @@ runtime_cache_failed :: proc(runtime_dir: string, format: string, args: ..any) -
 // Contents are hashed because an edit can keep both size and modification time;
 // a reinstall changes clang's modification time.
 @(private = "file")
-runtime_build_manifest :: proc(runtime_dir: string, commands: [][]string) -> (manifest: string, ok: bool) {
+runtime_build_manifest :: proc(runtime_dir: string, target: Target_Info, commands: [][]string) -> (manifest: string, ok: bool) {
 	b := strings.builder_make()
 	for command, index in commands {
 		if index > 0 {
@@ -145,6 +146,9 @@ runtime_build_manifest :: proc(runtime_dir: string, commands: [][]string) -> (ma
 		stamp, _ = os.modification_time_by_path(find_on_path(clang))
 	}
 	fmt.sbprintfln(&b, "clang modified %d", time.to_unix_nanoseconds(stamp))
+	// The commands take clang's default target, which the module's triple
+	// overrides.
+	fmt.sbprintfln(&b, "target %s", target.triple)
 	// clang reads it when the commands name no toolset (`msvc_toolchain_flags`).
 	fmt.sbprintfln(&b, "INCLUDE %s", os.get_env("INCLUDE", context.temp_allocator))
 	entries, err := os.read_all_directory_by_path(runtime_dir, context.temp_allocator)
@@ -214,17 +218,24 @@ runtime_compile_commands :: proc(
 	return commands[:]
 }
 
-// An optimized build links with lld-link when it sits beside clang, so the
-// runtime, compiled to bitcode, is optimized with the module and its small
-// operations can inline where they are hot. Without one the build links the
-// runtime's machine code as an unoptimized build does.
+// An optimized build links with lld when the target's flavour of it sits
+// beside clang, so the runtime, compiled to bitcode, is optimized with the
+// module and its small operations can inline where they are hot. Without one
+// the build links the runtime's machine code as an unoptimized build does.
 @(private)
-links_runtime_bitcode :: proc(clang: string, opt_mode: Opt_Mode) -> bool {
+links_runtime_bitcode :: proc(clang: string, opt_mode: Opt_Mode, target: Target_Info) -> bool {
 	if opt_mode == .None {
 		return false
 	}
 	dir := path_dir(clang, context.temp_allocator)
-	return dir != "" && dir != "." && os.is_file(join_path({dir, "lld-link.exe"}, context.temp_allocator))
+	linker := strings.concatenate({LLD_NAMES[target.object_format], HOST_EXE_EXT}, context.temp_allocator)
+	return dir != "" && dir != "." && os.is_file(join_path({dir, linker}, context.temp_allocator))
+}
+
+// The lld that links an object format.
+@(private = "file", rodata)
+LLD_NAMES := [Object_Format]string {
+	.Coff = "lld-link",
 }
 
 // Why the sources did not compile, or "" when they did. Not reported: the link

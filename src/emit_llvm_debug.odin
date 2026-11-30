@@ -228,7 +228,6 @@ debug_module_trailer :: proc(d: ^Debug_Info, out: ^strings.Builder) {
 	c := d.c
 	debug_dyn_natvis(d)
 	strings.write_string(&d.natvis, "</AutoVisualizer>\n")
-	c.natvis = strings.to_string(d.natvis)
 	retained := debug_list_field(d, "retainedTypes", d.retained[:])
 	globals := debug_list_field(d, "globals", d.globals[:])
 
@@ -245,8 +244,13 @@ debug_module_trailer :: proc(d: ^Debug_Info, out: ^strings.Builder) {
 		debug_file(d, package_of(c, c.root_package).files[0].file), VERSION_WITH_REVISION, optimized, retained, globals,
 	)
 	fmt.sbprintln(out, `!1 = !{i32 2, !"Debug Info Version", i32 3}`)
-	// Windows debuggers read CodeView, in a PDB the linker writes.
-	fmt.sbprintln(out, `!2 = !{i32 2, !"CodeView", i32 1}`)
+	switch c.target.debug_format {
+	case .Codeview:
+		// Windows debuggers read CodeView, in a PDB the linker writes, and the
+		// natvis rules the linker puts in it.
+		fmt.sbprintln(out, `!2 = !{i32 2, !"CodeView", i32 1}`)
+		c.natvis = strings.to_string(d.natvis)
+	}
 	fmt.sbprintln(out, "!3 = !DISubroutineType(types: !{})")
 	strings.write_string(out, strings.to_string(d.meta))
 }

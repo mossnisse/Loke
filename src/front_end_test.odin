@@ -836,7 +836,7 @@ helper :: proc() { }`
 
 @(test)
 default_output_keeps_a_dotted_directory_name :: proc(t: ^testing.T) {
-	actual := default_output_path("tests/pkg/mangle/a.b", .Obj)
+	actual := default_output_path("tests/pkg/mangle/a.b", artifact_extension(windows_x64_target(.X86_64), .Obj))
 	testing.expectf(
 		t,
 		actual == "tests/pkg/mangle/a.b.obj" || actual == `tests\pkg\mangle\a.b.obj`,
@@ -851,7 +851,7 @@ default_output_keeps_a_dotted_directory_name :: proc(t: ^testing.T) {
 @(test)
 default_output_resolves_a_dot_directory :: proc(t: ^testing.T) {
 	for input in ([]string{".", "./", `.\`}) {
-		actual := default_output_path(input, .Exe)
+		actual := default_output_path(input, ".exe")
 		testing.expectf(
 			t,
 			filepath.base(actual) != "..exe" && strings.has_suffix(actual, ".exe"),
@@ -870,7 +870,7 @@ host_roots := []string{"/", `C:\`} when ODIN_OS == .Windows else []string{"/"}
 @(test)
 default_output_requires_a_name_for_a_root_directory :: proc(t: ^testing.T) {
 	for root in host_roots {
-		actual := default_output_path(root, .Exe)
+		actual := default_output_path(root, ".exe")
 		testing.expectf(t, actual == "", "the root %q defaulted to %q", root, actual)
 	}
 }
@@ -914,12 +914,12 @@ tree_root_is_the_directory_before_the_dots :: proc(t: ^testing.T) {
 tree_output_moves_a_package_below_the_output :: proc(t: ^testing.T) {
 	parent, err := absolute_path("tests", context.temp_allocator)
 	if !testing.expect(t, err == nil, "cannot resolve tests") { return }
-	actual, _ := strings.replace_all(tree_output_path("tests/test_tree/a_failing", parent, "out"), "\\", "/", context.temp_allocator)
+	actual, _ := strings.replace_all(tree_output_path("tests/test_tree/a_failing", parent, "out", artifact_extension(windows_x64_target(.X86_64), .Test)), "\\", "/", context.temp_allocator)
 	testing.expectf(t, actual == "out/test_tree/a_failing.test.exe", "a package moved to %q", actual)
 	for root in host_roots {
-		moved := tree_output_path(root, root, "out")
+		moved := tree_output_path(root, root, "out", ".test")
 		testing.expectf(t, moved == "", "the root %q moved to %q", root, moved)
-		moved = tree_output_path(root, "", "")
+		moved = tree_output_path(root, "", "", ".test")
 		testing.expectf(t, moved == "", "the root %q defaulted to %q", root, moved)
 	}
 }

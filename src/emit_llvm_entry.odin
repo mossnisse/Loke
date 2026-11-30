@@ -1,5 +1,6 @@
-// Program entry: `wmain` for an executable and a test build, an object's CPU
-// check, and the provider initializer.
+// Program entry: the target's entry symbol (`wmain` on Windows) for an
+// executable and a test build, an object's CPU check, and the provider
+// initializer.
 //
 // Part of the textual LLVM backend; see compiler-architecture.md.
 package lokec
@@ -10,20 +11,21 @@ import "core:fmt"
 @(private = "file")
 BASELINE_ATTRIBUTES :: `"target-cpu"="x86-64" "target-features"="+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"`
 
-// compiler-guide.md "C runtime": `wmain` initializes the arguments and the
+// compiler-guide.md "C runtime": the entry initializes the arguments and the
 // thread, in that order; `init_providers` follows, then the call to `main`.
 //
-// compiler-guide.md "CPU levels": above baseline, `wmain` itself is baseline
+// compiler-guide.md "CPU levels": above baseline, the entry itself is baseline
 // code and first asks the runtime whether the processor runs the build's level.
 // The explicit feature list is what makes it baseline: a `target-cpu` alone
 // keeps the command line's features. A callee compiled for the level is then
 // never inlined into it, so nothing of the level's runs before the check.
 @(private = "file")
 open_program_entry :: proc(e: ^Emitter) {
+	entry := e.c.target.entry_symbol
 	if e.c.target.cpu == .X86_64 {
-		open_function(e, "define i32 @wmain(i32 %%argc, ptr %%argv)")
+		open_function(e, "define i32 @%s(i32 %%argc, ptr %%argv)", entry)
 	} else {
-		open_function(e, "define i32 @wmain(i32 %%argc, ptr %%argv) " + BASELINE_ATTRIBUTES)
+		open_function(e, "define i32 @%s(i32 %%argc, ptr %%argv) %s", entry, BASELINE_ATTRIBUTES)
 		fmt.sbprintfln(&e.b, "  call void @loke_rt_v1_require_cpu(i32 %d)", int(e.c.target.cpu))
 	}
 	fmt.sbprintln(&e.b, "  call void @loke_rt_v1_args_init(i32 %argc, ptr %argv)")
@@ -44,7 +46,7 @@ init_providers :: proc(e: ^Emitter) {
 	}
 }
 
-// `wmain` has no debug information, and LLVM drops the locations of code
+// The entry has no debug information, and LLVM drops the locations of code
 // inlined into it, so a `-g` build keeps what it calls a frame of its own.
 @(private = "file")
 entry_call_attributes :: proc(e: ^Emitter) -> string {
@@ -72,7 +74,7 @@ emit_object_cpu_check :: proc(e: ^Emitter) {
 	)
 }
 
-// `wmain` for an executable: startup, then `main`.
+// The entry of an executable: startup, then `main`.
 @(private)
 emit_entry :: proc(e: ^Emitter) {
 	if e.c.entry_point not_in e.names {

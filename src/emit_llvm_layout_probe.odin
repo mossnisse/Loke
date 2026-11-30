@@ -22,6 +22,10 @@ Layout_Probe :: struct {
 // `-check-layout`: runs a module printing LLVM's size, alignment, and field
 // offsets for every type and compares them with the checker's layout.
 check_layout_agreement :: proc(c: ^Compiler, opts: Emission_Options) -> int {
+	if !runs_on_host(c.target) {
+		errorf(c, NO_SPAN, "L0405", "cannot run the layout probe: a %s program does not run on this host", c.target.name)
+		return 2
+	}
 	context.allocator = virtual.arena_allocator(&c.emission_arena)
 	e := make_emitter(c)
 	fmt.sbprintfln(&e.b, `target triple = "%s"`, c.target.triple)
@@ -53,7 +57,7 @@ check_layout_agreement :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 	}
 	// The probe is not the program, so `-o` keeps what it holds, and it has no
 	// debug information for a PDB to carry.
-	exe_path := replace_ext(opts.output, ".layout.exe")
+	exe_path := replace_ext(opts.output, strings.concatenate({".layout", c.target.exe_ext}))
 	debug_info := c.debug_info
 	c.debug_info = false
 	code := link(c, ll_path, "", exe_path, opts)

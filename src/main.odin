@@ -186,7 +186,7 @@ run :: proc() -> int {
 		fmt.printfln("lokec %s", VERSION_WITH_REVISION)
 		return 0
 	case .Print_Toolchain:
-		return print_toolchain(opts.config.cpu)
+		return print_toolchain(windows_x64_target(opts.config.cpu))
 	}
 
 	opts.config.defines, opts.config.collections = opts.defines[:], opts.collections[:]
@@ -248,7 +248,7 @@ run_action :: proc(s: ^Compilation_Session, opts: ^Options) -> int {
 	}
 
 	if opts.emission.output == "" {
-		opts.emission.output = default_output_path(opts.input, opts.config.build_mode)
+		opts.emission.output = default_output_path(opts.input, artifact_extension(c.target, opts.config.build_mode))
 		if opts.emission.output == "" {
 			fmt.eprintln("error: a root directory input needs -o")
 			return 2
@@ -433,7 +433,8 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 
 // Directories keep their final component; files shed their extension. `.`, `..`
 // and a bare volume name no component until resolved, and a root has none.
-default_output_path :: proc(input: string, mode: Build_Mode) -> string {
+// `extension` is the artifact's (`artifact_extension`).
+default_output_path :: proc(input, extension: string) -> string {
 	stem := strings.trim_suffix(input, filepath.ext(input))
 	if os.is_dir(input) {
 		stem = strings.trim_right(input, "/\\")
@@ -448,11 +449,6 @@ default_output_path :: proc(input: string, mode: Build_Mode) -> string {
 		if stem == "" || stem == filepath.volume_name(stem) {
 			return ""
 		}
-	}
-	extension := ".exe"
-	#partial switch mode {
-	case .Obj:  extension = ".obj"
-	case .Test: extension = ".test.exe"
 	}
 	return strings.concatenate({stem, extension}, context.temp_allocator)
 }

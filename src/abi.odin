@@ -1,6 +1,6 @@
 package lokec
 
-// Foreign ABI validation and Win64 argument classification.
+// Foreign ABI validation and the target's C argument classification.
 // design.md "Foreign-ABI-safe types" and "Calling conventions".
 
 import "core:fmt"
@@ -149,9 +149,9 @@ abi_walk :: proc(
 	// Every Type_Kind must define its boundary rule.
 	switch info.kind {
 	case .Int:
-		// Win64 128-bit scalar lowering is not implemented.
+		// 128-bit scalar lowering is not implemented.
 		if info.bits > 64 {
-			return false, "an integer wider than 64 bits on the Win64 C ABI", ""
+			return false, fmt.tprintf("an integer wider than 64 bits on the %s C ABI", C_ABI_NAMES[c.target.c_abi]), ""
 		}
 		return true, "", ""
 	case .Simd:
@@ -168,7 +168,7 @@ abi_walk :: proc(
 	case .Float:
 		// design.md "Foreign-ABI-safe types": safe only where the target ABI classifies it.
 		if info.bits == 16 {
-			return false, "not classified by the Win64 C ABI", ""
+			return false, fmt.tprintf("not classified by the %s C ABI", C_ABI_NAMES[c.target.c_abi]), ""
 		}
 		return true, "", ""
 	case .Rune, .Bool, .Raw_Pointer, .Pointer, .C_Pointer, .CString_View:
@@ -208,7 +208,7 @@ abi_walk :: proc(
 				return false, "a record with a non-trivial lifecycle", ""
 			}
 			if type_size(c, under) == 0 {
-				return false, "a zero-sized record with no compatible Win64 C layout", ""
+				return false, fmt.tprintf("a zero-sized record with no compatible %s C layout", C_ABI_NAMES[c.target.c_abi]), ""
 			}
 		}
 		return true, "", ""
@@ -257,7 +257,23 @@ Abi_Pass :: enum {
 	Indirect, // any other aggregate: a pointer to caller-owned storage, `sret` result
 }
 
+// How the target's C ABI passes a value of `type`.
 abi_pass :: proc(c: ^Compiler, type: Type_Id) -> Abi_Pass {
+	switch c.target.c_abi {
+	case .Win64:
+		return win64_pass(c, type)
+	}
+	return .Direct
+}
+
+// How diagnostics name a C ABI.
+@(rodata)
+C_ABI_NAMES := [C_Abi]string {
+	.Win64 = "Win64",
+}
+
+@(private = "file")
+win64_pass :: proc(c: ^Compiler, type: Type_Id) -> Abi_Pass {
 	under := type_underlying(c, type)
 	info := type_of(c, under)
 	if info == nil {

@@ -269,7 +269,7 @@ intrinsic_suffix_of :: proc(e: ^Emitter, type: Type_Id) -> string {
 // ----------------------------------------------------------- foreign calls --
 
 // The `define` signature of a foreign-convention procedure's body under the
-// Windows x64 classification, which no caller may inline
+// target's C classification (`abi_pass`), which no caller may inline
 // (`emit_entry_guard`). A result larger than one register becomes a hidden
 // leading `sret` pointer and a `void` return; `e.abi_sret` records it.
 @(private)

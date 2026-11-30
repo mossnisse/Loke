@@ -209,8 +209,8 @@ check_exports :: proc(c: ^Compiler, defines_entry: bool) {
 			}
 		}
 	}
-	if entry, taken := claimed["wmain"]; taken && defines_entry {
-		errorf(c, symbol_of(c, entry).span, "L0635", "an exported symbol cannot use `wmain`, this build's startup entry")
+	if entry, taken := claimed[c.target.entry_symbol]; taken && defines_entry {
+		errorf(c, symbol_of(c, entry).span, "L0635", "an exported symbol cannot use `%s`, this build's startup entry", c.target.entry_symbol)
 	}
 	// A foreign binding of an exported name links to that definition.
 	for name, bound_id in linked {

@@ -82,7 +82,7 @@ write_artifact :: proc(c: ^Compiler, path, text: string) -> bool {
 @(private = "file")
 compile_object :: proc(c: ^Compiler, ll_path: string, obj_path: string) -> int {
 	for imp in foreign_imports(c) {
-		if assembler := assembler_for(imp.path); assembler != "" {
+		if assembler := assembler_for(imp.path, c.target); assembler != "" {
 			errorf(
 				c, imp.span, "L0603",
 				"an object build cannot assemble `%s`; the final consumer must assemble it with `%s` and link the result",
@@ -145,7 +145,7 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 	}
 
 	// A missing header or library is left for clang to name.
-	toolchain, _ := msvc_toolchain_flags()
+	toolchain, _ := target_toolchain_flags(c.target)
 	// A custom runtime directory is never written to.
 	runtime_inputs, bitcode, prebuilt := sources, false, false
 	if !custom_runtime {
@@ -168,17 +168,19 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 		append(&command, "-flto", "-fuse-ld=lld")
 	}
 	// compiler-guide.md "Windowed programs": the CRT's own entry still starts the
-	// process and calls the generated `wmain`, so only the subsystem changes. A
+	// process and calls the generated entry, so only the subsystem changes. A
 	// test build stays a console program, whose report a terminal shows.
-	if c.build_mode == .Exe && root_subsystem(c) == .Windows {
-		append(&command, "-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", "/ENTRY:wmainCRTStartup")
+	if c.target.os == .Windows && c.build_mode == .Exe && root_subsystem(c) == .Windows {
+		append(&command, "-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", fmt.aprintf("/ENTRY:%sCRTStartup", c.target.entry_symbol))
 	}
 	append(&command, ..runtime_inputs)
 	append(&command, ..foreign_inputs)
 	// The module's triple differs from clang's default only in the MSVC suffix.
 	append(&command, "-Wno-override-module")
-	// `f16` conversions need compiler-rt's helpers, which the MSVC CRT lacks.
-	append(&command, "-rtlib=compiler-rt")
+	if c.target.os == .Windows {
+		// `f16` conversions need compiler-rt's helpers, which the MSVC CRT lacks.
+		append(&command, "-rtlib=compiler-rt")
+	}
 	// Only the runtime's sources read its headers. Linking prebuilt objects,
 	// clang would warn that `-I` went unused, ahead of a failed link's errors.
 	if !prebuilt {
@@ -269,10 +271,10 @@ append_target_flags :: proc(command: ^[dynamic]string, cpu: Cpu_Level) {
 // design.md "Foreign system": the command an assembly import needs, or "" for a
 // library. clang assembles `.s`/`.S` itself during the link.
 @(private = "file")
-assembler_for :: proc(path: string) -> string {
+assembler_for :: proc(path: string, target: Target_Info) -> string {
 	switch strings.to_lower(filepath.ext(path)) {
 	case ".asm":
-		return "nasm -f win64"
+		return fmt.tprintf("nasm -f %s", NASM_FORMATS[target.object_format])
 	case ".s":
 		return "clang -c"
 	}
@@ -342,7 +344,10 @@ collect_foreign_link_inputs :: proc(
 			}
 			continue
 		}
-		warn_foreign_crt(c, imp, resolved)
+		// Only a COFF input names the C runtime it was compiled for.
+		if c.target.object_format == .Coff {
+			warn_foreign_crt(c, imp, resolved)
+		}
 		append(&out, resolved)
 	}
 	return out[:], objects[:], ok
@@ -385,9 +390,9 @@ assemble_nasm :: proc(c: ^Compiler, source, exe_path: string, span: Span) -> (ob
 	if nasm == "" {
 		nasm = "nasm"
 	}
-	obj = assembly_object_path(source, exe_path)
+	obj = assembly_object_path(source, exe_path, c.target)
 	state, _, stderr, err := subprocess.run(
-		os.Process_Desc{command = []string{nasm, "-f", "win64", source, "-o", obj}},
+		os.Process_Desc{command = []string{nasm, "-f", NASM_FORMATS[c.target.object_format], source, "-o", obj}},
 		context.allocator,
 	)
 	if err != nil {
@@ -402,16 +407,22 @@ assemble_nasm :: proc(c: ^Compiler, source, exe_path: string, span: Span) -> (ob
 }
 
 // Hashing the path keeps two packages' `helper.asm` objects apart.
-assembly_object_path :: proc(source, exe_path: string) -> string {
-	name := fmt.aprintf("%s.%x.obj", filepath.stem(source), path_digest(filepath.clean(source) or_else source))
+assembly_object_path :: proc(source, exe_path: string, target: Target_Info) -> string {
+	name := fmt.aprintf("%s.%x%s", filepath.stem(source), path_digest(filepath.clean(source) or_else source), target.object_ext)
 	return join_path({path_dir(exe_path), name})
+}
+
+// NASM's `-f` for an x86-64 object.
+@(private = "file", rodata)
+NASM_FORMATS := [Object_Format]string {
+	.Coff = "win64",
 }
 
 // -------------------------------------------------------------- discovery --
 
 // `-print-toolchain`: one `flag=` line per word, in command order. The test
 // harness reads this instead of repeating the discovery.
-print_toolchain :: proc(cpu: Cpu_Level) -> int {
+print_toolchain :: proc(target: Target_Info) -> int {
 	context.allocator = context.temp_allocator
 	clang := find_clang()
 	// A bare `clang` is only known to exist once it runs.
@@ -421,11 +432,11 @@ print_toolchain :: proc(cpu: Cpu_Level) -> int {
 	)
 	fmt.printfln("clang=%s", clang)
 	fmt.printfln("msvc=%s", msvc_tools_dir())
-	fmt.printfln("lto=%s", links_runtime_bitcode(clang, .Speed) ? "yes" : "no")
+	fmt.printfln("lto=%s", links_runtime_bitcode(clang, .Speed, target) ? "yes" : "no")
 
-	toolchain, complete := msvc_toolchain_flags()
+	toolchain, complete := target_toolchain_flags(target)
 	flags := make([dynamic]string)
-	append_target_flags(&flags, cpu)
+	append_target_flags(&flags, target.cpu)
 	append(&flags, ..toolchain)
 	for flag in flags {
 		fmt.printfln("flag=%s", flag)
@@ -451,6 +462,18 @@ find_clang :: proc() -> string {
 		}
 	}
 	return "clang"
+}
+
+// What clang needs beyond its defaults to build for `target` here, and whether
+// a link could find all of it.
+@(private)
+target_toolchain_flags :: proc(target: Target_Info) -> (flags: []string, complete: bool) {
+	switch target.os {
+	case .Windows:
+		return msvc_toolchain_flags()
+	case .Linux, .Darwin:
+	}
+	return nil, false
 }
 
 // clang's options naming the MSVC toolset and Windows SDK found here, or none

@@ -200,7 +200,7 @@ Function_State :: struct {
 	result_slot: string,
 	// An `inout` result is returned as the address of a place.
 	result_inout: bool,
-	// design.md "Calling conventions": the Windows x64 classification applies.
+	// design.md "Calling conventions": the target's C classification applies.
 	abi_foreign: bool,
 	// The hidden `sret` pointer, which the result slot aliases, or "".
 	abi_sret:    string,

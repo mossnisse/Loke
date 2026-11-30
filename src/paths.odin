@@ -40,11 +40,17 @@ replace_ext :: proc(path: string, ext: string, allocator := context.allocator) -
 	return strings.concatenate({strings.trim_suffix(path, filepath.ext(path)), ext}, allocator)
 }
 
-// The first file PATH holds for a command name, with or without `.exe`, or "".
+// The extension of a program that runs where the compiler does, which a name
+// on PATH may leave out. A program built for the target takes its own
+// (`Target_Info.exe_ext`).
+HOST_EXE_EXT :: ".exe" when ODIN_OS == .Windows else ""
+
+// The first file PATH holds for a command name, with or without `HOST_EXE_EXT`,
+// or "".
 find_on_path :: proc(name: string, allocator := context.allocator) -> string {
 	search := os.get_env("PATH", context.temp_allocator)
-	for dir in strings.split_iterator(&search, ";") {
-		for candidate in ([]string{name, strings.concatenate({name, ".exe"}, context.temp_allocator)}) {
+	for dir in strings.split_by_byte_iterator(&search, filepath.LIST_SEPARATOR) {
+		for candidate in ([]string{name, strings.concatenate({name, HOST_EXE_EXT}, context.temp_allocator)}) {
 			path := join_path({dir, candidate}, context.temp_allocator)
 			if os.is_file(path) {
 				return strings.clone(path, allocator)

@@ -13,6 +13,10 @@ import "subprocess"
 // compiler-guide.md "Running tests": each test runs in a process of its own,
 // so a panic ends only its test, and the runner reports every test by name.
 run_tests :: proc(c: ^Compiler, exe: string) -> (code, passed, failed: int) {
+	if !runs_on_host(c.target) {
+		fmt.eprintfln("error: cannot run `%s`: a %s program does not run on this host", exe, c.target.name)
+		return 2, 0, 0
+	}
 	path := absolute_path(exe, context.temp_allocator) or_else exe
 	for test in c.tests {
 		// One test's captured output at a time, however chatty the suite.
@@ -95,7 +99,7 @@ test_tree :: proc(root: string, config: Compilation_Config, emission: Emission_O
 		}
 		fmt.printf("%s%s\n", listed > 0 ? "\n" : "", display_path(dir))
 		listed += 1
-		exe := tree_output_path(dir, parent, output)
+		exe := tree_output_path(dir, parent, output, artifact_extension(c.target, .Test))
 		status := build_tree_tests(&s, dir, exe, emission) if checked else 1
 		report(c)
 		if status != 0 {
@@ -146,10 +150,11 @@ build_tree_tests :: proc(s: ^Compilation_Session, dir, exe: string, emission: Em
 
 // Where `-test` alone would write `dir`'s executable, or, with `output`, that
 // path below `parent` moved below `output`. Empty when `dir` has no name.
+// `extension` is a test executable's (`artifact_extension`).
 @(private)
-tree_output_path :: proc(dir, parent, output: string) -> string {
+tree_output_path :: proc(dir, parent, output, extension: string) -> string {
 	if output == "" {
-		return default_output_path(dir, .Test)
+		return default_output_path(dir, extension)
 	}
 	absolute, err := absolute_path(dir, context.temp_allocator)
 	if err != nil {
@@ -160,5 +165,5 @@ tree_output_path :: proc(dir, parent, output: string) -> string {
 		return ""
 	}
 	joined, _ := filepath.join({output, relative}, context.temp_allocator)
-	return strings.concatenate({joined, ".test.exe"}, context.temp_allocator)
+	return strings.concatenate({joined, extension}, context.temp_allocator)
 }
