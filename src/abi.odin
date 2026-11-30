@@ -391,6 +391,12 @@ sysv_classify :: proc(c: ^Compiler, type: Type_Id, regs: ^Abi_Registers) -> Abi_
 	for arg.count > 1 && eightbytes[arg.count - 1].class == .None {
 		arg.count -= 1
 	}
+	// A pair's second piece is at offset 8, so its first is read as a whole
+	// eightbyte, as Clang reads it: a lone `f32` as a `double`, or the second
+	// would land at offset 4 of the pair.
+	if arg.count == 2 && eightbytes[0].class == .Sse && !eightbytes[0].double && eightbytes[0].floats == 1 {
+		eightbytes[0].double = true
+	}
 	ints, sses := 0, 0
 	for index in 0 ..< int(arg.count) {
 		eightbyte := eightbytes[index]

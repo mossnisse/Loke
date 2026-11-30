@@ -1,6 +1,7 @@
 package conc;
 
 import "core:sync";
+import "core:thread";
 
 // design.md "Concurrency and the memory model", checked under real contention:
 // a C host spawns threads that call `conc_worker`, and `conc_check` asserts the
@@ -76,6 +77,18 @@ watcher: static Weak(Payload) = {};
 @(private)
 shared_failures: static sync.Atomic(int) = {};
 
+// Mutual exclusion: a plain read-modify-write under a `Mutex`, and under a
+// `Monitor`, loses no update. `conc_check` then waits for the monitor's count
+// with `lock_when`, which sleeps until a worker's guard wakes it.
+@(private)
+guarded: static thread.Mutex(int) = {};
+
+@(private)
+monitored: static thread.Monitor(int) = {};
+
+@(private)
+monitor_goal: static sync.Atomic(int) = {};
+
 @(private)
 STEP :: u128(1) + (u128(1) << 64);
 
@@ -101,6 +114,14 @@ conc_worker :: proc "c" (index: i32, iterations: i32) {
 	foreach (_ in 0 ..< int(iterations)) {
 		counter.add(1);
 		wide.add(STEP);
+		{
+			guard := guarded.lock();
+			guard.get() += 1;
+		}
+		{
+			guard := monitored.lock();
+			guard.get() += 1;
+		}
 
 		gate.do(initialize);
 		// `do` returned, so the action has completed — not merely started.
@@ -138,6 +159,13 @@ conc_check :: proc "c" (threads: i32, iterations: i32) -> i32 {
 
 	expected := int(threads)*int(iterations);
 	if (counter.load() != expected) { return 2; }
+	if (guarded.value != expected) { return 15; }
+	monitor_goal.store(expected);
+	reached := proc(value: ^int) -> bool { return value^ == monitor_goal.load(); };
+	switch (monitored.lock_when(reached)) {
+	case .some:
+	case .none: return 16;
+	}
 	if (wide.load() != STEP*u128(expected)) { return 3; }
 	if (once_runs.load() != 1) { return 4; }
 	if (once_incomplete.load() != 0) { return 5; }

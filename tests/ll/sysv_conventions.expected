@@ -7,6 +7,7 @@ define internal i24 @loke.p.odd(i24 %arg0) {
 define internal void @loke.p.memory(ptr sret(%struct.S24.*) align 8 %arg.sret, ptr byval(%struct.S24.*) align 8 %arg0) {
 define internal i32 @loke.p.packed(ptr byval(%struct.Pk.*) align 8 %arg0) {
 define internal signext i16 @loke.p.narrow(i8 signext %arg0, i16 zeroext %arg1, i1 zeroext %arg2) {
+define internal { double, float } @loke.p.spaced({ double, float } %arg0) {
 define internal i64 @loke.p.late(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4, ptr byval(%struct.I12.*) align 8 %arg5, i64 %arg6) {
 call { double, i64 } @loke.p.mixed({ double, i64 } %t*)
 call signext i16 @loke.p.narrow(i8 signext -1, i16 zeroext 2, i1 zeroext true)

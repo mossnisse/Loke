@@ -53,10 +53,10 @@ foreign kernel32 {
 
 } else {
 
-// linux-support.md "5. Standard library backends": until `core:thread` runs on
-// pthreads, no thread starts, so `spawn` and `Pool.init` panic as they do when
-// the system refuses one. A lock no other thread can hold is taken at once,
-// and a wait that only another thread could end panics.
+// linux-support.md "5. Standard library backends": until `core:thread` starts
+// threads with pthreads, no thread starts here, so `spawn` and `Pool.init`
+// panic as they do when the system refuses one. A C host's threads can still
+// enter the program, so the locks and the condition are real, on futexes.
 @(private)
 rt_create_thread :: proc(
 	attributes: rawptr, stack_size: uint, start: proc "c" (parameter: rawptr) -> u32,
@@ -67,14 +67,78 @@ rt_create_thread :: proc(
 
 @(private) rt_wait :: proc(handle: int, milliseconds: u32) -> u32 { return 0; }
 @(private) rt_close :: proc(handle: int) -> i32 { return 1; }
-@(private) rt_lock :: proc(lock: rawptr) {}
-@(private) rt_unlock :: proc(lock: rawptr) {}
-@(private) rt_wake_all :: proc(condition: rawptr) {}
 @(private) rt_processor_count :: proc(group: u16) -> u32 { return 1; }
 
+foreign import libc "system:c";
+
+@(private)
+foreign libc {
+	@(link_name="syscall")
+	rt_syscall :: proc "c" (number: int, @(c_vararg) args: ..) -> int ---;
+}
+
+@(private) SYS_FUTEX :: 202;
+@(private) FUTEX_WAIT_PRIVATE :: 128;
+@(private) FUTEX_WAKE_PRIVATE :: 129;
+
+// The word as the atomic it is. The futex reads its low 32 bits, which on this
+// little-endian target are at its address; every value a lock stores fits.
+@(private)
+futex_word :: proc(word: rawptr) -> ^sync.Atomic(uintptr) {
+	return (^sync.Atomic(uintptr))(word);
+}
+
+// Sleeps while the word's low 32 bits are `expected`; returns on a wake, a
+// signal, or a word that had already changed, so a caller checks again.
+@(private)
+futex_wait :: proc(word: rawptr, expected: uintptr) {
+	_ = rt_syscall(SYS_FUTEX, word, FUTEX_WAIT_PRIVATE, int(u32(expected & 0xFFFFFFFF)), rawptr(nil));
+}
+
+@(private)
+futex_wake :: proc(word: rawptr, count: int) {
+	_ = rt_syscall(SYS_FUTEX, word, FUTEX_WAKE_PRIVATE, count);
+}
+
+// A lock is zero when free, one when held, and two when held with a thread
+// asleep on it, so an unlock makes a system call only when one may be needed
+// (Drepper, "Futexes Are Tricky", mutex 2).
+@(private)
+rt_lock :: proc(lock: rawptr) {
+	word := futex_word(lock);
+	state, taken := word.compare_exchange(0, 1);
+	if (taken) { return; }
+	if (state != 2) { state = word.exchange(2); }
+	for (state != 0) {
+		futex_wait(lock, 2);
+		state = word.exchange(2);
+	}
+}
+
+@(private)
+rt_unlock :: proc(lock: rawptr) {
+	word := futex_word(lock);
+	if (word.sub(1) != 1) {
+		word.store(0);
+		futex_wake(lock, 1);
+	}
+}
+
+// A condition is a count of wakes. A sleeper reads it under the lock, so a
+// wake after the unlock changes it and the futex does not sleep.
 @(private)
 rt_sleep :: proc(condition: rawptr, lock: rawptr, milliseconds: u32, flags: u32) -> i32 {
-	panic("thread: a wait only another thread could end, and this target starts none yet");
+	seen := futex_word(condition).load();
+	rt_unlock(lock);
+	futex_wait(condition, seen);
+	rt_lock(lock);
+	return 1;
+}
+
+@(private)
+rt_wake_all :: proc(condition: rawptr) {
+	_ = futex_word(condition).add(1);
+	futex_wake(condition, 0x7FFFFFFF);
 }
 
 }

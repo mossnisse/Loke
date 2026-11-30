@@ -20,6 +20,8 @@ struct Bytes3 { uint8_t a, b, c; };
 #pragma pack(push, 1)
 struct Packed { uint8_t tag; uint32_t n; };
 #pragma pack(pop)
+struct Lone { _Alignas(8) float x; };
+struct Spaced { struct Lone a, b; };
 
 typedef struct Pair (*pair_step)(struct Pair p, struct Floats3 f);
 
@@ -31,6 +33,7 @@ struct Doubles abi_doubles(struct Doubles v);
 struct Big abi_big(struct Big v);
 struct Bytes3 abi_bytes3(struct Bytes3 v);
 struct Packed abi_packed(struct Packed v);
+struct Spaced abi_spaced(struct Spaced v);
 int32_t abi_narrow(int8_t a, uint16_t b, bool c);
 double abi_pair_late(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, struct Pair p);
 int64_t abi_split(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, struct Ints3 v, int64_t f);
@@ -49,6 +52,7 @@ struct Doubles c_doubles(struct Doubles v) { return (struct Doubles){v.a + v.b, 
 struct Big c_big(struct Big v) { return (struct Big){v.a + v.b + v.c, v.b, v.a - v.b}; }
 struct Bytes3 c_bytes3(struct Bytes3 v) { return (struct Bytes3){v.a * 2, v.b * 2, v.c * 2}; }
 struct Packed c_packed(struct Packed v) { return (struct Packed){v.tag + 1, v.n + 1}; }
+struct Spaced c_spaced(struct Spaced v) { return (struct Spaced){{v.a.x + v.b.x}, {v.b.x - v.a.x}}; }
 
 /* `a` and `b` must arrive widened as their types say: -3 and 60000. */
 int16_t c_narrow(int8_t a, uint16_t b, bool c) {
@@ -118,6 +122,8 @@ static int check(void) {
 	if (s.d != 1.875 || s.n != 4) return 14;
 	struct Pair t = abi_step_pointer()((struct Pair){1, 2}, (struct Floats3){0.5f, 0.25f, 0.125f});
 	if (t.d != 1.875 || t.n != 6) return 15;
+	struct Spaced w = abi_spaced((struct Spaced){{1}, {2}});
+	if (w.a.x != 3 || w.b.x != 2) return 16;
 	int32_t imports = abi_run_imports();
 	return imports == 0 ? 0 : 100 + imports;
 }

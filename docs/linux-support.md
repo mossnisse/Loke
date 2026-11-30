@@ -380,7 +380,8 @@ Until this milestone, the Linux arms milestone 3 added stand in: `core:fs` and
 `core:process` report every operation as `Unsupported`, as do `core:os`'s
 environment, working directory and executable path, and `core:term`'s raw
 mode (`Not_A_Terminal`); `core:thread` starts no thread, so `thread.spawn`
-panics, and its locks do nothing; and the local time zone is UTC. `core:io`
+panics, though its locks and monitors are real, on futexes, since a C host's
+threads can enter the program; and the local time zone is UTC. `core:io`
 maps no `errno`, so `core:term`'s errors other than a closed pipe are `Other`.
 Each stub sits where its backend goes, behind the same private procedures as
 the Windows arm.
@@ -467,7 +468,6 @@ ruling. A settled one is written where it belongs: language rules in
 | 4 | `SIGPIPE` | Ignore it at startup, so a write to a closed pipe is an error the program sees, as on Windows |
 | 4 | The compiler's 64 MiB stack limit reaching the programs it starts | Restore the limit it found in the child, before `execve` |
 | 5 | `core:path`: the target's semantics only, or both callable | The target's, as the library's portable-contract rule implies; a program that must parse the other kind is a separate need |
-| 5 | Locks in `core:thread` | A futex word, which keeps the one-word, zero-initialized layout |
 | 5 | The local zone | A TZif reader in Loke, and a look at whether `Year_Rule` can hold its transitions |
 | 6 | Symbolizing a stack trace | Compare a vendored libbacktrace with a line-table reader of the runtime's own, by size and by what a stripped binary gives |
 | 8 | The glibc a released `lokec` needs | Build on the oldest runner image still supported, and state the floor |

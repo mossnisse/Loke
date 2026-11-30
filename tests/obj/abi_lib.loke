@@ -5,9 +5,10 @@
 // procedure answers its arguments' fields changed in a known way, so a field
 // read from the wrong register or offset shows. The records cover each System
 // V class: integer, SSE, both in one record, two `f32` lanes in one register,
-// a record in memory by size or by a field off its alignment, and a record
-// that no longer fits in the registers left, whose later arguments still take
-// the registers it did not. The exit code is the first failed check.
+// a record in memory by size or by a field off its alignment, a record whose
+// second register's field follows padding, and a record that no longer fits
+// in the registers left, whose later arguments still take the registers it
+// did not. The exit code is the first failed check.
 package abi;
 
 Ints3 :: struct { a: i32, b: i32, c: i32 }
@@ -18,6 +19,9 @@ Doubles :: struct { a: f64, b: f64 }
 Big :: struct { a: i64, b: i64, c: i64 }
 Bytes3 :: struct { a: u8, b: u8, c: u8 }
 @(packed) Packed :: struct { tag: u8, n: u32 }
+// An `f32` in each eightbyte, the second at offset 8 after padding.
+@(align=8) Lone :: struct { x: f32 }
+Spaced :: struct { a: Lone, b: Lone }
 
 PairStep :: proc "c" (p: Pair, f: Floats3) -> Pair;
 
@@ -32,6 +36,7 @@ foreign host {
 	c_big :: proc "c" (v: Big) -> Big ---;
 	c_bytes3 :: proc "c" (v: Bytes3) -> Bytes3 ---;
 	c_packed :: proc "c" (v: Packed) -> Packed ---;
+	c_spaced :: proc "c" (v: Spaced) -> Spaced ---;
 	c_narrow :: proc "c" (a: i8, b: u16, c: bool) -> i16 ---;
 	c_pair_first :: proc "c" (p: Pair, a: i64) -> f64 ---;
 	c_pair_late :: proc "c" (a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, p: Pair) -> f64 ---;
@@ -64,6 +69,9 @@ abi_bytes3 :: proc "c" (v: Bytes3) -> Bytes3 { return Bytes3{v.c, v.a, v.b}; }
 
 @(export)
 abi_packed :: proc "c" (v: Packed) -> Packed { return Packed{v.tag + 1, v.n + 1}; }
+
+@(export)
+abi_spaced :: proc "c" (v: Spaced) -> Spaced { return Spaced{Lone{v.b.x + 1.0}, Lone{v.a.x * 2.0}}; }
 
 @(export)
 abi_narrow :: proc "c" (a: i8, b: u16, c: bool) -> i32 {
@@ -135,5 +143,7 @@ abi_run_imports :: proc "c" () -> i32 {
 	if (c_sum(6, i32(1), 2.5, f32(3.0), small, Pair{5.5, 6}) != 22.0) { return 15; }
 	s := c_pair_step(Pair{1.0, 2}, Floats3{0.5, 0.25, 0.125});
 	if (s.d != 1.875 || s.n != 4) { return 16; }
+	w := c_spaced(Spaced{Lone{1.5}, Lone{4.0}});
+	if (w.a.x != 5.5 || w.b.x != 2.5) { return 17; }
 	return 0;
 }
