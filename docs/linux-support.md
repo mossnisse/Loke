@@ -26,7 +26,7 @@ The first supported configuration:
 | Host and target | Linux x86-64, native | The pair this machine and CI can run end to end |
 | C library | glibc, linked dynamically | What distributions and their Clang use by default, and what system libraries, debuggers and sanitizers expect |
 | Toolchain | Clang 18 or later, with lld | The same Clang requirement as Windows; lld gives the runtime-as-bitcode link |
-| Debugger | lldb | Ships with the LLVM the compiler already requires, so the versions match |
+| Debugger | lldb | Install the debugger matching the LLVM toolchain used for the debug tests |
 
 Later work, each with the reason it waits:
 
@@ -44,7 +44,7 @@ Later work, each with the reason it waits:
 
 | # | Milestone | Status |
 | --- | --- | --- |
-| 0 | [Host port](#0-host-port) | Done |
+| 0 | [Host port](#0-host-port) | Implemented and tested locally on Linux |
 | 1 | [Linux CI and a compiling test harness](#1-linux-ci-and-a-compiling-test-harness) | Next |
 | 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Not started |
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Not started |
@@ -77,7 +77,7 @@ that target are spread through the emitter and the driver.
 | Build constants | `predeclare_build_config` in [build_config.odin](../src/build_config.odin) | `LOKE_OS`, `LOKE_ARCH` and `LOKE_ENDIAN` are fixed at their first member |
 | C ABI | [abi.odin](../src/abi.odin), [emit_llvm_abi.odin](../src/emit_llvm_abi.odin) | Win64 classification: an aggregate of 1, 2, 4 or 8 bytes in one integer register, every other one by pointer. No two-register or SSE class, no `byval`; integers over 64 bits and `f16` are rejected at the boundary |
 | Entry point | [emit_llvm_entry.odin](../src/emit_llvm_entry.odin) | `wmain` with a UTF-16 `argv`; `wmain` is a reserved export name |
-| Code-generation flags | `append_codegen_flags` in [emit_llvm_toolchain.odin](../src/emit_llvm_toolchain.odin) | Target-neutral already: the single source for the module, the link and the runtime |
+| Code-generation flags | `append_codegen_flags` in [emit_llvm_toolchain.odin](../src/emit_llvm_toolchain.odin) | Shares CPU and optimization flags across module, runtime and link. Clang still selects its default target and the driver suppresses triple-override warnings |
 | Link | `link` in [emit_llvm_toolchain.odin](../src/emit_llvm_toolchain.odin) | `/NATVIS`, `/SUBSYSTEM`, `/ENTRY`, `-rtlib=compiler-rt` for the MSVC C runtime, failure text matched against `link.exe` and `lld-link` wording |
 | Toolchain discovery | `find_clang`, `msvc_toolchain_flags`, `links_runtime_bitcode` | `Program Files` paths, the MSVC toolset and Windows SDK, `lld-link.exe` beside Clang; `find_on_path` splits on `;` and appends `.exe` |
 | Foreign inputs | [emit_llvm_coff.odin](../src/emit_llvm_coff.odin), [foreign.odin](../src/foreign.odin) | A COFF reader finds which C runtime an input asks for (`L0755`); `system:` names lose `.lib` or `.a` |
@@ -172,12 +172,13 @@ CI, not on one machine.
 
 ### 0. Host port
 
-**Done** in `757af587` and `7685516e`. The compiler's own Win32 calls
+**Implemented** in `757af587` and `7685516e`. The compiler's own Win32 calls
 (`src/subprocess`, the stack reservation) have a file per host, path identity
 folds case only where the host does (`PATHS_FOLD_CASE`), and absolute paths are
 found without the file system (`absolute_path`).
 
-**Check:** `odin test src` (251 tests) and `odin test lsp` (48) pass on Linux.
+**Local result.** `odin test src` (251 tests) and `odin test lsp -out:lsp-tests`
+(48) passed on Linux. Milestone 1 repeats both on CI.
 
 ### 1. Linux CI and a compiling test harness
 
@@ -186,11 +187,14 @@ Lock in milestone 0 before building on it.
 - An `ubuntu-latest` job in [ci.yml](../.github/workflows/ci.yml): the Odin
   release the Windows job pins, as its Linux archive; Clang 22 and lld from
   apt.llvm.org; NASM. It builds both binaries and runs both unit suites.
-- Gate `os_test.odin` and `windowed_test.odin` to Windows, and give
-  `lsp_test.odin`'s pipe and watchdog wrapper a Linux arm.
+- Keep `windowed_test.odin` and the Windows symlink privilege probe in
+  [os_test.odin](../tests/os_test.odin) host-specific. Keep the file-link
+  assertions available to both hosts for milestone 5. Give
+  `lsp_test.odin`'s pipe and watchdog wrapper a Linux implementation.
 - Replace the harness habits listed above; route its `filepath.abs` calls
   through one helper that does not open the path.
-- A helper for artifact names, so no test spells `.exe`.
+- Resolve the host tools (`lokec` and `loke-lsp`) separately from the names
+  of artifacts produced for the target. At this stage both hosts emit Windows IR.
 - `.gitignore` entries for `lokec`, `loke-lsp` and `*.o`.
 
 **Check:** on Linux, CI runs both unit suites and the integration tests that
@@ -212,28 +216,58 @@ changes, and Windows x64 stays the only target.
   matter; whether a built program can run is host against target.
 - No `-target` option yet, for the reason that section gives.
 
-**Check:** the Windows gate passes, and the IR and artifacts of the corpus are
-byte-identical to those of the commit before.
+**Check.** On Windows, build the corpus before and after the refactor with the
+same toolchain, flags and paths. Compare emitted IR byte for byte. Check the
+object format, machine type, exported symbols and executable subsystem, then
+run the Windows gate against its existing expected output and exit statuses.
+Two builds of [m3_eval.loke](../tests/run/m3_eval.loke) with the same compiler
+and output path produced different PE timestamps and executable hashes.
 
 ### 3. Linux objects: target, C ABI, runtime
 
-The C ABI comes before the first program because the runtime's own interface
-passes aggregates by value: a string is two words, which Win64 passes by
-pointer and System V passes in two registers.
+A C host supplies `main` and performs the final link. This lets CI check
+Loke's object format, runtime interface and foreign calling convention before
+the compiler can link a Linux executable itself.
 
-- `linux_x64_target`, and the `-target` option with it; the default is the
-  host. A triple the compiler recognizes is not thereby supported.
-- System V x86-64 classification beside Win64: the integer, SSE and memory
-  classes, two-eightbyte aggregates, `byval` and `sret`, variadic calls, and
-  what the boundary accepts of wide integers and `f16`.
-- The runtime compiles for Linux: `_Thread_local`, `posix_memalign` with a
-  reallocation of its own, `strtod_l`, an `args_init` taking bytes, plain
-  standard error in `fail.c` and `cpu.c`. `trace.c` waits for milestone 6.
-- `nasm -f elf64`; no COFF scan for ELF inputs.
+1. Add the native Linux x86-64 target and `-target`. Default to the host.
+   Validate the host/target pair before invoking Clang or writing an artifact.
+   Pass the selected triple to Clang for module, runtime and link. In the
+   review, Windows Clang accepted Linux-triple IR with the current flags and
+   produced x64 COFF.
+2. Implement Linux toolchain discovery and `-print-toolchain` for the
+   [C-host harness](../tests/corpus_test.odin). Use the reported Clang and
+   flags to link the C host, Loke object and runtime. Add target selection to
+   the corpus harness now. Use the shared expectation by default, a
+   target-specific expectation for a differing result, and a target restriction
+   for a fixture that exercises one platform. Apply this first to the IR cases.
+3. Lower System V x86-64 foreign arguments and returns, including integer,
+   SSE and memory classes, aggregates spanning two eightbytes, register
+   exhaustion, `byval`, `sret` and C variadics. Use plain C-compatible
+   records for these tests. The [runtime header](../runtime/loke_rt.h)
+   defines an owning string as three words and constructs it through an
+   output pointer.
+4. Port runtime TLS, aligned allocation and resize, numeric-locale parsing,
+   byte-vector arguments, and standard-error reporting. The driver compiles
+   every runtime C file and [panic.c](../runtime/panic.c) calls the trace
+   hook on every panic end. Give both `loke_rt_v1_enable_panic_trace` and
+   `loke_rt_v1_panic_trace` empty Linux implementations until milestone 6.
+   Select ELF64 for NASM and restrict the COFF runtime scan to Windows inputs.
 
-**Check:** `ll` shape cases for each target; a Loke object linked into the C
-hosts of `tests/obj`, ported from `_beginthreadex` to pthreads, runs on Linux;
-`-check-layout` agrees.
+**Checks on native CI**
+
+- On both hosts, verify the object header (x86-64 ELF or x64 COFF) and the
+  diagnostic for requesting the other target. A rejected pair leaves the
+  requested output path untouched.
+- Run the target's IR cases and [runtime header ABI check](../tests/runtime_test.odin).
+  Link and execute the portable [C-host fixtures](../tests/obj) on Linux,
+  including the threaded hosts ported to pthreads. Set
+  `LOKE_TEST_REQUIRE_TOOLS=1` for these tests so a missing tool fails CI.
+  Keep the Windows SDK fixture and Win64 alignment assertion on Windows.
+- Call Clang-built C from Loke and exported Loke from C. Compare argument
+  fields and return values for integer, floating-point, mixed and
+  memory-class records. Pass a `{double, int64_t}` record both first and
+  after six integer arguments to exercise the change from registers to
+  memory. Include calls through a callback and a variadic C callee.
 
 ### 4. Executables
 
@@ -241,26 +275,40 @@ hosts of `tests/obj`, ported from `_beginthreadex` to pthreads, runs on Linux;
 - The Linux link: `-lm`, `-pthread`, `ld.lld` beside Clang for the bitcode
   runtime, no natvis or subsystem arguments, GNU and lld wording for an
   undefined symbol.
-- Toolchain discovery and `-print-toolchain` for Linux.
-- Artifact names; `run`, `-test` and the layout probe.
-- A way for a corpus case to carry per-target expectations or to name the one
-  target it belongs to.
+- Use milestone 3's toolchain discovery for the executable link. Check that
+  the readiness reported by `-print-toolchain` agrees with a real build.
+- Define the default output for file and directory inputs, tree tests, and
+  the [layout probe](../src/emit_llvm_layout_probe.odin). The current
+  [driver](../src/main.odin) uses the directory path as its stem, so simply
+  dropping `.exe` would give the linker the source directory as its output.
 
-**Check:** [hello.loke](../examples/hello.loke) builds and runs; the `run`,
-`trap` and `pkg` cases that use no OS-bound package pass on Linux.
+**Checks on Linux**
+
+- Build and run [hello.loke](../examples/hello.loke) and the
+  [diamond package](../tests/pkg/diamond). Build the package once by name and
+  once from inside it as `lokec .`, both without `-o`. Run the executable at
+  the documented default path in each case. Check explicit `-o`, package and
+  tree `-test`, and `-check-layout` on the [layout corpus](../tests/layout).
+- Run the `run`, `trap` and `pkg` cases whose dependencies are available.
+  Check panic messages and exit statuses now. The
+  [symbolized panic trace](../tests/trap/panic_trace.expected-err) joins the
+  Linux gate in milestone 6. Enable package-dependent cases as each backend lands.
 
 ### 5. Standard library backends
 
-One package at a time, smallest first, each behind its existing public
-contract. Where Windows logic sits outside a `when`, moving it inside is part
-of the package's step.
+Port one package at a time, starting with the dependencies other backends
+need. Keep each implementation behind the package's existing public contract.
 
-1. `core:os`: environment, working directory, `/proc/self/exe`.
-2. `core:time` clocks and sleep; `core:random` entropy from `getrandom`.
-3. `core:sync` parking; `core:math`'s link.
-4. `core:io`'s error table for `errno`.
+1. `core:io`'s error table for `errno`, used by the OS and filesystem APIs.
+2. `core:os` environment, working directory and `/proc/self/exe`.
+3. `core:time` clocks and sleep, and `core:random` entropy from `getrandom`.
+4. `core:sync` parking and `core:math`'s system math bindings.
 5. `core:path`.
-6. `core:fs`, the largest: a whole backend with `Directory_Reader`.
+6. `core:fs`, including `Directory_Reader`. Move link creation for the
+   [file-link fixture](../tests/os/file_links.loke) into host-side setup so
+   it can run before `core:process` is ready. On Linux CI, create real
+   symlinks and run the shared checks for reading and writing through a link,
+   and for removing, renaming or replacing it while preserving its target.
 7. `core:thread` and its pool: pthreads for threads, a futex for locks.
 8. `core:process`: spawn, pipes, `:` in `PATH`, no quoting.
 9. `core:term`: termios raw mode, keys decoded from escape sequences, the
@@ -268,8 +316,10 @@ of the package's step.
 10. `core:time` zones: the local zone from the system's TZif files, without
     shipping zone data ([Named time zones](future-plans.md#named-time-zones)).
 
-**Check:** each package's `-test` and its `run/lib_*` cases pass on Linux;
-every program in `examples` builds and runs there.
+**Check.** Each package's `-test` and `run/lib_*` cases pass on Linux.
+Build every example and run the existing driven cases. Exercise the
+[interactive keys example](../examples/README.md#checking-keys-by-hand)
+in a pseudo-terminal, including restoration of terminal settings on exit.
 
 ### 6. Debugging and stack traces
 
@@ -277,10 +327,13 @@ every program in `examples` builds and runs there.
   with the Windows target.
 - lldb formatters for strings, slices, dynamic arrays, maps and unions, the
   counterpart of the natvis rules.
-- A `trace.c` for ELF: frames from the unwinder, names and lines from DWARF.
+- Implement the two Linux trace hooks introduced in milestone 3. Recover
+  frames from the unwinder and names, source lines and inline calls from DWARF.
 
-**Check:** an lldb test that reads the values `a_debugger_shows_values` reads
-through cdb; `trap/panic_trace` passes with the same expected text.
+**Check.** Install lldb on Linux CI and read the same values that
+`a_debugger_shows_values` reads through cdb. Enable `trap/panic_trace` on
+Linux with the shared expected stderr. Check the frame order and source
+lines at every optimization level, including the inlined calls.
 
 ### 7. Numerical certification
 
@@ -298,8 +351,10 @@ the floating-point environment a new process and a new thread are given
   `pwsh` on Linux; `perf.ps1` reads peak memory another way.
 - CI runs `-Full -RequireTools` on Linux, with the Windows-only tests gated
   so the flag keeps its meaning.
-- A `loke-vX.Y.Z-linux-amd64` bundle and a `verify` job that installs it on a
-  fresh runner.
+- Package `loke-vX.Y.Z-linux-amd64` with executable permissions preserved.
+  In a fresh runner at the documented glibc floor, unpack the release, start
+  the bundled language server and compile and run a file and a multi-package
+  program from outside any checkout. Publish after both native bundles pass.
 - `readme.md`, [compiler-guide.md](compiler-guide.md) and tutorials 01, 02
   and 13 gain their Linux counterparts; `.vscode/tasks.json` too.
 - [releasing.md](releasing.md) states the supported platforms.
@@ -319,14 +374,15 @@ ruling. A settled one is written where it belongs: language rules in
 
 | Milestone | Decision | Recommendation |
 | --- | --- | --- |
-| 3 | How `-target` is spelled, and what an unsupported triple reports | A short list of supported names, not free-form triples; anything else is an error naming the list |
+| 3 | Target names and diagnostics | Accept a short list of names. For a known but unsupported pair, report the host, requested target and supported native pair |
 | 3 | `"stdcall"` on Linux | Reject it: [Calling conventions](design.md#calling-conventions) gives it meaning only "on targets that support it", and a silent no-op hides a binding written for Windows |
 | 3 | Integers over 64 bits and `f16` at the C boundary | Keep both rejected until a use needs them, so one rule covers both targets |
-| 4 | Artifact names | `hello`, `hello.o`, `hello.test`, as Linux tools name theirs |
-| 4 | compiler-rt or libgcc for `f16` helpers and CPU detection | Whichever Clang links by default, if it has both; verify before choosing |
-| 4 | `argv` bytes that are not UTF-8 | The rule Windows has for unpaired surrogates, applied to invalid bytes |
+| 3 | Per-target corpus expectations | Allow a target-specific sibling for each expected output the harness reads, including stderr. Share the fixture and all other expectations |
+| 3 | Linux object names | Use `hello.o` for an object built from `hello.loke` |
+| 3 | Compiler support library | Verify that the library Clang selects supplies the required `f16` helpers and CPU detection when linking the C hosts |
+| 3 | `argv` bytes that are not UTF-8 | Apply the Windows replacement rule to invalid bytes and exercise it through process startup in milestone 4 |
+| 4 | Default Linux executable and test names | For `hello.loke`, use `hello` and `hello.test`. For a directory input, use a sibling executable with an explicit suffix, e.g. `diamond.out` for `diamond/`. Resolve `.` to the same default. A filesystem root still requires `-o` |
 | 4 | `SIGPIPE` | Ignore it at startup, so a write to a closed pipe is an error the program sees, as on Windows |
-| 4 | Per-target corpus expectations | A sibling file that replaces `.expected` for one target, and a marker for a case that has one target only |
 | 4 | The compiler's 64 MiB stack limit reaching the programs it starts | Restore the limit it found in the child, before `execve` |
 | 5 | `core:path`: the target's semantics only, or both callable | The target's, as the library's portable-contract rule implies; a program that must parse the other kind is a separate need |
 | 5 | Locks in `core:thread` | A futex word, which keeps the one-word, zero-initialized layout |
@@ -336,14 +392,14 @@ ruling. A settled one is written where it belongs: language rules in
 
 ## Risks
 
-- **The System V ABI** is the largest single piece, and it sits under
-  everything: a wrong class corrupts a call into the runtime, not only into a
-  user's C library. The C-host fixtures and `-check-layout` are its tests, and
-  milestone 3 ends on them for that reason.
+- **The System V ABI** can give a record the right size and field offsets
+  while placing its arguments in the wrong registers. Milestone 3 checks
+  calls against independently compiled C. Milestone 4 checks in-memory
+  layout with the executable probe.
 - **`core:thread`** has Win32 in its bodies, not behind a seam. The first step
   there is the seam, on Windows, with no behaviour change.
 - **Debugger coverage** has no Linux counterpart to start from, and lldb's
   formatters are a second description of every type natvis describes.
-- **WSL is not CI.** It has no hardware performance counters, so `perf.ps1`'s
-  numbers there are rough, and its `/mnt/c` is not a Linux file system. CI on
-  `ubuntu-latest` is the authority.
+- **Host filesystem behaviour.** A successful run on a Windows-mounted WSL
+  checkout can hide differences in path identity and renaming open files.
+  Run the Linux CI gate on its native filesystem.
