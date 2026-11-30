@@ -94,8 +94,9 @@ Error :: struct {
 make_error :: proc(code: Code, operation: Operation, native_code: u32 = 0) -> Error ---;
 
 /*
-	The portable `Error` for a platform error number. The numbers are Windows
-	system error codes; a number the table does not know is `Other`.
+	The portable `Error` for a platform error number: a Windows system error
+	code on Windows, an `errno` value on Linux. A number the table does not know
+	is `Other`.
 */
 from_native_code :: proc(native_code: u32, operation: Operation) -> Error ---;
 

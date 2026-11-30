@@ -1,0 +1,19 @@
+/
+true true true
+false false false
+false false
+0 0
+0
+a\b .
+a\b.txt a\b .txt
+c.txt b 0
+a/b . / /
+a /
+C:a . C:
+a/b/c.txt
+/x C:/x
+a/b a\/b
+a/b/c a/c ../c
+/c /a . .
+a\..\b x/c
+\\?\C:/path

@@ -160,11 +160,10 @@ build or the layout probe, gets the stack limit `lokec` was started with,
 not the larger one it sets itself.
 
 Linux is a target in progress ([Linux support plan](linux-support.md)). On
-Linux, `core:fs`, `core:process`, `core:os`'s environment, working directory
-and executable path, and `core:term`'s raw mode report `Unsupported`, and the
-local time zone is UTC, until their
-[backends](linux-support.md#5-standard-library-backends) land; `core:path`
-follows Windows' rules, and a panic prints no stack trace.
+Linux, `core:fs`, `core:process`, and `core:term`'s raw mode report
+`Unsupported`, and the local time zone is UTC, until their
+[backends](linux-support.md#5-standard-library-backends) land, and a panic
+prints no stack trace.
 
 ## Copy-cost diagnostics
 

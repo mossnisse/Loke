@@ -555,19 +555,15 @@ foreign libc {
 }
 
 @(private) EINTR :: i32(4);
-@(private) EPIPE :: i32(32);
 
 // A handle is the descriptor itself.
 @(private)
 standard_handle :: proc(descriptor: u32) -> int { return int(descriptor); }
 
-// The error the last call left, as `io` names it. linux-support.md "5. Standard
-// library backends": `core:io` has no table for `errno` yet, so only a closed
-// pipe has its own code.
+// The error the last call left, as `io` names it.
 @(private)
 errno_error :: proc(operation: io.Operation) -> io.Error {
-	native := rt_errno()^;
-	return io.make_error(.Broken_Pipe if native == EPIPE else .Other, operation, u32(native));
+	return io.from_native_code(u32(rt_errno()^), operation);
 }
 
 @(private)

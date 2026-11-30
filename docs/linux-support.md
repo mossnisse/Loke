@@ -49,7 +49,7 @@ Later work, each with the reason it waits:
 | 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Implemented and checked locally on Windows; awaiting its CI run |
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 5 | [Standard library backends](#5-standard-library-backends) | Next; `core:thread` done |
+| 5 | [Standard library backends](#5-standard-library-backends) | In progress; steps 1 to 5 and 7 implemented and tested locally on Windows and Linux |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Not started |
 | 7 | [Numerical certification](#7-numerical-certification) | Not started |
 | 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
@@ -407,23 +407,21 @@ the default paths fail without their changes. The Windows gate passes.
 ### 5. Standard library backends
 
 Until this milestone, the Linux arms milestone 3 added stand in: `core:fs` and
-`core:process` report every operation as `Unsupported`, as do `core:os`'s
-environment, working directory and executable path, and `core:term`'s raw
-mode (`Not_A_Terminal`); and the local time zone is UTC. `core:io` maps no
-`errno`, so `core:term`'s errors other than a closed pipe are `Other`. Each
-stub sits where its backend goes, behind the same private procedures as the
-Windows arm. `core:thread` is done: pthreads for threads, and a futex word for
-each lock and condition. The cases these stubs fail list `windows-amd64` in
-their `.targets`, or ask `has_backend`, until the backend lands.
+`core:process` report every operation as `Unsupported`, as does `core:term`'s
+raw mode (`Not_A_Terminal`); and the local time zone is UTC. Each stub sits
+where its backend goes, behind the same private procedures as the Windows arm.
+The cases these stubs fail list `windows-amd64` in their `.targets`, or ask
+`has_backend`, until the backend lands.
 
 Port one package at a time, starting with the dependencies other backends
 need. Keep each implementation behind the package's existing public contract.
 
-1. `core:io`'s error table for `errno`, used by the OS and filesystem APIs.
-2. `core:os` environment, working directory and `/proc/self/exe`.
+1. `core:io`'s error table for `errno`, used by the OS and filesystem APIs. Done.
+2. `core:os` environment, working directory and `/proc/self/exe`. Done.
 3. `core:time` clocks and sleep, and `core:random` entropy from `getrandom`. Done in milestone 3.
-4. `core:sync` parking and `core:math`'s system math bindings.
-5. `core:path`.
+4. `core:sync` parking and `core:math`'s system math bindings. Done; the math
+   bindings needed only milestone 3's `-lm`.
+5. `core:path`. Done.
 6. `core:fs`, including `Directory_Reader`. Move link creation for the
    [file-link fixture](../tests/os/file_links.loke) into host-side setup so
    it can run before `core:process` is ready. On Linux CI, create real
@@ -435,6 +433,18 @@ need. Keep each implementation behind the package's existing public contract.
    terminal restored on a signal.
 10. `core:time` zones: the local zone from the system's TZif files, without
     shipping zone data ([Named time zones](future-plans.md#named-time-zones)).
+
+**Done so far.** `io.from_native_code` maps `errno` by a second table with the
+Windows one's codes, and `core:term`'s Linux arm uses it. `core:os` calls
+glibc's `getenv`, `setenv` and `unsetenv` under a `pthread_rwlock_t` of its
+own, since `setenv` may reallocate the array `getenv` walks; `core:process`
+must take the same lock when it reads the environment to start a child.
+`core:path` has no volumes on Linux and only `/` separates, so `lib_path`
+stays a Windows case and `lib_path_posix` is its Linux counterpart. A
+`sync.Once` waiter sleeps on the state word itself as a futex, so a wake
+reaches only that `Once`'s waiters. `lib_process` and
+`lib_environment_shrink` run on both targets, with each target's error number
+and invalid path, and so does the empty-value environment test.
 
 **Check.** Each package's `-test` and `run/lib_*` cases pass on Linux.
 Build every example and run the existing driven cases. Exercise the

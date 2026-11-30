@@ -99,6 +99,18 @@ failed :: proc(outcome: Status(io.Error)) -> io.Error {
 	}
 }
 
+// A missing file, an executable of the wrong format, and a number the table
+// leaves as `Other`, as each target numbers them.
+when (LOKE_OS == .Windows) {
+	NATIVE_NOT_FOUND :: u32(203);
+	NATIVE_BAD_EXECUTABLE :: u32(193);
+	NATIVE_UNKNOWN :: u32(6);
+} else {
+	NATIVE_NOT_FOUND :: u32(2);
+	NATIVE_BAD_EXECUTABLE :: u32(8);
+	NATIVE_UNKNOWN :: u32(9);
+}
+
 main :: proc() {
 	static_assert(io.Reader(Short_Reader));
 	static_assert(io.Writer(Short_Writer));
@@ -213,9 +225,11 @@ main :: proc() {
 	// An error formats through its own package's `format`.
 	fmt.println(failure);
 	fmt.println(io.make_error(.Not_Found, .Open));
-	// One table turns a platform error number into a code, keeping the number.
-	fmt.println(io.from_native_code(203, .Environment));
-	fmt.println(io.code_of(io.from_native_code(193, .Spawn)), io.code_of(io.from_native_code(6, .Read)));
+	fmt.println(io.make_error(.Not_Found, .Environment, 203));
+	// One table turns the target's error number into a code, keeping the number.
+	missing := io.from_native_code(NATIVE_NOT_FOUND, .Environment);
+	fmt.println(io.code_of(missing), io.native_code_of(missing) == NATIVE_NOT_FOUND);
+	fmt.println(io.code_of(io.from_native_code(NATIVE_BAD_EXECUTABLE, .Spawn)), io.code_of(io.from_native_code(NATIVE_UNKNOWN, .Read)));
 
 	// And propagates with `or_return`.
 	fmt.println(!succeeded(propagate()));

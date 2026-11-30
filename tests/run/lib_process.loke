@@ -19,6 +19,21 @@ succeeded :: proc(outcome: Status(io.Error)) -> bool {
 	return false;
 }
 
+// A file named as a directory, and a path that is invalid as written, as each
+// target reports them.
+when (LOKE_OS == .Windows) {
+	NOT_A_DIRECTORY :: u32(267); // ERROR_DIRECTORY
+	// An incomplete extended UNC path.
+	INVALID_PATH :: "\\\\?\\UNC\\";
+} else {
+	NOT_A_DIRECTORY :: u32(20); // ENOTDIR
+	// A name longer than any file system's 255-byte limit: ENAMETOOLONG.
+	INVALID_PATH :: "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn" +
+		"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn" +
+		"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn" +
+		"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn";
+}
+
 main :: proc() {
 	name: string_view = "LOKE_STDLIB_OOM_CHECK_7E2C";
 	value: string_view =
@@ -124,15 +139,15 @@ main :: proc() {
 	switch (os.executable_path()) {
 	case .ok(exe):
 		fmt.println(exe.len() > 0, path.is_absolute(exe), path.base(exe).len() > 0);
-		// An existing file cannot be the working directory: ERROR_DIRECTORY.
+		// An existing file cannot be the working directory.
 		switch (os.set_working_directory(exe)) {
 		case .ok:  fmt.println(false);
-		case .err(error): fmt.println(io.is(error, .Invalid_Path), io.operation_of(error) == .Working_Directory, io.native_code_of(error) == 267);
+		case .err(error): fmt.println(io.is(error, .Invalid_Path), io.operation_of(error) == .Working_Directory, io.native_code_of(error) == NOT_A_DIRECTORY);
 		}
 	case .err(exe): fmt.println("exe failed");
 	}
-	// An incomplete extended UNC path keeps its path error and native code.
-	switch (os.set_working_directory("\\\\?\\UNC\\")) {
+	// A path the system rejects as a path keeps its path error and native code.
+	switch (os.set_working_directory(INVALID_PATH)) {
 	case .ok:  fmt.println(false);
 	case .err(error): fmt.println(io.is(error, .Invalid_Path), io.operation_of(error) == .Working_Directory, io.native_code_of(error) != 0);
 	}

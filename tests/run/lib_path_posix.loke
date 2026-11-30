@@ -1,0 +1,39 @@
+package main;
+
+import "core:fmt";
+import "core:path";
+
+// `core:path` under Linux's rules (standard-library "`core:path`"): `/` is the
+// only separator, `\` is part of a name, and there are no volumes, so nothing
+// that looks like a drive or a share is one. `lib_path` is the Windows case.
+
+main :: proc() {
+	fmt.println(path.separator());
+
+	fmt.println(path.is_absolute("/a/b"), path.is_absolute("/"), path.is_absolute("//a"));
+	fmt.println(path.is_absolute("a/b"), path.is_absolute(""), path.is_absolute("C:/a"));
+	fmt.println(path.is_absolute("\\a"), path.is_absolute("\\\\server\\share\\a"));
+
+	fmt.println(path.volume("C:/a").len(), path.volume("//server/share/a").len());
+	fmt.println(path.volume("\\\\?\\UNC\\server\\share").len());
+
+	// A backslash is an ordinary byte of an element.
+	fmt.println(path.base("a\\b"), path.directory("a\\b"));
+	fmt.println(path.base("dir/a\\b.txt"), path.stem("dir/a\\b.txt"), path.extension("dir/a\\b.txt"));
+
+	fmt.println(path.base("a/b/c.txt"), path.base("a/b/"), path.base("/").len());
+	fmt.println(path.directory("a/b/c.txt"), path.directory("c.txt"), path.directory("/a"), path.directory("/"));
+	fmt.println(path.directory("a//b"), path.directory("//b"));
+	// A name that begins like a drive is a name.
+	fmt.println(path.base("C:a"), path.directory("C:a"), path.directory("C:/a"));
+
+	fmt.println(path.join([]string_view{"a", "b", "c.txt"}));
+	fmt.println(path.join([]string_view{"/", "x"}), path.join([]string_view{"C:", "x"}));
+	fmt.println(path.join([]string_view{"a/", "//b/"}), path.join([]string_view{"a\\", "b"}));
+
+	fmt.println(path.clean("a//b/./c"), path.clean("a/b/../c"), path.clean("a/b/../../../c"));
+	fmt.println(path.clean("/a/b/../../../c"), path.clean("//a"), path.clean(""), path.clean("."));
+	fmt.println(path.clean("a\\..\\b"), path.clean("x/a\\b/../c"));
+	// Linux has no extended-length paths to keep verbatim.
+	fmt.println(path.clean("\\\\?\\C:/weird/../path"));
+}

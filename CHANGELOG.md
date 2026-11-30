@@ -307,9 +307,13 @@ checklist.
   for `-g`, and a runtime built for glibc. A directory's or an extensionless file's executable
   defaults to `<input>.out`, an executable ignores `SIGPIPE`, and `core:thread` runs on
   pthreads, binding them with glibc's own types, so a program may bind them too.
+  `io.from_native_code` maps `errno` values; `core:os` reads and changes the environment
+  through glibc, under a lock its own calls share, and the working directory, and reads the
+  executable's path from `/proc/self/exe`; `core:path` follows Linux's rules, with `/` the only
+  separator and no volumes; and a thread waiting on a `sync.Once` sleeps on a futex.
   `-target=windows-amd64|linux-amd64` names the target; only the host's own is supported, and
   another is refused before any file is written ([Targets](docs/compiler-guide.md#targets)).
-  Several bundled packages report `Unsupported` there for now
+  `core:fs`, `core:process`, and `core:term`'s raw mode report `Unsupported` there for now
   ([Linux support plan](docs/linux-support.md#5-standard-library-backends)).
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.

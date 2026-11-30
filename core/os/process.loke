@@ -9,13 +9,14 @@
 @(public)
 package os;
 
+import "core:cstrings";
 import "core:encoding/utf16";
 import "core:io";
 import "core:mem";
+import "core:strings";
 import "core:unsafe";
 
-// linux-support.md "5. Standard library backends": the other arm reports
-// `Unsupported` until this target has a backend.
+// Windows calls kernel32 in UTF-16, and Linux glibc in UTF-8.
 when (LOKE_OS == .Windows) {
 
 /**
@@ -166,12 +167,7 @@ from_last_error :: proc(operation: io.Operation) -> io.Error {
 // A validated environment variable name, encoded for the platform call.
 @(private)
 wide_environment_name :: proc(name: string_view) -> Result([dynamic]u16, io.Error) {
-	if (name.len() == 0) { return .err(io.make_error(.Invalid_Data, .Environment)); }
-	foreach (byte in name.bytes()) {
-		if (byte == 0 || byte == u8('=')) {
-			return .err(io.make_error(.Invalid_Data, .Environment));
-		}
-	}
+	check_environment_name(name) or_return;
 	return wide(name, .Environment);
 }
 
@@ -217,32 +213,186 @@ from_wide :: proc(
 get_environment :: proc(
 	name: string_view, allocator: Allocator = mem.default_allocator(),
 ) -> Result(Option(string), io.Error) {
-	return .err(io.make_error(.Unsupported, .Environment));
+	encoded := c_environment_name(name) or_return;
+	// The value stays in glibc's environment, which a change may free, so it is
+	// copied before the lock is released.
+	_ = rt_read_lock(rawptr(&environment_lock));
+	defer _ = rt_unlock(rawptr(&environment_lock));
+	switch (rt_getenv(encoded.view())) {
+	case .some(value): return .ok(.some(from_c(value, allocator, .Environment) or_return));
+	case .none: return .ok(.none);
+	}
 }
 
 /// A variable set to the empty string is present and empty.
 set_environment :: proc(name: string_view, value: string_view) -> Status(io.Error) {
-	return .err(io.make_error(.Unsupported, .Environment));
+	encoded_name := c_environment_name(name) or_return;
+	encoded_value := c_text(value, .Environment) or_return;
+	_ = rt_write_lock(rawptr(&environment_lock));
+	defer _ = rt_unlock(rawptr(&environment_lock));
+	if (rt_setenv(encoded_name.view(), encoded_value.view(), 1) != 0) {
+		return .err(errno_error(.Environment));
+	}
 }
 
 unset_environment :: proc(name: string_view) -> Status(io.Error) {
-	return .err(io.make_error(.Unsupported, .Environment));
+	encoded := c_environment_name(name) or_return;
+	_ = rt_write_lock(rawptr(&environment_lock));
+	defer _ = rt_unlock(rawptr(&environment_lock));
+	if (rt_unsetenv(encoded.view()) != 0) {
+		return .err(errno_error(.Environment));
+	}
 }
 
 working_directory :: proc(
 	allocator: Allocator = mem.default_allocator(),
 ) -> Result(string, io.Error) {
-	return .err(io.make_error(.Unsupported, .Working_Directory));
+	// `getcwd` fails with `ERANGE` when the buffer is too small, and another
+	// thread can change the directory between calls, so grow and retry.
+	small: [256]u8 = {};
+	heap: [dynamic]u8 = {};
+	bytes := small[mut :];
+	for (;;) {
+		switch (rt_getcwd(unsafe.raw_data(bytes), uint(bytes.len()))) {
+		case .some(found): return from_c(found, allocator, .Working_Directory);
+		case .none:
+		}
+		if (rt_errno()^ != ERANGE) { return .err(errno_error(.Working_Directory)); }
+		heap = byte_buffer(bytes.len() * 2, .Working_Directory) or_return;
+		bytes = heap[mut :];
+	}
 }
 
 set_working_directory :: proc(path: string_view) -> Status(io.Error) {
-	return .err(io.make_error(.Unsupported, .Working_Directory));
+	encoded := c_text(path, .Working_Directory) or_return;
+	if (rt_chdir(encoded.view()) != 0) {
+		return .err(errno_error(.Working_Directory));
+	}
 }
 
 executable_path :: proc(
 	allocator: Allocator = mem.default_allocator(),
 ) -> Result(string, io.Error) {
-	return .err(io.make_error(.Unsupported, .Executable_Path));
+	// `readlink` fills whatever it is given and does not terminate it, so, as
+	// with `GetModuleFileNameW`, only an answer shorter than the buffer is
+	// known to be whole.
+	small: [256]u8 = {};
+	heap: [dynamic]u8 = {};
+	bytes := small[mut :];
+	for (;;) {
+		count := rt_readlink("/proc/self/exe", unsafe.raw_data(bytes), uint(bytes.len()));
+		if (count < 0) {
+			return .err(errno_error(.Executable_Path));
+		}
+		if (count < bytes.len()) {
+			return copy_utf8(bytes[0:count], allocator, .Executable_Path);
+		}
+		if (bytes.len() * 2 > 65536) {
+			return .err(io.make_error(.Limit_Exceeded, .Executable_Path));
+		}
+		heap = byte_buffer(bytes.len() * 2, .Executable_Path) or_return;
+		bytes = heap[mut :];
+	}
 }
 
+// The bindings take glibc's own types, so a program binding the same symbols
+// as C declares them builds with this package.
+foreign import libc "system:c";
+
+@(private)
+foreign libc {
+	@(link_name="getenv")
+	rt_getenv :: proc "c" (name: cstring_view) -> Option(cstring_view) ---;
+	@(link_name="setenv")
+	rt_setenv :: proc "c" (name: cstring_view, value: cstring_view, overwrite: i32) -> i32 ---;
+	@(link_name="unsetenv")
+	rt_unsetenv :: proc "c" (name: cstring_view) -> i32 ---;
+	@(link_name="getcwd")
+	rt_getcwd :: proc "c" (buffer: [^]u8, size: uint) -> Option(cstring_view) ---;
+	@(link_name="chdir")
+	rt_chdir :: proc "c" (path: cstring_view) -> i32 ---;
+	@(link_name="readlink")
+	rt_readlink :: proc "c" (path: cstring_view, buffer: [^]u8, size: uint) -> int ---;
+	@(link_name="strlen")
+	rt_strlen :: proc "c" (text: cstring_view) -> uint ---;
+	@(link_name="pthread_rwlock_rdlock")
+	rt_read_lock :: proc "c" (lock: rawptr) -> i32 ---;
+	@(link_name="pthread_rwlock_wrlock")
+	rt_write_lock :: proc "c" (lock: rawptr) -> i32 ---;
+	@(link_name="pthread_rwlock_unlock")
+	rt_unlock :: proc "c" (lock: rawptr) -> i32 ---;
+	@(link_name="__errno_location")
+	rt_errno :: proc "c" () -> ^i32 ---;
+}
+
+@(private) ERANGE :: i32(34);
+
+// glibc's environment is one array that `setenv` may reallocate while `getenv`
+// walks it, so every access here holds this `pthread_rwlock_t`: reads share
+// it, changes take it alone. Its initializer is all zeros. C code in the same
+// process that changes the environment bypasses it, as it bypasses any other
+// language's lock.
+@(private, synchronized) environment_lock: [7]u64 = {};
+
+@(private)
+errno_error :: proc(operation: io.Operation) -> io.Error {
+	return io.from_native_code(u32(rt_errno()^), operation);
+}
+
+@(private)
+c_environment_name :: proc(name: string_view) -> Result(cstrings.C_String, io.Error) {
+	check_environment_name(name) or_return;
+	return c_text(name, .Environment);
+}
+
+// A zero-terminated copy for a C call. A zero inside the text would end it
+// early, so it is invalid data, as it is on Windows.
+@(private)
+c_text :: proc(text: string_view, operation: io.Operation) -> Result(cstrings.C_String, io.Error) {
+	switch (cstrings.from_string(text)) {
+	case .ok(encoded):
+		return move(encoded);
+	case .err(error):
+		code := io.Code.Out_Of_Memory if error == .Out_Of_Memory else io.Code.Invalid_Data;
+		return .err(io.make_error(code, operation));
+	}
+}
+
+// A heap buffer of `count` bytes for a read the stack buffer could not hold.
+@(private)
+byte_buffer :: proc(count: int, operation: io.Operation) -> Result([dynamic]u8, io.Error) {
+	switch (try_make([dynamic]u8, count, count, mem.default_allocator())) {
+	case .ok(made):
+		return move(made);
+	case .err:
+		return .err(io.make_error(.Out_Of_Memory, operation));
+	}
+}
+
+// A C string's bytes as an owning `string`.
+@(private)
+from_c :: proc(text: cstring_view, allocator: Allocator, operation: io.Operation) -> Result(string, io.Error) {
+	return copy_utf8(unsafe.raw_data(text)[0:int(rt_strlen(text))], allocator, operation);
+}
+
+// The library's contract is UTF-8, so bytes that are not are reported rather
+// than changed.
+@(private)
+copy_utf8 :: proc(bytes: []u8, allocator: Allocator, operation: io.Operation) -> Result(string, io.Error) {
+	text := string_view.from_utf8(bytes) or_return io.make_error(.Invalid_Data, operation);
+	return strings.try_copy(text, allocator) or_return io.from_allocator_error(operation);
+}
+
+}
+
+// All environment operations reject an empty name, `=`, or U+0000 before the
+// platform call.
+@(private)
+check_environment_name :: proc(name: string_view) -> Status(io.Error) {
+	if (name.len() == 0) { return .err(io.make_error(.Invalid_Data, .Environment)); }
+	foreach (byte in name.bytes()) {
+		if (byte == 0 || byte == u8('=')) {
+			return .err(io.make_error(.Invalid_Data, .Environment));
+		}
+	}
 }

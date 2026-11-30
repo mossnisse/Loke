@@ -12,12 +12,12 @@
 //
 // The compiler owns the operations whose ordering is part of the instruction,
 // and everything here is ordinary Loke over them and, for a thread waiting on
-// a `Once`, over kernel32's lock and condition variable, behind
-// `when (LOKE_OS == .Windows)` as in `core:time`. A constant at the caller
-// does not make an ordinary parameter constant inside this body, and the
-// intrinsics require a constant — so forwarding an ordering through a runtime
-// parameter would not compile, and a `$` one keeps it constant across the
-// boundary. The compiler lowers the memory model rather than verifying it.
+// a `Once`, over kernel32's lock and condition variable on Windows and a futex
+// on Linux, behind `when (LOKE_OS == .Windows)` as in `core:time`. A constant
+// at the caller does not make an ordinary parameter constant inside this body,
+// and the intrinsics require a constant — so forwarding an ordering through a
+// runtime parameter would not compile, and a `$` one keeps it constant across
+// the boundary. The compiler lowers the memory model rather than verifying it.
 @(public)
 package sync;
 
@@ -260,7 +260,7 @@ impl Once {
 	@(private)
 	settle :: proc(self: ^, finished: bool) {
 		settled := Once_State.Done if finished else Once_State.Poisoned;
-		if (self.state.exchange(settled, Memory_Order.Release) == .Parked) { wake_parked(); }
+		if (self.state.exchange(settled, Memory_Order.Release) == .Parked) { wake_parked(&self.state); }
 	}
 }
 
@@ -323,7 +323,7 @@ park :: proc(state: ^Atomic(Once_State)) {
 // waiter that saw `Parked` under it is already asleep, so the wake reaches it;
 // one that checks later sees the new state.
 @(private)
-wake_parked :: proc() {
+wake_parked :: proc(state: ^Atomic(Once_State)) {
 	rt_lock(rawptr(&wait_lock.value));
 	rt_unlock(rawptr(&wait_lock.value));
 	rt_wake_all(rawptr(&wait_wake.value));
@@ -331,12 +331,42 @@ wake_parked :: proc() {
 
 } else {
 
-// With no platform wait, a waiter spins on its reload and never parks.
-@(private)
-park :: proc(state: ^Atomic(Once_State)) {}
+// The state is itself the futex word, so each `Once` has its own wait and a
+// wake reaches only its waiters. The declaration matches `core:thread`'s.
+foreign import libc "system:c";
 
 @(private)
-wake_parked :: proc() {}
+foreign libc {
+	@(link_name="syscall")
+	rt_syscall :: proc "c" (number: int, @(c_vararg) args: ..) -> int ---;
+}
+
+@(private) SYS_FUTEX :: 202;
+@(private) FUTEX_WAIT_PRIVATE :: 128;
+@(private) FUTEX_WAKE_PRIVATE :: 129;
+
+// Marks the state `Parked`, so `settle` knows to wake, and sleeps while it stays
+// so. The kernel compares the word with `Parked` as it queues the thread, so a
+// `settle` that changed it first is seen and the call returns at once; one that
+// changes it after wakes the queued thread. A spurious wakeup or a signal only
+// checks again.
+@(private)
+park :: proc(state: ^Atomic(Once_State)) {
+	observed, marked := state.compare_exchange(
+		Once_State.Running, Once_State.Parked, Memory_Order.Acquire, Memory_Order.Acquire,
+	);
+	if (!marked && observed != .Parked) { return; }
+	for (state.load(Memory_Order.Acquire) == .Parked) {
+		_ = rt_syscall(SYS_FUTEX, rawptr(&state.value), FUTEX_WAIT_PRIVATE, int(Once_State.Parked), rawptr(nil));
+	}
+}
+
+// Called after the state's exchange, so every waiter it wakes finds the new
+// state.
+@(private)
+wake_parked :: proc(state: ^Atomic(Once_State)) {
+	_ = rt_syscall(SYS_FUTEX, rawptr(&state.value), FUTEX_WAKE_PRIVATE, 0x7FFFFFFF);
+}
 
 }
 

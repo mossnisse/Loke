@@ -2287,9 +2287,6 @@ process_arguments_reach_os_args :: proc(t: ^testing.T) {
 // parent to hand over an environment block, which the glob corpus cannot express.
 @(test)
 empty_environment_values_are_values :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:os environment") {
-		return
-	}
 	os.make_directory(TMP)
 	exe := fmt.tprintf("%s/os-environment.exe", TMP)
 	state, _, stderr, err := exec(

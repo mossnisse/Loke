@@ -9,6 +9,10 @@
 
 	Paths are UTF-8 `string_view`s. Results that own storage take an allocator,
 	like every other owning result in the library.
+
+	The rules are the target's. On Windows `\` and `/` both separate, and a path
+	may start with a drive or a UNC volume; on Linux only `/` separates, `\` is
+	an ordinary character, and there are no volumes.
 */
 // standard-library "`core:path`".
 @(public)
@@ -18,14 +22,16 @@ import "core:mem";
 import "core:strings";
 
 // design.md's rule for platform code: one file, `when` inside it, no per-target
-// source selection. `LOKE_OS` is a fixed `.Windows` today, so the other branch
-// exists and is never taken.
+// source selection.
 when (LOKE_OS == .Windows) {
 	@(private) SEPARATOR :: '\\';
 	@(private) ALTERNATE :: '/';
+	// Drives, UNC shares, and extended-length `\\?\` paths.
+	@(private) HAS_VOLUMES :: true;
 } else {
 	@(private) SEPARATOR :: '/';
 	@(private) ALTERNATE :: '/';
+	@(private) HAS_VOLUMES :: false;
 }
 
 separator :: proc() -> rune { return SEPARATOR; }
@@ -38,10 +44,14 @@ is_separator :: proc(value: u8) -> bool {
 /**
 	Whether the path names a location without needing a current directory *or* a
 	current drive. On Windows `C:\x` and `\\server\share\x` are absolute, while
-	`\x` (drive-relative) and `C:x` (directory-relative) are not.
+	`\x` (drive-relative) and `C:x` (directory-relative) are not. On Linux a path
+	is absolute when it starts with `/`.
 */
 // A distinction that only shows up in tests written for it.
 is_absolute :: proc(path: string_view) -> bool {
+	when (!HAS_VOLUMES) {
+		return path.len() > 0 && is_separator(path.bytes()[0]);
+	}
 	volume := volume_length(path);
 	if (volume == 0) { return false; }
 	rest := path.bytes()[volume:];
@@ -52,8 +62,8 @@ is_absolute :: proc(path: string_view) -> bool {
 
 /**
 	The leading volume, or "": `C:` for a drive path, `\\server\share` or
-	`\\?\UNC\server\share` for a UNC one. Nothing above it can be created,
-	removed, or walked, which is what a caller needs it for.
+	`\\?\UNC\server\share` for a UNC one, and always "" on Linux. Nothing above
+	it can be created, removed, or walked, which is what a caller needs it for.
 */
 volume :: proc(path: string_view) -> string_view {
 	return path[0:volume_length(path)];
@@ -62,6 +72,7 @@ volume :: proc(path: string_view) -> string_view {
 // The length of the leading drive or complete UNC volume, or zero.
 @(private)
 volume_length :: proc(path: string_view) -> int {
+	when (!HAS_VOLUMES) { return 0; }
 	bytes := path.bytes();
 	if (bytes.len() >= 2 && bytes[1] == u8(':') && is_drive_letter(bytes[0])) {
 		return 2;
@@ -245,14 +256,14 @@ join :: proc(
 	sizing a `mem.Arena` should budget a few times the result rather than exactly
 	it — a bump region reclaims a dropped temporary only at `free_all`.
 
-	An extended-length `\\?\` path is returned unchanged. Those exist
+	On Windows an extended-length `\\?\` path is returned unchanged. Those exist
 	precisely to bypass normalization — Windows passes them to the filesystem
 	verbatim — so rewriting one would be wrong.
 */
 // Recognizing its volume does not normalize the remaining elements
 // (standard-library "`core:path`").
 clean :: proc(path: string_view, allocator: Allocator = mem.default_allocator()) -> string {
-	if (strings.starts_with(path, "\\\\?\\")) {
+	if (HAS_VOLUMES && strings.starts_with(path, "\\\\?\\")) {
 		return strings.copy(path, allocator);
 	}
 	bytes := path.bytes();

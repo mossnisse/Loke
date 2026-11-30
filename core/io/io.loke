@@ -114,27 +114,62 @@ make_error :: proc(code: Code, operation: Operation, native_code: u32 = 0) -> Er
 }
 
 /**
-	The portable `Error` for a platform error number. The numbers are Windows
-	system error codes; a number the table does not know is `Other`.
+	The portable `Error` for a platform error number: a Windows system error
+	code on Windows, an `errno` value on Linux. A number the table does not know
+	is `Other`.
 */
 // The one table from a platform error number to a portable code, shared by
-// every package that calls the platform. Windows is the only backend so far.
+// every package that calls the platform.
 from_native_code :: proc(native_code: u32, operation: Operation) -> Error {
-	n := native_code;
-	code := Code.Other;
-	if (n == 2 || n == 3 || n == 203) { code = .Not_Found; }
-	else if (n == 5 || n == 19 || n == 32) { code = .Permission_Denied; }
-	else if (n == 80 || n == 183) { code = .Already_Exists; }
-	else if (n == 8 || n == 14) { code = .Out_Of_Memory; }
-	else if (n == 38) { code = .End_Of_Input; }
-	else if (n == 109 || n == 232) { code = .Broken_Pipe; }
-	else if (n == 112) { code = .Out_Of_Space; }
-	else if (n == 145) { code = .Directory_Not_Empty; }
-	else if (n == 123 || n == 161 || n == 206 || n == 267) { code = .Invalid_Path; }
-	else if (n == 193 || n == 216) { code = .Invalid_Data; }
-	else if (n == 995) { code = .Interrupted; }
-	else if (n == 1 || n == 50) { code = .Unsupported; }
-	return Error{code, native_code, operation};
+	return Error{native_error_code(native_code), native_code, operation};
+}
+
+when (LOKE_OS == .Windows) {
+
+@(private)
+native_error_code :: proc(n: u32) -> Code {
+	if (n == 2 || n == 3 || n == 203) { return .Not_Found; }
+	if (n == 5 || n == 19 || n == 32) { return .Permission_Denied; }
+	if (n == 80 || n == 183) { return .Already_Exists; }
+	if (n == 8 || n == 14) { return .Out_Of_Memory; }
+	if (n == 38) { return .End_Of_Input; }
+	if (n == 109 || n == 232) { return .Broken_Pipe; }
+	if (n == 112) { return .Out_Of_Space; }
+	if (n == 145) { return .Directory_Not_Empty; }
+	if (n == 123 || n == 161 || n == 206 || n == 267) { return .Invalid_Path; }
+	if (n == 193 || n == 216) { return .Invalid_Data; }
+	if (n == 995) { return .Interrupted; }
+	if (n == 1 || n == 50) { return .Unsupported; }
+	return .Other;
+}
+
+} else {
+
+// Linux's `errno` numbers, the same on every architecture it runs Loke on.
+// Each row is the counterpart of the Windows row above: a read-only file
+// system or a busy file is denied as a write-protected disk or a sharing
+// violation is, and a path that names a file where a directory is needed, or
+// is too long, or loops, is an invalid path as `ERROR_DIRECTORY` is.
+@(private)
+native_error_code :: proc(n: u32) -> Code {
+	if (n == 2 || n == 3) { return .Not_Found; }                // ENOENT, ESRCH
+	// EPERM, EACCES, EBUSY, ETXTBSY, EROFS
+	if (n == 1 || n == 13 || n == 16 || n == 26 || n == 30) { return .Permission_Denied; }
+	if (n == 17) { return .Already_Exists; }                    // EEXIST
+	if (n == 12) { return .Out_Of_Memory; }                     // ENOMEM
+	if (n == 32) { return .Broken_Pipe; }                       // EPIPE
+	if (n == 28 || n == 122) { return .Out_Of_Space; }          // ENOSPC, EDQUOT
+	if (n == 39) { return .Directory_Not_Empty; }               // ENOTEMPTY
+	// ENOTDIR, EISDIR, ENAMETOOLONG, ELOOP
+	if (n == 20 || n == 21 || n == 36 || n == 40) { return .Invalid_Path; }
+	if (n == 8 || n == 84) { return .Invalid_Data; }            // ENOEXEC, EILSEQ
+	if (n == 4) { return .Interrupted; }                        // EINTR
+	if (n == 11) { return .Would_Block; }                       // EAGAIN
+	if (n == 25) { return .Not_A_Terminal; }                    // ENOTTY
+	if (n == 38 || n == 95) { return .Unsupported; }            // ENOSYS, EOPNOTSUPP
+	return .Other;
+}
+
 }
 
 /**

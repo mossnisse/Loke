@@ -11,6 +11,10 @@
 
 	Paths are UTF-8 `string_view`s. Results that own storage take an allocator,
 	like every other owning result in the library.
+
+	The rules are the target's. On Windows `\` and `/` both separate, and a path
+	may start with a drive or a UNC volume; on Linux only `/` separates, `\` is
+	an ordinary character, and there are no volumes.
 */
 package path;
 
@@ -21,14 +25,15 @@ separator :: proc() -> rune ---;
 /*
 	Whether the path names a location without needing a current directory *or* a
 	current drive. On Windows `C:\x` and `\\server\share\x` are absolute, while
-	`\x` (drive-relative) and `C:x` (directory-relative) are not.
+	`\x` (drive-relative) and `C:x` (directory-relative) are not. On Linux a path
+	is absolute when it starts with `/`.
 */
 is_absolute :: proc(path: string_view) -> bool ---;
 
 /*
 	The leading volume, or "": `C:` for a drive path, `\\server\share` or
-	`\\?\UNC\server\share` for a UNC one. Nothing above it can be created,
-	removed, or walked, which is what a caller needs it for.
+	`\\?\UNC\server\share` for a UNC one, and always "" on Linux. Nothing above
+	it can be created, removed, or walked, which is what a caller needs it for.
 */
 // inferred: result borrows `path`
 volume :: proc(path: string_view) -> string_view ---;
@@ -81,7 +86,7 @@ join :: proc(
 	sizing a `mem.Arena` should budget a few times the result rather than exactly
 	it — a bump region reclaims a dropped temporary only at `free_all`.
 
-	An extended-length `\\?\` path is returned unchanged. Those exist
+	On Windows an extended-length `\\?\` path is returned unchanged. Those exist
 	precisely to bypass normalization — Windows passes them to the filesystem
 	verbatim — so rewriting one would be wrong.
 */

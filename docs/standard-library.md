@@ -304,11 +304,13 @@ native_code_of(error: Error) -> u32
 failure. Use `code_of`, `operation_of`, and `native_code_of` to inspect it.
 The constructors are public so callers can implement their own streams.
 
-`native_code` is zero without a platform error. `from_native_code` maps Windows
-system errors to normalized codes, preserving the native number; an unknown
-number becomes `Other`. `core:term` maps `ERROR_INVALID_HANDLE` (6) to
-`Not_A_Terminal`. `Closed` means a stream was closed before the call;
-`Unsupported` means a live stream does not support the requested direction.
+`native_code` is zero without a platform error. `from_native_code` maps the
+target's error numbers, Windows system errors or Linux `errno` values, to
+normalized codes, preserving the native number; an unknown number becomes
+`Other`. On Windows `core:term` maps `ERROR_INVALID_HANDLE` (6) to
+`Not_A_Terminal`; on Linux the table maps `ENOTTY` to it. `Closed` means a
+stream was closed before the call; `Unsupported` means a live stream does not
+support the requested direction.
 
 Fallible operations in `core:io`, `core:fs`, `core:term`, and `core:os` convert
 allocation failures to `io.Error` with code `Out_Of_Memory`, destroying partial
@@ -3680,14 +3682,16 @@ supplies, and none after a bare drive volume such as `C:`. A part of separators
 alone adds no boundary of its own, and separators that end the last part are
 kept as written.
 
-The result follows target-platform path rules. `clean` removes redundant
+The result follows target-platform path rules. On Linux `/` is the only
+separator, `\` is an ordinary byte of a name, no path has a volume, and a path
+is absolute when it starts with `/`. `clean` removes redundant
 separators and lexical `.`/`..` elements but does not resolve symlinks or access
 the filesystem. Resolving a path against the filesystem is planned as
 `fs.absolute` and `fs.canonicalize`, which will return an I/O error; neither
 exists yet.
 
-`clean` returns an extended-length path unchanged because Windows uses it to
-bypass normalization. There is no automatic long-path prefixing.
+On Windows, `clean` returns an extended-length path unchanged because Windows
+uses it to bypass normalization. There is no automatic long-path prefixing.
 
 ## `core:term`
 
@@ -3845,7 +3849,8 @@ environment operations reject such names as `Invalid_Data`, with operation
 A value or path passed in containing U+0000 is invalid data as well.
 `set_working_directory` given an existing file returns `Invalid_Path`,
 preserving the native error number. In Windows process and
-filesystem calls, path errors 123, 161, 206, and 267 all have that code.
+filesystem calls, path errors 123, 161, 206, and 267 all have that code; on
+Linux, `ENOTDIR`, `EISDIR`, `ENAMETOOLONG`, and `ELOOP` do.
 Starting another process is [`core:process`](#coreprocess).
 
 ### `os.Args`
