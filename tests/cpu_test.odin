@@ -57,6 +57,9 @@ UNSUPPORTED_CPU :: "loke: this processor does not support "
 
 @(test)
 cpu_levels_compute_what_baseline_does :: proc(t: ^testing.T) {
+	if !builds_executables(t) {
+		return
+	}
 	dir := fmt.tprintf("%s/cpu", TMP)
 	os.make_directory(TMP)
 	os.make_directory(dir)
@@ -218,6 +221,9 @@ object_checks_its_cpu_level_before_the_host :: proc(t: ^testing.T) {
 // computes the same bits, `core:math/repro`'s functions included.
 @(test)
 dispatched_procedures_compute_what_their_copies_do :: proc(t: ^testing.T) {
+	if !builds_executables(t) {
+		return
+	}
 	dir := fmt.tprintf("%s/cpu", TMP)
 	os.make_directory(TMP)
 	os.make_directory(dir)
@@ -304,7 +310,7 @@ without_dispatch_cap :: proc(env: []string) -> []string {
 @(test)
 object_code_keeps_each_level_where_it_may_run :: proc(t: ^testing.T) {
 	clang, _, found := host_toolchain()
-	objdump, _ := filepath.join({filepath.dir(clang), "llvm-objdump.exe"}, context.temp_allocator)
+	objdump, _ := filepath.join({filepath.dir(clang), "llvm-objdump" + HOST_EXE}, context.temp_allocator)
 	if !found || !os.exists(objdump) {
 		skipped_capability(t, "no llvm-objdump beside clang, so no object code is disassembled")
 		return

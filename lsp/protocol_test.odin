@@ -77,6 +77,12 @@ file_uris_and_paths_round_trip :: proc(t: ^testing.T) {
 	unc := path_to_uri("//server/share/a.loke")
 	defer delete(unc)
 	testing.expect_value(t, unc, "file://server/share/a.loke")
+	rooted := path_to_uri("/home/me/a b.loke")
+	defer delete(rooted)
+	testing.expect_value(t, rooted, "file:///home/me/a%20b.loke")
+	back, ok := uri_to_path(rooted)
+	defer delete(back)
+	testing.expect(t, ok && back == "/home/me/a b.loke")
 }
 
 @(test)

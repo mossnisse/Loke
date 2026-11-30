@@ -51,6 +51,9 @@ Tutorial_Program :: struct {
 
 @(test)
 tutorials_compile_and_run :: proc(t: ^testing.T) {
+	if !builds_executables(t) {
+		return
+	}
 	root := fmt.tprintf("%s/tutorials", TMP)
 	os.make_directory(TMP)
 	remove_tree(root)

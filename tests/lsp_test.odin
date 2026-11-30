@@ -9,12 +9,11 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import win32 "core:sys/windows"
 import "core:testing"
 import "core:thread"
 import "core:time"
 
-LOKE_LSP_DEFAULT :: "loke-lsp.exe"
+LOKE_LSP_DEFAULT :: "loke-lsp" + HOST_EXE
 
 @(private = "file")
 lsp_path :: proc() -> string {
@@ -24,7 +23,7 @@ lsp_path :: proc() -> string {
 	return launch_path(LOKE_LSP_DEFAULT)
 }
 
-// As for `lokec.exe`: the server compiles in all of `src`, so a compiler edit
+// As for `lokec`: the server compiles in all of `src`, so a compiler edit
 // makes it stale as well as its own.
 @(test)
 lsp_binary_is_current :: proc(t: ^testing.T) {
@@ -33,7 +32,7 @@ lsp_binary_is_current :: proc(t: ^testing.T) {
 	}
 	server := lsp_path()
 	info, err := os.stat(server, context.temp_allocator)
-	if !testing.expectf(t, err == nil, "cannot stat %s; build it with `odin build lsp -out:loke-lsp.exe` or set LOKE_LSP=<path>", server) {
+	if !testing.expectf(t, err == nil, "cannot stat %s; build it with `odin build lsp -out:%s` or set LOKE_LSP=<path>", server, LOKE_LSP_DEFAULT) {
 		return
 	}
 	built := time.time_to_unix_nano(info.modification_time)
@@ -74,10 +73,9 @@ lsp_start :: proc(p: ^Lsp_Process, t: ^testing.T, command: []string = nil, deadl
 		os.close(stdin_w)
 		return false
 	}
-	// Pipes are created inheritable. A server holding a copy of its own stdin's
-	// write end would never see the input end.
-	win32.SetHandleInformation(win32.HANDLE(os.fd(stdin_w)), win32.HANDLE_FLAG_INHERIT, 0)
-	win32.SetHandleInformation(win32.HANDLE(os.fd(stdout_r)), win32.HANDLE_FLAG_INHERIT, 0)
+	keep_from_child(stdin_w)
+	keep_from_child(stdout_r)
+	survive_broken_pipes()
 	process, err := os.process_start(os.Process_Desc{command = launch, stdin = stdin_r, stdout = stdout_w})
 	// The child has its own copies of these ends.
 	os.close(stdin_r)
@@ -92,7 +90,7 @@ lsp_start :: proc(p: ^Lsp_Process, t: ^testing.T, command: []string = nil, deadl
 	// whole conversation independently, so even that write ends at the deadline.
 	remaining := max(deadline - time.tick_since(started), 0)
 	p.watchdog = thread.create_and_start_with_poly_data2(p, remaining, proc(watched: ^Lsp_Process, limit: time.Duration) {
-		if win32.WaitForSingleObject(win32.HANDLE(watched.process.handle), u32(limit / time.Millisecond)) == win32.WAIT_TIMEOUT {
+		if !exits_within(watched.process, limit) {
 			watched.timed_out = true
 			_ = os.process_kill(watched.process)
 		}
@@ -118,7 +116,7 @@ lsp_finish :: proc(p: ^Lsp_Process, end_input := false) -> (exit_code: int, exit
 		os.close(p.input)
 		p.input = nil
 	}
-	stopped := win32.WaitForSingleObject(win32.HANDLE(p.process.handle), 30_000) == win32.WAIT_OBJECT_0
+	stopped := exits_within(p.process, 30 * time.Second)
 	if !stopped {
 		_ = os.process_kill(p.process)
 	}
@@ -181,6 +179,14 @@ lsp_receive :: proc(p: ^Lsp_Process, timeout: time.Duration = 60 * time.Second) 
 	}
 }
 
+// The URI an editor sends for an absolute path: `file:///C:/a` on Windows,
+// `file:///home/a` on Linux. These paths need no escaping.
+@(private = "file")
+file_uri :: proc(path: string) -> string {
+	slashed, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	return strings.concatenate({"file://", "" if strings.has_prefix(slashed, "/") else "/", slashed}, context.temp_allocator)
+}
+
 @(private = "file")
 json_quoted :: proc(text: string) -> string {
 	data, _ := json.marshal(text, allocator = context.temp_allocator)
@@ -193,12 +199,12 @@ json_quoted :: proc(text: string) -> string {
 lsp_deadline_unblocks_a_full_input_pipe :: proc(t: ^testing.T) {
 	p: Lsp_Process
 	started := time.tick_now()
-	if !lsp_start(&p, t, {"cmd.exe", "/d", "/c", "echo ready& for /l %i in (0,0,1) do @rem"}, 3 * time.Second) { return }
+	if !lsp_start(&p, t, STALLED_CHILD, 3 * time.Second) { return }
 	defer lsp_destroy(&p)
 	ready: [64]byte
 	count, read_err := os.read(p.output, ready[:])
 	if !testing.expectf(t, read_err == nil && strings.contains(string(ready[:count]), "ready"), "the stalled child did not start: %v", read_err) { return }
-	message := make([]byte, 64 * 1024, context.temp_allocator)
+	message := make([]byte, 1024 * 1024, context.temp_allocator) // past a Linux pipe's 64 KiB
 	written, write_err := os.write(p.input, message)
 	code, exited := lsp_finish(&p)
 	testing.expectf(t, write_err != nil && written < len(message), "a child that never reads accepted %d bytes: %v", written, write_err)
@@ -212,9 +218,7 @@ lsp_publishes_diagnostics_and_exits_cleanly :: proc(t: ^testing.T) {
 	remove_tree(root)
 	if !testing.expect(t, os.make_directory_all(root) == nil) { return }
 	defer remove_tree(root)
-	absolute := os.get_absolute_path(root, context.temp_allocator) or_else root
-	path, _ := strings.replace_all(join_path({absolute, "main.loke"}, context.temp_allocator), "\\", "/", context.temp_allocator)
-	uri := fmt.tprintf("file:///%s", path)
+	uri := file_uri(absolute(fmt.tprintf("%s/main.loke", root)))
 
 	p: Lsp_Process
 	if !lsp_start(&p, t) { return }
@@ -288,9 +292,7 @@ lsp_rapid_edits_end_with_the_final_text :: proc(t: ^testing.T) {
 	remove_tree(root)
 	if !testing.expect(t, os.make_directory_all(root) == nil) { return }
 	defer remove_tree(root)
-	absolute := os.get_absolute_path(root, context.temp_allocator) or_else root
-	path, _ := strings.replace_all(join_path({absolute, "main.loke"}, context.temp_allocator), "\\", "/", context.temp_allocator)
-	uri := fmt.tprintf("file:///%s", path)
+	uri := file_uri(absolute(fmt.tprintf("%s/main.loke", root)))
 
 	p: Lsp_Process
 	if !lsp_start(&p, t) { return }
@@ -403,9 +405,7 @@ lsp_formats_and_documents_like_lokec :: proc(t: ^testing.T) {
 	documented, _, doc_stderr, doc_err := exec(os.Process_Desc{command = []string{compiler_path(), fmt.tprintf("%s/shapes", root), "-api"}}, context.allocator)
 	if !testing.expectf(t, doc_err == nil && documented.exit_code == 0, "-api failed:\n%s", string(doc_stderr)) { return }
 	page, _ := os.read_entire_file(fmt.tprintf("%s/shapes/api.loki", root), context.temp_allocator)
-	absolute := os.get_absolute_path(source, context.temp_allocator) or_else source
-	path, _ := strings.replace_all(absolute, "\\", "/", context.temp_allocator)
-	uri := fmt.tprintf("file:///%s", path)
+	uri := file_uri(absolute(source))
 
 	p: Lsp_Process
 	if !lsp_start(&p, t) { return }

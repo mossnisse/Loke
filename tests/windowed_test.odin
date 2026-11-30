@@ -1,3 +1,4 @@
+#+build windows
 // compiler-guide.md "Windowed programs": what `@(subsystem="windows")` links, and
 // where a windowed process's standard error goes when it has none.
 package tests
@@ -5,7 +6,6 @@ package tests
 import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
-import "core:path/filepath"
 import "core:strings"
 import win "core:sys/windows"
 import "core:testing"
@@ -225,7 +225,7 @@ a_windowed_process_without_standard_error_reports_to_the_debugger :: proc(t: ^te
 	if !build_windowed(t, "tests/windowed/windowed.loke", windowed) {
 		return
 	}
-	path, _ := filepath.abs(windowed, context.temp_allocator)
+	path := absolute(windowed)
 	long_start := strings.concatenate({"x", strings.repeat("ö", 255, context.temp_allocator)}, context.temp_allocator)
 	long_end := strings.repeat("ö", 45, context.temp_allocator)
 	cases := []struct{argument: string, exit_code: u32, sent: string} {
@@ -257,7 +257,7 @@ a_windowed_panic_trace_reaches_the_debugger :: proc(t: ^testing.T) {
 	if !build_windowed(t, "tests/windowed/windowed.loke", windowed, "-g") {
 		return
 	}
-	path, _ := filepath.abs(windowed, context.temp_allocator)
+	path := absolute(windowed)
 	exit_code, sent, err := run_debugged(path, "panic")
 	if !testing.expectf(t, err == nil, "%s panic: debugger run failed: %v", path, err) {
 		return
@@ -278,7 +278,7 @@ debugger_deadline_ends_a_process_sending_events :: proc(t: ^testing.T) {
 	if !build_windowed(t, "tests/windowed/windowed.loke", windowed) {
 		return
 	}
-	path, _ := filepath.abs(windowed, context.temp_allocator)
+	path := absolute(windowed)
 	// The deadline counts from the launch, and how long a fresh executable takes
 	// to start on a busy integration worker has no bound worth waiting out every
 	// time. A run that ended before the program reached its loop shows nothing

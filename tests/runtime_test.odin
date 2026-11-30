@@ -342,7 +342,7 @@ runtime_cache_follows_build_inputs :: proc(t: ^testing.T) {
 
 	// A clang found on PATH has no path to stamp as written, but an upgrade
 	// still has to change the set.
-	on_path := with_env(with_env(inherited, "LOKE_CLANG", "clang"), "PATH", fmt.tprintf("%s;%s", filepath.dir(clang), os.get_env("PATH", context.temp_allocator)))
+	on_path := with_env(with_env(inherited, "LOKE_CLANG", "clang"), "PATH", fmt.tprintf("%s%r%s", filepath.dir(clang), filepath.LIST_SEPARATOR, os.get_env("PATH", context.temp_allocator)))
 	link_all(t, compiler, root, on_path, 1)
 	if !testing.expectf(t, len(sets(root)) == 6, "a clang on PATH did not get a set of its own; %s", cache_state(root)) {
 		return

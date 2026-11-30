@@ -45,8 +45,8 @@ Later work, each with the reason it waits:
 | # | Milestone | Status |
 | --- | --- | --- |
 | 0 | [Host port](#0-host-port) | Implemented and tested locally on Linux |
-| 1 | [Linux CI and a compiling test harness](#1-linux-ci-and-a-compiling-test-harness) | Next |
-| 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Not started |
+| 1 | [Linux CI and a compiling test harness](#1-linux-ci-and-a-compiling-test-harness) | Implemented and tested locally on Linux; awaiting its CI run |
+| 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Next |
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Not started |
 | 4 | [Executables](#4-executables) | Not started |
 | 5 | [Standard library backends](#5-standard-library-backends) | Not started |
@@ -199,6 +199,21 @@ Lock in milestone 0 before building on it.
 
 **Check:** on Linux, CI runs both unit suites and the integration tests that
 need no Linux target.
+
+**Implemented.** CI's `linux` job builds both binaries and runs the three
+suites. A test that links a program returns early on Linux through
+`builds_executables` in [corpus_test.odin](../tests/corpus_test.odin); its 32
+callers are the list milestone 4 works through. Host pieces of the harness
+live in `_windows.odin` and `_linux.odin` files, and `HOST_EXE` and
+`POWERSHELL` name the host's tools. The language server harness catches
+`SIGPIPE` with a handler, not `SIG_IGN`, so the programs it starts keep the
+default that milestone 4's decision concerns. Two compiler faults surfaced: the language
+server spelled `/home/a` as `file:////home/a`, and a runtime directory Linux
+would not list was reported missing, since Odin's `stat` opens the path there.
+
+**Local result.** Under WSL, on the native file system, the 251 compiler and
+48 language server unit tests and 120 integration tests passed; the
+integration run takes under a minute.
 
 ### 2. Target boundary on Windows
 

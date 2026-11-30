@@ -35,15 +35,16 @@ uri_to_path :: proc(uri: string, allocator := context.allocator) -> (string, boo
 	return strings.clone(decoded, allocator), true
 }
 
-// The `file:` URI for an absolute path, either separator. Only unreserved
+// The `file:` URI for an absolute path, either separator: a drive path, a
+// rooted POSIX path, or a UNC path. Only unreserved
 // characters, `/`, and a drive's `:` are left unescaped.
 path_to_uri :: proc(path: string, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	slashed, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
-	if strings.has_prefix(slashed, "//") {
-		strings.write_string(&b, "file:")
-	} else {
-		strings.write_string(&b, "file:///")
+	switch {
+	case strings.has_prefix(slashed, "//"): strings.write_string(&b, "file:")
+	case strings.has_prefix(slashed, "/"):  strings.write_string(&b, "file://")
+	case:                                   strings.write_string(&b, "file:///")
 	}
 	for i in 0 ..< len(slashed) {
 		ch := slashed[i]

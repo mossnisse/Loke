@@ -121,8 +121,10 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 	runtime_dir := custom_runtime ? opts.runtime_dir : install_component("runtime")
 	sources, listing := runtime_sources(runtime_dir)
 	if len(sources) == 0 {
+		// Asked of the listing: on Linux, `os.is_dir` opens the directory, so
+		// one this account may not read would seem not to exist.
 		reason := "the directory holds no `.c` files"
-		if !os.is_dir(runtime_dir) {
+		if listing == .Not_Exist {
 			reason = "the directory does not exist; pass `-runtime=<dir>`"
 		} else if listing != nil {
 			reason = fmt.tprintf("the directory cannot be listed: %s", os.error_string(listing))

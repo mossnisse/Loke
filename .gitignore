@@ -5,3 +5,9 @@ tests/tmp/
 *.obj
 *.ilk
 runtime/prebuilt/
+# Linux builds: the binaries, the test runners, and objects.
+/lokec
+/loke-lsp
+/lsp-tests
+*.bin
+*.o

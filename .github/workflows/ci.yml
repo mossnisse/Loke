@@ -1,6 +1,7 @@
 # The whole gate, test-all.ps1 -Full -RequireTools, on Windows x64. The runner image
 # already has LLVM, MSVC, and the Windows SDK where lokec looks for them; Odin
-# and nasm are installed here.
+# and nasm are installed here. A second job runs what the Linux port has made
+# pass so far.
 name: CI
 
 on:
@@ -63,3 +64,46 @@ jobs:
         with:
           name: perf
           path: perf.json
+
+  # The Linux port as far as it goes (linux-support.md "Where the port stands"):
+  # both binaries build, both unit suites pass, and so do the integration tests
+  # that need no Linux target. The compiler still emits Windows IR here.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Odin dev-2026-10
+        run: |
+          curl -fsSL https://github.com/odin-lang/Odin/releases/download/dev-2026-10/odin-linux-amd64-dev-2026-10.tar.gz -o "$RUNNER_TEMP/odin.tar.gz"
+          mkdir "$RUNNER_TEMP/odin"
+          tar -xzf "$RUNNER_TEMP/odin.tar.gz" -C "$RUNNER_TEMP/odin"
+          odin=$(find "$RUNNER_TEMP/odin" -name odin -type f -perm -u+x | head -n 1)
+          dirname "$odin" >> "$GITHUB_PATH"
+          "$odin" version
+
+      # Odin links through clang; lld and nasm are for the port's later steps.
+      - name: Install Clang 22, lld and nasm
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+          sudo bash "$RUNNER_TEMP/llvm.sh" 22
+          sudo apt-get install -y lld-22 nasm
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+          /usr/lib/llvm-22/bin/clang --version
+
+      - name: Compiler unit tests
+        run: odin test src -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet-unused -vet-shadowing -vet-packages:lokec
+
+      - name: Build lokec and loke-lsp
+        run: |
+          odin build src -out:lokec -vet-unused -vet-shadowing -o:minimal
+          odin build lsp -out:loke-lsp -vet-unused -vet-shadowing -o:minimal
+
+      # The test binary stays in the repository: it finds the bundled libraries
+      # from where it runs.
+      - name: Language server unit tests
+        run: odin test lsp -out:lsp-tests -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet-unused -vet-shadowing -vet-packages:lsp
+
+      - name: Integration tests
+        run: odin test tests -define:ODIN_TEST_TRACK_MEMORY=false -vet-unused -vet-shadowing -vet-packages:tests

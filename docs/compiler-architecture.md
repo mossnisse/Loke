@@ -1547,6 +1547,14 @@ by `LOKE_CDB`). Missing capabilities
 are reported as skips. `-RequireTools`, or `LOKE_TEST_REQUIRE_TOOLS=1`, turns
 those skips into failures; CI uses both switches.
 
+CI also builds both binaries on Linux and runs the unit suites and integration
+tests there. Until the compiler links Linux programs
+([Linux support plan](linux-support.md#4-executables)), a test that needs one
+returns early through `builds_executables` in `tests/corpus_test.odin`, logging
+why. That is a platform gap, not a missing tool, so `-RequireTools` leaves it
+alone. A host-specific piece of the harness lives in a `_windows.odin` or
+`_linux.odin` file beside the test that uses it.
+
 Unit tests live beside the compiler implementation in `src/*_test.odin`.
 `session_test.odin` and `incremental_test.odin` compare diagnostics, semantic
 registries, and IR with fresh batch checks, and verify invalidation and memory
