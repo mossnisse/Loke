@@ -558,6 +558,8 @@ The steps are in priority order, and each is usable without the next.
 **Phase 5.** Preserve Windows x64 behavior while isolating target decisions,
 then add Linux and macOS. Target support is explicit and distinct from the
 host running the compiler. This work can overlap phases 3 and 4.
+[linux-support.md](linux-support.md) holds the Linux port's inventory,
+milestones, and open decisions.
 
 Implementation order:
 

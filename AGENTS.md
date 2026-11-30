@@ -18,6 +18,7 @@ short: link to detailed guidance rather than repeat it.
 | Where the compiler disagrees with the spec | [known-gaps.md](docs/known-gaps.md) |
 | Standard library design and APIs | [standard-library.md](docs/standard-library.md) |
 | Later work | [future-plans.md](docs/future-plans.md) |
+| The Linux port: order of work and status | [linux-support.md](docs/linux-support.md) |
 | What each release changed | [CHANGELOG.md](CHANGELOG.md) |
 | What a version promises, and how to release | [releasing.md](docs/releasing.md) |
 
