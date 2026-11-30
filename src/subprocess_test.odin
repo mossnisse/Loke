@@ -3,30 +3,21 @@ package lokec
 import "core:os"
 import "core:strings"
 import "core:sync"
-import win "core:sys/windows"
 import "core:testing"
 import "core:thread"
 import "core:time"
 
 import "subprocess"
 
-foreign import kernel32_handles "system:Kernel32.lib"
-
-@(default_calling_convention = "system")
-foreign kernel32_handles {
-	GetProcessHandleCount :: proc(process: win.HANDLE, count: ^win.DWORD) -> win.BOOL ---
-}
-
-// Held by each test here for its whole run: one counts the process's handles,
-// and another's pipe must reach only the children it starts itself.
-@(private = "file")
-launching: sync.Mutex
+// Held by each subprocess test for its whole run: one counts the process's
+// handles, and another's pipe must reach only the children it starts itself.
+subprocess_launching: sync.Mutex
 
 @(private = "file")
-open_handle_count :: proc() -> int {
-	count: win.DWORD
-	GetProcessHandleCount(win.GetCurrentProcess(), &count)
-	return int(count)
+shell :: proc(script: string) -> os.Process_Desc {
+	command := make([]string, 3, context.temp_allocator)
+	command[0], command[1], command[2] = SUBPROCESS_SHELL, SUBPROCESS_SHELL_FLAG, script
+	return {command = command}
 }
 
 // `subprocess.run` releases the process handle it waited on, and the thread
@@ -36,12 +27,12 @@ open_handle_count :: proc() -> int {
 // `core:os` start leaks.
 @(test)
 subprocess_run_releases_the_process_handle :: proc(t: ^testing.T) {
-	sync.mutex_guard(&launching)
+	sync.mutex_guard(&subprocess_launching)
 	RUNS :: 32
-	child := os.Process_Desc{command = {"cmd.exe", "/c", "exit 0"}}
+	child := shell("exit 0")
 	// The first launch may open handles that stay for the process's life.
 	_, _, _, warm_err := subprocess.run(child, context.temp_allocator)
-	if !testing.expectf(t, warm_err == nil, "cannot launch cmd.exe: %v", warm_err) {
+	if !testing.expectf(t, warm_err == nil, "cannot launch the shell: %v", warm_err) {
 		return
 	}
 	before := open_handle_count()
@@ -55,20 +46,18 @@ subprocess_run_releases_the_process_handle :: proc(t: ^testing.T) {
 // A child still running at its deadline is ended with every process it
 // started, so a stalled test fails promptly instead of hanging its harness, and
 // what it wrote before then is kept. Here the child waits on a grandchild,
-// `ping`, and both hold, as their stdin, the writing end of a pipe of the
-// test's own: only when the grandchild is gone too does its reader see an end.
+// and both hold, as their stdin, the writing end of a pipe of the test's own:
+// only when the grandchild is gone too does its reader see an end.
 @(test)
 subprocess_run_ends_the_tree_at_its_deadline :: proc(t: ^testing.T) {
-	sync.mutex_guard(&launching)
+	sync.mutex_guard(&subprocess_launching)
 	witness_r, witness_w, pipe_err := os.pipe()
 	if !testing.expectf(t, pipe_err == nil, "cannot make a pipe: %v", pipe_err) {
 		return
 	}
 	defer os.close(witness_r)
-	child := os.Process_Desc {
-		command = {"cmd.exe", "/c", "echo begun& ping -n 60 127.0.0.1 >nul"},
-		stdin   = witness_w,
-	}
+	child := shell(SUBPROCESS_WAITS_ON_A_CHILD)
+	child.stdin = witness_w
 	started := time.tick_now()
 	state, stdout, err := run_until_it_writes(child, "begun")
 	os.close(witness_w)
@@ -84,7 +73,7 @@ subprocess_run_ends_the_tree_at_its_deadline :: proc(t: ^testing.T) {
 // was not given, reaches its end while the child runs.
 @(test)
 subprocess_run_passes_a_child_only_its_stdio :: proc(t: ^testing.T) {
-	sync.mutex_guard(&launching)
+	sync.mutex_guard(&subprocess_launching)
 	witness_r, witness_w, pipe_err := os.pipe()
 	if !testing.expectf(t, pipe_err == nil, "cannot make a pipe: %v", pipe_err) {
 		return
@@ -100,7 +89,7 @@ subprocess_run_passes_a_child_only_its_stdio :: proc(t: ^testing.T) {
 		os.close(check.witness_w)
 		check.ended = sees_its_end(check.witness_r, time.Second)
 	})
-	_, _, _, err := subprocess.run(os.Process_Desc{command = {"cmd.exe", "/c", "ping -n 3 127.0.0.1 >nul"}}, context.temp_allocator)
+	_, _, _, err := subprocess.run(shell(SUBPROCESS_LIVES_TWO_SECONDS), context.temp_allocator)
 	thread.join(checker)
 	thread.destroy(checker)
 	testing.expectf(t, err == nil, "cannot run the child: %v", err)
@@ -109,7 +98,7 @@ subprocess_run_passes_a_child_only_its_stdio :: proc(t: ^testing.T) {
 
 // Runs `child` to a deadline, longer each time until it has written `first`: a
 // short one keeps these tests quick, but the deadline counts the child's start,
-// which on a loaded machine can take cmd.exe longer than that.
+// which on a loaded machine can take the shell longer than that.
 @(private = "file")
 run_until_it_writes :: proc(child: os.Process_Desc, first: string) -> (state: os.Process_State, stdout: []byte, err: os.Error) {
 	deadlines := [?]time.Duration{500 * time.Millisecond, 2 * time.Second, 8 * time.Second}
@@ -143,13 +132,13 @@ sees_its_end :: proc(pipe: ^os.File, limit: time.Duration) -> bool {
 // pass as one that succeeded.
 @(test)
 subprocess_run_reports_a_failed_wait :: proc(t: ^testing.T) {
-	sync.mutex_guard(&launching)
+	sync.mutex_guard(&subprocess_launching)
 	subprocess.wait_override = proc(process: os.Process, _: time.Duration) -> (os.Process_State, os.Error) {
 		_, _ = os.process_wait(process)
 		return {}, os.General_Error.Invalid_Command
 	}
 	defer subprocess.wait_override = nil
-	child := os.Process_Desc{command = {"cmd.exe", "/c", "exit 3"}}
+	child := shell("exit 3")
 	_, _, _, err := subprocess.run(child, context.temp_allocator)
 	testing.expectf(t, err == os.General_Error.Invalid_Command, "a failed wait was reported as %v", err)
 }
@@ -158,32 +147,11 @@ subprocess_run_reports_a_failed_wait :: proc(t: ^testing.T) {
 // found empty.
 @(test)
 subprocess_run_keeps_its_deadline_while_the_child_writes :: proc(t: ^testing.T) {
-	sync.mutex_guard(&launching)
-	child := os.Process_Desc{command = {"cmd.exe", "/c", "for /l %i in (0,0,1) do @echo output"}}
+	sync.mutex_guard(&subprocess_launching)
+	child := shell(SUBPROCESS_KEEPS_WRITING)
 	started := time.tick_now()
 	state, stdout, err := run_until_it_writes(child, "output")
 	testing.expectf(t, err == os.General_Error.Timeout, "a writing child was reported as %v (exit %d)", err, state.exit_code)
 	testing.expect(t, strings.has_prefix(string(stdout), "output"), "the output before the deadline was lost")
 	testing.expectf(t, time.tick_since(started) < 30 * time.Second, "the deadline was enforced only after %v", time.tick_since(started))
-}
-
-// A nil environment or directory means the parent's, so one that cannot convert
-// fails rather than letting the child run with the parent's.
-@(test)
-subprocess_run_rejects_text_it_cannot_convert :: proc(t: ^testing.T) {
-	sync.mutex_guard(&launching)
-	_, _, _, env_err := subprocess.run(os.Process_Desc{command = {"cmd.exe", "/c", "exit 0"}, env = {"LOKE_BAD=\xff"}}, context.temp_allocator)
-	testing.expectf(t, env_err != nil, "an environment entry with an invalid byte was reported as %v", env_err)
-	_, _, _, dir_err := subprocess.run(os.Process_Desc{command = {"cmd.exe", "/c", "exit 0"}, working_dir = "\xff"}, context.temp_allocator)
-	testing.expectf(t, dir_err != nil, "a working directory with an invalid byte was reported as %v", dir_err)
-}
-
-// Windows reads environment keys without regard to case.
-@(test)
-subprocess_run_replaces_an_entry_of_another_case :: proc(t: ^testing.T) {
-	sync.mutex_guard(&launching)
-	child := os.Process_Desc{command = {"cmd.exe", "/c", "echo %LOKE_CASE%"}, env = {"LOKE_case=first", "LOKE_CASE=second"}}
-	_, stdout, _, err := subprocess.run(child, context.temp_allocator)
-	testing.expectf(t, err == nil, "cannot run the child: %v", err)
-	testing.expectf(t, strings.trim_space(string(stdout)) == "second", "the child saw %q", string(stdout))
 }

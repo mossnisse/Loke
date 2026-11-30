@@ -22,7 +22,7 @@ as milestones ship, and keep implementation details in
 | 2 | [Reproducible dependency resolution and locked builds](#packages-and-dependencies) | Existing local `loke.project` workflow | Not started |
 | 3 | [Reusable compiler sessions, then incremental checking](#compiler-services) | Current phase contracts and baseline comparisons | Milestones 1–4 shipped; equivalence and cost open |
 | 4 | [Language server](#language-server) and [editor integration](#debugging-and-developer-tools) | Phase 3 sessions, overlays, and semantic queries | Language server shipped; debugger workflow open |
-| 5 | [Linux, then macOS support](#more-platforms) | Target interfaces isolated while preserving Windows behavior | Not started |
+| 5 | [Linux, then macOS support](#more-platforms) | Target interfaces isolated while preserving Windows behavior | `lokec` and `loke-lsp` build on Linux; no Linux target yet |
 | 6 | [Self-hosted compiler and reproducible bootstrap](#self-hosting) | Stable compiler contracts, required libraries, locked inputs, and release checks | Not started |
 
 Start with the highest-risk known correctness gaps and the parser example.

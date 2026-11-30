@@ -1277,7 +1277,7 @@ be file-private. Paths below are relative to `src/`.
 | `tree.odin` | The packages a `/...` input names, and `-fmt`, `-migrate`, and `-api` over each. |
 | `overlays.odin`, `queries.odin`, `query_index.odin` | Unsaved sources, snapshot APIs, and the read-only query index. |
 | `incremental.odin` | Bounded package checkpoints, input validation, dependency-prefix replay, reclamation, and checking statistics. |
-| `stack.odin` | 64 MiB compiler stack reservation and the query for how much is left. |
+| `stack.odin`, `stack_windows.odin`, `stack_linux.odin` | 64 MiB compiler stack: its size, and per host how it is reserved and how much is left. |
 | `install.odin`, `packages.odin`, `paths.odin`, `project.odin`, `select.odin` | Installation-relative roots, `-collection` entries and `loke.project` dependencies, package loading/import graph, dependency order, path utilities, and `when` selection. |
 | `compiler.odin` | The `Compiler` record and the `Compilation_Settings` it shares with a session's configuration; destruction lives in `semantic.odin`. |
 | `source.odin` | Sources, spans, and diagnostics. |
@@ -1405,7 +1405,7 @@ be file-private. Paths below are relative to `src/`.
 | `emit_llvm_runtime_cache.odin` | The prebuilt runtime objects, and whether a link takes them or the sources. |
 | `emit_llvm_coff.odin` | The C runtime a foreign object or static library asks for, read from its `.drectve` sections. |
 | `emit_llvm_layout_probe.odin` | `-check-layout`: the module that asks LLVM for the checker's layout facts. |
-| `subprocess/subprocess.odin` | Child-process execution without busy-waiting; also used by the test harness. |
+| `subprocess/subprocess.odin` | Child-process execution without busy-waiting; also used by the test harness. `subprocess_windows.odin` and `subprocess_linux.odin` start a child and end its tree. |
 
 `emit_llvm_module` consumes checked state and returns text without filesystem or
 process operations. It creates no types, symbols, or registry entries; only the
@@ -1578,7 +1578,8 @@ regressions with their fixes; `LOKE_FUZZ_SEED` and `LOKE_FUZZ_MUTANTS` explore
 more cases. Harness workers collect results and assertions run on the test
 thread; child processes use the shared `subprocess` package without
 busy-waiting. Each child inherits only its standard handles and runs in a Job
-Object, and the harness gives every launch a deadline, `DEADLINE` in
+Object, or on Linux leads a process group, and the harness gives every launch a
+deadline, `DEADLINE` in
 `tests/corpus_test.odin` (five minutes): a launch still running then is ended
 with every process it started, and its case fails with `Timeout` rather than
 hanging the gate.
