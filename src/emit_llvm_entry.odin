@@ -11,6 +11,14 @@ import "core:fmt"
 @(private = "file")
 BASELINE_ATTRIBUTES :: `"target-cpu"="x86-64" "target-features"="+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"`
 
+// The target's startup entry as LLVM spells it: the one name both its
+// definition and the declaration pass, which must not declare a foreign binding
+// of it, use.
+@(private)
+entry_llvm_name :: proc(e: ^Emitter) -> string {
+	return llvm_external_name(e.c.target.entry_symbol)
+}
+
 // compiler-guide.md "C runtime": the entry initializes the arguments and the
 // thread, in that order; `init_providers` follows, then the call to `main`.
 //
@@ -21,11 +29,11 @@ BASELINE_ATTRIBUTES :: `"target-cpu"="x86-64" "target-features"="+cmov,+cx8,+fxs
 // never inlined into it, so nothing of the level's runs before the check.
 @(private = "file")
 open_program_entry :: proc(e: ^Emitter) {
-	entry := e.c.target.entry_symbol
+	entry := entry_llvm_name(e)
 	if e.c.target.cpu == .X86_64 {
-		open_function(e, "define i32 @%s(i32 %%argc, ptr %%argv)", entry)
+		open_function(e, "define i32 %s(i32 %%argc, ptr %%argv)", entry)
 	} else {
-		open_function(e, "define i32 @%s(i32 %%argc, ptr %%argv) %s", entry, BASELINE_ATTRIBUTES)
+		open_function(e, "define i32 %s(i32 %%argc, ptr %%argv) %s", entry, BASELINE_ATTRIBUTES)
 		fmt.sbprintfln(&e.b, "  call void @loke_rt_v1_require_cpu(i32 %d)", int(e.c.target.cpu))
 	}
 	fmt.sbprintln(&e.b, "  call void @loke_rt_v1_args_init(i32 %argc, ptr %argv)")

@@ -35,7 +35,7 @@ emit_foreign_declarations :: proc(e: ^Emitter) {
 		e.defined["@loke_rt_v1_program_init"] = true
 	}
 	if e.c.build_mode != .Obj {
-		e.defined["@wmain"] = true
+		e.defined[entry_llvm_name(e)] = true
 	}
 	for id in e.foreign_symbols {
 		sym := symbol_of(e.c, id)

@@ -342,6 +342,28 @@ main :: proc() { assert(value() == 78); }
 	expect_rejection(t, c, "a struct literal element has no resolved field index")
 }
 
+// A foreign binding of the target's startup entry refers to the entry the build
+// defines, whatever the target names it: the declaration pass once skipped only
+// `wmain`, so another target's entry was declared and defined both.
+@(test)
+a_foreign_binding_of_the_entry_is_not_declared :: proc(t: ^testing.T) {
+	p: Checked
+	check_for_emission(&p, `package main;
+foreign loke_runtime {
+	@(link_name="alternate_start")
+	entry_again :: proc "c" (argc: i32, argv: rawptr) -> i32 ---;
+}
+main :: proc() { }`)
+	defer destroy_checked(&p)
+	c := &p.c
+	c.target.entry_symbol = "alternate_start"
+	finalize_semantics(c)
+	module, emitted := emit_llvm_module(c)
+	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+	testing.expect(t, strings.contains(module, "define i32 @alternate_start(i32 %argc, ptr %argv)"), "the entry is not defined under the target's name")
+	testing.expect(t, !strings.contains(module, "declare i32 @alternate_start"), "the entry is declared as well as defined")
+}
+
 @(test)
 entry_emission_requires_validated_symbol :: proc(t: ^testing.T) {
 	for scenario in ([]string{"lookup_removed", "missing_symbol", "missing_name", "object"}) {
