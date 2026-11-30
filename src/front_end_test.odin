@@ -756,7 +756,7 @@ package_paths_handle_root_collections_and_trailing_slashes :: proc(t: ^testing.T
 	c: Compiler
 	defer destroy_compilation(&c)
 	init_semantic_stores(&c)
-	root, abs_err := filepath.abs("/", context.temp_allocator)
+	root, abs_err := absolute_path("/", context.temp_allocator)
 	if !testing.expect(t, abs_err == nil) {
 		return
 	}
@@ -862,10 +862,17 @@ default_output_resolves_a_dot_directory :: proc(t: ^testing.T) {
 	}
 }
 
+// The roots this host has: `/` on each, the current volume's on Windows, where
+// a volume has one of its own.
+@(private = "file")
+host_roots := []string{"/", `C:\`} when ODIN_OS == .Windows else []string{"/"}
+
 @(test)
 default_output_requires_a_name_for_a_root_directory :: proc(t: ^testing.T) {
-	actual := default_output_path(`C:\`, .Exe)
-	testing.expectf(t, actual == "", "drive root defaulted to %q", actual)
+	for root in host_roots {
+		actual := default_output_path(root, .Exe)
+		testing.expectf(t, actual == "", "the root %q defaulted to %q", root, actual)
+	}
 }
 
 // compiler-guide.md "Trees": a final `/...` or `\...` names a tree,
@@ -876,23 +883,28 @@ tree_root_is_the_directory_before_the_dots :: proc(t: ^testing.T) {
 		input, root: string,
 		is_tree:     bool,
 	}
-	for item in ([]Case {
+	check :: proc(t: ^testing.T, cases: []Case) {
+		for item in cases {
+			root, is_tree := tree_root(item.input)
+			testing.expectf(
+				t, root == item.root && is_tree == item.is_tree,
+				"%q gave %q, %v", item.input, root, is_tree,
+			)
+		}
+	}
+	check(t, {
 		{"...", ".", true},
 		{"./...", ".", true},
 		{"core/...", "core", true},
 		{`core\time\...`, `core\time`, true},
 		{"/...", "/", true},
-		{`C:\...`, `C:\`, true},
-		{"C:/...", "C:/", true},
 		{"core", "", false},
 		{"core/..", "", false},
 		{"core...", "", false},
-	}) {
-		root, is_tree := tree_root(item.input)
-		testing.expectf(
-			t, root == item.root && is_tree == item.is_tree,
-			"%q gave %q, %v", item.input, root, is_tree,
-		)
+	})
+	// Only Windows has volumes, whose roots these are.
+	when ODIN_OS == .Windows {
+		check(t, {{`C:\...`, `C:\`, true}, {"C:/...", "C:/", true}})
 	}
 }
 
@@ -900,14 +912,16 @@ tree_root_is_the_directory_before_the_dots :: proc(t: ^testing.T) {
 // the place of the one holding the tree, and a root has no name either way.
 @(test)
 tree_output_moves_a_package_below_the_output :: proc(t: ^testing.T) {
-	parent, err := filepath.abs("tests", context.temp_allocator)
+	parent, err := absolute_path("tests", context.temp_allocator)
 	if !testing.expect(t, err == nil, "cannot resolve tests") { return }
 	actual, _ := strings.replace_all(tree_output_path("tests/test_tree/a_failing", parent, "out"), "\\", "/", context.temp_allocator)
 	testing.expectf(t, actual == "out/test_tree/a_failing.test.exe", "a package moved to %q", actual)
-	root := tree_output_path(`C:\`, `C:\`, "out")
-	testing.expectf(t, root == "", "a drive root moved to %q", root)
-	root = tree_output_path(`C:\`, "", "")
-	testing.expectf(t, root == "", "a drive root defaulted to %q", root)
+	for root in host_roots {
+		moved := tree_output_path(root, root, "out")
+		testing.expectf(t, moved == "", "the root %q moved to %q", root, moved)
+		moved = tree_output_path(root, "", "")
+		testing.expectf(t, moved == "", "the root %q defaulted to %q", root, moved)
+	}
 }
 
 // compiler-guide.md "Trees": a directory the walk cannot read is
@@ -920,7 +934,8 @@ tree_walk_reports_an_unreadable_directory :: proc(t: ^testing.T) {
 }
 
 // The two properties the cross-volume package key leans on: one directory's
-// name is not its identity, and Windows spellings of one path are.
+// name is not its identity, and spellings of one path are, which differ by
+// case only where the host ignores it.
 @(test)
 path_digest_separates_paths_and_folds_case :: proc(t: ^testing.T) {
 	testing.expect(
@@ -930,8 +945,8 @@ path_digest_separates_paths_and_folds_case :: proc(t: ^testing.T) {
 	)
 	testing.expect(
 		t,
-		path_digest("C:/A/Util") == path_digest("c:/a/util"),
-		"one path spelled two ways digests differently",
+		(path_digest("C:/A/Util") == path_digest("c:/a/util")) == PATHS_FOLD_CASE,
+		"two spellings digest alike only where the host reads them as one path",
 	)
 }
 

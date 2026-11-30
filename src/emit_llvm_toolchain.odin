@@ -40,8 +40,9 @@ emit_package :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 		fmt.printfln("wrote %s", ll_path)
 		return 0
 	}
-	// Windows paths ignore case; a temporary may name the requested artifact.
-	defer if !opts.keep_temps && !strings.equal_fold(ll_path, opts.output) {
+	// A temporary may name the requested artifact, in another case where the
+	// host ignores it.
+	defer if !opts.keep_temps && !same_spelling(ll_path, opts.output) {
 		os.remove(ll_path)
 	}
 
@@ -54,7 +55,7 @@ emit_package :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 		// The linker reads the rules while it writes the executable, and MSVC
 		// 14.51's cannot open one file as both (LNK1104): `-o x.natvis` moves
 		// them aside.
-		if strings.equal_fold(natvis_path, opts.output) {
+		if same_spelling(natvis_path, opts.output) {
 			natvis_path = strings.concatenate({opts.output, ".natvis"})
 		}
 		if !write_artifact(c, natvis_path, c.natvis) {
@@ -319,8 +320,8 @@ collect_foreign_link_inputs :: proc(
 		}
 		dir := path_dir(c.sources[imp.span.file].path)
 		resolved := filepath.is_abs(imp.path) ? imp.path : join_path({dir, imp.path})
-		// Windows: one file in any spelling is one link input.
-		input_key := strings.concatenate({"file:", strings.to_lower(filepath.clean(resolved) or_else resolved)})
+		// One file in any spelling the host takes for it is one link input.
+		input_key := strings.concatenate({"file:", dir_key(filepath.clean(resolved) or_else resolved)})
 		if seen[input_key] {
 			continue
 		}

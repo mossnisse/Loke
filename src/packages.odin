@@ -511,18 +511,18 @@ package_key :: proc(c: ^Compiler, canonical: string) -> string {
 	return strings.concatenate({best_name, ":", stored_case(best_root, best_rest)}, c.semantic_allocator)
 }
 
-// Returns `sub` relative to canonical `root`, case-insensitively.
+// Returns `sub` relative to canonical `root`, as the host compares them.
 @(private = "file")
 path_under :: proc(root: string, sub: string) -> (rest: string, ok: bool) {
 	if root == "" {
 		return "", false
 	}
-	lower_root := strings.to_lower(root, context.temp_allocator)
-	lower_sub := strings.to_lower(sub, context.temp_allocator)
-	if lower_sub == lower_root {
+	root_key := dir_key(root)
+	sub_key := dir_key(sub)
+	if sub_key == root_key {
 		return "", true
 	}
-	if len(sub) <= len(root) || !strings.has_prefix(lower_sub, lower_root) {
+	if len(sub) <= len(root) || !strings.has_prefix(sub_key, root_key) {
 		return "", false
 	}
 	offset := len(root)
@@ -572,7 +572,7 @@ stored_case :: proc(root, rest: string) -> string {
 	for &part in parts {
 		if entries, err := os.read_all_directory_by_path(dir, context.temp_allocator); err == nil {
 			for entry in entries {
-				if entry.type == .Directory && strings.equal_fold(entry.name, part) {
+				if entry.type == .Directory && same_spelling(entry.name, part) {
 					part = entry.name
 					break
 				}

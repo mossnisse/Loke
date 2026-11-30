@@ -366,7 +366,7 @@ debug_file :: proc(d: ^Debug_Info, file: u32) -> int {
 	if id, found := d.files[file]; found {
 		return id
 	}
-	path, _ := filepath.abs(d.c.sources[file].path)
+	path, _ := absolute_path(d.c.sources[file].path)
 	id := debug_node(
 		d, `!DIFile(filename: "%s", directory: "%s")`,
 		llvm_escape(filepath.base(path)), llvm_escape(path_dir(path)),

@@ -843,8 +843,12 @@ main :: proc() {
 @(test)
 artifact_extension_ignores_dotted_parent_directories :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	actual := replace_ext(`C:\release.v2\program`, ".ll")
-	testing.expectf(t, actual == `C:\release.v2\program.ll`, "unexpected artifact path %q", actual)
+	actual := replace_ext("release.v2/program", ".ll")
+	testing.expectf(t, actual == "release.v2/program.ll", "unexpected artifact path %q", actual)
+	when ODIN_OS == .Windows {
+		actual = replace_ext(`C:\release.v2\program`, ".ll")
+		testing.expectf(t, actual == `C:\release.v2\program.ll`, "unexpected artifact path %q", actual)
+	}
 }
 
 @(test)
@@ -854,7 +858,7 @@ assembly_temporaries_include_the_source_identity :: proc(t: ^testing.T) {
 	second := assembly_object_path(`C:\two\helper.asm`, `C:\out\program.exe`)
 	again := assembly_object_path(`c:\ONE\helper.asm`, `C:\out\program.exe`)
 	testing.expectf(t, first != second, "different assembly sources collide at %q", first)
-	testing.expectf(t, first == again, "one Windows source path produced %q and %q", first, again)
+	testing.expectf(t, (first == again) == PATHS_FOLD_CASE, "a source path in another case produced %q and %q", first, again)
 }
 
 // Fixed-size allocas move to the entry block; runtime-sized ones stay put.
@@ -990,9 +994,12 @@ main :: proc() { assert(choose(2) == 20); }
 // Installing a prebuilt runtime set renames its staging directory, which
 // Windows refuses while another process, typically a scanner, holds one of its
 // files open. `rename_directory` waits the hold out instead of giving up on the
-// cache.
+// cache. No other host holds a directory so.
 @(test)
 rename_directory_waits_for_a_held_file :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows {
+		return
+	}
 	root := fmt.tprintf("loke-rename-held-%d", os.get_pid())
 	defer os.remove_all(root)
 	from, to := fmt.tprintf("%s/staging", root), fmt.tprintf("%s/installed", root)
@@ -1026,6 +1033,11 @@ rename_directory_does_not_wait_on_an_existing_target :: proc(t: ^testing.T) {
 	defer os.remove_all(root)
 	from, to := fmt.tprintf("%s/staging", root), fmt.tprintf("%s/installed", root)
 	if !testing.expect(t, os.make_directory_all(from) == nil && os.make_directory_all(to) == nil, "cannot create the directories") {
+		return
+	}
+	// An installed set holds its objects, and it is a directory holding
+	// something that every host refuses to replace.
+	if !testing.expect(t, os.write_entire_file(fmt.tprintf("%s/alloc.o", to), []byte{0}) == nil, "cannot write the installed set") {
 		return
 	}
 	started := time.tick_now()

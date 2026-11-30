@@ -54,26 +54,57 @@ find_on_path :: proc(name: string, allocator := context.allocator) -> string {
 	return ""
 }
 
+// `path` against the working directory, cleaned, without asking the file
+// system: an unsaved overlay's path names nothing there, and a link is a
+// spelling its user chose. `filepath.abs` is that on Windows only; on Linux it
+// opens the path and answers where that leads.
+absolute_path :: proc(path: string, allocator := context.allocator) -> (absolute: string, err: os.Error) {
+	when ODIN_OS == .Windows {
+		return filepath.abs(path, allocator)
+	} else {
+		full := path
+		if !filepath.is_abs(path) {
+			working := os.get_working_directory(context.temp_allocator) or_return
+			full = join_path({working, path}, context.temp_allocator)
+		}
+		cleaned, clean_err := filepath.clean(full, allocator)
+		return cleaned, clean_err
+	}
+}
+
 // Produces a temporary absolute, cleaned, `/`-separated path.
 canonical_dir :: proc(path: string) -> string {
-	absolute, abs_err := filepath.abs(path, context.temp_allocator)
+	absolute, abs_err := absolute_path(path, context.temp_allocator)
 	cleaned := filepath.clean(abs_err == nil ? absolute : path, context.temp_allocator) or_else path
 	slashed, _ := strings.replace_all(cleaned, "\\", "/", context.temp_allocator)
 	return slashed
 }
 
-// Windows paths are case-insensitive, so package identity must be too.
+// Whether the host reads two spellings of a path that differ only by case as
+// one file, as Windows does. Package and file identity must agree with it.
+PATHS_FOLD_CASE :: ODIN_OS == .Windows
+
+// `dir`, already canonical, as the host compares it.
 dir_key :: proc(dir: string, allocator := context.temp_allocator) -> string {
-	return strings.to_lower(dir, allocator)
+	when PATHS_FOLD_CASE {
+		return strings.to_lower(dir, allocator)
+	} else {
+		return strings.clone(dir, allocator)
+	}
+}
+
+// Whether the host reads `a` and `b`, alike but for their case, as one path.
+same_spelling :: proc(a, b: string) -> bool {
+	return strings.equal_fold(a, b) when PATHS_FOLD_CASE else a == b
 }
 
 // The identity the compiler gives a path: absolute, cleaned, `/`-separated,
-// compared case-insensitively.
+// compared as the host compares them.
 path_key :: proc(path: string, allocator := context.temp_allocator) -> string {
 	return dir_key(canonical_dir(path), allocator)
 }
 
 // FNV-1a distinguishes otherwise identical visible path names.
 path_digest :: proc(path: string) -> u64 {
-	return hash.fnv64a(transmute([]byte)strings.to_lower(path, context.temp_allocator))
+	return hash.fnv64a(transmute([]byte)dir_key(path))
 }

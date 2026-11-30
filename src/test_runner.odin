@@ -13,7 +13,7 @@ import "subprocess"
 // compiler-guide.md "Running tests": each test runs in a process of its own,
 // so a panic ends only its test, and the runner reports every test by name.
 run_tests :: proc(c: ^Compiler, exe: string) -> (code, passed, failed: int) {
-	path := filepath.abs(exe, context.temp_allocator) or_else exe
+	path := absolute_path(exe, context.temp_allocator) or_else exe
 	for test in c.tests {
 		// One test's captured output at a time, however chatty the suite.
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -68,7 +68,7 @@ test_tree :: proc(root: string, config: Compilation_Config, emission: Emission_O
 	output := emission.output
 	parent := ""
 	if output != "" {
-		absolute, err := filepath.abs(root, context.temp_allocator)
+		absolute, err := absolute_path(root, context.temp_allocator)
 		if err != nil {
 			fmt.eprintfln("error: cannot resolve `%s`", root)
 			return 2
@@ -151,7 +151,7 @@ tree_output_path :: proc(dir, parent, output: string) -> string {
 	if output == "" {
 		return default_output_path(dir, .Test)
 	}
-	absolute, err := filepath.abs(dir, context.temp_allocator)
+	absolute, err := absolute_path(dir, context.temp_allocator)
 	if err != nil {
 		return ""
 	}

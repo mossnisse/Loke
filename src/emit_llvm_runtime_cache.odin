@@ -98,7 +98,8 @@ prebuilt_runtime_objects :: proc(
 // open, and a scanner opens the objects clang just wrote, so a refusal is
 // retried for about two seconds before the link gives up on the cache. A
 // directory the link cannot write fails the same way and costs that wait. It
-// also refuses when `to` exists, which no wait changes.
+// also refuses when `to` exists, as does every host when `to` holds anything,
+// which no wait changes.
 @(private)
 rename_directory :: proc(from, to: string) -> (err: os.Error) {
 	pause := 5 * time.Millisecond

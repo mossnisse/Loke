@@ -439,7 +439,7 @@ default_output_path :: proc(input: string, mode: Build_Mode) -> string {
 		stem = strings.trim_right(input, "/\\")
 		base := filepath.base(stem)
 		if stem == "" || base == "." || base == ".." || stem == filepath.volume_name(input) {
-			absolute, err := filepath.abs(input, context.temp_allocator)
+			absolute, err := absolute_path(input, context.temp_allocator)
 			if err != nil {
 				return ""
 			}

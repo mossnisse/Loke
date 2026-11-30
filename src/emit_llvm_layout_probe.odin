@@ -6,7 +6,6 @@ package lokec
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
-import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
@@ -68,7 +67,7 @@ check_layout_agreement :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 
 	// A bare name would be searched for, beside the compiler first.
 	state, stdout, _, err := subprocess.run(
-		os.Process_Desc{command = []string{filepath.abs(exe_path, context.allocator) or_else exe_path}},
+		os.Process_Desc{command = []string{absolute_path(exe_path, context.allocator) or_else exe_path}},
 		context.allocator,
 	)
 	if err != nil || state.exit_code != 0 {

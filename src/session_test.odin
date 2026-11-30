@@ -321,7 +321,14 @@ session_overlays_match_disk_compilation :: proc(t: ^testing.T) {
 	testing.expect(t, set_session_overlay(&s, owned_path, owned_text))
 	delete(owned_path)
 	delete(owned_text)
-	alias := strings.to_upper(canonical_dir(path), context.temp_allocator)
+	// Another spelling of `path`: its case where the host ignores that, and a
+	// `.` component where it does not.
+	alias: string
+	when PATHS_FOLD_CASE {
+		alias = strings.to_upper(canonical_dir(path), context.temp_allocator)
+	} else {
+		alias = strings.concatenate({root, "/./main.loke"}, context.temp_allocator)
+	}
 	testing.expect(t, set_session_overlay(&s, alias, text))
 	testing.expect_value(t, len(s.overlays), 1)
 	testing.expect(t, set_session_overlay(&s, extra, "package main; answer :: 42;"))

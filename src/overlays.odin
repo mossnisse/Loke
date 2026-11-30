@@ -20,7 +20,8 @@ delete_overlay :: proc(key: string, overlay: Source_Overlay) {
 	delete(overlay.dir)
 }
 
-// Empty text is an overlay, not an absent file. Paths have the same case-insensitive, cleaned identity as packages on Windows.
+// Empty text is an overlay, not an absent file. Paths have the cleaned
+// identity packages have, `path_key`.
 set_session_overlay :: proc(s: ^Compilation_Session, path, text: string) -> bool {
 	if !s.initialized || !strings.equal_fold(filepath.ext(path), ".loke") { return false }
 	context.allocator = s.allocator

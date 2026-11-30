@@ -385,10 +385,11 @@ errors_in_unopened_imports_are_published :: proc(t: ^testing.T) {
 	}
 
 	// Opened under the client's spelling of the URI, the file's diagnostics
-	// move there and the old URI is cleared.
+	// move there and the old URI is cleared. The spelling escapes the path's
+	// second character, on Windows the drive's `:`, as some clients do.
 	generated := uri_of(&h, "app/greet/greet.loke")
 	drive := len("file:///")
-	client_uri := strings.concatenate({generated[:drive + 1], "%3A", generated[drive + 2:]}, context.temp_allocator)
+	client_uri := fmt.tprintf("%s%%%02X%s", generated[:drive + 1], generated[drive + 1], generated[drive + 2:])
 	notify(&h, "textDocument/didOpen", fmt.tprintf(
 		`{{"textDocument":{{"uri":%s,"languageId":"loke","version":7,"text":%s}}}}`,
 		quoted(client_uri), quoted("package greet;\n@(public) message :: proc() -> string { return 1; }\n"),
