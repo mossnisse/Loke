@@ -1,0 +1,14 @@
+signal: .ok(-15)
+waits: .ok(7) .ok(7) .ok
+searched: .ok(7)
+empty entry: Not_Found
+relative: true .ok(0)
+backslash: Not_Found
+not executable: Permission_Denied
+directory: Permission_Denied
+missing directory: Not_Found
+names: 1 2 .ok(0)
+sigpipe: 0 2 0
+descriptor: closed .ok(0)
+cleaned: true
+no stdin: through .ok(0)

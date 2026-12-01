@@ -1,6 +1,7 @@
 // standard-library "`core:process`": the program runs itself as its child, in
 // the mode its first argument names, so every rule is checked against a child
-// whose behavior the test controls.
+// whose behavior the test controls. Rules only Linux has are in
+// `lib_child_process_posix`.
 package main;
 
 import "core:fmt";
@@ -79,7 +80,8 @@ parent :: proc(exe: string_view) {
 	fmt.println(captured(process.Command{program = exe, arguments = arguments, stdout = .Pipe}));
 
 	fmt.println("exit status:", process.run(process.Command{program = exe, arguments = []string_view{"exit"}}));
-	// A Windows exit code with its top bit set is a negative status.
+	// A Windows exit code with its top bit set is a negative status; Linux keeps
+	// the low byte of the code.
 	fmt.println("negative status:", process.run(process.Command{program = exe, arguments = []string_view{"negative"}}));
 
 	// Input reaches the child through its pipe, and `wait` closes it.
@@ -113,7 +115,8 @@ parent :: proc(exe: string_view) {
 		_ = piped.wait();
 	}
 
-	// A killed child exits with status 1, and killing it again succeeds.
+	// A killed child exits with status 1 on Windows, or with the negated
+	// `SIGKILL` on Linux, and killing it again succeeds.
 	{
 		waiting := spawned(process.Command{program = exe, arguments = []string_view{"wait"}, stdin = .Pipe});
 		fmt.println(waiting.kill(), waiting.wait(), waiting.kill());
@@ -131,7 +134,8 @@ parent :: proc(exe: string_view) {
 	case .err(out): fmt.println("output failed", out);
 	}
 
-	// A leading dot names a hidden file, not an extension, so `.exe` is tried.
+	// A leading dot names a hidden file, not an extension, so on Windows `.exe`
+	// is tried. Linux adds no extension.
 	{
 		hidden := path.join([]string_view{directory, ".loke_hidden_child.exe"});
 		_ = fs.write_bytes(hidden, fs.read_bytes(exe) or_else {});
@@ -145,8 +149,12 @@ parent :: proc(exe: string_view) {
 	fmt.println(failure(process.Command{program = "loke_no_such_program_4A19"}));
 	fmt.println(failure(process.Command{program = "a\"b"}));
 	fmt.println(failure(process.Command{program = "cmd\x00junk"}));
-	duplicated := []process.Variable{process.Variable{name = "Name", value = "1"}, process.Variable{name = "NAME", value = "2"}};
-	fmt.println(failure(process.Command{program = exe, environment = .some(duplicated)}));
+	// A name given twice; on Windows, where names ignore case, also in another
+	// case. A child that does start only exits.
+	duplicated := []process.Variable{process.Variable{name = "NAME", value = "1"}, process.Variable{name = "NAME", value = "2"}};
+	fmt.println(failure(process.Command{program = exe, arguments = []string_view{"exit"}, environment = .some(duplicated)}));
+	cased := []process.Variable{process.Variable{name = "Name", value = "1"}, process.Variable{name = "NAME", value = "2"}};
+	fmt.println(failure(process.Command{program = exe, arguments = []string_view{"exit"}, environment = .some(cased)}));
 	fmt.println(failure(process.Command{program = exe, arguments = []string_view{"a\x00b"}}));
 }
 

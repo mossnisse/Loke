@@ -1,0 +1,225 @@
+// standard-library "`core:process`" on Linux: the rules the Windows target
+// does not share, checked against this program run as its own child, and
+// against `/bin/sh` where only a program the runtime does not start shows the
+// rule. `lib_child_process` has the shared ones.
+package main;
+
+import "core:cstrings";
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:mem";
+import "core:os";
+import "core:path";
+import "core:process";
+import "core:strings";
+import "core:term";
+
+foreign import libc "system:c";
+
+foreign libc {
+	@(link_name="dup")
+	rt_dup :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="close")
+	rt_close :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="raise")
+	rt_raise :: proc "c" (number: i32) -> i32 ---;
+	@(link_name="chmod")
+	rt_chmod :: proc "c" (path: cstring_view, mode: u32) -> i32 ---;
+}
+
+main :: proc() {
+	if (os.args.len() > 1) {
+		child(os.args[1]);
+		return;
+	}
+	switch (os.executable_path()) {
+	case .ok(exe): parent(exe);
+	case .err: fmt.println("no executable path");
+	}
+}
+
+child :: proc(mode: string_view) {
+	if (mode == "exit") {
+		os.exit(7);
+	} else if (mode == "terminate") {
+		_ = rt_raise(15);
+	} else if (mode == "names") {
+		fmt.println(show(os.get_environment("Name")), show(os.get_environment("NAME")));
+	} else if (mode == "cwd") {
+		switch (os.working_directory()) {
+		case .ok(directory): fmt.println(directory == os.args[2]);
+		case .err: fmt.println("cwd failed");
+		}
+	} else if (mode == "echo") {
+		input := term.stdin();
+		switch (io.read_to_end(inout input)) {
+		case .ok(bytes): fmt.println(string_view.from_utf8(bytes[:]) or_else "not UTF-8");
+		case .err: fmt.println("read failed");
+		}
+	}
+}
+
+parent :: proc(exe: string_view) {
+	directory := path.directory(exe);
+	name := path.base(exe);
+	scratch := root();
+
+	// A signal that ends the child is its status, negated.
+	fmt.println("signal:", process.run(command(exe, []string_view{"terminate"})));
+	// Waiting again answers the same, though Linux has forgotten the child.
+	{
+		finished := process.spawn(command(exe, []string_view{"exit"})) or_else panic("spawn failed");
+		fmt.println("waits:", finished.wait(), finished.wait(), finished.kill());
+	}
+
+	// `PATH` is split at `:`, an empty entry is not the working directory, and
+	// what is not an executable file is passed over.
+	decoy := in_root(scratch, "decoy");
+	_ = fs.create_directories(in_root(decoy, name));
+	plain := in_root(scratch, "plain");
+	_ = fs.create_directory(plain);
+	_ = fs.write_bytes(in_root(plain, name), fs.read_bytes(exe) or_else {});
+	_ = change_mode(in_root(plain, name), 0o644);
+	saved := show(os.get_environment("PATH"));
+	searched := strings.join([]string_view{"", decoy, plain, "/loke/no/such/directory", directory}, ":");
+	_ = os.set_environment("PATH", searched);
+	fmt.println("searched:", process.run(command(name, []string_view{"exit"})));
+	_ = os.set_environment("PATH", "::");
+	previous := os.working_directory() or_else panic("no working directory");
+	_ = os.set_working_directory(directory);
+	fmt.println("empty entry:", failure(command(name, []string_view{"exit"})));
+	_ = os.set_environment("PATH", saved);
+
+	// A relative program is the parent's, even when the child starts elsewhere.
+	relative := strings.join([]string_view{".", name}, "/");
+	moved := command(relative, []string_view{"cwd", scratch});
+	moved.directory = scratch;
+	moved.stdout = process.Stdio.Pipe;
+	fmt.println("relative:", captured(moved));
+	_ = os.set_working_directory(previous);
+
+	// `\` is part of a name, which is looked up.
+	fmt.println("backslash:", failure(command("loke\\no_such_program", []string_view{})));
+	// A file that is not executable, or a directory, cannot be run, and a
+	// directory to start in that is missing is reported as the start failing.
+	fmt.println("not executable:", failure(command(in_root(plain, name), []string_view{"exit"})));
+	fmt.println("directory:", failure(command(plain, []string_view{"exit"})));
+	absent := in_root(scratch, "missing");
+	missing := command(exe, []string_view{"exit"});
+	missing.directory = absent;
+	fmt.println("missing directory:", failure(missing));
+
+	// Names keep their case.
+	names := []process.Variable{process.Variable{name = "Name", value = "1"}, process.Variable{name = "NAME", value = "2"}};
+	cased := command(exe, []string_view{"names"});
+	cased.environment = .some(names);
+	cased.stdout = process.Stdio.Pipe;
+	fmt.println("names:", captured(cased));
+
+	// The runtime ignores `SIGPIPE`; the child starts with it as `exec` would
+	// leave it, so `yes` ends quietly when `head` stops reading.
+	switch (process.output(command("/bin/sh", []string_view{"-c", "yes | head -n 1"}))) {
+	case .ok(out): fmt.println("sigpipe:", out.status, out.stdout.len(), out.stderr.len());
+	case .err(error): fmt.println("sigpipe failed", error);
+	}
+
+	// A descriptor the parent opened without close-on-exec stays out of the
+	// child.
+	{
+		open := rt_dup(2);
+		number := fmt.to_string(mem.default_allocator(), open);
+		probe := strings.join([]string_view{"test -e /proc/self/fd/", number, " && echo leaked || echo closed"});
+		shell := command("/bin/sh", []string_view{"-c", probe});
+		shell.stdout = process.Stdio.Pipe;
+		fmt.println("descriptor:", captured(shell));
+		_ = rt_close(open);
+	}
+
+	clean_up(scratch, name);
+
+	// A parent without its standard input gets one for each pipe it makes.
+	_ = rt_close(0);
+	echo := command(exe, []string_view{"echo"});
+	echo.stdin = process.Stdio.Pipe;
+	echo.stdout = process.Stdio.Pipe;
+	piped := process.spawn(echo) or_else panic("spawn failed");
+	_ = piped.stdin.write("through".bytes());
+	_ = piped.stdin.close();
+	fmt.println("no stdin:", strings.trim_right_space(text(inout piped.stdout)), piped.wait());
+}
+
+command :: proc(program: string_view, arguments: []string_view) -> process.Command {
+	return process.Command{program = program, arguments = arguments};
+}
+
+show :: proc(value: Result(Option(string), io.Error)) -> string {
+	switch (value) {
+	case .ok(found): return found or_else "unset";
+	case .err: return "error";
+	}
+}
+
+// What the child wrote to its piped stdout, then its exit status.
+captured :: proc(command: process.Command) -> string {
+	child := process.spawn(command) or_else panic("spawn failed");
+	output := text(inout child.stdout);
+	return fmt.to_string(mem.default_allocator(), strings.trim_right_space(output), child.wait());
+}
+
+text :: proc(pipe: inout process.Pipe) -> string {
+	switch (io.read_to_end(inout pipe)) {
+	case .ok(bytes): return string.from_utf8(bytes[:]) or_else "not UTF-8";
+	case .err: return "";
+	}
+}
+
+failure :: proc(command: process.Command) -> io.Code {
+	switch (process.spawn(command)) {
+	case .ok: return .Other;
+	case .err(error): return io.code_of(error);
+	}
+}
+
+change_mode :: proc(at: string_view, mode: u32) -> bool {
+	encoded := cstrings.from_string(at) or_else panic("a path the test built holds a zero");
+	return rt_chmod(encoded.view(), mode) == 0;
+}
+
+in_root :: proc(directory: string_view, name: string_view) -> string {
+	return path.join([]string_view{directory, name});
+}
+
+// A new directory under the one the environment names, under a name only this
+// run holds.
+root :: proc() -> string {
+	base := os.working_directory() or_else panic("no working directory");
+	switch (os.get_environment("TEMP")) {
+	case .ok(outcome):
+		switch (outcome) {
+		case .some(found): base = found;
+		case .none:
+		}
+	case .err:
+	}
+	foreach (attempt in 0 ..< 10000) {
+		digits := fmt.to_string(mem.default_allocator(), attempt);
+		name := strings.join([]string_view{"loke_child_posix-", digits});
+		candidate := path.join([]string_view{base, name});
+		switch (fs.create_directory(candidate)) {
+		case .ok: return candidate;
+		case .err(error):
+			if (!io.is(error, .Already_Exists)) { panic("a scratch directory could not be created"); }
+		}
+	}
+	panic("every scratch directory name is taken");
+}
+
+clean_up :: proc(scratch: string_view, name: string_view) {
+	_ = fs.remove_directory(in_root(in_root(scratch, "decoy"), name));
+	_ = fs.remove_directory(in_root(scratch, "decoy"));
+	_ = fs.remove(in_root(in_root(scratch, "plain"), name));
+	_ = fs.remove_directory(in_root(scratch, "plain"));
+	_ = fs.remove_directory(scratch);
+	fmt.println("cleaned:", !(fs.exists(scratch) or_else true));
+}

@@ -49,7 +49,7 @@ Later work, each with the reason it waits:
 | 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Implemented and checked locally on Windows; awaiting its CI run |
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 5 | [Standard library backends](#5-standard-library-backends) | In progress; steps 1 to 7 implemented and tested locally on Windows and Linux |
+| 5 | [Standard library backends](#5-standard-library-backends) | In progress; steps 1 to 8 implemented and tested locally on Windows and Linux |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Not started |
 | 7 | [Numerical certification](#7-numerical-certification) | Not started |
 | 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
@@ -406,13 +406,13 @@ the default paths fail without their changes. The Windows gate passes.
 
 ### 5. Standard library backends
 
-Until this milestone, the Linux arms milestone 3 added stand in: `core:process`
-reports every operation as `Unsupported`, and `core:term`'s raw mode
-`Not_A_Terminal`; and the local time zone is UTC. `core:fs` stood in the same
-way until step 6. Each stub sits where its backend goes, behind the same
-private procedures as the Windows arm.
-The cases these stubs fail list `windows-amd64` in their `.targets`, or ask
-`has_backend`, until the backend lands.
+Until this milestone, the Linux arms milestone 3 added stand in: `core:term`'s
+raw mode reports `Not_A_Terminal`, and the local time zone is UTC. `core:fs`
+and `core:process` stood in the same way, reporting `Unsupported`, until steps
+6 and 8. Each stub sits where its backend goes, behind the same private
+procedures as the Windows arm.
+The cases these stubs fail list `windows-amd64` in their `.targets` until the
+backend lands.
 
 Port one package at a time, starting with the dependencies other backends
 need. Keep each implementation behind the package's existing public contract.
@@ -429,7 +429,7 @@ need. Keep each implementation behind the package's existing public contract.
    symlinks and run the shared checks for reading and writing through a link,
    and for removing, renaming or replacing it while preserving its target. Done.
 7. `core:thread` and its pool: pthreads for threads, a futex for locks. Done.
-8. `core:process`: spawn, pipes, `:` in `PATH`, no quoting.
+8. `core:process`: spawn, pipes, `:` in `PATH`, no quoting. Done.
 9. `core:term`: termios raw mode, keys decoded from escape sequences, the
    terminal restored on a signal.
 10. `core:time` zones: the local zone from the system's TZif files, without
@@ -454,8 +454,15 @@ every other Linux program; `lib_fs_posix` pins that, the Linux counterpart of
 the two Windows normalization cases. A link reads as the kind it leads to,
 `remove_directory` unlinks a link to a directory, a directory never replaces
 another, and a rename flushes the directories it changed. The file-link
-fixture gets its links from the harness on both hosts. `lib_fs_lock` waits
-for `core:process`, which it runs itself through.
+fixture gets its links from the harness on both hosts.
+`core:process` forks and execs, since glibc 2.28's `posix_spawn` can neither
+change directory nor close the descriptors it would pass on; the child closes
+every descriptor above the standard three, resets `SIGPIPE`, and sends an
+`exec` failure back through a close-on-exec pipe. `PATH` splits at `:` and
+takes only executable files, environment names keep their case, and a status
+is the exit code or the negated signal. `lib_child_process` runs on both
+targets with a Linux expectation, `lib_child_process_posix` checks the rest,
+and `lib_fs_lock` and the scratch-allocation package run on Linux too.
 
 **Check.** Each package's `-test` and `run/lib_*` cases pass on Linux.
 Build every example and run the existing driven cases. Exercise the

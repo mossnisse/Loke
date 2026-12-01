@@ -1,0 +1,30 @@
+[plain]
+[two words]
+[]
+[quote"inside]
+[trail\]
+[back\\"slash]
+[tab	here]
+[naïve ✓] .ok(0)
+exit status: .ok(7)
+negative status: .ok(255)
+HELLO PIPE .ok(0)
+inherited true .ok(0)
+replaced false .ok(0)
+true .ok(0)
+to stderr .ok(0)
+before
+[inherited]
+.ok(0)
+null:  .ok(0)
+Unsupported Unsupported Closed
+.ok .ok(-9) .ok
+0 4 220000
+0 1 0
+hidden: .err(Spawn failed: Not_Found)
+Not_Found
+Not_Found
+Invalid_Data
+Invalid_Data
+Other
+Invalid_Data

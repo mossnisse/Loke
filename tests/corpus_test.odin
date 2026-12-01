@@ -196,21 +196,6 @@ skipped_capability :: proc(t: ^testing.T, reason: string) {
 	log.infof("%s; skipping what needs it", reason)
 }
 
-// Whether bundled package `name` has its backend for this host's target.
-// Linux has stand-ins until linux-support.md "5. Standard library backends"
-// lands each, and a test that needs one stops here there, saying so. No tool
-// is missing, so LOKE_TEST_REQUIRE_TOOLS leaves this alone.
-@(private)
-has_backend :: proc(t: ^testing.T, name: string) -> bool {
-	when ODIN_OS != .Windows {
-		if name == "core:process" {
-			log.infof("%s has no backend for this target yet; skipping", name)
-			return false
-		}
-	}
-	return true
-}
-
 // Whether the compiler builds for Windows here, which a test of something only
 // that target has needs: CodeView and natvis, cdb, the MSVC C runtime, the
 // Windows SDK. Elsewhere the test stops here, saying so. No tool is missing,
@@ -2766,9 +2751,6 @@ foreign_threads_attach_as_they_enter :: proc(t: ^testing.T) {
 // failing allocator both times, promptly; a hang is killed and fails.
 @(test)
 output_returns_a_failed_collection :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:process") {
-		return
-	}
 	clang, include_flags, found := host_toolchain()
 	if !found {
 		skipped_capability(t, "no clang or MSVC toolset, so the failing allocator is never built")
@@ -3237,9 +3219,6 @@ exec_all :: proc(jobs: []Exec) {
 // and nothing else may be left behind.
 @(test)
 scratch_paths_leave_existing_data_alone :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:fs") {
-		return
-	}
 	os.make_directory(TMP)
 	Scratch_Case :: struct {
 		source, expected, taken: string,
@@ -3717,10 +3696,6 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 		if entry.check != .Output {
 			continue
 		}
-		// The one `.Output` example whose run needs a backend (`has_backend`).
-		if entry.name == "binary_records" && !has_backend(t, "core:fs") {
-			continue
-		}
 		expect_example_output(
 			t, source, exe, nil, "",
 			fmt.tprintf("tests/examples/%s.expected", entry.name),
@@ -3867,9 +3842,6 @@ expect_documented_example :: proc(t: ^testing.T, page, example: string) {
 // in a directory nothing else touches.
 @(test)
 example_greeting_appends_to_its_file :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:fs") {
-		return
-	}
 	os.make_directory(TMP)
 	dir := fmt.tprintf("%s/example-greeting", TMP)
 	remove_tree(dir)
@@ -3937,9 +3909,6 @@ run_greeting :: proc(t: ^testing.T, dir, input: string) -> bool {
 // different path out of `run`, and three of them report through stderr.
 @(test)
 example_streaming_reads_its_input :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:fs") {
-		return
-	}
 	os.make_directory(TMP)
 	dir := fmt.tprintf("%s/example-streaming", TMP)
 	remove_tree(dir)
@@ -3993,9 +3962,6 @@ example_streaming_reads_its_input :: proc(t: ^testing.T) {
 // since its usage error exits 2.
 @(test)
 example_corpus_runner_checks_a_corpus :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:fs") || !has_backend(t, "core:process") {
-		return
-	}
 	os.make_directory(TMP)
 	scratch := absolute(fmt.tprintf("%s/example-corpus_runner", TMP))
 	exe := absolute(fmt.tprintf("%s/example-corpus_runner-driven.exe", TMP))
@@ -4063,9 +4029,6 @@ example_corpus_runner_checks_a_corpus :: proc(t: ^testing.T) {
 // lexical errors.
 @(test)
 example_lexer_agrees_with_lokec :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:fs") {
-		return
-	}
 	os.make_directory(TMP)
 	exe := fmt.tprintf("%s/example-lexer-driven.exe", TMP)
 	if !compile_example(t, "examples/lexer.loke", exe, nil) {

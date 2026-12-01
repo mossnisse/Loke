@@ -722,6 +722,25 @@ Dropping a `Child` closes handles without waiting or killing. A separate process
 may be intended to outlive its parent; silently blocking or destroying its work
 would be surprising. See the [process contract](standard-library.md#coreprocess).
 
+On Linux a child starts with `fork` and `exec`, not `posix_spawn`. glibc 2.28,
+the floor `core:fs` already sets, has no spawn action that changes directory
+(`posix_spawn_file_actions_addchdir_np` came in 2.29) or that closes the
+descriptors a spawn would pass on (`addclosefrom_np`, 2.34). Between the two
+calls the child makes only async-signal-safe calls on strings the parent built,
+since another of the parent's threads may have held the allocator's lock at the
+fork. The child closes every descriptor above the standard three, with
+`close_range` or, before Linux 5.9, one at a time: close-on-exec covers what the
+library opens but not what C code in the same process opens, and the contract
+promises what Windows' explicit handle list gives. It resets `SIGPIPE`, which
+the runtime ignores, since an ignored signal stays ignored across `exec`. A
+failure after the fork comes back through a close-on-exec pipe, so `spawn`
+reports a missing directory or a file it cannot run as an error, as on Windows,
+not as the status 127 a shell would give. A child given the parent's
+environment is forked under the runtime's environment lock, so its copy of the
+environment is whole. Linux forgets a child once it has been waited for and
+may give its id to another process, so `Child` keeps the status: waiting again
+answers it, and `kill` signals nothing.
+
 ### Managed lexical storage
 
 Owning values release storage at scope exit. `unsafe.forget(move(value))`

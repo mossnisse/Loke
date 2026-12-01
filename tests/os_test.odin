@@ -10,9 +10,6 @@ import "core:testing"
 // `core:fs`; tests/os/file_links.loke lists what it is given.
 @(test)
 file_links_act_on_their_names :: proc(t: ^testing.T) {
-	if !has_backend(t, "core:fs") {
-		return
-	}
 	os.make_directory(TMP)
 	root := absolute(fmt.tprintf("%s/os-file-links", TMP))
 	remove_tree(root)

@@ -32,6 +32,17 @@ show :: proc(what: string_view, outcome: Result(Unit, io.Error)) {
 	}
 }
 
+// A program every system of the target has, and arguments that make it exit 0.
+when (LOKE_OS == .Windows) {
+	SHELL_PATH :: "C:/Windows/System32/cmd.exe";
+	SHELL_NAME :: "cmd";
+	SHELL_ARGUMENTS :: []string_view{"/c", "exit 0"};
+} else {
+	SHELL_PATH :: "/bin/sh";
+	SHELL_NAME :: "sh";
+	SHELL_ARGUMENTS :: []string_view{"-c", "exit 0"};
+}
+
 main :: proc() {
 	// The result storage is the caller's own; only scratch is short.
 	buffer: [65536]u8 = {};
@@ -43,11 +54,11 @@ main :: proc() {
 	case .err(error): show("read_directory", .err(error));
 	}
 	// A path, used as written, and a name searched for on `PATH`.
-	switch (process.run(process.Command{program = "C:/Windows/System32/cmd.exe", arguments = []string_view{"/c", "exit 0"}})) {
+	switch (process.run(process.Command{program = SHELL_PATH, arguments = SHELL_ARGUMENTS})) {
 	case .ok:         show("run path", .ok);
 	case .err(error): show("run path", .err(error));
 	}
-	switch (process.run(process.Command{program = "cmd", arguments = []string_view{"/c", "exit 0"}})) {
+	switch (process.run(process.Command{program = SHELL_NAME, arguments = SHELL_ARGUMENTS})) {
 	case .ok:         show("run name", .ok);
 	case .err(error): show("run name", .err(error));
 	}

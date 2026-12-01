@@ -13,7 +13,10 @@ Variable :: struct {
 }
 
 Command :: struct {
-	// A path when it contains `/` or `\`; otherwise a name looked up on `PATH`.
+	/*
+		A path when it contains `/`, or on Windows `\`; otherwise a name looked up
+		on `PATH`.
+	*/
 	program:     string_view,
 	// What follows the program, which the child sees as its first argument.
 	arguments:   []string_view,

@@ -316,9 +316,14 @@ checklist.
   a link as a `Directory` when it leads to one (and reports a target it cannot examine as an
   error), and never lets a directory replace another
   ([`core:fs`](docs/standard-library.md#corefs)).
+  `core:process` works on Linux: it searches `PATH` split at `:` for an executable file,
+  passes arguments unquoted, keeps environment names' case, gives the child no descriptor but
+  its three standard ones and `SIGPIPE` at its default, reports a child that cannot start as a
+  `spawn` error, and gives an exit code or a negated signal number as the status
+  ([`core:process`](docs/standard-library.md#coreprocess)).
   `-target=windows-amd64|linux-amd64` names the target; only the host's own is supported, and
   another is refused before any file is written ([Targets](docs/compiler-guide.md#targets)).
-  `core:process` and `core:term`'s raw mode report `Unsupported` there for now
+  `core:term`'s raw mode reports `Unsupported` there for now
   ([Linux support plan](docs/linux-support.md#5-standard-library-backends)).
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.

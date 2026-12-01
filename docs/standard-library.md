@@ -3939,31 +3939,38 @@ Pipe.read / write / close / is_open
 The rules, each one explicit so that a child never gets something the parent
 did not ask for:
 
-- **Program.** A `program` that contains `/` or `\` is a path, relative to
-  the parent's working directory, and is used as written. Any other name is
-  looked up in each directory of the parent's `PATH`, in order, as written and
-  then with `.exe` added when it has no extension (`core:path.extension`, so
-  a leading dot alone is not one). The working directory and
-  the parent's own directory are not searched. A name found nowhere is
-  `Not_Found`.
+- **Program.** A `program` that contains `/`, or on Windows `\`, is a path,
+  relative to the parent's working directory even when the child starts in
+  another, and is used as written. Any other name is looked up in each
+  directory of the parent's `PATH`, in order: entries are separated by `;` on
+  Windows and by `:` on Linux, and an empty entry is skipped. On Windows the
+  name is tried as written and then with `.exe` added when it has no extension
+  (`core:path.extension`, so a leading dot alone is not one), and a file that
+  is not a directory is taken. On Linux the name is tried as written, and only
+  a file this process may execute is taken, as a shell's search does. The
+  working directory and the parent's own directory are not searched. A name
+  found nowhere is `Not_Found`.
 - **Arguments.** `arguments` follow the program, which the child sees as its
   first argument, as given. Each argument reaches the child unchanged: on
   Windows they are quoted by the rules `CommandLineToArgvW` and the C runtime
   parse back, and a program containing `"` cannot be quoted, so it is
-  `Invalid_Data`. Text containing U+0000 is `Invalid_Data` as well.
+  `Invalid_Data`; on Linux each is passed as a string of its own. Text
+  containing U+0000 is `Invalid_Data` everywhere.
 - **Environment.** `.none` gives the child a copy of the parent's environment
   when it starts; `.some(variables)` gives it exactly those, and an empty slice
-  gives it none. Names follow the `core:os` rules, and a name given twice,
-  ignoring ASCII case, is `Invalid_Data`.
+  gives it none. Names follow the `core:os` rules, and a name given twice is
+  `Invalid_Data`; on Windows, where names ignore ASCII case, so is one given
+  again in another case.
 - **Directory.** An empty `directory` keeps the parent's working directory;
   any other is the child's.
 - **Standard handles.** Each of `stdin`, `stdout`, and `stderr` is the parent's
   own stream (`Inherit`), the null device (`Null`), or a new pipe whose other
   end is the `Child`'s field of that name (`Pipe`). A parent with no such
   stream gives the child none. The child inherits those three handles and no
-  other: a file or pipe the parent has open never leaks into it. `spawn` first
-  writes out what `core:fmt` holds for standard output, so a child writing to
-  an inherited stdout comes after it.
+  other: a file or pipe the parent has open never leaks into it. On Linux it
+  also starts with `SIGPIPE` at its default, though the runtime ignores the
+  signal in the parent. `spawn` first writes out what `core:fmt` holds for
+  standard output, so a child writing to an inherited stdout comes after it.
 - **Pipes.** A `Pipe` is an `io.Reader` and an `io.Writer`, owned like an
   `fs.File`: its zero value is closed, `close` reports a failure, and `drop`
   closes it. `stdin` is written and the other two are read; the other direction
@@ -3975,19 +3982,26 @@ did not ask for:
   its input finishes, then blocks until the child exits and returns its exit
   status. Waiting again returns the same status. On Windows the status is the
   exit code reinterpreted as `i32`, so a crash shows as its negative `NTSTATUS`.
+  On Linux it is the exit code, from 0 to 255, or the number of the signal that
+  ended the child, negated.
   `run` spawns, waits, and returns the status. `output` pipes stdout and
   stderr, closes a piped stdin, reads both to their end at once, stderr on a
   thread of its own so neither pipe can fill and deadlock, and waits. When
   either read fails, `output` kills the child and returns that error.
-- **Lifetime.** `kill` ends the child at once, with status 1 on Windows, and
-  succeeds if the child has already exited. Dropping a `Child` closes its pipes
-  and its handle to the process without waiting or killing: the child runs on,
-  detached.
+- **Lifetime.** `kill` ends the child at once, with status 1 on Windows and
+  `SIGKILL`'s -9 on Linux, and succeeds if the child has already exited.
+  Dropping a `Child` closes its pipes and its handle to the process without
+  waiting or killing: the child runs on, detached. On Linux a detached child
+  that exits keeps an entry in the process table until the parent exits, since
+  only a wait removes it.
 
 `spawn` fails with operation `Spawn`, `wait` with `Wait`, and `kill` with
-`Kill`. `run` reports either of the first two. Spawning takes its scratch
-storage — the program path, the command line, the environment block — from the
-default allocator, and reports a failed allocation as `Out_Of_Memory` rather
+`Kill`. `run` reports either of the first two. A child that cannot start in its
+`directory`, or whose program cannot be run, is a `spawn` error, the code the
+system gave: a missing directory is `Not_Found`, and a program that is not
+executable `Permission_Denied`. Spawning takes its scratch storage — the
+program path, the command line or argument list, the environment block — from
+the default allocator, and reports a failed allocation as `Out_Of_Memory` rather
 than panicking. `output` also starts a thread to read stderr, and running out
 of memory or threads there panics, as `thread.spawn` does.
 
