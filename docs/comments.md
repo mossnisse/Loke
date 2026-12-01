@@ -5345,6 +5345,31 @@ Emitted IR would also reach the builds bitcode does not: `-opt=none`, which
 inlines nothing anyway, and an optimized build with `-runtime=<dir>` or without
 `lld-link`, which keeps the calls it had.
 
+### A panic trace reads DWARF itself on Linux
+
+A `-g` program's panic prints the Loke call stack on both targets
+([Common options](compiler-guide.md#common-options)). On Windows,
+DbgHelp ships with the system and reads the PDB. Linux has no system
+symbolizer: glibc's `backtrace_symbols` names only exported symbols, and a
+Loke procedure is not one, so [trace.c](../runtime/trace.c) reads the DWARF
+the executable carries: the units, the procedures and inlined calls that
+cover an address, and the line table. That takes under 900 lines of C for
+the DWARF 4 and 5 LLVM writes for x86-64.
+
+A vendored libbacktrace was the alternative. Its ELF and DWARF readers alone
+are over ten thousand lines, with a configure step to generate its header,
+and most of that serves what a Loke build never produces: compressed debug
+sections, separate debug files found by build ID or debug link, and
+MiniDebugInfo. On a stripped executable the two print the same: stripping
+removes the DWARF and the symbol table, and a position-independent
+executable exports no Loke procedure, so neither names a frame, and the
+report line stands alone, as without `-g`.
+
+The frames come from glibc's `backtrace`, which walks the `.eh_frame` tables
+every Loke function has. Its first call loads the unwinder, which allocates,
+so a `-g` program makes that call at startup rather than when a panic may be
+out of memory.
+
 ### Maps stop at three quarters full
 
 A map probes linearly, and a lookup that misses visits about

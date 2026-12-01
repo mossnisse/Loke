@@ -50,7 +50,7 @@ Later work, each with the reason it waits:
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 5 | [Standard library backends](#5-standard-library-backends) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Not started |
+| 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | In progress: panic traces implemented and tested locally on Linux; lldb not started |
 | 7 | [Numerical certification](#7-numerical-certification) | Not started |
 | 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
 
@@ -507,6 +507,15 @@ in a pseudo-terminal, including restoration of terminal settings on exit.
 Linux with the shared expected stderr. Check the frame order and source
 lines at every optimization level, including the inlined calls.
 
+**Done so far.** The trace hooks: `backtrace` gives the frames, and the
+runtime reads names, lines and inlined calls from the executable's DWARF
+itself ([A panic trace reads DWARF itself on
+Linux](comments.md#a-panic-trace-reads-dwarf-itself-on-linux)).
+`trap/panic_trace` runs on Linux with the shared expected stderr, and gave it
+at every optimization level locally. Across packages and on a spawned thread,
+its frames matched gdb's backtrace; a stripped executable prints the report
+alone.
+
 ### 7. Numerical certification
 
 As [More platforms](future-plans.md#more-platforms) requires of each target:
@@ -546,7 +555,6 @@ ruling. A settled one is written where it belongs: language rules in
 
 | Milestone | Decision | Recommendation |
 | --- | --- | --- |
-| 6 | Symbolizing a stack trace | Compare a vendored libbacktrace with a line-table reader of the runtime's own, by size and by what a stripped binary gives |
 | 8 | The glibc a released `lokec` needs | Build on the oldest runner image still supported, and state the floor; programs using `core:fs` need 2.28 for `statx` and `renameat2` |
 
 ## Risks

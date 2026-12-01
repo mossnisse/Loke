@@ -332,6 +332,9 @@ checklist.
   UTC when they name none; an offset with seconds rounds to the nearest minute. A set-user-ID
   or set-group-ID program reads only the system's zone files, as glibc allows
   ([Time zones](docs/standard-library.md#time-zones)).
+  A `-g` program's panic prints the Loke call stack on Linux, inlined calls included, as on
+  Windows: the runtime reads the DWARF in the executable itself, so a stripped executable
+  prints the report line alone.
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.
 - `@(concurrent_regions)` on a parameter promises that the argument's allocator regions accept
