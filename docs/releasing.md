@@ -19,7 +19,7 @@ may reject previously accepted code; include an upgrade note for that break.
 
 These rules apply to every release:
 
-- Keep `lokec.exe`, `loke-lsp.exe`, `base/`, `core/`, and `runtime/` from the
+- Keep `lokec`, `loke-lsp`, `base/`, `core/`, and `runtime/` from the
   same release. Do not mix compiled objects from different compiler releases.
 - The [VS Code extension](../editors/vscode/README.md) ships in the bundle but is
   not versioned with it: its `package.json` version stays `0.1.0`, which its
@@ -47,6 +47,24 @@ The required Odin version is recorded in three places that change together:
 of [ci.yml](../.github/workflows/ci.yml), and the same step of
 [release.yml](../.github/workflows/release.yml).
 
+## Supported platforms
+
+A release supports two platforms. Each has its own bundle, built and passing
+the full gate on that platform, installed from the bundle and used from outside
+any checkout before anything is published.
+[`core:math/repro`](standard-library.md#coremathrepro) gives the same bits on
+both.
+
+| Platform | Bundle | Needs |
+| --- | --- | --- |
+| Windows x64 | `loke-vX.Y.Z-windows-amd64.zip` | LLVM/Clang 18 or later, the Microsoft C++ build tools and the Windows SDK |
+| Linux x86-64 | `loke-vX.Y.Z-linux-amd64.tar.gz` | glibc 2.35 or later, as in Ubuntu 22.04; Clang 18 or later, with lld to link an optimized build's runtime as bitcode |
+
+The Linux bundle is built on Ubuntu 22.04, the oldest image GitHub's runners
+still offer, and checked there with Clang 18 from apt.llvm.org. A program
+`lokec` builds needs the glibc of the machine that built it, and one that uses
+`core:fs` at least 2.28. Other platforms are [later work](future-plans.md#more-platforms).
+
 ## Upgrade notes
 
 Every compatibility-breaking commit adds an entry under **Unreleased → Breaking
@@ -62,10 +80,11 @@ names the procedure among the breaking changes as a possible break.
 ## Release checklist
 
 1. Confirm `main` is green in CI, whose gate runs `bundle.ps1` to check that
-   the release zip's documents link only to documents it ships, and that the
+   a release bundle's documents link only to documents it ships, and that the
    `## Gaps` section of [known-gaps.md](known-gaps.md) reads exactly `None.`; the release workflow
-   checks that text and refuses anything else. Run
-   `.\test-all.ps1 -Exhaustive` locally, about 25 minutes, which CI does not.
+   checks that text and refuses anything else. Run `test-all.ps1 -Exhaustive`
+   locally on each [supported platform](#supported-platforms), which CI does
+   not: about 25 minutes on Windows and 15 on Linux, on six cores.
    Choose `X.Y.Z` using the [version policy](#version-policy).
 2. Rename **Unreleased** in [CHANGELOG.md](../CHANGELOG.md) to
    `[X.Y.Z] - YYYY-MM-DD`, add an empty **Unreleased** above it, and check the
@@ -79,7 +98,7 @@ names the procedure among the breaking changes as a possible break.
 5. Tag the tested commit with `git tag -a vX.Y.Z -m "Loke X.Y.Z"`, then
    `git push origin vX.Y.Z`.
 6. Wait for the [Release workflow](../.github/workflows/release.yml), then check
-   the published notes, zip, and `perf.json` used as the next release's baseline.
+   the published notes, both bundles, and `perf.json` used as the next release's baseline.
    The notes are the version's CHANGELOG.md section; one over GitHub's limit of
    125000 characters becomes a link to the section and, when they fit, its
    **Breaking changes**.

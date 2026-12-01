@@ -3,8 +3,11 @@
 This is the command-line reference for `lokec`. Start with
 [Getting started](../tutorials/01-getting-started.md) for installation and a first
 program, or [Building from source](../readme.md#building-from-source) to build the
-compiler. The commands below use PowerShell from the repository root;
-examples under `tests/` require a source checkout.
+compiler. The commands below use PowerShell on Windows from the repository
+root; examples under `tests/` require a source checkout. On Linux, run them in
+a POSIX shell as `./lokec`, with `/` for the backslash and without `.exe`: an
+executable has no extension, and a directory's is `<directory>.out` (see
+[Targets](#targets)).
 
 - [Inputs and output paths](#inputs-and-output-paths)
 - [Common options](#common-options)
@@ -104,7 +107,7 @@ These actions take a tree, and every other takes a file or one directory:
 | --- | --- |
 | `-o <path>` | Set the executable or object output path. Defaults to the input path with the [target's](#targets) extension: `.exe`, `.obj`, or, for a test build, `.test.exe` on Windows, and none, `.o`, or `.test` on Linux, where a directory's executable, which would otherwise be the directory itself, is `<directory>.out`. With a tree input, it names a directory; see [Testing a tree](#testing-a-tree). |
 | `-test` | Build the root package's tests and run each in its own process, or do so for each package of a tree; see [Running tests](#running-tests). |
-| `-opt=<mode>` | Set optimization: `none` (default), `minimal`, `size`, `speed`, or `aggressive`. These map to Clang `-O0`, `-O1`, `-Os`, `-O2`, and `-O3`; `speed` also unswitches loops, as `-O3` does, so that a checked index whose test does not vary in a loop does not hold the loop back. Above `none`, when `lld-link.exe` is installed beside Clang, as the LLVM installer does, the runtime is linked as bitcode and optimized with the program; `-print-toolchain` reports this as `lto=yes`. |
+| `-opt=<mode>` | Set optimization: `none` (default), `minimal`, `size`, `speed`, or `aggressive`. These map to Clang `-O0`, `-O1`, `-Os`, `-O2`, and `-O3`; `speed` also unswitches loops, as `-O3` does, so that a checked index whose test does not vary in a loop does not hold the loop back. Above `none`, when the LLVM linker is installed beside Clang, `lld-link.exe` as Windows' LLVM installer does or `ld.lld` from Linux's lld package, the runtime is linked as bitcode and optimized with the program; `-print-toolchain` reports this as `lto=yes`. |
 | `-target=<name>` | Name the platform to build for: `windows-amd64` or `linux-amd64`. Default: the host's own, the only one supported; see [Targets](#targets). |
 | `-cpu=<level>` | Set the instruction set the build may use: `x86-64` (default), `x86-64-v2`, or `x86-64-v3`; see [CPU levels](#cpu-levels). |
 | `-panic=unwind\|abort` | Select whether a panic runs registered cleanup before termination. Default: `unwind`. |
@@ -561,8 +564,9 @@ every build of it gets the same:
 package main;
 ```
 
-`lokec` then links the executable for the Windows GUI subsystem, rather than the
-console subsystem `"console"`, the default, selects. Nothing else changes:
+On Windows, `lokec` then links the executable for the GUI subsystem, rather
+than the console subsystem `"console"`, the default, selects; Linux has no
+subsystem, and its build ignores the attribute. Nothing else changes:
 `main`, `os.args` and the exit status work as before. A `-test` build of the
 package is still a console program, so a terminal shows its report, and an
 object build's host links its own. The attribute's rules are in
@@ -621,8 +625,8 @@ after the command.
 
 ## C runtime
 
-An executable links Microsoft's static C runtime, the one the MSVC compiler's
-`/MT` selects. It needs no DLL beyond the ones Windows itself provides, so it
+On Windows an executable links Microsoft's static C runtime, the one the MSVC
+compiler's `/MT` selects. It needs no DLL beyond the ones Windows itself provides, so it
 runs on a machine without the Visual C++ redistributable.
 
 The Loke runtime's symbols all begin with `loke_rt_`, and an executable's entry
@@ -753,8 +757,8 @@ link step.
 
 ## Language server
 
-`loke-lsp.exe` is a [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
-server for editors. Keep it beside `lokec.exe`, `base/`, and `core/`; it finds
+`loke-lsp` (`loke-lsp.exe` on Windows) is a [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
+server for editors. Keep it beside `lokec`, `base/`, and `core/`; it finds
 the bundled library the same way. An editor starts it with no arguments and
 talks to it on stdin and stdout. `loke-lsp -version` prints its version.
 For VS Code and VSCodium, [editors/vscode](../editors/vscode/README.md) holds an
@@ -885,20 +889,29 @@ relative collection path is relative to the first workspace folder.
 
 ## Toolchain troubleshooting
 
-- **Clang cannot be found:** `lokec` checks `LOKE_CLANG` first, then the standard
-  Windows LLVM installation directories, then `PATH`. To select an installation
-  for the current PowerShell session, set
-  `$env:LOKE_CLANG = 'C:\Program Files\LLVM\bin\clang.exe'`.
+- **Clang cannot be found:** `lokec` checks `LOKE_CLANG` first, then, on
+  Windows, the standard LLVM installation directories, then `PATH`. To select
+  an installation for the current PowerShell session, set
+  `$env:LOKE_CLANG = 'C:\Program Files\LLVM\bin\clang.exe'`. On Linux, a
+  versioned install such as apt.llvm.org's names its `clang` only in
+  `/usr/lib/llvm-<version>/bin`: put that directory on `PATH`, or
+  `export LOKE_CLANG=/usr/lib/llvm-18/bin/clang`.
+- **An optimized build does not link the runtime as bitcode (`lto=no`):**
+  `lokec` looks for the LLVM linker beside the Clang it uses, `lld-link.exe` on
+  Windows and `ld.lld` on Linux. Install lld for that Clang; without it the
+  build still links, with the runtime compiled apart.
 - **Clang reports `invalid cpu feature string for builtin` in `cpu.c`:** the
   runtime needs Clang 18 or later, whose compiler-rt detects the
   [CPU levels](#cpu-levels). `lokec -print-toolchain` names the Clang it
   uses; install a newer LLVM, or select one with `LOKE_CLANG`.
 - **A `.asm` import cannot be assembled (`L0632`):** a foreign import of a
   `.asm` file is assembled with NASM, which `lokec` finds through `LOKE_NASM`
-  and then `PATH`. Install NASM, or set `$env:LOKE_NASM` to its `nasm.exe`.
+  and then `PATH`. Install NASM, or set `LOKE_NASM` to its executable.
   Clang assembles `.s` and `.S` files itself.
-- **C headers or runtime libraries cannot be found:** check that the MSVC C++
-  toolset and Windows SDK are installed. An x64 Visual Studio developer shell
+- **C headers or runtime libraries cannot be found:** on Linux, install the C
+  library's development files (`libc6-dev` on Debian and Ubuntu), which a
+  distribution's Clang package usually brings. On Windows, check that the MSVC
+  C++ toolset and Windows SDK are installed. An x64 Visual Studio developer shell
   can provide the required include and library environment; `lokec` uses
   `INCLUDE` and `LIB` only when both are set, and otherwise names the newest
   toolset and SDK it finds.

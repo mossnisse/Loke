@@ -39,10 +39,13 @@ param(
 $ErrorActionPreference = 'Stop'
 # The record reads the same on every machine: `12.5`, never `12,5`.
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
-# Windows PowerShell has no $PSScriptRoot yet where the parameters' defaults are.
-if (-not $Lokec) { $Lokec = "$PSScriptRoot/lokec.exe" }
+# Windows PowerShell has no $PSScriptRoot yet where the parameters' defaults
+# are, nor $IsWindows.
+$onWindows = $env:OS -eq 'Windows_NT'
+$exeSuffix = if ($onWindows) { '.exe' } else { '' }
+if (-not $Lokec) { $Lokec = "$PSScriptRoot/lokec$exeSuffix" }
 $Lokec = (Resolve-Path $Lokec).Path
-if (-not $Lsp) { $Lsp = "$PSScriptRoot/loke-lsp.exe" }
+if (-not $Lsp) { $Lsp = "$PSScriptRoot/loke-lsp$exeSuffix" }
 $Lsp = if (Test-Path $Lsp) { (Resolve-Path $Lsp).Path }
 $work = Join-Path ([IO.Path]::GetTempPath()) "loke-perf-$PID"
 $timeoutMs = 1000 * $TimeoutSeconds
@@ -54,9 +57,17 @@ if ($Baseline) {
     foreach ($old in (Get-Content -Raw $Baseline | ConvertFrom-Json)) { $before[$old.program] = $old }
 }
 
-# A process's peak working set is readable after it exits, through the handle
-# .NET keeps open, but Process.PeakWorkingSet64 is not.
-Add-Type -TypeDefinition @'
+# On Windows a process's peak working set is readable after it exits, through
+# the handle .NET keeps open, but Process.PeakWorkingSet64 is not. Linux keeps
+# an exited child's peak only for the parent that waits for it, and .NET's own
+# wait takes that, so there GNU time runs the program and writes its peak
+# resident set to a file; its own start, about a millisecond, counts in the
+# program's time.
+$peakFile = Join-Path $work peak
+if (-not $onWindows -and -not (Test-Path /usr/bin/time)) {
+    throw 'perf.ps1 reads peak memory through GNU time on Linux; install /usr/bin/time (the `time` package)'
+}
+if ($onWindows) { Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class LokePerfMemory {
@@ -77,11 +88,16 @@ public static class LokePerfMemory {
     }
 }
 '@
+}
 
 # Runs a program to completion: its exit code, stdout, stderr, wall time in
 # milliseconds, and peak working set in bytes. One still running after
 # -TimeoutSeconds is killed.
 function Invoke-Measured([string]$exe, [string[]]$arguments, [string]$what) {
+    if (-not $onWindows) {
+        $arguments = @('-f', '%M', '-o', $peakFile, $exe) + $arguments
+        $exe = '/usr/bin/time'
+    }
     $info = New-Object Diagnostics.ProcessStartInfo $exe
     $info.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
     $info.UseShellExecute = $false
@@ -94,7 +110,8 @@ function Invoke-Measured([string]$exe, [string[]]$arguments, [string]$what) {
     if (-not $process.WaitForExit($timeoutMs)) {
         # Until it has exited, its executable cannot be removed with the work
         # directory. A timed wait does not also wait for its output to close.
-        try { $process.Kill() } catch { }
+        # On Linux the program is GNU time's child, so the tree is killed.
+        try { if ($onWindows) { $process.Kill() } else { $process.Kill($true) } } catch { }
         $null = $process.WaitForExit(30000)
         $process.Dispose()
         throw "$what was still running after $TimeoutSeconds s"
@@ -107,7 +124,10 @@ function Invoke-Measured([string]$exe, [string[]]$arguments, [string]$what) {
         Stdout = $stdout.Result
         Stderr = $stderr.Result
         Ms     = $clock.Elapsed.TotalMilliseconds
-        Peak   = [LokePerfMemory]::PeakWorkingSet($process.Handle)
+        # GNU time writes the peak in KiB as its last line, after a note of a
+        # failed status.
+        Peak   = if ($onWindows) { [LokePerfMemory]::PeakWorkingSet($process.Handle) }
+                 else { 1KB * [uint64]@(Get-Content -LiteralPath $peakFile)[-1] }
     }
     $process.Dispose()
     $result
@@ -294,6 +314,12 @@ function Measure-Lsp([string]$inputHash) {
             $elapsed
         }
 
+        # On Linux the peak is read while the server lives, as its high-water
+        # mark; shutting down allocates nothing that would raise it.
+        if (-not $onWindows) {
+            $hwm = Select-String -LiteralPath "/proc/$($server.Process.Id)/status" -Pattern '^VmHWM:\s+(\d+) kB'
+            $serverPeak = 1KB * [uint64]$hwm.Matches[0].Groups[1].Value
+        }
         Send-Lsp $server @{ id = 4; method = 'shutdown' }
         $reply = Wait-Lsp $server { param($m) $m.id -eq 4 }
         Assert-LspReply $reply 'shutdown' { param($r) $null -eq $r }
@@ -306,7 +332,7 @@ function Measure-Lsp([string]$inputHash) {
             edit_ms         = Get-Median $edits
             library_edit_ms = Get-Median $libraryEdits
             completion_ms   = Get-Median $completions
-            server_peak_mb  = [math]::Round([LokePerfMemory]::PeakWorkingSet($server.Process.Handle) / 1MB, 1)
+            server_peak_mb  = [math]::Round($(if ($onWindows) { [LokePerfMemory]::PeakWorkingSet($server.Process.Handle) } else { $serverPeak }) / 1MB, 1)
         }
     } finally {
         if (-not $server.Process.HasExited) { $server.Process.Kill() }
@@ -324,7 +350,7 @@ try {
         Write-Host "Measuring $name"
         $inputHash = Get-InputHash $source
         $check = Get-Fastest $Lokec @('-emit-ll', $source.FullName, '-o', "$work/out.ll") "lokec -emit-ll $name"
-        $exe = "$work/$($source.BaseName).exe"
+        $exe = "$work/$($source.BaseName)$exeSuffix"
         $build = Get-Fastest $Lokec (@('-opt=speed') + $BuildFlags + @($source.FullName, '-o', $exe)) "lokec -opt=speed $name"
         $record = [ordered]@{
             program  = $name
@@ -354,7 +380,7 @@ try {
         Write-Host 'Measuring bench/workspace in loke-lsp'
         $records = @($records) + @(Measure-Lsp (Get-InputHash (Get-Item "$PSScriptRoot/bench/workspace")))
     } else {
-        Write-Warning 'No loke-lsp.exe to measure; build it or pass -Lsp'
+        Write-Warning "No loke-lsp$exeSuffix to measure; build it or pass -Lsp"
     }
 } finally {
     # Windows can refuse to delete an executable for a moment after its process

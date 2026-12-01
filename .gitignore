@@ -9,5 +9,6 @@ runtime/prebuilt/
 /lokec
 /loke-lsp
 /lsp-tests
+/program
 *.bin
 *.o

@@ -1,6 +1,6 @@
 # Loke standard library
 
-Implemented for Windows x64. Other targets are planned; see
+Implemented for Windows x64 and Linux x86-64. Other targets are planned; see
 [More platforms](future-plans.md#more-platforms).
 
 This is the library's API reference. Signature blocks are summaries: they may
@@ -159,7 +159,7 @@ previous mode.
 
 ### Portable contract, platform-specific implementation
 
-Windows x64 is the first implementation target. Public APIs should describe
+Windows x64 and Linux x86-64 are implemented. Public APIs should describe
 portable behavior and use normalized error codes. Platform handles, native error
 numbers, separators, and terminal records must not leak into otherwise portable
 APIs.

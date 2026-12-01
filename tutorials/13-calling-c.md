@@ -13,8 +13,12 @@ package main;
 import "core:fmt";
 import "core:unsafe";
 
-// The C runtime that every Loke program on Windows already links against.
-foreign import libc "system:legacy_stdio_definitions.lib";
+// The C runtime that every Loke program already links against.
+when (LOKE_OS == .Windows) {
+	foreign import libc "system:legacy_stdio_definitions.lib";
+} else {
+	foreign import libc "system:c";
+}
 
 foreign libc {
 	strlen :: proc(text: cstring_view) -> uint ---;
@@ -59,7 +63,11 @@ Q
 
 - `foreign import libc "..."` names a library for the linker and calls it
   `libc` in this file. The `system:` prefix means a library the linker finds on
-  its own, as it finds the Windows libraries.
+  its own, as it finds the system's: on Windows one of the Microsoft C
+  runtime's, on Linux `c`, the C library itself. `LOKE_OS` is a
+  [build constant](../docs/design.md#build-constants), so the
+  [`when`](09-compile-time.md#selecting-source-with-when) keeps only the import
+  for the platform being built.
 - In the `foreign libc` block, each declaration is a C procedure's signature
   ending in `---` instead of a body. Procedures in a foreign block use C's
   calling convention.
@@ -85,8 +93,8 @@ read the headers to check. The usual pairs are:
 | a non-NULL function pointer | `proc "c" (...) -> ...` |
 | a nullable function pointer | `Option(proc "c" (...) -> ...)` |
 
-**Loke's `int` is not C's `int`.** Loke's `int` is 64 bits on 64-bit Windows,
-while C's `int` is 32. Use `i32` for C's `int`.
+**Loke's `int` is not C's `int`.** Loke's `int` is 64 bits on 64-bit Windows
+and Linux, while C's `int` is 32. Use `i32` for C's `int`.
 
 A `cstring_view` points at text ending in a zero byte, which is what C expects.
 A string literal converts to one directly. A `string` made while the program
@@ -113,7 +121,11 @@ package main;
 
 import "core:fmt";
 
-foreign import libc "system:legacy_stdio_definitions.lib";
+when (LOKE_OS == .Windows) {
+	foreign import libc "system:legacy_stdio_definitions.lib";
+} else {
+	foreign import libc "system:c";
+}
 
 foreign libc {
 	strchr :: proc(text: cstring_view, character: i32) -> Option(cstring_view) ---;
@@ -164,10 +176,18 @@ A C file of your own is compiled to an object file first. Save this as
 int square(int value) { return value * value; }
 ```
 
-and compile it with Clang. `lokec -print-toolchain` shows where Clang is:
+and compile it with Clang. `lokec -print-toolchain` shows where Clang is. On
+Windows:
 
 ```powershell
 & "C:\Program Files\LLVM\bin\clang.exe" -c square.c -o square.obj
+```
+
+On Linux, where Clang is on `PATH`, the object keeps that name, so one
+program serves both:
+
+```sh
+clang -c square.c -o square.obj
 ```
 
 A `foreign import` of a path without a prefix names a file relative to the
@@ -194,11 +214,13 @@ lokec squares.loke
 .\squares.exe
 ```
 
+or on Linux, `lokec squares.loke && ./squares`.
+
 ```text output=squares
 144
 ```
 
-A `.lib` library file works the same way. [design.md "Foreign system"](../docs/design.md#foreign-system)
+A library file, `.lib` on Windows or `.a` on Linux, works the same way. [design.md "Foreign system"](../docs/design.md#foreign-system)
 has the full rules, including exporting Loke procedures for C to call.
 
 The [borrowing lesson](08-borrowing-and-lifetimes.md) explains the checked

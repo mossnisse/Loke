@@ -6,6 +6,7 @@
       "type": "shell",
       "command": "odin",
       "args": ["build", "src", "-out:lokec.exe"],
+      "linux": { "args": ["build", "src", "-out:lokec"] },
       "problemMatcher": []
     },
     {
@@ -13,12 +14,17 @@
       "type": "shell",
       "command": "${workspaceFolder}\\lokec.exe",
       "args": ["${file}", "-o", "${workspaceFolder}\\program.exe"],
+      "linux": {
+        "command": "${workspaceFolder}/lokec",
+        "args": ["${file}", "-o", "${workspaceFolder}/program"]
+      },
       "problemMatcher": []
     },
     {
       "label": "Run Loke (Fast)",
       "type": "shell",
       "command": "${workspaceFolder}\\program.exe",
+      "linux": { "command": "${workspaceFolder}/program" },
       "dependsOn": "Compile current Loke file",
       "problemMatcher": []
     },
@@ -26,6 +32,7 @@
       "label": "Run Loke (Full Rebuild)",
       "type": "shell",
       "command": "${workspaceFolder}\\program.exe",
+      "linux": { "command": "${workspaceFolder}/program" },
       "dependsOn": ["Build Loke compiler", "Compile current Loke file"],
       "dependsOrder": "sequence",
       "problemMatcher": []

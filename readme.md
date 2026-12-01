@@ -12,27 +12,30 @@ memory allocation and C interoperability.
 
 Loke does not provide complete memory safety; see
 [what is not checked](docs/design.md#what-is-not-checked). The compiler, `lokec`, is
-written in Odin and currently supports **Windows x64**. Releases are
+written in Odin and supports **Windows x64** and **Linux x86-64**
+([supported platforms](docs/releasing.md#supported-platforms)). Releases are
 **pre-1.0** and minor releases may break compatibility; see the
 [version policy](docs/releasing.md#version-policy) and [changelog](CHANGELOG.md).
 Current implementation limits are in [known gaps](docs/known-gaps.md).
 
 ## Getting started
 
-Install **LLVM/Clang 18 or later** and the **Microsoft C++ build tools with the
-Windows SDK**, then download and extract a compiler bundle from the
-[releases page](https://github.com/mossnisse/Loke/releases).
+Install **LLVM/Clang 18 or later**. On Windows, also install the **Microsoft
+C++ build tools with the Windows SDK**; on Linux, install **lld** beside Clang.
+Then download and extract the compiler bundle for your platform from the
+[releases page](https://github.com/mossnisse/Loke/releases): a zip for
+Windows, a `.tar.gz` for Linux, which needs glibc 2.35 or later.
 [Getting started](tutorials/01-getting-started.md) walks through installation
 and adding the compiler to `PATH`.
 
-Keep `lokec.exe`, `base/`, `core/`, and `runtime/` together. The compiler finds
-these directories beside its executable, so you can invoke it from any working
-directory. The bundle also includes `loke-lsp.exe`, the
-[language server](docs/compiler-guide.md#language-server) for editors, and the
-[VS Code extension](editors/vscode/README.md) that starts it. In
-PowerShell, check the installation:
+Keep `lokec` (`lokec.exe` on Windows), `base/`, `core/`, and `runtime/`
+together. The compiler finds these directories beside its executable, so you
+can invoke it from any working directory. The bundle also includes `loke-lsp`,
+the [language server](docs/compiler-guide.md#language-server) for editors, and
+the [VS Code extension](editors/vscode/README.md) that starts it. Check the
+installation:
 
-```powershell
+```sh
 lokec -version
 lokec -print-toolchain
 ```
@@ -55,11 +58,17 @@ main :: proc() {
 }
 ```
 
-Compile and run it in PowerShell:
+Compile and run it in PowerShell on Windows:
 
 ```powershell
 lokec hello.loke
 if ($LASTEXITCODE -eq 0) { .\hello.exe }
+```
+
+or in a Linux shell, where the executable has no extension:
+
+```sh
+lokec hello.loke && ./hello
 ```
 
 ```text
@@ -78,9 +87,10 @@ records, methods, operators, typed errors, and ownership in one program.
 
 ## Building from source
 
-In addition to the tools above, install **Odin** on `PATH`. CI uses
-`dev-2026-10` (commit `84bc3fc`); other versions may not build this tree.
-From the repository root:
+In addition to the tools above, install **Odin** on `PATH`, and on Linux
+**PowerShell 7** (`pwsh`) for the repository's scripts. CI uses `dev-2026-10`
+(commit `84bc3fc`); other versions may not build this tree. From the
+repository root, on Windows:
 
 ```powershell
 odin build src -out:lokec.exe
@@ -88,14 +98,21 @@ if ($LASTEXITCODE -eq 0) { .\lokec.exe examples\hello.loke -o hello.exe }
 if ($LASTEXITCODE -eq 0) { .\hello.exe }
 ```
 
-To build the language server too, run `odin build lsp -out:loke-lsp.exe`.
-That build is quick to make. A release adds `-o:speed` to both commands: the
-build takes about a minute each, and the compiler runs two to three times
-faster.
+On Linux, from a checkout on a Linux file system (under WSL, not `/mnt/c`):
+
+```sh
+odin build src -out:lokec && ./lokec examples/hello.loke -o hello && ./hello
+```
+
+To build the language server too, run `odin build lsp -out:loke-lsp.exe`, or
+`-out:loke-lsp` on Linux. That build is quick to make. A release adds
+`-o:speed` to both commands: the build takes about a minute each, and the
+compiler runs two to three times faster.
 
 `lokec -version` reports such a build as `(unstamped)`. Add
 `(.\build-stamp.ps1)` to either command to record the commit it was built
-from, as `test-all.ps1` and the release build do:
+from, as `test-all.ps1` and the release build do, or on Linux
+`$(pwsh -NoProfile -File build-stamp.ps1)`:
 
 ```powershell
 odin build src -out:lokec.exe (.\build-stamp.ps1)
@@ -128,13 +145,14 @@ them like any other. The interface catalogue needs no import: `Ordered`,
 
 Read [AGENTS.md](AGENTS.md) for contributor conventions and
 [Compiler architecture](docs/compiler-architecture.md) for the implementation.
-Run the quick gate from the repository root:
+Run the quick gate from the repository root, `.\test-all.ps1` on Windows or
+on Linux:
 
-```powershell
-.\test-all.ps1
+```sh
+pwsh ./test-all.ps1
 ```
 
-CI runs the full gate. [Testing and verification](docs/compiler-architecture.md#testing-and-verification)
+CI runs the full gate on both platforms. [Testing and verification](docs/compiler-architecture.md#testing-and-verification)
 describes individual suites and optional tools; [Releasing](docs/releasing.md)
 covers the release process.
 

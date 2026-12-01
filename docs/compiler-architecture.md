@@ -1554,16 +1554,17 @@ after changing an `f32` path.
 
 Some checks need external tools: NASM, clang with a C-host toolset, the
 `llvm-objdump` beside clang, which disassembles object code to check which CPU
-level's instructions it holds, or cdb (WinDbg/ Windows SDK, optionally selected
-by `LOKE_CDB`). Missing capabilities
+level's instructions it holds, or the debugger, cdb (WinDbg/ Windows SDK,
+optionally selected by `LOKE_CDB`) on Windows and lldb on Linux. Missing capabilities
 are reported as skips. `-RequireTools`, or `LOKE_TEST_REQUIRE_TOOLS=1`, turns
 those skips into failures; CI uses both switches.
 
-CI also builds both binaries on Linux and runs the unit suites and integration
-tests there, then reruns the numerical checks behind
-[`core:math/repro`'s certification](standard-library.md#coremathrepro) at every
-optimization level with `LOKE_TEST_REQUIRE_TOOLS=1`. A host-specific piece of the harness lives in a `_windows.odin` or
-`_linux.odin` file beside the test that uses it.
+CI runs the same `-Full -RequireTools` gate on Linux, under `pwsh`. There the
+gate builds `lokec` and `loke-lsp`, without `.exe`, writes the language
+server's test binary to `lsp-tests` inside the repository, from where it finds
+the bundled libraries, and refuses a checkout under WSL's `/mnt`, whose Windows
+file semantics hide failures. A host-specific piece of the harness lives in a
+`_windows.odin` or `_linux.odin` file beside the test that uses it.
 
 Unit tests live beside the compiler implementation in `src/*_test.odin`.
 `session_test.odin` and `incremental_test.odin` compare diagnostics, semantic

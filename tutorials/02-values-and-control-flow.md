@@ -46,7 +46,7 @@ The common types are:
 
 | Type | Holds |
 | --- | --- |
-| `int` | signed integer; 64 bits on 64-bit Windows |
+| `int` | signed integer; 64 bits on 64-bit Windows and Linux |
 | `i8`, `i16`, `i32`, `i64`, `i128` | signed integer of that many bits |
 | `u8`, `u16`, `u32`, `u64`, `u128`, `uint` | unsigned integer; `uint` has the width of `int` |
 | `f32`, `f64` | a floating-point number |

@@ -65,7 +65,7 @@ try {
                 # design.md "Doc comments": a bundled package's doc comments are
                 # for its users, and a spec citation is for its maintainers.
                 $start = $text.LastIndexOf("`n", $m.Index) + 1
-                if ($rel -match '^(core|base)\\' -and $text.Substring($start).TrimStart().StartsWith('///') -and
+                if ($rel -match '^(core|base)[\\/]' -and $text.Substring($start).TrimStart().StartsWith('///') -and
                     -not $text.Substring($start).TrimStart().StartsWith('////')) {
                     $broken += "{0}:{1}: {2} `"{3}`" is cited in a doc comment; cite it in a // comment" -f $rel, $line, $spec, $name
                 }

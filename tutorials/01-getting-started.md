@@ -4,9 +4,11 @@ This page tells how to install the compiler, then how to build and run a first p
 
 ## What you need
 
-The compiler, `lokec`, runs on 64-bit Windows. It turns a Loke program into
-LLVM IR and hands that to Clang, which produces the executable, so two tools
-come first:
+The compiler, `lokec`, runs on 64-bit Windows and on 64-bit Linux. It turns a
+Loke program into LLVM IR and hands that to Clang, which produces the
+executable, so Clang comes first.
+
+On Windows, install two tools:
 
 - **LLVM 18 or later**, which provides Clang. Install it with
   `winget install LLVM.LLVM`, or from the [LLVM releases page](https://github.com/llvm/llvm-project/releases).
@@ -15,14 +17,28 @@ come first:
   [Build Tools for Visual Studio](https://visualstudio.microsoft.com/downloads/)
   and select the *Desktop development with C++* workload.
 
+On Linux, the C library and linker are the system's own, glibc 2.35 or later;
+install **Clang 18 or later** and **lld**, the LLVM linker, from your
+distribution or from [apt.llvm.org](https://apt.llvm.org/). On Ubuntu 24.04:
+
+```sh
+sudo apt install clang lld
+```
+
+`lokec` uses the `clang` that `PATH` finds. A versioned install, such as
+apt.llvm.org's `clang-18`, puts that name in `/usr/lib/llvm-18/bin`; add that
+directory to `PATH`.
+
 ## Installing Loke
 
-Download the latest `loke-v….zip` from the
-[releases page](https://github.com/mossnisse/Loke/releases) and unzip it
-somewhere permanent, such as `C:\loke`. The zip holds one directory with
-`lokec.exe` and the `base`, `core`, and `runtime` directories beside it. Keep
-them together: the compiler finds its library next to itself, so a copy of
-`lokec.exe` on its own does not work.
+Download the latest release for your platform from the
+[releases page](https://github.com/mossnisse/Loke/releases).
+
+On Windows, unzip `loke-v…-windows-amd64.zip` somewhere permanent, such as
+`C:\loke`. The zip holds one directory with `lokec.exe` and the `base`,
+`core`, and `runtime` directories beside it. Keep them together: the compiler
+finds its library next to itself, so a copy of `lokec.exe` on its own does not
+work.
 
 Put that directory on your `PATH`. For the current PowerShell window:
 
@@ -34,16 +50,25 @@ To keep it for new windows as well, add the same directory to the user `Path`
 under *Settings > System > About > Advanced system settings > Environment
 Variables*.
 
+On Linux, unpack `loke-v…-linux-amd64.tar.gz` the same way, keeping the
+directory whole, and put it on `PATH`, here for the current shell; add the
+line to `~/.profile` to keep it:
+
+```sh
+tar -xzf loke-v0.9.0-linux-amd64.tar.gz -C ~/.local
+export PATH="$PATH:$HOME/.local/loke-v0.9.0-linux-amd64"
+```
+
 Check that everything is found:
 
-```powershell
+```sh
 lokec -version
 lokec -print-toolchain
 ```
 
-The first prints the version. The second prints where Clang and the Microsoft
-tools are, and ends with `ready=yes` when a program can be built. If it ends
-with `ready=no`, one of the two was not found;
+The first prints the version. The second prints where Clang is, on Windows
+the Microsoft tools too, and ends with `ready=yes` when a program can be
+built. If it ends with `ready=no`, something was not found;
 [Toolchain troubleshooting](../docs/compiler-guide.md#toolchain-troubleshooting) in the
 compiler guide says where lokec looks for each.
 
@@ -64,20 +89,31 @@ main :: proc() {
 }
 ```
 
-Build it and run it:
+Build it and run it, on Windows:
 
 ```powershell
 lokec hello.loke
 .\hello.exe
 ```
 
+or on Linux:
+
+```sh
+lokec hello.loke
+./hello
+```
+
 ```text output=hello
 Hello from Loke!
 ```
 
-`lokec hello.loke` checks the program and writes `hello.exe` beside it. It
-does not run the program; that is the second command. Use `-o` to choose the
-name of the executable: `lokec hello.loke -o greeter.exe`.
+`lokec hello.loke` checks the program and writes `hello.exe` beside it, or on
+Linux `hello`, with no extension. It does not run the program; that is the
+second command. Use `-o` to choose the name of the executable:
+`lokec hello.loke -o greeter.exe`.
+
+The rest of the tutorials show Windows' commands; on Linux, drop `.exe`,
+write `./` for `.\`, and `&&` for `if ($LASTEXITCODE -eq 0)`.
 
 Line by line:
 

@@ -52,17 +52,18 @@ Later work, each with the reason it waits:
 | 5 | [Standard library backends](#5-standard-library-backends) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Implemented and tested locally on Linux; awaiting its CI run |
 | 7 | [Numerical certification](#7-numerical-certification) | Implemented and tested locally on Linux; awaiting its CI run |
-| 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
+| 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Implemented and tested locally on Windows and Linux; awaiting its CI run and a release |
 
-Two rules for running anything on Linux until milestone 8 writes them into the
-scripts:
+Two rules for running anything on Linux, which `test-all.ps1` keeps since
+milestone 8:
 
 - **Use a checkout on a Linux file system.** Under WSL, a tree on `/mnt/c` has
   Windows file semantics: a directory holding an open file cannot be renamed,
   and names compare without case. Two unit-test failures were hidden that way.
+  The gate refuses such a checkout.
 - **Keep the language server's test binary inside the repository.** It finds
   the bundled libraries from where it runs:
-  `odin test lsp -out:lsp-tests`, from the root.
+  `odin test lsp -out:lsp-tests`, from the root, as the gate runs it.
 
 ## What is Windows-specific today
 
@@ -587,6 +588,38 @@ minutes on six cores. On Windows, `float_environment` gives the same output.
 with explicit platform differences in place of blanket skips, and debugging
 and installed-bundle smoke tests pass.
 
+**Implemented.** The scripts name the host's binaries, `lokec` and `loke-lsp`
+on Linux. `test-all.ps1` writes the language server's test binary to
+`lsp-tests` and refuses a WSL checkout under `/mnt`, keeping the
+[two rules](#where-the-port-stands); `check-citations.ps1`'s doc-comment rule
+matches either separator; `bundle.ps1` copies the host's binaries, whose
+executable bit the copy keeps; and `perf.ps1` runs each program under GNU time
+for its peak resident set, since .NET's own wait takes an exited child's, and
+reads the language server's high-water mark from `/proc` before it shuts
+down. CI's Linux job is now `pwsh ./test-all.ps1 -Full -RequireTools`, which
+replaces milestone 7's step; no test needed new gating, since milestones 1 to
+6 had already given each Windows-only check its `.targets` or host test.
+[release.yml](../.github/workflows/release.yml) builds
+`loke-vX.Y.Z-linux-amd64.tar.gz` on Ubuntu 22.04, installs it on a fresh
+Ubuntu 22.04 runner with Clang 18 and lld from apt.llvm.org, checks its
+documents' links, starts its language server, builds and runs `hello.loke`
+and a two-package program from outside a checkout, and publishes only after
+both platforms' bundles pass. The readme, the compiler guide, tutorials 01,
+02 and 13 and `.vscode/tasks.json` cover Linux; tutorial 13 imports `system:c`
+there, so the tutorial harness's Linux skip is gone.
+[Supported platforms](releasing.md#supported-platforms) states the platforms
+and the glibc floor, and the release checklist runs `-Exhaustive` on each.
+
+**Local result.** On Linux under WSL (Ubuntu 24.04, Clang 22, PowerShell 7.7),
+`pwsh ./test-all.ps1 -Full -RequireTools` passed in 19 minutes on six cores;
+the tutorials then ran with no program skipped. A bundle staged by
+`bundle.ps1`, packed with `tar` and unpacked elsewhere kept its executable
+bits, passed `bundle.ps1 -Check`, and from outside the checkout built and ran
+`hello.loke` and a two-package program by its default `app.out`.
+`perf.ps1 -Repeat 1` measured every program and the language server. The
+release workflow itself, on Ubuntu 22.04 with Clang 18, runs only at a tag.
+On Windows, `.\test-all.ps1` passed with the changed scripts and tutorials.
+
 ## Decisions to make
 
 Each is needed by the milestone named, and carries a recommendation, not a
@@ -595,9 +628,10 @@ ruling. A settled one is written where it belongs: language rules in
 [compiler-guide.md](compiler-guide.md), the reason in
 [comments.md](comments.md).
 
-| Milestone | Decision | Recommendation |
-| --- | --- | --- |
-| 8 | The glibc a released `lokec` needs | Build on the oldest runner image still supported, and state the floor; programs using `core:fs` need 2.28 for `statx` and `renameat2` |
+None is open. The last, the glibc a released `lokec` needs, was settled in
+milestone 8: the bundle is built on Ubuntu 22.04, and
+[Supported platforms](releasing.md#supported-platforms) states glibc 2.35 as
+the floor.
 
 ## Risks
 

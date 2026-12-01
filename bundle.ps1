@@ -31,17 +31,20 @@ function Copy-Bundle([string]$Dest, [bool]$DocsOnly) {
             }
         }
     } else {
-        Copy-Item (Join-Path $repoRoot 'lokec.exe'), (Join-Path $repoRoot 'loke-lsp.exe'), (Join-Path $repoRoot 'LICENSE') $Dest
+        # The host's binaries: `.exe` on Windows, none on Linux, where the copy
+        # keeps their executable bit for the release's tar archive.
+        $exe = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
+        Copy-Item (Join-Path $repoRoot "lokec$exe"), (Join-Path $repoRoot "loke-lsp$exe"), (Join-Path $repoRoot 'LICENSE') $Dest
         Copy-Item ($trees | ForEach-Object { Join-Path $repoRoot $_ }) $Dest -Recurse
         # A compile cache lokec rebuilds on demand, never shipped.
-        Remove-Item (Join-Path $Dest 'runtime\prebuilt') -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item (Join-Path $Dest 'runtime/prebuilt') -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
 # Every relative link to a `.md` file, with or without an #anchor, must name a
 # file inside $Root; a link with a scheme (https:) is not the bundle's.
 function Test-Links([string]$Root) {
-    $Root = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\')
+    $Root = (Resolve-Path -LiteralPath $Root).Path.TrimEnd([char[]]'\/')
     $missing = @()
     foreach ($doc in Get-ChildItem -LiteralPath $Root -Recurse -Filter *.md -File) {
         $links = [regex]::Matches((Get-Content -LiteralPath $doc.FullName -Raw), '\]\(([^)#]+\.md)(?:#[^)]*)?\)')

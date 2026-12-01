@@ -34,6 +34,15 @@ function Invoke-Native([string]$Failure, [scriptblock]$Command) {
 }
 
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+# Windows PowerShell 5.1 has no $IsWindows; the binaries take the host's names.
+$onWindows = $env:OS -eq 'Windows_NT'
+$exe = if ($onWindows) { '.exe' } else { '' }
+# Under WSL, a checkout on a Windows drive has Windows file semantics: names
+# compare without case and a directory holding an open file cannot be renamed,
+# which hides failures a Linux file system shows.
+if (-not $onWindows -and $repoRoot -like '/mnt/*' -and (Get-Content -Raw /proc/version -ErrorAction SilentlyContinue) -match 'microsoft') {
+    throw "run the gate from a checkout on the Linux file system, not $repoRoot"
+}
 $savedFlags = [Environment]::GetEnvironmentVariable('LOKE_TEST_FLAGS', 'Process')
 $savedRequireTools = [Environment]::GetEnvironmentVariable('LOKE_TEST_REQUIRE_TOOLS', 'Process')
 $savedFull = [Environment]::GetEnvironmentVariable('LOKE_TEST_FULL', 'Process')
@@ -114,12 +123,15 @@ try {
     $optimization = if ($Full) { '-o:speed' } else { '-o:minimal' }
     # Both binaries name the revision they were built from in `-version`.
     $stamp = & "$repoRoot/build-stamp.ps1"
-    Invoke-Native 'compiler build failed' { odin build src -out:lokec.exe -vet-unused -vet-shadowing $optimization $stamp }
+    Invoke-Native 'compiler build failed' { odin build src -out:lokec$exe -vet-unused -vet-shadowing $optimization $stamp }
 
     # The language server compiles in the whole compiler, so it is rebuilt with
-    # it; the integration harness talks to the binary over real pipes.
-    Invoke-Native 'language server unit tests failed' { odin test lsp -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet-unused -vet-shadowing -vet-packages:lsp }
-    Invoke-Native 'language server build failed' { odin build lsp -out:loke-lsp.exe -vet-unused -vet-shadowing $optimization $stamp }
+    # it; the integration harness talks to the binary over real pipes. Its test
+    # binary finds the bundled libraries from where it runs, so on Linux, where
+    # Odin would write it elsewhere, it is named inside the repository.
+    $lspTestOut = @(if (-not $onWindows) { '-out:lsp-tests' })
+    Invoke-Native 'language server unit tests failed' { odin test lsp @lspTestOut -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet-unused -vet-shadowing -vet-packages:lsp }
+    Invoke-Native 'language server build failed' { odin build lsp -out:loke-lsp$exe -vet-unused -vet-shadowing $optimization $stamp }
 
     # Both report the stamp they were given as compiler-guide.md "Inspecting a
     # compilation" describes it.
@@ -127,8 +139,8 @@ try {
     $revision = "$stamp" -replace '^-define:LOKEC_REVISION=', ''
     $expected = if (-not $revision) { "$version (unstamped)" } elseif ($revision -eq "v$version") { $version } else { "$version ($revision)" }
     foreach ($tool in 'lokec', 'loke-lsp') {
-        $out = & ".\$tool.exe" -version
-        if ($out -ne "$tool $expected") { throw "$tool.exe -version printed '$out', not '$tool $expected'" }
+        $out = & "./$tool$exe" -version
+        if ($out -ne "$tool $expected") { throw "$tool$exe -version printed '$out', not '$tool $expected'" }
     }
 
     # This is also the example gate: every program under examples/ is

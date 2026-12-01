@@ -1,8 +1,10 @@
-# A `v*` tag becomes a GitHub release: the tagged revision passes the full gate,
-# its bundle is installed and used from outside any checkout, and only then is
-# it published. A release is lokec.exe and loke-lsp.exe with the `base/`,
-# `core/` and `runtime/` trees they discover beside themselves (releasing.md
-# "Version policy"), and the `editors/` extensions that start loke-lsp.
+# A `v*` tag becomes a GitHub release: the tagged revision passes the full gate
+# on both platforms, each platform's bundle is installed and used from outside
+# any checkout, and only then are both published. A release is lokec and
+# loke-lsp with the `base/`, `core/` and `runtime/` trees they discover beside
+# themselves (releasing.md "Version policy"), and the `editors/` extensions
+# that start loke-lsp: a zip for Windows x64 and, so the binaries keep their
+# executable bit, a tar archive for Linux x86-64.
 name: Release
 
 on:
@@ -70,8 +72,50 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: bundle
+          name: bundle-windows
           path: loke-*.zip
+
+  # Built on the oldest runner image GitHub still supports, so the binaries
+  # ask for no newer glibc than its 2.35 (releasing.md "Supported platforms").
+  bundle-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Same Odin as ci.yml; it links through clang.
+      - name: Install Odin dev-2026-10 and Clang 22
+        run: |
+          curl -fsSL https://github.com/odin-lang/Odin/releases/download/dev-2026-10/odin-linux-amd64-dev-2026-10.tar.gz -o "$RUNNER_TEMP/odin.tar.gz"
+          mkdir "$RUNNER_TEMP/odin"
+          tar -xzf "$RUNNER_TEMP/odin.tar.gz" -C "$RUNNER_TEMP/odin"
+          odin=$(find "$RUNNER_TEMP/odin" -name odin -type f -perm -u+x | head -n 1)
+          dirname "$odin" >> "$GITHUB_PATH"
+          curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+          sudo bash "$RUNNER_TEMP/llvm.sh" 22
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+      # As the Windows bundle is built. The release gate in that job matches
+      # the tag to LOKE_VERSION_STRING, and publication waits for it.
+      - name: Build and package
+        run: |
+          stamp=$(pwsh -NoProfile -File ./build-stamp.ps1)
+          odin build src -out:lokec -vet-unused -vet-shadowing -o:speed $stamp
+          odin build lsp -out:loke-lsp -vet-unused -vet-shadowing -o:speed $stamp
+          version=${GITHUB_REF_NAME#v}
+          for tool in lokec loke-lsp; do
+            out=$("./$tool" -version)
+            if [ "$out" != "$tool $version" ]; then echo "$tool -version printed '$out', not '$tool $version'"; exit 1; fi
+          done
+          name="loke-$GITHUB_REF_NAME-linux-amd64"
+          pwsh -NoProfile -File ./bundle.ps1 -Out "$RUNNER_TEMP/$name"
+          tar -czf "$name.tar.gz" -C "$RUNNER_TEMP" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-linux
+          path: loke-*.tar.gz
 
   # A fresh runner with no Odin and no checkout beyond bundle.ps1: only the
   # bundle and the LLVM/MSVC toolchain readme.md "Getting started" asks a user
@@ -91,7 +135,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: bundle
+          name: bundle-windows
 
       - name: Install the bundle
         run: |
@@ -126,8 +170,65 @@ jobs:
           $out = (.\app.exe) -join "`n"
           if ($out -ne 'hello from greet') { throw "app.exe printed '$out'" }
 
+  # The Linux bundle at the glibc floor, with the oldest Clang readme.md
+  # "Getting started" accepts, from apt.llvm.org as a user of this release
+  # would install it, and no Odin or checkout beyond bundle.ps1.
+  verify-linux:
+    needs: bundle-linux
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: bundle.ps1
+          sparse-checkout-cone-mode: false
+          path: checkout
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle-linux
+
+      - name: Install Clang 18 and lld
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+          sudo bash "$RUNNER_TEMP/llvm.sh" 18
+          sudo apt-get install -y lld-18
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          getconf GNU_LIBC_VERSION
+
+      - name: Install the bundle
+        run: |
+          archive=$(ls loke-*.tar.gz)
+          mkdir "$RUNNER_TEMP/install"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/install"
+          echo "LOKEC=$RUNNER_TEMP/install/${archive%.tar.gz}/lokec" >> "$GITHUB_ENV"
+
+      - name: Check bundled documentation links
+        run: pwsh -NoProfile -File checkout/bundle.ps1 -Check "$(dirname "$LOKEC")"
+
+      - name: Start the language server
+        run: |
+          out=$("$(dirname "$LOKEC")/loke-lsp" -version)
+          case "$out" in "loke-lsp "*) ;; *) echo "loke-lsp -version printed '$out'"; exit 1 ;; esac
+
+      - name: Compile and run a single file
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$LOKEC" "$(dirname "$LOKEC")/examples/hello.loke" -o hello
+          out=$(./hello)
+          if [ "$out" != 'The answer is 42' ]; then echo "hello printed '$out'"; exit 1; fi
+
+      - name: Compile and run a multi-package program
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir -p app/greet
+          echo 'package main; import "core:fmt"; import "greet"; main :: proc() { fmt.println(greet.message()); }' > app/main.loke
+          echo 'package greet; @(public) message :: proc() -> string { return "hello from greet"; }' > app/greet/greet.loke
+          "$LOKEC" app
+          out=$(./app.out)
+          if [ "$out" != 'hello from greet' ]; then echo "app.out printed '$out'"; exit 1; fi
+
   publish:
-    needs: [test, verify]
+    needs: [test, verify, verify-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -139,7 +240,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: bundle
+          pattern: bundle-*
+          merge-multiple: true
 
       # The tagged revision's performance record, from the test job; the next
       # release's CI compares against it.
@@ -170,4 +272,4 @@ jobs:
             section | awk '/^### / { on = ($0 == "### Breaking changes") } on' | absolute >> notes.md
             if ! fits notes.md; then mv link.md notes.md; fi
           fi
-          gh release create "$GITHUB_REF_NAME" loke-*.zip perf.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" loke-*.zip loke-*.tar.gz perf.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md

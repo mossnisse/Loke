@@ -342,6 +342,13 @@ checklist.
   loaded with `command script import`, they show a string's text, a slice's and a dynamic
   array's elements, a map's entries, the value a `dyn` points at, and a union's active variant
   ([Targets](docs/compiler-guide.md#targets)).
+- A release includes a Linux x86-64 bundle, `loke-vX.Y.Z-linux-amd64.tar.gz`, beside the
+  Windows zip. It is built on Ubuntu 22.04 and needs glibc 2.35 or later and Clang 18 or later,
+  with lld to link an optimized build's runtime as bitcode
+  ([Supported platforms](docs/releasing.md#supported-platforms)). The readme, the compiler
+  guide and the getting-started tutorial cover Linux, and the tutorial on calling C imports
+  the C library on either platform. `test-all.ps1`, `bundle.ps1`, `check-citations.ps1` and
+  `perf.ps1` run under `pwsh` on Linux, and CI runs the full gate there.
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.
 - `@(concurrent_regions)` on a parameter promises that the argument's allocator regions accept
