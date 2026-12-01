@@ -316,7 +316,7 @@ checklist.
   a link as a `Directory` when it leads to one (and reports a target it cannot examine as an
   error), and never lets a directory replace another
   ([`core:fs`](docs/standard-library.md#corefs)).
-  `core:process` works on Linux: it searches `PATH` split at `:` for an executable file,
+  `core:process` works on Linux: it searches `PATH` split at `:` for an executable regular file,
   passes arguments unquoted, keeps environment names' case, gives the child no descriptor but
   its three standard ones and `SIGPIPE` at its default, reports a child that cannot start as a
   `spawn` error, and gives an exit code or a negated signal number as the status

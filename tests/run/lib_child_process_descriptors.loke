@@ -1,0 +1,60 @@
+// standard-library "`core:process`": a child inherits its three standard
+// streams and no other descriptor, also where Linux lacks `close_range`.
+// Built with `-define:CORE_PROCESS_NO_CLOSE_RANGE=true`, so the child closes
+// the others as it must before Linux 5.9, including one above a descriptor
+// limit lowered after it was opened.
+package main;
+
+import "core:fmt";
+import "core:io";
+import "core:mem";
+import "core:process";
+import "core:strings";
+
+foreign import libc "system:c";
+
+foreign libc {
+	@(link_name="dup")
+	rt_dup :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="dup2")
+	rt_dup2 :: proc "c" (from: i32, to: i32) -> i32 ---;
+	@(link_name="close")
+	rt_close :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="getrlimit")
+	rt_getrlimit :: proc "c" (resource: i32, limit: ^mut [2]u64) -> i32 ---;
+	@(link_name="setrlimit")
+	rt_setrlimit :: proc "c" (resource: i32, limit: ^mut [2]u64) -> i32 ---;
+}
+
+RLIMIT_NOFILE :: i32(7);
+HIGH :: i32(64);
+
+// Whether descriptor `number` is open in a shell started as a child.
+probe :: proc(number: i32) -> string {
+	digits := fmt.to_string(mem.default_allocator(), number);
+	script := strings.join([]string_view{"test -e /proc/self/fd/", digits, " && echo leaked || echo closed"});
+	child := process.spawn(process.Command{
+		program = "/bin/sh", arguments = []string_view{"-c", script}, stdout = process.Stdio.Pipe,
+	}) or_else panic("spawn failed");
+	text := "";
+	switch (io.read_to_end(inout child.stdout)) {
+	case .ok(bytes): text = string.from_utf8(bytes[:]) or_else "not UTF-8";
+	case .err: text = "read failed";
+	}
+	return fmt.to_string(mem.default_allocator(), strings.trim_right_space(text), child.wait());
+}
+
+main :: proc() {
+	// Opened without close-on-exec, as C code in the program might.
+	low := rt_dup(2);
+	fmt.println("low:", probe(low));
+	fmt.println(rt_dup2(2, HIGH) == HIGH);
+	saved: [2]u64 = {};
+	fmt.println(rt_getrlimit(RLIMIT_NOFILE, &mut saved) == 0);
+	lowered := [2]u64{32, saved[1]};
+	fmt.println(rt_setrlimit(RLIMIT_NOFILE, &mut lowered) == 0);
+	fmt.println("high:", probe(HIGH));
+	_ = rt_setrlimit(RLIMIT_NOFILE, &mut saved);
+	_ = rt_close(HIGH);
+	_ = rt_close(low);
+}

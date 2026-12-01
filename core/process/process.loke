@@ -192,10 +192,12 @@ output :: proc(command: Command) -> Result(Output, io.Error) {
 		spawn stderr = collect(exchange(inout child.stderr, {}), child.handle);
 		stdout = collect(exchange(inout child.stdout, {}), child.handle);
 	}
+	// Waited for before a failed read is reported: that read ended the child,
+	// and on Linux only a wait removes it from the process table.
+	status := child.wait();
 	out := move(stdout) or_return;
 	err := move(stderr) or_return;
-	status := child.wait() or_return;
-	return Output{status, move(out), move(err)};
+	return Output{status or_return, move(out), move(err)};
 }
 
 // A failed read ends the child before the reader returns. Otherwise the other
@@ -793,6 +795,8 @@ foreign libc {
 	rt_chdir :: proc "c" (path: cstring_view) -> i32 ---;
 	@(link_name="access")
 	rt_access :: proc "c" (path: cstring_view, mode: i32) -> i32 ---;
+	@(link_name="statx")
+	rt_statx :: proc "c" (directory: i32, path: cstring_view, flags: i32, mask: u32, data: rawptr) -> i32 ---;
 	@(link_name="signal")
 	rt_signal :: proc "c" (number: i32, action: rawptr) -> rawptr ---;
 	@(link_name="sysconf")
@@ -819,15 +823,21 @@ foreign loke_runtime {
 @(private) Handle :: int;
 @(private) NO_HANDLE :: 0;
 
+@(private) O_RDONLY :: 0;
 @(private) O_RDWR :: 0o2;
 @(private) O_DIRECTORY :: 0o200000;
 @(private) O_CLOEXEC :: 0o2000000;
-@(private) O_PATH :: 0o10000000;
 @(private) F_DUPFD_CLOEXEC :: i32(1030);
+@(private) F_SETFD :: i32(2);
+@(private) AT_FDCWD :: i32(-100);
+@(private) STATX_TYPE :: u32(0x1);
+@(private) S_IFMT :: u16(0o170000);
+@(private) S_IFREG :: u16(0o100000);
 @(private) X_OK :: i32(1);
 @(private) SIGKILL :: i32(9);
 @(private) SIGPIPE :: i32(13);
 @(private) SC_OPEN_MAX :: i32(4);
+@(private) SYS_GETDENTS64 :: 217;
 @(private) SYS_CLOSE_RANGE :: 436;
 @(private) ESRCH :: i32(3);
 @(private) EINTR :: i32(4);
@@ -835,6 +845,24 @@ foreign loke_runtime {
 @(private) FIRST_OTHER :: 3;
 // What a child that could not start exits with, as a shell reports it.
 @(private) NOT_STARTED :: i32(127);
+// With `-define:CORE_PROCESS_NO_CLOSE_RANGE=true`, the child closes its other
+// descriptors as it must before Linux 5.9, so a test can reach that path on a
+// newer kernel: `tests/run/lib_child_process_descriptors.loke` is built with it.
+@(private) NO_CLOSE_RANGE :: build_config(CORE_PROCESS_NO_CLOSE_RANGE, false);
+
+// The head of `struct statx`, as far as `stx_mode`, in the 256 bytes the
+// kernel fills.
+@(private)
+Statx_Head :: struct {
+	mask:       u32,
+	block_size: u32,
+	attributes: u64,
+	links:      u32,
+	user:       u32,
+	group:      u32,
+	mode:       u16,
+	rest:       [113]u16,
+}
 
 // `fork`, then in the child the standard descriptors, the directory, and
 // `exec`. A failure in the child comes back through a pipe that `exec` closes,
@@ -852,11 +880,12 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 		texts.try_append(c_text(argument) or_return) or_return oom;
 	}
 	arguments := pointers(texts[:]) or_return;
-	inherit := true;
+	// Null for the parent's own environment.
 	entries: [dynamic]cstrings.C_String = {};
+	table: [dynamic]Option(cstring_view) = {};
+	environment: [^]Option(cstring_view) = nil;
 	switch (command.environment) {
 	case .some(variables):
-		inherit = false;
 		entry: strings.String_Builder = {};
 		foreach (variable in variables) {
 			entry.clear();
@@ -865,9 +894,10 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 			entry.try_append(variable.value) or_return oom;
 			entries.try_append(c_text(entry.view()) or_return) or_return oom;
 		}
+		table = pointers(entries[:]) or_return;
+		environment = unsafe.raw_data(table);
 	case .none:
 	}
-	environment := pointers(entries[:]) or_return;
 	directory := c_text(command.directory) or_return;
 	changes_directory := command.directory.len() > 0;
 
@@ -891,16 +921,17 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	limit := rt_sysconf(SC_OPEN_MAX);
 	// Held across `fork` alone: the child's copy of the environment is then
 	// whole, and it passes that copy on.
-	if (inherit) { rt_environment_lock(0); }
+	inherits := environment == nil;
+	if (inherits) { rt_environment_lock(0); }
 	id := rt_fork();
 	if (id == 0) {
 		start(
-			file.view(), unsafe.raw_data(arguments), unsafe.raw_data(environment), inherit,
+			file.view(), unsafe.raw_data(arguments), environment,
 			directory.view(), changes_directory, handles.child, i32(report[1]), limit,
 		);
 	}
 	failure := rt_errno()^;
-	if (inherit) { rt_environment_unlock(); }
+	if (inherits) { rt_environment_unlock(); }
 	if (id < 0) {
 		return .err(io.from_native_code(u32(failure), .Spawn));
 	}
@@ -961,11 +992,14 @@ pointers :: proc(texts: []cstrings.C_String) -> Result([dynamic]Option(cstring_v
 @(private)
 start :: proc(
 	file: cstring_view, arguments: [^]Option(cstring_view), environment: [^]Option(cstring_view),
-	inherit: bool, directory: cstring_view, changes_directory: bool, standard: [3]Handle,
-	report: i32, limit: int,
+	directory: cstring_view, changes_directory: bool, standard: [3]Handle, report: i32, limit: int,
 ) {
 	for (index := 0; index < 3; index += 1) {
-		if (standard[index] != NO_HANDLE && rt_dup2(i32(standard[index]), i32(index)) < 0) {
+		if (standard[index] == NO_HANDLE) {
+			// An inherited stream reaches the program even when the parent
+			// marked it close-on-exec; one the parent lacks stays missing.
+			_ = rt_fcntl(i32(index), F_SETFD, i32(0));
+		} else if (rt_dup2(i32(standard[index]), i32(index)) < 0) {
 			abandon(report);
 		}
 	}
@@ -974,7 +1008,7 @@ start :: proc(
 	// The runtime ignores `SIGPIPE`, and an ignored signal stays ignored
 	// across `exec`, which the child did not ask for.
 	_ = rt_signal(SIGPIPE, nil);
-	if (inherit) {
+	if (environment == nil) {
 		_ = rt_execv(file, arguments);
 	} else {
 		_ = rt_execve(file, arguments, environment);
@@ -992,14 +1026,40 @@ abandon :: proc(report: i32) {
 }
 
 // Closes every descriptor above the standard three but `report`, which `exec`
-// closes. `close_range` is Linux 5.9's; before it, each is closed in turn.
+// closes. `close_range` is Linux 5.9's. Before it, the open ones are listed in
+// `/proc/self/fd`, since one may lie above a limit lowered after it was opened;
+// without `/proc`, each below the limit is closed in turn.
 @(private)
 close_others :: proc(report: i32, limit: int) {
-	below := report == FIRST_OTHER || rt_syscall(SYS_CLOSE_RANGE, FIRST_OTHER, int(report) - 1, 0) == 0;
-	if (below && rt_syscall(SYS_CLOSE_RANGE, int(report) + 1, 0xFFFFFFFF, 0) == 0) { return; }
-	for (descriptor := FIRST_OTHER; descriptor < limit; descriptor += 1) {
-		if (descriptor != int(report)) { _ = rt_close(i32(descriptor)); }
+	if (!NO_CLOSE_RANGE) {
+		below := report == FIRST_OTHER || rt_syscall(SYS_CLOSE_RANGE, FIRST_OTHER, int(report) - 1, 0) == 0;
+		if (below && rt_syscall(SYS_CLOSE_RANGE, int(report) + 1, 0xFFFFFFFF, 0) == 0) { return; }
 	}
+	listing := rt_open("/proc/self/fd", i32(O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+	if (listing < 0) {
+		for (descriptor := FIRST_OTHER; descriptor < limit; descriptor += 1) {
+			if (descriptor != int(report)) { _ = rt_close(i32(descriptor)); }
+		}
+		return;
+	}
+	// `getdents64` rather than `readdir`, which allocates. Each record is a
+	// `linux_dirent64`: its length at byte 16 and its name from byte 19.
+	records: [4096]u8 = {};
+	for (;;) {
+		count := rt_syscall(SYS_GETDENTS64, int(listing), unsafe.raw_data(records[mut :]), records.len());
+		if (count <= 0) { break; }
+		for (at := 0; at < count;) {
+			descriptor := 0;
+			for (index := at + 19; records[index] >= u8('0') && records[index] <= u8('9'); index += 1) {
+				descriptor = descriptor * 10 + int(records[index] - u8('0'));
+			}
+			if (descriptor >= FIRST_OTHER && descriptor != int(report) && descriptor != int(listing)) {
+				_ = rt_close(i32(descriptor));
+			}
+			at += int(records[at + 16]) | int(records[at + 17]) << 8;
+		}
+	}
+	_ = rt_close(listing);
 }
 
 // The error number the child sent before giving up, or 0 once it runs the
@@ -1099,16 +1159,14 @@ kill_native :: proc(handle: Handle) -> Status(io.Error) {
 @(private)
 release_process :: proc(handle: Handle) {}
 
-// Whether `path` names a program this process may run: an executable file,
-// not a directory, as a shell's search takes it.
+// Whether `path` names a program this process may run: a regular file it may
+// execute, as a shell's search takes it, and not a directory or a FIFO.
 @(private)
 is_program :: proc(path: string_view) -> Result(bool, io.Error) {
 	encoded := c_text(path) or_return;
-	if (rt_access(encoded.view(), X_OK) != 0) { return false; }
-	directory := rt_open(encoded.view(), i32(O_PATH | O_DIRECTORY | O_CLOEXEC));
-	if (directory < 0) { return true; }
-	_ = rt_close(directory);
-	return false;
+	head: Statx_Head = {};
+	if (rt_statx(AT_FDCWD, encoded.view(), 0, STATX_TYPE, &mut head) != 0) { return false; }
+	return (head.mode & S_IFMT) == S_IFREG && rt_access(encoded.view(), X_OK) == 0;
 }
 
 // Linux closes the descriptor even when `close` is interrupted.

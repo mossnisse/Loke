@@ -1419,9 +1419,9 @@ foreign libc {
 	@(link_name="flock")
 	rt_flock :: proc "c" (descriptor: i32, operation: i32) -> i32 ---;
 	@(link_name="statx")
-	rt_statx :: proc "c" (
-		directory: i32, path: cstring_view, flags: i32, mask: u32, data: ^mut Statx,
-	) -> i32 ---;
+	// `rawptr` for the record, as `core:process` binds it with a record of its
+	// own: a symbol bound twice takes the same types both times.
+	rt_statx :: proc "c" (directory: i32, path: cstring_view, flags: i32, mask: u32, data: rawptr) -> i32 ---;
 	@(link_name="unlink")
 	rt_unlink :: proc "c" (path: cstring_view) -> i32 ---;
 	@(link_name="rename")

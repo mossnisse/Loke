@@ -1,0 +1,1 @@
+-define:CORE_PROCESS_NO_CLOSE_RANGE=true

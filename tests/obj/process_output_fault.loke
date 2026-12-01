@@ -3,7 +3,7 @@
 // parent's allocator refuses the 64 KiB block collecting 1 MiB needs.
 // `corpus_test.odin` builds the allocator from `process_output_fault.c` into
 // the object imported below, and fails this program if it does not exit 0 in
-// time.
+// time, or leaves a child it ended unreaped.
 //
 // The `stdout` child blocks writing stdout once the parent stops reading. The
 // `stderr` child writes stderr and then keeps stdout open for far longer than
@@ -58,4 +58,24 @@ main :: proc() {
 		if (io.code_of(out) != .Out_Of_Memory) { os.exit(4); }
 	}
 	if (started.elapsed() > 10*time.SECOND) { os.exit(5); }
+	// Each child `output` ended was waited for too: none is left to reap.
+	if (unreaped()) { os.exit(6); }
+}
+
+when (LOKE_OS == .Windows) {
+	// A process handle `output` closed leaves nothing behind.
+	unreaped :: proc() -> bool { return false; }
+} else {
+	foreign import libc "system:c";
+
+	foreign libc {
+		@(link_name="waitpid")
+		rt_waitpid :: proc "c" (process: i32, status: ^mut i32, options: i32) -> i32 ---;
+	}
+
+	unreaped :: proc() -> bool {
+		status: i32 = 0;
+		// Any child, without blocking: -1 once there is none.
+		return rt_waitpid(-1, &mut status, 1) != -1;
+	}
 }

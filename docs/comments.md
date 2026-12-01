@@ -729,9 +729,16 @@ descriptors a spawn would pass on (`addclosefrom_np`, 2.34). Between the two
 calls the child makes only async-signal-safe calls on strings the parent built,
 since another of the parent's threads may have held the allocator's lock at the
 fork. The child closes every descriptor above the standard three, with
-`close_range` or, before Linux 5.9, one at a time: close-on-exec covers what the
-library opens but not what C code in the same process opens, and the contract
-promises what Windows' explicit handle list gives. It resets `SIGPIPE`, which
+`close_range` or, before Linux 5.9, each one `/proc/self/fd` lists, read with
+`getdents64` since `readdir` allocates. Close-on-exec covers what the library
+opens but not what C code in the same process opens, and the contract promises
+what Windows' explicit handle list gives. The descriptor limit is no bound for
+that list: a descriptor opened before the limit was lowered lies above it. Only
+without `/proc` does the child close each one below the limit. The
+`build_config` constant `CORE_PROCESS_NO_CLOSE_RANGE` skips `close_range`, so
+`tests/run/lib_child_process_descriptors.loke` reaches that path on a newer
+kernel. An inherited standard stream has its close-on-exec flag cleared in
+the child, so a parent's flag does not take away a stream it has. It resets `SIGPIPE`, which
 the runtime ignores, since an ignored signal stays ignored across `exec`. A
 failure after the fork comes back through a close-on-exec pipe, so `spawn`
 reports a missing directory or a file it cannot run as an error, as on Windows,

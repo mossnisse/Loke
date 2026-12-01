@@ -26,7 +26,14 @@ foreign libc {
 	rt_raise :: proc "c" (number: i32) -> i32 ---;
 	@(link_name="chmod")
 	rt_chmod :: proc "c" (path: cstring_view, mode: u32) -> i32 ---;
+	@(link_name="mkfifo")
+	rt_mkfifo :: proc "c" (path: cstring_view, mode: u32) -> i32 ---;
+	@(link_name="fcntl")
+	rt_fcntl :: proc "c" (descriptor: i32, command: i32, @(c_vararg) argument: ..) -> i32 ---;
 }
+
+F_SETFD :: i32(2);
+FD_CLOEXEC :: i32(1);
 
 main :: proc() {
 	if (os.args.len() > 1) {
@@ -74,15 +81,23 @@ parent :: proc(exe: string_view) {
 	}
 
 	// `PATH` is split at `:`, an empty entry is not the working directory, and
-	// what is not an executable file is passed over.
+	// what is not an executable regular file is passed over: a directory, a
+	// FIFO, a file without permission to execute.
 	decoy := in_root(scratch, "decoy");
 	_ = fs.create_directories(in_root(decoy, name));
+	pipe := in_root(scratch, "fifo");
+	_ = fs.create_directory(pipe);
+	{
+		fifo := cstrings.from_string(in_root(pipe, name)) or_else panic("a path the test built holds a zero");
+		_ = rt_mkfifo(fifo.view(), 0o755);
+	}
+	_ = change_mode(in_root(pipe, name), 0o755);
 	plain := in_root(scratch, "plain");
 	_ = fs.create_directory(plain);
 	_ = fs.write_bytes(in_root(plain, name), fs.read_bytes(exe) or_else {});
 	_ = change_mode(in_root(plain, name), 0o644);
 	saved := show(os.get_environment("PATH"));
-	searched := strings.join([]string_view{"", decoy, plain, "/loke/no/such/directory", directory}, ":");
+	searched := strings.join([]string_view{"", decoy, pipe, plain, "/loke/no/such/directory", directory}, ":");
 	_ = os.set_environment("PATH", searched);
 	fmt.println("searched:", process.run(command(name, []string_view{"exit"})));
 	_ = os.set_environment("PATH", "::");
@@ -134,6 +149,15 @@ parent :: proc(exe: string_view) {
 		shell.stdout = process.Stdio.Pipe;
 		fmt.println("descriptor:", captured(shell));
 		_ = rt_close(open);
+	}
+	// An inherited stream reaches the child even when the parent marked it
+	// close-on-exec.
+	{
+		_ = rt_fcntl(2, F_SETFD, FD_CLOEXEC);
+		shell := command("/bin/sh", []string_view{"-c", "test -e /proc/self/fd/2 && echo open || echo closed"});
+		shell.stdout = process.Stdio.Pipe;
+		fmt.println("inherited:", captured(shell));
+		_ = rt_fcntl(2, F_SETFD, i32(0));
 	}
 
 	clean_up(scratch, name);
@@ -218,6 +242,8 @@ root :: proc() -> string {
 clean_up :: proc(scratch: string_view, name: string_view) {
 	_ = fs.remove_directory(in_root(in_root(scratch, "decoy"), name));
 	_ = fs.remove_directory(in_root(scratch, "decoy"));
+	_ = fs.remove(in_root(in_root(scratch, "fifo"), name));
+	_ = fs.remove_directory(in_root(scratch, "fifo"));
 	_ = fs.remove(in_root(in_root(scratch, "plain"), name));
 	_ = fs.remove_directory(in_root(scratch, "plain"));
 	_ = fs.remove_directory(scratch);

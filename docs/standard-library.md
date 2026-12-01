@@ -3947,7 +3947,8 @@ did not ask for:
   name is tried as written and then with `.exe` added when it has no extension
   (`core:path.extension`, so a leading dot alone is not one), and a file that
   is not a directory is taken. On Linux the name is tried as written, and only
-  a file this process may execute is taken, as a shell's search does. The
+  a regular file this process may execute is taken, as a shell's search does,
+  so a directory or a FIFO there is passed over. The
   working directory and the parent's own directory are not searched. A name
   found nowhere is `Not_Found`.
 - **Arguments.** `arguments` follow the program, which the child sees as its
@@ -3967,9 +3968,10 @@ did not ask for:
   own stream (`Inherit`), the null device (`Null`), or a new pipe whose other
   end is the `Child`'s field of that name (`Pipe`). A parent with no such
   stream gives the child none. The child inherits those three handles and no
-  other: a file or pipe the parent has open never leaks into it. On Linux it
-  also starts with `SIGPIPE` at its default, though the runtime ignores the
-  signal in the parent. `spawn` first writes out what `core:fmt` holds for
+  other: a file or pipe the parent has open never leaks into it. On Linux an
+  inherited stream reaches the child even when the parent marked it
+  close-on-exec, and the child starts with `SIGPIPE` at its default, though
+  the runtime ignores the signal in the parent. `spawn` first writes out what `core:fmt` holds for
   standard output, so a child writing to an inherited stdout comes after it.
 - **Pipes.** A `Pipe` is an `io.Reader` and an `io.Writer`, owned like an
   `fs.File`: its zero value is closed, `close` reports a failure, and `drop`
@@ -3987,7 +3989,8 @@ did not ask for:
   `run` spawns, waits, and returns the status. `output` pipes stdout and
   stderr, closes a piped stdin, reads both to their end at once, stderr on a
   thread of its own so neither pipe can fill and deadlock, and waits. When
-  either read fails, `output` kills the child and returns that error.
+  either read fails, `output` kills the child, waits for it, and returns that
+  error.
 - **Lifetime.** `kill` ends the child at once, with status 1 on Windows and
   `SIGKILL`'s -9 on Linux, and succeeds if the child has already exited.
   Dropping a `Child` closes its pipes and its handle to the process without
