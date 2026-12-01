@@ -482,10 +482,11 @@ target; `lib_time_zone_posix` compares the system zone with glibc's
 `localtime_r` for 19 zone settings from 1850 and five TZ strings from 1970,
 to the second at each change.
 
-The cases still restricted to Windows bind Windows on purpose. One has a Linux
-counterpart to write: `trap/thread_spawn_failure_unwind` caps memory with a
-job object so that `CreateThread` fails, and on Linux an `RLIMIT_AS` or
-`RLIMIT_NPROC` cap would make `pthread_create` fail.
+The cases still restricted to Windows bind Windows on purpose.
+`trap/thread_spawn_failure_unwind` caps memory with a job object so that
+`CreateThread` fails; its Linux counterpart,
+`trap/thread_spawn_failure_unwind_posix`, sets `RLIMIT_NPROC` to zero so that
+`pthread_create` fails.
 
 **Check.** Each package's `-test` and `run/lib_*` cases pass on Linux.
 Build every example and run the existing driven cases. Exercise the

@@ -1,0 +1,40 @@
+package main;
+
+import "core:fmt";
+import "core:thread";
+
+// standard-library "`core:thread`": running out of threads or memory panics.
+// The Linux counterpart of `thread_spawn_failure_unwind`. The argument was
+// moved into the spawn, and no thread took it, so the unwind still drops it.
+// A process limit of zero makes every `clone` fail, so `pthread_create`
+// reports `EAGAIN`; the limit binds only a process without root's
+// capabilities.
+foreign import libc "system:c";
+
+foreign libc {
+	@(link_name="getrlimit")
+	rt_getrlimit :: proc "c" (resource: i32, limit: ^[2]u64) -> i32 ---;
+	@(link_name="setrlimit")
+	rt_setrlimit :: proc "c" (resource: i32, limit: ^[2]u64) -> i32 ---;
+}
+
+RLIMIT_NPROC :: 6;
+
+@(move_only) Ticket :: struct { id: int }
+impl Ticket {
+	release :: hook(drop) proc(self: inout Ticket) { fmt.println("ticket dropped", self.id); }
+}
+
+work :: proc(ticket: move Ticket) {}
+
+main :: proc() {
+	fmt.println("capping processes");
+	// `struct rlimit`: the soft limit, then the hard limit, which stays.
+	limit: [2]u64 = {};
+	if (rt_getrlimit(RLIMIT_NPROC, &limit) != 0) { fmt.println("no limit"); return; }
+	limit[0] = 0;
+	if (rt_setrlimit(RLIMIT_NPROC, &limit) != 0) { fmt.println("no limit"); return; }
+	worker := thread.spawn(work, Ticket{7});
+	worker.join();
+	fmt.println("the thread started");
+}
