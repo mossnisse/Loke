@@ -329,7 +329,8 @@ checklist.
   modifiers ([Raw mode and key events](docs/standard-library.md#raw-mode-and-key-events)).
   `core:time`'s system zone works on Linux: it is the zone `TZ` names, as a TZif file or a
   POSIX TZ string, or without `TZ` the one in `/etc/localtime`, read as glibc reads them, and
-  UTC when they name none; an offset with seconds rounds to the nearest minute
+  UTC when they name none; an offset with seconds rounds to the nearest minute. A set-user-ID
+  or set-group-ID program reads only the system's zone files, as glibc allows
   ([Time zones](docs/standard-library.md#time-zones)).
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.

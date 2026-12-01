@@ -5680,7 +5680,11 @@ as glibc reads it, or without `TZ` the one `/etc/localtime` holds:
 
 - An empty `TZ` is UTC. A leading `:` is dropped.
 - A value starting with `/` is a file. Any other is a file in the directory
-  `TZDIR` names, `/usr/share/zoneinfo` without it.
+  `TZDIR` names, `/usr/share/zoneinfo` when it is unset or empty.
+- In secure execution, as a set-user-ID or set-group-ID program runs, only
+  `/etc/localtime` and the files under `/usr/share/zoneinfo` are read, as
+  glibc allows: a value naming another file, or containing `../`, names none,
+  and `TZDIR` is ignored.
 - A value that names no readable file is read as a POSIX TZ string, such as
   `EST5EDT,M3.2.0,M11.1.0`. One that is neither, like a missing
   `/etc/localtime`, is UTC, as it is for glibc.
@@ -5693,7 +5697,8 @@ transition times, since `Time` counts no leap seconds. Offsets are whole
 minutes: one with seconds, which only local mean time and a few offsets before
 1972 have, is rounded to the nearest minute, halves away from zero, so
 Monrovia's `-00:44:30` reads as `-00:45`. An offset that would round past
-±23:59 makes the file not a zone.
+±23:59 makes the file not a zone. A change of offset still falls at its
+exact instant, whether the file or a TZ string gives it.
 
 A TZ string is `std offset [dst [offset] [,start[/time],end[/time]]]`, with
 RFC 9636's extensions. An offset is west of UTC, and daylight saving's is an
@@ -5725,11 +5730,12 @@ A year's rule, a Windows one or a TZ string's, is read as
 - A year's rule takes over from the year before's when the clock, under the
   year before's, shows the new year. Where the two disagree there, the clocks
   skip or repeat around midnight on January 1st.
-- A transition at midnight in the first week of January stands for the state
-  the year starts in, and takes effect when the year's rule takes over.
-  Windows writes a year that starts in daylight saving, or one in which it
-  changes on January 1st, that way. A TZ string writes daylight saving all
-  year as `0/0,J365/25` instead, which needs no such reading.
+- In a Windows rule, a transition at midnight in the first week of January
+  stands for the state the year starts in, and takes effect when the year's
+  rule takes over. Windows writes a year that starts in daylight saving, or
+  one in which it changes on January 1st, that way. A TZ string's transition
+  falls on the date it names; it writes daylight saving all year as
+  `0/0,J365/25`.
 
 A wall-clock time can fall in a gap, when clocks skip forward, or an overlap,
 when they repeat. `resolve` says which, with the offsets on each side: a gap's

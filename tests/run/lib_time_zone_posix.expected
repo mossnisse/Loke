@@ -22,6 +22,9 @@ EST5EDT,M3.2.0,M11.1.0 true
 <-03>3<-02>,M3.5.0/-2,M10.5.0/-1 true
 AAA-10BBB,M10.1.0,M4.1.0/3 true
 UTC0 true
+AAA0BBB,M1.1.0/0,M7.1.0/0 true
+AAA0:00:20BBB,M3.2.0/2,M11.1.0/2 true
+TZDIR empty true
 unset true
 +02:00
 +10:30

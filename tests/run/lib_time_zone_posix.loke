@@ -49,11 +49,17 @@ main :: proc() {
 	strings := []string_view{
 		"EST5EDT,M3.2.0,M11.1.0", "<+0330>-3:30<+0430>,J79/24,J263/24",
 		"<-03>3<-02>,M3.5.0/-2,M10.5.0/-1", "AAA-10BBB,M10.1.0,M4.1.0/3", "UTC0",
+		"AAA0BBB,M1.1.0/0,M7.1.0/0", "AAA0:00:20BBB,M3.2.0/2,M11.1.0/2",
 	};
 	foreach (setting in strings) {
 		_ = os.set_environment("TZ", setting);
 		fmt.println(setting, agrees(EPOCH));
 	}
+	// An empty `TZDIR` is the default directory.
+	_ = os.set_environment("TZDIR", "");
+	_ = os.set_environment("TZ", "Europe/Stockholm");
+	fmt.println("TZDIR empty", agrees(FROM));
+	_ = os.unset_environment("TZDIR");
 	// Without `TZ`, `/etc/localtime`.
 	_ = os.unset_environment("TZ");
 	fmt.println("unset", agrees(FROM));

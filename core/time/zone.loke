@@ -142,14 +142,16 @@ Year_Rule :: struct {
 // `week`th `weekday` of `month`, 5 for its last, or with `week` 0 the `day`th
 // day of the month. `weekday` is ISO's, 1 for Monday. With `month` 0, `day`
 // counts the days of the year from zero, as a POSIX TZ string's `n` does. The
-// time may be negative or past a day, as a TZ string's may.
+// time may be negative or past a day, as a TZ string's may. `opens_year` marks
+// a Windows transition that stands for the state the year starts in.
 @(private)
 Transition :: struct {
-	month:   int,
-	week:    int,
-	weekday: int,
-	day:     int,
-	clock:   Duration,
+	month:      int,
+	week:       int,
+	weekday:    int,
+	day:        int,
+	clock:      Duration,
+	opens_year: bool,
 }
 
 // Where a zone's year rules come from: the system's setting, read once for the
@@ -313,12 +315,10 @@ offset_in_year :: proc(rule: Year_Rule, year: int, utc: i128) -> int {
 }
 
 // The instant of `transition` in `year`, its wall-clock time read at
-// `offset`. standard-library "Time zones": one at midnight in the first week
-// of January marks the state the year starts in, so it comes before the year's
-// rule takes over.
+// `offset`. One that opens the year comes before the year's rule takes over.
 @(private)
 transition_at :: proc(transition: Transition, year: int, offset: int) -> i128 {
-	if (transition.month == 1 && transition.week == 1 && transition.clock == 0) { return year_start(year) - 2 * WIDE_DAY; }
+	if (transition.opens_year) { return year_start(year) - 2 * WIDE_DAY; }
 	return transition_in(transition, year) - i128(offset) * WIDE_MINUTE;
 }
 
@@ -332,26 +332,23 @@ year_start :: proc(year: int) -> i128 {
 @(private)
 resolve_in :: proc(rules: inout Rules, local: Date_Time) -> Resolution {
 	wall := wall_nanoseconds(local);
-	candidates: [8]int = {};
-	count := 0;
+	candidates: [dynamic]int = {};
 	// An offset shows `local` at an instant within a day of it read as UTC.
 	low := wall - WIDE_DAY;
 	high := wall + WIDE_DAY;
 	switch (history_offset(&rules.history, low)) {
 	case .some(offset):
-		count = with_candidate(&mut candidates, count, offset);
+		with_candidate(inout candidates, offset);
 		foreach (change in rules.history.changes) {
-			if (change.at > low && change.at <= high) {
-				count = with_candidate(&mut candidates, count, change.offset);
-			}
+			if (change.at > low && change.at <= high) { with_candidate(inout candidates, change.offset); }
 		}
 	case .none:
 	}
 	if (history_offset(&rules.history, high) == .none) {
 		for (year := year_of(low); year <= year_of(high); year += 1) {
 			rule := rules.for_year(year);
-			count = with_candidate(&mut candidates, count, rule.standard);
-			if (rule.daylight_saving) { count = with_candidate(&mut candidates, count, rule.daylight); }
+			with_candidate(inout candidates, rule.standard);
+			if (rule.daylight_saving) { with_candidate(inout candidates, rule.daylight); }
 		}
 	}
 	// The largest offset gives the earliest instant.
@@ -359,8 +356,7 @@ resolve_in :: proc(rules: inout Rules, local: Date_Time) -> Resolution {
 	smallest := candidates[0];
 	earlier := Option(int).none;
 	later := Option(int).none;
-	foreach (i in 0 ..< count) {
-		offset := candidates[i];
+	foreach (offset in candidates) {
 		largest = math.max(largest, offset);
 		smallest = math.min(smallest, offset);
 		if (offset_in(inout rules, wall - i128(offset) * WIDE_MINUTE).east != offset) { continue; }
@@ -382,15 +378,12 @@ resolve_in :: proc(rules: inout Rules, local: Date_Time) -> Resolution {
 	}
 }
 
-// A day holds no more than a few changes; any past eight are not tried.
 @(private)
-with_candidate :: proc(candidates: ^mut [8]int, count: int, offset: int) -> int {
-	foreach (i in 0 ..< count) {
-		if (candidates^[i] == offset) { return count; }
+with_candidate :: proc(candidates: inout [dynamic]int, offset: int) {
+	foreach (candidate in candidates) {
+		if (candidate == offset) { return; }
 	}
-	if (count == candidates^.len()) { return count; }
-	candidates^[count] = offset;
-	return count + 1;
+	candidates.append(offset);
 }
 
 // standard-library "Time zones": `Compatible` is RFC 5545's and Temporal's
@@ -539,6 +532,8 @@ minutes_east :: proc(bias: i32) -> int {
 
 // A `SYSTEMTIME` with a year of zero names a weekday of a month, `day` its
 // week; one with a year names the day itself. Its weekday counts from Sunday.
+// standard-library "Time zones": one at midnight in the first week of January
+// stands for the state the year starts in.
 @(private)
 transition_of :: proc(time: System_Time) -> Transition {
 	clock := i64(time.hour) * i64(HOUR) + i64(time.minute) * i64(MINUTE) +
@@ -547,7 +542,10 @@ transition_of :: proc(time: System_Time) -> Transition {
 	if (time.year != 0) {
 		return Transition{month = int(time.month), weekday = weekday, day = int(time.day), clock = Duration(clock)};
 	}
-	return Transition{month = int(time.month), week = int(time.day), weekday = weekday, clock = Duration(clock)};
+	return Transition{
+		month = int(time.month), week = int(time.day), weekday = weekday, clock = Duration(clock),
+		opens_year = time.month == 1 && time.day == 1 && clock == 0,
+	};
 }
 
 @(private)
@@ -561,6 +559,8 @@ foreign import libc "system:c";
 
 @(private)
 foreign libc {
+	@(link_name="getauxval")
+	rt_getauxval :: proc "c" (kind: u64) -> u64 ---;
 	@(link_name="open")
 	rt_open :: proc "c" (path: cstring_view, flags: i32, @(c_vararg) mode: ..) -> i32 ---;
 	@(link_name="read")
@@ -574,6 +574,7 @@ foreign libc {
 // `O_RDONLY | O_CLOEXEC`.
 @(private) READ_ONLY :: i32(0x80000);
 @(private) EINTR :: i32(4);
+@(private) AT_SECURE :: u64(23);
 
 // The rule of every year after the file's history: its footer's.
 @(private)
@@ -603,23 +604,21 @@ local_tzif :: proc() -> Option(Tzif) {
 	case .some(setting):
 		name := setting[1:] if strings.starts_with(setting, ":") else setting[:];
 		if (name.len() == 0) { return .none; }
-		absolute := strings.starts_with(name, "/");
-		switch (read_tzif(name) if absolute else read_tzif(in_zone_directory(name))) {
-		case .some(zone): return zone;
+		secure := rt_getauxval(AT_SECURE) != 0;
+		// glibc's loader drops `TZDIR` in secure execution.
+		directory := Option(string).none;
+		if (!secure) { directory = os.get_environment("TZDIR") or_else Option(string).none; }
+		switch (zone_file(name, directory, secure)) {
+		case .some(path):
+			switch (read_tzif(path)) {
+			case .some(zone): return zone;
+			case .none:
+			}
 		case .none:
 		}
 		// Not a file: a POSIX TZ string, such as `EST5EDT,M3.2.0,M11.1.0`.
 		rule := parse_posix_rule(name.bytes()) or_return;
 		return Tzif{rule = rule};
-	}
-}
-
-// `name` in the directory `TZDIR` names, or in `/usr/share/zoneinfo`.
-@(private)
-in_zone_directory :: proc(name: string_view) -> string {
-	switch (os.get_environment("TZDIR") or_else Option(string).none) {
-	case .some(directory): return strings.join([]string_view{directory, name}, "/");
-	case .none:            return strings.join([]string_view{"/usr/share/zoneinfo", name}, "/");
 	}
 }
 

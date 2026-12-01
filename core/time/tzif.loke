@@ -5,6 +5,8 @@
 @(public)
 package time;
 
+import "core:strings";
+
 // A TZif file's history, and the rule of the instants after it.
 @(private)
 Tzif :: struct {
@@ -183,13 +185,43 @@ parse_posix_rule :: proc(text: []u8) -> Option(Year_Rule) {
 	rule.daylight = whole_minutes(-i64(daylight)) or_return;
 	rule.daylight_starts = Transition{month = 3, week = 2, weekday = 7, clock = 2 * HOUR};
 	rule.standard_starts = Transition{month = 11, week = 1, weekday = 7, clock = 2 * HOUR};
-	if (scan.ended()) { return rule; }
-	if (!scan.take(',')) { return .none; }
-	rule.daylight_starts = scan.date() or_return;
-	if (!scan.take(',')) { return .none; }
-	rule.standard_starts = scan.date() or_return;
-	if (!scan.ended()) { return .none; }
+	if (!scan.ended()) {
+		if (!scan.take(',')) { return .none; }
+		rule.daylight_starts = scan.date() or_return;
+		if (!scan.take(',')) { return .none; }
+		rule.standard_starts = scan.date() or_return;
+		if (!scan.ended()) { return .none; }
+	}
+	// The transitions are evaluated with the rounded offsets; the seconds
+	// rounded off move their clocks, so each falls at its exact instant.
+	rule.daylight_starts.clock -= rounded_off(standard, rule.standard);
+	rule.standard_starts.clock -= rounded_off(daylight, rule.daylight);
 	return rule;
+}
+
+// What rounding `west`, seconds west of UTC, to `east` minutes took off.
+@(private)
+rounded_off :: proc(west: int, east: int) -> Duration {
+	return Duration(i64(-west - 60 * east) * i64(SECOND));
+}
+
+// standard-library "Time zones": the file `TZ` names, as glibc chooses it.
+// A name not starting with `/` is in `directory`, `/usr/share/zoneinfo`
+// without it. In secure execution, as a set-user-ID program runs, a name
+// reaching outside the zone directories is no file.
+@(private)
+zone_file :: proc(name: string_view, directory: Option(string), secure: bool) -> Option(string) {
+	if (secure && (strings.contains(name, "../") ||
+		(strings.starts_with(name, "/") && name != "/etc/localtime" && !strings.starts_with(name, "/usr/share/zoneinfo/")))) {
+		return .none;
+	}
+	if (strings.starts_with(name, "/")) { return strings.copy(name); }
+	switch (directory) {
+	case .some(named):
+		if (named.len() > 0) { return strings.join([]string_view{named, name}, "/"); }
+	case .none:
+	}
+	return strings.join([]string_view{"/usr/share/zoneinfo", name}, "/");
 }
 
 @(private)

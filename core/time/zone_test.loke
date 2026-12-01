@@ -219,7 +219,7 @@ perth_rule :: proc(year: int) -> Year_Rule {
 		daylight_starts = Transition{month = 10, week = 5, weekday = 7, clock = 2 * HOUR},
 		standard_starts = Transition{month = 3, week = 5, weekday = 7, clock = 3 * HOUR},
 	};
-	if (year == 2009) { rule.daylight_starts = Transition{month = 1, week = 1, weekday = 4}; }
+	if (year == 2009) { rule.daylight_starts = Transition{month = 1, week = 1, weekday = 4, opens_year = true}; }
 	return rule;
 }
 
@@ -256,7 +256,7 @@ sao_tome_rule :: proc(year: int) -> Year_Rule {
 	if (year != 2018) { return Year_Rule{}; }
 	return Year_Rule{
 		standard = 60, daylight_saving = true, daylight = 0,
-		daylight_starts = Transition{month = 1, week = 1, weekday = 1},
+		daylight_starts = Transition{month = 1, week = 1, weekday = 1, opens_year = true},
 		standard_starts = Transition{month = 1, week = 1, weekday = 1, clock = HOUR},
 	};
 }
@@ -269,7 +269,7 @@ brazil_rule :: proc(year: int) -> Year_Rule {
 	return Year_Rule{
 		standard = -240, daylight_saving = true, daylight = -180,
 		daylight_starts = Transition{month = 11, week = 1, weekday = 2},
-		standard_starts = Transition{month = 1, week = 1, weekday = 4},
+		standard_starts = Transition{month = 1, week = 1, weekday = 4, opens_year = true},
 	};
 }
 

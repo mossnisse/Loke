@@ -4455,7 +4455,10 @@ boundaries and API shapes follow a few common choices:
   choice too, and a container without `/etc/localtime` is an ordinary system,
   not a broken one. Reading the file on each use costs about 10 µs, as
   Windows' registry lookup does, so it is read on each use for the same
-  reason.
+  reason. A set-user-ID program reads only the system's zone files, as
+  glibc's does, since `TZ` comes from whoever runs it and the program opens
+  the file with its own rights. The secure-execution flag comes from
+  `getauxval(AT_SECURE)`, which is glibc's own source for it.
 - **A TZif file is a history and a yearly rule.** Windows gives one rule per
   year; a TZif file gives every change at its instant, and a TZ string for the
   years after its last one. The history is a list the package searches, and
@@ -4511,9 +4514,9 @@ boundaries and API shapes follow a few common choices:
   zone uses within a day of the time is converted back, and those that show
   the time again are kept. That handles any rule, including a change of rule
   at the new year such as Samoa's skipped day, with at most four conversions
-  and no case analysis of its own. `Compatible` is the default of RFC 5545,
-  Temporal, and Python's `fold=0`, and what a calendar entry at 02:30 on the
-  spring change most plausibly means.
+  for a Windows rule and no case analysis of its own. `Compatible` is the
+  default of RFC 5545, Temporal, and Python's `fold=0`, and what a calendar
+  entry at 02:30 on the spring change most plausibly means.
 - **The sketch's `Resolution` needed no change.** A payload written
   `(before: Offset, after: Offset)` is an anonymous record, so a caller binds
   `.gap(before, after)` in any package: only a nominal record's fields are

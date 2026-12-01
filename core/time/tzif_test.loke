@@ -5,6 +5,8 @@
 @(public)
 package time;
 
+import "core:strings";
+
 // A TZif file: `version` 0 for version 1, else '2' and later with the data in
 // 64-bit times after a minimal first copy, and `footer` between newlines.
 // `offsets` are seconds east; `leaps` are pairs of an occurrence and a
@@ -241,4 +243,79 @@ a_day_of_the_year_counts_february_29th :: proc() {
 	assert(transition_in(Transition{day = 59}, 2024) == wall_nanoseconds(wall(2024, .February, 29, 0, 0)));
 	assert(transition_in(Transition{day = 59}, 2026) == wall_nanoseconds(wall(2026, .March, 1, 0, 0)));
 	assert(transition_in(Transition{day = 365, clock = 25 * HOUR}, 2026) == wall_nanoseconds(wall(2027, .January, 2, 1, 0)));
+}
+
+// A rule that changes in January's first week does so on the date it names:
+// the first Sunday, January 4th in 2026.
+@(private)
+january_rule :: proc(year: int) -> Year_Rule {
+	return rule_of_text("AAA0BBB,M1.1.0/0,M7.1.0/0") or_else panic("time test: not a TZ string");
+}
+
+// Standard time at -00:00:20, which rounds to +00:00.
+@(private)
+seconds_rule :: proc(year: int) -> Year_Rule {
+	return rule_of_text("AAA0:00:20BBB,M3.2.0/2,M11.1.0/2") or_else panic("time test: not a TZ string");
+}
+
+@(test)
+tz_string_transitions_fall_where_they_say :: proc() {
+	assert(offset_given(january_rule, wall(2026, .January, 2, 12, 0)) == 0);
+	assert(offset_given(january_rule, wall(2026, .January, 3, 23, 59)) == 0);
+	assert(offset_given(january_rule, wall(2026, .January, 4, 0, 0)) == 60);
+	// The seconds rounded off the offsets still count: daylight saving starts
+	// at 02:00 at -00:00:20 and ends at 02:00 at +00:59:40.
+	assert(offset_given(seconds_rule, wall(2026, .March, 8, 2, 0, 19)) == 0);
+	assert(offset_given(seconds_rule, wall(2026, .March, 8, 2, 0, 20)) == 60);
+	assert(offset_given(seconds_rule, wall(2026, .November, 1, 1, 0, 19)) == 60);
+	assert(offset_given(seconds_rule, wall(2026, .November, 1, 1, 0, 20)) == 0);
+}
+
+@(private)
+nine_minutes :: proc(year: int) -> Year_Rule {
+	return Year_Rule{standard = 9};
+}
+
+@(test)
+every_offset_of_a_day_is_tried :: proc() {
+	// From UTC, a minute more at each hour from 01:00 to 09:00 on January 1st,
+	// 1970: ten offsets within a day of noon, which shows once, at +00:09.
+	times: [dynamic]i64 = {};
+	indices: [dynamic]u8 = {};
+	offsets: [dynamic]int = {0};
+	foreach (hour in 1 ..= 9) {
+		times.append(i64(hour) * 3600);
+		indices.append(u8(hour));
+		offsets.append(hour * 60);
+	}
+	zone := parsed(tzif_bytes(0, times[:], indices[:], offsets[:]));
+	assert(resolve_with(zone, nine_minutes, wall(1970, .January, 1, 12, 0)) == Resolution.unique(minutes(9)));
+}
+
+@(private)
+zone_file_is :: proc(name: string_view, directory: Option(string), secure: bool, expected: string_view) -> bool {
+	switch (zone_file(name, directory, secure)) {
+	case .some(path): return path == expected;
+	case .none:       return expected == "";
+	}
+}
+
+@(test)
+tz_names_a_file_as_glibc_does :: proc() {
+	zones := "/usr/share/zoneinfo/Europe/Paris";
+	assert(zone_file_is("Europe/Paris", .none, false, zones));
+	assert(zone_file_is("Europe/Paris", .some(strings.copy("/opt/zones")), false, "/opt/zones/Europe/Paris"));
+	// An empty `TZDIR` is the default directory.
+	assert(zone_file_is("Europe/Paris", .some(strings.copy("")), false, zones));
+	assert(zone_file_is("/etc/passwd", .none, false, "/etc/passwd"));
+	// In secure execution only the zone directory and `/etc/localtime`.
+	assert(zone_file_is("Europe/Paris", .none, true, zones));
+	assert(zone_file_is("/etc/localtime", .none, true, "/etc/localtime"));
+	assert(zone_file_is("/usr/share/zoneinfo/Asia/Tokyo", .none, true, "/usr/share/zoneinfo/Asia/Tokyo"));
+	foreach (name in []string_view{
+		"/etc/passwd", "/etc/localtime2", "/usr/share/zoneinfo2/UTC", "../../etc/passwd",
+		"/usr/share/zoneinfo/../../../etc/passwd",
+	}) {
+		assert(zone_file_is(name, .none, true, ""));
+	}
 }
