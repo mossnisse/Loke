@@ -51,7 +51,7 @@ Later work, each with the reason it waits:
 | 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 5 | [Standard library backends](#5-standard-library-backends) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Implemented and tested locally on Linux; awaiting its CI run |
-| 7 | [Numerical certification](#7-numerical-certification) | Not started |
+| 7 | [Numerical certification](#7-numerical-certification) | Implemented and tested locally on Linux; awaiting its CI run |
 | 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
 
 Two rules for running anything on Linux until milestone 8 writes them into the
@@ -537,12 +537,40 @@ the floating-point environment a new process and a new thread are given
 
 **Check:** all pass in CI; Linux x86-64 is listed as certified.
 
+**Implemented.** Nothing in the compiler, runtime or `core:math/repro` needed
+to change: the package's kernels and `math.fma`'s fallback are Loke code, and
+`math.sqrt` is the instruction. The checks already ran in the Linux job's
+integration step, but only at the default optimization level and without
+`LOKE_TEST_REQUIRE_TOOLS`, so a runner without `x86-64-v3` or `llvm-objdump`
+would have skipped their CPU levels quietly. A CI step, *Numerical
+certification*, reruns the oracle comparison, the CPU-level corpus, the
+dispatched copies, the object-code check, the examples and the run corpus at
+each optimization level with the variable set. Linux starts a process in the
+default environment at `exec` and gives a thread its creator's
+([The floating-point environment is
+fixed](comments.md#the-floating-point-environment-is-fixed)), so no startup
+setup was added; [float_environment.loke](../tests/run/float_environment.loke)
+records it on both targets, and now raises underflow too, the one masked
+exception it did not reach. Linux x86-64 is listed as certified in
+[`core:math/repro`](standard-library.md#coremathrepro).
+
+**Local result.** On Linux under WSL (Ubuntu 24.04, Clang 22), with
+`LOKE_TEST_REQUIRE_TOOLS=1`, the oracle's own tests, the repro tests, the
+CPU-level, dispatch and object-code tests, the examples (with
+[lockstep.loke](../examples/lockstep.loke)'s hashes) and the run corpus passed
+by default and at each of the four optimization levels, and
+`float_environment` gave its expected output at `x86-64-v2` and `x86-64-v3`.
+The exhaustive `f32` comparison (`LOKE_TEST_EXHAUSTIVE=1`) passed in 15
+minutes on six cores. On Windows, `float_environment` gives the same output.
+
 ### 8. Tooling, release, documentation
 
 - `test-all.ps1`, `bundle.ps1`, `check-citations.ps1` and `perf.ps1` run under
   `pwsh` on Linux; `perf.ps1` reads peak memory another way.
 - CI runs `-Full -RequireTools` on Linux, with the Windows-only tests gated
-  so the flag keeps its meaning.
+  so the flag keeps its meaning; it replaces milestone 7's numerical step.
+- The [release checklist](releasing.md#release-checklist) runs `-Exhaustive`
+  on each certified target.
 - Package `loke-vX.Y.Z-linux-amd64` with executable permissions preserved.
   In a fresh runner at the documented glibc floor, unpack the release, start
   the bundled language server and compile and run a file and a multi-package

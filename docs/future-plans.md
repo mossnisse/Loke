@@ -604,7 +604,8 @@ Portable programs have the same specified behavior across supported targets.
 
 **Numerical certification for each target.** `core:math/repro` promises the
 same bits only where its corpus, the oracle, and `examples/lockstep.loke`'s
-hashes have run, so each target is listed as certified only after they pass
+hashes have run, so each target is listed as certified
+([`core:math/repro`](standard-library.md#coremathrepro)) only after they pass
 there. Record by test the floating-point environment each OS gives a new
 process and thread, and add setup only where it differs from
 [Floating-point operators](design.md#floating-point-operators): MXCSR's

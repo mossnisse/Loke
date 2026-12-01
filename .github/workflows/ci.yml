@@ -66,7 +66,8 @@ jobs:
           path: perf.json
 
   # The Linux port as far as it goes (linux-support.md "Where the port stands"):
-  # both binaries build, and both unit suites and the integration tests pass.
+  # both binaries build, both unit suites and the integration tests pass, and
+  # the numerical checks pass at every optimization level.
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -107,3 +108,18 @@ jobs:
 
       - name: Integration tests
         run: odin test tests -define:ODIN_TEST_TRACK_MEMORY=false -vet-unused -vet-shadowing -vet-packages:tests
+
+      # linux-support.md "7. Numerical certification": core:math/repro against
+      # the oracle, the floating-point corpus at every CPU level, and the
+      # lockstep example's hashes, rerun at every optimization level as
+      # test-all.ps1 -Full does on Windows. A missing x86-64-v3 or llvm-objdump
+      # fails here rather than skipping.
+      - name: Numerical certification
+        env:
+          LOKE_TEST_REQUIRE_TOOLS: 1
+        run: |
+          names=tests.repro_functions_round_correctly,tests.cpu_levels_compute_what_baseline_does,tests.dispatched_procedures_compute_what_their_copies_do,tests.object_code_keeps_each_level_where_it_may_run,tests.examples_compile_and_run,tests.programs_run
+          for mode in minimal size speed aggressive; do
+            echo "Checking the numerical corpus at -opt=$mode"
+            LOKE_TEST_FLAGS=-opt=$mode odin test tests -define:ODIN_TEST_TRACK_MEMORY=false -define:ODIN_TEST_NAMES=$names
+          done

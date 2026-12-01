@@ -1560,7 +1560,9 @@ are reported as skips. `-RequireTools`, or `LOKE_TEST_REQUIRE_TOOLS=1`, turns
 those skips into failures; CI uses both switches.
 
 CI also builds both binaries on Linux and runs the unit suites and integration
-tests there. A host-specific piece of the harness lives in a `_windows.odin` or
+tests there, then reruns the numerical checks behind
+[`core:math/repro`'s certification](standard-library.md#coremathrepro) at every
+optimization level with `LOKE_TEST_REQUIRE_TOOLS=1`. A host-specific piece of the harness lives in a `_windows.odin` or
 `_linux.odin` file beside the test that uses it.
 
 Unit tests live beside the compiler implementation in `src/*_test.odin`.

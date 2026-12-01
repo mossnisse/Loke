@@ -44,11 +44,13 @@ probe :: proc(where: string) {
 		bits32(tiny32*f32(1073741824.0)),
 		tiny32 > f32(0.0));
 
-	// Non-stop exceptions: each of these raises a flag and goes on.
+	// Non-stop exceptions: each of these raises a flag and goes on, together
+	// division by zero, invalid, overflow, underflow, and inexact, besides the
+	// denormal operands above.
 	zero := one - one;
 	fmt.println(where, "nonstop",
 		one/zero, (0.0 - one)/zero, zero/zero != zero/zero,
-		1.0e308*one*10.0, (one*3.0)/7.0 > 0.0);
+		1.0e308*one*10.0, bits64(tiny*0.75), (one*3.0)/7.0 > 0.0);
 }
 
 main :: proc() {

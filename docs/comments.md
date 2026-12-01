@@ -3140,8 +3140,10 @@ name their rounding, not in a mode that changes the meaning of `+`.
 
 Foreign code can still change the state, so the contract is a rule for it:
 restore before Loke runs again. Windows starts every process and thread in
-this environment, which `tests/run/float_environment.loke` checks on the main
-thread and on a started one.
+this environment. Linux starts a process in it at `exec` and gives a new
+thread a copy of its creator's, which is this one wherever Loke code runs, so
+no target needs setup at startup. `tests/run/float_environment.loke` checks
+it on the main thread and on a started one, on each target.
 
 A C host is the exception the rule cannot reasonably cover: a library is
 called by code it did not write, which may run with flush-to-zero for its own

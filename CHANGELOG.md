@@ -335,6 +335,9 @@ checklist.
   A `-g` program's panic prints the Loke call stack on Linux, inlined calls included, as on
   Windows: the runtime reads the DWARF in the executable itself, so a stripped executable
   prints the report line alone.
+  `core:math/repro` is certified on Linux x86-64: its results are the same bits as on Windows
+  x64, checked in CI against the oracle, at every optimization and CPU level, and by the
+  lockstep example's hashes ([`core:math/repro`](docs/standard-library.md#coremathrepro)).
 - lldb formatters for `-g` builds on Linux, `editors/lldb/loke.py`, which the release ships:
   loaded with `command script import`, they show a string's text, a slice's and a dynamic
   array's elements, a map's entries, the value a `dyn` points at, and a union's active variant
