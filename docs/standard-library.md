@@ -3802,9 +3802,14 @@ held; a later `begin_raw` returns `.err(Already_Exists)`.
 On Linux, `begin_raw` handles `SIGHUP`, `SIGINT`, `SIGQUIT`, and `SIGTERM`
 while the scope lives, each only if its disposition is the default. The handler
 restores the saved settings, then ends the process as the signal would have,
-with the same status. A signal the program ignores or handles itself is left
-alone. Closing the scope gives each signal its default back; a failed restore
-leaves them handled and the claim held, as on Windows.
+with the same status. It runs with `SIGTTOU` blocked, so a process in a
+background process group restores the terminal rather than stopping. A signal
+the program ignores or handles itself is left alone. Closing the scope gives
+each signal still handled by `begin_raw` its default back, and leaves one the
+program changed meanwhile as the program set it; a program changing one from
+another thread as the scope closes races with it, as two `sigaction` callers
+do. A failed restore leaves the signals handled and the claim held, as on
+Windows.
 
 On Windows, `begin_raw` turns off line input, echo, and virtual-terminal input;
 with the last left on, the console would deliver every key as the characters of
@@ -3812,7 +3817,9 @@ an escape sequence. On Linux it turns off canonical input, echo, extended input
 processing, flow control, and the translation of carriage return to newline,
 and leaves output processing as it was. The quit and suspend characters are
 disabled, so that, as on Windows, Ctrl+C alone signals and Ctrl+\\ and Ctrl+Z are
-keys. Input that is not a console or terminal answers `.err(Not_A_Terminal)`,
+keys. Without `interrupt_as_key` it turns signals on and makes Ctrl+C the
+interrupt character, whatever the terminal was set to; with it, signals are
+off. Input that is not a console or terminal answers `.err(Not_A_Terminal)`,
 on Linux with the error number.
 
 Only one `Raw_Mode` may be live in a process. A second `begin_raw` returns
@@ -3848,8 +3855,14 @@ On Linux, `read_key` decodes the bytes the terminal sends:
 | NUL | `.Character` `' '` with `control`: Ctrl+Space |
 | Any other control character | `.Character` with it as `value`, and `control` |
 | Escape, then a key | That key, with `alt` |
-| `ESC [` or `ESC O`, parameters, a final byte | An arrow, Home, End, Insert, Delete, Page Up or Down, F1 to F12, or Shift+Tab; xterm's modifier parameter sets `shift`, `alt`, and `control`. A sequence without a name is one `.Unknown` |
+| `ESC [` or `ESC O`, parameters, a final byte | An arrow, Home, End, Insert, Delete, Page Up or Down, F1 to F12, or Shift+Tab; xterm's modifier parameter sets `shift`, `alt`, and `control`. A sequence without a name is one `.Unknown`, however long |
 | `ESC [ [ A` to `ESC [ [ E` | F1 to F5, as the Linux console sends them |
+
+A sequence names a key only with the parameters a key has: a number and a
+modifier, separated by `;`, and no private or intermediate bytes. A letter
+final byte names a key only with no number or 1, as xterm writes a modified
+key, so a report such as the cursor's position, `ESC [ 12 ; 34 R`, is
+`.Unknown`; one for row 1 reads as a modified F1 to F4 or arrow.
 
 A terminal sends Ctrl+I, Ctrl+M, and Ctrl+H as it sends Tab, Enter, and
 Ctrl+Backspace, so they arrive as those named keys, and a character's `shift`

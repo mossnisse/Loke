@@ -38,7 +38,24 @@ foreign libc {
 	rt_sigaction :: proc "c" (number: i32, action: rawptr, previous: rawptr) -> i32 ---;
 	@(link_name="raise")
 	rt_raise :: proc "c" (number: i32) -> i32 ---;
+	@(link_name="tcsetattr")
+	rt_tcsetattr :: proc "c" (descriptor: i32, at: i32, settings: rawptr) -> i32 ---;
+	// As `core:term` binds it, which a program can match.
+	@(link_name="poll")
+	rt_poll :: proc "c" (watched: rawptr, count: uint, milliseconds: i32) -> i32 ---;
+	@(link_name="setsid")
+	rt_setsid :: proc "c" () -> i32 ---;
+	@(link_name="setpgid")
+	rt_setpgid :: proc "c" (process: i32, group: i32) -> i32 ---;
+	@(link_name="tcsetpgrp")
+	rt_tcsetpgrp :: proc "c" (descriptor: i32, group: i32) -> i32 ---;
+	@(link_name="getpid")
+	rt_getpid :: proc "c" () -> i32 ---;
+	@(link_name="ioctl")
+	rt_ioctl :: proc "c" (descriptor: i32, request: u64, @(c_vararg) argument: ..) -> i32 ---;
 }
+
+Poll_Descriptor :: struct { descriptor: i32, events: i16, returned: i16 }
 
 // glibc's `struct termios` and `struct sigaction` on x86-64.
 Termios :: struct {
@@ -54,8 +71,11 @@ ICANON :: u32(0x0002);
 ECHO :: u32(0x0008);
 IXON :: u32(0x0400);
 ICRNL :: u32(0x0100);
+VINTR :: 0;
 VQUIT :: 1;
 VSUSP :: 10;
+TIOCSCTTY :: u64(0x540E);
+SIGTTOU :: i32(22);
 
 main :: proc() {
 	// What a shell ignores for a background job would not be handled.
@@ -96,6 +116,18 @@ main :: proc() {
 		keys(inout raw, keyboard, "\x1B[3~\x1B[5;3~\x1B[24~\x1B[Z\x1B[1;8D".bytes(), 5);
 		// Sequences without a name are one Unknown each.
 		keys(inout raw, keyboard, "\x1B[99~\x1B[E\x1B[?1;2cq".bytes(), 4);
+		// A report is no key, though its final byte names one: the cursor's
+		// position here. Nor is a sequence with more parameters or bytes than
+		// a key has.
+		keys(inout raw, keyboard, "\x1B[12;34R\x1B[2;5A\x1B[1;2;3B\x1B[ Pq".bytes(), 5);
+		// A sequence longer than the decoder holds is one Unknown still.
+		overlong: [44]u8 = {};
+		overlong[0] = 0x1B;
+		overlong[1] = '[';
+		for (i := 2; i < 42; i += 1) { overlong[i] = '1'; }
+		overlong[42] = '~';
+		overlong[43] = 'q';
+		keys(inout raw, keyboard, overlong[:], 2);
 		// A sequence cut short is Alt with its introducer, and the rest its own.
 		keys(inout raw, keyboard, "\x1B[".bytes(), 1);
 		keys(inout raw, keyboard, "\x1B[\x1B".bytes(), 2);
@@ -120,6 +152,9 @@ main :: proc() {
 			if (event.key == .Character && event.value == rune(long[i])) { letters += 1; }
 		}
 		fmt.println("letters:", letters);
+		// Nothing typed was echoed.
+		watched := Poll_Descriptor{descriptor = keyboard, events = 1};
+		fmt.println("echoed:", rt_poll(&mut watched, 1, 0) != 0);
 	}
 	fmt.println("restored:", same(settings(), original), handled(2));
 
@@ -133,6 +168,34 @@ main :: proc() {
 	}
 	fmt.println("restored:", same(settings(), original), handled(1), handled(2), handled(3), handled(15));
 
+	// Ctrl+C signals whatever the terminal's interrupt character and signal
+	// setting were.
+	{
+		odd := original;
+		odd.characters[VINTR] = 7;
+		odd.local &= ~ISIG;
+		_ = rt_tcsetattr(0, 0, &mut odd);
+		{
+			raw := term.begin_raw() or_else panic("no raw mode");
+			now := settings();
+			fmt.println("interrupt:", (now.local & ISIG) != 0, now.characters[VINTR]);
+		}
+		fmt.println("restored:", same(settings(), odd));
+		_ = rt_tcsetattr(0, 0, &mut original);
+	}
+
+	// A disposition the program changes while raw stays the program's.
+	{
+		raw := term.begin_raw() or_else panic("no raw mode");
+		ignore := Signal_Action{handler = 1};
+		_ = rt_sigaction(15, &mut ignore, nil);
+	}
+	kept := Signal_Action{};
+	_ = rt_sigaction(15, nil, &mut kept);
+	fmt.println("kept:", kept.handler == 1, handled(2));
+	initial := Signal_Action{};
+	_ = rt_sigaction(15, &mut initial, nil);
+
 	// A signal restores the settings, then ends the process as it would have.
 	fmt.println("interrupt:", process.run(process.Command{program = exe, arguments = []string_view{"interrupt"}}));
 	fmt.println("restored:", same(settings(), original));
@@ -140,6 +203,10 @@ main :: proc() {
 	fmt.println("restored:", same(settings(), original));
 	// One the program ignores is left alone, and ends nothing.
 	fmt.println("ignored:", process.run(process.Command{program = exe, arguments = []string_view{"ignored"}}));
+	fmt.println("restored:", same(settings(), original));
+	// A process in a background group restores the terminal too, rather than
+	// stopping on `SIGTTOU` with it raw.
+	fmt.println("background:", process.run(process.Command{program = exe, arguments = []string_view{"background"}}));
 	fmt.println("restored:", same(settings(), original));
 
 	// A restore that fails keeps the claim, from `drop` as from `close`.
@@ -152,16 +219,47 @@ main :: proc() {
 
 // The child: raw mode on the inherited terminal, then a signal to itself.
 child :: proc(mode: string_view) {
+	if (mode == "foreground") {
+		foreground();
+		return;
+	}
 	if (mode == "ignored") {
 		ignore := Signal_Action{handler = 1};
 		_ = rt_sigaction(15, &mut ignore, nil);
+	}
+	// A session of its own, with the terminal as its controlling terminal.
+	if (mode == "background" && (rt_setsid() < 0 || rt_ioctl(0, TIOCSCTTY, 0) != 0)) {
+		panic("no controlling terminal");
 	}
 	raw := term.begin_raw() or_else panic("no raw mode");
 	out := term.stdout();
 	now := settings();
 	_ = io.write_formatted_line(inout out, "child raw:", (now.local & ICANON) == 0);
+	if (mode == "background") {
+		// Another group takes the foreground, and says so once it has.
+		exe := os.executable_path() or_else panic("no executable path");
+		taker := process.Command{program = exe, arguments = []string_view{"foreground"}};
+		taker.stdin = .Pipe;
+		taker.stdout = .Pipe;
+		taker.stderr = .Null;
+		other := process.spawn(taker) or_else panic("no foreground group");
+		ready: [1]u8 = {};
+		_ = other.stdout.read(ready[mut :]);
+	}
 	_ = rt_raise(2 if mode == "interrupt" else 15);
 	_ = raw.close();
+}
+
+// A group of its own in the terminal's foreground, until its input ends.
+foreground :: proc() {
+	ignore := Signal_Action{handler = 1};
+	_ = rt_sigaction(SIGTTOU, &mut ignore, nil);
+	terminal := open("/dev/tty");
+	if (rt_setpgid(0, 0) != 0 || rt_tcsetpgrp(terminal, rt_getpid()) != 0) { panic("not in the foreground"); }
+	out := term.stdout();
+	_ = io.write_string(inout out, "!");
+	input := term.stdin();
+	_ = io.read_to_end(inout input);
 }
 
 // A pseudo-terminal as standard input; the descriptor of its other side.

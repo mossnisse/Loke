@@ -768,7 +768,17 @@ have, with the same status and core dump. It is installed only over a default
 disposition: an ignored signal ends nothing, and one the program handles is the
 program's to handle. It is installed for the scope, not left behind as the
 Windows control handler is, because a Linux handler changes what a child
-inherits and what `sigaction` reports.
+inherits and what `sigaction` reports. Closing the scope resets only what still
+holds its handler: a disposition the program set meanwhile was the program's
+decision. The handler blocks `SIGTTOU`: a job the shell has put in the
+background would otherwise stop at the restore's `tcsetattr`, which is the
+signal's default for a background write to the terminal's settings, and stay
+stopped with the terminal raw.
+
+Raw mode sets the interrupt character to Ctrl+C and turns signals on rather
+than keeping what `stty` left, so `interrupt_as_key` means the same on every
+terminal: a program that asked for Ctrl+C to interrupt gets that even where
+the user's settings moved it.
 
 Escape is one byte and also the first byte of every sequence, so a lone Escape
 is decided by waiting. 50 milliseconds is far longer than a terminal takes to

@@ -557,7 +557,7 @@ foreign libc {
 	@(link_name="tcsetattr")
 	rt_tcsetattr :: proc "c" (descriptor: i32, at: i32, settings: rawptr) -> i32 ---;
 	@(link_name="poll")
-	rt_poll :: proc "c" (watched: ^mut Poll_Descriptor, count: uint, milliseconds: i32) -> i32 ---;
+	rt_poll :: proc "c" (watched: rawptr, count: uint, milliseconds: i32) -> i32 ---;
 	@(link_name="sigaction")
 	rt_sigaction :: proc "c" (number: i32, action: rawptr, previous: rawptr) -> i32 ---;
 	@(link_name="raise")
@@ -635,6 +635,7 @@ Termios :: struct {
 @(private) ECHO :: 0x0008;
 @(private) ECHONL :: 0x0040;
 @(private) IEXTEN :: 0x8000;
+@(private) VINTR :: 0;
 @(private) VQUIT :: 1;
 @(private) VTIME :: 5;
 @(private) VMIN :: 6;
@@ -661,6 +662,8 @@ Signal_Action :: struct {
 }
 
 @(private) SA_RESTART :: i32(0x10000000);
+// `SIGTTOU`, 22, in a signal mask.
+@(private) SIGTTOU_BIT :: u64(1) << 21;
 
 // The signals whose default action ends the process and which a terminal user
 // or its session sends: hangup, interrupt, quit, terminate.
@@ -687,6 +690,8 @@ Signal_Action :: struct {
 	// of a sequence whose end has not arrived.
 	@(private) pending:    [32]u8,
 	@(private) held:       int,
+	// Dropping the rest of a sequence too long for `pending`.
+	@(private) skipping:   bool,
 }
 
 // The state the signal handler reaches, which it can be given no argument for.
@@ -704,7 +709,9 @@ Signal_Action :: struct {
 // Puts the settings back, then ends the process as the signal would have,
 // core dump and status included. The handler is installed only over the
 // default action, which is to end the process, so this changes nothing else.
-// It makes only async-signal-safe calls.
+// It makes only async-signal-safe calls. It runs with `SIGTTOU` blocked, so a
+// process in a background group changes the terminal rather than stopping
+// with it raw.
 @(private)
 restore_on_signal :: proc "c" (number: i32) {
 	descriptor := armed.load();
@@ -732,21 +739,31 @@ replace_signals :: proc() {
 		_ = rt_sigaction(number, nil, &mut current);
 		if (current.handler != 0) { continue; }
 		action := Signal_Action{
-			handler = unsafe.transmute(uintptr, restore_on_signal), flags = SA_RESTART,
+			handler = restoring_handler(), mask = {0 = SIGTTOU_BIT}, flags = SA_RESTART,
 		};
 		_ = rt_sigaction(number, &mut action, nil);
 		replaced |= u32(1) << u32(number);
 	}
 }
 
+@(private)
+restoring_handler :: proc() -> uintptr {
+	return unsafe.transmute(uintptr, restore_on_signal);
+}
+
 // Disarms the handler, gives the replaced signals their default back, and
 // releases the claim, in that order: a signal in between ends the process
-// without touching the settings.
+// without touching the settings. A disposition the program changed while the
+// scope lived is the program's, and stays. Another thread changing one while
+// this runs races with it, as any two `sigaction` callers do.
 @(private)
 release_claim :: proc() {
 	armed.store(0);
 	foreach (number in RESTORING_SIGNALS) {
-		if ((replaced & (u32(1) << u32(number))) != 0) { reset_signal(number); }
+		if ((replaced & (u32(1) << u32(number))) == 0) { continue; }
+		current := Signal_Action{};
+		_ = rt_sigaction(number, nil, &mut current);
+		if (current.handler == restoring_handler()) { reset_signal(number); }
 	}
 	replaced = 0;
 	claimed.store(false);
@@ -778,10 +795,12 @@ begin_raw :: proc(
 	raw := saved;
 	raw.input &= ~u32(BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
 	raw.local &= ~u32(ICANON | ECHO | ECHONL | IEXTEN);
-	// Ctrl+C alone keeps its signal, as on Windows: Ctrl+\ and Ctrl+Z are keys.
+	// Ctrl+C alone signals, as on Windows, whatever the terminal was set to:
+	// Ctrl+\ and Ctrl+Z are keys. Asked for as a key, it signals nothing.
+	raw.characters[VINTR] = 0x03;
 	raw.characters[VQUIT] = 0;
 	raw.characters[VSUSP] = 0;
-	if (options.interrupt_as_key) { raw.local &= ~u32(ISIG); }
+	if (options.interrupt_as_key) { raw.local &= ~u32(ISIG); } else { raw.local |= u32(ISIG); }
 	raw.characters[VMIN] = 1;
 	raw.characters[VTIME] = 0;
 	if (rt_tcsetattr(descriptor, TCSANOW, &mut raw) != 0) {
@@ -834,23 +853,33 @@ impl Raw_Mode {
 		// has to be decided as what it is on its own.
 		complete := false;
 		for (;;) {
-			if (self.held > 0) {
-				full := self.held == self.pending.len();
-				decoded := decode_key(self.pending[0:self.held], complete || full);
+			if (self.skipping) {
+				used, ended := sequence_rest(self.pending[0:self.held]);
+				self.consume(used);
+				if (ended || complete) {
+					self.skipping = false;
+					return Key_Event{key = .Unknown};
+				}
+			} else if (self.held > 0) {
+				decoded := decode_key(self.pending[0:self.held], complete);
 				if (decoded.used > 0) {
-					for (i := decoded.used; i < self.held; i += 1) {
-						self.pending[i - decoded.used] = self.pending[i];
-					}
-					self.held -= decoded.used;
+					self.consume(decoded.used);
 					if (decoded.invalid) {
 						return .err(io.make_error(.Invalid_Data, .Read_Key));
 					}
 					return decoded.event;
 				}
-				if (!readable(self.descriptor, SEQUENCE_WAIT)) {
-					complete = true;
+				// Only an escape sequence is undecided for this long: it is one
+				// `.Unknown`, whatever its length.
+				if (self.held == self.pending.len()) {
+					self.held = 0;
+					self.skipping = true;
 					continue;
 				}
+			}
+			if ((self.skipping || self.held > 0) && !readable(self.descriptor, SEQUENCE_WAIT)) {
+				complete = true;
+				continue;
 			}
 			read := read_descriptor(self.descriptor, self.pending[mut self.held:], .Read_Key) or_return;
 			if (read == 0) {
@@ -862,6 +891,25 @@ impl Raw_Mode {
 			self.held += read;
 		}
 	}
+
+	@(private)
+	consume :: proc(self: inout Raw_Mode, count: int) {
+		for (i := count; i < self.held; i += 1) {
+			self.pending[i - count] = self.pending[i];
+		}
+		self.held -= count;
+	}
+}
+
+// The bytes of a sequence's parameters and its final byte at the front of
+// `bytes`, and whether the sequence ended there.
+@(private)
+sequence_rest :: proc(bytes: []u8) -> (used: int, ended: bool) {
+	for (i := 0; i < bytes.len(); i += 1) {
+		if (bytes[i] >= 0x40 && bytes[i] <= 0x7E) { return {i + 1, true}; }
+		if (bytes[i] < 0x20 || bytes[i] > 0x3F) { return {i, true}; }
+	}
+	return {bytes.len(), false};
 }
 
 // Whether the descriptor has input within the wait.
@@ -948,9 +996,11 @@ decode_sequence :: proc(bytes: []u8) -> Decoded {
 		}
 		return Decoded{event = Key_Event{key = key}, used = 4};
 	}
-	// The key number, then the modifiers; later parameters are not read.
+	// The key number, then the modifiers. A key has no more parameters than
+	// those, and no private or intermediate bytes.
 	parameters: [2]int = {};
 	index := 0;
+	plain := true;
 	for (i := 2; i < bytes.len(); i += 1) {
 		byte := bytes[i];
 		if (byte >= '0' && byte <= '9') {
@@ -959,9 +1009,14 @@ decode_sequence :: proc(bytes: []u8) -> Decoded {
 			}
 		} else if (byte == ';') {
 			index += 1;
+			plain = plain && index < 2;
 		} else if (byte >= 0x40 && byte <= 0x7E) {
-			return Decoded{event = sequence_key(byte, parameters[0], parameters[1]), used = i + 1};
-		} else if (byte < 0x20 || byte > 0x3F) {
+			event := Key_Event{key = .Unknown};
+			if (plain) { event = sequence_key(byte, parameters[0], parameters[1]); }
+			return Decoded{event = event, used = i + 1};
+		} else if (byte >= 0x20 && byte <= 0x3F) {
+			plain = false;
+		} else {
 			// Not a sequence: Alt with `[` or `O`, and what follows is its own.
 			if (i == 2) {
 				return Decoded{event = Key_Event{key = .Character, value = rune(bytes[1]), alt = true}, used = 2};
@@ -973,7 +1028,10 @@ decode_sequence :: proc(bytes: []u8) -> Decoded {
 }
 
 // xterm's encoding: the modifier parameter is one more than a bit set of
-// Shift (1), Alt (2), Ctrl (4), and Meta (8), which is Alt here.
+// Shift (1), Alt (2), Ctrl (4), and Meta (8), which is Alt here. A letter
+// names its key only with no number or 1, which xterm writes before the
+// modifiers: a report such as the cursor position, `ESC [ row ; column R`, is
+// no key, though at row 1 it reads as one.
 @(private)
 sequence_key :: proc(final: u8, number: int, modifier: int) -> Key_Event {
 	bits := modifier - 1 if modifier > 1 else 0;
@@ -981,6 +1039,13 @@ sequence_key :: proc(final: u8, number: int, modifier: int) -> Key_Event {
 		key = .Unknown,
 		shift = (bits & 1) != 0, alt = (bits & 10) != 0, control = (bits & 4) != 0,
 	};
+	if (final == '~') {
+		if (number < TILDE_KEYS.len() && TILDE_KEYS[number] != .Character) {
+			event.key = TILDE_KEYS[number];
+		}
+		return event;
+	}
+	if (number > 1) { return Key_Event{key = .Unknown}; }
 	switch (final) {
 	case 'A': event.key = .Up;
 	case 'B': event.key = .Down;
@@ -994,10 +1059,6 @@ sequence_key :: proc(final: u8, number: int, modifier: int) -> Key_Event {
 	case 'Z':
 		event.key = .Tab;
 		event.shift = true;
-	case '~':
-		if (number < TILDE_KEYS.len() && TILDE_KEYS[number] != .Character) {
-			event.key = TILDE_KEYS[number];
-		}
 	default:
 	}
 	return event;
