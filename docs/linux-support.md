@@ -44,15 +44,15 @@ Later work, each with the reason it waits:
 
 | # | Milestone | Status |
 | --- | --- | --- |
-| 0 | [Host port](#0-host-port) | Implemented and tested locally on Linux |
-| 1 | [Linux CI and a compiling test harness](#1-linux-ci-and-a-compiling-test-harness) | Implemented and tested locally on Linux; awaiting its CI run |
-| 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Implemented and checked locally on Windows; awaiting its CI run |
-| 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 5 | [Standard library backends](#5-standard-library-backends) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Implemented and tested locally on Linux; awaiting its CI run |
-| 7 | [Numerical certification](#7-numerical-certification) | Implemented and tested locally on Linux; awaiting its CI run |
-| 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Implemented and tested locally on Windows and Linux; awaiting its CI run and a release |
+| 0 | [Host port](#0-host-port) | Done: its check passes in CI |
+| 1 | [Linux CI and a compiling test harness](#1-linux-ci-and-a-compiling-test-harness) | Done: its check passes in CI |
+| 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Done: its check passes in CI |
+| 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Done: its check passes in CI |
+| 4 | [Executables](#4-executables) | Done: its check passes in CI |
+| 5 | [Standard library backends](#5-standard-library-backends) | Done: its check passes in CI |
+| 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Done: its check passes in CI |
+| 7 | [Numerical certification](#7-numerical-certification) | Done: its check passes in CI; Linux x86-64 is certified |
+| 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Done in CI; the installed-bundle check in release.yml first runs at the next release tag |
 
 Two rules for running anything on Linux, which `test-all.ps1` keeps since
 milestone 8:
@@ -554,8 +554,7 @@ setup was added; [float_environment.loke](../tests/run/float_environment.loke)
 records it on both targets, at baseline, `x86-64-v2` and `x86-64-v3` as one
 of the CPU-level cases, and now raises underflow too, the one masked
 exception it did not reach. [`core:math/repro`](standard-library.md#coremathrepro)
-lists Linux x86-64 as passing locally; once the step passes in CI, that
-listing and this milestone's status say certified.
+lists Linux x86-64 as certified, since the checks passed in CI.
 
 **Local result.** On Linux under WSL (Ubuntu 24.04, Clang 22), with
 `LOKE_TEST_REQUIRE_TOOLS=1`, the oracle's own tests, the repro tests, the

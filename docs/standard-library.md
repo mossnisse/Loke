@@ -4351,10 +4351,9 @@ NaN result is the positive quiet NaN with no payload (`0x7ff8000000000000`,
 The same bits are promised on a target once its checks pass there in CI: the
 results against an independent oracle, the floating-point corpus at every
 optimization and CPU level, and the state hashes of
-[examples/lockstep.loke](../examples/lockstep.loke). Windows x64 is
-certified. Linux x86-64, the other [target](compiler-guide.md#targets), has
-passed them locally and is certified once they pass in CI
-([port status](linux-support.md#where-the-port-stands)).
+[examples/lockstep.loke](../examples/lockstep.loke). Both
+[targets](compiler-guide.md#targets), Windows x64 and Linux x86-64, are
+certified.
 
 The package has `exp`, `log`, `log2`, `log10`, `pow`, `sqrt`, `sin`, `cos`,
 `tan`, `asin`, `acos`, `atan`, `atan2`, and `hypot`, and the magnitudes
