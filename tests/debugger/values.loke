@@ -10,6 +10,8 @@ Box :: struct { width: int, height: int }
 
 Figure :: union { square: Box, round: f64 }
 
+Bag :: union { many: [dynamic]int, one: int }
+
 // A niche union stores no tag: a null `next` is `none`.
 @(zero=none) Link :: union { none:, next: ^int }
 impl Box {
@@ -60,8 +62,15 @@ main :: proc() {
 	round: Figure = .round(2.5);
 	link: Link = .next(&count);
 	none: Link = .none;
+	// Shapes inside shapes: a fixed array of dynamic arrays, a map in a map, a
+	// union holding a dynamic array, a record as a map key.
+	lists := [2][dynamic]int{[dynamic]int{1, 2}, [dynamic]int{3}};
+	nested := map[int]map[int]int{7 = map[int]int{8 = 9}};
+	bag: Bag = .many([dynamic]int{11, 12});
+	areas := map[Box]int{box = 12};
 	stop();
 	fmt.println(name, view, count, text, shape.size(), tail.len(), list.len(), figure, round, link, none);
+	fmt.println(lists[0].len(), nested.len(), bag, areas.len());
 	inspect(box, view);
 	right();
 	left();

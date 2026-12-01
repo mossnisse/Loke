@@ -85,6 +85,37 @@ def _value_text(value):
     return value.GetSummary() or value.GetValue()
 
 
+def _one_line(value, depth=0):
+    """A value on one line, a record as its fields: `(a = 3, b = 4)`."""
+    text = _value_text(value)
+    if text is not None:
+        return text
+    if depth == 3:
+        return "(...)"
+    count = value.GetNumChildren()
+    fields = []
+    for index in range(min(count, 8)):
+        child = value.GetChildAtIndex(index)
+        fields.append("%s = %s" % (child.GetName(), _one_line(child, depth + 1)))
+    return "(%s%s)" % (", ".join(fields), ", ..." if count > 8 else "")
+
+
+def _formatted(value):
+    """The value as its formatters show it: a child read from an unformatted
+    parent is unformatted too."""
+    synthetic = value.GetSyntheticValue()
+    return synthetic if synthetic.IsValid() else value
+
+
+def _expands(value):
+    """Whether a value is shown with its children: an aggregate, unless its
+    summary shows all of it, as a string's does."""
+    if value.GetValue() is not None:
+        return False
+    summary = value.GetTypeSummary()
+    return not (summary.IsValid() and summary.GetOptions() & lldb.eTypeOptionHideChildren)
+
+
 class SequenceProvider:
     """A slice's or dynamic array's elements."""
 
@@ -136,7 +167,9 @@ class MapProvider:
         self.entries = []
         table = self.valobj.GetChildMemberWithName("table")
         address = table.GetValueAsUnsigned(0)
-        name = self.valobj.GetType().GetUnqualifiedType().GetName()
+        # Canonical, since a map held in another is typed by that map's
+        # `$value` typedef.
+        name = self.valobj.GetType().GetCanonicalType().GetName()
         target = self.valobj.GetTarget()
         self.key = target.FindFirstType(name + "$key")
         self.value = target.FindFirstType(name + "$value")
@@ -169,8 +202,7 @@ class MapProvider:
 
     def _name(self, index):
         key = self.valobj.CreateValueFromAddress("key", self.entries[index][0], self.key)
-        text = _value_text(key)
-        return "[%s]" % (text if text is not None else index)
+        return "[%s]" % _one_line(key)
 
     def get_child_index(self, name):
         if self.names is None:
@@ -214,7 +246,7 @@ class DynProvider:
         if data != 0:
             concrete = _witness_types(self.valobj.GetTarget()).get(witness)
             if concrete is not None:
-                self.pointee = self.valobj.CreateValueFromAddress("*data", data, concrete)
+                self.pointee = _formatted(self.valobj.CreateValueFromAddress("*data", data, concrete))
         return False
 
     def has_children(self):
@@ -294,8 +326,8 @@ class UnionProvider:
     def update(self):
         self.shown = None
         _, value = _active_variant(self.valobj)
-        if value is not None and _value_text(value) is None:
-            self.shown = value
+        if value is not None and _expands(value):
+            self.shown = _formatted(value)
         return False
 
     def has_children(self):
@@ -339,8 +371,12 @@ def __lldb_init_module(debugger, internal_dict):
         )
 
     summary(r"^string(_view)?\$$", "string_summary", cascade | lldb.eTypeOptionHideChildren)
-    summary(r"^\[(dynamic)?\]", "sequence_summary")
-    synthetic(r"^\[(dynamic)?\]", "SequenceProvider")
+    # Not a fixed array of them, which lldb names `[dynamic]int[2]`, nor a
+    # pointer or reference to one: no Loke type name ends in `]`, `*` or `&`.
+    # lldb's regular expressions are POSIX extended ones, without lookahead.
+    sequence = r"^\[(dynamic)?\].*[^]*&]$"
+    summary(sequence, "sequence_summary")
+    synthetic(sequence, "SequenceProvider")
     summary(r"^map\$[0-9]+$", "map_summary")
     synthetic(r"^map\$[0-9]+$", "MapProvider")
     summary(r"^dyn\$[0-9]+$", "dyn_summary")

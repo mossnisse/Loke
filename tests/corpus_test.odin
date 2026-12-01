@@ -1051,7 +1051,8 @@ lldb_shows_values :: proc(t: ^testing.T) {
 		command := make([dynamic]string, context.temp_allocator)
 		append(&command, lldb, "--batch")
 		for step in ([]string{
-			fmt.tprintf("command script import %s", absolute("editors/lldb/loke.py")),
+			// Quoted, so a checkout path with a space stays one argument.
+			fmt.tprintf(`command script import "%s"`, absolute("editors/lldb/loke.py")),
 			"breakpoint set --name stop",
 			"run",
 			"frame select 1",
@@ -1091,6 +1092,13 @@ lldb_shows_values :: proc(t: ^testing.T) {
 			`round = round(2.5)`,
 			`link = next(0x`,
 			`none = none`,
+			`lists = {`,
+			`[0] = len=2 cap=2 {`,
+			`[7] = len=1 {`,
+			`[8] = 9`,
+			`bag = many(len=2 cap=2) {`,
+			`[1] = 12`,
+			`[(width = 3, height = 4)] = 12`,
 			`point = (width = 3, height = 4)`,
 			`label = "loke"`,
 			`held.inner = (alpha = 11, beta = 12)`,
