@@ -118,7 +118,7 @@ These actions take a tree, and every other takes a file or one directory:
 | `-migrate`, `-migrate-check` | Rewrite spellings an earlier release accepted, in a file, a directory's `.loke` files, or those of each package of a [tree](#trees), leaving everything else as written; `-migrate-check` only lists the files that would change and exits 1 if there are any. It moves a record's attributes to its [declaration](design.md#attributes) and a mutable slice's `mut` into its [brackets](design.md#slices), and refuses a record that has no declaration or a comment it cannot carry with the attributes. |
 | `-doc` | Print the package's public API as Markdown and stop: the [doc comments](design.md#doc-comments) of its `package` clauses, then each public declaration's signature and public struct field, with its doc comment, then a page for each package of the project it imports. A doc comment is a `///` line or a `/** */` block; other comments are not shown. A standard-library directory works too: `lokec core\strings -doc`. |
 | `-api`, `-api-check` | Write the [interface file](#interface-files) `api.loki` in the directory of the root package and of each package of the project it imports, and stop; `-api-check` writes nothing, lists the interface files `-api` would change, and exits 1 if there are any. The input must be a directory, or a [tree](#trees), where each package answers for its own file. |
-| `-g` | Emit debug information at any `-opt` level: procedures, local variables, `static` and `thread_local` ones included, file-scope variables, named with their package's key as procedures are (`core:log.selected`), and their types, and a line for each statement, loop update, and block's closing `}`. On Linux it is DWARF, in the executable. On Windows it is CodeView: an executable gets a `.pdb` beside it, carrying natvis rules that show a string's text, a map's entries, and the value a `dyn` points at in Visual Studio and WinDbg. On either, a panic prints the Loke call stack after its report, newest call first, with each inlined call as a frame of its own; a stripped Linux executable has no DWARF left to read, and prints the report alone. |
+| `-g` | Emit debug information at any `-opt` level: procedures, local variables, `static` and `thread_local` ones included, file-scope variables, named with their package's key as procedures are (`core:log.selected`), and their types, and a line for each statement, loop update, and block's closing `}`. A union's tag is an enumeration of its variants, so a debugger names the active one. On Linux it is DWARF, in the executable, and lldb shows a string's text, a slice's and a dynamic array's elements, a map's entries, the value a `dyn` points at, and a union's active variant through the formatters in `editors/lldb/loke.py` (see [Targets](#targets)). On Windows it is CodeView: an executable gets a `.pdb` beside it, carrying natvis rules that show a string's text, a map's entries, and the value a `dyn` points at in Visual Studio and WinDbg. On either, a panic prints the Loke call stack after its report, newest call first, with each inlined call as a frame of its own; a stripped Linux executable has no DWARF left to read, and prints the report alone. |
 | `-debug` | Set `LOKE_DEBUG` to `true`, and check each call to a foreign procedure, or through a procedure value with a foreign calling convention: one that returns with the [floating-point environment](design.md#floating-point-operators) changed panics, naming the procedure. It does not imply `-g`, and `-g` does not imply it. |
 
 Under `-g`, 128-bit integers and enums are shown as two unsigned 64-bit fields,
@@ -151,7 +151,7 @@ error: cannot build for `linux-amd64` on this windows-amd64 host: a build is onl
 | Entry | `wmain`, with UTF-16 arguments | `main`, with the bytes the process was given |
 | Executable, object, test build | `.exe`, `.obj`, `.test.exe` | no extension (`.out` for a directory's or an extensionless file's), `.o`, `.test` |
 | C runtime | Microsoft's static one; see [C runtime](#c-runtime) | glibc, linked dynamically |
-| `-g` | CodeView in a `.pdb`, with natvis rules | DWARF 5, in the executable |
+| `-g` | CodeView in a `.pdb`, with natvis rules | DWARF 5, in the executable, with lldb formatters beside the compiler |
 | Calling conventions | `c` and `stdcall`, which lower alike | `c`; `stdcall` is an error |
 
 On Linux an executable ignores `SIGPIPE`, so a write to a closed pipe is an
@@ -159,9 +159,12 @@ error the program sees, as on Windows, and a program `lokec` starts, a test
 build or the layout probe, gets the stack limit `lokec` was started with,
 not the larger one it sets itself.
 
-Linux is a target in progress ([Linux support plan](linux-support.md)). A
-debugger there has no formatters for Loke's types yet, so it shows a string, a
-map or a `dyn` as the record that holds it.
+The lldb formatters are a Python script the release ships, not part of a
+program: load them with `command script import <loke>/editors/lldb/loke.py`, or
+put that line in `~/.lldbinit`. Without them lldb shows a string, a map or a
+`dyn` as the record that holds it.
+
+Linux is a target in progress ([Linux support plan](linux-support.md)).
 
 ## Copy-cost diagnostics
 

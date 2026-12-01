@@ -335,6 +335,10 @@ checklist.
   A `-g` program's panic prints the Loke call stack on Linux, inlined calls included, as on
   Windows: the runtime reads the DWARF in the executable itself, so a stripped executable
   prints the report line alone.
+- lldb formatters for `-g` builds on Linux, `editors/lldb/loke.py`, which the release ships:
+  loaded with `command script import`, they show a string's text, a slice's and a dynamic
+  array's elements, a map's entries, the value a `dyn` points at, and a union's active variant
+  ([Targets](docs/compiler-guide.md#targets)).
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.
 - `@(concurrent_regions)` on a parameter promises that the argument's allocator regions accept
@@ -416,6 +420,9 @@ checklist.
 
 ### Changed
 
+- `-g` names a union's variants: its tag is the enumeration `<name>$variant`, so a debugger
+  shows the active variant by name where it showed a number, and its payload is the union
+  `<name>$payload`.
 - A slice of an array reached through a pointer borrows only its range when the bounds are
   constants, as a slice of a named array does
   ([Places and overlap](docs/design.md#places-and-overlap)), so `p^[mut 0:2]` and `p^[mut 2:4]`

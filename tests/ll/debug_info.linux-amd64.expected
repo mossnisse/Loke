@@ -21,17 +21,21 @@ call void @llvm.dbg.declare(metadata ptr %total.*, metadata !*, metadata !DIExpr
 !DICompositeType(tag: DW_TAG_structure_type, name: "Shape", size: 128, elements: !
 !DIDerivedType(tag: DW_TAG_member, name: "circle", baseType: !*, size: 64, offset: 0)
 !DIDerivedType(tag: DW_TAG_member, name: "tag", baseType: !*, size: 8, offset: 64)
+!DICompositeType(tag: DW_TAG_union_type, name: "Shape$payload", size: 64, elements: !
+!DICompositeType(tag: DW_TAG_enumeration_type, name: "Shape$variant", baseType: !*, size: 8, elements: !{!DIEnumerator(name: "circle", value: 0, isUnsigned: true), !DIEnumerator(name: "empty", value: 1, isUnsigned: true)})
+!DICompositeType(tag: DW_TAG_structure_type, name: "Link", size: 64, elements: !{!*})
+!DICompositeType(tag: DW_TAG_enumeration_type, name: "Link$variant", baseType: !*, size: 8, elements: !{!DIEnumerator(name: "none", value: 0, isUnsigned: true), !DIEnumerator(name: "next", value: 1, isUnsigned: true)})
 !DICompositeType(tag: DW_TAG_structure_type, name: "string$", size: 192, elements: !
 !DIDerivedType(tag: DW_TAG_member, name: "len", baseType: !*, size: 64, offset: 64)
 call void @loke_rt_v1_enable_panic_trace()
 call void @loke.p.main() noinline
-distinct !DILexicalBlock(scope: !*, file: !*, line: 38, column: 7)
-distinct !DILexicalBlock(scope: !*, file: !*, line: 42, column: 7)
-!DILocalVariable(name: "i", scope: !*, line: 38, type: !
-!DILocalVariable(name: "i", scope: !*, line: 42, type: !
-!DILocalVariable(name: "step", scope: !*, line: 43, type: !
+distinct !DILexicalBlock(scope: !*, file: !*, line: 39, column: 7)
+distinct !DILexicalBlock(scope: !*, file: !*, line: 43, column: 7)
+!DILocalVariable(name: "i", scope: !*, line: 39, type: !
+!DILocalVariable(name: "i", scope: !*, line: 43, type: !
+!DILocalVariable(name: "step", scope: !*, line: 44, type: !
 retainedTypes: !
-!DILocalVariable(name: "ages", scope: !*, line: 53, type: !
+!DILocalVariable(name: "ages", scope: !*, line: 54, type: !
 distinct !DICompositeType(tag: DW_TAG_structure_type, name: "loke_rt_map_table_v1", size: 448, elements: !
 !DIDerivedType(tag: DW_TAG_member, name: "table", baseType: !
 !DIDerivedType(tag: DW_TAG_typedef, name: "map$*$key", baseType: !
@@ -40,8 +44,8 @@ distinct !DICompositeType(tag: DW_TAG_structure_type, name: "loke_rt_map_table_v
 globals: !
 distinct !DIGlobalVariable(name: "witness$*", scope: !0, type: !*, isLocal: true, isDefinition: true)
 !DIDerivedType(tag: DW_TAG_typedef, name: "witness$*$type", baseType: !
-!DILocation(line: 38, column: 15, scope: !
-!DILocation(line: 38, column: 22, scope: !
-!DILocation(line: 41, column: 2, scope: !
-!DILocation(line: 32, column: 1, scope: !
-!DILocation(line: 55, column: 8, scope: !
+!DILocation(line: 39, column: 15, scope: !
+!DILocation(line: 39, column: 22, scope: !
+!DILocation(line: 42, column: 2, scope: !
+!DILocation(line: 33, column: 1, scope: !
+!DILocation(line: 56, column: 8, scope: !

@@ -7,12 +7,18 @@ Sized :: interface($Self: type) {
 }
 
 Box :: struct { width: int, height: int }
+
+Figure :: union { square: Box, round: f64 }
+
+// A niche union stores no tag: a null `next` is `none`.
+@(zero=none) Link :: union { none:, next: ^int }
 impl Box {
 	size :: proc(self) -> int { return self.width * self.height; }
 }
 
 // tests/corpus_test.odin `a_debugger_shows_values` stops here and reads the
-// caller's locals through the natvis rules -g puts in the PDB.
+// caller's locals through the natvis rules -g puts in the PDB, and on Linux
+// through editors/lldb/loke.py.
 stop :: proc() {}
 
 // A parameter wider than a register is shown as the value its slot holds.
@@ -47,8 +53,15 @@ main :: proc() {
 	text := ids[7];
 	box := Box{width = 3, height = 4};
 	shape := (dyn Sized)(&box);
+	numbers := [3]int{5, 6, 7};
+	tail := numbers[1:];
+	list := [dynamic]int{8, 9};
+	figure: Figure = .square(box);
+	round: Figure = .round(2.5);
+	link: Link = .next(&count);
+	none: Link = .none;
 	stop();
-	fmt.println(name, view, count, text, shape.size());
+	fmt.println(name, view, count, text, shape.size(), tail.len(), list.len(), figure, round, link, none);
 	inspect(box, view);
 	right();
 	left();

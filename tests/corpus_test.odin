@@ -1021,6 +1021,85 @@ a_debugger_shows_values :: proc(t: ^testing.T) {
 	}
 }
 
+// The same values on Linux, through the lldb formatters in editors/lldb/loke.py:
+// lldb stops in `stop` and prints the caller's locals. `LOKE_LLDB` names it;
+// else it is `lldb` on PATH.
+@(test)
+lldb_shows_values :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		log.info("the lldb formatters are checked on Linux; skipping")
+		return
+	} else {
+		lldb := os.get_env("LOKE_LLDB", context.temp_allocator)
+		if lldb == "" {
+			lldb = "lldb"
+		}
+		if probe, _, _, probe_err := exec(os.Process_Desc{command = []string{lldb, "--version"}}, context.allocator);
+		   probe_err != nil || probe.exit_code != 0 {
+			skipped_capability(t, "no lldb, so no debugger reads the lldb formatters")
+			return
+		}
+		os.make_directory(TMP)
+		exe := absolute(fmt.tprintf("%s/debugger_values", TMP))
+		state, _, stderr, err := exec(
+			os.Process_Desc{command = []string{compiler_path(), "tests/debugger/values.loke", "-g", "-o", exe}},
+			context.allocator,
+		)
+		if !testing.expectf(t, err == nil && state.exit_code == 0, "the -g build failed:\n%s", string(stderr)) {
+			return
+		}
+		command := make([dynamic]string, context.temp_allocator)
+		append(&command, lldb, "--batch")
+		for step in ([]string{
+			fmt.tprintf("command script import %s", absolute("editors/lldb/loke.py")),
+			"breakpoint set --name stop",
+			"run",
+			"frame select 1",
+			"frame variable",
+			"continue",
+			"frame select 1",
+			"frame variable",
+			"continue",
+			"continue",
+			"frame select 1",
+			"frame variable held.inner",
+			"continue",
+		}) {
+			append(&command, "-o", step)
+		}
+		append(&command, exe)
+		run, stdout, stderr2, err2 := exec(os.Process_Desc{command = command[:]}, context.allocator)
+		if !testing.expectf(
+			t, err2 == nil && run.exit_code == 0,
+			"%s failed (%v, exit %d):\n%s%s", lldb, err2, run.exit_code, string(stdout), string(stderr2),
+		) {
+			return
+		}
+		for shown in ([]string{
+			`(string$) name = "loke"`,
+			`(string_view$) view = "loke"`,
+			`ages = len=1 {`,
+			`["Bob"] = 2`,
+			`[7] = "seven"`,
+			`count = 2`,
+			`shape = Box {`,
+			`tail = len=2 {`,
+			`[1] = 7`,
+			`list = len=2 cap=2 {`,
+			`[1] = 9`,
+			`figure = square {`,
+			`round = round(2.5)`,
+			`link = next(0x`,
+			`none = none`,
+			`point = (width = 3, height = 4)`,
+			`label = "loke"`,
+			`held.inner = (alpha = 11, beta = 12)`,
+		}) {
+			testing.expectf(t, strings.contains(string(stdout), shown), "lldb does not show `%s`:\n%s", shown, string(stdout))
+		}
+	}
+}
+
 // Every diagnostic code the compiler can write is pinned by a case somewhere,
 // so a new one arrives with the fixture that demonstrates it rather than
 // silently unpinned. The exceptions are listed here rather than discovered: an

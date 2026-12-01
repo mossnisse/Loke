@@ -5370,6 +5370,22 @@ every Loke function has. Its first call loads the unwinder, which allocates,
 so a `-g` program makes that call at startup rather than when a panic may be
 out of memory.
 
+### lldb's formatters are one script for every build
+
+On Windows the linker puts a `-g` build's natvis rules in its PDB, so a
+debugger finds them with the program, and the compiler writes them per program
+because natvis matches a map or a `dyn` by its exact type name. lldb's Python
+formatters match by pattern and run code, so they need nothing per program:
+the names `-g` already gives (`map$<n>` with its `$key` and `$value`
+typedefs, `dyn$<n>` with the `witness$<k>` globals and their `$type`
+typedefs, a union's `$payload` and `$variant`) tell
+[loke.py](../editors/lldb/loke.py) everything it reads. One file, which the
+release ships beside the compiler, serves every build, and is loaded once in
+`~/.lldbinit` or an editor's launch configuration rather than found in each
+executable. A union's variants became an enumeration, the tag's type, for the
+same reason: a debugger names the active variant, and a niche union, which
+has no tag, still lists them.
+
 ### Maps stop at three quarters full
 
 A map probes linearly, and a lookup that misses visits about

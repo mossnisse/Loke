@@ -26,8 +26,9 @@ main :: proc() {
 	point := Point{x = total, next = &total};
 	color := Color.Green;
 	shape: Shape = .circle(1.5);
+	link: Link = .next(&total);
 	name := "loke";
-	fmt.println(point.x, color, shape, name);
+	fmt.println(point.x, color, shape, link, name);
 	fmt.println(steps(3), lookup());
 }
 
@@ -55,3 +56,6 @@ lookup :: proc() -> int {
 	defer fmt.println(count);
 	return ages.len();
 }
+
+// A niche union stores no tag; its variants are a type of their own.
+@(zero=none) Link :: union { none:, next: ^int }

@@ -66,8 +66,7 @@ jobs:
           path: perf.json
 
   # The Linux port as far as it goes (linux-support.md "Where the port stands"):
-  # both binaries build, both unit suites pass, and so do the integration tests
-  # that need no Linux target. The compiler still emits Windows IR here.
+  # both binaries build, and both unit suites and the integration tests pass.
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -83,12 +82,13 @@ jobs:
           dirname "$odin" >> "$GITHUB_PATH"
           "$odin" version
 
-      # Odin links through clang; lld and nasm are for the port's later steps.
-      - name: Install Clang 22, lld and nasm
+      # Odin and lokec link through clang, which uses lld for the bitcode
+      # runtime; lldb reads -g builds through editors/lldb/loke.py.
+      - name: Install Clang 22, lld, lldb and nasm
         run: |
           curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
           sudo bash "$RUNNER_TEMP/llvm.sh" 22
-          sudo apt-get install -y lld-22 nasm
+          sudo apt-get install -y lld-22 lldb-22 nasm
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
           /usr/lib/llvm-22/bin/clang --version
 

@@ -1409,7 +1409,7 @@ be file-private. Paths below are relative to `src/`.
 | `emit_llvm_runtime.odin` | Runtime declarations, static-storage globals, runtime failures, and the dispatch of compiler-contributed procedures. |
 | `emit_llvm_type_info.odin` | Reflection metadata: the `type_info_of` table and its member tables. |
 | `emit_llvm_format.odin` | Printing: format thunks and bodies, the `core:fmt` sink and entry points, and the reports of formatted panics and failed entries. |
-| `emit_llvm_debug.odin` | Debug locations, scopes, locals, CodeView metadata, and Natvis rules. |
+| `emit_llvm_debug.odin` | Debug locations, scopes, locals, type metadata for CodeView or DWARF, and Natvis rules. `editors/lldb/loke.py` reads the same type names on Linux. |
 | `emit_llvm_demand.odin` | Emission on demand: the procedures, compiler-contributed members, and witness tables that are written once something names them. |
 | `emit_llvm_prune.odin` | Reachability: the finished module without the functions and globals nothing reaches. |
 | `emit_llvm_dispatch.odin` | `@(cpu_dispatch)`: a procedure's copies for a higher CPU level with their callees', the dispatcher between them, and the cached processor check. |
@@ -1584,7 +1584,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `doc/`, `examples/` | Generated documentation and classified real example programs with expected output. |
 | `test/` | Test builds: the `-test` runner's report against `.expected`, exiting 1 when it lists a failure. `test_tree/` is a tree input's report. `core/...` and `base/...` are also tested as trees, and must pass. |
 | `api/` | Interface files: `-api-check` against each case's checked-in `api.loki`, with and without `-debug`, and `-api` restoring them to a copy. |
-| `debugger/` | Debug information: cdb runs a `-g` build, stops in it, and shows the caller's locals through the Natvis rules. |
+| `debugger/` | Debug information: a debugger runs a `-g` build, stops in it, and shows the caller's locals: cdb through the Natvis rules on Windows, lldb through `editors/lldb/loke.py` on Linux. |
 | `tutorial_test.odin` | Programs, auxiliary files, outputs, panics, and diagnostics extracted from tutorial fences. |
 | `runtime_test.odin` | Runtime-header ABI agreement and concurrent runtime-cache creation/reuse. |
 | `checker_fuzz_test.odin` | Deterministic source mutation; failures reduced and saved under `tests/tmp/fuzz/`. |

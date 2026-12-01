@@ -587,25 +587,40 @@ debug_pointer_member :: proc(d: ^Debug_Info, members: ^strings.Builder, name: st
 
 // compiler-architecture.md "Union layout": the payload overlaps at offset zero,
 // one member per variant that carries one, and the tag, which is the variant's
-// index, follows.
+// index, follows. The payload is `<name>$payload`, and `<name>$variant`
+// enumerates the variants by their indexes: the tag's type, which a debugger
+// shows by name, and for a niche union, which has no tag, a type the lldb
+// formatters look up (editors/lldb/loke.py).
 @(private = "file")
 debug_union :: proc(d: ^Debug_Info, id: int, type: Type_Id, name: string) {
 	c := d.c
 	info := type_of(c, type)
 	shape := union_layout(c, type)
-	variants: strings.Builder
+	variants, enumerators: strings.Builder
 	for payload, index in info.variants {
+		variant := identifier_text(c, info.variant_names[index])
 		if payload != TYPE_VOID {
-			debug_member(d, &variants, identifier_text(c, info.variant_names[index]), payload, 0)
+			debug_member(d, &variants, variant, payload, 0)
 		}
+		fmt.sbprintf(
+			&enumerators, "%s!DIEnumerator(name: \"%s\", value: %d, isUnsigned: true)",
+			index > 0 ? ", " : "", llvm_escape(variant), index,
+		)
 	}
-	payload := debug_node(d, "distinct !DICompositeType(tag: DW_TAG_union_type, size: %d, elements: !{{%s})",
-		shape.payload_size * 8, strings.to_string(variants))
+	payload := debug_node(
+		d, `distinct !DICompositeType(tag: DW_TAG_union_type, name: "%s$payload", size: %d, elements: !{{%s})`,
+		name, shape.payload_size * 8, strings.to_string(variants),
+	)
+	tag_type := debug_node(d, `!DIBasicType(name: "u%d", size: %d, encoding: DW_ATE_unsigned)`, shape.tag_bytes * 8, shape.tag_bytes * 8)
+	tag := debug_node(
+		d, `!DICompositeType(tag: DW_TAG_enumeration_type, name: "%s$variant", baseType: !%d, size: %d, elements: !{{%s})`,
+		name, tag_type, shape.tag_bytes * 8, strings.to_string(enumerators),
+	)
 	members: strings.Builder
 	debug_member_node(d, &members, "payload", payload, u64(shape.payload_size) * 8, 0)
-	// A niche union's null payload is its other variant; it has no tag member.
-	if !shape.niche {
-		tag := debug_node(d, `!DIBasicType(name: "tag", size: %d, encoding: DW_ATE_unsigned)`, shape.tag_bytes * 8)
+	if shape.niche {
+		append(&d.retained, tag)
+	} else {
 		debug_member_node(d, &members, "tag", tag, u64(shape.tag_bytes) * 8, u64(shape.payload_size) * 8)
 	}
 	debug_composite(d, id, name, shape.size * 8, strings.to_string(members))

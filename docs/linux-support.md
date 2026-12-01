@@ -50,7 +50,7 @@ Later work, each with the reason it waits:
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 5 | [Standard library backends](#5-standard-library-backends) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | In progress: panic traces implemented and tested locally on Linux; lldb not started |
+| 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Implemented and tested locally on Linux; awaiting its CI run |
 | 7 | [Numerical certification](#7-numerical-certification) | Not started |
 | 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
 
@@ -507,7 +507,7 @@ in a pseudo-terminal, including restoration of terminal settings on exit.
 Linux with the shared expected stderr. Check the frame order and source
 lines at every optimization level, including the inlined calls.
 
-**Done so far.** The trace hooks: `backtrace` gives the frames, and the
+**Implemented.** The trace hooks: `backtrace` gives the frames, and the
 runtime reads names, lines and inlined calls from the executable's DWARF
 itself ([A panic trace reads DWARF itself on
 Linux](comments.md#a-panic-trace-reads-dwarf-itself-on-linux)).
@@ -515,6 +515,16 @@ Linux](comments.md#a-panic-trace-reads-dwarf-itself-on-linux)).
 at every optimization level locally. Across packages and on a spawned thread,
 its frames matched gdb's backtrace; a stripped executable prints the report
 alone.
+The lldb formatters, [loke.py](../editors/lldb/loke.py), show strings,
+slices, dynamic arrays, maps, `dyn` values and unions from the type names
+`-g` gives, so one script serves every build
+([lldb's formatters are one script for every
+build](comments.md#lldbs-formatters-are-one-script-for-every-build)). For
+unions, `-g` now names the payload `<name>$payload` and makes the tag an
+enumeration of the variants, `<name>$variant`, which a niche union keeps as a
+type of its own. `lldb_shows_values` reads through lldb the values
+`a_debugger_shows_values` reads through cdb, and a slice, a dynamic array and
+both kinds of union besides; CI installs lldb with Clang.
 
 ### 7. Numerical certification
 
