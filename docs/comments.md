@@ -785,6 +785,12 @@ is decided by waiting. 50 milliseconds is far longer than a terminal takes to
 write a sequence, locally or over a network, and short enough that Escape does
 not feel slow; Neovim uses the same wait, Vim 100 milliseconds.
 
+Alt applies once. A terminal sends Alt+Escape as two Escapes, and Alt with a
+named key as Escape before its sequence; nothing sends Alt twice. Reading a
+second Escape as Alt with Escape, unless a sequence follows, decides every
+run of Escapes two at a time, so a long run never fills the decoder and the
+key after it is its own.
+
 ### Managed lexical storage
 
 Owning values release storage at scope exit. `unsafe.forget(move(value))`

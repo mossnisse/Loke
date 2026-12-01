@@ -3854,15 +3854,16 @@ On Linux, `read_key` decodes the bytes the terminal sends:
 | Backspace (`0x08`) | `.Backspace` with `control`, as terminals that tell them apart send Ctrl+Backspace |
 | NUL | `.Character` `' '` with `control`: Ctrl+Space |
 | Any other control character | `.Character` with it as `value`, and `control` |
-| Escape, then a key | That key, with `alt` |
+| Escape, then a key | That key, with `alt`; a second Escape is `.Escape` with `alt`, unless a sequence follows it |
 | `ESC [` or `ESC O`, parameters, a final byte | An arrow, Home, End, Insert, Delete, Page Up or Down, F1 to F12, or Shift+Tab; xterm's modifier parameter sets `shift`, `alt`, and `control`. A sequence without a name is one `.Unknown`, however long |
 | `ESC [ [ A` to `ESC [ [ E` | F1 to F5, as the Linux console sends them |
 
 A sequence names a key only with the parameters a key has: a number and a
-modifier, separated by `;`, and no private or intermediate bytes. A letter
-final byte names a key only with no number or 1, as xterm writes a modified
-key, so a report such as the cursor's position, `ESC [ 12 ; 34 R`, is
-`.Unknown`; one for row 1 reads as a modified F1 to F4 or arrow.
+modifier, separated by `;`, and no private or intermediate bytes. The modifier
+is omitted or 1 to 16, as xterm writes it. A letter final byte names a key only
+with the number omitted or 1, as xterm writes a modified key, so a report such
+as the cursor's position, `ESC [ 12 ; 34 R`, is `.Unknown`; one for row 1 and
+a column up to 16 reads as F1 to F4 or an arrow.
 
 A terminal sends Ctrl+I, Ctrl+M, and Ctrl+H as it sends Tab, Enter, and
 Ctrl+Backspace, so they arrive as those named keys, and a character's `shift`
@@ -3870,11 +3871,12 @@ is never set: the terminal sends only the character. A held key arrives as the
 terminal repeats it. Escape alone is told from the start of a sequence by
 waiting 50 milliseconds for more bytes. What is still incomplete after the wait
 is decoded from what arrived: an `ESC [` or `ESC O` is Alt with `[` or `O`, and
-the rest are keys of their own. Malformed UTF-8 returns `Invalid_Data` with
-operation `Read_Key` and native code zero: one error for a byte that cannot
-begin a character, or for a first byte and the continuation bytes after it, up
-to the length it promises, that do not make one. The key after it is decoded
-whole. End of input is `End_Of_Input`, and a character cut short by it is
+the rest are keys of their own. The decoder holds 32 bytes: a sequence still
+unfinished past them is one `.Unknown`, however it ends. Malformed UTF-8
+returns `Invalid_Data` with operation `Read_Key` and native code zero: one
+error for a byte that cannot begin a character, or for a first byte and the
+continuation bytes after it, up to the length it promises, that do not make
+one. The key after it is decoded whole. End of input is `End_Of_Input`, and a character cut short by it is
 `Invalid_Data`.
 
 By default Ctrl+C keeps interrupting the process; `Raw_Options{interrupt_as_key =

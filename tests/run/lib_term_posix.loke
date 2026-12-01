@@ -120,6 +120,9 @@ main :: proc() {
 		// position here. Nor is a sequence with more parameters or bytes than
 		// a key has.
 		keys(inout raw, keyboard, "\x1B[12;34R\x1B[2;5A\x1B[1;2;3B\x1B[ Pq".bytes(), 5);
+		// Nor is one with an explicit zero or a modifier past xterm's, so a
+		// report for row 1 is no key either unless its column is low.
+		keys(inout raw, keyboard, "\x1B[1;34R\x1B[0A\x1B[1;0B\x1B[1;17C".bytes(), 4);
 		// A sequence longer than the decoder holds is one Unknown still.
 		overlong: [44]u8 = {};
 		overlong[0] = 0x1B;
@@ -128,6 +131,36 @@ main :: proc() {
 		overlong[42] = '~';
 		overlong[43] = 'q';
 		keys(inout raw, keyboard, overlong[:], 2);
+		// One that fills the decoder and stops is cut short, as a shorter one is.
+		{
+			cut: [32]u8 = {};
+			cut[0] = 0x1B;
+			cut[1] = '[';
+			for (i := 2; i < cut.len(); i += 1) { cut[i] = '1'; }
+			press(keyboard, cut[:]);
+			first := raw.read_key() or_else panic("no key");
+			ones := 0;
+			for (i := 2; i < cut.len(); i += 1) {
+				key := raw.read_key() or_else panic("no key");
+				if (key.key == .Character && key.value == '1' && !key.alt) { ones += 1; }
+			}
+			fmt.println("cut short:", first.key, int(first.value), first.alt, ones);
+		}
+		// Escapes that fill the decoder are Alt with Escape, two by two, and the
+		// key after them is its own.
+		{
+			escapes: [33]u8 = {};
+			for (i := 0; i < 32; i += 1) { escapes[i] = 0x1B; }
+			escapes[32] = 'p';
+			press(keyboard, escapes[:]);
+			alt_escapes := 0;
+			for (i := 0; i < 16; i += 1) {
+				key := raw.read_key() or_else panic("no key");
+				if (key.key == .Escape && key.alt) { alt_escapes += 1; }
+			}
+			after := raw.read_key() or_else panic("no key");
+			fmt.println("escapes:", alt_escapes, after.key, int(after.value), after.alt);
+		}
 		// A sequence cut short is Alt with its introducer, and the rest its own.
 		keys(inout raw, keyboard, "\x1B[".bytes(), 1);
 		keys(inout raw, keyboard, "\x1B[\x1B".bytes(), 2);
@@ -244,7 +277,9 @@ child :: proc(mode: string_view) {
 		taker.stderr = .Null;
 		other := process.spawn(taker) or_else panic("no foreground group");
 		ready: [1]u8 = {};
-		_ = other.stdout.read(ready[mut :]);
+		if ((other.stdout.read(ready[mut :]) or_else 0) != 1 || ready[0] != '!') {
+			panic("the other group did not take the foreground");
+		}
 	}
 	_ = rt_raise(2 if mode == "interrupt" else 15);
 	_ = raw.close();

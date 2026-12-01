@@ -869,9 +869,13 @@ impl Raw_Mode {
 					}
 					return decoded.event;
 				}
-				// Only an escape sequence is undecided for this long: it is one
-				// `.Unknown`, whatever its length.
+				// Only an escape sequence is undecided for this long. If more of it
+				// follows, it is longer than the decoder holds, and one `.Unknown`.
 				if (self.held == self.pending.len()) {
+					if (!readable(self.descriptor, SEQUENCE_WAIT)) {
+						complete = true;
+						continue;
+					}
 					self.held = 0;
 					self.skipping = true;
 					continue;
@@ -976,7 +980,15 @@ decode_escape :: proc(bytes: []u8, complete: bool) -> Decoded {
 		sequence := decode_sequence(bytes);
 		if (sequence.used > 0 || !complete) { return sequence; }
 	}
-	after := decode_key(bytes[1:], complete);
+	// Alt applies once: a second Escape is Alt with Escape, unless a sequence
+	// follows it.
+	rest := bytes[1:];
+	decided := complete;
+	if (rest[0] == ESCAPE && rest.len() > 1 && rest[1] != '[' && rest[1] != 'O') {
+		rest = rest[0:1];
+		decided = true;
+	}
+	after := decode_key(rest, decided);
 	if (after.used == 0) { return after; }
 	after.event.alt = true;
 	after.used += 1;
@@ -996,16 +1008,16 @@ decode_sequence :: proc(bytes: []u8) -> Decoded {
 		}
 		return Decoded{event = Key_Event{key = key}, used = 4};
 	}
-	// The key number, then the modifiers. A key has no more parameters than
-	// those, and no private or intermediate bytes.
-	parameters: [2]int = {};
+	// The key number, then the modifiers, each -1 when omitted. A key has no
+	// more parameters than those, and no private or intermediate bytes.
+	parameters := [2]int{-1, -1};
 	index := 0;
 	plain := true;
 	for (i := 2; i < bytes.len(); i += 1) {
 		byte := bytes[i];
 		if (byte >= '0' && byte <= '9') {
 			if (index < 2 && parameters[index] < 1000) {
-				parameters[index] = parameters[index] * 10 + int(byte - '0');
+				parameters[index] = (0 if parameters[index] < 0 else parameters[index] * 10) + int(byte - '0');
 			}
 		} else if (byte == ';') {
 			index += 1;
@@ -1028,24 +1040,26 @@ decode_sequence :: proc(bytes: []u8) -> Decoded {
 }
 
 // xterm's encoding: the modifier parameter is one more than a bit set of
-// Shift (1), Alt (2), Ctrl (4), and Meta (8), which is Alt here. A letter
-// names its key only with no number or 1, which xterm writes before the
-// modifiers: a report such as the cursor position, `ESC [ row ; column R`, is
-// no key, though at row 1 it reads as one.
+// Shift (1), Alt (2), Ctrl (4), and Meta (8), which is Alt here, so 1 to 16
+// or omitted. A letter names its key only with the number omitted or 1, which
+// xterm writes before the modifiers: a report such as the cursor position,
+// `ESC [ row ; column R`, is no key, though at row 1 and a column up to 16 it
+// reads as one.
 @(private)
 sequence_key :: proc(final: u8, number: int, modifier: int) -> Key_Event {
+	if (modifier == 0 || modifier > 16) { return Key_Event{key = .Unknown}; }
 	bits := modifier - 1 if modifier > 1 else 0;
 	event := Key_Event{
 		key = .Unknown,
 		shift = (bits & 1) != 0, alt = (bits & 10) != 0, control = (bits & 4) != 0,
 	};
 	if (final == '~') {
-		if (number < TILDE_KEYS.len() && TILDE_KEYS[number] != .Character) {
+		if (number >= 0 && number < TILDE_KEYS.len() && TILDE_KEYS[number] != .Character) {
 			event.key = TILDE_KEYS[number];
 		}
 		return event;
 	}
-	if (number > 1) { return Key_Event{key = .Unknown}; }
+	if (number != -1 && number != 1) { return Key_Event{key = .Unknown}; }
 	switch (final) {
 	case 'A': event.key = .Up;
 	case 'B': event.key = .Down;
