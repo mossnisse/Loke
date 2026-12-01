@@ -24,6 +24,10 @@ foreign import libc "system:c";
 foreign libc {
 	@(link_name="symlink")
 	rt_symlink :: proc "c" (target: cstring_view, link: cstring_view) -> i32 ---;
+	@(link_name="chmod")
+	rt_chmod :: proc "c" (path: cstring_view, mode: u32) -> i32 ---;
+	@(link_name="geteuid")
+	rt_geteuid :: proc "c" () -> u32 ---;
 }
 
 succeeded :: proc(outcome: Status(io.Error)) -> bool {
@@ -94,12 +98,35 @@ link :: proc(at: string_view, target: string_view) -> bool {
 	return rt_symlink(from.view(), to.view()) == 0;
 }
 
+change_mode :: proc(at: string_view, mode: u32) -> bool {
+	encoded := cstrings.from_string(at) or_else panic("a path the test built holds a zero");
+	return rt_chmod(encoded.view(), mode) == 0;
+}
+
+// What the reader answers at the entry `name`: its kind, or the failure.
+kind_failure :: proc(directory: string_view, name: string_view) -> string {
+	reader := fs.read_directory(directory) or_else panic("the test's directory cannot be read");
+	for (;;) {
+		switch (reader.next()) {
+		case .ok(entry):
+			switch (entry) {
+			case .some(found):
+				if (found.name == name) { return fmt.to_string(mem.default_allocator(), found.kind); }
+			case .none: return strings.copy("missing");
+			}
+		case .err(error):
+			return fmt.to_string(mem.default_allocator(), io.code_of(error), io.operation_of(error));
+		}
+	}
+}
+
 clean_up :: proc(directory: string_view) {
 	foreach (name in []string_view{
 		"local/link", "local/marker.txt", "target/child/inside.txt", "target/child",
 		"target/marker.txt", "target/made", "target", "local",
 		"made", "skipped", "file.txt", "relative/made", "relative/skipped", "relative",
-		"trailing", "back\\slash", "moved/inside.txt", "moved", "empty",
+		"trailing", "back\\slash", "moved/inside.txt", "moved", "empty", "renamed",
+		"secret", "private/directory", "private",
 	}) {
 		full := in_root(directory, name);
 		if (!succeeded(fs.remove(full))) { _ = fs.remove_directory(full); }
@@ -167,6 +194,32 @@ main :: proc() {
 	read(in_root(full, "inside.txt"));
 	fmt.println(succeeded(fs.rename(full, in_root(directory, "moved"))));
 	read(in_root(in_root(directory, "moved"), "inside.txt"));
+
+	// The directory a rename leaves is flushed through what was opened before
+	// the switch, which `from/..` no longer reaches after it.
+	from := in_root(directory, "from");
+	fmt.println(succeeded(fs.create_directory(from)));
+	report(fs.rename(from, spelled([]string_view{from, "/../renamed"})));
+	fmt.println(exists(directory, "from"), exists(directory, "renamed"));
+
+	// A link whose target is behind a directory this program may not search
+	// is neither kind as far as anyone can tell, so asking is an error.
+	private := in_root(directory, "private");
+	fmt.println(succeeded(fs.create_directories(in_root(private, "directory"))));
+	fmt.println(link(in_root(directory, "secret"), in_root(private, "directory")));
+	fmt.println(change_mode(private, 0));
+	if (rt_geteuid() == 0) {
+		// Root searches every directory, so the case has nothing to show.
+		fmt.println("Permission_Denied Metadata");
+		fmt.println("Permission_Denied Read_Directory");
+	} else {
+		switch (fs.metadata(in_root(directory, "secret"))) {
+		case .ok(info): fmt.println(info.kind);
+		case .err(error): fmt.println(io.code_of(error), io.operation_of(error));
+		}
+		fmt.println(kind_failure(directory, "secret"));
+	}
+	fmt.println(change_mode(private, 0o755));
 
 	clean_up(directory);
 	fmt.println(fs.exists(directory) or_else true);

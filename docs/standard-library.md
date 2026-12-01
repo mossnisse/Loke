@@ -3647,7 +3647,10 @@ link, or a junction, behaves as follows:
   `File`, whether or not the target exists. Likewise `exists` is true for a
   link whose target is missing. A Linux link has no directory bit: it is a
   `Directory` when it leads to a directory and a `File` otherwise, a link
-  whose target is missing included.
+  whose target is missing included. A Linux link whose target cannot be
+  examined, behind a directory the program may not search, is neither as far
+  as the program can tell, so `metadata` and the directory reader report the
+  failure.
 - `open` and the whole-file reads, writes, and appends act on the target, and
   `read_directory` enumerates the target.
 - `remove`, `remove_directory`, `rename`, and `replace_atomic` act on the name,

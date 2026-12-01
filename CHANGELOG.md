@@ -313,7 +313,8 @@ checklist.
   separator and no volumes; and a thread waiting on a `sync.Once` sleeps on a futex.
   `core:fs` works on Linux: it passes paths to the kernel unnormalized, so `..` after a link
   leaves the link's target, locks with `flock`, flushes the directory after a rename, reads
-  a link as a `Directory` when it leads to one, and never lets a directory replace another
+  a link as a `Directory` when it leads to one (and reports a target it cannot examine as an
+  error), and never lets a directory replace another
   ([`core:fs`](docs/standard-library.md#corefs)).
   `-target=windows-amd64|linux-amd64` names the target; only the host's own is supported, and
   another is refused before any file is written ([Targets](docs/compiler-guide.md#targets)).

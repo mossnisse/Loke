@@ -629,6 +629,11 @@ unlock_handle :: proc(handle: Handle) -> Status(io.Error) {
 // past a name already taken. The name is short and independent of the target's,
 // since a target near the filesystem's limit on one name's length leaves no
 // room for a suffix.
+//
+// A target that is itself named like an attempt must not be that attempt's
+// temporary file: creating it would put an empty file in the target's place
+// before the data is written. That attempt takes a number past every other
+// attempt's instead. Names compare without ASCII case, as NTFS does.
 @(private)
 temporary_name :: proc(path: string_view, attempt: int) -> Result(string, io.Error) {
 	bytes := path.bytes();
@@ -637,10 +642,28 @@ temporary_name :: proc(path: string_view, attempt: int) -> Result(string, io.Err
 	for (; at > floor && !is_separator(bytes[at - 1]); at -= 1) {}
 	process: [8]u8 = {};
 	step: [8]u8 = {};
-	return scratch_join([]string_view{
+	name := scratch_join([]string_view{
 		path[0:at], ".replace-", hexadecimal(process[mut :], current_process_id()), "-",
 		hexadecimal(step[mut :], u64(attempt)), ".tmp",
-	}, .Open);
+	}, .Open) or_return;
+	if (attempt < TEMPORARY_ATTEMPTS && same_ascii_folded(name.bytes()[at:], bytes[at:])) {
+		return temporary_name(path, attempt + TEMPORARY_ATTEMPTS);
+	}
+	return name;
+}
+
+@(private)
+same_ascii_folded :: proc(left: []u8, right: []u8) -> bool {
+	if (left.len() != right.len()) { return false; }
+	for (index := 0; index < left.len(); index += 1) {
+		if (ascii_lower(left[index]) != ascii_lower(right[index])) { return false; }
+	}
+	return true;
+}
+
+@(private)
+ascii_lower :: proc(value: u8) -> u8 {
+	return value + 32 if value >= u8('A') && value <= u8('Z') else value;
 }
 
 // `value` in lowercase hexadecimal, written at the end of `buffer` and viewed
@@ -1458,11 +1481,13 @@ foreign libc {
 @(private) S_IFLNK :: u16(0o120000);
 @(private) RENAME_NOREPLACE :: u32(1);
 
+@(private) ENOENT :: i32(2);
 @(private) EINTR :: i32(4);
 @(private) EAGAIN :: i32(11);
 @(private) EEXIST :: i32(17);
 @(private) ENOTDIR :: i32(20);
 @(private) EINVAL :: i32(22);
+@(private) ELOOP :: i32(40);
 
 // `struct dirent`: the entry's type at byte 18, its name from byte 19.
 @(private) DIRENT_TYPE :: 18;
@@ -1702,20 +1727,25 @@ metadata_at :: proc(directory: i32, name: cstring_view, operation: io.Operation)
 		return .err(errno_error(operation));
 	}
 	kind := kind_of(data.mode);
-	if (is_link(data)) { kind = linked_kind(directory, name); }
+	if (is_link(data)) { kind = linked_kind(directory, name, operation) or_return; }
 	return Metadata{kind, data.size, modified_time(data)};
 }
 
 @(private) is_link :: proc(data: Statx) -> bool { return (data.mode & S_IFMT) == S_IFLNK; }
 
 // A link has no directory bit to read, as Windows' links do, so it is a
-// `Directory` when it leads to one and a `File` otherwise, a link whose
-// target is missing included (standard-library.md "Filesystem operations").
+// `Directory` when it leads to one and a `File` otherwise, a link that leads
+// nowhere included: its target is missing, is under a file, or is a loop of
+// links (standard-library.md "Filesystem operations"). A target that cannot
+// be examined, behind a directory this program may not search, is not known
+// to be either, so that is an error.
 @(private)
-linked_kind :: proc(directory: i32, name: cstring_view) -> Kind {
+linked_kind :: proc(directory: i32, name: cstring_view, operation: io.Operation) -> Result(Kind, io.Error) {
 	target: Statx = {};
-	if (rt_statx(directory, name, 0, STATX_TYPE, &mut target) != 0) { return .File; }
-	return kind_of(target.mode);
+	if (rt_statx(directory, name, 0, STATX_TYPE, &mut target) == 0) { return kind_of(target.mode); }
+	code := errno();
+	if (code == ENOENT || code == ENOTDIR || code == ELOOP) { return Kind.File; }
+	return .err(io.from_native_code(u32(code), operation));
 }
 
 // Everything that is not a directory is a `File`, a device or a FIFO
@@ -1728,19 +1758,18 @@ kind_of :: proc(mode: u16) -> Kind {
 
 // Nanoseconds from 1970 in an `i64` cover 1677 to 2262; a time outside that
 // saturates at its end rather than overflowing (design.md "Integer
-// overflow"). A file system that keeps no such time leaves the field out of
-// the mask.
+// overflow"). The sum is taken in `i128`, where no timestamp overflows, so
+// only a time that does not fit saturates. A file system that keeps no such
+// time leaves the field out of the mask.
 @(private)
 modified_time :: proc(data: Statx) -> Option(time.Time) {
 	if ((data.mask & STATX_MTIME) == 0) { return .none; }
 	latest: i64 = 0x7FFFFFFFFFFFFFFF;
 	earliest: i64 = -latest - 1;
-	per_second: i64 = 1000000000;
-	seconds := data.modified.seconds;
-	fraction := i64(data.modified.nanoseconds);
-	if (seconds > (latest - fraction) / per_second) { return time.from_unix_nanoseconds(latest); }
-	if (seconds < earliest / per_second) { return time.from_unix_nanoseconds(earliest); }
-	return time.from_unix_nanoseconds(seconds * per_second + fraction);
+	nanoseconds := i128(data.modified.seconds) * 1000000000 + i128(data.modified.nanoseconds);
+	if (nanoseconds > i128(latest)) { return time.from_unix_nanoseconds(latest); }
+	if (nanoseconds < i128(earliest)) { return time.from_unix_nanoseconds(earliest); }
+	return time.from_unix_nanoseconds(i64(nanoseconds));
 }
 
 @(private)
@@ -1751,53 +1780,76 @@ remove_native :: proc(path: string_view) -> Status(io.Error) {
 	}
 }
 
-// standard-library "Filesystem operations". `rename` replaces a file, or a
-// link, at the new name. A directory, which a link is not, never replaces
-// anything, so it moves only to a free name; a file system without that flag
-// gets a check first, which another program can race. A rename to another
-// file system is refused (`EXDEV`) rather than done as a copy.
+// standard-library "Filesystem operations". The directories whose names
+// change are opened before the switch, since afterwards a path such as
+// `a/../b` may no longer reach them, and flushed after it. A rename to
+// another file system is refused (`EXDEV`) rather than done as a copy.
 @(private)
 rename_native :: proc(old_path: string_view, new_path: string_view) -> Status(io.Error) {
 	from := c_path(old_path, .Rename) or_return;
 	to := c_path(new_path, .Rename) or_return;
-	source: Statx = {};
-	if (rt_statx(AT_FDCWD, from.view(), AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut source) == 0 && kind_of(source.mode) == .Directory) {
-		if (rt_renameat2(AT_FDCWD, from.view(), AT_FDCWD, to.view(), RENAME_NOREPLACE) != 0) {
-			if (errno() != EINVAL) { return .err(errno_error(.Rename)); }
-			target: Statx = {};
-			if (rt_statx(AT_FDCWD, to.view(), AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut target) == 0) {
-				return .err(io.from_native_code(u32(EEXIST), .Rename));
-			}
-			if (rt_rename(from.view(), to.view()) != 0) { return .err(errno_error(.Rename)); }
-		}
-	} else if (rt_rename(from.view(), to.view()) != 0) {
-		return .err(errno_error(.Rename));
-	}
-	sync_directory(new_path, .Rename) or_return;
+	arrival := open_parent(new_path, .Rename) or_return;
+	defer { _ = rt_close(descriptor(arrival)); }
+	departure: Handle = NO_HANDLE;
 	if (lexical.directory(old_path) != lexical.directory(new_path)) {
-		sync_directory(old_path, .Rename) or_return;
+		departure = open_parent(old_path, .Rename) or_return;
 	}
+	defer if (departure != NO_HANDLE) { _ = rt_close(descriptor(departure)); }
+	switch_names(from.view(), to.view()) or_return;
+	flush_directory(arrival, .Rename) or_return;
+	if (departure != NO_HANDLE) { flush_directory(departure, .Rename) or_return; }
+}
+
+// `rename` replaces a file, or a link, at the new name. A directory, which a
+// link is not, never replaces anything, so it moves only to a free name. A
+// file system that refuses the flag saying so (`EINVAL`) has the name
+// reserved instead, by creating an empty directory there, which only one
+// caller can do, and the directory then replaces that one.
+@(private)
+switch_names :: proc(from: cstring_view, to: cstring_view) -> Status(io.Error) {
+	source: Statx = {};
+	moves_directory := rt_statx(AT_FDCWD, from, AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut source) == 0
+		&& kind_of(source.mode) == .Directory;
+	if (!moves_directory) {
+		if (rt_rename(from, to) != 0) { return .err(errno_error(.Rename)); }
+		return .ok;
+	}
+	if (rt_renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0) { return .ok; }
+	if (errno() != EINVAL) { return .err(errno_error(.Rename)); }
+	if (rt_mkdir(to, NEW_DIRECTORY_MODE) != 0) { return .err(errno_error(.Rename)); }
+	if (rt_rename(from, to) != 0) {
+		code := errno();
+		_ = rt_rmdir(to);
+		return .err(io.from_native_code(u32(code), .Rename));
+	}
+}
+
+// The directory holding `path`'s last element, open to be flushed once a
+// name in it changes.
+@(private)
+open_parent :: proc(path: string_view, operation: io.Operation) -> Result(Handle, io.Error) {
+	encoded := c_path(lexical.directory(path), operation) or_return;
+	return open_descriptor(encoded.view(), O_RDONLY | O_DIRECTORY, operation);
 }
 
 // A name switch is durable once the directory holding the name is flushed,
 // which Linux leaves to the program. A file system that cannot flush a
 // directory answers `EINVAL`, and that is as far as it honors the request.
 @(private)
-sync_directory :: proc(path: string_view, operation: io.Operation) -> Status(io.Error) {
-	encoded := c_path(lexical.directory(path), operation) or_return;
-	handle := open_descriptor(encoded.view(), O_RDONLY | O_DIRECTORY, operation) or_return;
-	defer { _ = rt_close(descriptor(handle)); }
+flush_directory :: proc(handle: Handle, operation: io.Operation) -> Status(io.Error) {
 	if (rt_fsync(descriptor(handle)) != 0 && errno() != EINVAL) {
 		return .err(errno_error(operation));
 	}
 }
 
 // standard-library "Atomic replacement": write and flush a new file beside
-// the target, rename it over the target, then flush the directory so the
-// switch itself is durable.
+// the target, rename it over the target, then flush the directory, opened
+// first as `rename` opens it, so the switch itself is durable.
 @(private)
 replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error) {
 	target := c_path(path, .Rename) or_return;
+	directory := open_parent(path, .Open) or_return;
+	defer { _ = rt_close(descriptor(directory)); }
 	for (attempt := 0; ; attempt += 1) {
 		temporary := c_path(temporary_name(path, attempt) or_return, .Open) or_return;
 		handle: Handle = NO_HANDLE;
@@ -1823,7 +1875,7 @@ replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error)
 		renamed = true;
 		// The target now holds the new content; a failed flush withdraws only the
 		// durability promise.
-		return sync_directory(path, .Flush);
+		return flush_directory(directory, .Flush);
 	}
 }
 
@@ -1867,13 +1919,11 @@ remove_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	encoded := c_path(path, .Remove_Directory) or_return;
 	if (rt_rmdir(encoded.view()) == 0) { return .ok; }
 	code := errno();
-	if (code == ENOTDIR) {
-		entry: Statx = {};
-		if (rt_statx(AT_FDCWD, encoded.view(), AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut entry) == 0
-			&& is_link(entry) && linked_kind(AT_FDCWD, encoded.view()) == .Directory) {
-			if (rt_unlink(encoded.view()) == 0) { return .ok; }
-			return .err(errno_error(.Remove_Directory));
-		}
+	// Only a link reads as a `Directory` that `rmdir` calls no directory, and
+	// `unlink` refuses a real one should it have taken the name since.
+	if (code == ENOTDIR && (metadata_at(AT_FDCWD, encoded.view(), .Remove_Directory) or_else Metadata{}).kind == .Directory) {
+		if (rt_unlink(encoded.view()) == 0) { return .ok; }
+		return .err(errno_error(.Remove_Directory));
 	}
 	return .err(io.from_native_code(u32(code), .Remove_Directory));
 }
@@ -1932,22 +1982,25 @@ impl Directory_Reader {
 			text := string_view.from_utf8(bytes) or_return io.make_error(.Invalid_Data, .Read_Directory);
 			self.name.clear();
 			self.name.try_append(text) or_return io.from_allocator_error(.Read_Directory);
-			kind := entry_kind(rt_dirfd(self.stream), name, entry[DIRENT_TYPE]);
+			kind := entry_kind(rt_dirfd(self.stream), name, entry[DIRENT_TYPE]) or_return;
 			return .ok(.some(Directory_Entry{self.name.view(), kind}));
 		}
 	}
 }
 
 // The entry's type, when the file system records it, decides, except for a
-// link, whose kind is what it leads to. An entry removed since it was listed
-// is a `File`: a yielded name does not promise the entry is still there.
+// link, whose kind is what it leads to, and which `metadata` reports as an
+// error when it cannot tell. An entry removed since it was listed is a
+// `File`: a yielded name does not promise the entry is still there.
 @(private)
-entry_kind :: proc(directory: i32, name: cstring_view, recorded: u8) -> Kind {
-	if (recorded == DT_DIR) { return .Directory; }
-	if (recorded != DT_LNK && recorded != DT_UNKNOWN) { return .File; }
+entry_kind :: proc(directory: i32, name: cstring_view, recorded: u8) -> Result(Kind, io.Error) {
+	if (recorded == DT_DIR) { return Kind.Directory; }
+	if (recorded != DT_LNK && recorded != DT_UNKNOWN) { return Kind.File; }
 	switch (metadata_at(directory, name, .Read_Directory)) {
 	case .ok(found): return found.kind;
-	case .err: return .File;
+	case .err(error):
+		if (io.is(error, .Not_Found)) { return Kind.File; }
+		return .err(error);
 	}
 }
 

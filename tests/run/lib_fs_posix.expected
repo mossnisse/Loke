@@ -28,4 +28,13 @@ Already_Exists Rename
 kept
 true
 kept
+true
+ok
+false true
+true
+true
+true
+Permission_Denied Metadata
+Permission_Denied Read_Directory
+true
 false

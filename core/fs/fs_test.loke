@@ -1,0 +1,49 @@
+// Private parts of `core:fs` no program can reach; run them with
+// `lokec core/fs -test`. tests/run/lib_fs*.loke check the package against a
+// real filesystem.
+@(public)
+package fs;
+
+// A target named as an attempt's temporary file would be created in place by
+// that attempt, empty until the data is written (standard-library "Atomic
+// replacement"), so that attempt takes another name; any other name keeps it.
+@(test)
+temporary_names_skip_the_target :: proc() {
+	first := temporary_name("dir/x.txt", 0) or_else panic("no memory for a name");
+	assert(strings.starts_with(first, "dir/.replace-") && strings.ends_with(first, "-0.tmp"));
+	assert((temporary_name(first, 0) or_else panic("no memory for a name")) != first);
+	assert((temporary_name(first, 1) or_else panic("no memory for a name")) != first);
+	// Without ASCII case, as NTFS compares.
+	shouted := strings.to_upper(first[4:]);
+	upper := strings.join([]string_view{"dir/", shouted}, "");
+	moved := temporary_name(upper, 0) or_else panic("no memory for a name");
+	assert(!same_ascii_folded(moved.bytes()[4:], upper.bytes()[4:]));
+}
+
+when (LOKE_OS != .Windows) {
+
+@(private)
+written_at :: proc(seconds: i64, nanoseconds: u32) -> i64 {
+	data: Statx = {};
+	data.mask = STATX_MTIME;
+	data.modified = Statx_Time{seconds, nanoseconds, 0};
+	return (modified_time(data) or_else panic("no time")).unix_nanoseconds();
+}
+
+// standard-library "Filesystem operations": only a time outside `time.Time`
+// saturates, including in the first and last whole seconds it reaches.
+@(test)
+modification_times_saturate_only_outside_the_range :: proc() {
+	latest: i64 = 0x7FFFFFFFFFFFFFFF;
+	earliest: i64 = -latest - 1;
+	assert(written_at(-9223372037, 500000000) == -9223372036500000000);
+	assert(written_at(-9223372037, 145224192) == earliest);
+	assert(written_at(-9223372037, 145224191) == earliest);
+	assert(written_at(-9223372038, 0) == earliest);
+	assert(written_at(9223372036, 854775807) == latest);
+	assert(written_at(9223372036, 854775808) == latest);
+	assert(written_at(9223372036, 0) == 9223372036000000000);
+	assert(written_at(1, 5) == 1000000005);
+}
+
+}
