@@ -4437,6 +4437,33 @@ boundaries and API shapes follow a few common choices:
   import. A failure panics for the reason `random.fill_secure` does: Windows
   does not fail here on a supported system, and a guessed offset would give
   wrong times silently.
+- **On Linux the local zone is the one glibc would use.** A Linux system keeps
+  its zone in `/etc/localtime` and lets `TZ` override it, and every C program
+  on it, `date` included, reads both the way glibc does. Following the same
+  steps, file then TZ string then UTC, makes a Loke program show the clock its
+  neighbours show. Falling back to UTC rather than panicking is glibc's
+  choice too, and a container without `/etc/localtime` is an ordinary system,
+  not a broken one. Reading the file on each use costs about 10 µs, as
+  Windows' registry lookup does, so it is read on each use for the same
+  reason.
+- **A TZif file is a history and a yearly rule.** Windows gives one rule per
+  year; a TZif file gives every change at its instant, and a TZ string for the
+  years after its last one. The history is a list the package searches, and
+  the TZ string becomes a year rule like Windows', so the evaluation of rules,
+  the new year and `resolve` stay one piece of code, and the package's tests
+  give it a history as they give it rules. A history cannot be folded into
+  year rules: a year can hold three offsets, as Britain's did with double
+  summer time in the Second World War, or change
+  only its standard offset. The reader is RFC 9636's, written here rather than
+  vendored, as [Named time zones](future-plans.md#named-time-zones) weighs.
+  Comparing it with glibc's `localtime_r` over 1850 to 2100, to the second at
+  every change, found no difference in any zone tried; glibc's only
+  difference is with a TZ string before 1970, where it applies 1970's dates.
+- **Offsets with seconds round to the nearest minute.** `Offset` is whole
+  minutes because RFC 3339 writes no more. Local mean time and Monrovia's
+  `-00:44:30` until 1972 are the only offsets with seconds, and rounding moves
+  their local times by at most 30 seconds where truncating, as `strftime`'s
+  `%z` does, would move them by up to 59.
 - **The package evaluates the yearly rules itself.** Calling
   `SystemTimeToTzSpecificLocalTimeEx` for every instant would be simpler for
   `offset_at`, but `resolve` needs the reverse, and

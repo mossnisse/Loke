@@ -1,0 +1,27 @@
+Europe/Stockholm true
+America/New_York true
+Australia/Lord_Howe true
+Africa/Casablanca true
+America/Sao_Paulo true
+Pacific/Apia true
+Asia/Kolkata true
+Europe/Dublin true
+Antarctica/Troll true
+America/St_Johns true
+Asia/Tehran true
+America/Nuuk true
+Pacific/Kiritimati true
+Africa/Monrovia true
+Europe/Moscow true
+:Europe/Paris true
+/usr/share/zoneinfo/Asia/Tokyo true
+ true
+Nowhere/Zone true
+EST5EDT,M3.2.0,M11.1.0 true
+<+0330>-3:30<+0430>,J79/24,J263/24 true
+<-03>3<-02>,M3.5.0/-2,M10.5.0/-1 true
+AAA-10BBB,M10.1.0,M4.1.0/3 true
+UTC0 true
+unset true
++02:00
++10:30

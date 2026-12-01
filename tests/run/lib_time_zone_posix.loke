@@ -1,0 +1,120 @@
+// standard-library "Time zones" on Linux: the system zone against glibc's own
+// conversion, `localtime_r`, for zones `TZ` names by file and by TZ string,
+// from 1850 to 2100, and for TZ strings from 1970: glibc applies a TZ string's
+// rule only from 1970 on, and before then reports the offset of 1970's start.
+// Each change of offset glibc reports between two samples
+// is found to the second and checked on both sides. Every instant's local time
+// must also resolve to its offset. The expected output holds no counts, which
+// change with the system's zone data.
+package main;
+
+import "core:fmt";
+import "core:os";
+import "core:time";
+
+foreign import libc "system:c";
+
+foreign libc {
+	@(link_name="tzset")
+	rt_tzset :: proc "c" () ---;
+	@(link_name="localtime_r")
+	rt_localtime_r :: proc "c" (time: ^i64, result: ^mut Tm) -> rawptr ---;
+}
+
+// glibc's `struct tm` on x86-64.
+Tm :: struct {
+	second: i32, minute: i32, hour: i32, day: i32, month: i32, year: i32,
+	weekday: i32, year_day: i32, daylight: i32,
+	offset: int,
+	zone: rawptr,
+}
+
+FROM :: i64(-3786825600);   // 1850-01-01
+EPOCH :: i64(0);
+UNTIL :: i64(4102444800);   // 2100-01-01
+// Two weeks and an hour and a second, so the samples fall at every time of day.
+STEP :: i64(14 * 86400 + 3601);
+
+main :: proc() {
+	files := []string_view{
+		"Europe/Stockholm", "America/New_York", "Australia/Lord_Howe", "Africa/Casablanca",
+		"America/Sao_Paulo", "Pacific/Apia", "Asia/Kolkata", "Europe/Dublin", "Antarctica/Troll",
+		"America/St_Johns", "Asia/Tehran", "America/Nuuk", "Pacific/Kiritimati", "Africa/Monrovia",
+		"Europe/Moscow", ":Europe/Paris", "/usr/share/zoneinfo/Asia/Tokyo", "", "Nowhere/Zone",
+	};
+	foreach (setting in files) {
+		_ = os.set_environment("TZ", setting);
+		fmt.println(setting, agrees(FROM));
+	}
+	strings := []string_view{
+		"EST5EDT,M3.2.0,M11.1.0", "<+0330>-3:30<+0430>,J79/24,J263/24",
+		"<-03>3<-02>,M3.5.0/-2,M10.5.0/-1", "AAA-10BBB,M10.1.0,M4.1.0/3", "UTC0",
+	};
+	foreach (setting in strings) {
+		_ = os.set_environment("TZ", setting);
+		fmt.println(setting, agrees(EPOCH));
+	}
+	// Without `TZ`, `/etc/localtime`.
+	_ = os.unset_environment("TZ");
+	fmt.println("unset", agrees(FROM));
+
+	// The zones are read, not taken as UTC.
+	_ = os.set_environment("TZ", "Europe/Stockholm");
+	summer := time.from_unix_seconds(1782900000) or_else panic("no time");   // 2026-07-01
+	fmt.println(time.local_zone().offset_at(summer));
+	_ = os.set_environment("TZ", "Australia/Lord_Howe");
+	fmt.println(time.local_zone().offset_at(summer));
+}
+
+// Whether the zone `TZ` names gives glibc's offsets, and resolves each
+// instant's local time to its offset.
+agrees :: proc(from: i64) -> bool {
+	rt_tzset();
+	zone := time.local_zone();
+	previous := from;
+	previous_offset := glibc_offset(from);
+	for (at := from; at < UNTIL; at += STEP) {
+		offset := glibc_offset(at);
+		if (offset != previous_offset) {
+			// The second the offset changed at, between the samples.
+			low := previous;
+			high := at;
+			for (high - low > 1) {
+				middle := low + (high - low) / 2;
+				if (glibc_offset(middle) == previous_offset) { low = middle; } else { high = middle; }
+			}
+			if (!same(zone, low) || !same(zone, high)) { return false; }
+		}
+		if (!same(zone, at)) { return false; }
+		previous = at;
+		previous_offset = offset;
+	}
+	return true;
+}
+
+// glibc's offset at `at`, in whole minutes as `core:time` rounds them.
+glibc_offset :: proc(at: i64) -> int {
+	moment := at;
+	broken := Tm{};
+	if (rt_localtime_r(&moment, &mut broken) == nil) { panic("localtime_r failed"); }
+	seconds := broken.offset;
+	magnitude := ((seconds if seconds >= 0 else -seconds) + 30) / 60;
+	return magnitude if seconds >= 0 else -magnitude;
+}
+
+same :: proc(zone: time.Zone, at: i64) -> bool {
+	instant := time.from_unix_seconds(at) or_else panic("no time");
+	offset := zone.offset_at(instant);
+	if (offset.minutes() != glibc_offset(at)) {
+		fmt.println("at", at, "offset", offset, "but glibc", glibc_offset(at));
+		return false;
+	}
+	local := zone.to_local(instant);
+	switch (zone.resolve(local.date_time)) {
+	case .unique(found): if (found == offset) { return true; }
+	case .overlap(earlier, later): if (earlier == offset || later == offset) { return true; }
+	case .gap:
+	}
+	fmt.println("at", at, local, "resolves to", zone.resolve(local.date_time));
+	return false;
+}

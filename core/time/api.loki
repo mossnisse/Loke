@@ -414,8 +414,8 @@ sleep :: proc(duration: Duration) ---;
 
 /*
 	A time zone: a fixed offset, or the zone the system's clock shows. It is
-	plain copyable data. The system zone reads Windows' setting on each use, so
-	one value follows a change to the setting. The zero value is UTC.
+	plain copyable data. The system zone reads the system's setting on each use,
+	so one value follows a change to the setting. The zero value is UTC.
 
 	A fixed zone prints as its offset does, `+02:00` or `Z`; the system zone
 	prints `local`, without reading the setting.

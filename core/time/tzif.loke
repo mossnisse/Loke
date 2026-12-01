@@ -1,0 +1,289 @@
+// standard-library "Time zones": RFC 9636's TZif files, and the POSIX TZ
+// strings their footers and `TZ` hold. Linux's system zone is read through
+// these; they sit apart from it so that the package's tests reach them on
+// every target.
+@(public)
+package time;
+
+// A TZif file's history, and the rule of the instants after it.
+@(private)
+Tzif :: struct {
+	history: History,
+	rule:    Year_Rule,
+}
+
+@(private) TZIF_HEADER :: 44;
+
+// The counts a header gives, in its order.
+@(private)
+Tzif_Counts :: struct {
+	utc_flags:      int,
+	standard_flags: int,
+	leaps:          int,
+	times:          int,
+	types:          int,
+	characters:     int,
+}
+
+// The TZif file `data` holds, or `.none` when it holds none. A version 2 file
+// and later repeats its data with 64-bit times and ends with a footer, a TZ
+// string for the instants after its last transition; this reads the second
+// copy, and a version 1 file's offset after its last transition lasts.
+@(private)
+parse_tzif :: proc(data: []u8) -> Option(Tzif) {
+	counts := tzif_counts(data, 0) or_return;
+	version := data[4];
+	at := TZIF_HEADER;
+	time_size := 4;
+	if (version >= '2') {
+		at += tzif_block(counts, 4);
+		counts = tzif_counts(data, at) or_return;
+		at += TZIF_HEADER;
+		time_size = 8;
+	}
+	end := at + tzif_block(counts, time_size);
+	if (end > data.len()) { return .none; }
+	indices := at + counts.times * time_size;
+	types := indices + counts.times;
+	leaps := types + 6 * counts.types + counts.characters;
+
+	offsets: [256]int = {};
+	foreach (i in 0 ..< counts.types) {
+		offsets[i] = whole_minutes(read_signed(data, types + 6 * i, 4)) or_return;
+	}
+	// Type 0 is the one before the first transition.
+	zone := Tzif{history = History{first = offsets[0]}};
+	previous := i64(0);
+	foreach (i in 0 ..< counts.times) {
+		time := read_signed(data, at + i * time_size, time_size);
+		index := int(data[indices + i]);
+		if (index >= counts.types || (i > 0 && time <= previous)) { return .none; }
+		previous = time;
+		time -= leap_correction(data, leaps, counts.leaps, time_size, time);
+		zone.history.changes.append(Change{at = i128(time) * i128(i64(SECOND)), offset = offsets[index]});
+	}
+	zone.rule = Year_Rule{
+		standard = zone.history.first if counts.times == 0 else offsets[int(data[types - 1])],
+	};
+	if (version >= '2') {
+		footer := tzif_footer(data, end) or_return;
+		if (footer.len() > 0) { zone.rule = parse_posix_rule(footer) or_return; }
+	}
+	return zone;
+}
+
+// RFC 9636 section 3.1: a type count of 1 to 256, which one-byte indices can
+// reach, and each flag count zero or the type count.
+@(private)
+tzif_counts :: proc(data: []u8, at: int) -> Option(Tzif_Counts) {
+	if (data.len() - at < TZIF_HEADER || data[at] != 'T' || data[at + 1] != 'Z' ||
+		data[at + 2] != 'i' || data[at + 3] != 'f') {
+		return .none;
+	}
+	counts := Tzif_Counts{
+		utc_flags = int(read_unsigned(data, at + 20, 4)),
+		standard_flags = int(read_unsigned(data, at + 24, 4)),
+		leaps = int(read_unsigned(data, at + 28, 4)),
+		times = int(read_unsigned(data, at + 32, 4)),
+		types = int(read_unsigned(data, at + 36, 4)),
+		characters = int(read_unsigned(data, at + 40, 4)),
+	};
+	if (counts.types == 0 || counts.types > 256 ||
+		(counts.utc_flags != 0 && counts.utc_flags != counts.types) ||
+		(counts.standard_flags != 0 && counts.standard_flags != counts.types)) {
+		return .none;
+	}
+	return counts;
+}
+
+// The length of the data after a header: transition times and their types'
+// indices, the types, their abbreviations, the leap-second records, and the
+// two sets of flags.
+@(private)
+tzif_block :: proc(counts: Tzif_Counts, time_size: int) -> int {
+	return counts.times * (time_size + 1) + 6 * counts.types + counts.characters +
+		counts.leaps * (time_size + 4) + counts.standard_flags + counts.utc_flags;
+}
+
+// The footer's TZ string, between two newlines.
+@(private)
+tzif_footer :: proc(data: []u8, at: int) -> Option([]u8) {
+	if (at >= data.len() || data[at] != '\n') { return .none; }
+	foreach (i in at + 1 ..< data.len()) {
+		if (data[i] == '\n') { return data[at + 1:i]; }
+	}
+	return .none;
+}
+
+// A file with leap-second records counts the leap seconds in its times, and
+// `Time` counts none: the correction of the last record at or before `time`
+// is taken off.
+@(private)
+leap_correction :: proc(data: []u8, at: int, count: int, time_size: int, time: i64) -> i64 {
+	correction := i64(0);
+	foreach (i in 0 ..< count) {
+		record := at + i * (time_size + 4);
+		if (read_signed(data, record, time_size) > time) { break; }
+		correction = read_signed(data, record + time_size, 4);
+	}
+	return correction;
+}
+
+@(private)
+read_unsigned :: proc(data: []u8, at: int, size: int) -> u64 {
+	value := u64(0);
+	foreach (i in 0 ..< size) {
+		value = (value << 8) | u64(data[at + i]);
+	}
+	return value;
+}
+
+// A big-endian two's complement number of four or eight bytes.
+@(private)
+read_signed :: proc(data: []u8, at: int, size: int) -> i64 {
+	value := read_unsigned(data, at, size);
+	if (size == 4) {
+		return i64(value) - (i64(1) << 32) if value >= u64(1) << 31 else i64(value);
+	}
+	return -i64(~value) - 1 if value >= u64(1) << 63 else i64(value);
+}
+
+// Seconds east of UTC as whole minutes: the nearest, halves away from zero.
+// Only local mean time and a few offsets before 1972 have seconds.
+@(private)
+whole_minutes :: proc(seconds: i64) -> Option(int) {
+	if (seconds < -MAX_OFFSET_SECONDS || seconds > MAX_OFFSET_SECONDS) { return .none; }
+	magnitude := (int(seconds if seconds >= 0 else -seconds) + 30) / 60;
+	minutes := magnitude if seconds >= 0 else -magnitude;
+	if (minutes > MAX_OFFSET_MINUTES || minutes < -MAX_OFFSET_MINUTES) { return .none; }
+	return minutes;
+}
+
+@(private) MAX_OFFSET_SECONDS :: i64(MAX_OFFSET_MINUTES * 60 + 29);
+
+// ------------------------------------------------------------ TZ strings --
+
+// The rule a POSIX TZ string gives, as RFC 9636 section 3.3 extends it:
+// `std offset [dst [offset] [,start[/time],end[/time]]]`. An offset is west of
+// UTC, daylight saving's an hour east of standard by default, and a date is
+// `Mm.w.d`, `Jn` (1 to 365, never counting February 29th), or `n` (0 to 365).
+// Without dates, daylight saving follows the United States' rule since 2007,
+// as glibc assumes.
+@(private)
+parse_posix_rule :: proc(text: []u8) -> Option(Year_Rule) {
+	scan := Posix_Text{text = text};
+	if (!scan.name()) { return .none; }
+	standard := scan.clock(24) or_return;
+	rule := Year_Rule{standard = whole_minutes(-i64(standard)) or_return};
+	if (scan.ended()) { return rule; }
+	if (!scan.name()) { return .none; }
+	daylight := standard - 3600;
+	if (!scan.ended() && scan.peek() != ',') { daylight = scan.clock(24) or_return; }
+	rule.daylight_saving = true;
+	rule.daylight = whole_minutes(-i64(daylight)) or_return;
+	rule.daylight_starts = Transition{month = 3, week = 2, weekday = 7, clock = 2 * HOUR};
+	rule.standard_starts = Transition{month = 11, week = 1, weekday = 7, clock = 2 * HOUR};
+	if (scan.ended()) { return rule; }
+	if (!scan.take(',')) { return .none; }
+	rule.daylight_starts = scan.date() or_return;
+	if (!scan.take(',')) { return .none; }
+	rule.standard_starts = scan.date() or_return;
+	if (!scan.ended()) { return .none; }
+	return rule;
+}
+
+@(private)
+Posix_Text :: struct {
+	text: []u8,
+	at:   int,
+}
+
+impl Posix_Text {
+	@(private)
+	ended :: proc(self) -> bool { return self.at == self.text.len(); }
+
+	@(private)
+	peek :: proc(self) -> u8 { return 0 if self.ended() else self.text[self.at]; }
+
+	@(private)
+	take :: proc(self: inout, byte: u8) -> bool {
+		if (self.ended() || self.text[self.at] != byte) { return false; }
+		self.at += 1;
+		return true;
+	}
+
+	// An abbreviation: three letters or more, or in angle brackets three or more
+	// letters, digits, `+` and `-`. Only its length is checked; the name is
+	// not kept.
+	@(private)
+	name :: proc(self: inout) -> bool {
+		quoted := self.take('<');
+		start := self.at;
+		for (!self.ended()) {
+			byte := self.text[self.at];
+			letter := (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z');
+			quotable := (byte >= '0' && byte <= '9') || byte == '+' || byte == '-';
+			if (!letter && !(quoted && quotable)) { break; }
+			self.at += 1;
+		}
+		return self.at - start >= 3 && (!quoted || self.take('>'));
+	}
+
+	// Decimal digits, at least one, for a number no larger than `most`.
+	@(private)
+	number :: proc(self: inout, most: int) -> Option(int) {
+		start := self.at;
+		value := 0;
+		for (!self.ended() && self.text[self.at] >= '0' && self.text[self.at] <= '9') {
+			value = value * 10 + int(self.text[self.at] - '0');
+			if (value > most) { return .none; }
+			self.at += 1;
+		}
+		if (self.at == start) { return .none; }
+		return value;
+	}
+
+	// `[+-]hh[:mm[:ss]]` in seconds, with up to `hours` hours.
+	@(private)
+	clock :: proc(self: inout, hours: int) -> Option(int) {
+		sign := -1 if self.take('-') else 1;
+		if (sign == 1) { _ = self.take('+'); }
+		seconds := 3600 * (self.number(hours) or_return);
+		if (self.take(':')) {
+			seconds += 60 * (self.number(59) or_return);
+			if (self.take(':')) { seconds += (self.number(59) or_return); }
+		}
+		return sign * seconds;
+	}
+
+	// A date, then its time, 02:00 by default.
+	@(private)
+	date :: proc(self: inout) -> Option(Transition) {
+		transition := Transition{};
+		if (self.take('M')) {
+			transition.month = self.number(12) or_return;
+			if (transition.month == 0 || !self.take('.')) { return .none; }
+			transition.week = self.number(5) or_return;
+			if (transition.week == 0 || !self.take('.')) { return .none; }
+			weekday := self.number(6) or_return;
+			transition.weekday = 7 if weekday == 0 else weekday;
+		} else if (self.take('J')) {
+			// A day of 2001, which has no February 29th.
+			day := self.number(365) or_return;
+			if (day == 0) { return .none; }
+			transition.month = 1;
+			for (; day > days_in_month(2001, Month.from_int(transition.month) or_else Month.December); ) {
+				day -= days_in_month(2001, Month.from_int(transition.month) or_else Month.December);
+				transition.month += 1;
+			}
+			transition.day = day;
+		} else {
+			transition.day = self.number(365) or_return;
+		}
+		transition.clock = 2 * HOUR;
+		if (self.take('/')) {
+			transition.clock = Duration(i64(self.clock(167) or_return) * i64(SECOND));
+		}
+		return transition;
+	}
+}

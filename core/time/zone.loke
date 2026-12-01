@@ -6,21 +6,25 @@
 	chooses an instant.
 */
 // standard-library "Time zones". The system zone's rules are Windows' own,
-// read on each use and kept for the rest of it in a `Rules`. Evaluating a
-// year's rule takes the rule as data, so this package's tests give it known
-// rules (zone_test.loke).
+// or on Linux a TZif file's (tzif.loke), read on each use and kept for the rest
+// of it in a `Rules`. Evaluating them takes them as data, so this package's
+// tests give it known rules (zone_test.loke).
 @(public)
 package time;
 
+import "core:cstrings";
 import "core:fmt";
 import "core:math";
+import "core:os";
+import "core:strings";
+import "core:unsafe";
 
 // -------------------------------------------------------------------- zones --
 
 /**
 	A time zone: a fixed offset, or the zone the system's clock shows. It is
-	plain copyable data. The system zone reads Windows' setting on each use, so
-	one value follows a change to the setting. The zero value is UTC.
+	plain copyable data. The system zone reads the system's setting on each use,
+	so one value follows a change to the setting. The zero value is UTC.
 
 	A fixed zone prints as its offset does, `+02:00` or `Z`; the system zone
 	prints `local`, without reading the setting.
@@ -72,7 +76,7 @@ impl Zone {
 		switch (self.kind) {
 		case .fixed(offset): return offset;
 		case .system:
-			rules := Rules{source = .system(read_system_zone())};
+			rules := system_rules();
 			return offset_in(inout rules, i128(instant.nanoseconds));
 		}
 	}
@@ -91,7 +95,7 @@ impl Zone {
 		switch (self.kind) {
 		case .fixed(offset): return .unique(offset);
 		case .system:
-			rules := Rules{source = .system(read_system_zone())};
+			rules := system_rules();
 			return resolve_in(inout rules, local);
 		}
 	}
@@ -136,7 +140,9 @@ Year_Rule :: struct {
 
 // A day of the year and a time on it, as a `SYSTEMTIME` names one: the
 // `week`th `weekday` of `month`, 5 for its last, or with `week` 0 the `day`th
-// day of the month. `weekday` is ISO's, 1 for Monday.
+// day of the month. `weekday` is ISO's, 1 for Monday. With `month` 0, `day`
+// counts the days of the year from zero, as a POSIX TZ string's `n` does. The
+// time may be negative or past a day, as a TZ string's may.
 @(private)
 Transition :: struct {
 	month:   int,
@@ -146,7 +152,7 @@ Transition :: struct {
 	clock:   Duration,
 }
 
-// Where a zone's rules come from: the system's setting, read once for the
+// Where a zone's year rules come from: the system's setting, read once for the
 // use, or rules the package's tests give.
 @(private)
 Rule_Source :: union {
@@ -157,10 +163,13 @@ Rule_Source :: union {
 // The rules one use asks for, each asked of the source once. A use needs the
 // rule of the year its time falls in, and near the new year that of the year
 // before or after: two at most, so asking Windows costs one or two lookups.
+// The year rules apply from the history's last change on, and throughout
+// when it has none.
 @(private)
 Rules :: struct {
-	source: Rule_Source,
-	count:  int,
+	source:  Rule_Source,
+	history: History,
+	count:   int,
 	years:  [2]int,
 	known:  [2]Year_Rule,
 }
@@ -183,6 +192,37 @@ impl Rules {
 		}
 		return rule;
 	}
+}
+
+// The offsets a zone has had, each from the instant it changed to it, as a TZif
+// file records them: `first` before the first change. Windows' zones have
+// none.
+@(private)
+History :: struct {
+	first:   int,
+	changes: [dynamic]Change,
+}
+
+@(private)
+Change :: struct {
+	at:     i128,
+	offset: int,
+}
+
+// The offset the history gives at `utc`, or `.none` from its last change on,
+// where the year rules apply.
+@(private)
+history_offset :: proc(history: ^History, utc: i128) -> Option(int) {
+	changes := history^.changes[:];
+	if (changes.len() == 0 || utc >= changes[changes.len() - 1].at) { return .none; }
+	// The first change after `utc`, which the last one is.
+	low := 0;
+	high := changes.len() - 1;
+	for (low < high) {
+		middle := (low + high) / 2;
+		if (changes[middle].at <= utc) { low = middle + 1; } else { high = middle; }
+	}
+	return .some(history^.first if low == 0 else changes[low - 1].offset);
 }
 
 // Instants and wall-clock times in nanoseconds since 1970 in 128 bits, so the
@@ -208,6 +248,9 @@ year_of :: proc(nanoseconds: i128) -> int {
 // month's end is its last day.
 @(private)
 transition_in :: proc(transition: Transition, year: int) -> i128 {
+	if (transition.month == 0) {
+		return i128(days_from_civil(year, 1, 1) + i64(transition.day)) * WIDE_DAY + i128(i64(transition.clock));
+	}
 	month := transition.month;
 	last := days_in_month(year, Month.from_int(month) or_else panic("time: a transition month outside 1 to 12"));
 	day := transition.day;
@@ -221,10 +264,14 @@ transition_in :: proc(transition: Transition, year: int) -> i128 {
 	return i128(days_from_civil(year, month, day)) * WIDE_DAY + i128(i64(transition.clock));
 }
 
-// The offset at the instant `utc`. Within a day of the new year the rule of
-// the year before or after can apply.
+// The offset at the instant `utc`: the history's, or the year rules'. Within a
+// day of the new year the rule of the year before or after can apply.
 @(private)
 offset_in :: proc(rules: inout Rules, utc: i128) -> Offset {
+	switch (history_offset(&rules.history, utc)) {
+	case .some(offset): return Offset{offset};
+	case .none:
+	}
 	year := year_of(utc);
 	if (utc < year_start(year) + WIDE_DAY && utc < takes_over(inout rules, year)) {
 		return Offset{offset_in_year(rules.for_year(year - 1), year - 1, utc)};
@@ -285,12 +332,27 @@ year_start :: proc(year: int) -> i128 {
 @(private)
 resolve_in :: proc(rules: inout Rules, local: Date_Time) -> Resolution {
 	wall := wall_nanoseconds(local);
-	candidates: [4]int = {};
+	candidates: [8]int = {};
 	count := 0;
-	for (year := year_of(wall - WIDE_DAY); year <= year_of(wall + WIDE_DAY); year += 1) {
-		rule := rules.for_year(year);
-		count = with_candidate(&mut candidates, count, rule.standard);
-		if (rule.daylight_saving) { count = with_candidate(&mut candidates, count, rule.daylight); }
+	// An offset shows `local` at an instant within a day of it read as UTC.
+	low := wall - WIDE_DAY;
+	high := wall + WIDE_DAY;
+	switch (history_offset(&rules.history, low)) {
+	case .some(offset):
+		count = with_candidate(&mut candidates, count, offset);
+		foreach (change in rules.history.changes) {
+			if (change.at > low && change.at <= high) {
+				count = with_candidate(&mut candidates, count, change.offset);
+			}
+		}
+	case .none:
+	}
+	if (history_offset(&rules.history, high) == .none) {
+		for (year := year_of(low); year <= year_of(high); year += 1) {
+			rule := rules.for_year(year);
+			count = with_candidate(&mut candidates, count, rule.standard);
+			if (rule.daylight_saving) { count = with_candidate(&mut candidates, count, rule.daylight); }
+		}
 	}
 	// The largest offset gives the earliest instant.
 	largest := candidates[0];
@@ -320,11 +382,13 @@ resolve_in :: proc(rules: inout Rules, local: Date_Time) -> Resolution {
 	}
 }
 
+// A day holds no more than a few changes; any past eight are not tried.
 @(private)
-with_candidate :: proc(candidates: ^mut [4]int, count: int, offset: int) -> int {
+with_candidate :: proc(candidates: ^mut [8]int, count: int, offset: int) -> int {
 	foreach (i in 0 ..< count) {
 		if (candidates^[i] == offset) { return count; }
 	}
+	if (count == candidates^.len()) { return count; }
 	candidates^[count] = offset;
 	return count + 1;
 }
@@ -414,10 +478,10 @@ foreign kernel32 {
 // guess at the offset would give wrong times without an error, so it panics,
 // as `random.fill_secure` does.
 @(private)
-read_system_zone :: proc() -> System_Zone {
+system_rules :: proc() -> Rules {
 	zone := System_Zone{};
 	if (rt_dynamic_time_zone(&mut zone) == TIME_ZONE_ID_INVALID) { system_failed(); }
-	return zone;
+	return Rules{source = .system(zone)};
 }
 
 // standard-library "Time zones": a zone with dynamic daylight saving off, or
@@ -493,21 +557,99 @@ system_failed :: proc() -> ! {
 
 } else {
 
-// linux-support.md "5. Standard library backends": until the local zone is read
-// from the system's TZif files, the system zone is UTC.
-@(private)
-System_Zone :: struct {
-	unused: u8,
-}
+foreign import libc "system:c";
 
 @(private)
-read_system_zone :: proc() -> System_Zone {
-	return System_Zone{};
+foreign libc {
+	@(link_name="open")
+	rt_open :: proc "c" (path: cstring_view, flags: i32, @(c_vararg) mode: ..) -> i32 ---;
+	@(link_name="read")
+	rt_read :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint) -> int ---;
+	@(link_name="close")
+	rt_close :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="__errno_location")
+	rt_errno :: proc "c" () -> ^mut i32 ---;
+}
+
+// `O_RDONLY | O_CLOEXEC`.
+@(private) READ_ONLY :: i32(0x80000);
+@(private) EINTR :: i32(4);
+
+// The rule of every year after the file's history: its footer's.
+@(private)
+System_Zone :: struct {
+	rule: Year_Rule,
 }
 
 @(private)
 system_rule :: proc(zone: ^System_Zone, year: int) -> Year_Rule {
-	return Year_Rule{};
+	return zone^.rule;
+}
+
+// standard-library "Time zones": the zone `TZ` names, read as glibc reads it,
+// or without `TZ` the one `/etc/localtime` holds. What names no zone is UTC.
+@(private)
+system_rules :: proc() -> Rules {
+	zone := local_tzif() or_else Tzif{};
+	return Rules{source = .system(System_Zone{zone.rule}), history = exchange(inout zone.history, {})};
+}
+
+// A `TZ` that is not UTF-8 reads as unset.
+@(private)
+local_tzif :: proc() -> Option(Tzif) {
+	switch (os.get_environment("TZ") or_else Option(string).none) {
+	case .none:
+		return read_tzif("/etc/localtime");
+	case .some(setting):
+		name := setting[1:] if strings.starts_with(setting, ":") else setting[:];
+		if (name.len() == 0) { return .none; }
+		absolute := strings.starts_with(name, "/");
+		switch (read_tzif(name) if absolute else read_tzif(in_zone_directory(name))) {
+		case .some(zone): return zone;
+		case .none:
+		}
+		// Not a file: a POSIX TZ string, such as `EST5EDT,M3.2.0,M11.1.0`.
+		rule := parse_posix_rule(name.bytes()) or_return;
+		return Tzif{rule = rule};
+	}
+}
+
+// `name` in the directory `TZDIR` names, or in `/usr/share/zoneinfo`.
+@(private)
+in_zone_directory :: proc(name: string_view) -> string {
+	switch (os.get_environment("TZDIR") or_else Option(string).none) {
+	case .some(directory): return strings.join([]string_view{directory, name}, "/");
+	case .none:            return strings.join([]string_view{"/usr/share/zoneinfo", name}, "/");
+	}
+}
+
+// A TZif file is a few kilobytes; this bounds what a `TZ` naming something
+// else, such as a device, makes this read.
+@(private) MAX_TZIF_BYTES :: 1 << 20;
+
+@(private)
+read_tzif :: proc(path: string_view) -> Option(Tzif) {
+	descriptor := i32(-1);
+	switch (cstrings.from_string(path)) {
+	case .ok(encoded): descriptor = rt_open(encoded.view(), READ_ONLY);
+	case .err:
+	}
+	if (descriptor < 0) { return .none; }
+	data: [dynamic]u8 = {};
+	chunk: [4096]u8 = {};
+	whole := false;
+	for (data.len() <= MAX_TZIF_BYTES) {
+		read := rt_read(descriptor, unsafe.raw_data(chunk[mut :]), uint(chunk.len()));
+		if (read < 0 && rt_errno()^ == EINTR) { continue; }
+		if (read <= 0) {
+			whole = read == 0;
+			break;
+		}
+		data.append(..chunk[0:read]);
+	}
+	_ = rt_close(descriptor);
+	if (!whole) { return .none; }
+	return parse_tzif(data[:]);
 }
 
 }

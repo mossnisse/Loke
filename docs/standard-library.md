@@ -5645,7 +5645,7 @@ The system zone prints `local`, which is not a zone name, and printing it
 reads nothing: no offset describes the zone at every instant, and the value
 follows a change to the setting. `fmt.Options` affect neither.
 
-The system zone's rules are Windows': `GetDynamicTimeZoneInformation` names
+On Windows, the system zone's rules are Windows': `GetDynamicTimeZoneInformation` names
 the zone and `GetTimeZoneInformationForYear` gives each year's standard offset
 and daylight-saving rule, the rules `SystemTimeToTzSpecificLocalTimeEx`
 applies. Its history is what Windows records: changes Microsoft has published,
@@ -5662,6 +5662,36 @@ unless the dates are cleared. When automatic adjustment for daylight saving
 time is off in Windows' settings, Windows clears them: the clock shows
 standard time all year, and so does the zone.
 
+On Linux, the system zone is the one the `TZ` environment variable names, read
+as glibc reads it, or without `TZ` the one `/etc/localtime` holds:
+
+- An empty `TZ` is UTC. A leading `:` is dropped.
+- A value starting with `/` is a file. Any other is a file in the directory
+  `TZDIR` names, `/usr/share/zoneinfo` without it.
+- A value that names no readable file is read as a POSIX TZ string, such as
+  `EST5EDT,M3.2.0,M11.1.0`. One that is neither, like a missing
+  `/etc/localtime`, is UTC, as it is for glibc.
+
+The file is a TZif file ([RFC 9636](https://www.rfc-editor.org/rfc/rfc9636)):
+its transitions give the offsets up to the last of them, and its footer, a TZ
+string, the rule from there on; a version 1 file keeps its last offset. A file
+that is not TZif is not a zone. Leap-second records are taken off the
+transition times, since `Time` counts no leap seconds. Offsets are whole
+minutes: one with seconds, which only local mean time and a few offsets before
+1972 have, is rounded to the nearest minute, halves away from zero, so
+Monrovia's `-00:44:30` reads as `-00:45`. An offset that would round past
+±23:59 makes the file not a zone.
+
+A TZ string is `std offset [dst [offset] [,start[/time],end[/time]]]`, with
+RFC 9636's extensions. An offset is west of UTC, and daylight saving's is an
+hour east of standard by default. A date is `Mm.w.d`, the `w`th (5 for the
+last) weekday `d` (0 for Sunday) of month `m`; `Jn`, day 1 to 365 of a year
+counted without February 29th; or `n`, day 0 to 365 counting it. A time is
+02:00 by default, and may be negative or reach 167 hours. Without dates,
+daylight saving follows the United States' rule since 2007, as glibc assumes
+when it has no `posixrules` file. The rule applies to every year; glibc
+applies it only from 1970 on.
+
 Each use reads the current setting, so a long-running program follows a change
 to the system zone, and nothing is read at import
 ([No hidden process behavior](#no-hidden-process-behavior)). If Windows reports
@@ -5671,7 +5701,8 @@ nothing, so it also works during compile-time evaluation. The system zone has
 no name: Windows names its zones its own way, and the IANA name needs CLDR's
 mapping.
 
-A year's rule is read as `SystemTimeToTzSpecificLocalTimeEx` reads it:
+A year's rule, a Windows one or a TZ string's, is read as
+`SystemTimeToTzSpecificLocalTimeEx` reads it:
 
 - Daylight saving starts at a wall-clock time in standard time and ends at one
   in daylight saving time, both in the rule's year, each the *n*th or last
@@ -5684,7 +5715,8 @@ A year's rule is read as `SystemTimeToTzSpecificLocalTimeEx` reads it:
 - A transition at midnight in the first week of January stands for the state
   the year starts in, and takes effect when the year's rule takes over.
   Windows writes a year that starts in daylight saving, or one in which it
-  changes on January 1st, that way.
+  changes on January 1st, that way. A TZ string writes daylight saving all
+  year as `0/0,J365/25` instead, which needs no such reading.
 
 A wall-clock time can fall in a gap, when clocks skip forward, or an overlap,
 when they repeat. `resolve` says which, with the offsets on each side: a gap's

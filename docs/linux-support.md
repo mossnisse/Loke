@@ -49,7 +49,7 @@ Later work, each with the reason it waits:
 | 2 | [Target boundary on Windows](#2-target-boundary-on-windows) | Implemented and checked locally on Windows; awaiting its CI run |
 | 3 | [Linux objects: target, C ABI, runtime](#3-linux-objects-target-c-abi-runtime) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 4 | [Executables](#4-executables) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
-| 5 | [Standard library backends](#5-standard-library-backends) | In progress; steps 1 to 9 implemented and tested locally on Windows and Linux |
+| 5 | [Standard library backends](#5-standard-library-backends) | Implemented and tested locally on Windows and Linux; awaiting its CI run |
 | 6 | [Debugging and stack traces](#6-debugging-and-stack-traces) | Not started |
 | 7 | [Numerical certification](#7-numerical-certification) | Not started |
 | 8 | [Tooling, release, documentation](#8-tooling-release-documentation) | Not started |
@@ -406,13 +406,12 @@ the default paths fail without their changes. The Windows gate passes.
 
 ### 5. Standard library backends
 
-Until this milestone, the Linux arms milestone 3 added stand in: the local
-time zone is UTC. `core:fs` and `core:process` stood in the same way, reporting
-`Unsupported`, until steps 6 and 8, and `core:term`'s raw mode reported
-`Not_A_Terminal` until step 9. Each stub sits where its backend goes, behind the same private
-procedures as the Windows arm.
-The cases these stubs fail list `windows-amd64` in their `.targets` until the
-backend lands.
+Until this milestone, the Linux arms milestone 3 added stood in, each where
+its backend goes, behind the same private procedures as the Windows arm:
+`core:fs` and `core:process` reported `Unsupported` until steps 6 and 8,
+`core:term`'s raw mode `Not_A_Terminal` until step 9, and the local time zone
+was UTC until step 10. The cases these stubs failed listed `windows-amd64` in
+their `.targets` until the backend landed.
 
 Port one package at a time, starting with the dependencies other backends
 need. Keep each implementation behind the package's existing public contract.
@@ -434,6 +433,7 @@ need. Keep each implementation behind the package's existing public contract.
    terminal restored on a signal. Done.
 10. `core:time` zones: the local zone from the system's TZif files, without
     shipping zone data ([Named time zones](future-plans.md#named-time-zones)).
+    Done.
 
 **Done so far.** `io.from_native_code` maps `errno` by a second table with the
 Windows one's codes, and `core:term`'s Linux arm uses it. `core:os` calls
@@ -473,6 +473,19 @@ drives it through a pseudo-terminal it opens, and checks restoration on a
 signal in a child that inherits it; [keys.loke](../examples/keys.loke), run in
 a pseudo-terminal it controls, reports the keys typed and leaves the terminal
 cooked after Escape and after Ctrl+C.
+`core:time`'s system zone is the one `TZ` names or `/etc/localtime` holds, read
+as glibc reads them. A TZif file's transitions are a history the rule
+evaluation searches, and its footer TZ string becomes a year rule like
+Windows', so `Year_Rule` holds the rule after the history but not the history
+itself. Both readers are shared code, which `tzif_test.loke` checks on every
+target; `lib_time_zone_posix` compares the system zone with glibc's
+`localtime_r` for 19 zone settings from 1850 and five TZ strings from 1970,
+to the second at each change.
+
+The cases still restricted to Windows bind Windows on purpose. One has a Linux
+counterpart to write: `trap/thread_spawn_failure_unwind` caps memory with a
+job object so that `CreateThread` fails, and on Linux an `RLIMIT_AS` or
+`RLIMIT_NPROC` cap would make `pthread_create` fail.
 
 **Check.** Each package's `-test` and `run/lib_*` cases pass on Linux.
 Build every example and run the existing driven cases. Exercise the
@@ -532,8 +545,6 @@ ruling. A settled one is written where it belongs: language rules in
 
 | Milestone | Decision | Recommendation |
 | --- | --- | --- |
-| 5 | `core:path`: the target's semantics only, or both callable | The target's, as the library's portable-contract rule implies; a program that must parse the other kind is a separate need |
-| 5 | The local zone | A TZif reader in Loke, and a look at whether `Year_Rule` can hold its transitions |
 | 6 | Symbolizing a stack trace | Compare a vendored libbacktrace with a line-table reader of the runtime's own, by size and by what a stripped binary gives |
 | 8 | The glibc a released `lokec` needs | Build on the oldest runner image still supported, and state the floor; programs using `core:fs` need 2.28 for `statx` and `renameat2` |
 

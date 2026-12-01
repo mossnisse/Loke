@@ -327,6 +327,10 @@ checklist.
   the terminal on `SIGHUP`, `SIGINT`, `SIGQUIT` and `SIGTERM` before the signal ends the
   process, and decodes keys from UTF-8, control characters and escape sequences, with xterm's
   modifiers ([Raw mode and key events](docs/standard-library.md#raw-mode-and-key-events)).
+  `core:time`'s system zone works on Linux: it is the zone `TZ` names, as a TZif file or a
+  POSIX TZ string, or without `TZ` the one in `/etc/localtime`, read as glibc reads them, and
+  UTC when they name none; an offset with seconds rounds to the nearest minute
+  ([Time zones](docs/standard-library.md#time-zones)).
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.
 - `@(concurrent_regions)` on a parameter promises that the argument's allocator regions accept
