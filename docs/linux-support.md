@@ -485,8 +485,9 @@ to the second at each change.
 The cases still restricted to Windows bind Windows on purpose.
 `trap/thread_spawn_failure_unwind` caps memory with a job object so that
 `CreateThread` fails; its Linux counterpart,
-`trap/thread_spawn_failure_unwind_posix`, sets `RLIMIT_NPROC` to zero so that
-`pthread_create` fails.
+`trap/thread_spawn_failure_unwind_posix`, installs a seccomp filter that makes
+`clone` and `clone3` fail with `EAGAIN`, so that `pthread_create` fails even for
+root, whom a resource limit would not bind.
 
 **Check.** Each package's `-test` and `run/lib_*` cases pass on Linux.
 Build every example and run the existing driven cases. Exercise the
