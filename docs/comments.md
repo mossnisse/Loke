@@ -748,6 +748,33 @@ environment is whole. Linux forgets a child once it has been waited for and
 may give its id to another process, so `Child` keeps the status: waiting again
 answers it, and `kill` signals nothing.
 
+### Raw mode on a terminal
+
+A Windows console hands over key records; a Linux terminal hands over the bytes
+a terminal emulator chose to send. `core:term` keeps one `Key_Event` for both
+([Raw mode and key events](standard-library.md#raw-mode-and-key-events)) and
+accepts what the bytes cannot say. Tab and Ctrl+I are one byte, so is Shift+a
+and `A`, and the named key wins as it does on Windows.
+
+Raw mode keeps the signal characters but disables quit and suspend, so Ctrl+C
+alone signals, as on Windows, where Ctrl+\\ and Ctrl+Z are keys. A program asking
+for keys wants Ctrl+Z as one, as an editor does for undo, and a process stopped
+while raw would leave the shell a raw terminal. `interrupt_as_key` then has the
+same meaning on both systems.
+
+The terminal is restored on a signal by a handler that puts the settings back
+and raises the signal again at its default, so the process ends as it would
+have, with the same status and core dump. It is installed only over a default
+disposition: an ignored signal ends nothing, and one the program handles is the
+program's to handle. It is installed for the scope, not left behind as the
+Windows control handler is, because a Linux handler changes what a child
+inherits and what `sigaction` reports.
+
+Escape is one byte and also the first byte of every sequence, so a lone Escape
+is decided by waiting. 50 milliseconds is far longer than a terminal takes to
+write a sequence, locally or over a network, and short enough that Escape does
+not feel slow; Neovim uses the same wait, Vim 100 milliseconds.
+
 ### Managed lexical storage
 
 Owning values release storage at scope exit. `unsafe.forget(move(value))`

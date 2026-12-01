@@ -1,0 +1,224 @@
+// standard-library "Raw mode and key events" on Linux: raw mode on a
+// pseudo-terminal this program opens and makes its standard input, with the
+// keys written to the terminal's other side as a terminal emulator would write
+// them. Restoring the settings on a signal is checked against this program run
+// as its own child, which inherits the terminal.
+package main;
+
+import "core:cstrings";
+import "core:fmt";
+import "core:io";
+import "core:os";
+import "core:process";
+import "core:term";
+import "core:unsafe";
+
+foreign import libc "system:c";
+
+foreign libc {
+	@(link_name="posix_openpt")
+	rt_posix_openpt :: proc "c" (flags: i32) -> i32 ---;
+	@(link_name="grantpt")
+	rt_grantpt :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="unlockpt")
+	rt_unlockpt :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="ptsname_r")
+	rt_ptsname_r :: proc "c" (descriptor: i32, buffer: [^]u8, size: uint) -> i32 ---;
+	@(link_name="open")
+	rt_open :: proc "c" (path: cstring_view, flags: i32, @(c_vararg) mode: ..) -> i32 ---;
+	@(link_name="dup2")
+	rt_dup2 :: proc "c" (from: i32, to: i32) -> i32 ---;
+	@(link_name="close")
+	rt_close :: proc "c" (descriptor: i32) -> i32 ---;
+	@(link_name="write")
+	rt_write :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint) -> int ---;
+	@(link_name="tcgetattr")
+	rt_tcgetattr :: proc "c" (descriptor: i32, settings: rawptr) -> i32 ---;
+	@(link_name="sigaction")
+	rt_sigaction :: proc "c" (number: i32, action: rawptr, previous: rawptr) -> i32 ---;
+	@(link_name="raise")
+	rt_raise :: proc "c" (number: i32) -> i32 ---;
+}
+
+// glibc's `struct termios` and `struct sigaction` on x86-64.
+Termios :: struct {
+	input: u32, output: u32, control: u32, local: u32, line: u8,
+	characters: [32]u8, input_speed: u32, output_speed: u32,
+}
+Signal_Action :: struct { handler: uintptr, mask: [16]u64, flags: i32, restorer: uintptr }
+
+O_RDWR :: i32(2);
+O_NOCTTY :: i32(0x100);
+ISIG :: u32(0x0001);
+ICANON :: u32(0x0002);
+ECHO :: u32(0x0008);
+IXON :: u32(0x0400);
+ICRNL :: u32(0x0100);
+VQUIT :: 1;
+VSUSP :: 10;
+
+main :: proc() {
+	// What a shell ignores for a background job would not be handled.
+	foreach (number in []i32{1, 2, 3, 15}) {
+		initial := Signal_Action{};
+		_ = rt_sigaction(number, &mut initial, nil);
+	}
+	if (os.args.len() > 1) {
+		child(os.args[1]);
+		return;
+	}
+	exe := os.executable_path() or_else panic("no executable path");
+
+	// What is not a terminal is `Not_A_Terminal`, with the error number.
+	_ = rt_dup2(open("/dev/null"), 0);
+	fmt.println(term.begin_raw());
+
+	keyboard := open_terminal();
+	original := settings();
+
+	{
+		raw := term.begin_raw(options = term.Raw_Options{interrupt_as_key = true}) or_else panic("no raw mode");
+		now := settings();
+		fmt.println("raw:", (now.local & (ICANON | ECHO | ISIG)) == 0, (now.input & (IXON | ICRNL)) == 0);
+		// Only one scope at a time, and the second leaves the first alone.
+		fmt.println(term.begin_raw());
+
+		// Text, as UTF-8.
+		keys(inout raw, keyboard, "aAé😀".bytes(), 4);
+		// Control characters: named keys first, then Ctrl with the character.
+		keys(inout raw, keyboard, "\r\t\x7F\x08\x03\x00\x1C\x1A\n".bytes(), 9);
+		// Escape alone is decided by the wait; Alt is an Escape before a key.
+		keys(inout raw, keyboard, "\x1B".bytes(), 1);
+		keys(inout raw, keyboard, "\x1Bx\x1B\x1B[A\x1B\x01".bytes(), 3);
+		keys(inout raw, keyboard, "\x1B\x1B".bytes(), 1);
+		// Sequences in their CSI, SS3, and Linux console forms, with modifiers.
+		keys(inout raw, keyboard, "\x1B[A\x1B[1;5C\x1B[1;2P\x1BOQ\x1B[[B\x1B[H\x1B[4~".bytes(), 7);
+		keys(inout raw, keyboard, "\x1B[3~\x1B[5;3~\x1B[24~\x1B[Z\x1B[1;8D".bytes(), 5);
+		// Sequences without a name are one Unknown each.
+		keys(inout raw, keyboard, "\x1B[99~\x1B[E\x1B[?1;2cq".bytes(), 4);
+		// A sequence cut short is Alt with its introducer, and the rest its own.
+		keys(inout raw, keyboard, "\x1B[".bytes(), 1);
+		keys(inout raw, keyboard, "\x1B[\x1B".bytes(), 2);
+
+		// Malformed UTF-8: one error for each maximal piece, and the key after
+		// it whole.
+		malformed := []u8{
+			0xFF, 0xC3, 0x41, 0xE0, 0x80, 0x80, 0x62, 0xED, 0xA0, 0x80, 0xF4, 0x90, 0x80, 0x80, 0x63,
+		};
+		keys(inout raw, keyboard, malformed, 8);
+		// A character cut short is an error once the wait ends.
+		keys(inout raw, keyboard, []u8{0xE2, 0x82}, 1);
+		keys(inout raw, keyboard, []u8{0x82}, 1);
+
+		// More than one read holds, in order.
+		long: [100]u8 = {};
+		for (i := 0; i < long.len(); i += 1) { long[i] = u8('a' + i % 26); }
+		press(keyboard, long[:]);
+		letters := 0;
+		for (i := 0; i < long.len(); i += 1) {
+			event := raw.read_key() or_else panic("no key");
+			if (event.key == .Character && event.value == rune(long[i])) { letters += 1; }
+		}
+		fmt.println("letters:", letters);
+	}
+	fmt.println("restored:", same(settings(), original), handled(2));
+
+	// Without `interrupt_as_key`, Ctrl+C alone signals: Ctrl+\ and Ctrl+Z are keys.
+	{
+		raw := term.begin_raw() or_else panic("no raw mode");
+		now := settings();
+		fmt.println("signals:", (now.local & ISIG) != 0, now.characters[VQUIT], now.characters[VSUSP]);
+		keys(inout raw, keyboard, "\x1C\x1A".bytes(), 2);
+		fmt.println("handled:", handled(1), handled(2), handled(3), handled(15));
+	}
+	fmt.println("restored:", same(settings(), original), handled(1), handled(2), handled(3), handled(15));
+
+	// A signal restores the settings, then ends the process as it would have.
+	fmt.println("interrupt:", process.run(process.Command{program = exe, arguments = []string_view{"interrupt"}}));
+	fmt.println("restored:", same(settings(), original));
+	fmt.println("terminate:", process.run(process.Command{program = exe, arguments = []string_view{"terminate"}}));
+	fmt.println("restored:", same(settings(), original));
+	// One the program ignores is left alone, and ends nothing.
+	fmt.println("ignored:", process.run(process.Command{program = exe, arguments = []string_view{"ignored"}}));
+	fmt.println("restored:", same(settings(), original));
+
+	// A restore that fails keeps the claim, from `drop` as from `close`.
+	{
+		raw := term.begin_raw() or_else panic("no raw mode");
+		_ = rt_close(0);
+	}
+	fmt.println(term.begin_raw());
+}
+
+// The child: raw mode on the inherited terminal, then a signal to itself.
+child :: proc(mode: string_view) {
+	if (mode == "ignored") {
+		ignore := Signal_Action{handler = 1};
+		_ = rt_sigaction(15, &mut ignore, nil);
+	}
+	raw := term.begin_raw() or_else panic("no raw mode");
+	out := term.stdout();
+	now := settings();
+	_ = io.write_formatted_line(inout out, "child raw:", (now.local & ICANON) == 0);
+	_ = rt_raise(2 if mode == "interrupt" else 15);
+	_ = raw.close();
+}
+
+// A pseudo-terminal as standard input; the descriptor of its other side.
+open_terminal :: proc() -> i32 {
+	keyboard := rt_posix_openpt(O_RDWR | O_NOCTTY);
+	if (keyboard < 0 || rt_grantpt(keyboard) != 0 || rt_unlockpt(keyboard) != 0) {
+		panic("no pseudo-terminal");
+	}
+	name: [128]u8 = {};
+	if (rt_ptsname_r(keyboard, unsafe.raw_data(name[mut :]), uint(name.len())) != 0) {
+		panic("no pseudo-terminal name");
+	}
+	length := 0;
+	for (name[length] != 0) { length += 1; }
+	terminal := open(string_view.from_utf8_prefix(name[0:length]));
+	if (terminal < 0 || rt_dup2(terminal, 0) != 0) { panic("no terminal input"); }
+	_ = rt_close(terminal);
+	return keyboard;
+}
+
+open :: proc(path: string_view) -> i32 {
+	encoded := cstrings.from_string(path) or_else panic("a path holds a zero");
+	return rt_open(encoded.view(), O_RDWR | O_NOCTTY);
+}
+
+settings :: proc() -> Termios {
+	result := Termios{};
+	_ = rt_tcgetattr(0, &mut result);
+	return result;
+}
+
+same :: proc(left: Termios, right: Termios) -> bool {
+	return left.input == right.input && left.output == right.output &&
+		left.control == right.control && left.local == right.local &&
+		left.characters == right.characters;
+}
+
+// Whether the signal has a handler: begin_raw's, while a scope is live.
+handled :: proc(number: i32) -> bool {
+	current := Signal_Action{};
+	_ = rt_sigaction(number, nil, &mut current);
+	return current.handler > 1;
+}
+
+press :: proc(keyboard: i32, bytes: []u8) {
+	if (rt_write(keyboard, unsafe.raw_data(bytes), uint(bytes.len())) != bytes.len()) {
+		panic("the terminal took less than was typed");
+	}
+}
+
+// Types the bytes at once, then reads that many key events.
+keys :: proc(raw: inout term.Raw_Mode, keyboard: i32, typed: []u8, count: int) {
+	press(keyboard, typed);
+	for (i := 0; i < count; i += 1) {
+		switch (raw.read_key()) {
+		case .ok(key): fmt.println(key.key, int(key.value), key.shift, key.control, key.alt);
+		case .err(error): fmt.println(error);
+		}
+	}
+}

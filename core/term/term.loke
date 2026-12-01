@@ -552,6 +552,16 @@ foreign libc {
 	rt_write :: proc "c" (descriptor: i32, buffer: [^]u8, count: uint) -> int ---;
 	@(link_name="__errno_location")
 	rt_errno :: proc "c" () -> ^mut i32 ---;
+	@(link_name="tcgetattr")
+	rt_tcgetattr :: proc "c" (descriptor: i32, settings: rawptr) -> i32 ---;
+	@(link_name="tcsetattr")
+	rt_tcsetattr :: proc "c" (descriptor: i32, at: i32, settings: rawptr) -> i32 ---;
+	@(link_name="poll")
+	rt_poll :: proc "c" (watched: ^mut Poll_Descriptor, count: uint, milliseconds: i32) -> i32 ---;
+	@(link_name="sigaction")
+	rt_sigaction :: proc "c" (number: i32, action: rawptr, previous: rawptr) -> i32 ---;
+	@(link_name="raise")
+	rt_raise :: proc "c" (number: i32) -> i32 ---;
 }
 
 @(private) EINTR :: i32(4);
@@ -568,10 +578,17 @@ errno_error :: proc(operation: io.Operation) -> io.Error {
 
 @(private)
 read_native :: proc(handle: int, destination: []mut u8) -> Result(int, io.Error) {
+	return read_descriptor(i32(handle), destination, .Read);
+}
+
+@(private)
+read_descriptor :: proc(
+	descriptor: i32, destination: []mut u8, operation: io.Operation,
+) -> Result(int, io.Error) {
 	for (;;) {
-		read := rt_read(i32(handle), unsafe.raw_data(destination), uint(destination.len()));
+		read := rt_read(descriptor, unsafe.raw_data(destination), uint(destination.len()));
 		if (read >= 0) { return read; }
-		if (rt_errno()^ != EINTR) { return .err(errno_error(.Read)); }
+		if (rt_errno()^ != EINTR) { return .err(errno_error(operation)); }
 	}
 }
 
@@ -593,40 +610,443 @@ read_standard_line :: proc(
 	return io.read_line(inout input, allocator, options);
 }
 
+// glibc's `struct termios` on x86-64: 60 bytes.
+@(private)
+Termios :: struct {
+	input:        u32,
+	output:       u32,
+	control:      u32,
+	local:        u32,
+	line:         u8,
+	characters:   [32]u8,
+	input_speed:  u32,
+	output_speed: u32,
+}
+
+@(private) BRKINT :: 0x0002;
+@(private) PARMRK :: 0x0008;
+@(private) ISTRIP :: 0x0020;
+@(private) INLCR :: 0x0040;
+@(private) IGNCR :: 0x0080;
+@(private) ICRNL :: 0x0100;
+@(private) IXON :: 0x0400;
+@(private) ISIG :: 0x0001;
+@(private) ICANON :: 0x0002;
+@(private) ECHO :: 0x0008;
+@(private) ECHONL :: 0x0040;
+@(private) IEXTEN :: 0x8000;
+@(private) VQUIT :: 1;
+@(private) VTIME :: 5;
+@(private) VMIN :: 6;
+@(private) VSUSP :: 10;
+@(private) TCSANOW :: i32(0);
+
+@(private)
+Poll_Descriptor :: struct {
+	descriptor: i32,
+	events:     i16,
+	returned:   i16,
+}
+
+@(private) POLLIN :: i16(1);
+
+// glibc's `struct sigaction` on x86-64: the handler, a 1024-bit mask, the
+// flags, and the restorer glibc fills in itself.
+@(private)
+Signal_Action :: struct {
+	handler:  uintptr,
+	mask:     [16]u64,
+	flags:    i32,
+	restorer: uintptr,
+}
+
+@(private) SA_RESTART :: i32(0x10000000);
+
+// The signals whose default action ends the process and which a terminal user
+// or its session sends: hangup, interrupt, quit, terminate.
+@(private) RESTORING_SIGNALS :: [4]i32{1, 2, 3, 15};
+
 /**
-	The scoped resource of raw mode. linux-support.md "5. Standard library
-	backends": until raw mode is built on termios, `begin_raw` answers
-	`Not_A_Terminal` on this target, so no value of this type is live.
+	The scoped resource. Its `drop` restores the exact previous terminal settings
+	on ordinary return, `break`, `continue`, and — **only in a build using the
+	`unwind` panic strategy** — during panic unwinding.
+
+	Under the `abort` strategy no cleanup is guaranteed, and `os.exit` runs no
+	`defer`, no `drop`, and no thread-local cleanup on any strategy: a program
+	that calls `os.exit` while raw leaves the user's terminal raw. `SIGHUP`,
+	`SIGINT`, `SIGQUIT`, and `SIGTERM` restore the settings whatever the
+	strategy, unless the program had already ignored the signal or handled it.
 */
+// Because a wedged terminal outlives the process that wedged it, `begin_raw`
+// also handles those signals, so they restore the settings without depending on
+// Loke cleanup running at all.
 @(move_only) Raw_Mode :: struct {
-	@(private) live: bool,
+	@(private) descriptor: i32,
+	@(private) live:       bool,
+	// Bytes read and not yet decoded: the rest of a burst of keys, or the start
+	// of a sequence whose end has not arrived.
+	@(private) pending:    [32]u8,
+	@(private) held:       int,
+}
+
+// The state the signal handler reaches, which it can be given no argument for.
+// `claimed` makes one `Raw_Mode` per process true, as `handler_handle` does on
+// Windows. `armed` is the descriptor to restore plus one, or zero; `saved`, the
+// settings to restore, is written only while it is zero, before it is armed,
+// and is the live scope's to restore on close. `replaced` holds a bit for
+// each signal whose disposition `begin_raw` changed, and only the claim's holder
+// touches it.
+@(private) claimed: sync.Atomic(bool) = {};
+@(private) armed: sync.Atomic(int) = {};
+@(private) saved: Termios = {};
+@(private) replaced: u32 = 0;
+
+// Puts the settings back, then ends the process as the signal would have,
+// core dump and status included. The handler is installed only over the
+// default action, which is to end the process, so this changes nothing else.
+// It makes only async-signal-safe calls.
+@(private)
+restore_on_signal :: proc "c" (number: i32) {
+	descriptor := armed.load();
+	if (descriptor != 0) {
+		_ = rt_tcsetattr(i32(descriptor - 1), TCSANOW, &mut saved);
+	}
+	reset_signal(number);
+	// Blocked until this handler returns, and then the default action.
+	_ = rt_raise(number);
+}
+
+@(private)
+reset_signal :: proc "c" (number: i32) {
+	action := Signal_Action{};
+	_ = rt_sigaction(number, &mut action, nil);
+}
+
+// Handles each restoring signal whose disposition is still the default; one
+// the program ignores ends nothing, and one it handles is the program's.
+// `sigaction` fails only for a number that is not a signal.
+@(private)
+replace_signals :: proc() {
+	foreach (number in RESTORING_SIGNALS) {
+		current := Signal_Action{};
+		_ = rt_sigaction(number, nil, &mut current);
+		if (current.handler != 0) { continue; }
+		action := Signal_Action{
+			handler = unsafe.transmute(uintptr, restore_on_signal), flags = SA_RESTART,
+		};
+		_ = rt_sigaction(number, &mut action, nil);
+		replaced |= u32(1) << u32(number);
+	}
+}
+
+// Disarms the handler, gives the replaced signals their default back, and
+// releases the claim, in that order: a signal in between ends the process
+// without touching the settings.
+@(private)
+release_claim :: proc() {
+	armed.store(0);
+	foreach (number in RESTORING_SIGNALS) {
+		if ((replaced & (u32(1) << u32(number))) != 0) { reset_signal(number); }
+	}
+	replaced = 0;
+	claimed.store(false);
 }
 
 /**
-	Raw mode for the duration of the returned value. Redirected input is
-	`Not_A_Terminal`.
+	Raw mode for the duration of the returned value. Input that is not a terminal
+	is `Not_A_Terminal`.
 */
 begin_raw :: proc(
 	input: Input = stdin(), options: Raw_Options = {},
 ) -> Result(Raw_Mode, io.Error) {
-	return .err(io.make_error(.Not_A_Terminal, .Terminal_Mode));
+	_, won := claimed.compare_exchange(false, true);
+	if (!won) {
+		return .err(io.make_error(.Already_Exists, .Terminal_Mode));
+	}
+	descriptor := i32(input.handle);
+	// Disarmed, so `saved` is this scope's to write.
+	if (rt_tcgetattr(descriptor, &mut saved) != 0) {
+		error := io.make_error(.Not_A_Terminal, .Terminal_Mode, u32(rt_errno()^));
+		release_claim();
+		return .err(error);
+	}
+	// Armed before the terminal changes, so a signal from here on restores it.
+	armed.store(int(descriptor) + 1);
+	replace_signals();
+	// Bytes as typed, unechoed, one at a time: no line editing, no flow control,
+	// Enter as the carriage return it is. Output is left as it was.
+	raw := saved;
+	raw.input &= ~u32(BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+	raw.local &= ~u32(ICANON | ECHO | ECHONL | IEXTEN);
+	// Ctrl+C alone keeps its signal, as on Windows: Ctrl+\ and Ctrl+Z are keys.
+	raw.characters[VQUIT] = 0;
+	raw.characters[VSUSP] = 0;
+	if (options.interrupt_as_key) { raw.local &= ~u32(ISIG); }
+	raw.characters[VMIN] = 1;
+	raw.characters[VTIME] = 0;
+	if (rt_tcsetattr(descriptor, TCSANOW, &mut raw) != 0) {
+		error := errno_error(.Terminal_Mode);
+		release_claim();
+		return .err(error);
+	}
+	return Raw_Mode{descriptor = descriptor, live = true};
 }
 
+// How long the rest of an escape sequence may take to follow its first bytes.
+// A terminal writes a sequence at once; Escape pressed alone is followed by
+// nothing, and is reported after this wait.
+@(private) SEQUENCE_WAIT :: i32(50);
+
 impl Raw_Mode {
-	/// Restores the previous mode, best-effort; `close` reports a failure.
+	/// Restores the previous settings, best-effort; `close` reports a failure.
 	release :: hook(drop) proc(self: inout Raw_Mode) {
 		_ = self.close();
 	}
 
-	/// Restores the previous mode.
+	/**
+		Restores the previous settings. Idempotent, and leaves the value inert even
+		when the restore failed. After a failed restore, a later `begin_raw` answers
+		`Already_Exists`.
+	*/
+	// A failed restore keeps the signal handlers armed and the claim held, as on
+	// Windows: the terminal's state is no longer known, and the settings to put
+	// back are still these.
 	close :: proc(self: inout Raw_Mode) -> Status(io.Error) {
+		if (!self.live) { return .ok; }
 		self.live = false;
+		if (rt_tcsetattr(self.descriptor, TCSANOW, &mut saved) != 0) {
+			return .err(errno_error(.Terminal_Mode));
+		}
+		release_claim();
 	}
 
-	/// One key event.
+	/**
+		One key event, decoded from the bytes the terminal sends: UTF-8 text,
+		control characters, and escape sequences. A terminal reports Shift only on
+		named keys, and sends some keys as the control characters of others.
+	*/
+	// standard-library "Raw mode and key events" lists what each byte decodes to.
 	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) {
-		return .err(io.make_error(.Not_A_Terminal, .Read_Key));
+		if (!self.live) {
+			return .err(io.make_error(.Not_A_Terminal, .Read_Key));
+		}
+		// Whether nothing more is coming soon, so a prefix of a longer sequence
+		// has to be decided as what it is on its own.
+		complete := false;
+		for (;;) {
+			if (self.held > 0) {
+				full := self.held == self.pending.len();
+				decoded := decode_key(self.pending[0:self.held], complete || full);
+				if (decoded.used > 0) {
+					for (i := decoded.used; i < self.held; i += 1) {
+						self.pending[i - decoded.used] = self.pending[i];
+					}
+					self.held -= decoded.used;
+					if (decoded.invalid) {
+						return .err(io.make_error(.Invalid_Data, .Read_Key));
+					}
+					return decoded.event;
+				}
+				if (!readable(self.descriptor, SEQUENCE_WAIT)) {
+					complete = true;
+					continue;
+				}
+			}
+			read := read_descriptor(self.descriptor, self.pending[mut self.held:], .Read_Key) or_return;
+			if (read == 0) {
+				if (self.held == 0) {
+					return .err(io.make_error(.End_Of_Input, .Read_Key));
+				}
+				complete = true;
+			}
+			self.held += read;
+		}
 	}
+}
+
+// Whether the descriptor has input within the wait.
+@(private)
+readable :: proc(descriptor: i32, milliseconds: i32) -> bool {
+	for (;;) {
+		watched := Poll_Descriptor{descriptor = descriptor, events = POLLIN};
+		ready := rt_poll(&mut watched, 1, milliseconds);
+		if (ready >= 0 || rt_errno()^ != EINTR) { return ready > 0; }
+	}
+}
+
+// --------------------------------------------------------- the key decoder --
+
+// What the bytes at the front of a read hold.
+@(private)
+Decoded :: struct {
+	event:   Key_Event,
+	// The bytes the key took; zero while its end may still be on its way.
+	used:    int,
+	// The bytes were not UTF-8.
+	invalid: bool,
+}
+
+@(private) ESCAPE :: u8(0x1B);
+
+// `complete` says no more bytes are coming soon. Given it, every decode uses at
+// least one byte.
+@(private)
+decode_key :: proc(bytes: []u8, complete: bool) -> Decoded {
+	first := bytes[0];
+	if (first == ESCAPE) { return decode_escape(bytes, complete); }
+	if (first < 0x20 || first == 0x7F) { return Decoded{event = control_key(first), used = 1}; }
+	if (first < 0x80) {
+		return Decoded{event = Key_Event{key = .Character, value = rune(first)}, used = 1};
+	}
+	return decode_utf8(bytes, complete);
+}
+
+// A control character: the named key a terminal sends it for, or Ctrl with the
+// character, as on Windows.
+@(private)
+control_key :: proc(byte: u8) -> Key_Event {
+	switch (byte) {
+	case 0x09: return Key_Event{key = .Tab};
+	case 0x0D: return Key_Event{key = .Enter};
+	case 0x7F: return Key_Event{key = .Backspace};
+	// Ctrl+Backspace, in the terminals that tell it from Backspace.
+	case 0x08: return Key_Event{key = .Backspace, control = true};
+	// Ctrl+Space.
+	case 0x00: return Key_Event{key = .Character, value = ' ', control = true};
+	default: return Key_Event{key = .Character, value = rune(byte), control = true};
+	}
+}
+
+// Escape alone, an escape sequence, or Alt with the key that follows.
+@(private)
+decode_escape :: proc(bytes: []u8, complete: bool) -> Decoded {
+	if (bytes.len() == 1) {
+		if (!complete) { return Decoded{}; }
+		return Decoded{event = Key_Event{key = .Escape}, used = 1};
+	}
+	if (bytes[1] == '[' || bytes[1] == 'O') {
+		sequence := decode_sequence(bytes);
+		if (sequence.used > 0 || !complete) { return sequence; }
+	}
+	after := decode_key(bytes[1:], complete);
+	if (after.used == 0) { return after; }
+	after.event.alt = true;
+	after.used += 1;
+	return after;
+}
+
+// `ESC [` or `ESC O`, parameters, and a final byte. Zero bytes used means the
+// sequence has not ended yet.
+@(private)
+decode_sequence :: proc(bytes: []u8) -> Decoded {
+	// The Linux console's F1 to F5: `ESC [ [ A` to `ESC [ [ E`.
+	if (bytes[1] == '[' && bytes.len() > 2 && bytes[2] == '[') {
+		if (bytes.len() < 4) { return Decoded{}; }
+		key := Key.Unknown;
+		if (bytes[3] >= 'A' && bytes[3] <= 'E') {
+			key = Key.from_int(int(Key.F1) + int(bytes[3] - 'A')) or_else Key.Unknown;
+		}
+		return Decoded{event = Key_Event{key = key}, used = 4};
+	}
+	// The key number, then the modifiers; later parameters are not read.
+	parameters: [2]int = {};
+	index := 0;
+	for (i := 2; i < bytes.len(); i += 1) {
+		byte := bytes[i];
+		if (byte >= '0' && byte <= '9') {
+			if (index < 2 && parameters[index] < 1000) {
+				parameters[index] = parameters[index] * 10 + int(byte - '0');
+			}
+		} else if (byte == ';') {
+			index += 1;
+		} else if (byte >= 0x40 && byte <= 0x7E) {
+			return Decoded{event = sequence_key(byte, parameters[0], parameters[1]), used = i + 1};
+		} else if (byte < 0x20 || byte > 0x3F) {
+			// Not a sequence: Alt with `[` or `O`, and what follows is its own.
+			if (i == 2) {
+				return Decoded{event = Key_Event{key = .Character, value = rune(bytes[1]), alt = true}, used = 2};
+			}
+			return Decoded{event = Key_Event{key = .Unknown}, used = i};
+		}
+	}
+	return Decoded{};
+}
+
+// xterm's encoding: the modifier parameter is one more than a bit set of
+// Shift (1), Alt (2), Ctrl (4), and Meta (8), which is Alt here.
+@(private)
+sequence_key :: proc(final: u8, number: int, modifier: int) -> Key_Event {
+	bits := modifier - 1 if modifier > 1 else 0;
+	event := Key_Event{
+		key = .Unknown,
+		shift = (bits & 1) != 0, alt = (bits & 10) != 0, control = (bits & 4) != 0,
+	};
+	switch (final) {
+	case 'A': event.key = .Up;
+	case 'B': event.key = .Down;
+	case 'C': event.key = .Right;
+	case 'D': event.key = .Left;
+	case 'H': event.key = .Home;
+	case 'F': event.key = .End;
+	case 'P', 'Q', 'R', 'S':
+		event.key = Key.from_int(int(Key.F1) + int(final - 'P')) or_else Key.Unknown;
+	// Shift+Tab.
+	case 'Z':
+		event.key = .Tab;
+		event.shift = true;
+	case '~':
+		if (number < TILDE_KEYS.len() && TILDE_KEYS[number] != .Character) {
+			event.key = TILDE_KEYS[number];
+		}
+	default:
+	}
+	return event;
+}
+
+// The key each `ESC [ n ~` names, by `n`. The zero, `.Character`, marks a
+// number without a name.
+@(private)
+TILDE_KEYS :: [25]Key{
+	1 = .Home, 2 = .Insert, 3 = .Delete, 4 = .End, 5 = .Page_Up, 6 = .Page_Down,
+	7 = .Home, 8 = .End,
+	11 = .F1, 12 = .F2, 13 = .F3, 14 = .F4, 15 = .F5,
+	17 = .F6, 18 = .F7, 19 = .F8, 20 = .F9, 21 = .F10, 23 = .F11, 24 = .F12,
+};
+
+// One scalar value. A malformed sequence uses its first byte and the
+// continuation bytes after it, up to the length that byte promises, so the next
+// key is decoded whole.
+@(private)
+decode_utf8 :: proc(bytes: []u8, complete: bool) -> Decoded {
+	first := bytes[0];
+	length := 0;
+	if (first >= 0xC2 && first <= 0xDF) {
+		length = 2;
+	} else if (first >= 0xE0 && first <= 0xEF) {
+		length = 3;
+	} else if (first >= 0xF0 && first <= 0xF4) {
+		length = 4;
+	} else {
+		return Decoded{used = 1, invalid = true};
+	}
+	present := 1;
+	for (present < length && present < bytes.len() && (bytes[present] & 0xC0) == 0x80) {
+		present += 1;
+	}
+	if (present < length) {
+		if (present == bytes.len() && !complete) { return Decoded{}; }
+		return Decoded{used = present, invalid = true};
+	}
+	value := int(first) & (0x7F >> u32(length));
+	for (i := 1; i < length; i += 1) {
+		value = (value << 6) | (int(bytes[i]) & 0x3F);
+	}
+	// Overlong forms, surrogates, and values past U+10FFFF.
+	least := 0x80 if length == 2 else 0x800 if length == 3 else 0x10000;
+	if (value < least || (value >= 0xD800 && value <= 0xDFFF) || value > 0x10FFFF) {
+		return Decoded{used = length, invalid = true};
+	}
+	return Decoded{event = Key_Event{key = .Character, value = rune(value)}, used = length};
 }
 
 }

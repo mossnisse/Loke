@@ -82,3 +82,9 @@ redirected input is `Not_A_Terminal` on purpose. Run it from a terminal —
 3. the terminal is left usable: typing echoes again, and Ctrl+C works. Closing
    the window mid-run must also leave a usable terminal, which is the console
    control handler rather than the drop.
+
+On Linux, build it with `./lokec examples/keys.loke -o keys` and run `./keys` in
+a terminal. The same three hold, except that a terminal repeats a held key's
+bytes rather than sending a count, and that Ctrl+C, closing the terminal, and
+`kill` from another shell must each leave it usable: the signal handler
+restores it there, not the drop.

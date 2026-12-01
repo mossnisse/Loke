@@ -1560,11 +1560,7 @@ are reported as skips. `-RequireTools`, or `LOKE_TEST_REQUIRE_TOOLS=1`, turns
 those skips into failures; CI uses both switches.
 
 CI also builds both binaries on Linux and runs the unit suites and integration
-tests there. Until the compiler links Linux programs
-([Linux support plan](linux-support.md#4-executables)), a test that needs one
-returns early through `builds_executables` in `tests/corpus_test.odin`, logging
-why. That is a platform gap, not a missing tool, so `-RequireTools` leaves it
-alone. A host-specific piece of the harness lives in a `_windows.odin` or
+tests there. A host-specific piece of the harness lives in a `_windows.odin` or
 `_linux.odin` file beside the test that uses it.
 
 Unit tests live beside the compiler implementation in `src/*_test.odin`.
@@ -1575,9 +1571,8 @@ the host's target, `TARGET` in `corpus_test.odin`: a `<case>.<target>.expected`
 (or `.expected-err`, `.expected-compile`) beside the shared expectation
 replaces it on that target, and a `<case>.targets` file, one target name per
 line, restricts the case to those it lists. A test of something only Windows
-has asks `targets_windows`, and one that needs a bundled package's backend,
-which Linux may lack until [Standard library backends](linux-support.md#5-standard-library-backends),
-asks `has_backend`; both skip elsewhere, saying so.
+has asks `targets_windows`, which skips elsewhere, saying so. That is a
+platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 
 | Cases | Checks |
 | --- | --- |

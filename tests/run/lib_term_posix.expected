@@ -1,0 +1,67 @@
+.err(Terminal_Mode failed: Not_A_Terminal (native 25))
+raw: true true
+.err(Terminal_Mode failed: Already_Exists)
+Character 97 false false false
+Character 65 false false false
+Character 233 false false false
+Character 128512 false false false
+Enter 0 false false false
+Tab 0 false false false
+Backspace 0 false false false
+Backspace 0 false true false
+Character 3 false true false
+Character 32 false true false
+Character 28 false true false
+Character 26 false true false
+Character 10 false true false
+Escape 0 false false false
+Character 120 false false true
+Up 0 false false true
+Character 1 false true true
+Escape 0 false false true
+Up 0 false false false
+Right 0 false true false
+F1 0 true false false
+F2 0 false false false
+F2 0 false false false
+Home 0 false false false
+End 0 false false false
+Delete 0 false false false
+Page_Up 0 false false true
+F12 0 false false false
+Tab 0 true false false
+Left 0 true true true
+Unknown 0 false false false
+Unknown 0 false false false
+Unknown 0 true false false
+Character 113 false false false
+Character 91 false false true
+Character 91 false false true
+Escape 0 false false false
+Read_Key failed: Invalid_Data
+Read_Key failed: Invalid_Data
+Character 65 false false false
+Read_Key failed: Invalid_Data
+Character 98 false false false
+Read_Key failed: Invalid_Data
+Read_Key failed: Invalid_Data
+Character 99 false false false
+Read_Key failed: Invalid_Data
+Read_Key failed: Invalid_Data
+letters: 100
+restored: true false
+signals: true 0 0
+Character 28 false true false
+Character 26 false true false
+handled: true true true true
+restored: true false false false false
+child raw: true
+interrupt: .ok(-2)
+restored: true
+child raw: true
+terminate: .ok(-15)
+restored: true
+child raw: true
+ignored: .ok(0)
+restored: true
+.err(Terminal_Mode failed: Already_Exists)

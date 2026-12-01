@@ -3799,9 +3799,21 @@ raw mode is requested. Restoration is idempotent with `close` and `drop`.
 If restoration fails, the handler stays armed and the raw-mode claim remains
 held; a later `begin_raw` returns `.err(Already_Exists)`.
 
-`begin_raw` turns off line input, echo, and virtual-terminal input; with the
-last left on, the console would deliver every key as the characters of an escape
-sequence. On redirected input it answers `.err(Not_A_Terminal)`.
+On Linux, `begin_raw` handles `SIGHUP`, `SIGINT`, `SIGQUIT`, and `SIGTERM`
+while the scope lives, each only if its disposition is the default. The handler
+restores the saved settings, then ends the process as the signal would have,
+with the same status. A signal the program ignores or handles itself is left
+alone. Closing the scope gives each signal its default back; a failed restore
+leaves them handled and the claim held, as on Windows.
+
+On Windows, `begin_raw` turns off line input, echo, and virtual-terminal input;
+with the last left on, the console would deliver every key as the characters of
+an escape sequence. On Linux it turns off canonical input, echo, extended input
+processing, flow control, and the translation of carriage return to newline,
+and leaves output processing as it was. The quit and suspend characters are
+disabled, so that, as on Windows, Ctrl+C alone signals and Ctrl+\\ and Ctrl+Z are
+keys. Input that is not a console or terminal answers `.err(Not_A_Terminal)`,
+on Linux with the error number.
 
 Only one `Raw_Mode` may be live in a process. A second `begin_raw` returns
 `.err(Already_Exists)` without changing the terminal.
@@ -3810,21 +3822,47 @@ Text input is `key == .Character` with the scalar value in `value`; a named key
 leaves `value` zero, and is preferred when a key such as Enter or Tab also
 carries a control character. A key the decoder has no name for is `.Unknown`.
 Modifiers are explicit flags, so Shift, Ctrl, or Alt pressed alone is no event.
-Key releases, mouse, focus, and resize records are skipped. A held key's
-repeat count becomes that many events, in order.
+On Windows, key releases, mouse, focus, and resize records are skipped, and a
+held key's repeat count becomes that many events, in order.
 
 Ctrl+letter input uses the reported control character as `value`, with
 `control` set. With `interrupt_as_key`, Ctrl+C is `.Character` with `value == 3`.
-Ctrl+I and Ctrl+M are likewise `.Character` with values 9 and 13; physical Tab
-and Enter retain their named events.
+On Windows, Ctrl+I and Ctrl+M are likewise `.Character` with values 9 and 13;
+physical Tab and Enter retain their named events.
 
-`read_key` combines UTF-16 surrogate pairs into one scalar. A low half without
-a preceding high half, or a high half followed by another key's unit that is
-not a low half, returns `Invalid_Data` with operation `Read_Key` and native code
-zero. A high half still pending at end of input returns the same error. Skipped
-records do not break a pair. After an unmatched high half, the following key
-remains available to the next call, with its modifiers and repeats; another
-high half is retained to begin a new pair.
+On Windows, `read_key` combines UTF-16 surrogate pairs into one scalar. A low
+half without a preceding high half, or a high half followed by another key's
+unit that is not a low half, returns `Invalid_Data` with operation `Read_Key`
+and native code zero. A high half still pending at end of input returns the
+same error. Skipped records do not break a pair. After an unmatched high half,
+the following key remains available to the next call, with its modifiers and
+repeats; another high half is retained to begin a new pair.
+
+On Linux, `read_key` decodes the bytes the terminal sends:
+
+| Bytes | Event |
+| --- | --- |
+| UTF-8 text | `.Character` |
+| Carriage return, tab, DEL (`0x7F`) | `.Enter`, `.Tab`, `.Backspace` |
+| Backspace (`0x08`) | `.Backspace` with `control`, as terminals that tell them apart send Ctrl+Backspace |
+| NUL | `.Character` `' '` with `control`: Ctrl+Space |
+| Any other control character | `.Character` with it as `value`, and `control` |
+| Escape, then a key | That key, with `alt` |
+| `ESC [` or `ESC O`, parameters, a final byte | An arrow, Home, End, Insert, Delete, Page Up or Down, F1 to F12, or Shift+Tab; xterm's modifier parameter sets `shift`, `alt`, and `control`. A sequence without a name is one `.Unknown` |
+| `ESC [ [ A` to `ESC [ [ E` | F1 to F5, as the Linux console sends them |
+
+A terminal sends Ctrl+I, Ctrl+M, and Ctrl+H as it sends Tab, Enter, and
+Ctrl+Backspace, so they arrive as those named keys, and a character's `shift`
+is never set: the terminal sends only the character. A held key arrives as the
+terminal repeats it. Escape alone is told from the start of a sequence by
+waiting 50 milliseconds for more bytes. What is still incomplete after the wait
+is decoded from what arrived: an `ESC [` or `ESC O` is Alt with `[` or `O`, and
+the rest are keys of their own. Malformed UTF-8 returns `Invalid_Data` with
+operation `Read_Key` and native code zero: one error for a byte that cannot
+begin a character, or for a first byte and the continuation bytes after it, up
+to the length it promises, that do not make one. The key after it is decoded
+whole. End of input is `End_Of_Input`, and a character cut short by it is
+`Invalid_Data`.
 
 By default Ctrl+C keeps interrupting the process; `Raw_Options{interrupt_as_key =
 true}` delivers it as a key event instead, and the program then terminates

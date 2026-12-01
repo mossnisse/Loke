@@ -323,8 +323,10 @@ checklist.
   ([`core:process`](docs/standard-library.md#coreprocess)).
   `-target=windows-amd64|linux-amd64` names the target; only the host's own is supported, and
   another is refused before any file is written ([Targets](docs/compiler-guide.md#targets)).
-  `core:term`'s raw mode reports `Unsupported` there for now
-  ([Linux support plan](docs/linux-support.md#5-standard-library-backends)).
+  `core:term`'s raw mode works on Linux: it sets termios, keeps only Ctrl+C's signal, restores
+  the terminal on `SIGHUP`, `SIGINT`, `SIGQUIT` and `SIGTERM` before the signal ends the
+  process, and decodes keys from UTF-8, control characters and escape sequences, with xterm's
+  modifiers ([Raw mode and key events](docs/standard-library.md#raw-mode-and-key-events)).
 - `-print-toolchain` prints Clang's `--target` among its `flag=` lines, and the libraries a link
   adds as `link=` lines, so a C host links with what the compiler reports.
 - `@(concurrent_regions)` on a parameter promises that the argument's allocator regions accept

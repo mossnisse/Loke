@@ -159,9 +159,15 @@ impl Raw_Mode {
 } else {
 
 /*
-	The scoped resource of raw mode. linux-support.md "5. Standard library
-	backends": until raw mode is built on termios, `begin_raw` answers
-	`Not_A_Terminal` on this target, so no value of this type is live.
+	The scoped resource. Its `drop` restores the exact previous terminal settings
+	on ordinary return, `break`, `continue`, and — **only in a build using the
+	`unwind` panic strategy** — during panic unwinding.
+
+	Under the `abort` strategy no cleanup is guaranteed, and `os.exit` runs no
+	`defer`, no `drop`, and no thread-local cleanup on any strategy: a program
+	that calls `os.exit` while raw leaves the user's terminal raw. `SIGHUP`,
+	`SIGINT`, `SIGQUIT`, and `SIGTERM` restore the settings whatever the
+	strategy, unless the program had already ignored the signal or handled it.
 */
 @(move_only)
 Raw_Mode :: struct {
@@ -169,21 +175,29 @@ Raw_Mode :: struct {
 }
 
 /*
-	Raw mode for the duration of the returned value. Redirected input is
-	`Not_A_Terminal`.
+	Raw mode for the duration of the returned value. Input that is not a terminal
+	is `Not_A_Terminal`.
 */
 begin_raw :: proc(
 	input: Input = stdin(), options: Raw_Options = {},
 ) -> Result(Raw_Mode, io.Error) ---;
 
 impl Raw_Mode {
-	// Restores the previous mode, best-effort; `close` reports a failure.
+	// Restores the previous settings, best-effort; `close` reports a failure.
 	release :: hook(drop) proc(self: inout Raw_Mode) ---;
 
-	// Restores the previous mode.
+	/*
+		Restores the previous settings. Idempotent, and leaves the value inert even
+		when the restore failed. After a failed restore, a later `begin_raw` answers
+		`Already_Exists`.
+	*/
 	close :: proc(self: inout Raw_Mode) -> Status(io.Error) ---;
 
-	// One key event.
+	/*
+		One key event, decoded from the bytes the terminal sends: UTF-8 text,
+		control characters, and escape sequences. A terminal reports Shift only on
+		named keys, and sends some keys as the control characters of others.
+	*/
 	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) ---;
 }
 
