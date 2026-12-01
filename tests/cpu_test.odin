@@ -8,7 +8,8 @@ import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 
-// The run cases whose output a level could move: fused or unfused arithmetic,
+// The run cases whose output a level could move: the floating-point
+// environment on the main and a started thread, fused or unfused arithmetic,
 // `math.fma` and the rounding to an integral value as instructions, the bit
 // operations v3 has instructions for, vectors at twice the width, and the
 // distributions over all of them, `core:math/repro`'s functions included, and
@@ -18,6 +19,7 @@ import "core:testing"
 // The trap case binds the check the entry also calls above baseline.
 @(private = "file")
 CPU_LEVEL_CASES :: []string {
+	"tests/run/float_environment.loke",
 	"tests/run/float_contraction.loke",
 	"tests/run/lib_math.loke",
 	"tests/run/lib_linalg.loke",

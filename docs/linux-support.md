@@ -550,16 +550,19 @@ default environment at `exec` and gives a thread its creator's
 ([The floating-point environment is
 fixed](comments.md#the-floating-point-environment-is-fixed)), so no startup
 setup was added; [float_environment.loke](../tests/run/float_environment.loke)
-records it on both targets, and now raises underflow too, the one masked
-exception it did not reach. Linux x86-64 is listed as certified in
-[`core:math/repro`](standard-library.md#coremathrepro).
+records it on both targets, at baseline, `x86-64-v2` and `x86-64-v3` as one
+of the CPU-level cases, and now raises underflow too, the one masked
+exception it did not reach. [`core:math/repro`](standard-library.md#coremathrepro)
+lists Linux x86-64 as passing locally; once the step passes in CI, that
+listing and this milestone's status say certified.
 
 **Local result.** On Linux under WSL (Ubuntu 24.04, Clang 22), with
 `LOKE_TEST_REQUIRE_TOOLS=1`, the oracle's own tests, the repro tests, the
 CPU-level, dispatch and object-code tests, the examples (with
 [lockstep.loke](../examples/lockstep.loke)'s hashes) and the run corpus passed
 by default and at each of the four optimization levels, and
-`float_environment` gave its expected output at `x86-64-v2` and `x86-64-v3`.
+`float_environment` gave its expected output at `x86-64-v2` and `x86-64-v3`
+in the CPU-level test.
 The exhaustive `f32` comparison (`LOKE_TEST_EXHAUSTIVE=1`) passed in 15
 minutes on six cores. On Windows, `float_environment` gives the same output.
 
