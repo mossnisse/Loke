@@ -14,6 +14,11 @@ Generic_Impl :: struct {
 	// `impl Table($K, $V)` to every one.
 	args:        []Expr,
 	specificity: int,
+	// design.md "Parametric aliases": the subject as written, for a block over
+	// an alias's applications. `args` are then its view's, which give the
+	// block's shape but not its names: those of the alias's body resolve where
+	// the alias is declared, so an instance is matched against this instead.
+	alias:       ^Expr_Call,
 }
 
 Impl_Member_Key :: struct {
@@ -50,8 +55,9 @@ Impl_Conflict :: struct {
 }
 
 // `impl Table($K, $V)` or `impl Table(string, int)`, kept until an instance
-// exists to install it on.
-register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id, args: []Argument) {
+// exists to install it on. `alias` is the subject of a block written through a
+// parametric alias, whose view `args` are.
+register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id, args: []Argument, alias: ^Expr_Call = nil) {
 	if template not_in k.c.generic_impls {
 		k.c.generic_impls[template] = make([dynamic]^Generic_Impl, 0, 2, k.c.semantic_allocator)
 	}
@@ -81,6 +87,7 @@ register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id
 	}
 	block.args = written
 	block.specificity = specificity
+	block.alias = alias
 	register_generic_extension_groups(k, block)
 	append(&k.c.generic_impls[template], block)
 	item.declared = true
@@ -96,30 +103,34 @@ register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id
 // that does not resolve, would silently match no instance. A member no instance
 // can declare would be silently dropped from all of them.
 check_generic_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) {
-	call := impl_subject_application(k, item)
-	if call == nil {
-		return
-	}
-	// An alias's own declaration reports what its application gets wrong, so a
-	// block on one checks only its members.
-	written := item.applies == nil
-	if written {
-		for arg in call.args {
-			for name in pattern_names(arg.value) {
-				reject_reserved_name(k, name_identifier(k.c, name), name.span)
+	if _, template := impl_subject_generic(k, item); template != nil {
+		for member in item.members {
+			if d, is_decl := member.(^Decl); is_decl {
+				require_impl_member_form(k, d)
 			}
 		}
 	}
-	template := generic_template_of_callee(k, call.callee, {.Record})
-	if template == nil {
+	// The application the block itself writes. That of an alias the subject
+	// names, `impl Names`, is reported by the alias's own declaration.
+	call, written := item.type.(^Expr_Call)
+	if !written {
 		return
 	}
-	for member in item.members {
-		if d, is_decl := member.(^Decl); is_decl {
-			require_impl_member_form(k, d)
+	for arg in call.args {
+		for name in pattern_names(arg.value) {
+			reject_reserved_name(k, name_identifier(k.c, name), name.span)
 		}
 	}
-	if !written || template_rejected(k, template) || !generic_application_fits(k, call.args, expr_span(item.type), template, true) {
+	// A generic type, or a parametric alias applied to `$` names; an alias's
+	// single application is resolved as any subject is, which reports it.
+	applies := generic_template_of_callee(k, call.callee, TYPE_GENERICS)
+	if applies == nil || (applies.kind == .Alias && !type_syntax_has_poly(call)) {
+		return
+	}
+	// No instance resolves the subject as written, so a query is told here what
+	// its head names.
+	expr_base(call.callee).resolution = Resolution{kind = .Type, symbol = applies.symbol}
+	if template_rejected(k, applies) || !generic_application_fits(k, call.args, expr_span(item.type), applies, true) {
 		return
 	}
 	applied := applied_parameters(k, call.callee)
@@ -296,17 +307,33 @@ declare_generic_impl_block :: proc(k: ^Checker, instance: ^Instance, block: ^Gen
 	saved := enter_generic_location(k, location)
 	defer k.location = saved
 
-	// A written argument that differs from the bound one skips this instance;
-	// `check_generic_impl_subject` reports one that could never match, so each
-	// comparison here is a speculation whose diagnostics are rolled back. A
-	// pattern binds its `$` names as a parameter's does, so `impl Pair($T, $T)`
-	// needs both arguments equal and `impl Box([]$E)` binds `E`.
+	applies := block.alias != nil ? alias_subject_matches(k, block.alias, instance, scope) : written_arguments_match(k, block, instance, scope)
+	if !applies {
+		return
+	}
+
+	clone := clone_impl(k.c, block.item)
+	clone.subject = instance.type
+	clone.declared = true
+	k.impl_type = instance.type
+	conflicts := declare_instance_impl_members(k, clone, instance, block)
+	return Impl_Install{block = block, clone = clone, scope = scope, conflicts = conflicts}, true
+}
+
+// Whether a block's written arguments are the instance's, binding the block's
+// `$` names in `scope`. A written argument that differs from the bound one
+// skips this instance; `check_generic_impl_subject` reports one that could
+// never match, so each comparison here is a speculation whose diagnostics are
+// rolled back. A pattern binds its `$` names as a parameter's does, so
+// `impl Pair($T, $T)` needs both arguments equal and `impl Box([]$E)` binds `E`.
+@(private = "file")
+written_arguments_match :: proc(k: ^Checker, block: ^Generic_Impl, instance: ^Instance, scope: ^Scope) -> bool {
 	bindings := make([dynamic]Generic_Binding, 0, len(block.args), context.temp_allocator)
 	for written, index in block.args {
 		bound := instance.bindings[index].arg
 		has_poly := type_syntax_has_poly(written)
 		if has_poly && !match_generic_arg(k, written, bound, scope, &bindings) {
-			return
+			return false
 		}
 		// A bare `$T` asks for nothing the matcher has not bound.
 		if _, bare := written.(^Type_Poly); bare {
@@ -320,7 +347,7 @@ declare_generic_impl_block :: proc(k: ^Checker, instance: ^Instance, block: ^Gen
 			resolved := resolve_type_syntax(k, written)
 			end_probe(k.c, probe)
 			if resolved != bound.type {
-				return
+				return false
 			}
 			continue
 		}
@@ -336,20 +363,33 @@ declare_generic_impl_block :: proc(k: ^Checker, instance: ^Instance, block: ^Gen
 			}
 		}
 		end_probe(k.c, probe)
-		if !evaluated {
-			return
-		}
-		if !generic_arg_equal(k.c, Generic_Arg{value = folded, value_type = bound.value_type}, bound) {
-			return
+		if !evaluated || !generic_arg_equal(k.c, Generic_Arg{value = folded, value_type = bound.value_type}, bound) {
+			return false
 		}
 	}
+	return true
+}
 
-	clone := clone_impl(k.c, block.item)
-	clone.subject = instance.type
-	clone.declared = true
-	k.impl_type = instance.type
-	conflicts := declare_instance_impl_members(k, clone, instance, block)
-	return Impl_Install{block = block, clone = clone, scope = scope, conflicts = conflicts}, true
+// design.md "Parametric aliases": whether the instance is an application of
+// the alias a block's subject applies, binding the block's `$` names in
+// `scope`. The alias's body is matched where the alias is declared and the
+// written arguments where the block is (`match_alias_pattern`). As for a
+// written argument, the matcher leaves concrete parts alone, so the subject
+// with its names bound must then denote the instance: `impl Io_Result($T)`
+// does not take `Result(int, Other_Error)`. Resolving the subject would make
+// `Result(int, Io_Error)` to learn that, one instance for each that nearly
+// matched, so the instance is looked up instead.
+@(private = "file")
+alias_subject_matches :: proc(k: ^Checker, subject: ^Expr_Call, instance: ^Instance, scope: ^Scope) -> bool {
+	bindings := make([dynamic]Generic_Binding, 0, len(subject.args), context.temp_allocator)
+	if !match_type_pattern(k, subject, instance.type, scope, &bindings) {
+		return false
+	}
+	// A copy, since a checked argument keeps what it denoted.
+	probe := begin_probe(k.c)
+	existing := existing_application_instance(k, clone_expr(k.c, subject).(^Expr_Call))
+	end_probe(k.c, probe)
+	return existing == instance
 }
 
 decl_is_proc_group :: proc(d: ^Decl) -> bool {

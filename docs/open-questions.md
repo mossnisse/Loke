@@ -215,17 +215,12 @@ choices are needed before extending it:
 ## Package documentation
 
 The plan for [what a package tells its users](future-plans.md#package-documentation)
-generates it from source, checks it, or runs it. It leaves these open:
+generates it from source, checks it, or runs it. It leaves this open:
 
 - **Allocation.** Whether a call allocates at all is what a caller with an
   arena or a hot loop most wants to know, and the result contract does not
   answer it. It needs its own inferred effect, and then an `inferred:`
   phrasing.
-- **Signatures Loke cannot state.** An operation the compiler types itself,
-  such as `unsafe.transmute` or `unsafe.raw_data` with its five operand forms,
-  has an `@(intrinsic)` signature written for readers and checked only for its
-  name. Checking more needs a signature form that states such typing, or a
-  rule for which written forms an operation's typing must accept.
 
 ## Callable records, procedures, and closures
 
@@ -580,20 +575,12 @@ records why it was adopted.
 A parameter's anonymous record or union binds its `$` names by label
 ([Specialization](design.md#specialization)), but an `impl` subject does not:
 `impl (a: $T, b: $T) { ... }` is `L0437`, since a generic `impl` names a
-generic record's application, as `impl Pair($T, $T)` does. An `impl` over a
+generic record's application, as `impl Pair($T, $T)` does, or a [parametric
+alias](design.md#parametric-aliases) that stands for one; an alias over a
+shape, `impl Buf($N)` for `Buf :: [$N]u8`, is `L0746`. An `impl` over a
 shape would be an [extension](design.md#methods-and-implementation-blocks)
 whose subject is a pattern, which method lookup does not match today. Revisit
 when a program wants methods on a family of shapes.
-
-### Parametric aliases
-
-What [Parametric aliases](design.md#parametric-aliases) left open:
-
-- **An `impl` over an alias's applications.** `impl Io_Result($T)` is `L0746`.
-  Read as `impl Result($T, Io_Error)`, its pattern would take names from the
-  alias's package and the `impl`'s at once, which generic `impl` installation
-  resolves in one scope. Revisit when a program wants methods on a family
-  written through an alias.
 
 ### Combining error sets
 
@@ -648,15 +635,6 @@ What [per-variant switch cases](design.md#per-variant-switch-cases),
 - **Constructing from a descriptor.** A `meta.Variant` describes a variant but
   cannot build one, so generic code cannot yet map one union onto another by
   label.
-- **Visitors.** A bridge from any union to a visitor is ordinary generic code,
-  an expanded case calling `visitor.visit(variant, payload)`, which overloads on
-  the payload type or tests `variant.name` with `when`. Visitor slots named
-  after the labels stay out of reach, because static expansion does not
-  synthesize identifiers. Whether the library should ship such a bridge waits
-  for the representative programs.
-- **More arguments.** The expanded union is a call's only written argument.
-  Passing context beside it, as in `handle(context, ..event)`, needs a rule for
-  how a label competes with positional arguments for a parameter.
 
 ### Evaluating on representative programs
 

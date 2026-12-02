@@ -116,6 +116,48 @@ ownership :: proc() {
 	fmt.println("ownership done");
 }
 
+// Arguments written before the expansion go to every variant's call, and the
+// label names a parameter among those left. The operand is evaluated first,
+// then the selected call's arguments.
+Model :: struct { keys: int, clicks: int }
+
+update :: proc { update_key, update_click, update_quit }
+update_key :: proc(model: inout Model, key: rune, weight := 1) -> bool { model.keys += weight; return true; }
+update_click :: proc(model: inout Model, click: (x: int, y: int), weight := 1) -> bool {
+	model.clicks += weight * (click.x + click.y);
+	return true;
+}
+update_quit :: proc(model: inout Model, quit: Unit, weight := 1) -> bool { return false; }
+
+scale :: proc { scale_left, scale_right, scale_stop }
+scale_left :: proc(factor: int, left: int) -> int { return -factor * left; }
+scale_right :: proc(factor: int, right: int) -> int { return factor * right; }
+scale_stop :: proc(factor: int, stop: Unit) -> int { return 0; }
+
+SCALED :: scale(3, ..Step.left(3)) + scale(factor = 2, ..Step.right(8));
+
+// A callee that is no group types an argument from its parameter.
+Unit_Of :: enum { Pixels, Cells }
+Length :: union { length: int }
+measure :: proc(unit: Unit_Of, length: int) { fmt.println(length, unit); }
+
+next_event :: proc() -> Event { fmt.println("operand"); return .click({2, 3}); }
+weight_of :: proc(weight: int) -> int { fmt.println("argument"); return weight; }
+
+scaled_in :: proc(factor: int, step: $S) -> int { return scale(factor, ..step); }
+
+leading_arguments :: proc() {
+	model := Model{0, 0};
+	events := [4]Event{.key('a'), .click({1, 2}), .key('b'), .quit};
+	foreach (event in events) {
+		if (!update(inout model, ..event)) { break; }
+	}
+	fmt.println(model);
+	fmt.println(update(inout model, weight = weight_of(10), ..next_event()), model);
+	fmt.println(scale(2, ..Step.left(4)), scaled_in(5, Step.right(2)), SCALED);
+	measure(.Cells, ..Length.length(9));
+}
+
 main :: proc() {
 	steps := [3]Step{.left(2), .right(5), .stop};
 	position := 0;
@@ -137,4 +179,5 @@ main :: proc() {
 	fmt.println(must(..Step.right(6)), TOTAL);
 	fmt.println(same_box(), SAME_BOX, NESTED[0]);
 	ownership();
+	leading_arguments();
 }

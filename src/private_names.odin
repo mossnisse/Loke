@@ -315,9 +315,9 @@ impl_members_read :: proc(x: ^Exposure, v: ^Item_Impl) -> bool {
 
 // A block written through a private alias of a public type, as `impl Short(int)`
 // for `Short :: Box($T)`, is on that public type, whose values an importer has.
-// A generic block's subject is resolved only per instance, and a block cannot
-// apply an alias to `$` names, so such a block names the private type itself.
-// One on an alias declared as an application is on the generic type applied.
+// A generic block's subject is resolved only per instance, so such a block
+// names the private type itself. One on an alias declared as an application,
+// or on a parametric alias's applications, is on the generic type applied.
 subject_type_is_public :: proc(c: ^Compiler, v: ^Item_Impl) -> bool {
 	if v.applies != nil {
 		applied := symbol_of(c, v.template)

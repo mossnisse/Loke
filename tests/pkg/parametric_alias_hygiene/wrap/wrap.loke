@@ -11,3 +11,15 @@ Wrap :: Result($T, Local);
 make_failed :: proc() -> Wrap(int) {
 	return .err(.Inner);
 }
+
+// An extension of every `Result(T, Local)`, written through the alias; an
+// importer calls its public member by the package's name.
+impl Wrap($T) {
+	@(public)
+	is_inner :: proc(self) -> bool {
+		switch (self) {
+		case .ok: return false;
+		case .err(e): return e == .Inner;
+		}
+	}
+}

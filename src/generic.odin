@@ -2459,8 +2459,28 @@ generic_args_of :: proc(c: ^Compiler, bindings: []Generic_Binding) -> []Generic_
 
 // A generic type applied in type position: `Table(string, int)`.
 instantiate_record_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool) -> Type_Id {
-	if template_rejected(k, template) || !generic_application_fits(k, v.args, v.span, template, report) {
+	bindings, scope, bound := bind_record_application(k, v, template, report)
+	if !bound {
 		return INVALID_TYPE
+	}
+	instance, made := instantiate_generic(k, template, bindings, scope, v.span, report)
+	if !made {
+		return INVALID_TYPE
+	}
+	v.denoted_type = instance.type
+	v.value_category = .Type
+	v.resolution = Resolution{kind = .Type, symbol = instance.symbol}
+	return instance.type
+}
+
+// The arguments of a generic type's application, bound to its parameters: the
+// key of its instance. `scope` is the instance's, or nil where the parameters
+// need none.
+bind_record_application :: proc(
+	k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool,
+) -> (bound: []Generic_Binding, scope: ^Scope, ok: bool) {
+	if template_rejected(k, template) || !generic_application_fits(k, v.args, v.span, template, report) {
+		return
 	}
 
 	// Every use of `Option(int)` comes here, and all but the first find its
@@ -2470,10 +2490,10 @@ instantiate_record_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Ge
 	for parameter in template.params {
 		all_types &&= parameter_takes_type(parameter)
 	}
-	scope := all_types ? nil : new_instance_scope(k, template)
+	scope = all_types ? nil : new_instance_scope(k, template)
 	bindings := make([dynamic]Generic_Binding, 0, len(template.params), context.temp_allocator)
 	saved_scope := k.scope
-	ok := true
+	ok = true
 	for parameter, index in template.params {
 		wanted := TYPE_TYPE
 		if !parameter_takes_type(parameter) {
@@ -2481,7 +2501,7 @@ instantiate_record_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Ge
 			// `$V: Record(T, 0)` does, before any instance is pushed, so the limit
 			// counts it.
 			if !push_application_frame(k, v.span, template.symbol, bindings[:], report) {
-				return INVALID_TYPE
+				return nil, scope, false
 			}
 			k.scope = scope
 			// A copy, so `[N]int` names this application's `N` and not a cached earlier one.
@@ -2490,25 +2510,14 @@ instantiate_record_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Ge
 			pop(&k.c.instantiation_stack)
 			// At the limit `wanted` is invalid, and the argument must not then be read as a type.
 			if wanted == INVALID_TYPE && k.c.instantiation_limit_hit {
-				return INVALID_TYPE
+				return nil, scope, false
 			}
 		}
 		if !bind_record_argument(k, parameter, v.args[index], wanted, scope, &bindings, report) {
 			ok = false
 		}
 	}
-	if !ok {
-		return INVALID_TYPE
-	}
-
-	instance, made := instantiate_generic(k, template, bindings[:], scope, v.span, report)
-	if !made {
-		return INVALID_TYPE
-	}
-	v.denoted_type = instance.type
-	v.value_category = .Type
-	v.resolution = Resolution{kind = .Type, symbol = instance.symbol}
-	return instance.type
+	return bindings[:], scope, ok
 }
 
 // grammar.md `Type_Arguments`: a generic argument is a bare type or value. The

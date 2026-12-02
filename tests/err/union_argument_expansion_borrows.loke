@@ -1,0 +1,24 @@
+// design.md "Union argument expansion": an argument before the expansion is
+// part of each variant's call, so one that writes the storage a place lends
+// its payload from conflicts with the payload, as in the switch written out.
+package main;
+
+Holder :: struct { names: Names, total: int }
+Names :: union { names: [dynamic]int, none }
+
+count :: proc { count_names, count_none }
+count_names :: proc(holder: inout Holder, names: []int) { holder.total += names.len(); }
+count_none :: proc(holder: inout Holder, none: Unit) {}
+
+written_out :: proc(holder: inout Holder) {
+	switch (holder.names) {
+	case .names(payload): count(inout holder, names = payload);
+	case .none: count(inout holder, none = Unit{});
+	}
+}
+
+main :: proc() {
+	holder := Holder{.none, 0};
+	count(inout holder, ..holder.names);
+	written_out(inout holder);
+}

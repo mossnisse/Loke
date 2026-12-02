@@ -1416,9 +1416,11 @@ Item_Impl :: struct {
 	// Declared on its subject's shell, so what the subject's own declaration gives
 	// a member's name is still to be asked (`reject_shell_clashes`).
 	on_shell:   bool,
-	// The generic application an alias the subject names is declared as, which
-	// makes this a block on that application (`impl_subject_application`), and
-	// the generic type applied.
+	// The generic application the subject stands for through an alias, which
+	// makes this a block on that application, and the generic type applied: the
+	// declaration of an alias the subject names (`impl_subject_application`), or
+	// the view of a parametric alias applied to `$` names
+	// (`declare_alias_pattern_block`).
 	applies:    ^Expr_Call,
 	template:   Symbol_Id,
 }

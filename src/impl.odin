@@ -28,22 +28,11 @@ declare_impl_block :: proc(k: ^Checker, item: ^Item_Impl, quiet := true, unresol
 	item.declaring = true
 	defer item.declaring = false
 	// A block on a generic type waits for an instantiation to install it on.
-	if call := impl_subject_application(k, item); call != nil {
-		if template := generic_template_of_callee(k, call.callee, {.Record}); template != nil {
-			register_generic_impl(k, item, template.symbol, call.args)
-			return
-		}
-		// design.md "Parametric aliases": a block over every application of an
-		// alias would bind names in two packages' scopes at once; one over a
-		// single application, `impl Io_Result(int)`, is a block on that type.
-		if template := generic_template_of_callee(k, call.callee, {.Alias}); template != nil && type_syntax_has_poly(item.type) {
-			item.declared = true
-			errorf(
-				k.c, expr_span(item.type), "L0746",
-				"an `impl` subject cannot apply a parametric alias to `$` names; write the generic type it stands for",
-			)
-			return
-		}
+	if call, template := impl_subject_generic(k, item); template != nil {
+		register_generic_impl(k, item, template.symbol, call.args)
+		return
+	} else if call != nil && declare_alias_pattern_block(k, item, call, quiet) {
+		return
 	}
 
 	// A subject read as a shell resolves nothing. Any other quiet attempt that
@@ -175,6 +164,59 @@ impl_subject_application :: proc(k: ^Checker, item: ^Item_Impl) -> ^Expr_Call {
 	ident.symbol = target.named
 	item.applies, item.template = call, template.symbol
 	return call
+}
+
+// The generic record a block's subject applies, with the application: the one
+// `impl_subject_application` gives, whose head is read where the block is
+// written unless an alias supplied it.
+impl_subject_generic :: proc(k: ^Checker, item: ^Item_Impl) -> (call: ^Expr_Call, template: ^Generic_Template) {
+	call = impl_subject_application(k, item)
+	switch {
+	case call == nil:
+	case item.applies != nil:
+		template = generic_template_for(k, item.template)
+	case:
+		template = generic_template_of_callee(k, call.callee, {.Record})
+	}
+	return
+}
+
+// design.md "Parametric aliases": `impl Io_Result($T)` is a block over the
+// applications of the generic type the alias stands for, `Result($T, Io_Error)`.
+// It is registered on that type under the alias's view, which gives the block's
+// shape, while each instance is matched against the subject as written
+// (`alias_subject_matches`). A single application, `impl Io_Result(int)`, is
+// a block on that type and is left to the caller, as is anything `quiet` may
+// still settle. True when the block was dealt with here.
+@(private = "file")
+declare_alias_pattern_block :: proc(k: ^Checker, item: ^Item_Impl, call: ^Expr_Call, quiet: bool) -> bool {
+	alias := generic_template_of_callee(k, call.callee, {.Alias})
+	if alias == nil || !type_syntax_has_poly(item.type) {
+		return false
+	}
+	record, settled := alias_applied_record(k, alias)
+	if !settled && quiet {
+		return false
+	}
+	item.declared = true
+	if record == nil {
+		// An unsettled head is the alias's own error.
+		if settled {
+			errorf(
+				k.c, expr_span(item.type), "L0746",
+				"an `impl` subject applies a parametric alias to `$` names only where the alias stands for a generic `struct` or `union`; write the type `%s` stands for",
+				subject_name(k.c, item.type),
+			)
+		}
+		return true
+	}
+	// No view when the application does not fit the alias, which
+	// `check_generic_impl_subject` reports.
+	if view, applied := alias_view_of_application(k, call, {alias_view = k}).(^Expr_Call); applied {
+		item.applies, item.template = view, record.symbol
+		register_generic_impl(k, item, record.symbol, view.args, call)
+	}
+	return true
 }
 
 // The alias a block's subject names denotes its type once the alias is checked,
@@ -689,12 +731,10 @@ check_impl_block :: proc(k: ^Checker, item: ^Item_Impl) {
 	if item.subject == INVALID_TYPE {
 		// A generic block's members are checked per instance, but a public
 		// constant's type may be the same in all of them.
-		if call := impl_subject_application(k, item); call != nil {
-			if template := generic_template_of_callee(k, call.callee, {.Record}); template != nil {
-				read_generic_impl_constants(k, item, call, template)
-				check_generic_impl_hooks(k, item, template)
-				denote_alias_subject(k, item)
-			}
+		if call, template := impl_subject_generic(k, item); template != nil {
+			read_generic_impl_constants(k, item, call, template)
+			check_generic_impl_hooks(k, item, template)
+			denote_alias_subject(k, item)
 		}
 		return
 	}

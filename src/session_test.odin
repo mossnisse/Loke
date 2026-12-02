@@ -543,6 +543,56 @@ main :: proc() {
 	testing.expect(t, diagnostics_ok && len(diagnostics) == 0 && len(s.compiler.diagnostics) == 1)
 }
 
+// design.md "Union argument expansion": an argument before the expansion is
+// checked once per variant, and is one use of what it names. design.md
+// "Parametric aliases": the subject of a block over an alias's applications
+// names the alias, as one over a generic type's names the type.
+@(test)
+session_queries_reach_expansion_arguments_and_alias_subjects :: proc(t: ^testing.T) {
+	root := session_fixture(t, "expansions")
+	if root == "" { return }
+	defer remove_tree(root)
+	path := join_path({root, "unsaved", "main.loke"}, context.temp_allocator)
+	text := `package main;
+Event :: union { key: rune, quit }
+Model :: struct { keys: int }
+on_key :: proc(model: inout Model, key: rune) { model.keys += 1; }
+on_quit :: proc(model: inout Model, quit: Unit) {}
+update :: proc{on_key, on_quit};
+Failure :: enum { Closed }
+Outcome :: Result($T, Failure);
+impl Outcome($T) { closed :: proc(self) -> bool { return false; } }
+Cell :: struct($T: type) { value: T }
+impl Cell($T) { get :: proc(self) -> T { return self.value; } }
+main :: proc() {
+    state := Model{0};
+    event: Event = .quit;
+    update(inout state, ..event);
+    outcome: Outcome(int) = .ok(1);
+    assert(!outcome.closed());
+}`
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+	testing.expect(t, set_session_overlay(&s, path, text))
+	if !testing.expect(t, check_session(&s, path_dir(path, context.temp_allocator))) { report(&s.compiler); return }
+	snapshot, captured := session_snapshot(&s)
+	if !testing.expect(t, captured) { return }
+	file, found := query_file(&s, snapshot, path)
+	if !testing.expect(t, found) { return }
+	state := snapshot_test_position(t, &s, snapshot, file, text, "state := Model")
+	argument := snapshot_test_position(t, &s, snapshot, file, text, "state, ..event")
+	testing.expect_value(t, argument.symbol, state.symbol)
+	references: []Query_Location
+	references, found = query_references(&s, state.symbol)
+	testing.expect(t, found && len(references) == 1, "an expansion's copies of an argument were counted apart")
+	delete(references)
+	subject := snapshot_test_position(t, &s, snapshot, file, text, "Outcome($T) {")
+	testing.expect_value(t, subject.symbol, snapshot_test_symbol(t, &s, snapshot, file, "Outcome"))
+	subject = snapshot_test_position(t, &s, snapshot, file, text, "Cell($T) {")
+	testing.expect_value(t, subject.symbol, snapshot_test_symbol(t, &s, snapshot, file, "Cell"))
+}
+
 @(test)
 session_snapshot_errors_and_stale_handles :: proc(t: ^testing.T) {
 	root := session_fixture(t, "snapshot-errors")

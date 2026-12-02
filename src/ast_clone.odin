@@ -63,6 +63,12 @@ clone_impl :: proc(c: ^Compiler, item: ^Item_Impl) -> ^Item_Impl {
 	return clone_impl_with(&cloner, item)
 }
 
+// A call's arguments, for a copy of the call that is checked on its own.
+clone_call_arguments :: proc(c: ^Compiler, list: []Argument) -> []Argument {
+	cloner := Cloner{compiler = c}
+	return clone_arguments(&cloner, list)
+}
+
 clone_requirement :: proc(c: ^Compiler, requirement: Requirement) -> Requirement {
 	cloner := Cloner{compiler = c}
 	return clone_requirement_with(&cloner, requirement)

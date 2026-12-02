@@ -448,12 +448,58 @@ alias_refers_to :: proc(k: ^Checker, body: Expr, scope: ^Scope, target: Symbol_I
 // with `$E` bound to `int`, and has no identity of its own. The body resolves
 // where the alias is declared; the arguments, where they are written.
 resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool) -> Type_Id {
-	if template_rejected(k, template) || !generic_application_fits(k, v.args, v.span, template, report) {
+	bindings, scope, bound := bind_alias_application(k, v, template, report)
+	if !bound {
 		return INVALID_TYPE
+	}
+	if cached, found := cached_alias_expansion(k.c, template.symbol, bindings); found {
+		mark_alias_application(v, template, cached)
+		return cached
+	}
+	// No cycle check: an alias reaches itself only through a record (L0745), whose
+	// instance already exists. New arguments each time hit this limit.
+	if !push_application_frame(k, v.span, template.symbol, bindings, report) {
+		return INVALID_TYPE
+	}
+	defer pop(&k.c.instantiation_stack)
+
+	scope = alias_body_scope(k, template, bindings, scope)
+	saved := enter_instance(k, template, scope)
+	body := clone_expr(k.c, template.decl.values[0])
+	before := k.c.error_count
+	type := resolve_type_syntax(k, body)
+	if type == INVALID_TYPE && report && k.c.error_count == before {
+		report_unresolved_type(k, body)
+	}
+	k.location = saved
+	if type == INVALID_TYPE {
+		return INVALID_TYPE
+	}
+	k.c.alias_expansions[instance_key(k.c, template.symbol, bindings, k.c.semantic_allocator)] = type
+	mark_alias_application(v, template, type)
+	pend_template_private_read(k, template, scope)
+	return type
+}
+
+// The scope an alias's body is read in for one application: the one its
+// arguments were bound in, or a new one holding them.
+@(private = "file")
+alias_body_scope :: proc(k: ^Checker, template: ^Generic_Template, bindings: []Generic_Binding, scope: ^Scope) -> ^Scope {
+	return scope != nil ? scope : new_bound_instance_scope(k, template, bindings)
+}
+
+// The arguments of an alias's application, bound to its parameters: the key
+// of its expansion. `scope` is nil unless a parameter's type had to be read
+// in one.
+@(private = "file")
+bind_alias_application :: proc(
+	k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool,
+) -> (bound: []Generic_Binding, scope: ^Scope, ok: bool) {
+	if template_rejected(k, template) || !generic_application_fits(k, v.args, v.span, template, report) {
+		return
 	}
 	// Most applications find their expansion, so a scope waits for a cache miss
 	// unless a dependent parameter's type must be read in one.
-	scope: ^Scope
 	for parameter in template.params {
 		if parameter.dependent_on != nil {
 			scope = new_instance_scope(k, template)
@@ -461,7 +507,7 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 		}
 	}
 	bindings := make([dynamic]Generic_Binding, 0, len(template.params), context.temp_allocator)
-	ok := true
+	ok = true
 	for parameter, index in template.params {
 		wanted := parameter.fixed_type
 		if parameter.dependent_on != nil {
@@ -472,7 +518,7 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 			// Resolving its type can apply this alias again, as through a record's
 			// `$V: Alias(T, 0)`, so the limit counts it as it counts an expansion.
 			if !push_application_frame(k, v.span, template.symbol, bindings[:], report) {
-				return INVALID_TYPE
+				return nil, scope, false
 			}
 			wanted = alias_dependent_type(k, template, parameter, scope, report)
 			pop(&k.c.instantiation_stack)
@@ -485,38 +531,35 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 			ok = false
 		}
 	}
-	if !ok {
-		return INVALID_TYPE
+	return bindings[:], scope, ok
+}
+
+// The instance a generic type's application denotes, through any aliases, when
+// it exists already; nil otherwise. No instance is made to answer, though an
+// argument that applies a generic type is resolved as any type is. Nothing is
+// reported.
+existing_application_instance :: proc(k: ^Checker, v: ^Expr_Call) -> ^Instance {
+	template := generic_template_of_callee(k, v.callee, TYPE_GENERICS)
+	if template == nil {
+		return nil
 	}
-	if cached, found := cached_alias_expansion(k.c, template.symbol, bindings[:]); found {
-		mark_alias_application(v, template, cached)
-		return cached
+	if template.kind == .Record {
+		bindings, _, bound := bind_record_application(k, v, template, false)
+		if !bound {
+			return nil
+		}
+		instance, _ := cached_instance(k.c, template.symbol, bindings)
+		return instance
 	}
-	// No cycle check: an alias reaches itself only through a record (L0745), whose
-	// instance already exists. New arguments each time hit this limit.
-	if !push_application_frame(k, v.span, template.symbol, bindings[:], report) {
-		return INVALID_TYPE
+	bindings, scope, bound := bind_alias_application(k, v, template, false)
+	body, applies := clone_expr(k.c, template.decl.values[0]).(^Expr_Call)
+	if !bound || !applies || !push_application_frame(k, v.span, template.symbol, bindings, false) {
+		return nil
 	}
 	defer pop(&k.c.instantiation_stack)
-
-	if scope == nil {
-		scope = new_bound_instance_scope(k, template, bindings[:])
-	}
-	saved := enter_instance(k, template, scope)
-	body := clone_expr(k.c, template.decl.values[0])
-	before := k.c.error_count
-	type := resolve_type_syntax(k, body)
-	if type == INVALID_TYPE && report && k.c.error_count == before {
-		report_unresolved_type(k, body)
-	}
-	k.location = saved
-	if type == INVALID_TYPE {
-		return INVALID_TYPE
-	}
-	k.c.alias_expansions[instance_key(k.c, template.symbol, bindings[:], k.c.semantic_allocator)] = type
-	mark_alias_application(v, template, type)
-	pend_template_private_read(k, template, scope)
-	return type
+	saved := enter_instance(k, template, alias_body_scope(k, template, bindings, scope))
+	defer k.location = saved
+	return existing_application_instance(k, body)
 }
 
 // An application records the type it denotes, and its head the alias, so a
@@ -573,6 +616,39 @@ alias_view :: proc(k: ^Checker, scope: ^Scope, pattern: Expr) -> Expr {
 	k.scope = scope
 	defer k.scope = saved_scope
 	return clone_expr(k.c, pattern, {alias_view = k})
+}
+
+// design.md "Parametric aliases": the generic record whose application an
+// alias's body is, through any aliases between, each body's head read where
+// its alias is declared. `settled` is false while a head names nothing yet, as
+// one in a package still to be loaded does; a body of another shape, such as
+// `[$N]u8`, is settled with no record. Nothing is resolved, so a block's
+// declaration can ask.
+alias_applied_record :: proc(k: ^Checker, template: ^Generic_Template) -> (record: ^Generic_Template, settled: bool) {
+	saved := k.scope
+	defer k.scope = saved
+	// An alias that reaches itself is `L0745`; the bound keeps one not yet
+	// reported from looping here.
+	alias := template
+	for _ in 0 ..< MAX_INSTANTIATION_DEPTH {
+		call, is_call := alias.decl.values[0].(^Expr_Call)
+		if !is_call {
+			return nil, true
+		}
+		k.scope = alias.scope
+		symbol := named_callee_symbol(k, call.callee)
+		head := generic_template_for(k, symbol)
+		switch {
+		case head == nil:
+			return nil, symbol != INVALID_SYMBOL
+		case head.kind == .Record:
+			return head, true
+		case head.kind != .Alias:
+			return nil, true
+		}
+		alias = head
+	}
+	return nil, true
 }
 
 // The view of one application of an alias, or nil when `v` applies none. Its

@@ -1,7 +1,8 @@
 // design.md "Parametric aliases": each `$` name is bound where an argument
 // reaches it, by one kind; the body names a type and is not `distinct`; an
 // alias does not refer to itself, is declared at package scope, and is named
-// with its arguments; and an `impl` cannot range over its applications.
+// with its arguments; and an `impl` ranges over its applications only where it
+// stands for a generic type, whose other instances the block is not on.
 package main;
 
 Io_Error :: enum { Closed, Eof }
@@ -26,4 +27,22 @@ value :: proc(b: Buf(int)) {}
 
 main :: proc() {
 	Local :: Option($T);
+}
+
+Other_Error :: enum { Bad }
+
+impl Io_Result($T, $U) {
+	extra :: proc(self) {}
+}
+impl Io_Result($T) {
+	closed :: proc(self) -> bool { return false; }
+	twice :: proc(self) -> int { return 1; }
+}
+impl Result($T, Io_Error) {
+	twice :: proc(self) -> int { return 2; }
+}
+
+members :: proc(same: Io_Result(int), other: Result(int, Other_Error)) {
+	_ = same.closed();
+	_ = other.closed();
 }

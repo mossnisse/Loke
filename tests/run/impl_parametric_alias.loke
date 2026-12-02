@@ -1,0 +1,76 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Parametric aliases": a block over an alias's applications,
+// `impl Io_Result($T)`, is a block over those applications of the generic type
+// the alias stands for, `Result($T, Io_Error)`, and over no other.
+Io_Error :: enum { Closed, Eof }
+Io_Result :: Result($T, Io_Error);
+
+impl Io_Result($T) {
+	closed :: proc(self) -> bool {
+		switch (self) {
+		case .err(e): return e == .Closed;
+		case .ok(_): return false;
+		}
+	}
+	element_size :: proc() -> int { return size_of(T); }
+}
+
+// A written argument narrows the block, and its member wins over the wider one.
+impl Io_Result([]$E) {
+	count :: proc(self) -> int {
+		switch (self) {
+		case .ok(values): return values.len();
+		case .err(_): return -1;
+		}
+	}
+	element_size :: proc() -> int { return size_of(E); }
+}
+
+// Through a second alias: `Named($V)` is `Pair(string_view, $V)`.
+Pair :: struct($A, $B: type) { a: A, b: B }
+Keyed :: Pair(string_view, $V);
+Named :: Keyed($V);
+impl Named($V) {
+	show :: proc(self) { fmt.println(self.a, "=", self.b); }
+}
+
+// A constant parameter.
+Grid :: struct($T: type, $N: int) { cells: [N]T }
+Row :: Grid(int, $N);
+impl Row($N) {
+	sum :: proc(self) -> int {
+		total := 0;
+		foreach (cell in self.cells) { total += cell; }
+		return total + N * 1000;
+	}
+}
+
+// The alias's block is more specialized than the generic type's own.
+impl Pair($A, $B) {
+	kind :: proc(self) -> string_view { return "pair"; }
+}
+impl Keyed($V) {
+	kind :: proc(self) -> string_view { return "keyed"; }
+}
+
+// An instance written without the alias is the same type, so it has the
+// members; tests/err/parametric_aliases.loke has one the alias does not denote.
+EARLY: Result(u8, Io_Error) = .err(.Closed);
+
+main :: proc() {
+	a: Io_Result(int) = .err(.Closed);
+	b: Result(int, Io_Error) = .ok(3);
+	fmt.println(a.closed(), b.closed(), Io_Result(i16).element_size());
+	values := [3]int{1, 2, 3};
+	c: Io_Result([]int) = .ok(values[:]);
+	fmt.println(c.count(), c.closed(), Io_Result([]u8).element_size());
+	named := Named(int){"n", 4};
+	named.show();
+	row := Row(3){{1, 2, 3}};
+	fmt.println(row.sum());
+	fmt.println(named.kind(), Pair(int, int){1, 2}.kind());
+	fmt.println(EARLY.closed());
+}

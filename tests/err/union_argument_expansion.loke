@@ -1,7 +1,9 @@
 // design.md "Union argument expansion": each variant's call is checked, and a
-// diagnostic names the variant. The union is the only argument, a place lends
+// diagnostic names the variant. The union is the last argument, a place lends
 // its payload, every call has one result type, the value is not a place, and a
-// member that requires its result requires the expansion's.
+// member that requires its result requires the expansion's. An argument before
+// the expansion is checked in each call, where it may fill the parameter a
+// label names.
 package main;
 import "core:fmt";
 
@@ -63,3 +65,16 @@ main :: proc() {
 Empty :: union { none }
 take_empty :: proc { take_empty_none }
 take_empty_none :: proc(none: move int) {}
+
+scaled :: proc { scaled_left, scaled_right, scaled_stop }
+scaled_left :: proc(left: int, factor: int) -> int { return factor * left; }
+scaled_right :: proc(factor: int, right: int) -> int { return factor * right; }
+scaled_stop :: proc(factor: int, stop: Unit) -> int { return 0; }
+
+leading :: proc(step: Step) {
+	_ = scaled(2, ..step);
+	_ = scaled("two", ..step);
+	_ = scaled(factor = 2, ..step);
+	parts := [1]int{2};
+	_ = scaled(..parts[:], ..step);
+}

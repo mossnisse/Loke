@@ -1791,8 +1791,14 @@ static_assert(Buf(16) == ([16]u8));
   and a bare `Io_Result` names nothing. A parameter pattern written through an
   alias, `r: Io_Result($T)`, matches and ranks as its expansion
   ([Specialization](#specialization)). An `impl` may name one application,
-  `impl Io_Result(string)`, which is a block on that type, but not an
-  application to `$` names: write the generic type it stands for.
+  `impl Io_Result(string)`, which is a block on that type. One that applies the
+  alias to `$` names, `impl Io_Result($T)`, is a [block over the
+  applications](#methods-and-implementation-blocks) of the generic type the
+  alias stands for, as `impl Result($T, Io_Error)` written where the alias is
+  declared would be: it is on those instances and on no other, inherent or an
+  extension by the generic type's package, and as specialized as that subject.
+  An alias that stands for no generic `struct` or `union`, as `Buf` does, has
+  no such block.
 - **Declaration.** A parametric alias is declared at package scope. Its body
   names a type: not a `distinct` type at any depth, which would be new, nor a
   call that computes one. An alias may not refer to itself, directly or through other
@@ -2504,11 +2510,17 @@ on_quit  :: proc(quit: Unit) -> bool { return false; }
 running := handle(..event);
 ```
 
-- The union is the call's only written argument. The callee is any callee a call
-  may name, a method with its receiver included.
-- Every variant is checked at compile time. A variant no member accepts, or two
-  accept equally, is a diagnostic naming that variant. A label names a parameter
-  only here: nothing else names an argument from a variant.
+- The expansion is the call's last argument. The arguments written before it,
+  positional or [named](#named-arguments), are passed in every variant's call as
+  written, so `update(inout model, ..event)` calls
+  `update(inout model, <label> = payload)`. The callee is any callee a call may
+  name, a method with its receiver included.
+- Every variant is checked at compile time, and with it the arguments before
+  the expansion, against the member that variant's call selects. A variant no
+  member accepts, or two accept equally, is a diagnostic naming that variant. A
+  label names a parameter only here: nothing else names an argument from a
+  variant. It names one as a named argument does, so a member whose parameter
+  of that name an earlier argument fills does not accept the variant.
 - The operand follows [Switch ownership](#switch-ownership). A place lends its
   payload, so a `move` parameter rejects it. A temporary or `move(u)` gives the
   payload up, and the selected call takes it by `move` where its member does. A
@@ -2519,8 +2531,9 @@ running := handle(..event);
   expansion. A member with an [`inout` result](#inout-results) is rejected,
   since the expansion yields a value, and a member that [requires its
   result](#require_results) makes the expansion's required.
-- The operand is evaluated first, then the selected call, receiver included.
-  Over a temporary the payload drops when that call returns.
+- The operand is evaluated first, then the selected call, with its receiver
+  and the arguments before the expansion. Over a temporary the payload drops
+  when that call returns.
 
 `..` over a slice or array still spreads into a [variadic
 parameter](#variadic-parameters); the operand's type decides, and a union is
@@ -3390,7 +3403,8 @@ binding site, not a use.
 
 A block may target one specialization, `impl Table(string, int) { ... }`; when
 both are visible the more specialized wins by tie-breaker 5 of [overload
-resolution](#operator-lookup-and-overload-resolution). Constraints use a `where`
+resolution](#operator-lookup-and-overload-resolution). A subject written through
+a [parametric alias](#parametric-aliases) is its expansion. Constraints use a `where`
 clause on the procedure, not the block. This is what lets a generic container
 satisfy an [interface](#interfaces-as-reusable-constraints), whose requirements
 use method syntax.
@@ -5878,8 +5892,8 @@ conditional expressions, expression evaluation is deterministic:
   receiver and parameters declared to its left, so each such binding is already
   initialized. Each default otherwise uses the lexical scope of its procedure
   declaration. A [union argument expansion](#union-argument-expansion) evaluates
-  its operand before the call it selects, receiver included, as the switch it
-  means evaluates its subject first. A mutable loan that the receiver or an
+  its operand before the call it selects, receiver and other arguments
+  included, as the switch it means evaluates its subject first. A mutable loan that the receiver or an
   argument takes for the call is [reserved](#weakening-and-reborrows) until all
   of these are evaluated, so the later ones may read its place.
 - A binary expression evaluates its left operand and then its right operand. An

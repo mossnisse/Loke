@@ -240,6 +240,18 @@ is_implicit_deref :: proc(expr: Expr) -> bool {
 	return inner != nil && deref.op_span == inner.span
 }
 
+// A call's callee and `args`, its written arguments. A named one names a
+// parameter of the procedure the call chose.
+@(private = "file")
+index_query_call :: proc(index: ^Query_Index, call: ^Expr_Call, args: []Argument) {
+	index_query_expr(index, call.callee)
+	callee := symbol_of(index.c, expr_base(call.callee).resolution.symbol)
+	for argument in args {
+		if argument.name.text != "" && callee != nil { index_query_bound_name(index, argument.name, callee.param_symbols) }
+		index_query_expr(index, argument.value)
+	}
+}
+
 @(private = "file")
 index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 	base := expr_base(expr)
@@ -267,21 +279,16 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		index_query_expr(index, v.operand)
 	case ^Expr_Call:
 		// design.md "Union argument expansion": each variant's call resolved the
-		// written callee; their arguments are the expansion's own.
+		// written callee and the arguments before the expansion; its last
+		// argument is the expansion's own.
 		if v.dispatch != nil {
 			index_query_expr(index, v.dispatch.subject)
 			for entry in v.dispatch.cases {
-				if arm, is_call := entry.arm.(^Expr_Call); is_call { index_query_expr(index, arm.callee) }
+				if arm, is_call := entry.arm.(^Expr_Call); is_call { index_query_call(index, arm, arm.args[:len(arm.args) - 1]) }
 			}
 			return
 		}
-		index_query_expr(index, v.callee)
-		// A named argument names a parameter of the procedure the call chose.
-		callee := symbol_of(index.c, expr_base(v.callee).resolution.symbol)
-		for argument in v.args {
-			if argument.name.text != "" && callee != nil { index_query_bound_name(index, argument.name, callee.param_symbols) }
-			index_query_expr(index, argument.value)
-		}
+		index_query_call(index, v, v.args)
 	case ^Expr_Composite:
 		index_query_expr(index, v.type_expr)
 		index_query_expr(index, v.via)

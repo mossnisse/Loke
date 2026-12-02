@@ -428,6 +428,25 @@ checklist.
   and is in `x`'s region, so a container that replaces its storage can build the new one from
   it. `container.Deque` no longer keeps its own copy.
 
+- A [union argument expansion](docs/design.md#union-argument-expansion) takes arguments before
+  it: `update(inout model, ..event)` passes them in every variant's call, with the payload
+  under its label after them. It was `L0371`, "a union argument expansion is the call's only
+  argument"; the expansion is now the call's last argument. The operand is still evaluated
+  first, then the selected call's arguments.
+
+  ```
+  update :: proc{on_key, on_click, on_quit};
+  on_key :: proc(model: inout Model, key: rune) -> bool { ... }
+
+  running := update(inout model, ..event);
+  ```
+
+- An `impl` may apply a [parametric alias](docs/design.md#parametric-aliases) to `$` names where
+  the alias stands for a generic `struct` or `union`: `impl Io_Result($T)` for
+  `Io_Result :: Result($T, Io_Error)` gives its members to every `Result(T, Io_Error)` and to
+  no other `Result`, as `impl Result($T, Io_Error)` written where the alias is declared would.
+  It was `L0746`, which now reports only an alias over another shape, such as `[$N]u8`.
+
 ### Changed
 
 - `-g` names a union's variants: its tag is the enumeration `<name>$variant`, so a debugger

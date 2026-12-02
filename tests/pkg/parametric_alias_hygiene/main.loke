@@ -1,6 +1,6 @@
 // design.md "Parametric aliases": an alias's body resolves where the alias is
 // declared, so `wrap.Wrap(T)` fails with `wrap`'s private `Local`, not this
-// package's, in a type, in a pattern, and in a value.
+// package's, in a type, in a pattern, in a value, and in an `impl` subject.
 package main;
 import "core:fmt";
 import "wrap";
@@ -14,9 +14,15 @@ unwrap :: proc(r: wrap.Wrap($T)) -> bool {
 	}
 }
 
+// An extension of `Result(T, wrap.Local)`, which this package cannot write.
+impl wrap.Wrap($T) {
+	failed :: proc(self) -> bool { return !unwrap(self); }
+}
+
 main :: proc() {
 	r := wrap.make_failed();
 	fmt.println(r, unwrap(r));
 	ok: wrap.Wrap(string) = .ok("fine");
 	fmt.println(ok, unwrap(ok));
+	fmt.println(r.failed(), ok.failed(), wrap.is_inner(r), wrap.is_inner(ok));
 }

@@ -18,3 +18,9 @@ drop 3
 moved, consumed: 3
 payloadless, consumed: 4
 ownership done
+Model{keys = 2, clicks = 3}
+operand
+argument
+true Model{keys = 2, clicks = 53}
+-8 10 7
+9 Cells

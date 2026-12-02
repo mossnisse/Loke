@@ -574,9 +574,9 @@ note_expanded_case :: proc(k: ^Checker, entry: Switch_Case, before: int) {
 // of reach of written code. Overload notes recognize it.
 DISPATCH_PAYLOAD :: "dispatch$payload"
 
-// design.md "Union argument expansion": `show(..answer)` over a union is
+// design.md "Union argument expansion": `show(out, ..answer)` over a union is
 //
-//     switch (answer) { case $variant(payload): show(<label> = payload); }
+//     switch (answer) { case $variant(payload): show(out, <label> = payload); }
 //
 // kept on the call as `dispatch`, one case per variant whose `arm` is that
 // variant's call. The call's value is the arms' common result. False when the
@@ -587,12 +587,12 @@ check_union_argument_expansion :: proc(k: ^Checker, v: ^Expr_Call, expected: Typ
 		return false
 	}
 	v.value_category = .Value
-	if len(v.args) != 1 {
-		errorf(k.c, v.args[spread].span, "L0371", "a union argument expansion is the call's only argument")
+	if spread != len(v.args) - 1 {
+		errorf(k.c, v.args[spread].span, "L0371", "a union argument expansion is the call's last argument")
 		return true
 	}
-	if v.args[0].name.text != "" {
-		errorf(k.c, v.args[0].name.span, "L0371", "a union argument expansion names no parameter; each variant's label does")
+	if v.args[spread].name.text != "" {
+		errorf(k.c, v.args[spread].name.span, "L0371", "a union argument expansion names no parameter; each variant's label does")
 		return true
 	}
 	v.dispatch = union_dispatch_switch(k, v, subject, expected)
@@ -630,12 +630,15 @@ union_spread :: proc(k: ^Checker, v: ^Expr_Call) -> (spread: int, subject: Type_
 	return spread, subject, true
 }
 
-// One case per variant, whose `arm` is that variant's call.
+// One case per variant, whose `arm` is that variant's call: the callee and the
+// arguments before the expansion as written, each copied since an arm is
+// checked on its own, and the payload under the variant's label.
 @(private = "file")
 union_dispatch_switch :: proc(k: ^Checker, v: ^Expr_Call, subject, expected: Type_Id) -> ^Stmt_Switch {
 	// design.md "Switch ownership": a place lends its payload, and a temporary
 	// or `move(answer)` gives it up, so its call takes it by `move`.
-	operand := v.args[0].value
+	leading, spread := v.args[:len(v.args) - 1], v.args[len(v.args) - 1]
+	operand := spread.value
 	consumes := !expression_is_borrowed_place(operand)
 	s := new(Stmt_Switch, k.c.semantic_allocator)
 	s.span = v.span
@@ -643,7 +646,7 @@ union_dispatch_switch :: proc(k: ^Checker, v: ^Expr_Call, subject, expected: Typ
 	s.subject = operand
 	s.arm_expected = expected
 	s.cases = make([]Switch_Case, variant_count(k.c, subject), k.c.semantic_allocator)
-	span := v.args[0].span
+	span := spread.span
 	binding := synth_name(k.c, DISPATCH_PAYLOAD, span)
 	for &entry, index in s.cases {
 		label := union_variant_name(k.c, subject, index)
@@ -658,8 +661,10 @@ union_dispatch_switch :: proc(k: ^Checker, v: ^Expr_Call, subject, expected: Typ
 		if consumes && union_variant_payload(k.c, subject, index) != TYPE_VOID {
 			argument = synth_move(k.c, payload, span)
 		}
-		arm := synth_call(k.c, clone_expr(k.c, v.callee), {argument}, v.span)
-		arm.args[0].span, arm.args[0].name = span, Name{text = label, span = span}
+		arm := synth_call(k.c, clone_expr(k.c, v.callee), nil, v.span)
+		arm.args = make([]Argument, len(v.args), k.c.semantic_allocator)
+		copy(arm.args, clone_call_arguments(k.c, leading))
+		arm.args[len(leading)] = Argument{span = span, name = Name{text = label, span = span}, value = argument}
 		entry.arm = arm
 	}
 	return s

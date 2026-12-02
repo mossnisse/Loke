@@ -1829,8 +1829,18 @@ could not tell them apart. One hazard remains: a new label that matches a
 parameter of another member, with a payload type that member accepts,
 dispatches to it. The explicit `..` keeps such a group deliberate.
 
-The union is the only written argument, so a label never competes with a
-positional argument for a parameter. Handlers are procedures, so `return` and
+The expansion is the last argument, and what is written before it goes to
+every variant's call: `update(inout model, ..event)`, a reducer's shape, and a
+handler given a context or an output besides its payload. A receiver could
+already carry one such value, but only for handlers written as methods of its
+type. A label competes with those arguments as a named argument does, which
+needed no rule of its own: a member whose parameter of that name is already
+filled does not accept the variant. The operand is still evaluated first,
+though it is written last, because the payload must be in hand to select the
+call that the other arguments belong to; the switch written out has the same
+order. Each argument is checked once per variant, as part of that variant's
+call, so it converts to whatever the selected member's parameter wants.
+Handlers are procedures, so `return` and
 `or_return` in one leave the handler, not the caller; a switch or an expanded
 case is the form for the caller's control flow. A member returning a place is
 rejected, because each expansion would name a different place.
@@ -1842,6 +1852,15 @@ decides between spreading and expanding. A visitor written as
 needs compiler support beyond this expansion, every callback and its captures
 are evaluated though one body runs, so two `&mut` captures of one place
 conflict, and a capture literal per variant is longer than a case.
+
+The library ships no visitor bridge, a `visit(u, visitor)` whose expanded case
+calls `visitor.visit(variant, payload)`. Such a procedure is three lines that
+any program can write, and it would fix one calling convention where the
+language already checks two. An expansion selects a handler by label, with the
+visitor as its receiver or as an argument before it. An expanded case selects
+by payload type, or by `when` over `variant.name`. Slots named after the labels
+would need generated identifiers, which static expansion does not make, and a
+handler's parameter name already ties it to its label.
 
 ### A lending pack keeps nothing it lends
 
@@ -1958,10 +1977,20 @@ declared rather than at the first use.
 
 An application's names resolve where the alias is declared, as a generic
 record's fields do, so an alias over a package's private type is as good in an
-importer as in its own package. That rule is why an `impl` over an alias's
-applications is left out for now: generic `impl` installation matches a written
-pattern in the `impl`'s scope, and an alias's pattern needs the alias's scope
-for its body and the `impl`'s for its arguments.
+importer as in its own package. An `impl` over an alias's applications,
+`impl Io_Result($T)`, follows the same rule, which was what kept it out at
+first: a generic `impl` matched its written arguments one by one in the
+`impl`'s scope, and an alias's pattern needs the alias's scope for its body and
+the `impl`'s for its arguments. A parameter written through an alias already
+matched that way, so the block now matches each instance as a parameter would,
+and then asks that its subject denote that very instance, since a pattern
+leaves `Io_Error` unread and `Result(int, Other_Error)` must not get the
+members. The block is how a package gives its own outcome type methods without
+a wrapper type: an importer of `wrap.Wrap($T)` can extend every
+`Result(T, wrap.Local)` although it cannot name `Local`. Only an alias that
+stands for a generic `struct` or `union` has such a block. One over `[$N]u8`
+would be a block on a shape, which no `impl` is yet ([Generic implementations
+on structural shapes](open-questions.md#generic-implementations-on-structural-shapes)).
 
 Diagnostics and `typeid` names spell the expansion, and that is settled, not
 left for later. A type is interned once, whatever spelling reached it, so
@@ -5179,6 +5208,16 @@ source has the same limit for those operations, `raw_data`'s five operand forms
 among them: their written signature is for readers, checked only for its name,
 and the specification defines their typing. Such an operation is still
 documented where its package is, which a generated table would not do.
+
+Checking more of such a signature was declined. A signature form that could
+state `raw_data`'s operand forms, or that `transmute`'s two types have one
+size, would be overloading inside one declaration or a language of constraints,
+added for declarations that only the compiler's own packages may write. A rule
+for which written forms an operation's typing must accept would be a second
+statement of that typing, to keep in step with the one in
+[design.md](design.md) that the tests are written against. What can go stale is
+the list of forms in the doc comment, which is checked as any documented use
+is, by an [example that is a test](future-plans.md#steps).
 
 The declaration adds no symbol. It never reaches the selected view the checker
 walks, so no other pass treats a `---` body as a foreign procedure or a missing
