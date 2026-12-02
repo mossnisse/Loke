@@ -31,7 +31,7 @@ declare_impl_block :: proc(k: ^Checker, item: ^Item_Impl, quiet := true, unresol
 	if call, template := impl_subject_generic(k, item); template != nil {
 		register_generic_impl(k, item, template.symbol, call.args)
 		return
-	} else if call != nil && declare_alias_pattern_block(k, item, call, quiet) {
+	} else if call != nil && declare_alias_application_block(k, item, call, quiet) {
 		return
 	}
 
@@ -182,26 +182,29 @@ impl_subject_generic :: proc(k: ^Checker, item: ^Item_Impl) -> (call: ^Expr_Call
 }
 
 // design.md "Parametric aliases": `impl Io_Result($T)` is a block over the
-// applications of the generic type the alias stands for, `Result($T, Io_Error)`.
-// It is registered on that type under the alias's view, which gives the block's
-// shape, while each instance is matched against the subject as written
-// (`alias_subject_matches`). A single application, `impl Io_Result(int)`, is
-// a block on that type and is left to the caller, as is anything `quiet` may
-// still settle. True when the block was dealt with here.
+// applications of the generic type the alias stands for, `Result($T, Io_Error)`,
+// and `impl Io_Result(int)` one on `Result(int, Io_Error)`. Either is
+// registered on that type under the alias's view, which gives the block's shape
+// and so its rank among the type's other blocks, while each instance is matched
+// against the subject as written (`alias_subject_matches`). An application of
+// an alias that stands for another shape is one type, and is left to the caller
+// unless it binds `$` names; so is anything `quiet` may still settle. True when
+// the block was dealt with here.
 @(private = "file")
-declare_alias_pattern_block :: proc(k: ^Checker, item: ^Item_Impl, call: ^Expr_Call, quiet: bool) -> bool {
+declare_alias_application_block :: proc(k: ^Checker, item: ^Item_Impl, call: ^Expr_Call, quiet: bool) -> bool {
 	alias := generic_template_of_callee(k, call.callee, {.Alias})
-	if alias == nil || !type_syntax_has_poly(item.type) {
+	if alias == nil {
 		return false
 	}
-	record, settled := alias_applied_record(k, alias)
-	if !settled && quiet {
-		return false
-	}
-	item.declared = true
-	if record == nil {
-		// An unsettled head is the alias's own error.
-		if settled {
+	head, settled := alias_expansion_head(k, call)
+	if head.record == nil {
+		if !type_syntax_has_poly(call) || !settled && quiet {
+			return false
+		}
+		item.declared = true
+		// An unsettled head is the alias's own error, and an application that
+		// does not fit the alias is `check_generic_impl_subject`'s.
+		if settled && len(call.args) == len(alias.params) {
 			errorf(
 				k.c, expr_span(item.type), "L0746",
 				"an `impl` subject applies a parametric alias to `$` names only where the alias stands for a generic `struct` or `union`; write the type `%s` stands for",
@@ -210,11 +213,12 @@ declare_alias_pattern_block :: proc(k: ^Checker, item: ^Item_Impl, call: ^Expr_C
 		}
 		return true
 	}
+	item.declared = true
 	// No view when the application does not fit the alias, which
 	// `check_generic_impl_subject` reports.
 	if view, applied := alias_view_of_application(k, call, {alias_view = k}).(^Expr_Call); applied {
-		item.applies, item.template = view, record.symbol
-		register_generic_impl(k, item, record.symbol, view.args, call)
+		item.applies, item.template = view, head.record.symbol
+		register_generic_impl(k, item, head.record.symbol, view.args, call)
 	}
 	return true
 }

@@ -445,7 +445,9 @@ checklist.
   the alias stands for a generic `struct` or `union`: `impl Io_Result($T)` for
   `Io_Result :: Result($T, Io_Error)` gives its members to every `Result(T, Io_Error)` and to
   no other `Result`, as `impl Result($T, Io_Error)` written where the alias is declared would.
-  It was `L0746`, which now reports only an alias over another shape, such as `[$N]u8`.
+  It was `L0746`, which now reports only an alias over another shape, such as `[$N]u8`. One
+  application, `impl Io_Result(int)`, is a block of the same kind, so it specializes a wider
+  block on `Result` whichever is written first.
 
 ### Changed
 

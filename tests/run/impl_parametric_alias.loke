@@ -56,6 +56,24 @@ impl Keyed($V) {
 	kind :: proc(self) -> string_view { return "keyed"; }
 }
 
+// One application is a block on that instance, more specialized than a wider
+// block whichever is written first.
+Cell :: struct($E: type) { value: E }
+Short :: Cell($A);
+impl Short(bool) { rank :: proc(self) -> int { return 3; } }
+impl Short($E) { rank :: proc(self) -> int { return 1; } }
+impl Short(int) { rank :: proc(self) -> int { return 2; } }
+
+// An alias that is its argument stands for what the argument does.
+Identity :: $T;
+Wrapped :: Identity(Cell($A));
+Same :: Identity($A);
+impl Wrapped($E) { raw :: proc(self) -> E { return self.value; } }
+impl Same(Cell([]$E)) { count :: proc(self) -> int { return self.value.len(); } }
+
+// A `$` name spelled as the alias is hides the alias in the block's body only.
+impl Short($Short) { get :: proc(self) -> Short { return self.value; } }
+
 // An instance written without the alias is the same type, so it has the
 // members; tests/err/parametric_aliases.loke has one the alias does not denote.
 EARLY: Result(u8, Io_Error) = .err(.Closed);
@@ -73,4 +91,6 @@ main :: proc() {
 	fmt.println(row.sum());
 	fmt.println(named.kind(), Pair(int, int){1, 2}.kind());
 	fmt.println(EARLY.closed());
+	fmt.println(Cell(int){3}.rank(), Cell(bool){true}.rank(), Cell(u8){1}.rank());
+	fmt.println(Cell(int){5}.raw(), Cell([]int){values[:]}.count(), Cell(int){6}.get());
 }

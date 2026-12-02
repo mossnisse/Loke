@@ -43,3 +43,6 @@ L0409
 L0363
 @47:6
 `Result(int, Other_Error)` has no field or member `closed`
+L0746
+@52:6
+an `impl` subject applies a parametric alias to `$` names only where the alias stands for a generic `struct` or `union`; write the type `Identity` stands for

@@ -122,14 +122,16 @@ read syntax only, so they compare `alias_view`s, clones in which each
 application is its body with the arguments substituted. A view is never
 resolved, since its body's names belong to another scope.
 
-An `impl` over an alias's applications is registered on the generic record
-the alias stands for (`alias_applied_record`) under its view, which orders it
-among that record's blocks. An instance is matched against the subject as
-written (`alias_subject_matches`): `match_alias_pattern` binds the block's `$`
-names, and `existing_application_instance` then looks the subject up, binding
-each application's arguments as resolving would but making no instance. A
-resolve there would instantiate `Result(T, Io_Error)` for every
-`Result(T, E)` the program has.
+An `impl` whose subject applies an alias is registered on the generic record
+its expansion applies under its view, which orders it among that record's
+blocks. `alias_expansion_head` finds that record application by reading heads
+only: each alias's body where the alias is declared, and the argument a body
+that is a `$` name took where it is written. An instance is matched against
+the subject as written (`alias_subject_matches`): `match_alias_pattern` binds
+the block's `$` names, and `existing_expansion_instance` then looks the head
+up, binding the arguments of each application on the way as resolving would
+but making no instance. A resolve there would instantiate
+`Result(T, Io_Error)` for every `Result(T, E)` the program has.
 
 ### Disposable control-flow graphs
 

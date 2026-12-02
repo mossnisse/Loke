@@ -90,8 +90,8 @@ mark_returned_value :: proc(k: ^Checker, e: Expr, expected: Type_Id) -> (unsettl
 // beside a bare key that may name it too, is copied as it is checked. Once the
 // whole value `e` is checked against `expected`, a literal checked as a record
 // has field names for keys, so a name only they shared is written once after
-// all, and its copy becomes the transfer. A literal checking left untyped, as
-// one a union argument expansion checks only in its copies, still may name it.
+// all, and its copy becomes the transfer. A literal checking left untyped
+// still may name it.
 settle_returned_value :: proc(k: ^Checker, e: Expr, expected: Type_Id) {
 	Settle :: struct {
 		k:    ^Checker,
@@ -164,6 +164,10 @@ collect_returned_names :: proc(w: ^Returned_Names, e: Expr, expected: Type_Id) {
 		collect_returned_names(w, v.otherwise, expected)
 		return
 	case ^Expr_Call:
+		if w.checked && v.dispatch != nil {
+			collect_dispatch_names(w, v)
+			return
+		}
 		// `.name(payload)`, whose payload is checked against the variant's.
 		if selector, is_selector := v.callee.(^Expr_Selector); is_selector && selector.operand == nil &&
 		   len(v.args) == 1 && type_is_union(w.k.c, expected) {
@@ -185,6 +189,31 @@ collect_returned_names :: proc(w: ^Returned_Names, e: Expr, expected: Type_Id) {
 		collect_returned_names((^Returned_Names)(data), child, INVALID_TYPE)
 		return false
 	})
+}
+
+// design.md "Union argument expansion": the callee and the arguments before the
+// expansion are checked only in the calls the expansion stands for, each a copy
+// of what is written. So a checked expansion is read there, where a literal has
+// its type, and a name is the one use it is written as however many of the
+// calls name it.
+@(private = "file")
+collect_dispatch_names :: proc(w: ^Returned_Names, v: ^Expr_Call) {
+	collect_returned_names(w, v.dispatch.subject, INVALID_TYPE)
+	first := len(w.names)
+	for entry in v.dispatch.cases {
+		collect_returned_names(w, entry.arm, INVALID_TYPE)
+	}
+	kept := first
+	copies: for name in w.names[first:] {
+		for seen in w.names[first:kept] {
+			if seen.span == name.span {
+				continue copies
+			}
+		}
+		w.names[kept] = name
+		kept += 1
+	}
+	resize(w.names, kept)
 }
 
 @(private = "file")

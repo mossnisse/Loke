@@ -11,6 +11,8 @@ expanded
   drop 5
   drop 5
 5 2
+beside
+6 3
 7 2
 once
 2 3
@@ -20,5 +22,6 @@ variant
 ababab 2
 end
   drop 2
+  drop 6
   drop 5
   drop 1

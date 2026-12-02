@@ -1419,8 +1419,8 @@ Item_Impl :: struct {
 	// The generic application the subject stands for through an alias, which
 	// makes this a block on that application, and the generic type applied: the
 	// declaration of an alias the subject names (`impl_subject_application`), or
-	// the view of a parametric alias applied to `$` names
-	// (`declare_alias_pattern_block`).
+	// the view of a parametric alias's application
+	// (`declare_alias_application_block`).
 	applies:    ^Expr_Call,
 	template:   Symbol_Id,
 }

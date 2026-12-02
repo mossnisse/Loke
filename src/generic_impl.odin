@@ -121,10 +121,11 @@ check_generic_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) {
 			reject_reserved_name(k, name_identifier(k.c, name), name.span)
 		}
 	}
-	// A generic type, or a parametric alias applied to `$` names; an alias's
-	// single application is resolved as any subject is, which reports it.
+	// A generic type, or a parametric alias that stands for one. An alias's
+	// application that is a block on one type was resolved as any subject is,
+	// which reported it.
 	applies := generic_template_of_callee(k, call.callee, TYPE_GENERICS)
-	if applies == nil || (applies.kind == .Alias && !type_syntax_has_poly(call)) {
+	if applies == nil || (applies.kind == .Alias && item.applies == nil && !type_syntax_has_poly(call)) {
 		return
 	}
 	// No instance resolves the subject as written, so a query is told here what
@@ -381,13 +382,16 @@ written_arguments_match :: proc(k: ^Checker, block: ^Generic_Impl, instance: ^In
 // matched, so the instance is looked up instead.
 @(private = "file")
 alias_subject_matches :: proc(k: ^Checker, subject: ^Expr_Call, instance: ^Instance, scope: ^Scope) -> bool {
+	// A copy, since a checked argument keeps what it denoted. Its heads are
+	// read before the block's `$` names are bound: `impl Short($Short)` binds
+	// one spelled as its alias is.
+	head, _ := alias_expansion_head(k, clone_expr(k.c, subject).(^Expr_Call))
 	bindings := make([dynamic]Generic_Binding, 0, len(subject.args), context.temp_allocator)
-	if !match_type_pattern(k, subject, instance.type, scope, &bindings) {
+	if head.record == nil || !match_type_pattern(k, subject, instance.type, scope, &bindings) {
 		return false
 	}
-	// A copy, since a checked argument keeps what it denoted.
 	probe := begin_probe(k.c)
-	existing := existing_application_instance(k, clone_expr(k.c, subject).(^Expr_Call))
+	existing := existing_expansion_instance(k, head)
 	end_probe(k.c, probe)
 	return existing == instance
 }

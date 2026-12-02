@@ -46,3 +46,9 @@ members :: proc(same: Io_Result(int), other: Result(int, Other_Error)) {
 	_ = same.closed();
 	_ = other.closed();
 }
+
+// An alias that is its argument stands for no type of its own.
+Identity :: $T;
+impl Identity($T) {
+	any :: proc(self) {}
+}

@@ -1790,15 +1790,17 @@ static_assert(Buf(16) == ([16]u8));
 - **Uses.** An application takes exactly the alias's parameters, positionally,
   and a bare `Io_Result` names nothing. A parameter pattern written through an
   alias, `r: Io_Result($T)`, matches and ranks as its expansion
-  ([Specialization](#specialization)). An `impl` may name one application,
-  `impl Io_Result(string)`, which is a block on that type. One that applies the
-  alias to `$` names, `impl Io_Result($T)`, is a [block over the
-  applications](#methods-and-implementation-blocks) of the generic type the
-  alias stands for, as `impl Result($T, Io_Error)` written where the alias is
-  declared would be: it is on those instances and on no other, inherent or an
-  extension by the generic type's package, and as specialized as that subject.
-  An alias that stands for no generic `struct` or `union`, as `Buf` does, has
-  no such block.
+  ([Specialization](#specialization)). An `impl` subject may apply an alias,
+  to types as in `impl Io_Result(string)` or to `$` names as in
+  `impl Io_Result($T)`. Where the application's expansion applies a generic
+  `struct` or `union`, the block is a [block on that
+  application](#methods-and-implementation-blocks), as
+  `impl Result($T, Io_Error)` written where the alias is declared would be: it
+  is on those instances and on no other, inherent or an extension by the
+  generic type's package, and as specialized as that subject, so
+  `impl Io_Result(string)` specializes `impl Io_Result($T)`. Where the
+  expansion is anything else, as `Buf(4)`'s is, the block is on that one type,
+  and an application to `$` names, `impl Buf($N)`, is an error.
 - **Declaration.** A parametric alias is declared at package scope. Its body
   names a type: not a `distinct` type at any depth, which would be new, nor a
   call that computes one. An alias may not refer to itself, directly or through other

@@ -1987,10 +1987,14 @@ and then asks that its subject denote that very instance, since a pattern
 leaves `Io_Error` unread and `Result(int, Other_Error)` must not get the
 members. The block is how a package gives its own outcome type methods without
 a wrapper type: an importer of `wrap.Wrap($T)` can extend every
-`Result(T, wrap.Local)` although it cannot name `Local`. Only an alias that
-stands for a generic `struct` or `union` has such a block. One over `[$N]u8`
-would be a block on a shape, which no `impl` is yet ([Generic implementations
-on structural shapes](open-questions.md#generic-implementations-on-structural-shapes)).
+`Result(T, wrap.Local)` although it cannot name `Local`. One application,
+`impl Io_Result(int)`, is the same kind of block and not a block on a type
+resolved by itself, so that it specializes `impl Io_Result($T)` as
+`impl Result(int, Io_Error)` would, whichever is written first. Only an
+application whose expansion applies a generic `struct` or `union` is such a
+block. One over `[$N]u8` would be a block on a shape, which no `impl` is yet
+([Generic implementations on structural
+shapes](open-questions.md#generic-implementations-on-structural-shapes)).
 
 Diagnostics and `typeid` names spell the expansion, and that is settled, not
 left for later. A type is interned once, whatever spelling reached it, so

@@ -48,6 +48,14 @@ item_named_in_expansion :: proc(ev: Event) -> Kept {
 	return Kept{item, target({item = 1}).read(..ev)};
 }
 
+// A field's name before the expansion is typed in those calls too, and names
+// no local, so `item` moves.
+reach :: proc(o: Options, tick: int) -> int { return o.item + tick; }
+item_beside_expansion :: proc(ev: Event) -> Kept {
+	item := Tracked{6};
+	return Kept{item, reach({item = 2}, ..ev)};
+}
+
 @(move_only) Handle :: struct { id: int }
 Options :: struct { h: int, item: int }
 Wrapped :: struct { h: Handle, n: int }
@@ -89,6 +97,9 @@ main :: proc() {
 	fmt.println("expanded");
 	e := item_named_in_expansion(.tick(1));
 	fmt.println(e.item.id, e.n);
+	fmt.println("beside");
+	beside := item_beside_expansion(.tick(1));
+	fmt.println(beside.item.id, beside.n);
 	w := named_once();
 	fmt.println(w.h.id, w.n);
 	fmt.println("once");
