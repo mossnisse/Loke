@@ -452,7 +452,8 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 	if !bound {
 		return INVALID_TYPE
 	}
-	if cached, found := cached_alias_expansion(k.c, template.symbol, bindings); found {
+	cached, key, found := cached_or_key(k.c, k.c.alias_expansions, template.symbol, bindings)
+	if found {
 		mark_alias_application(v, template, cached)
 		return cached
 	}
@@ -475,7 +476,7 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 	if type == INVALID_TYPE {
 		return INVALID_TYPE
 	}
-	k.c.alias_expansions[instance_key(k.c, template.symbol, bindings, k.c.semantic_allocator)] = type
+	k.c.alias_expansions[key] = type
 	mark_alias_application(v, template, type)
 	pend_template_private_read(k, template, scope)
 	return type
@@ -618,16 +619,17 @@ alias_expansion_head :: proc(k: ^Checker, subject: ^Expr_Call) -> (head: Alias_E
 // application is read through, are resolved as any type is, and the instance
 // looked up. Nothing is reported.
 existing_expansion_instance :: proc(k: ^Checker, head: Alias_Expansion_Head) -> ^Instance {
-	// Outermost first, as each body is read with its alias's arguments bound.
+	// Collected innermost first, and bound outermost first, as each body is read
+	// with its alias's arguments bound.
 	steps := make([dynamic]^Alias_Step, context.temp_allocator)
 	for step := head.steps; step != nil; step = step.outer {
-		inject_at(&steps, 0, step)
+		append(&steps, step)
 	}
 	saved := k.location
 	defer k.location = saved
 	entered := len(k.c.instantiation_stack)
 	defer resize(&k.c.instantiation_stack, entered)
-	for step in steps {
+	#reverse for step in steps {
 		bindings, scope, bound := bind_alias_application(k, step.call, step.alias, false)
 		if !bound || !push_application_frame(k, step.call.span, step.alias.symbol, bindings, false) {
 			return nil

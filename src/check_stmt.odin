@@ -1561,7 +1561,9 @@ report_missing_return_value :: proc(k: ^Checker, span: Span) {
 @(private = "file")
 check_branch :: proc(k: ^Checker, s: ^Stmt_Branch) -> Flow_Info {
 	if k.loop_depth == 0 {
-		if !k.branches_reported {
+		if k.expansion_branches != nil {
+			report_expansion_branch(k, s)
+		} else {
 			errorf(k.c, s.span, "L0368", "`%s` is only valid inside a loop", s.kind == .Break ? "break" : "continue")
 		}
 		return FLOWS

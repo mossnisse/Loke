@@ -33,3 +33,7 @@ use_holder :: proc "c" (h: Holder) { }
 
 // A Loke variadic is a slice; a C variadic is written `@(c_vararg)`.
 sum :: proc "c" (xs: ..i32) -> i32 { return 0; }
+
+// Loke's convention has no string, so an empty one is an error, not an omission.
+empty_conv :: proc "" () { }
+Empty_Type :: proc "" (n: i32);

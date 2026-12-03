@@ -23,6 +23,11 @@ impl Label {
 	}
 }
 
+// A `format` slot of another shape is not printing's, so its view prints its
+// type's name, and printing `u8` still uses its default.
+Counted :: interface($Self: type) { slot format: proc(self) -> int; }
+impl u8 { format :: proc(self) -> int { return int(self) + 1; } }
+
 show :: proc(value: ^$T) where fmt.Formattable(T) {
 	value^.format(fmt.stdout(), fmt.DEFAULT_OPTIONS);
 	fmt.println("");
@@ -50,4 +55,7 @@ main :: proc() {
 	fmt.println([?]Label{{1}, {2}});
 	result: Result = .value(Label{8});
 	fmt.println(result);
+	byte: u8 = 4;
+	counted := (dyn Counted)(&byte);
+	fmt.println(counted.format(), counted, byte);
 }

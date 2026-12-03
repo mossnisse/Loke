@@ -5,11 +5,8 @@ package lokec
 import "core:path/filepath"
 import "core:strings"
 
-// design.md "`@(default_calling_convention=<string>)`": what a block without
-// the attribute lends its members.
-FOREIGN_DEFAULT_CONVENTION :: "c"
-
-// design.md "`@(default_calling_convention=<string>)`".
+// design.md "`@(default_calling_convention=<string>)`", and `c` for a block
+// without it (design.md "Calling conventions").
 @(private = "file")
 foreign_default_convention :: proc(k: ^Checker, block: ^Item_Foreign_Block) -> string {
 	if attribute, written := find_attribute(block.attributes, "default_calling_convention"); written {
@@ -21,7 +18,7 @@ foreign_default_convention :: proc(k: ^Checker, block: ^Item_Foreign_Block) -> s
 			}
 		}
 	}
-	return FOREIGN_DEFAULT_CONVENTION
+	return "c"
 }
 
 // Runs in `prepare_package`. The block supplies visibility and convention
@@ -36,6 +33,7 @@ declare_foreign_block :: proc(k: ^Checker, block: ^Item_Foreign_Block) {
 
 	for d in block.members {
 		declare_all(k, d, top_level = true)
+		d.in_foreign_block = true
 		if literal := decl_proc_literal(d); literal != nil && literal.signature.convention == "" {
 			literal.signature.convention = convention
 		}
@@ -61,8 +59,10 @@ check_foreign_block :: proc(k: ^Checker, block: ^Item_Foreign_Block) {
 			if !literal.bodiless {
 				errorf(k.c, literal.span, "L0623", "a foreign procedure has no Loke body; end its declaration with `---`")
 			}
-		} else {
-			resolve_foreign_global(k, d)
+		} else if d.kind == .Var {
+			check_decl(k, d) // `check_foreign_global`, unless a read already ran it
+		} else if !d.has_error {
+			errorf(k.c, d.span, "L0625", "a foreign block declares only `---` procedures and `x: T;` variables")
 		}
 		for sid in d.symbols {
 			sym := symbol_of(k.c, sid)
@@ -151,18 +151,23 @@ system_library_name :: proc(path: string) -> (library: string, is_system: bool) 
 	return library, true
 }
 
-// A foreign global is a bare `x: T;` with an ABI-safe type.
-@(private = "file")
-resolve_foreign_global :: proc(k: ^Checker, d: ^Decl) {
+// design.md "Foreign system": a foreign global is a bare `x: T;` with an
+// ABI-safe type. The foreign definition supplies its storage and its contents,
+// so it takes no storage modifier and its type needs no zero value. `check_decl`
+// runs this, from the block or for a read reached first.
+check_foreign_global :: proc(k: ^Checker, d: ^Decl) {
 	if d.has_error {
-		return
-	}
-	if d.kind != .Var {
-		errorf(k.c, d.span, "L0625", "a foreign block declares only `---` procedures and `x: T;` variables")
 		return
 	}
 	if len(d.values) > 0 {
 		errorf(k.c, d.span, "L0625", "a foreign global is declared without an initializer")
+		return
+	}
+	if d.duration != .None {
+		errorf(
+			k.c, d.span, "L0625", "a foreign global takes no `%s` modifier: the foreign definition decides its storage",
+			d.duration == .Static ? "static" : "thread_local",
+		)
 		return
 	}
 	type := resolve_type_reporting(k, d.declared_type)
@@ -172,11 +177,7 @@ resolve_foreign_global :: proc(k: ^Checker, d: ^Decl) {
 	if ok, reason := foreign_abi_safe(k.c, type); !ok {
 		errorf(k.c, d.span, "L0619", "a foreign global is not ABI-safe: %s", reason)
 	}
-	for sid in d.symbols {
-		if sym := symbol_of(k.c, sid); sym != nil {
-			sym.type = type
-		}
-	}
+	assign_symbol_types(k.c, d, type)
 }
 
 // design.md "`@(c_vararg)`".

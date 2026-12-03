@@ -159,6 +159,8 @@ eval_local_decl :: proc(ev: ^Evaluator, d: ^Decl) -> Eval_Flow {
 	if d.destructure.active {
 		values, ok := eval_destructure(ev, &d.destructure, d.values[0])
 		if !ok { return .Fail }
+		// Scratch, as for assignment: each binding's slot copies its value out.
+		defer delete(values, ev.alloc)
 		for symbol_id, index in d.symbols {
 			if !eval_bind_local(ev, frame, symbol_id, values[index]) { return .Fail }
 		}
@@ -454,16 +456,10 @@ eval_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 		return eval_text_foreach(ev, s)
 
 	case .Map:
-		// design.md "Maps": the order is unspecified.
-		eval_fail(
-			ev, s.span, "L0593",
-			"a map cannot be iterated at compile time: its iteration order is unspecified",
-		)
-		return .Fail
+		return eval_map_foreach(ev, s)
 
 	case .Protocol:
-		eval_fail(ev, s.span, "L0341", "a user iterator has no compile-time meaning yet")
-		return .Fail
+		return eval_protocol_foreach(ev, s)
 	}
 	eval_fail(ev, s.span, "L0341", "this `foreach` has no compile-time meaning")
 	return .Fail
@@ -553,6 +549,66 @@ eval_text_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 		index += 1
 	}
 	return .Normal
+}
+
+// design.md "Maps": the order is unspecified, so neither a map nor a view of its
+// keys or values is traversed.
+@(private = "file")
+eval_map_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
+	eval_fail(ev, s.span, "L0593", "a map cannot be iterated at compile time: its iteration order is unspecified")
+	return .Fail
+}
+
+// design.md "Iteration protocol": `it := x.iter()`, then `it.next()` each step
+// until it yields `.none`, as `emit_protocol_foreach` runs it. An owned element
+// is the payload; a lent one is the storage its pointer names.
+@(private = "file")
+eval_protocol_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
+	c := ev.k.c
+	next := symbol_of(c, s.next_symbol)
+	// A synthesized traversal, such as a container view's, has no body to run.
+	#partial switch next.synth {
+	case .Map_Next, .Map_Keys_Next, .Map_Values_Next:
+		return eval_map_foreach(ev, s)
+	case .None:
+		if symbol_of(c, s.iter_symbol).synth == .None {
+			break
+		}
+		fallthrough
+	case:
+		eval_fail(ev, s.span, "L0341", "a built-in iterator has no compile-time meaning yet")
+		return .Fail
+	}
+	some := union_index_of(c, next.result, "some")
+	element := s.indexed ? element_type_at(c, s.element_type, ELEMENT_FIRST, 0) : s.element_type
+	payload_type := union_variant_payload(c, next.result, some)
+	lent := payload_type != element
+	if lent && !type_is_pointer(c, payload_type) {
+		eval_fail(ev, s.span, "L0341", "an iterator that lends part of its element has no compile-time meaning yet")
+		return .Fail
+	}
+	iterator, made := eval_invoke(ev, s.iter_symbol, []Expr{s.iterable}, s.span)
+	if !made { return .Fail }
+	cursor, held := eval_slot(ev, iterator)
+	if !held { return .Fail }
+	receiver := []Eval_Value{{target = cursor}}
+	for index := 0; ; index += 1 {
+		option, ok := eval_invoke(ev, s.next_symbol, nil, s.span, receiver)
+		if !ok { return .Fail }
+		if option.variant != some {
+			return .Normal
+		}
+		payload := eval_union_payload(option)
+		yielded := lent ? payload.target : &payload
+		if yielded == nil {
+			eval_fail(ev, s.span, "L0343", "this iterator lent a nil pointer")
+			return .Fail
+		}
+		flow := eval_foreach_step(ev, s, yielded, index)
+		if flow != .Normal {
+			return flow == .Break ? .Normal : flow
+		}
+	}
 }
 
 @(private = "file")
@@ -771,10 +827,17 @@ eval_frame_place :: proc(ev: ^Evaluator, subject: Expr) -> bool {
 			}
 			cur = v.operand
 		case ^Expr_Index:
-			if v.resolution.kind == .User_Operator || underlying_kind(ev.k.c, expr_base(v.operand).type) != .Array {
+			// An element lives in its container's storage, which `eval_place`
+			// reaches through the operand; a slice's is the storage it views.
+			if v.resolution.kind == .User_Operator {
 				return false
 			}
-			cur = v.operand
+			#partial switch underlying_kind(ev.k.c, expr_base(v.operand).type) {
+			case .Array, .Dynamic_Array, .Slice, .Map:
+				cur = v.operand
+			case:
+				return false
+			}
 		case ^Expr_Postfix:
 			// A pointer's target is storage wherever it lives; a box's payload is
 			// its own.
@@ -821,19 +884,16 @@ eval_case_fields :: proc(ev: ^Evaluator, s: ^Stmt_Switch, entry: Switch_Case, su
 
 @(private = "file")
 eval_case_matches :: proc(ev: ^Evaluator, subject: Eval_Value, value: Expr) -> (out: bool, success: bool) {
+	matched, compared: bool
 	if range, is_range := value.(^Expr_Range); is_range {
 		lo := eval_expr(ev, range.lo) or_return
 		hi := eval_expr(ev, range.hi) or_return
-		above, above_ok := eval_compare(ev, .Gt_Eq, subject, lo)
-		below, below_ok := eval_compare(ev, range.op == .Range_Excl ? .Lt : .Lt_Eq, subject, hi)
-		if !above_ok || !below_ok {
-			return false, eval_fail(ev, expr_span(value), "L0341", "this case has no compile-time meaning")
-		}
-		return above && below, true
+		matched, compared = eval_in_range(ev, subject, lo, hi, range.op == .Range_Incl)
+	} else {
+		other := eval_expr(ev, value) or_return
+		matched, compared = eval_compare(ev, .Eq_Eq, subject, other)
 	}
-	other := eval_expr(ev, value) or_return
-	matched, compare_ok := eval_compare(ev, .Eq_Eq, subject, other)
-	if !compare_ok {
+	if !compared {
 		return false, eval_fail(ev, expr_span(value), "L0341", "this case has no compile-time meaning")
 	}
 	return matched, true

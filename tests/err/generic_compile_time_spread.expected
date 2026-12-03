@@ -1,0 +1,6 @@
+L0392
+@10:6
+`count` does not apply: `..` spreads into a variadic parameter
+L0392
+@11:6
+`scaled` does not apply: `..` spreads into a variadic parameter

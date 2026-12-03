@@ -1,7 +1,16 @@
 L0392
-@10:7
+@15:7
 `nil` has no type to infer parameter 1 from
 L0392
-@11:2
+@16:2
 !<invalid>
 !is not bound here
+L0392
+@20:2
+`nil` has no type to infer parameter 1 from
+L0392
+@21:2
+`nil` has no type to infer parameter 1 from
+L0392
+@22:2
+`nil` has no type to infer parameter 1 from

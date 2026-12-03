@@ -398,7 +398,9 @@ eval_in :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, success: b
 	present: bool
 	if info := type_of(ev.k.c, subject.type); info != nil && info.is_range &&
 	   subject.kind == .Aggregate && len(subject.elements) == 3 {
-		present = eval_range_contains(ev, subject, key) or_return
+		present = eval_in_range(
+			ev, key, subject.elements[RANGE_LOW], subject.elements[RANGE_HIGH], subject.elements[RANGE_CLOSED].boolean,
+		) or_return
 	} else {
 		at := map_find(ev, &subject, key) or_return
 		present = at >= 0
@@ -406,11 +408,12 @@ eval_in :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, success: b
 	return Eval_Value{kind = .Boolean, type = TYPE_BOOL, boolean = present}, true
 }
 
-@(private = "file")
-eval_range_contains :: proc(ev: ^Evaluator, range, key: Eval_Value) -> (out: bool, success: bool) {
-	// Only orderings: a `distinct` endpoint's own `==` never runs.
-	upper: Token_Kind = range.elements[RANGE_CLOSED].boolean ? .Lt_Eq : .Lt
-	above := eval_compare(ev, .Lt_Eq, range.elements[RANGE_LOW], key) or_return
-	below := eval_compare(ev, upper, key, range.elements[RANGE_HIGH]) or_return
+// Whether `low <= x`, and `x < high`, or `x <= high` when `closed`, for `x in r`
+// and a switch's range case alike. Only orderings: a `distinct` endpoint's own
+// `==` never runs.
+@(private)
+eval_in_range :: proc(ev: ^Evaluator, x, low, high: Eval_Value, closed: bool) -> (out: bool, success: bool) {
+	above := eval_compare(ev, .Lt_Eq, low, x) or_return
+	below := eval_compare(ev, closed ? .Lt_Eq : .Lt, x, high) or_return
 	return above && below, true
 }

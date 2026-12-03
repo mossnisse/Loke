@@ -63,10 +63,11 @@ clone_impl :: proc(c: ^Compiler, item: ^Item_Impl) -> ^Item_Impl {
 	return clone_impl_with(&cloner, item)
 }
 
-// A call's arguments, for a copy of the call that is checked on its own.
-clone_call_arguments :: proc(c: ^Compiler, list: []Argument) -> []Argument {
+// A call's arguments, into the front of `out`, for a copy of the call that is
+// checked on its own.
+clone_call_arguments :: proc(c: ^Compiler, list, out: []Argument) {
 	cloner := Cloner{compiler = c}
-	return clone_arguments(&cloner, list)
+	clone_arguments_into(&cloner, list, out)
 }
 
 clone_requirement :: proc(c: ^Compiler, requirement: Requirement) -> Requirement {
@@ -123,6 +124,12 @@ clone_attributes :: proc(c: ^Cloner, list: []Attribute) -> []Attribute {
 @(private = "file")
 clone_arguments :: proc(c: ^Cloner, list: []Argument) -> []Argument {
 	out := clone_slice(c, list)
+	clone_arguments_into(c, list, out)
+	return out
+}
+
+@(private = "file")
+clone_arguments_into :: proc(c: ^Cloner, list, out: []Argument) {
 	plain := without_capture(c)
 	for entry, index in list {
 		value := clone_expr_with(c, entry.value)
@@ -141,7 +148,6 @@ clone_arguments :: proc(c: ^Cloner, list: []Argument) -> []Argument {
 			written = written != nil ? clone_expr_with(&plain, written).(^Expr_Ident) : nil,
 		}
 	}
-	return out
 }
 
 @(private = "file")
@@ -646,6 +652,7 @@ clone_decl_with :: proc(c: ^Cloner, d: ^Decl) -> ^Decl {
 	n.via = clone_expr_with(c, d.via)
 	n.values = clone_each(c, d.values, clone_expr_with)
 	n.top_level = d.top_level
+	n.in_foreign_block = d.in_foreign_block
 	return n
 }
 

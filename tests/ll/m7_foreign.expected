@@ -6,6 +6,7 @@ declare double @dot(ptr, ptr)
 declare void @consume(ptr)
 declare ptr @cell()
 @errno_value = external global i32
+@pointer_value = external global ptr
 @shared_value = global i32 7
 define i32 @"?defined@@YAHXZ"()
 call i32 (ptr, ...) @printf(

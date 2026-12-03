@@ -8,22 +8,25 @@ ensure_format_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) {
 	if identifier_text(k.c, name) != "format" || !type_is_printable(k.c, type) || type_is_untyped(k.c, type) {
 		return
 	}
+	writer, _ := package_type_named(k, standard_package(k.c, STD_FMT), "Writer")
+	options, _ := package_type_named(k, standard_package(k.c, STD_FMT), "Options")
+	if writer == INVALID_TYPE || options == INVALID_TYPE { return }
 	// What a slot can meet takes the default's place: a written `format`, or the
-	// forwarding one of a `dyn` view whose interface has that slot.
+	// forwarding one of a `dyn` view whose interface has a slot of its shape.
 	id := INVALID_SYMBOL
 	for member in type_of(k.c, type).members {
 		sym := symbol_of(k.c, member)
 		if sym == nil || sym.name != name { continue }
-		if sym.synth == .Standard_Format {
+		switch {
+		case sym.synth == .Standard_Format:
 			id = member
-		} else if !sym.bound_excluded && format_meets_slot(k.c, sym, type) {
+		case sym.synth == .Dyn_Forward:
+			if formatter_signature_ok(k.c, sym, type, writer, options) { return }
+		case !sym.bound_excluded && format_meets_slot(k.c, sym, type):
 			return
 		}
 	}
 	if id == INVALID_SYMBOL {
-		writer, _ := package_type_named(k, standard_package(k.c, STD_FMT), "Writer")
-		options, _ := package_type_named(k, standard_package(k.c, STD_FMT), "Options")
-		if writer == INVALID_TYPE || options == INVALID_TYPE { return }
 		id = synth_receiver_proc(k.c, "format", .Standard_Format, type,
 			[]Type_Id{type, writer, options}, []Param_Mode{.Borrow, .Value, .Value}, INVALID_TYPE, enroll = false)
 		add_members(k.c, type, []Symbol_Id{id})
@@ -103,14 +106,20 @@ prints_through_method_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk
 	return false
 }
 
-// Whether `view` forwards a `format` slot, as `dyn fmt.Formattable` and a view of
-// an interface composing it do. Any other view prints its type's name.
+// Whether `view` forwards a `format` slot of `fmt.Formattable`'s shape, as `dyn
+// fmt.Formattable` and a view of an interface composing it do. Any other view
+// prints its type's name.
 @(private = "file")
 dyn_has_format_slot :: proc(c: ^Compiler, view: Type_Id) -> bool {
+	writer, options := c.runtime_types["Writer"], c.runtime_types["Options"]
+	if writer == INVALID_TYPE || options == INVALID_TYPE {
+		return false
+	}
 	wanted := intern_identifier(c, "format")
 	for member in type_of(c, view).members {
 		sym := symbol_of(c, member)
-		if sym != nil && sym.synth == .Dyn_Forward && sym.name == wanted {
+		if sym != nil && sym.synth == .Dyn_Forward && sym.name == wanted &&
+		   formatter_signature_ok(c, sym, view, writer, options) {
 			return true
 		}
 	}
@@ -155,11 +164,8 @@ standard_format_hidden :: proc(c: ^Compiler, sym: ^Symbol, observer: Package_Id)
 // per generic instance.
 @(private = "file")
 check_formatter :: proc(c: ^Compiler, type: Type_Id, reported: ^map[Span]bool) {
-	if !format_misdeclared(c, type) {
-		return
-	}
-	sym := written_format_member(c, type)
-	if reported[sym.span] {
+	sym := misdeclared_format(c, type)
+	if sym == nil || reported[sym.span] {
 		return
 	}
 	reported[sym.span] = true
@@ -232,25 +238,23 @@ dyn_views_printing :: proc(c: ^Compiler, element: Type_Id) -> bool {
 	return info != nil && info.kind == .Dyn && interface_is_printing(c, info.dyn_interface)
 }
 
-// Whether `type` writes a `format` that cannot serve printing, which
+// The `format` that `type` writes but that cannot serve printing, which
 // `check_formatter` reports once at its declaration rather than at every print:
-// a private one on a public type, or one with the wrong signature. The latter is
-// false until `core:fmt` is checked, which writes no wrong one.
-format_misdeclared :: proc(c: ^Compiler, type: Type_Id) -> bool {
+// a private one on a public type, or one with the wrong signature. Its shape is
+// always checked, its writer and options once `core:fmt` is, which writes no
+// wrong one.
+misdeclared_format :: proc(c: ^Compiler, type: Type_Id) -> ^Symbol {
 	sym := written_format_member(c, type)
-	if sym == nil {
-		return false
+	if sym == nil || format_meets_slot(c, sym, type) &&
+	   formatter_signature_ok(c, sym, type, c.runtime_types["Writer"], c.runtime_types["Options"]) {
+		return nil
 	}
-	if !format_meets_slot(c, sym, type) {
-		return true
-	}
-	writer, has_writer := c.runtime_types["Writer"]
-	options, has_options := c.runtime_types["Options"]
-	return has_writer && has_options && !formatter_signature_ok(c, sym, type, writer, options)
+	return sym
 }
 
 // The thunk passes the caller's own storage, so the receiver cannot be `move` or
-// `inout`, and nothing is given back.
+// `inout`, and nothing is given back. A writer or options not yet known
+// (`INVALID_TYPE`) matches any parameter.
 @(private = "file")
 formatter_signature_ok :: proc(c: ^Compiler, sym: ^Symbol, subject, writer, options: Type_Id) -> bool {
 	if sym.generic || !sym.has_receiver || (sym.receiver != .Borrow && sym.receiver != .Value) {
@@ -258,8 +262,9 @@ formatter_signature_ok :: proc(c: ^Compiler, sym: ^Symbol, subject, writer, opti
 	}
 	info := type_of(c, sym.proc_type)
 	if info == nil || info.convention != "" { return false }
-	return len(sym.params) == 3 && sym.result == INVALID_TYPE &&
-		sym.params[0] == subject && sym.params[1] == writer && sym.params[2] == options &&
+	return len(sym.params) == 3 && sym.result == INVALID_TYPE && sym.params[0] == subject &&
+		(writer == INVALID_TYPE || sym.params[1] == writer) &&
+		(options == INVALID_TYPE || sym.params[2] == options) &&
 		symbol_param_mode(c, sym, 1) == .Value && symbol_param_mode(c, sym, 2) == .Value
 }
 

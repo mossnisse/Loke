@@ -1,0 +1,94 @@
+// design.md "Switch ownership": a binding over a place names the payload where
+// the subject stores it, in compile-time evaluation too. An element of a fixed
+// array, a dynamic array, or a slice is such a place, and so is it for a
+// borrowed `foreach` (design.md "Borrowing iteration") and a union argument
+// expansion (design.md "Union argument expansion").
+package main;
+import "core:fmt";
+
+Value :: union { num: int, empty }
+
+fixed_match :: proc() -> bool {
+	slots := [1]Value{.num(1)};
+	switch (slots[0]) {
+	case .num(first):
+		switch (slots[0]) {
+		case .num(second): return &first == &second;
+		case .empty: return false;
+		}
+	case .empty: return false;
+	}
+}
+dynamic_match :: proc() -> bool {
+	slots := [dynamic]Value{.num(1)};
+	switch (slots[0]) {
+	case .num(first):
+		switch (slots[0]) {
+		case .num(second): return &first == &second;
+		case .empty: return false;
+		}
+	case .empty: return false;
+	}
+}
+slice_match :: proc() -> bool {
+	backing := [1]Value{.num(1)};
+	slots := backing[:];
+	switch (slots[0]) {
+	case .num(first):
+		switch (backing[0]) {
+		case .num(second): return &first == &second;
+		case .empty: return false;
+		}
+	case .empty: return false;
+	}
+}
+
+Pair :: struct { a: int, b: int }
+Wrapped :: union { pair: Pair }
+
+field_match :: proc() -> bool {
+	slots := [dynamic]Wrapped{.pair(Pair{1, 2})};
+	p := &slots[0];
+	switch (slots[0]) {
+	case .pair(a, b):
+		switch (p^) {
+		case .pair(c, d): return &b == &d && a == 1;
+		}
+	}
+}
+
+foreach_match :: proc() -> bool {
+	rows := [dynamic][dynamic]int{[dynamic]int{7, 8}};
+	p := &rows[0][1];
+	foreach (x in rows[0]) { if (&x == p) { return true; } }
+	return false;
+}
+
+// A boxed payload is the subject's own allocation, not a copy of it.
+Node :: struct { n: int }
+Held :: union { item: Box(Node) }
+Reader :: struct { source: ^Held }
+impl Reader {
+	read :: proc(self, item: ^Node) -> bool {
+		switch (self.source^) {
+		case .item(original): return &original^ == item;
+		}
+	}
+}
+expansion_match :: proc() -> bool {
+	held := [dynamic]Held{.item(box(Node{1}))};
+	reader := Reader{&held[0]};
+	return reader.read(..held[0]);
+}
+
+FIXED :: fixed_match();
+DYNAMIC :: dynamic_match();
+SLICE :: slice_match();
+FIELD :: field_match();
+FOREACH :: foreach_match();
+EXPANSION :: expansion_match();
+
+main :: proc() {
+	fmt.println(FIXED, DYNAMIC, SLICE, FIELD, FOREACH, EXPANSION);
+	fmt.println(fixed_match(), dynamic_match(), slice_match(), field_match(), foreach_match(), expansion_match());
+}

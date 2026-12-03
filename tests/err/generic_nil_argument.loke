@@ -1,14 +1,23 @@
 // `nil` gives a generic parameter nothing to infer, and says so at the call
-// rather than reporting `$T` unbound in an instance named `f(<invalid>)`.
+// rather than reporting `$T` unbound in an instance named `f(<invalid>)`. It
+// waits for another argument to bind `T`, so it is rejected only when none does,
+// or when a `$` parameter reads `T` before one does.
 package main;
 
 f :: proc(x: $T) -> T { return x; }
 g :: proc(x: ^$T) {}
 h :: proc(x: $T, y: T) {}
+two :: proc(a, b: $T) {}
+all :: proc(values: ..$T) {}
+pinned :: proc(x: $T, $fallback: T, y: $T) {}
 
 main :: proc() {
 	y := f(nil);
 	g(nil);
 	a: rawptr = nil;
 	h(a, nil); // `T` comes from `a`, so this `nil` converts
+	two(nil, a); // so does `T` here
+	two(nil, nil);
+	all(nil, nil);
+	pinned(nil, nil, a);
 }

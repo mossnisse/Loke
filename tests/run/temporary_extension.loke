@@ -73,6 +73,21 @@ header :: proc() {
 	fmt.println("after if");
 }
 
+views :: proc() {
+	// An element or field borrowed through a view or a pointer of a temporary
+	// lives in what that borrows: slicing, reslicing, a written view
+	// conversion, and `&`.
+	sliced := &([dynamic]Tracked{make(40)}[:])[0];
+	converted := &(([]Tracked)([dynamic]Tracked{make(41)}))[0];
+	resliced := &[dynamic]Tracked{make(42), make(43)}[:][1:][0];
+	pointed := &(&Pair{make(44), 0}).a;
+	fmt.println("views", sliced^.id, converted^.id, resliced^.id, pointed^.id);
+	first := Tracked{45};
+	element := &first;
+	element = &([dynamic]Tracked{make(46)}[:])[0];
+	fmt.println("end of views", element^.id);
+}
+
 Mode :: enum { narrow, wide }
 
 members :: proc() {
@@ -91,4 +106,5 @@ main :: proc() {
 	loop();
 	header();
 	members();
+	views();
 }

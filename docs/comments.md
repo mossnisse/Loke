@@ -3939,6 +3939,17 @@ that then fails on a missing symbol, far from the declaration. Bundled
 packages keep such bindings inside `when (LOKE_OS == .Windows)`, where they
 belong anyway.
 
+### A foreign global has no storage modifier
+
+A [foreign global](design.md#foreign-system) is storage the foreign side
+defines, so the declaration only names it. A `static` modifier would say
+nothing a foreign global does not already have. A `thread_local` one would
+need both sides to agree on the thread-local model, and a Windows DLL cannot
+export thread-local data at all; C libraries reach per-thread state through
+functions, as `errno` does. Rejecting both modifiers keeps a binding from
+promising storage the compiler would not lower; a binding that needs
+thread-local foreign data can call an accessor.
+
 ### A two-register record is one LLVM value
 
 On System V x86-64 a record of up to 16 bytes travels in one or two
@@ -4029,8 +4040,8 @@ with it, so a call to it is as unlikely through the dispatch as without one.
   statement began on, as a `where` clause's `{` does, so its `}` lines up with
   the `if`; a statement begun inside a block opened on the same line, as in
   `if (a) { if (b &&`, began at that block's depth. A literal's `{` on a
-  continued line indents from that line, as a `(` does. A file-scope `when` body stays at column zero when written there, as
-  `core/`'s long platform blocks are.
+  continued line indents from that line, as a `(` does. A file-scope `when` body, or its `else` body, stays at column zero when
+  written there, as `core/`'s long platform blocks are.
 - **Spacing between tokens** is one space after a comma, around `::`, `:=`,
   assignment, comparison, logical, range, and arrow operators, and none inside
   brackets, before `,`, `;`, `)`, and `]`, or after a prefix operator. An
@@ -4050,8 +4061,11 @@ It works on the real lexer's tokens rather than printing the syntax tree:
 keeping the author's breaks leaves nothing for a tree printer to decide, and a
 token stream cannot lose or reorder syntax. The parser still runs, so a file
 that does not parse is refused, and each result is lexed again and must hold
-the input's tokens exactly, or the formatter reports an internal error instead
-of writing. [tests/corpus_test.odin](../tests/corpus_test.odin) keeps `core/` and
+the input's tokens exactly, and parse, or the formatter reports an internal
+error instead of writing. Whitespace alone can decide a parse: a `parallel`
+block's `}` directly before `(` reads as a composite literal's call
+([Resolved ambiguities](grammar.md#resolved-ambiguities)), so the gap there is
+kept as written. [tests/corpus_test.odin](../tests/corpus_test.odin) keeps `core/` and
 `base/` formatted and formats every program corpus to a layout that formats to
 itself.
 

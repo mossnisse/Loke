@@ -22,3 +22,11 @@ padded indexed 6 7 0
 nested 1 2 3
 discarded 7
 hooked 8
+written range 0
+written range 1
+named range 2
+named range 3
+closed range a
+closed range b
+returned range 1
+returned range 0

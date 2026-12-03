@@ -1769,7 +1769,11 @@ eval_argument_slot :: proc(ev: ^Evaluator, symbol: ^Symbol, index: int, argument
 	info := type_of(ev.k.c, symbol.proc_type)
 	mode := param_mode_at(info, index)
 	slot: ^Eval_Value
-	if values != nil {
+	if values != nil && mode == .Inout {
+		// An evaluated `inout` argument points at the storage it names.
+		slot = values[index].target
+		assert(slot != nil, "an evaluated `inout` argument names no storage")
+	} else if values != nil {
 		copied := copy_value(ev, values[index]) or_return
 		slot = eval_slot(ev, copied) or_return
 	} else if mode == .Inout || (mode == .Borrow && argument != nil && expr_base(argument).addressable) {

@@ -1,0 +1,12 @@
+// design.md "Variadic parameters": `..` spreads only into a pack, so a `$`
+// parameter of a procedure without one does not take a spread's operand as its
+// constant, as an ordinary parameter does not.
+package main;
+
+count :: proc($n: int) -> int { return n; }
+scaled :: proc($n: int, x: int) -> int { return n * x; }
+
+main :: proc() {
+	_ = count(..7);
+	_ = scaled(..7, 1);
+}

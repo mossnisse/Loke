@@ -1,0 +1,101 @@
+package main; import "core:fmt";
+
+// A user iterator at compile time (design.md "Iteration protocol", "Compile-time
+// procedure evaluation"): `foreach` runs the checked `iter`, then `next` each
+// step. Every procedure runs twice from one body, folded into a constant and
+// called from `main`, and each line prints the pair.
+
+// Owned: `next` hands back the element itself.
+Cursor :: struct { at: int, end: int, step: int }
+impl Cursor {
+	next :: proc(self: inout Cursor) -> Option(int) {
+		if (self.at == self.end) { return .none; }
+		self.at += self.step;
+		return .some(self.at - self.step);
+	}
+}
+Counter :: struct { count: int }
+impl Counter {
+	Element :: int;
+	Iterator :: Cursor;
+	iter :: proc(self: ^) -> Cursor { return Cursor{self.count - 1, -1, -1}; }
+	iter_reverse :: proc(self) -> Cursor { return Cursor{0, self.count, 1}; }
+}
+sum :: proc() -> int {
+	total := 0;
+	foreach (n in Counter{3}) { total += n; }
+	return total;
+}
+
+// `reversed()` runs `iter_reverse`; `indexed()` numbers each step; `break` and
+// `continue` leave the step or the loop.
+adapted :: proc() -> int {
+	packed := 0;
+	foreach (n, i in Counter{4}.reversed().indexed()) { packed = packed * 100 + n * 10 + i; }
+	foreach (n in Counter{100}) {
+		if (n == 98) { continue; }
+		if (n < 96) { break; }
+		packed += n;
+	}
+	return packed;
+}
+
+// Borrowed: the binding is the element where the source stores it.
+Bag :: struct { items: [3]int }
+Bag_Reader :: struct { bag: ^Bag, at: int }
+impl Bag_Reader {
+	next :: proc(self: inout Bag_Reader) -> Option(^int) {
+		if (self.at == 3) { return .none; }
+		self.at += 1;
+		return .some(&self.bag^.items[self.at - 1]);
+	}
+}
+impl Bag {
+	Element :: int;
+	Iterator :: Bag_Reader;
+	iter :: proc(self: ^) -> Bag_Reader { return Bag_Reader{self, 0}; }
+}
+lent :: proc() -> bool {
+	bag := Bag{[3]int{4, 5, 6}};
+	p := &bag.items[1];
+	foreach (x in bag) { if (&x == p) { return x == 5; } }
+	return false;
+}
+
+// Mutable: each `&mut` binding writes the element it lends.
+Cells :: struct { cells: []mut int, at: int }
+impl Cells {
+	next :: proc(self: inout Cells) -> Option(^mut int) {
+		if (self.at >= self.cells.len()) { return .none; }
+		value := &mut self.cells[self.at];
+		self.at += 1;
+		return .some(value);
+	}
+}
+Grid :: struct { values: []mut int }
+impl Grid {
+	Element :: int;
+	Iterator :: Cells;
+	Mut_Iterator :: Cells;
+	iter :: proc(self) -> Cells { return {self.values, 0}; }
+	iter_mut :: proc(self) -> Cells { return {self.values, 0}; }
+}
+doubled :: proc() -> [3]int {
+	storage := [3]int{4, 5, 6};
+	grid := Grid{storage[mut :]};
+	foreach (&mut x in grid) { x *= 2; }
+	foreach (&mut x, i in grid.indexed()) { x += i; }
+	return storage;
+}
+
+SUM :: sum();
+ADAPTED :: adapted();
+LENT :: lent();
+DOUBLED :: doubled();
+
+main :: proc() {
+	fmt.println(SUM, sum());
+	fmt.println(ADAPTED, adapted());
+	fmt.println(LENT, lent());
+	fmt.println(DOUBLED, doubled());
+}

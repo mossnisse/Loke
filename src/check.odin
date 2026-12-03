@@ -87,9 +87,9 @@ Body_Context :: struct {
 	// Runtime loops around a static expansion, which resets `loop_depth`; its
 	// body still runs on each of their iterations.
 	expanded_in_loops: int,
-	// The static expansion being checked has a `break` or `continue` of its
-	// own, already reported once on its written body (L0455).
-	branches_reported: bool,
+	// Inside a static expansion, where a `break` or `continue` outside every
+	// loop targets it: the locations already reported (L0455).
+	expansion_branches: ^map[Span]bool,
 	in_defer:          bool,
 	// The place whose address a `rawptr(&place)` conversion is taking, which
 	// is not an access to a synchronized field on its chain (design.md
@@ -1563,6 +1563,10 @@ check_decl_inner :: proc(k: ^Checker, d: ^Decl) {
 	if only != INVALID_SYMBOL && symbol_is_generic(k, only) {
 		return
 	}
+	if d.kind == .Var && d.in_foreign_block {
+		check_foreign_global(k, d)
+		return
+	}
 	if literal := decl_proc_literal(d); literal != nil {
 		check_proc(k, d, literal)
 		return
@@ -1896,7 +1900,6 @@ require_static_initializer :: proc(k: ^Checker, d: ^Decl, value: Expr) -> bool {
 	return evaluated
 }
 
-@(private = "file")
 assign_symbol_types :: proc(c: ^Compiler, d: ^Decl, type: Type_Id) {
 	for symbol_id in d.symbols {
 		if sym := symbol_of(c, symbol_id); sym != nil {
@@ -1913,10 +1916,8 @@ check_proc :: proc(k: ^Checker, d: ^Decl, literal: ^Expr_Proc) {
 		errorf(k.c, d.span, "L0312", "a procedure declaration binds exactly one name")
 	}
 	// Checked by `check_foreign_block`.
-	if len(d.symbols) == 1 {
-		if sym := symbol_of(k.c, d.symbols[0]); sym != nil && sym.is_foreign {
-			return
-		}
+	if d.in_foreign_block {
+		return
 	}
 	if !proc_shape_ok(k, literal, is_value = false) {
 		return

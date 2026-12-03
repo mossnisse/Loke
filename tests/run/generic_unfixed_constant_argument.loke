@@ -1,7 +1,8 @@
 // design.md "Procedures with inferred generic parameters": an unfixed constant
 // filling a `$T` parameter leaves `T` to the typed arguments and converts to
-// what they bind, whichever is written first. Constants alone bind their
-// default type, a floating one deciding it over an integer.
+// what they bind, whichever is written first, even across a `$` parameter whose
+// type does not read `T`. Constants alone bind their default type, a floating
+// one deciding it over an integer. `nil` binds nothing and converts the same way.
 package main;
 import "core:fmt";
 import "core:math";
@@ -10,6 +11,14 @@ same :: proc(a, b: $T) -> T { return b; }
 // A `$` parameter reads `T` as bound so far, so the constant before it binds.
 pinned :: proc(x: $T, $fallback: T) -> T { return x + fallback; }
 last :: proc(values: ..$T) -> T { return values[values.len() - 1]; }
+// `$flag` reads no `T`, so `T` is still open for `b`; `$scale`'s default reads it.
+flagged :: proc(a: $T, $flag: bool, b: $T, $scale: T = 2) -> T {
+	if (flag) {
+		return a + b * scale;
+	}
+	return a;
+}
+equal :: proc(a, b: $T) -> bool { return a == b; }
 Meters :: distinct f64;
 
 main :: proc() {
@@ -35,4 +44,11 @@ main :: proc() {
 	static_assert(type_of(last(1, 2.5)) == f64);
 	fmt.println(last(1, x), last(x, 1), last(1, 2), last(2.5, 1));
 	fmt.println(pinned(1, 2));
+
+	static_assert(type_of(flagged(1, true, x)) == f64);
+	fmt.println(flagged(1, true, x), flagged(x, false, 1), flagged(1, true, 2));
+
+	p: rawptr = nil;
+	static_assert(type_of(last(nil, p, nil)) == rawptr);
+	fmt.println(equal(p, nil), equal(nil, p), last(nil, p, nil) == nil);
 }

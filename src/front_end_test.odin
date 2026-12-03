@@ -1155,6 +1155,9 @@ main :: proc() {
   y;
   }
   }
+  parallel {} (f)();
+  parallel (x) {}  (f)();
+  proc() {} ();
 }
 
 rt :: proc "c"(code: i32) -> ! ---;
@@ -1214,6 +1217,17 @@ g :: proc() {}
 
 @(a) c :: 1 +
 2;
+
+when (A) {
+B :: 1;
+}
+else {
+C :: 2;
+}
+h :: proc() {
+} H :: struct {
+x: int,
+}
 `
 	want := `package main;
 
@@ -1282,6 +1296,9 @@ main :: proc() {
 			y;
 		}
 	}
+	parallel {} (f)();
+	parallel (x) {}  (f)();
+	proc() {}();
 }
 
 rt :: proc "c" (code: i32) -> ! ---;
@@ -1341,6 +1358,17 @@ g :: proc() {}
 
 @(a) c :: 1 +
 	2;
+
+when (A) {
+B :: 1;
+}
+else {
+C :: 2;
+}
+h :: proc() {
+} H :: struct {
+	x: int,
+}
 `
 	for text, pass in ([]string{input, want}) {
 		c := test_compiler(text)

@@ -45,10 +45,7 @@ extends_into_local :: proc(c: ^Compiler, id: Symbol_Id) -> bool {
 }
 
 // The value a local receives: an implicit view conversion borrows the value it
-// converts, and `&`, `&mut`, and slicing borrow their operand. Reslicing a view
-// borrows what the view does, so the path goes on through it. Calls end it,
-// except an explicit `dyn proc` conversion, which is the implicit one written
-// out (design.md "Borrowed callable views").
+// converts; otherwise the value borrows what its own expression does.
 @(private = "file")
 mark_extending_path :: proc(c: ^Compiler, value: Expr) {
 	base := expr_base(value)
@@ -56,8 +53,19 @@ mark_extending_path :: proc(c: ^Compiler, value: Expr) {
 		return
 	}
 	if base.erased_from != INVALID_TYPE || base.view_from != INVALID_TYPE {
-		mark_borrowed_temporary(value)
+		mark_borrowed_temporary(c, value)
+	} else {
+		mark_borrows_of(c, value)
 	}
+}
+
+// What a value's expression borrows, before any implicit conversion: `&`,
+// `&mut`, and slicing borrow their operand, and reslicing a view borrows what
+// the view does, so the path goes on through it. Calls end it, except an
+// explicit view or `dyn proc` conversion, which is the implicit one written out
+// (design.md "Borrowed callable views").
+@(private = "file")
+mark_borrows_of :: proc(c: ^Compiler, value: Expr) {
 	if operand, viewing := explicit_view_operand(value); viewing {
 		mark_extending_path(c, operand)
 		return
@@ -65,7 +73,7 @@ mark_extending_path :: proc(c: ^Compiler, value: Expr) {
 	#partial switch v in value {
 	case ^Expr_Unary:
 		if v.op == .Amp {
-			mark_borrowed_temporary(v.operand)
+			mark_borrowed_temporary(c, v.operand)
 		}
 	case ^Expr_Slice:
 		if v.resolution.kind == .User_Operator {
@@ -75,40 +83,49 @@ mark_extending_path :: proc(c: ^Compiler, value: Expr) {
 		case .Slice, .String_View:
 			mark_extending_path(c, v.operand)
 		case:
-			mark_borrowed_temporary(v.operand)
+			mark_borrowed_temporary(c, v.operand)
 		}
 	}
 }
 
 // The operand of an explicit view or `dyn proc` conversion, through identity conversions.
 explicit_view_operand :: proc(value: Expr) -> (Expr, bool) {
-	call, is_call := value.(^Expr_Call)
-	if !is_call || len(call.bound) != 1 || call.bound[0] == nil {
-		return nil, false
-	}
-	if _, conversion := call.operation.(Call_Conversion); !conversion {
-		return nil, false
-	}
-	operand := call.bound[0]
-	base := expr_base(operand)
-	if base == nil {
-		return nil, false
-	}
-	if base.erased_from == INVALID_TYPE && base.view_from == INVALID_TYPE {
+	node := value
+	for {
+		call, is_call := node.(^Expr_Call)
+		if !is_call || len(call.bound) != 1 || call.bound[0] == nil {
+			return nil, false
+		}
+		if _, conversion := call.operation.(Call_Conversion); !conversion {
+			return nil, false
+		}
+		operand := call.bound[0]
+		base := expr_base(operand)
+		if base == nil {
+			return nil, false
+		}
+		if base.erased_from != INVALID_TYPE || base.view_from != INVALID_TYPE {
+			return operand, true
+		}
 		if base.type != call.type {
 			return nil, false
 		}
-		return explicit_view_operand(operand)
+		node = operand
 	}
-	return operand, true
 }
 
-// A borrowed value and the projections leading to the temporary holding it.
+// A borrowed value and the projections leading to the value holding it. When
+// that value is itself a borrow, a view or a pointer, the borrowed part lives in
+// what it borrows, so the path goes on there: `&[dynamic]int{7}[:][0]` extends
+// the dynamic array (design.md "Temporaries and procedure boundaries").
 @(private = "file")
-mark_borrowed_temporary :: proc(value: Expr) {
+mark_borrowed_temporary :: proc(c: ^Compiler, value: Expr) {
+	whole := value
 	for node := value; node != nil; node = part_of(node) {
 		expr_base(node).extended = true
+		whole = node
 	}
+	mark_borrows_of(c, whole)
 }
 
 // The value `e` is a part of, in whose storage it is, or nil for a whole value:

@@ -37,3 +37,11 @@ member `s` of `Late` is a managed `string`
 L0619
 a variadic `..T` is a slice, which has no C form
 @35:8
+
+L0618
+an empty string names no calling convention
+@38:20
+
+L0618
+an empty string names no calling convention
+@39:20

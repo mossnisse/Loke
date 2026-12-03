@@ -1,0 +1,21 @@
+package main;
+
+// standard-library.md "Printed forms": a `format`'s shape is checked in every
+// program, not only in one that imports `core:fmt`; its writer and options are
+// checked once there is a `core:fmt` to name them.
+
+Item :: struct { v: int }
+impl Item {
+	// A result the protocol has nowhere to put, and no writer or options.
+	format :: proc(self) -> int { return 7; }
+}
+
+Writer :: struct {}
+Options :: struct {}
+Lookalike :: struct { v: int }
+impl Lookalike {
+	// The right shape, which only `core:fmt`'s own types could fault.
+	format :: proc(self, w: Writer, o: Options) {}
+}
+
+main :: proc() {}

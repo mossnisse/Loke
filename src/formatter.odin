@@ -63,24 +63,44 @@ format_source :: proc(c: ^Compiler, file: u32) -> (string, bool) {
 	if c.error_count > errors {
 		return "", false
 	}
-	text := c.sources[file].text
-	formatted := layout(text, tokens, c.sources[file].comments[:])
-
-	// The guarantee, checked rather than assumed: the same tokens, in order.
-	// The parser retagged contextual keywords and keyword member names, so a
-	// token is compared by its text; the same text lexes to the same kind.
-	again := lex_text(formatted)
-	defer delete(again)
-	same := len(again) == len(tokens)
-	for index := 0; same && index < len(tokens); index += 1 {
-		a, b := tokens[index], again[index]
-		same = text[a.lo:a.hi] == formatted[b.lo:b.hi]
-	}
-	if !same {
-		errorf(c, Span{file = file}, "L0405", "internal formatter error: formatting would change this file's tokens")
+	formatted := layout(c.sources[file].text, tokens, c.sources[file].comments[:])
+	if !reads_alike(c, file, tokens, formatted) {
+		delete(formatted)
+		errorf(c, Span{file = file}, "L0405", "internal formatter error: formatting would change how this file reads")
 		return "", false
 	}
 	return formatted, true
+}
+
+// The guarantee, checked rather than assumed: `formatted` holds the same tokens
+// as `file`, in order, and still parses, which whitespace between two tokens
+// can decide (grammar.md "Resolved ambiguities"). Leaves no diagnostic of its
+// own.
+@(private = "file")
+reads_alike :: proc(c: ^Compiler, file: u32, tokens: []Token, formatted: string) -> bool {
+	mark, errors := len(c.diagnostics), c.error_count
+	defer truncate_diagnostics(c, mark)
+	again, added := add_loaded_source(c, c.sources[file].path, transmute([]u8)strings.clone(formatted))
+	if !added {
+		return false
+	}
+	again_tokens := lex(c, again)
+	defer delete(again_tokens)
+	// The parser retagged contextual keywords and keyword member names, so a
+	// token is compared by its text; the same text lexes to the same kind.
+	text := c.sources[file].text
+	if len(again_tokens) != len(tokens) {
+		return false
+	}
+	for a, index in tokens {
+		b := again_tokens[index]
+		if text[a.lo:a.hi] != formatted[b.lo:b.hi] {
+			return false
+		}
+	}
+	ast := parse(c, again, again_tokens)
+	destroy_ast(&ast)
+	return c.error_count == errors
 }
 
 // The clause a line may be in the middle of: a comma leaves a `where` clause
@@ -106,6 +126,9 @@ Open :: struct {
 	statements: bool,
 	// The clause the bracket opened in, which goes on when it closes.
 	clause: Clause,
+	// The token before it, or for a `{` after a parenthesized header, the one
+	// before the header: `.When` for both braces of `when (a) {} else when (b) {`.
+	follows: Token_Kind,
 }
 
 @(private = "file")
@@ -121,8 +144,6 @@ Layout :: struct {
 	last_line:  int,
 	// Recognizes the operator spelled `[]=`.
 	before_last: Token_Kind,
-	// The first token of the last line that had one.
-	line_first: Token,
 	// Whether `last` is a postfix `^` or `?`, which ends an operand, and
 	// whether it is an operator used as binary rather than prefix, and written
 	// tight (`written_tight`).
@@ -143,8 +164,8 @@ Layout :: struct {
 	// it belongs to that statement, and a `{` indents from there, as after
 	// `if (a &&` and `b) {` or a result list after `b: int) -> (`.
 	resumed:    int,
-	// For each token, whether it is a `{` holding statements.
-	statements: []bool,
+	// The bracket `last` closed, when it closed one.
+	closed:     Open,
 }
 
 @(private = "file")
@@ -156,10 +177,10 @@ layout :: proc(text: string, tokens: []Token, comments: []Span) -> string {
 		opens   = make([dynamic]Open),
 		last    = Token{kind = .EOF},
 		resumed = -1,
-		statements = statement_braces(tokens),
 	}
 	defer delete(l.opens)
-	defer delete(l.statements)
+	statements := statement_braces(tokens)
+	defer delete(statements)
 	previous_hi: u32 = 0
 	next_comment := 0
 	for token, index in tokens {
@@ -191,7 +212,7 @@ layout :: proc(text: string, tokens: []Token, comments: []Span) -> string {
 		case:
 			strings.write_string(&l.out, gap)
 		}
-		write_token(&l, token, l.statements[index])
+		write_token(&l, token, statements[index])
 		previous_hi = token.hi
 	}
 	strings.write_string(&l.out, l.newline)
@@ -287,9 +308,6 @@ statement_braces :: proc(tokens: []Token) -> []bool {
 
 @(private = "file")
 write_token :: proc(l: ^Layout, token: Token, statements: bool) {
-	if l.last_line != l.line || l.last.kind == .EOF {
-		l.line_first = token
-	}
 	finishes := false
 	#partial switch token.kind {
 	case .Where:
@@ -323,18 +341,23 @@ write_token :: proc(l: ^Layout, token: Token, statements: bool) {
 		// from its own line.
 		block := token.kind == .Lbrace && (statements || l.clause == .Where || l.resumed >= 0)
 		inner := together ? top.inner : block ? from + 1 : l.indent + 1
-		if token.kind == .Lbrace && len(l.opens) == 0 && flat_when(l, token) {
+		follows := l.last.kind
+		if token.kind == .Lbrace && follows == .Rparen {
+			follows = l.closed.follows
+		}
+		if token.kind == .Lbrace && len(l.opens) == 0 && (follows == .When || follows == .Else) && flat_body(l, token) {
 			inner = 0
 		}
 		// A `{` ends the `where` clause it follows.
 		outer := token.kind == .Lbrace && l.clause == .Where ? Clause.None : l.clause
 		append(&l.opens, Open{
 			kind = token.kind, inner = inner, line = l.line, from = from,
-			attribute = l.last.kind == .At, statements = statements, clause = outer,
+			attribute = l.last.kind == .At, statements = statements, clause = outer, follows = follows,
 		})
 		l.clause = .None
 	case .Rparen, .Rbracket, .Rbrace:
 		open := pop(&l.opens)
+		l.closed = open
 		finishes = open.attribute
 		l.clause = open.clause
 		if open.line < l.line && (l.resumed < 0 || open.from < l.resumed) {
@@ -350,14 +373,11 @@ write_token :: proc(l: ^Layout, token: Token, statements: bool) {
 	l.last, l.last_line, l.last_finishes = token, l.line, finishes
 }
 
-// A file-scope `when` body, or its `else`, keeps its contents at column zero
-// when the author wrote its first line there, as `core/`'s long platform
-// blocks do.
+// Whether the author wrote the first line after `brace` at column zero, as
+// `core/`'s long file-scope `when` bodies and their `else` are, which keep
+// their contents there.
 @(private = "file")
-flat_when :: proc(l: ^Layout, brace: Token) -> bool {
-	if l.line_first.kind != .When && l.line_first.kind != .Rbrace {
-		return false
-	}
+flat_body :: proc(l: ^Layout, brace: Token) -> bool {
 	at := int(brace.hi)
 	for at < len(l.text) && strings.is_space(rune(l.text[at])) {
 		at += 1
@@ -482,6 +502,11 @@ spacing :: proc(l: ^Layout, next: Token, written: string) -> string {
 			return "" // the operator spelled `[]=`
 		}
 	case .Lparen, .Lbracket:
+		// A `parallel` block ends at its `}`, which a `(` directly after would
+		// make a composite literal's call (grammar.md "Resolved ambiguities").
+		if last == .Rbrace && l.closed.follows == .Parallel {
+			return written
+		}
 		// A string before `(` is a calling convention: `proc "c" (`.
 		if spaced_keyword(last) || (next.kind == .Lparen && (last == .String || last == .Raw_String)) {
 			return at_least_one

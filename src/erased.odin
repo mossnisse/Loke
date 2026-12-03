@@ -118,7 +118,7 @@ pass_variadic_element :: proc(k: ^Checker, e: Expr, element: Type_Id, prechecked
 	concrete := base.type
 	// standard-library.md "Printed forms": a `format` that cannot serve printing
 	// is reported once, at its declaration (L0572), not at each print.
-	if !(dyn_views_printing(k.c, element) && format_misdeclared(k.c, concrete)) &&
+	if !(dyn_views_printing(k.c, element) && misdeclared_format(k.c, concrete) != nil) &&
 	   dyn_view_witness(k, concrete, element, base.span) == nil {
 		return e, false
 	}

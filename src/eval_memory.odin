@@ -12,13 +12,15 @@ import "core:math/bits"
 import "core:mem"
 import "core:mem/virtual"
 
-// A larger payload comes from the system heap, so its storage never waits on a
-// request of the same size.
+// A larger payload than `EVAL_SMALL_LIMIT` comes from the system heap, so its
+// storage never waits on a request of the same size.
 @(private = "file")
-EVAL_SMALL_LIMIT :: 32 * 1024
-// Sixteen classes 16 bytes apart up to 256, then four per doubling to
+EVAL_SMALL_SHIFT :: 15
+@(private = "file")
+EVAL_SMALL_LIMIT :: 1 << EVAL_SMALL_SHIFT
+// Sixteen classes 16 bytes apart up to 256 (2^8), then four per doubling to
 // `EVAL_SMALL_LIMIT`, each at most a quarter larger than the request.
-EVAL_CLASSES :: 16 + 4 * 7
+EVAL_CLASSES :: 16 + 4 * (EVAL_SMALL_SHIFT - 8)
 // Payload alignments 16, 32, and 64 each have their own lists. Maps ask for 64.
 EVAL_ALIGNMENTS :: 3
 
@@ -79,10 +81,14 @@ eval_allocator_proc :: proc(
 	case .Alloc, .Alloc_Non_Zeroed:
 		return eval_block_alloc(storage, size, alignment, mode == .Alloc)
 	case .Resize, .Resize_Non_Zeroed:
-		// The allocator contract makes resizing nothing an allocation, and
-		// freeing nothing a no-op.
+		// The allocator contract makes resizing nothing an allocation, resizing
+		// to nothing a release, and freeing nothing a no-op.
 		if old_memory == nil {
 			return eval_block_alloc(storage, size, alignment, mode == .Resize)
+		}
+		if size == 0 {
+			eval_block_free(storage, old_memory)
+			return nil, nil
 		}
 		return eval_block_resize(storage, old_memory, old_size, size, alignment, mode == .Resize)
 	case .Free:
@@ -205,17 +211,24 @@ eval_block_free :: proc(storage: ^Eval_Storage, payload: rawptr) {
 	mem.free(link, runtime.heap_allocator())
 }
 
-// Growth within a class stays in place and costs nothing.
+// Growth within a class stays in place and costs nothing. A shrink the budget
+// cannot afford to copy keeps its block and its charge, which `bi_settle` may
+// ask for when it gives back spare digits.
 @(private = "file")
 eval_block_resize :: proc(
 	storage: ^Eval_Storage, old_memory: rawptr, old_size, size, alignment: int, zeroed: bool,
 ) -> ([]u8, mem.Allocator_Error) {
 	header := eval_header(old_memory)
 	assert(header.state == EVAL_BLOCK_LIVE, "compile-time storage resized after its release")
+	if size < 0 {
+		return eval_out_of_memory(storage)
+	}
 	kept := min(old_size, size)
 	old := ([^]u8)(old_memory)
+	shape := eval_shape(size, alignment)
+	fits := size <= header.capacity && alignment <= int(header.pad)
 	result: []u8
-	if size >= 0 && eval_shape(size, alignment) == header^ {
+	if shape == header^ || fits && int(shape.pad) + shape.capacity > EVAL_MAX_MEMORY - storage.bytes {
 		result = old[:size]
 	} else {
 		err: mem.Allocator_Error

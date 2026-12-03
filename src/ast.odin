@@ -1297,6 +1297,8 @@ Decl :: struct {
 	value_clones:  []bool,
 	destructure:   Destructure,
 	top_level:     bool,
+	// A member of a foreign block (design.md "Foreign system").
+	in_foreign_block: bool,
 	// Separate, since the evaluator may need a body before its checking phase.
 	sig_state:     Check_State,
 	check_state:   Check_State,

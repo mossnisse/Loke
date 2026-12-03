@@ -212,7 +212,7 @@ Delegate_Decl = Attributes? "delegate" "(" Operator_Symbol ("," Operator_Symbol)
 ```
 
 A `Foreign_Decl` is a procedure constant whose body is `---` or a variable with
-no initializer, `x: T;`. The checker enforces both forms (see
+no initializer or storage modifier, `x: T;`. The checker enforces both forms (see
 [design.md](design.md#foreign-system)).
 
 An `Impl_Member` is reached through its type, so a `Declaration` there may be

@@ -1,3 +1,9 @@
 L0341
-@8:10
-a user iterator has no compile-time meaning yet
+@8:11
+a built-in iterator has no compile-time meaning yet
+L0593
+@9:9
+a map cannot be iterated at compile time: its iteration order is unspecified
+L0341
+@10:9
+an iterator that lends part of its element has no compile-time meaning yet

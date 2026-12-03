@@ -1,13 +1,18 @@
 package main; import "core:fmt";
 
 // design.md "Static `foreach` expansion": compile-time arrays and slices qualify,
-// written or named, with `indexed()` and `reversed()`. design.md "Destructuring":
-// a padding field fills no binding, and a binding reads the field it names.
+// written or named, with `indexed()` and `reversed()`, and so do ranges
+// (design.md "Ranges"). design.md "Destructuring": a padding field fills no
+// binding, and a binding reads the field it names.
 
 ARR :: [3]int{1, 2, 3};
 VIEW :: ARR[:];
 SLICE :: []int{4, 5};
 EMPTY :: []int{};
+HALF_OPEN :: 2 ..< 4;
+CLOSED :: 'a' ..= 'b';
+NONE :: 5 ..< 5;
+up_to :: proc(n: int) -> Range(int) { return 0 ..= n; }
 
 Padded :: struct { a: int, _: [4]u8, b: int }
 PADDED :: [1]Padded{{a = 6, b = 7}};
@@ -41,4 +46,10 @@ main :: proc() {
 	foreach ($_, $b in PADDED) { fmt.println("discarded", b); }
 
 	foreach ($held in HELD) { fmt.println("hooked", held.id); }
+
+	foreach ($i in 0 ..< 2) { fmt.println("written range", i); }
+	foreach ($i in HALF_OPEN) { static_assert(i >= 2); fmt.println("named range", i); }
+	foreach ($c in CLOSED) { fmt.println("closed range", c); }
+	foreach ($i in NONE) { fmt.println("empty range", i); }
+	foreach ($i in up_to(1).reversed()) { fmt.println("returned range", i); }
 }

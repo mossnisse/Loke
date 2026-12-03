@@ -470,7 +470,8 @@ types](#foreign-abi-safe-types)).
 
 Most runtime types have a zero value, written `{}`. File-scope, `static`, and
 `thread_local` declarations without initializers receive that value before the
-program runs. A lexical local without an initializer starts dead and must be
+program runs; a [foreign global](#foreign-system) gets its contents from its
+foreign definition instead. A lexical local without an initializer starts dead and must be
 fully assigned before use; see [Variable declarations](#variable-declarations).
 `x: T = ---;` also starts dead, but disables those checks.
 
@@ -2863,8 +2864,8 @@ Loke has three calling conventions:
 
 - `loke`: the default convention for a Loke procedure; see [Parameter semantics
   and ABI lowering](#parameter-semantics-and-abi-lowering). A signature has it
-  by writing no convention; it has no string of its own, so `proc "loke"` is an
-  error.
+  by writing no convention; it has no string of its own, so `proc "loke"` and
+  `proc ""` are errors.
 - `c`, written `proc "c"`: the target C ABI's default calling convention.
 - `stdcall`, written `proc "stdcall"`: the Microsoft stdcall convention on
   targets that support it. Windows x64 does, where it is the same convention as
@@ -5525,7 +5526,7 @@ signature and result are runtime-representable:
 hash_name :: proc(text: string_view) -> u64 {
 	hash: u64 = 14695981039346656037;
 	foreach (b in text.bytes()) {   // bytes, not runes: string iteration yields code points
-		hash = (hash ~ u64(b))*1099511628211;
+		hash = (hash ~ u64(b)) *% 1099511628211;  // wraps, as FNV-1a does
 	}
 	return hash;
 }
@@ -11152,6 +11153,10 @@ foreign lib {
 	x: i32;
 }
 ```
+
+The foreign definition supplies the variable's storage and initial contents, so
+its declaration has no initializer and no `static` or `thread_local` modifier,
+and its type needs no [zero value](#zero-values).
 
 Foreign procedure declarations have the `c` calling convention by default unless
 specified otherwise. Because a foreign procedure has no Loke body, its

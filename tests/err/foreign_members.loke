@@ -53,3 +53,17 @@ foreign libc {
 }
 
 main :: proc() { }
+
+foreign libc {
+	// A written empty convention is not the block's default.
+	empty_convention :: proc "" () -> i32 ---;
+
+	// The foreign definition decides the storage, so a modifier would be ignored.
+	per_thread: thread_local i32;
+	per_process: static i32;
+
+	// Its contents come from that definition too: no zero value is needed.
+	never_null: ^i32;
+}
+
+read_globals :: proc() -> i32 { return per_thread + per_process + never_null^; }

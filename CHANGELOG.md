@@ -307,6 +307,27 @@ checklist.
   `(dyn View)(p)` does. These are now `L0501` and `L0464`. Upgrade by writing `move(x)`, or
   `x.clone()` for a copy, and by passing the pointer plainly.
 
+- `proc ""` is `L0618` ([Calling conventions](docs/design.md#calling-conventions)). An empty
+  calling convention was taken as none: a foreign block's member silently got the block's
+  default, and elsewhere Loke's. Upgrade by deleting the string for Loke's convention, or by
+  writing `"c"`, which a foreign member inherited.
+- A [foreign global](docs/design.md#foreign-system) declared `static` or `thread_local` is
+  `L0625`. The modifier was ignored: a `thread_local` binding read an ordinary `external global`.
+  Upgrade by deleting the modifier, and by reaching thread-local foreign data through an accessor
+  procedure the foreign library provides.
+- An inherent `format` whose shape cannot serve printing, such as one with a result, without
+  the writer and options parameters, or with a `move` or `inout` receiver, is `L0572` in every
+  program, not only one that includes `core:fmt`
+  ([Printed forms](docs/standard-library.md#printed-forms)). Upgrade by giving it the signature
+  `proc(self, w: fmt.Writer, o: fmt.Options)`, or by renaming a method not meant for printing.
+- A `$` parameter takes no spread ([Variadic parameters](docs/design.md#variadic-parameters)).
+  With `count :: proc($n: int)`, `count(..7)` bound `n` to 7; it is now `L0392`, as a spread
+  into another parameter of a generic procedure is. Upgrade by dropping the `..`.
+- A static `foreach` header fits its destructuring to the element type even when the iterable
+  is empty ([Destructuring](docs/design.md#destructuring)). `foreach ($a, $b in [0]int{}) {}`
+  compiled, though the same header over `[1]int{7}` is `L0454`; it is now `L0454` too. Upgrade
+  by writing a header the element type fits, or by removing the loop.
+
 ### Added
 
 - Linux x86-64 is a target: `lokec` built on Linux makes executables, test builds and ELF
@@ -851,6 +872,39 @@ checklist.
 
 ### Fixed
 
+- Compile-time evaluation runs a `foreach` over a user iterator
+  ([Iteration protocol](docs/design.md#iteration-protocol)): `iter`, then `next` each step, for
+  owned, borrowed, and `^mut` elements, with `reversed()` and `indexed()`. It stopped with
+  `L0341`. A traversal of a map's `keys()` or `values()` is refused as the map's own is, `L0593`.
+- A compile-time `switch`, borrowed `foreach`, or union argument expansion over an element of a
+  dynamic array or a slice binds the payload where it is stored, as at run time
+  ([Switch ownership](docs/design.md#switch-ownership)); it bound a copy.
+- A static `foreach` expands a range given by name, such as `R :: 2 ..< 4`, as it does a
+  written one ([Static `foreach` expansion](docs/design.md#static-foreach-expansion)); it was
+  `L0454`. A `break` or `continue` in a `when` branch of its body is `L0455` only where an
+  expansion selects that branch, so `when (false) { break; }` there compiles.
+- A local that borrows an element or field through a borrow of a temporary keeps the temporary
+  until its block ends, as a direct borrow does
+  ([Temporaries and procedure boundaries](docs/design.md#temporaries-and-procedure-boundaries)).
+  `p := &([dynamic]int{7}[:])[0]`, `&(([]int)([dynamic]int{7}))[0]`, and `&(&Pair{..}).a` were
+  `L0513` where `p` was used.
+- A [foreign global](docs/design.md#foreign-system) whose type has no zero value, such as
+  `foreign lib { p: ^i32; }`, can be read; reading it was `L0424`.
+- `lokec -api` writes the calling convention a foreign block gives its members as checked, so a
+  block written ``@(default_calling_convention = `c`)`` no longer fails with `L0405`.
+- Printing a `dyn` view whose interface has a `format` slot not of `fmt.Formattable`'s shape
+  prints the type's name, as [Printed forms](docs/standard-library.md#printed-forms) says; it
+  was `L0444`.
+- `-fmt` no longer joins a `parallel` block's `}` to a following `(`, which made
+  `parallel {} (f)();` unparsable, and it refuses, with `L0405`, any result that does not parse.
+  It keeps a file-scope `when`'s `else` body flat when the `else` starts its own line, and indents
+  the fields of a struct declared after a procedure's `}` on the same line.
+- An unfixed constant filling a `$T` parameter no longer fixes `T` at a later `$` parameter
+  whose type does not name `T`
+  ([Procedures with inferred generic parameters](docs/design.md#procedures-with-inferred-generic-parameters)):
+  with `sample :: proc(a: $T, $flag: bool, b: $T)` and `x: f64`, `sample(0, true, x)` compiles.
+  `nil` filling `$T` binds nothing and converts to what another argument binds, so with
+  `same :: proc(a, b: $T)` and `p: rawptr`, `same(p, nil)` and `same(nil, p)` compile.
 - Compile-time evaluation matches the run for three map and range operations
   ([Compile-time procedure evaluation](docs/design.md#compile-time-procedure-evaluation)).
   `m[key]` reads the map after `key` runs, so a key expression that inserts into `m` finds the

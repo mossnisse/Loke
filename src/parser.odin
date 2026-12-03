@@ -3371,9 +3371,17 @@ parse_proc :: proc(p: ^Parser) -> Expr {
 
 	convention := ""
 	if at(p, .String) {
-		// Calling conventions are quoted bare words.
-		raw := text_of(p, advance(p))
+		// Calling conventions are quoted bare words. design.md "Calling
+		// conventions": Loke's has no string, so an empty one is no omission.
+		token := advance(p)
+		raw := text_of(p, token)
 		convention = raw[1:len(raw) - 1]
+		if convention == "" {
+			parse_error(
+				p, span_of(p, token), "L0618", "not a calling convention",
+				"an empty string names no calling convention; write `\"c\"`, or none for Loke's",
+			)
+		}
 	}
 
 	params, params_ok := parse_parameter_list(p)

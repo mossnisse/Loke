@@ -5,7 +5,6 @@ package lokec
 
 import "base:runtime"
 import "core:fmt"
-import "core:mem"
 import "core:reflect"
 import "core:slice"
 import "core:strings"
@@ -1022,10 +1021,11 @@ generic_template_of_callee :: proc(k: ^Checker, callee: Expr, kinds: bit_set[Gen
 
 // -------------------------------------------------------------- cache key --
 
-// Most requests find their key, so a lookup keeps nothing of it (`cached_instance`);
-// only an insertion builds one to keep.
-instance_key :: proc(c: ^Compiler, template: Symbol_Id, bindings: []Generic_Binding, allocator: mem.Allocator) -> string {
-	b := strings.builder_make(allocator)
+// In the temp allocator, read under a guard: a key is kept only once an entry is
+// inserted under it (`cached_or_key`).
+@(private = "file")
+instance_key :: proc(c: ^Compiler, template: Symbol_Id, bindings: []Generic_Binding) -> string {
+	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "%d", u32(template))
 	for binding in bindings {
 		// The name keeps two orders of the same arguments apart.
@@ -1035,14 +1035,23 @@ instance_key :: proc(c: ^Compiler, template: Symbol_Id, bindings: []Generic_Bind
 	return strings.to_string(b)
 }
 
+// The instance for these arguments, if one exists, for a query that makes none.
 cached_instance :: proc(c: ^Compiler, template: Symbol_Id, bindings: []Generic_Binding) -> (^Instance, bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	return c.instances[instance_key(c, template, bindings, context.temp_allocator)]
+	return c.instances[instance_key(c, template, bindings)]
 }
 
-cached_alias_expansion :: proc(c: ^Compiler, template: Symbol_Id, bindings: []Generic_Binding) -> (Type_Id, bool) {
+// The entry `cache` holds for these arguments, or on a miss the key to insert
+// one under. Most requests find theirs, so a hit keeps nothing of its key.
+cached_or_key :: proc(
+	c: ^Compiler, cache: map[string]$V, template: Symbol_Id, bindings: []Generic_Binding,
+) -> (value: V, key: string, found: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	return c.alias_expansions[instance_key(c, template, bindings, context.temp_allocator)]
+	lookup := instance_key(c, template, bindings)
+	if value, found = cache[lookup]; !found {
+		key = strings.clone(lookup, c.semantic_allocator)
+	}
+	return
 }
 
 // One argument's part of a cache key: a type's number, or a constant's type and
@@ -1661,42 +1670,97 @@ Inference_Walk :: struct {
 	caller: ^Caller_Site,
 }
 
-// An unfixed constant's type, and the `$` name its parameter's type is.
+// An unfixed constant's type, the `$` name its parameter's type is, and that
+// parameter's position.
 @(private = "file")
 Unfixed_Binder :: struct {
-	name: Name,
-	type: Type_Id,
+	name:     Name,
+	type:     Type_Id,
+	position: int,
 }
 
-// design.md "Procedures with inferred generic parameters": an unfixed constant
-// filling a parameter or pack element written `$T` leaves `T` to the typed
-// arguments, and is ranked against what they bind. `nil` has no default type to
-// fall back on, so it is matched as any argument is. Whether this one was held.
+// design.md "Procedures with inferred generic parameters": an unfixed constant,
+// `nil` among them, filling a parameter or pack element written `$T` leaves `T`
+// to the typed arguments, and is ranked against what they bind. Whether this
+// one was held.
 @(private = "file")
-hold_unfixed_constant :: proc(k: ^Checker, walk: ^Inference_Walk, written: Expr, arg: Arg_Info) -> bool {
+hold_unfixed_constant :: proc(k: ^Checker, walk: ^Inference_Walk, written: Expr, arg: Arg_Info, position: int) -> bool {
 	poly, bare := written.(^Type_Poly)
-	if !bare || arg.mode == .Spread || !type_is_untyped(k.c, arg.type) || arg.type == TYPE_UNTYPED_NIL {
+	if !bare || arg.mode == .Spread || !type_is_untyped(k.c, arg.type) {
 		return false
 	}
-	append(&walk.constants, Unfixed_Binder{poly.name, arg.type})
+	append(&walk.constants, Unfixed_Binder{poly.name, arg.type, position})
 	return true
 }
 
-// Binds the `$` names only held constants fill, at their default type. A
-// floating constant is bound first, so `pick(1, 2.5)` is of `f64` as `1 + 2.5`
-// is; any other mix keeps the first, and ranking refuses the rest.
+// Binds the `$` names only held constants fill, at their default type, once
+// `needed`, a `$` parameter's type or omitted default, names one of them, or
+// with `every` at the end of the walk. Until then a later typed argument may
+// still bind them. A floating constant is bound first, so `pick(1, 2.5)` is of
+// `f64` as `1 + 2.5` is; any other mix keeps the first, and ranking refuses the
+// rest. `nil` has no default type, so a name only `nil` fills stays held and
+// unbound: why, when this reads it, or empty.
 @(private = "file")
-bind_constants :: proc(k: ^Checker, walk: ^Inference_Walk) {
+bind_constants :: proc(k: ^Checker, walk: ^Inference_Walk, needed: Expr, every := false) -> string {
+	if len(walk.constants) == 0 {
+		return ""
+	}
+	held := Unbound_Names{names = make([dynamic]string, 0, len(walk.constants), context.temp_allocator)}
+	for constant in walk.constants {
+		append(&held.names, constant.name.text)
+	}
+	reads_held := proc(needed: Expr, held: ^Unbound_Names) -> bool {
+		return needed != nil && type_syntax_any_name(needed, held, names_unbound_parameter)
+	}
+	if !every && !reads_held(needed, &held) {
+		return ""
+	}
 	for floating in ([2]bool{true, false}) {
 		for constant in walk.constants {
-			if (constant.type == TYPE_UNTYPED_FLOAT) == floating {
+			if constant.type != TYPE_UNTYPED_NIL && (constant.type == TYPE_UNTYPED_FLOAT) == floating {
 				// A name already bound stays as it is.
 				arg := Generic_Arg{is_type = true, type = default_type(k.c, constant.type)}
 				bind_pattern_name(k, constant.name, arg, walk.scope, &walk.bindings)
 			}
 		}
 	}
-	clear(&walk.constants)
+	clear(&held.names)
+	kept := 0
+	for constant in walk.constants {
+		if constant.type == TYPE_UNTYPED_NIL && !name_is_bound(k.c, walk.bindings[:], constant.name) {
+			walk.constants[kept] = constant
+			kept += 1
+			append(&held.names, constant.name.text)
+		}
+	}
+	resize(&walk.constants, kept)
+	if kept == 0 {
+		return ""
+	}
+	held.found = held.names[0]
+	if !every && !reads_held(needed, &held) {
+		return ""
+	}
+	for constant in walk.constants {
+		if constant.name.text == held.found {
+			return fmt.aprintf(
+				"`nil` has no type to infer parameter %d from", constant.position, allocator = k.c.semantic_allocator,
+			)
+		}
+	}
+	unreachable()
+}
+
+// Whether inference has bound the `$` name `name`.
+@(private = "file")
+name_is_bound :: proc(c: ^Compiler, bindings: []Generic_Binding, name: Name) -> bool {
+	id := name_identifier(c, name)
+	for binding in bindings {
+		if binding.name == id {
+			return true
+		}
+	}
+	return false
 }
 
 @(private = "file")
@@ -1761,7 +1825,7 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 			names = names[1:]
 		}
 		if parameter.mode == .Variadic {
-			result.reason = infer_variadic_pack(k, &walk, parameter.type, len(names) > 0 ? names[0].name.text : "")
+			result.reason = infer_variadic_pack(k, &walk, parameter.type, len(names) > 0 ? names[0].name.text : "", position + 1)
 			if result.reason != "" {
 				return result
 			}
@@ -1781,7 +1845,9 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 			return result
 		}
 	}
-	bind_constants(k, &walk)
+	if result.reason = bind_constants(k, &walk, nil, every = true); result.reason != "" {
+		return result
+	}
 	if reason, waiting := unbound_wait_reason(k, literal, walk.waits[:], walk.bindings[:]); reason != "" {
 		result.reason = reason
 		result.unbound_wait = true
@@ -1809,15 +1875,22 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 infer_parameter_argument :: proc(
 	k: ^Checker, walk: ^Inference_Walk, result: ^Inference, parameter: Parameter, entry: Param_Name, position: int,
 ) -> string {
-	// A `$` parameter's type and default may name what is bound so far.
-	if entry.is_poly {
-		bind_constants(k, walk)
-	}
 	index, found := claim_argument(walk.args, entry.name.id, &walk.next, walk.claimed, walk.spread_ends_fixed)
-	if !found {
-		if parameter.default == nil {
-			return "it needs more arguments than were supplied"
+	if !found && parameter.default == nil {
+		return "it needs more arguments than were supplied"
+	}
+	if entry.is_poly {
+		// A `$` parameter's type, and an omitted one's default, read what is
+		// bound so far, constants held for a later typed argument included.
+		reason := bind_constants(k, walk, parameter.type)
+		if reason == "" && !found {
+			reason = bind_constants(k, walk, parameter.default)
 		}
+		if reason != "" {
+			return reason
+		}
+	}
+	if !found {
 		// An omitted `$` default is bound, since it selects the instance.
 		if !entry.is_poly {
 			return ""
@@ -1840,7 +1913,7 @@ infer_parameter_argument :: proc(
 	if !entry.is_poly {
 		// An ordinary runtime parameter, whose written type may still be a
 		// pattern binding parts of the argument's type.
-		if hold_unfixed_constant(k, walk, parameter.type, arg) ||
+		if hold_unfixed_constant(k, walk, parameter.type, arg, position) ||
 		   match_type_pattern(k, parameter.type, arg.type, walk.scope, &walk.bindings) ||
 		   match_array_as_view(k, parameter.type, arg.type, walk.scope, &walk.bindings) {
 			return ""
@@ -1852,6 +1925,10 @@ infer_parameter_argument :: proc(
 			"`%s` does not match the shape of parameter %d", type_name(k.c, arg.type), position,
 			allocator = k.c.semantic_allocator,
 		)
+	}
+	// design.md "Variadic parameters": only a pack takes a spread.
+	if arg.mode == .Spread {
+		return "`..` spreads into a variadic parameter"
 	}
 	result.compile_time[index] = true
 	wanted, reason := poly_parameter_type(k, parameter.type, arg.type, walk.scope, &walk.bindings)
@@ -1868,7 +1945,7 @@ infer_parameter_argument :: proc(
 // binds from the first that neither waits nor is held as an unfixed constant;
 // the rest are ranked, not matched. Why not, or empty.
 @(private = "file")
-infer_variadic_pack :: proc(k: ^Checker, walk: ^Inference_Walk, element: Expr, label: string) -> string {
+infer_variadic_pack :: proc(k: ^Checker, walk: ^Inference_Walk, element: Expr, label: string, position: int) -> string {
 	matched_one := false
 	for {
 		index, found := claim_argument(walk.args, INVALID_IDENTIFIER, &walk.next, walk.claimed)
@@ -1879,7 +1956,7 @@ infer_variadic_pack :: proc(k: ^Checker, walk: ^Inference_Walk, element: Expr, l
 			append(&walk.waits, Waiting_Argument{index, element, label})
 			continue
 		}
-		if matched_one || hold_unfixed_constant(k, walk, element, walk.args[index]) {
+		if matched_one || hold_unfixed_constant(k, walk, element, walk.args[index], position) {
 			continue
 		}
 		matched_one = true
@@ -1930,12 +2007,7 @@ unbound_wait_reason :: proc(
 	}
 	unbound := Unbound_Names{names = make([dynamic]string, 0, 2, context.temp_allocator)}
 	for name in signature_poly_names(literal) {
-		id := name_identifier(k.c, name)
-		bound := false
-		for binding in bindings {
-			bound ||= binding.name == id
-		}
-		if !bound {
+		if !name_is_bound(k.c, bindings, name) {
 			append(&unbound.names, name.text)
 		}
 	}
@@ -2147,7 +2219,8 @@ instantiate_generic :: proc(
 	span: Span,
 	report: bool,
 ) -> (^Instance, bool) {
-	if existing, found := cached_instance(k.c, template.symbol, bindings); found {
+	existing, key, found := cached_or_key(k.c, k.c.instances, template.symbol, bindings)
+	if found {
 		if existing.provisional {
 			if report {
 				report_instantiation_cycle(k, span, template, bindings)
@@ -2180,7 +2253,7 @@ instantiate_generic :: proc(
 	instance.scope.instance = instance
 	instance.provisional = true
 	instance.span = span
-	k.c.instances[instance_key(k.c, template.symbol, bindings, k.c.semantic_allocator)] = instance
+	k.c.instances[key] = instance
 	// Reserved before resolution, which may instantiate recursively. A rejected
 	// entry stays cached, so repeated probes cost no further slots.
 	k.c.instantiation_count += 1

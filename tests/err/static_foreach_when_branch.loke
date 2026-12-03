@@ -1,7 +1,30 @@
 package main;
 
+// design.md "Static `foreach` expansion" and design.md "when statement": a
+// `break` or `continue` in a `when` branch targets the expansion only where a
+// copy selects that branch, and is reported once however many copies do. With
+// no copies, a condition that reads no binding still selects its branch.
+
+FLAG :: true;
+
 main :: proc() {
 	foreach ($value in [0]int{}) {
 		when (true) { break; }
+		when (false) { continue; }
+		when (value == 1) { break; }
+		when (FLAG) { when (!FLAG) { break; } else { continue; } }
+	}
+	foreach ($n in [2]int{1, 2}) {
+		when (false) { break; }
+		when (n == 2) { break; }
+		when (n == 3) { continue; }
+		when (FLAG) { } else { break; }
+		when (false) { } else when (n == 1) { continue; }
+		static_assert(n <= 2);
+	}
+	foreach ($a in [2]int{1, 2}) {
+		foreach ($b in [2]int{3, 4}) {
+			when (a == 2 && b == 4) { break; }
+		}
 	}
 }

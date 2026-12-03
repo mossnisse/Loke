@@ -12,36 +12,47 @@ check_static_foreach :: proc(k: ^Checker, s: ^Stmt_Foreach) -> Flow_Info {
 		errorf(k.c, s.span, "L0454", "a `foreach` binds at least one name")
 		return FLOWS
 	}
-	if !check_static_bindings(k, s.bindings, new_scope(k.c, k.scope, .Local)) { return FLOWS }
-
-	// Reported once on the written body, not per copy. The copies are still
-	// checked, so nothing else in the body goes unreported.
-	outer_reported := k.branches_reported
-	errors := k.c.error_count
-	report_block_branches(k, s.body)
-	k.branches_reported = k.c.error_count > errors
-	defer k.branches_reported = outer_reported
+	names := new_scope(k.c, k.scope, .Local)
+	if !check_static_bindings(k, s.bindings, names) { return FLOWS }
 
 	elements, element_type, folded := fold_static_iterable(k, s.iterable)
-	if !folded {
+	// design.md "Destructuring": the header fits the element type once, so an
+	// empty iterable reports one that does not.
+	expanded := folded && bind_static_pattern(k, s.bindings, element_type, nil)
+
+	// Shared with an expansion around this one, so a branch in a copy of a copy
+	// is reported once too.
+	outer_branches := k.expansion_branches
+	if outer_branches == nil {
+		k.expansion_branches = new_clone(make(map[Span]bool, k.c.semantic_allocator), k.c.semantic_allocator)
+	}
+	defer k.expansion_branches = outer_branches
+
+	// Each copy reports the branches it holds. With none, the written body
+	// reports its own, as a copy would.
+	if !expanded || len(elements) == 0 {
+		outer := k.scope
+		k.scope = names
+		report_block_branches(k, s.body)
+		k.scope = outer
+	}
+	if !expanded {
 		return FLOWS
 	}
 
-	blocks := make([dynamic]^Block, 0, len(elements), k.c.semantic_allocator)
+	blocks := make([]^Block, len(elements), k.c.semantic_allocator)
 	flow := FLOWS
 	for element, index in elements {
-		if copy_block, copy_flow := expand_one_element(k, s, element, element_type, index); copy_block != nil {
-			append(&blocks, copy_block)
-			flow_then(&flow, copy_flow)
-		}
+		copy_flow: Flow_Info
+		blocks[index], copy_flow = expand_one_element(k, s, element, element_type, index)
+		flow_then(&flow, copy_flow)
 	}
-	s.expansion = blocks[:]
+	s.expansion = blocks
 	s.kind = .Static
 	return flow
 }
 
-// The copy of the body for one element, and how it flows; a nil block when the
-// element does not fit the bindings.
+// The copy of the body for one element, and how it flows.
 @(private = "file")
 expand_one_element :: proc(
 	k: ^Checker,
@@ -55,9 +66,8 @@ expand_one_element :: proc(
 	k.scope.expansion = index + 1
 	defer k.scope = outer
 
-	if !bind_static_pattern(k, s.bindings, element, element_type) {
-		return nil, FLOWS
-	}
+	element := element
+	bind_static_pattern(k, s.bindings, element_type, &element)
 	copy_block := clone_block(k.c, s.body)
 
 	before := len(k.c.diagnostics)
@@ -124,15 +134,19 @@ static_name_is_free :: proc(k: ^Checker, name: Name, scope: ^Scope) -> bool {
 	return name.text == "_" || name.text == "" || check_new_local(k, name, scope)
 }
 
+// Checks that the pattern fits `type` and, given a value, binds each name to its
+// part of it.
 @(private = "file")
 bind_static_pattern :: proc(
-	k: ^Checker, bindings: []Foreach_Binding, value: Const_Value, type: Type_Id,
+	k: ^Checker, bindings: []Foreach_Binding, type: Type_Id, value: ^Const_Value,
 ) -> bool {
 	if len(bindings) == 1 {
 		if len(bindings[0].group) > 0 {
-			return bind_static_pattern(k, bindings[0].group, value, type)
+			return bind_static_pattern(k, bindings[0].group, type, value)
 		}
-		bind_static(k, bindings[0].name, value, type)
+		if value != nil {
+			bind_static(k, bindings[0].name, value^, type)
+		}
 		return true
 	}
 	fields, eligible := destructure_fields(k, type, len(bindings), bindings[0].name.span, "L0454", "bound by a `foreach`")
@@ -141,8 +155,8 @@ bind_static_pattern :: proc(
 	}
 	for slot in 0 ..< len(bindings) {
 		field := symbol_of(k.c, fields[slot])
-		part := value.aggregate.elements[field.index]
-		if !bind_static_pattern(k, bindings[slot:][:1], part, field.type) { return false }
+		part := value == nil ? nil : &value.aggregate.elements[field.index]
+		if !bind_static_pattern(k, bindings[slot:][:1], field.type, part) { return false }
 	}
 	return true
 }
@@ -184,8 +198,11 @@ static_element_text :: proc(c: ^Compiler, value: Const_Value, type: Type_Id) -> 
 	return generic_value_text(c, value)
 }
 
-// design.md "Static `foreach` expansion": loops in the body own their branches,
-// so they are not walked, and neither is a procedure literal, which has its own.
+// design.md "Static `foreach` expansion": the branches of a body no copy is
+// checked from. Loops in the body own their branches, so they are not walked,
+// and neither is a procedure literal, which has its own. A `when` is decided as
+// in a copy, where a condition reading a binding decides nothing, since no copy
+// gives the binding a value.
 @(private = "file")
 report_block_branches :: proc(k: ^Checker, block: ^Block) {
 	if block != nil {
@@ -204,7 +221,7 @@ report_stmts_branches :: proc(k: ^Checker, stmts: []Stmt) {
 report_stmt_branches :: proc(k: ^Checker, stmt: Stmt) {
 	#partial switch v in stmt {
 	case ^Stmt_Branch:
-		report_branch(k, v)
+		report_expansion_branch(k, v)
 	case ^Block:
 		report_block_branches(k, v)
 	case ^Decl:
@@ -232,8 +249,7 @@ report_stmt_branches :: proc(k: ^Checker, stmt: Stmt) {
 		report_block_branches(k, v.then)
 		report_stmt_branches(k, v.otherwise)
 	case ^Stmt_When:
-		report_block_branches(k, v.then)
-		report_stmt_branches(k, v.otherwise)
+		report_stmt_branches(k, written_when_arm(k, v))
 	case ^Stmt_Switch:
 		report_stmt_branches(k, v.init)
 		report_expr_branches(k, v.subject)
@@ -244,8 +260,29 @@ report_stmt_branches :: proc(k: ^Checker, stmt: Stmt) {
 	}
 }
 
+// The arm a `when` of the written body selects, nil for none or when its
+// condition is not decided without a copy.
 @(private = "file")
-report_branch :: proc(k: ^Checker, branch: ^Stmt_Branch) {
+written_when_arm :: proc(k: ^Checker, s: ^Stmt_When) -> Stmt {
+	probe := begin_probe(k.c)
+	defer end_probe(k.c, probe)
+	value, decided := check_when_condition(k, clone_expr(k.c, s.cond))
+	if !decided {
+		return nil
+	}
+	return value ? Stmt(s.then) : s.otherwise
+}
+
+// design.md "Static `foreach` expansion": a branch outside every loop of the body,
+// reported once for its written location however many copies hold it.
+report_expansion_branch :: proc(k: ^Checker, branch: ^Stmt_Branch) {
+	if branch.span in k.expansion_branches {
+		return
+	}
+	// A probe's report rolls back, so the check that keeps it reports it again.
+	if committing(k.c) {
+		k.expansion_branches[branch.span] = true
+	}
 	errorf(
 		k.c, branch.span, "L0455", "`%s` cannot target a static expansion; it is not a loop",
 		branch.kind == .Break ? "break" : "continue",
@@ -264,7 +301,7 @@ report_exprs_branches :: proc(k: ^Checker, exprs: []Expr) {
 report_expr_branches :: proc(k: ^Checker, e: Expr) {
 	if v, is_or_else := e.(^Expr_Or_Else); is_or_else {
 		if branch, is_branch := v.exit.(^Stmt_Branch); is_branch {
-			report_branch(k, branch)
+			report_expansion_branch(k, branch)
 		}
 	}
 	expr_children(e, k, proc(data: rawptr, child: Expr) -> bool {
@@ -303,8 +340,9 @@ fold_checked_iterable :: proc(k: ^Checker, iterable: Expr) -> ([]Const_Value, Ty
 			return elements, element_type, true
 		}
 	}
-	if written, is_range := iterable.(^Expr_Range); is_range {
-		return fold_static_range(k, written, type)
+	// Nominal, as a runtime `foreach` is (design.md "Distinct types").
+	if range := type_of(k.c, type); range != nil && range.is_range {
+		return fold_static_range(k, iterable, range.element)
 	}
 	if written, is_slice := iterable.(^Expr_Slice); is_slice {
 		return fold_static_slice(k, written)
@@ -324,17 +362,17 @@ fold_checked_iterable :: proc(k: ^Checker, iterable: Expr) -> ([]Const_Value, Ty
 	return elements, info.element, evaluated
 }
 
+// A range, written or named, as its values (design.md "Ranges").
 @(private = "file")
-fold_static_range :: proc(k: ^Checker, written: ^Expr_Range, type: Type_Id) -> ([]Const_Value, Type_Id, bool) {
-	lo, lo_ok := require_const(k, written.lo, "a static `foreach` range endpoint", "L0454")
-	hi, hi_ok := require_const(k, written.hi, "a static `foreach` range endpoint", "L0454")
-	if !lo_ok || !hi_ok {
+fold_static_range :: proc(k: ^Checker, iterable: Expr, element: Type_Id) -> ([]Const_Value, Type_Id, bool) {
+	range, ok := require_const(k, iterable, "a static `foreach` range", "L0454")
+	if !ok {
 		return nil, INVALID_TYPE, false
 	}
-	element := underlying_info(k.c, type).element
+	bounds := range.aggregate.elements
 	one := bi_from_i64(k.c, 1)
-	count := bi_sub(k.c, hi.integer, lo.integer)
-	if written.op == .Range_Incl {
+	count := bi_sub(k.c, bounds[RANGE_HIGH].integer, bounds[RANGE_LOW].integer)
+	if bounds[RANGE_CLOSED].boolean {
 		count = bi_add(k.c, count, one)
 	}
 	if bi_sign(count) <= 0 {
@@ -342,11 +380,11 @@ fold_static_range :: proc(k: ^Checker, written: ^Expr_Range, type: Type_Id) -> (
 	}
 	n, fits := bi_to_i64(k.c, count)
 	if !fits || n > EVAL_MAX_STEPS {
-		errorf(k.c, written.op_span, "L0454", "a static `foreach` range expands to too many elements")
+		errorf(k.c, expr_span(iterable), "L0454", "a static `foreach` range expands to too many elements")
 		return nil, INVALID_TYPE, false
 	}
 	elements := make([]Const_Value, int(n), k.c.semantic_allocator)
-	current := lo.integer
+	current := bounds[RANGE_LOW].integer
 	kind := type_is_rune(k.c, element) ? Const_Kind.Rune : Const_Kind.Integer
 	for index in 0 ..< int(n) {
 		elements[index] = Const_Value{kind = kind, integer = current}
@@ -408,25 +446,27 @@ expand_variant_cases :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id) -> 
 		return false
 	}
 
-	covered := make([dynamic]int, 0, len(s.cases), context.temp_allocator)
+	// The labels the cases before it name; the switch check reports a wrong one.
+	covered := make(map[Identifier_Id]bool, context.temp_allocator)
 	for entry in s.cases[:position] {
 		for value in entry.values {
 			if sel, is_selector := value.(^Expr_Selector); is_selector && sel.operand == nil {
-				append(&covered, union_variant_index(k.c, subject, intern_identifier(k.c, sel.name.text)))
+				covered[name_identifier(k.c, sel.name)] = true
 			}
 		}
 	}
 	s.written = s.cases
-	cases := make([dynamic]Switch_Case, 0, len(s.cases) + variant_count(k.c, subject), k.c.semantic_allocator)
+	labels := underlying_info(k.c, subject).variant_names
+	cases := make([dynamic]Switch_Case, 0, len(s.cases) + len(labels), k.c.semantic_allocator)
 	append(&cases, ..s.cases[:position])
 	span := expr_span(written.values[0])
-	for index in 0 ..< variant_count(k.c, subject) {
-		if slice.contains(covered[:], index) {
+	for label, index in labels {
+		if label in covered {
 			continue
 		}
 		append(&cases, Switch_Case {
 			span        = written.span,
-			values      = variant_case_values(k.c, union_variant_name(k.c, subject, index), span),
+			values      = variant_case_values(k.c, identifier_text(k.c, label), span),
 			stmts       = clone_stmts(k.c, written.stmts),
 			binding     = payload.name,
 			binding_ref = payload.is_ref,
@@ -663,7 +703,7 @@ union_dispatch_switch :: proc(k: ^Checker, v: ^Expr_Call, subject, expected: Typ
 		}
 		arm := synth_call(k.c, clone_expr(k.c, v.callee), nil, v.span)
 		arm.args = make([]Argument, len(v.args), k.c.semantic_allocator)
-		copy(arm.args, clone_call_arguments(k.c, leading))
+		clone_call_arguments(k.c, leading, arm.args)
 		arm.args[len(leading)] = Argument{span = span, name = Name{text = label, span = span}, value = argument}
 		entry.arm = arm
 	}

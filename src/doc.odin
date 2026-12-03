@@ -617,11 +617,10 @@ proc_interface_text :: proc(b: ^Api_Builder, d: ^Decl, literal: ^Expr_Proc, bloc
 	if block == nil || first_token_is(source.text[after_proc:hi], .String) {
 		return signature_text(b, source, lo, hi)
 	}
-	convention := fmt.aprintf("\"%s\"", FOREIGN_DEFAULT_CONVENTION)
-	if attribute, found := find_attribute(block.attributes, "default_calling_convention"); found && attribute.value != nil {
-		convention = source_text(b.c, attribute.value)
-	}
-	return fmt.aprintf("%s %s %s", shown_text(b, source, lo, after_proc), convention, signature_text(b, source, after_proc, hi))
+	return fmt.aprintf(
+		"%s \"%s\" %s", shown_text(b, source, lo, after_proc), literal.signature.convention,
+		signature_text(b, source, after_proc, hi),
+	)
 }
 
 // The written text between `lo` and `hi` without the `---;` that ends a

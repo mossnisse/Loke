@@ -1,2 +1,19 @@
 L0455
-@5:17
+`break` cannot target a static expansion
+@12:17
+
+L0455
+`continue` cannot target a static expansion
+@15:48
+
+L0455
+`break` cannot target a static expansion
+@19:19
+
+L0455
+`continue` cannot target a static expansion
+@22:41
+
+L0455
+`break` cannot target a static expansion
+@27:30

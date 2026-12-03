@@ -180,6 +180,32 @@ reproduction before a change.
   quadratic, while the switch checker builds its own index per switch. Measure
   before sharing an index across them. [Enum source
   review](source-reviews/enums.md#findings).
+- **Does a written `dyn` interface conversion extend its temporary?**
+  [Temporaries and procedure
+  boundaries](design.md#temporaries-and-procedure-boundaries) lists a `dyn`
+  view written as `T(v)` among extending paths, so `v := (dyn
+  Show)(&Item{7})` would keep `Item{7}` until the block ends. [Borrowed dynamic
+  interface values](design.md#borrowed-dynamic-interface-values) says a view of
+  a temporary is valid only for its complete expression. The compiler follows
+  the second, so a later use of `v` is `L0513`, while a `dyn proc` conversion
+  extends. Either the interface section names the exception, or the walk treats
+  `(dyn I)(&temp)` as `&temp`. [Temporaries source
+  review](source-reviews/extended_temporaries.md#findings).
+- **Branches in an empty static expansion.** An empty iterable instantiates no
+  body ([Static `foreach` expansion](design.md#static-foreach-expansion)), yet
+  the compiler reports `L0455` for a `break` or `continue` in it, deciding each
+  `when` around one from the header's scope: a condition that reads a binding
+  decides nothing, and one that reads a name the body shadows reads the outer
+  declaration. Should a body that is never instantiated report every branch
+  outside a `when`, or none at all? [Expansion source
+  review](source-reviews/expand.md#confirmed-specification-gaps).
+- **Generic and alias bookkeeping costs.** Alias head lookup clones each body
+  before it knows it binds one, the alias declaration checks rescan all binding
+  uses per name, and inference rebuilds a signature's `$` names per contextual
+  argument. Measure with `perf.ps1` on large generated aliases and signatures
+  before changing them. [Generic source
+  review](source-reviews/generic.md#simplification-and-structure), [alias
+  source review](source-reviews/generic_alias.md#findings).
 
 ## Package and import versioning
 

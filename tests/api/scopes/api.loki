@@ -84,3 +84,7 @@ Valued :: interface($T: type) {
 // The double-click time, in milliseconds.
 @(link_name="GetDoubleClickTime")
 double_click_time :: proc "c" () -> u32 ---;
+
+// A system metric or configuration setting.
+@(link_name="GetSystemMetrics")
+system_metrics :: proc "c" (index: i32) -> i32 ---;

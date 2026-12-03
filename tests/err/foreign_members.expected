@@ -57,3 +57,15 @@ unknown calling convention `bogus`
 L0618
 unknown calling convention ``
 @50:3
+
+L0618
+an empty string names no calling convention
+@59:27
+
+L0625
+a foreign global takes no `thread_local` modifier
+@62:2
+
+L0625
+a foreign global takes no `static` modifier
+@63:2

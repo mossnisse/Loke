@@ -15,4 +15,4 @@ L0392
 `last(int)` does not apply: argument 1 is `untyped float` where `int` is wanted
 L0392
 @17:6
-`nil` has no type to infer parameter 1 from
+`same(int)` does not apply: argument 1 is `untyped nil` where `int` is wanted

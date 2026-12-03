@@ -82,3 +82,9 @@ a_composing_view :: proc(view: dyn Composed) {
 	data.append(7);
 	panic("stop", data[0], [1]dyn Composed{view});
 }
+// A view whose `format` slot has another shape prints its type's name.
+Counted :: interface($Self: type) { slot format: proc(self) -> int; }
+a_view_with_another_format :: proc(view: dyn Counted) {
+	data.append(7);
+	panic("stop", data[0], view);
+}
