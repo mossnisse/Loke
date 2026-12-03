@@ -79,14 +79,14 @@ call_effect :: proc(c: ^Compiler, v: ^Expr_Call) -> (Effect_Call, bool) {
 		if !is_selector || sel.operand == nil {
 			return {}, false
 		}
-		info := underlying_info(c, expr_base(sel.operand).type)
-		if info == nil || info.kind != .Dyn {
+		view := type_underlying(c, expr_base(sel.operand).type)
+		if info := type_of(c, view); info == nil || info.kind != .Dyn {
 			return {}, false
 		}
 		if converted, found := converted_view_call(c, sel.operand, op.index); found {
 			return converted, true
 		}
-		return Effect_Call{dyn_interface = info.dyn_interface, dyn_index = op.index}, true
+		return Effect_Call{dyn_view = view, dyn_index = op.index}, true
 	case Call_Procedure:
 	case:
 		return {}, false
@@ -125,14 +125,14 @@ call_effect :: proc(c: ^Compiler, v: ^Expr_Call) -> (Effect_Call, bool) {
 // expression is; a callable view also any procedure it holds.
 @(private)
 forwarding_effect :: proc(c: ^Compiler, sym: ^Symbol) -> (Effect_Call, bool) {
-	info := underlying_info(c, sym.owner_type)
-	if sym.synth != .Dyn_Forward || info == nil || info.kind != .Dyn {
+	view := type_underlying(c, sym.owner_type)
+	if info := type_of(c, view); sym.synth != .Dyn_Forward || info == nil || info.kind != .Dyn {
 		return {}, false
 	}
 	return Effect_Call {
-		dyn_interface = info.dyn_interface,
-		dyn_index     = int(sym.index),
-		type          = dyn_proc_signature(c, sym.owner_type),
+		dyn_view  = view,
+		dyn_index = int(sym.index),
+		type      = dyn_proc_signature(c, view),
 	}, true
 }
 
@@ -230,15 +230,15 @@ named_value_symbol :: proc(e: Expr) -> Symbol_Id {
 }
 
 // The signature a value of `type` is called by: a procedure type's own, or a
-// `dyn proc` view's, with the view's interface; not `ok` for any other type.
-callable_signature :: proc(c: ^Compiler, type: Type_Id) -> (signature: Type_Id, view: Symbol_Id, ok: bool) {
+// `dyn proc` view's, with the view's underlying type; not `ok` for any other type.
+callable_signature :: proc(c: ^Compiler, type: Type_Id) -> (signature: Type_Id, view: Type_Id, ok: bool) {
 	if underlying_kind(c, type) == .Proc {
-		return type_underlying(c, type), INVALID_SYMBOL, true
+		return type_underlying(c, type), INVALID_TYPE, true
 	}
 	if signature = dyn_proc_signature(c, type); signature != INVALID_TYPE {
-		return signature, underlying_info(c, type).dyn_interface, true
+		return signature, type_underlying(c, type), true
 	}
-	return INVALID_TYPE, INVALID_SYMBOL, false
+	return INVALID_TYPE, INVALID_TYPE, false
 }
 
 // A parameter, or a local, whose procedure value or `dyn proc` view is
@@ -270,7 +270,7 @@ effect_value :: proc(c: ^Compiler, e: Expr) -> Effect_Arg {
 	if !callable {
 		return {}
 	}
-	if view != INVALID_SYMBOL {
+	if view != INVALID_TYPE {
 		if converted, found := converted_view_call(c, value, 0); found {
 			return Effect_Arg{kind = .Procedure, symbol = converted.held if converted.held != INVALID_SYMBOL else converted.callee}
 		}
@@ -513,8 +513,8 @@ prov_entry_report_effects :: proc(graph: ^Flow_Graph, span: Span) {
 	if _, fallible := entry_failure_type(c, sym.result); !fallible {
 		return
 	}
-	if view := format_view_interface(c); view != INVALID_SYMBOL {
-		prov_effect_call(graph, Effect_Call{dyn_interface = view}, span, described = described)
+	if view := format_view_type(c); view != INVALID_TYPE {
+		prov_effect_call(graph, Effect_Call{dyn_view = view}, span, described = described)
 	}
 }
 
@@ -580,11 +580,11 @@ prov_destructure_copy_effects :: proc(graph: ^Flow_Graph, plan: ^Destructure, op
 // with no method runs nothing, and that is most of them.
 prov_report_effects :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span) {
 	c := graph.k.c
-	view := format_view_interface(c)
-	if view == INVALID_SYMBOL || !type_prints_through_method(c, type) {
+	view := format_view_type(c)
+	if view == INVALID_TYPE || !type_prints_through_method(c, type) {
 		return
 	}
-	prov_effect_call(graph, Effect_Call{dyn_interface = view}, span, described = "printing an argument of this report")
+	prov_effect_call(graph, Effect_Call{dyn_view = view}, span, described = "printing an argument of this report")
 }
 
 // A built-in `==` or `!=` compares structurally, and `in` looks a key up in a

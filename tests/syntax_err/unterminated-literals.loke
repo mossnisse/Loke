@@ -1,4 +1,5 @@
-// Literals the lexer cannot finish. A character literal ends at its line; a raw
+// Literals the lexer cannot finish, or finishes as one bad token. A character
+// literal ends at its line or its next unescaped quote; a raw
 // string runs to the next backtick, so an unterminated one reaches the end of the
 // file and has to come last.
 package main;
@@ -6,6 +7,7 @@ package main;
 main :: proc() {
 	c := 'a;
 	_ = c;
+	_ = 'ab\''; // recovery steps over the escaped quote
 }
 
 sentinel :: proc() { }

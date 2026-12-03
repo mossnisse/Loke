@@ -85,6 +85,12 @@ add_loaded_source :: proc(c: ^Compiler, path: string, data: []u8) -> (index: u32
 	init_semantic_stores(c)
 	data := data
 	text := string(data)
+	// Tokens, spans and line starts hold a byte offset in a `u32`.
+	if len(text) > int(max(u32)) {
+		errorf(c, NO_SPAN, "L0004", "`%s` is longer than the 4 GiB a source file may be", path)
+		delete(data)
+		return 0, false
+	}
 	if strings.has_prefix(text, "\xef\xbb\xbf") {
 		errorf(c, NO_SPAN, "L0002", "`%s` starts with a UTF-8 byte order mark", path)
 		delete(data)

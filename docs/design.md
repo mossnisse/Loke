@@ -3488,6 +3488,11 @@ impl Bag {
 }
 ```
 
+A comparison operator and `operator(in)` produce `bool` itself, not a type
+distinct from it. A generic member of an operator group is checked against
+the group's operator where an operator use selects its instance; a call by its
+own name uses it as an ordinary procedure.
+
 A comparison with no overload of its own that applies falls back to `==` or
 `<`:
 
@@ -3963,7 +3968,8 @@ for every iterable:
 `indexed()` and `reversed()` work in both [modes](#traversal-modes) and nest
 where the underlying traversal supplies the required direction. Over a mutable
 view it can walk mutably, each is a mutable view, holding a copy of its source;
-`reversed()` walks one mutably only through its `iter_mut_reverse`. Over a
+`reversed()` walks one mutably only through its `iter_mut_reverse`, which, like
+the view's `iter_mut`, takes `self` or `self: ^`. Over a
 container, or a mutable view it cannot walk mutably or that cannot be copied, each
 is a read-only view that borrows its source. Such a copy of a source
 is an ordinary copy, unless a `foreach` is written directly over the adapter,
@@ -4125,7 +4131,9 @@ The user-defined protocol has associated `Element` and `Mut_Iterator` types,
 `iter_mut :: proc(self: inout Self) -> Mut_Iterator` for a container or
 `iter_mut :: proc(self) -> Mut_Iterator` for a view, and
 `next :: proc(self: inout Mut_Iterator) -> Option(Item)`. The iterator's `next`
-decides the yield mode as for reading. The source is mutably borrowed for the
+decides the yield mode as for reading. A loop over `source.reversed()` calls
+`iter_mut_reverse` instead, and its receiver decides in the same way whether
+`source` must be a mutable place. The source is mutably borrowed for the
 whole traversal, which is exclusive: it cannot even be read through another path
 while the loop runs, and a `[]mut T` or other mutable view is
 [reborrowed](#weakening-and-reborrows) by it.
@@ -4265,8 +4273,10 @@ impl File {
 ```
 
 `@(move_only)` removes both generated copy operations; a record containing a
-move-only field is also move-only. `move` and `drop` leave lexical sources inert
-and dead; static-duration storage requires [`exchange`](#exchange) instead. See
+move-only field is also move-only, as is a fixed array of a move-only element. A
+`[0]T` holds no element, so whatever `T` is, it is copyable and its drop does
+nothing. `move` and `drop` leave lexical sources inert and dead; static-duration
+storage requires [`exchange`](#exchange) instead. See
 [Owners and `drop`](#owners-and-drop) for operand restrictions. Fields are
 dropped in reverse declaration order after the containing type's drop hook
 returns.
@@ -4648,7 +4658,10 @@ package, and `Length` is applied to that `Unit`.
   one does. A public type's private `format` is an error ([Printed
   forms](standard-library.md#printed-forms)).
 - Slot names must be unique across the interface and everything it composes.
-  Witness members are never overload groups.
+  The same application reached twice contributes its slots once, but two
+  applications of one interface whose bound arguments differ contribute two
+  slots of each name, and an application whose composition brings in two slots
+  of one name does not hold. Witness members are never overload groups.
 
 A slot is both a static callable requirement and a potential
 [witness](#runtime-polymorphism) entry. A [bare bound](#where-clauses) `I(T)`

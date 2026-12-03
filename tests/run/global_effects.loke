@@ -25,6 +25,24 @@ measure :: proc(shape: dyn Shape) -> int {
 	return view.len() + n;
 }
 
+// A view's slot reaches only the witnesses of its own interface application:
+// no `dyn Fetch(int)` holds the `Fetch(bool)` witness that writes `counter`.
+Fetch :: interface($Self: type, $T: type) { slot fetch: proc(self) -> T; }
+Quiet :: struct {}
+impl Quiet { fetch :: proc(self) -> int { return 7; } }
+Loud :: struct {}
+impl Loud { fetch :: proc(self) -> bool { counter += 1; return true; } }
+read_quiet :: proc(view: dyn Fetch(int)) -> int { return view.fetch(); }
+fetches :: proc() {
+	quiet := Quiet{};
+	loud := Loud{};
+	louder := (dyn Fetch(bool))(&loud);
+	borrow := &mut counter;
+	n := read_quiet((dyn Fetch(int))(&quiet));
+	borrow^ += 1;
+	fmt.println(n, louder.fetch());
+}
+
 // A drop hook and a `format` method count as the calls they are, so only the
 // globals they write conflict, and a moved-out local's scope exit runs no hook.
 @(move_only) Guard :: struct { active: bool }
@@ -71,4 +89,5 @@ main :: proc() {
 	// Writing the global with no borrow of it live is fine.
 	circle := Circle{1};
 	fmt.println(circle.area(), cache.len());
+	fetches();
 }

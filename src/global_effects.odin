@@ -12,11 +12,13 @@ import "core:slice"
 // borrow conflicts with.
 
 // What one call may reach: a direct procedure, a `dyn` slot, or any procedure of
-// a compatible type called through a value.
+// a compatible type called through a value. A slot is that of `dyn_view`'s
+// interface application, the underlying `dyn` type, so a witness of the same
+// interface with other arguments is never reached.
 Effect_Call :: struct {
 	callee:        Symbol_Id,
 	type:          Type_Id,
-	dyn_interface: Symbol_Id,
+	dyn_view:      Type_Id,
 	dyn_index:     int,
 	// Through a procedure value held in this body's parameter or local
 	// `variable`, whose values the write effects resolve
@@ -258,14 +260,19 @@ call_values :: proc(c: ^Compiler, body: Symbol_Id, call: Effect_Call) -> (args: 
 	return
 }
 
+// The parent's own call site still names its parameters, so a value naming one
+// is rewritten in a copy, as any procedure of its type.
 @(private = "file")
 foreign_values :: proc(values: []Effect_Arg) -> []Effect_Arg {
-	out := make([]Effect_Arg, len(values), context.temp_allocator)
+	out := values
 	for value, index in values {
-		out[index] = value
-		if value.kind == .Parameter {
-			out[index] = Effect_Arg{binding = value.binding}
+		if value.kind != .Parameter {
+			continue
 		}
+		if raw_data(out) == raw_data(values) {
+			out = slice.clone(values, context.temp_allocator)
+		}
+		out[index] = Effect_Arg{binding = value.binding}
 	}
 	return out
 }
@@ -308,7 +315,7 @@ call_parts :: proc(c: ^Compiler, body: Symbol_Id, call: Effect_Call, open: bool)
 			}
 		}
 	case followed:
-		any := Effect_Call{type = call.type, dyn_interface = call.dyn_interface, dyn_index = call.dyn_index}
+		any := Effect_Call{type = call.type, dyn_view = call.dyn_view, dyn_index = call.dyn_index}
 		for value in values {
 			value_parts(c, &out, value, any, whole, open)
 		}
@@ -352,8 +359,8 @@ value_parts :: proc(c: ^Compiler, out: ^[dynamic]Call_Part, value: Effect_Arg, a
 // whatever a `dyn proc` view of its signature may run.
 @(private = "file")
 any_value_call :: proc(c: ^Compiler, type: Type_Id) -> Effect_Call {
-	if signature, view, _ := callable_signature(c, type); view != INVALID_SYMBOL {
-		return Effect_Call{dyn_interface = view, type = signature}
+	if signature, view, _ := callable_signature(c, type); view != INVALID_TYPE {
+		return Effect_Call{dyn_view = view, type = signature}
 	}
 	return Effect_Call{type = type}
 }
@@ -623,14 +630,14 @@ global_list_add :: proc(globals: ^Global_List, global: Symbol_Id) {
 
 // An indirect target's key: a `dyn` slot, or a procedure type.
 Effect_Key :: struct {
-	dyn_interface: Symbol_Id,
-	dyn_index:     int,
-	type:          Type_Id,
+	dyn_view:  Type_Id,
+	dyn_index: int,
+	type:      Type_Id,
 }
 
 @(private = "file")
 effect_key :: proc(target: Effect_Call) -> Effect_Key {
-	return Effect_Key{target.dyn_interface, target.dyn_index, target.type}
+	return Effect_Key{target.dyn_view, target.dyn_index, target.type}
 }
 
 // Gathers every clean body's effects, then settles them; `call_parts` says what a
@@ -908,8 +915,8 @@ reject_copy_hook_writes :: proc(c: ^Compiler) {
 	}
 }
 
-// A union is kept once settled, but a `dyn` slot's walk from inside another's
-// leaves out what that one has reached.
+// A union is kept once settled, each body once, but a `dyn` slot's walk from
+// inside another's leaves out what that one has reached.
 @(private = "file")
 effect_targets :: proc(c: ^Compiler, call: Effect_Call, seen: ^map[Effect_Key]bool = nil) -> []int {
 	bodies, index_of, used_as_value := c.effect_program.bodies, c.effect_program.index_of, c.effect_program.used_as_value
@@ -928,7 +935,7 @@ effect_targets :: proc(c: ^Compiler, call: Effect_Call, seen: ^map[Effect_Key]bo
 	}
 	visited^[key] = true
 	out := make([dynamic]int, 0, 4, context.temp_allocator)
-	if call.dyn_interface == INVALID_SYMBOL {
+	if call.dyn_view == INVALID_TYPE {
 		// A distinct procedure type holds what the type it wraps holds.
 		held := type_underlying(c, call.type)
 		for body, index in bodies {
@@ -937,42 +944,55 @@ effect_targets :: proc(c: ^Compiler, call: Effect_Call, seen: ^map[Effect_Key]bo
 			}
 		}
 	} else {
-		same_interface := c.interface_witnesses[call.dyn_interface]
-		for witness in same_interface {
-			if call.dyn_index >= len(witness.slots) {
-				continue
+		// Two witnesses may share an inherited or default method, and a
+		// forwarded slot may reach a body found elsewhere.
+		taken := make(map[int]bool, context.temp_allocator)
+		add :: proc(out: ^[dynamic]int, taken: ^map[int]bool, index: int) {
+			if !taken[index] {
+				taken[index] = true
+				append(out, index)
 			}
-			// A callable view's witnesses are per signature.
-			if call.type != INVALID_TYPE && (len(witness.args) == 0 || witness.args[0].type != call.type) {
+		}
+		view := type_of(c, call.dyn_view)
+		// Copied out first: ranging over the lookup itself reads through a nil
+		// pointer when no witness of the interface exists.
+		same_interface := c.interface_witnesses[view.dyn_interface]
+		for witness in same_interface {
+			// A callable view's witnesses are per signature, its one argument.
+			if call.dyn_index >= len(witness.slots) || !generic_args_equal(c, witness.args, view.dyn_args) {
 				continue
 			}
 			target := witness.slots[call.dyn_index].target
 			if index, found := index_of[target]; found {
-				append(&out, index)
+				add(&out, &taken, index)
 			}
 			// A view of a view runs what the inner view may run.
 			if sym := symbol_of(c, target); sym != nil {
 				if inner, is_forward := forwarding_effect(c, sym); is_forward {
-					append(&out, ..effect_targets(c, inner, visited))
+					for index in effect_targets(c, inner, visited) {
+						add(&out, &taken, index)
+					}
 				}
 			}
 		}
 		// design.md "Borrowed callable views": or a procedure the view holds.
 		if call.type != INVALID_TYPE {
-			append(&out, ..effect_targets(c, Effect_Call{type = call.type}, visited))
+			for index in effect_targets(c, Effect_Call{type = call.type}, visited) {
+				add(&out, &taken, index)
+			}
 		}
 		// standard-library.md "Printed forms": the witnesses nested and generic
 		// printing reach are built after this pass, so the slot may reach any
 		// `format` method.
-		if interface_is_printing(c, call.dyn_interface) {
+		if interface_is_printing(c, view.dyn_interface) {
 			for body, index in bodies {
 				if sym := symbol_of(c, body.symbol); sym != nil && sym.has_receiver && identifier_text(c, sym.name) == "format" {
-					append(&out, index)
+					add(&out, &taken, index)
 				}
 			}
 		}
 	}
-	if c.effect_unions != nil && (seen == nil || call.dyn_interface == INVALID_SYMBOL) {
+	if c.effect_unions != nil && (seen == nil || call.dyn_view == INVALID_TYPE) {
 		kept := slice.clone(out[:], c.semantic_allocator)
 		c.effect_unions[key] = kept
 		return kept
@@ -1006,7 +1026,7 @@ indirect_call_targets :: proc(c: ^Compiler, v: ^Expr_Call) -> ([]Symbol_Id, bool
 		}
 		return slice.clone([]Symbol_Id{converted}, context.temp_allocator), true
 	}
-	if target.dyn_interface == INVALID_SYMBOL {
+	if target.dyn_view == INVALID_TYPE {
 		target.type = erase_proc_contract(c, type_underlying(c, target.type))
 	}
 	return effect_target_symbols(c, target), true
@@ -1025,7 +1045,7 @@ procedure_value_targets :: proc(c: ^Compiler, v: ^Expr_Call) -> ([]Symbol_Id, bo
 		return nil, false
 	}
 	target, ok := call_effect(c, v)
-	if !ok || target.callee != INVALID_SYMBOL || target.held != INVALID_SYMBOL || target.dyn_interface != INVALID_SYMBOL ||
+	if !ok || target.callee != INVALID_SYMBOL || target.held != INVALID_SYMBOL || target.dyn_view != INVALID_TYPE ||
 	   underlying_kind(c, target.type) != .Proc {
 		return nil, false
 	}
@@ -1106,10 +1126,10 @@ callable_type_targets :: proc(c: ^Compiler, type: Type_Id) -> []Symbol_Id {
 	if !callable {
 		return nil
 	}
-	if view == INVALID_SYMBOL {
+	if view == INVALID_TYPE {
 		signature = erase_proc_contract(c, signature)
 	}
-	return effect_target_symbols(c, Effect_Call{dyn_interface = view, type = signature})
+	return effect_target_symbols(c, Effect_Call{dyn_view = view, type = signature})
 }
 
 @(private = "file")

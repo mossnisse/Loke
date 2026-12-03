@@ -865,12 +865,24 @@ default_output_gives_a_directory_executable_an_extension :: proc(t: ^testing.T) 
 	testing.expectf(t, bare == "examples/hello.out", "an extensionless file defaulted to %q", bare)
 }
 
-// A source spelled with its artifact's extension has no default: the linker
-// would replace it.
+// A source spelled with its artifact's extension, or a sibling's the build
+// writes, has no default: the build would replace it. Windows reads `.EXE` as
+// `.exe`.
 @(test)
 default_output_is_never_the_input :: proc(t: ^testing.T) {
-	actual := default_output_path("examples/hello.exe", ".exe")
-	testing.expectf(t, actual == "", "a source named like its executable defaulted to %q", actual)
+	inputs := []string{"examples/hello.exe", "examples/hello.ll", "examples/hello.natvis", "examples/hello.pdb"}
+	for input in inputs {
+		for extension in ([]string{".exe", ""}) {
+			actual := default_output_path(input, extension)
+			testing.expectf(t, actual == "" || extension == "" && input == inputs[0], "%q defaulted to %q for %q", input, actual, extension)
+		}
+	}
+	when PATHS_FOLD_CASE {
+		actual := default_output_path("examples/hello.LL", ".exe")
+		testing.expectf(t, actual == "", "a source named like its module in capitals defaulted to %q", actual)
+		actual = default_output_path("examples/hello.EXE", ".exe")
+		testing.expectf(t, actual == "", "a source named like its executable in capitals defaulted to %q", actual)
+	}
 }
 
 // `.` and `..` name a directory without spelling any component of it, so the
@@ -1054,7 +1066,9 @@ lexer_rejects_malformed_literals :: proc(t: ^testing.T) {
 		{"1einvalid", "L0112"}, // the bad exponent takes the whole word, like `123abc`
 		{"1e_5", "L0112"},
 		{"''", "L0107"}, // terminated, just empty
+		{`'ab\''`, "L0107"}, // an escaped quote does not end the literal
 		{`'\q'`, "L0105"},
+		{`'\q\''`, "L0105"},
 		{`"\377"`, "L0105"}, // no octal escapes
 		{`'\0'`, "L0105"},
 
@@ -2211,6 +2225,21 @@ main :: proc() {
 		p.c.instantiation_count,
 	)
 	testing.expectf(t, len(p.c.instances) == 2 + BOOTSTRAP_INSTANCES, "expected one rejected and one successful cache entry, found %d", len(p.c.instances))
+}
+
+// Tokens, spans and line starts hold a byte offset in a `u32`, so a longer
+// source is refused before anything indexes it.
+@(test)
+source_loader_refuses_offsets_a_u32_cannot_hold :: proc(t: ^testing.T) {
+	c: Compiler
+	defer destroy_compilation(&c)
+	// Only the length is read. The refused bytes are freed, which ignores the
+	// length the slice claims.
+	data := make([]u8, 1)
+	_, loaded := add_loaded_source(&c, "huge.loke", mem.slice_ptr(raw_data(data), int(max(u32)) + 1))
+	testing.expect(t, !loaded, "an oversized source was registered")
+	testing.expectf(t, len(c.diagnostics) == 1 && c.diagnostics[0].code == "L0004", "expected L0004, got %v", c.diagnostics[:])
+	testing.expect_value(t, len(c.sources), 0)
 }
 
 @(test)

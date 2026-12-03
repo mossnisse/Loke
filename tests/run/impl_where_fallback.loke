@@ -1,0 +1,47 @@
+// design.md "where clauses": a member whose bound fails is not part of the
+// instantiation, so a less specialized block's member of that name stands in
+// for it (design.md "Generic types": tie-breaker 5 ranks what remains).
+package main;
+
+import "core:fmt";
+
+Cell :: struct($T, $U: type) { x: T }
+
+impl Cell($T, $U) { read :: proc(self) -> int { return 7; } }
+
+impl Cell($T, int) {
+	read :: proc(self) -> int where size_of(T) == 0 { return 9; }
+}
+
+impl Cell(int, int) {
+	read :: proc(self) -> int where size_of(int) == 1 { return 11; }
+}
+
+impl Cell(u8, int) {
+	read :: proc(self) -> int where size_of(u8) == 1 { return 13; }
+}
+
+// A hook stands in for an excluded one as well.
+@(move_only) Res :: struct($T, $U: type) { n: int }
+
+impl Res($T, $U) {
+	release :: hook(drop) proc(self: inout Res(T, U)) { fmt.println("general drop", self.n); }
+}
+
+impl Res($T, int) {
+	release :: hook(drop) proc(self: inout Res(T, int)) where size_of(T) == 0 { fmt.println("special drop"); }
+}
+
+main :: proc() {
+	// Both more specialized bounds fail, so the general member is the one left.
+	a := Cell(int, int){1};
+	// The specialized bound fails.
+	b := Cell(bool, int){true};
+	// The most specialized bound holds.
+	c := Cell(u8, int){1};
+	// No specialized block applies.
+	d := Cell(int, bool){1};
+	fmt.println(a.read(), b.read(), c.read(), d.read());
+
+	r := Res(int, int){5};
+}

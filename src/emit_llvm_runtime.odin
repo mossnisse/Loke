@@ -399,9 +399,12 @@ emit_materialized_constants :: proc(e: ^Emitter) {
 	if len(e.c.materialized_order) == 0 {
 		return
 	}
-	for entry in e.c.materialized_order {
+	// Claimed after the link names are reserved, so an export cannot take one.
+	for entry, index in e.c.materialized_order {
+		name := claim_name(e, fmt.aprintf("@.const.%s.%d", identifier_text(e.c, symbol_of(e.c, entry.key.symbol).name), index))
+		e.materialized_names[entry] = name
 		value_type, value, align, _ := global_initializer(e, entry.value, entry.type)
-		fmt.sbprintfln(&e.b, "%s = private constant %s %s%s", entry.name, value_type, value, align)
+		fmt.sbprintfln(&e.b, "%s = private constant %s %s%s", name, value_type, value, align)
 	}
 	fmt.sbprintln(&e.b, "")
 }

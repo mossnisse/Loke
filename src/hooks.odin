@@ -100,21 +100,20 @@ lifecycle_parts :: proc(c: ^Compiler, type: Type_Id) -> []Type_Id {
 	info := underlying_info(c, type)
 	// A type that contains itself by value is already `L0364`, and walking its
 	// parts would not end.
-	if info == nil || info.size_state == .Cyclic || type_info_is_uninit(c, info) {
+	if info == nil || info.size_state == .Cyclic {
 		return nil
 	}
-	parts := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
 	#partial switch info.kind {
-	case .Array:
-		if info.count > 0 { append(&parts, info.element) }
-	case .Struct:
-		for index in 0 ..< len(info.fields) { append(&parts, clone_part(c, type, index)) }
+	case .Array, .Struct:
+		return lifecycle_owned_parts(c, info)
 	case .Union:
+		payloads := make([dynamic]Type_Id, 0, len(info.variants), context.temp_allocator)
 		for variant in info.variants {
-			if variant != TYPE_VOID { append(&parts, variant) }
+			if variant != TYPE_VOID { append(&payloads, variant) }
 		}
+		return payloads[:]
 	}
-	return parts[:]
+	return nil
 }
 
 resolved_lifecycle_operations :: proc(c: ^Compiler, type: Type_Id) -> (Lifecycle_Operations, bool) {
@@ -213,11 +212,15 @@ collect_hooks :: proc(c: ^Compiler, info: ^Type_Info, entry: ^Lifecycle) {
 	}
 }
 
-// The parts a copy or a drop of the value reaches. design.md "Uninitialized
-// capacity": an `Uninit(T)` holds no value, so it has none.
+// The parts a copy or a drop of the value reaches. An `Uninit(T)` holds no value
+// (design.md "Uninitialized capacity") and a `[0]T` no element (design.md
+// "Lifecycle hooks and resource types"), so neither has any.
 @(private = "file")
 lifecycle_owned_parts :: proc(c: ^Compiler, info: ^Type_Info) -> []Type_Id {
-	return type_info_is_uninit(c, info) ? nil : type_owned_parts(c, info)
+	if type_info_is_uninit(c, info) || info.kind == .Array && info.count == 0 {
+		return nil
+	}
+	return type_owned_parts(c, info)
 }
 
 // Asked only of what is not managed for itself, as a container or box already is.
@@ -232,10 +235,17 @@ has_managed_part :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
 }
 
 type_is_managed :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return managed_lifecycle(c, type) != nil
+}
+
+// The lifecycle of a managed `type`, or nil for one that owns nothing.
+@(private = "file")
+managed_lifecycle :: proc(c: ^Compiler, type: Type_Id) -> ^Lifecycle {
 	if type == INVALID_TYPE {
-		return false
+		return nil
 	}
-	return lifecycle_of(c, type).managed
+	entry := lifecycle_of(c, type)
+	return entry.managed ? entry : nil
 }
 
 // Whether dropping a value of this type runs a hand-written `hook(drop)`, its
@@ -260,17 +270,17 @@ type_copy_hooks :: proc(c: ^Compiler, type: Type_Id) -> []Symbol_Id {
 @(private = "file")
 type_hooks :: proc(c: ^Compiler, type: Type_Id, role: Hook_Kind) -> []Symbol_Id {
 	// Most values own nothing; they need no walk state.
-	if !type_is_managed(c, type) {
+	entry := managed_lifecycle(c, type)
+	if entry == nil {
 		return nil
 	}
-	entry := lifecycle_of(c, type)
 	kept := role == .Drop ? &entry.drop_hooks : &entry.copy_hooks
 	if role in entry.hooks_listed {
 		return kept^
 	}
 	hooks := make([dynamic]Symbol_Id, 0, 2, context.temp_allocator)
 	visiting := make(map[Type_Id]bool, 8, context.temp_allocator)
-	type_hooks_walk(c, type, role, &visiting, &hooks)
+	type_hooks_walk(c, type, entry, role, &visiting, &hooks)
 	if entry.state == .Finite {
 		kept^ = slice.clone(hooks[:], c.semantic_allocator)
 		entry.hooks_listed += {role}
@@ -278,30 +288,25 @@ type_hooks :: proc(c: ^Compiler, type: Type_Id, role: Hook_Kind) -> []Symbol_Id 
 	return hooks[:]
 }
 
+// `entry` is the managed `type`'s lifecycle.
 @(private = "file")
-type_hooks_walk :: proc(c: ^Compiler, type: Type_Id, role: Hook_Kind, visiting: ^map[Type_Id]bool, hooks: ^[dynamic]Symbol_Id) {
-	if !type_is_managed(c, type) {
-		return
-	}
+type_hooks_walk :: proc(c: ^Compiler, type: Type_Id, entry: ^Lifecycle, role: Hook_Kind, visiting: ^map[Type_Id]bool, hooks: ^[dynamic]Symbol_Id) {
 	under := type_underlying(c, type)
 	info := type_of(c, under)
 	if info == nil || visiting[under] {
 		return
 	}
 	visiting[under] = true
-	entry := lifecycle_of(c, type)
 	if hook := role == .Drop ? entry.custom_drop : entry.custom_try_clone; hook != INVALID_SYMBOL {
 		append(hooks, hook)
 		if role == .Copy {
 			return
 		}
 	}
-	// A zero-length array has no element to copy or drop (design.md "Slice literals").
-	if info.kind == .Array && info.count == 0 {
-		return
-	}
 	for part in lifecycle_owned_parts(c, info) {
-		type_hooks_walk(c, part, role, visiting, hooks)
+		if part_entry := managed_lifecycle(c, part); part_entry != nil {
+			type_hooks_walk(c, part, part_entry, role, visiting, hooks)
+		}
 	}
 }
 
@@ -624,21 +629,23 @@ Part_Question :: #type proc(c: ^Compiler, type: Type_Id, entry: ^Lifecycle) -> P
 @(private = "file")
 some_lifecycle_part :: proc(c: ^Compiler, type: Type_Id, question: Part_Question) -> bool {
 	// Most values own nothing; they need no walk state.
-	if !type_is_managed(c, type) {
+	entry := managed_lifecycle(c, type)
+	if entry == nil {
 		return false
 	}
 	visited := make(map[Type_Id]bool, 8, context.temp_allocator)
-	return some_lifecycle_part_walk(c, type, question, &visited)
+	return some_lifecycle_part_walk(c, type, entry, question, &visited)
 }
 
+// `entry` is the managed `type`'s lifecycle.
 @(private = "file")
-some_lifecycle_part_walk :: proc(c: ^Compiler, type: Type_Id, question: Part_Question, visited: ^map[Type_Id]bool) -> bool {
+some_lifecycle_part_walk :: proc(c: ^Compiler, type: Type_Id, entry: ^Lifecycle, question: Part_Question, visited: ^map[Type_Id]bool) -> bool {
 	under := type_underlying(c, type)
-	if !type_is_managed(c, type) || visited[under] {
+	if visited[under] {
 		return false
 	}
 	visited[under] = true
-	switch question(c, type, lifecycle_of(c, type)) {
+	switch question(c, type, entry) {
 	case .Yes:
 		return true
 	case .No:
@@ -646,7 +653,7 @@ some_lifecycle_part_walk :: proc(c: ^Compiler, type: Type_Id, question: Part_Que
 	case .Ask_Parts:
 	}
 	for part in lifecycle_parts(c, type) {
-		if some_lifecycle_part_walk(c, part, question, visited) {
+		if part_entry := managed_lifecycle(c, part); part_entry != nil && some_lifecycle_part_walk(c, part, part_entry, question, visited) {
 			return true
 		}
 	}

@@ -1,0 +1,9 @@
+L0457
+@9:16
+a by-reference `foreach` cannot traverse `move(...)`
+L0457
+@14:16
+a by-reference `foreach` cannot traverse `move(...)`
+L0457
+@19:21
+a by-reference `foreach` cannot traverse `move(...)`

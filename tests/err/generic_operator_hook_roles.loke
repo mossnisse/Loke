@@ -14,4 +14,8 @@ impl Owned {
 	drop_with :: hook(drop) proc(self: inout, $N: int) {}
 }
 
+// A generic lifecycle hook is a role too, so it is placed like a concrete one.
+release :: hook(drop) proc(x: $T) {}
+duplicate :: hook(copy) proc(x: $T, allocator: Allocator) -> Result(T, Allocator_Error) { return .ok(x); }
+
 main :: proc() {}

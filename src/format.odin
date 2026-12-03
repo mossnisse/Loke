@@ -219,10 +219,16 @@ build_formatter_witnesses :: proc(c: ^Compiler) {
 	}
 }
 
+// Printing's `dyn fmt.Formattable`, once `core:fmt` is checked; INVALID_TYPE
+// before.
+format_view_type :: proc(c: ^Compiler) -> Type_Id {
+	return c.runtime_types["Format_View"]
+}
+
 // The interface of printing's `dyn fmt.Formattable`, once `core:fmt` is checked.
 format_view_interface :: proc(c: ^Compiler) -> Symbol_Id {
-	view, found := c.runtime_types["Format_View"]
-	return underlying_info(c, view).dyn_interface if found else INVALID_SYMBOL
+	view := format_view_type(c)
+	return underlying_info(c, view).dyn_interface if view != INVALID_TYPE else INVALID_SYMBOL
 }
 
 // Whether `iface` is printing's `fmt.Formattable`. By name, so it also answers

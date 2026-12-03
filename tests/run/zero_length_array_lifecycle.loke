@@ -1,0 +1,23 @@
+// design.md "Lifecycle hooks and resource types": a `[0]T` holds no element, so it
+// is copyable and drops nothing, whatever `T` is.
+package main;
+import "core:fmt";
+
+@(move_only) Handle :: struct { fd: int }
+impl Handle {
+	close :: hook(drop) proc(self: inout Handle) { fmt.println("closed", self.fd); }
+}
+
+Holder :: struct { none: [0]Handle, n: int }
+
+static_assert(is_copyable([0]Handle));
+static_assert(is_copyable(Holder));
+
+main :: proc() {
+	a := [0]Handle{};
+	b := a;
+	h := Holder{n = 1};
+	k := h;
+	last := Handle{7};
+	fmt.println(k.n, a.len(), b.len(), h.n, last.fd);
+}

@@ -105,6 +105,7 @@ Action :: enum {
 	Help,
 	Version,
 	Print_Toolchain,
+	Emit_Ll,
 	Parse_Only,
 	Dump_Ast,
 	Dump_Tokens,
@@ -124,6 +125,7 @@ ACTION_FLAGS := [Action]string {
 	.Help            = "",
 	.Version         = "",
 	.Print_Toolchain = "-print-toolchain",
+	.Emit_Ll         = "-emit-ll",
 	.Parse_Only      = "-parse-only",
 	.Dump_Ast        = "-dump-ast",
 	.Dump_Tokens     = "-dump-tokens",
@@ -142,6 +144,7 @@ Options :: struct {
 	action:      Action,
 	input:       string,
 	tree:        string,
+	// `-test` on a build, which runs the tests it builds.
 	run_tests:   bool,
 	defines:     [dynamic]string,
 	collections: [dynamic]string,
@@ -214,7 +217,7 @@ run :: proc() -> int {
 		case .Api, .Api_Check:
 			return write_tree_interfaces(opts.tree, opts.config, opts.action == .Api_Check)
 		}
-		return test_tree(opts.tree, opts.config, opts.emission, opts.run_tests && !opts.emission.emit_ll)
+		return test_tree(opts.tree, opts.config, opts.emission, opts.run_tests)
 	}
 	s: Compilation_Session
 	defer destroy_session(&s)
@@ -225,7 +228,7 @@ run :: proc() -> int {
 	}
 	code := run_action(&s, &opts)
 	report(c)
-	if code == 0 && opts.action == .Build && opts.run_tests && !opts.emission.emit_ll {
+	if code == 0 && opts.run_tests {
 		code, _, _ = run_tests(c, opts.emission.output)
 	}
 	return code
@@ -362,7 +365,6 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 				return opts, false
 			}
 			opts.emission.output = args[i]
-		case arg == "-emit-ll":     opts.emission.emit_ll = true
 		case arg == "-keep-temps":  opts.emission.keep_temps = true
 		case arg == "-test":        opts.run_tests = true
 		case arg == "-g":           opts.config.debug_info = true
@@ -432,9 +434,13 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 		}
 		opts.config.build_mode = .Test
 	}
+	// `-emit-ll` writes the module a build would compile, with `-test` a test
+	// module, and only a build has tests to run.
+	opts.emission.emit_ll = opts.action == .Emit_Ll
+	opts.run_tests = opts.run_tests && opts.action == .Build
 	if root, is_tree := tree_root(opts.input); is_tree {
 		// compiler-guide.md "Trees": the actions that take each package in turn.
-		takes_tree := opts.action == .Build && opts.config.build_mode == .Test
+		takes_tree := (opts.action == .Build || opts.action == .Emit_Ll) && opts.config.build_mode == .Test
 		#partial switch opts.action {
 		case .Fmt, .Fmt_Check, .Migrate, .Migrate_Check, .Api, .Api_Check:
 			takes_tree = true
@@ -452,8 +458,9 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 // and a bare volume name no component until resolved, and a root has none.
 // `extension` is the artifact's (`artifact_extension`). An artifact with none, a
 // Linux executable, takes `.out` where the stem is the input itself, a
-// directory or an extensionless file, and no default may be the input, which
-// the linker would replace (compiler-guide.md "Inputs and output paths").
+// directory or an extensionless file, and no default may be the input, or a
+// sibling the build writes beside it, which would replace the input
+// (compiler-guide.md "Inputs and output paths").
 default_output_path :: proc(input, extension: string) -> string {
 	stem := strings.trim_suffix(input, filepath.ext(input))
 	is_dir := os.is_dir(input)
@@ -476,5 +483,13 @@ default_output_path :: proc(input, extension: string) -> string {
 		extension = ".out"
 	}
 	output := strings.concatenate({stem, extension}, context.temp_allocator)
-	return "" if output == input else output
+	if same_spelling(output, input) {
+		return ""
+	}
+	for sibling in ARTIFACT_SIBLINGS {
+		if same_spelling(replace_ext(output, sibling, context.temp_allocator), input) {
+			return ""
+		}
+	}
+	return output
 }

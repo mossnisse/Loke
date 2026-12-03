@@ -354,13 +354,13 @@ hold_in_temporary :: proc(e: ^Emitter, expr: Expr, type: Type_Id, value: string)
 // the address asked for is `lending`; a projection lends its own operand.
 @(private)
 emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := false) -> string {
-	// design.md "Materialization": every use of one constant shares one global.
-	if entry := materialization_of(e.c, expr); entry != nil {
-		return entry.name
-	}
-	// Any other use of a named constant is substituted, so there is no storage
-	// to name: a copy of a large field reads it out of the value itself.
-	if constant_symbol_of(e.c, expr) != INVALID_SYMBOL {
+	if symbol := constant_symbol_of(e.c, expr); symbol != INVALID_SYMBOL {
+		// design.md "Materialization": every use of one constant shares one global.
+		if entry := materialized_entry(e.c, symbol, expr); entry != nil {
+			return e.materialized_names[entry]
+		}
+		// Any other use is substituted, so there is no storage to name: a copy
+		// of a large field reads it out of the value itself.
 		return value_address(e, as_type, const_operand(e, expr_base(expr).const_value, as_type))
 	}
 	#partial switch v in expr {

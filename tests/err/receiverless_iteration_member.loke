@@ -1,0 +1,38 @@
+package main;
+
+// design.md "Iteration protocol": `iter` and `next` are methods. An associated
+// procedure taking the same type without a receiver fulfills neither, even
+// beside written `Element` and `Iterator`.
+
+Stepper :: struct {}
+
+impl Stepper {
+	next :: proc(self: inout) -> Option(int) { return .none; }
+}
+
+No_Receiver_Iter :: struct {}
+
+impl No_Receiver_Iter {
+	Element :: int;
+	Iterator :: Stepper;
+	iter :: proc(source: No_Receiver_Iter) -> Stepper { return Stepper{}; }
+}
+
+Walker :: struct {}
+
+impl Walker {
+	next :: proc(walker: inout Walker) -> Option(int) { return .none; }
+}
+
+No_Receiver_Next :: struct {}
+
+impl No_Receiver_Next {
+	Element :: int;
+	Iterator :: Walker;
+	iter :: proc(self) -> Walker { return Walker{}; }
+}
+
+main :: proc() {
+	foreach (x in No_Receiver_Iter{}) { _ = x; }
+	foreach (x in No_Receiver_Next{}) { _ = x; }
+}

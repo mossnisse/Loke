@@ -1,0 +1,14 @@
+package main;
+
+import "core:fmt";
+import "./vendor";
+import "./adapter";
+
+// design.md "Methods and implementation blocks": a public extension procedure is
+// also reachable by its package-qualified name, which takes the instances of
+// every generic extension declaring it, whichever type each extends.
+main :: proc() {
+	left := vendor.Left(int){x = 1};
+	right := vendor.Right(int){x = 2};
+	fmt.println(adapter.tag(left), adapter.tag(right));
+}

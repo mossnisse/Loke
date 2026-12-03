@@ -1,0 +1,12 @@
+L0736
+@27:16
+the compiler supplies `init` with no compile-time parameters
+L0736
+@38:2
+the compiler supplies `init` as `proc(Allocator, mem.Failure_Policy) -> mem.Scratch`
+L0736
+@45:1
+the compiler supplies `try_arena` as `proc(Allocator, mem.Failure_Policy) -> Result(mem.Arena, Allocator_Error)`
+L0736
+@48:1
+the compiler supplies `try_scratch` as `proc(Allocator, mem.Failure_Policy) -> Result(mem.Scratch, Allocator_Error)`

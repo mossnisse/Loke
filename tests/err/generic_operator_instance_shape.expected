@@ -1,9 +1,21 @@
 L0416
-@13:45
+@17:45
 `operator(+)` takes its operands at run time, so `$n` cannot be one
 L0416
-@17:12
+@21:12
 `operator(==)` produces `bool`
 L0416
-@19:4
+@23:4
 `operator(+=)` takes its destination as `inout`
+L0416
+@25:8
+`operator(<)` produces `bool`
+L0416
+@33:34
+`operator(<<)` takes its operands at run time, so `$n` cannot be one
+L0416
+@38:18
+`operator(-)` takes 1 or 2 parameters, found 3
+L0416
+@43:22
+`operator(in)` produces `bool`

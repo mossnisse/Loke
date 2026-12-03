@@ -20,4 +20,8 @@ main :: proc() {
 	fresh := START;
 	_ = fresh.add(1);
 	guard := LOCK.lock();
+	_ = &NONE;
 }
+
+// An empty array holds no synchronized field, so it can be borrowed.
+NONE :: [0]sync.Atomic(int){};

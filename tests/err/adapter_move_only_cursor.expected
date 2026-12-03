@@ -1,0 +1,6 @@
+L0363
+@21:6
+has no field or member `iter`
+L0456
+@24:20
+`Copied_Iterator(Cursor)` is not iterable

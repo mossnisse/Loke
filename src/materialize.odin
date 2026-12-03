@@ -1,9 +1,8 @@
 // Named constants that need an address share one read-only global per resolved
 // symbol, and an untyped constant one per type it takes at a use. Generic
-// specializations have distinct symbols and globals.
+// specializations have distinct symbols and globals. The emitter names each
+// global as it does every other (`emit_materialized_constants`).
 package lokec
-
-import "core:fmt"
 
 // `type` is set only for an untyped constant.
 Materialized_Key :: struct {
@@ -15,7 +14,6 @@ Materialized :: struct {
 	key:    Materialized_Key,
 	type:   Type_Id,
 	value:  Const_Value,
-	name:   string,
 }
 
 // The symbol directly named by a constant expression.
@@ -35,19 +33,24 @@ constant_symbol_of :: proc(c: ^Compiler, e: Expr) -> Symbol_Id {
 	return sym != nil && (sym.kind == .Const || sym.kind == .Enum_Member) ? id : INVALID_SYMBOL
 }
 
-// The named constant at the root of a selector or index chain.
+// The named constant at the root of a selector or index chain. A selector may
+// itself name a package's constant, so each step is tested before its operand.
 @(private = "file")
 constant_root_of :: proc(c: ^Compiler, e: Expr) -> (Expr, Symbol_Id) {
-	if symbol := constant_symbol_of(c, e); symbol != INVALID_SYMBOL {
-		return e, symbol
+	step := e
+	for {
+		if symbol := constant_symbol_of(c, step); symbol != INVALID_SYMBOL {
+			return step, symbol
+		}
+		#partial switch v in step {
+		case ^Expr_Selector:
+			step = v.operand
+		case ^Expr_Index:
+			step = v.operand
+		case:
+			return nil, INVALID_SYMBOL
+		}
 	}
-	#partial switch v in e {
-	case ^Expr_Selector:
-		return constant_root_of(c, v.operand)
-	case ^Expr_Index:
-		return constant_root_of(c, v.operand)
-	}
-	return nil, INVALID_SYMBOL
 }
 
 @(private = "file")
@@ -92,10 +95,6 @@ request_materialization :: proc(k: ^Checker, e: Expr) -> bool {
 	entry.key = key
 	entry.type = base.type
 	entry.value = base.const_value
-	entry.name = fmt.aprintf(
-		"@.const.%s.%d", identifier_text(k.c, symbol_of(k.c, symbol).name), len(k.c.materialized_order),
-		allocator = k.c.semantic_allocator,
-	)
 	k.c.materialized[key] = entry
 	append(&k.c.materialized_order, entry)
 	return true
@@ -103,9 +102,11 @@ request_materialization :: proc(k: ^Checker, e: Expr) -> bool {
 
 materialization_of :: proc(c: ^Compiler, e: Expr) -> ^Materialized {
 	symbol := constant_symbol_of(c, e)
-	if symbol == INVALID_SYMBOL {
-		return nil
-	}
+	return symbol == INVALID_SYMBOL ? nil : materialized_entry(c, symbol, e)
+}
+
+// The global for `e`, a use of the constant `symbol`, if one is registered.
+materialized_entry :: proc(c: ^Compiler, symbol: Symbol_Id, e: Expr) -> ^Materialized {
 	return c.materialized[materialized_key(c, symbol, e)]
 }
 
@@ -126,7 +127,12 @@ synchronized_field_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk, b
 		return nil
 	}
 	#partial switch info.kind {
-	case .Distinct, .Array:
+	case .Array:
+		// design.md "Fixed arrays": an empty array holds no element.
+		if info.count > 0 {
+			return synchronized_field_walk(c, info.element, seen, borrowing)
+		}
+	case .Distinct:
 		return synchronized_field_walk(c, info.element, seen, borrowing)
 	case .Union:
 		for variant in info.variants {

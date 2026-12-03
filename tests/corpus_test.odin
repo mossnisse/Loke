@@ -468,13 +468,16 @@ driver_rejects_invalid_modes :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(string(stderr), "-cpu needs"), "%s was not rejected", cpu)
 	}
 
-	// A run does one thing, and only the one that writes an output needs its name.
-	both_state, _, both_stderr, both_err := exec(
-		os.Process_Desc{command = []string{compiler_path(), "examples/hello.loke", "-fmt-check", "-doc"}},
-		context.allocator,
-	)
-	testing.expect(t, both_err == nil && both_state.exit_code == 2, "-fmt-check with -doc did not exit 2")
-	testing.expect(t, strings.contains(string(both_stderr), "cannot be combined"), "-fmt-check with -doc was not rejected")
+	// A run does one thing, `-emit-ll` included, and only the one that writes an
+	// output needs its name.
+	for pair in ([][2]string{{"-fmt-check", "-doc"}, {"-parse-only", "-emit-ll"}, {"-emit-ll", "-check-layout"}}) {
+		both_state, _, both_stderr, both_err := exec(
+			os.Process_Desc{command = []string{compiler_path(), "examples/hello.loke", pair[0], pair[1]}},
+			context.allocator,
+		)
+		testing.expectf(t, both_err == nil && both_state.exit_code == 2, "%s with %s did not exit 2", pair[0], pair[1])
+		testing.expectf(t, strings.contains(string(both_stderr), "cannot be combined"), "%s with %s was not rejected", pair[0], pair[1])
+	}
 	_, _, root_stderr, root_err := exec(
 		os.Process_Desc{command = []string{compiler_path(), `C:\`, "-fmt-check"}},
 		context.allocator,
@@ -1950,6 +1953,9 @@ migrating_moves_mut_into_a_slices_brackets :: proc(t: ^testing.T) {
 		{"f :: proc() { return&mut a[:]; }", "f :: proc() { return a[mut :]; }"},
 		{"f :: proc() { x := &mut /* why */ a[:]; }", "f :: proc() { x := /* why */ a[mut :]; }"},
 		{"f :: proc() { x := &mut\n\t\ta[:]; }", "f :: proc() { x :=\n\t\ta[mut :]; }"},
+		// A line break already separates `mut` from the bound: no trailing space.
+		{"f :: proc() { x := &mut a[\n\t\t:\n\t]; }", "f :: proc() { x := a[mut\n\t\t:\n\t]; }"},
+		{"f :: proc() { x := &mut a[\r\n\t\t:\r\n\t]; }", "f :: proc() { x := a[mut\r\n\t\t:\r\n\t]; }"},
 		{"S :: struct @(packed) { a: [2]u8 }\nf :: proc(s: ^mut S) { x := &mut s^.a[:]; }", "@(packed) S :: struct { a: [2]u8 }\nf :: proc(s: ^mut S) { x := s^.a[mut :]; }"},
 		// Written well already, or the address operator.
 		{"f :: proc() { x := a[mut :]; y := &mut a[0]; z := &mut (a[:]); w := &a[:]; }", "f :: proc() { x := a[mut :]; y := &mut a[0]; z := &mut (a[:]); w := &a[:]; }"},

@@ -138,6 +138,9 @@ chained_under_copied :: proc() {
 	foreach (value in walks.copied().reversed()) { _ = value; }
 	first := walks.copied().reversed();
 	foreach (value in first) { _ = value; }
+	// Reversals written in the header cancel, and copy no source either.
+	foreach (value in walks.reversed().reversed()) { _ = value; }
+	foreach (&mut value in walks.reversed().reversed().reversed()) { value += 1; }
 }
 
 // A diagnostic case needs an error to report beside its warnings.

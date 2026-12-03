@@ -1,0 +1,9 @@
+// design.md "`@(intrinsic)`": a procedure's description is checked against
+// what the compiler supplies even where part of it does not resolve.
+package main;
+
+import "core:mem";
+
+main :: proc() {
+	_ = mem.Arena{};
+}

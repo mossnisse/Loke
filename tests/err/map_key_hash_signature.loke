@@ -1,13 +1,22 @@
 package main;
 
-// An inherent `hash` is called with the key's storage and a seed, so it must
-// have the protocol's exact signature.
+// An inherent `hash` is called with the key's storage and a seed value, so it
+// must have the protocol's exact signature: an `inout` seed would need a
+// writable place the map does not supply.
 
 K :: struct { v: int }
 impl K {
 	hash :: proc(self) -> string { return "x"; }
 	equal :: operator(==) proc(a, b: K) -> bool { return a.v == b.v; }
 }
+
+Seeded :: struct { v: int }
+impl Seeded {
+	equal :: operator(==) proc(a, b: Seeded) -> bool { return a.v == b.v; }
+	hash :: proc(self, seed: inout uint) -> uint { return 0; }
+}
+
+admit :: proc(keyed: map[Seeded]int) {}
 
 main :: proc() {
 	m := map[K]int{ K{1} = 5 };

@@ -41,4 +41,8 @@ main :: proc() {
 	foreach (pair, outer in values.indexed().indexed()) { fmt.println(pair.value^, pair.index, outer); }
 	STATIC :: [2]int{5, 6};
 	foreach ($pair, $outer in STATIC.reversed().indexed().indexed()) { fmt.println(pair.value, pair.index, outer); }
+	// Reversals written directly in a header cancel in pairs.
+	foreach (value in xs.reversed().reversed()) { fmt.println(value); }
+	foreach (value in xs.reversed().reversed().reversed()) { fmt.println(value); }
+	foreach (value, index in xs.reversed().reversed().indexed()) { fmt.println(value, index); }
 }

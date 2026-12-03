@@ -1,5 +1,6 @@
 // A layout past the maximum is reported where it is written, whether or not a
-// probe measured it first, and with no value of the type in the program.
+// probe measured it first, and with no value of the type in the program: a
+// union, an alias and a distinct type nothing else measures included.
 package main;
 
 import "core:fmt";
@@ -7,6 +8,10 @@ import "core:fmt";
 Big :: struct { a: [0x7fffffffffffffff]i64 }
 
 Quiet :: struct { a: [0x7fffffffffffffff]i128 }
+
+Tagged :: union { a: [0x7fffffffffffffff]u8, b }
+Wide :: [0x7fffffffffffffff]u16;
+Named :: distinct [0x7fffffffffffffff]u32;
 
 takes :: proc(a: [0x7fffffffffffffff]i32) {}
 

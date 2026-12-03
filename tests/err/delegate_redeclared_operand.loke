@@ -1,5 +1,6 @@
 // design.md "Delegating operators": delegating a symbol already declared for the
-// type is a redeclaration, wherever in the overload the type appears. A vector's
+// type is a redeclaration, wherever in the overload the type appears and
+// whether or not the declaration is generic, called or not. A vector's
 // `==` produces a mask, so a delegated one gives no `!=` to fall back on.
 package main;
 
@@ -21,4 +22,11 @@ main :: proc() {
 	wide := Wide(Float4{1, 2, 3, 4});
 	mask := wide != wide;
 	_ = mask;
+}
+
+Count :: distinct int;
+
+impl Count {
+	add :: operator(+) proc(x: Count, y: $T) -> Count { return x; }
+	delegate(+);
 }

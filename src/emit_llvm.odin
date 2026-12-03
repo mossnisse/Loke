@@ -37,6 +37,8 @@ Emitter :: struct {
 	struct_names: map[Type_Id]string,
 	// Every witness table's global, numbered in commit order (`name_witnesses`).
 	witness_names: map[^Witness]string,
+	// Every materialized constant's global (`emit_materialized_constants`).
+	materialized_names: map[^Materialized]string,
 	// The error each `or_return` mapper is called with, while its failure path
 	// is emitted.
 	propagated_errors: map[^Expr_Postfix]Mapper_Error,

@@ -1,0 +1,31 @@
+package main;
+
+// design.md "Traversal modes": `&mut` together with `move(...)` is an error,
+// also for a mutable view, which any other value of may walk mutably.
+
+moved_view :: proc() {
+	a := [1]int{7};
+	view := a[mut :];
+	foreach (&mut n in move(view)) { n += 1; }
+}
+
+moved_container :: proc() {
+	values := [dynamic]int{1};
+	foreach (&mut n in move(values)) { n += 1; }
+}
+
+moved_entry :: proc() {
+	table := map[string]int{"a" = 1};
+	foreach (key, &mut value in move(table)) { _ = key; value += 1; }
+}
+
+// Read traversal of a moved source, and mutable traversal of the view itself,
+// stay valid.
+valid :: proc() {
+	a := [2]int{1, 2};
+	foreach (&mut n in a[mut :]) { n += 1; }
+	view := a[mut :];
+	foreach (n in move(view)) { _ = n; }
+}
+
+main :: proc() {}

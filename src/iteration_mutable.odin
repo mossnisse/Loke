@@ -52,24 +52,26 @@ add_mutable_sequence_members :: proc(k: ^Checker, subject: Type_Id, info: ^Type_
 }
 
 // design.md "By-reference iteration": an `inout` `iter_mut` belongs to a container,
-// which must be a mutable place; any other receiver to a mutable view.
+// which must be a mutable place; any other receiver to a mutable view. The
+// receiver that counts is the one of the direction the loop walks.
 check_mutable_protocol_foreach :: proc(k: ^Checker, s: ^Stmt_Foreach, subject: Type_Id) -> Flow_Info {
 	protocol, found := mutable_protocol(k, subject)
 	if !found {
 		report_not_mutably_iterable(k, s, subject)
 		return FLOWS
 	}
-	if protocol.receiver == .Inout && !expr_base(s.iterable).assignable {
-		report_not_assignable(k, expr_base(s.iterable), "a by-reference `foreach`")
-		return FLOWS
-	}
-	element, iterator, iter := protocol.element, protocol.iterator, protocol.iter
+	element, iterator, iter, receiver := protocol.element, protocol.iterator, protocol.iter, protocol.receiver
 	if s.reversed {
 		iter = iteration_member(k, subject, "iter_mut_reverse")
-		if _, reversible := mutable_iteration_receiver(k, iter, subject, iterator); !reversible {
-			errorf(k.c, expr_span(s.iterable), "L0460", "`%s` cannot be reversed mutably: it needs `iter_mut_reverse`", type_name(k.c, subject))
+		reversible: bool
+		if receiver, reversible = mutable_iteration_receiver(k, iter, subject, iterator); !reversible {
+			report_not_mutably_reversible(k, expr_span(s.iterable), subject)
 			return FLOWS
 		}
+	}
+	if receiver == .Inout && !expr_base(s.iterable).assignable {
+		report_not_assignable(k, expr_base(s.iterable), "a by-reference `foreach`")
+		return FLOWS
 	}
 	next, yield, item, usable := protocol_next(k, iterator, element, .Mutable, expr_span(s.iterable))
 	if !usable { return FLOWS }
@@ -94,17 +96,35 @@ Mutable_Protocol :: struct {
 mutable_protocol :: proc(k: ^Checker, type: Type_Id) -> (protocol: Mutable_Protocol, ok: bool) {
 	protocol.element = associated_type_of(k, type, "Element")
 	protocol.iterator = associated_type_of(k, type, "Mut_Iterator")
-	protocol.iter = iteration_member(k, type, "iter_mut")
 	if protocol.element == INVALID_TYPE || protocol.iterator == INVALID_TYPE { return }
+	protocol.iter = iteration_member(k, type, "iter_mut")
 	protocol.receiver, ok = mutable_iteration_receiver(k, protocol.iter, type, protocol.iterator)
 	return
 }
 
-// The receiver of a well-formed `iter_mut` or `iter_mut_reverse`.
+// The mutable traversal of a mutable view: one whose `iter_mut` takes no `inout`
+// receiver, so any value of it walks mutably (design.md "By-reference iteration").
+mutable_view_protocol :: proc(k: ^Checker, type: Type_Id) -> (protocol: Mutable_Protocol, ok: bool) {
+	protocol, ok = mutable_protocol(k, type)
+	return protocol, ok && protocol.receiver != .Inout
+}
+
+// The receiver of a well-formed `iter_mut` or `iter_mut_reverse`: `.Inout`, or
+// `.Borrow` for a borrowed or value one.
 mutable_iteration_receiver :: proc(k: ^Checker, member: Symbol_Id, subject, iterator: Type_Id) -> (Param_Mode, bool) {
 	sym := symbol_of(k.c, member)
-	if iteration_proc_matches(k, sym, subject, .Inout, iterator) { return .Inout, true }
-	return .Borrow, iteration_proc_matches(k, sym, subject, .Borrow, iterator)
+	if sym == nil || sym.kind != .Proc { return .Borrow, false }
+	mode := Param_Mode.Borrow
+	if info := type_of(k.c, sym.proc_type); info != nil && len(info.param_modes) == 1 && info.param_modes[0] == .Inout {
+		mode = .Inout
+	}
+	return mode, iteration_proc_matches(k, sym, subject, mode, iterator)
+}
+
+// Why a mutable traversal of `subject` cannot walk backward.
+@(private = "file")
+report_not_mutably_reversible :: proc(k: ^Checker, span: Span, subject: Type_Id) {
+	errorf(k.c, span, "L0460", "`%s` cannot be reversed mutably: it needs `iter_mut_reverse`", type_name(k.c, subject))
 }
 
 // A read view over a container, stored or written in the header, says how to
@@ -112,9 +132,11 @@ mutable_iteration_receiver :: proc(k: ^Checker, member: Symbol_Id, subject, iter
 @(private = "file")
 report_not_mutably_iterable :: proc(k: ^Checker, s: ^Stmt_Foreach, subject: Type_Id) {
 	info := underlying_info(k.c, subject)
-	if info.adapter_kind == .Reversed && is_mutable_view(k, info.key) {
-		errorf(k.c, expr_span(s.iterable), "L0460", "`%s` cannot be reversed mutably: it needs `iter_mut_reverse`", type_name(k.c, info.key))
-		return
+	if info.adapter_kind == .Reversed {
+		if source, viewed := mutable_view_protocol(k, info.key); viewed {
+			report_stored_reversal(k, expr_span(s.iterable), info.key, source.iterator)
+			return
+		}
 	}
 	if info.adapter_kind == .Indexed && underlying_kind(k.c, info.key) == .Map {
 		errorf(k.c, ref_span(s), "L0457", "`indexed()` over a map entry is not a mutable traversal; count with a variable")
@@ -144,4 +166,22 @@ report_not_mutably_iterable :: proc(k: ^Checker, s: ^Stmt_Foreach, subject: Type
 		"`%s` cannot be iterated by reference: it needs `Element`, `Mut_Iterator`, and an `iter_mut` returning it",
 		type_name(k.c, subject),
 	)
+}
+
+// design.md "Iteration adapters": a stored `reversed()` walks a mutable view
+// mutably only through an `iter_mut_reverse` that, like the view's `iter_mut`,
+// takes no `inout` receiver.
+@(private = "file")
+report_stored_reversal :: proc(k: ^Checker, span: Span, source, iterator: Type_Id) {
+	reverse := iteration_member(k, source, "iter_mut_reverse")
+	if receiver, ok := mutable_iteration_receiver(k, reverse, source, iterator); !ok || receiver != .Inout {
+		report_not_mutably_reversible(k, span, source)
+		return
+	}
+	errorf(
+		k.c, span, "L0460",
+		"a `reversed()` view of `%s` cannot be iterated by reference: its `iter_mut_reverse` takes `self: inout`",
+		type_name(k.c, source),
+	)
+	add_notef(k.c, span, "write `.reversed()` in the `foreach` header over a mutable place instead")
 }

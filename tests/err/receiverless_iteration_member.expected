@@ -1,0 +1,6 @@
+L0456
+@36:16
+`No_Receiver_Iter` is not iterable
+L0456
+@37:16
+`Walker` needs `next :: proc(self: inout Walker) -> Option(int)`

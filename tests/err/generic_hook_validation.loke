@@ -110,6 +110,16 @@ impl Both(int) {
 	shut :: hook(drop) proc(self: inout) {}
 }
 
+// A lifecycle hook with a `$` parameter of its own is wrong for every instance,
+// so it is reported with none.
+Unmade :: struct($T: type) { value: T }
+impl Unmade($T) {
+	close :: hook(drop) proc(self: inout) {}
+	copy :: hook(copy) proc(self, allocator: Allocator, $N: int = 0) -> Result(Unmade(T), Allocator_Error) {
+		return .ok(Unmade(T){self.value});
+	}
+}
+
 main :: proc() {
 	a := Wrong(int){1};
 	b := Twice(int){1};

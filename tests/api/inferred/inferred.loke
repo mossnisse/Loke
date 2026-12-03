@@ -25,6 +25,22 @@ slots: [4]int;
 /// The result views one field of the argument, and not the other.
 @(public) left_of :: proc(pair: Pair) -> string_view { return pair.left; }
 
+@(public) Labeled :: struct {
+	@(public) label: string_view,
+	@(public) count: int,
+}
+
+/// The result views a record's only view.
+@(public) label_of :: proc(labeled: Labeled) -> string_view { return labeled.label; }
+
+@(public) Cursor :: struct {
+	rest:           string_view,
+	@(public) name: string_view,
+}
+
+/// The result views a private field, which an importer cannot name.
+@(public) rest_of :: proc(cursor: Cursor) -> string_view { return cursor.rest; }
+
 /// The result is a view the argument's storage holds, not the argument.
 @(public) first_name :: proc(list: ^List) -> string_view { return list.names[0]; }
 
@@ -32,6 +48,19 @@ slots: [4]int;
 @(public) filled :: proc(count: int, allocator: Allocator = mem.default_allocator()) -> [dynamic]int {
 	out: [dynamic]int via allocator = {};
 	foreach (i in 0 ..< count) { out.append(i); }
+	return out;
+}
+
+/// The allocator is the 65th parameter, past those the compiler tells apart.
+@(public) crowded :: proc(
+	p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15,
+	p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31,
+	p32, p33, p34, p35, p36, p37, p38, p39, p40, p41, p42, p43, p44, p45, p46, p47,
+	p48, p49, p50, p51, p52, p53, p54, p55, p56, p57, p58, p59, p60, p61, p62, p63: int,
+	allocator: Allocator,
+) -> [dynamic]int {
+	out: [dynamic]int via allocator = {};
+	out.append(p0);
 	return out;
 }
 

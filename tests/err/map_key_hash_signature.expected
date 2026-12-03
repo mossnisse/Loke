@@ -1,3 +1,6 @@
 L0586
-@13:7
+@19:10
+`Seeded` cannot be a map key: it has an inherent `hash`, which must be written `proc(self, seed: uint) -> uint`
+L0586
+@22:7
 which must be written `proc(self, seed: uint) -> uint`

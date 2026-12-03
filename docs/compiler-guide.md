@@ -55,8 +55,9 @@ produces `examples\hello.exe`, and `tests\pkg\diamond` produces
 `tests\pkg\diamond.exe`. Object builds use `.obj` instead; other targets'
 extensions are in [Targets](#targets). A Linux executable has none, so a
 directory's or an extensionless file's takes `.out`: `hello` produces
-`hello.out`. A default is never the input itself: a source
-named like its artifact, such as `hello.exe`, needs `-o`. Create the
+`hello.out`. A default never replaces the input: a source named like its
+artifact or like a file the build writes beside it, such as `hello.exe` or
+`hello.ll`, needs `-o`. Create the
 destination directory first if it does not exist, and quote paths containing
 spaces. Output files at the selected path can be overwritten.
 
@@ -434,9 +435,9 @@ record :: proc(n: int) ---;
 
 | Line | Meaning |
 | --- | --- |
-| ``result borrows `text` `` | The result may view or point into what the argument names, so the argument outlives it. A path, as `pair.left`, names the field of a record argument it borrows through; the others are free. |
+| ``result borrows `text` `` | The result may view or point into what the argument names, so the argument outlives it. A path, as `pair.left`, names the public field of a record argument it borrows through; the others are free. A path stops before a private field, which an importer cannot name, so a borrow through one reads as a borrow of the record holding it. |
 | ``result borrows through `list` `` | The result may be a borrow that the storage the argument names holds, as a view stored in the record a pointer leads to, and not a borrow of that storage. |
-| ``result is backed by `allocator` `` | Storage the result owns, or views, comes from that allocator. For an argument that is no allocator handle, the line reads ``the allocator of `list` ``: the one that argument's storage uses. |
+| ``result is backed by `allocator` `` | Storage the result owns, or views, comes from that allocator. For an argument that is no allocator handle, the line reads ``the allocator of `list` ``: the one that argument's storage uses. The compiler tells only the first 64 parameters apart, so for a later one it reads `the allocator of a parameter`. |
 | `result borrows package state` | The result may point into a variable of the procedure's own package; ``state of `core:log` `` names another package's. |
 | `writes package state` | A call may write a variable of the procedure's own package, itself or through what it calls; ``state of `core:log` `` names another package's. |
 
@@ -585,15 +586,15 @@ redirected handles writes to them as any program does.
 
 ## Inspecting a compilation
 
-A run takes at most one of these, or of `-fmt`, `-migrate`, `-api`, and their
-`-check` forms; a second is a usage error.
+A run takes at most one of these but `-keep-temps`, or of `-fmt`, `-migrate`,
+`-api`, and their `-check` forms; a second is a usage error.
 
 | Option | Result |
 | --- | --- |
 | `-parse-only` | Lex and parse one source file, then stop. No import discovery, type checking, or executable. |
 | `-dump-ast` | Print that file's syntax tree, then stop at the same stage. |
 | `-dump-tokens` | Print that file's tokens, one `lo hi Kind` line each with the byte span, then stop after lexing. |
-| `-emit-ll` | Check the program and write LLVM IR, without invoking Clang or linking. The `.ll` path is derived from `-o`. It is the module a build compiles, which holds what the entry point, an export, or a test reaches: a procedure nothing calls is checked and not written. |
+| `-emit-ll` | Check the program and write LLVM IR, without invoking Clang or linking. The `.ll` path is derived from `-o`. It is the module a build compiles, which holds what the entry point, an export, or a test reaches: a procedure nothing calls is checked and not written. With `-test` it is the test module, and no test runs. |
 | `-keep-temps` | Keep the build's temporaries: the generated LLVM IR, the `-g` natvis rules, `-check-layout`'s probe, and any object NASM assembled for a `.asm` foreign import. Normally they are removed after the Clang step. |
 | `-check-layout` | Build and run an LLVM layout probe and compare sizes, alignments, and field offsets with the compiler's calculations. The probe is a temporary beside the `-o` path, named `<name>.layout.exe`, and the output itself is left alone. Requires the native toolchain. |
 | `-print-toolchain` | Print the Clang the build uses, on Windows the MSVC toolset, the flags that compile for the [target](#targets) on this machine (one `flag=` line per word, starting with Clang's `--target`; on Windows, outside a developer prompt, they also name the MSVC toolset and Windows SDK, whose headers include `windows.h`), the libraries a link adds (one `link=` line per word), whether an optimized build links the runtime as bitcode (`lto=yes`), and whether a link could run at all (`ready=yes`), then stop. Takes no input. |

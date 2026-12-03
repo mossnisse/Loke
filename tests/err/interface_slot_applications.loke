@@ -1,0 +1,26 @@
+package main;
+
+// design.md "Interface bodies": slot names are unique across everything an
+// interface composes. One slot composed through applications whose arguments
+// differ is two slots of one name, so the application does not hold; the same
+// application reached twice, a diamond, is one slot.
+A :: interface($Self: type, $T: type) { slot read: proc(self, x: T) -> int; }
+Both :: interface($Self: type) { A(Self, int); A(Self, bool); }
+Twice :: interface($Self: type, $T: type) { A(Self, T); A(Self, int); }
+
+Item :: struct {}
+impl Item {
+	read_int :: proc(self, x: int) -> int { return x; }
+	read_bool :: proc(self, x: bool) -> int { return 7; }
+	read :: proc {read_int, read_bool};
+}
+
+static_assert(Twice(Item, int));
+static_assert(Twice(Item, bool));
+static_assert(Both(Item));
+
+main :: proc() {
+	item := Item{};
+	v := (dyn Both)(&item);
+	_ = v.read(5);
+}

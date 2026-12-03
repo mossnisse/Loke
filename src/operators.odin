@@ -86,12 +86,21 @@ mark_template_operator :: proc(k: ^Checker, d: ^Decl) {
 		return
 	}
 	shape, overloadable := declared_operator_shape(k, value)
-	if !overloadable {
+	if !overloadable || !validate_operator_template(k, value, shape, literal) {
 		return
 	}
-	// The arity is in the syntax; the parameter types wait for an instance.
+	if sym := symbol_of(k.c, d.symbols[0]); sym != nil {
+		sym.operator = value.symbol
+		join_package_operators(k, value.symbol, d.symbols[0])
+	}
+}
+
+// What a generic operator's syntax settles: its arity, and that no operand is a
+// `$` parameter. The parameter types wait for an instance.
+@(private = "file")
+validate_operator_template :: proc(k: ^Checker, value: ^Expr_Operator, shape: Operator_Shape, literal: ^Expr_Proc) -> bool {
 	if !check_operator_arity(k, value, shape, template_parameter_count(literal)) {
-		return
+		return false
 	}
 	for parameter in literal.signature.params {
 		for entry in parameter.names {
@@ -101,14 +110,11 @@ mark_template_operator :: proc(k: ^Checker, d: ^Decl) {
 					"`operator(%s)` takes its operands at run time, so `$%s` cannot be one",
 					value.symbol, entry.name.text,
 				)
-				return
+				return false
 			}
 		}
 	}
-	if sym := symbol_of(k.c, d.symbols[0]); sym != nil {
-		sym.operator = value.symbol
-		join_package_operators(k, value.symbol, d.symbols[0])
-	}
+	return true
 }
 
 // What an instance of a generic operator must still answer: the template's
@@ -116,8 +122,21 @@ mark_template_operator :: proc(k: ^Checker, d: ^Decl) {
 validate_operator_instance :: proc(k: ^Checker, d: ^Decl, symbol_id: Symbol_Id) {
 	value := d.values[0].(^Expr_Operator)
 	if shape, overloadable := operator_shape(value.symbol); overloadable {
-		validate_operator_signature(k, value, shape, symbol_id)
+		validate_operator_signature(k, value.symbol, value.symbol_span, shape, symbol_id)
 	}
+}
+
+// An instance of a generic group member is the group's operator only where a
+// use selects it, since it is an ordinary procedure elsewhere; a member that is
+// itself an operator was checked as one when it was made.
+@(private = "file")
+validate_selected_instance :: proc(k: ^Checker, symbol: string, span: Span, chosen: Symbol_Id) -> bool {
+	sym := symbol_of(k.c, chosen)
+	if sym.instance_of == INVALID_SYMBOL || sym.operator != "" {
+		return true
+	}
+	shape, _ := operator_shape(symbol)
+	return validate_operator_signature(k, symbol, span, shape, chosen)
 }
 
 @(private = "file")
@@ -157,11 +176,17 @@ join_package_operators :: proc(k: ^Checker, symbol: string, symbol_id: Symbol_Id
 	pkg.operators[symbol] = set
 }
 
+// A generic group member's types wait for the instance a use selects
+// (`validate_selected_instance`).
 @(private = "file")
 validate_operator_shape :: proc(k: ^Checker, value: ^Expr_Operator, shape: Operator_Shape, symbol_id: Symbol_Id) {
 	sym := symbol_of(k.c, symbol_id)
-	if sym != nil && sym.kind == .Proc && check_operator_arity(k, value, shape, len(sym.params)) {
-		validate_operator_signature(k, value, shape, symbol_id)
+	switch {
+	case sym == nil || sym.kind != .Proc:
+	case sym.generic:
+		validate_operator_template(k, value, shape, decl_proc_literal(sym.decl))
+	case check_operator_arity(k, value, shape, len(sym.params)):
+		validate_operator_signature(k, value.symbol, value.symbol_span, shape, symbol_id)
 	}
 }
 
@@ -174,33 +199,26 @@ check_operator_arity :: proc(k: ^Checker, value: ^Expr_Operator, shape: Operator
 	return false
 }
 
+// Reports at `span` what keeps the procedure `symbol_id` from being
+// `operator(symbol)`.
 @(private = "file")
-validate_operator_signature :: proc(k: ^Checker, value: ^Expr_Operator, shape: Operator_Shape, symbol_id: Symbol_Id) {
+validate_operator_signature :: proc(k: ^Checker, symbol: string, span: Span, shape: Operator_Shape, symbol_id: Symbol_Id) -> bool {
 	sym := symbol_of(k.c, symbol_id)
 	info := type_of(k.c, sym.proc_type)
-	if variadic_parameter_index(info) >= 0 {
-		errorf(k.c, value.symbol_span, "L0416", "`operator(%s)` cannot have a variadic parameter", value.symbol)
-		return
+	switch {
+	case variadic_parameter_index(info) >= 0:
+		errorf(k.c, span, "L0416", "`operator(%s)` cannot have a variadic parameter", symbol)
+	case (sym.result == INVALID_TYPE ? 0 : 1) != shape.results:
+		errorf(k.c, span, "L0416", "`operator(%s)` produces %d result%s", symbol, shape.results, shape.results == 1 ? "" : "s")
+	// design.md "Operator declarations": exactly `bool`, not a type distinct from it.
+	case shape.boolean && sym.result != TYPE_BOOL:
+		errorf(k.c, span, "L0416", "`operator(%s)` produces `bool`", symbol)
+	case shape.assign && proc_parameter_mode(k.c, sym.proc_type, 0) != .Inout:
+		errorf(k.c, span, "L0416", "`operator(%s)` takes its destination as `inout`", symbol)
+	case:
+		return true
 	}
-	if (sym.result == INVALID_TYPE ? 0 : 1) != shape.results {
-		errorf(
-			k.c,
-			value.symbol_span,
-			"L0416",
-			"`operator(%s)` produces %d result%s",
-			value.symbol,
-			shape.results,
-			shape.results == 1 ? "" : "s",
-		)
-		return
-	}
-	if shape.boolean && !type_is_boolean(k.c, sym.result) {
-		errorf(k.c, value.symbol_span, "L0416", "`operator(%s)` produces `bool`", value.symbol)
-		return
-	}
-	if shape.assign && proc_parameter_mode(k.c, sym.proc_type, 0) != .Inout {
-		errorf(k.c, value.symbol_span, "L0416", "`operator(%s)` takes its destination as `inout`", value.symbol)
-	}
+	return false
 }
 
 @(private = "file")
@@ -589,6 +607,9 @@ resolve_operator_set :: proc(k: ^Checker, span: Span, set: Operator_Set, args: [
 	if !resolved {
 		return INVALID_SYMBOL, nil
 	}
+	if !validate_selected_instance(k, set.symbol, span, cand.symbol) {
+		return INVALID_SYMBOL, nil
+	}
 	sym := symbol_of(k.c, cand.symbol)
 	bound, ok := bind_candidate_slots(k, cand, sym, span)
 	if !ok {
@@ -918,36 +939,30 @@ delegate_one :: proc(d: Delegation) {
 		errorf(k.c, d.item.span, "L0416", "`%s` is not an overloadable operator", d.symbol)
 		return
 	}
-	for candidate in delegation_neighbours(d) {
+	// What lookup finds for the distinct type, a template its block declares
+	// included, and the concrete overloads written by hand among it.
+	written := make([dynamic]Symbol_Id, 0, 4, context.temp_allocator)
+	for candidate in operator_candidates(k, d.symbol, []Type_Id{d.subject}) {
 		sym := symbol_of(k.c, candidate)
 		if sym.owner_type == d.subject || (len(sym.params) > 0 && sym.params[0] == d.subject) {
 			errorf(k.c, d.item.span, "L0420", "`%s` is already declared for `%s`", d.symbol, type_name(k.c, d.subject))
 			return
+		}
+		if !sym.generic && !sym.delegated {
+			append(&written, candidate)
 		}
 	}
 	delegated := delegate_builtin(d)
 	// Each keeps its own signature, so `[]` forwards its index parameter unchanged.
 	for target in operator_overloads_mentioning(d) {
 		if !overload_is_shadowed(k, d.symbol, target) {
-			delegate_overload(d, target)
+			delegate_overload(d, target, written[:])
 			delegated = true
 		}
 	}
 	if !delegated {
 		errorf(k.c, d.item.span, "L0420", "`%s` is not defined for `%s`", d.symbol, type_name(k.c, d.underlying))
 	}
-}
-
-// The concrete overloads lookup finds for the distinct type.
-@(private = "file")
-delegation_neighbours :: proc(d: Delegation) -> []Symbol_Id {
-	out := make([dynamic]Symbol_Id, 0, 4, context.temp_allocator)
-	for candidate in operator_candidates(d.k, d.symbol, []Type_Id{d.subject}) {
-		if sym := symbol_of(d.k.c, candidate); sym != nil && !sym.generic {
-			append(&out, candidate)
-		}
-	}
-	return out[:]
 }
 
 // The overloads of the symbol with the underlying type among their operands, in
@@ -1023,28 +1038,30 @@ overload_is_shadowed :: proc(k: ^Checker, symbol: string, target: Symbol_Id) -> 
 	return false
 }
 
-// design.md "Delegating operators".
+// design.md "Delegating operators". An overload `written` by hand with the
+// forwarded parameters stands for this one, as `Time + Duration` beside
+// `Time + i64` does.
 @(private = "file")
-delegate_overload :: proc(d: Delegation, target: Symbol_Id) {
+delegate_overload :: proc(d: Delegation, target: Symbol_Id, written: []Symbol_Id) {
 	source := symbol_of(d.k.c, target)
-	shape := type_of(d.k.c, source.proc_type)
-	promote_operator_instance(d.k, target, d.item.span)
 	substitute :: proc(type, underlying, subject: Type_Id) -> Type_Id {
 		return type == underlying ? subject : type
 	}
-	params := make([]Type_Id, len(source.params), d.k.c.semantic_allocator)
+	params := make([]Type_Id, len(source.params), context.temp_allocator)
 	for type, index in source.params {
 		params[index] = substitute(type, d.underlying, d.subject)
 	}
-	// `Time + Duration` written by hand beside `Time + i64` stands for this one.
-	for neighbour in delegation_neighbours(d) {
-		written := symbol_of(d.k.c, neighbour)
-		if !written.delegated && slice.equal(written.params, params) {
+	for neighbour in written {
+		if slice.equal(symbol_of(d.k.c, neighbour).params, params) {
 			return
 		}
 	}
+	promote_operator_instance(d.k, target, d.item.span)
+	shape := type_of(d.k.c, source.proc_type)
 	result := substitute(source.result, d.underlying, d.subject)
-	install_delegated_operator(d, params, shape.param_modes, source.param_defaults, result, shape.result_inout, target)
+	install_delegated_operator(
+		d, slice.clone(params, d.k.c.semantic_allocator), shape.param_modes, source.param_defaults, result, shape.result_inout, target,
+	)
 }
 
 // The built-in operation has no symbol to forward to: homogeneous overloads over
@@ -1256,39 +1273,49 @@ own_equalities_called :: proc(c: ^Compiler, type: Type_Id, out: ^[dynamic]Type_I
 // skipping it after an unequal part is observable (design.md "Comparison
 // operators").
 comparison_runs_own_equality :: proc(c: ^Compiler, type: Type_Id) -> bool {
-	called: [dynamic]Type_Id
-	defer delete(called)
-	own_equalities_called(c, type, &called)
-	return len(called) > 0
+	seen: Type_Walk
+	defer delete(seen)
+	return own_equalities_walk(c, type, nil, &seen, true)
 }
 
+// Whether there is one; with no `out` to list them in, the first ends the walk.
 @(private = "file")
-own_equalities_walk :: proc(c: ^Compiler, type: Type_Id, out: ^[dynamic]Type_Id, seen: ^Type_Walk, called: bool) {
+own_equalities_walk :: proc(c: ^Compiler, type: Type_Id, out: ^[dynamic]Type_Id, seen: ^Type_Walk, called: bool) -> bool {
 	if type_own_equality(c, type) != INVALID_SYMBOL {
-		append(out, type)
-		return
+		if out != nil {
+			append(out, type)
+		}
+		return true
 	}
 	under := type_underlying(c, type)
 	info := type_of(c, under)
 	if info == nil || !type_walk_enter(seen, under, info) {
-		return
+		return false
 	}
+	found := false
 	#partial switch info.kind {
 	case .Array:
-		if !called || info.count > 0 {
-			own_equalities_walk(c, info.element, out, seen, called)
-		}
+		found = (!called || info.count > 0) && own_equalities_walk(c, info.element, out, seen, called)
 	case .Struct:
 		for field in info.fields {
-			if sym := symbol_of(c, field); sym != nil {
-				own_equalities_walk(c, sym.type, out, seen, called)
+			if sym := symbol_of(c, field); sym != nil && own_equalities_walk(c, sym.type, out, seen, called) {
+				found = true
+				if out == nil {
+					break
+				}
 			}
 		}
 	case .Union:
 		for variant in info.variants {
-			own_equalities_walk(c, variant, out, seen, called)
+			if own_equalities_walk(c, variant, out, seen, called) {
+				found = true
+				if out == nil {
+					break
+				}
+			}
 		}
 	}
+	return found
 }
 
 // A delegated `==` keeps the underlying type's policy, so it is not one of the

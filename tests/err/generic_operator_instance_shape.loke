@@ -1,5 +1,9 @@
 // design.md "Operator declarations": each instance of a generic operator has
-// the shape its symbol takes, and its parameters are run-time operands.
+// the shape its symbol takes, and its parameters are run-time operands. A
+// generic member of an operator group is held to its syntax where the group is
+// declared, and its instance to the rest where an operator use selects it; it
+// stays an ordinary procedure for a call. A comparison or `in` produces `bool`
+// itself, not a type distinct from it.
 package main;
 
 Box :: struct($T: type) { a: T }
@@ -17,4 +21,23 @@ main :: proc() {
 	same := a == a;
 	_ = same;
 	a += a;
+	p := Pair(int){1};
+	_ = p < p;
+	_ = pair_less(p, p);
+	_ = 1 in Set{};
 }
+
+Pair :: struct($T: type) { n: T }
+
+pair_less :: proc(a, b: Pair($T)) -> T { return a.n; }
+pair_shift :: proc(a: Pair($T), $n: int) -> Pair(T) { return a; }
+pair_wide :: proc(a, b, c: Pair($T)) -> Pair(T) { return a; }
+
+less :: operator(<) proc { pair_less };
+shift :: operator(<<) proc { pair_shift };
+wide :: operator(-) proc { pair_wide };
+
+Flag :: distinct bool;
+Set :: struct {}
+
+contains :: operator(in) proc(n: int, set: Set) -> Flag { return Flag(true); }

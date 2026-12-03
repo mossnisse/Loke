@@ -1,0 +1,6 @@
+package adapter;
+
+import "../vendor";
+
+impl vendor.Left($T) { @(public) tag :: proc(self) -> int { return 1; } }
+impl vendor.Right($T) { @(public) tag :: proc(self) -> int { return 2; } }

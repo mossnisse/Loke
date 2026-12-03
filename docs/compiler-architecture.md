@@ -1212,9 +1212,10 @@ an `impl` block of the type that holds only `@(intrinsic)` members.
 
 What a declaration states is checked against what it describes (`L0736`). Its
 visibility must be the supplied name's, since it is what `-doc` shows. A
-procedure's calling convention, parameter types, modes, and result must be the
-compiler's, each written parameter name must be the compiler's name for that
-parameter, since a named argument binds by it, and a parameter has a default
+procedure's calling convention, parameter types, modes, and result, and whether
+it diverges, must be the compiler's, and no parameter is compile-time (`$`).
+Each written parameter name must be the compiler's name for that parameter,
+since a named argument binds by it, and a parameter has a default
 exactly when the compiler's does. A default's value is the compiler's, so it is
 written for readers. An enum's members must be the compiler's, in order, and a
 struct's fields its public fields, in order, with their types, each public;
@@ -1256,6 +1257,10 @@ a release and target, an all-zero zero, and the null niche. `union_layout`
   `@(align=N)` does.
 - A niche union (`union_niche_variant`) stores no tag and has its payload's
   size. Its tag is computed from the first word where one is read.
+
+`union_layout` answers from the layout cache (`src/layout.odin`), which checks
+the shape against the maximum supported size (`L0364`) first; every declared
+type is measured, so an unused union past it is reported too.
 
 The emitter builds storage from these facts rather than asking LLVM
 (`emit_llvm_union.odin`), and [`-check-layout`](compiler-guide.md#inspecting-a-compilation)

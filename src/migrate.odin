@@ -47,8 +47,9 @@ migrate_source :: proc(c: ^Compiler, file: u32) -> (string, bool) {
 		} else {
 			append(&edits, removal(text, written.amp), removal(text, written.keyword))
 		}
-		// `a[ lo:hi]` already has the space `mut` needs after it.
-		spaced := text[written.open] == ' ' || text[written.open] == '\t'
+		// `a[ lo:hi]`, or a bound on the next line, already has the separator
+		// `mut` needs after it.
+		spaced := strings.index_byte(" \t\r\n", text[written.open]) >= 0
 		append(&edits, Migrate_Edit{written.open, written.open, spaced ? "mut" : "mut "})
 	}
 	if c.error_count > errors {
@@ -138,9 +139,14 @@ migrate_spelling :: proc(c: ^Compiler, file: u32, spelling: Earlier_Spelling, ed
 	}
 
 	// A block comment travels inside an attribute; any other comment has nowhere
-	// to go, and a line comment would swallow what follows it.
-	for comment in c.sources[file].comments {
-		if !has_groups || comment.lo < spelling.groups.lo || comment.lo >= spelling.groups.hi {
+	// to go, and a line comment would swallow what follows it. `lex` notes them
+	// in source order.
+	comments := c.sources[file].comments[:] if has_groups else nil
+	for comment in comments {
+		if comment.lo >= spelling.groups.hi {
+			break
+		}
+		if comment.lo < spelling.groups.lo {
 			continue
 		}
 		inside := false

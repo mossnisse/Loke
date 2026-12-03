@@ -969,6 +969,16 @@ catch more cases, but needs a rule about pattern specificity that blocks do not
 otherwise have; moving a copy hook into the drop hook's block, or into a general
 one bounded with `where`, is an edit the author can always make.
 
+### An empty array has no lifecycle
+
+A fixed array copies and drops element by element, so a `[0]T` copies and drops
+nothing, and [is copyable whatever `T` is](design.md#lifecycle-hooks-and-resource-types).
+Inheriting `T`'s move-only status would reject copies of a value that holds no
+`T`, such as a generic record's `[N]T` buffer instantiated with `N == 0`, to
+protect nothing. The rule matches the
+[zero value](design.md#types-with-no-zero-value), which an empty array keeps even
+when `T` has none.
+
 ### A body-local record's hooks come before their block
 
 A [hook belongs to its record wherever its block is
@@ -1067,6 +1077,17 @@ Extensions affect implicit lookup only inside their declaring package. Generic
 bodies use definition-site lookup, and map key equality and hashing must be
 inherent to the key type. Those limits prevent an import or caller-local
 extension from changing existing code or corrupting a shared map's policy.
+
+A comparison or `operator(in)` produces `bool` itself because its result is
+the language's truth value: a condition, an operand of `&&` and `!`, and the
+negated result of a `!=`, `<=`, or `>=` fallback. A distinct boolean would give
+`a == b` and its fallback `a != b` different types, and `x in c` a type other
+than the comparison it stands beside.
+
+A procedure group's generic member is an ordinary procedure too, so its
+instances are checked against the group's operator only where an operator use
+selects one: `Value(int) + Value(int)` must take that shape, while a direct
+call of the member with some other instance need not.
 
 ### One language at compile time
 
@@ -2308,10 +2329,25 @@ which a `T.Real` argument satisfies; those helpers are gone.
 
 The grant stays narrow: the members that met a requirement, on the types they
 were required of, in the declaration the bound constrains, and only where
-ordinary lookup finds nothing. Operators and other expression requirements keep the applying package's
+ordinary lookup finds nothing. A slot grants the one method that met it, not
+every member of its name the slot could have chosen from: a private overload
+group once lent the constrained body each private overload, which no slot
+ever selected. Operators and other expression requirements keep the applying package's
 visibility, widened as a slot's is: a type no importer can name meets them with
 its private operators too
 ([Interface bodies](design.md#interface-bodies)).
+
+### Slot names clash by application
+
+A declaration's slot names do not depend on its arguments, so two slot
+declarations of one name are reported where the interface is declared. One
+declaration composed twice, as `A(Self, int)` and `A(Self, bool)`, is another
+matter: in `Twice($Self, $T) { A(Self, T); A(Self, int); }` the two are one
+slot when `T` is `int`, a diamond, and two slots of one name otherwise. Only
+the bound arguments tell, so the clash is decided where the interface is
+applied, and such an application does not hold
+([Interface bodies](design.md#interface-bodies)). Accepting it had let a `dyn`
+view carry both slots while a call through it always selected the first.
 
 ### A record's bounds reach its `impl` members
 
@@ -3489,6 +3525,16 @@ chains as any suffix does. A method, `a.slice_mut(lo, hi)`, would have been a
 second way to write the endpoints. The cost is the leading marker: a mutable
 borrow passed to a call began with `&mut` or `inout`, and a slice now carries
 its `mut` inside the brackets.
+
+### A mutable `reversed()` view needs a non-`inout` `iter_mut_reverse`
+
+A mutable view's `iter_mut` takes `self` or `self: ^` because what it lends is in
+what it views, not in the variable. A `reversed()` over it is a value too, stored
+and passed like its source, and it holds no exclusive place to hand an
+`iter_mut_reverse` taking `self: inout`. Upgrading the view's own receiver to
+`inout` would make the adapter a container in disguise, so such a source reverses
+mutably only in a loop header over a mutable place, where the loop checks the
+receiver of the direction it walks.
 
 ### A string literal receiver is a static `string_view`
 

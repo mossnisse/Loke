@@ -102,8 +102,8 @@ Flow_Block :: struct {
 	preds:  [dynamic]Block_Id,
 	succs:  [dynamic]Block_Id,
 	// Filled by `src/lifecycle.odin`'s solver.
-	entry_state: []Liveness,
-	exit_state:  []Liveness,
+	entry_state: []Path_States,
+	exit_state:  []Path_States,
 	visited:     bool,
 	// On a panic's unwind path: the lifecycle pass records liveness there but
 	// checks only what deferred statements read, and counts only the cleanups of
@@ -160,11 +160,9 @@ Tracked_Local :: struct {
 	symbol:        Symbol_Id,
 	// A `move` parameter arrives owned.
 	live_on_entry: bool,
-	// `x: T = ---`: followed, but a not-live use isn't reported (design.md
-	// "Built-in values").
+	// `x: T = ---`: followed, but a use is reported only where a `move`, a
+	// `drop`, or a cleanup may have ended it (design.md "Built-in values").
 	unchecked:     bool,
-	// Whether any path initializes it, which picks the not-live wording.
-	ever_written:  bool,
 	// Filled while reporting: which states reach a cleanup, and whether an
 	// assignment sees it live on one path and dead on another.
 	live_exit:          bool,
@@ -660,7 +658,7 @@ track_move_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 		for id in parameter.symbols {
 			if sym := symbol_of(graph.k.c, id); sym != nil {
 				slot := track_local(graph, id, sym)
-				graph.tracked[slot].live_on_entry, graph.tracked[slot].ever_written = true, true
+				graph.tracked[slot].live_on_entry = true
 			}
 		}
 	}

@@ -1,0 +1,8 @@
+package contract;
+import "../widget";
+@(public) Readable :: interface($T: type) { slot read: proc(self) -> int; }
+impl widget.Item {
+	read_zero :: proc(self) -> int { return 7; }
+	read_one :: proc(self, n: int) -> int { return n; }
+	read :: proc {read_zero, read_one};
+}

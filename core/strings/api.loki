@@ -133,11 +133,10 @@ impl Split_Iterator {
 
 	Iterator :: Split_Iterator;
 
-	// inferred: result borrows `self.rest`
-	// inferred: result borrows `self.separator`
+	// inferred: result borrows `self`
 	iter :: proc(self) -> Split_Iterator ---;
 
-	// inferred: result borrows `self.rest`
+	// inferred: result borrows `self`
 	next :: proc(self: inout Split_Iterator) -> Option(string_view) ---;
 }
 

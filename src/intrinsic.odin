@@ -369,19 +369,26 @@ check_intrinsic_signature :: proc(k: ^Checker, d: ^Decl, signature: ^Type_Proc, 
 			errorf(c, parameter.span, "L0736", "an `@(intrinsic)` procedure writes each parameter's type")
 			return
 		}
+		// A supplied procedure is no template: each argument is a value.
+		for param_name in parameter.names {
+			if param_name.is_poly {
+				errorf(c, param_name.name.span, "L0736", "the compiler supplies `%s` with no compile-time parameters", name)
+				return
+			}
+		}
 	}
 	written, problem := slot_signature(k, signature, subject)
-	if written == INVALID_TYPE {
-		// An ill-formed parameter; a type that does not resolve says nothing here.
-		if problem != "" {
-			errorf(c, d.names[0].span, "L0736", "%s", problem)
-		}
+	if problem != "" {
+		errorf(c, d.names[0].span, "L0736", "%s", problem)
 		return
 	}
 	// The shapes are compared, not the types: the compiler's may state effects a
-	// description cannot write (`validate_intrinsic_attributes`).
+	// description cannot write (`validate_intrinsic_attributes`). A type that
+	// does not resolve leaves no shape, which cannot be the compiler's.
 	wanted, info := type_of(c, written), type_of(c, sym.proc_type)
-	same := slice.equal(wanted.parameters, sym.params) && slice.equal(wanted.param_modes, info.param_modes) &&
+	diverges := signature.result != nil && signature.result.diverges
+	same := written != INVALID_TYPE && diverges == sym.diverges &&
+	        slice.equal(wanted.parameters, sym.params) && slice.equal(wanted.param_modes, info.param_modes) &&
 	        wanted.result == sym.result && wanted.result_inout == sym.result_inout
 	if !same {
 		errorf(
@@ -454,13 +461,18 @@ check_intrinsic_struct :: proc(k: ^Checker, d: ^Decl, written: ^Type_Record, typ
 		errorf(c, d.names[0].span, "L0736", "the compiler supplies `%s` with no generic parameters", d.names[0].text)
 		return
 	}
-	public := make([dynamic]Symbol_Id, 0, len(info.fields), context.temp_allocator)
-	for field in info.fields {
-		if sym := symbol_of(c, field); sym != nil && sym.public {
-			append(&public, field)
+	// The supplied public fields, in order, from `next` on.
+	next_public :: proc(c: ^Compiler, fields: []Symbol_Id, next: ^int) -> ^Symbol {
+		for next^ < len(fields) {
+			sym := symbol_of(c, fields[next^])
+			next^ += 1
+			if sym != nil && sym.public {
+				return sym
+			}
 		}
+		return nil
 	}
-	index := 0
+	next := 0
 	for &field in written.fields {
 		if !field_is_public(k, &field) {
 			errorf(
@@ -471,29 +483,33 @@ check_intrinsic_struct :: proc(k: ^Checker, d: ^Decl, written: ^Type_Record, typ
 		}
 		field_type := resolve_type_syntax(k, field.type)
 		for field_name in field.names {
-			expected := index < len(public) ? symbol_of(c, public[index]) : nil
+			expected := next_public(c, info.fields, &next)
 			if expected == nil || identifier_text(c, expected.name) != field_name.text ||
 			   (field_type != INVALID_TYPE && field_type != expected.type) {
-				errorf(c, field_name.span, "L0736", "the compiler supplies `%s` with the public fields %s", d.names[0].text, symbol_list(c, public[:], true))
+				errorf(c, field_name.span, "L0736", "the compiler supplies `%s` with the public fields %s", d.names[0].text, symbol_list(c, info.fields, true))
 				return
 			}
-			index += 1
 		}
 	}
-	if index != len(public) {
-		errorf(c, d.names[0].span, "L0736", "the compiler supplies `%s` with the public fields %s", d.names[0].text, symbol_list(c, public[:], true))
+	if next_public(c, info.fields, &next) != nil {
+		errorf(c, d.names[0].span, "L0736", "the compiler supplies `%s` with the public fields %s", d.names[0].text, symbol_list(c, info.fields, true))
 	}
 }
 
+// The names of `symbols`, or with `public_fields` the public ones' names and
+// types.
 @(private = "file")
-symbol_list :: proc(c: ^Compiler, symbols: []Symbol_Id, typed: bool) -> string {
+symbol_list :: proc(c: ^Compiler, symbols: []Symbol_Id, public_fields: bool) -> string {
 	b := strings.builder_make(c.semantic_allocator)
-	for id, index in symbols {
-		if index > 0 {
+	for id in symbols {
+		sym := symbol_of(c, id)
+		if sym == nil || public_fields && !sym.public {
+			continue
+		}
+		if strings.builder_len(b) > 0 {
 			strings.write_string(&b, ", ")
 		}
-		sym := symbol_of(c, id)
-		if typed {
+		if public_fields {
 			fmt.sbprintf(&b, "`%s: %s`", identifier_text(c, sym.name), type_name(c, sym.type))
 		} else {
 			fmt.sbprintf(&b, "`%s`", identifier_text(c, sym.name))

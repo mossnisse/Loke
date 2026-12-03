@@ -26,6 +26,13 @@ Emission_Options :: struct {
 
 // -------------------------------------------------------------- artifacts --
 
+// What a build to `x.exe` may also write beside it, each named `x` with its
+// extension: the module, and with `-g` on Windows the debugger's rules and the
+// linker's program database.
+Artifact_Sibling :: enum { Module, Natvis, Pdb }
+
+ARTIFACT_SIBLINGS :: [Artifact_Sibling]string{.Module = ".ll", .Natvis = ".natvis", .Pdb = ".pdb"}
+
 emit_package :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 	context.allocator = virtual.arena_allocator(&c.emission_arena)
 	module, generated := emit_llvm_module(c)
@@ -33,7 +40,7 @@ emit_package :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 		// compiler-guide.md "Inspecting a compilation": a source diagnostic is 1.
 		return c.backend_failed ? 2 : 1
 	}
-	ll_path := replace_ext(opts.output, ".ll")
+	ll_path := replace_ext(opts.output, ARTIFACT_SIBLINGS[.Module])
 	if !write_artifact(c, ll_path, module) {
 		return 2
 	}
@@ -52,7 +59,7 @@ emit_package :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 	}
 	natvis_path := ""
 	if c.natvis != "" {
-		natvis_path = replace_ext(opts.output, ".natvis")
+		natvis_path = replace_ext(opts.output, ARTIFACT_SIBLINGS[.Natvis])
 		// The linker reads the rules while it writes the executable, and MSVC
 		// 14.51's cannot open one file as both (LNK1104): `-o x.natvis` moves
 		// them aside.

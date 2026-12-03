@@ -3,22 +3,28 @@ package lokec
 
 MAX_LAYOUT_SIZE :: u64(max(i64))
 
+// A type that has no layout, unknown or past the maximum, measures 0 bytes
+// aligned to 1.
+type_layout :: proc(c: ^Compiler, type: Type_Id, span := NO_SPAN) -> (size, align: u64) {
+	info := compute_layout(c, type, span)
+	if info == nil {
+		return 0, 1
+	}
+	return info.size, max(info.align, 1)
+}
+
 type_size :: proc(c: ^Compiler, type: Type_Id, span := NO_SPAN) -> u64 {
-	compute_layout(c, type, span)
-	info := type_of(c, type)
-	return info == nil ? 0 : info.size
+	size, _ := type_layout(c, type, span)
+	return size
 }
 
 type_align :: proc(c: ^Compiler, type: Type_Id, span := NO_SPAN) -> u64 {
-	compute_layout(c, type, span)
-	info := type_of(c, type)
-	return info == nil || info.align == 0 ? 1 : info.align
+	_, align := type_layout(c, type, span)
+	return align
 }
 
 type_field_offset :: proc(c: ^Compiler, type: Type_Id, index: int, span := NO_SPAN) -> u64 {
-	under := type_underlying(c, type)
-	compute_layout(c, under, span)
-	info := type_of(c, under)
+	info := compute_layout(c, type_underlying(c, type), span)
 	if info == nil || index < 0 || index >= len(info.offsets) {
 		return 0
 	}
@@ -63,11 +69,12 @@ layout_overflow :: proc(c: ^Compiler, type: Type_Id, span: Span) {
 	info.layout_state = .Finite
 }
 
+// The layout entry of `type`, computed on the first query.
 @(private = "file")
-compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) {
+compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) -> ^Type_Info {
 	info := type_of(c, type)
 	if info == nil || info.layout_state != .Unchecked {
-		return
+		return info
 	}
 	// speculation.odin `committing`: a probe may roll back the diagnostic this answer
 	// cost, so it is not kept, here or in a record measured over this one.
@@ -80,7 +87,7 @@ compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) {
 		if record_resolving(c, info) {
 			errorf(c, symbol_of(c, info.symbol).span, "L0364", "the layout of `%s` is written in terms of its own layout", type_name(c, type))
 			info.layout_state = .Finite
-			return
+			return info
 		}
 	}
 	info.layout_state = .Checking
@@ -94,7 +101,7 @@ compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) {
 	     .Untyped_String, .Interface, .Type:
 
 	case .Bool, .Int, .Float, .Rune, .Enum, .Typeid, .Allocator_Error:
-		size = u64(type_bits(c, type) + 7) / 8
+		size = (u64(info.bits) + 7) / 8
 		alignment = min(size, u64(c.target.max_align))
 
 	case .Pointer, .C_Pointer, .Raw_Pointer, .Proc, .Allocator, .CString_View, .Box:
@@ -108,11 +115,11 @@ compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) {
 		size, alignment = 3 * word, word
 
 	case .Distinct:
-		size, alignment = type_size(c, info.element, span), type_align(c, info.element, span)
+		size, alignment = type_layout(c, info.element, span)
 
 	case .Array:
-		element := type_size(c, info.element, span)
-		alignment = type_align(c, info.element, span)
+		element: u64
+		element, alignment = type_layout(c, info.element, span)
 		size, valid = layout_product(element, info.count)
 
 	case .Simd:
@@ -129,8 +136,10 @@ compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) {
 		cursor := u64(0)
 		for field, index in info.fields {
 			symbol := symbol_of(c, field)
-			field_size := type_size(c, symbol.type, span)
-			field_align := info.packed ? u64(1) : type_align(c, symbol.type, span)
+			field_size, field_align := type_layout(c, symbol.type, span)
+			if info.packed {
+				field_align = 1
+			}
 			cursor = align_to(cursor, field_align)
 			offsets[index] = cursor
 			cursor, valid = layout_sum(cursor, field_size)
@@ -145,11 +154,12 @@ compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) {
 
 	if !valid {
 		layout_overflow(c, type, span)
-		return
+		return info
 	}
 	info.size = size
 	info.align = max(alignment, 1)
 	info.natural_align = natural_align
 	info.offsets = offsets
 	info.layout_state = .Finite
+	return info
 }

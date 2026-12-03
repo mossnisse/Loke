@@ -1,0 +1,9 @@
+L0444
+@19:1
+`read` is a slot of both `A(Item, bool)` and `A(Item, int)`
+L0444
+@20:1
+`read` is a slot of both `A(Item, int)` and `A(Item, bool)`
+L0444
+@24:7
+`Item` does not satisfy `Both(Item)`

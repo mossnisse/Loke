@@ -20,7 +20,7 @@ a lifecycle hook takes no written default; the compiler supplies `mem.default_al
 
 L0488
 @37:2
-`copy` has a fixed signature for `Own_Generic(int)`: `proc(self, allocator: Allocator) -> Result(T, Allocator_Error)`
+`copy` has a fixed signature for `Own_Generic`: `proc(self, allocator: Allocator) -> Result(T, Allocator_Error)`
 
 L0488
 @44:2
@@ -46,3 +46,7 @@ a field makes `Holds(Token)` move-only; a bound on the hook, such as `where is_c
 L0488
 @107:2
 duplicate `hook(drop)` for `Both(int)`
+
+L0488
+@118:2
+`copy` has a fixed signature for `Unmade`: `proc(self, allocator: Allocator) -> Result(T, Allocator_Error)`

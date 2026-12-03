@@ -4,10 +4,11 @@ package lokec
 Adapter_Kind :: enum { None, Indexed, Reversed, Copied }
 Adapter_Key :: struct { source: Type_Id, kind: Adapter_Kind, pkg: Package_Id }
 
-// Peel contributed adapters so foreach can use direct loop lowering.
+// Peel contributed adapters so foreach can use direct loop lowering. Reversals
+// cancel in pairs; one loop numbers its elements only once.
 peel_resolved_adapter :: proc(k: ^Checker, s: ^Stmt_Foreach) {
 	source := s.iterable
-	indexed, reversed := false, false
+	indexed, reversals := false, 0
 	for {
 		call, ok := source.(^Expr_Call)
 		if !ok { break }
@@ -23,11 +24,11 @@ peel_resolved_adapter :: proc(k: ^Checker, s: ^Stmt_Foreach) {
 		}
 		kind := type_of(k.c, call.type).adapter_kind
 		if kind == .Indexed {
-			if indexed || reversed { return }
+			// An indexed view is forward-only, so no reversal wraps one.
+			if indexed || reversals > 0 { return }
 			indexed = true
 		} else if kind == .Reversed {
-			if reversed { return }
-			reversed = true
+			reversals += 1
 		} else {
 			break // copied() is a real protocol view, not a direct-header hint
 		}
@@ -38,7 +39,7 @@ peel_resolved_adapter :: proc(k: ^Checker, s: ^Stmt_Foreach) {
 		call.adapter_peeled = true
 		at = call.bound[0]
 	}
-	s.iterable, s.indexed, s.reversed = source, indexed, reversed
+	s.iterable, s.indexed, s.reversed = source, indexed, reversals % 2 == 1
 }
 
 @(private = "file")
@@ -73,29 +74,32 @@ iteration_adapter_member :: proc(k: ^Checker, source: Type_Id, name: Identifier_
 	if !usable || (kind == .Copied && !yield_borrowed_parts_copyable(k.c, element, source_yield)) {
 		return INVALID_SYMBOL
 	}
-	reverse := iteration_member(k, source, "iter_reverse")
-	reversible := iteration_proc_matches(k, symbol_of(k.c, reverse), source, .Borrow, iterator)
-	if kind == .Reversed && !reversible { return INVALID_SYMBOL }
-	forward, backward := iter, INVALID_SYMBOL
-	if kind == .Reversed {
-		forward, backward = reverse, iter
-	} else if kind == .Copied && reversible {
-		backward = reverse
-	}
 	c := k.c
+	// An indexed view is forward-only.
+	forward, backward := iter, INVALID_SYMBOL
+	if kind != .Indexed {
+		reverse := iteration_member(k, source, "iter_reverse")
+		if iteration_proc_matches(k, symbol_of(c, reverse), source, .Borrow, iterator) { backward = reverse }
+	}
+	if kind == .Reversed {
+		if backward == INVALID_SYMBOL { return INVALID_SYMBOL }
+		forward, backward = backward, forward
+	}
 	label := kind == .Indexed ? "Indexed" : kind == .Copied ? "Copied" : "Reversed"
 	// A range, slice, or text view is its own small descriptor, and the adapter
 	// holds it. A mutable view's capability is in the value rather than in a
 	// place, so an adapter that walks it mutably, and is a mutable view itself,
 	// holds a copy of it unless it cannot be copied. Any other adapter borrows a
 	// mutable view, as it does a container: `copied()` and a `reversed()` without
-	// the source's `iter_mut_reverse` walk it only through `iter(self: ^)`, and a
+	// a non-`inout` `iter_mut_reverse` walk it only through `iter(self: ^)`, and a
 	// copy would buy them nothing. A read-only view another adapter made holds only
 	// such descriptors and borrows, so holding it copies nothing either.
 	source_info := underlying_info(c, source)
-	walk, walks_mutably := mutable_adapter_walk(k, source, kind)
+	walk: Mutable_Adapter_Walk
+	walks_mutably := false
 	by_value := source_info.is_range || source_info.kind == .Slice || source_info.kind == .String_View
-	if is_mutable_view(k, source) {
+	if mutable, viewed := mutable_view_protocol(k, source); viewed {
+		walk, walks_mutably = mutable_adapter_walk(k, source, kind, mutable)
 		by_value ||= walks_mutably && (source_info.is_view || !type_clone_disabled(c, source))
 	} else {
 		by_value ||= source_info.is_view
@@ -142,8 +146,9 @@ new_adapter_iterator :: proc(k: ^Checker, kind: Adapter_Kind, source, iterator, 
 	})
 }
 
-// The self-iterable iterator of a read-only `indexed()` or `copied()`. A `copied()`
-// hands back its `Element`, and an `indexed()` what `item` says.
+// The iterator of a read-only `indexed()` or `copied()`. A `copied()` hands back
+// its `Element`, and an `indexed()` what `item` says. It is iterable itself, by
+// a copy of it, unless that copy is disabled.
 @(private = "file")
 new_wrapping_iterator :: proc(k: ^Checker, kind: Adapter_Kind, source, iterator, element, item: Type_Id, next: Symbol_Id, view: Type_Id) -> Type_Id {
 	c := k.c
@@ -151,11 +156,15 @@ new_wrapping_iterator :: proc(k: ^Checker, kind: Adapter_Kind, source, iterator,
 	wrapper := new_adapter_iterator(k, kind, source, iterator, element, view)
 	yielded := indexed ? item : element
 	add_members(c, wrapper, []Symbol_Id{
-		new_associated_type(c, "Element", element, wrapper),
-		new_associated_type(c, "Iterator", wrapper, wrapper),
 		synth_self_member(k.c, "next", indexed ? .Indexed_Next : .Copied_Next, wrapper, .Inout, option_type(k, yielded), next),
-		synth_self_member(k.c, "iter", .Iterator_Copy, wrapper, .Borrow, wrapper),
 	})
+	if !type_clone_disabled(c, wrapper) {
+		add_members(c, wrapper, []Symbol_Id{
+			new_associated_type(c, "Element", element, wrapper),
+			new_associated_type(c, "Iterator", wrapper, wrapper),
+			synth_self_member(k.c, "iter", .Iterator_Copy, wrapper, .Borrow, wrapper),
+		})
+	}
 	if type_is_managed(c, wrapper) { contribute_lifecycle_members(k, wrapper) }
 	return wrapper
 }
@@ -163,8 +172,8 @@ new_wrapping_iterator :: proc(k: ^Checker, kind: Adapter_Kind, source, iterator,
 // A type whose `iter_mut` takes no `inout` receiver: any value of it walks
 // mutably (design.md "By-reference iteration").
 is_mutable_view :: proc(k: ^Checker, type: Type_Id) -> bool {
-	protocol, found := mutable_protocol(k, type)
-	return found && protocol.receiver != .Inout
+	_, viewed := mutable_view_protocol(k, type)
+	return viewed
 }
 
 // How an adapter of `kind` walks a mutable-view source mutably: the source's
@@ -177,20 +186,21 @@ Mutable_Adapter_Walk :: struct {
 	reverse:  Symbol_Id,
 }
 
-// design.md "Iteration adapters": whether an adapter of `kind` over `source`
-// walks it mutably, which makes the adapter a mutable view. `copied()` never
-// does, and `reversed()` needs the source's `iter_mut_reverse`.
+// design.md "Iteration adapters": whether an adapter of `kind` over the mutable
+// view `source`, walked by `protocol`, walks it mutably, which makes the adapter
+// a mutable view. `copied()` never does, and `reversed()` needs the source's
+// `iter_mut_reverse`, which must take no `inout` receiver either: the adapter
+// holds no exclusive place to lend it.
 @(private = "file")
-mutable_adapter_walk :: proc(k: ^Checker, source: Type_Id, kind: Adapter_Kind) -> (walk: Mutable_Adapter_Walk, ok: bool) {
+mutable_adapter_walk :: proc(k: ^Checker, source: Type_Id, kind: Adapter_Kind, protocol: Mutable_Protocol) -> (walk: Mutable_Adapter_Walk, ok: bool) {
 	if kind == .Copied { return }
-	found: bool
-	walk.protocol, found = mutable_protocol(k, source)
-	if !found || walk.protocol.receiver == .Inout { return }
-	walk.next, _, walk.item, ok = protocol_next(k, walk.protocol.iterator, walk.protocol.element, .Mutable, NO_SPAN, report = false)
+	walk.protocol = protocol
+	walk.next, _, walk.item, ok = protocol_next(k, protocol.iterator, protocol.element, .Mutable, NO_SPAN, report = false)
 	if !ok || kind != .Reversed { return }
 	walk.reverse = iteration_member(k, source, "iter_mut_reverse")
-	_, ok = mutable_iteration_receiver(k, walk.reverse, source, walk.protocol.iterator)
-	return
+	receiver: Param_Mode
+	receiver, ok = mutable_iteration_receiver(k, walk.reverse, source, protocol.iterator)
+	return walk, ok && receiver != .Inout
 }
 
 // design.md "Iteration adapters": over a mutable view, an adapter walks its

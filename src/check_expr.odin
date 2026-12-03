@@ -294,8 +294,10 @@ note_written_procedure_conversion :: proc(k: ^Checker, e: Expr, found, target: T
 note_named_callable :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
 	signature := dyn_proc_signature(k.c, target)
 	info := callable_interface(k)
-	if signature == INVALID_TYPE || info == nil || underlying_kind(k.c, found) == .Proc ||
-	   callable_call_method(k, info, found, signature) == INVALID_SYMBOL {
+	if signature == INVALID_TYPE || info == nil || underlying_kind(k.c, found) == .Proc {
+		return
+	}
+	if method, _ := callable_call_method(k, info, found, signature); method == INVALID_SYMBOL {
 		return
 	}
 	add_notef(

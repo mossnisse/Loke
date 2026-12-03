@@ -124,12 +124,6 @@ is_bundled_key :: proc(key: string) -> bool {
 // Explicit entries replace bundled `base:` and `core:` roots.
 @(private)
 register_collections :: proc(c: ^Compiler, entries: []string) {
-	for name in BUNDLED_COLLECTIONS {
-		if bundled := install_component(name); bundled != "" {
-			c.collections[name] = strings.clone(bundled, c.semantic_allocator)
-		}
-	}
-
 	explicit := make(map[string]bool, len(entries), context.temp_allocator)
 	for entry in entries {
 		split := strings.index_byte(entry, '=')
@@ -153,5 +147,12 @@ register_collections :: proc(c: ^Compiler, entries: []string) {
 		}
 		explicit[name] = true
 		c.collections[name] = strings.clone(root, c.semantic_allocator)
+	}
+
+	dir := install_dir()
+	for name in BUNDLED_COLLECTIONS {
+		if dir != "" && !explicit[name] {
+			c.collections[name] = join_path({dir, name}, c.semantic_allocator)
+		}
 	}
 }

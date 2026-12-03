@@ -11,4 +11,10 @@ nested_ref :: proc() {
 	foreach (v, &mut i in (0 ..< 3).indexed()) { _ = v; }
 }
 
+// Unfixed endpoints merge as binary operands do, and a rune never meets a float.
+rune_and_float :: proc() {
+	r := 'a' ..= 1.5;
+	_ = r;
+}
+
 main :: proc() {}

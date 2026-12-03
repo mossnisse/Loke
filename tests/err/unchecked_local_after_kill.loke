@@ -1,0 +1,70 @@
+// design.md "Built-in values": `x: T = ---` lets a local be read before the
+// compiler sees it written, but a `move` or a `drop` still ends what it holds,
+// on every path that ends it, until an assignment revives it.
+package main;
+import "core:unsafe";
+
+dropped :: proc() {
+	x: int = ---;
+	x = 7;
+	drop(x);
+	assert(x == 7);
+}
+
+moved_on_one_path :: proc(flag: bool) {
+	x: int = ---;
+	x = 7;
+	if (flag) {
+		_ = move(x);
+	}
+	assert(x == 7);
+}
+
+ended_or_unwritten :: proc(flag: bool) {
+	x: int = ---;
+	if (flag) {
+		x = 7;
+		drop(x);
+	}
+	assert(x == 7);
+}
+
+// Accepted: the storage is asserted filled, and an assignment revives it.
+revived :: proc(flag: bool) {
+	x: int = ---;
+	assert(x == 0);
+	if (flag) {
+		x = 1;
+		drop(x);
+		x = 2;
+	}
+	assert(x != 3);
+}
+
+// The explanation follows the paths into the use, not a write on another one.
+unwritten_here :: proc(flag: bool) {
+	x: int;
+	if (flag) {
+		x = 7;
+	} else {
+		assert(x == 7);
+	}
+}
+
+mixed :: proc(flag: bool) {
+	x: int;
+	if (flag) {
+		x = 7;
+		drop(x);
+	}
+	assert(x == 7);
+}
+
+main :: proc() {
+	dropped();
+	moved_on_one_path(true);
+	ended_or_unwritten(true);
+	revived(true);
+	unwritten_here(true);
+	mixed(true);
+}

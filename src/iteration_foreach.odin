@@ -30,6 +30,16 @@ check_runtime_foreach :: proc(k: ^Checker, s: ^Stmt_Foreach) -> Flow_Info {
 	if subject == INVALID_TYPE {
 		return FLOWS
 	}
+	// design.md "Traversal modes": `&mut` together with `move(...)` is an error,
+	// even for a mutable view, which could otherwise walk from any value. An
+	// adapter's borrowing receiver already refuses `move(...)`.
+	if _, moved := s.iterable.(^Expr_Move); moved && foreach_is_place_loop(s) {
+		errorf(
+			k.c, ref_span(s), "L0457",
+			"a by-reference `foreach` cannot traverse `move(...)`; iterate the source itself to mutate its elements",
+		)
+		return FLOWS
+	}
 	// Nominal, like indexing and slicing: a `distinct` carrier falls to
 	// `check_protocol_foreach`, which asks for the iterator its own type
 	// declares (design.md "Distinct types").
@@ -242,14 +252,18 @@ bind_protocol_loop :: proc(k: ^Checker, s: ^Stmt_Foreach, element, iterator: Typ
 // when it is a `next` the protocol can call. With `report`, one it cannot call is
 // reported at `span`.
 protocol_next :: proc(k: ^Checker, iterator, element: Type_Id, fallback: Yield_Kind, span: Span, report := true) -> (next: Symbol_Id, yield: Yield_Desc, item: Type_Id, ok: bool) {
+	next = iteration_member(k, iterator, "next")
+	sym := symbol_of(k.c, next)
 	// `next`'s `Item` says how the element is handed over.
-	yield = iterator_yield(k, iterator, element, fallback)
-	item = iterator_item_type(k, iterator, element, yield, span, report)
-	if item == INVALID_TYPE {
+	payload := sym != nil ? option_payload(k.c, sym.result) : INVALID_TYPE
+	yield = iterator_yield(k.c, element, payload, fallback)
+	if !yield_projects(k, element, yield, span, report) {
 		return
 	}
-	next = iteration_member(k, iterator, "next")
-	if !iteration_proc_matches(k, symbol_of(k.c, next), iterator, .Inout, option_type(k, item)) {
+	// A binding receives a record mode's `Item` as `next` hands it back, which may
+	// be a named record (design.md "Yield modes").
+	item = yield.kind == .Record ? payload : yield_item_type(k, element, yield, span, report)
+	if !iteration_proc_matches(k, sym, iterator, .Inout, option_type(k, item)) {
 		if !report {
 			return
 		}
@@ -416,7 +430,7 @@ bind_pattern_leaf :: proc(
 ) -> bool {
 	bound := foreach_projected_record(k.c, logical, item) ? item : logical
 	if !gate_type(k, bound, expr_span(s.iterable)) { return false }
-	owned := bound == item || part.kind == .Owned || (!foreach_is_place_loop(s) && !s.borrows)
+	owned := bound == item || yield_is_owned(part)
 	// design.md "@(packed)": a writable leaf needs the address of a field
 	// that may be misaligned; a read-only one is bound as a copy.
 	if packed != "" && binding.is_ref {

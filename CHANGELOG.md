@@ -327,6 +327,50 @@ checklist.
   is empty ([Destructuring](docs/design.md#destructuring)). `foreach ($a, $b in [0]int{}) {}`
   compiled, though the same header over `[1]int{7}` is `L0454`; it is now `L0454` too. Upgrade
   by writing a header the element type fits, or by removing the loop.
+- An associated procedure without a `self` receiver no longer fulfills `iter`, `iter_reverse`,
+  `iter_mut`, or `next`, and `Item`, `Iterator`, and `Mut_Iterator` are derived only from a
+  method the protocol can call ([Iteration protocol](docs/design.md#iteration-protocol)): a
+  `next(self)` without `inout` gave `T.Item`. Both are now `L0306`. Upgrade by declaring
+  `iter :: proc(self) -> I` and `next :: proc(self: inout) -> Option(T)`, or by writing the
+  associated type.
+- `foreach (&mut x in move(source))` is `L0457` ([Traversal modes](docs/design.md#traversal-modes)),
+  over a `[]mut T` view too, which was traversed mutably. Upgrade by iterating the source or the
+  view itself, without `move`.
+- `foreach (&mut x in source.reversed())` checks the receiver of `iter_mut_reverse`, the method
+  it calls ([By-reference iteration](docs/design.md#by-reference-iteration)): an `inout` one
+  needs `source` to be a mutable place (`L0358`), and a stored `reversed()` view no longer
+  iterates by reference through it (`L0460`). Upgrade by writing `.reversed()` in the loop header
+  over a mutable variable, or by giving `iter_mut_reverse` a `self` or `self: ^` receiver.
+- The iterator of `indexed()` or `copied()` over a move-only cursor has no `iter()`
+  ([Iteration adapters](docs/design.md#iteration-adapters)); calling it aborted, and is now
+  `L0363`. Upgrade by stepping the iterator with `next()`.
+- A `hook(copy)` takes its allocator by value; `inout` or `move` is `L0488`. A generic
+  `hook(drop)` or `hook(copy)` at file scope is `L0488` as outside an inherent `impl` block, and
+  so is a lifecycle hook with `$` parameters of its own in a generic record's block, whether or
+  not the record is instantiated ([Lifecycle hooks and resource
+  types](docs/design.md#lifecycle-hooks-and-resource-types)). Upgrade by writing
+  `allocator: Allocator`, moving the hook into the record's `impl` block, and removing its own
+  `$` parameters.
+- A local declared `x: T = ---` that a `move` or `drop` ended on any path is `L0500` where it is
+  read, until an assignment ([Owners and `drop`](docs/design.md#owners-and-drop)); the unsafe
+  initializer hid the error. Upgrade by assigning the local before reading it again.
+- A comparison operator (`==`, `!=`, `<`, `<=`, `>`, `>=`) or `operator(in)` returns exactly
+  `bool` ([Operator declarations](docs/design.md#operator-declarations)); a distinct boolean is
+  `L0416`. Upgrade by returning `bool` and converting at the use, as `Flag(x in set)`.
+- A bare `where I(T)` bound grants only the method that met each slot, not every overload of
+  that name in the interface's package ([Interface bodies](docs/design.md#interface-bodies)).
+  Upgrade by calling another overload through a name ordinary lookup sees, or by making it
+  public.
+- An interface that composes one interface twice with different arguments, such as
+  `A(Self, int); A(Self, bool)`, has two slots of one name, so its applications do not hold
+  ([Interface bodies](docs/design.md#interface-bodies)); a `dyn` view of it dispatched to the
+  first. Upgrade by naming the slots differently or composing one application.
+- A map key's `hash` takes its seed by value; `seed: inout uint` is `L0586`
+  ([Maps](docs/design.md#maps)). Upgrade by taking `seed: uint`.
+- `-emit-ll` beside another inspection action, such as `-parse-only` or `-check-layout`, is a
+  usage error, exit 2 ([Inspecting a compilation](docs/compiler-guide.md#inspecting-a-compilation));
+  it was ignored. Upgrade by dropping one of the two; `-emit-ll -test` still writes the test
+  module.
 
 ### Added
 
@@ -872,6 +916,54 @@ checklist.
 
 ### Fixed
 
+- A more specialized generic `impl` method whose `where` bound fails leaves the less specialized
+  block's method of that name in place ([Where clauses](docs/design.md#where-clauses)); the name
+  disappeared, `L0363`.
+- A public name that generic extensions of several generic types declare is reachable as
+  `pkg.name(value)` for instances of all of them, not only the first type's, and
+  `Type.method(value, args)` considers a visible extension overload as `value.method(args)` does
+  ([Methods and implementation blocks](docs/design.md#methods-and-implementation-blocks)). Both
+  were `L0392` or `L0310`.
+- A body-local `impl` block written through an alias no longer attaches its lifecycle hook to
+  another record that a sibling block or switch case aliased by the same name (`L0747`).
+- A call through a `dyn I(X)` slot no longer counts the global effects of witnesses of `I` with
+  other arguments ([Inferred effects](docs/design.md#inferred-effects)), which made false
+  `L0512` borrow conflicts.
+- A range whose endpoints are untyped constants of different kinds merges them as binary operands
+  do ([Range literals](docs/design.md#range-literals)): `65 ..= 'Z'` is a `Range(rune)`, as
+  `'A' ..= 90` is, and `'a' ..= 1.5` is `L0458`.
+- Instantiating a generic `impl` block reports a written `Item`, `Iterator`, or `Mut_Iterator`
+  that disagrees with its methods, `L0694`, as an ordinary block does.
+- A `foreach` written directly over `source.reversed().reversed()` no longer copies or clones the
+  source or warns `L0507` ([Iteration adapters](docs/design.md#iteration-adapters)).
+- `[0]T` is copyable and has no drop whatever `T` is
+  ([Lifecycle hooks and resource types](docs/design.md#lifecycle-hooks-and-resource-types)), and a
+  constant of `[0]sync.Atomic(int)` can be borrowed; they were `L0387` and `L0705`.
+- `L0500` explains a dead local from the paths that reach the use: "no value yet" when none
+  wrote it, both causes when some never wrote it and others ended it. It said the local had been
+  moved or dropped when only a sibling branch wrote it.
+- A union, a distinct type, or an alias of an array or anonymous record past the maximum layout
+  size is `L0364` at its declaration even when nothing uses it; LLVM got the oversized type.
+- An `@(export)` whose link name matches a materialized constant's internal name no longer
+  replaces the constant's storage ([Materialization](docs/design.md#materialization)).
+- An operator group can have a generic member with inferred parameters, and each instance an
+  operator use selects is checked against the operator
+  ([Operator declarations](docs/design.md#operator-declarations)); the group was `L0416`.
+  `delegate(op)` beside a generic `operator(op)` in the same block is `L0420`.
+- `lokec` picks no default output that would overwrite the input through a file it writes beside
+  the output, so a source named `hello.ll`, `.natvis`, or `.pdb` needs `-o`; on Windows the
+  comparison ignores case ([Inputs and output paths](docs/compiler-guide.md#inputs-and-output-paths)).
+- Inferred lines in interface files and hovers name the field of a record with a single view, as
+  `labeled.label`, and never a private field: a borrow through one reads as a borrow of the record
+  (`core:strings` iterators now say ``result borrows `self` ``). An allocator backing a result
+  through a parameter after the 64th is reported as "the allocator of a parameter"
+  ([Inferred lines](docs/compiler-guide.md#inferred-lines)); it was omitted.
+- A malformed character literal such as `'ab\''` is one `L0107`, without a following `L0106` and
+  missing brace. A source file longer than 4 GiB is refused with `L0004`.
+- `-migrate` leaves no trailing space after `mut` when a mutable slice's bound starts on the next
+  line.
+- An `@(intrinsic)` description is `L0736` when a type in it does not resolve, its `-> !`
+  disagrees with the supplied procedure, or it writes a parameter as compile-time.
 - Compile-time evaluation runs a `foreach` over a user iterator
   ([Iteration protocol](docs/design.md#iteration-protocol)): `iter`, then `next` each step, for
   owned, borrowed, and `^mut` elements, with `reversed()` and `indexed()`. It stopped with

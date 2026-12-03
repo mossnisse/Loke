@@ -27,16 +27,13 @@ Yield_Desc :: struct {
 	fields: []Yield_Desc,
 }
 
-// design.md "Yield modes": what `next` hands back, read against `Element`. An
-// iterator without a `next` the element explains reads as `fallback`, so the
-// caller's signature check names the `next` it expected.
-iterator_yield :: proc(k: ^Checker, iterator, element: Type_Id, fallback := Yield_Kind.Owned) -> Yield_Desc {
-	next := symbol_of(k.c, iteration_member(k, iterator, "next"))
-	if next != nil {
-		if item := option_payload(k.c, next.result); item != INVALID_TYPE {
-			if desc, derived := yield_of(k.c, element, item); derived {
-				return desc
-			}
+// design.md "Yield modes": the `item` that `next` hands back, read against
+// `Element`. An item the element does not explain, or none, reads as `fallback`,
+// so the caller's signature check names the `next` it expected.
+iterator_yield :: proc(c: ^Compiler, element, item: Type_Id, fallback: Yield_Kind) -> Yield_Desc {
+	if item != INVALID_TYPE {
+		if desc, derived := yield_of(c, element, item); derived {
+			return desc
 		}
 	}
 	return Yield_Desc{kind = fallback}
@@ -75,15 +72,21 @@ yield_of :: proc(c: ^Compiler, element, item: Type_Id) -> (Yield_Desc, bool) {
 	return desc, !yield_is_owned(desc)
 }
 
+// The item `desc` hands over for `element`: the element, a pointer to it, or,
+// for a record mode, the anonymous record of each field's own item. Invalid when
+// `yield_projects` refuses the record, as reported at `span` with `report`.
 yield_item_type :: proc(k: ^Checker, element: Type_Id, desc: Yield_Desc, span: Span, report := true) -> Type_Id {
-	switch desc.kind {
-	case .Owned:
-		return element
-	case .Borrowed:
-		return pointer_to(k.c, element, false)
-	case .Mutable:
-		return pointer_to(k.c, element, true)
-	case .Record:
+	if !yield_projects(k, element, desc, span, report) {
+		return INVALID_TYPE
+	}
+	return project_yield(k.c, element, desc)
+}
+
+// Whether a record mode can take `element` apart field by field; any other mode
+// can hand it over whole.
+yield_projects :: proc(k: ^Checker, element: Type_Id, desc: Yield_Desc, span: Span, report := true) -> bool {
+	if desc.kind != .Record {
+		return true
 	}
 	info := underlying_info(k.c, element)
 	if info == nil || info.kind != .Struct || len(info.fields) != len(desc.fields) {
@@ -94,7 +97,7 @@ yield_item_type :: proc(k: ^Checker, element: Type_Id, desc: Yield_Desc, span: S
 				len(desc.fields), type_name(k.c, element), len(desc.fields),
 			)
 		}
-		return INVALID_TYPE
+		return false
 	}
 	// Custom lifecycle hooks make field-wise ownership ambiguous.
 	if life := lifecycle_of(k.c, element); life != nil &&
@@ -106,30 +109,37 @@ yield_item_type :: proc(k: ^Checker, element: Type_Id, desc: Yield_Desc, span: S
 				type_name(k.c, element),
 			)
 		}
-		return INVALID_TYPE
+		return false
 	}
-	fields := make([]Anon_Member, len(desc.fields), k.c.semantic_allocator)
 	for field_id, index in info.fields {
 		field := symbol_of(k.c, field_id)
-		if field == nil {
-			return INVALID_TYPE
+		if field == nil || !yield_projects(k, field.type, desc.fields[index], span, report) {
+			return false
 		}
-		projected := yield_item_type(k, field.type, desc.fields[index], span, report)
-		if projected == INVALID_TYPE {
-			return INVALID_TYPE
-		}
-		fields[index] = {name = field.name, type = projected}
 	}
-	return anon_record_type(k.c, fields)
+	return true
 }
 
-// `Item` as a binding receives it: for a record mode, the record `next` hands back,
-// which may be a named one (design.md "Yield modes"). The projection still rules
-// on whether `element` can be taken apart.
-iterator_item_type :: proc(k: ^Checker, iterator, element: Type_Id, desc: Yield_Desc, span: Span, report := true) -> Type_Id {
-	item := yield_item_type(k, element, desc, span, report)
-	if item == INVALID_TYPE || desc.kind != .Record { return item }
-	return option_payload(k.c, symbol_of(k.c, iteration_member(k, iterator, "next")).result)
+// `yield_item_type` once `yield_projects` has allowed it. The member list is
+// scratch: the interner keeps field symbols of its own.
+@(private = "file")
+project_yield :: proc(c: ^Compiler, element: Type_Id, desc: Yield_Desc) -> Type_Id {
+	switch desc.kind {
+	case .Owned:
+		return element
+	case .Borrowed:
+		return pointer_to(c, element, false)
+	case .Mutable:
+		return pointer_to(c, element, true)
+	case .Record:
+	}
+	info := underlying_info(c, element)
+	fields := make([]Anon_Member, len(desc.fields), context.temp_allocator)
+	for field_id, index in info.fields {
+		field := symbol_of(c, field_id)
+		fields[index] = {name = field.name, type = project_yield(c, field.type, desc.fields[index])}
+	}
+	return anon_record_type(c, fields)
 }
 
 // A record of two parts, each lent or owned by its own mode.
@@ -194,7 +204,8 @@ derive_member :: proc(k: ^Checker, type: Type_Id, which: Derived_Member, entry: 
 	// An overload is chosen by its signature.
 	if start != nil && start.kind == .Proc_Group {
 		for candidate in start.members { resolve_symbol_signature_in_place(k, candidate, type) }
-		start = symbol_of(k.c, iteration_member(k, type, entry))
+		member = iteration_member(k, type, entry)
+		start = symbol_of(k.c, member)
 	}
 	if start == nil || start.generic { return }
 	// A signature still on the stack below this lookup can answer a later one.
@@ -202,7 +213,17 @@ derive_member :: proc(k: ^Checker, type: Type_Id, which: Derived_Member, entry: 
 		delete_key(&k.c.derived_members, key)
 		return
 	}
-	if start.kind != .Proc || !start.has_receiver || len(start.params) != 1 { return }
+	// Only a member the protocol can call says what the type traverses.
+	usable: bool
+	switch which {
+	case .Item:
+		usable = iteration_proc_matches(k, start, type, .Inout, start.result)
+	case .Iterator:
+		usable = iteration_proc_matches(k, start, type, .Borrow, start.result)
+	case .Mut_Iterator:
+		_, usable = mutable_iteration_receiver(k, member, type, start.result)
+	}
+	if !usable { return }
 	derived := which == .Item ? option_payload(k.c, start.result) : start.result
 	if derived == INVALID_TYPE { return }
 	declared := iteration_member(k, type, associated)

@@ -19,3 +19,12 @@ unknown type `Page.Item`
 L0306
 @66:28
 unknown type `Renamed.Iterator`
+L0694
+@72:2
+`Generic_Cursor(int).Item` is `bool`, but `next` returns `Option(int)`
+L0306
+@89:31
+unknown type `Read_Next.Item`
+L0306
+@97:33
+unknown type `Inout_Iter.Iterator`

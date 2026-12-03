@@ -1,0 +1,30 @@
+// design.md "Lifecycle hooks and resource types": a body-local record's hook joins
+// it wherever its block is written, through any alias in scope there. An alias
+// ends with its block or switch case, so a sibling may give the name to another
+// record, and a hook written there is that record's.
+package main;
+
+import "core:fmt";
+
+main :: proc() {
+	H :: struct { n: int }
+	@(move_only) G :: struct { n: int }
+	@(move_only) K :: struct { n: int }
+	{ Alias :: H; }
+	{
+		Alias :: G;
+		impl Alias { close :: hook(drop) proc(self: inout G) { fmt.println("drop G", self.n); } }
+	}
+	pick := 1;
+	switch (pick) {
+	case 0:
+		Other :: H;
+	case:
+		Other :: K;
+		impl Other { close :: hook(drop) proc(self: inout K) { fmt.println("drop K", self.n); } }
+	}
+	h := H{1};
+	g := G{2};
+	k := K{3};
+	fmt.println(h.n + g.n + k.n);
+}

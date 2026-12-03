@@ -17,6 +17,10 @@ Item :: struct { name: string, n: int }
 // A clone and a drop of a managed element each take a thunk.
 @(export, link_name = "loke.cdrop.1") h :: proc "c" () -> i32 { return 8; }
 
+// A borrowed constant's read-only global.
+SEVEN :: 7;
+@(export, link_name = ".const.SEVEN.0") k :: proc "c" () -> i32 { return 9; }
+
 work :: proc(items: []Item) -> int {
 	defer fmt.println("done");
 	return items.len();
@@ -30,4 +34,6 @@ main :: proc() {
 	fmt.println(kind);
 	many := [dynamic]string{"a", "b"};
 	fmt.println(many);
+	seven := &SEVEN;
+	fmt.println(seven^, k());
 }

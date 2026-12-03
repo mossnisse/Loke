@@ -16,6 +16,11 @@ low_of :: proc(r: Range($T)) -> T {
 	return r.low;
 }
 
+// design.md "Range literals": two unfixed endpoints merge under the binary-operand
+// rule before defaulting, in either order.
+static_assert(type_of(65 ..= 'Z') == Range(rune));
+static_assert(type_of('A' ..= 90) == Range(rune));
+
 main :: proc() {
 	w := window(3);
 	fmt.println(w.low);

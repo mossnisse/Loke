@@ -25,17 +25,30 @@ check_declaration_size :: proc(k: ^Checker, d: ^Decl) {
 			type_size(k.c, info.result, symbol.span)
 		}
 	}
+	if symbol.kind == .Const && len(d.values) == 1 {
+		// An alias of an array or an anonymous record, which nothing else may
+		// measure. Every record has its fields, so the alias can be checked early.
+		#partial switch _ in d.values[0] {
+		case ^Type_Array, ^Type_Anon_Record, ^Type_Anon_Union:
+			type_size(k.c, const_type_value(k, d.symbols[0]), symbol.span)
+		}
+	}
 	if symbol.kind != .Type {
 		return
 	}
 	path := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
 	if check_finite_size(k, symbol.type, d.span, &path) {
-		info := type_of(k.c, symbol.type)
-		for field in info.fields {
-			if sym := symbol_of(k.c, field); sym != nil && info.kind == .Struct {
-				type_size(k.c, sym.type, sym.span)
+		// A field past the maximum is reported at its own span, and then the
+		// whole type, which also measures a union or a distinct type nothing
+		// else asks the size of.
+		if info := type_of(k.c, symbol.type); info.kind == .Struct {
+			for field in info.fields {
+				if sym := symbol_of(k.c, field); sym != nil {
+					type_size(k.c, sym.type, sym.span)
+				}
 			}
 		}
+		type_size(k.c, symbol.type, symbol.span)
 	}
 	check_union_zero_payload(k, symbol.type, d.attributes)
 }

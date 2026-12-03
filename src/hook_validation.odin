@@ -14,32 +14,28 @@ resolve_hook_declaration :: proc(k: ^Checker, d: ^Decl, value: ^Expr_Operator) {
 	literal.symbol = symbol_id
 	resolve_proc_signature(k, literal, symbol_id)
 	apply_proc_metadata(k, d, symbol_id)
-	if k.impl_type == INVALID_TYPE {
-		errorf(k.c, sym.span, "L0488", "`hook(%s)` is a type role and must be declared as an inherent `impl` member", hook_name(value.hook))
+	require_hook_placement(k, sym.span, value.hook)
+}
+
+// A generic template's hook role, placed as any hook is. A conversion is recorded,
+// so `conversion_hooks` finds it and overload resolution instantiates it, as for
+// a generic method. A generic lifecycle hook is rejected with its block: its
+// signature is fixed by its subject.
+mark_template_hook :: proc(k: ^Checker, d: ^Decl) {
+	role := decl_hook_kind(d)
+	sym := role == .None ? nil : symbol_of(k.c, d.symbols[0])
+	if sym != nil && require_hook_placement(k, sym.span, role) && role == .Convert {
+		sym.hook = role
 	}
 }
 
-// The conversion a generic template declares, so `conversion_hooks` finds it and
-// overload resolution instantiates it, as for a generic method. A generic
-// lifecycle hook is left to `validate_semantic_hook`, which rejects it: its
-// signature is fixed by its subject.
-mark_template_hook :: proc(k: ^Checker, d: ^Decl) {
-	if d.kind != .Const || len(d.values) != 1 {
-		return
+@(private = "file")
+require_hook_placement :: proc(k: ^Checker, span: Span, role: Hook_Kind) -> bool {
+	if k.impl_type != INVALID_TYPE {
+		return true
 	}
-	value, is_hook := d.values[0].(^Expr_Operator)
-	if !is_hook || value.hook != .Convert {
-		return
-	}
-	sym := symbol_of(k.c, d.symbols[0])
-	if sym == nil {
-		return
-	}
-	if k.impl_type == INVALID_TYPE {
-		errorf(k.c, sym.span, "L0488", "`hook(convert)` is a type role and must be declared as an inherent `impl` member")
-		return
-	}
-	sym.hook = value.hook
+	errorf(k.c, span, "L0488", "`hook(%s)` is a type role and must be declared as an inherent `impl` member", hook_name(role))
+	return false
 }
 
 // Checked where each inherent declaration is written.
@@ -166,29 +162,35 @@ check_hook_role :: proc(k: ^Checker, sym: ^Symbol, subject: Type_Id) {
 	}
 }
 
-// The signature L0488 shows for a `drop` hook, on a concrete or a generic record.
+// The signature L0488 shows for a lifecycle hook, on a concrete or a generic record.
 @(private = "file")
-DROP_HOOK_SHAPE :: "proc(self: inout T)"
+lifecycle_hook_shape :: proc(role: Hook_Kind) -> string {
+	return role == .Drop ? "proc(self: inout T)" : "proc(self, allocator: Allocator) -> Result(T, Allocator_Error)"
+}
+
+@(private = "file")
+report_hook_shape :: proc(k: ^Checker, span: Span, role: Hook_Kind, subject_text: string) {
+	errorf(k.c, span, "L0488", "`%s` has a fixed signature for `%s`: `%s`", hook_name(role), subject_text, lifecycle_hook_shape(role))
+}
 
 @(private = "file")
 require_hook_shape :: proc(k: ^Checker, sym: ^Symbol, subject: Type_Id) -> bool {
-	ok := sym.has_receiver && len(sym.params) > 0 && sym.params[0] == subject
-	shape: string
+	info := underlying_info(k.c, sym.proc_type)
+	ok := info != nil && sym.has_receiver && len(sym.params) > 0 && sym.params[0] == subject
 	if sym.hook == .Drop {
-		shape = DROP_HOOK_SHAPE
 		ok = ok && sym.receiver == .Inout && len(sym.params) == 1 && sym.result == INVALID_TYPE
 	} else {
-		shape = "proc(self, allocator: Allocator) -> Result(T, Allocator_Error)"
+		// The generated `try_clone` passes its allocator on by value.
 		ok = ok && (sym.receiver == .Borrow || sym.receiver == .Value) && len(sym.params) == 2 && sym.params[1] == TYPE_ALLOCATOR &&
-		     sym.result == result_type(k, subject, TYPE_ALLOCATOR_ERROR)
+		     info.param_modes[1] == .Value && sym.result == result_type(k, subject, TYPE_ALLOCATOR_ERROR)
 	}
 	if !ok {
-		errorf(k.c, sym.span, "L0488", "`%s` has a fixed signature for `%s`: `%s`", hook_name(sym.hook), type_name(k.c, subject), shape)
+		report_hook_shape(k, sym.span, sym.hook, type_name(k.c, subject))
 		return false
 	}
 	// design.md "Lifecycle hooks and resource types": the language calls a hook
 	// where no call checks a reset or a region, so its type marks neither.
-	if info := underlying_info(k.c, sym.proc_type); info != nil && (info.param_resets != nil || info.param_thread_checks != nil) {
+	if info.param_resets != nil || info.param_thread_checks != nil {
 		errorf(
 			k.c, sym.span, "L0488",
 			"`%s` has a fixed signature for `%s`, whose parameters take no `@(allocator_reset)`, `@(cross_thread)` or `@(concurrent_regions)`: the language calls it where nothing checks them",
@@ -212,9 +214,10 @@ require_hook_shape :: proc(k: ^Checker, sym: ^Symbol, subject: Type_Id) -> bool 
 }
 
 // A generic block's hooks are validated per instance, since their types are the
-// instance's, by `validate_instance_hooks`. These two need no instance: a block
-// in another package may have none there, and a record decides its copy from the
-// shape of its drop hook whether or not it is instantiated.
+// instance's, by `validate_instance_hooks`. What needs no instance is checked
+// here: a block in another package may have none there, a lifecycle hook with a
+// `$` parameter of its own is wrong for every instance, and a record decides its
+// copy from the shape of its drop hook whether or not it is instantiated.
 check_generic_impl_hooks :: proc(k: ^Checker, item: ^Item_Impl, template: ^Generic_Template) {
 	record := template.decl.values[0].(^Type_Record)
 	for member in item.members {
@@ -225,11 +228,8 @@ check_generic_impl_hooks :: proc(k: ^Checker, item: ^Item_Impl, template: ^Gener
 		role := decl_hook_kind(d)
 		if role != .None && item.kind == .Extend {
 			report_extension_hook(k, d.names[0].span, identifier_text(k.c, symbol_of(k.c, template.symbol).name), role)
-		} else if role == .Drop && record.kind == .Struct && !drop_hook_shaped(d) {
-			errorf(
-				k.c, d.names[0].span, "L0488", "`drop` has a fixed signature for `%s`: `%s`",
-				identifier_text(k.c, symbol_of(k.c, template.symbol).name), DROP_HOOK_SHAPE,
-			)
+		} else if decl_is_lifecycle_hook(d) && record.kind == .Struct && !k.c.reported_generic_hooks[span_key(d.span)] && !hook_written_shaped(d, role) {
+			report_hook_shape(k, d.names[0].span, role, identifier_text(k.c, symbol_of(k.c, template.symbol).name))
 			k.c.reported_generic_hooks[span_key(d.span)] = true
 		}
 	}
@@ -270,16 +270,19 @@ validate_instance_hooks :: proc(k: ^Checker, item: ^Item_Impl) {
 	}
 }
 
-// The written shape of `proc(self: inout T)`, for a block with no instance to
-// resolve its types in. Whether `T` is the subject is left to the instance.
+// The written shape of a lifecycle hook, for a block with no instance to resolve
+// its types in: a procedure with no `$` parameter of its own and, for `drop`, of
+// the form `proc(self: inout T)`. Whether `T` is the subject is left to the
+// instance.
 @(private = "file")
-drop_hook_shaped :: proc(d: ^Decl) -> bool {
+hook_written_shaped :: proc(d: ^Decl, role: Hook_Kind) -> bool {
 	literal := decl_proc_literal(d)
-	if literal == nil || literal.signature == nil || literal.signature.result != nil {
+	if literal == nil || literal.signature == nil || proc_signature_is_generic(literal) {
 		return false
 	}
 	params := literal.signature.params
-	return len(params) == 1 && len(params[0].names) == 1 && params[0].mode == .Inout && params[0].names[0].name.text == "self"
+	return role != .Drop ||
+	       literal.signature.result == nil && len(params) == 1 && len(params[0].names) == 1 && params[0].mode == .Inout && params[0].names[0].name.text == "self"
 }
 
 // What `check_copy_decision` can find wrong with a declaration.
@@ -344,7 +347,7 @@ template_written_hooks :: proc(k: ^Checker, template: Symbol_Id) -> Written_Hook
 			#partial switch decl_hook_kind(hook_decl) {
 			case .Drop:
 				written.drop_written = true
-				if drop_hook_shaped(hook_decl) && block_drop == nil {
+				if hook_written_shaped(hook_decl, .Drop) && block_drop == nil {
 					block_drop = hook_decl.names[0].span
 				}
 			case .Copy:

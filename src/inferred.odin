@@ -30,12 +30,12 @@ inferred_facts :: proc(c: ^Compiler, procedure: Symbol_Id, allocator := context.
 			}
 			name := identifier_text(c, parameter.name)
 			handle := type_is_allocator(c, parameter.type)
-			backs := index < REGION_PARAM_LIMIT && summary.region.params & (1 << uint(index)) != 0
+			backs := region_has_param(summary.region, index)
 			switch {
 			case backs && handle:
 				append(&facts, fmt.aprintf("result is backed by `%s`", name, allocator = allocator))
 			case index < len(summary.params) && summary.params[index]:
-				for path in borrowed_paths(c, parameter.type, summary.param_paths[index], allocator) {
+				for path in borrowed_paths(c, parameter.type, summary.param_paths[index]) {
 					append(&facts, fmt.aprintf("result borrows `%s%s`", name, path, allocator = allocator))
 				}
 			case index < len(summary.param_loads) && summary.param_loads[index] != 0:
@@ -44,7 +44,12 @@ inferred_facts :: proc(c: ^Compiler, procedure: Symbol_Id, allocator := context.
 				append(&facts, fmt.aprintf("result is backed by the allocator of `%s`", name, allocator = allocator))
 			}
 		}
-		for owner in state_owners(c, symbol.pkg, summary.globals, allocator) {
+		// A region tells only the first `REGION_PARAM_LIMIT` parameters apart; a
+		// later one it names is just a parameter.
+		if summary.region.crowded_params {
+			append(&facts, strings.clone("result is backed by the allocator of a parameter", allocator))
+		}
+		for owner in state_owners(c, symbol.pkg, summary.globals) {
 			append(&facts, fmt.aprintf("result borrows %s", owner, allocator = allocator))
 		}
 	}
@@ -52,7 +57,7 @@ inferred_facts :: proc(c: ^Compiler, procedure: Symbol_Id, allocator := context.
 	// caller's to know.
 	program := &c.effect_program
 	if index, found := program.index_of[procedure]; found && index < len(program.own) {
-		for owner in state_owners(c, symbol.pkg, program.own[index].writes, allocator) {
+		for owner in state_owners(c, symbol.pkg, program.own[index].writes) {
 			append(&facts, fmt.aprintf("writes %s", owner, allocator = allocator))
 		}
 	}
@@ -61,17 +66,17 @@ inferred_facts :: proc(c: ^Compiler, procedure: Symbol_Id, allocator := context.
 
 // The paths of a parameter the result may borrow, each as the selectors after
 // its name: one empty text for the whole parameter, which no row or a row of
-// another shape also means.
+// another shape also means. Temporary, as the phrases built from them copy them.
 @(private = "file")
-borrowed_paths :: proc(c: ^Compiler, type: Type_Id, row: []bool, allocator := context.temp_allocator) -> []string {
+borrowed_paths :: proc(c: ^Compiler, type: Type_Id, row: []bool) -> []string {
 	shape := carrier_shape(c, type)
-	out := make([dynamic]string, allocator)
-	if len(row) == len(shape) && len(shape) > 1 {
+	out := make([dynamic]string, context.temp_allocator)
+	if len(row) == len(shape) {
 		for borrowed, index in row {
 			if !borrowed {
 				continue
 			}
-			text := path_selectors(c, type, shape[index].steps, allocator)
+			text := path_selectors(c, type, shape[index].steps)
 			// Two paths the selectors do not tell apart are one fact.
 			repeated := false
 			for seen in out {
@@ -89,11 +94,12 @@ borrowed_paths :: proc(c: ^Compiler, type: Type_Id, row: []bool, allocator := co
 }
 
 // A carrier path as the fields it selects, as `.items` or `.pair.left`. It ends
-// at the first step that is not a record's field: an element, a variant, or a
-// map's key or value has no selector a reader could write after the name.
+// at the first step that is not a record's public field: an element, a variant,
+// a map's key or value, or a private field has no selector a reader could write
+// after the name.
 @(private = "file")
-path_selectors :: proc(c: ^Compiler, type: Type_Id, steps: []Proj_Step, allocator := context.temp_allocator) -> string {
-	b := strings.builder_make(allocator)
+path_selectors :: proc(c: ^Compiler, type: Type_Id, steps: []Proj_Step) -> string {
+	b := strings.builder_make(context.temp_allocator)
 	current := type
 	for step in steps {
 		info := underlying_info(c, current)
@@ -101,7 +107,7 @@ path_selectors :: proc(c: ^Compiler, type: Type_Id, steps: []Proj_Step, allocato
 			break
 		}
 		field := symbol_of(c, info.fields[int(step.lo)])
-		if field == nil {
+		if field == nil || !field.public {
 			break
 		}
 		fmt.sbprintf(&b, ".%s", identifier_text(c, field.name))
@@ -115,10 +121,13 @@ path_selectors :: proc(c: ^Compiler, type: Type_Id, steps: []Proj_Step, allocato
 // met. A global of any other package is reached only through an indirect call,
 // whose bodies are the compilation's and not the procedure's, so it is left out
 // and the phrases are the same whichever program the package is checked in.
+// Temporary, as the phrases built from them copy them.
 @(private = "file")
-state_owners :: proc(c: ^Compiler, own: Package_Id, globals: []Symbol_Id, allocator := context.temp_allocator) -> []string {
-	out := make([dynamic]string, allocator)
+state_owners :: proc(c: ^Compiler, own: Package_Id, globals: []Symbol_Id) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
 	packages := make([dynamic]Package_Id, context.temp_allocator)
+	// Each package is asked about once, whether or not it is reported.
+	asked := make(map[Package_Id]bool, context.temp_allocator)
 	mine := false
 	for id in globals {
 		global := symbol_of(c, id)
@@ -127,14 +136,11 @@ state_owners :: proc(c: ^Compiler, own: Package_Id, globals: []Symbol_Id, alloca
 		}
 		if global.pkg == own {
 			mine = true
-			continue
-		}
-		known := false
-		for seen in packages {
-			known ||= seen == global.pkg
-		}
-		if !known && package_imports(c, own, global.pkg) {
-			append(&packages, global.pkg)
+		} else if !asked[global.pkg] {
+			asked[global.pkg] = true
+			if package_imports(c, own, global.pkg) {
+				append(&packages, global.pkg)
+			}
 		}
 	}
 	if mine {
@@ -142,7 +148,7 @@ state_owners :: proc(c: ^Compiler, own: Package_Id, globals: []Symbol_Id, alloca
 	}
 	for id in packages {
 		if pkg := package_of(c, id); pkg != nil {
-			append(&out, fmt.aprintf("state of `%s`", pkg.key, allocator = allocator))
+			append(&out, fmt.tprintf("state of `%s`", pkg.key))
 		}
 	}
 	return out[:]

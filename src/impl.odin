@@ -340,7 +340,8 @@ symbol_may_need_operator :: proc(k: ^Checker, id: Symbol_Id, visited: ^map[Symbo
 // `delegate` and recovery nodes are handled by later phases.
 @(private = "file")
 declare_impl_members :: proc(k: ^Checker, item: ^Item_Impl, hooks_only := false) {
-	members := make([dynamic]Symbol_Id, 0, len(item.members), k.c.semantic_allocator)
+	// The tables copy what they take in.
+	members := make([dynamic]Symbol_Id, 0, len(item.members), context.temp_allocator)
 	existing := impl_member_table(k, item.kind, item.subject, k.pkg)
 	for member in item.members {
 		if d, is_decl := member.(^Decl); is_decl && (!hooks_only || decl_is_lifecycle_hook(d)) {
@@ -544,8 +545,7 @@ bind_member_in_package :: proc(k: ^Checker, name: Name, name_id: Identifier_Id, 
 		// whether or not an instance has joined the group yet, as one does when another
 		// package instantiated the type first. Once displaced, the group takes no more
 		// instances (`register_instance_extension_name`).
-		group := symbol_of(k.c, existing)
-		if group == nil || group.kind != .Proc_Group || group.instance_of == INVALID_SYMBOL {
+		if existing not_in k.c.extension_groups {
 			errorf(k.c, name.span, "L0304", "`%s` is already declared in this package", name.text)
 			return
 		}
@@ -622,7 +622,7 @@ member_named :: proc(c: ^Compiler, members: []Symbol_Id, name: Identifier_Id) ->
 
 // A body-local record's hooks, from the `impl` statements after it in its scope
 // (`declare_local_impl_hooks`). A local name is never shadowed in its body, so the
-// names it goes by say which blocks are its own.
+// names it goes by in each scope say which blocks are its own.
 hoist_local_lifecycle_hooks :: proc(k: ^Checker, d: ^Decl) {
 	record := decl_record(d)
 	if d.kind != .Const || record == nil || record.kind != .Struct || len(d.symbols) != 1 || k.body.following == nil {
@@ -649,11 +649,20 @@ hoist_hooks_in_stmts :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]str
 	}
 }
 
+// A block is a scope of its own: the aliases it declares end with it, and a
+// sibling may reuse their names for another record.
 @(private = "file")
 hoist_hooks_in_block :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]string, block: ^Block) {
 	if block != nil {
-		hoist_hooks_in_stmts(k, subject, names, block.stmts)
+		hoist_hooks_in_scope(k, subject, names, block.stmts)
 	}
+}
+
+@(private = "file")
+hoist_hooks_in_scope :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]string, stmts: []Stmt) {
+	outer := len(names)
+	hoist_hooks_in_stmts(k, subject, names, stmts)
+	resize(names, outer)
 }
 
 @(private = "file")
@@ -673,7 +682,7 @@ hoist_hooks_in_stmt :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]stri
 			append(names, s.names[0].text)
 		}
 	case ^Block:
-		hoist_hooks_in_stmts(k, subject, names, s.stmts)
+		hoist_hooks_in_block(k, subject, names, s)
 	case ^Stmt_If:
 		hoist_hooks_in_block(k, subject, names, s.then)
 		hoist_hooks_in_stmt(k, subject, names, s.otherwise)
@@ -686,7 +695,7 @@ hoist_hooks_in_stmt :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]stri
 		}
 	case ^Stmt_Switch:
 		for case_clause in s.cases {
-			hoist_hooks_in_stmts(k, subject, names, case_clause.stmts)
+			hoist_hooks_in_scope(k, subject, names, case_clause.stmts)
 		}
 	case ^Stmt_Defer:
 		hoist_hooks_in_stmt(k, subject, names, s.stmt)
@@ -700,12 +709,20 @@ hoist_hooks_in_stmt :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]stri
 		probe := begin_probe(k.c)
 		value, answered := check_when_condition(k, s.cond)
 		end_probe(k.c, probe)
-		switch {
-		case !answered:
-		case value:
-			hoist_hooks_in_block(k, subject, names, s.then)
-		case:
-			hoist_hooks_in_stmt(k, subject, names, s.otherwise)
+		if !answered {
+			return
+		}
+		// A selected branch has no scope of its own (design.md "when statement").
+		branch := s.otherwise
+		if value {
+			branch = s.then
+		}
+		if block, is_block := branch.(^Block); is_block {
+			if block != nil {
+				hoist_hooks_in_stmts(k, subject, names, block.stmts)
+			}
+		} else {
+			hoist_hooks_in_stmt(k, subject, names, branch)
 		}
 	}
 }
@@ -916,7 +933,8 @@ find_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_I
 	}
 	// Same `where`-bound fallback as `member_candidates`, so `T.m(x)` finds what
 	// `x.m()` does.
-	// ponytail: a bound-reached overload group resolves only when it has one member.
+	// ponytail: a name that several bounds grant different methods for resolves
+	// only as a method call.
 	if required := required_slot_candidates(k, type, name); len(required) == 1 {
 		return required[0]
 	}

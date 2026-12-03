@@ -4,3 +4,6 @@ L0352
 L0457
 @11:19
 a range produces values, so it cannot be iterated by reference
+L0458
+@16:11
+a range's endpoints must have the same type, found `untyped rune` and `untyped float`

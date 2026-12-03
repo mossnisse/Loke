@@ -35,8 +35,8 @@ type_is_hashable_walk :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> bo
 	if id == TYPE_VOID {
 		return true
 	}
-	if hash, equal, _ := key_pair(c, id); hash != INVALID_SYMBOL || equal != INVALID_SYMBOL {
-		return part_own_hash(c, id) != INVALID_SYMBOL
+	if hash, equal, holder := key_pair(c, id); hash != INVALID_SYMBOL || equal != INVALID_SYMBOL {
+		return paired_hash(c, hash, equal, holder) != INVALID_SYMBOL
 	}
 	under := type_underlying(c, id)
 	info := type_of(c, under)
@@ -100,11 +100,18 @@ key_pair :: proc(c: ^Compiler, type: Type_Id) -> (hash, equal: Symbol_Id, holder
 // hash calls for it with the protocol's shape; INVALID_SYMBOL when the part
 // hashes structurally, or its `hash` is missing or has another signature.
 part_own_hash :: proc(c: ^Compiler, part: Type_Id) -> Symbol_Id {
-	found, holder := part_hash_member(c, part)
-	if found == INVALID_SYMBOL || !key_hash_signature_ok(symbol_of(c, found), holder) {
+	hash, equal, holder := key_pair(c, part)
+	return paired_hash(c, hash, equal, holder)
+}
+
+// A `key_pair`'s `hash` when both halves are declared and the `hash` has the
+// protocol's shape; otherwise INVALID_SYMBOL.
+@(private = "file")
+paired_hash :: proc(c: ^Compiler, hash, equal: Symbol_Id, holder: Type_Id) -> Symbol_Id {
+	if hash == INVALID_SYMBOL || equal == INVALID_SYMBOL || !key_hash_signature_ok(c, symbol_of(c, hash), holder) {
 		return INVALID_SYMBOL
 	}
-	return found
+	return hash
 }
 
 // The `hash` member paired with a part's own `==`, whatever its signature, with
@@ -228,11 +235,12 @@ unhashable_key_reason :: proc(c: ^Compiler, key: Type_Id) -> string {
 	)
 }
 
-// An inherent `hash` is called with the map's own key storage and a seed, so it
-// borrows its receiver and has exactly the protocol's shape.
-key_hash_signature_ok :: proc(sym: ^Symbol, key: Type_Id) -> bool {
+// An inherent `hash` is called with the map's own key storage and a seed value,
+// so it borrows its receiver and has exactly the protocol's shape.
+key_hash_signature_ok :: proc(c: ^Compiler, sym: ^Symbol, key: Type_Id) -> bool {
 	return sym.has_receiver && (sym.receiver == .Borrow || sym.receiver == .Value) && sym.result == TYPE_UINT &&
-		len(sym.params) == 2 && sym.params[0] == key && sym.params[1] == TYPE_UINT
+		len(sym.params) == 2 && sym.params[0] == key && sym.params[1] == TYPE_UINT &&
+		symbol_param_mode(c, sym, 1) == .Value
 }
 
 // design.md "Maps": a part with its own `==` is hashed by its own `hash`,

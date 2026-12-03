@@ -1,0 +1,26 @@
+// design.md "Iteration adapters": the iterator `indexed()` or `copied()` wraps around
+// a move-only cursor cannot be copied, so it is not iterable itself; it still steps.
+package main;
+
+Sequence :: struct {}
+@(move_only) Cursor :: struct { payload: int }
+impl Sequence {
+	Element :: int;
+	Iterator :: Cursor;
+	iter :: proc(self) -> Cursor { return Cursor{7}; }
+}
+impl Cursor {
+	next :: proc(self: inout Cursor) -> Option(int) { return .none; }
+	release :: hook(drop) proc(self: inout Cursor) {}
+}
+
+main :: proc() {
+	seq := Sequence{};
+	cursor := seq.indexed().iter();
+	_ = cursor.next();
+	_ = cursor.iter();
+	copies := seq.copied().iter();
+	_ = copies.next();
+	foreach (value in copies) { _ = value; }
+	foreach (value, index in seq.indexed()) { _ = value; _ = index; }
+}

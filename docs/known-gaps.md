@@ -48,3 +48,16 @@ deterministic. `COPIED` and `LENT` in
 [Compile-time procedure
 evaluation](design.md#compile-time-procedure-evaluation), [yield
 modes](design.md#yield-modes).
+
+### Direct `foreach` copies the source of a repeated `indexed()`
+
+A direct `foreach` takes apart only one `indexed()` in its header, so in
+`source.indexed().indexed()` the inner adapter is built as an ordinary value.
+Over a copyable mutable view walked mutably, that adapter holds a copy of the
+source: a source with a `hook(copy)` is cloned and `L0507` is reported twice,
+though a `foreach` written directly over an adapter makes no copy of its
+source. Reversals now cancel in pairs; repeated indexing needs the loop to
+record how many indexings it takes apart. [Iteration
+adapters](design.md#iteration-adapters),
+[reproduction](source-reviews/iteration_adapters.md#p2-repeating-an-adapter-in-a-direct-loop-can-clone-its-source)
+with `source.indexed().indexed()` and the bindings `value, outer`.

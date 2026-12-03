@@ -56,7 +56,8 @@ cache_package_checkpoint :: proc(c: ^Compiler, index: int) {
 	cache := c.package_cache
 	context.allocator = cache.allocator
 	// A rewind keeps its pre-edit boundary: recapturing after reparsing would accumulate obsolete syntax.
-	for entry in cache.entries { if entry.index == index { return } }
+	// Entries ascend, and a rewind truncates them after the boundary it restores.
+	if len(cache.entries) > 0 && slice.last(cache.entries[:]).index >= index { return }
 	if u64(c.semantic_arena.total_used) > MAX_PACKAGE_CACHE_BYTES { return }
 	// Keep the latest boundaries under pressure: ordinary edits near the root
 	// should not lose their checkpoint to rarely used dependency boundaries.
@@ -215,15 +216,18 @@ restore_checkpoint :: proc(s: ^Compilation_Session, checkpoint_index: int) {
 reparse_edited_files :: proc(c: ^Compiler, order: []Package_Id, texts: []string) {
 	Replacement :: struct { pkg: ^Package, index: int }
 	replacements := make([dynamic]Replacement, context.temp_allocator)
+	edited := make([dynamic]^Package, context.temp_allocator)
 	for id in order {
 		pkg := package_of(c, id)
-		edited := false
+		before := len(replacements)
 		for file, index in pkg.files {
 			if texts[file.file] == c.sources[file.file].text { continue }
 			append(&replacements, Replacement{pkg, index})
-			edited = true
 		}
-		if edited { unbind_package(pkg) }
+		if len(replacements) > before {
+			unbind_package(pkg)
+			append(&edited, pkg)
+		}
 	}
 	// In loading order (source indices), as a batch reports syntax diagnostics.
 	slice.sort_by(replacements[:], proc(a, b: Replacement) -> bool {
@@ -240,7 +244,7 @@ reparse_edited_files :: proc(c: ^Compiler, order: []Package_Id, texts: []string)
 	for &parsed in c.parsed_files {
 		if replacement, found := replaced[parsed]; found { parsed = replacement }
 	}
-	for entry in replacements { rebuild_active_items(c, entry.pkg) }
+	for pkg in edited { rebuild_active_items(c, pkg) }
 }
 
 // Unchanged files in an edited multi-file package also bind again.
@@ -268,7 +272,7 @@ try_incremental_check :: proc(s: ^Compilation_Session, input: string, documentat
 	texts, first, syntax_errors := compare_sources(c, &probe.compiler, cache.order) or_return
 	// Checkpoints stop at errors, so an edit after one restarts there.
 	checkpoint_index := -1
-	for entry, index in cache.entries { if entry.index <= first { checkpoint_index = index } }
+	#reverse for entry, index in cache.entries { if entry.index <= first { checkpoint_index = index; break } }
 	if checkpoint_index < 0 { return false }
 	first = cache.entries[checkpoint_index].index
 	// A batch reports syntax errors before any warning (compiler-architecture.md "Incremental checking").

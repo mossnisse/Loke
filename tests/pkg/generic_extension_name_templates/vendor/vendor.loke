@@ -1,0 +1,4 @@
+@(public) package vendor;
+
+Left :: struct($T: type) { x: T }
+Right :: struct($T: type) { x: T }

@@ -1,0 +1,15 @@
+package main;
+
+import "core:fmt";
+import "./vendor";
+
+// design.md "Methods and implementation blocks": `Type.m(v, x)` ranks what
+// `v.m(x)` does, an inherent member and a visible extension alike.
+impl vendor.Item {
+	tag :: proc(self, flag: bool) -> int { return 7; }
+}
+
+main :: proc() {
+	item := vendor.Item{};
+	fmt.println(vendor.Item.tag(item, true), vendor.Item.tag(item, 3), item.tag(true), item.tag(3));
+}

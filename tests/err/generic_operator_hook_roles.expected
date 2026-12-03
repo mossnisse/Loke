@@ -7,3 +7,10 @@ L0488
 L0488
 @14:2
 `drop` has a fixed signature for `Owned`
+
+L0488
+@18:1
+`hook(drop)` is a type role and must be declared as an inherent `impl` member
+L0488
+@19:1
+`hook(copy)` is a type role and must be declared as an inherent `impl` member

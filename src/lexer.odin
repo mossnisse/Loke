@@ -732,8 +732,13 @@ rune_literal :: proc(l: ^Lexer) -> Token {
 	}
 
 	if peek(l) != '\'' {
+		// Escapes are stepped over, unreported, so `'ab\''` ends at its final quote.
 		for !at_literal_end(l) && peek(l) != '\'' {
-			l.pos += 1
+			width := 1
+			if peek(l) == '\\' {
+				_, width, _ = scan_escape(l.src[l.pos:])
+			}
+			l.pos += u32(width)
 		}
 		if peek(l) == '\'' {
 			l.pos += 1

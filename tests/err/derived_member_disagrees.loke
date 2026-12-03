@@ -65,4 +65,35 @@ Renamed :: distinct Plain;
 
 from_its_base :: proc() -> Renamed.Iterator { return {0}; }
 
+// A generic instance's written `Item` answers to its `next` once instantiated.
+Generic_Cursor :: struct($T: type) {}
+
+impl Generic_Cursor($T) {
+	Item :: bool;
+	next :: proc(self: inout) -> Option(T) { return .none; }
+}
+
+instantiates :: proc() {
+	c := Generic_Cursor(int){};
+	_ = c;
+}
+
+// Only a member the protocol can call derives: `next` takes an `inout`
+// receiver and `iter` a read one.
+Read_Next :: struct { n: int }
+
+impl Read_Next {
+	next :: proc(self) -> Option(int) { return .none; }
+}
+
+from_a_read_next :: proc() -> Read_Next.Item { return 0; }
+
+Inout_Iter :: struct { n: int }
+
+impl Inout_Iter {
+	iter :: proc(self: inout) -> Walker { return {0}; }
+}
+
+from_an_inout_iter :: proc() -> Inout_Iter.Iterator { return {0}; }
+
 main :: proc() {}

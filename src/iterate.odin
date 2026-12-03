@@ -121,7 +121,14 @@ unify_range_endpoints :: proc(k: ^Checker, v: ^Expr_Range, low, high, hint: Type
 	// Untyped endpoints are materialized, so an out-of-range constant is reported.
 	switch {
 	case type_is_untyped(k.c, low) && type_is_untyped(k.c, high):
-		merged := hint != INVALID_TYPE ? hint : default_type(k.c, low)
+		// The ordinary binary-operand rule merges the kinds before defaulting, so
+		// `65 ..= 'Z'` is a rune range like `'A' ..= 90`.
+		merged := hint
+		if merged == INVALID_TYPE {
+			kind, merges := merge_untyped_types(low, high)
+			if !merges { break }
+			merged = default_type(k.c, kind)
+		}
 		return merged, materialize(k, v.lo, merged) && materialize(k, v.hi, merged)
 	case type_is_untyped(k.c, low):
 		return high, materialize(k, v.lo, high)
@@ -350,14 +357,18 @@ ensure_iteration_members :: proc(k: ^Checker, type: Type_Id) {
 		contribute_lifecycle_members(k, element)
 	}
 
-	members := make([dynamic]Symbol_Id, 0, 4, k.c.semantic_allocator)
-	append(&members, new_associated_type(k.c, "Element", element, under))
-	append(&members, new_associated_type(k.c, "Iterator", iterator, under))
-	append(&members, synth_self_member(k.c, "iter", traversal.iter, under, .Borrow, iterator))
-	if traversal.iter_reverse != .None {
-		append(&members, synth_self_member(k.c, "iter_reverse", traversal.iter_reverse, under, .Borrow, iterator))
+	members := [4]Symbol_Id{
+		new_associated_type(k.c, "Element", element, under),
+		new_associated_type(k.c, "Iterator", iterator, under),
+		synth_self_member(k.c, "iter", traversal.iter, under, .Borrow, iterator),
+		INVALID_SYMBOL,
 	}
-	add_members(k.c, under, members[:])
+	count := 3
+	if traversal.iter_reverse != .None {
+		members[3] = synth_self_member(k.c, "iter_reverse", traversal.iter_reverse, under, .Borrow, iterator)
+		count = 4
+	}
+	add_members(k.c, under, members[:count])
 
 	// `next` goes on the iterator, which two iterables may share (a `string` and
 	// a `string_view`), so it carries its own contribution flag.
@@ -416,8 +427,8 @@ builtin_traversal :: proc(c: ^Compiler, under: Type_Id, info: ^Type_Info) -> (t:
 		t.iterator = array_iterator_type(c, under, slice_of(c, t.element, mutable = false))
 		t.iter, t.iter_reverse, t.next = .Dynamic_Iter, .Dynamic_Iter_Reverse, .Slice_Ref_Next
 	case info.kind == .Map:
-		t.element = map_entry_type(c, under)
 		t.iterator = map_iterator_type(c, under)
+		t.element = type_of(c, t.iterator).element
 		t.iter, t.next = .Map_Iter, .Map_Next
 	case info.kind == .String || info.kind == .String_View:
 		t.element = TYPE_RUNE
@@ -442,6 +453,9 @@ builtin_traversal :: proc(c: ^Compiler, under: Type_Id, info: ^Type_Info) -> (t:
 	return t, true
 }
 
+// Whether `sym` is a method the protocol can call: it takes only its `mode`
+// receiver of type `parameter` and returns `result` (design.md "Iteration
+// protocol"). An associated procedure without a receiver is not one.
 iteration_proc_matches :: proc(
 	k: ^Checker,
 	sym: ^Symbol,
@@ -449,8 +463,8 @@ iteration_proc_matches :: proc(
 	mode: Param_Mode,
 	result: Type_Id,
 ) -> bool {
-	if sym == nil || sym.kind != .Proc || len(sym.params) != 1 || sym.params[0] != parameter ||
-	   sym.result != result {
+	if sym == nil || sym.kind != .Proc || !sym.has_receiver || len(sym.params) != 1 ||
+	   sym.params[0] != parameter || sym.result != result {
 		return false
 	}
 	info := type_of(k.c, sym.proc_type)

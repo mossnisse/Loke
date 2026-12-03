@@ -1,0 +1,37 @@
+// design.md "Iteration adapters": the receiver a by-reference loop checks is that
+// of the direction it walks, and a stored `reversed()` lends no exclusive place to
+// an `iter_mut_reverse` taking `self: inout`.
+package main;
+
+Source :: struct { count: int }
+Cursor :: struct {}
+impl Source {
+	Element :: int;
+	Iterator :: Cursor;
+	Mut_Iterator :: Cursor;
+	iter :: proc(self) -> Cursor { return Cursor{}; }
+	iter_reverse :: proc(self) -> Cursor { return Cursor{}; }
+	iter_mut :: proc(self) -> Cursor { return Cursor{}; }
+	iter_mut_reverse :: proc(self: inout) -> Cursor {
+		self.count += 1;
+		return Cursor{};
+	}
+}
+impl Cursor {
+	next :: proc(self: inout Cursor) -> Option(^mut int) { return .none; }
+}
+
+inspect :: proc(source: Source) {
+	foreach (&mut value in source) { value += 1; }
+	foreach (&mut value in source.reversed()) { value += 1; }
+	stored := source.reversed();
+	foreach (&mut value in stored) { value += 1; }
+}
+
+// A mutable place supplies the exclusive receiver.
+update :: proc() {
+	source := Source{0};
+	foreach (&mut value in source.reversed()) { value += 1; }
+}
+
+main :: proc() { inspect(Source{0}); }

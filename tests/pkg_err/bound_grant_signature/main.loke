@@ -1,0 +1,11 @@
+// design.md "Interface bodies": a bare bound grants the method that satisfied
+// its slot, not every private overload of the slot's name.
+package main;
+import "./contract";
+import "./widget";
+granted :: proc(x: $T) -> int where contract.Readable(T) { return x.read(); }
+overload :: proc(x: $T) -> int where contract.Readable(T) { return x.read(41); }
+main :: proc() {
+	assert(granted(widget.Item{}) == 7);
+	assert(overload(widget.Item{}) == 41);
+}

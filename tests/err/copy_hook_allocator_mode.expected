@@ -1,0 +1,7 @@
+L0488
+@7:2
+`copy` has a fixed signature for `Lent`: `proc(self, allocator: Allocator) -> Result(T, Allocator_Error)`
+
+L0488
+@14:2
+`copy` has a fixed signature for `Taken`: `proc(self, allocator: Allocator) -> Result(T, Allocator_Error)`

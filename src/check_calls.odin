@@ -142,8 +142,7 @@ check_compile_time_callee :: proc(k: ^Checker, v: ^Expr_Call, expected: Type_Id)
 		check_group_call(k, v, callee_symbol)
 		return true
 	}
-	if group := associated_group(k, v.callee); group != INVALID_SYMBOL {
-		check_group_call(k, v, group)
+	if check_associated_call(k, v) {
 		return true
 	}
 	// An interface application is a compile-time boolean, not a conversion.
@@ -366,28 +365,47 @@ qualify_builtin_callee :: proc(k: ^Checker, v: ^Expr_Call) -> ^Expr_Ident {
 	return ident
 }
 
-// `Type.group(...)` or `pkg.Type.group(...)`, or a generic member such as
+// `Type.method(...)` or `pkg.Type.method(...)`, which ranks every member
+// `value.method(...)` would, an inherent one and a visible extension alike
+// (design.md "Methods and implementation blocks"); or a generic member such as
 // `M(2, 3).times(a, b)`, which ranks as a template does when called bare. A
 // value receiver is not type syntax, so it falls through to the method path
-// silently.
+// silently, and a single member that is neither is called as its value.
 @(private = "file")
-associated_group :: proc(k: ^Checker, callee: Expr) -> Symbol_Id {
-	sel, is_selector := callee.(^Expr_Selector)
+check_associated_call :: proc(k: ^Checker, v: ^Expr_Call) -> bool {
+	sel, is_selector := v.callee.(^Expr_Selector)
 	if !is_selector || sel.operand == nil {
-		return INVALID_SYMBOL
+		return false
 	}
 	subject := receiver_denoted_type(k, sel)
 	if subject == INVALID_TYPE {
-		return INVALID_SYMBOL
+		return false
 	}
-	member := find_member(k, subject, name_identifier(k.c, sel.name))
+	name := name_identifier(k.c, sel.name)
+	member := find_member(k, subject, name)
+	if candidates := member_candidates(k, subject, name); len(candidates) > 1 && all_procedures(k, candidates) {
+		check_overloaded_call(k, v, name, slice.clone(candidates, k.c.semantic_allocator), member)
+		return true
+	}
 	if sym := symbol_of(k.c, member); sym != nil && sym.kind == .Proc_Group {
-		return member
+		check_group_call(k, v, member)
+		return true
 	}
 	if template := generic_template_for(k, member); template != nil && template.kind == .Procedure {
-		return member
+		check_group_call(k, v, member)
+		return true
 	}
-	return INVALID_SYMBOL
+	return false
+}
+
+@(private = "file")
+all_procedures :: proc(k: ^Checker, candidates: []Symbol_Id) -> bool {
+	for candidate in candidates {
+		if sym := symbol_of(k.c, candidate); sym == nil || sym.kind != .Proc {
+			return false
+		}
+	}
+	return true
 }
 
 // `value.method(args)`, with the receiver as argument zero. An `inout` receiver
@@ -433,10 +451,7 @@ check_method_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
 	if len(candidates) > 1 {
 		v.overload_members = slice.clone(candidates, k.c.semantic_allocator)
 	}
-	group := find_member(k, receiver_base.type, method_name)
-	if named := symbol_of(k.c, group); named != nil && named.kind == .Proc_Group {
-		v.group = group
-	}
+	record_call_group(k, v, find_member(k, receiver_base.type, method_name))
 	chosen := symbol_of(k.c, cand.symbol)
 	if reject_direct_hook_call(k, v.span, cand.symbol) {
 		return
@@ -472,19 +487,28 @@ reject_direct_hook_call :: proc(k: ^Checker, span: Span, symbol_id: Symbol_Id) -
 	return true
 }
 
-// A call through a group or generic procedure.
+// A call through a group or generic procedure. Checking an argument may
+// instantiate a generic subject and add members to the group.
 @(private = "file")
 check_group_call :: proc(k: ^Checker, v: ^Expr_Call, group: Symbol_Id) {
 	resolve_symbol_signature_in_place(k, group)
 	sym := symbol_of(k.c, group)
 	members := sym.kind == .Proc_Group ? sym.members : []Symbol_Id{group}
-	description := fmt.tprintf("`%s`", identifier_text(k.c, sym.name))
-	args, args_ok := collect_call_arguments(k, v.args, members, live_group = group)
+	check_overloaded_call(k, v, sym.name, members, group, live = true)
+}
+
+// Ranks `members`, which the call keeps, for the call; `group`, if a group, is
+// the symbol the callee names, and `live` reads its members again once the
+// arguments are checked.
+@(private = "file")
+check_overloaded_call :: proc(k: ^Checker, v: ^Expr_Call, name: Identifier_Id, members: []Symbol_Id, group: Symbol_Id, live := false) {
+	description := fmt.tprintf("`%s`", identifier_text(k.c, name))
+	args, args_ok := collect_call_arguments(k, v.args, members, live_group = live ? group : INVALID_SYMBOL)
 	if !args_ok {
 		return
 	}
-	// Checking an argument may instantiate a generic subject and add members.
-	if current := symbol_of(k.c, group); current != nil && current.kind == .Proc_Group {
+	members := members
+	if current := symbol_of(k.c, group); live && current != nil && current.kind == .Proc_Group {
 		members = current.members
 	}
 	cand, resolved := resolve_overload(k, v.span, description, members, args)
@@ -494,11 +518,17 @@ check_group_call :: proc(k: ^Checker, v: ^Expr_Call, group: Symbol_Id) {
 	if len(members) > 1 {
 		v.overload_members = members
 	}
-	if sym.kind == .Proc_Group {
-		v.group = group
-	}
+	record_call_group(k, v, group)
 	annotate_chosen_callee(k, v, cand.symbol)
 	finish_chosen_call(k, v, cand)
+}
+
+// The group a call's callee names, whose `@(require_results)` the call keeps.
+@(private = "file")
+record_call_group :: proc(k: ^Checker, v: ^Expr_Call, group: Symbol_Id) {
+	if sym := symbol_of(k.c, group); sym != nil && sym.kind == .Proc_Group {
+		v.group = group
+	}
 }
 
 // Every call spelling passes a `self: ^` receiver by address, including

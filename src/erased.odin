@@ -640,17 +640,8 @@ interface_witness_slots :: proc(k: ^Checker, info: ^Interface_Info, concrete: Ty
 	flattened := make([dynamic]Interface_Slot, 0, 4, context.temp_allocator)
 	interface_slots(k, info, interface_application(k.c, info, concrete, args), &flattened)
 	slots := make([]Witness_Slot, len(flattened), k.c.semantic_allocator)
-	saved := k.location
-	defer k.location = saved
 	for entry, index in flattened {
-		owner := interface_info_for(k, entry.owner)
-		// The slot's declaring package decides which extensions may supply it.
-		k.pkg, k.lookup_pkg = owner.pkg, owner.pkg
-		slot := slot_signature_for(k, owner, entry, concrete)
-		slots[index] = Witness_Slot {
-			name   = entry.name,
-			target = slot == INVALID_TYPE ? INVALID_SYMBOL : matching_slot(k, concrete, entry.name, owner.pkg, slot),
-		}
+		slots[index] = Witness_Slot{name = entry.name, target = slot_target(k, entry, concrete)}
 	}
 	return slots
 }
@@ -660,12 +651,10 @@ interface_witness_slots :: proc(k: ^Checker, info: ^Interface_Info, concrete: Ty
 // behind the view meets the signature's inferred contract.
 @(private = "file")
 callable_witness_slots :: proc(k: ^Checker, info: ^Interface_Info, concrete: Type_Id, args: []Generic_Arg, span: Span) -> []Witness_Slot {
+	target, _ := callable_call_method(k, info, concrete, args[0].type)
 	slots := make([]Witness_Slot, 1, k.c.semantic_allocator)
-	slots[0] = Witness_Slot {
-		name   = intern_identifier(k.c, "call"),
-		target = callable_call_method(k, info, concrete, args[0].type),
-	}
-	if method := symbol_of(k.c, slots[0].target); method != nil {
+	slots[0] = Witness_Slot{name = intern_identifier(k.c, "call"), target = target}
+	if method := symbol_of(k.c, target); method != nil {
 		// The view is built before its witness; checked anyway, as a missing one
 		// would otherwise crash rather than skip a contract check.
 		view := type_of(k.c, k.c.dyn_types[dyn_key(k.c, info.symbol, args, false)])
@@ -682,17 +671,6 @@ witness_key :: proc(c: ^Compiler, interface_symbol: Symbol_Id, concrete: Type_Id
 	fmt.sbprintf(&b, "%d|%d", u32(interface_symbol), u32(concrete))
 	write_arg_keys(c, &b, args)
 	return strings.to_string(b)
-}
-
-// One slot's procedure type for `receiver`, with its interface's parameters
-// bound, or INVALID_TYPE.
-@(private = "file")
-slot_signature_for :: proc(k: ^Checker, owner: ^Interface_Info, entry: Interface_Slot, receiver: Type_Id) -> Type_Id {
-	saved := k.scope
-	k.scope = interface_scope(k, owner, entry.args)
-	defer k.scope = saved
-	type, _ := slot_signature(k, entry.type, receiver)
-	return type
 }
 
 // The name each of a slot's parameters is written with, aligned with

@@ -635,9 +635,37 @@ interface_check_requirements :: proc(k: ^Checker, info: ^Interface_Info, args: [
 			return failure, false
 		}
 	}
+	if failure, ok := composed_slots_distinct(k, info, args); !ok {
+		return failure, false
+	}
 	// design.md "Private names in public declarations": what the requirements
 	// select, this application says.
 	pend_private_read(k, symbol_of(k.c, info.symbol).decl, info.location, scope)
+	return {}, true
+}
+
+// design.md "Interface bodies": slot names are unique across a composition.
+// The declaration reports two slot declarations of one name; one declaration
+// composed through applications whose arguments differ is two slots, which
+// only bound arguments tell apart. A diamond's same application is one slot.
+@(private = "file")
+composed_slots_distinct :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg) -> (Requirement_Failure, bool) {
+	flattened := make([dynamic]Interface_Slot, 0, 4, context.temp_allocator)
+	interface_slots(k, info, args, &flattened)
+	for entry, index in flattened {
+		for earlier in flattened[:index] {
+			if earlier.name != entry.name || earlier.owner != entry.owner || generic_args_equal(k.c, earlier.args, entry.args) {
+				continue
+			}
+			owner := interface_info_for(k, entry.owner)
+			return requirement_failuref(
+				k, info.node.span, "`%s` is a slot of both `%s` and `%s`",
+				identifier_text(k.c, entry.name),
+				interface_application_text(k.c, owner, earlier.args),
+				interface_application_text(k.c, owner, entry.args),
+			)
+		}
+	}
 	return {}, true
 }
 
@@ -847,11 +875,12 @@ check_slot_requirement :: proc(
 		return requirement_failuref(k, requirement.span, "%s", problem == "" ? "its slot signature does not resolve" : problem)
 	}
 
-	if matching_slot(k, subject, name, info.pkg, slot) != INVALID_SYMBOL {
+	method, shaped := matching_slot(k, subject, name, info.pkg, slot)
+	if method != INVALID_SYMBOL {
 		return {}, true
 	}
 	// The types name the attributes, which is all that keeps this method out.
-	if near := symbol_of(k.c, matching_slot(k, subject, name, info.pkg, slot, effects = false)); near != nil {
+	if near := symbol_of(k.c, shaped); near != nil {
 		return requirement_failuref(
 			k, requirement.span, "`%s.%s` is a `%s`, whose parameter attributes do not meet this slot's `%s`",
 			type_name(k.c, subject), identifier_text(k.c, name), type_name(k.c, near.proc_type), type_name(k.c, slot),
@@ -867,7 +896,7 @@ check_slot_requirement :: proc(
 }
 
 // A slot's candidates (design.md "Interface bodies"), shared with witness
-// construction so `dyn` selects what satisfaction promised.
+// construction so `dyn` selects what satisfaction promised, in temporary memory.
 slot_candidates :: proc(k: ^Checker, subject: Type_Id, name: Identifier_Id, owner_pkg: Package_Id) -> []Symbol_Id {
 	// design.md "when statement": a bound holds wherever the block that meets it
 	// is written.
@@ -875,7 +904,7 @@ slot_candidates :: proc(k: ^Checker, subject: Type_Id, name: Identifier_Id, owne
 	ensure_format_member(k, subject, name)
 	ensure_iteration_members(k, subject)
 	ensure_lifecycle_members(k, subject, name)
-	out := make([dynamic]Symbol_Id, 0, 4, k.c.semantic_allocator)
+	out := make([dynamic]Symbol_Id, 0, 4, context.temp_allocator)
 	// design.md "Distinct types": a `distinct` name's own members, never its
 	// underlying type's, as for ordinary member lookup.
 	if info := type_of(k.c, subject); info != nil {
@@ -1015,7 +1044,8 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 	}
 	result_type := INVALID_TYPE
 	result_inout := false
-	if result := signature.result; result != nil {
+	// `-> !` returns nothing; only an intrinsic procedure's signature has one.
+	if result := signature.result; result != nil && !result.diverges {
 		result_type = resolve_type_syntax(k, result.type)
 		if result_type == INVALID_TYPE {
 			return unresolved(k, mark)
@@ -1051,22 +1081,54 @@ slot_matches :: proc(c: ^Compiler, sym: ^Symbol, slot: Type_Id, effects := true)
 	return true
 }
 
-// The method that meets a slot's procedure type, or INVALID_SYMBOL.
+// One flattened slot's procedure type for `receiver`, with its interface's
+// parameters bound, or INVALID_TYPE.
+slot_signature_for :: proc(k: ^Checker, owner: ^Interface_Info, entry: Interface_Slot, receiver: Type_Id) -> Type_Id {
+	saved := k.scope
+	k.scope = interface_scope(k, owner, entry.args)
+	defer k.scope = saved
+	type, _ := slot_signature(k, entry.type, receiver)
+	return type
+}
+
+// The method that meets one flattened slot on `subject`, or INVALID_SYMBOL:
+// what a witness holds and a bare bound grants.
+slot_target :: proc(k: ^Checker, entry: Interface_Slot, subject: Type_Id) -> Symbol_Id {
+	owner := interface_info_for(k, entry.owner)
+	saved := k.location
+	defer k.location = saved
+	// The slot's declaring package decides which extensions may supply it.
+	k.pkg, k.lookup_pkg = owner.pkg, owner.pkg
+	slot := slot_signature_for(k, owner, entry, subject)
+	if slot == INVALID_TYPE {
+		return INVALID_SYMBOL
+	}
+	method, _ := matching_slot(k, subject, entry.name, owner.pkg, slot)
+	return method
+}
+
+// The method that meets a slot's procedure type, or INVALID_SYMBOL and the
+// first that meets its shape, which only its parameter attributes keep out.
 matching_slot :: proc(
 	k: ^Checker,
 	subject: Type_Id,
 	name: Identifier_Id,
 	owner_pkg: Package_Id,
 	slot: Type_Id,
-	effects := true,
-) -> Symbol_Id {
+) -> (method, shaped: Symbol_Id) {
 	for candidate in slot_candidates(k, subject, name, owner_pkg) {
 		sym := symbol_of(k.c, candidate)
-		if sym != nil && sym.kind == .Proc && sym.has_receiver && slot_matches(k.c, sym, slot, effects) {
-			return candidate
+		if sym == nil || sym.kind != .Proc || !sym.has_receiver || !slot_matches(k.c, sym, slot, effects = false) {
+			continue
+		}
+		if slot_matches(k.c, sym, slot) {
+			return candidate, INVALID_SYMBOL
+		}
+		if shaped == INVALID_SYMBOL {
+			shaped = candidate
 		}
 	}
-	return INVALID_SYMBOL
+	return INVALID_SYMBOL, shaped
 }
 
 // ------------------------------------------------------------- composition --
@@ -1167,11 +1229,12 @@ callable_check :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg) 
 		return requirement_failuref(k, at, "`%s` does not convert to `%s`", type_name(k.c, subject), type_name(k.c, signature))
 	}
 
-	if callable_call_method(k, info, subject, signature) != INVALID_SYMBOL {
+	method, shaped := callable_call_method(k, info, subject, signature)
+	if method != INVALID_SYMBOL {
 		return {}, true
 	}
 	// The types name the attributes, which is all that keeps this method out.
-	if near := symbol_of(k.c, callable_call_method(k, info, subject, signature, effects = false)); near != nil {
+	if near := symbol_of(k.c, shaped); near != nil {
 		return requirement_failuref(
 			k, at, "`%s.call` is a `%s`, whose parameter attributes, its receiver's included, do not meet `%s`",
 			type_name(k.c, subject), type_name(k.c, near.proc_type), type_name(k.c, signature),
@@ -1186,15 +1249,22 @@ callable_check :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg) 
 	)
 }
 
-// The `call` method of `subject` that meets `signature`, as `Callable` asks;
-// without `effects`, whatever its parameters' attributes.
-callable_call_method :: proc(k: ^Checker, info: ^Interface_Info, subject, signature: Type_Id, effects := true) -> Symbol_Id {
+// The `call` method of `subject` that meets `signature`, as `Callable` asks, or
+// INVALID_SYMBOL and the first that would but for its parameters' attributes.
+callable_call_method :: proc(k: ^Checker, info: ^Interface_Info, subject, signature: Type_Id) -> (method, shaped: Symbol_Id) {
 	for candidate in slot_candidates(k, subject, intern_identifier(k.c, "call"), info.pkg) {
-		if call_method_matches(k.c, symbol_of(k.c, candidate), subject, signature, effects) {
-			return candidate
+		sym := symbol_of(k.c, candidate)
+		if !call_method_matches(k.c, sym, subject, signature, effects = false) {
+			continue
+		}
+		if call_method_matches(k.c, sym, subject, signature) {
+			return candidate, INVALID_SYMBOL
+		}
+		if shaped == INVALID_SYMBOL {
+			shaped = candidate
 		}
 	}
-	return INVALID_SYMBOL
+	return INVALID_SYMBOL, shaped
 }
 
 // standard-library.md "Standard interface catalogue". The method matches the
@@ -1288,15 +1358,19 @@ note_missing_callable_result :: proc(k: ^Checker, type: Type_Id, name: string) {
 	}
 }
 
-// The `Callable` that `info(args)` is or composes on `type`, at any depth, as
-// `interface_slots` flattens written slots (design.md "Interface bodies").
+// The `Callable` application that `info(args)` is or composes on `type`, at any
+// depth, as `interface_slots` flattens written slots (design.md "Interface
+// bodies").
 @(private = "file")
-composed_callable :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, type: Type_Id) -> ^Interface_Info {
+composed_callable :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, type: Type_Id) -> (^Interface_Info, []Generic_Arg) {
 	if interface_is_callable(k.c, info) {
-		return len(args) > 0 && args[0].is_type && args[0].type == type ? info : nil
+		if len(args) > 0 && args[0].is_type && args[0].type == type {
+			return info, args
+		}
+		return nil, nil
 	}
 	if !step_into_interface(k) {
-		return nil
+		return nil, nil
 	}
 	defer k.interface_depth -= 1
 	saved := k.location
@@ -1304,12 +1378,12 @@ composed_callable :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Ar
 	enter_interface(k, info, args)
 	for requirement in info.node.requirements {
 		if composed, composed_args, valid := composed_application(k, requirement); valid {
-			if found := composed_callable(k, composed, composed_args, type); found != nil {
-				return found
+			if found, found_args := composed_callable(k, composed, composed_args, type); found != nil {
+				return found, found_args
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // ------------------------------------------------------------------ grants --
@@ -1382,7 +1456,8 @@ required_slot_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id
 	return nil
 }
 
-// The slot `granting_bounds` grants here. Clearing the bounds guards recursion.
+// The methods that met the slots `granting_bounds` grants here, each once, in
+// temporary memory. Clearing the bounds guards recursion.
 @(private = "file")
 bound_slot_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> []Symbol_Id {
 	bounds := granting_bounds(k)
@@ -1393,6 +1468,12 @@ bound_slot_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -
 	k.body.bounds, k.body.bounds_set = nil, true
 	defer k.body = outer
 
+	out := make([dynamic]Symbol_Id, 0, 1, context.temp_allocator)
+	grant :: proc(out: ^[dynamic]Symbol_Id, method: Symbol_Id) {
+		if method != INVALID_SYMBOL {
+			append_unique(out, method)
+		}
+	}
 	for clause in bounds {
 		call, info := interface_call_of(k, clause)
 		if info == nil || len(call.args) == 0 {
@@ -1406,10 +1487,9 @@ bound_slot_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -
 		// itself, directly or composed: what `c(args)` in the constrained body
 		// reaches.
 		if identifier_text(k.c, name) == "call" {
-			if callable := composed_callable(k, info, args, type); callable != nil {
-				if found := slot_candidates(k, type, name, callable.pkg); len(found) > 0 {
-					return found
-				}
+			if callable, callable_args := composed_callable(k, info, args, type); callable != nil && len(callable_args) == 2 {
+				method, _ := callable_call_method(k, callable, type, callable_args[1].type)
+				grant(&out, method)
 			}
 		}
 		if interface_is_callable(k.c, info) {
@@ -1418,21 +1498,14 @@ bound_slot_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -
 		flattened := make([dynamic]Interface_Slot, 0, 4, context.temp_allocator)
 		interface_slots(k, info, args, &flattened)
 		for entry in flattened {
-			owner := interface_info_for(k, entry.owner)
-			if entry.name != name || owner == nil {
-				continue
-			}
 			// On the subject of the application that wrote the slot: `Real(T.Real)`
 			// in `Scalar(T)` grants `abs` on `T.Real`, not on `T`.
-			if len(entry.args) == 0 || !entry.args[0].is_type || entry.args[0].type != type {
-				continue
-			}
-			if found := slot_candidates(k, type, name, owner.pkg); len(found) > 0 {
-				return found
+			if entry.name == name && len(entry.args) > 0 && entry.args[0].is_type && entry.args[0].type == type {
+				grant(&out, slot_target(k, entry, type))
 			}
 		}
 	}
-	return nil
+	return out[:]
 }
 
 // design.md "Interface bodies": the associated constant `type.name` that the

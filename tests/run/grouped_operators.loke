@@ -1,7 +1,8 @@
 // design.md "Comparison operators", standard-library.md "Sorting slices": a type's own `<` or `==`
 // declared as a procedure group is its own all the same. A sort orders by the
 // grouped `<`; a part, a map key, and a constant compare by the grouped `==`,
-// as a constant compares by any own `==` of a scalar part.
+// as a constant compares by any own `==` of a scalar part. A generic member
+// serves the group through the instance its operands infer.
 package main;
 
 import "core:fmt";
@@ -44,4 +45,10 @@ main :: proc() {
 	counts[Digit(17)] += 1;
 	fmt.println(counts.len(), counts[Digit(27)]);
 	fmt.println(GROUPED, PLAIN);
+	fmt.println((Value(int){2} + Value(int){3}).n, plus(Value(f64){0.5}, Value(f64){1}).n);
 }
+
+Value :: struct($T: type) { n: T }
+
+plus :: proc(a, b: Value($T)) -> Value(T) { return Value(T){a.n + b.n}; }
+add :: operator(+) proc { plus };

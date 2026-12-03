@@ -206,6 +206,28 @@ reproduction before a change.
   before changing them. [Generic source
   review](source-reviews/generic.md#simplification-and-structure), [alias
   source review](source-reviews/generic_alias.md#findings).
+- **Late generic member fallback.** A more specialized method whose `where`
+  bound fails now leaves the general method in place when the blocks are
+  installed together on a new instance. Check whether a more specialized
+  `impl` block installed after an instance already exists can still replace
+  the general member before its bound is evaluated. [Generic implementation
+  review](source-reviews/generic_impl.md#p2-a-failed-specialized-method-bound-hides-a-viable-general-method).
+- **Divergent drop hooks.** Decide whether `hook(drop)` may declare `-> !`.
+  A concrete record accepts it; a generic record with an inferred receiver
+  reports `L0488`. Measure repeated conversion-hook scans before adding an
+  index. [Hook validation
+  review](source-reviews/hook_validation.md#open-question-and-simplifications).
+- **Measurements before indexing.** Measure before changing these: queue
+  rescans of `impl` blocks on generated packages ([implementation block
+  review](source-reviews/impl.md#simplification-and-structure)); indexing
+  unchanged source text during incremental discovery ([incremental checking
+  review](source-reviews/incremental.md#p3-avoid-indexing-unchanged-source-text-in-the-discovery-probe));
+  offset rows retained by failed layout probes ([layout
+  review](source-reviews/layout.md#p3-failed-layout-probes-can-strand-permanent-offset-rows)).
+- **Shared operator lookup and rewrite probes.** `operator_token` could use the
+  lexer's first-byte buckets ([lexer review](source-reviews/lexer.md#structure-and-data-choices)),
+  and migration and formatting could share one scoped probe for rewritten
+  source ([migration review](source-reviews/migrate.md#simplification-and-boundaries)).
 
 ## Package and import versioning
 

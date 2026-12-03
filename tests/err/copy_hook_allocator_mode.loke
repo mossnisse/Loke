@@ -1,0 +1,23 @@
+// design.md "Lifecycle hooks and resource types": a copy hook takes its allocator
+// by value, as the generated `try_clone` passes it on.
+package main;
+
+Lent :: struct {}
+impl Lent {
+	duplicate :: hook(copy) proc(self, allocator: inout Allocator) -> Result(Lent, Allocator_Error) {
+		return .ok(Lent{});
+	}
+}
+
+Taken :: struct {}
+impl Taken {
+	duplicate :: hook(copy) proc(self, allocator: move Allocator) -> Result(Taken, Allocator_Error) {
+		return .ok(Taken{});
+	}
+}
+
+main :: proc() {
+	lent := Lent{};
+	taken := Taken{};
+	_, _ = lent.try_clone(), taken.try_clone();
+}
