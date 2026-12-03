@@ -88,14 +88,48 @@ doubled :: proc() -> [3]int {
 	return storage;
 }
 
+// A record yield (design.md "Yield modes"): `next` lends the key and hands the
+// value over owned. Destructuring binds the lent key where the source stores it
+// and the value as the step's own; one name receives the record `next` returned,
+// pointer field and all; and `indexed()` numbers either.
+Pair :: struct { key: int, value: int }
+Lent_Pair :: struct { key: ^int, value: int }
+Pairs :: struct { keys: [2]int }
+Pairs_Cursor :: struct { source: ^Pairs, at: int }
+impl Pairs_Cursor {
+	next :: proc(self: inout Pairs_Cursor) -> Option(Lent_Pair) {
+		if (self.at == 2) { return .none; }
+		self.at += 1;
+		return .some(Lent_Pair{&self.source^.keys[self.at - 1], self.at * 10});
+	}
+}
+impl Pairs {
+	Element :: Pair;
+	Iterator :: Pairs_Cursor;
+	iter :: proc(self: ^) -> Pairs_Cursor { return Pairs_Cursor{self, 0}; }
+}
+lent_parts :: proc() -> int {
+	pairs := Pairs{[2]int{1, 2}};
+	total := 0;
+	foreach (k, v in pairs) { total += k + v; }
+	foreach (entry in pairs) { total = total * 10 + entry.key^ + entry.value; }
+	p := &pairs.keys[1];
+	foreach (k, _ in pairs) { if (&k == p) { total += 1000000; } }
+	foreach ((k, v), i in pairs.indexed()) { total += (k + v) * i * 100000; }
+	foreach (numbered in pairs.indexed()) { total += numbered.value.key^ * numbered.index * 10000000; }
+	return total;
+}
+
 SUM :: sum();
 ADAPTED :: adapted();
 LENT :: lent();
 DOUBLED :: doubled();
+LENT_PARTS :: lent_parts();
 
 main :: proc() {
 	fmt.println(SUM, sum());
 	fmt.println(ADAPTED, adapted());
 	fmt.println(LENT, lent());
 	fmt.println(DOUBLED, doubled());
+	fmt.println(LENT_PARTS, lent_parts());
 }

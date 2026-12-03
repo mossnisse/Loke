@@ -147,17 +147,29 @@ owned_field_value :: proc(e: ^Emitter, field: Foreach_Field) -> string {
 }
 
 // One binding names the whole `Element`; N bindings name its fields. A
-// destructuring loop never builds the record it takes apart. `indexed()` pairs
-// `element` with the counter.
+// destructuring loop never builds the record it takes apart. Each `indexed()`
+// pairs what is below it with the counter.
 @(private = "file")
 bind_foreach_element :: proc(e: ^Emitter, s: ^Stmt_Foreach, loop: Loop_Labels, element: Foreach_Field) {
 	source := element
-	pair: [2]Foreach_Field
-	if s.indexed {
-		pair = {element, {type = TYPE_INT, value = load(e, "i64", loop.counter)}}
-		source = Foreach_Field{type = s.element_type, children = pair[:]}
+	if s.indexings > 0 {
+		counter := Foreach_Field{type = TYPE_INT, value = load(e, "i64", loop.counter)}
+		source = number_foreach_field(e, element, counter, s.element_type, s.indexings)
 	}
 	bind_foreach_pattern(e, s.bindings, s.element_type, s.item_type, source)
+}
+
+// `element` as `indexings` header `indexed()` calls number it, the outermost
+// making `type`: every one counts the same steps (design.md "Iteration adapters").
+@(private = "file")
+number_foreach_field :: proc(e: ^Emitter, element, counter: Foreach_Field, type: Type_Id, indexings: int) -> Foreach_Field {
+	if indexings == 0 {
+		return element
+	}
+	pair := make([]Foreach_Field, 2, context.temp_allocator)
+	pair[ELEMENT_FIRST] = number_foreach_field(e, element, counter, indexed_value_type(e.c, type), indexings - 1)
+	pair[ELEMENT_SECOND] = counter
+	return Foreach_Field{type = type, children = pair}
 }
 
 @(private = "file")
@@ -225,13 +237,15 @@ materialize_foreach_record :: proc(
 		want := symbol_of(e.c, item_field_id).type
 		have := symbol_of(e.c, logical_info.fields[index]).type
 		at := element_address(e, item, slot, index)
-		if want == have {
-			store(e, want, owned_field_value(e, parts[index]), at)
-		} else if type_is_pointer(e.c, want) {
+		switch {
+		case want != have && type_is_pointer(e.c, want):
 			store(e, want, parts[index].address, at)
-		} else {
+		case want != have || len(parts[index].children) > 0:
+			// A projected record, or the pair an inner `indexed()` numbers.
 			nested := materialize_foreach_record(e, have, want, parts[index])
 			store(e, want, load_place(e, want, nested), at)
+		case:
+			store(e, want, owned_field_value(e, parts[index]), at)
 		}
 	}
 	return slot
@@ -277,15 +291,6 @@ bind_foreach_place :: proc(e: ^Emitter, symbol: Symbol_Id, address: string) {
 		return // the discard binding names nothing
 	}
 	bind_local(e, symbol, address)
-}
-
-// What the loop yields before `indexed()` numbers it.
-@(private = "file")
-foreach_yielded_type :: proc(e: ^Emitter, s: ^Stmt_Foreach) -> Type_Id {
-	if !s.indexed {
-		return s.element_type
-	}
-	return symbol_of(e.c, underlying_info(e.c, s.element_type).fields[ELEMENT_FIRST]).type
 }
 
 @(private = "file")
@@ -338,7 +343,7 @@ emit_text_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	offset := new_counter(e)
 	decoded := alloca(e, "i32")
 
-	loop := open_loop(e, s.indexed)
+	loop := open_loop(e, s.indexings > 0)
 	place_label(e, loop.head)
 	current := load(e, "i64", offset)
 	branch_if(e, text_at_end(e, current, length), loop.done, loop.body)
@@ -375,7 +380,7 @@ emit_map_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	table := extract(e, llvm_type(e, container), header, CONTAINER_STORAGE)
 	cursor := new_counter(e)
 
-	loop := open_loop(e, s.indexed)
+	loop := open_loop(e, s.indexings > 0)
 	place_label(e, loop.head)
 	finished, key_out, value_out := map_scan_step(e, table, ops, load(e, "i64", cursor), cursor)
 	branch_if(e, finished, loop.done, loop.body)
@@ -390,7 +395,7 @@ emit_map_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 		{type = container_element(e.c, container), address = load(e, "ptr", value_out),
 		 place = place, stored = true},
 	}
-	bind_foreach_element(e, s, loop, Foreach_Field{type = foreach_yielded_type(e, s), children = halves})
+	bind_foreach_element(e, s, loop, Foreach_Field{type = foreach_traversed_type(e.c, s), children = halves})
 	finish_step(e, s, loop)
 	close_loop(e, loop)
 }
@@ -401,7 +406,7 @@ emit_map_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 // `reversed()` counts down from that last value.
 @(private = "file")
 emit_range_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
-	yielded := foreach_yielded_type(e, s)
+	yielded := foreach_traversed_type(e.c, s)
 	element := llvm_type(e, yielded)
 	low, high, closed: string
 	if s.kind == .Range {
@@ -426,7 +431,7 @@ emit_range_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	cursor := alloca(e, element)
 	store_scalar(e, element, first, cursor)
 
-	loop := open_loop(e, s.indexed)
+	loop := open_loop(e, s.indexings > 0)
 	signed := type_signed(e.c, yielded) || type_is_rune(e.c, yielded)
 	branch_if(e, emit_range_live(e, signed, false, element, low, high, closed), loop.head, loop.done)
 	place_label(e, loop.head)
@@ -499,7 +504,7 @@ close_counted_loop :: proc(e: ^Emitter, loop: Counted_Loop) {
 // object at all, whose cursor doubles as the `indexed()` counter.
 @(private = "file")
 emit_sequence_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
-	yielded := foreach_yielded_type(e, s)
+	yielded := foreach_traversed_type(e.c, s)
 	source := expr_base(s.iterable).type
 	base, limit: string
 	#partial switch s.kind {
@@ -565,14 +570,14 @@ emit_protocol_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	store(e, s.iterator_type, made, iterator)
 	register_scope_place(e, s.iterator_type, iterator)
 
-	loop := open_loop(e, s.indexed)
+	loop := open_loop(e, s.indexings > 0)
 	place_label(e, loop.head)
 	option, ok, slot := emit_next_call(e, s.next_symbol, iterator)
 	branch_if(e, ok, loop.body, loop.done)
 
 	begin_step(e, loop)
 	payload := option_payload(e.c, option)
-	element := lent_yield_field(e, foreach_yielded_type(e, s), payload, emit_union_payload(e, payload, slot))
+	element := lent_yield_field(e, foreach_traversed_type(e.c, s), payload, emit_union_payload(e, payload, slot))
 	bind_foreach_element(e, s, loop, element)
 	finish_step(e, s, loop)
 	close_loop(e, loop)

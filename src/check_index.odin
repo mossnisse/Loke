@@ -7,7 +7,6 @@ package lokec
 
 check_index :: proc(k: ^Checker, v: ^Expr_Index, position: Expr_Position) {
 	reach := operand_position(position)
-	place, inserts := reach != .Value, position == .Insert
 	// In `outer[key][i] = v` only the last index may insert; `outer[key]` must
 	// already exist (design.md "Maps").
 	operand := check_single_expr(k, v.operand, position = reach)
@@ -88,7 +87,7 @@ check_index :: proc(k: ^Checker, v: ^Expr_Index, position: Expr_Position) {
 		if !check_integer_index(k, v.indices[0]) { return }
 		owned_element_place(&v.base, info.element, operand_base)
 	case .Map:
-		check_map_index(k, v, info, place, inserts, operand_base)
+		check_map_index(k, v, info, position == .Insert, operand_base)
 	case .Simd:
 		// A lane index must be a constant (design.md "SIMD vectors").
 		check_simd_index(k, v, info, base_type, operand_base, through_pointer, pointer_mutable)
@@ -287,7 +286,7 @@ check_map_key :: proc(k: ^Checker, e: Expr, key: Type_Id, borrows: bool) -> bool
 // statement, which `src/cfg.odin` records.
 @(private = "file")
 check_map_index :: proc(
-	k: ^Checker, v: ^Expr_Index, info: ^Type_Info, place, inserts: bool, operand: ^Expr_Base,
+	k: ^Checker, v: ^Expr_Index, info: ^Type_Info, inserts: bool, operand: ^Expr_Base,
 ) {
 	if !check_map_key(k, v.indices[0], info.key, !inserts) {
 		return
@@ -296,10 +295,8 @@ check_map_index :: proc(
 	v.type = info.element
 	contribute_lifecycle_members(k, info.key)
 	contribute_lifecycle_members(k, info.element)
-	if !place {
-		// `m.lookup_value(key)` and `m.find(key)` are the forms that do not panic.
-		return
-	}
+	// The element lives in the map's storage, so a read copies it and a switch
+	// borrows it, as for a dynamic array's (design.md "Switch ownership").
 	owned_element_place(&v.base, info.element, operand)
 	if inserts && !v.assignable {
 		report_not_assignable(k, &v.base, "an inserting map index")

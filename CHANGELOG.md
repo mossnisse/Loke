@@ -371,6 +371,26 @@ checklist.
   usage error, exit 2 ([Inspecting a compilation](docs/compiler-guide.md#inspecting-a-compilation));
   it was ignored. Upgrade by dropping one of the two; `-emit-ll -test` still writes the test
   module.
+- `m[key]` names the element where a map stores it in every position, as a dynamic array's index
+  does ([Maps](docs/design.md#maps)). Only an assignment target and `&m[key]` were places; any
+  other use read the stored element as a temporary. `v := m[key]` copied a managed element
+  bitwise, without its `hook(copy)`, and both the copy and the map dropped it;
+  `m[key].method()` and an argument `f(m[key])` dropped the stored element when the statement
+  ended; and `switch (m[key])` consumed a payload the map still held. A read now copies as any
+  place's does, so it warns `L0507` for an element that may allocate and is `L0503` for a
+  move-only one, and a switch borrows the element
+  ([Switch ownership](docs/design.md#switch-ownership)): a payload binding names the stored
+  payload, at run time and in compile-time evaluation, `&mut` binds it writable, and moving out
+  of it is `L0690`. Upgrade by writing `.clone()` where the copy is meant, and by taking a
+  move-only element out with `remove` or reaching it in place through `find`:
+
+  ```
+  handle := handles[id];                          // before: dropped twice
+  switch (handles.remove(id)) {                   // after: the map gives it up
+  case .some(handle): use(move(handle));
+  case .none:
+  }
+  ```
 
 ### Added
 
@@ -916,6 +936,17 @@ checklist.
 
 ### Fixed
 
+- Compile-time evaluation runs the iteration members the compiler writes
+  ([Compile-time procedure evaluation](docs/design.md#compile-time-procedure-evaluation),
+  [Iteration adapters](docs/design.md#iteration-adapters)): a `foreach` over `copied()`, over a
+  stored `indexed()` or `reversed()` view, or over `text.rune_offsets()`, and `iter` and `next`
+  called by name on an array, slice, dynamic array, range, or text. It also runs a `foreach`
+  over an iterator whose `next` lends only part of its element
+  ([Yield modes](docs/design.md#yield-modes)). Each was `L0341`. A traversal of a map, through
+  an adapter too, stays `L0593`.
+- A `foreach` written directly over `source.indexed().indexed()`, or any longer chain of
+  `indexed()`, takes every one apart: it no longer copies or clones the source or warns `L0507`
+  ([Iteration adapters](docs/design.md#iteration-adapters)).
 - A more specialized generic `impl` method whose `where` bound fails leaves the less specialized
   block's method of that name in place ([Where clauses](docs/design.md#where-clauses)); the name
   disappeared, `L0363`.

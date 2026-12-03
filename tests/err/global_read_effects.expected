@@ -98,6 +98,8 @@ L0511
 L0511
 @253:2
 `copied` cannot be read by `duplicate` here: a mutable pointer of it is still in use
+warning[L0507]: this binding clones part of `items`, which may allocate
+@258:7
 L0511
 @258:7
 `copied` cannot be read by `duplicate` here: a mutable pointer of it is still in use

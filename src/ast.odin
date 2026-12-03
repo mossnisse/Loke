@@ -1066,9 +1066,10 @@ Stmt_Foreach :: struct {
 	// Written by the checker, read by the backend.
 	kind:          Foreach_Kind,
 	// The header adapters, which traverse the same iterable differently:
-	// `reversed()`, and `indexed()`, always the outermost.
+	// `reversed()`, and how many `indexed()` calls, always the outermost, number
+	// the element.
 	reversed:      bool,
-	indexed:       bool,
+	indexings:     int,
 	// What one binding names: the yielded value, or a map entry or indexed pair.
 	element_type:  Type_Id,
 	// A lent record bound to one name, as pointers to its parts; else INVALID_TYPE.

@@ -116,17 +116,22 @@ builtin_yield :: proc(c: ^Compiler, s: ^Stmt_Foreach, stored: Yield_Kind) -> Yie
 	if s.kind == .Map {
 		yield = yield_pair(c, Yield_Desc{kind = .Borrowed}, yield)
 	}
-	return s.indexed ? indexed_yield(c, yield) : yield
+	_, _, yield = foreach_numbered(c, s, INVALID_TYPE, INVALID_TYPE, yield)
+	return yield
 }
 
-// The protocol's element, item and yield, as `indexed()` in the header numbers them.
+// The traversal's element, item and yield, as each `indexed()` in the header
+// numbers them, innermost first. An invalid type stays one.
 foreach_numbered :: proc(
 	c: ^Compiler, s: ^Stmt_Foreach, element, item: Type_Id, yield: Yield_Desc,
 ) -> (Type_Id, Type_Id, Yield_Desc) {
-	if !s.indexed {
-		return element, item, yield
+	element, item, yield := element, item, yield
+	for _ in 0 ..< s.indexings {
+		if element != INVALID_TYPE { element = indexed_element_type(c, element) }
+		if item != INVALID_TYPE { item = indexed_element_type(c, item) }
+		yield = indexed_yield(c, yield)
 	}
-	return indexed_element_type(c, element), indexed_element_type(c, item), indexed_yield(c, yield)
+	return element, item, yield
 }
 
 // The `Element` this loop yields, after the header's adapter.
@@ -136,7 +141,8 @@ foreach_element_type :: proc(k: ^Checker, s: ^Stmt_Foreach, under: Type_Id, info
 	if s.kind == .Map {
 		traversed = map_entry_type(k.c, under)
 	}
-	return s.indexed ? indexed_element_type(k.c, traversed) : traversed
+	traversed, _, _ = foreach_numbered(k.c, s, traversed, INVALID_TYPE, Yield_Desc{})
+	return traversed
 }
 
 @(private = "file")

@@ -1,0 +1,35 @@
+package main; import "core:fmt";
+
+// design.md "Switch ownership", "Maps": a switch over `m[key]` borrows the
+// element where the map stores it, so while a payload binding is in use the map
+// cannot insert or remove, which may move or end the element, and under a
+// `&mut` binding it cannot be read. A read beside a read-only binding is fine.
+Slot :: union { held: [dynamic]int, empty }
+
+main :: proc() {
+	m := map[int]Slot{1 = .held([dynamic]int{1})};
+	switch (m[1]) {
+	case .held(b):
+		m[2] = .empty;
+		fmt.println(b.len());
+	case .empty:
+	}
+	switch (m[1]) {
+	case .held(b):
+		m.remove(1);
+		fmt.println(b.len());
+	case .empty:
+	}
+	switch (m[1]) {
+	case .held(&mut b):
+		b.append(2);
+		fmt.println(m.len());
+		b.append(3);
+	case .empty:
+	}
+	switch (m[1]) {
+	case .held(b):
+		fmt.println(b.len(), m.len());
+	case .empty:
+	}
+}

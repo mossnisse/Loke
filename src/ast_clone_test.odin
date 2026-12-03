@@ -64,7 +64,7 @@ ast_clone_classifies_every_node_field :: proc(t: ^testing.T) {
 		{Stmt_Assign, "op op_span lhs rhs", "rhs_clones destination_live destructure operator operator_direct setters prepared preparations lowered lowered_inline"},
 		{Stmt_If, "init cond then otherwise", ""},
 		{Stmt_For, "init cond post body condition_only", ""},
-		{Stmt_Foreach, "bindings iterable body", "kind reversed indexed element_type item_type borrows count iterator_type iter_symbol next_symbol expansion"},
+		{Stmt_Foreach, "bindings iterable body", "kind reversed indexings element_type item_type borrows count iterator_type iter_symbol next_symbol expansion"},
 		{Stmt_When, "cond then otherwise", "resolved selected"},
 		{Stmt_Switch, "init subject cases written", "kind exhaustive arm_expected"},
 		{Stmt_Defer, "stmt on_failure", "slot"},

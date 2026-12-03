@@ -1,0 +1,86 @@
+package main; import "core:fmt";
+import "core:sync";
+
+// design.md "Maps", "Switch ownership": `m[key]` names the element where the map
+// stores it, in every position. A read copies it, with the element's own
+// `hook(copy)`, so the map and the copy each drop their own; a switch over it
+// borrows it, so the map keeps its value and a payload binding names the stored
+// payload; and `&mut` in a case writes it there.
+
+copies: sync.Atomic(int);
+drops: int;
+
+Owned :: struct { id: int }
+impl Owned {
+	copy_owned :: hook(copy) proc(self, allocator: Allocator) -> Result(Owned, Allocator_Error) {
+		copies.add(1);
+		return .ok(Owned{self.id + 100});
+	}
+	release :: hook(drop) proc(self: inout Owned) { drops += 1; }
+}
+Slot :: union { held: Owned, empty }
+
+report :: proc(label: string_view) {
+	fmt.println(label, copies.load(), drops);
+	copies.store(0);
+	drops = 0;
+}
+
+read_copies :: proc() {
+	{
+		m := map[int]Owned{1 = Owned{7}};
+		x := m[1];
+		fmt.println(x.id, m[1].id);
+	}
+	report("read");
+}
+
+// The element's storage is its own allocation, so the copy grows apart from it.
+read_owns_its_storage :: proc() {
+	m := map[int][dynamic]int{1 = [dynamic]int{1, 2, 3}};
+	x := m[1];
+	x.append(4);
+	x[0] = 99;
+	fmt.println(x.len(), m[1].len(), m[1][0]);
+}
+
+switch_borrows :: proc() {
+	{
+		m := map[int]Slot{0 = .held(Owned{9})};
+		switch (m[0]) {
+		case .held(first):
+			switch (m[0]) {
+			case .held(second): fmt.println(&first == &second, first.id);
+			case .empty:
+			}
+		case .empty:
+		}
+		report("in the switch");
+		switch (m[0]) {
+		case .held(&mut value): value.id = 10;
+		case .empty:
+		}
+		switch (m[0]) {
+		case .held(value): fmt.println(value.id);
+		case .empty:
+		}
+	}
+	report("switch");
+}
+
+// A temporary map's element is still a place, copied out before the map drops.
+built :: proc() -> map[int]Owned { return map[int]Owned{1 = Owned{3}}; }
+read_of_a_temporary :: proc() {
+	{
+		x := built()[1];
+		fmt.println(x.id);
+	}
+	report("temporary");
+}
+
+main :: proc() {
+	read_copies();
+	read_owns_its_storage();
+	switch_borrows();
+	read_of_a_temporary();
+}

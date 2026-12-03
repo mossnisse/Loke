@@ -1,0 +1,79 @@
+// design.md "Iteration adapters": repeated indexing wraps the previous element
+// in another `{value, index}` record, and a `foreach` written directly over an
+// adapter copies no source however many it names. Every `indexed()` in a header
+// counts the same steps. The build reports no copy, and `copies` stays zero.
+package main;
+
+import "core:fmt";
+import "core:sync";
+
+copies: sync.Atomic(int);
+
+// A copyable mutable view: an adapter that walks it mutably holds a copy of it,
+// unless the loop is written over the adapter.
+View :: struct { values: []mut int }
+Cursor :: struct { values: []mut int, at: int }
+impl View {
+	Element :: int;
+	Iterator :: Cursor;
+	Mut_Iterator :: Cursor;
+	iter :: proc(self: ^) -> Cursor { return Cursor{self.values, 0}; }
+	iter_mut :: proc(self: ^) -> Cursor { return Cursor{self.values, 0}; }
+	copy_view :: hook(copy) proc(self, allocator: Allocator) -> Result(View, Allocator_Error) {
+		copies.add(1);
+		return .ok(View{self.values});
+	}
+	finish :: hook(drop) proc(self: inout View) {}
+}
+impl Cursor {
+	next :: proc(self: inout Cursor) -> Option(^mut int) {
+		if (self.at == self.values.len()) { return .none; }
+		self.at += 1;
+		return .some(&mut self.values[self.at - 1]);
+	}
+}
+
+over_a_view :: proc() {
+	storage := [3]int{7, 8, 9};
+	{
+		source := View{storage[mut :]};
+		foreach (value, outer in source.indexed().indexed()) { fmt.print(value.value^, value.index, outer, ""); }
+		fmt.println();
+		foreach ((value, inner), outer in source.indexed().indexed()) { fmt.print(value, inner, outer, ""); }
+		fmt.println();
+		foreach (pair in source.indexed().indexed()) { fmt.print(pair.value.value^, pair.value.index, pair.index, ""); }
+		fmt.println();
+		foreach ((&mut value, inner), outer in source.indexed().indexed()) { value += inner * 10 + outer * 100; }
+	}
+	fmt.println(storage, copies.load());
+}
+
+// Built-in traversals: a container lends its element under both counters, a
+// range hands over an owned one, and a reversal below still numbers from zero.
+over_builtins :: proc() -> int {
+	xs := [3]int{7, 8, 9};
+	packed := 0;
+	foreach ((value, inner), outer in xs.indexed().indexed()) { packed = packed * 1000 + value * 100 + inner * 10 + outer; }
+	foreach (pair in xs.indexed().indexed()) { packed += pair.value.value^ + pair.value.index + pair.index; }
+	foreach (inner, outer in xs[:].reversed().indexed().indexed()) { packed += inner.value^ * inner.index * outer; }
+	foreach ((value, inner), outer in (0 ..< 3).reversed().indexed().indexed()) { packed += value * inner * outer; }
+	foreach (pair in (0 ..< 3).indexed().indexed()) { packed += pair.value.value + pair.value.index + pair.index; }
+	foreach (((value, i), j), k in xs[:].indexed().indexed().indexed()) { packed += value * i * j * k; }
+	foreach ((r, inner), outer in "ab".indexed().indexed()) { packed += int(r) * (inner + outer); }
+	return packed;
+}
+
+by_reference :: proc() -> [3]int {
+	storage := [3]int{4, 5, 6};
+	foreach ((&mut value, inner), outer in storage[mut :].indexed().indexed()) { value += inner * 10 + outer * 100; }
+	return storage;
+}
+
+BUILTINS :: over_builtins();
+BY_REFERENCE :: by_reference();
+
+main :: proc() {
+	over_a_view();
+	fmt.println(BUILTINS, over_builtins());
+	fmt.println(BY_REFERENCE, by_reference());
+}

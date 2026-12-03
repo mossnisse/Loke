@@ -1,0 +1,9 @@
+L0511
+@13:3
+this write of `m` is not compatible with the read-only payload of it that is still in use
+L0512
+@19:3
+`m` cannot be modified here: a read-only payload of it is still in use
+L0511
+@26:15
+this read of `m` is not compatible with the mutable payload of it that is still in use

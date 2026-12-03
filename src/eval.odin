@@ -1553,6 +1553,12 @@ eval_text_op :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success
 
 	case .Runes:
 		return Eval_Value{kind = .String, type = v.type, text = subject.text}, true
+
+	case .Rune_Offsets:
+		// The view holds the text it walks.
+		elements := eval_elements(ev, 1) or_return
+		elements[VIEW_SOURCE] = Eval_Value{kind = .String, type = TYPE_STRING_VIEW, text = subject.text}
+		return Eval_Value{kind = .Aggregate, type = v.type, elements = elements}, true
 	}
 	return {}, eval_fail(ev, v.span, "L0341", "this expression has no compile-time meaning")
 }
@@ -1668,11 +1674,12 @@ eval_call_target :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Symbol_Id, succ
 }
 
 // Hands back the one declared result, or an invalid value when the procedure has
-// none.
+// none. `receiver` is the storage the first parameter names, when the caller
+// holds it rather than an expression for it.
 @(private)
 eval_invoke :: proc(
 	ev: ^Evaluator, symbol_id: Symbol_Id, args: []Expr, site: Span, values: []Eval_Value = nil, order: []int = nil,
-	result_place: ^^Eval_Value = nil,
+	result_place: ^^Eval_Value = nil, receiver: ^Eval_Value = nil,
 ) -> (out: Eval_Value, success: bool) {
 	defer { if !eval_memory_ok(ev) { success = false } }
 	// An operator is reached through its resolution, not by name, and a member
@@ -1685,6 +1692,11 @@ eval_invoke :: proc(
 		)
 	}
 	symbol := symbol_of(ev.k.c, symbol_id)
+	// An iteration member the compiler wrote has a shape to run, not a body.
+	if eval_runs_by_shape(symbol.synth) {
+		self := eval_argument_slot(ev, symbol, 0, len(args) > 0 ? args[0] : nil, values, receiver) or_return
+		return eval_iteration_member(ev, symbol, self, site)
+	}
 	literal := eval_proc_literal(symbol)
 	if literal == nil || literal.body == nil {
 		return {}, eval_fail(ev, site, "L0341", "`%s` has no body to evaluate", eval_proc_name(ev.k.c, symbol_id))
@@ -1700,7 +1712,7 @@ eval_invoke :: proc(
 
 	frame := eval_push_frame(ev, symbol_id, site) or_return
 	defer eval_pop_frame(ev, frame)
-	eval_bind_arguments(ev, frame, symbol, args, values, order) or_return
+	eval_bind_arguments(ev, frame, symbol, args, values, order, receiver) or_return
 
 	// Zero until a `return` or `or_return` sets it.
 	if symbol.result != INVALID_TYPE {
@@ -1735,8 +1747,10 @@ eval_push_frame :: proc(ev: ^Evaluator, symbol: Symbol_Id, site: Span) -> (^Eval
 // written argument runs in the caller's. design.md "Evaluation order": `order` is
 // the schedule when named arguments reorder it.
 @(private = "file")
-eval_bind_arguments :: proc(ev: ^Evaluator, frame: ^Eval_Frame, symbol: ^Symbol, args: []Expr, values: []Eval_Value, order: []int) -> bool {
-	for step in 0 ..< max(len(args), len(values)) {
+eval_bind_arguments :: proc(
+	ev: ^Evaluator, frame: ^Eval_Frame, symbol: ^Symbol, args: []Expr, values: []Eval_Value, order: []int, receiver: ^Eval_Value,
+) -> bool {
+	for step in 0 ..< max(len(args), len(values), receiver != nil ? 1 : 0) {
 		index := step
 		if step < len(order) {
 			index = order[step]
@@ -1750,7 +1764,7 @@ eval_bind_arguments :: proc(ev: ^Evaluator, frame: ^Eval_Frame, symbol: ^Symbol,
 		if !is_default {
 			pop(&ev.frames)
 		}
-		slot, ok := eval_argument_slot(ev, symbol, index, argument, values)
+		slot, ok := eval_argument_slot(ev, symbol, index, argument, values, index == 0 ? receiver : nil)
 		if !is_default {
 			append(&ev.frames, frame)
 		}
@@ -1765,11 +1779,19 @@ eval_bind_arguments :: proc(ev: ^Evaluator, frame: ^Eval_Frame, symbol: ^Symbol,
 }
 
 @(private = "file")
-eval_argument_slot :: proc(ev: ^Evaluator, symbol: ^Symbol, index: int, argument: Expr, values: []Eval_Value) -> (out: ^Eval_Value, success: bool) {
+eval_argument_slot :: proc(
+	ev: ^Evaluator, symbol: ^Symbol, index: int, argument: Expr, values: []Eval_Value, held: ^Eval_Value,
+) -> (out: ^Eval_Value, success: bool) {
 	info := type_of(ev.k.c, symbol.proc_type)
 	mode := param_mode_at(info, index)
 	slot: ^Eval_Value
-	if values != nil && mode == .Inout {
+	if held != nil && mode != .Value {
+		// The storage the caller holds is the argument; a value parameter copies it.
+		slot = held
+	} else if held != nil {
+		copied := copy_value(ev, held^) or_return
+		slot = eval_slot(ev, copied) or_return
+	} else if values != nil && mode == .Inout {
 		// An evaluated `inout` argument points at the storage it names.
 		slot = values[index].target
 		assert(slot != nil, "an evaluated `inout` argument names no storage")

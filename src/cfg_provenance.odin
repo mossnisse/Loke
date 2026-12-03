@@ -1525,9 +1525,10 @@ prov_or_return_escape :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix, operand_loan
 @(private = "file")
 Foreach_Pattern :: enum { Value, Map_Entry, Indexed_Pair }
 
+// The pattern of what `indexings` header `indexed()` calls still wrap.
 @(private = "file")
-foreach_element_pattern :: proc(s: ^Stmt_Foreach) -> Foreach_Pattern {
-	if s.indexed {
+foreach_element_pattern :: proc(s: ^Stmt_Foreach, indexings: int) -> Foreach_Pattern {
+	if indexings > 0 {
 		return .Indexed_Pair
 	}
 	return s.kind == .Map ? .Map_Entry : .Value
@@ -1536,18 +1537,19 @@ foreach_element_pattern :: proc(s: ^Stmt_Foreach) -> Foreach_Pattern {
 // Binds what each of a `foreach`'s bindings holds at a step.
 @(private)
 prov_bind_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, iterated, elements, through: []int) {
-	walk_foreach_binding_provenance(graph, s, s.bindings, iterated, elements, through, s.element_type, foreach_element_pattern(s), nil)
+	walk_foreach_binding_provenance(graph, s, s.bindings, iterated, elements, through, s.element_type, s.indexings, foreach_element_pattern(s, s.indexings), nil)
 }
 
 // `below` is where this level of the pattern is inside the element, which
-// a `&mut` leaf names (`prov_note_traversal`).
+// a `&mut` leaf names (`prov_note_traversal`), and `indexings` how many
+// `indexed()` pairs an `.Indexed_Pair` level is the outermost of.
 @(private = "file")
 walk_foreach_binding_provenance :: proc(
 	graph: ^Flow_Graph, s: ^Stmt_Foreach, bindings: []Foreach_Binding, iterated, elements, through: []int,
-	logical: Type_Id, pattern: Foreach_Pattern, below: []Proj_Step,
+	logical: Type_Id, indexings: int, pattern: Foreach_Pattern, below: []Proj_Step,
 ) {
 	if len(bindings) == 1 && len(bindings[0].group) > 0 {
-		walk_foreach_binding_provenance(graph, s, bindings[0].group, iterated, elements, through, logical, pattern, below)
+		walk_foreach_binding_provenance(graph, s, bindings[0].group, iterated, elements, through, logical, indexings, pattern, below)
 		return
 	}
 	// design.md "Destructuring": a padding field fills no binding.
@@ -1556,7 +1558,7 @@ walk_foreach_binding_provenance :: proc(
 		fields = named_fields(graph.k.c, info)
 	}
 	for binding, position in bindings {
-		part, part_pattern, at := logical, pattern, below
+		part, part_pattern, part_indexings, at := logical, pattern, indexings, below
 		if position < len(fields) {
 			field := symbol_of(graph.k.c, fields[position])
 			part, part_pattern = field.type, .Value
@@ -1566,11 +1568,15 @@ walk_foreach_binding_provenance :: proc(
 			case .Map_Entry:
 				at = prov_extend(graph, below, proj_field(position == 0 ? PROJ_MAP_KEY : PROJ_MAP_VALUE))
 			case .Indexed_Pair:
-				if s.kind == .Map { part_pattern = .Map_Entry }
+				// Its value is the element, or the pair the `indexed()` below made.
+				if position == ELEMENT_FIRST {
+					part_indexings -= 1
+					part_pattern = foreach_element_pattern(s, part_indexings)
+				}
 			}
 		}
 		if len(binding.group) > 0 {
-			walk_foreach_binding_provenance(graph, s, binding.group, iterated, elements, through, part, part_pattern, at)
+			walk_foreach_binding_provenance(graph, s, binding.group, iterated, elements, through, part, part_indexings, part_pattern, at)
 			continue
 		}
 		// What a leaf holds is what the element holds. Only a borrow of it takes

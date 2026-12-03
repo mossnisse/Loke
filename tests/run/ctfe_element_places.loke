@@ -1,6 +1,6 @@
 // design.md "Switch ownership": a binding over a place names the payload where
 // the subject stores it, in compile-time evaluation too. An element of a fixed
-// array, a dynamic array, or a slice is such a place, and so is it for a
+// array, a dynamic array, a slice, or a map is such a place, and so is it for a
 // borrowed `foreach` (design.md "Borrowing iteration") and a union argument
 // expansion (design.md "Union argument expansion").
 package main;
@@ -36,6 +36,17 @@ slice_match :: proc() -> bool {
 	switch (slots[0]) {
 	case .num(first):
 		switch (backing[0]) {
+		case .num(second): return &first == &second;
+		case .empty: return false;
+		}
+	case .empty: return false;
+	}
+}
+map_match :: proc() -> bool {
+	slots := map[int]Value{0 = .num(1)};
+	switch (slots[0]) {
+	case .num(first):
+		switch (slots[0]) {
 		case .num(second): return &first == &second;
 		case .empty: return false;
 		}
@@ -87,8 +98,9 @@ SLICE :: slice_match();
 FIELD :: field_match();
 FOREACH :: foreach_match();
 EXPANSION :: expansion_match();
+MAP :: map_match();
 
 main :: proc() {
-	fmt.println(FIXED, DYNAMIC, SLICE, FIELD, FOREACH, EXPANSION);
-	fmt.println(fixed_match(), dynamic_match(), slice_match(), field_match(), foreach_match(), expansion_match());
+	fmt.println(FIXED, DYNAMIC, SLICE, FIELD, FOREACH, EXPANSION, MAP);
+	fmt.println(fixed_match(), dynamic_match(), slice_match(), field_match(), foreach_match(), expansion_match(), map_match());
 }

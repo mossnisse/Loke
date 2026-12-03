@@ -525,7 +525,7 @@ eval_range_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 		// is only this step's.
 		value.integer = bi_add(ev.alloc, lo.integer, offset)
 		bi_release(offset)
-		flow := eval_foreach_step(ev, s, &value, index)
+		flow := eval_foreach_step(ev, s, Eval_Yield{owned = value}, index)
 		if flow != .Normal {
 			return flow == .Break ? .Normal : flow
 		}
@@ -542,7 +542,7 @@ eval_text_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 	index := 0
 	for point in subject.text {
 		element := Eval_Value{kind = .Rune, type = TYPE_RUNE, integer = bi_from_i64(ev.alloc, i64(point))}
-		flow := eval_foreach_step(ev, s, &element, index)
+		flow := eval_foreach_step(ev, s, Eval_Yield{owned = element}, index)
 		if flow != .Normal {
 			return flow == .Break ? .Normal : flow
 		}
@@ -560,50 +560,32 @@ eval_map_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 }
 
 // design.md "Iteration protocol": `it := x.iter()`, then `it.next()` each step
-// until it yields `.none`, as `emit_protocol_foreach` runs it. An owned element
-// is the payload; a lent one is the storage its pointer names.
+// until it yields `.none`, as `emit_protocol_foreach` runs it. A member the
+// compiler wrote runs by its shape (`eval_iteration_member`).
 @(private = "file")
 eval_protocol_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 	c := ev.k.c
 	next := symbol_of(c, s.next_symbol)
-	// A synthesized traversal, such as a container view's, has no body to run.
+	// Refused before a view of the map is made, by the reason that is the loop's.
 	#partial switch next.synth {
 	case .Map_Next, .Map_Keys_Next, .Map_Values_Next:
 		return eval_map_foreach(ev, s)
-	case .None:
-		if symbol_of(c, s.iter_symbol).synth == .None {
-			break
-		}
-		fallthrough
-	case:
-		eval_fail(ev, s.span, "L0341", "a built-in iterator has no compile-time meaning yet")
-		return .Fail
 	}
 	some := union_index_of(c, next.result, "some")
-	element := s.indexed ? element_type_at(c, s.element_type, ELEMENT_FIRST, 0) : s.element_type
-	payload_type := union_variant_payload(c, next.result, some)
-	lent := payload_type != element
-	if lent && !type_is_pointer(c, payload_type) {
-		eval_fail(ev, s.span, "L0341", "an iterator that lends part of its element has no compile-time meaning yet")
-		return .Fail
-	}
+	traversed := foreach_traversed_type(c, s)
+	handed := union_variant_payload(c, next.result, some)
 	iterator, made := eval_invoke(ev, s.iter_symbol, []Expr{s.iterable}, s.span)
 	if !made { return .Fail }
 	cursor, held := eval_slot(ev, iterator)
 	if !held { return .Fail }
-	receiver := []Eval_Value{{target = cursor}}
 	for index := 0; ; index += 1 {
-		option, ok := eval_invoke(ev, s.next_symbol, nil, s.span, receiver)
+		option, ok := eval_invoke(ev, s.next_symbol, nil, s.span, receiver = cursor)
 		if !ok { return .Fail }
 		if option.variant != some {
 			return .Normal
 		}
-		payload := eval_union_payload(option)
-		yielded := lent ? payload.target : &payload
-		if yielded == nil {
-			eval_fail(ev, s.span, "L0343", "this iterator lent a nil pointer")
-			return .Fail
-		}
+		yielded, lent := eval_handed_yield(ev, traversed, handed, eval_union_payload(option), s.span)
+		if !lent { return .Fail }
 		flow := eval_foreach_step(ev, s, yielded, index)
 		if flow != .Normal {
 			return flow == .Break ? .Normal : flow
@@ -615,7 +597,7 @@ eval_protocol_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 eval_sequence_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach, elements: []Eval_Value) -> Eval_Flow {
 	for index in 0 ..< len(elements) {
 		at := s.reversed ? len(elements) - 1 - index : index
-		flow := eval_foreach_step(ev, s, &elements[at], index)
+		flow := eval_foreach_step(ev, s, Eval_Yield{lent = &elements[at]}, index)
 		if flow != .Normal {
 			return flow == .Break ? .Normal : flow
 		}
@@ -623,66 +605,139 @@ eval_sequence_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach, elements: []Eval
 	return .Normal
 }
 
+// What a step hands the header's pattern (design.md "Yield modes"): storage the
+// source lends, or a value the step owns. A record handed over part by part is
+// `parts`, or an owned record `next` returned as `handed` rather than as the
+// element, whose fields are read against the element's.
+@(private = "file")
+Eval_Yield :: struct {
+	lent:   ^Eval_Value,
+	owned:  Eval_Value,
+	handed: Type_Id,
+	parts:  []Eval_Yield,
+}
+
+// `value` as `next` handed it over at type `handed`, read against `logical`: the
+// element itself is owned, and a pointer to it lends the storage it names.
+@(private = "file")
+eval_handed_yield :: proc(ev: ^Evaluator, logical, handed: Type_Id, value: Eval_Value, span: Span) -> (Eval_Yield, bool) {
+	switch {
+	case handed == logical:
+		return Eval_Yield{owned = value}, true
+	case type_is_pointer(ev.k.c, handed):
+		if value.target == nil {
+			return {}, eval_fail(ev, span, "L0343", "this iterator lent a nil pointer")
+		}
+		return Eval_Yield{lent = value.target}, true
+	}
+	return Eval_Yield{owned = value, handed = handed}, true
+}
+
+// Part `slot` of `source`, a record over `logical`.
+@(private = "file")
+eval_yield_part :: proc(ev: ^Evaluator, logical: Type_Id, source: Eval_Yield, slot: int, span: Span) -> (Eval_Yield, bool) {
+	if len(source.parts) > 0 {
+		return source.parts[slot], true
+	}
+	record := source.lent != nil ? source.lent^ : source.owned
+	if record.kind != .Aggregate || slot >= len(record.elements) {
+		return {}, eval_fail(ev, span, "L0341", "this element has no compile-time fields to destructure")
+	}
+	if source.lent != nil {
+		return Eval_Yield{lent = &record.elements[slot]}, true
+	}
+	c := ev.k.c
+	field := element_type_at(c, logical, slot, 0)
+	handed := source.handed != INVALID_TYPE ? element_type_at(c, source.handed, slot, 0) : field
+	return eval_handed_yield(ev, field, handed, record.elements[slot], span)
+}
+
 // `continue` ends only the step.
 @(private = "file")
-eval_foreach_step :: proc(ev: ^Evaluator, s: ^Stmt_Foreach, element: ^Eval_Value, index: int) -> Eval_Flow {
+eval_foreach_step :: proc(ev: ^Evaluator, s: ^Stmt_Foreach, yielded: Eval_Yield, index: int) -> Eval_Flow {
 	if !eval_step(ev, s.span) { return .Fail }
-	if !bind_foreach_element(ev, s, element, index) { return .Fail }
+	if !bind_numbered_element(ev, s, yielded, index, s.indexings) { return .Fail }
 	flow := eval_block(ev, s.body)
 	return flow == .Continue ? .Normal : flow
 }
 
-// design.md "Element bindings": an owned binding copies; a borrowed or `&mut`
-// binding is the container's storage. A single name over a lent `indexed()`
-// record receives a fresh record whose `value` points at the element.
+// Binds the header to `element` once each of `indexings` `indexed()` calls has
+// paired what is below it with the step's count (design.md "Iteration
+// adapters").
 @(private = "file")
-bind_foreach_element :: proc(ev: ^Evaluator, s: ^Stmt_Foreach, element: ^Eval_Value, index: int) -> bool {
-	frame := current_frame(ev)
-	if foreach_is_place_loop(s) || s.borrows && (!s.indexed || len(s.bindings) == 2) {
-		if s.indexed && len(s.bindings) == 2 {
-			bind_eval_pattern(ev, frame, s.bindings[:1], element, s.span) or_return
-			return eval_bind_local(ev, frame, s.bindings[1].symbol, eval_count_value(ev, index))
-		}
-		return bind_eval_pattern(ev, frame, s.bindings, element, s.span)
+bind_numbered_element :: proc(ev: ^Evaluator, s: ^Stmt_Foreach, element: Eval_Yield, index, indexings: int) -> bool {
+	if indexings == 0 {
+		return bind_eval_pattern(ev, current_frame(ev), s.bindings, s.element_type, s.item_type, element, s.span)
 	}
-	value: Eval_Value
-	if s.borrows {
-		pointer := element_type_at(ev.k.c, s.element_type, ELEMENT_FIRST, 0)
-		value = Eval_Value{kind = .Nil, type = pointer, target = element}
-	} else {
-		value = copy_value(ev, element^) or_return
-	}
-	if s.indexed {
-		pair := eval_elements(ev, 2) or_return
-		pair[ELEMENT_FIRST] = value
-		pair[ELEMENT_SECOND] = eval_count_value(ev, index)
-		value = Eval_Value{kind = .Aggregate, type = s.element_type, elements = pair}
-	}
-	slot := eval_slot(ev, value) or_return
-	return bind_eval_pattern(ev, frame, s.bindings, slot, s.span)
+	pair := [2]Eval_Yield{ELEMENT_FIRST = element, ELEMENT_SECOND = {owned = eval_count_value(ev, index)}}
+	return bind_numbered_element(ev, s, Eval_Yield{parts = pair[:]}, index, indexings - 1)
 }
 
-// Each name is the part of `value` it destructures.
+// design.md "Element bindings", as `bind_foreach_pattern` emits it: one name is
+// the whole of `source`, and several are its fields. A lent leaf is the source's
+// storage and an owned one the step's value; a name over a record of lent parts
+// receives a fresh record of pointers to them, at `item`.
 @(private = "file")
 bind_eval_pattern :: proc(
-	ev: ^Evaluator, frame: ^Eval_Frame, bindings: []Foreach_Binding, value: ^Eval_Value, span: Span,
+	ev: ^Evaluator, frame: ^Eval_Frame, bindings: []Foreach_Binding, logical, item: Type_Id, source: Eval_Yield, span: Span,
 ) -> bool {
+	c := ev.k.c
 	if len(bindings) == 1 {
-		if len(bindings[0].group) > 0 {
-			return bind_eval_pattern(ev, frame, bindings[0].group, value, span)
+		binding := bindings[0]
+		if len(binding.group) > 0 {
+			return bind_eval_pattern(ev, frame, binding.group, logical, item, source, span)
 		}
-		if bindings[0].symbol != INVALID_SYMBOL {
-			frame.locals[bindings[0].symbol] = value
+		if binding.symbol == INVALID_SYMBOL {
+			return true
 		}
-		return true
+		projected := foreach_projected_record(c, logical, item)
+		if projected || len(source.parts) > 0 || source.handed != INVALID_TYPE {
+			record := eval_yield_record(ev, logical, projected ? item : logical, source, span) or_return
+			return eval_bind_local(ev, frame, binding.symbol, record)
+		}
+		if source.lent != nil {
+			frame.locals[binding.symbol] = source.lent
+			return true
+		}
+		return eval_bind_local(ev, frame, binding.symbol, source.owned)
 	}
-	if value.kind != .Aggregate || len(value.elements) != len(bindings) {
+	// design.md "Destructuring": a padding field fills no binding.
+	fields := named_fields(c, underlying_info(c, logical))
+	if len(fields) != len(bindings) {
 		return eval_fail(ev, span, "L0341", "this element has no compile-time fields to destructure")
 	}
-	for slot in 0 ..< len(bindings) {
-		bind_eval_pattern(ev, frame, bindings[slot:][:1], &value.elements[slot], span) or_return
+	for field_id, position in fields {
+		field := symbol_of(c, field_id)
+		slot := int(field.index)
+		part := eval_yield_part(ev, logical, source, slot, span) or_return
+		bind_eval_pattern(ev, frame, bindings[position:][:1], field.type, foreach_projected_field(c, item, slot), part, span) or_return
 	}
 	return true
+}
+
+// The record one name receives, at `bound`: `logical` itself, or its projection
+// to pointers at the lent parts. An owned part moves in, and a lent one that
+// `bound` holds by value is copied out.
+@(private = "file")
+eval_yield_record :: proc(ev: ^Evaluator, logical, bound: Type_Id, source: Eval_Yield, span: Span) -> (out: Eval_Value, success: bool) {
+	c := ev.k.c
+	logical_info, bound_info := underlying_info(c, logical), underlying_info(c, bound)
+	elements := eval_elements(ev, len(bound_info.fields)) or_return
+	for field_id, slot in bound_info.fields {
+		want, have := symbol_of(c, field_id).type, symbol_of(c, logical_info.fields[slot]).type
+		part := eval_yield_part(ev, logical, source, slot, span) or_return
+		switch {
+		case want != have && type_is_pointer(c, want):
+			elements[slot] = Eval_Value{kind = .Nil, type = want, target = part.lent}
+		case want != have || len(part.parts) > 0:
+			elements[slot] = eval_yield_record(ev, have, want, part, span) or_return
+		case part.lent != nil:
+			elements[slot] = copy_value(ev, part.lent^) or_return
+		case:
+			elements[slot] = part.owned
+		}
+	}
+	return Eval_Value{kind = .Aggregate, type = bound, elements = elements}, true
 }
 
 @(private = "file")

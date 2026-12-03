@@ -1657,6 +1657,12 @@ is missing. This includes reads, field or element chains (`m[key].wins = 7`),
 compound assignments (`m[key] += 1`), `inout` arguments, and `&m[key]`. No index
 form creates a zero value, so no-zero element types work normally.
 
+An index names the element where the map stores it, a
+[place](#places-and-overlap) like a dynamic array's element. A read copies it
+as it copies any place's value, so `v := m[key]` clones a managed element and
+rejects a move-only one, and a [`switch` over `m[key]`](#switch-ownership)
+borrows it.
+
 ```loke
 Score :: struct {
 	wins: int,

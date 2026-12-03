@@ -1,0 +1,119 @@
+package main; import "core:fmt";
+
+// The iteration members the compiler writes, at compile time (design.md
+// "Iteration adapters", "Compile-time procedure evaluation"): an adapter's view
+// and its `iter`, the `next` of the iterators `indexed()` and `copied()` wrap,
+// and the cursors of arrays, slices, ranges, and text. Every procedure runs
+// twice from one body, folded into a constant and called from `main`, and each
+// line prints the pair.
+
+// `copied()` is a view a loop walks by the protocol rather than takes apart.
+copied :: proc() -> int {
+	xs := [3]int{1, 2, 3};
+	total := 0;
+	foreach (x in xs[:].copied()) { total += x; }
+	foreach (x in xs.copied()) { total = total * 10 + x; }
+	foreach (x, i in xs.indexed().copied()) { total = total * 10 + x * i; }
+	foreach (r in "ab".copied()) { total += int(r); }
+	return total;
+}
+
+// A stored adapter is an ordinary value: it starts afresh on each `iter()`.
+stored :: proc() -> int {
+	xs := [3]int{4, 5, 6};
+	packed := 0;
+	view := xs.indexed();
+	foreach (x, i in view) { packed = packed * 100 + x * 10 + i; }
+	foreach (x, i in view) { packed += x * i; }
+	back := xs[:].reversed();
+	foreach (x in back) { packed = packed * 10 + x; }
+	ranged := (0 ..= 2).reversed();
+	foreach (x in ranged) { packed = packed * 10 + x; }
+	return packed;
+}
+
+// A lent element is the source's own storage, through an adapter too.
+lends :: proc() -> bool {
+	xs := [3]int{4, 5, 6};
+	p := &xs[1];
+	view := xs.indexed();
+	foreach (x, i in view) { if (i == 1) { return &x == p; } }
+	return false;
+}
+
+// The members called by name.
+array_cursor :: proc() -> int {
+	xs := [3]int{4, 5, 6};
+	packed := 0;
+	it := xs.iter();
+	view := xs[:];
+	back := view.iter_reverse();
+	for (;;) {
+		switch (it.next()) {
+		case .some(x): packed = packed * 10 + x^;
+		case .none: break;
+		}
+		switch (back.next()) {
+		case .some(x): packed = packed * 10 + x^;
+		case .none: return packed;
+		}
+	}
+	return packed;
+}
+
+// A closed range ends at its high endpoint without stepping past it, forward
+// and backward, and an empty one yields nothing.
+range_cursor :: proc() -> int {
+	packed := 0;
+	it := (u8(253) ..= u8(255)).iter();
+	back := (u8(0) ..< u8(3)).iter_reverse();
+	empty := (5 ..< 5).iter();
+	for (;;) {
+		switch (it.next()) {
+		case .some(x): packed = packed * 1000 + int(x);
+		case .none: break;
+		}
+		switch (back.next()) {
+		case .some(x): packed = packed * 10 + int(x);
+		case .none: break;
+		}
+		switch (empty.next()) {
+		case .some(x): packed = -x;
+		case .none:
+		}
+	}
+	return packed;
+}
+
+// `rune_offsets()` yields each code point with its byte offset.
+offsets :: proc() -> int {
+	packed := 0;
+	foreach (r, at in "aé!".rune_offsets()) { packed = packed * 1000 + int(r) % 100 * 10 + at; }
+	return packed;
+}
+
+// A mutable view stored in an adapter still writes the storage it views.
+mutated :: proc() -> [3]int {
+	storage := [3]int{4, 5, 6};
+	view := storage[mut :].indexed();
+	foreach (&mut x, i in view) { x += i * 10; }
+	return storage;
+}
+
+COPIED :: copied();
+STORED :: stored();
+LENDS :: lends();
+ARRAY :: array_cursor();
+RANGE :: range_cursor();
+OFFSETS :: offsets();
+MUTATED :: mutated();
+
+main :: proc() {
+	fmt.println(COPIED, copied());
+	fmt.println(STORED, stored());
+	fmt.println(LENDS, lends());
+	fmt.println(ARRAY, array_cursor());
+	fmt.println(RANGE, range_cursor());
+	fmt.println(OFFSETS, offsets());
+	fmt.println(MUTATED, mutated());
+}

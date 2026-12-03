@@ -170,6 +170,20 @@ indexed_element_type :: proc(c: ^Compiler, element: Type_Id) -> Type_Id {
 	})
 }
 
+// What an `indexed()` element numbers: its `value` field's type.
+indexed_value_type :: proc(c: ^Compiler, pair: Type_Id) -> Type_Id {
+	return symbol_of(c, underlying_info(c, pair).fields[ELEMENT_FIRST]).type
+}
+
+// What a `foreach` yields before its header's `indexed()` calls number it.
+foreach_traversed_type :: proc(c: ^Compiler, s: ^Stmt_Foreach) -> Type_Id {
+	type := s.element_type
+	for _ in 0 ..< s.indexings {
+		type = indexed_value_type(c, type)
+	}
+	return type
+}
+
 // `rune_offsets()`'s `Element`: `(value: rune, offset: int)`, a byte offset.
 @(private = "file")
 rune_offset_type :: proc(c: ^Compiler) -> Type_Id {

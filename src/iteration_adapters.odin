@@ -5,10 +5,11 @@ Adapter_Kind :: enum { None, Indexed, Reversed, Copied }
 Adapter_Key :: struct { source: Type_Id, kind: Adapter_Kind, pkg: Package_Id }
 
 // Peel contributed adapters so foreach can use direct loop lowering. Reversals
-// cancel in pairs; one loop numbers its elements only once.
+// cancel in pairs, and each indexing pairs what is below it with the one count
+// of steps.
 peel_resolved_adapter :: proc(k: ^Checker, s: ^Stmt_Foreach) {
 	source := s.iterable
-	indexed, reversals := false, 0
+	indexings, reversals := 0, 0
 	for {
 		call, ok := source.(^Expr_Call)
 		if !ok { break }
@@ -25,8 +26,8 @@ peel_resolved_adapter :: proc(k: ^Checker, s: ^Stmt_Foreach) {
 		kind := type_of(k.c, call.type).adapter_kind
 		if kind == .Indexed {
 			// An indexed view is forward-only, so no reversal wraps one.
-			if indexed || reversals > 0 { return }
-			indexed = true
+			if reversals > 0 { return }
+			indexings += 1
 		} else if kind == .Reversed {
 			reversals += 1
 		} else {
@@ -39,7 +40,7 @@ peel_resolved_adapter :: proc(k: ^Checker, s: ^Stmt_Foreach) {
 		call.adapter_peeled = true
 		at = call.bound[0]
 	}
-	s.iterable, s.indexed, s.reversed = source, indexed, reversals % 2 == 1
+	s.iterable, s.indexings, s.reversed = source, indexings, reversals % 2 == 1
 }
 
 @(private = "file")
