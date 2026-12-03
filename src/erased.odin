@@ -790,7 +790,8 @@ callable_dyn_type :: proc(k: ^Checker, info: ^Interface_Info, signature: Type_Id
 // design.md "Borrowed dynamic interface values": `(dyn I)(&concrete)` checks
 // `I(Concrete, args...)` and requests the witness.
 check_dyn_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
-	if len(v.args) != 1 {
+	// design.md "Type conversion": one plain operand, no name or marker.
+	if !has_one_plain_argument(v) {
 		errorf(k.c, v.span, "L0464", "a `dyn` conversion takes one pointer to the concrete value")
 		return
 	}
@@ -890,12 +891,13 @@ check_dyn_slot_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, dyn
 	if report_read_only_slot(k, v.span, dyn, entry) {
 		return true
 	}
-	member := symbol_of(k.c, underlying_info(k.c, dyn).members[index])
+	member_id := underlying_info(k.c, dyn).members[index]
+	member := symbol_of(k.c, member_id)
 	if member == nil {
 		errorf(k.c, v.span, "L0467", "`%s`'s signature does not resolve here", sel.name.text)
 		return true
 	}
-	if !bind_dyn_slot_arguments(k, v, sel, member) {
+	if !bind_dyn_slot_arguments(k, v, sel, member_id) {
 		return true
 	}
 	v.operation = Call_Dyn_Slot{index = index}
@@ -907,7 +909,8 @@ check_dyn_slot_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, dyn
 // The receiver, then the written arguments, positional or named, against the
 // slot's forwarding member.
 @(private = "file")
-bind_dyn_slot_arguments :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, member: ^Symbol) -> bool {
+bind_dyn_slot_arguments :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, member_id: Symbol_Id) -> bool {
+	member := symbol_of(k.c, member_id)
 	count := len(member.params)
 	if len(v.args) != count - 1 {
 		errorf(
@@ -923,7 +926,6 @@ bind_dyn_slot_arguments :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector,
 		return false
 	}
 	bound := make([]Expr, count, k.c.semantic_allocator)
-	// Kept only when an argument is named.
 	order := make([dynamic]int, 0, count, context.temp_allocator)
 	bound[0] = sel.operand
 	append(&order, 0)
@@ -932,8 +934,8 @@ bind_dyn_slot_arguments :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector,
 		slot := position + 1
 		if arg.name.text != "" {
 			named = true
-			slot = parameter_slot_named(k.c, member, name_identifier(k.c, arg.name))
-			if !named_slot_is_open(k, arg, slot, bound) {
+			slot = named_argument_slot(k, arg, member, bound)
+			if slot < 0 {
 				return false
 			}
 		} else if named {
@@ -954,8 +956,9 @@ bind_dyn_slot_arguments :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector,
 		bound[slot] = value
 	}
 	v.bound = bound
-	if named {
-		v.bound_order = slice.clone(order[:], k.c.semantic_allocator)
-	}
+	keep_evaluation_order(k.c, v, order[:])
+	// design.md "Parameter semantics and ABI lowering": a place passed to a
+	// `move` slot spells the transfer, as in any other call.
+	require_argument_ownership(k, v, member_id)
 	return true
 }

@@ -53,8 +53,13 @@ map_deduplicate :: proc(ev: ^Evaluator, m: Eval_Value) -> (out: Eval_Value, succ
 
 // The entry index of `key`, or -1. A linear scan: each comparison costs a step, so
 // the step limit stops a map at about 1400 keys, too few to want a hash index.
+// design.md "Inferred effects": a map operation on a key runs the key's own
+// `hash`, so it runs here too, though its result places nothing.
 @(private = "file")
 map_find :: proc(ev: ^Evaluator, m: ^Eval_Value, key: Eval_Value) -> (out: int, success: bool) {
+	if key_type := container_key(ev.k.c, m.type); comparison_runs_own_equality(ev.k.c, key_type) {
+		eval_hash(ev, key, key_type, 0, ev.origin) or_return
+	}
 	for index := 0; index < len(m.elements); index += 2 {
 		same := eval_map_key_equal(ev, m.type, m.elements[index], key) or_return
 		if same {
@@ -75,7 +80,7 @@ eval_map_key_equal :: proc(ev: ^Evaluator, map_type: Type_Id, a, b: Eval_Value) 
 	if policy.kind == .Builtin {
 		return eval_compare(ev, .Eq_Eq, a, b)
 	}
-	if policy.equal == INVALID_SYMBOL || !ensure_proc_typed_for_eval(ev.k, policy.equal) {
+	if policy.equal == INVALID_SYMBOL {
 		return false, eval_fail(ev, ev.origin, "L0341", "the map key's equality cannot be evaluated")
 	}
 	result := eval_invoke(ev, policy.equal, nil, ev.origin, []Eval_Value{a, b}) or_return
@@ -277,7 +282,7 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 eval_map_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol, self: ^Eval_Value) -> (out: Eval_Value, success: bool) {
 	#partial switch symbol.container_op {
 	case .Map_Entries, .Map_Keys, .Map_Values:
-		return {}, eval_fail(ev, v.span, "L0341", "a map view has no compile-time meaning; iterate the map itself")
+		return {}, eval_fail(ev, v.span, "L0341", "a map view has no compile-time meaning: it lists entries in the map's iteration order, which is unspecified")
 
 	case .Map_Lookup_Value, .Map_Find, .Map_Remove:
 		key := eval_expr(ev, v.bound[1]) or_return
@@ -305,17 +310,19 @@ eval_map_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol, self: ^Eval_
 	case .Map_Find_Or_Insert, .Map_Try_Insert:
 		key := eval_copied(ev, v.bound[1]) or_return
 		value := eval_copied(ev, v.bound[2]) or_return
-		before := len(self.elements)
-		slot := map_entry_place(ev, self, key) or_return
+		at := map_find(ev, self, key) or_return
+		if at < 0 {
+			at = len(self.elements)
+			eval_splice(ev, self, at, 0, key, value) or_return
+		} else if symbol.container_op == .Map_Try_Insert {
+			// design.md "Map container operations": `find_or_insert` stores
+			// `elem` only for a new key; `try_insert` updates an existing one.
+			self.elements[at + MAP_ENTRY_VALUE] = value
+		}
 		if symbol.container_op == .Map_Try_Insert {
-			slot^ = value
 			return eval_alloc_ok(ev, symbol)
 		}
-		// design.md "Map container operations": `elem` is stored only for a new key.
-		if len(self.elements) > before {
-			slot^ = value
-		}
-		return eval_map_slot(ev, symbol, slot)
+		return eval_map_slot(ev, symbol, &self.elements[at + MAP_ENTRY_VALUE])
 	}
 	return Eval_Value{}, false
 }
@@ -401,8 +408,9 @@ eval_in :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, success: b
 
 @(private = "file")
 eval_range_contains :: proc(ev: ^Evaluator, range, key: Eval_Value) -> (out: bool, success: bool) {
+	// Only orderings: a `distinct` endpoint's own `==` never runs.
+	upper: Token_Kind = range.elements[RANGE_CLOSED].boolean ? .Lt_Eq : .Lt
 	above := eval_compare(ev, .Lt_Eq, range.elements[RANGE_LOW], key) or_return
-	below := eval_compare(ev, .Lt, key, range.elements[RANGE_HIGH]) or_return
-	at := eval_compare(ev, .Eq_Eq, key, range.elements[RANGE_HIGH]) or_return
-	return above && (below || (range.elements[RANGE_CLOSED].boolean && at)), true
+	below := eval_compare(ev, upper, key, range.elements[RANGE_HIGH]) or_return
+	return above && below, true
 }

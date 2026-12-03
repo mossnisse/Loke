@@ -1,0 +1,25 @@
+// design.md "Borrowed dynamic interface values": a slot call passes its
+// arguments as any call does, and an explicit conversion takes one plain operand.
+package main;
+
+Take :: interface($Self: type) {
+	slot take: proc(self, x: move int);
+}
+
+Item :: struct {}
+impl Item {
+	take :: proc(self, x: move int) {}
+}
+
+main :: proc() {
+	item := Item{};
+	x := 1;
+	view := (dyn Take)(&item);
+	view.take(x);
+	view.take(move(x));
+	view.take(2);
+	p := &item;
+	_ = (dyn Take)(ptr = p);
+	_ = (dyn Take)(..p);
+	_ = (dyn Take)(inout p);
+}

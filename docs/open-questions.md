@@ -169,6 +169,18 @@ reproduction before a change.
   [Parameter binding](../src/emit_llvm.odin#L496),
   [parameter semantics](design.md#parameter-semantics-and-abi-lowering)
 
+## Source review follow-ups (2026-12-03)
+
+- **Discarded enum representations.** Decide whether `_` is rejected in an
+  enum body or reserves a representation. It currently advances implicit
+  numbering and participates in duplicate checks while remaining absent from
+  `values()` and `from_int`. [Enum source review](source-reviews/enums.md#findings).
+- **Enum membership lookups.** A constant `from_int` and its evaluator call
+  scan an enum's members, so one lookup per member of a generated enum is
+  quadratic, while the switch checker builds its own index per switch. Measure
+  before sharing an index across them. [Enum source
+  review](source-reviews/enums.md#findings).
+
 ## Package and import versioning
 
 Should import paths encode package versions? The current version leaves

@@ -683,6 +683,7 @@ parameter_slot_named :: proc(c: ^Compiler, declared: ^Symbol, name: Identifier_I
 
 // Whether a written name reached a slot the call has not filled yet; reports why
 // not. `bound` holds the arguments placed so far.
+@(private = "file")
 named_slot_is_open :: proc(k: ^Checker, arg: Argument, slot: int, bound: []Expr) -> bool {
 	if slot < 0 {
 		errorf(k.c, arg.span, "L0371", "no parameter named `%s`", arg.name.text)
@@ -695,8 +696,8 @@ named_slot_is_open :: proc(k: ^Checker, arg: Argument, slot: int, bound: []Expr)
 	return true
 }
 
-// The slot of a named argument on a call without candidates, or -1 once reported.
-@(private = "file")
+// The slot of a named argument on a call without candidates, a `dyn` slot call
+// among them, or -1 once reported.
 named_argument_slot :: proc(k: ^Checker, arg: Argument, declared: ^Symbol, bound: []Expr, limit := -1) -> int {
 	if declared == nil {
 		errorf(k.c, arg.span, "L0371", "a call through a procedure value cannot use named arguments")
@@ -817,7 +818,6 @@ bind_arguments :: proc(k: ^Checker, v: ^Expr_Call, info: ^Type_Info, declaration
 
 // design.md "Evaluation order": the slots in the order a call evaluates them,
 // built in temporary storage and kept only where that is not slot order.
-@(private = "file")
 keep_evaluation_order :: proc(c: ^Compiler, v: ^Expr_Call, order: []int) {
 	if !slice.is_sorted(order) {
 		v.bound_order = slice.clone(order, c.semantic_allocator)

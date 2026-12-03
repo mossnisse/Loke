@@ -300,6 +300,13 @@ checklist.
   trim(); last := &lines[0]; fmt.println(last^);    // after
   ```
 
+- A `dyn` call checks its arguments as any call does
+  ([Borrowed dynamic interface values](docs/design.md#borrowed-dynamic-interface-values)).
+  `view.take(x)` passed the variable `x` to a `move` parameter of the slot without `move(x)`,
+  and `(dyn View)(ptr = p)`, `(dyn View)(..p)`, and `(dyn View)(inout p)` converted as
+  `(dyn View)(p)` does. These are now `L0501` and `L0464`. Upgrade by writing `move(x)`, or
+  `x.clone()` for a copy, and by passing the pointer plainly.
+
 ### Added
 
 - Linux x86-64 is a target: `lokec` built on Linux makes executables, test builds and ELF
@@ -844,6 +851,14 @@ checklist.
 
 ### Fixed
 
+- Compile-time evaluation matches the run for three map and range operations
+  ([Compile-time procedure evaluation](docs/design.md#compile-time-procedure-evaluation)).
+  `m[key]` reads the map after `key` runs, so a key expression that inserts into `m` finds the
+  entry instead of stopping with `L0343`. A map operation on a key runs the key's own `hash`,
+  so an assertion there fails the build as it panics at run time. `x in low ..< high` compares
+  with `<=` and `<` only, as the run does, never calling a `distinct` endpoint's own `==`.
+- The diagnostic for a map's `keys`, `values`, or `entries` at compile time no longer suggests
+  iterating the map, which is rejected too; it says the order is unspecified.
 - The default output is never the input itself: a source named like its artifact, such as
   `hello.exe`, needs `-o` rather than being replaced by the link
   ([Inputs and output paths](docs/compiler-guide.md#inputs-and-output-paths)).

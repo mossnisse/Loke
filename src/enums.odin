@@ -12,11 +12,12 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 			errorf(k.c, expr_span(value.backing), "L0380", "an enum's backing type must be an integer type")
 		}
 	}
+	bits, signed := type_bits(k.c, backing), type_signed(k.c, backing)
 	info := type_of(k.c, type)
 	if info != nil {
 		info.element = backing
-		info.bits = u16(type_bits(k.c, backing))
-		info.signed = type_signed(k.c, backing)
+		info.bits = u16(bits)
+		info.signed = signed
 		info.enum_backing_explicit = value.backing != nil
 	}
 
@@ -25,13 +26,14 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 	seen := new_integer_map(struct {}, len(value.fields), context.temp_allocator)
 	named := make(map[Identifier_Id]bool, len(value.fields), context.temp_allocator)
 	next := bi_from_i64(k.c, 0)
+	one := bi_from_i64(k.c, 1)
 	for &field in value.fields {
 		discriminant := next
 		if field.value != nil {
 			if written, ok := enum_member_value(k, field.value, backing); ok {
 				discriminant = written
 			}
-		} else if !bi_fits(discriminant, type_bits(k.c, backing), type_signed(k.c, backing)) {
+		} else if !bi_fits(discriminant, bits, signed) {
 			errorf(k.c, field.name.span, "L0352", "enum member representation does not fit `%s`", type_name(k.c, backing))
 		}
 		if field.name.text != "" && field.name.text != "_" {
@@ -53,7 +55,7 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 		if field.symbol != INVALID_SYMBOL {
 			append(&members, field.symbol)
 		}
-		next = bi_add(k.c, discriminant, bi_from_i64(k.c, 1))
+		next = bi_add(k.c, discriminant, one)
 	}
 	if info != nil {
 		info.fields = members[:]

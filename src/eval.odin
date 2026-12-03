@@ -684,9 +684,9 @@ eval_index :: proc(ev: ^Evaluator, v: ^Expr_Index) -> (out: Eval_Value, success:
 		at := eval_index_value(ev, v.indices[0], len(table.elements)) or_return
 		return eval_folded_element(ev, v.operand, table, at)
 	}
-	// design.md "Evaluation order": a dynamic array is indexed once its index is
-	// evaluated, so it is read where it is, after an index that grows it.
-	if base := expr_base(v.operand); base.addressable && type_is_dynamic_array(ev.k.c, base.type) {
+	// design.md "Evaluation order": a dynamic array or map is indexed once its
+	// index is evaluated, so it is read where it is, after an index that changes it.
+	if base := expr_base(v.operand); base.addressable && (type_is_dynamic_array(ev.k.c, base.type) || type_is_map(ev.k.c, base.type)) {
 		element := eval_place(ev, v) or_return
 		return element^, true
 	}
@@ -1020,9 +1020,6 @@ eval_compare :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value) -> (out: 
 	// scalar `distinct` one as much as a record.
 	if op == .Eq_Eq || op == .Not_Eq {
 		if equal := type_own_equality(ev.k.c, a.type); equal != INVALID_SYMBOL {
-			if !ensure_proc_typed_for_eval(ev.k, equal) {
-				return false, eval_fail(ev, ev.origin, "L0341", "this equality cannot be evaluated")
-			}
 			result, ok := eval_invoke(ev, equal, nil, ev.origin, []Eval_Value{a, b})
 			if !ok || result.kind != .Boolean {
 				return false, false
@@ -1131,10 +1128,6 @@ eval_composite :: proc(ev: ^Evaluator, v: ^Expr_Composite) -> (out: Eval_Value, 
 	}
 	return value, true
 }
-
-// A compile-time container is only its contents: a `[dynamic]T`'s elements, or a
-// map's key/value pairs in insertion order. Capacity and map iteration order
-// have no compile-time answer and are rejected, never approximated.
 
 @(private)
 eval_void :: proc() -> Eval_Value {
@@ -1610,7 +1603,7 @@ eval_wrap_u64 :: proc(ev: ^Evaluator, integer: Big_Int) -> u64 {
 // The same mix the backend's `emit_hash_value` makes: a part with its own `==`
 // by its own `hash`, a record's fields and an array's elements in order, a
 // union's tag and then its payload, and a scalar as `hash_const` does.
-@(private = "file")
+@(private)
 eval_hash :: proc(ev: ^Evaluator, value: Eval_Value, type: Type_Id, seed: u64, span: Span) -> (out: u64, success: bool) {
 	c := ev.k.c
 	if own := part_own_hash(c, type); own != INVALID_SYMBOL {
@@ -1706,7 +1699,7 @@ eval_invoke :: proc(
 	}
 
 	frame := eval_push_frame(ev, symbol_id, site) or_return
-	defer pop(&ev.frames)
+	defer eval_pop_frame(ev, frame)
 	eval_bind_arguments(ev, frame, symbol, args, values, order) or_return
 
 	// Zero until a `return` or `or_return` sets it.
@@ -1716,16 +1709,13 @@ eval_invoke :: proc(
 		frame.result_type = symbol.result
 	}
 
-	flow := eval_block(ev, literal.body)
-	result, place := frame.result, frame.result_place
-	eval_release_frame(ev, frame)
-	if flow == .Fail {
+	if eval_block(ev, literal.body) == .Fail {
 		return Eval_Value{}, false
 	}
 	if result_place != nil {
-		result_place^ = place
+		result_place^ = frame.result_place
 	}
-	return result, true
+	return frame.result, true
 }
 
 @(private)
@@ -1795,10 +1785,11 @@ eval_argument_slot :: proc(ev: ^Evaluator, symbol: ^Symbol, index: int, argument
 	return slot, true
 }
 
-// A returned frame's table, `defer` list, and record are the evaluator's own,
+// A popped frame's table, `defer` list, and record are the evaluator's own,
 // which nothing else points at. Its slots stay: a value may still point at one.
 @(private)
-eval_release_frame :: proc(ev: ^Evaluator, frame: ^Eval_Frame) {
+eval_pop_frame :: proc(ev: ^Evaluator, frame: ^Eval_Frame) {
+	pop(&ev.frames)
 	delete(frame.locals)
 	delete(frame.defers)
 	free(frame, ev.alloc)
@@ -1895,6 +1886,14 @@ eval_conversion :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, succ
 		operand = frozen
 	}
 	converted, fits := convert_const(c, operand, v.type, true, ev.alloc)
+	// A vector's lanes are scalars that the result copies out, so both tables
+	// are scratch once it is made, as `unsafe.transmute`'s are.
+	defer if operand.kind == .Aggregate && type_is_simd(c, v.type) {
+		eval_release_tables(ev, operand)
+		if converted.aggregate != operand.aggregate {
+			eval_release_tables(ev, converted)
+		}
+	}
 	if !fits && (operand.kind == .Integer || operand.kind == .Rune) && (type_is_integer(c, v.type) || type_is_rune(c, v.type)) {
 		// design.md "Type conversion": where a run would panic.
 		return {}, eval_fail(

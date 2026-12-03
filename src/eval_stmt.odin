@@ -740,8 +740,7 @@ eval_dispatch :: proc(ev: ^Evaluator, s: ^Stmt_Switch) -> (out: Eval_Value, succ
 			frame = eval_push_frame(ev, INVALID_SYMBOL, s.span) or_return
 		}
 		defer if own_frame {
-			pop(&ev.frames)
-			eval_release_frame(ev, frame)
+			eval_pop_frame(ev, frame)
 		}
 		eval_bind_case_payload(ev, frame, entry, subject, place) or_return
 		return eval_expr(ev, entry.arm)
