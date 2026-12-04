@@ -158,6 +158,9 @@ Type_Info :: struct {
 	mutable:    bool,
 	// Struct fields and enum members, in declaration order.
 	fields:     []Symbol_Id,
+	// An enum's members by representation, once they are resolved: the first
+	// declared where two repeat one, and no symbol for one `_` reserves.
+	enum_members: ^Integer_Map(Symbol_Id),
 	// A union's variants, in declaration order. The index *is* the variant's
 	// identity and its tag — two variants may carry the same payload type — so
 	// variant 0 has tag 0 and there is no nil tag. `variants[i]` is the payload

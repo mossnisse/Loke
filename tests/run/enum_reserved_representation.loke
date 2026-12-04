@@ -1,0 +1,40 @@
+// design.md "Enumerations": `_` in an enum body reserves a representation and
+// declares no variant. It takes a number as a member would, written or counted,
+// and no value, `values()`, `from_int`, switch, or descriptor has it.
+package main;
+
+import "core:fmt";
+
+Code :: enum u8 {
+	Request,
+	_,          // 1, retired
+	Reply,      // 2
+	_ = 9,
+	Error,      // 10
+	_, _,       // each takes its own
+	Last,       // 13
+}
+
+static_assert(Code.values().len() == 4);
+static_assert(u8(Code.Reply) == 2 && u8(Code.Error) == 10 && u8(Code.Last) == 13);
+static_assert(Code.from_int(1) == .none && Code.from_int(9) == .none && Code.from_int(12) == .none);
+static_assert(variants_of(Code).len() == 4);
+
+name :: proc(code: Code) -> string {
+	// Complete: a reserved representation is no case.
+	switch (code) {
+	case .Request: return "request";
+	case .Reply: return "reply";
+	case .Error: return "error";
+	case .Last: return "last";
+	}
+}
+
+main :: proc() {
+	foreach (code in Code.values()) {
+		fmt.println(code, u8(code), name(code));
+	}
+	foreach (n in [4]u8{0, 1, 9, 10}) {
+		fmt.println(Code.from_int(n) == .none);
+	}
+}

@@ -29,12 +29,9 @@ check_static_foreach :: proc(k: ^Checker, s: ^Stmt_Foreach) -> Flow_Info {
 	defer k.expansion_branches = outer_branches
 
 	// Each copy reports the branches it holds. With none, the written body
-	// reports its own, as a copy would.
+	// reports those every copy would.
 	if !expanded || len(elements) == 0 {
-		outer := k.scope
-		k.scope = names
 		report_block_branches(k, s.body)
-		k.scope = outer
 	}
 	if !expanded {
 		return FLOWS
@@ -200,9 +197,8 @@ static_element_text :: proc(c: ^Compiler, value: Const_Value, type: Type_Id) -> 
 
 // design.md "Static `foreach` expansion": the branches of a body no copy is
 // checked from. Loops in the body own their branches, so they are not walked,
-// and neither is a procedure literal, which has its own. A `when` is decided as
-// in a copy, where a condition reading a binding decides nothing, since no copy
-// gives the binding a value.
+// and neither is a procedure literal, which has its own. Nor is a `when`: a
+// copy decides which branch it keeps, and there is none.
 @(private = "file")
 report_block_branches :: proc(k: ^Checker, block: ^Block) {
 	if block != nil {
@@ -248,8 +244,6 @@ report_stmt_branches :: proc(k: ^Checker, stmt: Stmt) {
 		report_expr_branches(k, v.cond)
 		report_block_branches(k, v.then)
 		report_stmt_branches(k, v.otherwise)
-	case ^Stmt_When:
-		report_stmt_branches(k, written_when_arm(k, v))
 	case ^Stmt_Switch:
 		report_stmt_branches(k, v.init)
 		report_expr_branches(k, v.subject)
@@ -258,19 +252,6 @@ report_stmt_branches :: proc(k: ^Checker, stmt: Stmt) {
 			report_stmts_branches(k, arm.stmts)
 		}
 	}
-}
-
-// The arm a `when` of the written body selects, nil for none or when its
-// condition is not decided without a copy.
-@(private = "file")
-written_when_arm :: proc(k: ^Checker, s: ^Stmt_When) -> Stmt {
-	probe := begin_probe(k.c)
-	defer end_probe(k.c, probe)
-	value, decided := check_when_condition(k, clone_expr(k.c, s.cond))
-	if !decided {
-		return nil
-	}
-	return value ? Stmt(s.then) : s.otherwise
 }
 
 // design.md "Static `foreach` expansion": a branch outside every loop of the body,

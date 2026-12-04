@@ -2,7 +2,7 @@
 package lokec
 
 // design.md "Enumerations": an enum's members are named constants that need not be
-// contiguous.
+// contiguous, and `_` reserves a representation without declaring one.
 resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 	backing := TYPE_INT
 	if resolved := resolve_type_reporting(k, value.backing); resolved != INVALID_TYPE {
@@ -22,8 +22,7 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 	}
 
 	members := make([dynamic]Symbol_Id, 0, len(value.fields), k.c.semantic_allocator)
-	// Looked up, not scanned: a generated enum can have thousands of members.
-	seen := new_integer_map(struct {}, len(value.fields), context.temp_allocator)
+	by_value := new_enum_members(k.c, len(value.fields))
 	named := make(map[Identifier_Id]bool, len(value.fields), context.temp_allocator)
 	next := bi_from_i64(k.c, 0)
 	one := bi_from_i64(k.c, 1)
@@ -43,10 +42,10 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 			}
 			named[name] = true
 		}
-		if !integer_set_add(k.c, &seen, discriminant) {
+		field.symbol = new_binding_symbol(k, field.name, .Enum_Member)
+		if !integer_map_add(k.c, by_value, discriminant, field.symbol) {
 			errorf(k.c, field.name.span, "L0380", "enum variants must have distinct integer representations")
 		}
-		field.symbol = new_binding_symbol(k, field.name, .Enum_Member)
 		if symbol := symbol_of(k.c, field.symbol); symbol != nil {
 			symbol.type = type
 			symbol.index = u32(len(members))
@@ -59,7 +58,15 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 	}
 	if info != nil {
 		info.fields = members[:]
+		info.enum_members = by_value
 	}
+}
+
+// Looked up, not scanned: a generated enum can have thousands of members, and
+// a switch, a constant `from_int`, and the evaluator each ask per value.
+@(private = "file")
+new_enum_members :: proc(c: ^Compiler, count: int) -> ^Integer_Map(Symbol_Id) {
+	return new_clone(new_integer_map(Symbol_Id, count, c.semantic_allocator), c.semantic_allocator)
 }
 
 // A member's written value, reported when it is not one the backing type holds.
@@ -86,35 +93,15 @@ enum_member_value :: proc(k: ^Checker, value: Expr, backing: Type_Id) -> (Big_In
 	return folded.integer, true
 }
 
-// An enum's members by value.
-enum_members_by_value :: proc(c: ^Compiler, type: Type_Id) -> Integer_Map(Symbol_Id) {
-	info := underlying_info(c, type)
-	members := new_integer_map(Symbol_Id, len(info.fields), context.temp_allocator)
-	for member in info.fields {
-		symbol := symbol_of(c, member)
-		if symbol != nil && symbol.const_value.kind == .Integer {
-			integer_map_add(c, &members, symbol.const_value.integer, member)
-		}
-	}
-	return members
-}
-
-// The member whose value is `value`, or none: a value the type never admits.
+// The member whose value is `value`, or none: a value the type never admits,
+// a reserved representation included.
 enum_member_by_value :: proc(c: ^Compiler, type: Type_Id, value: Const_Value) -> Symbol_Id {
 	info := underlying_info(c, type)
-	if info == nil || value.kind != .Integer {
+	if info == nil || info.enum_members == nil || value.kind != .Integer {
 		return INVALID_SYMBOL
 	}
-	for member in info.fields {
-		symbol := symbol_of(c, member)
-		if symbol == nil || symbol.const_value.kind != .Integer {
-			continue
-		}
-		if bi_cmp(symbol.const_value.integer, value.integer) == 0 {
-			return member
-		}
-	}
-	return INVALID_SYMBOL
+	member, _ := integer_map_find(c, info.enum_members, value.integer)
+	return member
 }
 
 // An enum the compiler declares, over `int`, numbered in member order.
@@ -127,17 +114,22 @@ synth_enum :: proc(c: ^Compiler, name: string, members: []string) -> Type_Id {
 		signed  = true,
 	})
 	fields := make([]Symbol_Id, len(members), c.semantic_allocator)
+	by_value := new_enum_members(c, len(members))
 	for member, index in members {
+		value := bi_from_i64(c, i64(index))
 		fields[index] = new_symbol(c, Symbol {
 			name        = intern_identifier(c, member),
 			span        = NO_SPAN,
 			kind        = .Enum_Member,
 			type        = type,
 			index       = u32(index),
-			const_value = Const_Value{kind = .Integer, integer = bi_from_i64(c, i64(index))},
+			const_value = Const_Value{kind = .Integer, integer = value},
 		})
+		integer_map_add(c, by_value, value, fields[index])
 	}
-	type_of(c, type).fields = fields
+	info := type_of(c, type)
+	info.fields = fields
+	info.enum_members = by_value
 	return type
 }
 

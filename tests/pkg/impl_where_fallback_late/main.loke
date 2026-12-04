@@ -1,0 +1,19 @@
+package main;
+
+import "core:fmt";
+import "./vendor";
+
+// design.md "where clauses": a member whose bound fails is not part of the
+// instantiation, so a less specialized block's member stands in for it. Here
+// the instances already exist when each block arrives, the general one first,
+// so a more specialized member takes over only once its own bound holds.
+impl vendor.Cell($T, $U) { read :: proc(self) -> int { return 7; } }
+
+impl vendor.Cell($T, int) {
+	read :: proc(self) -> int where size_of(T) == 0 { return 9; }
+}
+
+main :: proc() {
+	// The specialized bound fails, holds, and does not apply.
+	fmt.println(vendor.make_int().read(), vendor.make_empty().read(), vendor.make_bool().read());
+}

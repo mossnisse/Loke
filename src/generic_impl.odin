@@ -227,8 +227,10 @@ Impl_Install :: struct {
 }
 
 // design.md "where clauses": a member a more specialized one supersedes only if
-// that one's bound holds, kept aside until the bound is evaluated. Its symbol is
-// marked superseded meanwhile; `symbol` is cleared once it is settled.
+// that one's bound holds, kept aside until the bound is evaluated: the general
+// member behind a specialized one, or the specialized member of a block that
+// arrived after the general one was installed. Its symbol is marked superseded
+// meanwhile; `symbol` is cleared once it is settled.
 @(private = "file")
 Held_Member :: struct {
 	key:       Impl_Member_Key,
@@ -488,9 +490,9 @@ member_has_instance_bound :: proc(d: ^Decl) -> bool {
 
 // Members of an instantiated block. A name a more specialized block already
 // supplied is left alone, or held while that block's bound is pending; one this
-// block is more specialized than every supplier of is taken over; a crossed one
-// is kept beside the others for a use to find ambiguous (design.md "Generic
-// types": tie-breaker 5).
+// block is more specialized than every supplier of is taken over, once its own
+// bound holds; a crossed one is kept beside the others for a use to find
+// ambiguous (design.md "Generic types": tie-breaker 5).
 @(private = "file")
 declare_instance_impl_members :: proc(k: ^Checker, install: ^Impl_Install, instance: ^Instance) {
 	item := install.clone
@@ -537,6 +539,11 @@ declare_instance_impl_member :: proc(
 		}
 		if verdict == .Lose {
 			return INVALID_SYMBOL
+		}
+		// A block that arrives after the candidates it is more specialized than
+		// takes their place only if its own bound holds, so it waits for that.
+		if verdict == .Join && len(superseded) > 0 && member_has_instance_bound(d) {
+			verdict = .Hold
 		}
 	}
 	if clash := impl_member_clash(k, subject, name.text, name_id, added[:]); clash != "" {

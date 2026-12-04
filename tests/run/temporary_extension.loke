@@ -88,6 +88,25 @@ views :: proc() {
 	fmt.println("end of views", element^.id);
 }
 
+Numbered :: interface($Self: type) {
+	slot number: proc(self) -> int;
+}
+
+impl Tracked {
+	number :: proc(self) -> int { return self.id; }
+	call :: proc(self, add: int) -> int { return self.id + add; }
+}
+
+erased :: proc() {
+	// design.md "Borrowed dynamic interface values": a `dyn` conversion of a
+	// pointer views what the pointer borrows, so the path goes on into it.
+	view := (dyn Numbered)(&Tracked{50});
+	add := (dyn proc(add: int) -> int)(&Tracked{51});
+	fmt.println("erased", view.number(), add(1));
+	view = (dyn Numbered)(&Tracked{53});
+	fmt.println("end of erased", view.number());
+}
+
 Mode :: enum { narrow, wide }
 
 members :: proc() {
@@ -107,4 +126,5 @@ main :: proc() {
 	header();
 	members();
 	views();
+	erased();
 }

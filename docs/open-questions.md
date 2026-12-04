@@ -171,34 +171,6 @@ reproduction before a change.
 
 ## Source review follow-ups (2026-12-03)
 
-- **Discarded enum representations.** Decide whether `_` is rejected in an
-  enum body or reserves a representation. It currently advances implicit
-  numbering and participates in duplicate checks while remaining absent from
-  `values()` and `from_int`. [Enum source review](source-reviews/enums.md#findings).
-- **Enum membership lookups.** A constant `from_int` and its evaluator call
-  scan an enum's members, so one lookup per member of a generated enum is
-  quadratic, while the switch checker builds its own index per switch. Measure
-  before sharing an index across them. [Enum source
-  review](source-reviews/enums.md#findings).
-- **Does a written `dyn` interface conversion extend its temporary?**
-  [Temporaries and procedure
-  boundaries](design.md#temporaries-and-procedure-boundaries) lists a `dyn`
-  view written as `T(v)` among extending paths, so `v := (dyn
-  Show)(&Item{7})` would keep `Item{7}` until the block ends. [Borrowed dynamic
-  interface values](design.md#borrowed-dynamic-interface-values) says a view of
-  a temporary is valid only for its complete expression. The compiler follows
-  the second, so a later use of `v` is `L0513`, while a `dyn proc` conversion
-  extends. Either the interface section names the exception, or the walk treats
-  `(dyn I)(&temp)` as `&temp`. [Temporaries source
-  review](source-reviews/extended_temporaries.md#findings).
-- **Branches in an empty static expansion.** An empty iterable instantiates no
-  body ([Static `foreach` expansion](design.md#static-foreach-expansion)), yet
-  the compiler reports `L0455` for a `break` or `continue` in it, deciding each
-  `when` around one from the header's scope: a condition that reads a binding
-  decides nothing, and one that reads a name the body shadows reads the outer
-  declaration. Should a body that is never instantiated report every branch
-  outside a `when`, or none at all? [Expansion source
-  review](source-reviews/expand.md#confirmed-specification-gaps).
 - **Generic and alias bookkeeping costs.** Alias head lookup clones each body
   before it knows it binds one, the alias declaration checks rescan all binding
   uses per name, and inference rebuilds a signature's `$` names per contextual
@@ -206,20 +178,11 @@ reproduction before a change.
   before changing them. [Generic source
   review](source-reviews/generic.md#simplification-and-structure), [alias
   source review](source-reviews/generic_alias.md#findings).
-- **Late generic member fallback.** A more specialized method whose `where`
-  bound fails now leaves the general method in place when the blocks are
-  installed together on a new instance. Check whether a more specialized
-  `impl` block installed after an instance already exists can still replace
-  the general member before its bound is evaluated. [Generic implementation
-  review](source-reviews/generic_impl.md#p2-a-failed-specialized-method-bound-hides-a-viable-general-method).
-- **Divergent drop hooks.** Decide whether `hook(drop)` may declare `-> !`.
-  A concrete record accepts it; a generic record with an inferred receiver
-  reports `L0488`. Measure repeated conversion-hook scans before adding an
-  index. [Hook validation
-  review](source-reviews/hook_validation.md#open-question-and-simplifications).
 - **Measurements before indexing.** Measure before changing these: queue
   rescans of `impl` blocks on generated packages ([implementation block
-  review](source-reviews/impl.md#simplification-and-structure)); indexing
+  review](source-reviews/impl.md#simplification-and-structure)); the scan of a
+  type's members for each conversion hook's duplicate check ([hook validation
+  review](source-reviews/hook_validation.md#open-question-and-simplifications)); indexing
   unchanged source text during incremental discovery ([incremental checking
   review](source-reviews/incremental.md#p3-avoid-indexing-unchanged-source-text-in-the-discovery-probe));
   offset rows retained by failed layout probes ([layout

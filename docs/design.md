@@ -2744,6 +2744,22 @@ automatically incremented values. An enum with no variants is uninhabited.
 Suit :: enum u8 { Clubs, Diamonds, Hearts, Spades } // Suit is 8 bits
 ```
 
+A member written `_` reserves a representation and declares no variant. It
+takes a number as a variant would, written or counted, and no variant may
+repeat it; it must fit the backing type. Nothing names it: `values()`,
+`from_int`, a `switch`, and reflection see only the variants, and an enum whose
+0 is reserved has no zero value. It retires a number a wire format once used:
+
+```loke
+Opcode :: enum u8 {
+	Read,    // 0
+	_,       // 1 was `Lock`, and stays unused
+	Write,   // 2
+}
+
+assert(Opcode.from_int(1) == .none);
+```
+
 Enum members are named constants, not numbers with a name: they may have holes,
 so `Http_Status.Ok + Http_Status.Created` need not be a member of `Http_Status`,
 and arithmetic and bitwise operators are not defined on them. Enums are
@@ -4257,6 +4273,9 @@ with `hook(copy)` or `hook(drop)`, whose signatures are fixed:
 - `hook(drop)`: `proc(self: inout T)`
 - `hook(copy)`: `proc(self, allocator: Allocator) -> Result(T, Allocator_Error)`
 
+A drop hook returns: one declared [`-> !`](#diverging-procedures) is an error,
+since the record's fields are dropped after it.
+
 The language calls a hook where nothing checks a call, so its parameters carry
 none of the attributes that are part of a procedure type and that a call checks:
 `@(allocator_reset)`, `@(cross_thread)`, and `@(concurrent_regions)`.
@@ -4871,7 +4890,10 @@ viewer.bump();                 // ERROR: `bump` mutates its subject, so it needs
 
 The conversion allocates nothing and copies no value. The `dyn` view borrows the
 pointed-to source and follows the same lifetime rules as a slice. A view of a
-temporary is valid only for that complete expression.
+temporary is valid only for that complete expression, unless a local's value
+[extends the temporary](#temporaries-and-procedure-boundaries):
+`shape := (dyn Drawable)(&Circle{r = 2});` keeps the circle until the block
+ends, as `&Circle{r = 2}` alone does.
 
 A slot call through a view is checked as a call of the slot's signature, with
 its parameter modes, reset effects, escape levels, and thread checks, since
@@ -6416,10 +6438,13 @@ parsed once but checked after substitution, and an empty iterable instantiates
 no body. Diagnostics inside an expansion must show the element and its source
 descriptor or index.
 
-`break` and `continue` cannot target a static expansion. Ordinary runtime loops
-inside its body may use them normally. Static `foreach` is a statement inside a
-procedure; it does not synthesize identifiers or declarations at file scope, and
-does not expose tokens or an abstract syntax tree to compile-time code.
+`break` and `continue` cannot target a static expansion. One outside every
+[`when`](#when-statement) of the body is an error whatever the iterable holds.
+One in a `when` branch is an error in each expansion that selects the branch,
+and so in none over an empty iterable. Ordinary runtime loops inside its body
+may use them normally. Static `foreach` is a statement inside a procedure; it
+does not synthesize identifiers or declarations at file scope, and does not
+expose tokens or an abstract syntax tree to compile-time code.
 
 #### Reverse iteration
 
@@ -8332,8 +8357,10 @@ starts at the value the local receives and goes on through:
 - slicing an array, string, or dynamic array, which borrows the operand, and
   reslicing a view, which goes on into the view;
 - an implicit conversion to a view, or that conversion written as `T(v)`: a
-  `string_view` or `[]T` of an owner, the `^T` of a box, or a `dyn` or `dyn proc`
-  view, each of which borrows the converted value;
+  `string_view` or `[]T` of an owner, the `^T` of a box, or a `dyn proc` view
+  of a capture value, each of which borrows the converted value;
+- a `dyn` or `dyn proc` conversion of a pointer, which views what the pointer
+  borrows, so the path goes on into the pointer;
 - a field, an element, or a box's payload, which is part of the temporary
   holding it.
 

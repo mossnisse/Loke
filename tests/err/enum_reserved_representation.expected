@@ -1,0 +1,19 @@
+L0380
+@6:25
+enum variants must have distinct integer representations
+
+L0380
+@7:24
+enum variants must have distinct integer representations
+
+L0352
+@8:32
+enum member representation does not fit `u8`
+
+L0424
+@13:18
+`No_Zero` has no zero value
+
+L0408
+@14:11
+`No_Zero` has no member `_`

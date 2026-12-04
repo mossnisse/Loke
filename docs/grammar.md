@@ -378,7 +378,8 @@ A `Where_Clause` expression is a compile-time boolean (see
 [design.md](design.md#where-clauses)) and may not have a `Composite_Literal` at
 its top level (see [Resolved ambiguities](#resolved-ambiguities)).
 
-A field named `_` is an unnamed padding field. A `Type_Definition` parses
+A field named `_` is an unnamed padding field, and an `Enum_Field` named `_`
+[reserves its representation](design.md#enumerations). A `Type_Definition` parses
 wherever a `Type` does, but [design.md](design.md#structs) accepts one only as
 the value of a `Constant_Decl`, parentheses included; a nested record is written
 as a `Record_Type`. Its attributes are the declaration's.

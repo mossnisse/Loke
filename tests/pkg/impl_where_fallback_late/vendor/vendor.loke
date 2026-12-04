@@ -1,0 +1,9 @@
+@(public) package vendor;
+
+Empty :: struct {}
+Cell :: struct($T, $U: type) { x: T }
+
+// These instances exist before an importing package's blocks are declared.
+make_int :: proc() -> Cell(int, int) { return Cell(int, int){1}; }
+make_empty :: proc() -> Cell(Empty, int) { return Cell(Empty, int){Empty{}}; }
+make_bool :: proc() -> Cell(bool, bool) { return Cell(bool, bool){true}; }

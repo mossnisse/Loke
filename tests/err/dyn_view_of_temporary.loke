@@ -1,0 +1,27 @@
+package main; import "core:fmt";
+
+// design.md "Borrowed dynamic interface values" and design.md "Temporaries and
+// procedure boundaries": a `dyn` view of a temporary ends with its complete
+// expression unless a local's value extends it. A call ends the extending
+// path, and a field keeps no temporary.
+
+Show :: interface($Self: type) { slot show: proc(self) -> int; }
+Item :: struct { n: int }
+impl Item { show :: proc(self) -> int { return self.n; } }
+Holder :: struct { view: dyn Show }
+
+pass :: proc(view: dyn Show) -> dyn Show { return view; }
+
+main :: proc() {
+	// A local's value: extended, so this one is fine.
+	kept := (dyn Show)(&Item{6});
+	fmt.println(kept.show());
+
+	through := pass((dyn Show)(&Item{7}));
+	fmt.println(through.show());
+
+	item := Item{1};
+	holder := Holder{(dyn Show)(&item)};
+	holder.view = (dyn Show)(&Item{8});
+	fmt.println(holder.view.show());
+}

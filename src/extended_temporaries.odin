@@ -63,7 +63,9 @@ mark_extending_path :: proc(c: ^Compiler, value: Expr) {
 // `&mut`, and slicing borrow their operand, and reslicing a view borrows what
 // the view does, so the path goes on through it. Calls end it, except an
 // explicit view or `dyn proc` conversion, which is the implicit one written out
-// (design.md "Borrowed callable views").
+// (design.md "Borrowed callable views"), and a `dyn` conversion of a pointer,
+// which views what the pointer borrows (design.md "Borrowed dynamic interface
+// values").
 @(private = "file")
 mark_borrows_of :: proc(c: ^Compiler, value: Expr) {
 	if operand, viewing := explicit_view_operand(value); viewing {
@@ -71,6 +73,10 @@ mark_borrows_of :: proc(c: ^Compiler, value: Expr) {
 		return
 	}
 	#partial switch v in value {
+	case ^Expr_Call:
+		if _, erasing := v.operation.(Call_Dyn_Conversion); erasing && len(v.bound) == 1 && v.bound[0] != nil {
+			mark_extending_path(c, v.bound[0])
+		}
 	case ^Expr_Unary:
 		if v.op == .Amp {
 			mark_borrowed_temporary(c, v.operand)

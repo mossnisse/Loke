@@ -1,0 +1,20 @@
+// design.md "Lifecycle hooks and resource types": a drop hook's signature is
+// fixed and has no `-> !`, on a concrete record or a generic one: the fields
+// are dropped after the hook returns.
+package main;
+
+@(move_only) Plain :: struct { n: int }
+impl Plain {
+	release :: hook(drop) proc(self: inout Plain) -> ! { panic("drop"); }
+}
+
+@(move_only) Generic :: struct($T: type) { n: T }
+impl Generic($T) {
+	release :: hook(drop) proc(self: inout) -> ! { panic("drop"); }
+}
+
+main :: proc() {
+	plain := Plain{1};
+	generic := Generic(int){2};
+	_, _ = plain.n, generic.n;
+}

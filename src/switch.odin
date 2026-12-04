@@ -65,9 +65,6 @@ check_switch :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 		others   = make([dynamic]Const_Value, 0, 8, context.temp_allocator),
 		covered  = make(map[Symbol_Id]bool, 0, context.temp_allocator),
 	}
-	if type_is_enum(k.c, subject) {
-		cases.members = enum_members_by_value(k.c, subject)
-	}
 	has_default := check_default_cases(k, s)
 	flow := Flow_Info{}
 	for &entry in s.cases {
@@ -105,14 +102,12 @@ report_uncovered :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id, code: s
 }
 
 // What a value switch's cases have named. A generated switch can have thousands,
-// so an integer's repeat, and the enum member it covers, are looked up.
+// so an integer's repeat is looked up, as the enum member it covers is.
 @(private = "file")
 Case_Values :: struct {
 	integers: Integer_Set,
 	others:   [dynamic]Const_Value,
 	covered:  map[Symbol_Id]bool,
-	// An enum subject's members by value; empty for any other subject.
-	members:  Integer_Map(Symbol_Id),
 }
 
 @(private = "file")
@@ -149,8 +144,8 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 		errorf(k.c, expr_span(value), "L0367", "this value is already covered by an earlier case")
 		return
 	}
-	if base.const_value.kind == .Integer {
-		if member, found := integer_map_find(k.c, &cases.members, base.const_value.integer); found {
+	if type_is_enum(k.c, subject) {
+		if member := enum_member_by_value(k.c, subject, base.const_value); member != INVALID_SYMBOL {
 			cases.covered[member] = true
 		}
 	}

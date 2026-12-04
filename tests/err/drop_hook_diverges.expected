@@ -1,0 +1,7 @@
+L0488
+@8:2
+`drop` has a fixed signature for `Plain`: `proc(self: inout T)`
+
+L0488
+@13:2
+`drop` has a fixed signature for `Generic`: `proc(self: inout T)`

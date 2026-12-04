@@ -1,0 +1,16 @@
+// design.md "Enumerations": a reserved representation is taken, so no member
+// repeats it and it must fit the backing type; it is no variant, so nothing
+// names it, and an enum whose 0 is reserved has no zero value.
+package main;
+
+Reused :: enum { _ = 5, A = 5 }
+Twice :: enum { _ = 3, _ = 3 }
+Overflow :: enum u8 { A = 255, _ }
+No_Zero :: enum { _, A }
+
+main :: proc() {
+	_ = Reused.A; _ = Overflow.A;
+	zero: No_Zero = {};
+	named := No_Zero._;
+	_, _ = zero, named;
+}

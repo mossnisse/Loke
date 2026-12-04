@@ -391,6 +391,17 @@ checklist.
   case .none:
   }
   ```
+- A `hook(drop)` declared `-> !` is `L0488` on any record
+  ([Lifecycle hooks and resource types](docs/design.md#lifecycle-hooks-and-resource-types)). A
+  concrete record accepted one, while a generic record with an inferred receiver already
+  reported it; the fields are dropped after the hook returns, so one that never returns drops
+  none. Upgrade by removing `-> !`, and where the hook guards a value that must be consumed,
+  panic only for one that was not:
+
+  ```
+  release :: hook(drop) proc(self: inout Job) -> ! { panic("unfinished"); }                 // before
+  release :: hook(drop) proc(self: inout Job) { if (!self.done) { panic("unfinished"); } }  // after
+  ```
 
 ### Added
 
@@ -546,9 +557,23 @@ checklist.
   Only an `Access_Error` carried one, so a reader that found a value well formed but wrong, such
   as a name another entry already has, had no place to report; `json.position` turns it into a
   line and column.
+- An enum member written `_` reserves a representation and declares no variant
+  ([Enumerations](docs/design.md#enumerations)): it takes a number as a variant would, no
+  variant may repeat it, and `values()`, `from_int`, a `switch`, and reflection leave it out,
+  so `enum u8 { Read, _, Write }` retires 1. The compiler already treated one so; it is now
+  specified and tested.
 
 ### Changed
 
+- A constant `Enum.from_int`, the evaluator's, and a `switch` over an enum find a member by
+  its representation in one index built with the enum; the first two scanned the members and
+  each switch built an index of its own. An enum of 16,000 members with a constant lookup of
+  each compiles in 0.4 s, from 7 s.
+- A `break` or `continue` in a `when` branch of a static `foreach` over an empty iterable is no
+  longer reported ([Static `foreach` expansion](docs/design.md#static-foreach-expansion)): an
+  expansion that selects the branch reports it, and there is none. The condition was decided
+  from the header's scope, which read an outer declaration for a name the body declares
+  again. One outside every `when` is still `L0455` whatever the iterable holds.
 - A `thread.Channel` notifies one waiting receiver for an item sent and one waiting sender for
   an item taken, and a `thread.Pool` one idle worker for a task spawned
   ([Channels](docs/standard-library.md#channels), [Pools](docs/standard-library.md#pools)).
@@ -950,6 +975,17 @@ checklist.
 
 ### Fixed
 
+- A local whose value is a `dyn` conversion of a pointer to a temporary keeps the temporary
+  until its block ends, as `&` alone does
+  ([Temporaries and procedure boundaries](docs/design.md#temporaries-and-procedure-boundaries)):
+  `view := (dyn Show)(&Item{7});` and a `dyn proc` made from `&Item{7}` were `L0513` at the
+  next use. [Borrowed dynamic interface values](docs/design.md#borrowed-dynamic-interface-values)
+  said such a view lasted only its expression, and now defers to the one rule.
+- A more specialized `impl` block declared after an instance exists, as an extension's blocks
+  are for the instances another package made, no longer removes the general member when its
+  own `where` bound fails for that instance ([`where` clauses](docs/design.md#where-clauses)).
+  `impl vendor.Cell($T, int) { read :: proc(self) -> int where size_of(T) == 0 ... }` left
+  `Cell(int, int)` with no `read` (`L0363`), though `impl vendor.Cell($T, $U)` declares one.
 - A `move` parameter written after a bare `self`, as in `proc(self, error: move E)`, no longer
   changes how the receiver is taken ([Receiver forms](docs/design.md#receiver-forms)). The
   method dropped its by-value receiver as though it had been moved in, while the caller still

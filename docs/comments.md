@@ -170,6 +170,16 @@ existing local working as it did. The cost is that a managed
 temporary bound this way drops at the end of the block rather than of its
 statement, the drop a named local would have had.
 
+A `dyn` conversion of a pointer is on the path though it is written as a call.
+`(dyn Show)(&Item{7})` adds a witness to the pointer and borrows nothing of
+its own, so ending the path there would make the erased spelling of
+`p := &Item{7}` the one that fails on its next line, and the reader sees the
+`&` in the statement either way. The specification once answered both ways:
+[Borrowed dynamic interface values](design.md#borrowed-dynamic-interface-values)
+gave a view of a temporary its expression only, while the list of extending
+paths named the conversion. The compiler followed the first, for `dyn I` and
+for a `dyn proc` made from a pointer.
+
 ### Threads the language can start
 
 `core:thread` moves an argument into a new thread and checks its borrows with
@@ -1010,6 +1020,19 @@ protect nothing. The rule matches the
 [zero value](design.md#types-with-no-zero-value), which an empty array keeps even
 when `T` has none.
 
+### A drop hook returns
+
+A `hook(drop)` declared `-> !` was accepted on a concrete record and rejected
+on a generic one, since [divergence belongs to the
+declaration](design.md#diverging-procedures) and the two checks read the
+resolved type and the written signature. It is rejected on both. The fields
+are dropped after the hook returns, so one that never returns drops none of
+them, and no value of the type could be dropped without ending the program or
+panicking, which [during unwinding](design.md#panic-during-unwinding) aborts.
+A type that must be consumed by a named operation is served by a hook that
+checks a flag and panics only for a value that was not consumed, which is an
+ordinary hook that can return.
+
 ### A body-local record's hooks come before their block
 
 A [hook belongs to its record wherever its block is
@@ -1119,6 +1142,23 @@ A procedure group's generic member is an ordinary procedure too, so its
 instances are checked against the group's operator only where an operator use
 selects one: `Value(int) + Value(int)` must take that shape, while a direct
 call of the member with some other instance need not.
+
+### A `when` in a static expansion that is never instantiated
+
+[`break` and `continue` cannot target a static
+expansion](design.md#static-foreach-expansion), and each copy of the body
+reports the ones it holds. Over an empty iterable there is no copy, and the
+written body is walked instead, so that a stray branch is reported before the
+iterable gains its first element. That walk skips every `when`. It once decided
+each from the header's scope, which reported `when (true) { break; }`, but
+decided nothing for a condition that read a binding, and read the outer
+declaration for a name the body declared again before the `when`: an
+approximation of a copy that could report a branch no copy would select.
+Reporting nothing at all would have matched "an empty iterable instantiates no
+body" more literally, but a branch outside every `when` is wrong in every copy
+there could be, as the header's names and its destructuring pattern are, which
+are checked over an empty iterable too. A branch in a `when` is wrong only in
+the copies that select it, and with no copies that is none.
 
 ### One language at compile time
 
@@ -3075,6 +3115,19 @@ Enums are closed sets, allowing exhaustive control flow to guarantee a matching
 arm. `Enum.from_int` validates membership and returns an `Option`; foreign or
 wire values remain integers until validated. An enum without a zero member has
 no zero value.
+
+A member written `_` [reserves a representation](design.md#enumerations). The
+compiler already numbered past one and kept its number from being repeated,
+while `values()` and `from_int` left it out; what was undecided was whether
+that was a rule or an accident of `_` binding no name. It is the rule `_` has
+everywhere else: it stands [wherever a name is bound](grammar.md#identifiers),
+and in a record it is a padding field, storage kept under no name. Rejecting it
+would make an enum body the one binding position that refuses the discard. It
+also says something an explicit value on the next member does not. `Write = 2`
+leaves a hole, and a later edit may fill the hole with a new member, whose
+number an old peer still reads as the retired one; `_` between the two keeps
+the number taken, as a `reserved` field number does in a Protocol Buffers
+message. The closed set is unchanged, since a reservation is no variant.
 
 Payloadless union variants use bare names. A type name cannot accidentally become
 a payloadless variant, so Odin-style `union { int, string }` is diagnosed instead

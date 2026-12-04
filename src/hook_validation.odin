@@ -178,7 +178,9 @@ require_hook_shape :: proc(k: ^Checker, sym: ^Symbol, subject: Type_Id) -> bool 
 	info := underlying_info(k.c, sym.proc_type)
 	ok := info != nil && sym.has_receiver && len(sym.params) > 0 && sym.params[0] == subject
 	if sym.hook == .Drop {
-		ok = ok && sym.receiver == .Inout && len(sym.params) == 1 && sym.result == INVALID_TYPE
+		// `-> !` leaves no result type either, and is not the fixed signature: the
+		// fields are dropped after the hook returns.
+		ok = ok && sym.receiver == .Inout && len(sym.params) == 1 && sym.result == INVALID_TYPE && !sym.diverges
 	} else {
 		// The generated `try_clone` passes its allocator on by value.
 		ok = ok && (sym.receiver == .Borrow || sym.receiver == .Value) && len(sym.params) == 2 && sym.params[1] == TYPE_ALLOCATOR &&
