@@ -68,8 +68,8 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 			prov_seed_parameter_region(graph, id, sym, index)
 			// A `move` parameter is dropped when the body returns; callers see
 			// that write through this body's effect, and its release frees in
-			// the argument's region.
-			if parameter.mode == .Move {
+			// the argument's region. A split receiver is not its group's mode.
+			if sym.mode == .Move {
 				prov_scope_drop_effects(graph, id, sym.span)
 				// A provider moved in is this body's to end, as a local's is: what it
 				// backs must end first. Its own parents are still the argument's.

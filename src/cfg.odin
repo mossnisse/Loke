@@ -652,11 +652,10 @@ track_move_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 		return
 	}
 	for parameter in literal.signature.params {
-		if parameter.mode != .Move {
-			continue
-		}
 		for id in parameter.symbols {
-			if sym := symbol_of(graph.k.c, id); sym != nil {
+			// The symbol's mode, not the group's: in `proc(self, error: move E)` the
+			// `move` belongs to `error`, and the caller still owns `self`.
+			if sym := symbol_of(graph.k.c, id); sym != nil && sym.mode == .Move {
 				slot := track_local(graph, id, sym)
 				graph.tracked[slot].live_on_entry = true
 			}

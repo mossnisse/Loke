@@ -944,6 +944,13 @@ checklist.
 
 ### Fixed
 
+- A `move` parameter written after a bare `self`, as in `proc(self, error: move E)`, no longer
+  changes how the receiver is taken ([Receiver forms](docs/design.md#receiver-forms)). The
+  method dropped its by-value receiver as though it had been moved in, while the caller still
+  owned it: a temporary receiver with a managed field, such as the mapper of
+  `fails() or_return mapping(text)` ([The failure operand](docs/design.md#the-failure-operand)),
+  was released twice and corrupted the heap. A generic member so written,
+  `proc(self, extra: move $U)`, could be called only as `move(x).member(...)` (`L0501`).
 - Compile-time evaluation gives a named constant the one backing object its uses share at run
   time ([Materialization](docs/design.md#materialization)): `&C`, `&C[i]`, `&C.field`, and a
   borrowing `foreach` over `C` were `L0341`, and two slices of `C`, two `self: ^` receivers, or

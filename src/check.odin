@@ -1158,9 +1158,13 @@ mark_template_receiver :: proc(k: ^Checker, d: ^Decl) {
 	}
 	if sym := symbol_of(k.c, d.symbols[0]); sym != nil {
 		sym.has_receiver = true
-		sym.receiver = first.mode
-		if _, pointer := first.type.(^Type_Pointer); pointer && first.mode == .Value {
-			sym.receiver = .Borrow
+		// In `proc(self, extra: move $U)` the mode and the type are `extra`'s, and
+		// the receiver is taken by value.
+		_, pointer := first.type.(^Type_Pointer)
+		switch {
+		case parameter_splits_receiver(first, 0): sym.receiver = .Value
+		case pointer && first.mode == .Value:     sym.receiver = .Borrow
+		case:                                     sym.receiver = first.mode
 		}
 	}
 }

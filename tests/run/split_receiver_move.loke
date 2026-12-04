@@ -1,0 +1,44 @@
+package main; import "core:fmt";
+
+// In `proc(self, error: move E)` the `move` is `error`'s: the receiver is taken
+// by value, so the caller still owns it and drops it once.
+
+drops: int;
+Owner :: struct { id: int }
+impl Owner {
+	copy_owned :: hook(copy) proc(self, allocator: Allocator) -> Result(Owner, Allocator_Error) {
+		return .ok(Owner{self.id});
+	}
+	release :: hook(drop) proc(self: inout Owner) { if (self.id != 0) { drops += 1; } }
+
+	take :: proc(self, n: move int) -> int { return self.id + n; }
+	take_any :: proc(self, extra: move $U) -> int { return self.id; }
+	call :: proc(self, failure: move Failure) -> int { return self.id + failure.offset; }
+}
+
+Failure :: struct { offset: int }
+
+make :: proc() -> Owner { return Owner{7}; }
+fails :: proc() -> Result(int, Failure) { return .err(Failure{offset = 1}); }
+
+// The receiver is the temporary mapper `or_return` calls.
+attempt :: proc() -> Result(int, int) {
+	_ = fails() or_return make();
+	return .ok(0);
+}
+
+main :: proc() {
+	fmt.println(make().take(1), drops);
+	{
+		kept := make();
+		fmt.println(kept.take(2), kept.take(3), drops);
+		// A generic member reads its receiver's mode the same way, so a place
+		// needs no `move`.
+		fmt.println(kept.take_any(4), kept.take_any("text"), drops);
+	}
+	fmt.println(drops);
+	switch (attempt()) {
+	case .ok(_):  fmt.println("ok");
+	case .err(e): fmt.println(e, drops);
+	}
+}
