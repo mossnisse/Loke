@@ -1,0 +1,21 @@
+package main;
+
+import "./vendor";
+
+// A specialized block that arrives after the instances exist changes what a
+// name already looked up means only if its member's bound fails. `use_read`
+// is written first, so its bound finds the general `read`; the specialized
+// one then holds for `Cell(u8, int)`, where the bound has already called the
+// other.
+impl vendor.Cell($T, $U) {
+	read :: proc(self) -> int { return 7; }
+}
+
+impl vendor.Cell($T, int) {
+	use_read :: proc(self) -> int where vendor.make().read() == 7 { return 11; }
+	read :: proc(self) -> int where size_of(T) == 1 { return 9; }
+}
+
+main :: proc() {
+	_ = vendor.other().read();
+}

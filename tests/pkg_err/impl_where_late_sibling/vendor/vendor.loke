@@ -1,0 +1,6 @@
+@(public) package vendor;
+
+Cell :: struct($T, $U: type) {}
+
+// This instance exists before an importing package's blocks are declared.
+make :: proc() -> Cell(u8, int) { return {}; }

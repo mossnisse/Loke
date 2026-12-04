@@ -1,0 +1,22 @@
+package main;
+
+import "core:fmt";
+import "./vendor";
+
+// design.md "where clauses": a member whose bound fails is not part of the
+// instantiation. `use_read` is written first, so its bound looks `read` up
+// before the specialized `read` is settled on the instances, which existed
+// when the block arrived. That `read` fails its bound on both, so the name
+// keeps the meaning the bound found and nothing conflicts.
+impl vendor.Cell($T, $U) {
+	read :: proc(self) -> int { return 7; }
+}
+
+impl vendor.Cell($T, int) {
+	use_read :: proc(self) -> int where vendor.make().read() == 7 { return 11; }
+	read :: proc(self) -> int where size_of(T) == 3 { return 9; }
+}
+
+main :: proc() {
+	fmt.println(vendor.make().read(), vendor.make().use_read(), vendor.other().use_read());
+}

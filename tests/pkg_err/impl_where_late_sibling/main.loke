@@ -1,0 +1,20 @@
+package main;
+
+import "./vendor";
+
+// design.md "where clauses": the specialized `read` holds for `Cell(u8, int)`,
+// so a sibling's bound after it calls that one, though the instance had only
+// the general `read` when the block arrived.
+impl vendor.Cell($T, $U) {
+	read :: proc(self) -> int { return 7; }
+}
+
+impl vendor.Cell($T, int) {
+	read :: proc(self) -> int where size_of(T) == 1 { return 9; }
+	use_read :: proc(self) -> int where vendor.make().read() == 7 { return 11; }
+}
+
+main :: proc() {
+	assert(vendor.make().read() == 9);
+	_ = vendor.make().use_read();
+}

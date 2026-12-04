@@ -986,6 +986,8 @@ checklist.
   own `where` bound fails for that instance ([`where` clauses](docs/design.md#where-clauses)).
   `impl vendor.Cell($T, int) { read :: proc(self) -> int where size_of(T) == 0 ... }` left
   `Cell(int, int)` with no `read` (`L0363`), though `impl vendor.Cell($T, $U)` declares one.
+  Nor is such a member `L0409`, "declared after the type was first used", where its bound
+  fails: the name keeps the meaning the use found.
 - A `move` parameter written after a bare `self`, as in `proc(self, error: move E)`, no longer
   changes how the receiver is taken ([Receiver forms](docs/design.md#receiver-forms)). The
   method dropped its by-value receiver as though it had been moved in, while the caller still

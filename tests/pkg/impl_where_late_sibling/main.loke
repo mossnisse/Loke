@@ -1,0 +1,23 @@
+package main;
+
+import "core:fmt";
+import "./vendor";
+
+// design.md "where clauses": a member whose bound holds is part of the
+// instantiation. The instances exist when each block arrives, so the
+// specialized `read` waits for its own bound before it takes the general
+// one's place. It has done so on every instance by the time a sibling after it
+// asks: `use_read`'s bound on `Cell(int, int)` calls the `read` of
+// `Cell(u8, int)`, which the block reaches second.
+impl vendor.Cell($T, $U) {
+	read :: proc(self) -> int { return 7; }
+}
+
+impl vendor.Cell($T, int) {
+	read :: proc(self) -> int where size_of(T) == 1 { return 9; }
+	use_read :: proc(self) -> int where vendor.make().read() == 9 { return 11; }
+}
+
+main :: proc() {
+	fmt.println(vendor.make().read(), vendor.make().use_read(), vendor.other().read(), vendor.other().use_read());
+}
