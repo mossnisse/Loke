@@ -1,7 +1,8 @@
 package main; import "core:fmt";
 
-// In `proc(self, error: move E)` the `move` is `error`'s: the receiver is taken
-// by value, so the caller still owns it and drops it once.
+// In `proc(self, taken: move Owner)` the `move` is `taken`'s: the receiver is
+// taken by value, so the caller still owns it and drops it once, and the
+// method drops what was moved in, once.
 
 drops: int;
 Owner :: struct { id: int }
@@ -11,30 +12,33 @@ impl Owner {
 	}
 	release :: hook(drop) proc(self: inout Owner) { if (self.id != 0) { drops += 1; } }
 
-	take :: proc(self, n: move int) -> int { return self.id + n; }
+	take :: proc(self, taken: move Owner) -> int { return self.id + taken.id; }
 	take_any :: proc(self, extra: move $U) -> int { return self.id; }
-	call :: proc(self, failure: move Failure) -> int { return self.id + failure.offset; }
+	call :: proc(self, failure: move Failure) -> int { return self.id + failure.owner.id; }
 }
 
-Failure :: struct { offset: int }
+Failure :: struct { owner: Owner }
 
 make :: proc() -> Owner { return Owner{7}; }
-fails :: proc() -> Result(int, Failure) { return .err(Failure{offset = 1}); }
+fails :: proc() -> Result(int, Failure) { return .err(Failure{owner = make()}); }
 
-// The receiver is the temporary mapper `or_return` calls.
+// The receiver is the temporary mapper `or_return` calls, and the error is
+// moved into it.
 attempt :: proc() -> Result(int, int) {
 	_ = fails() or_return make();
 	return .ok(0);
 }
 
 main :: proc() {
-	fmt.println(make().take(1), drops);
+	// Two drops a call: the temporary receiver's and the moved argument's.
+	fmt.println(make().take(make()), drops);
 	{
 		kept := make();
-		fmt.println(kept.take(2), kept.take(3), drops);
+		// One a call: the receiver stays the caller's.
+		fmt.println(kept.take(make()), kept.take(make()), drops);
 		// A generic member reads its receiver's mode the same way, so a place
 		// needs no `move`.
-		fmt.println(kept.take_any(4), kept.take_any("text"), drops);
+		fmt.println(kept.take_any(make()), kept.take_any("text"), drops);
 	}
 	fmt.println(drops);
 	switch (attempt()) {
