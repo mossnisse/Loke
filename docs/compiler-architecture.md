@@ -398,8 +398,11 @@ already typed AST with bounded frames, mutation, and calls;
 and `defer`. A member the compiler writes has no body to interpret, so
 `eval_iteration.odin` runs the iteration ones by the shapes the backend emits
 them in: adapter views, the iterators `indexed()` and `copied()` wrap, and the
-cursors of arrays, slices, ranges, and text. Map traversals stay refused, since
-their order is unspecified. Aggregate assignment deep-copies, except that slices share elements
+cursors of arrays, slices, ranges, and text. A map's view or cursor can be made,
+but no step of one runs, since the order is unspecified. A borrow of a named
+constant names one slot per constant for the evaluation, as its uses share one
+materialized object at run time, and a produced value that is reached into is a
+temporary slot of its own. Aggregate assignment deep-copies, except that slices share elements
 and pointers share targets. `eval_memory.odin` charges each block to the memory
 limit until it is released and reuses released blocks by size class. Returned
 frames, assignment scratch, and integer temporaries are released; a value is

@@ -3,12 +3,16 @@ package main; import "core:fmt";
 // Where compile-time `foreach` stops (design.md "Maps", "Compile-time procedure
 // evaluation"). A user iterator's `iter` and `next` run, and so do the members
 // the compiler writes (see run/eval_user_iterator, run/eval_builtin_iterators),
-// but a map's order is unspecified, so no traversal of one runs: not a view of
-// it, and not an adapter over it, peeled into the loop or walked as a value.
-// Each is refused by that reason rather than the general one.
+// but a map's order is unspecified, so no traversal of one advances: not a view
+// of it, not an adapter over it or over its view, peeled into the loop or walked
+// as a value, and not a cursor stepped by name. Each is refused by that reason
+// rather than the general one. Making the view or the cursor asks nothing of the
+// order (see run/eval_builtin_iterators).
 KEYS :: keys();
 NUMBERED :: numbered();
 COPIED :: copied();
+COPIED_KEYS :: copied_keys();
+STEPPED :: stepped();
 
 keys :: proc() -> int {
 	m := map[int]int{1 = 2};
@@ -31,6 +35,22 @@ copied :: proc() -> int {
 	return total;
 }
 
+copied_keys :: proc() -> int {
+	m := map[int]int{1 = 2};
+	total := 0;
+	foreach (k in m.keys().copied()) { total += k; }
+	return total;
+}
+
+stepped :: proc() -> int {
+	m := map[int]int{1 = 2};
+	it := m.iter();
+	switch (it.next()) {
+	case .some(entry): return entry.key^;
+	case .none: return 0;
+	}
+}
+
 main :: proc() {
-	fmt.println(KEYS, NUMBERED, COPIED);
+	fmt.println(KEYS, NUMBERED, COPIED, COPIED_KEYS, STEPPED);
 }

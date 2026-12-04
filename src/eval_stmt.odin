@@ -441,9 +441,12 @@ eval_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 
 	case .Array, .Slice, .Dynamic:
 		// A `&mut` loop needs the container's own storage, and so does a
-		// borrowed binding over a place (design.md "Borrowing iteration"). A
-		// slice is a view of that storage, whichever expression made it.
-		if s.kind != .Slice && (foreach_is_place_loop(s) || s.borrows && eval_frame_place(ev, s.iterable)) {
+		// borrowed binding over a place or a named constant, which is
+		// materialized for it (design.md "Borrowing iteration"). A slice is a
+		// view of that storage, whichever expression made it.
+		_, constant := constant_root_of(ev.k.c, s.iterable)
+		stored := eval_frame_place(ev, s.iterable) || constant != INVALID_SYMBOL
+		if s.kind != .Slice && (foreach_is_place_loop(s) || s.borrows && stored) {
 			container, ok := eval_place(ev, s.iterable)
 			if !ok { return .Fail }
 			return eval_sequence_foreach(ev, s, container.elements)
@@ -551,11 +554,10 @@ eval_text_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 	return .Normal
 }
 
-// design.md "Maps": the order is unspecified, so neither a map nor a view of its
-// keys or values is traversed.
+// design.md "Maps": the order is unspecified, so a map is not traversed.
 @(private = "file")
 eval_map_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
-	eval_fail(ev, s.span, "L0593", "a map cannot be iterated at compile time: its iteration order is unspecified")
+	eval_map_order_fail(ev, s.span)
 	return .Fail
 }
 
@@ -566,11 +568,6 @@ eval_map_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 eval_protocol_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 	c := ev.k.c
 	next := symbol_of(c, s.next_symbol)
-	// Refused before a view of the map is made, by the reason that is the loop's.
-	#partial switch next.synth {
-	case .Map_Next, .Map_Keys_Next, .Map_Values_Next:
-		return eval_map_foreach(ev, s)
-	}
 	some := union_index_of(c, next.result, "some")
 	traversed := foreach_traversed_type(c, s)
 	handed := union_variant_payload(c, next.result, some)

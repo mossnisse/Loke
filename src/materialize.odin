@@ -35,7 +35,6 @@ constant_symbol_of :: proc(c: ^Compiler, e: Expr) -> Symbol_Id {
 
 // The named constant at the root of a selector or index chain. A selector may
 // itself name a package's constant, so each step is tested before its operand.
-@(private = "file")
 constant_root_of :: proc(c: ^Compiler, e: Expr) -> (Expr, Symbol_Id) {
 	step := e
 	for {
@@ -108,6 +107,16 @@ materialization_of :: proc(c: ^Compiler, e: Expr) -> ^Materialized {
 // The global for `e`, a use of the constant `symbol`, if one is registered.
 materialized_entry :: proc(c: ^Compiler, symbol: Symbol_Id, e: Expr) -> ^Materialized {
 	return c.materialized[materialized_key(c, symbol, e)]
+}
+
+// The key of the storage `e` shares with every other use, when it names a
+// constant directly.
+materialized_key_of :: proc(c: ^Compiler, e: Expr) -> (key: Materialized_Key, named: bool) {
+	symbol := constant_symbol_of(c, e)
+	if symbol == INVALID_SYMBOL {
+		return
+	}
+	return materialized_key(c, symbol, e), true
 }
 
 // A `@(synchronized)` field that a value of `type` holds inline, such as an

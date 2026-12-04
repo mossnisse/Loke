@@ -282,7 +282,10 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 eval_map_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol, self: ^Eval_Value) -> (out: Eval_Value, success: bool) {
 	#partial switch symbol.container_op {
 	case .Map_Entries, .Map_Keys, .Map_Values:
-		return {}, eval_fail(ev, v.span, "L0341", "a map view has no compile-time meaning: it lists entries in the map's iteration order, which is unspecified")
+		// design.md "Maps": only walking a view asks for the unspecified order,
+		// and no step of one runs (`eval_iteration_member`), so the view's zero
+		// stands for it.
+		return zero_value(ev, symbol.result)
 
 	case .Map_Lookup_Value, .Map_Find, .Map_Remove:
 		key := eval_expr(ev, v.bound[1]) or_return

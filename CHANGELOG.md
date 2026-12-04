@@ -944,6 +944,19 @@ checklist.
 
 ### Fixed
 
+- Compile-time evaluation gives a named constant the one backing object its uses share at run
+  time ([Materialization](docs/design.md#materialization)): `&C`, `&C[i]`, `&C.field`, and a
+  borrowing `foreach` over `C` were `L0341`, and two slices of `C`, two `self: ^` receivers, or
+  two `C.iter()` cursors named different storage, so pointers that compare equal in the running
+  program compared unequal.
+- Compile-time evaluation reaches into a produced value, as `make_map()[key].read()` or
+  `make_list()[0].read()` with a `self: ^` method does
+  ([Temporaries and procedure boundaries](docs/design.md#temporaries-and-procedure-boundaries));
+  it was `L0341`.
+- A map's `keys()`, `values()`, or `entries()` view and its `iter()` cursor can be made and held
+  during compile-time evaluation ([Maps](docs/design.md#maps)); only a step of one asks for the
+  unspecified order and is `L0593`. Making the view was `L0341`, which a `foreach` over
+  `m.keys().copied()` reported instead of `L0593`.
 - Compile-time evaluation runs the iteration members the compiler writes
   ([Compile-time procedure evaluation](docs/design.md#compile-time-procedure-evaluation),
   [Iteration adapters](docs/design.md#iteration-adapters)): a `foreach` over `copied()`, over a

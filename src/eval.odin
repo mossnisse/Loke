@@ -69,6 +69,9 @@ Evaluator :: struct {
 	what:   string,
 	// The error each `or_return` mapper is called with, in the arena.
 	propagated: map[^Expr_Postfix]Eval_Value,
+	// design.md "Materialization": the one backing object of each named constant
+	// a place was taken in, which every such use shares. In the arena.
+	constants:  map[Materialized_Key]^Eval_Value,
 }
 
 // Every compile-time-required context comes through here. `code` names the
@@ -1141,6 +1144,9 @@ eval_place :: proc(ev: ^Evaluator, e: Expr) -> (out: ^Eval_Value, success: bool)
 		return nil, false
 	}
 	eval_step(ev, expr_span(e)) or_return
+	if key, named := materialized_key_of(ev.k.c, e); named {
+		return eval_constant_storage(ev, key, expr_base(e).type)
+	}
 	#partial switch v in e {
 	case ^Expr_Ident:
 		if v.name == "_" {
@@ -1202,6 +1208,33 @@ eval_place :: proc(ev: ^Evaluator, e: Expr) -> (out: ^Eval_Value, success: bool)
 	return nil, eval_fail(ev, expr_span(e), "L0341", "this expression is not compile-time storage")
 }
 
+// design.md "Materialization": every use of a named constant that needs storage
+// shares one read-only backing object, so two borrows of it compare equal.
+@(private = "file")
+eval_constant_storage :: proc(ev: ^Evaluator, key: Materialized_Key, type: Type_Id) -> (out: ^Eval_Value, success: bool) {
+	if slot, held := ev.constants[key]; held {
+		return slot, true
+	}
+	value := value_from_const(ev, symbol_of(ev.k.c, key.symbol).const_value, type) or_return
+	slot := eval_slot(ev, value) or_return
+	if ev.constants == nil {
+		ev.constants = make(map[Materialized_Key]^Eval_Value, 4, ev.alloc)
+	}
+	ev.constants[key] = slot
+	return slot, true
+}
+
+// Whether a borrow of `e` names storage rather than a temporary: a place, or
+// one reached in a named constant, which is materialized for it.
+@(private)
+eval_borrows_storage :: proc(ev: ^Evaluator, e: Expr) -> bool {
+	if expr_base(e).addressable {
+		return true
+	}
+	_, constant := constant_root_of(ev.k.c, e)
+	return constant != INVALID_SYMBOL
+}
+
 // design.md "Slices": a slice views the elements of what it slices, so a write
 // through a `[]mut T` reaches the original, and text slices by byte offsets.
 @(private = "file")
@@ -1215,7 +1248,7 @@ eval_slice :: proc(ev: ^Evaluator, v: ^Expr_Slice) -> (out: Eval_Value, success:
 	base := expr_base(v.operand)
 	#partial switch underlying_kind(ev.k.c, base.type) {
 	case .Array, .Dynamic_Array:
-		if base.addressable {
+		if eval_borrows_storage(ev, v.operand) {
 			place = eval_place(ev, v.operand) or_return
 			break
 		}
@@ -1309,8 +1342,10 @@ eval_aggregate_value :: proc(ev: ^Evaluator, operand: Expr) -> (out: Eval_Value,
 	return value, true
 }
 
-// The storage a selection writes through, where `p.f` means `p^.f`. A slice made on
-// the spot still views the storage it was made from.
+// The storage a selection reaches into, where `p.f` means `p^.f`. A produced
+// value, such as a call's result, is a temporary of its own, which outlives the
+// use (design.md "Temporaries and procedure boundaries"); a slice made on the
+// spot still views the storage it was made from.
 @(private)
 eval_aggregate_place :: proc(ev: ^Evaluator, operand: Expr) -> (out: ^Eval_Value, success: bool) {
 	base := expr_base(operand)
@@ -1318,9 +1353,10 @@ eval_aggregate_place :: proc(ev: ^Evaluator, operand: Expr) -> (out: ^Eval_Value
 		pointer := eval_expr(ev, operand) or_return
 		return eval_deref(ev, pointer, expr_span(operand))
 	}
-	if type_is_slice(ev.k.c, base.type) && !base.addressable {
-		view := eval_expr(ev, operand) or_return
-		return eval_slot(ev, view)
+	produced := !expression_is_borrowed_place(operand) && !eval_borrows_storage(ev, operand)
+	if produced || type_is_slice(ev.k.c, base.type) && !base.addressable {
+		value := eval_expr(ev, operand) or_return
+		return eval_slot(ev, value)
 	}
 	return eval_place(ev, operand)
 }
@@ -1798,7 +1834,7 @@ eval_argument_slot :: proc(
 	} else if values != nil {
 		copied := copy_value(ev, values[index]) or_return
 		slot = eval_slot(ev, copied) or_return
-	} else if mode == .Inout || (mode == .Borrow && argument != nil && expr_base(argument).addressable) {
+	} else if mode == .Inout || (mode == .Borrow && argument != nil && eval_borrows_storage(ev, argument)) {
 		slot = eval_place(ev, argument) or_return
 	} else {
 		copied := eval_copied(ev, argument) or_return

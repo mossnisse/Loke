@@ -1,0 +1,69 @@
+package main; import "core:fmt";
+
+// What a compile-time borrow names. Every procedure runs twice from one body,
+// folded into a constant and called from `main`, and each line prints the pair.
+
+// design.md "Materialization": all uses of a named constant that need storage
+// share one backing object, so two borrows of it compare equal: its address, an
+// element's, a field's, a slice of it, a `self: ^` receiver, a borrowing
+// traversal, and the cursors `iter()` makes.
+XS :: [3]int{1, 2, 3};
+Pair :: struct { a: int, b: int }
+PAIR :: Pair{1, 2};
+impl Pair { me :: proc(self: ^) -> ^Pair { return self; } }
+
+address :: proc() -> bool { p := &XS; q := &XS; return p == q; }
+element :: proc(i: int) -> bool { p := &XS[i]; q := &XS[i]; return p == q && p^ == XS[i]; }
+field :: proc() -> bool { return &PAIR.b == &PAIR.b && &PAIR.a != &PAIR.b; }
+sliced :: proc() -> bool { a := XS[:]; b := XS[1:]; return &a[1] == &b[0]; }
+receiver :: proc() -> bool { return PAIR.me() == PAIR.me() && PAIR.me() == &PAIR; }
+traversed :: proc() -> bool {
+	p := &XS[1];
+	foreach (x in XS) { if (&x == p) { return x == 2; } }
+	return false;
+}
+cursors :: proc() -> bool {
+	a := XS.iter();
+	b := XS.iter();
+	switch (a.next()) {
+	case .some(x):
+		switch (b.next()) {
+		case .some(y): return x == y && x == &XS[0];
+		case .none: return false;
+		}
+	case .none: return false;
+	}
+}
+
+// design.md "Temporaries and procedure boundaries": a produced value is a
+// temporary of its own for the use, so a call's result can be reached into and
+// borrowed: a map's element, a dynamic array's, and a record's field.
+Value :: struct { n: int }
+impl Value { read :: proc(self: ^) -> int { return self.n; } }
+make_map :: proc() -> map[int]Value { return map[int]Value{1 = Value{7}}; }
+make_list :: proc() -> [dynamic]Value { return [dynamic]Value{Value{8}}; }
+Holder :: struct { held: Value }
+make_holder :: proc() -> Holder { return Holder{Value{9}}; }
+temporaries :: proc() -> int {
+	return make_map()[1].read() * 100 + make_list()[0].read() * 10 + make_holder().held.read();
+}
+
+ADDRESS :: address();
+ELEMENT :: element(2);
+FIELD :: field();
+SLICED :: sliced();
+RECEIVER :: receiver();
+TRAVERSED :: traversed();
+CURSORS :: cursors();
+TEMPORARIES :: temporaries();
+
+main :: proc() {
+	fmt.println(ADDRESS, address());
+	fmt.println(ELEMENT, element(2));
+	fmt.println(FIELD, field());
+	fmt.println(SLICED, sliced());
+	fmt.println(RECEIVER, receiver());
+	fmt.println(TRAVERSED, traversed());
+	fmt.println(CURSORS, cursors());
+	fmt.println(TEMPORARIES, temporaries());
+}

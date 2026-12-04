@@ -405,6 +405,22 @@ channel only; one queue ordering two bands under its lock would replace both.
 It needs a rule for which band a full queue refuses, and whether closure
 drains them in band order.
 
+### Channel and pool wakeup review follow-ups
+
+- The [channel test](../tests/run/lib_thread_channel.loke) still passes with
+  the notifications in `try_send` and `try_receive` removed. Exercise each
+  operation while a peer waits, keeping the endpoints open until the peer
+  makes progress so a close cannot supply the wake.
+- The [pool test](../tests/run/lib_thread_pool.loke) still passes when a spawn
+  stops notifying sleeping helpers. With two workers, let one wait at a join
+  while the other submits two descendant tasks, one that waits for the other.
+  The waiting helper can run either descendant and let both finish.
+- [Channels](standard-library.md#channels) and [Pools](standard-library.md#pools)
+  should describe wake-one as a notification policy. On Linux, if several
+  waiters read the condition counter and release the lock before entering
+  the futex, one notification changes the counter for all of them. They all
+  retry alongside any waiter the futex wakes.
+
 ## Lent storage whose owners cross threads
 
 A helper lent a queue marks the parameter

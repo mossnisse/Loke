@@ -100,6 +100,18 @@ mutated :: proc() -> [3]int {
 	return storage;
 }
 
+// A map's cursor and views can be made and held: only a step asks for its
+// unspecified order, and that is refused (see err/eval_iterator).
+map_views :: proc() -> int {
+	m := map[int]int{1 = 2, 3 = 4};
+	_ = m.iter();
+	keys := m.keys();
+	numbered := m.values().indexed();
+	_ = keys.iter();
+	_ = numbered;
+	return m.len();
+}
+
 COPIED :: copied();
 STORED :: stored();
 LENDS :: lends();
@@ -107,6 +119,7 @@ ARRAY :: array_cursor();
 RANGE :: range_cursor();
 OFFSETS :: offsets();
 MUTATED :: mutated();
+MAP_VIEWS :: map_views();
 
 main :: proc() {
 	fmt.println(COPIED, copied());
@@ -116,4 +129,5 @@ main :: proc() {
 	fmt.println(RANGE, range_cursor());
 	fmt.println(OFFSETS, offsets());
 	fmt.println(MUTATED, mutated());
+	fmt.println(MAP_VIEWS, map_views());
 }

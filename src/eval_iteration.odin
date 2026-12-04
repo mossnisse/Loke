@@ -22,7 +22,7 @@ eval_runs_by_shape :: proc(kind: Synth_Kind) -> bool {
 	return false
 }
 
-// design.md "Maps": the order is unspecified, so no traversal of a map runs.
+// design.md "Maps": the order is unspecified, so no traversal of a map advances.
 @(private)
 eval_map_order_fail :: proc(ev: ^Evaluator, span: Span) -> bool {
 	return eval_fail(ev, span, "L0593", "a map cannot be iterated at compile time: its iteration order is unspecified")
@@ -34,7 +34,12 @@ eval_iteration_member :: proc(ev: ^Evaluator, symbol: ^Symbol, self: ^Eval_Value
 	c := ev.k.c
 	eval_step(ev, site) or_return
 	#partial switch symbol.synth {
-	case .Map_Iter, .Map_View_Iter, .Map_Next, .Map_Keys_Next, .Map_Values_Next:
+	case .Map_Iter, .Map_View_Iter:
+		// Making a cursor asks nothing of the order, and no step of it runs, so
+		// the cursor's zero stands for it.
+		return zero_value(ev, symbol.result)
+
+	case .Map_Next, .Map_Keys_Next, .Map_Values_Next:
 		return {}, eval_map_order_fail(ev, site)
 
 	case .Adapter_View:
