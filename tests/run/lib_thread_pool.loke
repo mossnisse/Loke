@@ -3,7 +3,8 @@
 // chosen at every block, a worker keeps its `thread_local` storage between
 // tasks and drops it when the pool drops, only a worker of the block's own
 // pool runs the block's tasks while joining, and only those of its subtree,
-// and a task waiting on a queued sibling is not helped.
+// a task waiting on a queued sibling is not helped, and nested work on
+// several workers, each task waking one of them, loses no wakeup.
 //
 // With one worker, queued tasks run oldest first, and a joining thread that is
 // not a worker runs none, so each case's output is fixed. A watchdog ends the
@@ -59,6 +60,24 @@ nested_on_one_worker :: proc() {
 		spawn total = sum(&pool, xs[:]);
 	}
 	fmt.println("nested sum", total);
+}
+
+// Each spawn wakes one idle worker, and the workers asleep at a join that may
+// run the task; a block's last task wakes the joins. A task no woken thread
+// took, or a join no one woke, would stop a round.
+nested_on_several_workers :: proc() {
+	pool := thread.Pool.init(3);
+	xs: [dynamic]int = {};
+	foreach (i in 1 ..= 1000) { xs.append(i); }
+	same := true;
+	foreach (_ in 0 ..< 200) {
+		total: int;
+		parallel (&pool) {
+			spawn total = sum(&pool, xs[:]);
+		}
+		if (total != 500500) { same = false; }
+	}
+	fmt.println("nested sums on three workers", same);
 }
 
 double_all :: proc(chunk: []mut int) {
@@ -248,6 +267,7 @@ main :: proc() {
 	on_main = true;
 	dog := thread.spawn(watch, 60);
 	nested_on_one_worker();
+	nested_on_several_workers();
 	rounds();
 	tls_reuse();
 	non_worker_waits();

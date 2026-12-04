@@ -912,7 +912,7 @@ bounded-wakeup-latency guarantee. On Windows the lock is an SRWLOCK, as
 
 ### Channels
 
-`Channel(T)` is a bounded queue between tasks, written over `Monitor`. It is
+`Channel(T)` is a bounded queue between tasks, under one lock. It is
 move-only, owns its queued items, and has no zero value. `init` takes the
 capacity, which must be positive: a smaller one panics. The queue's slots come
 from the default allocator, which accepts concurrent use. A task reaches a
@@ -976,6 +976,12 @@ share the lock; a count that would overflow panics first. `close` before
   several receivers share the work, not copies. Sequential sends keep their
   order. Concurrent sends are ordered only as they commit, and neither waiters
   nor the lock make a fairness or bounded-latency guarantee.
+- A committed send wakes one waiting receiver, and a receive that takes an item
+  wakes one waiting sender; only a side closing wakes every waiter. Workers
+  idle on one queue are woken one for each item. At a capacity of one, every
+  item passes between a thread about to sleep and one just woken, so a queue
+  with several tasks on a side is given more
+  ([A channel keeps its own queue and wakes one waiter](comments.md#a-channel-keeps-its-own-queue-and-wakes-one-waiter)).
 - A send racing `close` either commits first, and its item is then received or
   dropped with the channel, or returns its item. Receivers report the end only
   once the queue is empty and the sending side has closed, so items committed
@@ -1399,9 +1405,11 @@ the workers finish and joins them; their `thread_local` drops happen then, and
 before the drop returns.
 
 - **Helping.** Tasks queue in the order they are spawned, and an idle worker
-  takes the oldest. A worker of the pool that joins a block of that pool runs,
-  while it waits, the oldest queued task of that block, or of a block that one
-  of those tasks opened on the same pool, at any depth. It runs no sibling of
+  takes the oldest. A spawn wakes one idle worker, and the workers waiting at
+  a join, any of which may be the one to run it. A worker of the pool that
+  joins a block of that pool runs, while it waits, the oldest queued task of
+  that block, or of a block that one of those tasks opened on the same pool,
+  at any depth. It runs no sibling of
   the task it is running and no unrelated block's task. A joining thread that
   is not a worker of the block's pool only waits. So finite, independent
   nested fork/join work finishes even with one worker. A task may run on the

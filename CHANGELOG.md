@@ -543,6 +543,14 @@ checklist.
 
 ### Changed
 
+- A `thread.Channel` wakes one waiting receiver for an item sent and one waiting sender for an
+  item taken, and a `thread.Pool` one idle worker for a task spawned
+  ([Channels](docs/standard-library.md#channels), [Pools](docs/standard-library.md#pools)).
+  Each woke every waiting thread, so a job sent to fifteen idle workers woke all fifteen: 4,000
+  bursts of 32 small jobs now take 0.12 s there, from about 0.28 s. A channel of capacity one
+  with several tasks on a side is slower, since every item now passes through a thread just
+  woken; give such a channel a capacity of two or more
+  ([A channel keeps its own queue and wakes one waiter](docs/comments.md#a-channel-keeps-its-own-queue-and-wakes-one-waiter)).
 - `-g` names a union's variants: its tag is the enumeration `<name>$variant`, so a debugger
   shows the active variant by name where it showed a number, and its payload is the union
   `<name>$payload`.

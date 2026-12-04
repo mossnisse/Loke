@@ -397,6 +397,14 @@ a join is not one, since [structured
 concurrency](design.md#structured-concurrency) already answers it
 ([reasons](comments.md#tasks-that-borrow-joined-by-their-block)).
 
+A send that queues ahead of earlier items, or a
+[channel](standard-library.md#channels) with two priority bands, is open too.
+Workers that take urgent jobs before ordinary ones need two channels and a
+wake protocol between them today, since a blocked `receive` waits on one
+channel only; one queue ordering two bands under its lock would replace both.
+It needs a rule for which band a full queue refuses, and whether closure
+drains them in band order.
+
 ## Lent storage whose owners cross threads
 
 A helper lent a queue marks the parameter

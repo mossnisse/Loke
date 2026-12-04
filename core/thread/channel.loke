@@ -1,8 +1,11 @@
 // standard-library "Channels": a bounded queue between tasks, reached through
-// the endpoints one `split` makes, written over `Monitor`.
+// the endpoints one `split` makes. Its lock is a `Mutex`, under two conditions
+// of its own rather than a `Monitor`'s one, so an item wakes one receiver and
+// room one sender, not every waiter.
 @(public)
 package thread;
 
+import "core:sync";
 import "core:unsafe";
 
 /**
@@ -16,7 +19,13 @@ import "core:unsafe";
 */
 Channel :: struct($T: type) {
 	// Required, so a channel has no zero value: `init` makes one.
-	@(private, required) state: Monitor(Channel_State(T)),
+	@(private, required) state: Mutex(Channel_State(T)),
+	// Conditions over the state's lock, as `Monitor`'s `wake` is: a receiver
+	// sleeps on `not_empty` until `can_receive`, and a sender on `not_full`
+	// until `can_send`. A push or a pop makes way for one waiter, so it wakes
+	// one; a side closing ends every wait, so it wakes all.
+	@(private) not_empty: sync.Atomic(uintptr),
+	@(private) not_full: sync.Atomic(uintptr),
 }
 
 // The queue is a ring over the capacity's slots, each `.none` unless it holds a
@@ -119,12 +128,13 @@ impl Channel($T) {
 		The first sender and receiver, made together. Splitting again, or after
 		`close`, panics.
 	*/
+	// No endpoint exists before this, so no one waits to be woken.
 	split :: proc(self: ^) -> (sender: Sender(T), receiver: Receiver(T)) {
 		{
 			state := self.state.lock();
-			if (state.read().split) { panic("thread.Channel is already split"); }
-			if (state.read().closed()) { panic("thread.Channel is closed"); }
 			opened := &mut state.get();
+			if (opened.split) { panic("thread.Channel is already split"); }
+			if (opened.closed()) { panic("thread.Channel is closed"); }
 			opened.split = true;
 			opened.senders = 1;
 			opened.receivers = 1;
@@ -138,8 +148,35 @@ impl Channel($T) {
 		does nothing more. Closing before `split` prevents splitting.
 	*/
 	close :: proc(self: ^) {
-		state := self.state.lock();
-		state.get().closing = true;
+		{
+			state := self.state.lock();
+			state.get().closing = true;
+		}
+		self.wake_all();
+	}
+
+	// The wakes follow the unlock, so a woken thread can take the lock at
+	// once. None is missed: a sleeper registered before it released the lock
+	// under which the change it waits for was then made.
+
+	// An item was pushed: one receiver has something to take.
+	@(private)
+	wake_receiver :: proc(self: ^) {
+		rt_wake_one(rawptr(&self.not_empty.value));
+	}
+
+	// An item was popped: one sender has room.
+	@(private)
+	wake_sender :: proc(self: ^) {
+		rt_wake_one(rawptr(&self.not_full.value));
+	}
+
+	// A side closed, which ends every wait: receivers drain and see the end,
+	// and sends fail.
+	@(private)
+	wake_all :: proc(self: ^) {
+		rt_wake_all(rawptr(&self.not_empty.value));
+		rt_wake_all(rawptr(&self.not_full.value));
 	}
 }
 
@@ -163,7 +200,7 @@ impl Sender($T) {
 	fork :: proc(self: ^) -> Sender(T) {
 		{
 			state := self.channel.state.lock();
-			if (state.read().senders == MAX_ENDPOINTS) { panic("too many thread.Channel senders"); }
+			if (state.get().senders == MAX_ENDPOINTS) { panic("too many thread.Channel senders"); }
 			state.get().senders += 1;
 		}
 		return Sender(T){self.channel};
@@ -174,10 +211,12 @@ impl Sender($T) {
 		item. If either side has closed, the item comes back as `.closed`.
 	*/
 	send :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) {
-		state := self.channel.state.lock_when(Channel_State(T).can_send) or_else
-			return .err(.closed(move(value)));
-		if (state.read().closed()) { return .err(.closed(move(value))); }
+		state := self.channel.state.lock();
+		for (!state.get().can_send()) { state.wait(&self.channel.not_full); }
+		if (state.get().closed()) { return .err(.closed(move(value))); }
 		state.get().push(move(value));
+		drop(state);
+		self.channel.wake_receiver();
 		return .ok;
 	}
 
@@ -187,18 +226,24 @@ impl Sender($T) {
 	*/
 	try_send :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) {
 		state := self.channel.state.lock();
-		if (state.read().closed()) { return .err(.closed(move(value))); }
-		if (state.read().count == state.read().slots.len()) { return .err(.full(move(value))); }
-		state.get().push(move(value));
+		queue := &mut state.get();
+		if (queue.closed()) { return .err(.closed(move(value))); }
+		if (queue.count == queue.slots.len()) { return .err(.full(move(value))); }
+		queue.push(move(value));
+		drop(state);
+		self.channel.wake_receiver();
 		return .ok;
 	}
 
-	// The last sender to drop closes the sending side, and the changed guard
-	// wakes the receivers to drain and see the end.
+	// The last sender to drop closes the sending side, which wakes the
+	// receivers to drain and see the end.
 	@(private)
 	release :: hook(drop) proc(self: inout) {
 		state := self.channel.state.lock();
 		state.get().senders -= 1;
+		last := state.get().senders == 0;
+		drop(state);
+		if (last) { self.channel.wake_all(); }
 	}
 }
 
@@ -212,7 +257,7 @@ impl Receiver($T) {
 	fork :: proc(self: ^) -> Receiver(T) {
 		{
 			state := self.channel.state.lock();
-			if (state.read().receivers == MAX_ENDPOINTS) { panic("too many thread.Channel receivers"); }
+			if (state.get().receivers == MAX_ENDPOINTS) { panic("too many thread.Channel receivers"); }
 			state.get().receivers += 1;
 		}
 		return Receiver(T){self.channel};
@@ -224,8 +269,12 @@ impl Receiver($T) {
 		is empty.
 	*/
 	receive :: proc(self: ^) -> Option(T) {
-		state := self.channel.state.lock_when(Channel_State(T).can_receive) or_else return .none;
-		return queue_of(&mut state.get()).pop();
+		state := self.channel.state.lock();
+		for (!state.get().can_receive()) { state.wait(&self.channel.not_empty); }
+		item := queue_of(&mut state.get()).pop() or_else return .none;
+		drop(state);
+		self.channel.wake_sender();
+		return .some(move(item));
 	}
 
 	/**
@@ -234,12 +283,14 @@ impl Receiver($T) {
 	*/
 	try_receive :: proc(self: ^) -> Received(T) {
 		state := self.channel.state.lock();
-		if (state.read().count > 0) {
-			item := queue_of(&mut state.get()).pop() or_else return .empty;
-			return .item(move(item));
+		queue := queue_of(&mut state.get());
+		if (queue.count == 0) {
+			return .closed if queue.ended(queue.senders) else .empty;
 		}
-		if (state.read().ended(state.read().senders)) { return .closed; }
-		return .empty;
+		item := queue.pop() or_else return .empty;
+		drop(state);
+		self.channel.wake_sender();
+		return .item(move(item));
 	}
 
 	/**
@@ -250,12 +301,15 @@ impl Receiver($T) {
 		return Receiver_Iterator(T){self};
 	}
 
-	// The last receiver to drop closes the receiving side, and the changed
-	// guard wakes the senders, whose sends then fail.
+	// The last receiver to drop closes the receiving side, which wakes the
+	// senders, whose sends then fail.
 	@(private)
 	release :: hook(drop) proc(self: inout) {
 		state := self.channel.state.lock();
 		state.get().receivers -= 1;
+		last := state.get().receivers == 0;
+		drop(state);
+		if (last) { self.channel.wake_all(); }
 	}
 }
 

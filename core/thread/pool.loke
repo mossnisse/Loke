@@ -24,13 +24,20 @@ import "core:unsafe";
 	@(private, required) state: rawptr,
 }
 
-// Guarded by `word`; `wake` wakes the workers when a task arrives or the pool
-// stops, and a joining thread when one of its tasks finishes.
+// Guarded by `word`. An idle worker sleeps on `work`, and a thread waiting at
+// a join on `joined`, so a task arriving wakes one worker, not all of them and
+// every join, and a block finishing wakes no idle worker.
 @(private)
 Pool_State :: struct {
-	// A Windows SRWLOCK and a CONDITION_VARIABLE over it, as `Monitor`'s are.
+	// A Windows SRWLOCK and two CONDITION_VARIABLEs over it, as `Monitor`'s are.
 	word: sync.Atomic(uintptr),
-	wake: sync.Atomic(uintptr),
+	// Wakes one worker when a task arrives, and all when the pool stops.
+	work: sync.Atomic(uintptr),
+	// Wakes the joins when a block's last task finishes, and when a task
+	// arrives that a worker asleep at one may run.
+	joined: sync.Atomic(uintptr),
+	// The workers asleep at a join.
+	helping: int,
 	// The queue of task frames, oldest first, linked through their
 	// `Pool_Frame` headers; nil when empty.
 	head: rawptr,
@@ -90,8 +97,12 @@ impl Pool {
 		}
 		state^.tail = frame;
 		(^mut Task_Scope)(scope)^.pending += 1;
+		helped := state^.helping > 0;
 		rt_unlock(rawptr(&state^.word.value));
-		rt_wake_all(rawptr(&state^.wake.value));
+		rt_wake_one(rawptr(&state^.work.value));
+		// Which join the task belongs under is for each helper to decide, so
+		// all are woken; a join with no worker asleep at it is left alone.
+		if (helped) { rt_wake_all(rawptr(&state^.joined.value)); }
 	}
 
 	// Waits until the block whose scope is `scope` has no task left. A worker
@@ -104,9 +115,10 @@ impl Pool {
 		helps := worker_of == rawptr(state);
 		rt_lock(rawptr(&state^.word.value));
 		for ((^Task_Scope)(scope)^.pending > 0) {
-			if (!helps || !run_next(state, scope)) {
-				rt_sleep(rawptr(&state^.wake.value), rawptr(&state^.word.value), INFINITE, 0);
-			}
+			if (helps && run_next(state, scope)) { continue; }
+			if (helps) { state^.helping += 1; }
+			rt_sleep(rawptr(&state^.joined.value), rawptr(&state^.word.value), INFINITE, 0);
+			if (helps) { state^.helping -= 1; }
 		}
 		rt_unlock(rawptr(&state^.word.value));
 	}
@@ -120,7 +132,7 @@ impl Pool {
 		rt_lock(rawptr(&state^.word.value));
 		state^.stopping = true;
 		rt_unlock(rawptr(&state^.word.value));
-		rt_wake_all(rawptr(&state^.wake.value));
+		rt_wake_all(rawptr(&state^.work.value));
 		state^.workers.clear();
 		retired := unsafe.take(state^);
 		unsafe.free(state);
@@ -190,7 +202,7 @@ run_next :: proc(state: ^mut Pool_State, within: rawptr) -> bool {
 	owner^.pending -= 1;
 	if (owner^.pending == 0) {
 		rt_unlock(rawptr(&state^.word.value));
-		rt_wake_all(rawptr(&state^.wake.value));
+		rt_wake_all(rawptr(&state^.joined.value));
 		rt_lock(rawptr(&state^.word.value));
 	}
 	return true;
@@ -212,7 +224,7 @@ pool_worker :: proc "c" (raw: rawptr) -> Thread_Exit {
 	rt_lock(rawptr(&state^.word.value));
 	for (!state^.stopping) {
 		if (!run_next(state, nil)) {
-			rt_sleep(rawptr(&state^.wake.value), rawptr(&state^.word.value), INFINITE, 0);
+			rt_sleep(rawptr(&state^.work.value), rawptr(&state^.word.value), INFINITE, 0);
 		}
 	}
 	rt_unlock(rawptr(&state^.word.value));

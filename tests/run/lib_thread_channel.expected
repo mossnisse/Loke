@@ -26,3 +26,4 @@ pool of 3 55
 workers ok
 worker gone, setup receiver kept ok
 setup receiver dropped closed 31
+many waiters 8002000

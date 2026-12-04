@@ -3,8 +3,10 @@
 // channel drains before its end; the last sender's drop wakes waiting
 // receivers, and the last receiver's drop fails a waiting send; a fork after
 // `close` is closed; a send racing `close` commits or returns its item; setup
-// follows the split-inside-the-block shape on every exit; and every item is
-// dropped once, an abandoned one on the channel owner's thread.
+// follows the split-inside-the-block shape on every exit; every item is
+// dropped once, an abandoned one on the channel owner's thread; and with many
+// senders and receivers waiting at once, each woken one at a time, every item
+// still arrives.
 //
 // A watchdog ends the program if a wait never ends, so a lost wakeup fails
 // the test instead of hanging the suite.
@@ -279,6 +281,21 @@ early_worker :: proc() {
 	}
 }
 
+// A small capacity keeps most of eight senders waiting for room and most of
+// eight receivers for an item. A push wakes one receiver and a pop one sender,
+// so a pop that woke no one, as one waking only when it finds the queue full
+// would after the first of two, would leave senders asleep with room to send.
+many_waiters :: proc() {
+	channel := thread.Channel(Item).init(2);
+	total: thread.Mutex(int) = {};
+	parallel {
+		send, receive := channel.split();
+		foreach (_ in 0..<8) { spawn worker(receive.fork(), &total); }
+		foreach (i in 0..<8) { spawn produce(send.fork(), i * 500 + 1, (i + 1) * 500); }
+	}
+	fmt.println("many waiters", total.value);
+}
+
 main :: proc() {
 	on_main = true;
 	dog := thread.spawn(watch, 60);
@@ -294,6 +311,7 @@ main :: proc() {
 	}
 	fmt.println("workers", describe_setup(pool(3, 3)));
 	early_worker();
+	many_waiters();
 	finished.store(true);
 	dog.join();
 }

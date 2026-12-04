@@ -644,11 +644,12 @@ Writing both is an error rather than a synonym.
 regions, so a parameter whose type holds none is not an error: it promises
 nothing.
 
-### A channel keeps its own queue and wakes every waiter
+### A channel keeps its own queue and wakes one waiter
 
-Two simplifications of [`thread.Channel`](../core/thread/channel.loke) were
-measured on 2026-11-22, on an Intel i5-9600K with an optimized compiler, and
-not made.
+Two changes to [`thread.Channel`](../core/thread/channel.loke) were measured
+on an Intel i5-9600K with an optimized compiler: a simplification on
+2026-11-22, not made, and its wakeups on 2026-11-22 and again on 2026-12-04,
+when they changed.
 
 - **The queue stays a ring of its own.** A `container.Deque` reserved once
   could hold the items. The checker was not what stood in the way: with an
@@ -660,15 +661,42 @@ not made.
   145 ms, and its whole build from about 285 ms to 340 ms, to remove some 15
   lines of ring arithmetic. The append was not added either, since nothing
   else asks for it.
-- **A changed guard wakes every waiter.** Waking only when the queue stops
-  being empty or full, or a side closes, cuts the wake calls of a batch that
-  fills and drains a capacity-64 channel from 128 to 2. A probe sent 200,000
-  to 800,000 items through capacities 1, 8, and 64, with four senders and
-  four receivers, eight and one, one and eight, and one and one, so that
-  threads were parked on both sides. The best of five runs differed by no
-  more than repeated runs of one version did: from 7% faster, with eight
-  senders and one receiver, to 4% slower at capacity 1. A wake with no
-  sleeper costs little, and a wake with one is a thread the queue needed.
+- **An item wakes one receiver, and room one sender.** The channel was first
+  written over a [`Monitor`](standard-library.md#monitors), whose changed
+  guard wakes every waiter. Making fewer of those wake calls, only when the
+  queue stops being empty or full or a side closes, was measured first: a
+  probe sent 200,000 to 800,000 items through capacities 1, 8, and 64, with
+  four senders and four receivers, eight and one, one and eight, and one and
+  one, so that threads were parked on both sides, and the best of five runs
+  differed by no more than repeated runs of one version did. A wake with no
+  sleeper costs little.
+
+  What that probe left out is workers that sleep between jobs, where the cost
+  is not the call but the threads it wakes: each job woke every idle worker,
+  and each worker's receive woke the rest again. 4,000 bursts of 32 small
+  jobs, their results collected between bursts, took 0.08 s with one worker
+  and 0.24 to 0.33 s with fifteen. The channel now keeps a `Mutex` and a
+  condition for each side, so a push wakes one receiver, a pop one sender,
+  and only a side closing wakes them all. Fifteen workers take 0.12 s, and
+  the steady flow of the first probe is 10% to 35% faster at capacities 8 and
+  64 and no slower from capacity 2.
+
+  Capacity 1 with several threads on a side pays for it: 400,000 items
+  through four senders and four receivers went from 0.36 s to 2.2 s, and
+  through eight and one, or one and eight, from 0.5 s to 0.7 s. Every item
+  then passes from a thread that goes to sleep to one that has just been
+  woken, where waking them all had kept some running. That is the cost of
+  handing over items that carry no work; a job worth a thread costs more than
+  its wake, and a capacity of two removes the difference. Retaking the lock
+  a bounded number of times before sleeping made every case slower and was
+  not kept.
+
+  [`Pool`](standard-library.md#pools) had the same shape, with one condition
+  for idle workers and for joins, and now has one for each: a spawn wakes one
+  idle worker, the workers asleep at a join when there are any, since which
+  of them may run the task is theirs to decide, and a block's last task the
+  joins alone. 4,000 blocks of 32 small tasks on fifteen workers went from
+  0.19 to 0.33 s to 0.13 s.
 
 ### A spare slot in the ring
 

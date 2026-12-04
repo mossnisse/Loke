@@ -44,6 +44,8 @@ foreign kernel32 {
 	rt_unlock :: proc "stdcall" (lock: rawptr) ---;
 	@(link_name="SleepConditionVariableSRW")
 	rt_sleep :: proc "stdcall" (condition: rawptr, lock: rawptr, milliseconds: u32, flags: u32) -> i32 ---;
+	@(link_name="WakeConditionVariable")
+	rt_wake_one :: proc "stdcall" (condition: rawptr) ---;
 	@(link_name="WakeAllConditionVariable")
 	rt_wake_all :: proc "stdcall" (condition: rawptr) ---;
 	@(link_name="GetActiveProcessorCount")
@@ -162,6 +164,15 @@ rt_sleep :: proc(condition: rawptr, lock: rawptr, milliseconds: u32, flags: u32)
 	futex_wait(condition, seen);
 	rt_lock(lock);
 	return 1;
+}
+
+// A sleeper that read the count before this wake and has not reached the futex
+// yet does not sleep either, so a wake of one may end more than one sleep, as
+// a condition variable's may.
+@(private)
+rt_wake_one :: proc(condition: rawptr) {
+	_ = futex_word(condition).add(1);
+	futex_wake(condition, 1);
 }
 
 @(private)
@@ -417,6 +428,15 @@ impl Guard($T) {
 	// borrow"), though the `rawptr` hides which storage it is.
 	get :: proc(self: inout) -> inout T {
 		return inout (^mut T)(rawptr(&self.mutex.value))^;
+	}
+
+	// Releases the lock and sleeps on `condition` in one step, then relocks, as
+	// `Monitor.lock_when` does: for a type of this package that keeps
+	// conditions of its own over the mutex, so a change wakes only the threads
+	// waiting for it. A wakeup may be spurious, so the caller asks again.
+	@(private)
+	wait :: proc(self: ^, condition: ^sync.Atomic(uintptr)) {
+		rt_sleep(rawptr(&condition.value), rawptr(&self.mutex.word.value), INFINITE, 0);
 	}
 
 	@(private)
