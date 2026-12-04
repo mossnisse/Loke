@@ -541,6 +541,12 @@ checklist.
   application, `impl Io_Result(int)`, is a block of the same kind, so it specializes a wider
   block on `Result` whichever is written first.
 
+- `json.Value`, `json.Array`, and `json.Object` have `offset`, the byte offset of the value's
+  first byte in the input ([Documents and values](docs/standard-library.md#documents-and-values)).
+  Only an `Access_Error` carried one, so a reader that found a value well formed but wrong, such
+  as a name another entry already has, had no place to report; `json.position` turns it into a
+  line and column.
+
 ### Changed
 
 - A `thread.Channel` notifies one waiting receiver for an item sent and one waiting sender for

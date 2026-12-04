@@ -155,6 +155,14 @@ impl Document {
 impl Value {
 	kind :: proc(self) -> Kind ---;
 
+	/*
+		The zero-based byte offset of the value's first byte in the input, where
+		an `Access_Error` for a wrong kind of it points. It gives a reader that
+		finds a value well formed but wrong a place to report; `position` turns
+		it into a line and column.
+	*/
+	offset :: proc(self) -> int ---;
+
 	boolean :: proc(self) -> Result(bool, Access_Error) ---;
 
 	/*
@@ -186,6 +194,9 @@ impl Array {
 
 	len :: proc(self) -> int ---;
 
+	// The offset of the opening bracket, as `Value.offset` gives it.
+	offset :: proc(self) -> int ---;
+
 	// The element at `index`, found by walking the elements before it.
 	// inferred: result borrows `self`
 	at :: proc(self, index: int) -> Option(Value) ---;
@@ -207,6 +218,9 @@ impl Object {
 	Element :: Member;
 
 	len :: proc(self) -> int ---;
+
+	// The offset of the opening brace, as `Value.offset` gives it.
+	offset :: proc(self) -> int ---;
 
 	/*
 		The value of the one member whose decoded key is `key`, compared byte

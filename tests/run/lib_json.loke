@@ -216,6 +216,12 @@ access :: proc() {
 	foreach (tag in tags) { fmt.print(tag.string() or_else "?", ""); }
 	fmt.println();
 
+	// Every view says where its value starts, so a reader that finds a value
+	// well formed but wrong has an offset for an error of its own.
+	fmt.println(root.offset(), object.offset(), name.offset(), none.offset(), tags.offset());
+	foreach (tag in tags) { fmt.print(tag.offset(), ""); }
+	fmt.println();
+
 	// Members, in order, repeated keys included.
 	foreach (key, value in object) { fmt.print(key, value.kind(), ""); }
 	fmt.println();

@@ -1893,6 +1893,7 @@ Document.reparse_owned(self: inout, input: move string, options: Parse_Options =
 Document.clear(self: inout)
 
 Value.kind(self) -> Kind
+Value.offset(self) -> int
 Value.boolean(self) -> Result(bool, Access_Error)
 Value.string(self) -> Result(string_view, Access_Error)
 Value.number(self) -> Result(Number, Access_Error)
@@ -1904,9 +1905,11 @@ Value.object(self) -> Result(Object, Access_Error)
 
 Array.Element :: Value
 Array.len(self) -> int
+Array.offset(self) -> int
 Array.at(self, index: int) -> Option(Value)
 Object.Element :: Member
 Object.len(self) -> int
+Object.offset(self) -> int
 Object.find(self, key: string_view) -> Result(Option(Value), Access_Error)
 Object.require(self, key: string_view) -> Result(Value, Access_Error)
 Member :: (key: string_view, value: Value)
@@ -1961,6 +1964,11 @@ and for `Wrong_Kind` the expected and actual kinds. A wrong kind or a conversion
 points at the value's first byte; a missing key at the opening brace of the
 object searched; a duplicate at the opening quote of the second matching key.
 No error borrows a key or allocates a path.
+
+`offset` is the same zero-based offset of a view's first byte, for a value that
+reads without error: a reader that finds one well formed but wrong, such as a
+name another entry already has, reports it there, and `position` gives its line
+and column.
 
 ### Numbers
 

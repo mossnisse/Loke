@@ -186,6 +186,14 @@ impl Document {
 impl Value {
 	kind :: proc(self) -> Kind { return kind_of(self.node()); }
 
+	/**
+		The zero-based byte offset of the value's first byte in the input, where
+		an `Access_Error` for a wrong kind of it points. It gives a reader that
+		finds a value well formed but wrong a place to report; `position` turns
+		it into a line and column.
+	*/
+	offset :: proc(self) -> int { return int(self.node().start); }
+
 	boolean :: proc(self) -> Result(bool, Access_Error) {
 		node := self.expect(.Boolean) or_return;
 		return (node.info & TRUE_FLAG) != 0;
@@ -227,7 +235,7 @@ impl Value {
 	expect :: proc(self, kind: Kind) -> Result(Node, Access_Error) {
 		node := self.node();
 		actual := kind_of(node);
-		if (actual != kind) { return .err(wrong_kind(kind, actual, int(node.start))); }
+		if (actual != kind) { return .err(wrong_kind(kind, actual, self.offset())); }
 		return node;
 	}
 }
@@ -236,6 +244,9 @@ impl Array {
 	Element :: Value;
 
 	len :: proc(self) -> int { return int(self.document.nodes[int(self.index)].count); }
+
+	/// The offset of the opening bracket, as `Value.offset` gives it.
+	offset :: proc(self) -> int { return int(self.document.nodes[int(self.index)].start); }
 
 	/// The element at `index`, found by walking the elements before it.
 	at :: proc(self, index: int) -> Option(Value) {
@@ -271,6 +282,9 @@ impl Object {
 
 	len :: proc(self) -> int { return int(self.document.nodes[int(self.index)].count); }
 
+	/// The offset of the opening brace, as `Value.offset` gives it.
+	offset :: proc(self) -> int { return int(self.document.nodes[int(self.index)].start); }
+
 	/**
 		The value of the one member whose decoded key is `key`, compared byte
 		for byte, or `.none` when there is none. Two or more such members are
@@ -296,7 +310,7 @@ impl Object {
 		switch (self.find(key) or_return) {
 		case .some(value): return value;
 		case .none:
-			return .err(access_error(.Missing_Key, int(self.document.nodes[int(self.index)].start)));
+			return .err(access_error(.Missing_Key, self.offset()));
 		}
 	}
 
