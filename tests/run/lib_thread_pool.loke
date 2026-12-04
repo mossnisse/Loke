@@ -3,8 +3,9 @@
 // chosen at every block, a worker keeps its `thread_local` storage between
 // tasks and drops it when the pool drops, only a worker of the block's own
 // pool runs the block's tasks while joining, and only those of its subtree,
-// a task waiting on a queued sibling is not helped, and nested work on
-// several workers, each task waking one of them, loses no wakeup.
+// a task waiting on a queued sibling is not helped, nested work on several
+// workers, each task notifying one of them, loses no wakeup, and a spawn
+// notifies a worker already asleep at a join that may run the task.
 //
 // With one worker, queued tasks run oldest first, and a joining thread that is
 // not a worker runs none, so each case's output is fixed. A watchdog ends the
@@ -18,6 +19,8 @@ import "core:thread";
 import "core:time";
 
 finished: sync.Atomic(bool);
+descending: sync.Atomic(bool);
+sibling_done: sync.Atomic(bool);
 retired: sync.Atomic(int);
 runs: thread_local int;
 on_main: thread_local bool;
@@ -78,6 +81,46 @@ nested_on_several_workers :: proc() {
 		if (total != 500500) { same = false; }
 	}
 	fmt.println("nested sums on three workers", same);
+}
+
+waits_for_sibling :: proc() {
+	for (!sibling_done.load()) { time.sleep(time.MILLISECOND); }
+}
+
+finishes :: proc() {
+	sibling_done.store(true);
+}
+
+// Runs on the second worker while the first falls asleep at the join of this
+// task's block, then spawns a task that waits for its younger sibling. This
+// worker, joining, runs the older one, so the younger needs the first.
+descend :: proc(pool: ^thread.Pool) {
+	descending.store(true);
+	time.sleep(20 * time.MILLISECOND);
+	parallel (pool) {
+		spawn waits_for_sibling();
+		spawn finishes();
+	}
+}
+
+// Leaves its task to the other worker: joining sooner, this one would run it.
+leave_to_peer :: proc(pool: ^thread.Pool) {
+	parallel (pool) {
+		spawn descend(pool);
+		for (!descending.load()) { time.sleep(time.MILLISECOND); }
+	}
+}
+
+// A worker asleep at a join is no idle worker, so the notification a spawn
+// sends those would pass it by: a spawn notifies the joins too, and the
+// sleeper runs a task of its block's subtree. Without that, the two
+// descendants below wait on each other's thread for good.
+sleeping_helper :: proc() {
+	pool := thread.Pool.init(2);
+	parallel (&pool) {
+		spawn leave_to_peer(&pool);
+	}
+	fmt.println("a worker asleep at a join ran a descendant", sibling_done.load());
 }
 
 double_all :: proc(chunk: []mut int) {
@@ -268,6 +311,7 @@ main :: proc() {
 	dog := thread.spawn(watch, 60);
 	nested_on_one_worker();
 	nested_on_several_workers();
+	sleeping_helper();
 	rounds();
 	tls_reuse();
 	non_worker_waits();

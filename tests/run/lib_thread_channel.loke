@@ -4,9 +4,9 @@
 // receivers, and the last receiver's drop fails a waiting send; a fork after
 // `close` is closed; a send racing `close` commits or returns its item; setup
 // follows the split-inside-the-block shape on every exit; every item is
-// dropped once, an abandoned one on the channel owner's thread; and with many
-// senders and receivers waiting at once, each woken one at a time, every item
-// still arrives.
+// dropped once, an abandoned one on the channel owner's thread; with many
+// senders and receivers waiting at once, each notified one at a time, every
+// item still arrives; and `try_send` and `try_receive` notify a waiting peer.
 //
 // A watchdog ends the program if a wait never ends, so a lost wakeup fails
 // the test instead of hanging the suite.
@@ -19,6 +19,7 @@ import "core:thread";
 import "core:time";
 
 finished: sync.Atomic(bool);
+progressed: sync.Atomic(bool);
 drops: sync.Atomic(int);
 drops_off_main: sync.Atomic(int);
 worker_gone: sync.Atomic(bool);
@@ -296,6 +297,49 @@ many_waiters :: proc() {
 	fmt.println("many waiters", total.value);
 }
 
+// Receives one item and says so before its endpoint drops.
+take_one :: proc(items: move thread.Receiver(Item)) -> int {
+	id := received_id(items.receive());
+	progressed.store(true);
+	return id;
+}
+
+// Sends one item, waiting for room, and says so before its endpoint drops.
+put_one :: proc(items: move thread.Sender(Item), id: int) {
+	_ = sent(items.send(Item{id}));
+	progressed.store(true);
+}
+
+// The operations that never wait still notify a peer that does: `try_send` a
+// receiver asleep on an empty queue, and `try_receive` a sender asleep on a
+// full one. The parent keeps both sides open until the peer has gone on, so
+// no closure supplies the wake the operation owes.
+nonblocking_notify :: proc() {
+	empty := thread.Channel(Item).init(1);
+	taken: int;
+	parallel {
+		send, receive := empty.split();
+		progressed.store(false);
+		spawn taken = take_one(receive.fork());
+		time.sleep(20 * time.MILLISECOND);
+		show("try_send to a waiting receiver", send.try_send(Item{40}));
+		for (!progressed.load()) { time.sleep(time.MILLISECOND); }
+	}
+	fmt.println("the waiting receiver took", taken);
+
+	full := thread.Channel(Item).init(1);
+	parallel {
+		send, receive := full.split();
+		show("send", send.send(Item{41}));
+		progressed.store(false);
+		spawn put_one(send.fork(), 42);
+		time.sleep(20 * time.MILLISECOND);
+		show_received("try_receive beside a waiting sender", receive.try_receive());
+		for (!progressed.load()) { time.sleep(time.MILLISECOND); }
+		show_received("the waiting sender's item", receive.try_receive());
+	}
+}
+
 main :: proc() {
 	on_main = true;
 	dog := thread.spawn(watch, 60);
@@ -312,6 +356,7 @@ main :: proc() {
 	fmt.println("workers", describe_setup(pool(3, 3)));
 	early_worker();
 	many_waiters();
+	nonblocking_notify();
 	finished.store(true);
 	dog.join();
 }

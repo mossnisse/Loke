@@ -976,11 +976,14 @@ share the lock; a count that would overflow panics first. `close` before
   several receivers share the work, not copies. Sequential sends keep their
   order. Concurrent sends are ordered only as they commit, and neither waiters
   nor the lock make a fairness or bounded-latency guarantee.
-- A committed send wakes one waiting receiver, and a receive that takes an item
-  wakes one waiting sender; only a side closing wakes every waiter. Workers
-  idle on one queue are woken one for each item. At a capacity of one, every
-  item passes between a thread about to sleep and one just woken, so a queue
-  with several tasks on a side is given more
+- A committed send notifies one waiting receiver, and a receive that takes an
+  item notifies one waiting sender; only a side closing notifies every waiter.
+  That is how many are asked to look again, not how many wake: a notification
+  reaches at least one waiter when there is one and may reach more, and each
+  it reaches checks the queue and sleeps again if nothing is there for it. So
+  workers idle on one queue are not all woken for each item. At a capacity of
+  one, every item passes between a thread about to sleep and one just woken,
+  so a queue with several tasks on a side is given more
   ([A channel keeps its own queue and wakes one waiter](comments.md#a-channel-keeps-its-own-queue-and-wakes-one-waiter)).
 - A send racing `close` either commits first, and its item is then received or
   dropped with the channel, or returns its item. Receivers report the end only
@@ -1405,8 +1408,10 @@ the workers finish and joins them; their `thread_local` drops happen then, and
 before the drop returns.
 
 - **Helping.** Tasks queue in the order they are spawned, and an idle worker
-  takes the oldest. A spawn wakes one idle worker, and the workers waiting at
-  a join, any of which may be the one to run it. A worker of the pool that
+  takes the oldest. A spawn notifies one idle worker, and the workers waiting
+  at a join, any of which may be the one to run it; as a
+  [channel](#channels)'s does, a notification may reach more threads than it
+  names, and each looks at the queue again. A worker of the pool that
   joins a block of that pool runs, while it waits, the oldest queued task of
   that block, or of a block that one of those tasks opened on the same pool,
   at any depth. It runs no sibling of

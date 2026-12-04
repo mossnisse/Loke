@@ -676,8 +676,11 @@ when they changed.
   and each worker's receive woke the rest again. 4,000 bursts of 32 small
   jobs, their results collected between bursts, took 0.08 s with one worker
   and 0.24 to 0.33 s with fifteen. The channel now keeps a `Mutex` and a
-  condition for each side, so a push wakes one receiver, a pop one sender,
-  and only a side closing wakes them all. Fifteen workers take 0.12 s, and
+  condition for each side, so a push notifies one receiver, a pop one sender,
+  and only a side closing notifies them all. One is the least a notification
+  reaches, not the most: on Linux a waiter that has released the lock and not
+  yet reached the futex sees the condition's count change and asks again,
+  beside the one the futex wakes. Fifteen workers take 0.12 s, and
   the steady flow of the first probe is 10% to 35% faster at capacities 8 and
   64 and no slower from capacity 2.
 

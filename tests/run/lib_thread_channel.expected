@@ -27,3 +27,8 @@ workers ok
 worker gone, setup receiver kept ok
 setup receiver dropped closed 31
 many waiters 8002000
+try_send to a waiting receiver ok
+the waiting receiver took 40
+send ok
+try_receive beside a waiting sender item 41
+the waiting sender's item item 42

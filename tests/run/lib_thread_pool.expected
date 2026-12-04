@@ -1,5 +1,6 @@
 nested sum 500500
 nested sums on three workers true
+a worker asleep at a join ran a descendant true
 rounds unchanged true
 round 1 worker runs 1
 round 2 worker runs 2
