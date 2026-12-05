@@ -282,7 +282,7 @@ try_incremental_check :: proc(s: ^Compilation_Session, input: string, documentat
 	context.temp_allocator = virtual.arena_allocator(&s.scratch_arena)
 	reparse_edited_files(c, cache.order[first:], texts)
 	k := Checker{c = c}
-	_ = discover_imports(c, &k)
+	_ = discover_imports(c)
 	check_static_packages(&k, cache.order, first)
 	finish_program_analysis(&k)
 	allocator := virtual.arena_allocator(&s.stats_arena)

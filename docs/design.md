@@ -9326,7 +9326,8 @@ tests](compiler-guide.md#running-tests) describes.
 
 An import path prefix selects a library collection. For example, `core:` selects
 the core library collection. A path without a prefix is relative to the current
-file.
+file. `/` separates a path's elements on every host, and a path that holds a
+`\` is an error.
 
 By convention, the package name is the last element of the import path. Thus,
 files in `core:fmt` normally declare `package fmt;`. The compiler does not

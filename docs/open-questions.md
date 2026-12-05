@@ -171,6 +171,32 @@ reproduction before a change.
 
 ## Compiler source review follow-ups
 
+- **Parser lookahead.** A `parallel` block scans to its closing brace before
+  it is parsed, to report `parallel{...}.run()` as one mistaken literal, so
+  nested blocks are scanned once per enclosing block. The nesting limit bounds
+  the cost. Inspecting the token after the parsed block instead would report a
+  literal's elements as statements first, unless the body is parsed without
+  reporting and parsed again. Lookahead also takes `operator([:]=)` for an
+  operator, which the consuming parser then reports at the `=`; one recognizer
+  for both would have to keep that report and those of `delegate(...)`.
+  [Parser review](source-reviews/parser.md#structure-and-simplification)
+- **Package discovery costs.** Each selected item scans every recorded
+  implied-use offset, and cycle validation and dependency ordering walk the
+  graph separately. A lower-bound search over the offsets and a shared
+  post-order are the changes, once a measurement shows either walk.
+  [Discovery costs](source-reviews/packages-followup.md#structure-and-cost)
+- **An implied package that does not parse.** A `.sort()` or a `parallel`
+  block loads `core:slice` or `core:thread` before checking knows the member is
+  the library's, so a syntax error or an import cycle in that package is
+  reported for a program whose `sort` is its own. A missing or empty directory
+  is no error. Deferring the rest needs the member recognized during checking.
+  [Speculative dependency](source-reviews/packages.md#p3-a-speculative-sort-dependency-can-reject-an-unrelated-method)
+- **Unwind classification of an operation.** `expr_may_panic_itself` answers
+  for a unary or binary expression by classifying its operands again, which can
+  attribute an operand's panic to the operation after it. An operation-level
+  rule is exact only if every operand passes through `walk_flow_expr`, and the
+  provenance modes read a place such as `&a[i]` without doing so.
+  [Classifier review](source-reviews/panic_free.md#simplification-and-boundaries)
 - **A borrowing `or_return` mapper.** [The failure operand](design.md#the-failure-operand)
   gives a mapper the signature `proc(error: move E) -> F`. The checker binds it
   as an ordinary one-argument call, so a mapper taking an immutable `E` is

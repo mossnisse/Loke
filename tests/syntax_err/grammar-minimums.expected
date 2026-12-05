@@ -1,0 +1,18 @@
+L0240
+@6:24
+generic parameters name at least one parameter
+L0240
+@7:22
+generic parameters name at least one parameter
+L0240
+@8:30
+an interface declares its subject as a generic parameter
+L0243
+@15:22
+a hook needs a procedure body or `---`
+L0243
+@16:24
+a hook needs a procedure body or `---`
+L0246
+@24:7
+`+=` takes one destination

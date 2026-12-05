@@ -1,0 +1,23 @@
+# Follow-up review of `src/packages.odin`
+
+## Windows package identity can lose a matching collection
+
+`path_under` compares lowercase directory keys, then finds the separator in the original child path using the **byte length of the original root**. Unicode case conversion can change the UTF-8 length. For example, with `root = "C:/K"` (Kelvin sign) and `sub = "C:/k/dep"`, the compiler's Windows key for the root is `c:/k`. The separator is at byte 4 in the child, while the implementation tests byte 6 and rejects the match. A package reached by an alternative spelling can consequently receive a root-relative key instead of its collection identity. Compare corresponding path components under the host policy and slice the original child at its own component boundary. A focused Windows test can call this helper with the two strings directly and assert that it returns `("dep", true)`. This finding follows from tracing the byte indices and the Odin string lowercase implementation; it was not run on a filesystem. [Prefix comparison](../../src/packages.odin#L524), [collection selection](../../src/packages.odin#L494), [Windows directory keys](../../src/paths.odin#L94).
+
+## Status of earlier findings
+
+The working-tree change to source enumeration records disk directories in the overlay deduplication set. This resolves the earlier case in which the parent package included an overlay at the exact path of a disk directory. The following three findings from the earlier **package** review still apply by source inspection. Its report contains the original reproductions. [Directory exclusion](../../src/packages.odin#L265), [overlay case](overlays-followup.md#findings), [package reproductions](packages.md#confirmed-correctness-gaps).
+
+| Finding | Current behavior and suggested change |
+| --- | --- |
+| Implied dependencies present only in overlays | The implied edge checks `os.is_dir` before calling the overlay-aware loader. Use the same directory predicate as explicit imports. [Implied edge](../../src/packages.odin#L421), [loader](../../src/packages.odin#L176). |
+| Unrelated user-defined sort methods | A `.sort` marker sends an existing empty `core:slice` directory through the ordinary missing-source diagnostic. Defer that failure until checking establishes that the selected member actually needs the library. [Parser marker](../../src/parser.odin#L2466), [empty-package diagnostic](../../src/packages.odin#L185). |
+| Backslashes in Windows imports | A resolved import such as `"sub\\dep"` can bind an unusable default name because the alias helper only splits on forward slashes. Agree on and apply one separator policy for resolution and default naming. [Alias helper](../../src/packages.odin#L445), [resolution](../../src/packages.odin#L463). |
+
+## Structure and cost
+
+- The directory-key map, ordered source list, and adjacency lists serve distinct lookups and preserve deterministic order. The overlay merge currently visits the directory entries twice and then walks the accumulated source paths to seed the set. With overlays present, one pass over entries could both record the keys of regular source files and directories and append the source files. Keep the final filename sort. [Source enumeration](../../src/packages.odin#L251).
+- Dependency discovery repeatedly scans every recorded implied-use offset for each selected item until it finds a match. Many markers in inactive branches can therefore require a product of the item and marker counts. If this path shows up in measurements, record the per-kind offset ordering as an invariant and use a lower-bound search for the first offset at or after the span start. Check that offset against the exclusive span end. [Selection](../../src/packages.odin#L395), [thread marker](../../src/parser.odin#L1989), [sort marker](../../src/parser.odin#L2466).
+- The earlier proposed cuts remain applicable: remove the unused checker parameter from discovery, reuse the already decoded path for alias binding, choose the winning collection in a single map scan, and skip directory spelling recovery on case-sensitive hosts. The static and conditional checking paths remain justified by their different checkpoint and dependency requirements. Cycle detection and dependency ordering could share the postorder generated during cycle validation. [Earlier simplifications](packages.md#simplification), [graph and checkpoint boundaries](packages.md#data-structures-and-boundaries).
+
+Verification covered the complete working-tree source file, its current diff, and the linked path, parsing, overlay and incremental-checking code. The earlier compiler and session probes were not rerun for this follow-up.

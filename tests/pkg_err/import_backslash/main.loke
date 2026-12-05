@@ -1,0 +1,10 @@
+package main;
+
+// design.md "Import statement": `/` separates an import path's elements on
+// every host, so a path that resolves on Windows resolves on Linux too.
+
+import "sub\\dep";
+import other "sub\\dep";
+import "sub/dep";
+
+main :: proc() { _ = dep.value(); }

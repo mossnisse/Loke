@@ -634,6 +634,39 @@ session_overlay_paths_name_one_thing :: proc(t: ^testing.T) {
 	}
 }
 
+// A package no source names (`bind_implied_edge`) is found where an import
+// would find it, in unsaved files too, and one that is not there is no error
+// until a use needs it: a `sort` member may be the program's own.
+@(test)
+session_implied_packages_are_optional_and_may_be_unsaved :: proc(t: ^testing.T) {
+	root := session_fixture(t, "implied-packages")
+	if root == "" { return }
+	defer remove_tree(root)
+	cases := []struct { core, unsaved_slice, program: string } {
+		{
+			"unsaved-core", "package slice; @(public) sort :: proc(values: []mut $T) {}",
+			"package main; main :: proc() { a: [2]int = {2, 1}; a[mut :].sort(); }",
+		},
+		// The directory is there, with no source in it.
+		{"empty-core", "", "package main; R :: struct {} impl R { sort :: proc(self: ^) {} } main :: proc() { r := R{}; r.sort(); }"},
+	}
+	for c in cases {
+		slice_dir := join_path({root, c.core, "slice"}, context.temp_allocator)
+		if c.unsaved_slice == "" && !testing.expect(t, os.make_directory_all(slice_dir) == nil) { continue }
+		config := session_test_config()
+		config.collections[1] = fmt.tprintf("core=%s", canonical_dir(join_path({root, c.core}, context.temp_allocator)))
+		s: Compilation_Session
+		if !testing.expect(t, init_session(&s, config)) { continue }
+		defer destroy_session(&s)
+		if c.unsaved_slice != "" {
+			testing.expect(t, set_session_overlay(&s, join_path({slice_dir, "slice.loke"}, context.temp_allocator), c.unsaved_slice))
+		}
+		path := join_path({root, c.core, "main.loke"}, context.temp_allocator)
+		testing.expect(t, set_session_overlay(&s, path, c.program))
+		if !testing.expectf(t, check_session(&s, path), "%s does not check", c.core) { report(&s.compiler) }
+	}
+}
+
 @(test)
 session_snapshot_errors_and_stale_handles :: proc(t: ^testing.T) {
 	root := session_fixture(t, "snapshot-errors")

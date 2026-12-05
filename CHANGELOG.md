@@ -11,6 +11,14 @@ checklist.
 
 ### Breaking changes
 
+- An import path separates its elements with `/` on every host, and one that holds a `\` is
+  `L0329` ([Import statement](docs/design.md#import-statement)). On Windows `import "sub\\dep";`
+  resolved and bound the unusable name `sub\dep`; on Linux it named another directory. Upgrade:
+  write `import "sub/dep";`.
+- A written generic parameter list holds a parameter, as [Records](docs/grammar.md#records) and
+  [Interfaces](docs/grammar.md#interfaces) say: `struct() {}` and `union() { ... }` compiled, and
+  are now `L0240`. Upgrade: leave out the `()`.
+
 - `proc "stdcall"` is `L0618` on a target without the convention, Linux x86-64 among them
   ([Calling conventions](docs/design.md#calling-conventions)); on Windows x64 it is unchanged,
   the same convention as `c`. Upgrade: write `c`, or keep a Windows binding inside
@@ -994,6 +1002,27 @@ checklist.
 
 ### Fixed
 
+- A deferred read is checked where a panic can start
+  ([defer statement](docs/design.md#defer-statement)). A statement holding others was treated as
+  panicking where it starts if anything inside it could, so `if (ok) { x = 1; log(x); } else
+  { x = 2; }` after `defer use(x);` was `L0500` though `x` has a value before any call. The same
+  held for a block, a `when`, a `switch` over a scalar, a second `defer`, and a signed division
+  or remainder by a constant that cannot fault, such as `value / 2`. Two operations that can
+  panic were missed, so a deferred read of a local with no value, or of a moved one, compiled: a
+  negation through the `operator(-)` of a distinct floating-point type, and the copies a
+  designated range of a fixed array makes of a managed element.
+- A `.sort()` member or a `parallel` block finds `core:slice` or `core:thread` in unsaved files,
+  as an import does; the language server reported `L0329` for a package that existed only in the
+  editor. A `core:slice` directory with no source files no longer fails a program whose `sort`
+  is its own method (`L0327`).
+- On Windows a package below a collection root keeps its collection identity when the two paths
+  spell a character whose case folding changes its length, such as `I` with a dot above.
+- A replaced `core:thread` whose `Task_Scope.start` does not take the scope, the task's `run`,
+  and its frame is `L0727` at the `spawn`; the compiler called it with those three whatever it
+  declared.
+- A compound assignment to a list of destinations and a hook written as a procedure type or a
+  procedure group are syntax errors (`L0246`, `L0243`), as [grammar.md](docs/grammar.md#statements)
+  has them; `-parse-only` accepted both, and checking reported them as `L0360` and `L0488`.
 - A bare `or_return` returns the operand's failure payload through every implicit conversion
   that makes it the result's ([or_return operator](docs/design.md#or_return-operator)). Only
   a `string` read as a `string_view` and a widened union were converted: a scalar propagated

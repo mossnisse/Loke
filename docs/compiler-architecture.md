@@ -902,6 +902,10 @@ hook(drop) on Task_Scope                // joins every started thread,
                                         // then waits for the pooled tasks
 ```
 
+The emitter calls `start` with exactly those three arguments, so `lower_spawn`
+takes only a `start` of that signature (`task_scope_start`); a replaced
+`core:thread` that declares another is `L0727` at the spawn.
+
 - **The block.** `parallel.odin` checks a block as the block a programmer
   would write with a hidden `Task_Scope` local declared first, zero until its
   first spawn, and records that block as `Stmt_Parallel.lowered`. The local's
@@ -1378,7 +1382,7 @@ be file-private. Paths below are relative to `src/`.
 | `provenance_arguments.odin`, `provenance_reserve.odin`, `provenance_builtins.odin`, `provenance_containers.odin`, `provenance_retention.odin`, `provenance_results.odin`, `provenance_tasks.odin` | Call effects: what an argument lends, the mutable loans a call reserves until it starts, builtins, container operations and text, what a call may leave behind, its result, and what a task holds until its join. |
 | `provenance_offsets.odin`, `provenance_aliases.odin` | Where a carrier may point below its storage, merged past the limits, with the definitions reaching a block; written aliases, what a local's carriers and a value with no transfer may reach. |
 | `provider_end.odin` | Where a provider's region ends, which both walks ask at the same `Reset_Key`. |
-| `panic_free.odin` | Which statements cannot panic, so they need no unwind path. |
+| `panic_free.odin` | Which statements cannot panic where they start, so they need no unwind path. |
 | `provenance_input.odin`, `provenance_form.odin`, `provenance_transfer.odin`, `provenance_transfer_facts.odin`, `provenance_call.odin` | Normalized provenance input: storage, values, places, value forms, transfers, and call inputs ([Normalized provenance input](#normalized-provenance-input)). |
 | `provenance_effect.odin`, `provenance_event.odin` | Recorded fact operations, their replay, and the facts carried between rounds; recorded event operations and their materialization. |
 | `proc_contracts.odin` | Inferred callback result contracts and checked substitution bounds. |

@@ -1,0 +1,29 @@
+// Forms the grammar excludes by a count or a kind: a written generic parameter
+// list holds a parameter, a compound assignment has one destination, and a hook
+// is one procedure. Each is reported and the declarations after it survive.
+package main;
+
+Empty_Struct :: struct() {}
+Empty_Union :: union() { yes, no }
+Empty_Interface :: interface() {}
+Plain :: struct {}
+Generic :: struct($T: type) { x: T }
+
+destroy :: proc(self: inout Plain) {}
+
+impl Plain {
+	typed :: hook(drop) proc(self: inout);
+	grouped :: hook(drop) proc{destroy};
+	bodied :: hook(drop) proc(self: inout) {}
+	declared :: hook(copy) proc(self, allocator: Allocator) -> Result(Plain, Allocator_Error) ---;
+}
+
+main :: proc() {
+	a := 1;
+	b := 2;
+	a, b += 1;
+	a += 1;
+	a, b = b, a;
+}
+
+sentinel :: proc() { }

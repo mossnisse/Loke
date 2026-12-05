@@ -8,6 +8,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:unicode/utf8"
 
 // Loads, discovers, and checks one program in dependency order.
 compile_program :: proc(c: ^Compiler, input: string) {
@@ -28,7 +29,7 @@ compile_program :: proc(c: ^Compiler, input: string) {
 	// discovery needs no semantic preparation. Checking each dependency, its
 	// own selection included, before its dependents gives checkpoints a boundary
 	// with no references back into a later package.
-	_ = discover_imports(c, &k)
+	_ = discover_imports(c)
 	if !check_import_cycles(c) { return }
 	if static_package_graph(c) {
 		check_static_packages(&k, package_order(c), 0)
@@ -49,7 +50,7 @@ compile_program :: proc(c: ^Compiler, input: string) {
 		for index in 1 ..< len(c.packages) {
 			rebuild_active_items(c, c.packages[index])
 		}
-		if discover_imports(c, &k) {
+		if discover_imports(c) {
 			changed = true
 		}
 		if !check_import_cycles(c) {
@@ -172,19 +173,25 @@ load_root_package :: proc(c: ^Compiler, input: string) -> (Package_Id, bool) {
 	return id, true
 }
 
-// `written` is only for diagnostics; directory identity supplies the key.
-load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span) -> (Package_Id, bool) {
+// `written` is only for diagnostics; directory identity supplies the key. An
+// `optional` package may be absent, which is then no error: a directory that is
+// missing or holds no source.
+load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, optional := false) -> (Package_Id, bool) {
 	canonical := canonical_dir(dir)
 	if existing, found := c.package_by_dir[dir_key(canonical)]; found {
 		return existing, true
 	}
 	if !is_source_directory(c, canonical) {
-		errorf(c, at, "L0327", "cannot find package `%s`", written == "" ? dir : written)
+		if !optional {
+			errorf(c, at, "L0327", "cannot find package `%s`", written == "" ? dir : written)
+		}
 		return INVALID_PACKAGE, false
 	}
 	paths := package_sources(c, canonical)
 	if len(paths) == 0 {
-		errorf(c, at, "L0327", "`%s` holds no `.loke` files", canonical)
+		if !optional {
+			errorf(c, at, "L0327", "`%s` holds no `.loke` files", canonical)
+		}
 		return INVALID_PACKAGE, false
 	}
 
@@ -255,23 +262,19 @@ package_sources :: proc(c: ^Compiler, dir: string) -> []string {
 		return nil
 	}
 	paths := make([dynamic]string, 0, len(entries), c.semantic_allocator)
+	// An overlay of a listed file replaces its text; it adds no second path.
+	// One at a directory's path names no file (`is_source_directory`).
+	seen := make(map[string]bool, context.temp_allocator)
 	for entry in entries {
-		if is_source_file(entry) {
+		source := is_source_file(entry)
+		if source {
 			append(&paths, strings.clone(entry.fullpath, c.semantic_allocator))
+		}
+		if len(overlays) > 0 && (source || entry.type == .Directory) {
+			seen[path_key(entry.fullpath)] = true
 		}
 	}
 	if len(overlays) > 0 {
-		// An overlay of a listed file replaces its text; it adds no second path.
-		// One at a directory's path names no file (`is_source_directory`).
-		seen := make(map[string]bool, context.temp_allocator)
-		for path in paths {
-			seen[path_key(path)] = true
-		}
-		for entry in entries {
-			if entry.type == .Directory {
-				seen[path_key(entry.fullpath)] = true
-			}
-		}
 		key := path_key(dir)
 		for path, overlay in overlays {
 			if !seen[path] && overlay.dir == key {
@@ -312,7 +315,7 @@ parse_loaded_source :: proc(c: ^Compiler, index: u32) -> ^File {
 
 // Binds active imports and reports whether the graph grew.
 @(private)
-discover_imports :: proc(c: ^Compiler, k: ^Checker) -> bool {
+discover_imports :: proc(c: ^Compiler) -> bool {
 	changed := false
 	for index := 1; index < len(c.packages); index += 1 {
 		id := Package_Id(index)
@@ -343,6 +346,11 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 	path, decoded := decode_string_literal(imported.path, false, c.semantic_allocator)
 	if !decoded || path == "" {
 		errorf(c, imported.span, "L0329", "this import path is not a string")
+		return
+	}
+	// design.md "Import statement": `/` separates the elements on every host.
+	if strings.contains_rune(path, '\\') {
+		errorf(c, imported.span, "L0329", "an import path separates its elements with `/`, and `%s` holds a `\\`", path)
 		return
 	}
 	dir, why := resolve_import_path(c, file, path)
@@ -384,7 +392,7 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 	append(&package_of(c, id).imports, Package_Import {
 		target = target,
 		span   = imported.span,
-		alias  = import_binding_name(imported, c.semantic_allocator),
+		alias  = imported.alias.text != "" ? imported.alias.text : path_tail(path),
 	})
 }
 
@@ -415,15 +423,16 @@ offsets_within :: proc(offsets: []u32, span: Span) -> bool {
 // `core:thread`'s (compiler-architecture.md "Lowering parallel blocks"), and a
 // `sort` member is `core:slice`'s (standard-library.md "Sorting slices"). The
 // edge binds no alias, and the package's own uses need none. Where no collection
-// provides the package, the use that needs it says so, and a use in a branch no
-// check reaches needs nothing.
+// provides the package, in a directory or in unsaved files, the use that needs it
+// says so, and a use in a branch no check reaches needs nothing: a `sort` member
+// may be the program's own.
 @(private = "file")
 bind_implied_edge :: proc(c: ^Compiler, id: Package_Id, key: string) {
 	dir, why := resolve_import_path(c, nil, key)
-	if why != .Ok || !os.is_dir(dir) {
+	if why != .Ok {
 		return
 	}
-	target, loaded := load_package_dir(c, dir, key, NO_SPAN)
+	target, loaded := load_package_dir(c, dir, key, NO_SPAN, optional = true)
 	if !loaded || target == id {
 		return
 	}
@@ -492,24 +501,23 @@ resolve_import_path :: proc(c: ^Compiler, file: ^File, path: string) -> (dir: st
 // still reaches its contributed members; the rest go by name.
 @(private = "file")
 package_key :: proc(c: ^Compiler, canonical: string) -> string {
-	names := make([dynamic]string, 0, len(c.collections), context.temp_allocator)
-	for name in c.collections {
-		append(&names, name)
-	}
-	slice.sort_by(names[:], proc(a, b: string) -> bool {
-		a_bundled, b_bundled := is_bundled_collection(a), is_bundled_collection(b)
-		return a_bundled != b_bundled ? a_bundled : a < b
-	})
 	// Only the winner's case is looked up and its key allocated, so a shorter
 	// root that matched first reads no directories and leaves no dead bytes in
-	// the semantic arena.
+	// the semantic arena. The longer root leaves the shorter rest.
 	best_name, best_root, best_rest, found := "", "", "", false
-	for name in names {
-		root := canonical_dir(c.collections[name])
+	for name, collection in c.collections {
+		root := canonical_dir(collection)
 		rest, under := path_under(root, canonical)
-		if under && (!found || len(root) > len(best_root)) {
-			best_name, best_root, best_rest, found = name, root, rest, true
+		if !under || found && len(rest) > len(best_rest) {
+			continue
 		}
+		if found && len(rest) == len(best_rest) {
+			bundled, best_bundled := is_bundled_collection(name), is_bundled_collection(best_name)
+			if bundled != best_bundled ? best_bundled : best_name < name {
+				continue
+			}
+		}
+		best_name, best_root, best_rest, found = name, root, rest, true
 	}
 	if !found {
 		return root_relative_key(c, canonical)
@@ -518,27 +526,27 @@ package_key :: proc(c: ^Compiler, canonical: string) -> string {
 }
 
 // Returns `sub` relative to canonical `root`, as the host compares them.
-@(private = "file")
+@(private)
 path_under :: proc(root: string, sub: string) -> (rest: string, ok: bool) {
-	if root == "" {
+	root_key, sub_key := dir_key(root), dir_key(sub)
+	if root == "" || !strings.has_prefix(sub_key, root_key) {
 		return "", false
 	}
-	root_key := dir_key(root)
-	sub_key := dir_key(sub)
-	if sub_key == root_key {
-		return "", true
-	}
-	if len(sub) <= len(root) || !strings.has_prefix(sub_key, root_key) {
-		return "", false
-	}
-	offset := len(root)
-	if root[len(root) - 1] != '/' {
-		if sub[offset] != '/' {
+	rest_key := sub_key[len(root_key):]
+	if rest_key != "" && root_key[len(root_key) - 1] != '/' {
+		if rest_key[0] != '/' {
 			return "", false
 		}
-		offset += 1
+		rest_key = rest_key[1:]
 	}
-	return sub[offset:], true
+	// The host's comparison keeps the number of characters and not always their
+	// length (U+0130, `I` with a dot above, folds to `i`), so `sub` is split by count.
+	rest = sub
+	for _ in 0 ..< utf8.rune_count_in_string(sub_key[:len(sub_key) - len(rest_key)]) {
+		_, width := utf8.decode_rune_in_string(rest)
+		rest = rest[width:]
+	}
+	return rest, true
 }
 
 collection_prefix :: proc(path: string) -> string {
@@ -570,7 +578,8 @@ root_relative_key :: proc(c: ^Compiler, dir: string) -> string {
 // its spelling.
 @(private = "file")
 stored_case :: proc(root, rest: string) -> string {
-	if rest == "" {
+	// Where case tells two names apart, a directory is found by its spelling alone.
+	if rest == "" || !PATHS_FOLD_CASE {
 		return rest
 	}
 	parts := strings.split(rest, "/", context.temp_allocator)

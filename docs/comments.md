@@ -5436,6 +5436,16 @@ it. A project that wants the files current runs `-api-check` in its build, as
 the test suite does for the bundled packages, and the failure names the stale
 ones.
 
+### An import path is spelled one way
+
+`/` separates the elements of an import path, and a `\` in one is an error
+([Import statement](design.md#import-statement)). Windows reads both as
+separators and Linux reads `\` as part of a name, so `import "sub\\dep";`
+would name `sub/dep` on one host and a directory called `sub\dep` on the other,
+and the default import name, the path's last element, would differ with it.
+Rejecting the second spelling keeps a program that compiles on one host
+compiling on the other.
+
 ### Projects name dependencies, not versions
 
 Imports carry no version and no location. A project gives each dependency a

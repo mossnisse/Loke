@@ -1,3 +1,3 @@
 L0727
 @10:19
-`core:thread` declares no `Task_Scope.start`, which a `spawn` needs
+`core:thread` declares no `Task_Scope.start :: proc(self: inout, run: proc(frame: rawptr), frame: rawptr)`, which a `spawn` needs

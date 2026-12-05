@@ -76,13 +76,8 @@ check_interface_declaration :: proc(k: ^Checker, symbol_id: Symbol_Id) {
 		return
 	}
 	info.checked = true
+	// The parser reported an interface with no parameters (`L0240`).
 	if len(info.params) == 0 {
-		errorf(
-			k.c,
-			info.node.span,
-			"L0441",
-			"an interface declares its subject as a generic parameter, as in `interface($Self: type)`",
-		)
 	} else if _, is_type := info.params[0].type_syntax.(^Type_Type); !is_type {
 		errorf(
 			k.c,

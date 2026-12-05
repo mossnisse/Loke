@@ -153,11 +153,9 @@ check_parallel :: proc(k: ^Checker, s: ^Stmt_Parallel) -> Flow_Info {
 @(private = "file")
 hidden_pool_declaration :: proc(k: ^Checker, s: ^Stmt_Parallel, pool_type: Type_Id) -> ^Decl {
 	span := expr_span(s.executor)
-	alias := intern_identifier(k.c, "parallel$pool$type")
-	k.scope.names[alias] = new_associated_type(k.c, "Pool", pool_type, INVALID_TYPE)
 	pointer := new(Type_Pointer, k.c.semantic_allocator)
 	pointer.span = span
-	pointer.elem = synth_ident_as(k.c, "Pool", alias, span)
+	pointer.elem = synth_type_name(k.c, k.scope, "Pool", "parallel$pool$type", pool_type, span)
 	return synth_decl(k.c, .Var, PARALLEL_POOL, s.executor, span, pointer)
 }
 
@@ -166,12 +164,12 @@ hidden_pool_declaration :: proc(k: ^Checker, s: ^Stmt_Parallel, pool_type: Type_
 @(private = "file")
 hidden_scope_declaration :: proc(k: ^Checker, s: ^Stmt_Parallel, scope_type: Type_Id, pool: ^Decl) -> ^Decl {
 	span := s.keyword
-	alias := intern_identifier(k.c, "parallel$scope$type")
-	k.scope.names[alias] = new_associated_type(k.c, "Task_Scope", scope_type, INVALID_TYPE)
-	type := synth_ident_as(k.c, "Task_Scope", alias, span)
+	// The one name is written twice: as the declared type, and to call `pooled`.
+	ALIAS :: "parallel$scope$type"
+	type := synth_type_name(k.c, k.scope, "Task_Scope", ALIAS, scope_type, span)
 	value: Expr
 	if pool != nil {
-		pooled := synth_selector(k.c, synth_ident_as(k.c, "Task_Scope", alias, span), "pooled", span)
+		pooled := synth_selector(k.c, synth_ident_as(k.c, "Task_Scope", intern_identifier(k.c, ALIAS), span), "pooled", span)
 		executor := synth_ident(k.c, PARALLEL_POOL, span)
 		value = synth_call(k.c, pooled, {executor}, span)
 	} else {
@@ -325,6 +323,34 @@ spawn_result_symbol :: proc(k: ^Checker, result: ^Expr_Ident, call: ^Expr_Call, 
 	return id, true
 }
 
+// compiler-architecture.md "Lowering parallel blocks": the scope's `start`,
+// which the emitter calls with the scope's address, `run`, and the frame, so a
+// `core:thread` that declares another signature has none.
+@(private = "file")
+task_scope_start :: proc(c: ^Compiler, scope: Type_Id) -> (Symbol_Id, bool) {
+	scope_info := type_of(c, scope)
+	if scope_info == nil {
+		return INVALID_SYMBOL, false
+	}
+	start := member_named(c, scope_info.members, intern_identifier(c, "start"))
+	sym := symbol_of(c, start)
+	if sym == nil || sym.kind != .Proc || sym.generic {
+		return INVALID_SYMBOL, false
+	}
+	info := underlying_info(c, sym.proc_type)
+	if info == nil || convention_is_foreign(info.convention) || info.result != INVALID_TYPE || len(info.parameters) != 3 ||
+	   info.parameters[0] != scope || param_mode_at(info, 0) != .Inout ||
+	   param_mode_at(info, 1) != .Value || param_mode_at(info, 2) != .Value || info.parameters[2] != TYPE_RAWPTR {
+		return INVALID_SYMBOL, false
+	}
+	run := underlying_info(c, info.parameters[1])
+	if run == nil || run.kind != .Proc || convention_is_foreign(run.convention) || run.result != INVALID_TYPE ||
+	   len(run.parameters) != 1 || run.parameters[0] != TYPE_RAWPTR || param_mode_at(run, 0) != .Value {
+		return INVALID_SYMBOL, false
+	}
+	return start, true
+}
+
 // The frame record and `run` procedure for one spawn, declared in a scope of
 // their own: `run` takes every argument out of the frame and makes the call.
 //
@@ -344,10 +370,13 @@ lower_spawn :: proc(k: ^Checker, s: ^Stmt_Spawn, block: ^Stmt_Parallel, proc_typ
 	call := s.call.(^Expr_Call)
 	span := call.span
 
-	scope_info := type_of(c, symbol_of(c, block.scope).type)
-	start := scope_info != nil ? member_named(c, scope_info.members, intern_identifier(c, "start")) : INVALID_SYMBOL
-	if start == INVALID_SYMBOL {
-		errorf(c, span, "L0727", "`%s` declares no `Task_Scope.start`, which a `spawn` needs", STD_THREAD)
+	start, found := task_scope_start(c, symbol_of(c, block.scope).type)
+	if !found {
+		errorf(
+			c, span, "L0727",
+			"`%s` declares no `Task_Scope.start :: proc(self: inout, run: proc(frame: rawptr), frame: rawptr)`, which a `spawn` needs",
+			STD_THREAD,
+		)
 		return
 	}
 
@@ -445,11 +474,10 @@ spawn_lay_out_arguments :: proc(k: ^Checker, task: ^Spawn_Task, proc_type: Type_
 		switch {
 		case call_packs(call, index):
 			kind = .Owned
-			field_type = spawn_pack_record(k, task, call, type, span)
+			field_type = spawn_lay_out_pack(k, task, type, field, layout)
 			if field_type == INVALID_TYPE {
 				return false
 			}
-			spawn_repack(k, task, call, field, layout, span)
 		case mode == .Variadic:
 			// A lone spread forwards the slice it views, as at any call.
 			append(&layout.args, Argument{span = span, mode = .Spread, value = field})
@@ -505,12 +533,10 @@ spawn_make_call :: proc(k: ^Checker, task: ^Spawn_Task, layout: ^Spawn_Layout) -
 spawn_run_literal :: proc(k: ^Checker, task: ^Spawn_Task, stmts: []Stmt) -> ^Expr_Proc {
 	c := k.c
 	span := task.call.span
-	frame_pointer := intern_identifier(c, "spawn$frame$pointer")
-	k.scope.names[frame_pointer] = new_associated_type(c, SPAWN_FRAME, pointer_to(c, task.frame, true), INVALID_TYPE)
 	param_names := make([]Param_Name, 1, c.semantic_allocator)
 	param_names[0] = Param_Name{name = synth_name(c, SPAWN_FRAME, span)}
 	params := make([]Parameter, 1, c.semantic_allocator)
-	params[0] = Parameter{span = span, names = param_names, mode = .Value, type = synth_ident_as(c, SPAWN_FRAME, frame_pointer, span)}
+	params[0] = Parameter{span = span, names = param_names, mode = .Value, type = synth_type_name(c, k.scope, SPAWN_FRAME, "spawn$frame$pointer", pointer_to(c, task.frame, true), span)}
 	signature := new(Type_Proc, c.semantic_allocator)
 	signature.span = span
 	signature.params = params
@@ -522,18 +548,32 @@ spawn_run_literal :: proc(k: ^Checker, task: ^Spawn_Task, stmts: []Stmt) -> ^Exp
 }
 
 // design.md "Spawn statements": the record holding a pack's operands until the
-// worker packs them again.
+// worker packs them again, and the worker's arguments for them, in written order.
 @(private = "file")
-spawn_pack_record :: proc(k: ^Checker, task: ^Spawn_Task, call: ^Expr_Call, pack: Type_Id, span: Span) -> Type_Id {
+spawn_lay_out_pack :: proc(k: ^Checker, task: ^Spawn_Task, pack: Type_Id, field: Expr, layout: ^Spawn_Layout) -> Type_Id {
 	c := k.c
+	operands := task.call.variadic_pack
+	span := task.call.span
 	element := slice_element(c, pack)
-	task.pack = make([]Spawn_Field_Kind, len(call.variadic_pack), c.semantic_allocator)
-	types := make([]Type_Id, len(call.variadic_pack), c.semantic_allocator)
-	names := make([]string, len(call.variadic_pack), c.semantic_allocator)
-	for operand, index in call.variadic_pack {
-		names[index] = spawn_pack_field_name(c, index)
-		types[index] = operand.spread ? spawn_spread_type(c, operand.value, pack) : element
-		task.pack[index] = !operand.spread && type_is_managed(c, element) ? .Owned : .Copy
+	owned := type_is_managed(c, element)
+	task.pack = make([]Spawn_Field_Kind, len(operands), c.semantic_allocator)
+	types := make([]Type_Id, len(operands), c.semantic_allocator)
+	names := make([]string, len(operands), c.semantic_allocator)
+	for operand, index in operands {
+		names[index] = fmt.aprintf("p%d", index, allocator = c.semantic_allocator)
+		types[index] = element
+		held: Expr = synth_selector(c, field, names[index], span)
+		argument := Argument{span = span, value = held}
+		switch {
+		case operand.spread:
+			types[index] = spawn_spread_type(c, operand.value, pack)
+			argument.mode = .Spread
+		case owned:
+			task.pack[index] = .Owned
+			local := fmt.aprintf("spawn$pack$owned$%d", index, allocator = c.semantic_allocator)
+			argument.value = synth_move(c, spawn_take_local(c, &layout.stmts, local, held, span), span)
+		}
+		append(&layout.args, argument)
 	}
 	return synth_record(k, "spawn$pack", "spawn$pack$type", names, types, span)
 }
@@ -544,31 +584,6 @@ spawn_pack_record :: proc(k: ^Checker, task: ^Spawn_Task, call: ^Expr_Call, pack
 spawn_spread_type :: proc(c: ^Compiler, spread: Expr, pack: Type_Id) -> Type_Id {
 	held, _ := variadic_spread_type(c, expr_base(spread).type, pack)
 	return held
-}
-
-@(private = "file")
-spawn_pack_field_name :: proc(c: ^Compiler, index: int) -> string {
-	return fmt.aprintf("p%d", index, allocator = c.semantic_allocator)
-}
-
-// The worker's arguments for a held pack, in written order.
-@(private = "file")
-spawn_repack :: proc(k: ^Checker, task: ^Spawn_Task, call: ^Expr_Call, field: Expr, layout: ^Spawn_Layout, span: Span) {
-	c := k.c
-	for packed, index in call.variadic_pack {
-		operand := synth_selector(c, field, spawn_pack_field_name(c, index), span)
-		if packed.spread {
-			append(&layout.args, Argument{span = span, mode = .Spread, value = operand})
-			continue
-		}
-		if task.pack[index] == .Copy {
-			append(&layout.args, Argument{span = span, value = operand})
-			continue
-		}
-		local := fmt.aprintf("spawn$pack$owned$%d", index, allocator = c.semantic_allocator)
-		value := spawn_take_local(c, &layout.stmts, local, operand, span)
-		append(&layout.args, Argument{span = span, value = synth_move(c, value, span)})
-	}
 }
 
 // `name := unsafe.take(field);` in `run`, and the name.

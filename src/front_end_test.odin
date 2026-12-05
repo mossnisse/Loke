@@ -768,6 +768,20 @@ package_paths_handle_root_collections_and_trailing_slashes :: proc(t: ^testing.T
 	// What a branch no check selects binds, too, is the decoded path's.
 	escaped := Item_Import{path = `"./d\u0065p"`}
 	testing.expect(t, import_binding_name(&escaped, context.temp_allocator) == "dep", "an escaped path bound its spelling")
+	// A directory below a root is split from it as the host compares the two.
+	rest, under := path_under("C:/lib", "C:/lib/dep/sub")
+	testing.expect(t, under && rest == "dep/sub")
+	rest, under = path_under("C:/", "C:/dep")
+	testing.expect(t, under && rest == "dep")
+	_, under = path_under("C:/lib", "C:/library")
+	testing.expect(t, !under, "a name the root's only starts is not below it")
+	when PATHS_FOLD_CASE {
+		// `I` with a dot above is two bytes and folds to `i`, which is one.
+		rest, under = path_under("C:/\u0130", "C:/i/dep")
+		testing.expect(t, under && rest == "dep", "a folded character of another length lost the match")
+		rest, under = path_under("C:/i", "C:/\u0130/dep")
+		testing.expect(t, under && rest == "dep", "a folded character of another length lost the match")
+	}
 }
 
 @(test)

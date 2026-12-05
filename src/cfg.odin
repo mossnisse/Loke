@@ -219,10 +219,6 @@ Flow_Graph :: struct {
 	// The content of the error each `or_return` mapper is called with.
 	propagated_errors: map[^Expr_Postfix][]int,
 
-	// The statements with statements inside them classified so far
-	// (`stmt_cannot_panic`).
-	panic_free:     map[^Node_Base]bool,
-
 	k:       ^Checker,
 	literal: ^Expr_Proc,
 	current: Block_Id,
@@ -719,13 +715,13 @@ emit_unwind_branch :: proc(graph: ^Flow_Graph, stmt: Stmt) -> Block_Id {
 	if graph.current == NO_BLOCK || graph.expansion.unwinding {
 		return NO_BLOCK
 	}
-	// Checked before classifying the statement, which visits all of it.
+	// Checked before classifying the statement, which visits its expressions.
 	deferred, owner := false, false
 	for action in graph.in_scope {
 		deferred ||= action.kind == .Defer
 		owner ||= action.kind == .Local
 	}
-	if !deferred && !owner || stmt_cannot_panic(graph.k.c, stmt, &graph.panic_free) {
+	if !deferred && !owner || stmt_cannot_panic(graph.k.c, stmt) {
 		return NO_BLOCK
 	}
 	if owner {

@@ -1,0 +1,119 @@
+// design.md "defer statement": a deferred statement runs during unwinding, so
+// what it reads must be live wherever a panic may start. A statement holding
+// others may panic where its header runs, and each statement inside it where
+// that one runs, with what the statements before it wrote.
+package main;
+import "core:fmt";
+
+Problem :: enum { Failed }
+note :: proc(value: int) {}
+
+// Each branch writes `dst` before anything in it can panic.
+written_before_the_call :: proc(value: int) {
+	dst: int;
+	defer fmt.println(dst);
+	if (value > 0) { dst = value; note(dst); }
+	else if (value < 0) { dst = 0 -% value; }
+	else { dst = 0; }
+}
+
+called_before_the_write :: proc(value: int) {
+	dst: int;
+	defer fmt.println(dst);
+	if (value > 0) { note(value); dst = value; }
+	else { dst = value; }
+}
+
+// The header runs where the statement starts, before any branch.
+header_calls :: proc(value: int) {
+	dst: int;
+	defer fmt.println(dst);
+	if (value > 0) { dst = value; }
+	else if (pick(value) > 0) { dst = 1; }
+	else { dst = 0; }
+}
+
+pick :: proc(value: int) -> int { return value; }
+
+// A `when` selects at compile time, a `defer` only registers, a block only
+// holds its statements, and a value switch over a scalar compares bits.
+nothing_runs_at_the_start :: proc(value: int) {
+	dst: int;
+	defer fmt.println(dst);
+	defer fmt.println("second");
+	when (true) { dst = value; }
+	{ dst = dst +% 1; note(dst); }
+	switch (value) {
+	case 1: dst = 1; note(dst);
+	case: dst = 2;
+	}
+	for (i := 0; i < 3; i +%= 1) { note(dst); }
+}
+
+Meters :: distinct f64;
+impl Meters {
+	same :: operator(==) proc(a, b: Meters) -> bool { panic("comparison"); }
+	negate :: operator(-) proc(value: Meters) -> Meters { panic("negation"); }
+}
+
+// A switch compares by the `==` its subject's type declares.
+switch_calls_equality :: proc(value: Meters) {
+	dst: int;
+	defer fmt.println(dst);
+	switch (value) {
+	case Meters(1): dst = 1;
+	case: dst = 2;
+	}
+}
+
+// So is a negation the operand's type declares.
+negation_calls_operator :: proc(value: Meters) {
+	dst: Meters;
+	defer fmt.println(f64(dst));
+	dst = -value;
+}
+
+float_negation :: proc(value: f64) {
+	dst: f64;
+	defer fmt.println(dst);
+	dst = -value;
+}
+
+// design.md "Integer operators": a constant divisor other than 0 and a signed
+// -1 cannot fault, and `MIN % -1` is 0.
+constant_divisors :: proc(value: int, count: uint) {
+	dst: int;
+	rest: uint;
+	defer fmt.println(dst, rest);
+	dst = value / 2 +% value % -1 +% value % 3;
+	rest = count / 4 +% count % 4;
+}
+
+signed_minus_one :: proc(value: int) {
+	dst: int;
+	defer fmt.println(dst);
+	dst = value / -1;
+}
+
+// design.md "Fixed arrays": a designated range copies its value to each later
+// slot, and a copy hook may panic after the value's operands were moved.
+Tagged :: struct { items: [dynamic]int }
+impl Tagged {
+	duplicate :: hook(copy) proc(self, allocator: Allocator) -> Result(Tagged, Allocator_Error) {
+		panic("range clone");
+	}
+}
+
+range_copies_after_move :: proc() -> Result([2]Tagged, Problem) {
+	items := [dynamic]int{1};
+	errdefer fmt.println(items.len());
+	return .ok([2]Tagged{0 ..< 2 = Tagged{move(items)}});
+}
+
+listed_elements_copy_nothing :: proc() -> Result([2]Tagged, Problem) {
+	items := [dynamic]int{1};
+	errdefer fmt.println(items.len());
+	return .ok([2]Tagged{Tagged{move(items)}, Tagged{}});
+}
+
+main :: proc() {}

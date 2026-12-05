@@ -1093,8 +1093,8 @@ any_place_setter :: proc(k: ^Checker, targets: []Expr) -> bool {
 
 @(private = "file")
 check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
+	// The parser reported a list of destinations (`L0246`).
 	if len(s.lhs) != 1 || len(s.rhs) != 1 {
-		errorf(k.c, s.op_span, "L0360", "a compound assignment takes one destination and one value")
 		return
 	}
 	if indexed, is_index := s.lhs[0].(^Expr_Index); is_index && lower_compound_setter(k, s, indexed) {

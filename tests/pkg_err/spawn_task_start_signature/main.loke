@@ -1,0 +1,12 @@
+package main;
+
+// compiler-architecture.md "Lowering parallel blocks": the emitter calls
+// `Task_Scope.start` with the scope's address, `run`, and the frame, so a
+// replaced `core:thread` whose `start` takes anything else is reported at the
+// spawn rather than called with those three.
+
+work :: proc() {}
+
+main :: proc() {
+	parallel { spawn work(); }
+}

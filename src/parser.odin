@@ -1484,7 +1484,8 @@ parse_simple_statement :: proc(p: ^Parser) -> Stmt {
 	if at(p, .Assign) || compound_operator(current(p).kind) != .EOF {
 		op := advance(p)
 		// Compound assignment takes one expression on each side.
-		rhs := op.kind == .Assign ? parse_expression_list(p) : one(p, parse_expr(p))
+		compound := op.kind != .Assign
+		rhs := compound ? one(p, parse_expr(p)) : parse_expression_list(p)
 
 		s := new_stmt(p, Stmt_Assign, start)
 		s.op = op.kind
@@ -1492,6 +1493,14 @@ parse_simple_statement :: proc(p: ^Parser) -> Stmt {
 		s.lhs = lhs
 		s.rhs = rhs
 		s.has_error = exprs_have_error(lhs) || exprs_have_error(rhs)
+		if compound && len(lhs) > 1 && !s.has_error {
+			parse_error(
+				p, s.op_span, "L0246", "a compound assignment",
+				"`%s` takes one destination; only `=` assigns to a list",
+				text_of(p, op),
+			)
+			s.has_error = true
+		}
 		return s
 	}
 
@@ -3716,8 +3725,11 @@ parse_where_clause :: proc(p: ^Parser) -> []Expr {
 	return parse_expression_list(p)
 }
 
+// `none` is the hint for a list written with no parameter in it.
 @(private = "file")
-parse_generic_params :: proc(p: ^Parser) -> ([]Generic_Param, bool) {
+parse_generic_params :: proc(
+	p: ^Parser, none := "generic parameters name at least one parameter; a type with none takes no `()`",
+) -> ([]Generic_Param, bool) {
 	if !allow(p, .Lparen) {
 		return nil, true
 	}
@@ -3763,6 +3775,11 @@ parse_generic_params :: proc(p: ^Parser) -> ([]Generic_Param, bool) {
 		if !next_element(p, malformed, "`,` or `)` after the generic parameter", &bad) {
 			break
 		}
+	}
+	// grammar.md "Records": a list that is written holds a parameter.
+	if len(params) == 0 && !bad && at(p, .Rparen) {
+		parse_error(p, span_of(p, current(p)), "L0240", "found `)`", none)
+		bad = true
 	}
 	_, closed := expect(p, .Rparen, "L0240", "`)` to close the generic parameters")
 	return params[:], closed && !bad
@@ -3923,17 +3940,14 @@ parse_enum :: proc(p: ^Parser) -> Expr {
 parse_interface :: proc(p: ^Parser) -> Expr {
 	lo := advance(p).lo // `interface`
 
+	// grammar.md "Interfaces": the list is required, and its first parameter is
+	// the subject.
+	SUBJECT :: "an interface declares its subject as a generic parameter, as in `interface($Self: type)`"
 	if !at(p, .Lparen) {
 		t := current(p)
-		parse_error(
-			p,
-			span_of(p, t),
-			"L0240",
-			fmt_found(p, t),
-			"an interface declares its generic parameters, as in `interface($Self: type)`",
-		)
+		parse_error(p, span_of(p, t), "L0240", fmt_found(p, t), SUBJECT)
 	}
-	generics, generics_ok := parse_generic_params(p)
+	generics, generics_ok := parse_generic_params(p, SUBJECT)
 	where_clauses := parse_where_clause(p)
 	_, opened := expect(p, .Lbrace, "L0239", "`{` to open the interface body")
 
@@ -4138,6 +4152,15 @@ parse_hook :: proc(p: ^Parser) -> Expr {
 	}
 	advance(p) // `)`
 	value := parse_proc(p)
+	// grammar.md "Procedures": a hook is one procedure, with a body or `---`.
+	if _, is_proc := value.(^Expr_Proc); !is_proc && !expr_has_error(value) {
+		_, is_group := value.(^Expr_Proc_Group)
+		parse_error(
+			p, expr_span(value), "L0243", is_group ? "a procedure group" : "a procedure type",
+			"a hook needs a procedure body or `---`",
+		)
+		expr_base(value).has_error = true
+	}
 
 	e := new_expr(p, Expr_Operator, lo)
 	e.symbol = role_text

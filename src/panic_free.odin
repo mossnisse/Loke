@@ -1,32 +1,19 @@
-// Which statements have no way to panic, from the syntax and the types alone.
-// The control-flow walk asks, to skip the unwind path of one that cannot.
+// Which statements have no way to panic where they start, from the syntax and
+// the types alone. The control-flow walk asks, to skip the unwind path of one
+// that cannot.
 package lokec
 
-// Whether no operation in this statement, its nested statements included, is
-// one design.md "Panics and unwinding" lists as able to panic. Conservative: a
-// call, an index, a slice, an extraction, a copy of a managed value, a signed
-// or rune `+`, `-`, `*`, or negation, and a division whose divisor is not a
-// nonzero constant all may. A `drop` panics only through a `drop` hook it runs.
-// `known` remembers the answers for statements holding others.
+// Whether nothing this statement evaluates itself is an operation design.md
+// "Panics and unwinding" lists as able to panic. Conservative: a call, an index,
+// a slice, an extraction, a copy of a managed value, a signed or rune `+`, `-`,
+// `*`, or negation, and a division that a constant divisor does not make safe
+// all may. A `drop` panics only through a `drop` hook it runs.
+//
+// A statement holding others answers for its header alone, which is what runs
+// where the statement starts: the control-flow walk asks each statement of a
+// block where that one runs, with what the ones before it initialized or moved.
 @(private)
-stmt_cannot_panic :: proc(c: ^Compiler, stmt: Stmt, known: ^map[^Node_Base]bool) -> bool {
-	// A statement holding others is asked again for each of them; only they are
-	// remembered, since nothing else repeats its visit.
-	#partial switch _ in stmt {
-	case ^Stmt_If, ^Stmt_For, ^Block:
-		key := stmt_base(stmt)
-		if answer, found := known[key]; found {
-			return answer
-		}
-		answer := classify_stmt(c, stmt, known)
-		known[key] = answer
-		return answer
-	}
-	return classify_stmt(c, stmt, known)
-}
-
-@(private = "file")
-classify_stmt :: proc(c: ^Compiler, stmt: Stmt, known: ^map[^Node_Base]bool) -> bool {
+stmt_cannot_panic :: proc(c: ^Compiler, stmt: Stmt) -> bool {
 	switch s in stmt {
 	case ^Decl:
 		if s.kind == .Const {
@@ -37,12 +24,18 @@ classify_stmt :: proc(c: ^Compiler, stmt: Stmt, known: ^map[^Node_Base]bool) -> 
 		}
 		for id, index in s.symbols {
 			sym := symbol_of(c, id)
-			if sym == nil || !type_is_panic_free_scalar(c, sym.type) && (index >= len(s.values) || !moves_whole_local(s.values[index])) {
+			if sym == nil {
 				return false
 			}
-		}
-		for value in s.values {
-			if !moves_whole_local(value) && !expr_cannot_panic(c, value) {
+			if index < len(s.values) {
+				if moves_whole_local(s.values[index]) {
+					continue
+				}
+				if !expr_cannot_panic(c, s.values[index]) {
+					return false
+				}
+			}
+			if !type_is_panic_free_scalar(c, sym.type) {
 				return false
 			}
 		}
@@ -70,18 +63,23 @@ classify_stmt :: proc(c: ^Compiler, stmt: Stmt, known: ^map[^Node_Base]bool) -> 
 		}
 		return true
 	case ^Stmt_If:
-		return (s.init == nil || stmt_cannot_panic(c, s.init, known)) && expr_cannot_panic(c, s.cond) &&
-			stmt_cannot_panic(c, s.then, known) && (s.otherwise == nil || stmt_cannot_panic(c, s.otherwise, known))
+		// An `else if` is walked as this statement's own, so its header counts here.
+		return header_cannot_panic(c, s.init, s.cond) && (s.otherwise == nil || stmt_cannot_panic(c, s.otherwise))
 	case ^Stmt_For:
-		return (s.init == nil || stmt_cannot_panic(c, s.init, known)) && (s.cond == nil || expr_cannot_panic(c, s.cond)) &&
-			(s.post == nil || stmt_cannot_panic(c, s.post, known)) && stmt_cannot_panic(c, s.body, known)
-	case ^Block:
-		if s == nil {
-			return true
+		return header_cannot_panic(c, s.init, s.cond) && (s.post == nil || stmt_cannot_panic(c, s.post))
+	case ^Stmt_Switch:
+		// design.md "switch statement": a value switch compares its subject with
+		// each case value, by the `==` the subject's type declares if it has one.
+		// Inspecting a union may copy what a case binds.
+		if s.kind != .Value || !header_cannot_panic(c, s.init, s.subject) ||
+		   s.subject != nil && type_own_equality(c, expr_base(s.subject).type) != INVALID_SYMBOL {
+			return false
 		}
-		for inner in s.stmts {
-			if !stmt_cannot_panic(c, inner, known) {
-				return false
+		for group in s.cases {
+			for value in group.values {
+				if !expr_cannot_panic(c, value) {
+					return false
+				}
 			}
 		}
 		return true
@@ -95,11 +93,20 @@ classify_stmt :: proc(c: ^Compiler, stmt: Stmt, known: ^map[^Node_Base]bool) -> 
 		// A bare local is moved or copied out as a scalar, unless it is cloned.
 		_, is_ident := s.value.expr.(^Expr_Ident)
 		return is_ident && !s.value.clone_on_return || moves_whole_local(s.value.expr) || expr_cannot_panic(c, s.value.expr)
-	case ^Stmt_Branch:
+	case ^Block, ^Stmt_When, ^Stmt_Defer, ^Stmt_Branch, ^Item_Impl:
+		// A block and a `when` run only their statements; a `defer` registers its
+		// statement and evaluates none of it (design.md "defer statement").
 		return true
-	case ^Item_Impl, ^Stmt_Error, ^Stmt_Foreach, ^Stmt_When, ^Stmt_Switch, ^Stmt_Defer, ^Stmt_Parallel, ^Stmt_Spawn:
+	case ^Stmt_Error, ^Stmt_Foreach, ^Stmt_Parallel, ^Stmt_Spawn:
 	}
 	return false
+}
+
+// A header's initial statement and its condition or subject, either of which
+// may be absent.
+@(private = "file")
+header_cannot_panic :: proc(c: ^Compiler, init: Stmt, subject: Expr) -> bool {
+	return (init == nil || stmt_cannot_panic(c, init)) && (subject == nil || expr_cannot_panic(c, subject))
 }
 
 // `move(x)` of a whole local only transfers it.
@@ -144,7 +151,7 @@ expr_may_panic_itself :: proc(c: ^Compiler, e: Expr) -> bool {
 		_, construct := v.operation.(Call_Union_Construct)
 		return !construct
 	case ^Expr_Composite:
-		return type_is_container(c, base.type)
+		return type_is_container(c, base.type) || composite_copies_managed_element(c, v)
 	case ^Expr_Ident, ^Expr_Selector:
 		return type_is_managed(c, base.type)
 	case ^Expr_Postfix:
@@ -168,14 +175,15 @@ expr_cannot_panic :: proc(c: ^Compiler, e: Expr) -> bool {
 		return false
 	}
 	#partial switch v in e {
-	case ^Expr_Literal, ^Expr_Ident:
+	case ^Expr_Literal:
 		return true
-	case ^Expr_Selector:
-		return v.resolution.kind == .Field && expr_cannot_panic_operand(c, v.operand)
-	case ^Expr_Postfix:
-		// A reference is never null (design.md "Pointers").
-		return v.op == .Caret && !v.boxed && expr_cannot_panic(c, v.operand)
+	case ^Expr_Ident, ^Expr_Selector, ^Expr_Postfix:
+		return expr_cannot_panic_operand(c, e)
 	case ^Expr_Unary:
+		// design.md "Operator declarations": a distinct scalar may declare its own.
+		if v.resolution.kind == .User_Operator {
+			return false
+		}
 		#partial switch v.op {
 		case .Amp:
 			return is_effect_free_place(v.operand) && expr_cannot_panic_operand(c, v.operand)
@@ -204,13 +212,16 @@ expr_cannot_panic :: proc(c: ^Compiler, e: Expr) -> bool {
 			return underlying_kind(c, base.type) == .Float
 		case .Slash, .Percent:
 			// design.md "Integer operators": only an integer divisor of zero, or a
-			// signed `MIN / -1`, panics.
+			// signed `MIN / -1`, panics; `MIN % -1` is 0.
 			if underlying_kind(c, base.type) == .Float {
 				return true
 			}
-			divisor := expr_base(v.rhs)
-			return !type_signed(c, base.type) && divisor.const_value.kind == .Integer &&
-				!bi_is_zero(divisor.const_value.integer)
+			divisor := expr_base(v.rhs).const_value
+			if divisor.kind != .Integer || bi_is_zero(divisor.integer) {
+				return false
+			}
+			minus_one := bi_sign(divisor.integer) < 0 && bi_magnitude_bits(divisor.integer) == 1
+			return v.op == .Percent || !type_signed(c, base.type) || !minus_one
 		}
 	case ^Expr_Cond:
 		return expr_cannot_panic(c, v.cond) && expr_cannot_panic(c, v.then) && expr_cannot_panic(c, v.otherwise)
@@ -218,7 +229,9 @@ expr_cannot_panic :: proc(c: ^Compiler, e: Expr) -> bool {
 	return false
 }
 
-// A place a selector or `&` only names, which reads nothing it could copy.
+// A place reached by naming a local, selecting a field, or following a
+// reference, which is never null (design.md "Pointers"). A selector or `&` only
+// names it, which reads nothing it could copy; a scalar read of it copies bits.
 @(private = "file")
 expr_cannot_panic_operand :: proc(c: ^Compiler, e: Expr) -> bool {
 	#partial switch v in e {
@@ -228,6 +241,22 @@ expr_cannot_panic_operand :: proc(c: ^Compiler, e: Expr) -> bool {
 		return v.resolution.kind == .Field && expr_cannot_panic_operand(c, v.operand)
 	case ^Expr_Postfix:
 		return v.op == .Caret && !v.boxed && expr_cannot_panic(c, v.operand)
+	}
+	return false
+}
+
+// design.md "Fixed arrays": a designated index range evaluates its value once
+// and copies it to every later slot, and a managed copy may panic.
+@(private = "file")
+composite_copies_managed_element :: proc(c: ^Compiler, v: ^Expr_Composite) -> bool {
+	info := underlying_info(c, v.type)
+	if info == nil || info.kind != .Array || !type_is_managed(c, info.element) {
+		return false
+	}
+	for _, index in v.elements {
+		if first, end := composite_element_slots(v, index); end - first > 1 {
+			return true
+		}
 	}
 	return false
 }

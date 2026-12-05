@@ -1,0 +1,18 @@
+L0500
+@22:20
+a panic in this statement runs the deferred statement
+L0500
+@30:20
+a panic in this statement runs the deferred statement
+L0500
+@62:20
+a panic in this statement runs the deferred statement
+L0500
+@72:24
+a panic in this statement runs the deferred statement
+L0500
+@94:20
+a panic in this statement runs the deferred statement
+L0500
+@109:23
+live on only some of the paths
