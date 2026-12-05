@@ -592,6 +592,19 @@ checklist.
 
 ### Changed
 
+- A mapper after `or_return` is specified as the call it is: `failure(error)`, with the error
+  as an owned argument ([The failure operand](docs/design.md#the-failure-operand)). The rule
+  asked for a `Callable(C, proc(error: move E) -> F)`, which the compiler never required, so a
+  mapper that only reads the error, a generic one, and one with defaulted parameters after the
+  error were accepted against the specification. They are now what it says; the compiler is
+  unchanged ([reasons](docs/comments.md#the-failure-operand-of-or_return)).
+- An import cycle closed by a `sort` member or a `parallel` block, which depend on `core:slice`
+  and `core:thread` without an import, is reported at that member or keyword. `L0330` had no
+  location there, and its note read "`mem` imports `slice` here" for a package with no such
+  import ([An implied package is bound from syntax](docs/comments.md#an-implied-package-is-bound-from-syntax)).
+- A file with many `sort` members or `parallel` blocks in a file-scope `when` branch that is
+  not selected no longer takes time in proportion to their number times the file's
+  declarations: 20,000 of each took 0.83 s and take 0.26 s.
 - A constant `Enum.from_int`, the evaluator's, and a `switch` over an enum find a member by
   its representation in one index built with the enum; the first two scanned the members and
   each switch built an index of its own. An enum of 16,000 members with a constant lookup of

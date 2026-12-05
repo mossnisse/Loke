@@ -881,7 +881,10 @@ point of its own: its tasks run through `core:thread`, whose private
 by lookup from user code. A program with a selected block depends on
 `core:thread` without importing it, so discovery binds that package for any
 file whose selected items hold a `parallel` keyword (`File.implied`), and a
-block reports `L0329` where no collection provides it.
+block reports `L0329` where no collection provides it. The edge is bound from
+the syntax, before a name is resolved, with
+[consequences](comments.md#an-implied-package-is-bound-from-syntax) for the
+packages `core:thread` and `core:slice` import.
 
 The `sort` and `reverse_sort` members of `[dynamic]T` and `[]mut T` are the
 same kind of dependency: each is a call of `core:slice`'s `sort` or

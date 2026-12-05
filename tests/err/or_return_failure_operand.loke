@@ -51,3 +51,18 @@ mapper_of_nothing :: proc() -> Result(int, Parse_Error) {
 	v := find() or_return to_parse_error;
 	return .ok(v);
 }
+
+// A mapper is called with the error as an owned value of its type, so a
+// parameter that asks for a place, or for a pointer, does not take it.
+by_place :: proc(error: inout Parse_Error) -> App_Error { return .parse(error); }
+by_pointer :: proc(error: ^Parse_Error) -> App_Error { return .parse(error^); }
+
+place_mapper :: proc() -> Result(int, App_Error) {
+	v := parse() or_return by_place;
+	return .ok(v);
+}
+
+pointer_mapper :: proc() -> Result(int, App_Error) {
+	v := parse() or_return by_pointer;
+	return .ok(v);
+}

@@ -97,7 +97,7 @@ when_holds_dependency :: proc(file: ^File) -> bool {
 			continue
 		}
 		for offsets in file.implied {
-			if offsets_within(offsets, v.span) {
+			if _, holds := first_offset_within(offsets, v.span); holds {
 				return true
 			}
 		}
@@ -321,10 +321,13 @@ discover_imports :: proc(c: ^Compiler) -> bool {
 		id := Package_Id(index)
 		for file in package_of(c, id).files[:] {
 			for kind in Implied_Dependency {
-				if kind not_in file.implied_bound && selects_implied(file, kind) {
+				if kind in file.implied_bound {
+					continue
+				}
+				if use, selected := selected_implied_use(c, file, kind); selected {
 					file.implied_bound += {kind}
 					changed = true
-					bind_implied_edge(c, id, IMPLIED_PACKAGES[kind])
+					bind_implied_edge(c, id, IMPLIED_PACKAGES[kind], use)
 				}
 			}
 			for item in file.active_items {
@@ -396,27 +399,34 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 	})
 }
 
-// Whether a selected item holds a use of `kind`'s package: an unselected `when`
+// The first use of `kind`'s package a selected item holds: an unselected `when`
 // branch is never checked, so it needs nothing. One in a body's own `when` is
 // counted, since a statement's branch is chosen while checking.
 @(private = "file")
-selects_implied :: proc(file: ^File, kind: Implied_Dependency) -> bool {
+selected_implied_use :: proc(c: ^Compiler, file: ^File, kind: Implied_Dependency) -> (use: Span, selected: bool) {
 	for item in file.active_items {
-		if offsets_within(file.implied[kind], item_span(item)) {
-			return true
+		span := item_span(item)
+		if lo, holds := first_offset_within(file.implied[kind], span); holds {
+			// The keyword or member name there, which the parser recorded by its start.
+			word := "parallel"
+			if kind == .Slice {
+				word = strings.has_prefix(c.sources[span.file].text[lo:], "reverse_sort") ? "reverse_sort" : "sort"
+			}
+			return Span{file = span.file, lo = lo, hi = lo + u32(len(word))}, true
 		}
 	}
-	return false
+	return NO_SPAN, false
 }
 
+// `offsets` ascend (`File.implied`), so the first at or after the span's start
+// decides.
 @(private = "file")
-offsets_within :: proc(offsets: []u32, span: Span) -> bool {
-	for offset in offsets {
-		if offset >= span.lo && offset < span.hi {
-			return true
-		}
+first_offset_within :: proc(offsets: []u32, span: Span) -> (offset: u32, within: bool) {
+	first, _ := slice.binary_search(offsets, span.lo)
+	if first < len(offsets) && offsets[first] < span.hi {
+		return offsets[first], true
 	}
-	return false
+	return 0, false
 }
 
 // A dependency no source names: a `parallel` block's hidden scope is
@@ -425,9 +435,11 @@ offsets_within :: proc(offsets: []u32, span: Span) -> bool {
 // edge binds no alias, and the package's own uses need none. Where no collection
 // provides the package, in a directory or in unsaved files, the use that needs it
 // says so, and a use in a branch no check reaches needs nothing: a `sort` member
-// may be the program's own.
+// may be the program's own. The edge is bound from the syntax all the same, so
+// `use` is where a cycle through it is reported
+// (comments.md "An implied package is bound from syntax").
 @(private = "file")
-bind_implied_edge :: proc(c: ^Compiler, id: Package_Id, key: string) {
+bind_implied_edge :: proc(c: ^Compiler, id: Package_Id, key: string, use: Span) {
 	dir, why := resolve_import_path(c, nil, key)
 	if why != .Ok {
 		return
@@ -436,7 +448,7 @@ bind_implied_edge :: proc(c: ^Compiler, id: Package_Id, key: string) {
 	if !loaded || target == id {
 		return
 	}
-	append(&package_of(c, id).imports, Package_Import{target = target, span = NO_SPAN})
+	append(&package_of(c, id).imports, Package_Import{target = target, span = use})
 }
 
 // The name an import binds: its alias, or the last element of its decoded
@@ -631,7 +643,9 @@ visit_for_cycle :: proc(c: ^Compiler, id: Package_Id, state: []u8, path: ^[dynam
 		errorf(c, path[len(path) - 1].span, "L0330", "import cycle")
 		from := id
 		for edge in cycle {
-			add_notef(c, edge.span, "`%s` imports `%s` here", identifier_text(c, package_of(c, from).name), identifier_text(c, package_of(c, edge.target).name))
+			// Only an implied edge binds no alias (`bind_implied_edge`).
+			format := edge.alias != "" ? "`%s` imports `%s` here" : "`%s` may call `%s` here, as a `sort` member and a `parallel` block do"
+			add_notef(c, edge.span, format, identifier_text(c, package_of(c, from).name), identifier_text(c, package_of(c, edge.target).name))
 			from = edge.target
 		}
 		return false

@@ -169,53 +169,6 @@ reproduction before a change.
   [Parameter binding](../src/emit_llvm.odin#L496),
   [parameter semantics](design.md#parameter-semantics-and-abi-lowering)
 
-## Compiler source review follow-ups
-
-- **Parser lookahead.** A `parallel` block scans to its closing brace before
-  it is parsed, to report `parallel{...}.run()` as one mistaken literal, so
-  nested blocks are scanned once per enclosing block. The nesting limit bounds
-  the cost. Inspecting the token after the parsed block instead would report a
-  literal's elements as statements first, unless the body is parsed without
-  reporting and parsed again. Lookahead also takes `operator([:]=)` for an
-  operator, which the consuming parser then reports at the `=`; one recognizer
-  for both would have to keep that report and those of `delegate(...)`.
-  [Parser review](source-reviews/parser.md#structure-and-simplification)
-- **Package discovery costs.** Each selected item scans every recorded
-  implied-use offset, and cycle validation and dependency ordering walk the
-  graph separately. A lower-bound search over the offsets and a shared
-  post-order are the changes, once a measurement shows either walk.
-  [Discovery costs](source-reviews/packages-followup.md#structure-and-cost)
-- **An implied package that does not parse.** A `.sort()` or a `parallel`
-  block loads `core:slice` or `core:thread` before checking knows the member is
-  the library's, so a syntax error or an import cycle in that package is
-  reported for a program whose `sort` is its own. A missing or empty directory
-  is no error. Deferring the rest needs the member recognized during checking.
-  [Speculative dependency](source-reviews/packages.md#p3-a-speculative-sort-dependency-can-reject-an-unrelated-method)
-- **Unwind classification of an operation.** `expr_may_panic_itself` answers
-  for a unary or binary expression by classifying its operands again, which can
-  attribute an operand's panic to the operation after it. An operation-level
-  rule is exact only if every operand passes through `walk_flow_expr`, and the
-  provenance modes read a place such as `&a[i]` without doing so.
-  [Classifier review](source-reviews/panic_free.md#simplification-and-boundaries)
-- **A borrowing `or_return` mapper.** [The failure operand](design.md#the-failure-operand)
-  gives a mapper the signature `proc(error: move E) -> F`. The checker binds it
-  as an ordinary one-argument call, so a mapper taking an immutable `E` is
-  accepted, and a run test covers one. Decide whether the specification allows
-  the borrowing mapper or the checker requires the `move`.
-  [Reproduction](source-reviews/optional.md#p3-a-borrowing-mapper-is-accepted-by-the-ordinary-call-checker),
-  [run test](../tests/run/or_return_failure_operand_drops.loke)
-- **Overlay scans during package discovery.** Listing a package's sources and
-  inferring an unsaved directory each scan every open overlay. Measure a
-  workspace with many packages and many open files before adding an index, and
-  put child lookup and ancestor membership behind the overlay API if one is
-  added. [Overlay review](source-reviews/overlays.md#simplification-and-boundaries)
-- **Argument placement in ranking and binding.** Fixed-arity binding uses the
-  chosen candidate's slots, while variadic binding places the written arguments
-  again, the first-spread boundary included. Share the placement, keeping source
-  evaluation order and each path's error locations. The same review notes that
-  the two context predicates traverse a conditional twice.
-  [Overload review](source-reviews/overload.md#data-structures-and-boundaries)
-
 ## Package and import versioning
 
 Should import paths encode package versions? The current version leaves

@@ -667,6 +667,51 @@ session_implied_packages_are_optional_and_may_be_unsaved :: proc(t: ^testing.T) 
 	}
 }
 
+// An implied edge is bound from the syntax, so a `sort` member of a package's
+// own closes a cycle where `core:slice` imports that package. The report is at
+// the member that asked for the edge (comments.md "An implied package is bound
+// from syntax").
+@(test)
+session_implied_cycle_names_the_use :: proc(t: ^testing.T) {
+	root := session_fixture(t, "implied-cycle")
+	if root == "" { return }
+	defer remove_tree(root)
+	config := session_test_config()
+	config.collections[1] = fmt.tprintf("core=%s", canonical_dir(join_path({root, "core"}, context.temp_allocator)))
+	s: Compilation_Session
+	if !testing.expect(t, init_session(&s, config)) { return }
+	defer destroy_session(&s)
+	sources := [][2]string {
+		{"core/slice/slice.loke", `package slice; import "core:helper"; @(public) sort :: proc(values: []mut $T) { helper.touch(); }`},
+		{"core/helper/helper.loke", "package helper; R :: struct {} impl R { sort :: proc(self: ^) {} } @(public) touch :: proc() { r := R{}; r.sort(); }"},
+		{"main.loke", "package main; main :: proc() { a: [2]int = {2, 1}; a[mut :].sort(); }"},
+	}
+	path: string
+	for source in sources {
+		path = join_path({root, source[0]}, context.temp_allocator)
+		testing.expect(t, set_session_overlay(&s, path, source[1]))
+	}
+	testing.expect(t, !check_session(&s, path))
+	c := &s.compiler
+	for diagnostic in c.diagnostics {
+		if diagnostic.code != "L0330" { continue }
+		// The edge the walk closed the cycle on is either one; the implied one is
+		// located whichever it was.
+		spans := make([dynamic]Span, context.temp_allocator)
+		append(&spans, diagnostic.span)
+		for note in diagnostic.notes { append(&spans, note.span) }
+		for span in spans {
+			if !testing.expect(t, span != NO_SPAN, "every edge of the cycle is located") { return }
+			source := c.sources[span.file]
+			if filepath.base(source.path) == "helper.loke" {
+				testing.expect_value(t, source.text[span.lo:span.hi], "sort")
+				return
+			}
+		}
+	}
+	testing.expect(t, false, "the cycle through the implied edge was not reported")
+}
+
 @(test)
 session_snapshot_errors_and_stale_handles :: proc(t: ^testing.T) {
 	root := session_fixture(t, "snapshot-errors")

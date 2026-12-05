@@ -91,6 +91,9 @@ parse :: proc(c: ^Compiler, file: u32, tokens: []Token, syntax_allocator := mem.
 	result.items = parse_items(&p, stop_at_rbrace = false)
 	result.imports = p.imports[:]
 	for &offsets, kind in p.implied {
+		// Ascending, as `File.implied` promises: a probe parsed again from scratch
+		// records its uses a second time.
+		slice.sort(offsets[:])
 		result.implied[kind] = offsets[:]
 	}
 	result.earlier_spellings = p.earlier_spellings[:]

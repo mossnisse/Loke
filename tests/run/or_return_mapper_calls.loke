@@ -1,0 +1,45 @@
+// design.md "The failure operand": a mapper is called as `failure(error)`, so
+// whatever takes the error as its one argument maps it: a parameter that only
+// reads it, a generic one, one followed by defaults, and a record's `call`.
+// A place's error is copied for the call, and the place keeps its own.
+package main;
+import "core:fmt";
+
+@(fieldwise_copy) Tracked :: struct { name: string }
+impl Tracked {
+	done :: hook(drop) proc(self: inout Tracked) { fmt.println("drop", self.name); }
+}
+
+fail :: proc(name: string) -> Result(int, Tracked) { return .err({name}); }
+
+read :: proc(error: Tracked) -> int { return error.name.len(); }
+generic :: proc(error: $T) -> int { return 7; }
+defaulted :: proc(error: Tracked, extra: int = 100) -> int { return error.name.len() + extra; }
+
+Offset :: struct { base: int }
+impl Offset {
+	call :: proc(self, error: Tracked) -> int { return self.base + error.name.len(); }
+}
+
+by_reading :: proc() -> Result(int, int) { return .ok(fail("read") or_return read); }
+by_generic :: proc() -> Result(int, int) { return .ok(fail("generic") or_return generic); }
+by_default :: proc() -> Result(int, int) { return .ok(fail("default") or_return defaulted); }
+
+by_record :: proc() -> Result(int, int) {
+	offset := Offset{1000};
+	return .ok(fail("record") or_return offset);
+}
+
+from_place :: proc() -> Result(int, int) {
+	held := fail("place");
+	value := held or_return read;
+	return .ok(value);
+}
+
+main :: proc() {
+	fmt.println("--", by_reading());
+	fmt.println("--", by_generic());
+	fmt.println("--", by_default());
+	fmt.println("--", by_record());
+	fmt.println("--", from_place());
+}

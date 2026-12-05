@@ -9699,7 +9699,7 @@ rule](#value-semantics-and-the-ownership-rule) applied to a fallible operand:
 
 | operand | success payload | failure payload |
 | --- | --- | --- |
-| a place | copied out, source stays live | copied by `or_return` and by its mapper; left alone by `or_else` and by an `or_return` replacement |
+| a place | copied out, source stays live | copied by `or_return` and for its mapper; left alone by `or_else` and by an `or_return` replacement |
 | a temporary, or `move(x)` | transferred | transferred by `or_return` and to its mapper; dropped by `or_else` and by an `or_return` replacement before the fallback or replacement runs |
 
 A place operand therefore requires a copyable payload: a move-only one must be
@@ -9824,11 +9824,14 @@ load :: proc(path: string_view) -> Result(int, App_Error) {
 
 - A value assignable to `F` **replaces** the error. A temporary operand's error
   is dropped before the failure operand runs; a place keeps its own.
-- Any other failure operand is a **mapper**, a callable satisfying
-  `Callable(C, proc(error: move E) -> F)`, called with the error. A temporary
-  transfers the error to it and a place copies it, as [Operator
-  ownership](#operator-ownership) says. A failure that carries nothing has no
-  error to map, so it takes only a replacement.
+- Any other failure operand is a **mapper**: the failure is `failure(error)`,
+  a [call](#calling-a-value) with the error as its one argument, whose result
+  is checked against `F`. The error is an owned value of type `E`, a
+  temporary's own error or a copy of a place's, as [Operator
+  ownership](#operator-ownership) says. A `move` parameter takes it; a
+  parameter that only reads it leaves it to be dropped when the call returns.
+  A failure that carries nothing has no error to map, so it takes only a
+  replacement.
 - `.name` resolves against `F`. A payloadless variant or an enum value is a
   replacement; a variant with a payload is that variant's
   [constructor](#constructing-a-variant), so `.io` means `F.io`, and its payload
@@ -9879,11 +9882,13 @@ move-only values. A temporary needs no marker; a bound result uses
 `move(outcome).map_error(...)`. A `Status` is a `Result`, so it has the same
 `map_error`.
 
-The mapper takes the error through a `move` parameter and returns the target
-error type. A [variant constructor](#constructing-a-variant) transfers the error
-directly; an ordinary mapper transfers a managed error with `move(error)`. Any
-value satisfying the corresponding [`Callable`](standard-library.md#standard-interface-catalogue)
-signature is accepted.
+`map_error`'s mapper takes the error through a `move` parameter and returns the
+target error type. A [variant constructor](#constructing-a-variant) transfers the
+error directly; an ordinary mapper transfers a managed error with `move(error)`.
+Any value satisfying the corresponding [`Callable`](standard-library.md#standard-interface-catalogue)
+signature is accepted. A mapper after `or_return` is not held to that signature:
+it is [called with the error](#the-failure-operand), so one that only reads the
+error serves there.
 
 An `Option` has no error to map: its failure, `none`, carries nothing. A
 replacement supplies one where the absence propagates, so it becomes a failure

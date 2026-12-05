@@ -1517,7 +1517,7 @@ File :: struct {
 	// hidden scope is a `core:thread` type, and a `sort` or `reverse_sort` member,
 	// which is `core:slice`'s procedure. That package is a dependency of a file
 	// whose selected items hold one; `implied_bound` once import discovery has
-	// added it.
+	// added it. Ascending, so an item finds its first use by search.
 	implied:        [Implied_Dependency][]u32,
 	implied_bound:  bit_set[Implied_Dependency],
 	// What `-migrate` rewrites. Nothing else reads these.

@@ -770,6 +770,7 @@ Scope :: struct {
 
 // One resolved `import` edge, with the statement that wrote it: a cycle is
 // reported as an ordered path of those spans, not as a set of package names.
+// An implied edge has no alias, and its span is the use that asked for it.
 Package_Import :: struct {
 	target: Package_Id,
 	span:   Span,

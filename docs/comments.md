@@ -1429,6 +1429,25 @@ the programmer chose has no spelling that silences it other than the longer
 form it was added to replace. A caller that wants the payload kept writes the
 variant that carries it.
 
+A mapper is whatever can be called with the error. The rule first asked for a
+`Callable(C, proc(error: move E) -> F)`, which the checker never enforced: it
+writes the call `failure(error)` and checks that. The call is the better rule.
+The error is an owned value, and what a call does with one is already
+defined: a `move` parameter takes it, and any other reads it and leaves it to
+be dropped. Holding the mapper to the `move` signature would reject a
+procedure that only reads the error, to count or to format it, one whose
+parameter is a `$T`, and one with defaulted parameters after the error. Each
+is called by hand without a wrapper, and a wrapper is all the stricter rule
+would add. `Result.map_error` keeps the exact signature, since it is an
+ordinary generic procedure and its bound has to name one. A mapper that asks
+for a place or for a pointer is still rejected, by the call.
+
+A place's error is copied for a mapper that only reads it, too. Lending the
+place's own would save that copy on the failure path and let a move-only
+error be mapped where it lies, but the copy would then depend on the mapper's
+parameter mode, where [Operator ownership](design.md#operator-ownership) decides
+it from the operand alone. `move(x) or_return f` maps without a copy.
+
 `Option.ok_or` stays after the failure operand took over propagation. A
 failure operand adapts an absence only where it returns. An `Option` that
 becomes a `Result` value has no such site: it is stored, passed to a
@@ -5469,6 +5488,32 @@ identity and compatibility boundary that selection works within is open
 Why each file still names its package is under
 [Every file names its package](#every-file-names-its-package).
 
+### An implied package is bound from syntax
+
+A `parallel` block and a `sort` or `reverse_sort` member make their file
+depend on `core:thread` or `core:slice` without an import, and discovery
+[binds that edge](compiler-architecture.md#lowering-parallel-blocks) from the
+parser's record of the keyword or the member's name, before any name is
+resolved. So it is bound for a `sort` member that turns out to be the
+program's own. A package that is missing or empty is no error then, since only
+a use that needs it reports `L0329`. One that is there is loaded as an import
+would load it, with two consequences. A syntax error in it is reported to a
+program that never sorts a slice. And a package that `core:slice` or
+`core:thread` imports, as `core:mem`, `core:unsafe`, and `core:sync` are,
+closes an import cycle by selecting a member named `sort`, whatever the member
+is.
+
+Binding the edge once checking has resolved the member was proposed by the
+source review of `packages.odin` (2026-12-03) and declined. Packages are
+checked in dependency order, each after all it imports, and the incremental
+cache takes its checkpoints along that order. An edge found while a body is
+checked would load, order, and check a package in the middle of another's, for
+those two cases. The first report is true of the collection, and the first
+program to sort a slice would get it. The second restricts the few library
+packages below `core:slice` and `core:thread`, which can name the member
+something else; the cycle is reported at the member or keyword that asked for
+the edge, as "`mem` may call `slice` here", where it had no location.
+
 ### A CPU level changes instructions, not results
 
 The instructions a build may use, the numerical contract of its math, and its
@@ -5917,8 +5962,8 @@ view still borrows the whole view, and
 The per-file source reviews of 2026-12-03 left cost hypotheses to measure
 first. Each was timed on a generated program made to
 show it, the fastest of three to five `-emit-ll` runs of a compiler built at
-`-o:speed`, against the same program without the shape. None is worth its
-change:
+`-o:speed`, against the same program without the shape. None of those listed
+is worth its change:
 
 - **Queue rescans of `impl` blocks** (`declare_impl_blocks_on`). A block on a
   named type, on a generic application, or on an alias of one is declared
@@ -5957,12 +6002,41 @@ change:
   server formats in a scratch compiler it frees with each request. A probe
   that released its source would need a rule for the diagnostics that point
   into it.
+- **The delimiter scan of a `parallel` block** (`parse_parallel`). The block
+  is scanned to its closing brace before it is parsed, to report
+  `parallel{...}.run()` as the composite literal it was meant to be, so a
+  nested block is scanned once for each block around it. 200,000 statements
+  inside 60 nested blocks parse in 0.34 s, and in 0.24 s inside 60 plain
+  blocks: each enclosing `parallel` adds 0.7% to the parse of what it holds.
+  Reading the token after the parsed block instead would report a literal's
+  elements as statements first, or parse the body twice.
+- **Overlay scans in package discovery** (`package_sources`,
+  `is_source_directory`). Listing a package compares its directory with that
+  of every open document, after reading the directory from disk. With 200
+  documents open the comparisons take 2 µs a package and with 2,000 they take
+  38 µs, against 400 µs for the read of a directory of six files. Inferring an
+  unsaved directory scans the documents only after a failed `os.is_dir`, 48 µs,
+  and stops at the first one below the path. Timed in a loop of its own, at
+  `-o:speed`.
+- **One post-order for cycle validation and dependency ordering**
+  (`check_import_cycles`, `package_order`). Each is one walk of the import
+  graph, a few edges a package. The cycle walk keeps the path of import
+  statements it reports and stops at the first cycle; the order walk runs
+  again whenever discovery has added packages.
 
-One cost the measurements did find, apart from the hypotheses. Every instance
-of a generic type is matched against every `impl` block registered on that
-type. A block written on the type, `impl Pair($T, E)`, costs about 0.5 µs an
-instance, and one written through a parametric alias, `impl Failing($T)` for
-`Failing :: Pair($T, E)`, about 5.6 µs: 1.2 for reading the alias heads, in a
+Two costs the measurements did find. The first was a hypothesis. A file's
+uses of `core:slice` and `core:thread` are recorded by offset, and discovery
+asked of each selected item whether any offset lay in it, by scanning them all:
+a product, when the uses are in a `when` branch no item selects. 20,000
+procedures beside 20,000 `sort` calls in an unselected branch took 0.83 s,
+and 0.26 s without the calls. The offsets are now sorted and searched, and the
+same file takes 0.26 s.
+
+The other was no hypothesis. Every instance of a generic type is matched
+against every `impl` block registered on that type. A block written on the
+type, `impl Pair($T, E)`, costs about 0.5 µs an instance, and one written
+through a parametric alias, `impl Failing($T)` for `Failing :: Pair($T, E)`,
+about 5.6 µs: 1.2 for reading the alias heads, in a
 copy of the subject and of each body, 2.0 for the pattern match, and 2.4 for
 looking up the instance the subject denotes, which is what decides. So 20
 alias blocks over 2,000 instances of one type add 0.2 s to a front end of
@@ -5970,6 +6044,50 @@ alias blocks over 2,000 instances of one type add 0.2 s to a front end of
 the first figure, a fifth of the whole at most. A filter on the subject's
 concrete arguments, ahead of all three steps, would remove most of it; it is
 not made while no program has that many blocks on one type.
+
+### Source review follow-ups not taken (2026-12-05)
+
+The same reviews proposed these changes of structure, which are declined:
+
+- **One recognizer for an operator's spelling** (`starts_operator`,
+  `parse_operator_symbol`). The lookahead takes `=` after `[:]` as well as
+  after `[]`, and the consuming parser only after `[]`. The lookahead decides
+  one thing, that `operator(` opens an operator declaration and not a call,
+  and it is the looser on purpose: `operator([:]=)` is then parsed as the
+  declaration it was meant to be and reported at its `=`, "expected `)` after
+  the operator symbol". A recognizer that took exactly the three spellings
+  would hand it to the expression parser as a call of `operator`. One shared
+  by both would return the loose answer to one caller and the exact one to
+  the other, and `delegate(...)`, which reads its symbols with the consuming
+  parser, has no lookahead to share.
+- **Unwind classification by operation** (`expr_may_panic_itself`). For a
+  unary or binary expression it asks whether the whole expression may panic,
+  operands included, so `xs[i] +% move(rec).n` answers for its `+%` with the
+  index's panic. Only `link_unwind_after_moves` asks, to link the statement's
+  unwind path again where a local has been moved since the last link, and the
+  operand's own link was made where it ran. The extra link is an edge that no
+  panic takes, from a state in which the local is moved: the unwind path then
+  allows for a local that may be gone, where it could know it is held. It
+  takes an operand that may panic before one that moves and cannot, under an
+  operation on panic-free scalars; an operation on anything else is taken to
+  panic itself. A rule by operation is exact only where every operand is
+  walked as an expression, and the provenance modes read a place such as
+  `&a[i]` without that walk, so `&` would keep answering for its operand: two
+  rules in place of one, to remove that edge.
+- **One placement of arguments for ranking and binding** (`build_candidate`,
+  `bind_arguments`, `bind_variadic_arguments`). Each decides which parameter
+  a written argument reaches, and a variadic call bound through a group has
+  its arguments placed twice. They share the rules and not what follows a
+  misplaced argument: ranking stops at the first, with a reason for the
+  candidate list, and a binder reports each at its own span and binds the
+  rest, for the passes and the editor that read a call with an error in it.
+  A shared placement would return a slot or the kind of misplacement for each
+  argument and leave both reports to its callers, and the pack binder would
+  still read each operand's span, mode, and checked state, as when
+  [reusing the chosen candidate's slots](#compiler-review-proposals-not-taken-2026-11-27)
+  was declined. The same review noted that `argument_needs_context` and
+  `argument_can_wait` each traverse a conditional argument: the walk is as
+  deep as the conditional is written.
 
 ### `-opt=speed` unswitches loops
 
