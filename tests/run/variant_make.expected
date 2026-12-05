@@ -3,6 +3,7 @@ text hello
 quit
 evaluated
 quit
+widened one 4
 quit
 number 7
 failed why

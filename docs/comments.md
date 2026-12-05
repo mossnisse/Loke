@@ -722,9 +722,12 @@ bands in the one queue, under its lock, where one wait serves both.
   ahead of everything queued, as Java's `BlockingDeque.putFirst` does, is the
   smaller change, but two urgent items then arrive newest first: a stop sent
   after a flush overtakes it. The urgent items keep their order instead.
-  Making a place for one moves the urgent items already queued by a slot
-  towards a new head, which costs their number, usually none, where moving
-  the ordinary items back would cost theirs.
+  Making a place for one moves whichever kind is fewer by a slot: the urgent
+  items already queued towards a new head, or the ordinary ones back. A few
+  urgent items among many others cost their number, usually none, and a
+  queue of urgent items alone moves nothing: always moving the urgent items
+  made filling 8,192 slots with urgent sends take half a second, against
+  0.2 ms.
 - **One capacity.** A band with a bound of its own needs a second capacity at
   `init` and a second condition for its senders. What that buys, an urgent
   send that never waits behind ordinary items, a program has by leaving

@@ -44,3 +44,8 @@ received 52 54
 send_urgent ok
 send_urgent after close closed 58
 drained 57 51 53 -1
+send_urgent ok
+send_urgent ok
+send ok
+send_urgent ok
+received 63 64 66 65

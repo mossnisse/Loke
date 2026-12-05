@@ -342,8 +342,8 @@ nonblocking_notify :: proc() {
 }
 
 // Urgent items are received before the others and in their own order, their
-// places made around the ring's end; both kinds fill the one capacity; and a
-// closed channel drains in the same order.
+// places made around the ring's end by whichever kind is fewer; both kinds
+// fill the one capacity; and a closed channel drains in the same order.
 urgent :: proc() {
 	channel := thread.Channel(Item).init(4);
 	send, receive := channel.split();
@@ -363,6 +363,23 @@ urgent :: proc() {
 	fmt.println(
 		"drained", received_id(receive.receive()), received_id(receive.receive()),
 		received_id(receive.receive()), received_id(receive.receive()),
+	);
+
+	// The ordinary items move back when they are no more than the urgent ones:
+	// none for the first two, then one, around the ring's end.
+	few := thread.Channel(Item).init(4);
+	urgently, taken := few.split();
+	foreach (id in 60..=62) {
+		_ = sent(urgently.send(Item{id}));
+		_ = received_id(taken.receive());
+	}
+	show("send_urgent", urgently.send_urgent(Item{63}));
+	show("send_urgent", urgently.send_urgent(Item{64}));
+	show("send", urgently.send(Item{65}));
+	show("send_urgent", urgently.send_urgent(Item{66}));
+	fmt.println(
+		"received", received_id(taken.receive()), received_id(taken.receive()),
+		received_id(taken.receive()), received_id(taken.receive()),
 	);
 }
 

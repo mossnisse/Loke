@@ -72,18 +72,27 @@ impl Channel_State($T) {
 		return (self.head + offset) % self.slots.len();
 	}
 
+	// Moves the item `from` items behind the head to the free slot `to` behind it.
+	shift :: proc(self: inout, from, to: int) {
+		item := exchange(inout self.slots[self.slot(from)], .none);
+		self.slots[self.slot(to)] = move(item);
+	}
+
 	// Behind every item, or for an urgent one behind the urgent items only.
-	// Those move one slot towards a new head to make its place, which is fewer
-	// moves than moving the ordinary items back while urgent ones are few.
+	// The fewer of the two kinds makes its place: the ordinary items move one
+	// slot back, or the urgent ones one slot towards a new head. So a queue of
+	// one kind moves nothing, and a few urgent items among many others little.
 	push :: proc(self: inout, @(escape=stored) value: move T, urgent: bool) {
 		at := self.count;
 		if (urgent) {
-			self.head = self.slot(self.slots.len() - 1);
-			foreach (offset in 0 ..< self.urgent) {
-				ahead := exchange(inout self.slots[self.slot(offset + 1)], .none);
-				self.slots[self.slot(offset)] = move(ahead);
-			}
 			at = self.urgent;
+			ordinary := self.count - self.urgent;
+			if (ordinary <= self.urgent) {
+				foreach (moved in 0 ..< ordinary) { self.shift(self.count - 1 - moved, self.count - moved); }
+			} else {
+				self.head = self.slot(self.slots.len() - 1);
+				foreach (offset in 0 ..< self.urgent) { self.shift(offset + 1, offset); }
+			}
 			self.urgent += 1;
 		}
 		self.slots[self.slot(at)] = .some(move(value));

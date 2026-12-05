@@ -2,8 +2,9 @@
 // variant a `meta.Variant` describes, in the union it was reflected from, as
 // `.name(payload)` does. So generic code maps one union onto another by label.
 // A payloadless variant takes the `Unit` its descriptor says it holds, and the
-// argument is still evaluated; a place is copied in and `move(x)` moved in;
-// compile-time evaluation builds the same values.
+// argument is still evaluated; a payload initializes the variant's as in any
+// construction, so an anonymous union widens; a place is copied in and
+// `move(x)` moved in; compile-time evaluation builds the same values.
 package main;
 
 import "core:fmt";
@@ -37,6 +38,17 @@ announce :: proc() -> Unit {
 	fmt.println("evaluated");
 	return Unit{};
 }
+
+// The construction evaluates its `Unit` argument, though it stores none.
+announced_quit :: proc() -> Event {
+	foreach ($v in variants_of(Event)) {
+		when (v.name == "quit") { return v.make(announce()); }
+	}
+	return .extra(true);
+}
+
+Narrow :: union { value: (one: int | two:) }
+Wide :: union { value: (one: int | two: | three:) }
 
 quit_event :: proc(unit: Unit) -> Event {
 	foreach ($v in variants_of(Event)) {
@@ -84,8 +96,17 @@ main :: proc() {
 	c := relabel(Wire.quit, Event);
 	show(&a); show(&b); show(&c);
 
-	d := quit_event(announce());
+	d := announced_quit();
 	show(&d);
+
+	switch (relabel(Narrow.value(.one(4)), Wide)) {
+	case .value(inner):
+		switch (inner) {
+		case .one(n): fmt.println("widened one", n);
+		case .two: fmt.println("widened two");
+		case .three: fmt.println("widened three");
+		}
+	}
 
 	q: Event = QUIT;
 	s: Event = SEVEN;

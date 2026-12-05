@@ -3123,8 +3123,10 @@ relabel :: proc(value: $From, $To: type) -> To where is_union(From) && is_union(
 }
 ```
 
-A label whose payload types differ is a compile error in that variant's copy;
-one `To` lacks selects no `when` branch and reaches the `panic`. An enum
+A payload that cannot initialize the target's, as an `int` cannot a `string`,
+is a compile error in that variant's copy, while one that can, as an anonymous
+union [widens](#widening-by-label), is converted as in any construction. A
+label `To` lacks selects no `when` branch and reaches the `panic`. An enum
 member's descriptor has no `make`: the member is `E.from_int` of its
 `enum_values_of` value.
 
