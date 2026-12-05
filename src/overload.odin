@@ -260,6 +260,16 @@ constant_conversion_preserves_kind :: proc(c: ^Compiler, from, to: Type_Id) -> b
 	return false
 }
 
+// Whether an argument's constant, when it has one, is representable as `type`.
+@(private = "file")
+constant_fits :: proc(c: ^Compiler, arg: Arg_Info, type: Type_Id) -> bool {
+	if arg.const_value.kind == .Invalid {
+		return true
+	}
+	_, fits := convert_const(c, arg.const_value, type, false)
+	return fits
+}
+
 // Side-effect-free conversion rank; materialization happens after selection.
 @(private = "file")
 argument_rank :: proc(k: ^Checker, arg: Arg_Info, param: Type_Id, mode: Param_Mode) -> int {
@@ -281,6 +291,9 @@ argument_rank :: proc(k: ^Checker, arg: Arg_Info, param: Type_Id, mode: Param_Mo
 				return RANK_NONE
 			}
 		} else if _, moved := arg.expr.(^Expr_Move); moved {
+			return RANK_NONE
+		} else if mode == .Inout && !is_inout_place(k, arg.expr) {
+			// design.md "Receiver forms": `self: inout` borrows the caller's variable.
 			return RANK_NONE
 		}
 		// A consuming receiver takes an owned receiver as it is.
@@ -307,10 +320,8 @@ argument_rank :: proc(k: ^Checker, arg: Arg_Info, param: Type_Id, mode: Param_Mo
 		return procedure_constant_converts(k.c, arg.expr, param) ? RANK_BUILTIN : RANK_NONE
 	}
 	if type_is_untyped(k.c, arg.type) {
-		if arg.const_value.kind != .Invalid {
-			if _, fits := convert_const(k.c, arg.const_value, param, false); !fits {
-				return RANK_NONE
-			}
+		if !constant_fits(k.c, arg, param) {
+			return RANK_NONE
 		}
 		return constant_conversion_preserves_kind(k.c, arg.type, param) ? RANK_CONST_KIND : RANK_BUILTIN
 	}
@@ -327,10 +338,8 @@ variadic_view_rank :: proc(k: ^Checker, arg: Arg_Info, element: Type_Id) -> int 
 	concrete := arg.type
 	if type_is_untyped(k.c, concrete) {
 		concrete = default_type(k.c, concrete)
-		if arg.const_value.kind != .Invalid {
-			if _, fits := convert_const(k.c, arg.const_value, concrete, false); !fits {
-				return RANK_NONE
-			}
+		if !constant_fits(k.c, arg, concrete) {
+			return RANK_NONE
 		}
 	}
 	return variadic_view_satisfied(k, concrete, element, arg.span) ? RANK_BUILTIN : RANK_NONE
@@ -378,6 +387,10 @@ c_vararg_rejection :: proc(k: ^Checker, arg: Arg_Info) -> string {
 	if concrete == INVALID_TYPE {
 		return "a C-variadic argument needs a concrete type"
 	}
+	// An unfixed constant crosses at its default type, which has to hold it.
+	if concrete != arg.type && !constant_fits(k.c, arg, concrete) {
+		return fmt.tprintf("the constant does not fit `%s`, the type it is passed as", type_name(k.c, concrete))
+	}
 	_, why := foreign_abi_safe(k.c, concrete)
 	return why
 }
@@ -404,6 +417,9 @@ rejection_reason :: proc(k: ^Checker, arg: Arg_Info, index: int, want: Type_Id, 
 	}
 	if _, moved := arg.expr.(^Expr_Move); moved && arg.is_receiver && mode != .Move {
 		return "it borrows its receiver, so `move(...)` gives away more than it takes"
+	}
+	if arg.is_receiver && mode == .Inout && !is_inout_place(k, arg.expr) {
+		return "it takes its receiver by `inout`, and this receiver is not a place the call may write"
 	}
 	// A wrong type is the reason whatever the mode, since `move(...)` would not
 	// change it.
@@ -483,8 +499,9 @@ build_candidate :: proc(k: ^Checker, symbol_id: Symbol_Id, args: []Arg_Info, sit
 	for arg, index in args {
 		slot := index
 		if arg.name != INVALID_IDENTIFIER {
-			if in_pack {
-				cand.reason = "a variadic argument cannot be named"
+			// As `bind_c_vararg_arguments` binds them (design.md "`@(c_vararg)`").
+			if in_pack || info.c_vararg {
+				cand.reason = info.c_vararg ? "a C-variadic call takes positional arguments only" : "a variadic argument cannot be named"
 				return cand
 			}
 			named = true
@@ -563,6 +580,23 @@ build_candidate :: proc(k: ^Checker, symbol_id: Symbol_Id, args: []Arg_Info, sit
 	return cand
 }
 
+// The index in the written call of the runtime argument at `runtime`, given
+// which written arguments are compile-time ones.
+@(private = "file")
+written_argument_index :: proc(compile_time: []bool, runtime: int) -> int {
+	remaining := runtime
+	for is_compile_time, index in compile_time {
+		if is_compile_time {
+			continue
+		}
+		if remaining == 0 {
+			return index
+		}
+		remaining -= 1
+	}
+	return runtime
+}
+
 // Instantiates and ranks a generic signature without checking its body.
 @(private = "file")
 build_generic_candidate :: proc(k: ^Checker, template: ^Generic_Template, args: []Arg_Info, site: Span) -> Candidate {
@@ -597,6 +631,15 @@ build_generic_candidate :: proc(k: ^Checker, template: ^Generic_Template, args: 
 		}
 	}
 	cand := build_candidate(k, instance.symbol, inference.runtime_args, site)
+	// A rejected argument is reported by its place in the written call, among the
+	// compile-time arguments inference took out.
+	#partial switch &why in cand.reason {
+	case Rejected_Argument:
+		why.index = written_argument_index(inference.compile_time, why.index)
+		cand.args = args
+	case Rejected_C_Vararg:
+		why.index = written_argument_index(inference.compile_time, why.index)
+	}
 	if cand.viable {
 		ordering := make([]int, len(args), context.temp_allocator)
 		runtime_index := 0
@@ -784,7 +827,10 @@ report_no_match :: proc(
 	if len(all) == 1 {
 		if why, rejected := all[0].reason.(Rejected_Argument); rejected {
 			arg := all[0].args[why.index]
-			if arg.mode == .Inout && why.mode == .Inout {
+			// A receiver that is no place to write is reported as that, too, unless
+			// it is `move(...)`, which a borrowing member refuses for being one.
+			_, moved := arg.expr.(^Expr_Move)
+			if why.mode == .Inout && (arg.mode == .Inout || arg.is_receiver && !moved && !is_inout_place(k, arg.expr)) {
 				check_bound_argument_mode(k, arg.expr, why.want, .Inout, "an `inout` argument")
 				return
 			}
@@ -853,11 +899,9 @@ report_ambiguity :: proc(k: ^Checker, span: Span, description: string, all: []Ca
 
 @(private = "file")
 failing_tie_breaker :: proc(all: []Candidate, maximal: []int) -> string {
-	for index in maximal {
-		for other in maximal {
-			if other == index {
-				continue
-			}
+	// Crossing is symmetric, so each pair is asked once.
+	for index, position in maximal {
+		for other in maximal[position + 1:] {
 			if compare_vectors(all[index].ranks, all[other].ranks) == 2 {
 				return "each of these converts a different argument better than the others, which is ambiguous by design; call the one you want by name, or give the arguments the types it declares"
 			}

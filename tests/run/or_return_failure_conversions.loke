@@ -1,0 +1,89 @@
+// design.md "or_return operator": a bare `or_return` returns the operand's
+// failure payload through whatever implicit conversion makes it the result's:
+// a scalar fills every lane, a view reads the payload where it is, and a
+// procedure becomes the `dyn proc` that calls it. design.md "The failure
+// operand": a named procedure a distinct procedure type takes is a
+// replacement, not a mapper.
+package main;
+import "core:fmt";
+
+fail_scalar :: proc() -> Result(int, f32) { return .err(5.0); }
+
+splat :: proc() -> Result(int, Simd(f32, 4)) {
+	n := fail_scalar() or_return;
+	return .ok(n);
+}
+
+last_lane :: proc() -> f32 {
+	switch (splat()) {
+	case .ok(n): return 0.0;
+	case .err(vector): return vector[3];
+	}
+}
+
+// The evaluator splats as the emitted code does, here and for any scalar.
+static_assert(last_lane() == 5.0);
+
+splat_local :: proc(x: f32) -> f32 {
+	vector: Simd(f32, 4) = x;
+	return vector[2];
+}
+static_assert(splat_local(7.0) == 7.0);
+
+Holder :: struct {
+	text:    Result(int, string),
+	array:   Result(int, [4]int),
+	dynamic: Result(int, [dynamic]int),
+	boxed:   Result(int, Box(int)),
+}
+
+text :: proc(h: inout Holder) -> Result(int, string_view) {
+	n := h.text or_return;
+	return .ok(n);
+}
+
+array :: proc(h: inout Holder) -> Result(int, []int) {
+	n := h.array or_return;
+	return .ok(n);
+}
+
+dynamic_array :: proc(h: inout Holder) -> Result(int, []int) {
+	n := h.dynamic or_return;
+	return .ok(n);
+}
+
+boxed :: proc(h: inout Holder) -> Result(int, ^int) {
+	n := h.boxed or_return;
+	return .ok(n);
+}
+
+Handler :: proc(x: int) -> int;
+double :: proc(x: int) -> int { return x * 2; }
+fail_handler :: proc() -> Result(int, Handler) { return .err(double); }
+
+erased :: proc() -> Result(int, dyn proc(x: int) -> int) {
+	n := fail_handler() or_return;
+	return .ok(n);
+}
+
+Answer :: distinct proc() -> int;
+answer :: proc() -> int { return 7; }
+fail_code :: proc() -> Result(int, int) { return .err(5); }
+
+replaced :: proc() -> Result(int, Answer) {
+	n := fail_code() or_return answer;
+	return .ok(n);
+}
+
+main :: proc() {
+	fmt.println(last_lane(), splat_local(7.0));
+
+	h := Holder{.err("text"), .err({1, 2, 3, 4}), .err({5, 6, 7}), .err(box(9))};
+	switch (text(inout h)) { case .ok(n): fmt.println(n); case .err(view): fmt.println(view); }
+	switch (array(inout h)) { case .ok(n): fmt.println(n); case .err(view): fmt.println(view.len(), view[3]); }
+	switch (dynamic_array(inout h)) { case .ok(n): fmt.println(n); case .err(view): fmt.println(view.len(), view[2]); }
+	switch (boxed(inout h)) { case .ok(n): fmt.println(n); case .err(pointer): fmt.println(pointer^); }
+
+	switch (erased()) { case .ok(n): fmt.println(n); case .err(call): fmt.println(call(4)); }
+	switch (replaced()) { case .ok(n): fmt.println(n); case .err(call): fmt.println(call()); }
+}

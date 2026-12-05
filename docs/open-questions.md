@@ -169,6 +169,27 @@ reproduction before a change.
   [Parameter binding](../src/emit_llvm.odin#L496),
   [parameter semantics](design.md#parameter-semantics-and-abi-lowering)
 
+## Compiler source review follow-ups
+
+- **A borrowing `or_return` mapper.** [The failure operand](design.md#the-failure-operand)
+  gives a mapper the signature `proc(error: move E) -> F`. The checker binds it
+  as an ordinary one-argument call, so a mapper taking an immutable `E` is
+  accepted, and a run test covers one. Decide whether the specification allows
+  the borrowing mapper or the checker requires the `move`.
+  [Reproduction](source-reviews/optional.md#p3-a-borrowing-mapper-is-accepted-by-the-ordinary-call-checker),
+  [run test](../tests/run/or_return_failure_operand_drops.loke)
+- **Overlay scans during package discovery.** Listing a package's sources and
+  inferring an unsaved directory each scan every open overlay. Measure a
+  workspace with many packages and many open files before adding an index, and
+  put child lookup and ancestor membership behind the overlay API if one is
+  added. [Overlay review](source-reviews/overlays.md#simplification-and-boundaries)
+- **Argument placement in ranking and binding.** Fixed-arity binding uses the
+  chosen candidate's slots, while variadic binding places the written arguments
+  again, the first-spread boundary included. Share the placement, keeping source
+  evaluation order and each path's error locations. The same review notes that
+  the two context predicates traverse a conditional twice.
+  [Overload review](source-reviews/overload.md#data-structures-and-boundaries)
+
 ## Package and import versioning
 
 Should import paths encode package versions? The current version leaves

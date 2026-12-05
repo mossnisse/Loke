@@ -1,0 +1,40 @@
+// design.md "Receiver forms": `self: inout` borrows the caller's variable, so a
+// receiver that is no place the call may write leaves a mutating member out of
+// the candidates (design.md "Operator lookup and overload resolution"). A
+// variable keeps both, and a group whose members all mutate reports the
+// receiver itself.
+package main;
+
+Counter :: struct { value: int }
+
+impl Counter {
+	read :: proc(self: ^) -> int { return self.value; }
+	bump :: proc(self: inout) -> int { self.value += 1; return self.value; }
+	selected :: proc{read, bump};
+
+	set :: proc(self: inout, value: int) { self.value = value; }
+	set_text :: proc(self: inout, text: string) { self.value = text.len(); }
+	assign :: proc{set, set_text};
+
+	take :: proc(self: move) -> int { return self.value; }
+	leave :: proc{bump, take};
+}
+
+variable :: proc() -> int {
+	c := Counter{1};
+	return c.selected();
+}
+
+every_member_mutates :: proc(c: Counter) {
+	c.assign(1);
+}
+
+no_member_reads :: proc(c: Counter) -> int {
+	return c.leave();
+}
+
+main :: proc() {
+	_ = variable();
+	every_member_mutates(Counter{1});
+	_ = no_member_reads(Counter{1});
+}

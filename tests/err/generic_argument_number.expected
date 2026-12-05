@@ -1,0 +1,6 @@
+L0392
+@10:2
+`sized(int)` does not apply: argument 2 is `untyped bool` where `int` is wanted
+L0392
+@11:2
+`between(int)` does not apply: argument 3 is `untyped int` where `string` is wanted

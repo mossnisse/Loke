@@ -559,7 +559,7 @@ emit_compound_assign :: proc(e: ^Emitter, s: ^Stmt_Assign) {
 		}
 		address := emit_address(e, target)
 		value := emit_operator_call(e, s.operator, operands[:], left_place = address, order = order)
-		emit_replacing_store(e, s, 0, type, compound_result_as(e, value, symbol_of(e.c, s.operator).result, type), address)
+		emit_replacing_store(e, s, 0, type, emit_value_as(e, value, symbol_of(e.c, s.operator).result, type), address)
 		return
 	}
 	// design.md "Evaluation order": the destination is read after the right operand.
@@ -576,12 +576,13 @@ emit_compound_assign :: proc(e: ^Emitter, s: ^Stmt_Assign) {
 	store(e, type, result, address)
 }
 
-// The binary operator's result, of type `from`, converted to the destination's
-// type as the assignment it falls back to converts it: a narrower union takes
-// the destination's tags (design.md "Widening by label"), and a scalar fills
-// every lane (design.md "SIMD vectors"). The checker admits no other conversion.
-@(private = "file")
-compound_result_as :: proc(e: ^Emitter, value: string, from, to: Type_Id) -> string {
+// A value of type `from` that no expression node names, converted to `to` as an
+// assignment converts it: a narrower union takes the destination's tags
+// (design.md "Widening by label"), and a scalar fills every lane (design.md
+// "SIMD vectors"). Of the conversions `assignable` admits, the rest keep the
+// representation or view storage, which the caller has.
+@(private)
+emit_value_as :: proc(e: ^Emitter, value: string, from, to: Type_Id) -> string {
 	if union_widens_to(e.c, from, to) {
 		return emit_union_widen(e, value, from, to)
 	}

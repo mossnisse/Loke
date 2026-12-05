@@ -262,9 +262,15 @@ package_sources :: proc(c: ^Compiler, dir: string) -> []string {
 	}
 	if len(overlays) > 0 {
 		// An overlay of a listed file replaces its text; it adds no second path.
+		// One at a directory's path names no file (`is_source_directory`).
 		seen := make(map[string]bool, context.temp_allocator)
 		for path in paths {
 			seen[path_key(path)] = true
+		}
+		for entry in entries {
+			if entry.type == .Directory {
+				seen[path_key(entry.fullpath)] = true
+			}
 		}
 		key := path_key(dir)
 		for path, overlay in overlays {

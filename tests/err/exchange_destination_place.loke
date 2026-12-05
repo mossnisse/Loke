@@ -1,0 +1,20 @@
+// design.md "Exchange": the destination is an `inout` place, so it is one the
+// call may write and take the address of, which a packed field is not
+// (design.md "@(packed)").
+package main;
+
+@(packed) Packed :: struct { tag: u8, value: int }
+
+packed :: proc() -> int {
+	item := Packed{1, 2};
+	return exchange(inout item.value, 3);
+}
+
+immutable :: proc(value: int) -> int {
+	return exchange(inout value, 3);
+}
+
+main :: proc() {
+	_ = packed();
+	_ = immutable(1);
+}

@@ -4107,6 +4107,12 @@ Loke wrappers where useful. Staying close to Odin's declaration model makes
 bindings easier to port, while explicit foreign-string and nullable-pointer
 types keep ownership and representation promises visible.
 
+A call to a [C-variadic](design.md#c_vararg) procedure names no argument.
+Positional arguments come first, so a name could appear only on a call that
+passes nothing past the fixed parameters, and a C prototype's parameter names
+are not part of its interface. One rule for every such call is simpler than a
+name that works until the first variadic argument is added.
+
 ### `stdcall` is an error where it means nothing
 
 [Calling conventions](design.md#calling-conventions) gives `stdcall` a meaning

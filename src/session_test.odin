@@ -593,6 +593,47 @@ main :: proc() {
 	testing.expect_value(t, subject.symbol, snapshot_test_symbol(t, &s, snapshot, file, "Cell"))
 }
 
+// A path names one thing: what is on disk, then an unsaved file at it. Unsaved
+// files under a file's path do not make it a directory, an unsaved file at a
+// directory's path is no source of the package holding that directory, and a
+// path with a NUL, which the host would read as its prefix, names nothing.
+@(test)
+session_overlay_paths_name_one_thing :: proc(t: ^testing.T) {
+	root := session_fixture(t, "overlay-paths")
+	if root == "" { return }
+	defer remove_tree(root)
+	disk := join_path({root, "disk.loke"}, context.temp_allocator)
+	unsaved := join_path({root, "unsaved", "unsaved.loke"}, context.temp_allocator)
+	folder := join_path({root, "assets.loke"}, context.temp_allocator)
+	body := "package main; main :: proc() {}"
+	if !write_session_source(t, disk, body) || !testing.expect(t, os.make_directory(folder) == nil) { return }
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+
+	nul := strings.concatenate({disk, "\x00.loke"}, context.temp_allocator)
+	testing.expect(t, !set_session_overlay(&s, nul, "package other;") && len(s.overlays) == 0)
+	testing.expect(t, set_session_overlay(&s, disk, body) && !remove_session_overlay(&s, nul) && len(s.overlays) == 1)
+
+	// Each would be a second `main` if it were loaded.
+	disk_child := join_path({disk, "child.loke"}, context.temp_allocator)
+	unsaved_child := join_path({unsaved, "child.loke"}, context.temp_allocator)
+	for path in ([]string{disk_child, unsaved, unsaved_child, folder}) {
+		testing.expect(t, set_session_overlay(&s, path, body))
+	}
+	for input in ([]string{disk, unsaved, root}) {
+		if !testing.expect(t, check_session(&s, input), input) { report(&s.compiler); continue }
+		snapshot, captured := session_snapshot(&s)
+		if !testing.expect(t, captured) { continue }
+		_, found := query_file(&s, snapshot, input == root ? disk : input)
+		testing.expect(t, found, input)
+		for absent in ([]string{disk_child, unsaved_child, folder}) {
+			_, found = query_file(&s, snapshot, absent)
+			testing.expect(t, !found, absent)
+		}
+	}
+}
+
 @(test)
 session_snapshot_errors_and_stale_handles :: proc(t: ^testing.T) {
 	root := session_fixture(t, "snapshot-errors")

@@ -1,0 +1,12 @@
+// design.md "Operator lookup and overload resolution": a rejected argument is
+// numbered as the call writes it, with the compile-time arguments that
+// inference takes out of a generic's signature counted.
+package main;
+
+sized :: proc($T: type, x: int) {}
+between :: proc(x: int, $T: type, y: string) {}
+
+main :: proc() {
+	sized(int, true);
+	between(1, int, 2);
+}

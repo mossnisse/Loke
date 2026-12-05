@@ -139,13 +139,11 @@ check_exchange_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
 		return
 	}
 
-	destination := check_single_expr(k, v.args[0].value)
-	if destination == INVALID_TYPE {
-		return
-	}
-	base := expr_base(v.args[0].value)
-	if base == nil || !base.assignable {
-		report_not_assignable(k, base, "the destination of an `exchange`")
+	// A place position, so an indexed destination selects the `inout` overload,
+	// as an `inout` argument's does (design.md "Indexing and slicing").
+	place := v.args[0].value
+	destination := check_single_expr(k, place, position = .Place)
+	if destination == INVALID_TYPE || !check_inout_place(k, place, expr_span(place), "the destination of an `exchange`") {
 		return
 	}
 	replacement := v.args[1].value
@@ -159,12 +157,13 @@ check_exchange_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
 			k.c,
 			expr_span(replacement),
 			"L0501",
-			"`exchange` takes ownership of its replacement and copies nothing, so a place is written `move(...)`, or `.clone()` for a copy",
+			"`exchange` takes ownership of its replacement and copies nothing, so a place is written `move(...)`%s",
+			copy_spelling_advice(k.c, replacement),
 		)
 		return
 	}
 
-	v.bound = bound_exprs(k, v.args[0].value, replacement)
+	v.bound = bound_exprs(k, place, replacement)
 	v.type = destination
 	contribute_lifecycle_members(k, destination)
 }
@@ -183,12 +182,12 @@ check_capacity_builtin :: proc(k: ^Checker, v: ^Expr_Call, kind: Builtin_Kind) {
 		return
 	}
 	for argument in v.args {
-		if argument.name.text != "" || argument.mode != .Value {
+		if !argument_is_plain(argument) {
 			errorf(k.c, v.span, "L0692", "`%s` takes positional arguments only", name)
 			return
 		}
 	}
-	place := check_single_expr(k, v.args[0].value)
+	place := check_single_expr(k, v.args[0].value, position = .Place)
 	if place == INVALID_TYPE {
 		return
 	}
@@ -209,20 +208,18 @@ check_capacity_builtin :: proc(k: ^Checker, v: ^Expr_Call, kind: Builtin_Kind) {
 		return
 	}
 	place = expr_base(stored).type
-	bound := make([]Expr, wanted, k.c.semantic_allocator)
-	bound[0] = stored
-	if !taking {
-		if !check_value_expr(k, v.args[1].value, place, "write into") {
-			return
-		}
-		classify_costed_copy(k, v.args[1].value, place, .Write)
-		bound[1] = v.args[1].value
-	}
-	v.bound = bound
-	v.type = taking ? place : TYPE_VOID
 	if taking {
+		v.bound = bound_exprs(k, stored)
+		v.type = place
 		contribute_lifecycle_members(k, place)
+		return
 	}
+	if !check_value_expr(k, v.args[1].value, place, "write into") {
+		return
+	}
+	classify_costed_copy(k, v.args[1].value, place, .Write)
+	v.bound = bound_exprs(k, stored, v.args[1].value)
+	v.type = TYPE_VOID
 }
 
 // The storage of an `Uninit(T)` place, as the place of a `T`; any other place is
@@ -247,7 +244,7 @@ uninit_storage_place :: proc(k: ^Checker, place: Expr) -> Expr {
 // for the field no source can name, and is checked, emitted, and analysed as that
 // borrow.
 check_storage_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
-	if len(v.args) != 1 || v.args[0].name.text != "" || v.args[0].mode != .Value {
+	if !has_one_plain_argument(v) {
 		errorf(k.c, v.span, "L0691", "`unsafe.storage` takes one positional argument, a pointer to an `Uninit(T)`")
 		return
 	}
@@ -303,15 +300,12 @@ require_argument_ownership :: proc(
 	if info == nil {
 		return
 	}
-	first := 0
-	if sym != nil && sym.has_receiver && sym.receiver != .Move {
-		first = 1 // an `inout` receiver's marker is implicit in method-call syntax
-	}
-	for slot in first ..< len(v.bound) {
+	// A receiver that is not consumed is skipped as any other such slot is: its
+	// marker is implicit in method-call syntax.
+	for argument, slot in v.bound {
 		if param_mode_at(info, slot) != .Move {
 			continue
 		}
-		argument := v.bound[slot]
 		if argument == nil {
 			continue
 		}

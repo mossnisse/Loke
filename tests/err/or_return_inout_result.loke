@@ -1,0 +1,20 @@
+// design.md "`inout` results": the result is a place, and `or_return` returns
+// its failure as a value, so neither form has a result to propagate into.
+package main;
+
+bare :: proc(o: Option(int), dst: inout Option(int)) -> inout Option(int) {
+	_ = o or_return;
+	return inout dst;
+}
+
+replaced :: proc(r: Result(int, string), dst: inout Result(int, int)) -> inout Result(int, int) {
+	_ = r or_return 3;
+	return inout dst;
+}
+
+main :: proc() {
+	option: Option(int) = .some(7);
+	_ = bare(.none, inout option);
+	result: Result(int, int) = .ok(7);
+	_ = replaced(.ok(1), inout result);
+}

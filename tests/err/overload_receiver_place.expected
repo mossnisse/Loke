@@ -1,0 +1,10 @@
+L0391
+@25:9
+method `selected` is ambiguous here: 2 candidates are equally good
+L0358
+@29:2
+a value parameter is immutable and cannot be the receiver of a mutating method
+L0392
+@33:9
+`bump` does not apply: it takes its receiver by `inout`, and this receiver is not a place the call may write
+`take` does not apply: it consumes its receiver, which is written `move(...)`

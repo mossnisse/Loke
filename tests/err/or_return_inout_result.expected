@@ -1,0 +1,6 @@
+L0429
+@6:8
+`or_return` returns the failure as a value, and this procedure's result is `inout`, a place
+L0429
+@11:8
+`or_return` returns the failure as a value, and this procedure's result is `inout`, a place

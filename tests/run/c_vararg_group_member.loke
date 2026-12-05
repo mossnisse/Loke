@@ -20,8 +20,14 @@ typed :: proc(fmt: cstring_view, count: i32) -> i32 {
 other :: proc(number: f64) -> i32 {
 	return printf("other %.1f\n", number);
 }
+floats :: proc(fmt: cstring_view, args: ..f64) -> i32 {
+	return printf("floats %d\n", i32(args.len()));
+}
 print :: proc{printf, other};
 preferring :: proc{printf, typed};
+// `printf` takes neither a constant its default type cannot hold nor a named
+// argument, so each of these calls has one candidate.
+either :: proc{printf, floats};
 
 main :: proc() {
 	print("just text\n");
@@ -30,4 +36,6 @@ main :: proc() {
 	count: i32 = 3;
 	preferring("%d\n", count);
 	preferring("%d %d\n", count, count);
+	either("unused", 18446744073709551616);
+	either(fmt = "unused");
 }

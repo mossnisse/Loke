@@ -403,6 +403,15 @@ checklist.
   release :: hook(drop) proc(self: inout Job) { if (!self.done) { panic("unfinished"); } }  // after
   ```
 
+- `exchange(inout item.field, value)` on a field reached through a `@(packed)` struct is
+  `L0614`, as any other `inout` use of one is ([Exchange](docs/design.md#exchange),
+  [`@(packed)`](docs/design.md#packed)); the destination was checked only for being writable.
+  An `or_return` in a procedure whose result is `inout` is `L0429`
+  ([or_return operator](docs/design.md#or_return-operator)): the bare form was accepted and
+  stored a union value in the slot that holds the result's address. Upgrade: copy the packed
+  field to a local, exchange that, and assign it back; and write the failure's `switch` where
+  an `inout` result has to leave early.
+
 ### Added
 
 - Linux x86-64 is a target: `lokec` built on Linux makes executables, test builds and ELF
@@ -985,6 +994,37 @@ checklist.
 
 ### Fixed
 
+- A bare `or_return` returns the operand's failure payload through every implicit conversion
+  that makes it the result's ([or_return operator](docs/design.md#or_return-operator)). Only
+  a `string` read as a `string_view` and a widened union were converted: a scalar propagated
+  into a `Simd(T, N)` payload, an array or dynamic array into a `[]T`, a `Box(T)` into a `^T`,
+  and a procedure into a `dyn proc` each stored the unconverted bits, which read garbage or
+  crashed. The views borrow their source as a written `return` does, so one of a temporary or
+  a local is `L0526`. Compile-time evaluation now fills every lane where a scalar becomes a
+  vector, there and in any assignment; indexing such a vector was `L0361`.
+- A failure operand that names a procedure the result's distinct procedure type takes is a
+  replacement ([The failure operand](docs/design.md#the-failure-operand)):
+  `f() or_return answer` with `F` a `distinct proc() -> int` called `answer` as a mapper
+  (`L0322`).
+- A receiver the call may not write leaves a `self: inout` member out of a group's candidates
+  ([Receiver forms](docs/design.md#receiver-forms)): `c.selected()` on a value parameter, with
+  `selected :: proc{read, bump}` and `bump` taking `self: inout`, was ambiguous (`L0391`)
+  although only `read` can be called.
+- A C-variadic member of a group is no candidate for a call it cannot bind
+  ([`@(c_vararg)`](docs/design.md#c_vararg)): an unfixed constant its default type cannot
+  hold, or a named argument, made the call ambiguous (`L0391`) with a member that takes it.
+- `exchange`, `unsafe.take`, and `unsafe.write` give an indexed destination the `inout`
+  `operator([])` when the type also has a reading one
+  ([Indexing and slicing](docs/design.md#indexing-and-slicing)); the read overload was chosen
+  and then rejected as no place (`L0359`).
+- A rejected argument of a generic call is numbered as the call writes it: `f(int, true)`
+  against `proc($T: type, x: int)` named "argument 1". `return nil;` suggests `.err(value)`
+  where the failure carries a payload, and `exchange` no longer suggests `.clone()` for a
+  move-only replacement.
+- An unsaved file is never loaded in place of, or under, something else at its path: an
+  editor buffer under a file's path no longer turns that file into a directory, one at a
+  directory's path is no source of the enclosing package, and a path holding a NUL is refused
+  instead of replacing the text of the file its prefix names.
 - A local whose value is a `dyn` conversion of a pointer to a temporary keeps the temporary
   until its block ends, as `&` alone does
   ([Temporaries and procedure boundaries](docs/design.md#temporaries-and-procedure-boundaries)):

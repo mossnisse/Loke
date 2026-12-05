@@ -13,8 +13,12 @@ Fallible :: struct {
 	success_type: Type_Id,
 }
 
+// Whether a failure payload propagates as a view of its source, which then has
+// to outlive the result (design.md "or_return operator"). A `dyn proc` views a
+// capture value where it is, and holds a procedure as its own data word.
 failure_assignment_borrows :: proc(c: ^Compiler, from, into: Type_Id) -> bool {
-	return underlying_kind(c, from) == .String && underlying_kind(c, into) == .String_View
+	return type_views_as(c, from, into) ||
+		from != into && dyn_proc_signature(c, into) != INVALID_TYPE && underlying_kind(c, from) != .Proc
 }
 
 fallible_of :: proc(c: ^Compiler, type: Type_Id) -> (Fallible, bool) {
@@ -131,21 +135,25 @@ check_or_return :: proc(k: ^Checker, v: ^Expr_Postfix) {
 		note_anonymous_union_is_data(k, base.type, v.op_span)
 		return
 	}
+	target, has_target := or_return_target(k, v)
+	if !has_target {
+		return
+	}
 	if v.failure != nil {
-		if !check_or_return_failure(k, v, shape) {
+		if !check_or_return_failure(k, v, shape, target) {
 			return
 		}
-	} else if !check_or_return_target(k, v, shape) {
+	} else if !check_propagated_payload(k, v, shape, target) {
 		return
 	}
 	success := payload_value_type(k.c, shape.success_type)
 	v.borrows = base.value_category == .Place
 	if v.borrows {
-		// A replacement leaves the error in its place, so only a mapped or
-		// propagated one is copied out.
-		replaces := v.failure != nil && !v.failure_maps
+		// A replacement leaves the error in its place, and a view reads it there,
+		// so only a mapped or otherwise propagated one is copied out.
+		stays := v.failure != nil ? !v.failure_maps : failure_assignment_borrows(k.c, shape.failure_type, target.failure_type)
 		for candidate, index in ([2]Type_Id{shape.success_type, shape.failure_type}) {
-			if candidate == TYPE_VOID || (index == 1 && replaces) {
+			if candidate == TYPE_VOID || (index == 1 && stays) {
 				continue
 			}
 			if type_clone_disabled(k.c, candidate) {
@@ -160,15 +168,14 @@ check_or_return :: proc(k: ^Checker, v: ^Expr_Postfix) {
 		}
 		// design.md "Operator ownership": the report names what may be copied out,
 		// the whole fallible union unless the error stays.
-		record_copy(k, .Or_Return, expr_span(v.operand), v.operand, replaces ? success : base.type)
+		record_copy(k, .Or_Return, expr_span(v.operand), v.operand, stays ? success : base.type)
 	}
 	v.type = success
 }
 
 // design.md "The failure operand": builds `v.failure_exit`, the `return` a failure takes.
 @(private = "file")
-check_or_return_failure :: proc(k: ^Checker, v: ^Expr_Postfix, shape: Fallible) -> bool {
-	target := or_return_target(k, v) or_return
+check_or_return_failure :: proc(k: ^Checker, v: ^Expr_Postfix, shape, target: Fallible) -> bool {
 	into := target.failure_type
 	if into == TYPE_VOID {
 		errorf(
@@ -267,7 +274,7 @@ or_return_replaces :: proc(k: ^Checker, failure: Expr, into: Type_Id) -> bool {
 	trial := clone_expr(k.c, failure)
 	errors := k.c.error_count
 	type := check_single_expr(k, trial, into)
-	return k.c.error_count == errors && type != INVALID_TYPE && assignable(k.c, type, into)
+	return k.c.error_count == errors && type != INVALID_TYPE && expr_assignable(k.c, trial, into)
 }
 
 // The procedure's result a failure is returned as, or a report that it has none.
@@ -286,13 +293,22 @@ or_return_target :: proc(k: ^Checker, v: ^Expr_Postfix) -> (Fallible, bool) {
 			"`or_return` needs this procedure's result to be a union with a designated failure variant, found `%s`",
 			type_name(k.c, k.result_type),
 		)
+		return target, false
 	}
-	return target, target_fallible
+	// design.md "`inout` results": the result is a place, and a failure is a value.
+	if k.result_inout {
+		errorf(
+			k.c, v.op_span, "L0429",
+			"`or_return` returns the failure as a value, and this procedure's result is `inout`, a place",
+		)
+		return target, false
+	}
+	return target, true
 }
 
+// A bare `or_return`: the operand's failure payload is the one returned.
 @(private = "file")
-check_or_return_target :: proc(k: ^Checker, v: ^Expr_Postfix, shape: Fallible) -> bool {
-	target := or_return_target(k, v) or_return
+check_propagated_payload :: proc(k: ^Checker, v: ^Expr_Postfix, shape, target: Fallible) -> bool {
 	from := shape.failure_type
 	into := target.failure_type
 	if from != into && !(from != TYPE_VOID && into != TYPE_VOID && assignable(k.c, from, into)) {
@@ -308,6 +324,17 @@ check_or_return_target :: proc(k: ^Checker, v: ^Expr_Postfix, shape: Fallible) -
 			note_union_widening(k, v.op_span, from, into)
 		}
 		return false
+	}
+	// No expression names the payload for `materialize` to convert, so what it
+	// would check and record of one is done here: a slice's elements are aligned,
+	// and a `dyn proc` view needs its adapter or witness.
+	if array_views_as(k.c, from, into) && underlying_kind(k.c, from) == .Array &&
+	   reject_packed_place(k, v.operand, v.op_span, "slice") {
+		return false
+	}
+	if signature := dyn_proc_signature(k.c, into); signature != INVALID_TYPE && from != into {
+		record_proc_contract_check(k.c, from, signature, v.op_span)
+		request_dyn_proc_view(k, from, into, v.op_span)
 	}
 	return true
 }
@@ -483,7 +510,11 @@ report_returned_nil :: proc(k: ^Checker, e: Expr, shape: Fallible) {
 	result := k.result_type
 	payload := shape.success_type
 	success := union_variant_name(k.c, result, shape.success)
+	// design.md "Constructing a variant": a failure with a payload takes it.
 	failed := union_variant_name(k.c, result, shape.failure)
+	if shape.failure_type != TYPE_VOID && shape.failure_type != k.c.unit_type {
+		failed = fmt.tprintf("%s(value)", failed)
+	}
 	if type_accepts_nil(k.c, payload) {
 		errorf(
 			k.c, expr_span(e), "L0310",

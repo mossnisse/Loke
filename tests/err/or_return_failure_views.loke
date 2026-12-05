@@ -1,0 +1,46 @@
+// design.md "or_return operator": a failure payload that propagates as a view
+// borrows its source, which has to outlive the returned view, whatever the
+// view: a slice of an array or a dynamic array, or the `^T` of a box. A packed
+// field is no aligned place to slice (design.md "@(packed)").
+package main;
+
+@(packed) Packed :: struct { tag: u8, outcome: Result(int, [4]int) }
+
+fail_array :: proc() -> Result(int, [4]int) { return .err({1, 2, 3, 4}); }
+fail_dynamic :: proc() -> Result(int, [dynamic]int) { return .err({1, 2, 3}); }
+fail_box :: proc() -> Result(int, Box(int)) { return .err(box(1)); }
+
+local :: proc() -> Result(int, []int) {
+	outcome := fail_array();
+	value := outcome or_return;
+	return .ok(value);
+}
+
+temporary_array :: proc() -> Result(int, []int) {
+	value := fail_array() or_return;
+	return .ok(value);
+}
+
+temporary_dynamic :: proc() -> Result(int, []int) {
+	value := fail_dynamic() or_return;
+	return .ok(value);
+}
+
+temporary_box :: proc() -> Result(int, ^int) {
+	value := fail_box() or_return;
+	return .ok(value);
+}
+
+packed :: proc(p: inout Packed) -> Result(int, []int) {
+	value := p.outcome or_return;
+	return .ok(value);
+}
+
+main :: proc() {
+	_ = local();
+	_ = temporary_array();
+	_ = temporary_dynamic();
+	_ = temporary_box();
+	p := Packed{1, .ok(2)};
+	_ = packed(inout p);
+}

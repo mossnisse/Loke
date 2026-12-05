@@ -1,0 +1,41 @@
+// design.md "Indexing and slicing": the destination of `exchange`,
+// `unsafe.take`, and `unsafe.write` is a place position, so a type with both
+// index overloads gives it the `inout` one. design.md "Receiver forms": a
+// receiver the call may not write leaves a `self: inout` member out, so a group
+// with a reading member still has one candidate.
+package main;
+import "core:fmt";
+import "core:unsafe";
+
+Grid :: struct { value: int }
+impl Grid {
+	read :: operator([]) proc(self, i: int) -> int { return self.value; }
+	write :: operator([]) proc(self: inout, i: int) -> inout int { return inout self.value; }
+}
+
+Slots :: struct { value: Uninit(int) }
+impl Slots {
+	read :: operator([]) proc(self, i: int) -> Uninit(int) { return self.value; }
+	write :: operator([]) proc(self: inout, i: int) -> inout Uninit(int) { return inout self.value; }
+}
+
+Counter :: struct { value: int }
+impl Counter {
+	read :: proc(self: ^) -> int { return self.value; }
+	bump :: proc(self: inout) -> int { self.value += 1; return self.value; }
+	selected :: proc{read, bump};
+}
+
+observe :: proc(c: Counter) -> int { return c.selected(); }
+
+main :: proc() {
+	grid := Grid{2};
+	old := exchange(inout grid[0], 3);
+	fmt.println(old, grid[0]);
+
+	slots: Slots = {};
+	unsafe.write(slots[0], 4);
+	fmt.println(unsafe.take(slots[0]));
+
+	fmt.println(observe(Counter{5}));
+}

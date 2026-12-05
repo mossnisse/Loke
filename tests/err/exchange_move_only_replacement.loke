@@ -1,0 +1,13 @@
+// design.md "Exchange": a move-only replacement has no copy, so the only
+// spelling the diagnostic offers for a place is `move(...)`.
+package main; import "core:fmt";
+
+@(move_only) Res :: struct { id: int }
+
+main :: proc() {
+	a := Res{1};
+	b := Res{2};
+	old := exchange(inout a, b);
+	moved := exchange(inout a, move(b));
+	fmt.println(old.id, moved.id);
+}

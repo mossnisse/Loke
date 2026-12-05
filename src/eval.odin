@@ -567,6 +567,10 @@ eval_expr :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
 		value := eval_value_unviewed(ev, e) or_return
 		return widen_eval_value(ev.k.c, value, base.widened_from, base.type), true
 	}
+	if base.splat_from != INVALID_TYPE && type_is_simd(ev.k.c, base.type) {
+		value := eval_value_unviewed(ev, e) or_return
+		return eval_simd_splat(ev, value, base.type)
+	}
 	return eval_value_unviewed(ev, e)
 }
 
@@ -956,6 +960,20 @@ eval_simd_lane :: proc(value: Eval_Value, index: int) -> Eval_Value {
 		return value
 	}
 	return value.elements[index]
+}
+
+// design.md "SIMD vectors": a scalar in every lane of a `vector`, which a value
+// that is one already stays.
+@(private = "file")
+eval_simd_splat :: proc(ev: ^Evaluator, value: Eval_Value, vector: Type_Id) -> (out: Eval_Value, success: bool) {
+	if value.kind == .Aggregate {
+		return value, true
+	}
+	elements := eval_elements(ev, int(underlying_info(ev.k.c, vector).count)) or_return
+	for &lane in elements {
+		lane = value
+	}
+	return Eval_Value{kind = .Aggregate, type = vector, elements = elements}, true
 }
 
 // standard-library.md "`core:simd`": a fold from lane 0, left to right, as the emitted
@@ -1435,20 +1453,44 @@ eval_or_return :: proc(ev: ^Evaluator, v: ^Expr_Postfix) -> (out: Eval_Value, su
 	if !target_ok {
 		return {}, eval_fail(ev, v.op_span, "L0341", "this `or_return` has no compile-time target")
 	}
-	payload := eval_union_payload(value)
-	into := target.failure_type
-	if into != TYPE_VOID {
-		payload = copy_value(ev, payload) or_return
-		if from := shape.failure_type; union_widens_to(ev.k.c, from, into) {
-			payload = widen_eval_value(ev.k.c, payload, from, into)
-		}
-		payload.type = into
-	} else {
-		payload = Eval_Value{kind = .Invalid, type = TYPE_VOID}
+	payload := Eval_Value{kind = .Invalid, type = TYPE_VOID}
+	if into := target.failure_type; into != TYPE_VOID {
+		payload = eval_failure_conversion(ev, eval_union_payload(value), shape.failure_type, into, v.op_span) or_return
 	}
 	frame.result = eval_union(ev, frame.result_type, target.failure, payload) or_return
 	frame.exiting = .Return
 	return Eval_Value{}, false
+}
+
+// A bare `or_return`'s failure payload, a `from`, as the `into` the result
+// carries: each implicit conversion between two types, as `emit_failure_conversion`
+// emits it. A view reads the payload where it is, and anything else is a copy.
+@(private = "file")
+eval_failure_conversion :: proc(
+	ev: ^Evaluator, payload: Eval_Value, from, into: Type_Id, span: Span,
+) -> (out: Eval_Value, success: bool) {
+	c := ev.k.c
+	switch {
+	case from != into && dyn_proc_signature(c, into) != INVALID_TYPE:
+		// design.md "Borrowed callable views": a view is built at run time.
+		return {}, eval_fail(ev, span, "L0341", "a `dyn proc` view has no compile-time value")
+	case !failure_assignment_borrows(c, from, into):
+		out = copy_value(ev, payload) or_return
+		if union_widens_to(c, from, into) {
+			out = widen_eval_value(c, out, from, into)
+		} else if type_is_simd(c, into) && !type_is_simd(c, from) {
+			out = eval_simd_splat(ev, out, into) or_return
+		}
+	case underlying_kind(c, from) == .Box:
+		// design.md "Owned values": a box lent as the `^T` of its payload.
+		holder := eval_slot(ev, payload) or_return
+		element := eval_box_element(ev, holder, span) or_return
+		return Eval_Value{kind = .Nil, type = into, target = element}, true
+	case:
+		out = payload
+	}
+	out.type = into
+	return out, true
 }
 
 // What a fallible value yields on success: `Unit` when its success is void,

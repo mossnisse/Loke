@@ -1,0 +1,9 @@
+L0310
+@8:9
+`nil` does not build `.ok` implicitly: write `.ok(nil)` for a success, or `.err(value)` for the failure
+L0310
+@12:9
+`nil` is not a value of `^int`, the `.ok` payload: write `.err(value)` for the failure
+L0310
+@16:9
+write `.ok(nil)` for a success, or `.err` for the failure

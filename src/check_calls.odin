@@ -431,12 +431,21 @@ check_method_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
 	}
 	// A place receiver that every candidate consumes needs `move`; say so directly
 	// rather than as a failed overload match.
-	if !expression_is_owned_argument(receiver) && all_candidates_consume(k, candidates) {
+	if !expression_is_owned_argument(receiver) && all_candidates_take(k, candidates, .Move) {
 		errorf(
 			k.c, expr_span(receiver), "L0501",
 			"`%s` consumes its receiver, so the call is written `move(...).%s(...)`",
 			sel.name.text, sel.name.text,
 		)
+		return
+	}
+	// A mutating receiver is passed by address, so it must be an assignable place
+	// and not a packed field, whose address may be misaligned. A candidate that
+	// mutates is not viable without one (`argument_rank`), so when every candidate
+	// does, this is the reason none applies. A `move(...)` receiver is refused
+	// for giving away more than a borrow takes, which the candidates say.
+	if _, moved := receiver.(^Expr_Move); !moved && all_candidates_take(k, candidates, .Inout) &&
+	   !check_inout_place(k, receiver, sel.name.span, "the receiver of a mutating method") {
 		return
 	}
 	args := make([]Arg_Info, len(written) + 1, context.temp_allocator)
@@ -455,11 +464,6 @@ check_method_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
 	record_call_group(k, v, find_member(k, receiver_base.type, method_name))
 	chosen := symbol_of(k.c, cand.symbol)
 	if reject_direct_hook_call(k, v.span, cand.symbol) {
-		return
-	}
-	// A mutating receiver is passed by address, so it must be an assignable place
-	// and not a packed field, whose address may be misaligned.
-	if chosen.receiver == .Inout && !check_inout_place(k, receiver, sel.name.span, "the receiver of a mutating method") {
 		return
 	}
 	sel.resolution = Resolution{kind = .Method, symbol = cand.symbol}
@@ -605,7 +609,6 @@ report_argument_copies :: proc(k: ^Checker, v: ^Expr_Call) {
 // design.md "@(packed)": `inout` passes the address, which may be misaligned, and
 // the place must be one the callee may write. `span` is where a packed field is
 // reported.
-@(private = "file")
 check_inout_place :: proc(k: ^Checker, value: Expr, span: Span, subject: string) -> bool {
 	if reject_packed_place(k, value, span, "take the address of") {
 		return false
@@ -616,6 +619,13 @@ check_inout_place :: proc(k: ^Checker, value: Expr, span: Span, subject: string)
 		return false
 	}
 	return true
+}
+
+// Whether `check_inout_place` accepts `value`, asked without reporting.
+is_inout_place :: proc(k: ^Checker, value: Expr) -> bool {
+	_, packed := packed_field_reached(k, value)
+	base := expr_base(value)
+	return !packed && (base == nil || base.assignable)
 }
 
 check_bound_argument_mode :: proc(k: ^Checker, value: Expr, target: Type_Id, mode: Param_Mode, subject: string) -> bool {
@@ -1204,11 +1214,12 @@ check_conversion_hook_call :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) 
 	v.type = target
 }
 
-// Whether every candidate consumes its receiver, so only `move(...)` reaches one.
+// Whether every candidate takes its receiver by `mode`, so only a receiver that
+// mode accepts reaches one.
 @(private = "file")
-all_candidates_consume :: proc(k: ^Checker, candidates: []Symbol_Id) -> bool {
+all_candidates_take :: proc(k: ^Checker, candidates: []Symbol_Id, mode: Param_Mode) -> bool {
 	for candidate in candidates {
-		if sym := symbol_of(k.c, candidate); sym == nil || sym.receiver != .Move {
+		if sym := symbol_of(k.c, candidate); sym == nil || sym.receiver != mode {
 			return false
 		}
 	}

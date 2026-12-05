@@ -184,7 +184,8 @@ destroy_session :: proc(s: ^Compilation_Session) {
 	virtual.arena_destroy(&s.configuration_arena)
 	virtual.arena_destroy(&s.stats_arena)
 	for key, overlay in s.overlays {
-		delete_overlay(key, overlay)
+		delete(key)
+		delete_overlay(overlay)
 	}
 	delete(s.overlays)
 	s^ = {}

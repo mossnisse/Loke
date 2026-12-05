@@ -9773,8 +9773,10 @@ return-escape rules: its source must outlive the returned view.
 
 The operand's temporaries are destroyed before the return completes, and the
 ordinary `defer` and cleanup rules run. `or_return` cannot appear outside a
-procedure or inside a deferred statement. A nested procedure propagates only
-from itself, never from its lexical parent.
+procedure or inside a deferred statement, nor in a procedure whose result is
+[`inout`](#inout-results): that result is a place, and a failure is returned as
+a value. A nested procedure propagates only from itself, never from its lexical
+parent.
 
 ```loke
 Error_Code :: enum { Failed }
@@ -12085,12 +12087,15 @@ foreign libc {
 The parameter is the declaration's last, the only name in its group, and writes
 `..` with no type: a C variadic argument has no Loke element type, and each uses
 the C default argument promotions. A bare `..` is legal only with the attribute;
-any other variadic parameter names its element type.
+any other variadic parameter names its element type. A call to such a procedure
+is positional: it names none of its arguments.
 
 Such a procedure may be a member of a [procedure
 group](#explicit-procedure-overloading). Each argument past its fixed parameters
 then ranks as "any other built-in implicit conversion" when it can be passed at
-all, and the candidate counts as variadic for the tie-breakers.
+all, and the candidate counts as variadic for the tie-breakers. An unfixed
+constant is passed at its default type, so one that type cannot hold cannot be
+passed, and a call that names an argument has no C-variadic candidate.
 
 ##### `@(by_ptr)`
 

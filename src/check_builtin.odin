@@ -232,7 +232,6 @@ builtin_arguments_ok :: proc(k: ^Checker, v: ^Expr_Call) -> bool {
 }
 
 // A value written by position with no marker.
-@(private = "file")
 argument_is_plain :: proc(arg: Argument) -> bool {
 	return arg.name.text == "" && arg.mode == .Value
 }

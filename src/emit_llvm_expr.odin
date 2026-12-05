@@ -800,22 +800,34 @@ emit_union_failed :: proc(e: ^Emitter, union_type: Type_Id, value: string) -> st
 	return emit_union_tag_is(e, union_type, value, shape.failure)
 }
 
+// A bare `or_return`'s failure payload `value`, a `from` stored at `address`, as
+// the `into` the result carries (design.md "or_return operator"). The checker
+// recorded no conversion on a node, since no expression names the payload.
 @(private = "file")
-emit_failure_conversion :: proc(e: ^Emitter, value: string, from, into: Type_Id) -> string {
-	if from == into {
-		return value
+emit_failure_conversion :: proc(e: ^Emitter, value, address: string, from, into: Type_Id) -> string {
+	// A view of the payload where it is, as `emit_implicit_conversion` views an
+	// expression's.
+	if failure_assignment_borrows(e.c, from, into) {
+		#partial switch underlying_kind(e.c, from) {
+		case .String:
+			return string_as_view(e, STRING_TYPE, value)
+		case .Box:
+			return emit_box_payload_address(e, from, value)
+		case .Array:
+			return emit_slice_value(e, into, address, fmt.tprintf("%d", underlying_info(e.c, from).count))
+		case .Dynamic_Array:
+			data := extract(e, CONTAINER_TYPE, value, CONTAINER_STORAGE)
+			return emit_slice_value(e, into, data, extract(e, CONTAINER_TYPE, value, CONTAINER_LEN))
+		}
 	}
-	if underlying_kind(e.c, from) == .String && underlying_kind(e.c, into) == .String_View {
-		return string_as_view(e, STRING_TYPE, value)
-	}
-	// design.md "Widening by label": a smaller error set propagates into a
-	// larger one.
-	if union_widens_to(e.c, from, into) {
-		return emit_union_widen(e, value, from, into)
+	// design.md "Borrowed callable views": a procedure is the view's data word,
+	// and a capture value is viewed where it is.
+	if from != into && dyn_proc_signature(e.c, into) != INVALID_TYPE {
+		return emit_dyn_proc_view(e, underlying_kind(e.c, from) == .Proc ? value : address, from, into)
 	}
 	// Carrier weakening, procedure escape weakening, checked/C-pointer
 	// interchange, and pointer-to-rawptr all share one backend representation.
-	return value
+	return emit_value_as(e, value, from, into)
 }
 
 // A failure path's exit statement, whose temporaries are made only on this path.
@@ -931,7 +943,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 			   !failure_assignment_borrows(e.c, failure_type, failure_into) {
 				error = emit_clone_value(e, failure_type, error)
 			}
-			error = emit_failure_conversion(e, error, failure_type, failure_into)
+			error = emit_failure_conversion(e, error, v.borrows ? operand_address : slot, failure_type, failure_into)
 		}
 		wrapped := emit_union_value(e, e.result_type, target.failure, error)
 		store(e, e.result_type, wrapped, e.result_slot)

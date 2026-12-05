@@ -44,13 +44,19 @@ emit_dyn_view_value :: proc(e: ^Emitter, address: string, from, as_type: Type_Id
 // value is viewed where it is, or in a temporary, and called by its `call`.
 @(private)
 emit_dyn_proc_value :: proc(e: ^Emitter, expr: Expr, from, as_type: Type_Id) -> string {
-	storage := llvm_type(e, as_type)
-	data, code: string
 	if underlying_kind(e.c, from) == .Proc {
-		data = emit_expr_at(e, expr, from)
+		return emit_dyn_proc_view(e, emit_expr_at(e, expr, from), from, as_type)
+	}
+	return emit_dyn_proc_view(e, spill_viewed_at(e, expr, from), from, as_type)
+}
+
+// The view of `data`: a procedure value, or the address of a capture value.
+@(private)
+emit_dyn_proc_view :: proc(e: ^Emitter, data: string, from, as_type: Type_Id) -> string {
+	code: string
+	if underlying_kind(e.c, from) == .Proc {
 		code = symbol_name(e, e.c.dyn_proc_adapters[carrier_abi_type(e.c, as_type)])
 	} else {
-		data = spill_viewed_at(e, expr, from)
 		dyn := underlying_info(e.c, as_type)
 		witness := lookup_witness(e.c, dyn.dyn_interface, from, dyn.dyn_args)
 		if witness == nil {
@@ -59,7 +65,7 @@ emit_dyn_proc_value :: proc(e: ^Emitter, expr: Expr, from, as_type: Type_Id) -> 
 		}
 		code = witness_thunk_name(e, witness, 0)
 	}
-	return dyn_view_value(e, storage, data, code)
+	return dyn_view_value(e, llvm_type(e, as_type), data, code)
 }
 
 @(private)

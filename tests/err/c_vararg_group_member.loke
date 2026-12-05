@@ -1,7 +1,9 @@
 package main;
 
 // design.md "`@(c_vararg)`": through a group, a trailing argument must still be
-// what a C variadic takes; each refusal says why the member did not apply.
+// what a C variadic takes; each refusal says why the member did not apply. An
+// unfixed constant crosses at its default type, which has to hold it, and the
+// call is positional, as a direct one is.
 
 foreign import libc "system:legacy_stdio_definitions.lib";
 foreign libc { printf :: proc "c" (fmt: cstring_view, @(c_vararg) args: ..) -> i32 ---; }
@@ -18,4 +20,6 @@ main :: proc() {
 	print("%p\n", nil);
 	print("%d\n", ..values);
 	print();
+	print("%d\n", 18446744073709551616);
+	print(fmt = "text\n");
 }

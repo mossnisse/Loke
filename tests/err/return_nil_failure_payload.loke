@@ -1,0 +1,23 @@
+// design.md "Success returns": `nil` is never an implicit success, and the
+// failure the diagnostic suggests instead is spelled as the result's constructor
+// takes it (design.md "Constructing a variant"): with its payload when it
+// carries one.
+package main;
+
+carried :: proc() -> Result(rawptr, int) {
+	return nil;
+}
+
+carried_reference :: proc() -> Result(^int, int) {
+	return nil;
+}
+
+unit :: proc() -> Result(rawptr, Unit) {
+	return nil;
+}
+
+main :: proc() {
+	_ = carried();
+	_ = carried_reference();
+	_ = unit();
+}

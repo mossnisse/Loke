@@ -1222,7 +1222,7 @@ check_user_compound :: proc(
 		)
 		return .Checked
 	}
-	// The result is converted as a value (`compound_result_as`); a view or a
+	// The result is converted as a value (`emit_value_as`); a view or a
 	// `dyn proc` would borrow the operator's temporary, which only the written
 	// assignment to a whole local keeps alive (`lower_compound_view`).
 	erases := dyn_proc_signature(k.c, type) != INVALID_TYPE && !type_is_dyn(k.c, result.result)

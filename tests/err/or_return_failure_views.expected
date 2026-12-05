@@ -1,0 +1,15 @@
+L0526
+@15:11
+this view cannot be returned: `outcome` ends when this procedure returns
+L0526
+@20:11
+this view cannot be returned: the temporary it borrows ends when this procedure returns
+L0526
+@25:11
+this view cannot be returned: the temporary it borrows ends when this procedure returns
+L0526
+@30:11
+this view cannot be returned: the temporary it borrows ends when this procedure returns
+L0614
+@35:21
+cannot slice `outcome`: it is reached through a packed struct

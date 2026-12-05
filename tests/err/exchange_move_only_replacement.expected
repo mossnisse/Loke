@@ -1,0 +1,4 @@
+L0501
+@10:27
+`exchange` takes ownership of its replacement and copies nothing, so a place is written `move(...)`
+!.clone()
