@@ -6,7 +6,8 @@
 // follows the split-inside-the-block shape on every exit; every item is
 // dropped once, an abandoned one on the channel owner's thread; with many
 // senders and receivers waiting at once, each notified one at a time, every
-// item still arrives; and `try_send` and `try_receive` notify a waiting peer.
+// item still arrives; `try_send` and `try_receive` notify a waiting peer; and
+// urgent items are received first, in their own order.
 //
 // A watchdog ends the program if a wait never ends, so a lost wakeup fails
 // the test instead of hanging the suite.
@@ -340,6 +341,31 @@ nonblocking_notify :: proc() {
 	}
 }
 
+// Urgent items are received before the others and in their own order, their
+// places made around the ring's end; both kinds fill the one capacity; and a
+// closed channel drains in the same order.
+urgent :: proc() {
+	channel := thread.Channel(Item).init(4);
+	send, receive := channel.split();
+	// Moves the head off the first slot, so the urgent items wrap.
+	show("send", send.send(Item{50}));
+	fmt.println("received", received_id(receive.receive()));
+	show("send", send.send(Item{51}));
+	show("send_urgent", send.send_urgent(Item{52}));
+	show("send", send.send(Item{53}));
+	show("try_send_urgent", send.try_send_urgent(Item{54}));
+	show("try_send_urgent", send.try_send_urgent(Item{55}));
+	show("try_send", send.try_send(Item{56}));
+	fmt.println("received", received_id(receive.receive()), received_id(receive.receive()));
+	show("send_urgent", send.send_urgent(Item{57}));
+	channel.close();
+	show("send_urgent after close", send.send_urgent(Item{58}));
+	fmt.println(
+		"drained", received_id(receive.receive()), received_id(receive.receive()),
+		received_id(receive.receive()), received_id(receive.receive()),
+	);
+}
+
 main :: proc() {
 	on_main = true;
 	dog := thread.spawn(watch, 60);
@@ -357,6 +383,7 @@ main :: proc() {
 	early_worker();
 	many_waiters();
 	nonblocking_notify();
+	urgent();
 	finished.store(true);
 	dog.join();
 }

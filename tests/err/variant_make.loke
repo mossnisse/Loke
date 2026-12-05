@@ -1,0 +1,32 @@
+package main;
+
+// design.md "Compile-time reflection": `variant.make` takes the payload its
+// descriptor names, as one unnamed value, and builds a union's variant only.
+
+Event :: union { quit, number: int }
+Color :: enum { red, green }
+@(move_only) Handle :: struct { id: int }
+Slot :: union { empty, held: Handle }
+
+main :: proc() {
+	handle := Handle{1};
+	foreach ($v in variants_of(Event)) {
+		when (v.name == "number") {
+			a := v.make("text");
+			b := v.make();
+			c := v.make(payload = 1);
+		} else {
+			d := v.make(1);
+		}
+	}
+	foreach ($v in variants_of(Color)) {
+		when (v.index == 0) {
+			e := v.make(Unit{});
+		}
+	}
+	foreach ($v in variants_of(Slot)) {
+		when (v.name == "held") {
+			f := v.make(handle);
+		}
+	}
+}

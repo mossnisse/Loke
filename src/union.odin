@@ -500,10 +500,12 @@ check_union_variant_selector :: proc(k: ^Checker, sel: ^Expr_Selector, subject: 
 }
 
 // design.md "Unions": `U.name(payload)` and the contextual `.name(payload)`,
-// entered once the callee selector resolved to a payload variant.
-check_union_construct :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
-	subject, index := sel.variant_union, sel.variant_index
-	payload := union_variant_payload(k.c, subject, index)
+// entered once the callee selector resolved to a payload variant, and a
+// descriptor's `variant.make(payload)` (design.md "Compile-time reflection"),
+// which gives a payloadless variant the `Unit` its descriptor says it holds.
+check_union_construct :: proc(k: ^Checker, v: ^Expr_Call, subject: Type_Id, index: int) {
+	payload := payload_value_type(k.c, union_variant_payload(k.c, subject, index))
+	name := union_variant_name(k.c, subject, index)
 	v.value_category = .Value
 	// Set before any error: flow analysis walks a failed construction too.
 	v.operation = Call_Union_Construct{index = index}
@@ -513,7 +515,7 @@ check_union_construct :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
 		errorf(
 			k.c, v.span, "L0425",
 			"`%s.%s` takes exactly one payload argument, found %d",
-			type_name(k.c, subject), sel.name.text, len(v.args),
+			type_name(k.c, subject), name, len(v.args),
 		)
 		return
 	}
@@ -522,7 +524,7 @@ check_union_construct :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
 		errorf(
 			k.c, arg.span, "L0425",
 			"`%s.%s` takes its payload as one unnamed value",
-			type_name(k.c, subject), sel.name.text,
+			type_name(k.c, subject), name,
 		)
 		return
 	}
@@ -545,7 +547,8 @@ check_union_construct :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
 // `.name(payload)` once its argument is, and the construction a success return
 // stands for (design.md "Success returns").
 finish_union_construct :: proc(k: ^Checker, v: ^Expr_Call, subject: Type_Id, index: int, value: Expr) {
-	payload := union_variant_payload(k.c, subject, index)
+	written := union_variant_payload(k.c, subject, index)
+	payload := payload_value_type(k.c, written)
 	v.value_category = .Value
 	v.resolution = Resolution{kind = .Builtin_Operator}
 	v.type = subject
@@ -559,7 +562,8 @@ finish_union_construct :: proc(k: ^Checker, v: ^Expr_Call, subject: Type_Id, ind
 	// permitted at static duration when its payload is constant.
 	if inner := expr_base(value); inner != nil && base_is_const(inner) &&
 	   variant_payload_is_constant(k.c, payload, inner.const_value) {
-		v.const_value = union_const(k.c, subject, index, inner.const_value)
+		// A payloadless variant's constant holds none.
+		v.const_value = union_const(k.c, subject, index, written == TYPE_VOID ? Const_Value{} : inner.const_value)
 	}
 }
 

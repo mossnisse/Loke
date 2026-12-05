@@ -1,0 +1,18 @@
+L0310
+@15:16
+this constant is not a value of `int`
+L0425
+@16:9
+`Event.number` takes exactly one payload argument, found 0
+L0425
+@17:16
+`Event.number` takes its payload as one unnamed value
+L0352
+@19:16
+1 is not representable by `Unit`
+L0452
+@24:9
+`variant.make` builds a variant of a union, and this descriptor is of the enum `Color`
+L0503
+@29:16
+`Handle` is move-only, so this variant construction cannot copy it

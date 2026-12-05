@@ -12,6 +12,7 @@ import "core:unsafe";
 	A bounded queue between tasks, owning its queued items. A task reaches it
 	through an endpoint that borrows it: a `Sender` sends and a `Receiver`
 	receives. `split` makes the first of each together, and `fork` adds more.
+	Items are received in the order sent, urgent ones before the others.
 
 	A side closes for good when its last endpoint drops, or both do at
 	`close`. Dropping the channel drops the items still queued. It is
@@ -29,12 +30,14 @@ Channel :: struct($T: type) {
 }
 
 // The queue is a ring over the capacity's slots, each `.none` unless it holds a
-// committed item, so no slot needs `T`'s zero.
+// committed item, so no slot needs `T`'s zero. Its first `urgent` items are the
+// urgent ones.
 @(private)
 Channel_State :: struct($T: type) {
 	slots: [dynamic]Option(T),
 	head: int,
 	count: int,
+	urgent: int,
 	// Each side's live endpoints.
 	senders: int,
 	receivers: int,
@@ -64,24 +67,43 @@ impl Channel_State($T) {
 		return self.count > 0 || self.ended(self.senders);
 	}
 
-	push :: proc(self: inout, @(escape=stored) value: move T) {
-		at := (self.head + self.count) % self.slots.len();
-		self.slots[at] = .some(move(value));
+	// The slot `offset` items behind the head.
+	slot :: proc(self: ^, offset: int) -> int {
+		return (self.head + offset) % self.slots.len();
+	}
+
+	// Behind every item, or for an urgent one behind the urgent items only.
+	// Those move one slot towards a new head to make its place, which is fewer
+	// moves than moving the ordinary items back while urgent ones are few.
+	push :: proc(self: inout, @(escape=stored) value: move T, urgent: bool) {
+		at := self.count;
+		if (urgent) {
+			self.head = self.slot(self.slots.len() - 1);
+			foreach (offset in 0 ..< self.urgent) {
+				ahead := exchange(inout self.slots[self.slot(offset + 1)], .none);
+				self.slots[self.slot(offset)] = move(ahead);
+			}
+			at = self.urgent;
+			self.urgent += 1;
+		}
+		self.slots[self.slot(at)] = .some(move(value));
 		self.count += 1;
 	}
 
 	pop :: proc(self: inout) -> Option(T) {
 		if (self.count == 0) { return .none; }
 		item := exchange(inout self.slots[self.head], .none);
-		self.head = (self.head + 1) % self.slots.len();
+		self.head = self.slot(1);
 		self.count -= 1;
+		if (self.urgent > 0) { self.urgent -= 1; }
 		return item;
 	}
 }
 
 /**
 	Why a send handed its item back: a side of the channel or ring has closed,
-	or, for `try_send` alone, the queue is full. Dropping it drops the item.
+	or, for a send that does not wait, the queue is full. Dropping it drops the
+	item.
 */
 Unsent :: union($T: type) { closed: T, full: T }
 
@@ -211,13 +233,7 @@ impl Sender($T) {
 		item. If either side has closed, the item comes back as `.closed`.
 	*/
 	send :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) {
-		state := self.channel.state.lock();
-		for (!state.get().can_send()) { state.wait(&self.channel.not_full); }
-		if (state.get().closed()) { return .err(.closed(move(value))); }
-		state.get().push(move(value));
-		drop(state);
-		self.channel.wake_receiver();
-		return .ok;
+		return self.commit(move(value), urgent = false, waits = true);
 	}
 
 	/**
@@ -225,11 +241,32 @@ impl Sender($T) {
 		open queue, and `.closed` from a closed one, which takes precedence.
 	*/
 	try_send :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) {
+		return self.commit(move(value), urgent = false, waits = false);
+	}
+
+	/**
+		As `send`, for an item received before every item `send` and `try_send`
+		queued, and after the urgent items queued before it. It waits for room
+		as `send` does: the capacity bounds both kinds together.
+	*/
+	send_urgent :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) {
+		return self.commit(move(value), urgent = true, waits = true);
+	}
+
+	/// As `try_send`, for an item received as `send_urgent`'s is.
+	try_send_urgent :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) {
+		return self.commit(move(value), urgent = true, waits = false);
+	}
+
+	// A send that waits finds the queue full only once a side has closed.
+	@(private)
+	commit :: proc(self: ^, @(escape=static) value: move T, urgent, waits: bool) -> Status(Unsent(T)) {
 		state := self.channel.state.lock();
+		for (waits && !state.get().can_send()) { state.wait(&self.channel.not_full); }
 		queue := &mut state.get();
 		if (queue.closed()) { return .err(.closed(move(value))); }
 		if (queue.count == queue.slots.len()) { return .err(.full(move(value))); }
-		queue.push(move(value));
+		queue.push(move(value), urgent);
 		drop(state);
 		self.channel.wake_receiver();
 		return .ok;
@@ -265,7 +302,7 @@ impl Receiver($T) {
 
 	/**
 		Waits while the queue is empty and the sending side is open, then takes
-		the oldest item; `.none` once the sending side has closed and the queue
+		the next item; `.none` once the sending side has closed and the queue
 		is empty.
 	*/
 	receive :: proc(self: ^) -> Option(T) {
@@ -278,7 +315,7 @@ impl Receiver($T) {
 	}
 
 	/**
-		Takes the oldest item without waiting: `.empty` means more may come,
+		Takes the next item without waiting: `.empty` means more may come,
 		and `.closed` that the sending side has closed and nothing is queued.
 	*/
 	try_receive :: proc(self: ^) -> Received(T) {

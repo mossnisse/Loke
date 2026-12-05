@@ -557,6 +557,16 @@ checklist.
   Only an `Access_Error` carried one, so a reader that found a value well formed but wrong, such
   as a name another entry already has, had no place to report; `json.position` turns it into a
   line and column.
+- `thread.Sender` has `send_urgent` and `try_send_urgent`: an urgent item is received before
+  every ordinary one, and urgent items in the order sent
+  ([Channels](docs/standard-library.md#channels)). Both kinds fill the channel's one capacity,
+  so an urgent send waits for room as `send` does. Workers that take urgent jobs first needed
+  two channels and a wake protocol between them.
+- `variant.make(payload)` builds the variant a `meta.Variant` describes, in the union it was
+  reflected from ([Compile-time reflection](docs/design.md#compile-time-reflection)), so generic
+  code maps one union onto another by label: in an expanded case over the source, a static
+  `foreach` over `variants_of(To)` returns `target.make(payload)` where the labels match. A
+  payloadless variant takes a `Unit`.
 - An enum member written `_` reserves a representation and declares no variant
   ([Enumerations](docs/design.md#enumerations)): it takes a number as a variant would, no
   variant may repeat it, and `values()`, `from_int`, a `switch`, and reflection leave it out,

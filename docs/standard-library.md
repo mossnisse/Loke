@@ -958,7 +958,15 @@ share the lock; a count that would overflow panics first. `close` before
   returns an item sent to a full, open queue as `.full`. Closure takes
   precedence: if either side has closed, the result is `.closed`. `send` never
   returns `.full`.
-- Both take the item by `move`, as a ring's `try_send` does. A temporary such
+- `send_urgent` and `try_send_urgent` are `send` and `try_send` for an item to
+  be received before the ordinary ones. The queue holds its urgent items
+  first, then the others, each kind in the order its sends committed; an item
+  a receiver has taken is not overtaken. Both kinds fill the one capacity: an
+  urgent send waits for room, or comes back as `.full`, as an ordinary one
+  would, and displaces nothing, and it has no precedence over other sends
+  waiting for room
+  ([A channel has an urgent band](comments.md#a-channel-has-an-urgent-band)).
+- Every send takes the item by `move`, as a ring's `try_send` does. A temporary such
   as `Job{id}` needs no marker, and a place is written `move(job)`, which ends
   it. A place the sender goes on using, such as a counter, is sent as a copy:
   `send.send(next.clone())`.
@@ -972,8 +980,9 @@ share the lock; a count that would overflow panics first. `close` before
   takes one item; `.none` is the end of the stream. `try_receive` never waits
   for an item: `.empty` means more may come. Both `try_` operations still take
   the lock.
-- Items arrive in the order their sends committed, each at one receiver only:
-  several receivers share the work, not copies. Sequential sends keep their
+- Items of one kind arrive in the order their sends committed, urgent ones
+  before the others, each at one receiver only: several receivers share the
+  work, not copies. Sequential sends keep their
   order. Concurrent sends are ordered only as they commit, and neither waiters
   nor the lock make a fairness or bounded-latency guarantee.
 - A committed send notifies one waiting receiver, and a receive that takes an
@@ -1024,8 +1033,8 @@ not prove that the parent's body makes progress. `examples/channels.loke`
 builds this pipeline.
 
 An item carries no borrow of storage shorter than the process
-(`@(escape=static)`, as `spawn`'s argument does), and both send operations
-mark it `@(cross_thread)`, so it is checked as an argument crossing to another
+(`@(escape=static)`, as `spawn`'s argument does), and every send operation
+marks it `@(cross_thread)`, so it is checked as an argument crossing to another
 thread is: no `thread_local` borrow, nothing thread-affine, and no owner backed
 by an allocator the sending procedure received. Shared borrowed data reaches
 workers through spawn arguments; a channel carries indices or owned jobs.

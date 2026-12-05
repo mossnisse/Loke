@@ -872,14 +872,12 @@ compound_operator :: proc(op: Token_Kind) -> Token_Kind {
 @(private = "file")
 operator :: proc(l: ^Lexer) -> Token {
 	lo := l.pos
-	first := peek(l)
-	if first < 0x80 {
-		for row in rows_starting_with(&operator_index, first) {
-			op := operator_table[row]
-			if matches(l, op.text) {
-				l.pos += u32(len(op.text))
-				return Token{kind = op.kind, lo = lo, hi = l.pos}
-			}
+	// ASCII: `next_token` has taken everything else.
+	for row in rows_starting_with(&operator_index, peek(l)) {
+		op := operator_table[row]
+		if matches(l, op.text) {
+			l.pos += u32(len(op.text))
+			return Token{kind = op.kind, lo = lo, hi = l.pos}
 		}
 	}
 	l.pos += 1

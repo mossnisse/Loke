@@ -1474,6 +1474,10 @@ eval_option :: proc(ev: ^Evaluator, type: Type_Id, payload: Eval_Value, present:
 @(private = "file")
 eval_union_of :: proc(ev: ^Evaluator, type: Type_Id, variant: int, argument: Expr) -> (out: Eval_Value, success: bool) {
 	payload := eval_copied(ev, argument) or_return
+	// `variant.make(Unit{})` of a payloadless variant, which keeps no payload.
+	if union_variant_payload(ev.k.c, type, variant) == TYPE_VOID {
+		payload = {}
+	}
 	return eval_union(ev, type, variant, payload)
 }
 

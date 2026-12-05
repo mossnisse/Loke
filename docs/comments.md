@@ -711,6 +711,36 @@ when they changed.
   joins alone. 4,000 blocks of 32 small tasks on fifteen workers went from
   0.19 to 0.33 s to 0.13 s.
 
+### A channel has an urgent band
+
+Workers that take urgent jobs before ordinary ones needed two channels and a
+wake protocol of their own between them, since a blocked `receive` waits on
+one channel only. [`send_urgent`](standard-library.md#channels) keeps both
+bands in the one queue, under its lock, where one wait serves both.
+
+- **Two bands, each in order, not a send to the front.** A send that goes
+  ahead of everything queued, as Java's `BlockingDeque.putFirst` does, is the
+  smaller change, but two urgent items then arrive newest first: a stop sent
+  after a flush overtakes it. The urgent items keep their order instead.
+  Making a place for one moves the urgent items already queued by a slot
+  towards a new head, which costs their number, usually none, where moving
+  the ordinary items back would cost theirs.
+- **One capacity.** A band with a bound of its own needs a second capacity at
+  `init` and a second condition for its senders. What that buys, an urgent
+  send that never waits behind ordinary items, a program has by leaving
+  headroom, or by `try_send_urgent` and a fallback. An urgent item that
+  displaced a queued ordinary one was declined: a committed item would be
+  dropped, or handed back to a sender that has already returned, against the
+  rule that no failure loses an item.
+- **No precedence among waiting sends.** Senders sleep on one condition in no
+  order, as before. The band orders what is queued, not who takes the next
+  free slot, and neither kind had a fairness guarantee to keep.
+- **Closure drains in queue order,** urgent items first, since receivers see
+  one queue whether or not a side has closed.
+
+Waiting on several channels at once would answer the same need and others. It
+is a construct with no design here, and the band needs none.
+
 ### A spare slot in the ring
 
 The [ring](standard-library.md#rings) is a cached-index SPSC ring with one
@@ -1878,6 +1908,21 @@ label, since static expansion never synthesizes identifiers. `when` over
 `variant.name` or `variant.type` covers the cases that differ. `variants_of(T)`
 is the same descriptor as an array, for generic code that walks a union's
 shape the way `fields_of` walks a record's.
+
+The descriptor also builds its variant,
+[`variant.make(payload)`](design.md#compile-time-reflection). Without it a body
+could read every alternative of a union and construct none, so mapping one
+union onto another by label, a wire type onto a domain type or one layer's
+errors onto the next's, stayed a case per label written by hand. It is an
+operation on the descriptor, as `field.get` is, for the same reason `variant`
+is a descriptor: no expansion writes the label that `.name(payload)` needs. It
+takes one argument for every variant, a `Unit` for a payloadless one, to match
+the `payload` an expanded case binds, so `target.make(payload)` is one line
+for every alternative. A `make()` with no argument would need a `when` that
+`variant.type` cannot decide, since a variant declared with a `Unit` payload
+reports the same type. An enum member's descriptor builds nothing: an enum has
+no construction to stand for, and `E.from_int` of the member's
+`enum_values_of` value already names it as a constant.
 
 Each copy is a case of the same switch, so the copies are basic blocks of one
 procedure rather than procedures of their own, and the compiler does nothing to
@@ -5847,6 +5892,65 @@ was a precision change rather than a cost, and is made: such a slice borrows
 its range ([Places and overlap](design.md#places-and-overlap)). A reslice of a
 view still borrows the whole view, and
 [stays so](#a-views-constant-elements-are-places-only-where-its-start-is-known).
+
+### Source review costs measured and not taken (2026-12-05)
+
+The per-file source reviews of 2026-12-03 left cost hypotheses to measure
+first. Each was timed on a generated program made to
+show it, the fastest of three to five `-emit-ll` runs of a compiler built at
+`-o:speed`, against the same program without the shape. None is worth its
+change:
+
+- **Queue rescans of `impl` blocks** (`declare_impl_blocks_on`). A block on a
+  named type, on a generic application, or on an alias of one is declared
+  without resolving its subject and is never queued, so the queue holds only
+  blocks on structural subjects. 2,000 blocks on `[]Box((at: S, weight: int))`
+  before the 2,000 on the anonymous records their bounds ask about take 0.45 s;
+  the same package over named records, which queues nothing, takes 0.42 s.
+- **The duplicate scan for conversion hooks** (`report_duplicate_hook`). One
+  record with 2,000 conversion hooks, each from its own source type, takes
+  0.15 s, and with 2,000 ordinary procedures in their place 0.12 s; at 8,000
+  it is 0.62 s against 0.39 s.
+- **Alias declaration checks** (`report_unbindable_alias_names`,
+  `settle_alias_parameter_kinds`). An alias of 1,600 `$` names is checked in
+  under 0.1 s, as one of 100 is.
+- **A signature's `$` names per contextual argument**
+  (`names_poly_parameter_in`). 2,000 calls of a procedure with 24 `$`
+  parameters and a contextual enum argument take 0.37 s, and 0.32 s when the
+  parameters are `int`, which also saves the instance.
+- **Indexing unchanged sources in the discovery probe** (`compare_sources`).
+  Counting and collecting the line starts of every file of `core` and `base`,
+  1.3 MB and 34,000 lines, takes 0.95 ms, and validating their UTF-8 0.45 ms. A
+  session loads a fraction of them, and reads each from disk first.
+- **Offset rows stranded by failed layout probes** (`compute_layout`). A row
+  is left behind only when a layout reports an error, eight bytes a field,
+  in a program that will not finish compiling; a language-server edit rewinds
+  the arena that holds it.
+- **`operator_token` through the lexer's first-byte buckets.** Its four
+  callers are an operator overload's shadow check, a `distinct` type's
+  delegation, and the emission and evaluation of a delegated operator, none
+  in a loop over source. The buckets would add a guard for an empty or
+  non-ASCII spelling to save a scan of the table there. The lexer's own
+  lookup did lose its ASCII guard, which `next_token` makes redundant.
+- **One scoped probe for rewritten source.** `-fmt` and `-migrate` keep the
+  rewritten copy and its line index for each changed file until the command
+  ends, at most the size of the directory's sources again. The language
+  server formats in a scratch compiler it frees with each request. A probe
+  that released its source would need a rule for the diagnostics that point
+  into it.
+
+One cost the measurements did find, apart from the hypotheses. Every instance
+of a generic type is matched against every `impl` block registered on that
+type. A block written on the type, `impl Pair($T, E)`, costs about 0.5 µs an
+instance, and one written through a parametric alias, `impl Failing($T)` for
+`Failing :: Pair($T, E)`, about 5.6 µs: 1.2 for reading the alias heads, in a
+copy of the subject and of each body, 2.0 for the pattern match, and 2.4 for
+looking up the instance the subject denotes, which is what decides. So 20
+alias blocks over 2,000 instances of one type add 0.2 s to a front end of
+0.3 s, and five add 0.06 s. The copy the review proposed to defer is part of
+the first figure, a fifth of the whole at most. A filter on the subject's
+concrete arguments, ahead of all three steps, would remove most of it; it is
+not made while no program has that many blocks on one type.
 
 ### `-opt=speed` unswitches loops
 

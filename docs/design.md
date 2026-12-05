@@ -3098,6 +3098,36 @@ it copies the field, and a move-only field cannot be copied out.
 while `^T` yields `^field.type`. Normal visibility, packed-field, borrow, copy,
 and mutation rules still apply; `pointer` is rejected for a packed field.
 
+A `meta.Variant` bound by static expansion, or by an [expanded switch
+case](#per-variant-switch-cases), provides one compiler-defined operation.
+`variant.make(payload)` builds the variant it describes, in the union it was
+reflected from. It is the [construction](#constructing-a-variant)
+`.name(payload)` with that union as its type, so the payload is taken as an
+initialization takes it. The argument has type `variant.type`: a payloadless
+variant takes a `Unit`, evaluated as any argument is, and builds the variant
+with no payload. One body therefore builds every variant, and generic code
+maps one union onto another by label:
+
+```loke
+// Each alternative of `From` under its own label in `To`.
+relabel :: proc(value: $From, $To: type) -> To where is_union(From) && is_union(To) {
+	switch (value) {
+	case $variant(payload):
+		foreach ($target in variants_of(To)) {
+			when (target.name == variant.name) {
+				return target.make(payload);
+			}
+		}
+	}
+	panic("no alternative with that label");
+}
+```
+
+A label whose payload types differ is a compile error in that variant's copy;
+one `To` lacks selects no `when` branch and reaches the `panic`. An enum
+member's descriptor has no `make`: the member is `E.from_int` of its
+`enum_values_of` value.
+
 Reflection values may be inspected, compared for identity, passed to `$`
 parameters, and iterated by static `foreach`. They cannot be materialized into
 runtime storage: a reflection value is always a constant, so `fields_of(T)[i]`

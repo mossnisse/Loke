@@ -169,29 +169,6 @@ reproduction before a change.
   [Parameter binding](../src/emit_llvm.odin#L496),
   [parameter semantics](design.md#parameter-semantics-and-abi-lowering)
 
-## Source review follow-ups (2026-12-03)
-
-- **Generic and alias bookkeeping costs.** Alias head lookup clones each body
-  before it knows it binds one, the alias declaration checks rescan all binding
-  uses per name, and inference rebuilds a signature's `$` names per contextual
-  argument. Measure with `perf.ps1` on large generated aliases and signatures
-  before changing them. [Generic source
-  review](source-reviews/generic.md#simplification-and-structure), [alias
-  source review](source-reviews/generic_alias.md#findings).
-- **Measurements before indexing.** Measure before changing these: queue
-  rescans of `impl` blocks on generated packages ([implementation block
-  review](source-reviews/impl.md#simplification-and-structure)); the scan of a
-  type's members for each conversion hook's duplicate check ([hook validation
-  review](source-reviews/hook_validation.md#open-question-and-simplifications)); indexing
-  unchanged source text during incremental discovery ([incremental checking
-  review](source-reviews/incremental.md#p3-avoid-indexing-unchanged-source-text-in-the-discovery-probe));
-  offset rows retained by failed layout probes ([layout
-  review](source-reviews/layout.md#p3-failed-layout-probes-can-strand-permanent-offset-rows)).
-- **Shared operator lookup and rewrite probes.** `operator_token` could use the
-  lexer's first-byte buckets ([lexer review](source-reviews/lexer.md#structure-and-data-choices)),
-  and migration and formatting could share one scoped probe for rewritten
-  source ([migration review](source-reviews/migrate.md#simplification-and-boundaries)).
-
 ## Package and import versioning
 
 Should import paths encode package versions? The current version leaves
@@ -359,14 +336,6 @@ when a variable it reads changes. Each needs a use of its own: borrowing across
 a join is not one, since [structured
 concurrency](design.md#structured-concurrency) already answers it
 ([reasons](comments.md#tasks-that-borrow-joined-by-their-block)).
-
-A send that queues ahead of earlier items, or a
-[channel](standard-library.md#channels) with two priority bands, is open too.
-Workers that take urgent jobs before ordinary ones need two channels and a
-wake protocol between them today, since a blocked `receive` waits on one
-channel only; one queue ordering two bands under its lock would replace both.
-It needs a rule for which band a full queue refuses, and whether closure
-drains them in band order.
 
 ## Lent storage whose owners cross threads
 
@@ -656,16 +625,6 @@ every set that spreads it. Each caller's `switch` then fails to compile until it
 handles the new label, which is the intended signal. Compare it with restating
 the labels in the [representative
 programs](#evaluating-on-representative-programs) before deciding.
-
-### Per-variant expansion
-
-What [per-variant switch cases](design.md#per-variant-switch-cases),
-[`variants_of`](design.md#compile-time-reflection), and
-[union argument expansion](design.md#union-argument-expansion) left open:
-
-- **Constructing from a descriptor.** A `meta.Variant` describes a variant but
-  cannot build one, so generic code cannot yet map one union onto another by
-  label.
 
 ### Evaluating on representative programs
 

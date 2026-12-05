@@ -32,3 +32,15 @@ the waiting receiver took 40
 send ok
 try_receive beside a waiting sender item 41
 the waiting sender's item item 42
+send ok
+received 50
+send ok
+send_urgent ok
+send ok
+try_send_urgent ok
+try_send_urgent full 55
+try_send full 56
+received 52 54
+send_urgent ok
+send_urgent after close closed 58
+drained 57 51 53 -1

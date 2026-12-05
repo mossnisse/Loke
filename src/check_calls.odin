@@ -61,7 +61,8 @@ check_call :: proc(k: ^Checker, v: ^Expr_Call, expected: Type_Id) {
 		return
 	}
 	if callee_base.resolution.kind == .Union_Variant {
-		check_union_construct(k, v, v.callee.(^Expr_Selector))
+		sel := v.callee.(^Expr_Selector)
+		check_union_construct(k, v, sel.variant_union, sel.variant_index)
 		return
 	}
 	if callee_type == INVALID_TYPE {

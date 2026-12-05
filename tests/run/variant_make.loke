@@ -1,0 +1,104 @@
+// design.md "Compile-time reflection": `variant.make(payload)` builds the
+// variant a `meta.Variant` describes, in the union it was reflected from, as
+// `.name(payload)` does. So generic code maps one union onto another by label.
+// A payloadless variant takes the `Unit` its descriptor says it holds, and the
+// argument is still evaluated; a place is copied in and `move(x)` moved in;
+// compile-time evaluation builds the same values.
+package main;
+
+import "core:fmt";
+
+Wire :: union { number: int, text: string, quit }
+Event :: union { quit, text: string, number: int, extra: bool }
+
+// Each alternative of `From` under its own label in `To`.
+relabel :: proc(value: $From, $To: type) -> To where is_union(From) && is_union(To) {
+	switch (value) {
+	case $variant(payload):
+		foreach ($target in variants_of(To)) {
+			when (target.name == variant.name) {
+				return target.make(payload);
+			}
+		}
+	}
+	panic("no alternative with that label");
+}
+
+show :: proc(event: ^Event) {
+	switch (event^) {
+	case .quit: fmt.println("quit");
+	case .text(t): fmt.println("text", t);
+	case .number(n): fmt.println("number", n);
+	case .extra(b): fmt.println("extra", b);
+	}
+}
+
+announce :: proc() -> Unit {
+	fmt.println("evaluated");
+	return Unit{};
+}
+
+quit_event :: proc(unit: Unit) -> Event {
+	foreach ($v in variants_of(Event)) {
+		when (v.name == "quit") { return v.make(unit); }
+	}
+	return .extra(true);
+}
+
+number_event :: proc(n: int) -> Event {
+	foreach ($v in variants_of(Event)) {
+		when (v.name == "number") { return v.make(n); }
+	}
+	return .extra(true);
+}
+
+failed :: proc(why: string) -> (ok: int | failed: string) {
+	foreach ($v in variants_of((ok: int | failed: string))) {
+		when (v.name == "failed") { return v.make(why); }
+	}
+	return .ok(0);
+}
+
+@(move_only) Handle :: struct { id: int }
+
+impl Handle {
+	close :: hook(drop) proc(self: inout) { fmt.println("closed", self.id); }
+}
+
+Slot :: union { empty, held: Handle }
+
+// A temporary and `move(x)` give the payload up; the variant owns it.
+hold :: proc(handle: move Handle) -> Slot {
+	foreach ($v in variants_of(Slot)) {
+		when (v.name == "held") { return v.make(move(handle)); }
+	}
+	return .empty;
+}
+
+QUIT :: quit_event(Unit{});
+SEVEN :: number_event(7);
+
+main :: proc() {
+	a := relabel(Wire.number(3), Event);
+	b := relabel(Wire.text("hello"), Event);
+	c := relabel(Wire.quit, Event);
+	show(&a); show(&b); show(&c);
+
+	d := quit_event(announce());
+	show(&d);
+
+	q: Event = QUIT;
+	s: Event = SEVEN;
+	show(&q); show(&s);
+
+	switch (failed("why")) {
+	case .ok(n): fmt.println("ok", n);
+	case .failed(why): fmt.println("failed", why);
+	}
+
+	slot := hold(Handle{9});
+	switch (slot) {
+	case .empty: fmt.println("empty");
+	case .held(handle): fmt.println("holds", handle.id);
+	}
+}

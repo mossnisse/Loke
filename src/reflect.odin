@@ -296,7 +296,7 @@ check_reflection_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident,
 	v.const_value = value
 }
 
-// ------------------------------------------------- `field.get`/`field.pointer` --
+// ------------------------------ `field.get`/`field.pointer`/`variant.make` --
 
 // design.md: both take a `^T` so one expansion body can use either without
 // restructuring its parameter, and the result type follows the descriptor
@@ -316,9 +316,16 @@ check_descriptor_operation :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Select
 	if base == nil || base.const_value.kind != .Aggregate {
 		return false
 	}
-	// `meta_field_type` stays INVALID_TYPE until something names `meta.Field`, and
-	// so does `base.type` after an earlier error: never let those two match.
-	if k.c.meta_field_type == INVALID_TYPE || base.type != k.c.meta_field_type {
+	// A descriptor type stays INVALID_TYPE until something names it, and so does
+	// `base.type` after an earlier error: never let those two match.
+	if base.type == INVALID_TYPE {
+		return false
+	}
+	if base.type == k.c.meta_variant_type && sel.name.text == "make" {
+		check_variant_make(k, v, base.const_value.aggregate.elements)
+		return true
+	}
+	if base.type != k.c.meta_field_type {
 		return false
 	}
 	op: Reflect_Op
@@ -402,6 +409,25 @@ check_descriptor_operation :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Select
 		v.type = pointer_to(k.c, sym.type, pointee.mutable)
 	}
 	return true
+}
+
+// design.md "Compile-time reflection": `variant.make(payload)` is the
+// construction `.name(payload)` of the union the descriptor was reflected from.
+@(private = "file")
+check_variant_make :: proc(k: ^Checker, v: ^Expr_Call, descriptor: []Const_Value) {
+	owner := descriptor[META_OWNER].type_value
+	if !type_is_union(k.c, owner) {
+		errorf(
+			k.c, v.span, "L0452",
+			"`variant.make` builds a variant of a union, and this descriptor is of the enum `%s`", type_name(k.c, owner),
+		)
+		for arg in v.args {
+			check_single_expr(k, arg.value)
+		}
+		return
+	}
+	index, _ := bi_to_i64(k.c, descriptor[META_INDEX].integer)
+	check_union_construct(k, v, owner, int(index))
 }
 
 // ---------------------------------------------------------- diagnostics --

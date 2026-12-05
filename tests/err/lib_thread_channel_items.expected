@@ -13,3 +13,11 @@ this pointer borrows `local`, which does not outlive `value`, which `send` may k
 L0647
 @19:6
 this pointer borrows `local`, which does not outlive `value`, which `try_send` may keep: process-lifetime storage
+
+L0724
+@24:26
+`Window` is `@(thread_affine)`, so it cannot cross to another thread
+
+L0647
+@25:6
+this pointer borrows `local`, which does not outlive `value`, which `try_send_urgent` may keep: process-lifetime storage

@@ -1,7 +1,7 @@
-// standard-library "Channels": both send operations take their item as
-// `@(cross_thread, escape=static)`, so `try_send` checks an item as `send`
-// does: nothing thread-affine crosses, and no borrow of storage shorter than
-// the process travels.
+// standard-library "Channels": every send operation takes its item as
+// `@(cross_thread, escape=static)`, so `try_send` and the urgent sends check
+// an item as `send` does: nothing thread-affine crosses, and no borrow of
+// storage shorter than the process travels.
 package main;
 
 import "core:thread";
@@ -17,6 +17,12 @@ borrowed :: proc(views: ^thread.Sender(^int)) {
 	local := 5;
 	_ = views.send(&local);
 	_ = views.try_send(&local);
+}
+
+urgent :: proc(windows: ^thread.Sender(Window), views: ^thread.Sender(^int)) {
+	local := 5;
+	_ = windows.send_urgent(Window{3});
+	_ = views.try_send_urgent(&local);
 }
 
 main :: proc() {}

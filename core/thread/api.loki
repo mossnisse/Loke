@@ -16,6 +16,7 @@ package thread;
 	A bounded queue between tasks, owning its queued items. A task reaches it
 	through an endpoint that borrows it: a `Sender` sends and a `Receiver`
 	receives. `split` makes the first of each together, and `fork` adds more.
+	Items are received in the order sent, urgent ones before the others.
 
 	A side closes for good when its last endpoint drops, or both do at
 	`close`. Dropping the channel drops the items still queued. It is
@@ -27,7 +28,8 @@ Channel :: struct($T: type) {
 
 /*
 	Why a send handed its item back: a side of the channel or ring has closed,
-	or, for `try_send` alone, the queue is full. Dropping it drops the item.
+	or, for a send that does not wait, the queue is full. Dropping it drops the
+	item.
 */
 Unsent :: union($T: type) { closed: T, full: T }
 
@@ -101,6 +103,16 @@ impl Sender($T) {
 		open queue, and `.closed` from a closed one, which takes precedence.
 	*/
 	try_send :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) ---;
+
+	/*
+		As `send`, for an item received before every item `send` and `try_send`
+		queued, and after the urgent items queued before it. It waits for room
+		as `send` does: the capacity bounds both kinds together.
+	*/
+	send_urgent :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) ---;
+
+	// As `try_send`, for an item received as `send_urgent`'s is.
+	try_send_urgent :: proc(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T)) ---;
 }
 
 impl Receiver($T) {
@@ -114,13 +126,13 @@ impl Receiver($T) {
 
 	/*
 		Waits while the queue is empty and the sending side is open, then takes
-		the oldest item; `.none` once the sending side has closed and the queue
+		the next item; `.none` once the sending side has closed and the queue
 		is empty.
 	*/
 	receive :: proc(self: ^) -> Option(T) ---;
 
 	/*
-		Takes the oldest item without waiting: `.empty` means more may come,
+		Takes the next item without waiting: `.empty` means more may come,
 		and `.closed` that the sending side has closed and nothing is queued.
 	*/
 	try_receive :: proc(self: ^) -> Received(T) ---;
