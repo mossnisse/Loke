@@ -618,11 +618,9 @@ proc_interface_text :: proc(b: ^Api_Builder, d: ^Decl, literal: ^Expr_Proc, bloc
 	if block == nil || first_token_is(source.text[after_proc:hi], .String) {
 		return signature_text(b, source, lo, hi)
 	}
-	convention := "c"
-	if attribute, written := find_attribute(block.attributes, "default_calling_convention"); written {
-		if written_convention, is_string := attribute_string_text(b.c, attribute); is_string {
-			convention = written_convention
-		}
+	convention, _, written := written_default_convention(b.c, block)
+	if !written {
+		convention = "c"
 	}
 	return fmt.aprintf(
 		"%s \"%s\" %s", shown_text(b, source, lo, after_proc), convention,

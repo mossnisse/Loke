@@ -9,16 +9,22 @@ import "core:strings"
 // without it (design.md "Calling conventions").
 @(private = "file")
 foreign_default_convention :: proc(k: ^Checker, block: ^Item_Foreign_Block) -> string {
-	if attribute, written := find_attribute(block.attributes, "default_calling_convention"); written {
-		if convention, is_string := attribute_string_text(k.c, attribute); is_string {
-			if !convention_is_foreign(convention) {
-				report_unknown_convention(k, convention, attribute.span)
-			} else if convention_on_target(k, convention, attribute.span) {
-				return convention
-			}
+	if convention, span, written := written_default_convention(k.c, block); written {
+		if !convention_is_foreign(convention) {
+			report_unknown_convention(k, convention, span)
+		} else if convention_on_target(k, convention, span) {
+			return convention
 		}
 	}
 	return "c"
+}
+
+// The convention a block's `@(default_calling_convention=<string>)` names, as
+// written: an interface file shows it for every target, checked or not.
+written_default_convention :: proc(c: ^Compiler, block: ^Item_Foreign_Block) -> (convention: string, span: Span, written: bool) {
+	attribute := find_attribute(block.attributes, "default_calling_convention") or_return
+	convention = attribute_string_text(c, attribute) or_return
+	return convention, attribute.span, true
 }
 
 // Runs in `prepare_package`. The block supplies visibility and convention
