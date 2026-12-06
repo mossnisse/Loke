@@ -9,6 +9,8 @@ checklist.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-06
+
 ### Breaking changes
 
 - An import path separates its elements with `/` on every host, and one that holds a `\` is

@@ -216,7 +216,7 @@ HOST_OS :: Target_Os.Windows when ODIN_OS == .Windows else Target_Os.Linux when 
 @(private = "file")
 HOST_ARCH :: Target_Arch.Amd64 when ODIN_ARCH == .amd64 else Target_Arch.Arm64
 
-LOKE_VERSION_STRING :: "0.10.0"
+LOKE_VERSION_STRING :: "0.11.0"
 
 // The revision this binary was built from, which `build-stamp.ps1` passes as
 // `-define:LOKEC_REVISION=...`: `git describe` output, so `v0.9.0` at the tag
