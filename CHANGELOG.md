@@ -1523,7 +1523,9 @@ checklist.
   `impl` subject, and a private alias of a public type there, in its own branch, so `-api -debug`
   keeps the members of a public `Box` declared in an `else` whose `when` branch declares a private
   one, and the default `-api` keeps a block written through such an alias. A reference in one
-  branch no longer shows a private declaration of the same name in another
+  branch no longer shows a private declaration of the same name in another. A member of a foreign
+  block there takes the `default_calling_convention` the block writes, where `-api` failed with
+  `L0405`, as on Linux for a Windows `stdcall` block
   ([Interface files](docs/compiler-guide.md#interface-files)).
 - An interface file writes an import whose path is escaped, as `import "./d\u0065p";`, which it
   dropped although a declaration qualified a name with it. A `when` condition's report of a name only

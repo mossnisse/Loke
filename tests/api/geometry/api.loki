@@ -171,6 +171,13 @@ double_click_time :: proc "stdcall" () -> u32 ---;
 
 }
 
+when (LOKE_OS == .Darwin) {
+
+// The process id.
+getpid :: proc "c" () -> i32 ---;
+
+}
+
 // Private to the package, but a public declaration names it.
 small :: proc(value: int) -> int ---;
 

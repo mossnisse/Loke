@@ -53,6 +53,20 @@ foreign user32 {
 
 }
 
+// A branch the target does not take is never checked, so its block's
+// convention is read as written; no supported target takes this one.
+when (LOKE_OS == .Darwin) {
+
+foreign import system "system:System";
+
+@(default_calling_convention="c")
+foreign system {
+	/// The process id.
+	getpid :: proc() -> i32 ---;
+}
+
+}
+
 // A public group shows its private members.
 @(private) small :: proc(value: int) -> int { return value; }
 @(private) large :: proc(value: string_view) -> int { return value.len(); }

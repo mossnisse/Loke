@@ -611,14 +611,21 @@ proc_interface_text :: proc(b: ^Api_Builder, d: ^Decl, literal: ^Expr_Proc, bloc
 	source := &b.c.sources[d.span.file]
 	lo := d.names[0].span.lo
 	hi := literal.body != nil ? literal.body.span.lo : d.span.hi
-	// The checker writes the block's convention into the signature, so the
-	// source says whether the member wrote its own after `proc`.
+	// The convention is read as written, not from the checked signature: a
+	// member in a `when` branch the target does not take is never checked, and
+	// the file is every target's.
 	after_proc := literal.span.lo + u32(len("proc"))
 	if block == nil || first_token_is(source.text[after_proc:hi], .String) {
 		return signature_text(b, source, lo, hi)
 	}
+	convention := "c"
+	if attribute, written := find_attribute(block.attributes, "default_calling_convention"); written {
+		if written_convention, is_string := attribute_string_text(b.c, attribute); is_string {
+			convention = written_convention
+		}
+	}
 	return fmt.aprintf(
-		"%s \"%s\" %s", shown_text(b, source, lo, after_proc), literal.signature.convention,
+		"%s \"%s\" %s", shown_text(b, source, lo, after_proc), convention,
 		signature_text(b, source, after_proc, hi),
 	)
 }
