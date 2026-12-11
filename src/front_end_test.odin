@@ -165,10 +165,10 @@ diagnostics_show_paths_relative_to_the_working_directory :: proc(t: ^testing.T) 
 	cwd, _ := os.get_working_directory(context.temp_allocator)
 	inside := join_path({cwd, "stock", "report.loke"}, context.temp_allocator)
 	testing.expect_value(t, display_path(inside), "stock/report.loke")
-	testing.expect_value(t, display_path(`stock\report.loke`), "stock/report.loke")
+	// Only Windows separates with `\`; elsewhere it is a character of a name.
+	testing.expect_value(t, display_path(`stock\report.loke`), "stock/report.loke" when ODIN_OS == .Windows else `stock\report.loke`)
 	outside := join_path({path_dir(cwd, context.temp_allocator), "elsewhere", "x.loke"}, context.temp_allocator)
-	shown, _ := strings.replace_all(outside, "\\", "/", context.temp_allocator)
-	testing.expect_value(t, display_path(outside), shown)
+	testing.expect_value(t, display_path(outside), forward_slashes(outside))
 }
 
 // A span running past its line is underlined up to the code, not over a
@@ -1002,6 +1002,46 @@ path_digest_separates_paths_and_folds_case :: proc(t: ^testing.T) {
 		(path_digest("C:/A/Util") == path_digest("c:/a/util")) == PATHS_FOLD_CASE,
 		"two spellings digest alike only where the host reads them as one path",
 	)
+}
+
+// A spelling has one identity: the comparison, the key, and the digest agree
+// on every pair, the two lowercase sigmas among them, which fold to one
+// letter but do not lowercase to one.
+@(test)
+path_spellings_have_one_identity :: proc(t: ^testing.T) {
+	names := []string{"util", "UTIL", "Util", "utile", "σ", "ς", "Σ", "İ", "i", "I"}
+	for a in names {
+		for b in names {
+			same := same_spelling(a, b)
+			testing.expectf(t, same == (dir_key(a) == dir_key(b)), "%q and %q compare and key apart", a, b)
+			testing.expectf(t, same == (path_digest(a) == path_digest(b)), "%q and %q compare and digest apart", a, b)
+		}
+	}
+	testing.expect(t, same_spelling("Util", "util") == PATHS_FOLD_CASE)
+}
+
+// A search of PATH passes over what the host would not run, which would
+// otherwise hide the program a later directory holds: a directory of the
+// command's name, and on Linux a file nobody may execute.
+@(test)
+program_search_passes_over_what_cannot_run :: proc(t: ^testing.T) {
+	root := fmt.tprintf("tests/tmp/program-search-%d", os.get_pid())
+	defer remove_tree(root)
+	NAME :: "tool" + HOST_EXE_EXT
+	first, second, third := join_path({root, "first"}, context.temp_allocator), join_path({root, "second"}, context.temp_allocator), join_path({root, "third"}, context.temp_allocator)
+	program := join_path({third, NAME}, context.temp_allocator)
+	runnable := os.Permissions_Read_All + {.Write_User, .Execute_User}
+	made := os.make_directory_all(join_path({first, NAME}, context.temp_allocator)) == nil && os.make_directory_all(second) == nil &&
+		os.make_directory_all(third) == nil && os.write_entire_file(program, "", runnable) == nil
+	when ODIN_OS != .Windows {
+		made &&= os.write_entire_file(join_path({second, NAME}, context.temp_allocator), "") == nil
+	}
+	if !testing.expect(t, made, "cannot stage the directories") {
+		return
+	}
+	search := fmt.tprintf("%s%c%s%c%s", first, filepath.LIST_SEPARATOR, second, filepath.LIST_SEPARATOR, third)
+	testing.expect_value(t, find_program("tool", search, context.temp_allocator), program)
+	testing.expect_value(t, find_program("absent", search, context.temp_allocator), "")
 }
 
 @(test)

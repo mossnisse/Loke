@@ -1,0 +1,21 @@
+# Review of `src/paths.odin`
+
+## Linux path keys merge distinct filenames
+
+A backslash is an ordinary filename byte on Linux. For example, an overlay whose filename is the literal `a\b.loke` and one named `b.loke` inside the directory `a` should have separate keys. After host-native cleaning, `canonical_dir` unconditionally rewrites every backslash to a slash. Both paths consequently produce the same key, and the session's second insertion can replace the first. Package loading also uses the transformed spelling for directory enumeration. Convert separators on Windows only and apply the same rule to the similar replacement in `root_relative_key`. A Linux regression test should register both overlays, check each text, remove one, and verify that the other survives. [Canonicalization](../../src/paths.odin#L82), [overlay mutation](../../src/overlays.odin#L37), [directory loader](../../src/packages.odin#L180), [root-relative keys](../../src/packages.odin#L574).
+
+## Linux clang discovery stops at a non-executable file
+
+Put a regular file named `clang` without execute permission in the first directory on `PATH` and an executable `clang` in the second. With `LOKE_CLANG` unset, `find_on_path` returns the first file because it checks only `os.is_file`. The Linux caller then uses its explicit path, preventing normal command search from continuing to the executable. Check execute permission during lookup and cover this ordering. The Linux executable suffix is empty, so each unsuccessful directory also gets the same candidate twice. A single unsuffixed check with a Windows-only suffix fallback removes that duplicate filesystem access. [Search loop](../../src/paths.odin#L50), [clang selection](../../src/emit_llvm_toolchain.odin#L469).
+
+## Windows spelling comparison disagrees with identity keys
+
+The directory map uses lowercasing while stored-case recovery uses Unicode simple folding. For Greek final sigma (`ς`) and ordinary sigma (`σ`), a Windows Odin probe printed `true false` for `strings.equal_fold(a, b)` and `strings.to_lower(a) == strings.to_lower(b)`, respectively. Consequently a spelling accepted in the directory-entry scan can still yield a distinct map key or digest. Define one equivalence for compiler identity and make equality, hashing, and stored-name lookup agree. Add the invariant `same_spelling(a, b) == (dir_key(a) == dir_key(b))` to Windows path tests. The probe establishes the internal disagreement. It did not test how a particular Windows volume resolves those names. [Key and comparison](../../src/paths.odin#L94), [stored-case recovery](../../src/packages.odin#L602), [existing digest tests](../../src/front_end_test.odin#L997).
+
+## Structure and cost
+
+- Keep lexical absolute-path resolution for unsaved overlays. Its Linux branch already calls `filepath.clean`. On that successful path `canonical_dir` immediately cleans the same string again. Reuse the cleaned result and preserve the error fallback. [Absolute paths](../../src/paths.odin#L68), [canonicalization](../../src/paths.odin#L82).
+- String keys suit the existing source and package maps. Traversing the bytes once for a digest is appropriate. On Linux the digest currently clones a canonical input in the temporary allocator solely to hash identical bytes. Hash the existing string on that host. Keep allocating independent storage in the public key builder when a caller supplies a persistent allocator. [Digest](../../src/paths.odin#L114), [persistent query keys](../../src/queries.odin#L476).
+- The entry-by-entry tree removal has a documented Windows-specific reason and a production consumer in runtime-cache staging. Keep that rationale if reorganizing the file. Recursive removal discards child errors and returns only the final removal result, which may obscure the failing path. Current staging uses cleanup on a best-effort basis, so broader error reporting would need a consumer. [Tree cleanup](../../src/paths.odin#L15), [staging cleanup](../../src/emit_llvm_runtime_cache.odin#L78).
+
+Verification covered the complete source file and the linked consumers. The Unicode comparison was executed with the installed Odin compiler on Windows. The Linux findings were traced through the host branches without running a Linux binary.

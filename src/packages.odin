@@ -578,11 +578,10 @@ root_relative_key :: proc(c: ^Compiler, dir: string) -> string {
 			"%s.%x", filepath.base(dir), path_digest(dir), allocator = c.semantic_allocator,
 		)
 	}
-	cleaned, _ := strings.replace_all(relative, "\\", "/", context.temp_allocator)
-	if cleaned == "." {
+	if relative == "." {
 		return ""
 	}
-	return strings.clone(stored_case(c.root_dir, cleaned), c.semantic_allocator)
+	return strings.clone(stored_case(c.root_dir, forward_slashes(relative)), c.semantic_allocator)
 }
 
 // `rest`, a relative directory below `root`, spelled as the directories are

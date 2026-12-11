@@ -9,6 +9,32 @@ checklist.
 
 ## [Unreleased]
 
+### Fixed
+
+- A `call` method behind a callable view may return what a callback leaves in an argument where
+  the view's signature does ([Procedure result contracts](docs/design.md#procedure-result-contracts)).
+  The conversion to `dyn interfaces.Callable(type_of(apply))` was `L0645` for a method with the
+  body of `apply` itself: the check looked for the signature's callback one parameter early, past
+  the view the member takes first.
+- A public constant with no written type is `L0740` when its value's type is an anonymous record
+  or union that holds a private type, as the same type written on the constant already was
+  ([Private names in public declarations](docs/design.md#private-names-in-public-declarations)):
+  `PAIR :: pair();` where `pair` returns `(corner: Corner, count: int)` and `Corner` is private.
+- The note on a rejection that follows from a parameter past a procedure's first 64 no longer
+  calls it an allocator parameter: a record that holds an allocator, or a value one backs, loses
+  its region there too, and the count is of every parameter. The note on map entries a result
+  contract merges says what is lost, a constant key's identity, and that the paths below an entry
+  are kept.
+- On Linux a `\` in a file's name is a character of the name. The compiler and the language
+  server read it as a separator, so the unsaved file `a\b.loke` replaced `b.loke` in the
+  directory `a`, a diagnostic showed the one as the other, and the server published it under the
+  other's URI.
+- On Linux the compiler passes over a `clang` on `PATH` that nobody may execute, as a shell
+  does, and finds the one a later directory holds.
+- On Windows two spellings of a directory are compared the way its package key is made. `σ` and
+  `ς` compared alike and keyed apart, so a path spelled with one could take the stored name of
+  the other and still be a second package.
+
 ## [0.11.0] - 2026-12-06
 
 ### Breaking changes

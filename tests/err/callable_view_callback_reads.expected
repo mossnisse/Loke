@@ -1,0 +1,5 @@
+L0645
+@46:14
+procedure result provenance does not satisfy the inferred contract of `keep`
+the result of `call` may hold what `f` leaves in an argument, which that contract excludes
+!inferred contract of `apply`

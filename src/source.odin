@@ -127,8 +127,7 @@ display_path :: proc(path: string) -> string {
 			shown = relative
 		}
 	}
-	slashed, _ := strings.replace_all(shown, "\\", "/", context.temp_allocator)
-	return slashed
+	return forward_slashes(shown)
 }
 
 // Registers source text; `owned` is freed with the compilation.

@@ -149,6 +149,15 @@ warning[L0740]: public `pouch_signature` names the private type `Pouch.Inferred`
 @285:56
 warning[L0740]: public `Pouch_Crate.Bound_Concrete` names the private type `Sealed.Bound_Hidden`
 @288:43
+warning[L0740]: public `PAIR` has the private type `Corner`
+@319:11
+warning[L0740]: public `PAIR_TYPED` names the private type `Corner`
+@320:32
+warning[L0740]: public `EITHER` has the private type `Corner`
+@321:11
+warning[L0740]: public `PAIRS` has the private type `Corner`
+@322:11
+!`PADDED_PAIR`
 !`Padded.hidden`
 !`Pouch.Size_Open`
 !`Pouch.Public_Inferred`

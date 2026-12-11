@@ -1,0 +1,16 @@
+# Review of `src/precision.odin`
+
+## A region note names an allocator parameter even when the parameter is a record
+
+The parameter budget counts positions in the signature. A record containing an allocator, an owning value, or a view can also acquire an unknown region when its position exceeds that budget. The diagnostic always says an allocator parameter is past the limit and suggests moving the allocator earlier. Name the parameter carrying the region, and explain that its position among all parameters counts. The existing direct-allocator case would receive the same actionable advice. [Diagnostic and advice](../../src/precision.odin#L50), [region seeding](../../src/provenance_parameters.odin#L14), [eligible parameter types](../../src/provenance_reborrow.odin#L419), [budget](../../src/region.odin#L252).
+
+To reproduce, start with the existing 65-parameter fixture. Add `Holder :: struct { a: Allocator }`, replace its final parameter with `h: Holder`, and change the body to `free_all(h.a);`. The workspace compiler with `-emit-ll` reported L0538 and the note “an allocator parameter past the first 64 is taken for an unknown region”. Every parameter in that signature is an integer or a `Holder`. Moving the record changes region precision. Authorization to reset the region is a separate check. [Fixture](../../tests/err/crowded_allocator_params.loke).
+
+## The map-summary note understates which projections survive
+
+The note says a result contract preserves *only* enclosing paths and the key/value distinction. For a map with a record value, the widening walk replaces the entry identity with a wildcard and continues through the record. A path selecting the value's `left` field still selects `left`, subject to the other precision limits. Describe the specific information lost as the identity of the constant key. The remaining field path can matter when diagnosing why one sibling borrows local storage and another does not. This finding follows from tracing the map and struct cases. [Diagnostic](../../src/precision.odin#L38), [summary path transformation](../../src/result_summary.odin#L267).
+
+## Structure and simplification
+
+- Keep the byte-sized bit set. All eight flags have distinct diagnostic meanings. The analysis unions reasons at control-flow joins, and a summary caller needs to know when a new reason was added. A single pass over projection steps and a constant-time bit-set merge match those operations. For readability, `merge_precision` can save the old set, union in the new flags, then compare the result with the old set. [Representation and helpers](../../src/precision.odin#L5), [summary propagation](../../src/borrow_summaries.odin#L538).
+- Keep reason collection with the analysis and wording in this file. The sequential checks provide a stable order and allow several limits to be reported together. Their format arguments vary, so a table of formatting callbacks would add machinery. Region crowding is recorded on the region itself and reaches the formatter only when a diagnostic is emitted. [Diagnostic boundary](../../src/borrow_report.odin#L148), [region state](../../src/region.odin#L184), [language requirement](../design.md#minimum-provenance-precision).

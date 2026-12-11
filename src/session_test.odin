@@ -387,6 +387,25 @@ session_overlays_match_disk_compilation :: proc(t: ^testing.T) {
 	testing.expect(t, again_emitted && again == fresh_ir)
 }
 
+// A `\` separates directories on Windows alone. On Linux `a\b.loke` is a file
+// beside the directory `a`, so its overlay is its own, and removing it leaves
+// the one inside `a`.
+@(test)
+session_overlays_keep_a_backslash_name_apart :: proc(t: ^testing.T) {
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+	nested, named := "tests/tmp/overlay-names/a/b.loke", `tests/tmp/overlay-names/a\b.loke`
+	testing.expect(t, set_session_overlay(&s, nested, "package nested;") && set_session_overlay(&s, named, "package named;"))
+	testing.expect_value(t, len(s.overlays), 1 when ODIN_OS == .Windows else 2)
+	when ODIN_OS != .Windows {
+		testing.expect_value(t, s.overlays[path_key(nested)].text, "package nested;")
+		testing.expect_value(t, s.overlays[path_key(named)].text, "package named;")
+		testing.expect(t, remove_session_overlay(&s, named))
+		testing.expect_value(t, s.overlays[path_key(nested)].text, "package nested;")
+	}
+}
+
 @(test)
 session_snapshot_queries_follow_checked_bindings :: proc(t: ^testing.T) {
 	root := session_fixture(t, "queries")

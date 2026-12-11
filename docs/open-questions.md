@@ -159,6 +159,20 @@ reproduction before a change.
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
 
+## Compiler source review follow-ups
+
+- **A Windows path key folds a few names the volume keeps apart.** The key
+  lowercases each character, and a spelling is compared by its key. An NTFS
+  volume compares by its own uppercase table, which this differs from for a
+  handful of characters: asked for each pair in one directory, it held `İ`
+  (U+0130) and `i`, `ǅ` (U+01C5) and `Ǆ` (U+01C4), and `ẞ` (U+1E9E) and `ß` as
+  two files each, and the key gives each pair one. Two such directories would
+  be one package. `σ` and `ς`, which the review found compared alike and keyed
+  apart, the volume keeps apart, as the key does. Agreeing everywhere needs
+  the volume's own table, or the system's ordinal comparison for a key.
+  [Key and comparison](../src/paths.odin#L130),
+  [review](source-reviews/paths.md#windows-spelling-comparison-disagrees-with-identity-keys)
+
 ## Procedure call review follow-ups
 
 - **Bind a large `move` parameter to the incoming slot.** A large immutable

@@ -155,10 +155,10 @@ collect_named :: proc(c: ^Compiler, names: ^Package_Names, file: ^File) {
 	for item in file.active_items {
 		#partial switch v in item {
 		case ^Decl:
-			add_named(c, file, &names.declared, v, nil)
+			add_named(c, file, v, nil, &names.declared)
 		case ^Item_Foreign_Block:
 			for d in v.members {
-				add_named(c, file, &names.declared, d, v.attributes)
+				add_named(c, file, d, v.attributes, &names.declared)
 			}
 		case ^Item_Impl:
 			subject := subject_name(c, v.type)
@@ -170,8 +170,7 @@ collect_named :: proc(c: ^Compiler, names: ^Package_Names, file: ^File) {
 			own := &names.own_members[v.span]
 			for member in v.members {
 				if d, is_decl := member.(^Decl); is_decl {
-					add_named(c, file, members, d, nil)
-					add_named(c, file, own, d, nil)
+					add_named(c, file, d, nil, members, own)
 					names.blocks[d.names[0].span] = v
 				}
 			}
@@ -179,8 +178,10 @@ collect_named :: proc(c: ^Compiler, names: ^Package_Names, file: ^File) {
 	}
 }
 
+// Enters what `d` declares in each of `indexes` under its name. `several` is
+// each index's own: whether it already held that name.
 @(private = "file")
-add_named :: proc(c: ^Compiler, file: ^File, into: ^map[string]Named, d: ^Decl, block: []Attribute) {
+add_named :: proc(c: ^Compiler, file: ^File, d: ^Decl, block: []Attribute, indexes: ..^map[string]Named) {
 	if d.kind == .Var {
 		return // never public, and never in a signature
 	}
@@ -200,8 +201,10 @@ add_named :: proc(c: ^Compiler, file: ^File, into: ^map[string]Named, d: ^Decl, 
 			named.is_type ||= writes_type(named.value)
 		}
 	}
-	_, named.several = into[name.text]
-	into[name.text] = named
+	for into in indexes {
+		_, named.several = into[name.text]
+		into[name.text] = named
+	}
 }
 
 // What `symbol` says of `d`, or with none, that it is unresolved.
@@ -608,7 +611,7 @@ argument_is_value :: proc(x: ^Exposure, call: ^Expr_Call, applied: Applied_Param
 	// An argument written with a `$` name is known only in each instance. There, only a
 	// name or a call can come to be `type`: `$V: []T` is a value whatever `T` is.
 	for argument in call.args[:min(at - applied.first, len(call.args))] {
-		if names_bound(x, argument.value) {
+		if writes_bound_name(argument.value, x.bound[:]) {
 			if applied.alias != nil {
 				return false
 			}
@@ -625,15 +628,16 @@ argument_is_value :: proc(x: ^Exposure, call: ^Expr_Call, applied: Applied_Param
 	return type != TYPE_TYPE && type != INVALID_TYPE
 }
 
-// Whether `e` writes a `$` name, whether or not the checker's scope binds it.
+// Whether `e` writes a `$` name, or one of `bound`, the names a `$` name binds.
 @(private = "file")
-names_bound :: proc(x: ^Exposure, e: Expr) -> bool {
-	return type_syntax_any_name(e, x, proc(data: rawptr, node: Expr) -> bool {
+writes_bound_name :: proc(e: Expr, bound: []string) -> bool {
+	bound := bound
+	return type_syntax_any_name(e, &bound, proc(data: rawptr, node: Expr) -> bool {
 		#partial switch v in node {
 		case ^Type_Poly:
 			return true
 		case ^Expr_Ident:
-			return slice.contains((^Exposure)(data).bound[:], v.name)
+			return slice.contains((^[]string)(data)^, v.name)
 		}
 		return false
 	})
@@ -643,12 +647,12 @@ names_bound :: proc(x: ^Exposure, e: Expr) -> bool {
 // instance, `Subject(...).member` selects, and its name as `Subject.member`; an
 // import's name is no declaration of the package. A generic `impl`'s member
 // that itself selects one is a type when that one is. A chain of selections is
-// followed until it repeats a member.
+// followed until it repeats a member, or reaches one with no value to follow.
 @(private = "file")
 selected_member :: proc(x: ^Exposure, e: Expr) -> (written: string, named: Named, found: bool) {
 	written, named = member_selected(x, e) or_return
 	passed := make([dynamic]Span, context.temp_allocator)
-	for inner := named; !named.is_type && !slice.contains(passed[:], inner.span); {
+	for inner := named; !named.is_type && inner.value != nil && !slice.contains(passed[:], inner.span); {
 		append(&passed, inner.span)
 		_, next, selects := member_selected(x, inner.value)
 		if !selects {
@@ -755,16 +759,7 @@ resolves_to_type :: proc(x: ^Exposure, e: Expr) -> bool {
 // scope does not.
 @(private = "file")
 names_unscoped :: proc(x: ^Exposure, e: Expr) -> bool {
-	return type_syntax_any_name(e, x, proc(data: rawptr, node: Expr) -> bool {
-		#partial switch v in node {
-		case ^Type_Poly:
-			return true
-		case ^Expr_Ident:
-			exposure := (^Exposure)(data)
-			return slice.contains(exposure.bound[min(exposure.scoped, len(exposure.bound)):], v.name)
-		}
-		return false
-	})
+	return writes_bound_name(e, x.bound[min(x.scoped, len(x.bound)):])
 }
 
 @(private = "file")
@@ -778,7 +773,8 @@ report_private_constant :: proc(c: ^Compiler, name: Name, owner: string, symbol:
 }
 
 // A private type the package whose scope is `scope` declares, which `type` is
-// or holds as an element, a key, or a generic argument. A part that is one of
+// or holds as an element, a key, a generic argument, or a member of an
+// anonymous record or union. A part that is one of
 // `bound`, the types an instance binds to `$` names, is not read: it is what
 // the parameter means, not a name the declaration writes.
 @(private = "file")
@@ -807,21 +803,37 @@ private_type_reached :: proc(c: ^Compiler, scope: ^Scope, type: Type_Id, seen: ^
 			}
 		}
 	}
+	// The types this one is written with. An anonymous record or union is
+	// written with its members' types wherever it appears; a named one's are
+	// read where it is declared, by what is public there.
+	parts := make([dynamic]Type_Id, context.temp_allocator)
 	for argument in info.instance_args {
 		if argument.is_type {
-			if found := private_type_reached(c, scope, argument.type, seen); found != nil {
-				return found
-			}
+			append(&parts, argument.type)
 		}
 	}
 	#partial switch info.kind {
 	case .Pointer, .C_Pointer, .Slice, .Dynamic_Array, .Array, .Box, .Simd:
-		return private_type_reached(c, scope, info.element, seen)
+		append(&parts, info.element)
 	case .Map:
-		if found := private_type_reached(c, scope, info.key, seen); found != nil {
+		append(&parts, info.key, info.element)
+	case .Struct:
+		if info.anonymous_record {
+			for id in info.fields {
+				if field := symbol_of(c, id); field != nil {
+					append(&parts, field.type)
+				}
+			}
+		}
+	case .Union:
+		if info.anonymous_union {
+			append(&parts, ..info.variants)
+		}
+	}
+	for part in parts {
+		if found := private_type_reached(c, scope, part, seen); found != nil {
 			return found
 		}
-		return private_type_reached(c, scope, info.element, seen)
 	}
 	return nil
 }

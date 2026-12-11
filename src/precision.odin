@@ -36,7 +36,7 @@ add_precision_notes :: proc(c: ^Compiler, span: Span, loss: Precision_Loss, crow
 		add_notef(c, span, "provenance precision limit: only %d constant map keys per procedure are distinguished; additional keys overlap all entries", MAP_KEY_SLOTS)
 	}
 	if .Map_Summary in loss {
-		add_notef(c, span, "provenance precision loss: procedure result contracts merge map entry identities across calls, preserving only enclosing paths and the key/value distinction")
+		add_notef(c, span, "provenance precision loss: procedure result contracts merge map entries across calls, so a constant key no longer tells its entry from the others; the paths around and below an entry and its key/value distinction are kept")
 	}
 	if .Places in loss {
 		add_notef(c, span, "provenance precision limit: a pointer that may point at more than %d places of one storage, or %d in all, is taken to point at a place they share", PROV_OFFSET_LIMIT, PROV_OFFSET_TOTAL)
@@ -48,11 +48,11 @@ add_precision_notes :: proc(c: ^Compiler, span: Span, loss: Precision_Loss, crow
 		add_notef(c, span, "provenance precision limit: more than %d local allocator regions merge region identities", REGION_LOCAL_LIMIT)
 	}
 	if crowded_params {
-		add_notef(c, span, "provenance precision limit: an allocator parameter past the first %d is taken for an unknown region", REGION_PARAM_LIMIT)
+		add_notef(c, span, "provenance precision limit: a procedure tells the regions of its first %d parameters apart, counting every parameter; a later allocator, or a later value that holds or is backed by one, is taken for an unknown region", REGION_PARAM_LIMIT)
 	}
 	advice := "pass or return the needed field or element separately to preserve its provenance"
 	if loss == {} && crowded_params {
-		advice = "pass the allocator among the procedure's first parameters to keep its region known"
+		advice = "pass that parameter among the procedure's first to keep its region known"
 	} else if loss == {} {
 		advice = "use fewer local allocator regions in the procedure to keep them apart"
 	} else if loss == {.Storages} {

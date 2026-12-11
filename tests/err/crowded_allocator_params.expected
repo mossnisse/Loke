@@ -1,5 +1,9 @@
 L0538
-@13:2
+@15:2
 this resets a region that existed before the call
-provenance precision limit: an allocator parameter past the first 64 is taken for an unknown region
-pass the allocator among the procedure's first parameters to keep its region known
+provenance precision limit: a procedure tells the regions of its first 64 parameters apart, counting every parameter; a later allocator, or a later value that holds or is backed by one, is taken for an unknown region
+pass that parameter among the procedure's first to keep its region known
+L0538
+@25:2
+a later allocator, or a later value that holds or is backed by one, is taken for an unknown region
+!an allocator parameter past

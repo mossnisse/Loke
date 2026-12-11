@@ -45,19 +45,43 @@ replace_ext :: proc(path: string, ext: string, allocator := context.allocator) -
 // (`Target_Info.exe_ext`).
 HOST_EXE_EXT :: ".exe" when ODIN_OS == .Windows else ""
 
-// The first file PATH holds for a command name, with or without `HOST_EXE_EXT`,
-// or "".
+// The first program PATH holds for a command name, with or without
+// `HOST_EXE_EXT`, or "".
 find_on_path :: proc(name: string, allocator := context.allocator) -> string {
-	search := os.get_env("PATH", context.temp_allocator)
+	return find_program(name, os.get_env("PATH", context.temp_allocator), allocator)
+}
+
+// The first program the directories of `search`, written as PATH is, hold for
+// a command name. As the host's own search does, it passes over a file the
+// host would not run.
+find_program :: proc(name, search: string, allocator := context.allocator) -> string {
+	search := search
+	candidates := []string{name, strings.concatenate({name, HOST_EXE_EXT}, context.temp_allocator)}
+	if HOST_EXE_EXT == "" {
+		candidates = candidates[:1]
+	}
 	for dir in strings.split_by_byte_iterator(&search, filepath.LIST_SEPARATOR) {
-		for candidate in ([]string{name, strings.concatenate({name, HOST_EXE_EXT}, context.temp_allocator)}) {
+		for candidate in candidates {
 			path := join_path({dir, candidate}, context.temp_allocator)
-			if os.is_file(path) {
+			if is_program(path) {
 				return strings.clone(path, allocator)
 			}
 		}
 	}
 	return ""
+}
+
+// Whether the host would run the file at `path`. Windows goes by the name a
+// file has; Linux asks that someone may execute it, and a link is what it
+// leads to.
+@(private = "file")
+is_program :: proc(path: string) -> bool {
+	when ODIN_OS == .Windows {
+		return os.is_file(path)
+	} else {
+		info, err := os.stat(path, context.temp_allocator)
+		return err == nil && info.type == .Regular && info.mode & os.Permissions_Execute_All != {}
+	}
 }
 
 // `path` against the working directory, cleaned, without asking the file
@@ -78,19 +102,31 @@ absolute_path :: proc(path: string, allocator := context.allocator) -> (absolute
 	}
 }
 
+// `path` with the host's separators written `/`, temporary where that changes
+// it. Only Windows separates with `\`; on Linux that is a character of a name,
+// and `a\b.loke` is a file beside the directory `a`.
+forward_slashes :: proc(path: string) -> string {
+	when ODIN_OS == .Windows {
+		out, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+		return out
+	} else {
+		return path
+	}
+}
+
 // Produces a temporary absolute, cleaned, `/`-separated path.
 canonical_dir :: proc(path: string) -> string {
 	absolute, abs_err := absolute_path(path, context.temp_allocator)
-	cleaned := filepath.clean(abs_err == nil ? absolute : path, context.temp_allocator) or_else path
-	slashed, _ := strings.replace_all(cleaned, "\\", "/", context.temp_allocator)
-	return slashed
+	return forward_slashes(filepath.clean(abs_err == nil ? absolute : path, context.temp_allocator) or_else path)
 }
 
 // Whether the host reads two spellings of a path that differ only by case as
 // one file, as Windows does. Package and file identity must agree with it.
 PATHS_FOLD_CASE :: ODIN_OS == .Windows
 
-// `dir`, already canonical, as the host compares it.
+// `dir`, already canonical, as the host compares it. This folding is the one
+// identity the compiler gives a spelling: `same_spelling` and `path_digest`
+// are defined by it, so the three agree on whether two names are one.
 dir_key :: proc(dir: string, allocator := context.temp_allocator) -> string {
 	when PATHS_FOLD_CASE {
 		return strings.to_lower(dir, allocator)
@@ -101,7 +137,11 @@ dir_key :: proc(dir: string, allocator := context.temp_allocator) -> string {
 
 // Whether the host reads `a` and `b`, alike but for their case, as one path.
 same_spelling :: proc(a, b: string) -> bool {
-	return strings.equal_fold(a, b) when PATHS_FOLD_CASE else a == b
+	when PATHS_FOLD_CASE {
+		return dir_key(a) == dir_key(b)
+	} else {
+		return a == b
+	}
 }
 
 // The identity the compiler gives a path: absolute, cleaned, `/`-separated,
@@ -112,5 +152,6 @@ path_key :: proc(path: string, allocator := context.temp_allocator) -> string {
 
 // FNV-1a distinguishes otherwise identical visible path names.
 path_digest :: proc(path: string) -> u64 {
-	return hash.fnv64a(transmute([]byte)dir_key(path))
+	// Where case tells paths apart the key is the path, so there is nothing to copy.
+	return hash.fnv64a(transmute([]byte)(dir_key(path) when PATHS_FOLD_CASE else path))
 }

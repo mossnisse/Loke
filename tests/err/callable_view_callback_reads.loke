@@ -1,0 +1,49 @@
+// design.md "Procedure result contracts": a `call` method behind a callable
+// view may return what a callback leaves in an argument only where the
+// signature's contract reads that callback too. The view is the member's
+// parameter 0 (design.md "Borrowed callable views"), so the contract's
+// callback is one parameter later there.
+package main;
+
+import "base:interfaces";
+
+counter: thread_local int;
+
+publish :: proc(out: ^mut ^int) { out^ = &counter; }
+
+// Returns what `f` leaves in its argument.
+apply :: proc(f: proc(out: ^mut ^int), start: ^int) -> ^int {
+	current := start;
+	f(&mut current);
+	return current;
+}
+
+// Returns its own argument, whatever `f` would leave.
+keep :: proc(f: proc(out: ^mut ^int), start: ^int) -> ^int {
+	return start;
+}
+
+Apply :: type_of(apply);
+Keep :: type_of(keep);
+
+Reads :: struct {}
+impl Reads {
+	call :: proc(self, f: proc(out: ^mut ^int), start: ^int) -> ^int {
+		current := start;
+		f(&mut current);
+		return current;
+	}
+}
+
+main :: proc() {
+	reads := Reads{};
+	value := 2;
+	// The method reads the callback the contract of `apply` reads.
+	matching := (dyn interfaces.Callable(Apply))(&reads);
+	_ = matching(publish, &value);
+	_ = apply(publish, &value);
+	// The contract of `keep` reads none.
+	excluded := (dyn interfaces.Callable(Keep))(&reads);
+	_ = excluded(publish, &value);
+	_ = keep(publish, &value);
+}

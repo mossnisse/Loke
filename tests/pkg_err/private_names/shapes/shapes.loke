@@ -310,3 +310,16 @@ impl Secret_Pouch($T) {
 	_ = size_of(Pouch_Reader(int).Crossed);
 	_ = Secret_Pouch(int){};
 }
+// A constant with no written type is read through an anonymous record or
+// union of its value's type, as its written type would be: an anonymous type
+// is written with its members' types wherever it appears.
+@(private) corner_pair :: proc() -> (corner: Corner, count: int) { return {{}, 0}; }
+@(private) corner_or_count :: proc() -> (corner: Corner | count: int) { return .count(0); }
+@(private) corner_pairs :: proc() -> [2](Corner, int) { return {}; }
+@(public) PAIR :: corner_pair();
+@(public) PAIR_TYPED: (corner: Corner, count: int) : corner_pair();
+@(public) EITHER :: corner_or_count();
+@(public) PAIRS :: corner_pairs();
+// Not reported: a named public record's private field is no part of the type.
+@(private) padded_pair :: proc() -> (padded: Padded, count: int) { return {{}, 0}; }
+@(public) PADDED_PAIR :: padded_pair();

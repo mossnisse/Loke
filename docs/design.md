@@ -9414,8 +9414,11 @@ a `where` clause written in private terms. The warning applies to:
   enum's backing type; a generic parameter's type; the types an interface
   requirement binds and gives; and a constant's written type. A constant with
   no written type is read by the type of its value: `DEFAULT :: Fill{}` names
-  `Fill`. In a [generic `impl`](#generic-types), a value that names none of
-  the block's `$` names has the same type in every instance and is read at the
+  `Fill`, and so does a value whose type holds `Fill` where writing that type
+  would name it: as an element, a key, a generic argument, or a member of an
+  [anonymous record](#anonymous-records) or [union](#anonymous-unions). In a
+  [generic `impl`](#generic-types), a value that names none of the block's `$`
+  names has the same type in every instance and is read at the
   declaration, whether or not an instance exists; one that names a `$` name
   has a type only in an instance, so it is read in each instance the build
   creates, and not at all when there is none. Either way it is warned about

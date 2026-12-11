@@ -108,10 +108,10 @@ receiver_contract :: proc(c: ^Compiler, contract: Symbol_Id) -> Symbol_Id {
 
 @(private = "file")
 add_contract_check :: proc(c: ^Compiler, from, to: Type_Id, span: Span) {
-	for check in c.proc_contract_checks {
-		if check.from == from && check.to == to && check.span == span { return }
+	check := Proc_Contract_Check{from, to, span}
+	if !slice.contains(c.proc_contract_checks[:], check) {
+		append(&c.proc_contract_checks, check)
 	}
-	append(&c.proc_contract_checks, Proc_Contract_Check{from, to, span})
 }
 
 record_proc_contract_check :: proc(c: ^Compiler, from, to: Type_Id, span: Span) {
@@ -316,18 +316,32 @@ written_contract_within :: proc(c: ^Compiler, from, to: Symbol_Id) -> int {
 // substitute may read no others. The first read of `from` that `to` lacks.
 @(private = "file")
 callback_reads_within :: proc(c: ^Compiler, from, to: Symbol_Id) -> (Callback_Read, bool) {
-	for member in contract_members(c, from) {
-		for read in c.callback_result_reads[member] {
-			found := false
-			for bound in contract_members(c, to) {
-				found = found || slice.contains(c.callback_result_reads[bound], read)
-			}
-			if !found {
-				return read, false
-			}
+	bound := contract_callback_reads(c, to)
+	for read in contract_callback_reads(c, from) {
+		if !slice.contains(bound, read) {
+			return read, false
 		}
 	}
 	return {}, true
+}
+
+// The callback reads of a contract, each callback counted among the contract's
+// own parameters: a join reads what its members do, and a callable view's
+// contract what its original does, one parameter later for the view
+// (`receiver_contract`).
+@(private = "file")
+contract_callback_reads :: proc(c: ^Compiler, id: Symbol_Id) -> []Callback_Read {
+	if original, shifted := c.receiver_contract_of[id]; shifted {
+		reads := slice.clone(contract_callback_reads(c, original), context.temp_allocator)
+		for &read in reads { read.callback += 1 }
+		return reads
+	}
+	if !is_contract_join(c, id) { return c.callback_result_reads[id] }
+	reads := make([dynamic]Callback_Read, context.temp_allocator)
+	for member in symbol_of(c, id).members {
+		append(&reads, ..contract_callback_reads(c, member))
+	}
+	return reads[:]
 }
 
 // ------------------------------------------------------------------------ calls --

@@ -73,9 +73,11 @@ file_uris_and_paths_round_trip :: proc(t: ^testing.T) {
 		_, ok := uri_to_path(bad)
 		testing.expectf(t, !ok, "accepted %s", bad)
 	}
+	// Only Windows separates with `\`; elsewhere it is a character of a name.
+	when ODIN_OS == .Windows { SEPARATED :: "C:/My%20Files/%23x.loke" } else { SEPARATED :: "C:%5CMy%20Files%5C%23x.loke" }
 	uri := path_to_uri(`C:\My Files\#x.loke`)
 	defer delete(uri)
-	testing.expect_value(t, uri, "file:///C:/My%20Files/%23x.loke")
+	testing.expect_value(t, uri, "file:///" + SEPARATED)
 	unc := path_to_uri("//server/share/a.loke")
 	defer delete(unc)
 	testing.expect_value(t, unc, "file://server/share/a.loke")
