@@ -34,6 +34,14 @@ checklist.
 - On Windows two spellings of a directory are compared the way its package key is made. `σ` and
   `ς` compared alike and keyed apart, so a path spelled with one could take the stored name of
   the other and still be a second package.
+- A directory named `loke.project` is no manifest ([Projects](docs/compiler-guide.md#projects)).
+  One beside the input hid the manifest above it, and one in a dependency was read as that
+  dependency's own: either was `L0001`, the directory being no file to read.
+- Two mutable borrows of `xs[9223372036854775807]` conflict, as two of any other element do
+  ([Places and overlap](docs/design.md#places-and-overlap)). The largest index a signed 64-bit
+  integer holds was kept as a range that overlapped nothing, itself included, so
+  `swap(&mut xs[i], &mut xs[i])` with that index was accepted. It is now one of the elements a
+  dynamic array merges, and the rejection names that limit.
 
 ## [0.11.0] - 2026-12-06
 

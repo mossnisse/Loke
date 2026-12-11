@@ -1,0 +1,22 @@
+# Review of `src/provenance_aliases.odin`
+
+## Loaded parameter aliases lose their marker
+
+A load through caller-owned storage sets `Written_Alias.loaded`. This tells region analysis to include what the parameter may reach through another load. Two transformations can discard that fact.
+
+- When a result summary has per-field content, the call-result loop copies the target, target path and precision, replaces the held path with the result field's path, and leaves `loaded` at its default of false. The whole-result branch returns the original marker. Copy the alias record and assign only its new held path. A focused regression should pass a pointer through a load into one field of a returned record and check the loaded dependency after selecting that field. [Result construction](../../src/provenance_aliases.odin#L123), [marker producer](../../src/provenance_aliases.odin#L258), [region consumer](../../src/provenance_regions.odin#L978).
+- When two aliases have the same target and paths, `prov_written_targets` keeps the first alias's marker. Its duplicate branch only intersects precision reasons. The same inputs in reverse order can therefore give a different result. Persistent insertion already joins `loaded` with logical OR. Use that rule in both places, while keeping precision intersection, and stop scanning after a match. A helper-level test should submit the same two aliases in both orders and require a loaded result in both. The address-transfer consumer forwards the resulting marker. [Target collection](../../src/provenance_aliases.odin#L51), [persistent insertion](../../src/provenance_aliases.odin#L426), [address transfer](../../src/provenance_transfer_facts.odin#L33).
+
+Both observations follow from the record assignments. The resulting difference in a user-facing diagnostic has not been demonstrated.
+
+## Cost and simplification
+
+- Check the parameter's load mask before computing its pointee shape. Each argument of each summarized result field currently enters the load helper, even when its mask is zero and the route loop will never run. An early return on zero can skip the shape lookup and output setup. Skipping the argument's entire alias walk would need separate verification because that walk can record materialized owner storage. [Load helper](../../src/provenance_aliases.odin#L158), [pointee shape](../../src/provenance_results.odin#L414), [owner recording](../../src/provenance_transfer_facts.odin#L67).
+- Truncation clones each path at or beyond the depth limit before checking for an existing alias. Inserting a new alias then clones the same bounded path again. Compare using a bounded slice, and add the depth marker to an owned copy when storing it. Preserve the existing treatment of a path exactly at the limit and the distinction between an unresolved target and an empty alias set. [Path truncation](../../src/provenance_aliases.odin#L405), [insertion and clone](../../src/provenance_aliases.odin#L420).
+- The per-storage slices give deterministic iteration over alternatives. Collecting K distinct targets by scanning the growing result takes O(K²) path comparisons. The bounded, capability-aware hash keys used for transitive walks serve a different purpose: they terminate revisits through cycles. Keep these keys, and measure realistic alias counts before maintaining another index for target deduplication. [Target collection](../../src/provenance_aliases.odin#L50), [visit identity](../../src/provenance_aliases.odin#L508), [invalidation walk](../../src/provenance_aliases.odin#L567).
+
+## Boundaries and verification
+
+The file translates call summaries into caller storage, records alias facts, and invalidates those facts after writable calls. These are coherent boundaries for a future split. Keep alias identity and the merge rule shared across them. The zero target carries uncertainty beside known alternatives, and the writable bit on a visit lets a later writable path revisit a place first reached read-only. Both representations serve the language's carrier-tracking rules. [Carrier tracking](../design.md#carrier-tracking), [summary substitution](../../src/provenance_aliases.odin#L104), [write invalidation](../../src/provenance_aliases.odin#L460).
+
+Verification covered the complete file and static tracing through the linked transfer and region consumers. The complexity estimate counts comparisons. No compiler probe or timing benchmark was run.

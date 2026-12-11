@@ -48,21 +48,29 @@ prov_written_targets :: proc(graph: ^Flow_Graph, destination: Value_Id, as_place
 		}
 	}
 	out := make([dynamic]Written_Alias, 0, 2, graph.alloc)
-	for alias in prov_place_aliases(graph, carrier, unresolved = false) {
-		path := held ? alias.path : nil
-		known := false
+	collect: for alias in prov_place_aliases(graph, carrier, unresolved = false) {
+		alias := alias
+		if !held { alias.path = nil }
 		for &seen in out {
-			if seen.target == alias.target && prov_same_path(seen.at, alias.at) && prov_same_path(seen.path, path) {
-				// Found without a budget once, it is not merged in.
-				seen.precision &= alias.precision
-				known = true
-			}
+			if prov_merge_written_alias(&seen, alias) { continue collect }
 		}
-		if !known {
-			append(&out, Written_Alias{target = alias.target, at = alias.at, path = path, loaded = alias.loaded, precision = alias.precision})
-		}
+		append(&out, alias)
 	}
 	return out[:]
+}
+
+// Whether `alias` names the target `known` does, at the same place of it and held at
+// the same place. `known` then says what either does, whichever was met first: reached
+// by a load once, it is one a load reaches, and found without a budget once, it is not
+// merged in.
+@(private)
+prov_merge_written_alias :: proc(known: ^Written_Alias, alias: Written_Alias) -> bool {
+	if known.target != alias.target || !prov_same_path(known.at, alias.at) || !prov_same_path(known.path, alias.path) {
+		return false
+	}
+	known.loaded ||= alias.loaded
+	known.precision &= alias.precision
+	return true
 }
 
 // What the carriers in the storage `id` names or reads through may reach, each
@@ -119,12 +127,15 @@ prov_call_result_aliases :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_
 		return nil
 	}
 	// Each result path keeps what it takes, so that a field of the result reaches
-	// what that field was given and not what its siblings were.
+	// what that field was given and not what its siblings were. Only where the
+	// result holds it is the path's to say.
 	if summary.content_type == prov_value(graph, id).type && len(summary.content) > 0 {
 		out := make([dynamic]Written_Alias, graph.alloc)
 		for content in summary.content {
 			for alias in prov_dependency_aliases(graph, form, arguments, content.dependencies) {
-				append(&out, Written_Alias{target = alias.target, at = alias.at, path = content.path.steps, precision = alias.precision})
+				alias := alias
+				alias.path = content.path.steps
+				append(&out, alias)
 			}
 		}
 		return out[:]
@@ -156,6 +167,10 @@ prov_dependency_aliases :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, argume
 // `prov_substitute_result` reads loans.
 @(private = "file")
 prov_result_loaded_aliases :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, dependencies: Result_Dependencies, index: int, held: []Written_Alias) -> []Written_Alias {
+	loads := dependencies.param_loads[index]
+	if loads == 0 {
+		return nil
+	}
 	out := make([dynamic]Written_Alias, graph.alloc)
 	shape := prov_parameter_pointee_shape(graph, form.call, index)
 	follow := proc(graph: ^Flow_Graph, held: []Written_Alias, route: Load_Route, depth: int, out: ^[dynamic]Written_Alias) {
@@ -171,7 +186,6 @@ prov_result_loaded_aliases :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, dep
 			append(out, ..prov_load_aliases_below(graph, loaded))
 		}
 	}
-	loads := dependencies.param_loads[index]
 	for depth in next_load_depth(&loads) {
 		for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, graph.alloc) {
 			follow(graph, held, route, depth, &out)
@@ -424,10 +438,7 @@ prov_add_written_alias :: proc(graph: ^Flow_Graph, local: Storage_Id, alias: Wri
 		existing^ = make([dynamic]Written_Alias, 0, 2, graph.alloc)
 	}
 	for &known in existing {
-		if known.target == alias.target && prov_same_path(known.at, alias.at) && prov_same_path(known.path, alias.path) {
-			known.loaded ||= alias.loaded
-			// Set without a budget once, it was not merged in.
-			known.precision &= alias.precision
+		if prov_merge_written_alias(&known, alias) {
 			return
 		}
 	}

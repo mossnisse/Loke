@@ -453,7 +453,7 @@ prov_merge_past_limits :: proc(out: ^[dynamic]Prov_Offset) -> (merged: bool) {
 		if first < 0 {
 			return
 		}
-		shared := Prov_Offset{prov_common_prefix(out[first].path, out[second].path), out[first].storage}
+		shared := Prov_Offset{path_common_prefix(out[first].path, out[second].path), out[first].storage}
 		ordered_remove(out, second)
 		ordered_remove(out, first)
 		prov_add_offset(out, shared)
@@ -491,7 +491,7 @@ prov_offsets_past_limit :: proc(offsets: []Prov_Offset) -> (first, second: int) 
 			if storage >= 0 && (offsets[i].storage != storage || offsets[j].storage != storage) {
 				continue
 			}
-			if shared := len(prov_common_prefix(offsets[i].path, offsets[j].path)); shared > longest {
+			if shared := len(path_common_prefix(offsets[i].path, offsets[j].path)); shared > longest {
 				first, second, longest = i, j, shared
 			}
 		}
@@ -506,7 +506,7 @@ prov_add_offset :: proc(out: ^[dynamic]Prov_Offset, offset: Prov_Offset) {
 	}
 	kept := 0
 	for at in out {
-		if at.storage != offset.storage || !path_has_exact_prefix(at.path, offset.path) {
+		if at.storage != offset.storage || !path_has_prefix(at.path, offset.path) {
 			out[kept] = at
 			kept += 1
 		}
@@ -532,18 +532,9 @@ prov_offsets_cover :: proc(outer, inner: []Prov_Offset, any_storage := false) ->
 @(private = "file")
 prov_offset_covered_in :: proc(offsets: []Prov_Offset, path: []Proj_Step, storage: int) -> bool {
 	for at in offsets {
-		if (storage < 0 || at.storage == storage) && path_has_exact_prefix(path, at.path) {
+		if (storage < 0 || at.storage == storage) && path_has_prefix(path, at.path) {
 			return true
 		}
 	}
 	return false
-}
-
-@(private = "file")
-prov_common_prefix :: proc(a, b: []Proj_Step) -> []Proj_Step {
-	length := 0
-	for length < min(len(a), len(b)) && same_step(a[length], b[length]) {
-		length += 1
-	}
-	return a[:length]
 }

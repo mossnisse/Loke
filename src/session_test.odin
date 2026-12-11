@@ -1393,3 +1393,24 @@ impl Grid {
 	token, _ := query_at(&s, snapshot, file, u32(strings.index(compound, "+= val")))
 	testing.expect(t, token.location.span.lo != u32(strings.index(compound, "grid[key] +=")), "the operator token is not a generated node")
 }
+
+// compiler-guide.md "Projects": a manifest is a file. A directory of its name
+// neither hides the manifest above it nor is read as a dependency's own.
+@(test)
+session_project_manifest_is_a_file :: proc(t: ^testing.T) {
+	root := session_fixture(t, "manifest-directory")
+	if root == "" { return }
+	defer remove_tree(root)
+	for dir in ([]string{"app/inner/loke.project", "lib/loke.project", "lib/values"}) {
+		if !testing.expect(t, os.make_directory_all(join_path({root, dir}, context.temp_allocator)) == nil) { return }
+	}
+	path := join_path({root, "app", "inner", "main.loke"}, context.temp_allocator)
+	if !write_session_source(t, join_path({root, "app", "loke.project"}, context.temp_allocator), "require library ../lib\n") ||
+	   !write_session_source(t, path, `package main; import "library:values"; main :: proc() { assert(values.seven() == 7); }`) ||
+	   !write_session_source(t, join_path({root, "lib", "values", "values.loke"}, context.temp_allocator),
+	                         "package values; @(public) seven :: proc() -> int { return 7; }") { return }
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+	if !testing.expect(t, check_session(&s, path)) { report(&s.compiler) }
+}

@@ -7,7 +7,7 @@ import "core:mem"
 
 Proj_Kind :: enum u8 {
 	Field,
-	Range, // half-open constant element range; an index `i` is [i, i+1)
+	Range, // half-open constant element range; an index `i` is [i, i+1) (`proj_element`)
 	Wild,  // anything not statically distinct; overlaps every sibling
 }
 
@@ -46,9 +46,21 @@ proj_wild :: proc() -> Proj_Step {
 	return Proj_Step{kind = .Wild}
 }
 
+// Element `index` by itself. The last index an `i64` holds has no end to write, so
+// it is not told apart from its siblings: a range it wrapped around in would
+// overlap nothing, itself included.
+proj_element :: proc(index: i64) -> Proj_Step {
+	if index == max(i64) {
+		return proj_wild()
+	}
+	return proj_range(index, index + 1)
+}
+
 // Element `index` of a dynamic array, one by itself up to the budget.
 proj_dynamic_element :: proc(index: i64) -> Proj_Step {
-	return Proj_Step{kind = .Range, lo = index, hi = index + 1, shifts = true}
+	step := proj_element(index)
+	step.shifts = true
+	return step
 }
 
 // A new path, one step below `path`.
@@ -105,10 +117,17 @@ steps_overlap :: proc(a, b: Proj_Step) -> bool {
 	return true
 }
 
+// Whether a step may name more than one place: a wildcard, or a range of several
+// elements. A range's start is below its end, so the start has a successor.
+@(private = "file")
+step_is_indistinct :: proc(step: Proj_Step) -> bool {
+	return step.kind == .Wild || step.kind == .Range && step.hi != step.lo + 1
+}
+
 @(private)
 path_is_indistinct :: proc(path: []Proj_Step) -> bool {
 	for step in path {
-		if step.kind == .Wild || step.kind == .Range && step.hi - step.lo > 1 {
+		if step_is_indistinct(step) {
 			return true
 		}
 	}
@@ -116,28 +135,39 @@ path_is_indistinct :: proc(path: []Proj_Step) -> bool {
 }
 
 // Whether `path` names one place: fields and single constant elements, none
-// merged.
+// merged. A single element a budget merged in is distinct and not exact.
 @(private)
 path_is_exact :: proc(path: []Proj_Step) -> bool {
 	for step in path {
-		if step.kind == .Wild || step.kind == .Range && step.hi != step.lo + 1 || step.precision != {} {
+		if step_is_indistinct(step) || step.precision != {} {
 			return false
 		}
 	}
 	return true
 }
 
+// The steps two paths start with alike, as `same_step` compares them: a wildcard
+// is the same step as another, whatever each stands for.
 @(private)
-path_has_exact_prefix :: proc(path, prefix: []Proj_Step) -> bool {
-	if len(prefix) > len(path) {
-		return false
+path_common_prefix :: proc(a, b: []Proj_Step) -> []Proj_Step {
+	length := 0
+	for length < min(len(a), len(b)) && same_step(a[length], b[length]) {
+		length += 1
 	}
-	for step, index in prefix {
-		if !same_step(step, path[index]) {
-			return false
-		}
-	}
-	return true
+	return a[:length]
+}
+
+// Whether `path` starts with the steps of `prefix`, the same steps and not only
+// overlapping ones.
+@(private)
+path_has_prefix :: proc(path, prefix: []Proj_Step) -> bool {
+	return len(path_common_prefix(path, prefix)) == len(prefix)
+}
+
+// Whether one of two paths starts with the steps of the other.
+@(private)
+paths_nest :: proc(a, b: []Proj_Step) -> bool {
+	return len(path_common_prefix(a, b)) == min(len(a), len(b))
 }
 
 // Whether the place `path` names may be the one `tail` names inside a value
@@ -149,5 +179,5 @@ prov_path_may_end_in :: proc(path, tail: []Proj_Step) -> bool {
 
 @(private)
 prov_same_path :: proc(a, b: []Proj_Step) -> bool {
-	return len(a) == len(b) && path_has_exact_prefix(a, b)
+	return len(a) == len(b) && path_has_prefix(a, b)
 }

@@ -1312,11 +1312,9 @@ publish_place_settled :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8
 				continue
 			}
 			for path in loan.paths {
-				for step, at in path[:min(len(path), len(event.place_path))] {
-					if !same_step(step, event.place_path[at]) {
-						settled.path, settled.one_place, settled.place_path = nil, false, nil
-						return settled
-					}
+				if !paths_nest(path, event.place_path) {
+					settled.path, settled.one_place, settled.place_path = nil, false, nil
+					return settled
 				}
 			}
 		}

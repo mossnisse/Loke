@@ -455,8 +455,7 @@ carrier_shape_walk :: proc(
 	case .Array:
 		if info.count > 0 && info.count <= CARRIER_ARRAY_ELEMENTS {
 			for index in 0 ..< i64(info.count) {
-				step := proj_range(index, index + 1)
-				carrier_shape_walk(c, info.element, carrier_extend(c, prefix, step), depth + 1, out, elements)
+				carrier_shape_walk(c, info.element, carrier_extend(c, prefix, proj_element(index)), depth + 1, out, elements)
 			}
 			return
 		}
@@ -489,7 +488,7 @@ carrier_shape_walk :: proc(
 			entries = MAP_KEY_SLOTS
 		}
 		for entry in 0 ..< entries {
-			step := entries == 1 ? proj_wild() : proj_range(i64(entry), i64(entry) + 1)
+			step := entries == 1 ? proj_wild() : proj_element(i64(entry))
 			if entries == 1 { step.precision = {.Map_Width} }
 			base := carrier_extend(c, prefix, step)
 			carrier_shape_walk(c, info.key, carrier_extend(c, base, proj_field(PROJ_MAP_KEY)), depth + 2, out, elements)

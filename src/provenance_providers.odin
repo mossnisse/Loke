@@ -67,7 +67,7 @@ provider_key :: proc(path: []Proj_Step) -> []Proj_Step {
 // Whether one provider position holds the other, or is held in it.
 @(private = "file")
 provider_keys_overlap :: proc(a, b: []Proj_Step) -> bool {
-	return path_has_exact_prefix(a, b) || path_has_exact_prefix(b, a)
+	return paths_nest(a, b)
 }
 
 // The tokens of every provider moved into a local, wherever it sits.

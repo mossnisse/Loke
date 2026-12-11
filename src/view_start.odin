@@ -62,10 +62,9 @@ view_element_loan :: proc(graph: ^Flow_Graph, at: Prov_View_At, one: int) -> (Pr
 	if !known {
 		return loan, false
 	}
-	at_element := loan.path[len(loan.path) - 1].lo + element
 	path := make([]Proj_Step, len(loan.path), graph.alloc)
 	copy(path, loan.path)
-	path[len(path) - 1] = proj_range(at_element, at_element + 1)
+	path[len(path) - 1] = proj_element(loan.path[len(loan.path) - 1].lo + element)
 	loan.path = path
 	return loan, true
 }

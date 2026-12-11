@@ -828,7 +828,7 @@ prov_define_content :: proc(
 		// A path standing for many places (container elements, union alternatives)
 		// joins, as does a fallible write; a known whole-path write replaces.
 		partial_truncated_write := entry.content_truncated && len(written) > len(entry.path)
-		whole_replacement := (!indistinct && path_has_exact_prefix(entry.path, written)) ||
+		whole_replacement := (!indistinct && path_has_prefix(entry.path, written)) ||
 		                     (replace_matching && prov_same_path(entry.path, written))
 		if preserve_previous || (!whole_replacement &&
 		   (indistinct || path_is_indistinct(entry.path) || partial_truncated_write)) {

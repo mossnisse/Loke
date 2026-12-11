@@ -625,7 +625,7 @@ prov_region_content_covers :: proc(known, entry: Prov_Region_Content) -> bool {
 	from_known, copied_known := known.from.?
 	from, copied := entry.from.?
 	if !copied_known || !copied { return copied_known == copied }
-	if from_known.query == .All { return path_has_exact_prefix(from.path, from_known.path) }
+	if from_known.query == .All { return path_has_prefix(from.path, from_known.path) }
 	return from_known.query == from.query && prov_same_path(from_known.path, from.path)
 }
 

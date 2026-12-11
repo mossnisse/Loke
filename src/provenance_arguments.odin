@@ -157,32 +157,33 @@ prov_call_argument :: proc(
 		// A spread at the pack's type is copied in, so what a callee may keep of it
 		// lies a load further down than of an element (`prov_argument_kept`).
 		element := slice_element(c, param_type)
-		operands: Prov_Pack_Operands
+		// Grown in place: joined an operand at a time, each list would be copied
+		// once per operand.
+		lends := make([dynamic]int, graph.alloc)
+		spreads := make([dynamic]int, graph.alloc)
+		elements := make([dynamic]int, graph.alloc)
 		for packed in v.variadic_pack {
 			operand := packed.value
 			type := packed.spread ? prov_pack_spread_type(c, prov_type(graph, operand), param_type) : element
 			lent: []int
 			if reserving := prov_reserve_argument(graph, operand, type, false); reserving.form != .None {
 				// The pack's actual names what the operand lends, which is defined
-				// where the call starts.
+				// where the call starts, and joins `borrowed` there.
 				mark := prov_begin_reserve(graph)
 				carried := prov_take_reserved_argument(graph, operand, reserving)
-				lent = prov_lend_reserved(graph, carried, type, borrowed^, expr_span(operand))
+				lent = prov_lend_argument(graph, carried, type, borrowed^, expr_span(operand))
 				prov_end_reserve(graph, reserved, mark, -1, reserving.hold, nil, lent, reserving.watched)
 			} else {
-				lent = prov_lend_argument(graph, walk_flow_expr(graph, operand), type, borrowed, expr_span(operand))
+				lent = prov_lend_argument(graph, walk_flow_expr(graph, operand), type, borrowed^, expr_span(operand))
+				borrowed^ = prov_join(graph, borrowed^, lent)
 			}
-			actual = prov_join(graph, actual, lent)
-			if type == param_type {
-				operands.spreads = prov_join(graph, operands.spreads, lent)
-			} else {
-				operands.elements = prov_join(graph, operands.elements, lent)
-			}
+			append(&lends, ..lent)
+			append(type == param_type ? &spreads : &elements, ..lent)
 		}
-		if len(operands.spreads) > 0 {
-			graph.pack_operands[v] = operands
+		if len(spreads) > 0 {
+			graph.pack_operands[v] = {elements = elements[:], spreads = spreads[:]}
 		}
-		return actual
+		return lends[:]
 	case .Moved_Receiver:
 		actual = prov_consume(graph, argument, expr_span(argument), "moved")
 		borrowed^ = prov_join(graph, borrowed^, actual)
@@ -329,44 +330,41 @@ prov_call_argument :: proc(
 		}
 		if reserving.form != .None {
 			prov_use_reached_in_record(graph, v, index, argument, actual, param_type)
-			actual = prov_lend_reserved(graph, actual, param_type, borrowed^, expr_span(argument))
+			actual = prov_lend_argument(graph, actual, param_type, borrowed^, expr_span(argument))
 			prov_end_reserve(graph, reserved, mark, index, reserving.hold, actual, actual, reserving.watched)
 			return nil
 		}
 	}
 	prov_use_reached_in_record(graph, v, index, argument, actual, param_type)
-	return prov_lend_argument(graph, actual, param_type, borrowed, expr_span(argument), is_receiver)
+	actual = prov_lend_argument(graph, actual, param_type, borrowed^, expr_span(argument), is_receiver)
+	borrowed^ = prov_join(graph, borrowed^, actual)
+	return actual
 }
 
-// What `actual`, passed as a parameter of `type`, lends the call, which joins
-// `borrowed`. A mutable carrier passed on as one is reborrowed until the call and
-// what it returns are done with it, so no other argument may use it meanwhile. A
-// record holding one is lent as its carriers are (design.md "Values that contain
-// borrows"). A receiver is the place the call borrows instead.
+// What `actual`, passed as a parameter of `type`, lends the call. A mutable carrier
+// passed on as one is reborrowed until the call and what it returns are done with
+// it, so no other argument may use it meanwhile. A record holding one is lent as
+// its carriers are (design.md "Values that contain borrows"). A receiver is the
+// place the call borrows instead. `borrowed` is what the arguments before it lend.
+// It takes this where the loan starts, which is the caller's to say: here, or for a
+// reserved argument where the call starts (`Prov_Reserved.lent`).
 @(private = "file")
-prov_lend_argument :: proc(graph: ^Flow_Graph, actual: []int, type: Type_Id, borrowed: ^[]int, span: Span, is_receiver := false) -> (lent: []int) {
+prov_lend_argument :: proc(graph: ^Flow_Graph, actual: []int, type: Type_Id, borrowed: []int, span: Span, is_receiver := false) -> []int {
 	c := graph.k.c
 	prov_reborrow(graph, actual, type)
-	lent = actual
-	if type_carries_borrow(c, type).mutable && !is_receiver {
-		lent = prov_lend_carrier(graph, actual, borrowed^, span)
-	} else if type_is_carrier(c, type) && !is_receiver {
+	if is_receiver {
+		return actual
+	}
+	if type_carries_borrow(c, type).mutable {
+		return prov_lend_carrier(graph, actual, borrowed, span)
+	}
+	if type_is_carrier(c, type) {
 		// design.md "Weakening and reborrows": an existing mutable carrier
 		// weakened to a read-only parameter is reborrowed for the call, which
 		// suspends it while later arguments are evaluated.
-		lent = prov_reborrow_traversal(graph, actual, span, false)
+		return prov_reborrow_traversal(graph, actual, span, false)
 	}
-	borrowed^ = prov_join(graph, borrowed^, lent)
-	return lent
-}
-
-// What a reserved argument lends, as `prov_lend_argument` has it. `borrowed` is
-// what the arguments before it lend, which takes this only when the call starts
-// (`Prov_Reserved.lent`), so it is left as it is.
-@(private = "file")
-prov_lend_reserved :: proc(graph: ^Flow_Graph, actual: []int, type: Type_Id, borrowed: []int, span: Span) -> []int {
-	unchanged := borrowed
-	return prov_lend_argument(graph, actual, type, &unchanged, span)
+	return actual
 }
 
 // design.md "Weakening and reborrows": what `carriers` hold while the loan of them
@@ -661,19 +659,20 @@ prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, borrowed: []
 @(private)
 prov_use_copied :: proc(graph: ^Flow_Graph, slots: []int, destination: Type_Id, span: Span, mutable: bool, into := -1) {
 	copied := make([dynamic]int, 0, len(slots), graph.alloc)
-	written := make([dynamic]int, 0, len(slots), graph.alloc)
+	// Those a `mutable` copy may write through.
+	written := make([dynamic]int, graph.alloc)
 	for slot in slots {
 		entry := graph.prov_slots[slot]
 		if slot == into || (!prov_slot_is_stored(entry) && !entry.loaded) {
 			continue
 		}
 		append(&copied, slot)
-		if prov_slot_is_mutable_carrier(graph, slot) || prov_slot_is_loaded_mutable(graph, slot) {
+		if mutable && (prov_slot_is_mutable_carrier(graph, slot) || prov_slot_is_loaded_mutable(graph, slot)) {
 			append(&written, slot)
 		}
 	}
 	reached := prov_use_reached(graph, copied[:], destination, span, copy = true)
-	if mutable && len(written) > 0 {
+	if len(written) > 0 {
 		prov_write_through(graph, written[:], nil, span, "mutable copy")
 		if reached >= 0 {
 			prov_write_through(graph, prov_one(graph, reached), nil, span, "mutable copy")

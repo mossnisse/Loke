@@ -179,7 +179,7 @@ prov_overwrite_covered :: proc(written: ^Prov_Overwrites, set: []int, index: int
 	place := written.places[index]
 	for other in set {
 		above := written.places[other]
-		if above.storage == place.storage && path_has_exact_prefix(place.path, above.path) {
+		if above.storage == place.storage && path_has_prefix(place.path, above.path) {
 			return true
 		}
 	}
@@ -246,7 +246,7 @@ prov_received_replaced :: proc(graph: ^Flow_Graph, value: Value_Id, path: []Proj
 		return false
 	}
 	for written in prov_value(graph, value).replaced {
-		if path_has_exact_prefix(path, written) {
+		if path_has_prefix(path, written) {
 			return true
 		}
 	}

@@ -369,7 +369,11 @@ prov_index_path_in :: proc(graph: ^Flow_Graph, v: ^Expr_Index, type: Type_Id) ->
 	case .Dynamic_Array:
 		step := prov_index_step(graph, v.indices)
 		step.shifts = true
-		if step.kind == .Range && step.lo >= CARRIER_ARRAY_ELEMENTS { step.precision = {.Array_Elements} }
+		// Past the elements told apart it is merged, the last index of all too,
+		// which is a wildcard (`proj_element`).
+		if index, constant := prov_const_index(graph, v.indices); constant && index >= CARRIER_ARRAY_ELEMENTS {
+			step.precision = {.Array_Elements}
+		}
 		return prov_extend(graph, nil, step)
 	case .Map:
 		key: Expr
@@ -384,14 +388,17 @@ prov_index_path_in :: proc(graph: ^Flow_Graph, v: ^Expr_Index, type: Type_Id) ->
 
 @(private = "file")
 prov_index_step :: proc(graph: ^Flow_Graph, indices: []Expr) -> Proj_Step {
+	index, constant := prov_const_index(graph, indices)
+	return constant ? proj_element(index) : proj_wild()
+}
+
+// The one index of `indices`, where it is a constant.
+@(private = "file")
+prov_const_index :: proc(graph: ^Flow_Graph, indices: []Expr) -> (index: i64, constant: bool) {
 	if len(indices) != 1 {
-		return proj_wild()
+		return 0, false
 	}
-	value, ok := prov_const_int(graph, indices[0])
-	if !ok {
-		return proj_wild()
-	}
-	return proj_range(value, value + 1)
+	return prov_const_int(graph, indices[0])
 }
 
 // A constant key's own entry while slots remain, else the wildcard, which
@@ -421,7 +428,7 @@ prov_map_entry_step :: proc(graph: ^Flow_Graph, map_type: Type_Id, key: Expr) ->
 		return proj_wild()
 	}
 	if entry, found := graph.input.map_key_entries[key]; found {
-		return proj_range(i64(entry), i64(entry) + 1)
+		return proj_element(i64(entry))
 	}
 	entry := len(graph.input.map_key_entries)
 	if entry >= MAP_KEY_SLOTS {
@@ -431,5 +438,5 @@ prov_map_entry_step :: proc(graph: ^Flow_Graph, map_type: Type_Id, key: Expr) ->
 	}
 	prov_writable_input(graph)
 	graph.input.map_key_entries[key] = entry
-	return proj_range(i64(entry), i64(entry) + 1)
+	return proj_element(i64(entry))
 }

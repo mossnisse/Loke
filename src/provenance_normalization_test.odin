@@ -1302,3 +1302,51 @@ merged_facts_have_weight :: proc(t: ^testing.T) {
 	facts.merged_regions[Storage_Id(1)] = Prov_Merged_Region{region = set, precision = {.Depth}}
 	testing.expectf(t, prov_fact_weight(&facts) > cleared, "a merged store has no weight: %d", cleared)
 }
+
+// design.md "Allocator regions and region provenance": a target reached by a load
+// through a parameter stands for what the parameter's carriers lead to. A call's
+// result keeps that where its summary places the target in one field, as where it
+// holds it whole, and two reports of one target keep it whichever is met first.
+@(test)
+normalization_loaded_alias_contract :: proc(t: ^testing.T) {
+	p: Checked
+	defer destroy_checked(&p)
+	if !normalization_checked(t, &p, `package main;
+Holder :: struct { text: string }
+Outer :: struct { holder: ^Holder }
+Pair :: struct { first: ^Holder, second: ^Holder }
+same :: proc(given: ^Holder) -> ^Holder { return given; }
+pair :: proc(left: ^Holder, right: ^Holder) -> Pair { return {left, right}; }
+loads :: proc(source: ^Outer) {
+    whole := same(source^.holder);
+    both := pair(source^.holder, source^.holder);
+}
+main :: proc() {}`) { return }
+	k: Checker
+	graph := normalization_graph(t, &k, &p, "loads")
+	if graph == nil { return }
+	source := normalization_symbol(t, &p, "source")
+	for name in ([]string{"whole", "both"}) {
+		aliases := graph.written_aliases[prov_storage_id(graph, Written_Storage{symbol = normalization_symbol(t, &p, name)})][:]
+		testing.expectf(t, len(aliases) > 0, "`%s` names no target", name)
+		for alias in aliases {
+			testing.expectf(t, prov_storage(graph, alias.target).key.symbol == source && alias.loaded,
+			                "`%s` lost that its target was loaded through the parameter: %v", name, alias)
+		}
+	}
+	loaded, direct := Written_Alias{target = 1, loaded = true}, Written_Alias{target = 1}
+	for order in ([][2]Written_Alias{{loaded, direct}, {direct, loaded}}) {
+		known := order[0]
+		testing.expect(t, prov_merge_written_alias(&known, order[1]) && known.loaded, "one target's loaded report depends on which came first")
+	}
+}
+
+// design.md "Places and overlap": an index is the range to the next one, which the
+// last an `i64` holds has not. It overlaps itself as every place does.
+@(test)
+normalization_largest_index_contract :: proc(t: ^testing.T) {
+	last := []Proj_Step{proj_element(max(i64))}
+	testing.expect(t, paths_overlap(last, last) && !path_is_exact(last), "the largest index does not overlap itself")
+	before := []Proj_Step{proj_element(max(i64) - 1)}
+	testing.expect(t, paths_overlap(before, before) && path_is_exact(before) && paths_overlap(before, last))
+}

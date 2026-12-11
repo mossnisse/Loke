@@ -1,0 +1,28 @@
+// design.md "Places and overlap": a constant index names one element, and the same
+// index twice names the same one. An element is the range from its index to the
+// next, which the largest index a signed 64-bit integer holds has not, so that one
+// is not told apart from its siblings. Written as a range that wrapped around, it
+// overlapped nothing, itself included: two mutable borrows of it were accepted.
+package main;
+
+bump :: proc(a: ^mut int, b: ^mut int) { a^ += 1; b^ += 1; }
+
+last_twice :: proc(xs: inout [dynamic]int) {
+	bump(&mut xs[9223372036854775807], &mut xs[9223372036854775807]);
+}
+
+last_twice_local :: proc() {
+	xs := [dynamic]int{1, 2, 3};
+	bump(&mut xs[9223372036854775807], &mut xs[9223372036854775807]);
+}
+
+// The index before it is an element of its own, as every other is.
+before_twice :: proc(xs: inout [dynamic]int) {
+	bump(&mut xs[9223372036854775806], &mut xs[9223372036854775806]);
+}
+
+apart :: proc(xs: inout [dynamic]int) {
+	bump(&mut xs[9223372036854775805], &mut xs[9223372036854775806]);
+}
+
+main :: proc() {}

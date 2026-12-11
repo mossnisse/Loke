@@ -19,18 +19,21 @@ register_project :: proc(c: ^Compiler, input: string) -> bool {
 	// The line that required each name, for the conflict diagnostic.
 	required_by := make(map[string]Span, context.temp_allocator)
 	visited := make(map[string]bool, context.temp_allocator)
+	// Read in the order queued, which decides the line a conflict calls the first
+	// and the order a recheck compares manifests in (`same_discovery`).
 	pending := make([dynamic]string, context.temp_allocator)
 	append(&pending, dir)
-	for len(pending) > 0 {
-		project := pop_front(&pending)
-		if visited[dir_key(project)] {
+	for next := 0; next < len(pending); next += 1 {
+		project := pending[next]
+		key := dir_key(project)
+		if visited[key] {
 			continue
 		}
-		visited[dir_key(project)] = true
+		visited[key] = true
 		// A source keeps its path, so only a manifest that exists is copied to
 		// the semantic arena.
-		path := join_path({project, PROJECT_FILE}, context.temp_allocator)
-		if !os.exists(path) {
+		path, exists := project_file_in(project)
+		if !exists {
 			continue
 		}
 		if file, loaded := load_source(c, strings.clone(path, c.semantic_allocator)); loaded {
@@ -38,6 +41,15 @@ register_project :: proc(c: ^Compiler, input: string) -> bool {
 		}
 	}
 	return c.error_count == 0
+}
+
+// The path of the manifest of `dir`, and whether it has one: a file, so a directory
+// of the name is no manifest, and hides none above it. No unsaved file is one
+// (`set_session_overlay`).
+@(private = "file")
+project_file_in :: proc(dir: string) -> (path: string, exists: bool) {
+	path = join_path({dir, PROJECT_FILE}, context.temp_allocator)
+	return path, os.is_file(path)
 }
 
 // Registers what one `loke.project` in `project` requires, and queues each
@@ -85,14 +97,16 @@ register_requirements :: proc(c: ^Compiler, project: string, file: u32, required
 @(private = "file")
 nearest_project_dir :: proc(c: ^Compiler, input: string) -> (dir: string, found: bool) {
 	dir = canonical_dir(is_source_directory(c, input) ? input : path_dir(input, context.temp_allocator))
-	for !os.exists(join_path({dir, PROJECT_FILE}, context.temp_allocator)) {
+	for {
+		if _, exists := project_file_in(dir); exists {
+			return dir, true
+		}
 		parent := canonical_dir(path_dir(dir, context.temp_allocator))
 		if parent == dir {
 			return "", false
 		}
 		dir = parent
 	}
-	return dir, true
 }
 
 // The path is the rest of the line, so it may contain spaces.
