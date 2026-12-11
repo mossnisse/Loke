@@ -28,7 +28,7 @@ Unwind_Body_Line :: struct {
 // reads which actions are registered (`live`) and where their storage is (`env`).
 @(private)
 Unwind_State :: struct {
-	live:  string, // `[n x i1]`: action `i` is registered right now
+	live:  string, // `[n x i8]`: whether action `i` is registered right now
 	env:   string, // `[n x ptr]`: the storage each replayed action addresses
 	frame: string, // the `{previous, cleanup, context}` record this frame pushes
 	ctx:   string, // `[2 x ptr]` = {live, env}, the thunk's one argument
@@ -317,7 +317,7 @@ emit_unwind_prologue :: proc(e: ^Emitter) {
 	// `{` is a directive to core:fmt, so the record type is written literally;
 	// the push fills in all of it.
 	alloca_named(e, u.frame, "{ ptr, ptr, ptr }")
-	alloca_named(e, u.live, fmt.aprintf("[%d x i1]", len(u.actions)))
+	alloca_named(e, u.live, fmt.aprintf("[%d x i8]", len(u.actions)))
 	fmt.sbprintfln(
 		&e.b, "  call void @llvm.memset.p0.i64(ptr %s, i8 0, i64 %d, i1 false)",
 		u.live, len(u.actions),

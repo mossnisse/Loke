@@ -1,6 +1,6 @@
-%struct.Range.int.* = type { i64, i64, i1 }
+%struct.Range.int.* = type { i64, i64, i8 }
 %t* = select i1 false, i1 %t*, i1 %t*
-%t* = insertvalue %struct.Range.int.* %t*, i1 true, 2
+%t* = insertvalue %struct.Range.int.* %t*, i8 1, 2
 %t* = select i1 %t*, i1 %t*, i1 %t*
 br i1 %t*, label %foreach.done.*, label %foreach.step.*
 foreach.head.

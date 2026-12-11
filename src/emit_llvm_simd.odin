@@ -1,5 +1,6 @@
 // Emitting `Simd(T, N)` (design.md "SIMD vectors") as LLVM's `<N x T>`. Lane
-// access is the ordinary array path; a mask lane is `i8` where `icmp` gives `i1`.
+// access is the ordinary array path; a mask lane is the byte a stored `bool` is
+// (`stored_llvm`), where `icmp` gives `i1`.
 package lokec
 
 import "core:fmt"
@@ -8,11 +9,8 @@ import "core:strings"
 emit_simd_splat :: proc(e: ^Emitter, value: string, vector: Type_Id) -> string {
 	info := underlying_info(e.c, vector)
 	llvm := llvm_type(e, vector)
-	scalar := value
-	if simd_is_mask(e, info) {
-		scalar = emit_value(e, "zext i1 %s to i8", value)
-	}
-	one := emit_value(e, "insertelement %s poison, %s %s, i32 0", llvm, simd_lane_llvm_type(e, info), scalar)
+	lane := llvm_type(e, info.element)
+	one := emit_value(e, "insertelement %s poison, %s %s, i32 0", llvm, stored_llvm(lane), to_stored(e, lane, value))
 	return emit_value(e, "shufflevector %s %s, %s poison, <%d x i32> zeroinitializer", llvm, one, llvm, info.count)
 }
 
@@ -64,7 +62,7 @@ emit_simd_binary_values :: proc(e: ^Emitter, op: Token_Kind, vector: Type_Id, le
 // operation, as the scalar operator would.
 emit_simd_checked :: proc(e: ^Emitter, op: Token_Kind, info: ^Type_Info, llvm, left, right: string) -> string {
 	signed := type_signed(e.c, info.element)
-	key := checked_intrinsic(op, signed, fmt.aprintf("v%d%s", info.count, simd_lane_llvm_type(e, info)))
+	key := checked_intrinsic(op, signed, fmt.aprintf("v%d%s", info.count, llvm_stored_type(e, info.element)))
 	flag := fmt.aprintf("<%d x i1>", info.count)
 	wrapped, overflowed := emit_overflow_call(e, key, llvm, flag, left, right)
 	panic_if(e, simd_any_lane(e, info, overflowed), "int.overflow", overflow_message(signed))
@@ -89,7 +87,7 @@ lane_int_form :: proc(e: ^Emitter, info: ^Type_Info, llvm: string) -> Int_Form {
 }
 
 simd_repeated :: proc(e: ^Emitter, info: ^Type_Info, lane: string) -> string {
-	llvm := simd_lane_llvm_type(e, info)
+	llvm := llvm_stored_type(e, info.element)
 	b := strings.builder_make()
 	strings.write_string(&b, "<")
 	for index in 0 ..< int(info.count) {
@@ -141,7 +139,7 @@ simd_mask_bits :: proc(e: ^Emitter, count: int, mask: string) -> string {
 emit_simd_reduce :: proc(e: ^Emitter, v: ^Expr_Call) -> string {
 	info := underlying_info(e.c, expr_base(v.bound[0]).type)
 	value := emit_expr(e, v.bound[0])
-	lane := simd_lane_llvm_type(e, info)
+	lane := llvm_stored_type(e, info.element)
 	count := int(info.count)
 	float := type_is_float(e.c, info.element)
 	signed := type_signed(e.c, info.element)

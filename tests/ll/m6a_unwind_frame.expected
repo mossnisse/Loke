@@ -2,7 +2,7 @@ declare void @loke_rt_v1_frame_push(ptr, ptr, ptr)
 declare void @loke_rt_v1_frame_pop(ptr)
 declare void @loke_rt_v1_thread_attach()
 declare void @loke_rt_v1_thread_detach()
-alloca [2 x i1]
+alloca [2 x i8]
 call void @llvm.memset.p0.i64(ptr %ulive.
 call void @loke_rt_v1_frame_push(ptr %uframe.
 call void @loke_rt_v1_frame_pop(ptr %uframe.

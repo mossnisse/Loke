@@ -113,7 +113,8 @@ record_parts_in_memory :: proc(e: ^Emitter, record: Type_Id) -> bool {
 @(private)
 record_part :: proc(e: ^Emitter, record: Type_Id, value: string, index: int) -> string {
 	if !record_parts_in_memory(e, record) {
-		return extract(e, llvm_type(e, record), value, index)
+		field := symbol_of(e.c, underlying_info(e.c, record).fields[index]).type
+		return extract(e, llvm_type(e, record), value, index, llvm_type(e, field))
 	}
 	return record_field_at(e, record, value_address(e, record, value), index)
 }
@@ -196,14 +197,15 @@ store :: proc(e: ^Emitter, type: Type_Id, value, address: string) {
 		copy_bytes(e, address, e.loaded.from, size)
 		append(&e.copied, value)
 	case:
-		fmt.sbprintfln(&e.b, "  store %s %s, ptr %s%s", llvm, value, address, align_suffix(e, address, type))
+		store_scalar(e, llvm, value, address, align_suffix(e, address, type))
 	}
 }
 
-// A `store` of `value`, of the first-class LLVM type `llvm`, to `address`.
+// A `store` of `value`, of the first-class LLVM type `llvm`, to `address`; an
+// under-aligned place needs `, align N` as `align`.
 @(private)
-store_scalar :: proc(e: ^Emitter, llvm, value, address: string) {
-	fmt.sbprintfln(&e.b, "  store %s %s, ptr %s", llvm, value, address)
+store_scalar :: proc(e: ^Emitter, llvm, value, address: string, align := "") {
+	fmt.sbprintfln(&e.b, "  store %s %s, ptr %s%s", stored_llvm(llvm), to_stored(e, llvm, value), address, align)
 }
 
 // `body`, a function's text from its entry block on, without the `load` of

@@ -15,7 +15,7 @@ sc.rhs
 phi i1
 bounds
 extractvalue %struct.Point
-store i1 false, ptr %defer
-store i1 true, ptr %defer
+store i8 0, ptr %defer
+store i8 1, ptr %defer
 defer.run
 call i64 %t

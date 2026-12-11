@@ -185,6 +185,13 @@ write_byte_array_value :: proc(b: ^strings.Builder, bytes: []u8) {
 	strings.write_string(b, "\"")
 }
 
+// `value` as storage holds it: an aggregate's member, or a global's initializer.
+@(private = "file")
+llvm_stored_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
+	return to_stored(e, llvm_type(e, type), llvm_const(e, value, type))
+}
+
+// `value` as a first-class operand of `llvm_type(type)`.
 llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 	under := type_underlying(e.c, default_type(e.c, type))
 	info := type_of(e.c, under)
@@ -228,10 +235,9 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 		if const_is_zero(e, value, under) {
 			return "zeroinitializer"
 		}
-		// A vector constant is `<...>`; a `Simd(bool, N)` lane is `i8` in memory.
+		// A vector constant is `<...>`.
 		vector := info.kind == .Simd
-		lane := simd_lane_llvm_type(e, info)
-		mask := vector && simd_is_mask(e, info)
+		lane := llvm_stored_type(e, info.element)
 		// An array of bytes is one string of them, not a member per byte.
 		if !vector && lane == "i8" {
 			bytes := make([]u8, int(info.count), context.temp_allocator)
@@ -247,11 +253,7 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 			if index > 0 {
 				strings.write_string(&b, ",")
 			}
-			value := llvm_const(e, const_element(value, index), info.element)
-			if mask {
-				value = value == "true" ? "1" : "0"
-			}
-			fmt.sbprintf(&b, " %s %s", lane, value)
+			fmt.sbprintf(&b, " %s %s", lane, llvm_stored_const(e, const_element(value, index), info.element))
 		}
 		strings.write_string(&b, vector ? " >" : " ]")
 		return strings.to_string(b)
@@ -275,8 +277,7 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 				strings.write_string(&b, " ")
 				write_field_bytes(e, &b, element, symbol.type)
 			} else {
-				field_value := llvm_const(e, element, symbol.type)
-				fmt.sbprintf(&b, " %s %s", llvm_type(e, symbol.type), field_value)
+				fmt.sbprintf(&b, " %s %s", llvm_stored_type(e, symbol.type), llvm_stored_const(e, element, symbol.type))
 			}
 		}
 		if info.align > info.natural_align {
@@ -533,14 +534,14 @@ image_bytes :: proc(image: ^Image_Writer, bytes: []u8) {
 	}
 }
 
-// A global's value type and initializer, the alignment an image needs, and
-// whether it is an image (`const_needs_image`).
-global_initializer :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> (string, string, string, bool) {
+// A global's value type and initializer, and the alignment an image
+// (`const_needs_image`) needs.
+global_initializer :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> (string, string, string) {
 	if const_needs_image(e, value, type) {
 		image_type, image := const_image(e, {value}, type)
-		return image_type, image, fmt.aprintf(", align %d", type_align(e.c, type)), true
+		return image_type, image, fmt.aprintf(", align %d", type_align(e.c, type))
 	}
-	return llvm_type(e, type), llvm_const(e, value, type), "", false
+	return llvm_stored_type(e, type), llvm_stored_const(e, value, type), ""
 }
 
 // A constant operand in a body; an image is loaded from a private global. A large
@@ -548,10 +549,10 @@ global_initializer :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> (s
 @(private)
 const_operand :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 	large := is_large_value(e, type)
-	image_type, image, align, imaged := global_initializer(e, value, type)
-	if !large && !imaged {
-		return image
+	if !large && !const_needs_image(e, value, type) {
+		return llvm_const(e, value, type)
 	}
+	image_type, image, align := global_initializer(e, value, type)
 	if large && image == "zeroinitializer" {
 		return large_zero(e, type)
 	}
@@ -665,11 +666,11 @@ slice_literal_storage :: proc(e: ^Emitter, value: Const_Value, info: ^Type_Info)
 		contents = fmt.aprintf("%s %s", image_type, image)
 		align = fmt.aprintf(", align %d", type_align(e.c, info.element))
 	} else {
-		element := llvm_type(e, info.element)
+		element := llvm_stored_type(e, info.element)
 		b := strings.builder_make()
 		fmt.sbprintf(&b, "[%d x %s] [", count, element)
 		for slot, index in value.aggregate.elements {
-			fmt.sbprintf(&b, "%s %s %s", index > 0 ? "," : "", element, llvm_const(e, slot, info.element))
+			fmt.sbprintf(&b, "%s %s %s", index > 0 ? "," : "", element, llvm_stored_const(e, slot, info.element))
 		}
 		strings.write_string(&b, " ]")
 		contents = strings.to_string(b)

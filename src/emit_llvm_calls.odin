@@ -449,11 +449,11 @@ emit_pack_operands :: proc(
 	if static_count > 0 {
 		// The call ends with its full expression, so a later one reuses a large pack's.
 		out.staging = temporary_storage(
-			e, fmt.aprintf("[%d x %s]", static_count, element_llvm), u64(static_count) * type_size(e.c, element),
+			e, fmt.aprintf("[%d x %s]", static_count, stored_llvm(element_llvm)), u64(static_count) * type_size(e.c, element),
 		)
 	}
 	if managed && static_count > 0 {
-		flags, count := alloca(e, fmt.aprintf("[%d x i1]", static_count)), alloca(e, "i64")
+		flags, count := alloca(e, fmt.aprintf("[%d x i8]", static_count)), alloca(e, "i64")
 		fmt.sbprintfln(&e.b, "  call void @llvm.memset.p0.i64(ptr %s, i8 0, i64 %d, i1 false)", flags, static_count)
 		fmt.sbprintfln(&e.b, "  store i64 %d, ptr %s", static_count, count)
 		out.cleanup = register_array_cleanup(e, element, out.staging, flags, count)

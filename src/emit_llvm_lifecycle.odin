@@ -276,8 +276,8 @@ emit_drop_counted_elements :: proc(e: ^Emitter, element: Type_Id, items, cursor:
 	index := emit_value(e, "sub i64 %s, 1", remaining)
 	store_scalar(e, "i64", index, cursor)
 	if flags != "" {
-		flag_address := emit_value(e, "getelementptr i1, ptr %s, i64 %s", flags, index)
-		live := emit_value(e, "load i1, ptr %s", flag_address)
+		flag_address := gep_at(e, "i1", flags, index)
+		live := load(e, "i1", flag_address)
 		run := new_label(e, "elements.drop.run")
 		branch_if(e, live, run, head)
 		place_label(e, run)

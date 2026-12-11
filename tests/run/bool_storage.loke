@@ -1,0 +1,102 @@
+// compiler-architecture.md "LLVM and toolchain": a `bool` is a byte in storage
+// and `i1` as a value. Each place a `bool` is stored reads back what was
+// written: a field, a packed field, an array element, a slice element, a
+// global, a constant, a union payload, a multiple result, a map value, and
+// the byte `unsafe.transmute` sees.
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+Flags :: struct { count: int, on: bool, off: bool }
+
+@(packed)
+Packed :: struct { tag: u8, set: bool, wide: i32, clear: bool }
+
+Shape :: union { empty, flag: bool, pair: Flags }
+
+SWITCHES :: [?]bool{true, false, true};
+DEFAULT :: Flags{3, true, false};
+TABLE :: [?]Flags{Flags{1, true, false}, Flags{2, false, true}};
+
+ready: bool = true;
+idle: bool;
+states: [3]bool = {false, true, false};
+
+flags :: proc(n: int) -> Flags { return Flags{n, n > 1, n > 5}; }
+
+pick :: proc(f: Flags) -> int {
+	if (f.off) { return -f.count; }
+	return f.count;
+}
+
+both :: proc(n: int) -> (int, bool) { return {n * 2, n % 2 == 0}; }
+
+maybe :: proc(n: int) -> Option(bool) {
+	if (n == 0) { return .none; }
+	return .some(n > 2);
+}
+
+count :: proc(values: []bool) -> int {
+	total := 0;
+	foreach (v in values) { if (v) { total += 1; } }
+	return total;
+}
+
+flip :: proc(values: []mut bool) {
+	foreach (i in 0 ..< values.len()) { values[i] = !values[i]; }
+}
+
+describe :: proc(s: Shape) -> int {
+	switch (s) {
+	case .empty: return 0;
+	case .flag(on): return 1 if on else 2;
+	case .pair(f): return pick(f);
+	}
+}
+
+main :: proc() {
+	f := flags(3);
+	g := f;
+	g.off = !g.off;
+	fmt.println(pick(f), pick(g), f.on, g.off, f == g, f == flags(3));
+
+	p := Packed{tag = 7, set = true, wide = -1, clear = false};
+	q := p;
+	q.clear = p.set;
+	fmt.println(p.set, p.clear, q.set, q.clear, size_of(Packed));
+
+	seen: [5]bool = {};
+	seen[1] = true;
+	seen[4] = ready;
+	fmt.println(count(seen[:]), seen);
+	flip(seen[mut :]);
+	fmt.println(count(seen[:]), seen, seen == [5]bool{true, false, true, true, false});
+
+	fmt.println(SWITCHES, count(SWITCHES[:]), DEFAULT.on, DEFAULT.off, pick(TABLE[1]));
+
+	idle = !ready;
+	states[0] = states[1];
+	ready = false;
+	fmt.println(ready, idle, states);
+
+	doubled, even := both(4);
+	fmt.println(doubled, even, maybe(0), maybe(1), maybe(3));
+	fmt.println(describe(.empty), describe(.flag(true)), describe(.flag(false)), describe(.pair(flags(9))));
+
+	dynamic: [dynamic]bool = {};
+	foreach (i in 0 ..< 6) { dynamic.append(i % 3 == 0); }
+	lookup: map[int]bool = {};
+	lookup[1] = true;
+	lookup[2] = false;
+	fmt.println(dynamic, count(dynamic[:]), lookup[1], lookup[2]);
+
+	byte := unsafe.transmute(u8, f.on);
+	back := unsafe.transmute(bool, u8(1));
+	fmt.println(byte, back, unsafe.transmute(u8, false));
+
+	pointer := &mut seen[2];
+	pointer^ = !pointer^;
+	fmt.println(pointer^);
+	fmt.println(seen[2]);
+}

@@ -216,10 +216,10 @@ emit_array_equal :: proc(e: ^Emitter, type: Type_Id, info: ^Type_Info, lhs, rhs:
 		left, right := value_address(e, type, lhs), value_address(e, type, rhs)
 		return emit_elements_equal(e, info.element, left, right, fmt.tprintf("%d", info.count))
 	}
-	llvm := llvm_type(e, type)
+	llvm, element := llvm_type(e, type), llvm_type(e, info.element)
 	chain := Part_Chain{result = "true"}
 	for index in 0 ..< int(info.count) {
-		chain_part(e, &chain, info.element, extract(e, llvm, lhs, index), extract(e, llvm, rhs, index))
+		chain_part(e, &chain, info.element, extract(e, llvm, lhs, index, element), extract(e, llvm, rhs, index, element))
 	}
 	return chain_answer(e, chain)
 }
@@ -363,7 +363,7 @@ emit_hash_value :: proc(e: ^Emitter, type: Type_Id, value, seed: string) -> stri
 		}
 		current := seed
 		for index in 0 ..< int(info.count) {
-			element := extract(e, llvm_type(e, under), value, index)
+			element := extract(e, llvm_type(e, under), value, index, llvm_type(e, info.element))
 			current = emit_hash_value(e, info.element, element, current)
 		}
 		return current

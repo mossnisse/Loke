@@ -45,7 +45,7 @@ emit_foreign_declarations :: proc(e: ^Emitter) {
 		}
 		signature := sym.kind == .Proc \
 			? foreign_function_type(e, type_of(e.c, sym.proc_type)) \
-			: fmt.aprintf("global %s", llvm_type(e, sym.type))
+			: fmt.aprintf("global %s", llvm_stored_type(e, sym.type))
 		if register_declaration(e, name, signature, id) {
 			emit_foreign_declare(e, sym, name)
 		}
@@ -55,7 +55,7 @@ emit_foreign_declarations :: proc(e: ^Emitter) {
 @(private = "file")
 emit_foreign_declare :: proc(e: ^Emitter, sym: ^Symbol, name: string) {
 	if sym.kind != .Proc {
-		fmt.sbprintfln(&e.b, "%s = external global %s", name, llvm_type(e, sym.type))
+		fmt.sbprintfln(&e.b, "%s = external global %s", name, llvm_stored_type(e, sym.type))
 		return
 	}
 	ret, params, _ := foreign_parameters(e, type_of(e.c, sym.proc_type), sym.result, sym.params, named = false)
@@ -126,7 +126,7 @@ struct_body :: proc(e: ^Emitter, type: Type_Id, info: ^Type_Info) -> string {
 		if byte_members {
 			fmt.sbprintf(&b, " [%d x i8]", type_size(e.c, symbol.type))
 		} else {
-			fmt.sbprintf(&b, " %s", llvm_type(e, symbol.type))
+			fmt.sbprintf(&b, " %s", llvm_stored_type(e, symbol.type))
 		}
 	}
 	// The zero-length tail raises alignment.
@@ -171,6 +171,13 @@ struct_name :: proc(e: ^Emitter, raw: Type_Id) -> string {
 	return name
 }
 
+// The LLVM type storage holds a value of `type` as: a struct member, an array
+// element, a vector lane, or a global. It is `llvm_type` except for `bool`.
+llvm_stored_type :: proc(e: ^Emitter, type: Type_Id) -> string {
+	return stored_llvm(llvm_type(e, type))
+}
+
+// The first-class LLVM type of a value of `type`.
 llvm_type :: proc(e: ^Emitter, type: Type_Id) -> string {
 	// Nothing untyped should reach the backend, but taking its default type here
 	// keeps a leak from silently becoming a zero of the wrong width.
@@ -185,7 +192,7 @@ llvm_type :: proc(e: ^Emitter, type: Type_Id) -> string {
 	case .Void:
 		return "void"
 	case .Bool:
-		// `i1` everywhere; LLVM stores it in one byte.
+		// As a value; storage holds a byte (`stored_llvm`).
 		return "i1"
 	case .Int, .Enum, .Allocator_Error:
 		return fmt.aprintf("i%d", type_bits(e.c, under))
@@ -216,12 +223,12 @@ llvm_type :: proc(e: ^Emitter, type: Type_Id) -> string {
 		// exactly as the two slice capabilities do.
 		return CONTAINER_TYPE
 	case .Array:
-		return fmt.aprintf("[%d x %s]", info.count, llvm_type(e, info.element))
+		return fmt.aprintf("[%d x %s]", info.count, llvm_stored_type(e, info.element))
 	case .Simd:
 		// design.md "SIMD vectors": `Simd(T, N)` lowers to LLVM's own `<N x T>`,
 		// which is where the lane-wise operators and the vector alignment rule
 		// both come from.
-		return fmt.aprintf("<%d x %s>", info.count, simd_lane_llvm_type(e, info))
+		return fmt.aprintf("<%d x %s>", info.count, llvm_stored_type(e, info.element))
 	case .Struct, .Union, .Dyn, .Slice:
 		// A two-word erased view or slice is an ordinary aggregate to the backend.
 		return struct_name(e, under)
@@ -234,16 +241,6 @@ llvm_type :: proc(e: ^Emitter, type: Type_Id) -> string {
 		backend_fail(e, fmt.aprintf("`%s` has no backend representation", type_name(e.c, type)))
 	}
 	return "i64"
-}
-
-// A vector lane's backend type. It is the element's own spelling except for a
-// lane mask: design.md gives `Simd(bool, N)` one byte per lane, while a scalar
-// `bool` is `i1`.
-simd_lane_llvm_type :: proc(e: ^Emitter, info: ^Type_Info) -> string {
-	if info.kind == .Simd && simd_is_mask(e, info) {
-		return "i8"
-	}
-	return llvm_type(e, info.element)
 }
 
 // Overloaded intrinsics are mangled by bit width, so `double` is `f64`.
@@ -260,7 +257,7 @@ intrinsic_type_suffix :: proc(llvm: string) -> string {
 // count before its lane's.
 intrinsic_suffix_of :: proc(e: ^Emitter, type: Type_Id) -> string {
 	if info := underlying_info(e.c, type); info != nil && info.kind == .Simd {
-		return fmt.aprintf("v%d%s", info.count, intrinsic_type_suffix(simd_lane_llvm_type(e, info)))
+		return fmt.aprintf("v%d%s", info.count, intrinsic_type_suffix(llvm_stored_type(e, info.element)))
 	}
 	return intrinsic_type_suffix(llvm_type(e, type))
 }

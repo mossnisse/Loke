@@ -1,6 +1,6 @@
 package main;
 
-// Cleanup lowering (m5a-plan step 4). The hidden `i1` exists only where the CFG
+// Cleanup lowering (m5a-plan step 4). The hidden flag exists only where the CFG
 // left a slot conditional: `definite` drops both locals unconditionally with no
 // flag at all, while `conditional` keeps one for the local a branch may drop.
 

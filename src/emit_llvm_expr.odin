@@ -979,10 +979,8 @@ emit_transmute :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 		copy_bytes(e, slot, from, type_size(e.c, as_type))
 		return slot
 	}
-	// A `bool` is `i1` in registers but a byte in memory, so it crosses as `i8`.
-	from_bool, to_bool := underlying_kind(e.c, source) == .Bool, underlying_kind(e.c, as_type) == .Bool
-	from := from_bool ? "i8" : llvm_type(e, source)
-	to := to_bool ? "i8" : llvm_type(e, as_type)
+	// A `bool` crosses as the byte storage holds it as.
+	from, to := llvm_stored_type(e, source), llvm_stored_type(e, as_type)
 	convert := register_cast(from, to)
 	result: string
 	if convert == "" && place {
@@ -995,10 +993,7 @@ emit_transmute :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 		}
 		result = load(e, to, address, align < type_align(e.c, as_type) ? fmt.aprintf(", align %d", align) : "")
 	} else {
-		value := emit_expr(e, operand)
-		if from_bool {
-			value = emit_value(e, "zext i1 %s to i8", value)
-		}
+		value := to_stored(e, llvm_type(e, source), emit_expr(e, operand))
 		switch {
 		case from == to:
 			result = value
@@ -1011,12 +1006,9 @@ emit_transmute :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 			result = load(e, to, slot)
 		}
 	}
-	if to_bool {
-		// Bit 0 is the `bool`; a valid pattern is the caller's obligation
-		// (design.md "Invalid representations").
-		return emit_value(e, "trunc i8 %s to i1", result)
-	}
-	return result
+	// A `bool` is bit 0 of its byte; a valid pattern is the caller's obligation
+	// (design.md "Invalid representations").
+	return from_stored(e, llvm_type(e, as_type), result)
 }
 
 // Whether a `transmute` reads `operand` where it is: a place it does not

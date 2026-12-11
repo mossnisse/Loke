@@ -46,6 +46,11 @@ checklist.
   parameter of that size already was, rather than copied into the callee's frame, which is a
   copy smaller for it. Moving a 4,824-byte record down 20 levels of recursion 100,000 times
   takes 0.35 s at `-opt=speed`, from 0.79 s.
+- A `bool` in a record, an array, or a variable is held as a byte the optimizer can follow, where
+  it was a one-bit value LLVM would not carry through a copy of the record around it. With
+  `Flags :: struct { count: int, on: bool, off: bool }`, a call that builds one with `off` false
+  and a callee that branches on `off` now fold to the branch taken at `-opt=speed`, as they did
+  for an integer field. Nothing changes in size, layout, or what foreign code sees.
 
 ### Fixed
 

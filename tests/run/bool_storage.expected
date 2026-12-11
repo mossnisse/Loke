@@ -1,0 +1,12 @@
+3 -3 true true false true
+true false true true 7
+2 [false, true, false, false, true]
+3 [true, false, true, true, false] true
+[true, false, true] 2 true false -2
+false false [true, true, false]
+8 true .none .some(false) .some(true)
+0 1 2 -9
+[true, false, false, true, false, false] 2 true false
+1 true 0
+false
+false

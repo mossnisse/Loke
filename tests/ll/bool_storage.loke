@@ -1,0 +1,35 @@
+package main;
+
+// compiler-architecture.md "LLVM and toolchain": a `bool` is `i1` as a value
+// and a byte in storage, whether a record field, an array element, a global, a
+// local, or a constant's member. LLVM forwards a byte store to the byte load
+// that a copy of the record becomes, and does not forward an `i1` store to it,
+// so with `i1` fields `pick(flags(n))` kept `off` in a stack slot.
+
+import "core:fmt";
+import "core:os";
+
+Flags :: struct { count: int, on: bool, off: bool }
+
+SWITCHES :: [?]bool{true, false, true};
+DEFAULT :: Flags{3, true, false};
+
+ready: bool = true;
+
+flags :: proc(n: int) -> Flags { return Flags{n, true, false}; }
+
+pick :: proc(f: Flags) -> int {
+	if (f.off) { return -f.count; }
+	return f.count;
+}
+
+main :: proc() {
+	n := os.args.len();
+	seen: [4]bool = {};
+	seen[n] = ready;
+	f := flags(n);
+	f.on = seen[0];
+	local := n > 0;
+	d := DEFAULT;
+	fmt.println(pick(f), f.on, seen[1], SWITCHES[n], local, d.on);
+}

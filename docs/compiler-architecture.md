@@ -1549,6 +1549,18 @@ Preserve these lowering rules:
   width, and code built at `-opt=none` that copies many small values runs up
   to 10% slower for it. `aggregate_copies_and_zeroes_move_bytes` guards the
   lowering.
+- A `bool`, and a flag of the compiler's own, is `i1` as a value and `i8` in
+  storage: a record field, an array element, a vector lane, a global, a slot,
+  and a member of a constant, as clang holds a C `_Bool`. LLVM gives an `i1`
+  a byte of its own, but once a copy of the record around it has become a byte
+  load, it does not forward an `i1` store to that load, so a `bool` field
+  stayed in a stack slot where an integer field folded. `llvm_type` spells the
+  value and `llvm_stored_type` the storage; `load`, `store`, `store_scalar`,
+  `insert`, and `extract` with its `member` convert between them
+  (`to_stored`, `from_stored`), so write no `i1` into an aggregate type, an
+  `alloca`, or a `store` by hand. A load carries `!range`, since a `bool` byte
+  is 0 or 1 ([Invalid representations](design.md#invalid-representations)).
+  `tests/ll/bool_storage.loke` guards the shapes.
 - Fixed-array clone failures drop the built prefix in reverse order with a loop,
   keeping cleanup IR linear. `fixed_array_clone_ir_grows_linearly` guards this.
 - Debug locations follow statements, conditions, and switch subjects. Each

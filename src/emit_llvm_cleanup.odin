@@ -464,7 +464,7 @@ conditional_flag :: proc(e: ^Emitter) -> string {
 	}
 	flag := fmt.aprintf("%%made%d", next_id(e))
 	alloca_named(e, flag, "i1")
-	append(&e.prologue, fmt.aprintf("  store i1 false, ptr %s", flag))
+	append(&e.prologue, fmt.aprintf("  store i8 0, ptr %s", flag))
 	store_scalar(e, "i1", "true", flag)
 	return flag
 }
@@ -597,7 +597,7 @@ register_implicit_drop :: proc(e: ^Emitter, symbol_id: Symbol_Id, live := true) 
 	}
 	flag := drop_flag_of(e, symbol_id)
 	if flag != "" {
-		fmt.sbprintfln(&e.b, "  store i1 %v, ptr %s", live, flag)
+		store_scalar(e, "i1", live ? "true" : "false", flag)
 	}
 	if !sym.drop_at_exit && !sym.drop_on_unwind || len(e.cleanups) == 0 {
 		return

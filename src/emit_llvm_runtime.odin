@@ -375,10 +375,10 @@ emit_global :: proc(e: ^Emitter, d: ^Decl) {
 @(private = "file")
 emit_var_global :: proc(e: ^Emitter, name: string, symbol_id: Symbol_Id, d: ^Decl, position: int) {
 	sym := symbol_of(e.c, symbol_id)
-	value_type, value, align := llvm_type(e, sym.type), "", ""
+	value_type, value, align := llvm_stored_type(e, sym.type), "", ""
 	if initial, constant := binding_initial_const(e.c, d, position); constant {
 		e.thread_local_initializer = sym.duration == .Thread_Local
-		value_type, value, align, _ = global_initializer(e, initial, sym.type)
+		value_type, value, align = global_initializer(e, initial, sym.type)
 		e.thread_local_initializer = false
 		claim_thread_local_pointers(e, name)
 	} else {
@@ -387,7 +387,7 @@ emit_var_global :: proc(e: ^Emitter, name: string, symbol_id: Symbol_Id, d: ^Dec
 			backend_fail(e, "a global type was not gated by the checker")
 			return
 		}
-		value = zero
+		value = to_stored(e, llvm_type(e, sym.type), zero)
 	}
 	qualifier := sym.duration == .Thread_Local ? "thread_local " : ""
 	debug_mark_global(e, symbol_id)
@@ -403,7 +403,7 @@ emit_materialized_constants :: proc(e: ^Emitter) {
 	for entry, index in e.c.materialized_order {
 		name := claim_name(e, fmt.aprintf("@.const.%s.%d", identifier_text(e.c, symbol_of(e.c, entry.key.symbol).name), index))
 		e.materialized_names[entry] = name
-		value_type, value, align, _ := global_initializer(e, entry.value, entry.type)
+		value_type, value, align := global_initializer(e, entry.value, entry.type)
 		fmt.sbprintfln(&e.b, "%s = private constant %s %s%s", name, value_type, value, align)
 	}
 	fmt.sbprintln(&e.b, "")

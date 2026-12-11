@@ -33,13 +33,10 @@ atomic_rmw_opcode :: proc(kind: Builtin_Kind) -> string {
 // union's storage head.
 @(private = "file")
 atomic_storage_llvm :: proc(e: ^Emitter, type: Type_Id) -> string {
-	#partial switch underlying_kind(e.c, type) {
-	case .Bool:
-		return "i8"
-	case .Union:
+	if underlying_kind(e.c, type) == .Union {
 		return union_head_type(union_members(union_layout(e.c, type)).head)
 	}
-	return llvm_type(e, type)
+	return llvm_stored_type(e, type)
 }
 
 emit_atomic_declarations :: proc(e: ^Emitter) {
@@ -77,27 +74,19 @@ emit_atomic_builtin :: proc(e: ^Emitter, v: ^Expr_Call, kind: Builtin_Kind, as_t
 
 @(private = "file")
 atomic_to_storage :: proc(e: ^Emitter, type: Type_Id, value: string) -> string {
-	kind := underlying_kind(e.c, type)
-	if kind == .Bool {
-		return emit_value(e, "zext i1 %s to i8", value)
-	}
 	// A one-word `Option` is its address word.
-	if kind == .Union {
+	if underlying_kind(e.c, type) == .Union {
 		return extract(e, llvm_type(e, type), value, 0)
 	}
-	return value
+	return to_stored(e, llvm_type(e, type), value)
 }
 
 @(private = "file")
 atomic_from_storage :: proc(e: ^Emitter, type: Type_Id, storage: string, value: string) -> string {
-	kind := underlying_kind(e.c, type)
-	if kind == .Bool {
-		return icmp_zero(e, "i8", value, equal = false)
-	}
-	if kind == .Union {
+	if underlying_kind(e.c, type) == .Union {
 		return insert(e, llvm_type(e, type), "undef", storage, value, 0)
 	}
-	return value
+	return from_stored(e, llvm_type(e, type), value)
 }
 
 @(private = "file")

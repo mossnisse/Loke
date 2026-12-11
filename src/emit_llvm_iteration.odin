@@ -28,7 +28,7 @@ emit_range_membership :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
 	storage := llvm_type(e, range)
 	low := extract(e, storage, value, RANGE_LOW)
 	high := extract(e, storage, value, RANGE_HIGH)
-	closed := extract(e, storage, value, RANGE_CLOSED)
+	closed := extract(e, storage, value, RANGE_CLOSED, "i1")
 	above := emit_compare(e, .Lt_Eq, element, low, x)
 	below := emit_compare(e, .Lt, element, x, high)
 	at := emit_compare(e, .Eq_Eq, element, x, high)
@@ -419,7 +419,7 @@ emit_range_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 		value := emit_expr(e, s.iterable)
 		low = extract(e, range_type, value, RANGE_LOW)
 		high = extract(e, range_type, value, RANGE_HIGH)
-		closed = extract(e, range_type, value, RANGE_CLOSED)
+		closed = extract(e, range_type, value, RANGE_CLOSED, "i1")
 	}
 	// A nonempty open range has `high > low`, so `high - 1` does not wrap.
 	open_last := emit_value(e, "sub %s %s, 1", element, high)
@@ -697,7 +697,7 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		element := llvm_type(e, type_of(e.c, symbol.params[0]).element)
 		low := extract(e, source, self, RANGE_LOW)
 		high := extract(e, source, self, RANGE_HIGH)
-		closed := extract(e, source, self, RANGE_CLOSED)
+		closed := extract(e, source, self, RANGE_CLOSED, "i1")
 		current, bound := reversed ? high : low, reversed ? low : high
 		step1 := insert(e, iterator, "undef", element, current, ITER_RANGE_CURRENT)
 		step2 := insert(e, iterator, step1, element, bound, ITER_RANGE_HIGH)

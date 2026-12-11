@@ -637,15 +637,54 @@ numbered_name :: proc(prefix, separator: string, id: int) -> string {
 
 // Common instructions, each naming its own result. Types are LLVM text.
 
+// A `bool`, and a flag of the compiler's own, is `i1` as a value and a byte in
+// storage: a member of an aggregate, an array element, or a slot. Clang does the
+// same for C. LLVM gives an `i1` its own byte, but will not forward a store of
+// one to the byte load that a copy of the record around it becomes, so a `bool`
+// field would stay in memory where an integer field folds. `load`, `store`,
+// `insert`, and `extract` convert, so only what spells storage names the byte.
+
+// The LLVM type storage holds a value of the first-class type `llvm` as.
 @(private)
-extract :: proc(e: ^Emitter, aggregate: string, value: string, index: int) -> string {
-	return emit_value(e, "extractvalue %s %s, %d", aggregate, value, index)
+stored_llvm :: proc(llvm: string) -> string {
+	return llvm == "i1" ? "i8" : llvm
+}
+
+// `value`, of the first-class type `llvm`, as storage holds it.
+@(private)
+to_stored :: proc(e: ^Emitter, llvm, value: string) -> string {
+	if llvm != "i1" {
+		return value
+	}
+	switch value {
+	case "true":
+		return "1"
+	case "false":
+		return "0"
+	}
+	// Any other constant, `zeroinitializer` or `undef`, is spelled alike for both.
+	return value[0] == '%' ? emit_value(e, "zext i1 %s to i8", value) : value
+}
+
+// The inverse: `value`, read from storage, as the first-class type `llvm`.
+@(private)
+from_stored :: proc(e: ^Emitter, llvm, value: string) -> string {
+	return llvm == "i1" ? emit_value(e, "trunc i8 %s to i1", value) : value
+}
+
+// Member `index` of `value`; `member` is its first-class type when that differs
+// from what the aggregate holds it as (`stored_llvm`).
+@(private)
+extract :: proc(e: ^Emitter, aggregate: string, value: string, index: int, member := "") -> string {
+	return from_stored(e, member, emit_value(e, "extractvalue %s %s, %d", aggregate, value, index))
 }
 
 // `into` is "undef" for the first field of a fresh aggregate.
 @(private)
 insert :: proc(e: ^Emitter, aggregate, into, field_type, value: string, index: int) -> string {
-	return emit_value(e, "insertvalue %s %s, %s %s, %d", aggregate, into, field_type, value, index)
+	return emit_value(
+		e, "insertvalue %s %s, %s %s, %d", aggregate, into, stored_llvm(field_type), to_stored(e, field_type, value), index,
+	)
 }
 
 // Makes `b` the builder lines are written to, forgetting the newest `load`:
@@ -659,7 +698,9 @@ use_builder :: proc(e: ^Emitter, b: strings.Builder) {
 // A naturally aligned load; an under-aligned place needs `, align N` as `align`.
 @(private)
 load :: proc(e: ^Emitter, type: string, address: string, align := "") -> string {
-	value := emit_value(e, "load %s, ptr %s%s", type, address, align)
+	// design.md "Invalid representations": a `bool` byte is 0 or 1.
+	range := type == "i1" ? ", !range !{i8 0, i8 2}" : ""
+	value := from_stored(e, type, emit_value(e, "load %s, ptr %s%s%s", stored_llvm(type), address, align, range))
 	e.loaded = {value, address, len(e.b.buf)}
 	return value
 }
@@ -673,13 +714,13 @@ alloca :: proc(e: ^Emitter, type: string) -> string {
 
 @(private)
 alloca_named :: proc(e: ^Emitter, name, type: string) {
-	append(&e.prologue, fmt.aprintf("  %s = alloca %s", name, type))
+	append(&e.prologue, fmt.aprintf("  %s = alloca %s", name, stored_llvm(type)))
 }
 
 // Runtime-sized, so it stays where its count exists.
 @(private)
 alloca_count :: proc(e: ^Emitter, name, type, count: string) {
-	fmt.sbprintfln(&e.b, "  %s = alloca %s, i64 %s", name, type, count)
+	fmt.sbprintfln(&e.b, "  %s = alloca %s, i64 %s", name, stored_llvm(type), count)
 }
 
 // The address `format`, a `getelementptr`, spells. Computing it writes nothing,
@@ -737,7 +778,7 @@ element_address :: proc(e: ^Emitter, owner: Type_Id, base: string, index: int) -
 // The address of element `index`, an i64 operand.
 @(private)
 gep_at :: proc(e: ^Emitter, element: string, address: string, index: string) -> string {
-	out := emit_gep(e, "getelementptr inbounds %s, ptr %s, i64 %s", element, address, index)
+	out := emit_gep(e, "getelementptr inbounds %s, ptr %s, i64 %s", stored_llvm(element), address, index)
 	// An element of under-aligned storage, such as an array in a packed struct,
 	// is as unaligned as the storage.
 	if align, known := e.place_align[address]; known {
