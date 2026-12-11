@@ -1,0 +1,182 @@
+// design.md "Minimum provenance precision": a carrier more than four
+// projection steps down shares a path with every carrier below the cut, as the
+// elements of an array of nine share one, and lost precision removes no
+// capability check. So by design.md "Weakening and reborrows" a mutable carrier
+// stored there is a reborrow of the one it was copied from, and a copy out of
+// there a reborrow of the stored one, however it got in or out: a literal, a
+// store into the place or through a pointer to it, a whole copy, what a call
+// leaves of a `stored` argument, and what a call is handed or returns.
+package main;
+
+Node :: struct { value: int }
+L5 :: struct { n: ^mut Node }
+L4 :: struct { e: L5 }
+L3 :: struct { d: L4 }
+L2 :: struct { c: L3 }
+L1 :: struct { b: L2 }
+Inner :: struct { m: ^mut Node }
+D5 :: struct { p: ^mut Inner }
+D4 :: struct { e: D5 }
+D3 :: struct { d: D4 }
+D2 :: struct { c: D3 }
+D1 :: struct { b: D2 }
+Nine :: struct { p: [9]^mut Node }
+
+keep :: proc(p: inout L1, @(escape=stored) n: ^mut Node) { p.b.c.d.e.n = n; }
+keep_through :: proc(p: ^mut L1, @(escape=stored) n: ^mut Node) { p^.b.c.d.e.n = n; }
+take :: proc(c: L1) -> ^mut Node { return c.b.c.d.e.n; }
+use_reached :: proc(c: D1) { c.b.c.d.e.p^.m^.value = 9; }
+first :: proc(c: Nine) -> ^mut Node { return c.p[0]; }
+take_record :: proc(c: L1) -> L5 { return c.b.c.d.e; }
+
+// Out of a literal.
+literal_copy_out :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	h := c.b.c.d.e.n;
+	r^.value = 1;
+	h^.value = 2;
+}
+
+// A read-only copy out still suspends writes.
+read_only_copy_out :: proc(r: ^mut Node) -> int {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	h: ^Node = c.b.c.d.e.n;
+	r^.value = 1;
+	return h^.value;
+}
+
+// Stored into the place.
+store_into_place :: proc(r: ^mut Node) {
+	a := Node{1};
+	c := L1{L2{L3{L4{L5{&mut a}}}}};
+	c.b.c.d.e.n = r;
+	h := c.b.c.d.e.n;
+	r^.value = 1;
+	h^.value = 2;
+}
+
+// The stored copy itself is used by reading through it.
+stored_copy :: proc(r: ^mut Node) {
+	a := Node{1};
+	c := L1{L2{L3{L4{L5{&mut a}}}}};
+	c.b.c.d.e.n = r;
+	r^.value = 1;
+	c.b.c.d.e.n^.value = 2;
+}
+
+// The whole value copied.
+whole_copy :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	d := c;
+	r^.value = 1;
+	d.b.c.d.e.n^.value = 2;
+}
+
+// Two copies out are two mutable views of one node.
+two_copies_out :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	g := c.b.c.d.e.n;
+	h := c.b.c.d.e.n;
+	g^.value = 1;
+	h^.value = 2;
+}
+
+// Stored through a pointer to a local.
+through_local_pointer :: proc(r: ^mut Node) {
+	a := Node{1};
+	c := L1{L2{L3{L4{L5{&mut a}}}}};
+	p := &mut c;
+	p^.b.c.d.e.n = r;
+	h := p^.b.c.d.e.n;
+	r^.value = 1;
+	h^.value = 2;
+}
+
+// The whole value stored through a pointer.
+whole_through_pointer :: proc(r: ^mut Node) {
+	a := Node{1};
+	c := L1{L2{L3{L4{L5{&mut a}}}}};
+	p := &mut c;
+	p^ = L1{L2{L3{L4{L5{r}}}}};
+	r^.value = 1;
+	p^.b.c.d.e.n^.value = 2;
+}
+
+// Stored through a parameter.
+through_parameter :: proc(p: ^mut L1, @(escape=stored) r: ^mut Node) {
+	p^.b.c.d.e.n = r;
+	h := p^.b.c.d.e.n;
+	r^.value = 1;
+	h^.value = 2;
+}
+
+// Left by a call in an `inout` place.
+retained_in_place :: proc(@(escape=stored) r: ^mut Node) {
+	a := Node{1};
+	c := L1{L2{L3{L4{L5{&mut a}}}}};
+	keep(inout c, r);
+	h := c.b.c.d.e.n;
+	r^.value = 1;
+	h^.value = 2;
+}
+
+// Left by a call through a pointer.
+retained_through_pointer :: proc(@(escape=stored) r: ^mut Node) {
+	a := Node{1};
+	c := L1{L2{L3{L4{L5{&mut a}}}}};
+	keep_through(&mut c, r);
+	r^.value = 1;
+	c.b.c.d.e.n^.value = 2;
+}
+
+// Returned by a call given the value.
+result_of_value :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	h := take(c);
+	r^.value = 1;
+	h^.value = 2;
+}
+
+// Returned inside a record.
+result_record :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	h := take_record(c);
+	r^.value = 1;
+	h.n^.value = 2;
+}
+
+// The stored carrier is used while what a call returned from it is.
+result_then_place :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	h := take(c);
+	c.b.c.d.e.n^.value = 1;
+	h^.value = 2;
+}
+
+// Loaded whole through a pointer.
+whole_loaded :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	p := &c;
+	d := p^;
+	r^.value = 1;
+	d.b.c.d.e.n^.value = 2;
+}
+
+// A call handed the value uses what its carriers reach.
+handed_to_a_call :: proc(q: ^mut Inner) {
+	c := D1{D2{D3{D4{D5{q}}}}};
+	g := c.b.c.d.e.p^.m;
+	use_reached(c);
+	g^.value = 1;
+}
+
+// Nine elements share a path, which the result contract says the result may hold.
+merged_elements :: proc(r: ^mut Node) {
+	a := [8]Node{};
+	c := Nine{[9]^mut Node{r, &mut a[0], &mut a[1], &mut a[2], &mut a[3], &mut a[4], &mut a[5], &mut a[6], &mut a[7]}};
+	h := first(c);
+	r^.value = 1;
+	h^.value = 2;
+}
+
+main :: proc() {}

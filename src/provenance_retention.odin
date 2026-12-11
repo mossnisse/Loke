@@ -511,24 +511,21 @@ prov_link_retained :: proc(graph: ^Flow_Graph, event: Prov_Event, retained: Prov
 				return
 			}
 			candidate := graph.prov_slots[into]
-			type := candidate.content_type
+			held := prov_held_in(graph, into)
 			if candidate.symbol != INVALID_SYMBOL {
 				sym := symbol_of(c, candidate.symbol)
-				if sym == nil || sym.kind == .Parameter && sym.immutable {
+				if sym == nil || sym.kind == .Parameter && sym.immutable || !held.carrier {
 					return
 				}
-				if type == INVALID_TYPE && len(candidate.path) == 0 {
-					type = sym.type
-				}
-				if !type_is_carrier(c, type) || type_is_region_provider(c, type) {
-					return
-				}
-			} else if candidate.kind == .Temporary || type != INVALID_TYPE && type_is_region_provider(c, type) {
+			} else if candidate.kind == .Temporary {
 				return
 			}
-			held := type == INVALID_TYPE ? candidate.caller_mutable : carrier_is_mutable(c, type)
+			if type_is_region_provider(c, held.type) {
+				return
+			}
 			prov_add_reborrow(graph, Prov_Reborrow {
-				source = source, derived = into, span = span, mutable = mutable && held, passes_on = passes_on, pending = pending,
+				source = source, derived = into, span = span, mutable = mutable && (held.mutable || candidate.caller_mutable),
+				passes_on = passes_on, pending = pending,
 			})
 		}
 		for into in landed {

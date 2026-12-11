@@ -776,10 +776,10 @@ package_paths_handle_root_collections_and_trailing_slashes :: proc(t: ^testing.T
 	_, under = path_under("C:/lib", "C:/library")
 	testing.expect(t, !under, "a name the root's only starts is not below it")
 	when PATHS_FOLD_CASE {
-		// `I` with a dot above is two bytes and folds to `i`, which is one.
-		rest, under = path_under("C:/\u0130", "C:/i/dep")
+		// `a` with a stroke is three bytes in lowercase and two in uppercase.
+		rest, under = path_under("C:/\u2c65", "C:/\u023a/dep")
 		testing.expect(t, under && rest == "dep", "a folded character of another length lost the match")
-		rest, under = path_under("C:/i", "C:/\u0130/dep")
+		rest, under = path_under("C:/\u023a", "C:/\u2c65/dep")
 		testing.expect(t, under && rest == "dep", "a folded character of another length lost the match")
 	}
 }
@@ -1018,6 +1018,26 @@ path_spellings_have_one_identity :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, same_spelling("Util", "util") == PATHS_FOLD_CASE)
+}
+
+// The names a Windows volume folds are its own, not a Unicode case mapping's.
+// An NTFS directory held each pair of `apart` as two files and each pair of
+// `alike` as one (2026-12-11), and lowercasing gave every pair of `apart` one
+// key.
+@(test)
+path_spellings_fold_as_the_volume_does :: proc(t: ^testing.T) {
+	// An ASCII path's key stays readable.
+	testing.expect_value(t, dir_key("C:/Code/Loke") == "c:/code/loke", PATHS_FOLD_CASE)
+	when PATHS_FOLD_CASE {
+		apart := [][2]string{{"İ", "i"}, {"ǅ", "Ǆ"}, {"ẞ", "ß"}, {"σ", "ς"}, {"\u212a", "k"}, {"𐐀", "𐐨"}, {"ı", "I"}, {"ſ", "s"}}
+		alike := [][2]string{{"Å", "å"}, {"Σ", "σ"}, {"Ж", "ж"}, {"Ǆ", "ǆ"}, {"C:/Ünï/Lib", "c:/üNÏ/lib"}}
+		for pair in apart {
+			testing.expectf(t, !same_spelling(pair[0], pair[1]), "%q and %q are one spelling", pair[0], pair[1])
+		}
+		for pair in alike {
+			testing.expectf(t, same_spelling(pair[0], pair[1]), "%q and %q are two spellings", pair[0], pair[1])
+		}
+	}
 }
 
 // A search of PATH passes over what the host would not run, which would

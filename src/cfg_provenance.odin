@@ -219,7 +219,7 @@ prov_composite_content :: proc(graph: ^Flow_Graph, v: ^Expr_Composite, content: 
 		}
 		lent := type_carries_borrow(graph.k.c, element_type).mutable
 		if lent {
-			prov_use_copied(graph, loans, element_type, expr_span(element.value), true)
+			prov_use_copied(graph, loans, prov_held_as(graph.k.c, element_type), expr_span(element.value), true)
 			loans = prov_lend_carrier(graph, loans, held[:], expr_span(element.value))
 		}
 		// design.md "Evaluation order": a later element may write what this one
@@ -460,6 +460,7 @@ prov_content_entry :: proc(symbol: Symbol_Id, path: Carrier_Path, shape: Type_Id
 	entry.content_type = path.truncated ? INVALID_TYPE : path.type
 	entry.content_shape = shape
 	entry.content_truncated = path.truncated
+	entry.content_mutable = path.truncated && path.mutable
 	entry.precision = path.precision
 	return entry
 }
@@ -845,16 +846,13 @@ prov_define_one_content :: proc(
 	reborrows := true, replaces_read := false,
 ) {
 	entry := graph.prov_slots[slot]
-	type := entry.content_type
-	if type == INVALID_TYPE && entry.content_shape == INVALID_TYPE {
-		if sym := symbol_of(graph.k.c, entry.symbol); sym != nil { type = sym.type }
-	}
+	type := slot_carrier_type(graph, slot)
 	if !copies {
 		graph.lent_aliases[slot] = sources
 	} else if reborrows {
 		// A value read below the place it replaces was used by that read
 		// (`prov_publish_store`).
-		prov_reborrow(graph, sources, type, slot, span, copies = !replaces_read)
+		prov_reborrow(graph, sources, prov_held_in(graph, slot), slot, span, copies = !replaces_read)
 	}
 	prov_emit(graph, Prov_Event{kind = .Def, slot = slot, loan = NO_LOAN, sources = sources, span = span, precision = precision, replaces_read = replaces_read})
 	if traversal, traversed := graph.traversals[entry.symbol]; traversed {
@@ -1120,6 +1118,7 @@ prov_temp_slot_at :: proc(graph: ^Flow_Graph, slot: int) -> int {
 	entry.content_type = source.content_type
 	entry.content_shape = source.content_shape
 	entry.content_truncated = source.content_truncated
+	entry.content_mutable = source.content_mutable
 	entry.precision = source.precision
 	return held
 }

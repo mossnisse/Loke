@@ -123,24 +123,6 @@ implicit call reborrows to analyze. Do not adopt those changes solely to work
 around the current implementation. Revisit them only with concrete examples and
 a demonstrably smaller set of semantic rules.
 
-## Compiler review findings not yet acted on (2026-11-09)
-
-The 2026-11-09 compiler code review found this (its report,
-`compiler-code-review-2026-11-09.md`, is now only in git history), and it has
-no probe program that shows a wrong result. It needs a decision or a
-reproduction before a change.
-
-- **Which type a slot holds** (group 4). Four places fall back differently
-  when a carrier slot records no content type: `slot_carrier_type` in
-  `borrow.odin` takes the symbol's type only for the bare slot of a
-  symbol, `prov_define_one_content` for any slot of an unshaped symbol,
-  `prov_slot_is_mutable_carrier` for any named slot, and the link filter in
-  `prov_link_retained` for one at the symbol's root. The two link filters in
-  `provenance_retention.odin` also differ for a named slot of unknown type:
-  `prov_link_copied_carriers` keeps it and `prov_link_retained` skips it. One
-  rule would remove the differences, but each is a precision choice that needs
-  a probe program before it changes.
-
 ## LLVM source review follow-ups
 
 - **Returning a large value.** A result over 128 bytes is written through a
@@ -158,30 +140,6 @@ reproduction before a change.
   live. Passing `x` as the callee's result needs the unwind never to read `x`
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
-
-## Compiler source review follow-ups
-
-- **A Windows path key folds a few names the volume keeps apart.** The key
-  lowercases each character, and a spelling is compared by its key. An NTFS
-  volume compares by its own uppercase table, which this differs from for a
-  handful of characters: asked for each pair in one directory, it held `İ`
-  (U+0130) and `i`, `ǅ` (U+01C5) and `Ǆ` (U+01C4), and `ẞ` (U+1E9E) and `ß` as
-  two files each, and the key gives each pair one. Two such directories would
-  be one package. `σ` and `ς`, which the review found compared alike and keyed
-  apart, the volume keeps apart, as the key does. Agreeing everywhere needs
-  the volume's own table, or the system's ordinal comparison for a key.
-  [Key and comparison](../src/paths.odin#L130),
-  [review](source-reviews/paths.md#windows-spelling-comparison-disagrees-with-identity-keys)
-
-## Procedure call review follow-ups
-
-- **Bind a large `move` parameter to the incoming slot.** A large immutable
-  `value: T` parameter now reads its caller's storage in place. A large
-  `move` parameter still copies into a slot of its own, which the callee
-  drops. Binding it in place needs the caller's handoff temporary to outlive
-  the callee's drop, and the callee must not need to write it.
-  [Parameter binding](../src/emit_llvm.odin#L496),
-  [parameter semantics](design.md#parameter-semantics-and-abi-lowering)
 
 ## Package and import versioning
 
@@ -384,23 +342,6 @@ generation is eventually required, it should preserve lexical name resolution,
 hygiene, incremental compilation, and readable diagnostics rather than exposing
 an untyped token macro system by default.
 
-## Recoverable panics
-
-Loke makes a panic unrecoverable: unwinding runs `defer`s and managed `drop`s
-for cleanup, but there is no `recover`, `try`, or catch construct that lets Loke
-code observe or resume from one. The [panic
-semantics](design.md#panics-and-unwinding) are otherwise fully defined,
-including the two build-selected strategies.
-
-The open question is whether a later version should add a bounded recovery
-mechanism (a per-thread catch at a task or request boundary, say) without
-reintroducing general exceptions. The appeal is server code that wants to fail
-one request rather than the process; the cost is a second control-flow path that
-every `drop` hook and `defer` would have to be correct under, and the temptation
-to use it as ordinary error handling in place of
-[`or_return`](design.md#or_return-operator). Nothing in
-[design.md](design.md) requires it.
-
 ## Open questions in `core:math`
 
 ### Deterministic math functions
@@ -519,9 +460,9 @@ Open:
   metadata.
 - The metadata turns a borrow the checker wrongly accepts into undefined
   behavior that the optimizer exploits. [known-gaps.md](known-gaps.md#gaps)
-  listed no borrow-checker gap on 2026-11-11, but several were found and
-  closed in the ten days before, so it would be emitted behind an option until
-  "none known" has held for a while.
+  lists one borrow-checker gap, found on 2026-12-11 with two that were closed,
+  as several were in early November, so it would be emitted behind an option
+  until "none known" has held for a while.
 
 ## Open questions from the linear algebra spike
 

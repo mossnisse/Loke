@@ -1,0 +1,51 @@
+L0641
+@36:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@44:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@54:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@63:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@71:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@79:7
+`c` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@91:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@101:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@109:2
+`r` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@119:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@128:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@136:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@144:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@152:2
+`c` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@161:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@169:14
+`q` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@178:2
+`r` cannot be used here: a mutable reborrow of it that may cover this place is still in use

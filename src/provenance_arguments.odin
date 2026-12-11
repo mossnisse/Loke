@@ -546,17 +546,28 @@ prov_take_reserved_argument :: proc(graph: ^Flow_Graph, argument: Expr, reserved
 @(private = "file")
 prov_use_reached :: proc(graph: ^Flow_Graph, slots: []int, parameter: Type_Id, span: Span, copy := false) -> int {
 	c := graph.k.c
-	info := underlying_info(c, parameter)
-	if len(slots) == 0 || info == nil || !type_is_carrier(c, parameter) || type_is_region_provider(c, parameter) ||
-	   !type_carries_borrow(c, info.element).mutable {
+	if !prov_carrier_reaches_mutable(c, parameter) {
+		return -1
+	}
+	return prov_load_reached(graph, slots, span, reads_only = copy && !carrier_is_mutable(c, parameter))
+}
+
+// Whether a mutable carrier may be stored where a carrier of `type` points.
+@(private = "file")
+prov_carrier_reaches_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	info := underlying_info(c, type)
+	return info != nil && type_is_carrier(c, type) && !type_is_region_provider(c, type) && type_carries_borrow(c, info.element).mutable
+}
+
+// One load of all that the carriers in `slots` reach, into a slot of its own.
+@(private = "file")
+prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_only: bool) -> int {
+	if len(slots) == 0 {
 		return -1
 	}
 	graph.has_content_load = true
 	slot := prov_temp_slot(graph)
-	prov_emit(graph, Prov_Event {
-		kind = .Load, slot = slot, into = slots, load = .Deep, span = span,
-		reads_only = copy && !carrier_is_mutable(c, parameter),
-	})
+	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = slots, load = .Deep, span = span, reads_only = reads_only})
 	return slot
 }
 
@@ -583,10 +594,11 @@ prov_use_reached_in_record :: proc(
 		held = prov_join(graph, held, prov_carrier_slots(graph, argument))
 	}
 	for slot in held {
-		type := slot_carrier_type(graph, slot)
-		info := underlying_info(c, type)
-		if graph.prov_slots[slot].borrow != nil || !type_is_carrier(c, type) || info == nil ||
-		   !type_carries_borrow(c, info.element).mutable {
+		// One standing for every carrier below its path may point at anything.
+		holds := prov_held_in(graph, slot)
+		info := underlying_info(c, holds.type)
+		if graph.prov_slots[slot].borrow != nil || !holds.carrier ||
+		   holds.type != INVALID_TYPE && (info == nil || !type_carries_borrow(c, info.element).mutable) {
 			continue
 		}
 		append(&carriers, slot)
@@ -657,7 +669,7 @@ prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, borrowed: []
 // and a `mutable` copy may write it. Only carriers read out of storage are copied:
 // a borrow taken here already accessed its place, as in `&mut other if flag else h`.
 @(private)
-prov_use_copied :: proc(graph: ^Flow_Graph, slots: []int, destination: Type_Id, span: Span, mutable: bool, into := -1) {
+prov_use_copied :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_Held, span: Span, mutable: bool, into := -1) {
 	copied := make([dynamic]int, 0, len(slots), graph.alloc)
 	// Those a `mutable` copy may write through.
 	written := make([dynamic]int, graph.alloc)
@@ -671,13 +683,26 @@ prov_use_copied :: proc(graph: ^Flow_Graph, slots: []int, destination: Type_Id, 
 			append(&written, slot)
 		}
 	}
-	reached := prov_use_reached(graph, copied[:], destination, span, copy = true)
+	reached := -1
+	if destination.type != INVALID_TYPE {
+		reached = prov_use_reached(graph, copied[:], destination.type, span, copy = true)
+	} else if destination.carrier {
+		// A destination of no one type holds each carrier as its source does.
+		deep := make([dynamic]int, 0, len(copied), graph.alloc)
+		for slot in copied {
+			source := prov_held_in(graph, slot)
+			if source.type == INVALID_TYPE ? source.carrier : prov_carrier_reaches_mutable(graph.k.c, source.type) {
+				append(&deep, slot)
+			}
+		}
+		reached = prov_load_reached(graph, deep[:], span, reads_only = !destination.mutable)
+	}
 	if len(written) > 0 {
 		prov_write_through(graph, written[:], nil, span, "mutable copy")
 		if reached >= 0 {
 			prov_write_through(graph, prov_one(graph, reached), nil, span, "mutable copy")
 		}
-	} else if type_is_carrier(graph.k.c, destination) {
+	} else if destination.carrier {
 		prov_read_through(graph, copied[:], nil, span)
 	}
 }

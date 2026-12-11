@@ -1,0 +1,86 @@
+// design.md "Parameter semantics and ABI lowering": a `move` parameter is the
+// callee's own value. A large one is bound to the storage the caller hands
+// over, so the callee's writes and its drop reach nothing the caller still
+// names: not a constant, a copy, the place copied from, or another argument.
+package main;
+
+import "core:fmt";
+
+@(move_only) Tracked :: struct { id: int, cells: [64]i64 }
+
+impl Tracked {
+	done :: hook(drop) proc(self: inout) { fmt.println("drop", self.id, self.cells[0]); }
+}
+
+Plain :: struct { cells: [64]i64 }
+
+ORIGIN :: Plain{};
+
+shared: Plain;
+
+make_tracked :: proc(id: int) -> Tracked { return Tracked{id = id}; }
+
+scribble :: proc(plain: move Plain) -> i64 {
+	plain.cells[0] += 100;
+	return plain.cells[0];
+}
+
+consume :: proc(tracked: move Tracked) {
+	tracked.cells[0] = 5;
+	fmt.println("consume", tracked.id);
+}
+
+pass :: proc(tracked: move Tracked) -> Tracked {
+	tracked.cells[0] += 1;
+	return tracked;
+}
+
+descend :: proc(tracked: move Tracked, depth: int) {
+	tracked.cells[0] = i64(depth);
+	if (depth > 0) {
+		descend(move(tracked), depth - 1);
+	}
+}
+
+both :: proc(first: move Plain, second: move Plain) -> i64 {
+	first.cells[0] += 1;
+	second.cells[0] += 2;
+	return first.cells[0] * 10 + second.cells[0];
+}
+
+// The storage copied from is written while the callee still holds its value.
+revive :: proc(plain: move Plain) -> i64 {
+	shared = Plain{};
+	shared.cells[0] = 7;
+	return plain.cells[0];
+}
+
+main :: proc() {
+	fmt.println(scribble(ORIGIN), scribble(ORIGIN), ORIGIN.cells[0]);
+
+	plain := Plain{};
+	plain.cells[0] = 1;
+	copy := plain.clone();
+	fmt.println(scribble(move(plain)), copy.cells[0]);
+	plain = copy.clone();
+	fmt.println(scribble(move(plain)), copy.cells[0]);
+
+	first, second := Plain{}, Plain{};
+	first.cells[0] = 1;
+	second.cells[0] = 2;
+	fmt.println(both(move(first), move(second)), both(copy.clone(), copy.clone()), copy.cells[0]);
+
+	shared.cells[0] = 3;
+	fmt.println(revive(shared.clone()), shared.cells[0]);
+
+	tracked := make_tracked(1);
+	consume(move(tracked));
+	consume(make_tracked(2));
+	back := pass(pass(make_tracked(3)));
+	fmt.println("back", back.id, back.cells[0]);
+	descend(make_tracked(4), 3);
+	foreach (id in 5 ..< 7) {
+		consume(make_tracked(id));
+	}
+	fmt.println("end");
+}

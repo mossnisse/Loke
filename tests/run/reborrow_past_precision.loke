@@ -1,0 +1,87 @@
+// design.md "Minimum provenance precision": a mutable carrier more than four
+// projection steps down is a reborrow like any other (design.md "Weakening and
+// reborrows"), so what a shallower one allows it allows too: a use after the
+// copy's last use, reads beside a read-only copy, and two values that hold
+// different nodes.
+package main;
+
+import "core:fmt";
+
+Node :: struct { value: int }
+L5 :: struct { n: ^mut Node }
+L4 :: struct { e: L5 }
+L3 :: struct { d: L4 }
+L2 :: struct { c: L3 }
+L1 :: struct { b: L2 }
+R5 :: struct { n: ^Node }
+R4 :: struct { e: R5 }
+R3 :: struct { d: R4 }
+R2 :: struct { c: R3 }
+R1 :: struct { b: R2 }
+
+take :: proc(c: L1) -> ^mut Node { return c.b.c.d.e.n; }
+keep :: proc(p: inout L1, @(escape=stored) n: ^mut Node) { p.b.c.d.e.n = n; }
+
+after_last_use :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	h := c.b.c.d.e.n;
+	h^.value += 1;
+	c.b.c.d.e.n^.value += 10;
+	r^.value += 100;
+}
+
+after_result :: proc(r: ^mut Node) {
+	c := L1{L2{L3{L4{L5{r}}}}};
+	h := take(c);
+	h^.value += 1;
+	d := c;
+	d.b.c.d.e.n^.value += 10;
+	r^.value += 100;
+}
+
+after_stored :: proc(@(escape=stored) r: ^mut Node) {
+	spare := Node{0};
+	c := L1{L2{L3{L4{L5{&mut spare}}}}};
+	keep(inout c, r);
+	c.b.c.d.e.n^.value += 1000;
+	r^.value += 10000;
+}
+
+read_only :: proc(r: ^Node) -> int {
+	c := R1{R2{R3{R4{R5{r}}}}};
+	h := c.b.c.d.e.n;
+	d := c;
+	return r^.value + h^.value + d.b.c.d.e.n^.value;
+}
+
+weakened :: proc(r: ^mut Node) -> int {
+	c := R1{R2{R3{R4{R5{r}}}}};
+	h := c.b.c.d.e.n;
+	total := h^.value + c.b.c.d.e.n^.value + r^.value;
+	r^.value += 1;
+	return total;
+}
+
+separate :: proc() -> int {
+	a := Node{1}; b := Node{2};
+	c := L1{L2{L3{L4{L5{&mut a}}}}};
+	d := L1{L2{L3{L4{L5{&mut b}}}}};
+	c.b.c.d.e.n^.value += 10;
+	d.b.c.d.e.n^.value += 20;
+	a.value += 100;
+	b.value += 200;
+	return a.value + b.value;
+}
+
+main :: proc() {
+	node := Node{0};
+	after_last_use(&mut node);
+	fmt.println(node.value);
+	after_result(&mut node);
+	fmt.println(node.value);
+	after_stored(&mut node);
+	fmt.println(node.value);
+	fmt.println(read_only(&node));
+	fmt.println(weakened(&mut node), node.value);
+	fmt.println(separate());
+}

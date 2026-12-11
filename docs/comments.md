@@ -2736,6 +2736,38 @@ value without cleanup. A separate unsafe operation that marks dead storage live
 would mainly let callers bypass conditional drop tracking. It has no demonstrated
 use that justifies pretending unwritten storage contains a value.
 
+### Recoverable panics
+
+A panic ends the program: there is no `recover`, `try`, or catch, and none
+bounded to a task or a request either. The case for one is a server that would
+fail a request and keep running. It was declined for what it would cost
+everything else:
+
+- The [panic strategy](design.md#panic-strategy) changes cleanup, not what a
+  program computes. A catch would end that. Under `abort`, the default on
+  freestanding targets, nothing unwinds to the boundary, so a library that
+  recovers would be right in one build and stop the process in the other.
+- A panic reports a fault in the program, an index out of range or a failed
+  `assert`, not a condition of its input. Unwinding drops the frames between
+  the fault and the boundary, but not what the faulting code was writing
+  outside them: an `inout` argument, or whatever a `^mut` reaches, is left
+  half-written, and nothing would keep the survivor from reading it. The checker
+  takes every borrow to end normally. Rust carries `UnwindSafe` and lock
+  poisoning for this, and still advises against `catch_unwind` as a general
+  `try`.
+- The unwind is [not a whole cleanup](design.md#what-the-unwind-runs-and-what-it-does-not).
+  It drops no file-scope, `static`, or `thread_local` value, unwinds no other
+  thread, and a panic in a `drop` hook or a `defer` during it aborts. Those
+  rules are enough for a process that is about to stop, and would each need an
+  answer for one that goes on.
+- Every `drop` hook and `defer` would have to be right on a path that today
+  only ends the process, and a catch invites use as error handling in place of
+  [`or_return`](design.md#or_return-operator).
+
+A failure a server expects is an error value. A fault it must survive is
+isolated by a [child process](#child-processes), which is also how
+[`lokec -test`](#test-procedures) reports more than one failing test.
+
 ### Pinning and self-referential types
 
 Graphs, arenas, and records that view their own storage need tools other than
@@ -3805,7 +3837,7 @@ helpers are ordinary procedures, which optimized builds drop when nothing calls
 them. Because no code may name a test, checking it everywhere does not mean
 emitting it everywhere. Only a test build includes a test's body.
 
-A panic cannot be caught ([Recoverable panics](open-questions.md#recoverable-panics)),
+A panic cannot be caught ([Recoverable panics](#recoverable-panics)),
 so one process cannot report several failing tests. The executable runs one
 test when it is given that test's name, and `lokec -test` starts it once per
 test. This isolates the tests' globals as well as their panics, and keeps the

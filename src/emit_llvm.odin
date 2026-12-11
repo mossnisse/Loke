@@ -493,9 +493,10 @@ emit_loke_signature :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name: string) {
 }
 
 // A value parameter gets its own storage; a pointer-mode one is already an
-// alias (design.md "Receiver forms"), and so is a large immutable one, whose
-// caller passes storage nothing else writes during the call (design.md
-// "Parameter semantics and ABI lowering").
+// alias (design.md "Receiver forms"), and so is a large one: an immutable one's
+// caller passes storage nothing else writes during the call, and a `move` one's
+// passes storage of the call's own, which the callee writes and drops where it
+// is (design.md "Parameter semantics and ABI lowering").
 @(private = "file")
 bind_parameters :: proc(e: ^Emitter, symbol: ^Symbol) {
 	for parameter, index in symbol.params {
@@ -504,7 +505,7 @@ bind_parameters :: proc(e: ^Emitter, symbol: ^Symbol) {
 			continue
 		}
 		mode := symbol_param_mode(e.c, symbol, index)
-		if !e.abi_foreign && mode == .Value && is_large_value(e, parameter) {
+		if !e.abi_foreign && (mode == .Value || mode == .Move) && is_large_value(e, parameter) {
 			bind_local(e, binding, fmt.aprintf("%%arg%d", index))
 			continue
 		}

@@ -386,8 +386,11 @@ prov_substitute_result :: proc(
 		out = prov_join(graph, out, prov_root_borrow(graph, synthetic[index], type, v.span))
 	}
 	if dependencies.precision != {} && len(out) > 0 {
+		// It holds what the result does, so it reborrows what that would
+		// (design.md "Weakening and reborrows").
 		slot := prov_temp_slot(graph)
 		graph.prov_slots[slot].precision = dependencies.precision
+		prov_slot_takes(graph, slot, type)
 		prov_define_one_content(graph, slot, out, v.span)
 		return prov_one(graph, slot)
 	}

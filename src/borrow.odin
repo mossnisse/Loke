@@ -247,8 +247,11 @@ Prov_Slot :: struct {
 	// The value type `path` belongs to; an unshaped dependency is not projected.
 	content_shape: Type_Id,
 	// `path` stands for every carrier below it, so a write joins rather than
-	// replaces.
+	// replaces; `content_mutable` when one of them may be a mutable carrier, which
+	// the slot then is to every rule that asks (design.md "Minimum provenance
+	// precision": lost precision removes no capability check).
 	content_truncated: bool,
+	content_mutable:   bool,
 	// The borrow this temporary stands for, weakened once its destination is known.
 	borrow: Prov_Slot_Borrow,
 	// A result held across its exit path's deferred statements.
@@ -1560,7 +1563,7 @@ carrier_may_land_in :: proc(c: ^Compiler, destination, source: Type_Id) -> bool 
 }
 
 // The carrier type a slot holds, or INVALID_TYPE for one standing for every
-// carrier below its path.
+// carrier below its path, and for a temporary that holds what it was read from.
 @(private)
 slot_carrier_type :: proc(graph: ^Flow_Graph, index: int) -> Type_Id {
 	slot := graph.prov_slots[index]

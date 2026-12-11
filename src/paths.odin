@@ -124,12 +124,40 @@ canonical_dir :: proc(path: string) -> string {
 // one file, as Windows does. Package and file identity must agree with it.
 PATHS_FOLD_CASE :: ODIN_OS == .Windows
 
+when PATHS_FOLD_CASE {
+	foreign import ntdll "system:ntdll.lib"
+
+	foreign ntdll {
+		// One UTF-16 unit in the system's uppercase table, which is what an
+		// NTFS volume and `CompareStringOrdinal` compare names by.
+		RtlUpcaseUnicodeChar :: proc "system" (unit: u16) -> u16 ---
+	}
+}
+
 // `dir`, already canonical, as the host compares it. This folding is the one
 // identity the compiler gives a spelling: `same_spelling` and `path_digest`
 // are defined by it, so the three agree on whether two names are one.
+//
+// Windows compares a name unit by unit in its uppercase table, which no
+// Unicode case mapping reproduces: lowercasing folds `İ` with `i` and `ẞ` with
+// `ß`, which a volume holds as two files each. So the key is that table's
+// answer, with an ASCII letter left lowercase, as the table's own image never
+// is, which keeps an ASCII path's key readable. A character past the BMP is two
+// surrogates, and the table folds neither.
 dir_key :: proc(dir: string, allocator := context.temp_allocator) -> string {
 	when PATHS_FOLD_CASE {
-		return strings.to_lower(dir, allocator)
+		b := strings.builder_make(0, len(dir), allocator)
+		for r in dir {
+			folded := r
+			if r >= 0x80 && r < 0x10000 {
+				folded = rune(RtlUpcaseUnicodeChar(u16(r)))
+			}
+			if 'A' <= folded && folded <= 'Z' {
+				folded += 'a' - 'A'
+			}
+			strings.write_rune(&b, folded)
+		}
+		return strings.to_string(b)
 	} else {
 		return strings.clone(dir, allocator)
 	}

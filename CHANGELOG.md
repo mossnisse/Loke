@@ -9,6 +9,13 @@ checklist.
 
 ## [Unreleased]
 
+### Changed
+
+- A `move` parameter over 128 bytes is bound to the storage its caller hands over, as a value
+  parameter of that size already was, rather than copied into the callee's frame, which is a
+  copy smaller for it. Moving a 4,824-byte record down 20 levels of recursion 100,000 times
+  takes 0.35 s at `-opt=speed`, from 0.79 s.
+
 ### Fixed
 
 - A `call` method behind a callable view may return what a callback leaves in an argument where
@@ -42,6 +49,23 @@ checklist.
   integer holds was kept as a range that overlapped nothing, itself included, so
   `swap(&mut xs[i], &mut xs[i])` with that index was accepted. It is now one of the elements a
   dynamic array merges, and the rejection names that limit.
+- A mutable carrier more than four projection steps inside a value is a reborrow of the carrier
+  it was copied from, and a copy out of there a reborrow in turn
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
+  [Minimum provenance precision](docs/design.md#minimum-provenance-precision) lets the carriers
+  that deep share a path, and the shared path was taken to hold no mutable carrier at all. With
+  `n: ^mut Node` five fields down, `c.b.c.d.e.n = r; h := c.b.c.d.e.n; r^.value = 1;
+  h^.value = 2;` was accepted, and so were the same two views of one node made by a literal, a
+  whole copy, a store through a pointer, a `stored` argument, and a call handed the value. Each
+  is `L0641`, as it is one field down.
+- What a call returns out of a value whose paths its result contract merged is a reborrow of
+  the carrier it copies, as it is where the paths are told apart: with `c` holding nine
+  `^mut Node` in an array, the first of them `r`, `h := first(c); r^.value = 1; h^.value = 2;`
+  was accepted, and is `L0641`.
+- On Windows a directory's identity folds case as the system does: one UTF-16 unit at a time,
+  by its uppercase table, which an NTFS volume compares names by. Lowercasing folded 45
+  characters with one the volume keeps apart, `İ` with `i` and `ẞ` with `ß` among them, so two
+  such directories were one package.
 
 ## [0.11.0] - 2026-12-06
 

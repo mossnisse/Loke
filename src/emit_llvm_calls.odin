@@ -842,8 +842,14 @@ emit_call_operands :: proc(
 		// The caller cleans temporaries passed through non-owning value parameters.
 		if mode == .Move && index < len(callee_type.parameters) {
 			// Keep a move handoff live until the call begins.
-			entry := hold_temporary_value(e, callee_type.parameters[index], operands[index])
+			parameter := callee_type.parameters[index]
+			entry := hold_temporary_value(e, parameter, operands[index])
 			if entry.place != "" { append(&handoff_cleanups, entry) }
+			// The callee binds a large one where it arrives (`bind_parameters`), so
+			// it is passed storage nothing else names: the handoff's, or a copy.
+			if is_large_value(e, parameter) {
+				operands[index] = entry.place != "" ? entry.place : load_place(e, parameter, operands[index])
+			}
 		} else if mode == .Value && index < len(callee_type.parameters) && index != consumed &&
 		   !expression_is_borrowed_place(argument) {
 			parameter := callee_type.parameters[index]

@@ -97,18 +97,71 @@ prov_next_reborrow :: proc(graph: ^Flow_Graph, cursor: ^Prov_Reborrow_Cursor) ->
 	return &graph.reborrows[index], index, true
 }
 
+// What a destination holds of a carrier stored into it: whether it is one at all,
+// and whether a copy there may write through it. `type` is the carrier's, or
+// INVALID_TYPE for a destination standing for every carrier below a path
+// (design.md "Minimum provenance precision"), which is as capable as any of
+// those may be: lost precision removes no capability check.
+Prov_Held :: struct {
+	type:    Type_Id,
+	carrier: bool,
+	mutable: bool,
+}
+
+@(private)
+prov_held_as :: proc(c: ^Compiler, type: Type_Id) -> Prov_Held {
+	return {type, type_is_carrier(c, type), carrier_is_mutable(c, type)}
+}
+
+// What the place `path` names in a value's shape holds.
+@(private)
+prov_held_below :: proc(c: ^Compiler, path: Carrier_Path) -> Prov_Held {
+	return path.truncated ? Prov_Held{INVALID_TYPE, true, path.mutable} : prov_held_as(c, path.type)
+}
+
+// What `slot` holds.
+@(private)
+prov_held_in :: proc(graph: ^Flow_Graph, slot: int) -> Prov_Held {
+	if entry := graph.prov_slots[slot]; entry.content_truncated {
+		return {INVALID_TYPE, true, entry.content_mutable}
+	}
+	return prov_held_as(graph.k.c, slot_carrier_type(graph, slot))
+}
+
+// Makes the temporary `slot` hold what a value of `type` does: that carrier, or
+// every carrier in a value that holds some.
+@(private)
+prov_slot_takes :: proc(graph: ^Flow_Graph, slot: int, type: Type_Id) {
+	c := graph.k.c
+	entry := &graph.prov_slots[slot]
+	if type_is_carrier(c, type) {
+		entry.content_type = type
+	} else {
+		entry.content_truncated, entry.content_mutable = true, type_carries_borrow(c, type).mutable
+	}
+}
+
 // design.md "Weakening and reborrows": a carrier stored into `into` from `slots`.
 // A fresh mutable loan weakens to a read-only destination; an existing mutable
 // carrier is reborrowed and suspended while `into` is live. `into` is -1 for a call
 // argument, which `prov_call` gives derived slots of its own, and for storage
 // written through a carrier. A `copies` destination that is named storage takes a
-// copy (`prov_use_copied`); a temporary holding a read is no copy.
+// copy (`prov_use_copied`); a temporary holding a read is no copy. The destination
+// is given by its type, or by what it holds where it has no one type.
 @(private)
-prov_reborrow :: proc(graph: ^Flow_Graph, slots: []int, destination: Type_Id, into := -1, span := Span{}, copies := false) {
-	if !type_is_carrier(graph.k.c, destination) {
+prov_reborrow :: proc{prov_reborrow_as, prov_reborrow_held}
+
+@(private)
+prov_reborrow_as :: proc(graph: ^Flow_Graph, slots: []int, destination: Type_Id, into := -1, span := Span{}, copies := false) {
+	prov_reborrow_held(graph, slots, prov_held_as(graph.k.c, destination), into, span, copies)
+}
+
+@(private)
+prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_Held, into := -1, span := Span{}, copies := false) {
+	if !destination.carrier {
 		return
 	}
-	weakens := !carrier_is_mutable(graph.k.c, destination)
+	weakens := !destination.mutable
 	if copies && (into < 0 || prov_slot_is_stored(graph.prov_slots[into])) {
 		prov_use_copied(graph, slots, destination, span, !weakens, into)
 	}
@@ -192,11 +245,8 @@ prov_use_stored :: proc(graph: ^Flow_Graph, sources: []int, stored: Type_Id, spa
 		return
 	}
 	for path in carrier_shape(c, stored) {
-		if path.truncated || path.type == INVALID_TYPE {
-			continue
-		}
 		if selected := prov_select_content(graph, sources, stored, path.steps); len(selected) > 0 {
-			prov_reborrow(graph, selected, path.type, span = span, copies = true)
+			prov_reborrow(graph, selected, prov_held_below(c, path), span = span, copies = true)
 		}
 	}
 }
@@ -204,7 +254,8 @@ prov_use_stored :: proc(graph: ^Flow_Graph, sources: []int, stored: Type_Id, spa
 // design.md "Weakening and reborrows": each carrier a store through carriers copies
 // reborrows the slots the solve found it landing in, from that store on
 // (`Prov_Reborrow.from_store`). An untyped caller slot takes a carrier stored alone,
-// as it stands for what the storage holds whatever that is.
+// as it stands for what the storage holds whatever that is, and a slot standing
+// for every carrier below its path takes each that lands there.
 @(private)
 prov_link_landed :: proc(graph: ^Flow_Graph, event: Prov_Event, landed: []int) {
 	c := graph.k.c
@@ -212,18 +263,19 @@ prov_link_landed :: proc(graph: ^Flow_Graph, event: Prov_Event, landed: []int) {
 	for into in landed {
 		entry := graph.prov_slots[into]
 		type := slot_carrier_type(graph, into)
+		below := entry.content_truncated && entry.kind != .Caller
 		if type_is_carrier(c, stored) {
-			if type == stored || entry.kind == .Caller && type == INVALID_TYPE {
+			if type == stored || below || entry.kind == .Caller && type == INVALID_TYPE {
 				prov_reborrow(graph, event.sources, stored, into, event.span)
 			}
 			continue
 		}
 		for path in carrier_shape(c, stored) {
-			if path.truncated || path.type == INVALID_TYPE || type != path.type || !prov_path_may_end_in(entry.path, path.steps) {
+			if !below && (path.truncated || type != path.type || !prov_path_may_end_in(entry.path, path.steps)) {
 				continue
 			}
 			if selected := prov_select_content(graph, event.sources, stored, path.steps); len(selected) > 0 {
-				prov_reborrow(graph, selected, path.type, into, event.span)
+				prov_reborrow(graph, selected, prov_held_below(c, path), into, event.span)
 			}
 		}
 	}
@@ -396,7 +448,12 @@ prov_slot_is_pending :: proc(graph: ^Flow_Graph, slot: int) -> bool {
 @(private)
 prov_slot_is_loaded_read_only :: proc(graph: ^Flow_Graph, slot: int) -> bool {
 	entry := graph.prov_slots[slot]
-	return entry.loaded && prov_type_is_read_only_carrier(graph.k.c, entry.content_type)
+	if !entry.loaded {
+		return false
+	}
+	// One standing for every carrier below its path is read-only where none of
+	// those may be mutable.
+	return entry.content_truncated ? !entry.content_mutable : prov_type_is_read_only_carrier(graph.k.c, entry.content_type)
 }
 
 @(private = "file")
@@ -430,10 +487,8 @@ prov_type_keeps_argument_region :: proc(c: ^Compiler, type: Type_Id) -> bool {
 
 @(private)
 prov_slot_is_loaded_mutable :: proc(graph: ^Flow_Graph, slot: int) -> bool {
-	entry := graph.prov_slots[slot]
-	c := graph.k.c
-	return entry.loaded && entry.content_type != INVALID_TYPE &&
-		!type_is_region_provider(c, entry.content_type) && carrier_is_mutable(c, entry.content_type)
+	held := prov_held_in(graph, slot)
+	return graph.prov_slots[slot].loaded && held.mutable && !type_is_region_provider(graph.k.c, held.type)
 }
 
 // A traversal of a mutable carrier reborrows it for as long as the traversal,
@@ -484,15 +539,6 @@ prov_slot_is_reborrow :: proc(graph: ^Flow_Graph, slot: int, mutable_only := fal
 // of an allocator share it by design.
 @(private)
 prov_slot_is_mutable_carrier :: proc(graph: ^Flow_Graph, slot: int) -> bool {
-	entry := graph.prov_slots[slot]
-	type := entry.content_type
-	if type == INVALID_TYPE {
-		sym := symbol_of(graph.k.c, entry.symbol)
-		if sym == nil {
-			return false
-		}
-		type = sym.type
-	}
-	c := graph.k.c
-	return prov_slot_is_stored(entry) && !type_is_region_provider(c, type) && carrier_is_mutable(c, type)
+	held := prov_held_in(graph, slot)
+	return prov_slot_is_stored(graph.prov_slots[slot]) && held.mutable && !type_is_region_provider(graph.k.c, held.type)
 }

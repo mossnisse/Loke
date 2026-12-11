@@ -509,6 +509,7 @@ behavioral controls for all of it.
 | What a block keeps of the solver's tables, in pages shared with its neighbors, and each row of reaching loans or reborrows once | `block_table_take`, `reach_row_written`, `reach_settle`, `reach_load`, `Interned_Rows` in `borrow_tables.odin` |
 | What a load reads below the storage its carriers name, where one points below the whole of it | `prov_load_places`, `Prov_Event.load_places`, `load_pointee_content` |
 | Publication: a store through carriers, or what a call leaves of a `stored` argument | `publish_into_loan`, `publish_into_caller`, `read_caller_slots`, `resolve_content_reads`, `link_landed_stores` in `borrow.odin`; `prov_link_landed` in `provenance_reborrow.odin`; `prov_link_retained` in `provenance_retention.odin` |
+| What a slot holds of a carrier stored into it: its type's capability, or, for a slot standing for every carrier below a path and for the temporary holding a result whose contract merged paths, the most any carrier there may have | `Prov_Held`, `prov_held_as`, `prov_held_below`, `prov_held_in`, `prov_slot_takes` in `provenance_reborrow.odin`; `slot_carrier_type` in `borrow.odin` |
 | What a call moves between the carriers an argument holds, and what that does in the caller | `Carrier_Move`, `settle_carrier_moves`, `copies_outlast_body` in `borrow_summaries.odin`; `call_carrier_moves` in `callback_summary.odin`; `rearrange_carriers`, `carrier_may_land_in`, `link_landed_stores` in `borrow.odin`; `prov_call_carrier_moves`, `prov_link_copied_carriers` in `provenance_retention.odin` |
 | Written-argument regions, by parameter and by path, and by which carrier of a record passed by value | `param_writes_caller`, `Compiler.written_summaries`, `Written_Summary`, `Prov_Region_Content`, `prov_parameter_carrier_path`, `prov_contents_held_at` |
 | Region shapes and queries of a value's fields | `region_field_shape`, `Region_Query`, `prov_result_region_at`, `prov_result_region_fields` |
@@ -1504,7 +1505,10 @@ Preserve these lowering rules:
   through `load_place`, `store`, `temporary_slot`, `emit_call_result`,
   `emit_ret`, and `sret_param`. Each call passes `sret` a temporary of its
   own that no operand names, so the parameter is `noalias` and a returned
-  literal is built in it (`literal_built_in_result`). Reuse temporary storage between full
+  literal is built in it (`literal_built_in_result`). A large value parameter
+  reads the storage its caller passes, and a large `move` parameter is bound to
+  storage of the call's own, the handoff's or a copy made for it, which the
+  callee writes and drops where it is (`bind_parameters`). Reuse temporary storage between full
   expressions, and between a literal's parts once the container, array, or
   record holds one that names none of its temporaries (`end_operand_temporaries`): its
   types hold no address, and no call it made was handed one
