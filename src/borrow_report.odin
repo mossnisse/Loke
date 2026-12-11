@@ -305,6 +305,19 @@ live_reborrow_of :: proc(state: ^Prov_Solve, source: int, live: []Slot_Use, use:
 			if use.kind == .Load && slot == use.slot || use.reads_only && graph.prov_slots[slot].read_only_hold || !prov_slots_overlap(state, source, slot) {
 				continue
 			}
+			// One expression's loads are one read, so what one of them copied into its
+			// temporary another reads again: a call's result may be a copy made at any
+			// of several depths.
+			if holder := graph.prov_slots[slot];
+			   use.kind == .Load && slot == reborrow.derived && reborrow.span == use.span && holder.kind == .Temporary && holder.loaded {
+				continue
+			}
+			// Nor is a deep load that reaches `source` only through the reborrow, as a
+			// call given `&mut held` reads `held.node^.next` once `held.node` is a copy
+			// of `node^.next`.
+			if use.load == .Deep && !deep_load_reaches_beside(state, use, source, slot) {
+				continue
+			}
 			if !at_once || at_once_reaches(state, use, source) {
 				return reborrow, slot, true
 			}
@@ -328,6 +341,20 @@ loads_below :: proc(state: ^Prov_Solve, carriers: []int, cursor: int) -> bool {
 	return len(carriers) > 0
 }
 
+// Whether a deep load reaches `source` by other than `cursor`'s value and what was
+// loaded at or below it (`Loaded_Below`): the reborrow points where `source` does, so
+// what is read through it lies below `source`, as for `loads_below`.
+@(private = "file")
+deep_load_reaches_beside :: proc(state: ^Prov_Solve, use: Prov_Event, source, cursor: int) -> bool {
+	through := make([dynamic]int, 0, 8, context.temp_allocator)
+	for slot in 0 ..< state.slots {
+		if slot == cursor || slot != source && loaded_below(state, slot, cursor) {
+			append(&through, slot)
+		}
+	}
+	return load_reads_without(state, use, source, through[:])
+}
+
 // Whether a call's `At_Once` load reaches `source` by other than what was reborrowed
 // from it. A copy points where `source` does, so what it reaches is not `source` in
 // any program that keeps one mutable path to each place: finding `source` that way
@@ -335,11 +362,7 @@ loads_below :: proc(state: ^Prov_Solve, carriers: []int, cursor: int) -> bool {
 // of a view borrows the view (design.md "Weakening and reborrows").
 @(private = "file")
 at_once_reaches :: proc(state: ^Prov_Solve, use: Prov_Event, source: int) -> bool {
-	if slice.contains(use.into, source) {
-		return true
-	}
 	derived := make([dynamic]int, 0, 8, context.temp_allocator)
-	append(&derived, source)
 	graph := state.graph
 	for held, slot in state.links_held {
 		if slot == source || held == 0 {
@@ -353,15 +376,24 @@ at_once_reaches :: proc(state: ^Prov_Solve, use: Prov_Event, source: int) -> boo
 			}
 		}
 	}
-	saved := make([]u8, state.row_bytes * len(derived), context.temp_allocator)
-	for slot, at in derived[1:] {
+	return load_reads_without(state, use, source, derived[:])
+}
+
+// Whether the load `use` reads `source` when the slots of `hidden` hold nothing.
+@(private = "file")
+load_reads_without :: proc(state: ^Prov_Solve, use: Prov_Event, source: int, hidden: []int) -> bool {
+	if slice.contains(use.into, source) {
+		return true
+	}
+	saved := make([]u8, state.row_bytes * len(hidden), context.temp_allocator)
+	for slot, at in hidden {
 		row := reach_row(state, state.reach, slot)
 		copy(saved[at * state.row_bytes:], row)
 		mem.zero_slice(row)
 	}
 	reads := make([dynamic]int, 0, 8, context.temp_allocator)
 	_ = read_pointee_content(state, use, state.reach, &reads)
-	for slot, at in derived[1:] {
+	for slot, at in hidden {
 		copy(reach_row(state, state.reach, slot), saved[at * state.row_bytes:][:state.row_bytes])
 	}
 	return slice.contains(reads[:], source)

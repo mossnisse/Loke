@@ -151,16 +151,16 @@ prov_names_inout_result :: proc(graph: ^Flow_Graph, e: Expr) -> bool {
 }
 
 // The loans of every argument not marked `@(escape=none)`, as far as a callee may
-// hand them back (`prov_argument_kept`).
+// hand them back in a result of type `copied` (`prov_argument_kept`).
 @(private)
-prov_escaping_actuals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) -> []int {
+prov_escaping_actuals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int, copied: Type_Id) -> []int {
 	proc_type := call_proc_type(graph.k.c, v)
 	out: []int
 	for slots, index in actuals {
 		if proc_param_escape(graph.k.c, proc_type, index) == .None {
 			continue
 		}
-		out = prov_join(graph, out, prov_argument_kept(graph, v, proc_type, index, slots))
+		out = prov_join(graph, out, prov_argument_kept(graph, v, proc_type, index, slots, copied))
 	}
 	return out
 }
@@ -177,33 +177,38 @@ Prov_Pack_Operands :: struct {
 // pack lends, stand as one element; a forwarded spread, and a spread copied into
 // a built pack, stand as the pack, one load above. Values that hold no borrow leave
 // nothing, where a load into storage with no carriers would stand for the storage
-// itself.
+// itself. What is handed back is copied into a result of type `copied`
+// (`prov_load_deep`).
 @(private)
-prov_argument_kept :: proc(graph: ^Flow_Graph, v: ^Expr_Call, proc_type: Type_Id, index: int, held: []int) -> []int {
+prov_argument_kept :: proc(
+	graph: ^Flow_Graph, v: ^Expr_Call, proc_type: Type_Id, index: int, held: []int, copied := INVALID_TYPE,
+) -> []int {
 	lending, packs := proc_param_pack_lending(graph.k.c, proc_type, index)
 	if !packs {
-		return prov_with_content(graph, held, v.span)
+		return prov_kept_below(graph, held, v.span, 0, copied)
 	}
 	if !type_carries_borrow(graph.k.c, lending.held).any {
 		return nil
 	}
 	if !call_packs(v, index) {
-		return prov_kept_below(graph, held, v.span, lending.depth + 1)
+		return prov_kept_below(graph, held, v.span, lending.depth + 1, copied)
 	}
 	if operands, split := graph.pack_operands[v]; split {
 		return prov_join(
 			graph,
-			prov_kept_below(graph, operands.elements, v.span, lending.depth),
-			prov_kept_below(graph, operands.spreads, v.span, lending.depth + 1),
+			prov_kept_below(graph, operands.elements, v.span, lending.depth, copied),
+			prov_kept_below(graph, operands.spreads, v.span, lending.depth + 1, copied),
 		)
 	}
-	return prov_kept_below(graph, held, v.span, lending.depth)
+	return prov_kept_below(graph, held, v.span, lending.depth, copied)
 }
 
-// What `held` reaches `from` loads down and below, or at 0 also `held` itself.
+// What `held` reaches `from` loads down and below; at 0 also `held` itself, for a
+// callee with no summary to say which of the two it hands back or keeps.
 @(private = "file")
-prov_kept_below :: proc(graph: ^Flow_Graph, held: []int, span: Span, from: int) -> []int {
-	return from == 0 ? prov_with_content(graph, held, span) : prov_load_deep(graph, held, span, from = from)
+prov_kept_below :: proc(graph: ^Flow_Graph, held: []int, span: Span, from: int, copied: Type_Id) -> []int {
+	below := prov_load_deep(graph, held, span, max(from, 1), copied = copied)
+	return from == 0 ? prov_join(graph, held, below) : below
 }
 
 // What is stored behind `carriers`, `from` loads down and at every depth below:
@@ -211,8 +216,13 @@ prov_kept_below :: proc(graph: ^Flow_Graph, held: []int, span: Span, from: int) 
 // `route` narrows the first load to one place in what `carriers` name, and the
 // last, the `from`th, to one place in what it reads; when they are one load, the
 // last's place wins, as `prov_load_held` has taken the first's already.
+// design.md "Weakening and reborrows": what a call's result of type `copied` takes
+// from there is a copy of each carrier read, as one a written load makes
+// (`prov_reborrow_loaded`).
 @(private)
-prov_load_deep :: proc(graph: ^Flow_Graph, carriers: []int, span: Span, from := 1, route := Load_Route{}) -> []int {
+prov_load_deep :: proc(
+	graph: ^Flow_Graph, carriers: []int, span: Span, from := 1, route := Load_Route{}, copied := INVALID_TYPE,
+) -> []int {
 	if len(carriers) == 0 {
 		return nil
 	}
@@ -232,6 +242,10 @@ prov_load_deep :: proc(graph: ^Flow_Graph, carriers: []int, span: Span, from := 
 		})
 		through = prov_one(graph, slot)
 	}
+	if copied != INVALID_TYPE {
+		graph.prov_slots[through[0]].loaded = true
+		prov_slot_takes(graph, through[0], copied)
+	}
 	return through
 }
 
@@ -247,13 +261,6 @@ prov_load_writable :: proc(graph: ^Flow_Graph, carriers: []int, span: Span) -> [
 	slot := prov_temp_slot(graph)
 	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = carriers, load = .Writable, span = span})
 	return prov_one(graph, slot)
-}
-
-// An argument and everything it reaches, for a callee with no summary to say
-// which of the two it hands back or keeps.
-@(private)
-prov_with_content :: proc(graph: ^Flow_Graph, slots: []int, span: Span) -> []int {
-	return prov_join(graph, slots, prov_load_deep(graph, slots, span))
 }
 
 // A call dispatching through the `dyn` view it takes as its receiver: a slot

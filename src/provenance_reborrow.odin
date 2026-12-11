@@ -224,8 +224,11 @@ prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_H
 			}
 		}
 		// A named read-only reborrow is not itself suspended by its copies, nor
-		// is a read-only carrier loaded out through a pointer.
-		passes_on := !mutable_source && (prov_slot_is_stored(graph.prov_slots[slot]) || prov_slot_is_loaded_read_only(graph, slot))
+		// is a read-only carrier loaded out through a pointer, nor a temporary
+		// standing for every carrier a load read, as what a call hands back
+		// before its paths are told apart: each copy may be of another of them.
+		passes_on := !mutable_source && (prov_slot_is_stored(entry) || prov_slot_is_loaded_read_only(graph, slot)) ||
+			entry.kind == .Temporary && entry.loaded && entry.content_truncated
 		prov_add_reborrow(graph, Prov_Reborrow {
 			source = slot, derived = into, span = span, mutable = !weakens, passes_on = passes_on, pending = pending,
 		})
@@ -334,38 +337,37 @@ prov_slot_fresh_loan :: proc(graph: ^Flow_Graph, slot: int) -> Loan_Id {
 // design.md "Weakening and reborrows": a mutable carrier copied out through a
 // pointer, as `pp^`, reborrows each carrier the `Load` read. A read-only copy only
 // extends what the carrier it was read from belongs to, settled with every link
-// made (`Prov_Reborrow.pending`).
+// made (`Prov_Reborrow.pending`); one a call hands back (`prov_load_deep`) may be
+// of a mutable carrier the callee weakened, which it reborrows read-only.
 @(private)
 prov_reborrow_loaded :: proc(graph: ^Flow_Graph, event: Prov_Event) {
-	if prov_slot_is_loaded_read_only(graph, event.slot) {
-		for source in event.sources {
-			prov_add_reborrow(graph, Prov_Reborrow {
-				source = source, derived = event.slot, span = event.span, passes_on = true,
-				pending = true,
-			})
-		}
+	read_only := prov_slot_is_loaded_read_only(graph, event.slot)
+	if !read_only && !prov_slot_is_loaded_mutable(graph, event.slot) {
 		return
 	}
-	if !prov_slot_is_loaded_mutable(graph, event.slot) {
-		return
-	}
+	// Only a call's result is a deep load into a `loaded` slot (`prov_load_deep`).
+	weakened := read_only && event.load == .Deep
 	// Its capability is the one the copy is stored with, or none for a read. A
 	// binding's copy may be stored more than once, as a traversal's is in two
 	// branches of its body, and is mutable when any of those is.
-	mutable := !event.reads_only
+	mutable := !read_only && !event.reads_only
 	if taken := prov_reborrows_from(graph, event.slot); mutable && taken.next != 0 {
 		mutable = false
 		for reborrow in prov_next_reborrow(graph, &taken) {
 			mutable ||= reborrow.mutable
 		}
 	}
-	passes_on := graph.prov_slots[event.slot].viewed
+	entry := graph.prov_slots[event.slot]
 	for source in event.sources {
-		if prov_slot_is_mutable_carrier(graph, source) || graph.prov_slots[source].caller_mutable {
+		mutable_source := prov_slot_is_mutable_carrier(graph, source) || graph.prov_slots[source].caller_mutable
+		switch {
+		case mutable_source && (!read_only || weakened):
 			prov_add_reborrow(graph, Prov_Reborrow {
-				source = source, derived = event.slot, span = event.span, mutable = mutable, passes_on = passes_on,
-				moved = graph.prov_slots[event.slot].moved_out, names_element = graph.prov_slots[event.slot].names_element,
+				source = source, derived = event.slot, span = event.span, mutable = mutable, passes_on = entry.viewed,
+				moved = entry.moved_out, names_element = entry.names_element,
 			})
+		case read_only:
+			prov_add_reborrow(graph, Prov_Reborrow{source = source, derived = event.slot, span = event.span, passes_on = true, pending = true})
 		}
 	}
 }

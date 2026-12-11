@@ -1,0 +1,135 @@
+// design.md "Weakening and reborrows": a carrier a call copies out of storage an
+// argument reaches reborrows the carrier stored there, as the same copy written
+// at the call would: through a read-only or a mutable pointer, a slice, two
+// loads down, into a record, weakened by the callee, and through a procedure
+// value or a `dyn` slot, whose result may be a copy of anything the arguments
+// reach (design.md "Procedure result contracts").
+package main;
+
+Node :: struct { value: int }
+Holder :: struct { n: ^mut Node }
+Outer :: struct { h: ^mut Holder }
+Pair :: struct { a: ^mut Node, count: int }
+Chain :: struct { value: int, next: ^mut Chain }
+Getter :: proc(h: ^Holder) -> ^mut Node;
+Pairer :: proc(h: ^Holder) -> Pair;
+Viewer :: interface($Self: type) {
+	slot view: proc(self: ^, h: ^Holder) -> ^mut Node;
+}
+
+held :: proc(h: ^Holder) -> ^mut Node { return h^.n; }
+held_mut :: proc(h: ^mut Holder) -> ^mut Node { return h^.n; }
+held_two :: proc(o: ^Outer) -> ^mut Node { return o^.h^.n; }
+held_read_only :: proc(h: ^Holder) -> ^Node { return h^.n; }
+as_pair :: proc(h: ^Holder) -> Pair { return Pair{h^.n, 0}; }
+first_of :: proc(nodes: []^mut Node) -> ^mut Node { return nodes[0]; }
+next_of :: proc(c: ^Chain) -> ^mut Chain { return c^.next; }
+
+// The carrier the stored one was copied from.
+copied_from :: proc(r: ^mut Node) {
+	c := Holder{r};
+	h := held(&c);
+	r^.value = 1;
+	h^.value = 2;
+}
+
+// The stored carrier itself.
+stored :: proc(r: ^mut Node) {
+	c := Holder{r};
+	h := held(&c);
+	c.n^.value = 1;
+	h^.value = 2;
+}
+
+through_mutable :: proc(r: ^mut Node) {
+	c := Holder{r};
+	h := held_mut(&mut c);
+	c.n^.value = 1;
+	h^.value = 2;
+}
+
+two_loads_down :: proc(r: ^mut Node) {
+	c := Holder{r};
+	o := Outer{&mut c};
+	h := held_two(&o);
+	c.n^.value = 1;
+	h^.value = 2;
+}
+
+out_of_a_parameter :: proc(p: ^mut Holder) {
+	h := held(p);
+	p^.n^.value = 1;
+	h^.value = 2;
+}
+
+into_a_record :: proc(r: ^mut Node) {
+	c := Holder{r};
+	pair := as_pair(&c);
+	r^.value = 1;
+	pair.a^.value = 2;
+}
+
+out_of_a_slice :: proc(r: ^mut Node) {
+	nodes := [1]^mut Node{r};
+	h := first_of(nodes[:]);
+	r^.value = 1;
+	h^.value = 2;
+}
+
+// Two copies of one stored carrier.
+copied_twice :: proc(a, b: ^mut Node) {
+	nodes := [2]^mut Node{a, b};
+	x := first_of(nodes[:]);
+	y := first_of(nodes[:]);
+	x^.value = 1;
+	y^.value = 2;
+}
+
+// A read-only copy of a mutable carrier still suspends writes through it,
+// whether it is itself a reborrow or a fresh borrow.
+weakened_by_the_callee :: proc(r: ^mut Node) -> int {
+	c := Holder{r};
+	h := held_read_only(&c);
+	r^.value = 1;
+	return h^.value;
+}
+
+weakened_fresh_borrow :: proc() -> int {
+	node := Node{1};
+	c := Holder{&mut node};
+	h := held_read_only(&c);
+	c.n^.value = 1;
+	return h^.value;
+}
+
+// What a copy is read through may be the place another was copied from.
+beside_a_copy :: proc(chain: ^mut Chain, flag: bool) {
+	a := chain^.next;
+	x := a if flag else chain;
+	t := next_of(x);
+	a^.value = 1;
+	t^.value = 2;
+}
+
+through_a_procedure_value :: proc(r: ^mut Node, getter: Getter) {
+	c := Holder{r};
+	h := getter(&c);
+	r^.value = 1;
+	h^.value = 2;
+}
+
+record_through_a_procedure_value :: proc(r: ^mut Node, pairer: Pairer) {
+	c := Holder{r};
+	pair := pairer(&c);
+	r^.value = 1;
+	pair.a^.value = 2;
+}
+
+through_a_dyn_slot :: proc(r: ^mut Node, viewer: dyn Viewer) {
+	c := Holder{r};
+	h := viewer.view(&c);
+	r^.value = 1;
+	h^.value = 2;
+}
+
+main :: proc() {}

@@ -9,6 +9,37 @@ checklist.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- A carrier a procedure copies out of storage an argument reaches is a reborrow of the carrier
+  stored there, as the same copy written at the call is
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With
+  `held :: proc(h: ^Holder) -> ^mut Node { return h^.n; }` and `c := Holder{r}`,
+  `h := held(&c); r^.value = 1; h^.value = 2;` was accepted, `h` and `r` being two mutable
+  pointers to one node in use at once. So was the same copy made through a mutable pointer, out
+  of a slice, two loads down, or into a record, and one made through a procedure value or a
+  `dyn` slot, whose result may be a copy of any carrier its arguments reach. Each is `L0641`, as
+  it is after `h := c.n;`, and a result the callee weakened to a read-only carrier suspends
+  writes through the stored one. A procedure's result does not say which element or field it
+  copied, so `x := first_of(nodes[:]); y := second_of(nodes[:]);` with both in use is `L0641`
+  too. Upgrade by ending the use of the copy before the stored carrier, or the one it was copied
+  from, is used again, or by writing the copy at the call, as `x := nodes[0]; y := nodes[1];`,
+  where different fields and constant indices are different places.
+- A mutable carrier more than four projection steps inside a value is a reborrow of the carrier
+  it was copied from, and a copy out of there a reborrow in turn
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
+  [Minimum provenance precision](docs/design.md#minimum-provenance-precision) lets the carriers
+  that deep share a path, and the shared path was taken to hold no mutable carrier at all. With
+  `n: ^mut Node` five fields down, `c.b.c.d.e.n = r; h := c.b.c.d.e.n; r^.value = 1;
+  h^.value = 2;` was accepted, and so were the same two views of one node made by a literal, a
+  whole copy, a store through a pointer, a `stored` argument, and a call handed the value. Each
+  is `L0641`, as it is one field down. Upgrade by ending the use of the copy before the carrier
+  it was copied from is used again.
+- What a call returns out of a value whose paths its result contract merged is a reborrow of
+  the carrier it copies, as it is where the paths are told apart: with `c` holding nine
+  `^mut Node` in an array, the first of them `r`, `h := first(c); r^.value = 1; h^.value = 2;`
+  was accepted, and is `L0641`. Upgrade as for the entry above.
+
 ### Changed
 
 - A `move` parameter over 128 bytes is bound to the storage its caller hands over, as a value
@@ -49,19 +80,12 @@ checklist.
   integer holds was kept as a range that overlapped nothing, itself included, so
   `swap(&mut xs[i], &mut xs[i])` with that index was accepted. It is now one of the elements a
   dynamic array merges, and the rejection names that limit.
-- A mutable carrier more than four projection steps inside a value is a reborrow of the carrier
-  it was copied from, and a copy out of there a reborrow in turn
-  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
-  [Minimum provenance precision](docs/design.md#minimum-provenance-precision) lets the carriers
-  that deep share a path, and the shared path was taken to hold no mutable carrier at all. With
-  `n: ^mut Node` five fields down, `c.b.c.d.e.n = r; h := c.b.c.d.e.n; r^.value = 1;
-  h^.value = 2;` was accepted, and so were the same two views of one node made by a literal, a
-  whole copy, a store through a pointer, a `stored` argument, and a call handed the value. Each
-  is `L0641`, as it is one field down.
-- What a call returns out of a value whose paths its result contract merged is a reborrow of
-  the carrier it copies, as it is where the paths are told apart: with `c` holding nine
-  `^mut Node` in an array, the first of them `r`, `h := first(c); r^.value = 1; h^.value = 2;`
-  was accepted, and is `L0641`.
+- A record that holds a stepped cursor can be handed to a call
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). After
+  `cur = cur^.next;`, `held := Holder{cur}; bump(&mut held);` was `L0641`: what the call reaches
+  through `held.node` was taken for a use of the `next` the cursor was copied from. What is read
+  only through a copy lies below the place it was copied from, for all that a call may reach as
+  for a written `cur^.next`.
 - On Windows a directory's identity folds case as the system does: one UTF-16 unit at a time,
   by its uppercase table, which an NTFS volume compares names by. Lowercasing folded 45
   characters with one the volume keeps apart, `İ` with `i` and `ẞ` with `ß` among them, so two

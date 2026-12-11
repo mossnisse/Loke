@@ -460,9 +460,9 @@ Open:
   metadata.
 - The metadata turns a borrow the checker wrongly accepts into undefined
   behavior that the optimizer exploits. [known-gaps.md](known-gaps.md#gaps)
-  lists one borrow-checker gap, found on 2026-12-11 with two that were closed,
-  as several were in early November, so it would be emitted behind an option
-  until "none known" has held for a while.
+  lists none, but three borrow-checker gaps were found and closed on
+  2026-12-11, as several were in early November, so it would be emitted behind
+  an option until "none known" has held for a while.
 
 ## Open questions from the linear algebra spike
 

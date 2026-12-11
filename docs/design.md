@@ -8175,11 +8175,18 @@ region provider is not reborrowed by a copy: its copies share it by design.
 
 A carrier copied out of storage reborrows the carrier stored there, wherever
 that storage is: in a local, or reached through a pointer, a parameter included.
+A procedure that returns such a copy out of storage an argument reaches makes
+the same reborrow, with the capability its result has: after
+`node := head_of(list)`, where `head_of` returns `list^.head`, that carrier is
+suspended as it is after `node := list^.head`.
 Reading or writing through the stored carrier, copying it again, or borrowing
 the place that holds it is a use of it; another field beside it, and storing a
-new carrier into its place, are not. Passing a carrier to a procedure lets the
-callee use what is stored where it points, so the call uses each mutable carrier
-reachable through it, as what a read-only carrier points to keeps its own capability:
+new carrier into its place, are not. Reading through the copy is no use of the
+place it was copied from, however the copy is reached: a call given a record
+that holds it uses what the copy points to, not the carrier it was copied from.
+Passing a carrier to a procedure lets the callee use what is stored where it
+points, so the call uses each mutable carrier reachable through it, as what a
+read-only carrier points to keeps its own capability:
 
 ```loke
 List :: struct { head: ^mut Node, count: int }
@@ -8490,7 +8497,8 @@ substitutes that field's root rather than everything the argument holds.
 The summary distinguishes borrowing a parameter's storage from reading a value
 stored there. `return values[:1]` borrows the caller's storage;
 `return values[0]` copies an element. A copied `string_view` keeps only the
-element's borrow, without suspending a mutable argument. This distinction
+element's borrow, without suspending a mutable argument, and a copied mutable
+carrier is a [reborrow](#weakening-and-reborrows) of the stored one. This distinction
 applies at every nesting depth, and the result cannot outlive the storage its
 elements borrow:
 
@@ -8568,7 +8576,8 @@ type. An expected callback type still constrains both branches instead.
 At a call through a plain procedure type, a returned pointer, slice, view, or
 [`inout` result](#inout-results) conservatively derives from every borrowed
 argument the type does not exclude with `@(escape=none)`, and from whatever
-those arguments' storage holds (unknown root provenance if there is none). An
+those arguments' storage holds, of which it may be a copy (unknown root
+provenance if there is none). An
 owning result retains the region provenance of every moved owner and allocator
 argument, and so does every argument the call may write. A result through a
 procedure value also has the region provenance of the result of every procedure

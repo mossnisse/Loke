@@ -650,7 +650,11 @@ Keep these contracts:
   block holds only a handle per slot. A use of a carrier conflicts with a live slot
   holding one of its reborrows (`live_reborrow_of`), unless the use loads only through
   that slot or through what was loaded below its current value on every path
-  (`Loaded_Below`, solved with the links held), as a stepped cursor's `cur^.next^.next`. A store through a `foreach` loop's `&mut` binding
+  (`Loaded_Below`, solved with the links held), as a stepped cursor's `cur^.next^.next`.
+  A deep load, as a call's use of all an argument reaches, is none either where it finds
+  the carrier only through those slots, which it is asked again with them emptied
+  (`deep_load_reaches_beside`, `load_reads_without`), and no load is a use of what
+  another load of its own expression copied into a temporary. A store through a `foreach` loop's `&mut` binding
   also lands in the element it names, whichever that is, joined into what each
   holds (`Prov_Traversal`, `prov_publish_traversal`): by path into a source that
   is a named place, otherwise as a `Publish` through what the traversal holds,
@@ -728,6 +732,17 @@ Keep these contracts:
   also counts what it reads itself as in use. A source found only through what was
   reborrowed from it does not count (`at_once_reaches`): a copy points where its
   source does, so that only says the copy's loan names storage holding the source.
+- **A call's result copies what it was loaded from.** What a result takes from the
+  storage an argument reaches is a deep `Load` into a temporary (`prov_load_deep`),
+  for each load of its contract or, without one, for all a procedure's arguments
+  reach (`prov_escaping_actuals`). Given the result's type (`copied`), the temporary
+  is `loaded` and holds what the result does (`prov_slot_takes`), so the solve links
+  it to each mutable carrier it read as it links a written load
+  (`prov_reborrow_loaded`): read-only where the callee weakened the copy, which
+  only a deep load into a `loaded` slot can have. A result of several carriers is
+  one such temporary copied to each of its paths, which does not suspend it for the
+  next (`Prov_Reborrow.passes_on`). An operation of the compiler's own, as a
+  conversion or `make`, hands back its operands and is given no `copied` type.
 - **A call's mutable loans start after its arguments.** design.md "Weakening and
   reborrows" reserves the loan an argument takes for its call. Where the argument
   is evaluated the walk takes a read-only hold of its place (`prov_reserve_place`,

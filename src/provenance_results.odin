@@ -230,7 +230,14 @@ prov_call_result :: proc(
 		return nil
 	} else {
 		// Without a mapping every escaping argument can reach every result path.
-		out = prov_escaping_actuals(graph, v, actuals)
+		// Only a procedure can have copied a carrier out of what one reaches: an
+		// operation of the compiler's own, as a conversion, hands back its operand.
+		copied := INVALID_TYPE
+		#partial switch _ in v.operation {
+		case Call_Procedure, Call_Dyn_Slot:
+			copied = result_type
+		}
+		out = prov_escaping_actuals(graph, v, actuals, copied)
 		if _, is_call := v.operation.(Call_Procedure); is_call && symbol_of(c, callee) == nil {
 			append(&graph.plain_calls, v)
 		}
@@ -336,11 +343,11 @@ prov_substitute_result :: proc(
 		if content, found := graph.receiver_content[v]; found && index == 0 {
 			through, held = nil, content
 		}
-		load_through := proc(graph: ^Flow_Graph, v: ^Expr_Call, through, held: []int, depth: int, route: Load_Route) -> []int {
+		load_through := proc(graph: ^Flow_Graph, v: ^Expr_Call, through, held: []int, depth: int, route: Load_Route, copied: Type_Id) -> []int {
 			if len(held) > 0 {
-				return prov_load_held(graph, v, held, depth, route)
+				return prov_load_held(graph, v, held, depth, route, copied)
 			}
-			return prov_load_deep(graph, through, v.span, depth, route)
+			return prov_load_deep(graph, through, v.span, depth, route, copied)
 		}
 		shape := prov_parameter_pointee_shape(graph, v, index)
 		remaining := depths
@@ -348,7 +355,7 @@ prov_substitute_result :: proc(
 			// A load narrowed to some of the pointee's paths goes along only
 			// those, and so do the loads below it, the last along its own.
 			for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, graph.alloc) {
-				out = prov_join(graph, out, load_through(graph, v, through, held, depth, route))
+				out = prov_join(graph, out, load_through(graph, v, through, held, depth, route, type))
 			}
 		}
 	}
@@ -398,9 +405,10 @@ prov_substitute_result :: proc(
 }
 
 // What `depth` loads through a `self: ^` receiver read of what its place holds,
-// `held`, along `route`: the first load is `held` itself.
+// `held`, along `route`, into a result of type `copied`: the first load is `held`
+// itself.
 @(private = "file")
-prov_load_held :: proc(graph: ^Flow_Graph, v: ^Expr_Call, held: []int, depth: int, route: Load_Route) -> []int {
+prov_load_held :: proc(graph: ^Flow_Graph, v: ^Expr_Call, held: []int, depth: int, route: Load_Route, copied: Type_Id) -> []int {
 	if len(held) == 0 {
 		return nil
 	}
@@ -408,7 +416,7 @@ prov_load_held :: proc(graph: ^Flow_Graph, v: ^Expr_Call, held: []int, depth: in
 	if depth == 1 {
 		return selected
 	}
-	return prov_load_deep(graph, selected, v.span, depth - 1, Load_Route{last = route.last})
+	return prov_load_deep(graph, selected, v.span, depth - 1, Load_Route{last = route.last}, copied)
 }
 
 // The carrier paths of what one load through parameter `index` reads. A

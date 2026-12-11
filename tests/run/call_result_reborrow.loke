@@ -1,0 +1,145 @@
+// design.md "Weakening and reborrows": a carrier a call copies out of storage an
+// argument reaches reborrows the carrier stored there, and no more than the copy
+// written at the call would: it ends with its last use, leaves the fields beside
+// the stored carrier alone, allows reads beside a read-only copy, and what is
+// reached through the copy is not the place it was copied from.
+package main;
+
+import "core:fmt";
+
+Node :: struct { value: int }
+Holder :: struct { n: ^mut Node, count: int }
+Link :: struct { value: int, next: Option(^mut Link) }
+Carried :: struct { link: ^mut Link }
+Two :: struct { n: ^mut Node, m: ^mut Node }
+Both :: struct { a: ^mut Node, b: ^mut Node }
+Splitter :: proc(two: ^Two) -> Both;
+
+held :: proc(h: ^Holder) -> ^mut Node { return h^.n; }
+held_read_only :: proc(h: ^Holder) -> ^Node { return h^.n; }
+first :: proc(values: []string_view) -> string_view { return values[0]; }
+first_of :: proc(nodes: []^mut Node) -> ^mut Node { return nodes[0]; }
+second_of :: proc(nodes: []^mut Node) -> ^mut Node { return nodes[1]; }
+split :: proc(two: ^Two) -> Both { return Both{two^.n, two^.m}; }
+bump_node :: proc(node: ^mut Node) { node^.value += 1; }
+bump_carried :: proc(carried: ^mut Carried) { carried^.link^.value += 1; }
+last_of :: proc(link: ^mut Link) -> ^mut Link {
+	switch (link^.next) {
+	case .some(next): return last_of(next);
+	case .none: return link;
+	}
+}
+
+// The copy ends with its last use.
+used_then_source :: proc(r: ^mut Node) {
+	c := Holder{r, 0};
+	h := held(&c);
+	h^.value += 10;
+	r^.value += 1;
+}
+
+one_after_another :: proc(r: ^mut Node) {
+	c := Holder{r, 0};
+	h := held(&c);
+	h^.value += 1;
+	k := held(&c);
+	k^.value += 1;
+	bump_node(held(&c));
+	bump_node(held(&c));
+}
+
+another_field :: proc(r: ^mut Node) -> int {
+	c := Holder{r, 0};
+	h := held(&c);
+	c.count += 1;
+	h^.value += 1;
+	return c.count;
+}
+
+reads_beside_a_read_only_copy :: proc() -> int {
+	node := Node{20};
+	c := Holder{&mut node, 0};
+	h := held_read_only(&c);
+	return c.n^.value + h^.value;
+}
+
+// A copied read-only view suspends nothing (design.md "Procedure result contracts").
+views :: proc() -> string_view {
+	arr := [2]string_view{"b", "a"};
+	xs: []mut string_view = arr[mut :];
+	low := first(xs);
+	xs[0] = "c";
+	return low;
+}
+
+in_turn :: proc(a, b: ^mut Node) {
+	nodes := [2]^mut Node{a, b};
+	x := first_of(nodes[:]);
+	x^.value += 1;
+	y := second_of(nodes[:]);
+	y^.value += 2;
+}
+
+// Through a procedure value each field may be a copy of any carrier the argument
+// reaches, and the fields are still apart.
+fields_apart :: proc(a, b: ^mut Node, splitter: Splitter) {
+	two := Two{a, b};
+	both := splitter(&two);
+	both.a^.value += 5;
+	both.b^.value += 7;
+}
+
+// What the copy reaches lies below the place it was copied from.
+reached_through_the_copy :: proc(link: ^mut Link) {
+	carried := Carried{last_of(link)};
+	bump_carried(&mut carried);
+	bump_carried(&mut carried);
+	carried.link^.value += 1;
+}
+
+// The same step written out.
+reached_through_a_written_copy :: proc(link: ^mut Link) {
+	switch (link^.next) {
+	case .some(next):
+		got := next;
+		carried := Carried{got};
+		bump_carried(&mut carried);
+		bump_carried(&mut carried);
+		carried.link^.value += 1;
+	case .none:
+	}
+}
+
+// A cursor stepped below its own value, then handed on in a record.
+stepped :: proc(link: ^mut Link) {
+	cur := link;
+	steps := 0;
+	for (steps < 2) {
+		switch (cur^.next) {
+		case .some(next): cur = next;
+		case .none:
+		}
+		carried := Carried{cur};
+		bump_carried(&mut carried);
+		steps += 1;
+	}
+}
+
+main :: proc() {
+	node := Node{0};
+	used_then_source(&mut node);
+	one_after_another(&mut node);
+	count := another_field(&mut node);
+	fmt.println(node.value, count);
+	fmt.println(reads_beside_a_read_only_copy(), views());
+	a := Node{0}; b := Node{0};
+	in_turn(&mut a, &mut b);
+	fields_apart(&mut a, &mut b, split);
+	fmt.println(a.value, b.value);
+	tail := Link{0, .none};
+	head := Link{0, .some(&mut tail)};
+	reached_through_the_copy(&mut head);
+	reached_through_a_written_copy(&mut head);
+	stepped(&mut head);
+	fmt.println(head.value, tail.value);
+}

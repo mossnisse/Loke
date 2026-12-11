@@ -1,0 +1,42 @@
+L0641
+@32:2
+`r` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@40:2
+`c` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@47:2
+`c` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@55:2
+`c` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@61:2
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@68:2
+`r` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@75:2
+`r` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@83:16
+`nodes` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@93:2
+`r` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@101:2
+`c` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@109:15
+`chain` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@117:2
+`r` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@124:2
+`r` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@131:2
+`r` cannot be used here: a mutable reborrow of it is still in use
