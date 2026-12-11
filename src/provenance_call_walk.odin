@@ -16,6 +16,8 @@ prov_operator_call :: proc(graph: ^Flow_Graph, e: Expr) -> ^Expr_Call {
 		return call
 	}
 	assert(!graph.replaying_facts, "fact replay reached an operator call absent from normalization")
+	// `prov_synthetic_call` keeps its own copy of the operands.
+	operands: [2]Expr
 	bound: []Expr
 	order: []int
 	indexes := false
@@ -25,12 +27,11 @@ prov_operator_call :: proc(graph: ^Flow_Graph, e: Expr) -> ^Expr_Call {
 	case ^Expr_Slice:
 		bound, indexes = v.bound, true
 	case ^Expr_Binary:
-		operands: [2]Expr
 		operands, order = binary_operator_operands(v)
-		bound = slice.clone(operands[:], graph.alloc)
+		bound = operands[:]
 	case ^Expr_Unary:
-		bound = make([]Expr, 1, graph.alloc)
-		bound[0] = v.operand
+		operands[0] = v.operand
+		bound = operands[:1]
 	}
 	base := expr_base(e)
 	call := prov_synthetic_call(graph, base.resolution.chosen_overload, bound, prov_unconverted_type(e), base.span, indexes, order)
@@ -43,7 +44,8 @@ prov_operator_call :: proc(graph: ^Flow_Graph, e: Expr) -> ^Expr_Call {
 // operands, as a built-in container is, so `x[x.len() - 1]` and the `len()` an
 // omitted endpoint reads are not uses under the receiver's own borrow; an
 // operand's borrow that outlives it still conflicts at the call. Any other
-// call takes `order`, its slots in evaluation order.
+// call takes `order`, its slots in evaluation order. `bound` is copied, so a
+// caller's may be short-lived.
 @(private)
 prov_synthetic_call :: proc(
 	graph: ^Flow_Graph, callee: Symbol_Id, bound: []Expr, type: Type_Id, span: Span, indexes := false,
@@ -106,34 +108,9 @@ prov_inout_result_place :: proc(graph: ^Flow_Graph, e: Expr) -> ([]int, bool) {
 // The call is walked unless it was already, as a call's receiver is.
 @(private)
 prov_inout_result_store :: proc(graph: ^Flow_Graph, e: Expr, walk := true) -> (place: []int, below: []Proj_Step, ok: bool) {
-	c := graph.k.c
-	at := e
-	for !prov_names_inout_result(graph, at) {
-		#partial switch v in at {
-		case ^Expr_Selector:
-			if v.resolution.kind != .Field || v.operand == nil || type_is_pointer(c, expr_base(v.operand).type) {
-				return
-			}
-			at = v.operand
-		case ^Expr_Postfix:
-			if v.op != .Caret || !v.boxed {
-				return
-			}
-			at = v.operand
-		case ^Expr_Index:
-			operand := expr_base(v.operand).type
-			if len(v.bound) > 0 || v.resolution.kind == .User_Operator || type_indexes_through_view(c, operand) {
-				return
-			}
-			#partial switch underlying_kind(c, operand) {
-			case .Array, .Dynamic_Array, .Map, .Simd:
-			case:
-				return
-			}
-			at = v.operand
-		case:
-			return
-		}
+	at := prov_inout_result_in(graph, e)
+	if at == nil {
+		return
 	}
 	if at != e {
 		below = prov_extend(graph, nil, proj_wild())
@@ -142,6 +119,74 @@ prov_inout_result_store :: proc(graph: ^Flow_Graph, e: Expr, walk := true) -> (p
 		walk_flow_expr(graph, at)
 	}
 	return graph.call_results[prov_call_node(graph, at)].place, below, true
+}
+
+// The call `e` is, or is part of the result of with no carrier between, when
+// that result is `inout`; nil otherwise.
+@(private = "file")
+prov_inout_result_in :: proc(graph: ^Flow_Graph, e: Expr) -> Expr {
+	c := graph.k.c
+	at := e
+	for !prov_names_inout_result(graph, at) {
+		#partial switch v in at {
+		case ^Expr_Selector:
+			if v.resolution.kind != .Field || v.operand == nil || type_is_pointer(c, expr_base(v.operand).type) {
+				return nil
+			}
+			at = v.operand
+		case ^Expr_Postfix:
+			if v.op != .Caret || !v.boxed {
+				return nil
+			}
+			at = v.operand
+		case ^Expr_Index:
+			operand := expr_base(v.operand).type
+			if len(v.bound) > 0 || v.resolution.kind == .User_Operator || type_indexes_through_view(c, operand) {
+				return nil
+			}
+			#partial switch underlying_kind(c, operand) {
+			case .Array, .Dynamic_Array, .Map, .Simd:
+			case:
+				return nil
+			}
+			at = v.operand
+		case:
+			return nil
+		}
+	}
+	return at
+}
+
+// design.md "Evaluation order": a compound assignment evaluates its destination
+// once, before its right operand. Where the destination is in a call's `inout`
+// result (`prov_inout_result_store`), that call is made here and becomes
+// `Flow_Graph.prepared_call`, which the caller restores: reading the destination
+// after the operand reads the result this call gave. Returns the place the
+// result names, which stays borrowed until the destination is written
+// (`prov_write_prepared_result`).
+@(private)
+prov_prepare_inout_result :: proc(graph: ^Flow_Graph, e: Expr) -> (place: []int, ok: bool) {
+	at := prov_inout_result_in(graph, e)
+	if at == nil {
+		return nil, false
+	}
+	walk_flow_expr(graph, at)
+	graph.prepared_call = prov_call_node(graph, at)
+	return graph.call_results[graph.prepared_call].place, true
+}
+
+// The write of a compound assignment whose destination `prov_prepare_inout_result`
+// prepared, at `span`: a use of the place the result names, which the call's
+// `inout` arguments are borrowed for until here. False when there is none.
+@(private)
+prov_write_prepared_result :: proc(graph: ^Flow_Graph, span: Span) -> bool {
+	if graph.prepared_call == nil {
+		return false
+	}
+	place := graph.call_results[graph.prepared_call].place
+	prov_emit(graph, Prov_Event{kind = .Live, sources = place, span = span})
+	prov_reach(graph, place, span)
+	return true
 }
 
 @(private)
@@ -403,6 +448,10 @@ prov_bound_arguments :: proc(graph: ^Flow_Graph, v: ^Expr_Call, input: Prov_Call
 @(private)
 prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	c := graph.k.c
+	// Made when the destination it names was prepared, and not again.
+	if v == graph.prepared_call {
+		return graph.call_results[v].loans
+	}
 	// design.md "Uninitialized capacity": normalization describes storage as
 	// its checked borrow, so evaluate that borrow without recording call effects.
 	if borrow := storage_borrow(c, v); expr_base(borrow) != &v.base {
@@ -445,9 +494,12 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 			return prov_handle_call(graph, v)
 		}
 	case .Open, .Try_Open, .Open_Fixed:
+		// In evaluation order, as `prov_bound_arguments` walks any other call's.
 		opened: []int
-		for argument in v.bound {
-			if argument != nil { opened = prov_join(graph, opened, walk_flow_expr(graph, argument)) }
+		for step in 0 ..< len(v.bound) {
+			if argument := v.bound[call_slot_at(v, step)]; argument != nil {
+				opened = prov_join(graph, opened, walk_flow_expr(graph, argument))
+			}
 		}
 		return prov_value_content(graph, opened, prov_type(graph, v), v.span)
 	}

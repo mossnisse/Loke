@@ -199,6 +199,10 @@ Flow_Graph :: struct {
 	// assignment's, before its right operand, and each of a multiple
 	// assignment's, before the first write.
 	prepared:       []^Expr_Base,
+	// The call whose `inout` result a compound assignment's destination is, or
+	// is part of, made when the destination was prepared
+	// (`prov_prepare_inout_result`): `prov_call` does not make it again.
+	prepared_call:  ^Expr_Call,
 	// Lifecycle counts temporary providers until their statement boundary;
 	// provenance keeps their region tokens in `temp_providers` instead.
 	temp_provider_count: int,
@@ -1273,7 +1277,7 @@ walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 	// whole statement, a call like any other.
 	if s.operator_direct {
 		bound, _ := compound_operator_operands(s)
-		prov_call(graph, prov_synthetic_call(graph, s.operator, slice.clone(bound[:], graph.alloc), TYPE_VOID, s.op_span))
+		prov_call(graph, prov_synthetic_call(graph, s.operator, bound[:], TYPE_VOID, s.op_span))
 		return
 	}
 	// design.md "Evaluation order": a compound assignment prepares its
@@ -1282,25 +1286,33 @@ walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 	// (`prov_hold_place`), through the carriers it is reached through. A multiple
 	// assignment's destinations are prepared in `prov_assign`.
 	hold: []int
-	outer := graph.prepared
-	defer graph.prepared = outer
+	outer, outer_call := graph.prepared, graph.prepared_call
+	defer graph.prepared, graph.prepared_call = outer, outer_call
 	destination: [1]^Expr_Base
 	if s.op != .Assign {
-		through, _, _ := prov_read_through_carrier(graph, s.lhs[0], store = true)
+		// design.md "`inout` results": the call naming the destination is made
+		// here, and the place it names stays borrowed until it is written.
+		through, is_result := prov_prepare_inout_result(graph, s.lhs[0])
+		if !is_result {
+			through, _, _ = prov_read_through_carrier(graph, s.lhs[0], store = true)
+		}
 		prov_walk_subscripts(graph, s.lhs[0], through = through)
 		destination[0] = expr_base(s.lhs[0])
 		graph.prepared = destination[:]
 		hold = prov_hold_place(graph, s.lhs[0], s.rhs, through)
 	}
 	if s.operator != INVALID_SYMBOL {
-		// The binary operator reads the destination after the right operand.
+		// The binary operator reads the destination after the right operand, and
+		// the destination, prepared above, is then assigned its result:
+		// `lhs = lhs op rhs`, which keeps what the result borrows.
 		bound, order := compound_operator_operands(s)
 		result := symbol_of(graph.k.c, s.operator).result
-		value_loans[0] = prov_call(
-			graph, prov_synthetic_call(graph, s.operator, slice.clone(bound[:], graph.alloc), result, s.op_span, order = order),
-		)
+		call := prov_synthetic_call(graph, s.operator, bound[:], result, s.op_span, order = order)
+		value_loans[0] = prov_call(graph, call)
 		prov_end_hold(graph, hold, s.rhs)
-		prov_assign(graph, s, value_loans)
+		store := s^
+		store.op, store.rhs, store.rhs_clones = .Assign, {Expr(call)}, nil
+		prov_assign(graph, &store, value_loans)
 		prov_note_overwrites(graph, s)
 		return
 	}
@@ -1338,6 +1350,10 @@ walk_flow_assign_lifecycle :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 	if compound {
 		if root := place_root_ident(s.lhs[0]); root != nil {
 			walk_flow_expr(graph, root)
+		}
+		// One that falls back to its binary operator assigns over the destination.
+		if s.operator != INVALID_SYMBOL && !s.operator_direct {
+			provider_assign_end(graph, s.lhs[0])
 		}
 		return
 	}

@@ -1162,9 +1162,9 @@ prov_reads_as_place :: proc(graph: ^Flow_Graph, argument: Expr) -> bool {
 	if _, is_ident := argument.(^Expr_Ident); is_ident {
 		return true
 	}
-	_, _, place := prov_place_of(graph, argument)
-	if place { return true }
-	_, through := prov_input_place(graph, argument).base.(Value_Id)
+	place := prov_input_place(graph, argument)
+	if _, _, named := prov_root_place(graph, place); named { return true }
+	_, through := place.base.(Value_Id)
 	return through && prov_reads_plainly_through(graph, argument)
 }
 

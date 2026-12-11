@@ -1,4 +1,4 @@
-package main;
+package main; import "core:mem";
 
 // Named arguments run in written order: the slice is taken before `grow` may relocate.
 grow :: proc(values: inout [dynamic]int) -> int { values.append(1); return 0; }
@@ -7,4 +7,20 @@ use :: proc(count: int, view: []int) {}
 main :: proc() {
     items: [dynamic]int = {};
     use(view = items[:], count = grow(inout items));
+}
+
+// A provider constructor's do too: `set_policy` writes the buffer before the
+// slice of it is taken, or while that slice is held for the call.
+set_policy :: proc(buf: inout [256]u8) -> mem.Failure_Policy { buf[0] = 0; return .Panic; }
+
+written_before :: proc() {
+    buf: [256]u8 = {};
+    arena := mem.Arena.from_buffer(policy = set_policy(inout buf), buffer = buf[mut :]);
+    _ = arena.allocator();
+}
+
+written_after :: proc() {
+    buf: [256]u8 = {};
+    arena := mem.Arena.from_buffer(buffer = buf[mut :], policy = set_policy(inout buf));
+    _ = arena.allocator();
 }

@@ -1,0 +1,21 @@
+L0512
+@41:9
+`x` cannot be exchanged here: a read-only pointer of it is still in use
+L0511
+@47:42
+this write of `xs` is not compatible with the reserved borrow of it that is still in use
+L0641
+@48:41
+`t` cannot be used here: a reserved reborrow of it is still in use
+L0512
+@49:31
+`grid` cannot be modified here: a mutable borrow of it is still in use
+L0511
+@50:31
+this read of `grid` is not compatible with the mutable borrow of it that is still in use
+L0647
+@57:21
+this slice borrows `local`, which does not outlive `h`: storage the caller owns
+L0513
+@64:14
+this slice is used after `local`, the local it borrows, has ended

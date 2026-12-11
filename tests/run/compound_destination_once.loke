@@ -1,0 +1,30 @@
+// design.md "Evaluation order": a compound assignment evaluates its destination
+// place once, then its right operand, then performs the operation and write.
+package main; import "core:fmt";
+
+Vec :: struct { x: int }
+
+impl Vec {
+	plus :: operator(+) proc(a: Vec, b: Vec) -> Vec { return Vec{a.x + b.x}; }
+}
+
+Grid :: struct { cells: [dynamic]int, vecs: [dynamic]Vec, calls: int }
+
+impl Grid {
+	at :: operator([]) proc(self: inout, i: int) -> inout int { self.calls += 1; return inout self.cells[i]; }
+	vec :: proc(self: inout, i: int) -> inout Vec { self.calls += 1; return inout self.vecs[i]; }
+}
+
+pick :: proc(i: inout int) -> int { i += 1; return i - 1; }
+
+main :: proc() {
+	grid := Grid{};
+	grid.cells.append(1);
+	grid.cells.append(10);
+	grid.vecs.append(Vec{5});
+	i := 0;
+	grid[pick(inout i)] += i;
+	grid[1] += 2;
+	grid.vec(0) += Vec{3};
+	fmt.println(grid.cells[0], grid.cells[1], grid.vecs[0].x, grid.calls, i);
+}

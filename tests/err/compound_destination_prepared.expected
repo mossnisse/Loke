@@ -1,0 +1,27 @@
+L0512
+@61:13
+`grid` cannot be modified here: a mutable borrow of it is still in use
+L0511
+@62:13
+this read of `grid` is not compatible with the mutable borrow of it that is still in use
+L0512
+@63:13
+`grid` cannot be modified here: a mutable borrow of it is still in use
+L0512
+@64:20
+`grid` cannot be modified here: a mutable borrow of it is still in use
+L0512
+@65:20
+`grid` cannot be modified here: a mutable borrow of it is still in use
+L0513
+@72:14
+this slice is used after `local`, the local it borrows, has ended
+L0513
+@76:14
+this slice is used after `local`, the local it borrows, has ended
+L0647
+@81:2
+this slice borrows `local`, which does not outlive `h`: storage the caller owns
+L0537
+@89:2
+assigning over `pool` would end the region backing `xs`, which is still live here

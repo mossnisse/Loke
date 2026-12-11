@@ -28,6 +28,11 @@ prov_store_value :: proc(graph: ^Flow_Graph, target, value: Expr, sources: []int
 prov_read_out :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) -> []int {
 	type := prov_type(graph, place)
 	out := prov_project_content(graph, walk_flow_expr(graph, place), type, nil, type, span)
+	// That walk evaluated the place, which the write only finds again.
+	outer := graph.prepared
+	defer graph.prepared = outer
+	prepared := [1]^Expr_Base{expr_base(place)}
+	graph.prepared = prepared[:]
 	prov_invalidate(graph, place, span, verb)
 	return out
 }
@@ -155,10 +160,7 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 		case .Exchange:
 			if len(v.bound) == 2 {
 				provider_exchange_end(graph, v)
-				// `old := x; x = value; return old`, for loans as for regions.
-				old := prov_read_out(graph, v.bound[0], v.span, "exchanged")
-				prov_store_value(graph, v.bound[0], v.bound[1], walk_flow_expr(graph, v.bound[1]), v.span)
-				return old, true
+				return prov_exchange(graph, v.bound[0], v.bound[1], v.span), true
 			}
 			return nil, true
 		case .Atomic_Load, .Atomic_Store, .Atomic_Exchange, .Atomic_Compare_Exchange,

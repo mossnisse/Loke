@@ -6019,7 +6019,13 @@ conditional expressions, expression evaluation is deterministic:
   right operand, then performs the operation and write. A destination that lies
   in storage a dynamic array, a map, or a box owns is reserved while the right
   operand is evaluated, as an indexed operand is while its index is, so
-  `xs[0] += add(inout xs)` is an error.
+  `xs[0] += add(inout xs)` is an error. A place an
+  [`inout` result](#inout-results) names is found by its call, made once, and
+  stays borrowed from then until it is written: with `grid[0]` a user
+  `operator([])` that returns `inout`, `grid[0] += grid.grow()` is an error.
+  One that [falls back](#operator-declarations) to its binary operator assigns
+  the operator's result, as `a = a + b` does: the old value is dropped, and
+  the destination [retains](#retaining-a-borrow) what the result borrows.
 - A return expression is evaluated completely before it is moved into result
   storage.
 
@@ -6307,6 +6313,24 @@ type supplies the context for `replacement`. The destination place is evaluated
 once, then the replacement is evaluated completely. If that fails or panics, the
 destination remains unchanged. Otherwise the old value is returned and the
 replacement is installed without an observable dead state.
+
+The replacement may read the destination, and a borrow of the destination it
+uses for the last time is done before the old value is taken out:
+
+```loke
+x := 1;
+p := &x;
+previous := exchange(inout x, p^ + 1);  // OK: `p` is not used again
+```
+
+A destination that lies in storage a dynamic array, a map, or a box owns is
+reserved while the replacement is evaluated, as a compound assignment's is while
+its right operand is ([Evaluation order](#evaluation-order)), so
+`exchange(inout xs[0], add(inout xs))` is an error. A place an
+[`inout` result](#inout-results) names stays borrowed from when the destination
+is evaluated until the replacement is installed. The replacement is stored as an
+assignment stores it, so a destination reached through a pointer
+[retains](#retaining-a-borrow) what the replacement borrows.
 
 A managed place used as `replacement` is rejected, since nothing is cloned: an
 owning variable must use `move(source)` to transfer ownership, and any other

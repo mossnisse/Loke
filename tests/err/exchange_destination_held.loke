@@ -1,0 +1,70 @@
+// design.md "Exchange": the destination place is evaluated once, then the
+// replacement, and only then is the old value read and the new one installed.
+// The replacement may read the destination, and a borrow it uses for the last
+// time is done by the write; it may not free the storage the destination is
+// in. What is installed is stored as an assignment stores it, through a pointer
+// too.
+package main; import "core:fmt";
+
+Row :: struct { n: int }
+Table :: struct { rows: [dynamic]Row }
+Holder :: struct { view: []int }
+
+Grid :: struct { cells: [dynamic]int }
+
+impl Grid {
+	at :: operator([]) proc(self: inout, i: int) -> inout int { return inout self.cells[i]; }
+	count :: proc(self: ^) -> int { return self.cells.len(); }
+	grow :: proc(self: inout) -> int { self.cells.append(0); return 9; }
+}
+
+grow :: proc(xs: inout [dynamic]Row) -> int { xs.append(Row{}); return 7; }
+more :: proc(t: ^mut Table) -> int { t^.rows.append(Row{}); return 0; }
+bump :: proc(x: inout int) -> int { x += 1; return x; }
+plain :: proc(n: int) -> int { return n; }
+
+accepted :: proc(xs: inout [dynamic]Row, ys: inout [dynamic]Row, t: ^mut Table, grid: inout Grid) {
+	x := 1;
+	p := &x;
+	old := exchange(inout x, p^ + 1);
+	old = exchange(inout x, bump(inout x));
+	old = exchange(inout xs[0].n, xs[1].n + xs.len());
+	old = exchange(inout xs[0].n, grow(inout ys));
+	old = exchange(inout t^.rows[0].n, t^.rows[plain(1)].n);
+	old = exchange(inout grid[0], plain(3));
+	fmt.println(old);
+}
+
+still_borrowed :: proc() {
+	x := 1;
+	p := &x;
+	old := exchange(inout x, p^ + 1);
+	fmt.println(old, p^);
+}
+
+// The replacement frees the storage the destination was found in.
+freed :: proc(xs: inout [dynamic]Row, t: ^mut Table, grid: inout Grid) {
+	a := exchange(inout xs[0].n, grow(inout xs));
+	b := exchange(inout t^.rows[0].n, more(t));
+	c := exchange(inout grid[0], grid.grow());
+	d := exchange(inout grid[0], grid.count());
+	fmt.println(a, b, c, d);
+}
+
+// A borrow installed through a pointer is retained by what it points to.
+retained :: proc(h: ^mut Holder) {
+	local := [2]int{1, 2};
+	_ = exchange(inout h^.view, local[:]);
+}
+
+outlived :: proc() {
+	h: Holder = {};
+	p := &mut h;
+	{ local := [2]int{1, 2}; _ = exchange(inout p^.view, local[:]); }
+	fmt.println(h.view[0]);
+}
+
+main :: proc() {
+	still_borrowed();
+	outlived();
+}

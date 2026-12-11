@@ -1,0 +1,67 @@
+// design.md "Destructuring": `_` discards. A consumed record drops the field
+// once every retained binding is published, so its `drop` hook writes what it
+// would anywhere (design.md "Global write effects"); a place keeps its field,
+// and nothing runs.
+package main;
+
+counter: int;
+
+@(fieldwise_copy) Noisy :: struct { i: int }
+
+impl Noisy {
+	done :: hook(drop) proc(self: inout) { counter = 2; }
+}
+
+Pair :: struct { n: int, t: Noisy }
+Three :: struct { a: Noisy, n: int, b: Noisy }
+
+declared :: proc() {
+	p := &mut counter;
+	n, _ := Pair{1, Noisy{}};
+	p^ = n;
+}
+
+assigned :: proc() {
+	p := &mut counter;
+	n := 0;
+	n, _ = Pair{1, Noisy{}};
+	p^ = n;
+}
+
+both_discards :: proc() {
+	p := &mut counter;
+	_, n, _ := Three{Noisy{}, 1, Noisy{}};
+	p^ = n;
+}
+
+// The record stays live with its field, which drops where the record does.
+from_place :: proc() {
+	{
+		pair := Pair{1, Noisy{}};
+		p := &mut counter;
+		n, _ := pair;
+		m := 0;
+		m, _ = pair;
+		p^ = n + m;
+	}
+	pair := Pair{1, Noisy{}};
+	p := &mut counter;
+	n, _ := pair;
+	p^ = n;
+}
+
+// The last use of the borrow is before the destructuring.
+borrow_done :: proc() {
+	p := &mut counter;
+	p^ = 1;
+	n, _ := Pair{1, Noisy{}};
+	counter = n;
+}
+
+main :: proc() {
+	declared();
+	assigned();
+	both_discards();
+	from_place();
+	borrow_done();
+}

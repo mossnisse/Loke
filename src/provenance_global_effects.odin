@@ -574,6 +574,19 @@ prov_destructure_copy_effects :: proc(graph: ^Flow_Graph, plan: ^Destructure, op
 	}
 }
 
+// design.md "Destructuring": a consumed record drops the field binding `index`
+// discards, at `span`, which the caller reaches once every retained binding is
+// published, last binding first (`emit_destructure_discards`). A place keeps its
+// own field, so nothing runs.
+prov_destructure_discard_effects :: proc(graph: ^Flow_Graph, plan: ^Destructure, operand: Expr, index: int, span: Span) {
+	if plan.from_place || plan.retained[index] {
+		return
+	}
+	if field := symbol_of(graph.k.c, plan.fields[index]); field != nil {
+		prov_drop_effects(graph, field.type, span, region = prov_drop_region(graph, operand))
+	}
+}
+
 // design.md "Built-in procedures": an `assert` or `panic` report prints `type`
 // through its `format` methods and any `format` slot of a `dyn` view in it. As for
 // a failure `main` returns, the slot may reach any `format` method. A value printed

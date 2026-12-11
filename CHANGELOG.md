@@ -40,6 +40,34 @@ checklist.
   `^mut Node` in an array, the first of them `r`, `h := first(c); r^.value = 1; h^.value = 2;`
   was accepted, and is `L0641`. Upgrade as for the entry above.
 
+- `exchange(inout destination, replacement)` holds its destination while the replacement is
+  evaluated and stores the replacement as an assignment does
+  ([Exchange](docs/design.md#exchange)). Three unsound programs were accepted. A replacement
+  that frees the storage the destination is in, as `exchange(inout xs[0].n, grow(inout xs))`,
+  read and wrote freed storage, and is `L0511`, or `L0641` through a pointer. So did one that
+  writes what the destination's `inout` operator borrowed, as
+  `exchange(inout grid[0], grid.grow())`: the place that operator names stays borrowed until
+  the replacement is installed, so that is `L0512`, and a read there such as `grid.count()` is
+  `L0511`. And `exchange(inout h^.view, local[:])` through a pointer `h` left a slice of `local`
+  in storage that outlives it, which is `L0647` or `L0513` as `h^.view = local[:]` is. Upgrade
+  by evaluating the replacement into a local before the `exchange`.
+- A compound assignment makes the call that names its destination once, before its right
+  operand, and one that falls back to its binary operator assigns the operator's result
+  ([Evaluation order](docs/design.md#evaluation-order)). Three unsound programs were accepted.
+  With `grid[0]` a user `operator([])` returning `inout`, `grid[0] += grid.grow()` wrote storage
+  the operand had freed: the place stays borrowed until it is written, so that is `L0512`, and
+  an operand that reads `grid`, `grid[0] += grid[1]` included, is `L0511` or `L0512`. With a
+  user `+` whose result keeps its right operand, `h += local[:]` left a slice of `local` in an
+  `h` that outlives it, which is `L0513` or `L0647` as `h = h + local[:]` is. And `pool += 2`
+  on a record holding a `mem.Arena` ended the arena while what it backs was in use, which is
+  `L0537`. Upgrade by evaluating the operand into a local before the assignment.
+- A destructuring declaration that discards a field of a temporary runs that field's `drop`
+  hook, and the hook's writes are checked ([Destructuring](docs/design.md#destructuring),
+  [Global write effects](docs/design.md#global-write-effects)). `n, _ := Pair{1, Noisy{}};`
+  was accepted while a mutable pointer to a global the hook of `Noisy` writes was in use, where
+  `n, _ = Pair{1, Noisy{}};` was `L0512`; both are. Upgrade by ending the use of the borrow
+  before the destructuring.
+
 ### Changed
 
 - A `move` parameter over 128 bytes is bound to the storage its caller hands over, as a value
@@ -54,6 +82,19 @@ checklist.
 
 ### Fixed
 
+- The replacement of an `exchange` may use a borrow of the destination for the last time
+  ([Exchange](docs/design.md#exchange)). With `p := &x`, `exchange(inout x, p^ + 1)` was
+  `L0512`, the destination counted as written before the replacement was evaluated, though
+  `v := p^ + 1; exchange(inout x, v)` was accepted.
+- A destructuring assignment from a place that discards a field with a `drop` hook no longer
+  reports the hook's writes: `n, _ = pair;` was `L0512` while a borrow of what the hook writes
+  was in use, though `pair` keeps the field and nothing is dropped
+  ([Destructuring](docs/design.md#destructuring)).
+- The named arguments of `mem.Arena.init`, `mem.Arena.from_buffer`, and the other provider
+  constructors are checked in the order they are written
+  ([Evaluation order](docs/design.md#evaluation-order)).
+  `mem.Arena.from_buffer(policy = set_policy(inout buf), buffer = buf[mut :])` was `L0511`, the
+  slice taken to be borrowed before the policy's call wrote `buf`.
 - A `call` method behind a callable view may return what a callback leaves in an argument where
   the view's signature does ([Procedure result contracts](docs/design.md#procedure-result-contracts)).
   The conversion to `dyn interfaces.Callable(type_of(apply))` was `L0645` for a method with the

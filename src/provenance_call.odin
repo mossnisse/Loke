@@ -132,10 +132,11 @@ prov_argument_kind :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, input:
 		return .View_Receiver
 	}
 	if inout {
-		if _, _, place := prov_place_of(graph, argument); place {
+		place := prov_input_place(graph, argument)
+		if _, _, named := prov_root_place(graph, place); named {
 			return .Inout_Place
 		}
-		if _, through := prov_input_place(graph, argument).base.(Value_Id); through {
+		if _, through := place.base.(Value_Id); through {
 			return .Inout_Through
 		}
 	}
@@ -146,9 +147,9 @@ prov_argument_kind :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, input:
 	// receiver by value. design.md "Parameter semantics and ABI lowering": managed
 	// value parameters borrow caller allocations for the call, independently of
 	// machine classification.
-	borrows_caller_value :=
-		(index == 0 && input.has_receiver) ? input.receiver == .Borrow : (param_mode_is_pointer(part.mode) || (part.mode == .Value && type_is_managed(c, part.type)))
-	if borrows_caller_value {
+	is_receiver := index == 0 && input.has_receiver
+	if is_receiver && input.receiver == .Borrow {
+		// Only the receiver of a compiler-known callee has a contract.
 		#partial switch prov_receiver_contract(c, symbol_of(c, v.resolution.chosen_overload)) {
 		case .Only_Reads:
 			if _, plain := prov_plain_slice_local(graph, argument); plain {
@@ -163,10 +164,13 @@ prov_argument_kind :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, input:
 		}
 		return .Borrowed
 	}
-	if !(index == 0 && input.has_receiver) && prov_argument_only_read(graph, argument, part.type) {
-		return .Read_Only
+	if is_receiver {
+		return .Value
 	}
-	return .Value
+	if param_mode_is_pointer(part.mode) || (part.mode == .Value && type_is_managed(c, part.type)) {
+		return .Borrowed
+	}
+	return .Read_Only if prov_argument_only_read(graph, argument, part.type) else .Value
 }
 
 // design.md "Evaluation order", "Parameter semantics and ABI lowering",

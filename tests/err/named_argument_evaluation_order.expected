@@ -1,3 +1,6 @@
 L0511
 @9:45
 this write of `items` is not compatible with the read-only slice of it that is still in use
+L0511
+@24:83
+this write of `buf` is not compatible with the mutable slice of it that is still in use

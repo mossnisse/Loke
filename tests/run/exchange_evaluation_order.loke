@@ -1,0 +1,26 @@
+// design.md "Exchange": the destination place is evaluated once, then the
+// replacement, which may read the destination; then the old value is returned
+// and the replacement installed.
+package main; import "core:fmt";
+
+Row :: struct { n: int }
+
+pick :: proc(i: inout int) -> int { i += 1; return i - 1; }
+
+main :: proc() {
+	x := 1;
+	p := &x;
+	old := exchange(inout x, p^ + 1);
+	fmt.println(old, x);
+
+	rows := [3]Row{Row{10}, Row{20}, Row{30}};
+	i := 0;
+	taken := exchange(inout rows[pick(inout i)].n, rows[i].n + 1);
+	fmt.println(taken, rows[0].n, rows[1].n, i);
+
+	xs: [dynamic]int = {};
+	xs.append(5);
+	xs.append(6);
+	first := exchange(inout xs[0], xs[1] + xs.len());
+	fmt.println(first, xs[0]);
+}

@@ -1,0 +1,96 @@
+// design.md "Evaluation order": a compound assignment evaluates its destination
+// place once, then its right operand, then performs the operation and write. A
+// destination a call's `inout` result names is found by that call, made first
+// and once, and the place stays borrowed until it is written (design.md
+// "`inout` results"). One that falls back to its binary operator assigns the
+// operator's result, which the destination keeps the borrows of.
+package main; import "core:fmt"; import "core:mem";
+
+Vec :: struct { x: int }
+
+impl Vec {
+	plus :: operator(+) proc(a: Vec, b: Vec) -> Vec { return Vec{a.x + b.x}; }
+}
+
+Cell :: struct { n: int, items: [4]int, v: Vec }
+Grid :: struct { cells: [dynamic]int, slots: [dynamic]Cell }
+
+impl Grid {
+	at :: operator([]) proc(self: inout, i: int) -> inout int { return inout self.cells[i]; }
+	count :: proc(self: ^) -> int { return self.cells.len(); }
+	grow :: proc(self: inout) -> int { self.cells.append(0); return 9; }
+	cell :: proc(self: inout, i: int) -> inout Cell { return inout self.slots[i]; }
+	vec :: proc(self: inout) -> Vec { self.slots.append(Cell{}); return Vec{1}; }
+}
+
+Holder :: struct { view: []int }
+
+impl Holder {
+	plus :: operator(+) proc(a: Holder, b: []int) -> Holder { return Holder{b}; }
+}
+
+@(move_only) Pool :: struct { arena: mem.Arena, n: int }
+
+impl Pool {
+	plus :: operator(+) proc(a: Pool, n: int) -> Pool { return Pool{mem.Arena.init(), a.n + n}; }
+}
+
+plain :: proc(n: int) -> int { return n; }
+pick :: proc(i: inout int) -> int { i += 1; return i - 1; }
+
+accepted :: proc(grid: inout Grid, other: inout Grid) {
+	i := 0;
+	grid[0] += 1;
+	grid[plain(0)] += plain(2);
+	grid[pick(inout i)] += i;
+	grid[0] += other.grow();
+	grid.cell(0).n += 3;
+	grid.cell(0).items[pick(inout i)] += plain(4);
+	grid.cell(0).v += Vec{2};
+	foreach (k in 0 ..< 3) { grid[0] += k; }
+	local := [2]int{1, 2};
+	h: Holder = {};
+	h += local[:];
+	pool := Pool{mem.Arena.init(), 1};
+	pool += 2;
+	fmt.println(grid[0], i, h.view[0], pool.n);
+}
+
+// The right operand uses what the destination's call borrowed.
+borrowed :: proc(grid: inout Grid) {
+	grid[0] += grid.grow();
+	grid[0] += grid.count();
+	grid[0] += grid[0];
+	grid.cell(0).n += grid.grow();
+	grid.cell(0).v += grid.vec();
+}
+
+// The operator's result is stored in the destination.
+outlived :: proc() {
+	h: Holder = {};
+	{ local := [2]int{1, 2}; h += local[:]; }
+	fmt.println(h.view[0]);
+	g: Holder = {};
+	p := &mut g;
+	{ local := [2]int{1, 2}; p^ += local[:]; }
+	fmt.println(g.view[0]);
+}
+
+retained :: proc(h: ^mut Holder) {
+	local := [2]int{1, 2};
+	h^ += local[:];
+}
+
+// The pool's old arena ends where it is assigned over.
+ended :: proc() {
+	pool := Pool{mem.Arena.init(), 1};
+	xs: [dynamic]int via pool.arena.allocator() = {};
+	xs.append(1);
+	pool += 2;
+	fmt.println(xs[0]);
+}
+
+main :: proc() {
+	outlived();
+	ended();
+}
