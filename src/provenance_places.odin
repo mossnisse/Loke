@@ -178,9 +178,13 @@ prov_view_at :: proc(graph: ^Flow_Graph, place: Expr, carriers: []int) -> Prov_V
 	return {}
 }
 
-// Whether every slot of `carriers` that names storage points at `offsets`.
+// Whether every slot of `carriers` that names storage points at `offsets`, what
+// they point at together (`prov_value_offset`), which is all one carrier does.
 @(private)
 prov_offsets_agree :: proc(graph: ^Flow_Graph, carriers: []int, offsets: []Prov_Offset) -> bool {
+	if len(carriers) == 1 {
+		return true
+	}
 	for carrier in carriers {
 		if !prov_slot_is_through(graph, carrier) {
 			own, _ := prov_carrier_offsets(graph, carrier)

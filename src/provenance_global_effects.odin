@@ -495,11 +495,12 @@ prov_entry_report_effects :: proc(graph: ^Flow_Graph, span: Span) {
 	described := "printing a failure `main` returns"
 	switch c.build_mode {
 	case .Exe:
-		// The entry point is validated after this pass, so it is found by name.
-		if sym.has_receiver || identifier_text(c, sym.name) != "main" {
-			return
-		}
-		if pkg := package_of(c, sym.pkg); pkg == nil || identifier_text(c, pkg.name) != "main" {
+		// The entry point is validated after this pass, so it is found as
+		// `validate_executable` finds it: what package `main` binds `main` to, which
+		// a member of that name is not.
+		pkg := package_of(c, sym.pkg)
+		if pkg == nil || identifier_text(c, pkg.name) != "main" || identifier_text(c, sym.name) != "main" ||
+		   pkg.scope.names[sym.name] != graph.literal.symbol {
 			return
 		}
 	case .Test:

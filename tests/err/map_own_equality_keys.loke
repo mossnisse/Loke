@@ -1,0 +1,43 @@
+// design.md "Minimum provenance precision": constant keys are told apart where
+// the key compares by the built-in `==`. An inherent `==` may find two constants
+// equal, as `Folded` does 2 and 3, so a store through one may replace the entry
+// of the other ("Maps"), and what any key reads is what every key stored.
+package main;
+
+Folded :: distinct u64;
+impl Folded {
+	hash :: proc(self, seed: uint) -> uint { return (u64(self) / 2).hash(seed); }
+	same :: operator(==) proc(a, b: Folded) -> bool { return u64(a) / 2 == u64(b) / 2; }
+}
+
+// A distinct key that declares neither half compares as its underlying type.
+Plain :: distinct u64;
+
+indexed :: proc(incoming: ^int) -> ^int {
+	local := 42;
+	values: map[Folded]^int = {};
+	values[Folded(3)] = incoming;
+	values[Folded(2)] = &local;
+	return values[Folded(3)];
+}
+
+literal :: proc(incoming: ^int) -> ^int {
+	local := 42;
+	values := map[Folded]^int{Folded(3) = incoming, Folded(2) = &local};
+	return values[Folded(3)];
+}
+
+plain :: proc(incoming: ^int) -> ^int {
+	local := 42;
+	values: map[Plain]^int = {};
+	values[Plain(3)] = incoming;
+	values[Plain(2)] = &local;
+	return values[Plain(3)];
+}
+
+main :: proc() {
+	n := 7;
+	_ = indexed(&n);
+	_ = literal(&n);
+	_ = plain(&n);
+}

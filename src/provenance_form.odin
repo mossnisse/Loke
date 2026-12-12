@@ -101,12 +101,12 @@ prov_pack_values :: proc(graph: ^Flow_Graph, call: ^Expr_Call) -> []Value_Id {
 
 // 0 for a form without a user operator.
 @(private)
-prov_operator_value :: proc(graph: ^Flow_Graph, id: Value_Id) -> Value_Id {
-	#partial switch form in prov_value(graph, id).form {
-	case Prov_Form_Index:  return form.operator
-	case Prov_Form_Slice:  return form.operator
-	case Prov_Form_Binary: return form.operator
-	case Prov_Form_Unary:  return form.operator
+prov_operator_value :: proc(form: Prov_Form) -> Value_Id {
+	#partial switch operation in form {
+	case Prov_Form_Index:  return operation.operator
+	case Prov_Form_Slice:  return operation.operator
+	case Prov_Form_Binary: return operation.operator
+	case Prov_Form_Unary:  return operation.operator
 	}
 	return 0
 }

@@ -51,6 +51,16 @@ checklist.
   `L0511`. And `exchange(inout h^.view, local[:])` through a pointer `h` left a slice of `local`
   in storage that outlives it, which is `L0647` or `L0513` as `h^.view = local[:]` is. Upgrade
   by evaluating the replacement into a local before the `exchange`.
+- A map whose key compares by an inherent `==` no longer has its constant keys told apart
+  ([Minimum provenance precision](docs/design.md#minimum-provenance-precision)): that `==` may
+  find two constants equal, so a store through one may replace the entry of the other. One
+  unsound program was accepted. With a key type `Folded` whose `==` and `hash` take 2 and 3 for
+  one key, `values[Folded(3)] = incoming; values[Folded(2)] = &local; return values[Folded(3)];`
+  returned a pointer to `local`, and is `L0526` as the same return through `Folded(2)` was. A
+  key that really is another entry, as `Folded(4)` there, is rejected with it. Keys that
+  compare by the built-in `==`, a `distinct` type that declares no `==` among them, are told
+  apart as before. Upgrade by keeping borrows of different lifetimes in separate maps, or by
+  keying the map by a type that compares by the built-in `==`.
 - `unsafe.write(place, value)` holds its place while the value is evaluated and stores the value
   as an assignment does, as `exchange` does
   ([Uninitialized capacity](docs/design.md#uninitialized-capacity)). Two unsound programs were
@@ -92,6 +102,11 @@ checklist.
 
 ### Fixed
 
+- A static member named `main` in package `main` is not the entry point, and a failure it
+  returns is not printed ([Program entry and exit](docs/design.md#program-entry-and-exit)).
+  With `impl Factory { main :: proc() -> Result(Unit, Error) { ... } }`, a `return` in
+  `Factory.main` was `L0512` wherever the `format` of `Error` writes a global the result
+  borrows, as it is in the entry point itself; renaming the member made it compile.
 - The replacement of an `exchange` may use a borrow of the destination for the last time
   ([Exchange](docs/design.md#exchange)). With `p := &x`, `exchange(inout x, p^ + 1)` was
   `L0512`, the destination counted as written before the replacement was evaluated, though

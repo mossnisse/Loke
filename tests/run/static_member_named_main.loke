@@ -1,0 +1,26 @@
+// design.md "Program entry and exit": the entry point is the procedure package
+// `main` binds `main` to. A static member of that name is an ordinary
+// procedure, whose failure nothing prints, so its `return` runs no `format`
+// ("Global write effects").
+package main;
+import "core:fmt";
+
+value: int = 1;
+
+Error :: struct { borrowed: ^int }
+impl Error {
+	format :: proc(self, w: fmt.Writer, o: fmt.Options) {
+		value = 2;
+		fmt.format_to(w, self.borrowed^);
+	}
+}
+
+Factory :: struct {}
+impl Factory {
+	main :: proc() -> Result(Unit, Error) { return .err(Error{&value}); }
+}
+
+main :: proc() {
+	_ = Factory.main();
+	fmt.println("done");
+}

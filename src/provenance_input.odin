@@ -363,49 +363,40 @@ prov_index_path :: proc(graph: ^Flow_Graph, v: ^Expr_Index) -> []Proj_Step {
 
 @(private)
 prov_index_path_in :: proc(graph: ^Flow_Graph, v: ^Expr_Index, type: Type_Id) -> []Proj_Step {
-	#partial switch underlying_kind(graph.k.c, type) {
-	case .Array:
-		return prov_extend(graph, nil, prov_index_step(graph, v.indices))
-	case .Dynamic_Array:
-		step := prov_index_step(graph, v.indices)
-		step.shifts = true
-		// Past the elements told apart it is merged, the last index of all too,
-		// which is a wildcard (`proj_element`).
-		if index, constant := prov_const_index(graph, v.indices); constant && index >= CARRIER_ARRAY_ELEMENTS {
-			step.precision = {.Array_Elements}
+	one: Expr
+	if len(v.indices) == 1 {
+		one = v.indices[0]
+	}
+	kind := underlying_kind(graph.k.c, type)
+	#partial switch kind {
+	case .Array, .Dynamic_Array:
+		step := proj_wild()
+		if index, constant := prov_const_int(graph, one); constant {
+			step = proj_element(index)
+			// Past the elements told apart it is merged, the last index of all too,
+			// which is a wildcard (`proj_element`).
+			if kind == .Dynamic_Array && index >= CARRIER_ARRAY_ELEMENTS {
+				step.precision = {.Array_Elements}
+			}
 		}
+		step.shifts = kind == .Dynamic_Array
 		return prov_extend(graph, nil, step)
 	case .Map:
-		key: Expr
-		if len(v.indices) == 1 {
-			key = v.indices[0]
-		}
-		entry := prov_extend(graph, nil, prov_map_entry_step(graph, type, key))
-		return prov_extend(graph, entry, proj_field(PROJ_MAP_VALUE))
+		path := make([]Proj_Step, 2, graph.alloc)
+		path[0], path[1] = prov_map_entry_step(graph, type, one), proj_field(PROJ_MAP_VALUE)
+		return path
 	}
 	return prov_extend(graph, nil, proj_wild())
 }
 
-@(private = "file")
-prov_index_step :: proc(graph: ^Flow_Graph, indices: []Expr) -> Proj_Step {
-	index, constant := prov_const_index(graph, indices)
-	return constant ? proj_element(index) : proj_wild()
-}
-
-// The one index of `indices`, where it is a constant.
-@(private = "file")
-prov_const_index :: proc(graph: ^Flow_Graph, indices: []Expr) -> (index: i64, constant: bool) {
-	if len(indices) != 1 {
-		return 0, false
-	}
-	return prov_const_int(graph, indices[0])
-}
-
 // A constant key's own entry while slots remain, else the wildcard, which
-// overlaps every keyed entry.
+// overlaps every keyed entry. design.md "Minimum provenance precision": two
+// constants name two entries only by the built-in `==`; a key compared by its
+// own may find them equal, so it is one no entry is told apart by.
 @(private)
 prov_map_entry_step :: proc(graph: ^Flow_Graph, map_type: Type_Id, key: Expr) -> Proj_Step {
-	if key == nil || !map_shape_is_keyed(graph.k.c, map_type) {
+	c := graph.k.c
+	if key == nil || !map_shape_is_keyed(c, map_type) || comparison_runs_own_equality(c, container_key(c, map_type)) {
 		return proj_wild()
 	}
 	base := expr_base(key)
@@ -417,7 +408,7 @@ prov_map_entry_step :: proc(graph: ^Flow_Graph, map_type: Type_Id, key: Expr) ->
 	case .String:
 		key.text = base.const_value.text
 	case .Integer, .Rune:
-		value, ok := bi_to_i64(graph.k.c, base.const_value.integer)
+		value, ok := bi_to_i64(c, base.const_value.integer)
 		if !ok {
 			return proj_wild()
 		}
