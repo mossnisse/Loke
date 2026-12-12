@@ -87,6 +87,22 @@ checklist.
   was accepted while a mutable pointer to a global the hook of `Noisy` writes was in use, where
   `n, _ = Pair{1, Noisy{}};` was `L0512`; both are. Upgrade by ending the use of the borrow
   before the destructuring.
+- A `try_` insertion that is handed a provider ends the provider's region, since it drops the
+  provider where it fails ([Container insertion](docs/design.md#container-insertion)). With
+  `xs := box(1, a.allocator());` live, `_ = all.try_append(move(a));` was accepted, and so were
+  `try_insert` into a dynamic array or a map, though a failed call drops the arena under `xs`.
+  Each is `L0537`, as `drop(a)` is there. Upgrade by ending what the provider backs first, by
+  moving the provider before anything is built from it, as `all.try_append(move(a))` followed
+  by `all[0].allocator()`, or by storing it with a form that cannot fail, `append`, `insert`, or
+  `m[key] = elem`.
+- Replacing a provider in a box's payload ends its region, as replacing the box does
+  ([Owned values](docs/design.md#owned-values)). With `a := box(mem.Arena.init());` and
+  `xs := box(1, a^.allocator());` live, `a^ = mem.Arena.init();` was accepted and dropped the
+  arena under `xs`; so were a store to a provider field of a boxed record and an `exchange` of
+  either. Each is `L0537`. Upgrade by ending what the provider backs before replacing it.
+- A provider selection whose package path holds a `\` is `L0658`, as the same path in an
+  `import` is `L0329` ([Selecting a provider](docs/design.md#selecting-a-provider)). On Windows
+  `@(default_allocator = ".\\providers:factory")` was accepted. Upgrade by writing `/`.
 
 ### Changed
 
@@ -102,6 +118,15 @@ checklist.
 
 ### Fixed
 
+- Selecting a deprecated factory as a provider warns `L0611` at the selection
+  ([`@(deprecated=<string>)`](docs/design.md#deprecatedstring)); only a call the program wrote
+  did.
+- The language server's answers follow five more checked facts. A `foreach` binding is offered
+  and resolved in the loop's body alone, so in `foreach (numbers in numbers)` the iterable is
+  completed and renamed as the outer `numbers` it is. Signature help for a generic procedure
+  highlights its parameters, whose names were missing. A captured name in a capture literal's
+  body resolves to its capture, and a field named in a record literal passed to a `..dyn`
+  parameter to its field, so go-to-definition, references, and rename reach both.
 - A static member named `main` in package `main` is not the entry point, and a failure it
   returns is not printed ([Program entry and exit](docs/design.md#program-entry-and-exit)).
   With `impl Factory { main :: proc() -> Result(Unit, Error) { ... } }`, a `return` in

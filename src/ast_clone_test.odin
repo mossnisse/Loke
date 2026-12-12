@@ -89,7 +89,7 @@ ast_clone_classifies_every_node_field :: proc(t: ^testing.T) {
 		{Argument, "span name mode value written", "checked"},
 		{Element, "span key value", ""},
 		{Capture_Literal, "procedure entries clause_span", "record method"},
-		{Capture_Entry, "span mode name value", ""},
+		{Capture_Entry, "span mode name value", "binding"},
 		{Parameter, "span attributes names mode type default", "symbols"},
 		{Result, "span is_inout type diverges", ""},
 		{Field, "span attributes names type", "symbols"},

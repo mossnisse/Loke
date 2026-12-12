@@ -1,0 +1,7 @@
+warning[L0611]: `factory` is deprecated: use `replacement`
+@4:3
+warning[L0611]: `factory` is deprecated: use `replacement`
+@11:6
+L0315
+@12:2
+unknown name `missing`

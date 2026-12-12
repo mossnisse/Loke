@@ -538,6 +538,7 @@ main :: proc() {
 	delete(references)
 	signatures, found = query_signatures(&s, identity)
 	testing.expect(t, found && len(signatures) == 1 && strings.contains(signatures[0].text, "$T"))
+	testing.expect(t, found && slice.equal(signatures[0].parameters, []string{"value"}), "a template's parameters are the written ones")
 	_, found = query_at(&s, snapshot, file, u32(strings.index(text, "unknown()")))
 	testing.expect(t, !found, "inactive syntax must not invent checked bindings")
 	query_used := s.query_arena.total_used
@@ -768,6 +769,12 @@ session_snapshot_errors_and_stale_handles :: proc(t: ^testing.T) {
 	testing.expect(t, !found)
 	_, found = query_at(&s, snapshot, file, u32(len(text)))
 	testing.expect(t, !found)
+	// A member lookup takes a symbol, a type, or both, each of this snapshot.
+	typed := snapshot_test_position(t, &s, snapshot, file, text, "value; }")
+	_, found = query_members(&s, Query_Position{location = typed.location, type = typed.type}, file, context.temp_allocator)
+	testing.expect(t, found, "a position may name a type alone")
+	_, found = query_members(&s, Query_Position{location = typed.location, type = Type_Handle{snapshot.id, Type_Id(max(u32))}}, file, context.temp_allocator)
+	testing.expect(t, !found, "a type past the table is no type")
 	other: Compilation_Session
 	testing.expect(t, init_session(&other, session_test_config()))
 	_, _ = session_snapshot(&other)
@@ -779,6 +786,15 @@ session_snapshot_errors_and_stale_handles :: proc(t: ^testing.T) {
 	testing.expect(t, borrowed_ok && !check_session(&s, borrowed.path))
 	_, found = query_symbol(&s, good)
 	testing.expect(t, !found)
+	if fresh, recaptured := session_snapshot(&s); testing.expect(t, recaptured) {
+		current := snapshot_test_position(t, &s, fresh, file, text, "value; }")
+		_, found = query_members(&s, Query_Position{location = current.location, type = typed.type}, file, context.temp_allocator)
+		testing.expect(t, !found, "a stale type in a current position")
+		_, found = query_members(&s, Query_Position{location = current.location, symbol = typed.symbol, type = current.type}, file, context.temp_allocator)
+		testing.expect(t, !found, "a stale symbol in a current position")
+		_, found = query_members(&s, current, file, context.temp_allocator)
+		testing.expect(t, found)
+	}
 	for invalid, index in ([]string{"", "\xef\xbb\xbfpackage main;", "package main;\xff", "package main; main :: proc() {", "package main; bad :: proc(x: Missing) {} main :: proc() {}"}) {
 		testing.expect(t, set_session_overlay(&s, path, invalid))
 		_, found = session_snapshot(&s)
@@ -1223,6 +1239,42 @@ hidden :: 2;
 	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Point{1"), "length origin")
 }
 
+// design.md "foreach statement": the iterable is checked before the loop binds
+// its names, so a binding is in scope in the body alone.
+@(test)
+session_queries_bind_a_loop_name_in_its_body :: proc(t: ^testing.T) {
+	root := session_fixture(t, "loop_scope")
+	if root == "" { return }
+	defer remove_tree(root)
+	path := join_path({root, "main.loke"}, context.temp_allocator)
+	text := "package main;\nnumbers :: [2]int{1, 2};\nmain :: proc() {\n\tforeach (numbers in numbers) { _ = numbers; }\n}\n"
+	if !write_session_source(t, path, text) { return }
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+	if !testing.expect(t, check_session(&s, path)) { report(&s.compiler); return }
+	snapshot, captured := session_snapshot(&s)
+	file, found := query_file(&s, snapshot, path)
+	if !testing.expect(t, captured && found) { return }
+	constant := snapshot_test_position(t, &s, snapshot, file, text, "numbers ::").symbol
+	binding := snapshot_test_position(t, &s, snapshot, file, text, "numbers in").symbol
+	testing.expect(t, constant.id != binding.id)
+	// What each position resolves to is what completion and rename are offered there.
+	for use in ([]struct { needle: string, expected: Symbol_Handle }{{"numbers) {", constant}, {"numbers; }", binding}}) {
+		testing.expect_value(t, snapshot_test_position(t, &s, snapshot, file, text, use.needle).symbol, use.expected)
+		visible, listed := query_visible(&s, snapshot, file, u32(strings.index(text, use.needle)), context.temp_allocator)
+		testing.expect(t, listed)
+		for handle in visible {
+			if symbol, _ := query_symbol(&s, handle); symbol.name == "numbers" {
+				testing.expectf(t, handle == use.expected, "at `%s`, `numbers` is visible as the wrong binding", use.needle)
+				break
+			}
+		}
+	}
+	symbol, _ := query_symbol(&s, binding)
+	testing.expect_value(t, text[symbol.scope.span.lo:symbol.scope.span.hi], "{ _ = numbers; }")
+}
+
 // known-gaps.md findings: a selected `when` branch opens no scope, and names the
 // compiler looks up itself are listed. A nested struct's fields are not members
 // of the struct that holds it.
@@ -1328,8 +1380,9 @@ session_selector_operands_merge_instances :: proc(t: ^testing.T) {
 }
 
 // Syntax only checking's results reach: the clones in a setter assignment's
-// lowered block, a group under `operator`, and an `else when` condition. A use
-// there is a reference to its binding.
+// lowered block, a group under `operator`, an `else when` condition, a record
+// literal passed as a `dyn` view, and a capture literal's body. A use there is a
+// reference to its binding.
 @(test)
 session_queries_reach_lowered_grouped_and_chained_names :: proc(t: ^testing.T) {
 	root := session_fixture(t, "reach")
@@ -1346,6 +1399,19 @@ impl Grid {
 }
 `
 	compound :: setter + "main :: proc() {\n\tgrid := Grid{};\n\tkey := \"a\";\n\tval := Vec{1};\n\tgrid[key] += val;\n}\n"
+	// design.md "Capture literals": the body reads a capture through the record
+	// the literal lowers to, and the source wrote the capture's name.
+	capture :: `package main;
+Token :: struct { n: int }
+main :: proc() {
+	limit := 2;
+	get := proc() -> int capture(bound = limit) { return bound; };
+	peek := proc() -> int capture(&seen = limit) { return seen; };
+	token := Token{3};
+	take := proc() -> int capture(move(token)) { return token.n; };
+	_ = get() + peek() + take();
+}
+`
 	Case :: struct { name, text, definition, use: string }
 	cases := []Case {
 		{"compound_value", compound, "val :=", "val;"},
@@ -1357,6 +1423,11 @@ impl Grid {
 		{"operator_group", "package main;\nReverse :: distinct int;\nimpl Reverse {\n\treversed :: proc(a, b: Reverse) -> bool { return int(b) < int(a); }\n\tless :: operator(<) proc { reversed };\n}\nmain :: proc() {}\n", "reversed ::", "reversed }"},
 		{"else_when", "package main;\nA :: false;\nB :: true;\nmain :: proc() {\n\twhen (A) { _ = 1; } else when (B) { _ = 2; }\n}\n", "B ::", "B) {"},
 		{"else_when_later", "package main;\nA :: false;\nB :: false;\nC :: true;\nmain :: proc() {\n\twhen (A) { } else when (B) { } else when (C) { _ = 3; }\n}\n", "C ::", "C) {"},
+		{"erased_key", "package main;\nShow :: interface($Self: type) { slot show: proc(self: ^) -> int; }\nPoint :: struct { x: int }\nimpl Point { show :: proc(self) -> int { return 1; } }\ntake :: proc(args: ..dyn Show) {}\nmain :: proc() {\n\ttake(Point{x = 2});\n}\n", "x: int", "x = 2"},
+		{"capture_copy", capture, "bound =", "bound; }"},
+		{"capture_borrow", capture, "seen =", "seen; }"},
+		{"capture_initializer", capture, "limit :=", "limit) {"},
+		{"capture_generic", "package main;\nadd :: proc(base: $T) -> T {\n\tstep := base;\n\tget := proc() -> T capture(kept = step) { return kept; };\n\treturn get();\n}\nmain :: proc() { _ = add(1); _ = add(2.5); }\n", "kept =", "kept; }"},
 		{"else_when_selected", "package main;\nA :: false;\nB :: true;\nmain :: proc() {\n\twhen (A) { } else when (B) { kept := 1; _ = kept; }\n}\n", "kept :=", "kept; }"},
 	}
 	for c in cases {
@@ -1381,17 +1452,27 @@ impl Grid {
 		testing.expectf(t, listed && listed_use, "%s: references list the use", c.name)
 	}
 	// The lowered block's generated nodes carry the statement's span, which is
-	// no syntax of theirs to describe.
-	path := join_path({root, "operator_token.loke"}, context.temp_allocator)
-	if !write_session_source(t, path, compound) { return }
-	s: Compilation_Session
-	if !testing.expect(t, init_session(&s, session_test_config())) { return }
-	defer destroy_session(&s)
-	if !testing.expect(t, check_session(&s, path)) { return }
-	snapshot, _ := session_snapshot(&s)
-	file, _ := query_file(&s, snapshot, path)
-	token, _ := query_at(&s, snapshot, file, u32(strings.index(compound, "+= val")))
-	testing.expect(t, token.location.span.lo != u32(strings.index(compound, "grid[key] +=")), "the operator token is not a generated node")
+	// no syntax of theirs to describe. A capture that takes a local's own name is
+	// defined where the clause names the local, which is also a use of the local,
+	// so that position answers neither; the body reads the capture.
+	Probe :: struct { name, text: string }
+	for probe in ([]Probe{{"operator_token", compound}, {"capture_named_for_its_local", capture}}) {
+		path := join_path({root, fmt.tprintf("%s.loke", probe.name)}, context.temp_allocator)
+		if !write_session_source(t, path, probe.text) { continue }
+		s: Compilation_Session
+		if !testing.expect(t, init_session(&s, session_test_config())) { continue }
+		defer destroy_session(&s)
+		if !testing.expect(t, check_session(&s, path)) { continue }
+		snapshot, _ := session_snapshot(&s)
+		file, _ := query_file(&s, snapshot, path)
+		if probe.text == compound {
+			token, _ := query_at(&s, snapshot, file, u32(strings.index(compound, "+= val")))
+			testing.expect(t, token.location.span.lo != u32(strings.index(compound, "grid[key] +=")), "the operator token is not a generated node")
+		} else {
+			taken, _ := query_definition(&s, snapshot_test_position(t, &s, snapshot, file, capture, "token.n").symbol)
+			testing.expect_value(t, taken.span.lo, u32(strings.index(capture, "token))")))
+		}
+	}
 }
 
 // compiler-guide.md "Projects": a manifest is a file. A directory of its name

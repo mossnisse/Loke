@@ -351,13 +351,11 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 		errorf(c, imported.span, "L0329", "this import path is not a string")
 		return
 	}
-	// design.md "Import statement": `/` separates the elements on every host.
-	if strings.contains_rune(path, '\\') {
-		errorf(c, imported.span, "L0329", "an import path separates its elements with `/`, and `%s` holds a `\\`", path)
-		return
-	}
 	dir, why := resolve_import_path(c, file, path)
 	switch why {
+	case .Backslash:
+		errorf(c, imported.span, "L0329", "an import path separates its elements with `/`, and `%s` holds a `\\`", path)
+		return
 	case .No_Collection:
 		errorf(
 			c,
@@ -477,11 +475,16 @@ path_tail :: proc(path: string) -> string {
 // The caller reports resolution failures because imports and providers differ.
 Import_Resolution :: enum {
 	Ok,
+	Backslash,
 	No_Collection,
 	Outside_Collection,
 }
 
 resolve_import_path :: proc(c: ^Compiler, file: ^File, path: string) -> (dir: string, why: Import_Resolution) {
+	// design.md "Import statement": `/` separates the elements on every host.
+	if strings.contains_rune(path, '\\') {
+		return "", .Backslash
+	}
 	if colon := strings.index_byte(path, ':'); colon > 0 {
 		name := path[:colon]
 		rest := path[colon + 1:]

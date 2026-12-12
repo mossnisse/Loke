@@ -9,23 +9,31 @@ Query_Index :: struct {
 	visited:   map[rawptr]bool,
 	// Syntax that opens a lexical scope.
 	regions:   [dynamic]Span,
+	// Each `foreach` among them, to its body.
+	loops:     map[Span]Span,
+	// A capture record's field, to the name its literal's body reads it by.
+	captures:  map[Symbol_Id]Symbol_Id,
 	// The span of the statement a lowered block stands for, which the nodes
 	// lowering made up carry.
 	generated: Span,
 }
 
 // Written syntax first, then the clones and generated declarations only symbols
-// reach. Returns the regions, in the temporary allocator like the rest of what
-// only the walk reads.
+// reach. Returns the regions and each `foreach` region's body, in the temporary
+// allocator like the rest of what only the walk reads.
 @(private)
-index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> []Span {
-	index := Query_Index{c = c, q = q, visited = make(map[rawptr]bool, allocator = context.temp_allocator), regions = make([dynamic]Span, context.temp_allocator)}
+index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> (regions: []Span, loops: map[Span]Span) {
+	index := Query_Index {
+		c = c, q = q, visited = make(map[rawptr]bool, allocator = context.temp_allocator),
+		regions = make([dynamic]Span, context.temp_allocator), loops = make(map[Span]Span, allocator = context.temp_allocator),
+		captures = make(map[Symbol_Id]Symbol_Id, allocator = context.temp_allocator),
+	}
 	for file in c.parsed_files { for item in file.items { index_query_item(&index, item) } }
 	for symbol in c.symbols {
 		if symbol.decl != nil { index_query_decl(&index, symbol.decl) }
 		if symbol.proc_literal != nil { index_query_expr(&index, symbol.proc_literal) }
 	}
-	return index.regions[:]
+	return index.regions[:], index.loops
 }
 
 @(private)
@@ -56,10 +64,22 @@ query_index_enter :: proc(index: ^Query_Index, node: rawptr) -> bool {
 	return true
 }
 
+// Records a name the source wrote at `span`; false when it wrote none there.
 @(private = "file")
-index_query_name :: proc(index: ^Query_Index, span: Span, name: string, symbol: Symbol_Id, type: Type_Id, type_value := false) {
-	if !query_span_spells(index.c, span, name) || !identifier_spelling(name) { return }
+index_query_name :: proc(index: ^Query_Index, span: Span, name: string, symbol: Symbol_Id, type: Type_Id, type_value := false) -> bool {
+	if !query_span_spells(index.c, span, name) || !identifier_spelling(name) { return false }
 	append(&index.q.occurrences[span.file], Query_Occurrence{span, symbol, type, symbol != INVALID_SYMBOL, type_value})
+	return true
+}
+
+// A node's type at its span. An unresolved one is recorded too, so that no
+// enclosing node answers for it.
+@(private = "file")
+index_query_typed :: proc(index: ^Query_Index, expr: Expr, type: Type_Id) {
+	base := expr_base(expr)
+	if valid_query_span(index.c, base.span) && base.span != index.generated && !is_implicit_deref(expr) {
+		append(&index.q.occurrences[base.span.file], Query_Occurrence{span = base.span, type = type, type_value = base.denoted_type != INVALID_TYPE})
+	}
 }
 
 // A written name, bound to the candidates spelled the same.
@@ -91,6 +111,23 @@ index_query_region :: proc(index: ^Query_Index, span: Span) {
 @(private = "file")
 index_query_attributes :: proc(index: ^Query_Index, attributes: []Attribute) {
 	for attribute in attributes { index_query_expr(index, attribute.value) }
+}
+
+// A record's fields, named or anonymous.
+@(private = "file")
+index_query_fields :: proc(index: ^Query_Index, fields: []Field) {
+	for field in fields {
+		for symbol in field.symbols { index_query_binding(index, symbol, field.span) }
+		index_query_attributes(index, field.attributes)
+		index_query_expr(index, field.type)
+	}
+}
+
+// A record's or an interface's generic parameters and `where` clauses.
+@(private = "file")
+index_query_generics :: proc(index: ^Query_Index, parameters: []Generic_Param, clauses: []Expr) {
+	for parameter in parameters { index_query_expr(index, parameter.type) }
+	for clause in clauses { index_query_expr(index, clause) }
 }
 
 @(private = "file")
@@ -173,6 +210,7 @@ index_query_stmt :: proc(index: ^Query_Index, stmt: Stmt) {
 		index_query_stmt(index, v.body)
 	case ^Stmt_Foreach:
 		index_query_region(index, v.span)
+		if v.body != nil { index.loops[v.span] = v.body.span }
 		index_query_expr(index, v.iterable)
 		if v.kind == .Static { for body in v.expansion { index_query_stmt(index, body) } } else { index_query_stmt(index, v.body) }
 	case ^Stmt_When:
@@ -252,14 +290,30 @@ index_query_call :: proc(index: ^Query_Index, call: ^Expr_Call, args: []Argument
 	}
 }
 
+// The capture a node reads in its literal's body, which the lowering wrote as
+// `self.field`, or `self.field^` for a borrow, at the name's span
+// (`capture_field_place`); INVALID_SYMBOL for any other node.
+@(private = "file")
+query_capture_read :: proc(index: ^Query_Index, expr: Expr) -> Symbol_Id {
+	place := expr
+	if is_implicit_deref(expr) { place = expr.(^Expr_Postfix).operand }
+	selector, selected := place.(^Expr_Selector)
+	return selected ? index.captures[selector.resolution.symbol] : INVALID_SYMBOL
+}
+
 @(private = "file")
 index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 	base := expr_base(expr)
 	if !query_index_enter(index, base) { return }
 	type := query_node_type(base)
-	if valid_query_span(index.c, base.span) && base.span != index.generated && !is_implicit_deref(expr) {
-		append(&index.q.occurrences[base.span.file], Query_Occurrence{span = base.span, type = type, type_value = base.denoted_type != INVALID_TYPE})
+	// The source wrote one name, of the place's type: the receiver and the field
+	// are not its to describe.
+	if capture := query_capture_read(index, expr); capture != INVALID_SYMBOL {
+		index_query_name(index, base.span, index.q.symbols[capture].name, capture, type)
+		return
 	}
+	// A written identifier is one occurrence, its name's.
+	if _, named := expr.(^Expr_Ident); !named { index_query_typed(index, expr, type) }
 	switch v in expr {
 	case ^Expr_Error, ^Expr_Literal, ^Expr_Propagated_Error, ^Expr_Proc_Group, ^Type_Type, ^Type_Poly:
 	// Forms whose children are all that hold names.
@@ -272,7 +326,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		})
 	case ^Expr_Ident:
 		symbol := v.resolution.symbol != INVALID_SYMBOL ? v.resolution.symbol : v.symbol
-		index_query_name(index, v.span, v.name, symbol, type)
+		if !index_query_name(index, v.span, v.name, symbol, type, v.denoted_type != INVALID_TYPE) { index_query_typed(index, expr, type) }
 	case ^Expr_Selector:
 		index_query_name(index, v.name.span, v.name.text, v.resolution.symbol, type, v.denoted_type != INVALID_TYPE)
 		index_query_operand(index, v)
@@ -292,7 +346,9 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 	case ^Expr_Composite:
 		index_query_expr(index, v.type_expr)
 		index_query_expr(index, v.via)
-		info := underlying_info(index.c, type)
+		// A literal passed as a `dyn` view is still its record's.
+		record := conversion_source(base)
+		info := underlying_info(index.c, record != INVALID_TYPE ? record : type)
 		for element, slot in v.elements {
 			if name, named := element.key.(^Expr_Ident); named && info != nil && info.kind == .Struct && slot < len(v.field_indices) && v.field_indices[slot] >= 0 && v.field_indices[slot] < len(info.fields) {
 				field := info.fields[v.field_indices[slot]]
@@ -300,8 +356,14 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 			} else { index_query_expr(index, element.key) }
 			index_query_expr(index, element.value)
 		}
-		// A capture literal's body is checked as its record's `call`.
-		if v.capture != nil { index_query_expr(index, v.capture.method) }
+		// A capture literal's body is checked as its record's `call`, whose fields
+		// are its entries in order.
+		if capture := v.capture; capture != nil {
+			if fields := type_of(index.c, capture.record); fields != nil && len(fields.fields) == len(capture.entries) {
+				for entry, slot in capture.entries { index.captures[fields.fields[slot]] = entry.binding }
+			}
+			index_query_expr(index, capture.method)
+		}
 	case ^Expr_Proc:
 		index_query_region(index, v.span)
 		index_query_expr(index, v.signature)
@@ -316,19 +378,10 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		}
 		if v.result != nil { index_query_expr(index, v.result.type) }
 	case ^Type_Record:
-		for parameter in v.generic_params { index_query_expr(index, parameter.type) }
-		for clause in v.where_clauses { index_query_expr(index, clause) }
-		for field in v.fields {
-			for symbol in field.symbols { index_query_binding(index, symbol, field.span) }
-			index_query_attributes(index, field.attributes)
-			index_query_expr(index, field.type)
-		}
+		index_query_generics(index, v.generic_params, v.where_clauses)
+		index_query_fields(index, v.fields)
 		for variant in v.variants { index_query_expr(index, variant.type) }
-	case ^Type_Anon_Record:
-		for field in v.fields {
-			for symbol in field.symbols { index_query_binding(index, symbol, field.span) }
-			index_query_expr(index, field.type)
-		}
+	case ^Type_Anon_Record: index_query_fields(index, v.fields)
 	case ^Type_Enum:
 		index_query_expr(index, v.backing)
 		for field in v.fields {
@@ -336,8 +389,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 			index_query_expr(index, field.value)
 		}
 	case ^Type_Interface:
-		for parameter in v.generic_params { index_query_expr(index, parameter.type) }
-		for clause in v.where_clauses { index_query_expr(index, clause) }
+		index_query_generics(index, v.generic_params, v.where_clauses)
 		for requirement in v.requirements {
 			for binding in requirement.bindings { index_query_expr(index, binding.type) }
 			index_query_expr(index, requirement.expr)

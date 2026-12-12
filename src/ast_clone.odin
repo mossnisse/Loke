@@ -176,6 +176,7 @@ clone_capture :: proc(c: ^Cloner, v: ^Capture_Literal) -> ^Capture_Literal {
 	for entry, index in v.entries {
 		n.entries[index] = entry
 		n.entries[index].value = clone_expr_with(c, entry.value)
+		n.entries[index].binding = INVALID_SYMBOL
 	}
 	return n
 }

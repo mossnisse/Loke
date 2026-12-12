@@ -35,7 +35,8 @@ Query_Symbol :: struct {
 	// comments"), so the comments above `extent` are its documentation.
 	documentable: bool,
 	// Where a local, parameter, or loop binding can be named: the innermost
-	// block, statement, or procedure holding its name. No span otherwise.
+	// block, statement, or procedure holding its name, or a `foreach` binding's
+	// loop body. No span otherwise.
 	scope: Query_Location,
 }
 Query_Type :: struct {
@@ -124,13 +125,25 @@ query_symbols :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, f
 	return s.queries.documents[file][:], true
 }
 
+// A handle names something of this snapshot, or nothing: its ID is not checked
+// against another snapshot's tables.
+@(private = "file")
+valid_symbol :: proc(s: ^Compilation_Session, handle: Symbol_Handle) -> bool {
+	return valid_snapshot(s, handle.snapshot) && handle.id != INVALID_SYMBOL && int(handle.id) < len(s.queries.symbols)
+}
+
+@(private = "file")
+valid_type :: proc(s: ^Compilation_Session, handle: Type_Handle) -> bool {
+	return valid_snapshot(s, handle.snapshot) && handle.id != INVALID_TYPE && int(handle.id) < len(s.queries.types)
+}
+
 query_symbol :: proc(s: ^Compilation_Session, handle: Symbol_Handle) -> (Query_Symbol, bool) {
-	if !valid_snapshot(s, handle.snapshot) || handle.id == INVALID_SYMBOL || int(handle.id) >= len(s.queries.symbols) { return {}, false }
+	if !valid_symbol(s, handle) { return {}, false }
 	return s.queries.symbols[handle.id], true
 }
 
 query_type :: proc(s: ^Compilation_Session, handle: Type_Handle) -> (Query_Type, bool) {
-	if !valid_snapshot(s, handle.snapshot) || handle.id == INVALID_TYPE || int(handle.id) >= len(s.queries.types) { return {}, false }
+	if !valid_type(s, handle) { return {}, false }
 	return s.queries.types[handle.id], true
 }
 
@@ -148,11 +161,9 @@ query_references :: proc(s: ^Compilation_Session, handle: Symbol_Handle, include
 	out := make([dynamic]Query_Location)
 	seen := make(map[Span]bool)
 	defer delete(seen)
-	if include_definition {
-		if location, found := query_definition(s, handle); found {
-			append(&out, location)
-			seen[location.span] = true
-		}
+	if location := s.queries.symbols[id].definition; include_definition && location.span.file != NO_FILE {
+		append(&out, location)
+		seen[location.span] = true
 	}
 	for occurrences in s.queries.occurrences {
 		for occurrence in occurrences {
@@ -293,9 +304,12 @@ query_visible :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, f
 
 // What may follow `operand.`, as compiler-architecture.md "Snapshots and queries"
 // lists. One the checker contributes on demand appears once a lookup created it.
-// Sorted by name; the caller owns the array.
+// The operand may lack a symbol or a type, as a position has either; one it has
+// is this snapshot's. Sorted by name; the caller owns the array.
 query_members :: proc(s: ^Compilation_Session, operand: Query_Position, file: u32, allocator := context.allocator) -> ([]Query_Member, bool) {
 	if !valid_snapshot(s, operand.location.snapshot) || int(file) >= len(s.queries.packages) { return nil, false }
+	if operand.symbol.id != INVALID_SYMBOL && !valid_symbol(s, operand.symbol) { return nil, false }
+	if operand.type.id != INVALID_TYPE && !valid_type(s, operand.type) { return nil, false }
 	m := Member_List{
 		s = s, observer = s.queries.packages[file], out = make([dynamic]Query_Member, allocator),
 		seen = make(map[string]bool, allocator = allocator),
@@ -349,24 +363,23 @@ list_member :: proc(m: ^Member_List, id: Symbol_Id, methods: bool) {
 	if symbol == nil || symbol.bound_excluded || symbol.superseded || (methods && !symbol.has_receiver) { return }
 	if symbol.kind != .Enum_Member && symbol.pkg != m.observer && !symbol.public { return }
 	if standard_format_hidden(c, symbol, m.observer) { return }
-	name := identifier_text(c, symbol.name)
-	if m.seen[name] || !identifier_spelling(name) { return }
-	m.seen[name] = true
-	type := symbol_value_type(symbol)
-	append(&m.out, Query_Member{name = name, symbol = Symbol_Handle{m.s.snapshot, id}, type = Type_Handle{m.s.snapshot, type}})
+	add_member(m, identifier_text(c, symbol.name), id, symbol_value_type(symbol))
 }
 
 @(private = "file")
 list_variants :: proc(m: ^Member_List, info: ^Type_Info) {
-	c := &m.s.compiler
 	for name, index in info.variant_names {
-		text := identifier_text(c, name)
-		if m.seen[text] || !identifier_spelling(text) { continue }
-		m.seen[text] = true
 		payload := info.variants[index]
-		if payload == TYPE_VOID { payload = INVALID_TYPE }
-		append(&m.out, Query_Member{name = text, symbol = Symbol_Handle{m.s.snapshot, INVALID_SYMBOL}, type = Type_Handle{m.s.snapshot, payload}, variant = true})
+		add_member(m, identifier_text(&m.s.compiler, name), INVALID_SYMBOL, payload == TYPE_VOID ? INVALID_TYPE : payload, variant = true)
 	}
+}
+
+// A written name is listed once, as the first to claim it.
+@(private = "file")
+add_member :: proc(m: ^Member_List, name: string, symbol: Symbol_Id, type: Type_Id, variant := false) {
+	if m.seen[name] || !identifier_spelling(name) { return }
+	m.seen[name] = true
+	append(&m.out, Query_Member{name, Symbol_Handle{m.s.snapshot, symbol}, Type_Handle{m.s.snapshot, type}, variant})
 }
 
 @(private = "file")
@@ -553,16 +566,21 @@ build_query_signatures :: proc(s: ^Compilation_Session) {
 			}
 		}
 		if text == "" && symbol.proc_type != INVALID_TYPE { text = q.types[symbol.proc_type].name }
-		parameters := make([]string, len(symbol.params))
-		for _, slot in symbol.params {
-			if slot < len(symbol.param_symbols) {
-				if parameter := symbol_of(c, symbol.param_symbols[slot]); parameter != nil {
-					parameters[slot] = identifier_text(c, parameter.name)
-				}
+		parameters := make([dynamic]string, 0, len(symbol.params))
+		if symbol.generic && literal != nil && literal.signature != nil {
+			// A template's parameters are only written, each group's names in turn.
+			for group in literal.signature.params {
+				if len(group.names) == 0 { append(&parameters, "") }
+				for written in group.names { append(&parameters, written.name.text) }
+			}
+		} else {
+			for _, slot in symbol.params {
+				parameter := slot < len(symbol.param_symbols) ? symbol_of(c, symbol.param_symbols[slot]) : nil
+				append(&parameters, parameter != nil ? identifier_text(c, parameter.name) : "")
 			}
 		}
 		signature := make([]Query_Signature, 1)
-		signature[0] = Query_Signature{Symbol_Handle{s.snapshot, Symbol_Id(index)}, text, parameters}
+		signature[0] = Query_Signature{Symbol_Handle{s.snapshot, Symbol_Id(index)}, text, parameters[:]}
 		q.signatures[index] = signature
 	}
 	for symbol, index in c.symbols {
@@ -593,7 +611,7 @@ build_query_diagnostics :: proc(s: ^Compilation_Session) {
 @(private = "file")
 build_query_index :: proc(s: ^Compilation_Session) {
 	c, q := &s.compiler, &s.queries
-	regions := index_query_syntax(c, q)
+	regions, loops := index_query_syntax(c, q)
 	slice.sort_by(regions, proc(a, b: Span) -> bool {
 		if a.file != b.file { return a.file < b.file }
 		if a.lo != b.lo { return a.lo < b.lo }
@@ -607,7 +625,7 @@ build_query_index :: proc(s: ^Compilation_Session) {
 			if symbol.extent.span.file == NO_FILE { symbol.extent = symbol.definition }
 		}
 		nest_query_bindings(q, handles[:])
-		scope_query_locals(q, handles[:], u32(file), regions)
+		scope_query_locals(q, handles[:], u32(file), regions, loops)
 	}
 	// The same items `check_doc_comments` accepts a doc comment above.
 	for pkg in c.packages {
@@ -633,10 +651,13 @@ build_query_index :: proc(s: ^Compilation_Session) {
 
 // A local is reachable inside the innermost block, statement, or procedure
 // holding its name: syntax nests, so a sweep in source order finds it. A
-// field, member, or a record's generic parameter is not a local, nor is a
-// package-level declaration, which no region holds.
+// `foreach` holds its bindings' names and no other's outside its body, and its
+// iterable is checked before they are bound (design.md "foreach statement"), so theirs is
+// the body, which `loops` gives for the loop. A field, member, or a record's
+// generic parameter is not a local, nor is a package-level declaration, which
+// no region holds.
 @(private = "file")
-scope_query_locals :: proc(q: ^Snapshot_Queries, handles: []Symbol_Handle, file: u32, regions: []Span) {
+scope_query_locals :: proc(q: ^Snapshot_Queries, handles: []Symbol_Handle, file: u32, regions: []Span, loops: map[Span]Span) {
 	Binding :: struct { lo: u32, id: Symbol_Id }
 	bindings := make([dynamic]Binding, context.temp_allocator)
 	for handle in handles {
@@ -661,7 +682,10 @@ scope_query_locals :: proc(q: ^Snapshot_Queries, handles: []Symbol_Handle, file:
 			next += 1
 		}
 		for len(open) > 0 && open[len(open) - 1].hi <= binding.lo { pop(&open) }
-		if len(open) > 0 { q.symbols[binding.id].scope.span = open[len(open) - 1] }
+		if len(open) == 0 { continue }
+		scope := open[len(open) - 1]
+		if body, looped := loops[scope]; looped { scope = body }
+		q.symbols[binding.id].scope.span = scope
 	}
 }
 

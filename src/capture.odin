@@ -126,9 +126,10 @@ capture_record_syntax :: proc(
 // alone resolves to it rather than to an enclosing local.
 @(private = "file")
 reserve_captured_names :: proc(k: ^Checker, capture: ^Capture_Literal, fields: []Capture_Field, method: ^Expr_Proc) {
-	for entry, index in capture.entries {
+	for &entry, index in capture.entries {
 		id := name_identifier(k.c, entry.name)
 		placeholder := new_symbol(k.c, Symbol{name = id, span = entry.name.span, kind = .Var, pkg = k.pkg})
+		entry.binding = placeholder
 		k.scope.names[id] = placeholder
 		k.c.capture_placeholders[placeholder] = Capture_Placeholder{field = fields[index], method = method}
 	}

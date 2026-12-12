@@ -1,0 +1,13 @@
+// design.md "`@(deprecated=<string>)`": selecting a factory is a use of it, the
+// call startup makes, and so is a call the program writes. The unknown name
+// makes this a failing compilation, which this corpus expects.
+@(default_allocator = ".:factory")
+package main;
+
+@(public, deprecated = "use `replacement`")
+factory :: proc() -> Allocator { return {}; }
+
+main :: proc() {
+	_ = factory();
+	missing();
+}

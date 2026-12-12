@@ -1,0 +1,3 @@
+package provider;
+
+@(public) allocator_factory :: proc() -> Allocator { return {}; }

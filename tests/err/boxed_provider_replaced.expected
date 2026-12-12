@@ -1,0 +1,12 @@
+L0537
+@13:2
+assigning into `a` would end the region backing `xs`
+L0537
+@20:2
+assigning into `holder` would end the region backing `xs`
+L0537
+@27:2
+assigning into `holder` would end the region backing `xs`
+L0537
+@36:2
+assigning into `a` would end the region backing `xs`

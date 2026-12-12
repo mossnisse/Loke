@@ -1,0 +1,9 @@
+L0537
+@12:21
+moving `a` would end the region backing `xs`
+L0537
+@20:24
+moving `a` would end the region backing `xs`
+L0537
+@28:24
+moving `a` would end the region backing `xs`

@@ -487,6 +487,9 @@ Capture_Entry :: struct {
 	mode:  Capture_Mode,
 	name:  Name,
 	value: Expr,
+	// The name as the literal's body sees it (`reserve_captured_names`), for
+	// queries over the body.
+	binding: Symbol_Id,
 }
 
 Capture_Literal :: struct {

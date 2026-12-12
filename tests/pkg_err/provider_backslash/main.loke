@@ -1,0 +1,7 @@
+// design.md "Selecting a provider": the package path follows the import rules,
+// so `/` separates its elements on every host. The directory and the factory
+// are both there; tests/pkg/m8_providers selects the same shape with a `/`.
+@(default_allocator = ".\\provider:allocator_factory")
+package main;
+
+main :: proc() { }

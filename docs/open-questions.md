@@ -223,6 +223,18 @@ contract](design-review-2026-10-31.md#thread-transfer-needs-a-visible-contract).
 calls when the first API takes such a callable; the receiver mode is then
 written, for example on the clause.
 
+### A capture that takes its local's name
+
+`capture(limit)` and `capture(move(buffer))` write one name that is both the
+capture's definition and a use of the local it captures
+([Capture literals](design.md#capture-literals)). The
+[snapshot](compiler-architecture.md#snapshots-and-queries) records both bindings
+at that span, so `query_at` there answers no symbol, as it does where two
+instances disagree. The body's uses resolve to the capture, and the clause is a
+reference of the local. What should that position answer, and what should a
+rename of either binding do: rewrite the clause as `new = limit`, rename both,
+or refuse? A capture written `name = value` has no such overlap.
+
 ### Returning a capture literal
 
 No signature can name a capture literal's type, so it cannot be returned or held

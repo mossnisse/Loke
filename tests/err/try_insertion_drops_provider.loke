@@ -1,0 +1,56 @@
+// design.md "Container insertion": a `try_` form drops a `move(x)` it could not
+// store, so moving a provider into one ends its region where the call may fail
+// (design.md "Allocator regions and region provenance").
+package main;
+
+import "core:mem";
+
+appended :: proc() {
+	all: [dynamic]mem.Arena = {};
+	a := mem.Arena.init();
+	xs := box(1, a.allocator());
+	_ = all.try_append(move(a));
+	_ = xs^;
+}
+
+inserted :: proc() {
+	all: [dynamic]mem.Arena = {};
+	a := mem.Arena.init();
+	xs := box(1, a.allocator());
+	_ = all.try_insert(0, move(a));
+	_ = xs^;
+}
+
+keyed :: proc() {
+	all: map[int]mem.Arena = {};
+	a := mem.Arena.init();
+	xs := box(1, a.allocator());
+	_ = all.try_insert(0, move(a));
+	_ = xs^;
+}
+
+// Allowed: the forms that cannot fail carry the region into a container that
+// outlives the owner, and a `try_` form moves a provider that backs nothing yet.
+kept :: proc() {
+	all: [dynamic]mem.Arena = {};
+	a := mem.Arena.init();
+	xs := box(1, a.allocator());
+	all.append(move(a));
+	_ = xs^;
+}
+
+stored_first :: proc() {
+	all: [dynamic]mem.Arena = {};
+	a := mem.Arena.init();
+	_ = all.try_append(move(a));
+	xs := box(1, all[0].allocator());
+	_ = xs^;
+}
+
+main :: proc() {
+	appended();
+	inserted();
+	keyed();
+	kept();
+	stored_first();
+}

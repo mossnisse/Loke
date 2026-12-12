@@ -19,11 +19,6 @@ Provider_Selection :: struct {
 	destination: Symbol_Id,
 }
 
-@(private = "file")
-provider_slot_name :: proc(slot: Provider_Slot) -> string {
-	return PROVIDER_SLOT_NAMES[slot]
-}
-
 @(private = "file", rodata)
 PROVIDER_SLOT_NAMES := [Provider_Slot]string {
 	.Allocator = "allocator",
@@ -60,7 +55,7 @@ collect_source_provider_defaults :: proc(c: ^Compiler, root: Package_Id) {
 				errorf(
 					c, attribute.span, "L0657",
 					"the source default for the %s provider is selected more than once",
-					provider_slot_name(slot),
+					PROVIDER_SLOT_NAMES[slot],
 				)
 				add_notef(c, c.providers[slot].span, "the first source default is here")
 				continue
@@ -113,7 +108,7 @@ install_provider_selection :: proc(
 		errorf(
 			c, span, "L0656",
 			"the %s provider `%s` needs the form <package>:<name>",
-			provider_slot_name(slot), target,
+			PROVIDER_SLOT_NAMES[slot], target,
 		)
 		return
 	}
@@ -136,18 +131,25 @@ load_provider_packages :: proc(c: ^Compiler) {
 		// Match the resolution base of an import in the package-clause file.
 		dir, why := resolve_import_path(c, selection.from_file, selection.path)
 		switch why {
+		case .Backslash:
+			errorf(
+				c, selection.span, "L0658",
+				"the %s provider's package `%s` holds a `\\`, and a package path separates its elements with `/`",
+				PROVIDER_SLOT_NAMES[slot], selection.path,
+			)
+			continue
 		case .No_Collection:
 			errorf(
 				c, selection.span, "L0658",
 				"the %s provider's package `%s` does not name a registered collection",
-				provider_slot_name(slot), selection.path,
+				PROVIDER_SLOT_NAMES[slot], selection.path,
 			)
 			continue
 		case .Outside_Collection:
 			errorf(
 				c, selection.span, "L0658",
 				"the %s provider's package `%s` leaves the `%s` collection",
-				provider_slot_name(slot), selection.path, collection_prefix(selection.path),
+				PROVIDER_SLOT_NAMES[slot], selection.path, collection_prefix(selection.path),
 			)
 			continue
 		case .Ok:
@@ -174,21 +176,22 @@ resolve_provider_factories :: proc(k: ^Checker) {
 			errorf(
 				c, selection.span, "L0658",
 				"the %s provider `%s` names no public declaration in `%s`",
-				provider_slot_name(slot), selection.name, selection.path,
+				PROVIDER_SLOT_NAMES[slot], selection.name, selection.path,
 			)
 			continue
 		}
-		resolve_symbol_signature_in_place(k, symbol_id)
-		sym = symbol_of(c, symbol_id)
+		sym = member_with_signature(k, symbol_id)
 		if !provider_factory_shape(c, sym, wanted) {
 			errorf(
 				c, selection.span, "L0659",
 				"the %s provider `%s:%s` is not a factory: it must be `proc() -> %s`",
-				provider_slot_name(slot), selection.path, selection.name, type_name(c, wanted),
+				PROVIDER_SLOT_NAMES[slot], selection.path, selection.name, type_name(c, wanted),
 			)
 			continue
 		}
 		selection.factory = symbol_id
+		// design.md "`@(deprecated=<string>)`": the startup call is a use.
+		warn_deprecated_use(k, sym, selection.name, selection.span)
 		if slot == .Logger {
 			selection.destination = provider_logger_destination(k, wanted, selection.span)
 		}
@@ -225,8 +228,7 @@ provider_handle_type :: proc(k: ^Checker, slot: Provider_Slot, span: Span) -> Ty
 @(private = "file")
 provider_logger_destination :: proc(k: ^Checker, wanted: Type_Id, span: Span) -> Symbol_Id {
 	symbol_id := package_symbol_named(k.c, standard_package(k.c, STD_LOG), "selected")
-	resolve_symbol_signature_in_place(k, symbol_id)
-	sym := symbol_of(k.c, symbol_id)
+	sym := member_with_signature(k, symbol_id)
 	// An `Option(Logger)`: a logger has no null state to mean "unselected".
 	if sym != nil && sym.kind == .Var && !sym.immutable && option_payload(k.c, sym.type) == wanted {
 		return symbol_id

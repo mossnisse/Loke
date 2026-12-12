@@ -33,7 +33,7 @@ provider_region_end :: proc(graph: ^Flow_Graph, id: Symbol_Id, span: Span, node:
 
 // A local or `move` parameter holding a provider by value, whose end can end a
 // region. A view such as a `&mut` loop element owns nothing, so assigning through
-// it replaces the provider in the storage it views (`place_is_direct`). Asked
+// it replaces the provider in the storage it views (`place_direct_root`). Asked
 // before an end is described, since most locals hold none.
 @(private)
 provider_local :: proc(c: ^Compiler, id: Symbol_Id) -> bool {
@@ -98,42 +98,53 @@ provider_assign_end :: proc(graph: ^Flow_Graph, target: Expr) {
 // value; INVALID_SYMBOL for anything reached through a pointer or slice.
 @(private)
 provider_place_root :: proc(graph: ^Flow_Graph, place: Expr) -> Symbol_Id {
-	if !place_is_direct(graph.k.c, place) {
-		return INVALID_SYMBOL
-	}
-	root := place_root_symbol(place)
-	sym := symbol_of(graph.k.c, root)
-	if sym == nil || !provider_owner(graph.k.c, sym) {
-		return INVALID_SYMBOL
-	}
+	root, _ := provider_place_owner(graph.k.c, place)
 	return root
 }
 
-// Whether a place is in its root variable's own storage: a field or element
-// path that never follows a pointer, a slice, or a binding viewing another
-// owner's storage. Two walks look alike but differ in rule, so they stay apart:
-// `place_root_symbol` in `ownership_forms.odin` names the variable a field or
-// index path starts at, through pointers too, and `eval_frame_place` in
-// `eval_stmt.odin` asks whether a place is an evaluator frame's own, through fields
-// and fixed-array elements only.
+// `provider_place_root`, and whether the place is in its root variable's own
+// storage at all, which a place in static storage is too.
 @(private = "file")
-place_is_direct :: proc(c: ^Compiler, place: Expr) -> bool {
+provider_place_owner :: proc(c: ^Compiler, place: Expr) -> (root: Symbol_Id, direct: bool) {
+	root, direct = place_direct_root(c, place)
+	if sym := symbol_of(c, root); !direct || sym == nil || !provider_owner(c, sym) {
+		root = INVALID_SYMBOL
+	}
+	return
+}
+
+// The variable a place is in the own storage of: a field or element path that
+// never follows a pointer, a slice, or a binding viewing another owner's
+// storage, and does follow a box to its payload. Not direct otherwise. Two walks
+// look alike but differ in rule, so they stay apart: `place_root_symbol` in
+// `ownership_forms.odin` names the variable a field or index path starts at,
+// through pointers too and through no box, and `eval_frame_place` in
+// `eval_stmt.odin` asks whether a place is an evaluator frame's own, through
+// fields and fixed-array elements only.
+@(private = "file")
+place_direct_root :: proc(c: ^Compiler, place: Expr) -> (root: Symbol_Id, direct: bool) {
 	#partial switch v in place {
 	case ^Expr_Ident:
 		sym := symbol_of(c, v.symbol)
-		return sym == nil || sym.borrowed_binding == .None
+		return v.symbol, sym == nil || sym.borrowed_binding == .None
 	case ^Expr_Selector:
-		return v.operand != nil && !type_is_pointer(c, expr_base(v.operand).type) && place_is_direct(c, v.operand)
+		if v.operand != nil && !type_is_pointer(c, expr_base(v.operand).type) {
+			return place_direct_root(c, v.operand)
+		}
 	case ^Expr_Postfix:
 		// A box's payload is part of the box (design.md "Owned values").
-		return v.boxed && place_is_direct(c, v.operand)
+		if v.boxed {
+			return place_direct_root(c, v.operand)
+		}
 	case ^Expr_Index:
 		#partial switch underlying_kind(c, expr_base(v.operand).type) {
 		case .Array, .Dynamic_Array, .Map:
-			return len(v.bound) == 0 && place_is_direct(c, v.operand)
+			if len(v.bound) == 0 {
+				return place_direct_root(c, v.operand)
+			}
 		}
 	}
-	return false
+	return INVALID_SYMBOL, false
 }
 
 // Replacing or removing the providers at a place ends their regions: in a
@@ -144,9 +155,10 @@ provider_place_end :: proc(graph: ^Flow_Graph, place: Expr, node: rawptr, span: 
 	if !type_carries_provider(graph.k.c, prov_type(graph, place)) {
 		return
 	}
-	if root := provider_place_root(graph, place); root != INVALID_SYMBOL {
+	root, direct := provider_place_owner(graph.k.c, place)
+	if root != INVALID_SYMBOL {
 		name := identifier_text(graph.k.c, symbol_of(graph.k.c, root).name)
-		direct := preposition == "" ? verb : fmt.aprintf("%s %s", verb, preposition, allocator = graph.alloc)
+		phrase := preposition == "" ? verb : fmt.aprintf("%s %s", verb, preposition, allocator = graph.alloc)
 		// Only the providers at or under this place end.
 		path: []Proj_Step
 		if graph.mode != .Lifecycle {
@@ -154,10 +166,10 @@ provider_place_end :: proc(graph: ^Flow_Graph, place: Expr, node: rawptr, span: 
 				path = place_path
 			}
 		}
-		provider_region_end(graph, root, span, node, provider_end_phrase(graph, direct, name), path)
+		provider_region_end(graph, root, span, node, provider_end_phrase(graph, phrase, name), path)
 		return
 	}
-	if !place_is_direct(graph.k.c, place) {
+	if !direct {
 		provider_indirect_end(graph, node, span, verb)
 	}
 }
@@ -189,21 +201,24 @@ provider_indirect_end :: proc(graph: ^Flow_Graph, node: rawptr, span: Span, verb
 }
 
 // What a call does to the providers of the container it operates on, none when it
-// is no container operation.
+// is no container operation, and whether it is a `try_` spelling.
 @(private = "file")
-provider_container_op :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> bit_set[Container_Op_Effect] {
+provider_container_op :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (effects: bit_set[Container_Op_Effect], fallible: bool) {
 	sym := symbol_of(graph.k.c, v.resolution.chosen_overload)
 	if sym == nil || sym.synth != .Container_Op || len(v.bound) == 0 {
-		return {}
+		return
 	}
-	return CONTAINER_OP_EFFECTS[sym.container_op]
+	return CONTAINER_OP_EFFECTS[sym.container_op], container_member_is_fallible(graph.k.c, sym)
 }
 
 // A provider appended or inserted into a local container is stored there, so it
-// carries its region along.
+// carries its region along. A `try_` form that fails drops it instead (design.md
+// "Container insertion"), so its move ends the region as any other does, and
+// `provider_container_end` still stores it for the call that succeeds.
 @(private)
 provider_container_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
-	if .Stores_Provider not_in provider_container_op(graph, v) || provider_place_root(graph, v.bound[0]) == INVALID_SYMBOL {
+	effects, fallible := provider_container_op(graph, v)
+	if .Stores_Provider not_in effects || fallible || provider_place_root(graph, v.bound[0]) == INVALID_SYMBOL {
 		return
 	}
 	for argument in v.bound[1:] {
@@ -220,7 +235,7 @@ provider_container_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 
 @(private)
 provider_container_end :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
-	effects := provider_container_op(graph, v)
+	effects, _ := provider_container_op(graph, v)
 	stores := .Stores_Provider in effects
 	if .Drops_Provider in effects {
 		// `try_insert` replaces an entry where the key is present.
