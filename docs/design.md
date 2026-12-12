@@ -9132,7 +9132,13 @@ the slots it has written.
 
 `unsafe.write(place, value)` stores into a place holding no value, so nothing is
 dropped first. The value is [taken as an initialization
-takes it](#value-semantics-and-the-ownership-rule).
+takes it](#value-semantics-and-the-ownership-rule). The place is evaluated once,
+then the value, and then the place is filled, as the destination and replacement
+of an [`exchange`](#exchange) are: the value may read the place, a place in
+storage a dynamic array, a map, or a box owns is reserved while the value is
+evaluated, and a place reached through a pointer
+[retains](#retaining-a-borrow) what the value borrows. Nothing is read out of
+the place, so what it held before is not used again.
 
 `unsafe.take(place)` reads the value out and runs no cleanup for what is left
 behind. The result is owned by the caller like any other value, and it keeps what
@@ -10209,7 +10215,8 @@ region provenance. Result provenance follows these rules:
   `text.copy()` and the [`core:strings`](standard-library.md#corestrings)
   procedures `copy` and `try_copy` copy the bytes into new storage: the result
   has the region provenance of the allocator it was copied into and none of its
-  source's.
+  source's. The copying [text conversions](#string-type-conversions),
+  `text.to_runes()` among them, copy into the default allocator in the same way.
 - An owner a callee leaves in an argument it may write, through an `inout`
   parameter or a `^mut` or `[]mut` one, derives its region provenance the same
   way: after the call, that argument is backed by the regions of the allocator

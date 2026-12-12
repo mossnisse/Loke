@@ -384,7 +384,7 @@ prov_retain_into_argument :: proc(
 	if prov_type_reaches_destination(graph.k.c, prov_type(graph, argument)) {
 		prov_retain_through(graph, prov_carrier_slots(graph, argument), prov_type(graph, argument), sources, v.span, retained, retained_mutable)
 	}
-	prov_retain_escape(graph, argument, sources, v.span)
+	prov_retain_root(graph, root, sources, v.span)
 	slots := prov_content_at(graph, root, path)
 	if len(slots) == 0 {
 		ident, is_ident := argument.(^Expr_Ident)

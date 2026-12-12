@@ -1,7 +1,8 @@
 // design.md "Allocator regions and region provenance": `text.copy()` and
 // `strings.copy` build a new string in the allocator they copy into, the default
 // provider when none is named, which shares nothing with the text they read, and
-// so does a builder's `copy_string`. A
+// so does a builder's `copy_string`, and so do the runes `to_runes` copies out
+// (design.md "string type conversions"). A
 // copy of a string a procedure was lent is therefore not backed by a region the
 // procedure received, and may cross to another thread (design.md
 // "@(cross_thread)"); a task given one reserves nothing of the source's
@@ -32,6 +33,11 @@ send_names :: proc(out: ^thread.Sender(string), state: ^State, view: string_view
 	}
 }
 
+send_runes :: proc(out: ^thread.Sender([dynamic]rune), state: ^State, view: string_view) {
+	_ = out.send(state.name.to_runes());
+	_ = out.send(view.to_runes());
+}
+
 length :: proc(name: move string) -> int {
 	return name.len();
 }
@@ -52,6 +58,14 @@ main :: proc() {
 	drop(send);
 	foreach (name in receive) {
 		fmt.println(name);
+	}
+
+	rune_channel := thread.Channel([dynamic]rune).init(2);
+	send_runes_to, receive_runes := rune_channel.split();
+	send_runes(&send_runes_to, &state, "viewed");
+	drop(send_runes_to);
+	foreach (runes in receive_runes) {
+		fmt.println(runes.len());
 	}
 
 	// Each task owns a copy in the default provider, so the arena the source is

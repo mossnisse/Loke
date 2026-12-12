@@ -317,8 +317,14 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 // may read the place and may not free it. The old value is read out and the
 // place written after that, so a borrow of the place `value` uses for the last
 // time is no conflict.
+//
+// design.md "Uninitialized capacity": `unsafe.write` is the same store into a
+// place that holds no value, so with `takes_old` false nothing is read out of
+// it: what it held before an `unsafe.take` is not in use again. `verb` is what
+// a conflicting borrow of the place is told was done to it. Without
+// `keeps_loans` the place takes the value's regions and none of its borrows.
 @(private)
-prov_exchange :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span) -> (old: []int) {
+prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: string, takes_old: bool, keeps_loans := true) -> (old: []int) {
 	outer := graph.prepared
 	defer graph.prepared = outer
 	type := prov_type(graph, place)
@@ -328,7 +334,10 @@ prov_exchange :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span) -> (ol
 		// design.md "`inout` results": the call is made here and borrows its
 		// `inout` arguments until the place it names is written, so `value`
 		// touches neither, and what the place holds is read at once.
-		old = prov_project_content(graph, walk_flow_expr(graph, place), type, nil, type, span)
+		held := walk_flow_expr(graph, place)
+		if takes_old {
+			old = prov_project_content(graph, held, type, nil, type, span)
+		}
 		destination.through, destination.below, destination.walked = prov_inout_result_store(graph, place, walk = false)
 	} else {
 		if !named {
@@ -341,19 +350,24 @@ prov_exchange :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span) -> (ol
 	later := []Expr{value}
 	hold := prov_hold_place(graph, place, later, destination.through)
 	sources := walk_flow_expr(graph, value)
+	if !keeps_loans {
+		sources = nil
+	}
 	prov_end_hold(graph, hold, later)
-	if !destination.walked {
+	if takes_old && !destination.walked {
 		old = prov_project_content(graph, walk_flow_expr(graph, place), type, nil, type, span)
 	}
 	if named {
-		prov_access(graph, root, path, .Invalidate, span, "exchanged")
-		prov_store_value(graph, place, value, sources, span)
+		prov_access(graph, root, path, .Invalidate, span, verb)
+		prov_store_value(graph, place, value, root, path, sources, span)
 		return old
 	}
 	// Stored as an assignment stores it there; a place in a temporary keeps
 	// only its region.
-	prov_retain_escape(graph, place, sources, span)
 	if !prov_assign_through_carrier(graph, {place}, place, value, sources, destination, false, false) {
+		if !takes_old {
+			walk_flow_expr(graph, place)
+		}
 		prov_store_region(graph, prov_input_value(graph, place), prov_input_value(graph, value))
 	}
 	return old
@@ -397,9 +411,11 @@ prov_assign_place :: proc(
 	graph: ^Flow_Graph, s: ^Stmt_Assign, target, value: Expr, sources: []int, source: []Proj_Step, copies: bool, target_type: Type_Id,
 	destination: Prov_Destination, permutes: bool,
 ) {
-	prov_retain_escape(graph, target, sources, expr_span(target))
 	replaces_read := value != nil && len(s.lhs) == 1 && prov_reads_below(graph.k.c, value, target)
 	root, path, place_ok := prov_place_of(graph, target)
+	if place_ok {
+		prov_retain_root(graph, root, sources, expr_span(target))
+	}
 	if place_ok && s.op == .Assign {
 		prov_note_written_alias(graph, graph.roots[int(root)].symbol, value, path, target_type, source)
 	}

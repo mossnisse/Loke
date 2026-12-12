@@ -38,8 +38,9 @@ prov_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 	task := s.task
 	prov_spawn_transfers(graph, s, call, held, result)
 	if s.result != nil {
-		prov_store_value(graph, s.result, call, result, call.span)
+		// A local, so a place of a root of its own.
 		if root, path, ok := prov_place_of(graph, s.result); ok {
+			prov_store_value(graph, s.result, call, root, path, result, call.span)
 			held = prov_join(graph, held, prov_borrow(graph, root, path, true, s.result.span, "task result"))
 		}
 	}

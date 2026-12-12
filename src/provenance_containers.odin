@@ -27,17 +27,6 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 		}
 		return
 	}
-	// A spread's elements are copied in, keeping the regions they are in.
-	if op == .Append && type_is_managed(c, info.element) {
-		if v.variadic_forwards {
-			prov_store_spread_region(graph, prov_input_value(graph, receiver), prov_input_value(graph, v.bound[v.variadic_slot]))
-		}
-		for operand in v.variadic_pack {
-			if operand.spread {
-				prov_store_spread_region(graph, prov_input_value(graph, receiver), prov_input_value(graph, operand.value))
-			}
-		}
-	}
 	// The first argument the operation stores, or 0 when it stores none. A map
 	// insert stores its key there and its value after it.
 	first := 0
@@ -47,16 +36,25 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 	case .Insert:
 		first = 2
 	}
-	map_op := op == .Map_Try_Insert || op == .Map_Find_Or_Insert
+	map_op := .Stores_Key in effects
+	into := prov_input_value(graph, receiver)
 	if op == .Append && v.is_variadic {
+		// A spread's elements are copied in, keeping the regions they are in; a
+		// lone one is forwarded as its slice, with no pack.
+		spreads := type_is_managed(c, info.element)
+		if spreads && v.variadic_forwards {
+			prov_store_spread_region(graph, into, prov_input_value(graph, v.bound[v.variadic_slot]))
+		}
 		for operand in v.variadic_pack {
 			if !operand.spread {
-				prov_store_region(graph, prov_input_value(graph, receiver), prov_input_value(graph, operand.value), element = true)
+				prov_store_region(graph, into, prov_input_value(graph, operand.value), element = true)
+			} else if spreads {
+				prov_store_spread_region(graph, into, prov_input_value(graph, operand.value))
 			}
 		}
 	} else if first > 0 {
 		for value in v.bound[min(first, len(v.bound)):] {
-			prov_store_region(graph, prov_input_value(graph, receiver), prov_input_value(graph, value), element = true)
+			prov_store_region(graph, into, prov_input_value(graph, value), element = true)
 		}
 	}
 	if .Empties in effects {
@@ -96,7 +94,6 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 	if len(stored) == 0 {
 		return
 	}
-	prov_retain_escape(graph, receiver, stored, v.span)
 	root, path, ok := prov_place_of(graph, receiver)
 	if !ok {
 		through, _, reached := prov_read_through_carrier(graph, receiver, store = true)
@@ -111,6 +108,7 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 		}
 		return
 	}
+	prov_retain_root(graph, root, stored, v.span)
 	// One keyed entry, whose key and value replace what they held; any element.
 	base := map_op ? prov_extend(graph, path, prov_map_call_step(graph, v)) : path
 	for part in parts[:count] {
@@ -183,12 +181,13 @@ text_reads_bytes :: proc(v: ^Expr_Call) -> bool {
 
 // Whether a built-in text operation copies its operand into new storage from
 // the default provider, where the others borrow it: `text.copy()` (design.md
-// "Allocator regions and region provenance") and the copying conversions
-// (design.md "string type conversions").
+// "Allocator regions and region provenance"), `text.to_runes()`, and the
+// copying conversions (design.md "string type conversions"). Each is one the
+// emitter gives `emit_default_allocator`.
 text_call_copies :: proc(v: ^Expr_Call) -> bool {
 	#partial switch operation in v.operation {
 	case Call_Text:
-		return operation.op == .Copy
+		return operation.op == .Copy || operation.op == .To_Runes
 	case Call_Text_Conversion:
 		return operation.op == .String_From_Bytes || operation.op == .String_From_C_View || operation.op == .String_From_Runes
 	}

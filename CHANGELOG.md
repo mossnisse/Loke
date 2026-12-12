@@ -51,6 +51,16 @@ checklist.
   `L0511`. And `exchange(inout h^.view, local[:])` through a pointer `h` left a slice of `local`
   in storage that outlives it, which is `L0647` or `L0513` as `h^.view = local[:]` is. Upgrade
   by evaluating the replacement into a local before the `exchange`.
+- `unsafe.write(place, value)` holds its place while the value is evaluated and stores the value
+  as an assignment does, as `exchange` does
+  ([Uninitialized capacity](docs/design.md#uninitialized-capacity)). Two unsound programs were
+  accepted. A value that frees the storage the place is in, as
+  `unsafe.write(xs[0].n, grow(inout xs))`, wrote freed storage, and is `L0511`, or `L0641`
+  through a pointer. And `unsafe.write(h^.view, local[:])` through a pointer `h` left a slice of
+  `local` in storage that outlives it, which is `L0647` or `L0513` as `h^.view = local[:]` is;
+  a value that borrows from a parameter is `L0646` there unless the parameter is written
+  `@(escape=stored)`. Upgrade by evaluating the value into a local before the write, and by
+  marking the parameter whose borrows the written value carries `@(escape=stored)`.
 - A compound assignment makes the call that names its destination once, before its right
   operand, and one that falls back to its binary operator assigns the operator's result
   ([Evaluation order](docs/design.md#evaluation-order)). Three unsound programs were accepted.
@@ -86,6 +96,17 @@ checklist.
   ([Exchange](docs/design.md#exchange)). With `p := &x`, `exchange(inout x, p^ + 1)` was
   `L0512`, the destination counted as written before the replacement was evaluated, though
   `v := p^ + 1; exchange(inout x, v)` was accepted.
+- So may the value of an `unsafe.write`
+  ([Uninitialized capacity](docs/design.md#uninitialized-capacity)): with `p := &row.n`,
+  `unsafe.write(row.n, p^ + 1)` was `L0512`. And a place filled through a pointer holds what the
+  new value borrows, and nothing of what it held: after `dst := &mut p; _ = unsafe.take(dst^);
+  unsafe.write(dst^, &other);`, a write to what `p` pointed to before was `L0512` once `p` was
+  read again, though `dst^ = &other;` was accepted.
+- `text.to_runes()` copies into the default allocator, and its result is in that region and in
+  none of the text it read
+  ([Allocator regions and region provenance](docs/design.md#allocator-regions-and-region-provenance)).
+  `out.send(t.to_runes())` to another thread, with `t` a string the procedure was lent, was
+  `L0726`, where `out.send(t.copy())` was accepted.
 - A destructuring assignment from a place that discards a field with a `drop` hook no longer
   reports the hook's writes: `n, _ = pair;` was `L0512` while a borrow of what the hook writes
   was in use, though `pair` keeps the field and nothing is dropped

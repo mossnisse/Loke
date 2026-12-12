@@ -594,8 +594,9 @@ impl Deque($T) {
 	// holds start at slot `self.count`, right after them. Moves cannot fail, so an
 	// allocation failure happened before this and left the deque as it was. The old
 	// deque is then empty, so dropping it frees its ring and drops no element.
+	// What the elements borrow goes with them into `next`, so `self` is `stored`.
 	@(private)
-	adopt :: proc(self: inout, @(escape=stored) next: move Deque(T)) {
+	adopt :: proc(@(escape=stored) self: inout, @(escape=stored) next: move Deque(T)) {
 		count := self.count;
 		at := self.head;
 		from := self.slots_mut();

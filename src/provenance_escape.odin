@@ -12,8 +12,15 @@ import "core:slice"
 // carriers retains where its store read them (`prov_retain_into`).
 @(private)
 prov_retain_escape :: proc(graph: ^Flow_Graph, target: Expr, sources: []int, span: Span) {
-	root, _, ok := prov_place_of(graph, target)
-	if len(sources) == 0 || !ok {
+	if root, _, ok := prov_place_of(graph, target); ok {
+		prov_retain_root(graph, root, sources, span)
+	}
+}
+
+// `prov_retain_escape` for a place whose root its caller has found.
+@(private)
+prov_retain_root :: proc(graph: ^Flow_Graph, root: Root_Id, sources: []int, span: Span) {
+	if len(sources) == 0 {
 		return
 	}
 	// A view binding retains in the storage it names.
@@ -202,15 +209,13 @@ prov_region_escape_into :: proc(graph: ^Flow_Graph, span: Span, id: Symbol_Id, r
 	return true
 }
 
-// A value's loans written into a place, as assignment writes them.
+// What storing `value` in the named place `target`, at `path` in `root`, does to
+// regions and loans alike, as assignment does it. A place reached through
+// carriers is stored into as `prov_replace` does.
 @(private)
-prov_store_loans :: proc(graph: ^Flow_Graph, target: Expr, sources: []int, span: Span) {
-	root, path, ok := prov_place_of(graph, target)
-	if !ok {
-		return
-	}
-	prov_retain_escape(graph, target, sources, span)
-	type := prov_type(graph, target)
+prov_store_value :: proc(graph: ^Flow_Graph, target, value: Expr, root: Root_Id, path: []Proj_Step, sources: []int, span: Span) {
+	prov_store_region(graph, prov_input_value(graph, target), prov_input_value(graph, value))
+	prov_retain_root(graph, root, sources, span)
 	if ident, is_ident := target.(^Expr_Ident); is_ident {
 		if slot, is_carrier := prov_slot_for_symbol(graph, ident.symbol); is_carrier {
 			prov_define_one_content(graph, slot, sources, span)
@@ -218,7 +223,7 @@ prov_store_loans :: proc(graph: ^Flow_Graph, target: Expr, sources: []int, span:
 		}
 	}
 	if written := prov_content_at(graph, root, path); len(written) > 0 {
-		prov_define_content(graph, written, sources, span, path, type)
+		prov_define_content(graph, written, sources, span, path, prov_type(graph, target))
 	}
 }
 

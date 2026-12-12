@@ -16,13 +16,6 @@ prov_boxed_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, loans: []int, payl
 	return content
 }
 
-// What storing `value` as `target` does to loans and regions alike.
-@(private)
-prov_store_value :: proc(graph: ^Flow_Graph, target, value: Expr, sources: []int, span: Span) {
-	prov_store_region(graph, prov_input_value(graph, target), prov_input_value(graph, value))
-	prov_store_loans(graph, target, sources, span)
-}
-
 // The value `place` holds, read out with what it borrows, leaving the place `verb`.
 @(private = "file")
 prov_read_out :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) -> []int {
@@ -160,7 +153,7 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 		case .Exchange:
 			if len(v.bound) == 2 {
 				provider_exchange_end(graph, v)
-				return prov_exchange(graph, v.bound[0], v.bound[1], v.span), true
+				return prov_replace(graph, v.bound[0], v.bound[1], v.span, "exchanged", takes_old = true), true
 			}
 			return nil, true
 		case .Atomic_Load, .Atomic_Store, .Atomic_Exchange, .Atomic_Compare_Exchange,
@@ -174,10 +167,13 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 			}
 			return nil, true
 		case .Unsafe_Write:
-			// Stored the way an initialization takes it, loans and region alike.
+			// Stored the way an initialization takes it, loans and region alike,
+			// into a place that holds no value to read out. A task's `run` writes
+			// its call's result into the parent's local, where the spawn statement
+			// stored what the result borrows and checked it (`prov_spawn`).
 			if len(v.bound) == 2 {
-				prov_invalidate(graph, v.bound[0], v.span, "overwritten")
-				prov_store_value(graph, v.bound[0], v.bound[1], walk_flow_expr(graph, v.bound[1]), v.span)
+				spawned, _ := v.bound[1].(^Expr_Call)
+				prov_replace(graph, v.bound[0], v.bound[1], v.span, "overwritten", takes_old = false, keeps_loans = spawned not_in c.spawn_calls)
 			}
 			return nil, true
 		case .Unsafe_Storage:

@@ -1,0 +1,64 @@
+// design.md "Uninitialized capacity": `unsafe.write` evaluates its place once,
+// then the value, and only then fills the place. The value may read the place,
+// and a borrow it uses for the last time is done by the write; it may not free
+// the storage the place is in. What is written is stored as an assignment
+// stores it, through a pointer too.
+package main; import "core:fmt"; import "core:unsafe";
+
+Row :: struct { n: int }
+Table :: struct { rows: [dynamic]Row }
+Holder :: struct { view: []int }
+
+grow :: proc(xs: inout [dynamic]Row) -> int { xs.append(Row{}); return 7; }
+more :: proc(t: ^mut Table) -> int { t^.rows.append(Row{}); return 0; }
+plain :: proc(n: int) -> int { return n; }
+
+accepted :: proc(xs: inout [dynamic]Row, ys: inout [dynamic]Row, t: ^mut Table) {
+	row := Row{1};
+	p := &row.n;
+	unsafe.write(row.n, p^ + 1);
+	unsafe.write(xs[0].n, xs[1].n + xs.len());
+	unsafe.write(xs[0].n, grow(inout ys));
+	unsafe.write(t^.rows[0].n, t^.rows[plain(1)].n);
+	fmt.println(row.n);
+}
+
+still_borrowed :: proc() {
+	row := Row{1};
+	p := &row.n;
+	unsafe.write(row.n, p^ + 1);
+	fmt.println(p^);
+}
+
+// The value frees the storage the place was found in.
+freed :: proc(xs: inout [dynamic]Row, t: ^mut Table) {
+	unsafe.write(xs[0].n, grow(inout xs));
+	unsafe.write(t^.rows[0].n, more(t));
+}
+
+// A borrow written through a pointer is retained by what it points to.
+retained :: proc(h: ^mut Holder) {
+	local := [2]int{1, 2};
+	unsafe.write(h^.view, local[:]);
+}
+
+outlived :: proc() {
+	h: Holder = {};
+	p := &mut h;
+	{ local := [2]int{1, 2}; unsafe.write(p^.view, local[:]); }
+	fmt.println(h.view[0]);
+}
+
+// Nor does a parameter's borrow reach what a pointer leads to unless it is `stored`.
+kept :: proc(h: ^mut Holder, view: []int) {
+	unsafe.write(h^.view, view);
+}
+
+stored :: proc(h: ^mut Holder, @(escape=stored) view: []int) {
+	unsafe.write(h^.view, view);
+}
+
+main :: proc() {
+	still_borrowed();
+	outlived();
+}

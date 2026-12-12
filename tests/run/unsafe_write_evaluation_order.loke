@@ -1,0 +1,31 @@
+// design.md "Uninitialized capacity": `unsafe.write` evaluates its place once,
+// then the value, which may read the place, and then fills it. A place filled
+// through a pointer holds what the new value borrows, and nothing of the value
+// an `unsafe.take` read out of it.
+package main; import "core:fmt"; import "core:unsafe";
+
+Row :: struct { n: int }
+
+stable: int;
+
+pick :: proc(i: inout int) -> int { i += 1; return i - 1; }
+
+main :: proc() {
+	row := Row{1};
+	p := &row.n;
+	unsafe.write(row.n, p^ + 1);
+	fmt.println(row.n);
+
+	rows := [3]Row{Row{10}, Row{20}, Row{30}};
+	i := 0;
+	unsafe.write(rows[pick(inout i)].n, rows[i].n + 1);
+	fmt.println(rows[0].n, rows[1].n, i);
+
+	a := 1;
+	q := &a;
+	dst := &mut q;
+	_ = unsafe.take(dst^);
+	unsafe.write(dst^, &stable);
+	a = 2;
+	fmt.println(q^, a);
+}

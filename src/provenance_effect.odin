@@ -65,13 +65,15 @@ build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mod
 	initial_bytes := scratch_arena_used(&k.c.analysis_arena)
 	program := new(Prov_Effect_Program, allocator)
 	use_allocator(program, allocator)
+	reported := len(k.c.diagnostics)
 	initial := build_flow_pass(k, literal, allocator, mode, program)
 	initial.effect_program = nil
 	program.input, program.construction = initial.input, initial
-	weight := prov_fact_weight(&initial.facts)
-	if weight == 0 || walk_only {
+	// A caller asking for the walk alone reads no fact, so none is weighed.
+	weight := walk_only ? 0 : prov_fact_weight(&initial.facts)
+	if weight == 0 {
 		// The walk recorded no carried fact, so replay could change nothing: this
-		// graph is final. A caller asking for the walk alone reads no fact.
+		// graph is final.
 		stats.normalization_time += time.tick_since(started)
 		stats.peak_build_bytes = max(stats.peak_build_bytes, scratch_arena_used(&k.c.analysis_arena) - initial_bytes)
 		return initial, program
@@ -79,7 +81,7 @@ build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mod
 	prov_freeze_input(initial)
 	// What a recorded event reported from unsettled facts is reported again
 	// once they settle; the rest of the construction diagnostics stand.
-	prov_drop_event_diagnostics(k.c, program)
+	prov_drop_event_diagnostics(k.c, program, reported)
 	stats.normalization_time += time.tick_since(started)
 	replay_started := time.tick_now()
 	// Bodies are not replayed within one another, so one pair of arenas serves
@@ -150,6 +152,13 @@ prov_seed_regions :: proc(graph: ^Flow_Graph, seed: ^Prov_Facts) {
 		graph.lent_locals[id] = true
 	}
 	for id, aliases in seed.written_aliases {
+		// A list `prov_add_written_alias` built is merged and cut to depth already,
+		// so a round's fresh graph takes it whole; the construction graph, seeded
+		// last, has aliases of its own to merge with.
+		if id not_in graph.written_aliases {
+			graph.written_aliases[id] = prov_clone_written_aliases(aliases[:], graph.alloc)
+			continue
+		}
 		for alias in aliases {
 			prov_add_written_alias(graph, id, alias)
 		}
@@ -201,7 +210,10 @@ prov_fact_weight :: proc(facts: ^Prov_Facts) -> int {
 		}
 	}
 	// An alias read at a load below a parameter is a fact of its own, which a replay
-	// that only sets `loaded` grows by, and so is one found without a budget.
+	// that only sets `loaded` grows by, and so is one found without a budget. An
+	// alias loses its budget whole: `.Depth` is the one reason any is given
+	// (`prov_load_aliases_below`), so a merge that clears it leaves none. A
+	// second reason would need each cleared one counted.
 	for _, aliases in facts.written_aliases {
 		weight += len(aliases)
 		for alias in aliases {

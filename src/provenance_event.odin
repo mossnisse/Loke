@@ -139,12 +139,14 @@ Prov_Event_Site :: struct {
 	diagnostics: [2]int,
 }
 
-// The site of an operation starting now, for the caller to number.
+// The site of an operation starting now, for the caller to number. `task` is
+// the task site a spawned call's effects reserve for, which its spawn has yet
+// to add, or -1.
 @(private)
 prov_site_here :: proc(graph: ^Flow_Graph) -> Prov_Site {
 	return Prov_Site {
 		block = graph.current, expansion = graph.expansion, first = prov_next_event(graph),
-		parallel_depth = graph.parallel_depth, task = prov_task_index(graph),
+		parallel_depth = graph.parallel_depth, task = graph.task_effects ? len(graph.task_sites) : -1,
 	}
 }
 
@@ -154,12 +156,6 @@ prov_enter_site :: proc(graph: ^Flow_Graph, site: Prov_Site) -> int {
 	graph.current, graph.expansion = site.block, site.expansion
 	graph.parallel_depth, graph.task_effects, graph.task_index = site.parallel_depth, site.task >= 0, site.task
 	return prov_next_event(graph)
-}
-
-// The task site a spawned call's effects reserve for, or -1.
-@(private)
-prov_task_index :: proc(graph: ^Flow_Graph) -> int {
-	return graph.task_effects ? len(graph.task_sites) : -1
 }
 
 // The kinds a replayed fact operation emits. They are checks whose position
@@ -185,11 +181,12 @@ prov_event :: proc(graph: ^Flow_Graph, operation: Prov_Event_Operation) {
 }
 
 // The construction diagnostics of recorded events, which their settled
-// materialization reports again.
+// materialization reports again. The walk reported them from `first` on, so
+// what earlier bodies reported is left alone.
 @(private)
-prov_drop_event_diagnostics :: proc(c: ^Compiler, program: ^Prov_Effect_Program) {
-	kept, next := 0, 0
-	for index in 0 ..< len(c.diagnostics) {
+prov_drop_event_diagnostics :: proc(c: ^Compiler, program: ^Prov_Effect_Program, first: int) {
+	kept, next := first, 0
+	for index in first ..< len(c.diagnostics) {
 		for next < len(program.events) && program.events[next].diagnostics[1] <= index { next += 1 }
 		if next < len(program.events) && program.events[next].diagnostics[0] <= index {
 			discard_diagnostic(c, &c.diagnostics[index])
@@ -377,8 +374,10 @@ prov_splice_events :: proc(graph: ^Flow_Graph, block: ^Flow_Block, settled: []Pr
 	for replacement in replacements {
 		assert(replacement.first >= cursor, "recorded event ranges overlap")
 		append(&spliced, ..old[cursor:replacement.first])
-		for event in old[replacement.first:][:replacement.count] {
-			if replacement.fact && event.kind not_in PROV_FACT_EVENTS { append(&spliced, event) }
+		if replacement.fact {
+			for event in old[replacement.first:][:replacement.count] {
+				if event.kind not_in PROV_FACT_EVENTS { append(&spliced, event) }
+			}
 		}
 		append(&spliced, ..settled[replacement.start:][:replacement.length])
 		cursor = replacement.first + replacement.count

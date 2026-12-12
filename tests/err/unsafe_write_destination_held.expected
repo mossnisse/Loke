@@ -1,0 +1,18 @@
+L0512
+@29:2
+`row` cannot be overwritten here: a read-only pointer of it is still in use
+L0511
+@35:35
+this write of `xs` is not compatible with the reserved borrow of it that is still in use
+L0641
+@36:34
+`t` cannot be used here: a reserved reborrow of it is still in use
+L0647
+@42:15
+this slice borrows `local`, which does not outlive `h`: storage the caller owns
+L0513
+@49:14
+this slice is used after `local`, the local it borrows, has ended
+L0646
+@54:15
+this slice borrows `view`, which is not written `@(escape=stored)`, so it cannot reach `h`
