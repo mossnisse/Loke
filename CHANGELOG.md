@@ -40,6 +40,18 @@ checklist.
   `^mut Node` in an array, the first of them `r`, `h := first(c); r^.value = 1; h^.value = 2;`
   was accepted, and is `L0641`. Upgrade as for the entry above.
 
+- A file-scope `when` condition waits for three declarations it took for settled
+  ([when statement](docs/design.md#when-statement)), each of which silently selected the other
+  branch. With `when (true) { byte :: i64; }` in the package, `when (width() == 8)` selected its
+  `else` where `width` returns `size_of(byte)` after a block `{ byte := 1; }` of its own, where
+  `width` is called by a procedure with a parameter named `byte`, and where `width` is reached
+  through a procedure group: a local hid the package's name after its block, a caller's
+  parameter hid it in the callee, and a group's members were not read. Each selects the first
+  branch now, as a direct call of a `width` without the local does. A condition reads every
+  member of a group it calls, so one whose unselected member names what only the condition's
+  own branch declares is `L0389`. Upgrade by checking which branch such a condition was meant
+  to select, and by calling the member itself where a group's other member closes a cycle.
+
 - `exchange(inout destination, replacement)` holds its destination while the replacement is
   evaluated and stores the replacement as an assignment does
   ([Exchange](docs/design.md#exchange)). Three unsound programs were accepted. A replacement
@@ -147,6 +159,18 @@ checklist.
 
 ### Fixed
 
+- Three valid file-scope `when` conditions are answered
+  ([when statement](docs/design.md#when-statement)). A procedure the condition calls may loop
+  with `foreach (items in items)` over a package's `items` a branch declares, which was `L0315`:
+  the element was bound before its own iterable was read. It may hold a procedure-scope `when`
+  whose unselected branch names what only the condition's own branch declares, which was
+  `L0389`: both branches were read. And with `Flags :: [3]bool;`, `Flags{SLOT = true}` and
+  `YES : Flags : {SLOT = true}` wait for the branch declaring `SLOT`, which was `L0315`: the key
+  of a literal whose array type is named, or comes from its declaration or the array holding
+  it, was taken for a field name.
+- `session_check_stats` lists as rechecked only the packages a check prepared: after a missing
+  root file or an import cycle, which stop before any is, it listed every package discovery had
+  loaded.
 - A reset an owner blocks only because an allocator parameter past the 64th backs it is
   reported as possible, with the limit named
   ([Minimum provenance precision](docs/design.md#minimum-provenance-precision)): `L0537` said

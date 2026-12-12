@@ -2503,6 +2503,36 @@ semantic_arena_serves_maps_and_large_blocks :: proc(t: ^testing.T) {
 	}
 }
 
+// A worklist holds each item at most once, so its storage is the item count
+// however often two items wake each other before it drains, in either order.
+@(test)
+worklist_storage_is_bounded_by_its_item_count :: proc(t: ^testing.T) {
+	for latest_first in ([]bool{false, true}) {
+		list := worklist_make(3, context.temp_allocator, latest_first)
+		worklist_wake_all(&list, []int{0, 1})
+		worklist_wake(&list, 1)
+		for round in 0 ..< 1000 {
+			item, ok := worklist_pop(&list)
+			// Two live items alternate from the front, and the latest is taken again.
+			testing.expect(t, ok && item == (latest_first ? 1 : round % 2))
+			worklist_wake(&list, item)
+		}
+		testing.expect_value(t, len(list.pending), 3)
+		testing.expect_value(t, list.live, 2)
+		worklist_wake(&list, 2)
+		order: [3]int
+		for &slot in order {
+			slot, _ = worklist_pop(&list)
+		}
+		testing.expect_value(t, order, latest_first ? [3]int{2, 1, 0} : [3]int{0, 1, 2})
+		_, more := worklist_pop(&list)
+		testing.expect(t, !more, "a drained worklist handed out an item")
+	}
+	empty := worklist_make(0, context.temp_allocator)
+	_, any := worklist_pop(&empty)
+	testing.expect(t, !any, "a worklist of no items handed one out")
+}
+
 @(test)
 ownership_worklist_converges_past_sixty_four_back_edges :: proc(t: ^testing.T) {
 	b: strings.Builder

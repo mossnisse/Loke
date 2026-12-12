@@ -832,6 +832,18 @@ session_snapshot_errors_and_stale_handles :: proc(t: ^testing.T) {
 	failed, ok := session_snapshot(&s)
 	diagnostics, found = query_diagnostics(&s, failed)
 	testing.expect(t, ok && found && len(diagnostics) == 1 && diagnostics[0].code == "L0388")
+	// compiler-architecture.md "Invalidation rules": an unconfigured session starts
+	// no check, so neither entry point replaces the configuration's diagnostics;
+	// an overlay edit expires them as it does any view, and no check recreates one.
+	testing.expect(t, !check_session(&s, path) && !check_session_incremental(&s, path))
+	diagnostics, found = query_diagnostics(&s, failed)
+	testing.expect(t, found && len(diagnostics) == 1, "a refused check replaced the configuration diagnostics")
+	testing.expect(t, set_session_overlay(&s, path, "package main; main :: proc() {}"))
+	_, found = query_diagnostics(&s, failed)
+	testing.expect(t, !found, "an overlay edit left the failed configuration's snapshot valid")
+	testing.expect(t, !check_session(&s, path))
+	_, ok = session_snapshot(&s)
+	testing.expect(t, !ok, "a refused check made a snapshot")
 }
 
 @(private)

@@ -101,6 +101,52 @@ main :: proc() {
 	testing.expect(t, s.compiler.semantic_arena.curr_block == nil && s.package_cache.bytes == 0 && len(s.package_cache.entries) == 0)
 }
 
+// A check that fails in discovery prepares no package, so it rechecked none,
+// whichever entry point ran it. One that fails later rechecked what it prepared.
+@(test)
+session_stats_count_only_prepared_packages :: proc(t: ^testing.T) {
+	root := session_fixture(t, "stats-discovery")
+	if root == "" { return }
+	defer remove_tree(root)
+	for name in ([]string{"child", "other"}) {
+		if !testing.expect(t, os.make_directory_all(join_path({root, name}, context.temp_allocator)) == nil) { return }
+	}
+	path := join_path({root, "main.loke"}, context.temp_allocator)
+	other := join_path({root, "other", "other.loke"}, context.temp_allocator)
+	main_text := `package main; import "child"; main :: proc() { assert(child.answer() == 1); }`
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+
+	testing.expect(t, !check_session(&s, join_path({root, "absent.loke"}, context.temp_allocator)))
+	testing.expect_value(t, len(session_check_stats(&s).rechecked_packages), 0)
+
+	if !write_session_source(t, path, main_text) ||
+	   !write_session_source(t, join_path({root, "child", "child.loke"}, context.temp_allocator), `package child; import "../other"; @(public) answer :: proc() -> int { return other.answer(); }`) ||
+	   !write_session_source(t, other, `package other; import "../child"; @(public) answer :: proc() -> int { return child.answer(); }`) { return }
+	testing.expect(t, !check_session(&s, path))
+	testing.expect_value(t, len(session_check_stats(&s).rechecked_packages), 0)
+	testing.expect(t, !check_session_incremental(&s, path))
+	testing.expect_value(t, len(session_check_stats(&s).rechecked_packages), 0)
+
+	// Repaired, every package is prepared; an error in a body leaves them counted.
+	if !write_session_source(t, other, "package other; @(public) answer :: proc() -> int { return 1; }") { return }
+	for broken in ([]bool{false, true}) {
+		text := strings.concatenate({main_text, " broken :: proc() { missing(); }"}, context.temp_allocator) if broken else main_text
+		if !write_session_source(t, path, text) { return }
+		testing.expect_value(t, check_session(&s, path), !broken)
+		rechecked := session_check_stats(&s).rechecked_packages
+		for name in ([]string{"child", "other"}) {
+			id := s.compiler.package_by_dir[path_key(join_path({root, name}, context.temp_allocator))]
+			testing.expectf(t, slice.contains(rechecked, id), "`%s` was checked and not counted", name)
+		}
+		testing.expect(t, slice.contains(rechecked, s.compiler.root_package))
+		for id in rechecked {
+			testing.expect(t, s.compiler.packages[id].scope != nil, "a package counted as rechecked was never prepared")
+		}
+	}
+}
+
 // Checkpoints stop at a package with errors. An edit after it restarts from the
 // nearest earlier boundary, not from scratch.
 @(test)

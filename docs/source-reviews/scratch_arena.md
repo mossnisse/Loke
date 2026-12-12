@@ -1,0 +1,17 @@
+# Review of `src/scratch_arena.odin`
+
+## Bind container allocators when creating a record
+
+Every caller of [`use_allocator`](../../src/scratch_arena.odin#L66) allocates a fresh record with the same allocator. The [flow graph](../../src/cfg.odin#L292), [effect program](../../src/provenance_effect.odin#L66), [carried facts](../../src/provenance_effect.odin#L178), [input](../../src/provenance_input.odin#L119) and [provenance state](../../src/provenance_state.odin#L228) all need this pair of operations. Missing the second step lets a map or dynamic array grow using the ambient allocator. Applying it after a container has grown would change which allocator the container uses for its existing storage.
+
+Replace the wrapper with a generic constructor that allocates the record, runs [the existing walk](../../src/scratch_arena.odin#L71) and returns the pointer. Leave graph setup and seeding in the callers. Keep the walk limited to inline records. In particular, the state holds [input by pointer](../../src/provenance_state.odin#L9), and replay shares that input across rounds with different lifetimes. Add a test with an inline record containing a map and a dynamic array, checking that the first growth of both uses the supplied arena.
+
+## Structure and cost
+
+- Keep the [chain of reservations](../../src/scratch_arena.odin#L124). The allocator needs stable addresses, fast growth of the latest allocation and bulk reclamation. One previous-block record in each additional range suffices. [Reset](../../src/scratch_arena.odin#L86) costs one release per additional range and one clear of the used prefix of the first range. The [three independent arenas](../../src/semantic.odin#L833) let [replay](../../src/provenance_effect.odin#L87) discard a round while retaining its facts and the original graph. This matches the [allocation domains](../compiler-architecture.md#allocation-domains).
+- Keep the [fast allocation path](../../src/scratch_arena.odin#L111) and [in-place growth](../../src/scratch_arena.odin#L184) separate. They advance the same cursor but only growth needs to establish that the old allocation still ends at it. Both already share [page commitment](../../src/scratch_arena.odin#L143). An earlier allocation or one requiring stronger alignment can use the ordinary allocation and copy path.
+- Clarify what [`used`](../../src/scratch_arena.odin#L22) and [`earlier_used`](../../src/scratch_arena.odin#L32) count. The [reported total](../../src/scratch_arena.odin#L58) includes alignment gaps and the saved block records. With a 4 KiB reservation, allocating 4,096 and then 8 bytes at alignment 8 reported 4,144 bytes on Windows x64. The extra 40 bytes are exactly one `Scratch_Block`. Keep this measure of arena consumption for the [profile](../../bench/provenance_profile/main.odin#L37). Naming the overhead in the comments avoids confusing it with the requested payload or committed pages.
+
+## Verification
+
+Reviewed the complete file at `a2030e95`. Both [scratch arena tests](../../src/scratch_arena_test.odin#L12) passed on Windows with Odin memory tracking. A separate probe measured the chain overhead above, resized the first allocation to 4,097 bytes after chaining, verified the preserved first byte and zeroed extension, and confirmed zeroed reuse after reset. No compiler behavior defect was established. Allocation failure, Linux behavior and performance were not measured.

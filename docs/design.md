@@ -6791,7 +6791,12 @@ contents behave as if they had appeared directly at the surrounding location.
 File-scope conditions and declarations may appear in any order, so a condition is
 answered only once what it reads can no longer change. It reads the names it writes
 and what they declare: a constant's value, a record's fields, a procedure's signature
-and body, in any package. It waits for a branch that may declare one of those names,
+and body, every member of a procedure group, in any package. Of a procedure-scope
+`when` in a body it reads the selected branch alone, and every branch only while
+that `when`'s own condition cannot be answered, as one reading a generic parameter
+cannot. A name a declaration binds for itself, a parameter or a local, is that
+binding wherever it is in scope and nowhere else: not after its block, and not in
+a procedure the declaration calls. It waits for a branch that may declare one of those names,
 which includes a branch that may shadow a predeclared name. A condition also reads
 the `impl` blocks outside any `when`, which count from the start, and those of a
 branch once it is selected: a member it calls on a type or a value, what that

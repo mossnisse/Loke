@@ -1,0 +1,26 @@
+// design.md "when statement": a procedure-scope `when` reads its selected branch,
+// so a name there that only the condition's own branch declares is a cycle. The
+// branch not selected is not read (tests/run/when_reached_scopes.loke).
+package main;
+
+taken :: proc() -> int {
+	when (true) { return OTHER; }
+	return 7;
+}
+when (taken() == 7) { OTHER :: 1; }
+
+// A condition the walk cannot answer, as one reading a generic parameter, leaves
+// either branch possible.
+either :: proc($T: type) -> int {
+	when (size_of(T) == 0) { return LATE; }
+	return 7;
+}
+when (either(int) == 7) { LATE :: 1; }
+
+// A group's member the call does not select may still be the one a branch changes.
+narrow :: proc(x: i32) -> int { return 4; }
+wide :: proc(x: f64) -> int { return GROUPED; }
+pick :: proc{narrow, wide};
+when (pick(1) == 4) { GROUPED :: 1; }
+
+main :: proc() {}

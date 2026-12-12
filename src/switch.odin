@@ -403,7 +403,6 @@ bind_case_name :: proc(k: ^Checker, binding: Name, type: Type_Id, is_ref, borrow
 		kind       = .Var,
 		type       = type,
 		pkg        = k.pkg,
-		owner_proc = k.proc_literal,
 		immutable  = borrows && !is_ref,
 		borrowed_binding = borrows ? .Switch_Payload : .None,
 	})

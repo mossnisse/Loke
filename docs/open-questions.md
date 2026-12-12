@@ -123,6 +123,37 @@ implicit call reborrows to analyze. Do not adopt those changes solely to work
 around the current implementation. Revisit them only with concrete examples and
 a demonstrably smaller set of semantic rules.
 
+## Borrowed method values
+
+A `self: ^` method used as a value has a procedure type of its own, a borrowed
+`Type` where a free procedure's is a `^Type`, though
+[Receiver forms](design.md#receiver-forms) gives both the type
+`proc(self: ^Type) -> Result`: the [gap](known-gaps.md#a-borrowed-method-and-its-pointer-signature-have-different-identities)
+found by the 2026-12-12 [review](source-reviews/semantic.md#a-borrowed-method-and-its-pointer-signature-get-different-types).
+The same section lets a call through the stored method take the value or its
+address, and only the separate type carries that today, through copies, arrays
+and generic parameters. Which gives way?
+
+- **One type, address written.** The method's value has the pointer signature,
+  and a call through it is written `method(&value)`, as through any
+  `proc(^Type)`. Simplest, and a break: `callback(value)` stops compiling.
+- **One type, the form kept by the binding.** `method := Type.method` marks the
+  variable, whose calls take either form. A copy, an element or a generic
+  parameter does not, unless the mark is given rules for each.
+- **Two types, said so.** The specification names the method's type as one that
+  converts to the pointer signature, prints differently, and is told apart by
+  `type_of`. No program changes; the diagnostic stops printing one type twice.
+
+## Source selection rounds
+
+The 2026-12-12 [review](source-reviews/select.md#structure-and-cost) of file-scope
+selection proposes collecting the pending conditions while the selected items
+are flattened and reusing that list, and the pending-name maps, within a
+round, where each round now walks a file's items three times and allocates the
+maps anew. A chain that exposes one declaration a round pays that
+quadratically. Nothing was measured; do it with a `perf.ps1` case that shows
+the rounds costing something.
+
 ## LLVM source review follow-ups
 
 - **Returning a large value.** A result over 128 bytes is written through a

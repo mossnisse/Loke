@@ -93,3 +93,29 @@ scratch_arena_grows_past_its_reservation :: proc(t: ^testing.T) {
 	testing.expect(t, raw_data(again) == first_base, "a reset does not reuse the first range")
 	testing.expect(t, slice.all_of(again, 0), "the first range is not zeroed after a reset")
 }
+
+// A record made by `new_bound` grows its own containers, and those of a record
+// it holds inline, in the arena it came from: `new` alone would leave them to
+// the ambient allocator, which here refuses every request.
+@(test)
+new_bound_grows_inline_containers_in_its_arena :: proc(t: ^testing.T) {
+	Inner :: struct { names: map[int]int }
+	Record :: struct { items: [dynamic]int, inner: Inner, shared: ^Inner }
+	arena: Scratch_Arena
+	testing.expect_value(t, scratch_arena_init(&arena, 64 * mem.Kilobyte), nil)
+	defer scratch_arena_destroy(&arena)
+
+	record := new_bound(Record, scratch_allocator(&arena))
+	created := scratch_arena_used(&arena)
+	array_grown, map_grown: uint
+	{
+		context.allocator = mem.panic_allocator()
+		append(&record.items, 1)
+		array_grown = scratch_arena_used(&arena)
+		record.inner.names[1] = 2
+		map_grown = scratch_arena_used(&arena)
+	}
+	testing.expect(t, array_grown > created, "an inline dynamic array did not grow in the arena")
+	testing.expect(t, map_grown > array_grown, "a map of an inline record did not grow in the arena")
+	testing.expect(t, record.items[0] == 1 && record.inner.names[1] == 2 && record.shared == nil)
+}

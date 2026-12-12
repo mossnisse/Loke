@@ -5762,7 +5762,8 @@ declined on 2026-11-21 after reading the code they would change.
 
 - **Semantic stores on one allocator.** `init_semantic_stores` points 91
   containers of `Compiler` at the semantic arena one `make` at a time. Gathered
-  into one embedded record, a single `use_allocator` call would set them all.
+  into one embedded record, the walk `new_bound` makes of a record it allocates
+  would set them all.
   But the fields sit with the others of their topic, generics, reflection,
   provenance summaries, each group under the comment that explains it, and in
   seven of those groups beside fields that are no container or are allocated

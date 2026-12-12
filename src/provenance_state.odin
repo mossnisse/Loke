@@ -225,8 +225,7 @@ Prov_Merged_Region :: struct {
 
 @(private)
 new_prov_state :: proc(allocator: mem.Allocator, input: ^Prov_Input) -> ^Prov_State {
-	state := new(Prov_State, allocator)
-	use_allocator(state, allocator)
+	state := new_bound(Prov_State, allocator)
 	state.input = input
 	return state
 }

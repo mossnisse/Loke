@@ -498,8 +498,8 @@ Builtin_Kind :: enum u8 {
 	Atomic_Fence,
 }
 
-// design.md "Allocation failure": `try_new`, `try_new_clone`, and `try_make`
-// are `new`, `new_clone`, and `make` returning the error instead of following
+// design.md "Allocation failure": `try_box`, `unsafe.try_new`, and `try_make`
+// are `box`, `unsafe.new`, and `make` returning the error instead of following
 // the allocator's policy.
 allocation_builtin :: proc(kind: Builtin_Kind) -> (base: Builtin_Kind, fallible: bool) {
 	#partial switch kind {
@@ -591,8 +591,6 @@ Symbol :: struct {
 	// The canonical text of `operator(sym)`, or "" for an ordinary procedure.
 	// `[]=` and `[:]` are several tokens, so this is text rather than a token.
 	operator:     string,
-	// The declaring procedure literal, for the capture check.
-	owner_proc:  rawptr,
 	// design.md "@(packed)": a case binding over a place whose storage is a
 	// packed field, by that field's name. It is bound as a copy, and borrowing
 	// it is the misaligned borrow `&value.field` would be.
@@ -959,46 +957,48 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	append(&c.identifier_names, "")
 	pointer_bits := c.target.pointer_bits
 	int_bits := c.target.int_bits
-	predeclared := [?]Type_Info {
-		Type_Info{kind = .Invalid},
-		Type_Info{kind = .Void},
-		Type_Info{kind = .Bool, bits = 8},
-		Type_Info{kind = .Int, bits = 8, signed = true},
-		Type_Info{kind = .Int, bits = 16, signed = true},
-		Type_Info{kind = .Int, bits = 32, signed = true},
-		Type_Info{kind = .Int, bits = 64, signed = true},
-		Type_Info{kind = .Int, bits = 128, signed = true},
-		Type_Info{kind = .Int, bits = 8},
-		Type_Info{kind = .Int, bits = 16},
-		Type_Info{kind = .Int, bits = 32},
-		Type_Info{kind = .Int, bits = 64},
-		Type_Info{kind = .Int, bits = 128},
-		Type_Info{kind = .Int, bits = int_bits, signed = true},
-		Type_Info{kind = .Int, bits = int_bits},
-		Type_Info{kind = .Int, bits = pointer_bits},
-		Type_Info{kind = .Float, bits = 16},
-		Type_Info{kind = .Float, bits = 32},
-		Type_Info{kind = .Float, bits = 64},
-		Type_Info{kind = .Rune, bits = 32, signed = true},
-		Type_Info{kind = .Raw_Pointer, bits = pointer_bits},
-		Type_Info{kind = .Type},
-		Type_Info{kind = .String},
-		Type_Info{kind = .Typeid, bits = 64},
-		Type_Info{kind = .Untyped_Int},
-		Type_Info{kind = .Untyped_Float},
-		Type_Info{kind = .Untyped_Bool},
-		Type_Info{kind = .Untyped_Rune},
-		Type_Info{kind = .Untyped_Nil},
-		Type_Info{kind = .Untyped_String},
-		Type_Info{kind = .String_View, bits = 2 * pointer_bits},
-		Type_Info{kind = .Allocator, bits = pointer_bits},
-		Type_Info{kind = .Allocator_Error, bits = int_bits},
-		Type_Info{kind = .CString_View, bits = pointer_bits},
+	// Indexed by `Type_Id`, as `PREDECLARED_NAMES` is, so an entry cannot land
+	// under another type's constant.
+	predeclared := [int(FIRST_DYNAMIC_TYPE)]Type_Info {
+		INVALID_TYPE         = {kind = .Invalid},
+		TYPE_VOID            = {kind = .Void},
+		TYPE_BOOL            = {kind = .Bool, bits = 8},
+		TYPE_I8              = {kind = .Int, bits = 8, signed = true},
+		TYPE_I16             = {kind = .Int, bits = 16, signed = true},
+		TYPE_I32             = {kind = .Int, bits = 32, signed = true},
+		TYPE_I64             = {kind = .Int, bits = 64, signed = true},
+		TYPE_I128            = {kind = .Int, bits = 128, signed = true},
+		TYPE_U8              = {kind = .Int, bits = 8},
+		TYPE_U16             = {kind = .Int, bits = 16},
+		TYPE_U32             = {kind = .Int, bits = 32},
+		TYPE_U64             = {kind = .Int, bits = 64},
+		TYPE_U128            = {kind = .Int, bits = 128},
+		TYPE_INT             = {kind = .Int, bits = int_bits, signed = true},
+		TYPE_UINT            = {kind = .Int, bits = int_bits},
+		TYPE_UINTPTR         = {kind = .Int, bits = pointer_bits},
+		TYPE_F16             = {kind = .Float, bits = 16},
+		TYPE_F32             = {kind = .Float, bits = 32},
+		TYPE_F64             = {kind = .Float, bits = 64},
+		TYPE_RUNE            = {kind = .Rune, bits = 32, signed = true},
+		TYPE_RAWPTR          = {kind = .Raw_Pointer, bits = pointer_bits},
+		TYPE_TYPE            = {kind = .Type},
+		TYPE_STRING          = {kind = .String},
+		TYPE_TYPEID          = {kind = .Typeid, bits = 64},
+		TYPE_UNTYPED_INT     = {kind = .Untyped_Int},
+		TYPE_UNTYPED_FLOAT   = {kind = .Untyped_Float},
+		TYPE_UNTYPED_BOOL    = {kind = .Untyped_Bool},
+		TYPE_UNTYPED_RUNE    = {kind = .Untyped_Rune},
+		TYPE_UNTYPED_NIL     = {kind = .Untyped_Nil},
+		TYPE_UNTYPED_STRING  = {kind = .Untyped_String},
+		TYPE_STRING_VIEW     = {kind = .String_View, bits = 2 * pointer_bits},
+		TYPE_ALLOCATOR       = {kind = .Allocator, bits = pointer_bits},
+		TYPE_ALLOCATOR_ERROR = {kind = .Allocator_Error, bits = int_bits},
+		TYPE_CSTRING_VIEW    = {kind = .CString_View, bits = pointer_bits},
 	}
-	for info in predeclared {
+	for info, index in predeclared {
+		assert(index == 0 || info.kind != .Invalid, "a predeclared type has no entry in the table")
 		new_type(c, info)
 	}
-	assert(Type_Id(len(c.types)) == FIRST_DYNAMIC_TYPE, "predeclared type table is out of step with its IDs")
 	new_symbol(c, Symbol{})
 	append(&c.packages, new(Package, c.semantic_allocator))
 }
@@ -1348,14 +1348,15 @@ set_join :: proc(set: ^[]$T, items: []T, allocator: mem.Allocator) -> bool {
 	return true
 }
 
-// The items `0 ..< count` a fixed point has yet to visit, each listed once.
-// `worklist_pop` takes them in the order they were woken, or with
-// `latest_first` the latest woken first.
+// The items `0 ..< count` a fixed point has yet to visit, each listed once, so
+// a ring of `count` slots holds them however often they are woken: the `live`
+// ones from `head` on. `worklist_pop` takes them in the order they were woken,
+// or with `latest_first` the latest woken first.
 @(private)
 Worklist :: struct {
 	queued:       []bool,
-	pending:      [dynamic]int,
-	head:         int,
+	pending:      []int,
+	head, live:   int,
 	latest_first: bool,
 }
 
@@ -1363,7 +1364,7 @@ Worklist :: struct {
 worklist_make :: proc(count: int, allocator: mem.Allocator, latest_first := false) -> Worklist {
 	return Worklist {
 		queued = make([]bool, count, allocator),
-		pending = make([dynamic]int, 0, count, allocator),
+		pending = make([]int, count, allocator),
 		latest_first = latest_first,
 	}
 }
@@ -1372,7 +1373,8 @@ worklist_make :: proc(count: int, allocator: mem.Allocator, latest_first := fals
 worklist_wake :: proc(list: ^Worklist, item: int) {
 	if !list.queued[item] {
 		list.queued[item] = true
-		append(&list.pending, item)
+		list.pending[(list.head + list.live) % len(list.pending)] = item
+		list.live += 1
 	}
 }
 
@@ -1385,19 +1387,15 @@ worklist_wake_all :: proc(list: ^Worklist, items: []$T) {
 
 @(private)
 worklist_pop :: proc(list: ^Worklist) -> (item: int, ok: bool) {
-	if list.head >= len(list.pending) {
+	if list.live == 0 {
 		return 0, false
 	}
+	list.live -= 1
 	if list.latest_first {
-		item = pop(&list.pending)
+		item = list.pending[(list.head + list.live) % len(list.pending)]
 	} else {
 		item = list.pending[list.head]
-		list.head += 1
-		// Drained: reuse the space, so the list holds at most `count` items.
-		if list.head == len(list.pending) {
-			clear(&list.pending)
-			list.head = 0
-		}
+		list.head = (list.head + 1) % len(list.pending)
 	}
 	list.queued[item] = false
 	return item, true

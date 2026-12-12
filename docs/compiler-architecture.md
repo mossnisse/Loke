@@ -1908,7 +1908,11 @@ Invalidation expires the **whole compilation's public snapshot**, clears
 emission readiness, and releases query storage. Configuration, overlays, and
 package checkpoints remain. Overlay replacement/removal and each new check
 invalidate old views; a failed check replaces the preceding result and cannot
-emit.
+emit. A session whose initialization failed is not configured and starts no
+check: `check_session` and `check_session_incremental` return false without
+invalidating, so the snapshot holding the configuration's diagnostics stays
+valid until an overlay edit or `invalidate_session` expires it, after which the
+session has none.
 
 Disk changes do not update snapshots automatically. Call `invalidate_session`
 when notified, or check again directly. Notification performs no reads/checking;

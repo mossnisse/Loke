@@ -19,7 +19,8 @@ Scratch_Block :: struct {
 	base:      [^]byte,
 	reserved:  uint,
 	committed: uint,
-	// Bytes handed out from this range since the last reset; everything past
+	// Bytes taken from this range since the last reset, alignment gaps and a
+	// chained range's own record of its predecessor included; everything past
 	// them is zero.
 	used:      uint,
 	// The range this one was chained after, recorded at this one's start; nil
@@ -29,7 +30,7 @@ Scratch_Block :: struct {
 
 Scratch_Arena :: struct {
 	using current: Scratch_Block,
-	// Bytes handed out from the ranges before the current one.
+	// Bytes taken, as `used` counts them, from the ranges before the current one.
 	earlier_used:  uint,
 	// What each chained range reserves at least.
 	block_reserve: uint,
@@ -55,16 +56,23 @@ scratch_allocator :: proc(arena: ^Scratch_Arena) -> mem.Allocator {
 	return {procedure = scratch_allocator_proc, data = arena}
 }
 
+// What the arena has consumed, which is more than the payload asked of it by the
+// alignment gaps and one `Scratch_Block` for each chained range, and less than
+// what it has committed.
 scratch_arena_used :: proc(arena: ^Scratch_Arena) -> uint {
 	return arena.earlier_used + arena.used
 }
 
-// Points every map and dynamic array in `value`, and in the records it holds
-// inline, at `allocator`, such as a body's scratch arena, where each then grows
-// when first used.
+// A zeroed `T` from `allocator`, such as a body's scratch arena, with every map
+// and dynamic array in it, and in the records it holds inline, pointed there,
+// where each then grows when first used. One allocated with `new` alone would
+// grow them with the ambient allocator. What it holds by pointer is another
+// record's, with a lifetime of its own.
 @(private)
-use_allocator :: proc(value: ^$T, allocator: mem.Allocator) {
+new_bound :: proc($T: typeid, allocator: mem.Allocator) -> ^T {
+	value := new(T, allocator)
 	set_container_allocators(value, type_info_of(T), allocator)
+	return value
 }
 
 @(private = "file")

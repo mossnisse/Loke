@@ -1,0 +1,75 @@
+// design.md "when statement": a file-scope condition waits for every declaration
+// that can change its answer, and what a reached declaration binds for itself
+// hides a package-scope name only where the binding is in scope.
+package main;
+import "core:fmt";
+
+// A block's local ends with the block.
+block_width :: proc() -> int {
+	{ byte := 1; _ = byte; }
+	if (Late_Header := true; Late_Header) { Late_Local := 2; _ = Late_Local; }
+	return size_of(byte) + size_of(Late_Header) + size_of(Late_Local);
+}
+when (block_width() == 11) { BY_BLOCK :: 1; } else { BY_BLOCK :: 2; }
+when (true) { byte :: i64; Late_Header :: i16; Late_Local :: i8; }
+
+// A caller's parameter is no name of its callee's.
+callee_width :: proc() -> int { return size_of(Late_Callee); }
+caller_width :: proc(Late_Callee: i32) -> int { return callee_width(); }
+when (caller_width(1) == 8) { BY_CALLER :: 1; } else { BY_CALLER :: 2; }
+when (true) { Late_Callee :: i64; }
+
+// A procedure group reads what its members read, called directly or through it,
+// at package scope and as a member.
+group_int :: proc(x: i32) -> int { return size_of(Late_Group); }
+group_float :: proc(x: f64) -> int { return 64; }
+grouped :: proc{group_int, group_float};
+single :: proc{group_int};
+when (group_int(1) == 8) { BY_MEMBER :: 1; } else { BY_MEMBER :: 2; }
+when (grouped(1) == 8) { BY_GROUP :: 1; } else { BY_GROUP :: 2; }
+when (single(1) == 8) { BY_SINGLE :: 1; } else { BY_SINGLE :: 2; }
+when (true) { Late_Group :: i64; }
+
+Sized :: struct {}
+impl Sized {
+	of_int :: proc(x: i32) -> int { return size_of(Late_Method); }
+	of_float :: proc(x: f64) -> int { return 64; }
+	of :: proc{of_int, of_float};
+}
+when (Sized.of(1) == 8) { BY_METHOD_GROUP :: 1; } else { BY_METHOD_GROUP :: 2; }
+when (true) { Late_Method :: i64; }
+
+// A loop's element is bound in its body, not in its own iterable.
+total :: proc() -> int {
+	sum := 0;
+	foreach (items in items) { sum += items; }
+	return sum;
+}
+when (total() == 7) { BY_ITERABLE :: 1; } else { BY_ITERABLE :: 2; }
+when (true) { items :: [1]int{7}; }
+
+// A branch a procedure-scope `when` does not select is not read, so a name there
+// that only this condition's own branch declares stalls nothing; the names its
+// selected branch declares are in scope after it.
+selects :: proc() -> int {
+	when (false) { return OWN_BRANCH; } else when (size_of(rawptr) == 0) { return OWN_BRANCH; } else { local :: 7; }
+	return local;
+}
+when (selects() == 7) { OWN_BRANCH :: 1; local :: 9; }
+
+// An array literal's key is an index whatever names the array type, and a
+// literal written without a type takes its declaration's or its element's.
+Flags :: [3]bool;
+Distinct_Flags :: distinct Flags;
+Grid :: [2]Flags;
+ALIASED :: Flags{SLOT = true};
+DISTINCT :: Distinct_Flags{SLOT = true};
+DECLARED : Flags : {SLOT = true};
+NESTED :: Grid{{}, {SLOT = true}};
+when (ALIASED[2] && Flags(DISTINCT)[2] && DECLARED[2] && NESTED[1][2]) { BY_ALIAS :: 1; } else { BY_ALIAS :: 2; }
+when (true) { SLOT :: 2; }
+
+main :: proc() {
+	fmt.println(BY_BLOCK, BY_CALLER, BY_MEMBER, BY_GROUP, BY_SINGLE, BY_METHOD_GROUP);
+	fmt.println(BY_ITERABLE, OWN_BRANCH, BY_ALIAS);
+}

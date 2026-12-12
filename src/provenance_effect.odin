@@ -63,8 +63,7 @@ build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mod
 	allocator := k.c.analysis_allocator
 	started := time.tick_now()
 	initial_bytes := scratch_arena_used(&k.c.analysis_arena)
-	program := new(Prov_Effect_Program, allocator)
-	use_allocator(program, allocator)
+	program := new_bound(Prov_Effect_Program, allocator)
 	reported := len(k.c.diagnostics)
 	initial := build_flow_pass(k, literal, allocator, mode, program)
 	initial.effect_program = nil
@@ -175,8 +174,7 @@ prov_seed_regions :: proc(graph: ^Flow_Graph, seed: ^Prov_Facts) {
 // after this one's graph is reclaimed.
 @(private)
 prov_carry_facts :: proc(graph: ^Flow_Graph, allocator: mem.Allocator) -> ^Prov_Facts {
-	carry := new(Prov_Facts, allocator)
-	use_allocator(carry, allocator)
+	carry := new_bound(Prov_Facts, allocator)
 	prov_copy_map(&carry.region_of, graph.region_of)
 	prov_copy_map(&carry.provider_parents, graph.provider_parents)
 	prov_copy_map(&carry.lent_locals, graph.lent_locals)

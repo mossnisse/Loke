@@ -1352,7 +1352,6 @@ append_signature_group :: proc(k: ^Checker, builder: ^Signature_Builder, literal
 			}
 			// design.md "Parameter semantics and ABI lowering".
 			bound.immutable = bound.mode == .Value
-			bound.owner_proc = literal
 			bound.allocator_reset = checked.resets
 			bound.thread_check = checked.thread_check
 			bound.escape = checked.escape

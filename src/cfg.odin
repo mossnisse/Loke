@@ -289,12 +289,11 @@ new_flow_graph :: proc(k: ^Checker, literal: ^Expr_Proc, allocator: mem.Allocato
 	if literal == nil || literal.body == nil {
 		return nil
 	}
-	graph := new(Flow_Graph, allocator)
+	graph := new_bound(Flow_Graph, allocator)
 	graph.k = k
 	graph.literal = literal
 	graph.alloc = allocator
 	graph.mode = mode
-	use_allocator(graph, allocator)
 	if mode != .Lifecycle {
 		graph.prov = new_prov_state(allocator, normalized_input != nil ? normalized_input : new_prov_input(allocator))
 		graph.summary_only = mode == .Prov_Summary && body_receives_callback(k.c, literal.symbol)

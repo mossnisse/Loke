@@ -380,7 +380,13 @@ When_Walk :: struct {
 	following: bool,
 	seen:      map[Symbol_Id]bool,
 	// What the reached declarations bind for themselves: parameters and locals.
+	// Only those from `visible` on are in scope: each package-scope declaration
+	// starts a range of its own, so a caller's names hide nothing in its callee.
 	bound:     [dynamic]string,
+	visible:   int,
+	// The `impl` subject a procedure group written as the member being read takes
+	// its members from; none inside a body, where a group names what is in scope.
+	group_owner: Type_Id,
 	// The answer of the child that ended a walk of `expr_children`.
 	missing:   string,
 	// What ended the walk.
@@ -440,36 +446,11 @@ unresolved_name :: proc(w: ^When_Walk, e: Expr) -> string {
 	case ^Type_Proc:
 		return unresolved_in_signature(w, v)
 	case ^Expr_Composite:
-		if v.capture != nil {
-			return unresolved_in_capture(w, v.capture)
-		}
-		if missing := unresolved_in(w, v.type_expr, v.via); missing != "" {
-			return missing
-		}
-		keys_are_values := composite_keys_are_values(w, v)
-		for element in v.elements {
-			if keys_are_values || !key_names_field(v, element.key) {
-				if missing := unresolved_name(w, element.key); missing != "" {
-					return missing
-				}
-			}
-			if missing := unresolved_name(w, element.value); missing != "" {
-				return missing
-			}
-		}
-		return ""
+		return unresolved_in_literal(w, v, {})
 	case ^Expr_Ident:
-		if slice.contains(w.bound[:], v.name) {
-			return ""
-		}
-		name := identifier_of(k.c, v)
-		symbol, found_in := lookup_symbol_with_scope(k.scope, name)
-		if found_in != nil && found_in.kind != .Universe {
-			return found_in.kind == .Package ? unresolved_in_symbol(w, symbol) : ""
-		}
-		if when_branch_may_declare(k, name) || (symbol == INVALID_SYMBOL && !w.following) {
-			return v.name
-		}
+		return unresolved_in_bare_name(w, v.name, identifier_of(k.c, v))
+	case ^Expr_Proc_Group:
+		return unresolved_in_group(w, v)
 	case ^Expr_Selector:
 		if ident, alias, is_alias := selector_package_alias(k, v); is_alias {
 			return unresolved_in_package(w, package_of(k.c, symbol_of(k.c, alias).pkg), ident, v)
@@ -520,6 +501,88 @@ unresolved_name :: proc(w: ^When_Walk, e: Expr) -> string {
 		return w.missing != ""
 	})
 	return w.missing if found else ""
+}
+
+// Whether a reached declaration binds `name` for itself where the walk stands.
+@(private = "file")
+is_bound :: proc(w: ^When_Walk, name: string) -> bool {
+	return slice.contains(w.bound[w.visible:], name)
+}
+
+// A name written bare: what it declares at package scope, read there.
+@(private = "file")
+unresolved_in_bare_name :: proc(w: ^When_Walk, text: string, name: Identifier_Id) -> string {
+	k := w.k
+	if is_bound(w, text) {
+		return ""
+	}
+	symbol, found_in := lookup_symbol_with_scope(k.scope, name)
+	if found_in != nil && found_in.kind != .Universe {
+		return found_in.kind == .Package ? unresolved_in_symbol(w, symbol) : ""
+	}
+	if when_branch_may_declare(k, name) || (symbol == INVALID_SYMBOL && !w.following) {
+		return text
+	}
+	return ""
+}
+
+// design.md "Explicit procedure overloading": a call through a group runs one of
+// its members, and which one is not known until what they read has settled, so
+// every member's declaration is read. A member is looked up as
+// `resolve_group_members` looks it up: among the subject's members for a group
+// written as an `impl` member, and in scope for any other.
+@(private = "file")
+unresolved_in_group :: proc(w: ^When_Walk, v: ^Expr_Proc_Group) -> string {
+	k := w.k
+	for name in v.names {
+		id := name_identifier(k.c, name)
+		missing := ""
+		if w.group_owner == INVALID_TYPE {
+			missing = unresolved_in_bare_name(w, name.text, id)
+		} else if member := find_member(k, w.group_owner, id); member != INVALID_SYMBOL {
+			missing = unresolved_in_symbol(w, member)
+		} else if pending_block_may_declare(k.c, w.origin, id) {
+			w.wait = .Member
+			missing = concat(k.c, type_name(k.c, w.group_owner), ".", name.text)
+		}
+		if missing != "" {
+			return missing
+		}
+	}
+	return ""
+}
+
+// A literal, whose type is the one it writes or else the one its context gives.
+@(private = "file")
+unresolved_in_literal :: proc(w: ^When_Walk, v: ^Expr_Composite, context_type: Written_Type) -> string {
+	if v.capture != nil {
+		return unresolved_in_capture(w, v.capture)
+	}
+	if missing := unresolved_in(w, v.type_expr, v.via); missing != "" {
+		return missing
+	}
+	type := v.type_expr == nil ? context_type : Written_Type{v.type_expr, w.k.location}
+	keys_are_values, element_type := literal_shape(w, type, probe = v.type_expr != nil)
+	for element in v.elements {
+		if keys_are_values || !key_names_field(v, element.key) {
+			if missing := unresolved_name(w, element.key); missing != "" {
+				return missing
+			}
+		}
+		if missing := unresolved_in_value(w, element.value, element_type); missing != "" {
+			return missing
+		}
+	}
+	return ""
+}
+
+// A value whose context gives `type`, which a literal written without one takes.
+@(private = "file")
+unresolved_in_value :: proc(w: ^When_Walk, e: Expr, type: Written_Type) -> string {
+	if literal, is_literal := e.(^Expr_Composite); is_literal && literal.type_expr == nil {
+		return unresolved_in_literal(w, literal, type)
+	}
+	return unresolved_name(w, e)
 }
 
 // `x.member`, once `x` is settled: what the member declares, read as a called
@@ -574,7 +637,7 @@ receiver_type :: proc(w: ^When_Walk, operand: Expr) -> (type: Type_Id, is_value:
 reads_bound_name :: proc(w: ^When_Walk, e: Expr) -> bool {
 	#partial switch v in e {
 	case ^Expr_Ident:
-		return slice.contains(w.bound[:], v.name)
+		return is_bound(w, v.name)
 	case ^Type_Poly:
 		return true
 	}
@@ -624,9 +687,10 @@ unresolved_in_package :: proc(w: ^When_Walk, target: ^Package, ident: ^Expr_Iden
 	return concat(k.c, ident.name, ".", v.name.text)
 }
 
-// What a package-scope name declares, read where it was declared. What the
-// declaration binds, its own name included, ends with it, so a receiver read later
-// is not taken for a local (`receiver_type`).
+// What a package-scope name declares, read where it was declared. It sees nothing
+// the declaration that led here binds, a parameter of its caller's included, and
+// what it binds itself, its own name included, ends with it, so a receiver read
+// later is not taken for a local (`receiver_type`).
 @(private = "file")
 unresolved_in_symbol :: proc(w: ^When_Walk, id: Symbol_Id) -> string {
 	k := w.k
@@ -635,26 +699,32 @@ unresolved_in_symbol :: proc(w: ^When_Walk, id: Symbol_Id) -> string {
 		return ""
 	}
 	w.seen[id] = true
-	saved, following, bound := k.location, w.following, len(w.bound)
+	saved, following, bound, visible, group_owner := k.location, w.following, len(w.bound), w.visible, w.group_owner
 	defer {
 		k.location = saved
 		w.following = following
 		resize(&w.bound, bound)
+		w.visible = visible
+		w.group_owner = group_owner
 	}
 	enter_symbol_location(k, symbol)
 	w.following = true
+	w.visible = bound
+	w.group_owner = symbol.owner_type
 	return unresolved_in_stmt(w, symbol.decl)
 }
 
 // A form that binds names of its own, which end with it.
 @(private = "file")
 unresolved_in_own_scope :: proc(w: ^When_Walk, e: Expr) -> string {
-	following, bound := w.following, len(w.bound)
+	following, bound, group_owner := w.following, len(w.bound), w.group_owner
 	defer {
 		w.following = following
 		resize(&w.bound, bound)
+		w.group_owner = group_owner
 	}
 	w.following = true
+	w.group_owner = INVALID_TYPE
 	#partial switch v in e {
 	case ^Expr_Proc:
 		if missing := unresolved_in_signature(w, v.signature); missing != "" {
@@ -808,15 +878,37 @@ unresolved_in_header :: proc(w: ^When_Walk, init: Stmt, cond: Expr) -> string {
 	return unresolved_name(w, cond)
 }
 
+// What a statement binds ends with it: a block's locals, a header's, a loop's
+// elements. Only a declaration's names last, to the end of the block holding it,
+// and those of a `when`, whose selected branch stands in its place.
 @(private = "file")
 unresolved_in_stmt :: proc(w: ^When_Walk, stmt: Stmt) -> string {
+	bound := len(w.bound)
+	missing := unresolved_in_form(w, stmt)
+	#partial switch _ in stmt {
+	case ^Decl, ^Stmt_Error, ^Stmt_When:
+	case:
+		resize(&w.bound, bound)
+	}
+	return missing
+}
+
+@(private = "file")
+unresolved_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> string {
 	switch v in stmt {
 	case ^Decl:
 		bind_names(w, v.names)
 		if missing := unresolved_in(w, v.declared_type, v.via); missing != "" {
 			return missing
 		}
-		return unresolved_in(w, ..v.values)
+		// A literal written without a type takes the declared one.
+		declared := Written_Type{v.declared_type, w.k.location}
+		for value in v.values {
+			if missing := unresolved_in_value(w, value, declared); missing != "" {
+				return missing
+			}
+		}
+		return ""
 	case ^Stmt_Error:
 		return unresolved_in_stmt(w, v.partial)
 	case ^Stmt_Expr:
@@ -837,21 +929,22 @@ unresolved_in_stmt :: proc(w: ^When_Walk, stmt: Stmt) -> string {
 		}
 		return unresolved_in_stmts(w, v.post, v.body)
 	case ^Stmt_Foreach:
-		bind_foreach(w, v.bindings)
+		// As `check_foreach` reads it: the iterable where the loop is written, and
+		// the bindings in the body alone.
 		if missing := unresolved_name(w, v.iterable); missing != "" {
 			return missing
 		}
+		bind_foreach(w, v.bindings)
 		return unresolved_in_stmt(w, v.body)
 	case ^Stmt_When:
-		if missing := unresolved_name(w, v.cond); missing != "" {
-			return missing
-		}
-		return unresolved_in_stmts(w, v.then, v.otherwise)
+		return unresolved_in_when(w, v)
 	case ^Stmt_Switch:
 		if missing := unresolved_in_header(w, v.init, v.subject); missing != "" {
 			return missing
 		}
 		for entry in v.cases {
+			case_bound := len(w.bound)
+			defer resize(&w.bound, case_bound)
 			append(&w.bound, entry.binding.text)
 			append(&w.bound, entry.expanded.text)
 			for field in entry.fields {
@@ -884,26 +977,125 @@ unresolved_in_stmt :: proc(w: ^When_Walk, stmt: Stmt) -> string {
 	return ""
 }
 
-// Whether a literal's keys are expressions: an array's index or index range, or
-// a map's key. Only a record literal's key is a field name. A literal with no
-// written type takes it from context, which this walk does not follow, so a bare
-// name keying one is left for the check to report; likewise a named type in a
-// reached declaration, whose resolving would be early.
+// design.md "when statement": a procedure-scope `when` checks its selected branch
+// and nothing else, so the walk reads no other: the branch already selected, or
+// the one a condition that can be answered here selects. A condition that cannot
+// leaves either branch possible, and both are read. Neither is a scope.
 @(private = "file")
-composite_keys_are_values :: proc(w: ^When_Walk, v: ^Expr_Composite) -> bool {
-	#partial switch _ in v.type_expr {
-	case nil:
-		return false
-	case ^Type_Array, ^Type_Slice, ^Type_Dynamic_Array, ^Type_Map:
-		return true
+unresolved_in_when :: proc(w: ^When_Walk, v: ^Stmt_When) -> string {
+	if v.resolved {
+		return v.selected == nil ? "" : unresolved_in_stmts(w, ..v.selected.stmts)
 	}
-	if w.following {
-		return false
+	if missing := unresolved_name(w, v.cond); missing != "" {
+		return missing
 	}
+	value, known := known_condition(w, v.cond)
+	if v.then != nil && (value || !known) {
+		if missing := unresolved_in_stmts(w, ..v.then.stmts); missing != "" {
+			return missing
+		}
+	}
+	if value && known {
+		return ""
+	}
+	#partial switch otherwise in v.otherwise {
+	case ^Stmt_When:
+		return unresolved_in_when(w, otherwise)
+	case ^Block:
+		return unresolved_in_stmts(w, ..otherwise.stmts)
+	}
+	return ""
+}
+
+// The answer of a reached `when` condition, once nothing it reads can change. It
+// is asked in a probe from the declaration's package scope, as `receiver_type`
+// types an operand, so not of a condition reading a name the walk bound, such as
+// a generic parameter, whose answer waits for the body's own check.
+@(private = "file")
+known_condition :: proc(w: ^When_Walk, cond: Expr) -> (value: bool, known: bool) {
 	k := w.k
+	if cond == nil || reads_bound_name(w, cond) {
+		return
+	}
 	probe := begin_probe(k.c)
-	target := resolve_type_syntax(k, v.type_expr)
-	end_probe(k.c, probe)
+	defer end_probe(k.c, probe)
+	return check_when_condition(k, cond)
+}
+
+// Type syntax and where it is written, which is where its names are looked up.
+@(private = "file")
+Written_Type :: struct {
+	expr:     Expr,
+	location: Checker_Location,
+}
+
+// What `type` says of a literal of it: whether its keys are expressions, an
+// array's index or index range or a map's key, where a record literal's key is a
+// field name; and the type its elements take from it.
+//
+// The type is read as syntax, through the package-scope names it is declared
+// under, so nothing is resolved before it has settled. With `probe`, a type
+// written in the condition's own text that the syntax does not classify, as a
+// generic instance, is resolved in a probe. A literal with no type from either
+// source has field names for keys, and a bare name keying it is left for the
+// check to report.
+@(private = "file")
+literal_shape :: proc(w: ^When_Walk, type: Written_Type, probe: bool) -> (keys_are_values: bool, element: Written_Type) {
+	k := w.k
+	saved := k.location
+	defer k.location = saved
+	k.location = type.location
+
+	syntax := type.expr
+	followed := make([dynamic]Symbol_Id, 0, 4, context.temp_allocator)
+	for {
+		#partial switch v in syntax {
+		case ^Type_Distinct:
+			syntax = v.elem
+			continue
+		case ^Expr_Ident:
+			// Bound names are those of the declaration being read, which ends at the
+			// first alias followed out of it.
+			if len(followed) == 0 && is_bound(w, v.name) {
+				break
+			}
+			id, found_in := lookup_symbol_with_scope(k.scope, identifier_of(k.c, v))
+			symbol := symbol_of(k.c, id)
+			if found_in == nil || found_in.kind != .Package || symbol.decl == nil || slice.contains(followed[:], id) {
+				break
+			}
+			if value := decl_value(symbol.decl); value != nil {
+				append(&followed, id)
+				enter_symbol_location(k, symbol)
+				syntax = value
+				continue
+			}
+		}
+		break
+	}
+	#partial switch v in syntax {
+	case nil:
+		return false, {}
+	case ^Type_Record:
+		if v.kind == .Struct {
+			return false, {}
+		}
+	case ^Type_Array:
+		return true, {v.elem, k.location}
+	case ^Type_Slice:
+		return true, {v.elem, k.location}
+	case ^Type_Dynamic_Array:
+		return true, {v.elem, k.location}
+	case ^Type_Map:
+		return true, {v.value, k.location}
+	}
+	if !probe || w.following {
+		return false, {}
+	}
+	k.location = saved
+	speculation := begin_probe(k.c)
+	target := resolve_type_syntax(k, type.expr)
+	end_probe(k.c, speculation)
 	info := underlying_info(k.c, target)
-	return info != nil && info.kind != .Struct
+	return info != nil && info.kind != .Struct, {}
 }

@@ -78,6 +78,8 @@ configure_session :: proc(s: ^Compilation_Session) {
 // Every check reloads sources, manifests and imports and runs the whole-program
 // pipeline. Even a failed check replaces the preceding compilation. Documentation
 // checks omit entry validation and finalization, as the CLI's -doc path does.
+// A session whose initialization failed starts no check, so its configuration
+// diagnostics stay queryable (compiler-architecture.md "Invalidation rules").
 check_session :: proc(s: ^Compilation_Session, input: string, documentation := false) -> bool {
 	return check_session_impl(s, input, documentation, false)
 }
@@ -104,10 +106,8 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 	if incremental && s.started && try_incremental_check(s, input_copy, documentation) {
 		return finish_session_check(s, documentation)
 	}
-	destroy_package_cache(&s.package_cache)
 	if s.started {
-		destroy_compilation(&s.compiler)
-		virtual.arena_destroy(&s.scratch_arena)
+		release_program(s)
 		configure_session(s)
 	}
 	s.started = true
@@ -126,10 +126,23 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 	if incremental && len(s.package_cache.entries) > 0 {
 		remember_incremental_inputs(s, input_copy, documentation)
 	}
-	allocator := virtual.arena_allocator(&s.stats_arena)
-	s.check_stats.rechecked_packages = make([]Package_Id, max(0, len(c.packages) - 1), allocator)
-	for index in 1 ..< len(c.packages) { s.check_stats.rechecked_packages[index - 1] = Package_Id(index) }
+	// A package discovery loaded is rechecked once it is prepared, which a missing
+	// root or an import cycle stops short of; one checked with errors still counts.
+	rechecked := make([dynamic]Package_Id, 0, len(c.packages), virtual.arena_allocator(&s.stats_arena))
+	for index in 1 ..< len(c.packages) {
+		if c.packages[index].scope != nil { append(&rechecked, Package_Id(index)) }
+	}
+	s.check_stats.rechecked_packages = rechecked[:]
 	return finish_session_check(s, documentation)
+}
+
+// Releases the checked program and what was cached of it, in the order their
+// storage depends on. Configuration and overlays outlive it.
+@(private = "file")
+release_program :: proc(s: ^Compilation_Session) {
+	destroy_package_cache(&s.package_cache)
+	destroy_compilation(&s.compiler)
+	virtual.arena_destroy(&s.scratch_arena)
 }
 
 @(private = "file")
@@ -178,9 +191,7 @@ emit_session :: proc(s: ^Compilation_Session, opts: Emission_Options) -> int {
 destroy_session :: proc(s: ^Compilation_Session) {
 	context.allocator = s.allocator if s.initialized else context.allocator
 	invalidate_session_snapshot(s)
-	destroy_package_cache(&s.package_cache)
-	destroy_compilation(&s.compiler)
-	virtual.arena_destroy(&s.scratch_arena)
+	release_program(s)
 	virtual.arena_destroy(&s.configuration_arena)
 	virtual.arena_destroy(&s.stats_arena)
 	for key, overlay in s.overlays {

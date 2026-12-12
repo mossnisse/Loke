@@ -116,8 +116,7 @@ prov_writable_input :: proc(graph: ^Flow_Graph) {
 }
 
 new_prov_input :: proc(allocator: mem.Allocator) -> ^Prov_Input {
-	input := new(Prov_Input, allocator)
-	use_allocator(input, allocator)
+	input := new_bound(Prov_Input, allocator)
 	append(&input.storages, Prov_Storage{})
 	append(&input.values, Prov_Value{})
 	return input
