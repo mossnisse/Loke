@@ -208,6 +208,12 @@ CONTAINER_OP_EFFECTS := [Container_Op]bit_set[Container_Op_Effect] {
 	.Allocator          = {},
 }
 
+// The contributed container operation a call reaches, or `.None`.
+call_container_op :: proc(c: ^Compiler, v: ^Expr_Call) -> Container_Op {
+	sym := symbol_of(c, v.resolution.chosen_overload)
+	return sym != nil && sym.synth == .Container_Op ? sym.container_op : .None
+}
+
 // Whether a member is a `try_` spelling, read from its signature: it answers
 // the allocation's status, or `try_find_or_insert` a `Result` holding the slot,
 // where the panicking spelling answers nothing or the slot itself. design.md

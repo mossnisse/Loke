@@ -396,7 +396,7 @@ prov_index_path_in :: proc(graph: ^Flow_Graph, v: ^Expr_Index, type: Type_Id) ->
 @(private)
 prov_map_entry_step :: proc(graph: ^Flow_Graph, map_type: Type_Id, key: Expr) -> Proj_Step {
 	c := graph.k.c
-	if key == nil || !map_shape_is_keyed(c, map_type) || comparison_runs_own_equality(c, container_key(c, map_type)) {
+	if key == nil || !map_shape_is_keyed(c, map_type) || map_keys_run_own_equality(c, map_type) {
 		return proj_wild()
 	}
 	base := expr_base(key)

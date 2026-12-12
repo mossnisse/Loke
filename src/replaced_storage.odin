@@ -7,6 +7,10 @@ package lokec
 // dropped.
 reject_replaced_destinations :: proc(k: ^Checker, s: ^Stmt_Assign) {
 	for later, at in s.lhs {
+		// No write replaces a destination that is part of its root variable alone.
+		if !in_owned_storage(k.c, later) {
+			continue
+		}
 		for earlier in s.lhs[:at] {
 			if !is_discard(earlier) && in_replaced_storage(k.c, earlier, later) {
 				errorf(
@@ -29,7 +33,7 @@ reject_replaced_destinations :: proc(k: ^Checker, s: ^Stmt_Assign) {
 @(private = "file")
 in_replaced_storage :: proc(c: ^Compiler, outer, inner: Expr) -> bool {
 	replaced, operand := outer, false
-	if index, is_index := outer.(^Expr_Index); is_index && index.map_inserts {
+	if index := inserting_map_index(outer); index != nil {
 		replaced, operand = index.operand, true
 	}
 	owned := false
@@ -110,8 +114,9 @@ storage_owner :: proc(c: ^Compiler, operand: Expr, user_result: bool) -> (parent
 
 // Whether `a` and `b` may name one place: the same variable, then the same
 // fields, with indices that are not two different constants of a built-in
-// index. `x^`, and a pointer an operand (`a_operand`, `b_operand`) of a
-// selector or index dereferences, name the place the pointer does.
+// index, which a map's are only where its keys compare by the built-in `==`.
+// `x^`, and a pointer an operand (`a_operand`, `b_operand`) of a selector or
+// index dereferences, name the place the pointer does.
 @(private = "file")
 places_may_overlap :: proc(c: ^Compiler, a, b: Expr, a_operand := false, b_operand := false) -> bool {
 	x, y := dereferenced(c, a, a_operand), dereferenced(c, b, b_operand)
@@ -133,8 +138,13 @@ places_may_overlap :: proc(c: ^Compiler, a, b: Expr, a_operand := false, b_opera
 		if !same || len(first.indices) != len(second.indices) || !places_may_overlap(c, first.operand, second.operand, true, true) {
 			return false
 		}
-		// A user `operator([])` may return one place for different arguments.
-		if first.resolution.kind == .User_Operator {
+		// A user `operator([])` may return one place for different arguments, and
+		// a key's own `==` may find two constants equal (design.md "Maps").
+		container := expr_base(first.operand).type
+		if element := pointee_of(c, container); element != INVALID_TYPE {
+			container = element
+		}
+		if first.resolution.kind == .User_Operator || map_keys_run_own_equality(c, container) {
 			return true
 		}
 		for index, at in first.indices {

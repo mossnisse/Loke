@@ -103,6 +103,35 @@ checklist.
 - A provider selection whose package path holds a `\` is `L0658`, as the same path in an
   `import` is `L0329` ([Selecting a provider](docs/design.md#selecting-a-provider)). On Windows
   `@(default_allocator = ".\\providers:factory")` was accepted. Upgrade by writing `/`.
+- `field.get` and `field.pointer` check the field where they are written, as a selection of it
+  is checked ([Compile-time reflection](docs/design.md#compile-time-reflection)). A
+  `meta.Field` made in the package that declares a private field and handed to another package
+  read and wrote the field there, and is `L0471`, as `r.hidden` is. Through a read-only `^T`,
+  both reached a [synchronized](docs/design.md#synchronized) field outside its package, as
+  `value` of a `^sync.Atomic(int)`, and are `L0722`. Upgrade by exporting the field or reaching
+  it through its package's procedures, and by passing a `^mut T` for a synchronized field.
+- A call's result may be backed by any argument past the 64th parameter of the procedure
+  called, where its summary names such a parameter
+  ([Minimum provenance precision](docs/design.md#minimum-provenance-precision)). With
+  `alloc: Allocator` the 65th parameter of `make_box`, which returns `box(1, alloc)`,
+  `return make_box(..., arena.allocator());` of a local arena was accepted, where it is `L0592`
+  with `alloc` the 64th. It is `L0592` there too, and says the limit may be the cause, as it is
+  where another argument past it is the local one. Upgrade by passing the allocator among the
+  procedure's first 64 parameters.
+- Two constant keys of a map whose keys compare by an inherent `==` may name one entry in a
+  multiple assignment ([Evaluation order](docs/design.md#evaluation-order)). With a key type
+  `Folded` whose `==` and `hash` take 2 and 3 for one key,
+  `m[Folded(2)].data, m[Folded(3)].data[0] = [dynamic]int{}, 7;` was accepted and wrote into
+  the array the first write had dropped. It is `L0512`, as it is with `Folded(2)` twice, and so
+  is the same statement with keys that are two entries. Upgrade by writing the two
+  destinations in two statements.
+- A procedure value initialized from either of two procedures keeps each result field's
+  allocator bound ([Procedure result contracts](docs/design.md#procedure-result-contracts)).
+  With `one` and `two` both returning a pair of dynamic arrays built with `x` and with `y`,
+  and `swap` building them the other way round, `f := one if flag else two; f = swap;` was
+  accepted, and is `L0645` as it is after `f := one;`. The fields were lost where the result
+  holds owners and no borrow. Upgrade by giving `f` a procedure that backs each field as the
+  first two do.
 
 ### Changed
 
@@ -118,6 +147,10 @@ checklist.
 
 ### Fixed
 
+- A reset an owner blocks only because an allocator parameter past the 64th backs it is
+  reported as possible, with the limit named
+  ([Minimum provenance precision](docs/design.md#minimum-provenance-precision)): `L0537` said
+  the reset *would* end the region backing the owner, and nothing of the limit.
 - Selecting a deprecated factory as a provider warns `L0611` at the selection
   ([`@(deprecated=<string>)`](docs/design.md#deprecatedstring)); only a call the program wrote
   did.

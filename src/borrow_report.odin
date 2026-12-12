@@ -149,7 +149,7 @@ check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use
 	for source in event.sources { state.diagnostic_precision |= state.precision[source] }
 	defer {
 		if len(state.k.c.diagnostics) > before {
-			add_precision_notes(state.k.c, event.span, state.diagnostic_precision, event.region.crowded, event.region.crowded_params)
+			add_precision_notes(state.k.c, event.span, state.diagnostic_precision, event.region.crowded, event.region.crowded_params || event.owner_crowded_params)
 		}
 	}
 	#partial switch event.kind {
@@ -211,10 +211,13 @@ check_escape :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	graph := state.graph
 	c := state.k.c
 	if region_has_local(event.region) {
+		// design.md "Minimum provenance precision": a callee that tells no more
+		// parameters apart may have built its result with any later argument.
+		backed := event.region.crowded_params ? "may be" : "is"
 		if event.name != "" {
-			errorf(c, event.span, "L0592", "this result is backed by `%s`, an allocator region that ends when this procedure returns", event.name)
+			errorf(c, event.span, "L0592", "this result %s backed by `%s`, an allocator region that ends when this procedure returns", backed, event.name)
 		} else {
-			errorf(c, event.span, "L0592", "this result is backed by an allocator region created in this procedure, which ends when it returns")
+			errorf(c, event.span, "L0592", "this result %s backed by an allocator region created in this procedure, which ends when it returns", backed)
 		}
 		return
 	}
@@ -597,7 +600,7 @@ check_region_reset :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_U
 	// where a store reached the owner only through a merged target, the dependency is
 	// only possible.
 	state.diagnostic_precision |= event.precision
-	would := event.region.crowded || event.region.crowded_params || state.diagnostic_precision != {} ? "may" : "would"
+	would := event.region.crowded || event.region.crowded_params || event.owner_crowded_params || state.diagnostic_precision != {} ? "may" : "would"
 	if event.ends_result {
 		errorf(
 			state.k.c, event.span, "L0537",

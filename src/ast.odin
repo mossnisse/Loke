@@ -806,6 +806,16 @@ key_names_field :: proc(v: ^Expr_Composite, key: Expr) -> bool {
 	return true
 }
 
+// The destination of `m[key] = elem`, which creates its element and may move
+// every other; nil for any other place.
+inserting_map_index :: proc(target: Expr) -> ^Expr_Index {
+	index, ok := target.(^Expr_Index)
+	if !ok || !index.map_inserts {
+		return nil
+	}
+	return index
+}
+
 base_is_const :: proc(base: ^Expr_Base) -> bool {
 	return base.const_value.kind != .Invalid
 }

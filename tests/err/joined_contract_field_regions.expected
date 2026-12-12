@@ -1,0 +1,6 @@
+L0645
+@14:6
+procedure result provenance does not satisfy the inferred contract of `one | two`
+L0645
+@19:6
+procedure result provenance does not satisfy the inferred contract of

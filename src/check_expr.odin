@@ -879,14 +879,19 @@ check_synchronized_access :: proc(k: ^Checker, v: ^Expr_Selector, field: ^Symbol
 	case:
 		reason = "a read-only name"
 	}
+	report_shared_synchronized_access(k, v.span, field, reason)
+}
+
+// `reason` names the access that is not exclusive.
+report_shared_synchronized_access :: proc(k: ^Checker, span: Span, field: ^Symbol, reason: string) {
 	pkg := package_of(k.c, field.pkg)
 	errorf(
-		k.c, v.span, "L0722",
+		k.c, span, "L0722",
 		"`%s` is `@(synchronized)`, so outside `%s` it is reached only with exclusive access to its record, not through %s",
 		identifier_text(k.c, field.name), pkg != nil ? pkg.key : "its package", reason,
 	)
 	add_notef(
-		k.c, v.span,
+		k.c, span,
 		"use the type's synchronizing operations, or reach it through an owner, `^mut`, `[]mut`, or `inout`",
 	)
 }

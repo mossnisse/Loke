@@ -1,0 +1,6 @@
+L0722
+@10:7
+`value` is `@(synchronized)`, so outside `core:sync` it is reached only with exclusive access to its record, not through a read-only `^T`
+L0722
+@11:7
+`value` is `@(synchronized)`

@@ -393,6 +393,9 @@ Prov_Event :: struct {
 	// A reset in a `return`'s deferred statements that may end the region of
 	// the value already handed to the caller; `owner_span` is that value.
 	ends_result: bool,
+	// `Reset`: the owner it would end blocks only as one a parameter past
+	// `REGION_PARAM_LIMIT` backs, so the dependency is possible, not certain.
+	owner_crowded_params: bool,
 	// A reset on a panic's unwind path: the statement the panic unwinds from.
 	unwind_from: Maybe(Span),
 	owner_span:    Span,

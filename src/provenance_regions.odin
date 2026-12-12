@@ -1572,7 +1572,7 @@ prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary
 	// (`region_read_through`): `read_text(r)` reading `r.holder^.text`, or
 	// `read_text(holder)` reading `holder^.text`, reads owners alone through the
 	// carrier this body was handed, and the handles beside them back none of it.
-	merge_argument := proc(graph: ^Flow_Graph, out: ^Region_Set, argument: Value_Id, named: Region_Read, below: Maybe(Region_Read)) {
+	merge_argument :: proc(graph: ^Flow_Graph, out: ^Region_Set, argument: Value_Id, named: Region_Read, below: Maybe(Region_Read)) {
 		if argument == 0 { return }
 		part: Region_Set
 		known := false
@@ -1596,20 +1596,31 @@ prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary
 			region_merge(out, reached)
 		}
 	}
-	params := summary.params
-	for index in next_region_param(&params) {
-		named := param_read(summary.named, index)
-		below: Maybe(Region_Read)
-		if region_has_loaded_param(summary, index) { below = param_read(summary.below, index) }
-		// A pack built from separate arguments has no bound value: the parameter's
-		// region is its elements'.
+	// A pack built from separate arguments has no bound value: the parameter's
+	// region is its elements'.
+	merge_parameter :: proc(graph: ^Flow_Graph, out: ^Region_Set, form: Prov_Form_Call, bound: []Value_Id, index: int, named: Region_Read, below: Maybe(Region_Read)) {
 		if call_packs(form.call, index) {
 			for element in form.pack {
-				merge_argument(graph, &out, element, named, below)
+				merge_argument(graph, out, element, named, below)
 			}
 		} else if index < len(bound) {
-			merge_argument(graph, &out, bound[index], named, below)
+			merge_argument(graph, out, bound[index], named, below)
 		}
+	}
+	params := summary.params
+	for index in next_region_param(&params) {
+		below: Maybe(Region_Read)
+		if region_has_loaded_param(summary, index) { below = param_read(summary.below, index) }
+		merge_parameter(graph, &out, form, bound, index, param_read(summary.named, index), below)
+	}
+	// design.md "Minimum provenance precision": a summary says neither which
+	// parameter past the limit it names nor how it read it, so it names what every
+	// argument past the limit names or leads to, and a report says the limit did.
+	if summary.crowded_params && len(bound) > REGION_PARAM_LIMIT {
+		for index in REGION_PARAM_LIMIT ..< len(bound) {
+			merge_parameter(graph, &out, form, bound, index, .Handles, Region_Read.Handles)
+		}
+		out.crowded_params = true
 	}
 	out.default ||= summary.default
 	out.unknown ||= summary.unknown

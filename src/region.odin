@@ -172,12 +172,6 @@ call_provider_op :: proc(c: ^Compiler, v: ^Expr_Call) -> Provider_Op {
 	return sym != nil ? sym.provider_op : .None
 }
 
-// The contributed container operation a call reaches, or `.None`.
-call_container_op :: proc(c: ^Compiler, v: ^Expr_Call) -> Container_Op {
-	sym := symbol_of(c, v.resolution.chosen_overload)
-	return sym != nil && sym.synth == .Container_Op ? sym.container_op : .None
-}
-
 // ---------------------------------------------------------- regions --
 
 // The regions an allocator value may name (design.md "Allocator regions and
@@ -436,17 +430,26 @@ merge_allocator_use :: proc(into: ^Region_Set, set: Region_Set) -> bool {
 // are unknown to its caller.
 substituted_region :: proc(set: Region_Set, regions: []Region_Set, direct := true) -> Region_Set {
 	out := Region_Set{default = set.default, unknown = set.unknown || set.crowded || set.locals != 0}
-	params := set.params
-	for parameter in next_region_param(&params) {
-		switch {
-		case regions == nil:
-			out.unknown = true
-		case !direct:
-			for region in regions {
+	switch {
+	case !region_is_parameter_backed(set) && !set.crowded_params:
+	case regions == nil:
+		out.unknown = true
+	case !direct:
+		for region in regions {
+			region_merge(&out, region)
+		}
+	case:
+		params := set.params
+		for parameter in next_region_param(&params) {
+			if parameter < len(regions) {
+				region_merge(&out, regions[parameter])
+			}
+		}
+		// A parameter past the limit is any of those past it.
+		if set.crowded_params && len(regions) > REGION_PARAM_LIMIT {
+			for region in regions[REGION_PARAM_LIMIT:] {
 				region_merge(&out, region)
 			}
-		case parameter < len(regions):
-			region_merge(&out, regions[parameter])
 		}
 	}
 	return out

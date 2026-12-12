@@ -31,3 +31,6 @@ L0512
 L0512
 @85:2
 `d` cannot be assigned here: a mutable borrow of it is still in use
+L0512
+@101:2
+`m[Folded(2)].data` cannot be assigned here: the later destination `m[Folded(3)].data[0]` is in storage this write replaces

@@ -37,10 +37,11 @@ prov_materialize_reset :: proc(graph: ^Flow_Graph, op: Prov_Event_Reset) {
 		provider_end  = op.provider_end,
 		unwind_from   = op.unwind_from,
 	}
-	if owner, merged := prov_reset_blocker(graph, op, set); owner != nil {
+	if owner, merged, crowded_params := prov_reset_blocker(graph, op, set); owner != nil {
 		event.verb = identifier_text(graph.k.c, owner.name)
 		event.owner_span = owner.span
 		event.precision |= merged
+		event.owner_crowded_params = crowded_params
 	}
 	// Evaluated operands remain live while later operands run.
 	if event.verb == "" {
@@ -73,9 +74,11 @@ prov_materialize_reset :: proc(graph: ^Flow_Graph, op: Prov_Event_Reset) {
 // overlapping region blocks the reset, since its cleanup still runs; a dropped
 // owner no longer blocks. A live child provider depends on its parent's region.
 // One whose overlap a store may have left only through a merged target blocks with
-// that budget's `merged` loss, so an owner that certainly blocks is named first.
+// that budget's `merged` loss, and one a parameter past `REGION_PARAM_LIMIT` backs,
+// which overlaps as the unknown region standing for it does, with `crowded_params`;
+// so an owner that certainly blocks is named first.
 @(private = "file")
-prov_reset_blocker :: proc(graph: ^Flow_Graph, op: Prov_Event_Reset, set: Region_Set) -> (blocker: ^Symbol, merged: Precision_Loss) {
+prov_reset_blocker :: proc(graph: ^Flow_Graph, op: Prov_Event_Reset, set: Region_Set) -> (blocker: ^Symbol, merged: Precision_Loss, crowded_params: bool) {
 	for id in op.live.owners {
 		owner := symbol_of(graph.k.c, id)
 		// The local being ended is what ends the region, not a dependant of it.
@@ -98,11 +101,15 @@ prov_reset_blocker :: proc(graph: ^Flow_Graph, op: Prov_Event_Reset, set: Region
 		if root, found := graph.root_by_symbol[id]; found {
 			stored = graph.merged_regions[prov_storage_for_root(graph, root)]
 		}
-		if stored.precision == {} || !reset_may_end(stored.region, set) {
-			return owner, {}
+		named := region
+		named.unknown = false
+		limited := region.crowded_params && (region_is_empty(named) || !reset_may_end(named, set))
+		lost := stored.precision != {} && reset_may_end(stored.region, set) ? stored.precision : Precision_Loss{}
+		if !limited && lost == {} {
+			return owner, {}, false
 		}
 		if blocker == nil {
-			blocker, merged = owner, stored.precision
+			blocker, merged, crowded_params = owner, lost, limited
 		}
 	}
 	return

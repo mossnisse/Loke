@@ -1,0 +1,8 @@
+package model;
+
+import "base:meta";
+
+@(public) Record :: struct { hidden: int }
+
+// Every field is visible here, so the descriptor names the private one.
+@(public) all :: proc() -> [1]meta.Field { return fields_of(Record); }

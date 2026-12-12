@@ -1,0 +1,14 @@
+// design.md "Compile-time reflection", "Exported names": a descriptor made
+// where a field is visible does not carry that visibility with it. Using it
+// reaches the field from here, where `r.hidden` is not public.
+package main;
+
+import "./model";
+
+main :: proc() {
+	r: model.Record = {};
+	foreach ($f in model.all()) {
+		_ = f.get(&r);
+		f.pointer(&mut r)^ = 2;
+	}
+}

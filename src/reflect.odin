@@ -49,31 +49,31 @@ type_is_descriptor :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	return info != nil && info.descriptor
 }
 
+// What a type holds under its `distinct` names and fixed-array layers, which is
+// what makes it compile-time only or a reflection value.
+@(private = "file")
+reflection_element :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
+	under := type_underlying(c, id)
+	for info := type_of(c, under); info != nil && info.kind == .Array; info = type_of(c, under) {
+		under = type_underlying(c, info.element)
+	}
+	return under
+}
+
 // design.md: a `type` value and a reflection descriptor exist only during
 // compilation, so neither may be the type of runtime storage.
 type_is_compile_time_only :: proc(c: ^Compiler, id: Type_Id) -> bool {
-	under := type_underlying(c, id)
-	if under == TYPE_TYPE || type_is_descriptor(c, under) {
-		return true
-	}
-	if info := type_of(c, under); info != nil && info.kind == .Array {
-		return type_is_compile_time_only(c, info.element)
-	}
-	return false
+	element := reflection_element(c, id)
+	return element == TYPE_TYPE || type_is_descriptor(c, element)
 }
 
 // A value reflection folds: `type`, a descriptor, or a fixed array of them. An
 // iteration view over one is compile-time-only too, but is never folded; static
 // `foreach` peels it instead.
 type_is_reflection_value :: proc(c: ^Compiler, id: Type_Id) -> bool {
-	under := type_underlying(c, id)
-	if under == TYPE_TYPE || (under != INVALID_TYPE && (under == c.meta_field_type || under == c.meta_enum_value_type || under == c.meta_variant_type)) {
-		return true
-	}
-	if info := type_of(c, under); info != nil && info.kind == .Array {
-		return type_is_reflection_value(c, info.element)
-	}
-	return false
+	element := reflection_element(c, id)
+	return element == TYPE_TYPE ||
+		element != INVALID_TYPE && (element == c.meta_field_type || element == c.meta_enum_value_type || element == c.meta_variant_type)
 }
 
 // `type_is_supported` rejects a whole shape when a compile-time-only type sits
@@ -132,9 +132,9 @@ fields_descriptor_array :: proc(k: ^Checker, subject: Type_Id) -> (Type_Id, Cons
 	}
 	descriptor := meta_field_type(k.c)
 	elements := make([dynamic]Const_Value, 0, len(info.fields), k.c.semantic_allocator)
-	for member in named_fields(k.c, info) {
+	for member in info.fields {
 		sym := symbol_of(k.c, member)
-		if sym == nil || !member_is_visible(k, sym) {
+		if sym == nil || field_is_padding(k.c, member) || !member_is_visible(k, sym) {
 			continue
 		}
 		// A filtered descriptor still addresses the field's physical slot in the
@@ -381,6 +381,17 @@ check_descriptor_operation :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Select
 			"this descriptor does not describe `%s`",
 			type_name(k.c, pointee.element),
 		)
+		return true
+	}
+
+	// A descriptor made where the field is visible may be used where it is not
+	// (design.md "Exported names"), and reaches the field as a selection through
+	// the same pointer does (design.md "@(synchronized)").
+	if !require_visible_field(k, v.span, owner, field, "L0471", "used") {
+		return true
+	}
+	if sym.synchronized && sym.pkg != k.pkg && !pointee.mutable {
+		report_shared_synchronized_access(k, v.span, sym, "a read-only `^T`")
 		return true
 	}
 

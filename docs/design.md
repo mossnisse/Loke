@@ -3095,8 +3095,10 @@ field in place, exactly as `field.pointer(value)^` does, except that it is
 always read-only. It has type `field.type` after expansion. Binding or returning
 it copies the field, and a move-only field cannot be copied out.
 `field.pointer(value)` preserves capability: `^mut T` yields `^mut field.type`,
-while `^T` yields `^field.type`. Normal visibility, packed-field, borrow, copy,
-and mutation rules still apply; `pointer` is rejected for a packed field.
+while `^T` yields `^field.type`. Normal visibility,
+[synchronized-field](#synchronized), packed-field, borrow, copy, and mutation
+rules still apply where the operation is written, wherever the descriptor was
+made; `pointer` is rejected for a packed field.
 
 A `meta.Variant` bound by static expansion, or by an [expanded switch
 case](#per-variant-switch-cases), provides one compiler-defined operation.

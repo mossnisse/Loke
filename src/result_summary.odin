@@ -154,13 +154,18 @@ Result_Provenance :: struct {
 }
 
 @(private = "file")
-new_result_dependencies :: proc(param_count: int, allocator: mem.Allocator) -> Result_Dependencies {
-	return Result_Dependencies {
-		params      = make([]bool, param_count, allocator),
-		param_paths = make([][]bool, param_count, allocator),
-		param_loads = make([]u8, param_count, allocator),
-		param_load_paths = make([][]Load_Paths, param_count, allocator),
-	}
+new_result_dependencies :: proc(param_count: int, allocator: mem.Allocator) -> (out: Result_Dependencies) {
+	new_parameter_rows(&out, param_count, allocator)
+	return
+}
+
+// Gives `into` empty rows for `param_count` parameters, and leaves the rest of it.
+@(private = "file")
+new_parameter_rows :: proc(into: ^Result_Dependencies, param_count: int, allocator: mem.Allocator) {
+	into.params = make([]bool, param_count, allocator)
+	into.param_paths = make([][]bool, param_count, allocator)
+	into.param_loads = make([]u8, param_count, allocator)
+	into.param_load_paths = make([][]Load_Paths, param_count, allocator)
 }
 
 @(private)
@@ -382,11 +387,7 @@ receiver_result_summary :: proc(c: ^Compiler, from: Result_Provenance) -> Result
 @(private = "file")
 receiver_dependencies :: proc(c: ^Compiler, from: Result_Dependencies) -> Result_Dependencies {
 	out := from
-	count := len(from.params) + 1
-	out.params = make([]bool, count, c.analysis_allocator)
-	out.param_paths = make([][]bool, count, c.analysis_allocator)
-	out.param_loads = make([]u8, count, c.analysis_allocator)
-	out.param_load_paths = make([][]Load_Paths, count, c.analysis_allocator)
+	new_parameter_rows(&out, len(from.params) + 1, c.analysis_allocator)
 	copy(out.params[1:], from.params)
 	copy(out.param_paths[1:], from.param_paths)
 	copy(out.param_loads[1:], from.param_loads)
@@ -410,8 +411,11 @@ receiver_region :: proc(from: Region_Set) -> Region_Set {
 }
 
 // A join's members share a result type, so their summaries have one shape and
-// the union goes entry by entry. Rebuilt on each request, since members may
-// still be growing toward the fixed point, as `receiver_result_summary` is.
+// the union goes entry by entry: the shape is the type's, since a member's
+// borrow paths say nothing of the regions of a result that holds owners and no
+// carrier. A member with no entries of its own gives each its whole result.
+// Rebuilt on each request, since members may still be growing toward the fixed
+// point, as `receiver_result_summary` is.
 @(private = "file")
 joined_result_summary :: proc(c: ^Compiler, members: []Symbol_Id) -> (Result_Provenance, bool) {
 	out: Result_Provenance
@@ -421,7 +425,7 @@ joined_result_summary :: proc(c: ^Compiler, members: []Symbol_Id) -> (Result_Pro
 			return Result_Provenance{}, false
 		}
 		if index == 0 {
-			out = new_result_provenance(c, len(summary.params), summary.content_type, len(summary.content) > 0, c.analysis_allocator)
+			out = new_result_provenance(c, len(summary.params), summary.content_type, true, c.analysis_allocator)
 		}
 		merge_result_dependencies(&out.dependencies, summary.dependencies, c.analysis_allocator)
 		region_merge(&out.region, summary.region)
@@ -502,12 +506,9 @@ merge_result_dependencies :: proc(into: ^Result_Dependencies, from: Result_Depen
 		if index >= len(into.param_loads) {
 			continue
 		}
-		for depth in 1 ..= CARRIER_DEPTH {
-			bit := u8(1) << u8(depth - 1)
-			if depths & bit == 0 {
-				continue
-			}
-			fresh := into.param_loads[index] & bit == 0
+		remaining := depths
+		for depth in next_load_depth(&remaining) {
+			fresh := into.param_loads[index] & (u8(1) << u8(depth - 1)) == 0
 			join_load_paths(load_paths_at(into, index, depth, allocator), result_load_paths(from, index, depth), fresh, allocator)
 		}
 		into.param_loads[index] |= depths

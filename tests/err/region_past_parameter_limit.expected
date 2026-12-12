@@ -1,0 +1,15 @@
+L0592
+@31:9
+this result is backed by `arena`
+L0592
+@41:9
+this result may be backed by `arena`
+a procedure tells the regions of its first 64 parameters apart
+L0537
+@68:2
+cleaning up `arena` may end the region backing `owner`
+pass that parameter among the procedure's first to keep its region known
+L0537
+@69:2
+this reset may end the region backing `owner`
+a procedure tells the regions of its first 64 parameters apart

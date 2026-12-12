@@ -1278,6 +1278,13 @@ comparison_runs_own_equality :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	return own_equalities_walk(c, type, nil, &seen, true)
 }
 
+// Whether `type` is a map whose lookups may run an inherent `==`. Such a map may
+// find two different constant keys equal, so they name no two entries (design.md
+// "Minimum provenance precision").
+map_keys_run_own_equality :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return underlying_kind(c, type) == .Map && comparison_runs_own_equality(c, container_key(c, type))
+}
+
 // Whether there is one; with no `out` to list them in, the first ends the walk.
 @(private = "file")
 own_equalities_walk :: proc(c: ^Compiler, type: Type_Id, out: ^[dynamic]Type_Id, seen: ^Type_Walk, called: bool) -> bool {

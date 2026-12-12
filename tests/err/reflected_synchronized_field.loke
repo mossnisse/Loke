@@ -1,0 +1,23 @@
+// design.md "@(synchronized)": a descriptor reaches a synchronized field as a
+// selection through the same pointer does, so outside the declaring package
+// `field.get` and `field.pointer` need exclusive access to the record.
+package main;
+
+import "core:sync";
+
+shared :: proc(hits: ^sync.Atomic(int)) {
+	foreach ($field in fields_of(sync.Atomic(int))) {
+		_ = field.get(hits);
+		_ = field.pointer(hits)^;
+	}
+}
+
+// Allowed: a `^mut` is exclusive.
+exclusive :: proc(hits: ^mut sync.Atomic(int)) {
+	foreach ($field in fields_of(sync.Atomic(int))) {
+		_ = field.get(hits);
+		field.pointer(hits)^ = 2;
+	}
+}
+
+main :: proc() { }

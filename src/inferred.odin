@@ -45,8 +45,9 @@ inferred_facts :: proc(c: ^Compiler, procedure: Symbol_Id, allocator := context.
 			}
 		}
 		// A region tells only the first `REGION_PARAM_LIMIT` parameters apart; a
-		// later one it names is just a parameter.
-		if summary.region.crowded_params {
+		// later one it names is just a parameter. A caller of such a procedure
+		// carries the mark for its reports and has no such parameter.
+		if summary.region.crowded_params && len(symbol.param_symbols) > REGION_PARAM_LIMIT {
 			append(&facts, strings.clone("result is backed by the allocator of a parameter", allocator))
 		}
 		for owner in state_owners(c, symbol.pkg, summary.globals) {

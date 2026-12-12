@@ -592,16 +592,6 @@ emit_value_as :: proc(e: ^Emitter, value: string, from, to: Type_Id) -> string {
 	return value
 }
 
-// The destination of `m[key] = elem`, which creates its element.
-@(private = "file")
-inserting_map_index :: proc(target: Expr) -> ^Expr_Index {
-	index, ok := target.(^Expr_Index)
-	if !ok || !index.map_inserts {
-		return nil
-	}
-	return index
-}
-
 // The scope of an `if`, `for` or `switch` header, holding what its initial
 // statement declares.
 @(private = "file")

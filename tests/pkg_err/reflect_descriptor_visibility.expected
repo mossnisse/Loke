@@ -1,0 +1,6 @@
+L0471
+@11:7
+field `hidden` of `Record` is not public, so it cannot be used here
+L0471
+@12:3
+field `hidden` of `Record` is not public, so it cannot be used here

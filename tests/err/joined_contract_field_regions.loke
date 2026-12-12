@@ -1,0 +1,32 @@
+// design.md "Procedure result contracts": a procedure value initialized from
+// either of two procedures has the contract both satisfy, field by field. A
+// result that holds owners and no borrow keeps each field's allocator bound.
+package main;
+
+Pair :: struct { a, b: [dynamic]int }
+
+one :: proc(x, y: Allocator) -> Pair { return {make([dynamic]int, 1, x), make([dynamic]int, 1, y)}; }
+two :: proc(x, y: Allocator) -> Pair { return {make([dynamic]int, 2, x), make([dynamic]int, 2, y)}; }
+swap :: proc(x, y: Allocator) -> Pair { return {make([dynamic]int, 1, y), make([dynamic]int, 1, x)}; }
+
+either :: proc(flag: bool) {
+	f := one if flag else two;
+	f = swap;
+}
+
+other_order :: proc(flag: bool) {
+	f := two if flag else one;
+	f = swap;
+}
+
+// Allowed: `two` backs each field as the join does.
+same_bounds :: proc(flag: bool) {
+	f := one if flag else two;
+	f = two;
+}
+
+main :: proc() {
+	either(false);
+	other_order(false);
+	same_bounds(false);
+}
