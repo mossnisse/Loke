@@ -1,0 +1,12 @@
+L0344
+@9:6
+`broken` cannot be called at compile time: its body has errors
+L0315
+@10:34
+unknown name `missing`
+L0315
+@14:39
+unknown name `absent`
+L0344
+@15:6
+`also_broken` cannot be called at compile time: its body has errors

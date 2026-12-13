@@ -81,9 +81,9 @@ length_of_day :: proc() -> int { return 14; }
 ```text error=dead
 error[L0500]: `message` cannot be used here: it is live on only some of the paths that reach this point
   --> dead.loke:10:14
-    |
+   |
 10 | 	fmt.println(message);  // error: `message` may have no value here
-    | 	            ^^^^^^^
+   | 	            ^^^^^^^
 ```
 
 When the `if` is false, `message` never gets a value. Give it one on every path,
@@ -368,9 +368,9 @@ main :: proc() {
 ```text error=marker
 error[L0370]: this parameter is `inout`; write `inout` at the call site
   --> marker.loke:11:18
-    |
+   |
 11 | 	double_in_place(n);  // error: the call must say `inout n`
-    | 	                ^
+   | 	                ^
 ```
 
 [design.md "Procedures"](../docs/design.md#procedures) has the rest: variadic

@@ -168,9 +168,9 @@ main :: proc() {
 ```text error=ignored
 error[L0612]: this call produces `Result(int, Parse_Error)`, which must be used or discarded with `_ = ...`
  --> ignored.loke:6:2
-   |
+  |
 6 | 	strconv.parse_int("42");  // error: the `Result` is ignored
-   | 	^^^^^^^^^^^^^^^^^^^^^^^
+  | 	^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 `_ = strconv.parse_int("42");` discards it on purpose.

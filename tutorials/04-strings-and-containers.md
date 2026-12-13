@@ -361,9 +361,9 @@ main :: proc() {
 ```text error=invalidate
 error[L0512]: `numbers` cannot be modified here: a read-only slice of it is still in use
  --> invalidate.loke:8:2
-   |
+  |
 8 | 	numbers.append(4);  // error: `first_two` still views `numbers`
-   | 	^^^^^^^^^^^^^^^^^
+  | 	^^^^^^^^^^^^^^^^^
   = note: invalidate.loke:6:2: `numbers` is the local this slice borrows
   = note: invalidate.loke:7:21: the slice is created here
   = note: invalidate.loke:9:14: and is still used here, which keeps it live

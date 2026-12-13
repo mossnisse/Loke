@@ -118,9 +118,9 @@ main :: proc() {
 ```text error=early_reset
 error[L0537]: this reset would end the region backing `values`, which is still live here
   --> early_reset.loke:10:2
-    |
+   |
 10 | 	free_all(arena.allocator());
-    | 	^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | 	^^^^^^^^^^^^^^^^^^^^^^^^^^^
   = note: early_reset.loke:8:2: `values` is declared here and is cleaned up after this point
 ```
 

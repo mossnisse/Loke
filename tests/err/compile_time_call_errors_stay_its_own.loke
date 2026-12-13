@@ -1,0 +1,19 @@
+// compiler-architecture.md "Checking and overload resolution": what a body checked
+// on demand for a compile-time call reports is that body's. A body checked
+// later does not take it for its own when a probe in it ends, as the one that
+// resolves each `identity` call here does, in either declaration order.
+package main;
+
+identity :: proc(v: $T) -> T { return v; }
+
+A :: broken();
+broken :: proc() -> int { return missing; }
+later :: proc() -> int { return identity(1); }
+B :: later();
+
+also_broken :: proc() -> int { return absent; }
+C :: also_broken();
+sooner :: proc() -> int { return identity(2); }
+D :: sooner();
+
+main :: proc() { _ = A + B + C + D; }

@@ -65,9 +65,9 @@ main :: proc() {
 ```text error=required_field
 error[L0424]: `^int` has no zero value, so it cannot be produced by the omitted field `value`
  --> required_field.loke:6:13
-   |
+  |
 6 | 	reading := Reading{};  // error: `value` has no zero value
-   | 	           ^^^^^^^^^
+  | 	           ^^^^^^^^^
   = note: required_field.loke:6:13: construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
 ```
 
@@ -247,9 +247,9 @@ main :: proc() {
 ```text error=missing_case
 error[L0366]: this switch over `Direction` does not cover West
  --> missing_case.loke:9:2
-   |
+  |
 9 | 	switch (facing) {  // error: `West` is not handled
-   | 	^^^^^^^^^^^^^^^^^
+  | 	^^^^^^^^^^^^^^^^^
 ```
 
 When a value is added to an enum later, every switch that has to handle it

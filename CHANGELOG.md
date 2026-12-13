@@ -144,6 +144,13 @@ checklist.
   accepted, and is `L0645` as it is after `f := one;`. The fields were lost where the result
   holds owners and no borrow. Upgrade by giving `f` a procedure that backs each field as the
   first two do.
+- A constant negative shift count lane and a constant zero divisor lane are errors beside a
+  lane only known at run time ([Lane-wise operators](docs/design.md#lane-wise-operators)).
+  With `x` a parameter, `v << Simd(i32, 2){x, -1}` and `v / Simd(i32, 2){x, 0}` were accepted,
+  and so were `v >>= {x, -1}` and `v %= Simd(i32, 2){x}`, whose second lane is left out and so
+  zero: the lanes were read only where the whole vector was a constant. They are `L0356` and
+  `L0319`, as they are with a constant in place of `x`, and each would have panicked whenever
+  it ran. Upgrade by writing a count or divisor that does not panic in that lane.
 
 ### Changed
 
@@ -254,6 +261,25 @@ checklist.
   by its uppercase table, which an NTFS volume compares names by. Lowercasing folded 45
   characters with one the volume keeps apart, `İ` with `i` and `ẞ` with `ß` among them, so two
   such directories were one package.
+- An error in one procedure no longer makes an unrelated one unusable at compile time. With
+  `X :: f();` where `f` names something unknown, a later `g` that calls a generic procedure, and
+  `Y :: g();`, the compiler reported `L0344` at `Y`, "`g` cannot be called at compile time: its
+  body has errors", beside the errors of `f`. What the body of `f` reported was counted against
+  whichever body was being checked when it rejoined the list. Only `f` and `X` are reported.
+- A diagnostic's caret line is under what it marks. The `|` of the lines above and below the
+  source line stood one column right of the source line's own, and the carets with it.
+- An underline is no longer cut to one caret by a `//` that is no comment where it stands: one
+  inside a block comment earlier on the line, as in `/* // */ a := missing;`, or inside a raw
+  string that began on an earlier line. Only a `//` comment that starts inside a span running on
+  to later lines ends its underline.
+- A file whose name begins with two dots, as `..input.loke`, is named relative to the working
+  directory in a diagnostic like any other file under it, where it was shown by its whole path.
+- A replaced `core:simd` ([Import collections](docs/compiler-guide.md#import-collections)) that
+  calls the package's intrinsics with a shape the bundled one rules out is `L0687`: `Any` or
+  `All` over numeric lanes, a reduction of what is no vector, a select whose mask is no lane
+  mask or has another lane count, or whose two vectors differ, and a wrong number of arguments.
+  The first wrote LLVM IR that read one value as two vector types, and the last read past the
+  argument list.
 
 ## [0.11.0] - 2026-12-06
 

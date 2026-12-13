@@ -2924,7 +2924,7 @@ check_where_clauses :: proc(
 		if failed {
 			// An invalid bound whose cause was reported elsewhere, such as a map key
 			// a report-once cache already rejected, needs no second error.
-			if k.c.error_count == errors && !(type == INVALID_TYPE && k.c.error_count > 0) {
+			if k.c.error_count == errors && !(type == INVALID_TYPE && any_error_reported(k.c)) {
 				errorf(k.c, expr_span(clause), "L0435", "a `where` bound must be a compile-time boolean")
 			}
 		} else if !report_failed_interface_bound(k, clause, span) {

@@ -34,3 +34,15 @@ L0352
 L0352
 @27:8
 -1 is not representable by `Simd(u32, 4)`
+L0356
+@34:11
+a shift count cannot be negative, found -1 in lane 1
+L0319
+@35:8
+division by zero in lane 1
+L0356
+@36:8
+a shift count cannot be negative, found -1 in lane 1
+L0319
+@37:4
+division by zero in lane 1

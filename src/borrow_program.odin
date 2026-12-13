@@ -168,7 +168,7 @@ recheck_body_report :: proc(k: ^Checker, literal: ^Expr_Proc, report: Body_Repor
 	again := c.diagnostics[first:]
 	same := len(again) == len(report.diagnostics)
 	for index := 0; same && index < len(again); index += 1 {
-		same = same_diagnostic(again[index], report.diagnostics[index]) &&
+		same = diagnostic_order(again[index], report.diagnostics[index]) == .Equal &&
 			slice.equal(again[index].notes[:], report.diagnostics[index].notes[:])
 	}
 	if !same {

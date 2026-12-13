@@ -1,0 +1,27 @@
+L0687
+@18:29
+`Any` folds a lane mask, and `Simd(i32, 2)` has numeric lanes
+L0687
+@22:27
+`Add` folds numeric lanes, and `Simd(bool, 2)` is a lane mask
+L0687
+@26:21
+`simd_reduce` folds a SIMD vector, found `i32`
+L0687
+@30:9
+`simd_reduce` takes 2 arguments, found 1
+L0687
+@34:9
+`simd_select` takes a lane mask and two vectors of one type with as many lanes, found `Simd(i32, 2)`, `Simd(i32, 2)`, and `Simd(i32, 2)`
+L0687
+@38:9
+`simd_select` takes a lane mask and two vectors of one type with as many lanes, found `Simd(bool, 4)`, `Simd(i32, 2)`, and `Simd(i32, 2)`
+L0687
+@42:9
+`simd_select` takes a lane mask and two vectors of one type with as many lanes, found `Simd(bool, 2)`, `Simd(i32, 2)`, and `Simd(i64, 2)`
+L0687
+@46:9
+`simd_select` takes a lane mask and two vectors of one type with as many lanes, found `bool`, `i32`, and `i32`
+L0687
+@50:9
+`simd_select` takes 3 arguments, found 2

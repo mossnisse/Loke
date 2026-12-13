@@ -42,18 +42,10 @@ slice_element :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
 }
 
 // design.md "Dynamic arrays" and "Fixed arrays": a `[dynamic]T` or `[N]T` reads
-// as a `[]T` of its elements, as a `string` reads as a `string_view`. A writable
-// view stays explicit.
+// as a `[]T` of its elements. For what must tell an array's borrow from the
+// other views `type_views_as` answers.
 array_views_as :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
-	source, view := type_of(c, from), type_of(c, to)
-	return source != nil && view != nil && (source.kind == .Dynamic_Array || source.kind == .Array) &&
-		view.kind == .Slice && !view.mutable && source.element == view.element
-}
-
-// design.md "Implicit type conversions": what reads as a view of itself, with
-// the value unchanged. Nominal: a distinct type converts only as written.
-type_views_as :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
-	return (from == TYPE_STRING && to == TYPE_STRING_VIEW) || array_views_as(c, from, to) || box_views_as(c, from, to)
+	return type_kind(c, to) == .Slice && type_views_as(c, from, to)
 }
 
 slice_is_mutable :: proc(c: ^Compiler, id: Type_Id) -> bool {

@@ -1425,26 +1425,11 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 }
 
 // design.md "Integer operators": a constant zero divisor is an error even when
-// the dividend is only known at run time.
+// the dividend is only known at run time. A vector's lanes are
+// `reject_constant_lanes`'.
 constant_zero_divisor :: proc(k: ^Checker, op: Token_Kind, op_span: Span, divisor: Expr) -> bool {
-	value := expr_base(divisor)
-	if (op != .Slash && op != .Percent) || !base_is_const(value) {
-		return false
-	}
-	is_zero :: proc(value: Const_Value) -> bool {
-		return (value.kind == .Integer || value.kind == .Rune) && bi_is_zero(value.integer)
-	}
-	// design.md "Lane-wise operators": any zero lane fails the whole operation.
-	if value.const_value.kind == .Aggregate {
-		for lane, index in value.const_value.aggregate.elements {
-			if is_zero(lane) {
-				errorf(k.c, op_span, "L0319", "division by zero in lane %d", index)
-				return true
-			}
-		}
-		return false
-	}
-	if !is_zero(value.const_value) {
+	value := expr_base(divisor).const_value
+	if (op != .Slash && op != .Percent) || (value.kind != .Integer && value.kind != .Rune) || !bi_is_zero(value.integer) {
 		return false
 	}
 	errorf(k.c, op_span, "L0319", "division by zero")

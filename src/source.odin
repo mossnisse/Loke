@@ -120,14 +120,18 @@ add_loaded_source :: proc(c: ^Compiler, path: string, data: []u8) -> (index: u32
 // under it, and with `/` however the loader reached it, so a directory's files
 // read like a file given on the command line.
 display_path :: proc(path: string) -> string {
-	shown := path
+	shown := forward_slashes(path)
 	if filepath.is_abs(path) {
 		cwd := os.get_working_directory(context.temp_allocator) or_else ""
-		if relative, err := filepath.rel(cwd, path, context.temp_allocator); err == nil && !strings.has_prefix(relative, "..") {
-			shown = relative
+		if relative, err := filepath.rel(cwd, path, context.temp_allocator); err == nil {
+			// Outside it only through a `..` component: `..input.loke` is a file's name.
+			relative = forward_slashes(relative)
+			if relative != ".." && !strings.has_prefix(relative, "../") {
+				shown = relative
+			}
 		}
 	}
-	return forward_slashes(shown)
+	return shown
 }
 
 // Registers source text; `owned` is freed with the compilation.
@@ -215,24 +219,23 @@ line_text :: proc(src: ^Source, line: int) -> string {
 	return strings.trim_right(src.text[start:end], "\r\n")
 }
 
-// The length of `line` without a trailing `//` comment or the blanks before
-// it. Quotes are skipped, so a `//` inside a string or rune literal stays code.
-code_end :: proc(line: string) -> int {
-	quote: u8 = 0
-	for i := 0; i < len(line); i += 1 {
-		ch := line[i]
-		switch {
-		case quote != 0 && ch == '\\' && quote != '`':
-			i += 1
-		case quote != 0:
-			if ch == quote { quote = 0 }
-		case ch == '"' || ch == '\'' || ch == '`':
-			quote = ch
-		case ch == '/' && i + 1 < len(line) && line[i + 1] == '/':
-			return len(strings.trim_right_space(line[:i]))
+// Where the underline of `span` ends on its first line, which ends at `line_end`:
+// at the span's own end, or before a `//` comment that starts inside it and the
+// blanks before that, which are not part of what a span running on to later
+// lines marks. The comments are the lexer's, so a `//` in a literal or in a
+// block comment is none; a file rejected before lexing has none recorded.
+@(private)
+underline_end :: proc(src: ^Source, span: Span, line_end: u32) -> u32 {
+	end := min(span.hi, line_end)
+	for comment in src.comments[first_comment_after(src, span.lo):] {
+		if comment.lo >= end {
+			break
+		}
+		if comment.lo > span.lo && strings.has_prefix(src.text[comment.lo:], "//") {
+			return span.lo + u32(len(strings.trim_right_space(src.text[span.lo:comment.lo])))
 		}
 	}
-	return len(line)
+	return end
 }
 
 // Diagnostics are raised in every phase, including emission, whose context
@@ -325,11 +328,28 @@ discard_diagnostic :: proc(c: ^Compiler, d: ^Diagnostic) {
 // raised: a speculative check that reports and then rolls back must leave the
 // compilation exactly as it found it.
 truncate_diagnostics :: proc(c: ^Compiler, length: int) {
-	wanted := clamp(length, 0, len(c.diagnostics))
-	for index := wanted; index < len(c.diagnostics); index += 1 {
-		discard_diagnostic(c, &c.diagnostics[index])
+	dropped := diagnostics_since(c, length)
+	for &d in dropped {
+		discard_diagnostic(c, &d)
 	}
-	shrink_diagnostics(c, wanted)
+	shrink_diagnostics(c, len(c.diagnostics) - len(dropped))
+}
+
+// The diagnostics reported since `mark`, a length of the list.
+diagnostics_since :: proc(c: ^Compiler, mark: int) -> []Diagnostic {
+	return c.diagnostics[clamp(mark, 0, len(c.diagnostics)):]
+}
+
+// Cuts the list to `length` for a caller that has copied what is past it and
+// keeps it: the cut diagnostics leave `error_count` and stay owned.
+detach_diagnostics :: proc(c: ^Compiler, length: int) {
+	detached := diagnostics_since(c, length)
+	for d in detached {
+		if d.severity == .Error {
+			c.error_count -= 1
+		}
+	}
+	shrink_diagnostics(c, len(c.diagnostics) - len(detached))
 }
 
 // Cuts the list to `length`, whose dropped entries the caller has disposed of. An
@@ -340,23 +360,27 @@ shrink_diagnostics :: proc(c: ^Compiler, length: int) {
 	c.last_noted_diagnostic = min(c.last_noted_diagnostic, length)
 }
 
+// Reading order: by position, then by everything else but the notes, so two
+// reports of one mistake compare equal and a repeat follows what it repeats.
+@(private)
+diagnostic_order :: proc(a, b: Diagnostic) -> slice.Ordering {
+	switch {
+	case a.span.file != b.span.file: return slice.cmp(a.span.file, b.span.file)
+	case a.span.lo != b.span.lo:     return slice.cmp(a.span.lo, b.span.lo)
+	case a.span.hi != b.span.hi:     return slice.cmp(a.span.hi, b.span.hi)
+	case a.severity != b.severity:   return slice.cmp(a.severity, b.severity)
+	case a.code != b.code:           return slice.cmp(a.code, b.code)
+	case a.message != b.message:     return slice.cmp(a.message, b.message)
+	}
+	return slice.cmp(a.label, b.label)
+}
+
 // Renders every accumulated diagnostic to stderr. The two provenance analyses
 // run after the whole program is checked, so their diagnostics arrive last; a
-// stable sort by position restores one reading order, and by everything
-// `same_diagnostic` compares, so a repeat follows what it repeats.
+// stable sort restores one reading order.
 report :: proc(c: ^Compiler) {
 	release_held_diagnostics(c)
-	slice.stable_sort_by(c.diagnostics[:], proc(a, b: Diagnostic) -> bool {
-		switch {
-		case a.span.file != b.span.file: return a.span.file < b.span.file
-		case a.span.lo != b.span.lo:     return a.span.lo < b.span.lo
-		case a.span.hi != b.span.hi:     return a.span.hi < b.span.hi
-		case a.severity != b.severity:   return a.severity < b.severity
-		case a.code != b.code:           return a.code < b.code
-		case a.message != b.message:     return a.message < b.message
-		}
-		return a.label < b.label
-	})
+	slice.stable_sort_by_cmp(c.diagnostics[:], diagnostic_order)
 	previous: ^Diagnostic
 	reported_notes: [dynamic]Note
 	defer delete(reported_notes)
@@ -364,7 +388,7 @@ report :: proc(c: ^Compiler) {
 		// One mistake reported twice is one diagnostic: two blocks left open by the
 		// same missing brace both run out of input at the same span. A repeated
 		// generic error contributes its new context without repeating the cause.
-		if previous != nil && same_diagnostic(previous^, d) {
+		if previous != nil && diagnostic_order(previous^, d) == .Equal {
 			for note in d.notes {
 				if !slice.contains(reported_notes[:], note) {
 					render_note(c, note)
@@ -382,15 +406,6 @@ report :: proc(c: ^Compiler) {
 	if previous != nil { fmt.eprintln() }
 }
 
-@(private)
-same_diagnostic :: proc(a, b: Diagnostic) -> bool {
-	return a.severity == b.severity &&
-		a.code == b.code &&
-		a.span == b.span &&
-		a.label == b.label &&
-		a.message == b.message
-}
-
 @(private = "file")
 render :: proc(c: ^Compiler, d: ^Diagnostic) {
 	severity := d.severity == .Error ? "error" : "warning"
@@ -403,11 +418,10 @@ render :: proc(c: ^Compiler, d: ^Diagnostic) {
 
 		// The snippet drops the line ending, so a span pointing into it lands past
 		// the text; a multi-line span only marks where it starts. Both stay inside.
-		// A trailing comment is not part of what it marks.
 		col = min(col, len(text) + 1)
-		width := max(int(d.span.hi) - int(d.span.lo), 1)
-		width = min(width, max(code_end(text)-col+1, 1))
-		carets := max(utf8.rune_count_in_string(text[col - 1:min(col - 1 + width, len(text))]), 1)
+		line_start := src.line_starts[line - 1]
+		marked_end := int(underline_end(src, d.span, line_start + u32(len(text)))) - int(line_start)
+		carets := max(utf8.rune_count_in_string(text[col - 1:max(marked_end, col - 1)]), 1)
 
 		// The caret line keeps the prefix's tabs, so the marker stays under the
 		// right column whatever the reader's tab width is, and has one blank for
@@ -418,11 +432,11 @@ render :: proc(c: ^Compiler, d: ^Diagnostic) {
 		}
 
 		fmt.eprintf("%*s--> %s:%d:%d\n", gutter, "", display_path(src.path), line, col)
-		fmt.eprintf("%*s |\n", gutter + 1, "")
+		fmt.eprintf("%*s |\n", gutter, "")
 		// Diagnostics are text, so a line that is not valid UTF-8, which L0003
 		// reports, shows each run of bad bytes as one U+FFFD rather than echoing it.
 		fmt.eprintf("%d | %s\n", line, strings.to_valid_utf8(text, "�", context.temp_allocator))
-		fmt.eprintf("%*s | %s%s", gutter + 1, "", strings.to_string(indent), strings.repeat("^", carets, context.temp_allocator))
+		fmt.eprintf("%*s | %s%s", gutter, "", strings.to_string(indent), strings.repeat("^", carets, context.temp_allocator))
 		if d.label != "" {
 			fmt.eprintf(" %s", d.label)
 		}

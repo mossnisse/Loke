@@ -88,6 +88,33 @@ assignable :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
 	return false
 }
 
+// design.md "Implicit type conversions": what lends itself as a read-only view.
+// A `string` reads as a `string_view`, a `[dynamic]T` or `[N]T` as a `[]T` of
+// its elements (design.md "Dynamic arrays", "Fixed arrays"), and a box lends its
+// payload as a `^T` (design.md "Owned values"). A writable view stays explicit,
+// as `&mut b^`. Nominal: a distinct type converts only as written.
+//
+// The view is a new value that borrows the source: an array's address with its
+// length, which a dynamic array reads when the view is made. `materialize`
+// records the source's type as `view_from`, and the emitter builds the view there. Weakening a slice
+// that is already one is `carrier_weakens_to`, which changes no representation.
+type_views_as :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
+	if from == TYPE_STRING && to == TYPE_STRING_VIEW {
+		return true
+	}
+	source, view := type_of(c, from), type_of(c, to)
+	if source == nil || view == nil || view.mutable || source.element != view.element {
+		return false
+	}
+	#partial switch view.kind {
+	case .Slice:
+		return source.kind == .Dynamic_Array || source.kind == .Array
+	case .Pointer:
+		return source.kind == .Box
+	}
+	return false
+}
+
 // design.md "Implicit type conversions": a named procedure or a procedure
 // literal takes a distinct procedure type whose signature its own type converts
 // to, as an unfixed constant takes a distinct type. `assignable` sees two types

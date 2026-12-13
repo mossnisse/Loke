@@ -455,10 +455,7 @@ builtin_binary_defined :: proc(k: ^Checker, op: Token_Kind, lhs, rhs: Type_Id) -
 		return false
 	}
 	if simd_operand(k.c, lhs) || simd_operand(k.c, rhs) {
-		vector, other := lhs, rhs
-		if !simd_operand(k.c, lhs) {
-			vector, other = rhs, lhs
-		}
+		vector, other := simd_operands(k.c, lhs, rhs)
 		return simd_operand_is_builtin(k.c, vector, other) && simd_operator_applies(k.c, op, type_of(k.c, vector).element)
 	}
 	if op == .Shl || op == .Shr {

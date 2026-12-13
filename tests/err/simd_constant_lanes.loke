@@ -26,3 +26,18 @@ main :: proc() {
 	_ = u << -1;
 	u <<= -1;
 }
+
+// A runtime lane leaves the lanes beside it known: the ones written as
+// constants, and one left out, which is zero.
+mixed :: proc(x: i32) {
+	v: Simd(i32, 2) = 2;
+	_ = v << Simd(i32, 2){x, -1};
+	_ = v / Simd(i32, 2){x, 0};
+	v >>= Simd(i32, 2){x, -1};
+	v %= Simd(i32, 2){x};
+
+	// Only the runtime lane could fail, and only at run time.
+	_ = v << Simd(i32, 2){x, 1};
+	_ = v / Simd(i32, 2){1, x};
+	v %= {x, 1};
+}

@@ -52,19 +52,17 @@ Compiler :: struct {
 	// a body checked on demand for compile-time execution
 	// (`ensure_proc_typed_for_eval`). Each is settled and never checked again, so a
 	// speculative check that led to it and then rolls its diagnostics back must not
-	// take these along; they rejoin the list once no probe is open
-	// (`release_held_diagnostics`).
+	// take these along, and a body checked meanwhile must not count them as its own;
+	// they rejoin the list between packages (`release_held_diagnostics`).
 	held_diagnostics: [dynamic]Diagnostic,
 
 	// Hypothetical checks (overload bounds and interface requirements) may use
 	// the ordinary checker, but must not enroll backend artifacts in the final
 	// module. Nested checks share this counter so every registry has one gate.
 	speculation_depth: int,
-	// How many `begin_commit`s have run, so a probe can tell its own enrollment
-	// from a sanctioned commit inside it.
-	commits:           int,
-	// Commits under way (`begin_commit`), any of which may sit inside a probe.
-	open_commits:      int,
+	// What the registries emission reads held when the open probes began, or when
+	// the last commit inside them ended (`probes_enrolled`).
+	probed_registries: Emission_Registries,
 
 	// The widths `int`, `uint`, `uintptr` and every pointer take. Checker and
 	// emitter read this one record so they cannot disagree.

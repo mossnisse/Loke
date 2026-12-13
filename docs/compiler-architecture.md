@@ -372,8 +372,10 @@ in `speculation.odin`; `test-all.ps1` forbids reading the depth elsewhere.
 
 Gate registry enrollment, report-once caches, and last-use annotations on that
 same decision. Otherwise a rolled-back diagnostic can leave a cache suppressing
-the real report. `end_probe` checks registry growth, except for sanctioned
-commits. Synthesized members may remain on a type after probing; a committed
+the real report. `end_probe` and `begin_commit` fail if the open probes changed a
+registry; a sanctioned commit inside them may, so the snapshot they compare with
+is taken again where one ends. Synthesized members may remain on a type after
+probing; a committed
 call, value, loop, or witness must enroll them through `enroll_synth`, including
 adapter targets.
 
@@ -382,8 +384,11 @@ body at depth zero between `begin_commit` and `end_commit`. A file-scope
 declaration first reached from a probe is the other (`begin_settling`): it is
 settled once and never checked again, so it is settled for the program, whichever
 check asked. The diagnostics of both are held outside rollback and `error_count`,
-and released once no probe is open, or at the latest by
-`finish_program_analysis`.
+so a probe that led there does not roll them back, and a body checked meanwhile,
+which measures its own errors by the list's length (`errors_since`), does not
+count them as its own. They are released where no declaration or body is being
+checked: between packages, and by `finish_program_analysis`. A check that asks
+whether anything at all was reported asks `any_error_reported`, which counts them.
 
 Silent generic instantiation (`report = false`) is also a probe. It caches the
 signature or rejection without enrollment; `promote_generic_instance` commits
@@ -1353,7 +1358,7 @@ be file-private. Paths below are relative to `src/`.
 | Files | Responsibility |
 | --- | --- |
 | `check.odin`, `check_types.odin`, `check_stmt.odin`, `switch.odin`, `check_expr.odin`, `check_index.odin`, `check_composite.odin`, `conversions.odin`, `check_calls.odin`, `check_builtin.odin` | Main checker: declarations/signatures, type syntax and finite size, statements, value and union switches, expression dispatch/materialization/folding, indexing and slicing, composite literals, the assignable and convertible relations, call checking/argument binding, and compiler-owned primitive call contracts. |
-| `speculation.odin` | Probes, whose diagnostics roll back, the one sanctioned commit from inside a probe, settling a declaration once for the program, and diagnostics held aside meanwhile. |
+| `speculation.odin` | Probes, whose diagnostics roll back, the sanctioned commits from inside a probe, a body compile-time evaluation runs and a declaration settled once for the program, and diagnostics held aside meanwhile. |
 | `bigint.odin`, `const_ops.odin`, `const_float.odin`, `zero.odin` | Exact integer constants, shared constant operations and conversions, exact float operations and encodings, zero-value rules and constants, and required-result classification. |
 | `overload.odin`, `impl.odin`, `operators.odin`, `customization.odin` | Candidate ranking, methods/extensions, operators/delegates and comparability, and the built-in `len`/`cap`/`hash` receiver members. |
 | `attributes.odin`, `abi.odin`, `foreign.odin`, `layout.odin` | Attribute validation, foreign ABI safety and Win64 and System V classification, foreign declarations/imports, and canonical layout. |

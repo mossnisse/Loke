@@ -1,5 +1,5 @@
-// Speculative checking: probes whose diagnostics roll back, the one sanctioned
-// commit from inside a probe, settling a declaration for the whole program, and
+// Speculative checking: probes whose diagnostics roll back, the sanctioned
+// commits from inside a probe, settling a declaration for the whole program, and
 // holding diagnostics aside meanwhile (compiler-architecture.md "Checking and
 // overload resolution").
 package lokec
@@ -8,11 +8,10 @@ import "core:mem"
 import "core:slice"
 
 // A hypothetical check (compiler-architecture.md "Checking and overload
-// resolution"). `end_probe` fails if a probe grew the emission registries without
-// a `begin_commit`.
+// resolution"). `end_probe` fails if a probe changed the emission registries
+// outside a `begin_commit`.
 Probe :: struct {
-	diagnostics, depth, commits: int,
-	registries:                  Emission_Registries,
+	diagnostics, depth: int,
 }
 
 // The sizes of the registries emission reads.
@@ -44,28 +43,30 @@ emission_registries :: proc(c: ^Compiler) -> Emission_Registries {
 }
 
 begin_probe :: proc(c: ^Compiler) -> Probe {
-	c.speculation_depth += 1
-	return Probe {
-		diagnostics = len(c.diagnostics),
-		depth       = c.speculation_depth,
-		commits     = c.commits,
-		registries  = emission_registries(c),
+	// A probe inside another shares the outer one's snapshot: nothing may have
+	// changed since.
+	if committing(c) {
+		c.probed_registries = emission_registries(c)
 	}
+	c.speculation_depth += 1
+	return Probe{diagnostics = len(c.diagnostics), depth = c.speculation_depth}
 }
 
 end_probe :: proc(c: ^Compiler, probe: Probe, keep := false) {
 	assert(c.speculation_depth == probe.depth, "a probe ended out of order")
-	assert(c.commits != probe.commits || emission_registries(c) == probe.registries,
-	       "a probe enrolled emission state without asking committing(c)")
+	assert(!probes_enrolled(c), "a probe enrolled emission state without asking committing(c)")
 	if !keep {
 		truncate_diagnostics(c, probe.diagnostics)
 	}
 	c.speculation_depth -= 1
-	// Nothing is left to roll back what was held from this probe. A body under a
-	// commit may still sit inside a probe the commit set aside.
-	if c.speculation_depth == 0 && c.open_commits == 0 {
-		release_held_diagnostics(c)
-	}
+}
+
+// Whether the open probes changed the registries emission reads. A commit inside
+// them may, so the snapshot is taken again where one ends, and what a probe wrote
+// before or after it is still found.
+@(private)
+probes_enrolled :: proc(c: ^Compiler) -> bool {
+	return emission_registries(c) != c.probed_registries
 }
 
 // Whether what the checker finds now belongs to the program, as it does outside
@@ -74,19 +75,21 @@ committing :: proc(c: ^Compiler) -> bool {
 	return c.speculation_depth == 0
 }
 
-// The one sanctioned commit from inside a probe: `ensure_proc_typed_for_eval`
-// checks a body compile-time evaluation will execute, which is a real use.
+// The sanctioned commits from inside a probe: `ensure_proc_typed_for_eval` checks
+// a body compile-time evaluation will execute, which is a real use, and
+// `begin_settling` settles a file-scope declaration for the program.
 begin_commit :: proc(c: ^Compiler) -> (saved: int) {
+	assert(committing(c) || !probes_enrolled(c), "a probe enrolled emission state before a commit")
 	saved = c.speculation_depth
 	c.speculation_depth = 0
-	c.commits += 1
-	c.open_commits += 1
 	return
 }
 
 end_commit :: proc(c: ^Compiler, saved: int) {
 	c.speculation_depth = saved
-	c.open_commits -= 1
+	if !committing(c) {
+		c.probed_registries = emission_registries(c)
+	}
 }
 
 // A declaration is settled once, and the check that settles it is never run again,
@@ -118,28 +121,34 @@ end_settling :: proc(c: ^Compiler, settling: Settling) {
 }
 
 // Whether an error was reported since `mark`, a length of `c.diagnostics`.
-// Diagnostics a nested check held aside belong to that check.
+// Diagnostics a nested check held aside belong to that check, and stay out of the
+// list until no check is measuring its own (`release_held_diagnostics`).
 errors_since :: proc(c: ^Compiler, mark: int) -> bool {
-	for d in c.diagnostics[clamp(mark, 0, len(c.diagnostics)):] {
+	for d in diagnostics_since(c, mark) {
 		if d.severity == .Error { return true }
 	}
 	return false
 }
 
+// Whether an error was reported anywhere so far, one held aside included: what a
+// check asks before a report that would only repeat a cause said elsewhere.
+any_error_reported :: proc(c: ^Compiler) -> bool {
+	return c.error_count > 0 || slice.any_of_proc(c.held_diagnostics[:], proc(d: Diagnostic) -> bool {
+		return d.severity == .Error
+	})
+}
+
 // Moves every diagnostic past `length`, with its share of `error_count`, out of
 // `truncate_diagnostics`' reach until `release_held_diagnostics`.
 hold_diagnostics :: proc(c: ^Compiler, length: int) {
-	wanted := clamp(length, 0, len(c.diagnostics))
 	context.allocator = diagnostic_allocator(c)
-	for index in wanted ..< len(c.diagnostics) {
-		if c.diagnostics[index].severity == .Error {
-			c.error_count -= 1
-		}
-		append(&c.held_diagnostics, c.diagnostics[index])
-	}
-	shrink_diagnostics(c, wanted)
+	append(&c.held_diagnostics, ..diagnostics_since(c, length))
+	detach_diagnostics(c, length)
 }
 
+// Returns what was held to the list. Only where no declaration or body is being
+// checked: each measures its own errors by the list's length (`errors_since`), and
+// would take what is released past its mark for its own.
 release_held_diagnostics :: proc(c: ^Compiler) {
 	restore_diagnostics(c, c.held_diagnostics[:])
 	clear(&c.held_diagnostics)
@@ -149,14 +158,8 @@ release_held_diagnostics :: proc(c: ^Compiler) {
 // does, for the caller to keep: `restore_diagnostics` reports them, or
 // `destroy_diagnostic` drops one. The slice is `allocator`'s.
 take_diagnostics :: proc(c: ^Compiler, length: int, allocator: mem.Allocator) -> []Diagnostic {
-	wanted := clamp(length, 0, len(c.diagnostics))
-	taken := slice.clone(c.diagnostics[wanted:], allocator)
-	for d in taken {
-		if d.severity == .Error {
-			c.error_count -= 1
-		}
-	}
-	shrink_diagnostics(c, wanted)
+	taken := slice.clone(diagnostics_since(c, length), allocator)
+	detach_diagnostics(c, length)
 	return taken
 }
 

@@ -132,9 +132,7 @@ check_simd_index :: proc(
 // of the scalar table rather than by widening `type_is_numeric` and friends, so
 // that "is this arithmetic?" keeps its meaning everywhere else in the checker.
 check_simd_binary :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) {
-	v.resolution.kind = .Builtin_Operator
-	vector := simd_operand(k.c, lhs) ? lhs : rhs
-	other := vector == lhs ? rhs : lhs
+	vector, other := simd_operands(k.c, lhs, rhs)
 	if type_is_simd(k.c, other) && other != vector {
 		errorf(
 			k.c, v.op_span, "L0686",
@@ -157,13 +155,19 @@ check_simd_binary :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) {
 		)
 		return
 	}
-	if reject_negative_count_lanes(k, v.op, v.rhs) || constant_zero_divisor(k, v.op, v.op_span, v.rhs) {
+	if reject_constant_lanes(k, v.op, v.op_span, v.rhs, vector) {
 		return
 	}
 	// A comparison makes a mask, not a `bool`: not an `if` condition until
 	// `simd.any` reduces it.
 	v.type = comparison_operator(v.op) ? simd_of(k.c, TYPE_BOOL, info.count) : vector
 	fold_simd_binary(k, v)
+}
+
+// The vector operand of a lane-wise operator, one of whose operands is one, and
+// the operand it meets.
+simd_operands :: proc(c: ^Compiler, lhs, rhs: Type_Id) -> (vector, other: Type_Id) {
+	return simd_operand(c, lhs) ? lhs : rhs, simd_operand(c, lhs) ? rhs : lhs
 }
 
 // Whether `other` meets `vector` in a built-in lane-wise operator: `vector`
@@ -173,22 +177,53 @@ simd_operand_is_builtin :: proc(c: ^Compiler, vector, other: Type_Id) -> bool {
 	return other == vector || (!type_is_simd(c, other) && assignable(c, other, type_of(c, vector).element))
 }
 
-// design.md "Lane-wise operators": also serves `v <<= c`.
-reject_negative_count_lanes :: proc(k: ^Checker, op: Token_Kind, count: Expr) -> bool {
-	base := expr_base(count)
-	if (op != .Shl && op != .Shr) || !base_is_const(base) {
+// design.md "Lane-wise operators": a constant negative count lane and a constant
+// zero divisor lane are errors, whatever the other lanes hold. `right` is the
+// right operand of `v op c` or `v op= c`, at the type `vector`.
+reject_constant_lanes :: proc(k: ^Checker, op: Token_Kind, op_span: Span, right: Expr, vector: Type_Id) -> bool {
+	shift := op == .Shl || op == .Shr
+	if !shift && op != .Slash && op != .Percent {
 		return false
 	}
-	for lane, index in base.const_value.aggregate.elements {
-		if lane.kind == .Integer && bi_sign(lane.integer) < 0 {
+	info := underlying_info(k.c, vector)
+	for index in 0 ..< int(info.count) {
+		lane, known := constant_lane(k, right, info.element, index)
+		if !known || (lane.kind != .Integer && lane.kind != .Rune) {
+			continue
+		}
+		if shift && bi_sign(lane.integer) < 0 {
 			errorf(
-				k.c, expr_span(count), "L0356", "a shift count cannot be negative, found %s in lane %d",
+				k.c, expr_span(right), "L0356", "a shift count cannot be negative, found %s in lane %d",
 				bi_text(k.c, lane.integer), index,
 			)
 			return true
 		}
+		if !shift && bi_is_zero(lane.integer) {
+			errorf(k.c, op_span, "L0319", "division by zero in lane %d", index)
+			return true
+		}
 	}
 	return false
+}
+
+// Lane `index` of a vector operand, where the checker knows it: any lane of a
+// constant, and of a literal with a runtime lane the ones it wrote as constants
+// and the ones it left out, which are zero (design.md "Construction and
+// conversion"). A literal's lanes are positional (`check_array_literal`).
+@(private = "file")
+constant_lane :: proc(k: ^Checker, vector: Expr, element: Type_Id, index: int) -> (lane: Const_Value, known: bool) {
+	if base := expr_base(vector); base_is_const(base) {
+		return base.const_value.aggregate.elements[index], true
+	}
+	literal, is_literal := vector.(^Expr_Composite)
+	if !is_literal {
+		return {}, false
+	}
+	if index >= len(literal.elements) {
+		return zero_const(k.c, element)
+	}
+	written := expr_base(literal.elements[index].value)
+	return written.const_value, base_is_const(written)
 }
 
 @(private = "file")
@@ -216,12 +251,7 @@ fold_simd_binary :: proc(k: ^Checker, v: ^Expr_Binary) {
 		}
 		elements[index] = folded
 	}
-	set_simd_const(k, &v.base, elements)
-}
-
-@(private = "file")
-set_simd_const :: proc(k: ^Checker, base: ^Expr_Base, elements: []Const_Value) {
-	base.const_value = aggregate_const(k.c, base.type, elements)
+	v.const_value = aggregate_const(k.c, v.type, elements)
 }
 
 // A scalar operand splats. Materialising it at the vector type makes a written
@@ -311,7 +341,7 @@ check_simd_unary :: proc(k: ^Checker, v: ^Expr_Unary, operand: Type_Id) {
 		}
 		elements[index] = folded
 	}
-	set_simd_const(k, &v.base, elements)
+	v.const_value = aggregate_const(k.c, v.type, elements)
 }
 
 reject_simd_logical :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) -> bool {
@@ -340,21 +370,19 @@ Simd_Fold :: enum {
 	All,
 }
 
-// Only `core:simd` reaches these, and its signatures settle the operands' shapes.
-check_simd_builtin :: proc(k: ^Checker, v: ^Expr_Call, kind: Builtin_Kind) {
+// Only `core:simd` reaches these. The bundled package's signatures settle the
+// operands' shapes, but an import collection can replace it (compiler-guide.md
+// "Import collections"), so each shape the backend relies on is checked here.
+check_simd_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kind: Builtin_Kind) {
 	v.value_category = .Value
-	#partial switch kind {
-	case .Simd_Select:
-		check_simd_select(k, v)
-	case .Simd_Reduce:
-		check_simd_reduce(k, v)
-	}
-	if v.type == INVALID_TYPE {
+	if !builtin_arity_ok(k, v, ident, "L0687", kind == .Simd_Select ? 3 : 2) {
 		return
 	}
 	if kind == .Simd_Select {
-		v.bound = bound_exprs(k, v.args[0].value, v.args[1].value, v.args[2].value)
-	} else {
+		if check_simd_select(k, v) {
+			v.bound = bound_exprs(k, v.args[0].value, v.args[1].value, v.args[2].value)
+		}
+	} else if check_simd_reduce(k, v) {
 		v.bound = bound_exprs(k, v.args[0].value)
 	}
 }
@@ -369,43 +397,56 @@ vector_and_its_array :: proc(c: ^Compiler, a, b: Type_Id) -> bool {
 	return x.kind == .Simd && y.kind == .Array || x.kind == .Array && y.kind == .Simd
 }
 
+// A lane mask and two vectors of one type, with a lane of the mask for each of
+// theirs.
 @(private = "file")
-check_simd_select :: proc(k: ^Checker, v: ^Expr_Call) {
-	for arg in v.args {
-		if check_single_expr(k, arg.value) == INVALID_TYPE {
-			return
+check_simd_select :: proc(k: ^Checker, v: ^Expr_Call) -> bool {
+	types: [3]Type_Id
+	for arg, index in v.args {
+		types[index] = check_single_expr(k, arg.value)
+		if types[index] == INVALID_TYPE {
+			return false
 		}
 	}
-	v.type = expr_base(v.args[1].value).type
+	if !type_is_simd(k.c, types[0]) || !type_is_simd(k.c, types[1]) || types[1] != types[2] ||
+	   !type_is_boolean(k.c, underlying_info(k.c, types[0]).element) ||
+	   underlying_info(k.c, types[0]).count != underlying_info(k.c, types[1]).count {
+		errorf(
+			k.c, v.span, "L0687",
+			"`simd_select` takes a lane mask and two vectors of one type with as many lanes, found `%s`, `%s`, and `%s`",
+			type_name(k.c, types[0]), type_name(k.c, types[1]), type_name(k.c, types[2]),
+		)
+		return false
+	}
+	v.type = types[1]
+	return true
 }
 
 // The reductions, plus `any` and `all` over a mask.
 @(private = "file")
-check_simd_reduce :: proc(k: ^Checker, v: ^Expr_Call) {
+check_simd_reduce :: proc(k: ^Checker, v: ^Expr_Call) -> bool {
 	vector := check_single_expr(k, v.args[0].value)
 	if vector == INVALID_TYPE {
-		return
+		return false
 	}
-	fold, known := simd_written_fold(k, v.args[1].value)
-	if !known {
-		return
+	if !type_is_simd(k.c, vector) {
+		errorf(k.c, expr_span(v.args[0].value), "L0687", "`simd_reduce` folds a SIMD vector, found `%s`", type_name(k.c, vector))
+		return false
 	}
-	info := type_of(k.c, vector)
-	switch fold {
-	case .Any, .All:
-		v.type = TYPE_BOOL
-	case .Add, .Mul, .Min, .Max:
-		if type_is_boolean(k.c, info.element) {
-			errorf(
-				k.c, expr_span(v.args[1].value), "L0687",
-				"`%s` folds numeric lanes, and `%s` is a lane mask",
-				reflect.enum_string(fold), type_name(k.c, vector),
-			)
-			return
-		}
-		v.type = info.element
+	info := underlying_info(k.c, vector)
+	fold := simd_written_fold(k, v.args[1].value) or_return
+	mask := type_is_boolean(k.c, info.element)
+	if mask != (fold == .Any || fold == .All) {
+		errorf(
+			k.c, expr_span(v.args[1].value), "L0687",
+			mask ? "`%s` folds numeric lanes, and `%s` is a lane mask" : "`%s` folds a lane mask, and `%s` has numeric lanes",
+			reflect.enum_string(fold), type_name(k.c, vector),
+		)
+		return false
 	}
+	v.type = mask ? TYPE_BOOL : info.element
 	v.operation = Call_Simd_Reduce{fold = fold}
+	return true
 }
 
 // The `Fold` member a call wrote.

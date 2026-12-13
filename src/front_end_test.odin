@@ -169,17 +169,44 @@ diagnostics_show_paths_relative_to_the_working_directory :: proc(t: ^testing.T) 
 	testing.expect_value(t, display_path(`stock\report.loke`), "stock/report.loke" when ODIN_OS == .Windows else `stock\report.loke`)
 	outside := join_path({path_dir(cwd, context.temp_allocator), "elsewhere", "x.loke"}, context.temp_allocator)
 	testing.expect_value(t, display_path(outside), forward_slashes(outside))
+	// A name that begins with two dots is no parent directory.
+	testing.expect_value(t, display_path(join_path({cwd, "..input.loke"}, context.temp_allocator)), "..input.loke")
+	testing.expect_value(t, display_path(join_path({cwd, "..stock", "x.loke"}, context.temp_allocator)), "..stock/x.loke")
 }
 
 // A span running past its line is underlined up to the code, not over a
-// trailing comment; a `//` inside a literal is code.
+// trailing comment. Only a comment the lexer found ends it: not a `//` in a
+// literal, in a block comment, or in a raw string opened on an earlier line.
 @(test)
 diagnostic_underline_stops_before_a_trailing_comment :: proc(t: ^testing.T) {
-	testing.expect_value(t, code_end("\tswitch (x) {  // note"), len("\tswitch (x) {"))
-	testing.expect_value(t, code_end("\tswitch (x) {"), len("\tswitch (x) {"))
-	testing.expect_value(t, code_end(`url := "a//b"; // note`), len(`url := "a//b";`))
-	testing.expect_value(t, code_end(`s := "\"//"; c := '/';`), len(`s := "\"//"; c := '/';`))
-	testing.expect_value(t, code_end("// only a comment"), 0)
+	// What is underlined of a span from `from` to the end of the text, on the
+	// span's first line.
+	underlined :: proc(t: ^testing.T, text, from: string) -> string {
+		c := test_compiler(text)
+		defer destroy_compilation(&c)
+		tokens := lex(&c, 0)
+		defer delete(tokens)
+		src := &c.sources[0]
+		lo := u32(strings.index(text, from))
+		if !testing.expectf(t, strings.contains(text, from), "`%s` is not in the text", from) {
+			return ""
+		}
+		line, _ := line_col(src, lo)
+		line_end := u32(len(text))
+		if line < len(src.line_starts) {
+			line_end = src.line_starts[line] - 1
+		}
+		return text[lo:underline_end(src, Span{lo = lo, hi = u32(len(text))}, line_end)]
+	}
+	testing.expect_value(t, underlined(t, "\tswitch (x) {  // note\n}", "switch"), "switch (x) {")
+	testing.expect_value(t, underlined(t, "\tswitch (x) {\n}", "switch"), "switch (x) {")
+	testing.expect_value(t, underlined(t, "url := \"a//b\"; // note\n", "url"), `url := "a//b";`)
+	testing.expect_value(t, underlined(t, "s := \"\\\"//\"; c := '/';\n", "s :="), `s := "\"//"; c := '/';`)
+	testing.expect_value(t, underlined(t, "/* // */ a := missing;\n", "missing"), "missing;")
+	testing.expect_value(t, underlined(t, "/* /* */ // */ a := missing;\n", "missing"), "missing;")
+	testing.expect_value(t, underlined(t, "s := `hello\n// world`; a := missing;\n", "missing"), "missing;")
+	// A span that marks a comment keeps it.
+	testing.expect_value(t, underlined(t, "x := 1; // note\n", "// note"), "// note")
 }
 
 @(test)
@@ -640,6 +667,26 @@ use_dependencies :: proc(value: ^Record, writer: Writer, options: Options) {
 	               "real uses did not request the formatter and reflection tables")
 	testing.expect(t, after.synth_procs == before.synth_procs + 1,
 	               "a real format call did not enroll its probed default method")
+}
+
+// A commit inside a probe may enroll, and what the probe writes after it is
+// still the probe's: the check is not off for the rest of the probe.
+@(test)
+probe_registry_check_survives_a_nested_commit :: proc(t: ^testing.T) {
+	c: Compiler
+	defer destroy_compilation(&c)
+	init_semantic_stores(&c)
+	probe := begin_probe(&c)
+	settling := begin_settling_file_scope(&c)
+	testing.expect(t, committing(&c), "a declaration settled from a probe is not committed")
+	c.type_info_requested = true
+	end_settling(&c, settling)
+	testing.expect(t, !committing(&c) && !probes_enrolled(&c), "a commit's enrollment was taken for the probe's")
+	c.format_requested = true
+	testing.expect(t, probes_enrolled(&c), "a probe's write after a nested commit went unseen")
+	c.format_requested = false
+	end_probe(&c, probe)
+	testing.expect(t, c.type_info_requested && committing(&c), "the committed request did not outlast the probe")
 }
 
 @(test)

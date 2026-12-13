@@ -172,9 +172,9 @@ main :: proc() {
 ```text error=mistake
 error[L0310]: this constant is not a value of `int`
  --> mistake.loke:6:15
-   |
+  |
 6 | 	count: int = "three";  // error: "three" is not an `int`
-   | 	             ^^^^^^^
+  | 	             ^^^^^^^
 ```
 
 A diagnostic names the problem, its code, and the file, line, and column. The

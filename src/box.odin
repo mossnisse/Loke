@@ -138,14 +138,6 @@ allocation_payload_expected :: proc(c: ^Compiler, kind: Builtin_Kind, expected: 
 	return info != nil && info.kind == .C_Pointer ? info.element : INVALID_TYPE
 }
 
-// design.md "Owned values": a box lends its payload as a read-only `^T`, as a
-// `[dynamic]T` lends a `[]T`. `&mut b^` is the written mutable borrow.
-box_views_as :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
-	source, view := type_of(c, from), type_of(c, to)
-	return source != nil && view != nil && source.kind == .Box &&
-		view.kind == .Pointer && !view.mutable && source.element == view.element
-}
-
 // design.md "Owned values": `move(b).unbox()`.
 check_box_unbox :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) -> bool {
 	if sel.name.text != "unbox" {

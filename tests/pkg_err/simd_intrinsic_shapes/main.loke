@@ -1,0 +1,12 @@
+package main;
+
+import "core:simd";
+
+// compiler-guide.md "Import collections": a replaced `core:simd` reaches the
+// intrinsics with whatever it writes, so each reports a shape it has no
+// instruction for rather than emitting one.
+
+main :: proc() {
+	v: Simd(i32, 2) = {};
+	_ = simd.any_of_numbers(v);
+}

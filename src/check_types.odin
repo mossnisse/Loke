@@ -849,7 +849,7 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 			// said why, perhaps when its declaration was settled, before the caller
 			// began, so a mark the caller took would not see it. With no error
 			// anywhere, nothing did.
-			if k.c.error_count > 0 {
+			if any_error_reported(k.c) {
 				return
 			}
 		}

@@ -1,0 +1,60 @@
+@(public)
+package simd;
+
+// A replaced `core:simd` whose intrinsic calls have shapes the bundled
+// package's signatures rule out.
+
+@(private)
+Fold :: enum u8 {
+	Add,
+	Mul,
+	Min,
+	Max,
+	Any,
+	All,
+}
+
+any_of_numbers :: proc(vector: Simd(i32, 2)) -> bool {
+	return simd_reduce(vector, Fold.Any);
+}
+
+sum_of_mask :: proc(mask: Simd(bool, 2)) -> bool {
+	return simd_reduce(mask, Fold.Add);
+}
+
+sum_of_scalar :: proc(value: i32) -> i32 {
+	return simd_reduce(value, Fold.Add);
+}
+
+sum_unnamed :: proc(vector: Simd(i32, 2)) -> i32 {
+	return simd_reduce(vector);
+}
+
+select_by_numbers :: proc(mask: Simd(i32, 2), a: Simd(i32, 2), b: Simd(i32, 2)) -> Simd(i32, 2) {
+	return simd_select(mask, a, b);
+}
+
+select_by_wider_mask :: proc(mask: Simd(bool, 4), a: Simd(i32, 2), b: Simd(i32, 2)) -> Simd(i32, 2) {
+	return simd_select(mask, a, b);
+}
+
+select_two_types :: proc(mask: Simd(bool, 2), a: Simd(i32, 2), b: Simd(i64, 2)) -> Simd(i32, 2) {
+	return simd_select(mask, a, b);
+}
+
+select_of_scalars :: proc(mask: bool, a: i32, b: i32) -> i32 {
+	return simd_select(mask, a, b);
+}
+
+select_one :: proc(mask: Simd(bool, 2), a: Simd(i32, 2)) -> Simd(i32, 2) {
+	return simd_select(mask, a);
+}
+
+// The shapes the bundled package writes still pass.
+select :: proc(mask: Simd(bool, 2), a: Simd(i32, 2), b: Simd(i32, 2)) -> Simd(i32, 2) {
+	return simd_select(mask, a, b);
+}
+
+any :: proc(mask: Simd(bool, 2)) -> bool {
+	return simd_reduce(mask, Fold.Any);
+}
