@@ -1,5 +1,6 @@
-// `start` and `end` on Linux: the child leads a process group, which holds
-// every process it starts that does not leave it for a group of its own.
+// `start` and `end` on Linux: a child with a deadline leads a process group,
+// which holds every process it starts that does not leave it for a group of its
+// own.
 package subprocess
 
 import "base:runtime"
@@ -7,7 +8,8 @@ import "core:os"
 import "core:strings"
 import "core:sys/linux"
 
-// The process group a child leads.
+// What `kill` takes to end a child: the process group it leads, negated, or the
+// child alone.
 @(private)
 Tree :: linux.Pid
 
@@ -18,13 +20,11 @@ release :: proc(_: Tree) {}
 @(private)
 fine_timer :: proc(_: bool) {}
 
-// Ends the child and everything still in its group. The child is not yet
-// waited for, so the group's number cannot have passed to another.
+// Ends the child and everything still in a group it leads. The child is not yet
+// waited for, so its number cannot have passed to another.
 @(private)
-end :: proc(_: os.Process, group: Tree) {
-	if group > 0 {
-		linux.kill(-group, .SIGKILL)
-	}
+end :: proc(_: os.Process, tree: Tree) {
+	linux.kill(tree, .SIGKILL)
 }
 
 @(private = "file")
@@ -35,11 +35,14 @@ PR_SET_PDEATHSIG :: 1
 // the C library sizes by the limit, would otherwise inherit that.
 inherited_stack_limit: Maybe(linux.RLimit)
 
-// `os.process_start`, but the child leads a process group of its own, so `end`
-// can reach every process it starts. It joins the group before it runs, as
-// only it can once it has. A group is outside the terminal's foreground one, so
-// an interrupt that ends this process would pass the child by: it is ended
-// with the thread that started it instead, which `run` keeps waiting on it.
+// `os.process_start`, but with `ends_tree` the child leads a process group of
+// its own, so `end` can reach every process it starts. It joins the group before
+// it runs, as only it can once it has. Any other child stays in this process's
+// group: a harness that gave `lokec` a deadline then ends what `lokec` started
+// along with it, and what that started in turn. A group is outside the terminal's
+// foreground one, so an interrupt that ends this process would pass its child
+// by: each child is ended with the thread that started it, which `run` keeps
+// waiting on it.
 // Only the stdio of `desc` that `run` uses is read, its `stdin` and the
 // `stdout` and `stderr` it passes. A `command[0]` with a `/` is looked up
 // from `working_dir`, and any other on `PATH`.
@@ -47,9 +50,10 @@ inherited_stack_limit: Maybe(linux.RLimit)
 start :: proc(
 	desc: os.Process_Desc,
 	stdout, stderr: ^os.File,
+	ends_tree: bool,
 ) -> (
 	process: os.Process,
-	group: Tree,
+	tree: Tree,
 	err: os.Error,
 ) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -99,7 +103,9 @@ start :: proc(
 	if pid == 0 {
 		// The other threads are not here, and one may have held the allocator's
 		// lock: only system calls until `execve`.
-		errno = linux.setpgid(0, 0)
+		if ends_tree {
+			errno = linux.setpgid(0, 0)
+		}
 		if errno == .NONE {
 			errno = linux.prctl(PR_SET_PDEATHSIG, uint(linux.Signal.SIGKILL), 0, 0, 0)
 		}
@@ -108,6 +114,9 @@ start :: proc(
 				_, errno = linux.dup2(fd, linux.Fd(target))
 			}
 		}
+		// Any other descriptor this process was itself started with, which
+		// nothing here marked. A kernel before 5.11 cannot, and passes it on.
+		linux.close_range(3, max(linux.Fd), {.CLOEXEC})
 		if errno == .NONE && working_dir != nil {
 			errno = linux.chdir(working_dir)
 		}
@@ -133,20 +142,24 @@ start :: proc(
 	}
 	// Without a handle, where the kernel has none to give, the wait goes by `pid`.
 	process, _ = os.process_open(int(pid))
-	return process, pid, nil
+	return process, -pid if ends_tree else pid, nil
 }
 
 // What `execve` is to run for `name`: itself when it holds a `/`, else the
-// first executable file of that name in a directory of `PATH`.
+// first executable file of that name in a directory of `PATH`. That is found
+// from this process's directory, so it is named by an absolute path: the child
+// runs it from `working_dir`.
 @(private = "file")
 executable_of :: proc(name: string) -> (path: cstring, err: os.Error) {
 	if strings.contains_rune(name, '/') {
 		return strings.clone_to_cstring(name, context.temp_allocator), nil
 	}
 	directories := os.split_path_list(os.get_env("PATH", context.temp_allocator), context.temp_allocator) or_return
+	current := os.get_working_directory(context.temp_allocator) or_return
 	for directory in directories {
 		// An empty entry is the current directory.
-		candidate := strings.concatenate({directory if directory != "" else ".", "/", name}, context.temp_allocator)
+		base := "" if strings.has_prefix(directory, "/") else current
+		candidate := strings.concatenate({base, "/", directory, "/", name}, context.temp_allocator)
 		path = strings.clone_to_cstring(candidate, context.temp_allocator)
 		if linux.access(path, linux.X_OK) == .NONE && os.is_file(candidate) {
 			return path, nil
@@ -176,8 +189,9 @@ last_entries :: proc(environment: []string) -> []string {
 	}
 	kept := make([dynamic]string, 0, len(environment), context.temp_allocator)
 	entries: for entry, index in environment {
+		key := key_of(entry)
 		for later in environment[index + 1:] {
-			if key_of(later) == key_of(entry) {
+			if key_of(later) == key {
 				continue entries
 			}
 		}

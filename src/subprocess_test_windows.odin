@@ -20,6 +20,8 @@ SUBPROCESS_SHELL :: "cmd.exe"
 SUBPROCESS_SHELL_FLAG :: "/c"
 // Writes `begun`, then waits on a process of its own for a minute.
 SUBPROCESS_WAITS_ON_A_CHILD :: "echo begun& ping -n 60 127.0.0.1 >nul"
+// After a command that writes, keeps the child running for a minute.
+SUBPROCESS_THEN_WAITS :: "& ping -n 60 127.0.0.1 >nul"
 SUBPROCESS_LIVES_TWO_SECONDS :: "ping -n 3 127.0.0.1 >nul"
 // Writes `output` without end.
 SUBPROCESS_KEEPS_WRITING :: "for /l %i in (0,0,1) do @echo output"

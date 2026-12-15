@@ -1,0 +1,6 @@
+// design.md "@(subsystem=<string>)": the value is compared decoded, and an
+// unknown one is shown escaped, so its newline does not split the report.
+@(subsystem = "win\ndows")
+package main;
+
+main :: proc() {}

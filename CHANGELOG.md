@@ -290,6 +290,16 @@ checklist.
   of stack, as on Linux under a low hard limit. The nesting limit is lower there, and the
   diagnostic says so. Compile-time evaluation that recurses deeply on Linux is stopped with
   `L0342` also where the C library cannot say how large the stack is, as without `/proc`.
+- A foreign import whose path holds a NUL character, as `"system:kernel32\x00x"`, is `L0756`
+  ([Foreign system](docs/design.md#foreign-system)). The character ended the linker's command
+  line there, and the build failed over what was cut off.
+- `L0754` shows an unknown `@(subsystem)` value escaped, so a newline in it no longer splits the
+  diagnostic.
+- On Linux, `clang` found through a relative entry of `PATH` is also run where the compiler
+  builds its runtime cache, from a directory the entry does not hold in.
+- On Linux, ending the process group `lokec` runs in, as a build harness or an interrupt at the
+  terminal does, also ends the tests `lokec -test` started and what they started in turn. Each
+  led a group of its own.
 
 ## [0.11.0] - 2026-12-06
 

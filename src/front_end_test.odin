@@ -1107,7 +1107,10 @@ program_search_passes_over_what_cannot_run :: proc(t: ^testing.T) {
 		return
 	}
 	search := fmt.tprintf("%s%c%s%c%s", first, filepath.LIST_SEPARATOR, second, filepath.LIST_SEPARATOR, third)
-	testing.expect_value(t, find_program("tool", search, context.temp_allocator), program)
+	// `search` is relative, and what it finds is not: a caller may run it from
+	// another directory.
+	absolute, _ := absolute_path(program, context.temp_allocator)
+	testing.expect_value(t, find_program("tool", search, context.temp_allocator), absolute)
 	testing.expect_value(t, find_program("absent", search, context.temp_allocator), "")
 }
 

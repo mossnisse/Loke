@@ -52,7 +52,8 @@ find_on_path :: proc(name: string, allocator := context.allocator) -> string {
 }
 
 // The first program the directories of `search`, written as PATH is, hold for
-// a command name. As the host's own search does, it passes over a file the
+// a command name, as an absolute path, since a relative entry of PATH holds only
+// where the search ran. As the host's own search does, it passes over a file the
 // host would not run.
 find_program :: proc(name, search: string, allocator := context.allocator) -> string {
 	search := search
@@ -64,7 +65,7 @@ find_program :: proc(name, search: string, allocator := context.allocator) -> st
 		for candidate in candidates {
 			path := join_path({dir, candidate}, context.temp_allocator)
 			if is_program(path) {
-				return strings.clone(path, allocator)
+				return absolute_path(path, allocator) or_else ""
 			}
 		}
 	}

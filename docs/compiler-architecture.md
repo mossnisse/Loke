@@ -1673,7 +1673,8 @@ Object, or on Linux leads a process group, and the harness gives every launch a
 deadline, `DEADLINE` in
 `tests/corpus_test.odin` (five minutes): a launch still running then is ended
 with every process it started, and its case fails with `Timeout` rather than
-hanging the gate.
+hanging the gate. What `lokec` starts has no deadline of its own and stays in
+`lokec`'s Linux process group, so the harness's deadline reaches it too.
 
 The interactive LSP and Windows debugger harnesses also enforce a deadline for
 the whole child process: five minutes for LSP and one minute for the debugger.

@@ -26,20 +26,12 @@ root_subsystem :: proc(c: ^Compiler) -> Subsystem {
 }
 
 @(private = "file")
-parse_subsystem :: proc(text: string) -> (Subsystem, bool) {
-	for name, subsystem in SUBSYSTEM_NAMES {
-		if text == name {
-			return subsystem, true
-		}
+parse_subsystem :: proc(text: string) -> (subsystem: Subsystem, known: bool) {
+	switch text {
+	case "console": return .Console, true
+	case "windows": return .Windows, true
 	}
 	return .Console, false
-}
-
-// The `@(subsystem)` spellings.
-@(private = "file", rodata)
-SUBSYSTEM_NAMES := [Subsystem]string {
-	.Console = "console",
-	.Windows = "windows",
 }
 
 // design.md "@(subsystem=<string>)": once across the root package's files, and a
@@ -67,7 +59,7 @@ validate_subsystem_attributes :: proc(k: ^Checker, pkg: ^Package) {
 			continue
 		}
 		if _, known := parse_subsystem(text); !known {
-			errorf(k.c, attribute.span, "L0754", "`@(subsystem)` is `\"console\"` or `\"windows\"`, not `\"%s\"`", text)
+			errorf(k.c, attribute.span, "L0754", "`@(subsystem)` is `\"console\"` or `\"windows\"`, not `%q`", text)
 		}
 	}
 }

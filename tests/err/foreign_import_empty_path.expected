@@ -13,3 +13,11 @@ L0756
 L0756
 `system:` names no system library
 @10:1
+
+L0756
+`"system:kernel32\x00_ignored"` names no library or file
+@13:1
+
+L0756
+`"square\x00.obj"` names no library or file
+@14:1

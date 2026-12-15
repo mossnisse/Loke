@@ -1,5 +1,7 @@
 package lokec
 
+import "base:runtime"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -141,6 +143,68 @@ subprocess_run_reports_a_failed_wait :: proc(t: ^testing.T) {
 	child := shell("exit 3")
 	_, _, _, err := subprocess.run(child, context.temp_allocator)
 	testing.expectf(t, err == os.General_Error.Invalid_Command, "a failed wait was reported as %v", err)
+}
+
+// Output the allocator has no room for is an error, where a caller would
+// otherwise take what is left of it for the whole, and what did fit is kept.
+@(test)
+subprocess_run_reports_output_it_cannot_keep :: proc(t: ^testing.T) {
+	sync.mutex_guard(&subprocess_launching)
+	child := shell(strings.concatenate({"echo ", strings.repeat("x", 6000, context.temp_allocator)}, context.temp_allocator))
+	_, none, _, none_err := subprocess.run(child, runtime.nil_allocator())
+	testing.expect_value(t, none_err, os.Error(runtime.Allocator_Error.Out_Of_Memory))
+	testing.expect_value(t, len(none), 0)
+
+	buffer: [5000]byte
+	arena: mem.Arena
+	mem.arena_init(&arena, buffer[:])
+	_, some, _, some_err := subprocess.run(child, mem.arena_allocator(&arena))
+	testing.expect_value(t, some_err, os.Error(runtime.Allocator_Error.Out_Of_Memory))
+	testing.expect(t, strings.has_prefix(string(some), "xxx"), "the output that fitted was lost")
+}
+
+// What a child wrote before its deadline is kept even where `run` had not read
+// it yet. Here the first read's allocation outlasts the deadline, with the
+// rest of the line still in the pipe.
+@(test)
+subprocess_run_keeps_what_is_queued_at_its_deadline :: proc(t: ^testing.T) {
+	sync.mutex_guard(&subprocess_launching)
+	LINE :: 6000
+	line := strings.repeat("x", LINE, context.temp_allocator)
+	child := shell(strings.concatenate({"echo ", line, SUBPROCESS_THEN_WAITS}, context.temp_allocator))
+	slow :: proc(
+		data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location,
+	) -> ([]byte, mem.Allocator_Error) {
+		time.sleep((^time.Duration)(data)^)
+		temp := context.temp_allocator
+		return temp.procedure(temp.data, mode, size, alignment, old, old_size, loc)
+	}
+	// As in `run_until_it_writes`, the first deadline may pass before the shell writes.
+	deadlines := [?]time.Duration{500 * time.Millisecond, 2 * time.Second, 8 * time.Second}
+	for &deadline in deadlines {
+		_, stdout, _, err := subprocess.run(child, mem.Allocator{slow, &deadline}, deadline)
+		testing.expectf(t, err == os.General_Error.Timeout, "a stalled child was reported as %v", err)
+		if len(stdout) > 0 {
+			testing.expect_value(t, len(strings.trim_space(string(stdout))), LINE)
+			return
+		}
+	}
+	testing.expect(t, false, "the child wrote nothing within its deadlines")
+}
+
+// Each host ends a text at its first NUL, so a child would run with less than it
+// was given, or with another variable.
+@(test)
+subprocess_run_rejects_a_nul :: proc(t: ^testing.T) {
+	sync.mutex_guard(&subprocess_launching)
+	plain := shell("exit 0")
+	with_command, with_env, with_dir := shell("exit 0\x00 & exit 1"), plain, plain
+	with_env.env = {"LOKE_A=one\x00LOKE_B=two"}
+	with_dir.working_dir = "tests\x00/absent"
+	for child in ([]os.Process_Desc{with_command, with_env, with_dir}) {
+		_, _, _, err := subprocess.run(child, context.temp_allocator)
+		testing.expect_value(t, err, os.Error(os.General_Error.Invalid_Command))
+	}
 }
 
 // The deadline holds for a child that keeps writing, whose pipes may never be

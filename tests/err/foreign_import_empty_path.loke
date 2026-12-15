@@ -9,6 +9,10 @@ foreign import bare_system "system:";
 foreign import suffix_only "system:.LIB";
 foreign import escaped "\x73ystem:";
 
+// A NUL would end the linker's command line at the name.
+foreign import cut_library "system:kernel32\x00_ignored";
+foreign import cut_file "square\x00.obj";
+
 // A system library with or without its suffix names a library.
 foreign import kernel "system:kernel32";
 foreign import kernel_lib "system:kernel32.lib";

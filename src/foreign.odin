@@ -124,8 +124,13 @@ foreign_links_agree :: proc(c: ^Compiler, a, b: ^Symbol) -> bool {
 
 // design.md "Foreign system": a path names a library or a file. An empty one
 // names neither, and a block needs no import to name what the link already has.
+// No name holds a NUL, which would end the linker's command line there.
 check_foreign_import :: proc(k: ^Checker, imp: ^Item_Foreign_Import) {
 	if !imp.path_written {
+		return
+	}
+	if strings.index_byte(imp.path, 0) >= 0 {
+		errorf(k.c, imp.span, "L0756", "`%q` names no library or file: a name holds no NUL character", imp.path)
 		return
 	}
 	if library, is_system := system_library_name(imp.path); is_system {

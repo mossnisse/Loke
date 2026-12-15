@@ -11178,7 +11178,8 @@ takes one of three forms:
 - An absolute path names that file.
 
 An empty path, or `system:` with no library name such as `"system:"` or
-`"system:.lib"`, names nothing and is an error in every build mode.
+`"system:.lib"`, names nothing and is an error in every build mode, as is a path
+that holds a NUL character.
 A foreign import that should link nothing is left out: a foreign block's name
 labels its declarations without selecting a library, since every foreign
 import is linked into the whole program, so a block needs no foreign import

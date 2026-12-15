@@ -66,12 +66,14 @@ end :: proc(process: os.Process, job: win.HANDLE) {
 // reach every process it starts. It is created suspended and joins the job
 // before it runs, or a grandchild started at once could escape. A job that
 // cannot be made or joined, as where a parent job forbids it, leaves `job` nil
-// and the child alone to end. Only the stdio of `desc` that `run` uses is
+// and the child alone to end. Jobs nest, so a child gets one whether or not its
+// caller `ends_tree`. Only the stdio of `desc` that `run` uses is
 // read, its `stdin` and the `stdout` and `stderr` it passes.
 @(private)
 start :: proc(
 	desc: os.Process_Desc,
 	stdout, stderr: ^os.File,
+	ends_tree: bool,
 ) -> (
 	process: os.Process,
 	job: win.HANDLE,
@@ -229,7 +231,8 @@ command_line_of :: proc(command: []string) -> string {
 // `KEY=VALUE` entries as an environment block, each ended by a NUL and the
 // whole by another, in the temporary allocator. A later entry for a key
 // replaces an earlier one, as `os.process_start` treats them, and keys differ
-// only by more than case, as Windows reads them. A key may begin with `=`, as the per-drive directories Windows keeps do.
+// only by more than case, as Windows reads them. A key may begin with `=`, as
+// the per-drive directories Windows keeps do.
 @(private = "file")
 environment_block_of :: proc(environment: []string) -> string {
 	key_of :: proc(entry: string) -> string {
