@@ -1,0 +1,20 @@
+package main;
+
+// Collections that name directories inside the bundled `base` and `core`. The
+// packages there keep their own keys, so the compiler still supplies its
+// members, and the import through the other name is the same package.
+
+import "core:fmt";
+import "core:mem";
+import other "memory:.";
+
+main :: proc() {
+	first: mem.Allocator = other.default_allocator();
+	second: Allocator = first;
+	_ = second;
+	arena := mem.try_arena(mem.default_allocator());
+	switch (arena) {
+	case .ok(_): fmt.println("arena");
+	case .err:   fmt.println("no memory");
+	}
+}

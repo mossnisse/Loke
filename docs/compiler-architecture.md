@@ -1340,7 +1340,7 @@ be file-private. Paths below are relative to `src/`.
 | `tree.odin` | The packages a `/...` input names, and `-fmt`, `-migrate`, and `-api` over each. |
 | `overlays.odin`, `queries.odin`, `query_index.odin` | Unsaved sources, snapshot APIs, and the read-only query index. |
 | `incremental.odin` | Bounded package checkpoints, input validation, dependency-prefix replay, reclamation, and checking statistics. |
-| `stack.odin`, `stack_windows.odin`, `stack_linux.odin` | 64 MiB compiler stack: its size, and per host how it is reserved and how much is left. |
+| `stack.odin`, `stack_windows.odin`, `stack_linux.odin` | 64 MiB compiler stack: its size, and per host how it is reserved and how much is left. The parser's nesting limit and the evaluator's guard both follow what is left. |
 | `install.odin`, `packages.odin`, `paths.odin`, `project.odin`, `select.odin` | Installation-relative roots, `-collection` entries and `loke.project` dependencies, package loading/import graph, dependency order, path utilities, and `when` selection. |
 | `compiler.odin` | The `Compiler` record and the `Compilation_Settings` it shares with a session's configuration; destruction lives in `semantic.odin`. |
 | `source.odin` | Sources, spans, and diagnostics. |
@@ -2034,7 +2034,7 @@ The server never duplicates the front end: every result comes from the
 | `paths.odin` | `file:` URIs, path keys, UTF-8/UTF-16 positions, and a snapshot location as a protocol location and range. |
 
 A reader thread frames stdin into an inbox. The main thread runs checks, so it
-has the compiler's [stack reservation](#driver-and-phase-order). It applies
+has the compiler's [stack reservation](#driver-source-and-syntax). It applies
 every queued message in order, then waits for edits to pause briefly, then
 performs one step of `run_pending_work`. A `$/cancelRequest` cancels a request
 queued in the same batch or still waiting for a check. A running check is not

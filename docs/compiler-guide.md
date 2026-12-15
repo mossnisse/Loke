@@ -161,7 +161,9 @@ error: cannot build for `linux-amd64` on this windows-amd64 host: a build is onl
 On Linux an executable ignores `SIGPIPE`, so a write to a closed pipe is an
 error the program sees, as on Windows, and a program `lokec` starts, a test
 build or the layout probe, gets the stack limit `lokec` was started with,
-not the larger one it sets itself.
+not the larger one it sets itself. `lokec` asks for 64 MiB; under a hard limit
+(`ulimit -H -s`) below 32 MiB it accepts less deeply nested source, and `L0222`
+says what the limit is.
 
 The lldb formatters are a Python script the release ships, not part of a
 program: load them with `command script import <loke>/editors/lldb/loke.py`, or
@@ -302,6 +304,11 @@ lets source import `"vendor:package_name"`. Collection paths supplied on the
 command line are relative to the shell's working directory; relative imports
 in source, package and [foreign](design.md#foreign-system) imports alike, are
 resolved from the importing file's directory.
+
+A collection may name a directory inside another's. A package there is one
+package whichever prefix imports it, and diagnostics and documentation name it
+by `base:` or `core:` if its directory is under one of those roots, else by the
+collection with the innermost root.
 
 ## Projects
 

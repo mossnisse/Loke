@@ -280,6 +280,16 @@ checklist.
   mask or has another lane count, or whose two vectors differ, and a wrong number of arguments.
   The first wrote LLVM IR that read one value as two vector types, and the last read past the
   argument list.
+- A collection that names a directory inside `base` or `core`
+  ([Import collections](docs/compiler-guide.md#import-collections)) no longer breaks the package
+  there. `-collection extra=base/runtime` made every program `L0734`, and `extra=core/mem` every
+  one that imports `core:mem`, whether or not anything imported `extra:`: the package went by
+  the new name, under which the compiler supplies it nothing. A package under the `base` or
+  `core` root goes by that name, whatever other collection holds it.
+- Deeply nested source is `L0222` rather than a crash where the compiler has less than its 64 MiB
+  of stack, as on Linux under a low hard limit. The nesting limit is lower there, and the
+  diagnostic says so. Compile-time evaluation that recurses deeply on Linux is stopped with
+  `L0342` also where the C library cannot say how large the stack is, as without `/proc`.
 
 ## [0.11.0] - 2026-12-06
 

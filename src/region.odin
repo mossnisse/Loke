@@ -51,8 +51,8 @@ contribute_provider_types :: proc(k: ^Checker, pkg: ^Package) {
 	contribute_type(c, pkg, "Arena", arena)
 	contribute_type(c, pkg, "Scratch", scratch)
 	contribute_type(c, pkg, "Failure_Policy", policy)
-	contribute_symbol(c, pkg, "try_arena", provider_try_proc(k, arena, "try_arena", policy))
-	contribute_symbol(c, pkg, "try_scratch", provider_try_proc(k, scratch, "try_scratch", policy))
+	contribute_symbol(c, pkg, provider_try_proc(k, arena, "try_arena", policy))
+	contribute_symbol(c, pkg, provider_try_proc(k, scratch, "try_scratch", policy))
 	// The buffer is written into, so it is `[]mut u8`. `mem.Scratch` is always
 	// provider-backed.
 	buffer := slice_of(c, TYPE_U8, mutable = true)

@@ -509,26 +509,33 @@ resolve_import_path :: proc(c: ^Compiler, file: ^File, path: string) -> (dir: st
 
 // Directory-derived identity makes alternate import spellings deterministic
 // (design.md "Import statement"): the key spells the directory as it is stored,
-// whatever case an import wrote. The longest registered collection root wins,
-// for the root directory too, so `lokec core/strings -doc` checks
-// `core:strings` with what the compiler contributes to it. Of collections
-// sharing that root, `base` and `core` win, so another name for a bundled root
-// still reaches its contributed members; the rest go by name.
+// whatever case an import wrote. The root directory is keyed alike, so
+// `lokec core/strings -doc` checks `core:strings` with what the compiler
+// contributes to it. Of the collections holding the directory, `base` and `core`
+// win, so a collection that names a bundled root or a directory inside one takes
+// no package from the compiler, which finds its own by key (`stdlib.odin`). Then
+// the longest root wins, and the rest go by name.
 @(private = "file")
 package_key :: proc(c: ^Compiler, canonical: string) -> string {
-	// Only the winner's case is looked up and its key allocated, so a shorter
-	// root that matched first reads no directories and leaves no dead bytes in
-	// the semantic arena. The longer root leaves the shorter rest.
+	// Only the winner's case is looked up and its key allocated, so a collection
+	// that matched first reads no directories and leaves no dead bytes in the
+	// semantic arena. The longer root leaves the shorter rest.
 	best_name, best_root, best_rest, found := "", "", "", false
 	for name, collection in c.collections {
 		root := canonical_dir(collection)
 		rest, under := path_under(root, canonical)
-		if !under || found && len(rest) > len(best_rest) {
+		if !under {
 			continue
 		}
-		if found && len(rest) == len(best_rest) {
-			bundled, best_bundled := is_bundled_collection(name), is_bundled_collection(best_name)
-			if bundled != best_bundled ? best_bundled : best_name < name {
+		if found {
+			bundled := is_bundled_collection(name)
+			better: bool
+			switch {
+			case bundled != is_bundled_collection(best_name): better = bundled
+			case len(rest) != len(best_rest):                 better = len(rest) < len(best_rest)
+			case:                                             better = name < best_name
+			}
+			if !better {
 				continue
 			}
 		}

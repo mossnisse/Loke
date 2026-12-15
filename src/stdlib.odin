@@ -10,9 +10,10 @@
 // the compiler already owns is contributed here.
 package lokec
 
-// The import paths whose members the compiler contributes to. A package reached
-// by any other path is an ordinary user package, even if its directory is the
-// bundled one.
+// The keys of the packages whose members the compiler contributes to. The key
+// follows the directory, not the import's spelling (`package_key`): a bundled
+// package imported through another collection is still this one, and a directory
+// that replaces `core` gets the members under the same names.
 STD_RUNTIME :: "base:runtime"
 STD_MEM :: "core:mem"
 STD_UNSAFE :: "core:unsafe"
@@ -64,7 +65,7 @@ package_type_named :: proc(k: ^Checker, pkg: ^Package, name: string) -> (Type_Id
 // contributed name is reported as the ordinary redeclaration it is.
 contribute_standard_members :: proc(k: ^Checker, pkg: ^Package) {
 	c := k.c
-	pkg.contributions = make([dynamic]Identifier_Id, 0, 8, c.semantic_allocator)
+	pkg.contributions = make([dynamic]Identifier_Id, 0, 0, c.semantic_allocator)
 	switch pkg.key {
 	case STD_RUNTIME:
 		contribute_allocator_surface(c, pkg)
@@ -91,7 +92,7 @@ contribute_standard_members :: proc(k: ^Checker, pkg: ^Package) {
 		// `mem.default_allocator()` (design.md "Allocators") — the same symbol a
 		// public copy operation's generated default argument names, so an omitted
 		// allocator and a written call are one call through one provider.
-		contribute_symbol(c, pkg, "default_allocator", c.default_allocator_symbol)
+		contribute_symbol(c, pkg, c.default_allocator_symbol)
 		// Compiler-owned because the region lattice has to recognise them, not
 		// merely call them.
 		contribute_provider_types(k, pkg)
@@ -232,9 +233,7 @@ contribute_atomic_intrinsics :: proc(c: ^Compiler, pkg: ^Package) {
 
 @(private = "file")
 contribute_builtin :: proc(c: ^Compiler, pkg: ^Package, name: string, kind: Builtin_Kind, public := true) {
-	ident := intern_identifier(c, name)
-	append(&pkg.contributions, ident)
-	pkg.scope.names[ident] = new_builtin_symbol(c, name, kind, public)
+	bind_contribution(c, pkg, new_builtin_symbol(c, name, kind, public))
 }
 
 // A type the compiler owns, under this package's spelling for it. An unresolved
@@ -244,25 +243,30 @@ contribute_type :: proc(c: ^Compiler, pkg: ^Package, name: string, type: Type_Id
 	if type == INVALID_TYPE {
 		return
 	}
-	ident := intern_identifier(c, name)
-	append(&pkg.contributions, ident)
-	pkg.scope.names[ident] = new_symbol(c, Symbol {
-		name   = ident,
+	bind_contribution(c, pkg, new_symbol(c, Symbol {
+		name   = intern_identifier(c, name),
 		span   = NO_SPAN,
 		kind   = .Type,
 		type   = type,
 		public = true,
-	})
+	}))
 }
 
 // Binds an existing symbol, reached as `pkg.name`, so it must be public.
-contribute_symbol :: proc(c: ^Compiler, pkg: ^Package, name: string, symbol_id: Symbol_Id) {
+contribute_symbol :: proc(c: ^Compiler, pkg: ^Package, symbol_id: Symbol_Id) {
 	symbol := symbol_of(c, symbol_id)
 	if symbol == nil {
 		return
 	}
 	symbol.public = true
-	ident := intern_identifier(c, name)
-	append(&pkg.contributions, ident)
-	pkg.scope.names[ident] = symbol_id
+	bind_contribution(c, pkg, symbol_id)
+}
+
+// Under the symbol's own name, in the order contributed, which is the order a
+// name the source fails to declare is reported in.
+@(private = "file")
+bind_contribution :: proc(c: ^Compiler, pkg: ^Package, symbol_id: Symbol_Id) {
+	name := symbol_of(c, symbol_id).name
+	append(&pkg.contributions, name)
+	pkg.scope.names[name] = symbol_id
 }

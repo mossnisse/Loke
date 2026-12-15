@@ -20,8 +20,18 @@ import "core:strings"
 // through checking and emission, crashing near 6500 on `COMPILER_STACK`. A
 // 32 KB budget per level keeps a threefold margin and leaves room for
 // compile-time evaluation beneath the deepest expression.
+//
+// A thread may have less: a Linux hard limit caps the stack, and a host that
+// embeds the compiler may parse on a small one. `nest_limit` lowers the limit
+// only where half of `COMPILER_STACK` is not left, so that how deep the parser
+// was called never changes which programs an ordinary run accepts.
 @(private = "file")
 MAX_NEST :: COMPILER_STACK / (32 * 1024)
+
+@(private = "file")
+nest_limit :: proc() -> int {
+	return min(MAX_NEST, int(stack_remaining() / (16 * 1024)))
+}
 
 @(private = "file")
 Parser :: struct {
@@ -31,6 +41,7 @@ Parser :: struct {
 	index:          int,
 	last:           Token, // last token consumed; every node's span ends here
 	depth:          int,
+	max_depth:      int, // `nest_limit` where parsing began
 	// The deepest `depth` reached, which measures a finished subtree's height.
 	peak:           int,
 	depth_reported: bool,
@@ -77,6 +88,7 @@ parse :: proc(c: ^Compiler, file: u32, tokens: []Token, syntax_allocator := mem.
 		c         = c,
 		file      = file,
 		tokens    = tokens,
+		max_depth = nest_limit(),
 		allocator = allocator,
 		imports   = make([dynamic]^Item_Import, 0, 0, allocator),
 		earlier_spellings = make([dynamic]Earlier_Spelling, 0, 0, allocator),
@@ -373,12 +385,12 @@ deepen :: proc(p: ^Parser, by: int) {
 	p.peak = max(p.peak, p.depth)
 }
 
-// One level deeper, and whether that passes `MAX_NEST`. The caller undoes the
+// One level deeper, and whether that passes the limit. The caller undoes the
 // level with `defer p.depth -= 1`.
 @(private = "file")
 too_deep :: proc(p: ^Parser) -> bool {
 	deepen(p, 1)
-	return p.depth > MAX_NEST
+	return p.depth > p.max_depth
 }
 
 // How much deeper than its start the subtree `parse` built goes. Once that
@@ -405,8 +417,11 @@ depth_exceeded :: proc(p: ^Parser) -> Expr {
 			span_of(p, t),
 			"L0222",
 			"expression nests more than %d levels deep",
-			MAX_NEST,
+			p.max_depth,
 		)
+		if p.max_depth < MAX_NEST {
+			add_notef(p.c, NO_SPAN, "the limit is %d where the compiler has its full %d MiB of stack", MAX_NEST, COMPILER_STACK / (1024 * 1024))
+		}
 	}
 	p.suppress = true
 	return error_expr(p, span_of(p, t))
@@ -2346,7 +2361,7 @@ parse_binary :: proc(p: ^Parser, min_level: int) -> Expr {
 		if p.suppress {
 			return lhs
 		}
-		if p.depth > MAX_NEST {
+		if p.depth > p.max_depth {
 			return depth_exceeded(p)
 		}
 		spine += 1
@@ -2434,7 +2449,7 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 		if p.suppress {
 			return e
 		}
-		if p.depth > MAX_NEST {
+		if p.depth > p.max_depth {
 			depth_exceeded(p)
 			// Marked, so the statement recovers past the chain it stopped in.
 			if base := expr_base(e); base != nil {
@@ -3327,7 +3342,7 @@ parse_type_name :: proc(p: ^Parser) -> Expr {
 	defer p.depth -= spine
 	// An associated type is a member, so a reserved word may name it.
 	for at(p, .Period) && member_name_at(p, 1) {
-		if p.depth > MAX_NEST {
+		if p.depth > p.max_depth {
 			return depth_exceeded(p)
 		}
 		spine += 1

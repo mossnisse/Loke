@@ -1953,6 +1953,58 @@ parser_depth_is_bounded :: proc(t: ^testing.T) {
 	}
 }
 
+// Runs `body` with no more than `left` bytes of this thread's stack below it.
+@(private = "file")
+with_stack_left :: proc(t: ^testing.T, left: uintptr, body: proc(t: ^testing.T)) {
+	used: [64 * 1024]u8
+	if stack_remaining() > left {
+		with_stack_left(t, left, body)
+	} else {
+		body(t)
+	}
+	// Read after the call, so it is no tail call and the frame stays.
+	testing.expect(t, used[len(used) - 1] == 0)
+}
+
+// With less stack than the full limit needs, as under a Linux hard limit, the
+// limit is lower: what it accepts still compiles, and what it refuses is
+// reported rather than a dead process.
+@(test)
+the_nesting_limit_follows_the_stack_left :: proc(t: ^testing.T) {
+	with_stack_left(t, 8 * 1024 * 1024, proc(t: ^testing.T) {
+		nested :: proc(calls: int) -> string {
+			return strings.concatenate(
+				{
+					"package main;\nid :: proc(v: int) -> int { return v; }\nmain :: proc() { x := ",
+					strings.repeat("id(", calls, context.temp_allocator), "3",
+					strings.repeat(")", calls, context.temp_allocator), "; }\n",
+				},
+				context.temp_allocator,
+			)
+		}
+		// A call costs two levels, one for itself and one for its argument.
+		accepted: Checked
+		check_for_emission(&accepted, nested(240))
+		defer destroy_checked(&accepted)
+		if testing.expect_value(t, accepted.c.error_count, 0) {
+			finalize_semantics(&accepted.c)
+			_, emitted := emit_llvm_module(&accepted.c)
+			testing.expect(t, emitted, "nesting under the lowered limit did not emit")
+		}
+
+		refused := test_compiler(nested(1_000))
+		defer destroy_compilation(&refused)
+		tokens := lex(&refused, 0)
+		defer delete(tokens)
+		f := parse(&refused, 0, tokens)
+		defer destroy_ast(&f)
+		if testing.expect_value(t, len(refused.diagnostics), 1) {
+			testing.expect_value(t, refused.diagnostics[0].code, "L0222")
+			testing.expect_value(t, len(refused.diagnostics[0].notes), 1)
+		}
+	})
+}
+
 // A postfix and a binary operator each add one level to the spine they extend,
 // so on the same operand both reach the nesting limit at the same length. A
 // postfix chain counted one level past its last node, which left a binary

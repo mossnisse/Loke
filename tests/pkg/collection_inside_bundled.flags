@@ -1,0 +1,4 @@
+-collection
+runtime=base/runtime
+-collection
+memory=core/mem
