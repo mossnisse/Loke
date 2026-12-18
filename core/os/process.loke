@@ -16,25 +16,82 @@ import "core:mem";
 import "core:strings";
 import "core:unsafe";
 
-// Windows calls kernel32 in UTF-16, and Linux glibc in UTF-8.
-when (LOKE_OS == .Windows) {
-
 /**
 	The value of `name`, or `.none` when it is not set at all. `Option` is what
 	separates a missing variable from one whose value is the empty string; the
-	owning result uses the supplied allocator.
+	owning result uses the supplied allocator. A value another thread changes or
+	removes during the call reads as one of the states it passed through.
 
 	A name or value that is not valid Unicode is `Invalid_Data`: the library's
 	contract is UTF-8, and a native string that cannot be represented is reported
 	rather than silently changed.
-	All environment operations reject an empty name, `=`, or U+0000 before the
-	platform call.
+	All three environment operations reject a name that is empty or holds `=` or
+	U+0000 as `Invalid_Data`, before the platform call.
 */
-// standard-library "`core:os` additions".
 get_environment :: proc(
 	name: string_view, allocator: Allocator = mem.default_allocator(),
 ) -> Result(Option(string), io.Error) {
-	encoded := wide_environment_name(name) or_return;
+	check_environment_name(name) or_return;
+	return get_environment_native(name, allocator);
+}
+
+/**
+	Sets `name` to `value` in this process's environment. A variable set to the
+	empty string is present and empty: a later `get_environment` answers
+	`.some("")`, not `.none`. A value holding U+0000 is `Invalid_Data`.
+*/
+set_environment :: proc(name: string_view, value: string_view) -> Status(io.Error) {
+	check_environment_name(name) or_return;
+	return set_environment_native(name, value);
+}
+
+/// Removes `name` from this process's environment.
+unset_environment :: proc(name: string_view) -> Status(io.Error) {
+	check_environment_name(name) or_return;
+	return unset_environment_native(name);
+}
+
+@(private)
+check_environment_name :: proc(name: string_view) -> Status(io.Error) {
+	if (name.len() == 0) { return .err(io.make_error(.Invalid_Data, .Environment)); }
+	foreach (byte in name.bytes()) {
+		if (byte == 0 || byte == u8('=')) {
+			return .err(io.make_error(.Invalid_Data, .Environment));
+		}
+	}
+}
+
+/// The absolute path of the process's working directory. The owning result
+/// uses the supplied allocator.
+working_directory :: proc(
+	allocator: Allocator = mem.default_allocator(),
+) -> Result(string, io.Error) {
+	return working_directory_native(allocator);
+}
+
+/**
+	Changes the process's working directory. A path naming an existing file is
+	`Invalid_Path`, keeping the native error number, and a path holding U+0000 is
+	`Invalid_Data`.
+*/
+set_working_directory :: proc(path: string_view) -> Status(io.Error) {
+	return set_working_directory_native(path);
+}
+
+/// The absolute path of the running executable. The owning result uses the
+/// supplied allocator.
+executable_path :: proc(
+	allocator: Allocator = mem.default_allocator(),
+) -> Result(string, io.Error) {
+	return executable_path_native(allocator);
+}
+
+// Windows calls kernel32 in UTF-16, and Linux glibc in UTF-8.
+when (LOKE_OS == .Windows) {
+
+@(private)
+get_environment_native :: proc(name: string_view, allocator: Allocator) -> Result(Option(string), io.Error) {
+	encoded := wide(name, .Environment) or_return;
 
 	// A short value fits the stack buffer, which needs no size query. A call too
 	// small for the value answers the length *including* the terminator; one that
@@ -66,31 +123,28 @@ get_environment :: proc(
 	}
 }
 
-/**
-	A variable set to the empty string is present and empty: a later
-	`get_environment` answers `.some("")`, not `.none`.
-*/
-set_environment :: proc(name: string_view, value: string_view) -> Status(io.Error) {
-	encoded_name := wide_environment_name(name) or_return;
+@(private)
+set_environment_native :: proc(name: string_view, value: string_view) -> Status(io.Error) {
+	encoded_name := wide(name, .Environment) or_return;
 	encoded_value := wide(value, .Environment) or_return;
 	if (rt_set_environment(unsafe.raw_data(encoded_name), unsafe.raw_data(encoded_value)) == 0) {
 		return .err(from_last_error(.Environment));
 	}
 }
 
-unset_environment :: proc(name: string_view) -> Status(io.Error) {
-	encoded := wide_environment_name(name) or_return;
+@(private)
+unset_environment_native :: proc(name: string_view) -> Status(io.Error) {
+	encoded := wide(name, .Environment) or_return;
 	// A null value removes the variable.
 	if (rt_set_environment(unsafe.raw_data(encoded), nil) == 0) {
 		return .err(from_last_error(.Environment));
 	}
 }
 
-working_directory :: proc(
-	allocator: Allocator = mem.default_allocator(),
-) -> Result(string, io.Error) {
-	// The same grow and retry as `get_environment`: another thread can change the
-	// directory between calls.
+@(private)
+working_directory_native :: proc(allocator: Allocator) -> Result(string, io.Error) {
+	// The same grow and retry as `get_environment_native`: another thread can
+	// change the directory between calls.
 	small: [260]u16 = {};
 	heap: [dynamic]u16 = {};
 	units := small[mut :];
@@ -107,16 +161,16 @@ working_directory :: proc(
 	}
 }
 
-set_working_directory :: proc(path: string_view) -> Status(io.Error) {
+@(private)
+set_working_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	encoded := wide(path, .Working_Directory) or_return;
 	if (rt_set_directory(unsafe.raw_data(encoded)) == 0) {
 		return .err(from_last_error(.Working_Directory));
 	}
 }
 
-executable_path :: proc(
-	allocator: Allocator = mem.default_allocator(),
-) -> Result(string, io.Error) {
+@(private)
+executable_path_native :: proc(allocator: Allocator) -> Result(string, io.Error) {
 	// `GetModuleFileNameW` has no size query: it fills whatever it is given and
 	// says so, which is indistinguishable from "it exactly fitted". Growing until
 	// the answer is shorter than the buffer is the documented way to be sure.
@@ -164,13 +218,6 @@ from_last_error :: proc(operation: io.Operation) -> io.Error {
 	return io.from_native_code(rt_last_error(), operation);
 }
 
-// A validated environment variable name, encoded for the platform call.
-@(private)
-wide_environment_name :: proc(name: string_view) -> Result([dynamic]u16, io.Error) {
-	check_environment_name(name) or_return;
-	return wide(name, .Environment);
-}
-
 @(private)
 wide :: proc(text: string_view, operation: io.Operation) -> Result([dynamic]u16, io.Error) {
 	switch (utf16.encode(text, mem.default_allocator())) {
@@ -209,11 +256,9 @@ from_wide :: proc(
 
 } else {
 
-/// The value of `name`, or `.none` when it is not set at all.
-get_environment :: proc(
-	name: string_view, allocator: Allocator = mem.default_allocator(),
-) -> Result(Option(string), io.Error) {
-	encoded := c_environment_name(name) or_return;
+@(private)
+get_environment_native :: proc(name: string_view, allocator: Allocator) -> Result(Option(string), io.Error) {
+	encoded := c_text(name, .Environment) or_return;
 	// The value stays in glibc's environment, which a change may free, so it is
 	// copied before the lock is released.
 	rt_environment_lock(0);
@@ -224,9 +269,9 @@ get_environment :: proc(
 	}
 }
 
-/// A variable set to the empty string is present and empty.
-set_environment :: proc(name: string_view, value: string_view) -> Status(io.Error) {
-	encoded_name := c_environment_name(name) or_return;
+@(private)
+set_environment_native :: proc(name: string_view, value: string_view) -> Status(io.Error) {
+	encoded_name := c_text(name, .Environment) or_return;
 	encoded_value := c_text(value, .Environment) or_return;
 	rt_environment_lock(1);
 	defer rt_environment_unlock();
@@ -235,8 +280,9 @@ set_environment :: proc(name: string_view, value: string_view) -> Status(io.Erro
 	}
 }
 
-unset_environment :: proc(name: string_view) -> Status(io.Error) {
-	encoded := c_environment_name(name) or_return;
+@(private)
+unset_environment_native :: proc(name: string_view) -> Status(io.Error) {
+	encoded := c_text(name, .Environment) or_return;
 	rt_environment_lock(1);
 	defer rt_environment_unlock();
 	if (rt_unsetenv(encoded.view()) != 0) {
@@ -244,9 +290,8 @@ unset_environment :: proc(name: string_view) -> Status(io.Error) {
 	}
 }
 
-working_directory :: proc(
-	allocator: Allocator = mem.default_allocator(),
-) -> Result(string, io.Error) {
+@(private)
+working_directory_native :: proc(allocator: Allocator) -> Result(string, io.Error) {
 	// `getcwd` fails with `ERANGE` when the buffer is too small, and another
 	// thread can change the directory between calls, so grow and retry.
 	small: [256]u8 = {};
@@ -263,16 +308,16 @@ working_directory :: proc(
 	}
 }
 
-set_working_directory :: proc(path: string_view) -> Status(io.Error) {
+@(private)
+set_working_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	encoded := c_text(path, .Working_Directory) or_return;
 	if (rt_chdir(encoded.view()) != 0) {
 		return .err(errno_error(.Working_Directory));
 	}
 }
 
-executable_path :: proc(
-	allocator: Allocator = mem.default_allocator(),
-) -> Result(string, io.Error) {
+@(private)
+executable_path_native :: proc(allocator: Allocator) -> Result(string, io.Error) {
 	// `readlink` fills whatever it is given and does not terminate it, so, as
 	// with `GetModuleFileNameW`, only an answer shorter than the buffer is
 	// known to be whole.
@@ -339,12 +384,6 @@ errno_error :: proc(operation: io.Operation) -> io.Error {
 	return io.from_native_code(u32(rt_errno()^), operation);
 }
 
-@(private)
-c_environment_name :: proc(name: string_view) -> Result(cstrings.C_String, io.Error) {
-	check_environment_name(name) or_return;
-	return c_text(name, .Environment);
-}
-
 // A zero-terminated copy for a C call. A zero inside the text would end it
 // early, so it is invalid data, as it is on Windows.
 @(private)
@@ -383,16 +422,4 @@ copy_utf8 :: proc(bytes: []u8, allocator: Allocator, operation: io.Operation) ->
 	return strings.try_copy(text, allocator) or_return io.from_allocator_error(operation);
 }
 
-}
-
-// All environment operations reject an empty name, `=`, or U+0000 before the
-// platform call.
-@(private)
-check_environment_name :: proc(name: string_view) -> Status(io.Error) {
-	if (name.len() == 0) { return .err(io.make_error(.Invalid_Data, .Environment)); }
-	foreach (byte in name.bytes()) {
-		if (byte == 0 || byte == u8('=')) {
-			return .err(io.make_error(.Invalid_Data, .Environment));
-		}
-	}
 }

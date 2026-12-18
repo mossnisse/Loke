@@ -64,61 +64,54 @@ view_at :: proc(index: int) -> string_view ---;
 */
 exit :: proc(status: i32) -> ! ---;
 
-when (LOKE_OS == .Windows) {
-
 /*
 	The value of `name`, or `.none` when it is not set at all. `Option` is what
 	separates a missing variable from one whose value is the empty string; the
-	owning result uses the supplied allocator.
+	owning result uses the supplied allocator. A value another thread changes or
+	removes during the call reads as one of the states it passed through.
 
 	A name or value that is not valid Unicode is `Invalid_Data`: the library's
 	contract is UTF-8, and a native string that cannot be represented is reported
 	rather than silently changed.
-	All environment operations reject an empty name, `=`, or U+0000 before the
-	platform call.
+	All three environment operations reject a name that is empty or holds `=` or
+	U+0000 as `Invalid_Data`, before the platform call.
 */
+// inferred: result is backed by `allocator`
 get_environment :: proc(
 	name: string_view, allocator: Allocator = mem.default_allocator(),
 ) -> Result(Option(string), io.Error) ---;
 
 /*
-	A variable set to the empty string is present and empty: a later
-	`get_environment` answers `.some("")`, not `.none`.
+	Sets `name` to `value` in this process's environment. A variable set to the
+	empty string is present and empty: a later `get_environment` answers
+	`.some("")`, not `.none`. A value holding U+0000 is `Invalid_Data`.
 */
 set_environment :: proc(name: string_view, value: string_view) -> Status(io.Error) ---;
 
+// Removes `name` from this process's environment.
 unset_environment :: proc(name: string_view) -> Status(io.Error) ---;
 
+/*
+	The absolute path of the process's working directory. The owning result
+	uses the supplied allocator.
+*/
+// inferred: result is backed by `allocator`
 working_directory :: proc(
 	allocator: Allocator = mem.default_allocator(),
 ) -> Result(string, io.Error) ---;
 
+/*
+	Changes the process's working directory. A path naming an existing file is
+	`Invalid_Path`, keeping the native error number, and a path holding U+0000 is
+	`Invalid_Data`.
+*/
 set_working_directory :: proc(path: string_view) -> Status(io.Error) ---;
 
+/*
+	The absolute path of the running executable. The owning result uses the
+	supplied allocator.
+*/
+// inferred: result is backed by `allocator`
 executable_path :: proc(
 	allocator: Allocator = mem.default_allocator(),
 ) -> Result(string, io.Error) ---;
-
-} else {
-
-// The value of `name`, or `.none` when it is not set at all.
-get_environment :: proc(
-	name: string_view, allocator: Allocator = mem.default_allocator(),
-) -> Result(Option(string), io.Error) ---;
-
-// A variable set to the empty string is present and empty.
-set_environment :: proc(name: string_view, value: string_view) -> Status(io.Error) ---;
-
-unset_environment :: proc(name: string_view) -> Status(io.Error) ---;
-
-working_directory :: proc(
-	allocator: Allocator = mem.default_allocator(),
-) -> Result(string, io.Error) ---;
-
-set_working_directory :: proc(path: string_view) -> Status(io.Error) ---;
-
-executable_path :: proc(
-	allocator: Allocator = mem.default_allocator(),
-) -> Result(string, io.Error) ---;
-
-}

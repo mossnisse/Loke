@@ -306,6 +306,24 @@ Handles :: struct {
 }
 
 @(private)
+open_standard :: proc(command: Command, handles: inout Handles) -> Status(io.Error) {
+	modes := [3]Stdio{command.stdin, command.stdout, command.stderr};
+	foreach (mode, index in modes[:].indexed()) {
+		opened := standard_handle(mode, index) or_return;
+		handles.child[index] = opened[0];
+		handles.parent[index] = opened[1];
+	}
+}
+
+// The `Child` takes the parent ends, so the spawner's deferred `close_all`
+// leaves them alone.
+@(private)
+adopt :: proc(handles: inout Handles, process: Handle, id: u32) -> Child {
+	parent := exchange(inout handles.parent, {});
+	return Child{Pipe{parent[0], true}, Pipe{parent[1], false}, Pipe{parent[2], false}, process, id, .none};
+}
+
+@(private)
 close_all :: proc(handles: Handles) {
 	foreach (handle in handles.child) {
 		if (handle != NO_HANDLE) { close_handle(handle); }
@@ -467,18 +485,10 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	}
 
 	handles: Handles = {};
-	// Reads `handles` at scope exit, when the parent ends a `Child` took are
-	// cleared: everything else opened here is closed on every path.
+	// Reads `handles` at scope exit, when `adopt` has cleared the parent ends the
+	// `Child` took: everything else opened here is closed on every path.
 	defer close_all(handles);
-	modes := [3]Stdio{command.stdin, command.stdout, command.stderr};
-	foreach (mode, index in modes[:].indexed()) {
-		switch (standard_handle(mode, index)) {
-		case .ok(opened):
-			handles.child[index] = opened[0];
-			handles.parent[index] = opened[1];
-		case .err(error): return .err(error);
-		}
-	}
+	open_standard(command, inout handles) or_return;
 
 	// The child inherits exactly the handles in this list, whatever else the
 	// parent has marked inheritable.
@@ -524,16 +534,7 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 		return .err(from_last_error(.Spawn));
 	}
 	close_handle(information.thread);
-	child := Child{
-		Pipe{handles.parent[0], true},
-		Pipe{handles.parent[1], false},
-		Pipe{handles.parent[2], false},
-		information.process,
-		information.id,
-		.none,
-	};
-	handles.parent = {};
-	return move(child);
+	return adopt(inout handles, information.process, information.id);
 }
 
 // The program as the child's first argument, then each argument, quoted so
@@ -905,15 +906,7 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	// As on Windows: everything opened here but what the `Child` takes is closed
 	// on every path.
 	defer close_all(handles);
-	modes := [3]Stdio{command.stdin, command.stdout, command.stderr};
-	foreach (mode, index in modes[:].indexed()) {
-		switch (standard_handle(mode, index)) {
-		case .ok(opened):
-			handles.child[index] = opened[0];
-			handles.parent[index] = opened[1];
-		case .err(error): return .err(error);
-		}
-	}
+	open_standard(command, inout handles) or_return;
 	report := open_pipe() or_return;
 	defer { if (report[0] != NO_HANDLE) { close_handle(report[0]); } }
 	defer { if (report[1] != NO_HANDLE) { close_handle(report[1]); } }
@@ -944,16 +937,7 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 		_ = wait_native(Handle(id));
 		return .err(io.from_native_code(u32(code), .Spawn));
 	}
-	child := Child{
-		Pipe{handles.parent[0], true},
-		Pipe{handles.parent[1], false},
-		Pipe{handles.parent[2], false},
-		Handle(id),
-		u32(id),
-		.none,
-	};
-	handles.parent = {};
-	return move(child);
+	return adopt(inout handles, Handle(id), u32(id));
 }
 
 // A relative program is relative to the parent's working directory, which the
