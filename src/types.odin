@@ -164,7 +164,7 @@ pointer_to_element :: proc(c: ^Compiler, type: Type_Id) -> Type_Id {
 // Integer-like for the purposes of arithmetic: an enum is deliberately absent
 // (design.md "Arithmetic operators").
 type_is_numeric :: proc(c: ^Compiler, id: Type_Id) -> bool {
-	return type_is_integer(c, id) || type_is_float(c, id) || type_is_rune(c, id)
+	return underlying_kind(c, id) in Type_Kinds{.Int, .Untyped_Int, .Float, .Untyped_Float, .Rune, .Untyped_Rune}
 }
 
 type_is_aggregate :: proc(c: ^Compiler, id: Type_Id) -> bool {
@@ -709,7 +709,9 @@ write_proc_type_name :: proc(w: ^Type_Name_Writer, info: ^Type_Info) {
 		}
 		write_type_name(w, info.result)
 	}
-	if sym := symbol_of(c, info.proc_contract); sym != nil && type_name_open(w) {
-		fmt.sbprintf(&w.b, " [result contract: %s]", identifier_text(c, sym.name))
+	if sym := symbol_of(c, info.proc_contract); sym != nil {
+		type_name_text(w, " [result contract: ")
+		type_name_text(w, identifier_text(c, sym.name))
+		type_name_text(w, "]")
 	}
 }

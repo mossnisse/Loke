@@ -1,0 +1,42 @@
+package main; import "core:fmt";
+
+// design.md "SIMD vectors", "Unions": a union's storage is aligned for its
+// payload wherever the union is kept. A switch's copy of its subject was not:
+// the module named no data layout, so the copy was aligned as LLVM's default
+// aligns the storage's `i128` head, and the vector was loaded from it as if
+// aligned to 16.
+
+U :: union { lanes: Simd(i32, 4), values: [4]i32 }
+Held :: struct { tag: u8, u: U }
+
+X :: U.lanes({1, 2, 3, 4});
+
+make :: proc(base: i32) -> U { return .lanes({base, base + 1, base + 2, base + 3}); }
+hold :: proc(base: i32) -> Held { return {tag = 7, u = make(base)}; }
+
+show :: proc(u: U) {
+	switch (u) {
+	case .lanes(l): fmt.println("lanes", l, l + l);
+	case .values(v): fmt.println("values", v);
+	}
+}
+
+main :: proc() {
+	switch (make(1)) {
+	case .lanes(l): fmt.println("call", l);
+	case .values(v): fmt.println("values", v);
+	}
+	switch (X) {
+	case .lanes(l): fmt.println("constant", l);
+	case .values(v): fmt.println("values", v);
+	}
+	switch (hold(5).u) {
+	case .lanes(l): fmt.println("field", l);
+	case .values(v): fmt.println("values", v);
+	}
+	b: u8 = 1;
+	local := make(10);
+	show(local);
+	show(.values({9, 8, 7, 6}));
+	fmt.println(b, make(20).as(.lanes), hold(30).tag);
+}

@@ -27,19 +27,20 @@ tree_root :: proc(input: string) -> (string, bool) {
 }
 
 // compiler-guide.md "Trees": the packages of the tree at `root`, in temporary
-// storage, and whether every directory could be read. None, after saying why,
-// when `root` is no directory or holds no package.
-tree_packages :: proc(root: string) -> (packages: []string, readable: bool) {
+// storage, and the status the walk leaves an action that takes each in turn: 1,
+// after saying why, when `root` is no directory, holds no package, or has a
+// directory below it that could not be read.
+tree_packages :: proc(root: string) -> (packages: []string, code: int) {
 	if !os.is_dir(root) {
 		fmt.eprintfln("error: `%s` is not a directory", root)
-		return nil, false
+		return nil, 1
 	}
 	found := make([dynamic]string, context.temp_allocator)
-	readable = collect_tree_packages(root, &found)
+	readable := collect_tree_packages(root, &found)
 	if len(found) == 0 && readable {
 		fmt.eprintfln("error: no package in `%s` or below it", root)
 	}
-	return found[:], readable
+	return found[:], len(found) > 0 && readable ? 0 : 1
 }
 
 // `dir` when it directly holds a `.loke` file, then the packages below it, a
@@ -54,19 +55,25 @@ collect_tree_packages :: proc(dir: string, packages: ^[dynamic]string) -> bool {
 		fmt.eprintfln("error: cannot read `%s`: %v", display_path(dir), err)
 		return false
 	}
-	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
+	// Only the directories to enter are put in order: a file says no more than
+	// that `dir` is a package.
+	children := make([dynamic]string, context.temp_allocator)
+	is_package := false
 	for entry in entries {
-		if is_source_file(entry) {
-			append(packages, dir)
-			break
+		if entry.type != .Directory {
+			is_package ||= is_source_file(entry)
+		} else if !strings.has_prefix(entry.name, ".") && !strings.has_prefix(entry.name, "_") {
+			append(&children, entry.name)
 		}
 	}
+	if is_package {
+		append(packages, dir)
+	}
+	slice.sort(children[:])
 	readable := true
-	for entry in entries {
-		if entry.type == .Directory && !strings.has_prefix(entry.name, ".") && !strings.has_prefix(entry.name, "_") {
-			below, _ := filepath.join({dir, entry.name}, context.temp_allocator)
-			readable = collect_tree_packages(below, packages) && readable
-		}
+	for name in children {
+		below, _ := filepath.join({dir, name}, context.temp_allocator)
+		readable = collect_tree_packages(below, packages) && readable
 	}
 	return readable
 }
@@ -80,9 +87,9 @@ rewrite_tree :: proc(
 	check: bool,
 	rewrite: proc(c: ^Compiler, input: string, check: bool) -> int,
 ) -> int {
-	packages, readable := tree_packages(root)
+	packages, code := tree_packages(root)
 	if len(packages) == 0 {
-		return 1
+		return code
 	}
 	s: Compilation_Session
 	defer destroy_session(&s)
@@ -91,7 +98,6 @@ rewrite_tree :: proc(
 		report(c)
 		return 1
 	}
-	code := 0 if readable else 1
 	for dir in packages {
 		code = max(code, rewrite(c, dir, check))
 	}
@@ -104,11 +110,7 @@ rewrite_tree :: proc(
 // writes or compares only its own interface file: the tree names the packages,
 // and one that several import is then listed once.
 write_tree_interfaces :: proc(root: string, config: Compilation_Config, check: bool) -> int {
-	packages, readable := tree_packages(root)
-	if len(packages) == 0 {
-		return 1
-	}
-	code := 0 if readable else 1
+	packages, code := tree_packages(root)
 	for dir in packages {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		s: Compilation_Session

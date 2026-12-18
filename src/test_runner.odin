@@ -64,9 +64,9 @@ print_indented :: proc(text: string) {
 // `root`.
 test_tree :: proc(root: string, config: Compilation_Config, emission: Emission_Options, run: bool) -> int {
 	// The packages and `parent` outlive each package's temporary guard below.
-	packages, readable := tree_packages(root)
+	packages, code := tree_packages(root)
 	if len(packages) == 0 {
-		return 1
+		return code
 	}
 	output := emission.output
 	parent := ""
@@ -79,7 +79,6 @@ test_tree :: proc(root: string, config: Compilation_Config, emission: Emission_O
 		parent = path_dir(absolute, context.temp_allocator)
 	}
 
-	code := 0 if readable else 1
 	tested, not_built, passed, failed := 0, 0, 0, 0
 	for dir in packages {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()

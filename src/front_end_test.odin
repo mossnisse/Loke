@@ -9,6 +9,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "core:unicode/utf8"
 
 // A name's text may be temporary: a name outlives whatever buffer spelled it.
 @(test)
@@ -1063,6 +1064,52 @@ tree_walk_reports_an_unreadable_directory :: proc(t: ^testing.T) {
 	packages := make([dynamic]string, context.temp_allocator)
 	testing.expect(t, !collect_tree_packages("tests/no such directory", &packages), "an unreadable directory was read")
 	testing.expectf(t, len(packages) == 0, "an unreadable directory gave %v", packages[:])
+}
+
+// compiler-guide.md "Trees": the status every action over a tree starts from is
+// the walk's, 1 where it found nothing to take in turn.
+@(test)
+tree_packages_give_the_status_of_the_walk :: proc(t: ^testing.T) {
+	packages, code := tree_packages("tests/test_tree")
+	testing.expectf(t, code == 0 && len(packages) > 1, "a readable tree gave %d and %v", code, packages)
+	packages, code = tree_packages("tests/no such directory")
+	testing.expectf(t, code == 1 && len(packages) == 0, "a missing root gave %d and %v", code, packages)
+
+	root := fmt.tprintf("loke-tree-test-%d", os.get_pid())
+	_ = remove_tree(root)
+	defer remove_tree(root)
+	// Neither a set-aside directory nor one with no source below it is a package.
+	made := os.make_directory_all(join_path({root, "_aside"}, context.temp_allocator)) == nil &&
+		os.make_directory_all(join_path({root, "empty"}, context.temp_allocator)) == nil &&
+		os.write_entire_file(join_path({root, "_aside", "a.loke"}, context.temp_allocator), "package a;") == nil
+	if !testing.expect(t, made, "cannot make the empty tree") { return }
+	packages, code = tree_packages(root)
+	testing.expectf(t, code == 1 && len(packages) == 0, "a tree without a package gave %d and %v", code, packages)
+}
+
+// standard-library.md "Printed forms": the name of a result contract is cut as
+// any other part of a long name is, on a character's boundary.
+@(test)
+long_result_contract_ends_a_type_name_at_the_limit :: proc(t: ^testing.T) {
+	c: Compiler
+	defer destroy_compilation(&c)
+	init_semantic_stores(&c)
+	PREFIX :: "proc() [result contract: "
+	// A two-byte character whose second byte is the first past the limit.
+	name := strings.concatenate(
+		{strings.repeat("a", TYPE_NAME_LIMIT - 1 - len(PREFIX), context.temp_allocator), "\u00e9", strings.repeat("b", 900, context.temp_allocator)},
+		context.temp_allocator,
+	)
+	contract := new_symbol(&c, Symbol{name = intern_identifier(&c, name), kind = .Proc})
+	printed := type_name(&c, new_type(&c, Type_Info{kind = .Proc, proc_contract = contract}))
+	testing.expectf(
+		t, len(printed) == TYPE_NAME_LIMIT - 1 + len("...") && strings.has_suffix(printed, "a...") && utf8.valid_string(printed),
+		"a long contract name printed %d bytes ending %q", len(printed), printed[max(0, len(printed) - 8):],
+	)
+	// One that fits keeps its closing bracket.
+	short := new_symbol(&c, Symbol{name = intern_identifier(&c, "keeps"), kind = .Proc})
+	printed = type_name(&c, new_type(&c, Type_Info{kind = .Proc, proc_contract = short}))
+	testing.expect_value(t, printed, PREFIX + "keeps]")
 }
 
 // The two properties the cross-volume package key leans on: one directory's

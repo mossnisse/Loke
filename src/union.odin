@@ -682,10 +682,7 @@ check_union_as :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, subject:
 		return
 	}
 	index := variant.variant_index
-	payload := union_variant_payload(k.c, subject, index)
-	if payload == TYPE_VOID {
-		payload = k.c.unit_type
-	}
+	payload := payload_value_type(k.c, union_variant_payload(k.c, subject, index))
 	if type_clone_disabled(k.c, payload) {
 		errorf(
 			k.c, v.span, "L0503",

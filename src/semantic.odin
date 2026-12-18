@@ -3,6 +3,7 @@
 // backend-specific state.
 package lokec
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
@@ -1675,9 +1676,11 @@ anon_record_display :: proc(c: ^Compiler, fields: []Anon_Member) -> string {
 // is built from the structural sort key rather than the display name, so two
 // packages' unrelated `Token` types cannot collide in a generated symbol merely
 // because both print as `Token`. The backend writes the label at each mention
-// of the type, so a long list of members is bounded as a long key is.
+// of the type, so a long list of members is bounded as a long key is. Only the
+// label outlives the call: the members' keys are temporary.
 @(private = "file")
 anon_label :: proc(c: ^Compiler, prefix: string, members: []Anon_Member) -> string {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	b := strings.builder_make(context.temp_allocator)
 	for member in members {
 		key := member.type == TYPE_VOID ? "void" : typeid_sort_key(c, member.type)
@@ -1685,7 +1688,7 @@ anon_label :: proc(c: ^Compiler, prefix: string, members: []Anon_Member) -> stri
 	}
 	members_key := strings.to_string(b)
 	if len(members_key) > SORT_KEY_LIMIT {
-		members_key = fmt.tprintf(".%s", bounded_sort_key(members_key, context.temp_allocator))
+		members_key = fmt.tprintf(".%s", bounded_sort_key(members_key))
 	}
 	return strings.concatenate({prefix, members_key}, c.semantic_allocator)
 }

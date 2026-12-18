@@ -9,7 +9,6 @@ package lokec
 import "base:runtime"
 import "core:fmt"
 import "core:hash"
-import "core:mem"
 import "core:slice"
 import "core:strings"
 
@@ -78,12 +77,9 @@ request_typeid :: proc(c: ^Compiler, type: Type_Id) {
 	append(&c.typeid_order, type)
 }
 
-// The keys made so far, and where new ones are made.
+// The keys made so far, which are in temporary storage as the memo is.
 @(private = "file")
-Sort_Keys :: struct {
-	memo:      map[Type_Id]string,
-	allocator: mem.Allocator,
-}
+Sort_Keys :: map[Type_Id]string
 
 @(private = "file")
 Ranked_Type :: struct {
@@ -109,7 +105,7 @@ freeze_typeids :: proc(c: ^Compiler) {
 	// Every type is finished and the check was clean, so one memo can serve all
 	// of them: no key holds the cycle sentinel. The keys are needed only to sort.
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	keys := Sort_Keys{memo = make(map[Type_Id]string, context.temp_allocator), allocator = context.temp_allocator}
+	keys := make(Sort_Keys, context.temp_allocator)
 	// Sorting key-and-type pairs keeps the comparison non-capturing, which is what
 	// `slice.stable_sort_by` needs; the sort is stable so equal keys keep request order.
 	sorted := make([]Ranked_Type, len(c.typeid_order), context.temp_allocator)
@@ -128,9 +124,6 @@ freeze_typeids :: proc(c: ^Compiler) {
 // an iterator, not its shape.
 type_info_relations :: proc(c: ^Compiler, type: Type_Id) -> (element, key: Type_Id, count: u64) {
 	info := type_of(c, type)
-	if info != nil && info.kind != .Distinct {
-		info = underlying_info(c, type)
-	}
 	if info == nil || info.kind == .Struct {
 		return INVALID_TYPE, INVALID_TYPE, 0
 	}
@@ -156,8 +149,8 @@ request_referenced_typeids :: proc(c: ^Compiler, type: Type_Id) {
 	consider(c, element)
 	consider(c, key)
 	// A `distinct` type's parts are reached through the type it is declared over.
-	if under := underlying_info(c, type); c.format_requested && under != nil && type_kind(c, type) != .Distinct {
-		for component in type_components(c, under) {
+	if info := type_of(c, type); c.format_requested && info != nil && info.kind != .Distinct {
+		for component in type_components(c, info) {
 			consider(c, component)
 		}
 	}
@@ -166,7 +159,7 @@ request_referenced_typeids :: proc(c: ^Compiler, type: Type_Id) {
 // A symbol's package-qualified identity. A bare identifier is not one: two
 // packages may both declare `Token`.
 @(private = "file")
-symbol_key :: proc(c: ^Compiler, id: Symbol_Id, allocator: mem.Allocator) -> string {
+symbol_key :: proc(c: ^Compiler, id: Symbol_Id) -> string {
 	sym := symbol_of(c, id)
 	if sym == nil {
 		return "<none>"
@@ -175,7 +168,7 @@ symbol_key :: proc(c: ^Compiler, id: Symbol_Id, allocator: mem.Allocator) -> str
 	if pkg := package_of(c, sym.pkg); pkg != nil {
 		pkg_key = pkg.key
 	}
-	return fmt.aprintf("%s:%s", pkg_key, identifier_text(c, sym.name), allocator = allocator)
+	return fmt.tprintf("%s:%s", pkg_key, identifier_text(c, sym.name))
 }
 
 // One constant in a value argument. A `typeid_of(T)` inside it keys as `T` does:
@@ -275,7 +268,7 @@ write_site_key :: proc(c: ^Compiler, b: ^strings.Builder, site: Type_Site, keys:
 // it is declared.
 @(private = "file")
 write_symbol_identity :: proc(c: ^Compiler, b: ^strings.Builder, id: Symbol_Id, keys: ^Sort_Keys) {
-	strings.write_string(b, symbol_key(c, id, keys.allocator))
+	strings.write_string(b, symbol_key(c, id))
 	if sym := symbol_of(c, id); sym != nil && sym.def_scope != nil && sym.def_scope.kind != .Package {
 		write_site_key(c, b, Type_Site{sym.pkg, sym.span, sym.def_scope}, keys)
 	}
@@ -286,10 +279,10 @@ write_symbol_identity :: proc(c: ^Compiler, b: ^strings.Builder, id: Symbol_Id, 
 // `Box(Token)` and `dyn Drawable` are each a spelling two unrelated types can
 // share — so a nominal type keys on its package-qualified symbol, an applied
 // type on what it was applied to plus each argument's own key, and a structural
-// type on its complete recursive shape.
+// type on its complete recursive shape. The key is in temporary storage, with
+// those of the types it is made of: a caller keeps a copy of what it needs.
 typeid_sort_key :: proc(c: ^Compiler, type: Type_Id) -> string {
-	// Scratch: only the keys themselves live in the semantic arena.
-	keys := Sort_Keys{memo = make(map[Type_Id]string, context.temp_allocator), allocator = c.semantic_allocator}
+	keys := make(Sort_Keys, context.temp_allocator)
 	return typeid_sort_key_walk(c, type, &keys)
 }
 
@@ -298,16 +291,14 @@ typeid_sort_key :: proc(c: ^Compiler, type: Type_Id) -> string {
 SORT_KEY_LIMIT :: 1024
 
 // Stands for `key` in whatever holds it: the same text gives the same digest in every
-// build, and the digest's two seeds and the length keep two long keys apart.
-bounded_sort_key :: proc(key: string, allocator: mem.Allocator) -> string {
+// build, and the digest's two seeds and the length keep two long keys apart. A digest
+// is in temporary storage.
+bounded_sort_key :: proc(key: string) -> string {
 	if len(key) <= SORT_KEY_LIMIT {
 		return key
 	}
 	data := transmute([]u8)key
-	return fmt.aprintf(
-		"digest:%d:%x:%x", len(key), hash.fnv64a(data), hash.fnv64a(data, 0x9e3779b97f4a7c15),
-		allocator = allocator,
-	)
+	return fmt.tprintf("digest:%d:%x:%x", len(key), hash.fnv64a(data), hash.fnv64a(data, 0x9e3779b97f4a7c15))
 }
 
 // A type being walked holds the memo's cycle sentinel: valid recursive types cross a
@@ -316,24 +307,24 @@ bounded_sort_key :: proc(key: string, allocator: mem.Allocator) -> string {
 // is per top-level call, which keeps the sentinel out of an unrelated type's key.
 @(private = "file")
 typeid_sort_key_walk :: proc(c: ^Compiler, type: Type_Id, keys: ^Sort_Keys) -> (result: string) {
-	if key, found := keys.memo[type]; found {
+	if key, found := keys[type]; found {
 		return key
 	}
-	keys.memo[type] = "000:<invalid-recursive-type>"
+	keys[type] = "000:<invalid-recursive-type>"
 	defer {
-		result = bounded_sort_key(result, keys.allocator)
-		keys.memo[type] = result
+		result = bounded_sort_key(result)
+		keys[type] = result
 	}
 
 	// Distinct identities can share a shape (`int`, `i64`), so these key on their name.
 	if type < FIRST_DYNAMIC_TYPE {
-		return fmt.aprintf("predeclared:%s", type_name_alloc(c, type, keys.allocator), allocator = keys.allocator)
+		return fmt.tprintf("predeclared:%s", type_name_alloc(c, type, context.temp_allocator))
 	}
 	info := type_of(c, type)
 	if info == nil {
 		return "000:<invalid>"
 	}
-	b := strings.builder_make(keys.allocator)
+	b := strings.builder_make(context.temp_allocator)
 	switch {
 	case info.instance_of != INVALID_SYMBOL:
 		strings.write_string(&b, "instance:")
@@ -428,7 +419,7 @@ write_shape_key :: proc(c: ^Compiler, b: ^strings.Builder, info: ^Type_Info, key
 		fmt.sbprint(b, ":cvararg")
 	}
 	if sym := symbol_of(c, info.proc_contract); sym != nil {
-		fmt.sbprintf(b, ":contract{{%s", symbol_key(c, info.proc_contract, keys.allocator))
+		fmt.sbprintf(b, ":contract{{%s", symbol_key(c, info.proc_contract))
 		write_site_key(c, b, Type_Site{sym.pkg, sym.span, sym.def_scope}, keys)
 		strings.write_string(b, "}")
 	}

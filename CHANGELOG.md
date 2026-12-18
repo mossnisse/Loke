@@ -179,6 +179,17 @@ checklist.
 
 ### Fixed
 
+- A `switch` over a union whose payload is a 16-byte [`Simd`](docs/design.md#simd-vectors) vector
+  no longer ends the program with an access violation when its subject is a call's result, a
+  constant, or a field of one ([Unions](docs/design.md#unions)). The emitted LLVM module named
+  no data layout, so the subject's copy was aligned to less than the vector read from it. The
+  module names its target's, which also gives each `i64` and `i128` on the stack its full
+  alignment.
+- A procedure type that carries an inferred
+  [result contract](docs/design.md#procedure-result-contracts) prints no more than any other long
+  type name, and ends in `...` when it is cut
+  ([Printed forms](docs/standard-library.md#printed-forms)). The contract's name was written
+  whole after the rest, so the type of a procedure with a 5,000-letter name printed all of it.
 - Three valid file-scope `when` conditions are answered
   ([when statement](docs/design.md#when-statement)). A procedure the condition calls may loop
   with `foreach (items in items)` over a package's `items` a branch declares, which was `L0315`:

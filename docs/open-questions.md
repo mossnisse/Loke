@@ -167,9 +167,20 @@ the rounds costing something.
 - **Tree memory use.** [Interface generation](source-reviews/tree.md#interface-generation-retains-memory-across-packages)
   retained 15 allocations per small package in a Windows tracking build.
   Scope the interface writer's scratch space to one package, keeping it
-  alive through reporting. The [directory walk](source-reviews/tree.md#structure-and-cost)
-  could also sort just the eligible child directories while preserving
-  parent-first order.
+  alive through reporting.
+
+## Type identities, records and unions
+
+- **Metadata traversal.** When values are printed, a map's parts are requested
+  twice, once as its metadata and once as its components. The
+  [typeid review](source-reviews/typeid.md#simplify-metadata-traversal) would
+  request the components alone, which asks for the key before the value.
+  Check that no `typeid` changes before taking it.
+- **Union constants.** Which [payloads](source-reviews/union.md#separate-constant-folding-from-storage-layout)
+  must wait for evaluation even when the emitter can represent them? A text
+  or SIMD payload is constructed when the program runs, or by the evaluator
+  for a constant, where a number's is folded while checking; neither is
+  rejected.
 
 ## LLVM source review follow-ups
 

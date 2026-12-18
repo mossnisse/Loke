@@ -82,13 +82,15 @@ runtime_abi_matches_header :: proc(t: ^testing.T) {
 	if !testing.expect(t, module_err == nil, "the emitted module is missing") {
 		return
 	}
-	triple := ""
+	triple, layout, clang_layout := "", "", ""
 	compiler_types := make(map[string]string, context.temp_allocator)
 	for line in strings.split_lines(string(module), context.temp_allocator) {
 		name, _, body := strings.partition(line, " = ")
 		switch {
 		case name == "target triple":
 			triple = strings.trim(body, "\"")
+		case name == "target datalayout":
+			layout = body
 		case strings.has_prefix(name, "%loke.") && strings.has_prefix(body, "type "):
 			compiler_types[name] = body[len("type "):]
 		}
@@ -144,10 +146,17 @@ runtime_abi_matches_header :: proc(t: ^testing.T) {
 		}
 		name, _, body := strings.partition(line, " = ")
 		switch {
+		case name == "target datalayout":
+			clang_layout = body
 		case strings.has_prefix(name, "%struct.") && strings.has_prefix(body, "type "):
 			structs[name] = body[len("type "):]
 		}
 	}
+	// The module is read with the layout it names and compiled with clang's.
+	testing.expectf(
+		t, layout != "" && layout == clang_layout,
+		"the module's data layout is %s, and clang's for `%s` is %s", layout, triple, clang_layout,
+	)
 
 	for name, signature in compiler_signatures {
 		lowered_signature, declared := header_signatures[name]

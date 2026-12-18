@@ -1078,7 +1078,9 @@ are Windows x64 and Linux x86-64, named by `Target_Id`; a build is for the
 host's, `HOST_TARGET`, and `unsupported_target` refuses another before any
 work. `target_info` (`src/build_config.odin`) describes the chosen one as a
 `Target_Info`, and the checker, emitter and driver ask it rather than assume a
-platform: the triple, which every Clang command passes as `--target`, the
+platform: the triple, which every Clang command passes as `--target`, LLVM's
+data layout for it, which the module names so that an `alloca`, `load` or
+`store` written without an alignment is read with the target's, the
 `LOKE_OS`, `LOKE_ARCH` and `LOKE_ENDIAN` members, the C ABI `abi_classify`
 classifies for (Win64 or System V), the object and debug formats (which pick
 NASM's `-f`, the lld that links bitcode, the COFF scan for `L0755`, and

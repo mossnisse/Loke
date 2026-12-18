@@ -28,7 +28,7 @@ check_layout_agreement :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 	}
 	context.allocator = virtual.arena_allocator(&c.emission_arena)
 	e := make_emitter(c)
-	fmt.sbprintfln(&e.b, `target triple = "%s"`, c.target.triple)
+	emit_target(&e)
 	fmt.sbprintln(&e.b, `@.fmt_int = private unnamed_addr constant [6 x i8] c"%lld\0A\00"`)
 	fmt.sbprintln(&e.b, "declare i32 @printf(ptr, ...)")
 	// The seed runtime calls these on thread attach and detach.

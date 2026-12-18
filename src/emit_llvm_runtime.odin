@@ -6,9 +6,22 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 
+// What the module is for. An `alloca`, `load` or `store` written without an
+// alignment takes its type's as the module is read, from the layout the module
+// names and from LLVM's default where it names none. The default aligns an
+// `i128` to less than its size, so a union's storage, whose head is one, was
+// put where its `Simd` payload could not be loaded. Clang still generates code
+// with its own layout for the triple, which this one has to be
+// (`runtime_abi_matches_header` compares them).
+@(private)
+emit_target :: proc(e: ^Emitter) {
+	fmt.sbprintfln(&e.b, `target datalayout = "%s"`, e.c.target.data_layout)
+	fmt.sbprintfln(&e.b, `target triple = "%s"`, e.c.target.triple)
+}
+
 @(private)
 emit_preamble :: proc(e: ^Emitter) {
-	fmt.sbprintfln(&e.b, `target triple = "%s"`, e.c.target.triple)
+	emit_target(e)
 	fmt.sbprintln(&e.b, "")
 	emit_runtime_declarations(e)
 	fmt.sbprintln(&e.b, "")

@@ -103,6 +103,9 @@ Target_Info :: struct {
 	// How a diagnostic names the target, e.g. "Windows x64".
 	name:          string,
 	triple:        string,
+	// LLVM's own data layout for the triple, which the emitted module names
+	// (`emit_target`). `max_align` and the sizes below are read from it by hand.
+	data_layout:   string,
 	os:            Target_Os,
 	arch:          Target_Arch,
 	endian:        Target_Endian,
@@ -159,6 +162,7 @@ target_info :: proc(id: Target_Id, cpu: Cpu_Level) -> Target_Info {
 	case .Windows_Amd64:
 		target.name          = "Windows x64"
 		target.triple        = "x86_64-pc-windows-msvc"
+		target.data_layout   = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 		target.os            = .Windows
 		target.c_abi         = .Win64
 		target.object_format = .Coff
@@ -169,6 +173,7 @@ target_info :: proc(id: Target_Id, cpu: Cpu_Level) -> Target_Info {
 	case .Linux_Amd64:
 		target.name          = "Linux x86-64"
 		target.triple        = "x86_64-pc-linux-gnu"
+		target.data_layout   = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 		target.os            = .Linux
 		target.c_abi         = .Sysv
 		target.object_format = .Elf

@@ -699,15 +699,20 @@ bind_eval_pattern :: proc(
 		return eval_bind_local(ev, frame, binding.symbol, source.owned)
 	}
 	// design.md "Destructuring": a padding field fills no binding.
-	fields := named_fields(c, underlying_info(c, logical))
-	if len(fields) != len(bindings) {
+	info := underlying_info(c, logical)
+	if named_field_count(c, info) != len(bindings) {
 		return eval_fail(ev, span, "L0341", "this element has no compile-time fields to destructure")
 	}
-	for field_id, position in fields {
+	position := 0
+	for field_id in info.fields {
+		if field_is_padding(c, field_id) {
+			continue
+		}
 		field := symbol_of(c, field_id)
 		slot := int(field.index)
 		part := eval_yield_part(ev, logical, source, slot, span) or_return
 		bind_eval_pattern(ev, frame, bindings[position:][:1], field.type, foreach_projected_field(c, item, slot), part, span) or_return
+		position += 1
 	}
 	return true
 }
