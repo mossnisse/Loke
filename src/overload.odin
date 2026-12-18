@@ -359,7 +359,7 @@ variadic_lend_rank :: proc(k: ^Checker, arg: Arg_Info, element, want: Type_Id) -
 		lent, spread_lends := variadic_spread_type(k.c, arg.type, want)
 		return spread_lends ? argument_rank(k, arg, lent, .Value) : RANK_NONE
 	}
-	if !variadic_lend_accepts(k.c, arg.type, element) {
+	if !variadic_lend_accepts(k.c, arg.type, element, pointee) {
 		return RANK_NONE
 	}
 	return type_is_untyped(k.c, arg.type) ? argument_rank(k, arg, pointee, .Value) : RANK_ADJUST

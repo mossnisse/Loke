@@ -2828,3 +2828,45 @@ unwritten_array_elements_share_one_zero :: proc(t: ^testing.T) {
 	testing.expect(t, rows[1].aggregate == rows[2].aggregate && rows[2].aggregate == rows[3].aggregate, "unwritten rows were each built")
 	testing.expect(t, rows[0].aggregate != rows[1].aggregate, "the written row was shared")
 }
+
+// A record type held by several fields is counted once for each, so a chain of
+// records each holding the last twice has 2^n of them to count: the count stops
+// at the budget, and a zero that is not built walks each record type once. An
+// array of no elements takes none of what its element would.
+@(test)
+shared_record_chain_is_counted_within_the_budget :: proc(t: ^testing.T) {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "package shared_records;\nR0 :: struct {}\n")
+	for n in 1 ..= 64 {
+		fmt.sbprintfln(&b, "R%d :: struct {{ a: R%d, b: R%d }}", n, n - 1, n - 1)
+	}
+	strings.write_string(&b, "Empty :: struct { none: [0]R64 }\n")
+	p: Checked
+	check_source(&p, strings.to_string(b))
+	defer destroy_checked(&p)
+	testing.expect_value(t, len(p.c.diagnostics), 0)
+	c := &p.c
+	type_named :: proc(t: ^testing.T, p: ^Checked, name: string) -> Type_Id {
+		return symbol_of(&p.c, symbol_named(t, p, name, .Type)).type
+	}
+
+	deep := type_named(t, &p, "R64")
+	testing.expect(t, const_exceeds_budget(c, deep))
+	_, built := zero_const(c, deep)
+	testing.expect(t, !built, "a zero past the budget was built")
+	marker, representable := zero_const(c, deep, build = false)
+	testing.expect(t, representable && marker.kind == .Aggregate)
+	testing.expect(t, !const_exceeds_budget(c, type_named(t, &p, "Empty")))
+
+	// `R3` is 15 constants: itself, and twice the 7 of `R2`.
+	small, small_built := zero_const(c, type_named(t, &p, "R3"))
+	if testing.expect(t, small_built && small.kind == .Aggregate) {
+		testing.expect_value(t, len(small.aggregate.elements), 2)
+	}
+
+	// The budget is inclusive, and an array's count multiplies without overflow.
+	testing.expect(t, !const_exceeds_budget(c, array_of(c, TYPE_U8, MAX_CONST_ELEMENTS)))
+	testing.expect(t, const_exceeds_budget(c, array_of(c, TYPE_U8, MAX_CONST_ELEMENTS + 1)))
+	testing.expect(t, const_exceeds_budget(c, array_of(c, array_of(c, TYPE_U8, max(u64)), max(u64))))
+	testing.expect(t, !const_exceeds_budget(c, array_of(c, array_of(c, TYPE_U8, max(u64)), 0)))
+}

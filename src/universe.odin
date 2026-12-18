@@ -17,10 +17,7 @@ build_universe :: proc(c: ^Compiler) -> ^Scope {
 		if !entry.universe {
 			continue
 		}
-		id := Type_Id(index)
-		define_universe(c, entry.text, Symbol{kind = .Type, type = id})
-		// The typeid sort key reads this name.
-		type_of(c, id).name = intern_identifier(c, entry.text)
+		define_universe(c, entry.text, Symbol{kind = .Type, type = Type_Id(index)})
 	}
 	define_universe(c, "byte", Symbol{kind = .Type, type = TYPE_U8})
 

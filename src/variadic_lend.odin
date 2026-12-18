@@ -20,13 +20,13 @@ pack_element_context :: proc(c: ^Compiler, element: Type_Id) -> Type_Id {
 	return lends ? pointee : element
 }
 
-// Whether a value of type `from` written into a `..^T` pack is lent as a `^T`: one
-// of type `T`, or an unfixed constant that fixes at it. A value already a `^T` is
-// passed as it is. `nil` is the null address, not an unfixed constant (design.md
-// "Unfixed constants"), so it is never lent, even into a `..^rawptr` pack.
-variadic_lend_accepts :: proc(c: ^Compiler, from, element: Type_Id) -> bool {
-	pointee, lends := variadic_lent_pointee(c, element)
-	if !lends || from == INVALID_TYPE || assignable(c, from, element) {
+// Whether a value of type `from` written into a `..^T` pack, of `element`s that
+// lend a `pointee`, is lent as a `^T`: one of type `T`, or an unfixed constant
+// that fixes at it. A value already a `^T` is passed as it is. `nil` is the null
+// address, not an unfixed constant (design.md "Unfixed constants"), so it is
+// never lent, even into a `..^rawptr` pack.
+variadic_lend_accepts :: proc(c: ^Compiler, from, element, pointee: Type_Id) -> bool {
+	if from == INVALID_TYPE || assignable(c, from, element) {
 		return false
 	}
 	if type_is_untyped(c, from) {
@@ -68,7 +68,7 @@ pass_lent_element :: proc(k: ^Checker, e: Expr, element, pointee: Type_Id, prech
 	if base == nil {
 		return e, false
 	}
-	if !variadic_lend_accepts(k.c, base.type, element) {
+	if !variadic_lend_accepts(k.c, base.type, element, pointee) {
 		return e, materialize_argument(k, e, element)
 	}
 	if type_is_untyped(k.c, base.type) && !materialize(k, e, pointee) {

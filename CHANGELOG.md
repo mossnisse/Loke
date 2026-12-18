@@ -179,6 +179,12 @@ checklist.
 
 ### Fixed
 
+- A chain of record types, each holding the one before it in two fields, no longer doubles the
+  compile time with every record ([Zero values](docs/design.md#zero-values)). The constants a
+  zero value or a literal of such a type takes were counted in full, one record at a time,
+  before the count was held against the compile-time budget: with `x: R24 = {};` a build took
+  most of a second, and four times as long for every two records more. The count stops at the
+  budget, and a record type is asked once whether its zero can be written.
 - A `switch` over a union whose payload is a 16-byte [`Simd`](docs/design.md#simd-vectors) vector
   no longer ends the program with an access violation when its subject is a call's result, a
   constant, or a field of one ([Unions](docs/design.md#unions)). The emitted LLVM module named

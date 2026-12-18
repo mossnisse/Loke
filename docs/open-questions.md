@@ -182,6 +182,14 @@ the rounds costing something.
   for a constant, where a number's is folded while checking; neither is
   rejected.
 
+## Variadic lending
+
+- **Checked spreads.** Which consumers of a [checked spread](source-reviews/variadic_lend.md#use-the-checked-spread-type-after-argument-checking)
+  can read the selected slice type directly? Provenance and the emitter select
+  it again, at two assignability checks and a slice lookup for each spread.
+  Keep conversion checks during ranking, and where an argument check may have
+  failed.
+
 ## LLVM source review follow-ups
 
 - **Returning a large value.** A result over 128 bytes is written through a

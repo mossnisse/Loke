@@ -90,11 +90,13 @@ Prov_View_Query :: struct {
 
 // A definition `view_start_order` found: `key` names it among `view_defs`,
 // and `readable` says, for a reslice, that its source may be worked out
-// (`view_start_readable`).
+// (`view_start_readable`). `longest` is then the most elements that source may
+// view (`view_start_lengths`), or -1 when it cannot take the loan.
 @(private = "file")
 Prov_View_Node :: struct {
 	key:      [2]int,
 	readable: bool,
+	longest:  i64,
 }
 
 // A view `view_start_order` is walking: the definitions `reaching` of
@@ -133,47 +135,48 @@ view_start_of :: proc(graph: ^Flow_Graph, slot: int, reaching: []int, loan: int,
 		return 0, 0, true, false
 	}
 	order, cyclic := view_start_order(graph, slot, reaching)
-	lengths := view_start_lengths(graph, order, cyclic, loan, range)
+	view_start_lengths(graph, order, cyclic, loan, range)
 	starts := make(map[[2]int]Prov_View_Start, len(order), graph.alloc)
 	for changed := true; changed; changed = cyclic && changed {
 		changed = false
 		for node in order {
 			def := graph.view_defs[node.key[0]][node.key[1]]
 			source: Prov_View_Start
-			longest: i64
 			if !def.unknown && def.from > 0 {
-				source = node.readable ? view_start_join(graph, &starts, def.from - 1, def.reaching) : Prov_View_Start{present = true}
-				longest = view_start_longest(graph, lengths, def.from - 1, def.reaching)
+				source = node.readable ? view_start_join(graph, starts, def.from - 1, def.reaching) : Prov_View_Start{present = true}
 			}
 			old := starts[node.key]
-			start := view_start_agree(old, view_start_def(def, source, longest, loan, range))
+			start := view_start_agree(old, view_start_def(def, source, node.longest, loan, range))
 			if start != old {
 				starts[node.key] = start
 				changed = true
 			}
 		}
 	}
-	view := view_start_join(graph, &starts, slot, reaching)
+	view := view_start_join(graph, starts, slot, reaching)
 	graph.view_answers[query] = view
 	return view.offset, view.length, view.present, view.known
 }
 
-// The most elements each of the definitions `order` holds may view of what
-// `loan` lends, for those that may take it. The least fixed point, as
+// The most elements the source of each reslice among the definitions `order`
+// holds may view of what `loan` lends, as its `longest`, from the most each
+// definition may, for those that may take the loan. The least fixed point, as
 // `view_start_of`'s is, of a value that only grows: what a reslice may view
 // grows with what its source may, and what it may not view from it, past a
 // constant end, it panics on. Going round a cycle only shortens a view, so the
-// longest comes by a path without one and the rounds are bounded.
+// longest comes by a path without one and the rounds are bounded. The last
+// round changes no length, so the `longest` it leaves each reslice is final.
 @(private = "file")
-view_start_lengths :: proc(graph: ^Flow_Graph, order: []Prov_View_Node, cyclic: bool, loan: int, range: i64) -> map[[2]int]i64 {
+view_start_lengths :: proc(graph: ^Flow_Graph, order: []Prov_View_Node, cyclic: bool, loan: int, range: i64) {
 	lengths := make(map[[2]int]i64, len(order), graph.alloc)
 	for changed := true; changed; changed = cyclic && changed {
 		changed = false
-		for node in order {
+		for &node in order {
 			def := graph.view_defs[node.key[0]][node.key[1]]
 			length := i64(-1)
 			if !def.unknown && def.from > 0 {
-				source := node.readable ? view_start_longest(graph, lengths, def.from - 1, def.reaching) : -1
+				source := node.readable ? view_start_longest(lengths, def.from - 1, def.reaching) : -1
+				node.longest = source
 				hi := def.hi < 0 ? source : min(def.hi, source)
 				if source >= 0 && def.lo >= 0 && def.lo <= hi {
 					length = hi - def.lo
@@ -187,13 +190,12 @@ view_start_lengths :: proc(graph: ^Flow_Graph, order: []Prov_View_Node, cyclic: 
 			}
 		}
 	}
-	return lengths
 }
 
 // The longest of the definitions `reaching` of `slot` (`view_start_lengths`),
 // or -1 when none may take the loan.
 @(private = "file")
-view_start_longest :: proc(graph: ^Flow_Graph, lengths: map[[2]int]i64, slot: int, reaching: []int) -> i64 {
+view_start_longest :: proc(lengths: map[[2]int]i64, slot: int, reaching: []int) -> i64 {
 	longest := i64(-1)
 	for index in reaching {
 		if length, seen := lengths[[2]int{slot, index}]; seen {
@@ -260,13 +262,13 @@ view_start_order :: proc(graph: ^Flow_Graph, slot: int, reaching: []int) -> (ord
 // (`view_start_of`). One not recorded (`Prov_View_Def.reaching`) may have
 // made anything.
 @(private = "file")
-view_start_join :: proc(graph: ^Flow_Graph, starts: ^map[[2]int]Prov_View_Start, slot: int, reaching: []int) -> (view: Prov_View_Start) {
+view_start_join :: proc(graph: ^Flow_Graph, starts: map[[2]int]Prov_View_Start, slot: int, reaching: []int) -> (view: Prov_View_Start) {
 	defs := graph.view_defs[slot]
 	for index in reaching {
 		if index < 0 || index >= len(defs) {
 			return Prov_View_Start{present = true}
 		}
-		view = view_start_agree(view, starts^[[2]int{slot, index}])
+		view = view_start_agree(view, starts[[2]int{slot, index}])
 	}
 	return
 }
@@ -415,14 +417,15 @@ view_def_step :: proc(solve: View_Def_Solve, row: []u8, event: Prov_Event) {
 	bit_mark(row, base + (event.kind == .Def && event.view_def > 0 ? event.view_def - 1 : count))
 }
 
-// The definitions of `slot` in `row`, added to those in `into`.
+// The definitions of `slot` in `row`, added to those in `into`. Each is met
+// once in `row`, so only `into` can already hold it.
 @(private = "file")
 view_defs_reaching :: proc(graph: ^Flow_Graph, first: map[int]int, slot: int, row: []u8, into: []int) -> []int {
 	base := first[slot]
 	out := make([dynamic]int, 0, len(into) + 1, graph.alloc)
 	append(&out, ..into)
 	for index in 0 ..= len(graph.view_defs[slot]) {
-		if bit_get(row, base + index) && !slice.contains(out[:], index) {
+		if bit_get(row, base + index) && !slice.contains(into, index) {
 			append(&out, index)
 		}
 	}

@@ -544,7 +544,7 @@ fold_aggregate :: proc(k: ^Checker, v: ^Expr_Composite, target: Type_Id, fields:
 		}
 	}
 	// Too large to build: the literal is constructed at run time instead.
-	if const_element_count(k.c, target) > MAX_CONST_ELEMENTS {
+	if const_exceeds_budget(k.c, target) {
 		return
 	}
 	info := underlying_info(k.c, target)

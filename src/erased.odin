@@ -82,8 +82,9 @@ dyn_view_witness :: proc(k: ^Checker, concrete, view: Type_Id, span: Span) -> ^W
 	return witness
 }
 
-// One element of a `..dyn I` pack: a value is viewed where it is, or in a
-// temporary that lives through the call, with the witness of its type.
+// One element of a pack. A `..^T` pack lends it (`pass_lent_element`), and a
+// `..dyn I` pack views it where it is, or in a temporary that lives through the
+// call, with the witness of its type; any other takes it as an argument.
 pass_variadic_element :: proc(k: ^Checker, e: Expr, element: Type_Id, prechecked: bool) -> (Expr, bool) {
 	if pointee, lends := variadic_lent_pointee(k.c, element); lends {
 		return pass_lent_element(k, e, element, pointee, prechecked)

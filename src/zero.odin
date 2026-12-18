@@ -17,12 +17,14 @@ type_has_zero_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk) -> boo
 	if info == nil || !type_walk_enter(seen, type, info) {
 		return true
 	}
+	// Before `type_is_non_null`, which would unwrap the whole chain at each step.
+	if info.kind == .Distinct {
+		return type_has_zero_walk(c, info.element, seen)
+	}
 	if type_is_non_null(c, type) {
 		return false
 	}
 	#partial switch info.kind {
-	case .Distinct:
-		return type_has_zero_walk(c, info.element, seen)
 	case .Enum:
 		return enum_member_by_value(c, type, int_const(c, 0)) != INVALID_SYMBOL
 	case .Union:
@@ -113,57 +115,79 @@ uninit_const :: proc(c: ^Compiler, type: Type_Id) -> Const_Value {
 // the elements `const_element_count` measures.
 MAX_CONST_ELEMENTS :: u64(EVAL_MAX_MEMORY / size_of(Const_Value))
 
-// The constants a value of `type` is built from, counting through arrays and
-// struct fields; saturates rather than overflowing.
-const_element_count :: proc(c: ^Compiler, type: Type_Id) -> u64 {
-	info := underlying_info(c, type)
-	if info == nil {
-		return 1
-	}
-	#partial switch info.kind {
-	case .Array, .Simd:
-		element := const_element_count(c, info.element)
-		if info.count > max(u64) / element {
-			return max(u64)
-		}
-		return max(info.count * element, 1)
-	case .Union:
-		if !info.zero_designated || info.size_state == .Cyclic {
-			return 1
-		}
-		element := const_element_count(c, info.variants[0])
-		return element == max(u64) ? element : element + 1
-	case .Struct:
-		if info.size_state == .Cyclic {
-			return 1
-		}
-		total := u64(1)
-		for field in info.fields {
-			if symbol := symbol_of(c, field); symbol != nil {
-				total += min(const_element_count(c, symbol.type), max(u64) - total)
-			}
-		}
-		return total
-	}
-	return 1
+// Whether a value of `type` is built from more constants than the budget allows.
+const_exceeds_budget :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return const_element_count(c, type, MAX_CONST_ELEMENTS) > MAX_CONST_ELEMENTS
 }
 
-// The compile-time zero value of every runtime type (design.md "Zero
-// values"). Recursive for aggregates. Without `build`, only whether one exists
-// is answered, and an aggregate comes back as an empty `.Aggregate`; with it,
-// an aggregate past `MAX_CONST_ELEMENTS` is not built and reports false.
-zero_const :: proc(c: ^Compiler, type: Type_Id, build := true) -> (Const_Value, bool) {
-	if build && const_element_count(c, type) > MAX_CONST_ELEMENTS {
-		return Const_Value{}, false
+// The constants a value of `type` is built from, counting through arrays and
+// struct fields, or `limit + 1` when they are more than `limit`. The count stops
+// there: a record type used for several fields is counted once for each, so a
+// chain of records each holding the last twice doubles at every step, and what
+// is left of `limit` is all a component is asked for.
+@(private = "file")
+const_element_count :: proc(c: ^Compiler, type: Type_Id, limit: u64) -> u64 {
+	info := underlying_info(c, type)
+	if info == nil || limit == 0 {
+		return 1
 	}
-	return zero_value(c, type, build)
+	total := u64(1)
+	#partial switch info.kind {
+	case .Array, .Simd:
+		// An empty array is one constant whatever its element would take.
+		if info.count > 0 {
+			element := const_element_count(c, info.element, limit)
+			total = info.count > limit / element ? limit + 1 : info.count * element
+		}
+	case .Union:
+		if info.zero_designated && info.size_state != .Cyclic {
+			total += const_element_count(c, info.variants[0], limit - 1)
+		}
+	case .Struct:
+		if info.size_state == .Cyclic {
+			break
+		}
+		for field in info.fields {
+			if total > limit {
+				break
+			}
+			if symbol := symbol_of(c, field); symbol != nil {
+				total += const_element_count(c, symbol.type, limit - total)
+			}
+		}
+	}
+	return total
+}
+
+// The all-zero constant of every runtime type (design.md "Zero values").
+// Recursive for aggregates. It is how zero bits are written, not whether the
+// language gives the type a zero: a reference's is `.Nil`, and `type_has_zero`
+// answers for the language. Without `build`, only whether the type has such a
+// representation is answered, and an aggregate comes back as an empty
+// `.Aggregate`; with it, an aggregate past `MAX_CONST_ELEMENTS` is not built and
+// reports false.
+zero_const :: proc(c: ^Compiler, type: Type_Id, build := true) -> (Const_Value, bool) {
+	if build {
+		if const_exceeds_budget(c, type) {
+			return Const_Value{}, false
+		}
+		return zero_value(c, type, nil)
+	}
+	answered: Type_Walk
+	defer delete(answered)
+	return zero_value(c, type, &answered)
 }
 
 // `zero_const` below its size check. A component counts no more elements than
-// the type holding it, so the check made at the top covers every level.
+// the type holding it, so the check made at the top covers every level. Nothing
+// is built when `answered` is given, which holds the records already found to
+// have a representation: a failure ends the walk, so one met again has one, and
+// a record type shared by several fields is walked once.
 @(private = "file")
-zero_value :: proc(c: ^Compiler, type: Type_Id, build: bool) -> (Const_Value, bool) {
-	info := underlying_info(c, type)
+zero_value :: proc(c: ^Compiler, type: Type_Id, answered: ^Type_Walk) -> (Const_Value, bool) {
+	build := answered == nil
+	under := type_underlying(c, type)
+	info := type_of(c, under)
 	if info == nil {
 		return Const_Value{}, false
 	}
@@ -198,7 +222,7 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, build: bool) -> (Const_Value, bo
 		payload := Const_Value{}
 		if info.variants[0] != TYPE_VOID {
 			ok: bool
-			payload, ok = zero_value(c, info.variants[0], build)
+			payload, ok = zero_value(c, info.variants[0], answered)
 			if !ok {
 				return Const_Value{}, false
 			}
@@ -213,7 +237,7 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, build: bool) -> (Const_Value, bo
 		element := Const_Value{}
 		if info.count > 0 {
 			ok: bool
-			element, ok = zero_value(c, info.element, build)
+			element, ok = zero_value(c, info.element, answered)
 			if !ok {
 				return Const_Value{}, false
 			}
@@ -235,6 +259,9 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, build: bool) -> (Const_Value, bo
 		if type_info_is_uninit(c, info) {
 			return build ? uninit_const(c, type) : Const_Value{kind = .Aggregate}, true
 		}
+		if !build && under in answered {
+			return Const_Value{kind = .Aggregate}, true
+		}
 		// All-zero fields: a nil view, or an empty container.
 		elements: []Const_Value
 		if build {
@@ -245,7 +272,7 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, build: bool) -> (Const_Value, bo
 			if symbol == nil {
 				return Const_Value{}, false
 			}
-			element, ok := zero_value(c, symbol.type, build)
+			element, ok := zero_value(c, symbol.type, answered)
 			if !ok {
 				return Const_Value{}, false
 			}
@@ -254,6 +281,7 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, build: bool) -> (Const_Value, bo
 			}
 		}
 		if !build {
+			answered[under] = {}
 			return Const_Value{kind = .Aggregate}, true
 		}
 		return aggregate_const(c, type, elements), true
