@@ -306,11 +306,8 @@ impl Object {
 
 	/// `find`, with no member at all reported as `Missing_Key`.
 	require :: proc(self, key: string_view) -> Result(Value, Access_Error) {
-		switch (self.find(key) or_return) {
-		case .some(value): return value;
-		case .none:
-			return .err(access_error(.Missing_Key, self.offset()));
-		}
+		found := self.find(key) or_return;
+		return found or_return access_error(.Missing_Key, self.offset());
 	}
 
 	iter :: proc(self) -> Member_Iterator {
@@ -355,19 +352,13 @@ impl Number {
 		is `Not_Integer` however integral its value.
 	*/
 	to_i64 :: proc(self) -> Result(i64, Access_Error) {
-		switch (strconv.parse_i64(self.spelling, 10)) {
-		case .ok(value): return value;
-		case .err: return .err(self.not_an_integer());
-		}
+		return strconv.parse_i64(self.spelling, 10) or_return self.not_an_integer();
 	}
 
 	/// As `to_i64`; `-0` is zero, and any other negative integer is out of range.
 	to_u64 :: proc(self) -> Result(u64, Access_Error) {
 		if (self.spelling == "-0") { return 0; }
-		switch (strconv.parse_u64(self.spelling, 10)) {
-		case .ok(value): return value;
-		case .err: return .err(self.not_an_integer());
-		}
+		return strconv.parse_u64(self.spelling, 10) or_return self.not_an_integer();
 	}
 
 	/**
@@ -377,10 +368,7 @@ impl Number {
 	*/
 	to_f64 :: proc(self) -> Result(f64, Access_Error) {
 		// A JSON number is a spelling `strconv` reads, so only its size can fail.
-		switch (strconv.parse_f64(self.spelling)) {
-		case .ok(value): return value;
-		case .err: return .err(access_error(.Out_Of_Range, self.offset));
-		}
+		return strconv.parse_f64(self.spelling) or_return access_error(.Out_Of_Range, self.offset);
 	}
 
 	// Why an integer conversion refused the spelling. A JSON number that is

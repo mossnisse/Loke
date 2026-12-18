@@ -78,6 +78,21 @@ reported_length :: proc(value: $N) -> u64
 	}
 }
 
+// The length rule: `value` as an `int` no larger than `bound`. A negative one is
+// `Invalid_Length`, and one above the bound, too big for an `int` included, is
+// `over`.
+@(private)
+bounded :: proc(value: $N, bound: int, offset: u64, over: Code) -> Result(int, Error)
+	where Integral(N), Ordered(N) {
+	if (value < N(0)) { return .err(Error{.Invalid_Length, offset, reported_length(value)}); }
+	switch (math.to(int, value)) {
+	case .some(count):
+		if (count <= bound) { return count; }
+	case .none:
+	}
+	return .err(Error{over, offset, reported_length(value)});
+}
+
 /**
 	A cursor over a borrowed byte slice. A `Reader` is a small value: a copy is a
 	checkpoint, so `probe := r` peeks and `r = saved` backtracks.
@@ -201,18 +216,9 @@ impl Reader {
 		// Read from a checkpoint, so that a refused length stays on its own field.
 		probe := self;
 		value := probe.get(T) or_return;
-		if (value < T(0)) {
-			return .err(Error{.Invalid_Length, self.offset(), reported_length(value)});
-		}
-		switch (math.to(int, value)) {
-		case .some(length):
-			if (length <= limit) {
-				self.position = probe.position;
-				return length;
-			}
-		case .none:
-		}
-		return .err(Error{.Limit_Exceeded, self.offset(), reported_length(value)});
+		length := bounded(value, limit, self.offset(), .Limit_Exceeded) or_return;
+		self.position = probe.position;
+		return length;
 	}
 
 	/**
@@ -263,16 +269,8 @@ impl Reader {
 	@(private)
 	available :: proc(self, length: $N) -> Result(int, Error)
 		where Integral(N), Ordered(N) {
-		if (length < N(0)) {
-			return .err(Error{.Invalid_Length, self.offset(), reported_length(length)});
-		}
-		switch (math.to(int, length)) {
-		case .some(count):
-			if (count <= self.remaining()) { return count; }
-		case .none:
-		}
 		// Compared against what remains: nothing is added to the position first.
-		return .err(Error{.Unexpected_End, self.offset(), reported_length(length)});
+		return bounded(length, self.remaining(), self.offset(), .Unexpected_End);
 	}
 }
 

@@ -1,0 +1,12 @@
+package main;
+
+import "core:encoding/json";
+
+// standard-library "Writing": a `Writer(W)` writes into an `io.Writer`, so the
+// type itself is refused over anything else, wherever it is named.
+
+Holder :: struct { out: ^mut json.Writer(int) }
+
+take :: proc(out: ^mut json.Writer(bool)) {}
+
+main :: proc() {}

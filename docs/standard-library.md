@@ -2063,6 +2063,8 @@ Write_Code :: enum {
 Write_Error :: struct { code: Write_Code, io: io.Error }
 Write_Options :: struct { pretty: bool, max_depth: int, max_bytes: int }
 
+Writer :: struct($W: type) where io.Writer(W) { /* private */ }
+
 writer(output: ^mut $W, buffer: []mut u8, options: Write_Options = {})
 	-> Result(Writer(W), Write_Error) where io.Writer(W)
 

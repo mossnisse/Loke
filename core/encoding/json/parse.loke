@@ -145,10 +145,7 @@ reserve_node :: proc(count: int, limits: Limits, at: int) -> Status(Parse_Error)
 
 @(private)
 push :: proc(nodes: inout [dynamic]Node, node: Node) -> Status(Parse_Error) {
-	switch (nodes.try_append(node)) {
-	case .ok:  return .ok;
-	case .err: return .err(Parse_Error{.Out_Of_Memory, int(node.start)});
-	}
+	nodes.try_append(node) or_return Parse_Error{.Out_Of_Memory, int(node.start)};
 }
 
 @(private)

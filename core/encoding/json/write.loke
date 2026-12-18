@@ -25,7 +25,7 @@ import "core:strings";
 	A failed write may leave part of a document in the output; nothing is
 	rolled back.
 */
-Writer :: struct($W: type) {
+Writer :: struct($W: type) where io.Writer(W) {
 	@(private) output:    ^mut W,
 	@(private) buffer:    []mut u8,
 	@(private) used:      int,
@@ -79,31 +79,28 @@ stringify :: proc(
 		return .err(error);
 	}
 	text := string_view.from_utf8(bytes.bytes()) or_else panic("JSON output is not UTF-8");
-	switch (strings.try_copy(text, allocator)) {
-	case .ok(copied): return copied;
-	case .err: return .err(Write_Error{code = .Out_Of_Memory});
-	}
+	return strings.try_copy(text, allocator) or_return Write_Error{code = .Out_Of_Memory};
 }
 
 impl Writer($W) {
-	begin_object :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	begin_object :: proc(self: inout) -> Status(Write_Error) {
 		return self.open(OBJECT, "{");
 	}
 
-	end_object :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	end_object :: proc(self: inout) -> Status(Write_Error) {
 		return self.close(OBJECT);
 	}
 
-	begin_array :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	begin_array :: proc(self: inout) -> Status(Write_Error) {
 		return self.open(0, "[");
 	}
 
-	end_array :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	end_array :: proc(self: inout) -> Status(Write_Error) {
 		return self.close(0);
 	}
 
 	/// The next member's key, inside an object, before its value.
-	key :: proc(self: inout, key: string_view) -> Status(Write_Error) where io.Writer(W) {
+	key :: proc(self: inout, key: string_view) -> Status(Write_Error) {
 		self.check() or_return;
 		if (self.depth == 0) { return self.fail(.Invalid_State); }
 		frame := self.frames[self.depth - 1];
@@ -120,27 +117,27 @@ impl Writer($W) {
 		Quoted, with `"`, `\`, and the control characters escaped; every other
 		character is written as UTF-8.
 	*/
-	string :: proc(self: inout, text: string_view) -> Status(Write_Error) where io.Writer(W) {
+	string :: proc(self: inout, text: string_view) -> Status(Write_Error) {
 		self.start_value() or_return;
 		return self.quoted(text);
 	}
 
-	boolean :: proc(self: inout, value: bool) -> Status(Write_Error) where io.Writer(W) {
+	boolean :: proc(self: inout, value: bool) -> Status(Write_Error) {
 		spelled: string_view = "true" if value else "false";
 		return self.scalar(spelled.bytes());
 	}
 
-	null :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	null :: proc(self: inout) -> Status(Write_Error) {
 		return self.scalar("null".bytes());
 	}
 
-	i64 :: proc(self: inout, value: i64) -> Status(Write_Error) where io.Writer(W) {
+	i64 :: proc(self: inout, value: i64) -> Status(Write_Error) {
 		spelled := Spelling{};
 		fmt.format_to((fmt.Writer)(&mut spelled), value);
 		return self.scalar(spelled.bytes[:spelled.used]);
 	}
 
-	u64 :: proc(self: inout, value: u64) -> Status(Write_Error) where io.Writer(W) {
+	u64 :: proc(self: inout, value: u64) -> Status(Write_Error) {
 		spelled := Spelling{};
 		fmt.format_to((fmt.Writer)(&mut spelled), value);
 		return self.scalar(spelled.bytes[:spelled.used]);
@@ -151,7 +148,7 @@ impl Writer($W) {
 		with negative zero kept. A NaN or an infinity is `Non_Finite`, and is
 		refused before anything is written.
 	*/
-	f64 :: proc(self: inout, value: f64) -> Status(Write_Error) where io.Writer(W) {
+	f64 :: proc(self: inout, value: f64) -> Status(Write_Error) {
 		self.check() or_return;
 		if (!math.is_finite(value)) { return self.fail(.Non_Finite); }
 		spelled: [fmt.FLOAT_SPELLING_MAX]u8 = {};
@@ -165,7 +162,7 @@ impl Writer($W) {
 	}
 
 	/// The number exactly as it is spelled.
-	number :: proc(self: inout, value: Number) -> Status(Write_Error) where io.Writer(W) {
+	number :: proc(self: inout, value: Number) -> Status(Write_Error) {
 		return self.scalar(value.spelling.bytes());
 	}
 
@@ -174,7 +171,7 @@ impl Writer($W) {
 		spellings kept. Its containers count toward the depth limit on top of
 		those already open here.
 	*/
-	value :: proc(self: inout, value: Value) -> Status(Write_Error) where io.Writer(W) {
+	value :: proc(self: inout, value: Value) -> Status(Write_Error) {
 		document := value.document;
 		// Where each container this call opened ends, innermost last.
 		ends: [MAX_DEPTH]u32 = {};
@@ -211,7 +208,7 @@ impl Writer($W) {
 		Completes the document: the root must be written and every container
 		closed. Flushes the buffer to the output, and seals the writer.
 	*/
-	finish :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	finish :: proc(self: inout) -> Status(Write_Error) {
 		switch (self.failure) {
 		case .some(error): return .err(error);
 		case .none:
@@ -252,7 +249,7 @@ impl Writer($W) {
 	// The separator and layout a value needs where it is, after checking that
 	// a value may go there.
 	@(private)
-	start_value :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	start_value :: proc(self: inout) -> Status(Write_Error) {
 		self.check() or_return;
 		if (self.depth == 0) {
 			if (self.rooted) { return self.fail(.Invalid_State); }
@@ -271,13 +268,13 @@ impl Writer($W) {
 	}
 
 	@(private)
-	scalar :: proc(self: inout, spelled: []u8) -> Status(Write_Error) where io.Writer(W) {
+	scalar :: proc(self: inout, spelled: []u8) -> Status(Write_Error) {
 		self.start_value() or_return;
 		return self.emit_bytes(spelled);
 	}
 
 	@(private)
-	open :: proc(self: inout, kind: u8, bracket: string_view) -> Status(Write_Error) where io.Writer(W) {
+	open :: proc(self: inout, kind: u8, bracket: string_view) -> Status(Write_Error) {
 		self.start_value() or_return;
 		if (self.depth >= self.max_depth) { return self.fail(.Limit_Exceeded); }
 		self.emit(bracket) or_return;
@@ -286,7 +283,7 @@ impl Writer($W) {
 	}
 
 	@(private)
-	close :: proc(self: inout, kind: u8) -> Status(Write_Error) where io.Writer(W) {
+	close :: proc(self: inout, kind: u8) -> Status(Write_Error) {
 		self.check() or_return;
 		if (self.depth == 0) { return self.fail(.Invalid_State); }
 		frame := self.frames[self.depth - 1];
@@ -298,7 +295,7 @@ impl Writer($W) {
 
 	// A line break and the indentation of the current depth, in pretty output.
 	@(private)
-	newline :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	newline :: proc(self: inout) -> Status(Write_Error) {
 		if (!self.pretty) { return .ok; }
 		self.emit("\n") or_return;
 		spaces: string_view = SPACES;
@@ -310,7 +307,7 @@ impl Writer($W) {
 	}
 
 	@(private)
-	quoted :: proc(self: inout, text: string_view) -> Status(Write_Error) where io.Writer(W) {
+	quoted :: proc(self: inout, text: string_view) -> Status(Write_Error) {
 		self.emit("\"") or_return;
 		bytes := text.bytes();
 		run := 0;
@@ -338,13 +335,13 @@ impl Writer($W) {
 	}
 
 	@(private)
-	emit :: proc(self: inout, text: string_view) -> Status(Write_Error) where io.Writer(W) {
+	emit :: proc(self: inout, text: string_view) -> Status(Write_Error) {
 		return self.emit_bytes(text.bytes());
 	}
 
 	// Checks the output limit before anything of `bytes` is written.
 	@(private)
-	emit_bytes :: proc(self: inout, bytes: []u8) -> Status(Write_Error) where io.Writer(W) {
+	emit_bytes :: proc(self: inout, bytes: []u8) -> Status(Write_Error) {
 		count := bytes.len();
 		if (count > self.max_bytes - self.written) { return self.fail(.Limit_Exceeded); }
 		self.written += count;
@@ -357,14 +354,14 @@ impl Writer($W) {
 	}
 
 	@(private)
-	drain :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) {
+	drain :: proc(self: inout) -> Status(Write_Error) {
 		if (self.used == 0) { return .ok; }
 		self.send(self.buffer[:self.used]) or_return;
 		self.used = 0;
 	}
 
 	@(private)
-	send :: proc(self: inout, bytes: []u8) -> Status(Write_Error) where io.Writer(W) {
+	send :: proc(self: inout, bytes: []u8) -> Status(Write_Error) {
 		switch (io.write_all(inout self.output^, bytes)) {
 		case .ok: return .ok;
 		case .err(error): return self.latch(Write_Error{.Io, error});

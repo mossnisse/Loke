@@ -1,0 +1,6 @@
+L0444
+@8:30
+`int` does not satisfy `Writer(int)`
+L0444
+@10:24
+`bool` does not satisfy `Writer(bool)`

@@ -449,7 +449,7 @@ position :: proc(source: []u8, offset: int) -> Position ---;
 	A failed write may leave part of a document in the output; nothing is
 	rolled back.
 */
-Writer :: struct($W: type) {
+Writer :: struct($W: type) where io.Writer(W) {
 	// and fields private to the package
 }
 
@@ -475,51 +475,51 @@ stringify :: proc(
 ) -> Result(string, Write_Error) ---;
 
 impl Writer($W) {
-	begin_object :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) ---;
+	begin_object :: proc(self: inout) -> Status(Write_Error) ---;
 
-	end_object :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) ---;
+	end_object :: proc(self: inout) -> Status(Write_Error) ---;
 
-	begin_array :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) ---;
+	begin_array :: proc(self: inout) -> Status(Write_Error) ---;
 
-	end_array :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) ---;
+	end_array :: proc(self: inout) -> Status(Write_Error) ---;
 
 	// The next member's key, inside an object, before its value.
-	key :: proc(self: inout, key: string_view) -> Status(Write_Error) where io.Writer(W) ---;
+	key :: proc(self: inout, key: string_view) -> Status(Write_Error) ---;
 
 	/*
 		Quoted, with `"`, `\`, and the control characters escaped; every other
 		character is written as UTF-8.
 	*/
-	string :: proc(self: inout, text: string_view) -> Status(Write_Error) where io.Writer(W) ---;
+	string :: proc(self: inout, text: string_view) -> Status(Write_Error) ---;
 
-	boolean :: proc(self: inout, value: bool) -> Status(Write_Error) where io.Writer(W) ---;
+	boolean :: proc(self: inout, value: bool) -> Status(Write_Error) ---;
 
-	null :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) ---;
+	null :: proc(self: inout) -> Status(Write_Error) ---;
 
-	i64 :: proc(self: inout, value: i64) -> Status(Write_Error) where io.Writer(W) ---;
+	i64 :: proc(self: inout, value: i64) -> Status(Write_Error) ---;
 
-	u64 :: proc(self: inout, value: u64) -> Status(Write_Error) where io.Writer(W) ---;
+	u64 :: proc(self: inout, value: u64) -> Status(Write_Error) ---;
 
 	/*
 		The shortest spelling that reads back as `value`, as `fmt` prints it,
 		with negative zero kept. A NaN or an infinity is `Non_Finite`, and is
 		refused before anything is written.
 	*/
-	f64 :: proc(self: inout, value: f64) -> Status(Write_Error) where io.Writer(W) ---;
+	f64 :: proc(self: inout, value: f64) -> Status(Write_Error) ---;
 
 	// The number exactly as it is spelled.
-	number :: proc(self: inout, value: Number) -> Status(Write_Error) where io.Writer(W) ---;
+	number :: proc(self: inout, value: Number) -> Status(Write_Error) ---;
 
 	/*
 		`value` and everything inside it, in order, repeated keys and number
 		spellings kept. Its containers count toward the depth limit on top of
 		those already open here.
 	*/
-	value :: proc(self: inout, value: Value) -> Status(Write_Error) where io.Writer(W) ---;
+	value :: proc(self: inout, value: Value) -> Status(Write_Error) ---;
 
 	/*
 		Completes the document: the root must be written and every container
 		closed. Flushes the buffer to the output, and seals the writer.
 	*/
-	finish :: proc(self: inout) -> Status(Write_Error) where io.Writer(W) ---;
+	finish :: proc(self: inout) -> Status(Write_Error) ---;
 }
