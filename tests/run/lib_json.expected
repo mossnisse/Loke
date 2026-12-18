@@ -48,6 +48,11 @@ Unexpected_End 13
 Unexpected_End 2
 3 0
 ok "räksmörgås 😀"
+ok "Aé€😀"
+ok "aéb\nc😀d"
+ok "߿ࠀ￿𐀀􏿿"
+6 true 5 true 2 true 0 true 5 true 
+2
 -- utf8
 Invalid_Utf8 3
 Invalid_Utf8 1

@@ -46,6 +46,45 @@ impl Short_Writer {
 	}
 }
 
+// Every `write` it was given, and how many there were.
+Counting_Writer :: struct {
+	collected: [dynamic]u8,
+	calls:     int,
+}
+
+impl Counting_Writer {
+	@(public)
+	write :: proc(self: inout Counting_Writer, source: []u8) -> Result(int, io.Error) {
+		self.calls += 1;
+		self.collected.append(..source);
+		return .ok(source.len());
+	}
+}
+
+// The formatting bridge gathers what `fmt` hands it.
+formatted_writes :: proc() {
+	// A line reaches the stream in one write, however many pieces `fmt` made of
+	// it, and nothing is written for no text.
+	counted: Counting_Writer = {};
+	fmt.println(succeeded(io.write_formatted_line(inout counted, "x", 1, 2.5, true)), counted.calls);
+	fmt.print(text_of(counted.collected[:]));
+	fmt.println(succeeded(io.write_formatted(inout counted)), counted.calls);
+
+	// Text longer than the bridge holds goes through as it is, after what came
+	// before it and ahead of what follows.
+	long: [600]u8 = {};
+	foreach (i in 0 ..< long.len()) { long[i] = u8('m'); }
+	lengthy: Counting_Writer = {};
+	fmt.println(succeeded(io.write_formatted_line(inout lengthy, "a", text_of(long[:]), "z")), lengthy.calls);
+	sent := text_of(lengthy.collected[:]);
+	fmt.println(sent.len(), sent[:3], sent[602:] == " z\n");
+
+	// A line that does not fit a bounded sink leaves nothing of itself there.
+	room: [4]u8 = {};
+	narrow := io.Slice_Writer.init(room[mut :]);
+	fmt.println(io.is(failed(io.write_formatted(inout narrow, "ab", "cdef")), .Out_Of_Space), narrow.len());
+}
+
 Broken_Writer :: struct { written: int }
 
 impl Broken_Writer {
@@ -221,6 +260,8 @@ main :: proc() {
 	fmt.println(io.is(failure, .Broken_Pipe));
 	fmt.println(int(io.operation_of(failure)));
 	fmt.println(io.native_code_of(failure));
+
+	formatted_writes();
 
 	// An error formats through its own package's `format`.
 	fmt.println(failure);

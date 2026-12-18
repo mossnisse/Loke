@@ -127,9 +127,12 @@ fast_path :: proc(out: View_Mut($T), a, b: View(T), accumulate: bool) -> bool {
 // `x + (-p)` is the bits of `x - p`.
 @(private)
 fast_product :: proc(o: [^]$F, oc: int, x: [^]F, xc: int, y: [^]F, yr, yc: int, m, n, terms: int, accumulate, subtract: bool, $W: int) {
-	packed_rows: [TERMS*2*W]F = {};
+	// Not zeroed, 16 KB and 64 KB of `f64`: the packing loops below write every
+	// element `tile` reads, and zeroing them cost 1.4 us a product, a hundred
+	// times the arithmetic of a 2 x 2 one.
+	packed_rows: [TERMS*2*W]F = ---;
 	panel := unsafe.raw_data(&packed_rows);
-	packed_columns: [TERMS*COLUMNS]F = {};
+	packed_columns: [TERMS*COLUMNS]F = ---;
 	columns := unsafe.raw_data(&packed_columns);
 	full_rows := m/(2*W)*(2*W);
 	full_columns := n/4*4;

@@ -176,6 +176,22 @@ checklist.
   `Flags :: struct { count: int, on: bool, off: bool }`, a call that builds one with `off` false
   and a callee that branches on `off` now fold to the branch taken at `-opt=speed`, as they did
   for an integer field. Nothing changes in size, layout, or what foreign code sees.
+- [`io.write_formatted` and `io.write_formatted_line`](docs/standard-library.md#formatting-bridge)
+  gather their text and write it when formatting is done, where each piece `fmt` produced, one
+  for every argument and separator, was a write on the stream of its own. A line of up to 512
+  bytes is one write, the newline included: 20,000 lines of four values to an `fs.File` take
+  86 ms, from 660 ms. A call that fails has written a leading part of its text, possibly none of
+  it: one that does not fit an `io.Slice_Writer` leaves that sink as it was.
+- Reading a [`core:encoding/json`](docs/standard-library.md#documents-and-values) string that
+  had an escape, or a key that had one, validates that string's bytes, where it validated all
+  the decoded text of the document. A `foreach` over a document's strings and `json.stringify`
+  were quadratic in the number of escaped strings: 20,000 objects with three each take 0.07 s
+  to parse, read, and write, from 9 s.
+- A [`core:math/dense`](docs/standard-library.md#coremathdense) product of `f32` or `f64`
+  matrices no longer clears 80 KB of working storage before it starts, which took 1.4 us
+  whatever the size: a 2 x 2 `multiply_into` takes 14 ns, from 1,418 ns, and a 16 x 16 one
+  687 ns, from 2,061 ns. Results are bit for bit the same. Cholesky factorization sheds the
+  same cost for an 8 KB block.
 
 ### Fixed
 

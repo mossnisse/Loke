@@ -124,6 +124,26 @@ strings_and_escapes :: proc() {
 	fmt.println(text.len(), text.bytes()[1]);
 	// Unescaped text keeps its UTF-8 as it is.
 	show(`"räksmörgås 😀"`);
+	// An escape becomes the UTF-8 of its scalar value, of each length, and a
+	// surrogate pair one of four bytes.
+	show(`"\u0041\u00e9\u20ac\ud83d\ude00"`);
+	show(`"a\u00e9b\nc\ud83d\ude00d"`);
+	show(`"\u007f\u0080\u07ff\u0800\uffff\ud800\udc00\udbff\udfff"`);
+	// Each decoded string is its own bytes of the document's decoded text,
+	// whichever one is read and in whatever order; a decoded key is found.
+	several := json.parse_text(`["\u00e9", "plain", "\ud83d\ude00\n", "", "\u20ac\u20ac", {"k\u00e9y": "v\t"}]`)
+		or_else panic("parse failed");
+	items := root_of(&several).array() or_else panic("not an array");
+	foreach (index in [5]int{4, 2, 0, 3, 1}) {
+		item := (items.at(index) or_else panic("no element")).string() or_else panic("not a string");
+		fmt.print(item.len(), item == [5]string_view{"é", "plain", "😀\n", "", "€€"}[index], "");
+	}
+	fmt.println();
+	last := (items.at(5) or_else panic("no element")).object() or_else panic("not an object");
+	switch (last.find("kéy")) {
+	case .ok(found): fmt.println(((found or_else panic("no member")).string() or_else "?").len());
+	case .err(error): show_access(error);
+	}
 }
 
 utf8 :: proc() {

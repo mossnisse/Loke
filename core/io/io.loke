@@ -492,33 +492,60 @@ impl Slice_Writer {
 	wrong for a file. These two format through a sink that writes into an
 	`io.Writer`, latch the first `Error`, make every later write a no-op, and
 	return the latched error when formatting is done.
+
+	The text is gathered and written when formatting is done, so a line of up to
+	512 bytes is one write on the stream; a longer one is written in pieces. A
+	failed call has written some leading part of its text, possibly none.
 */
 write_formatted :: proc(writer: inout $W, args: ..dyn fmt.Formattable) -> Status(Error) where Writer(W) {
-	latch := Latch{(dyn mut Writer)(&mut writer), .ok};
+	return formatted((dyn mut Writer)(&mut writer), "", ..args);
+}
+
+/// `write_formatted`, then a newline, in the same write when the line is short.
+write_formatted_line :: proc(writer: inout $W, args: ..dyn fmt.Formattable) -> Status(Error) where Writer(W) {
+	return formatted((dyn mut Writer)(&mut writer), "\n", ..args);
+}
+
+@(private)
+formatted :: proc(writer: dyn mut Writer, ending: string_view, args: ..dyn fmt.Formattable) -> Status(Error) {
+	latch := Latch{writer = writer, error = .ok};
 	fmt.format_to((fmt.Writer)(&mut latch), ..args);
+	latch.write(ending.bytes());
+	latch.flush();
 	return latch.error;
 }
 
-write_formatted_line :: proc(writer: inout $W, args: ..dyn fmt.Formattable) -> Status(Error) where Writer(W) {
-	write_formatted(inout writer, ..args) or_return;
-	return write_string(inout writer, "\n");
-}
-
-// `error` is `.ok` until the first failure, and then that failure.
+// `error` is `.ok` until the first failure, and then that failure. `fmt` hands
+// over a fragment for each argument, each separator and each piece of a record;
+// they wait in `pending`, since an unbuffered stream such as `fs.File` would
+// make a system call for each.
 @(private)
 Latch :: struct {
-	writer: dyn mut Writer,
-	error:  Status(Error),
+	writer:  dyn mut Writer,
+	error:   Status(Error),
+	pending: [512]u8,
+	held:    int,
 }
 
 impl Latch {
 	write :: proc(self: inout, bytes: []u8) {
-		// The first failure wins and every later write does nothing, so a
-		// half-formatted value cannot turn into a second, more confusing error.
-		switch (self.error) {
-		case .err: return;
-		case .ok:
+		if (bytes.len() > self.pending.len() - self.held) {
+			self.flush();
+			// What could never wait goes straight through, after what waited.
+			if (bytes.len() > self.pending.len()) {
+				if (case .ok = self.error) { self.error = write_all(inout self.writer, bytes); }
+				return;
+			}
 		}
-		self.error = write_all(inout self.writer, bytes);
+		target := self.pending[mut self.held:];
+		foreach (byte, i in bytes.indexed()) { target[i] = byte; }
+		self.held += bytes.len();
+	}
+
+	// The first failure wins and every later write does nothing, here and above,
+	// so a half-formatted value cannot turn into a second, more confusing error.
+	flush :: proc(self: inout) {
+		if (case .ok = self.error) { self.error = write_all(inout self.writer, self.pending[:self.held]); }
+		self.held = 0;
 	}
 }

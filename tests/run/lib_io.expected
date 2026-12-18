@@ -27,6 +27,12 @@ count: 42
 true
 1
 109
+true 1
+x 1 2.5 true
+true 1
+true 3
+605 a m true
+true 0
 Write failed: Broken_Pipe (native 109)
 Open failed: Not_Found
 Environment failed: Not_Found (native 203)

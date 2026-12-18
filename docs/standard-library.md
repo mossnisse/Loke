@@ -419,7 +419,11 @@ writer with no room.
 
 Use `io.write_formatted` for fallible output. A `fmt.Sink` cannot return an
 error; the bridge stops writing after the first stream failure and returns that
-error after formatting. `write_formatted_line` also appends a newline.
+error after formatting. `write_formatted_line` also appends a newline. The text
+is gathered and written when formatting is done: a line of up to 512 bytes,
+its newline included, is one write on the stream, and a longer one is written
+in pieces. A call that fails has written a leading part of its text, possibly
+none of it.
 
 ```loke
 write_formatted(writer, args: ..dyn fmt.Formattable) -> Status(Error)

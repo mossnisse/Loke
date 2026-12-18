@@ -551,7 +551,8 @@ left_looking :: proc(a: View_Mut($T)) -> Blocked where linalg.Scalar(T) {
 	n := a.row_count;
 	m := unsafe.raw_data(a.data);
 	cs := a.column_stride;
-	square: [CHOLESKY_PANEL*CHOLESKY_PANEL]T = {};
+	// Not zeroed: each block is copied in whole before it is read.
+	square: [CHOLESKY_PANEL*CHOLESKY_PANEL]T = ---;
 	block := unsafe.raw_data(&square);
 	j0 := 0;
 	for (j0 < n) {
@@ -617,7 +618,8 @@ trailing_update :: proc(right: View_Mut($T), panel: View(T), g0: int) where lina
 	n := right.row_count;
 	w := panel.column_count;
 	count := right.column_count;
-	square: [CHOLESKY_PANEL*CHOLESKY_PANEL]T = {};
+	// Not zeroed: each block is copied in whole before it is read.
+	square: [CHOLESKY_PANEL*CHOLESKY_PANEL]T = ---;
 	block := unsafe.raw_data(&square);
 	c0 := 0;
 	for (c0 < count) {

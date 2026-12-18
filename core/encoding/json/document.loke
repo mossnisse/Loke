@@ -5,7 +5,6 @@ package json;
 
 import "core:mem";
 import "core:strconv";
-import "core:strings";
 
 /**
 	One parsed JSON text: every value in source order, in flat storage it owns.
@@ -29,7 +28,7 @@ import "core:strings";
 // accessor computes each view from wherever the document now is.
 @(move_only) Document :: struct {
 	@(private) nodes:   [dynamic]Node,
-	@(private) decoded: strings.String_Builder,
+	@(private) decoded: [dynamic]u8,
 	@(private) source:  Source,
 }
 
@@ -120,7 +119,7 @@ impl Document {
 	init :: proc(allocator: Allocator = mem.default_allocator()) -> Document {
 		return Document{
 			nodes = make([dynamic]Node, 0, 0, allocator),
-			decoded = strings.init(allocator),
+			decoded = make([dynamic]u8, 0, 0, allocator),
 		};
 	}
 
@@ -448,7 +447,11 @@ source_text :: proc(document: ^Document) -> string_view {
 string_of :: proc(document: ^Document, node: Node) -> string_view {
 	start := int(node.payload);
 	end := start + int(node.count);
-	if ((node.info & DECODED_FLAG) != 0) { return document.decoded.view()[start:end]; }
+	// Only this string is validated: its bytes are runs of the source and the
+	// scalars `append_scalar` encoded, so the fallback is a guard, not a policy.
+	if ((node.info & DECODED_FLAG) != 0) {
+		return string_view.from_utf8(document.decoded[start:end]) or_else panic("decoded JSON text is not UTF-8");
+	}
 	return source_text(document)[start:end];
 }
 

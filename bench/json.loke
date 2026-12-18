@@ -1,0 +1,49 @@
+package main;
+
+import "core:encoding/json";
+import "core:fmt";
+import "core:mem";
+import "core:strings";
+
+// A document of many small objects, each with a string that has an escape and
+// so is read from the document's decoded text: built, parsed, read once in a
+// `foreach`, and written back. perf.ps1 times the whole; the output pins what
+// it computed. Each step is linear in the document: reading or writing one
+// decoded string once cost a pass over all of them.
+
+OBJECTS :: 200000;
+
+source :: proc() -> string {
+	text := strings.init();
+	text.append("[");
+	foreach (i in 0 ..< OBJECTS) {
+		if (i > 0) { text.append(","); }
+		text.append(`{"id":`);
+		text.append(fmt.to_string(mem.default_allocator(), i));
+		text.append(`,"name":"item\n\u00e9 number","tags":["a\tb","plain"]}`);
+	}
+	text.append("]");
+	return text.finish();
+}
+
+main :: proc() {
+	input := source();
+	fmt.println(input.len());
+	document := json.parse_text(input) or_else panic("parse failed");
+	root := document.root() or_else panic("no root");
+
+	names, tags, ids := 0, 0, i64(0);
+	foreach (item in root.array() or_else panic("not an array")) {
+		foreach (key, value in item.object() or_else panic("not an object")) {
+			if (key == "name") { names += (value.string() or_else "").len(); }
+			if (key == "id") { ids += value.to_i64() or_else 0; }
+			if (key == "tags") {
+				foreach (tag in value.array() or_else panic("not an array")) { tags += (tag.string() or_else "").len(); }
+			}
+		}
+	}
+	fmt.println(names, tags, ids);
+
+	written := json.stringify(root) or_else panic("stringify failed");
+	fmt.println(written.len());
+}

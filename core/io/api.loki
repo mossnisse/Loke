@@ -285,7 +285,12 @@ impl Slice_Writer {
 	wrong for a file. These two format through a sink that writes into an
 	`io.Writer`, latch the first `Error`, make every later write a no-op, and
 	return the latched error when formatting is done.
+
+	The text is gathered and written when formatting is done, so a line of up to
+	512 bytes is one write on the stream; a longer one is written in pieces. A
+	failed call has written some leading part of its text, possibly none.
 */
 write_formatted :: proc(writer: inout $W, args: ..dyn fmt.Formattable) -> Status(Error) where Writer(W) ---;
 
+// `write_formatted`, then a newline, in the same write when the line is short.
 write_formatted_line :: proc(writer: inout $W, args: ..dyn fmt.Formattable) -> Status(Error) where Writer(W) ---;

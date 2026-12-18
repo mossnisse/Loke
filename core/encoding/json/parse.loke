@@ -5,8 +5,6 @@
 @(public)
 package json;
 
-import "core:strings";
-
 // ---------------------------------------------------------------- private --
 
 // The resolved limits of one parse; the byte limit has already been checked.
@@ -45,7 +43,7 @@ State :: enum {
 @(private)
 scan :: proc(
 	nodes: inout [dynamic]Node,
-	decoded: inout strings.String_Builder,
+	decoded: inout [dynamic]u8,
 	text: string_view,
 	limits: Limits,
 ) -> Status(Parse_Error) {
@@ -233,7 +231,7 @@ digits :: proc(bytes: []u8, at: int, start: int) -> Result(int, Parse_Error) {
 @(private)
 scan_string :: proc(
 	nodes: inout [dynamic]Node,
-	decoded: inout strings.String_Builder,
+	decoded: inout [dynamic]u8,
 	text: string_view,
 	quote: int,
 ) -> Result(int, Parse_Error) {
@@ -256,7 +254,7 @@ scan_string :: proc(
 		if (at >= end) { return .err(Parse_Error{.Unexpected_End, end}); }
 		byte := bytes[at];
 		if (byte == u8('"')) {
-			decoded.try_append_text(text[run:at]) or_return oom;
+			decoded.try_append(..bytes[run:at]) or_return oom;
 			info := u32(Kind.String) | DECODED_FLAG;
 			push(inout nodes, Node{info, u32(quote), u32(first), u32(decoded.len() - first)}) or_return;
 			return at + 1;
@@ -266,7 +264,7 @@ scan_string :: proc(
 			at += 1;
 			continue;
 		}
-		decoded.try_append_text(text[run:at]) or_return oom;
+		decoded.try_append(..bytes[run:at]) or_return oom;
 		escape := at;
 		at += 1;
 		if (at >= end) { return .err(Parse_Error{.Unexpected_End, end}); }
@@ -299,9 +297,21 @@ scan_string :: proc(
 		} else {
 			return .err(Parse_Error{.Invalid_Escape, escape});
 		}
-		decoded.try_append_rune(rune(value)) or_return oom;
+		append_scalar(inout decoded, value) or_return oom;
 		run = at;
 	}
+}
+
+// The UTF-8 bytes of a scalar value an escape named: `scan_string` has already
+// refused a lone surrogate, and four hex digits or a surrogate pair cannot
+// exceed U+10FFFF.
+@(private)
+append_scalar :: proc(decoded: inout [dynamic]u8, value: int) -> Status(Allocator_Error) {
+	tail :: proc(bits: int) -> u8 { return u8(0x80 | (bits & 0x3F)); };
+	if (value < 0x80) { return decoded.try_append(u8(value)); }
+	if (value < 0x800) { return decoded.try_append(u8(0xC0 | (value >> 6)), tail(value)); }
+	if (value < 0x10000) { return decoded.try_append(u8(0xE0 | (value >> 12)), tail(value >> 6), tail(value)); }
+	return decoded.try_append(u8(0xF0 | (value >> 18)), tail(value >> 12), tail(value >> 6), tail(value));
 }
 
 // The four hex digits of a `\u` escape starting at `at`.
