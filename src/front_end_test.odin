@@ -1009,6 +1009,28 @@ tree_root_is_the_directory_before_the_dots :: proc(t: ^testing.T) {
 	}
 }
 
+// A record the checker rejected any field of is no type, whatever was reported
+// before it.
+@(test)
+synthesized_record_is_whole_or_invalid :: proc(t: ^testing.T) {
+	p: Checked
+	defer destroy_checked(&p)
+	check_source(&p, "package main;\nmain :: proc() {}\n")
+	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
+	pkg_scope := package_of(&p.c, p.pkg).scope
+	k := Checker{c = &p.c, location = {pkg = p.pkg, lookup_pkg = p.pkg, file_node = &p.f}}
+	record :: proc(k: ^Checker, outer: ^Scope, names: []string) -> Type_Id {
+		k.scope = new_scope(k.c, outer, .Local)
+		return synth_record(k, "test$record", "test$type", names, {TYPE_INT, TYPE_BOOL}, NO_SPAN)
+	}
+	testing.expect(t, record(&k, pkg_scope, {"x", "x"}) == INVALID_TYPE, "a record with a repeated field has a type")
+	testing.expect(t, p.c.error_count == 1, "the repeated field was not reported once")
+	whole := record(&k, pkg_scope, {"x", "y"})
+	if testing.expect(t, whole != INVALID_TYPE, "an earlier error rejected a valid record") {
+		testing.expect_value(t, len(type_of(&p.c, whole).fields), 2)
+	}
+}
+
 // compiler-guide.md "Testing a tree": with `-o`, the output directory takes
 // the place of the one holding the tree, and a root has no name either way.
 @(test)
@@ -1017,6 +1039,15 @@ tree_output_moves_a_package_below_the_output :: proc(t: ^testing.T) {
 	if !testing.expect(t, err == nil, "cannot resolve tests") { return }
 	actual, _ := strings.replace_all(tree_output_path("tests/test_tree/a_failing", parent, "out", artifact_extension(target_info(.Windows_Amd64, .X86_64), .Test)), "\\", "/", context.temp_allocator)
 	testing.expectf(t, actual == "out/test_tree/a_failing.test.exe", "a package moved to %q", actual)
+	// Only a `..` component leads outside `parent`; `..suite` is a directory's name.
+	for dir in ([]string{"..suite", "..suite/child"}) {
+		moved := forward_slashes(tree_output_path(join_path({parent, dir}, context.temp_allocator), parent, "out", ".test"))
+		testing.expectf(t, moved == strings.concatenate({"out/", dir, ".test"}, context.temp_allocator), "%q moved to %q", dir, moved)
+	}
+	for dir in ([]string{"..", "../suite", "."}) {
+		moved := tree_output_path(join_path({parent, dir}, context.temp_allocator), parent, "out", ".test")
+		testing.expectf(t, moved == "", "%q, not below the parent, moved to %q", dir, moved)
+	}
 	for root in host_roots {
 		moved := tree_output_path(root, root, "out", ".test")
 		testing.expectf(t, moved == "", "the root %q moved to %q", root, moved)

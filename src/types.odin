@@ -333,7 +333,7 @@ Type_Walk :: map[Type_Id]struct{}
 // Whether `id` is new to the walk, recording it when the walk has to.
 type_walk_enter :: proc(seen: ^Type_Walk, id: Type_Id, info: ^Type_Info) -> bool {
 	#partial switch info.kind {
-	case .Struct, .Union, .Distinct, .Map, .Proc:
+	case .Struct, .Union, .Distinct, .Map, .Proc, .Dyn:
 		if id in seen {
 			return false
 		}

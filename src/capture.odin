@@ -138,21 +138,17 @@ reserve_captured_names :: proc(k: ^Checker, capture: ^Capture_Literal, fields: [
 // The record's type, or INVALID_TYPE once reported.
 @(private = "file")
 declare_capture_record :: proc(k: ^Checker, name: Name, record: ^Type_Record, method: ^Expr_Proc) -> Type_Id {
-	declaration := synth_decl(k.c, .Const, name.text, record, name.span)
-	check_local_declaration(k, declaration)
-	record_symbol := symbol_of(k.c, declaration.symbols[0])
-	if record_symbol == nil || record_symbol.type == INVALID_TYPE {
+	type := synth_declare_record(k, name.text, record, name.span)
+	if type == INVALID_TYPE {
 		return INVALID_TYPE
 	}
-	k.c.capture_records[record_symbol.type] = method
-	if info := type_of(k.c, record_symbol.type); info != nil {
-		for field in info.fields {
-			if sym := symbol_of(k.c, field); sym != nil {
-				sym.owner_type = record_symbol.type
-			}
+	k.c.capture_records[type] = method
+	for field in type_of(k.c, type).fields {
+		if sym := symbol_of(k.c, field); sym != nil {
+			sym.owner_type = type
 		}
 	}
-	return record_symbol.type
+	return type
 }
 
 @(private = "file")

@@ -305,7 +305,7 @@ remember :: proc() { local: thread_local Tracked; }
 			hooked = true
 			testing.expect(t, len(drop.writes) == 1 && drop.writes[0] == total, "the hook's writes are the drop's")
 			testing.expect(t, len(drop.reach) == 1 && drop.reach[0].global == shared, "so is its reach")
-			testing.expect(t, len(drop.reach) == 1 && drop.reach[0].source.via == release, "naming the hook")
+			testing.expect(t, len(drop.reach) == 1 && drop.reach[0].source.precision == {}, "which is exact")
 		case drop.variable == local && drop.hook == release:
 			local_hooked = true
 		}

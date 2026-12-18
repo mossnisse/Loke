@@ -73,7 +73,7 @@ attribute_spec :: proc(name: string) -> (Attr_Spec, bool) {
 		return {{.Proc_Decl}, .Value_Required, {.Local, .Foreign, .Member}}, true
 	case "test":
 		// design.md "Test procedures": declared at file scope. Its other rules are
-		// `check_test_procedures`'.
+		// `check_test_procedure`'s.
 		return {{.Proc_Decl}, .None, {.Local, .Foreign, .Member}}, true
 	case "export":
 		// design.md "@(export)": a foreign declaration has no definition to emit.

@@ -2,7 +2,9 @@
 // procedures and what only they serve: an instance of a file-scope generic on a
 // type declared in the test, with its `thread_local` storage, a formatter or a
 // witness of that type. What survives must still build, here and in an imported
-// package, and nothing of the test runs when the program's thread ends.
+// package, and nothing of the test runs when the program's thread ends, or a
+// task's: an owner left out drops nothing, so its hook's write of a global is not
+// every task's (tests/err/test_owner_thread_exit is the test build, where it is).
 package main;
 
 import "core:fmt";
@@ -19,6 +21,34 @@ holds :: proc($T: type) {
 	kept: thread_local T;
 	_ = size_of(type_of(kept));
 }
+
+@(move_only) Reports :: struct { id: int }
+impl Reports {
+	release :: hook(drop) proc(self: inout Reports) {
+		if (self.id != 0) { fmt.println("a test's instance was dropped", self.id); }
+	}
+}
+
+remembers :: proc($T: type) {
+	kept: thread_local Reports = {id = size_of(T)};
+	_ = kept.id;
+}
+
+dropped: int;
+
+@(move_only) Counts :: struct { id: int }
+impl Counts {
+	release :: hook(drop) proc(self: inout Counts) {
+		if (self.id != 0) { dropped += 1; }
+	}
+}
+
+counts :: proc($T: type) {
+	kept: thread_local Counts = {id = size_of(T)};
+	_ = kept.id;
+}
+
+work :: proc() {}
 
 @(test)
 every_way_out_of_a_test :: proc() {
@@ -41,8 +71,23 @@ every_way_out_of_a_test :: proc() {
 		release :: hook(drop) proc(self: inout Held) { fmt.println("a test's drop ran", self.id); }
 	}
 	holds(Held);
+
+	// A view and an iterator of a map name their map beside their fields.
+	Marker :: struct {}
+	m: map[int]Marker = {};
+	remembers(type_of(m));
+	remembers(type_of(m.keys()));
+	remembers(type_of(m.values()));
+	remembers(type_of(m.entries()));
+	remembers(type_of(m.values().iter()));
+
+	// Neither the test's own owner nor an instance only it reaches is a task's.
+	counted: thread_local Counts = {id = 1};
+	_ = counted.id;
+	counts(type_of(m.values()));
 }
 
 main :: proc() {
-	fmt.println("main", lib.answer());
+	parallel { spawn work(); }
+	fmt.println("main", lib.answer(), dropped);
 }

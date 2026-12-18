@@ -123,12 +123,8 @@ display_path :: proc(path: string) -> string {
 	shown := forward_slashes(path)
 	if filepath.is_abs(path) {
 		cwd := os.get_working_directory(context.temp_allocator) or_else ""
-		if relative, err := filepath.rel(cwd, path, context.temp_allocator); err == nil {
-			// Outside it only through a `..` component: `..input.loke` is a file's name.
-			relative = forward_slashes(relative)
-			if relative != ".." && !strings.has_prefix(relative, "../") {
-				shown = relative
-			}
+		if relative, below := path_below(cwd, path); below {
+			shown = relative
 		}
 	}
 	return shown

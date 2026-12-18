@@ -5,18 +5,7 @@ package lokec
 // A test procedure is a file-scope, non-generic `loke` procedure with the
 // signature `main` may have, less the `i32` status. Its attribute's position
 // and shape are `validate_attribute_list`'s.
-check_test_procedures :: proc(k: ^Checker, pkg: ^Package) {
-	for file in pkg.files {
-		for item in file.active_items {
-			if d, ok := item.(^Decl); ok {
-				check_test_declaration(k, d)
-			}
-		}
-	}
-}
-
-@(private = "file")
-check_test_declaration :: proc(k: ^Checker, d: ^Decl) {
+check_test_procedure :: proc(k: ^Checker, d: ^Decl) {
 	attribute, written := find_attribute(d.attributes, "test")
 	if !written || len(d.symbols) != 1 {
 		return
@@ -144,7 +133,8 @@ type_names_omitted_test :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> 
 		}
 		return symbol_omitted_with_test(c, info.dyn_interface, seen)
 	}
-	for part in type_parts(c, info) {
+	// Its components, as a map view names the map it is over only beside its parts.
+	for part in type_components(c, info) {
 		if type_names_omitted_test(c, part, seen) {
 			return true
 		}

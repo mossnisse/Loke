@@ -1,0 +1,26 @@
+// design.md "Test procedures": a test's `thread_local` owner exists where the
+// test is built, so there each task's thread drops it, and its hook's write of a
+// global rejects the block. tests/pkg/test_locals_reach_generics is the ordinary
+// build, which leaves the owner out and accepts the same block.
+package main;
+
+total: int;
+
+@(move_only) Cache :: struct { n: int }
+
+impl Cache {
+	release :: hook(drop) proc(self: inout) {
+		if (self.n != 0) { total += 1; }
+	}
+}
+
+@(test)
+remembers :: proc() {
+	cache: thread_local Cache = {n = 1};
+}
+
+work :: proc() {}
+
+main :: proc() {
+	parallel { spawn work(); }
+}

@@ -316,7 +316,7 @@ check_package_bodies :: proc(k: ^Checker, package_id: Package_Id) {
 	// design.md "Attributes": after signatures, so a procedure group's symbol
 	// kind is known.
 	validate_attributes(k, pkg)
-	check_test_procedures(k, pkg)
+	for_each_package_decl(k, pkg, check_test_procedure)
 	check_intrinsic_declarations(k, pkg)
 
 	// Every record has its fields now.

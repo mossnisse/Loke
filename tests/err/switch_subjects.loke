@@ -1,0 +1,39 @@
+package main;
+
+// A subject whose type or value cannot be settled is the one report: nothing
+// is said of the cases, and no missing return is blamed on the switch.
+untyped_nil :: proc() -> int {
+	switch (nil) {
+	case nil: return 1;
+	default: return 0;
+	}
+}
+untyped_nil_default :: proc() -> int {
+	switch (nil) { default: return 0; }
+}
+too_wide :: proc() -> int {
+	switch (1 << 100) {
+	case 1: return 1;
+	default: return 0;
+	}
+}
+
+// design.md "Exhaustive switch": an enum's own `==` compares the cases and may
+// match none, so naming every member does not make a case run. A `distinct`
+// type over the enum compares by it too.
+Never :: enum { A, B }
+impl Never {
+	eq :: operator(==) proc(a, b: Never) -> bool { return false; }
+}
+Renamed :: distinct Never;
+
+own_equality :: proc(value: Never, renamed: Renamed) {
+	switch (value) { case .A: case .B: }
+	switch (renamed) { case .A: case .B: }
+	switch (value) { case .A: case .B: default: }
+}
+
+main :: proc() {
+	_ = untyped_nil() + untyped_nil_default() + too_wide();
+	own_equality(.A, .B);
+}

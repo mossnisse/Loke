@@ -7,9 +7,11 @@ import "core:slice"
 // design.md "@(thread_affine)": what a value would take to another thread that
 // may not go. Like `@(move_only)`, affinity propagates structurally, but transfer
 // also follows pointees, owned and shared payloads, container elements, and a
-// generic record's type arguments. An unchecked address, a `rawptr` or a C
-// pointer, is not followed: design.md "Concurrency and the memory model" lets one
-// cross without proving anything about what it reaches.
+// generic record's type arguments. A compiler-made view, cursor, or adapter
+// reaches what it is over, which its type names though its storage may be a raw
+// pointer (design.md "Storage roots and borrow carriers"). Any other unchecked
+// address, a `rawptr` or a C pointer, is not followed: design.md "Concurrency and
+// the memory model" lets one cross without proving anything about what it reaches.
 Transfer_Facts :: struct {
 	// A thread-affine type it holds or reaches.
 	affine:     Type_Id,
@@ -21,8 +23,8 @@ Transfer_Facts :: struct {
 	// An `@(wakes_on_drop)` type it is, holds, or reaches, so keeping the value may
 	// keep a waiter asleep (design.md "Releasing before the join").
 	waker:      Type_Id,
-	// With `through_views`, a mutable carrier reached through a read-only view: moving
-	// the view gives a task nothing of its own.
+	// A mutable carrier reached through a read-only view, a `dyn` one with
+	// `through_views`: moving the view gives a task nothing of its own.
 	viewed:     Type_Id,
 	// The outermost read-only view and witness each fact came through, if one did.
 	affine_via: Transfer_Via,
@@ -44,6 +46,17 @@ Transfer_Visit :: struct {
 // What to do about a value whose erasure hides what a task needs to see.
 @(private = "file")
 CONCRETE_VALUE_NOTE :: "pass the concrete value instead, or convert it to the view at this call"
+
+// What to do about a fact reached through the read-only view `via` names: a `dyn`
+// hides what it views, and a compiler-made view only borrows what it is over.
+@(private = "file")
+add_view_note :: proc(c: ^Compiler, span: Span, via: Transfer_Via) {
+	if info := type_of(c, via.view); info != nil && info.is_view {
+		add_notef(c, span, "the view only borrows what it is over: move that into the task, or pass the mutable borrow itself")
+	} else {
+		add_notef(c, span, CONCRETE_VALUE_NOTE)
+	}
+}
 
 // design.md "@(thread_affine)": a value crossing to another thread holds or
 // reaches nothing thread-affine, and no erased value whose eligibility the
@@ -120,7 +133,7 @@ prov_transfer_argument :: proc(c: ^Compiler, argument: Expr, shared: bool) {
 			c, span, "L0729", "%s, so a task sharing it could write what the parent reaches too",
 			viewed_subject(c, base.type, facts.viewed, facts.viewed_via),
 		)
-		add_notef(c, span, CONCRETE_VALUE_NOTE)
+		add_view_note(c, span, facts.viewed_via)
 	}
 	if shared && facts.mutable != INVALID_TYPE && !carrier_is_mutable(c, transferred) {
 		// A view made at this call only borrows what it converts, so moving the
@@ -172,17 +185,19 @@ prov_transferred_type :: proc(c: ^Compiler, argument: Expr) -> Type_Id {
 }
 
 // How a transfer fact is reached: "`dyn I`, which may view a `W`, which
-// reaches `T`" through the read-only view `via` names, or "`T`" without one.
+// reaches `T`" through the read-only view `via` names, or "`T`" without one. A
+// compiler-made view "views" the one type it is over.
 view_chain_text :: proc(c: ^Compiler, reached: Type_Id, via: Transfer_Via) -> string {
 	if via.view == INVALID_TYPE {
 		return fmt.tprintf("`%s`", type_name(c, reached))
 	}
+	views := type_of(c, via.view).is_view ? "views" : "may view"
 	if via.witness == reached {
-		return fmt.tprintf("`%s`, which may view a `%s`", type_name(c, via.view), type_name(c, reached))
+		return fmt.tprintf("`%s`, which %s a `%s`", type_name(c, via.view), views, type_name(c, reached))
 	}
 	return fmt.tprintf(
-		"`%s`, which may view a `%s`, which reaches `%s`",
-		type_name(c, via.view), type_name(c, via.witness), type_name(c, reached),
+		"`%s`, which %s a `%s`, which reaches `%s`",
+		type_name(c, via.view), views, type_name(c, via.witness), type_name(c, reached),
 	)
 }
 
@@ -233,11 +248,8 @@ transfer_facts_walk :: proc(
 	if info.wakes_on_drop && facts.waker == INVALID_TYPE {
 		facts.waker = type
 	}
-	#partial switch info.kind {
-	case .Pointer, .Slice, .Dyn:
-		if !info.mutable {
-			break
-		}
+	// A view's capability is its own, as `carrier_is_mutable` reads it.
+	if info.mutable && (info.is_view || info.kind in Type_Kinds{.Pointer, .Slice, .Dyn}) {
 		if visit.viewed && facts.viewed == INVALID_TYPE {
 			facts.viewed, facts.viewed_via = type, via
 		} else if !visit.viewed && facts.mutable == INVALID_TYPE {
@@ -251,11 +263,7 @@ transfer_facts_walk :: proc(
 		// pass after the effects, so these witnesses are not all known while checked.
 		if through_views && !interface_is_printing(c, info.dyn_interface) {
 			for witness in view_witness_types(c, info) {
-				inner := via
-				if inner.view == INVALID_TYPE && !info.mutable {
-					inner = {type, witness}
-				}
-				transfer_facts_walk(c, witness, facts, visited, through_views, inner)
+				transfer_facts_walk(c, witness, facts, visited, through_views, via_view(via, type, witness, info.mutable))
 			}
 		} else if facts.erased == INVALID_TYPE {
 			facts.erased, facts.erased_via = type, via
@@ -266,6 +274,12 @@ transfer_facts_walk :: proc(
 		transfer_facts_walk(c, info.key, facts, visited, through_views, via)
 		transfer_facts_walk(c, info.element, facts, visited, through_views, via)
 	case .Struct:
+		// A map view, a map cursor, or an adapter: its fields hold what it is over
+		// by value or behind a `rawptr`, and `key` names it either way.
+		if info.is_view && info.key != INVALID_TYPE {
+			transfer_facts_walk(c, info.key, facts, visited, through_views, via_view(via, type, info.key, info.mutable))
+			break
+		}
 		for field in info.fields {
 			if sym := symbol_of(c, field); sym != nil {
 				transfer_facts_walk(c, sym.type, facts, visited, through_views, via)
@@ -282,6 +296,13 @@ transfer_facts_walk :: proc(
 			transfer_facts_walk(c, variant, facts, visited, through_views, via)
 		}
 	}
+}
+
+// The route to `witness`, which `view` views: the outermost read-only view is
+// the one a fact is said to come through.
+@(private = "file")
+via_view :: proc(via: Transfer_Via, view, witness: Type_Id, mutable: bool) -> Transfer_Via {
+	return via.view == INVALID_TYPE && !mutable ? {view, witness} : via
 }
 
 // design.md "@(wakes_on_drop)": the `waker` of `transfer_facts`.

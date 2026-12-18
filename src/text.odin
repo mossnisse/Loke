@@ -188,6 +188,14 @@ check_from_utf8 :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id, prefix := f
 	if source == INVALID_TYPE {
 		return
 	}
+	// design.md "Implicit type conversions": an unfixed string is the `cstring_view`
+	// source, read up to its first zero byte and validated like any other.
+	if target == TYPE_STRING && source == TYPE_UNTYPED_STRING {
+		if !materialize(k, v.args[0].value, TYPE_CSTRING_VIEW) {
+			return
+		}
+		source = TYPE_CSTRING_VIEW
+	}
 	// Nominal, like the receivers: a `distinct` byte slice needs a written conversion.
 	info := type_of(k.c, source)
 	if target == TYPE_STRING && info.kind == .CString_View {

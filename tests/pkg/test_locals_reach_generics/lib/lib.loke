@@ -21,3 +21,20 @@ prints_a_local :: proc() {
 	}
 	fmt.println(Local{x = 1});
 }
+
+// An imported package's test is built nowhere but in its own test build, so
+// the importer's tasks drop nothing of it.
+closed: int;
+
+@(move_only) Closes :: struct { id: int }
+impl Closes {
+	release :: hook(drop) proc(self: inout Closes) {
+		if (self.id != 0) { closed += 1; }
+	}
+}
+
+@(test)
+keeps_an_owner :: proc() {
+	kept: thread_local Closes = {id = 1};
+	_ = kept.id;
+}

@@ -1,0 +1,49 @@
+// design.md "`type` and `typeid`": two `type` values, or two reflection
+// descriptors, compare only during compilation. A switch over one selects the
+// same case in the emitted program as in a constant.
+package main;
+
+import "core:fmt";
+
+Pair :: struct { a, b: int }
+Whole :: int;
+
+selected :: proc() -> int {
+	switch (type_of(1)) {
+	case type_of(true): return 1;
+	case type_of(2): return 2;
+	default: return 0;
+	}
+}
+missed :: proc() -> int {
+	switch (type_of(1)) {
+	case type_of(true): return 1;
+	default: return 0;
+	}
+}
+// A case may name the type, as the right operand of `==` may.
+named :: proc($T: type) -> int {
+	switch (T) {
+	case bool, Pair: return 1;
+	case Whole: return 2;
+	default: return 0;
+	}
+}
+field :: proc() -> int {
+	switch (fields_of(Pair)[1]) {
+	case fields_of(Pair)[0]: return 1;
+	case fields_of(Pair)[1]: return 2;
+	default: return 0;
+	}
+}
+
+SELECTED :: selected();
+MISSED :: missed();
+NAMED :: named(int);
+FIELD :: field();
+
+main :: proc() {
+	fmt.println(SELECTED, MISSED, NAMED, FIELD);
+	fmt.println(selected(), missed(), named(int), field());
+	fmt.println(named(Pair), named(bool), named(string));
+}

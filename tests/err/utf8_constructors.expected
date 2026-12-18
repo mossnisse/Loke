@@ -57,3 +57,13 @@ L0408
 `string` has no member `from_utf8_prefix`
 L0428
 @28:27
+L0561
+@30:29
+`string_view.from_utf8` takes a `[]u8`, found `untyped string`
+L0561
+@31:36
+L0561
+@32:31
+L0561
+@33:25
+`string.from_runes` takes a `[]rune`, found `untyped string`

@@ -1,6 +1,7 @@
 // Syntax the compiler writes itself: lowered forms that are then checked as the
 // code a programmer would write. Each builder fills in only what the parser
-// would, in the semantic arena; the caller names any span that differs.
+// would, in the semantic arena; the caller names any span that differs. The
+// last few also bind a name in a scope or check the declaration they build.
 package lokec
 
 import "core:fmt"
@@ -89,6 +90,7 @@ synth_return_value :: proc(c: ^Compiler, value: Expr, span: Span) -> ^Return_Val
 	return returned
 }
 
+// Keeps `stmts`, which the caller allocates to last as long as the tree.
 synth_block :: proc(c: ^Compiler, stmts: []Stmt, span: Span) -> ^Block {
 	block := new(Block, c.semantic_allocator)
 	block.span = span
@@ -146,11 +148,18 @@ synth_record :: proc(k: ^Checker, name, alias_prefix: string, field_names: []str
 	for type, index in types {
 		record.fields[index] = synth_record_field(k, alias_prefix, index, synth_name(c, field_names[index], span), type, span)
 	}
-	decl := synth_decl(c, .Const, name, record, span)
+	return synth_declare_record(k, name, record, span)
+}
+
+// `record` declared in the current scope as `name`, or INVALID_TYPE once
+// anything about it is reported: a rejected field leaves a type without it.
+synth_declare_record :: proc(k: ^Checker, name: string, record: ^Type_Record, span: Span) -> Type_Id {
+	mark := len(k.c.diagnostics)
+	decl := synth_decl(k.c, .Const, name, record, span)
 	check_local_declaration(k, decl)
-	if len(decl.symbols) != 1 {
+	if errors_since(k.c, mark) || len(decl.symbols) != 1 {
 		return INVALID_TYPE
 	}
-	sym := symbol_of(c, decl.symbols[0])
+	sym := symbol_of(k.c, decl.symbols[0])
 	return sym == nil ? INVALID_TYPE : sym.type
 }

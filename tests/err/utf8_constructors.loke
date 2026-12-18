@@ -26,4 +26,9 @@ main :: proc() {
 	s := string_view.from_utf8_prefix(text = bytes[:]);
 	t := string.from_utf8_prefix(bytes[:]);
 	u: Option(string_view) = string_view.from_utf8_prefix(bytes[:]) or_else "";
+	// Only `string.from_utf8` has a `cstring_view` source for an unfixed string.
+	w := string_view.from_utf8("abc");
+	x := string_view.from_utf8_prefix("abc");
+	y := cstring_view.from_bytes("abc");
+	z := string.from_runes("abc");
 }

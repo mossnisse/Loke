@@ -16,11 +16,23 @@ impl E {
 Plain :: enum { A, B }
 F : Plain : .B;
 
+// design.md "Exhaustive switch": the enum's `==` compares the cases, so the
+// first one matches every value.
+chosen :: proc(e: E) -> int {
+	switch (e) {
+	case .A: return 1;
+	case .B: return 2;
+	default: return 3;
+	}
+}
+CHOSEN :: chosen(.B);
+
 main :: proc() {
 	x := E.A;
 	y := E.B;
 	fmt.println(x == y, [2]E{.A, .B} == [2]E{.B, .A}, E.B < E.A);
 	fmt.println(Plain.A == Plain.A, Plain.A == Plain.B, Plain.A != Plain.B);
 	fmt.println(E.B.number(), E.A.hash(0));
+	fmt.println(chosen(.B), CHOSEN);
 	fmt.println(Plain.A.hash(0) == F.hash(0), F.hash(0) == Plain.B.hash(0));
 }

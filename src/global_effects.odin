@@ -100,6 +100,8 @@ Effect_Program :: struct {
 	// Per body, whether the thread summaries settle it (`thread_fact_bodies`);
 	// nil when no check reads them.
 	thread_bodies: []bool,
+	// What every thread's exit runs (`thread_exit_hooks`), found with them.
+	exit_hooks:    []Thread_Exit_Hook,
 }
 
 // design.md "Global write effects", "Globals while tasks run": the globals a
@@ -679,7 +681,11 @@ compute_global_writes :: proc(k: ^Checker) {
 		}
 	}
 	c.global_writes_ready = true
-	program.thread_bodies = thread_fact_bodies(c, bodies) if c.thread_summaries_wanted else nil
+	program.thread_bodies, program.exit_hooks = nil, nil
+	if c.thread_summaries_wanted {
+		program.exit_hooks = thread_exit_hooks(c)
+		program.thread_bodies = thread_fact_bodies(c, bodies)
+	}
 	warn_thread_races(c, bodies)
 	reject_copy_hook_writes(c)
 }
@@ -786,7 +792,7 @@ thread_fact_bodies :: proc(c: ^Compiler, bodies: []Body_Effects) -> []bool {
 			want_symbol(&wanted, task.call.resolution.symbol)
 		}
 	}
-	for exit in thread_exit_hooks(c) {
+	for exit in c.effect_program.exit_hooks {
 		want_symbol(&wanted, exit.hook)
 	}
 	for len(wanted.pending) > 0 {

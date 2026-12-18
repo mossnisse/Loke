@@ -1,0 +1,38 @@
+// design.md "Minimum provenance precision": a drop hook's reach through a global
+// keeps how precisely it is known when a thread's exit runs it, so L0731 says a
+// merged one may be there and names the limit, and an exact one certainly is.
+package main;
+
+shared: []mut int;
+direct: []mut int;
+
+work :: proc(s: []int) {}
+
+reaching :: proc() {
+	values: [9][]int = {};
+	values[8] = shared;
+	work(values[0]);
+}
+
+@(move_only) Merged :: struct { n: int }
+
+impl Merged {
+	release :: hook(drop) proc(self: inout) {
+		if (self.n != 0) { reaching(); }
+	}
+}
+
+@(move_only) Exact :: struct { n: int }
+
+impl Exact {
+	release :: hook(drop) proc(self: inout) {
+		if (self.n != 0) { work(direct); }
+	}
+}
+
+merged: thread_local Merged = {n = 1};
+exact: thread_local Exact = {n = 1};
+
+main :: proc() {
+	parallel { spawn work({}); }
+}

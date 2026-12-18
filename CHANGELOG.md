@@ -151,6 +151,19 @@ checklist.
   zero: the lanes were read only where the whole vector was a constant. They are `L0356` and
   `L0319`, as they are with a constant in place of `x`, and each would have panicked whenever
   it ran. Upgrade by writing a count or divisor that does not panic in that lane.
+- A `switch` over an enum that declares its own `==`, or over a distinct type that compares by it,
+  needs a default case ([Exhaustive switch](docs/design.md#exhaustive-switch)). The cases are
+  compared by that operator, which may match none of them, and a switch naming every member then
+  ran into undefined behavior. It is `L0366`. Upgrade by adding `default:`.
+- A map view, a map iterator, or an iteration adapter passed to a task is checked through what
+  it is over ([Sharing with tasks](docs/design.md#sharing-with-tasks),
+  [`@(thread_affine)`](docs/design.md#thread_affine)). `spawn read(m.values())` took a
+  `@(thread_affine)` value of the map to another thread, as `a.reversed()` and `a.indexed()` did
+  an array's, and a task given `m.values()` over a `map[int]^mut int` wrote through the pointers
+  while the parent still reached them. A record holding a map's `iter_mut()` was shared as if it
+  were read-only. The first is `L0724` and the others `L0729`, as they are when the map or array
+  itself is passed. A read-only view only borrows what it is over, so moving the view does not
+  help. Upgrade by moving the container into the task, or by passing the mutable borrow itself.
 
 ### Changed
 
@@ -300,6 +313,32 @@ checklist.
 - On Linux, ending the process group `lokec` runs in, as a build harness or an interrupt at the
   terminal does, also ends the tests `lokec -test` started and what they started in turn. Each
   led a group of its own.
+- A `switch` over a `type` value or a reflection descriptor selects the same case when the program
+  runs as during compilation ([`type` and `typeid`](docs/design.md#type-and-typeid)).
+  `switch (type_of(1)) { case type_of(true): ... }` took that case at run time. A case may also
+  name its type, as `case i32:`, which was `L0426`.
+- `switch (nil)` is `L0310`, as `x := nil;` is, where it was an internal backend error. A constant
+  subject its default type cannot hold no longer has its cases checked as well.
+- An ordinary build leaves out a generic instance that only a test reaches through a view or an
+  iterator of a map over a type declared in the test
+  ([Test procedures](docs/design.md#test-procedures)). Its `thread_local` values were dropped when
+  the program ended, though nothing had called it.
+- A generic instance on a chain of `dyn` types that each name the one before it twice compiles in
+  linear time, where each link doubled it.
+- `lokec ..suite/... -test -o out` puts the executables below `out`
+  ([Testing a tree](docs/compiler-guide.md#testing-a-tree)). A directory whose name begins with two
+  dots was called a root directory. An output directory that cannot be created is named with the
+  reason, before its package is built.
+- `string.from_utf8("abc")` takes a string literal or constant as its `cstring_view` source
+  ([`string` type conversions](docs/design.md#string-type-conversions)), where it was `L0561`. It
+  reads up to the first zero byte and validates what it read, as it does a `cstring_view` variable.
+- A `thread_local` owner declared in a test no longer counts among what each task drops in a
+  build that leaves the test out ([Test procedures](docs/design.md#test-procedures)). Its drop
+  hook's write of a global rejected every `parallel` block of an ordinary build with `L0731`, and
+  an imported package's test did the same to its importers.
+- `L0731` for a drop hook a thread's exit runs says the hook "may reach" through a global, and
+  names the limit, where the reach is past a
+  [provenance precision limit](docs/design.md#minimum-provenance-precision). It said "reaches".
 
 ## [0.11.0] - 2026-12-06
 

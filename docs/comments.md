@@ -2580,6 +2580,17 @@ a switch subject avoids a second construct with the same purpose.
 `default` avoids ambiguity with a declaration at the end of an arm, where
 `default: int = 0;` would otherwise also be valid syntax.
 
+### A default on every open switch
+
+A switch over an integer, a string, or any other type but an enum or a union
+must write `default:`. Its cases cannot be shown to cover the subject, so a
+value none of them names would otherwise pass through unremarked, and a
+forgotten case would look like an intended one. `default:` on a line of its own
+says that the rest are ignored. The rule asks nothing about which values are
+listed, so `switch (flag) { case true: case false: }` needs the default too: an
+`if` already covers a `bool`, and an integer's ranges would need a coverage
+analysis for little gain.
+
 ### Compiler-defined domain types
 
 Complex numbers, quaternions, and matrices belong in libraries because records

@@ -800,7 +800,9 @@ text := string.from_utf8(bytes) or_else "";
 ```
 
 `string.from_utf8(bytes)` accepts `[]u8` or `cstring_view` and returns an owned
-`Option(string)`. A C string view is scanned for its terminator first.
+`Option(string)`. A C string view is scanned for its terminator first, and a
+string literal or constant is one by [implicit conversion](#implicit-type-conversions),
+read up to its first zero byte.
 `string_view.from_utf8(bytes)` accepts a byte slice and returns a borrowed
 `Option(string_view)` without copying. Both forms validate UTF-8.
 `unsafe.string_view(pointer, length)` validates the same way; a negative
@@ -2975,8 +2977,10 @@ Where the grammar takes only a type, as a declaration's type and a literal's
 type do, bind the expression to a name first: `Picked :: i32 if WIDE else i64;`.
 
 Two `type` values support `==` and `!=` during compilation; equality means the
-same Loke type identity after aliases are resolved. They have no ordering and
-cannot be elements or keys of runtime or materialized containers.
+same Loke type identity after aliases are resolved. A [`switch`](#switch-statement)
+over a `type` value compares the same way, and its cases may name types:
+`case i32, Pair:`. `type` values have no ordering and cannot be elements or keys
+of runtime or materialized containers.
 
 `typeid` is an ordinary runtime scalar holding the unique identifier of one
 concrete runtime type. It is not usable as a type and does not make a generic
@@ -6563,6 +6567,7 @@ example:
 switch (i) {
 case 0:
 case limit(), other():
+default:
 }
 ```
 
@@ -6591,14 +6596,17 @@ value:
 switch (c) {
 case 'A'..='Z', 'a'..='z', '0'..='9':
 	fmt.println("c is alphanumeric");
+default:
 }
 ```
 
 #### Exhaustive switch
 
-An enum or union switch must list every variant or include `default:`. An empty
-default explicitly ignores the remaining variants. Exhaustive coverage
-guarantees a case runs; if every case terminates, no trailing return is needed:
+Every switch selects a case. An enum or union switch must list every variant or
+include `default:`; a switch over any other type must include `default:`,
+whatever values its cases list. An empty default explicitly ignores the
+remaining values. Since a case always runs, no trailing return is needed if
+every case terminates:
 
 ```loke
 Direction :: enum { North, East, South, West }
@@ -6616,6 +6624,11 @@ degrees :: proc(d: Direction) -> int {
 A normally completing case continues after the switch; `break`
 [passes through](#break-statement) an enclosing switch. For union patterns, see
 [Inspecting a union](#inspecting-a-union).
+
+A switch over an enum that declares its own `==` inherently, or over a
+[distinct type](#distinct-types) that compares by it, always needs `default:`.
+That operator [compares the cases](#comparison-operators), so it may match none
+of them, whichever members they name.
 
 Unknown external integers must pass through
 [`Enum.from_int`](#integer-conversion) before switching over the validated enum.
@@ -10899,7 +10912,9 @@ task's alone. A `dyn fmt.Formattable` that arrives erased hides
 its captures and cannot be shared. This includes the view a spawned `dyn` call
 goes through, whose call takes the effects of every type that fills its slot. A
 view only borrows what it converts, so moving the view gives the task nothing of
-its own.
+its own. A map view, a map iterator, and an [iteration adapter](#iteration-adapters)
+likewise reach what they are over: one that is read-only shares it however the
+view is passed, and a mutable one passed directly is the task's alone.
 
 ```loke
 bump := proc() capture(&mut n) { n += 1; };
@@ -11872,7 +11887,8 @@ Written on a struct's or union's declaration. A value of the type must stay on t
 a window or another foreign resource tied to its thread must, or a value whose
 `hook(drop)` must run there. It takes no value. The property propagates
 structurally: a record, union, array, or container holding one, and a pointer,
-slice, box, or `Shared(T)` reaching one, is restricted too.
+slice, box, `Shared(T)`, map view, map iterator, or [iteration
+adapter](#iteration-adapters) reaching one, is restricted too.
 
 A thread-affine value cannot be moved, copied, or borrowed into another thread:
 it may not reach an argument for a [`@(cross_thread)`](#cross_thread) parameter

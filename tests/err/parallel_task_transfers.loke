@@ -67,3 +67,41 @@ main :: proc() {
 	}
 	answer = element^;
 }
+
+// A map view, a map cursor, or an adapter reaches what it is over, though it
+// holds that behind a raw pointer: nothing thread-affine crosses in one, and a
+// read-only one shares a mutable carrier however the view itself is passed.
+handles :: proc(items: $T) { foreach (item in items) { _ = item.handle; } }
+
+idle :: proc(items: $T) {}
+
+bump_each :: proc(items: $T) { foreach (item in items) { item^ += 1; } }
+
+Box :: struct($T: type) { held: T }
+
+views :: proc() {
+	windows := map[int]Window{1 = Window{7}};
+	parallel { spawn handles(windows.values()); }
+	parallel { spawn idle(windows.entries()); }
+	parallel { spawn idle(windows.iter()); }
+	pair := [2]Window{Window{7}, Window{8}};
+	parallel { spawn handles(pair.reversed()); }
+	parallel { spawn idle(pair.indexed()); }
+
+	n := 7;
+	counters := map[int]^mut int{1 = &mut n};
+	values := counters.values();
+	parallel { spawn bump_each(values); }
+	parallel { spawn bump_each(move(values)); }
+	plain := map[int]int{1 = 2};
+	cursor := plain.iter_mut();
+	box := Box(type_of(cursor)){cursor};
+	parallel { spawn idle(box); }
+
+	// Read-only all the way down, and a mutable cursor passed as itself.
+	readers := map[int]^int{1 = &n};
+	parallel { spawn idle(readers.values()); }
+	parallel { spawn idle(plain.keys()); }
+	direct := plain.iter_mut();
+	parallel { spawn idle(direct); }
+}

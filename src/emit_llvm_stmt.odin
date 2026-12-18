@@ -697,7 +697,6 @@ emit_for :: proc(e: ^Emitter, s: ^Stmt_For) {
 emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
 	push_init_scope(e, s.init)
 	debug_mark_location(e, expr_span(s.subject))
-	subject_type := expr_base(s.subject).type
 	// design.md "Temporaries and procedure boundaries": a produced subject lives
 	// until the statement ends.
 	subject := emit_borrowed_operand(e, s.subject)
@@ -717,7 +716,7 @@ emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
 		// is a complete expression, since the next may not run.
 		for value, value_index in values {
 			push_temporaries(e)
-			matched := emit_case_test(e, subject, subject_type, value)
+			matched := emit_case_test(e, s.subject, subject, value)
 			pop_temporaries(e)
 			if value_index == len(values) - 1 {
 				branch_if(e, matched, bodies[case_index], next)
@@ -944,7 +943,14 @@ emit_case_fields :: proc(e: ^Emitter, entry: Switch_Case, union_type: Type_Id, p
 }
 
 @(private = "file")
-emit_case_test :: proc(e: ^Emitter, subject: string, subject_type: Type_Id, value: Expr) -> string {
+emit_case_test :: proc(e: ^Emitter, subject_expr: Expr, subject: string, value: Expr) -> string {
+	subject_type := expr_base(subject_expr).type
+	// design.md "`type` and `typeid`": a `type` or a descriptor has no runtime
+	// value to compare, and the checker took only constants.
+	if type_is_reflection_value(e.c, subject_type) {
+		equal, _ := fold_comparison(e.c, .Eq_Eq, expr_base(subject_expr).const_value, expr_base(value).const_value)
+		return equal ? "true" : "false"
+	}
 	if range, is_range := value.(^Expr_Range); is_range {
 		lo := emit_borrowed_operand(e, range.lo)
 		hi := emit_borrowed_operand(e, range.hi)

@@ -115,6 +115,14 @@ forward_slashes :: proc(path: string) -> string {
 	}
 }
 
+// `path` relative to `base`, temporary and `/`-separated, and whether it is `base`
+// or below it. Only a `..` component leads outside: `..input.loke` is a name.
+path_below :: proc(base, path: string) -> (relative: string, below: bool) {
+	found, err := filepath.rel(base, path, context.temp_allocator)
+	relative = forward_slashes(found)
+	return relative, err == nil && relative != ".." && !strings.has_prefix(relative, "../")
+}
+
 // Produces a temporary absolute, cleaned, `/`-separated path.
 canonical_dir :: proc(path: string) -> string {
 	absolute, abs_err := absolute_path(path, context.temp_allocator)

@@ -1,0 +1,9 @@
+L0731
+@37:2
+each task of this block drops `exact` when its thread exits, and its hook `release` reaches through `direct`
+!may reach through `direct`
+
+L0731
+@37:2
+each task of this block drops `merged` when its thread exits, and its hook `release` may reach through `shared`
+provenance precision limit: fixed arrays longer than 8 elements merge element borrows

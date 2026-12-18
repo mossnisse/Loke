@@ -5,7 +5,6 @@ package lokec
 import "base:runtime"
 import "core:fmt"
 import "core:os"
-import "core:path/filepath"
 import "core:strings"
 
 import "subprocess"
@@ -81,7 +80,7 @@ test_tree :: proc(root: string, config: Compilation_Config, emission: Emission_O
 	}
 
 	code := 0 if readable else 1
-	tested, not_built, passed, failed, listed := 0, 0, 0, 0, 0
+	tested, not_built, passed, failed := 0, 0, 0, 0
 	for dir in packages {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		s: Compilation_Session
@@ -97,8 +96,7 @@ test_tree :: proc(root: string, config: Compilation_Config, emission: Emission_O
 			report(c)
 			continue
 		}
-		fmt.printf("%s%s\n", listed > 0 ? "\n" : "", display_path(dir))
-		listed += 1
+		fmt.printf("%s%s\n", tested + not_built > 0 ? "\n" : "", display_path(dir))
 		exe := tree_output_path(dir, parent, output, artifact_extension(c.target, .Test))
 		status := build_tree_tests(&s, dir, exe, emission) if checked else 1
 		report(c)
@@ -117,7 +115,7 @@ test_tree :: proc(root: string, config: Compilation_Config, emission: Emission_O
 		}
 	}
 
-	if listed > 0 {
+	if tested + not_built > 0 {
 		fmt.println()
 	}
 	fmt.printf("%d package%s, %d with tests", len(packages), len(packages) == 1 ? "" : "s", tested)
@@ -141,7 +139,11 @@ build_tree_tests :: proc(s: ^Compilation_Session, dir, exe: string, emission: Em
 		return 2
 	}
 	if emission.output != "" {
-		os.make_directory_all(path_dir(exe, context.temp_allocator))
+		below := path_dir(exe, context.temp_allocator)
+		if err := os.make_directory_all(below); err != nil {
+			fmt.eprintfln("error: cannot create `%s`: %v", display_path(below), err)
+			return 2
+		}
 	}
 	opts := emission
 	opts.output = exe
@@ -160,10 +162,9 @@ tree_output_path :: proc(dir, parent, output, extension: string) -> string {
 	if err != nil {
 		return ""
 	}
-	relative, rel_err := filepath.rel(parent, absolute, context.temp_allocator)
-	if rel_err != nil || relative == "." || strings.has_prefix(relative, "..") {
+	relative, below := path_below(parent, absolute)
+	if !below || relative == "." {
 		return ""
 	}
-	joined, _ := filepath.join({output, relative}, context.temp_allocator)
-	return strings.concatenate({joined, extension}, context.temp_allocator)
+	return strings.concatenate({join_path({output, relative}, context.temp_allocator), extension}, context.temp_allocator)
 }

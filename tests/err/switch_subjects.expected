@@ -1,0 +1,15 @@
+L0310
+@6:10
+`nil` has no type to infer here
+L0310
+@12:10
+`nil` has no type to infer here
+L0352
+@15:10
+is not representable by `int`
+L0366
+@31:2
+a switch over `Never` needs a default case: the enum's own `==` compares its cases, and may match none
+L0366
+@32:2
+a switch over `Renamed` needs a default case: the enum's own `==` compares its cases, and may match none

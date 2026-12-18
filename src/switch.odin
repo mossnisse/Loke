@@ -2,6 +2,7 @@
 // whose cases name variants and bind their payloads.
 package lokec
 
+import "core:slice"
 import "core:strings"
 
 // --------------------------------------------------------- value switches --
@@ -43,8 +44,10 @@ check_switch :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 		return check_variant_cases(k, s, subject)
 	}
 	if type_is_untyped(k.c, subject) {
-		materialize(k, s.subject, default_type(k.c, subject))
-		subject = expr_base(s.subject).type
+		subject = inferred_type(k, s.subject, subject)
+		if !materialize(k, s.subject, subject) {
+			return Flow_Info{}
+		}
 	}
 	if !type_is_comparable(k.c, subject) {
 		errorf(k.c, expr_span(s.subject), "L0355", "`%s` is not comparable", type_name(k.c, subject))
@@ -62,7 +65,7 @@ check_switch :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 	}
 	cases := Case_Values {
 		integers = new_integer_map(struct {}, 0, context.temp_allocator),
-		others   = make([dynamic]Const_Value, 0, 8, context.temp_allocator),
+		others   = make([dynamic]Const_Value, context.temp_allocator),
 		covered  = make(map[Symbol_Id]bool, 0, context.temp_allocator),
 	}
 	has_default := check_default_cases(k, s)
@@ -121,9 +124,9 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 		}
 		return
 	}
-	// design.md "switch statement": a case names values, never types, so a
-	// type is reported rather than compared.
-	if _, is_call := value.(^Expr_Call); !is_call {
+	// design.md "switch statement": a case names values, so a type is reported
+	// rather than compared, unless the subject is a `type` itself.
+	if _, is_call := value.(^Expr_Call); !is_call && subject != TYPE_TYPE {
 		if named := resolve_type_syntax(k, value); named != INVALID_TYPE {
 			errorf(
 				k.c, expr_span(value), "L0426",
@@ -165,12 +168,21 @@ case_value_repeats :: proc(c: ^Compiler, cases: ^Case_Values, value: Const_Value
 	return false
 }
 
-// design.md "Exhaustive switch": a switch over an enum with no default must
-// name every member.
+// design.md "Exhaustive switch": without a default, a value switch must be over
+// an enum and name every member. One whose enum has its own `==` always needs the
+// default, as that operator may match no case.
 @(private = "file")
 check_exhaustive :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id, covered: map[Symbol_Id]bool) -> (complete: bool) {
 	if !type_is_enum(k.c, subject) {
 		errorf(k.c, s.span, "L0366", "a switch over `%s` needs a default case", type_name(k.c, subject))
+		return false
+	}
+	if type_own_equality(k.c, subject) != INVALID_SYMBOL {
+		errorf(
+			k.c, s.span, "L0366",
+			"a switch over `%s` needs a default case: the enum's own `==` compares its cases, and may match none",
+			type_name(k.c, subject),
+		)
 		return false
 	}
 	missing := make([dynamic]string, context.temp_allocator)
@@ -204,7 +216,7 @@ adopt_branch_patterns :: proc(k: ^Checker, s: ^Stmt_Switch) {
 				entry.binding_ref = leaves[0].is_ref
 				continue
 			}
-			entry.fields = leaves
+			entry.fields = slice.clone(leaves, k.c.semantic_allocator)
 			for leaf in leaves {
 				entry.binding_ref ||= leaf.is_ref
 			}
@@ -212,6 +224,7 @@ adopt_branch_patterns :: proc(k: ^Checker, s: ^Stmt_Switch) {
 	}
 }
 
+// The names are temporary.
 @(private = "file")
 branch_variant_pattern :: proc(k: ^Checker, value: Expr) -> (Expr, []Case_Field, bool) {
 	call, is_call := value.(^Expr_Call)
@@ -222,7 +235,7 @@ branch_variant_pattern :: proc(k: ^Checker, value: Expr) -> (Expr, []Case_Field,
 	if !is_selector || selector.operand != nil {
 		return nil, nil, false
 	}
-	leaves := make([]Case_Field, len(call.args), k.c.semantic_allocator)
+	leaves := make([]Case_Field, len(call.args), context.temp_allocator)
 	for arg, index in call.args {
 		written := arg.value
 		ref := false

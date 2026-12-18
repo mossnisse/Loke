@@ -1,0 +1,51 @@
+// design.md "Test procedures": what an ordinary build leaves out is decided from
+// each instance's arguments. A view names its interface's arguments, so a chain
+// naming the previous one twice is walked once per view, not once per path.
+package main;
+
+Pair :: interface($Self: type, $A: type, $B: type) { slot show: proc(self) -> int; }
+V0 :: int;
+V1 :: dyn Pair(V0, V0);
+V2 :: dyn Pair(V1, V1);
+V3 :: dyn Pair(V2, V2);
+V4 :: dyn Pair(V3, V3);
+V5 :: dyn Pair(V4, V4);
+V6 :: dyn Pair(V5, V5);
+V7 :: dyn Pair(V6, V6);
+V8 :: dyn Pair(V7, V7);
+V9 :: dyn Pair(V8, V8);
+V10 :: dyn Pair(V9, V9);
+V11 :: dyn Pair(V10, V10);
+V12 :: dyn Pair(V11, V11);
+V13 :: dyn Pair(V12, V12);
+V14 :: dyn Pair(V13, V13);
+V15 :: dyn Pair(V14, V14);
+V16 :: dyn Pair(V15, V15);
+V17 :: dyn Pair(V16, V16);
+V18 :: dyn Pair(V17, V17);
+V19 :: dyn Pair(V18, V18);
+V20 :: dyn Pair(V19, V19);
+V21 :: dyn Pair(V20, V20);
+V22 :: dyn Pair(V21, V21);
+V23 :: dyn Pair(V22, V22);
+V24 :: dyn Pair(V23, V23);
+V25 :: dyn Pair(V24, V24);
+V26 :: dyn Pair(V25, V25);
+V27 :: dyn Pair(V26, V26);
+V28 :: dyn Pair(V27, V27);
+V29 :: dyn Pair(V28, V28);
+V30 :: dyn Pair(V29, V29);
+V31 :: dyn Pair(V30, V30);
+V32 :: dyn Pair(V31, V31);
+V33 :: dyn Pair(V32, V32);
+V34 :: dyn Pair(V33, V33);
+V35 :: dyn Pair(V34, V34);
+V36 :: dyn Pair(V35, V35);
+V37 :: dyn Pair(V36, V36);
+V38 :: dyn Pair(V37, V37);
+V39 :: dyn Pair(V38, V38);
+V40 :: dyn Pair(V39, V39);
+
+width :: proc($T: type) -> int { return size_of(T); }
+
+main :: proc() { assert(width(V40) == width(V1)); }

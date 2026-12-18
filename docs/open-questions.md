@@ -154,6 +154,23 @@ maps anew. A chain that exposes one declaration a round pays that
 quadratically. Nothing was measured; do it with a `perf.ps1` case that shows
 the rounds costing something.
 
+## Text, thread analysis and package trees
+
+- **Text constructors.** The [constructor review](source-reviews/text.md#structure-and-cost)
+  found three places that recognize the same names. Resolve each operation
+  once and share the argument check for runes and bytes. Preserve the
+  separate rules for method receivers and implicit argument conversions.
+- **Thread summaries.** [Call collection](source-reviews/thread_summaries.md#structure-and-cost)
+  clones call parts that already live long enough. Remove that copy first.
+  Procedures without callbacks also maintain two matching sets of effects.
+  Measure the benefit of sharing them before changing the worklist.
+- **Tree memory use.** [Interface generation](source-reviews/tree.md#interface-generation-retains-memory-across-packages)
+  retained 15 allocations per small package in a Windows tracking build.
+  Scope the interface writer's scratch space to one package, keeping it
+  alive through reporting. The [directory walk](source-reviews/tree.md#structure-and-cost)
+  could also sort just the eligible child directories while preserving
+  parent-first order.
+
 ## LLVM source review follow-ups
 
 - **Returning a large value.** A result over 128 bytes is written through a

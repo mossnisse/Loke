@@ -38,9 +38,10 @@ effect_list_make :: proc(allocator: mem.Allocator) -> Effect_List {
 }
 
 // A `thread_local` owner every thread drops when it exits, and one of its hooks,
-// with what that does. Every task carries all of them, in its reservation as well
-// (design.md "Globals while tasks run"). The owner's own release is in the default
-// provider's region, which nothing reserves.
+// with what that does: the hook's settled summary, so `reach` names where the hook
+// reaches each global and how precisely. Every task carries all of them, in its
+// reservation as well (design.md "Globals while tasks run"). The owner's own
+// release is in the default provider's region, which nothing reserves.
 Thread_Exit_Drop :: struct {
 	variable: Symbol_Id,
 	hook:     Symbol_Id,
@@ -433,33 +434,35 @@ called_position :: proc(summary: ^Callback_Summary, parameter: int) -> int {
 collect_thread_exit_drops :: proc(c: ^Compiler) {
 	drops := make([dynamic]Thread_Exit_Drop, 0, 4, c.semantic_allocator)
 	owner := []Region_Set{{default = true}}
-	for exit in thread_exit_hooks(c) {
+	for exit in c.effect_program.exit_hooks {
 		summary := thread_body_summary(c, exit.hook)
-		reach := make([]Global_Effect, len(summary.reach), c.semantic_allocator)
-		for reached, at in summary.reach {
-			reach[at] = Global_Effect{global = reached.global, source = Effect_Source{via = exit.hook, span = symbol_of(c, exit.variable).span}}
-		}
 		append(&drops, Thread_Exit_Drop {
 			variable = exit.variable,
 			hook     = exit.hook,
 			writes   = summary.writes,
 			reads    = summary.reads,
-			reach    = reach,
+			reach    = summary.reach,
 			use      = substituted_region(summary.use, owner),
 		})
 	}
 	c.thread_exit_drops = drops[:]
 }
 
-// Each `thread_local` owner with each drop hook its thread's exit runs.
+// Each `thread_local` owner the build emits with each drop hook its thread's exit
+// runs. design.md "Test procedures": a test's own are checked in every build and
+// dropped only where the test is built, as the emitter leaves them out.
 @(private)
 thread_exit_hooks :: proc(c: ^Compiler) -> []Thread_Exit_Hook {
-	out := make([dynamic]Thread_Exit_Hook, context.temp_allocator)
+	out := make([dynamic]Thread_Exit_Hook, c.semantic_allocator)
 	for sym, index in c.symbols {
 		if sym == nil || sym.kind != .Var || sym.duration != .Thread_Local {
 			continue
 		}
-		for hook in type_drop_hooks(c, sym.type) {
+		hooks := type_drop_hooks(c, sym.type)
+		if len(hooks) == 0 || omitted_with_test(c, Symbol_Id(index)) {
+			continue
+		}
+		for hook in hooks {
 			append(&out, Thread_Exit_Hook{Symbol_Id(index), hook})
 		}
 	}
