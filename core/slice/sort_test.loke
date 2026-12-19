@@ -1,37 +1,47 @@
-// standard-library.md "Sorting slices": `sort_by`'s introsort against the
-// runtime's `sort`, on the shapes `fill_duplicates` makes. Ordinary inputs reach
-// the heapsort fallback only after 2*floor(log2(n)) poor partitions, so these
-// also call the private `sort_range` with no rounds left, or one; run them with
+// standard-library.md "Sorting slices": `sort_by`'s introsort against a counting
+// sort, on the shapes `fill_duplicates` makes. Ordinary inputs reach the
+// heapsort fallback only after 2*floor(log2(n)) poor partitions, so these also
+// call the private `sort_range` with no rounds left, or one; run them with
 // `lokec core/slice -test`.
 @(public)
 package slice;
 
-// Sorts `values` with `depth` partitioning rounds before heapsort, or through
-// `sort_by` for a negative `depth`, and checks it against `sort`.
+// The keys the counting sort has a slot for: every alphabet is at most this.
+@(private) SORT_KEYS :: 1000;
+
+// Sorts `values`, keys below `SORT_KEYS`, with `depth` partitioning rounds
+// before heapsort, or through `sort_by` for a negative `depth`. The result must
+// be each key as often as it came in, in ascending order: a counting sort,
+// which shares no code with the introsort.
 @(private)
-sorts_like_sort :: proc(values: []mut int, depth: int) -> bool {
-	count := values.len();
-	expected := [300]int{};
-	foreach (value, i in values.indexed()) { expected[i] = value; }
-	sort(expected[mut :count]);
+sorts_like_counting_sort :: proc(values: []mut int, depth: int) -> bool {
+	counts := [SORT_KEYS]int{};
+	foreach (value in values) { counts[value] += 1; }
 	if (depth < 0) {
 		sort_by(values, Ascending(int){});
 	} else {
-		sort_range(values, 0, count, Ascending(int){}, depth);
+		sort_range(values, 0, values.len(), Ascending(int){}, depth);
 	}
-	return equal(values, expected[:count]);
+	at := 0;
+	foreach (key in 0 ..< SORT_KEYS) {
+		foreach (_ in 0 ..< counts[key]) {
+			if (values[at] != key) { return false; }
+			at += 1;
+		}
+	}
+	return true;
 }
 
 @(test)
-sort_by_agrees_with_sort :: proc() {
+sort_by_agrees_with_counting_sort :: proc() {
 	state: u64 = 0x2545F4914F6CDD1D;
 	work := [300]int{};
 	foreach (shape in 0 ..< 4) {
-		foreach (alphabet in [3]int{2, 8, 1000}) {
+		foreach (alphabet in [3]int{2, 8, SORT_KEYS}) {
 			foreach (count in 0 ..< 300) {
 				foreach (depth in [3]int{-1, 0, 1}) {
 					fill_duplicates(work[mut :count], shape, alphabet, inout state);
-					assert(sorts_like_sort(work[mut :count], depth));
+					assert(sorts_like_counting_sort(work[mut :count], depth));
 				}
 			}
 		}

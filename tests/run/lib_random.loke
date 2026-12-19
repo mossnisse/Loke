@@ -29,6 +29,15 @@ impl Script {
 	}
 }
 
+// Marks each copy its hook makes, so a result shows how many it went through.
+Marked :: struct { copies: int }
+
+impl Marked {
+	copy_owned :: hook(copy) proc(self, allocator: Allocator) -> Result(Marked, Allocator_Error) {
+		return .ok(Marked{self.copies + 1});
+	}
+}
+
 // Advances `rng` by `count` draws, to compare a state with what a procedure
 // left behind.
 skip :: proc(rng: inout random.Xoshiro256, count: int) {
@@ -314,6 +323,14 @@ permutations :: proc() {
 	empty: []string = {};
 	before := rng.state();
 	fmt.println(random.choose(inout rng, empty), rng.state() == before);
+
+	// An element with a copy hook is copied once, into the result, which pins
+	// the implementation: the spec does not count copies. The copy is written
+	// so that the caller's build gets no warning for it:
+	// `lib_random.expected-compile` is empty.
+	marked := []Marked{Marked{0}, Marked{0}};
+	picked := random.choose(inout rng, marked) or_else Marked{-1};
+	fmt.println("hooked choose", picked.copies);
 }
 
 distributions :: proc() {

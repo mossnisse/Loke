@@ -40,6 +40,7 @@ no draws true [7]
 one draw per index true
 .some("ada") .some("cy")
 .none true
+hooked choose 1
 -0.5776707182635826 10.311638092695508 0.7050732591225962 0.20278445680751286
 normal true true true
 exponential true true

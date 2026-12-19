@@ -25,6 +25,7 @@
 @(public)
 package random;
 
+import "core:endian";
 import "core:math";
 
 /**
@@ -118,14 +119,15 @@ bernoulli :: proc(source: inout $G, probability: f64) -> bool where Source(G) {
 	secrets; see `fill_secure`.
 */
 fill :: proc(source: inout $G, destination: []mut u8) where Source(G) {
-	index := 0;
-	for (; index < destination.len(); ) {
-		bits := source.next_u64();
-		for (k := 0; k < 8 && index < destination.len(); k += 1) {
-			destination[index] = u8(bits & 0xFF);
-			bits >>= 8;
-			index += 1;
-		}
+	rest := destination;
+	for (rest.len() >= 8) {
+		endian.store(rest, source.next_u64(), .Little);
+		rest = rest[mut 8:];
+	}
+	if (rest.len() > 0) {
+		last: [8]u8 = {};
+		endian.store(last[mut :], source.next_u64(), .Little);
+		foreach (&mut byte, i in rest.indexed()) { byte = last[i]; }
 	}
 }
 
@@ -150,7 +152,7 @@ shuffle :: proc(source: inout $G, values: []mut $T) where Source(G) {
 choose :: proc(source: inout $G, values: []$T) -> Option(T)
 	where Source(G), is_copyable(T) {
 	if (values.len() == 0) { return .none; }
-	return values[in_range(inout source, 0 ..< values.len())];
+	return values[in_range(inout source, 0 ..< values.len())].clone();
 }
 
 // 2^-53 and 2^-24, exact as unfixed constants and exactly representable.

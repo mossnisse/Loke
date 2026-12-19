@@ -49,6 +49,8 @@ impl Always_Before {
 // Counts its copies: `min` and `max` keep the winner's index, so the only copy
 // is the one in the result, however often the candidate improves. How many
 // copies run is not specified, so this pins the implementation, not the spec.
+// That copy is written so that the caller's build gets no warning for it:
+// `lib_slice.expected-compile` is empty.
 copies: sync.Atomic(int);
 Ranked :: struct { rank: int }
 

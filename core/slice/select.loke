@@ -103,7 +103,7 @@ select_nth :: proc(values: []mut $T, n: int) where Ordered(T) {
 }
 
 // A range this short is finished by insertion sort, in selection and `sort_by`
-// alike, as `LOKE_RT_SORT_SMALL` in runtime/container.c finishes `sort`.
+// alike.
 @(private) SMALL_RANGE :: 16;
 
 // From this length the pivot is Tukey's ninther rather than a median of three.
@@ -244,11 +244,11 @@ pivot_median_of_medians :: proc(values: []mut $T, low: int, high: int, less: $C)
 	values.swap(low, middle);
 }
 
-// Hoare's partition around the pivot at `low`, compared where it lies, as
-// `sort_partition` in runtime/container.c does. Both scans stop on an
-// equivalent element, so a run of duplicates splits in the middle, and both
-// are bounded by the range rather than by the comparator. The pivot ends in
-// its final slot, which is returned.
+// Hoare's partition around the pivot at `low`, compared where it lies, so no
+// copy of it is held anywhere. Both scans stop on an equivalent element, so a
+// run of duplicates splits in the middle, and both are bounded by the range
+// rather than by the comparator. The pivot ends in its final slot, which is
+// returned.
 @(private)
 partition_at_low :: proc(values: []mut $T, low: int, high: int, less: $C) -> int
 	where Callable(C, proc(left, right: T) -> bool) {

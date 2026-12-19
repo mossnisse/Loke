@@ -228,12 +228,12 @@ equal :: proc(left: []$T, right: []T) -> bool where Equatable(T) {
 // wrong answer rather than a missing one.
 min :: proc(values: []$T) -> Option(T) where Ordered(T) {
 	if (values.len() == 0) { return .none; }
-	return values[least_index(values, Ascending(T){})];
+	return values[least_index(values, Ascending(T){})].clone();
 }
 
 max :: proc(values: []$T) -> Option(T) where Ordered(T) {
 	if (values.len() == 0) { return .none; }
-	return values[least_index(values, Descending(T){})];
+	return values[least_index(values, Descending(T){})].clone();
 }
 
 // The index of the first least element of a non-empty slice under `less`: the
