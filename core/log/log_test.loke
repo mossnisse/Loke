@@ -1,0 +1,46 @@
+// Private parts of `core:log` no program can reach; run them with
+// `lokec core/log -test`. tests/run/lib_log*.loke check the package through the
+// process error stream, where a line reads the same however many writes made
+// it.
+@(public)
+package log;
+
+// What a stream was handed, and in how many writes.
+@(private)
+Counted :: struct {
+	writes: int,
+	bytes:  [dynamic]u8,
+}
+
+impl Counted {
+	write :: proc(self: inout, bytes: []u8) {
+		self.writes += 1;
+		self.bytes.append(..bytes);
+	}
+}
+
+// The writes one standard record of `length` message bytes makes, having
+// checked that together they are its line.
+@(private)
+writes_of :: proc(length: int) -> int {
+	text: [600]u8 = {};
+	foreach (i in 0 ..< length) { text[i] = 'm'; }
+	message := string_view.from_utf8(text[0:length]) or_else panic("not UTF-8");
+	stream := Counted{};
+	write_line((fmt.Writer)(&mut stream), Level.Info, message);
+	line := string_view.from_utf8(stream.bytes[:]) or_else panic("not UTF-8");
+	assert(line.len() == 7 + length + 1);
+	assert(line[0:7] == "[Info] " && line[7:7 + length] == message && line[7 + length:] == "\n");
+	return stream.writes;
+}
+
+// standard-library "`core:log`": a line of up to 512 bytes, its newline among
+// them, is one write, and a longer one arrives whole in three.
+@(test)
+a_standard_line_that_fits_is_one_write :: proc() {
+	assert(writes_of(0) == 1);
+	assert(writes_of(36) == 1);
+	assert(writes_of(WHOLE_LINE - 8) == 1);
+	assert(writes_of(WHOLE_LINE - 7) == 3);
+	assert(writes_of(600) == 3);
+}

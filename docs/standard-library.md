@@ -3237,9 +3237,12 @@ ending. The allocation follows that allocator's failure policy, so a record can
 panic under memory pressure. The standard logger writes `[Level] message` and a
 newline to the error stream, holding a lock for the whole record so that records
 from different threads never share a line; other writers to the error stream
-are not serialized against it. A selected provider's own thread safety is the
-provider's responsibility. `current` returns the selected logger, or the
-standard one when none is selected or before it is published.
+are not serialized against it. A line of up to 512 bytes, the newline included,
+reaches the stream in one write, which leaves such a writer nothing to come
+between; a longer line is three writes, the level, the message, and the
+newline. A selected provider's own thread safety is the provider's
+responsibility. `current` returns the selected logger, or the standard one when
+none is selected or before it is published.
 
 A provider's factory returns `(log.Logger)(&mut sink)` over a `static` record
 with a `write` method, which is the process-lifetime storage design.md

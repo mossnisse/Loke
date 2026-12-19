@@ -110,17 +110,18 @@ Raw_Options :: struct {
 	interrupt_as_key: bool,
 }
 
-when (LOKE_OS == .Windows) {
-
 /*
-	The scoped resource. Its `drop` restores the exact previous mode on ordinary
-	return, `break`, `continue`, and — **only in a build using the `unwind` panic
-	strategy** — during panic unwinding.
+	The scoped resource. Its `drop` restores the exact previous terminal mode on
+	ordinary return, `break`, `continue`, and — **only in a build using the
+	`unwind` panic strategy** — during panic unwinding.
 
 	Under the `abort` strategy no cleanup is guaranteed, and `os.exit` runs no
 	`defer`, no `drop`, and no thread-local cleanup on any strategy: a program
-	that calls `os.exit` while raw leaves the user's terminal raw. Ctrl+C,
-	Ctrl+Break, and closing the window restore the mode whatever the strategy.
+	that calls `os.exit` while raw leaves the user's terminal raw. What ends the
+	process from outside restores the mode whatever the strategy: on Windows
+	Ctrl+C, Ctrl+Break, and closing the window; on Linux `SIGHUP`, `SIGINT`,
+	`SIGQUIT`, and `SIGTERM`, unless the program had already ignored the signal
+	or handled it.
 */
 @(move_only)
 Raw_Mode :: struct {
@@ -128,8 +129,8 @@ Raw_Mode :: struct {
 }
 
 /*
-	Raw mode for the duration of the returned value. Redirected input is
-	`Not_A_Terminal`.
+	Raw mode for the duration of the returned value. Input that is not a console
+	or a terminal, as redirected input is not, is `Not_A_Terminal`.
 */
 begin_raw :: proc(
 	input: Input = stdin(), options: Raw_Options = {},
@@ -147,58 +148,15 @@ impl Raw_Mode {
 	close :: proc(self: inout Raw_Mode) -> Status(io.Error) ---;
 
 	/*
-		One key event. Key releases, mouse events, focus changes, and window resizes
-		are consumed and skipped, and so is Shift, Ctrl, or Alt pressed on its own:
-		a modifier is a flag on the key it modifies, not a key.
+		One key event. Shift, Ctrl, or Alt pressed on its own is none: a modifier is
+		a flag on the key it modifies, not a key. A held key's repeats arrive as
+		individual events, in order.
 
-		A held key's repeats arrive as individual events, in order.
+		On Windows, key releases, mouse events, focus changes, and window resizes
+		are consumed and skipped. On Linux the event is decoded from the bytes the
+		terminal sends: UTF-8 text, control characters, and escape sequences. A
+		terminal reports Shift only on named keys, and sends some keys as the
+		control characters of others.
 	*/
 	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) ---;
-}
-
-} else {
-
-/*
-	The scoped resource. Its `drop` restores the exact previous terminal settings
-	on ordinary return, `break`, `continue`, and — **only in a build using the
-	`unwind` panic strategy** — during panic unwinding.
-
-	Under the `abort` strategy no cleanup is guaranteed, and `os.exit` runs no
-	`defer`, no `drop`, and no thread-local cleanup on any strategy: a program
-	that calls `os.exit` while raw leaves the user's terminal raw. `SIGHUP`,
-	`SIGINT`, `SIGQUIT`, and `SIGTERM` restore the settings whatever the
-	strategy, unless the program had already ignored the signal or handled it.
-*/
-@(move_only)
-Raw_Mode :: struct {
-	// and fields private to the package
-}
-
-/*
-	Raw mode for the duration of the returned value. Input that is not a terminal
-	is `Not_A_Terminal`.
-*/
-begin_raw :: proc(
-	input: Input = stdin(), options: Raw_Options = {},
-) -> Result(Raw_Mode, io.Error) ---;
-
-impl Raw_Mode {
-	// Restores the previous settings, best-effort; `close` reports a failure.
-	release :: hook(drop) proc(self: inout Raw_Mode) ---;
-
-	/*
-		Restores the previous settings. Idempotent, and leaves the value inert even
-		when the restore failed. After a failed restore, a later `begin_raw` answers
-		`Already_Exists`.
-	*/
-	close :: proc(self: inout Raw_Mode) -> Status(io.Error) ---;
-
-	/*
-		One key event, decoded from the bytes the terminal sends: UTF-8 text,
-		control characters, and escape sequences. A terminal reports Shift only on
-		named keys, and sends some keys as the control characters of others.
-	*/
-	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) ---;
-}
-
 }

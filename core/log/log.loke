@@ -94,11 +94,34 @@ standard_lines: thread.Mutex(Unit);
 impl Standard {
 	write :: proc(self: inout, level: Level, message: string_view) {
 		lines := standard_lines.lock();
-		w := fmt.stderr();
-		w.write(level_prefix(level).bytes());
-		w.write(message.bytes());
-		w.write("\n".bytes());
+		write_line(fmt.stderr(), level, message);
 	}
+}
+
+// The longest line, newline included, that `write_line` hands over in one write.
+@(private) WHOLE_LINE :: 512;
+
+// One write for a line that fits the frame: the error stream is unbuffered, so
+// each write is a system call, and a writer the lock does not cover, another
+// process or `fmt.eprintln` on another thread, can land between two of them.
+// A longer line goes out in its three pieces rather than through an allocated
+// buffer: this sink has nothing that can fail, and a provider that could not
+// get its own storage falls back to it.
+@(private)
+write_line :: proc(w: fmt.Writer, level: Level, message: string_view) {
+	prefix := level_prefix(level);
+	if (prefix.len() + message.len() < WHOLE_LINE) {
+		frame: [WHOLE_LINE]u8 = {};
+		line := io.Slice_Writer.init(frame[mut :]);
+		_ = io.write_string(inout line, prefix);
+		_ = io.write_string(inout line, message);
+		_ = io.write_string(inout line, "\n");
+		w.write(line.bytes());
+		return;
+	}
+	w.write(prefix.bytes());
+	w.write(message.bytes());
+	w.write("\n".bytes());
 }
 
 /**

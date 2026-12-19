@@ -469,7 +469,8 @@ and Ctrl+Z are keys as on Windows. While it lives, `SIGHUP`, `SIGINT`,
 `SIGQUIT` and `SIGTERM`, where still at their default, restore the settings
 and end the process with the signal again. `read_key` decodes UTF-8, control
 characters, and the CSI, SS3 and Linux console sequences with xterm's
-modifiers, and decides a lone Escape after 50 milliseconds. `lib_term_posix`
+modifiers, and decides a lone Escape after 50 milliseconds. The decoder is
+shared code, which `term_test.loke` checks on every target; `lib_term_posix`
 drives it through a pseudo-terminal it opens, and checks restoration on a
 signal in a child that inherits it; [keys.loke](../examples/keys.loke), run in
 a pseudo-terminal it controls, reports the keys typed and leaves the terminal

@@ -2,6 +2,7 @@ package main;
 
 import "core:fmt";
 import "core:log";
+import "core:strings";
 
 // `core:log` and the compiled level (standard-library.md "Compiled log level"). Built with
 // `-log-level=warning`, so `debug` and `info` have no body
@@ -58,4 +59,11 @@ main :: proc() {
 	}) {
 		log.at(level, "at", level);
 	}
+
+	// The standard logger hands a line of up to 512 bytes to the error stream in
+	// one write and a longer one in three (core/log/log_test.loke counts them).
+	// Either way the stream holds the line whole: the longest one that is one
+	// write, and the shortest that is not.
+	log.error(strings.repeat("w", 503));
+	log.error(strings.repeat("p", 504));
 }
