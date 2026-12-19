@@ -481,6 +481,22 @@ segments_in :: proc($T: type, scale: T, a, b, c, d: P) -> bool {
 	return geometry.intersects(geometry.Segment2(T).from_points(to2(T, a, scale), to2(T, b, scale)), geometry.Segment2(T).from_points(to2(T, c, scale), to2(T, d, scale)));
 }
 
+// Whether the segments from `a` to `b` and from `c` to `d` intersect as
+// `exact` says at every element type, at scales where the floating-point
+// products round, in either order, and with a segment's ends swapped.
+segments_agree :: proc(a, b, c, d: P, exact: bool) -> bool {
+	return segments_in(f64, 1.0, a, b, c, d) == exact && segments_in(f64, pow2(-400), a, b, c, d) == exact && segments_in(f64, pow2(400), a, b, c, d) == exact
+		&& segments_in(f32, f32(1), a, b, c, d) == exact && segments_in(f32, f32(pow2(-60)), a, b, c, d) == exact && segments_in(i32, i32(1), a, b, c, d) == exact
+		&& segments_in(f64, 1.0, c, d, a, b) == exact && segments_in(f64, 1.0, b, a, c, d) == exact;
+}
+
+// `segments_agree` for a hand-made pair, which the exact test has to give
+// the same answer for.
+meets :: proc(ax, ay, bx, by, cx, cy, dx, dy: i64, expected: bool) -> bool {
+	a, b, c, d := P{ax, ay, 0}, P{bx, by, 0}, P{cx, cy, 0}, P{dx, dy, 0};
+	return exact_segments(a, b, c, d) == expected && segments_agree(a, b, c, d, expected) && segments_agree(c, d, b, a, expected);
+}
+
 segment_box_in :: proc($T: type, scale: T, a, b, low, high: P, dimensions: int) -> bool {
 	if (dimensions == 2) {
 		return geometry.intersects(geometry.Segment2(T).from_points(to2(T, a, scale), to2(T, b, scale)), geometry.Aabb2(T).from_min_max(to2(T, low, scale), to2(T, high, scale)));
@@ -498,12 +514,28 @@ segment_overlaps :: proc() {
 		a, b, c, d := random_p(inout random, 3), random_p(inout random, 3), random_p(inout random, 3), random_p(inout random, 3);
 		exact := exact_segments(a, b, c, d);
 		if (exact) { crossing += 1; }
-		ok := segments_in(f64, 1.0, a, b, c, d) == exact && segments_in(f64, pow2(-400), a, b, c, d) == exact && segments_in(f64, pow2(400), a, b, c, d) == exact
-			&& segments_in(f32, f32(1), a, b, c, d) == exact && segments_in(f32, f32(pow2(-60)), a, b, c, d) == exact && segments_in(i32, i32(1), a, b, c, d) == exact
-			&& segments_in(f64, 1.0, c, d, a, b) == exact && segments_in(f64, 1.0, b, a, c, d) == exact;
-		if (!ok) { wrong += 1; }
+		if (!segments_agree(a, b, c, d, exact)) { wrong += 1; }
 	}
 	check("segment pairs agree with the exact test", wrong == 0);
+
+	// Segments that cross, share an end, and end within the other.
+	check("segments that cross and touch", meets(0, 0, 2, 2, 0, 2, 2, 0, true) && meets(0, 0, 1, 1, 1, 1, 2, 0, true) && meets(0, 0, 2, 0, 1, 0, 1, 3, true)
+		&& meets(0, 0, 1, 2, 1, 2, 2, 0, true));
+	// On one line: overlapping, one within the other, touching at an end,
+	// and apart, on a diagonal, level, and upright.
+	check("segments on one line", meets(0, 0, 2, 2, 1, 1, 3, 3, true) && meets(0, 0, 3, 3, 1, 1, 2, 2, true) && meets(0, 0, 1, 1, 1, 1, 3, 3, true)
+		&& meets(0, 0, 1, 1, 2, 2, 3, 3, false) && meets(0, 0, 1, 0, 1, 0, 3, 0, true) && meets(0, 0, 1, 0, 2, 0, 3, 0, false)
+		&& meets(0, 0, 0, 1, 0, 1, 0, 3, true) && meets(0, 0, 0, 1, 0, 2, 0, 3, false));
+	// Apart with bounds that overlap, parallel and not, with bounds that
+	// touch at a corner and along a side, and with an end on the other's
+	// line past its end.
+	check("segments apart whose bounds meet", meets(0, 0, 2, 2, 1, 0, 3, 2, false) && meets(0, 0, 3, 3, 2, 0, 3, 2, false) && meets(0, 0, 1, 1, 1, 2, 2, 1, false)
+		&& meets(0, 0, 1, 2, 1, 0, 2, 1, false) && meets(0, 0, 2, 0, 3, 0, 3, 2, false));
+	// A segment of no length is its point: within the other, at its end,
+	// beside it inside its bounds, and on its line past its end.
+	check("segments of no length", meets(1, 1, 1, 1, 0, 0, 2, 2, true) && meets(2, 2, 2, 2, 0, 0, 2, 2, true) && meets(1, 0, 1, 0, 0, 0, 2, 2, false)
+		&& meets(3, 3, 3, 3, 0, 0, 2, 2, false) && meets(1, 0, 1, 0, 0, 0, 2, 0, true) && meets(3, 0, 3, 0, 0, 0, 2, 0, false)
+		&& meets(1, 1, 1, 1, 1, 1, 1, 1, true) && meets(1, 1, 1, 1, 1, 2, 1, 2, false));
 
 	// Near-collinear points 2^50 apart, where the products of the
 	// coordinates do not fit a double, against i128 orientations.

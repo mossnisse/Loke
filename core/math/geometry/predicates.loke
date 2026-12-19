@@ -172,7 +172,7 @@ incircle_f64 :: proc(a, b, c, d: Point) -> Sign {
 	Exact for `f32` over its whole finite range, for `f64` coordinates whose
 	magnitudes are 0 or between `2^-150` and `2^180`, and for integers whose
 	products do not overflow; otherwise as for `orient2d`. Its exact path, met
-	only near a degenerate configuration, uses about 120 KB of stack.
+	only near a degenerate configuration, uses about 100 KB of stack.
 */
 insphere :: proc(a, b, c, d, e: linalg.Vector3($T)) -> Sign where Numeric(T), Ordered(T) {
 	when (T == f64 || T == f32) {

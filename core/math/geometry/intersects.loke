@@ -158,33 +158,29 @@ intersects_plane_box3 :: proc(plane: Plane($T), box: Aabb3(T)) -> bool where Ord
 @(private)
 same_side :: proc(a, b: Sign) -> bool { return a == b && a != .Zero; }
 
-// Neither segment's line has the other's ends strictly on one side, and
-// segments on one line overlap as their bounds do. A segment of no length is
-// its point: its orientations against the other are all zero, so the other
-// segment's line decides, and then the bounds.
+// Segments whose bounds are apart do not meet, which comparisons alone
+// decide for most pairs of many segments. The others meet unless one's line
+// has the other's ends strictly on one side: segments on one line, whose
+// orientations are all zero, overlap as their bounds do, and a segment of no
+// length is its point, which the other's line and the bounds place.
 @(private)
 intersects_segment2_segment2 :: proc(a, b: Segment2($T)) -> bool where Numeric(T), Ordered(T) {
-	o1 := orient2d(a.a, a.b, b.a);
-	o2 := orient2d(a.a, a.b, b.b);
-	o3 := orient2d(b.a, b.b, a.a);
-	o4 := orient2d(b.a, b.b, a.b);
-	if (same_side(o1, o2) || same_side(o3, o4)) { return false; }
-	if (o1 == .Zero && o2 == .Zero && o3 == .Zero && o4 == .Zero) {
-		return intersects_box2_box2(a.bounds(), b.bounds());
-	}
-	return true;
+	if (!intersects_box2_box2(a.bounds(), b.bounds())) { return false; }
+	if (same_side(orient2d(a.a, a.b, b.a), orient2d(a.a, a.b, b.b))) { return false; }
+	return !same_side(orient2d(b.a, b.b, a.a), orient2d(b.a, b.b, a.b));
 }
 
 // Whether the line through `a` and `b` has the four corners of the
 // rectangle from `low` to `high` strictly on one side of it, by exact
-// `orient2d` tests. A line of no direction separates nothing.
+// `orient2d` tests, which stop at the first corner that is not. A line of no
+// direction separates nothing.
 @(private)
 line_separates :: proc(a, b, low, high: linalg.Vector2($T)) -> bool where Numeric(T), Ordered(T) {
-	s0 := orient2d(a, b, low);
-	s1 := orient2d(a, b, linalg.Vector2(T).from_components(high.x, low.y));
-	s2 := orient2d(a, b, high);
-	s3 := orient2d(a, b, linalg.Vector2(T).from_components(low.x, high.y));
-	return same_side(s0, s1) && s1 == s2 && s2 == s3;
+	side := orient2d(a, b, low);
+	return side != .Zero
+		&& orient2d(a, b, linalg.Vector2(T).from_components(high.x, low.y)) == side
+		&& orient2d(a, b, high) == side
+		&& orient2d(a, b, linalg.Vector2(T).from_components(low.x, high.y)) == side;
 }
 
 // The separating axes of a segment and a box (Ericson 5.3.3) are the box's

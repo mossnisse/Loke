@@ -196,74 +196,99 @@ cast_ray3_box3 :: proc(ray: Ray3($T), box: Aabb3(T), t_min, t_max: T) -> Option(
 	}
 }
 
-// The roots of `|origin + t*direction - center|^2 = radius^2` in the form of
-// Haines, Günther, and Akenine-Möller (Ray Tracing Gems, 2019, chapter 7):
-// the discriminant `a*(radius^2 - |f + direction*(b/a)|^2)`, from the
-// center's squared distance to the line, rather than `b^2 - a*c`, which
-// cancels for a small ball far away, and the roots `c/q` and `q/a`, with `q`
-// away from zero. The ball is solid, so the first `t` of the range inside it
-// is the hit. For `f32` and `f64`, a square or a product that overflows or
-// underflows, which would make a ball far bigger or smaller than 1 contain
-// or miss what it does not, sends the cast to `cast_ball_wide`; a zero is
-// usable only when what it squares is exactly zero.
+// How a ray's line meets a ball, as `ball_roots` finds it: nowhere; at every
+// `t`, a ray of no direction whose origin is in the ball; between the roots
+// `first` and `second`, in either order; or, for a checked solve, undecided,
+// a square or a product having left `T`'s range.
 @(private)
-cast_ball :: proc(origin, direction, center: $V, radius, t_min, t_max: $T) -> Option(T) where linalg.Real(T) {
-	check_radius(radius);
-	f := origin - center;
-	squared_radius := radius*radius;
-	a := direction.dot(direction);
-	when (T == f32 || T == f64) {
-		usable := (is_normal_number(f.dot(f)) || f == V{}) && (is_normal_number(squared_radius) || radius == T(0));
-		if (!usable || !(is_normal_number(a) || direction == V{})) {
-			return cast_ball_wide(origin, direction, center, radius, t_min, t_max);
+Ball_Meeting :: enum { Miss, Still, Crossing, Out_Of_Range }
+
+@(private)
+Ball_Roots :: struct($T: type) { meeting: Ball_Meeting, first, second: T }
+
+impl Ball_Roots($T) {
+	// The first `t` of `[t_min, t_max]` in the ball, which is solid.
+	first_in :: proc(self, t_min, t_max: T) -> Option(T) where linalg.Real(T) {
+		enter, leave := self.first, self.second;
+		switch (self.meeting) {
+		case .Miss, .Out_Of_Range:
+			return .none;
+		case .Still:
+			enter, leave = t_min, t_max;
+		case .Crossing:
+			if (leave < enter) { enter, leave = leave, enter; }
+			if (enter < t_min) { enter = t_min; }
+			if (t_max < leave) { leave = t_max; }
 		}
-	}
-	if (a == T(0)) {
-		if (at_most(f.dot(f), squared_radius) && at_most(t_min, t_max)) { return .some(t_min); }
+		if (at_most(enter, leave)) { return .some(enter); }
 		return .none;
 	}
+}
+
+// The roots of `|f + t*direction|^2 = radius^2`, `f` the ray's origin from
+// the ball's center, in the form of Haines, Günther, and Akenine-Möller (Ray
+// Tracing Gems, 2019, chapter 7): the discriminant
+// `a*(radius^2 - |f + direction*(b/a)|^2)`, from the center's squared
+// distance to the line, rather than `b^2 - a*c`, which cancels for a small
+// ball far away, and the roots `c/q` and `q/a`, with `q` away from zero.
+// `checked`, for `f32` and `f64` operands as given, a square or a product
+// that overflows or underflows, which would make a ball far bigger or
+// smaller than 1 contain or miss what it does not, is `.Out_Of_Range`; a
+// zero is usable only when what it squares is exactly zero.
+@(private)
+ball_roots :: proc(f, direction: $V, radius: $T, $checked: bool) -> Ball_Roots(T) where linalg.Real(T) {
+	offset_squared := f.dot(f);
+	squared_radius := radius*radius;
+	a := direction.dot(direction);
+	when (checked) {
+		usable := (is_normal_number(offset_squared) || f == V{}) && (is_normal_number(squared_radius) || radius == T(0));
+		if (!usable || !(is_normal_number(a) || direction == V{})) { return {.Out_Of_Range, T(0), T(0)}; }
+	}
+	if (a == T(0)) {
+		if (at_most(offset_squared, squared_radius)) { return {.Still, T(0), T(0)}; }
+		return {.Miss, T(0), T(0)};
+	}
 	b := -f.dot(direction);
-	when (T == f32 || T == f64) {
-		if (!b.is_finite()) { return cast_ball_wide(origin, direction, center, radius, t_min, t_max); }
+	when (checked) {
+		if (!b.is_finite()) { return {.Out_Of_Range, T(0), T(0)}; }
 	}
 	l := f + direction*(b/a);
 	discriminant := squared_radius - l.dot(l);
-	if (!at_most(T(0), discriminant)) { return .none; }
+	if (!at_most(T(0), discriminant)) { return {.Miss, T(0), T(0)}; }
 	product := a*discriminant;
-	when (T == f32 || T == f64) {
-		if (!(is_normal_number(product) || discriminant == T(0))) {
-			return cast_ball_wide(origin, direction, center, radius, t_min, t_max);
-		}
+	when (checked) {
+		if (!(is_normal_number(product) || discriminant == T(0))) { return {.Out_Of_Range, T(0), T(0)}; }
 	}
 	root := product.sqrt();
 	q := b + root if at_most(T(0), b) else b - root;
-	when (T == f32 || T == f64) {
-		if (!q.is_finite()) { return cast_ball_wide(origin, direction, center, radius, t_min, t_max); }
+	when (checked) {
+		if (!q.is_finite()) { return {.Out_Of_Range, T(0), T(0)}; }
 	}
-	enter, leave := T(0), T(0);
-	if (!(q == T(0))) {
-		enter = (f.dot(f) - squared_radius)/q;
-		leave = q/a;
-		if (leave < enter) {
-			swap := enter;
-			enter = leave;
-			leave = swap;
-		}
-	}
-	if (enter < t_min) { enter = t_min; }
-	if (t_max < leave) { leave = t_max; }
-	if (at_most(enter, leave)) { return .some(enter); }
-	return .none;
+	if (q == T(0)) { return {.Crossing, T(0), T(0)}; }
+	return {.Crossing, (offset_squared - squared_radius)/q, q/a};
 }
 
-// `cast_ball`'s quadratic in `f64`, for `f32` and `f64` operands out of its
+// The ball is solid, so the first `t` of the range between the roots is the
+// hit. `f32` and `f64` operands out of the quadratic's range in `T` go to
+// `cast_ball_wide`.
+@(private)
+cast_ball :: proc(origin, direction, center: $V, radius, t_min, t_max: $T) -> Option(T) where linalg.Real(T) {
+	check_radius(radius);
+	roots := ball_roots(origin - center, direction, radius, T == f32 || T == f64);
+	when (T == f32 || T == f64) {
+		if (roots.meeting == .Out_Of_Range) { return cast_ball_wide(origin, direction, center, radius, t_min, t_max); }
+	}
+	return roots.first_in(t_min, t_max);
+}
+
+// `cast_ball` in `f64`, for `f32` and `f64` operands out of the quadratic's
 // range in `T`. The ball's offset `f` and radius are scaled together by a
 // power of two, from halves first when `f` overflows, and the direction by
 // another, each by `scale_steps`, so no square overflows or underflows; the
-// roots, in units of the scaled direction over the scaled offset, are
-// scaled back to `t` and compared with the range there. `f32` operands are
-// exact in `f64`, and `f64` ones that need no scaling compute what
-// `cast_ball` does, bit for bit.
+// roots, in units of the scaled direction over the scaled offset, are scaled
+// back to `t` and compared with the range there. `f32` operands are exact in
+// `f64`. The offset's scaling is `ball_gap`'s for one radius, written out
+// because the call costs this cast 3 to 5 ns of its 30 to 50.
 @(private)
 cast_ball_wide :: proc(origin, direction, center: $V, radius, t_min, t_max: $T) -> Option(T) where linalg.Real(T) {
 	f := widen(origin) - widen(center);
@@ -288,44 +313,18 @@ cast_ball_wide :: proc(origin, direction, center: $V, radius, t_min, t_max: $T) 
 		direction_steps = scale_steps(n);
 		d = scaled_vector3(d, direction_steps);
 	}
-	low, high := f64(t_min), f64(t_max);
-	squared_radius := r*r;
-	a := d.dot(d);
-	if (a == 0.0) {
-		if (at_most(f.dot(f), squared_radius) && at_most(low, high)) { return .some(t_min); }
-		return .none;
-	}
-	b := -f.dot(d);
-	l := f + d*(b/a);
-	discriminant := squared_radius - l.dot(l);
-	if (!at_most(0.0, discriminant)) { return .none; }
-	root := math.sqrt(a*discriminant);
-	q := b + root if at_most(0.0, b) else b - root;
-	enter, leave := 0.0, 0.0;
-	if (!(q == 0.0)) {
+	roots := ball_roots(f, d, r, false);
+	if (roots.meeting == .Crossing) {
 		// A position of `s` times the true one and a direction of `sigma`
 		// times it put the point of `t` at `t*s/sigma`.
-		enter = scaled_by((f.dot(f) - squared_radius)/q, direction_steps - position_steps);
-		leave = scaled_by(q/a, direction_steps - position_steps);
-		if (halved) {
-			enter *= 2.0;
-			leave *= 2.0;
-		}
-		if (leave < enter) {
-			swap := enter;
-			enter = leave;
-			leave = swap;
-		}
+		unhalve := 2.0 if halved else 1.0;
+		roots.first = scaled_by(roots.first, direction_steps - position_steps)*unhalve;
+		roots.second = scaled_by(roots.second, direction_steps - position_steps)*unhalve;
 	}
-	if (enter < low) { enter = low; }
-	if (high < leave) { leave = high; }
-	if (at_most(enter, leave)) { return .some(T(enter)); }
-	return .none;
-}
-
-@(private)
-scaled_vector3 :: proc(v: linalg.Vector3(f64), steps: int) -> linalg.Vector3(f64) {
-	return linalg.Vector3(f64).from_components(scaled_by(v.x, steps), scaled_by(v.y, steps), scaled_by(v.z, steps));
+	switch (roots.first_in(f64(t_min), f64(t_max))) {
+	case .none: return .none;
+	case .some(t): return .some(T(t));
+	}
 }
 
 @(private)

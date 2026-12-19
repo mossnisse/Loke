@@ -11,8 +11,9 @@ import "core:unsafe";
 // the brute-force hull from exact triangle tests on every triple, winding
 // numbers against summed angles and against their additivity over a shared
 // edge, the polygon tests on hand-made and near-degenerate polygons, at f64,
-// f32, and integers, and a dual number's derivative of the area and the
-// centroid.
+// f32, and integers, each hand-made polygon from every starting vertex in
+// both directions around a grid of points on and off its boundary, and a
+// dual number's derivative of the area and the centroid.
 
 failures := 0;
 
@@ -268,6 +269,56 @@ windings :: proc() {
 		&& (geometry.winding_number(ipolygon[:], i2(5, 3)) or_else 99) == 0 && geometry.contains(ipolygon[:], i2(0, 0), .Nonzero));
 }
 
+// Whether `p` is on the edge from `a` to `b`, which is exact for coordinates
+// that are small multiples of a half.
+on_edge :: proc(a, b, p: V2) -> bool {
+	return (b - a).cross(p - a) == 0.0 && math.min(a.x, b.x) <= p.x && p.x <= math.max(a.x, b.x) && math.min(a.y, b.y) <= p.y && p.y <= math.max(a.y, b.y);
+}
+
+grid_on := 0;
+grid_inside := 0;
+
+// A polygon of small integer vertices against the grid of halves around it,
+// which holds its vertices, points within its edges, points level with a
+// vertex, and points on an edge's line past its ends: the winding number is
+// `.none` exactly on an edge and the summed angles elsewhere. From any
+// starting vertex the polygon is the same one, convex and simple as it was
+// and winding the same way, and reversed it winds the other way.
+grid_agrees :: proc(polygon: []V2) -> bool {
+	n := polygon.len();
+	ok := true;
+	grid := make([dynamic]V2);
+	foreach (gx in 0 ..< 19) {
+		foreach (gy in 0 ..< 19) { grid.append(v2(f64(gx)*0.5 - 4.0, f64(gy)*0.5 - 4.0)); }
+	}
+	foreach (p in grid[:]) {
+		on := false;
+		foreach (i in 0 ..< n) { on = on || on_edge(polygon[i], polygon[(i + 1) % n], p); }
+		switch (geometry.winding_number(polygon, p)) {
+		case .none:
+			ok = ok && on;
+			grid_on += 1;
+		case .some(w):
+			ok = ok && !on && w == angle_winding(polygon, p);
+			if (w != 0) { grid_inside += 1; }
+		}
+	}
+	convex, simple := geometry.is_convex(polygon), geometry.is_simple(polygon);
+	turned := make([dynamic]V2, n);
+	foreach (start in 0 ..< n) {
+		foreach (direction in 0 ..< 2) {
+			foreach (i in 0 ..< n) { turned[i] = polygon[(start + i) % n] if direction == 0 else polygon[(start + n - i) % n]; }
+			ok = ok && geometry.is_convex(turned[:]) == convex && geometry.is_simple(turned[:]) == simple;
+			foreach (p in grid[:]) {
+				expected := geometry.winding_number(polygon, p) or_else 99;
+				if (direction == 1 && expected != 99) { expected = -expected; }
+				ok = ok && (geometry.winding_number(turned[:], p) or_else 99) == expected;
+			}
+		}
+	}
+	return ok;
+}
+
 areas :: proc() {
 	square := [4]V2{v2(0, 0), v2(2, 0), v2(2, 2), v2(0, 2)};
 	check("a square's area", geometry.signed_area(square[:]) == 4.0 && geometry.signed_area_doubled(square[:]) == 8.0);
@@ -332,6 +383,34 @@ shapes :: proc() {
 	// The first and last edges overlap where the polygon starts.
 	back := [4]V2{v2(1, 0), v2(2, 0), v2(2, 2), v2(3, 0)};
 	check("a polygon folding back through its first vertex", !geometry.is_simple(back[:]) && !geometry.is_convex(back[:]));
+	// Vertices repeated side by side, whose edge of no length is its point,
+	// and polygons that are one segment, lying and upright.
+	doubled := [6]V2{v2(0, 0), v2(0, 0), v2(2, 0), v2(2, 2), v2(2, 2), v2(0, 2)};
+	lying := [3]V2{v2(-1, 1), v2(3, 1), v2(1, 1)};
+	notch := [6]V2{v2(0, 0), v2(4, 0), v2(4, 2), v2(3, 1), v2(2, 2), v2(0, 2)};
+	check("polygons from every starting vertex against a grid", grid_agrees(square[:]) && grid_agrees(clockwise[:]) && grid_agrees(straight[:])
+		&& grid_agrees(concave[:]) && grid_agrees(spike[:]) && grid_agrees(star[:]) && grid_agrees(twice[:]) && grid_agrees(repeated[:])
+		&& grid_agrees(flat[:]) && grid_agrees(short[:]) && grid_agrees(bowtie[:]) && grid_agrees(eight[:]) && grid_agrees(touching[:])
+		&& grid_agrees(slit[:]) && grid_agrees(level_slit[:]) && grid_agrees(folded[:]) && grid_agrees(upright[:]) && grid_agrees(back[:])
+		&& grid_agrees(doubled[:]) && grid_agrees(lying[:]) && grid_agrees(notch[:]));
+	fmt.println("grid points on a boundary", grid_on, "inside", grid_inside);
+	check("vertices repeated side by side", (geometry.winding_number(doubled[:], v2(1, 1)) or_else 99) == 1 && geometry.winding_number(doubled[:], v2(0, 0)) == .none
+		&& geometry.winding_number(doubled[:], v2(2, 2)) == .none && (geometry.winding_number(doubled[:], v2(-1, 0)) or_else 99) == 0
+		&& (geometry.winding_number(doubled[:], v2(3, 2)) or_else 99) == 0 && !geometry.is_simple(doubled[:]) && !geometry.is_convex(doubled[:]));
+	check("a polygon that is one lying segment", geometry.winding_number(lying[:], v2(0, 1)) == .none && geometry.winding_number(lying[:], v2(3, 1)) == .none
+		&& (geometry.winding_number(lying[:], v2(4, 1)) or_else 99) == 0 && (geometry.winding_number(lying[:], v2(-2, 1)) or_else 99) == 0
+		&& (geometry.winding_number(lying[:], v2(0, 2)) or_else 99) == 0);
+	// The same on f32 and integer polygons: a vertex, a slanted edge's
+	// midpoint, a point level with a vertex on each side, and inside.
+	fkite := [4]F2{F2.from_components(0, -2), F2.from_components(2, 0), F2.from_components(0, 2), F2.from_components(-2, 0)};
+	check("an f32 polygon's boundary", geometry.winding_number(fkite[:], F2.from_components(2, 0)) == .none && geometry.winding_number(fkite[:], F2.from_components(1, 1)) == .none
+		&& (geometry.winding_number(fkite[:], F2.from_components(3, 0)) or_else 99) == 0 && (geometry.winding_number(fkite[:], F2.from_components(-3, 0)) or_else 99) == 0
+		&& (geometry.winding_number(fkite[:], F2.from_components(0, 0)) or_else 99) == 1 && (geometry.winding_number(fkite[:], F2.from_components(2, 2)) or_else 99) == 0);
+	ikite := [4]I2{i2(0, -2), i2(2, 0), i2(0, 2), i2(-2, 0)};
+	check("an integer polygon's boundary", geometry.winding_number(ikite[:], i2(2, 0)) == .none && geometry.winding_number(ikite[:], i2(1, 1)) == .none
+		&& geometry.winding_number(ikite[:], i2(-1, -1)) == .none && (geometry.winding_number(ikite[:], i2(3, 0)) or_else 99) == 0
+		&& (geometry.winding_number(ikite[:], i2(-3, 0)) or_else 99) == 0 && (geometry.winding_number(ikite[:], i2(0, 0)) or_else 99) == 1
+		&& (geometry.winding_number(ikite[:], i2(2, 2)) or_else 99) == 0 && geometry.is_convex(ikite[:]) && geometry.is_simple(ikite[:]));
 
 	// Random polygons sorted by angle about a point inside are simple, and
 	// the hulls of random points are convex and simple; a hull with two

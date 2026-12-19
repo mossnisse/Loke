@@ -65,6 +65,11 @@ scaled_by :: proc(x: f64, steps: int) -> f64 {
 	return value;
 }
 
+@(private)
+scaled_vector3 :: proc(v: linalg.Vector3(f64), steps: int) -> linalg.Vector3(f64) {
+	return linalg.Vector3(f64).from_components(scaled_by(v.x, steps), scaled_by(v.y, steps), scaled_by(v.z, steps));
+}
+
 // Whether an `f32` or `f64` is finite, not zero, and at full precision.
 @(private)
 is_normal_number :: proc(x: $T) -> bool where Numeric(T), Ordered(T) {
@@ -113,7 +118,7 @@ ball_gap :: proc(from, to: linalg.Vector3(f64), r1, r2: f64) -> Ball_Gap {
 	steps := 0;
 	if (0.0 < m && math.is_finite(m)) {
 		steps = scale_steps(m);
-		offset = linalg.Vector3(f64).from_components(scaled_by(offset.x, steps), scaled_by(offset.y, steps), scaled_by(offset.z, steps));
+		offset = scaled_vector3(offset, steps);
 		reach = scaled_by(reach, steps);
 	}
 	return {offset, reach, steps, halved};

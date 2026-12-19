@@ -7,8 +7,15 @@
 // a predicate's last resort, computed from the raw coordinates as one larger
 // determinant with a column of ones, so no coordinate difference has to be
 // exact. core:math/repro has the same error-free transforms, privately.
+//
+// An expansion's buffer is declared `= ---`, not zeroed: an operation writes
+// the components it returns the count of, and every read is of a slice that
+// long, so no component is read before it is written. Zeroing them would
+// more than double the exact `insphere`.
 @(public)
 package geometry;
+
+import "core:unsafe";
 
 // 2^27 + 1, Veltkamp's splitting constant for `f64`.
 @(private) SPLITTER :: 134217729.0;
@@ -132,15 +139,16 @@ scale :: proc(e: []f64, b: f64, h: []mut f64) -> int {
 	return count;
 }
 
-// e * f into h, at most 2 e.len() f.len() components, through two scratch
-// buffers as long as h.
+// e * f into h, at most 2 e.len() f.len() components, through `scratch`,
+// which holds h before its last term is added, at most 2 e.len() (f.len() - 1)
+// components, and `partial`, which holds one term, at most 2 e.len().
 @(private)
-multiply :: proc(e, f: []f64, h, scratch, term: []mut f64) -> int {
+multiply :: proc(e, f: []f64, h, scratch, partial: []mut f64) -> int {
 	count := scale(e, f[0], h);
 	foreach (k in 1 ..< f.len()) {
-		n := scale(e, f[k], term);
+		n := scale(e, f[k], partial);
 		foreach (i in 0 ..< count) { scratch[i] = h[i]; }
-		count = sum(scratch[0:count], term[0:n], h);
+		count = sum(scratch[0:count], partial[0:n], h);
 	}
 	return count;
 }
@@ -170,7 +178,7 @@ minor2 :: proc(px, py, qx, qy: f64, h: []mut f64) -> int {
 // their pairwise minors, into h, at most 12 components.
 @(private)
 minor3 :: proc(pq, qr, rp: []f64, h: []mut f64) -> int {
-	partial: [8]f64 = {};
+	partial: [8]f64 = ---;
 	n := sum(pq, qr, partial[mut :]);
 	return sum(partial[0:n], rp, h);
 }
@@ -178,13 +186,13 @@ minor3 :: proc(pq, qr, rp: []f64, h: []mut f64) -> int {
 // The exact orient2d: ab + bc + ca over the raw coordinates.
 @(private, cold)
 orient2d_exact :: proc(ax, ay, bx, by, cx, cy: f64) -> Sign {
-	ab: [4]f64 = {};
-	bc: [4]f64 = {};
-	ca: [4]f64 = {};
+	ab: [4]f64 = ---;
+	bc: [4]f64 = ---;
+	ca: [4]f64 = ---;
 	nab := minor2(ax, ay, bx, by, ab[mut :]);
 	nbc := minor2(bx, by, cx, cy, bc[mut :]);
 	nca := minor2(cx, cy, ax, ay, ca[mut :]);
-	det: [12]f64 = {};
+	det: [12]f64 = ---;
 	n := minor3(ab[0:nab], bc[0:nbc], ca[0:nca], det[mut :]);
 	return expansion_sign(det[0:n]);
 }
@@ -228,8 +236,8 @@ xy_minor :: proc(m: ^Minors, i, j, k: int, h: []mut f64) -> int {
 // components.
 @(private)
 xyz_minor :: proc(points: []Point, m: ^Minors, i, j, k, l: int, h: []mut f64) -> int {
-	minor: [12]f64 = {};
-	scaled: [4][24]f64 = {};
+	minor: [12]f64 = ---;
+	scaled: [4][24]f64 = ---;
 	counts: [4]int = {};
 	n := xy_minor(m, j, k, l, minor[mut :]);
 	counts[0] = scale(minor[0:n], points[i].z, scaled[0][mut :]);
@@ -239,8 +247,8 @@ xyz_minor :: proc(points: []Point, m: ^Minors, i, j, k, l: int, h: []mut f64) ->
 	counts[2] = scale(minor[0:n], points[k].z, scaled[2][mut :]);
 	n = xy_minor(m, i, j, k, minor[mut :]);
 	counts[3] = scale(minor[0:n], -points[l].z, scaled[3][mut :]);
-	first: [48]f64 = {};
-	second: [48]f64 = {};
+	first: [48]f64 = ---;
+	second: [48]f64 = ---;
 	n1 := sum(scaled[0][0:counts[0]], scaled[1][0:counts[1]], first[mut :]);
 	n2 := sum(scaled[2][0:counts[2]], scaled[3][0:counts[3]], second[mut :]);
 	return sum(first[0:n1], second[0:n2], h);
@@ -251,12 +259,13 @@ xyz_minor :: proc(points: []Point, m: ^Minors, i, j, k, l: int, h: []mut f64) ->
 orient3d_exact :: proc(a, b, c, d: Point) -> Sign {
 	points := [4]Point{a, b, c, d};
 	m := minors(points[:]);
-	det: [96]f64 = {};
+	det: [96]f64 = ---;
 	n := xyz_minor(points[:], &m, 0, 1, 2, 3, det[mut :]);
 	return expansion_sign(det[0:n]);
 }
 
-// `x^2 + y^2`, and with `z^2` for a 3D point, at most 6 components.
+// `x^2 + y^2`, at most 4 components, and with `z^2` for a 3D point, at most
+// 6.
 @(private)
 lift :: proc(p: Point, three: bool, h: []mut f64) -> int {
 	xh, xl := two_product(p.x, p.x);
@@ -264,7 +273,7 @@ lift :: proc(p: Point, three: bool, h: []mut f64) -> int {
 	x := [2]f64{xl, xh};
 	y := [2]f64{yl, yh};
 	if (!three) { return sum(x[:], y[:], h); }
-	xy: [4]f64 = {};
+	xy: [4]f64 = ---;
 	n := sum(x[:], y[:], xy[mut :]);
 	zh, zl := two_product(p.z, p.z);
 	z := [2]f64{zl, zh};
@@ -272,16 +281,18 @@ lift :: proc(p: Point, three: bool, h: []mut f64) -> int {
 }
 
 // The exact incircle: the determinant of the rows (x, y, x^2 + y^2, 1) of
-// a, b, c, d, expanded along the lifted column.
+// a, b, c, d, expanded along the lifted column. A term is a minor of at most
+// 12 components times a lift of at most 4, so at most 96, and `other` holds
+// the total before the last of the four is added.
 @(private, cold)
 incircle_exact :: proc(a, b, c, d: Point) -> Sign {
 	points := [4]Point{a, b, c, d};
 	m := minors(points[:]);
-	total: [384]f64 = {};
-	other: [384]f64 = {};
+	total: [384]f64 = ---;
+	other: [288]f64 = ---;
 	count := 0;
 	foreach (i in 0 ..< 4) {
-		minor: [12]f64 = {};
+		minor: [12]f64 = ---;
 		n := 0;
 		switch (i) {
 		case 0: n = xy_minor(&m, 1, 2, 3, minor[mut :]);
@@ -290,11 +301,11 @@ incircle_exact :: proc(a, b, c, d: Point) -> Sign {
 		case:   n = xy_minor(&m, 0, 1, 2, minor[mut :]);
 		}
 		if (i % 2 == 1) { negate(minor[mut 0:n]); }
-		lifted: [6]f64 = {};
+		lifted: [4]f64 = ---;
 		nl := lift(points[i], false, lifted[mut :]);
-		term: [96]f64 = {};
-		scratch: [96]f64 = {};
-		partial: [96]f64 = {};
+		term: [96]f64 = ---;
+		scratch: [72]f64 = ---;
+		partial: [24]f64 = ---;
 		nt := multiply(minor[0:n], lifted[0:nl], term[mut :], scratch[mut :], partial[mut :]);
 		if (i == 0) {
 			foreach (k in 0 ..< nt) { total[k] = term[k]; }
@@ -307,12 +318,18 @@ incircle_exact :: proc(a, b, c, d: Point) -> Sign {
 	return expansion_sign(total[0:count]);
 }
 
-// The working storage of the exact insphere, about 100 KB, in one record so
-// that only this path's frame holds it.
+// The working storage of the exact insphere, 102,144 bytes, in one record so
+// that only this path's frame holds it. A term is a minor of at most 96
+// components times a lift of at most 6, so at most 1152, with `multiply`'s
+// buffers to match, and `other` holds the total before the last of the five
+// is added.
 @(private)
 Insphere_Storage :: struct {
-	total, other: [5760]f64,
-	term, scratch, partial: [1152]f64,
+	total: [5760]f64,
+	other: [4608]f64,
+	term: [1152]f64,
+	scratch: [960]f64,
+	partial: [192]f64,
 	minor: [96]f64,
 }
 
@@ -323,7 +340,7 @@ Insphere_Storage :: struct {
 insphere_exact :: proc(a, b, c, d, e: Point) -> Sign {
 	points := [5]Point{a, b, c, d, e};
 	m := minors(points[:]);
-	s: Insphere_Storage = {};
+	s: Insphere_Storage = ---;
 	count := 0;
 	foreach (i in 0 ..< 5) {
 		rest: [4]int = {};
@@ -333,7 +350,7 @@ insphere_exact :: proc(a, b, c, d, e: Point) -> Sign {
 		}
 		n := xyz_minor(points[:], &m, rest[0], rest[1], rest[2], rest[3], s.minor[mut :]);
 		if (i % 2 == 0) { negate(s.minor[mut 0:n]); }
-		lifted: [6]f64 = {};
+		lifted: [6]f64 = ---;
 		nl := lift(points[i], true, lifted[mut :]);
 		nt := multiply(s.minor[0:n], lifted[0:nl], s.term[mut :], s.scratch[mut :], s.partial[mut :]);
 		if (i == 0) {

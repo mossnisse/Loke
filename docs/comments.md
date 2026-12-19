@@ -5054,7 +5054,7 @@ boundaries and API shapes follow a few common choices:
   can be added without changing a result inside it. The predicates need only
   `Numeric` and `Ordered`, so integers and user ordered types get them, and
   one `Sign` serves all four, since "positive" means something different for
-  each anyway. `insphere`'s exact path keeps its 120 KB of expansions in its
+  each anyway. `insphere`'s exact path keeps its 100 KB of expansions in its
   own frame, so the common path's stays small.
 - **Polygons are slices, and a ring does not repeat its first vertex.**
   Polygons come from files, tessellators, and other libraries as arrays of

@@ -4872,7 +4872,7 @@ exact over their whole finite range. `f64` coordinates are exact when each is
 an infinity gives a sign that is the same everywhere but means nothing.
 Integer coordinates take the plain determinant, which is exact and panics if
 it overflows, and other ordered number types take its sign as computed.
-`insphere`'s exact path uses about 120 KB of stack.
+`insphere`'s exact path uses about 100 KB of stack.
 
 The shapes are records over the vectors, `Aabb2(T)` and `Aabb3(T)` with
 `min` and `max`, `Circle(T)` and `Sphere(T)` with `center` and `radius`,

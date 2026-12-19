@@ -74,18 +74,24 @@ centroid :: proc(polygon: []linalg.Vector2($T)) -> Option(linalg.Vector2(T)) whe
 	An empty polygon winds 0 times around every point.
 */
 winding_number :: proc(polygon: []linalg.Vector2($T), p: linalg.Vector2(T)) -> Option(int) where Numeric(T), Ordered(T) {
-	n := polygon.len();
 	winding := 0;
-	foreach (i in 0 ..< n) {
-		a := polygon[i];
-		b := polygon[(i + 1) % n];
-		side := orient2d(a, b, p);
-		if (side == .Zero && Aabb2(T).from_corners(a, b).contains(p)) { return .none; }
-		if (at_most(a.y, p.y)) {
-			if (p.y < b.y && side == .Positive) { winding += 1; }
-		} else if (at_most(b.y, p.y) && side == .Negative) {
-			winding -= 1;
+	if (polygon.len() == 0) { return .some(winding); }
+	a := polygon[polygon.len() - 1];
+	foreach (b in polygon) {
+		// Only an edge whose heights span `p`'s can hold `p` or cross its
+		// height, so the others need no side.
+		upward := at_most(a.y, p.y) && at_most(p.y, b.y);
+		downward := at_most(b.y, p.y) && at_most(p.y, a.y);
+		if (upward || downward) {
+			side := orient2d(a, b, p);
+			if (side == .Zero && Aabb2(T).from_corners(a, b).contains(p)) { return .none; }
+			if (upward) {
+				if (p.y < b.y && side == .Positive) { winding += 1; }
+			} else if (p.y < a.y && side == .Negative) {
+				winding -= 1;
+			}
 		}
+		a = b;
 	}
 	return .some(winding);
 }
@@ -137,8 +143,8 @@ is_convex :: proc(polygon: []linalg.Vector2($T)) -> bool where Numeric(T), Order
 	n := polygon.len();
 	if (n < 3) { return false; }
 	turn := Sign.Zero;
-	foreach (i in 0 ..< n) {
-		a, b, c := polygon[i], polygon[(i + 1) % n], polygon[(i + 2) % n];
+	a, b := polygon[n - 2], polygon[n - 1];
+	foreach (c in polygon) {
 		if (a == b) { return false; }
 		side := orient2d(a, b, c);
 		if (side == .Zero) {
@@ -148,21 +154,25 @@ is_convex :: proc(polygon: []linalg.Vector2($T)) -> bool where Numeric(T), Order
 		} else if (side != turn) {
 			return false;
 		}
+		a, b = b, c;
 	}
 	// A closed path with no turn has its vertices on one line, so it turns
-	// back somewhere, which returned above.
+	// back somewhere, which returned above. Each walk around the polygon
+	// leaves `b` its last vertex again.
 	last := Sign.Zero;
-	foreach (i in 0 ..< n) {
-		direction := x_direction(polygon[i], polygon[(i + 1) % n]);
+	foreach (c in polygon) {
+		direction := x_direction(b, c);
 		if (direction != .Zero) { last = direction; }
+		b = c;
 	}
 	changes := 0;
-	foreach (i in 0 ..< n) {
-		direction := x_direction(polygon[i], polygon[(i + 1) % n]);
+	foreach (c in polygon) {
+		direction := x_direction(b, c);
 		if (direction != .Zero && direction != last) {
 			changes += 1;
 			last = direction;
 		}
+		b = c;
 	}
 	return changes == 2;
 }
@@ -177,13 +187,18 @@ is_convex :: proc(polygon: []linalg.Vector2($T)) -> bool where Numeric(T), Order
 is_simple :: proc(polygon: []linalg.Vector2($T)) -> bool where Numeric(T), Ordered(T) {
 	n := polygon.len();
 	if (n < 3) { return false; }
-	foreach (i in 0 ..< n) {
-		if (polygon[i] == polygon[(i + 1) % n]) { return false; }
+	previous := polygon[n - 1];
+	foreach (vertex in polygon) {
+		if (previous == vertex) { return false; }
+		previous = vertex;
 	}
-	foreach (i in 0 ..< n) {
-		a, b := polygon[i], polygon[(i + 1) % n];
+	// Each edge `a` to `b` against the later ones `c` to `d`, the last of
+	// which closes back to the first vertex.
+	foreach (i in 0 ..< n - 1) {
+		a, b := polygon[i], polygon[i + 1];
+		c := b;
 		foreach (j in i + 1 ..< n) {
-			c, d := polygon[j], polygon[(j + 1) % n];
+			d := polygon[j + 1] if j + 1 < n else polygon[0];
 			// Consecutive edges share a vertex and overlap only when the path
 			// turns back there. The last and first edges need no test of
 			// their own: overlapping at the first vertex, one of them holds
@@ -194,6 +209,7 @@ is_simple :: proc(polygon: []linalg.Vector2($T)) -> bool where Numeric(T), Order
 			} else if (!(i == 0 && j == n - 1) && intersects_segment2_segment2(Segment2(T){a, b}, Segment2(T){c, d})) {
 				return false;
 			}
+			c = d;
 		}
 	}
 	return true;
