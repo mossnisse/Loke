@@ -1,0 +1,128 @@
+package main;
+
+import "core:container";
+import "core:fmt";
+
+// standard-library.md "Printed forms": a container prints its elements as an
+// array prints its own, a string or rune quoted, and hands the caller's
+// `fmt.Options` on to each. `fmt.element_to` is what a container whose elements
+// are not one slice writes them with.
+
+Direction :: enum { North, South }
+
+@(move_only) Token :: struct { id: int }
+
+Card :: struct { rank: int }
+impl Card {
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
+		fmt.concat_to(writer, "card ", self.rank);
+	}
+}
+
+// Four elements in a ring of four that starts at slot three, so both runs print.
+wrapped :: proc(values: [4]$T) -> container.Deque(T) {
+	d := container.Deque(T).init(4);
+	foreach (_ in 0 ..< 3) {
+		d.append(values[0]);
+		_ = d.pop_front();
+	}
+	foreach (value in values) { d.append(value); }
+	return d;
+}
+
+HEX :: fmt.Options{base = 16, uppercase = true};
+
+print_hex :: proc(values: ..dyn fmt.Formattable) {
+	fmt.format_to_with(fmt.stdout(), HEX, ..values);
+	fmt.println();
+}
+
+main :: proc() {
+
+	// ----------------------------------------------------------- quoting --
+
+	// One element holding a comma, and two elements, print apart.
+	texts := [4]string_view{"a, b", "c", "\"d\"\n", ""};
+	fmt.println(texts);
+
+	small: container.Small_Array(string_view, 4) = {};
+	small.append(..texts[:]);
+	fmt.println(small);
+
+	deque := wrapped(texts);
+	front, back := deque.as_slices();
+	fmt.println(deque, front.len(), back.len());
+
+	queue: container.Min_Queue(rune) = {};
+	queue.push('b');
+	queue.push('a');
+	fmt.println(queue);
+
+	names := container.Enum_Array(Direction, string_view).filled("?");
+	names[.South] = "s, t";
+	fmt.println(names);
+
+	owned: container.Deque(string) = {};
+	owned.append("x y");
+	fmt.println(owned);
+
+	// A type with its own `format` prints by it, and a move-only element is
+	// printed where it is.
+	cards := wrapped([4]Card{{1}, {2}, {3}, {4}});
+	fmt.println(cards);
+
+	tokens: container.Deque(Token) = {};
+	tokens.append(Token{1});
+	tokens.append(Token{2});
+	fmt.println(tokens);
+
+	empty: container.Deque(string_view) = {};
+	fmt.println(empty);
+
+	// ----------------------------------------------------------- options --
+
+	numbers := [4]int{255, 4096, -1, 10};
+	print_hex(numbers);
+
+	small_numbers: container.Small_Array(int, 4) = {};
+	small_numbers.append(..numbers[:]);
+	print_hex(small_numbers);
+
+	print_hex(wrapped(numbers));
+
+	smallest: container.Min_Queue(int) = {};
+	smallest.push(4096);
+	smallest.push(255);
+	print_hex(smallest);
+
+	print_hex(container.Enum_Array(Direction, int).filled(255));
+
+	set := container.Index_Set(300).of(10, 255);
+	print_hex(set, set.view());
+	dynamic_set := container.Dynamic_Index_Set.init(300);
+	dynamic_set.set(171);
+	print_hex(dynamic_set);
+	print_hex(dynamic_set.view_mut());
+
+	// -------------------------------------------------------- element_to --
+
+	out := fmt.stdout();
+	text: string_view = "a\tb";
+	letter := 'q';
+	number := 255;
+	card := Card{7};
+	pointer := &text;
+	some: Option(string_view) = .some("s");
+	fmt.element_to(out, HEX, &text);
+	fmt.print(" ");
+	fmt.element_to(out, HEX, &letter);
+	fmt.print(" ");
+	fmt.element_to(out, HEX, &number);
+	fmt.print(" ");
+	fmt.element_to(out, HEX, &card);
+	fmt.print(" ");
+	fmt.element_to(out, HEX, &pointer);
+	fmt.print(" ");
+	fmt.element_to(out, HEX, &some);
+	fmt.println();
+}

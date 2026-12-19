@@ -84,11 +84,13 @@ impl Enum_Array($E, $T) {
 
 	iter_mut :: proc(self: inout) -> Enum_Array_Mut_Iterator(E, T) { return {self.slots[mut :], 0}; }
 
+	/// Prints as `{North = 3, South = 0}`: every member, and its slot as an array prints an element.
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
 		fmt.format_to(writer, "{");
 		foreach (member, index in E.values().indexed()) {
 			if (index > 0) { fmt.format_to(writer, ", "); }
-			fmt.concat_to(writer, member, " = ", self.slots[index]);
+			fmt.concat_to(writer, member, " = ");
+			fmt.element_to(writer, options, &self.slots[index]);
 		}
 		fmt.format_to(writer, "}");
 	}

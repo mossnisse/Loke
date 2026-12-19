@@ -406,6 +406,7 @@ impl Enum_Array($E, $T) {
 
 	iter_mut :: proc(self: inout) -> Enum_Array_Mut_Iterator(E, T) ---;
 
+	// Prints as `{North = 3, South = 0}`: every member, and its slot as an array prints an element.
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
 }
 
@@ -520,6 +521,10 @@ impl Index_Set($N) {
 		Union, intersection, difference, and symmetric difference, spelled with
 		the integer operators `|`, `&`, `&~`, and `~`, and the complement `~`,
 		as for `Bit_Set`. `==` compares two sets.
+
+		An operand is a value, which may cost a copy of the set's words, so for
+		a large `N` prefer the members that read a set where it is: `contains`
+		for `in`, and `insert_all` and its relatives for the rest.
 	*/
 	union_with :: operator(|) proc(left, right: Index_Set(N)) -> Index_Set(N) ---;
 
@@ -529,10 +534,22 @@ impl Index_Set($N) {
 
 	symmetric_difference :: operator(~) proc(left, right: Index_Set(N)) -> Index_Set(N) ---;
 
+	/*
+		`|=`, `&=`, `&~=`, and `~=` write the left set in place: only the right
+		operand is a value, and no result is built.
+	*/
+	union_assign :: operator(|=) proc(left: inout Index_Set(N), right: Index_Set(N)) ---;
+
+	intersect_assign :: operator(&=) proc(left: inout Index_Set(N), right: Index_Set(N)) ---;
+
+	difference_assign :: operator(&~=) proc(left: inout Index_Set(N), right: Index_Set(N)) ---;
+
+	symmetric_difference_assign :: operator(~=) proc(left: inout Index_Set(N), right: Index_Set(N)) ---;
+
 	// Every index `0 ..< N` that `self` does not hold.
 	complement :: operator(~) proc(self: Index_Set(N)) -> Index_Set(N) ---;
 
-	// `index in set`: whether `index` is present, as `contains`.
+	// `index in set`: whether `index` is present, as `contains` answers from the set where it is.
 	is_member :: operator(in) proc(index: int, set: Index_Set(N)) -> bool ---;
 
 	// Writes the set to `out` in the byte order the package header gives; `out.len()` must be `bytes_for_bits(N)`.

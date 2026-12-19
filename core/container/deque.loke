@@ -83,24 +83,19 @@ impl Deque($T) {
 	// again out of it.
 	@(private)
 	append_one_copied :: proc(self: inout, @(escape=stored) value: T) where is_copyable(T) {
-		wanted := self.count + 1;
-		self.grow(wanted);
-		item := value.clone(self.storage.allocator());
-		self.put_back(move(item));
+		self.grow(self.count + 1);
+		self.put_back(value.clone(self.storage.allocator()));
 	}
 
 	append_copied :: proc(self: inout, @(escape=stored) values: ..T) where is_copyable(T) {
-		wanted := self.count + values.len();
-		self.grow(wanted);
+		self.grow(self.count + values.len());
 		foreach (value in values) {
-			item := value.clone(self.storage.allocator());
-			self.put_back(move(item));
+			self.put_back(value.clone(self.storage.allocator()));
 		}
 	}
 
 	append_moved :: proc(self: inout, @(escape=stored) value: move T) {
-		wanted := self.count + 1;
-		self.grow(wanted);
+		self.grow(self.count + 1);
 		self.put_back(move(value));
 	}
 
@@ -109,8 +104,7 @@ impl Deque($T) {
 	@(private)
 	try_append_one_copied :: proc(self: inout, @(escape=stored) value: T) -> Status(Allocator_Error) where is_copyable(T) {
 		item := value.try_clone(self.storage.allocator()) or_return;
-		wanted := self.count + 1;
-		self.try_grow(wanted) or_return;
+		self.try_grow(self.count + 1) or_return;
 		self.put_back(move(item));
 		return .ok;
 	}
@@ -132,37 +126,31 @@ impl Deque($T) {
 	}
 
 	try_append_moved :: proc(self: inout, @(escape=stored) value: move T) -> Status(Allocator_Error) {
-		wanted := self.count + 1;
-		self.try_grow(wanted) or_return;
+		self.try_grow(self.count + 1) or_return;
 		self.put_back(move(value));
 		return .ok;
 	}
 
 	prepend_copied :: proc(self: inout, @(escape=stored) value: T) where is_copyable(T) {
-		wanted := self.count + 1;
-		self.grow(wanted);
-		item := value.clone(self.storage.allocator());
-		self.put_front(move(item));
+		self.grow(self.count + 1);
+		self.put_front(value.clone(self.storage.allocator()));
 	}
 
 	prepend_moved :: proc(self: inout, @(escape=stored) value: move T) {
-		wanted := self.count + 1;
-		self.grow(wanted);
+		self.grow(self.count + 1);
 		self.put_front(move(value));
 	}
 
 	// As `try_append_one_copied`, the copy comes before the growth.
 	try_prepend_copied :: proc(self: inout, @(escape=stored) value: T) -> Status(Allocator_Error) where is_copyable(T) {
 		item := value.try_clone(self.storage.allocator()) or_return;
-		wanted := self.count + 1;
-		self.try_grow(wanted) or_return;
+		self.try_grow(self.count + 1) or_return;
 		self.put_front(move(item));
 		return .ok;
 	}
 
 	try_prepend_moved :: proc(self: inout, @(escape=stored) value: move T) -> Status(Allocator_Error) {
-		wanted := self.count + 1;
-		self.try_grow(wanted) or_return;
+		self.try_grow(self.count + 1) or_return;
 		self.put_front(move(value));
 		return .ok;
 	}
@@ -250,14 +238,12 @@ impl Deque($T) {
 	}
 
 	insert_copied :: proc(self: inout, index: int, @(escape=stored) value: T) where is_copyable(T) {
-		item := value.clone(self.storage.allocator());
-		self.insert_moved(index, move(item));
+		self.insert_moved(index, value.clone(self.storage.allocator()));
 	}
 
 	insert_moved :: proc(self: inout, index: int, @(escape=stored) value: move T) {
 		if (index < 0 || index > self.count) { panic("Deque index is out of range"); }
-		wanted := self.count + 1;
-		self.grow(wanted);
+		self.grow(self.count + 1);
 		if (index < self.count - index) {
 			self.head = self.wrap(self.storage.cap() - 1); // One slot back.
 			self.slide(0, index);
@@ -441,9 +427,9 @@ impl Deque($T) {
 	/// Prints as an array, in order.
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
 		fmt.format_to(writer, "[");
-		foreach (i in 0 ..< self.count) {
+		foreach (item, i in self.iter().indexed()) {
 			if (i > 0) { fmt.format_to(writer, ", "); }
-			fmt.format_to(writer, self.slots()[self.wrap(i)]);
+			fmt.element_to(writer, options, &item);
 		}
 		fmt.format_to(writer, "]");
 	}
@@ -455,8 +441,7 @@ impl Deque($T) {
 	duplicate :: hook(copy) proc(self, allocator: Allocator) -> Result(Deque(T), Allocator_Error) where is_copyable(T) {
 		out := Deque(T).try_init(self.count, allocator) or_return;
 		foreach (i in 0 ..< self.count) {
-			item := self.slots()[self.wrap(i)].try_clone(allocator) or_return;
-			out.put_back(move(item));
+			out.put_back(self.slots()[self.wrap(i)].try_clone(allocator) or_return);
 		}
 		return .ok(move(out));
 	}
@@ -520,16 +505,13 @@ impl Deque($T) {
 	// Room for `wanted` elements in all, for an operation that adds them.
 	@(private)
 	grow :: proc(self: inout, wanted: int) {
-		if (!self.must_grow(wanted)) { return; }
-		capacity := self.grown_capacity(wanted);
-		self.reserve(capacity);
+		if (self.must_grow(wanted)) { self.reserve(self.grown_capacity(wanted)); }
 	}
 
 	@(private)
 	try_grow :: proc(self: inout, wanted: int) -> Status(Allocator_Error) {
 		if (!self.must_grow(wanted)) { return .ok; }
-		capacity := self.grown_capacity(wanted);
-		return self.try_reserve(capacity);
+		return self.try_reserve(self.grown_capacity(wanted));
 	}
 
 	// Each requires a free slot.

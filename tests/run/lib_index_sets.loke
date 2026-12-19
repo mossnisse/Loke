@@ -101,6 +101,14 @@ main :: proc() {
 	fmt.println(z == (x | y), x.is_subset_of(z.view()), z.is_subset_of(x.view()), x.intersects(y.view()));
 	fmt.println(x.intersects(container.Index_Set(70).of(0, 69).view()));
 
+	// Each compound assignment writes its left set in place, and leaves what
+	// the binary operator makes, the clear bits past the capacity included.
+	both, less, either := x, x, x;
+	both &= y;
+	less &~= y;
+	either ~= ~y;
+	fmt.println(both == (x & y), less == (x &~ y), either == (x ~ ~y), either.len());
+
 	// Iteration yields members in increasing order.
 	total := 0;
 	foreach (index in a) { total += index; }

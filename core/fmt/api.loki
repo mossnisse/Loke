@@ -91,6 +91,13 @@ format_to_with :: proc(w: Writer, options: Options, args: ..dyn Formattable) ---
 to_string :: proc(allocator: Allocator, args: ..dyn Formattable) -> string ---;
 
 /*
+	One value as it prints inside an array: a string or rune quoted and escaped,
+	anything else as `format_to_with` prints it. What a container's `format`
+	writes each element with, so that `["a, b"]` and `["a", "b"]` print apart.
+*/
+element_to :: proc(w: Writer, options: Options, value: ^$T) ---;
+
+/*
 	`value` with exactly `digits` digits after the point, rounded to nearest with
 	ties to even: `fixed(3.14159, 2)` prints `3.14`. `digits` is 0 to 40; a value
 	outside reads as the nearer end. NaN and the infinities print as any float.

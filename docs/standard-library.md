@@ -1476,6 +1476,7 @@ stderr() -> Writer
 format_to(w: Writer, args: ..dyn Formattable)
 concat_to(w: Writer, args: ..dyn Formattable)
 format_to_with(w: Writer, options: Options, args: ..dyn Formattable)
+element_to(w: Writer, options: Options, value: ^$T)
 to_string(allocator: Allocator, args: ..dyn Formattable) -> string
 
 Fixed :: struct { /* private */ }
@@ -1611,6 +1612,12 @@ or a box or pointer to one prints quoted, escaping the backslash, the quote,
 `\n`, `\r`, `\t`, and other control characters as a literal would:
 `["a b", "c"]` and `.some('x')`. Printed on its own, as `fmt.println("a b")`, it
 is its text. A type with its own `format` prints by it in both places.
+
+A `format` method that writes a container's elements itself, because they are
+not one slice it could hand to `fmt`, writes each with
+`fmt.element_to(writer, options, &element)`, which prints one value as an array
+prints an element. The [`core:container`](#corecontainer) types print their
+elements so.
 
 For ordinary member lookup, a visible local extension named `format` takes
 precedence over the generated default. Interface slot selection remains
@@ -2709,8 +2716,9 @@ Its inline storage is [capacity](design.md#uninitialized-capacity), an
 `Uninit([N]T)`, rather than `N` values, so `T` needs no zero value: an empty
 `Small_Array(T, N)` imposes exactly what an empty `[dynamic]T` does. Its copy
 and drop hooks visit the live elements only, as do `==`, where `T` has one, and
-`format`. The drop hook may read what an element borrows, so an array of views
-is declared after what they view, as any record with a drop hook is.
+`format`, which prints them as an array, `[1, 2, 3]`. The drop hook may read
+what an element borrows, so an array of views is declared after what they view,
+as any record with a drop hook is.
 
 An invalid insertion index panics in both ordinary and `try_` forms. `pop()`
 returns and removes the last element, or returns `.none` for an empty array.
@@ -2764,6 +2772,9 @@ compared, so that a call reads the same.
   carries it too, under [values that contain borrows](design.md#values-that-contain-borrows).
 - **Absence.** `pop` and its relatives return `Option(T)`, and a peek returns
   `Option(^T)`. An empty container is not an error.
+- **Printing.** A container prints as an array of its elements does, under
+  [printed forms](#printed-forms): a string or rune element is quoted, and the
+  caller's `fmt.Options` reach every element.
 - **Programmer errors panic.** An index out of range panics, as an array index
   does, and so does a negative capacity.
 - **Capacity is reusable.** `clear` drops the elements and keeps the storage, and
@@ -3056,7 +3067,12 @@ owner or an `Index_View_Mut`, and `other` is an `Index_View`:
 
 `Index_Set(N)` also has the operators of `Bit_Set`: `|`, `&`, `&~`, and `~`
 make a new set, unary `~` is the complement within `0 ..< N`, and their
-compound assignments, such as `|=`, assign the result. A set prints as `{1, 5, 9}`.
+compound assignments, such as `|=`, write the left set in place. An
+[operator's](design.md#operator-declarations) operands are values, so each may
+cost a copy of the whole set; for a large `N` use the members that read a set
+where it is, `contains` for `in` and `insert_all` and its relatives for the
+rest. A set prints as `{1, 5, 9}`, each index as `fmt.Options` spells an
+integer.
 
 An index outside `0 ..< cap` panics, as an array index does; so does a range
 unless `0 <= low <= high <= cap`, a search from outside `0 ..= cap`, and a

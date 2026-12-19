@@ -82,7 +82,7 @@ impl Bit_Set($E) {
 		fmt.format_to(writer, "{");
 		foreach (member, index in self.iter().indexed()) {
 			if (index > 0) { fmt.format_to(writer, ", "); }
-			fmt.format_to(writer, member);
+			fmt.format_to_with(writer, options, member);
 		}
 		fmt.format_to(writer, "}");
 	}

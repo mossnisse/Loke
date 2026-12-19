@@ -306,16 +306,9 @@ impl Small_Array($T, $N) {
 	}
 
 	/// Prints as an array, in order.
-	// Each element is formatted on its own, which keeps strings and runes
-	// unquoted. The receiver borrows, as the queries do.
+	// The receiver borrows, as the queries do.
 	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) {
-		items := self.view();
-		fmt.format_to(writer, "[");
-		foreach (i in 0 ..< items.len()) {
-			if (i > 0) { fmt.format_to(writer, ", "); }
-			fmt.format_to(writer, items[i]);
-		}
-		fmt.format_to(writer, "]");
+		fmt.format_to_with(writer, options, self.view());
 	}
 
 	release :: hook(drop) proc(self: inout) { self.clear(); }

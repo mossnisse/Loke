@@ -18,6 +18,7 @@ true .none
 67 true true
 true true false true
 false
+true true true 66
 sum 446
 257 0 .some(4095) 512
 dyn zero 0 0 true {}

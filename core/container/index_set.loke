@@ -145,12 +145,14 @@ impl Index_Set($N) {
 		Union, intersection, difference, and symmetric difference, spelled with
 		the integer operators `|`, `&`, `&~`, and `~`, and the complement `~`,
 		as for `Bit_Set`. `==` compares two sets.
+
+		An operand is a value, which may cost a copy of the set's words, so for
+		a large `N` prefer the members that read a set where it is: `contains`
+		for `in`, and `insert_all` and its relatives for the rest.
 	*/
-	// Each builds its result word by word rather than from a copy of an
-	// operand, which for a large `N` the copy-cost diagnostic would report.
-	//
 	// `==` is the generated field-wise equality: the bits at or above `N` are
-	// invariantly clear in both operands, so equal words are equal sets.
+	// invariantly clear in both operands, so equal words are equal sets. For the
+	// same reason no operator but the complement masks a word.
 	union_with :: operator(|) proc(left, right: Index_Set(N)) -> Index_Set(N) {
 		result: Index_Set(N) = {};
 		foreach (word, at in left.words.indexed()) { result.words[at] = word | right.words[at]; }
@@ -175,6 +177,26 @@ impl Index_Set($N) {
 		return result;
 	}
 
+	/**
+		`|=`, `&=`, `&~=`, and `~=` write the left set in place: only the right
+		operand is a value, and no result is built.
+	*/
+	union_assign :: operator(|=) proc(left: inout Index_Set(N), right: Index_Set(N)) {
+		foreach (word, at in right.words.indexed()) { left.words[at] |= word; }
+	}
+
+	intersect_assign :: operator(&=) proc(left: inout Index_Set(N), right: Index_Set(N)) {
+		foreach (word, at in right.words.indexed()) { left.words[at] &= word; }
+	}
+
+	difference_assign :: operator(&~=) proc(left: inout Index_Set(N), right: Index_Set(N)) {
+		foreach (word, at in right.words.indexed()) { left.words[at] &~= word; }
+	}
+
+	symmetric_difference_assign :: operator(~=) proc(left: inout Index_Set(N), right: Index_Set(N)) {
+		foreach (word, at in right.words.indexed()) { left.words[at] ~= word; }
+	}
+
 	/// Every index `0 ..< N` that `self` does not hold.
 	complement :: operator(~) proc(self: Index_Set(N)) -> Index_Set(N) {
 		result: Index_Set(N) = {};
@@ -182,7 +204,7 @@ impl Index_Set($N) {
 		return result;
 	}
 
-	/// `index in set`: whether `index` is present, as `contains`.
+	/// `index in set`: whether `index` is present, as `contains` answers from the set where it is.
 	is_member :: operator(in) proc(index: int, set: Index_Set(N)) -> bool { return has_member(set.words[:], N, index); }
 
 	// --------------------------------------------------------- bytes --
@@ -205,7 +227,7 @@ impl Index_Set($N) {
 	/// The indices present, in increasing order. The iterator borrows the set.
 	iter :: proc(self: ^) -> Index_Iterator { return iterate(self.words[:], N); }
 
-	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_members(self.words[:], N, writer); }
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_members(self.words[:], N, writer, options); }
 }
 
 // ==================================================== dynamic, owned ==
@@ -317,7 +339,7 @@ impl Dynamic_Index_Set {
 
 	iter :: proc(self: ^) -> Index_Iterator { return iterate(self.words[:], self.capacity); }
 
-	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_members(self.words[:], self.capacity, writer); }
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_members(self.words[:], self.capacity, writer, options); }
 }
 
 // =================================================== caller-backed ==
@@ -371,7 +393,7 @@ impl Index_View {
 
 	iter :: proc(self) -> Index_Iterator { return iterate(self.words, self.capacity); }
 
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) { format_members(self.words, self.capacity, writer); }
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) { format_members(self.words, self.capacity, writer, options); }
 }
 
 /**
@@ -427,7 +449,7 @@ impl Index_View_Mut {
 
 	iter :: proc(self: ^) -> Index_Iterator { return iterate(self.words[:], self.capacity); }
 
-	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_members(self.words[:], self.capacity, writer); }
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_members(self.words[:], self.capacity, writer, options); }
 }
 
 // ========================================================= iteration ==
@@ -663,11 +685,11 @@ load :: proc(words: []mut u64, cap: int, bytes: []u8) -> bool {
 }
 
 @(private)
-format_members :: proc(words: []u64, cap: int, writer: fmt.Writer) {
+format_members :: proc(words: []u64, cap: int, writer: fmt.Writer, options: fmt.Options) {
 	fmt.format_to(writer, "{");
 	foreach (index, position in iterate(words, cap).indexed()) {
 		if (position > 0) { fmt.format_to(writer, ", "); }
-		fmt.format_to(writer, index);
+		fmt.format_to_with(writer, options, index);
 	}
 	fmt.format_to(writer, "}");
 }

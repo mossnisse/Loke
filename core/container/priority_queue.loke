@@ -233,7 +233,7 @@ impl Priority_Queue($T, $C) {
 
 	/// Prints as an array, in unspecified order.
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
-		fmt.format_to(writer, self.items);
+		fmt.format_to_with(writer, options, self.items);
 	}
 }
 

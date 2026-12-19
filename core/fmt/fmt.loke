@@ -169,6 +169,36 @@ emit :: proc(w: Writer, options: Options, args: ..dyn Formattable) {
 	}
 }
 
+/**
+	One value as it prints inside an array: a string or rune quoted and escaped,
+	anything else as `format_to_with` prints it. What a container's `format`
+	writes each element with, so that `["a, b"]` and `["a", "b"]` print apart.
+*/
+// standard-library.md "Printed forms" gives the rule and the generated
+// formatters apply it, so this prints a one-element array of `value` without
+// its brackets rather than state the rule a second time.
+element_to :: proc(w: Writer, options: Options, value: ^$T) {
+	bare := Unbracketed{target = w};
+	format_to_with((Writer)(&mut bare), options, [1]^T{value});
+}
+
+// Forwards to `target` all but the first and the last of the `seen` bytes
+// written: the last one so far waits in `held` until another follows it.
+@(private)
+Unbracketed :: struct { target: Writer, held: [1]u8, seen: int }
+
+impl Unbracketed {
+	write :: proc(self: inout, bytes: []u8) {
+		last := bytes.len() - 1;
+		if (last < 0) { return; }
+		if (self.seen > 1) { self.target.write(self.held[:]); }
+		first := 1 if self.seen == 0 else 0;
+		if (first < last) { self.target.write(bytes[first:last]); }
+		self.held[0] = bytes[last];
+		self.seen += bytes.len();
+	}
+}
+
 // ------------------------------------------------------ width and precision --
 
 /**
