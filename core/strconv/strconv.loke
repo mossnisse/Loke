@@ -13,7 +13,7 @@
 @(public)
 package strconv;
 
-import "core:unsafe";
+import "core:math";
 
 /**
 	What went wrong: the failure payload of each parser's `Result`, so a parse
@@ -190,7 +190,7 @@ parse_f64 :: proc(text: string_view) -> Result(f64, Parse_Error) {
 	if (bits == INFINITY) { return .err(.Overflow); }
 	// Every digit zero is zero, and `-0.0` keeps the sign.
 	if (negative) { bits |= SIGN; }
-	return unsafe.transmute(f64, bits);
+	return math.from_bits(bits);
 }
 
 // ---------------------------------------------------------------- private --
@@ -241,14 +241,8 @@ round_decimal :: proc(mantissa: u64, exponent: int) -> u64 {
 	if (exponent > MAX_POWER_OF_FIVE) { return INFINITY; }
 
 	// The mantissa with its top bit set, and the `zeros` that were above it.
-	w := mantissa;
-	zeros := 0;
-	for (step := 32; step > 0; step /= 2) {
-		if (w >> (64 - step) == 0) {
-			w <<= step;
-			zeros += step;
-		}
-	}
+	zeros := math.leading_zeros(mantissa);
+	w := mantissa << zeros;
 
 	// The 55 bits are the 53 of an `f64`'s mantissa, one to round by, and one
 	// more because the product's top bit may be clear. The low half of the power

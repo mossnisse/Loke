@@ -452,6 +452,36 @@ kept and a decision on the default after measurement
   search covers two `f64` arguments, and no proof is known to rule it out.
   Their results are the same everywhere either way.
 
+## Open questions in `core:strings`
+
+### A builder's text is validated on every view
+
+[`String_Builder.view`](standard-library.md#string_builder) makes its result
+with `string_view.from_utf8`, which checks every byte, although a builder
+accepts only text, runes, and ASCII bytes and so holds valid UTF-8 by
+construction. `copy_string`, `try_copy_string`, `finish`, and `try_finish` go
+through `view`, so each is a validation pass and then the copy: `join`,
+`repeat`, `replace`, `to_upper`, `to_lower`, and `utf16.decode` pay the pass
+once per result, and a caller that reads `builder.view()` in a loop pays it
+per iteration, which "borrows the text written so far without allocating" does
+not suggest. On a 1.24 MB ASCII builder the pass was 49 µs of the 388 µs
+`copy_string` took, and on 1.42 MB of Swedish text 471 µs of 844 µs
+(`-opt=speed`, 2026-12-18, from [the review of
+`core/strings`](source-reviews/core-strings.md#p2-every-view-finish-and-copy_string-validates-the-whole-buffer-again)).
+
+The library cannot avoid the pass: `unsafe.string_view` validates as well. The
+package already receives one private compiler primitive, `allocate_string`.
+Open is which second one it should get:
+
+- A view of known-valid bytes that checks nothing makes `view` constant time
+  and each finisher one copy, but is an unchecked construction the compiler
+  must keep private to the packages it trusts.
+- An `allocate_string` that takes the builder's bytes makes each finisher one
+  copy and leaves `view` as it is.
+
+Until one exists, neither the doc comment of `view` nor the specification says
+that it costs a pass over the text.
+
 ## Alias facts for the optimizer
 
 The emitter writes `nonnull` on pointer parameters and nothing else, and a

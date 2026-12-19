@@ -83,20 +83,21 @@ matches_at :: proc(text: []u8, offset: int, needle: []u8) -> bool {
 }
 
 /// The byte offset of the first occurrence of `needle` in `text`, if any.
-// ponytail: a naive O(text.len() * needle.len()) scan. Every first-release caller
-// searches short needles in short lines; a two-way or Boyer-Moore search goes
-// here when a measurement asks for one, behind this same signature. A one-byte
-// needle goes to `memchr` instead. A needle longer than the text leaves `last`
-// negative, so the loop never runs.
+// `memchr` finds each place the needle's first byte occurs, and only those are
+// compared; for a one-byte needle that search is the whole answer.
+// ponytail: O(text.len() * needle.len()) at worst, for a text that repeats the
+// needle's first bytes. A two-way search goes here, behind this same signature,
+// for a caller whose texts do.
 index :: proc(text: string_view, needle: string_view) -> Option(int) {
 	if (needle.len() == 0) { return 0; }
-	if (needle.len() == 1) { return index_byte(text, needle.bytes()[0]); }
 	haystack, wanted := text.bytes(), needle.bytes();
+	if (wanted.len() == 1) { return find_byte(haystack, wanted[0]); }
+	// No match starts after `last`; a needle longer than the text leaves it
+	// negative.
 	last := text.len() - needle.len();
 	for (offset := 0; offset <= last; offset += 1) {
-		if (matches_at(haystack, offset, wanted)) {
-			return offset;
-		}
+		offset += find_byte(haystack[offset:last + 1], wanted[0]) or_else break;
+		if (matches_at(haystack, offset, wanted)) { return offset; }
 	}
 	return .none;
 }
@@ -124,10 +125,17 @@ foreign loke_runtime {
 }
 
 index_byte :: proc(text: string_view, value: u8) -> Option(int) {
-	// C requires an address even for zero bytes, which an empty view need not have.
-	if (text.len() == 0) { return .none; }
-	start := unsafe.raw_data(text.bytes());
-	found := rt_memchr(start, i32(value), uint(text.len()));
+	return find_byte(text.bytes(), value);
+}
+
+// The search on bytes, which `index` needs because a view cannot be sliced at
+// an offset not yet known to be a boundary.
+@(private)
+find_byte :: proc(bytes: []u8, value: u8) -> Option(int) {
+	// C requires an address even for zero bytes, which an empty slice need not have.
+	if (bytes.len() == 0) { return .none; }
+	start := unsafe.raw_data(bytes);
+	found := rt_memchr(start, i32(value), uint(bytes.len()));
 	if (found == nil) { return .none; }
 	return int(unsafe.transmute(uintptr, found) - unsafe.transmute(uintptr, start));
 }
@@ -180,19 +188,25 @@ trim_left_space :: proc(text: string_view) -> string_view {
 }
 
 /// `text` without the white space at its end.
-// There is no reverse rune iteration, so each step backs up to the boundary
-// before `end` and decodes the one rune between them. The scan stops at the
-// first non-space, so it reads only the suffix it trims.
+// The scan stops at the first non-space, so it reads only the suffix it trims.
 trim_right_space :: proc(text: string_view) -> string_view {
 	end := text.len();
 	for (end > 0) {
-		start := floor_boundary(text, end - 1);
-		last: rune = 0;
-		foreach (codepoint in text[start:end]) { last = codepoint; }
+		last, start := last_rune(text, end);
 		if (!is_space(last)) { break; }
 		end = start;
 	}
 	return text[0:end];
+}
+
+// The rune that ends at `end`, and where it starts: there is no reverse rune
+// iteration, so back up to the boundary and decode the one rune.
+@(private)
+last_rune :: proc(text: string_view, end: int) -> (value: rune, start: int) {
+	start := floor_boundary(text, end - 1);
+	last: rune = 0;
+	foreach (codepoint in text[start:end]) { last = codepoint; }
+	return {value = last, start = start};
 }
 
 trim_space :: proc(text: string_view) -> string_view {
@@ -200,28 +214,22 @@ trim_space :: proc(text: string_view) -> string_view {
 }
 
 /// Trims any scalar value that appears in `cutset` from both ends.
+// Each scan stops at the first rune it keeps, so only the trimmed ends are read.
 trim :: proc(text: string_view, cutset: string_view) -> string_view {
-	if (cutset.len() == 0) { return text; }
 	start := text.len();
-	end := 0;
 	foreach (codepoint, offset in text.rune_offsets()) {
 		if (index_rune(cutset, codepoint) == .none) {
-			if (offset < start) { start = offset; }
-			end = offset + rune_size(codepoint);
+			start = offset;
+			break;
 		}
 	}
-	if (start >= end) { return text[text.len():]; }
+	end := text.len();
+	for (end > start) {
+		last, previous := last_rune(text, end);
+		if (index_rune(cutset, last) == .none) { break; }
+		end = previous;
+	}
 	return text[start:end];
-}
-
-// The UTF-8 length of one scalar value, which is what a byte offset must
-// advance by to reach the next boundary.
-@(private)
-rune_size :: proc(value: rune) -> int {
-	if (value < 0x80) { return 1; }
-	if (value < 0x800) { return 2; }
-	if (value < 0x10000) { return 3; }
-	return 4;
 }
 
 // ------------------------------------------------------------- splitting --

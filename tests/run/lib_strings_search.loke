@@ -1,0 +1,116 @@
+package main;
+
+import "core:fmt";
+import "core:strings";
+
+// standard-library.md "Non-allocating queries" and "Borrowing transformations
+// and iterators": `index` confirms a match only where the needle's first byte
+// occurs, and `trim` reads only the two ends. These are the inputs where either
+// could go wrong: candidates near the end, partial matches that overlap a real
+// one, code points that share a lead byte, and a cutset that leaves nothing.
+
+show :: proc(text: string_view) {
+	fmt.concat_to(fmt.stdout(), "[", text, "]\n");
+}
+
+at :: proc(text: string_view, needle: string_view) -> int {
+	return strings.index(text, needle) or_else -1;
+}
+
+// What `index` must answer, one offset at a time.
+reference_index :: proc(text: string_view, needle: string_view) -> int {
+	haystack, wanted := text.bytes(), needle.bytes();
+	for (offset := 0; offset + wanted.len() <= haystack.len(); offset += 1) {
+		same := true;
+		foreach (value, index in wanted.indexed()) {
+			if (haystack[offset + index] != value) { same = false; }
+		}
+		if (same) { return offset; }
+	}
+	return -1;
+}
+
+// What `trim` must answer: from the first kept rune through the last.
+reference_trim :: proc(text: string_view, cutset: string_view) -> string_view {
+	start, end := text.len(), text.len();
+	previous_kept := false;
+	foreach (codepoint, offset in text.rune_offsets()) {
+		if (previous_kept) { end = offset; }
+		previous_kept = strings.index_rune(cutset, codepoint) == .none;
+		if (previous_kept && start == text.len()) { start = offset; }
+	}
+	if (previous_kept) { end = text.len(); }
+	if (start == text.len()) { return ""; }
+	return text[start:end];
+}
+
+// Every text of up to `length` pieces, appended to `out`.
+every_text :: proc(pieces: []string_view, length: int, out: inout [dynamic]string) {
+	out.append("");
+	first := 0;
+	for (round := 0; round < length; round += 1) {
+		last := out.len();
+		for (index := first; index < last; index += 1) {
+			foreach (piece in pieces) { out.append(out[index] + piece); }
+		}
+		first = last;
+	}
+}
+
+main :: proc() {
+	// The needle at the very end, as the whole text, and longer than the text.
+	fmt.println(at("hello world", "world"), at("xxab", "ab"), at("abc", "abc"));
+	fmt.println(at("ab", "abc"), at("", "a"), at("", ""), at("abc", "c"), at("abc", "z"));
+	// A partial match that overlaps the real one.
+	fmt.println(at("aaab", "aab"), at("abababc", "ababc"), at("aab", "ab"), at("abab", "ba"));
+	// The first byte everywhere and no match; a needle one byte too long.
+	fmt.println(at("aaaaaa", "ab"), at("aaaa", "aaaaa"));
+	// The first byte only where a match would run past the end.
+	fmt.println(at("xxxa", "ab"), at("xxab", "abc"), at("xaba", "ab"), at("xxaa", "aa"));
+	// `é` and `ä` share their lead byte, so `é` is a candidate that fails.
+	// "aäb✓c" is a(0) ä(1-2) b(3) ✓(4-6) c(7).
+	fmt.println(at("éä", "ä"), at("aäb✓c", "✓c"), at("ééé", "ä"), at("a😀b", "😀b"));
+
+	// Everything that searches goes through `index`.
+	fmt.println(strings.count("abababab", "aba"), strings.count("aaa", "aa"), strings.count(", a, b, ", ", "));
+	fmt.println(strings.replace("aaab", "aab", "X"), strings.contains("xxab", "abc"), strings.contains("xxab", "ab"));
+	halves := strings.cut("key==value", "==") or_else strings.Cut{before = "", after = ""};
+	fmt.println(halves.before, halves.after);
+	foreach (part in strings.split("a--b--", "--")) { show(part); }
+
+	// Multi-byte runes at both ends, and a cutset rune that shares a lead byte
+	// with a kept one.
+	show(strings.trim("ééhiéé", "é"));
+	show(strings.trim("✓ é hi é ✓", "✓ é"));
+	show(strings.trim("😀a😀", "😀"));
+	show(strings.trim("äaä", "é"));
+	show(strings.trim("éaé", "a"));
+	// One end only, and cutset runes inside the text, which stay.
+	show(strings.trim("xxhi", "x"));
+	show(strings.trim("hixx", "x"));
+	show(strings.trim("xaxbx", "x"));
+	show(strings.trim("  a b  ", " "));
+	// A cutset that covers everything, an empty text, an empty cutset.
+	show(strings.trim("xyx", "xy"));
+	show(strings.trim("ééé", "é"));
+	show(strings.trim("é", "é"));
+	show(strings.trim("", "x"));
+	show(strings.trim("", ""));
+	show(strings.trim(" é ", ""));
+
+	// Every text of up to five pieces against every needle and cutset of up to
+	// three.
+	pieces := [?]string_view{"a", "b", "é", "ä"};
+	texts: [dynamic]string = {};
+	needles: [dynamic]string = {};
+	every_text(pieces[:], 5, inout texts);
+	every_text(pieces[:], 3, inout needles);
+	wrong := 0;
+	foreach (text in texts[:]) {
+		foreach (needle in needles[:]) {
+			if (at(text, needle) != reference_index(text, needle)) { wrong += 1; }
+			if (strings.trim(text, needle) != reference_trim(text, needle)) { wrong += 1; }
+		}
+	}
+	fmt.println(texts.len(), needles.len(), wrong);
+}
