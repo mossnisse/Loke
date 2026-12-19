@@ -5649,9 +5649,10 @@ instead.
 Adding a `Duration` to a `Date_Time` counts every day as 24 hours: without a
 zone there is no daylight saving.
 
-`Time`, `Date`, `Time_Of_Day`, and `Date_Time` declare `<`, `<=`, `>`, and
-`>=`, ordering chronologically, since a struct is not ordered field by field
-([Comparison operators](design.md#comparison-operators)).
+`Time`, `Date`, `Time_Of_Day`, and `Date_Time` declare `<`, ordering
+chronologically, since a struct is not ordered field by field
+([Comparison operators](design.md#comparison-operators)); `<=`, `>`, and `>=`
+follow from it ([Operator declarations](design.md#operator-declarations)).
 
 ### Offsets
 

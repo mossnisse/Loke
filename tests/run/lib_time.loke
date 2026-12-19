@@ -341,6 +341,23 @@ clocks :: proc() {
 	fmt.println((start + time.SECOND) - start);
 }
 
+// Each type declares `<` alone, and `<=`, `>`, and `>=` fall back to it
+// (design.md "Operator declarations"): a lesser, an equal, and a greater pair
+// of each. The first `Date_Time` has the earlier date and the later time.
+orderings :: proc() {
+	fmt.println("-- orderings");
+	t, u := time.from_unix_nanoseconds(-1), time.from_unix_nanoseconds(1);
+	fmt.println(t <= u, t > u, t >= u, t <= t, t > t, t >= t, u <= t, u > t, u >= t);
+	d, e := date(2026, .February, 28), date(2026, .March, 1);
+	fmt.println(d <= e, d > e, d >= e, d <= d, d > d, d >= d, e <= d, e > d, e >= d);
+	c, k := clock(9, 59, 59, 999999999), clock(10, 0, 0);
+	fmt.println(c <= k, c > k, c >= k, c <= c, c > c, c >= c, k <= c, k > c, k >= c);
+	x, y := time.Date_Time{date = d, time = k}, time.Date_Time{date = e, time = c};
+	fmt.println(x <= y, x > y, x >= y, x <= x, x > x, x >= x, y <= x, y > x, y >= x);
+	z := time.Date_Time{date = d, time = c};
+	fmt.println(z <= x, z > x, z >= x, x <= z, x > z, x >= z);
+}
+
 main :: proc() {
 	durations();
 	calendar();
@@ -350,4 +367,5 @@ main :: proc() {
 	round_trips();
 	parsing();
 	clocks();
+	orderings();
 }

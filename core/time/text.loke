@@ -50,21 +50,7 @@ Styled :: struct($T: type) {
 impl Styled($T) {
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
 		text := Text{};
-		when (T == Duration) {
-			text.put_duration(self.value, self.style);
-		} else when (T == Time) {
-			text.put_time(self.value, self.style);
-		} else when (T == Offset_Date_Time) {
-			text.put_offset_date_time(self.value, self.style);
-		} else when (T == Date_Time) {
-			text.put_date_time(self.value, self.style);
-		} else when (T == Date) {
-			text.put_date(self.value, self.style);
-		} else when (T == Time_Of_Day) {
-			text.put_time_of_day(self.value, self.style);
-		} else {
-			text.put_offset(self.value, self.style);
-		}
+		text.put_value(self.value, self.style);
 		text.send(writer);
 	}
 }
@@ -78,6 +64,11 @@ Text :: struct {
 }
 
 impl Text {
+	// The printer of each type `styled` takes.
+	put_value :: proc{
+		put_duration, put_time, put_offset_date_time, put_date_time, put_date, put_time_of_day, put_offset,
+	}
+
 	send :: proc(self, writer: fmt.Writer) {
 		writer.write(self.bytes[:self.used]);
 	}
@@ -415,16 +406,9 @@ impl Scanner {
 		return value;
 	}
 
-	// `.` or `,` and at least one digit, as nanoseconds; digits past the ninth
-	// are read and dropped. No separator is no fraction.
-	nanoseconds :: proc(self: inout) -> Result(i64, Parse_Error) {
-		if (!self.take(u8('.')) && !self.take(u8(','))) { return 0; }
-		fraction := self.fraction() or_return;
-		return i64(fraction_of(fraction, u64(SECOND)));
-	}
-
-	// The digits after a decimal sign, at least one.
+	// The digits after `.` or `,`, at least one; none without the sign.
 	fraction :: proc(self: inout) -> Result([]u8, Parse_Error) {
+		if (!self.take(u8('.')) && !self.take(u8(','))) { return self.bytes[self.at:self.at]; }
 		start := self.at;
 		for (; self.peek() >= u8('0') && self.peek() <= u8('9'); ) { self.at += 1; }
 		if (self.at == start) { return .err(.Invalid_Syntax); }
@@ -451,7 +435,8 @@ impl Scanner {
 		minute := self.digits(2) or_return;
 		self.separator(u8(':')) or_return;
 		second := self.digits(2) or_return;
-		nanosecond := self.nanoseconds() or_return;
+		// Digits past the ninth are read and dropped.
+		nanosecond := fraction_of(self.fraction() or_return, u64(SECOND));
 		// A leap second reads as second 59, which is what a Unix clock shows
 		// through it (standard-library "Leap seconds"). Without an offset any
 		// minute can end a UTC minute; an offset, read later, decides.
@@ -509,9 +494,7 @@ impl Scanner {
 			) or_return .Out_Of_Range;
 		}
 		if (self.at == start) { return .err(.Invalid_Syntax); }
-		if (self.take(u8('.')) || self.take(u8(','))) {
-			number.fraction = self.fraction() or_return;
-		}
+		number.fraction = self.fraction() or_return;
 		return number;
 	}
 

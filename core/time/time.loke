@@ -146,12 +146,9 @@ impl Time {
 	}
 
 	/// Earlier instants are less.
-	// A struct is not ordered field by field (design.md "Comparison operators"),
-	// so each ordering is declared.
+	// A struct is not ordered field by field (design.md "Comparison operators");
+	// `<=`, `>`, and `>=` fall back to this `<` (design.md "Operator declarations").
 	less :: operator(<) proc(left, right: Time) -> bool { return left.nanoseconds < right.nanoseconds; }
-	less_equal :: operator(<=) proc(left, right: Time) -> bool { return left.nanoseconds <= right.nanoseconds; }
-	greater :: operator(>) proc(left, right: Time) -> bool { return left.nanoseconds > right.nanoseconds; }
-	greater_equal :: operator(>=) proc(left, right: Time) -> bool { return left.nanoseconds >= right.nanoseconds; }
 
 	unix_nanoseconds :: proc(self) -> i64 { return self.nanoseconds; }
 

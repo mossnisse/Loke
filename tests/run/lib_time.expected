@@ -176,3 +176,9 @@ PT0.0000000000002777778H       .ok(1ns)
 true true
 true true
 1s
+-- orderings
+true false false true false true false true true
+true false false true false true false true true
+true false false true false true false true true
+true false false true false true false true true
+true false false false true true

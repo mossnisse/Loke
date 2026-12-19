@@ -215,16 +215,27 @@ Change :: struct {
 // where the year rules apply.
 @(private)
 history_offset :: proc(history: ^History, utc: i128) -> Option(int) {
-	changes := history^.changes[:];
-	if (changes.len() == 0 || utc >= changes[changes.len() - 1].at) { return .none; }
-	// The first change after `utc`, which the last one is.
+	next := first_after(history^.changes[:], utc);
+	if (next == history^.changes.len()) { return .none; }
+	return .some(offset_before(history, next));
+}
+
+// The index of the first change after `utc`, or the count when none is.
+@(private)
+first_after :: proc(changes: []Change, utc: i128) -> int {
 	low := 0;
-	high := changes.len() - 1;
+	high := changes.len();
 	for (low < high) {
 		middle := (low + high) / 2;
 		if (changes[middle].at <= utc) { low = middle + 1; } else { high = middle; }
 	}
-	return .some(history^.first if low == 0 else changes[low - 1].offset);
+	return low;
+}
+
+// The offset in force until the change at index `next`.
+@(private)
+offset_before :: proc(history: ^History, next: int) -> int {
+	return history^.first if next == 0 else history^.changes[next - 1].offset;
 }
 
 // Instants and wall-clock times in nanoseconds since 1970 in 128 bits, so the
@@ -336,15 +347,16 @@ resolve_in :: proc(rules: inout Rules, local: Date_Time) -> Resolution {
 	// An offset shows `local` at an instant within a day of it read as UTC.
 	low := wall - WIDE_DAY;
 	high := wall + WIDE_DAY;
-	switch (history_offset(&rules.history, low)) {
-	case .some(offset):
-		with_candidate(inout candidates, offset);
-		foreach (change in rules.history.changes) {
-			if (change.at > low && change.at <= high) { with_candidate(inout candidates, change.offset); }
+	changes := rules.history.changes[:];
+	next := first_after(changes, low);
+	if (next < changes.len()) {
+		with_candidate(inout candidates, offset_before(&rules.history, next));
+		for (; next < changes.len() && changes[next].at <= high; next += 1) {
+			with_candidate(inout candidates, changes[next].offset);
 		}
-	case .none:
 	}
-	if (history_offset(&rules.history, high) == .none) {
+	// From the last change on, the year rules.
+	if (next == changes.len()) {
 		for (year := year_of(low); year <= year_of(high); year += 1) {
 			rule := rules.for_year(year);
 			with_candidate(inout candidates, rule.standard);

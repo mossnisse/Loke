@@ -108,9 +108,6 @@ impl Date {
 	days_until :: proc(self, later: Date) -> i64 { return later.days - self.days; }
 
 	less :: operator(<) proc(left, right: Date) -> bool { return left.days < right.days; }
-	less_equal :: operator(<=) proc(left, right: Date) -> bool { return left.days <= right.days; }
-	greater :: operator(>) proc(left, right: Date) -> bool { return left.days > right.days; }
-	greater_equal :: operator(>=) proc(left, right: Date) -> bool { return left.days >= right.days; }
 
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
 		styled(self, DEFAULT_STYLE).format(writer, options);
@@ -144,9 +141,6 @@ impl Time_Of_Day {
 	nanosecond :: proc(self) -> int { return int(self.nanoseconds % i64(SECOND)); }
 
 	less :: operator(<) proc(left, right: Time_Of_Day) -> bool { return left.nanoseconds < right.nanoseconds; }
-	less_equal :: operator(<=) proc(left, right: Time_Of_Day) -> bool { return left.nanoseconds <= right.nanoseconds; }
-	greater :: operator(>) proc(left, right: Time_Of_Day) -> bool { return left.nanoseconds > right.nanoseconds; }
-	greater_equal :: operator(>=) proc(left, right: Time_Of_Day) -> bool { return left.nanoseconds >= right.nanoseconds; }
 
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
 		styled(self, DEFAULT_STYLE).format(writer, options);
@@ -191,9 +185,6 @@ impl Date_Time {
 	less :: operator(<) proc(left, right: Date_Time) -> bool {
 		return left.date < right.date || (left.date == right.date && left.time < right.time);
 	}
-	less_equal :: operator(<=) proc(left, right: Date_Time) -> bool { return !(right < left); }
-	greater :: operator(>) proc(left, right: Date_Time) -> bool { return right < left; }
-	greater_equal :: operator(>=) proc(left, right: Date_Time) -> bool { return !(left < right); }
 
 	at_offset :: proc(self, offset: Offset) -> Offset_Date_Time {
 		return Offset_Date_Time{self, offset};

@@ -87,12 +87,6 @@ impl Date {
 
 	less :: operator(<) proc(left, right: Date) -> bool ---;
 
-	less_equal :: operator(<=) proc(left, right: Date) -> bool ---;
-
-	greater :: operator(>) proc(left, right: Date) -> bool ---;
-
-	greater_equal :: operator(>=) proc(left, right: Date) -> bool ---;
-
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
 }
 
@@ -118,12 +112,6 @@ impl Time_Of_Day {
 
 	less :: operator(<) proc(left, right: Time_Of_Day) -> bool ---;
 
-	less_equal :: operator(<=) proc(left, right: Time_Of_Day) -> bool ---;
-
-	greater :: operator(>) proc(left, right: Time_Of_Day) -> bool ---;
-
-	greater_equal :: operator(>=) proc(left, right: Time_Of_Day) -> bool ---;
-
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
 }
 
@@ -143,12 +131,6 @@ impl Date_Time {
 	subtract :: operator(-) proc(left: Date_Time, right: Duration) -> Date_Time ---;
 
 	less :: operator(<) proc(left, right: Date_Time) -> bool ---;
-
-	less_equal :: operator(<=) proc(left, right: Date_Time) -> bool ---;
-
-	greater :: operator(>) proc(left, right: Date_Time) -> bool ---;
-
-	greater_equal :: operator(>=) proc(left, right: Date_Time) -> bool ---;
 
 	at_offset :: proc(self, offset: Offset) -> Offset_Date_Time ---;
 
@@ -353,12 +335,6 @@ impl Time {
 
 	// Earlier instants are less.
 	less :: operator(<) proc(left, right: Time) -> bool ---;
-
-	less_equal :: operator(<=) proc(left, right: Time) -> bool ---;
-
-	greater :: operator(>) proc(left, right: Time) -> bool ---;
-
-	greater_equal :: operator(>=) proc(left, right: Time) -> bool ---;
 
 	unix_nanoseconds :: proc(self) -> i64 ---;
 
