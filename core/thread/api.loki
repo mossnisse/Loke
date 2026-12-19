@@ -263,6 +263,16 @@ spawn_with :: proc(
 // Private to the package, but a public declaration names it.
 spawn_plain :: proc(@(cross_thread) entry: proc()) -> Thread ---;
 
+/*
+	Runs `entry(arg)`, or `entry()`, on a new thread and answers the handle
+	that joins it. The argument is moved in, and any borrow it carries must be
+	of process-lifetime storage, so nothing the thread holds can end under it;
+	several values travel as one record. The entry and the argument cross to
+	the new thread, so both are `@(cross_thread)` and the compiler checks
+	them. That check is the promise an entry's own `@(concurrent_regions)`
+	parameter states, so an entry may mark its parameter and send on what the
+	argument owns. Running out of memory or of threads panics.
+*/
 spawn :: proc{spawn_with, spawn_plain};
 
 /*

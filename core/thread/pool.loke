@@ -46,6 +46,22 @@ Pool_State :: struct {
 	workers: [dynamic]Thread,
 }
 
+impl Pool_State {
+	lock :: proc(self: ^) {
+		rt_lock(rawptr(&self.word.value));
+	}
+
+	unlock :: proc(self: ^) {
+		rt_unlock(rawptr(&self.word.value));
+	}
+
+	// Releases the lock and sleeps on `work` or `joined` in one step, then
+	// relocks. A wakeup may be spurious, so the caller asks again.
+	sleep :: proc(self: ^, condition: ^sync.Atomic(uintptr)) {
+		sleep(rawptr(&condition.value), rawptr(&self.word.value));
+	}
+}
+
 // The header the compiler gives a pooled task's frame (compiler-architecture.md
 // "Lowering parallel blocks"): `Start_Header`'s `run`, the queue link, and the
 // `Task_Scope` of the block the task belongs to.
@@ -74,7 +90,7 @@ impl Pool {
 		// the workers already started.
 		pool := Pool{state = rawptr(state)};
 		foreach (_ in 0 ..< workers) {
-			handle := rt_create_thread(nil, 0, pool_worker, rawptr(state), 0, nil);
+			handle := start_thread(pool_worker, rawptr(state));
 			if (handle == 0) { panic("thread creation failed"); }
 			state^.workers.append(Thread{handle});
 		}
@@ -89,7 +105,7 @@ impl Pool {
 		task^.next = nil;
 		task^.scope = scope;
 		state := state_of(self);
-		rt_lock(rawptr(&state^.word.value));
+		state.lock();
 		if (state^.tail == nil) {
 			state^.head = frame;
 		} else {
@@ -98,7 +114,7 @@ impl Pool {
 		state^.tail = frame;
 		(^mut Task_Scope)(scope)^.pending += 1;
 		helped := state^.helping > 0;
-		rt_unlock(rawptr(&state^.word.value));
+		state.unlock();
 		rt_wake_one(rawptr(&state^.work.value));
 		// Which join the task belongs under is for each helper to decide, so
 		// all are woken; a join with no worker asleep at it is left alone.
@@ -113,14 +129,14 @@ impl Pool {
 	wait_for :: proc(self: ^, scope: rawptr) {
 		state := state_of(self);
 		helps := worker_of == rawptr(state);
-		rt_lock(rawptr(&state^.word.value));
+		state.lock();
 		for ((^Task_Scope)(scope)^.pending > 0) {
 			if (helps && run_next(state, scope)) { continue; }
 			if (helps) { state^.helping += 1; }
-			rt_sleep(rawptr(&state^.joined.value), rawptr(&state^.word.value), INFINITE, 0);
+			state.sleep(&state^.joined);
 			if (helps) { state^.helping -= 1; }
 		}
-		rt_unlock(rawptr(&state^.word.value));
+		state.unlock();
 	}
 
 	// Every block that used the pool has joined, so the queue is empty: the
@@ -129,9 +145,9 @@ impl Pool {
 	@(private)
 	stop :: hook(drop) proc(self: inout) {
 		state := state_of(&self);
-		rt_lock(rawptr(&state^.word.value));
+		state.lock();
 		state^.stopping = true;
-		rt_unlock(rawptr(&state^.word.value));
+		state.unlock();
 		rt_wake_all(rawptr(&state^.work.value));
 		state^.workers.clear();
 		retired := unsafe.take(state^);
@@ -192,18 +208,18 @@ run_next :: proc(state: ^mut Pool_State, within: rawptr) -> bool {
 	if (frame == nil) { return false; }
 	// Read before the task runs, which frees its frame.
 	scope := (^Pool_Frame)(frame)^.scope;
-	rt_unlock(rawptr(&state^.word.value));
+	state.unlock();
 	outer := running_in;
 	running_in = scope;
 	rt_run_task(run_frame, frame);
 	running_in = outer;
-	rt_lock(rawptr(&state^.word.value));
+	state.lock();
 	owner := (^mut Task_Scope)(scope);
 	owner^.pending -= 1;
 	if (owner^.pending == 0) {
-		rt_unlock(rawptr(&state^.word.value));
+		state.unlock();
 		rt_wake_all(rawptr(&state^.joined.value));
-		rt_lock(rawptr(&state^.word.value));
+		state.lock();
 	}
 	return true;
 }
@@ -221,13 +237,13 @@ run_frame :: proc "c" (frame: rawptr) -> u32 {
 pool_worker :: proc "c" (raw: rawptr) -> Thread_Exit {
 	worker_of = raw;
 	state := (^mut Pool_State)(raw);
-	rt_lock(rawptr(&state^.word.value));
+	state.lock();
 	for (!state^.stopping) {
 		if (!run_next(state, nil)) {
-			rt_sleep(rawptr(&state^.work.value), rawptr(&state^.word.value), INFINITE, 0);
+			state.sleep(&state^.work);
 		}
 	}
-	rt_unlock(rawptr(&state^.word.value));
+	state.unlock();
 	rt_detach();
 	return {};
 }

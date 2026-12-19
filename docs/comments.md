@@ -679,7 +679,9 @@ when they changed.
   four senders and four receivers, eight and one, one and eight, and one and
   one, so that threads were parked on both sides, and the best of five runs
   differed by no more than repeated runs of one version did. A wake with no
-  sleeper costs little.
+  sleeper costs little: a Windows condition variable finds none without
+  entering the system, and on Linux the condition's word counts its sleepers
+  so that the wake reads the count and makes no futex call.
 
   What that probe left out is workers that sleep between jobs, where the cost
   is not the call but the threads it wakes: each job woke every idle worker,

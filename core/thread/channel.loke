@@ -67,9 +67,11 @@ impl Channel_State($T) {
 		return self.count > 0 || self.ended(self.senders);
 	}
 
-	// The slot `offset` items behind the head.
+	// The slot `offset` items behind the head. No offset exceeds the capacity,
+	// so one subtraction wraps the sum; `%` would divide, under the lock.
 	slot :: proc(self: ^, offset: int) -> int {
-		return (self.head + offset) % self.slots.len();
+		at := self.head + offset;
+		return at - self.slots.len() if at >= self.slots.len() else at;
 	}
 
 	// Moves the item `from` items behind the head to the free slot `to` behind it.

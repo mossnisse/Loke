@@ -11,9 +11,21 @@
 // standard-library "`core:thread`", design.md "Concurrency and the memory
 // model".
 //
-// Ordinary Loke over the system's threads and two runtime entry points:
-// kernel32 behind `when (LOKE_OS == .Windows)`, as in `core:process`, and on
-// Linux pthreads and futexes, behind procedures of the same names.
+// Ordinary Loke over the system's threads and two runtime entry points. What
+// the package asks of a system, each branch of the `when` below defines:
+//
+//   start_thread(entry, parameter)  a new thread's handle, or zero for none
+//   join_thread(handle)             waits for the thread, and releases it
+//   processors()                    the logical processors; no positive
+//                                   number when the system does not say
+//   rt_lock(lock), rt_unlock(lock)  a lock in one word, free at zero
+//   sleep(condition, lock)          unlocks and sleeps in one step, then
+//                                   relocks; a wakeup may be spurious
+//   rt_wake_one(condition), rt_wake_all(condition)
+//                                   a condition in one word, ready at zero
+//
+// On Windows they are kernel32's, bound or wrapped, as in `core:process`; on
+// Linux, pthreads and futexes.
 @(public)
 package thread;
 
@@ -26,6 +38,8 @@ foreign import kernel32 "system:kernel32.lib";
 
 // A handle is an `int`, as in `core:fs` and `core:process`: a symbol two packages
 // declare must have one type, or a program importing both does not compile.
+// The lock and the wakes are bound under the names the package calls, since
+// every lock and every item pays for them.
 @(private)
 foreign kernel32 {
 	// The entry is `c`, which on Windows x64 is `stdcall`, so one entry serves
@@ -55,6 +69,31 @@ foreign kernel32 {
 // What a thread's entry returns, as each system declares it (`Thread_Entry`).
 @(private) Thread_Exit :: u32;
 
+@(private) INFINITE :: u32(0xFFFFFFFF);
+@(private) ALL_PROCESSOR_GROUPS :: u16(0xFFFF);
+
+// Default attributes and stack, running at once.
+@(private)
+start_thread :: proc(entry: Thread_Entry, parameter: rawptr) -> int {
+	return rt_create_thread(nil, 0, entry, parameter, 0, nil);
+}
+
+@(private)
+join_thread :: proc(handle: int) {
+	rt_wait(handle, INFINITE);
+	rt_close(handle);
+}
+
+@(private)
+processors :: proc() -> int {
+	return int(rt_processor_count(ALL_PROCESSOR_GROUPS));
+}
+
+@(private)
+sleep :: proc(condition: rawptr, lock: rawptr) {
+	rt_sleep(condition, lock, INFINITE, 0);
+}
+
 } else {
 
 // Threads are pthreads, and a handle is the `pthread_t`, which is never zero;
@@ -82,30 +121,22 @@ foreign libc {
 
 @(private) Thread_Exit :: rawptr;
 
-// `CreateThread`'s shape, so the callers above serve both targets: the
-// attributes, stack size, flags and identifier are always the defaults.
 @(private)
-rt_create_thread :: proc(
-	attributes: rawptr, stack_size: uint, start: Thread_Entry, parameter: rawptr, flags: u32, thread_id: rawptr,
-) -> int {
+start_thread :: proc(entry: Thread_Entry, parameter: rawptr) -> int {
 	handle := uint(0);
-	if (rt_pthread_create(&mut handle, nil, start, parameter) != 0) { return 0; }
+	if (rt_pthread_create(&mut handle, nil, entry, parameter) != 0) { return 0; }
 	return int(handle);
 }
 
-// Every wait is a join, which also releases the thread, so closing is nothing.
+// The join is also what releases the thread.
 @(private)
-rt_wait :: proc(handle: int, milliseconds: u32) -> u32 {
+join_thread :: proc(handle: int) {
 	_ = rt_pthread_join(uint(handle), nil);
-	return 0;
 }
 
-@(private) rt_close :: proc(handle: int) -> i32 { return 1; }
-
 @(private)
-rt_processor_count :: proc(group: u16) -> u32 {
-	count := rt_sysconf(SC_NPROCESSORS_ONLN);
-	return u32(count) if count > 0 else 0;
+processors :: proc() -> int {
+	return rt_sysconf(SC_NPROCESSORS_ONLN);
 }
 
 @(private) SYS_FUTEX :: 202;
@@ -155,31 +186,57 @@ rt_unlock :: proc(lock: rawptr) {
 	}
 }
 
-// A condition is a count of wakes. A sleeper reads it under the lock, so a
-// wake after the unlock changes it and the futex does not sleep.
+// A condition counts its wakes in the low half of its word, which is the half
+// the futex compares, and the threads inside `sleep` in the high half, so a
+// wake with no sleeper is one load and no system call.
+//
+// No wake is lost. Every sleeper and every waker in the package keeps to
+// these orders:
+//
+//   sleeper: lock; find the state wanting; count in and read the wake count,
+//            in one add; unlock; futex wait, unless the wake count has
+//            changed; count out; lock; ask again
+//   waker:   lock; change the state; unlock; load the word; if a sleeper is
+//            counted, add a wake and futex wake
+//
+// Take a sleeper that missed a waker's change. It held the lock first, so its
+// add precedes the waker's lock and therefore the waker's load, which finds
+// it counted in, or finds it counted out again, and then it is awake and
+// about to ask again. Counted in, the waker adds a wake and calls the futex.
+// The kernel compares the word and queues the sleeper in one step, so a
+// sleeper that compares after the added wake does not sleep, short of 2^32
+// wakes in that gap bringing the count back, and one that compared before it
+// is in the queue the wake takes from. A sleeper that counts in after the
+// waker's load locked after the waker unlocked, and has seen the change.
+//
+// A count read too high costs only the call: a woken thread that has not
+// counted out yet, or the carry out of the low half after 2^32 wakes, which
+// stays in the high half.
+@(private) SLEEPER :: uintptr(1) << 32;
+
 @(private)
-rt_sleep :: proc(condition: rawptr, lock: rawptr, milliseconds: u32, flags: u32) -> i32 {
-	seen := futex_word(condition).load();
+sleep :: proc(condition: rawptr, lock: rawptr) {
+	word := futex_word(condition);
+	seen := word.add(SLEEPER);
 	rt_unlock(lock);
 	futex_wait(condition, seen);
+	_ = word.sub(SLEEPER);
 	rt_lock(lock);
-	return 1;
 }
 
-// A sleeper that read the count before this wake and has not reached the futex
-// yet does not sleep either, so a wake of one may end more than one sleep, as
-// a condition variable's may.
+// Wakes up to `sleepers` threads. One that read the wake count before this
+// and has not reached the futex yet does not sleep either, so a wake of one
+// may end more than one sleep, as a condition variable's may.
 @(private)
-rt_wake_one :: proc(condition: rawptr) {
-	_ = futex_word(condition).add(1);
-	futex_wake(condition, 1);
+wake :: proc(condition: rawptr, sleepers: int) {
+	word := futex_word(condition);
+	if (word.load() < SLEEPER) { return; }
+	_ = word.add(1);
+	futex_wake(condition, sleepers);
 }
 
-@(private)
-rt_wake_all :: proc(condition: rawptr) {
-	_ = futex_word(condition).add(1);
-	futex_wake(condition, 0x7FFFFFFF);
-}
+@(private) rt_wake_one :: proc(condition: rawptr) { wake(condition, 1); }
+@(private) rt_wake_all :: proc(condition: rawptr) { wake(condition, 0x7FFFFFFF); }
 
 }
 
@@ -203,15 +260,12 @@ foreign loke_runtime {
 // for it.
 @(private) Thread_Entry :: proc "c" (parameter: rawptr) -> Thread_Exit;
 
-@(private) INFINITE :: u32(0xFFFFFFFF);
-@(private) ALL_PROCESSOR_GROUPS :: u16(0xFFFF);
-
 /**
 	How many threads can run at once on this machine: its logical processors, in
 	every processor group, and never less than one.
 */
 processor_count :: proc() -> int {
-	count := int(rt_processor_count(ALL_PROCESSOR_GROUPS));
+	count := processors();
 	return count if count > 0 else 1;
 }
 
@@ -230,8 +284,7 @@ impl Thread {
 	*/
 	join :: proc(self: inout) {
 		if (self.handle == 0) { return; }
-		rt_wait(self.handle, INFINITE);
-		rt_close(self.handle);
+		join_thread(self.handle);
 		self.handle = 0;
 	}
 
@@ -274,13 +327,6 @@ thread_main :: proc "c" (raw: rawptr) -> Thread_Exit {
 	return {};
 }
 
-// Runs `entry(arg)` on a new thread. The argument is moved in, and any borrow it
-// carries must be of process-lifetime storage, so nothing the thread holds can
-// end under it. Both cross to the new thread, which is what makes the compiler
-// check them (design.md "@(cross_thread)"). That check is the promise the
-// entry's own parameter states, so an entry may mark its parameter and send on
-// what the argument owns (design.md "@(concurrent_regions)"). Running out of
-// memory or threads panics.
 @(private)
 spawn_with :: proc(
 	@(cross_thread) entry: proc(@(concurrent_regions) value: move $T),
@@ -288,7 +334,7 @@ spawn_with :: proc(
 ) -> Thread {
 	block := (^mut Start(T))(unsafe.new(Start(T){run = Start(T).begin, entry = entry}));
 	unsafe.write(block^.arg, move(arg));
-	handle := rt_create_thread(nil, 0, thread_main, rawptr(block), 0, nil);
+	handle := start_thread(thread_main, rawptr(block));
 	if (handle == 0) {
 		// No thread took the block, so it and the argument are still this
 		// call's: the argument comes back out, as `begin` takes it, and the
@@ -312,6 +358,17 @@ run_plain :: proc(entry: move proc()) {
 	entry();
 }
 
+/**
+	Runs `entry(arg)`, or `entry()`, on a new thread and answers the handle
+	that joins it. The argument is moved in, and any borrow it carries must be
+	of process-lifetime storage, so nothing the thread holds can end under it;
+	several values travel as one record. The entry and the argument cross to
+	the new thread, so both are `@(cross_thread)` and the compiler checks
+	them. That check is the promise an entry's own `@(concurrent_regions)`
+	parameter states, so an entry may mark its parameter and send on what the
+	argument owns. Running out of memory or of threads panics.
+*/
+// design.md "@(cross_thread)", design.md "@(concurrent_regions)".
 spawn :: proc{spawn_with, spawn_plain};
 
 // The tasks of one `parallel` block (compiler-architecture.md "Lowering
@@ -360,7 +417,7 @@ impl Task_Scope {
 			wanted := self.threads.cap() * 2 + 8;
 			self.threads.reserve(wanted);
 		}
-		handle := rt_create_thread(nil, 0, thread_main, frame, 0, nil);
+		handle := start_thread(thread_main, frame);
 		if (handle == 0) {
 			panic("thread creation failed");
 		}
@@ -436,7 +493,7 @@ impl Guard($T) {
 	// waiting for it. A wakeup may be spurious, so the caller asks again.
 	@(private)
 	wait :: proc(self: ^, condition: ^sync.Atomic(uintptr)) {
-		rt_sleep(rawptr(&condition.value), rawptr(&self.mutex.word.value), INFINITE, 0);
+		sleep(rawptr(&condition.value), rawptr(&self.mutex.word.value));
 	}
 
 	@(private)
@@ -508,7 +565,7 @@ impl Monitor($T) {
 		for (;;) {
 			if (ready(guard.read())) { return .some(move(guard)); }
 			if (self.closed.load()) { return .none; }
-			rt_sleep(rawptr(&self.wake.value), rawptr(&self.word.value), INFINITE, 0);
+			sleep(rawptr(&self.wake.value), rawptr(&self.word.value));
 		}
 	}
 
