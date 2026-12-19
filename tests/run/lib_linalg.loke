@@ -1,7 +1,8 @@
 // standard-library "`core:math/linalg`": exact identities bit for bit, approximate
 // ones within a stated multiple of epsilon, degenerate inputs, the clip-space
 // conventions of every projection, approximate equality at its boundaries, the
-// element types (integers, a rational, and a dual number through `Real`), and
+// element types (integers, a rational, and a dual number through `Real`),
+// structural `==` and `!=` with the integer records as map keys, and
 // results as bit patterns, which must be the same at every optimization and
 // CPU level and when folded at compile time. Panics are in tests/trap/linalg_*.
 package main;
@@ -443,6 +444,86 @@ literals :: proc() {
 	check("a temporary vector destructures", a == 4 && b == 5 && c == 6 && d == 7);
 }
 
+static_assert(Hashable(linalg.Vector2(int)));
+static_assert(Hashable(linalg.Vector3(i32)));
+static_assert(Hashable(linalg.Vector4(u8)));
+static_assert(Hashable(linalg.Matrix(int, 2, 3)));
+static_assert(!Hashable(linalg.Vector2(f64)));
+static_assert(!Hashable(linalg.Vector3(f32)));
+static_assert(!Hashable(linalg.Matrix(f64, 4, 4)));
+
+// design.md "Comparison operators": the records declare no `==`, so they
+// compare component by component with the element's `==`. One differing
+// component, in any position, makes two values unequal, and a NaN component
+// makes a value unequal to itself.
+equality :: proc($T: type) where linalg.Real(T) {
+	nan := T(f64(math.F64_NAN));
+	one_differs, nan_differs := true, true;
+	foreach (i in 0 ..< 4) {
+		v2, v3, v4 := linalg.Vector2(T).splat(T(1)), linalg.Vector3(T).splat(T(1)), linalg.Vector4(T).splat(T(1));
+		w2, w3, w4 := v2, v3, v4;
+		n2, n3, n4 := v2, v3, v4;
+		if (i < 2) { w2[i], n2[i] = T(2), nan; }
+		if (i < 3) { w3[i], n3[i] = T(2), nan; }
+		w4[i], n4[i] = T(2), nan;
+		one_differs = one_differs && (i >= 2 || (v2 != w2 && !(v2 == w2)))
+			&& (i >= 3 || (v3 != w3 && !(v3 == w3))) && v4 != w4 && !(v4 == w4);
+		nan_differs = nan_differs && (i >= 2 || (n2 != n2 && !(n2 == n2)))
+			&& (i >= 3 || (n3 != n3 && !(n3 == n3))) && n4 != n4 && !(n4 == n4);
+	}
+	m := linalg.Matrix(T, 3, 2).splat(T(1));
+	foreach (r in 0 ..< 3) {
+		foreach (c in 0 ..< 2) {
+			w, n := m, m;
+			w[r, c], n[r, c] = T(2), nan;
+			one_differs = one_differs && m != w && !(m == w);
+			nan_differs = nan_differs && n != n && !(n == n);
+		}
+	}
+	check("one differing component is unequal", one_differs);
+	check("a NaN component is unequal to itself", nan_differs);
+	check("equal components are equal, and -0 equals 0",
+		linalg.Vector2(T).splat(-T(0)) == linalg.Vector2(T).splat(T(0))
+		&& linalg.Vector3(T).splat(-T(0)) == linalg.Vector3(T).splat(T(0))
+		&& linalg.Vector4(T).splat(-T(0)) == linalg.Vector4(T).splat(T(0))
+		&& linalg.Matrix(T, 3, 2).splat(-T(0)) == linalg.Matrix(T, 3, 2).splat(T(0))
+		&& !(m != m));
+}
+
+// design.md "Maps": a record that declares no `==` has a generated `hash`
+// where its fields have one, so an integer vector or matrix keys a map.
+map_keys :: proc() {
+	visits: map[linalg.Vector2(int)]int = {};
+	foreach (step in 0 ..< 12) {
+		visits.find_or_insert({step % 3, step % 2}, 0)^ += 1;
+	}
+	origin := linalg.Vector2(int){1, 1} - linalg.Vector2(int).splat(1);
+	fmt.println(visits.len(), visits[origin], visits[{2, 1}], linalg.Vector2(int){3, 0} in visits);
+
+	names: map[linalg.Vector3(i32)]string_view = {};
+	names[linalg.Vector3(i32).unit_x()] = "x";
+	names[linalg.Vector3(i32).unit_y()] = "y";
+	names[linalg.Vector3(i32).unit_z()] = "z";
+	fmt.println(names[linalg.Vector3(i32).unit_x().cross(linalg.Vector3(i32).unit_y())], names.len(),
+		linalg.Vector3(i32){0, 0, -1} in names);
+
+	corners: map[linalg.Vector4(u8)]bool = {};
+	foreach (i in 0 ..< 32) {
+		corners[{u8(i & 1), u8(i >> 1 & 1), u8(i >> 2 & 1), u8(i >> 3 & 1)}] = true;
+	}
+	fmt.println(corners.len(), linalg.Vector4(u8){1, 0, 1, 1} in corners, linalg.Vector4(u8){1, 0, 1, 2} in corners);
+
+	// The powers of the quarter turn, until one repeats.
+	quarter := linalg.Matrix(int, 2, 2).from_rows({{0, -1}, {1, 0}});
+	seen: map[linalg.Matrix(int, 2, 2)]int = {};
+	power := linalg.Matrix(int, 2, 2).identity();
+	for (!(power in seen)) {
+		seen[power] = seen.len();
+		power = power * quarter;
+	}
+	fmt.println(seen.len(), seen[quarter * quarter], seen[-linalg.Matrix(int, 2, 2).identity()], seen[quarter.transpose()]);
+}
+
 determinism :: proc() {
 	one := f64(os.args.len());
 	p := linalg.Matrix(f64, 4, 4).perspective(1.1*one, 1.75, 0.1, 100.0, .Zero_To_One);
@@ -495,6 +576,12 @@ main :: proc() {
 	element_types();
 	fmt.println("-- literals");
 	literals();
+	fmt.println("-- equality, f32");
+	equality(f32);
+	fmt.println("-- equality, f64");
+	equality(f64);
+	fmt.println("-- map keys");
+	map_keys();
 	fmt.println("-- determinism");
 	determinism();
 }

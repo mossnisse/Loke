@@ -63,10 +63,6 @@ impl Vector2($T) {
 	divide_scalar :: operator(/) proc(left: Vector2(T), right: T) -> Vector2(T) {
 		return {left.x/right, left.y/right};
 	}
-	/// Exact and component-wise: a NaN component is unequal.
-	equal :: operator(==) proc(left, right: Vector2(T)) -> bool where Equatable(T) {
-		return left.x == right.x && left.y == right.y;
-	}
 
 	/// The component at `index`, 0 for `x`; any other index panics.
 	get :: operator([]) proc(self, index: int) -> T {
@@ -207,10 +203,6 @@ impl Vector3($T) {
 	}
 	divide_scalar :: operator(/) proc(left: Vector3(T), right: T) -> Vector3(T) {
 		return {left.x/right, left.y/right, left.z/right};
-	}
-	/// Exact and component-wise: a NaN component is unequal.
-	equal :: operator(==) proc(left, right: Vector3(T)) -> bool where Equatable(T) {
-		return left.x == right.x && left.y == right.y && left.z == right.z;
 	}
 
 	/// The component at `index`, 0 for `x`; any other index panics.
@@ -361,10 +353,6 @@ impl Vector4($T) {
 	}
 	divide_scalar :: operator(/) proc(left: Vector4(T), right: T) -> Vector4(T) {
 		return {left.x/right, left.y/right, left.z/right, left.w/right};
-	}
-	/// Exact and component-wise: a NaN component is unequal.
-	equal :: operator(==) proc(left, right: Vector4(T)) -> bool where Equatable(T) {
-		return left.x == right.x && left.y == right.y && left.z == right.z && left.w == right.w;
 	}
 
 	/// The component at `index`, 0 for `x`; any other index panics.

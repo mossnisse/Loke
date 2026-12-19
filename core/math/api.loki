@@ -4,7 +4,9 @@
 	`Complex(T)` and `Quaternion(T)`.
 
 	These are ordinary structs with ordinary methods, operators, conversion
-	hooks, and formatting, not primitive types.
+	hooks, and formatting, not primitive types. Neither declares `==`: two
+	values compare component by component with `T`'s `==`, as any struct does,
+	so an integer instantiation keys a map, as `map[Complex(int)]V`.
 
 	A scalar converts through `hook(convert)`, written out: `Complex(f64)(x)`.
 	That is the ordinary conversion rule, not a numeric special case.
@@ -71,8 +73,6 @@ impl Complex($T) {
 	*/
 	divide :: operator(/) proc(left, right: Complex(T)) -> Complex(T) ---;
 
-	equal :: operator(==) proc(left, right: Complex(T)) -> bool ---;
-
 	conjugate :: proc(self) -> Complex(T) ---;
 
 	/*
@@ -111,8 +111,6 @@ impl Quaternion($T) {
 	negate :: operator(-) proc(self: Quaternion(T)) -> Quaternion(T) ---;
 
 	multiply :: operator(*) proc(left, right: Quaternion(T)) -> Quaternion(T) ---;
-
-	equal :: operator(==) proc(left, right: Quaternion(T)) -> bool ---;
 
 	conjugate :: proc(self) -> Quaternion(T) ---;
 

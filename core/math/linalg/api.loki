@@ -17,6 +17,11 @@
 	a degenerate input need `Real(T)`, which this package implements for `f32`
 	and `f64` and a user type implements with its own methods.
 
+	No vector or matrix declares `==`: two compare component by component with
+	`T`'s `==`, as any record does. A NaN component makes a value unequal to
+	itself, and a vector or matrix of integers keys a map, as
+	`map[Vector2(int)]V`.
+
 	Each operation is computed in the order its documentation gives, with no
 	`fma` and no C library call, so it gives the same bits on every machine,
 	CPU level, and optimization level, but for which NaN a NaN result is, which
@@ -240,9 +245,6 @@ impl Matrix($T, $R, $C) {
 	scale :: operator(*) proc(left: Matrix(T, R, C), right: T) -> Matrix(T, R, C) ---;
 
 	scale_left :: operator(*) proc(left: T, right: Matrix(T, R, C)) -> Matrix(T, R, C) ---;
-
-	// Exact and element-wise: a NaN element is unequal.
-	equal :: operator(==) proc(left, right: Matrix(T, R, C)) -> bool where Equatable(T) ---;
 
 	// The column matrix of a vector, `Matrix(T, N, 1)` for `N` from 2 to 4.
 	from_vector :: proc{from_vector2, from_vector3, from_vector4};
@@ -624,9 +626,6 @@ impl Vector2($T) {
 
 	divide_scalar :: operator(/) proc(left: Vector2(T), right: T) -> Vector2(T) ---;
 
-	// Exact and component-wise: a NaN component is unequal.
-	equal :: operator(==) proc(left, right: Vector2(T)) -> bool where Equatable(T) ---;
-
 	// The component at `index`, 0 for `x`; any other index panics.
 	get :: operator([]) proc(self, index: int) -> T ---;
 
@@ -734,9 +733,6 @@ impl Vector3($T) {
 	divide :: operator(/) proc(left, right: Vector3(T)) -> Vector3(T) ---;
 
 	divide_scalar :: operator(/) proc(left: Vector3(T), right: T) -> Vector3(T) ---;
-
-	// Exact and component-wise: a NaN component is unequal.
-	equal :: operator(==) proc(left, right: Vector3(T)) -> bool where Equatable(T) ---;
 
 	// The component at `index`, 0 for `x`; any other index panics.
 	get :: operator([]) proc(self, index: int) -> T ---;
@@ -846,9 +842,6 @@ impl Vector4($T) {
 	divide :: operator(/) proc(left, right: Vector4(T)) -> Vector4(T) ---;
 
 	divide_scalar :: operator(/) proc(left: Vector4(T), right: T) -> Vector4(T) ---;
-
-	// Exact and component-wise: a NaN component is unequal.
-	equal :: operator(==) proc(left, right: Vector4(T)) -> bool where Equatable(T) ---;
 
 	// The component at `index`, 0 for `x`; any other index panics.
 	get :: operator([]) proc(self, index: int) -> T ---;

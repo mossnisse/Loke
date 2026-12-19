@@ -2,7 +2,9 @@
 	`Complex(T)` and `Quaternion(T)`.
 
 	These are ordinary structs with ordinary methods, operators, conversion
-	hooks, and formatting, not primitive types.
+	hooks, and formatting, not primitive types. Neither declares `==`: two
+	values compare component by component with `T`'s `==`, as any struct does,
+	so an integer instantiation keys a map, as `map[Complex(int)]V`.
 
 	A scalar converts through `hook(convert)`, written out: `Complex(f64)(x)`.
 	That is the ordinary conversion rule, not a numeric special case.
@@ -61,10 +63,6 @@ impl Complex($T) {
 			(left.real*right.real + left.imaginary*right.imaginary)/denominator,
 			(left.imaginary*right.real - left.real*right.imaginary)/denominator,
 		};
-	}
-
-	equal :: operator(==) proc(left, right: Complex(T)) -> bool {
-		return left.real == right.real && left.imaginary == right.imaginary;
 	}
 
 	conjugate :: proc(self) -> Complex(T) {
@@ -146,13 +144,6 @@ impl Quaternion($T) {
 		};
 	}
 
-	equal :: operator(==) proc(left, right: Quaternion(T)) -> bool {
-		return left.real == right.real
-			&& left.i == right.i
-			&& left.j == right.j
-			&& left.k == right.k;
-	}
-
 	conjugate :: proc(self) -> Quaternion(T) {
 		return {self.real, -self.i, -self.j, -self.k};
 	}
@@ -203,7 +194,9 @@ join :: proc(writer: fmt.Writer, options: fmt.Options, component: $T, unit: stri
 //
 // Each pair is the same surface twice: the `f64` block over the unsuffixed
 // scalar procedures and the `f32` block over the `_f32` ones. There is no third
-// spelling, because there is no `f32` -> `f64` widening to hide one behind.
+// spelling, because there is no `f32` -> `f64` widening to hide one behind. An
+// algorithm longer than a call is written once, in the private generics after
+// the blocks, which a member of either width calls.
 
 impl Complex(f64) {
 	/**
@@ -224,55 +217,8 @@ impl Complex(f64) {
 		non-zero denominator components would. It does not claim bit-for-bit C
 		complex semantics for every NaN/infinity combination.
 	*/
-	// Smith's method: divide through by the larger denominator component, so
-	// `c*c + d*d` is never formed. The guarantee is narrow and testable.
 	divide :: operator(/) proc(left, right: Complex(f64)) -> Complex(f64) {
-		// Smith's bounded ratio still leaves one addition in each numerator and
-		// denominator. When the denominator is in the top binade, halve all four
-		// components; when only the numerator is there, halve it and double the
-		// final result. Keeping a tiny denominator unscaled avoids erasing it while
-		// still keeping every intermediate addition finite.
-		//
-		// At the bottom of the range the hazard is the reverse: the products with
-		// `ratio` underflow and drop whole components of an ordinary quotient,
-		// `s/(2s + s i)` answering `0.5` for `0.4-0.2i`. A small numerator or
-		// denominator is scaled up by an exact power of two, independently, and
-		// the quotient compensated once at the end.
-		a, b := left.real, left.imaginary;
-		c, d := right.real, right.imaginary;
-		result_scale := 1.0;
-		denominator_largest := max(abs(c), abs(d));
-		numerator_largest := max(abs(a), abs(b));
-		if (denominator_largest > F64_MAX/2.0) {
-			a, b = a*0.5, b*0.5;
-			c, d = c*0.5, d*0.5;
-		} else if (numerator_largest > F64_MAX/2.0) {
-			a, b = a*0.5, b*0.5;
-			result_scale = 2.0;
-		} else {
-			if (denominator_largest < F64_SCALE_DOWN) {
-				c, d = c*F64_SCALE_UP, d*F64_SCALE_UP;
-				result_scale *= F64_SCALE_UP;
-			}
-			if (numerator_largest < F64_SCALE_DOWN) {
-				a, b = a*F64_SCALE_UP, b*F64_SCALE_UP;
-				result_scale *= F64_SCALE_DOWN;
-			}
-		}
-		if (abs(d) <= abs(c)) {
-			ratio := d/c;
-			denominator := c + d*ratio;
-			return {
-				((a + b*ratio)/denominator)*result_scale,
-				((b - a*ratio)/denominator)*result_scale,
-			};
-		}
-		ratio := c/d;
-		denominator := c*ratio + d;
-		return {
-			((a*ratio + b)/denominator)*result_scale,
-			((b*ratio - a)/denominator)*result_scale,
-		};
+		return smith_divide(left, right, F64_MAX/2.0, F64_SCALE_UP, F64_SCALE_DOWN);
 	}
 
 	/// `1/self`, without the overflow `conjugate/norm_squared` would risk.
@@ -288,41 +234,7 @@ impl Complex(f32) {
 	}
 
 	divide :: operator(/) proc(left, right: Complex(f32)) -> Complex(f32) {
-		a, b := left.real, left.imaginary;
-		c, d := right.real, right.imaginary;
-		result_scale := f32(1.0);
-		denominator_largest := max(abs_f32(c), abs_f32(d));
-		numerator_largest := max(abs_f32(a), abs_f32(b));
-		if (denominator_largest > F32_MAX/f32(2.0)) {
-			a, b = a*f32(0.5), b*f32(0.5);
-			c, d = c*f32(0.5), d*f32(0.5);
-		} else if (numerator_largest > F32_MAX/f32(2.0)) {
-			a, b = a*f32(0.5), b*f32(0.5);
-			result_scale = f32(2.0);
-		} else {
-			if (denominator_largest < F32_SCALE_DOWN) {
-				c, d = c*F32_SCALE_UP, d*F32_SCALE_UP;
-				result_scale *= F32_SCALE_UP;
-			}
-			if (numerator_largest < F32_SCALE_DOWN) {
-				a, b = a*F32_SCALE_UP, b*F32_SCALE_UP;
-				result_scale *= F32_SCALE_DOWN;
-			}
-		}
-		if (abs_f32(d) <= abs_f32(c)) {
-			ratio := d/c;
-			denominator := c + d*ratio;
-			return {
-				((a + b*ratio)/denominator)*result_scale,
-				((b - a*ratio)/denominator)*result_scale,
-			};
-		}
-		ratio := c/d;
-		denominator := c*ratio + d;
-		return {
-			((a*ratio + b)/denominator)*result_scale,
-			((b*ratio - a)/denominator)*result_scale,
-		};
+		return smith_divide(left, right, F32_MAX/f32(2.0), F32_SCALE_UP, F32_SCALE_DOWN);
 	}
 
 	inverse :: proc(self) -> Complex(f32) {
@@ -348,21 +260,7 @@ impl Quaternion(f64) {
 		quaternion divides zero by zero and yields NaN components, which is the
 		scalar floating rule rather than a special case.
 	*/
-	// `conjugate/norm_squared`, staged: every component is divided by the largest
-	// magnitude first, which puts the normalized sum of squares in `[1, 4]`. Each
-	// component then divides by the sum and the scale separately. A shared
-	// `1/(scale*sum)` factor would overflow for a subnormal scale and take every
-	// finite component, and every zero one, with it.
-	inverse :: proc(self) -> Quaternion(f64) {
-		scale := max(max(abs(self.real), abs(self.i)),
-			max(abs(self.j), abs(self.k)));
-		real := self.real/scale;
-		i := self.i/scale;
-		j := self.j/scale;
-		k := self.k/scale;
-		sum := real*real + i*i + j*j + k*k;
-		return {(real/sum)/scale, -((i/sum)/scale), -((j/sum)/scale), -((k/sum)/scale)};
-	}
+	inverse :: proc(self) -> Quaternion(f64) { return scaled_inverse(self); }
 }
 
 impl Quaternion(f32) {
@@ -370,14 +268,83 @@ impl Quaternion(f32) {
 		return hypot_f32(hypot_f32(self.real, self.i), hypot_f32(self.j, self.k));
 	}
 
-	inverse :: proc(self) -> Quaternion(f32) {
-		scale := max(max(abs_f32(self.real), abs_f32(self.i)),
-			max(abs_f32(self.j), abs_f32(self.k)));
-		real := self.real/scale;
-		i := self.i/scale;
-		j := self.j/scale;
-		k := self.k/scale;
-		sum := real*real + i*i + j*j + k*k;
-		return {(real/sum)/scale, -((i/sum)/scale), -((j/sum)/scale), -((k/sum)/scale)};
+	inverse :: proc(self) -> Quaternion(f32) { return scaled_inverse(self); }
+}
+
+// `abs` at the width of `T`, which is `f32` or `f64`.
+@(private)
+magnitude :: proc(x: $T) -> T {
+	when (T == f32) { return abs_f32(x); } else { return abs(x); }
+}
+
+// `left/right` by Smith's method: divide through by the larger denominator
+// component, so `c*c + d*d` is never formed. The guarantee is narrow and
+// testable. `half_max` is half the largest finite `T`, and `scale_up` and
+// `scale_down` are the format's `SCALE_UP` and `SCALE_DOWN`.
+//
+// Smith's bounded ratio still leaves one addition in each numerator and
+// denominator. When the denominator is in the top binade, halve all four
+// components; when only the numerator is there, halve it and double the
+// final result. Keeping a tiny denominator unscaled avoids erasing it while
+// still keeping every intermediate addition finite.
+//
+// At the bottom of the range the hazard is the reverse: the products with
+// `ratio` underflow and drop whole components of an ordinary quotient,
+// `s/(2s + s i)` answering `0.5` for `0.4-0.2i`. A small numerator or
+// denominator is scaled up by an exact power of two, independently, and
+// the quotient compensated once at the end.
+@(private)
+smith_divide :: proc(left, right: Complex($T), half_max, scale_up, scale_down: T) -> Complex(T) {
+	a, b := left.real, left.imaginary;
+	c, d := right.real, right.imaginary;
+	result_scale := T(1);
+	denominator_largest := max(magnitude(c), magnitude(d));
+	numerator_largest := max(magnitude(a), magnitude(b));
+	if (denominator_largest > half_max) {
+		a, b = a*T(0.5), b*T(0.5);
+		c, d = c*T(0.5), d*T(0.5);
+	} else if (numerator_largest > half_max) {
+		a, b = a*T(0.5), b*T(0.5);
+		result_scale = T(2);
+	} else {
+		if (denominator_largest < scale_down) {
+			c, d = c*scale_up, d*scale_up;
+			result_scale *= scale_up;
+		}
+		if (numerator_largest < scale_down) {
+			a, b = a*scale_up, b*scale_up;
+			result_scale *= scale_down;
+		}
 	}
+	if (magnitude(d) <= magnitude(c)) {
+		ratio := d/c;
+		denominator := c + d*ratio;
+		return {
+			((a + b*ratio)/denominator)*result_scale,
+			((b - a*ratio)/denominator)*result_scale,
+		};
+	}
+	ratio := c/d;
+	denominator := c*ratio + d;
+	return {
+		((a*ratio + b)/denominator)*result_scale,
+		((b*ratio - a)/denominator)*result_scale,
+	};
+}
+
+// `conjugate/norm_squared`, staged: every component is divided by the largest
+// magnitude first, which puts the normalized sum of squares in `[1, 4]`. Each
+// component then divides by the sum and the scale separately. A shared
+// `1/(scale*sum)` factor would overflow for a subnormal scale and take every
+// finite component, and every zero one, with it.
+@(private)
+scaled_inverse :: proc(q: Quaternion($T)) -> Quaternion(T) {
+	scale := max(max(magnitude(q.real), magnitude(q.i)),
+		max(magnitude(q.j), magnitude(q.k)));
+	real := q.real/scale;
+	i := q.i/scale;
+	j := q.j/scale;
+	k := q.k/scale;
+	sum := real*real + i*i + j*j + k*k;
+	return {(real/sum)/scale, -((i/sum)/scale), -((j/sum)/scale), -((k/sum)/scale)};
 }

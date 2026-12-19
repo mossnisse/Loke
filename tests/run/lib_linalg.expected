@@ -234,6 +234,19 @@ ok a positional literal is `from_components`
 ok a named literal is the same value
 ok a vector destructures in order
 ok a temporary vector destructures
+-- equality, f32
+ok one differing component is unequal
+ok a NaN component is unequal to itself
+ok equal components are equal, and -0 equals 0
+-- equality, f64
+ok one differing component is unequal
+ok a NaN component is unequal to itself
+ok equal components are equal, and -0 equals 0
+-- map keys
+6 2 2 false
+z 3 false
+16 true false
+4 2 2 3
 -- determinism
 perspective 4606570142457618806 4610024376720946503 13830558963762528321 13830554455654793216 13815249429894109698
 rotation [3200628423, 1063704880, 1044833204, 1040905942, 3189532092, 1064999314, 1063883441, 1053755884, 3179402584]

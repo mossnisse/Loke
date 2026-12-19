@@ -15,6 +15,11 @@
 	a degenerate input need `Real(T)`, which this package implements for `f32`
 	and `f64` and a user type implements with its own methods.
 
+	No vector or matrix declares `==`: two compare component by component with
+	`T`'s `==`, as any record does. A NaN component makes a value unequal to
+	itself, and a vector or matrix of integers keys a map, as
+	`map[Vector2(int)]V`.
+
 	Each operation is computed in the order its documentation gives, with no
 	`fma` and no C library call, so it gives the same bits on every machine,
 	CPU level, and optimization level, but for which NaN a NaN result is, which

@@ -4185,8 +4185,13 @@ wrap each lane.
 For any `Numeric(T)`, `Complex(T)` has the fields `real` and
 `imaginary`, and `Quaternion(T)` has `real`, `i`, `j`, and `k`. Both have
 `from_components`, a conversion hook from `T` written `Complex(f64)(x)`, `+`,
-unary and binary `-`, `*`, `==`, `conjugate`, and `norm_squared`; `Complex` also
-has `/`. Quaternion multiplication follows Hamilton, so `i*j == k` and
+unary and binary `-`, `*`, `conjugate`, and `norm_squared`; `Complex` also
+has `/`. Neither declares `==`: two values compare by
+[structural equality](design.md#comparison-operators), component by component
+with `T`'s `==`, so a NaN component makes a value unequal to itself. An integer
+instantiation therefore has a [generated `hash`](design.md#maps) and keys a
+map, `map[math.Complex(int)]V`; a float one does not, as a float does not.
+Quaternion multiplication follows Hamilton, so `i*j == k` and
 `j*i == -k`. At `f32` and `f64` both types add `abs` and `inverse`. `abs` uses
 `hypot`, and complex division uses Smith's method, so finite non-zero
 components do not overflow merely because their squares would. A value prints
@@ -4504,7 +4509,7 @@ panics as for the scalar, and user number types get:
 
 - on every vector: `from_components`, `splat`, `unit_x` to `unit_w`,
   `from_array` and `to_array`, `+`, `-`, unary `-`, component-wise `*` and
-  `/`, `*` and `/` by a scalar and `*` of a scalar, exact `==`, `[]` with a
+  `/`, `*` and `/` by a scalar and `*` of a scalar, `[]` with a
   runtime index that panics outside the components, `dot`,
   `length_squared`, `distance_squared`, component-wise `min` and `max`, and
   `project(onto)`, `reject(normal)`, and `reflect(normal)` for a unit `onto`
@@ -4516,7 +4521,7 @@ panics as for the scalar, and user number types get:
   `from_rows`, which reads as it is printed, `from_array` and `to_array` in
   storage order, `[r, c]`, `column`, `row`, `transpose`, `*` of
   `Matrix(T, R, K)` and `Matrix(T, K, C)`, `+`, `-`, unary `-`, `*` by and of
-  a scalar, exact `==`, `trace`, `determinant` up to 4 x 4 by cofactor
+  a scalar, `trace`, `determinant` up to 4 x 4 by cofactor
   expansion along the first row, which is exact for integers, and `m * v`
   for a square matrix of the vector's length; `Matrix(T, N, 1).from_vector`
   and `to_vector` convert a column for `N` from 2 to 4;
@@ -4528,6 +4533,14 @@ panics as for the scalar, and user number types get:
   `transform_direction_2d`, and `extend` to 4 x 4; and `from_quaternion` at
   3 x 3 and 4 x 4;
 - `rotate(q, v)`, which rotates `v` by the unit `math.Quaternion(T)` `q`.
+
+No vector or matrix declares `==`. `==` and `!=` are
+[structural equality](design.md#comparison-operators): exact, component by
+component with `T`'s `==`, so a NaN component makes a value unequal to
+itself. A vector or matrix of a hashable `T` therefore has a
+[generated `hash`](design.md#maps) and keys a map,
+`map[linalg.Vector2(int)]V`; one of floats does not, as a
+[float does not](#standard-interface-catalogue).
 
 A conversion hook converts each component as the scalar `T(value)` does, so
 `linalg.Vector3(f32)(v)` narrows a `Vector3(f64)` and widens an integer

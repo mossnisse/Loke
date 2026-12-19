@@ -4929,6 +4929,16 @@ boundaries and API shapes follow a few common choices:
   is the same type, so a program's own `Vec3 :: linalg.Vector3(f32);` costs
   nothing, and the package avoids a grid of `Vector3f`, `Vector3d`, and
   `Vector3i`. Large or run-time sizes belong in `core:math/dense`.
+- **The math records declare no `==`.** The vectors, `Matrix`,
+  `math.Complex`, and `math.Quaternion` each had an `equal` operator that
+  compared the components in order with the element's `==`, which is what
+  [structural equality](design.md#comparison-operators) does for a record
+  that declares nothing. Declaring it cost the types their
+  [generated `hash`](design.md#maps), so a grid keyed by `Vector2(int)` was
+  rejected, and so was a map keyed by any record that held one, such as
+  `geometry.Aabb2(int)`. Writing a `hash` beside each `==` would have kept
+  two hand-written halves coherent for no gain. A float vector is still not
+  a key, for the reason a float is not.
 - **`linalg` is generic over `Real`, not specialized for the floats.** The
   members that need a square root, trigonometry, or a degenerate-input test
   are bounded by `linalg.Real(T)`, whose slots `linalg` implements for `f32`

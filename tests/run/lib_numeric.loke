@@ -83,6 +83,69 @@ main :: proc() {
 	// for `Complex(f32)`/`Complex(f64)` and the two `Quaternion` instances; every
 	// other `T` keeps the generic operator above and gains neither.
 	floating();
+	equality();
+}
+
+static_assert(Hashable(math.Complex(int)));
+static_assert(Hashable(math.Quaternion(i32)));
+static_assert(!Hashable(C));
+static_assert(!Hashable(QF));
+
+// design.md "Comparison operators" and "Maps": neither type declares `==`, so
+// each compares component by component, a NaN component unequal to itself,
+// and an integer instantiation has a generated `hash` and keys a map.
+equality :: proc() {
+	nan, nan_f32 := math.F64_NAN, math.F32_NAN;
+	unit, unit_f32 := Q.from_components(1, 1, 1, 1), QF.from_components(1, 1, 1, 1);
+	one_differs, nan_differs := true, true;
+	foreach (part in 0 ..< 4) {
+		w, n := [4]f64{1, 1, 1, 1}, [4]f64{1, 1, 1, 1};
+		w[part], n[part] = 2, nan;
+		q, q_nan := Q.from_components(w[0], w[1], w[2], w[3]), Q.from_components(n[0], n[1], n[2], n[3]);
+		wf, nf := [4]f32{1, 1, 1, 1}, [4]f32{1, 1, 1, 1};
+		wf[part], nf[part] = 2, nan_f32;
+		qf, qf_nan := QF.from_components(wf[0], wf[1], wf[2], wf[3]), QF.from_components(nf[0], nf[1], nf[2], nf[3]);
+		one_differs = one_differs && q != unit && !(q == unit) && qf != unit_f32 && !(qf == unit_f32);
+		nan_differs = nan_differs && q_nan != q_nan && !(q_nan == q_nan) && qf_nan != qf_nan && !(qf_nan == qf_nan);
+		if (part < 2) {
+			z, z_nan := C.from_components(w[0], w[1]), C.from_components(n[0], n[1]);
+			zf, zf_nan := CF.from_components(wf[0], wf[1]), CF.from_components(nf[0], nf[1]);
+			one_differs = one_differs && z != C.from_components(1, 1) && !(z == C.from_components(1, 1))
+				&& zf != CF.from_components(1, 1) && !(zf == CF.from_components(1, 1));
+			nan_differs = nan_differs && z_nan != z_nan && !(z_nan == z_nan) && zf_nan != zf_nan && !(zf_nan == zf_nan);
+		}
+	}
+	fmt.println(one_differs, nan_differs, unit == unit, unit != unit,
+		C.from_components(-0.0, 0.0) == C.from_components(0.0, -0.0),
+		QF.from_components(-0.0, 0.0, -0.0, 0.0) == QF.from_components(0.0, -0.0, 0.0, -0.0));
+
+	// The units reached from 1: the four powers of `i` among the Gaussian
+	// integers, and the eight quaternion units through `i` and `j`.
+	G :: math.Complex(int);
+	powers: map[G]int = {};
+	power := G(1);
+	for (!(power in powers)) {
+		powers[power] = powers.len();
+		power = power*G.from_components(0, 1);
+	}
+	fmt.println(powers.len(), powers[G.from_components(-1, 0)], powers[G.from_components(0, 1).conjugate()],
+		G.from_components(1, 1) in powers);
+
+	H :: math.Quaternion(i32);
+	units: [dynamic]H = {};
+	units.append(H(1));
+	found: map[H]int = {H(1) = 0};
+	for (at := 0; at < units.len(); at += 1) {
+		foreach (generator in [2]H{H.from_components(0, 1, 0, 0), H.from_components(0, 0, 1, 0)}) {
+			product := units[at]*generator;
+			if (!(product in found)) {
+				found[product] = units.len();
+				units.append(product);
+			}
+		}
+	}
+	fmt.println(found.len(), found[H.from_components(0, 1, 0, 0)], found[H.from_components(0, 0, 1, 0)],
+		H.from_components(0, 0, 0, -1) in found, H.from_components(1, 1, 0, 0) in found);
 }
 
 CF :: math.Complex(f32);
