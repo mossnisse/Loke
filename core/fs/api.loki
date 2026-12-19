@@ -189,7 +189,8 @@ append :: proc(path: string_view) -> Result(File, io.Error) ---;
 /*
 	The whole file as owned bytes. The `limit` contract is `io.read_to_end`'s: a
 	positive limit that would be exceeded returns `Limit_Exceeded` and no partial
-	result.
+	result. A file already larger than the limit is refused before any of it is
+	read.
 */
 // inferred: result is backed by `allocator`
 read_bytes :: proc(
@@ -305,8 +306,6 @@ Directory_Entry :: struct {
 	kind: Kind,
 }
 
-when (LOKE_OS == .Windows) {
-
 // The open enumeration `read_directory` returns.
 @(move_only)
 Directory_Reader :: struct {
@@ -327,32 +326,6 @@ impl Directory_Reader {
 		be yielded, missed, or yielded under both names, and the walk does not
 		fail because of it.
 	*/
+	// inferred: result borrows `self`
 	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) ---;
-}
-
-} else {
-
-// The open enumeration `read_directory` returns.
-@(move_only)
-Directory_Reader :: struct {
-	// and fields private to the package
-}
-
-impl Directory_Reader {
-	// A best-effort close, as `File`'s is.
-	release :: hook(drop) proc(self: inout Directory_Reader) ---;
-
-	close :: proc(self: inout Directory_Reader) -> Status(io.Error) ---;
-
-	/*
-		The next entry, or `.none` at the end of the directory. `.` and `..` are
-		skipped. Entries come in the filesystem's own order, which is
-		unspecified; sort a collected listing for a stable one. The directory is
-		not snapshotted: an entry added, removed, or renamed during the walk may
-		be yielded, missed, or yielded under both names, and the walk does not
-		fail because of it.
-	*/
-	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) ---;
-}
-
 }

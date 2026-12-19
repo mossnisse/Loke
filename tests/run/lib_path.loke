@@ -7,6 +7,8 @@ package main; import "core:fmt"; import "core:path";
 
 main :: proc() {
 	fmt.println(path.separator());
+	// Both separate here, which is what a scan of a path has to ask.
+	fmt.println(path.is_separator(u8('\\')), path.is_separator(u8('/')), path.is_separator(u8(':')));
 
 	fmt.println(path.is_absolute("C:\\a\\b"));
 	fmt.println(path.is_absolute("c:/a"));

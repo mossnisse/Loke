@@ -1,0 +1,121 @@
+package main;
+
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:mem";
+import "core:os";
+import "core:path";
+import "core:strings";
+
+// `fs.read_bytes` and `fs.read_text` over files of several sizes
+// (standard-library "Whole-file convenience"): the array is sized from the
+// file, the `limit` is `io.read_to_end`'s, and a file whose size says nothing
+// is still read to its end.
+
+when (LOKE_OS == .Windows) {
+	// A device with no size to report and nothing to read.
+	NOTHING :: "NUL";
+} else {
+	NOTHING :: "/dev/null";
+}
+
+succeeded :: proc(outcome: Status(io.Error)) -> bool {
+	switch (outcome) {
+	case .ok:  return true;
+	case .err(error):
+		fmt.eprintln(error);
+		return false;
+	}
+}
+
+// A new directory under the system's temporary directory, under a name only this
+// run holds. `create_directory` refuses one that exists, so nothing of anyone
+// else's is used or removed here, and concurrent runs do not share it.
+root :: proc() -> string {
+	base := "";
+	switch (os.get_environment("TEMP")) {
+	case .ok(outcome):
+		switch (outcome) {
+		case .some(found): base = found;
+		case .none:
+		}
+	case .err:
+	}
+	foreach (attempt in 0 ..< 10000) {
+		digits := fmt.to_string(mem.default_allocator(), attempt);
+		name := strings.join([]string_view{"loke_fs_read_bytes-", digits});
+		candidate := path.join([]string_view{base, name});
+		switch (fs.create_directory(candidate)) {
+		case .ok: return candidate;
+		case .err(error):
+			if (!io.is(error, .Already_Exists)) { panic("a scratch directory could not be created"); }
+		}
+	}
+	panic("every scratch directory name is taken");
+}
+
+// `count` bytes, the byte at `i` being `i` modulo 251.
+pattern :: proc(count: int) -> [dynamic]u8 {
+	bytes := make([dynamic]u8, count, count);
+	foreach (index in 0 ..< count) { bytes[index] = u8(index % 251); }
+	return move(bytes);
+}
+
+same :: proc(left: []u8, right: []u8) -> bool {
+	if (left.len() != right.len()) { return false; }
+	foreach (byte, index in left.indexed()) {
+		if (right[index] != byte) { return false; }
+	}
+	return true;
+}
+
+show_limited :: proc(file: string_view, limit: int) {
+	switch (fs.read_bytes(file, limit = limit)) {
+	case .ok(bytes): fmt.println("ok", bytes.len());
+	case .err(error): fmt.println(io.code_of(error), io.operation_of(error));
+	}
+}
+
+main :: proc() {
+	directory := root();
+	file := path.join([]string_view{directory, "data.bin"});
+
+	// From nothing, through the sizes around one small read, to a file many
+	// times that: every byte comes back, in an array of exactly the file's size.
+	sizes := [?]int{0, 1, 4095, 4096, 4097, 300000};
+	foreach (size in sizes) {
+		written := pattern(size);
+		if (!succeeded(fs.write_bytes(file, written[:]))) { return; }
+		switch (fs.read_bytes(file)) {
+		case .ok(bytes): fmt.println(size, same(bytes[:], written[:]), bytes.cap() == size);
+		case .err(error): fmt.println(size, error);
+		}
+	}
+
+	// The limit, at the file's size and one below it, where nothing is read.
+	show_limited(file, 300000);
+	show_limited(file, 299999);
+	show_limited(file, 1);
+	show_limited(file, -1);
+
+	// The array comes from the allocator asked for, and one too small for the
+	// file is `Out_Of_Memory`.
+	space: [4096]u8 = {};
+	arena := mem.Arena.from_buffer(space[mut :]);
+	switch (fs.read_bytes(file, arena.allocator())) {
+	case .ok(bytes): fmt.println("ok", bytes.len());
+	case .err(error): fmt.println(io.code_of(error), io.operation_of(error));
+	}
+
+	// Text takes the same road.
+	lines := strings.repeat("rad med å, ä och ö\n", 5000);
+	fmt.println(succeeded(fs.write_text(file, lines)));
+	fmt.println((fs.read_text(file) or_else "") == lines);
+
+	// A device says nothing about a size and is read to its end all the same.
+	show_limited(NOTHING, 0);
+
+	fmt.println(succeeded(fs.remove(file)));
+	fmt.println(succeeded(fs.remove_directory(directory)));
+}

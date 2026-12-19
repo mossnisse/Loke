@@ -34,9 +34,14 @@ when (LOKE_OS == .Windows) {
 	@(private) HAS_VOLUMES :: false;
 }
 
+/// The separator the target prefers, which `join` and `clean` write.
 separator :: proc() -> rune { return SEPARATOR; }
 
-@(private)
+/**
+	Whether the byte separates the elements of a path: `\` and `/` on Windows,
+	only `/` on Linux. This is the test for scanning a path; comparing against
+	`separator()` misses the `/` of `a/b` on Windows.
+*/
 is_separator :: proc(value: u8) -> bool {
 	return value == u8(SEPARATOR) || value == u8(ALTERNATE);
 }

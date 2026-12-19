@@ -1,0 +1,142 @@
+package main;
+
+import "core:fmt";
+import "core:io";
+import "core:mem";
+
+// `io.read_to_end_into` (standard-library "Shared I/O contract"): the rest of
+// a stream appended to an array the caller owns, read straight into the room
+// the array already has.
+
+// Hands out `total` bytes, the byte at `i` being `i` modulo 251, at most `most`
+// to a call, and fails on the call after `fail_after` bytes when that is set.
+// It counts its calls and remembers the largest destination it was offered.
+Patterned :: struct {
+	total:      int,
+	most:       int,
+	fail_after: int,
+	at:         int,
+	calls:      int,
+	widest:     int,
+}
+
+impl Patterned {
+	read :: proc(self: inout Patterned, destination: []mut u8) -> Result(int, io.Error) {
+		if (destination.len() == 0) { return 0; }
+		self.calls += 1;
+		if (destination.len() > self.widest) { self.widest = destination.len(); }
+		if (self.fail_after > 0 && self.at >= self.fail_after) {
+			return .err(io.make_error(.Other, .Read, 7));
+		}
+		if (self.at >= self.total) { return .err(io.make_error(.End_Of_Input, .Read)); }
+		count := destination.len();
+		if (count > self.most) { count = self.most; }
+		if (count > self.total - self.at) { count = self.total - self.at; }
+		foreach (index in 0 ..< count) { destination[index] = u8((self.at + index) % 251); }
+		self.at += count;
+		return count;
+	}
+}
+
+stream :: proc(total: int, most: int = 1 << 30) -> Patterned {
+	return Patterned{total = total, most = most};
+}
+
+// Whether `bytes` is `prefix` followed by the first `count` bytes of the pattern.
+holds :: proc(bytes: []u8, prefix: []u8, count: int) -> bool {
+	if (bytes.len() != prefix.len() + count) { return false; }
+	foreach (byte, index in prefix.indexed()) {
+		if (bytes[index] != byte) { return false; }
+	}
+	foreach (index in 0 ..< count) {
+		if (bytes[prefix.len() + index] != u8(index % 251)) { return false; }
+	}
+	return true;
+}
+
+show :: proc(status: Status(io.Error)) {
+	switch (status) {
+	case .ok: fmt.println("ok");
+	case .err(error): fmt.println(io.code_of(error), io.operation_of(error));
+	}
+}
+
+main :: proc() {
+	kept := [?]u8{200, 201};
+
+	// The zero array, and one that already holds bytes: the stream follows them.
+	empty: [dynamic]u8 = {};
+	short := stream(10, 3);
+	show(io.read_to_end_into(inout short, inout empty));
+	fmt.println(holds(empty[:], {}, 10));
+	after: [dynamic]u8 = {200, 201};
+	trickle := stream(10000, 7);
+	show(io.read_to_end_into(inout trickle, inout after));
+	fmt.println(holds(after[:], kept[:], 10000));
+
+	// Room for exactly the stream: one read takes all of it, a second finds the
+	// end, and the array does not grow.
+	exact: [dynamic]u8 = {};
+	exact.reserve(1000);
+	fits := stream(1000);
+	show(io.read_to_end_into(inout fits, inout exact));
+	fmt.println(holds(exact[:], {}, 1000), exact.cap(), fits.calls, fits.widest);
+
+	// More room than the stream fills, and less.
+	roomy: [dynamic]u8 = {200, 201};
+	roomy.reserve(500);
+	little := stream(3);
+	show(io.read_to_end_into(inout little, inout roomy));
+	fmt.println(holds(roomy[:], kept[:], 3), roomy.cap());
+	tight: [dynamic]u8 = {};
+	tight.reserve(4);
+	long := stream(100000);
+	show(io.read_to_end_into(inout long, inout tight));
+	fmt.println(holds(tight[:], {}, 100000));
+
+	// A reserved megabyte is read in windows that double from 4 KiB, not 4 KiB
+	// at a time, and an array with far more room than the stream is not
+	// stretched over all of it.
+	large: [dynamic]u8 = {};
+	large.reserve(1 << 20);
+	megabyte := stream(1 << 20);
+	show(io.read_to_end_into(inout megabyte, inout large));
+	fmt.println(holds(large[:], {}, 1 << 20), megabyte.calls, megabyte.widest);
+	small := stream(100);
+	large.clear();
+	show(io.read_to_end_into(inout small, inout large));
+	fmt.println(holds(large[:], {}, 100), small.widest);
+
+	// `limit` bounds what the call adds, whatever the array held: at it, and
+	// one past it, with room reserved and without.
+	bounded: [dynamic]u8 = {200, 201};
+	at_limit := stream(5, 2);
+	show(io.read_to_end_into(inout at_limit, inout bounded, limit = 5));
+	fmt.println(holds(bounded[:], kept[:], 5));
+	bounded.resize(2);
+	over := stream(6, 2);
+	show(io.read_to_end_into(inout over, inout bounded, limit = 5));
+	fmt.println(bounded[:]);
+	bounded.reserve(64);
+	over_with_room := stream(6);
+	show(io.read_to_end_into(inout over_with_room, inout bounded, limit = 5));
+	fmt.println(bounded[:], bounded.cap());
+
+	// A stream that fails part way leaves the array as it was too.
+	broken := Patterned{total = 9000, most = 1000, fail_after = 6000};
+	show(io.read_to_end_into(inout broken, inout bounded));
+	fmt.println(bounded[:]);
+
+	// And so does an allocator with no more to give.
+	space: [256]u8 = {};
+	arena := mem.Arena.from_buffer(space[mut :]);
+	cramped := make([dynamic]u8, 0, 16, arena.allocator());
+	cramped.append(200, 201);
+	flood := stream(5000);
+	show(io.read_to_end_into(inout flood, inout cramped));
+	fmt.println(cramped[:]);
+
+	// `read_to_end` is the same read into a new array.
+	whole := stream(70000, 9000);
+	fmt.println(holds((io.read_to_end(inout whole) or_else {})[:], {}, 70000));
+}

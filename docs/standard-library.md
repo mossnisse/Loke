@@ -357,6 +357,8 @@ copy(destination, source, buffer: []mut u8 = {}) -> Result(u64, Error)
 read_exact(reader, destination) -> Status(Error)
 read_to_end(reader, allocator: Allocator = mem.default_allocator(),
 	limit: int = 0) -> Result([dynamic]u8, Error)
+read_to_end_into(reader, collected: inout [dynamic]u8,
+	limit: int = 0) -> Status(Error)
 write_all(writer, source) -> Status(Error)
 write_string(writer, text: string_view) -> Status(Error)
 read_line(reader, allocator: Allocator = mem.default_allocator(),
@@ -367,6 +369,15 @@ A `limit` of zero or less means no library-imposed limit. A positive limit
 prevents an untrusted stream from causing unbounded allocation. An input that
 would make the result exceed a positive limit returns `Limit_Exceeded`; the
 partial owning result is destroyed and the call returns `.err`.
+
+`read_to_end_into` is `read_to_end` appended to an array the caller owns, which
+grows from its own allocator. Capacity the array already has is read into
+directly, so a caller that knows how much is coming reserves it first, and the
+bytes are then neither read in small pieces nor copied as the array grows. Its
+`limit` bounds the bytes the call adds, whatever the array held. A failure,
+`Limit_Exceeded` included, leaves the array holding what it held before the
+call.
+
 `read_line` removes `\n` and one
 immediately preceding `\r` by default; `keep_ending` retains it. An unterminated
 final line is returned successfully. End of input before any bytes returns
@@ -3568,6 +3579,13 @@ has successfully opened the target. It does not promise atomic replacement;
 exceeding a positive limit answers `.err(Limit_Exceeded)` and destroys partial
 storage.
 
+`read_bytes` makes its array at the size the open file reports and reads into
+it, so a file already larger than a positive limit is refused before any of it
+is read. The size only says where to start, and the read goes on to the end of
+the file: a file that grows meanwhile is read to its new end, one that shrinks
+gives the bytes it has, and a file that reports no size or a size of zero, as a
+device or a Linux `/proc` entry does, is read as a stream.
+
 Example (imports `core:fs` and `core:io`):
 
 ```loke
@@ -3726,6 +3744,7 @@ Path operations are lexical and perform no filesystem access:
 
 ```loke
 separator() -> rune
+is_separator(value: u8) -> bool
 is_absolute(path: string_view) -> bool
 volume(path: string_view) -> string_view
 base(path: string_view) -> string_view
@@ -3735,6 +3754,11 @@ stem(path: string_view) -> string_view
 join(parts: []string_view, allocator := mem.default_allocator()) -> string
 clean(path: string_view, allocator := mem.default_allocator()) -> string
 ```
+
+`separator` answers the separator the target prefers, which `join` and `clean`
+write. `is_separator` is the test for a byte of a path: true for `\` and `/` on
+Windows and for `/` alone on Linux. A caller scanning a path asks it, since
+comparing against `separator()` misses the `/` of `a/b` on Windows.
 
 `volume` is public because nothing above a volume is a directory anything can
 create or remove — `C:` is a drive and a UNC prefix is a share — so a caller

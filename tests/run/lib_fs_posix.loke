@@ -221,6 +221,11 @@ main :: proc() {
 	}
 	fmt.println(change_mode(private, 0o755));
 
+	// A `/proc` entry reports a size of zero and has text all the same: a
+	// whole-file read goes to the end of the file, not to the size it reports.
+	fmt.println((fs.metadata("/proc/self/status") or_else fs.Metadata{}).size);
+	fmt.println((fs.read_text("/proc/self/status") or_else "").len() > 0);
+
 	clean_up(directory);
 	fmt.println(fs.exists(directory) or_else true);
 }

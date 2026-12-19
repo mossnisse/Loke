@@ -1,0 +1,25 @@
+ok
+true
+ok
+true
+ok
+true 1000 2 4096
+ok
+true 500
+ok
+true
+ok
+true 10 524288
+ok
+true 4096
+ok
+true
+Limit_Exceeded Read_To_End
+[200, 201]
+Limit_Exceeded Read_To_End
+[200, 201] 64
+Other Read
+[200, 201]
+Out_Of_Memory Read_To_End
+[200, 201]
+true

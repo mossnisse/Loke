@@ -311,14 +311,69 @@ read_to_end :: proc(
 	limit: int = 0,
 ) -> Result([dynamic]u8, Error) where Reader(R) {
 	collected := make([dynamic]u8, 0, 0, allocator);
+	read_to_end_into(inout reader, inout collected, limit) or_return;
+	return move(collected);
+}
+
+/**
+	`read_to_end`, appended to an array the caller owns, which grows from its own
+	allocator. Capacity the array already has is read into directly, so a caller
+	that knows how much is coming reserves it first, and the bytes are then
+	neither read in small pieces nor copied as the array grows.
+
+	`limit` bounds the bytes this call adds. A failure, `Limit_Exceeded`
+	included, leaves `collected` holding what it held before the call.
+*/
+read_to_end_into :: proc(
+	reader: inout $R, collected: inout [dynamic]u8, limit: int = 0,
+) -> Status(Error) where Reader(R) {
+	start := collected.len();
+	switch (read_tail(inout reader, inout collected, limit)) {
+	case .ok(end):
+		collected.resize(end);
+	case .err(error):
+		collected.resize(start);
+		return .err(error);
+	}
+}
+
+// Reads to the end into `collected` from its length on and answers where the
+// bytes end; the caller sets the length, which is left past them.
+//
+// Room the array has is stretched into its length, a window at a time, and read
+// into. The window doubles with what has arrived, so each byte is zero-filled
+// once and an array with far more room than the input is not filled to its
+// end. With no room left the read goes through `chunk`: an input that exactly
+// fits then ends without growing the array, and one that goes on grows it by
+// the append, geometrically, which is the next room to read into.
+@(private)
+read_tail :: proc(
+	reader: inout $R, collected: inout [dynamic]u8, limit: int,
+) -> Result(int, Error) where Reader(R) {
+	start := collected.len();
+	filled := start;
 	chunk: [CHUNK]u8 = {};
 	for (;;) {
-		count := read_or_end(inout reader, chunk[mut :]) or_return;
-		if (count == 0) { return move(collected); }
-		if (limit > 0 && collected.len() + count > limit) {
+		if (filled == collected.len() && filled < collected.cap()) {
+			window := filled - start if filled - start > CHUNK else CHUNK;
+			room := collected.cap() - filled;
+			collected.resize(filled + (window if window < room else room));
+		}
+		direct := filled < collected.len();
+		count := 0;
+		if (direct) {
+			count = read_or_end(inout reader, collected[mut filled:]) or_return;
+		} else {
+			count = read_or_end(inout reader, chunk[mut :]) or_return;
+		}
+		if (count == 0) { return filled; }
+		if (limit > 0 && filled - start + count > limit) {
 			return .err(make_error(.Limit_Exceeded, .Read_To_End));
 		}
-		collected.try_append(..chunk[0:count]) or_return from_allocator_error(.Read_To_End);
+		if (!direct) {
+			collected.try_append(..chunk[0:count]) or_return from_allocator_error(.Read_To_End);
+		}
+		filled += count;
 	}
 }
 

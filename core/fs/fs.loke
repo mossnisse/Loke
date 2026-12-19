@@ -360,15 +360,31 @@ append :: proc(path: string_view) -> Result(File, io.Error) {
 /**
 	The whole file as owned bytes. The `limit` contract is `io.read_to_end`'s: a
 	positive limit that would be exceeded returns `Limit_Exceeded` and no partial
-	result.
+	result. A file already larger than the limit is refused before any of it is
+	read.
 */
+// standard-library.md "Whole-file convenience". The file says how long it is,
+// so the array is made at that capacity and read into directly. The size is
+// only where to start: the read goes on to the end of the file, so one that
+// grew is read whole, one that shrank gives what it has, and a handle that
+// cannot say, or says zero as a Linux `/proc` entry does, is read as a stream
+// from empty.
 read_bytes :: proc(
 	path: string_view, allocator: Allocator = mem.default_allocator(), limit: int = 0,
 ) -> Result([dynamic]u8, io.Error) {
 	// A failed read returns early and leaves `file` to its drop; a successful one
 	// closes explicitly so that a failed close is still reported.
 	file := open_read(path) or_return;
-	bytes := io.read_to_end(inout file, allocator, limit) or_return;
+	size := size_handle(file.handle) or_else 0;
+	if (limit > 0 && size > u64(limit)) {
+		return .err(io.make_error(.Limit_Exceeded, .Read_To_End));
+	}
+	// No file is this long, and converting such a size would panic.
+	if (size > u64(MAX_FILE_SIZE)) {
+		return .err(io.from_allocator_error(.Read_To_End));
+	}
+	bytes := try_make([dynamic]u8, 0, int(size), allocator) or_return io.from_allocator_error(.Read_To_End);
+	io.read_to_end_into(inout file, inout bytes, limit) or_return;
 	file.close() or_return;
 	return move(bytes);
 }
@@ -588,7 +604,8 @@ read_directory :: proc(
 	if (path.len() == 0) {
 		return .err(io.make_error(.Invalid_Path, .Read_Directory));
 	}
-	return read_directory_native(path, allocator);
+	search := open_search(path) or_return;
+	return Directory_Reader{move(search), strings.init(allocator)};
 }
 
 Directory_Entry :: struct {
@@ -598,6 +615,45 @@ Directory_Entry :: struct {
 	*/
 	name: string_view,
 	kind: Kind,
+}
+
+/// The open enumeration `read_directory` returns.
+// The platform's open search, and the current entry's name, which the borrowed
+// view a caller holds reads. It is cleared and refilled at each step, so a
+// walk allocates only while its names keep getting longer, and from the
+// caller's allocator on every target.
+@(move_only) Directory_Reader :: struct {
+	@(private) search: Search,
+	@(private) name:   strings.String_Builder,
+}
+
+impl Directory_Reader {
+	/// A best-effort close, as `File`'s is.
+	release :: hook(drop) proc(self: inout Directory_Reader) {
+		_ = self.close();
+	}
+
+	close :: proc(self: inout Directory_Reader) -> Status(io.Error) {
+		return close_search(inout self.search);
+	}
+
+	/**
+		The next entry, or `.none` at the end of the directory. `.` and `..` are
+		skipped. Entries come in the filesystem's own order, which is
+		unspecified; sort a collected listing for a stable one. The directory is
+		not snapshotted: an entry added, removed, or renamed during the walk may
+		be yielded, missed, or yielded under both names, and the walk does not
+		fail because of it.
+	*/
+	// The contract is standard-library.md "Filesystem operations". `.` and `..`
+	// are an artefact of the platform's enumeration, not entries a program
+	// asked for.
+	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) {
+		switch (advance_search(inout self.search, inout self.name) or_return) {
+		case .some(kind): return .ok(.some(Directory_Entry{self.name.view(), kind}));
+		case .none:       return .ok(.none);
+		}
+	}
 }
 
 // A fault for a test (comments.md "Standard-library API choices"): built with
@@ -639,7 +695,7 @@ temporary_name :: proc(path: string_view, attempt: int) -> Result(string, io.Err
 	bytes := path.bytes();
 	floor := lexical.volume(path).len();
 	at := bytes.len();
-	for (; at > floor && !is_separator(bytes[at - 1]); at -= 1) {}
+	for (; at > floor && !lexical.is_separator(bytes[at - 1]); at -= 1) {}
 	process: [8]u8 = {};
 	step: [8]u8 = {};
 	name := scratch_join([]string_view{
@@ -733,6 +789,12 @@ foreign import kernel32 "system:kernel32.lib";
 @(private) LOCKFILE_FAIL_IMMEDIATELY :: 0x1;
 @(private) LOCKFILE_EXCLUSIVE_LOCK :: 0x2;
 @(private) ERROR_LOCK_VIOLATION :: 33;
+// `FindFirstFileExW`'s `FindExInfoBasic`, which leaves out each entry's short
+// 8.3 name, its `FindExSearchNameMatch`, and the flag for a larger buffer per
+// call to the kernel.
+@(private) FIND_EX_INFO_BASIC :: 1;
+@(private) FIND_EX_SEARCH_NAME_MATCH :: 0;
+@(private) FIND_FIRST_EX_LARGE_FETCH :: 0x2;
 
 // The 100-nanosecond ticks between 1601-01-01 and 1970-01-01.
 @(private) FILETIME_UNIX_EPOCH :: 116444736000000000;
@@ -780,6 +842,8 @@ foreign kernel32 {
 	) -> i32 ---;
 	@(link_name="GetFileInformationByHandle")
 	rt_file_information :: proc "stdcall" (handle: int, data: rawptr) -> i32 ---;
+	@(link_name="GetFileSizeEx")
+	rt_file_size :: proc "stdcall" (handle: int, size: ^mut u64) -> i32 ---;
 	@(link_name="GetCurrentProcessId")
 	rt_current_process_id :: proc "stdcall" () -> u32 ---;
 	@(link_name="GetFullPathNameW")
@@ -792,8 +856,10 @@ foreign kernel32 {
 	rt_remove_directory :: proc "stdcall" (path: [^]u16) -> i32 ---;
 	@(link_name="GetFileAttributesExW")
 	rt_file_attributes :: proc "stdcall" (path: [^]u16, level: u32, data: rawptr) -> i32 ---;
-	@(link_name="FindFirstFileW")
-	rt_find_first :: proc "stdcall" (pattern: [^]u16, data: rawptr) -> int ---;
+	@(link_name="FindFirstFileExW")
+	rt_find_first :: proc "stdcall" (
+		pattern: [^]u16, level: u32, data: rawptr, search: u32, filter: rawptr, flags: u32,
+	) -> int ---;
 	@(link_name="FindNextFileW")
 	rt_find_next :: proc "stdcall" (handle: int, data: rawptr) -> i32 ---;
 	@(link_name="FindClose")
@@ -827,7 +893,8 @@ Handle_Information :: struct {
 	index_low:     u32,
 }
 
-// `WIN32_FIND_DATAW`: 592 bytes, alignment 4.
+// `WIN32_FIND_DATAW`: 592 bytes, alignment 4. `alternate` is the short name a
+// basic search does not fill.
 @(private)
 Find_Data :: struct {
 	attributes:  u32,
@@ -1064,6 +1131,17 @@ metadata_handle :: proc(handle: Handle) -> Result(Metadata, io.Error) {
 	};
 }
 
+// The size alone, which is one query of the file where `metadata_handle` makes
+// several: `read_bytes` asks before every file it reads.
+@(private)
+size_handle :: proc(handle: Handle) -> Result(u64, io.Error) {
+	size: u64 = 0;
+	if (rt_file_size(handle, &mut size) == 0) {
+		return .err(from_last_error(.Metadata));
+	}
+	return size;
+}
+
 @(private)
 metadata_native :: proc(path: string_view) -> Result(Metadata, io.Error) {
 	wide := wide_path(path, .Metadata) or_return;
@@ -1223,11 +1301,6 @@ rename_information :: proc(path: string_view) -> Result([dynamic]u16, io.Error) 
 	return move(information);
 }
 
-@(private)
-is_separator :: proc(value: u8) -> bool {
-	return value == u8('\\') || value == u8('/');
-}
-
 @(private) current_process_id :: proc() -> u64 { return u64(rt_current_process_id()); }
 
 // Both the normalized path and an extended-length one separate elements with
@@ -1283,103 +1356,86 @@ remove_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	}
 }
 
-/// The open enumeration `read_directory` returns.
 // The search handle plus the record Windows fills. `pending` is the entry
-// `FindFirstFileW` already produced: the first `next` consumes it rather than
+// `FindFirstFileExW` already produced: the first step consumes it rather than
 // advancing, which is what makes the first entry visible at all.
-@(move_only) Directory_Reader :: struct {
-	@(private) handle:    Handle,
-	@(private) pending:   bool,
-	@(private) data:      Find_Data,
-	// The current entry's decoded name, which the borrowed view a caller holds
-	// reads; cleared and refilled at each step, so a walk allocates only while
-	// its names keep getting longer.
-	@(private) name:      strings.String_Builder,
-}
-
-impl Directory_Reader {
-	/// A best-effort close, as `File`'s is.
-	release :: hook(drop) proc(self: inout Directory_Reader) {
-		_ = self.close();
-	}
-
-	close :: proc(self: inout Directory_Reader) -> Status(io.Error) {
-		if (self.handle == NO_HANDLE || self.handle == INVALID_HANDLE) { return .ok; }
-		handle := self.handle;
-		self.handle = NO_HANDLE;
-		if (rt_find_close(handle) == 0) {
-			return .err(from_last_error(.Read_Directory));
-		}
-	}
-
-	/**
-		The next entry, or `.none` at the end of the directory. `.` and `..` are
-		skipped. Entries come in the filesystem's own order, which is
-		unspecified; sort a collected listing for a stable one. The directory is
-		not snapshotted: an entry added, removed, or renamed during the walk may
-		be yielded, missed, or yielded under both names, and the walk does not
-		fail because of it.
-	*/
-	// The contract is standard-library.md "Filesystem operations". `.` and `..`
-	// are an artefact of the platform's enumeration, not entries a program
-	// asked for.
-	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) {
-		if (self.handle == NO_HANDLE || self.handle == INVALID_HANDLE) {
-			return .ok(.none);
-		}
-		for (;;) {
-			if (!self.pending) {
-				if (rt_find_next(self.handle, &mut self.data) == 0) {
-					error := from_last_error(.Read_Directory);
-					// ERROR_NO_MORE_FILES is the ordinary end of a directory.
-					if (io.native_code_of(error) == 18) {
-						return .ok(.none);
-					}
-					return .err(error);
-				}
-			}
-			self.pending = false;
-			// A slice, not a copy: the record is 592 bytes and the name alone is 520.
-			units := self.data.name[:];
-			count := utf16.length_of(units);
-			dot := u16('.');
-			if (units[0] == dot && (count == 1 || (count == 2 && units[1] == dot))) { continue; }
-			self.name.clear();
-			switch (utf16.decode_into(units[0:count], inout self.name)) {
-			case .ok:
-			case .err(error): return .err(from_utf16_error(error, .Read_Directory));
-			}
-			return .ok(.some(Directory_Entry{self.name.view(), kind_of(self.data.attributes)}));
-		}
-	}
+@(private)
+Search :: struct {
+	handle:  Handle,
+	pending: bool,
+	data:    Find_Data,
 }
 
 @(private)
-read_directory_native :: proc(
-	path: string_view, allocator: Allocator,
-) -> Result(Directory_Reader, io.Error) {
-	// `FindFirstFileW` takes a pattern, not a directory. A path already ending in
-	// a separator or a drive's colon takes the `*` directly: `C:\*` would be the
-	// root rather than the current directory of drive C.
+open_search :: proc(path: string_view) -> Result(Search, io.Error) {
+	// `FindFirstFileExW` takes a pattern, not a directory. A path already ending
+	// in a separator or a drive's colon takes the `*` directly: `C:\*` would be
+	// the root rather than the current directory of drive C.
 	last := path.bytes()[path.len() - 1];
-	separator: string_view = "" if is_separator(last) || last == u8(':') else "\\";
+	separator: string_view = "" if lexical.is_separator(last) || last == u8(':') else "\\";
 	pattern := scratch_join([]string_view{path, separator, "*"}, .Read_Directory) or_return;
 	wide := wide_path(pattern, .Read_Directory) or_return;
 
-	reader: Directory_Reader = {};
-	reader.name = strings.init(allocator);
-	handle := rt_find_first(unsafe.raw_data(wide), &mut reader.data);
+	search: Search = {};
+	handle := rt_find_first(
+		unsafe.raw_data(wide), FIND_EX_INFO_BASIC, &mut search.data,
+		FIND_EX_SEARCH_NAME_MATCH, nil, FIND_FIRST_EX_LARGE_FETCH,
+	);
 	if (handle == INVALID_HANDLE) {
 		error := from_last_error(.Read_Directory);
 		// ERROR_FILE_NOT_FOUND is a pattern that matched nothing. Every directory
 		// but a volume root matches its own `.`, so this is an empty root, and the
-		// inert reader yields no entries. A missing directory is ERROR_PATH_NOT_FOUND.
-		if (io.native_code_of(error) == 2) { return move(reader); }
+		// search without a handle yields no entries. A missing directory is
+		// ERROR_PATH_NOT_FOUND.
+		if (io.native_code_of(error) == 2) { return move(search); }
 		return .err(error);
 	}
-	reader.handle = handle;
-	reader.pending = true;
-	return move(reader);
+	search.handle = handle;
+	search.pending = true;
+	return move(search);
+}
+
+@(private)
+close_search :: proc(search: inout Search) -> Status(io.Error) {
+	if (search.handle == NO_HANDLE) { return .ok; }
+	handle := search.handle;
+	search.handle = NO_HANDLE;
+	if (rt_find_close(handle) == 0) {
+		return .err(from_last_error(.Read_Directory));
+	}
+}
+
+// Steps to the next entry that is not `.` or `..`, decodes its name into
+// `name`, and answers its kind, or `.none` at the end of the directory.
+@(private)
+advance_search :: proc(
+	search: inout Search, name: inout strings.String_Builder,
+) -> Result(Option(Kind), io.Error) {
+	if (search.handle == NO_HANDLE) { return .ok(.none); }
+	for (;;) {
+		if (!search.pending) {
+			if (rt_find_next(search.handle, &mut search.data) == 0) {
+				error := from_last_error(.Read_Directory);
+				// ERROR_NO_MORE_FILES is the ordinary end of a directory.
+				if (io.native_code_of(error) == 18) {
+					return .ok(.none);
+				}
+				return .err(error);
+			}
+		}
+		search.pending = false;
+		// A slice, not a copy: the record is 592 bytes and the name alone is 520.
+		units := search.data.name[:];
+		count := utf16.length_of(units);
+		dot := u16('.');
+		if (units[0] == dot && (count == 1 || (count == 2 && units[1] == dot))) { continue; }
+		name.clear();
+		switch (utf16.decode_into(units[0:count], inout name)) {
+		case .ok:
+		case .err(error): return .err(from_utf16_error(error, .Read_Directory));
+		}
+		return .ok(.some(kind_of(search.data.attributes)));
+	}
 }
 
 @(private)
@@ -1712,6 +1768,13 @@ metadata_handle :: proc(handle: Handle) -> Result(Metadata, io.Error) {
 	return Metadata{kind_of(data.mode), data.size, modified_time(data)};
 }
 
+// `statx` is one call whatever it is asked for, so the size comes with the rest.
+@(private)
+size_handle :: proc(handle: Handle) -> Result(u64, io.Error) {
+	found := metadata_handle(handle) or_return;
+	return found.size;
+}
+
 @(private)
 metadata_native :: proc(path: string_view) -> Result(Metadata, io.Error) {
 	encoded := c_path(path, .Metadata) or_return;
@@ -1881,9 +1944,6 @@ replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error)
 
 @(private) current_process_id :: proc() -> u64 { return u64(rt_getpid()); }
 
-// Only `/` separates, and `\` is part of a name (`core:path`).
-@(private) is_separator :: proc(value: u8) -> bool { return value == u8('/'); }
-
 @(private) WALK_SEPARATOR :: u8('/');
 
 // Creating a directory under a missing parent is `Not_Found`, and under a
@@ -1928,63 +1988,60 @@ remove_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	return .err(io.from_native_code(u32(code), .Remove_Directory));
 }
 
-/// The open enumeration `read_directory` returns.
-// The directory stream glibc keeps, and the current entry's name, which the
-// borrowed view a caller holds reads. The name is copied with the caller's
-// allocator, as the Windows reader decodes it, so the inferred contract of
-// `read_directory` is the same on every target.
-@(move_only) Directory_Reader :: struct {
-	@(private) stream: rawptr,
-	@(private) name:   strings.String_Builder,
+// The directory stream glibc keeps, or nil once closed.
+@(private)
+Search :: struct {
+	stream: rawptr,
 }
 
-impl Directory_Reader {
-	/// A best-effort close, as `File`'s is.
-	release :: hook(drop) proc(self: inout Directory_Reader) {
-		_ = self.close();
+@(private)
+open_search :: proc(path: string_view) -> Result(Search, io.Error) {
+	encoded := c_path(path, .Read_Directory) or_return;
+	stream := rt_opendir(encoded.view());
+	if (stream == nil) {
+		return .err(errno_error(.Read_Directory));
 	}
+	return Search{stream};
+}
 
-	close :: proc(self: inout Directory_Reader) -> Status(io.Error) {
-		if (self.stream == nil) { return .ok; }
-		stream := self.stream;
-		self.stream = nil;
-		if (rt_closedir(stream) != 0) {
+@(private)
+close_search :: proc(search: inout Search) -> Status(io.Error) {
+	if (search.stream == nil) { return .ok; }
+	stream := search.stream;
+	search.stream = nil;
+	if (rt_closedir(stream) != 0) {
+		return .err(errno_error(.Read_Directory));
+	}
+}
+
+// Steps to the next entry that is not `.` or `..`, copies its name into
+// `name`, and answers its kind, or `.none` at the end of the directory.
+@(private)
+advance_search :: proc(
+	search: inout Search, name: inout strings.String_Builder,
+) -> Result(Option(Kind), io.Error) {
+	if (search.stream == nil) { return .ok(.none); }
+	for (;;) {
+		// `readdir` answers null at the end and on a failure alike, and only
+		// `errno` tells them apart.
+		rt_errno()^ = 0;
+		entry := rt_readdir(search.stream);
+		if (entry == nil) {
+			if (errno() == 0) { return .ok(.none); }
 			return .err(errno_error(.Read_Directory));
 		}
-	}
-
-	/**
-		The next entry, or `.none` at the end of the directory. `.` and `..` are
-		skipped. Entries come in the filesystem's own order, which is
-		unspecified; sort a collected listing for a stable one. The directory is
-		not snapshotted: an entry added, removed, or renamed during the walk may
-		be yielded, missed, or yielded under both names, and the walk does not
-		fail because of it.
-	*/
-	next :: proc(self: inout Directory_Reader) -> Result(Option(Directory_Entry), io.Error) {
-		if (self.stream == nil) { return .ok(.none); }
-		for (;;) {
-			// `readdir` answers null at the end and on a failure alike, and only
-			// `errno` tells them apart.
-			rt_errno()^ = 0;
-			entry := rt_readdir(self.stream);
-			if (entry == nil) {
-				if (errno() == 0) { return .ok(.none); }
-				return .err(errno_error(.Read_Directory));
-			}
-			name := unsafe.cstring_view(entry[DIRENT_NAME:]);
-			bytes := entry[DIRENT_NAME:DIRENT_NAME + int(rt_strlen(name))];
-			if (bytes[0] == u8('.') && (bytes.len() == 1 || (bytes.len() == 2 && bytes[1] == u8('.')))) {
-				continue;
-			}
-			// A name is any bytes but `/` and zero; the library's contract is
-			// UTF-8, so one that is not is reported rather than changed.
-			text := string_view.from_utf8(bytes) or_return io.make_error(.Invalid_Data, .Read_Directory);
-			self.name.clear();
-			self.name.try_append(text) or_return io.from_allocator_error(.Read_Directory);
-			kind := entry_kind(rt_dirfd(self.stream), name, entry[DIRENT_TYPE]) or_return;
-			return .ok(.some(Directory_Entry{self.name.view(), kind}));
+		encoded := unsafe.cstring_view(entry[DIRENT_NAME:]);
+		bytes := entry[DIRENT_NAME:DIRENT_NAME + int(rt_strlen(encoded))];
+		if (bytes[0] == u8('.') && (bytes.len() == 1 || (bytes.len() == 2 && bytes[1] == u8('.')))) {
+			continue;
 		}
+		// A name is any bytes but `/` and zero; the library's contract is
+		// UTF-8, so one that is not is reported rather than changed.
+		text := string_view.from_utf8(bytes) or_return io.make_error(.Invalid_Data, .Read_Directory);
+		name.clear();
+		name.try_append(text) or_return io.from_allocator_error(.Read_Directory);
+		kind := entry_kind(rt_dirfd(search.stream), encoded, entry[DIRENT_TYPE]) or_return;
+		return .ok(.some(kind));
 	}
 }
 
@@ -2002,20 +2059,6 @@ entry_kind :: proc(directory: i32, name: cstring_view, recorded: u8) -> Result(K
 		if (io.is(error, .Not_Found)) { return Kind.File; }
 		return .err(error);
 	}
-}
-
-@(private)
-read_directory_native :: proc(
-	path: string_view, allocator: Allocator,
-) -> Result(Directory_Reader, io.Error) {
-	encoded := c_path(path, .Read_Directory) or_return;
-	reader: Directory_Reader = {};
-	reader.name = strings.init(allocator);
-	reader.stream = rt_opendir(encoded.view());
-	if (reader.stream == nil) {
-		return .err(errno_error(.Read_Directory));
-	}
-	return move(reader);
 }
 
 }

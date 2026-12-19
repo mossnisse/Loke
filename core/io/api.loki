@@ -182,6 +182,19 @@ read_to_end :: proc(
 ) -> Result([dynamic]u8, Error) where Reader(R) ---;
 
 /*
+	`read_to_end`, appended to an array the caller owns, which grows from its own
+	allocator. Capacity the array already has is read into directly, so a caller
+	that knows how much is coming reserves it first, and the bytes are then
+	neither read in small pieces nor copied as the array grows.
+
+	`limit` bounds the bytes this call adds. A failure, `Limit_Exceeded`
+	included, leaves `collected` holding what it held before the call.
+*/
+read_to_end_into :: proc(
+	reader: inout $R, collected: inout [dynamic]u8, limit: int = 0,
+) -> Status(Error) where Reader(R) ---;
+
+/*
 	Bytes from `source` into `destination` until the source ends, answering how
 	many moved. A caller's `buffer` avoids the frame-sized one.
 

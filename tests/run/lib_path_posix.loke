@@ -9,6 +9,7 @@ import "core:path";
 
 main :: proc() {
 	fmt.println(path.separator());
+	fmt.println(path.is_separator(u8('/')), path.is_separator(u8('\\')), path.is_separator(u8(':')));
 
 	fmt.println(path.is_absolute("/a/b"), path.is_absolute("/"), path.is_absolute("//a"));
 	fmt.println(path.is_absolute("a/b"), path.is_absolute(""), path.is_absolute("C:/a"));

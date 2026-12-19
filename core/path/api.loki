@@ -20,7 +20,15 @@ package path;
 
 import "core:mem";
 
+// The separator the target prefers, which `join` and `clean` write.
 separator :: proc() -> rune ---;
+
+/*
+	Whether the byte separates the elements of a path: `\` and `/` on Windows,
+	only `/` on Linux. This is the test for scanning a path; comparing against
+	`separator()` misses the `/` of `a/b` on Windows.
+*/
+is_separator :: proc(value: u8) -> bool ---;
 
 /*
 	Whether the path names a location without needing a current directory *or* a
