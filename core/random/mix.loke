@@ -50,6 +50,15 @@ splitmix64_words :: proc(seed: u64) -> [4]u64 {
 	return words;
 }
 
+// Four draws, each through `mix64`: the words a `split` seeds its child from,
+// as `from_seed` seeds from `splitmix64_words`.
+@(private)
+split_words :: proc(source: inout $G) -> [4]u64 where Source(G) {
+	words: [4]u64 = {};
+	foreach (i in 0 ..< 4) { words[i] = mix64(source.next_u64()); }
+	return words;
+}
+
 /**
 	A seed and a path of words below it, naming a 64-bit value that depends on
 	those words alone, never on what was computed before:

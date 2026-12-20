@@ -4584,7 +4584,11 @@ boundaries and API shapes follow a few common choices:
   materializing it, needs a set and waits for a caller.
 - **`Weighted` is an alias table.** Vose's construction is linear and draws in
   constant time, against a cumulative table's logarithmic binary search. The
-  construction order is specified, so a table's picks replay from a seed.
+  construction order is specified, so a table's picks replay from a seed. A
+  draw reads a column's chance and usually its alias, so the two are one array
+  of pairs: from a million weights, where the table is out of cache, four
+  million picks took about a quarter less time than from two parallel arrays,
+  and at a thousand weights the same.
 - **Derived values need no generator.** Procedural content wants a value fixed
   by a place, such as a chunk's coordinates, whatever order places are
   visited in. `split` cannot give that, since a child depends on every draw
@@ -5352,8 +5356,8 @@ boundaries and API shapes follow a few common choices:
   holds up to about 0.85: its scans pass only strictly smaller or larger
   elements, and each swap adds one element to both sides. So every fallback
   round also gathers the elements equivalent to the pivot beside it, and keeps
-  only what is strictly smaller or larger, by two `partition` passes: what
-  comes strictly before the pivot, then the ties among the rest. Doing this only
+  only what is strictly smaller or larger, in one three-way pass that compares
+  each element with the first of the block of ties. Doing this only
   in a round that kept more than ¾ would save comparisons in a rare round, but
   then no test input reached the pass with a valid comparator, not even
   McIlroy's adversary. `core/slice/select_test.loke` forces the fallback from

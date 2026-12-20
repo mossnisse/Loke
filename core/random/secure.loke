@@ -20,7 +20,7 @@ import "core:unsafe";
 */
 fill_secure :: proc(destination: []mut u8) {
 	filled := 0;
-	for (; filled < destination.len(); ) {
+	for (filled < destination.len()) {
 		count := math.min(destination.len() - filled, ENTROPY_CHUNK);
 		if (!fill_native(destination[mut filled:filled + count])) {
 			panic("random.fill_secure: the operating system's generator failed");
@@ -39,8 +39,10 @@ secure_u64 :: proc() -> u64 {
 	return endian.load(u64, bytes[:], .Little);
 }
 
-// A seeded xoshiro256 state. All zeros means unseeded, so a draw of 256 zero
-// bits, which the system generator gives once in 2^256, is drawn again.
+// Four words from the system generator, which seed either generator's
+// `from_entropy`. All zeros is `Xoshiro256`'s unseeded state, so a draw of 256
+// zero bits, which the system generator gives once in 2^256, is drawn again;
+// `Pcg64` would take any words.
 @(private)
 entropy_words :: proc() -> [4]u64 {
 	for (;;) {

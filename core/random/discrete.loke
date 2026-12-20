@@ -94,7 +94,8 @@ poisson_log_mass :: proc(k: f64, mean: f64) -> f64 {
 
 // `log(n!) - log(sqrt(2*pi*n) * (n/e)^n)` for an integral `n` of at least 1:
 // Stirling's series past 15, where its first five terms are within rounding,
-// and `log_gamma` below, where nothing large cancels.
+// and up to 15 from `log_gamma(n + 1)`, which is `log(n!)`, where nothing
+// large cancels.
 @(private)
 stirling_error :: proc(n: f64) -> f64 {
 	if (n <= 15.0) {
@@ -103,6 +104,39 @@ stirling_error :: proc(n: f64) -> f64 {
 	n2 := n*n;
 	return (1.0/12.0 - (1.0/360.0 - (1.0/1260.0 - (1.0/1680.0 - 1.0/1188.0/n2)/n2)/n2)/n2)/n;
 }
+
+// `log(Gamma(x))` by Stirling's series after shifting `x` to at least 7, as
+// numpy's `random_loggam` computes it. `stirling_error` is the one caller, with
+// an integral `x` from 2 to 16, and there the result is within five ulps of the
+// correctly rounded `log((x - 1)!)`. Those ulps reach `poisson`'s exact test, so
+// they are among the values `SEQUENCE_VERSION` covers.
+@(private)
+log_gamma :: proc(x: f64) -> f64 {
+	if (x == 2.0) { return 0.0; }
+	shift := 0;
+	if (x < 7.0) { shift = int(7.0 - x); }
+	x0 := x + f64(shift);
+	x2 := (1.0/x0)*(1.0/x0);
+	series := LOG_GAMMA_SERIES[9];
+	for (k := 8; k >= 0; k -= 1) {
+		series = series*x2 + LOG_GAMMA_SERIES[k];
+	}
+	result := series/x0 + 0.5*LOG_TWO_PI + (x0 - 0.5)*repro.log(x0) - x0;
+	foreach (_ in 0 ..< shift) {
+		result -= repro.log(x0 - 1.0);
+		x0 -= 1.0;
+	}
+	return result;
+}
+
+// B(2k) / (2k (2k - 1)) for k = 1 through 10, numpy's values.
+@(private) LOG_GAMMA_SERIES :: [10]f64{
+	8.333333333333333e-02, -2.777777777777778e-03, 7.936507936507937e-04,
+	-5.952380952380952e-04, 8.417508417508418e-04, -1.917526917526918e-03,
+	6.410256410256410e-03, -2.955065359477124e-02, 1.796443723688307e-01,
+	-1.39243221690590e+00,
+};
+@(private) LOG_TWO_PI :: 1.8378770664093453;
 
 // `x*log(x/m) + m - x`, the deviance of `x` from `m`, without its cancellation:
 // near `m` as the series in `v = (x - m)/(x + m)`, `(x - m)*v + 2*x*(v^3/3 +
@@ -138,13 +172,12 @@ binomial :: proc(source: inout $G, trials: u64, probability: f64) -> u64 where S
 		panic("random.binomial: the probability must be between 0 and 1");
 	}
 	if (trials == 0 || probability == 0.0) { return 0; }
-	if (probability <= 0.5) {
-		if (probability*f64(trials) <= 30.0) { return binomial_inversion(inout source, trials, probability); }
-		return binomial_btpe(inout source, trials, probability);
-	}
-	q := 1.0 - probability;
-	if (q*f64(trials) <= 30.0) { return trials - binomial_inversion(inout source, trials, q); }
-	return trials - binomial_btpe(inout source, trials, q);
+	// The complement is at most 1/2 exactly when the probability is at least
+	// 1/2, and `1 - probability` is exact there.
+	p := math.min(probability, 1.0 - probability);
+	count := binomial_inversion(inout source, trials, p) if f64(trials)*p <= 30.0
+		else binomial_btpe(inout source, trials, p);
+	return count if probability <= 0.5 else trials - count;
 }
 
 // One `unit` draw per pass, walking the cumulative probabilities up from 0; a
@@ -158,7 +191,7 @@ binomial_inversion :: proc(source: inout $G, trials: u64, p: f64) -> u64 where S
 	count := u64(0);
 	mass := start;
 	u := unit(inout source);
-	for (; u > mass; ) {
+	for (u > mass) {
 		count += 1;
 		if (count > bound) {
 			count = 0;
@@ -173,19 +206,19 @@ binomial_inversion :: proc(source: inout $G, trials: u64, p: f64) -> u64 where S
 }
 
 // Kachitvichyanukul and Schmeiser, "Binomial random variate generation", 1988,
-// for `p` at most 1/2 and `trials * p` above 30: two `unit` draws per attempt,
-// choosing a triangle, two parallelograms, or an exponential tail, then a
-// squeeze before the exact test. numpy's correction to the final test's signs
-// is kept.
+// for a probability `r` of at most 1/2 and `trials * r` above 30, in the paper's
+// names: two `unit` draws per attempt, choosing a triangle, two parallelograms,
+// or an exponential tail, then a squeeze before the exact test. numpy's
+// correction to the final test's signs is kept.
 @(private)
-binomial_btpe :: proc(source: inout $G, trials: u64, p: f64) -> u64 where Source(G) {
+binomial_btpe :: proc(source: inout $G, trials: u64, r: f64) -> u64 where Source(G) {
 	n := f64(trials);
-	r := p;
 	q := 1.0 - r;
+	nrq := n*r*q;
 	fm := n*r + r;
 	m := u64(math.floor(fm));
 	mf := f64(m);
-	p1 := math.floor(2.195*repro.sqrt(n*r*q) - 4.6*q) + 0.5;
+	p1 := math.floor(2.195*repro.sqrt(nrq) - 4.6*q) + 0.5;
 	xm := mf + 0.5;
 	xl := xm - p1;
 	xr := xm + p1;
@@ -197,7 +230,6 @@ binomial_btpe :: proc(source: inout $G, trials: u64, p: f64) -> u64 where Source
 	p2 := p1*(1.0 + 2.0*c);
 	p3 := p2 + c/lambda_left;
 	p4 := p3 + c/lambda_right;
-	nrq := n*r*q;
 
 	for (;;) {
 		u := unit(inout source)*p4;

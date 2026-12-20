@@ -26,7 +26,7 @@
 // struct's `where` bound rejects a non-comparator where the type is named, but
 // grants no `call` here for a comparator from another package (design.md
 // "Calling a value"), so the members hand `self.less` to helpers carrying their
-// own bound, as `slice.sort_by` hands its comparator to `Ordering`.
+// own bound, as `slice.sort_by` hands its comparator to `Reversed`.
 @(public)
 package container;
 

@@ -147,33 +147,3 @@ log1p :: proc(x: f64) -> f64 {
 	if (u == 1.0) { return x; }
 	return repro.log(u)*x / (u - 1.0);
 }
-
-// `log(Gamma(x))` for `x >= 1`, by Stirling's series after shifting `x` to at
-// least 7, as numpy's `random_loggam` computes it.
-@(private)
-log_gamma :: proc(x: f64) -> f64 {
-	if (x == 1.0 || x == 2.0) { return 0.0; }
-	shift := 0;
-	if (x < 7.0) { shift = int(7.0 - x); }
-	x0 := x + f64(shift);
-	x2 := (1.0/x0)*(1.0/x0);
-	series := LOG_GAMMA_SERIES[9];
-	for (k := 8; k >= 0; k -= 1) {
-		series = series*x2 + LOG_GAMMA_SERIES[k];
-	}
-	result := series/x0 + 0.5*LOG_TWO_PI + (x0 - 0.5)*repro.log(x0) - x0;
-	foreach (_ in 0 ..< shift) {
-		result -= repro.log(x0 - 1.0);
-		x0 -= 1.0;
-	}
-	return result;
-}
-
-// B(2k) / (2k (2k - 1)) for k = 1 through 10, numpy's values.
-@(private) LOG_GAMMA_SERIES :: [10]f64{
-	8.333333333333333e-02, -2.777777777777778e-03, 7.936507936507937e-04,
-	-5.952380952380952e-04, 8.417508417508418e-04, -1.917526917526918e-03,
-	6.410256410256410e-03, -2.955065359477124e-02, 1.796443723688307e-01,
-	-1.39243221690590e+00,
-};
-@(private) LOG_TWO_PI :: 1.8378770664093453;

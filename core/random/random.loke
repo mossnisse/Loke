@@ -88,7 +88,7 @@ below :: proc(source: inout $G, span: u64) -> u64 where Source(G) {
 		// 2^64 mod span: the count of low halves that would make some results
 		// one more likely than the rest. `0 -% span` is 2^64 - span.
 		threshold := (0 -% span) % span;
-		for (; fraction < threshold; ) {
+		for (fraction < threshold) {
 			product = u128(source.next_u64()) * u128(span);
 			fraction = math.wrap(u64, product);
 		}

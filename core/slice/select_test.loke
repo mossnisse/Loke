@@ -3,7 +3,8 @@
 // fallback only after four bad rounds, and seldom on a range with many ties, so
 // tests/run/lib_slice_select.loke cannot count on its three-way partition or on
 // its stop inside the equivalent block. These call the private `select_in`
-// with `SELECT_BAD_ROUNDS` spent already; run them with `lokec core/slice -test`.
+// with `SELECT_BAD_ROUNDS` spent already, and `partition_three_way` alone; run
+// them with `lokec core/slice -test`.
 @(public)
 package slice;
 
@@ -88,6 +89,94 @@ forced_fallback_selects_among_equal_keys :: proc() {
 		foreach (n in 0 ..< count) {
 			foreach (i in 0 ..< count) { work[i] = 0; }
 			assert(forced_selection_holds(work[mut :count], n));
+		}
+	}
+}
+
+// The three-way partition alone, on a range inside the slice: the bounds it
+// returns enclose exactly the keys equal to the pivot, with the smaller keys
+// before them and the larger after, each key is there as often as before, and
+// nothing outside the range moves.
+@(test)
+three_way_partition_splits_around_the_pivot :: proc() {
+	state: u64 = 0xD1B54A32D192ED03;
+	work := [64]int{};
+	foreach (shape in 0 ..< 4) {
+		foreach (alphabet in [4]int{1, 2, 3, 8}) {
+			foreach (count in 1 ..< 65) {
+				fill_duplicates(work[mut :count], shape, alphabet, inout state);
+				original := work.clone();
+				low := count / 3;
+				high := count - count / 5;
+				pivot := work[low];
+				first, last := partition_three_way(work[mut :count], low, high, Ascending(int){});
+				assert(low <= first && first < last && last <= high);
+				before := [8]int{};
+				after := [8]int{};
+				foreach (i in 0 ..< count) {
+					if (i < low || i >= high) {
+						assert(work[i] == original[i]);
+						continue;
+					}
+					before[original[i]] += 1;
+					after[work[i]] += 1;
+					if (i < first) {
+						assert(work[i] < pivot);
+					} else if (i < last) {
+						assert(work[i] == pivot);
+					} else {
+						assert(work[i] > pivot);
+					}
+				}
+				assert(after == before);
+			}
+		}
+	}
+}
+
+// Comparators that define no ordering: everything is before everything, or the
+// answer alternates.
+@(private) Always_Before :: struct {}
+
+impl Always_Before {
+	call :: proc(self, left, right: int) -> bool { return true; }
+}
+
+@(private) Alternating :: struct { flip: ^mut bool }
+
+impl Alternating {
+	call :: proc(self, left, right: int) -> bool {
+		self.flip^ = !self.flip^;
+		return self.flip^;
+	}
+}
+
+// Selects `n` among `0 ..< values.len()` with the fallback forced, and checks
+// that the call returned with each of them still there once.
+@(private)
+forced_selection_keeps_every_element :: proc(values: []mut int, n: int, less: $C) -> bool
+	where Callable(C, proc(left, right: int) -> bool) {
+	count := values.len();
+	foreach (i in 0 ..< count) { values[i] = i; }
+	select_in(values, 0, count, n, less, SELECT_BAD_ROUNDS);
+	seen := [200]bool{};
+	foreach (value in values) {
+		if (value < 0 || value >= count || seen[value]) { return false; }
+		seen[value] = true;
+	}
+	return true;
+}
+
+// The fallback's rounds shrink their range whatever the comparator answers, so
+// a comparator that defines no ordering still terminates and loses nothing.
+@(test)
+forced_fallback_survives_a_misbehaving_comparator :: proc() {
+	flip := false;
+	work := [200]int{};
+	foreach (count in [4]int{17, 24, 96, 200}) {
+		foreach (n in [3]int{0, count / 2, count - 1}) {
+			assert(forced_selection_keeps_every_element(work[mut :count], n, Always_Before{}));
+			assert(forced_selection_keeps_every_element(work[mut :count], n, Alternating{&mut flip}));
 		}
 	}
 }

@@ -65,7 +65,7 @@
 
 	`Xoshiro256`: the package's general-purpose generator, xoshiro256++
 	(Blackman and Vigna, "Scrambled linear pseudorandom number generators",
-	2018), and SplitMix64, which seeds it.
+	2018).
 
 	Outputs, jumps, and seed expansion are those of the reference C code at
 	prng.di.unimi.it, bit for bit.
@@ -355,7 +355,7 @@ uniform_f32 :: proc(source: inout $G, low, high: f32) -> f32 where Source(G) ---
 	Indices `0 ..< n` drawn with probability proportional to `n` weights, in
 	constant time per draw: Vose's alias method ("A linear algorithm for
 	generating random numbers with a given distribution", 1991). Building it
-	takes time and two arrays proportional to `n`.
+	takes time and storage proportional to `n`.
 
 	Each index owns a column holding the chance of keeping it and the index to
 	give instead, so a draw is a uniform column and one comparison.

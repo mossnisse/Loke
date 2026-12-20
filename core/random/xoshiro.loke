@@ -1,13 +1,14 @@
 /**
 	`Xoshiro256`: the package's general-purpose generator, xoshiro256++
 	(Blackman and Vigna, "Scrambled linear pseudorandom number generators",
-	2018), and SplitMix64, which seeds it.
+	2018).
 
 	Outputs, jumps, and seed expansion are those of the reference C code at
 	prng.di.unimi.it, bit for bit.
 */
 // standard-library "Generators" and "Seeding". `tests/run/lib_random.loke`
-// pins them.
+// pins them. SplitMix64, which expands a seed for both generators, is in
+// mix.loke.
 @(public)
 package random;
 
@@ -100,11 +101,7 @@ impl Xoshiro256 {
 		between streams is as unlikely as two random 256-bit states meeting.
 	*/
 	split :: proc(self: inout) -> Xoshiro256 {
-		words: [4]u64 = {};
-		foreach (i in 0 ..< 4) {
-			words[i] = mix64(self.next_u64());
-		}
-		return {words};
+		return {split_words(inout self)};
 	}
 
 	// The reference's polynomial jump: the state after the jump is the XOR of

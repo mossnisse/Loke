@@ -13,11 +13,12 @@
 */
 // standard-library "Distributions".
 //
-// The tables are literal so the common path calls no `exp` or `log`. They
-// were computed from the published R and V with `core:math/repro`, which
-// gives the same bits on every machine; `tests/run/lib_random_ziggurat.loke`
-// recomputes them and checks that this sampler's output matches one built from
-// the recomputation.
+// The tables are literal to keep their cost out of the build: as constants
+// computed here, every program importing the package would evaluate some 1,800
+// `core:math/repro` calls, whether or not it draws a normal. They were computed
+// from the published R and V with `core:math/repro`, which gives the same bits
+// on every machine; `tests/run/lib_random_ziggurat.loke` recomputes them and
+// checks that this sampler's output matches one built from the recomputation.
 @(public)
 package random;
 

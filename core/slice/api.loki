@@ -135,6 +135,7 @@ reverse_sort :: proc(values: []mut $T) where Ordered(T) ---;
 */
 is_sorted :: proc(values: []$T) -> bool where Ordered(T) ---;
 
+// Whether `reverse_sort` would leave the slice as it is: `is_sorted`, descending.
 is_reverse_sorted :: proc(values: []$T) -> bool where Ordered(T) ---;
 
 /*
@@ -159,14 +160,23 @@ swap :: proc(values: []mut $T, left: int, right: int) ---;
 */
 reverse :: proc(values: []mut $T) ---;
 
+// Assigns a copy of `value` to every element, so a copy hook runs once for each.
 fill :: proc(values: []mut $T, @(escape=stored) value: T) ---;
 
+// The first index whose element `==` `wanted`, or `.none`.
 index_of :: proc(values: []$T, wanted: T) -> Option(int) where Equatable(T) ---;
 
+// The last index whose element `==` `wanted`, or `.none`.
 last_index_of :: proc(values: []$T, wanted: T) -> Option(int) where Equatable(T) ---;
 
+// Whether any element `==` `wanted`.
 contains :: proc(values: []$T, wanted: T) -> bool where Equatable(T) ---;
 
+/*
+	Whether the two slices have the same length and every pair of elements at
+	one index is `==`. The lengths are compared first, so slices of different
+	lengths compare no element.
+*/
 equal :: proc(left: []$T, right: []T) -> bool where Equatable(T) ---;
 
 /*
@@ -176,11 +186,16 @@ equal :: proc(left: []$T, right: []T) -> bool where Equatable(T) ---;
 */
 min :: proc(values: []$T) -> Option(T) where Ordered(T) ---;
 
+/*
+	The largest element, or `.none` for an empty slice. As `min`: ties keep the
+	earliest, a NaN wins only from index 0, and only the result is copied.
+*/
 max :: proc(values: []$T) -> Option(T) where Ordered(T) ---;
 
 // An owned copy of `values`: the way to keep data after its owner expires.
 clone :: proc(values: []$T, allocator: Allocator = mem.default_allocator()) -> [dynamic]T ---;
 
+// `clone`, reporting an allocation failure instead of following the allocator's policy.
 try_clone :: proc(
 	values: []$T, allocator: Allocator = mem.default_allocator(),
 ) -> Result([dynamic]T, Allocator_Error) ---;

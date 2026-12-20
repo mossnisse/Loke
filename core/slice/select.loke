@@ -87,7 +87,7 @@ select_nth_by :: proc(values: []mut $T, n: int, less: $C) where Callable(C, proc
 	if (n == 0) {
 		values.swap(0, least_index(values, less));
 	} else if (n == count - 1) {
-		values.swap(n, least_index(values, Ordering(T, C){&less, true}));
+		values.swap(n, least_index(values, Reversed(T, C){&less}));
 	} else {
 		select_in(values, 0, count, n, less, 0);
 	}
@@ -163,21 +163,33 @@ select_in :: proc(values: []mut $T, low_in: int, high_in: int, n: int, less: $C,
 }
 
 // Partitions `values[low:high]` around the pivot at `low` into what comes
-// strictly before it, the block equivalent to it, pivot first, and what comes
-// strictly after it, and returns the block's bounds.
+// strictly before it, the block equivalent to it, and what comes strictly after
+// it, and returns the block's bounds.
+//
+// One pass: `values[low:first]` comes before the pivot, `values[first:at]` is
+// the block, and `values[last:high]` comes after. The block starts as the pivot
+// alone and never loses it, and each element is compared with the block's
+// first, so the block is never empty and each step places one element,
+// whatever the comparator answers.
 @(private)
 partition_three_way :: proc(values: []mut $T, low: int, high: int, less: $C) -> (first: int, last: int)
 	where Callable(C, proc(left, right: T) -> bool) {
-	ordering := Ordering(T, C){&less, false};
-	pivot, rest := values[mut low:high].split_at_mut(1);
-	before := partition(rest, proc(value: T) -> bool capture(&ordering, &pivot) {
-		return ordering(value, pivot[0]);
-	});
-	ties := before + partition(rest[mut before:], proc(value: T) -> bool capture(&ordering, &pivot) {
-		return !ordering(pivot[0], value);
-	});
-	values.swap(low, low + before);
-	return {first = low + before, last = low + 1 + ties};
+	first := low;
+	last := high;
+	at := low + 1;
+	for (at < last) {
+		if (less(values[at], values[first])) {
+			values.swap(first, at);
+			first += 1;
+			at += 1;
+		} else if (less(values[first], values[at])) {
+			last -= 1;
+			values.swap(at, last);
+		} else {
+			at += 1;
+		}
+	}
+	return {first = first, last = last};
 }
 
 // Insertion sort by swaps: the element being placed moves down one slot at a

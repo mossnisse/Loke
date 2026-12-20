@@ -83,7 +83,7 @@ sort_range :: proc(values: []mut $T, low_in: int, high_in: int, less: $C, depth_
 // `pop_heap` moves the largest remaining element to the end of what is left.
 @(private)
 heap_sort :: proc(values: []mut $T, less: $C) where Callable(C, proc(left, right: T) -> bool) {
-	reversed := Ordering(T, C){&less, true};
+	reversed := Reversed(T, C){&less};
 	make_heap(values, reversed);
 	end := values.len();
 	for (end > 1) {
@@ -92,17 +92,16 @@ heap_sort :: proc(values: []mut $T, less: $C) where Callable(C, proc(left, right
 	}
 }
 
-// Calls a borrowed comparator, with its operands swapped if `reversed`. The
-// bound is repeated on `call` because it is what grants `less(...)` the caller's
-// `call` method inside a capture literal or another bounded procedure, where
-// this package could not otherwise see it.
+// A borrowed comparator with its operands swapped: the opposite order, for a
+// procedure that takes a comparator of its own. The bound is on `call` because
+// that is what grants `self.less^(...)` the caller's `call` method, which this
+// package could not otherwise see (design.md "Calling a value").
 @(private)
-Ordering :: struct($T, $C: type) { less: ^C, reversed: bool }
+Reversed :: struct($T, $C: type) { less: ^C }
 
-impl Ordering($T, $C) {
+impl Reversed($T, $C) {
 	call :: proc(self, left, right: T) -> bool where Callable(C, proc(left, right: T) -> bool) {
-		if (self.reversed) { return self.less^(right, left); }
-		return self.less^(left, right);
+		return self.less^(right, left);
 	}
 }
 
@@ -142,6 +141,7 @@ is_sorted :: proc(values: []$T) -> bool where Ordered(T) {
 	return true;
 }
 
+/// Whether `reverse_sort` would leave the slice as it is: `is_sorted`, descending.
 is_reverse_sorted :: proc(values: []$T) -> bool where Ordered(T) {
 	foreach (i in 1 ..< values.len()) {
 		if (values[i - 1] < values[i]) { return false; }
@@ -187,12 +187,14 @@ reverse :: proc(values: []mut $T) {
 	foreach (i in 0 ..< values.len() / 2) { swap(values, i, last - i); }
 }
 
+/// Assigns a copy of `value` to every element, so a copy hook runs once for each.
 fill :: proc(values: []mut $T, @(escape=stored) value: T) {
 	foreach (&mut element in values) { element = value; }
 }
 
 // ----------------------------------------------------------------- queries --
 
+/// The first index whose element `==` `wanted`, or `.none`.
 index_of :: proc(values: []$T, wanted: T) -> Option(int) where Equatable(T) {
 	foreach (value, i in values.indexed()) {
 		if (value == wanted) { return i; }
@@ -200,6 +202,7 @@ index_of :: proc(values: []$T, wanted: T) -> Option(int) where Equatable(T) {
 	return .none;
 }
 
+/// The last index whose element `==` `wanted`, or `.none`.
 last_index_of :: proc(values: []$T, wanted: T) -> Option(int) where Equatable(T) {
 	foreach (i in (0 ..< values.len()).reversed()) {
 		if (values[i] == wanted) { return i; }
@@ -207,10 +210,16 @@ last_index_of :: proc(values: []$T, wanted: T) -> Option(int) where Equatable(T)
 	return .none;
 }
 
+/// Whether any element `==` `wanted`.
 contains :: proc(values: []$T, wanted: T) -> bool where Equatable(T) {
 	return index_of(values, wanted) != .none;
 }
 
+/**
+	Whether the two slices have the same length and every pair of elements at
+	one index is `==`. The lengths are compared first, so slices of different
+	lengths compare no element.
+*/
 equal :: proc(left: []$T, right: []T) -> bool where Equatable(T) {
 	if (left.len() != right.len()) { return false; }
 	foreach (value, i in left.indexed()) {
@@ -231,6 +240,10 @@ min :: proc(values: []$T) -> Option(T) where Ordered(T) {
 	return values[least_index(values, Ascending(T){})].clone();
 }
 
+/**
+	The largest element, or `.none` for an empty slice. As `min`: ties keep the
+	earliest, a NaN wins only from index 0, and only the result is copied.
+*/
 max :: proc(values: []$T) -> Option(T) where Ordered(T) {
 	if (values.len() == 0) { return .none; }
 	return values[least_index(values, Descending(T){})].clone();
@@ -265,6 +278,7 @@ clone :: proc(values: []$T, allocator: Allocator = mem.default_allocator()) -> [
 	}
 }
 
+/// `clone`, reporting an allocation failure instead of following the allocator's policy.
 try_clone :: proc(
 	values: []$T, allocator: Allocator = mem.default_allocator(),
 ) -> Result([dynamic]T, Allocator_Error) {

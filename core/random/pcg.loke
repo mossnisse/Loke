@@ -110,26 +110,20 @@ impl Pcg64 {
 		words do. Deterministic given this generator's state.
 	*/
 	split :: proc(self: inout) -> Pcg64 {
-		words: [4]u64 = {};
-		foreach (i in 0 ..< 4) {
-			words[i] = mix64(self.next_u64());
-		}
-		return pcg_from_words(words);
+		return pcg_from_words(split_words(inout self));
 	}
 }
 
 // numpy's `pcg_cm_srandom_r`: the stream is the second pair shifted left with
 // its low bit set, and the state is stepped once before and once after the
-// first pair is added.
+// first pair is added. The first step, from a state of zero, gives the
+// increment.
 @(private)
 pcg_from_words :: proc(words: [4]u64) -> Pcg64 {
 	initial := (u128(words[0]) << 64) | u128(words[1]);
 	stream := (u128(words[2]) << 64) | u128(words[3]);
 	increment := (stream << 1) | 1;
-	position := increment;
-	position +%= initial;
-	position = position *% u128(PCG_CHEAP_MULTIPLIER) +% increment;
-	return {position, increment};
+	return {(increment +% initial) *% u128(PCG_CHEAP_MULTIPLIER) +% increment, increment};
 }
 
 // The 64-bit "cheap multiplier" for both the state step and DXSM's mix.
