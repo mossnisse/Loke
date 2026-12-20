@@ -58,12 +58,12 @@ impl Channel_State($T) {
 	}
 
 	// A send can go on: it commits, or it fails because a side closed.
-	can_send :: proc(self: ^Channel_State(T)) -> bool {
+	can_send :: proc(self: ^) -> bool {
 		return self.closed() || self.count < self.slots.len();
 	}
 
 	// A receive can go on: it takes an item, or the stream has ended.
-	can_receive :: proc(self: ^Channel_State(T)) -> bool {
+	can_receive :: proc(self: ^) -> bool {
 		return self.count > 0 || self.ended(self.senders);
 	}
 
@@ -185,7 +185,8 @@ impl Channel($T) {
 			state := self.state.lock();
 			state.get().closing = true;
 		}
-		self.wake_all();
+		self.wake_all_receivers();
+		self.wake_all_senders();
 	}
 
 	// The wakes follow the unlock, so a woken thread can take the lock at
@@ -204,11 +205,16 @@ impl Channel($T) {
 		rt_wake_one(rawptr(&self.not_full.value));
 	}
 
-	// A side closed, which ends every wait: receivers drain and see the end,
-	// and sends fail.
+	// The sending side closed, which ends every receiver's wait: they drain
+	// and see the end.
 	@(private)
-	wake_all :: proc(self: ^) {
+	wake_all_receivers :: proc(self: ^) {
 		rt_wake_all(rawptr(&self.not_empty.value));
+	}
+
+	// A side closed, which ends every sender's wait: sends fail.
+	@(private)
+	wake_all_senders :: proc(self: ^) {
 		rt_wake_all(rawptr(&self.not_full.value));
 	}
 }
@@ -222,18 +228,16 @@ queue_of :: proc(state: ^mut Channel_State($T)) -> ^mut Channel_State(T) {
 	return (^mut Channel_State(T))(rawptr(state));
 }
 
-@(private)
-MAX_ENDPOINTS :: 0x7FFF_FFFF_FFFF_FFFF;
-
 impl Sender($T) {
 	/**
 		Another sender on the same channel, keeping the sending side open while
 		either lives. It borrows the channel, not this sender.
 	*/
+	// A count that would overflow panics in the checked addition, and the
+	// unwind drops the guard, which unlocks.
 	fork :: proc(self: ^) -> Sender(T) {
 		{
 			state := self.channel.state.lock();
-			if (state.get().senders == MAX_ENDPOINTS) { panic("too many thread.Channel senders"); }
 			state.get().senders += 1;
 		}
 		return Sender(T){self.channel};
@@ -284,14 +288,15 @@ impl Sender($T) {
 	}
 
 	// The last sender to drop closes the sending side, which wakes the
-	// receivers to drain and see the end.
+	// receivers to drain and see the end. No sender is left to wake: a send
+	// that waits borrows its sender, so one still lives while any waits.
 	@(private)
 	release :: hook(drop) proc(self: inout) {
 		state := self.channel.state.lock();
 		state.get().senders -= 1;
 		last := state.get().senders == 0;
 		drop(state);
-		if (last) { self.channel.wake_all(); }
+		if (last) { self.channel.wake_all_receivers(); }
 	}
 }
 
@@ -302,10 +307,10 @@ impl Receiver($T) {
 		Another receiver on the same channel, keeping the receiving side open
 		while either lives. It borrows the channel, not this receiver.
 	*/
+	// The count is checked as `Sender.fork`'s is.
 	fork :: proc(self: ^) -> Receiver(T) {
 		{
 			state := self.channel.state.lock();
-			if (state.get().receivers == MAX_ENDPOINTS) { panic("too many thread.Channel receivers"); }
 			state.get().receivers += 1;
 		}
 		return Receiver(T){self.channel};
@@ -332,10 +337,7 @@ impl Receiver($T) {
 	try_receive :: proc(self: ^) -> Received(T) {
 		state := self.channel.state.lock();
 		queue := queue_of(&mut state.get());
-		if (queue.count == 0) {
-			return .closed if queue.ended(queue.senders) else .empty;
-		}
-		item := queue.pop() or_else return .empty;
+		item := queue.pop() or_else return (.closed if queue.ended(queue.senders) else .empty);
 		drop(state);
 		self.channel.wake_sender();
 		return .item(move(item));
@@ -350,14 +352,15 @@ impl Receiver($T) {
 	}
 
 	// The last receiver to drop closes the receiving side, which wakes the
-	// senders, whose sends then fail.
+	// senders, whose sends then fail. No receiver is left to wake, as no
+	// sender is in `Sender.release`.
 	@(private)
 	release :: hook(drop) proc(self: inout) {
 		state := self.channel.state.lock();
 		state.get().receivers -= 1;
 		last := state.get().receivers == 0;
 		drop(state);
-		if (last) { self.channel.wake_all(); }
+		if (last) { self.channel.wake_all_senders(); }
 	}
 }
 

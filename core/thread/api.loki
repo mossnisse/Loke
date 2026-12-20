@@ -280,8 +280,9 @@ spawn :: proc{spawn_with, spawn_plain};
 	thread holds it and answers a guard; the guard reaches the value, and
 	dropping it unlocks. An unlock happens before the next lock.
 
-	Every operation takes a read-only `^` receiver, so a `Mutex` works in
-	file-scope storage and behind a `Shared(T)`. It is move-only.
+	Its zero value is unlocked and holds `T`'s zero. Every operation takes a
+	read-only `^` receiver, so a `Mutex` works in file-scope storage and behind
+	a `Shared(T)`. It is move-only.
 */
 Mutex :: struct($T: type) {
 	/*

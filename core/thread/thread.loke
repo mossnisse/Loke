@@ -349,8 +349,7 @@ spawn_with :: proc(
 
 @(private)
 spawn_plain :: proc(@(cross_thread) entry: proc()) -> Thread {
-	plain := entry;
-	return spawn_with(run_plain, move(plain));
+	return spawn_with(run_plain, entry.clone());
 }
 
 @(private)
@@ -413,10 +412,7 @@ impl Task_Scope {
 		}
 		// `reserve` takes its capacity exactly, so the list doubles here rather
 		// than move for every thread.
-		if (self.threads.len() == self.threads.cap()) {
-			wanted := self.threads.cap() * 2 + 8;
-			self.threads.reserve(wanted);
-		}
+		if (self.threads.len() == self.threads.cap()) { self.threads.reserve(self.threads.cap() * 2 + 8); }
 		handle := start_thread(thread_main, frame);
 		if (handle == 0) {
 			panic("thread creation failed");
@@ -440,8 +436,9 @@ impl Task_Scope {
 	thread holds it and answers a guard; the guard reaches the value, and
 	dropping it unlocks. An unlock happens before the next lock.
 
-	Every operation takes a read-only `^` receiver, so a `Mutex` works in
-	file-scope storage and behind a `Shared(T)`. It is move-only.
+	Its zero value is unlocked and holds `T`'s zero. Every operation takes a
+	read-only `^` receiver, so a `Mutex` works in file-scope storage and behind
+	a `Shared(T)`. It is move-only.
 */
 // As `sync.Atomic`'s do. Move-only because the lock word is an `Atomic`.
 Mutex :: struct($T: type) {

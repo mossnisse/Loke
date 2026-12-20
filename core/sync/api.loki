@@ -20,8 +20,8 @@ Memory_Order :: enum { Relaxed, Acquire, Release, Acquire_Release, Sequentially_
 
 /*
 	The atomic types are `bool`, the integer and rune types, an enum over a
-	supported integer, and any pointer. The arithmetic operations are integers
-	only.
+	supported integer, any pointer, and an `Option(^T)`, which is how a pointer
+	starts empty. The arithmetic operations are integers only.
 
 	The zero value is `T`'s zero, and nothing has to run before it is usable.
 
@@ -45,62 +45,48 @@ Atomic :: struct($T: type) {
 }
 
 impl Atomic($T) {
-	load :: proc(self: ^, $order: Memory_Order = Memory_Order.Sequentially_Consistent) -> T ---;
+	// The value. `order` is `.Relaxed`, `.Acquire`, or `.Sequentially_Consistent`.
+	load :: proc(self: ^, $order: Memory_Order = .Sequentially_Consistent) -> T ---;
 
-	store :: proc(
-		self: ^, @(escape=stored) value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) ---;
+	// Writes `value`. `order` is `.Relaxed`, `.Release`, or `.Sequentially_Consistent`.
+	store :: proc(self: ^, @(escape=stored) value: T, $order: Memory_Order = .Sequentially_Consistent) ---;
 
-	// The previous value.
-	exchange :: proc(
-		self: ^, @(escape=stored) value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T ---;
+	// Writes `value` and answers the previous value.
+	exchange :: proc(self: ^, @(escape=stored) value: T, $order: Memory_Order = .Sequentially_Consistent) -> T ---;
 
 	/*
 		Writes `desired` if the value is `expected`. `swapped` says whether the
 		write happened, and `observed` is what was there — the value replaced when
-		it swapped, and the value that stopped it when it did not.
+		it swapped, and the value that stopped it when it did not. `failure` is
+		an ordering a load accepts.
 	*/
 	compare_exchange :: proc(
 		self: ^, expected: T, @(escape=stored) desired: T,
-		$success: Memory_Order = Memory_Order.Sequentially_Consistent,
-		$failure: Memory_Order = Memory_Order.Sequentially_Consistent,
+		$success: Memory_Order = .Sequentially_Consistent,
+		$failure: Memory_Order = .Sequentially_Consistent,
 	) -> (observed: T, swapped: bool) ---;
 
-	// The five read-modify-writes, each answering the *previous* value.
-	add :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T ---;
+	// Adds `value`, wrapping, and answers the previous value. Integers only.
+	add :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T ---;
 
-	sub :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T ---;
+	// Subtracts `value`, wrapping, and answers the previous value. Integers only.
+	sub :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T ---;
 
-	bit_and :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T ---;
+	// Keeps the bits also set in `value`, and answers the previous value. Integers only.
+	bit_and :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T ---;
 
-	bit_or :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T ---;
+	// Sets the bits set in `value`, and answers the previous value. Integers only.
+	bit_or :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T ---;
 
-	bit_xor :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T ---;
+	// Flips the bits set in `value`, and answers the previous value. Integers only.
+	bit_xor :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T ---;
 }
 
 /*
 	A standalone barrier. `.Relaxed` orders nothing and is rejected: a fence that
 	does nothing is a mistake, not a no-op.
 */
-fence :: proc($order: Memory_Order = Memory_Order.Sequentially_Consistent) ---;
+fence :: proc($order: Memory_Order = .Sequentially_Consistent) ---;
 
 /*
 	The way to guard lazy setup: file-scope and `static` storage are initialized
@@ -127,7 +113,7 @@ impl Once {
 		An action must not reach its own `once`: a re-entrant `do` waits for itself
 		and never returns, and nothing reports it.
 	*/
-	do :: proc(self: ^Once, action: proc()) ---;
+	do :: proc(self: ^, action: proc()) ---;
 
 	/*
 		Has the action completed? A `false` may be stale the moment it is read;

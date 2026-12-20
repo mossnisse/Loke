@@ -14,7 +14,7 @@
 // - `power-of-two mask`: 1024 slots indexed by masking, not the end-of-array
 //   comparison; still one spare slot;
 // - `16-byte slots`: each slot an item and a `live` count both sides write, as
-//   the library's `Ring_Slot(int)` is.
+//   the library's slots were before they became `Uninit(T)`.
 package main;
 
 import "core:fmt";
@@ -51,7 +51,7 @@ next :: proc(size: uint, mask: uint, index: uint, $MASK: bool) -> uint {
 	return 0 if after == size else after;
 }
 
-// A slot as the library's `Ring_Slot(int)` is: the item and a `live` count.
+// A slot as the library's once was: the item and a `live` count.
 Pair :: struct { item: int, live: int }
 
 slot :: proc(ring: ^Bench($G), index: uint) -> ^mut int {

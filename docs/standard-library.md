@@ -766,8 +766,11 @@ Sender(T).fork(self: ^) -> Sender(T)
 Receiver(T).fork(self: ^) -> Receiver(T)
 Sender(T).send(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T))
 Sender(T).try_send(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T))
+Sender(T).send_urgent(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T))
+Sender(T).try_send_urgent(self: ^, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T))
 Receiver(T).receive(self: ^) -> Option(T)
 Receiver(T).try_receive(self: ^) -> Received(T)
+Receiver(T).iter(self: ^) -> Receiver_Iterator(T)
 Ring(T).init(capacity: int) -> Ring(T)
 Ring(T).split(self: ^) -> (sender: Ring_Sender(T), receiver: Ring_Receiver(T))
 Ring_Sender(T).try_send(self: inout, @(cross_thread, escape=static) value: move T) -> Status(Unsent(T))
@@ -1132,12 +1135,11 @@ which adopts C++20's.
 
 ```text
 @(move_only) Ring(T) :: struct               // no zero value; cannot move while split
-    slots:         [dynamic]Uninit(T)     // `size` slots; only queued ones hold an item
-    size:          uint                   // requested capacity + 1; immutable after init
+    slots:         [dynamic]Uninit(T)     // capacity + 1 slots; only queued ones hold an item
     pad_metadata:  [CACHE_LINE_BYTES]u8
-    tail:          sync.Atomic(uint)      // next write index; stored by the sender only
+    tail:          sync.Atomic(int)       // next write index; stored by the sender only
     pad_tail:      [CACHE_LINE_BYTES]u8
-    head:          sync.Atomic(uint)      // next read index; stored by the receiver only
+    head:          sync.Atomic(int)       // next read index; stored by the receiver only
     pad_head:      [CACHE_LINE_BYTES]u8
     sender_gone:   sync.Atomic(bool)
     receiver_gone: sync.Atomic(bool)
@@ -1145,9 +1147,9 @@ which adopts C++20's.
     pad_flags:     [CACHE_LINE_BYTES]u8
 
 @(wakes_on_drop)
-@(move_only) Ring_Sender(T)   :: struct { ring: ^Ring(T), tail: uint, head_seen: uint }
+@(move_only) Ring_Sender(T)   :: struct { ring: ^Ring(T), tail: int, head_seen: int }
 @(wakes_on_drop)
-@(move_only) Ring_Receiver(T) :: struct { ring: ^Ring(T), head: uint, tail_seen: uint }
+@(move_only) Ring_Receiver(T) :: struct { ring: ^Ring(T), head: int, tail_seen: int }
 ```
 
 A slot is an [`Uninit(T)`](design.md#uninitialized-capacity), so no slot needs
@@ -1162,7 +1164,8 @@ metadata or allocations. In particular, `receiver_gone` must not share
 `head`'s line: every send reads the flag. Endpoint-local indices must also be
 placed so different tasks do not write the same cache line in measurements.
 
-An index is a `uint` in `[0, size)`, directly naming a slot. `next(p)` is:
+Below, `size` is `slots.len()`. An index is an `int` in `[0, size)`, as an
+index into a dynamic array is, directly naming a slot. `next(p)` is:
 
 ```text
 n := p + 1
@@ -1173,7 +1176,7 @@ There is always one spare slot: empty is `head == tail`, full is
 `next(tail) == head`, and usable capacity is `size - 1`. Both indices start
 at zero. Incrementing a valid index produces at most `size`, which fits
 the type; neither subtraction nor machine-word overflow is needed. Ordinary
-unsigned arithmetic in Loke is checked, as
+integer arithmetic in Loke is checked, as
 [Integer overflow](design.md#integer-overflow) specifies.
 
 - **`init(capacity)`** panics unless capacity is positive and both
@@ -1291,7 +1294,7 @@ Why each requirement holds:
 **Progress.** In the abstract algorithm neither operation loops: `try_send` makes
 at most three atomic loads and one atomic store, and `try_receive` at most
 three loads and one store. Calling the implementation wait-free requires
-bounded native loads/stores for `Atomic(uint)` and `Atomic(bool)` on the
+bounded native loads/stores for `Atomic(int)` and `Atomic(bool)` on the
 intended target, without lock, retry-loop, or system-call fallbacks. Atomic
 ordering alone does not establish this; verify the lowering before claiming
 it. With that requirement met, neither queue operation locks, allocates, or

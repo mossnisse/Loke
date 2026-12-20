@@ -1,0 +1,9 @@
+// standard-library "Rings": a capacity too large to allocate panics. The largest
+// `int` has no room for the spare slot, and the checked addition says so.
+package main;
+
+import "core:thread";
+
+main :: proc() {
+	ring := thread.Ring(int).init(0x7FFF_FFFF_FFFF_FFFF);
+}

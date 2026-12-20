@@ -43,8 +43,8 @@ Memory_Order :: enum { Relaxed, Acquire, Release, Acquire_Release, Sequentially_
 
 /**
 	The atomic types are `bool`, the integer and rune types, an enum over a
-	supported integer, and any pointer. The arithmetic operations are integers
-	only.
+	supported integer, any pointer, and an `Option(^T)`, which is how a pointer
+	starts empty. The arithmetic operations are integers only.
 
 	The zero value is `T`'s zero, and nothing has to run before it is usable.
 
@@ -66,7 +66,7 @@ Memory_Order :: enum { Relaxed, Acquire, Release, Acquire_Release, Sequentially_
 		owner nothing borrows, or through `^mut`, `[]mut`, or `inout`, never
 		through a read-only `^`, where an atomic operation may be writing it.
 	*/
-	@(public, synchronized) value: T,
+	@(synchronized) value: T,
 }
 
 // Every operation takes a read-only `^` receiver, writes included: no atomic
@@ -75,34 +75,31 @@ Memory_Order :: enum { Relaxed, Acquire, Release, Acquire_Release, Sequentially_
 // updates. A copy of the receiver would be a non-atomic read, so even `load`
 // borrows rather than taking a plain `self`.
 impl Atomic($T) {
-	load :: proc(self: ^, $order: Memory_Order = Memory_Order.Sequentially_Consistent) -> T {
+	/// The value. `order` is `.Relaxed`, `.Acquire`, or `.Sequentially_Consistent`.
+	load :: proc(self: ^, $order: Memory_Order = .Sequentially_Consistent) -> T {
 		return atomic_load(&self.value, order);
 	}
 
-	store :: proc(
-		self: ^, @(escape=stored) value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) {
+	/// Writes `value`. `order` is `.Relaxed`, `.Release`, or `.Sequentially_Consistent`.
+	store :: proc(self: ^, @(escape=stored) value: T, $order: Memory_Order = .Sequentially_Consistent) {
 		atomic_store(&self.value, value, order);
 	}
 
-	/// The previous value.
-	exchange :: proc(
-		self: ^, @(escape=stored) value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T {
+	/// Writes `value` and answers the previous value.
+	exchange :: proc(self: ^, @(escape=stored) value: T, $order: Memory_Order = .Sequentially_Consistent) -> T {
 		return atomic_exchange(&self.value, value, order);
 	}
 
 	/**
 		Writes `desired` if the value is `expected`. `swapped` says whether the
 		write happened, and `observed` is what was there — the value replaced when
-		it swapped, and the value that stopped it when it did not.
+		it swapped, and the value that stopped it when it did not. `failure` is
+		an ordering a load accepts.
 	*/
 	compare_exchange :: proc(
 		self: ^, expected: T, @(escape=stored) desired: T,
-		$success: Memory_Order = Memory_Order.Sequentially_Consistent,
-		$failure: Memory_Order = Memory_Order.Sequentially_Consistent,
+		$success: Memory_Order = .Sequentially_Consistent,
+		$failure: Memory_Order = .Sequentially_Consistent,
 	) -> (observed: T, swapped: bool) {
 		switch (atomic_compare_exchange(&self.value, expected, desired, success, failure)) {
 		case .some(found): return {observed = found, swapped = false};
@@ -110,39 +107,28 @@ impl Atomic($T) {
 		}
 	}
 
-	/// The five read-modify-writes, each answering the *previous* value.
-	add :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T {
+	/// Adds `value`, wrapping, and answers the previous value. Integers only.
+	add :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T {
 		return atomic_add(&self.value, value, order);
 	}
 
-	sub :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T {
+	/// Subtracts `value`, wrapping, and answers the previous value. Integers only.
+	sub :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T {
 		return atomic_sub(&self.value, value, order);
 	}
 
-	bit_and :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T {
+	/// Keeps the bits also set in `value`, and answers the previous value. Integers only.
+	bit_and :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T {
 		return atomic_and(&self.value, value, order);
 	}
 
-	bit_or :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T {
+	/// Sets the bits set in `value`, and answers the previous value. Integers only.
+	bit_or :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T {
 		return atomic_or(&self.value, value, order);
 	}
 
-	bit_xor :: proc(
-		self: ^, value: T,
-		$order: Memory_Order = Memory_Order.Sequentially_Consistent,
-	) -> T {
+	/// Flips the bits set in `value`, and answers the previous value. Integers only.
+	bit_xor :: proc(self: ^, value: T, $order: Memory_Order = .Sequentially_Consistent) -> T {
 		return atomic_xor(&self.value, value, order);
 	}
 }
@@ -151,7 +137,7 @@ impl Atomic($T) {
 	A standalone barrier. `.Relaxed` orders nothing and is rejected: a fence that
 	does nothing is a mistake, not a no-op.
 */
-fence :: proc($order: Memory_Order = Memory_Order.Sequentially_Consistent) {
+fence :: proc($order: Memory_Order = .Sequentially_Consistent) {
 	atomic_fence(order);
 }
 
@@ -199,7 +185,7 @@ impl Once {
 	// The thread running the action is the one `claim` waits for. Detecting
 	// re-entry needs a thread identity, which the library does not expose, so it
 	// is a rule rather than a diagnostic.
-	do :: proc(self: ^Once, action: proc()) {
+	do :: proc(self: ^, action: proc()) {
 		if (self.claim()) { self.fire(action); }
 	}
 
@@ -218,7 +204,7 @@ impl Once {
 		only `true` is a durable answer.
 	*/
 	is_done :: proc(self: ^) -> bool {
-		return self.state.load(Memory_Order.Acquire) == .Done;
+		return self.state.load(.Acquire) == .Done;
 	}
 
 	// Whether this caller won the right to run the action, which it must then
@@ -226,15 +212,13 @@ impl Once {
 	// panics if the winner panicked.
 	@(private)
 	claim :: proc(self: ^) -> bool {
-		state := self.state.load(Memory_Order.Acquire);
+		state := self.state.load(.Acquire);
 		if (state == .Done) { return false; }
 		if (state == .Idle) {
 			// The intrinsic answers what stopped the swap, and nothing when it
 			// swapped: this caller runs the action.
-			state = atomic_compare_exchange(
-				&self.state.value, Once_State.Idle, Once_State.Running,
-				Memory_Order.Acquire, Memory_Order.Acquire,
-			) or_else return true;
+			state = atomic_compare_exchange(&self.state.value, .Idle, .Running, .Acquire, .Acquire)
+				or_else return true;
 		}
 		// Another thread is running it. A short spin catches an action that is
 		// about to finish, and after it the thread parks until `settle` wakes
@@ -242,7 +226,7 @@ impl Once {
 		// from the loop is an acquire load, whether it spun, woke, or woke
 		// spuriously or for another `Once`.
 		spins := 0;
-		for (; state == .Running || state == .Parked; state = self.state.load(Memory_Order.Acquire)) {
+		for (; state == .Running || state == .Parked; state = self.state.load(.Acquire)) {
 			if (spins < ONCE_SPINS) {
 				spins += 1;
 			} else {
@@ -260,7 +244,7 @@ impl Once {
 	@(private)
 	settle :: proc(self: ^, finished: bool) {
 		settled := Once_State.Done if finished else Once_State.Poisoned;
-		if (self.state.exchange(settled, Memory_Order.Release) == .Parked) { wake_parked(&self.state); }
+		if (self.state.exchange(settled, .Release) == .Parked) { wake_parked(&self.state); }
 	}
 }
 
@@ -269,6 +253,16 @@ impl Once {
 // to watch than to sleep through.
 @(private)
 ONCE_SPINS :: 100;
+
+// Marks the state `Parked`, so `settle` knows to wake, and sleeps while it stays
+// so. A state `settle` changed first stops the mark, and there is nothing to
+// sleep for. Each system sleeps its own way in `sleep_while_parked`, where a
+// spurious wakeup only checks again.
+@(private)
+park :: proc(state: ^Atomic(Once_State)) {
+	observed, marked := state.compare_exchange(.Running, .Parked, .Acquire, .Acquire);
+	if (marked || observed == .Parked) { sleep_while_parked(state); }
+}
 
 when (LOKE_OS == .Windows) {
 
@@ -300,20 +294,14 @@ foreign kernel32 {
 @(private) wait_lock: static Atomic(uintptr) = {};
 @(private) wait_wake: static Atomic(uintptr) = {};
 
-// Marks the state `Parked`, so `settle` knows to wake, and sleeps while it stays
-// so. The check and the sleep both happen under the lock, and the sleep
-// releases it atomically, so a wake between them is impossible: `wake_parked`
-// waits for the lock until this thread is asleep. Nothing here can panic, so
-// the lock is always released by this thread, which took it. A spurious wakeup
-// only checks again.
+// The check and the sleep both happen under the lock, and the sleep releases
+// it atomically, so a wake between them is impossible: `wake_parked` waits for
+// the lock until this thread is asleep. Nothing here can panic, so the lock is
+// always released by this thread, which took it.
 @(private)
-park :: proc(state: ^Atomic(Once_State)) {
-	observed, marked := state.compare_exchange(
-		Once_State.Running, Once_State.Parked, Memory_Order.Acquire, Memory_Order.Acquire,
-	);
-	if (!marked && observed != .Parked) { return; }
+sleep_while_parked :: proc(state: ^Atomic(Once_State)) {
 	rt_lock(rawptr(&wait_lock.value));
-	for (state.load(Memory_Order.Acquire) == .Parked) {
+	for (state.load(.Acquire) == .Parked) {
 		_ = rt_sleep(rawptr(&wait_wake.value), rawptr(&wait_lock.value), INFINITE, 0);
 	}
 	rt_unlock(rawptr(&wait_lock.value));
@@ -345,18 +333,12 @@ foreign libc {
 @(private) FUTEX_WAIT_PRIVATE :: 128;
 @(private) FUTEX_WAKE_PRIVATE :: 129;
 
-// Marks the state `Parked`, so `settle` knows to wake, and sleeps while it stays
-// so. The kernel compares the word with `Parked` as it queues the thread, so a
+// The kernel compares the word with `Parked` as it queues the thread, so a
 // `settle` that changed it first is seen and the call returns at once; one that
-// changes it after wakes the queued thread. A spurious wakeup or a signal only
-// checks again.
+// changes it after wakes the queued thread.
 @(private)
-park :: proc(state: ^Atomic(Once_State)) {
-	observed, marked := state.compare_exchange(
-		Once_State.Running, Once_State.Parked, Memory_Order.Acquire, Memory_Order.Acquire,
-	);
-	if (!marked && observed != .Parked) { return; }
-	for (state.load(Memory_Order.Acquire) == .Parked) {
+sleep_while_parked :: proc(state: ^Atomic(Once_State)) {
+	for (state.load(.Acquire) == .Parked) {
 		_ = rt_syscall(SYS_FUTEX, rawptr(&state.value), FUTEX_WAIT_PRIVATE, int(Once_State.Parked), rawptr(nil));
 	}
 }
