@@ -3996,6 +3996,7 @@ A name must be non-empty and contain neither `=` nor U+0000. All three
 environment operations reject such names as `Invalid_Data`, with operation
 `Environment` and native code zero, before consulting the platform.
 A value or path passed in containing U+0000 is invalid data as well.
+`working_directory` and `executable_path` answer absolute paths.
 `set_working_directory` given an existing file returns `Invalid_Path`,
 preserving the native error number. In Windows process and
 filesystem calls, path errors 123, 161, 206, and 267 all have that code; on

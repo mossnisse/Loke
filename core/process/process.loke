@@ -270,7 +270,7 @@ find_program :: proc(program: string_view) -> Result(string, io.Error) {
 		if (directory.len() == 0) { continue; }
 		candidate.clear();
 		candidate.try_append(directory) or_return oom;
-		if (!is_separator(directory.bytes()[directory.len() - 1])) {
+		if (!path.is_separator(directory.bytes()[directory.len() - 1])) {
 			candidate.try_append(SEPARATOR) or_return oom;
 		}
 		candidate.try_append(program) or_return oom;
@@ -287,14 +287,9 @@ find_program :: proc(program: string_view) -> Result(string, io.Error) {
 @(private)
 has_separator :: proc(text: string_view) -> bool {
 	foreach (byte in text.bytes()) {
-		if (is_separator(byte)) { return true; }
+		if (path.is_separator(byte)) { return true; }
 	}
 	return false;
-}
-
-@(private)
-is_separator :: proc(byte: u8) -> bool {
-	return strings.index_byte(SEPARATORS, byte) != .none;
 }
 
 // The ends the child gets, and the ends the parent keeps, for each of its three
@@ -335,10 +330,8 @@ close_all :: proc(handles: Handles) {
 
 when (LOKE_OS == .Windows) {
 
-// The separators that make a program a path, and the one joining a `PATH` entry
-// to a name; what separates and may quote those entries; and what a name may be
-// missing.
-@(private) SEPARATORS :: "\\/";
+// What joins a `PATH` entry to a name; what separates and may quote those
+// entries; and what a name may be missing.
 @(private) SEPARATOR :: "\\";
 @(private) LIST_SEPARATOR :: ";";
 @(private) PATH_QUOTES :: "\"";
@@ -750,7 +743,6 @@ from_last_error :: proc(operation: io.Operation) -> io.Error {
 
 } else {
 
-@(private) SEPARATORS :: "/";
 @(private) SEPARATOR :: "/";
 @(private) LIST_SEPARATOR :: ":";
 @(private) PATH_QUOTES :: "";

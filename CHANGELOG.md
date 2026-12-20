@@ -164,6 +164,38 @@ checklist.
   were read-only. The first is `L0724` and the others `L0729`, as they are when the map or array
   itself is passed. A read-only view only borrows what it is over, so moving the view does not
   help. Upgrade by moving the container into the task, or by passing the mutable borrow itself.
+- `core:time`'s `Time`, `Date`, `Time_Of_Day`, and `Date_Time` declare `<` alone
+  ([The calendar](docs/standard-library.md#the-calendar)). `<=`, `>`, and `>=` on them are the
+  [fallback](docs/design.md#operator-declarations) to `<` and answer as before, but the
+  procedures `less_equal`, `greater`, and `greater_equal` are gone from the four types, so
+  `time.Date.less_equal(a, b)` is `L0408`. Upgrade by writing the operator, `a <= b`, or
+  `!time.Date.less(b, a)` where a procedure value is needed.
+- `linalg.Vector2`, `Vector3`, `Vector4`, and `Matrix`, and `math.Complex` and `math.Quaternion`,
+  no longer declare an `equal` operator ([`core:math/linalg`](docs/standard-library.md#coremathlinalg)).
+  `a == b` and `a != b` are unchanged: they are the
+  [structural equality](docs/design.md#comparison-operators) every record has, the same components
+  in the same order by the element's `==`, a NaN component unequal to itself. The operator called
+  by name, `linalg.Vector3(f32).equal(a, b)`, is `L0408`. Upgrade by writing `a == b`.
+- `Small_Array`, `Deque`, and `Enum_Array` print a string or rune element quoted, as an array
+  does ([Printed forms](docs/standard-library.md#printed-forms)): `["ada", "grace"]`, from
+  `[ada, grace]`, so `["a, b"]` and `["a", "b"]` print apart. Every `core:container` type hands
+  its `fmt.Options` on to its elements, where they were dropped: a hexadecimal option now prints
+  an index set as `{A, FF}`. Upgrade by updating output that was compared as text.
+
+### Added
+
+- `io.read_to_end_into(reader, inout collected, limit)` appends the rest of a stream to a caller's
+  array, reading straight into the capacity it has
+  ([Shared I/O contract](docs/standard-library.md#shared-io-contract)). `limit` bounds the bytes
+  added, and a failure leaves the array as it was.
+- `path.is_separator(value: u8)` answers whether a byte separates path components: `\` and `/`
+  on Windows, `/` on Linux ([`core:path`](docs/standard-library.md#corepath)).
+- `fmt.element_to(w, options, &value)` prints one value as an array prints an element, a string
+  or rune quoted, for a `format` method that writes its elements itself
+  ([Printed forms](docs/standard-library.md#printed-forms)).
+- `Index_Set(N)` declares `|=`, `&=`, `&~=`, and `~=`, which write the left set in place
+  ([index sets](docs/standard-library.md#corecontainer-index-sets)): `a |= b` on 65,536 bits
+  takes 0.32 us at `-opt=speed`, from 0.98 us for `a = a | b`.
 
 ### Changed
 
@@ -192,6 +224,77 @@ checklist.
   whatever the size: a 2 x 2 `multiply_into` takes 14 ns, from 1,418 ns, and a 16 x 16 one
   687 ns, from 2,061 ns. Results are bit for bit the same. Cholesky factorization sheds the
   same cost for an 8 KB block.
+
+- [`fs.read_bytes` and `read_text`](docs/standard-library.md#whole-file-convenience) size their
+  result from the file, where they read 4 KiB at a time and copied every byte twice: 128 MiB
+  takes 46 to 61 ms, from 166 to 190 ms, and a file over the limit is refused unread. A file under
+  4 KiB costs one more system call. `io.read_to_end` reads a large input in growing windows: a
+  64 MiB file takes 55 ms, from 105 ms. `fs.read_directory` on Windows no longer asks for 8.3
+  names: 19,120 entries take 19 ms, from 38 ms.
+- The standard logger of [`core:log`](docs/standard-library.md#corelog) hands a line of up to 512
+  bytes, the newline included, to the error stream in one write, where the level, the message,
+  and the newline were three: another writer to the stream no longer lands inside such a line,
+  and 50,000 records of 43 bytes take 0.17 s at `-opt=speed`, from 0.47 s. A longer line is
+  still three writes.
+- `strings.trim` reads only the ends it trims, where it searched the cutset for every rune of the
+  text: trimming a 1.3 MB text twenty times takes under a microsecond at `-opt=speed`, from over
+  100 ms. `strings.index`, and `count`, `replace`, `cut`, `split`, and `contains` through it,
+  compare the needle only where its first byte occurs: twenty counts of `", "` in 1.24 MB take
+  3.5 ms, from 20 ms.
+- `strconv.parse_f64` takes 173 ns at the default optimization level, from about 260 ns;
+  `-opt=speed` is unchanged. `core:strconv` imports `core:math` in place of `core:unsafe`.
+- `random.fill` stores a draw for each eight bytes, where it stored a byte for each step: filling
+  16 MiB from a `Xoshiro256` takes 2.8 ms at `-opt=speed`, from 7.1 ms, with the same bytes
+  ([Reproducibility](docs/standard-library.md#reproducibility)).
+- `random.choose`, `slice.min`, and `slice.max` no longer put the copy-cost warning `L0507` in
+  the build of a caller whose element type has a copy hook; the one copy they return is
+  unchanged.
+- [`core:math/geometry`](docs/standard-library.md#coremathgeometry) polygon tests take an exact
+  side only where one is needed: `winding_number` takes 1.9 ns an edge, from 7.2, `is_convex`
+  5.1 ns a vertex, from 12.9, and `is_simple` 2.5 ns a pair of edges, from 24.3. `intersects` of
+  two segments rejects on their bounds first: 3.3 to 5.8 ns for random pairs, from 11.4 to 16.8,
+  and 9.3 from 7.2 for a pair that crosses. Results for finite coordinates are the same. A NaN or
+  an infinite coordinate, whose sides mean nothing, may answer differently, and two segments of
+  integers whose bounds are apart no longer panic for a determinant that would overflow.
+- The exact paths of the geometry predicates no longer clear their working storage: a degenerate
+  `insphere` takes 1.8 us, from 3.9, and `incircle` 0.67, from 0.80. `insphere`'s exact path
+  uses about 100 KB of stack, from 120 KB. A sphere or circle `cast` takes 16.8 ns for `f32`,
+  from 18.3.
+- A `linalg` vector or matrix of integers, and a `math.Complex` or `math.Quaternion` of them, keys
+  a map: `map[linalg.Vector2(int)]int` was `L0586`, as was a map keyed by a record holding one,
+  such as `geometry.Aabb2(int)`. One of floats is still not a key, as a float is not.
+- `Matrix.solve`, `inverse`, and `determinant` above 4 x 4 divide for each elimination factor
+  once, where `solve` did twice. At `-opt=speed` a 4 x 4 `f64` `inverse` takes 76 ns, from 92 ns,
+  and a 5 x 5 `determinant` 26 ns, from 57 ns. Results are bit for bit the same.
+- `thread.Channel` wraps its slot index with a comparison, not a division: an uncontended send
+  plus receive takes 38 ns at `-opt=speed`, from 46 ns. On Linux, a wake of a channel, monitor,
+  or pool condition that no thread sleeps on makes no system call, where each send, receive,
+  pool submit, and changed monitor guard made one.
+- `json.Writer` carries its `io.Writer(W)` bound on the struct
+  ([Writing](docs/standard-library.md#writing)), so `json.Writer(X)` over a type that is not a
+  writer is `L0444` where it is named, where it could be named and never used.
+- The interface files of `core:os`, `core:term`, and `core:fs` declare the process-state
+  procedures, `term.Raw_Mode`, and `fs.Directory_Reader` once, with one doc comment each, where
+  each had a copy for either platform inside a `when`. `thread.spawn` has a doc comment, and
+  `simd.reduce_add`'s says that a sum or product of any integer lanes panics on overflow, not of
+  signed ones alone.
+- Formatting a `Deque` asks `fmt` for each element as an array would, so one of 1,000 integers
+  takes 60 us at `-opt=speed`, from 48 us.
+- A [`core:math/dense`](docs/standard-library.md#coremathdense) product of `f32` or `f64` into
+  fewer than 4 columns, a matrix times a vector among them, goes down the matrix's columns:
+  `A x` at 2048 takes 3.0 ms, from 10.8 ms. `fill`, `copy_from`, `scale_by`, `add_scaled`, `add`,
+  `subtract`, and `scale` follow row-major storage: on a 4096 x 4096 row-major view `fill` takes
+  13 ms, from 189 ms, and `add_into` 29 ms, from 498 ms.
+- A `core:math/dense` triangular solve against a large transposed or adjoint triangle reads along
+  its rows: one right-hand side at 4096 takes 10.5 ms, from 84 ms, and `Cholesky.solve_into` at
+  2048 3.4 ms, from 9.9 ms. `Lu.solve_into` of four or more right-hand sides, and `inverse`, are
+  blocked for `f32` and `f64` above 128 columns: `inverse` at 1024 takes 241 ms, from 488 ms.
+  `symmetric_eigen` at 768 takes 425 ms, from 515 ms. Results are bit for bit the same.
+- [`core:math/repro`](docs/standard-library.md#coremathrepro)'s `sin`, `cos`, and `tan` of an
+  argument at or above 2^20 pi/2 take 59, 59, and 69 ns, from 135, 135, and 148, and `sin_f32`
+  and `tan_f32` 79 and 92, from 182 and 204: the reduction read its fixed-point fraction one bit
+  at a time. `tan` takes 44 ns, from 49, and 30, from 38.5, inside [-pi/4, pi/4]; `pow` with a
+  positive base 47, from 51, and `pow_f32` 35.5, from 38.5. Every result is the same.
 
 ### Fixed
 
