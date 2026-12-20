@@ -160,15 +160,22 @@ adjoint_views :: proc() {
 	twice := dense.scale(copy.view(), cx(2.0, 0.0));
 	check("element-wise operations read an adjoint", dense.equal(sum.view(), twice.view()));
 
-	// A lower-triangular L, solved against through L^H, an upper triangle.
-	l := complex_matrix(f64, 4, 4, 4);
-	foreach (i in 0 ..< 4) { l[i, i] = l[i, i] + cx(3.0, 0.0); }
+	// A lower-triangular L, solved against through L^H, an upper triangle,
+	// and back through the adjoint of a copy of that, a lower one: each along
+	// the rows of what it reads, which a triangle of this size is taken by,
+	// against a solve down the columns of a copy. L is small off the
+	// diagonal, so that no solution grows.
+	l := dense.scale(complex_matrix(f64, 200, 200, 4).view(), cx(1.0/200.0, 0.0));
+	foreach (i in 0 ..< 200) { l[i, i] = l[i, i] + cx(3.0, 0.0); }
 	upper := dense.Matrix(C).from_view(l.view().adjoint());
-	x := complex_matrix(f64, 4, 2, 5);
+	x := complex_matrix(f64, 200, 2, 5);
 	y := dense.Matrix(C).from_view(x.view());
 	through := dense.solve_upper_into(l.view().adjoint(), x.view_mut(), false);
 	copied := dense.solve_upper_into(upper.view(), y.view_mut(), false);
 	check("a triangular solve reads an adjoint", through == .ok && copied == .ok && dense.equal(x.view(), y.view()));
+	through = dense.solve_lower_into(upper.view().adjoint(), x.view_mut(), true);
+	copied = dense.solve_lower_into(l.view(), y.view_mut(), true);
+	check("a lower one too, with a unit diagonal", through == .ok && copied == .ok && dense.equal(x.view(), y.view()));
 
 	u := complex_matrix(f64, 6, 1, 6);
 	w := complex_matrix(f64, 6, 1, 7);

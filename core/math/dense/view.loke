@@ -89,6 +89,18 @@ scalar_conjugate_if :: proc(value: $T, conjugated: bool) -> T where linalg.Scala
 	return value;
 }
 
+// A view's side in the choice of an element-wise loop's order: 1 where its
+// rows are the contiguous runs, as a row-major matrix's are, -1 where its
+// columns are, and 0 where the strides are equal. The loops go down columns.
+// An operation whose views sum to more than 0 takes the transpose of each
+// instead, which is the same operation on every element, so the walk is
+// along the storage of most of them; a tie stays with the columns.
+@(private)
+stride_weight :: proc(row_stride, column_stride: int) -> int {
+	if (column_stride < row_stride) { return 1; }
+	return -1 if row_stride < column_stride else 0;
+}
+
 // The flag an adjoint gets: `conjugated`, except for a real `T`, whose
 // adjoint is its transpose.
 @(private)
@@ -175,6 +187,8 @@ impl View($T) {
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
 		format_view(self, writer, options);
 	}
+
+	@(private) row_weight :: proc(self) -> int { return stride_weight(self.row_stride, self.column_stride); }
 }
 
 // The methods that make a smaller view take a temporary or `move(view)`
@@ -290,8 +304,15 @@ impl View_Mut($T) {
 		return split(self.data[mut :], k, self.row_count, self.column_count, self.row_stride, self.column_stride, true);
 	}
 
+	@(private) row_weight :: proc(self) -> int { return stride_weight(self.row_stride, self.column_stride); }
+
 	/// Sets every element to `value`.
 	fill :: proc(self, value: T) {
+		if (self.row_weight() > 0) {
+			whole := self;
+			move(whole).transpose().fill(value);
+			return;
+		}
 		out := unsafe.raw_data(self.data);
 		foreach (c in 0 ..< self.column_count) {
 			foreach (r in 0 ..< self.row_count) { out[offset(r, c, self.row_stride, self.column_stride)] = value; }
@@ -301,6 +322,11 @@ impl View_Mut($T) {
 	/// Copies `source`, which must have this view's shape.
 	copy_from :: proc(self, source: View(T)) {
 		check_same_shape(self.row_count, self.column_count, source.row_count, source.column_count, "dense.View_Mut.copy_from");
+		if (self.row_weight() + source.row_weight() > 0) {
+			whole := self;
+			move(whole).transpose().copy_from(source.transpose());
+			return;
+		}
 		out := unsafe.raw_data(self.data);
 		x := unsafe.raw_data(source.data);
 		foreach (c in 0 ..< self.column_count) {
@@ -312,6 +338,11 @@ impl View_Mut($T) {
 
 	/// Multiplies every element by `s`, as `element*s`.
 	scale_by :: proc(self, s: T) {
+		if (self.row_weight() > 0) {
+			whole := self;
+			move(whole).transpose().scale_by(s);
+			return;
+		}
 		out := unsafe.raw_data(self.data);
 		foreach (c in 0 ..< self.column_count) {
 			foreach (r in 0 ..< self.row_count) {
@@ -324,6 +355,11 @@ impl View_Mut($T) {
 	/// Adds `s` times `a`, which must have this view's shape: each element becomes `element + s*a[r, c]`.
 	add_scaled :: proc(self, s: T, a: View(T)) {
 		check_same_shape(self.row_count, self.column_count, a.row_count, a.column_count, "dense.View_Mut.add_scaled");
+		if (self.row_weight() + a.row_weight() > 0) {
+			whole := self;
+			move(whole).transpose().add_scaled(s, a.transpose());
+			return;
+		}
 		out := unsafe.raw_data(self.data);
 		x := unsafe.raw_data(a.data);
 		foreach (c in 0 ..< self.column_count) {

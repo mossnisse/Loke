@@ -1,8 +1,10 @@
 // standard-library.md "`core:math/dense`": each operation in an `_into` form
 // that never allocates and a form that allocates its result, in the
-// floating-point order its documentation gives. The views' extents were checked when they were made, so the loops
-// read and write through raw pointers, column by column of the output and
-// down each column.
+// floating-point order its documentation gives. The views' extents were
+// checked when they were made, so the loops read and write through raw
+// pointers, column by column of the output and down each column; an
+// element-wise one goes along rows where most of its views are row-major
+// (`stride_weight`).
 @(public)
 package dense;
 
@@ -141,6 +143,11 @@ Elementwise :: enum { Add, Subtract }
 elementwise_into :: proc(out: View_Mut($T), a, b: View(T), which: Elementwise, name: string_view) {
 	check_same_shape(out.row_count, out.column_count, a.row_count, a.column_count, name);
 	check_same_shape(a.row_count, a.column_count, b.row_count, b.column_count, name);
+	if (out.row_weight() + a.row_weight() + b.row_weight() > 0) {
+		whole := out;
+		elementwise_into(move(whole).transpose(), a.transpose(), b.transpose(), which, name);
+		return;
+	}
 	o := unsafe.raw_data(out.data);
 	x := unsafe.raw_data(a.data);
 	y := unsafe.raw_data(b.data);
@@ -433,18 +440,46 @@ check_diagonal :: proc(t: View($T)) -> Status(Error) where linalg.Scalar(T) {
 	return .ok;
 }
 
+// The bytes of storage a triangle spans from which the substitution kernels
+// go along its rows where they can: about a second-level cache, measured.
+@(private) ROW_SOLVE_SPAN :: 1 << 19;
+
+// Whether to: the rows of `t` are its contiguous runs, as through a transpose
+// or an adjoint, and its storage is more than a cache holds. A smaller
+// triangle is faster by columns even so, whose updates do not wait on each
+// other as the subtractions of one element do.
+@(private)
+solve_by_rows :: proc(t: View($T)) -> bool {
+	return t.column_stride < t.row_stride && t.row_count*t.row_stride*size_of(T) >= ROW_SOLVE_SPAN;
+}
+
 // The substitution kernels behind every solve, so `Lu`, `Cholesky`, and the
 // triangular solves share one order. Each works down (or up) one column of
 // `b` at a time, subtracting the solved element's multiple from the rest of
-// the column, which updates each element in the documented order.
+// the column, which updates each element in the documented order and reads
+// the triangle a column at a time. By rows (`solve_by_rows`), each element
+// instead takes all its subtractions at once, along its row of the triangle:
+// the same subtractions in the same order.
 @(private)
 lower_solve :: proc(l: View($T), b: View_Mut(T), unit_diagonal: bool) where linalg.Scalar(T) {
 	n := l.row_count;
 	f := unsafe.raw_data(l.data);
 	x := unsafe.raw_data(b.data);
 	flag := l.conjugated;
+	by_rows := solve_by_rows(l);
 	foreach (j in 0 ..< b.column_count) {
 		column := j*%b.column_stride;
+		if (by_rows) {
+			foreach (r in 0 ..< n) {
+				row := r*%l.row_stride;
+				at := r*%b.row_stride +% column;
+				sum := x[at];
+				foreach (c in 0 ..< r) { sum = sum - conjugate_if(f[row +% c*%l.column_stride], flag)*x[c*%b.row_stride +% column]; }
+				if (!unit_diagonal) { sum = sum/conjugate_if(f[row +% r*%l.column_stride], flag); }
+				x[at] = sum;
+			}
+			continue;
+		}
 		foreach (k in 0 ..< n) {
 			at := k*%b.row_stride +% column;
 			if (!unit_diagonal) { x[at] = x[at]/conjugate_if(f[offset(k, k, l.row_stride, l.column_stride)], flag); }
@@ -464,8 +499,20 @@ upper_solve :: proc(u: View($T), b: View_Mut(T), unit_diagonal: bool) where lina
 	f := unsafe.raw_data(u.data);
 	x := unsafe.raw_data(b.data);
 	flag := u.conjugated;
+	by_rows := solve_by_rows(u);
 	foreach (j in 0 ..< b.column_count) {
 		column := j*%b.column_stride;
+		if (by_rows) {
+			for (r := n - 1; r >= 0; r -= 1) {
+				row := r*%u.row_stride;
+				at := r*%b.row_stride +% column;
+				sum := x[at];
+				for (c := n - 1; c > r; c -= 1) { sum = sum - conjugate_if(f[row +% c*%u.column_stride], flag)*x[c*%b.row_stride +% column]; }
+				if (!unit_diagonal) { sum = sum/conjugate_if(f[row +% r*%u.column_stride], flag); }
+				x[at] = sum;
+			}
+			continue;
+		}
 		for (k := n - 1; k >= 0; k -= 1) {
 			at := k*%b.row_stride +% column;
 			if (!unit_diagonal) { x[at] = x[at]/conjugate_if(f[offset(k, k, u.row_stride, u.column_stride)], flag); }

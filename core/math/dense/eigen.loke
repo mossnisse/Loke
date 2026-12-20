@@ -156,11 +156,23 @@ tridiagonalize :: proc(a: View_Mut($T), d, e: []mut $R, tau, work: []mut T) wher
 		// `sytd2` sets it, so `v` reads straight from column `k`; a product
 		// with 1 is exact.
 		x[offset(k + 1, k, rs, cs)] = T(1);
-		foreach (i in k + 1 ..< n) {
-			sum := hermitian_element(x, i, k + 1, rs, cs)*x[offset(k + 1, k, rs, cs)];
-			foreach (j in k + 2 ..< n) { sum = sum + hermitian_element(x, i, j, rs, cs)*x[offset(j, k, rs, cs)]; }
-			work[i] = scale*sum;
+		// `work = scale*(A v)` for the Hermitian `A` whose lower triangle the
+		// block holds, each `work[i]` the sum of `A[i, j]*v[j]` in increasing
+		// `j` from the first product. Column `j` of the triangle gives its
+		// term to each `work[i]` from the diagonal down, and then, as the
+		// conjugates of row `j` right of the diagonal, the rest of `work[j]`'s.
+		foreach (j in k + 1 ..< n) {
+			vj := x[offset(j, k, rs, cs)];
+			if (j == k + 1) {
+				foreach (i in j ..< n) { work[i] = x[offset(i, j, rs, cs)]*vj; }
+			} else {
+				foreach (i in j ..< n) { work[i] = work[i] + x[offset(i, j, rs, cs)]*vj; }
+			}
+			sum := work[j];
+			foreach (i in j + 1 ..< n) { sum = sum + conj(x[offset(i, j, rs, cs)])*x[offset(i, k, rs, cs)]; }
+			work[j] = sum;
 		}
+		foreach (i in k + 1 ..< n) { work[i] = scale*work[i]; }
 		dot := conj(work[k + 1])*x[offset(k + 1, k, rs, cs)];
 		foreach (i in k + 2 ..< n) { dot = dot + conj(work[i])*x[offset(i, k, rs, cs)]; }
 		adjust := -(scale*dot)/two;
@@ -181,15 +193,6 @@ tridiagonalize :: proc(a: View_Mut($T), d, e: []mut $R, tau, work: []mut T) wher
 	}
 	foreach (i in 0 ..< n) { d[i] = x[offset(i, i, rs, cs)].real_part(); }
 	if (n > 0) { e[n - 1] = R(0); }
-}
-
-// Element `(i, j)` of the Hermitian matrix whose lower triangle `x` holds:
-// the element itself on and below the diagonal, and above it the conjugate
-// of `(j, i)`.
-@(private)
-hermitian_element :: proc(x: [^]$T, i, j, rs, cs: int) -> T where linalg.Scalar(T) {
-	if (j <= i) { return x[offset(i, j, rs, cs)]; }
-	return conj(x[offset(j, i, rs, cs)]);
 }
 
 // Implicit QL with Wilkinson shifts on the symmetric tridiagonal matrix with

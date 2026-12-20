@@ -266,6 +266,46 @@ residuals :: proc($T: type, name: string_view, largest: int) {
 	fmt.println("cholesky", name, worst < T(30));
 }
 
+// Through a transpose the triangle's rows are the contiguous runs, and a
+// large one is solved against along them, each element taking its
+// subtractions at once. Whether both solves, with and without a unit
+// diagonal, of several right-hand sides against the transpose of a matrix,
+// read through a view and through a row-major buffer, give the bits of the
+// solves against a copy of it, which go down its columns.
+transposed_solves :: proc($T: type, n: int) -> bool {
+	// Small off the diagonal, so that no solution grows.
+	t := random_matrix(T, n, n, 31);
+	foreach (c in 0 ..< n) {
+		foreach (r in 0 ..< n) { t[r, c] = t[r, c]/T(f64(n)); }
+	}
+	foreach (i in 0 ..< n) { t[i, i] = t[i, i] + T(2); }
+	copy := dense.transpose(t.view());
+	rows := make([dynamic]T, n*n);
+	foreach (c in 0 ..< n) {
+		foreach (r in 0 ..< n) { rows[c*n + r] = t[r, c]; }
+	}
+	buffer := dense.View(T).from_row_major(rows[:], n, n);
+	b := random_matrix(T, n, 3, 32);
+	same := true;
+	foreach (unit in [?]bool{false, true}) {
+		x := b.clone();
+		y := b.clone();
+		z := b.clone();
+		same = same && dense.solve_lower_into(t.view().transpose(), x.view_mut(), unit) == .ok
+			&& dense.solve_lower_into(copy.view(), y.view_mut(), unit) == .ok
+			&& dense.solve_lower_into(buffer, z.view_mut(), unit) == .ok
+			&& dense.equal(x.view(), y.view()) && dense.equal(z.view(), y.view());
+		x.view_mut().copy_from(b.view());
+		y.view_mut().copy_from(b.view());
+		z.view_mut().copy_from(b.view());
+		same = same && dense.solve_upper_into(t.view().transpose(), x.view_mut(), unit) == .ok
+			&& dense.solve_upper_into(copy.view(), y.view_mut(), unit) == .ok
+			&& dense.solve_upper_into(buffer, z.view_mut(), unit) == .ok
+			&& dense.equal(x.view(), y.view()) && dense.equal(z.view(), y.view());
+	}
+	return same;
+}
+
 triangular :: proc() {
 	// Only the triangle is read: the rest, and a unit diagonal, hold NaN.
 	nan := math.F64_NAN;
@@ -285,7 +325,12 @@ triangular :: proc() {
 	// A transposed view is the other triangle.
 	x.view_mut().copy_from(b.view());
 	ok = dense.solve_upper_into(l.view().transpose(), x.view_mut(), false) == .ok;
-	check("a transposed lower triangle is upper", ok);
+	check("a transposed lower triangle is upper", ok && x[2, 0] == 3.375 && x[1, 0] == -0.28125 && x[0, 0] == 2.828125);
+	x.view_mut().copy_from(b.view());
+	ok = dense.solve_lower_into(u.view().transpose(), x.view_mut(), false) == .ok;
+	check("and a transposed upper triangle is lower", ok && x[0, 0] == 1.0 && x[1, 0] == 2.0 && x[2, 0] == 2.75);
+	check("f64 solves through a transpose give the bits of solves against its copy", transposed_solves(f64, 37) && transposed_solves(f64, 384));
+	check("f32 solves through a transpose give the bits of solves against its copy", transposed_solves(f32, 37) && transposed_solves(f32, 384));
 
 	singular := dense.Matrix(f64).from_rows([2][2]f64{{1, 0}, {5, 0}});
 	y := dense.Matrix(f64).filled(2, 1, 3.0);

@@ -4879,11 +4879,18 @@ every operation is computed in the order its documentation gives, with no
 [Floating-point operators](design.md#floating-point-operators) leaves
 unspecified.
 
-Products of `f32` and `f64` with contiguous columns run a `Simd` kernel that
-computes a tile of the output across lanes, each lane one element in its
-documented order, and `lu` and `cholesky` are blocked around it, so a large
+Products of `f32` and `f64` with contiguous columns, into an output that
+holds a tile, 4 columns of 8 rows of `f64` or 16 of `f32`, run a `Simd` kernel
+that computes a tile of the output across lanes, each lane one element in its
+documented order. `lu` and `cholesky` are blocked around it, and so is an
+`Lu`'s solve of four or more right-hand sides, `inverse` among them. A large
 product runs at about half a reference BLAS's speed, which uses `fma`, and
-gives the bits of the plain loop. `multiply`, `multiply_into`,
+gives the bits of the plain loop. An operation that computes each element
+from the elements at its own place, `fill`, `copy_from`, `scale_by`,
+`add_scaled`, `add`, `subtract`, and `scale`, goes along rows where most of
+its views are row-major, and a triangular solve goes along the rows of a
+large triangle read through a transpose or an adjoint, so neither walks
+across the storage, and neither changes a bit. `multiply`, `multiply_into`,
 `multiply_add_into`, `lu`, `lu_in_place`, `cholesky`, and `cholesky_in_place`
 take an optional `pool: Option(^thread.Pool)` ([Pools](#pools)): with one,
 blocks of the output are computed as tasks on its workers, each element in

@@ -3,8 +3,12 @@
 // of every tile and block boundary (rows around 2W, columns around 4 and
 // 64, terms around 256), with `b` in either order and `out` and `a` as
 // blocks of larger matrices, `multiply_into` and `multiply_add_into` through
-// contiguous columns, which take the fast path, are compared bit for bit
-// with the same products written through a row-major `out`, which does not.
+// contiguous columns, which take the fast path where a tile fits or the
+// output has fewer than 8 rows, are compared bit for bit with the same
+// products written through a row-major `out`, which does not, and with the
+// documented sum written out, which holds whichever kernel a shape is given.
+// The blocked LU, Cholesky, and solves are compared the same way with the
+// unblocked ones, which a row-major matrix takes.
 package main;
 
 import "core:fmt";
@@ -56,7 +60,26 @@ long :: proc(m, n: int) -> bool {
 	return false;
 }
 
-// Whether every product of every shape agrees with the scalar kernel's.
+// `start + a * b`, or `a * b` without a `start`, each element's terms added
+// one at a time in increasing `k`, as the product documents its order.
+written_out :: proc(a, b: dense.View($T), start: Option(dense.View(T))) -> dense.Matrix(T) {
+	result := dense.Matrix(T).zeros(a.rows(), b.columns());
+	foreach (j in 0 ..< b.columns()) {
+		foreach (i in 0 ..< a.rows()) {
+			sum := a[i, 0]*b[0, j];
+			switch (start) {
+			case .some(s): sum = s[i, j] + sum;
+			case .none:
+			}
+			foreach (k in 1 ..< a.columns()) { sum = sum + a[i, k]*b[k, j]; }
+			result[i, j] = sum;
+		}
+	}
+	return result;
+}
+
+// Whether every product of every shape agrees with the scalar kernel's and
+// with the sum written out.
 products :: proc($T: type) -> bool {
 	same := true;
 	seed: u64 = 1;
@@ -76,12 +99,14 @@ products :: proc($T: type) -> bool {
 				slow := dense.View_Mut(T).from_row_major(storage[mut :], m, n, n + 1);
 				dense.multiply_into(slow, a.view(), b.view());
 				if (!dense.equal(fast.view(), slow.as_view())) { same = false; }
+				if (!dense.equal(fast.view(), written_out(a.view(), b.view(), .none).view())) { same = false; }
 
 				fast_sum := start.clone();
 				dense.multiply_add_into(fast_sum.view_mut(), a.view(), b.view());
 				slow.copy_from(start.view());
 				dense.multiply_add_into(slow, a.view(), b.view());
 				if (!dense.equal(fast_sum.view(), slow.as_view())) { same = false; }
+				if (!dense.equal(fast_sum.view(), written_out(a.view(), b.view(), .some(start.view())).view())) { same = false; }
 			}
 		}
 	}
@@ -210,6 +235,40 @@ blocked_cholesky :: proc($T: type) -> bool {
 	return same;
 }
 
+// Lu.solve_into of four or more right-hand sides in contiguous columns goes
+// by panels around the product's kernel, down and then up, for factors of
+// more than 128 columns. Against the substitution over the whole factors,
+// which a row-major copy of the right-hand sides and each column on its own
+// take: the same bits, for orders that are and are not whole panels, and
+// for the inverse.
+blocked_solve :: proc($T: type) -> bool {
+	same := true;
+	foreach (n in [?]int{100, 129, 160, 200, 257}) {
+		a := random_matrix(T, n, n, u64(n) + 500);
+		switch (dense.lu(a.view())) {
+		case .ok(f):
+			foreach (k in [?]int{4, 7, 70}) {
+				b := random_matrix(T, n, k, u64(n + k) + 600);
+				x := f.solve(b.view());
+				storage := make([dynamic]T, n*k);
+				slow := row_major(&b, storage[mut :]);
+				f.solve_into(slow);
+				if (!dense.equal(x.view(), slow.as_view())) { same = false; }
+				foreach (j in 0 ..< k) {
+					if (!dense.equal(x.view().column(j), f.solve(b.view().column(j)).view())) { same = false; }
+				}
+			}
+			identity := dense.Matrix(T).identity(n);
+			storage := make([dynamic]T, n*n);
+			slow := row_major(&identity, storage[mut :]);
+			f.solve_into(slow);
+			if (!dense.equal(f.inverse().view(), slow.as_view())) { same = false; }
+		case .err(_): same = false;
+		}
+	}
+	return same;
+}
+
 // With a pool, the product's halves and the column blocks of LU and of
 // Cholesky, which is then right-looking, are tasks; the results are the bits
 // of the calling thread's.
@@ -270,6 +329,8 @@ main :: proc() {
 	check("f32 blocked LU gives the unblocked bits", blocked_lu(f32));
 	check("f64 blocked Cholesky gives the unblocked bits", blocked_cholesky(f64));
 	check("f32 blocked Cholesky gives the unblocked bits", blocked_cholesky(f32));
+	check("f64 blocked solves give the unblocked bits", blocked_solve(f64));
+	check("f32 blocked solves give the unblocked bits", blocked_solve(f32));
 	check("f64 products, LU, and Cholesky with a pool give the same bits", pooled(f64, &pool));
 	check("f32 products, LU, and Cholesky with a pool give the same bits", pooled(f32, &pool));
 }

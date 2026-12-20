@@ -2,8 +2,9 @@
 // element-wise operations. Views of an owner and of foreign buffers in both
 // orders, blocks and transposes against copies, splits in both directions
 // through a temporary and a named view, products against `linalg.Matrix` bit
-// for bit, exact integer results, the norms at the edges of the range, and
-// formatting.
+// for bit, exact integer results, the element-wise operations written through
+// row-major views against column-major ones, the norms at the edges of the
+// range, and formatting.
 package main;
 
 import "core:fmt";
@@ -251,6 +252,94 @@ elementwise :: proc() {
 	check("approx_equal needs the same shape", !dense.approx_equal(x.view(), x.view().block(0, 0, 1, 2), 1.0, 1.0));
 }
 
+// Every operation that computes an element from the elements at its own
+// place, on `target` and on a column-major matrix, `wide` read through its
+// transpose: whether the two hold the same elements after each.
+written_alike :: proc(target: dense.View_Mut(f64), a, b, wide: dense.View(f64)) -> bool {
+	expected := dense.Matrix(f64).zeros(target.rows(), target.columns());
+	out := target;
+	same := true;
+	out.fill(1.5);
+	expected.view_mut().fill(1.5);
+	same = same && dense.equal(out.as_view(), expected.view());
+	out.copy_from(a);
+	same = same && dense.equal(out.as_view(), a);
+	out.copy_from(wide.transpose());
+	expected.view_mut().copy_from(wide.transpose());
+	same = same && dense.equal(out.as_view(), expected.view());
+	out.scale_by(1.0/3.0);
+	expected.view_mut().scale_by(1.0/3.0);
+	same = same && dense.equal(out.as_view(), expected.view());
+	out.add_scaled(0.7, b);
+	expected.view_mut().add_scaled(0.7, b);
+	out.add_scaled(-1.1, wide.transpose());
+	expected.view_mut().add_scaled(-1.1, wide.transpose());
+	same = same && dense.equal(out.as_view(), expected.view());
+	dense.add_into(out, a, wide.transpose());
+	dense.add_into(expected.view_mut(), a, wide.transpose());
+	same = same && dense.equal(out.as_view(), expected.view());
+	dense.subtract_into(out, wide.transpose(), b);
+	dense.subtract_into(expected.view_mut(), wide.transpose(), b);
+	same = same && dense.equal(out.as_view(), expected.view());
+	dense.scale_into(out, b, 1.0/7.0);
+	dense.scale_into(expected.view_mut(), b, 1.0/7.0);
+	same = same && dense.equal(out.as_view(), expected.view());
+	dense.transpose_into(out, wide);
+	same = same && dense.equal(out.as_view(), wide.transpose());
+	return same;
+}
+
+// The element-wise loops follow the storage of most of their views. A
+// row-major buffer with a gap after each row, and a transposed block of a
+// column-major matrix, get the elements a column-major matrix gets, whether
+// the operands read are laid out as they are or not, and nothing outside the
+// view is written.
+layouts :: proc() {
+	ROWS :: 5;
+	COLUMNS :: 7;
+	LEADING :: 9;
+	a := sample(f64, ROWS, COLUMNS, 1);
+	b := sample(f64, ROWS, COLUMNS, 2);
+	wide := sample(f64, COLUMNS, ROWS, 3);
+
+	buffer := make([dynamic]f64, ROWS*LEADING);
+	foreach (i in 0 ..< buffer.len()) { buffer[i] = -99.0; }
+	alike := written_alike(dense.View_Mut(f64).from_row_major(buffer[mut :], ROWS, COLUMNS, LEADING), a.view(), b.view(), wide.view());
+	gaps := true;
+	foreach (r in 0 ..< ROWS) {
+		foreach (c in COLUMNS ..< LEADING) {
+			if (buffer[r*LEADING + c] != -99.0) { gaps = false; }
+		}
+	}
+	check("element-wise operations through a row-major view", alike);
+	check("and nothing written between its rows", gaps);
+
+	big := dense.Matrix(f64).filled(COLUMNS + 3, ROWS + 2, -99.0);
+	alike = written_alike(big.view_mut().block(1, 2, COLUMNS, ROWS).transpose(), a.view(), b.view(), wide.view());
+	outside := 0;
+	foreach (c in 0 ..< ROWS + 2) {
+		foreach (r in 0 ..< COLUMNS + 3) {
+			if (big[r, c] == -99.0) { outside += 1; }
+		}
+	}
+	check("element-wise operations through a transposed block", alike
+		&& dense.equal(big.view().block(1, 2, COLUMNS, ROWS), wide.view()));
+	check("and nothing written around it", outside == (COLUMNS + 3)*(ROWS + 2) - COLUMNS*ROWS);
+
+	// A column-major output goes along rows when both operands are row-major.
+	other := sample(f64, COLUMNS, ROWS, 4);
+	sum := dense.Matrix(f64).zeros(ROWS, COLUMNS);
+	dense.add_into(sum.view_mut(), wide.view().transpose(), other.view().transpose());
+	check("a column-major output of two row-major operands", dense.equal(sum.view(),
+		dense.add(copied(wide.view().transpose()).view(), copied(other.view().transpose()).view()).view()));
+
+	// A single row or column has both layouts at once.
+	line := make([dynamic]f64, 4);
+	dense.View_Mut(f64).from_row_major(line[mut :], 1, 4).fill(2.0);
+	dense.View_Mut(f64).from_row_major(line[mut :], 4, 1).scale_by(0.5);
+	check("a single row and a single column", line[0] == 1.0 && line[3] == 1.0);
+}
+
 norms :: proc() {
 	a := dense.Matrix(f64).from_rows([2][3]f64{{1, -2, 3}, {-4, 5, -6}});
 	check("norm_one is the largest column sum", dense.norm_one(a.view()) == 9.0);
@@ -284,5 +373,6 @@ main :: proc() {
 	mutable_views();
 	products();
 	elementwise();
+	layouts();
 	norms();
 }

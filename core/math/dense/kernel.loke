@@ -23,6 +23,11 @@ store :: proc(p: [^]$F, at: int, value: Simd(F, $W)) {
 	foreach (l in 0 ..< W) { p[at +% l] = lanes[l]; }
 }
 
+// The bytes of a `Simd` vector the kernel computes in, 256 bits: `W`, its
+// lanes of an element type `F`, is `VECTOR_BYTES/size_of(F)`, 4 of `f64` and
+// 8 of `f32`, and a tile is two vectors deep.
+@(private) VECTOR_BYTES :: 32;
+
 // The terms of a product computed between two stores of a partial sum, and
 // so the length of a packed panel.
 @(private) TERMS :: 256;
@@ -99,20 +104,24 @@ single :: proc(o: [^]$F, oc: int, x: [^]F, xc: int, y: [^]F, yr, yc: int, i, j, 
 	o[at] = sum;
 }
 
+// The rows of `out` from which the scalar kernel's sweep down a column fills
+// vector registers, and so beats `single` where no tile fits.
+@(private) SWEEP_ROWS :: 8;
+
 // Runs `fast_product` and returns true when the element type and layout allow
 // it: `f32` or `f64`, at least one term, and `out` and `a` with contiguous
-// columns.
+// columns. An `out` too thin or too short for a tile would be all `single`,
+// each element a walk along a row of `a`; from `SWEEP_ROWS` rows the scalar
+// kernel, which goes down `a`'s columns, is the faster of the two and is left
+// to do it. A matrix times a vector is the common case.
 @(private)
 fast_path :: proc(out: View_Mut($T), a, b: View(T), accumulate: bool) -> bool {
 	if (a.column_count == 0 || a.row_stride != 1 || out.row_stride != 1) { return false; }
-	when (T == f64) {
+	when (T == f64 || T == f32) {
+		tiled := out.row_count >= 2*VECTOR_BYTES/size_of(T) && out.column_count >= 4;
+		if (!tiled && out.row_count >= SWEEP_ROWS) { return false; }
 		fast_product(unsafe.raw_data(out.data), out.column_stride, unsafe.raw_data(a.data), a.column_stride,
-			unsafe.raw_data(b.data), b.row_stride, b.column_stride, out.row_count, out.column_count, a.column_count, accumulate, false, 4);
-		return true;
-	}
-	when (T == f32) {
-		fast_product(unsafe.raw_data(out.data), out.column_stride, unsafe.raw_data(a.data), a.column_stride,
-			unsafe.raw_data(b.data), b.row_stride, b.column_stride, out.row_count, out.column_count, a.column_count, accumulate, false, 8);
+			unsafe.raw_data(b.data), b.row_stride, b.column_stride, out.row_count, out.column_count, a.column_count, accumulate, false);
 		return true;
 	}
 	return false;
@@ -124,9 +133,12 @@ fast_path :: proc(out: View_Mut($T), a, b: View(T), accumulate: bool) -> bool {
 // of `a` at a time, packed and swept across the packed columns four at a
 // time. With `subtract`, which needs `accumulate`, `out = out - a * b`, each
 // term subtracted in turn: the panel of `a` is packed negated, and
-// `x + (-p)` is the bits of `x - p`.
+// `x + (-p)` is the bits of `x - p`. The terms are taken in the order `xc`
+// and `yr` step through them, so with `x` and `y` at the last term and both
+// strides negative, from the last to the first.
 @(private)
-fast_product :: proc(o: [^]$F, oc: int, x: [^]F, xc: int, y: [^]F, yr, yc: int, m, n, terms: int, accumulate, subtract: bool, $W: int) {
+fast_product :: proc(o: [^]$F, oc: int, x: [^]F, xc: int, y: [^]F, yr, yc: int, m, n, terms: int, accumulate, subtract: bool) {
+	W :: VECTOR_BYTES/size_of(F);
 	// Not zeroed, 16 KB and 64 KB of `f64`: the packing loops below write every
 	// element `tile` reads, and zeroing them cost 1.4 us a product, a hundred
 	// times the arithmetic of a 2 x 2 one.

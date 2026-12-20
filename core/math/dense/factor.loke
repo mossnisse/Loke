@@ -177,11 +177,8 @@ update_columns :: proc(right: View_Mut($T), panel: View(T), swaps: []int, k0: in
 			foreach (i in t + 1 ..< w) { m[top +% i] = m[top +% i] - l[i +% source]*factor; }
 		}
 	}
-	when (T == f64) {
-		fast_product(m[k1:], cs, l[w:], lc, m[k0:], 1, cs, n - k1, right.column_count, w, true, true, 4);
-	}
-	when (T == f32) {
-		fast_product(m[k1:], cs, l[w:], lc, m[k0:], 1, cs, n - k1, right.column_count, w, true, true, 8);
+	when (T == f64 || T == f32) {
+		fast_product(m[k1:], cs, l[w:], lc, m[k0:], 1, cs, n - k1, right.column_count, w, true, true);
 	}
 }
 
@@ -272,8 +269,10 @@ impl Lu($T) {
 			}
 		}
 		f := self.packed.view();
-		lower_solve(f, x, true);
-		upper_solve(f, x, false);
+		solved := blocked_solve(f, x);
+		rest := x.block(0, solved, n, b.column_count - solved);
+		lower_solve(f, rest, true);
+		upper_solve(f, rest, false);
 	}
 
 	/// The solution of `A x = b`, allocated from `allocator`.
@@ -412,6 +411,55 @@ impl Lu($T) {
 	}
 }
 
+// The columns of one panel of the blocked solve, a multiple of a tile's rows.
+@(private) SOLVE_PANEL :: 32;
+
+// `lower_solve(f, b, true)` and then `upper_solve(f, b, false)` on the leading
+// columns of `b`, as many of them as make whole tiles of the product, for the
+// packed factors `f` of an `Lu`, by panels of `SOLVE_PANEL` of its columns.
+// Returns how many columns it solved: none for an element type other than
+// `f32` and `f64`, a `b` without contiguous columns, or factors of four
+// panels or fewer, which the kernels solve as fast. Each element takes the
+// same subtractions in the same order as from the two kernels over the whole
+// of `f`. Going down, a panel's rows are solved by `lower_solve` and its
+// terms then subtracted from every row below by `fast_product`, in
+// increasing `k`. Going up, they are solved by `upper_solve` and its terms
+// subtracted from every row above from the last to the first, which is
+// `fast_product` given the panel's last column and the last of the solved
+// rows with negative strides. The short panel is the first one down and the
+// first one up, so the rows each product writes are whole tiles.
+@(private)
+blocked_solve :: proc(f: View($T), b: View_Mut(T)) -> int where linalg.Scalar(T) {
+	when (T == f64 || T == f32) {
+		n := f.row_count;
+		count := b.column_count/4*4;
+		if (b.row_stride != 1 || n <= 4*SOLVE_PANEL || count == 0) { return 0; }
+		l := unsafe.raw_data(f.data);
+		m := unsafe.raw_data(b.data);
+		lc := f.column_stride;
+		cs := b.column_stride;
+		whole := b;
+		k0 := 0;
+		for (k0 < n) {
+			k1 := n - (n - k0 - 1)/SOLVE_PANEL*SOLVE_PANEL;
+			w := k1 - k0;
+			lower_solve(f.block(k0, k0, w, w), whole.block(k0, 0, w, count), true);
+			if (k1 < n) { fast_product(m[k1:], cs, l[k1 + k0*lc:], lc, m[k0:], 1, cs, n - k1, count, w, true, true); }
+			k0 = k1;
+		}
+		k1 := n;
+		for (k1 > 0) {
+			k0 = (k1 - 1)/SOLVE_PANEL*SOLVE_PANEL;
+			w := k1 - k0;
+			upper_solve(f.block(k0, k0, w, w), whole.block(k0, 0, w, count), false);
+			if (k0 > 0) { fast_product(m, cs, l[(k1 - 1)*lc:], -lc, m[k1 - 1:], -1, cs, k0, count, w, true, true); }
+			k1 = k0;
+		}
+		return count;
+	}
+	return 0;
+}
+
 // -1 or 1 for a real `T`, and for a complex one the unit `z / |z|`, or 1
 // for zero.
 @(private)
@@ -542,38 +590,20 @@ blocked_cholesky :: proc(a: View_Mut($T), pool: Option(^thread.Pool)) -> Blocked
 	}
 }
 
-// Each panel's terms from the earlier columns by `fast_product`, one
-// subtraction each in increasing `k`, then its own by `cholesky_columns`. The
-// diagonal block is computed whole in a copy, and only its lower triangle
-// written back, so nothing above the diagonal is read or written.
+// Each panel's terms from the earlier columns by `trailing_update`, with
+// those columns as its panel, then its own by `cholesky_columns`.
 @(private)
 left_looking :: proc(a: View_Mut($T)) -> Blocked where linalg.Scalar(T) {
 	n := a.row_count;
 	m := unsafe.raw_data(a.data);
 	cs := a.column_stride;
-	// Not zeroed: each block is copied in whole before it is read.
-	square: [CHOLESKY_PANEL*CHOLESKY_PANEL]T = ---;
-	block := unsafe.raw_data(&square);
+	whole := a;
 	j0 := 0;
 	for (j0 < n) {
 		j1 := j0 + CHOLESKY_PANEL if j0 + CHOLESKY_PANEL < n else n;
-		w := j1 - j0;
 		if (j0 > 0) {
-			foreach (c in 0 ..< w) {
-				foreach (r in 0 ..< w) { block[r +% c*%w] = m[(j0 + r) +% (j0 + c)*%cs] if c <= r else T(0); }
-			}
-			// L[J, 0:j0] times its transpose, and L[j1:n, 0:j0] times it.
-			when (T == f64) {
-				fast_product(block, w, m[j0:], cs, m[j0:], cs, 1, w, w, j0, true, true, 4);
-				if (j1 < n) { fast_product(m[j1 + j0*cs:], cs, m[j1:], cs, m[j0:], cs, 1, n - j1, w, j0, true, true, 4); }
-			}
-			when (T == f32) {
-				fast_product(block, w, m[j0:], cs, m[j0:], cs, 1, w, w, j0, true, true, 8);
-				if (j1 < n) { fast_product(m[j1 + j0*cs:], cs, m[j1:], cs, m[j0:], cs, 1, n - j1, w, j0, true, true, 8); }
-			}
-			foreach (c in 0 ..< w) {
-				foreach (r in c ..< w) { m[(j0 + r) +% (j0 + c)*%cs] = block[r +% c*%w]; }
-			}
+			left, right := whole.split_columns(j0);
+			trailing_update(move(right).block(0, 0, n, j1 - j0), left.as_view(), j0);
 		}
 		if (!cholesky_columns(m, 1, cs, n, j0, j1, j0)) { return .Singular; }
 		j0 = j1;
@@ -630,13 +660,9 @@ trailing_update :: proc(right: View_Mut($T), panel: View(T), g0: int) where lina
 		foreach (c in 0 ..< width) {
 			foreach (r in 0 ..< width) { block[r +% c*%width] = m[(g + r) +% (c0 + c)*%cs] if c <= r else T(0); }
 		}
-		when (T == f64) {
-			fast_product(block, width, l[g:], lc, l[g:], lc, 1, width, width, w, true, true, 4);
-			if (below < n) { fast_product(m[below + c0*cs:], cs, l[below:], lc, l[g:], lc, 1, n - below, width, w, true, true, 4); }
-		}
-		when (T == f32) {
-			fast_product(block, width, l[g:], lc, l[g:], lc, 1, width, width, w, true, true, 8);
-			if (below < n) { fast_product(m[below + c0*cs:], cs, l[below:], lc, l[g:], lc, 1, n - below, width, w, true, true, 8); }
+		when (T == f64 || T == f32) {
+			fast_product(block, width, l[g:], lc, l[g:], lc, 1, width, width, w, true, true);
+			if (below < n) { fast_product(m[below + c0*cs:], cs, l[below:], lc, l[g:], lc, 1, n - below, width, w, true, true); }
 		}
 		foreach (c in 0 ..< width) {
 			foreach (r in c ..< width) { m[(g + r) +% (c0 + c)*%cs] = block[r +% c*%width]; }

@@ -164,12 +164,16 @@ reflector_size :: proc(alpha: $T, rest: T.Real) -> T.Real where linalg.Scalar(T)
 // beyond.
 @(private) QR_PANEL :: 16;
 
-// `reflect_column` on the columns `first ..< last`, four at a time, so that
-// four sums run side by side; each column's own sum and update are
-// `reflect_column`'s, term for term. `scale` is the one applied, `conj(tau)`
-// for `H^H`.
+// Applies `I - scale v v^H` to rows `head ..< end` of the columns
+// `first ..< last` of the storage `x` with strides `rs` and `cs`, in
+// `qr_in_place`'s order: `scale` is `tau` for `H` and `conj(tau)` for `H^H`.
+// Element `i` of `v` is `v[i*vs]`, conjugated when `flag`, but for element
+// `head`, which is 1 and not read. Four columns at a time, so that four sums
+// run side by side, each column's own sum and update term for term those of
+// the one column at a time that the rest take. A zero `scale` is the
+// identity and is skipped, as `larf` skips it.
 @(private)
-reflect_columns :: proc(p: [^]$T, rs, cs, head, column, end: int, scale: T, first, last: int) where linalg.Scalar(T) {
+reflect_raw :: proc(v: [^]$T, vs: int, flag: bool, x: [^]T, rs, cs, head, end: int, scale: T, first, last: int) where linalg.Scalar(T) {
 	if (scale == T(0)) { return; }
 	j := first;
 	for (j + 4 <= last) {
@@ -177,56 +181,55 @@ reflect_columns :: proc(p: [^]$T, rs, cs, head, column, end: int, scale: T, firs
 		t1 := t0 +% cs;
 		t2 := t1 +% cs;
 		t3 := t2 +% cs;
-		w0 := p[t0];
-		w1 := p[t1];
-		w2 := p[t2];
-		w3 := p[t3];
+		w0 := x[t0];
+		w1 := x[t1];
+		w2 := x[t2];
+		w3 := x[t3];
 		foreach (i in head + 1 ..< end) {
-			v := conj(p[offset(i, column, rs, cs)]);
+			e := conj(conjugate_if(v[i*%vs], flag));
 			at := offset(i, j, rs, cs);
-			w0 = w0 + v*p[at];
-			w1 = w1 + v*p[at +% cs];
-			w2 = w2 + v*p[at +% 2*%cs];
-			w3 = w3 + v*p[at +% 3*%cs];
+			w0 = w0 + e*x[at];
+			w1 = w1 + e*x[at +% cs];
+			w2 = w2 + e*x[at +% 2*%cs];
+			w3 = w3 + e*x[at +% 3*%cs];
 		}
 		f0 := scale*w0;
 		f1 := scale*w1;
 		f2 := scale*w2;
 		f3 := scale*w3;
-		p[t0] = p[t0] - f0;
-		p[t1] = p[t1] - f1;
-		p[t2] = p[t2] - f2;
-		p[t3] = p[t3] - f3;
+		x[t0] = x[t0] - f0;
+		x[t1] = x[t1] - f1;
+		x[t2] = x[t2] - f2;
+		x[t3] = x[t3] - f3;
 		foreach (i in head + 1 ..< end) {
-			v := p[offset(i, column, rs, cs)];
+			e := conjugate_if(v[i*%vs], flag);
 			at := offset(i, j, rs, cs);
-			p[at] = p[at] - f0*v;
-			p[at +% cs] = p[at +% cs] - f1*v;
-			p[at +% 2*%cs] = p[at +% 2*%cs] - f2*v;
-			p[at +% 3*%cs] = p[at +% 3*%cs] - f3*v;
+			x[at] = x[at] - f0*e;
+			x[at +% cs] = x[at +% cs] - f1*e;
+			x[at +% 2*%cs] = x[at +% 2*%cs] - f2*e;
+			x[at +% 3*%cs] = x[at +% 3*%cs] - f3*e;
 		}
 		j += 4;
 	}
 	for (j < last) {
-		reflect_column(p, rs, cs, head, column, end, scale, j);
+		top := offset(head, j, rs, cs);
+		w := x[top];
+		foreach (i in head + 1 ..< end) { w = w + conj(conjugate_if(v[i*%vs], flag))*x[offset(i, j, rs, cs)]; }
+		factor := scale*w;
+		x[top] = x[top] - factor;
+		foreach (i in head + 1 ..< end) {
+			at := offset(i, j, rs, cs);
+			x[at] = x[at] - factor*conjugate_if(v[i*%vs], flag);
+		}
 		j += 1;
 	}
 }
 
-// Applies the reflector `householder` left in `column` to column `target`
-// of the same storage, in `qr_in_place`'s order; a zero `scale` is skipped.
+// `reflect_raw` with the vector `householder` left in `column` of the
+// storage `p` that holds the target columns `first ..< last`.
 @(private)
-reflect_column :: proc(p: [^]$T, rs, cs, head, column, end: int, scale: T, target: int) where linalg.Scalar(T) {
-	if (scale == T(0)) { return; }
-	top := offset(head, target, rs, cs);
-	w := p[top];
-	foreach (i in head + 1 ..< end) { w = w + conj(p[offset(i, column, rs, cs)])*p[offset(i, target, rs, cs)]; }
-	factor := scale*w;
-	p[top] = p[top] - factor;
-	foreach (i in head + 1 ..< end) {
-		at := offset(i, target, rs, cs);
-		p[at] = p[at] - factor*p[offset(i, column, rs, cs)];
-	}
+reflect_columns :: proc(p: [^]$T, rs, cs, head, column, end: int, scale: T, first, last: int) where linalg.Scalar(T) {
+	reflect_raw(p[column*%cs:], rs, false, p, rs, cs, head, end, scale, first, last);
 }
 
 // `sqrt(a^2 + b^2)` without overflow or underflow in the squares:
@@ -340,73 +343,12 @@ impl Qr($T) {
 	}
 }
 
-// Applies `I - scale v v^H`, for the vector `v` in `column` of the packed
-// factors `f`, whose element `head` is 1 and not stored, to each column of
-// `b`, in `qr_in_place`'s order: `scale` is `tau` for `H` and `conj(tau)`
-// for `H^H`. An adjoint `f` reads `v` conjugated. A zero scale is the
-// identity and is skipped, as `larf` skips it.
+// `reflect_raw` with the vector in `column` of the packed factors `f`, an
+// adjoint `f` reading it conjugated, on every column of `b`.
 @(private)
 reflect :: proc(f: View($T), head, column: int, scale: T, b: View_Mut(T)) where linalg.Scalar(T) {
-	if (scale == T(0)) { return; }
-	m := f.row_count;
-	v := unsafe.raw_data(f.data);
-	flag := f.conjugated;
-	x := unsafe.raw_data(b.data);
-	source := column*%f.column_stride;
-	fr := f.row_stride;
-	br := b.row_stride;
-	bc := b.column_stride;
-	// Four columns at a time, so that four sums run side by side, each
-	// column's own sum and update term for term as below.
-	j := 0;
-	for (j + 4 <= b.column_count) {
-		t0 := head*%br +% j*%bc;
-		t1 := t0 +% bc;
-		t2 := t1 +% bc;
-		t3 := t2 +% bc;
-		w0 := x[t0];
-		w1 := x[t1];
-		w2 := x[t2];
-		w3 := x[t3];
-		foreach (i in head + 1 ..< m) {
-			e := conj(conjugate_if(v[i*%fr +% source], flag));
-			at := i*%br +% j*%bc;
-			w0 = w0 + e*x[at];
-			w1 = w1 + e*x[at +% bc];
-			w2 = w2 + e*x[at +% 2*%bc];
-			w3 = w3 + e*x[at +% 3*%bc];
-		}
-		f0 := scale*w0;
-		f1 := scale*w1;
-		f2 := scale*w2;
-		f3 := scale*w3;
-		x[t0] = x[t0] - f0;
-		x[t1] = x[t1] - f1;
-		x[t2] = x[t2] - f2;
-		x[t3] = x[t3] - f3;
-		foreach (i in head + 1 ..< m) {
-			e := conjugate_if(v[i*%fr +% source], flag);
-			at := i*%br +% j*%bc;
-			x[at] = x[at] - f0*e;
-			x[at +% bc] = x[at +% bc] - f1*e;
-			x[at +% 2*%bc] = x[at +% 2*%bc] - f2*e;
-			x[at +% 3*%bc] = x[at +% 3*%bc] - f3*e;
-		}
-		j += 4;
-	}
-	for (j < b.column_count) {
-		base := j*%b.column_stride;
-		top := head*%b.row_stride +% base;
-		w := x[top];
-		foreach (i in head + 1 ..< m) { w = w + conj(conjugate_if(v[i*%f.row_stride +% source], flag))*x[i*%b.row_stride +% base]; }
-		factor := scale*w;
-		x[top] = x[top] - factor;
-		foreach (i in head + 1 ..< m) {
-			at := i*%b.row_stride +% base;
-			x[at] = x[at] - factor*conjugate_if(v[i*%f.row_stride +% source], flag);
-		}
-		j += 1;
-	}
+	reflect_raw(unsafe.raw_data(f.data)[column*%f.column_stride:], f.row_stride, f.conjugated,
+		unsafe.raw_data(b.data), b.row_stride, b.column_stride, head, f.row_count, scale, 0, b.column_count);
 }
 
 /**

@@ -13,6 +13,9 @@ ok solve_lower_into reads only the lower triangle
 ok with a unit diagonal it is not read
 ok solve_upper_into reads only the upper triangle
 ok a transposed lower triangle is upper
+ok and a transposed upper triangle is lower
+ok f64 solves through a transpose give the bits of solves against its copy
+ok f32 solves through a transpose give the bits of solves against its copy
 ok a zero on the diagonal is singular, and b is unchanged
 ok unless the diagonal is unit
 ok the determinant of a swap is -1

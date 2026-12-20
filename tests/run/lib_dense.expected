@@ -51,6 +51,12 @@ ok approx_equal with both tolerances
 ok approx_equal outside them
 ok a NaN is never approximately equal
 ok approx_equal needs the same shape
+ok element-wise operations through a row-major view
+ok and nothing written between its rows
+ok element-wise operations through a transposed block
+ok and nothing written around it
+ok a column-major output of two row-major operands
+ok a single row and a single column
 ok norm_one is the largest column sum
 ok norm_infinity is the largest row sum
 9.539392014169458 9.539392014169456
