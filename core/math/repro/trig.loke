@@ -159,16 +159,22 @@ table_index :: proc(ah: f64) -> int {
 	return int((ah*256.0 + ROUND_SHIFTER) - ROUND_SHIFTER);
 }
 
-// sin(a) for a = ah + al, 0 <= ah <= pi/4 + 2^-40, as h + l.
-sin_kernel :: proc(ah: f64, al: f64) -> (high: f64, low: f64) {
+// What sin and cos of a = ah + al, 0 <= ah <= pi/4 + 2^-40, both start
+// from: j, t's high part ah - j/256, and the two series in t.
+trig_terms :: proc(ah: f64, al: f64) -> (j: int, th: f64, s1: f64, c1: f64) {
 	j := table_index(ah);
 	th := ah - f64(j)*(1.0/256.0);
 	t2 := th*th;
 	// sin t - t without the cross terms of al, which are below 2^-70.
 	s1 := th*t2*(-1.0/6.0 + t2*(1.0/120.0 + t2*(-1.0/5040.0)));
-	if (j == 0) { return fast_two_sum(th, al + s1); }
 	// cos t - 1, with t^2's cross term.
 	c1 := t2*(-0.5 + t2*(1.0/24.0 + t2*(-1.0/720.0))) - th*al;
+	return {j, th, s1, c1};
+}
+
+// sin(a) as h + l, from a's low part and its `trig_terms`.
+sin_kernel :: proc(j: int, th: f64, al: f64, s1: f64, c1: f64) -> (high: f64, low: f64) {
+	if (j == 0) { return fast_two_sum(th, al + s1); }
 	sa := from_bits(SIN_COS_TABLE[4*j]);
 	sal := from_bits(SIN_COS_TABLE[4*j + 1]);
 	ca := from_bits(SIN_COS_TABLE[4*j + 2]);
@@ -179,14 +185,9 @@ sin_kernel :: proc(ah: f64, al: f64) -> (high: f64, low: f64) {
 	return fast_two_sum(s, e + (pl + (sal + ((ca*al + cal*th) + (sa*c1 + ca*s1)))));
 }
 
-// cos(a) for a = ah + al, 0 <= ah <= pi/4 + 2^-40, as h + l.
-cos_kernel :: proc(ah: f64, al: f64) -> (high: f64, low: f64) {
-	j := table_index(ah);
-	th := ah - f64(j)*(1.0/256.0);
-	t2 := th*th;
-	c1 := t2*(-0.5 + t2*(1.0/24.0 + t2*(-1.0/720.0))) - th*al;
+// cos(a) as h + l, from the same.
+cos_kernel :: proc(j: int, th: f64, al: f64, s1: f64, c1: f64) -> (high: f64, low: f64) {
 	if (j == 0) { return fast_two_sum(1.0, c1); }
-	s1 := th*t2*(-1.0/6.0 + t2*(1.0/120.0 + t2*(-1.0/5040.0)));
 	sa := from_bits(SIN_COS_TABLE[4*j]);
 	sal := from_bits(SIN_COS_TABLE[4*j + 1]);
 	ca := from_bits(SIN_COS_TABLE[4*j + 2]);
@@ -217,12 +218,13 @@ trig_kernel :: proc(ax: f64, want_cos: bool) -> (decidable: bool, negative: bool
 		rl = 0.0 - rl;
 	}
 	use_sin := (quadrant % 2 == 0) != want_cos;
+	j, th, s1, c1 := trig_terms(rh, rl);
 	h := 0.0;
 	l := 0.0;
 	if (use_sin) {
-		h, l = sin_kernel(rh, rl);
+		h, l = sin_kernel(j, th, rl, s1, c1);
 	} else {
-		h, l = cos_kernel(rh, rl);
+		h, l = cos_kernel(j, th, rl, s1, c1);
 	}
 	return {true, trig_negative(want_cos, quadrant, use_sin, r_negative), h, l};
 }

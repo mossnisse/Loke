@@ -147,9 +147,12 @@ pow :: proc(x: f64, y: f64) -> f64 {
 	ay := yb & 0x7fffffffffffffff;
 	if (ay == 0 || xb == 0x3ff0000000000000) { return 1.0; }
 	if (ax > 0x7ff0000000000000 || ay > 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
-	kind := integer_kind(y);
+	// Only a negative x asks what kind of integer y is; a positive one takes
+	// an even integer's rows.
+	kind := 2;
+	if (xb >> 63 != 0) { kind = integer_kind(y); }
 	odd_sign := u64(0);
-	if (xb >> 63 != 0 && kind == 1) { odd_sign = 0x8000000000000000; }
+	if (kind == 1) { odd_sign = 0x8000000000000000; }
 	if (ax == 0) {
 		if (yb >> 63 != 0) { return unsafe.transmute(f64, 0x7ff0000000000000 | odd_sign); }
 		return unsafe.transmute(f64, odd_sign);
@@ -163,7 +166,7 @@ pow :: proc(x: f64, y: f64) -> f64 {
 		if (yb >> 63 != 0) { return unsafe.transmute(f64, odd_sign); }
 		return unsafe.transmute(f64, 0x7ff0000000000000 | odd_sign);
 	}
-	if (xb >> 63 != 0 && kind == 0) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (kind == 0) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
 	magnitude := 1.0;
 	if (ax != 0x3ff0000000000000) { magnitude = pow_f64_of(unsafe.transmute(f64, ax), y); }
 	return unsafe.transmute(f64, unsafe.transmute(u64, magnitude) | odd_sign);
@@ -177,9 +180,10 @@ pow_f32 :: proc(x: f32, y: f32) -> f32 {
 	ay := yb & 0x7fffffff;
 	if (ay == 0 || xb == 0x3f800000) { return f32(1.0); }
 	if (ax > 0x7f800000 || ay > 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
-	kind := integer_kind(f64(y));
+	kind := 2;
+	if (xb >> 31 != 0) { kind = integer_kind(f64(y)); }
 	odd_sign := u32(0);
-	if (xb >> 31 != 0 && kind == 1) { odd_sign = 0x80000000; }
+	if (kind == 1) { odd_sign = 0x80000000; }
 	if (ax == 0) {
 		if (yb >> 31 != 0) { return unsafe.transmute(f32, 0x7f800000 | odd_sign); }
 		return unsafe.transmute(f32, odd_sign);
@@ -193,7 +197,7 @@ pow_f32 :: proc(x: f32, y: f32) -> f32 {
 		if (yb >> 31 != 0) { return unsafe.transmute(f32, odd_sign); }
 		return unsafe.transmute(f32, 0x7f800000 | odd_sign);
 	}
-	if (xb >> 31 != 0 && kind == 0) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	if (kind == 0) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
 	magnitude := f32(1.0);
 	if (ax != 0x3f800000) { magnitude = pow_f32_of(f64(unsafe.transmute(f32, ax)), f64(y)); }
 	return unsafe.transmute(f32, unsafe.transmute(u32, magnitude) | odd_sign);

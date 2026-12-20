@@ -50,8 +50,9 @@ tan_kernel :: proc(ax: f64) -> (decidable: bool, negative: bool, high: f64, low:
 		rh = 0.0 - rh;
 		rl = 0.0 - rl;
 	}
-	sh, sl := sin_kernel(rh, rl);
-	ch, cl := cos_kernel(rh, rl);
+	j, th, s1, c1 := trig_terms(rh, rl);
+	sh, sl := sin_kernel(j, th, rl, s1, c1);
+	ch, cl := cos_kernel(j, th, rl, s1, c1);
 	odd := quadrant % 2 == 1;
 	nh := sh;
 	nl := sl;

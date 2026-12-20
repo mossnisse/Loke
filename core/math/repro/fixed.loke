@@ -4,6 +4,7 @@
 // under 2^-320.
 package repro;
 
+import "core:math";
 import "core:unsafe";
 
 Fixed :: [6]u64;
@@ -200,10 +201,15 @@ fixed_less :: proc(a: Fixed, b: Fixed) -> bool {
 // below 0 or above the top are zero.
 fixed_field :: proc(a: Fixed, position: int, count: int) -> u64 {
 	result: u64 = 0;
-	foreach (i in 0 ..< count) {
-		p := position + i;
-		if (p >= 0 && p < 384) { result |= ((a[p / 64] >> (p % 64)) & 1) << i; }
+	if (position >= 0 && position < 384) {
+		limb := position / 64;
+		bit := position % 64;
+		result = a[limb] >> bit;
+		if (bit != 0 && limb < 5) { result |= a[limb + 1] << (64 - bit); }
+	} else if (position > -64 && position < 0) {
+		result = a[0] << (0 - position);
 	}
+	if (count < 64) { result &= (u64(1) << count) - 1; }
 	return result;
 }
 
@@ -211,11 +217,7 @@ fixed_field :: proc(a: Fixed, position: int, count: int) -> u64 {
 fixed_top_bit :: proc(a: Fixed) -> int {
 	foreach (step in 0 ..< 6) {
 		i := 5 - step;
-		if (a[i] != 0) {
-			top := 63;
-			for ((a[i] >> top) == 0) { top -= 1; }
-			return 64*i + top;
-		}
+		if (a[i] != 0) { return 64*i + math.bit_width(a[i]) - 1; }
 	}
 	return -1;
 }
@@ -230,6 +232,21 @@ fixed_any_below :: proc(a: Fixed, position: int) -> bool {
 		}
 	}
 	return false;
+}
+
+// Whether a is within 2^low of the midpoint between multiples of 2^drop
+// next to it: its bit below `drop` set and those from `low` up to that one
+// clear, or the reverse.
+fixed_near_half :: proc(a: Fixed, drop: int, low: int) -> bool {
+	half := fixed_field(a, drop - 1, 1);
+	for (position := low; position < drop - 1; position += 64) {
+		count := drop - 1 - position;
+		if (count > 64) { count = 64; }
+		field := fixed_field(a, position, count);
+		if (half == 1 && field != 0) { return false; }
+		if (half == 0 && field != (u64(0xffffffffffffffff) >> (64 - count))) { return false; }
+	}
+	return true;
 }
 
 // The pattern of the float of `layout` nearest a * 2^exponent, for a > 0,

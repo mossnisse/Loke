@@ -121,16 +121,9 @@ norm_slow :: proc(parts: [4]u64, scaled: [4]f64, ea: int, near: f64, layout: Flo
 	w := fixed_sqrt(s, near);
 	exponent := ea - FRACTION_BITS;
 	unit, drop := fixed_round_place(w, exponent, layout);
-	kept := fixed_field(w, drop, layout.precision + 1);
-	// The one midpoint w can be near, kept + 1/2 units.
-	midpoint := fixed_scaled(Fixed{2*kept + 1, 0, 0, 0, 0, 0}, drop - 1);
-	distance: Fixed = {};
-	if (fixed_less(w, midpoint)) {
-		distance = fixed_minus(midpoint, w);
-	} else {
-		distance = fixed_minus(w, midpoint);
-	}
-	if (fixed_less(distance, Fixed{0x100000, 0, 0, 0, 0, 0})) {
+	if (fixed_near_half(w, drop, FRACTION_BITS - 300)) {
+		kept := fixed_field(w, drop, layout.precision + 1);
+		// The midpoint w is near, kept + 1/2 units, against the exact sum.
 		side := norm_side(parts, 2*kept + 1, drop - 1 + exponent);
 		if (side > 0 || (side == 0 && kept & 1 == 1)) { kept += 1; }
 		return fixed_round_finish(kept, unit, layout);

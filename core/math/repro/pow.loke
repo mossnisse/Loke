@@ -61,6 +61,7 @@
 // then the slow path.
 package repro;
 
+import "core:math";
 import "core:unsafe";
 
 // The window, in `f64` ulps, of `pow_f32`'s first approximation, past its
@@ -170,31 +171,12 @@ pow_slow :: proc(x: f64, y: f64, estimate: f64, layout: Float_Layout) -> u64 {
 	return fixed_round(sum, sum_exponent, layout);
 }
 
-// Whether a is within 2^low of the midpoint between multiples of 2^drop
-// next to it: its bit below `drop` set and those from `low` up to that one
-// clear, or the reverse.
-fixed_near_half :: proc(a: Fixed, drop: int, low: int) -> bool {
-	half := fixed_field(a, drop - 1, 1);
-	for (position := low; position < drop - 1; position += 64) {
-		count := drop - 1 - position;
-		if (count > 64) { count = 64; }
-		field := fixed_field(a, position, count);
-		if (half == 1 && field != 0) { return false; }
-		if (half == 0 && field != (u64(0xffffffffffffffff) >> (64 - count))) { return false; }
-	}
-	return true;
-}
-
 // A positive finite x as an odd integer a and a power of two, x = a 2^b.
 odd_split :: proc(x: f64) -> (odd: u64, exponent: int) {
 	e, fraction := log_split(x);
-	odd := fraction | 0x0010000000000000;
-	exponent := e - 52;
-	for (odd & 1 == 0) {
-		odd >>= 1;
-		exponent += 1;
-	}
-	return {odd, exponent};
+	significand := fraction | 0x0010000000000000;
+	zeros := math.trailing_zeros(significand);
+	return {significand >> zeros, e - 52 + zeros};
 }
 
 // Whether x^y is exactly m 2^t, for x > 0, a finite nonzero y, and an odd
