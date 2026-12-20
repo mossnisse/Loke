@@ -5546,10 +5546,13 @@ times print in the ISO 8601 extended format, in the RFC 3339 profile where one
 applies, and parse back. A duration prints in a short form, `1h30m` or
 `153ms`; its ISO 8601 form, `PT1H30M`, is one style away and parses too. There
 is no locale, no month or weekday name in text, and no pattern language. Other
-forms are built from the
-[accessors](#the-calendar) with [`fmt.zero_pad`](#corefmt), as in
-`fmt.concat_to(w, fmt.zero_pad(date.day(), 2), ".", fmt.zero_pad(int(date.month()), 2), ".", date.year())`
-for `15.10.2026`.
+forms are built from the [accessors](#the-calendar) with
+[`fmt.zero_pad`](#corefmt). This writes `15.10.2026`:
+
+```loke
+year, month, day := date.components();
+fmt.concat_to(w, fmt.zero_pad(day, 2), ".", fmt.zero_pad(int(month), 2), ".", year);
+```
 
 Time zones chosen by name, such as `Europe/Stockholm`, are not here yet; see
 [Named time zones](future-plans.md#named-time-zones).
@@ -5678,6 +5681,7 @@ Weekday :: enum { Monday = 1, Tuesday, ..., Sunday }
 Date.from_components(year: int, month: Month, day: int) -> Option(Date)
 Date.from_unix_days(days: i64) -> Option(Date)
 Date.year(self) -> int                  // and month, day, weekday, day_of_year
+Date.components(self) -> (year: int, month: Month, day: int)
 Date.iso_week(self) -> (year: int, week: int)
 Date.unix_days(self) -> i64
 Date.add_days(self, days: i64) -> Date
@@ -5702,6 +5706,10 @@ before year 1. Years 0000 to 9999 are the ones ISO 8601 writes in four digits
 without prior agreement and the ones RFC 3339 allows. Weekdays are numbered as
 ISO 8601 numbers them, Monday first, and `iso_week` gives the ISO 8601
 week-numbering year and week: 2021-01-03 is in 2020's week 53.
+
+A `Date` holds a count of days, so `year`, `month`, and `day` each convert it.
+`components` gives all three from one conversion, and is the inverse of
+`from_components`.
 
 `add_months` and `add_years` keep the day of the month unless the resulting
 month is shorter, and then take its last day: 2026-01-31 plus one month is

@@ -1,11 +1,4 @@
-/**
-	ISO 8601 text.
-
-	Each type prints in the ISO 8601 extended format, in the RFC 3339 profile
-	where one applies, and its parser reads that back, the basic format, and
-	RFC 3339's allowances. A duration prints in a short form, `1h30m`, and reads
-	that or ISO 8601's `PT1H30M`.
-*/
+// ISO 8601 text: each type's printer, and the parser that reads it back.
 // standard-library "ISO 8601 text".
 @(public)
 package time;
@@ -87,12 +80,12 @@ impl Text {
 		digits: [20]u8 = {};
 		count := 0;
 		rest := value;
-		for (; rest > 0 || count < width; ) {
-			digits[count] = u8('0') + u8(rest % 10);
+		for (rest > 0 || count < width) {
+			digits[count] = '0' + u8(rest % 10);
 			rest /= 10;
 			count += 1;
 		}
-		for (; count > 0; ) {
+		for (count > 0) {
 			count -= 1;
 			self.put(digits[count]);
 		}
@@ -106,35 +99,35 @@ impl Text {
 		places := digits;
 		if (shortest) {
 			if (rest == 0) { return; }
-			for (; rest % 10 == 0; ) {
+			for (rest % 10 == 0) {
 				rest /= 10;
 				places -= 1;
 			}
 		} else {
 			if (keep == 0) { return; }
-			for (; places > keep; ) {
+			for (places > keep) {
 				rest /= 10;
 				places -= 1;
 			}
 		}
-		self.put(u8('.'));
+		self.put('.');
 		self.put_number(rest, places);
 	}
 
 	put_date :: proc(self: inout, date: Date, style: Style) {
 		civil := civil_from_days(date.days);
 		self.put_number(u64(civil.year), 4);
-		if (!style.basic) { self.put(u8('-')); }
+		if (!style.basic) { self.put('-'); }
 		self.put_number(u64(civil.month), 2);
-		if (!style.basic) { self.put(u8('-')); }
+		if (!style.basic) { self.put('-'); }
 		self.put_number(u64(civil.day), 2);
 	}
 
 	put_time_of_day :: proc(self: inout, time: Time_Of_Day, style: Style) {
 		self.put_number(u64(time.hour()), 2);
-		if (!style.basic) { self.put(u8(':')); }
+		if (!style.basic) { self.put(':'); }
 		self.put_number(u64(time.minute()), 2);
-		if (!style.basic) { self.put(u8(':')); }
+		if (!style.basic) { self.put(':'); }
 		self.put_number(u64(time.second()), 2);
 		keep := 0;
 		switch (style.precision) {
@@ -148,19 +141,19 @@ impl Text {
 
 	put_date_time :: proc(self: inout, value: Date_Time, style: Style) {
 		self.put_date(value.date, style);
-		self.put(u8('T'));
+		self.put('T');
 		self.put_time_of_day(value.time, style);
 	}
 
 	put_offset :: proc(self: inout, offset: Offset, style: Style) {
 		if (offset.east == 0) {
-			self.put(u8('Z'));
+			self.put('Z');
 			return;
 		}
-		self.put(u8('-') if offset.east < 0 else u8('+'));
+		self.put('-' if offset.east < 0 else '+');
 		magnitude := u64(offset.east if offset.east > 0 else -offset.east);
 		self.put_number(magnitude / 60, 2);
-		if (!style.basic) { self.put(u8(':')); }
+		if (!style.basic) { self.put(':'); }
 		self.put_number(magnitude % 60, 2);
 	}
 
@@ -171,7 +164,7 @@ impl Text {
 
 	put_time :: proc(self: inout, time: Time, style: Style) {
 		self.put_date_time(time.utc(), style);
-		self.put(u8('Z'));
+		self.put('Z');
 	}
 
 	put_duration :: proc(self: inout, duration: Duration, style: Style) {
@@ -183,22 +176,19 @@ impl Text {
 		case .Microseconds: value = value.truncate(MICROSECOND);
 		}
 		// The magnitude as a `u64`, which holds the most negative one too.
-		magnitude := u64(i64(value)) if value >= 0 else u64(-(i64(value) + 1)) + 1;
-		if (value < 0) { self.put(u8('-')); }
+		magnitude := u64(i128(value) if value >= 0 else -i128(value));
+		if (value < 0) { self.put('-'); }
 		// The short form counts less than a second in its largest unit.
 		if (!style.iso && magnitude > 0 && magnitude < u64(SECOND)) {
+			unit, places, name := u64(MILLISECOND), 6, "ms";
 			if (magnitude < u64(MICROSECOND)) {
-				self.put_number(magnitude, 1);
-				self.put_text("ns");
+				unit, places, name = 1, 0, "ns";
 			} else if (magnitude < u64(MILLISECOND)) {
-				self.put_number(magnitude / u64(MICROSECOND), 1);
-				self.put_fraction(magnitude % u64(MICROSECOND), 3, 0, true);
-				self.put_text("µs");
-			} else {
-				self.put_number(magnitude / u64(MILLISECOND), 1);
-				self.put_fraction(magnitude % u64(MILLISECOND), 6, 0, true);
-				self.put_text("ms");
+				unit, places, name = u64(MICROSECOND), 3, "µs";
 			}
+			self.put_number(magnitude / unit, 1);
+			self.put_fraction(magnitude % unit, places, 0, true);
+			self.put_text(name);
 			return;
 		}
 		// Otherwise the two forms differ in a prefix and their letters' case.
@@ -286,8 +276,6 @@ parse_date :: proc(text: string_view) -> Result(Date, Parse_Error) {
 
 parse_time_of_day :: proc(text: string_view) -> Result(Time_Of_Day, Parse_Error) {
 	scanner := Scanner{bytes = trim(text)};
-	// The format is the one the text uses: a colon after the hour is extended.
-	scanner.basic = scanner.bytes.len() > 2 && scanner.bytes[2] != u8(':');
 	time := scanner.time_of_day() or_return;
 	scanner.end() or_return;
 	return time;
@@ -295,7 +283,6 @@ parse_time_of_day :: proc(text: string_view) -> Result(Time_Of_Day, Parse_Error)
 
 parse_offset :: proc(text: string_view) -> Result(Offset, Parse_Error) {
 	scanner := Scanner{bytes = trim(text)};
-	scanner.basic = scanner.bytes.len() > 3 && scanner.bytes[3] != u8(':');
 	offset := scanner.offset() or_return;
 	scanner.end() or_return;
 	return offset;
@@ -308,15 +295,9 @@ parse_offset :: proc(text: string_view) -> Result(Offset, Parse_Error) {
 */
 parse_duration :: proc(text: string_view) -> Result(Duration, Parse_Error) {
 	scanner := Scanner{bytes = trim(text)};
-	negative := scanner.take(u8('-'));
-	magnitude := scanner.duration() or_return;
-	if (negative) {
-		if (magnitude > 0x8000000000000000) { return .err(.Out_Of_Range); }
-		if (magnitude == 0x8000000000000000) { return Duration(-9223372036854775807 - 1); }
-		return Duration(-i64(magnitude));
-	}
-	if (magnitude > 0x7FFFFFFFFFFFFFFF) { return .err(.Out_Of_Range); }
-	return Duration(i64(magnitude));
+	negative := scanner.take('-');
+	magnitude := i128(scanner.duration() or_return);
+	return Duration(math.to(i64, -magnitude if negative else magnitude) or_return .Out_Of_Range);
 }
 
 // RFC 3339 and ISO 8601 allow nothing around a value; surrounding ASCII
@@ -325,15 +306,15 @@ parse_duration :: proc(text: string_view) -> Result(Duration, Parse_Error) {
 trim :: proc(text: string_view) -> []u8 {
 	bytes := text.bytes();
 	low, high := 0, bytes.len();
-	for (; low < high && is_space(bytes[low]); ) { low += 1; }
-	for (; high > low && is_space(bytes[high - 1]); ) { high -= 1; }
+	for (low < high && is_space(bytes[low])) { low += 1; }
+	for (high > low && is_space(bytes[high - 1])) { high -= 1; }
 	return bytes[low:high];
 }
 
 @(private)
 is_space :: proc(byte: u8) -> bool {
-	return byte == u8(' ') || byte == u8('\t') || byte == u8('\n') || byte == u8('\r') ||
-		byte == u8('\v') || byte == u8('\f');
+	return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' ||
+		byte == '\v' || byte == '\f';
 }
 
 // A duration's units, largest first. ISO 8601's form has the first three.
@@ -362,13 +343,14 @@ Number :: struct {
 
 @(private)
 Scanner :: struct {
-	bytes: []u8,
-	at:    int,
-	// The value's format, decided by its first part: all basic or all
-	// extended, as ISO 8601 requires.
-	basic: bool,
+	bytes:   []u8,
+	at:      int,
+	// The value's format, all basic or all extended, as ISO 8601 requires:
+	// the first place a separator can stand decides it.
+	decided: bool,
+	basic:   bool,
 	// The time of day read second 60, which an offset must then confirm.
-	leap:  bool,
+	leap:    bool,
 }
 
 impl Scanner {
@@ -385,6 +367,10 @@ impl Scanner {
 
 	// A separator the extended format writes and the basic format leaves out.
 	separator :: proc(self: inout, byte: u8) -> Status(Parse_Error) {
+		if (!self.decided) {
+			self.decided = true;
+			self.basic = self.peek() != byte;
+		}
 		if (!self.basic && !self.take(byte)) { return .err(.Invalid_Syntax); }
 		return .ok;
 	}
@@ -399,8 +385,8 @@ impl Scanner {
 		value := 0;
 		foreach (_ in 0 ..< count) {
 			byte := self.peek();
-			if (byte < u8('0') || byte > u8('9')) { return .err(.Invalid_Syntax); }
-			value = value * 10 + int(byte - u8('0'));
+			if (!(byte in '0' ..= '9')) { return .err(.Invalid_Syntax); }
+			value = value * 10 + int(byte - '0');
 			self.at += 1;
 		}
 		return value;
@@ -408,21 +394,19 @@ impl Scanner {
 
 	// The digits after `.` or `,`, at least one; none without the sign.
 	fraction :: proc(self: inout) -> Result([]u8, Parse_Error) {
-		if (!self.take(u8('.')) && !self.take(u8(','))) { return self.bytes[self.at:self.at]; }
+		if (!self.take('.') && !self.take(',')) { return self.bytes[self.at:self.at]; }
 		start := self.at;
-		for (; self.peek() >= u8('0') && self.peek() <= u8('9'); ) { self.at += 1; }
+		for (self.peek() in '0' ..= '9') { self.at += 1; }
 		if (self.at == start) { return .err(.Invalid_Syntax); }
 		return self.bytes[start:self.at];
 	}
 
-	// `2026-10-15` or `20261015`. The separator after the year decides the
-	// format for the rest of the value.
+	// `2026-10-15` or `20261015`.
 	date :: proc(self: inout) -> Result(Date, Parse_Error) {
 		year := self.digits(4) or_return;
-		self.basic = self.peek() != u8('-');
-		self.separator(u8('-')) or_return;
+		self.separator('-') or_return;
 		month_number := self.digits(2) or_return;
-		self.separator(u8('-')) or_return;
+		self.separator('-') or_return;
 		day := self.digits(2) or_return;
 		month := Month.from_int(month_number) or_return .Invalid_Value;
 		return Date.from_components(year, month, day) or_return .Invalid_Value;
@@ -431,9 +415,9 @@ impl Scanner {
 	// `14:34:56.789` or `143456.789`; seconds are required, as in RFC 3339.
 	time_of_day :: proc(self: inout) -> Result(Time_Of_Day, Parse_Error) {
 		hour := self.digits(2) or_return;
-		self.separator(u8(':')) or_return;
+		self.separator(':') or_return;
 		minute := self.digits(2) or_return;
-		self.separator(u8(':')) or_return;
+		self.separator(':') or_return;
 		second := self.digits(2) or_return;
 		// Digits past the ninth are read and dropped.
 		nanosecond := fraction_of(self.fraction() or_return, u64(SECOND));
@@ -449,7 +433,7 @@ impl Scanner {
 
 	date_time :: proc(self: inout) -> Result(Date_Time, Parse_Error) {
 		date := self.date() or_return;
-		if (!self.take(u8('T')) && !self.take(u8('t')) && !self.take(u8(' '))) {
+		if (!self.take('T') && !self.take('t') && !self.take(' ')) {
 			return .err(.Invalid_Syntax);
 		}
 		time := self.time_of_day() or_return;
@@ -459,15 +443,15 @@ impl Scanner {
 	// `Z`, or a sign and hours and minutes. `-00:00`, which RFC 3339 used for
 	// an unknown local offset, reads as `Z`, the spelling RFC 9557 gives it.
 	offset :: proc(self: inout) -> Result(Offset, Parse_Error) {
-		if (self.take(u8('Z')) || self.take(u8('z'))) { return UTC; }
+		if (self.take('Z') || self.take('z')) { return UTC; }
 		sign := 1;
-		if (self.take(u8('-'))) {
+		if (self.take('-')) {
 			sign = -1;
-		} else if (!self.take(u8('+'))) {
+		} else if (!self.take('+')) {
 			return .err(.Invalid_Syntax);
 		}
 		hours := self.digits(2) or_return;
-		self.separator(u8(':')) or_return;
+		self.separator(':') or_return;
 		minutes := self.digits(2) or_return;
 		if (hours > 23 || minutes > 59) { return .err(.Invalid_Value); }
 		return Offset{sign * (hours * 60 + minutes)};
@@ -477,7 +461,7 @@ impl Scanner {
 	// 44 at +05:45.
 	// standard-library "Leap seconds".
 	confirm_leap :: proc(self, time: Time_Of_Day, offset: Offset) -> Status(Parse_Error) {
-		if (self.leap && ((time.minute() - offset.east) % 60 + 60) % 60 != 59) {
+		if (self.leap && math.floor_mod(time.minute() - offset.east, 60) != 59) {
 			return .err(.Invalid_Value);
 		}
 		return .ok;
@@ -487,10 +471,10 @@ impl Scanner {
 	number :: proc(self: inout) -> Result(Number, Parse_Error) {
 		number := Number{};
 		start := self.at;
-		for (; self.peek() >= u8('0') && self.peek() <= u8('9'); self.at += 1) {
+		for (; self.peek() in '0' ..= '9'; self.at += 1) {
 			number.whole = math.checked_add(
 				math.checked_mul(number.whole, u64(10)) or_return .Out_Of_Range,
-				u64(self.peek() - u8('0')),
+				u64(self.peek() - '0'),
 			) or_return .Out_Of_Range;
 		}
 		if (self.at == start) { return .err(.Invalid_Syntax); }
@@ -502,21 +486,16 @@ impl Scanner {
 	// `1.5µs`, `250ns`, or ISO 8601's, a `P`, a `T`, and hours, minutes, and
 	// seconds. Either has at least one component.
 	duration :: proc(self: inout) -> Result(u64, Parse_Error) {
-		iso := self.take(u8('P'));
-		timed := iso && self.take(u8('T'));
+		iso := self.take('P');
+		timed := iso && self.take('T');
 		total: u64 = 0;
 		last := -1;
 		fractional := false;
 		if (self.at == self.bytes.len()) { return .err(.Invalid_Syntax); }
-		for (; self.at < self.bytes.len(); ) {
+		for (self.at < self.bytes.len()) {
 			if (fractional) { return .err(.Invalid_Syntax); }
 			number := self.number() or_return;
-			unit := Unit.Hour;
-			if (iso) {
-				unit = self.iso_unit(timed) or_return;
-			} else {
-				unit = self.unit() or_return;
-			}
+			unit := (self.iso_unit(timed) if iso else self.unit()) or_return;
 			if (int(unit) <= last) { return .err(.Invalid_Syntax); }
 			last = int(unit);
 			total = add_component(total, number, unit) or_return;
@@ -529,33 +508,33 @@ impl Scanner {
 	// weeks, and days, which a `Duration` cannot hold.
 	iso_unit :: proc(self: inout, timed: bool) -> Result(Unit, Parse_Error) {
 		if (!timed) {
-			if (self.take(u8('Y')) || self.take(u8('M')) || self.take(u8('W')) || self.take(u8('D'))) {
+			if (self.take('Y') || self.take('M') || self.take('W') || self.take('D')) {
 				return .err(.Invalid_Value);
 			}
 			return .err(.Invalid_Syntax);
 		}
-		if (self.take(u8('H'))) { return .ok(.Hour); }
-		if (self.take(u8('M'))) { return .ok(.Minute); }
-		if (self.take(u8('S'))) { return .ok(.Second); }
+		if (self.take('H')) { return .ok(.Hour); }
+		if (self.take('M')) { return .ok(.Minute); }
+		if (self.take('S')) { return .ok(.Second); }
 		return .err(.Invalid_Syntax);
 	}
 
 	// A unit of the short form.
 	unit :: proc(self: inout) -> Result(Unit, Parse_Error) {
-		if (self.take(u8('h'))) { return .ok(.Hour); }
-		if (self.take(u8('m'))) {
-			if (self.take(u8('s'))) { return .ok(.Millisecond); }
+		if (self.take('h')) { return .ok(.Hour); }
+		if (self.take('m')) {
+			if (self.take('s')) { return .ok(.Millisecond); }
 			return .ok(.Minute);
 		}
-		if (self.take(u8('s'))) { return .ok(.Second); }
-		if (self.take(u8('n'))) {
-			if (self.take(u8('s'))) { return .ok(.Nanosecond); }
+		if (self.take('s')) { return .ok(.Second); }
+		if (self.take('n')) {
+			if (self.take('s')) { return .ok(.Nanosecond); }
 			return .err(.Invalid_Syntax);
 		}
 		// `u`, `µ` (U+00B5), or the Greek `μ` (U+03BC), as Go reads them.
-		micro := self.take(u8('u')) || (self.take(0xC2) && self.take(0xB5)) || (self.take(0xCE) && self.take(0xBC));
-		if (micro && self.take(u8('s'))) { return .ok(.Microsecond); }
-		if (self.take(u8('d')) || self.take(u8('w')) || self.take(u8('y'))) { return .err(.Invalid_Value); }
+		micro := self.take('u') || (self.take(0xC2) && self.take(0xB5)) || (self.take(0xCE) && self.take(0xBC));
+		if (micro && self.take('s')) { return .ok(.Microsecond); }
+		if (self.take('d') || self.take('w') || self.take('y')) { return .err(.Invalid_Value); }
 		return .err(.Invalid_Syntax);
 	}
 }
@@ -578,7 +557,7 @@ add_component :: proc(total: u64, number: Number, unit: Unit) -> Result(u64, Par
 fraction_of :: proc(digits: []u8, length: u64) -> u64 {
 	carry: u64 = 0;
 	for (index := digits.len(); index > 0; index -= 1) {
-		carry = (length * u64(digits[index - 1] - u8('0')) + carry) / 10;
+		carry = (length * u64(digits[index - 1] - '0') + carry) / 10;
 	}
 	return carry;
 }

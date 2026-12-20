@@ -1,4 +1,4 @@
-/// The proleptic Gregorian calendar of ISO 8601, and fixed UTC offsets.
+// The proleptic Gregorian calendar of ISO 8601, and fixed UTC offsets.
 // standard-library "The calendar" and "Offsets".
 //
 // Day counts use Howard Hinnant's public-domain `days_from_civil` and
@@ -55,12 +55,17 @@ impl Date {
 	unix_days :: proc(self) -> i64 { return self.days; }
 
 	year :: proc(self) -> int { return civil_from_days(self.days).year; }
-
-	month :: proc(self) -> Month {
-		return Month.from_int(civil_from_days(self.days).month) or_else panic("time: a month outside 1 to 12");
-	}
-
+	month :: proc(self) -> Month { return self.components().month; }
 	day :: proc(self) -> int { return civil_from_days(self.days).day; }
+
+	/**
+		The year, month, and day from one conversion, where `year`, `month`, and
+		`day` each make their own.
+	*/
+	components :: proc(self) -> (year: int, month: Month, day: int) {
+		civil := civil_from_days(self.days);
+		return {civil.year, Month.from_int(civil.month) or_else panic("time: a month outside 1 to 12"), civil.day};
+	}
 
 	/// 1970-01-01 was a Thursday.
 	weekday :: proc(self) -> Weekday {
@@ -235,8 +240,7 @@ impl Offset_Date_Time {
 	// The sum is taken in 128 bits: the local time can be past the range of `Time`
 	// where the instant is not.
 	to_time :: proc(self) -> Option(Time) {
-		instant := i128(self.date_time.date.days) * i128(NANOSECONDS_PER_DAY) +
-			i128(self.date_time.time.nanoseconds) - i128(self.offset.east) * i128(MINUTE);
+		instant := wall_nanoseconds(self.date_time) - i128(self.offset.east) * WIDE_MINUTE;
 		return Time{math.to(i64, instant) or_return};
 	}
 
@@ -252,6 +256,18 @@ impl Offset_Date_Time {
 // 0000-01-01 and 9999-12-31, in days since 1970-01-01.
 @(private) FIRST_DAY :: i64(-719528);
 @(private) LAST_DAY :: i64(2932896);
+
+// Instants and wall-clock times in nanoseconds since 1970 in 128 bits, so the
+// whole calendar's are exact, beyond the range of `Time`. A narrower unit
+// would save a tenth of a system zone's resolution, most of which is asking
+// Windows for the rules.
+@(private) WIDE_DAY :: i128(NANOSECONDS_PER_DAY);
+@(private) WIDE_MINUTE :: i128(i64(MINUTE));
+
+@(private)
+wall_nanoseconds :: proc(local: Date_Time) -> i128 {
+	return i128(local.date.days) * WIDE_DAY + i128(local.time.nanoseconds);
+}
 
 // A date computed from a valid one has gone past the calendar's ends, as integer
 // arithmetic past its range does. Dates read from input are checked by the
@@ -273,7 +289,10 @@ days_from_civil :: proc(year, month, day: int) -> i64 {
 	return era * 146097 + day_of_era - 719468;
 }
 
-// The inverse, Hinnant's `civil_from_days`.
+// The inverse, Hinnant's `civil_from_days`. The month stays a number: turning
+// it into a `Month` here would give `Date.year` and `Date.day` a panic to
+// carry, and three accessors on one date then cost three conversions
+// (comments.md "Standard-library API choices").
 @(private)
 civil_from_days :: proc(days: i64) -> (year: int, month: int, day: int) {
 	z := days + 719468;

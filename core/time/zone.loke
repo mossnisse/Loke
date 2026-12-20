@@ -1,10 +1,4 @@
-/**
-	Time zones: a fixed offset, or the zone the system's clock shows.
-
-	A wall-clock time can fall in a gap, when clocks skip forward, or an
-	overlap, when they go back; `Zone.resolve` says which, and `Zone.at`
-	chooses an instant.
-*/
+// Time zones: a fixed offset, or the zone the system's clock shows.
 // standard-library "Time zones". The system zone's rules are Windows' own,
 // or on Linux a TZif file's (tzif.loke), read on each use and kept for the rest
 // of it in a `Rules`. Evaluating them takes them as data, so this package's
@@ -12,12 +6,8 @@
 @(public)
 package time;
 
-import "core:cstrings";
 import "core:fmt";
 import "core:math";
-import "core:os";
-import "core:strings";
-import "core:unsafe";
 
 // -------------------------------------------------------------------- zones --
 
@@ -177,7 +167,6 @@ Rules :: struct {
 }
 
 impl Rules {
-	@(private)
 	for_year :: proc(self: inout, year: int) -> Year_Rule {
 		foreach (i in 0 ..< self.count) {
 			if (self.years[i] == year) { return self.known[i]; }
@@ -238,23 +227,9 @@ offset_before :: proc(history: ^History, next: int) -> int {
 	return history^.first if next == 0 else history^.changes[next - 1].offset;
 }
 
-// Instants and wall-clock times in nanoseconds since 1970 in 128 bits, so the
-// whole calendar's are exact, beyond the range of `Time`. A narrower unit
-// would save a tenth of a system zone's resolution, most of which is asking
-// Windows for the rules.
-@(private) WIDE_DAY :: i128(86400000000000);
-@(private) WIDE_MINUTE :: i128(60000000000);
-
-@(private)
-wall_nanoseconds :: proc(local: Date_Time) -> i128 {
-	return i128(local.date.days) * WIDE_DAY + i128(local.time.nanoseconds);
-}
-
 @(private)
 year_of :: proc(nanoseconds: i128) -> int {
-	days := nanoseconds / WIDE_DAY;
-	if (nanoseconds % WIDE_DAY < 0) { days -= 1; }
-	return civil_from_days(i64(days)).year;
+	return civil_from_days(i64(math.floor_div(nanoseconds, WIDE_DAY))).year;
 }
 
 // The transition's wall-clock time in `year`. A day of the month past the
@@ -270,7 +245,7 @@ transition_in :: proc(transition: Transition, year: int) -> i128 {
 	if (transition.week != 0) {
 		first := Date{days_from_civil(year, month, 1)};
 		day = 1 + int(math.floor_mod(i64(transition.weekday - int(first.weekday())), 7)) + 7 * (transition.week - 1);
-		for (; day > last; ) { day -= 7; }
+		for (day > last) { day -= 7; }
 	} else if (day > last) {
 		day = last;
 	}
@@ -281,10 +256,7 @@ transition_in :: proc(transition: Transition, year: int) -> i128 {
 // day of the new year the rule of the year before or after can apply.
 @(private)
 offset_in :: proc(rules: inout Rules, utc: i128) -> Offset {
-	switch (history_offset(&rules.history, utc)) {
-	case .some(offset): return Offset{offset};
-	case .none:
-	}
+	if (case .some(offset) = history_offset(&rules.history, utc)) { return Offset{offset}; }
 	year := year_of(utc);
 	if (utc < year_start(year) + WIDE_DAY && utc < takes_over(inout rules, year)) {
 		return Offset{offset_in_year(rules.for_year(year - 1), year - 1, utc)};
@@ -500,7 +472,7 @@ system_rule :: proc(zone: ^System_Zone, year: int) -> Year_Rule {
 		return rule_of(zone^.information);
 	}
 	information := Time_Zone_Information{};
-	asked := u16(math.max(0, math.min(year, 9999)));
+	asked := u16(math.clamp(year, 0, 9999));
 	if (rt_time_zone_for_year(asked, zone, &mut information) == 0) { system_failed(); }
 	return rule_of(information);
 }
@@ -567,6 +539,11 @@ system_failed :: proc() -> ! {
 
 } else {
 
+import "core:cstrings";
+import "core:os";
+import "core:strings";
+import "core:unsafe";
+
 foreign import libc "system:c";
 
 @(private)
@@ -620,13 +597,8 @@ local_tzif :: proc() -> Option(Tzif) {
 		// glibc's loader drops `TZDIR` in secure execution.
 		directory := Option(string).none;
 		if (!secure) { directory = os.get_environment("TZDIR") or_else Option(string).none; }
-		switch (zone_file(name, directory, secure)) {
-		case .some(path):
-			switch (read_tzif(path)) {
-			case .some(zone): return zone;
-			case .none:
-			}
-		case .none:
+		if (case .some(path) = zone_file(name, directory or_else "", secure)) {
+			if (case .some(zone) = read_tzif(path)) { return zone; }
 		}
 		// Not a file: a POSIX TZ string, such as `EST5EDT,M3.2.0,M11.1.0`.
 		rule := parse_posix_rule(name.bytes()) or_return;
@@ -641,10 +613,7 @@ local_tzif :: proc() -> Option(Tzif) {
 @(private)
 read_tzif :: proc(path: string_view) -> Option(Tzif) {
 	descriptor := i32(-1);
-	switch (cstrings.from_string(path)) {
-	case .ok(encoded): descriptor = rt_open(encoded.view(), READ_ONLY);
-	case .err:
-	}
+	if (case .ok(encoded) = cstrings.from_string(path)) { descriptor = rt_open(encoded.view(), READ_ONLY); }
 	if (descriptor < 0) { return .none; }
 	data: [dynamic]u8 = {};
 	chunk: [4096]u8 = {};

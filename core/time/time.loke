@@ -1,15 +1,26 @@
 /**
-	Clocks, durations, instants, the calendar, fixed UTC offsets, the system's
-	local time zone, and ISO 8601 text.
+	Clocks, durations, instants, the proleptic Gregorian calendar of ISO 8601,
+	fixed UTC offsets, time zones, and ISO 8601 text.
+
+	Each type prints in the ISO 8601 extended format, in the RFC 3339 profile
+	where one applies, and its parser reads that back, the basic format, and
+	RFC 3339's allowances. A duration prints in a short form, `1h30m`, and reads
+	that or ISO 8601's `PT1H30M`.
+
+	A time zone is a fixed offset or the zone the system's clock shows; there
+	are no named time zones. A wall-clock time can fall in a gap, when clocks
+	skip forward, or an overlap, when they go back; `Zone.resolve` says which,
+	and `Zone.at` chooses an instant.
 
 	Everything but the clock procedures, `now`, `now_local`, `tick_now`, and
 	`sleep`, and the system zone, is integer arithmetic in Loke, so it also
-	runs during compile-time evaluation. There are no named time zones.
+	runs during compile-time evaluation.
 */
-// standard-library "`core:time`". The clock procedures ask the operating
-// system, and sit behind `when (LOKE_OS == .Windows)` at the end of this file.
-// Named time zones are deliberately absent; see future-plans.md "Named time
-// zones".
+// standard-library "`core:time`". This is the package's one doc comment:
+// `lokec -api` joins every file's in file-name order, so the other files open
+// with ordinary comments. The clock procedures ask the operating system, and
+// sit behind `when (LOKE_OS == .Windows)` at the end of this file. Named time
+// zones are deliberately absent; see future-plans.md "Named time zones".
 @(public)
 package time;
 

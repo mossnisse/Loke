@@ -5,6 +5,7 @@
 @(public)
 package time;
 
+import "core:math";
 import "core:strings";
 
 // A TZif file's history, and the rule of the instants after it.
@@ -144,24 +145,19 @@ read_unsigned :: proc(data: []u8, at: int, size: int) -> u64 {
 @(private)
 read_signed :: proc(data: []u8, at: int, size: int) -> i64 {
 	value := read_unsigned(data, at, size);
-	if (size == 4) {
-		return i64(value) - (i64(1) << 32) if value >= u64(1) << 31 else i64(value);
-	}
-	return -i64(~value) - 1 if value >= u64(1) << 63 else i64(value);
+	return i64(math.wrap(i32, value)) if size == 4 else math.wrap(i64, value);
 }
 
-// Seconds east of UTC as whole minutes: the nearest, halves away from zero.
-// Only local mean time and a few offsets before 1972 have seconds.
+// Seconds east of UTC as whole minutes: the nearest, halves away from zero, or
+// `.none` past what an `Offset` holds. Only local mean time and a few offsets
+// before 1972 have seconds. The seconds are a 32-bit field or a parsed clock,
+// so negating them cannot overflow.
 @(private)
 whole_minutes :: proc(seconds: i64) -> Option(int) {
-	if (seconds < -MAX_OFFSET_SECONDS || seconds > MAX_OFFSET_SECONDS) { return .none; }
 	magnitude := (int(seconds if seconds >= 0 else -seconds) + 30) / 60;
-	minutes := magnitude if seconds >= 0 else -magnitude;
-	if (minutes > MAX_OFFSET_MINUTES || minutes < -MAX_OFFSET_MINUTES) { return .none; }
-	return minutes;
+	if (magnitude > MAX_OFFSET_MINUTES) { return .none; }
+	return magnitude if seconds >= 0 else -magnitude;
 }
-
-@(private) MAX_OFFSET_SECONDS :: i64(MAX_OFFSET_MINUTES * 60 + 29);
 
 // ------------------------------------------------------------ TZ strings --
 
@@ -206,22 +202,17 @@ rounded_off :: proc(west: int, east: int) -> Duration {
 }
 
 // standard-library "Time zones": the file `TZ` names, as glibc chooses it.
-// A name not starting with `/` is in `directory`, `/usr/share/zoneinfo`
-// without it. In secure execution, as a set-user-ID program runs, a name
+// A name not starting with `/` is in `directory`, `/usr/share/zoneinfo` when
+// that is empty. In secure execution, as a set-user-ID program runs, a name
 // reaching outside the zone directories is no file.
 @(private)
-zone_file :: proc(name: string_view, directory: Option(string), secure: bool) -> Option(string) {
-	if (secure && (strings.contains(name, "../") ||
-		(strings.starts_with(name, "/") && name != "/etc/localtime" && !strings.starts_with(name, "/usr/share/zoneinfo/")))) {
-		return .none;
+zone_file :: proc(name: string_view, directory: string_view, secure: bool) -> Option(string) {
+	if (secure && strings.contains(name, "../")) { return .none; }
+	if (strings.starts_with(name, "/")) {
+		if (secure && name != "/etc/localtime" && !strings.starts_with(name, "/usr/share/zoneinfo/")) { return .none; }
+		return strings.copy(name);
 	}
-	if (strings.starts_with(name, "/")) { return strings.copy(name); }
-	switch (directory) {
-	case .some(named):
-		if (named.len() > 0) { return strings.join([]string_view{named, name}, "/"); }
-	case .none:
-	}
-	return strings.join([]string_view{"/usr/share/zoneinfo", name}, "/");
+	return strings.join([]string_view{"/usr/share/zoneinfo" if directory.len() == 0 else directory, name}, "/");
 }
 
 @(private)
@@ -231,13 +222,10 @@ Posix_Text :: struct {
 }
 
 impl Posix_Text {
-	@(private)
 	ended :: proc(self) -> bool { return self.at == self.text.len(); }
 
-	@(private)
 	peek :: proc(self) -> u8 { return 0 if self.ended() else self.text[self.at]; }
 
-	@(private)
 	take :: proc(self: inout, byte: u8) -> bool {
 		if (self.ended() || self.text[self.at] != byte) { return false; }
 		self.at += 1;
@@ -247,7 +235,6 @@ impl Posix_Text {
 	// An abbreviation: three letters or more, or in angle brackets three or more
 	// letters, digits, `+` and `-`. Only its length is checked; the name is
 	// not kept.
-	@(private)
 	name :: proc(self: inout) -> bool {
 		quoted := self.take('<');
 		start := self.at;
@@ -262,7 +249,6 @@ impl Posix_Text {
 	}
 
 	// Decimal digits, at least one, for a number no larger than `most`.
-	@(private)
 	number :: proc(self: inout, most: int) -> Option(int) {
 		start := self.at;
 		value := 0;
@@ -276,7 +262,6 @@ impl Posix_Text {
 	}
 
 	// `[+-]hh[:mm[:ss]]` in seconds, with up to `hours` hours.
-	@(private)
 	clock :: proc(self: inout, hours: int) -> Option(int) {
 		sign := -1 if self.take('-') else 1;
 		if (sign == 1) { _ = self.take('+'); }
@@ -289,7 +274,6 @@ impl Posix_Text {
 	}
 
 	// A date, then its time, 02:00 by default.
-	@(private)
 	date :: proc(self: inout) -> Option(Transition) {
 		transition := Transition{};
 		if (self.take('M')) {
@@ -303,12 +287,9 @@ impl Posix_Text {
 			// A day of 2001, which has no February 29th.
 			day := self.number(365) or_return;
 			if (day == 0) { return .none; }
-			transition.month = 1;
-			for (; day > days_in_month(2001, Month.from_int(transition.month) or_else Month.December); ) {
-				day -= days_in_month(2001, Month.from_int(transition.month) or_else Month.December);
-				transition.month += 1;
-			}
-			transition.day = day;
+			civil := civil_from_days(days_from_civil(2001, 1, 1) + i64(day - 1));
+			transition.month = civil.month;
+			transition.day = civil.day;
 		} else {
 			transition.day = self.number(365) or_return;
 		}

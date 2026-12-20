@@ -5,7 +5,7 @@
 @(public)
 package time;
 
-import "core:strings";
+import "core:math";
 
 // A TZif file: `version` 0 for version 1, else '2' and later with the data in
 // 64-bit times after a minimal first copy, and `footer` between newlines.
@@ -58,7 +58,7 @@ tzif_data :: proc(file: inout [dynamic]u8, size: int, times: []i64, indices: []u
 
 @(private)
 put_big_endian :: proc(file: inout [dynamic]u8, value: i64, size: int) {
-	bits := u64(value) if value >= 0 else ~u64(-(value + 1));
+	bits := math.wrap(u64, value);
 	for (i := size - 1; i >= 0; i -= 1) {
 		file.append(u8((bits >> u64(8 * i)) & 0xFF));
 	}
@@ -293,7 +293,7 @@ every_offset_of_a_day_is_tried :: proc() {
 }
 
 @(private)
-zone_file_is :: proc(name: string_view, directory: Option(string), secure: bool, expected: string_view) -> bool {
+zone_file_is :: proc(name: string_view, directory: string_view, secure: bool, expected: string_view) -> bool {
 	switch (zone_file(name, directory, secure)) {
 	case .some(path): return path == expected;
 	case .none:       return expected == "";
@@ -303,19 +303,18 @@ zone_file_is :: proc(name: string_view, directory: Option(string), secure: bool,
 @(test)
 tz_names_a_file_as_glibc_does :: proc() {
 	zones := "/usr/share/zoneinfo/Europe/Paris";
-	assert(zone_file_is("Europe/Paris", .none, false, zones));
-	assert(zone_file_is("Europe/Paris", .some(strings.copy("/opt/zones")), false, "/opt/zones/Europe/Paris"));
-	// An empty `TZDIR` is the default directory.
-	assert(zone_file_is("Europe/Paris", .some(strings.copy("")), false, zones));
-	assert(zone_file_is("/etc/passwd", .none, false, "/etc/passwd"));
+	// No `TZDIR`, or an empty one, is the default directory.
+	assert(zone_file_is("Europe/Paris", "", false, zones));
+	assert(zone_file_is("Europe/Paris", "/opt/zones", false, "/opt/zones/Europe/Paris"));
+	assert(zone_file_is("/etc/passwd", "", false, "/etc/passwd"));
 	// In secure execution only the zone directory and `/etc/localtime`.
-	assert(zone_file_is("Europe/Paris", .none, true, zones));
-	assert(zone_file_is("/etc/localtime", .none, true, "/etc/localtime"));
-	assert(zone_file_is("/usr/share/zoneinfo/Asia/Tokyo", .none, true, "/usr/share/zoneinfo/Asia/Tokyo"));
+	assert(zone_file_is("Europe/Paris", "", true, zones));
+	assert(zone_file_is("/etc/localtime", "", true, "/etc/localtime"));
+	assert(zone_file_is("/usr/share/zoneinfo/Asia/Tokyo", "", true, "/usr/share/zoneinfo/Asia/Tokyo"));
 	foreach (name in []string_view{
 		"/etc/passwd", "/etc/localtime2", "/usr/share/zoneinfo2/UTC", "../../etc/passwd",
 		"/usr/share/zoneinfo/../../../etc/passwd",
 	}) {
-		assert(zone_file_is(name, .none, true, ""));
+		assert(zone_file_is(name, "", true, ""));
 	}
 }

@@ -4713,7 +4713,14 @@ boundaries and API shapes follow a few common choices:
   month, and day, so its zero value is a date, 1970-01-01, rather than month
   0, and comparing and stepping are integer operations. The fields come back
   through Hinnant's `civil_from_days`, which is exact over the whole range
-  without tables.
+  without tables. It answers all three at once, so `Date.components` hands
+  them over together: a caller laying out a date of its own would otherwise
+  convert the same count three times, through `year`, `month`, and `day`.
+  The private conversion keeps the month a number, and `components` makes it
+  a `Month`. Converting inside it put the check's panic in `year` and `day`
+  too, and at `-opt=speed` the three accessors on one date, which the
+  optimizer had folded into about one conversion, then took three times as
+  long (2026-12-20).
 - **Years are 0000 to 9999.** They are the years ISO 8601 writes in four
   digits without prior agreement and the ones RFC 3339 allows, and widening
   the range later breaks nothing.
