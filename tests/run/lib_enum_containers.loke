@@ -36,6 +36,12 @@ main :: proc() {
 	s := Flags.of(.North, .West);
 	fmt.println(s, s.len(), s.cap(), s.is_empty());
 	fmt.println(s.contains(.North), s.contains(.East));
+	// `in` is `contains` as an operator, on a temporary and on an enum with holes
+	// too. Its left operand names its type: an operand is not a call argument,
+	// which is what gives `.North` one (design.md "Implicit selector expression").
+	east := Direction.East;
+	fmt.println(Direction.North in s, east in s, !(Direction.West in s), east in Flags.all());
+	fmt.println(Sparse.C in container.Bit_Set(Sparse).of(.C, .A), Sparse.B in container.Bit_Set(Sparse).of(.C, .A));
 
 	s.set(.East);
 	fmt.println(s);

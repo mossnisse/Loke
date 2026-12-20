@@ -58,16 +58,13 @@ impl Deque($T) {
 		negative `capacity` panics.
 	*/
 	init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Deque(T) {
-		out := Deque(T){storage = make([dynamic]T, 0, 0, allocator)};
-		out.reserve(capacity);
-		return out;
+		return {storage = make([dynamic]T, 0, capacity, allocator)};
 	}
 
 	/// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
 	try_init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Result(Deque(T), Allocator_Error) {
-		out := Deque(T){storage = make([dynamic]T, 0, 0, allocator)};
-		out.try_reserve(capacity) or_return;
-		return .ok(move(out));
+		ring := try_make([dynamic]T, 0, capacity, allocator) or_return;
+		return .ok(Deque(T){storage = move(ring)});
 	}
 
 	// ------------------------------------------------------------- queries --
@@ -425,7 +422,7 @@ impl Deque($T) {
 	}
 
 	/// Prints as an array, in order.
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) {
 		fmt.format_to(writer, "[");
 		foreach (item, i in self.iter().indexed()) {
 			if (i > 0) { fmt.format_to(writer, ", "); }

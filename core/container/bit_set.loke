@@ -36,13 +36,18 @@ impl Bit_Set($E) {
 
 	// ----------------------------------------------------------- queries --
 
-	contains :: proc(self, member: E) -> bool { return self.bits.contains(position_of(member)); }
+	// The readers borrow, as every container's in the package do. `iter` alone
+	// takes a value, because its iterator holds the set and lends nothing.
+	contains :: proc(self: ^, member: E) -> bool { return self.bits.contains(position_of(member)); }
+
+	/// `member in set`: whether `member` is present, as `contains`.
+	is_member :: operator(in) proc(member: E, set: Bit_Set(E)) -> bool { return set.bits.contains(position_of(member)); }
 
 	/// The number of members present, not the enum's size — `cap` is that.
-	len :: proc(self) -> int { return self.bits.len(); }
+	len :: proc(self: ^) -> int { return self.bits.len(); }
 
-	cap :: proc(self) -> int { return E.values().len(); }
-	is_empty :: proc(self) -> bool { return self.bits.is_empty(); }
+	cap :: proc(self: ^) -> int { return E.values().len(); }
+	is_empty :: proc(self: ^) -> bool { return self.bits.is_empty(); }
 
 	// --------------------------------------------------------- mutation --
 
@@ -68,7 +73,7 @@ impl Bit_Set($E) {
 	/// Every member `self` does not hold.
 	complement :: operator(~) proc(self: Bit_Set(E)) -> Bit_Set(E) { return {~self.bits}; }
 
-	is_subset_of :: proc(self, other: Bit_Set(E)) -> bool { return self.bits.is_subset_of(other.bits.view()); }
+	is_subset_of :: proc(self: ^, other: Bit_Set(E)) -> bool { return self.bits.is_subset_of(other.bits.view()); }
 
 	// -------------------------------------------------------- iteration --
 
@@ -78,7 +83,7 @@ impl Bit_Set($E) {
 
 	// --------------------------------------------------------- printing --
 
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) {
 		fmt.format_to(writer, "{");
 		foreach (member, index in self.iter().indexed()) {
 			if (index > 0) { fmt.format_to(writer, ", "); }

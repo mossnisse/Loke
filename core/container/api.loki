@@ -114,14 +114,17 @@ impl Bit_Set($E) {
 	// Every declared member.
 	all :: proc() -> Bit_Set(E) ---;
 
-	contains :: proc(self, member: E) -> bool ---;
+	contains :: proc(self: ^, member: E) -> bool ---;
+
+	// `member in set`: whether `member` is present, as `contains`.
+	is_member :: operator(in) proc(member: E, set: Bit_Set(E)) -> bool ---;
 
 	// The number of members present, not the enum's size — `cap` is that.
-	len :: proc(self) -> int ---;
+	len :: proc(self: ^) -> int ---;
 
-	cap :: proc(self) -> int ---;
+	cap :: proc(self: ^) -> int ---;
 
-	is_empty :: proc(self) -> bool ---;
+	is_empty :: proc(self: ^) -> bool ---;
 
 	set :: proc(self: inout, member: E) ---;
 
@@ -146,13 +149,13 @@ impl Bit_Set($E) {
 	// Every member `self` does not hold.
 	complement :: operator(~) proc(self: Bit_Set(E)) -> Bit_Set(E) ---;
 
-	is_subset_of :: proc(self, other: Bit_Set(E)) -> bool ---;
+	is_subset_of :: proc(self: ^, other: Bit_Set(E)) -> bool ---;
 
 	Element  :: E;
 
 	iter :: proc(self) -> Bit_Set_Iterator(E) ---;
 
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
 }
 
 /*
@@ -326,7 +329,7 @@ impl Deque($T) {
 	equal :: operator(==) proc(left, right: Deque(T)) -> bool where Equatable(T) ---;
 
 	// Prints as an array, in order.
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
 
 	release :: hook(drop) proc(self: inout) ---;
 
@@ -377,9 +380,9 @@ impl Enum_Array($E, $T) {
 		The number of declared members, which is also the number of slots: an
 		`Enum_Array` is never partly present.
 	*/
-	len :: proc(self) -> int ---;
+	len :: proc(self: ^) -> int ---;
 
-	cap :: proc(self) -> int ---;
+	cap :: proc(self: ^) -> int ---;
 
 	/*
 		Reading a slot out by value is a written copy; `get_mut` reaches it
@@ -407,7 +410,7 @@ impl Enum_Array($E, $T) {
 	iter_mut :: proc(self: inout) -> Enum_Array_Mut_Iterator(E, T) ---;
 
 	// Prints as `{North = 3, South = 0}`: every member, and its slot as an array prints an element.
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
 }
 
 /*
@@ -943,7 +946,7 @@ impl Priority_Queue($T, $C) {
 	into_sorted :: proc(self: move) -> [dynamic]T ---;
 
 	// Prints as an array, in unspecified order.
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
 }
 
 /*
@@ -1024,6 +1027,8 @@ impl Small_Array($T, $N) {
 
 	iter_mut :: proc(self: inout) -> Small_Array_Mut_Iterator(T) ---;
 
+	iter_mut_reverse :: proc(self: inout) -> Small_Array_Mut_Iterator(T) ---;
+
 	append_copied :: proc(
 		self: inout, @(escape=stored) values: ..T,
 	) where is_copyable(T) ---;
@@ -1036,6 +1041,11 @@ impl Small_Array($T, $N) {
 	// Nothing is written unless everything fits, which is the `try_` promise.
 	try_append_copied :: proc(
 		self: inout, @(escape=stored) values: ..T,
+	) -> Status(Capacity_Error) where is_copyable(T) ---;
+
+	// Private to the package, but a public declaration names it.
+	try_append_one_copied :: proc(
+		self: inout, @(escape=stored) value: T,
 	) -> Status(Capacity_Error) where is_copyable(T) ---;
 
 	insert_copied :: proc(
@@ -1079,7 +1089,7 @@ impl Small_Array($T, $N) {
 
 	insert :: proc{insert_copied, insert_moved};
 
-	try_append :: proc{try_append_copied, try_append_moved};
+	try_append :: proc{try_append_one_copied, try_append_copied, try_append_moved};
 
 	try_insert :: proc{try_insert_copied, try_insert_moved};
 

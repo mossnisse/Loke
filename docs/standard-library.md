@@ -2718,6 +2718,11 @@ index sets below. The exact declarations are in the package's `api.loki`.
 | Look up by key | `map[K]V` |
 | Sets of enum members or small indices | `Bit_Set(E)`, [index sets](#corecontainer-index-sets) |
 
+`Bit_Set(E)` holds one bit for each declared member of `E`. `set.contains(member)`
+tests one, and so does `member in set`, whose left operand names its type, as a
+variable or `Direction.North` does. Its other operators are an
+[index set's](#corecontainer-index-sets).
+
 ### Fixed-capacity arrays
 
 `Small_Array(T, N)` is a library container with inline capacity `N`. It supports
@@ -2738,7 +2743,10 @@ An invalid insertion index panics in both ordinary and `try_` forms. `pop()`
 returns and removes the last element, or returns `.none` for an empty array.
 `x[a:b]` is a read-only `[]T` over the live prefix, with either endpoint
 omittable as for [user slicing](design.md#indexing-and-slicing); `slice()` is the whole
-prefix as `[]mut T`, and a writable subrange is `slice()[a:b]`.
+prefix as `[]mut T`, and a writable subrange is `slice()[a:b]`. `iter_mut()` and
+`iter_mut_reverse()` walk the elements mutably from either end, as on a
+[`Deque`](#deques); a mutable `foreach` from the last element is written over the
+view, `foreach (&mut value in x.slice().reversed())`.
 
 A [move-only](design.md#lifecycle-hooks-and-resource-types) element type is held too:
 
@@ -2752,8 +2760,9 @@ A [move-only](design.md#lifecycle-hooks-and-resource-types) element type is held
   A consuming `try_` form that fails leaves the array unchanged and drops the
   element it took, as [container insertion](design.md#container-insertion) describes; a
   caller who must keep the element checks `space()` or `is_full()` first.
-- `get_mut`, `view`, `slice`, `iter_mut`, `pop`, `remove`, `clear`, and
-  [`foreach`](design.md#borrowing-iteration) copy nothing and are unaffected.
+- `get_mut`, `view`, `slice`, `iter_mut`, `iter_mut_reverse`, `pop`, `remove`,
+  `clear`, and [`foreach`](design.md#borrowing-iteration) copy nothing and are
+  unaffected.
 
 ```loke
 x: Small_Array(int, 8) = {};

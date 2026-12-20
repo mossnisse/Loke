@@ -1,2 +1,2 @@
-loke: panic: container: an index set loads from exactly bytes_for_bits(cap) bytes
+loke: panic: Index set load_bytes needs exactly bytes_for_bits(cap) bytes
 loke: panicked

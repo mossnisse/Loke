@@ -183,16 +183,10 @@ impl Priority_Queue($T, $C) {
 		O(n). Keeping every element leaves the queue as it was and calls no comparator.
 	*/
 	retain :: proc(self: inout, keep: $F) where Callable(F, proc(item: T) -> bool) {
-		count := self.items.len();
-		at := 0;
-		for (at < self.items.len()) {
-			if (keep(self.items[at])) {
-				at += 1;
-			} else {
-				_ = self.items.remove_unordered(at);
-			}
-		}
-		if (self.items.len() != count) { slice.make_heap(self.items[mut :], self.less); }
+		kept := slice.partition(self.items[mut :], keep);
+		if (kept == self.items.len()) { return; }
+		for (self.items.len() > kept) { _ = self.items.pop(); }
+		slice.make_heap(self.items[mut :], self.less);
 	}
 
 	// ------------------------------------------------------------ capacity --
@@ -232,7 +226,7 @@ impl Priority_Queue($T, $C) {
 	}
 
 	/// Prints as an array, in unspecified order.
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) {
 		fmt.format_to_with(writer, options, self.items);
 	}
 }

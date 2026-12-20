@@ -221,6 +221,27 @@ main :: proc() {
 	fmt.println(container.Index_View.over(other[:], 66) == container.Index_Set(66).of(0, 1).view());
 	fmt.println(container.Index_View.over(other[:], 66) == container.Index_View.over(other[:], 65));
 
+	// The bits past the capacity are no more members in an operand than in the
+	// set itself. An owner combined with such a view keeps its own clear, which
+	// its word-wise `==` shows, and two views compare by their members alone.
+	noisy: [2]u64 = {1, 0xFFFF_FFFF_FFFF_FFFD};
+	quiet: [2]u64 = {2, 0xFFFF_FFFF_FFFF_FFFC};
+	noise := container.Index_View.over(noisy[:], 66);
+	single := container.Index_View.over(quiet[:], 66);
+	owner := container.Index_Set(66).of(65);
+	owner.insert_all(noise);
+	fmt.println(owner, owner == container.Index_Set(66).of(0, 64, 65));
+	owner.toggle_all(noise);
+	fmt.println(owner, owner == container.Index_Set(66).of(65));
+	owner.remove_all(noise);
+	fmt.println(owner, owner == container.Index_Set(66).of(65));
+	owner.retain_all(noise);
+	fmt.println(owner, owner == container.Index_Set(66){}, owner.is_empty());
+	fmt.println(noise.len(), noise.is_empty(), noise.is_subset_of(single), single.is_subset_of(noise), noise.intersects(single));
+	fmt.println(noise == container.Index_Set(66).of(0, 64).view(), noise == single, noise.intersects(noise));
+	quiet[0] = 0;
+	fmt.println(container.Index_View.over(quiet[:], 66).is_empty(), container.Index_View.over(quiet[:], 66).is_subset_of(noise));
+
 	// ---------------------------------------------------- byte form --
 
 	// Index i is bit i % 8 of byte i / 8, least significant first, whatever

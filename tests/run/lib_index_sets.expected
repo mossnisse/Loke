@@ -51,6 +51,13 @@ true
 true
 true
 false
+{0, 64, 65} true
+{65} true
+{65} true
+{} true true
+2 false false false false
+true false true
+true true
 3 [1, 6, 8]
 true true
 false true

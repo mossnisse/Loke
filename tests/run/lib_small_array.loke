@@ -60,6 +60,20 @@ main :: proc() {
 	foreach (value in x) { fmt.println(value); }
 	foreach (value in x.reversed()) { fmt.println(value); }
 
+	// A mutable walk from either end. `iter_mut_reverse` steps to the last
+	// element first, as `Deque`'s does.
+	stepped: Small = {};
+	stepped.append(1, 2, 3);
+	step := 0;
+	foreach (&mut value in stepped) { value += step; step += 10; }
+	fmt.println(stepped);
+	backwards := stepped.iter_mut_reverse();
+	for (;;) {
+		switch (backwards.next()) { case .some(value): value^ += step; step += 10; continue; case .none: }
+		break;
+	}
+	fmt.println(stepped);
+
 	// Growth to the limit, then past it.
 	x.append(4, 5, 6, 7, 8);
 	fmt.println(x, x.len(), x.is_full());
@@ -117,6 +131,14 @@ main :: proc() {
 	copied.append(kept);
 	copied_view := copied.slice();
 	fmt.println(copied_view[0].id, copied_view[1].id);
+
+	// One borrowed place is copied once by every insertion, straight into its
+	// slot: `try_append` does not copy it into a pack and again out of it.
+	once: container.Small_Array(Copied, 3) = {};
+	report(once.try_append(kept));
+	report(once.try_insert(0, kept));
+	once.insert(0, kept);
+	fmt.println(once.view()[0].id, once.view()[1].id, once.view()[2].id);
 
 	// Insertion at each end and in the middle.
 	w: container.Small_Array(int, 4) = {};

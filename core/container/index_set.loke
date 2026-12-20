@@ -24,7 +24,7 @@
 	`bytes_for_bits(cap)` bytes, and the bits of the final byte at or above
 	`cap` are zero.
 */
-// standard-library "`core:container` index sets". Every operation is written
+// standard-library.md "`core:container` index sets". Every operation is written
 // once, over a word slice and a capacity, at the end of this file; the four
 // types forward to those procedures.
 @(public)
@@ -38,20 +38,20 @@ import "core:slice";
 
 /// The number of `u64` words that hold `cap` bits. A negative `cap` panics.
 words_for_bits :: proc(cap: int) -> int {
-	assert(cap >= 0, "container: an index set needs a non-negative capacity");
 	return round_up_quotient(cap, 64);
 }
 
 /// The number of bytes `store_bytes` writes for `cap` bits. A negative `cap` panics.
 bytes_for_bits :: proc(cap: int) -> int {
-	assert(cap >= 0, "container: an index set needs a non-negative capacity");
 	return round_up_quotient(cap, 8);
 }
 
 // `cap/divisor` rounded up, without `cap + divisor - 1`, which overflows for a
-// capacity near the largest `int` whose answer fits.
+// capacity near the largest `int` whose answer fits. Every capacity comes
+// through here, so this is where a negative one panics.
 @(private)
 round_up_quotient :: proc(cap, divisor: int) -> int {
+	if (cap < 0) { panic("Index set capacity is negative"); }
 	quotient := cap/divisor;
 	if (cap % divisor != 0) { quotient += 1; }
 	return quotient;
@@ -361,7 +361,7 @@ impl Index_View {
 		ignored.
 	*/
 	over :: proc(words: []u64, cap: int) -> Index_View {
-		assert(words.len() == words_for_bits(cap), "container: an index view needs exactly words_for_bits(cap) words");
+		if (words.len() != words_for_bits(cap)) { panic("Index view needs exactly words_for_bits(cap) words"); }
 		return {words, cap};
 	}
 
@@ -378,10 +378,9 @@ impl Index_View {
 	/// Equal capacities and equal members; the bits past the capacity are not compared.
 	equal :: operator(==) proc(left, right: Index_View) -> bool {
 		if (left.capacity != right.capacity) { return false; }
-		foreach (index in 0 ..< left.words.len()) {
-			if (word_of(left.words, left.capacity, index) != word_of(right.words, right.capacity, index)) { return false; }
-		}
-		return true;
+		full := left.capacity/64;
+		return slice.equal(left.words[:full], right.words[:full]) &&
+			tail_of(left.words, left.capacity) == tail_of(right.words, right.capacity);
 	}
 
 	/// `index in set`: whether `index` is present, as `contains`.
@@ -409,7 +408,7 @@ Index_View_Mut :: struct {
 impl Index_View_Mut {
 	/// As `Index_View.over`, writable.
 	over :: proc(words: []mut u64, cap: int) -> Index_View_Mut {
-		assert(words.len() == words_for_bits(cap), "container: an index view needs exactly words_for_bits(cap) words");
+		if (words.len() != words_for_bits(cap)) { panic("Index view needs exactly words_for_bits(cap) words"); }
 		return {words, cap};
 	}
 
@@ -489,23 +488,27 @@ next_index :: proc(words: []u64, cap: int, at: inout int, pending: inout u64) ->
 
 // ============================================================== guts ==
 //
-// Each procedure takes a set as its words and its capacity. A read goes
-// through `word_of`, which drops the final word's bits at or above the
-// capacity; a write changes only bits below it.
+// Each procedure takes a set as its words and its capacity. A read drops the
+// final word's bits at or above the capacity, through `word_of` or `tail_of`;
+// a write leaves them as it found them.
+//
+// The checks are `panic`, not `assert`: standard-library.md has these panic as
+// an array index does, and a build may remove an assertion (design.md
+// "Built-in procedures"), which would let `set` reach a bit past the capacity.
 
 @(private)
 check_member_index :: proc(index, cap: int) {
-	assert(0 <= index && index < cap, "container: index set index out of range");
+	if (index < 0 || index >= cap) { panic("Index set index is out of range"); }
 }
 
 @(private)
 check_member_range :: proc(low, high, cap: int) {
-	assert(0 <= low && low <= high && high <= cap, "container: index set range out of order or out of range");
+	if (low < 0 || high < low || high > cap) { panic("Index set range is out of order or out of range"); }
 }
 
 @(private)
 check_same_cap :: proc(cap: int, other: Index_View) {
-	assert(cap == other.capacity, "container: index sets of different capacities");
+	if (cap != other.capacity) { panic("Index sets have different capacities"); }
 }
 
 // The bits of word `at` that are members: every bit but in the final word.
@@ -517,6 +520,15 @@ member_mask :: proc(cap, at: int) -> u64 {
 
 @(private)
 word_of :: proc(words: []u64, cap, at: int) -> u64 { return words[at] & member_mask(cap, at); }
+
+// The members in a partial final word, or none when the capacity fills its
+// words. That is the only word with bits to drop, so a whole-set read runs over
+// the `cap/64` full words unmasked and then takes this.
+@(private)
+tail_of :: proc(words: []u64, cap: int) -> u64 {
+	if (cap % 64 == 0) { return 0; }
+	return word_of(words, cap, cap/64);
+}
 
 @(private)
 has_member :: proc(words: []u64, cap, index: int) -> bool {
@@ -544,17 +556,17 @@ toggle_member :: proc(words: []mut u64, cap, index: int) {
 
 @(private)
 count_members :: proc(words: []u64, cap: int) -> int {
-	total := 0;
-	foreach (at in 0 ..< words.len()) { total += math.count_ones(word_of(words, cap, at)); }
+	total := math.count_ones(tail_of(words, cap));
+	foreach (word in words[:cap/64]) { total += math.count_ones(word); }
 	return total;
 }
 
 @(private)
 no_members :: proc(words: []u64, cap: int) -> bool {
-	foreach (at in 0 ..< words.len()) {
-		if (word_of(words, cap, at) != 0) { return false; }
+	foreach (word in words[:cap/64]) {
+		if (word != 0) { return false; }
 	}
-	return true;
+	return tail_of(words, cap) == 0;
 }
 
 // The bits of word `at` inside `low ..< high`, which overlaps it.
@@ -599,7 +611,7 @@ apply_range :: proc(words: []mut u64, cap, low, high: int, op: Range_Op) {
 // the scan reads them unmasked and rejects a first candidate among them.
 @(private)
 next_bit :: proc(words: []u64, cap, from: int, absent: bool) -> Option(int) {
-	assert(0 <= from && from <= cap, "container: index set search starts out of range");
+	if (from < 0 || from > cap) { panic("Index set search starts out of range"); }
 	if (from == cap) { return .none; }
 	at := from/64;
 	flip := ~u64(0) if absent else u64(0);
@@ -617,19 +629,19 @@ next_bit :: proc(words: []u64, cap, from: int, absent: bool) -> Option(int) {
 @(private)
 subset_of :: proc(words: []u64, cap: int, other: Index_View) -> bool {
 	check_same_cap(cap, other);
-	foreach (at in 0 ..< words.len()) {
-		if (word_of(words, cap, at) &~ other.words[at] != 0) { return false; }
+	foreach (at in 0 ..< cap/64) {
+		if (words[at] &~ other.words[at] != 0) { return false; }
 	}
-	return true;
+	return tail_of(words, cap) &~ tail_of(other.words, cap) == 0;
 }
 
 @(private)
 overlaps :: proc(words: []u64, cap: int, other: Index_View) -> bool {
 	check_same_cap(cap, other);
-	foreach (at in 0 ..< words.len()) {
-		if (word_of(words, cap, at) & other.words[at] != 0) { return true; }
+	foreach (at in 0 ..< cap/64) {
+		if (words[at] & other.words[at] != 0) { return true; }
 	}
-	return false;
+	return tail_of(words, cap) & tail_of(other.words, cap) != 0;
 }
 
 @(private)
@@ -638,16 +650,20 @@ Combine_Op :: enum { Insert, Retain, Remove, Toggle }
 @(private)
 combine :: proc(words: []mut u64, cap: int, other: Index_View, op: Combine_Op) {
 	check_same_cap(cap, other);
+	// Only a partial final word has bits that are not members. They are put back
+	// after the loop, which therefore masks nothing.
+	last := cap/64;
+	partial := cap % 64 != 0;
+	padding := words[last] &~ member_mask(cap, last) if partial else 0;
 	foreach (at in 0 ..< words.len()) {
-		mask := member_mask(cap, at);
-		bits := other.words[at] & mask;
 		switch (op) {
-		case .Insert: words[at] |= bits;
-		case .Retain: words[at] &= bits | ~mask;
-		case .Remove: words[at] &~= bits;
-		case .Toggle: words[at] ~= bits;
+		case .Insert: words[at] |= other.words[at];
+		case .Retain: words[at] &= other.words[at];
+		case .Remove: words[at] &~= other.words[at];
+		case .Toggle: words[at] ~= other.words[at];
 		}
 	}
+	if (partial) { words[last] = (words[last] & member_mask(cap, last)) | padding; }
 }
 
 @(private)
@@ -659,7 +675,7 @@ iterate :: proc(words: []u64, cap: int) -> Index_Iterator { return {words, cap, 
 // `word_of`.
 @(private)
 store :: proc(words: []u64, cap: int, out: []mut u8) {
-	assert(out.len() == bytes_for_bits(cap), "container: an index set stores into exactly bytes_for_bits(cap) bytes");
+	if (out.len() != bytes_for_bits(cap)) { panic("Index set store_bytes needs exactly bytes_for_bits(cap) bytes"); }
 	full := cap/64;
 	foreach (at in 0 ..< full) { endian.store(out[mut 8*at:], words[at], .Little); }
 	foreach (at in 8*full ..< out.len()) {
@@ -671,7 +687,7 @@ store :: proc(words: []u64, cap: int, out: []mut u8) {
 // caller's bits past the capacity in a partial final word.
 @(private)
 load :: proc(words: []mut u64, cap: int, bytes: []u8) -> bool {
-	assert(bytes.len() == bytes_for_bits(cap), "container: an index set loads from exactly bytes_for_bits(cap) bytes");
+	if (bytes.len() != bytes_for_bits(cap)) { panic("Index set load_bytes needs exactly bytes_for_bits(cap) bytes"); }
 	if (cap % 8 != 0 && bytes[bytes.len() - 1] >> uint(cap % 8) != 0) { return false; }
 	full := cap/64;
 	foreach (at in 0 ..< full) { words[at] = endian.load(u64, bytes[8*at:], .Little); }

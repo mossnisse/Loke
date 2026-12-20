@@ -41,14 +41,15 @@ impl Enum_Array($E, $T) {
 		The number of declared members, which is also the number of slots: an
 		`Enum_Array` is never partly present.
 	*/
-	len :: proc(self) -> int { return E.values().len(); }
-	cap :: proc(self) -> int { return E.values().len(); }
+	// Every reader takes `self: ^`, so it is passed the caller's address, not a
+	// copy of every slot.
+	len :: proc(self: ^) -> int { return E.values().len(); }
+	cap :: proc(self: ^) -> int { return E.values().len(); }
 
 	/**
 		Reading a slot out by value is a written copy; `get_mut` reaches it
 		without one.
 	*/
-	// `self: ^` so a read passes the caller's address, not a copy of every slot.
 	get :: operator([]) proc(self: ^, member: E) -> T where is_copyable(T) {
 		return self.at(member)^.clone();
 	}
@@ -85,7 +86,7 @@ impl Enum_Array($E, $T) {
 	iter_mut :: proc(self: inout) -> Enum_Array_Mut_Iterator(E, T) { return {self.slots[mut :], 0}; }
 
 	/// Prints as `{North = 3, South = 0}`: every member, and its slot as an array prints an element.
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) {
 		fmt.format_to(writer, "{");
 		foreach (member, index in E.values().indexed()) {
 			if (index > 0) { fmt.format_to(writer, ", "); }

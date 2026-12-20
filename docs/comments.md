@@ -5310,6 +5310,12 @@ boundaries and API shapes follow a few common choices:
   that quietly answered would hide the miscomputed index that a `contains`
   in the same place reports. The operator is `contains` respelled, so the
   two can be swapped without changing what a program does.
+- **An index set's checks are `panic`, not `assert`.** An array's bounds
+  check is in every build, and the index sets promise what an array index
+  does, while [`-no-assert`](design.md#built-in-procedures) may remove a
+  runtime assertion. With the check removed, `set(i)` for an `i` in the final
+  word's padding would set a bit no member has, and an owner's word-wise
+  `==` rests on those bits being clear.
 
 - **[Selection](standard-library.md#partitioning-and-selection) and
   [`sort_by`](standard-library.md#sorting-slices) are plain Loke, not runtime
