@@ -301,7 +301,7 @@ impl Dual {
 	ceil :: proc(self) -> Dual { return {math.ceil(self.value), 0}; }
 	round :: proc(self) -> Dual { return {math.round(self.value), 0}; }
 	is_finite :: proc(self) -> bool { return math.is_finite(self.value); }
-	is_normal :: proc(self) -> bool { return math.is_finite(self.value) && math.abs(self.value) >= math.F64_MIN_NORMAL; }
+	is_normal :: proc(self) -> bool { return math.is_normal(self.value); }
 }
 
 element_types :: proc() {

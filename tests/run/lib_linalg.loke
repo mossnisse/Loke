@@ -203,6 +203,25 @@ degenerate_inputs :: proc($T: type, tiny: T, huge: T) where linalg.Real(T) {
 	check("a singular 5 x 5 has determinant 0", big.determinant() == T(0));
 	big[4, 4] = T(2);
 	check("a 5 x 5 determinant by elimination", big.determinant() == T(1));
+	// A NaN is never a silent zero above 4 x 4 either: on the diagonal; above
+	// it or below a pivot, where elimination carries it to a later pivot; and
+	// below a zero, where the search for the largest magnitude passes it by.
+	on_diagonal := linalg.Matrix(T, 5, 5).identity();
+	on_diagonal[2, 2] = nan;
+	above := linalg.Matrix(T, 5, 5).identity();
+	above[0, 4] = nan;
+	below := linalg.Matrix(T, 5, 5).identity();
+	below[4, 1] = nan;
+	below_zero := linalg.Matrix(T, 5, 5).identity();
+	below_zero[1, 1] = T(0);
+	below_zero[3, 1] = nan;
+	foreach (m in [4]linalg.Matrix(T, 5, 5){on_diagonal, above, below, below_zero}) {
+		d := m.determinant();
+		check("a 5 x 5 with a NaN has a NaN determinant and no inverse", !(d == d) && m.inverse() == .none);
+	}
+	small_nan := linalg.Matrix(T, 4, 4).identity();
+	small_nan[2, 2] = nan;
+	check("a 4 x 4 with a NaN has a NaN determinant", !(small_nan.determinant() == small_nan.determinant()));
 
 	eye := V.from_components(T(1), T(2), T(3));
 	M4 :: linalg.Matrix(T, 4, 4);
@@ -368,7 +387,7 @@ impl Dual {
 	ceil :: proc(self) -> Dual { return {math.ceil(self.value), 0}; }
 	round :: proc(self) -> Dual { return {math.round(self.value), 0}; }
 	is_finite :: proc(self) -> bool { return math.is_finite(self.value); }
-	is_normal :: proc(self) -> bool { return math.is_finite(self.value) && math.abs(self.value) >= math.F64_MIN_NORMAL; }
+	is_normal :: proc(self) -> bool { return math.is_normal(self.value); }
 }
 
 static_assert(linalg.Real(f32));

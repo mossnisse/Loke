@@ -69,17 +69,15 @@ impl Vector2($T) {
 		switch (index) {
 		case 0: return self.x;
 		case 1: return self.y;
-		case:
+		case: panic("linalg.Vector2 index out of range:", index);
 		}
-		panic("linalg.Vector2 index out of range:", index);
 	}
 	get_mut :: operator([]) proc(self: inout, index: int) -> inout T {
 		switch (index) {
 		case 0: return inout self.x;
 		case 1: return inout self.y;
-		case:
+		case: panic("linalg.Vector2 index out of range:", index);
 		}
-		panic("linalg.Vector2 index out of range:", index);
 	}
 
 	/// `x*x' + y*y'`.
@@ -211,18 +209,16 @@ impl Vector3($T) {
 		case 0: return self.x;
 		case 1: return self.y;
 		case 2: return self.z;
-		case:
+		case: panic("linalg.Vector3 index out of range:", index);
 		}
-		panic("linalg.Vector3 index out of range:", index);
 	}
 	get_mut :: operator([]) proc(self: inout, index: int) -> inout T {
 		switch (index) {
 		case 0: return inout self.x;
 		case 1: return inout self.y;
 		case 2: return inout self.z;
-		case:
+		case: panic("linalg.Vector3 index out of range:", index);
 		}
-		panic("linalg.Vector3 index out of range:", index);
 	}
 
 	/// `(x*x' + y*y') + z*z'`.
@@ -362,9 +358,8 @@ impl Vector4($T) {
 		case 1: return self.y;
 		case 2: return self.z;
 		case 3: return self.w;
-		case:
+		case: panic("linalg.Vector4 index out of range:", index);
 		}
-		panic("linalg.Vector4 index out of range:", index);
 	}
 	get_mut :: operator([]) proc(self: inout, index: int) -> inout T {
 		switch (index) {
@@ -372,9 +367,8 @@ impl Vector4($T) {
 		case 1: return inout self.y;
 		case 2: return inout self.z;
 		case 3: return inout self.w;
-		case:
+		case: panic("linalg.Vector4 index out of range:", index);
 		}
-		panic("linalg.Vector4 index out of range:", index);
 	}
 
 	/// `((x*x' + y*y') + z*z') + w*w'`.

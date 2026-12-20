@@ -46,6 +46,20 @@ main :: proc() {
 	fmt.println(math.is_infinite_f32(math.F32_INFINITY), math.is_infinite_f32(math.F32_MAX));
 	fmt.println(math.is_finite_f32(math.F32_MIN_SUBNORMAL), math.is_finite_f32(math.F32_NAN));
 
+	// Normal is finite, non-zero, and not subnormal: the smallest normal and the
+	// largest finite value are, and the value one step below the smallest normal,
+	// both zeros, an infinity, and a NaN are not.
+	largest_subnormal := math.from_bits(math.to_bits(math.F64_MIN_NORMAL) - 1);
+	fmt.println(math.is_normal(1.0), math.is_normal(-math.F64_MIN_NORMAL), math.is_normal(math.F64_MAX));
+	fmt.println(math.is_normal(largest_subnormal), math.is_normal(math.F64_MIN_SUBNORMAL),
+	            math.is_normal(0.0), math.is_normal(-0.0));
+	fmt.println(math.is_normal(0.0 - math.F64_INFINITY), math.is_normal(math.F64_NAN));
+	largest_subnormal_f32 := math.from_bits(math.to_bits(math.F32_MIN_NORMAL) - 1);
+	fmt.println(math.is_normal_f32(f32(1.0)), math.is_normal_f32(-math.F32_MIN_NORMAL), math.is_normal_f32(math.F32_MAX));
+	fmt.println(math.is_normal_f32(largest_subnormal_f32), math.is_normal_f32(math.F32_MIN_SUBNORMAL),
+	            math.is_normal_f32(f32(0.0)), math.is_normal_f32(f32(-0.0)));
+	fmt.println(math.is_normal_f32(math.F32_INFINITY), math.is_normal_f32(math.F32_NAN));
+
 	// A signalling NaN is still a NaN, and classification does not quiet it.
 	signalling := unsafe.transmute(f64, u64(0x7ff0000000000001));
 	fmt.println(math.is_nan(signalling), bits64(signalling));

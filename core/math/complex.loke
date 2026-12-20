@@ -168,12 +168,9 @@ impl Quaternion($T) {
 join :: proc(writer: fmt.Writer, options: fmt.Options, component: $T, unit: string_view)
 	where Numeric(T) {
 	negative := false;
-	when (T == f64) {
-		negative = sign_bit(component) && !is_nan(component);
-	} else when (T == f32) {
-		negative = sign_bit_f32(component) && !is_nan_f32(component);
-	} else when (T == f16) {
-		negative = sign_bit_f32(f32(component)) && !is_nan_f32(f32(component));
+	when (T == f64 || T == f32 || T == f16) {
+		// Widening is exact, so it keeps the sign bit and whether this is a NaN.
+		negative = sign_bit(f64(component)) && !is_nan(f64(component));
 	} else when (Ordered(T)) {
 		negative = component < T(0);
 	}

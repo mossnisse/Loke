@@ -277,7 +277,8 @@ impl Matrix($T, $R, $C) {
 		The determinant. Up to 4 x 4 it is the cofactor expansion along the first
 		row, in a fixed order, for any `Numeric` `T`, so an integer matrix's is
 		exact. A larger matrix needs `Real(T)` and is the product of the pivots
-		of `inverse`'s elimination, and 0 where that finds a zero pivot.
+		of `inverse`'s elimination: 0 where that finds a zero pivot, and a NaN
+		for a matrix with a NaN element, unless a zero pivot comes first.
 	*/
 	determinant :: proc{determinant_cofactor, determinant_elimination};
 
@@ -520,9 +521,9 @@ impl Matrix($T, $R, $C) {
 		`.One_To_Zero` `s` and `r*near`. Since `r` is at most `2/epsilon` and `s`
 		is `r - 1`, no step overflows unless its coefficient does. An infinite
 		`far` takes `r` as 1 and `s` as 0, the limit as `far` grows. `fovy` outside
-		`(0, pi)`, a non-positive `aspect` or `near`, `far <= near`, and a NaN
-		panic. Vulkan's downward framebuffer `y` is the viewport's choice: flip it
-		there, or negate `result[1, 1]`.
+		`(0, pi)`, a non-positive or infinite `aspect` or `near`, `far <= near`,
+		and a NaN panic. Vulkan's downward framebuffer `y` is the viewport's
+		choice: flip it there, or negate `result[1, 1]`.
 	*/
 	perspective :: proc(fovy, aspect, near, far: T, depth: Depth_Range) -> Matrix(T, R, C) where R == 4, C == 4, Real(T) ---;
 

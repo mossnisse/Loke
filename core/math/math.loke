@@ -11,11 +11,11 @@
 	integers of the same width, and an untyped literal needs a type:
 	`math.to_bits(f32(1.0))`.
 
-	The CRT-backed procedures promise the classifications, signs, poles, and
-	domain results documented on each one. They do not promise correctly rounded
-	transcendental results, a particular NaN payload, or portable `errno`
-	contents. They never turn a floating-point exception or an `errno` value
-	into a panic.
+	The procedures backed by the C library promise the classifications, signs,
+	poles, and domain results documented on each one. They do not promise
+	correctly rounded transcendental results, a particular NaN payload, or
+	portable `errno` contents. They never turn a floating-point exception or an
+	`errno` value into a panic.
 
 	The transcendental procedures are **not deterministic**: `pow`, `exp`, `log`,
 	`log2`, `log10`, `hypot`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, and
@@ -71,24 +71,22 @@ SQRT_TWO :: 1.41421356237309504880168872420969808;
 */
 // Infinity and the canonical quiet NaN have no literal spelling, and a decimal
 // literal for a limit is a transcription no reader can check. Every typed limit
-// is therefore its exact IEEE-754 pattern, folded at compile time. The unsafe
-// dependency is an implementation detail: nothing in the public surface below
-// takes or returns anything from `core:unsafe`.
-F32_EPSILON       :: unsafe.transmute(f32, u32(0x34000000));
-F64_EPSILON       :: unsafe.transmute(f64, u64(0x3cb0000000000000));
-F32_MAX           :: unsafe.transmute(f32, u32(0x7f7fffff));
-F64_MAX           :: unsafe.transmute(f64, u64(0x7fefffffffffffff));
-F32_MIN_NORMAL    :: unsafe.transmute(f32, u32(0x00800000));
-F64_MIN_NORMAL    :: unsafe.transmute(f64, u64(0x0010000000000000));
-F32_MIN_SUBNORMAL :: unsafe.transmute(f32, u32(0x00000001));
-F64_MIN_SUBNORMAL :: unsafe.transmute(f64, u64(0x0000000000000001));
-F32_INFINITY      :: unsafe.transmute(f32, u32(0x7f800000));
-F64_INFINITY      :: unsafe.transmute(f64, u64(0x7ff0000000000000));
-F32_NAN           :: unsafe.transmute(f32, u32(0x7fc00000));
-F64_NAN           :: unsafe.transmute(f64, u64(0x7ff8000000000000));
+// is therefore its exact IEEE-754 pattern, folded at compile time.
+F32_EPSILON       :: from_bits(u32(0x34000000));
+F64_EPSILON       :: from_bits(u64(0x3cb0000000000000));
+F32_MAX           :: from_bits(u32(0x7f7fffff));
+F64_MAX           :: from_bits(u64(0x7fefffffffffffff));
+F32_MIN_NORMAL    :: from_bits(u32(0x00800000));
+F64_MIN_NORMAL    :: from_bits(u64(0x0010000000000000));
+F32_MIN_SUBNORMAL :: from_bits(u32(0x00000001));
+F64_MIN_SUBNORMAL :: from_bits(u64(0x0000000000000001));
+F32_INFINITY      :: from_bits(u32(0x7f800000));
+F64_INFINITY      :: from_bits(u64(0x7ff0000000000000));
+F32_NAN           :: from_bits(u32(0x7fc00000));
+F64_NAN           :: from_bits(u64(0x7ff8000000000000));
 
 // The masks the classification and sign procedures are written over. Everything
-// below is a bit test: no CRT call, no rounding, and no quieting of a NaN.
+// below is a bit test: no C library call, no rounding, and no quieting of a NaN.
 @(private) F32_SIGN     :: u32(0x80000000);
 @(private) F32_MAGNITUDE :: u32(0x7fffffff);
 @(private) F32_EXPONENT :: u32(0x7f800000);
@@ -100,10 +98,10 @@ F64_NAN           :: unsafe.transmute(f64, u64(0x7ff8000000000000));
 // `2^-512` for `f64`, `2^64` and `2^-64` for `f32`. Scaled by them, even the
 // smallest subnormal lands in the normal range, and compensating costs one
 // power-of-two multiply.
-@(private) F64_SCALE_UP   :: unsafe.transmute(f64, u64(0x5ff0000000000000));
-@(private) F64_SCALE_DOWN :: unsafe.transmute(f64, u64(0x1ff0000000000000));
-@(private) F32_SCALE_UP   :: unsafe.transmute(f32, u32(0x5f800000));
-@(private) F32_SCALE_DOWN :: unsafe.transmute(f32, u32(0x1f800000));
+@(private) F64_SCALE_UP   :: from_bits(u64(0x5ff0000000000000));
+@(private) F64_SCALE_DOWN :: from_bits(u64(0x1ff0000000000000));
+@(private) F32_SCALE_UP   :: from_bits(u32(0x5f800000));
+@(private) F32_SCALE_DOWN :: from_bits(u32(0x1f800000));
 
 // --------------------------------------------- classification and sign --
 
@@ -112,29 +110,45 @@ F64_NAN           :: unsafe.transmute(f64, u64(0x7ff8000000000000));
 	for both quiet and signalling NaNs, and for either sign.
 */
 is_nan :: proc(x: f64) -> bool {
-	return (unsafe.transmute(u64, x) & F64_MAGNITUDE) > F64_EXPONENT;
+	return (to_bits(x) & F64_MAGNITUDE) > F64_EXPONENT;
 }
 
 is_nan_f32 :: proc(x: f32) -> bool {
-	return (unsafe.transmute(u32, x) & F32_MAGNITUDE) > F32_EXPONENT;
+	return (to_bits(x) & F32_MAGNITUDE) > F32_EXPONENT;
 }
 
 /// Whether `x` is either infinity.
 is_infinite :: proc(x: f64) -> bool {
-	return (unsafe.transmute(u64, x) & F64_MAGNITUDE) == F64_EXPONENT;
+	return (to_bits(x) & F64_MAGNITUDE) == F64_EXPONENT;
 }
 
 is_infinite_f32 :: proc(x: f32) -> bool {
-	return (unsafe.transmute(u32, x) & F32_MAGNITUDE) == F32_EXPONENT;
+	return (to_bits(x) & F32_MAGNITUDE) == F32_EXPONENT;
 }
 
 /// Whether `x` is neither infinite nor a NaN. Zeros and subnormals are finite.
 is_finite :: proc(x: f64) -> bool {
-	return (unsafe.transmute(u64, x) & F64_EXPONENT) != F64_EXPONENT;
+	return (to_bits(x) & F64_EXPONENT) != F64_EXPONENT;
 }
 
 is_finite_f32 :: proc(x: f32) -> bool {
-	return (unsafe.transmute(u32, x) & F32_EXPONENT) != F32_EXPONENT;
+	return (to_bits(x) & F32_EXPONENT) != F32_EXPONENT;
+}
+
+/**
+	Whether `x` is normal: finite, not zero, and not subnormal, so it has the
+	format's full precision.
+*/
+// The exponent field is zero for a zero or a subnormal and all ones for an
+// infinity or a NaN.
+is_normal :: proc(x: f64) -> bool {
+	exponent := to_bits(x) & F64_EXPONENT;
+	return exponent != 0 && exponent != F64_EXPONENT;
+}
+
+is_normal_f32 :: proc(x: f32) -> bool {
+	exponent := to_bits(x) & F32_EXPONENT;
+	return exponent != 0 && exponent != F32_EXPONENT;
 }
 
 /**
@@ -142,11 +156,11 @@ is_finite_f32 :: proc(x: f32) -> bool {
 	which is the whole reason to ask.
 */
 sign_bit :: proc(x: f64) -> bool {
-	return (unsafe.transmute(u64, x) & F64_SIGN) != 0;
+	return (to_bits(x) & F64_SIGN) != 0;
 }
 
 sign_bit_f32 :: proc(x: f32) -> bool {
-	return (unsafe.transmute(u32, x) & F32_SIGN) != 0;
+	return (to_bits(x) & F32_SIGN) != 0;
 }
 
 /**
@@ -154,11 +168,11 @@ sign_bit_f32 :: proc(x: f32) -> bool {
 	a NaN's payload and quiet/signalling bit exactly as they were.
 */
 abs :: proc(x: f64) -> f64 {
-	return unsafe.transmute(f64, unsafe.transmute(u64, x) & F64_MAGNITUDE);
+	return from_bits(to_bits(x) & F64_MAGNITUDE);
 }
 
 abs_f32 :: proc(x: f32) -> f32 {
-	return unsafe.transmute(f32, unsafe.transmute(u32, x) & F32_MAGNITUDE);
+	return from_bits(to_bits(x) & F32_MAGNITUDE);
 }
 
 /**
@@ -166,15 +180,11 @@ abs_f32 :: proc(x: f32) -> f32 {
 	their payloads: this composes representations, it does not compute.
 */
 copy_sign :: proc(magnitude: f64, sign: f64) -> f64 {
-	return unsafe.transmute(f64,
-		(unsafe.transmute(u64, magnitude) & F64_MAGNITUDE) |
-		(unsafe.transmute(u64, sign) & F64_SIGN));
+	return from_bits((to_bits(magnitude) & F64_MAGNITUDE) | (to_bits(sign) & F64_SIGN));
 }
 
 copy_sign_f32 :: proc(magnitude: f32, sign: f32) -> f32 {
-	return unsafe.transmute(f32,
-		(unsafe.transmute(u32, magnitude) & F32_MAGNITUDE) |
-		(unsafe.transmute(u32, sign) & F32_SIGN));
+	return from_bits((to_bits(magnitude) & F32_MAGNITUDE) | (to_bits(sign) & F32_SIGN));
 }
 
 // ------------------------------------------------------------ comparison --
@@ -260,17 +270,19 @@ to :: proc($To: type, value: $From) -> Option(To)
 	    math.from_bits(u64(0x7FF0000000000000));  // infinity
 */
 // design.md "Floating-point operators" promises that moving a float keeps its
-// encoding; a conversion such as `f64(x)` is an operation and may not.
+// encoding; a conversion such as `f64(x)` is an operation and may not. These six
+// bodies are the package's only use of `core:unsafe`: everything else that reads
+// or builds an encoding calls them.
 to_bits   :: proc{to_bits_f16, to_bits_f32, to_bits_f64};
 from_bits :: proc{from_bits_u16, from_bits_u32, from_bits_u64};
 
-to_bits_f16 :: proc(value: f16) -> u16 { return unsafe.transmute(u16, value); }
-to_bits_f32 :: proc(value: f32) -> u32 { return unsafe.transmute(u32, value); }
-to_bits_f64 :: proc(value: f64) -> u64 { return unsafe.transmute(u64, value); }
+@(private) to_bits_f16 :: proc(value: f16) -> u16 { return unsafe.transmute(u16, value); }
+@(private) to_bits_f32 :: proc(value: f32) -> u32 { return unsafe.transmute(u32, value); }
+@(private) to_bits_f64 :: proc(value: f64) -> u64 { return unsafe.transmute(u64, value); }
 
-from_bits_u16 :: proc(bits: u16) -> f16 { return unsafe.transmute(f16, bits); }
-from_bits_u32 :: proc(bits: u32) -> f32 { return unsafe.transmute(f32, bits); }
-from_bits_u64 :: proc(bits: u64) -> f64 { return unsafe.transmute(f64, bits); }
+@(private) from_bits_u16 :: proc(bits: u16) -> f16 { return unsafe.transmute(f16, bits); }
+@(private) from_bits_u32 :: proc(bits: u32) -> f32 { return unsafe.transmute(f32, bits); }
+@(private) from_bits_u64 :: proc(bits: u64) -> f64 { return unsafe.transmute(f64, bits); }
 
 // --------------------------------------------- integer arithmetic policies --
 //
@@ -291,30 +303,41 @@ from_bits_u64 :: proc(bits: u64) -> f64 { return unsafe.transmute(f64, bits); }
 // applies to a distinct lane type through its representation, so the vector
 // forms need no conversion.
 
+/// `a + b`, keeping the low bits as `+%` does; two vectors wrap lane by lane.
 wrapping_add :: proc{wrapping_add_integer, wrapping_add_lanes};
+
+/// `a - b`, keeping the low bits as `-%` does; two vectors wrap lane by lane.
 wrapping_sub :: proc{wrapping_sub_integer, wrapping_sub_lanes};
+
+/// `a * b`, keeping the low bits as `*%` does; two vectors wrap lane by lane.
 wrapping_mul :: proc{wrapping_mul_integer, wrapping_mul_lanes};
 
+@(private)
 wrapping_add_integer :: proc(a: $T, b: T) -> T where Integral(T) {
 	return wrap(T, wrap(u128, a) +% wrap(u128, b));
 }
 
+@(private)
 wrapping_sub_integer :: proc(a: $T, b: T) -> T where Integral(T) {
 	return wrap(T, wrap(u128, a) -% wrap(u128, b));
 }
 
+@(private)
 wrapping_mul_integer :: proc(a: $T, b: T) -> T where Integral(T) {
 	return wrap(T, wrap(u128, a) *% wrap(u128, b));
 }
 
+@(private)
 wrapping_add_lanes :: proc(a: Simd($T, $N), b: Simd(T, N)) -> Simd(T, N) where Integral(T) {
 	return a +% b;
 }
 
+@(private)
 wrapping_sub_lanes :: proc(a: Simd($T, $N), b: Simd(T, N)) -> Simd(T, N) where Integral(T) {
 	return a -% b;
 }
 
+@(private)
 wrapping_mul_lanes :: proc(a: Simd($T, $N), b: Simd(T, N)) -> Simd(T, N) where Integral(T) {
 	return a *% b;
 }
@@ -328,6 +351,9 @@ checked_add :: proc(a: $T, b: T) -> Option(T) where Integral(T), Ordered(T) {
 	return sum;
 }
 
+/// `a - b`, or `.none` when the difference does not fit in `T`.
+// A difference moves away from `b`'s sign, so an overflowing one lands on the
+// side of `a` that sign points to.
 checked_sub :: proc(a: $T, b: T) -> Option(T) where Integral(T), Ordered(T) {
 	difference := wrapping_sub(a, b);
 	if ((b < T(0)) != (a < difference)) { return .none; }
@@ -495,8 +521,9 @@ checked_next_power_of_two :: proc(value: $T) -> Option(T) ---;
 
 // ------------------------------------------------ platform math bindings --
 //
-// The Windows x64 toolchain links the CRT. Bind each width directly to its
-// C math function; f32 uses the float entry points without promotion to double.
+// Each width binds directly to its function in the C library the toolchain
+// links, the CRT on Windows and `libm` on Linux; `f32` uses the float entry
+// points without promotion to double.
 @(private)
 foreign platform_math {
 	@(link_name="exp")
@@ -684,9 +711,7 @@ fma :: proc(a: f64, b: f64, c: f64) -> f64 {
 		return a*b + c;
 	}
 	if (!is_finite(c)) { return c; }
-	bits := fused_multiply_add(unsafe.transmute(u64, a), unsafe.transmute(u64, b),
-		unsafe.transmute(u64, c), 53, 1023);
-	return unsafe.transmute(f64, bits);
+	return from_bits(fused_multiply_add(to_bits(a), to_bits(b), to_bits(c), 53, 1023));
 }
 
 fma_f32 :: proc(a: f32, b: f32, c: f32) -> f32 {
@@ -695,9 +720,8 @@ fma_f32 :: proc(a: f32, b: f32, c: f32) -> f32 {
 		return a*b + c;
 	}
 	if (!is_finite_f32(c)) { return c; }
-	bits := fused_multiply_add(u64(unsafe.transmute(u32, a)), u64(unsafe.transmute(u32, b)),
-		u64(unsafe.transmute(u32, c)), 24, 127);
-	return unsafe.transmute(f32, u32(bits));
+	bits := fused_multiply_add(u64(to_bits(a)), u64(to_bits(b)), u64(to_bits(c)), 24, 127);
+	return from_bits(u32(bits));
 }
 
 /**
@@ -818,19 +842,17 @@ fused_multiply_add :: proc(a: u64, b: u64, c: u64, precision: int, max_exponent:
 	return sign | ((u64(result_exponent + max_exponent - 1) << (precision - 1)) + u64(significand));
 }
 
-// The operand an encoding holds, a subnormal one included.
+// The operand an encoding holds. A subnormal has the exponent of the smallest
+// normal and no hidden bit.
 @(private)
 fused_operand :: proc(bits: u64, precision: int, max_exponent: int) -> Fused_Operand {
 	fraction_bits := precision - 1;
 	field := bits >> fraction_bits;
-	biased := int(field & u64(2*max_exponent + 1));
+	exponent_mask := u64(2*max_exponent + 1);
+	biased := int(field & exponent_mask);
 	fraction := u128(bits & ((u64(1) << fraction_bits) - 1));
-	if (biased == 0) {
-		return {negative = field > u64(2*max_exponent + 1), significand = fraction,
-			exponent = 2 - max_exponent - precision};
-	}
-	return {negative = field > u64(2*max_exponent + 1),
-		significand = fraction | (u128(1) << fraction_bits),
+	if (biased == 0) { biased = 1; } else { fraction |= u128(1) << fraction_bits; }
+	return {negative = field > exponent_mask, significand = fraction,
 		exponent = biased - max_exponent - fraction_bits};
 }
 

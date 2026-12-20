@@ -127,6 +127,11 @@ ok a singular system has no solution
 ok an integer-valued singular 3 x 3
 ok a singular 5 x 5 has determinant 0
 ok a 5 x 5 determinant by elimination
+ok a 5 x 5 with a NaN has a NaN determinant and no inverse
+ok a 5 x 5 with a NaN has a NaN determinant and no inverse
+ok a 5 x 5 with a NaN has a NaN determinant and no inverse
+ok a 5 x 5 with a NaN has a NaN determinant and no inverse
+ok a 4 x 4 with a NaN has a NaN determinant
 ok look_at with no direction is none
 ok look_at along up is none
 ok look_to with no up is none
@@ -148,6 +153,11 @@ ok a singular system has no solution
 ok an integer-valued singular 3 x 3
 ok a singular 5 x 5 has determinant 0
 ok a 5 x 5 determinant by elimination
+ok a 5 x 5 with a NaN has a NaN determinant and no inverse
+ok a 5 x 5 with a NaN has a NaN determinant and no inverse
+ok a 5 x 5 with a NaN has a NaN determinant and no inverse
+ok a 5 x 5 with a NaN has a NaN determinant and no inverse
+ok a 4 x 4 with a NaN has a NaN determinant
 ok look_at with no direction is none
 ok look_at along up is none
 ok look_to with no up is none

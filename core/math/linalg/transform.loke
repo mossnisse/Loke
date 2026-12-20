@@ -187,34 +187,30 @@ impl Matrix($T, $R, $C) {
 
 	/// The rotation by `angle` about the x axis, 3 x 3 or 4 x 4.
 	rotation_x :: proc(angle: T) -> Matrix(T, R, C) where R == C, R == 3 || R == 4, Real(T) {
-		c, s := angle.cos(), angle.sin();
-		result := Matrix(T, R, C).identity();
-		result.columns[1][1] = c;
-		result.columns[1][2] = s;
-		result.columns[2][1] = -s;
-		result.columns[2][2] = c;
-		return result;
+		return Matrix(T, R, C).plane_rotation(angle, 1, 2);
 	}
 
 	/// The rotation by `angle` about the y axis, 3 x 3 or 4 x 4.
 	rotation_y :: proc(angle: T) -> Matrix(T, R, C) where R == C, R == 3 || R == 4, Real(T) {
-		c, s := angle.cos(), angle.sin();
-		result := Matrix(T, R, C).identity();
-		result.columns[0][0] = c;
-		result.columns[0][2] = -s;
-		result.columns[2][0] = s;
-		result.columns[2][2] = c;
-		return result;
+		return Matrix(T, R, C).plane_rotation(angle, 2, 0);
 	}
 
 	/// The rotation by `angle` about the z axis, 3 x 3 or 4 x 4.
 	rotation_z :: proc(angle: T) -> Matrix(T, R, C) where R == C, R == 3 || R == 4, Real(T) {
+		return Matrix(T, R, C).plane_rotation(angle, 0, 1);
+	}
+
+	// The rotation by `angle` that turns axis `from` toward axis `to`, and
+	// leaves the other axes alone. The axes are constants, so each caller's
+	// copy writes four fixed elements, as when it was written out.
+	@(private)
+	plane_rotation :: proc(angle: T, $from, $to: int) -> Matrix(T, R, C) where R == C, Real(T) {
 		c, s := angle.cos(), angle.sin();
 		result := Matrix(T, R, C).identity();
-		result.columns[0][0] = c;
-		result.columns[0][1] = s;
-		result.columns[1][0] = -s;
-		result.columns[1][1] = c;
+		result.columns[from][from] = c;
+		result.columns[from][to] = s;
+		result.columns[to][from] = -s;
+		result.columns[to][to] = c;
 		return result;
 	}
 
@@ -227,8 +223,7 @@ impl Matrix($T, $R, $C) {
 
 	@(private)
 	rotation_planar :: proc(angle: T) -> Matrix(T, R, C) where R == 2, C == 2, Real(T) {
-		c, s := angle.cos(), angle.sin();
-		return {{{c, s}, {-s, c}}};
+		return Matrix(T, R, C).plane_rotation(angle, 0, 1);
 	}
 
 	// Rodrigues' formula: `c*I + s*[axis]x + (1 - c)*axis*axis^T`.
@@ -252,13 +247,7 @@ impl Matrix($T, $R, $C) {
 
 	/// The 3 x 3 homogeneous rotation of the plane by `angle`.
 	rotation_2d :: proc(angle: T) -> Matrix(T, R, C) where R == 3, C == 3, Real(T) {
-		c, s := angle.cos(), angle.sin();
-		result := Matrix(T, R, C).identity();
-		result.columns[0][0] = c;
-		result.columns[0][1] = s;
-		result.columns[1][0] = -s;
-		result.columns[1][1] = c;
-		return result;
+		return Matrix(T, R, C).plane_rotation(angle, 0, 1);
 	}
 
 	/**
@@ -281,9 +270,9 @@ impl Matrix($T, $R, $C) {
 		`.One_To_Zero` `s` and `r*near`. Since `r` is at most `2/epsilon` and `s`
 		is `r - 1`, no step overflows unless its coefficient does. An infinite
 		`far` takes `r` as 1 and `s` as 0, the limit as `far` grows. `fovy` outside
-		`(0, pi)`, a non-positive `aspect` or `near`, `far <= near`, and a NaN
-		panic. Vulkan's downward framebuffer `y` is the viewport's choice: flip it
-		there, or negate `result[1, 1]`.
+		`(0, pi)`, a non-positive or infinite `aspect` or `near`, `far <= near`,
+		and a NaN panic. Vulkan's downward framebuffer `y` is the viewport's
+		choice: flip it there, or negate `result[1, 1]`.
 	*/
 	perspective :: proc(fovy, aspect, near, far: T, depth: Depth_Range) -> Matrix(T, R, C) where R == 4, C == 4, Real(T) {
 		zero := T(0);

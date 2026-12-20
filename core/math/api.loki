@@ -23,11 +23,11 @@
 	integers of the same width, and an untyped literal needs a type:
 	`math.to_bits(f32(1.0))`.
 
-	The CRT-backed procedures promise the classifications, signs, poles, and
-	domain results documented on each one. They do not promise correctly rounded
-	transcendental results, a particular NaN payload, or portable `errno`
-	contents. They never turn a floating-point exception or an `errno` value
-	into a panic.
+	The procedures backed by the C library promise the classifications, signs,
+	poles, and domain results documented on each one. They do not promise
+	correctly rounded transcendental results, a particular NaN payload, or
+	portable `errno` contents. They never turn a floating-point exception or an
+	`errno` value into a panic.
 
 	The transcendental procedures are **not deterministic**: `pow`, `exp`, `log`,
 	`log2`, `log10`, `hypot`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, and
@@ -47,7 +47,6 @@
 package math;
 
 import "core:fmt";
-import "core:unsafe";
 
 Complex :: struct($T: type) where Numeric(T) {
 	real:      T,
@@ -188,29 +187,29 @@ SQRT_TWO :: 1.41421356237309504880168872420969808;
 	positive subnormal one. The NaN payload is canonical only for the constant —
 	a procedure may propagate or return another quiet payload.
 */
-F32_EPSILON       :: unsafe.transmute(f32, u32(0x34000000));
+F32_EPSILON       :: from_bits(u32(0x34000000));
 
-F64_EPSILON       :: unsafe.transmute(f64, u64(0x3cb0000000000000));
+F64_EPSILON       :: from_bits(u64(0x3cb0000000000000));
 
-F32_MAX           :: unsafe.transmute(f32, u32(0x7f7fffff));
+F32_MAX           :: from_bits(u32(0x7f7fffff));
 
-F64_MAX           :: unsafe.transmute(f64, u64(0x7fefffffffffffff));
+F64_MAX           :: from_bits(u64(0x7fefffffffffffff));
 
-F32_MIN_NORMAL    :: unsafe.transmute(f32, u32(0x00800000));
+F32_MIN_NORMAL    :: from_bits(u32(0x00800000));
 
-F64_MIN_NORMAL    :: unsafe.transmute(f64, u64(0x0010000000000000));
+F64_MIN_NORMAL    :: from_bits(u64(0x0010000000000000));
 
-F32_MIN_SUBNORMAL :: unsafe.transmute(f32, u32(0x00000001));
+F32_MIN_SUBNORMAL :: from_bits(u32(0x00000001));
 
-F64_MIN_SUBNORMAL :: unsafe.transmute(f64, u64(0x0000000000000001));
+F64_MIN_SUBNORMAL :: from_bits(u64(0x0000000000000001));
 
-F32_INFINITY      :: unsafe.transmute(f32, u32(0x7f800000));
+F32_INFINITY      :: from_bits(u32(0x7f800000));
 
-F64_INFINITY      :: unsafe.transmute(f64, u64(0x7ff0000000000000));
+F64_INFINITY      :: from_bits(u64(0x7ff0000000000000));
 
-F32_NAN           :: unsafe.transmute(f32, u32(0x7fc00000));
+F32_NAN           :: from_bits(u32(0x7fc00000));
 
-F64_NAN           :: unsafe.transmute(f64, u64(0x7ff8000000000000));
+F64_NAN           :: from_bits(u64(0x7ff8000000000000));
 
 /*
 	Whether `x` is a NaN: the maximum exponent with a non-zero significand. True
@@ -229,6 +228,14 @@ is_infinite_f32 :: proc(x: f32) -> bool ---;
 is_finite :: proc(x: f64) -> bool ---;
 
 is_finite_f32 :: proc(x: f32) -> bool ---;
+
+/*
+	Whether `x` is normal: finite, not zero, and not subnormal, so it has the
+	format's full precision.
+*/
+is_normal :: proc(x: f64) -> bool ---;
+
+is_normal_f32 :: proc(x: f32) -> bool ---;
 
 /*
 	The sign bit itself, not `x < 0`: true for `-0.0` and for a negative NaN,
@@ -311,39 +318,55 @@ to_bits   :: proc{to_bits_f16, to_bits_f32, to_bits_f64};
 
 from_bits :: proc{from_bits_u16, from_bits_u32, from_bits_u64};
 
+// Private to the package, but a public declaration names it.
 to_bits_f16 :: proc(value: f16) -> u16 ---;
 
+// Private to the package, but a public declaration names it.
 to_bits_f32 :: proc(value: f32) -> u32 ---;
 
+// Private to the package, but a public declaration names it.
 to_bits_f64 :: proc(value: f64) -> u64 ---;
 
+// Private to the package, but a public declaration names it.
 from_bits_u16 :: proc(bits: u16) -> f16 ---;
 
+// Private to the package, but a public declaration names it.
 from_bits_u32 :: proc(bits: u32) -> f32 ---;
 
+// Private to the package, but a public declaration names it.
 from_bits_u64 :: proc(bits: u64) -> f64 ---;
 
+// `a + b`, keeping the low bits as `+%` does; two vectors wrap lane by lane.
 wrapping_add :: proc{wrapping_add_integer, wrapping_add_lanes};
 
+// `a - b`, keeping the low bits as `-%` does; two vectors wrap lane by lane.
 wrapping_sub :: proc{wrapping_sub_integer, wrapping_sub_lanes};
 
+// `a * b`, keeping the low bits as `*%` does; two vectors wrap lane by lane.
 wrapping_mul :: proc{wrapping_mul_integer, wrapping_mul_lanes};
 
+// Private to the package, but a public declaration names it.
 wrapping_add_integer :: proc(a: $T, b: T) -> T where Integral(T) ---;
 
+// Private to the package, but a public declaration names it.
 wrapping_sub_integer :: proc(a: $T, b: T) -> T where Integral(T) ---;
 
+// Private to the package, but a public declaration names it.
 wrapping_mul_integer :: proc(a: $T, b: T) -> T where Integral(T) ---;
 
+// Private to the package, but a public declaration names it.
 wrapping_add_lanes :: proc(a: Simd($T, $N), b: Simd(T, N)) -> Simd(T, N) where Integral(T) ---;
 
+// Private to the package, but a public declaration names it.
 wrapping_sub_lanes :: proc(a: Simd($T, $N), b: Simd(T, N)) -> Simd(T, N) where Integral(T) ---;
 
+// Private to the package, but a public declaration names it.
 wrapping_mul_lanes :: proc(a: Simd($T, $N), b: Simd(T, N)) -> Simd(T, N) where Integral(T) ---;
 
 // `a + b`, or `.none` when the sum does not fit in `T`.
 checked_add :: proc(a: $T, b: T) -> Option(T) where Integral(T), Ordered(T) ---;
 
+// `a - b`, or `.none` when the difference does not fit in `T`.
 checked_sub :: proc(a: $T, b: T) -> Option(T) where Integral(T), Ordered(T) ---;
 
 // `a * b`, or `.none` when the product does not fit in `T`.

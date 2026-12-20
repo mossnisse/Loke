@@ -4269,8 +4269,9 @@ The rest of the package is:
 - unfixed constants `PI`, `TAU`, `E`, `LN2`, `LN10`, and `SQRT_TWO`, and, per
   format, `F32_`/`F64_` `EPSILON`, `MAX`, `MIN_NORMAL`, `MIN_SUBNORMAL`,
   `INFINITY`, and `NAN`, each written as its exact IEEE-754 bit pattern;
-- `is_nan`, `is_infinite`, `is_finite`, `sign_bit`, `abs`, and `copy_sign`, which
-  are bit tests: no rounding, and a NaN is never quieted;
+- `is_nan`, `is_infinite`, `is_finite`, `is_normal`, `sign_bit`, `abs`, and
+  `copy_sign`, which are bit tests: no rounding, and a NaN is never quieted.
+  `is_normal` is true for a finite value that is neither zero nor subnormal;
 - `min`, `max`, and `clamp` over any numeric, ordered `T`; `clamp` with
   `high < low` panics;
 - the integer bit operations `count_ones`, `leading_zeros`, `trailing_zeros`,
@@ -4727,7 +4728,10 @@ Degenerate input is never a silent zero or NaN. `normalize` and
 `is_normal`: zero, underflowing or overflowing squares, an infinity, or a
 NaN. `inverse` and `solve` return `.none` when a pivot is zero or NaN or a
 result element is not finite; a nearly singular matrix still inverts, with
-large elements, since no tolerance decides that it is singular.
+large elements, since no tolerance decides that it is singular. A
+`determinant` above 4 x 4 is 0 where the elimination finds a zero pivot, and a
+NaN for a matrix with a NaN element, as the cofactor form gives, unless a zero
+pivot comes first, in a column the NaN has not reached.
 `inverse_affine` and `normal_matrix` return `.none` when the linear part has
 no inverse, and `project_point` when `w` is zero or the result is not finite.
 

@@ -114,10 +114,7 @@ quaternion_between_directions :: proc(a, b: Vector3($T)) -> Option(math.Quaterni
 quaternion_between_or_half_turn :: proc(a, b: Vector3($T), fallback_axis: Vector3(T)) -> Option(math.Quaternion(T)) where Real(T) {
 	u := a.normalize() or_return;
 	v := b.normalize() or_return;
-	switch (turn_between(u, v)) {
-	case .some(q): return q;
-	case .none:
-	}
+	if (case .some(q) = turn_between(u, v)) { return q; }
 	n := fallback_axis.reject(u).normalize() or_return;
 	return math.Quaternion(T).from_components(T(0), n.x, n.y, n.z);
 }
@@ -132,12 +129,10 @@ quaternion_between_or_half_turn :: proc(a, b: Vector3($T), fallback_axis: Vector
 turn_between :: proc(u, v: Vector3($T)) -> Option(math.Quaternion(T)) where Real(T) {
 	c := u.cross(v);
 	d := u.dot(v);
-	switch (c.reject(u).normalize()) {
-	case .some(axis):
+	if (case .some(axis) = c.reject(u).normalize()) {
 		half := c.length().atan2(d)*T(0.5);
 		s := half.sin();
 		return math.Quaternion(T).from_components(half.cos(), axis.x*s, axis.y*s, axis.z*s);
-	case .none:
 	}
 	if (d < T(0)) { return .none; }
 	return math.Quaternion(T).from_components(T(1), T(0), T(0), T(0));
@@ -241,7 +236,8 @@ to_euler :: proc(q: math.Quaternion($T), order: Euler_Order) -> (first: T, secon
 		scaled = math.Quaternion(T).from_components(q.real/m, q.i/m, q.j/m, q.k/m);
 	}
 	w := scaled.real;
-	qi, qj, qk := quaternion_part(scaled, i), quaternion_part(scaled, j), quaternion_part(scaled, k)*sign;
+	parts := [3]T{scaled.i, scaled.j, scaled.k};
+	qi, qj, qk := parts[i], parts[j], parts[k]*sign;
 	a, b := w - qj, qi + qk;
 	c, d := qj + w, qk - qi;
 	p := (a*a + b*b).sqrt();
@@ -329,20 +325,8 @@ axis_rotation :: proc(axis: int, angle: $T) -> math.Quaternion(T) where Real(T) 
 	switch (axis) {
 	case 0: return math.Quaternion(T).from_components(c, s, zero, zero);
 	case 1: return math.Quaternion(T).from_components(c, zero, s, zero);
-	case:
+	case: return math.Quaternion(T).from_components(c, zero, zero, s);
 	}
-	return math.Quaternion(T).from_components(c, zero, zero, s);
-}
-
-// The vector component of `q` along the coordinate axis `axis`.
-@(private)
-quaternion_part :: proc(q: math.Quaternion($T), axis: int) -> T where Numeric(T) {
-	switch (axis) {
-	case 0: return q.i;
-	case 1: return q.j;
-	case:
-	}
-	return q.k;
 }
 
 // `angle` moved into `[-pi, pi]` by a whole turn, for a sum of two angles

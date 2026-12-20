@@ -210,7 +210,8 @@ impl Matrix($T, $R, $C) {
 		The determinant. Up to 4 x 4 it is the cofactor expansion along the first
 		row, in a fixed order, for any `Numeric` `T`, so an integer matrix's is
 		exact. A larger matrix needs `Real(T)` and is the product of the pivots
-		of `inverse`'s elimination, and 0 where that finds a zero pivot.
+		of `inverse`'s elimination: 0 where that finds a zero pivot, and a NaN
+		for a matrix with a NaN element, unless a zero pivot comes first.
 	*/
 	determinant :: proc{determinant_cofactor, determinant_elimination};
 
@@ -252,10 +253,13 @@ impl Matrix($T, $R, $C) {
 	determinant_elimination :: proc(self) -> T where R == C, R > 4, Real(T) {
 		a := self.columns;
 		no_right_side: [0][R]T = {};
-		odd := eliminate(&mut a, &mut no_right_side) or_else return T(0);
-		product := a[0][0];
-		foreach (k in 1 ..< R) { product = product*a[k][k]; }
-		return -product if odd else product;
+		switch (eliminate(&mut a, &mut no_right_side)) {
+		case .err(pivot): return pivot;
+		case .ok(odd):
+			product := a[0][0];
+			foreach (k in 1 ..< R) { product = product*a[k][k]; }
+			return -product if odd else product;
+		}
 	}
 
 	/**
@@ -270,7 +274,7 @@ impl Matrix($T, $R, $C) {
 	solve :: proc(self, b: Matrix(T, R, $K)) -> Option(Matrix(T, R, K)) where R == C, Real(T) {
 		a := self.columns;
 		x := b.columns;
-		_ = eliminate(&mut a, &mut x) or_return;
+		_ = eliminate(&mut a, &mut x) or_else return .none;
 		foreach (j in 0 ..< K) {
 			for (r := R - 1; r >= 0; r -= 1) {
 				sum := x[j][r];
@@ -314,14 +318,15 @@ determinant3 :: proc(a, b, c, d, e, f, g, h, i: $T) -> T where Numeric(T) {
 // Forward elimination with partial pivoting over column-major storage
 // `a[c][r]`, with every row operation applied to the `K` columns of `x` too.
 // The pivot of column `k` is the first row from `k` down whose magnitude is the
-// largest. Answers whether the row swaps were odd in number, or `.none` at a
-// zero or NaN pivot.
+// largest. Answers whether the row swaps were odd in number, or the magnitude
+// of the pivot it stopped at: a NaN, or zero for a column with neither a NaN
+// nor a non-zero element left.
 //
 // Each step subtracts multiples of row `k` from the rows below it and leaves
 // column `k` below the diagonal as it was: only the columns after `k` are read
 // again.
 @(private)
-eliminate :: proc(a: ^mut [$N][N]$T, x: ^mut [$K][N]T) -> Option(bool) where Real(T) {
+eliminate :: proc(a: ^mut [$N][N]$T, x: ^mut [$K][N]T) -> Result(bool, T) where Real(T) {
 	odd := false;
 	foreach (k in 0 ..< N) {
 		p := k;
@@ -330,7 +335,16 @@ eliminate :: proc(a: ^mut [$N][N]$T, x: ^mut [$K][N]T) -> Option(bool) where Rea
 			magnitude := a^[k][r].abs();
 			if (best < magnitude) { p, best = r, magnitude; }
 		}
-		if (!(T(0) < best)) { return .none; }
+		if (!(T(0) < best)) {
+			// The search passes over a NaN below a zero, which is unequal to
+			// itself. Below a pivot that is used, a NaN spreads along its
+			// row and stops a later column instead.
+			foreach (r in k + 1 ..< N) {
+				magnitude := a^[k][r].abs();
+				if (!(magnitude == magnitude)) { best = magnitude; }
+			}
+			return .err(best);
+		}
 		if (p != k) {
 			foreach (c in 0 ..< N) { a^[c][p], a^[c][k] = a^[c][k], a^[c][p]; }
 			foreach (j in 0 ..< K) { x^[j][p], x^[j][k] = x^[j][k], x^[j][p]; }
@@ -342,5 +356,5 @@ eliminate :: proc(a: ^mut [$N][N]$T, x: ^mut [$K][N]T) -> Option(bool) where Rea
 			foreach (j in 0 ..< K) { x^[j][r] = x^[j][r] - factor*x^[j][k]; }
 		}
 	}
-	return odd;
+	return .ok(odd);
 }
