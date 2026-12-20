@@ -4725,6 +4725,20 @@ boundaries and API shapes follow a few common choices:
   against 42.8 for the branch it removed. The remaining `f64` gap is the
   double-`f64` kernels' arithmetic, which a latency count of each chain, as
   shortened `exp`'s and `log`'s, would locate.
+- **Four tidier shapes cost time, and stayed out.** On 2026-12-20, with the
+  package before and after linked into one program: one helper for the
+  decision, the subnormal guard, and the scaling that end `exp` and `pow`
+  took `exp` from 16.2 to 16.6 ns and `pow` a nanosecond longer, so each
+  keeps its six lines; a float's split with one return, its subnormal case
+  written as assignments, put the scaling product on every call's dependency
+  chain, 18.2 to 19.5 ns for `log`; taking `log`'s table index from y rather
+  than from the fraction bits y is built from cost 0.25 ns, a round trip
+  between the float and integer registers; and `payne_hanek` reading its
+  significand through `dyadic`, which allows a subnormal argument, took
+  `sin` of a large argument from 57.3 to 60.1 ns. The same day, setting a
+  trigonometric `f64` result's sign bit in place of branching on the sign,
+  which the `f32` results already did, took 1.4 ns off the 40 of `sin` and
+  `cos` over [-10, 10] and 1.9 off the 46 of `tan`.
 - **`Time` is an `i64` of nanoseconds.** It is what `fs.Metadata` already
   held and what Odin uses: arithmetic is one integer operation, and 1677 to
   2262 covers every clock reading and every file time. Seconds and

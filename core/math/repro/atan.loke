@@ -45,8 +45,6 @@
 // checks both paths against an independent oracle.
 package repro;
 
-import "core:unsafe";
-
 // The correctly rounded k pi/4 for k in 0 ..= 4, in each width: the results
 // of the special cases, and of a base that atan t is too small to move.
 QUARTER_TURNS :: [5]u64{0, 0x3fe921fb54442d18, 0x3ff921fb54442d18, 0x4002d97c7f3321d2, 0x400921fb54442d18};
@@ -69,10 +67,14 @@ atan2_special :: proc(y_zero: bool, y_infinite: bool, x_zero: bool, x_infinite: 
 	return -1;
 }
 
+// The window, in `f64` ulps, of `atan2_f32`'s first approximation, past its
+// error of 4, as `atan2_f32_of` describes.
+QUICK_ATAN_ULPS :: 8;
+
 // Which form of atan t the result takes, as `atan2_kernel` numbers them,
-// and t as the exponent gap and the fraction bits of n and d, for finite
-// nonzero magnitudes ay and ax.
-atan2_split :: proc(ay: f64, ax: f64, x_negative: bool) -> (part: int, gap: int, n_fraction: u64, d_fraction: u64) {
+// and t = 2^gap n/d with n and d in [1, 2), for finite nonzero magnitudes ay
+// and ax.
+atan2_split :: proc(ay: f64, ax: f64, x_negative: bool) -> (part: int, gap: int, n_scaled: f64, d_scaled: f64) {
 	n := ay;
 	d := ax;
 	part := 0;
@@ -84,30 +86,26 @@ atan2_split :: proc(ay: f64, ax: f64, x_negative: bool) -> (part: int, gap: int,
 	} else if (x_negative) {
 		part = 3;
 	}
-	en, nf := log_split(n);
-	ed, df := log_split(d);
-	return {part, en - ed, nf, df};
+	en, n_scaled := normal_parts(n);
+	ed, d_scaled := normal_parts(d);
+	return {part, en - ed, n_scaled, d_scaled};
 }
 
-// n and d scaled so that d is in [1, 2), for a gap of at least -101; n is
-// then at least 2^-101.
-atan2_operands :: proc(gap: int, n_fraction: u64, d_fraction: u64) -> (n: f64, d: f64) {
-	return {from_bits(n_fraction | 0x3ff0000000000000)*power_of_two(gap), from_bits(d_fraction | 0x3ff0000000000000)};
-}
-
-// The magnitude of a result whose t is below 2^-101: the base's quarter
-// turns, or for no base, t rounded to `layout` with a tie toward zero, from
-// t = (q + rest/md) 2^(gap - 64) for the integer quotient q of the
+// The magnitude of a result whose t = 2^gap n/d is below 2^-101: the base's
+// quarter turns, or for no base, t rounded to `layout` with a tie toward
+// zero, from t = (q + rest/md) 2^(gap - 64) for the integer quotient q of the
 // significands, md the divisor's.
-atan2_tiny :: proc(part: int, gap: int, n_fraction: u64, d_fraction: u64, layout: Float_Layout) -> u64 {
+atan2_tiny :: proc(part: int, gap: int, n: f64, d: f64, layout: Float_Layout) -> u64 {
 	quarters := 2;
 	if (part == 3) { quarters = 4; }
 	if (part != 0) {
 		if (layout.width == 32) { return QUARTER_TURNS_F32[quarters]; }
 		return QUARTER_TURNS[quarters];
 	}
-	mn := u128(n_fraction | 0x0010000000000000) << 64;
-	md := u128(d_fraction | 0x0010000000000000);
+	n_significand, _ := dyadic(n);
+	d_significand, _ := dyadic(d);
+	mn := u128(n_significand) << 64;
+	md := u128(d_significand);
 	q := mn/md;
 	a: Fixed = {u64(q & LOW_64), u64(q >> 64), 0, 0, 0, 0};
 	unit, drop := fixed_round_place(a, gap - 64, layout);
@@ -131,7 +129,7 @@ atan_index :: proc(t: f64) -> int {
 }
 
 // The result's magnitude as h + l, for t = n/d with d in [1, 2) and n in
-// [2^-102, d]: part 0 is atan t, 1 is pi/2 - atan t, 2 is pi/2 + atan t,
+// [2^-101, d]: part 0 is atan t, 1 is pi/2 - atan t, 2 is pi/2 + atan t,
 // and 3 is pi - atan t.
 atan2_kernel :: proc(n: f64, d: f64, part: int) -> (high: f64, low: f64) {
 	th := n/d;
@@ -180,9 +178,10 @@ atan2_finish :: proc(j: int, uh: f64, ul: f64, part: int) -> (high: f64, low: f6
 
 // atan2's magnitude for finite nonzero magnitudes ay and ax.
 atan2_f64_of :: proc(ay: f64, ax: f64, x_negative: bool) -> f64 {
-	part, gap, nf, df := atan2_split(ay, ax, x_negative);
-	if (gap < -101) { return from_bits(atan2_tiny(part, gap, nf, df, F64_LAYOUT)); }
-	n, d := atan2_operands(gap, nf, df);
+	part, gap, n_scaled, d := atan2_split(ay, ax, x_negative);
+	if (gap < -101) { return from_bits(atan2_tiny(part, gap, n_scaled, d, F64_LAYOUT)); }
+	// At least 2^-101.
+	n := n_scaled*power_of_two(gap);
 	h, l := atan2_kernel(n, d, part);
 	decided, v := f64_decided(h, l);
 	if (decided) { return v; }
@@ -195,16 +194,16 @@ atan2_f64_of :: proc(ay: f64, ax: f64, x_negative: bool) -> f64 {
 // within 8 ulps, which its low bits show; then the double-`f64` result,
 // within one ulp, decides, and the slow path if that does not.
 atan2_f32_of :: proc(ay: f64, ax: f64, x_negative: bool) -> f32 {
-	part, gap, nf, df := atan2_split(ay, ax, x_negative);
-	if (gap < -101) { return unsafe.transmute(f32, u32(atan2_tiny(part, gap, nf, df, F32_LAYOUT))); }
-	n, d := atan2_operands(gap, nf, df);
+	part, gap, n_scaled, d := atan2_split(ay, ax, x_negative);
+	if (gap < -101) { return from_bits_f32(u32(atan2_tiny(part, gap, n_scaled, d, F32_LAYOUT))); }
+	n := n_scaled*power_of_two(gap);
 	quick := atan2_quick(n, d, part);
-	if (F32_FIRST_APPROXIMATION && f32_decided(quick, 8)) { return f32(quick); }
+	if (F32_FIRST_APPROXIMATION && f32_decided(quick, QUICK_ATAN_ULPS)) { return f32(quick); }
 
 	h, l := atan2_kernel(n, d, part);
 	near := h + l;
 	if (f32_decided(near, 1)) { return f32(near); }
-	return unsafe.transmute(f32, u32(atan2_slow(n, d, part, F32_LAYOUT)));
+	return from_bits_f32(u32(atan2_slow(n, d, part, F32_LAYOUT)));
 }
 
 // The result's magnitude in single-`f64` arithmetic, for `f32` arguments
@@ -246,7 +245,7 @@ atan2_slow :: proc(n: f64, d: f64, part: int, layout: Float_Layout) -> u64 {
 	big_j := atan_wide_index(n, d);
 	k := 0;
 	if (big_j == 0) {
-		e, _ := log_split(n);
+		e, _ := normal_parts(n);
 		k = 0 - e;
 	}
 	return atan_slow_of(fixed_of(n*power_of_two(k)), fixed_of(d), n, d, k, big_j, part, layout);

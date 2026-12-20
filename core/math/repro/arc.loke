@@ -25,17 +25,15 @@
 // The fast path is `atan2_kernel`'s with n or d a pair. The low parts add
 // three roundings to u's numerator, which leave it within 2^-102.7 d of
 // n - c d, and u within 2^-102.5 absolute, under 2^-94 of a result with
-// j >= 1; w's error moves t by under 2^-101 relative, and atan t by no
+// j >= 1; w's error moves t by under 2^-102.4 relative, and atan t by no
 // more, since t/(1 + t^2) <= atan t, which is at most the result. With the
 // kernel's own errors that is under 2^-68 relative. For `f32` arguments a
 // single-`f64` approximation comes first: w the square root instruction's of
 // 1 - a^2 in one `f64`, within 2^-52, and `atan2_quick`, whose sums with u's
-// numerator and denominator now round too, adding under 2^-44.9 relative for
-// j >= 1, so the result is within 2^18.5 ulps, of which w's share is now 2
-// ulps, where a bit-pattern estimate's three Newton steps once left 2^18.4;
-// when no `f32` midpoint is within 2^19 ulps of it, narrowing it rounds
-// correctly, and otherwise the double-`f64` result decides, and then the slow
-// path.
+// numerator and denominator round here, adding under 2^-44.9 relative for
+// j >= 1, under 2^8.1 ulps, and w's error 2 ulps more; when no `f32` midpoint
+// is within 2^19 ulps of it, far past those, narrowing it rounds correctly,
+// and otherwise the double-`f64` result decides, and then the slow path.
 //
 // The slow path takes 2a and 2w, so that d is in [sqrt 2, 2]. 1 - a^2 is
 // exact in fixed point, a^2 having no bit below 2^-224, and w comes from
@@ -50,10 +48,13 @@
 package repro;
 
 import "core:math";
-import "core:unsafe";
 
 // The `f64` just above 1/sqrt 2.
 HALF_ROOT_ABOVE :: 0x3fe6a09e667f3bcd;
+
+// The window, in `f64` ulps, of the `asin_f32` and `acos_f32` first
+// approximation: 2^19, far past its error, as the file's head describes.
+QUICK_ARC_ULPS :: 524288;
 
 // Which of `atan2_kernel`'s parts the result takes, for a below 1/sqrt 2
 // or not, `acos` or `asin`, and x's sign.
@@ -70,7 +71,7 @@ arc_part :: proc(a_small: bool, cosine: bool, x_negative: bool) -> int {
 	return 0;
 }
 
-// w = sqrt(1 - a^2) as a pair within 2^-101 relative, for a in [2^-60, 1).
+// w = sqrt(1 - a^2) as a pair within 2^-102.4 relative, for a in [2^-60, 1).
 arc_root :: proc(a: f64) -> (high: f64, low: f64) {
 	rh := 0.0;
 	rl := 0.0;
@@ -122,10 +123,9 @@ atan2_pair_kernel :: proc(nh: f64, nl: f64, dh: f64, dl: f64, part: int) -> (hig
 	return atan2_finish(j, uh, ul, part);
 }
 
-// asin's or acos's magnitude for a = |x| in [2^-60, 1).
-arc_f64_of :: proc(a: f64, cosine: bool, x_negative: bool) -> f64 {
-	a_small := a < from_bits(HALF_ROOT_ABOVE);
-	part := arc_part(a_small, cosine, x_negative);
+// The part's result as h + l for a and w = sqrt(1 - a^2), the smaller over
+// the larger as `a_small` says, and w's nearest `f64`, for `arc_slow`.
+arc_kernel :: proc(a: f64, a_small: bool, part: int) -> (high: f64, low: f64, w_near: f64) {
 	wh, wl := arc_root(a);
 	h := 0.0;
 	l := 0.0;
@@ -134,9 +134,17 @@ arc_f64_of :: proc(a: f64, cosine: bool, x_negative: bool) -> f64 {
 	} else {
 		h, l = atan2_pair_kernel(wh, wl, a, 0.0, part);
 	}
+	return {h, l, wh + wl};
+}
+
+// asin's or acos's magnitude for a = |x| in [2^-60, 1).
+arc_f64_of :: proc(a: f64, cosine: bool, x_negative: bool) -> f64 {
+	a_small := a < from_bits(HALF_ROOT_ABOVE);
+	part := arc_part(a_small, cosine, x_negative);
+	h, l, w_near := arc_kernel(a, a_small, part);
 	decided, v := f64_decided(h, l);
 	if (decided) { return v; }
-	return from_bits(arc_slow(a, wh + wl, a_small, part, F64_LAYOUT));
+	return from_bits(arc_slow(a, w_near, a_small, part, F64_LAYOUT));
 }
 
 // The same for an `f32` argument, here exactly as an `f64`.
@@ -152,19 +160,12 @@ arc_f32_of :: proc(a: f64, cosine: bool, x_negative: bool) -> f32 {
 	} else {
 		quick = atan2_quick(w, a, part);
 	}
-	if (F32_FIRST_APPROXIMATION && f32_decided(quick, 524288)) { return f32(quick); }
+	if (F32_FIRST_APPROXIMATION && f32_decided(quick, QUICK_ARC_ULPS)) { return f32(quick); }
 
-	wh, wl := arc_root(a);
-	h := 0.0;
-	l := 0.0;
-	if (a_small) {
-		h, l = atan2_pair_kernel(a, 0.0, wh, wl, part);
-	} else {
-		h, l = atan2_pair_kernel(wh, wl, a, 0.0, part);
-	}
+	h, l, w_near := arc_kernel(a, a_small, part);
 	near := h + l;
 	if (f32_decided(near, 1)) { return f32(near); }
-	return unsafe.transmute(f32, u32(arc_slow(a, wh + wl, a_small, part, F32_LAYOUT)));
+	return from_bits_f32(u32(arc_slow(a, w_near, a_small, part, F32_LAYOUT)));
 }
 
 // asin's or acos's magnitude correctly rounded to `layout`, as its bit
@@ -182,7 +183,7 @@ arc_slow :: proc(a: f64, w_near: f64, a_small: bool, part: int, layout: Float_La
 		big_j := atan_wide_index(two_a, two_w);
 		k := 0;
 		if (big_j == 0) {
-			e, _ := log_split(two_a);
+			e, _ := normal_parts(two_a);
 			k = 0 - e;
 		}
 		return atan_slow_of(fixed_of(two_a*power_of_two(k)), fixed_sqrt(fixed_scaled(r, 2), two_w), two_a, two_w, k, big_j, part, layout);

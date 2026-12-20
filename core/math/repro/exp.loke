@@ -37,12 +37,13 @@
 // checks both paths against an independent oracle.
 package repro;
 
-import "core:unsafe";
-
 // 128/ln 2 and 1/ln 2, to choose k; any rounding of them works, since the
 // reduction itself uses the split constants.
 INV_LN2_128 :: 184.6649652337873;
 INV_LN2     :: 1.4426950408889634;
+// The window, in `f64` ulps, of `exp_f32`'s first approximation, past its
+// error of 1.1, as `exp_f32_of` describes.
+QUICK_EXP_ULPS :: 4;
 
 // x + tail = k ln 2/128 + r, and 2^(i/128) e^r as h + l, |l| <= ulp(h)/2,
 // for |x| under 746 and |tail| <= ulp(x), where i is k's low seven bits.
@@ -51,9 +52,9 @@ INV_LN2     :: 1.4426950408889634;
 exp_kernel :: proc(x: f64, tail: f64) -> (k: int, high: f64, low: f64) {
 	kf := (x*INV_LN2_128 + ROUND_SHIFTER) - ROUND_SHIFTER;
 	k := int(kf);
-	r1 := x - kf*unsafe.transmute(f64, u64(LN2_128_HI));
-	rh, rl := two_sum(r1, 0.0 - kf*unsafe.transmute(f64, u64(LN2_128_MID)));
-	rl = (rl - kf*unsafe.transmute(f64, u64(LN2_128_LO))) + tail;
+	r1 := x - kf*from_bits(LN2_128_HI);
+	rh, rl := two_sum(r1, 0.0 - kf*from_bits(LN2_128_MID));
+	rl = (rl - kf*from_bits(LN2_128_LO)) + tail;
 
 	// e^r - 1 - rh = p + rl e^rh. Estrin's scheme and the unrenormalized rh
 	// keep the dependency chain short, which is most of this kernel's time.
@@ -65,8 +66,8 @@ exp_kernel :: proc(x: f64, tail: f64) -> (k: int, high: f64, low: f64) {
 	// T e^r = th + th rh + th p + th cross + tl (1 + rh): th rh exactly, the
 	// others below 2^-17 th and rounded.
 	i := k & 127;
-	th := unsafe.transmute(f64, EXP_TABLE[2*i]);
-	tl := unsafe.transmute(f64, EXP_TABLE[2*i + 1]);
+	th := from_bits(EXP_TABLE[2*i]);
+	tl := from_bits(EXP_TABLE[2*i + 1]);
 	ph, pl := two_product(th, rh);
 	s, e := fast_two_sum(th, ph);
 	h, l := fast_two_sum(s, e + (pl + (th*p + (th*cross + (tl + tl*rh)))));
@@ -82,7 +83,7 @@ exp_f64_of :: proc(x: f64) -> f64 {
 		if (m <= 1023) { return y*power_of_two(m); }
 		return y*power_of_two(1023)*2.0;
 	}
-	return unsafe.transmute(f64, exp_slow(x, F64_LAYOUT));
+	return from_bits(exp_slow(x, F64_LAYOUT));
 }
 
 // For an `f32` argument, |x| < 104, so the results here, scaled by 2^m, are
@@ -95,22 +96,22 @@ exp_f64_of :: proc(x: f64) -> f64 {
 // result, within one ulp, decides, and the slow path if that does not.
 exp_f32_of :: proc(x: f64) -> f32 {
 	quick := exp_quick(x);
-	if (F32_FIRST_APPROXIMATION && f32_decided(quick, 4)) { return f32(quick); }
+	if (F32_FIRST_APPROXIMATION && f32_decided(quick, QUICK_EXP_ULPS)) { return f32(quick); }
 
 	k, h, l := exp_kernel(x, 0.0);
 	scale := power_of_two(k >> 7);
 	y := h*scale + l*scale;
 	if (f32_decided(y, 1)) { return f32(y); }
-	return unsafe.transmute(f32, u32(exp_slow(x, F32_LAYOUT)));
+	return from_bits_f32(u32(exp_slow(x, F32_LAYOUT)));
 }
 
 // The single-`f64` approximation `exp_f32_of` describes, for |x| < 104.
 exp_quick :: proc(x: f64) -> f64 {
 	kf := (x*INV_LN2_128 + ROUND_SHIFTER) - ROUND_SHIFTER;
 	k := int(kf);
-	r := (x - kf*unsafe.transmute(f64, u64(LN2_128_HI))) - kf*unsafe.transmute(f64, u64(LN2_128_MID));
+	r := (x - kf*from_bits(LN2_128_HI)) - kf*from_bits(LN2_128_MID);
 	p := r*(1.0 + r*(0.5 + r*(1.0/6.0 + r*(1.0/24.0 + r*(1.0/120.0)))));
-	th := unsafe.transmute(f64, EXP_TABLE[2*(k & 127)]);
+	th := from_bits(EXP_TABLE[2*(k & 127)]);
 	return (th + th*p)*power_of_two(k >> 7);
 }
 

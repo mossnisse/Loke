@@ -35,21 +35,14 @@
 // on the hardest cases too.
 package repro;
 
-import "core:unsafe";
-
 // 2^-65, twice the bound of 2^-66 on `tan_kernel`.
 TAN_MARGIN :: 2.710505431213761e-20;
 
 // tan |x| as h + l, and whether it is negative, for a finite x at least
 // 2^-27 in magnitude; not decidable for the slow path's tiny r.
 tan_kernel :: proc(ax: f64) -> (decidable: bool, negative: bool, high: f64, low: f64) {
-	quadrant, rh, rl := reduce(ax);
+	quadrant, r_negative, rh, rl := reduce(ax);
 	if (quadrant < 0) { return {false, false, 0.0, 0.0}; }
-	r_negative := rh < 0.0;
-	if (r_negative) {
-		rh = 0.0 - rh;
-		rl = 0.0 - rl;
-	}
 	j, th, s1, c1 := trig_terms(rh, rl);
 	sh, sl := sin_kernel(j, th, rl, s1, c1);
 	ch, cl := cos_kernel(j, th, rl, s1, c1);
@@ -78,12 +71,9 @@ tan_f64 :: proc(x: f64) -> f64 {
 	decidable, negative, h, l := tan_kernel(ax);
 	if (decidable) {
 		decided, y := f64_decided(h, l, TAN_MARGIN);
-		if (decided) {
-			if (negative != (x < 0.0)) { return 0.0 - y; }
-			return y;
-		}
+		if (decided) { return signed_f64(y, negative != (x < 0.0)); }
 	}
-	return unsafe.transmute(f64, tan_slow(ax, x < 0.0, F64_LAYOUT));
+	return from_bits(tan_slow(ax, x < 0.0, F64_LAYOUT));
 }
 
 // The same for an `f32` argument: the single-`f64` approximation first,
@@ -104,12 +94,9 @@ tan_f32_of :: proc(x: f64) -> f32 {
 	decidable, negative, h, l := tan_kernel(ax);
 	if (decidable) {
 		y := h + l;
-		if (f32_decided(y, 1)) {
-			if (negative != (x < 0.0)) { return f32(0.0 - y); }
-			return f32(y);
-		}
+		if (f32_decided(y, 1)) { return signed_f32(y, negative != (x < 0.0)); }
 	}
-	return unsafe.transmute(f32, u32(tan_slow(ax, x < 0.0, F32_LAYOUT)));
+	return from_bits_f32(u32(tan_slow(ax, x < 0.0, F32_LAYOUT)));
 }
 
 // tan |x| correctly rounded to `layout`, as its bit pattern, negated when
@@ -133,9 +120,5 @@ tan_slow :: proc(ax: f64, flip: bool, layout: Float_Layout) -> u64 {
 	scaled := fixed_scaled(denominator, k);
 	near := from_bits(fixed_round(scaled, 0 - FRACTION_BITS, F64_LAYOUT));
 	quotient := fixed_times(numerator, fixed_reciprocal(scaled, near));
-	pattern := fixed_round(quotient, k - FRACTION_BITS, layout);
-	if ((odd != r_negative) != flip) {
-		pattern |= u64(1) << (layout.width - 1);
-	}
-	return pattern;
+	return fixed_round_signed(quotient, k - FRACTION_BITS, (odd != r_negative) != flip, layout);
 }

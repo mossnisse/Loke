@@ -31,19 +31,22 @@
 package repro;
 
 import "core:math";
-import "core:unsafe";
 
-// 2^-99, twice the bound of 2^-100 on the fast path.
+// 2^-99, four times the fast path's bound of 2^-101.
 HYPOT_MARGIN :: 1.5777218104420236e-30;
+
+// The window, in `f64` ulps, of `hypot_f32`'s first approximation, past its
+// error of 1, as the file's head describes.
+QUICK_HYPOT_ULPS :: 8;
 
 // a and b scaled by 2^-ea, a into [1, 2), and ea, for finite magnitudes
 // a >= b > 0; `near` is false when b is below 2^-61 a, where the result
 // rounds to a.
 hypot_parts :: proc(a: f64, b: f64) -> (near: bool, a_scaled: f64, b_scaled: f64, ea: int) {
-	ea, fa := log_split(a);
-	eb, fb := log_split(b);
+	ea, a_scaled := normal_parts(a);
+	eb, b_scaled := normal_parts(b);
 	if (eb - ea < -61) { return {false, 0.0, 0.0, 0}; }
-	return {true, from_bits(fa | 0x3ff0000000000000), from_bits(fb | 0x3ff0000000000000)*power_of_two(eb - ea), ea};
+	return {true, a_scaled, b_scaled*power_of_two(eb - ea), ea};
 }
 
 // hypot for finite magnitudes a >= b > 0.
@@ -68,7 +71,7 @@ hypot_f64_of :: proc(a: f64, b: f64) -> f64 {
 hypot_f32_of :: proc(a: f64, b: f64) -> f32 {
 	s := a*a + b*b;
 	quick := math.sqrt(s);
-	if (F32_FIRST_APPROXIMATION && f32_decided(quick, 8)) { return f32(quick); }
+	if (F32_FIRST_APPROXIMATION && f32_decided(quick, QUICK_HYPOT_ULPS)) { return f32(quick); }
 
 	sh, sl := two_sum(a*a, b*b);
 	wh, wl := pair_root(sh, sl);
@@ -76,7 +79,7 @@ hypot_f32_of :: proc(a: f64, b: f64) -> f32 {
 	if (f32_decided(root, 1)) { return f32(root); }
 	near, a2, b2, ea := hypot_parts(a, b);
 	if (!near) { return f32(a); }
-	return unsafe.transmute(f32, u32(hypot_slow(a2, b2, ea, root*power_of_two(0 - ea), F32_LAYOUT)));
+	return from_bits_f32(u32(hypot_slow(a2, b2, ea, root*power_of_two(0 - ea), F32_LAYOUT)));
 }
 
 // hypot correctly rounded to `layout`, as its bit pattern, for a and b as

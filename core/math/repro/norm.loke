@@ -35,10 +35,13 @@
 package repro;
 
 import "core:math";
-import "core:unsafe";
 
 // 2^-97, past twice the fast path's bound of 2^-99.3.
 NORM_MARGIN :: 6.310887241768095e-30;
+
+// The window, in `f64` ulps, of `quaternion_abs_f32`'s first approximation,
+// past its error of 2, as the file's head describes.
+QUICK_NORM_ULPS :: 8;
 
 // The components a fast-path square leaves out: below 2^-458 a.
 NORM_DROP :: -458;
@@ -51,13 +54,13 @@ NORM_LIMBS :: 72;
 // nonzero, scaled by 2^-ea so that the first is in [1, 2), and ea; one the
 // fast path leaves out is 0.
 norm_scaled :: proc(parts: [4]u64) -> (scaled: [4]f64, ea: int) {
-	ea, fa := log_split(from_bits(parts[0]));
+	ea, first := normal_parts(from_bits(parts[0]));
 	scaled: [4]f64 = {};
-	scaled[0] = from_bits(fa | 0x3ff0000000000000);
+	scaled[0] = first;
 	foreach (i in 1 ..< 4) {
 		if (parts[i] != 0) {
-			e, f := log_split(from_bits(parts[i]));
-			if (e - ea >= NORM_DROP) { scaled[i] = from_bits(f | 0x3ff0000000000000)*power_of_two(e - ea); }
+			e, y := normal_parts(from_bits(parts[i]));
+			if (e - ea >= NORM_DROP) { scaled[i] = y*power_of_two(e - ea); }
 		}
 	}
 	return {scaled, ea};
@@ -98,14 +101,14 @@ norm_f32_of :: proc(parts: [4]u64) -> f32 {
 	d := from_bits(parts[3]);
 	s := ((a*a + b*b) + c*c) + d*d;
 	quick := math.sqrt(s);
-	if (F32_FIRST_APPROXIMATION && f32_decided(quick, 8)) { return f32(quick); }
+	if (F32_FIRST_APPROXIMATION && f32_decided(quick, QUICK_NORM_ULPS)) { return f32(quick); }
 
 	scaled, ea := norm_scaled(parts);
 	wh, wl := norm_pair(scaled);
 	// Exact: an `f32` magnitude's scale is far inside the `f64` range.
 	root := (wh + wl)*power_of_two(ea);
 	if (f32_decided(root, 1)) { return f32(root); }
-	return unsafe.transmute(f32, u32(norm_slow(parts, scaled, ea, wh + wl, F32_LAYOUT)));
+	return from_bits_f32(u32(norm_slow(parts, scaled, ea, wh + wl, F32_LAYOUT)));
 }
 
 // The magnitude correctly rounded to `layout`, as its bit pattern, for
@@ -141,7 +144,7 @@ norm_side :: proc(parts: [4]u64, m: u64, e: int) -> int {
 	base := 2*e;
 	foreach (i in 0 ..< 4) {
 		if (parts[i] != 0) {
-			significand, exponent := norm_dyadic(parts[i]);
+			significand, exponent := dyadic(from_bits(parts[i]));
 			significands[i] = significand;
 			exponents[i] = exponent;
 			if (2*exponent < base) { base = 2*exponent; }
@@ -160,13 +163,6 @@ norm_side :: proc(parts: [4]u64, m: u64, e: int) -> int {
 		if (sum[i] < square[i]) { return -1; }
 	}
 	return 0;
-}
-
-// A positive finite `f64`'s bit pattern as an integer times 2^exponent.
-norm_dyadic :: proc(pattern: u64) -> (significand: u64, exponent: int) {
-	biased := int(pattern >> 52);
-	if (biased == 0) { return {pattern, -1074}; }
-	return {(pattern & 0x000fffffffffffff) | 0x0010000000000000, biased - 1075};
 }
 
 // acc + n 2^shift, for n below 2^128 and a sum that fits.

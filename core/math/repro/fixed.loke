@@ -5,7 +5,6 @@
 package repro;
 
 import "core:math";
-import "core:unsafe";
 
 Fixed :: [6]u64;
 
@@ -31,14 +30,7 @@ F32_LAYOUT :: Float_Layout{width = 32, precision = 24, min_exponent = -126, bias
 
 // A positive finite `f64` times 2^320, truncated.
 fixed_of :: proc(x: f64) -> Fixed {
-	pattern := unsafe.transmute(u64, x);
-	biased := int(pattern >> 52);
-	significand := pattern & 0x000fffffffffffff;
-	exponent := -1074;
-	if (biased != 0) {
-		significand |= 0x0010000000000000;
-		exponent = biased - 1075;
-	}
+	significand, exponent := dyadic(x);
 	result: Fixed = {};
 	position := exponent + FRACTION_BITS;
 	if (position < 0) {
@@ -259,6 +251,13 @@ fixed_round :: proc(a: Fixed, exponent: int, layout: Float_Layout) -> u64 {
 		kept += 1;
 	}
 	return fixed_round_finish(kept, unit, layout);
+}
+
+// The same with the sign bit set when `negative`.
+fixed_round_signed :: proc(a: Fixed, exponent: int, negative: bool, layout: Float_Layout) -> u64 {
+	pattern := fixed_round(a, exponent, layout);
+	if (negative) { pattern |= u64(1) << (layout.width - 1); }
+	return pattern;
 }
 
 // For a * 2^exponent, a > 0: the exponent of the last place of its float of

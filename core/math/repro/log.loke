@@ -38,35 +38,31 @@
 // independent oracle. No result is subnormal or overflows.
 package repro;
 
-import "core:unsafe";
+// The window, in `f64` ulps, of the `f32` first approximations of `log`,
+// `log2`, and `log10`: past their errors, as `log_f32_of` and log_base.loke's
+// head describe.
+QUICK_LOG_ULPS :: 16;
 
-// The table's index, its multiplier, and the exponent with log x =
-// E ln 2 + L + log(y d), for a positive normal x with fraction bits
-// `fraction` and unbiased exponent e.
-log_bucket :: proc(fraction: u64, e: int) -> (i: int, big_e: int) {
+// The first index of the table's upper part, where y is above about sqrt 2
+// and E is e + 1.
+LOG_UPPER :: 53;
+
+// For a positive finite x = 2^e y, y in [1, 2): the table's index, the
+// exponent E with log x = E ln 2 + L + log(y d), and y. The index comes from
+// the fraction bits rather than from y, which would put a round trip between
+// the float and integer registers on every call's way to the table.
+log_reduce :: proc(x: f64) -> (i: int, big_e: int, y: f64) {
+	e, fraction := normal_fields(x);
 	i := int((fraction + (u64(1) << 44)) >> 45);
-	if (i >= 53) { return {i, e + 1}; }
-	return {i, e};
-}
-
-// x's unbiased exponent and fraction bits, for a positive finite x,
-// normalizing a subnormal one.
-log_split :: proc(x: f64) -> (e: int, fraction: u64) {
-	pattern := unsafe.transmute(u64, x);
-	if (pattern >> 52 == 0) {
-		// Exact: x 2^54 is normal.
-		normal := unsafe.transmute(u64, x*18014398509481984.0);
-		return {int(normal >> 52) - 1077, normal & 0x000fffffffffffff};
-	}
-	return {int(pattern >> 52) - 1023, pattern & 0x000fffffffffffff};
+	y := from_bits(fraction | 0x3ff0000000000000);
+	if (i >= LOG_UPPER) { return {i, e + 1, y}; }
+	return {i, e, y};
 }
 
 // log x as h + l, |l| <= ulp(h)/2, for a positive finite x other than 1.
 log_kernel :: proc(x: f64) -> (high: f64, low: f64) {
-	e, fraction := log_split(x);
-	i, big_e := log_bucket(fraction, e);
-	y := unsafe.transmute(f64, fraction | 0x3ff0000000000000);
-	d := unsafe.transmute(f64, LOG_TABLE[3*i]);
+	i, big_e, y := log_reduce(x);
+	d := from_bits(LOG_TABLE[3*i]);
 	ph, pl := two_product(y, d);
 	rh, rl := two_sum(ph - 1.0, pl);
 
@@ -81,9 +77,9 @@ log_kernel :: proc(x: f64) -> (high: f64, low: f64) {
 	tail := t2 + ((rl - 0.5*sl) + (c + (sh*rl - rh*rl)));
 
 	ef := f64(big_e);
-	s1, e1 := two_sum(ef*unsafe.transmute(f64, u64(LN2_HI)), unsafe.transmute(f64, LOG_TABLE[3*i + 1]));
+	s1, e1 := two_sum(ef*from_bits(LN2_HI), from_bits(LOG_TABLE[3*i + 1]));
 	s2, e2 := two_sum(s1, t1);
-	rest := (e1 + e2) + (tail + (unsafe.transmute(f64, LOG_TABLE[3*i + 2]) + ef*unsafe.transmute(f64, u64(LN2_LO))));
+	rest := (e1 + e2) + (tail + (from_bits(LOG_TABLE[3*i + 2]) + ef*from_bits(LN2_LO)));
 	h, l := fast_two_sum(s2, rest);
 	return {h, l};
 }
@@ -92,7 +88,7 @@ log_f64_of :: proc(x: f64) -> f64 {
 	h, l := log_kernel(x);
 	decided, y := f64_decided(h, l);
 	if (decided) { return y; }
-	return unsafe.transmute(f64, log_slow(x, F64_LAYOUT));
+	return from_bits(log_slow(x, F64_LAYOUT));
 }
 
 // For an `f32` argument, a positive normal `f64` other than 1, y has 24
@@ -105,24 +101,22 @@ log_f64_of :: proc(x: f64) -> f64 {
 // ulp, decides, and the slow path if that does not.
 log_f32_of :: proc(x: f64) -> f32 {
 	quick := log_quick(x);
-	if (F32_FIRST_APPROXIMATION && f32_decided(quick, 16)) { return f32(quick); }
+	if (F32_FIRST_APPROXIMATION && f32_decided(quick, QUICK_LOG_ULPS)) { return f32(quick); }
 
 	h, l := log_kernel(x);
 	near := h + l;
 	if (f32_decided(near, 1)) { return f32(near); }
-	return unsafe.transmute(f32, u32(log_slow(x, F32_LAYOUT)));
+	return from_bits_f32(u32(log_slow(x, F32_LAYOUT)));
 }
 
 // The single-`f64` approximation `log_f32_of` describes, for an `f32` x.
 log_quick :: proc(x: f64) -> f64 {
-	e, fraction := log_split(x);
-	i, big_e := log_bucket(fraction, e);
-	y := unsafe.transmute(f64, fraction | 0x3ff0000000000000);
-	r := y*unsafe.transmute(f64, LOG_TABLE[3*i]) - 1.0;
+	i, big_e, y := log_reduce(x);
+	r := y*from_bits(LOG_TABLE[3*i]) - 1.0;
 	p := r - r*r*(0.5 - r*(1.0/3.0 - r*(0.25 - r*(0.2 - r*(1.0/6.0 - r*(1.0/7.0))))));
 	ef := f64(big_e);
-	return (ef*unsafe.transmute(f64, u64(LN2_HI)) + unsafe.transmute(f64, LOG_TABLE[3*i + 1]))
-		+ (p + (unsafe.transmute(f64, LOG_TABLE[3*i + 2]) + ef*unsafe.transmute(f64, u64(LN2_LO))));
+	return (ef*from_bits(LN2_HI) + from_bits(LOG_TABLE[3*i + 1]))
+		+ (p + (from_bits(LOG_TABLE[3*i + 2]) + ef*from_bits(LN2_LO)));
 }
 
 // log x correctly rounded to `layout`, as its bit pattern, for a positive
@@ -135,17 +129,13 @@ log_quick :: proc(x: f64) -> f64 {
 @(cold)
 log_slow :: proc(x: f64, layout: Float_Layout) -> u64 {
 	negative, value := log_fixed(x);
-	pattern := fixed_round(value, 0 - FRACTION_BITS, layout);
-	if (negative) { return pattern | (u64(1) << (layout.width - 1)); }
-	return pattern;
+	return fixed_round_signed(value, 0 - FRACTION_BITS, negative, layout);
 }
 
 // log_slow's value, log x as its sign and magnitude in fixed point.
 log_fixed :: proc(x: f64) -> (negative: bool, value: Fixed) {
-	e, fraction := log_split(x);
-	_, big_e := log_bucket(fraction, e);
-	y := unsafe.transmute(f64, fraction | 0x3ff0000000000000);
-	if (big_e != e) { y = 0.5*y; }
+	i, big_e, y := log_reduce(x);
+	if (i >= LOG_UPPER) { y = 0.5*y; }
 	scaled := fixed_of(y);
 	below_one := y < 1.0;
 	difference: Fixed = {};

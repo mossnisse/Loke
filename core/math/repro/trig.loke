@@ -66,7 +66,7 @@
 // the slow path; the same pass compared every result with that path's.
 package repro;
 
-import "core:unsafe";
+import "core:math";
 
 // 2/pi, to choose q; any rounding of it works, since the reduction itself
 // uses the split constants.
@@ -93,9 +93,11 @@ two_over_pi_word :: proc(start: int) -> u64 {
 // For x = m 2^e, the bits of 2/pi before bit e - 1 contribute multiples of 4,
 // and the 448 from there on leave an error under 2^(53 - 446) in f.
 payne_hanek :: proc(x: f64) -> (quadrant: int, negative: bool, fraction: Fixed) {
-	pattern := unsafe.transmute(u64, x);
+	// x is normal, so its fields are read here: `dyadic`, which allows a
+	// subnormal, measured slower on this path.
+	pattern := math.to_bits(x);
 	e := int(pattern >> 52) - 1075;
-	m := (pattern & 0x000fffffffffffff) | 0x0010000000000000;
+	m := (pattern & FRACTION_F64) | 0x0010000000000000;
 	first := e - 1;
 	if (first < 1) { first = 1; }
 	// m times the window W = the 448 bits from `first`, the most significant
@@ -128,28 +130,32 @@ product_field :: proc(p: [8]u64, position: int) -> u64 {
 	return low | (p[word + 1] << (64 - offset));
 }
 
-// |x| = quadrant pi/2 + (high + low), for a finite x at least 2^-27 in
-// magnitude. A quadrant of -1 asks for the slow path, for an r too close to
-// zero for the pair, which no `f64` gives.
-reduce :: proc(ax: f64) -> (quadrant: int, high: f64, low: f64) {
-	if (ax <= QUARTER_PI) { return {0, ax, 0.0}; }
+// |x| = quadrant pi/2 + r, for a finite x at least 2^-27 in magnitude: |r| as
+// high + low, and whether r is negative. A quadrant of -1 asks for the slow
+// path, for an r too close to zero for the pair, which no `f64` gives.
+reduce :: proc(ax: f64) -> (quadrant: int, negative: bool, high: f64, low: f64) {
+	if (ax <= QUARTER_PI) { return {0, false, ax, 0.0}; }
 	if (ax < CODY_WAITE_LIMIT) {
 		qf := (ax*TWO_OVER_PI_F64 + ROUND_SHIFTER) - ROUND_SHIFTER;
 		a := ax - qf*from_bits(PIO2_1);
 		rh, rl := two_sum(a, 0.0 - qf*from_bits(PIO2_2));
 		rh2, e := two_sum(rh, 0.0 - qf*from_bits(PIO2_3));
 		h, l := fast_two_sum(rh2, (rl + e) - qf*from_bits(PIO2_4));
-		return {int(qf) & 3, h, l};
+		negative := h < 0.0;
+		if (negative) {
+			h = 0.0 - h;
+			l = 0.0 - l;
+		}
+		return {int(qf) & 3, negative, h, l};
 	}
 	quadrant, negative, fraction := payne_hanek(ax);
 	top := fixed_top_bit(fraction);
-	if (top < 200) { return {-1, 0.0, 0.0}; }
+	if (top < 200) { return {-1, false, 0.0, 0.0}; }
 	fh := f64(fixed_field(fraction, top - 52, 53))*power_of_two(top - 52 - FRACTION_BITS);
 	fl := f64(fixed_field(fraction, top - 105, 53))*power_of_two(top - 105 - FRACTION_BITS);
 	ph, pl := two_product(fh, from_bits(PIO2_HI));
 	h, l := fast_two_sum(ph, pl + (fh*from_bits(PIO2_LO) + fl*from_bits(PIO2_HI)));
-	if (negative) { return {quadrant, 0.0 - h, 0.0 - l}; }
-	return {quadrant, h, l};
+	return {quadrant, negative, h, l};
 }
 
 // The nearest integer to 256 ah, ties to even, for 0 <= ah < 1, so that
@@ -207,16 +213,11 @@ trig_negative :: proc(want_cos: bool, quadrant: int, use_sin: bool, r_negative: 
 	return negative;
 }
 
-// The result's magnitude for |x| as h + l, and whether it is negative, or
-// a quadrant of -1 for the slow path.
+// The result's magnitude for |x| as h + l, and whether it is negative; not
+// decidable when `reduce` asks for the slow path.
 trig_kernel :: proc(ax: f64, want_cos: bool) -> (decidable: bool, negative: bool, high: f64, low: f64) {
-	quadrant, rh, rl := reduce(ax);
+	quadrant, r_negative, rh, rl := reduce(ax);
 	if (quadrant < 0) { return {false, false, 0.0, 0.0}; }
-	r_negative := rh < 0.0;
-	if (r_negative) {
-		rh = 0.0 - rh;
-		rl = 0.0 - rl;
-	}
 	use_sin := (quadrant % 2 == 0) != want_cos;
 	j, th, s1, c1 := trig_terms(rh, rl);
 	h := 0.0;
@@ -237,12 +238,9 @@ trig_f64 :: proc(x: f64, want_cos: bool) -> f64 {
 	decidable, negative, h, l := trig_kernel(ax, want_cos);
 	if (decidable) {
 		decided, y := f64_decided(h, l);
-		if (decided) {
-			if (negative != flip) { return 0.0 - y; }
-			return y;
-		}
+		if (decided) { return signed_f64(y, negative != flip); }
 	}
-	return unsafe.transmute(f64, trig_slow(ax, want_cos, flip, F64_LAYOUT));
+	return from_bits(trig_slow(ax, want_cos, flip, F64_LAYOUT));
 }
 
 // |x| = quadrant pi/2 + r in single-`f64` arithmetic, for an `f32` |x| below
@@ -273,12 +271,19 @@ quick_sin_cos :: proc(a: f64, use_sin: bool) -> f64 {
 	return p + (q*t + (p*(t2*(-0.5 + t2*(1.0/24.0))) + q*(t*t2*(-1.0/6.0 + t2*(1.0/120.0)))));
 }
 
-// An `f32` result's bits from its `f64` magnitude and sign, without a branch
-// on the sign, which is as good as random.
+// A result from its magnitude, which is positive, and its sign: the sign bit
+// set rather than a branch taken, the sign being as good as random.
+signed_f64 :: proc(magnitude: f64, negative: bool) -> f64 {
+	sign := u64(0);
+	if (negative) { sign = 0x8000000000000000; }
+	return from_bits(math.to_bits(magnitude) | sign);
+}
+
+// The same narrowed to `f32`.
 signed_f32 :: proc(magnitude: f64, negative: bool) -> f32 {
 	sign := u32(0);
 	if (negative) { sign = 0x80000000; }
-	return unsafe.transmute(f32, unsafe.transmute(u32, f32(magnitude)) | sign);
+	return from_bits_f32(math.to_bits(f32(magnitude)) | sign);
 }
 
 // The same for an `f32` argument: the single-`f64` approximation first,
@@ -301,12 +306,9 @@ trig_f32 :: proc(x: f64, want_cos: bool) -> f32 {
 	decidable, negative, h, l := trig_kernel(ax, want_cos);
 	if (decidable) {
 		y := h + l;
-		if (f32_decided(y, 1)) {
-			if (negative != flip) { return f32(0.0 - y); }
-			return f32(y);
-		}
+		if (f32_decided(y, 1)) { return signed_f32(y, negative != flip); }
 	}
-	return unsafe.transmute(f32, u32(trig_slow(ax, want_cos, flip, F32_LAYOUT)));
+	return from_bits_f32(u32(trig_slow(ax, want_cos, flip, F32_LAYOUT)));
 }
 
 // sin or cos of |x| correctly rounded to `layout`, as its bit pattern, negated
@@ -318,11 +320,8 @@ trig_slow :: proc(ax: f64, want_cos: bool, flip: bool, layout: Float_Layout) -> 
 	quadrant, r_negative, r := reduce_fixed(ax);
 	use_sin := (quadrant % 2 == 0) != want_cos;
 	sum := trig_series(r, fixed_times(r, r), use_sin);
-	pattern := fixed_round(sum, 0 - FRACTION_BITS, layout);
-	if (trig_negative(want_cos, quadrant, use_sin, r_negative) != flip) {
-		pattern |= u64(1) << (layout.width - 1);
-	}
-	return pattern;
+	negative := trig_negative(want_cos, quadrant, use_sin, r_negative) != flip;
+	return fixed_round_signed(sum, 0 - FRACTION_BITS, negative, layout);
 }
 
 // |x| = quadrant pi/2 + r in fixed point, |r| as a fraction and its sign

@@ -20,7 +20,6 @@
 package repro;
 
 import "core:math";
-import "core:unsafe";
 
 /**
 	The version of the results: it changes whenever any procedure's result for
@@ -38,18 +37,18 @@ RESULTS_VERSION :: u32(1);
 */
 @(cpu_dispatch="x86-64-v3")
 exp :: proc(x: f64) -> f64 {
-	bits := unsafe.transmute(u64, x);
-	magnitude := bits & 0x7fffffffffffffff;
+	bits := math.to_bits(x);
+	magnitude := bits & MAGNITUDE_F64;
 	// Below 2^-54 in magnitude, e^x is within half an ulp of 1 on either side;
 	// this also takes both zeros.
 	if (magnitude < 0x3c90000000000000) { return 1.0; }
-	if (magnitude >= 0x7ff0000000000000) {
-		if (magnitude > 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (magnitude >= INFINITY_F64) {
+		if (magnitude > INFINITY_F64) { return from_bits(CANONICAL_NAN_F64); }
 		if (bits >> 63 != 0) { return 0.0; }
 		return x;
 	}
 	// e^710 overflows and e^-746 is below half the smallest subnormal.
-	if (x > 710.0) { return unsafe.transmute(f64, u64(0x7ff0000000000000)); }
+	if (x > 710.0) { return from_bits(INFINITY_F64); }
 	if (x < -746.0) { return 0.0; }
 	return exp_f64_of(x);
 }
@@ -59,17 +58,17 @@ exp :: proc(x: f64) -> f64 {
 	which could round twice.
 */
 exp_f32 :: proc(x: f32) -> f32 {
-	bits := unsafe.transmute(u32, x);
-	magnitude := bits & 0x7fffffff;
+	bits := math.to_bits(x);
+	magnitude := bits & MAGNITUDE_F32;
 	// Below 2^-25 in magnitude, e^x rounds to 1.
 	if (magnitude < 0x33000000) { return f32(1.0); }
-	if (magnitude >= 0x7f800000) {
-		if (magnitude > 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	if (magnitude >= INFINITY_F32) {
+		if (magnitude > INFINITY_F32) { return from_bits_f32(CANONICAL_NAN_F32); }
 		if (bits >> 31 != 0) { return f32(0.0); }
 		return x;
 	}
 	// e^89 overflows `f32` and e^-104 is below half its smallest subnormal.
-	if (x > f32(89.0)) { return unsafe.transmute(f32, u32(0x7f800000)); }
+	if (x > f32(89.0)) { return from_bits_f32(INFINITY_F32); }
 	if (x < f32(-104.0)) { return f32(0.0); }
 	return exp_f32_of(f64(x));
 }
@@ -80,27 +79,27 @@ exp_f32 :: proc(x: f32) -> f32 {
 */
 @(cpu_dispatch="x86-64-v3")
 log :: proc(x: f64) -> f64 {
-	bits := unsafe.transmute(u64, x);
+	bits := math.to_bits(x);
 	// Every negative argument and every NaN is at or above +Inf's pattern.
-	if (bits >= 0x7ff0000000000000) {
-		if (bits == 0x7ff0000000000000) { return x; }
-		if (bits == 0x8000000000000000) { return unsafe.transmute(f64, u64(0xfff0000000000000)); }
-		return unsafe.transmute(f64, u64(CANONICAL_NAN_F64));
+	if (bits >= INFINITY_F64) {
+		if (bits == INFINITY_F64) { return x; }
+		if (bits == 0x8000000000000000) { return from_bits(0xfff0000000000000); }
+		return from_bits(CANONICAL_NAN_F64);
 	}
-	if (bits == 0) { return unsafe.transmute(f64, u64(0xfff0000000000000)); }
+	if (bits == 0) { return from_bits(0xfff0000000000000); }
 	if (bits == 0x3ff0000000000000) { return 0.0; }
 	return log_f64_of(x);
 }
 
 /// The natural logarithm for `f32`, with the special cases of `log`.
 log_f32 :: proc(x: f32) -> f32 {
-	bits := unsafe.transmute(u32, x);
-	if (bits >= 0x7f800000) {
-		if (bits == 0x7f800000) { return x; }
-		if (bits == 0x80000000) { return unsafe.transmute(f32, u32(0xff800000)); }
-		return unsafe.transmute(f32, u32(CANONICAL_NAN_F32));
+	bits := math.to_bits(x);
+	if (bits >= INFINITY_F32) {
+		if (bits == INFINITY_F32) { return x; }
+		if (bits == 0x80000000) { return from_bits_f32(0xff800000); }
+		return from_bits_f32(CANONICAL_NAN_F32);
 	}
-	if (bits == 0) { return unsafe.transmute(f32, u32(0xff800000)); }
+	if (bits == 0) { return from_bits_f32(0xff800000); }
 	if (bits == 0x3f800000) { return f32(0.0); }
 	return log_f32_of(f64(x));
 }
@@ -141,12 +140,12 @@ log10_f32 :: proc(x: f32) -> f32 { return log_base_f32(x, 1); }
 */
 @(cpu_dispatch="x86-64-v3")
 pow :: proc(x: f64, y: f64) -> f64 {
-	xb := unsafe.transmute(u64, x);
-	yb := unsafe.transmute(u64, y);
-	ax := xb & 0x7fffffffffffffff;
-	ay := yb & 0x7fffffffffffffff;
+	xb := math.to_bits(x);
+	yb := math.to_bits(y);
+	ax := xb & MAGNITUDE_F64;
+	ay := yb & MAGNITUDE_F64;
 	if (ay == 0 || xb == 0x3ff0000000000000) { return 1.0; }
-	if (ax > 0x7ff0000000000000 || ay > 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (ax > INFINITY_F64 || ay > INFINITY_F64) { return from_bits(CANONICAL_NAN_F64); }
 	// Only a negative x asks what kind of integer y is; a positive one takes
 	// an even integer's rows.
 	kind := 2;
@@ -154,53 +153,53 @@ pow :: proc(x: f64, y: f64) -> f64 {
 	odd_sign := u64(0);
 	if (kind == 1) { odd_sign = 0x8000000000000000; }
 	if (ax == 0) {
-		if (yb >> 63 != 0) { return unsafe.transmute(f64, 0x7ff0000000000000 | odd_sign); }
-		return unsafe.transmute(f64, odd_sign);
+		if (yb >> 63 != 0) { return from_bits(INFINITY_F64 | odd_sign); }
+		return from_bits(odd_sign);
 	}
-	if (ay == 0x7ff0000000000000) {
+	if (ay == INFINITY_F64) {
 		if (xb == 0xbff0000000000000) { return 1.0; }
-		if ((ax < 0x3ff0000000000000) == (yb >> 63 != 0)) { return unsafe.transmute(f64, u64(0x7ff0000000000000)); }
+		if ((ax < 0x3ff0000000000000) == (yb >> 63 != 0)) { return from_bits(INFINITY_F64); }
 		return 0.0;
 	}
-	if (ax == 0x7ff0000000000000) {
-		if (yb >> 63 != 0) { return unsafe.transmute(f64, odd_sign); }
-		return unsafe.transmute(f64, 0x7ff0000000000000 | odd_sign);
+	if (ax == INFINITY_F64) {
+		if (yb >> 63 != 0) { return from_bits(odd_sign); }
+		return from_bits(INFINITY_F64 | odd_sign);
 	}
-	if (kind == 0) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (kind == 0) { return from_bits(CANONICAL_NAN_F64); }
 	magnitude := 1.0;
-	if (ax != 0x3ff0000000000000) { magnitude = pow_f64_of(unsafe.transmute(f64, ax), y); }
-	return unsafe.transmute(f64, unsafe.transmute(u64, magnitude) | odd_sign);
+	if (ax != 0x3ff0000000000000) { magnitude = pow_f64_of(from_bits(ax), y); }
+	return from_bits(math.to_bits(magnitude) | odd_sign);
 }
 
 /// x raised to the power y for `f32`, with the special cases of `pow`.
 pow_f32 :: proc(x: f32, y: f32) -> f32 {
-	xb := unsafe.transmute(u32, x);
-	yb := unsafe.transmute(u32, y);
-	ax := xb & 0x7fffffff;
-	ay := yb & 0x7fffffff;
+	xb := math.to_bits(x);
+	yb := math.to_bits(y);
+	ax := xb & MAGNITUDE_F32;
+	ay := yb & MAGNITUDE_F32;
 	if (ay == 0 || xb == 0x3f800000) { return f32(1.0); }
-	if (ax > 0x7f800000 || ay > 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	if (ax > INFINITY_F32 || ay > INFINITY_F32) { return from_bits_f32(CANONICAL_NAN_F32); }
 	kind := 2;
 	if (xb >> 31 != 0) { kind = integer_kind(f64(y)); }
 	odd_sign := u32(0);
 	if (kind == 1) { odd_sign = 0x80000000; }
 	if (ax == 0) {
-		if (yb >> 31 != 0) { return unsafe.transmute(f32, 0x7f800000 | odd_sign); }
-		return unsafe.transmute(f32, odd_sign);
+		if (yb >> 31 != 0) { return from_bits_f32(INFINITY_F32 | odd_sign); }
+		return from_bits_f32(odd_sign);
 	}
-	if (ay == 0x7f800000) {
+	if (ay == INFINITY_F32) {
 		if (xb == 0xbf800000) { return f32(1.0); }
-		if ((ax < 0x3f800000) == (yb >> 31 != 0)) { return unsafe.transmute(f32, u32(0x7f800000)); }
+		if ((ax < 0x3f800000) == (yb >> 31 != 0)) { return from_bits_f32(INFINITY_F32); }
 		return f32(0.0);
 	}
-	if (ax == 0x7f800000) {
-		if (yb >> 31 != 0) { return unsafe.transmute(f32, odd_sign); }
-		return unsafe.transmute(f32, 0x7f800000 | odd_sign);
+	if (ax == INFINITY_F32) {
+		if (yb >> 31 != 0) { return from_bits_f32(odd_sign); }
+		return from_bits_f32(INFINITY_F32 | odd_sign);
 	}
-	if (kind == 0) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	if (kind == 0) { return from_bits_f32(CANONICAL_NAN_F32); }
 	magnitude := f32(1.0);
-	if (ax != 0x3f800000) { magnitude = pow_f32_of(f64(unsafe.transmute(f32, ax)), f64(y)); }
-	return unsafe.transmute(f32, unsafe.transmute(u32, magnitude) | odd_sign);
+	if (ax != 0x3f800000) { magnitude = pow_f32_of(f64(from_bits_f32(ax)), f64(y)); }
+	return from_bits_f32(math.to_bits(magnitude) | odd_sign);
 }
 
 /**
@@ -209,19 +208,19 @@ pow_f32 :: proc(x: f32, y: f32) -> f32 {
 */
 @(cpu_dispatch="x86-64-v3")
 sin :: proc(x: f64) -> f64 {
-	magnitude := unsafe.transmute(u64, x) & 0x7fffffffffffffff;
+	magnitude := math.to_bits(x) & MAGNITUDE_F64;
 	// Below 2^-26 in magnitude, sin x is within half an ulp of x.
 	if (magnitude < 0x3e50000000000000) { return x; }
-	if (magnitude >= 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (magnitude >= INFINITY_F64) { return from_bits(CANONICAL_NAN_F64); }
 	return trig_f64(x, false);
 }
 
 /// The sine for `f32`, with the special cases of `sin`.
 sin_f32 :: proc(x: f32) -> f32 {
-	magnitude := unsafe.transmute(u32, x) & 0x7fffffff;
+	magnitude := math.to_bits(x) & MAGNITUDE_F32;
 	// Below 2^-12 in magnitude, sin x is within half an ulp of x.
 	if (magnitude < 0x39800000) { return x; }
-	if (magnitude >= 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	if (magnitude >= INFINITY_F32) { return from_bits_f32(CANONICAL_NAN_F32); }
 	return trig_f32(f64(x), false);
 }
 
@@ -231,19 +230,19 @@ sin_f32 :: proc(x: f32) -> f32 {
 */
 @(cpu_dispatch="x86-64-v3")
 cos :: proc(x: f64) -> f64 {
-	magnitude := unsafe.transmute(u64, x) & 0x7fffffffffffffff;
+	magnitude := math.to_bits(x) & MAGNITUDE_F64;
 	// Below 2^-27 in magnitude, cos x is within half an ulp of 1.
 	if (magnitude < 0x3e40000000000000) { return 1.0; }
-	if (magnitude >= 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (magnitude >= INFINITY_F64) { return from_bits(CANONICAL_NAN_F64); }
 	return trig_f64(x, true);
 }
 
 /// The cosine for `f32`, with the special cases of `cos`.
 cos_f32 :: proc(x: f32) -> f32 {
-	magnitude := unsafe.transmute(u32, x) & 0x7fffffff;
+	magnitude := math.to_bits(x) & MAGNITUDE_F32;
 	// Below 2^-13 in magnitude, cos x is within half an ulp of 1.
 	if (magnitude < 0x39000000) { return f32(1.0); }
-	if (magnitude >= 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	if (magnitude >= INFINITY_F32) { return from_bits_f32(CANONICAL_NAN_F32); }
 	return trig_f32(f64(x), true);
 }
 
@@ -253,19 +252,19 @@ cos_f32 :: proc(x: f32) -> f32 {
 */
 @(cpu_dispatch="x86-64-v3")
 tan :: proc(x: f64) -> f64 {
-	magnitude := unsafe.transmute(u64, x) & 0x7fffffffffffffff;
+	magnitude := math.to_bits(x) & MAGNITUDE_F64;
 	// Below 2^-27 in magnitude, tan x is within half an ulp of x.
 	if (magnitude < 0x3e40000000000000) { return x; }
-	if (magnitude >= 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (magnitude >= INFINITY_F64) { return from_bits(CANONICAL_NAN_F64); }
 	return tan_f64(x);
 }
 
 /// The tangent for `f32`, with the special cases of `tan`.
 tan_f32 :: proc(x: f32) -> f32 {
-	magnitude := unsafe.transmute(u32, x) & 0x7fffffff;
+	magnitude := math.to_bits(x) & MAGNITUDE_F32;
 	// Below 2^-12 in magnitude, tan x is within half an ulp of x.
 	if (magnitude < 0x39800000) { return x; }
-	if (magnitude >= 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	if (magnitude >= INFINITY_F32) { return from_bits_f32(CANONICAL_NAN_F32); }
 	return tan_f32_of(f64(x));
 }
 
@@ -278,18 +277,18 @@ tan_f32 :: proc(x: f32) -> f32 {
 // instruction: IEEE 754 makes it correctly rounded on every machine, and
 // compile-time evaluation rounds it exactly as well.
 sqrt :: proc(x: f64) -> f64 {
-	bits := unsafe.transmute(u64, x);
-	if (bits == 0 || bits == 0x8000000000000000 || bits == 0x7ff0000000000000) { return x; }
+	bits := math.to_bits(x);
+	if (bits == 0 || bits == 0x8000000000000000 || bits == INFINITY_F64) { return x; }
 	// Every NaN and negative argument is above +Inf's pattern.
-	if (bits > 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (bits > INFINITY_F64) { return from_bits(CANONICAL_NAN_F64); }
 	return math.sqrt(x);
 }
 
 /// sqrt for `f32`, with the special cases of `sqrt`.
 sqrt_f32 :: proc(x: f32) -> f32 {
-	bits := unsafe.transmute(u32, x);
-	if (bits == 0 || bits == 0x80000000 || bits == 0x7f800000) { return x; }
-	if (bits > 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	bits := math.to_bits(x);
+	if (bits == 0 || bits == 0x80000000 || bits == INFINITY_F32) { return x; }
+	if (bits > INFINITY_F32) { return from_bits_f32(CANONICAL_NAN_F32); }
 	return math.sqrt_f32(x);
 }
 
@@ -302,34 +301,34 @@ sqrt_f32 :: proc(x: f32) -> f32 {
 */
 @(cpu_dispatch="x86-64-v3")
 hypot :: proc(x: f64, y: f64) -> f64 {
-	xb := unsafe.transmute(u64, x) & 0x7fffffffffffffff;
-	yb := unsafe.transmute(u64, y) & 0x7fffffffffffffff;
-	if (xb == 0x7ff0000000000000 || yb == 0x7ff0000000000000) { return unsafe.transmute(f64, u64(0x7ff0000000000000)); }
-	if (xb > 0x7ff0000000000000 || yb > 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	xb := math.to_bits(x) & MAGNITUDE_F64;
+	yb := math.to_bits(y) & MAGNITUDE_F64;
+	if (xb == INFINITY_F64 || yb == INFINITY_F64) { return from_bits(INFINITY_F64); }
+	if (xb > INFINITY_F64 || yb > INFINITY_F64) { return from_bits(CANONICAL_NAN_F64); }
 	a := xb;
 	b := yb;
 	if (yb > xb) {
 		a = yb;
 		b = xb;
 	}
-	if (b == 0) { return unsafe.transmute(f64, a); }
-	return hypot_f64_of(unsafe.transmute(f64, a), unsafe.transmute(f64, b));
+	if (b == 0) { return from_bits(a); }
+	return hypot_f64_of(from_bits(a), from_bits(b));
 }
 
 /// hypot for `f32`, with the special cases of `hypot`.
 hypot_f32 :: proc(x: f32, y: f32) -> f32 {
-	xb := unsafe.transmute(u32, x) & 0x7fffffff;
-	yb := unsafe.transmute(u32, y) & 0x7fffffff;
-	if (xb == 0x7f800000 || yb == 0x7f800000) { return unsafe.transmute(f32, u32(0x7f800000)); }
-	if (xb > 0x7f800000 || yb > 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	xb := math.to_bits(x) & MAGNITUDE_F32;
+	yb := math.to_bits(y) & MAGNITUDE_F32;
+	if (xb == INFINITY_F32 || yb == INFINITY_F32) { return from_bits_f32(INFINITY_F32); }
+	if (xb > INFINITY_F32 || yb > INFINITY_F32) { return from_bits_f32(CANONICAL_NAN_F32); }
 	a := xb;
 	b := yb;
 	if (yb > xb) {
 		a = yb;
 		b = xb;
 	}
-	if (b == 0) { return unsafe.transmute(f32, a); }
-	return hypot_f32_of(f64(unsafe.transmute(f32, a)), f64(unsafe.transmute(f32, b)));
+	if (b == 0) { return from_bits_f32(a); }
+	return hypot_f32_of(f64(from_bits_f32(a)), f64(from_bits_f32(b)));
 }
 
 /**
@@ -357,17 +356,17 @@ complex_abs_f32 :: proc(z: math.Complex(f32)) -> f32 {
 @(cpu_dispatch="x86-64-v3")
 quaternion_abs :: proc(q: math.Quaternion(f64)) -> f64 {
 	parts := [4]u64{
-		unsafe.transmute(u64, q.real) & 0x7fffffffffffffff, unsafe.transmute(u64, q.i) & 0x7fffffffffffffff,
-		unsafe.transmute(u64, q.j) & 0x7fffffffffffffff, unsafe.transmute(u64, q.k) & 0x7fffffffffffffff,
+		math.to_bits(q.real) & MAGNITUDE_F64, math.to_bits(q.i) & MAGNITUDE_F64,
+		math.to_bits(q.j) & MAGNITUDE_F64, math.to_bits(q.k) & MAGNITUDE_F64,
 	};
 	largest := 0;
 	nan := false;
 	foreach (i in 0 ..< 4) {
-		if (parts[i] == 0x7ff0000000000000) { return unsafe.transmute(f64, u64(0x7ff0000000000000)); }
-		if (parts[i] > 0x7ff0000000000000) { nan = true; }
+		if (parts[i] == INFINITY_F64) { return from_bits(INFINITY_F64); }
+		if (parts[i] > INFINITY_F64) { nan = true; }
 		if (parts[i] > parts[largest]) { largest = i; }
 	}
-	if (nan) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	if (nan) { return from_bits(CANONICAL_NAN_F64); }
 	if (parts[largest] == 0) { return 0.0; }
 	parts[0], parts[largest] = parts[largest], parts[0];
 	return norm_f64_of(parts);
@@ -376,21 +375,21 @@ quaternion_abs :: proc(q: math.Quaternion(f64)) -> f64 {
 /// quaternion_abs for `f32`, with its special cases.
 quaternion_abs_f32 :: proc(q: math.Quaternion(f32)) -> f32 {
 	parts32 := [4]u32{
-		unsafe.transmute(u32, q.real) & 0x7fffffff, unsafe.transmute(u32, q.i) & 0x7fffffff,
-		unsafe.transmute(u32, q.j) & 0x7fffffff, unsafe.transmute(u32, q.k) & 0x7fffffff,
+		math.to_bits(q.real) & MAGNITUDE_F32, math.to_bits(q.i) & MAGNITUDE_F32,
+		math.to_bits(q.j) & MAGNITUDE_F32, math.to_bits(q.k) & MAGNITUDE_F32,
 	};
 	largest := 0;
 	nan := false;
 	foreach (i in 0 ..< 4) {
-		if (parts32[i] == 0x7f800000) { return unsafe.transmute(f32, u32(0x7f800000)); }
-		if (parts32[i] > 0x7f800000) { nan = true; }
+		if (parts32[i] == INFINITY_F32) { return from_bits_f32(INFINITY_F32); }
+		if (parts32[i] > INFINITY_F32) { nan = true; }
 		if (parts32[i] > parts32[largest]) { largest = i; }
 	}
-	if (nan) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	if (nan) { return from_bits_f32(CANONICAL_NAN_F32); }
 	if (parts32[largest] == 0) { return f32(0.0); }
 	parts32[0], parts32[largest] = parts32[largest], parts32[0];
 	parts: [4]u64 = {};
-	foreach (i in 0 ..< 4) { parts[i] = unsafe.transmute(u64, f64(unsafe.transmute(f32, parts32[i]))); }
+	foreach (i in 0 ..< 4) { parts[i] = math.to_bits(f64(from_bits_f32(parts32[i]))); }
 	return norm_f32_of(parts);
 }
 
@@ -401,30 +400,30 @@ quaternion_abs_f32 :: proc(q: math.Quaternion(f32)) -> f32 {
 */
 @(cpu_dispatch="x86-64-v3")
 asin :: proc(x: f64) -> f64 {
-	bits := unsafe.transmute(u64, x);
-	magnitude := bits & 0x7fffffffffffffff;
+	bits := math.to_bits(x);
+	magnitude := bits & MAGNITUDE_F64;
 	sign := bits & 0x8000000000000000;
 	// Below 2^-27 in magnitude, asin x is within half an ulp of x.
 	if (magnitude < 0x3e40000000000000) { return x; }
 	if (magnitude >= 0x3ff0000000000000) {
-		if (magnitude > 0x3ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
-		return unsafe.transmute(f64, QUARTER_TURNS[2] | sign);
+		if (magnitude > 0x3ff0000000000000) { return from_bits(CANONICAL_NAN_F64); }
+		return from_bits(QUARTER_TURNS[2] | sign);
 	}
-	return unsafe.transmute(f64, unsafe.transmute(u64, arc_f64_of(unsafe.transmute(f64, magnitude), false, false)) | sign);
+	return from_bits(math.to_bits(arc_f64_of(from_bits(magnitude), false, false)) | sign);
 }
 
 /// The inverse sine for `f32`, with the special cases of `asin`.
 asin_f32 :: proc(x: f32) -> f32 {
-	bits := unsafe.transmute(u32, x);
-	magnitude := bits & 0x7fffffff;
+	bits := math.to_bits(x);
+	magnitude := bits & MAGNITUDE_F32;
 	sign := bits & 0x80000000;
 	// Below 2^-12 in magnitude, asin x is within half an ulp of x.
 	if (magnitude < 0x39800000) { return x; }
 	if (magnitude >= 0x3f800000) {
-		if (magnitude > 0x3f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
-		return unsafe.transmute(f32, u32(QUARTER_TURNS_F32[2]) | sign);
+		if (magnitude > 0x3f800000) { return from_bits_f32(CANONICAL_NAN_F32); }
+		return from_bits_f32(u32(QUARTER_TURNS_F32[2]) | sign);
 	}
-	return unsafe.transmute(f32, unsafe.transmute(u32, arc_f32_of(f64(unsafe.transmute(f32, magnitude)), false, false)) | sign);
+	return from_bits_f32(math.to_bits(arc_f32_of(f64(from_bits_f32(magnitude)), false, false)) | sign);
 }
 
 /**
@@ -434,30 +433,30 @@ asin_f32 :: proc(x: f32) -> f32 {
 */
 @(cpu_dispatch="x86-64-v3")
 acos :: proc(x: f64) -> f64 {
-	bits := unsafe.transmute(u64, x);
-	magnitude := bits & 0x7fffffffffffffff;
+	bits := math.to_bits(x);
+	magnitude := bits & MAGNITUDE_F64;
 	if (magnitude >= 0x3ff0000000000000) {
 		if (bits == 0x3ff0000000000000) { return 0.0; }
-		if (bits == 0xbff0000000000000) { return unsafe.transmute(f64, QUARTER_TURNS[4]); }
-		return unsafe.transmute(f64, u64(CANONICAL_NAN_F64));
+		if (bits == 0xbff0000000000000) { return from_bits(QUARTER_TURNS[4]); }
+		return from_bits(CANONICAL_NAN_F64);
 	}
 	// Below 2^-60 in magnitude, acos x = pi/2 - asin x rounds as pi/2 does.
-	if (magnitude < 0x3c30000000000000) { return unsafe.transmute(f64, QUARTER_TURNS[2]); }
-	return arc_f64_of(unsafe.transmute(f64, magnitude), true, bits >> 63 != 0);
+	if (magnitude < 0x3c30000000000000) { return from_bits(QUARTER_TURNS[2]); }
+	return arc_f64_of(from_bits(magnitude), true, bits >> 63 != 0);
 }
 
 /// The inverse cosine for `f32`, with the special cases of `acos`.
 acos_f32 :: proc(x: f32) -> f32 {
-	bits := unsafe.transmute(u32, x);
-	magnitude := bits & 0x7fffffff;
+	bits := math.to_bits(x);
+	magnitude := bits & MAGNITUDE_F32;
 	if (magnitude >= 0x3f800000) {
 		if (bits == 0x3f800000) { return f32(0.0); }
-		if (bits == 0xbf800000) { return unsafe.transmute(f32, u32(QUARTER_TURNS_F32[4])); }
-		return unsafe.transmute(f32, u32(CANONICAL_NAN_F32));
+		if (bits == 0xbf800000) { return from_bits_f32(u32(QUARTER_TURNS_F32[4])); }
+		return from_bits_f32(CANONICAL_NAN_F32);
 	}
 	// Below 2^-60 in magnitude, acos x rounds as pi/2 does.
-	if (magnitude < 0x21800000) { return unsafe.transmute(f32, u32(QUARTER_TURNS_F32[2])); }
-	return arc_f32_of(f64(unsafe.transmute(f32, magnitude)), true, bits >> 31 != 0);
+	if (magnitude < 0x21800000) { return from_bits_f32(u32(QUARTER_TURNS_F32[2])); }
+	return arc_f32_of(f64(from_bits_f32(magnitude)), true, bits >> 31 != 0);
 }
 
 /**
@@ -468,14 +467,14 @@ acos_f32 :: proc(x: f32) -> f32 {
 @(cpu_dispatch="x86-64-v3")
 atan :: proc(x: f64) -> f64 {
 	// Below 2^-27 in magnitude, atan x is within half an ulp of x.
-	if (unsafe.transmute(u64, x) & 0x7fffffffffffffff < 0x3e40000000000000) { return x; }
+	if (math.to_bits(x) & MAGNITUDE_F64 < 0x3e40000000000000) { return x; }
 	return atan2(x, 1.0);
 }
 
 /// The inverse tangent for `f32`, with the special cases of `atan`.
 atan_f32 :: proc(x: f32) -> f32 {
 	// Below 2^-12 in magnitude, atan x is within half an ulp of x.
-	if (unsafe.transmute(u32, x) & 0x7fffffff < 0x39800000) { return x; }
+	if (math.to_bits(x) & MAGNITUDE_F32 < 0x39800000) { return x; }
 	return atan2_f32(x, f32(1.0));
 }
 
@@ -492,30 +491,30 @@ atan_f32 :: proc(x: f32) -> f32 {
 */
 @(cpu_dispatch="x86-64-v3")
 atan2 :: proc(y: f64, x: f64) -> f64 {
-	yb := unsafe.transmute(u64, y);
-	xb := unsafe.transmute(u64, x);
-	ay := yb & 0x7fffffffffffffff;
-	ax := xb & 0x7fffffffffffffff;
-	if (ay > 0x7ff0000000000000 || ax > 0x7ff0000000000000) { return unsafe.transmute(f64, u64(CANONICAL_NAN_F64)); }
+	yb := math.to_bits(y);
+	xb := math.to_bits(x);
+	ay := yb & MAGNITUDE_F64;
+	ax := xb & MAGNITUDE_F64;
+	if (ay > INFINITY_F64 || ax > INFINITY_F64) { return from_bits(CANONICAL_NAN_F64); }
 	sign := yb & 0x8000000000000000;
 	x_negative := xb >> 63 != 0;
-	quarters := atan2_special(ay == 0, ay == 0x7ff0000000000000, ax == 0, ax == 0x7ff0000000000000, x_negative);
-	if (quarters >= 0) { return unsafe.transmute(f64, QUARTER_TURNS[quarters] | sign); }
-	magnitude := atan2_f64_of(unsafe.transmute(f64, ay), unsafe.transmute(f64, ax), x_negative);
-	return unsafe.transmute(f64, unsafe.transmute(u64, magnitude) | sign);
+	quarters := atan2_special(ay == 0, ay == INFINITY_F64, ax == 0, ax == INFINITY_F64, x_negative);
+	if (quarters >= 0) { return from_bits(QUARTER_TURNS[quarters] | sign); }
+	magnitude := atan2_f64_of(from_bits(ay), from_bits(ax), x_negative);
+	return from_bits(math.to_bits(magnitude) | sign);
 }
 
 /// atan2 for `f32`, with the special cases of `atan2`.
 atan2_f32 :: proc(y: f32, x: f32) -> f32 {
-	yb := unsafe.transmute(u32, y);
-	xb := unsafe.transmute(u32, x);
-	ay := yb & 0x7fffffff;
-	ax := xb & 0x7fffffff;
-	if (ay > 0x7f800000 || ax > 0x7f800000) { return unsafe.transmute(f32, u32(CANONICAL_NAN_F32)); }
+	yb := math.to_bits(y);
+	xb := math.to_bits(x);
+	ay := yb & MAGNITUDE_F32;
+	ax := xb & MAGNITUDE_F32;
+	if (ay > INFINITY_F32 || ax > INFINITY_F32) { return from_bits_f32(CANONICAL_NAN_F32); }
 	sign := yb & 0x80000000;
 	x_negative := xb >> 31 != 0;
-	quarters := atan2_special(ay == 0, ay == 0x7f800000, ax == 0, ax == 0x7f800000, x_negative);
-	if (quarters >= 0) { return unsafe.transmute(f32, u32(QUARTER_TURNS_F32[quarters]) | sign); }
-	magnitude := atan2_f32_of(f64(unsafe.transmute(f32, ay)), f64(unsafe.transmute(f32, ax)), x_negative);
-	return unsafe.transmute(f32, unsafe.transmute(u32, magnitude) | sign);
+	quarters := atan2_special(ay == 0, ay == INFINITY_F32, ax == 0, ax == INFINITY_F32, x_negative);
+	if (quarters >= 0) { return from_bits_f32(u32(QUARTER_TURNS_F32[quarters]) | sign); }
+	magnitude := atan2_f32_of(f64(from_bits_f32(ay)), f64(from_bits_f32(ax)), x_negative);
+	return from_bits_f32(math.to_bits(magnitude) | sign);
 }

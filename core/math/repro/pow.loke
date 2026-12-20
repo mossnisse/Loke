@@ -62,7 +62,6 @@
 package repro;
 
 import "core:math";
-import "core:unsafe";
 
 // The window, in `f64` ulps, of `pow_f32`'s first approximation, past its
 // bound of 2^10.2.
@@ -71,9 +70,7 @@ QUICK_POW_ULPS :: 2048;
 // log x as h + l, within 2^-83 relative, for a positive finite x other
 // than 1.
 pow_log :: proc(x: f64) -> (high: f64, low: f64) {
-	e, fraction := log_split(x);
-	i, big_e := log_bucket(fraction, e);
-	y := from_bits(fraction | 0x3ff0000000000000);
+	i, big_e, y := log_reduce(x);
 	ph, pl := two_product(y, from_bits(LOG_TABLE[3*i]));
 	r1h, r1l := two_sum(ph - 1.0, pl);
 
@@ -110,7 +107,7 @@ pow_f64_of :: proc(x: f64, y: f64) -> f64 {
 	zh := y*lh;
 	// e^710 overflows and e^-746 is below half the smallest subnormal; below
 	// 2^-55 in magnitude, e^z is within half an ulp of 1 on either side.
-	if (zh > 710.0) { return from_bits(0x7ff0000000000000); }
+	if (zh > 710.0) { return from_bits(INFINITY_F64); }
 	if (zh < -746.0) { return 0.0; }
 	if (zh < 2.7755575615628914e-17 && zh > -2.7755575615628914e-17) { return 1.0; }
 	ph, pl := two_product(y, lh);
@@ -140,7 +137,7 @@ pow_f32_of :: proc(x: f64, y: f64) -> f32 {
 	zh := y*lh;
 	// e^89 overflows `f32` and e^-104 is below half its smallest subnormal;
 	// below 2^-26 in magnitude, e^z rounds to 1.
-	if (zh > 89.0) { return unsafe.transmute(f32, u32(0x7f800000)); }
+	if (zh > 89.0) { return from_bits_f32(INFINITY_F32); }
 	if (zh < -104.0) { return f32(0.0); }
 	if (zh < 1.4901161193847656e-08 && zh > -1.4901161193847656e-08) { return f32(1.0); }
 	ph, pl := two_product(y, lh);
@@ -148,7 +145,7 @@ pow_f32_of :: proc(x: f64, y: f64) -> f32 {
 	scale := power_of_two(k >> 7);
 	near := h*scale + l*scale;
 	if (f32_decided(near, 1)) { return f32(near); }
-	return unsafe.transmute(f32, u32(pow_slow(x, y, zh, F32_LAYOUT)));
+	return from_bits_f32(u32(pow_slow(x, y, zh, F32_LAYOUT)));
 }
 
 // x^y correctly rounded to `layout`, as its bit pattern, for a positive
@@ -157,7 +154,7 @@ pow_f32_of :: proc(x: f64, y: f64) -> f32 {
 @(cold)
 pow_slow :: proc(x: f64, y: f64, estimate: f64, layout: Float_Layout) -> u64 {
 	log_negative, log_value := log_fixed(x);
-	odd, exponent := odd_split(from_bits(unsafe.transmute(u64, y) & 0x7fffffffffffffff));
+	odd, exponent := odd_split(from_bits(math.to_bits(y) & MAGNITUDE_F64));
 	z := fixed_scaled(fixed_times_small(log_value, odd), exponent);
 	sum, sum_exponent := exp_fixed(log_negative != (y < 0.0), z, estimate);
 
@@ -173,10 +170,9 @@ pow_slow :: proc(x: f64, y: f64, estimate: f64, layout: Float_Layout) -> u64 {
 
 // A positive finite x as an odd integer a and a power of two, x = a 2^b.
 odd_split :: proc(x: f64) -> (odd: u64, exponent: int) {
-	e, fraction := log_split(x);
-	significand := fraction | 0x0010000000000000;
+	significand, exponent := dyadic(x);
 	zeros := math.trailing_zeros(significand);
-	return {significand >> zeros, e - 52 + zeros};
+	return {significand >> zeros, exponent + zeros};
 }
 
 // Whether x^y is exactly m 2^t, for x > 0, a finite nonzero y, and an odd
@@ -239,13 +235,13 @@ integer_square_root :: proc(n: u64) -> u64 {
 // For a finite y: 0 if it is not an integer, 1 if it is an odd one, and 2
 // if an even one.
 integer_kind :: proc(y: f64) -> int {
-	pattern := unsafe.transmute(u64, y) & 0x7fffffffffffffff;
+	pattern := math.to_bits(y) & MAGNITUDE_F64;
 	biased := int(pattern >> 52);
 	if (pattern == 0) { return 2; }
 	if (biased < 1023) { return 0; }
 	// The weight of the significand's last bit is 2^(biased - 1075).
 	if (biased > 1075) { return 2; }
-	significand := (pattern & 0x000fffffffffffff) | 0x0010000000000000;
+	significand := (pattern & FRACTION_F64) | 0x0010000000000000;
 	fraction_bits := 1075 - biased;
 	if (fraction_bits > 0 && significand & ((u64(1) << fraction_bits) - 1) != 0) { return 0; }
 	if ((significand >> fraction_bits) & 1 == 1) { return 1; }

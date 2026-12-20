@@ -28,10 +28,16 @@
 package repro;
 
 import "core:math";
-import "core:unsafe";
 
 CANONICAL_NAN_F64 :: 0x7ff8000000000000;
 CANONICAL_NAN_F32 :: 0x7fc00000;
+// +Inf's pattern in each width, which every NaN's magnitude is above, and the
+// masks that leave a pattern's magnitude and an `f64`'s fraction bits.
+INFINITY_F64 :: 0x7ff0000000000000;
+INFINITY_F32 :: 0x7f800000;
+MAGNITUDE_F64 :: 0x7fffffffffffffff;
+MAGNITUDE_F32 :: 0x7fffffff;
+FRACTION_F64 :: 0x000fffffffffffff;
 
 // 1.5 * 2^52: adding and subtracting it rounds a value under 2^51 to an
 // integer, ties to even.
@@ -43,14 +49,40 @@ SPLITTER :: 134217729.0;
 // tests/repro_test.odin builds a copy with it false and requires every `f32`
 // argument to give the same result both ways.
 F32_FIRST_APPROXIMATION :: true;
-// 2^-66, twice the relative error the fast paths are bounded by: a result is
-// returned when both ends of h + l ± 2^-66 h round alike, which also covers
-// rounding l ± the margin itself.
+// 2^-66, at least twice the relative error the fast paths are bounded by: a
+// result is returned when both ends of h + l ± 2^-66 h round alike, which
+// also covers rounding l ± the margin itself.
 MARGIN :: 1.3552527156068805e-20;
 
-// The `f64` a constant bit pattern encodes.
-from_bits :: proc(pattern: u64) -> f64 {
-	return unsafe.transmute(f64, pattern);
+// The float a bit pattern encodes: `math.from_bits` at one width, so that a
+// constant pattern needs no type.
+from_bits :: proc(pattern: u64) -> f64 { return math.from_bits(pattern); }
+from_bits_f32 :: proc(pattern: u32) -> f32 { return math.from_bits(pattern); }
+
+// x's unbiased exponent and fraction bits, for a positive finite x,
+// normalizing a subnormal one.
+normal_fields :: proc(x: f64) -> (e: int, fraction: u64) {
+	pattern := math.to_bits(x);
+	if (pattern >> 52 == 0) {
+		// Exact: x 2^54 is normal.
+		normal := math.to_bits(x*18014398509481984.0);
+		return {int(normal >> 52) - 1077, normal & FRACTION_F64};
+	}
+	return {int(pattern >> 52) - 1023, pattern & FRACTION_F64};
+}
+
+// The same x as y 2^e, y in [1, 2).
+normal_parts :: proc(x: f64) -> (e: int, y: f64) {
+	e, fraction := normal_fields(x);
+	return {e, from_bits(fraction | 0x3ff0000000000000)};
+}
+
+// A positive finite x as an integer below 2^53 times 2^exponent.
+dyadic :: proc(x: f64) -> (significand: u64, exponent: int) {
+	pattern := math.to_bits(x);
+	biased := int(pattern >> 52);
+	if (biased == 0) { return {pattern, -1074}; }
+	return {(pattern & FRACTION_F64) | 0x0010000000000000, biased - 1075};
 }
 
 // a + b exactly as a sum and its rounding error (Knuth).
@@ -84,7 +116,7 @@ two_product :: proc(a: f64, b: f64) -> (high: f64, low: f64) {
 
 // 2^n for n in -1022 ..= 1023.
 power_of_two :: proc(n: int) -> f64 {
-	return unsafe.transmute(f64, u64(n + 1023) << 52);
+	return from_bits(u64(n + 1023) << 52);
 }
 
 abs_int :: proc(n: int) -> int {
@@ -108,9 +140,9 @@ f64_decided :: proc(h: f64, l: f64, relative: f64 = MARGIN) -> (decided: bool, v
 // two joined by `||`, which compiled to a branch that random arguments
 // mispredict half the time.
 f32_decided :: proc(y: f64, ulps: u64) -> bool {
-	pattern := unsafe.transmute(u64, y) & 0x7fffffffffffffff;
+	pattern := math.to_bits(y) & MAGNITUDE_F64;
 	exponent := int(pattern >> 52) - 1023;
-	significand := (pattern & 0x000fffffffffffff) | 0x0010000000000000;
+	significand := (pattern & FRACTION_F64) | 0x0010000000000000;
 	drop := 29;
 	if (exponent < -126) { drop = 29 + (-126 - exponent); }
 	below := significand & ((u64(1) << drop) - 1);
