@@ -215,7 +215,7 @@ put_line :: proc(
 
 	bytes := line.bytes();
 	written := 0;
-	for (; written < bytes.len(); ) {
+	for (written < bytes.len()) {
 		count := writer.write(bytes[written:]) or_else 0;
 		if (count == 0) { break; }
 		written += count;
@@ -298,10 +298,11 @@ at :: proc(level: Level, args: ..dyn fmt.Formattable) {
 // pressure. Nothing quieter is available while `core:fmt` has no `try_to_string`
 // and these four procedures return nothing to report through.
 //
-// ponytail: one allocation per emitted record, because formatting into a
-// caller-supplied buffer needs a `fmt.Writer` over storage this package would
-// have to size arbitrarily, and truncation there would have to cut a rune. If
-// logging volume makes this matter, give `Sink` a bytes `write` like
+// ponytail: two allocations per emitted record, the buffer `fmt.to_string`
+// collects the text in and the string it copies that into, because formatting
+// into a caller-supplied buffer needs a `fmt.Writer` over storage this package
+// would have to size arbitrarily, and truncation there would have to cut a
+// rune. If logging volume makes this matter, give `Sink` a bytes `write` like
 // `fmt.Sink`'s and stream into it instead. A suppressed call allocates
 // nothing: its whole body is discarded.
 @(private)

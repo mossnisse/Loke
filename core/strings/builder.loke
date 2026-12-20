@@ -1,7 +1,6 @@
-/**
-	`String_Builder`: repeated appends into one growing buffer, finished as one
-	immutable `string`.
-*/
+// `String_Builder`: repeated appends into one growing buffer, finished as one
+// immutable `string`. The package's doc comment is in "strings.loke".
+//
 // design.md "string type", standard-library "`String_Builder`".
 @(public)
 package strings;
@@ -17,48 +16,53 @@ import "core:mem";
 	arbitrary byte append: a caller with bytes that are not text wants a
 	`[dynamic]u8`.
 */
-// design.md's own example is `builder: String_Builder = {};` followed by
-// `append`. The zero value inherits that from the `[dynamic]u8` it wraps.
-// There is deliberately no arbitrary byte append: it could break that
-// invariant.
+// standard-library "`String_Builder`" has the example: `builder:
+// String_Builder = {};` followed by `append`. The zero value inherits that from
+// the `[dynamic]u8` it wraps. The array also records the allocator, which
+// `finish` asks it for, so the buffer and the finished string cannot come from
+// different places.
 String_Builder :: struct {
 	@(private) data: [dynamic]u8,
-	// The zero `Allocator`, the default provider, until `init` selects one,
-	// which is what keeps the zero value a constant.
-	@(private) allocator: Allocator,
 }
 
 /// A builder whose buffer *and* finished string come from `allocator`.
 init :: proc(allocator: Allocator = mem.default_allocator()) -> String_Builder {
-	made := make([dynamic]u8, 0, 0, allocator);
-	return String_Builder{move(made), allocator};
+	return String_Builder{make([dynamic]u8, 0, 0, allocator)};
 }
 
 impl String_Builder {
 	/// The number of bytes written, not runes.
 	// This is the buffer's length, and it is what `builder.len()` resolves to.
 	len :: proc(self) -> int { return self.data.len(); }
+
+	/// The number of bytes the buffer holds before it has to grow.
 	cap :: proc(self) -> int { return self.data.cap(); }
 
 	/**
 		Room for `additional` more bytes, on top of what is already written. A
 		builder that has to grow gets exactly that capacity, as a dynamic array's
-		`reserve` does.
+		`reserve` does. A negative `additional` panics.
 	*/
 	reserve :: proc(self: inout String_Builder, additional: int) {
 		wanted := wanted_capacity(self.data.len(), additional);
 		self.data.reserve(wanted);
 	}
 
+	/// `reserve`, reporting an allocation failure instead of applying a policy.
 	try_reserve :: proc(self: inout String_Builder, additional: int) -> Status(Allocator_Error) {
 		wanted := wanted_capacity(self.data.len(), additional);
 		return self.data.try_reserve(wanted);
 	}
 
+	/// Appends `text`.
 	append_text :: proc(self: inout String_Builder, text: string_view) {
 		self.data.append(..text.bytes());
 	}
 
+	/**
+		Appends the UTF-8 encoding of `value`. A value that is not a Unicode scalar
+		value, a surrogate or one past U+10FFFF, panics.
+	*/
 	append_rune :: proc(self: inout String_Builder, value: rune) {
 		encoded, count := encode_rune(value);
 		self.data.append(..encoded[0:count]);
@@ -66,29 +70,35 @@ impl String_Builder {
 
 	/**
 		One ASCII byte. The name says `ascii` because that is the only byte a
-		caller can add without knowing where a rune begins.
+		caller can add without knowing where a rune begins. A byte of 0x80 or above
+		panics.
 	*/
 	append_byte_ascii :: proc(self: inout String_Builder, value: u8) {
 		if (value >= 0x80) { panic("append_byte_ascii takes an ASCII byte"); }
 		self.data.append(value);
 	}
 
+	/// Text or a rune, by the argument's type.
 	append :: proc{append_text, append_rune};
 
+	/// `append_text`, reporting an allocation failure, with nothing appended.
 	try_append_text :: proc(self: inout String_Builder, text: string_view) -> Status(Allocator_Error) {
 		return self.data.try_append(..text.bytes());
 	}
 
+	/// `append_rune`, reporting an allocation failure, with nothing appended.
 	try_append_rune :: proc(self: inout String_Builder, value: rune) -> Status(Allocator_Error) {
 		encoded, count := encode_rune(value);
 		return self.data.try_append(..encoded[0:count]);
 	}
 
+	/// `append_byte_ascii`, reporting an allocation failure, with nothing appended.
 	try_append_byte_ascii :: proc(self: inout String_Builder, value: u8) -> Status(Allocator_Error) {
 		if (value >= 0x80) { panic("try_append_byte_ascii takes an ASCII byte"); }
 		return self.data.try_append(value);
 	}
 
+	/// Text or a rune, by the argument's type.
 	try_append :: proc{try_append_text, try_append_rune};
 
 	/// Keeps the allocation, which is what makes a builder reusable across lines.
@@ -98,11 +108,11 @@ impl String_Builder {
 		The text as an owned `string`: one linear copy. The buffer is retained for
 		reuse afterwards.
 	*/
-	// design.md: a dynamic array owns raw element storage while a runtime string
-	// points past a reference-counted header, so the two are not
-	// storage-compatible.
+	// compiler-architecture.md "Runtime and library boundary": a dynamic array
+	// owns raw element storage while a runtime string points past a
+	// reference-counted header, so the two are not storage-compatible.
 	finish :: proc(self: inout String_Builder) -> string {
-		text := self.copy_string(self.allocator);
+		text := self.copy_string(self.data.allocator());
 		self.data.clear();
 		return text;
 	}
@@ -112,7 +122,7 @@ impl String_Builder {
 		builder is left completely unchanged when it fails.
 	*/
 	try_finish :: proc(self: inout String_Builder) -> Result(string, Allocator_Error) {
-		text := self.try_copy_string(self.allocator) or_return;
+		text := self.try_copy_string(self.data.allocator()) or_return;
 		self.data.clear();
 		return text;
 	}
@@ -137,10 +147,11 @@ impl String_Builder {
 		return copy(self.view(), allocator);
 	}
 
+	/// `copy_string`, reporting an allocation failure instead of applying a policy.
 	try_copy_string :: proc(
 		self, allocator: Allocator = mem.default_allocator(),
 	) -> Result(string, Allocator_Error) {
-		return allocate_string(self.view(), allocator);
+		return try_copy(self.view(), allocator);
 	}
 }
 

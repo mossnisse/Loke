@@ -126,21 +126,26 @@ from_native_code :: proc(native_code: u32, operation: Operation) -> Error {
 
 when (LOKE_OS == .Windows) {
 
+// Windows system error codes, each named as `winerror.h` does less its
+// `ERROR_` prefix.
 @(private)
 native_error_code :: proc(n: u32) -> Code {
-	if (n == 2 || n == 3 || n == 203) { return .Not_Found; }
-	if (n == 5 || n == 19 || n == 32) { return .Permission_Denied; }
-	if (n == 80 || n == 183) { return .Already_Exists; }
-	if (n == 8 || n == 14) { return .Out_Of_Memory; }
-	if (n == 38) { return .End_Of_Input; }
-	if (n == 109 || n == 232) { return .Broken_Pipe; }
-	if (n == 112) { return .Out_Of_Space; }
-	if (n == 145) { return .Directory_Not_Empty; }
-	if (n == 123 || n == 161 || n == 206 || n == 267) { return .Invalid_Path; }
-	if (n == 193 || n == 216) { return .Invalid_Data; }
-	if (n == 995) { return .Interrupted; }
-	if (n == 1 || n == 50) { return .Unsupported; }
-	return .Other;
+	switch (n) {
+	case 2, 3, 203:  return .Not_Found;           // FILE_NOT_FOUND, PATH_NOT_FOUND, ENVVAR_NOT_FOUND
+	case 5, 19, 32:  return .Permission_Denied;   // ACCESS_DENIED, WRITE_PROTECT, SHARING_VIOLATION
+	case 80, 183:    return .Already_Exists;      // FILE_EXISTS, ALREADY_EXISTS
+	case 8, 14:      return .Out_Of_Memory;       // NOT_ENOUGH_MEMORY, OUTOFMEMORY
+	case 38:         return .End_Of_Input;        // HANDLE_EOF
+	case 109, 232:   return .Broken_Pipe;         // BROKEN_PIPE, NO_DATA
+	case 112:        return .Out_Of_Space;        // DISK_FULL
+	case 145:        return .Directory_Not_Empty; // DIR_NOT_EMPTY
+	// INVALID_NAME, BAD_PATHNAME, FILENAME_EXCED_RANGE, DIRECTORY
+	case 123, 161, 206, 267: return .Invalid_Path;
+	case 193, 216:   return .Invalid_Data;        // BAD_EXE_FORMAT, EXE_MACHINE_TYPE_MISMATCH
+	case 995:        return .Interrupted;         // OPERATION_ABORTED
+	case 1, 50:      return .Unsupported;         // INVALID_FUNCTION, NOT_SUPPORTED
+	case:            return .Other;
+	}
 }
 
 } else {
@@ -152,22 +157,24 @@ native_error_code :: proc(n: u32) -> Code {
 // is too long, or loops, is an invalid path as `ERROR_DIRECTORY` is.
 @(private)
 native_error_code :: proc(n: u32) -> Code {
-	if (n == 2 || n == 3) { return .Not_Found; }                // ENOENT, ESRCH
+	switch (n) {
+	case 2, 3:       return .Not_Found;           // ENOENT, ESRCH
 	// EPERM, EACCES, EBUSY, ETXTBSY, EROFS
-	if (n == 1 || n == 13 || n == 16 || n == 26 || n == 30) { return .Permission_Denied; }
-	if (n == 17) { return .Already_Exists; }                    // EEXIST
-	if (n == 12) { return .Out_Of_Memory; }                     // ENOMEM
-	if (n == 32) { return .Broken_Pipe; }                       // EPIPE
-	if (n == 28 || n == 122) { return .Out_Of_Space; }          // ENOSPC, EDQUOT
-	if (n == 39) { return .Directory_Not_Empty; }               // ENOTEMPTY
+	case 1, 13, 16, 26, 30: return .Permission_Denied;
+	case 17:         return .Already_Exists;      // EEXIST
+	case 12:         return .Out_Of_Memory;       // ENOMEM
+	case 32:         return .Broken_Pipe;         // EPIPE
+	case 28, 122:    return .Out_Of_Space;        // ENOSPC, EDQUOT
+	case 39:         return .Directory_Not_Empty; // ENOTEMPTY
 	// ENOTDIR, EISDIR, ENAMETOOLONG, ELOOP
-	if (n == 20 || n == 21 || n == 36 || n == 40) { return .Invalid_Path; }
-	if (n == 8 || n == 84) { return .Invalid_Data; }            // ENOEXEC, EILSEQ
-	if (n == 4) { return .Interrupted; }                        // EINTR
-	if (n == 11) { return .Would_Block; }                       // EAGAIN
-	if (n == 25) { return .Not_A_Terminal; }                    // ENOTTY
-	if (n == 38 || n == 95) { return .Unsupported; }            // ENOSYS, EOPNOTSUPP
-	return .Other;
+	case 20, 21, 36, 40: return .Invalid_Path;
+	case 8, 84:      return .Invalid_Data;        // ENOEXEC, EILSEQ
+	case 4:          return .Interrupted;         // EINTR
+	case 11:         return .Would_Block;         // EAGAIN
+	case 25:         return .Not_A_Terminal;      // ENOTTY
+	case 38, 95:     return .Unsupported;         // ENOSYS, EOPNOTSUPP
+	case:            return .Other;
+	}
 }
 
 }
@@ -201,11 +208,7 @@ impl Error {
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
 		fmt.format_to(writer, self.operation, "failed:", self.code);
 		if (self.native_code != 0) {
-			// One call per piece: `format_to` separates *its own* arguments with a
-			// space, and the spacing wanted here is not that.
-			fmt.format_to(writer, " (native ");
-			fmt.format_to(writer, self.native_code);
-			fmt.format_to(writer, ")");
+			fmt.concat_to(writer, " (native ", self.native_code, ")");
 		}
 	}
 }
@@ -258,7 +261,7 @@ CHUNK :: 4096;
 */
 read_exact :: proc(reader: inout $R, destination: []mut u8) -> Status(Error) where Reader(R) {
 	filled := 0;
-	for (; filled < destination.len(); ) {
+	for (filled < destination.len()) {
 		count := read_or_end(inout reader, destination[mut filled:]) or_return;
 		if (count == 0) { return .err(make_error(.Unexpected_End, .Read)); }
 		filled += count;
@@ -280,7 +283,7 @@ read_or_end :: proc(reader: inout $R, destination: []mut u8) -> Result(int, Erro
 /// Writes every byte, looping over partial writes.
 write_all :: proc(writer: inout $W, source: []u8) -> Status(Error) where Writer(W) {
 	written := 0;
-	for (; written < source.len(); ) {
+	for (written < source.len()) {
 		count := writer.write(source[written:]) or_return;
 		// The slice is never empty here, so a conforming writer never answers zero
 		// -- this is a writer breaking the contract, and the guard is what keeps
@@ -504,7 +507,7 @@ impl Buffer_Writer {
 	into_bytes :: proc(self: move) -> [dynamic]u8 { return exchange(inout self.data, {}); }
 }
 
-// ------------------------------------------------------- formatting bridge --
+// ------------------------------------------------------- bounded byte sink --
 
 /**
 	`Buffer_Writer`'s fixed-capacity peer: a `Writer` whose bytes land in a slice
@@ -541,6 +544,8 @@ impl Slice_Writer {
 	/// How many more bytes fit.
 	space :: proc(self) -> int { return self.target.len() - self.used; }
 }
+
+// ------------------------------------------------------- formatting bridge --
 
 /**
 	A `fmt.Sink` cannot report a failure, which is fine for a diagnostic sink and

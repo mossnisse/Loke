@@ -1666,7 +1666,8 @@ is_space(value: rune) -> bool
 An empty needle matches at byte offset zero; `last_index` answers
 `.some(text.len())` for it, and `count` returns `text.len() + 1`. `count` counts
 non-overlapping occurrences. `is_space` is the whitespace test `trim_space` and
-`fields` use: Unicode White_Space, not only the five ASCII spaces.
+`fields` use: Unicode White_Space, not only its six ASCII members, U+0009 to
+U+000D and the space.
 
 ### Borrowing transformations and iterators
 
@@ -1714,7 +1715,7 @@ bound out of range, `low` after `high`, or a bound inside a code point.
 and at or after, `offset`; past the end they answer `text.len()`, and a
 negative offset panics. `text[:floor_boundary(text, n)]` is the longest prefix
 of at most `n` bytes. `prefix_runes` is the first `limit` scalar values, or the
-whole text when it has fewer.
+whole text when it has fewer; a negative `limit` panics.
 
 For example, `strings.index_byte("é", 0xA9)` returns `.some(1)`, but
 `strings.try_slice("é", 0, 1)` returns `.none`: that byte is inside the two-byte

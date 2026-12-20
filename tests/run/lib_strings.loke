@@ -162,6 +162,18 @@ main :: proc() {
 	scoped.append("in the arena");
 	fmt.println(scoped.copy_string(mem.default_allocator()));
 
+	// The builder keeps no allocator of its own: the finished string comes from
+	// the one its buffer records, so a region the buffer has filled refuses it.
+	storage: [224]u8 = {};
+	fixed := mem.Arena.from_buffer(storage[mut :]);
+	tight := strings.init(fixed.allocator());
+	tight.reserve(100);
+	foreach (_ in 0 ..< 100) { tight.append_byte_ascii(u8('x')); }
+	switch (tight.try_finish()) {
+	case .ok:  fmt.println("finished outside the region");
+	case .err: fmt.println("the region is full", tight.len());
+	}
+
 	// The fallible surface reports instead of panicking.
 	fallible: strings.String_Builder = {};
 	if (!succeeded(fallible.try_reserve(16))) { fmt.println("reserve failed"); }

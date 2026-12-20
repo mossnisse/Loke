@@ -1,0 +1,12 @@
+package main;
+
+import "core:fmt";
+import "core:strings";
+
+// A negative limit is a programmer mistake and panics, as a negative `repeat`
+// count does. It was an `assert`, which a build may remove, and the whole text
+// came back.
+main :: proc() {
+	limit := -1;
+	fmt.println(strings.prefix_runes("abc", limit));
+}

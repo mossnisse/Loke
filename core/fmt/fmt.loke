@@ -58,34 +58,39 @@ Format_View :: dyn Formattable;
 // A `..dyn Formattable` pack views each argument where it is written
 // (design.md "Variadic parameters"), so formatting one is a slot call.
 
+/// The arguments on the process output stream, separated by one space.
 print :: proc(args: ..dyn Formattable) {
-	emit(stdout_writer(), DEFAULT_OPTIONS, ..args);
+	format_to_with(stdout_writer(), DEFAULT_OPTIONS, ..args);
 }
 
+/// `print`, then a newline.
 println :: proc(args: ..dyn Formattable) {
 	w := stdout_writer();
-	emit(w, DEFAULT_OPTIONS, ..args);
+	format_to_with(w, DEFAULT_OPTIONS, ..args);
 	write_bytes(w, "\n");
 }
 
+/// `print`, on the process error stream.
 eprint :: proc(args: ..dyn Formattable) {
-	emit(stderr_writer(), DEFAULT_OPTIONS, ..args);
+	format_to_with(stderr_writer(), DEFAULT_OPTIONS, ..args);
 }
 
+/// `println`, on the process error stream.
 eprintln :: proc(args: ..dyn Formattable) {
 	w := stderr_writer();
-	emit(w, DEFAULT_OPTIONS, ..args);
+	format_to_with(w, DEFAULT_OPTIONS, ..args);
 	write_bytes(w, "\n");
 }
 
 /**
-	The process sinks, as ordinary values: what a caller writing to a `Writer`
-	uses.
+	The process output stream as an ordinary value: what a caller writing to a
+	`Writer` uses.
 */
-// The intrinsics behind them are package-private — nothing outside this
+// The intrinsics behind the two are package-private — nothing outside this
 // package should reach the dispatch table.
 stdout :: proc() -> Writer { return stdout_writer(); }
 
+/// The process error stream, as `stdout` is the output stream.
 stderr :: proc() -> Writer { return stderr_writer(); }
 
 /**
@@ -94,7 +99,7 @@ stderr :: proc() -> Writer { return stderr_writer(); }
 */
 // As design.md's own examples separate them.
 format_to :: proc(w: Writer, args: ..dyn Formattable) {
-	emit(w, DEFAULT_OPTIONS, ..args);
+	format_to_with(w, DEFAULT_OPTIONS, ..args);
 }
 
 /**
@@ -108,9 +113,9 @@ concat_to :: proc(w: Writer, args: ..dyn Formattable) {
 }
 
 /**
-	The same, with the caller choosing how a scalar is spelled: `Options{16, true}`
-	writes `CAFEBABE` where the default writes `3405691582`. `options` comes
-	first because a variadic absorbs the trailing arguments.
+	As `format_to`, with the caller choosing how a scalar is spelled:
+	`Options{16, true}` writes `CAFEBABE` where the default writes `3405691582`.
+	`options` comes first because a variadic absorbs the trailing arguments.
 */
 // The seed runtime has always implemented base 2 to 36 and both digit cases;
 // until this procedure existed nothing could ask for them, because every
@@ -120,12 +125,15 @@ concat_to :: proc(w: Writer, args: ..dyn Formattable) {
 // is itself a formattable value — so `format_to(w, options, x)` would be an
 // ambiguous call rather than an obvious one.
 format_to_with :: proc(w: Writer, options: Options, args: ..dyn Formattable) {
-	emit(w, options, ..args);
+	foreach (a, i in args.indexed()) {
+		if (i > 0) { write_bytes(w, " "); }
+		a.format(w, options);
+	}
 }
 
 /**
-	The same formatting, into memory instead of a stream. The allocator comes
-	first because a variadic absorbs the trailing arguments.
+	As `format_to`, into memory instead of a stream. The allocator comes first
+	because a variadic absorbs the trailing arguments.
 
 	Together with `io.write_string` this is the simple fallback for any sink:
 	format in memory, then write the result and handle that write's error. To
@@ -141,7 +149,7 @@ format_to_with :: proc(w: Writer, options: Options, args: ..dyn Formattable) {
 // hello world's IR from 380 lines to 417 in November 2026.
 to_string :: proc(allocator: Allocator, args: ..dyn Formattable) -> string {
 	collector := Collector{make([dynamic]u8, 0, 64, allocator)};
-	emit((Writer)(&mut collector), DEFAULT_OPTIONS, ..args);
+	format_to_with((Writer)(&mut collector), DEFAULT_OPTIONS, ..args);
 	// Every formatter writes UTF-8; a `format` overload that does not is the
 	// one way here, and a wrong one.
 	view := string_view.from_utf8(collector.bytes[:]) or_else panic("formatted output is not valid UTF-8");
@@ -159,14 +167,6 @@ Collector :: struct { bytes: [dynamic]u8 }
 
 impl Collector {
 	write :: proc(self: inout, bytes: []u8) { self.bytes.append(..bytes); }
-}
-
-@(private)
-emit :: proc(w: Writer, options: Options, args: ..dyn Formattable) {
-	foreach (a, i in args.indexed()) {
-		if (i > 0) { write_bytes(w, " "); }
-		a.format(w, options);
-	}
 }
 
 /**

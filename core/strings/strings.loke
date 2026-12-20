@@ -8,6 +8,18 @@
 
 	Every index and length here is a **byte offset**. A name says `rune` when it
 	means a scalar value; nothing in this package counts graphemes.
+
+	The queries allocate nothing, and neither do the trimming procedures, `cut`,
+	and the iterators `split`, `fields`, and `lines`: their results borrow the
+	text they were made from. Each iterator is an ordinary iteration protocol
+	implementation, so `foreach` walks it and generic code sees the same
+	`Element`/`Iterator`/`iter`/`next` members a built-in container contributes.
+
+	`join`, `repeat`, `replace`, `to_upper`, and `to_lower` allocate their
+	result and follow the allocator's failure policy. They have no `try_` twin:
+	a caller that must survive allocation failure builds the same result in a
+	`String_Builder`, where `try_append` and `try_finish` report instead of
+	panicking.
 */
 // standard-library "`core:strings`".
 //
@@ -19,9 +31,9 @@
 // which copies known-valid UTF-8 into string storage from a *supplied*
 // allocator. Every built-in text operation allocates from the default provider,
 // so this is the one thing a library cannot express — `copy` and `try_copy`
-// below are its public face. `String_Builder.copy_string` and `fmt.to_string`
-// call it directly, and the rest of the standard library goes through `copy` and
-// `try_copy` or a builder.
+// below are its public face. `fmt.to_string` has the primitive too and calls it
+// directly; the rest of the standard library goes through `copy` and `try_copy`
+// or a builder.
 @(public)
 package strings;
 
@@ -50,21 +62,18 @@ try_copy :: proc(
 
 // --------------------------------------------------------------- queries --
 
-// All of these are byte offsets, and all of them are non-allocating.
-//
-// The empty needle matches at offset zero, `last_index` answers `text.len()`,
-// and `count` answers `text.len() + 1` — one match before every byte and one
-// after the last.
-
+/// Whether `needle` occurs in `text`. The empty needle does.
 contains :: proc(text: string_view, needle: string_view) -> bool {
 	return index(text, needle) != .none;
 }
 
+/// Whether `text` begins with `prefix`. Every text begins with the empty one.
 starts_with :: proc(text: string_view, prefix: string_view) -> bool {
 	if (prefix.len() > text.len()) { return false; }
 	return matches_at(text.bytes(), 0, prefix.bytes());
 }
 
+/// Whether `text` ends with `suffix`. Every text ends with the empty one.
 ends_with :: proc(text: string_view, suffix: string_view) -> bool {
 	if (suffix.len() > text.len()) { return false; }
 	return matches_at(text.bytes(), text.len() - suffix.len(), suffix.bytes());
@@ -82,7 +91,10 @@ matches_at :: proc(text: []u8, offset: int, needle: []u8) -> bool {
 	return true;
 }
 
-/// The byte offset of the first occurrence of `needle` in `text`, if any.
+/**
+	The byte offset of the first occurrence of `needle` in `text`, if any. The
+	empty needle matches at offset zero.
+*/
 // `memchr` finds each place the needle's first byte occurs, and only those are
 // compared; for a one-byte needle that search is the whole answer.
 // ponytail: O(text.len() * needle.len()) at worst, for a text that repeats the
@@ -102,6 +114,10 @@ index :: proc(text: string_view, needle: string_view) -> Option(int) {
 	return .none;
 }
 
+/**
+	The byte offset of the last occurrence of `needle` in `text`, if any. The
+	empty needle matches at `text.len()`.
+*/
 last_index :: proc(text: string_view, needle: string_view) -> Option(int) {
 	if (needle.len() == 0) { return text.len(); }
 	haystack, wanted := text.bytes(), needle.bytes();
@@ -124,6 +140,11 @@ foreign loke_runtime {
 	rt_memcpy :: proc "c" (target: [^]u8, source: [^]u8, count: uint) -> [^]u8 ---;
 }
 
+/**
+	The byte offset of the first byte equal to `value`, if any. It matches any
+	byte, so the offset can lie inside a code point, where slicing panics:
+	`try_slice`, `floor_boundary`, and `ceil_boundary` are for such an offset.
+*/
 index_byte :: proc(text: string_view, value: u8) -> Option(int) {
 	return find_byte(text.bytes(), value);
 }
@@ -154,7 +175,11 @@ index_rune :: proc(text: string_view, value: rune) -> Option(int) {
 	return .none;
 }
 
-/// Non-overlapping occurrences, left to right.
+/**
+	Non-overlapping occurrences, left to right. The empty needle occurs before
+	every byte and after the last: `text.len() + 1` times, which counts bytes and
+	not runes.
+*/
 count :: proc(text: string_view, needle: string_view) -> int {
 	if (needle.len() == 0) { return text.len() + 1; }
 	total := 0;
@@ -169,8 +194,12 @@ count :: proc(text: string_view, needle: string_view) -> int {
 
 // ------------------------------------------------------------- trimming --
 
-/// Whether `value` is Unicode White_Space, not only one of the ASCII five.
-// design.md's rule for this package.
+/**
+	Whether `value` is Unicode White_Space: 25 code points, of which six are
+	ASCII, U+0009 to U+000D and the space. It is the white space the trimming
+	procedures and `fields` mean.
+*/
+// standard-library "Non-allocating queries".
 is_space :: proc(value: rune) -> bool {
 	if (value == 0x20 || (value >= 0x09 && value <= 0x0D)) { return true; }
 	if (value < 0x85) { return false; }
@@ -180,6 +209,7 @@ is_space :: proc(value: rune) -> bool {
 	return value == 0x205F || value == 0x3000;
 }
 
+/// `text` without the white space at its start.
 trim_left_space :: proc(text: string_view) -> string_view {
 	foreach (codepoint, offset in text.rune_offsets()) {
 		if (!is_space(codepoint)) { return text[offset:]; }
@@ -209,6 +239,7 @@ last_rune :: proc(text: string_view, end: int) -> (value: rune, start: int) {
 	return {value = last, start = start};
 }
 
+/// `text` without the white space at either end.
 trim_space :: proc(text: string_view) -> string_view {
 	return trim_left_space(trim_right_space(text));
 }
@@ -234,12 +265,14 @@ trim :: proc(text: string_view, cutset: string_view) -> string_view {
 
 // ------------------------------------------------------------- splitting --
 
-/**
-	The two halves around the first occurrence of `separator`, or `.none` when it
-	does not occur.
-*/
+/// What `cut` answers: the text on each side of the separator, without it.
 Cut :: struct { before: string_view, after: string_view }
 
+/**
+	The two halves around the first occurrence of `separator`, or `.none` when it
+	does not occur. The empty separator occurs at the start, so `before` is empty
+	and `after` is `text`.
+*/
 cut :: proc(text: string_view, separator: string_view) -> Option(Cut) {
 	at := index(text, separator) or_return;
 	return Cut{text[0:at], text[at + separator.len():]};
@@ -285,9 +318,12 @@ ceil_boundary :: proc(text: string_view, offset: int) -> int {
 	return at;
 }
 
-/// The first `limit` scalar values, or all of `text` when it has fewer.
+/**
+	The first `limit` scalar values, or all of `text` when it has fewer. A
+	negative `limit` panics.
+*/
 prefix_runes :: proc(text: string_view, limit: int) -> string_view {
-	assert(limit >= 0, "strings.prefix_runes needs a non-negative limit");
+	if (limit < 0) { panic("prefix_runes limit is negative"); }
 	seen := 0;
 	foreach (_, offset in text.rune_offsets()) {
 		if (seen == limit) { return text[0:offset]; }
@@ -306,18 +342,20 @@ is_boundary :: proc(text: string_view, offset: int) -> bool {
 // ------------------------------------------------- allocating transforms --
 
 // Every one of these builds its result in a `String_Builder` and finishes it
-// with the supplied allocator, so one growing buffer becomes one string.
-//
-// They follow the allocator's failure policy. There is no `try_` twin: a caller
-// that must survive allocation failure builds the same result in a builder,
-// where `try_append` and `try_finish` report instead of panicking.
+// with the supplied allocator, so one buffer becomes one string. The package's
+// doc comment gives their failure policy.
 
+/// The `parts` in order as one string, with `separator` between each two.
 join :: proc(
 	parts: []string_view,
 	separator: string_view = "",
 	allocator: Allocator = mem.default_allocator(),
 ) -> string {
+	// One separator more than is written, which keeps the sum a single pass.
+	total := 0;
+	foreach (part in parts) { total += part.len() + separator.len(); }
 	builder := init(allocator);
+	builder.reserve(total);
 	foreach (part, index in parts.indexed()) {
 		if (index > 0) { builder.append(separator); }
 		builder.append(part);
@@ -325,6 +363,10 @@ join :: proc(
 	return builder.finish();
 }
 
+/**
+	`text` written `times` times over. A negative `times` panics, and a result
+	longer than the largest `int` is an allocation failure.
+*/
 repeat :: proc(
 	text: string_view, times: int, allocator: Allocator = mem.default_allocator(),
 ) -> string {
@@ -389,6 +431,7 @@ to_upper :: proc(text: string_view, allocator: Allocator = mem.default_allocator
 	return flip_ascii_case(text, u8('a'), allocator);
 }
 
+/// `text` in lower case, by the rule of `to_upper`.
 to_lower :: proc(text: string_view, allocator: Allocator = mem.default_allocator()) -> string {
 	return flip_ascii_case(text, u8('A'), allocator);
 }

@@ -44,20 +44,25 @@ Formattable :: interface($Self: type) {
 	slot format: proc(self: ^, writer: Writer, options: Options);
 }
 
+// The arguments on the process output stream, separated by one space.
 print :: proc(args: ..dyn Formattable) ---;
 
+// `print`, then a newline.
 println :: proc(args: ..dyn Formattable) ---;
 
+// `print`, on the process error stream.
 eprint :: proc(args: ..dyn Formattable) ---;
 
+// `println`, on the process error stream.
 eprintln :: proc(args: ..dyn Formattable) ---;
 
 /*
-	The process sinks, as ordinary values: what a caller writing to a `Writer`
-	uses.
+	The process output stream as an ordinary value: what a caller writing to a
+	`Writer` uses.
 */
 stdout :: proc() -> Writer ---;
 
+// The process error stream, as `stdout` is the output stream.
 stderr :: proc() -> Writer ---;
 
 /*
@@ -73,15 +78,15 @@ format_to :: proc(w: Writer, args: ..dyn Formattable) ---;
 concat_to :: proc(w: Writer, args: ..dyn Formattable) ---;
 
 /*
-	The same, with the caller choosing how a scalar is spelled: `Options{16, true}`
-	writes `CAFEBABE` where the default writes `3405691582`. `options` comes
-	first because a variadic absorbs the trailing arguments.
+	As `format_to`, with the caller choosing how a scalar is spelled:
+	`Options{16, true}` writes `CAFEBABE` where the default writes `3405691582`.
+	`options` comes first because a variadic absorbs the trailing arguments.
 */
 format_to_with :: proc(w: Writer, options: Options, args: ..dyn Formattable) ---;
 
 /*
-	The same formatting, into memory instead of a stream. The allocator comes
-	first because a variadic absorbs the trailing arguments.
+	As `format_to`, into memory instead of a stream. The allocator comes first
+	because a variadic absorbs the trailing arguments.
 
 	Together with `io.write_string` this is the simple fallback for any sink:
 	format in memory, then write the result and handle that write's error. To
