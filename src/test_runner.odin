@@ -139,7 +139,8 @@ build_tree_tests :: proc(s: ^Compilation_Session, dir, exe: string, emission: Em
 	}
 	if emission.output != "" {
 		below := path_dir(exe, context.temp_allocator)
-		if err := os.make_directory_all(below); err != nil {
+		// On Linux a directory that is already there is an error of its own.
+		if err := os.make_directory_all(below); err != nil && !os.is_dir(below) {
 			fmt.eprintfln("error: cannot create `%s`: %v", display_path(below), err)
 			return 2
 		}

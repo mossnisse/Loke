@@ -140,81 +140,6 @@ Raw_Options :: struct {
 	interrupt_as_key: bool,
 }
 
-/**
-	The scoped resource. Its `drop` restores the exact previous terminal mode on
-	ordinary return, `break`, `continue`, and — **only in a build using the
-	`unwind` panic strategy** — during panic unwinding.
-
-	Under the `abort` strategy no cleanup is guaranteed, and `os.exit` runs no
-	`defer`, no `drop`, and no thread-local cleanup on any strategy: a program
-	that calls `os.exit` while raw leaves the user's terminal raw. What ends the
-	process from outside restores the mode whatever the strategy: on Windows
-	Ctrl+C, Ctrl+Break, and closing the window; on Linux `SIGHUP`, `SIGINT`,
-	`SIGQUIT`, and `SIGTERM`, unless the program had already ignored the signal
-	or handled it.
-*/
-// Because a wedged terminal outlives the process that wedged it, each
-// platform's `enter_raw` also arms a restore of its own, a console control
-// handler or signal handlers, which does not depend on Loke cleanup running at
-// all.
-//
-// One declaration over a per-platform `Raw_State`, as `Input` is one over a
-// handle: the platform arm below has `enter_raw`, `leave_raw` and `next_key`.
-@(move_only) Raw_Mode :: struct {
-	@(private) live:  bool,
-	@(private) state: Raw_State,
-}
-
-/**
-	Raw mode for the duration of the returned value. Input that is not a console
-	or a terminal, as redirected input is not, is `Not_A_Terminal`.
-*/
-begin_raw :: proc(
-	input: Input = stdin(), options: Raw_Options = {},
-) -> Result(Raw_Mode, io.Error) {
-	return Raw_Mode{live = true, state = enter_raw(input, options) or_return};
-}
-
-impl Raw_Mode {
-	/// Restores the previous mode, best-effort; `close` reports a failure.
-	// One owner of a terminal mode; a second would restore it twice, out of order.
-	release :: hook(drop) proc(self: inout Raw_Mode) {
-		_ = self.close();
-	}
-
-	/**
-		Restores the previous mode. Idempotent, and leaves the value inert even when
-		the restore failed. After a failed restore, a later `begin_raw` answers
-		`Already_Exists`.
-	*/
-	// Inert before the restore is tried, so a failed one is not tried again by
-	// `drop`: `leave_raw` keeps the platform's own restore armed for it.
-	close :: proc(self: inout Raw_Mode) -> Status(io.Error) {
-		if (!self.live) { return .ok; }
-		self.live = false;
-		return leave_raw(self.state);
-	}
-
-	/**
-		One key event. Shift, Ctrl, or Alt pressed on its own is none: a modifier is
-		a flag on the key it modifies, not a key. A held key's repeats arrive as
-		individual events, in order.
-
-		On Windows, key releases, mouse events, focus changes, and window resizes
-		are consumed and skipped. On Linux the event is decoded from the bytes the
-		terminal sends: UTF-8 text, control characters, and escape sequences. A
-		terminal reports Shift only on named keys, and sends some keys as the
-		control characters of others.
-	*/
-	// standard-library "Raw mode and key events".
-	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) {
-		if (!self.live) {
-			return .err(io.make_error(.Not_A_Terminal, .Read_Key));
-		}
-		return next_key(inout self.state);
-	}
-}
-
 // ------------------------------------------------------------- the platform --
 
 when (LOKE_OS == .Windows) {
@@ -394,17 +319,28 @@ decode_console_line :: proc(
 	}
 }
 
-// A raw console: its handle, the mode to put back, and what `next_key` holds
-// between calls.
-@(private)
-Raw_State :: struct {
-	handle:   int,
-	previous: u32,
+/**
+	The scoped resource. Its `drop` restores the exact previous mode on ordinary
+	return, `break`, `continue`, and — **only in a build using the `unwind` panic
+	strategy** — during panic unwinding.
+
+	Under the `abort` strategy no cleanup is guaranteed, and `os.exit` runs no
+	`defer`, no `drop`, and no thread-local cleanup on any strategy: a program
+	that calls `os.exit` while raw leaves the user's terminal raw. Ctrl+C,
+	Ctrl+Break, and closing the window restore the mode whatever the strategy.
+*/
+// Because a wedged terminal outlives the process that wedged it, `begin_raw`
+// also registers a console control handler, so those restore the mode without
+// depending on Loke cleanup running at all.
+@(move_only) Raw_Mode :: struct {
+	@(private) handle:   int,
+	@(private) previous: u32,
+	@(private) live:     bool,
 	// A high surrogate whose low half has not arrived yet.
-	pending:  u16,
+	@(private) pending:  u16,
 	// What is left of the record just decoded, and the event to hand back for it.
-	repeats:  u16,
-	repeated: Key_Event,
+	@(private) repeats:  u16,
+	@(private) repeated: Key_Event,
 }
 
 // The saved mode reachable from a control handler, which runs on a thread of the
@@ -413,7 +349,7 @@ Raw_State :: struct {
 // a caller asks for raw mode.
 // Atomic because that handler thread is exactly the conflicting access design.md
 // calls a data race, and `handler_handle` is also the claim: a non-zero one means
-// a live scope owns the console, so the compare-exchange in `enter_raw` is what
+// a live scope owns the console, so the compare-exchange in `begin_raw` is what
 // makes one `Raw_Mode` per process true rather than merely checked.
 @(private) handler_handle: sync.Atomic(int) = {};
 @(private) handler_mode: sync.Atomic(u32) = {};
@@ -430,9 +366,13 @@ restore_handler :: proc "stdcall" (event: u32) -> i32 {
 	return 0;
 }
 
-// The console in raw mode, with the control handler registered to restore it.
-@(private)
-enter_raw :: proc(input: Input, options: Raw_Options) -> Result(Raw_State, io.Error) {
+/**
+	Raw mode for the duration of the returned value. Redirected input is
+	`Not_A_Terminal`.
+*/
+begin_raw :: proc(
+	input: Input = stdin(), options: Raw_Options = {},
+) -> Result(Raw_Mode, io.Error) {
 	// One process-global restore record can safely describe one live scope. A
 	// second would overwrite the original cooked mode and could leave the console
 	// raw when either value closes or the control handler runs -- so the claim is
@@ -472,89 +412,113 @@ enter_raw :: proc(input: Input, options: Raw_Options) -> Result(Raw_State, io.Er
 		handler_handle.store(0);
 		return .err(from_last_error(.Terminal_Mode));
 	}
-	return Raw_State{handle = input.handle, previous = previous};
+	return Raw_Mode{input.handle, previous, true, 0, 0, Key_Event{}};
 }
 
-// The claim is released after the restore, not before it: a failed restore
-// leaves the control handler armed with the cooked mode, which is the only
-// path left once the `Raw_Mode` is inert. It also leaves the claim held, because
-// the console's state is no longer known, and the mode to put back is still
-// this one.
-@(private)
-leave_raw :: proc(state: Raw_State) -> Status(io.Error) {
-	if (SetConsoleMode(state.handle, state.previous) == 0) {
-		return .err(from_last_error(.Terminal_Mode));
+impl Raw_Mode {
+	/// Restores the previous mode, best-effort; `close` reports a failure.
+	// One owner of a terminal mode; a second would restore it twice, out of order.
+	// A failed restore leaves the control handler armed here as well.
+	release :: hook(drop) proc(self: inout Raw_Mode) {
+		_ = self.close();
 	}
-	handler_handle.store(0);
-}
 
-// The next key-down record that is not a modifier alone. The other records
-// belong to a later terminal package, and a caller of this one asked for keys.
-//
-// A held key arrives as one record carrying a count, and that count is handed
-// back as that many events (standard-library "Raw mode and key events").
-// Ordering is unchanged by it — every repeat belongs to the record already
-// read, so they all precede the next one.
-@(private)
-next_key :: proc(state: inout Raw_State) -> Result(Key_Event, io.Error) {
-	if (state.repeats > 0) {
-		state.repeats -= 1;
-		return state.repeated;
+	/**
+		Restores the previous mode. Idempotent, and leaves the value inert even when
+		the restore failed. After a failed restore, a later `begin_raw` answers
+		`Already_Exists`.
+	*/
+	// The claim is released after the restore, not before it: a failed restore
+	// leaves the control handler armed with the cooked mode, which is the only
+	// path left once this value is inert. It also leaves the claim held, because
+	// the console's state is no longer known, and the mode to put back is still
+	// this one.
+	close :: proc(self: inout Raw_Mode) -> Status(io.Error) {
+		if (!self.live) { return .ok; }
+		self.live = false;
+		if (SetConsoleMode(self.handle, self.previous) == 0) {
+			return .err(from_last_error(.Terminal_Mode));
+		}
+		handler_handle.store(0);
 	}
-	record: Input_Record = {};
-	for (;;) {
-		read: u32 = 0;
-		if (ReadConsoleInputW(state.handle, &mut record, 1, &mut read) == 0) {
-			return .err(from_last_error(.Read_Key));
+
+	/**
+		One key event. Key releases, mouse events, focus changes, and window resizes
+		are consumed and skipped, and so is Shift, Ctrl, or Alt pressed on its own:
+		a modifier is a flag on the key it modifies, not a key.
+
+		A held key's repeats arrive as individual events, in order.
+	*/
+	// Those other events belong to a later terminal package, and a caller of this
+	// one asked for keys.
+	//
+	// A held key arrives as one record carrying a count, and that count is handed
+	// back as that many events (standard-library "Raw mode and key events").
+	// Ordering is unchanged by it — every repeat belongs to the record already
+	// read, so they all precede the next one.
+	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) {
+		if (!self.live) {
+			return .err(io.make_error(.Not_A_Terminal, .Read_Key));
 		}
-		if (read == 0) {
-			code := io.Code.Invalid_Data if state.pending != 0 else io.Code.End_Of_Input;
-			state.pending = 0;
-			return .err(io.make_error(code, .Read_Key));
+		if (self.repeats > 0) {
+			self.repeats -= 1;
+			return self.repeated;
 		}
-		if (record.event_type != u16(KEY_EVENT) || record.key_down == 0) {
-			continue;
+		record: Input_Record = {};
+		for (;;) {
+			read: u32 = 0;
+			if (ReadConsoleInputW(self.handle, &mut record, 1, &mut read) == 0) {
+				return .err(from_last_error(.Read_Key));
+			}
+			if (read == 0) {
+				code := io.Code.Invalid_Data if self.pending != 0 else io.Code.End_Of_Input;
+				self.pending = 0;
+				return .err(io.make_error(code, .Read_Key));
+			}
+			if (record.event_type != u16(KEY_EVENT) || record.key_down == 0) {
+				continue;
+			}
+			vk := record.virtual_key;
+			if (vk == u16(VK_SHIFT) || vk == u16(VK_CONTROL) || vk == u16(VK_MENU)) {
+				continue;
+			}
+			// standard-library "Raw mode and key events": malformed UTF-16 is
+			// Invalid_Data. A high half still set in `high` after this is unmatched.
+			unit := int(record.unicode_char);
+			high := int(self.pending);
+			self.pending = 0;
+			if (unit >= 0xDC00 && unit <= 0xDFFF) {
+				if (high == 0) { return .err(io.make_error(.Invalid_Data, .Read_Key)); }
+				unit = 0x10000 + ((high - 0xD800) << 10) + (unit - 0xDC00);
+				high = 0;
+			} else if (unit >= 0xD800 && unit <= 0xDBFF) {
+				self.pending = u16(unit);
+				if (high == 0) { continue; }
+				return .err(io.make_error(.Invalid_Data, .Read_Key));
+			}
+			state := record.control_state;
+			event := Key_Event{
+				key = .Character, value = rune(unit),
+				shift = (state & u32(SHIFT_PRESSED)) != 0,
+				control = (state & u32(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0,
+				alt = (state & u32(LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0,
+			};
+			// A named key first: Enter, Tab, Escape and Backspace all carry a control
+			// character as well, and the name is the more useful answer.
+			named := key_for(int(vk));
+			if (named != .Character && unit <= 0xFFFF) {
+				event.key = named;
+				event.value = 0;
+			} else if (unit == 0) {
+				event.key = .Unknown;
+			}
+			// After an unmatched high half's error, this key follows in full.
+			self.repeated = event;
+			self.repeats = record.repeat_count if record.repeat_count > 0 else 1;
+			if (high != 0) { return .err(io.make_error(.Invalid_Data, .Read_Key)); }
+			self.repeats -= 1;
+			return event;
 		}
-		vk := record.virtual_key;
-		if (vk == u16(VK_SHIFT) || vk == u16(VK_CONTROL) || vk == u16(VK_MENU)) {
-			continue;
-		}
-		// standard-library "Raw mode and key events": malformed UTF-16 is
-		// Invalid_Data. A high half still set in `high` after this is unmatched.
-		unit := int(record.unicode_char);
-		high := int(state.pending);
-		state.pending = 0;
-		if (unit >= 0xDC00 && unit <= 0xDFFF) {
-			if (high == 0) { return .err(io.make_error(.Invalid_Data, .Read_Key)); }
-			unit = 0x10000 + ((high - 0xD800) << 10) + (unit - 0xDC00);
-			high = 0;
-		} else if (unit >= 0xD800 && unit <= 0xDBFF) {
-			state.pending = u16(unit);
-			if (high == 0) { continue; }
-			return .err(io.make_error(.Invalid_Data, .Read_Key));
-		}
-		modifiers := record.control_state;
-		event := Key_Event{
-			key = .Character, value = rune(unit),
-			shift = (modifiers & u32(SHIFT_PRESSED)) != 0,
-			control = (modifiers & u32(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0,
-			alt = (modifiers & u32(LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0,
-		};
-		// A named key first: Enter, Tab, Escape and Backspace all carry a control
-		// character as well, and the name is the more useful answer.
-		named := key_for(int(vk));
-		if (named != .Character && unit <= 0xFFFF) {
-			event.key = named;
-			event.value = 0;
-		} else if (unit == 0) {
-			event.key = .Unknown;
-		}
-		// After an unmatched high half's error, this key follows in full.
-		state.repeated = event;
-		state.repeats = record.repeat_count if record.repeat_count > 0 else 1;
-		if (high != 0) { return .err(io.make_error(.Invalid_Data, .Read_Key)); }
-		state.repeats -= 1;
-		return event;
 	}
 }
 
@@ -705,17 +669,29 @@ Signal_Action :: struct {
 // or its session sends: hangup, interrupt, quit, terminate.
 @(private) RESTORING_SIGNALS :: [4]i32{1, 2, 3, 15};
 
-// A raw terminal: its descriptor, and what `next_key` holds between calls. The
-// settings to put back are in `saved`.
-@(private)
-Raw_State :: struct {
-	descriptor: i32,
+/**
+	The scoped resource. Its `drop` restores the exact previous terminal settings
+	on ordinary return, `break`, `continue`, and — **only in a build using the
+	`unwind` panic strategy** — during panic unwinding.
+
+	Under the `abort` strategy no cleanup is guaranteed, and `os.exit` runs no
+	`defer`, no `drop`, and no thread-local cleanup on any strategy: a program
+	that calls `os.exit` while raw leaves the user's terminal raw. `SIGHUP`,
+	`SIGINT`, `SIGQUIT`, and `SIGTERM` restore the settings whatever the
+	strategy, unless the program had already ignored the signal or handled it.
+*/
+// Because a wedged terminal outlives the process that wedged it, `begin_raw`
+// also handles those signals, so they restore the settings without depending on
+// Loke cleanup running at all.
+@(move_only) Raw_Mode :: struct {
+	@(private) descriptor: i32,
+	@(private) live:       bool,
 	// Bytes read and not yet decoded: the rest of a burst of keys, or the start
 	// of a sequence whose end has not arrived.
-	pending:    [32]u8,
-	held:       int,
+	@(private) pending:    [32]u8,
+	@(private) held:       int,
 	// Dropping the rest of a sequence too long for `pending`.
-	skipping:   bool,
+	@(private) skipping:   bool,
 }
 
 // The state the signal handler reaches, which it can be given no argument for.
@@ -793,9 +769,13 @@ release_claim :: proc() {
 	claimed.store(false);
 }
 
-// The terminal in raw mode, with the signal handlers armed to restore it.
-@(private)
-enter_raw :: proc(input: Input, options: Raw_Options) -> Result(Raw_State, io.Error) {
+/**
+	Raw mode for the duration of the returned value. Input that is not a terminal
+	is `Not_A_Terminal`.
+*/
+begin_raw :: proc(
+	input: Input = stdin(), options: Raw_Options = {},
+) -> Result(Raw_Mode, io.Error) {
 	_, won := claimed.compare_exchange(false, true);
 	if (!won) {
 		return .err(io.make_error(.Already_Exists, .Terminal_Mode));
@@ -828,18 +808,7 @@ enter_raw :: proc(input: Input, options: Raw_Options) -> Result(Raw_State, io.Er
 		release_claim();
 		return .err(error);
 	}
-	return Raw_State{descriptor = descriptor};
-}
-
-// A failed restore keeps the signal handlers armed and the claim held, as on
-// Windows: the terminal's state is no longer known, and the settings to put
-// back are still these.
-@(private)
-leave_raw :: proc(state: Raw_State) -> Status(io.Error) {
-	if (rt_tcsetattr(state.descriptor, TCSANOW, &mut saved) != 0) {
-		return .err(errno_error(.Terminal_Mode));
-	}
-	release_claim();
+	return Raw_Mode{descriptor = descriptor, live = true};
 }
 
 // How long the rest of an escape sequence may take to follow its first bytes.
@@ -847,63 +816,104 @@ leave_raw :: proc(state: Raw_State) -> Status(io.Error) {
 // nothing, and is reported after this wait.
 @(private) SEQUENCE_WAIT :: i32(50);
 
-// The next key the decoder below finds in the bytes the terminal sends.
-@(private)
-next_key :: proc(state: inout Raw_State) -> Result(Key_Event, io.Error) {
-	// Whether nothing more is coming soon, so a prefix of a longer sequence
-	// has to be decided as what it is on its own.
-	complete := false;
-	for (;;) {
-		if (state.skipping) {
-			used, ended := sequence_rest(state.pending[0:state.held]);
-			consume(inout state, used);
-			if (ended || complete) {
-				state.skipping = false;
-				return Key_Event{key = .Unknown};
-			}
-		} else if (state.held > 0) {
-			decoded := decode_key(state.pending[0:state.held], complete);
-			if (decoded.used > 0) {
-				consume(inout state, decoded.used);
-				if (decoded.invalid) {
-					return .err(io.make_error(.Invalid_Data, .Read_Key));
+impl Raw_Mode {
+	/// Restores the previous settings, best-effort; `close` reports a failure.
+	release :: hook(drop) proc(self: inout Raw_Mode) {
+		_ = self.close();
+	}
+
+	/**
+		Restores the previous settings. Idempotent, and leaves the value inert even
+		when the restore failed. After a failed restore, a later `begin_raw` answers
+		`Already_Exists`.
+	*/
+	// A failed restore keeps the signal handlers armed and the claim held, as on
+	// Windows: the terminal's state is no longer known, and the settings to put
+	// back are still these.
+	close :: proc(self: inout Raw_Mode) -> Status(io.Error) {
+		if (!self.live) { return .ok; }
+		self.live = false;
+		if (rt_tcsetattr(self.descriptor, TCSANOW, &mut saved) != 0) {
+			return .err(errno_error(.Terminal_Mode));
+		}
+		release_claim();
+	}
+
+	/**
+		One key event, decoded from the bytes the terminal sends: UTF-8 text,
+		control characters, and escape sequences. A terminal reports Shift only on
+		named keys, and sends some keys as the control characters of others.
+	*/
+	// standard-library "Raw mode and key events" lists what each byte decodes to.
+	read_key :: proc(self: inout Raw_Mode) -> Result(Key_Event, io.Error) {
+		if (!self.live) {
+			return .err(io.make_error(.Not_A_Terminal, .Read_Key));
+		}
+		// Whether nothing more is coming soon, so a prefix of a longer sequence
+		// has to be decided as what it is on its own.
+		complete := false;
+		for (;;) {
+			if (self.skipping) {
+				used, ended := sequence_rest(self.pending[0:self.held]);
+				self.consume(used);
+				if (ended || complete) {
+					self.skipping = false;
+					return Key_Event{key = .Unknown};
 				}
-				return decoded.event;
-			}
-			// Only an escape sequence is undecided for this long. If more of it
-			// follows, it is longer than the decoder holds, and one `.Unknown`.
-			if (state.held == state.pending.len()) {
-				if (!readable(state.descriptor, SEQUENCE_WAIT)) {
-					complete = true;
+			} else if (self.held > 0) {
+				decoded := decode_key(self.pending[0:self.held], complete);
+				if (decoded.used > 0) {
+					self.consume(decoded.used);
+					if (decoded.invalid) {
+						return .err(io.make_error(.Invalid_Data, .Read_Key));
+					}
+					return decoded.event;
+				}
+				// Only an escape sequence is undecided for this long. If more of it
+				// follows, it is longer than the decoder holds, and one `.Unknown`.
+				if (self.held == self.pending.len()) {
+					if (!readable(self.descriptor, SEQUENCE_WAIT)) {
+						complete = true;
+						continue;
+					}
+					self.held = 0;
+					self.skipping = true;
 					continue;
 				}
-				state.held = 0;
-				state.skipping = true;
+			}
+			if ((self.skipping || self.held > 0) && !readable(self.descriptor, SEQUENCE_WAIT)) {
+				complete = true;
 				continue;
 			}
-		}
-		if ((state.skipping || state.held > 0) && !readable(state.descriptor, SEQUENCE_WAIT)) {
-			complete = true;
-			continue;
-		}
-		read := read_descriptor(state.descriptor, state.pending[mut state.held:], .Read_Key) or_return;
-		if (read == 0) {
-			if (state.held == 0) {
-				return .err(io.make_error(.End_Of_Input, .Read_Key));
+			read := read_descriptor(self.descriptor, self.pending[mut self.held:], .Read_Key) or_return;
+			if (read == 0) {
+				if (self.held == 0) {
+					return .err(io.make_error(.End_Of_Input, .Read_Key));
+				}
+				complete = true;
 			}
-			complete = true;
+			self.held += read;
 		}
-		state.held += read;
+	}
+
+	@(private)
+	consume :: proc(self: inout Raw_Mode, count: int) {
+		for (i := count; i < self.held; i += 1) {
+			self.pending[i - count] = self.pending[i];
+		}
+		self.held -= count;
 	}
 }
 
-// Drops the first `count` of the bytes held.
+// The bytes of a sequence's parameters and its final byte at the front of
+// `bytes`, and whether the sequence ended there.
 @(private)
-consume :: proc(state: inout Raw_State, count: int) {
-	for (i := count; i < state.held; i += 1) {
-		state.pending[i - count] = state.pending[i];
+sequence_rest :: proc(bytes: []u8) -> (used: int, ended: bool) {
+	for (i := 0; i < bytes.len(); i += 1) {
+		if (bytes[i] >= 0x40 && bytes[i] <= 0x7E) { return {i + 1, true}; }
+		if (bytes[i] < 0x20 || bytes[i] > 0x3F) { return {i, true}; }
 	}
-	state.held -= count;
+	return {bytes.len(), false};
 }
 
 // Whether the descriptor has input within the wait.
@@ -916,14 +926,7 @@ readable :: proc(descriptor: i32, milliseconds: i32) -> bool {
 	}
 }
 
-}
-
 // --------------------------------------------------------- the key decoder --
-
-// Bytes in, a key and the count it took out: no system call, so every host
-// checks this and `lokec core/term -test` runs it, though only the Linux arm
-// reads keys through it. standard-library "Raw mode and key events" has the
-// table of what the bytes decode to.
 
 // What the bytes at the front of a read hold.
 @(private)
@@ -1121,13 +1124,4 @@ decode_utf8 :: proc(bytes: []u8, complete: bool) -> Decoded {
 	return Decoded{event = Key_Event{key = .Character, value = rune(value)}, used = length};
 }
 
-// The bytes of a sequence's parameters and its final byte at the front of
-// `bytes`, and whether the sequence ended there.
-@(private)
-sequence_rest :: proc(bytes: []u8) -> (used: int, ended: bool) {
-	for (i := 0; i < bytes.len(); i += 1) {
-		if (bytes[i] >= 0x40 && bytes[i] <= 0x7E) { return {i + 1, true}; }
-		if (bytes[i] < 0x20 || bytes[i] > 0x3F) { return {i, true}; }
-	}
-	return {bytes.len(), false};
 }
