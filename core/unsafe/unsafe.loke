@@ -63,9 +63,10 @@ forget :: proc(value: move $T) ---;
 /**
 	Releases an allocation the compiler cannot follow back to the `new` that
 	made it: one reached through a `rawptr`, a parameter, or foreign code. It
-	checks nothing. That the pointer is that allocation's base, that the
-	allocator is the one that created it, that nothing still refers to it, and
-	that this happens once are all the caller's.
+	checks nothing. That the pointer is that allocation's base, that
+	`allocator`, the default provider unless written, is the one that created
+	it, that nothing still refers to it, and that this happens once are all the
+	caller's.
 
 	The operand is a typed `[^]T` or `^mut T`, because the release is *sized*: a
 	pointer that travelled as a `rawptr` is cast back to the pointee type at the
@@ -77,10 +78,11 @@ forget :: proc(value: move $T) ---;
 free :: proc(pointer: [^]$T, allocator: Allocator = {}) ---;
 
 /**
-	Allocates storage for one `T`, takes `value` into it as `box` does, and
-	returns its address. Nothing owns the allocation: the value is never dropped
-	and the storage never released unless the program does it, and the address
-	carries no provenance.
+	Allocates storage for one `T` from `allocator`, the default provider unless
+	written, takes `value` into it as `box` does, and returns its address.
+	Nothing owns the allocation: the value is never dropped and the storage
+	never released unless the program does it, and the address carries no
+	provenance.
 */
 @(intrinsic)
 new :: proc(value: $T, allocator: Allocator = {}) -> [^]T ---;
