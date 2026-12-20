@@ -6,6 +6,7 @@
 @(public)
 package geometry;
 
+import "core:math";
 import "core:math/linalg";
 
 /// The points from `a` to `b`, both ends included.
@@ -72,8 +73,8 @@ closest_on_triangle :: proc(a, b, c, p: $V, zero: $T) -> V where linalg.Real(T) 
 		on_bc := closest_on_segment(b, c, p, zero);
 		on_ca := closest_on_segment(c, a, p, zero);
 		best := on_ab;
-		if ((p - on_bc).dot(p - on_bc) < (p - best).dot(p - best)) { best = on_bc; }
-		if ((p - on_ca).dot(p - on_ca) < (p - best).dot(p - best)) { best = on_ca; }
+		if (p.distance_squared(on_bc) < p.distance_squared(best)) { best = on_bc; }
+		if (p.distance_squared(on_ca) < p.distance_squared(best)) { best = on_ca; }
 		return best;
 	}
 	return a + ab*(vb/total) + ac*(vc/total);
@@ -113,16 +114,16 @@ closest_parameters :: proc(p1, q1, p2, q2: $V, zero: $T) -> (s: T, t: T) where l
 	e := d2.dot(d2);
 	f := d2.dot(r);
 	if (a == zero && e == zero) { return {zero, zero}; }
-	if (a == zero) { return {zero, clamp_to(f/e, zero, one)}; }
+	if (a == zero) { return {zero, math.clamp(f/e, zero, one)}; }
 	c := d1.dot(r);
-	if (e == zero) { return {clamp_to(-c/a, zero, one), zero}; }
+	if (e == zero) { return {math.clamp(-c/a, zero, one), zero}; }
 	b := d1.dot(d2);
 	denominator := a*e - b*b;
 	s := zero;
-	if (!(denominator == zero)) { s = clamp_to((b*f - c*e)/denominator, zero, one); }
+	if (!(denominator == zero)) { s = math.clamp((b*f - c*e)/denominator, zero, one); }
 	t := (b*s + f)/e;
-	if (t < zero) { return {clamp_to(-c/a, zero, one), zero}; }
-	if (one < t) { return {clamp_to((b - c)/a, zero, one), one}; }
+	if (t < zero) { return {math.clamp(-c/a, zero, one), zero}; }
+	if (one < t) { return {math.clamp((b - c)/a, zero, one), one}; }
 	return {s, t};
 }
 

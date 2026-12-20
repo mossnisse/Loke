@@ -66,9 +66,5 @@ transform_plane :: proc(m: linalg.Matrix($T, 4, 4), plane: Plane(T)) -> Option(P
 	normal := normals*plane.normal;
 	c := m.columns;
 	translation := linalg.Vector3(T).from_components(c[3][0], c[3][1], c[3][2]);
-	offset := plane.offset + normal.dot(translation);
-	squared := normal.length_squared();
-	if (!squared.is_normal()) { return .none; }
-	length := squared.sqrt();
-	return .some(Plane(T){normal/length, offset/length});
+	return unit_plane(normal, plane.offset + normal.dot(translation));
 }

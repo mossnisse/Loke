@@ -403,9 +403,7 @@ scaled_vector2 :: proc(v: linalg.Vector2(f64), steps: int) -> linalg.Vector2(f64
 @(private)
 cast_sheared_wide :: proc(a2, b2, c2: linalg.Vector2($T), za, zb, zc, t_min, t_max: T) -> Option(Triangle_Hit(T)) where linalg.Real(T) {
 	W :: linalg.Vector2(f64);
-	a := W.from_components(f64(a2.x), f64(a2.y));
-	b := W.from_components(f64(b2.x), f64(b2.y));
-	c := W.from_components(f64(c2.x), f64(c2.y));
+	a, b, c := W(a2), W(b2), W(c2);
 	when (T == f64) {
 		m := math.max(math.max(math.max(a.x.abs(), a.y.abs()), math.max(b.x.abs(), b.y.abs())), math.max(c.x.abs(), c.y.abs()));
 		if (0.0 < m && m.is_finite()) {

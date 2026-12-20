@@ -143,6 +143,8 @@ is_convex :: proc(polygon: []linalg.Vector2($T)) -> bool where Numeric(T), Order
 	n := polygon.len();
 	if (n < 3) { return false; }
 	turn := Sign.Zero;
+	first, last := Sign.Zero, Sign.Zero;
+	changes := 0;
 	a, b := polygon[n - 2], polygon[n - 1];
 	foreach (c in polygon) {
 		if (a == b) { return false; }
@@ -154,26 +156,23 @@ is_convex :: proc(polygon: []linalg.Vector2($T)) -> bool where Numeric(T), Order
 		} else if (side != turn) {
 			return false;
 		}
+		// `x` changes direction between consecutive edges that have one.
+		direction := x_direction(b, c);
+		if (direction != .Zero) {
+			if (last == .Zero) {
+				first = direction;
+			} else if (direction != last) {
+				changes += 1;
+			}
+			last = direction;
+		}
 		a, b = b, c;
 	}
 	// A closed path with no turn has its vertices on one line, so it turns
-	// back somewhere, which returned above. Each walk around the polygon
-	// leaves `b` its last vertex again.
-	last := Sign.Zero;
-	foreach (c in polygon) {
-		direction := x_direction(b, c);
-		if (direction != .Zero) { last = direction; }
-		b = c;
-	}
-	changes := 0;
-	foreach (c in polygon) {
-		direction := x_direction(b, c);
-		if (direction != .Zero && direction != last) {
-			changes += 1;
-			last = direction;
-		}
-		b = c;
-	}
+	// back somewhere, which returned above. Around the ring, `x` changes
+	// direction once more when the last edge that has one differs from the
+	// first.
+	if (first != last) { changes += 1; }
 	return changes == 2;
 }
 
@@ -265,12 +264,8 @@ convex_hull_into :: proc(points: []mut linalg.Vector2($T), out: []mut linalg.Vec
 
 @(private)
 convex_hull_allocated :: proc(points: []linalg.Vector2($T), allocator: Allocator = mem.default_allocator()) -> [dynamic]linalg.Vector2(T) where Numeric(T), Ordered(T) {
-	sorted := make([dynamic]linalg.Vector2(T), 0, points.len(), allocator);
-	result := make([dynamic]linalg.Vector2(T), 0, points.len(), allocator);
-	foreach (p in points) {
-		sorted.append(p);
-		result.append(p);
-	}
+	sorted := slice.clone(points, allocator);
+	result := slice.clone(points, allocator);
 	count := convex_hull_into(sorted[mut :], result[mut :]);
 	result.resize(count);
 	return result;

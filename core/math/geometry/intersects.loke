@@ -202,8 +202,6 @@ intersects_box2_segment2 :: proc(box: Aabb2($T), segment: Segment2(T)) -> bool w
 yz :: proc(v: linalg.Vector3($T)) -> linalg.Vector2(T) { return linalg.Vector2(T).from_components(v.y, v.z); }
 @(private)
 zx :: proc(v: linalg.Vector3($T)) -> linalg.Vector2(T) { return linalg.Vector2(T).from_components(v.z, v.x); }
-@(private)
-xy :: proc(v: linalg.Vector3($T)) -> linalg.Vector2(T) { return linalg.Vector2(T).from_components(v.x, v.y); }
 
 @(private)
 intersects_segment3_box3 :: proc(segment: Segment3($T), box: Aabb3(T)) -> bool where Numeric(T), Ordered(T) {
@@ -211,7 +209,7 @@ intersects_segment3_box3 :: proc(segment: Segment3($T), box: Aabb3(T)) -> bool w
 	a, b := segment.a, segment.b;
 	return !line_separates(yz(a), yz(b), yz(box.min), yz(box.max))
 		&& !line_separates(zx(a), zx(b), zx(box.min), zx(box.max))
-		&& !line_separates(xy(a), xy(b), xy(box.min), xy(box.max));
+		&& !line_separates(a.xy(), b.xy(), box.min.xy(), box.max.xy());
 }
 
 @(private)

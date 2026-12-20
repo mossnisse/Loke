@@ -9,6 +9,7 @@
 @(public)
 package geometry;
 
+import "core:math";
 import "core:math/linalg";
 
 // 2^-53, the unit roundoff of `f64`.
@@ -27,9 +28,6 @@ sign_of :: proc(x: $T) -> Sign where Numeric(T), Ordered(T) {
 	return .Zero;
 }
 
-@(private)
-magnitude :: proc(x: f64) -> f64 { return -x if x < 0.0 else x; }
-
 /**
 	Which side of the line through `a` and `b` the point `c` is on:
 	`.Positive` when `a`, `b`, `c` turn counterclockwise, `.Negative` when
@@ -44,32 +42,22 @@ magnitude :: proc(x: f64) -> f64 { return -x if x < 0.0 else x; }
 */
 orient2d :: proc(a, b, c: linalg.Vector2($T)) -> Sign where Numeric(T), Ordered(T) {
 	when (T == f64 || T == f32) {
-		return orient2d_f64(f64(a.x), f64(a.y), f64(b.x), f64(b.y), f64(c.x), f64(c.y));
+		return orient2d_f64(linalg.Vector2(f64)(a), linalg.Vector2(f64)(b), linalg.Vector2(f64)(c));
 	} else {
 		return sign_of((a.x - c.x)*(b.y - c.y) - (a.y - c.y)*(b.x - c.x));
 	}
 }
 
 @(private)
-orient2d_f64 :: proc(ax, ay, bx, by, cx, cy: f64) -> Sign {
-	left := (ax - cx)*(by - cy);
-	right := (ay - cy)*(bx - cx);
+orient2d_f64 :: proc(a, b, c: linalg.Vector2(f64)) -> Sign {
+	left := (a.x - c.x)*(b.y - c.y);
+	right := (a.y - c.y)*(b.x - c.x);
 	det := left - right;
-	// When the two products differ in sign, or one is zero, their difference
-	// has the sign of the exact one.
-	total := 0.0;
-	if (left > 0.0) {
-		if (right <= 0.0) { return sign_of(det); }
-		total = left + right;
-	} else if (left < 0.0) {
-		if (right >= 0.0) { return sign_of(det); }
-		total = -left - right;
-	} else {
-		return sign_of(det);
-	}
-	bound := ORIENT2D_BOUND*total;
+	// `>=` also decides a determinant of zero whose two products are zero,
+	// which are exact.
+	bound := ORIENT2D_BOUND*(math.abs(left) + math.abs(right));
 	if (det >= bound || -det >= bound) { return sign_of(det); }
-	return orient2d_exact(ax, ay, bx, by, cx, cy);
+	return orient2d_exact(a, b, c);
 }
 
 /**
@@ -85,7 +73,7 @@ orient2d_f64 :: proc(ax, ay, bx, by, cx, cy: f64) -> Sign {
 */
 orient3d :: proc(a, b, c, d: linalg.Vector3($T)) -> Sign where Numeric(T), Ordered(T) {
 	when (T == f64 || T == f32) {
-		return orient3d_f64(point(a), point(b), point(c), point(d));
+		return orient3d_f64(widen(a), widen(b), widen(c), widen(d));
 	} else {
 		adx := a.x - d.x; bdx := b.x - d.x; cdx := c.x - d.x;
 		ady := a.y - d.y; bdy := b.y - d.y; cdy := c.y - d.y;
@@ -94,15 +82,8 @@ orient3d :: proc(a, b, c, d: linalg.Vector3($T)) -> Sign where Numeric(T), Order
 	}
 }
 
-// A float point's coordinates in `f64`, exactly.
 @(private)
-point :: proc(v: linalg.Vector3($T)) -> Point { return {f64(v.x), f64(v.y), f64(v.z)}; }
-
-@(private)
-point2 :: proc(v: linalg.Vector2($T)) -> Point { return {f64(v.x), f64(v.y), 0.0}; }
-
-@(private)
-orient3d_f64 :: proc(a, b, c, d: Point) -> Sign {
+orient3d_f64 :: proc(a, b, c, d: linalg.Vector3(f64)) -> Sign {
 	adx := a.x - d.x; bdx := b.x - d.x; cdx := c.x - d.x;
 	ady := a.y - d.y; bdy := b.y - d.y; cdy := c.y - d.y;
 	adz := a.z - d.z; bdz := b.z - d.z; cdz := c.z - d.z;
@@ -110,9 +91,9 @@ orient3d_f64 :: proc(a, b, c, d: Point) -> Sign {
 	cdxady := cdx*ady; adxcdy := adx*cdy;
 	adxbdy := adx*bdy; bdxady := bdx*ady;
 	det := adz*(bdxcdy - cdxbdy) + bdz*(cdxady - adxcdy) + cdz*(adxbdy - bdxady);
-	permanent := (magnitude(bdxcdy) + magnitude(cdxbdy))*magnitude(adz)
-		+ (magnitude(cdxady) + magnitude(adxcdy))*magnitude(bdz)
-		+ (magnitude(adxbdy) + magnitude(bdxady))*magnitude(cdz);
+	permanent := (math.abs(bdxcdy) + math.abs(cdxbdy))*math.abs(adz)
+		+ (math.abs(cdxady) + math.abs(adxcdy))*math.abs(bdz)
+		+ (math.abs(adxbdy) + math.abs(bdxady))*math.abs(cdz);
 	bound := ORIENT3D_BOUND*permanent;
 	if (det > bound || -det > bound) { return sign_of(det); }
 	return orient3d_exact(a, b, c, d);
@@ -131,7 +112,7 @@ orient3d_f64 :: proc(a, b, c, d: Point) -> Sign {
 */
 incircle :: proc(a, b, c, d: linalg.Vector2($T)) -> Sign where Numeric(T), Ordered(T) {
 	when (T == f64 || T == f32) {
-		return incircle_f64(point2(a), point2(b), point2(c), point2(d));
+		return incircle_f64(widen(a), widen(b), widen(c), widen(d));
 	} else {
 		adx := a.x - d.x; bdx := b.x - d.x; cdx := c.x - d.x;
 		ady := a.y - d.y; bdy := b.y - d.y; cdy := c.y - d.y;
@@ -143,7 +124,7 @@ incircle :: proc(a, b, c, d: linalg.Vector2($T)) -> Sign where Numeric(T), Order
 }
 
 @(private)
-incircle_f64 :: proc(a, b, c, d: Point) -> Sign {
+incircle_f64 :: proc(a, b, c, d: linalg.Vector3(f64)) -> Sign {
 	adx := a.x - d.x; bdx := b.x - d.x; cdx := c.x - d.x;
 	ady := a.y - d.y; bdy := b.y - d.y; cdy := c.y - d.y;
 	bdxcdy := bdx*cdy; cdxbdy := cdx*bdy;
@@ -153,9 +134,9 @@ incircle_f64 :: proc(a, b, c, d: Point) -> Sign {
 	adxbdy := adx*bdy; bdxady := bdx*ady;
 	clift := cdx*cdx + cdy*cdy;
 	det := alift*(bdxcdy - cdxbdy) + blift*(cdxady - adxcdy) + clift*(adxbdy - bdxady);
-	permanent := (magnitude(bdxcdy) + magnitude(cdxbdy))*alift
-		+ (magnitude(cdxady) + magnitude(adxcdy))*blift
-		+ (magnitude(adxbdy) + magnitude(bdxady))*clift;
+	permanent := (math.abs(bdxcdy) + math.abs(cdxbdy))*alift
+		+ (math.abs(cdxady) + math.abs(adxcdy))*blift
+		+ (math.abs(adxbdy) + math.abs(bdxady))*clift;
 	bound := INCIRCLE_BOUND*permanent;
 	if (det > bound || -det > bound) { return sign_of(det); }
 	return incircle_exact(a, b, c, d);
@@ -176,7 +157,7 @@ incircle_f64 :: proc(a, b, c, d: Point) -> Sign {
 */
 insphere :: proc(a, b, c, d, e: linalg.Vector3($T)) -> Sign where Numeric(T), Ordered(T) {
 	when (T == f64 || T == f32) {
-		return insphere_f64(point(a), point(b), point(c), point(d), point(e));
+		return insphere_f64(widen(a), widen(b), widen(c), widen(d), widen(e));
 	} else {
 		aex := a.x - e.x; bex := b.x - e.x; cex := c.x - e.x; dex := d.x - e.x;
 		aey := a.y - e.y; bey := b.y - e.y; cey := c.y - e.y; dey := d.y - e.y;
@@ -200,7 +181,7 @@ insphere :: proc(a, b, c, d, e: linalg.Vector3($T)) -> Sign where Numeric(T), Or
 }
 
 @(private)
-insphere_f64 :: proc(a, b, c, d, e: Point) -> Sign {
+insphere_f64 :: proc(a, b, c, d, e: linalg.Vector3(f64)) -> Sign {
 	aex := a.x - e.x; bex := b.x - e.x; cex := c.x - e.x; dex := d.x - e.x;
 	aey := a.y - e.y; bey := b.y - e.y; cey := c.y - e.y; dey := d.y - e.y;
 	aez := a.z - e.z; bez := b.z - e.z; cez := c.z - e.z; dez := d.z - e.z;
@@ -219,13 +200,13 @@ insphere_f64 :: proc(a, b, c, d, e: Point) -> Sign {
 	clift := cex*cex + cey*cey + cez*cez;
 	dlift := dex*dex + dey*dey + dez*dez;
 	det := (dlift*abc - clift*dab) + (blift*cda - alift*bcd);
-	aezp := magnitude(aez); bezp := magnitude(bez); cezp := magnitude(cez); dezp := magnitude(dez);
-	aexbeyp := magnitude(aexbey); bexaeyp := magnitude(bexaey);
-	bexceyp := magnitude(bexcey); cexbeyp := magnitude(cexbey);
-	cexdeyp := magnitude(cexdey); dexceyp := magnitude(dexcey);
-	dexaeyp := magnitude(dexaey); aexdeyp := magnitude(aexdey);
-	aexceyp := magnitude(aexcey); cexaeyp := magnitude(cexaey);
-	bexdeyp := magnitude(bexdey); dexbeyp := magnitude(dexbey);
+	aezp := math.abs(aez); bezp := math.abs(bez); cezp := math.abs(cez); dezp := math.abs(dez);
+	aexbeyp := math.abs(aexbey); bexaeyp := math.abs(bexaey);
+	bexceyp := math.abs(bexcey); cexbeyp := math.abs(cexbey);
+	cexdeyp := math.abs(cexdey); dexceyp := math.abs(dexcey);
+	dexaeyp := math.abs(dexaey); aexdeyp := math.abs(aexdey);
+	aexceyp := math.abs(aexcey); cexaeyp := math.abs(cexaey);
+	bexdeyp := math.abs(bexdey); dexbeyp := math.abs(dexbey);
 	permanent := ((cexdeyp + dexceyp)*bezp + (dexbeyp + bexdeyp)*cezp + (bexceyp + cexbeyp)*dezp)*alift
 		+ ((dexaeyp + aexdeyp)*cezp + (aexceyp + cexaeyp)*dezp + (cexdeyp + dexceyp)*aezp)*blift
 		+ ((aexbeyp + bexaeyp)*dezp + (bexdeyp + dexbeyp)*aezp + (dexaeyp + aexdeyp)*bezp)*clift

@@ -1,6 +1,7 @@
 package main;
 
 import "core:fmt";
+import "core:math";
 import "core:math/geometry";
 import "core:math/linalg";
 
@@ -347,11 +348,43 @@ integers :: proc() {
 		linalg.Vector2(i32).from_components(-65, 0), linalg.Vector2(i32).from_components(33, -56)) == .Zero);
 }
 
+// A coordinate that is a NaN, infinite, or so large that a difference
+// overflows gives a sign that means nothing, but every predicate returns
+// one. Its exact path then holds as many components as its buffers allow,
+// since a NaN is never a zero that an expansion drops.
+not_finite :: proc() {
+	returned := 0;
+	foreach (x in [?]f64{math.F64_NAN, math.F64_INFINITY, 1.7e308}) {
+		// Every coordinate `x`, and then `x` and `-x` in turn.
+		foreach (step in [?]f64{1.0, -1.0}) {
+			p2: [4]V2 = {};
+			p3: [5]V3 = {};
+			value := x;
+			foreach (i in 0 ..< 5) {
+				p3[i] = V3.from_components(value, value*step, value);
+				if (i < 4) { p2[i] = V2.from_components(value, value*step); }
+				value = value*step;
+			}
+			signs := [?]geometry.Sign{
+				geometry.orient2d(p2[0], p2[1], p2[2]),
+				geometry.orient3d(p3[0], p3[1], p3[2], p3[3]),
+				geometry.incircle(p2[0], p2[1], p2[2], p2[3]),
+				geometry.insphere(p3[0], p3[1], p3[2], p3[3], p3[4]),
+			};
+			foreach (s in signs) {
+				if (s == .Positive || s == .Negative || s == .Zero) { returned += 1; }
+			}
+		}
+	}
+	check("every predicate returns a sign for coordinates that are not finite", returned == 24);
+}
+
 main :: proc() {
 	foreach (kind in Kind.values()) { against_reference(kind); }
 	kettner();
 	symmetries();
 	folding();
 	integers();
+	not_finite();
 	if (failures == 0) { fmt.println("all predicate checks passed"); }
 }

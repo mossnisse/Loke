@@ -41,6 +41,16 @@ impl Plane($T) {
 	flip :: proc(self) -> Plane(T) where linalg.Real(T) { return {-self.normal, -self.offset}; }
 }
 
+// The plane with `normal` and `offset` both divided by the normal's length,
+// or `.none` when its squared length is not normal, as for `normalize`.
+@(private)
+unit_plane :: proc(normal: linalg.Vector3($T), offset: T) -> Option(Plane(T)) where linalg.Real(T) {
+	squared := normal.length_squared();
+	if (!squared.is_normal()) { return .none; }
+	length := squared.sqrt();
+	return .some(Plane(T){normal/length, offset/length});
+}
+
 /**
 	The one point the three planes share, or `.none` when two of them are
 	parallel or the three meet in a line, which is when

@@ -80,19 +80,22 @@ is_normal_number :: proc(x: $T) -> bool where Numeric(T), Ordered(T) {
 	}
 }
 
+// An `f32` or `f64` vector in `f64`, which holds it exactly, a 2D one with a
+// `z` of 0.
 @(private)
 widen :: proc{widen2, widen3};
 @(private)
 widen2 :: proc(v: linalg.Vector2($T)) -> linalg.Vector3(f64) { return linalg.Vector3(f64).from_components(f64(v.x), f64(v.y), 0.0); }
 @(private)
-widen3 :: proc(v: linalg.Vector3($T)) -> linalg.Vector3(f64) { return linalg.Vector3(f64).from_components(f64(v.x), f64(v.y), f64(v.z)); }
+widen3 :: proc(v: linalg.Vector3($T)) -> linalg.Vector3(f64) { return linalg.Vector3(f64)(v); }
 
+// Back to the type of `like`, rounded, a 2D one from `x` and `y`.
 @(private)
 narrow :: proc{narrow2, narrow3};
 @(private)
-narrow2 :: proc(v: linalg.Vector3(f64), like: linalg.Vector2($T)) -> linalg.Vector2(T) { return linalg.Vector2(T).from_components(T(v.x), T(v.y)); }
+narrow2 :: proc(v: linalg.Vector3(f64), like: linalg.Vector2($T)) -> linalg.Vector2(T) { return linalg.Vector2(T)(v.xy()); }
 @(private)
-narrow3 :: proc(v: linalg.Vector3(f64), like: linalg.Vector3($T)) -> linalg.Vector3(T) { return linalg.Vector3(T).from_components(T(v.x), T(v.y), T(v.z)); }
+narrow3 :: proc(v: linalg.Vector3(f64), like: linalg.Vector3($T)) -> linalg.Vector3(T) { return linalg.Vector3(T)(v); }
 
 // The offset `to - from` and the reach `r1 + r2` of a ball query, in `f64`
 // and scaled together by `2^(64*steps)`, and by a further half when
@@ -129,13 +132,13 @@ impl Ball_Gap {
 	reaches :: proc(self) -> bool { return at_most(self.offset.length_squared(), self.reach*self.reach); }
 	// `|offset| - reach`, unscaled.
 	gap :: proc(self) -> f64 {
-		value := scaled_by(math.sqrt(self.offset.length_squared()) - self.reach, -self.steps);
+		value := scaled_by(self.offset.length() - self.reach, -self.steps);
 		return value*2.0 if self.halved else value;
 	}
 	// `offset*(reach/|offset|)`, the point at `reach` from the offset's
 	// start toward its end, relative to the start and unscaled.
 	toward :: proc(self) -> linalg.Vector3(f64) {
-		unit := self.offset/math.sqrt(self.offset.length_squared());
+		unit := self.offset/self.offset.length();
 		reach := scaled_by(self.reach, -self.steps);
 		return unit*(reach*2.0 if self.halved else reach);
 	}

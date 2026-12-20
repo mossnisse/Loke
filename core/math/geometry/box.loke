@@ -30,13 +30,6 @@ outside :: proc(value, low, high: $T) -> T where Numeric(T), Ordered(T) {
 	return T(0);
 }
 
-@(private)
-clamp_to :: proc(value, low, high: $T) -> T where Ordered(T) {
-	if (value < low) { return low; }
-	if (high < value) { return high; }
-	return value;
-}
-
 impl Aabb2($T) {
 	/// The box from `min` to `max` as given, empty when a minimum exceeds its maximum.
 	from_min_max :: proc(min, max: linalg.Vector2(T)) -> Aabb2(T) { return {min, max}; }
@@ -130,7 +123,7 @@ impl Aabb2($T) {
 	/// The point of the box nearest `p`, which is `p` inside it. It panics for an empty box.
 	closest_point :: proc(self, p: linalg.Vector2(T)) -> linalg.Vector2(T) where Ordered(T) {
 		assert(!self.is_empty(), "geometry.Aabb2.closest_point needs a box that is not empty");
-		return linalg.Vector2(T).from_components(clamp_to(p.x, self.min.x, self.max.x), clamp_to(p.y, self.min.y, self.max.y));
+		return linalg.Vector2(T).from_components(math.clamp(p.x, self.min.x, self.max.x), math.clamp(p.y, self.min.y, self.max.y));
 	}
 	/// The squared distance from `p` to the box, 0 inside it, exact for integers. It panics for an empty box.
 	distance_squared :: proc(self, p: linalg.Vector2(T)) -> T where Ordered(T) {
@@ -244,9 +237,9 @@ impl Aabb3($T) {
 	closest_point :: proc(self, p: linalg.Vector3(T)) -> linalg.Vector3(T) where Ordered(T) {
 		assert(!self.is_empty(), "geometry.Aabb3.closest_point needs a box that is not empty");
 		return linalg.Vector3(T).from_components(
-			clamp_to(p.x, self.min.x, self.max.x),
-			clamp_to(p.y, self.min.y, self.max.y),
-			clamp_to(p.z, self.min.z, self.max.z));
+			math.clamp(p.x, self.min.x, self.max.x),
+			math.clamp(p.y, self.min.y, self.max.y),
+			math.clamp(p.z, self.min.z, self.max.z));
 	}
 	/// The squared distance from `p` to the box, 0 inside it, exact for integers. It panics for an empty box.
 	distance_squared :: proc(self, p: linalg.Vector3(T)) -> T where Ordered(T) {
