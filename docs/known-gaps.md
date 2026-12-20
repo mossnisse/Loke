@@ -63,3 +63,46 @@ copied to a temporary for every call, and `-opt=speed` keeps the copy: with an
 large inline value costs its operands' size whatever its body reads, and the
 missing warning is what would have said so. `core:container` names the members
 to use instead under [index sets](standard-library.md#corecontainer-index-sets).
+
+### An interface file's inferred lines can differ between targets
+
+[Inferred lines](compiler-guide.md#inferred-lines) says a procedure inside a
+`when` gets no line, because it is checked for one target and the file is every
+target's, so the lines are the same wherever the package is checked. A
+procedure outside a `when` gets its lines from what it calls, and when that is
+selected by a `when` they are one target's:
+
+```loke
+@(public)
+package probe;
+
+/// Counts a call.
+bump :: proc() { bump_native(); }
+
+when (LOKE_OS == .Windows) {
+
+@(private) bump_native :: proc() {}
+
+} else {
+
+@(private) calls: int = 0;
+@(private) bump_native :: proc() { calls += 1; }
+
+}
+```
+
+`lokec probe -api` writes `// inferred: writes package state` above `bump` on
+Linux and no line on Windows, so `-api-check` of the committed file fails on
+one of them. A result contract that reaches the selected procedure has the same
+gap.
+
+This is why `core:term` still declares `Raw_Mode`, `begin_raw`, and their
+members once in each branch of its `when`, with the doc comments written
+twice, against the [review](source-reviews/core-term.md) that asks for one
+declaration: its Linux branch keeps the saved settings in package variables,
+and its Windows branch in atomics, which are no write. `core:os` and `core:fs`
+declare their public procedures once over a private procedure for each target,
+and their lines agree only because both branches write the same state.
+
+A fix has to leave out what a procedure takes from a `when`: at the least a
+write of, or a borrow of, a variable declared inside one.

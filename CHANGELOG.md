@@ -273,9 +273,9 @@ checklist.
 - `json.Writer` carries its `io.Writer(W)` bound on the struct
   ([Writing](docs/standard-library.md#writing)), so `json.Writer(X)` over a type that is not a
   writer is `L0444` where it is named, where it could be named and never used.
-- The interface files of `core:os`, `core:term`, and `core:fs` declare the process-state
-  procedures, `term.Raw_Mode`, and `fs.Directory_Reader` once, with one doc comment each, where
-  each had a copy for either platform inside a `when`. `thread.spawn` has a doc comment, and
+- The interface files of `core:os` and `core:fs` declare the process-state procedures and
+  `fs.Directory_Reader` once, with one doc comment each, where each had a copy for either
+  platform inside a `when`. `thread.spawn` has a doc comment, and
   `simd.reduce_add`'s says that a sum or product of any integer lanes panics on overflow, not of
   signed ones alone.
 - Formatting a `Deque` asks `fmt` for each element as an array would, so one of 1,000 integers
@@ -298,6 +298,10 @@ checklist.
 
 ### Fixed
 
+- On Linux, `lokec <directory>/... -test -o <directory>` builds every package's tests
+  ([Testing a tree](docs/compiler-guide.md#testing-a-tree)). Only the first was built: the
+  directory the executables go in existed by the second, which was reported as
+  ``cannot create `...`: Exist`` and the package as not built.
 - A chain of record types, each holding the one before it in two fields, no longer doubles the
   compile time with every record ([Zero values](docs/design.md#zero-values)). The constants a
   zero value or a literal of such a type takes were counted in full, one record at a time,
