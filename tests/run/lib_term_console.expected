@@ -3,6 +3,7 @@
 1004 😀
 .ok("")
 true
+.err(Terminal_Mode failed: Not_A_Terminal)
 false
 Character 65 true false false
 Up 0 false false false

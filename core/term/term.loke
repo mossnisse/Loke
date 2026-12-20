@@ -90,7 +90,13 @@ read_line :: proc(
 	allocator: Allocator = mem.default_allocator(),
 	options: io.Line_Options = {},
 ) -> Result(string, io.Error) {
-	return read_standard_line(stdin(), allocator, options);
+	input := stdin();
+	// A Windows console delivers UTF-16; everything else, a Linux terminal
+	// included, the bytes typed.
+	when (LOKE_OS == .Windows) {
+		if (is_console(input.handle)) { return read_console_line(input.handle, allocator, options); }
+	}
+	return io.read_line(inout input, allocator, options);
 }
 
 /**
@@ -140,15 +146,19 @@ Raw_Options :: struct {
 	interrupt_as_key: bool,
 }
 
+// F1 for zero, up to F12 for eleven.
+@(private)
+function_key :: proc(index: int) -> Key {
+	return Key.from_int(int(Key.F1) + index) or_else Key.Unknown;
+}
+
 // ------------------------------------------------------------- the platform --
 
 when (LOKE_OS == .Windows) {
 
 foreign import kernel32 "system:kernel32.lib";
 
-@(private) STD_INPUT_HANDLE :: u32(0xFFFFFFF6);  // -10
-@(private) STD_OUTPUT_HANDLE :: u32(0xFFFFFFF5); // -11
-@(private) STD_ERROR_HANDLE :: u32(0xFFFFFFF4);  // -12
+@(private) STD_INPUT_HANDLE :: u32(0xFFFFFFF6); // -10
 
 @(private) ENABLE_PROCESSED_INPUT :: 0x0001;
 @(private) ENABLE_LINE_INPUT :: 0x0002;
@@ -168,23 +178,32 @@ foreign import kernel32 "system:kernel32.lib";
 
 @(private)
 foreign kernel32 {
-	GetStdHandle :: proc "stdcall" (which: u32) -> int ---;
-	ReadFile :: proc "stdcall" (
+	@(link_name="GetStdHandle")
+	rt_get_std_handle :: proc "stdcall" (which: u32) -> int ---;
+	@(link_name="ReadFile")
+	rt_read_file :: proc "stdcall" (
 		handle: int, buffer: [^]u8, count: u32, read: ^mut u32, overlapped: rawptr,
 	) -> i32 ---;
-	WriteFile :: proc "stdcall" (
+	@(link_name="WriteFile")
+	rt_write_file :: proc "stdcall" (
 		handle: int, buffer: [^]u8, count: u32, written: ^mut u32, overlapped: rawptr,
 	) -> i32 ---;
-	GetLastError :: proc "stdcall" () -> u32 ---;
-	GetConsoleMode :: proc "stdcall" (handle: int, mode: ^mut u32) -> i32 ---;
-	SetConsoleMode :: proc "stdcall" (handle: int, mode: u32) -> i32 ---;
-	ReadConsoleW :: proc "stdcall" (
+	@(link_name="GetLastError")
+	rt_last_error :: proc "stdcall" () -> u32 ---;
+	@(link_name="GetConsoleMode")
+	rt_get_console_mode :: proc "stdcall" (handle: int, mode: ^mut u32) -> i32 ---;
+	@(link_name="SetConsoleMode")
+	rt_set_console_mode :: proc "stdcall" (handle: int, mode: u32) -> i32 ---;
+	@(link_name="ReadConsoleW")
+	rt_read_console :: proc "stdcall" (
 		handle: int, buffer: [^]u16, count: u32, read: ^mut u32, control: rawptr,
 	) -> i32 ---;
-	ReadConsoleInputW :: proc "stdcall" (
+	@(link_name="ReadConsoleInputW")
+	rt_read_console_input :: proc "stdcall" (
 		handle: int, records: rawptr, count: u32, read: ^mut u32,
 	) -> i32 ---;
-	SetConsoleCtrlHandler :: proc "stdcall" (
+	@(link_name="SetConsoleCtrlHandler")
+	rt_set_control_handler :: proc "stdcall" (
 		handler: proc "stdcall" (event: u32) -> i32, add: i32,
 	) -> i32 ---;
 }
@@ -195,7 +214,7 @@ foreign kernel32 {
 @(private)
 Input_Record :: struct {
 	event_type:    u16,
-	@(private) pad: u16,
+	pad:           u16,
 	key_down:      i32,
 	repeat_count:  u16,
 	virtual_key:   u16,
@@ -208,13 +227,13 @@ Input_Record :: struct {
 // and -12 to `GetStdHandle`.
 @(private)
 standard_handle :: proc(descriptor: u32) -> int {
-	return GetStdHandle(STD_INPUT_HANDLE - descriptor);
+	return rt_get_std_handle(STD_INPUT_HANDLE - descriptor);
 }
 
 @(private)
 read_native :: proc(handle: int, destination: []mut u8) -> Result(int, io.Error) {
 	read: u32 = 0;
-	if (ReadFile(handle, unsafe.raw_data(destination), chunk(destination.len()), &mut read, nil) == 0) {
+	if (rt_read_file(handle, unsafe.raw_data(destination), chunk(destination.len()), &mut read, nil) == 0) {
 		// A closed pipe is the end of input; `ReadFile` has stored a count of zero.
 		error := from_last_error(.Read);
 		if (!io.is(error, .Broken_Pipe)) { return .err(error); }
@@ -225,35 +244,22 @@ read_native :: proc(handle: int, destination: []mut u8) -> Result(int, io.Error)
 @(private)
 write_native :: proc(handle: int, source: []u8) -> Result(int, io.Error) {
 	written: u32 = 0;
-	if (WriteFile(handle, unsafe.raw_data(source), chunk(source.len()), &mut written, nil) == 0) {
+	if (rt_write_file(handle, unsafe.raw_data(source), chunk(source.len()), &mut written, nil) == 0) {
 		return .err(from_last_error(.Write));
 	}
 	return int(written);
 }
 
-// A real console is read as UTF-16 and converted; anything else as bytes.
-@(private)
-read_standard_line :: proc(
-	source: Input, allocator: Allocator, options: io.Line_Options,
-) -> Result(string, io.Error) {
-	if (is_console(source.handle)) {
-		return read_console_line(source.handle, allocator, options);
-	}
-	input := source;
-	return io.read_line(inout input, allocator, options);
-}
-
-// Whether the handle is a real console rather than a pipe or a file. It is also
-// exactly the question `begin_raw` has to answer.
+// Whether the handle is a real console rather than a pipe or a file.
 @(private)
 is_console :: proc(handle: int) -> bool {
 	mode: u32 = 0;
-	return GetConsoleMode(handle, &mut mode) != 0;
+	return rt_get_console_mode(handle, &mut mode) != 0;
 }
 
 @(private)
 from_last_error :: proc(operation: io.Operation) -> io.Error {
-	native := GetLastError();
+	native := rt_last_error();
 	// A handle that is not a console is the one code only a terminal reads
 	// differently; `ERROR_INVALID_HANDLE` elsewhere stays `Other`.
 	if (native == 6) { return io.make_error(.Not_A_Terminal, operation, native); }
@@ -282,7 +288,7 @@ read_console_line :: proc(
 	units: [8192]u16 = {};
 	for (;;) {
 		read: u32 = 0;
-		if (ReadConsoleW(handle, unsafe.raw_data(units[mut :]), u32(units.len()), &mut read, nil) == 0) {
+		if (rt_read_console(handle, unsafe.raw_data(units[mut :]), u32(units.len()), &mut read, nil) == 0) {
 			return .err(from_last_error(.Read_Line));
 		}
 		count := int(read);
@@ -359,7 +365,7 @@ decode_console_line :: proc(
 restore_handler :: proc "stdcall" (event: u32) -> i32 {
 	handle := handler_handle.load();
 	if (handle != 0) {
-		SetConsoleMode(handle, handler_mode.load());
+		rt_set_console_mode(handle, handler_mode.load());
 	}
 	// FALSE: the next handler in the chain still runs, so the default terminating
 	// behaviour is unchanged. Restoring the mode is all this does.
@@ -381,12 +387,13 @@ begin_raw :: proc(
 	if (!claimed) {
 		return .err(io.make_error(.Already_Exists, .Terminal_Mode));
 	}
+	// A failure from here on gives the claim back, after its error is built.
+	errdefer handler_handle.store(0);
 	// The snapshot comes after the claim. Read before it, the mode could be a
 	// live scope's raw mode that the scope restores and releases in between;
 	// this scope would then save raw as its original and put it back on close.
 	previous: u32 = 0;
-	if (GetConsoleMode(input.handle, &mut previous) == 0) {
-		handler_handle.store(0);
+	if (rt_get_console_mode(input.handle, &mut previous) == 0) {
 		return .err(io.make_error(.Not_A_Terminal, .Terminal_Mode));
 	}
 	// The console is still cooked here, so a control event arriving before the
@@ -402,17 +409,15 @@ begin_raw :: proc(
 	// Install the process-level restore path before changing the terminal. A
 	// registration failure therefore leaves the console untouched.
 	if (!handler_installed.load()) {
-		if (SetConsoleCtrlHandler(restore_handler, 1) == 0) {
-			handler_handle.store(0);
+		if (rt_set_control_handler(restore_handler, 1) == 0) {
 			return .err(from_last_error(.Terminal_Mode));
 		}
 		handler_installed.store(true);
 	}
-	if (SetConsoleMode(input.handle, wanted) == 0) {
-		handler_handle.store(0);
+	if (rt_set_console_mode(input.handle, wanted) == 0) {
 		return .err(from_last_error(.Terminal_Mode));
 	}
-	return Raw_Mode{input.handle, previous, true, 0, 0, Key_Event{}};
+	return Raw_Mode{handle = input.handle, previous = previous, live = true};
 }
 
 impl Raw_Mode {
@@ -436,7 +441,7 @@ impl Raw_Mode {
 	close :: proc(self: inout Raw_Mode) -> Status(io.Error) {
 		if (!self.live) { return .ok; }
 		self.live = false;
-		if (SetConsoleMode(self.handle, self.previous) == 0) {
+		if (rt_set_console_mode(self.handle, self.previous) == 0) {
 			return .err(from_last_error(.Terminal_Mode));
 		}
 		handler_handle.store(0);
@@ -467,7 +472,7 @@ impl Raw_Mode {
 		record: Input_Record = {};
 		for (;;) {
 			read: u32 = 0;
-			if (ReadConsoleInputW(self.handle, &mut record, 1, &mut read) == 0) {
+			if (rt_read_console_input(self.handle, &mut record, 1, &mut read) == 0) {
 				return .err(from_last_error(.Read_Key));
 			}
 			if (read == 0) {
@@ -534,9 +539,7 @@ LOW_KEYS :: [47]Key{
 @(private)
 key_for :: proc(code: int) -> Key {
 	if (code < LOW_KEYS.len()) { return LOW_KEYS[code]; }
-	if (code >= 112 && code <= 123) {
-		return Key.from_int(int(Key.F1) + (code - 112)) or_else Key.Unknown;
-	}
+	if (code >= 112 && code <= 123) { return function_key(code - 112); }
 	return .Character;
 }
 
@@ -599,15 +602,6 @@ write_native :: proc(handle: int, source: []u8) -> Result(int, io.Error) {
 		if (written >= 0) { return written; }
 		if (rt_errno()^ != EINTR) { return .err(errno_error(.Write)); }
 	}
-}
-
-// A terminal delivers the bytes typed, which are UTF-8.
-@(private)
-read_standard_line :: proc(
-	source: Input, allocator: Allocator, options: io.Line_Options,
-) -> Result(string, io.Error) {
-	input := source;
-	return io.read_line(inout input, allocator, options);
 }
 
 // glibc's `struct termios` on x86-64: 60 bytes.
@@ -780,12 +774,13 @@ begin_raw :: proc(
 	if (!won) {
 		return .err(io.make_error(.Already_Exists, .Terminal_Mode));
 	}
+	// A failure from here on gives the claim back, after its error is built from
+	// the error number.
+	errdefer release_claim();
 	descriptor := i32(input.handle);
 	// Disarmed, so `saved` is this scope's to write.
 	if (rt_tcgetattr(descriptor, &mut saved) != 0) {
-		error := io.make_error(.Not_A_Terminal, .Terminal_Mode, u32(rt_errno()^));
-		release_claim();
-		return .err(error);
+		return .err(io.make_error(.Not_A_Terminal, .Terminal_Mode, u32(rt_errno()^)));
 	}
 	// Armed before the terminal changes, so a signal from here on restores it.
 	armed.store(int(descriptor) + 1);
@@ -804,9 +799,7 @@ begin_raw :: proc(
 	raw.characters[VMIN] = 1;
 	raw.characters[VTIME] = 0;
 	if (rt_tcsetattr(descriptor, TCSANOW, &mut raw) != 0) {
-		error := errno_error(.Terminal_Mode);
-		release_claim();
-		return .err(error);
+		return .err(errno_error(.Terminal_Mode));
 	}
 	return Raw_Mode{descriptor = descriptor, live = true};
 }
@@ -869,21 +862,18 @@ impl Raw_Mode {
 					}
 					return decoded.event;
 				}
-				// Only an escape sequence is undecided for this long. If more of it
-				// follows, it is longer than the decoder holds, and one `.Unknown`.
-				if (self.held == self.pending.len()) {
-					if (!readable(self.descriptor, SEQUENCE_WAIT)) {
-						complete = true;
-						continue;
-					}
-					self.held = 0;
-					self.skipping = true;
+			}
+			if (self.skipping || self.held > 0) {
+				if (!readable(self.descriptor, SEQUENCE_WAIT)) {
+					complete = true;
 					continue;
 				}
-			}
-			if ((self.skipping || self.held > 0) && !readable(self.descriptor, SEQUENCE_WAIT)) {
-				complete = true;
-				continue;
+				// Only an escape sequence is undecided for this long. More of it
+				// follows, so it is longer than the decoder holds, and one `.Unknown`.
+				if (self.held == self.pending.len()) {
+					self.held = 0;
+					self.skipping = true;
+				}
 			}
 			read := read_descriptor(self.descriptor, self.pending[mut self.held:], .Read_Key) or_return;
 			if (read == 0) {
@@ -1004,7 +994,7 @@ decode_sequence :: proc(bytes: []u8) -> Decoded {
 		if (bytes.len() < 4) { return Decoded{}; }
 		key := Key.Unknown;
 		if (bytes[3] >= 'A' && bytes[3] <= 'E') {
-			key = Key.from_int(int(Key.F1) + int(bytes[3] - 'A')) or_else Key.Unknown;
+			key = function_key(int(bytes[3] - 'A'));
 		}
 		return Decoded{event = Key_Event{key = key}, used = 4};
 	}
@@ -1068,7 +1058,7 @@ sequence_key :: proc(final: u8, number: int, modifier: int) -> Key_Event {
 	case 'H': event.key = .Home;
 	case 'F': event.key = .End;
 	case 'P', 'Q', 'R', 'S':
-		event.key = Key.from_int(int(Key.F1) + int(final - 'P')) or_else Key.Unknown;
+		event.key = function_key(int(final - 'P'));
 	// Shift+Tab.
 	case 'Z':
 		event.key = .Tab;

@@ -109,6 +109,15 @@ main :: proc() {
 	kept := term.read_line(options = io.Line_Options{keep_ending = true}) or_else panic("no line");
 	fmt.println(kept == "h\r\n");
 
+	// What is not a console is `Not_A_Terminal`, and the failure gives the claim
+	// back: the scope below takes it.
+	nul: [4]u16 = {u16('N'), u16('U'), u16('L'), 0};
+	redirected := create_file(unsafe.raw_data(nul[:]), 0xC0000000, 3, nil, 3, 0, 0);
+	set_std_handle(u32(STD_INPUT), redirected);
+	fmt.println(term.begin_raw());
+	set_std_handle(u32(STD_INPUT), console);
+	close_handle(redirected);
+
 	// Raw mode turns virtual-terminal input off, or every key below would arrive
 	// as the characters of an escape sequence.
 	set_console_mode(console, original | VIRTUAL_TERMINAL_INPUT);
