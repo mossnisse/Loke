@@ -4393,6 +4393,12 @@ boundaries and API shapes follow a few common choices:
   spelling a field is written in. The price is that the record is public, and
   that a diagnostic or reflected name spells the expansion,
   `Endian(u32, Order.Big)`, since an alias has no identity of its own.
+- **An endian wrapper's order is a generic value, not a run-time one.** The
+  comparison against the host order then folds during checking, and a target
+  that needs no swap emits none. A run-time parameter would be a call and a
+  branch on every `store` and `load`, removable only by an optimizer the default
+  `-opt=none` build does not run, in a type whose purpose is to make the swap
+  free where it is not needed.
 - **`get` and `put`, with a type, rather than `get_u32_be`.** Thirteen types in two
   orders in two directions would be 52 members, for no gain over one checked generic.
   The names `read` and `write` are the `io` protocol's slots and are taken: taking

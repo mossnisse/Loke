@@ -24,6 +24,7 @@ import "core:endian";
 import "core:fmt";
 import "core:io";
 
+// Why a read failed.
 Code :: enum {
 	// Fewer bytes remain than the operation needs.
 	Unexpected_End,
@@ -210,5 +211,5 @@ impl Writer($W) {
 	fill :: proc(self: inout, length: int, value: u8 = 0) -> Status(io.Error) ---;
 
 	// The `io.Writer` slot, so a `Writer` is itself a sink. An empty write never reaches this one's.
-	write :: proc(self: inout, source: []u8) -> Result(int, io.Error) where io.Writer(W) ---;
+	write :: proc(self: inout, source: []u8) -> Result(int, io.Error) ---;
 }

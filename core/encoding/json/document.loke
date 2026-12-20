@@ -212,9 +212,13 @@ impl Value {
 		return number_of(self.document, node);
 	}
 
-	/// `number()` and its conversion, with either's error.
+	/// `number()` and then its `to_i64`, with either's error.
 	to_i64 :: proc(self) -> Result(i64, Access_Error) { return (self.number() or_return).to_i64(); }
+
+	/// `number()` and then its `to_u64`, with either's error.
 	to_u64 :: proc(self) -> Result(u64, Access_Error) { return (self.number() or_return).to_u64(); }
+
+	/// `number()` and then its `to_f64`, with either's error.
 	to_f64 :: proc(self) -> Result(f64, Access_Error) { return (self.number() or_return).to_f64(); }
 
 	array :: proc(self) -> Result(Array, Access_Error) {
@@ -234,7 +238,7 @@ impl Value {
 	expect :: proc(self, kind: Kind) -> Result(Node, Access_Error) {
 		node := self.node();
 		actual := kind_of(node);
-		if (actual != kind) { return .err(wrong_kind(kind, actual, self.offset())); }
+		if (actual != kind) { return .err(Access_Error{.Wrong_Kind, self.offset(), kind, actual}); }
 		return node;
 	}
 }
@@ -299,6 +303,7 @@ impl Object {
 				// The key node immediately precedes its value.
 				return .err(access_error(.Duplicate_Key, int(self.document.nodes[int(value.index - 1)].start)));
 			}
+			// Rebuilt: `value` itself borrows the loop's iterator (`L0526`).
 			found = .some(Value{self.document, value.index});
 		}
 		return found;
@@ -377,7 +382,7 @@ impl Number {
 	@(private)
 	not_an_integer :: proc(self) -> Access_Error {
 		foreach (byte in self.spelling.bytes()) {
-			if (byte == u8('.') || byte == u8('e') || byte == u8('E')) {
+			if (byte == '.' || byte == 'e' || byte == 'E') {
 				return access_error(.Not_Integer, self.offset);
 			}
 		}

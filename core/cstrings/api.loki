@@ -25,10 +25,19 @@ Error :: enum {
 	Out_Of_Memory,
 }
 
+/*
+	An owned byte buffer that ends at its only zero. **The zero value is usable**:
+	it owns nothing and views as the empty string.
+*/
 C_String :: struct {
 	// and fields private to the package
 }
 
+/*
+	A copy of `text` with a terminator, in a buffer from `allocator` that the
+	result keeps. Text with an interior U+0000 is `Contains_Zero`, found before
+	anything is allocated.
+*/
 // inferred: result is backed by `allocator`
 from_string :: proc(
 	text: string_view, allocator: Allocator = mem.default_allocator(),

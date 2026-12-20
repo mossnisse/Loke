@@ -37,7 +37,7 @@ Writer :: struct($W: type) where io.Writer(W) {
 	@(private) frames:    [MAX_DEPTH]u8,
 	@(private) rooted:    bool,
 	@(private) sealed:    bool,
-	@(private) failure:   Option(Write_Error),
+	@(private) failure:   Status(Write_Error),
 }
 
 /**
@@ -48,14 +48,15 @@ Writer :: struct($W: type) where io.Writer(W) {
 writer :: proc(
 	output: ^mut $W, buffer: []mut u8, options: Write_Options = {},
 ) -> Result(Writer(W), Write_Error) where io.Writer(W) {
-	limits := options.max_depth < 0 || options.max_depth > MAX_DEPTH || options.max_bytes < 0;
-	if (buffer.len() == 0 || limits) { return .err(Write_Error{code = .Invalid_Options}); }
+	invalid := options.max_depth < 0 || options.max_depth > MAX_DEPTH || options.max_bytes < 0;
+	if (buffer.len() == 0 || invalid) { return .err(Write_Error{code = .Invalid_Options}); }
 	return .ok(Writer(W){
 		output = output,
 		buffer = buffer,
 		max_bytes = options.max_bytes if options.max_bytes > 0 else DEFAULT_MAX_OUTPUT,
 		max_depth = options.max_depth if options.max_depth > 0 else MAX_DEPTH,
 		pretty = options.pretty,
+		failure = .ok,
 	});
 }
 
@@ -84,7 +85,7 @@ stringify :: proc(
 
 impl Writer($W) {
 	begin_object :: proc(self: inout) -> Status(Write_Error) {
-		return self.open(OBJECT, "{");
+		return self.open(OBJECT);
 	}
 
 	end_object :: proc(self: inout) -> Status(Write_Error) {
@@ -92,7 +93,7 @@ impl Writer($W) {
 	}
 
 	begin_array :: proc(self: inout) -> Status(Write_Error) {
-		return self.open(0, "[");
+		return self.open(0);
 	}
 
 	end_array :: proc(self: inout) -> Status(Write_Error) {
@@ -131,17 +132,9 @@ impl Writer($W) {
 		return self.scalar("null".bytes());
 	}
 
-	i64 :: proc(self: inout, value: i64) -> Status(Write_Error) {
-		spelled := Spelling{};
-		fmt.format_to((fmt.Writer)(&mut spelled), value);
-		return self.scalar(spelled.bytes[:spelled.used]);
-	}
+	i64 :: proc(self: inout, value: i64) -> Status(Write_Error) { return self.integer(value); }
 
-	u64 :: proc(self: inout, value: u64) -> Status(Write_Error) {
-		spelled := Spelling{};
-		fmt.format_to((fmt.Writer)(&mut spelled), value);
-		return self.scalar(spelled.bytes[:spelled.used]);
-	}
+	u64 :: proc(self: inout, value: u64) -> Status(Write_Error) { return self.integer(value); }
 
 	/**
 		The shortest spelling that reads back as `value`, as `fmt` prints it,
@@ -152,13 +145,11 @@ impl Writer($W) {
 		self.check() or_return;
 		if (!math.is_finite(value)) { return self.fail(.Non_Finite); }
 		spelled: [fmt.FLOAT_SPELLING_MAX]u8 = {};
-		used := 0;
 		switch (fmt.try_spell_f64(value, &mut spelled)) {
-		case .ok(count): used = count;
+		case .ok(count): return self.scalar(spelled[:count]);
 		case .err(error):
 			return self.fail(Write_Code.Out_Of_Memory if error == .Out_Of_Memory else Write_Code.Backend_Failure);
 		}
-		return self.scalar(spelled[:used]);
 	}
 
 	/// The number exactly as it is spelled.
@@ -196,8 +187,7 @@ impl Writer($W) {
 			case .Number:  self.number(number_of(document, node)) or_return;
 			case .String:  self.string(string_of(document, node)) or_return;
 			case .Array, .Object:
-				object := kind_of(node) == .Object;
-				self.open(OBJECT if object else 0, "{" if object else "[") or_return;
+				self.open(OBJECT if kind_of(node) == .Object else 0) or_return;
 				ends[open] = node.payload;
 				open += 1;
 			}
@@ -209,10 +199,7 @@ impl Writer($W) {
 		closed. Flushes the buffer to the output, and seals the writer.
 	*/
 	finish :: proc(self: inout) -> Status(Write_Error) {
-		switch (self.failure) {
-		case .some(error): return .err(error);
-		case .none:
-		}
+		self.failure or_return;
 		if (self.sealed) { return .ok; }
 		if (!self.rooted || self.depth != 0) { return self.fail(.Invalid_State); }
 		self.drain() or_return;
@@ -222,10 +209,7 @@ impl Writer($W) {
 	// The latched failure, or `Invalid_State` once sealed.
 	@(private)
 	check :: proc(self: inout) -> Status(Write_Error) {
-		switch (self.failure) {
-		case .some(error): return .err(error);
-		case .none:
-		}
+		self.failure or_return;
 		if (self.sealed) { return self.fail(.Invalid_State); }
 	}
 
@@ -236,8 +220,8 @@ impl Writer($W) {
 
 	@(private)
 	latch :: proc(self: inout, error: Write_Error) -> Status(Write_Error) {
-		self.failure = .some(error);
-		return .err(error);
+		self.failure = .err(error);
+		return self.failure;
 	}
 
 	@(private)
@@ -268,16 +252,23 @@ impl Writer($W) {
 	}
 
 	@(private)
+	integer :: proc(self: inout, value: $T) -> Status(Write_Error) {
+		spelled := Spelling{};
+		fmt.format_to((fmt.Writer)(&mut spelled), value);
+		return self.scalar(spelled.bytes[:spelled.used]);
+	}
+
+	@(private)
 	scalar :: proc(self: inout, spelled: []u8) -> Status(Write_Error) {
 		self.start_value() or_return;
 		return self.emit_bytes(spelled);
 	}
 
 	@(private)
-	open :: proc(self: inout, kind: u8, bracket: string_view) -> Status(Write_Error) {
+	open :: proc(self: inout, kind: u8) -> Status(Write_Error) {
 		self.start_value() or_return;
 		if (self.depth >= self.max_depth) { return self.fail(.Limit_Exceeded); }
-		self.emit(bracket) or_return;
+		self.emit("{" if kind == OBJECT else "[") or_return;
 		self.frames[self.depth] = kind;
 		self.depth += 1;
 	}
@@ -298,10 +289,9 @@ impl Writer($W) {
 	newline :: proc(self: inout) -> Status(Write_Error) {
 		if (!self.pretty) { return .ok; }
 		self.emit("\n") or_return;
-		spaces: string_view = SPACES;
 		for (indent := 2 * self.depth; indent > 0; ) {
-			step := indent if indent < spaces.len() else spaces.len();
-			self.emit(spaces[:step]) or_return;
+			step := math.min(indent, SPACES.len());
+			self.emit(SPACES[:step]) or_return;
 			indent -= step;
 		}
 	}
@@ -313,20 +303,20 @@ impl Writer($W) {
 		run := 0;
 		for (at := 0; at < bytes.len(); at += 1) {
 			byte := bytes[at];
-			if (byte >= 0x20 && byte != u8('"') && byte != u8('\\')) { continue; }
+			if (byte >= 0x20 && byte != '"' && byte != '\\') { continue; }
 			self.emit_bytes(bytes[run:at]) or_return;
 			run = at + 1;
-			if (byte == u8('"')) { self.emit("\\\"") or_return; }
-			else if (byte == u8('\\')) { self.emit("\\\\") or_return; }
-			else if (byte == 0x0A) { self.emit("\\n") or_return; }
-			else if (byte == 0x0D) { self.emit("\\r") or_return; }
-			else if (byte == 0x09) { self.emit("\\t") or_return; }
-			else if (byte == 0x08) { self.emit("\\b") or_return; }
-			else if (byte == 0x0C) { self.emit("\\f") or_return; }
-			else {
-				hex: string_view = HEX;
-				digits := hex.bytes();
-				escape := [6]u8{u8('\\'), u8('u'), u8('0'), u8('0'), digits[int(byte >> 4)], digits[int(byte & 0xF)]};
+			switch (byte) {
+			case '"':  self.emit("\\\"") or_return;
+			case '\\': self.emit("\\\\") or_return;
+			case '\n': self.emit("\\n") or_return;
+			case '\r': self.emit("\\r") or_return;
+			case '\t': self.emit("\\t") or_return;
+			case 0x08: self.emit("\\b") or_return;
+			case 0x0C: self.emit("\\f") or_return;
+			default:
+				digits := HEX.bytes();
+				escape := [6]u8{'\\', 'u', '0', '0', digits[int(byte >> 4)], digits[int(byte & 0xF)]};
 				self.emit_bytes(escape[:]) or_return;
 			}
 		}
@@ -381,13 +371,14 @@ FILLED :: u8(2);
 KEYED :: u8(4);
 
 @(private)
-SPACES :: "                                ";
+SPACES: string_view : "                                ";
 
 @(private)
 HEX :: "0123456789abcdef";
 
 // An integer's spelling from `fmt`, held inline; 20 digits and a sign is the
-// longest.
+// longest. `io.Slice_Writer` under `io.write_formatted` is the same sink, and
+// wrote two million integers a quarter slower at `-opt=speed`.
 @(private)
 Spelling :: struct {
 	bytes: [24]u8,
@@ -397,7 +388,7 @@ Spelling :: struct {
 impl Spelling {
 	write :: proc(self: inout, bytes: []u8) {
 		foreach (byte in bytes) {
-			if (self.used < 24) {
+			if (self.used < self.bytes.len()) {
 				self.bytes[self.used] = byte;
 				self.used += 1;
 			}

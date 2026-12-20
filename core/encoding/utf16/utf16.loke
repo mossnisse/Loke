@@ -48,6 +48,9 @@ Error :: enum {
 encode :: proc(
 	text: string_view, allocator: Allocator = mem.default_allocator(),
 ) -> Result([dynamic]u16, Error) {
+	// In UTF-8 a zero byte is always U+0000, so one search finds it before
+	// anything is allocated.
+	if (strings.index_byte(text, 0) != .none) { return .err(.Contains_Zero); }
 	// A switch rather than `or_return`, which encoded 384 KiB of ASCII 4% slower
 	// at `-opt=speed`.
 	switch (try_make([dynamic]u16, 0, text.len() + 1, allocator)) {
@@ -56,9 +59,6 @@ encode :: proc(
 		// capacity covers every append below and none can fail.
 		foreach (codepoint in text) {
 			value := int(codepoint);
-			if (value == 0) {
-				return .err(.Contains_Zero);
-			}
 			if (value < 0x10000) {
 				units.append(u16(value));
 				continue;
@@ -82,6 +82,8 @@ decode :: proc(
 	units: []u16, allocator: Allocator = mem.default_allocator(),
 ) -> Result(string, Error) {
 	builder := strings.init(allocator);
+	// Every unit yields at least one byte, and ASCII exactly one.
+	builder.try_reserve(units.len()) or_return .Out_Of_Memory;
 	decode_into(units, inout builder) or_return;
 	return builder.try_finish() or_return .Out_Of_Memory;
 }

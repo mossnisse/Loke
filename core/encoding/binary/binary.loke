@@ -24,8 +24,9 @@ import "core:endian";
 import "core:fmt";
 import "core:io";
 import "core:math";
+import "core:slice";
 
-// Why a read failed.
+/// Why a read failed.
 Code :: enum {
 	/// Fewer bytes remain than the operation needs.
 	Unexpected_End,
@@ -72,10 +73,7 @@ impl Error {
 reported_length :: proc(value: $N) -> u64
 	where Integral(N), Ordered(N) {
 	if (value < N(0)) { return math.wrap(u64, value); }
-	switch (math.to(u64, value)) {
-	case .some(fits): return fits;
-	case .none:       return ~u64(0);
-	}
+	return math.to(u64, value) or_else ~u64(0);
 }
 
 // The length rule: `value` as an `int` no larger than `bound`. A negative one is
@@ -194,15 +192,13 @@ impl Reader {
 
 	/// Moves past `bytes` if they are what comes next, such as a magic number.
 	expect :: proc(self: inout, bytes: []u8) -> Status(Error) {
-		if (self.remaining() < bytes.len()) {
-			return .err(Error{.Unexpected_End, self.offset(), u64(bytes.len())});
+		// Read from a checkpoint, so that a mismatch stays where it started.
+		probe := self;
+		next := probe.take(bytes.len()) or_return;
+		if (!slice.equal(next, bytes)) {
+			return .err(Error{.Mismatch, self.offset(), u64(bytes.len())});
 		}
-		foreach (i in 0 ..< bytes.len()) {
-			if (self.bytes[self.position + i] != bytes[i]) {
-				return .err(Error{.Mismatch, self.offset(), u64(bytes.len())});
-			}
-		}
-		self.position += bytes.len();
+		self.position = probe.position;
 		return .ok;
 	}
 
@@ -256,8 +252,7 @@ impl Reader {
 	read :: proc(self: inout, destination: []mut u8) -> Result(int, io.Error) {
 		if (destination.len() == 0) { return 0; }
 		if (self.remaining() == 0) { return .err(io.make_error(.End_Of_Input, .Read)); }
-		count := destination.len();
-		if (count > self.remaining()) { count = self.remaining(); }
+		count := math.min(destination.len(), self.remaining());
 		foreach (i in 0 ..< count) {
 			destination[i] = self.bytes[self.position + i];
 		}
@@ -333,10 +328,8 @@ impl Writer($W) {
 	put_length :: proc(self: inout, $T: type, length: int) -> Status(io.Error)
 		where endian.is_fixed_width(T), Integral(T) {
 		if (length < 0) { return .err(io.make_error(.Limit_Exceeded, .Write)); }
-		switch (math.to(T, length)) {
-		case .some(field): return self.put(field);
-		case .none:        return .err(io.make_error(.Limit_Exceeded, .Write));
-		}
+		field := math.to(T, length) or_return io.make_error(.Limit_Exceeded, .Write);
+		return self.put(field);
 	}
 
 	/**
@@ -345,17 +338,12 @@ impl Writer($W) {
 		the accepted chunks counted in `offset`, even with a memory sink.
 	*/
 	fill :: proc(self: inout, length: int, value: u8 = 0) -> Status(io.Error) {
-		if (length < 0) { return .err(io.make_error(.Limit_Exceeded, .Write)); }
 		self.check_room(length) or_return;
-		if (length == 0) { return .ok; }
+		// Only as much of the chunk as the first write needs is prepared.
 		chunk: [256]u8 = {};
-		if (value != 0) {
-			foreach (i in 0 ..< chunk.len()) { chunk[i] = value; }
-		}
-		rest := length;
-		for (; rest > 0;) {
-			count := rest;
-			if (count > chunk.len()) { count = chunk.len(); }
+		slice.fill(chunk[mut :math.min(length, chunk.len())], value);
+		for (rest := length; rest > 0;) {
+			count := math.min(rest, chunk.len());
 			io.write_all(inout self, chunk[:count]) or_return;
 			rest -= count;
 		}
@@ -366,7 +354,7 @@ impl Writer($W) {
 	// `io.write_all` over this is how the other operations write: this counts each
 	// partial write as it happens, so `offset` says where a stream stopped, inside
 	// a field included, though `write_all` loses its own count on a failure.
-	write :: proc(self: inout, source: []u8) -> Result(int, io.Error) where io.Writer(W) {
+	write :: proc(self: inout, source: []u8) -> Result(int, io.Error) {
 		self.check_room(source.len()) or_return;
 		if (source.len() == 0) { return 0; }
 		count := self.sink^.write(source) or_return;
@@ -374,12 +362,13 @@ impl Writer($W) {
 		return count;
 	}
 
-	// Whether `count` more bytes keep the offset in range. The whole request is
-	// compared before anything is written, so a refused one makes no sink call,
-	// even to a sink that would have accepted a prefix.
+	// Whether `count` more bytes keep the offset in range, which a negative count
+	// never does. The whole request is compared before anything is written, so a
+	// refused one makes no sink call, even to a sink that would have accepted a
+	// prefix.
 	@(private)
 	check_room :: proc(self, count: int) -> Status(io.Error) {
-		if (u64(count) > ~u64(0) - self.position) {
+		if (count < 0 || u64(count) > ~u64(0) - self.position) {
 			return .err(io.make_error(.Limit_Exceeded, .Write));
 		}
 		return .ok;

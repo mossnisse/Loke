@@ -49,8 +49,6 @@ impl Endian($T, $order) {
 	}
 
 	/// The host value back.
-	// On a target of `order` both directions are the identity, and `host_to`
-	// folds them away rather than leaving a branch for the optimizer.
 	load :: proc(self) -> T {
 		return host_to(self.stored, order);
 	}
@@ -68,7 +66,6 @@ impl Endian($T, $order) {
 		Prints the host value, not the stored bytes, with the caller's options, so
 		a caller asking for hex gets hex.
 	*/
-	// `format_to_with` does that; printing the swapped bytes would be a puzzle.
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
 		fmt.format_to_with(writer, options, self.load());
 	}
@@ -94,11 +91,7 @@ host_order :: proc() -> Order {
 // so one procedure serves both directions.
 //
 // `wanted` is a generic *value* parameter, so the comparison against the host
-// order folds during checking and a target needing no swap emits none. As a
-// runtime parameter this was a call and a branch on every `store` and `load`,
-// removable only by an optimizer that the default `-opt=none` build does not
-// run — in a type whose whole purpose is to make the swap free where it is not
-// needed.
+// order folds during checking and a target needing no swap emits none.
 @(private)
 host_to :: proc(value: $T, $wanted: Order) -> T where Integral(T) {
 	when (host_order() == wanted) {

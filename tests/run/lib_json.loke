@@ -411,6 +411,10 @@ limits :: proc() {
 		where := json.position(text.bytes(), error.offset);
 		fmt.println(error.code, error.offset, where.line, where.column);
 	}
+	// An offset outside the text is placed at its nearer end.
+	before := json.position(text.bytes(), -3);
+	after := json.position(text.bytes(), 1000);
+	fmt.println(before.line, before.column, after.line, after.column);
 }
 
 // -------------------------------------------------------------- documents --

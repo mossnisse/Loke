@@ -175,11 +175,13 @@ impl Value {
 	// inferred: result borrows `self`
 	number :: proc(self) -> Result(Number, Access_Error) ---;
 
-	// `number()` and its conversion, with either's error.
+	// `number()` and then its `to_i64`, with either's error.
 	to_i64 :: proc(self) -> Result(i64, Access_Error) ---;
 
+	// `number()` and then its `to_u64`, with either's error.
 	to_u64 :: proc(self) -> Result(u64, Access_Error) ---;
 
+	// `number()` and then its `to_f64`, with either's error.
 	to_f64 :: proc(self) -> Result(f64, Access_Error) ---;
 
 	// inferred: result borrows `self`
@@ -430,7 +432,7 @@ Position :: struct {
 
 /*
 	The line and column of `offset` in `source`. Lines end at `\n`; an offset
-	past the end is placed at the end.
+	outside the text is placed at its nearer end.
 */
 position :: proc(source: []u8, offset: int) -> Position ---;
 

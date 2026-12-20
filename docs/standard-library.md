@@ -1854,7 +1854,8 @@ impl C_String {
 ```
 
 `from_string` rejects an interior U+0000 as `Contains_Zero` and reports allocation
-failure as `Out_Of_Memory`. `view` borrows the owned buffer. There is no
+failure as `Out_Of_Memory`. `view` borrows the owned buffer. The zero value owns
+nothing: its `view` is the empty string and its `len` is zero. There is no
 byte-oriented constructor or accessor yet.
 
 ## `core:encoding/utf16`
@@ -2070,7 +2071,8 @@ meets is reported. An input that ends inside a value reports `Unexpected_End`
 at its length. A node or depth limit points at the token that would exceed it,
 and an allocation failure at the token being stored. A malformed number is
 reported at its first byte. `position` computes a one-based line and byte column
-from the caller's text, outside the parser.
+from the caller's text, outside the parser; an offset outside the text is placed
+at its nearer end.
 
 ### Writing
 

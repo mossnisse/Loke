@@ -22,6 +22,7 @@
 package json;
 
 import "core:io";
+import "core:math";
 
 /**
 	What a value is. `null`, an absent member, and a value of another kind are
@@ -179,14 +180,14 @@ Position :: struct {
 
 /**
 	The line and column of `offset` in `source`. Lines end at `\n`; an offset
-	past the end is placed at the end.
+	outside the text is placed at its nearer end.
 */
 position :: proc(source: []u8, offset: int) -> Position {
 	line := 1;
 	start := 0;
-	end := offset if offset < source.len() else source.len();
+	end := math.clamp(offset, 0, source.len());
 	for (at := 0; at < end; at += 1) {
-		if (source[at] == u8('\n')) {
+		if (source[at] == '\n') {
 			line += 1;
 			start = at + 1;
 		}
@@ -209,11 +210,6 @@ U32_LIMIT :: 0xFFFFFFFF;
 
 @(private)
 DEFAULT_MAX_OUTPUT :: 64 * 1024 * 1024;
-
-@(private)
-wrong_kind :: proc(expected: Kind, actual: Kind, offset: int) -> Access_Error {
-	return Access_Error{.Wrong_Kind, offset, expected, actual};
-}
 
 @(private)
 access_error :: proc(code: Access_Code, offset: int) -> Access_Error {

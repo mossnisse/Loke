@@ -183,24 +183,29 @@ impl Crc($T, $P) {
 	}
 }
 
-// The catalogue's zlib, gzip, PNG, and ZIP CRC.
+/// The catalogue's zlib, gzip, PNG, and ZIP CRC.
 CRC32_ISO_HDLC :: Crc_Params(u32){
 	width = 32, polynomial = 0x04C11DB7, initial = 0xFFFFFFFF,
 	reflect_in = true, reflect_out = true, final_xor = 0xFFFFFFFF,
 };
 
-// The Castagnoli CRC of iSCSI, ext4, and Btrfs.
+/// The Castagnoli CRC of iSCSI, ext4, and Btrfs.
 CRC32_ISCSI :: Crc_Params(u32){
 	width = 32, polynomial = 0x1EDC6F41, initial = 0xFFFFFFFF,
 	reflect_in = true, reflect_out = true, final_xor = 0xFFFFFFFF,
 };
 
-// The CRC of xz.
+/// The CRC of xz.
 CRC64_XZ :: Crc_Params(u64){
 	width = 64, polynomial = 0x42F0E1EBA9EA3693, initial = 0xFFFFFFFFFFFFFFFF,
 	reflect_in = true, reflect_out = true, final_xor = 0xFFFFFFFFFFFFFFFF,
 };
 
-Crc32  :: Crc(u32, CRC32_ISO_HDLC);
+/// The CRC-32 of zlib, gzip, PNG, and ZIP.
+Crc32 :: Crc(u32, CRC32_ISO_HDLC);
+
+/// CRC-32C, Castagnoli's: iSCSI, ext4, and Btrfs.
 Crc32c :: Crc(u32, CRC32_ISCSI);
-Crc64  :: Crc(u64, CRC64_XZ);
+
+/// The CRC-64 of xz.
+Crc64 :: Crc(u64, CRC64_XZ);
