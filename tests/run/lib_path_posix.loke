@@ -37,4 +37,5 @@ main :: proc() {
 	fmt.println(path.clean("a\\..\\b"), path.clean("x/a\\b/../c"));
 	// Linux has no extended-length paths to keep verbatim.
 	fmt.println(path.clean("\\\\?\\C:/weird/../path"));
+	fmt.println(path.is_extended("\\\\?\\C:/weird"), path.is_extended("/a"));
 }

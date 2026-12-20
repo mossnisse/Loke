@@ -21,8 +21,8 @@ package path;
 import "core:mem";
 import "core:strings";
 
-// design.md's rule for platform code: one file, `when` inside it, no per-target
-// source selection.
+// design.md "Conditional compilation": the target's rules are selected here
+// and nowhere else in the package.
 when (LOKE_OS == .Windows) {
 	@(private) SEPARATOR :: '\\';
 	@(private) ALTERNATE :: '/';
@@ -33,6 +33,10 @@ when (LOKE_OS == .Windows) {
 	@(private) ALTERNATE :: '/';
 	@(private) HAS_VOLUMES :: false;
 }
+
+// What starts an extended-length path. A raw string: escaped, its four
+// characters are eight.
+@(private) EXTENDED_PREFIX :: `\\?\`;
 
 /// The separator the target prefers, which `join` and `clean` write.
 separator :: proc() -> rune { return SEPARATOR; }
@@ -52,7 +56,6 @@ is_separator :: proc(value: u8) -> bool {
 	`\x` (drive-relative) and `C:x` (directory-relative) are not. On Linux a path
 	is absolute when it starts with `/`.
 */
-// A distinction that only shows up in tests written for it.
 is_absolute :: proc(path: string_view) -> bool {
 	when (!HAS_VOLUMES) {
 		return path.len() > 0 && is_separator(path.bytes()[0]);
@@ -74,6 +77,17 @@ volume :: proc(path: string_view) -> string_view {
 	return path[0:volume_length(path)];
 }
 
+/**
+	Whether the path is a Windows extended-length one, which starts with
+	`\\?\` exactly: `/` does not stand in for `\` there. Windows passes such a
+	path to the filesystem as written rather than normalizing it, which is why
+	`clean` returns one unchanged. Always false on Linux, where the same bytes
+	begin an ordinary name.
+*/
+is_extended :: proc(path: string_view) -> bool {
+	return HAS_VOLUMES && strings.starts_with(path, EXTENDED_PREFIX);
+}
+
 // The length of the leading drive or complete UNC volume, or zero.
 @(private)
 volume_length :: proc(path: string_view) -> int {
@@ -88,7 +102,7 @@ volume_length :: proc(path: string_view) -> int {
 	// `\\server\share`: two elements, both non-empty.
 	at := 2;
 	// Extended UNC paths put a device marker before the same server/share pair.
-	if (bytes.len() >= 7 && strings.starts_with(path, "\\\\?\\") &&
+	if (bytes.len() >= 7 && is_extended(path) &&
 		(bytes[4] | u8(0x20)) == u8('u') &&
 		(bytes[5] | u8(0x20)) == u8('n') &&
 		(bytes[6] | u8(0x20)) == u8('c') &&
@@ -203,21 +217,27 @@ join :: proc(
 	parts: []string_view, allocator: Allocator = mem.default_allocator(),
 ) -> string {
 	builder := strings.init(allocator);
+	// Room for every part and a separator after each, so the builder never grows.
+	room := parts.len();
+	foreach (part in parts) { room += part.len(); }
+	builder.reserve(room);
 	// `C:` names the current directory on a drive and `C:\` names its root, so a
 	// separator after a bare drive volume would not join the parts, it would move
 	// them: `join({"C:", "x"})` is `C:x`. A UNC volume is rooted by construction
 	// and does take one.
 	//
-	// A boundary gets exactly one separator, however many either side supplied.
-	// `clean` would collapse a run in an ordinary path, but it returns an
-	// extended `\\?\` path verbatim, and Windows rejects the doubled separator
-	// there.
+	// `clean` settles the separators of an ordinary path whatever is appended
+	// here: one at each boundary, none at the end. The care below is for what it
+	// does not settle. It returns an extended `\\?\` path verbatim, and Windows
+	// rejects a doubled separator there, so a boundary gets exactly one, however
+	// many either side supplied. And a first part that is only separators is a
+	// root, which keeps its spelling in front of the next part.
 	//
 	// So each part's trailing run is `held` rather than appended: a later part
 	// makes it a boundary and replaces it, and otherwise it ends the path as
-	// written. Holding it also means nothing reads the builder back, which would
-	// validate its whole UTF-8 prefix at every part. A first part that is only
-	// separators is a root, and keeps its spelling in front of the next part.
+	// written, for `clean` to drop or to keep. Holding it also means nothing
+	// reads the builder back, which would validate its whole UTF-8 prefix at
+	// every part.
 	after_drive := false;
 	started := false;
 	held: string_view = "";
@@ -268,7 +288,7 @@ join :: proc(
 // Recognizing its volume does not normalize the remaining elements
 // (standard-library "`core:path`").
 clean :: proc(path: string_view, allocator: Allocator = mem.default_allocator()) -> string {
-	if (HAS_VOLUMES && strings.starts_with(path, "\\\\?\\")) {
+	if (is_extended(path)) {
 		return strings.copy(path, allocator);
 	}
 	bytes := path.bytes();
@@ -296,6 +316,8 @@ clean :: proc(path: string_view, allocator: Allocator = mem.default_allocator())
 	}
 
 	builder := strings.init(allocator);
+	// Cleaning only removes, except for the `.` an empty path becomes.
+	builder.reserve(path.len() + 1);
 	// A UNC volume has separators of its own: `//server/share` becomes
 	// `\\server\share` like the rest.
 	foreach (character in path[0:volume]) {

@@ -4504,6 +4504,18 @@ boundaries and API shapes follow a few common choices:
   path, takes them from what `GetFullPathNameW` returns rather than from a
   lexical cleaner of its own, so they are the elements Windows looks up by
   construction.
+- **A Windows rename goes through a handle on the source.** `MoveFileExW`
+  renames by name and cannot ask for POSIX semantics, so it refuses a target
+  that another program holds open with delete sharing, as a virus scanner or
+  a search indexer briefly does to a file just written.
+  `SetFileInformationByHandle` with `FileRenameInfoEx` can ask, and where the
+  volume or the Windows version refuses that, the classic `FileRenameInfo`
+  through the same handle does what `MoveFileExW` did. For `replace_atomic`
+  the handle is the temporary file's own, so nothing can take its place
+  between the last write and the switch, and flushing it commits the rename:
+  `MoveFileExW`'s write-through flag documents that promise only for a move
+  done as a copy. A directory keeps the classic rename, because POSIX
+  semantics would let it replace an empty directory.
 - **Joining takes a slice.** A variadic would absorb trailing allocator
   arguments or prevent a preceding default allocator from being omitted.
 - **Case conversion is ASCII-only.** Full Unicode mapping requires tables and

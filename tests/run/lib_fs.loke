@@ -188,6 +188,8 @@ main :: proc() {
 		fmt.println(true);
 		fmt.println(false);
 	}
+	// A path that goes through a file names nothing either, on every target.
+	fmt.println(fs.exists(in_root(file, "child")) or_else true);
 
 	// A missing file is `Not_Found`, on every entry point.
 	switch (fs.open_read(in_root(directory, "nothing.txt"))) {

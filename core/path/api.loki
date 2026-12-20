@@ -47,6 +47,15 @@ is_absolute :: proc(path: string_view) -> bool ---;
 volume :: proc(path: string_view) -> string_view ---;
 
 /*
+	Whether the path is a Windows extended-length one, which starts with
+	`\\?\` exactly: `/` does not stand in for `\` there. Windows passes such a
+	path to the filesystem as written rather than normalizing it, which is why
+	`clean` returns one unchanged. Always false on Linux, where the same bytes
+	begin an ordinary name.
+*/
+is_extended :: proc(path: string_view) -> bool ---;
+
+/*
 	The last element. A trailing separator is ignored, so `base("a/b/")` is `b`,
 	and the volume is never part of it: `base("C:a")` is `a`, while a root -- a
 	`C:\` or a `\\server\share` -- has no last element at all.

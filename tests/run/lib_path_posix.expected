@@ -18,3 +18,4 @@ a/b/c a/c ../c
 /c /a . .
 a\..\b x/c
 \\?\C:/path
+false false

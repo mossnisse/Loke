@@ -243,7 +243,8 @@ replace_atomic_text :: proc(path: string_view, text: string_view) -> Status(io.E
 metadata :: proc(path: string_view) -> Result(Metadata, io.Error) ---;
 
 /*
-	False only for a definite not-found answer. A permission failure or an I/O
+	False only for a definite not-found answer, which a path that goes through
+	a file, such as `file.txt/child`, is too. A permission failure or an I/O
 	failure is still an error, because "I could not tell" is not "it is not
 	there".
 */

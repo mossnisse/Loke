@@ -20,7 +20,54 @@ temporary_names_skip_the_target :: proc() {
 	assert(!same_ascii_folded(moved.bytes()[4:], upper.bytes()[4:]));
 }
 
-when (LOKE_OS != .Windows) {
+// standard-library "Filesystem operations": only a time outside `time.Time`
+// saturates, the first and the last nanosecond it reaches included.
+@(test)
+times_saturate_only_outside_the_range :: proc() {
+	latest: i64 = 0x7FFFFFFFFFFFFFFF;
+	earliest: i64 = -latest - 1;
+	assert(saturated_time(0).unix_nanoseconds() == 0);
+	assert(saturated_time(1000000005).unix_nanoseconds() == 1000000005);
+	assert(saturated_time(i128(latest)).unix_nanoseconds() == latest);
+	assert(saturated_time(i128(latest) - 1).unix_nanoseconds() == latest - 1);
+	assert(saturated_time(i128(latest) + 1).unix_nanoseconds() == latest);
+	assert(saturated_time(i128(latest) * 1000).unix_nanoseconds() == latest);
+	assert(saturated_time(i128(earliest)).unix_nanoseconds() == earliest);
+	assert(saturated_time(i128(earliest) + 1).unix_nanoseconds() == earliest + 1);
+	assert(saturated_time(i128(earliest) - 1).unix_nanoseconds() == earliest);
+	assert(saturated_time(i128(earliest) * 1000).unix_nanoseconds() == earliest);
+}
+
+when (LOKE_OS == .Windows) {
+
+@(private)
+written_at :: proc(ticks: u64) -> i64 {
+	written := [2]u32{u32(ticks & 0xFFFFFFFF), u32(ticks >> 32)};
+	return (modified_time(written) or_else panic("no time")).unix_nanoseconds();
+}
+
+// A `FILETIME` is 100-nanosecond ticks from 1601, low half first, and zero is
+// no time. Its whole range is wider than `time.Time`'s at both ends.
+@(test)
+file_times_count_from_1601 :: proc() {
+	latest: i64 = 0x7FFFFFFFFFFFFFFF;
+	earliest: i64 = -latest - 1;
+	switch (modified_time([2]u32{0, 0})) {
+	case .some: assert(false);
+	case .none:
+	}
+	assert(written_at(116444736000000000) == 0);
+	assert(written_at(116444736000000001) == 100);
+	assert(written_at(116444735999999999) == -100);
+	// 2001-09-09T01:46:40Z, a billion seconds from 1970.
+	assert(written_at(126444736000000000) == 1000000000000000000);
+	assert(written_at(1) == earliest);
+	assert(written_at(0x7FFFFFFFFFFFFFFF) == latest);
+	assert(written_at(0x8000000000000000) == latest);
+	assert(written_at(0xFFFFFFFFFFFFFFFF) == latest);
+}
+
+} else {
 
 @(private)
 written_at :: proc(seconds: i64, nanoseconds: u32) -> i64 {
@@ -30,12 +77,15 @@ written_at :: proc(seconds: i64, nanoseconds: u32) -> i64 {
 	return (modified_time(data) or_else panic("no time")).unix_nanoseconds();
 }
 
-// standard-library "Filesystem operations": only a time outside `time.Time`
-// saturates, including in the first and last whole seconds it reaches.
+// A `statx` time is whole seconds and the nanoseconds past them, which are
+// added before anything saturates: the last second `time.Time` reaches in part
+// keeps the nanoseconds that fit.
 @(test)
-modification_times_saturate_only_outside_the_range :: proc() {
+statx_times_add_seconds_and_nanoseconds :: proc() {
 	latest: i64 = 0x7FFFFFFFFFFFFFFF;
 	earliest: i64 = -latest - 1;
+	assert(written_at(1, 5) == 1000000005);
+	assert(written_at(-1, 5) == -999999995);
 	assert(written_at(-9223372037, 500000000) == -9223372036500000000);
 	assert(written_at(-9223372037, 145224192) == earliest);
 	assert(written_at(-9223372037, 145224191) == earliest);
@@ -43,7 +93,11 @@ modification_times_saturate_only_outside_the_range :: proc() {
 	assert(written_at(9223372036, 854775807) == latest);
 	assert(written_at(9223372036, 854775808) == latest);
 	assert(written_at(9223372036, 0) == 9223372036000000000);
-	assert(written_at(1, 5) == 1000000005);
+	data: Statx = {};
+	switch (modified_time(data)) {
+	case .some: assert(false);
+	case .none:
+	}
 }
 
 }

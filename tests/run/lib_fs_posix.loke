@@ -168,6 +168,10 @@ main :: proc() {
 	report(fs.create_directories(spelled([]string_view{file, "/after"})));
 	report(fs.create_directories(spelled([]string_view{file, "/deeper/after"})));
 	report(fs.create_directories(spelled([]string_view{file, "/../after"})));
+	// And nothing is there: `ENOTDIR` is as definite an answer as the missing
+	// parent Windows reports.
+	fmt.println(fs.exists(spelled([]string_view{file, "/after"})) or_else true);
+	fmt.println(fs.exists(spelled([]string_view{file, "/deeper/after"})) or_else true);
 
 	// A relative path is looked up from the current directory.
 	previous := os.working_directory() or_else panic("the test cannot find its directory");

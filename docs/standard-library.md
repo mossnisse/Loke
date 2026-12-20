@@ -3699,7 +3699,10 @@ Removing an existing file with `remove_directory` is `Invalid_Path`; the
 operation requires a directory and preserves the native error number.
 
 `exists` answers `.ok(false)` only for a definite not-found result; permission
-and I/O failures remain errors. `Metadata` holds `kind` (`File`, `Directory`,
+and I/O failures remain errors. A path that goes through a file, such as
+`file.txt/child`, is such a result on every target, though the failure
+`metadata` reports for it is `Not_Found` on Windows and `Invalid_Path` on
+Linux. `Metadata` holds `kind` (`File`, `Directory`,
 or `Other`), `size` in bytes, and `modified`, the last write as an
 `Option(time.Time)`: `.none` where the filesystem keeps no such time, and a
 time outside the range of `time.Time` saturating at its end. `Other` is
@@ -3747,6 +3750,7 @@ separator() -> rune
 is_separator(value: u8) -> bool
 is_absolute(path: string_view) -> bool
 volume(path: string_view) -> string_view
+is_extended(path: string_view) -> bool
 base(path: string_view) -> string_view
 directory(path: string_view) -> string_view
 extension(path: string_view) -> string_view
@@ -3772,11 +3776,13 @@ and `fs.create_directories` begins below the share.
 
 `join` and `clean` use the selected allocator for both scratch and result
 storage; budget a few times the result size when using a bounded arena.
-`join` takes a slice, as in `path.join([]string_view{a, b})`. It puts exactly
-one separator at each boundary between nonempty parts, however many either side
-supplies, and none after a bare drive volume such as `C:`. A part of separators
-alone adds no boundary of its own, and separators that end the last part are
-kept as written.
+`join` takes a slice, as in `path.join([]string_view{a, b})`, and answers the
+parts as one path, cleaned: one separator at each boundary between nonempty
+parts, however many either side supplies, none after a bare drive volume such
+as `C:`, and none at the end of a path that is not a root. A part of separators
+alone adds no boundary of its own. An extended-length path, which `clean`
+returns unchanged, still gets exactly one separator at each boundary, and
+there alone the separators that end the last part are kept as written.
 
 The result follows target-platform path rules. On Linux `/` is the only
 separator, `\` is an ordinary byte of a name, no path has a volume, and a path
@@ -3788,6 +3794,10 @@ exists yet.
 
 On Windows, `clean` returns an extended-length path unchanged because Windows
 uses it to bypass normalization. There is no automatic long-path prefixing.
+`is_extended` is the test for such a path: it starts with `\\?\` exactly, and
+`/` does not stand in for `\` there, since `//?/` begins a device path Windows
+does normalize. It is always false on Linux, where those bytes begin an
+ordinary name. `fs.create_directories` asks it before walking a path.
 
 ## `core:term`
 

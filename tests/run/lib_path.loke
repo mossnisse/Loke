@@ -10,6 +10,11 @@ main :: proc() {
 	// Both separate here, which is what a scan of a path has to ask.
 	fmt.println(path.is_separator(u8('\\')), path.is_separator(u8('/')), path.is_separator(u8(':')));
 
+	// An extended-length path starts with `\\?\` exactly: with `/` it is a device
+	// path, which Windows normalizes.
+	fmt.println(path.is_extended("\\\\?\\C:\\a"), path.is_extended("\\\\?\\"), path.is_extended("//?/C:/a"));
+	fmt.println(path.is_extended("\\\\server\\share"), path.is_extended("\\\\?"), path.is_extended(""));
+
 	fmt.println(path.is_absolute("C:\\a\\b"));
 	fmt.println(path.is_absolute("c:/a"));
 	fmt.println(path.is_absolute("\\\\server\\share\\a"));
@@ -79,8 +84,9 @@ main :: proc() {
 	fmt.println(path.join([]string_view{"\\\\?\\C:\\work", "\\\\file"}));
 	fmt.println(path.join([]string_view{"\\\\?\\C:\\work\\\\", "file"}));
 	fmt.println(path.join([]string_view{"\\\\?\\C:\\work", "\\\\", "file"}));
-	// Separators that end the last part are not a boundary and stay as written;
-	// a root first part keeps its spelling.
+	// Separators that end the last part are not a boundary and stay as written
+	// in an extended path, while `clean` drops them from an ordinary one; a root
+	// first part keeps its spelling.
 	fmt.println(path.join([]string_view{"\\\\?\\C:\\work", "dir\\"}));
 	fmt.println(path.join([]string_view{"\\\\?\\C:\\", "file"}));
 	fmt.println(path.join([]string_view{"\\", "x"}), path.join([]string_view{"C:\\", "x"}));

@@ -4,13 +4,8 @@
 	Public signatures describe portable behavior and normalized `io.Code`s; a
 	native error number reaches a caller only through `io.native_code_of`.
 */
-// standard-library "`core:fs`".
-//
-// `design.md`'s "Library types assumed by this specification" once put `open`,
-// `close`, and `Handle` in `core:os`. They live here: `core:os` is *process*
-// state, and the package that owns the argument vector should not also own file
-// handles. There is no `os.open` alias — one spelling for opening a file is the
-// point of the move.
+// standard-library "`core:fs`"; why files are here and not in `core:os` is
+// standard-library.md "Files are in `core:fs`, not `core:os`".
 //
 // Everything platform-specific in this package sits behind `when (LOKE_OS ==
 // .Windows)` in this one file, over a foreign block per platform.
@@ -129,7 +124,7 @@ impl File {
 		if (self.access == .Write) {
 			return .err(io.make_error(.Unsupported, .Read));
 		}
-		return read_handle(self.handle, destination);
+		return read_handle(self.handle, destination, AT_POSITION);
 	}
 
 	write :: proc(self: inout File, source: []u8) -> Result(int, io.Error) {
@@ -140,7 +135,7 @@ impl File {
 		if (self.access == .Read) {
 			return .err(io.make_error(.Unsupported, .Write));
 		}
-		return write_handle(self.handle, source);
+		return write_handle(self.handle, source, AT_POSITION);
 	}
 
 	seek :: proc(self: inout File, offset: i64, origin: Seek_Origin) -> Result(u64, io.Error) {
@@ -166,7 +161,7 @@ impl File {
 		if (self.access == .Write || offset > u64(MAX_FILE_SIZE)) {
 			return .err(io.make_error(.Unsupported, .Read));
 		}
-		return read_handle_at(self.handle, destination, i64(offset));
+		return read_handle(self.handle, destination, i64(offset));
 	}
 
 	/**
@@ -183,7 +178,7 @@ impl File {
 		if (self.access == .Read || self.append || offset > u64(MAX_FILE_SIZE)) {
 			return .err(io.make_error(.Unsupported, .Write));
 		}
-		return write_handle_at(self.handle, source, i64(offset));
+		return write_handle(self.handle, source, i64(offset));
 	}
 
 	/**
@@ -328,6 +323,10 @@ impl File {
 
 @(private) MAX_FILE_SIZE :: 0x7FFFFFFFFFFFFFFF;
 
+// The offset `read_handle` and `write_handle` take for "at the position". A
+// real offset is at most `MAX_FILE_SIZE`, so never negative.
+@(private) AT_POSITION :: i64(-1);
+
 /**
 	Truncating writes to the file, so a read-only open that would truncate is
 	refused rather than performed. So is `Truncate_Existing` with `append`: Windows
@@ -465,15 +464,17 @@ metadata :: proc(path: string_view) -> Result(Metadata, io.Error) {
 }
 
 /**
-	False only for a definite not-found answer. A permission failure or an I/O
+	False only for a definite not-found answer, which a path that goes through
+	a file, such as `file.txt/child`, is too. A permission failure or an I/O
 	failure is still an error, because "I could not tell" is not "it is not
 	there".
 */
+// standard-library.md "Filesystem operations".
 exists :: proc(path: string_view) -> Result(bool, io.Error) {
 	switch (metadata(path)) {
 	case .ok: return true;
 	case .err(outcome):
-		if (io.is(outcome, .Not_Found)) { return false; }
+		if (is_missing(outcome)) { return false; }
 		return .err(outcome);
 	}
 }
@@ -543,7 +544,7 @@ deepest_directory :: proc(full: string_view, floor: int, end: int) -> Result(int
 		case .err(error):
 			parent := at - 1;
 			for (; parent > floor && bytes[parent] != WALK_SEPARATOR; parent -= 1) {}
-			if (!is_missing_parent(error) || parent <= floor) { return .err(error); }
+			if (!is_missing(error) || parent <= floor) { return .err(error); }
 			at = parent;
 		}
 	}
@@ -749,6 +750,28 @@ scratch_join :: proc(parts: []string_view, operation: io.Operation) -> Result(st
 	return builder.try_finish() or_return io.from_allocator_error(operation);
 }
 
+// A failed platform call as the error the thread's last error code names.
+// `succeeded` is the call itself, evaluated before this reads the code, so
+// nothing comes between the two.
+@(private)
+check :: proc(succeeded: bool, operation: io.Operation) -> Status(io.Error) {
+	if (!succeeded) { return .err(from_last_error(operation)); }
+}
+
+// Nanoseconds from 1970 as a `time.Time`, whose `i64` carries 1677 to 2262. A
+// count outside that saturates at its end: it would not fit, and signed
+// overflow panics (design.md "Integer overflow"), which a file's metadata
+// should not be able to cause. The count arrives as an `i128`, in which no
+// time either platform records overflows on the way here.
+@(private)
+saturated_time :: proc(nanoseconds: i128) -> time.Time {
+	latest: i64 = 0x7FFFFFFFFFFFFFFF;
+	earliest: i64 = -latest - 1;
+	if (nanoseconds > i128(latest)) { return time.from_unix_nanoseconds(latest); }
+	if (nanoseconds < i128(earliest)) { return time.from_unix_nanoseconds(earliest); }
+	return time.from_unix_nanoseconds(i64(nanoseconds));
+}
+
 // ------------------------------------------------------------- the platform --
 
 when (LOKE_OS == .Windows) {
@@ -788,6 +811,8 @@ foreign import kernel32 "system:kernel32.lib";
 @(private) FILE_END_OF_FILE_INFO_CLASS :: 6;
 @(private) LOCKFILE_FAIL_IMMEDIATELY :: 0x1;
 @(private) LOCKFILE_EXCLUSIVE_LOCK :: 0x2;
+@(private) ERROR_FILE_NOT_FOUND :: 2;
+@(private) ERROR_NO_MORE_FILES :: 18;
 @(private) ERROR_LOCK_VIOLATION :: 33;
 // `FindFirstFileExW`'s `FindExInfoBasic`, which leaves out each entry's short
 // 8.3 name, its `FindExSearchNameMatch`, and the flag for a larger buffer per
@@ -941,36 +966,31 @@ open_native :: proc(path: string_view, options: Open_Options) -> Result(File, io
 
 	// Every handle can answer `File.metadata`: the write rights alone do not
 	// include reading attributes.
-	access: u32 = u32(FILE_READ_ATTRIBUTES);
-	if (options.access == .Read || options.access == .Read_Write) {
-		access |= u32(GENERIC_READ);
+	access: u32 = FILE_READ_ATTRIBUTES;
+	if (options.access != .Write) { access |= GENERIC_READ; }
+	// Append mode asks for the append right specifically: the file system then
+	// starts every write at the end, whatever the file pointer says.
+	if (options.access != .Read) { access |= FILE_APPEND_DATA if options.append else GENERIC_WRITE; }
+	disposition: u32 = OPEN_EXISTING;
+	switch (options.disposition) {
+	case .Open_Existing:
+	case .Open_Or_Create:     disposition = OPEN_ALWAYS;
+	case .Create_New:         disposition = CREATE_NEW;
+	case .Create_Or_Truncate: disposition = CREATE_ALWAYS;
+	case .Truncate_Existing:  disposition = TRUNCATE_EXISTING;
 	}
-	if (options.access == .Write || options.access == .Read_Write) {
-		// Append mode asks for the append right specifically: the file system
-		// then starts every write at the end, whatever the file pointer says.
-		access |= u32(FILE_APPEND_DATA) if options.append else u32(GENERIC_WRITE);
-	}
-	disposition: u32 = u32(OPEN_EXISTING);
-	if (options.disposition == .Open_Or_Create) { disposition = u32(OPEN_ALWAYS); }
-	else if (options.disposition == .Create_New) { disposition = u32(CREATE_NEW); }
-	else if (options.disposition == .Create_Or_Truncate) { disposition = u32(CREATE_ALWAYS); }
-	else if (options.disposition == .Truncate_Existing) { disposition = u32(TRUNCATE_EXISTING); }
 
 	handle := rt_create_file(
-		unsafe.raw_data(wide), access, u32(SHARE_ALL), nil,
-		disposition, u32(FILE_ATTRIBUTE_NORMAL), 0,
+		unsafe.raw_data(wide), access, SHARE_ALL, nil,
+		disposition, FILE_ATTRIBUTE_NORMAL, 0,
 	);
-	if (handle == INVALID_HANDLE) {
-		return .err(from_last_error(.Open));
-	}
+	check(handle != INVALID_HANDLE, .Open) or_return;
 	return File{handle, options.access, options.append, false};
 }
 
 @(private)
 close_handle :: proc(handle: Handle) -> Status(io.Error) {
-	if (rt_close_handle(handle) == 0) {
-		return .err(from_last_error(.Close));
-	}
+	return check(rt_close_handle(handle) != 0, .Close);
 }
 
 // `OVERLAPPED` on 64-bit Windows: 32 bytes. On a handle opened without
@@ -991,25 +1011,19 @@ at_offset :: proc(offset: i64) -> Overlapped {
 	return Overlapped{0, 0, u32(offset & 0xFFFFFFFF), u32(offset >> 32), 0};
 }
 
+// A transfer at the position passes no `OVERLAPPED`, and one at an offset
+// passes one that holds it.
 @(private)
-read_handle :: proc(handle: Handle, destination: []mut u8) -> Result(int, io.Error) {
-	return read_native(handle, destination, nil);
-}
-
-@(private)
-read_handle_at :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Result(int, io.Error) {
-	place := at_offset(offset);
-	return read_native(handle, destination, &mut place);
-}
-
-@(private)
-read_native :: proc(handle: Handle, destination: []mut u8, place: rawptr) -> Result(int, io.Error) {
+read_handle :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Result(int, io.Error) {
 	wanted := destination.len();
 	if (wanted > MAX_CHUNK) { wanted = MAX_CHUNK; }
+	place: Overlapped = {};
+	overlapped: rawptr = nil;
+	if (offset != AT_POSITION) { place = at_offset(offset); overlapped = &mut place; }
 	read: u32 = 0;
 	// A positional read past the end fails with ERROR_HANDLE_EOF, which is
 	// already `End_Of_Input`.
-	if (rt_read_file(handle, unsafe.raw_data(destination), u32(wanted), &mut read, place) == 0) {
+	if (rt_read_file(handle, unsafe.raw_data(destination), u32(wanted), &mut read, overlapped) == 0) {
 		error := from_last_error(.Read);
 		// A read that ends at the end of a pipe is the end of input, not a fault.
 		if (io.is(error, .Broken_Pipe)) {
@@ -1024,22 +1038,14 @@ read_native :: proc(handle: Handle, destination: []mut u8, place: rawptr) -> Res
 }
 
 @(private)
-write_handle :: proc(handle: Handle, source: []u8) -> Result(int, io.Error) {
-	return write_native(handle, source, nil);
-}
-
-@(private)
-write_handle_at :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, io.Error) {
-	place := at_offset(offset);
-	return write_native(handle, source, &mut place);
-}
-
-@(private)
-write_native :: proc(handle: Handle, source: []u8, place: rawptr) -> Result(int, io.Error) {
+write_handle :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, io.Error) {
 	wanted := source.len();
 	if (wanted > MAX_CHUNK) { wanted = MAX_CHUNK; }
+	place: Overlapped = {};
+	overlapped: rawptr = nil;
+	if (offset != AT_POSITION) { place = at_offset(offset); overlapped = &mut place; }
 	written: u32 = 0;
-	if (rt_write_file(handle, unsafe.raw_data(source), u32(wanted), &mut written, place) == 0) {
+	if (rt_write_file(handle, unsafe.raw_data(source), u32(wanted), &mut written, overlapped) == 0) {
 		return .err(from_last_error(.Write));
 	}
 	return int(written);
@@ -1049,23 +1055,18 @@ write_native :: proc(handle: Handle, source: []u8, place: rawptr) -> Result(int,
 // slice is not.
 @(private) MAX_CHUNK :: 0x3FFFFFFF;
 
+// `Seek_Origin`'s members are in the order of `FILE_BEGIN`, `FILE_CURRENT`, and
+// `FILE_END`.
 @(private)
 seek_handle :: proc(handle: Handle, offset: i64, origin: Seek_Origin) -> Result(u64, io.Error) {
-	method: u32 = 0;
-	if (origin == .Current) { method = 1; }
-	else if (origin == .End) { method = 2; }
 	position: i64 = 0;
-	if (rt_set_file_pointer(handle, offset, &mut position, method) == 0) {
-		return .err(from_last_error(.Seek));
-	}
+	check(rt_set_file_pointer(handle, offset, &mut position, u32(int(origin))) != 0, .Seek) or_return;
 	return u64(position);
 }
 
 @(private)
 flush_handle :: proc(handle: Handle) -> Status(io.Error) {
-	if (rt_flush(handle) == 0) {
-		return .err(from_last_error(.Flush));
-	}
+	return check(rt_flush(handle) != 0, .Flush);
 }
 
 // An append handle holds the append right without the write right, and setting
@@ -1077,16 +1078,12 @@ flush_handle :: proc(handle: Handle) -> Status(io.Error) {
 set_size_handle :: proc(handle: Handle, append: bool, size: i64) -> Status(io.Error) {
 	target := handle;
 	if (append) {
-		target = rt_reopen_file(handle, u32(FILE_WRITE_DATA), u32(SHARE_ALL), 0);
-		if (target == INVALID_HANDLE) {
-			return .err(from_last_error(.Set_Size));
-		}
+		target = rt_reopen_file(handle, FILE_WRITE_DATA, SHARE_ALL, 0);
+		check(target != INVALID_HANDLE, .Set_Size) or_return;
 	}
 	defer if (append) { _ = rt_close_handle(target); }
 	end := size;
-	if (rt_set_file_information(target, u32(FILE_END_OF_FILE_INFO_CLASS), &mut end, 8) == 0) {
-		return .err(from_last_error(.Set_Size));
-	}
+	return check(rt_set_file_information(target, FILE_END_OF_FILE_INFO_CLASS, &mut end, 8) != 0, .Set_Size);
 }
 
 // A Windows byte-range lock is mandatory: it refuses other handles' reads and
@@ -1098,14 +1095,14 @@ set_size_handle :: proc(handle: Handle, append: bool, size: i64) -> Status(io.Er
 @(private)
 lock_handle :: proc(handle: Handle, mode: Lock_Mode, wait: bool) -> Result(bool, io.Error) {
 	flags: u32 = 0;
-	if (mode == .Exclusive) { flags |= u32(LOCKFILE_EXCLUSIVE_LOCK); }
-	if (!wait) { flags |= u32(LOCKFILE_FAIL_IMMEDIATELY); }
+	if (mode == .Exclusive) { flags |= LOCKFILE_EXCLUSIVE_LOCK; }
+	if (!wait) { flags |= LOCKFILE_FAIL_IMMEDIATELY; }
 	// On a synchronous handle the call returns once the lock is taken or refused.
 	place := at_offset(LOCK_OFFSET);
 	if (rt_lock_file(handle, flags, 0, 1, 0, &mut place) == 0) {
-		error := from_last_error(.Lock);
-		if (!wait && io.native_code_of(error) == ERROR_LOCK_VIOLATION) { return false; }
-		return .err(error);
+		code := rt_last_error();
+		if (!wait && code == ERROR_LOCK_VIOLATION) { return false; }
+		return .err(io.from_native_code(code, .Lock));
 	}
 	return true;
 }
@@ -1113,22 +1110,14 @@ lock_handle :: proc(handle: Handle, mode: Lock_Mode, wait: bool) -> Result(bool,
 @(private)
 unlock_native :: proc(handle: Handle) -> Status(io.Error) {
 	place := at_offset(LOCK_OFFSET);
-	if (rt_unlock_file(handle, 0, 1, 0, &mut place) == 0) {
-		return .err(from_last_error(.Unlock));
-	}
+	return check(rt_unlock_file(handle, 0, 1, 0, &mut place) != 0, .Unlock);
 }
 
 @(private)
 metadata_handle :: proc(handle: Handle) -> Result(Metadata, io.Error) {
 	data: Handle_Information = {};
-	if (rt_file_information(handle, &mut data) == 0) {
-		return .err(from_last_error(.Metadata));
-	}
-	return Metadata{
-		kind_of(data.attributes),
-		(u64(data.size_high) << 32) | u64(data.size_low),
-		modified_time(data.written),
-	};
+	check(rt_file_information(handle, &mut data) != 0, .Metadata) or_return;
+	return metadata_of(data.attributes, data.size_high, data.size_low, data.written);
 }
 
 // The size alone, which is one query of the file where `metadata_handle` makes
@@ -1136,9 +1125,7 @@ metadata_handle :: proc(handle: Handle) -> Result(Metadata, io.Error) {
 @(private)
 size_handle :: proc(handle: Handle) -> Result(u64, io.Error) {
 	size: u64 = 0;
-	if (rt_file_size(handle, &mut size) == 0) {
-		return .err(from_last_error(.Metadata));
-	}
+	check(rt_file_size(handle, &mut size) != 0, .Metadata) or_return;
 	return size;
 }
 
@@ -1146,14 +1133,14 @@ size_handle :: proc(handle: Handle) -> Result(u64, io.Error) {
 metadata_native :: proc(path: string_view) -> Result(Metadata, io.Error) {
 	wide := wide_path(path, .Metadata) or_return;
 	data: File_Attribute_Data = {};
-	if (rt_file_attributes(unsafe.raw_data(wide), 0, &mut data) == 0) {
-		return .err(from_last_error(.Metadata));
-	}
-	return Metadata{
-		kind_of(data.attributes),
-		(u64(data.size_high) << 32) | u64(data.size_low),
-		modified_time(data.written),
-	};
+	check(rt_file_attributes(unsafe.raw_data(wide), 0, &mut data) != 0, .Metadata) or_return;
+	return metadata_of(data.attributes, data.size_high, data.size_low, data.written);
+}
+
+// The fields the record of a handle and the record of a name share.
+@(private)
+metadata_of :: proc(attributes: u32, size_high: u32, size_low: u32, written: [2]u32) -> Metadata {
+	return Metadata{kind_of(attributes), (u64(size_high) << 32) | u64(size_low), modified_time(written)};
 }
 
 // The directory bit alone: a junction or a directory link is a `Directory` and
@@ -1162,63 +1149,47 @@ metadata_native :: proc(path: string_view) -> Result(Metadata, io.Error) {
 // operations"). `Other` has no producer until links are supported as such.
 @(private)
 kind_of :: proc(attributes: u32) -> Kind {
-	if ((attributes & u32(FILE_ATTRIBUTE_DIRECTORY)) != 0) { return .Directory; }
+	if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) { return .Directory; }
 	return .File;
 }
 
-// A `FILETIME` counts 100-nanosecond ticks from 1601; a `time.Time` counts
-// nanoseconds from 1970, which an `i64` carries for 1677 to 2262.
-//
-// Zero is Windows for "not recorded" — a filesystem that does not keep the
-// field, or a device — and reads as no time at all. Any other time outside that
-// range saturates at its end: the nanosecond count would not fit, and signed
-// overflow panics (design.md "Integer overflow"), which a file's metadata
-// should not be able to cause.
+// A `FILETIME` counts 100-nanosecond ticks from 1601. Zero is Windows for "not
+// recorded" — a filesystem that does not keep the field, or a device — and
+// reads as no time at all. The ticks are unsigned, so a value with the top bit
+// set, past any date Windows records, saturates at the late end.
 @(private)
 modified_time :: proc(written: [2]u32) -> Option(time.Time) {
-	latest: i64 = 0x7FFFFFFFFFFFFFFF;
-	earliest: i64 = -latest - 1;
-	ticks := (i64(written[1]) << 32) | i64(written[0]);
+	ticks := (u64(written[1]) << 32) | u64(written[0]);
 	if (ticks == 0) { return .none; }
-	// The top bit set is past any date Windows records.
-	if (ticks < 0) { return time.from_unix_nanoseconds(latest); }
-	since := ticks - FILETIME_UNIX_EPOCH;
-	if (since > latest / 100) { return time.from_unix_nanoseconds(latest); }
-	if (since < earliest / 100) { return time.from_unix_nanoseconds(earliest); }
-	return time.from_unix_nanoseconds(since * 100);
+	return saturated_time((i128(ticks) - FILETIME_UNIX_EPOCH) * 100);
 }
 
 @(private)
 remove_native :: proc(path: string_view) -> Status(io.Error) {
 	wide := wide_path(path, .Remove) or_return;
-	if (rt_delete_file(unsafe.raw_data(wide)) == 0) {
-		return .err(from_last_error(.Remove));
-	}
+	return check(rt_delete_file(unsafe.raw_data(wide)) != 0, .Remove);
 }
 
-// standard-library "Filesystem operations". Renames through a handle on the
-// source so that `rename_handle` can ask for POSIX semantics, which
-// `MoveFileExW` does not. Delete access is the right a rename needs; backup
-// semantics open a directory, and the reparse-point flag opens a link rather
-// than its target. A handle with delete access alone cannot
-// be flushed, as `replace_atomic` flushes its own, and asking for write access
-// would refuse a read-only file, so the write-through flag asks for the commit,
-// as `MoveFileExW` was asked with its own. A rename to another volume is
-// refused rather than done as a copy, which keeps every rename atomic. A
-// directory, or a junction or directory link, keeps the classic rename, which
-// refuses to replace a directory as `MoveFileExW` did.
+// standard-library "Filesystem operations". The source is renamed through a
+// handle on it, the one way to ask for the POSIX semantics `rename_handle`
+// explains (comments.md "Standard-library API choices"). Delete access is the
+// right a rename needs; backup semantics open a directory, and the
+// reparse-point flag opens a link rather than its target. A handle with delete
+// access alone cannot be flushed, as `replace_atomic` flushes its own, and
+// asking for write access would refuse a read-only file, so the write-through
+// flag asks for the commit instead. A rename to another volume is refused
+// rather than done as a copy, which keeps every rename atomic. A directory, or
+// a junction or directory link, takes the classic rename, which refuses to
+// replace a directory.
 @(private)
 rename_native :: proc(old_path: string_view, new_path: string_view) -> Status(io.Error) {
 	from := wide_path(old_path, .Rename) or_return;
 	information := rename_information(new_path) or_return;
-	flags := u32(FILE_FLAG_BACKUP_SEMANTICS) | u32(FILE_FLAG_OPEN_REPARSE_POINT) | u32(FILE_FLAG_WRITE_THROUGH);
 	handle := rt_create_file(
-		unsafe.raw_data(from), u32(DELETE) | u32(FILE_READ_ATTRIBUTES), u32(SHARE_ALL), nil,
-		u32(OPEN_EXISTING), flags, 0,
+		unsafe.raw_data(from), DELETE | FILE_READ_ATTRIBUTES, SHARE_ALL, nil, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, 0,
 	);
-	if (handle == INVALID_HANDLE) {
-		return .err(from_last_error(.Rename));
-	}
+	check(handle != INVALID_HANDLE, .Rename) or_return;
 	defer { _ = rt_close_handle(handle); }
 	source := metadata_handle(handle) or_return;
 	return rename_handle(handle, information[mut :], source.kind != .Directory);
@@ -1236,8 +1207,8 @@ replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error)
 		temporary := temporary_name(path, attempt) or_return;
 		wide := wide_path(temporary, .Open) or_return;
 		handle := rt_create_file(
-			unsafe.raw_data(wide), u32(GENERIC_WRITE) | u32(DELETE), u32(SHARE_ALL), nil,
-			u32(CREATE_NEW), u32(FILE_ATTRIBUTE_NORMAL), 0,
+			unsafe.raw_data(wide), GENERIC_WRITE | DELETE, SHARE_ALL, nil,
+			CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0,
 		);
 		if (handle == INVALID_HANDLE) {
 			error := from_last_error(.Open);
@@ -1275,15 +1246,13 @@ replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error)
 @(private)
 rename_handle :: proc(handle: Handle, information: []mut u16, posix: bool) -> Status(io.Error) {
 	size := u32(information.len() * 2);
-	information[0] = u16(FILE_RENAME_FLAG_REPLACE_IF_EXISTS) | u16(FILE_RENAME_FLAG_POSIX_SEMANTICS);
-	if (posix && rt_set_file_information(handle, u32(FILE_RENAME_INFO_EX_CLASS), unsafe.raw_data(information), size) != 0) {
+	information[0] = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+	if (posix && rt_set_file_information(handle, FILE_RENAME_INFO_EX_CLASS, unsafe.raw_data(information), size) != 0) {
 		return .ok;
 	}
 	// The classic structure's `ReplaceIfExists` is a `BOOLEAN` in the same place.
 	information[0] = 1;
-	if (rt_set_file_information(handle, u32(FILE_RENAME_INFO_CLASS), unsafe.raw_data(information), size) == 0) {
-		return .err(from_last_error(.Rename));
-	}
+	return check(rt_set_file_information(handle, FILE_RENAME_INFO_CLASS, unsafe.raw_data(information), size) != 0, .Rename);
 }
 
 // `FILE_RENAME_INFO` as 64-bit Windows lays it out, in UTF-16 units: the
@@ -1307,53 +1276,53 @@ rename_information :: proc(path: string_view) -> Result([dynamic]u16, io.Error) 
 // `\` alone.
 @(private) WALK_SEPARATOR :: u8('\\');
 
-// Creating a directory under a missing parent is `Not_Found`, and so is
-// creating one under a file.
-@(private) is_missing_parent :: proc(error: io.Error) -> bool { return io.is(error, .Not_Found); }
+// Whether the error says the path names nothing: an element of it is missing,
+// or is a file the path goes on through. Windows answers `Not_Found` for both.
+@(private) is_missing :: proc(error: io.Error) -> bool { return io.is(error, .Not_Found); }
 
 // The path Windows normalizes `path` to before it looks up any element, by the
 // rules every other call applies on its own (standard-library.md "`core:fs`"),
 // or an extended-length path as written, since Windows does not normalize one.
 @(private)
 walk_path_native :: proc(path: string_view, operation: io.Operation) -> Result(string, io.Error) {
-	if (strings.starts_with(path, "\\\\?\\")) {
-		return scratch_join([]string_view{path}, operation);
+	if (lexical.is_extended(path)) {
+		return strings.try_copy(path) or_return io.from_allocator_error(operation);
 	}
 	wide := wide_path(path, operation) or_return;
-	// The same size, fill, and retry as `core:os`'s working directory: another
-	// thread can change the current directory between the two calls.
-	needed := rt_full_path_name(unsafe.raw_data(wide), 0, nil, nil);
+	// The same grow and retry as `core:os`'s working directory. A path that fits
+	// the stack buffer needs no size query; one that does not answers the size
+	// it needs, and another thread can change the current directory, and with
+	// it that size, between the calls.
+	small: [260]u16 = {};
+	heap: [dynamic]u16 = {};
+	units := small[mut :];
 	for (;;) {
-		if (needed == 0) {
+		written := rt_full_path_name(unsafe.raw_data(wide), u32(units.len()), unsafe.raw_data(units), nil);
+		if (written == 0) {
 			return .err(from_last_error(operation));
 		}
-		buffer := try_make([dynamic]u16, int(needed), int(needed), mem.default_allocator())
-			or_return io.from_allocator_error(operation);
-		written := rt_full_path_name(unsafe.raw_data(wide), needed, unsafe.raw_data(buffer), nil);
-		if (written != 0 && written < needed) {
-			switch (utf16.decode(buffer[0:int(written)], mem.default_allocator())) {
+		if (int(written) < units.len()) {
+			switch (utf16.decode(units[0:int(written)], mem.default_allocator())) {
 			case .ok(text):   return text;
 			case .err(error): return .err(from_utf16_error(error, operation));
 			}
 		}
-		needed = written;
+		heap = try_make([dynamic]u16, int(written), int(written), mem.default_allocator())
+			or_return io.from_allocator_error(operation);
+		units = heap[mut :];
 	}
 }
 
 @(private)
 create_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	wide := wide_path(path, .Create_Directory) or_return;
-	if (rt_create_directory(unsafe.raw_data(wide), nil) == 0) {
-		return .err(from_last_error(.Create_Directory));
-	}
+	return check(rt_create_directory(unsafe.raw_data(wide), nil) != 0, .Create_Directory);
 }
 
 @(private)
 remove_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	wide := wide_path(path, .Remove_Directory) or_return;
-	if (rt_remove_directory(unsafe.raw_data(wide)) == 0) {
-		return .err(from_last_error(.Remove_Directory));
-	}
+	return check(rt_remove_directory(unsafe.raw_data(wide)) != 0, .Remove_Directory);
 }
 
 // The search handle plus the record Windows fills. `pending` is the entry
@@ -1382,13 +1351,13 @@ open_search :: proc(path: string_view) -> Result(Search, io.Error) {
 		FIND_EX_SEARCH_NAME_MATCH, nil, FIND_FIRST_EX_LARGE_FETCH,
 	);
 	if (handle == INVALID_HANDLE) {
-		error := from_last_error(.Read_Directory);
 		// ERROR_FILE_NOT_FOUND is a pattern that matched nothing. Every directory
 		// but a volume root matches its own `.`, so this is an empty root, and the
 		// search without a handle yields no entries. A missing directory is
 		// ERROR_PATH_NOT_FOUND.
-		if (io.native_code_of(error) == 2) { return move(search); }
-		return .err(error);
+		code := rt_last_error();
+		if (code == ERROR_FILE_NOT_FOUND) { return move(search); }
+		return .err(io.from_native_code(code, .Read_Directory));
 	}
 	search.handle = handle;
 	search.pending = true;
@@ -1400,9 +1369,7 @@ close_search :: proc(search: inout Search) -> Status(io.Error) {
 	if (search.handle == NO_HANDLE) { return .ok; }
 	handle := search.handle;
 	search.handle = NO_HANDLE;
-	if (rt_find_close(handle) == 0) {
-		return .err(from_last_error(.Read_Directory));
-	}
+	return check(rt_find_close(handle) != 0, .Read_Directory);
 }
 
 // Steps to the next entry that is not `.` or `..`, decodes its name into
@@ -1413,15 +1380,11 @@ advance_search :: proc(
 ) -> Result(Option(Kind), io.Error) {
 	if (search.handle == NO_HANDLE) { return .ok(.none); }
 	for (;;) {
-		if (!search.pending) {
-			if (rt_find_next(search.handle, &mut search.data) == 0) {
-				error := from_last_error(.Read_Directory);
-				// ERROR_NO_MORE_FILES is the ordinary end of a directory.
-				if (io.native_code_of(error) == 18) {
-					return .ok(.none);
-				}
-				return .err(error);
-			}
+		if (!search.pending && rt_find_next(search.handle, &mut search.data) == 0) {
+			// ERROR_NO_MORE_FILES is the ordinary end of a directory.
+			code := rt_last_error();
+			if (code == ERROR_NO_MORE_FILES) { return .ok(.none); }
+			return .err(io.from_native_code(code, .Read_Directory));
 		}
 		search.pending = false;
 		// A slice, not a copy: the record is 592 bytes and the name alone is 520.
@@ -1540,7 +1503,6 @@ foreign libc {
 @(private) ENOENT :: i32(2);
 @(private) EINTR :: i32(4);
 @(private) EAGAIN :: i32(11);
-@(private) EEXIST :: i32(17);
 @(private) ENOTDIR :: i32(20);
 @(private) EINVAL :: i32(22);
 @(private) ELOOP :: i32(40);
@@ -1594,7 +1556,7 @@ Statx :: struct {
 
 // The error the last call left, as a portable code.
 @(private)
-errno_error :: proc(operation: io.Operation) -> io.Error {
+from_last_error :: proc(operation: io.Operation) -> io.Error {
 	return io.from_native_code(u32(errno()), operation);
 }
 
@@ -1625,7 +1587,7 @@ open_descriptor :: proc(path: cstring_view, flags: int, operation: io.Operation)
 	for (;;) {
 		opened := rt_open(path, i32(flags | O_CLOEXEC), NEW_FILE_MODE);
 		if (opened >= 0) { return Handle(opened) + 1; }
-		if (errno() != EINTR) { return .err(errno_error(operation)); }
+		if (errno() != EINTR) { return .err(from_last_error(operation)); }
 	}
 }
 
@@ -1655,28 +1617,13 @@ open_native :: proc(path: string_view, options: Open_Options) -> Result(File, io
 // that is not a failure.
 @(private)
 close_handle :: proc(handle: Handle) -> Status(io.Error) {
-	if (rt_close(descriptor(handle)) != 0 && errno() != EINTR) {
-		return .err(errno_error(.Close));
-	}
-}
-
-// The offset `read_native` and `write_native` take for "at the position".
-@(private) AT_POSITION :: i64(-1);
-
-@(private)
-read_handle :: proc(handle: Handle, destination: []mut u8) -> Result(int, io.Error) {
-	return read_native(handle, destination, AT_POSITION);
-}
-
-@(private)
-read_handle_at :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Result(int, io.Error) {
-	return read_native(handle, destination, offset);
+	return check(rt_close(descriptor(handle)) == 0 || errno() == EINTR, .Close);
 }
 
 // A read of no bytes is the end of the file, or of a pipe whose writers are
 // gone, and a positional one starting there reads none either.
 @(private)
-read_native :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Result(int, io.Error) {
+read_handle :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Result(int, io.Error) {
 	buffer := unsafe.raw_data(destination);
 	count := uint(destination.len());
 	for (;;) {
@@ -1684,29 +1631,19 @@ read_native :: proc(handle: Handle, destination: []mut u8, offset: i64) -> Resul
 			else rt_pread(descriptor(handle), buffer, count, offset);
 		if (read > 0) { return read; }
 		if (read == 0) { return .err(io.make_error(.End_Of_Input, .Read)); }
-		if (errno() != EINTR) { return .err(errno_error(.Read)); }
+		if (errno() != EINTR) { return .err(from_last_error(.Read)); }
 	}
 }
 
 @(private)
-write_handle :: proc(handle: Handle, source: []u8) -> Result(int, io.Error) {
-	return write_native(handle, source, AT_POSITION);
-}
-
-@(private)
-write_handle_at :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, io.Error) {
-	return write_native(handle, source, offset);
-}
-
-@(private)
-write_native :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, io.Error) {
+write_handle :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, io.Error) {
 	buffer := unsafe.raw_data(source);
 	count := uint(source.len());
 	for (;;) {
 		written := rt_write(descriptor(handle), buffer, count) if offset == AT_POSITION
 			else rt_pwrite(descriptor(handle), buffer, count, offset);
 		if (written >= 0) { return written; }
-		if (errno() != EINTR) { return .err(errno_error(.Write)); }
+		if (errno() != EINTR) { return .err(from_last_error(.Write)); }
 	}
 }
 
@@ -1715,17 +1652,13 @@ write_native :: proc(handle: Handle, source: []u8, offset: i64) -> Result(int, i
 @(private)
 seek_handle :: proc(handle: Handle, offset: i64, origin: Seek_Origin) -> Result(u64, io.Error) {
 	position := rt_lseek(descriptor(handle), offset, i32(int(origin)));
-	if (position < 0) {
-		return .err(errno_error(.Seek));
-	}
+	check(position >= 0, .Seek) or_return;
 	return u64(position);
 }
 
 @(private)
 flush_handle :: proc(handle: Handle) -> Status(io.Error) {
-	if (rt_fsync(descriptor(handle)) != 0) {
-		return .err(errno_error(.Flush));
-	}
+	return check(rt_fsync(descriptor(handle)) == 0, .Flush);
 }
 
 // An append descriptor holds the right to write, so it changes the size
@@ -1733,7 +1666,7 @@ flush_handle :: proc(handle: Handle) -> Status(io.Error) {
 @(private)
 set_size_handle :: proc(handle: Handle, append: bool, size: i64) -> Status(io.Error) {
 	for (rt_ftruncate(descriptor(handle), size) != 0) {
-		if (errno() != EINTR) { return .err(errno_error(.Set_Size)); }
+		if (errno() != EINTR) { return .err(from_last_error(.Set_Size)); }
 	}
 }
 
@@ -1742,29 +1675,25 @@ set_size_handle :: proc(handle: Handle, append: bool, size: i64) -> Status(io.Er
 // They are advisory, as the contract is.
 @(private)
 lock_handle :: proc(handle: Handle, mode: Lock_Mode, wait: bool) -> Result(bool, io.Error) {
-	operation := LOCK_EX if mode == .Exclusive else LOCK_SH;
+	operation: i32 = LOCK_EX if mode == .Exclusive else LOCK_SH;
 	if (!wait) { operation |= LOCK_NB; }
-	for (rt_flock(descriptor(handle), i32(operation)) != 0) {
+	for (rt_flock(descriptor(handle), operation) != 0) {
 		code := errno();
 		if (!wait && code == EAGAIN) { return false; }
-		if (code != EINTR) { return .err(errno_error(.Lock)); }
+		if (code != EINTR) { return .err(from_last_error(.Lock)); }
 	}
 	return true;
 }
 
 @(private)
 unlock_native :: proc(handle: Handle) -> Status(io.Error) {
-	if (rt_flock(descriptor(handle), i32(LOCK_UN)) != 0) {
-		return .err(errno_error(.Unlock));
-	}
+	return check(rt_flock(descriptor(handle), LOCK_UN) == 0, .Unlock);
 }
 
 @(private)
 metadata_handle :: proc(handle: Handle) -> Result(Metadata, io.Error) {
 	data: Statx = {};
-	if (rt_statx(descriptor(handle), "", AT_EMPTY_PATH, METADATA_FIELDS, &mut data) != 0) {
-		return .err(errno_error(.Metadata));
-	}
+	check(rt_statx(descriptor(handle), "", AT_EMPTY_PATH, METADATA_FIELDS, &mut data) == 0, .Metadata) or_return;
 	return Metadata{kind_of(data.mode), data.size, modified_time(data)};
 }
 
@@ -1786,9 +1715,7 @@ metadata_native :: proc(path: string_view) -> Result(Metadata, io.Error) {
 @(private)
 metadata_at :: proc(directory: i32, name: cstring_view, operation: io.Operation) -> Result(Metadata, io.Error) {
 	data: Statx = {};
-	if (rt_statx(directory, name, AT_SYMLINK_NOFOLLOW, METADATA_FIELDS, &mut data) != 0) {
-		return .err(errno_error(operation));
-	}
+	check(rt_statx(directory, name, AT_SYMLINK_NOFOLLOW, METADATA_FIELDS, &mut data) == 0, operation) or_return;
 	kind := kind_of(data.mode);
 	if (is_link(data)) { kind = linked_kind(directory, name, operation) or_return; }
 	return Metadata{kind, data.size, modified_time(data)};
@@ -1819,28 +1746,17 @@ kind_of :: proc(mode: u16) -> Kind {
 	return .File;
 }
 
-// Nanoseconds from 1970 in an `i64` cover 1677 to 2262; a time outside that
-// saturates at its end rather than overflowing (design.md "Integer
-// overflow"). The sum is taken in `i128`, where no timestamp overflows, so
-// only a time that does not fit saturates. A file system that keeps no such
-// time leaves the field out of the mask.
+// A file system that keeps no such time leaves the field out of the mask.
 @(private)
 modified_time :: proc(data: Statx) -> Option(time.Time) {
 	if ((data.mask & STATX_MTIME) == 0) { return .none; }
-	latest: i64 = 0x7FFFFFFFFFFFFFFF;
-	earliest: i64 = -latest - 1;
-	nanoseconds := i128(data.modified.seconds) * 1000000000 + i128(data.modified.nanoseconds);
-	if (nanoseconds > i128(latest)) { return time.from_unix_nanoseconds(latest); }
-	if (nanoseconds < i128(earliest)) { return time.from_unix_nanoseconds(earliest); }
-	return time.from_unix_nanoseconds(i64(nanoseconds));
+	return saturated_time(i128(data.modified.seconds) * 1000000000 + i128(data.modified.nanoseconds));
 }
 
 @(private)
 remove_native :: proc(path: string_view) -> Status(io.Error) {
 	encoded := c_path(path, .Remove) or_return;
-	if (rt_unlink(encoded.view()) != 0) {
-		return .err(errno_error(.Remove));
-	}
+	return check(rt_unlink(encoded.view()) == 0, .Remove);
 }
 
 // standard-library "Filesystem operations". The directories whose names
@@ -1873,13 +1789,10 @@ switch_names :: proc(from: cstring_view, to: cstring_view) -> Status(io.Error) {
 	source: Statx = {};
 	moves_directory := rt_statx(AT_FDCWD, from, AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut source) == 0
 		&& kind_of(source.mode) == .Directory;
-	if (!moves_directory) {
-		if (rt_rename(from, to) != 0) { return .err(errno_error(.Rename)); }
-		return .ok;
-	}
+	if (!moves_directory) { return check(rt_rename(from, to) == 0, .Rename); }
 	if (rt_renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0) { return .ok; }
-	if (errno() != EINVAL) { return .err(errno_error(.Rename)); }
-	if (rt_mkdir(to, NEW_DIRECTORY_MODE) != 0) { return .err(errno_error(.Rename)); }
+	if (errno() != EINVAL) { return .err(from_last_error(.Rename)); }
+	check(rt_mkdir(to, NEW_DIRECTORY_MODE) == 0, .Rename) or_return;
 	if (rt_rename(from, to) != 0) {
 		code := errno();
 		_ = rt_rmdir(to);
@@ -1900,9 +1813,7 @@ open_parent :: proc(path: string_view, operation: io.Operation) -> Result(Handle
 // directory answers `EINVAL`, and that is as far as it honors the request.
 @(private)
 flush_directory :: proc(handle: Handle, operation: io.Operation) -> Status(io.Error) {
-	if (rt_fsync(descriptor(handle)) != 0 && errno() != EINVAL) {
-		return .err(errno_error(operation));
-	}
+	return check(rt_fsync(descriptor(handle)) == 0 || errno() == EINVAL, operation);
 }
 
 // standard-library "Atomic replacement": write and flush a new file beside
@@ -1932,9 +1843,7 @@ replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error)
 		defer { _ = file.close(); }
 		io.write_all(inout file, data) or_return;
 		file.flush() or_return;
-		if (rt_rename(temporary.view(), target.view()) != 0) {
-			return .err(errno_error(.Rename));
-		}
+		check(rt_rename(temporary.view(), target.view()) == 0, .Rename) or_return;
 		renamed = true;
 		// The target now holds the new content; a failed flush withdraws only the
 		// durability promise.
@@ -1946,10 +1855,11 @@ replace_atomic_native :: proc(path: string_view, data: []u8) -> Status(io.Error)
 
 @(private) WALK_SEPARATOR :: u8('/');
 
-// Creating a directory under a missing parent is `Not_Found`, and under a
-// file `ENOTDIR`, which Windows answers as a missing parent.
+// Whether the error says the path names nothing: an element of it is missing,
+// which is `Not_Found`, or is a file the path goes on through, which is
+// `ENOTDIR` here and `Not_Found` on Windows.
 @(private)
-is_missing_parent :: proc(error: io.Error) -> bool {
+is_missing :: proc(error: io.Error) -> bool {
 	return io.is(error, .Not_Found) || io.native_code_of(error) == u32(ENOTDIR);
 }
 
@@ -1959,15 +1869,13 @@ walk_path_native :: proc(path: string_view, operation: io.Operation) -> Result(s
 	if (path.len() == 0) {
 		return .err(io.make_error(.Invalid_Path, operation));
 	}
-	return scratch_join([]string_view{path}, operation);
+	return strings.try_copy(path) or_return io.from_allocator_error(operation);
 }
 
 @(private)
 create_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	encoded := c_path(path, .Create_Directory) or_return;
-	if (rt_mkdir(encoded.view(), NEW_DIRECTORY_MODE) != 0) {
-		return .err(errno_error(.Create_Directory));
-	}
+	return check(rt_mkdir(encoded.view(), NEW_DIRECTORY_MODE) == 0, .Create_Directory);
 }
 
 // `rmdir` refuses a link (`ENOTDIR`), so one that leads to a directory is
@@ -1982,8 +1890,7 @@ remove_directory_native :: proc(path: string_view) -> Status(io.Error) {
 	// Only a link reads as a `Directory` that `rmdir` calls no directory, and
 	// `unlink` refuses a real one should it have taken the name since.
 	if (code == ENOTDIR && (metadata_at(AT_FDCWD, encoded.view(), .Remove_Directory) or_else Metadata{}).kind == .Directory) {
-		if (rt_unlink(encoded.view()) == 0) { return .ok; }
-		return .err(errno_error(.Remove_Directory));
+		return check(rt_unlink(encoded.view()) == 0, .Remove_Directory);
 	}
 	return .err(io.from_native_code(u32(code), .Remove_Directory));
 }
@@ -1998,9 +1905,7 @@ Search :: struct {
 open_search :: proc(path: string_view) -> Result(Search, io.Error) {
 	encoded := c_path(path, .Read_Directory) or_return;
 	stream := rt_opendir(encoded.view());
-	if (stream == nil) {
-		return .err(errno_error(.Read_Directory));
-	}
+	check(stream != nil, .Read_Directory) or_return;
 	return Search{stream};
 }
 
@@ -2009,9 +1914,7 @@ close_search :: proc(search: inout Search) -> Status(io.Error) {
 	if (search.stream == nil) { return .ok; }
 	stream := search.stream;
 	search.stream = nil;
-	if (rt_closedir(stream) != 0) {
-		return .err(errno_error(.Read_Directory));
-	}
+	return check(rt_closedir(stream) == 0, .Read_Directory);
 }
 
 // Steps to the next entry that is not `.` or `..`, copies its name into
@@ -2028,7 +1931,7 @@ advance_search :: proc(
 		entry := rt_readdir(search.stream);
 		if (entry == nil) {
 			if (errno() == 0) { return .ok(.none); }
-			return .err(errno_error(.Read_Directory));
+			return .err(from_last_error(.Read_Directory));
 		}
 		encoded := unsafe.cstring_view(entry[DIRENT_NAME:]);
 		bytes := entry[DIRENT_NAME:DIRENT_NAME + int(rt_strlen(encoded))];
