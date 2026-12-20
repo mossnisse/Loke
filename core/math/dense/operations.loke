@@ -73,19 +73,18 @@ product_into :: proc(out: View_Mut($T), a, b: View(T), accumulate: bool) {
 	if (fast_path(out, a, b, accumulate)) { return; }
 	o := unsafe.raw_data(out.data);
 	x := unsafe.raw_data(a.data);
-	y := unsafe.raw_data(b.data);
 	foreach (j in 0 ..< out.column_count) {
 		column := j*%out.column_stride;
 		k := 0;
 		if (!accumulate) {
-			first := conjugate_if(y[offset(0, j, b.row_stride, b.column_stride)], b.conjugated);
+			first := b.unchecked(0, j);
 			foreach (i in 0 ..< out.row_count) {
 				o[i*%out.row_stride +% column] = conjugate_if(x[i*%a.row_stride], a.conjugated)*first;
 			}
 			k = 1;
 		}
 		for (k < a.column_count) {
-			factor := conjugate_if(y[offset(k, j, b.row_stride, b.column_stride)], b.conjugated);
+			factor := b.unchecked(k, j);
 			source := k*%a.column_stride;
 			foreach (i in 0 ..< out.row_count) {
 				at := i*%out.row_stride +% column;
@@ -149,16 +148,12 @@ elementwise_into :: proc(out: View_Mut($T), a, b: View(T), which: Elementwise, n
 		return;
 	}
 	o := unsafe.raw_data(out.data);
-	x := unsafe.raw_data(a.data);
-	y := unsafe.raw_data(b.data);
 	foreach (c in 0 ..< out.column_count) {
 		foreach (r in 0 ..< out.row_count) {
-			left := conjugate_if(x[offset(r, c, a.row_stride, a.column_stride)], a.conjugated);
-			right := conjugate_if(y[offset(r, c, b.row_stride, b.column_stride)], b.conjugated);
 			at := offset(r, c, out.row_stride, out.column_stride);
 			switch (which) {
-			case .Add:      o[at] = left + right;
-			case .Subtract: o[at] = left - right;
+			case .Add:      o[at] = a.unchecked(r, c) + b.unchecked(r, c);
+			case .Subtract: o[at] = a.unchecked(r, c) - b.unchecked(r, c);
 			}
 		}
 	}
@@ -186,14 +181,22 @@ subtract :: proc(a, b: View($T), allocator: Allocator = mem.default_allocator())
 
 /// `out = a*s`, element by element. A shape mismatch panics.
 scale_into :: proc(out: View_Mut($T), a: View(T), s: T) {
-	out.copy_from(a);
-	out.scale_by(s);
+	check_same_shape(out.row_count, out.column_count, a.row_count, a.column_count, "dense.scale_into");
+	if (out.row_weight() + a.row_weight() > 0) {
+		whole := out;
+		scale_into(move(whole).transpose(), a.transpose(), s);
+		return;
+	}
+	o := unsafe.raw_data(out.data);
+	foreach (c in 0 ..< out.column_count) {
+		foreach (r in 0 ..< out.row_count) { o[offset(r, c, out.row_stride, out.column_stride)] = a.unchecked(r, c)*s; }
+	}
 }
 
 /// `a*s`, allocated from `allocator`.
 scale :: proc(a: View($T), s: T, allocator: Allocator = mem.default_allocator()) -> Matrix(T) {
-	result := Matrix(T).from_view(a, allocator);
-	result.view_mut().scale_by(s);
+	result := Matrix(T).zeros(a.row_count, a.column_count, allocator);
+	scale_into(result.view_mut(), a, s);
 	return result;
 }
 
@@ -214,18 +217,10 @@ transpose :: proc(a: View($T), allocator: Allocator = mem.default_allocator()) -
 */
 dot :: proc(x, y: View($T)) -> T {
 	check_same_shape(x.row_count, x.column_count, y.row_count, y.column_count, "dense.dot");
-	result := T(0);
-	first := true;
+	if (x.row_count == 0 || x.column_count == 0) { return T(0); }
+	result := x.unchecked(0, 0)*y.unchecked(0, 0);
 	foreach (c in 0 ..< x.column_count) {
-		foreach (r in 0 ..< x.row_count) {
-			term := x[r, c]*y[r, c];
-			if (first) {
-				result = term;
-				first = false;
-			} else {
-				result = result + term;
-			}
-		}
+		foreach (r in (1 if c == 0 else 0) ..< x.row_count) { result = result + x.unchecked(r, c)*y.unchecked(r, c); }
 	}
 	return result;
 }
@@ -244,7 +239,7 @@ equal :: proc(a, b: View($T)) -> bool {
 	if (a.row_count != b.row_count || a.column_count != b.column_count) { return false; }
 	foreach (c in 0 ..< a.column_count) {
 		foreach (r in 0 ..< a.row_count) {
-			if (!(a[r, c] == b[r, c])) { return false; }
+			if (!(a.unchecked(r, c) == b.unchecked(r, c))) { return false; }
 		}
 	}
 	return true;
@@ -264,7 +259,7 @@ approx_equal :: proc(a, b: View($T), absolute, relative: T.Real) -> bool where l
 	if (a.row_count != b.row_count || a.column_count != b.column_count) { return false; }
 	foreach (c in 0 ..< a.column_count) {
 		foreach (r in 0 ..< a.row_count) {
-			if (!close(a[r, c], b[r, c], absolute, relative)) { return false; }
+			if (!close(a.unchecked(r, c), b.unchecked(r, c), absolute, relative)) { return false; }
 		}
 	}
 	return true;
@@ -307,7 +302,7 @@ real_close :: proc(x, y, absolute, relative: $R) -> bool where linalg.Real(R) {
 norm_frobenius :: proc(a: View($T)) -> T.Real where linalg.Scalar(T) {
 	sum := Sum_Of_Squares(T.Real).init();
 	foreach (c in 0 ..< a.column_count) {
-		foreach (r in 0 ..< a.row_count) { sum.add_parts(a[r, c]); }
+		foreach (r in 0 ..< a.row_count) { sum.add_parts(a.unchecked(r, c)); }
 	}
 	return sum.root();
 }
@@ -382,11 +377,38 @@ norm_infinity :: proc(a: View($T)) -> T.Real where linalg.Scalar(T) {
 	return largest_line_sum(a.transpose());
 }
 
-// A conjugate has its element's modulus, so an adjoint's flag changes nothing here.
+// The columns `largest_line_sum` sums side by side where they lie across the
+// storage, 2 KB of `f64` sums.
+@(private) LINES :: 256;
+
+// The largest sum of moduli down a column of `a`, or the first sum that is
+// NaN. Where the rows are the contiguous runs, as in a transpose, `LINES`
+// columns are summed side by side, a row at a time, so the walk is along the
+// storage and each sum still takes its terms in row order. A conjugate has
+// its element's modulus, so an adjoint's flag changes nothing here.
 @(private)
 largest_line_sum :: proc(a: View($T)) -> T.Real where linalg.Scalar(T) {
 	best := T.Real(0);
 	x := unsafe.raw_data(a.data);
+	if (a.column_stride < a.row_stride) {
+		// Not zeroed: each block of columns sets its sums before it adds to them.
+		sums: [LINES]T.Real = ---;
+		c0 := 0;
+		for (c0 < a.column_count) {
+			count := LINES if c0 + LINES < a.column_count else a.column_count - c0;
+			foreach (i in 0 ..< count) { sums[i] = T.Real(0); }
+			foreach (r in 0 ..< a.row_count) {
+				row := offset(r, c0, a.row_stride, a.column_stride);
+				foreach (i in 0 ..< count) { sums[i] = sums[i] + modulus(x[row +% i*%a.column_stride]); }
+			}
+			foreach (i in 0 ..< count) {
+				if (!(sums[i] == sums[i])) { return sums[i]; }
+				if (best < sums[i]) { best = sums[i]; }
+			}
+			c0 += count;
+		}
+		return best;
+	}
 	foreach (c in 0 ..< a.column_count) {
 		sum := T.Real(0);
 		foreach (r in 0 ..< a.row_count) { sum = sum + modulus(x[offset(r, c, a.row_stride, a.column_stride)]); }

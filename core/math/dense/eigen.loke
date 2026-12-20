@@ -80,10 +80,10 @@ symmetric_eigen :: proc(a: View($T), allocator: Allocator = mem.default_allocato
 	}
 	scale := matrix_scale(largest);
 	if (!(scale == T.Real(1))) { work.view_mut().scale_by(T(scale)); }
-	values := zeros_of(T.Real, n, allocator);
-	off_diagonal := zeros_of(T.Real, n, allocator);
-	scales := zeros_of(T, n, allocator);
-	scratch := zeros_of(T, n, allocator);
+	values := storage(T.Real, n, T.Real(0), allocator);
+	off_diagonal := storage(T.Real, n, T.Real(0), allocator);
+	scales := storage(T, n, T(0), allocator);
+	scratch := storage(T, n, T(0), allocator);
 	tridiagonalize(work.view_mut(), values[mut :], off_diagonal[mut :], scales[mut :], scratch[mut :]);
 
 	// Q = H_0 H_1 ... H_{n-3}, applied to the identity from the last
@@ -113,13 +113,7 @@ symmetric_eigen :: proc(a: View($T), allocator: Allocator = mem.default_allocato
 			swap_columns(vectors.view_mut(), i, smallest);
 		}
 	}
-	foreach (i in 0 ..< n) {
-		lead := leading_unit(vectors.view(), i);
-		apply_unit(vectors.view_mut(), i, lead.unit);
-		when (T != T.Real) {
-			if (lead.unit != T(1)) { vectors[lead.row, i] = T(lead.size); }
-		}
-	}
+	foreach (i in 0 ..< n) { sign_column(vectors.view_mut(), i); }
 	return .ok(Symmetric_Eigen(T){move(values), move(vectors)});
 }
 
@@ -291,34 +285,37 @@ negate_column :: proc(x: View_Mut($T), c: int) where linalg.Scalar(T) {
 	}
 }
 
-// The first component of largest modulus in a column, its row and modulus,
-// and the unit that makes it real and positive: -1 or 1 for a real `T`, and
-// `conj(z) / |z|` for a complex one, or 1 for a zero column.
+// Multiplies column `c` of `x` by the unit that makes its first component of
+// largest modulus real and positive, and returns the unit: -1 or 1 for a real
+// `T`, and `conj(z) / |z|` for a complex one, whose component `z` is then
+// stored as exactly `|z|`, or 1 for a zero column.
 @(private)
-Leading :: struct($T: type, $R: type) { unit: T, row: int, size: R }
-
-@(private)
-leading_unit :: proc(x: View($T), c: int) -> Leading(T, T.Real) where linalg.Scalar(T) {
-	if (x.row_count == 0) { return {T(1), 0, T.Real(0)}; }
-	best := x[0, c];
-	row := 0;
-	largest := modulus(best);
+sign_column :: proc(x: View_Mut($T), c: int) -> T where linalg.Scalar(T) {
+	if (x.row_count == 0) { return T(1); }
+	p := unsafe.raw_data(x.data);
+	lead := offset(0, c, x.row_stride, x.column_stride);
+	largest := modulus(p[lead]);
 	foreach (i in 1 ..< x.row_count) {
-		candidate := modulus(x[i, c]);
+		at := offset(i, c, x.row_stride, x.column_stride);
+		candidate := modulus(p[at]);
 		if (largest < candidate) {
-			best = x[i, c];
-			row = i;
+			lead = at;
 			largest = candidate;
 		}
 	}
 	when (T == T.Real) {
-		return {real_sign(best), row, largest};
+		unit := real_sign(p[lead]);
+		apply_unit(x, c, unit);
+		return unit;
 	} else {
-		return {unphase(best) if T.Real(0) < largest else T(1), row, largest};
+		unit := unphase(p[lead]) if T.Real(0) < largest else T(1);
+		apply_unit(x, c, unit);
+		if (unit != T(1)) { p[lead] = T(largest); }
+		return unit;
 	}
 }
 
-// Column `c` times the unit `leading_unit` gave: nothing for 1, a negation
+// Column `c` times the unit `sign_column` chose: nothing for 1, a negation
 // for -1.
 @(private)
 apply_unit :: proc(x: View_Mut($T), c: int, unit: T) where linalg.Scalar(T) {

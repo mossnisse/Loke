@@ -67,3 +67,10 @@ ok norm_frobenius of 3 and 4 times a large scale
 ok an infinity gives infinity
 ok a NaN gives NaN
 5.64059629211418 5.6405964
+ok norm_infinity sums each of many rows in column order
+ok as norm_one of the transpose and of a copy of it do
+ok and a NaN in the last row gives NaN
+ok dot goes down the columns of a transposed view
+ok filled keeps a negative zero
+ok and dot starts from its first product
+ok scale_into stores each element times the scale

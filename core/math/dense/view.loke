@@ -21,7 +21,7 @@ View :: struct($T: type) where Numeric(T) {
 	@(private) column_count:  int,
 	@(private) row_stride:    int,
 	@(private) column_stride: int,
-	@(private) conjugated:    bool,   // only ever set for a complex T
+	@(private) conjugated:    bool,   // read only for a complex T
 }
 
 /**
@@ -70,7 +70,8 @@ offset :: proc(row, column, row_stride, column_stride: int) -> int {
 }
 
 // An element as a view reads it: conjugated in an adjoint. Only a complex
-// `T` is ever conjugated, so for any other the test folds away.
+// `T` is ever conjugated, so for any other the flag is not read and the test
+// folds away.
 @(private)
 conjugate_if :: proc(value: $T, conjugated: bool) -> T where Numeric(T) {
 	when (linalg.Scalar(T)) {
@@ -99,17 +100,6 @@ scalar_conjugate_if :: proc(value: $T, conjugated: bool) -> T where linalg.Scala
 stride_weight :: proc(row_stride, column_stride: int) -> int {
 	if (column_stride < row_stride) { return 1; }
 	return -1 if row_stride < column_stride else 0;
-}
-
-// The flag an adjoint gets: `conjugated`, except for a real `T`, whose
-// adjoint is its transpose.
-@(private)
-conjugated_unless_real :: proc($T: type, conjugated: bool) -> bool where linalg.Scalar(T) {
-	when (T == T.Real) {
-		return false;
-	} else {
-		return conjugated;
-	}
 }
 
 impl View($T) {
@@ -145,6 +135,11 @@ impl View($T) {
 		return conjugate_if(self.data[row*self.row_stride + column*self.column_stride], self.conjugated);
 	}
 
+	// `get` without its checks, for a loop whose bounds are the view's own.
+	@(private) unchecked :: proc(self, row, column: int) -> T {
+		return conjugate_if(unsafe.raw_data(self.data)[offset(row, column, self.row_stride, self.column_stride)], self.conjugated);
+	}
+
 	/// The `rows x columns` block whose first element is `(row, column)`.
 	block :: proc(self, row, column, rows, columns: int) -> View(T) {
 		check_block(row, column, rows, columns, self.row_count, self.column_count);
@@ -164,7 +159,7 @@ impl View($T) {
 		transpose.
 	*/
 	adjoint :: proc(self) -> View(T) where linalg.Scalar(T) {
-		return {self.data, self.column_count, self.row_count, self.column_stride, self.row_stride, conjugated_unless_real(T, !self.conjugated)};
+		return {self.data, self.column_count, self.row_count, self.column_stride, self.row_stride, !self.conjugated};
 	}
 
 	/// Row `r` as a `1 x columns` view.
@@ -319,6 +314,14 @@ impl View_Mut($T) {
 		}
 	}
 
+	// Makes this view the identity: ones on its diagonal and `T(0)` elsewhere.
+	@(private) set_identity :: proc(self) {
+		self.fill(T(0));
+		out := unsafe.raw_data(self.data);
+		count := self.row_count if self.row_count < self.column_count else self.column_count;
+		foreach (i in 0 ..< count) { out[offset(i, i, self.row_stride, self.column_stride)] = T(1); }
+	}
+
 	/// Copies `source`, which must have this view's shape.
 	copy_from :: proc(self, source: View(T)) {
 		check_same_shape(self.row_count, self.column_count, source.row_count, source.column_count, "dense.View_Mut.copy_from");
@@ -328,11 +331,8 @@ impl View_Mut($T) {
 			return;
 		}
 		out := unsafe.raw_data(self.data);
-		x := unsafe.raw_data(source.data);
 		foreach (c in 0 ..< self.column_count) {
-			foreach (r in 0 ..< self.row_count) {
-				out[offset(r, c, self.row_stride, self.column_stride)] = conjugate_if(x[offset(r, c, source.row_stride, source.column_stride)], source.conjugated);
-			}
+			foreach (r in 0 ..< self.row_count) { out[offset(r, c, self.row_stride, self.column_stride)] = source.unchecked(r, c); }
 		}
 	}
 
@@ -361,11 +361,10 @@ impl View_Mut($T) {
 			return;
 		}
 		out := unsafe.raw_data(self.data);
-		x := unsafe.raw_data(a.data);
 		foreach (c in 0 ..< self.column_count) {
 			foreach (r in 0 ..< self.row_count) {
 				at := offset(r, c, self.row_stride, self.column_stride);
-				out[at] = out[at] + s*conjugate_if(x[offset(r, c, a.row_stride, a.column_stride)], a.conjugated);
+				out[at] = out[at] + s*a.unchecked(r, c);
 			}
 		}
 	}

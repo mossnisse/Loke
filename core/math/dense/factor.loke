@@ -40,22 +40,14 @@ Lu :: struct($T: type) where linalg.Scalar(T) {
 lu_in_place :: proc(a: View_Mut($T), pivots: []mut int, pool: Option(^thread.Pool) = .none) -> Status(Error) where linalg.Scalar(T) {
 	n := a.row_count;
 	assert(a.column_count == n && pivots.len() == n, "dense.lu_in_place needs a square matrix and one pivot per row");
-	m := unsafe.raw_data(a.data);
-	rs := a.row_stride;
-	cs := a.column_stride;
 	switch (blocked_lu(a, pivots, pool)) {
 	case .Done:
 	case .Singular:
 		return .err(.Singular);
 	case .Not_Run:
-		if (!eliminate(m, rs, cs, n, 0, n, 0, n, pivots)) { return .err(.Singular); }
+		if (!eliminate(unsafe.raw_data(a.data), a.row_stride, a.column_stride, n, 0, n, 0, n, pivots)) { return .err(.Singular); }
 	}
-	foreach (c in 0 ..< n) {
-		foreach (r in 0 ..< n) {
-			if (!finite(m[offset(r, c, rs, cs)])) { return .err(.Singular); }
-		}
-	}
-	return .ok;
+	return .ok if view_finite(a.as_view()) else .err(.Singular);
 }
 
 // Steps `k0 ..< k1` of `lu_in_place`'s elimination on the `n x n` storage
@@ -128,15 +120,8 @@ blocked_lu :: proc(a: View_Mut($T), pivots: []mut int, pool: Option(^thread.Pool
 	for (k0 < n) {
 		k1 := k0 + LU_PANEL if k0 + LU_PANEL < n else n;
 		if (!eliminate(m, 1, cs, n, k0, k1, k0, k1, pivots)) { return .Singular; }
-		// The swaps left of the panel, column by column so that each column
-		// is read once.
-		foreach (c in 0 ..< k0) {
-			column := c*%cs;
-			foreach (k in k0 ..< k1) {
-				p := pivots[k];
-				if (p != k) { swap_elements(m, k +% column, p +% column); }
-			}
-		}
+		// The swaps left of the panel.
+		swap_rows(m, 1, cs, k0, pivots[k0:k1], k0, false);
 		if (k1 < n) {
 			left, right := whole.split_columns(k1);
 			panel := left.as_view().block(k0, k0, n - k0, k1 - k0);
@@ -164,13 +149,9 @@ update_columns :: proc(right: View_Mut($T), panel: View(T), swaps: []int, k0: in
 	n := right.row_count;
 	w := panel.column_count;
 	k1 := k0 + w;
+	swap_rows(m, 1, cs, right.column_count, swaps, k0, false);
 	foreach (c in 0 ..< right.column_count) {
-		column := c*%cs;
-		top := k0 +% column;
-		foreach (t in 0 ..< w) {
-			p := swaps[t];
-			if (p != k0 +% t) { swap_elements(m, top +% t, p +% column); }
-		}
+		top := k0 +% c*%cs;
 		foreach (t in 0 ..< w) {
 			factor := m[top +% t];
 			source := t*%lc;
@@ -201,11 +182,24 @@ parallel_update :: proc(right: View_Mut($T), panel: View(T), swaps: []int, k0: i
 	}
 }
 
+// The row swaps of a pivoted elimination on `columns` columns of the storage
+// `m` with strides `rs` and `cs`: row `base + t` with row `swaps[t]` for each
+// `t` in turn, or from the last to the first when `reversed`, which undoes
+// them. Column by column, so that each column is read once.
 @(private)
-swap_elements :: proc(m: [^]$T, i, j: int) {
-	held := m[i];
-	m[i] = m[j];
-	m[j] = held;
+swap_rows :: proc(m: [^]$T, rs, cs, columns: int, swaps: []int, base: int, reversed: bool) {
+	count := swaps.len();
+	foreach (c in 0 ..< columns) {
+		column := c*%cs;
+		foreach (i in 0 ..< count) {
+			t := count - 1 - i if reversed else i;
+			first := (base + t)*%rs +% column;
+			second := swaps[t]*%rs +% column;
+			held := m[first];
+			m[first] = m[second];
+			m[second] = held;
+		}
+	}
 }
 
 /// The LU factors of the square `a`, allocated from `allocator`, or `.Singular` as `lu_in_place` decides it, with its use of a `pool`.
@@ -231,7 +225,7 @@ scaled_norm_one :: proc(a: View($T), scale: T.Real) -> T.Real where linalg.Scala
 	best := T.Real(0);
 	foreach (c in 0 ..< a.column_count) {
 		sum := T.Real(0);
-		foreach (r in 0 ..< a.row_count) { sum = sum + modulus(times_real(scale, a[r, c])); }
+		foreach (r in 0 ..< a.row_count) { sum = sum + modulus(times_real(scale, a.unchecked(r, c))); }
 		if (best < sum) { best = sum; }
 	}
 	return best;
@@ -257,17 +251,8 @@ impl Lu($T) {
 	solve_into :: proc(self, b: View_Mut(T)) {
 		n := self.packed.row_count;
 		assert(b.row_count == n, "dense.Lu.solve_into: shapes do not agree");
+		swap_rows(unsafe.raw_data(b.data), b.row_stride, b.column_stride, b.column_count, self.swaps[:], 0, false);
 		x := b;
-		foreach (k in 0 ..< n) {
-			p := self.swaps[k];
-			if (p != k) {
-				foreach (j in 0 ..< b.column_count) {
-					held := x[k, j];
-					x[k, j] = x[p, j];
-					x[p, j] = held;
-				}
-			}
-		}
 		f := self.packed.view();
 		solved := blocked_solve(f, x);
 		rest := x.block(0, solved, n, b.column_count - solved);
@@ -307,8 +292,8 @@ impl Lu($T) {
 		with Higham's refinements (at most five iterations, then an
 		alternating-sign test vector), which is a lower bound and rarely low
 		by more than a factor of 3; for a complex `T` as `zgecon` does, the
-		signs being the units `x / |x|`. 1 for a 0 x 0 matrix. Its scratch
-		vector is allocated from `allocator`.
+		signs being the units `x / |x|`. 1 for a 0 x 0 matrix. Its two
+		scratch vectors are allocated from `allocator`.
 
 		Each vector the estimator solves for is multiplied by `sigma`, the
 		largest power of two not above `|A|_1` but at least the smallest
@@ -348,12 +333,7 @@ impl Lu($T) {
 		if (n == 1) { return modulus(x[0, 0]); }
 		estimate := absolute_sum(x.view());
 		signs := Matrix(T).zeros(n, 1, allocator);
-		foreach (i in 0 ..< n) {
-			signs[i, 0] = sign_of(x[i, 0]);
-			x[i, 0] = times_real(sigma, signs[i, 0]);
-		}
-		self.solve_adjoint_into(x.view_mut());
-		j := largest_index(x.view());
+		j := self.adjoint_step(inout x, inout signs, sigma);
 		iteration := 2;
 		for (;;) {
 			x.view_mut().fill(T(0));
@@ -369,13 +349,8 @@ impl Lu($T) {
 				}
 			}
 			if (repeated || !(previous < estimate)) { break; }
-			foreach (i in 0 ..< n) {
-				signs[i, 0] = sign_of(x[i, 0]);
-				x[i, 0] = times_real(sigma, signs[i, 0]);
-			}
-			self.solve_adjoint_into(x.view_mut());
 			last := j;
-			j = largest_index(x.view());
+			j = self.adjoint_step(inout x, inout signs, sigma);
 			if (modulus(x[last, 0]) == modulus(x[j, 0]) || iteration >= 5) { break; }
 			iteration += 1;
 		}
@@ -390,24 +365,25 @@ impl Lu($T) {
 		return estimate;
 	}
 
+	// The estimator's step from a solution `x`: its signs are kept in `signs`,
+	// `x` becomes the solution `z` of `A^H z = sigma signs`, and the index of
+	// `z`'s first largest element is returned.
+	@(private) adjoint_step :: proc(self, x, signs: inout Matrix(T), sigma: T.Real) -> int {
+		foreach (i in 0 ..< x.row_count) {
+			signs[i, 0] = sign_of(x[i, 0]);
+			x[i, 0] = times_real(sigma, signs[i, 0]);
+		}
+		self.solve_adjoint_into(x.view_mut());
+		return largest_index(x.view());
+	}
+
 	// Overwrites `b` with the solution of `A^H x = b`: with `A = P^T L U`,
 	// `U^H y = b`, then `L^H z = y`, then the row swaps undone in reverse.
 	@(private) solve_adjoint_into :: proc(self, b: View_Mut(T)) {
-		n := self.packed.row_count;
-		x := b;
 		f := self.packed.view().adjoint();
-		lower_solve(f, x, false);
-		upper_solve(f, x, true);
-		for (k := n - 1; k >= 0; k -= 1) {
-			p := self.swaps[k];
-			if (p != k) {
-				foreach (j in 0 ..< b.column_count) {
-					held := x[k, j];
-					x[k, j] = x[p, j];
-					x[p, j] = held;
-				}
-			}
-		}
+		lower_solve(f, b, false);
+		upper_solve(f, b, true);
+		swap_rows(unsafe.raw_data(b.data), b.row_stride, b.column_stride, b.column_count, self.swaps[:], 0, true);
 	}
 }
 
@@ -458,29 +434,6 @@ blocked_solve :: proc(f: View($T), b: View_Mut(T)) -> int where linalg.Scalar(T)
 		return count;
 	}
 	return 0;
-}
-
-// -1 or 1 for a real `T`, and for a complex one the unit `z / |z|`, or 1
-// for zero.
-@(private)
-sign_of :: proc(value: $T) -> T where linalg.Scalar(T) {
-	when (T == T.Real) {
-		return real_sign(value);
-	} else {
-		size := modulus(value);
-		return value/T(size) if T.Real(0) < size else T(1);
-	}
-}
-
-@(private)
-real_sign :: proc(value: $R) -> R where linalg.Real(R) {
-	return -R(1) if value < R(0) else R(1);
-}
-
-// `T(x)` through `T.Real`, which is `T(x)` itself for a real `T`.
-@(private)
-from_f64 :: proc($T: type, x: f64) -> T where linalg.Scalar(T) {
-	return T(T.Real(x));
 }
 
 @(private)

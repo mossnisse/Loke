@@ -78,6 +78,49 @@ unphase :: proc(z: $T) -> T where linalg.Scalar(T) {
 	return conj(z)/T(modulus(z));
 }
 
+// -1 or 1 for a real `T`, and for a complex one the unit `z / |z|`, or 1
+// for zero.
+@(private)
+sign_of :: proc(value: $T) -> T where linalg.Scalar(T) {
+	when (T == T.Real) {
+		return real_sign(value);
+	} else {
+		size := modulus(value);
+		return value/T(size) if T.Real(0) < size else T(1);
+	}
+}
+
+@(private)
+real_sign :: proc(value: $R) -> R where linalg.Real(R) {
+	return -R(1) if value < R(0) else R(1);
+}
+
+// `T(x)` through `T.Real`, which is `T(x)` itself for a real `T`.
+@(private)
+from_f64 :: proc($T: type, x: f64) -> T where linalg.Scalar(T) {
+	return T(T.Real(x));
+}
+
+// `sqrt(a^2 + b^2)` without overflow or underflow in the squares:
+// `x*sqrt(1 + (y/x)^2)` for `x` the larger magnitude. `math.hypot` is not the
+// same bits everywhere.
+@(private)
+hypot :: proc(a, b: $T) -> T where linalg.Real(T) {
+	x := a.abs();
+	y := b.abs();
+	if (x < y) {
+		held := x;
+		x = y;
+		y = held;
+	}
+	if (x == T(0)) { return T(0); }
+	ratio := y/x;
+	return x*(T(1) + ratio*ratio).sqrt();
+}
+
+@(private)
+larger_of :: proc(a, b: $T) -> T where linalg.Real(T) { return b if a < b else a; }
+
 // The larger magnitude of `z`'s two parts: `|z|` for a real `T`.
 @(private)
 part_magnitude :: proc(z: $T) -> T.Real where linalg.Scalar(T) {
@@ -152,7 +195,7 @@ at_most :: proc(a, b: $R) -> bool where linalg.Real(R) {
 view_finite :: proc(x: View($T)) -> bool where linalg.Scalar(T) {
 	foreach (c in 0 ..< x.column_count) {
 		foreach (r in 0 ..< x.row_count) {
-			if (!finite(x[r, c])) { return false; }
+			if (!finite(x.unchecked(r, c))) { return false; }
 		}
 	}
 	return true;
@@ -165,12 +208,4 @@ reals_finite :: proc(x: []$R) -> bool where linalg.Real(R) {
 		if (!x[i].is_finite()) { return false; }
 	}
 	return true;
-}
-
-// `n` zeros, allocated from `allocator`.
-@(private)
-zeros_of :: proc($T: type, n: int, allocator: Allocator) -> [dynamic]T where Numeric(T) {
-	result := make([dynamic]T, 0, n, allocator);
-	foreach (_ in 0 ..< n) { result.append(T(0)); }
-	return result;
 }

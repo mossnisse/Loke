@@ -4923,7 +4923,9 @@ from the elements at its own place, `fill`, `copy_from`, `scale_by`,
 `add_scaled`, `add`, `subtract`, and `scale`, goes along rows where most of
 its views are row-major, and a triangular solve goes along the rows of a
 large triangle read through a transpose or an adjoint, so neither walks
-across the storage, and neither changes a bit. `multiply`, `multiply_into`,
+across the storage, and neither changes a bit. `norm_one` and `norm_infinity`
+take the sums that lie across the storage 256 at a time, side by side, each
+in its own order. `multiply`, `multiply_into`,
 `multiply_add_into`, `lu`, `lu_in_place`, `cholesky`, and `cholesky_in_place`
 take an optional `pool: Option(^thread.Pool)` ([Pools](#pools)): with one,
 blocks of the output are computed as tasks on its workers, each element in

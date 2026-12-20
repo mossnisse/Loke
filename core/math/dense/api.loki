@@ -250,8 +250,8 @@ impl Lu($T) {
 		with Higham's refinements (at most five iterations, then an
 		alternating-sign test vector), which is a lower bound and rarely low
 		by more than a factor of 3; for a complex `T` as `zgecon` does, the
-		signs being the units `x / |x|`. 1 for a 0 x 0 matrix. Its scratch
-		vector is allocated from `allocator`.
+		signs being the units `x / |x|`. 1 for a 0 x 0 matrix. Its two
+		scratch vectors are allocated from `allocator`.
 
 		Each vector the estimator solves for is multiplied by `sigma`, the
 		largest power of two not above `|A|_1` but at least the smallest

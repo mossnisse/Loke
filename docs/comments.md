@@ -5206,7 +5206,12 @@ boundaries and API shapes follow a few common choices:
   Recording a sweep's rotations and applying them to the vectors in blocks
   kept the bits and was 45 % slower, since applied at once, each rotation's
   update overlaps the serial computation of the next, so the eigensolver and
-  the SVD apply them one at a time.
+  the SVD apply them one at a time. Which loop is outside is free where each
+  element keeps its own sequence, so a sum along a row of the storage is kept
+  for every row at once and the walk goes down the columns: the row
+  reflectors of a 1024 x 512 bidiagonalization took 140 ms that way against
+  360 ms four rows at a time, and `norm_infinity` of a 4096 x 4096 matrix 19
+  ms against 180.
 - **The dense iterations pool their limit.** `symmetric_eigen` and `svd` allow
   `30 n` sweeps for the whole matrix rather than 30 for each value, as
   `dsvdc` and `imtql2` have it. In a 200 x 200 column-graded matrix the shift,

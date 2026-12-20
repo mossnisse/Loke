@@ -4,7 +4,7 @@
 // through a temporary and a named view, products against `linalg.Matrix` bit
 // for bit, exact integer results, the element-wise operations written through
 // row-major views against column-major ones, the norms at the edges of the
-// range, and formatting.
+// range, the order of the reductions, and formatting.
 package main;
 
 import "core:fmt";
@@ -367,6 +367,53 @@ norms :: proc() {
 	fmt.println(dense.norm_frobenius(sample(f64, 7, 5, 4).view()), dense.norm_frobenius(sample(f32, 7, 5, 4).view()));
 }
 
+// The reductions and `scale_into` read their views without a check for each
+// element, in the documented order whatever the layout, and a matrix of zeros
+// is not stored over where one of -0 is.
+orders :: proc() {
+	// More rows than the 256 row sums `norm_infinity` takes side by side.
+	ROWS :: 300;
+	COLUMNS :: 5;
+	a := sample(f64, ROWS, COLUMNS, 5);
+	largest := 0.0;
+	foreach (r in 0 ..< ROWS) {
+		sum := 0.0;
+		foreach (c in 0 ..< COLUMNS) { sum = sum + math.abs(a[r, c]); }
+		if (largest < sum) { largest = sum; }
+	}
+	check("norm_infinity sums each of many rows in column order", dense.norm_infinity(a.view()) == largest);
+	check("as norm_one of the transpose and of a copy of it do", dense.norm_one(a.view().transpose()) == largest
+		&& dense.norm_one(copied(a.view().transpose()).view()) == largest);
+	a[ROWS - 1, 1] = math.F64_NAN;
+	last := dense.norm_infinity(a.view());
+	check("and a NaN in the last row gives NaN", last != last);
+
+	b := sample(f64, 4, 6, 6);
+	wide := sample(f64, 6, 4, 7);
+	sum := b[0, 0]*wide[0, 0];
+	foreach (c in 0 ..< 6) {
+		foreach (r in 0 ..< 4) {
+			if (r + c > 0) { sum = sum + b[r, c]*wide[c, r]; }
+		}
+	}
+	check("dot goes down the columns of a transposed view", dense.dot(b.view(), wide.view().transpose()) == sum);
+	negative := dense.Matrix(f64).filled(1, 2, -0.0);
+	one := dense.Matrix(f64).filled(1, 2, 1.0);
+	check("filled keeps a negative zero", math.sign_bit(negative[0, 0]) && math.sign_bit(negative[0, 1]));
+	check("and dot starts from its first product", math.sign_bit(dense.dot(negative.view(), one.view())));
+
+	scaled := dense.Matrix(f64).filled(4, 6, -99.0);
+	dense.scale_into(scaled.view_mut(), wide.view().transpose(), 1.0/7.0);
+	exact := true;
+	foreach (c in 0 ..< 6) {
+		foreach (r in 0 ..< 4) {
+			if (scaled[r, c] != wide[c, r]*(1.0/7.0)) { exact = false; }
+		}
+	}
+	check("scale_into stores each element times the scale", exact
+		&& dense.equal(dense.scale(wide.view().transpose(), 1.0/7.0).view(), scaled.view()));
+}
+
 main :: proc() {
 	construction();
 	views();
@@ -375,4 +422,5 @@ main :: proc() {
 	elementwise();
 	layouts();
 	norms();
+	orders();
 }

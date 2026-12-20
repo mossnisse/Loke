@@ -80,11 +80,8 @@ qr_in_place :: proc(a: View_Mut($T), tau: []mut T) -> Status(Error) where linalg
 	}
 	foreach (c in 0 ..< n) {
 		if (p[offset(c, c, rs, cs)] == T(0)) { return .err(.Singular); }
-		foreach (r in 0 ..< m) {
-			if (!finite(p[offset(r, c, rs, cs)])) { return .err(.Singular); }
-		}
 	}
-	return .ok;
+	return .ok if view_finite(a.as_view()) else .err(.Singular);
 }
 
 // LAPACK's `larfg` on rows `head ..< end` of `column` in the storage `p`
@@ -232,28 +229,11 @@ reflect_columns :: proc(p: [^]$T, rs, cs, head, column, end: int, scale: T, firs
 	reflect_raw(p[column*%cs:], rs, false, p, rs, cs, head, end, scale, first, last);
 }
 
-// `sqrt(a^2 + b^2)` without overflow or underflow in the squares:
-// `x*sqrt(1 + (y/x)^2)` for `x` the larger magnitude.
-@(private)
-hypot :: proc(a, b: $T) -> T where linalg.Real(T) {
-	x := a.abs();
-	y := b.abs();
-	if (x < y) {
-		held := x;
-		x = y;
-		y = held;
-	}
-	if (x == T(0)) { return T(0); }
-	ratio := y/x;
-	return x*(T(1) + ratio*ratio).sqrt();
-}
-
 /// The QR factors of the `m x n` matrix `a`, `m >= n`, allocated from `allocator`, or `.Singular` as `qr_in_place` decides it.
 qr :: proc(a: View($T), allocator: Allocator = mem.default_allocator()) -> Result(Qr(T), Error) where linalg.Scalar(T) {
 	assert(a.row_count >= a.column_count, "dense.qr needs rows >= columns");
 	packed := Matrix(T).from_view(a, allocator);
-	scales := make([dynamic]T, 0, a.column_count, allocator);
-	foreach (_ in 0 ..< a.column_count) { scales.append(T(0)); }
+	scales := storage(T, a.column_count, T(0), allocator);
 	qr_in_place(packed.view_mut(), scales[mut :]) or_return;
 	return .ok(Qr(T){move(packed), move(scales)});
 }
