@@ -142,6 +142,13 @@ parent :: proc(exe: string_view) {
 		saved := show(os.get_environment("PATH"));
 		_ = os.set_environment("PATH", directory);
 		fmt.println("hidden:", process.run(process.Command{program = ".loke_hidden_child", arguments = []string_view{"exit"}}));
+		// On Windows the quotes around a `PATH` entry are removed, an entry of
+		// nothing else is empty, and a `;` between quotes still splits. On Linux a
+		// quote and a `;` are part of a name.
+		_ = os.set_environment("PATH", strings.join([]string_view{"\"\";\"", directory, "\""}));
+		fmt.println("quoted:", process.run(process.Command{program = ".loke_hidden_child", arguments = []string_view{"exit"}}));
+		_ = os.set_environment("PATH", strings.join([]string_view{"\"", directory, ";\""}));
+		fmt.println("quoted separator:", process.run(process.Command{program = ".loke_hidden_child", arguments = []string_view{"exit"}}));
 		_ = os.set_environment("PATH", saved);
 		_ = fs.remove(hidden);
 	}

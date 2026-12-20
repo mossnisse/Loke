@@ -3,6 +3,7 @@ waits: .ok(7) .ok(7) .ok
 searched: .ok(7)
 empty entry: Not_Found
 relative: true .ok(0)
+unanchored: Not_Found Spawn 2
 backslash: Not_Found
 not executable: Permission_Denied
 directory: Permission_Denied

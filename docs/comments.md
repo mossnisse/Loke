@@ -798,6 +798,12 @@ Dropping a `Child` closes handles without waiting or killing. A separate process
 may be intended to outlive its parent; silently blocking or destroying its work
 would be surprising. See the [process contract](standard-library.md#coreprocess).
 
+On Windows the quotes around a `PATH` entry are removed, since an entry written
+in quotes turns up in real environments and would otherwise name no directory.
+The entries are split at `;` before the quotes are looked at. Keeping a quoted
+`;` would need a scanner that tracks quotes across the list, for a directory
+whose name holds the list's own separator.
+
 On Linux a child starts with `fork` and `exec`, not `posix_spawn`. glibc 2.28,
 the floor `core:fs` already sets, has no spawn action that changes directory
 (`posix_spawn_file_actions_addchdir_np` came in 2.29) or that closes the

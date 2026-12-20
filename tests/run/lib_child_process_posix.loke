@@ -112,6 +112,16 @@ parent :: proc(exe: string_view) {
 	moved.directory = scratch;
 	moved.stdout = process.Stdio.Pipe;
 	fmt.println("relative:", captured(moved));
+	// Without a working directory there is nothing to anchor it in, and the
+	// failure is the spawn's, with the system's error number.
+	gone := in_root(scratch, "gone");
+	_ = fs.create_directory(gone);
+	_ = os.set_working_directory(gone);
+	_ = fs.remove_directory(gone);
+	switch (process.spawn(moved)) {
+	case .ok: fmt.println("unanchored: started");
+	case .err(error): fmt.println("unanchored:", io.code_of(error), io.operation_of(error), io.native_code_of(error));
+	}
 	_ = os.set_working_directory(previous);
 
 	// `\` is part of a name, which is looked up.

@@ -133,6 +133,13 @@ impl Pipe {
 	}
 }
 
+/**
+	Starts `command` and returns its `Child` without waiting for it. The child
+	gets the three standard handles `command` describes and no other the parent
+	has open. What `core:fmt` holds for standard output is written out first, so
+	a child writing to an inherited stdout comes after it. A failure has
+	operation `Spawn`.
+*/
 // standard-library "`core:process`": spawning reports a failed scratch
 // allocation as `Out_Of_Memory`, never a panic, so every step that grows scratch
 // storage is a fallible one.
@@ -162,6 +169,7 @@ foreign loke_runtime {
 	rt_flush_stdout :: proc "c" () ---;
 }
 
+/// Spawns `command`, waits for the child, and returns its exit status.
 run :: proc(command: Command) -> Result(i32, io.Error) {
 	child := spawn(command) or_return;
 	return child.wait();
@@ -245,7 +253,9 @@ ascii_lower :: proc(byte: u8) -> u8 {
 
 // A path is used as written. A name is tried in each `PATH` directory, as
 // written and then, on Windows, with `.exe` when it has no extension; the
-// working directory is not searched, nor is an empty entry.
+// working directory is not searched, nor is an empty entry. On Windows the
+// quotes at the ends of an entry are removed, after the split
+// (standard-library "`core:process`").
 @(private)
 find_program :: proc(program: string_view) -> Result(string, io.Error) {
 	if (program.len() == 0) {
@@ -271,7 +281,7 @@ find_program :: proc(program: string_view) -> Result(string, io.Error) {
 		candidate.clear();
 		candidate.try_append(directory) or_return oom;
 		if (!path.is_separator(directory.bytes()[directory.len() - 1])) {
-			candidate.try_append(SEPARATOR) or_return oom;
+			candidate.try_append(path.separator()) or_return oom;
 		}
 		candidate.try_append(program) or_return oom;
 		found := is_program(candidate.view()) or_return;
@@ -330,9 +340,7 @@ close_all :: proc(handles: Handles) {
 
 when (LOKE_OS == .Windows) {
 
-// What joins a `PATH` entry to a name; what separates and may quote those
-// entries; and what a name may be missing.
-@(private) SEPARATOR :: "\\";
+// What separates and may quote `PATH` entries, and what a name may be missing.
 @(private) LIST_SEPARATOR :: ";";
 @(private) PATH_QUOTES :: "\"";
 @(private) EXECUTABLE_EXTENSION :: ".exe";
@@ -495,11 +503,8 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	}
 	size := 0;
 	_ = rt_initialize_attributes(nil, 1, 0, &mut size);
-	attributes: [dynamic]u64 = {};
-	switch (try_make([dynamic]u64, size / 8 + 1, size / 8 + 1, mem.default_allocator())) {
-	case .ok(made): attributes = move(made);
-	case .err:      return .err(io.from_allocator_error(.Spawn));
-	}
+	attributes := try_make([dynamic]u64, size / 8 + 1, size / 8 + 1, mem.default_allocator())
+		or_return io.from_allocator_error(.Spawn);
 	list := unsafe.raw_data(attributes);
 	if (rt_initialize_attributes(list, 1, 0, &mut size) == 0) {
 		return .err(from_last_error(.Spawn));
@@ -743,7 +748,6 @@ from_last_error :: proc(operation: io.Operation) -> io.Error {
 
 } else {
 
-@(private) SEPARATOR :: "/";
 @(private) LIST_SEPARATOR :: ":";
 @(private) PATH_QUOTES :: "";
 @(private) EXECUTABLE_EXTENSION :: "";
@@ -765,7 +769,7 @@ foreign libc {
 		path: cstring_view, arguments: [^]Option(cstring_view), environment: [^]Option(cstring_view),
 	) -> i32 ---;
 	@(link_name="_exit")
-	rt_exit_now :: proc "c" (status: i32) ---;
+	rt_exit_now :: proc "c" (status: i32) -> ! ---;
 	@(link_name="waitpid")
 	rt_waitpid :: proc "c" (process: i32, status: ^mut i32, options: i32) -> i32 ---;
 	@(link_name="kill")
@@ -864,7 +868,7 @@ Statx_Head :: struct {
 @(private)
 spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io.Error) {
 	oom := io.from_allocator_error(.Spawn);
-	file := c_text(anchored(command, program) or_return) or_return;
+	file := anchored(command, program) or_return;
 	// Every string the child needs is built here, since a child of a threaded
 	// parent may not allocate.
 	texts: [dynamic]cstrings.C_String = {};
@@ -900,8 +904,7 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	defer close_all(handles);
 	open_standard(command, inout handles) or_return;
 	report := open_pipe() or_return;
-	defer { if (report[0] != NO_HANDLE) { close_handle(report[0]); } }
-	defer { if (report[1] != NO_HANDLE) { close_handle(report[1]); } }
+	defer close_handle(report[0]);
 
 	limit := rt_sysconf(SC_OPEN_MAX);
 	// Held across `fork` alone: the child's copy of the environment is then
@@ -917,11 +920,11 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	}
 	failure := rt_errno()^;
 	if (inherits) { rt_environment_unlock(); }
+	// Only a child writes to the pipe.
+	close_handle(report[1]);
 	if (id < 0) {
 		return .err(io.from_native_code(u32(failure), .Spawn));
 	}
-	close_handle(report[1]);
-	report[1] = NO_HANDLE;
 	code := started(report[0]);
 	if (code != 0) {
 		// The child exits at once; it is reaped here, since no `Child` is left
@@ -932,24 +935,28 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	return adopt(inout handles, Handle(id), u32(id));
 }
 
-// A relative program is relative to the parent's working directory, which the
-// child leaves before `exec` when the command names another.
+// The program as `exec` takes it. A relative one is relative to the parent's
+// working directory, which the child leaves before `exec` when the command
+// names another.
 @(private)
-anchored :: proc(command: Command, program: string_view) -> Result(string, io.Error) {
-	oom := io.from_allocator_error(.Spawn);
+anchored :: proc(command: Command, program: string_view) -> Result(cstrings.C_String, io.Error) {
 	if (command.directory.len() == 0 || strings.starts_with(program, "/")) {
-		return strings.try_copy(program) or_return oom;
+		return c_text(program);
 	}
-	here := "";
-	switch (os.working_directory()) {
-	case .ok(found): here = found;
-	case .err(error): return .err(io.make_error(io.code_of(error), .Spawn));
-	}
+	oom := io.from_allocator_error(.Spawn);
+	here := os.working_directory() or_return spawn_error;
 	joined: strings.String_Builder = {};
 	joined.try_append(here) or_return oom;
 	joined.try_append("/") or_return oom;
 	joined.try_append(program) or_return oom;
-	return joined.try_finish() or_return oom;
+	return c_text(joined.view());
+}
+
+// Another operation's error as `spawn` reports it: the code and the native
+// number are kept.
+@(private)
+spawn_error :: proc(error: io.Error) -> io.Error {
+	return io.make_error(io.code_of(error), .Spawn, io.native_code_of(error));
 }
 
 // The pointer array `exec` takes, ending in a null one.
@@ -964,12 +971,12 @@ pointers :: proc(texts: []cstrings.C_String) -> Result([dynamic]Option(cstring_v
 
 // In the child after `fork`, where only async-signal-safe calls are allowed,
 // since another thread of the parent may have held any lock at the time. It
-// never returns: it ends in `exec` or `_exit`.
+// ends in `exec` or `_exit`.
 @(private)
 start :: proc(
 	file: cstring_view, arguments: [^]Option(cstring_view), environment: [^]Option(cstring_view),
 	directory: cstring_view, changes_directory: bool, standard: [3]Handle, report: i32, limit: int,
-) {
+) -> ! {
 	for (index := 0; index < 3; index += 1) {
 		if (standard[index] == NO_HANDLE) {
 			// An inherited stream reaches the program even when the parent
@@ -994,7 +1001,7 @@ start :: proc(
 
 // Sends the error number to the parent and ends the child.
 @(private)
-abandon :: proc(report: i32) {
+abandon :: proc(report: i32) -> ! {
 	code := rt_errno()^;
 	bytes := unsafe.transmute([4]u8, code);
 	_ = rt_write(report, unsafe.raw_data(bytes[:]), 4);

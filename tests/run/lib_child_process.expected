@@ -22,6 +22,8 @@ Unsupported Unsupported Closed
 0 4 220000
 0 1 0
 hidden: .ok(7)
+quoted: .ok(7)
+quoted separator: .ok(7)
 Not_Found
 Invalid_Data
 Invalid_Data

@@ -4076,10 +4076,13 @@ did not ask for:
   relative to the parent's working directory even when the child starts in
   another, and is used as written. Any other name is looked up in each
   directory of the parent's `PATH`, in order: entries are separated by `;` on
-  Windows and by `:` on Linux, and an empty entry is skipped. On Windows the
-  name is tried as written and then with `.exe` added when it has no extension
-  (`core:path.extension`, so a leading dot alone is not one), and a file that
-  is not a directory is taken. On Linux the name is tried as written, and only
+  Windows and by `:` on Linux, and an empty entry is skipped. On Windows every
+  `"` at either end of an entry is removed before the entry is used: an entry
+  of nothing but quotes is empty, and the entries are split first, so a `;`
+  between quotes still separates two. On Windows the name is tried as written
+  and then with `.exe` added when it has no extension (`core:path.extension`,
+  so a leading dot alone is not one), and a file that is not a directory is
+  taken. On Linux the name is tried as written, and only
   a regular file this process may execute is taken, as a shell's search does,
   so a directory or a FIFO there is passed over. The
   working directory and the parent's own directory are not searched. A name

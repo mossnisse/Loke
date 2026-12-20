@@ -232,12 +232,8 @@ wide :: proc(text: string_view, operation: io.Operation) -> Result([dynamic]u16,
 // A heap buffer of `count` units for a read the stack buffer could not hold.
 @(private)
 wide_buffer :: proc(count: int, operation: io.Operation) -> Result([dynamic]u16, io.Error) {
-	switch (try_make([dynamic]u16, count, count, mem.default_allocator())) {
-	case .ok(made):
-		return move(made);
-	case .err:
-		return .err(io.make_error(.Out_Of_Memory, operation));
-	}
+	return try_make([dynamic]u16, count, count, mem.default_allocator())
+		or_return io.from_allocator_error(operation);
 }
 
 // Decodes a wide buffer into an owning `string`.
@@ -400,12 +396,8 @@ c_text :: proc(text: string_view, operation: io.Operation) -> Result(cstrings.C_
 // A heap buffer of `count` bytes for a read the stack buffer could not hold.
 @(private)
 byte_buffer :: proc(count: int, operation: io.Operation) -> Result([dynamic]u8, io.Error) {
-	switch (try_make([dynamic]u8, count, count, mem.default_allocator())) {
-	case .ok(made):
-		return move(made);
-	case .err:
-		return .err(io.make_error(.Out_Of_Memory, operation));
-	}
+	return try_make([dynamic]u8, count, count, mem.default_allocator())
+		or_return io.from_allocator_error(operation);
 }
 
 // A C string's bytes as an owning `string`.

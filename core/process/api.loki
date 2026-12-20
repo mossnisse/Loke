@@ -82,8 +82,16 @@ impl Pipe {
 	write :: proc(self: inout Pipe, source: []u8) -> Result(int, io.Error) ---;
 }
 
+/*
+	Starts `command` and returns its `Child` without waiting for it. The child
+	gets the three standard handles `command` describes and no other the parent
+	has open. What `core:fmt` holds for standard output is written out first, so
+	a child writing to an inherited stdout comes after it. A failure has
+	operation `Spawn`.
+*/
 spawn :: proc(command: Command) -> Result(Child, io.Error) ---;
 
+// Spawns `command`, waits for the child, and returns its exit status.
 run :: proc(command: Command) -> Result(i32, io.Error) ---;
 
 Output :: struct {
