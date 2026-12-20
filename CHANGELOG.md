@@ -181,6 +181,22 @@ checklist.
   `[ada, grace]`, so `["a, b"]` and `["a", "b"]` print apart. Every `core:container` type hands
   its `fmt.Options` on to its elements, where they were dropped: a hexadecimal option now prints
   an index set as `{A, FF}`. Upgrade by updating output that was compared as text.
+- The members of `core:math`'s procedure groups are private: `wrapping_add_integer`,
+  `wrapping_sub_integer`, `wrapping_mul_integer`, `wrapping_add_lanes`, `wrapping_sub_lanes`,
+  `wrapping_mul_lanes`, `to_bits_f16`, `to_bits_f32`, `to_bits_f64`, `from_bits_u16`,
+  `from_bits_u32`, and `from_bits_u64` ([`core:math`](docs/standard-library.md#coremath)). The
+  specification never named them; they were public because nothing marked them otherwise, and
+  naming one from another package is now an error. Upgrade by calling the group:
+  `math.wrapping_add(a, b)`, `math.to_bits(x)`, `math.from_bits(bits)`. Where a procedure value
+  of one member was wanted, wrap the group call in a procedure of the wanted type.
+- In `core:container`, `Enum_Array.len`, `cap`, and `format`, `Deque.format`,
+  `Priority_Queue.format`, and `Bit_Set.contains`, `len`, `cap`, `is_empty`, `is_subset_of`, and
+  `format` take `self: ^`, as `Small_Array`'s and the index sets' readers do, so none copies the
+  container to read it. Calls are unchanged. An interface slot written with a plain `self`, such
+  as `slot len: proc(self) -> int`, is no longer met by these methods (`L0444`), and a procedure
+  variable typed `proc(set: Bit_Set(E), member: E) -> bool` no longer takes
+  `Bit_Set(E).contains` (`L0310`). Upgrade by writing the slot `self: ^`, which a method of
+  either form meets, and the variable `proc(set: ^Bit_Set(E), member: E) -> bool`.
 
 ### Added
 
@@ -196,6 +212,17 @@ checklist.
 - `Index_Set(N)` declares `|=`, `&=`, `&~=`, and `~=`, which write the left set in place
   ([index sets](docs/standard-library.md#corecontainer-index-sets)): `a |= b` on 65,536 bits
   takes 0.32 us at `-opt=speed`, from 0.98 us for `a = a | b`.
+- `path.is_extended(path)` answers whether a path is a Windows extended-length one, which starts
+  with `\\?\` exactly and which `clean` returns unchanged; it is always false on Linux
+  ([`core:path`](docs/standard-library.md#corepath)).
+- `Date.components()` gives a date's year, month, and day from one conversion, the inverse of
+  `Date.from_components` ([The calendar](docs/standard-library.md#the-calendar)).
+- `math.is_normal` and `math.is_normal_f32` answer whether a float is finite, not zero, and not
+  subnormal ([`core:math`](docs/standard-library.md#coremath)).
+- `Bit_Set` has `member in set`, as the index sets do, and `Small_Array` has
+  `iter_mut_reverse()`, as `Deque` does
+  ([`core:container`](docs/standard-library.md#corecontainer)). The left operand of `in` names
+  its type, `Direction.North in walls`, or is a variable: `.North in walls` is `L0385`.
 
 ### Changed
 
@@ -295,9 +322,74 @@ checklist.
   and `tan_f32` 79 and 92, from 182 and 204: the reduction read its fixed-point fraction one bit
   at a time. `tan` takes 44 ns, from 49, and 30, from 38.5, inside [-pi/4, pi/4]; `pow` with a
   positive base 47, from 51, and `pow_f32` 35.5, from 38.5. Every result is the same.
+- `path.join` and `path.clean` reserve their scratch at its final size instead of growing it: a
+  seven-part join takes about 40% of the time it did, and cleaning a 113-byte path about 45%.
+  `strings.join` reserves its result too: joining 24 parts takes about half the time.
+  `utf16.decode` reserves from the unit count, which about halves the time to decode a short
+  path, and `utf16.encode` finds an interior U+0000 before it allocates.
+- `strings.String_Builder` is one `Allocator` smaller: `finish` takes the allocator from its
+  buffer. `strings.prefix_runes` given a negative limit panics with
+  `prefix_runes limit is negative`, where it was an assertion with another message
+  ([Boundaries](docs/standard-library.md#boundaries)).
+- `random.Weighted` keeps its table as one array of columns: `pick` is about a quarter faster on
+  a million weights or more at `-opt=speed`, and no value a seeded generator gives changes
+  ([Reproducibility](docs/standard-library.md#reproducibility)).
+- An index set's range, capacity, and buffer-length checks are panics rather than assertions, so
+  no build removes them ([index sets](docs/standard-library.md#corecontainer-index-sets)). Their
+  messages changed: `Index set index is out of range`, from
+  `container: index set index out of range`. `len`, `is_empty`, `is_subset_of`, `intersects`,
+  `insert_all` and its relatives, and `Index_View`'s `==` mask only a partial final word: the
+  four in-place combinations over a 4,194,304-bit set take about a third of the time at
+  `-opt=speed`.
+- `Small_Array.try_append(x)` of one borrowed value copies it once, not twice, and no longer puts
+  `L0507` in its caller's build. An out-of-range `Small_Array` slice panics with
+  `slice bounds out of range`, and `Deque.init` given a negative capacity with `make`'s message.
+  `Priority_Queue.retain` drops the elements it rejects in another order, which was and is
+  unspecified.
+- The first stage of the [`core:math/geometry`](docs/standard-library.md#coremathgeometry)
+  predicates and `is_convex` are faster, with the same results: `orient2d` takes 2.5 ns, from
+  2.8, `orient3d` 5.6, from 6.0, `incircle` 5.9, from 6.3, `insphere` 16.7, from 17.2, and
+  `is_convex` 3.3 ns a vertex, from 5.1.
+- In [`core:math/dense`](docs/standard-library.md#coremathdense), `norm_infinity`, and
+  `norm_one` of a row-major view, no longer walk across the storage: 13 ms at 4096 x 4096, from
+  182 ms. `dot`, `equal`, `approx_equal`, and `norm_frobenius` read without a check for each
+  element: `dot` at 4096 x 4096 takes 18 ms, from 107 ms. `svd` applies its row reflectors down
+  the storage's columns: 948 ms at 1024 x 512, from 1,083 ms. `Lu.inverse` at 1024 takes 327 ms,
+  from 427 ms, and `zeros` at 4096 x 4096 20 ms, from 45 ms. No result changes a bit. A shape
+  mismatch in `scale_into` panics naming `dense.scale_into`.
+- `thread.Ring(T).init` given the largest `int` reports the integer overflow of its spare slot,
+  not "capacity is too large".
+- More of the standard library's contracts are doc comments, which the interface files and
+  hover show: `process.spawn` and `run`; the atomic operations of `core:sync`, with the orderings
+  each accepts; the reductions of `core:simd`; `math.wrapping_add`, `wrapping_sub`,
+  `wrapping_mul`, and `checked_sub`; eight procedures of `core:slice`; the searches, the trims,
+  and the builder's append family of `core:strings`; the printers of `core:fmt`; `Crc32`,
+  `Crc32c`, `Crc64`, and the catalogue constants of `core:checksum`; `cstrings.C_String` and
+  `from_string`; `binary.Code`; `json.Value.to_u64` and `to_f64`; and the default allocator of
+  `unsafe.new` and `free`. The interface files of `core:time` and `core:strings` open with the
+  package's overview.
+- The [program rule](docs/standard-library.md#coreprocess) of `core:process` says what the code
+  does with quotes on Windows: every `"` at either end of a `PATH` entry is removed, after the
+  list is split at `;`.
 
 ### Fixed
 
+- On Linux, `fs.exists` answers `.ok(false)` for a path that goes through a file, such as
+  `file.txt/child`, as it does on Windows
+  ([Filesystem operations](docs/standard-library.md#filesystem-operations)). It returned the
+  `Invalid_Path` error the lookup's `ENOTDIR` maps to.
+- `json.position` places a negative offset at the start of the text, line 1 and column 1, as it
+  places one past the end at the end ([Parsing](docs/standard-library.md#parsing)). It returned
+  a column below one.
+- `Matrix.determinant` above 4 x 4 is a NaN for a matrix with a NaN element, as the cofactor
+  form up to 4 x 4 is; it answered 0
+  ([`core:math/linalg`](docs/standard-library.md#coremathlinalg)). A zero pivot in a column the
+  NaN has not reached still gives 0.
+- On Linux, a `process.spawn` that fails because the parent's working directory cannot be read
+  keeps the system's error number, which was zero.
+- [`core:path`](docs/standard-library.md#corepath) said `join` keeps the separators that end the
+  last part. It keeps them only in an extended-length path; in any other, `clean` drops them, as
+  the procedure's documentation and tests already said.
 - On Linux, `lokec <directory>/... -test -o <directory>` builds every package's tests
   ([Testing a tree](docs/compiler-guide.md#testing-a-tree)). Only the first was built: the
   directory the executables go in existed by the second, which was reported as

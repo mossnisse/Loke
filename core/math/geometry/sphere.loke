@@ -74,9 +74,9 @@ scaled_vector3 :: proc(v: linalg.Vector3(f64), steps: int) -> linalg.Vector3(f64
 @(private)
 is_normal_number :: proc(x: $T) -> bool where Numeric(T), Ordered(T) {
 	when (T == f32) {
-		return math.is_finite_f32(f32(x)) && math.F32_MIN_NORMAL <= math.abs_f32(f32(x));
+		return math.is_normal_f32(f32(x));
 	} else {
-		return math.is_finite(f64(x)) && math.F64_MIN_NORMAL <= math.abs(f64(x));
+		return math.is_normal(f64(x));
 	}
 }
 

@@ -482,6 +482,95 @@ Open is which second one it should get:
 Until one exists, neither the doc comment of `view` nor the specification says
 that it costs a pass over the text.
 
+## Open questions in `core:container`
+
+### An implicit selector as an operand of a declared operator
+
+`Bit_Set(E)` declares `operator(in) proc(member: E, set: Bit_Set(E))`, and
+`.North in walls` is `L0385`: [Implicit selector expression](design.md#implicit-selector-expression)
+names a call argument as a context that supplies the type, and an operand is
+not one, although `Bit_Set(Direction).is_member(.North, walls)` is the same
+call. So the spelling the operator was added for needs its type written,
+`Direction.North in walls`, or a variable. Open is whether the selected
+operator's parameter gives an operand its type as a procedure's gives an
+argument, and what that costs overload selection when several operators are
+candidates.
+
+### `make` with a negative capacity
+
+`make([dynamic]T, 0, -1)` panics with `a container's length cannot exceed its
+capacity`, which is true and does not name the mistake. `Deque.init(-1)` and
+`Priority_Queue.init(-1)` in `core:container` pass their capacity to `make` and
+show that text. A test of the capacity's sign, with its own message, would cost
+one compare where the length is not a constant.
+
+## Open questions in `core:mem`
+
+### `Scratch` beside `Arena`
+
+[`core:mem`](standard-library.md#coremem) publishes two local region owners,
+and one is the other with a constructor left out. The package's own
+[doc comment](../core/mem/mem.loke) calls `Scratch` "an `Arena` without
+`from_buffer`"; [region.odin](../src/region.odin) makes the two types with one
+call each to `new_provider_type` and gives both the same members, adding only
+`from_buffer` to `Arena`, "two nominal types because design.md publishes two
+names"; and [loke_rt.h](../runtime/loke_rt.h) describes "the same control block
+under two names", opened by the one `loke_rt_v1_arena_open`
+([arena.c](../runtime/arena.c)). `mem.Arena.init()` is already a
+provider-backed region, so a caller gets nothing from `Scratch` that an `Arena`
+lacks. [design.md](design.md#allocators) offers the two as interchangeable
+("an explicit `mem.Scratch` or `mem.Arena` owner") and
+[comments.md](comments.md) does not say why there are two. Found by
+[the review of `core/mem`](source-reviews/core-mem.md#p3-scratch-is-arena-without-one-constructor).
+
+What the second name does carry is an intent, that the region is temporary, and
+one guarantee in a signature: a `mem.Scratch` is never laid over a caller's
+buffer. Open is whether that is worth a type:
+
+- **Keep both.** No code changes. comments.md gains the reason the language
+  publishes two names, and design.md and standard-library.md say what a reader
+  may conclude from `Scratch` that `Arena` does not tell them. The cost stays
+  what it is: a second type, `init`, `allocator`, and `try_scratch` in
+  `core:mem` and its `api.loki`, a second contributed type in `region.odin`,
+  and "`Arena` or `Scratch`" in every rule that names the region owners
+  (design.md [Allocators](design.md#allocators), the static-provider rule, the
+  thread rule, and the built-in names table; standard-library.md).
+- **Drop `Scratch`.** `mem.Scratch.init(..)` becomes `mem.Arena.init(..)`,
+  `mem.try_scratch(..)` becomes `mem.try_arena(..)`, and a `mem.Scratch` written
+  as a type becomes `mem.Arena`. It is a breaking change with a mechanical
+  upgrade note. `core:mem`, `region.odin`, and the rules above each lose the
+  second name, and the runtime does not change, since it has one control block
+  already. A program that wants the name for its own temporary regions would
+  declare it; `type_is_region_provider` follows a `distinct` wrapper, though
+  `distinct mem.Arena` as a region owner has not been tried.
+
+The header comment of `mem.loke` on why the region types are compiler-owned
+holds either way.
+
+## Open questions in `core:random`
+
+### `poisson`'s exact test reaches `log(n!)` through a general `log_gamma`
+
+`stirling_error` in [discrete.loke](../core/random/discrete.loke) computes
+`log(n!)` for an integral `n` from 1 to 15 as `log_gamma(n + 1)`, numpy's
+`random_loggam`: Stirling's series after a shift, with ten coefficients and up
+to six `repro.log` calls. It is the procedure's one caller. `n!` is an integer
+below 2^53 there, so its correctly rounded logarithm is one call:
+
+    factorial := 1.0;
+    foreach (i in 2 ..= int(n)) { factorial *= f64(i); }
+    return repro.log(factorial) - (n + 0.5)*repro.log(n) + n - 0.5*LOG_TWO_PI;
+
+That removes `log_gamma` and its table, about 25 lines, and is exact where the
+present form is up to five ulps off (`n = 2` gives `0.6931471805599458` for
+`log(2)`, which is `0.6931471805599453`; measured 2026-12-20, from [the review
+of `core/random`](source-reviews/core-random.md)). But the value feeds
+`poisson`'s acceptance test from a mean of 10, so a candidate within that
+distance of the boundary would be decided the other way: a change of values
+under [Reproducibility](standard-library.md#reproducibility). No recorded
+stream is known to contain one. It waits for the next change that increments
+`random.SEQUENCE_VERSION`, and is made with it.
+
 ## Alias facts for the optimizer
 
 The emitter writes `nonnull` on pointer parameters and nothing else, and a

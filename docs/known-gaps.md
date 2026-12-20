@@ -106,3 +106,54 @@ and their lines agree only because both branches write the same state.
 
 A fix has to leave out what a procedure takes from a `when`: at the least a
 write of, or a borrow of, a variable declared inside one.
+
+### A lent pack ties what the callee keeps to a temporary argument
+
+[Variadic parameters](design.md#variadic-parameters) bounds what a pack's
+elements hold by the parameter's escape level, so a `..^T` pack declared
+`@(escape=stored)` may keep a copy of a lent value and what the copy borrows;
+only the pack, or a borrow of an element in it, may not outlive the call. A
+value written at the call is lent from a temporary, and the checker treats what
+the callee stored as borrowing that temporary, so the next use of the
+destination is `L0513`:
+
+```loke
+package main;
+Shelf :: struct { names: [dynamic]string_view }
+shelve :: proc(shelf: inout Shelf, @(escape=stored) names: ..^string_view) {
+	foreach (name in names) { shelf.names.append(name^); }
+}
+main :: proc() {
+	shelf: Shelf = {};
+	shelve(inout shelf, "b");
+	_ = shelf.names.len(); // L0513: this pointer is used after this temporary has ended
+}
+```
+
+The copy `shelf` keeps views the literal's static storage, not the temporary
+that held the `string_view`. A named place is accepted, and may be reassigned
+while `shelf` is live, so only the temporary is over-approximated. In
+`core:container` this makes `names.try_append("ada", "grace")` on a
+`Deque(string_view)` an error where `names.append("ada", "grace")`, whose pack
+is `..T`, is accepted, and it is why the copying `append` of `Small_Array` and
+`Deque` cannot take `..^T`, which would halve its copies. Found by
+[the review of `core/container`](source-reviews/core-container.md).
+
+### A slice expression lent to a `..^[]T` pack overflows the compiler's stack
+
+`lokec` ends with a stack overflow (exit status `0xC00000FD` on Windows) and
+prints nothing for a slice expression passed to a variadic parameter that lends
+slices:
+
+```loke
+package main;
+count :: proc(runs: ..^[]int) -> int { return runs.len(); }
+main :: proc() {
+	local := [3]int{1, 2, 3};
+	_ = count(local[:]);
+}
+```
+
+Binding the slice first (`view := local[:]; _ = count(view);`) compiles. The
+call is one [Variadic parameters](design.md#variadic-parameters) allows: the
+argument is lent from a temporary of the call expression.
