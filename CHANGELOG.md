@@ -322,6 +322,9 @@ checklist.
   and `tan_f32` 79 and 92, from 182 and 204: the reduction read its fixed-point fraction one bit
   at a time. `tan` takes 44 ns, from 49, and 30, from 38.5, inside [-pi/4, pi/4]; `pow` with a
   positive base 47, from 51, and `pow_f32` 35.5, from 38.5. Every result is the same.
+- [`core:math/repro`](docs/standard-library.md#coremathrepro)'s `sin`, `cos`, and `tan` over
+  [-10, 10] take 37.0, 37.5, and 42.2 ns, from 38.9, 39.4, and 45.0; `hypot` takes 13.5 ns, from
+  14.5, and `hypot_f32` 10.3, from 12.7. No result changes.
 - `path.join` and `path.clean` reserve their scratch at its final size instead of growing it: a
   seven-part join takes about 40% of the time it did, and cleaning a 113-byte path about 45%.
   `strings.join` reserves its result too: joining 24 parts takes about half the time.

@@ -5,5 +5,5 @@ package main; import "core:fs"; import "core:os"; import "core:term";
 main :: proc() {
 	_ = os.rt_last_error();
 	_ = fs.rt_last_error();
-	_ = term.GetLastError();
+	_ = term.rt_last_error();
 }
