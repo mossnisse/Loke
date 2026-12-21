@@ -151,7 +151,7 @@ impl Small_Array($T, $N) {
 	// ------------------------------------------------------------ mutation --
 
 	append_copied :: proc(
-		self: inout, @(escape=stored) values: ..T,
+		self: inout, @(escape=stored) values: ..^T,
 	) where is_copyable(T) {
 		switch (self.try_append(..values)) {
 		case .ok:
@@ -159,33 +159,12 @@ impl Small_Array($T, $N) {
 		}
 	}
 
-	// A single borrowed element copies once, straight into its slot. Through
-	// `append_copied` it would be copied into the variadic pack first and then
-	// again out of it.
-	@(private)
-	append_one_copied :: proc(
-		self: inout, @(escape=stored) value: T,
-	) where is_copyable(T) {
-		self.check_room();
-		self.put(value.clone());
-	}
-
 	/// Nothing is written unless everything fits, which is the `try_` promise.
 	try_append_copied :: proc(
-		self: inout, @(escape=stored) values: ..T,
+		self: inout, @(escape=stored) values: ..^T,
 	) -> Status(Capacity_Error) where is_copyable(T) {
 		self.try_room(values.len()) or_return;
-		foreach (value in values) { self.put(value.clone()); }
-		return .ok;
-	}
-
-	// As `append_one_copied`: one borrowed element, one copy.
-	@(private)
-	try_append_one_copied :: proc(
-		self: inout, @(escape=stored) value: T,
-	) -> Status(Capacity_Error) where is_copyable(T) {
-		self.try_room(1) or_return;
-		self.put(value.clone());
+		foreach (value in values) { self.put(value^.clone()); }
 		return .ok;
 	}
 
@@ -252,9 +231,9 @@ impl Small_Array($T, $N) {
 		place copies, a temporary or `move(...)` transfers. The call site therefore
 		reads the same here as on `[dynamic]T`.
 	*/
-	append :: proc{append_one_copied, append_copied, append_moved};
+	append :: proc{append_copied, append_moved};
 	insert :: proc{insert_copied, insert_moved};
-	try_append :: proc{try_append_one_copied, try_append_copied, try_append_moved};
+	try_append :: proc{try_append_copied, try_append_moved};
 	try_insert :: proc{try_insert_copied, try_insert_moved};
 
 	/// The last element, removed, or .none when empty, like a dynamic array.

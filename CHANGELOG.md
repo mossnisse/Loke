@@ -197,6 +197,14 @@ checklist.
   variable typed `proc(set: Bit_Set(E), member: E) -> bool` no longer takes
   `Bit_Set(E).contains` (`L0310`). Upgrade by writing the slot `self: ^`, which a method of
   either form meets, and the variable `proc(set: ^Bit_Set(E), member: E) -> bool`.
+- `Small_Array.append` and `try_append` and `Deque.append` lend the borrowed values they copy:
+  `append_copied`, and `Small_Array.try_append_copied`, take `..^T` where they took `..T`, as
+  `Deque.try_append_copied` did ([Variadic parameters](docs/design.md#variadic-parameters)).
+  `x.append(a, b)` makes one copy of each value where it made two, and no longer puts `L0507` in
+  its caller's build. A call that appends two or more places of the container itself, such as
+  `x.append(x.view()[0], x.view()[1])`, is now `L0512`, as it already was with one such place
+  or a spread: the values stay borrowed while the container is written. Upgrade by copying them
+  out first, `x.append(x[0], x[1])` or a `clone()` into a local.
 
 ### Added
 

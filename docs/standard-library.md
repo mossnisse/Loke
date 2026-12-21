@@ -2760,6 +2760,8 @@ A [move-only](design.md#lifecycle-hooks-and-resource-types) element type is held
 - `append`, `insert`, `try_append`, and `try_insert` are [procedure
   groups](design.md#explicit-procedure-overloading) whose other member consumes, so
   `values.append(move(token))` or a temporary reaches it, as on a dynamic array.
+  The copying member of `append` and `try_append` takes several values in a
+  [lent pack](design.md#variadic-parameters) and copies each once, into its slot.
   A consuming `try_` form that fails leaves the array unchanged and drops the
   element it took, as [container insertion](design.md#container-insertion) describes; a
   caller who must keep the element checks `space()` or `is_full()` first.
@@ -2966,7 +2968,7 @@ The zero value is an empty, usable deque. A capacity is a lower bound.
 | Member | Cost | Meaning |
 | --- | --- | --- |
 | `len()`, `cap()`, `is_empty()` | O(1) | As on a dynamic array. |
-| `append(values)`, `try_append(values)` | O(1) amortized | Add at the end. The copying `try_` form takes several values and adds all or none. |
+| `append(values)`, `try_append(values)` | O(1) amortized | Add at the end. The copying forms take several values in a [lent pack](design.md#variadic-parameters) and copy each once; the `try_` form adds all or none. |
 | `prepend(value)`, `try_prepend(value)` | O(1) amortized | Add at the start, one at a time, so the order is never in question. |
 | `pop() -> Option(T)`, `pop_front() -> Option(T)` | O(1) | Remove from either end. Never allocate or move other elements. |
 | `first()`, `last() -> Option(^T)` | O(1) | Lend an end, read-only. |

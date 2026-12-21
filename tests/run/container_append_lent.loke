@@ -1,0 +1,68 @@
+package main;
+
+import "core:container";
+import "core:fmt";
+import "core:sync";
+
+// standard-library.md "Conventions of the growable containers": the copying
+// members of `append` and `try_append` take a lent pack
+// (design.md "Variadic parameters"), so each borrowed value is copied once,
+// into its slot, and a temporary moves in.
+
+copies: static sync.Atomic(int) = {};
+
+Counted :: struct { id: int }
+impl Counted {
+	duplicate :: hook(copy) proc(self, allocator: Allocator) -> Result(Counted, Allocator_Error) {
+		copies.store(copies.load() + 1);
+		return .ok(Counted{self.id});
+	}
+}
+
+// The copies made since the last call.
+taken :: proc() -> int {
+	return copies.exchange(0);
+}
+
+main :: proc() {
+	a := Counted{1};
+	b := Counted{2};
+	both := [2]Counted{Counted{3}, Counted{4}};
+
+	small: container.Small_Array(Counted, 16) = {};
+	small.append(a);
+	fmt.print(taken(), "");
+	small.append(a, b);
+	fmt.print(taken(), "");
+	small.append(..both[:]);
+	fmt.print(taken(), "");
+	small.append(Counted{5});
+	fmt.print(taken(), "");
+	_ = small.try_append(a);
+	fmt.print(taken(), "");
+	_ = small.try_append(a, b);
+	fmt.print(taken(), "");
+	_ = small.try_append(Counted{6});
+	fmt.println(taken(), small.len());
+
+	deque: container.Deque(Counted) = {};
+	deque.append(a);
+	fmt.print(taken(), "");
+	deque.append(a, b);
+	fmt.print(taken(), "");
+	deque.append(..both[:]);
+	fmt.print(taken(), "");
+	deque.append(Counted{5});
+	fmt.print(taken(), "");
+	_ = deque.try_append(a);
+	fmt.print(taken(), "");
+	_ = deque.try_append(a, b);
+	fmt.print(taken(), "");
+	_ = deque.try_append(Counted{6});
+	fmt.println(taken(), deque.len());
+
+	// A temporary that borrows nothing is lent, and its copy outlives it.
+	names: container.Deque(string_view) = {};
+	names.append("ada", "grace");
+	fmt.println(names.len(), names.last() or_else panic("empty"));
+}

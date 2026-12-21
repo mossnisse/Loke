@@ -75,35 +75,16 @@ impl Deque($T) {
 
 	// ------------------------------------------------------------ the ends --
 
-	// A single borrowed element copies once, straight into its slot. Through
-	// `append_copied` it would be copied into the variadic pack first and then
-	// again out of it.
-	@(private)
-	append_one_copied :: proc(self: inout, @(escape=stored) value: T) where is_copyable(T) {
-		self.grow(self.count + 1);
-		self.put_back(value.clone(self.storage.allocator()));
-	}
-
-	append_copied :: proc(self: inout, @(escape=stored) values: ..T) where is_copyable(T) {
+	append_copied :: proc(self: inout, @(escape=stored) values: ..^T) where is_copyable(T) {
 		self.grow(self.count + values.len());
 		foreach (value in values) {
-			self.put_back(value.clone(self.storage.allocator()));
+			self.put_back(value^.clone(self.storage.allocator()));
 		}
 	}
 
 	append_moved :: proc(self: inout, @(escape=stored) value: move T) {
 		self.grow(self.count + 1);
 		self.put_back(move(value));
-	}
-
-	// standard-library.md "Errors are values": a failed copy leaves the capacity as it
-	// was too, so growth waits until the copy has succeeded.
-	@(private)
-	try_append_one_copied :: proc(self: inout, @(escape=stored) value: T) -> Status(Allocator_Error) where is_copyable(T) {
-		item := value.try_clone(self.storage.allocator()) or_return;
-		self.try_grow(self.count + 1) or_return;
-		self.put_back(move(item));
-		return .ok;
 	}
 
 	/// Adds all of the values, or none of them.
@@ -138,7 +119,8 @@ impl Deque($T) {
 		self.put_front(move(value));
 	}
 
-	// As `try_append_one_copied`, the copy comes before the growth.
+	// standard-library.md "Errors are values": a failed copy leaves the capacity as it
+	// was too, so growth waits until the copy has succeeded.
 	try_prepend_copied :: proc(self: inout, @(escape=stored) value: T) -> Status(Allocator_Error) where is_copyable(T) {
 		item := value.try_clone(self.storage.allocator()) or_return;
 		self.try_grow(self.count + 1) or_return;
@@ -156,14 +138,14 @@ impl Deque($T) {
 		Adds at the end, in amortized O(1). A borrowed place is copied, and a temporary
 		or `move(x)` transfers.
 	*/
-	append :: proc{append_one_copied, append_copied, append_moved};
+	append :: proc{append_copied, append_moved};
 
 	/**
 		As `append`, but a failure to allocate is returned and leaves the deque
 		unchanged. An element that was moved in is dropped then, so a caller who must
 		keep it calls `try_reserve` first.
 	*/
-	try_append :: proc{try_append_one_copied, try_append_copied, try_append_moved};
+	try_append :: proc{try_append_copied, try_append_moved};
 
 	/// Adds at the start, in amortized O(1), one at a time so the order is never in question.
 	prepend :: proc{prepend_copied, prepend_moved};
