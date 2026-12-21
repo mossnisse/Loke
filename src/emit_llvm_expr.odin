@@ -122,7 +122,10 @@ emit_implicit_conversion :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> (
 	if from := base.erased_from; from != INVALID_TYPE && as_type == base.type && type_is_dyn(e.c, as_type) {
 		return emit_dyn_view_value(e, emit_viewed_address(e, expr, from), from, as_type), true
 	}
-	if from := base.view_from; from != INVALID_TYPE {
+	// At the source type there is nothing to convert: a `[]T` or `string_view`
+	// temporary a `..^T` pack lends is emitted at its own type for the address,
+	// and is a view type itself, which the cases below would convert again.
+	if from := base.view_from; from != INVALID_TYPE && from != as_type {
 		#partial switch underlying_kind(e.c, as_type) {
 		case .String_View:
 			// A `string` borrowed as a `string_view`: the owning word is dropped, and

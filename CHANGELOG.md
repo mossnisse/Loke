@@ -377,6 +377,10 @@ checklist.
 
 ### Fixed
 
+- A slice or `string_view` made at the call and lent to a `..^T` pack compiles
+  ([Variadic parameters](docs/design.md#variadic-parameters)): `count(local[:])` with
+  `count :: proc(runs: ..^[]int)`, or a call's result or a `text[1:]` in its place, ended the
+  compiler with a stack overflow and no diagnostic. A named slice was unaffected.
 - On Linux, `fs.exists` answers `.ok(false)` for a path that goes through a file, such as
   `file.txt/child`, as it does on Windows
   ([Filesystem operations](docs/standard-library.md#filesystem-operations)). It returned the

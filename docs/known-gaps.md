@@ -138,22 +138,3 @@ while `shelf` is live, so only the temporary is over-approximated. In
 is `..T`, is accepted, and it is why the copying `append` of `Small_Array` and
 `Deque` cannot take `..^T`, which would halve its copies. Found by
 [the review of `core/container`](source-reviews/core-container.md).
-
-### A slice expression lent to a `..^[]T` pack overflows the compiler's stack
-
-`lokec` ends with a stack overflow (exit status `0xC00000FD` on Windows) and
-prints nothing for a slice expression passed to a variadic parameter that lends
-slices:
-
-```loke
-package main;
-count :: proc(runs: ..^[]int) -> int { return runs.len(); }
-main :: proc() {
-	local := [3]int{1, 2, 3};
-	_ = count(local[:]);
-}
-```
-
-Binding the slice first (`view := local[:]; _ = count(view);`) compiles. The
-call is one [Variadic parameters](design.md#variadic-parameters) allows: the
-argument is lent from a temporary of the call expression.

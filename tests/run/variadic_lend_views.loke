@@ -1,0 +1,39 @@
+package main;
+import "core:fmt";
+
+// design.md "Variadic parameters": a `..^T` pack lends a value written at the
+// call from a temporary. A slice or a `string_view` made there is a view
+// itself, and is lent as any other value is.
+
+Shelf :: struct { numbers: [3]int }
+
+total :: proc(runs: ..^[]int) -> int {
+	sum := 0;
+	foreach (run in runs) {
+		foreach (n in run^) { sum += n; }
+	}
+	return sum;
+}
+
+lengths :: proc(texts: ..^string_view) -> int {
+	sum := 0;
+	foreach (text in texts) { sum += text^.len(); }
+	return sum;
+}
+
+tail :: proc(numbers: []int) -> []int { return numbers[1:]; }
+
+main :: proc() {
+	local := [3]int{1, 2, 3};
+	view := local[:];
+	shelf := Shelf{numbers = {10, 20, 30}};
+	text: string_view = "lending";
+
+	fmt.println(total(local[:]));                       // 6
+	fmt.println(total(view[1:]));                       // 5
+	fmt.println(total(tail(view)));                     // 5
+	fmt.println(total(shelf.numbers[:2]));              // 30
+	fmt.println(total(local[:1], view, shelf.numbers[2:])); // 37
+	fmt.println(lengths(text[1:]));                     // 6
+	fmt.println(lengths(text[:2], "abc", text));        // 12
+}
