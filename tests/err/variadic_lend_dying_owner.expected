@@ -1,0 +1,6 @@
+L0644
+@12:15
+`runs` lends its values only for the call, but the result of `first` may borrow one
+L0513
+@19:6
+this slice is used after this temporary has ended

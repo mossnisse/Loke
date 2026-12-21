@@ -1,0 +1,23 @@
+// design.md "Variadic parameters": a callee may keep what a lent value borrows,
+// and that is still bounded by what it borrows: a slice of an owner that ends
+// with the call's statement, or the lent temporary itself, does not outlive it.
+package main;
+
+Shelf :: struct { runs: [dynamic][]int }
+
+shelve :: proc(shelf: inout Shelf, @(escape=stored) runs: ..^[]int) {
+	foreach (run in runs) { shelf.runs.append(run^); }
+}
+
+first :: proc(runs: ..^[]int) -> ^[]int { return runs[0]; }
+
+build :: proc() -> [dynamic]int { return [dynamic]int{1, 2, 3}; }
+
+main :: proc() {
+	shelf: Shelf = {};
+	shelve(inout shelf, build()[:]);
+	_ = shelf.runs.len();
+	local := [3]int{1, 2, 3};
+	kept := first(local[:]);
+	_ = kept^.len();
+}

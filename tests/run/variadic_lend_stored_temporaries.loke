@@ -1,0 +1,46 @@
+// design.md "Variadic parameters": what a `..^T` pack's elements hold is bounded
+// by the parameter's escape level, so a callee may keep a copy of a lent value
+// and what the copy borrows. A value written at the call is lent from a
+// temporary, and a copy of it borrows what the value did, not the temporary.
+package main;
+import "core:container";
+import "core:fmt";
+
+Shelf :: struct { names: [dynamic]string_view }
+
+shelve :: proc(shelf: inout Shelf, @(escape=stored) names: ..^string_view) {
+	foreach (name in names) { shelf.names.append(name^); }
+}
+
+Label :: struct { text: string_view, weight: int }
+
+heaviest :: proc(labels: ..^Label) -> string_view {
+	best := labels[0];
+	foreach (label in labels) {
+		if (label.weight > best.weight) { best = label; }
+	}
+	return best.text;
+}
+
+literal :: proc() -> string_view { return "call"; }
+
+main :: proc() {
+	shelf: Shelf = {};
+	shelve(inout shelf, "literal");
+	shelve(inout shelf, literal(), "two");
+	named: string_view = "named";
+	shelve(inout shelf, named, named[1:], "last");
+	named = "changed";
+	foreach (name in shelf.names) { fmt.println(name); }
+
+	// A result that borrows what a lent temporary held outlives the call.
+	text := heaviest(Label{"light", 1}, Label{"heavy", 9});
+	fmt.println(text);
+
+	// standard-library.md "Conventions of the growable containers": `try_append`
+	// takes what `append` does.
+	names: container.Deque(string_view) = {};
+	fmt.println(names.try_append("ada", "grace") == .ok, names.len());
+	names.append("edsger");
+	foreach (name in names.iter()) { fmt.println(name); }
+}

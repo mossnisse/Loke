@@ -2093,7 +2093,12 @@ prov_temp_root_of :: proc(graph: ^Flow_Graph, e: Expr, content: []int) -> Root_I
 	if type_is_managed(graph.k.c, extended.dropped) && !expression_is_borrowed_place(holder) {
 		extended.owner = holder
 	}
-	prov_temp_root_content(graph, root, prov_type(graph, e), content, span)
+	// An erased value is named here by its `dyn` type, whose shape is the view's
+	// and not the value's: with nothing to hold, it gets no slots, and a load
+	// through the view stands for the temporary.
+	if len(content) > 0 || prov_repr(graph, e).erased_from == INVALID_TYPE {
+		prov_temp_root_content(graph, root, prov_type(graph, e), content, span)
+	}
 	if extends {
 		held := content
 		if holder != e {
@@ -2115,11 +2120,12 @@ prov_temp_root_of :: proc(graph: ^Flow_Graph, e: Expr, content: []int) -> Root_I
 // `content`, what walking the value gave, in slots of its type's carrier shape, as
 // a slice literal's root does (`prov_slice_literal`), so `name(&View{text})`
 // borrows what `text` lends and not the `View` that ends with the statement.
+// A value that borrows nothing tracked, as a view of static text does, still
+// gets its slots, holding nothing: without them a load through the borrow
+// would stand for the temporary, and a copy of `"b"` a `..^string_view` pack
+// lent would end with the call's statement.
 @(private = "file")
 prov_temp_root_content :: proc(graph: ^Flow_Graph, root: Root_Id, type: Type_Id, content: []int, span: Span) {
-	if len(content) == 0 {
-		return
-	}
 	slots := graph.roots[int(root)].slots
 	if slots == nil {
 		slots = prov_temp_content(graph, type)

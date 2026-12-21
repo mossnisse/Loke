@@ -377,6 +377,13 @@ checklist.
 
 ### Fixed
 
+- A callee may keep a copy of a value a `..^T` pack lent from a temporary when the value borrows
+  nothing that ends ([Variadic parameters](docs/design.md#variadic-parameters)): with
+  `@(escape=stored) names: ..^string_view` storing `name^`, `shelve(inout shelf, "b")` made the
+  next use of `shelf` `L0513`, as if the copy borrowed the temporary that held the view, and so
+  did `names.try_append("ada", "grace")` on a `Deque(string_view)`. The same held for any
+  pointer to a temporary whose value held no tracked borrow, such as one a call returned from
+  static text. A copy that borrows an owner ending with the statement is still `L0513`.
 - A slice or `string_view` made at the call and lent to a `..^T` pack compiles
   ([Variadic parameters](docs/design.md#variadic-parameters)): `count(local[:])` with
   `count :: proc(runs: ..^[]int)`, or a call's result or a `text[1:]` in its place, ended the
