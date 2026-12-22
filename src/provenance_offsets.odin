@@ -60,11 +60,15 @@ Prov_Reach_Block :: struct {
 // snapshot points at the place it is of. A slot standing for a borrow's
 // access, which names no storage, takes no part. False when no slot names
 // storage. `merged` when places past the limits were taken as a prefix they
-// share, here or in a slot's own offsets.
+// share, here or in a slot's own offsets. Slots held `beside` others count only alone.
 @(private)
 prov_value_offset :: proc(graph: ^Flow_Graph, slots: []int) -> (out: []Prov_Offset, found: bool, merged: bool) {
+	pointing := false
 	for slot in slots {
-		if prov_slot_is_through(graph, slot) {
+		pointing ||= prov_slot_points(graph, slot)
+	}
+	for slot in slots {
+		if prov_slot_is_through(graph, slot) || pointing && !prov_slot_points(graph, slot) {
 			continue
 		}
 		offsets, slot_merged := prov_carrier_offsets(graph, slot)
@@ -79,6 +83,12 @@ prov_value_offset :: proc(graph: ^Flow_Graph, slots: []int) -> (out: []Prov_Offs
 		found = true
 	}
 	return
+}
+
+// Whether `slot` says where a value it is part of points.
+@(private)
+prov_slot_points :: proc(graph: ^Flow_Graph, slot: int) -> bool {
+	return !prov_slot_is_through(graph, slot) && !graph.prov_slots[slot].beside
 }
 
 // Records what a definition of `slot` from `sources` may point at, besides
@@ -358,8 +368,7 @@ prov_slot_offsets :: proc(graph: ^Flow_Graph, slot: int) -> []Prov_Offset {
 // design.md "Places and overlap": a load's `path` is below what its carriers point
 // at, and the storage their loans name is what a load reads. So `h^.to` after
 // `h := &mut r^.b` reads `r^.b.to`, and no other field's. Nil when they point at the
-// whole of that storage. A prefix places were merged into may be above where `path`
-// starts, so it is read whole.
+// whole of that storage.
 @(private)
 prov_load_places :: proc(graph: ^Flow_Graph, carriers: []int, path: []Proj_Step) -> [][]Proj_Step {
 	pointing := false
@@ -373,16 +382,117 @@ prov_load_places :: proc(graph: ^Flow_Graph, carriers: []int, path: []Proj_Step)
 	if !found {
 		return nil
 	}
-	places := prov_offset_paths(graph, offsets)
-	if len(places) == 1 && len(places[0]) == 0 {
-		return nil
-	}
-	if !merged {
-		for &place in places {
-			place = prov_concat_path(graph, place, path)
+	for at in offsets {
+		if len(at.path) == 0 && !merged {
+			return nil
 		}
 	}
+	return prov_offset_paths(graph, prov_offsets_below(graph, offsets, merged, path))
+}
+
+// The places `path` below each of `offsets`. A prefix places were `merged` into may
+// be above where `path` starts, so it is taken whole: lost precision never removes a
+// check (design.md "Minimum provenance precision").
+@(private)
+prov_offsets_below :: proc(graph: ^Flow_Graph, offsets: []Prov_Offset, merged: bool, path: []Proj_Step) -> []Prov_Offset {
+	if merged || len(path) == 0 {
+		return offsets
+	}
+	places := make([]Prov_Offset, len(offsets), graph.alloc)
+	for at, index in offsets {
+		places[index] = Prov_Offset{prov_concat_path(graph, at.path, path), at.storage, at.fitted}
+	}
 	return places
+}
+
+// What a call hands back of `sources`, as a carrier of a value of type `pointee`: it
+// may point at any place of that type in a value of one of `named`, which `sources`
+// point at, as at `&mut o^.h` out of a call given `&mut o`. The result's contract
+// names the argument and not the place in it (design.md "Procedure result
+// contracts"), and a store or a load through the result has to be of that place. A
+// value with no parts is accessed whole, wherever it is.
+@(private)
+prov_point_within :: proc(graph: ^Flow_Graph, sources: []int, named: []Type_Id, pointee: Type_Id, span: Span) -> []int {
+	c := graph.k.c
+	#partial switch underlying_kind(c, pointee) {
+	case .Struct, .Union, .Array, .Dynamic_Array, .Box, .Map:
+	case:
+		return sources
+	}
+	out := make([]int, len(sources), graph.alloc)
+	for slot, index in sources {
+		out[index] = slot
+		entry := graph.prov_slots[slot]
+		// A carrier in a value handed over points at a value of its own type, and one
+		// whose type leads to no `pointee` is only held beside the one handed back.
+		held := entry.content_shape != INVALID_TYPE && !entry.content_truncated
+		types := named
+		if held {
+			types = {prov_pointee_type(c, entry.content_type)}
+		}
+		paths := make([dynamic][]Proj_Step, 0, 2, graph.alloc)
+		inside, merged := false, false
+		for type in types {
+			places := type_places_within(c, type, pointee)
+			append(&paths, ..places.paths)
+			merged ||= places.merged
+			for path in places.paths {
+				inside ||= len(path) > 0
+			}
+		}
+		if len(paths) == 0 {
+			if held {
+				out[index] = prov_stand_in(graph, slot, span)
+				graph.prov_slots[out[index]].beside = true
+				continue
+			}
+			// In no value named, as when a `rawptr` leads to it: anywhere.
+			append(&paths, nil)
+			merged = true
+		}
+		if inside || merged {
+			out[index] = prov_pointing_at(graph, slot, paths[:], merged, true, span)
+		}
+	}
+	return out
+}
+
+// `sources`, pointing at the place `below` what they point at.
+@(private)
+prov_point_below :: proc(graph: ^Flow_Graph, sources: []int, below: []Proj_Step, span: Span) -> []int {
+	if len(below) == 0 {
+		return sources
+	}
+	out := make([]int, len(sources), graph.alloc)
+	for slot, index in sources {
+		out[index] = prov_pointing_at(graph, slot, {below}, false, false, span)
+	}
+	return out
+}
+
+// `slot`, pointing at each of `paths` below what it points at (`Prov_Offset.fitted`),
+// which are taken whole when `merged`.
+@(private = "file")
+prov_pointing_at :: proc(graph: ^Flow_Graph, slot: int, paths: [][]Proj_Step, merged, fitted: bool, span: Span) -> int {
+	if prov_slot_is_through(graph, slot) || graph.current == NO_BLOCK {
+		return slot
+	}
+	merged := merged
+	base, base_merged := prov_carrier_offsets(graph, slot)
+	places := make([dynamic]Prov_Offset, 0, len(paths), graph.alloc)
+	for path in paths {
+		// A place that another of the same type is inside stands for both, whole.
+		for other in paths {
+			merged ||= len(other) > len(path) && path_has_prefix(other, path)
+		}
+		for at in prov_offsets_below(graph, base, base_merged, path) {
+			prov_add_offset(&places, Prov_Offset{at.path, at.storage, at.fitted || fitted})
+		}
+	}
+	merged = prov_merge_past_limits(&places) || merged || base_merged
+	held := prov_stand_in(graph, slot, span)
+	graph.prov_slots[held].offsets, graph.prov_slots[held].offsets_merged = places[:], merged
+	return held
 }
 
 // The places of `offsets`, apart from which storage each was reached in, as a
@@ -453,7 +563,9 @@ prov_merge_past_limits :: proc(out: ^[dynamic]Prov_Offset) -> (merged: bool) {
 		if first < 0 {
 			return
 		}
-		shared := Prov_Offset{path_common_prefix(out[first].path, out[second].path), out[first].storage}
+		shared := Prov_Offset {
+			path_common_prefix(out[first].path, out[second].path), out[first].storage, out[first].fitted || out[second].fitted,
+		}
 		ordered_remove(out, second)
 		ordered_remove(out, first)
 		prov_add_offset(out, shared)
@@ -501,14 +613,20 @@ prov_offsets_past_limit :: proc(offsets: []Prov_Offset) -> (first, second: int) 
 
 @(private = "file")
 prov_add_offset :: proc(out: ^[dynamic]Prov_Offset, offset: Prov_Offset) {
-	if prov_offset_covered_in(out[:], offset.path, offset.storage) {
-		return
+	for &at in out {
+		if at.storage == offset.storage && path_has_prefix(offset.path, at.path) {
+			at.fitted ||= offset.fitted
+			return
+		}
 	}
+	offset := offset
 	kept := 0
 	for at in out {
 		if at.storage != offset.storage || !path_has_prefix(at.path, offset.path) {
 			out[kept] = at
 			kept += 1
+		} else {
+			offset.fitted ||= at.fitted
 		}
 	}
 	resize(out, kept)

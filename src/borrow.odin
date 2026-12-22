@@ -290,6 +290,9 @@ Prov_Slot :: struct {
 	// (`prov_union_offsets`), so this covers places the value may never point at
 	// (design.md "Minimum provenance precision").
 	offsets_merged: bool,
+	// Held beside the carrier a call handed back, whose type tells the two apart
+	// (`prov_point_within`), so it says nothing of where the value points.
+	beside: bool,
 }
 
 // One place a value may point at (`Prov_Slot.offsets`): `path` below the
@@ -300,6 +303,10 @@ Prov_Slot :: struct {
 Prov_Offset :: struct {
 	path:    []Proj_Step,
 	storage: int,
+	// A call's result was taken to point here since its type fits here
+	// (`prov_point_within`), which is no proof that it does, so a store replaces
+	// nothing.
+	fitted:  bool,
 }
 
 // How one definition of a named view slot relates what it views to the range

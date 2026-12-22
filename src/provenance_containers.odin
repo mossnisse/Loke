@@ -145,24 +145,15 @@ prov_text_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		return nil
 	}
 	operand := v.bound[0]
-	source := walk_flow_expr(graph, operand)
+	borrows := text_result_borrows(graph, v)
+	// An owning `string` lends its own storage, as it does read as a view
+	// (`prov_owner_view`).
+	lends := borrows && !type_is_carrier(graph.k.c, prov_type(graph, operand)) && !is_const_expr(operand)
+	source := lends ? prov_borrow_place(graph, operand, false, v.span, "view") : walk_flow_expr(graph, operand)
 	if text_reads_bytes(v) {
 		prov_reach(graph, source, v.span)
 	}
-	if !text_result_borrows(graph, v) {
-		return nil
-	}
-	// An owning `string` operand lends its own storage, which a temporary gives
-	// up at the end of its statement.
-	if len(source) == 0 {
-		if root, path, ok := prov_place_of(graph, operand); ok {
-			return prov_borrow(graph, root, path, false, v.span, "view")
-		}
-		if !type_is_carrier(graph.k.c, prov_type(graph, operand)) && prov_expr_is_temporary(operand) {
-			return prov_borrow(graph, prov_temp_root(graph, expr_span(operand)), nil, false, v.span, "view")
-		}
-	}
-	return source
+	return borrows ? source : nil
 }
 
 // Whether a text operation reads the bytes its operand views. `byte_len` reads

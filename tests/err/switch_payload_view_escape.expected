@@ -10,3 +10,9 @@ this string view cannot be returned: `text` ends when this procedure returns
 L0512
 @37:3
 `text` cannot be assigned here: a read-only string view of it is still in use
+L0512
+@46:3
+`text` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@55:3
+`text` cannot be assigned here: a read-only view of it is still in use

@@ -47,7 +47,7 @@ prov_inout_receiver :: proc(
 	// receiver holds names that view's source, not the receiver, so
 	// advancing the receiver cannot invalidate an element already handed
 	// back. The summary tells the two apart, or the callee's contract.
-	lends := prov_result_reads_through_receiver(c, v, prov_type(graph, v), index) ||
+	lends := !input.result_inout && prov_result_reads_through_receiver(c, v, prov_type(graph, v), index) ||
 	         prov_receiver_contract(c, symbol_of(c, v.resolution.chosen_overload)) == .Lends_Held
 	removes := .Removes_Element in CONTAINER_OP_EFFECTS[input.container]
 	switch {
@@ -80,6 +80,11 @@ prov_inout_receiver :: proc(
 		// borrowed as `&mut p^` is, for that place only.
 		actual = prov_place_loan(graph, carriers, below, true, "borrow", argument, borrows = true)
 		lent = actual
+	case !removes:
+		// design.md "`inout` results": a part of one, as `get(inout x).items`, which
+		// the walk above evaluated.
+		actual, _ = prov_inout_result_place(graph, argument, expr_span(argument))
+		lent = actual
 	}
 	if reserving {
 		prov_end_reserve(graph, reserved, mark, index, hold, actual, lent, watched)
@@ -101,17 +106,19 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 	// Walking the argument above already read the place.
 	if root, path, ok := prov_place_of(graph, argument); ok && !expression_converts_storage(argument) {
 		loan = prov_borrow(graph, root, path, false, expr_span(argument), "borrow")
-	} else if carriers, _, through := prov_read_through_carrier(graph, argument, reads_only = true); through {
+	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true); through {
 		// `Type.method(&value)`, or a place behind a pointer. The borrow is
 		// read-only, so a mutable carrier is reborrowed read-only for the
 		// call, as one passed to a read-only parameter is, which another
 		// read-only reborrow of it allows (design.md "Weakening and
 		// reborrows").
-		loan = prov_reborrow_traversal(graph, carriers, expr_span(argument), false)
+		loan = prov_point_below(graph, prov_reborrow_traversal(graph, carriers, expr_span(argument), false), below, expr_span(argument))
 	} else if index == 0 && prov_dispatches_on_view(c, v) {
 		// design.md "Borrowed dynamic interface values": the slot is given the
 		// viewed value, never the view itself, so a temporary view lends only
 		// what it views, which walking it gave.
+	} else if place, in_result := prov_inout_result_place(graph, argument, expr_span(argument)); in_result {
+		loan = place
 	} else {
 		loan = prov_borrow(graph, prov_temp_root(graph, expr_span(argument)), nil, false, v.span, "borrow")
 		// design.md "Spawn statements": a spawn's temporary belongs to the
@@ -191,7 +198,8 @@ prov_call_argument :: proc(
 	case .Inout_Result:
 		// design.md "`inout` results": an `inout` call result passed on `inout`
 		// is the place its own `inout` arguments borrow.
-		actual, _ = prov_inout_result_place(graph, argument)
+		walk_flow_expr(graph, argument)
+		actual, _ = prov_inout_result_place(graph, argument, expr_span(argument))
 		borrowed^ = prov_join(graph, borrowed^, actual)
 		return actual
 	case .Inout_Receiver:
@@ -205,6 +213,8 @@ prov_call_argument :: proc(
 			held = prov_join(
 				graph, held, prov_borrow(graph, root, path, false, expr_span(argument), "view"),
 			)
+		} else if place, in_result := prov_inout_result_place(graph, argument, expr_span(argument)); in_result {
+			held = prov_join(graph, held, place)
 		} else if prov_expr_is_temporary(argument) {
 			held = prov_join(
 				graph, held,

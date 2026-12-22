@@ -1,0 +1,9 @@
+L0641
+@25:2
+`p` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@40:2
+`p` cannot be used here: a read-only reborrow of it that may cover this place is still in use
+L0641
+@56:2
+`p` cannot be used here: a read-only reborrow of it that may cover this place is still in use

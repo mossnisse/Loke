@@ -1,0 +1,57 @@
+// design.md "Shared ownership": `shared` and `try_shared` are calls like any other.
+// They clone a managed place after the allocator is evaluated, so that operand may
+// not write the place (design.md "Evaluation order"), and the copy hook they run
+// counts where they are called (design.md "Global write effects").
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+pick :: proc(d: ^mut [dynamic]string) -> Allocator {
+	d^ = {};
+	return mem.default_allocator();
+}
+
+named :: proc() {
+	d: [dynamic]string = {};
+	_ = shared(d.clone(), pick(&mut d));
+	_ = shared(d, pick(&mut d));
+}
+
+fallible :: proc() {
+	d: [dynamic]string = {};
+	_ = try_shared(d, pick(&mut d));
+}
+
+through_carrier :: proc(p: ^mut [dynamic]string) {
+	_ = shared(p^, pick(p));
+}
+
+// The allocator is evaluated first, before the place is read.
+written_first :: proc() {
+	d: [dynamic]string = {};
+	_ = shared(allocator = pick(&mut d), value = d);
+}
+
+counter: int;
+Tagged :: struct { n: int }
+impl Tagged {
+	duplicate :: hook(copy) proc(self, allocator: Allocator) -> Result(Tagged, Allocator_Error) {
+		return .ok(Tagged{self.n + counter});
+	}
+}
+
+hook_reads :: proc(t: Tagged) {
+	p := &mut counter;
+	h := shared(t);
+	p^ = h.get()^.n;
+}
+
+share :: proc(t: Tagged) -> int { return shared(t).get()^.n; }
+hook_reads_below :: proc(t: Tagged) {
+	p := &mut counter;
+	n := share(t);
+	p^ = n;
+}
+
+main :: proc() {}

@@ -1,0 +1,60 @@
+// design.md "Minimum provenance precision": past eight places of one storage a
+// chosen pointer's places are taken as a prefix they share, and a field reached
+// through it is somewhere below that prefix. Lost precision never removes a check,
+// so a borrow and a write of the same field conflict as they do for eight.
+package main;
+
+Pair :: struct { a, x, y: int }
+Outer :: struct { p0, p1, p2, p3, p4, p5, p6, p7, p8: Pair }
+
+use :: proc(v: ^int) {}
+
+eight :: proc(r: ^mut Outer, k: int) {
+	p := &mut r^.p0;
+	if (k == 1) { p = &mut r^.p1; }
+	if (k == 2) { p = &mut r^.p2; }
+	if (k == 3) { p = &mut r^.p3; }
+	if (k == 4) { p = &mut r^.p4; }
+	if (k == 5) { p = &mut r^.p5; }
+	if (k == 6) { p = &mut r^.p6; }
+	if (k == 7) { p = &mut r^.p7; }
+	v := &p^.x;
+	p^.y = 1;      // another field, told apart
+	use(v);
+	w := &p^.x;
+	p^.x = 1;
+	use(w);
+}
+
+nine :: proc(r: ^mut Outer, k: int) {
+	p := &mut r^.p0;
+	if (k == 1) { p = &mut r^.p1; }
+	if (k == 2) { p = &mut r^.p2; }
+	if (k == 3) { p = &mut r^.p3; }
+	if (k == 4) { p = &mut r^.p4; }
+	if (k == 5) { p = &mut r^.p5; }
+	if (k == 6) { p = &mut r^.p6; }
+	if (k == 7) { p = &mut r^.p7; }
+	if (k == 8) { p = &mut r^.p8; }
+	v := &p^.x;
+	p^.x = 1;
+	use(v);
+}
+
+nine_through_a_copy :: proc(r: ^mut Outer, k: int) {
+	p := &mut r^.p0;
+	if (k == 1) { p = &mut r^.p1; }
+	if (k == 2) { p = &mut r^.p2; }
+	if (k == 3) { p = &mut r^.p3; }
+	if (k == 4) { p = &mut r^.p4; }
+	if (k == 5) { p = &mut r^.p5; }
+	if (k == 6) { p = &mut r^.p6; }
+	if (k == 7) { p = &mut r^.p7; }
+	if (k == 8) { p = &mut r^.p8; }
+	q := p;
+	v := &q^.y;
+	p^.y = 1;
+	use(v);
+}
+
+main :: proc() {}

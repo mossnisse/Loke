@@ -1,0 +1,15 @@
+L0511
+@18:21
+this write of `d` is not compatible with the read-only borrow of it that is still in use
+L0511
+@23:25
+this write of `d` is not compatible with the read-only borrow of it that is still in use
+L0641
+@27:22
+`p` cannot be used here: a read-only reborrow of it is still in use
+L0511
+@46:7
+`counter` cannot be read by `shared_from_clone(Tagged)` here: a mutable pointer of it is still in use
+L0511
+@53:7
+`counter` cannot be read by `share` here: a mutable pointer of it is still in use

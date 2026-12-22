@@ -1,0 +1,12 @@
+L0511
+@15:2
+this write of `rec` is not compatible with the read-only pointer of it that is still in use
+L0511
+@23:2
+this write of `names` is not compatible with the read-only slice of it that is still in use
+L0526
+@30:9
+this pointer cannot be returned: `rec` ends when this procedure returns
+L0526
+@36:9
+this pointer cannot be returned: `rec` ends when this procedure returns

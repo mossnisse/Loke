@@ -1,0 +1,83 @@
+// design.md "`inout` results": a call's `inout` result is a place, and so is each
+// part of one, so a borrow of either is a borrow of what the call's `inout`
+// arguments name, not of a temporary. What stays accepted is in
+// tests/run/inout_result_borrows.loke.
+package main;
+
+import "core:fmt";
+
+Rec :: struct { n: int, name: string, xs: [dynamic]int, arr: [4]int, opt: Option(int), m: map[string]int }
+Outer :: struct { q: int, rec: Rec }
+
+rec_of :: proc(o: inout Outer) -> inout Rec { return inout o.rec; }
+xs_of :: proc(o: inout Outer) -> inout [dynamic]int { return inout o.rec.xs; }
+arr_of :: proc(o: inout Outer) -> inout [4]int { return inout o.rec.arr; }
+opt_of :: proc(o: inout Outer) -> inout Option(int) { return inout o.rec.opt; }
+
+impl Rec {
+	number :: proc(self: inout) -> ^mut int { return &mut self.n; }
+	items :: proc(self: ^) -> []int { return self.xs; }
+}
+
+implicit_view :: proc(o: inout Outer) {
+	v: []int = xs_of(inout o);
+	o.rec.xs.append(1);
+	fmt.println(v.len());
+}
+
+view_of_part :: proc(o: inout Outer) {
+	v: string_view = rec_of(inout o).name;
+	o.rec.name = "x";
+	fmt.println(v.byte_len());
+}
+
+sliced :: proc(o: inout Outer) {
+	v := arr_of(inout o)[mut :];
+	o.rec.arr[1] = 2;
+	v[0] = 1;
+}
+
+address_of_part :: proc(o: inout Outer) {
+	p := &mut rec_of(inout o).n;
+	o.rec.n = 2;
+	p^ = 3;
+}
+
+text_of_part :: proc(o: inout Outer) {
+	v := rec_of(inout o).name.bytes();
+	o.rec.name = "x";
+	fmt.println(v.len());
+}
+
+escapes :: proc() -> ^int {
+	o := Outer{};
+	return &rec_of(inout o).n;
+}
+
+mutable_receiver :: proc(o: inout Outer) {
+	p := rec_of(inout o).number();
+	o.rec.n = 2;
+	p^ = 3;
+}
+
+read_only_receiver :: proc(o: inout Outer) {
+	v := rec_of(inout o).items();
+	o.rec.xs.clear();
+	fmt.println(v.len());
+}
+
+iterated :: proc(o: inout Outer) {
+	foreach (x in xs_of(inout o)) { o.rec.xs.clear(); fmt.println(x); }
+	foreach (&mut x in rec_of(inout o).xs) { o.rec.xs.clear(); x = 1; }
+	foreach (k in rec_of(inout o).m.keys()) { o.rec.m.clear(); fmt.println(k); }
+}
+
+payload :: proc(o: inout Outer) {
+	switch (opt_of(inout o)) { case .some(v): o.rec.opt = .none; fmt.println(v); case .none: }
+	switch (rec_of(inout o).opt) { case .some(&mut v): o.rec.opt = .none; v = 2; case .none: }
+}
+
+two :: proc(a: inout int, b: inout int) { a = 1; b = 2; }
+passed_on :: proc(o: inout Outer) { two(inout rec_of(inout o).n, inout o.rec.n); }
+
+main :: proc() {}

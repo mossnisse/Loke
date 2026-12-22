@@ -39,4 +39,22 @@ written_under_view :: proc(source: ^mut Source) {
 	}
 }
 
+written_under_pointer :: proc(source: ^mut Source) {
+	switch (source^) {
+	case .owned(&mut text):
+		view := &text;
+		text = strings.copy("new");
+		fmt.println(view^);
+	}
+}
+
+written_under_bytes :: proc(source: ^mut Source) {
+	switch (source^) {
+	case .owned(&mut text):
+		view := text.bytes();
+		text = strings.copy("new");
+		fmt.println(view.len());
+	}
+}
+
 main :: proc() {}

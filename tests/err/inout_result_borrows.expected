@@ -1,0 +1,42 @@
+L0512
+@24:2
+`o` cannot be modified here: a read-only borrow of it is still in use
+L0511
+@30:2
+this write of `o` is not compatible with the read-only borrow of it that is still in use
+L0511
+@36:2
+this write of `o` is not compatible with the mutable borrow of it that is still in use
+L0511
+@42:2
+this write of `o` is not compatible with the mutable borrow of it that is still in use
+L0511
+@48:2
+this write of `o` is not compatible with the read-only borrow of it that is still in use
+L0526
+@54:9
+this borrow cannot be returned: `o` ends when this procedure returns
+L0511
+@59:2
+this write of `o` is not compatible with the mutable borrow of it that is still in use
+L0512
+@65:2
+`o` cannot be modified here: a read-only borrow of it is still in use
+L0512
+@70:34
+`o` cannot be modified here: a read-only borrow of it is still in use
+L0512
+@71:43
+`o` cannot be modified here: a mutable borrow of it is still in use
+L0512
+@72:44
+`o` cannot be modified here: a read-only borrow of it is still in use
+L0511
+@76:44
+this write of `o` is not compatible with the read-only borrow of it that is still in use
+L0511
+@77:53
+this write of `o` is not compatible with the mutable borrow of it that is still in use
+L0511
+@81:72
+this write of `o` is not compatible with the mutable borrow of it that is still in use

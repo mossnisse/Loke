@@ -11,6 +11,43 @@ checklist.
 
 ### Breaking changes
 
+- A call's `inout` result, and each part of one, is borrowed as the place it is
+  ([`inout` results](docs/design.md#inout-results)). With
+  `rec_of :: proc(o: inout Outer) -> inout Rec`, `v: []int = rec_of(inout o).xs; o.rec.xs.clear();`
+  with `v` in use was accepted, the result being taken for a temporary. So was a slice, `&` or
+  `&mut` of a part, a `foreach`, a `switch` payload, a map view, and
+  `two(inout rec_of(inout o).n, inout o.rec.n)`. Each is `L0511` or `L0512`. Upgrade by ending the
+  use of the borrow before the variable the call was given is used again. A borrow of a part may now
+  also be returned or kept past its statement, which was `L0526` or `L0513`.
+- `&binding` of a `switch` payload or `foreach` binding that views a place borrows the binding too
+  ([Switch ownership](docs/design.md#switch-ownership)). In `case .owned(&mut text):`,
+  `view := &text; text = "new"; view^` read a string the assignment had freed, and is `L0512`, as it
+  is for `view := text[:]`. Upgrade by ending the use of the borrow before the binding is written.
+- `bytes()`, `runes()`, and `rune_offsets()` borrow an owning `string` reached through a pointer or
+  a slice ([string type conversions](docs/design.md#string-type-conversions)). With `p := &rec`,
+  `b := p^.name.bytes(); rec.name = "other"; b[0]` read freed text, and a procedure could return such
+  a view of its own local. Each is `L0511` or `L0526`, as it is for `rec.name.bytes()`. Upgrade by
+  ending the use of the view first, or by keeping a `copy()`.
+- A place reached through a pointer chosen among more than eight places is checked against all of them
+  ([Minimum provenance precision](docs/design.md#minimum-provenance-precision)). With `p` one of nine
+  `&mut r^.p0` to `&mut r^.p8`, `v := &p^.x; p^.x = 1; v^` was accepted, and is `L0641`, as it is for
+  eight. A write of another field, as `p^.y`, is rejected too while `v` is in use, and the message names
+  the limit. Upgrade by ending the use of the borrow first, or by choosing among fewer places.
+- A borrow stored or read through what a call hands back is one in the part of the argument it points
+  at ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). With
+  `holder_of :: proc(o: ^mut Outer) -> ^mut Holder { return &mut o^.h; }`,
+  `{ w := 3; holder_of(&mut o)^.b = &w; } o.h.b^` read `w` after it had ended, and is `L0513`, as it is
+  after `o.h.b = &w`. So is the same through a slice, a method's result, a record or `Option` holding
+  the pointer, and a call through a procedure value. An `inout` result of a method, or of a procedure
+  given a `^mut T`, also borrows what it was given, so `v := &o.place().q; o.h.q = 1; v^` is `L0511`.
+  Upgrade by storing a borrow that lasts as long as the argument, or by ending the use of the result
+  first.
+- `shared` and `try_shared` are checked as the calls they are
+  ([Shared ownership](docs/design.md#shared-ownership)). `shared(d, pick(&mut d))` cloned `d` after
+  `pick` had freed what it held, and is `L0511`, as `box(d, pick(&mut d))` is. The globals the copy
+  hook of what they clone reads count as read by the call, so a mutable borrow of one in use across it
+  is `L0511`. Upgrade by evaluating the allocator into a local first, and by ending the borrow before
+  the call.
 - The type written for a definition is checked
   ([Constant declarations](docs/design.md#constant-declarations)). `Point : int : struct { x: int }`,
   `answer : string : proc() -> int { ... }`, and the same with an enum, a union, a distinct type, an
@@ -460,6 +497,12 @@ checklist.
 
 ### Fixed
 
+- Reading one field through what a call hands back no longer takes the borrows another field holds
+  ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). `r = holder_of(&mut o)^.a`
+  kept a borrow stored in `o.h.b`, so using `r` after it had ended was `L0513`.
+- An owner read as a view through a pointer borrows only the place it is in
+  ([Places and overlap](docs/design.md#places-and-overlap)). With `p: ^mut Rec`, `xs: []int = p^.xs`
+  borrowed all of `p^`, so `p^.n += 1` with `xs` in use was `L0641`, where `p^.xs[:]` allowed it.
 - An assignment through a lone `operator([]=)` evaluates its value first
   ([Evaluation order](docs/design.md#evaluation-order)). `grid[n] = next(inout n)` stored at the
   index `n` had before the call, where the same assignment to an array stores at the one after it,

@@ -83,11 +83,12 @@ main :: proc() {
 	}
 	fmt.println(passed, "passed,", failed, "failed");
 	slowest := 0;
-	foreach (spent, index in guard.get().took.indexed()) {
-		if (spent > guard.get().took[slowest]) { slowest = index; }
+	durations: []time.Duration = guard.get().took;
+	foreach (spent, index in durations.indexed()) {
+		if (spent > durations[slowest]) { slowest = index; }
 	}
 	if (cases.get().len() > 0) {
-		fmt.eprintln("took", started.elapsed(), "- slowest", cases.get()[slowest], guard.get().took[slowest]);
+		fmt.eprintln("took", started.elapsed(), "- slowest", cases.get()[slowest], durations[slowest]);
 	}
 	if (failed > 0) { os.exit(1); }
 }

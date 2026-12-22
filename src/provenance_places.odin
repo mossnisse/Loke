@@ -18,10 +18,7 @@ prov_place_loan :: proc(
 	}
 	span := expr_span(place)
 	offsets, _, merged := prov_value_offset(graph, carriers)
-	places := make([]Prov_Offset, len(offsets), graph.alloc)
-	for at, index in offsets {
-		places[index] = Prov_Offset{prov_concat_path(graph, at.path, path), at.storage}
-	}
+	places := prov_offsets_below(graph, offsets, merged, path)
 	element := prov_view_at(graph, place, carriers)
 	in_element: Prov_Element_Slots
 	if borrows {
@@ -134,9 +131,9 @@ prov_access_through :: proc(
 	if prov_offsets_agree(graph, carriers, offsets) {
 		// As for a place loan (`prov_place_loan`): merged places name the limit.
 		precision := prov_offset_precision(offsets, merged)
-		for at in prov_offset_paths(graph, offsets) {
+		for at in prov_offset_paths(graph, prov_offsets_below(graph, offsets, merged, path)) {
 			prov_emit(graph, Prov_Event {
-				kind = .Through, into = carriers, path = prov_concat_path(graph, at, path), span = span, verb = verb, access = access,
+				kind = .Through, into = carriers, path = at, span = span, verb = verb, access = access,
 				precision = precision, element = element,
 			})
 		}
@@ -186,7 +183,7 @@ prov_offsets_agree :: proc(graph: ^Flow_Graph, carriers: []int, offsets: []Prov_
 		return true
 	}
 	for carrier in carriers {
-		if !prov_slot_is_through(graph, carrier) {
+		if prov_slot_points(graph, carrier) {
 			own, _ := prov_carrier_offsets(graph, carrier)
 			if !prov_offsets_cover(own, offsets, any_storage = true) || !prov_offsets_cover(offsets, own, any_storage = true) {
 				return false

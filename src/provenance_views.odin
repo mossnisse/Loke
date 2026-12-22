@@ -42,9 +42,9 @@ prov_case_field :: proc(
 	return prov_project_content(graph, subject, prov_type(graph, s.subject), path, field.type, span)
 }
 
-// The loan a binding that views another place holds. A lending binding's
-// `&binding` names the source rather than the binding's frame slot; one whose
-// loans end with its step names both.
+// The loans a binding that views another place holds, which a borrow of it holds
+// beside its own (`prov_borrow`). They decide where a borrow of a lending binding
+// may go; one whose loans end with its step stays a local (`root_names_source`).
 @(private)
 prov_bind_view :: proc(graph: ^Flow_Graph, id: Symbol_Id, loans: []int, lends := true) {
 	if id == INVALID_SYMBOL || len(loans) == 0 {
@@ -139,11 +139,6 @@ prov_subject_view :: proc(graph: ^Flow_Graph, subject: Expr, mutable: bool, slot
 		return shared.sources
 	}
 	if mutable && slot >= 0 && ok {
-		if ident, is_ident := subject.(^Expr_Ident); is_ident {
-			if loans, viewed := graph.view_loans[ident.symbol]; viewed && !graph.step_views[ident.symbol] {
-				return loans
-			}
-		}
 		path = prov_payload_path(graph, path, slot)
 		prov_walk_subscripts(graph, subject)
 		access_block, access_index := prov_access(graph, root, path, .Write, span)
@@ -166,7 +161,8 @@ prov_subject_view :: proc(graph: ^Flow_Graph, subject: Expr, mutable: bool, slot
 	// what it was loaded out of than `p` does for `p^.first`.
 	carriers, below, through := prov_read_through_carrier(graph, subject, reads = false, again = true)
 	if !through {
-		return nil
+		place, _ := prov_inout_result_place(graph, subject, span)
+		return place
 	}
 	for carrier in carriers {
 		graph.prov_slots[carrier].viewed = graph.prov_slots[carrier].loaded
@@ -450,20 +446,12 @@ prov_owner_view :: proc(graph: ^Flow_Graph, e: Expr) -> []int {
 	case .Pointer: noun = "pointer"
 	}
 	span := expr_span(e)
-	if root, path, ok := prov_place_of(graph, e); ok {
-		loans := walk_flow_expr(graph, e)
-		if base_is_const(base) {
-			return loans
-		}
-		return prov_join(graph, loans, prov_borrow(graph, root, path, false, span, noun))
-	}
-	// Reached through a pointer or view: the view borrows what that names.
-	if carriers, _, through := prov_read_through_carrier(graph, e); through {
-		return carriers
+	if !base_is_const(base) {
+		return prov_borrow_place(graph, e, false, span, noun)
 	}
 	loans := walk_flow_expr(graph, e)
-	static :=base_is_const(base) && (underlying_kind(graph.k.c, viewed) != .Pointer || materialization_of(graph.k.c, e) != nil)
-	if static || !base_is_const(base) && !prov_expr_is_temporary(e) {
+	_, _, named := prov_place_of(graph, e)
+	if named || underlying_kind(graph.k.c, viewed) != .Pointer || materialization_of(graph.k.c, e) != nil {
 		return loans
 	}
 	return prov_join(graph, loans, prov_borrow(graph, prov_temp_root_of(graph, e, loans), nil, false, span, noun))

@@ -1,0 +1,267 @@
+// design.md "Values that contain borrows": a pointer, a slice, or an `inout` result a
+// call hands back may point at a part of what an argument names, and a borrow stored
+// or read through it is one in that part. Each `store_` leaves a pointer to `w` in the
+// argument, and each `load_` reads one from it, past the end of `w`. What stays
+// accepted is in tests/run/call_result_places.loke.
+package main;
+
+Holder :: struct { q: int, a, b: ^int }
+Outer :: struct { q: int, h: Holder }
+Deep :: struct { q, z: int, o: Outer }
+Two :: struct { q: int, u, v: Holder }
+List :: struct { q: int, hs: [dynamic]Holder }
+Boxed :: struct { q: int, h: Box(Holder) }
+Link :: struct { q, z: int, to: ^mut Outer }
+Tree :: struct { q: int, kids: [dynamic]Tree, h: Holder }
+Wrapped :: struct { n: int, h: ^mut Holder }
+Find :: proc(o: ^mut Outer) -> ^mut Holder;
+Wrap :: proc(o: ^mut Outer) -> Wrapped;
+
+holder_of :: proc(o: ^mut Outer) -> ^mut Holder { return &mut o^.h; }
+holder_in :: proc(o: ^mut Deep) -> ^mut Holder { return holder_of(&mut o^.o); }
+either :: proc(o: ^mut Two, first: bool) -> ^mut Holder { if (first) { return &mut o^.u; } return &mut o^.v; }
+outer_in :: proc(o: inout Deep) -> inout Outer { return inout o.o; }
+place_in :: proc(o: ^mut Outer) -> inout Holder { return inout o^.h; }
+element :: proc(o: ^mut List) -> ^mut Holder { return &mut o^.hs[1]; }
+elements :: proc(o: ^mut List) -> []mut Holder { return o^.hs[mut :]; }
+unboxed :: proc(o: ^mut Boxed) -> ^mut Holder { return &mut o^.h^; }
+wrapped :: proc(o: ^mut Outer) -> Wrapped { return Wrapped{1, &mut o^.h}; }
+linked :: proc(l: ^mut Link) -> ^mut Holder { return &mut l^.to^.h; }
+kid :: proc(t: ^mut Tree, i: int) -> ^mut Tree { return &mut t^.kids[i]; }
+
+impl Outer {
+	holder :: proc(self: inout) -> ^mut Holder { return &mut self.h; }
+	seen :: proc(self: ^) -> ^Holder { return &self.h; }
+	place :: proc(self: inout) -> inout Holder { return inout self.h; }
+}
+
+use :: proc(v: ^int) {}
+
+store_pointer :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	{ w := 3; p := holder_of(&mut o); p^.b = &w; }
+	use(o.h.b);
+}
+load_pointer :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; p := holder_of(&mut o); r = p^.b; }
+	use(r);
+}
+
+store_chained :: proc() {
+	one := 1; x: ^int = &one;
+	o := Deep{0, 0, Outer{0, Holder{0, x, x}}};
+	{ w := 3; p := holder_in(&mut o); p^.b = &w; }
+	use(o.o.h.b);
+}
+load_chained :: proc() {
+	one := 1; x: ^int = &one;
+	o := Deep{0, 0, Outer{0, Holder{0, x, x}}};
+	r := x;
+	{ w := 3; o.o.h.b = &w; p := holder_in(&mut o); r = p^.b; }
+	use(r);
+}
+
+store_either :: proc(c: bool) {
+	one := 1; x: ^int = &one;
+	o := Two{0, Holder{0, x, x}, Holder{0, x, x}};
+	{ w := 3; p := either(&mut o, c); p^.b = &w; }
+	use(o.v.b);
+}
+load_either :: proc(c: bool) {
+	one := 1; x: ^int = &one;
+	o := Two{0, Holder{0, x, x}, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.v.b = &w; p := either(&mut o, c); r = p^.b; }
+	use(r);
+}
+
+store_method :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	{ w := 3; p := o.holder(); p^.b = &w; }
+	use(o.h.b);
+}
+load_method :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; p := o.holder(); r = p^.b; }
+	use(r);
+}
+
+store_inout_method :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	{ w := 3; o.place().b = &w; }
+	use(o.h.b);
+}
+load_inout_method :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; r = o.place().b; }
+	use(r);
+}
+
+store_inout_of_pointer :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	{ w := 3; place_in(&mut o).b = &w; }
+	use(o.h.b);
+}
+load_inout_of_pointer :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; r = place_in(&mut o).b; }
+	use(r);
+}
+
+store_inout_part :: proc() {
+	one := 1; x: ^int = &one;
+	o := Deep{0, 0, Outer{0, Holder{0, x, x}}};
+	{ w := 3; p := &mut outer_in(inout o).h; p^.b = &w; }
+	use(o.o.h.b);
+}
+load_inout_part :: proc() {
+	one := 1; x: ^int = &one;
+	o := Deep{0, 0, Outer{0, Holder{0, x, x}}};
+	r := x;
+	{ w := 3; o.o.h.b = &w; p := &mut outer_in(inout o).h; r = p^.b; }
+	use(r);
+}
+
+store_element :: proc() {
+	one := 1; x: ^int = &one;
+	o := List{0, {Holder{0, x, x}, Holder{0, x, x}}};
+	{ w := 3; p := element(&mut o); p^.b = &w; }
+	use(o.hs[1].b);
+}
+load_element :: proc() {
+	one := 1; x: ^int = &one;
+	o := List{0, {Holder{0, x, x}, Holder{0, x, x}}};
+	r := x;
+	{ w := 3; o.hs[1].b = &w; p := element(&mut o); r = p^.b; }
+	use(r);
+}
+
+store_slice :: proc() {
+	one := 1; x: ^int = &one;
+	o := List{0, {Holder{0, x, x}, Holder{0, x, x}}};
+	{ w := 3; p := elements(&mut o); p[1].b = &w; }
+	use(o.hs[1].b);
+}
+load_slice :: proc() {
+	one := 1; x: ^int = &one;
+	o := List{0, {Holder{0, x, x}, Holder{0, x, x}}};
+	r := x;
+	{ w := 3; o.hs[1].b = &w; p := elements(&mut o); r = p[1].b; }
+	use(r);
+}
+
+store_boxed :: proc() {
+	one := 1; x: ^int = &one;
+	o := Boxed{0, box(Holder{0, x, x})};
+	{ w := 3; p := unboxed(&mut o); p^.b = &w; }
+	use(o.h^.b);
+}
+load_boxed :: proc() {
+	one := 1; x: ^int = &one;
+	o := Boxed{0, box(Holder{0, x, x})};
+	r := x;
+	{ w := 3; o.h^.b = &w; p := unboxed(&mut o); r = p^.b; }
+	use(r);
+}
+
+store_record :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	{ w := 3; p := wrapped(&mut o); p.h^.b = &w; }
+	use(o.h.b);
+}
+load_record :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; p := wrapped(&mut o); r = p.h^.b; }
+	use(r);
+}
+
+store_loaded :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	{ w := 3; l := Link{0, 0, &mut o}; p := linked(&mut l); p^.b = &w; }
+	use(o.h.b);
+}
+load_loaded :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; l := Link{0, 0, &mut o}; p := linked(&mut l); r = p^.b; }
+	use(r);
+}
+
+store_by_value :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	{ w := 3; f: Find = holder_of; p := f(&mut o); p^.b = &w; }
+	use(o.h.b);
+}
+load_by_value :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; f: Find = holder_of; p := f(&mut o); r = p^.b; }
+	use(r);
+}
+
+store_record_by_value :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	{ w := 3; f: Wrap = wrapped; p := f(&mut o); p.h^.b = &w; }
+	use(o.h.b);
+}
+load_record_by_value :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; f: Wrap = wrapped; p := f(&mut o); r = p.h^.b; }
+	use(r);
+}
+
+store_subtree :: proc() {
+	one := 1; x: ^int = &one;
+	o := Tree{0, {}, Holder{0, x, x}}; o.kids.append(Tree{0, {}, Holder{0, x, x}});
+	{ w := 3; p := kid(&mut o, 0); p^.h.b = &w; }
+	use(o.kids[0].h.b);
+}
+load_subtree :: proc() {
+	one := 1; x: ^int = &one;
+	o := Tree{0, {}, Holder{0, x, x}}; o.kids.append(Tree{0, {}, Holder{0, x, x}});
+	r := x;
+	{ w := 3; o.kids[0].h.b = &w; p := kid(&mut o, 0); r = p^.h.b; }
+	use(r);
+}
+
+load_read_only :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	r := x;
+	{ w := 3; o.h.b = &w; p := o.seen(); r = p^.b; }
+	use(r);
+}
+
+// A field without borrows is borrowed where it is too.
+borrowed_part :: proc() {
+	one := 1; x: ^int = &one;
+	o := Outer{0, Holder{0, x, x}};
+	v := &o.place().q;
+	o.h.q = 1;
+	use(v);
+}
+
+main :: proc() {}

@@ -1,0 +1,39 @@
+// design.md "string type conversions": `bytes()`, `runes()`, and `rune_offsets()`
+// borrow an owning `string` where it is, however it is reached. One reached
+// through a pointer or a slice was borrowed by nothing. What stays accepted is in
+// tests/run/owner_view_beside_field.loke.
+package main;
+
+import "core:fmt";
+
+Rec :: struct { name: string, n: int }
+
+through_pointer :: proc() {
+	rec := Rec{"abc", 1};
+	p := &rec;
+	b := p^.name.bytes();
+	rec.name = "other";
+	fmt.println(b[0]);
+}
+
+through_slice :: proc() {
+	names := [2]string{"a", "b"};
+	s := names[:];
+	r := s[0].runes();
+	names[0] = "other";
+	foreach (c in r) { fmt.print(c); }
+}
+
+escapes :: proc() -> []u8 {
+	rec := Rec{"abc", 1};
+	p := &rec;
+	return p.name.bytes();
+}
+
+from_caller :: proc(p: ^Rec) -> []u8 { return p.name.bytes(); }
+escapes_through_call :: proc() -> []u8 {
+	rec := Rec{"abc", 1};
+	return from_caller(&rec);
+}
+
+main :: proc() {}

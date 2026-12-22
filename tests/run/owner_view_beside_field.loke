@@ -1,0 +1,25 @@
+// design.md "Places and overlap": an owner read as a view through a pointer borrows
+// the place it is in and not all the pointer names, as slicing it does.
+package main;
+
+import "core:fmt";
+
+Rec :: struct { name: string, n: int, xs: [dynamic]int }
+
+implicit :: proc(p: ^mut Rec) {
+	xs: []int = p^.xs;
+	name: string_view = p^.name;
+	p^.n += xs.len() + name.byte_len();
+	fmt.println(xs[0], name);
+}
+
+text :: proc(p: ^mut Rec) {
+	foreach (b in p^.name.bytes()) { p^.n += int(b); }
+}
+
+main :: proc() {
+	rec := Rec{"ab", 0, {4, 5}};
+	implicit(&mut rec);
+	text(&mut rec);
+	fmt.println(rec.n);
+}

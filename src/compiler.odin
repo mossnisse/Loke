@@ -262,6 +262,8 @@ Compiler :: struct {
 	owns_allocator:     map[Type_Id]bool,
 	view_reaches_provider: map[Type_Id]bool,
 	carrier_shapes:     map[Type_Id][]Carrier_Path,
+	// `type_places_within`, by the outer and the inner underlying type.
+	type_places:        map[[2]Type_Id]Type_Places,
 	// `type_may_hold_address`, asked of each literal element's type during emission.
 	may_hold_address:   map[Type_Id]bool,
 	// Per type, `region_field_shape` with every region empty.

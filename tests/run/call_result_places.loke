@@ -1,0 +1,101 @@
+// design.md "Values that contain borrows": a borrow stored or read through what a call
+// hands back is one in the part of the argument it points at, so the parts beside it
+// stay usable. What ends too early is in tests/err/call_result_places.loke.
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+Holder :: struct { q: int, a, b: ^int }
+Outer :: struct { q: int, h, k: Holder, name: string, xs: [dynamic]int }
+Node :: struct { value: int, view: string_view, kids: [dynamic]Node }
+Doc :: struct { title: string_view, root: Node }
+Grid :: struct { w: int, cells: [dynamic]Holder }
+Raw :: struct { n: int, memory: rawptr }
+Twin :: struct { a, b: ^mut int }
+Pair_Up :: proc(l, r: ^mut int) -> Twin;
+
+impl Outer {
+	first :: proc(self: inout) -> ^mut Holder { return &mut self.h; }
+	pick :: proc(self: inout, second: bool) -> inout Holder { if (second) { return inout self.k; } return inout self.h; }
+	seen :: proc(self: ^) -> ^Holder { return &self.h; }
+	named :: proc(self: inout, name: string) -> ^mut Outer { self.name = name; return &mut self; }
+	items :: proc(self: inout) -> inout [dynamic]int { return inout self.xs; }
+}
+
+impl Grid {
+	at :: operator([]) proc(self: inout, i: int) -> inout Holder { return inout self.cells[i]; }
+}
+
+root_of :: proc(d: ^mut Doc) -> ^mut Node { return &mut d^.root; }
+kid :: proc(n: ^mut Node, i: int) -> ^mut Node { return &mut n^.kids[i]; }
+holder_of :: proc(o: ^mut Outer) -> ^mut Holder { return &mut o^.h; }
+raw_holder :: proc(r: ^mut Raw) -> ^mut Holder { return (^mut Holder)(r^.memory); }
+
+twin :: proc(l, r: ^mut int) -> Twin { return Twin{l, r}; }
+
+// The field read is `a`, so `b` may name what ends.
+sibling :: proc(x: ^int) -> int {
+	o := Outer{h = {0, x, x}, k = {0, x, x}};
+	r := x;
+	{
+		w := 3;
+		o.h.b = &w;
+		p := holder_of(&mut o);
+		r = p^.a;
+		o.h.b = x;
+	}
+	return r^;
+}
+
+main :: proc() {
+	x, y := 1, 2;
+	o := Outer{h = {0, &x, &y}, k = {0, &x, &y}, xs = {1, 2}};
+	p := o.first();
+	p^.a = &y;
+	p^.q = 3;
+	fmt.println(o.h.a^, o.h.q, o.k.a^);
+	o.pick(true).b = &x;
+	o.pick(false).q += 7;
+	fmt.println(o.k.b^, o.h.q);
+	view: []int = o.items();
+	fmt.println(view[0], o.q, o.xs[1]);
+	o.named("a".copy())^.named("b".copy())^.q = 9;
+	seen := o.seen();
+	fmt.println(o.q, o.name, seen^.q, o.k.q);
+	fmt.println(sibling(&x));
+
+	doc := Doc{"title", Node{1, "one", {}}};
+	doc.root.kids.append(Node{2, "two", {}});
+	root := root_of(&mut doc);
+	root^.view = "root";
+	kid(root, 0)^.view = "kid";
+	at := &mut doc.root;
+	for (at^.kids.len() > 0) { at = kid(at, 0); }
+	at^.value = 5;
+	fmt.println(doc.title, doc.root.view, doc.root.kids[0].view, doc.root.kids[0].value);
+
+	grid := Grid{1, {{0, &x, &y}}};
+	grid[0].a = &y;
+	grid[0].q = 2;
+	fmt.println(grid[0].a^, grid[0].q, grid.w);
+	{
+		z := 6;
+		grid[0].a = &z;
+		fmt.println(grid[0].a^);
+		grid[0].a = &x;
+	}
+
+	hidden := Holder{1, &x, &y};
+	raw := Raw{4, rawptr(&mut hidden)};
+	found := raw_holder(&mut raw);
+	found^.a = &y;
+	fmt.println(found^.a^, found^.q, raw.n);
+
+	pair_up: Pair_Up = twin;
+	both := pair_up(&mut x, &mut y);
+	both.a^ = 7;
+	both.b^ = 8;
+	both.a^ += 1;
+	fmt.println(x, y);
+}

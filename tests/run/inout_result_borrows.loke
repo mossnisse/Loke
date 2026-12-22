@@ -1,0 +1,47 @@
+// design.md "`inout` results": a part of a call's `inout` result is a place to
+// borrow, iterate, call a method on, and pass on, for as long as the call's
+// `inout` arguments last. What conflicts is in tests/err/inout_result_borrows.loke.
+package main;
+
+import "core:fmt";
+
+Rec :: struct { n: int, xs: [dynamic]int, opt: Option([dynamic]int), m: map[string]int }
+Outer :: struct { q: int, rec: Rec }
+
+rec_of :: proc(o: inout Outer) -> inout Rec { return inout o.rec; }
+opt_of :: proc(o: inout Outer) -> inout Option([dynamic]int) { return inout o.rec.opt; }
+
+impl Rec {
+	number :: proc(self: inout) -> ^mut int { return &mut self.n; }
+	items :: proc(self: ^) -> []int { return self.xs; }
+}
+
+bump :: proc(n: inout int) { n += 1; }
+
+// The borrow lasts as long as what the caller lent.
+number_of :: proc(o: inout Outer) -> ^mut int { return &mut rec_of(inout o).n; }
+
+main :: proc() {
+	o := Outer{};
+	rec_of(inout o).xs.append(1);
+	rec_of(inout o).n = 4;
+	rec_of(inout o).m["a"] = 2;
+	rec_of(inout o).number()^ = 5;
+	foreach (&mut x in rec_of(inout o).xs) { x += 1; }
+	foreach (k in rec_of(inout o).m.keys()) { fmt.println(k); }
+
+	items := rec_of(inout o).items();
+	fmt.println(items.len(), items[0]);
+	view: []int = rec_of(inout o).xs;
+	fmt.println(view[0]);
+
+	bump(inout rec_of(inout o).n);
+	p := &mut rec_of(inout o).n;
+	p^ += 1;
+	number_of(inout o)^ += 1;
+	fmt.println(o.rec.n);
+
+	o.rec.opt = .some([dynamic]int{7});
+	switch (opt_of(inout o)) { case .some(&mut v): v.append(8); case .none: }
+	switch (opt_of(inout o)) { case .some(v): fmt.println(v.len(), v[1]); case .none: }
+}

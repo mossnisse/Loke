@@ -276,7 +276,7 @@ prov_paths_below :: proc(graph: ^Flow_Graph, from: []Carrier_Path, skipped: int)
 }
 
 // What a pointer or slice of `type` points at, or INVALID_TYPE.
-@(private = "file")
+@(private)
 prov_pointee_type :: proc(c: ^Compiler, type: Type_Id) -> Type_Id {
 	if info := underlying_info(c, type); type != INVALID_TYPE && info != nil && (info.kind == .Pointer || info.kind == .Slice) {
 		return info.element

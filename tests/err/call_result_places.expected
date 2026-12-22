@@ -1,0 +1,96 @@
+L0513
+@44:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@51:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@58:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@65:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@72:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@79:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@86:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@93:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@100:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@107:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@114:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@121:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@128:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@135:2
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@142:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@149:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@156:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@163:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@170:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@177:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@184:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@191:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@198:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@205:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@212:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@219:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@226:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@233:6
+this pointer is used after `w`, the local it borrows, has ended
+L0513
+@240:6
+this pointer may be used after `w`, the local it borrows, has ended
+L0513
+@247:6
+this pointer may be used after `w`, the local it borrows, has ended
+L0513
+@255:6
+this pointer is used after `w`, the local it borrows, has ended
+L0511
+@263:2
+this write of `o` is not compatible with the read-only borrow of it that is still in use

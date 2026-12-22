@@ -1065,20 +1065,51 @@ prov_capture :: proc(graph: ^Flow_Graph, slots: []int, span: Span, keep_reborrow
 			append(&out, ..prov_reborrow_traversal(graph, prov_one(graph, slot), span, mutable))
 			continue
 		}
-		held := prov_hold_slot(graph, slot, span)
-		deriving := prov_reborrows_deriving(graph, slot)
-		for taken in prov_next_reborrow(graph, &deriving) {
-			reborrow := taken^
-			reborrow.derived = held
-			reborrow.span = span
-			prov_add_reborrow(graph, reborrow)
-		}
-		if prov_slot_may_come_to_reborrow(graph, slot) {
-			prov_add_reborrow(graph, Prov_Reborrow{source = slot, derived = held, span = span, passes_on = true, pending = true})
-		}
-		append(&out, held)
+		append(&out, prov_hold_reborrow(graph, slot, span))
 	}
 	return out[:]
+}
+
+// `prov_hold_slot`, reborrowing what `slot` does.
+@(private = "file")
+prov_hold_reborrow :: proc(graph: ^Flow_Graph, slot: int, span: Span) -> int {
+	held := prov_hold_slot(graph, slot, span)
+	deriving := prov_reborrows_deriving(graph, slot)
+	for taken in prov_next_reborrow(graph, &deriving) {
+		reborrow := taken^
+		reborrow.derived = held
+		reborrow.span = span
+		prov_add_reborrow(graph, reborrow)
+	}
+	if prov_slot_may_come_to_reborrow(graph, slot) {
+		prov_add_reborrow(graph, Prov_Reborrow{source = slot, derived = held, span = span, passes_on = true, pending = true})
+	}
+	return held
+}
+
+// A temporary standing for `slot`, which its consumer stores or weakens as it would
+// `slot` itself (`prov_reborrow`), so that it may point somewhere else in what `slot`
+// names.
+@(private)
+prov_stand_in :: proc(graph: ^Flow_Graph, slot: int, span: Span) -> int {
+	if prov_slot_is_mutable_carrier(graph, slot) {
+		return prov_reborrow_into_temp(graph, slot, span, true)
+	}
+	// A copy is no use of what it copies, which is in use until here.
+	prov_emit(graph, Prov_Event{kind = .Live, sources = prov_one(graph, slot), span = span, reads_only = true})
+	held := prov_hold_reborrow(graph, slot, span)
+	if prov_slot_is_loaded_mutable(graph, slot) {
+		// What it was read from is known only to the solve (`prov_reborrow_loaded`).
+		prov_add_reborrow(graph, Prov_Reborrow{source = slot, derived = held, span = span, mutable = true, passes_on = true})
+	}
+	graph.prov_slots[held].borrow = graph.prov_slots[slot].borrow
+	if loan, is_snapshot := graph.place_loan_of[slot]; is_snapshot {
+		graph.place_loan_of[held] = loan
+	}
+	if division, divided := graph.division_of[slot]; divided {
+		graph.division_of[held] = division
+	}
+	return held
 }
 
 // The slots among `slots` that a later write in the same evaluation will
@@ -1718,39 +1749,15 @@ prov_invalidate :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: strin
 // A borrow of `operand` as a place, for `&operand` and `return inout operand`.
 @(private)
 prov_borrow_place :: proc(graph: ^Flow_Graph, operand: Expr, mutable: bool, span: Span, what: string) -> []int {
-	if loans, viewed := prov_viewed_binding(graph, operand); viewed {
-		return loans
-	}
 	root, path, ok := prov_place_of(graph, operand)
 	if !ok {
 		if loans, through := prov_borrow_through(graph, operand, mutable, span, what); through {
 			return loans
 		}
-		if place, is_inout := prov_inout_result_place(graph, operand); is_inout {
-			return place
-		}
-		loans := walk_flow_expr(graph, operand)
-		if !prov_expr_is_temporary(operand) {
-			return loans
-		}
-		// A borrow of a temporary cannot escape its expression (design.md), even
-		// when the temporary also holds borrows, as `&box(view)^` does.
-		temporary := prov_borrow(graph, prov_temp_root_of(graph, operand, loans), nil, mutable, span, what)
-		return prov_join(graph, loans, temporary)
+		return prov_borrow_evaluated(graph, operand, walk_flow_expr(graph, operand), mutable, span, what)
 	}
 	prov_walk_subscripts(graph, operand)
 	return prov_borrow_named(graph, root, path, operand, nil, mutable, span, what)
-}
-
-// design.md "Capabilities and the one rule": a binding that views another owner's
-// storage is not its own root, so a borrow of it names the source, `loans`.
-@(private = "file")
-prov_viewed_binding :: proc(graph: ^Flow_Graph, operand: Expr) -> (loans: []int, viewed: bool) {
-	ident, is_ident := operand.(^Expr_Ident)
-	if !is_ident || graph.step_views[ident.symbol] {
-		return nil, false
-	}
-	return graph.view_loans[ident.symbol]
 }
 
 // A borrow of `operand`, the named place `root` and `path`, whose subscripts and
@@ -1845,15 +1852,12 @@ prov_borrowed_place :: proc(graph: ^Flow_Graph, e: Expr) -> (place: Expr, bounds
 // read-only, as `&place` would, which is what the argument holds until then;
 // `watched` are the places holding the carriers it was reached through
 // (`Prov_Reserved.watched`). False when the place cannot be found again where the
-// call starts (`prov_place_reservable`), or is none: a temporary, an `inout`
-// result, or a binding that views another owner's storage.
+// call starts (`prov_place_reservable`), or is none: a temporary or an
+// `inout` result.
 @(private)
 prov_reserve_borrow :: proc(graph: ^Flow_Graph, argument: Expr) -> (hold: []int, watched: []Prov_Reserved_Place, reserves: bool) {
 	place, bounds, span, what := prov_borrowed_place(graph, argument)
 	if place == nil {
-		return
-	}
-	if _, viewed := prov_viewed_binding(graph, place); viewed {
 		return
 	}
 	if root, path, named := prov_place_of(graph, place); named {
@@ -1970,11 +1974,7 @@ prov_slice :: proc(graph: ^Flow_Graph, v: ^Expr_Slice) -> []int {
 	// Reslicing a carrier keeps its loans; slicing an owner also borrows it, and
 	// a temporary owner such as `[dynamic]int{1, 2}` ends with its statement
 	// unless a local's value extends it.
-	if array && prov_expr_is_temporary(v.operand) {
-		temporary := prov_borrow(graph, prov_temp_root_of(graph, v.operand, source), nil, mutable, v.span, "slice")
-		return prov_join(graph, source, temporary)
-	}
-	return source
+	return array ? prov_borrow_evaluated(graph, v.operand, source, mutable, v.span, "slice") : source
 }
 
 // design.md "Slice literals": the hidden array is always extended, an owner
@@ -2035,6 +2035,9 @@ prov_iterate :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, iterated: []int) -> [
 	span := expr_span(s.iterable)
 	root, path, ok := prov_place_of(graph, iterable)
 	if !ok {
+		if place, in_result := prov_inout_result_place(graph, iterable, span); in_result {
+			return prov_join(graph, iterated, place)
+		}
 		// design.md "Temporary roots": a temporary owner lives for the whole
 		// statement and lends its elements like any other source.
 		if (s.borrows || mutable) && prov_expr_is_temporary(iterable) && !type_is_carrier(graph.k.c, prov_type(graph, iterable)) {

@@ -80,7 +80,7 @@ Prov_Argument_Kind :: enum u8 {
 	// A variadic pack built from separate arguments.
 	Pack,
 	Moved_Receiver,
-	// A call whose result is `inout`, passed on `inout`.
+	// A call's `inout` result, or a part of one, passed on `inout`.
 	Inout_Result,
 	Inout_Receiver,
 	// The receiver of a call returning a view of a map (`Returns_View`).
@@ -122,7 +122,7 @@ prov_argument_kind :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, input:
 	if index == 0 && input.receiver == .Move {
 		return .Moved_Receiver
 	}
-	if inout && prov_names_inout_result(graph, argument) {
+	if inout && prov_in_inout_result(graph, argument) {
 		return .Inout_Result
 	}
 	if index == 0 && input.receiver == .Inout {

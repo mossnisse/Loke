@@ -1,10 +1,10 @@
-// The calls with provenance rules of their own: shared constructors and the
-// builtins (design.md "Built-in procedures").
+// The builtins, which have provenance rules of their own (design.md "Built-in
+// procedures").
 package lokec
 
 // What a handle or box to a `payload` holding `loans` holds: its paths, below the
 // handle's one step and the `Result`'s if `fallible`, select from them.
-@(private = "file")
+@(private)
 prov_boxed_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, loans: []int, payload: Type_Id, fallible: bool) -> []int {
 	depth := fallible ? 2 : 1
 	content := prov_temp_content(graph, prov_type(graph, v))
@@ -63,19 +63,10 @@ prov_atomic :: proc(graph: ^Flow_Graph, v: ^Expr_Call, kind: Builtin_Kind) -> []
 	return held
 }
 
-// The calls with provenance rules of their own: a shared constructor and the
-// builtins. `handled` is false for every other call.
+// `handled` is false for every other call.
 @(private)
 prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, handled: bool) {
 	c := graph.k.c
-	// design.md "Shared ownership": the payload's borrows land below the
-	// handle's one step, as for a box; the library body hides them in a `rawptr`.
-	if payload, fallible := shared_constructor_payload(c, v); payload != nil {
-		loans := walk_flow_expr(graph, payload)
-		prov_hold_owner(graph, payload)
-		walk_flow_each(graph, v.bound[1:])
-		return prov_boxed_content(graph, v, loans, prov_type(graph, payload), fallible), true
-	}
 	if sym := symbol_of(c, v.resolution.symbol); sym != nil && sym.kind == .Builtin {
 		#partial switch sym.builtin {
 		case .Assert, .Panic:

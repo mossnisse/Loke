@@ -89,31 +89,42 @@ prov_call_node :: proc(graph: ^Flow_Graph, e: Expr) -> ^Expr_Call {
 	return nil
 }
 
-// design.md "`inout` results": walks a call whose result is `inout` and returns
-// the place that result names, which its `inout` arguments borrow.
+// design.md "`inout` results": whether `e` is a call's `inout` result, or a part of
+// one with no carrier between. It is a place, though no root or carrier the walk
+// can name holds it.
 @(private)
-prov_inout_result_place :: proc(graph: ^Flow_Graph, e: Expr) -> ([]int, bool) {
-	if !prov_names_inout_result(graph, e) {
-		return nil, false
+prov_in_inout_result :: proc(graph: ^Flow_Graph, e: Expr) -> bool {
+	at, _ := prov_inout_result_in(graph, e)
+	return at != nil
+}
+
+// The loan a borrow of `e` holds, where the walk evaluated `e` and it is no place
+// that a root or a carrier holds: what the `inout` result it is in names, which that
+// call's `inout` arguments borrow, or the temporary it is part of, beside the
+// `content` it carries.
+@(private)
+prov_borrow_evaluated :: proc(graph: ^Flow_Graph, e: Expr, content: []int, mutable: bool, span: Span, what: string) -> []int {
+	if place, in_result := prov_inout_result_place(graph, e, span); in_result {
+		return place
 	}
-	walk_flow_expr(graph, e)
-	return graph.call_results[prov_call_node(graph, e)].place, true
+	if !prov_expr_is_temporary(e) {
+		return content
+	}
+	// A borrow of a temporary cannot escape its expression (design.md), even
+	// when the temporary also holds borrows, as `&box(view)^` does.
+	return prov_join(graph, content, prov_borrow(graph, prov_temp_root_of(graph, e, content), nil, mutable, span, what))
 }
 
 // design.md "`inout` results": the place a store's target `e` is in when it
 // is a call's `inout` result, or a part of one with no carrier between, as
-// `.value` in `guard.get().value`: the place that result names, and below it,
-// for a part, somewhere in that place. The result's own paths are not the
-// place's, as when it is a field of an argument, so a part replaces nothing.
-// The call is walked unless it was already, as a call's receiver is.
+// `.value` in `guard.get().value`: the place that result names, and the part below
+// it. The call is walked unless it was already, as a call's receiver is.
 @(private)
 prov_inout_result_store :: proc(graph: ^Flow_Graph, e: Expr, walk := true) -> (place: []int, below: []Proj_Step, ok: bool) {
-	at := prov_inout_result_in(graph, e)
+	at: Expr
+	at, below = prov_inout_result_in(graph, e)
 	if at == nil {
 		return
-	}
-	if at != e {
-		below = prov_extend(graph, nil, proj_wild())
 	}
 	if walk {
 		walk_flow_expr(graph, at)
@@ -121,40 +132,51 @@ prov_inout_result_store :: proc(graph: ^Flow_Graph, e: Expr, walk := true) -> (p
 	return graph.call_results[prov_call_node(graph, at)].place, below, true
 }
 
+// Carriers of the place `e` is, where it is a call's `inout` result or a part of one,
+// and the call was walked.
+@(private)
+prov_inout_result_place :: proc(graph: ^Flow_Graph, e: Expr, span: Span) -> (place: []int, ok: bool) {
+	named, below, in_result := prov_inout_result_store(graph, e, walk = false)
+	return in_result ? prov_point_below(graph, named, below, span) : nil, in_result
+}
+
 // The call `e` is, or is part of the result of with no carrier between, when
-// that result is `inout`; nil otherwise.
+// that result is `inout`, and `e`'s path `below` that result; nil otherwise.
 @(private = "file")
-prov_inout_result_in :: proc(graph: ^Flow_Graph, e: Expr) -> Expr {
+prov_inout_result_in :: proc(graph: ^Flow_Graph, e: Expr) -> (at: Expr, below: []Proj_Step) {
 	c := graph.k.c
-	at := e
+	at = e
 	for !prov_names_inout_result(graph, at) {
 		#partial switch v in at {
 		case ^Expr_Selector:
 			if v.resolution.kind != .Field || v.operand == nil || type_is_pointer(c, expr_base(v.operand).type) {
-				return nil
+				return nil, nil
 			}
+			below = prov_concat_path(graph, prov_extend(graph, nil, prov_field_step(graph, v)), below)
 			at = v.operand
 		case ^Expr_Postfix:
 			if v.op != .Caret || !v.boxed {
-				return nil
+				return nil, nil
 			}
+			below = prov_concat_path(graph, prov_extend(graph, nil, proj_wild()), below)
 			at = v.operand
 		case ^Expr_Index:
 			operand := expr_base(v.operand).type
 			if len(v.bound) > 0 || v.resolution.kind == .User_Operator || type_indexes_through_view(c, operand) {
-				return nil
+				return nil, nil
 			}
 			#partial switch underlying_kind(c, operand) {
 			case .Array, .Dynamic_Array, .Map, .Simd:
 			case:
-				return nil
+				return nil, nil
 			}
+			below = prov_concat_path(graph, prov_index_path(graph, v), below)
 			at = v.operand
 		case:
-			return nil
+			return nil, nil
 		}
 	}
-	return at
+	return
 }
 
 // design.md "Evaluation order": a compound assignment evaluates its destination
@@ -166,7 +188,7 @@ prov_inout_result_in :: proc(graph: ^Flow_Graph, e: Expr) -> Expr {
 // (`prov_write_prepared_result`).
 @(private)
 prov_prepare_inout_result :: proc(graph: ^Flow_Graph, e: Expr) -> (place: []int, ok: bool) {
-	at := prov_inout_result_in(graph, e)
+	at, _ := prov_inout_result_in(graph, e)
 	if at == nil {
 		return nil, false
 	}
@@ -196,16 +218,39 @@ prov_names_inout_result :: proc(graph: ^Flow_Graph, e: Expr) -> bool {
 }
 
 // The loans of every argument not marked `@(escape=none)`, as far as a callee may
-// hand them back in a result of type `copied` (`prov_argument_kept`).
+// hand them back in a result of type `copied` (`prov_argument_kept`), and for one that
+// has a type, those of every value the argument leads to.
 @(private)
-prov_escaping_actuals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int, copied: Type_Id) -> []int {
+prov_escaping_actuals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int, copied: Type_Id) -> []Prov_Escaping {
 	proc_type := call_proc_type(graph.k.c, v)
-	out: []int
+	out := make([dynamic]Prov_Escaping, 0, len(actuals), graph.alloc)
 	for slots, index in actuals {
 		if proc_param_escape(graph.k.c, proc_type, index) == .None {
 			continue
 		}
-		out = prov_join(graph, out, prov_argument_kept(graph, v, proc_type, index, slots, copied))
+		kept := prov_argument_kept(graph, v, proc_type, index, slots, copied)
+		append(&out, Prov_Escaping{kept, prov_types_reached(graph, v, index) if copied != INVALID_TYPE else nil})
+	}
+	return out[:]
+}
+
+// What an argument may hand back, and the types of what it leads to.
+Prov_Escaping :: struct {
+	kept:    []int,
+	reached: []Type_Id,
+}
+
+// What a carrier of `type` that a call hands back holds of `escaping`: any value an
+// argument leads to, or a place in one.
+@(private)
+prov_escaping_as :: proc(graph: ^Flow_Graph, escaping: []Prov_Escaping, type: Type_Id, span: Span) -> []int {
+	out: []int
+	for argument in escaping {
+		kept := argument.kept
+		if argument.reached != nil {
+			kept = prov_point_within(graph, kept, argument.reached, prov_pointee_type(graph.k.c, type), span)
+		}
+		out = prov_join(graph, out, kept)
 	}
 	return out
 }

@@ -4,6 +4,7 @@
 // summaries in `result_summary.odin`.
 package lokec
 
+import "core:mem"
 import "core:slice"
 
 // design.md "Storage roots and borrow carriers". `rawptr` and `[^]T` carry no
@@ -495,6 +496,127 @@ carrier_shape_walk :: proc(
 			carrier_shape_walk(c, info.element, carrier_extend(c, base, proj_field(PROJ_MAP_VALUE)), depth + 2, out, elements)
 		}
 	}
+}
+
+// Where a value of one type can be inside another: the steps a place takes to each,
+// none for the value itself. `merged` when some path stands for every place below it,
+// as a tree's does for its subtrees, or the empty one does for too many to keep.
+Type_Places :: struct {
+	paths:  [][]Proj_Step,
+	merged: bool,
+}
+
+@(private = "file")
+Type_Places_Walk :: struct {
+	inner:   Type_Id,
+	paths:   [dynamic][]Proj_Step,
+	merged:  bool,
+	// The types the walk is inside, and whether it met each again there; and those it
+	// found no `inner` in.
+	open:    map[Type_Id]bool,
+	without: map[Type_Id]bool,
+}
+
+// The places in a value of `type` that hold a value of type `inner`, following no
+// carrier. An element of a container is any of them.
+@(private)
+type_places_within :: proc(c: ^Compiler, type, inner: Type_Id) -> Type_Places {
+	key := [2]Type_Id{type_underlying(c, type), type_underlying(c, inner)}
+	if cached, found := c.type_places[key]; found {
+		return cached
+	}
+	walk := Type_Places_Walk {
+		inner   = key[1],
+		paths   = make([dynamic][]Proj_Step, 0, 2, c.semantic_allocator),
+		open    = make(map[Type_Id]bool, context.temp_allocator),
+		without = make(map[Type_Id]bool, context.temp_allocator),
+	}
+	type_places_walk(c, &walk, type, nil)
+	if len(walk.paths) > CARRIER_WIDTH {
+		type_places_merge(&walk, 0, nil)
+	}
+	places := Type_Places{walk.paths[:], walk.merged}
+	c.type_places[key] = places
+	return places
+}
+
+@(private = "file")
+type_places_walk :: proc(c: ^Compiler, walk: ^Type_Places_Walk, type: Type_Id, prefix: []Proj_Step) {
+	if type == INVALID_TYPE || len(walk.paths) > CARRIER_WIDTH {
+		return
+	}
+	under := type_underlying(c, type)
+	if under in walk.open {
+		walk.open[under] = true
+		return
+	}
+	if walk.without[under] {
+		return
+	}
+	before := len(walk.paths)
+	if under == walk.inner {
+		append(&walk.paths, prefix)
+	}
+	info := underlying_info(c, type)
+	if info == nil || type_is_carrier(c, type) {
+		return
+	}
+	walk.open[under] = false
+	if payload := shared_payload_type(c, type); payload != INVALID_TYPE {
+		type_places_walk(c, walk, payload, carrier_extend(c, prefix, proj_wild()))
+	} else {
+		#partial switch info.kind {
+		case .Struct:
+			for field in info.fields {
+				if sym := symbol_of(c, field); sym != nil {
+					type_places_walk(c, walk, sym.type, carrier_extend(c, prefix, proj_field(int(sym.index))))
+				}
+			}
+		case .Union, .Array, .Dynamic_Array, .Box:
+			step := proj_wild()
+			step.shifts = info.kind == .Dynamic_Array
+			for part in type_parts(c, info) {
+				type_places_walk(c, walk, part, carrier_extend(c, prefix, step))
+			}
+		case .Map:
+			entry := carrier_extend(c, prefix, proj_wild())
+			type_places_walk(c, walk, info.key, carrier_extend(c, entry, proj_field(PROJ_MAP_KEY)))
+			type_places_walk(c, walk, info.element, carrier_extend(c, entry, proj_field(PROJ_MAP_VALUE)))
+		}
+	}
+	met_again := walk.open[under]
+	delete_key(&walk.open, under)
+	if len(walk.paths) == before {
+		walk.without[under] = true
+	} else if met_again {
+		type_places_merge(walk, before, prefix)
+	}
+}
+
+// Takes the places found since there were `before` as the whole of what is at `prefix`.
+@(private = "file")
+type_places_merge :: proc(walk: ^Type_Places_Walk, before: int, prefix: []Proj_Step) {
+	resize(&walk.paths, before)
+	append(&walk.paths, prefix)
+	walk.merged = true
+}
+
+// The types one load through `types` reads: what every pointer and slice in a value
+// of one of them points at. Any other carrier says nothing of what it views.
+@(private)
+types_pointed_at :: proc(c: ^Compiler, types: []Type_Id, allocator: mem.Allocator) -> []Type_Id {
+	leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
+	for type in types {
+		walking := make(map[Type_Id]bool, context.temp_allocator)
+		carrier_leaves(c, type, &leaves, &walking)
+	}
+	out := make([dynamic]Type_Id, 0, len(leaves), allocator)
+	for leaf in leaves {
+		if info := underlying_info(c, leaf); info.kind == .Pointer || info.kind == .Slice {
+			append_unique(&out, info.element)
+		}
+	}
+	return out[:]
 }
 
 @(private = "file")

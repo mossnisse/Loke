@@ -2,6 +2,8 @@
 // summaries substituted at the call (design.md "Temporaries and procedure boundaries").
 package lokec
 
+import "core:slice"
+
 @(private)
 prov_store_call_results :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) -> []int {
 	type := prov_type(graph, v)
@@ -14,12 +16,17 @@ prov_store_call_results :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]
 	if type == TYPE_VOID || type == INVALID_TYPE || call_diverges(graph.k.c, v) {
 		return nil
 	}
-	loans := prov_call_result(graph, v, actuals, type)
-	prov_divide_halves(graph, v, actuals, loans)
-	result := prov_call_result_regions(graph, prov_input_value(graph, v), type)
-	result.loans = loans
+	result: Prov_Call_Result
 	if prov_result_is_inout(graph, v) {
-		result.place = prov_inout_actuals(graph, v, actuals)
+		place := prov_inout_actuals(graph, v, actuals, type)
+		loans := prov_inout_value(graph, place, type, v.span)
+		result = prov_call_result_regions(graph, prov_input_value(graph, v), type)
+		result.loans, result.place = loans, place
+	} else {
+		loans := prov_call_result(graph, v, actuals, type)
+		prov_divide_halves(graph, v, actuals, loans)
+		result = prov_call_result_regions(graph, prov_input_value(graph, v), type)
+		result.loans = loans
 	}
 	graph.call_results[v] = result
 	return result.loans
@@ -180,19 +187,22 @@ prov_call_result :: proc(
 	result_type: Type_Id,
 ) -> []int {
 	c := graph.k.c
-	// design.md "`inout` results": the result aliases the `inout` arguments.
-	if prov_result_is_inout(graph, v) {
-		out := prov_inout_actuals(graph, v, actuals)
-		return type_is_carrier(c, result_type) ? out : prov_value_content(graph, out, result_type, v.span)
-	}
 	// design.md "Shared ownership": a borrow from a handle derives from it. The
 	// body can't show that through its `rawptr`, so it is asserted here.
 	if len(actuals) > 0 && prov_receiver_is_shared_handle(graph, v) {
-		return type_is_carrier(c, result_type) ? actuals[0] : prov_value_content(graph, actuals[0], result_type, v.span)
+		if !type_is_carrier(c, result_type) {
+			return prov_value_content(graph, actuals[0], result_type, v.span)
+		}
+		return prov_point_within(graph, actuals[0], {prov_parameter_type(graph, v, 0)}, prov_pointee_type(c, result_type), v.span)
 	}
 	// A result that is not itself a borrow can still hold one.
 	if !type_carries_borrow(c, result_type).any {
 		return nil
+	}
+	// design.md "Shared ownership": the payload's borrows land below the handle's
+	// one step, as for a box; the library body hides them in a `rawptr`.
+	if payload, fallible := shared_constructor_payload(c, v); payload != nil {
+		return prov_boxed_content(graph, v, actuals[0], prov_type(graph, payload), fallible)
 	}
 	// A conversion's result is its operand, carrier by carrier: a distinct
 	// type and its underlying type share one carrier shape.
@@ -237,17 +247,31 @@ prov_call_result :: proc(
 		case Call_Procedure, Call_Dyn_Slot:
 			copied = result_type
 		}
-		out = prov_escaping_actuals(graph, v, actuals, copied)
+		escaping := prov_escaping_actuals(graph, v, actuals, copied)
 		if _, is_call := v.operation.(Call_Procedure); is_call && symbol_of(c, callee) == nil {
 			append(&graph.plain_calls, v)
 		}
 		// design.md "Temporaries and procedure boundaries": with no escaping
 		// argument to derive from, the result's root is unknown. An argument
 		// borrowed only for the call establishes nothing.
-		if len(out) == 0 {
+		derives := false
+		for argument in escaping {
+			derives ||= len(argument.kept) > 0
+		}
+		if !derives {
 			out = prov_synthetic_borrow(graph, v, .Unknown, result_type)
 		}
 		out = prov_join(graph, out, prov_callback_returned(graph, v, result_type))
+		if type_is_carrier(c, result_type) {
+			return prov_join(graph, prov_escaping_as(graph, escaping, result_type, v.span), out)
+		}
+		content := prov_temp_content(graph, result_type)
+		for slot in content {
+			sources := prov_join(graph, prov_escaping_as(graph, escaping, graph.prov_slots[slot].content_type, v.span), out)
+			prov_emit(graph, Prov_Event{kind = .Live, sources = sources, span = v.span})
+			prov_define_one_content(graph, slot, sources, v.span)
+		}
+		return content
 	}
 	return type_is_carrier(c, result_type) ? out : prov_value_content(graph, out, result_type, v.span)
 }
@@ -297,15 +321,85 @@ prov_root_borrow :: proc(graph: ^Flow_Graph, root: Root_Id, type: Type_Id, span:
 	return prov_borrow(graph, root, nil, type_carries_borrow(graph.k.c, type).mutable, span, carrier_noun(graph.k.c, type))
 }
 
+// The value a call's `inout` result reads as, of `type`: the carriers stored in its
+// `place`. Reading them is no use yet, as the call may only be a place to write.
 @(private = "file")
-prov_inout_actuals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) -> []int {
+prov_inout_value :: proc(graph: ^Flow_Graph, place: []int, type: Type_Id, span: Span) -> []int {
+	if len(place) == 0 {
+		return nil
+	}
+	content := prov_temp_content(graph, type)
+	graph.has_content_load ||= len(content) > 0
+	for slot in content {
+		graph.prov_slots[slot].loaded = true
+		prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = place, path = graph.prov_slots[slot].path, span = span})
+	}
+	return content
+}
+
+// design.md "`inout` results": the place a call's `inout` result names, of
+// `result_type`, is in what an `inout` argument is, or in what a mutable carrier it is
+// given leads to, where the callee's summary says it may be.
+@(private = "file")
+prov_inout_actuals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int, result_type: Type_Id) -> []int {
+	c := graph.k.c
+	proc_type := call_proc_type(c, v)
+	callee := call_contract_declaration(c, v)
+	prov_note_summary_dependency(graph, callee)
+	summary, _ := result_summary(c, callee)
+	direct := prov_has_direct_body(c, callee)
 	out: []int
 	for slots, index in actuals {
 		if prov_argument_is_inout(graph, v, index) {
-			out = prov_join(graph, out, slots)
+			named := []Type_Id{prov_parameter_type(graph, v, index)}
+			out = prov_join(graph, out, prov_point_within(graph, slots, named, result_type, v.span))
+			continue
 		}
+		if !type_carries_borrow(c, prov_parameter_type(graph, v, index)).mutable || proc_param_escape(c, proc_type, index) == .None {
+			continue
+		}
+		if index < len(summary.params) ? !summary.params[index] && summary.param_loads[index] == 0 : direct {
+			continue
+		}
+		kept := prov_argument_kept(graph, v, proc_type, index, slots)
+		out = prov_join(graph, out, prov_point_within(graph, kept, prov_types_reached(graph, v, index), result_type, v.span))
 	}
 	return out
+}
+
+// The types of what argument `index` names, `depth` loads down: what it points at,
+// or the argument itself where it is lent, as a `self: ^` receiver is. A summary
+// counts loads past `CARRIER_DEPTH` as that many, so those reach any type below.
+@(private = "file")
+prov_types_named :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index, depth: int) -> []Type_Id {
+	if depth >= CARRIER_DEPTH {
+		return prov_types_reached(graph, v, index)
+	}
+	c := graph.k.c
+	type := prov_parameter_type(graph, v, index)
+	input := prov_input_call(graph, v)
+	named := []Type_Id{type}
+	if !prov_argument_is_inout(graph, v, index) && !(index == 0 && input.has_receiver && input.receiver == .Borrow) {
+		named = types_pointed_at(c, named, context.temp_allocator)
+	}
+	for _ in 0 ..< depth {
+		named = types_pointed_at(c, named, context.temp_allocator)
+	}
+	return slice.clone(named, context.temp_allocator)
+}
+
+// The types of everything argument `index` leads to, any number of loads down.
+@(private)
+prov_types_reached :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int) -> []Type_Id {
+	reached := slice.clone_to_dynamic(prov_types_named(graph, v, index, 0), context.temp_allocator)
+	for from := 0; from < len(reached); {
+		next := types_pointed_at(graph.k.c, reached[from:], context.temp_allocator)
+		from = len(reached)
+		for type in next {
+			append_unique(&reached, type)
+		}
+	}
+	return reached[:]
 }
 
 @(private)
@@ -327,6 +421,7 @@ prov_substitute_result :: proc(
 	type: Type_Id,
 	synthetic: ^[3]Root_Id,
 ) -> []int {
+	pointee := prov_pointee_type(graph.k.c, type)
 	out: []int
 	for depths, index in dependencies.param_loads {
 		if index >= len(actuals) {
@@ -354,9 +449,12 @@ prov_substitute_result :: proc(
 		for depth in next_load_depth(&remaining) {
 			// A load narrowed to some of the pointee's paths goes along only
 			// those, and so do the loads below it, the last along its own.
+			loaded: []int
 			for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, graph.alloc) {
-				out = prov_join(graph, out, load_through(graph, v, through, held, depth, route, type))
+				loaded = prov_join(graph, loaded, load_through(graph, v, through, held, depth, route, type))
 			}
+			named := prov_types_named(graph, v, index, depth)
+			out = prov_join(graph, out, prov_point_within(graph, loaded, named, pointee, v.span))
 		}
 	}
 	for wanted, index in dependencies.params {
@@ -367,19 +465,25 @@ prov_substitute_result :: proc(
 		param_type := prov_parameter_type(graph, v, index)
 		shape := carrier_shape(graph.k.c, param_type)
 		if len(paths) == 0 || len(paths) != len(shape) {
-			out = prov_join(graph, out, actuals[index])
+			named := prov_types_named(graph, v, index, 0)
+			out = prov_join(graph, out, prov_point_within(graph, actuals[index], named, pointee, v.span))
 			continue
 		}
 		for named, position in paths {
 			if named {
-				out = prov_join(graph, out, prov_select_content(graph, actuals[index], param_type, shape[position].steps))
+				held := prov_select_content(graph, actuals[index], param_type, shape[position].steps)
+				path := shape[position]
+				named := types_pointed_at(graph.k.c, {path.truncated ? path.cut : path.type}, context.temp_allocator)
+				out = prov_join(graph, out, prov_point_within(graph, held, named, pointee, v.span))
 			}
 		}
 	}
 	// design.md "Global write effects": a borrow of a named global is a loan on
 	// that global's own root, as the same borrow written here would be.
 	for global in dependencies.globals {
-		out = prov_join(graph, out, prov_root_borrow(graph, prov_root_for_symbol(graph, global), type, v.span))
+		borrow := prov_root_borrow(graph, prov_root_for_symbol(graph, global), type, v.span)
+		named := []Type_Id{symbol_of(graph.k.c, global).type}
+		out = prov_join(graph, out, prov_point_within(graph, borrow, named, pointee, v.span))
 	}
 	kinds := [3]Root_Kind{.Static, .Thread_Local, .Unknown}
 	wanted := [3]bool{dependencies.static, dependencies.thread, dependencies.unknown || dependencies.local}
