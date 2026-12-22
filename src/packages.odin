@@ -184,6 +184,7 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 	}
 	if !is_source_directory(c, canonical) {
 		if !optional {
+			note_missing_package(c, canonical)
 			errorf(c, at, "L0327", "cannot find package `%s`", written == "" ? dir : written)
 		}
 		return INVALID_PACKAGE, false
@@ -191,6 +192,7 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 	paths := package_sources(c, canonical)
 	if len(paths) == 0 {
 		if !optional {
+			note_missing_package(c, canonical)
 			errorf(c, at, "L0327", "`%s` holds no `.loke` files", canonical)
 		}
 		return INVALID_PACKAGE, false
@@ -236,6 +238,12 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 	// Let the current discovery pass see this package's imports.
 	rebuild_active_items(c, pkg)
 	return id, true
+}
+
+@(private = "file")
+note_missing_package :: proc(c: ^Compiler, dir: string) {
+	if c.missing_packages == nil { c.missing_packages = make([dynamic]string, c.semantic_allocator) }
+	append(&c.missing_packages, strings.clone(dir, c.semantic_allocator))
 }
 
 // `input` as a list of files. Listed as a package's sources are, never as a

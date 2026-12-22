@@ -2042,6 +2042,7 @@ The server never duplicates the front end: every result comes from the
 | `main.odin` | Command line, reader thread, inbox, debounce, and the main loop. |
 | `jsonrpc.odin` | `Content-Length` framing, JSON output, and tolerant field access. |
 | `server.odin` | Lifecycle, request/notification dispatch, cancellation, configuration, and open documents. |
+| `disk.odin` | Changes on disk, for a client that cannot watch files. |
 | `roots.odin` | Root assignment, checking, diagnostic conversion, and publication. |
 | `requests.odin` | Request queueing, waiting, cancelled and stale requests; hover, definition, and document symbols. |
 | `editing.odin` | Completion and signature help, from the compiler's tokens and the queries above. |
@@ -2082,6 +2083,20 @@ the first one an edit reached. A root no edit reached reruns only its last
 package. It records the paths of loaded sources and copies snapshot diagnostics
 into the root's result arena with client positions. Diagnostics with no source
 location are shown on that root's open documents.
+
+A client that cannot watch files reports no change made outside it, and may
+never reopen a document it has open. `notice_disk_changes` runs for one before
+each batch of messages. It lists each watched directory and compares the names,
+sizes, and modification times of its sources and manifest with what it saw
+last; a difference is handled as `workspace/didChangeWatchedFiles` is.
+`watch_root` adds directories after each check: those of the loaded sources, the
+root's own, and `Compiler.missing_packages`, where discovery found no package. A
+directory is first seen only after the check that read it, so a file in it
+written since that check began has the root check again. A document is `saved`
+while its text is what its client opened or saved the file with; when its
+directory changes, it takes the file's text, or moves to `Server.missing` while
+the file is gone, and the client's next edit or the file's return brings it
+back. An unsaved document stays an overlay.
 
 `check_root` defers the whole-program analyses, which take most of a check: on a
 program of 130,000 lines, 9 of 11 seconds (2026-12-22), so an edit there is

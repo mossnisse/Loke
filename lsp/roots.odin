@@ -10,6 +10,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:time"
 
 import lokec "../src"
 
@@ -292,6 +293,7 @@ check_root :: proc(s: ^Server, root: ^Root) {
 	// What the program loads decides which documents join this root.
 	s.layout_dirty = true
 	if root.unconfigured { return }
+	started := time.now()
 	apply_overlays(s, &root.session)
 	lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true)
 	if name, known := root_package_name(root); known && (name == "main") == root.library {
@@ -300,6 +302,7 @@ check_root :: proc(s: ^Server, root: ^Root) {
 	}
 	root.unanalyzed = root.session.analysis_owed
 	collect_results(s, root)
+	if !s.watch_files { root.dirty = watch_root(s, root, started) }
 }
 
 // Finishes a checked root with the whole-program analyses. Messages are handled
@@ -456,9 +459,13 @@ publish :: proc(s: ^Server) {
 		for key, &file in root.files {
 			for &d in file.diagnostics { want_diagnostic(&wanted, &seen, key, file.path, &d) }
 		}
+		// A project root without a package, such as a misspelled one, has no document
+		// of its own, and without it answers about every other lack its uses.
+		_, named := root_package_name(root)
+		failed := root.project && !named
 		for &d in root.unplaced {
 			for _, doc in s.documents {
-				if doc.root == root { want_diagnostic(&wanted, &seen, doc.key, doc.path, &d) }
+				if failed || doc.root == root { want_diagnostic(&wanted, &seen, doc.key, doc.path, &d) }
 			}
 		}
 	}

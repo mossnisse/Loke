@@ -575,10 +575,16 @@ configuration_errors_appear_on_open_documents :: proc(t: ^testing.T) {
 @(test)
 notes_become_related_information_when_supported :: proc(t: ^testing.T) {
 	text := "package main;\nf :: proc() -> []int { a := [4]int{1, 2, 3, 4}; return a[:]; }\nmain :: proc() { _ = f(); }\n"
-	for related in ([]bool{false, true}) {
+	Client :: struct { name: string, supports, in_messages, related: bool }
+	for client in ([]Client{
+		{"inline-notes", false, false, false},
+		{"related", true, false, true},
+		{"dropping-related", true, true, false},
+	}) {
 		h: Harness
-		params := fmt.tprintf(`{{"capabilities":{{"textDocument":{{"publishDiagnostics":{{"relatedInformation":%v}}}}}}}}`, related)
-		if !start(&h, t, related ? "related" : "inline-notes", params) { finish(&h); continue }
+		related := client.related
+		params := fmt.tprintf(`{{"capabilities":{{"textDocument":{{"publishDiagnostics":{{"relatedInformation":%v}}}}}},"initializationOptions":{{"notesInMessages":%v}}}}`, client.supports, client.in_messages)
+		if !start(&h, t, client.name, params) { finish(&h); continue }
 		open(&h, "main.loke", text)
 		settle(&h)
 		published := publications(take(&h))
@@ -1668,6 +1674,7 @@ workspace_changes_match_a_fresh_check :: proc(t: ^testing.T) {
 	h: Harness
 	if !start(&h, t, "incremental-workspace") { finish(&h); return }
 	defer finish(&h)
+	h.s.watch_files = true
 	main_text := "package main;\nimport \"shapes\";\nmain :: proc() {\n\t_ = shapes.area(2) + shapes.extra();\n}\n"
 	write_file(&h, "app/main.loke", main_text)
 	write_file(&h, "app/shapes/shapes.loke", "@(public) package shapes;\narea :: proc(side: int) -> int { return side * side; }\n")
@@ -2024,6 +2031,7 @@ opening_a_file_as_it_is_checks_nothing :: proc(t: ^testing.T) {
 	h: Harness
 	if !start(&h, t, "reopen") { finish(&h); return }
 	defer finish(&h)
+	h.s.watch_files = true
 	main_text := "package main;\nimport \"shapes\";\nmain :: proc() { _ = shapes.area(2); }\n"
 	shapes_text := "@(public) package shapes;\narea :: proc(side: int) -> int { return side * side; }\n"
 	write_file(&h, "main.loke", main_text)
@@ -2083,4 +2091,148 @@ project_roots_see_every_use :: proc(t: ^testing.T) {
 	close(&h, "shapes/shapes.loke")
 	settle(&h)
 	testing.expect(t, only_root(&h) != nil, "the project root went with its last document")
+}
+
+// A client that cannot watch files, such as Claude Code, says nothing of a file
+// another program changes, and never opens again a document it has open.
+@(test)
+disk_changes_are_seen_without_a_watching_client :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "unwatched") { finish(&h); return }
+	defer finish(&h)
+	main_text := "package main;\nimport \"lib\";\nmain :: proc() { _ = lib.area(2); }\n"
+	lib_text := "@(public) package lib;\narea :: proc(side: int) -> int { return side * side; }\n"
+	moved_text := "@(public) package lib;\n\n\narea :: proc(side: int) -> int { return side * side; }\n"
+	expect_area :: proc(h: ^Harness, main_text, relative: string, line: int, loc := #caller_location) {
+		reply := ask(h, "textDocument/definition", "app/main.loke", position_of(h.t, main_text, "area"))
+		expect_definition(h.t, reply, uri_of(h, relative), Position{line, 0}, loc)
+	}
+	shown := make(map[string]string, context.temp_allocator)
+	// Any message has the server look at the disk; then what it shows is what a fresh
+	// check reports.
+	expect_fresh :: proc(h: ^Harness, shown: ^map[string]string, main_text: string, loc := #caller_location) {
+		request(h, "71", "workspace/symbol", `{"query":"area"}`)
+		settle(h)
+		record_publications(shown, take(h))
+		expect_shown(h.t, shown^, fresh_codes(h, "app", []Unsaved{{"app/main.loke", main_text}}), loc)
+	}
+	write_file(&h, "app/main.loke", main_text)
+	open(&h, "app/main.loke", main_text)
+	expect_fresh(&h, &shown, main_text)
+	testing.expect_value(t, len(shown), 1)
+
+	// The package the import did not find is created, then changed.
+	write_file(&h, "app/lib/lib.loke", lib_text)
+	expect_fresh(&h, &shown, main_text)
+	testing.expect_value(t, len(shown), 0)
+	expect_area(&h, main_text, "app/lib/lib.loke", 1)
+	write_file(&h, "app/lib/lib.loke", moved_text)
+	expect_area(&h, main_text, "app/lib/lib.loke", 3)
+
+	// The same of a file the client has open.
+	open(&h, "app/lib/lib.loke", moved_text)
+	write_file(&h, "app/lib/lib.loke", lib_text)
+	expect_area(&h, main_text, "app/lib/lib.loke", 1)
+
+	// Moved: the document left open declares nothing any more.
+	lib_path := lokec.join_path({h.root, "app/lib/lib.loke"}, context.temp_allocator)
+	testing.expect(t, os.remove(lib_path) == nil)
+	write_file(&h, "app/lib/area.loke", lib_text)
+	expect_fresh(&h, &shown, main_text)
+	testing.expect_value(t, len(shown), 0)
+	expect_area(&h, main_text, "app/lib/area.loke", 1)
+
+	// Moved back, and changed on the way; the client still has it open.
+	testing.expect(t, os.remove(lokec.join_path({h.root, "app/lib/area.loke"}, context.temp_allocator)) == nil)
+	write_file(&h, "app/lib/lib.loke", moved_text)
+	expect_area(&h, main_text, "app/lib/lib.loke", 3)
+	reply := ask(&h, "textDocument/hover", "app/lib/lib.loke", position_of(t, moved_text, "area"))
+	testing.expect(t, !is_null_result(reply), "the document that came back has no hover")
+
+	// A buffer the client has not saved is its own.
+	change(&h, "app/lib/lib.loke", lib_text, 2)
+	write_file(&h, "app/lib/lib.loke", "@(public) package lib;\n")
+	expect_area(&h, main_text, "app/lib/lib.loke", 1)
+	// Once saved, the file decides, even written again before the server heard.
+	notify(&h, "textDocument/didSave", fmt.tprintf(`{{"textDocument":{{"uri":%s}}}}`, quoted(uri_of(&h, "app/lib/lib.loke"))))
+	expect_fresh(&h, &shown, main_text)
+	testing.expect_value(t, len(shown), 1)
+}
+
+// A document set aside with its file is opened, edited, and closed as any other.
+@(test)
+a_missing_document_can_be_edited_and_closed :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "missing-document") { finish(&h); return }
+	defer finish(&h)
+	text := "package main;\nmain :: proc() {}\n"
+	remove :: proc(h: ^Harness) {
+		testing.expect(h.t, os.remove(lokec.join_path({h.root, "main.loke"}, context.temp_allocator)) == nil)
+		settle(h)
+		request(h, "90", "workspace/symbol", `{"query":""}`)
+		settle(h)
+		testing.expect(h.t, len(h.s.documents) == 0 && len(h.s.missing) == 1, "the document outlived its file")
+	}
+	write_file(&h, "main.loke", text)
+	open(&h, "main.loke", text)
+	settle(&h)
+	remove(&h)
+	change(&h, "main.loke", "package main;\nmain :: proc() { missing(); }\n", 2)
+	settle(&h)
+	published := publications(take(&h))
+	testing.expect(t, len(published) > 0 && len(published[len(published) - 1].diagnostics) == 1)
+
+	write_file(&h, "main.loke", text)
+	open(&h, "main.loke", text)
+	settle(&h)
+	remove(&h)
+	open(&h, "main.loke", text)
+	testing.expect(t, len(h.s.documents) == 1 && len(h.s.missing) == 0)
+
+	write_file(&h, "main.loke", text)
+	notify(&h, "textDocument/didSave", fmt.tprintf(`{{"textDocument":{{"uri":%s}}}}`, quoted(uri_of(&h, "main.loke"))))
+	settle(&h)
+	remove(&h)
+	close(&h, "main.loke")
+	testing.expect(t, len(h.s.documents) == 0 && len(h.s.missing) == 0)
+}
+
+// A project root that names nothing says so on a document of another root, until
+// it is there.
+@(test)
+a_missing_project_root_is_reported :: proc(t: ^testing.T) {
+	h := Harness{t = t}
+	name := fmt.tprintf("tests/tmp/lsp-%d-missing-root", os.get_pid())
+	params := fmt.tprintf(`{{"rootUri":%s,"capabilities":{{}},"initializationOptions":{{"roots":["all"]}}}}`, quoted(path_to_uri(lokec.canonical_dir(name), context.temp_allocator)))
+	if !start(&h, t, "missing-root", params) { finish(&h); return }
+	defer finish(&h)
+	text := "@(public) package shapes;\narea :: proc() -> int { return 1; }\n"
+	write_file(&h, "shapes/shapes.loke", text)
+	open(&h, "shapes/shapes.loke", text)
+	settle(&h)
+	published := publications(take(&h))
+	if testing.expect_value(t, len(published), 1) && testing.expect_value(t, len(published[0].diagnostics), 1) {
+		message, _ := member_string(published[0].diagnostics[0], "message")
+		testing.expectf(t, strings.contains(message, "missing-root/all"), "%s", message)
+	}
+	write_file(&h, "all/all.loke", "package all;\nimport \"../shapes\";\n")
+	request(&h, "8", "workspace/symbol", `{"query":"area"}`)
+	settle(&h)
+	published = publications(take(&h))
+	testing.expect(t, len(published) == 1 && len(published[0].diagnostics) == 0, "the root was not found once it was there")
+}
+
+// The manifest breaks after a check that still owed its analysis.
+@(test)
+a_broken_manifest_owes_no_analysis :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "broken-manifest") { finish(&h); return }
+	defer finish(&h)
+	open(&h, "main.loke", BORROWING)
+	testing.expect(t, run_pending_work(&h.s))
+	write_file(&h, "loke.project", "not_a_manifest_directive\n")
+	change(&h, "main.loke", BORROWING + "// edited\n", 2)
+	testing.expect(t, run_pending_work(&h.s))
+	root := only_root(&h)
+	testing.expect(t, root != nil && !root.unanalyzed, "a check that read no program owes an analysis")
 }

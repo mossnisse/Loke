@@ -55,6 +55,11 @@ Server :: struct {
 	project_roots: []string, // absolute paths, in `config_arena`
 	config_arena: virtual.Arena,
 	documents:    map[string]^Document, // by path key
+	// Open documents whose file is gone, which no program reads, by path key; and
+	// the directories compared for changes, by path key. Only for a client that
+	// cannot watch files (`disk.odin`).
+	missing:      map[string]^Document,
+	watched:      map[string]Watched_Directory,
 	roots:        map[string]^Root,     // by path key
 	published:    map[string]Published, // by path key
 	scans:        map[string]map[string]bool, // in `scan_arena`
@@ -73,6 +78,9 @@ Document :: struct {
 	version:  i64,
 	revision: int,
 	root:     ^Root,
+	// Its file held this text when the client opened or saved it, so where the
+	// client cannot watch files, a later change of the file changes the document.
+	saved:    bool,
 	// Whether the text declares `main`, as of `entry_revision`.
 	declares: bool,
 	entry_revision: int,
@@ -93,6 +101,9 @@ destroy_server :: proc(s: ^Server) {
 	delete(s.roots)
 	for _, doc in s.documents { destroy_document(doc) }
 	delete(s.documents)
+	for _, doc in s.missing { destroy_document(doc) }
+	delete(s.missing)
+	destroy_watched(s)
 	for key, published in s.published {
 		delete(key)
 		delete(published.uri)
@@ -121,6 +132,7 @@ handle_messages :: proc(s: ^Server, bodies: []string) {
 		}
 		append(&messages, value)
 	}
+	if s.phase == .Running && !s.watch_files { notice_disk_changes(s) }
 	for message in messages {
 		if message == nil {
 			send_error(s, nil, PARSE_ERROR, "the message is not valid JSON")
@@ -227,12 +239,15 @@ handle_notification :: proc(s: ^Server, method: string, params: json.Value) {
 	case "textDocument/didSave":
 		did_save(s, params)
 	case "workspace/didChangeWatchedFiles":
-		// Disk changed under the sessions: new or deleted files, manifests,
-		// imports. Every root rebuilds (compiler-architecture.md
-		// "Invalidation rules").
-		for _, root in s.roots { root.dirty = true }
-		documents_changed(s, rescan = true)
+		files_changed(s)
 	}
+}
+
+// Disk changed under the sessions: new or deleted files, manifests, imports.
+// Every root rebuilds (compiler-architecture.md "Invalidation rules").
+files_changed :: proc(s: ^Server) {
+	for _, root in s.roots { root.dirty = true }
+	documents_changed(s, rescan = true)
 }
 
 // The kinds a client capability's `valueSet` lists, or `1 ..= default_last`
@@ -298,8 +313,10 @@ lists :: proc(list: json.Array, wanted: string) -> bool {
 }
 
 // `initializationOptions` carry what `lokec` takes as `-collection` and
-// `-define`, and `roots`, inputs checked whether or not a document of theirs is
-// open; a relative path is relative to the first workspace folder. The configuration is fixed for the server's lifetime, as for a session.
+// `-define`; `roots`, inputs checked whether or not a document of theirs is
+// open; and `notesInMessages`, for a client that drops the related information
+// it says it supports. A relative path is relative to the first workspace
+// folder. The configuration is fixed for the server's lifetime, as for a session.
 @(private = "file")
 configure :: proc(s: ^Server, options: json.Value, folder: string) {
 	allocator := virtual.arena_allocator(&s.config_arena)
@@ -326,6 +343,7 @@ configure :: proc(s: ^Server, options: json.Value, folder: string) {
 		append(&roots, strings.clone(lokec.canonical_dir(path), allocator))
 	}
 	s.project_roots = roots[:]
+	if member_bool(options, "notesInMessages") { s.related_information = false }
 	s.layout_dirty = len(roots) > 0
 }
 
@@ -351,11 +369,13 @@ did_open :: proc(s: ^Server, params: json.Value) {
 		delete_key(&s.documents, key)
 		destroy_document(previous)
 	}
+	if previous := take_missing(s, item); previous != nil { destroy_document(previous) }
 	doc := new(Document)
 	doc.uri, doc.path = strings.clone(uri), strings.clone(lokec.canonical_dir(path))
-	doc.key, doc.text, doc.version = strings.clone(key), strings.clone(text), version
-	s.revision += 1
-	doc.revision = s.revision
+	doc.key, doc.version = strings.clone(key), version
+	set_text(s, doc, strings.clone(text))
+	disk, err := os.read_entire_file(doc.path, context.temp_allocator)
+	doc.saved = err == nil && same_lines(string(disk), text)
 	s.documents[doc.key] = doc
 	mark_reread(s, doc.path, doc.text)
 	// The client knows the file by this URI and version from now on.
@@ -367,7 +387,13 @@ did_open :: proc(s: ^Server, params: json.Value) {
 did_change :: proc(s: ^Server, params: json.Value) {
 	item := member(params, "textDocument")
 	doc := find_document(s, item)
-	if doc == nil { return }
+	if doc == nil {
+		// Written again after its file went.
+		doc = take_missing(s, item)
+		if doc == nil { return }
+		s.documents[doc.key] = doc
+		files_changed(s)
+	}
 	if version, ok := member_int(item, "version"); ok { doc.version = version }
 	// The text being built; owned once a change replaced the document's.
 	current, owned := doc.text, false
@@ -395,9 +421,8 @@ did_change :: proc(s: ^Server, params: json.Value) {
 		s.publish_due = true
 		return
 	}
-	replace_text(doc, current)
-	s.revision += 1
-	doc.revision = s.revision
+	set_text(s, doc, current)
+	doc.saved = false
 	// Any edit can change any root's program, so every root checks again.
 	for _, root in s.roots { root.dirty = true }
 	documents_changed(s, rescan = false)
@@ -405,7 +430,9 @@ did_change :: proc(s: ^Server, params: json.Value) {
 
 @(private = "file")
 did_close :: proc(s: ^Server, params: json.Value) {
-	doc := find_document(s, member(params, "textDocument"))
+	item := member(params, "textDocument")
+	if missing := take_missing(s, item); missing != nil { destroy_document(missing) }
+	doc := find_document(s, item)
 	if doc == nil { return }
 	delete_key(&s.documents, doc.key)
 	disk, err := os.read_entire_file(doc.path, context.temp_allocator)
@@ -414,11 +441,15 @@ did_close :: proc(s: ^Server, params: json.Value) {
 	documents_changed(s, rescan = true)
 }
 
-// The overlay already holds the saved text. Only grouping into roots may
-// change, since the file now exists on disk.
+// The overlay already holds the saved text, unless something else has written
+// the file since, which only a client that watches files reports. Otherwise
+// only grouping into roots may change, since the file now exists on disk.
 @(private = "file")
 did_save :: proc(s: ^Server, params: json.Value) {
-	if find_document(s, member(params, "textDocument")) == nil { return }
+	doc := find_document(s, member(params, "textDocument"))
+	if doc == nil { return }
+	doc.saved = true
+	if !s.watch_files && take_disk_text(s, doc) { files_changed(s) }
 	clear_directory_scans(s)
 	s.layout_dirty = true
 }
@@ -455,10 +486,12 @@ document_at :: proc(s: ^Server, uri: string) -> ^Document {
 	return s.documents[lokec.path_key(path, context.temp_allocator)]
 }
 
-@(private = "file")
-replace_text :: proc(doc: ^Document, text: string) {
+// Gives the document a text it then owns.
+set_text :: proc(s: ^Server, doc: ^Document, text: string) {
 	delete(doc.text)
 	doc.text = text
+	s.revision += 1
+	doc.revision = s.revision
 }
 
 @(private = "file")

@@ -260,6 +260,9 @@ checklist.
   not a file of theirs is open ([Language server](docs/compiler-guide.md#language-server)), so that
   references into a library find the uses in every program of a project. It also answers
   `workspace/symbol`.
+- The language server takes `notesInMessages`, which puts a diagnostic's notes in its message for a
+  client that drops them otherwise, as Claude Code does
+  ([Language server](docs/compiler-guide.md#language-server)).
 
 ### Changed
 
@@ -425,6 +428,12 @@ checklist.
 
 ### Fixed
 
+- The language server notices files changed on disk when its client cannot watch files, as Claude Code
+  cannot ([Language server](docs/compiler-guide.md#language-server)). It answered from the old text
+  until the next edit, and reported errors in correct programs after an open file was changed or
+  moved by another program.
+- The language server reports a `roots` entry that is not there on every open document. It said
+  nothing, and references left out that program's uses.
 - The copy-cost warning `L0507` covers the operands of a declared operator, which are copied as
   arguments are ([Copy-cost diagnostics](docs/compiler-guide.md#copy-cost-diagnostics)). With a
   large record `big`, `3 in big`, `big + other`, `big[3]` through a plain `self`, and `grid += big`

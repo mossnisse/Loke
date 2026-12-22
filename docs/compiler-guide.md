@@ -907,7 +907,13 @@ package, are published for those files too.
 The nearest [`loke.project`](#projects) is read as `lokec` reads it. Changes
 made outside the editor are picked up when the editor reports changed files:
 the server asks to watch `**/*.loke` and `**/loke.project` when the editor
-supports it.
+supports it. For a client that does not, such as Claude Code, the server looks
+at the disk itself whenever the client sends something: at the directories its
+programs load, except the bundled library, and at those an import names without
+finding a package. An open document whose file held its text when it was opened
+or saved then follows the file, also when the file is removed and when it comes
+back; one with unsaved edits keeps them. A `loke.project` added in a directory
+that holds no loaded source is not noticed until the next edit.
 
 Editors pass configuration as `initializationOptions`. These options apply until
 the server restarts:
@@ -916,7 +922,8 @@ the server restarts:
 {
   "collections": ["shapes=../shapes"],
   "defines": ["VERBOSE=true"],
-  "roots": ["src/app"]
+  "roots": ["src/app"],
+  "notesInMessages": true
 }
 ```
 
@@ -925,7 +932,12 @@ value means. `roots` lists inputs, each a package directory or a file, that are
 checked from the start and stay checked, so that references into a library find
 the uses in programs that are not open. One root is one program in memory: a
 project of several programs can name a package that imports them all. A
-relative path is relative to the first workspace folder.
+relative path is relative to the first workspace folder. A root that is not
+there is reported on every open document, since answers then lack its uses.
+
+`notesInMessages` puts a diagnostic's notes in its message. That is what an
+editor without related information gets anyway; the option is for a client that
+says it supports related information and drops it, as Claude Code does.
 
 ## Toolchain troubleshooting
 

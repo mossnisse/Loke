@@ -324,6 +324,9 @@ Compiler :: struct {
 	// Set by `finish_program_analysis` once every body is checked and the
 	// whole-program provenance and provider analyses have run.
 	program_analyzed: bool,
+	// Directories an import named that hold no package, so that a tool can tell
+	// when one appears.
+	missing_packages: [dynamic]string,
 	// Asked between bodies while the program is analyzed: true abandons the
 	// analysis (`analyze_session`).
 	analysis_poll: proc(data: rawptr) -> bool,

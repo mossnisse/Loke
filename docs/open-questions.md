@@ -141,6 +141,29 @@ a demonstrably smaller set of semantic rules.
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
 
+## Language server follow-ups (2026-12-22)
+
+A review of `loke-lsp` as Claude Code drives it left three findings open. None
+gives a wrong answer.
+
+- **Calls and implementations.** Claude Code's `LSP` tool also asks for
+  `textDocument/implementation`, `textDocument/prepareCallHierarchy`, and
+  `callHierarchy/incomingCalls` and `outgoingCalls`, which the server refuses as
+  unsupported. Incoming calls are worth the most: they are the recorded
+  references, grouped by the procedure whose body holds each. Open is whether a
+  use that is not a call, such as a procedure passed as a callback, belongs in
+  the list.
+- **Pauses during the analysis.** Messages are handled between the bodies that
+  `analyze_program_provenance` visits. On a program of 132,000 lines most
+  requests are answered at once, but one late in the analysis waited 2.5
+  seconds. Either one body takes that long or a step between the loops does,
+  such as `check_proc_contracts`, which asks for no messages; measure which
+  before adding a poll inside a body's solve.
+- **Borrow errors blink.** An edit publishes what the check found and, when the
+  analysis ends, what that adds, so a borrow error an edit left alone disappears
+  for as long as the analysis takes. Keeping the old errors until then would
+  show them at positions the edit may have moved, or after it fixed them.
+
 ## Package and import versioning
 
 Import paths carry no version, and that is decided

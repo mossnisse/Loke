@@ -30,7 +30,7 @@ Pending_Request :: struct {
 	revision: int,        // the document's text when the request arrived
 	position: Position,
 	include_declaration: bool,   // for references
-	new_name: string,            // for rename, or the query for a workspace symbol; owned
+	text:     string,            // rename's new name, or the workspace symbol query; owned
 }
 
 // Requests that read every program the server checks, not only the
@@ -57,21 +57,26 @@ queue_document_request :: proc(s: ^Server, id: json.Value, kind: Request_Kind, d
 		send_result(s, id, "null")
 		return
 	}
-	request := Pending_Request{kind = kind, key = strings.clone(doc.key), revision = doc.revision}
-	request.id = id
-	if text, is_text := id.(json.String); is_text { request.id = json.String(strings.clone(text)) }
+	new_name, _ := member_string(params, "newName")
+	request := new_request(id, kind, new_name)
+	request.key, request.revision = strings.clone(doc.key), doc.revision
 	if kind != .Document_Symbol && kind != .Documentation { request.position = json_position(member(params, "position")) }
 	request.include_declaration = member_bool(member(params, "context"), "includeDeclaration")
-	if name, named := member_string(params, "newName"); named { request.new_name = strings.clone(name) }
 	append(&s.pending, request)
 }
 
 // `workspace/symbol` names no document.
 queue_workspace_symbol :: proc(s: ^Server, id: json.Value, params: json.Value) {
 	query, _ := member_string(params, "query")
-	request := Pending_Request{id = id, kind = .Workspace_Symbol, new_name = strings.clone(query)}
-	if text, is_text := id.(json.String); is_text { request.id = json.String(strings.clone(text)) }
-	append(&s.pending, request)
+	append(&s.pending, new_request(id, .Workspace_Symbol, query))
+}
+
+// A request owning copies of its ID and text.
+@(private = "file")
+new_request :: proc(id: json.Value, kind: Request_Kind, text: string) -> Pending_Request {
+	request := Pending_Request{id = id, kind = kind, text = strings.clone(text)}
+	if name, is_text := id.(json.String); is_text { request.id = json.String(strings.clone(name)) }
+	return request
 }
 
 // A `$/cancelRequest` for a request still waiting for its check.
@@ -98,7 +103,7 @@ cancel_all_requests :: proc(s: ^Server) {
 destroy_request :: proc(request: Pending_Request) {
 	if text, is_text := request.id.(json.String); is_text { delete(text) }
 	delete(request.key)
-	delete(request.new_name)
+	delete(request.text)
 }
 
 // The dirty root a waiting request needs, checked before any other.
@@ -111,6 +116,15 @@ requested_root :: proc(s: ^Server) -> ^Root {
 	return nil
 }
 
+// Whether what the request reads has been checked. A workspace symbol request
+// has no document.
+@(private = "file")
+is_checked :: proc(s: ^Server, request: Pending_Request, doc: ^Document) -> bool {
+	if doc != nil && (doc.root == nil || doc.root.dirty) { return false }
+	if reads_every_root(request.kind) && any_root_dirty(s) { return false }
+	return !reads_analysis(request.kind) || next_unanalyzed_root(s) == nil
+}
+
 // Answers every waiting request whose document's root is checked, and every
 // request whose document changed or closed since it arrived.
 answer_requests :: proc(s: ^Server) {
@@ -120,12 +134,9 @@ answer_requests :: proc(s: ^Server) {
 	for request in s.pending {
 		doc := s.documents[request.key]
 		switch {
-		case request.kind == .Workspace_Symbol && !any_root_dirty(s):
-			send_result(s, request.id, workspace_symbols(s, request.new_name))
 		case request.kind != .Workspace_Symbol && (doc == nil || doc.revision != request.revision):
 			send_error(s, request.id, CONTENT_MODIFIED, "the document changed before the request was answered")
-		case request.kind == .Workspace_Symbol || doc.root == nil || doc.root.dirty || (reads_every_root(request.kind) && any_root_dirty(s)) ||
-		     (reads_analysis(request.kind) && next_unanalyzed_root(s) != nil):
+		case !is_checked(s, request, doc):
 			s.pending[kept] = request
 			kept += 1
 			continue
@@ -144,8 +155,12 @@ any_root_dirty :: proc(s: ^Server) -> bool {
 
 @(private = "file")
 answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
-	if request.kind == .Documentation {
+	#partial switch request.kind {
+	case .Documentation:
 		answer_documentation(s, request, doc)
+		return
+	case .Workspace_Symbol:
+		send_result(s, request.id, workspace_symbols(s, request.text))
 		return
 	}
 	session := &doc.root.session
@@ -185,7 +200,7 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 	case .Prepare_Rename, .Rename:
 		failure: string
 		if request.kind == .Rename {
-			result, failure = rename(s, session, snapshot, file, doc.text, request.position, request.new_name)
+			result, failure = rename(s, session, snapshot, file, doc.text, request.position, request.text)
 		} else {
 			result, failure = prepare_rename(s, session, snapshot, file, doc.text, request.position)
 		}
@@ -450,7 +465,6 @@ outline_kind :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Sy
 	}
 	return {}, false
 }
-
 
 @(private = "file")
 sort_by_position :: proc(entries: []Outline_Entry, slots: []int) {

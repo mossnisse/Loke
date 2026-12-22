@@ -151,8 +151,8 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 	}
 	// The compiler keeps its path; input_copy is freed on return.
 	path := strings.clone(input_copy, c.semantic_allocator)
-	if !register_project(c, path) { return false }
 	s.analysis_owed = false
+	if !register_project(c, path) { return false }
 	checked := compile_program(c, path)
 	if incremental && len(s.package_cache.entries) > 0 {
 		remember_incremental_inputs(s, input_copy, documentation)
