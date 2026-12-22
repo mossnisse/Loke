@@ -9,7 +9,7 @@ check_index :: proc(k: ^Checker, v: ^Expr_Index, position: Expr_Position) {
 	reach := operand_position(position)
 	// In `outer[key][i] = v` only the last index may insert; `outer[key]` must
 	// already exist (design.md "Maps").
-	operand := check_single_expr(k, v.operand, position = reach)
+	operand := check_carrier_expr(k, v.operand, reach)
 	if operand == INVALID_TYPE {
 		return
 	}
@@ -99,7 +99,6 @@ check_index :: proc(k: ^Checker, v: ^Expr_Index, position: Expr_Position) {
 // design.md "Owned values": `b[i]` indexes the payload. Nominal (design.md
 // "Distinct types"): a distinct type over a box is no box, so it reaches its
 // own `operator([])`.
-@(private = "file")
 index_box_payload :: proc(c: ^Compiler, operand: Type_Id) -> (Type_Id, bool) {
 	info := type_of(c, operand)
 	if info == nil || info.kind != .Box {
@@ -348,7 +347,7 @@ check_user_index :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, position
 
 // `x[lo:hi]`: built in for a carrier, `operator([:])` for anything else.
 check_slice :: proc(k: ^Checker, v: ^Expr_Slice, expected: Type_Id) {
-	operand := check_single_expr(k, v.operand, position = v.mutable ? .Sliced_Mutably : .Value)
+	operand := check_carrier_expr(k, v.operand, v.mutable ? .Sliced_Mutably : .Value)
 	if operand == INVALID_TYPE {
 		return
 	}
@@ -586,7 +585,6 @@ index_arguments :: proc(
 
 // The expected type for an index, so `counts[.North]` resolves: the parameter
 // type every candidate the indices can bind agrees on, or INVALID_TYPE.
-@(private = "file")
 agreed_index_param :: proc(k: ^Checker, candidates: []Symbol_Id, position: int, arity: int) -> Type_Id {
 	agreed := INVALID_TYPE
 	for id in candidates {

@@ -1,0 +1,19 @@
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+// An unfixed string constant that is sliced or iterated is a `string_view` of
+// its static storage (design.md "Slices", "String iteration").
+
+TEXT :: "héllo";
+
+tail :: proc() -> string_view { return TEXT[3:]; }
+
+main :: proc() {
+	fmt.println(TEXT[:1], "abc"[1:], tail());
+	foreach (letter in "ab") { fmt.println(letter); }
+	count := 0;
+	foreach (_ in TEXT) { count += 1; }
+	fmt.println(count, unsafe.raw_data("abc")[1]);
+}

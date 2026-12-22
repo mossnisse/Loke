@@ -36,6 +36,33 @@ spin_or_else :: proc(value: Option(int)) -> ! {
     }
 }
 
+// A statement's header runs before its body, so nothing follows one that never
+// returns.
+in_condition :: proc() -> int {
+    if (panic("stop")) {}
+}
+
+in_loop_header :: proc() -> int {
+    for (i: int = panic("stop"); i < 3; i += 1) {}
+}
+
+in_loop_condition :: proc() -> int {
+    for (panic("stop")) {}
+}
+
+in_subject :: proc() -> int {
+    switch (1 + first(panic("stop"))) {
+    case 1:
+    case:
+    }
+}
+
+in_iterable :: proc() -> int {
+    foreach (_ in 0 ..< first(panic("stop"))) {}
+}
+
+first :: proc(value: int) -> int { return value; }
+
 main :: proc() {
     check(false);
     fmt.println(guarded(false));

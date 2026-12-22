@@ -1,0 +1,21 @@
+package main;
+
+// design.md "Constant declarations": a definition's written type is checked.
+Point : int : struct { x: int }
+Color : u8 : enum { Red }
+Meters : f64 : distinct f64;
+Shape : int : interface($T: type) { }
+answer : string : proc() -> int { return 42; }
+same : f64 : proc(x: $T) -> T { return x; }
+both : int : proc{answer, twice};
+twice :: proc(x: int) -> int { return x * 2; }
+
+Fine : type : struct { x: int }
+fine : proc(x: int) -> int : proc(x: int) -> int { return x; }
+Handler :: distinct proc(x: int) -> int;
+handle : Handler : proc(x: int) -> int { return x; }
+
+main :: proc() {
+	Local : bool : union { a: int, b: f32 }
+	_ = Fine{fine(handle(1))};
+}

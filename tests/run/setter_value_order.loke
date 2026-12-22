@@ -1,0 +1,104 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Evaluation order": `target = value` through a lone
+// `operator([]=)` evaluates its value before its receiver and indices, and a
+// compound one its receiver and indices before its right operand, whatever
+// holds what either changes.
+
+Grid :: struct { cells: [4]int, count: int }
+
+impl Grid {
+	get :: operator([]) proc(self: Grid, i: int) -> int { return self.cells[i]; }
+	set :: operator([]=) proc(self: inout Grid, i: int, value: int) { self.cells[i] = value; }
+	total :: proc(self) -> int { return self.count; }
+}
+
+Key :: struct { a, b, c, d: int }
+
+Keyed :: struct { log: [dynamic]int }
+
+impl Keyed {
+	get :: operator([]) proc(self: Keyed, key: Key) -> int { return key.a; }
+	set :: operator([]=) proc(self: inout Keyed, key: Key, value: int) {
+		self.log.append(key.a);
+		self.log.append(value);
+	}
+}
+
+Named :: struct { log: [dynamic]string }
+
+impl Named {
+	get :: operator([]) proc(self: Named, key: string) -> int { return key.len(); }
+	set :: operator([]=) proc(self: inout Named, key: string, value: int) { self.log.append(key); }
+}
+
+Wide :: struct { last: Key }
+
+impl Wide {
+	set :: operator([]=) proc(self: inout Wide, i: int, value: Key) { self.last = value; }
+}
+
+Holder :: struct { grid: Grid, step: int }
+Outer :: struct { inner: ^mut Holder }
+
+index: int = 0;
+key: Key = {1, 0, 0, 0};
+name: string = "old";
+
+advance :: proc(n: inout int) -> int { n += 1; return 9; }
+advance_index :: proc() -> int { index += 1; return 9; }
+advance_key :: proc() -> int { key.a += 1; return 9; }
+rename :: proc() -> int { name = "renamed"; return 9; }
+swing :: proc(p: inout ^mut Holder, @(escape=stored) to: ^mut Holder) -> int { p = to; return 9; }
+spoil :: proc(k: inout Key) -> int { k.a = 100; return 0; }
+
+main :: proc() {
+	g: Grid = {};
+	n := 0;
+	g[n] = advance(inout n);
+	g[index + 1] = advance_index();
+	index = 2;
+	g[index] = advance_index();
+	fmt.println(g.cells);
+
+	keyed: Keyed = {};
+	keyed[key] = advance_key();
+	keyed[key] += advance_key();
+	fmt.println(keyed.log, key.a);
+
+	named: Named = {};
+	named[name] += rename();
+	name = "old";
+	named[name] = rename();
+	fmt.println(named.log);
+
+	k: Key = {1, 2, 3, 4};
+	wide: Wide = {};
+	wide[spoil(inout k)] = k;
+	fmt.println(wide.last.a, k.a);
+
+	a, b, c: Holder = {}, {}, {};
+	{
+		p := &mut a;
+		p.grid[0] = swing(inout p, &mut b);   // the new target
+		p.grid[1] += swing(inout p, &mut c);  // the one it was reached through
+		p.step = 5;
+		p.grid[2] += p.step;
+		p.grid[3], p.step = p.step, 6;
+		p.grid[0], p.grid[1] = 7, 8;
+	}
+	fmt.println(a.grid.cells, b.grid.cells, c.grid.cells, c.step);
+
+	{
+		o := Outer{&mut a};
+		o.inner, o.inner.grid[2] = &mut b, 4; // written where `inner` pointed
+	}
+	fmt.println(a.grid.cells, b.grid.cells);
+
+	boxed := box(Grid{count = 3});
+	boxed[0] = 1;
+	boxed[1] += boxed.total();
+	fmt.println(boxed[0], boxed[1]);
+}

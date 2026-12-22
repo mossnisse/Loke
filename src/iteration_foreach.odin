@@ -26,7 +26,7 @@ check_runtime_foreach :: proc(k: ^Checker, s: ^Stmt_Foreach) -> Flow_Info {
 	}
 
 	subject := expr_base(s.iterable).type
-	if subject == INVALID_TYPE { subject = check_single_expr(k, s.iterable) }
+	if subject == INVALID_TYPE { subject = check_carrier_expr(k, s.iterable) }
 	if subject == INVALID_TYPE {
 		return FLOWS
 	}

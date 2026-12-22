@@ -695,6 +695,16 @@ unfixed_receiver_type :: proc(c: ^Compiler, operand: Type_Id) -> Type_Id {
 	return operand == TYPE_UNTYPED_STRING ? TYPE_STRING_VIEW : default_type(c, operand)
 }
 
+// `check_single_expr` for an operand that is indexed, sliced, or iterated, where
+// an unfixed string is likewise a `string_view` of its static storage.
+check_carrier_expr :: proc(k: ^Checker, e: Expr, position := Expr_Position.Value) -> Type_Id {
+	type := check_single_expr(k, e, position = position)
+	if type == TYPE_UNTYPED_STRING && !materialize(k, e, TYPE_STRING_VIEW) {
+		return INVALID_TYPE
+	}
+	return expr_base(e).type
+}
+
 // A field, then a method. The operand is an ordinary value.
 @(private = "file")
 check_value_selector :: proc(k: ^Checker, v: ^Expr_Selector, checked: Type_Id, callee: bool) {
@@ -1668,64 +1678,34 @@ own_equalities_visible :: proc(k: ^Checker, owned: []Type_Id, compared: Type_Id,
 	return true
 }
 
-// One untyped operand takes the other's concrete type; two untyped operands
-// meet at the wider untyped kind (design.md "Arithmetic operators").
+// Converts both operands to the type `join_operand_types` says they meet at, or
+// reports why they do not.
 @(private = "file")
 unify_operands :: proc(k: ^Checker, lhs, rhs: Expr, op_span: Span, comparing := false) -> (Type_Id, bool) {
 	left, right := expr_base(lhs), expr_base(rhs)
 	lt, rt := left.type, right.type
-	if lt == rt {
-		return lt, true
-	}
-	if type_kind(k.c, lt) == .Proc && type_kind(k.c, rt) == .Proc {
-		plain := erase_proc_contract(k.c, lt)
-		if plain == erase_proc_contract(k.c, rt) {
-			return plain, true
-		}
-	}
 	left_untyped := type_is_untyped(k.c, lt)
-	right_untyped := type_is_untyped(k.c, rt)
-
+	joined, joins := join_operand_types(k, lt, rt)
 	switch {
-	case left_untyped && right_untyped:
-		merged, ok := merge_untyped_types(lt, rt)
-		if !ok {
-			operand_mismatch(k, op_span, lt, rt)
-			return INVALID_TYPE, false
-		}
-		// A comparison needs no value of the merged type: an integer constant
-		// compares with a float one exactly, whatever its size (design.md
-		// "Comparison operators").
-		if comparing && merged == TYPE_UNTYPED_FLOAT && (left.const_value.kind == .Integer || right.const_value.kind == .Integer) {
-			return merged, true
-		}
-		if !materialize(k, lhs, merged) || !materialize(k, rhs, merged) {
-			return INVALID_TYPE, false
-		}
-		return merged, true
-	case left_untyped:
-		if !materialize(k, lhs, rt) {
-			return INVALID_TYPE, false
-		}
-		return rt, true
-	case right_untyped:
-		if !materialize(k, rhs, lt) {
-			return INVALID_TYPE, false
-		}
-		return lt, true
-	}
+	case left_untyped != type_is_untyped(k.c, rt):
+		// One that does not fit the other's type says why where it is converted.
+		joined = left_untyped ? rt : lt
 	// design.md "Implicit type conversions": a named procedure beside a value of
 	// a distinct procedure type takes that type, as `10` does in `a < 10`.
-	if procedure_constant_converts(k.c, rhs, lt) {
+	case !joins && procedure_constant_converts(k.c, rhs, lt):
 		return lt, true
-	}
-	if procedure_constant_converts(k.c, lhs, rt) {
+	case !joins && procedure_constant_converts(k.c, lhs, rt):
 		return rt, true
-	}
-	joined, joins := join_operand_types(k, lt, rt)
-	if !joins {
+	case !joins:
 		operand_mismatch(k, op_span, lt, rt)
 		return INVALID_TYPE, false
+	case type_kind(k.c, joined) == .Proc:
+		return joined, true // one signature, whatever contract each infers
+	// A comparison needs no value of the merged type: an integer constant
+	// compares with a float one exactly, whatever its size (design.md
+	// "Comparison operators").
+	case comparing && joined == TYPE_UNTYPED_FLOAT && (left.const_value.kind == .Integer || right.const_value.kind == .Integer):
+		return joined, true
 	}
 	if (lt != joined && !materialize(k, lhs, joined)) || (rt != joined && !materialize(k, rhs, joined)) {
 		return INVALID_TYPE, false
@@ -1734,7 +1714,9 @@ unify_operands :: proc(k: ^Checker, lhs, rhs: Expr, op_span: Span, comparing := 
 }
 
 // The type two operands meet at, decided without materialising or reporting,
-// so operator lookup asks exactly what `unify_operands` then does.
+// so operator lookup asks exactly what `unify_operands` then does. One untyped
+// operand takes the other's concrete type; two untyped operands meet at the wider
+// untyped kind (design.md "Arithmetic operators").
 join_operand_types :: proc(k: ^Checker, lt, rt: Type_Id) -> (Type_Id, bool) {
 	if lt == rt {
 		return lt, true

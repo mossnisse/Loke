@@ -513,6 +513,7 @@ resolve_composite_type :: proc(k: ^Checker, syntax: Expr, shell := false, hops :
 // names it.
 constant_count :: proc(k: ^Checker, written: Expr, what, code: string) -> (u64, bool) {
 	folded: Const_Value
+	numeric := true
 	if poly, is_poly := written.(^Type_Poly); is_poly {
 		bound := symbol_of(k.c, lookup_symbol(k.scope, name_identifier(k.c, poly.name)))
 		if bound == nil || bound.kind != .Const {
@@ -528,8 +529,11 @@ constant_count :: proc(k: ^Checker, written: Expr, what, code: string) -> (u64, 
 		if !evaluated {
 			return 0, false
 		}
+		// An enum is closed, so its constant's backing integer is no count, as it
+		// is no index.
+		numeric = !type_is_enum(k.c, expr_base(written).type)
 	}
-	if folded.kind != .Integer {
+	if folded.kind != .Integer || !numeric {
 		errorf(k.c, expr_span(written), code, "%s must be a constant integer", what)
 		return 0, false
 	}
@@ -815,14 +819,15 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 
 	case ^Expr_Selector:
 		// `x.Name` where `x` is not an imported package; a package reports its own.
-		if operand, operand_is_ident := value.operand.(^Expr_Ident); operand_is_ident {
+		operand, operand_is_ident := value.operand.(^Expr_Ident)
+		if operand_is_ident && resolve_type_syntax(k, operand) == INVALID_TYPE {
 			errorf(
 				k.c, value.span, "L0306", "unknown type `%s.%s`: `%s` is not an imported package",
 				operand.name, value.name.text, operand.name,
 			)
 			return
 		}
-		// A chained selector, `S.Iterator.Item`, names an associated type.
+		// `S.Item` or `S.Iterator.Item` names an associated type.
 		head := source_text(k.c, value.operand)
 		errorf(
 			k.c, value.span, "L0306", "unknown type `%s.%s`: `%s` has no associated type `%s`",

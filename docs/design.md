@@ -1048,8 +1048,8 @@ the first scalar element of the contiguous row-major storage.
 ### Fixed arrays
 
 `[N]T` contains a compile-time known number of contiguous `T` elements, with the
-layout of a record containing one field per element. Indices are integers or
-runes, starting at zero:
+layout of a record containing one field per element. The length is a constant of
+an integer type. Indices are integers or runes, starting at zero:
 
 ```loke
 x := [5]int{1, 2, 3, 4, 5};
@@ -5518,6 +5518,11 @@ A constant declaration can specify a type:
 y : int : 123;
 z :: y + 7; // constant computations are possible
 ```
+
+A definition already has a type, so one written for it must be that type: `type`
+for a type definition or an interface, and for a procedure a procedure type,
+distinct or not, that it [converts to](#implicit-type-conversions). A procedure group, an operator, and a generic procedure have no type
+to write.
 
 Constants may be declared in any order and may refer to constants declared later
 in the same package. A cycle in that dependency graph has no value and is a

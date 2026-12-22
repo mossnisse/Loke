@@ -1,0 +1,12 @@
+package main;
+
+// An enum constant is no array length, as it is no index (design.md "Fixed arrays").
+Color :: enum { Red, Green, Blue }
+LAST :: Color.Blue;
+
+main :: proc() {
+	a := [Color.Blue]int{};
+	b: [LAST]int = {};
+	c := [int(LAST)]int{1, 2};
+	_ = c[0];
+}

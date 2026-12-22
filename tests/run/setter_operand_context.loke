@@ -1,0 +1,45 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Implicit type conversions": a compound or multiple assignment
+// through `operator([]=)` gives its indices and its right operand the types the
+// same expressions take in `target[i] = value`.
+
+Side :: enum { Left, Right }
+
+Bytes :: struct { cells: [8]u8 }
+
+impl Bytes {
+	get :: operator([]) proc(self: Bytes, i: u8) -> u8 { return self.cells[i]; }
+	set :: operator([]=) proc(self: inout Bytes, i: u8, value: u8) { self.cells[i] = value; }
+}
+
+Pair :: struct { left, right: f32 }
+
+impl Pair {
+	get :: operator([]) proc(self: Pair, side: Side) -> f32 { return self.left if side == .Left else self.right; }
+	set :: operator([]=) proc(self: inout Pair, side: Side, value: f32) {
+		if (side == .Left) { self.left = value; } else { self.right = value; }
+	}
+}
+
+FIRST :: 2;
+
+main :: proc() {
+	yes := true;
+	bytes: Bytes = {};
+	bytes[FIRST + 1] += 5;
+	bytes[1 if yes else 2] += 1 if yes else 300 - 250;
+	other: int;
+	bytes[FIRST + 2], other = 6, 7;
+	bytes[5 if yes else 6], other = 1 if yes else 2, other + 1;
+	bytes[1] <<= 2 if yes else 3;
+	fmt.println(bytes.cells, other);
+
+	pair: Pair = {};
+	pair[.Left if yes else .Right] += 1 if yes else 2;
+	pair[.Right if yes else .Left], other = 2.5, 0;
+	pair[.Right] -= (1 if yes else 2) / 2;
+	fmt.println(pair.left, pair.right);
+}

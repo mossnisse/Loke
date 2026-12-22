@@ -1,0 +1,9 @@
+package main;
+
+Point :: struct { x: int }
+
+// A type's missing member is no missing import.
+main :: proc() {
+	x: Point.Missing;
+	y: point.Missing;
+}

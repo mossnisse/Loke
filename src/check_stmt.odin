@@ -2,6 +2,7 @@
 // and the declarations a body writes.
 package lokec
 
+import "core:slice"
 import "core:strconv"
 
 check_block :: proc(k: ^Checker, b: ^Block) -> Flow_Info {
@@ -291,8 +292,10 @@ check_stmt :: proc(k: ^Checker, stmt: Stmt) -> Flow_Info {
 		// The iterable is the header; `check_foreach_block` clears this for the body.
 		outer_header := k.loop_header
 		k.loop_header = true
-		flow := check_runtime_foreach(k, s)
+		body := check_runtime_foreach(k, s)
 		k.loop_header = outer_header
+		flow := flow_past(k.c, {s.iterable})
+		flow_then(&flow, body)
 		return flow
 	}
 	unsupported_construct(k, stmt_span(stmt))
@@ -413,7 +416,6 @@ expr_diverges :: proc(c: ^Compiler, e: Expr) -> bool {
 
 // A statement that evaluates `exprs`, all of them, and then finishes unless one
 // diverges.
-@(private = "file")
 flow_past :: proc(c: ^Compiler, exprs: ..[]Expr) -> Flow_Info {
 	for group in exprs {
 		for e in group {
@@ -632,9 +634,9 @@ assigned_value_type :: proc(k: ^Checker, op_span: Span, target, value: Expr) -> 
 //
 // so the receiver and indices are evaluated once, then the right operand
 // (design.md "Evaluation order"). A temporary is left out where evaluating the
-// expression twice is the same: a variable or field path receiver, a literal,
-// implicit selector, or constant, and a name other than a scalar variable's
-// that the right operand does not name.
+// expression twice is the same: a variable or field path receiver, a constant,
+// and a name other than a scalar variable's that the right operand cannot write.
+// Each has the type the expression would take written in place (`lowered_type`).
 @(private = "file")
 lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index) -> bool {
 	op := compound_operator(s.op)
@@ -642,17 +644,14 @@ lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index)
 		return false
 	}
 	span := s.span
+	scope := new_scope(k.c, k.scope, .Local)
 	stmts := make([dynamic]Stmt, 0, len(target.indices) + 3, k.c.semantic_allocator)
+	receiver, index_names := bind_index_place(k, &stmts, scope, target, "compound$", span, writes_of(k, s.rhs[0]), reads = true)
 	// A constant right operand keeps its unfixed type for the operator to settle.
-	constant := lowered_constant(k, s.rhs[0])
-	changing := Changed_Names{}
-	if !constant && !lowered_pure(s.rhs[0]) {
-		changing.within = s.rhs[0]
-	}
-	receiver, index_names := bind_index_place(k, &stmts, target, "compound$", span, changing)
 	value := clone_expr(k.c, s.rhs[0])
-	if !constant && needs_temporary(k, s.rhs[0]) {
-		append(&stmts, synth_decl(k.c, .Var, "compound$value", value, span))
+	if needs_temporary(k, s.rhs[0]) {
+		declared := lowered_type(k, scope, "compound$value", s.rhs[0], compound_operand_type(k, op, target), span)
+		append(&stmts, synth_decl(k.c, .Var, "compound$value", value, span, declared))
 		value = synth_ident(k.c, "compound$value", span)
 	}
 
@@ -664,7 +663,7 @@ lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index)
 	combined.lhs = read
 	combined.rhs = value
 	append(&stmts, synth_assign(k.c, {lowered_index(k, target, index_names, receiver, span)}, {combined}, s.op_span, span))
-	check_lowered_block(k, s, stmts[:], new_scope(k.c, k.scope, .Local))
+	check_lowered_block(k, s, stmts[:], scope)
 	return true
 }
 
@@ -716,105 +715,244 @@ check_lowered_block :: proc(k: ^Checker, s: ^Stmt_Assign, stmts: []Stmt, scope: 
 	check_stmts(k, stmts)
 }
 
-// The variables a lowered statement may write between binding a destination's
-// indices and using them: the roots of `written`, the statement's destinations,
-// and any variable `within` names.
+// What a statement may write between binding a destination's operands and using
+// them.
 @(private = "file")
-Changed_Names :: struct {
-	written: []Expr,
-	within:  Expr,
+Writes :: struct {
+	places:    [dynamic]Expr,
+	// Whether a call runs meanwhile, which may write any static variable.
+	runs_code: bool,
+}
+
+// What evaluating `exprs` may write.
+@(private = "file")
+writes_of :: proc(k: ^Checker, exprs: ..Expr) -> Writes {
+	writes := Writes{places = make([dynamic]Expr, 0, 4, context.temp_allocator)}
+	for e in exprs {
+		collect_writes(k.c, checked_copy(k, e), &writes)
+	}
+	return writes
+}
+
+// The places a checked expression passes as `inout`, borrows with `&mut`, or
+// moves from, and whether it calls anything. An unresolved method may write its
+// receiver.
+@(private = "file")
+collect_writes :: proc(c: ^Compiler, e: Expr, writes: ^Writes) {
+	base := expr_base(e)
+	if base == nil || base_is_const(base) {
+		return
+	}
+	writes.runs_code ||= base.resolution.kind == .User_Operator
+	#partial switch v in e {
+	case ^Expr_Call:
+		#partial switch _ in v.operation {
+		case Call_Conversion, Call_Union_Construct:
+		case:
+			writes.runs_code = true
+		}
+		for arg in v.args {
+			if arg.mode == .Inout { append(&writes.places, arg.value) }
+		}
+		if selector, is_selector := v.callee.(^Expr_Selector); is_selector {
+			method := symbol_of(c, v.resolution.chosen_overload)
+			if method == nil || method.has_receiver && method.receiver == .Inout {
+				append(&writes.places, selector.operand)
+			}
+		}
+	case ^Expr_Unary:
+		if v.op == .Amp && v.mutable { append(&writes.places, v.operand) }
+	case ^Expr_Move:
+		append(&writes.places, v.value)
+	}
+	Walk :: struct { c: ^Compiler, writes: ^Writes }
+	walk := Walk{c, writes}
+	expr_children(e, &walk, proc(data: rawptr, child: Expr) -> bool {
+		walk := (^Walk)(data)
+		collect_writes(walk.c, child, walk.writes)
+		return false
+	})
+}
+
+// A copy of `e` with the types its check gives it, which commits nothing. One
+// that needs its destination's type keeps those of its parts.
+@(private = "file")
+checked_copy :: proc(k: ^Checker, e: Expr, position := Expr_Position.Value) -> Expr {
+	probe := begin_probe(k.c)
+	defer end_probe(k.c, probe)
+	copy := clone_expr(k.c, e)
+	check_single_expr(k, copy, position = position)
+	return copy
+}
+
+@(private = "file")
+DEREFERENCE :: "^"
+
+// The steps from a variable to a place: its name, then each field, element, and
+// dereference, written or implied. Nil for what no variable's name leads to.
+@(private = "file")
+place_path :: proc(k: ^Checker, place: Expr) -> []string {
+	steps := make([dynamic]string, 0, 4, context.temp_allocator)
+	extend :: proc(k: ^Checker, place: Expr, steps: ^[dynamic]string) -> bool {
+		operand: Expr
+		step := ""
+		#partial switch v in place {
+		case ^Expr_Ident:
+			append(steps, v.name)
+			return true
+		case ^Expr_Selector:
+			operand, step = v.operand, v.name.text
+		case ^Expr_Index:
+			operand, step = v.operand, "[]"
+		case ^Expr_Postfix:
+			if v.op == .Caret { operand = v.operand }
+		}
+		if operand == nil || !extend(k, operand, steps) {
+			return false
+		}
+		if type_points_elsewhere(k.c, expr_base(operand).type) { append(steps, DEREFERENCE) }
+		if step != "" { append(steps, step) }
+		return true
+	}
+	return steps[:] if extend(k, place, &steps) else nil
+}
+
+// Whether a dereference of `type` reaches storage outside the value itself.
+@(private = "file")
+type_points_elsewhere :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	kind := underlying_kind(c, type)
+	return kind == .Pointer || kind == .Box
+}
+
+// Whether `writes` may change what the checked place `read` holds: a write to
+// it, to what it is part of, or to a part of it no dereference leads out to.
+@(private = "file")
+place_changes :: proc(k: ^Checker, read: Expr, writes: Writes) -> bool {
+	path := place_path(k, read)
+	if path == nil {
+		return false
+	}
+	for place in writes.places {
+		written := place_path(k, place)
+		shared := min(len(path), len(written))
+		if written != nil && slice.equal(path[:shared], written[:shared]) && !slice.contains(written[shared:], DEREFERENCE) {
+			return true
+		}
+	}
+	return writes.runs_code && place_is_static(k, read)
+}
+
+@(private = "file")
+place_is_static :: proc(k: ^Checker, place: Expr) -> bool {
+	#partial switch v in place {
+	case ^Expr_Ident:
+		sym := ident_symbol(k, v)
+		return sym != nil && sym.kind == .Var && sym.decl != nil && (sym.decl.top_level || sym.decl.duration != .None)
+	case ^Expr_Selector:
+		return place_is_static(k, v.operand)
+	case ^Expr_Postfix:
+		return place_is_static(k, v.operand)
+	}
+	return false
+}
+
+// Whether the checked `place` is reached through a pointer `writes` may
+// change, so its address is taken before that write.
+@(private = "file")
+reached_through_changing :: proc(k: ^Checker, place: Expr, writes: Writes) -> bool {
+	operand: Expr
+	#partial switch v in place {
+	case ^Expr_Selector:
+		operand = v.operand
+	case ^Expr_Index:
+		operand = v.operand
+	case ^Expr_Postfix:
+		operand = v.operand
+	}
+	if operand == nil {
+		return false
+	}
+	return type_points_elsewhere(k.c, expr_base(operand).type) && place_changes(k, operand, writes) ||
+		reached_through_changing(k, operand, writes)
 }
 
 // Binds an indexed destination's receiver, by address, and its indices to
 // temporaries named from `prefix`, so later statements reuse them rather than
 // evaluate them again. What reads the same each time stays as written, its
-// name "".
+// name "". `reads` says that `operator([])` takes the indices too.
 @(private = "file")
 bind_index_place :: proc(
-	k: ^Checker, stmts: ^[dynamic]Stmt, target: ^Expr_Index, prefix: string, span: Span, changing: Changed_Names,
+	k: ^Checker, stmts: ^[dynamic]Stmt, scope: ^Scope, target: ^Expr_Index, prefix: string, span: Span, writes: Writes, reads := false,
 ) -> (receiver: string, index_names: []string) {
-	if !is_effect_free_place(target.operand) || reached_through_changing(target.operand, changing) {
+	if !is_effect_free_place(target.operand) || reached_through_changing(k, checked_copy(k, target.operand, .Place), writes) {
 		receiver = concat(k.c, prefix, "receiver")
 		append(stmts, synth_decl(k.c, .Var, receiver, lowered_address(k, target.operand, span), span))
 	}
 	index_names = make([]string, len(target.indices), k.c.semantic_allocator)
 	for index, position in target.indices {
-		if needs_temporary(k, index, changing) {
-			index_names[position] = lowered_position_name(k, concat(k.c, prefix, "index"), position, "")
-			append(stmts, synth_decl(k.c, .Var, index_names[position], clone_expr(k.c, index), span))
+		if needs_temporary(k, index, writes) {
+			name := lowered_position_name(k, concat(k.c, prefix, "index"), position, "")
+			declared := lowered_type(k, scope, name, index, setter_index_type(k, target, position, reads), span)
+			append(stmts, synth_decl(k.c, .Var, name, clone_expr(k.c, index), span, declared))
+			index_names[position] = name
 		}
 	}
 	return
 }
 
+// The type a setter's index is checked against, as `index_arguments` gives it;
+// where `operator([])` takes it too, only one both agree on.
+@(private = "file")
+setter_index_type :: proc(k: ^Checker, target: ^Expr_Index, position: int, reads: bool) -> Type_Id {
+	probe := begin_probe(k.c)
+	defer end_probe(k.c, probe)
+	operand := check_single_expr(k, clone_expr(k.c, target.operand), position = .Place)
+	arity := len(target.indices)
+	type := agreed_index_param(k, operator_candidates_for_receiver(k, "[]=", operand), position, arity + 1)
+	if reads && type != agreed_index_param(k, operator_candidates_for_receiver(k, "[]", operand), position, arity) {
+		return INVALID_TYPE
+	}
+	return type
+}
+
+// The type `target op= value` checks its value against, as a built-in compound
+// assignment to a place of that type does; none for a shift's count or a user
+// operator's operand.
+@(private = "file")
+compound_operand_type :: proc(k: ^Checker, op: Token_Kind, target: ^Expr_Index) -> Type_Id {
+	type := expr_base(checked_copy(k, target)).type
+	return type if op != .Shl && op != .Shr && compound_applies(k.c, op, type) else INVALID_TYPE
+}
+
+// The written type of a temporary that holds `e`: what `expected` gives an
+// expression with no type of its own, and nil where `e` settles its type.
+@(private = "file")
+lowered_type :: proc(k: ^Checker, scope: ^Scope, name: string, e: Expr, expected: Type_Id, span: Span) -> Expr {
+	own := expr_base(checked_copy(k, e)).type
+	if expected == INVALID_TYPE || (own != INVALID_TYPE && !type_is_untyped(k.c, own)) {
+		return nil
+	}
+	return synth_type_name(k.c, scope, name, concat(k.c, name, "$type"), expected, span)
+}
+
 // design.md "Evaluation order": what could read differently later is bound: what
 // has an effect, a name of a scalar variable, since copying one costs nothing,
-// and a name of any other variable `changing` may write. Any other variable is
-// read where it is used.
+// and a name of any other variable `writes` may change. A constant, and any other
+// variable, is read where it is used.
 @(private = "file")
-needs_temporary :: proc(k: ^Checker, e: Expr, changing := Changed_Names{}) -> bool {
-	if !lowered_pure(e) {
-		return true
+needs_temporary :: proc(k: ^Checker, e: Expr, writes := Writes{}) -> bool {
+	if lowered_constant(k, e) {
+		return false
 	}
 	ident, is_ident := e.(^Expr_Ident)
 	if !is_ident {
-		return false
+		return true
 	}
 	sym := ident_symbol(k, ident)
 	if sym == nil || (sym.kind != .Var && sym.kind != .Parameter) {
 		return false
 	}
-	return type_is_panic_free_scalar(k.c, sym.type) || name_changes(ident, changing)
-}
-
-// Whether `changing` may write the variable `name` names.
-@(private = "file")
-name_changes :: proc(name: ^Expr_Ident, changing: Changed_Names) -> bool {
-	for target in changing.written {
-		if root, is_root := written_root(target).(^Expr_Ident); is_root && root.name == name.name {
-			return true
-		}
-	}
-	return changing.within != nil && type_syntax_any_name(changing.within, name, proc(data: rawptr, node: Expr) -> bool {
-		named, is_name := node.(^Expr_Ident)
-		return is_name && named.name == (^Expr_Ident)(data).name
-	})
-}
-
-// Whether `place` is reached through a pointer held in a variable `changing`
-// may write, so its address is taken before that write.
-@(private = "file")
-reached_through_changing :: proc(place: Expr, changing: Changed_Names) -> bool {
-	#partial switch v in place {
-	case ^Expr_Selector:
-		return reached_through_changing(v.operand, changing)
-	case ^Expr_Index:
-		return reached_through_changing(v.operand, changing)
-	case ^Expr_Postfix:
-		if v.op != .Caret {
-			return false
-		}
-		if root, is_root := written_root(v.operand).(^Expr_Ident); is_root && name_changes(root, changing) {
-			return true
-		}
-		return reached_through_changing(v.operand, changing)
-	}
-	return false
-}
-
-// The variable a written destination stores into, or nil: its field and element
-// paths lead to it, and a dereference leads elsewhere.
-@(private = "file")
-written_root :: proc(e: Expr) -> Expr {
-	#partial switch v in e {
-	case ^Expr_Ident:
-		return e
-	case ^Expr_Selector:
-		return written_root(v.operand)
-	case ^Expr_Index:
-		return written_root(v.operand)
-	}
-	return nil
+	return type_is_panic_free_scalar(k.c, sym.type) || place_changes(k, e, writes)
 }
 
 // design.md "Evaluation order": an assignment with an `operator([]=)`
@@ -828,9 +966,9 @@ written_root :: proc(e: Expr) -> Expr {
 // `r0 := &mut grid; i0 := i;`, which bind what its call would otherwise read
 // when it writes. Then it writes from left to right, calling each setter in its
 // turn. A setter's receiver is bound by address unless it is an effect-free
-// place no other destination's pointer leads it through, and a literal value is
+// place no other destination's pointer leads it through, and a constant value is
 // written where it is used. A lone setter destination is checked as written, as
-// its call, unless both its value and its indices have effects to order.
+// its call, unless that order would show (`setter_order_matters`).
 @(private = "file")
 lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 	if s.prepared || !any_place_setter(k, s.lhs) {
@@ -849,7 +987,7 @@ lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 			append(&stmts, synth_assign(k.c, {clone_expr(k.c, target)}, {clone_expr(k.c, value)}, s.op_span, span))
 			continue
 		}
-		if lowered_literal(value) {
+		if lowered_constant(k, value) {
 			values[position] = clone_expr(k.c, value)
 			continue
 		}
@@ -863,7 +1001,13 @@ lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 		append(&stmts, synth_decl(k.c, .Var, name, clone_expr(k.c, value), span, declared))
 		values[position] = synth_ident(k.c, name, span)
 	}
-	changing := Changed_Names{written = s.lhs}
+	// Between a destination's preparation and its write run the indices of those
+	// after it, and the setters and `drop` hooks of the writes before it.
+	writes := writes_of(k, ..s.lhs)
+	writes.runs_code ||= len(s.lhs) > 1
+	for target in s.lhs {
+		if !is_discard(target) { append(&writes.places, checked_copy(k, target, .Place)) }
+	}
 	destinations := make([dynamic]Expr, 0, len(s.lhs), context.temp_allocator)
 	written := make([dynamic]Expr, 0, len(s.lhs), context.temp_allocator)
 	preparations := make([][]Stmt, len(s.lhs), k.c.semantic_allocator)
@@ -881,40 +1025,48 @@ lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 		// Checked here, before the last statement names what they bind, and
 		// run by it.
 		bound := make([dynamic]Stmt, 0, len(indexed.indices) + 1, k.c.semantic_allocator)
-		receiver, index_names := bind_index_place(k, &bound, indexed, lowered_position_name(k, "assign$", position, "$"), span, changing)
+		receiver, index_names := bind_index_place(k, &bound, scope, indexed, lowered_position_name(k, "assign$", position, "$"), span, writes)
 		append(&destinations, lowered_index(k, indexed, index_names, receiver, span))
 		preparations[len(destinations) - 1] = bound[:]
 		append(&stmts, ..bound[:])
 	}
-	writes := synth_assign(k.c, destinations[:], written[:], s.op_span, span)
-	writes.prepared = true
-	writes.preparations = preparations[:len(destinations)]
-	append(&stmts, writes)
+	last := synth_assign(k.c, destinations[:], written[:], s.op_span, span)
+	last.prepared = true
+	last.preparations = preparations[:len(destinations)]
+	append(&stmts, last)
 	check_lowered_block(k, s, stmts[:], scope)
 	kept := make([]Stmt, evaluated + 1, k.c.semantic_allocator)
 	copy(kept, stmts[:evaluated])
-	kept[evaluated] = writes
+	kept[evaluated] = last
 	s.lowered.stmts = kept
 	return true
 }
 
-// Whether `target = value` must hold its value before preparing the
-// destination: the value has an effect, or reads a scalar variable, and so does
-// the receiver or an index.
+// Whether `target = value` must hold its value before preparing the destination:
+// one may change what the other reads, or both could panic or run code.
 @(private = "file")
 setter_order_matters :: proc(k: ^Checker, target: ^Expr_Index, value: Expr) -> bool {
-	if !needs_temporary(k, value) {
+	if lowered_constant(k, value) {
 		return false
 	}
-	if !is_effect_free_place(target.operand) {
+	acts := !is_effect_free_place(target.operand)
+	for index in target.indices {
+		_, is_name := index.(^Expr_Ident)
+		acts ||= !is_name && !lowered_constant(k, index)
+	}
+	if is_effect_free_place(value) {
+		return acts && place_changes(k, checked_copy(k, value), writes_of(k, target))
+	}
+	if acts {
 		return true
 	}
+	writes := writes_of(k, value)
 	for index in target.indices {
-		if !lowered_pure(index) {
+		if place_changes(k, index, writes) {
 			return true
 		}
 	}
-	return false
+	return reached_through_changing(k, checked_copy(k, target.operand, .Place), writes)
 }
 
 // design.md "Destructuring": a record filling destinations, one of them an
@@ -1018,23 +1170,6 @@ lowered_address :: proc(k: ^Checker, place: Expr, span: Span) -> Expr {
 	return synth_address(k.c, clone_expr(k.c, place), true, span)
 }
 
-// A literal or an implicit selector: it reads the same wherever it is written,
-// and its destination settles its type.
-@(private = "file")
-lowered_literal :: proc(e: Expr) -> bool {
-	_, is_literal := e.(^Expr_Literal)
-	return is_literal || is_implicit_selector(e)
-}
-
-@(private = "file")
-lowered_pure :: proc(e: Expr) -> bool {
-	#partial switch _ in e {
-	case ^Expr_Literal, ^Expr_Ident:
-		return true
-	}
-	return is_implicit_selector(e)
-}
-
 // `r^[i0]`, or the written receiver and indices where they were not bound; a
 // receiver bound to an address is named by `receiver`.
 @(private = "file")
@@ -1070,6 +1205,9 @@ place_setters :: proc(k: ^Checker, target: ^Expr_Index) -> []Symbol_Id {
 	if operand == INVALID_TYPE || index_is_builtin(k.c, operand, len(target.indices)) {
 		return nil
 	}
+	// design.md "Owned values": `b[i] = v` stores into the box's payload.
+	payload, boxed := index_box_payload(k.c, operand)
+	if boxed { operand = payload }
 	setters := operator_candidates_for_receiver(k, "[]=", operand)
 	if len(setters) == 0 {
 		return nil
@@ -1079,6 +1217,7 @@ place_setters :: proc(k: ^Checker, target: ^Expr_Index) -> []Symbol_Id {
 			return nil
 		}
 	}
+	if boxed { target.operand = synth_deref(k.c, target.operand, expr_span(target.operand)) }
 	return setters
 }
 
@@ -1335,20 +1474,17 @@ report_not_assignable :: proc(k: ^Checker, base: ^Expr_Base, what: string) {
 }
 
 // The scope of a statement's header, which spans the rest of the statement, and
-// its init statement checked. design.md "@(require_results)": a header binding's
+// its init statement checked, whose flow is returned. design.md "@(require_results)": a header binding's
 // scope ends with the statement.
 @(deferred_in_out = leave_statement_header)
-enter_statement_header :: proc(k: ^Checker, init: Stmt) -> (outer: ^Scope) {
+enter_statement_header :: proc(k: ^Checker, init: Stmt) -> (outer: ^Scope, flow: Flow_Info) {
 	outer = k.scope
 	k.scope = new_scope(k.c, outer, .Local)
-	if init != nil {
-		check_stmt(k, init)
-	}
-	return outer
+	return outer, FLOWS if init == nil else check_stmt(k, init)
 }
 
 @(private = "file")
-leave_statement_header :: proc(k: ^Checker, init: Stmt, outer: ^Scope) {
+leave_statement_header :: proc(k: ^Checker, init: Stmt, outer: ^Scope, _: Flow_Info) {
 	if init != nil {
 		report_unread_required_results(k, []Stmt{init})
 	}
@@ -1358,16 +1494,14 @@ leave_statement_header :: proc(k: ^Checker, init: Stmt, outer: ^Scope) {
 // The init statement's scope spans the condition and both branches.
 @(private = "file")
 check_if :: proc(k: ^Checker, s: ^Stmt_If) -> Flow_Info {
-	enter_statement_header(k, s.init)
+	_, flow := enter_statement_header(k, s.init)
 	check_condition(k, s.cond)
+	flow_then(&flow, flow_past(k.c, {s.cond}))
 
-	then_flow := check_scoped_block(k, s.then)
-	if s.otherwise == nil {
-		then_flow.can_fall_through = true
-		return then_flow
-	}
-	flow_either(&then_flow, check_stmt(k, s.otherwise))
-	return then_flow
+	branches := check_scoped_block(k, s.then)
+	flow_either(&branches, FLOWS if s.otherwise == nil else check_stmt(k, s.otherwise))
+	flow_then(&flow, branches)
+	return flow
 }
 
 // A statement's or a conditional expression's condition, which must be `bool`.
@@ -1392,8 +1526,9 @@ check_for :: proc(k: ^Checker, s: ^Stmt_For) -> Flow_Info {
 	outer_header, outer_broken := k.loop_header, k.loop_broken
 	defer k.loop_header, k.loop_broken = outer_header, outer_broken
 	k.loop_header = true
-	enter_statement_header(k, s.init)
+	_, flow := enter_statement_header(k, s.init)
 	check_condition(k, s.cond)
+	flow_then(&flow, flow_past(k.c, {s.cond}))
 
 	k.loop_depth += 1
 	k.loop_header, k.loop_broken = false, false
@@ -1407,7 +1542,8 @@ check_for :: proc(k: ^Checker, s: ^Stmt_For) -> Flow_Info {
 	// `for (;;)` without a `break` never falls out of the loop; an `or_else`
 	// exit in its body is one (design.md "or_else expression").
 	infinite := s.cond == nil
-	return Flow_Info{can_fall_through = !infinite || body.breaks || broken}
+	flow.can_fall_through &&= !infinite || body.breaks || broken
+	return flow
 }
 
 // design.md "defer statement": deferred code runs on the way out of its own

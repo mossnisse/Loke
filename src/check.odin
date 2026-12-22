@@ -1565,6 +1565,7 @@ check_decl_inner :: proc(k: ^Checker, d: ^Decl) {
 		return
 	}
 	only := len(d.symbols) == 1 ? d.symbols[0] : INVALID_SYMBOL
+	check_definition_type(k, d, only)
 	// A template's body is checked in its instances.
 	if only != INVALID_SYMBOL && symbol_is_generic(k, only) {
 		return
@@ -1670,6 +1671,49 @@ check_decl_inner :: proc(k: ^Checker, d: ^Decl) {
 		} else {
 			check_decl_value(k, d, value, declared, symbol_id)
 		}
+	}
+}
+
+// design.md "Constant declarations": a constant's written type, where its value is
+// a definition, whose symbol already has its own. A definition of a type is a
+// `type`, and a procedure converts as a named one does; a group, an operator, or a
+// generic declaration has no type to write.
+@(private = "file")
+check_definition_type :: proc(k: ^Checker, d: ^Decl, id: Symbol_Id) {
+	symbol := symbol_of(k.c, id)
+	if d.kind != .Const || d.declared_type == nil || symbol == nil || len(d.values) != 1 {
+		return
+	}
+	defines_type, own := false, INVALID_TYPE
+	#partial switch value in d.values[0] {
+	case ^Type_Record, ^Type_Enum, ^Type_Distinct, ^Type_Interface:
+		defines_type = true
+	case ^Expr_Proc:
+		own = symbol.proc_type
+	case ^Expr_Proc_Group, ^Expr_Operator:
+	case:
+		return
+	}
+	declared := resolve_type_reporting(k, d.declared_type)
+	if declared == INVALID_TYPE || (defines_type && declared == TYPE_TYPE) {
+		return
+	}
+	generic := symbol_is_generic(k, id)
+	switch {
+	case defines_type:
+		errorf(
+			k.c, expr_span(d.declared_type), "L0310",
+			"`%s` is a type, so its declaration cannot give it the type `%s`", d.names[0].text, type_name(k.c, declared),
+		)
+	case own == INVALID_TYPE || generic:
+		if generic || symbol.kind != .Proc {
+			errorf(k.c, expr_span(d.declared_type), "L0310", "`%s` has no type to write: declare it with `::`", d.names[0].text)
+		}
+	case underlying_kind(k.c, declared) != .Proc || !assignable(k.c, own, type_underlying(k.c, declared)):
+		errorf(
+			k.c, expr_span(d.declared_type), "L0310",
+			"`%s` has its signature's type `%s`, not `%s`", d.names[0].text, type_name(k.c, own), type_name(k.c, declared),
+		)
 	}
 }
 

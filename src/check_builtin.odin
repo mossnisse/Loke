@@ -130,7 +130,7 @@ check_strings_view_of_valid :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ide
 check_typed_builtin_args :: proc(
 	k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, code, wanted: string, targets: []Type_Id,
 ) -> bool {
-	if !argument_count_is(k, v, len(targets), code, ident.name, wanted) || !builtin_arguments_ok(k, v) {
+	if !builtin_argument_count_ok(k, v, ident.name, code, len(targets), wanted) || !builtin_arguments_ok(k, v) {
 		return false
 	}
 	return bind_typed_arguments(k, v, targets)
@@ -168,7 +168,7 @@ check_unsafe_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kin
 		bound[index] = v.args[index].value
 	}
 	v.bound = bound
-	operand := check_single_expr(k, bound[0])
+	operand := check_carrier_expr(k, bound[0])
 	if operand == INVALID_TYPE {
 		return
 	}
@@ -259,14 +259,20 @@ builtin_arity_ok :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, code: s
 	return builtin_argument_count_ok(k, v, ident.name, code, wanted) && builtin_arguments_ok(k, v)
 }
 
-// Whether the call passes `wanted` arguments of any shape, reporting it if not.
-builtin_argument_count_ok :: proc(k: ^Checker, v: ^Expr_Call, name, code: string, wanted: int) -> bool {
-	if len(v.args) == wanted {
+// Whether the call passes `wanted` arguments of any shape, reporting it if not:
+// that `name` takes `shape`, or without one, that many arguments.
+builtin_argument_count_ok :: proc(k: ^Checker, v: ^Expr_Call, name, code: string, wanted: int, shape := "") -> bool {
+	found := len(v.args)
+	if found == wanted {
 		return true
+	}
+	if shape != "" {
+		errorf(k.c, v.span, code, "`%s` takes %s, found %d argument%s", name, shape, found, found == 1 ? "" : "s")
+		return false
 	}
 	errorf(
 		k.c, v.span, code, "`%s` takes %d argument%s, found %d",
-		name, wanted, wanted == 1 ? "" : "s", len(v.args),
+		name, wanted, wanted == 1 ? "" : "s", found,
 	)
 	return false
 }
@@ -285,20 +291,6 @@ check_allocator_argument :: proc(
 		return false
 	}
 	return true
-}
-
-// Whether the call passes `count` arguments; if not, reports that `name` takes
-// `wanted`.
-@(private = "file")
-argument_count_is :: proc(k: ^Checker, v: ^Expr_Call, count: int, code, name, wanted: string) -> bool {
-	if len(v.args) == count {
-		return true
-	}
-	errorf(
-		k.c, v.span, code, "`%s` takes %s, found %d argument%s",
-		name, wanted, len(v.args), len(v.args) == 1 ? "" : "s",
-	)
-	return false
 }
 
 // Binds `first` and, when the call writes one, a trailing allocator argument.
@@ -742,7 +734,7 @@ check_destination_type :: proc(k: ^Checker, e: Expr, code, builtin: string) -> T
 @(private = "file")
 check_transmute_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident) {
 	name := fmt.tprintf("unsafe.%s", ident.name)
-	if !argument_count_is(k, v, 2, "L0688", name, "a destination type and a value") || !builtin_arguments_ok(k, v) {
+	if !builtin_argument_count_ok(k, v, name, "L0688", 2, "a destination type and a value") || !builtin_arguments_ok(k, v) {
 		return
 	}
 	target := check_destination_type(k, v.args[0].value, "L0688", "unsafe.transmute")
@@ -842,7 +834,7 @@ fold_transmute :: proc(k: ^Checker, v: ^Expr_Call, source, target: Type_Id) {
 // types, or between integer vectors of one lane count, keeping the low bits.
 @(private = "file")
 check_wrap_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
-	if !argument_count_is(k, v, 2, "L0712", "math.wrap", "a destination type and a value") || !builtin_arguments_ok(k, v) {
+	if !builtin_argument_count_ok(k, v, "math.wrap", "L0712", 2, "a destination type and a value") || !builtin_arguments_ok(k, v) {
 		return
 	}
 	target := check_destination_type(k, v.args[0].value, "L0712", "math.wrap")

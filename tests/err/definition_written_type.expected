@@ -1,0 +1,24 @@
+L0310
+@4:9
+`Point` is a type, so its declaration cannot give it the type `int`
+L0310
+@5:9
+`Color` is a type, so its declaration cannot give it the type `u8`
+L0310
+@6:10
+`Meters` is a type, so its declaration cannot give it the type `f64`
+L0310
+@7:9
+`Shape` is a type, so its declaration cannot give it the type `int`
+L0310
+@8:10
+`answer` has its signature's type `proc() -> int`, not `string`
+L0310
+@9:8
+`same` has no type to write: declare it with `::`
+L0310
+@10:8
+`both` has no type to write: declare it with `::`
+L0310
+@19:10
+`Local` is a type, so its declaration cannot give it the type `bool`

@@ -28,7 +28,16 @@ report_header_binding :: proc(k: ^Checker, s: ^Stmt_Switch) -> bool {
 }
 
 check_switch :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
-	enter_statement_header(k, s.init)
+	_, flow := enter_statement_header(k, s.init)
+	cases := check_switch_subject(k, s)
+	flow_then(&flow, flow_past(k.c, {s.subject}))
+	flow_then(&flow, cases)
+	return flow
+}
+
+// The subject and the cases, whose combined flow is returned.
+@(private = "file")
+check_switch_subject :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 	if report_header_binding(k, s) {
 		return Flow_Info{}
 	}

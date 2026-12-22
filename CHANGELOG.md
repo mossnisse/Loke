@@ -11,6 +11,14 @@ checklist.
 
 ### Breaking changes
 
+- The type written for a definition is checked
+  ([Constant declarations](docs/design.md#constant-declarations)). `Point : int : struct { x: int }`,
+  `answer : string : proc() -> int { ... }`, and the same with an enum, a union, a distinct type, an
+  interface, or a procedure group compiled, the written type ignored. Each is `L0310`. Upgrade by
+  declaring it with `::`.
+- An enum constant is no array length ([Fixed arrays](docs/design.md#fixed-arrays)) and no `Simd`
+  lane count, as it is no index. `[Color.Blue]int` was an array as long as the variant's backing
+  integer, and is `L0384`. Upgrade by converting it: `[int(Color.Blue)]int`.
 - A `self: ^` method taken as a value has the type of a free procedure taking a pointer
   ([Receiver forms](docs/design.md#receiver-forms)). With `read :: proc(self: ^) -> int` in
   `impl Cell` and `read_free :: proc(p: ^Cell) -> int`, `f := Cell.read; f = read_free;` was
@@ -452,6 +460,26 @@ checklist.
 
 ### Fixed
 
+- An assignment through a lone `operator([]=)` evaluates its value first
+  ([Evaluation order](docs/design.md#evaluation-order)). `grid[n] = next(inout n)` stored at the
+  index `n` had before the call, where the same assignment to an array stores at the one after it,
+  `p.grid[0] = swing(inout p)` stored through the pointer `p` had held, and `grid[f(inout v)] = v`
+  stored `v` as `f` left it. A compound assignment had the reverse fault: with a file-scope `key`
+  that is a string or a record, `table[key] += next()` read and stored at the key `next` left.
+- A compound or multiple assignment through `operator([]=)` gives its indices and its right operand
+  the types a simple one does. With a `u8` index and element, `bytes[N + 1] += 1`,
+  `bytes[N + 1], x = 1, 2`, and `bytes[0] += 1 if c else 2` were `L0392` and `L0354`, an `int` being
+  found, and `pair[.Left if c else .Right] += 1` was `L0385`.
+- `boxed[i] = v` calls the `operator([]=)` of the payload of a `Box`, as `boxed[i]` calls its
+  `operator([])`. It was `L0419`.
+- An unfixed string constant is sliced, iterated, and passed to `unsafe.raw_data` as the
+  `string_view` of its storage: `TEXT[1:]` was `L0362`, `foreach (r in "text")` `L0456`, and
+  `unsafe.raw_data("text")` `L0569`.
+- A call that never returns in the condition of an `if` or a `for`, in a header's init statement, in
+  a `switch` subject, or in what a `foreach` iterates ends the reachable code, so a procedure ending
+  with one is no longer `L0365`.
+- An unknown associated type of a local or file-scope type, `x: Point.Missing`, says that `Point`
+  has none, not that `Point` is not an imported package.
 - Fields reached through a carrier are told apart however many pointers below a parameter it was
   read, and however often a loop stepped it
   ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). Four pointers down, or after
