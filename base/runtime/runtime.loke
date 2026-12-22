@@ -7,8 +7,7 @@
 	predeclared names are: `runtime.Allocator` and `Allocator` are one type,
 	not two.
 */
-// design.md "Allocators", "`type` and `typeid`", m6a-plan decision "Runtime
-// metadata ABI".
+// design.md "Allocators", "`type` and `typeid`".
 //
 // This package is authoritative for those layouts. The compiler checks these
 // declarations against the layouts it writes, field names, order, and types,

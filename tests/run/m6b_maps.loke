@@ -484,6 +484,7 @@ shrink_floor :: proc() {
 	clean[1] = 1;
 	before := clean.cap();
 	clean.shrink(100);
+	clean.shrink(9223372036854775807);
 	fmt.println(clean.cap() == before);
 	holed: map[int]int = {};
 	holed[1] = 1;

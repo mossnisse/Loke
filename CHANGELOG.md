@@ -436,6 +436,15 @@ checklist.
 
 ### Fixed
 
+- A map's `reserve` and `try_reserve` make room beside the slots of removed entries, so the
+  insertions they reserved for do not allocate ([Container
+  insertion](docs/design.md#container-insertion)). After filling a map to its capacity and removing
+  every entry, `try_reserve` of that capacity did nothing, and a `try_insert` after it could fail.
+- An `f32` prints the shortest decimal that reads back as it ([Printed
+  forms](docs/standard-library.md#printed-forms)). The check read the decimal as an `f64` first, and
+  rounding twice let the neighbour of `f32(7.038531e-26)` print as `7.038531e-26` too.
+- `shrink` on a map leaves the map alone for any minimum above its capacity. One of about
+  3.5e18 or more panicked, or made `try_shrink` fail, as an allocation failure.
 - The language server notices files changed on disk when its client cannot watch files, as Claude Code
   cannot ([Language server](docs/compiler-guide.md#language-server)). It answered from the old text
   until the next edit, and reported errors in correct programs after an open file was changed or

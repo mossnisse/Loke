@@ -1,10 +1,11 @@
 /* Raw storage and table mechanics for the two managed containers.
  *
- * m6b-plan decision "Container runtime boundary": textual LLVM should not
- * duplicate a hash-table implementation, while C cannot know what a concrete
- * Loke element costs to clone, drop, hash, or compare. So the split is: every
- * byte of storage bookkeeping is here, and every Loke-visible operation on an
- * element arrives as a generated thunk in `loke_rt_container_ops_v1`.
+ * Textual LLVM should not duplicate a hash-table implementation, while C cannot
+ * know what a concrete Loke element costs to clone, drop, hash, or compare. So
+ * the split is: every byte of storage bookkeeping is here, and every
+ * Loke-visible operation on an element arrives as a generated thunk in
+ * `loke_rt_container_ops_v1` (comments.md "Container fast paths stay in the C
+ * runtime").
  *
  * Two invariants hold throughout:
  *
@@ -35,7 +36,7 @@
 
 /* ----------------------------------------------------------- checked math -- */
 
-int32_t loke_rt_v1_checked_add(int64_t a, int64_t b, int64_t *out) {
+int32_t loke_rt_checked_add(int64_t a, int64_t b, int64_t *out) {
 	if (a < 0 || b < 0 || a > INT64_MAX - b) {
 		return 0;
 	}
@@ -43,7 +44,8 @@ int32_t loke_rt_v1_checked_add(int64_t a, int64_t b, int64_t *out) {
 	return 1;
 }
 
-int32_t loke_rt_v1_checked_bytes(int64_t count, uint64_t size, uint64_t *out) {
+/* The bytes behind `count` elements of `size`, or 0 when they overflow. */
+static int32_t checked_bytes(int64_t count, uint64_t size, uint64_t *out) {
 	uint64_t n;
 	if (count < 0) {
 		return 0;
@@ -84,7 +86,7 @@ static void *dyn_at(const loke_rt_dynamic_v1 *self, const loke_rt_container_ops_
 	return (char *)self->data + (uint64_t)index * ops->elem_size;
 }
 
-/* m6b-plan decision "Growth/table policy": geometric growth with a small
+/* design.md "Dynamic array container operations": geometric growth with a small
  * minimum. The exact sequence is pinned by the runtime tests and is deliberately
  * not a language guarantee. This is the capacity an operation that adds elements
  * grows to; a requested capacity is taken exactly, by `loke_rt_v1_dyn_reserve`. */
@@ -92,7 +94,7 @@ static int64_t dyn_growth_target(int64_t cap, int64_t min_capacity) {
 	int64_t want = min_capacity;
 	if (cap > 0) {
 		int64_t doubled;
-		if (loke_rt_v1_checked_add(cap, cap, &doubled) && doubled > want) {
+		if (loke_rt_checked_add(cap, cap, &doubled) && doubled > want) {
 			want = doubled;
 		}
 	}
@@ -121,7 +123,7 @@ static int32_t dyn_set_capacity(
 	uint64_t new_bytes;
 	void *storage;
 
-	if (!loke_rt_v1_checked_bytes(target, ops->elem_size, &new_bytes)) {
+	if (!checked_bytes(target, ops->elem_size, &new_bytes)) {
 		return 0;
 	}
 	/* No element left, or a zero-sized element, whose capacity never has storage
@@ -192,8 +194,8 @@ int32_t loke_rt_v1_dyn_clone(
 	int64_t i;
 
 	memset(out, 0, sizeof *out);
-	/* m6b-plan decision "Allocator binding": an explicit clone is bound to the
-	 * selected allocator even when the result is empty. */
+	/* design.md "Dynamic arrays": a copy uses the allocator it was given, even
+	 * when the result is empty. */
 	out->allocator = a;
 	if (src->len == 0) {
 		return 1;
@@ -248,7 +250,7 @@ static int32_t dyn_regrow(
 		return 1;
 	}
 	target = dyn_growth_target(self->cap, need);
-	if (!loke_rt_v1_checked_bytes(target, ops->elem_size, &bytes)) {
+	if (!checked_bytes(target, ops->elem_size, &bytes)) {
 		return 0;
 	}
 	if (bytes == 0) {
@@ -360,7 +362,7 @@ static int32_t dyn_grow_fill(
 		return 1;
 	}
 	bind_allocator(&self->allocator);
-	if (!loke_rt_v1_checked_add(self->len, count, &need)) {
+	if (!loke_rt_checked_add(self->len, count, &need)) {
 		return 0;
 	}
 	return ops->elem_clone == 0
@@ -515,10 +517,9 @@ static uint64_t map_mix(uint64_t x) {
 	return x;
 }
 
-/* m6b-plan decision "Map algorithm and coherence": an opaque per-table seed, so
- * iteration order is unspecified and no program can come to depend on it. The
- * mix is deterministic within one process and derived from the table's own
- * address and a running counter. */
+/* design.md "Maps": iteration order is unspecified, and an opaque per-table seed
+ * keeps any program from coming to depend on it. The mix is deterministic within
+ * one process and derived from the table's own address and a running counter. */
 static uint64_t map_next_seed(const void *block) {
 	static uint64_t counter = 0x9e3779b97f4a7c15u;
 	/* Map construction is allowed on independent threads. Reserve a unique
@@ -561,9 +562,19 @@ static int64_t map_capacity_of(int64_t slot_count) {
 	return slot_count - slot_count / 4;
 }
 
-static int32_t map_slots_for(int64_t min_capacity, int64_t *out) {
-	int64_t slots = 8;
-	while (map_capacity_of(slots) < min_capacity) {
+enum { MAP_MIN_SLOTS = 8 };
+
+/* The slots a rebuild of `old`, which may be NULL and holds `len` entries, takes
+ * to have room for `need` of them in all; 0 when no table is that large.
+ *
+ * Never below the current size, which `cap` has promised; and never at a size
+ * the live entries already half fill, or a table sitting at its load limit
+ * rebuilds every other insertion instead of amortizing one over a linear run of
+ * them. */
+static int32_t map_rebuild_slots(
+	const loke_rt_map_table_v1 *old, int64_t len, int64_t need, int64_t *out) {
+	int64_t slots = old != 0 ? old->slot_count : MAP_MIN_SLOTS;
+	while (map_capacity_of(slots) < need || slots / 2 <= len) {
 		if (slots > INT64_MAX / 2) {
 			return 0;
 		}
@@ -587,7 +598,7 @@ static int32_t map_block_shape(
 	}
 
 	cursor = sizeof(loke_rt_map_table_v1);
-	if (!loke_rt_v1_checked_bytes(slots, 1, &bytes) || bytes > UINT64_MAX - cursor) {
+	if (!checked_bytes(slots, 1, &bytes) || bytes > UINT64_MAX - cursor) {
 		return 0;
 	}
 	cursor += bytes;
@@ -596,7 +607,7 @@ static int32_t map_block_shape(
 		return 0;
 	}
 	shape->keys_offset = cursor;
-	if (!loke_rt_v1_checked_bytes(slots, ops->key_size, &bytes) || bytes > UINT64_MAX - cursor) {
+	if (!checked_bytes(slots, ops->key_size, &bytes) || bytes > UINT64_MAX - cursor) {
 		return 0;
 	}
 	cursor += bytes;
@@ -605,7 +616,7 @@ static int32_t map_block_shape(
 		return 0;
 	}
 	shape->values_offset = cursor;
-	if (!loke_rt_v1_checked_bytes(slots, ops->elem_size, &bytes) || bytes > UINT64_MAX - cursor) {
+	if (!checked_bytes(slots, ops->elem_size, &bytes) || bytes > UINT64_MAX - cursor) {
 		return 0;
 	}
 	cursor += bytes;
@@ -628,10 +639,9 @@ static void map_free_block(const loke_rt_allocator_v1 *a, loke_rt_map_table_v1 *
  * entries are only aliased until `map_replace` releases it, so a caller that
  * fails after this frees the fresh block and nothing else.
  *
- * Relocation is a compiler-known move of initialized representations: m6b-plan
- * decision "Element lifecycle" is explicit that it does not call user clone or
- * drop hooks. Only the header and controls are initialized, since a payload is
- * read only behind an occupied control byte. */
+ * Relocation is a compiler-known move of initialized representations, so it
+ * calls no user clone or drop hook. Only the header and controls are
+ * initialized, since a payload is read only behind an occupied control byte. */
 static loke_rt_map_table_v1 *map_rebuild(
 	const loke_rt_allocator_v1 *a, const loke_rt_container_ops_v1 *ops,
 	const loke_rt_map_table_v1 *old, int64_t slots) {
@@ -672,8 +682,13 @@ static void map_replace(loke_rt_map_v1 *self, loke_rt_map_table_v1 *fresh) {
 	self->cap = map_capacity_of(fresh->slot_count);
 }
 
+/* A tombstone takes a slot an insertion may need, so room for `min_capacity`
+ * entries is room beside every tombstone. Without it the insertions the caller
+ * reserved for would rebuild, and could fail (design.md "Container
+ * insertion"). */
 int32_t loke_rt_v1_map_reserve(
 	loke_rt_map_v1 *self, const loke_rt_container_ops_v1 *ops, int64_t min_capacity) {
+	const loke_rt_map_table_v1 *old = (const loke_rt_map_table_v1 *)self->table;
 	loke_rt_map_table_v1 *fresh;
 	int64_t slots;
 
@@ -681,13 +696,13 @@ int32_t loke_rt_v1_map_reserve(
 		loke_rt_v1_container_fault("a container capacity cannot be negative");
 	}
 	bind_allocator(&self->allocator);
-	if (min_capacity <= self->cap && (self->table != 0 || min_capacity == 0)) {
+	if (min_capacity <= self->len || min_capacity <= self->cap - (old != 0 ? old->tombstones : 0)) {
 		return 1;
 	}
-	if (!map_slots_for(min_capacity < self->len ? self->len : min_capacity, &slots)) {
+	if (!map_rebuild_slots(old, self->len, min_capacity, &slots)) {
 		return 0;
 	}
-	fresh = map_rebuild(self->allocator, ops, (loke_rt_map_table_v1 *)self->table, slots);
+	fresh = map_rebuild(self->allocator, ops, old, slots);
 	if (fresh == 0) {
 		return 0; /* the old table is still live and unchanged */
 	}
@@ -877,23 +892,11 @@ LOKE_RT_SLOW_PATH static void *map_insert_missing(
 	 * the load limit some slot is empty, so the probe found a vacancy; `vacant`
 	 * is checked anyway, since writing at -1 would corrupt memory. */
 	if (t == 0 || vacant < 0 || self->len + 1 + (reusing ? 0 : t->tombstones) > self->cap) {
-		if (!map_slots_for(self->len + 1, &slots)) {
+		/* The rebuild is not optional. No insertion clears a tombstone it does
+		 * not reuse, so a table whose empty slots have all become one probes to
+		 * the end of every run and never recovers. */
+		if (!map_rebuild_slots(old, self->len, self->len + 1, &slots)) {
 			return 0;
-		}
-		/* The rebuild is not optional. Nothing else in this file clears a
-		 * tombstone, so a table whose empty slots have all become one probes to
-		 * the end of every run and never recovers. Never below the current size,
-		 * which `reserve` promised; and never at a size the live entries already
-		 * half fill, or a table sitting at its load limit rebuilds every other
-		 * insertion instead of amortizing one over a linear run of them. */
-		if (old != 0 && slots < old->slot_count) {
-			slots = old->slot_count;
-		}
-		while (slots / 2 <= self->len) {
-			if (slots > INT64_MAX / 2) {
-				return 0;
-			}
-			slots *= 2;
 		}
 		fresh = map_rebuild(allocator, ops, old, slots);
 		if (fresh == 0) {
@@ -991,7 +994,9 @@ void loke_rt_v1_map_clear(loke_rt_map_v1 *self, const loke_rt_container_ops_v1 *
 }
 
 /* design.md: `shrink` "removes excess capacity". A rebuild at the smallest slot
- * count that still holds the live entries also clears every tombstone. */
+ * count that still holds the live entries also clears every tombstone. A minimum
+ * above the current capacity never grows the table; with tombstones the rebuild
+ * still happens, at the size it already has. */
 int32_t loke_rt_v1_map_shrink(
 	loke_rt_map_v1 *self, const loke_rt_container_ops_v1 *ops, int64_t min_capacity) {
 	loke_rt_map_table_v1 *fresh;
@@ -1005,13 +1010,9 @@ int32_t loke_rt_v1_map_shrink(
 	if (old == 0) {
 		return 1;
 	}
-	if (!map_slots_for(want, &slots)) {
-		return 0;
-	}
-	/* A minimum above the current size never grows the table; with tombstones
-	 * the rebuild still happens, at the size it already has. */
-	if (slots > old->slot_count) {
-		slots = old->slot_count;
+	slots = old->slot_count;
+	while (slots > MAP_MIN_SLOTS && map_capacity_of(slots / 2) >= want) {
+		slots /= 2;
 	}
 	if (slots == old->slot_count && old->tombstones == 0) {
 		return 1;

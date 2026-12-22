@@ -58,8 +58,7 @@ static void atomic_unlock(void) { __sync_lock_release(&loke_rt_atomic_gate); }
  * lock's own order. */
 static void atomic_barrier(void) { __sync_synchronize(); }
 
-/* A 128-bit value, moved as bytes so this file needs no 128-bit integer type
- * and no compiler-specific spelling of one. */
+/* A 128-bit value is moved as bytes, so no address here needs an alignment. */
 enum { LOKE_RT_ATOMIC128_BYTES = 16 };
 
 /* The orderings, matching `runtime.Memory_Order`. Only the two questions the
@@ -95,18 +94,6 @@ static void leave(int32_t order) {
 		atomic_barrier();
 	}
 	atomic_unlock();
-}
-
-/* Little-endian 128-bit arithmetic over the two halves, so the carry and borrow
- * are written once each rather than trusted to a type this file avoids. */
-static void read_halves(const void *p, uint64_t *low, uint64_t *high) {
-	memcpy(low, (const char *)p, 8);
-	memcpy(high, (const char *)p + 8, 8);
-}
-
-static void write_halves(void *p, uint64_t low, uint64_t high) {
-	memcpy((char *)p, &low, 8);
-	memcpy((char *)p + 8, &high, 8);
 }
 
 void loke_rt_v1_atomic128_load(const void *address, void *out, int32_t order) {
@@ -148,40 +135,21 @@ int32_t loke_rt_v1_atomic128_compare_exchange(
 
 /* Each read-modify-write writes the *previous* value to `out`, which is what
  * `atomicrmw` answers on the native widths. */
-#define LOKE_RT_ATOMIC128_RMW(name, body)                                          \
+#define LOKE_RT_ATOMIC128_RMW(name, operator)                                      \
 	void loke_rt_v1_atomic128_##name(                                              \
 		void *address, const void *value, void *out, int32_t order) {              \
-		uint64_t a_low, a_high, b_low, b_high, r_low, r_high;                      \
+		unsigned __int128 held, operand;                                           \
+		memcpy(&operand, value, LOKE_RT_ATOMIC128_BYTES);                          \
 		enter(order);                                                              \
-		read_halves(address, &a_low, &a_high);                                     \
-		read_halves(value, &b_low, &b_high);                                       \
-		body                                                                       \
-		write_halves(out, a_low, a_high);                                          \
-		write_halves(address, r_low, r_high);                                      \
+		memcpy(&held, address, LOKE_RT_ATOMIC128_BYTES);                           \
+		memcpy(out, &held, LOKE_RT_ATOMIC128_BYTES);                               \
+		held = held operator operand;                                              \
+		memcpy(address, &held, LOKE_RT_ATOMIC128_BYTES);                           \
 		leave(order);                                                              \
 	}
 
-LOKE_RT_ATOMIC128_RMW(add, {
-	r_low = a_low + b_low;
-	r_high = a_high + b_high + (r_low < a_low ? 1u : 0u);
-})
-
-LOKE_RT_ATOMIC128_RMW(sub, {
-	r_low = a_low - b_low;
-	r_high = a_high - b_high - (a_low < b_low ? 1u : 0u);
-})
-
-LOKE_RT_ATOMIC128_RMW(and, {
-	r_low = a_low & b_low;
-	r_high = a_high & b_high;
-})
-
-LOKE_RT_ATOMIC128_RMW(or, {
-	r_low = a_low | b_low;
-	r_high = a_high | b_high;
-})
-
-LOKE_RT_ATOMIC128_RMW(xor, {
-	r_low = a_low ^ b_low;
-	r_high = a_high ^ b_high;
-})
+LOKE_RT_ATOMIC128_RMW(add, +)
+LOKE_RT_ATOMIC128_RMW(sub, -)
+LOKE_RT_ATOMIC128_RMW(and, &)
+LOKE_RT_ATOMIC128_RMW(or, |)
+LOKE_RT_ATOMIC128_RMW(xor, ^)

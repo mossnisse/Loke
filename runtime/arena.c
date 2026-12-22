@@ -1,4 +1,4 @@
-/* Local allocator regions: `mem.Arena` (m6b-plan step 5).
+/* Local allocator regions: `mem.Arena`.
  *
  * design.md "Allocator regions and region provenance": "Allocator values have a
  * region identity in addition to their allocation procedures and failure
@@ -43,8 +43,12 @@ struct loke_rt_arena_v1 {
 	arena_block first;
 };
 
-LOKE_RT_STATIC_ASSERT(
-	sizeof(loke_rt_arena_v1) + ARENA_CONTROL_ALIGN <= ARENA_DEFAULT_BLOCK, arena_control_fits);
+/* The smallest fixed buffer that can host a control block, wherever it starts. A
+ * caller's buffer smaller than this is a program fault, not an allocation
+ * failure. */
+#define ARENA_MIN_BUFFER (sizeof(loke_rt_arena_v1) + ARENA_CONTROL_ALIGN)
+
+LOKE_RT_STATIC_ASSERT(ARENA_MIN_BUFFER <= ARENA_DEFAULT_BLOCK, arena_control_fits);
 
 static uint64_t arena_align(uint64_t align) {
 	return align == 0 ? 1 : align;
@@ -69,10 +73,6 @@ static void *arena_bump(arena_block *block, uint64_t size, uint64_t align) {
 	}
 	block->cursor = end;
 	return (void *)(uintptr_t)at;
-}
-
-uint64_t loke_rt_v1_arena_min_buffer(void) {
-	return sizeof(loke_rt_arena_v1) + ARENA_CONTROL_ALIGN;
 }
 
 /* Returns every block newer than `first` to the parent and rewinds `first`.
@@ -236,9 +236,7 @@ loke_rt_arena_v1 *loke_rt_v1_arena_open(const loke_rt_allocator_v1 *parent, int6
 }
 
 loke_rt_arena_v1 *loke_rt_v1_arena_open_fixed(void *buffer, int64_t size, int64_t policy) {
-	if (buffer == 0 || size < 0 || (uint64_t)size < loke_rt_v1_arena_min_buffer()) {
-		/* A buffer too small to hold a control block is a caller error, not an
-		 * allocation failure: no policy could make it succeed. */
+	if (buffer == 0 || size < 0 || (uint64_t)size < ARENA_MIN_BUFFER) {
 		loke_rt_v1_container_fault("this buffer is too small to host an arena");
 	}
 	return arena_place(buffer, (uint64_t)size, 0, policy);

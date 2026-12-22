@@ -36,6 +36,10 @@ static double strtod_in(const char *text, numeric_locale locale) {
 	return _strtod_l(text, 0, locale);
 }
 
+static float strtof_in(const char *text, numeric_locale locale) {
+	return _strtof_l(text, 0, locale);
+}
+
 /* The spelling's length, or -1 when it does not fit in `size`. */
 static int spell_in(char *out, size_t size, numeric_locale locale, const char *format, int precision, double value) {
 	return _snprintf_s_l(out, size, _TRUNCATE, format, locale, precision, value);
@@ -54,6 +58,13 @@ static void free_numeric(numeric_locale locale) {
 static double strtod_in(const char *text, numeric_locale locale) {
 	locale_t previous = uselocale(locale);
 	double value = strtod(text, 0);
+	uselocale(previous);
+	return value;
+}
+
+static float strtof_in(const char *text, numeric_locale locale) {
+	locale_t previous = uselocale(locale);
+	float value = strtof(text, 0);
 	uselocale(previous);
 	return value;
 }
@@ -286,15 +297,18 @@ static double nearest_f16(double x) {
 	return ldexp(nearbyint(ldexp(x, -unit)), unit);
 }
 
+/* An `f32` is read as one: through a double it is rounded twice, which reads
+ * 7.038531e-26 as the neighbour of the `f32` it names. An `f16` may go through
+ * one, since at five digits no decimal is near enough to a midpoint between two
+ * for the first rounding to reach it, unless it is that midpoint exactly. */
 static int reads_back(const char *sci, double value, int bits, numeric_locale locale) {
-	double back = strtod_in(sci, locale);
 	switch (bits) {
 	case 16:
-		return nearest_f16(back) == value;
+		return nearest_f16(strtod_in(sci, locale)) == value;
 	case 32:
-		return (float)back == (float)value;
+		return strtof_in(sci, locale) == (float)value;
 	default:
-		return back == value;
+		return strtod_in(sci, locale) == value;
 	}
 }
 

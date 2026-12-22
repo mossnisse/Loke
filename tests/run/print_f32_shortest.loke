@@ -1,0 +1,24 @@
+package main;
+
+import "core:fmt";
+import "core:math";
+
+// standard-library.md "Printed forms": a float prints the shortest decimal that
+// reads back as the same value at its own width. 7.038531e-26 lies so near the
+// midpoint of two `f32` values that rounding it to an `f64` first reaches the
+// midpoint and then the wrong one, so only the value it names may print it.
+
+NAMED: f32 : 7.038531e-26;
+static_assert(math.to_bits(NAMED) == 363742205);
+static_assert(math.to_bits(f32(7.0385313e-26)) == 363742206);
+
+main :: proc() {
+	below: f32 = math.from_bits(u32(363742204));
+	above: f32 = math.from_bits(u32(363742206));
+	fmt.println(below, NAMED, above);
+	fmt.println(-NAMED, -above);
+	// The largest finite value, the least normal, and the least subnormal.
+	fmt.println(
+		math.from_bits(u32(0x7f7fffff)), math.from_bits(u32(0x00800000)), math.from_bits(u32(1)),
+	);
+}

@@ -1,0 +1,55 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// design.md "Container insertion": an insertion after a `try_reserve` that made
+// room for it cannot fail for want of space. A removed entry's slot counts
+// toward the table's load until a rebuild, so a reservation has to make room
+// beside it, though the capacity was already the one asked for.
+
+succeeded :: proc(outcome: Status(Allocator_Error)) -> bool {
+	switch (outcome) {
+	case .ok:  return true;
+	case .err: return false;
+	}
+}
+
+// Fills, empties, reserves again, and then takes every byte the region has left,
+// so an insertion that allocates is refused.
+reserved_room_after_removal :: proc(kept: int) {
+	buffer: [4096]u8 = {};
+	arena := mem.Arena.from_buffer(buffer[mut :]);
+	m: map[int]int via arena.allocator() = {};
+	m.reserve(6);
+	for (i := 0; i < 6; i += 1) { m[i] = i; }
+	for (i := kept; i < 6; i += 1) { m.remove(i); }
+	fmt.print(succeeded(m.try_reserve(6)), "");
+
+	rest: [dynamic]u8 via arena.allocator() = {};
+	for (succeeded(rest.try_reserve(rest.cap() + 1))) {}
+
+	inserted := 0;
+	for (i := 100; i < 106 - kept; i += 1) {
+		if (succeeded(m.try_insert(i, i))) { inserted += 1; }
+	}
+	sum := 0;
+	foreach (_, value in m) { sum += value; }
+	fmt.println(inserted, m.len(), sum);
+}
+
+main :: proc() {
+	for (kept := 0; kept < 6; kept += 1) { reserved_room_after_removal(kept); }
+
+	// A reservation the entries already meet, or one with nothing removed,
+	// leaves the capacity alone.
+	m: map[int]int = {};
+	m.reserve(0);
+	fmt.println(m.cap());
+	for (i := 0; i < 6; i += 1) { m[i] = i; }
+	m.reserve(3);
+	m.reserve(6);
+	fmt.println(m.cap());
+	m.reserve(7);
+	fmt.println(m.cap() >= 7, m.len(), m[5]);
+}

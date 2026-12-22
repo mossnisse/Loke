@@ -221,7 +221,7 @@ int32_t loke_rt_v1_string_concat(
 	publish_empty(out);
 	int64_t total = 0;
 	for (int64_t i = 0; i < count; i++) {
-		if (!loke_rt_v1_checked_add(total, parts[i].len, &total)) {
+		if (!loke_rt_checked_add(total, parts[i].len, &total)) {
 			return 0;
 		}
 	}

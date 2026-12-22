@@ -12,7 +12,7 @@
  * `core/mem`; the two sides are verified against each other by the compiler's
  * layout assertions and by this file's static assertions. The functions and
  * the records the compiler spells itself are checked against clang's lowering
- * of this file by `tests/runtime_abi_test.odin`.
+ * of this file by `tests/runtime_test.odin`.
  */
 #ifndef LOKE_RT_H
 #define LOKE_RT_H
@@ -31,9 +31,6 @@ extern "C" {
 #define LOKE_RT_STATIC_ASSERT(cond, tag) \
 	typedef char loke_rt_static_assert_##tag[(cond) ? 1 : -1]
 
-/* An entry that ends the program, reached only on a failure path. The
- * generated declarations say the same (`FAILURE_ATTRIBUTES` in the emitter),
- * so the code that calls it is laid out and inlined as unlikely. */
 /* Per-thread storage, as each C library spells it. */
 #if defined(_WIN32)
 #define LOKE_RT_THREAD_LOCAL __declspec(thread)
@@ -41,6 +38,9 @@ extern "C" {
 #define LOKE_RT_THREAD_LOCAL _Thread_local
 #endif
 
+/* An entry that ends the program, reached only on a failure path. The
+ * generated declarations say the same (`FAILURE_ATTRIBUTES` in the emitter),
+ * so the code that calls it is laid out and inlined as unlikely. */
 #if defined(__GNUC__) || defined(__clang__)
 #define LOKE_RT_FAILURE __attribute__((cold, noreturn))
 #elif defined(_MSC_VER)
@@ -127,10 +127,6 @@ void loke_rt_v1_provider_init_end(void);
  * The record is private to the runtime: generated code only passes the
  * pointer back. */
 typedef struct loke_rt_arena_v1 loke_rt_arena_v1;
-
-/* The smallest fixed buffer that can host a control block at all. A caller's
- * buffer smaller than this is a program fault, not an allocation failure. */
-uint64_t loke_rt_v1_arena_min_buffer(void);
 
 /* Both answer NULL on allocation failure, leaving nothing behind. `fixed` carves
  * its control block out of the front of the caller's buffer and therefore never
@@ -248,11 +244,10 @@ int64_t loke_rt_encode_rune(uint8_t *out, int32_t value);
 
 /* ------------------------------------------------------------ containers -- */
 
-/* m6b-plan decisions "Dynamic-array value ABI", "Map value ABI" and "Container
- * runtime boundary". Both managed containers are four words, and both keep the
- * provider handle their drop has to release through. The all-zero value is
- * empty, allocator-unbound, and immediately usable, which is what makes a
- * file-scope or `static` container a constant.
+/* Both managed containers are four words, and both keep the provider handle
+ * their drop has to release through. The all-zero value is empty,
+ * allocator-unbound, and immediately usable, which is what makes a file-scope or
+ * `static` container a constant.
  *
  * The raw storage and table mechanics live here; what a *Loke* element or key
  * costs to clone, drop, hash and compare cannot be known by C, so the compiler
@@ -293,8 +288,8 @@ typedef struct loke_rt_container_ops_v1 {
 	int32_t (*key_equal)(const void *a, const void *b);
 } loke_rt_container_ops_v1;
 
-/* The header of one map allocation. design.md leaves map order unspecified, and
- * m6b-plan keeps the seed and the control metadata *out* of the public value, so
+/* The header of one map allocation. design.md leaves map order unspecified,
+ * and the seed and the control metadata stay *out* of the public value, so
  * the table algorithm can change without changing `map[K]V`'s layout.
  *
  * One block holds the header, then `slot_count` control bytes, then the key
@@ -326,8 +321,7 @@ typedef struct loke_rt_map_table_v1 {
 LOKE_RT_STATIC_ASSERT(sizeof(loke_rt_map_table_v1) % 8 == 0, map_table_header_size);
 
 /* Every one of these returns 1 on success. On failure the container is
- * bit-for-bit unchanged, which is what m6b-plan decision "Atomic mutation"
- * requires of every fallible container operation. */
+ * bit-for-bit unchanged (design.md "Container insertion"). */
 int32_t loke_rt_v1_dyn_reserve(
 	loke_rt_dynamic_v1 *self, const loke_rt_container_ops_v1 *ops, int64_t min_capacity);
 /* A clone's `out` holds exactly the finished copies whenever a copy hook runs, so
@@ -350,8 +344,7 @@ void loke_rt_v1_dyn_drop(loke_rt_dynamic_v1 *self, const loke_rt_container_ops_v
  * `src` may point into the container's own elements. Growth for a cloned
  * element therefore keeps the old block until the last clone out of it is
  * complete, and growth for a byte copy, which cannot fail part-way, resizes the
- * block and reads `src` at the same offset in it (m6b-plan decision
- * "Dynamic-array operations").
+ * block and reads `src` at the same offset in it.
  *
  * design.md "What the unwind runs, and what it does not": the length counts
  * each new element as soon as it is complete, and an insert moves its elements
@@ -437,13 +430,10 @@ int32_t loke_rt_v1_map_shrink(
 int64_t loke_rt_v1_map_scan(
 	void *table, const loke_rt_container_ops_v1 *ops, int64_t cursor, void **out_key, void **out_value);
 
-/* Checked container arithmetic, shared by the generated code and the helpers
- * above: a source `int` count is signed and its overflow is defined to wrap, and
- * m6b-plan decision "Checked sizes" forbids letting that rule reach a provider
- * as an undersized allocation. Each answers 0 when the result is not
- * representable. */
-int32_t loke_rt_v1_checked_add(int64_t a, int64_t b, int64_t *out);
-int32_t loke_rt_v1_checked_bytes(int64_t count, uint64_t size, uint64_t *out);
+/* Internal to the runtime: the sum of two counts, or 0 when either is negative
+ * or it overflows. An `int` wraps, and a wrapped size must never reach a provider
+ * as an undersized allocation. */
+int32_t loke_rt_checked_add(int64_t a, int64_t b, int64_t *out);
 
 /* An invalid index, a negative count, or a `len > cap` relationship is an
  * ordinary program fault, not an allocator failure. */
@@ -581,9 +571,8 @@ void loke_rt_v1_panic_begin(const char *message);
 LOKE_RT_FAILURE void loke_rt_v1_panic_end(void);
 
 /* A `-g` executable's entry enables the stack trace a panic prints after its
- * report line: each Loke frame, newest first, from the PDB. On Linux both do
- * nothing until the trace reads DWARF (linux-support.md "6. Debugging and stack
- * traces"). */
+ * report line: each Loke frame, newest first, from the PDB on Windows and the
+ * executable's own DWARF on Linux. */
 void loke_rt_v1_enable_panic_trace(void);
 void loke_rt_v1_panic_trace(void);
 

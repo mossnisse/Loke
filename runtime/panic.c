@@ -1,4 +1,4 @@
-/* Panic and per-thread unwind state (m6a-plan decision "Logical panic unwind").
+/* Panic and per-thread unwind state (comments.md "Panics run lexical cleanup").
  *
  * A panic never resumes, so nothing unwinds the native stack: the runtime walks
  * the frames the compiler pushed and runs their cleanup, then aborts. Every
