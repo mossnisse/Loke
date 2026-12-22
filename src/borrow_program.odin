@@ -37,7 +37,7 @@ Body_Report :: struct {
 // False when `analysis_poll` abandoned it, which leaves its summaries and
 // diagnostics partial: only another check of the program can follow.
 analyze_program_provenance :: proc(k: ^Checker) -> bool {
-	compute_global_writes(k)
+	if !compute_global_writes(k) { return false }
 	reports, settled := settle_result_summaries(k, diagnose = !k.c.thread_summaries_wanted)
 	if !settled {
 		for &report in reports { drop_body_report(k.c, &report) }
@@ -45,7 +45,10 @@ analyze_program_provenance :: proc(k: ^Checker) -> bool {
 	}
 	check_proc_contracts(k)
 	if k.c.thread_summaries_wanted {
-		compute_thread_summaries(k)
+		if !compute_thread_summaries(k) {
+			for &report in reports { drop_body_report(k.c, &report) }
+			return false
+		}
 	}
 	// Summaries are settled, so a body's declared escape is checked with it;
 	// `report` sorts diagnostics by position.
@@ -71,7 +74,9 @@ analyze_program_provenance :: proc(k: ^Checker) -> bool {
 	return true
 }
 
-@(private = "file")
+// Asked before each body by every pass that builds the whole program's graphs, so
+// that a message waits for one body at most.
+@(private)
 analysis_abandoned :: proc(c: ^Compiler) -> bool {
 	return c.analysis_poll != nil && c.analysis_poll(c.analysis_poll_data)
 }

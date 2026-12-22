@@ -1507,3 +1507,56 @@ session_project_manifest_is_a_file :: proc(t: ^testing.T) {
 	if !testing.expect(t, init_session(&s, session_test_config())) { return }
 	if !testing.expect(t, check_session(&s, path)) { report(&s.compiler) }
 }
+
+// Every pass of the analysis can be abandoned between bodies, and the next check
+// reports what a fresh one does.
+@(test)
+an_abandoned_analysis_leaves_nothing_behind :: proc(t: ^testing.T) {
+	root := session_fixture(t, "abandoned")
+	if root == "" { return }
+	defer remove_tree(root)
+	path := join_path({root, "main.loke"}, context.temp_allocator)
+	if !write_session_source(t, path, `package main;
+Node :: struct { value: int }
+work :: proc(value: int) -> int { return value + 1; }
+main :: proc() {
+	parallel { spawn work(1); }
+	n := Node{1};
+	a := &mut n;
+	b := &mut n;
+	a^.value = 1;
+	b^.value = 2;
+}
+`) { return }
+	fresh: Compilation_Session
+	defer destroy_session(&fresh)
+	testing.expect(t, init_session(&fresh, session_test_config()))
+	testing.expect(t, !check_session(&fresh, path) && fresh.compiler.error_count > 0)
+
+	Polls :: struct { c: ^Compiler, count, stop: int, effects, threads: bool }
+	poll :: proc(data: rawptr) -> bool {
+		polls := (^Polls)(data)
+		polls.count += 1
+		polls.effects ||= !polls.c.global_writes_ready
+		polls.threads ||= polls.c.thread_facts_pending
+		return polls.count == polls.stop
+	}
+	s: Compilation_Session
+	defer destroy_session(&s)
+	testing.expect(t, init_session(&s, session_test_config()))
+	all := Polls{c = &s.compiler}
+	check_session_incremental(&s, path, defer_analysis = true)
+	_, finished := analyze_session(&s, poll, &all)
+	testing.expect(t, finished)
+	testing.expect(t, all.effects, "nothing asked for messages while the global effects were collected")
+	testing.expect(t, all.threads, "nothing asked for messages while the thread summaries were collected")
+	expect_session_diagnostics(t, &s.compiler, &fresh.compiler)
+	for step in 0 ..< 16 {
+		some := Polls{c = &s.compiler, stop = 1 + step * (all.count - 1) / 15}
+		check_session_incremental(&s, path, defer_analysis = true)
+		_, finished = analyze_session(&s, poll, &some)
+		testing.expectf(t, !finished, "poll %d of %d did not abandon the analysis", some.stop, all.count)
+		check_session_incremental(&s, path)
+		expect_session_diagnostics(t, &s.compiler, &fresh.compiler)
+	}
+}

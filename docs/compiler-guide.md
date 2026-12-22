@@ -816,6 +816,15 @@ that produced the diagnostics:
 - **Find references** lists every use of the binding under the cursor, in every
   program the server checks. A local of the same name in another scope is a
   different binding.
+- **Call hierarchy** lists who calls a procedure and what it calls, in every
+  program the server checks, with the places. A declaration that passes the
+  procedure on as a value is among its callers. A call through a procedure group
+  is one of the member it chose. The body of a generic that is never
+  instantiated holds no recorded calls.
+- **Go to implementation**, on an interface, lists the declared types that some
+  program the server checks needed to satisfy it, for a `where` bound, an
+  assertion, or a `dyn` conversion. Satisfaction is structural, so a type that
+  would fit but is never used as the interface is not listed.
 - **Workspace symbols** finds the declarations outside procedures whose names
   contain the text given, in any case, in every program the server checks but
   not in the bundled library: at most 100, exact names first.
@@ -844,7 +853,8 @@ These work in unfinished code: a statement the compiler could not parse to the
 end, such as `value.` or `call(first, `, is still checked for the names and
 types it contains. A name the compiler could not resolve, such as one from a
 missing import, has no hover or definition. A request waits for the check of
-the text it was asked about, and references and rename wait for every program;
+the text it was asked about, and references, calls, implementations, and rename
+wait for every program;
 if the document changes first, the server answers that the content was
 modified, and the editor asks again. References, workspace symbols, and rename
 see only the programs of open documents and the `roots` the editor names,
@@ -854,7 +864,8 @@ and uses the binding is not changed.
 A check has two stages. Once every procedure body is checked, requests are
 answered and the diagnostics found so far are published. The whole-program
 analysis, which finds borrow errors and takes most of the time in a large
-program, follows, and its diagnostics are added when it ends. Rename and
+program, follows, and its diagnostics are added when it ends. Until then a file
+whose list would only lose what the last analysis found keeps it. Rename and
 `loke.documentation` wait for it. An edit starts the check over.
 
 Two more operations reuse the command-line tools:

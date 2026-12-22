@@ -2236,3 +2236,123 @@ a_broken_manifest_owes_no_analysis :: proc(t: ^testing.T) {
 	root := only_root(&h)
 	testing.expect(t, root != nil && !root.unanalyzed, "a check that read no program owes an analysis")
 }
+
+// The analysis asks for messages between bodies, and the disk is looked at only
+// when there is one.
+@(test)
+the_disk_is_checked_only_for_a_message :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "idle-disk") { finish(&h); return }
+	defer finish(&h)
+	text := "package main;\nmain :: proc() {}\n"
+	write_file(&h, "main.loke", text)
+	open(&h, "main.loke", text)
+	settle(&h)
+	write_file(&h, "other.loke", "package main;\n")
+	handle_messages(&h.s, {})
+	testing.expect(t, !any_root_dirty(&h.s), "the disk was read without a message")
+	request(&h, "1", "workspace/symbol", `{"query":""}`)
+	testing.expect(t, any_root_dirty(&h.s))
+}
+
+@(test)
+borrow_errors_stay_until_the_analysis_ends :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "steady") { finish(&h); return }
+	defer finish(&h)
+	open(&h, "main.loke", BORROWING)
+	settle(&h)
+	first := publications(take(&h))
+	if !testing.expect(t, len(first) == 1 && len(first[0].diagnostics) > 0) { return }
+	found := codes(first[0].diagnostics)
+
+	// An edit beside it: one publication, with the error at its new place.
+	change(&h, "main.loke", "// moved\n" + BORROWING, 2)
+	settle(&h)
+	moved := publications(take(&h))
+	if testing.expect_value(t, len(moved), 1) && testing.expect_value(t, codes(moved[0].diagnostics), found) {
+		testing.expect_value(t, moved[0].version, 2)
+		testing.expect_value(t, start_of(moved[0].diagnostics[0]).line, start_of(first[0].diagnostics[0]).line + 1)
+	}
+
+	// Another error is shown at once; both once the analysis ends.
+	change(&h, "main.loke", BORROWING + "g :: proc() { missing(); }\n", 3)
+	testing.expect(t, run_pending_work(&h.s))
+	run_pending_work(&h.s)
+	broken := publications(take(&h))
+	testing.expect(t, len(broken) > 0 && len(broken[0].diagnostics) > 0 && codes(broken[0].diagnostics) != found, "a new error waited for the analysis")
+	settle(&h)
+	take(&h)
+
+	change(&h, "main.loke", BORROWING, 4)
+	settle(&h)
+	take(&h)
+	// Fixed: gone, and said once.
+	change(&h, "main.loke", "package main;\nmain :: proc() {}\n", 5)
+	settle(&h)
+	fixed := publications(take(&h))
+	testing.expect(t, len(fixed) == 1 && len(fixed[0].diagnostics) == 0)
+}
+
+// "name:count" for each end of the calls of the procedure at the position, asked
+// of the item `prepareCallHierarchy` answers.
+@(private = "file")
+calls_of :: proc(h: ^Harness, direction, relative: string, at: Position) -> string {
+	items := member_array(ask(h, "textDocument/prepareCallHierarchy", relative, at), "result")
+	if !testing.expect_value(h.t, len(items), 1) { return "" }
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"item":{{"uri":%s,"selectionRange":{{"start":{{"line":%d,"character":%d}}}}}}}}`,
+		quoted(member(items[0], "uri").(json.String)), json_position(member(member(items[0], "selectionRange"), "start")).line,
+		json_position(member(member(items[0], "selectionRange"), "start")).character)
+	request(h, "72", direction == "from" ? "callHierarchy/incomingCalls" : "callHierarchy/outgoingCalls", strings.to_string(b))
+	settle(h)
+	ends := make([dynamic]string, context.temp_allocator)
+	for call in member_array(reply_to(h, take(h), 72), "result") {
+		name, _ := member_string(member(call, direction), "name")
+		append(&ends, fmt.tprintf("%s:%d", name, len(member_array(call, "fromRanges"))))
+	}
+	return strings.join(ends[:], " ", context.temp_allocator)
+}
+
+@(test)
+calls_are_listed_across_programs :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "calls") { finish(&h); return }
+	defer finish(&h)
+	shapes_text := "@(public) package shapes;\narea :: proc(side: int) -> int { return side * side; }\nedge :: proc(side: int) -> int { return 4 * side; }\nhalf :: proc(side: f64) -> f64 { return side / 2; }\nboth :: proc(side: int) -> int { return area(side) + area(side + 1) + edge(side); }\nfew :: proc{edge, half};\nDEFAULT :: area;\n"
+	app_text := "package main;\nimport \"../shapes\";\napply :: proc(f: proc(side: int) -> int) -> int { return f(2); }\nmain :: proc() {\n\tinner :: proc() -> int { return shapes.few(3); }\n\t_ = shapes.both(1) + apply(shapes.area) + inner();\n}\n"
+	tool_text := "package main;\nimport \"../shapes\";\nmain :: proc() { _ = shapes.area(1); }\n"
+	write_file(&h, "shapes/shapes.loke", shapes_text)
+	write_file(&h, "app/main.loke", app_text)
+	write_file(&h, "tool/main.loke", tool_text)
+	open(&h, "app/main.loke", app_text)
+	open(&h, "tool/main.loke", tool_text)
+	// Asked at a use, of a declaration in a file that is not open. A procedure
+	// passed on as a value counts, a nested procedure's calls are its outer one's, and
+	// a call through a group is one of the member it chose.
+	testing.expect_value(t, calls_of(&h, "from", "app/main.loke", position_of(t, app_text, "area")), "main:1 both:2 DEFAULT:1 main:1")
+	testing.expect_value(t, calls_of(&h, "to", "app/main.loke", position_of(t, app_text, "both")), "area:2 edge:1")
+	testing.expect_value(t, calls_of(&h, "to", "app/main.loke", position_of(t, app_text, "main :: ", 0)), "apply:1 inner:1 area:1 edge:1 both:1")
+	testing.expect(t, is_null_result(ask(&h, "textDocument/prepareCallHierarchy", "app/main.loke", position_of(t, app_text, "f:"))), "a parameter has calls")
+	request(&h, "73", "callHierarchy/incomingCalls", `{}`)
+	testing.expect_value(t, error_code(reply_to(&h, take(&h), 73)), INVALID_PARAMS)
+}
+
+@(test)
+implementations_are_the_types_programs_use :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "implementations") { finish(&h); return }
+	defer finish(&h)
+	text := "package main;\nShape :: interface($Self: type) { slot size: proc(self) -> int; }\nFits :: interface($Self: type, $Limit: int) where size_of(Self) <= Limit { slot size: proc(self) -> int; }\nSquare :: struct { side: int }\nimpl Square { size :: proc(self) -> int { return self.side; } }\nRing :: struct($T: type) { radius: T }\nimpl Ring($T) { size :: proc(self) -> int { return 1; } }\nUnused :: struct { side: int }\nimpl Unused { size :: proc(self) -> int { return self.side; } }\nmeasure :: proc(value: $T) -> int where Shape(T) { return value.size(); }\nfitted :: proc(value: $T) -> int where Fits(T, 64) { return value.size(); }\nmain :: proc() {\n\tsquare := Square{side = 1};\n\tview := (dyn Shape)(&square);\n\t_ = view.size() + measure(Ring(int){radius = 1}) + measure(Ring(u8){radius = 1}) + fitted(square);\n}\n"
+	open(&h, "main.loke", text)
+	lines_of :: proc(h: ^Harness, at: Position) -> string {
+		lines := make([dynamic]string, context.temp_allocator)
+		for location in member_array(ask(h, "textDocument/implementation", "main.loke", at), "result") { append(&lines, fmt.tprint(start_of(location).line)) }
+		return strings.join(lines[:], " ", context.temp_allocator)
+	}
+	settle(&h)
+	for p in publications(take(&h)) { testing.expect_value(t, codes(p.diagnostics), "") }
+	testing.expect_value(t, lines_of(&h, position_of(t, text, "Shape")), "3 5")
+	testing.expect_value(t, lines_of(&h, position_of(t, text, "Fits")), "3")
+	testing.expect(t, is_null_result(ask(&h, "textDocument/implementation", "main.loke", position_of(t, text, "Square"))), "a type that is no interface has implementations")
+}

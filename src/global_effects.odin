@@ -643,14 +643,14 @@ effect_key :: proc(target: Effect_Call) -> Effect_Key {
 }
 
 // Gathers every clean body's effects, then settles them; `call_parts` says what a
-// call takes in.
-compute_global_writes :: proc(k: ^Checker) {
+// call takes in. False when `analysis_poll` abandoned it.
+compute_global_writes :: proc(k: ^Checker) -> bool {
 	c := k.c
 	c.indirect_writes = make(map[Effect_Key][]Symbol_Id, c.semantic_allocator)
 	c.indirect_reads = make(map[Effect_Key][]Symbol_Id, c.semantic_allocator)
 	c.callback_summaries = make(map[Symbol_Id]^Callback_Summary, c.semantic_allocator)
 	c.thread_spawns = make([dynamic]Thread_Spawn, c.semantic_allocator)
-	bodies := collect_body_effects(k)
+	bodies := collect_body_effects(k) or_return
 	// Kept for the thread summaries, which settle over the same calls.
 	program := &c.effect_program
 	program.bodies = make([]Effect_Body, len(bodies), c.semantic_allocator)
@@ -688,15 +688,19 @@ compute_global_writes :: proc(k: ^Checker) {
 	}
 	warn_thread_races(c, bodies)
 	reject_copy_hook_writes(c)
+	return true
 }
 
 // Builds each clean body's graph and keeps what it writes, reads, and calls.
 @(private = "file")
-collect_body_effects :: proc(k: ^Checker) -> []Body_Effects {
+collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool) {
 	c := k.c
 	used_as_value := make(map[Symbol_Id]bool, 16, c.semantic_allocator)
 	bodies := make([dynamic]Body_Effects, 0, len(c.checked_bodies), context.temp_allocator)
 	for body in c.checked_bodies {
+		if analysis_abandoned(c) {
+			return nil, false
+		}
 		if !body.clean {
 			continue
 		}
@@ -735,7 +739,7 @@ collect_body_effects :: proc(k: ^Checker) -> []Body_Effects {
 		free_all(c.analysis_allocator)
 	}
 	c.effect_program.used_as_value = used_as_value
-	return bodies[:]
+	return bodies[:], true
 }
 
 // design.md "Globals while tasks run": the bodies whose thread summaries some

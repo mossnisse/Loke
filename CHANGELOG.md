@@ -260,6 +260,9 @@ checklist.
   not a file of theirs is open ([Language server](docs/compiler-guide.md#language-server)), so that
   references into a library find the uses in every program of a project. It also answers
   `workspace/symbol`.
+- The language server answers the call hierarchy requests, listing who calls a procedure and what it
+  calls, and go to implementation, listing the types programs use as an interface
+  ([Language server](docs/compiler-guide.md#language-server)).
 - The language server takes `notesInMessages`, which puts a diagnostic's notes in its message for a
   client that drops them otherwise, as Claude Code does
   ([Language server](docs/compiler-guide.md#language-server)).
@@ -424,7 +427,8 @@ checklist.
 - The language server answers requests and reports type errors before the whole-program analysis, which
   it runs afterwards and whose borrow errors follow. An edit to a program of 130,000 lines is answered
   in 3 to 5 seconds instead of 13. A hover shows the `// inferred:` lines once that analysis has ended.
-  Opening or closing a file whose text the server has already checked checks nothing again.
+  Opening or closing a file whose text the server has already checked checks nothing again. A borrow
+  error stays shown through an edit until the analysis has looked again.
 
 ### Fixed
 

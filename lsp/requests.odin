@@ -1,7 +1,7 @@
 // Requests about a document, answered from the snapshot of the check that read
 // its current text: hover, go-to-definition, and document symbols here,
 // completion and signature help in `editing.odin`, references and rename in
-// `rename.odin`, and generated documentation in `tools.odin`. A request waits
+// `rename.odin`, calls and implementations in `calls.odin`, and generated documentation in `tools.odin`. A request waits
 // until its document's root has been checked since the last edit, and one that
 // reads every program waits for every root;
 // a result the compiler did not record is answered as `null`, never guessed
@@ -21,23 +21,29 @@ HOVER_LINES :: 24
 Request_Kind :: enum {
 	Hover, Definition, Document_Symbol, Completion, Signature_Help,
 	References, Prepare_Rename, Rename, Documentation, Workspace_Symbol,
+	Implementation, Prepare_Calls, Incoming_Calls, Outgoing_Calls,
 }
 
 Pending_Request :: struct {
 	id:       json.Value, // an owned copy
 	kind:     Request_Kind,
-	key:      string,     // the document's path key
+	key:      string,     // the document's path key; empty for a request that names none
 	revision: int,        // the document's text when the request arrived
 	position: Position,
 	include_declaration: bool,   // for references
-	text:     string,            // rename's new name, or the workspace symbol query; owned
+	// Rename's new name, the workspace symbol query, or the path of the file a
+	// call hierarchy item is in; owned.
+	text:     string,
 }
 
 // Requests that read every program the server checks, not only the
 // document's own.
 @(private = "file")
 reads_every_root :: proc(kind: Request_Kind) -> bool {
-	return kind == .References || kind == .Rename || kind == .Workspace_Symbol
+	#partial switch kind {
+	case .References, .Rename, .Workspace_Symbol, .Implementation, .Incoming_Calls, .Outgoing_Calls: return true
+	}
+	return false
 }
 
 // Requests that ask whether the program is without errors, or show what the
@@ -72,7 +78,6 @@ queue_workspace_symbol :: proc(s: ^Server, id: json.Value, params: json.Value) {
 }
 
 // A request owning copies of its ID and text.
-@(private = "file")
 new_request :: proc(id: json.Value, kind: Request_Kind, text: string) -> Pending_Request {
 	request := Pending_Request{id = id, kind = kind, text = strings.clone(text)}
 	if name, is_text := id.(json.String); is_text { request.id = json.String(strings.clone(name)) }
@@ -109,15 +114,16 @@ destroy_request :: proc(request: Pending_Request) {
 // The dirty root a waiting request needs, checked before any other.
 requested_root :: proc(s: ^Server) -> ^Root {
 	for request in s.pending {
-		if doc := s.documents[request.key]; doc != nil && doc.revision == request.revision && doc.root != nil && doc.root.dirty {
-			return doc.root
-		}
+		doc := s.documents[request.key]
+		if request.key != "" && (doc == nil || doc.revision != request.revision) { continue }
+		if doc != nil && doc.root != nil && doc.root.dirty { return doc.root }
+		if reads_every_root(request.kind) { if root := next_dirty_root(s); root != nil { return root } }
 	}
 	return nil
 }
 
-// Whether what the request reads has been checked. A workspace symbol request
-// has no document.
+// Whether what the request reads has been checked; `doc` is nil for a request
+// that names no document.
 @(private = "file")
 is_checked :: proc(s: ^Server, request: Pending_Request, doc: ^Document) -> bool {
 	if doc != nil && (doc.root == nil || doc.root.dirty) { return false }
@@ -134,7 +140,7 @@ answer_requests :: proc(s: ^Server) {
 	for request in s.pending {
 		doc := s.documents[request.key]
 		switch {
-		case request.kind != .Workspace_Symbol && (doc == nil || doc.revision != request.revision):
+		case request.key != "" && (doc == nil || doc.revision != request.revision):
 			send_error(s, request.id, CONTENT_MODIFIED, "the document changed before the request was answered")
 		case !is_checked(s, request, doc):
 			s.pending[kept] = request
@@ -161,6 +167,12 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 		return
 	case .Workspace_Symbol:
 		send_result(s, request.id, workspace_symbols(s, request.text))
+		return
+	case .Incoming_Calls:
+		send_result(s, request.id, incoming_calls(s, request.text, request.position))
+		return
+	case .Outgoing_Calls:
+		send_result(s, request.id, outgoing_calls(s, request.text, request.position))
 		return
 	}
 	session := &doc.root.session
@@ -197,6 +209,10 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 		result = signature_help(s, session, snapshot, file, doc.text, request.position)
 	case .References:
 		result = references(s, session, snapshot, file, doc.text, request.position, request.include_declaration)
+	case .Implementation:
+		result = implementations(s, session, snapshot, file, doc.text, request.position)
+	case .Prepare_Calls:
+		result = prepare_calls(s, session, snapshot, file, doc.text, request.position)
 	case .Prepare_Rename, .Rename:
 		failure: string
 		if request.kind == .Rename {
@@ -208,7 +224,7 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 			send_error(s, request.id, REQUEST_FAILED, failure)
 			return
 		}
-	case .Documentation, .Workspace_Symbol:
+	case .Documentation, .Workspace_Symbol, .Incoming_Calls, .Outgoing_Calls:
 		// Answered without the document's snapshot.
 	}
 	send_result(s, request.id, result)
@@ -297,7 +313,6 @@ written_text :: proc(session: ^lokec.Compilation_Session, location: lokec.Query_
 }
 
 // LSP `SymbolKind` values.
-@(private = "file")
 Lsp_Symbol_Kind :: enum {
 	Class = 5, Field = 8, Enum = 10, Interface = 11, Function = 12, Variable = 13,
 	Constant = 14, Enum_Member = 22, Struct = 23,
@@ -305,7 +320,6 @@ Lsp_Symbol_Kind :: enum {
 
 // The kind as the client can show it: the kinds after `Array` have an older
 // equivalent for clients that do not list them.
-@(private = "file")
 client_kind :: proc(s: ^Server, kind: Lsp_Symbol_Kind) -> int {
 	if int(kind) in s.symbol_kinds { return int(kind) }
 	#partial switch kind {
@@ -433,7 +447,6 @@ write_symbol :: proc(s: ^Server, b: ^strings.Builder, name, container, path: str
 }
 
 // Parameters, locals, and anything declared in a procedure body.
-@(private = "file")
 inside_procedure :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Symbol) -> bool {
 	current := symbol
 	for _ in 0 ..< 64 {
@@ -446,7 +459,6 @@ inside_procedure :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Quer
 	return true
 }
 
-@(private = "file")
 outline_kind :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Symbol) -> (Lsp_Symbol_Kind, bool) {
 	#partial switch symbol.kind {
 	case .Proc, .Proc_Group: return .Function, true

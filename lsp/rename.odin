@@ -13,7 +13,6 @@ import "core:strings"
 import lokec "../src"
 
 // The binding a request names, by where it is written.
-@(private = "file")
 Target :: struct {
 	symbol:  lokec.Query_Symbol,
 	path:    string,
@@ -22,7 +21,6 @@ Target :: struct {
 }
 
 // The binding at the position in the document's own root.
-@(private = "file")
 find_target :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> (target: Target, found: bool) {
 	at := symbol_at(s, session, snapshot, file, text, position) or_return
 	target.symbol = lokec.query_symbol(session, at.symbol) or_return
@@ -35,7 +33,6 @@ find_target :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: l
 
 // The target as a root's snapshot knows it: the binding written at the same
 // place. `loaded` is false when the root's program does not read that file.
-@(private = "file")
 binding_in :: proc(root: ^Root, target: Target) -> (snapshot: lokec.Compilation_Snapshot, handle: lokec.Symbol_Handle, loaded, found: bool) {
 	if root.unconfigured { return }
 	captured: bool
@@ -57,7 +54,6 @@ same_binding :: proc(session: ^lokec.Compilation_Session, handle: lokec.Symbol_H
 	return found && definition.span.lo == target.lo && definition.span.hi == target.hi && lokec.path_key(source.path, context.temp_allocator) == lokec.path_key(target.path, context.temp_allocator)
 }
 
-@(private = "file")
 Found_Location :: struct { key, path: string, lo: u32, range: Range }
 
 // Whether the location, by path key and offset, is new to `seen`, which marks it.
@@ -94,16 +90,22 @@ references :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lo
 		uses, listed := lokec.query_references(&root.session, handle, include_declaration)
 		if !listed { continue }
 		defer delete(uses)
-		for use in uses {
-			path, range, placed := place(s, &root.session, root_snapshot, use, context.temp_allocator)
-			if !placed { continue }
-			key := lokec.dir_key(path)
-			if first_sighting(&seen, key, use.span.lo) {
-				append(&locations, Found_Location{key, path, use.span.lo, range})
-			}
-		}
+		for use in uses { add_location(s, &locations, &seen, &root.session, root_snapshot, use) }
 	}
-	sort_locations(locations[:])
+	return location_list(s, locations[:])
+}
+
+// Adds a location the list does not have.
+add_location :: proc(s: ^Server, locations: ^[dynamic]Found_Location, seen: ^map[string]bool, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, at: lokec.Query_Location) {
+	path, range, placed := place(s, session, snapshot, at, context.temp_allocator)
+	if !placed { return }
+	key := lokec.dir_key(path)
+	if first_sighting(seen, key, at.span.lo) { append(locations, Found_Location{key, path, at.span.lo, range}) }
+}
+
+// `Location[]`, in order.
+location_list :: proc(s: ^Server, locations: []Found_Location) -> string {
+	sort_locations(locations)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '[')
 	for location, index in locations {
@@ -427,7 +429,6 @@ single_token :: proc(name: string) -> (lokec.Token_Kind, bool) {
 	return tokens[0].kind, count == 1 && tokens[0].lo == 0 && int(tokens[0].hi) == len(name)
 }
 
-@(private = "file")
 first_line :: proc(text: string) -> string {
 	if newline := strings.index_byte(text, '\n'); newline >= 0 { return text[:newline] }
 	return text

@@ -7006,3 +7006,30 @@ miss a read: whatever the replay's text names is loaded, whichever emitter path
 wrote it. Tracking would have about eight sites that read `e.names` mark each use,
 where a site that forgets leaves an undefined name in a thunk only a panic path
 exercises. Worth revisiting if the emitter stops producing text.
+
+### Callers in the call hierarchy
+
+The language server lists as a procedure's callers every declaration that uses
+it, not only those that write a call. A procedure passed as a value is called by
+whoever receives it, and the declaration that passed it is the only written
+trace of that; leaving it out would say nobody calls a callback. Each entry
+gives the places, so a reader sees which are calls. A use in a nested procedure
+belongs to the outer one, which is the declaration a reader can look up.
+
+### Implementations are the types a program uses
+
+Satisfaction is structural, so any type with the right members implements an
+interface, whether or not anyone meant it to. Go to implementation lists the
+types some check needed to satisfy it: for a `where` bound, an assertion, or a
+`dyn` conversion. Testing every type instead would list accidental matches, and
+could not choose an interface's other arguments.
+
+### Borrow errors are held until the analysis ends
+
+An edit publishes what the check found before the whole-program analysis, which
+in a large program takes many seconds longer. A borrow error the last analysis
+found is not known to be gone or still there until then. Dropping it made it
+blink at every keystroke, and repeating it at a guessed place would tell a
+client that an edit did not fix it. So the server sends nothing for a file whose
+list lacks only such errors, and an editor keeps its marks, moved along with the
+text, until the analysis answers.

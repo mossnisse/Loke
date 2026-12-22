@@ -185,6 +185,27 @@ query_references :: proc(s: ^Compilation_Session, handle: Symbol_Handle, include
 	return out[:], true
 }
 
+// The declared types the program needed to satisfy the interface, for a bound, an
+// assertion, or a `dyn` conversion: satisfaction is structural (design.md
+// "Interfaces as reusable constraints"), so nothing else says which were meant
+// to. Each written type once, in no order; an undeclared one, such as `int`, is
+// left out. The caller owns the array.
+query_implementations :: proc(s: ^Compilation_Session, handle: Symbol_Handle, allocator := context.allocator) -> []Symbol_Handle {
+	if _, found := query_symbol(s, handle); !found { return nil }
+	canonical := s.queries.canonical
+	out := make([dynamic]Symbol_Handle, allocator)
+	seen := make(map[Symbol_Id]bool)
+	defer delete(seen)
+	for subject in s.compiler.interface_subjects {
+		if canonical[subject.interface] != canonical[handle.id] { continue }
+		type := canonical[s.compiler.types[subject.type].symbol]
+		if type == INVALID_SYMBOL || seen[type] || s.queries.symbols[type].definition.span.file == NO_FILE { continue }
+		seen[type] = true
+		append(&out, Symbol_Handle{s.snapshot, type})
+	}
+	return out[:]
+}
+
 // The binding's doc comment (design.md "Doc comments"), as `-doc` shows
 // it. The caller owns the text. False when there are none.
 query_documentation :: proc(s: ^Compilation_Session, handle: Symbol_Handle, allocator := context.allocator) -> (string, bool) {

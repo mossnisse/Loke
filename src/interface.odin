@@ -563,6 +563,9 @@ Satisfaction_Key :: struct {
 	types: [4]Type_Id,
 }
 
+// A type that satisfied an interface, whatever the interface's other arguments.
+Interface_Subject :: struct { interface: Symbol_Id, type: Type_Id }
+
 @(private = "file")
 satisfaction_key :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg) -> (key: Satisfaction_Key, keyed: bool) {
 	if len(args) > len(key.types) {
@@ -591,8 +594,9 @@ interface_check :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg)
 	if keyed && key in k.c.satisfied_interfaces {
 		return {}, true
 	}
-	defer if ok && keyed && committing(k.c) && k.c.impls_declaring == 0 {
-		k.c.satisfied_interfaces[key] = {}
+	defer if ok && committing(k.c) && k.c.impls_declaring == 0 {
+		if keyed { k.c.satisfied_interfaces[key] = {} }
+		if len(args) > 0 && args[0].is_type { k.c.interface_subjects[Interface_Subject{info.symbol, args[0].type}] = {} }
 	}
 	return interface_check_requirements(k, info, args)
 }

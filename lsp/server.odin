@@ -87,7 +87,12 @@ Document :: struct {
 }
 
 // What the client last received for a file.
-Published :: struct { uri, params: string }
+Published :: struct {
+	uri, params: string,
+	// `checked_signature` of the list, and whether the analysis found any of it.
+	checked:  string,
+	analyzed: bool,
+}
 
 init_server :: proc(s: ^Server, write: proc(data: rawptr, message: string), write_data: rawptr) {
 	s.write, s.write_data = write, write_data
@@ -104,11 +109,7 @@ destroy_server :: proc(s: ^Server) {
 	for _, doc in s.missing { destroy_document(doc) }
 	delete(s.missing)
 	destroy_watched(s)
-	for key, published in s.published {
-		delete(key)
-		delete(published.uri)
-		delete(published.params)
-	}
+	for key, published in s.published { destroy_published(key, published) }
 	delete(s.published)
 	clear_directory_scans(s)
 	virtual.arena_destroy(&s.config_arena)
@@ -118,6 +119,9 @@ destroy_server :: proc(s: ^Server) {
 // Handles one batch of message bodies in order. A `$/cancelRequest` cancels a
 // request anywhere in its batch; a request already answered is unaffected.
 handle_messages :: proc(s: ^Server, bodies: []string) {
+	// An analysis asks for messages between bodies, and mostly there are none; looking
+	// at the disk each time would take longer than the analysis.
+	if len(bodies) == 0 { return }
 	arena: virtual.Arena
 	defer virtual.arena_destroy(&arena)
 	allocator := virtual.arena_allocator(&arena)
@@ -202,6 +206,14 @@ handle_request :: proc(s: ^Server, id: json.Value, method: string, params: json.
 		queue_request(s, id, .Signature_Help, params)
 	case method == "textDocument/references":
 		queue_request(s, id, .References, params)
+	case method == "textDocument/implementation":
+		queue_request(s, id, .Implementation, params)
+	case method == "textDocument/prepareCallHierarchy":
+		queue_request(s, id, .Prepare_Calls, params)
+	case method == "callHierarchy/incomingCalls":
+		queue_item_request(s, id, .Incoming_Calls, params)
+	case method == "callHierarchy/outgoingCalls":
+		queue_item_request(s, id, .Outgoing_Calls, params)
 	case method == "textDocument/prepareRename":
 		queue_request(s, id, .Prepare_Rename, params)
 	case method == "textDocument/rename":
@@ -297,7 +309,7 @@ initialize :: proc(s: ^Server, id: json.Value, params: json.Value) {
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(
-		&b, `{{"capabilities":{{"positionEncoding":"%s","textDocumentSync":{{"openClose":true,"change":%d,"save":{{"includeText":false}}}},"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":["."]}},"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"referencesProvider":true,"workspaceSymbolProvider":true,"renameProvider":%s,"documentFormattingProvider":true,"executeCommandProvider":{{"commands":["%s"]}}}},"serverInfo":{{"name":"%s","version":"%s"}}}}`,
+		&b, `{{"capabilities":{{"positionEncoding":"%s","textDocumentSync":{{"openClose":true,"change":%d,"save":{{"includeText":false}}}},"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":["."]}},"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"referencesProvider":true,"implementationProvider":true,"callHierarchyProvider":true,"workspaceSymbolProvider":true,"renameProvider":%s,"documentFormattingProvider":true,"executeCommandProvider":{{"commands":["%s"]}}}},"serverInfo":{{"name":"%s","version":"%s"}}}}`,
 		s.utf8_positions ? "utf-8" : "utf-16", SYNC_FULL, s.prepare_rename ? `{"prepareProvider":true}` : "true", DOCUMENTATION_COMMAND, SERVER_NAME, lokec.VERSION_WITH_REVISION,
 	)
 	send_result(s, id, strings.to_string(b))

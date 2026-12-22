@@ -50,7 +50,7 @@ interface_summaries :: proc(c: ^Compiler) -> ^Program_Summaries {
 		}
 	}
 	k := Checker{c = c}
-	compute_global_writes(&k)
+	_ = compute_global_writes(&k)
 	settle_result_summaries(&k, diagnose = false)
 
 	settled := new(Program_Summaries, c.semantic_allocator)

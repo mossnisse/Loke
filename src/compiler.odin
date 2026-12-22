@@ -202,6 +202,8 @@ Compiler :: struct {
 	interfaces:            map[Symbol_Id]^Interface_Info,
 	// Applications a committed check found satisfied (`interface_check`).
 	satisfied_interfaces:  map[Satisfaction_Key]struct{},
+	// The types those applications were asked of, for `query_implementations`.
+	interface_subjects:    map[Interface_Subject]struct{},
 	// Checked map key operations, keyed by the underlying key type. Consumers
 	// must use these IDs rather than selecting members again.
 	map_key_policies:      map[Type_Id]Key_Policy,

@@ -30,6 +30,7 @@ Root :: struct {
 	// Results of the last check, allocated in `result_arena`.
 	files:     map[string]File_Result, // by path key
 	unplaced:  [dynamic]Lsp_Diagnostic, // shown on the root's open documents
+	checked:   map[string]bool, // identities of the diagnostics it had before its analysis
 	loaded:    map[string]bool, // path keys of every source the check read
 	packages:  map[string]bool, // their directories' path keys
 	result_arena: virtual.Arena,
@@ -42,6 +43,8 @@ Lsp_Diagnostic :: struct {
 	severity: lokec.Severity,
 	code, message: string,
 	related:  []Related,
+	// Found by the whole-program analysis, not the check before it.
+	analyzed: bool,
 }
 
 Related :: struct { path: string, range: Range, message: string }
@@ -272,7 +275,6 @@ destroy_root :: proc(root: ^Root) {
 	free(root)
 }
 
-@(private = "file")
 next_dirty_root :: proc(s: ^Server) -> ^Root {
 	best: ^Root
 	for _, root in s.roots {
@@ -333,7 +335,7 @@ analyze_root :: proc(s: ^Server, root: ^Root) {
 		return
 	}
 	s.publish_due = true
-	collect_results(s, root)
+	collect_results(s, root, analyzed = true)
 }
 
 // The open documents' texts, and no others, over the files on disk. They reach a
@@ -377,13 +379,17 @@ root_package_name :: proc(root: ^Root) -> (string, bool) {
 }
 
 // Copies the checked diagnostics out of the snapshot, positioned for the
-// client. A diagnostic `lokec` would print once is kept once.
+// client. A diagnostic `lokec` would print once is kept once. With `analyzed`,
+// the analysis has added to what the last call collected.
 @(private = "file")
-collect_results :: proc(s: ^Server, root: ^Root) {
+collect_results :: proc(s: ^Server, root: ^Root, analyzed := false) {
+	before := make(map[string]bool, context.temp_allocator)
+	if analyzed { for identity in root.checked { before[strings.clone(identity, context.temp_allocator)] = true } }
 	virtual.arena_destroy(&root.result_arena)
 	allocator := virtual.arena_allocator(&root.result_arena)
 	root.files = make(map[string]File_Result, allocator)
 	root.unplaced = make([dynamic]Lsp_Diagnostic, allocator)
+	root.checked = make(map[string]bool, allocator)
 	root.loaded = make(map[string]bool, allocator)
 	root.packages = make(map[string]bool, allocator)
 	snapshot, ok := lokec.session_snapshot(&root.session)
@@ -406,6 +412,8 @@ collect_results :: proc(s: ^Server, root: ^Root) {
 		if seen[identity] { continue }
 		seen[identity] = true
 		out := client_diagnostic(s, &root.session, snapshot, d, allocator)
+		out.analyzed = analyzed && !before[identity]
+		if !out.analyzed { root.checked[strings.clone(identity, allocator)] = true }
 		path, range, placed := place(s, &root.session, snapshot, d.location, allocator)
 		out.range = range
 		if !placed {
@@ -449,7 +457,8 @@ client_diagnostic :: proc(s: ^Server, session: ^lokec.Compilation_Session, snaps
 // Sends each file whose diagnostics differ from what the client last received,
 // and an empty list for each file that no longer has any. A file's list is the
 // union over all roots, since an imported package is checked by every root
-// that imports it.
+// that imports it. A list that differs only by lacking what an analysis still to
+// run found last is not sent, so that a borrow error does not blink at each edit.
 @(private = "file")
 publish :: proc(s: ^Server) {
 	s.publish_due = false
@@ -478,6 +487,8 @@ publish :: proc(s: ^Server) {
 		entry, want := wanted[key]
 		previous, had := s.published[key]
 		doc := s.documents[key]
+		if had && previous.analyzed && awaits_analysis(s, key) && (!want || previous.uri == uri_for(s, key, entry.path)) &&
+		   previous.checked == checked_signature(entry.diagnostics[:]) { continue }
 		if !want {
 			send_diagnostics(s, previous.uri, doc if doc != nil && doc.uri == previous.uri else nil, nil)
 			forget_published(s, key)
@@ -499,8 +510,29 @@ publish :: proc(s: ^Server) {
 		if had && previous.uri != uri { send_diagnostics(s, previous.uri, nil, nil) }
 		send_notification(s, "textDocument/publishDiagnostics", params)
 		forget_published(s, key)
-		s.published[strings.clone(key)] = Published{strings.clone(uri), strings.clone(params)}
+		analyzed := false
+		for d in diagnostics { analyzed ||= d.analyzed }
+		s.published[strings.clone(key)] = Published{strings.clone(uri), strings.clone(params), strings.clone(checked_signature(entry.diagnostics[:])), analyzed}
 	}
+}
+
+// Whether a root that loads the file has its analysis still to run.
+@(private = "file")
+awaits_analysis :: proc(s: ^Server, key: string) -> bool {
+	for _, root in s.roots { if root.unanalyzed && root.loaded[key] { return true } }
+	return false
+}
+
+// The diagnostics a check finds before its analysis, apart from where they are,
+// which an edit above them changes.
+@(private = "file")
+checked_signature :: proc(diagnostics: []Wanted_Diagnostic) -> string {
+	lines := make([dynamic]string, context.temp_allocator)
+	for entry in diagnostics {
+		if !entry.d.analyzed { append(&lines, fmt.tprintf("%v|%s|%s", entry.d.severity, entry.d.code, first_line(entry.d.message))) }
+	}
+	slice.sort(lines[:])
+	return strings.join(lines[:], "\n", context.temp_allocator)
 }
 
 @(private = "file")
@@ -542,11 +574,15 @@ diagnostic_identity :: proc(key: string, d: ^Lsp_Diagnostic) -> string {
 @(private = "file")
 forget_published :: proc(s: ^Server, key: string) {
 	if key in s.published {
-		stored_key, previous := delete_key(&s.published, key)
-		delete(stored_key)
-		delete(previous.uri)
-		delete(previous.params)
+		destroy_published(delete_key(&s.published, key))
 	}
+}
+
+destroy_published :: proc(key: string, published: Published) {
+	delete(key)
+	delete(published.uri)
+	delete(published.params)
+	delete(published.checked)
 }
 
 @(private = "file")

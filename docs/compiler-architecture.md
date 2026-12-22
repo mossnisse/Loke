@@ -1904,6 +1904,7 @@ including after destroying and reinitializing a session.
 | `query_type` | Recorded name, kind, element type, and fields. Zero IDs mean unavailable. |
 | `query_definition` | Snapshot-scoped written location; false for builtins/synthetic bindings without definitions. |
 | `query_references` | Exact-binding named uses, deduplicated across generic/static-loop clones; excludes implicit operations. A captured name read in its capture literal's body is a use of the capture, not of the record field lowering reads. `include_definition` defaults to false. Caller owns the array and must `delete` it with the query allocator. |
+| `query_implementations` | The declared types the program needed to satisfy an interface, each written type once, in no order. Caller owns the array. |
 | `query_signatures` | Procedure/group signatures: the written text and parameter names. A generic template's are both its written syntax's. |
 | `query_diagnostics` | Captured severity, code, message, labels, locations, and notes. Snapshot before emission to capture checking diagnostics; later emission cannot alter that view. |
 
@@ -2046,6 +2047,7 @@ The server never duplicates the front end: every result comes from the
 | `roots.odin` | Root assignment, checking, diagnostic conversion, and publication. |
 | `requests.odin` | Request queueing, waiting, cancelled and stale requests; hover, definition, and document symbols. |
 | `editing.odin` | Completion and signature help, from the compiler's tokens and the queries above. |
+| `calls.odin` | Call hierarchy and go to implementation, across roots. |
 | `rename.odin` | References and rename across roots, and rename's refusals. |
 | `tools.odin` | Formatting and the documentation command, through `-fmt` and `-api`. |
 | `paths.odin` | `file:` URIs, path keys, UTF-8/UTF-16 positions, and a snapshot location as a protocol location and range. |
@@ -2104,11 +2106,16 @@ answered in 3 to 5 seconds instead of 13. When nothing else is left to do,
 `analyze_root` runs them. Between bodies it handles arrived messages through
 `Server.poll` and answers requests from the snapshot `check_root` left; an edit
 to the root, or a request that needs another root checked, abandons the
-analysis. The compiler's allocators are current while
+analysis. Every pass that builds each body's graph asks `analysis_abandoned`
+first, so a message waits for one body at most: 0.75 seconds for the largest of
+that program (2026-12-22). The compiler's allocators are current while
 it runs, so the callback restores the server's context first.
 
 Diagnostics are published only after every root has been checked since the last
-edit, and again after each analysis. A file's list is the deduplicated union across roots, because an imported
+edit, and again after each analysis. In between, `publish` holds back a list that
+differs from the one the client has only by lacking what an analysis still to
+run found last ([why](comments.md#borrow-errors-are-held-until-the-analysis-ends)).
+A file's list is the deduplicated union across roots, because an imported
 package is checked by each importer. Notes are part of a diagnostic's identity:
 two programs can report one error with different declarations behind it, and the
 client gets both. The server records what it sent for each file and sends only
@@ -2158,6 +2165,15 @@ interface slot stops it. The new name may not capture or be captured, as
 is checked at every selector against the members `query_selector_operand`
 records. [rename.odin](../lsp/rename.odin) states each
 refusal beside the check that makes it.
+
+A call hierarchy item is answered statelessly: `incomingCalls` and
+`outgoingCalls` find the procedure again by the item's file and position, in any
+root that loads it, so its file need not be open. Callers are the recorded
+references grouped by the declaration outside procedures that holds each
+([why](comments.md#callers-in-the-call-hierarchy)); calls made are the names in
+the declaration's extent that `query_at` binds to a procedure.
+`query_implementations` lists what `interface_check` recorded in
+`Compiler.interface_subjects`.
 
 Formatting and documentation call the procedures behind `-fmt` and `-api`
 rather than reimplementing them. `textDocument/formatting` needs no check, so

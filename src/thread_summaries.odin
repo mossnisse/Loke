@@ -93,11 +93,12 @@ unknown_as_receiver :: proc(set: ^Region_Set) {
 // summaries settled, recording its own reach and allocator use and its calls;
 // then both settle over the calls as the write effects do, each callback taken
 // from where its caller passes it and given the regions its callee passes it.
-compute_thread_summaries :: proc(k: ^Checker) {
+// False when `analysis_poll` abandoned it.
+compute_thread_summaries :: proc(k: ^Checker) -> bool {
 	c := k.c
 	program := &c.effect_program
 	c.lent_globals = make(map[Symbol_Id]Span, c.semantic_allocator)
-	facts := collect_thread_facts(k, program.thread_bodies)
+	facts := collect_thread_facts(k, program.thread_bodies) or_return
 	settle_thread_facts(c, facts, program.thread_bodies)
 	when LOKE_RECHECK_PROVENANCE {
 		recheck_thread_facts(k, facts)
@@ -117,6 +118,7 @@ compute_thread_summaries :: proc(k: ^Checker) {
 		}
 	}
 	collect_thread_exit_drops(c)
+	return true
 }
 
 // `LOKE_RECHECK_PROVENANCE`: the summaries of the bodies chosen are those they
@@ -127,7 +129,11 @@ recheck_thread_facts :: proc(k: ^Checker, chosen: []Thread_Body) {
 	c := k.c
 	lent := c.lent_globals
 	c.lent_globals = make(map[Symbol_Id]Span, context.temp_allocator)
-	every := collect_thread_facts(k, nil)
+	every, finished := collect_thread_facts(k, nil)
+	if !finished {
+		c.lent_globals = lent
+		return
+	}
 	settle_thread_facts(c, every, nil)
 	same_reach :: proc(a, b: Effect_List) -> bool {
 		return slice.equal(a.list[:], b.list[:])
@@ -152,16 +158,20 @@ recheck_thread_facts :: proc(k: ^Checker, chosen: []Thread_Body) {
 
 // `wanted` says which bodies to build, every one when nil.
 @(private = "file")
-collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> []Thread_Body {
+collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Body, ok: bool) {
 	c := k.c
 	program := &c.effect_program
-	facts := make([]Thread_Body, len(program.bodies), context.temp_allocator)
+	facts = make([]Thread_Body, len(program.bodies), context.temp_allocator)
 	for &body in facts {
 		body.reach = effect_list_make(context.temp_allocator)
 		body.whole_reach = effect_list_make(context.temp_allocator)
 	}
 	c.thread_facts_pending = true
+	defer c.thread_facts_pending = false
 	for body in c.checked_bodies {
+		if analysis_abandoned(c) {
+			return nil, false
+		}
 		index, found := program.index_of[body.literal.symbol]
 		if !body.clean || !found || (wanted != nil && !wanted[index]) {
 			continue
@@ -189,8 +199,7 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> []Thread_Body {
 		body_global_reach(k, graph, &own.reach)
 		free_all(c.analysis_allocator)
 	}
-	c.thread_facts_pending = false
-	return facts
+	return facts, true
 }
 
 // design.md "Globals while tasks run": the globals whose
