@@ -8990,10 +8990,10 @@ responsibility:
   there are no implicit `Send`/`Sync` interfaces:
   [`Atomic(T)`](standard-library.md#coresync) makes one location's accesses
   race-free and nothing else;
-- an owner backed by a file-scope or `static` `mem.Arena` or `mem.Scratch`,
-  moved into a thread `core:thread`'s `spawn` starts: region provenance does not
-  name such a region, so the thread and its spawner may both allocate from it. A
-  `parallel` block's task reserves such a region as one of unknown provenance;
+- an owner backed by a file-scope or `static` `mem.Arena`, moved into a thread
+  `core:thread`'s `spawn` starts: region provenance does not name such a region,
+  so the thread and its spawner may both allocate from it. A `parallel` block's
+  task reserves such a region as one of unknown provenance;
 - which thread releases the last [`Shared(T)`](#shared-ownership) handle, and
   therefore which thread runs `T`'s `drop` and uses the control block's
   allocator;
@@ -10162,11 +10162,11 @@ included, and answers a non-null address at the requested alignment that nothing
 may dereference. Two such results may compare equal, and releasing one does
 nothing.
 
-Temporary storage uses an explicit `mem.Scratch` or `mem.Arena` owner.
-`free_all`, and any call with the same reset effect, is rejected while a live
-owner or borrow still refers to that allocator's storage.
+Temporary storage uses an explicit `mem.Arena` owner. `free_all`, and any call
+with the same reset effect, is rejected while a live owner or borrow still
+refers to that allocator's storage.
 
-`Arena` and `Scratch` are move-only region owners, constructed as
+An `Arena` is a move-only region owner, constructed as
 [`core:mem`](standard-library.md#coremem) describes. A provider-backed child must
 be dropped before its parent region is reset or ended.
 
@@ -11149,10 +11149,10 @@ and slots received through a parameter may be in any region, so either batch is
 rejected.
 
 The default provider accepts concurrent allocation and freeing from any thread,
-so its region is never reserved. `Arena` and `Scratch` accept use from one
-thread at a time, which the reservation ensures. A spawn in a loop conflicts
-with the task the same spawn started on an earlier iteration when both may use
-one reserved region.
+so its region is never reserved. An `Arena` accepts use from one thread at a
+time, which the reservation ensures. A spawn in a loop conflicts with the task
+the same spawn started on an earlier iteration when both may use one reserved
+region.
 
 An allocator a procedure received as a parameter may be any region its caller
 passes, so inside the procedure it is a region that may not accept concurrent
@@ -12478,7 +12478,7 @@ language definition.
 | `meta.Field`, `meta.Enum_Value`, `meta.Variant` | `base:meta` | [compile-time reflection](#compile-time-reflection) |
 | `Result.map_error`, `Option.ok_or` | `base:runtime` | [changing error domains](#changing-error-domains) |
 | `Uninit(T)` | `base:runtime` | [uninitialized capacity](#uninitialized-capacity) |
-| `Allocator_Error`, `Allocator`, `mem.Scratch`, `mem.Arena` | `base:runtime`, `core:mem` | [allocators](#allocators) |
+| `Allocator_Error`, `Allocator`, `mem.Arena` | `base:runtime`, `core:mem` | [allocators](#allocators) |
 | `Logger` | `core:log` | [build-selected providers](#build-selected-providers) |
 | `Source_Code_Location` | `base:runtime` | [`caller_location`](#caller_location), [`source_location`](#source_location-or-source_locationentity) |
 | `math.wrap`, `math.to`, `math.checked_add`, `math.wrapping_add`, `math.floor_div`, `math.floor_mod`, `math.fma`, and their siblings | `core:math` | [type conversion](#type-conversion), [integer operators](#integer-operators), [floating-point operators](#floating-point-operators) |

@@ -39,5 +39,5 @@ Bogus :: ---;
 
 when (true) {
 	@(intrinsic)
-	try_scratch :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Result(Scratch, Allocator_Error) ---;
+	try_arena :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Result(Arena, Allocator_Error) ---;
 }

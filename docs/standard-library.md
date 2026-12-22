@@ -624,31 +624,30 @@ dynamic array and follow the same rule, since their copying members are
 ## `core:mem`
 
 The [allocator model](design.md#allocators) is part of the language; this package
-adds its regions and low-level operations.
+adds its region owner and low-level operations.
 
-`Arena` and `Scratch` are move-only region owners. A fixed-buffer arena borrows
-the supplied storage; provider-backed construction takes a parent allocator and
+An `Arena` is a move-only region owner. A fixed-buffer arena borrows the
+supplied storage; provider-backed construction takes a parent allocator and
 defaults it to the program provider. Ordinary construction applies the parent's
-failure policy if the owner cannot be created, while the `try_` procedures
-return a `Result` containing either the owner or an error, never a partial
-owner. Every constructor takes a final `policy: mem.Failure_Policy`, `.Panic`
-unless written, which the new region's own allocation failures follow; see
+failure policy if the owner cannot be created, while `try_arena` returns a
+`Result` containing either the owner or an error, never a partial owner. Every
+constructor takes a final `policy: mem.Failure_Policy`, `.Panic` unless written,
+which the new region's own allocation failures follow; see
 [Allocation failure](design.md#allocation-failure). A provider-backed child must be
-dropped before its parent region is reset or ended. The zero `Arena` or
-`Scratch`, which a `static` provider holds until it is assigned, owns an empty
-region: allocating a byte or more from it fails, and resetting or dropping it
-does nothing.
+dropped before its parent region is reset or ended. The zero `Arena`, which a
+`static` provider holds until it is assigned, owns an empty region: allocating a
+byte or more from it fails, and resetting or dropping it does nothing.
 
 ```loke
 fixed := mem.Arena.from_buffer(buffer[mut :]);
 arena := mem.Arena.init(parent_allocator);
-scratch := mem.Scratch.init();
-outcome := mem.try_scratch(parent_allocator); // Result; handle before using the owner
+scratch := mem.Arena.init();                // blocks from the program provider
+outcome := mem.try_arena(parent_allocator); // Result; handle before using the owner
 embedded := mem.Arena.from_buffer(buffer[mut :], policy = .Trap);
 ```
 
 `mem.Failure_Policy` is `enum { Panic, Trap }`, and `init`, `from_buffer`,
-`try_arena`, and `try_scratch` each take it.
+and `try_arena` each take it.
 
 Additional declarations are in the package's `api.loki`.
 

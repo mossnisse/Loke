@@ -39,17 +39,15 @@ assigned_over :: proc() {
 	fmt.println(xs.len());
 }
 
-Env :: struct { scratch: mem.Scratch }
+Holder :: struct { arena: mem.Arena }
 
 record_dropped :: proc() {
-	env := Env{mem.Scratch.init()};
-	xs: [dynamic]int via env.scratch.allocator() = {};
+	env := Holder{mem.Arena.init()};
+	xs: [dynamic]int via env.arena.allocator() = {};
 	xs.append(1);
 	drop(env);
 	fmt.println(xs.len());
 }
-
-Holder :: struct { arena: mem.Arena }
 
 // Cleanup runs in reverse declaration order, so `holder` ends the region first.
 record_cleaned_up_first :: proc() {
@@ -61,8 +59,8 @@ record_cleaned_up_first :: proc() {
 }
 
 record_region_escapes :: proc() -> [dynamic]int {
-	env := Env{mem.Scratch.init()};
-	xs: [dynamic]int via env.scratch.allocator() = {};
+	env := Holder{mem.Arena.init()};
+	xs: [dynamic]int via env.arena.allocator() = {};
 	xs.append(1);
 	return move(xs);
 }
@@ -87,10 +85,10 @@ exchanged_away :: proc() {
 
 // A provider in a local's storage ends when it is assigned over or removed.
 field_assigned_over :: proc() {
-	env := Env{mem.Scratch.init()};
-	xs: [dynamic]int via env.scratch.allocator() = {};
+	env := Holder{mem.Arena.init()};
+	xs: [dynamic]int via env.arena.allocator() = {};
 	xs.append(1);
-	env.scratch = mem.Scratch.init();
+	env.arena = mem.Arena.init();
 	fmt.println(xs.len());
 }
 

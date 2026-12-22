@@ -7,7 +7,7 @@ import "core:fmt";
 import "core:mem";
 
 through_param :: proc(p: ^mem.Arena) -> [dynamic]int {
-    scratch := mem.Scratch.init();
+    scratch := mem.Arena.init();
     temp: [dynamic]int via scratch.allocator() = {};
     temp.append(5);
     inner: [dynamic]int via p.allocator() = {};

@@ -145,9 +145,8 @@ prov_declare_region :: proc(
 	}
 }
 
-// design.md "Allocator regions and region provenance": a local `mem.Arena` or
-// `mem.Scratch` is a region of its own, with what it was initialized from as a
-// parent.
+// design.md "Allocator regions and region provenance": a local `mem.Arena` is
+// a region of its own, with what it was initialized from as a parent.
 @(private = "file")
 prov_declare_provider :: proc(graph: ^Flow_Graph, id: Symbol_Id, initialized: bool, initializer_region: Region_Set) {
 	prov_merge_region_of(graph, id, prov_provider_region(graph, id))

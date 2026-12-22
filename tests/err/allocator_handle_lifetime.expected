@@ -8,7 +8,7 @@ L0513
 @23:14
 this allocator handle is used after this temporary has ended
 L0537
-@28:28
+@28:26
 this temporary allocator, which ends with its statement, would end the region backing `child`, which is still live here
 L0513
 @29:14

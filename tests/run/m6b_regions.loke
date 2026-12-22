@@ -4,7 +4,7 @@ package main; import "core:fmt"; import "core:mem"; import "core:unsafe";
 //
 // design.md "Allocators": "There is no ambient temporary allocator. Temporary
 // storage has a reset boundary and runtime identity, so code creates a
-// `mem.Scratch` or `mem.Arena` owner and passes its allocator explicitly."
+// `mem.Arena` owner and passes its allocator explicitly."
 //
 // The control block is address-stable and the region identity *is* its address,
 // so moving the owner cannot change either. `free_all` is a reusable reset: the
@@ -21,10 +21,10 @@ in_frame :: proc() {
 	fmt.println(data[2]);
 }
 
-// design.md's own example, verbatim.
-scratch_storage :: proc() {
-	scratch := mem.Scratch.init();
-	temporary: [dynamic]int via scratch.allocator() = {};
+// Capacity reserved up front comes from the region too.
+reserved_storage :: proc() {
+	arena := mem.Arena.init();
+	temporary: [dynamic]int via arena.allocator() = {};
 	temporary.reserve(64);
 	fmt.println(temporary.cap() >= 64);
 }
@@ -160,18 +160,18 @@ nested :: proc() {
 // design.md "Allocators": an allocator-backed owner may be an ordinary field of
 // an application record. The record inherits the owner's move-only lifecycle.
 Request_Env :: struct {
-	scratch: mem.Scratch,
-	id:      int,
+	arena: mem.Arena,
+	id:    int,
 }
 
 in_a_record :: proc(env: inout Request_Env) -> int {
-	xs: [dynamic]int via env.scratch.allocator() = {};
+	xs: [dynamic]int via env.arena.allocator() = {};
 	xs.append(env.id, env.id * 2);
 	return xs[1];
 }
 
 environment :: proc() {
-	env := Request_Env{mem.Scratch.init(), 21};
+	env := Request_Env{mem.Arena.init(), 21};
 	fmt.println(in_a_record(inout env));
 }
 
@@ -197,27 +197,23 @@ parented :: proc() {
 
 // A wrapper transfers a fresh provider owner rather than leaking only its
 // allocator handle.
-make_scratch :: proc() -> mem.Scratch { return mem.Scratch.init(); }
-make_child :: proc(parent: Allocator) -> mem.Scratch { return mem.Scratch.init(parent); }
+make_arena :: proc() -> mem.Arena { return mem.Arena.init(); }
+make_child :: proc(parent: Allocator) -> mem.Arena { return mem.Arena.init(parent); }
 
 wrapped_provider :: proc() {
-	scratch := make_scratch();
-	xs: [dynamic]int via scratch.allocator() = {};
+	arena := make_arena();
+	xs: [dynamic]int via arena.allocator() = {};
 	xs.append(12);
 	fmt.println(xs[0]);
 }
 
-// The fallible constructors report the parent provider's failure without
+// The fallible constructor reports the parent provider's failure without
 // invoking its policy. A fixed 4096-byte parent cannot supply the 4096-byte
 // initial block requested by a child.
 fallible_provider :: proc() {
 	buffer: [4096]u8 = {};
 	parent := mem.Arena.from_buffer(buffer[mut :]);
 	switch (mem.try_arena(parent.allocator())) {
-	case .ok: fmt.println(false);
-	case .err: fmt.println(true);
-	}
-	switch (mem.try_scratch(parent.allocator())) {
 	case .ok: fmt.println(false);
 	case .err: fmt.println(true);
 	}
@@ -242,8 +238,6 @@ zero_size :: proc() {
 // keeps them: a move into a new local carries the region along, a reassigned
 // provider is a fresh region, and a provider in a local record is that
 // record's to reset.
-Scratch_Env :: struct { scratch: mem.Scratch }
-
 provider_ends :: proc() {
 	arena := mem.Arena.init();
 	xs: [dynamic]int via arena.allocator() = {};
@@ -260,13 +254,13 @@ provider_ends :: proc() {
 	ys.append(3);
 	fmt.println(ys[0]);
 
-	env := Scratch_Env{mem.Scratch.init()};
+	holder := Holder{mem.Arena.init()};
 	{
-		zs: [dynamic]int via env.scratch.allocator() = {};
+		zs: [dynamic]int via holder.arena.allocator() = {};
 		zs.append(4);
 		fmt.println(zs[0]);
 	}
-	free_all(env.scratch.allocator());
+	free_all(holder.arena.allocator());
 }
 
 // Shrinking an array that is not the region's newest allocation keeps its
@@ -347,8 +341,6 @@ zero_provider :: proc() {
 	}
 	free_all(arena.allocator());
 	fmt.println(arena.allocator() != Allocator{});
-	scratch: mem.Scratch = {};
-	free_all(scratch.allocator());
 }
 
 // The zero allocator is the default provider, for an allocation as for a container.
@@ -421,7 +413,7 @@ main :: proc() {
 	wrapped_provider();
 	fallible_provider();
 	in_frame();
-	scratch_storage();
+	reserved_storage();
 	reusable_reset();
 	handle_survives_reset();
 	reset_through_wrapper();

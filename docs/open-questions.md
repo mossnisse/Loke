@@ -276,49 +276,6 @@ about the attribute are open:
   checking every write to the field. A program whose record holds both a queue
   it sends from and an arena's owners should decide it.
 
-## Open questions in `core:mem`
-
-### `Scratch` beside `Arena`
-
-[`core:mem`](standard-library.md#coremem) publishes two local region owners,
-and one is the other with a constructor left out. The package's own
-[doc comment](../core/mem/mem.loke) calls `Scratch` "an `Arena` without
-`from_buffer`"; [region.odin](../src/region.odin) makes the two types with one
-call each to `new_provider_type` and gives both the same members, adding only
-`from_buffer` to `Arena`, "two nominal types because design.md publishes two
-names"; and [loke_rt.h](../runtime/loke_rt.h) describes "the same control block
-under two names", opened by the one `loke_rt_v1_arena_open`
-([arena.c](../runtime/arena.c)). `mem.Arena.init()` is already a
-provider-backed region, so a caller gets nothing from `Scratch` that an `Arena`
-lacks. [design.md](design.md#allocators) offers the two as interchangeable
-("an explicit `mem.Scratch` or `mem.Arena` owner") and
-[comments.md](comments.md) does not say why there are two. Found by
-[the review of `core/mem`](source-reviews/core-mem.md#p3-scratch-is-arena-without-one-constructor).
-
-What the second name does carry is an intent, that the region is temporary, and
-one guarantee in a signature: a `mem.Scratch` is never laid over a caller's
-buffer. Open is whether that is worth a type:
-
-- **Keep both.** No code changes. comments.md gains the reason the language
-  publishes two names, and design.md and standard-library.md say what a reader
-  may conclude from `Scratch` that `Arena` does not tell them. The cost stays
-  what it is: a second type, `init`, `allocator`, and `try_scratch` in
-  `core:mem` and its `api.loki`, a second contributed type in `region.odin`,
-  and "`Arena` or `Scratch`" in every rule that names the region owners
-  (design.md [Allocators](design.md#allocators), the static-provider rule, the
-  thread rule, and the built-in names table; standard-library.md).
-- **Drop `Scratch`.** `mem.Scratch.init(..)` becomes `mem.Arena.init(..)`,
-  `mem.try_scratch(..)` becomes `mem.try_arena(..)`, and a `mem.Scratch` written
-  as a type becomes `mem.Arena`. It is a breaking change with a mechanical
-  upgrade note. `core:mem`, `region.odin`, and the rules above each lose the
-  second name, and the runtime does not change, since it has one control block
-  already. A program that wants the name for its own temporary regions would
-  declare it; `type_is_region_provider` follows a `distinct` wrapper, though
-  `distinct mem.Arena` as a region owner has not been tried.
-
-The header comment of `mem.loke` on why the region types are compiler-owned
-holds either way.
-
 ## Alias facts for the optimizer
 
 The emitter writes `nonnull` on pointer parameters and nothing else, and a

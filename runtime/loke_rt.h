@@ -117,9 +117,8 @@ void loke_rt_v1_provider_init_end(void);
 
 /* ------------------------------------------------------------- regions -- */
 
-/* design.md "Allocator regions and region provenance": a local region provider.
- * `mem.Arena` and `mem.Scratch` are the same control block under two names; what
- * differs is only which constructors the language publishes for each.
+/* design.md "Allocator regions and region provenance": a local region provider,
+ * `mem.Arena`.
  *
  * The control block is **address-stable**: a Loke `Arena` value is one pointer
  * to it, so moving the owner never moves the record, and `record.region` points

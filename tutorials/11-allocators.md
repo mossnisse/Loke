@@ -75,7 +75,7 @@ batch_sum :: proc(start: int, allocator: Allocator) -> int {
 }
 
 main :: proc() {
-	scratch := mem.Scratch.init();
+	scratch := mem.Arena.init();
 	foreach (batch in 0 ..< 3) {
 		fmt.println(batch_sum(batch * 10, scratch.allocator()));
 		free_all(scratch.allocator());
@@ -92,7 +92,7 @@ main :: proc() {
 The array in `batch_sum` is dropped before the call returns. The returned
 integer carries no storage dependency, so the caller can reset the region.
 `free_all` invalidates its allocations while leaving the region usable for
-another batch. The scratch owner itself is dropped when `main` ends.
+another batch. The arena itself is dropped when `main` ends.
 
 ## Reset only after dependent owners are gone
 

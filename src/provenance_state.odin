@@ -158,7 +158,7 @@ Prov_State :: struct {
 	self_reads:      ^Prov_Self_Reads,
 	// The body's parameters, in the positions a `Region_Set` numbers.
 	param_symbols:   []Symbol_Id,
-	// One bit per local `mem.Arena`/`mem.Scratch`.
+	// One bit per local `mem.Arena`.
 	provider_bits:    map[Symbol_Id]u64,
 	provider_symbols: [dynamic]Symbol_Id,
 	// Per local, one token per provider position its type fixes, and the tokens

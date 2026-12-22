@@ -15,7 +15,7 @@ ordinary :: proc(early: bool) -> int {
 dropped_outer :: proc() {
 	xs: [dynamic]int = {};
 	{
-		a := mem.Scratch.init();
+		a := mem.Arena.init();
 		ys: [dynamic]int via a.allocator() = {};
 		ys.append(7);
 		xs = move(ys);
@@ -27,7 +27,7 @@ dropped_outer :: proc() {
 last_use :: proc() -> int {
 	total := 0;
 	{
-		a := mem.Scratch.init();
+		a := mem.Arena.init();
 		p := box(0, a.allocator());
 		p^ = 9;
 		total = p^;

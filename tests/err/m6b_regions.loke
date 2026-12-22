@@ -102,7 +102,7 @@ main :: proc() {
 // dropped, just like an ordinary owner allocated in that parent region.
 surviving_child :: proc() {
 	parent := mem.Arena.init();
-	child := mem.Scratch.init(parent.allocator());
+	child := mem.Arena.init(parent.allocator());
 	free_all(parent.allocator());
 	drop(child);
 }

@@ -7,10 +7,6 @@ so it belongs at file scope, outside `when`, in a bundled package
 L0737
 @4:9
 the compiler supplies `default_allocator` in this package, and no `@(intrinsic)` declaration describes it
-L0737
-the compiler supplies `Scratch` in this package
-L0737
-the compiler supplies `try_scratch` in this package
 L0735
 @10:1
 `Allocator` is already described by an `@(intrinsic)` declaration

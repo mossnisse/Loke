@@ -1,6 +1,6 @@
 // A `core:mem` whose `@(intrinsic)` declarations write what only the compiler
-// may say: attributes beside visibility, a convention, generic parameters, or
-// a visibility the supplied name does not have.
+// may say: attributes beside visibility, a convention, a private field, a
+// visibility the supplied name does not have, or a struct for what is none.
 @(public)
 package mem;
 
@@ -8,16 +8,16 @@ package mem;
 Allocator :: ---;
 
 @(intrinsic)
-Allocator_Error :: ---;
+Allocator_Error :: struct {}
 
 @(intrinsic, test)
 default_allocator :: proc() -> Allocator ---;
 
-@(intrinsic)
+@(intrinsic, private)
 Failure_Policy :: enum { Panic, Trap }
 
 @(intrinsic)
-Arena :: struct($T: type) {}
+Arena :: struct { @(private) control: rawptr }
 
 impl Arena {
 	@(intrinsic)
@@ -31,18 +31,4 @@ impl Arena {
 }
 
 @(intrinsic)
-Scratch :: struct { @(private) control: rawptr }
-
-impl Scratch {
-	@(intrinsic)
-	init :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Scratch ---;
-
-	@(intrinsic)
-	allocator :: proc(self) -> Allocator ---;
-}
-
-@(intrinsic)
 try_arena :: proc "c" (parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Result(Arena, Allocator_Error) ---;
-
-@(intrinsic, private)
-try_scratch :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Result(Scratch, Allocator_Error) ---;

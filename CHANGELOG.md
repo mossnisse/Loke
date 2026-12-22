@@ -219,6 +219,13 @@ checklist.
   `x.append(x.view()[0], x.view()[1])`, is now `L0512`, as it already was with one such place
   or a spread: the values stay borrowed while the container is written. Upgrade by copying them
   out first, `x.append(x[0], x[1])` or a `clone()` into a local.
+- `mem.Scratch` and `mem.try_scratch` are gone. A `Scratch` was a
+  [`mem.Arena`](docs/standard-library.md#coremem) without `from_buffer`: the same region, with
+  the same members otherwise ([why](docs/comments.md#one-type-owns-a-local-region)). Each is
+  `L0335` now. Upgrade by renaming: `mem.Scratch.init(..)` is `mem.Arena.init(..)`,
+  `mem.try_scratch(..)` is `mem.try_arena(..)`, and the type `mem.Scratch` is `mem.Arena`. The
+  arguments and behavior are the same. A program that wants the old name can declare
+  `Scratch :: mem.Arena;`.
 
 ### Added
 

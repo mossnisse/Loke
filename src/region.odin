@@ -1,14 +1,10 @@
-// Local allocator regions: `mem.Arena` and `mem.Scratch`, and the lattice of
-// regions a value may name (`Region_Set`), which the provenance walk and solver share.
+// Local allocator regions: `mem.Arena`, and the lattice of regions a value may
+// name (`Region_Set`), which the provenance walk and solver share.
 //
 // design.md "Allocators": there is no ambient temporary allocator. Temporary
 // storage has a reset boundary and runtime identity, so code creates a
-// `mem.Scratch` or `mem.Arena` owner and passes its allocator explicitly.
-//
-// Both are the same thing: one pointer to an address-stable control block in
-// `runtime/arena.c`. Two nominal types because design.md publishes two names
-// with different constructors — an `Arena` may be laid over a caller's fixed
-// buffer, a `Scratch` is always provider-backed.
+// `mem.Arena` owner and passes its allocator explicitly. The value is one
+// pointer to an address-stable control block in `runtime/arena.c`.
 //
 // The region identity is the control block's address (design.md "Allocator regions
 // and region provenance"), so moving or copying a handle keeps it and the region
@@ -28,45 +24,48 @@ PROVIDER_CONTROL :: 0
 
 Provider_Op :: enum u8 {
 	None,
-	// `mem.Arena.init(parent, policy)` and `mem.Scratch.init(parent, policy)`.
+	// `mem.Arena.init(parent, policy)`.
 	Open,
 	// `mem.Arena.from_buffer(buffer, policy)`: storage and control block in the
 	// buffer.
 	Open_Fixed,
-	// `mem.try_arena(parent, policy)` and `mem.try_scratch(parent, policy)`.
+	// `mem.try_arena(parent, policy)`.
 	Try_Open,
 	// `arena.allocator()`: the handle. Its region is this provider's.
 	Handle,
 }
 
 // design.md "Allocators": what `core:mem` holds that the compiler has to recognise.
-// A package-level fallible constructor is synthesized here too, as package lookup
-// has no type to trigger contribution from.
+// The package-level fallible constructor is synthesized here too, as package
+// lookup has no type to trigger contribution from.
 contribute_provider_types :: proc(k: ^Checker, pkg: ^Package) {
 	c := k.c
-	arena, scratch := new_provider_type(c, "mem.Arena"), new_provider_type(c, "mem.Scratch")
+	arena := new_owned_record(c, "mem.Arena", INVALID_TYPE, {PROVIDER_CONTROL = {"control", TYPE_RAWPTR, false}}, {provider = true})
 	// design.md "Allocation failure": the policy a region's own failures follow. The
 	// members' values are the runtime's `LOKE_RT_ON_FAILURE_*`.
 	policy := synth_enum(c, "mem.Failure_Policy", {"Panic", "Trap"})
 	contribute_type(c, pkg, "Arena", arena)
-	contribute_type(c, pkg, "Scratch", scratch)
 	contribute_type(c, pkg, "Failure_Policy", policy)
-	contribute_symbol(c, pkg, provider_try_proc(k, arena, "try_arena", policy))
-	contribute_symbol(c, pkg, provider_try_proc(k, scratch, "try_scratch", policy))
-	// The buffer is written into, so it is `[]mut u8`. `mem.Scratch` is always
-	// provider-backed.
+	fallible := result_type(k, arena, TYPE_ALLOCATOR_ERROR)
+	contribute_symbol(c, pkg, provider_constructor(c, arena, "try_arena", .Try_Open, TYPE_ALLOCATOR, "parent", fallible, policy, default_allocator_arg(c)))
+
+	// The buffer is written into, so it is `[]mut u8`.
 	buffer := slice_of(c, TYPE_U8, mutable = true)
-	add_provider_members(c, arena, policy, provider_constructor(c, arena, "from_buffer", .Open_Fixed, buffer, "buffer", arena, policy))
-	add_provider_members(c, scratch, policy)
+	// The receiver is by value: the handle is derived from the control block's
+	// address, and reading a provider does not modify it.
+	handle := provider_member(c, arena, "allocator", .Handle, []Type_Id{arena}, TYPE_ALLOCATOR)
+	symbol_of(c, handle).has_receiver = true
+	// On the provider's own info, never an underlying one: design.md "Distinct
+	// types" says a `distinct` alias does not inherit the members.
+	add_members(c, arena, {
+		provider_constructor(c, arena, "from_buffer", .Open_Fixed, buffer, "buffer", arena, policy),
+		provider_constructor(c, arena, "init", .Open, TYPE_ALLOCATOR, "parent", arena, policy, default_allocator_arg(c)),
+		handle,
+	})
 }
 
-@(private = "file")
-new_provider_type :: proc(c: ^Compiler, name: string) -> Type_Id {
-	return new_owned_record(c, name, INVALID_TYPE, {PROVIDER_CONTROL = {"control", TYPE_RAWPTR, false}}, {provider = true})
-}
-
-// Whether this type is one of the two local region providers, through a
-// `distinct` wrapper too: the region lattice follows storage, not names.
+// Whether this type is the local region provider, through a `distinct` wrapper
+// too: the region lattice follows storage, not names.
 type_is_region_provider :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	info := underlying_info(c, id)
 	return info != nil && info.provider
@@ -109,24 +108,6 @@ provider_reach_walk :: proc(c: ^Compiler, type: Type_Id, visited: ^Type_Walk) ->
 	return false
 }
 
-// The provider's own info, never the underlying one: `add_members` installs on the
-// type as given, and design.md "Distinct types" says a `distinct` alias does not
-// inherit the members.
-@(private = "file")
-add_provider_members :: proc(c: ^Compiler, type, policy: Type_Id, extra := INVALID_SYMBOL) {
-	members := make([dynamic]Symbol_Id, 0, 3, c.semantic_allocator)
-	if extra != INVALID_SYMBOL {
-		append(&members, extra)
-	}
-	append(&members, provider_constructor(c, type, "init", .Open, TYPE_ALLOCATOR, "parent", type, policy, default_allocator_arg(c)))
-	// The receiver is by value: the handle is derived from the control block's
-	// address, and reading a provider does not modify it.
-	handle := provider_member(c, type, "allocator", .Handle, []Type_Id{type}, TYPE_ALLOCATOR)
-	symbol_of(c, handle).has_receiver = true
-	append(&members, handle)
-	add_members(c, type, members[:])
-}
-
 @(private = "file")
 provider_member :: proc(c: ^Compiler, owner: Type_Id, name: string, op: Provider_Op, params: []Type_Id, result: Type_Id) -> Symbol_Id {
 	modes := make([]Param_Mode, len(params), c.semantic_allocator)
@@ -159,13 +140,6 @@ provider_constructor :: proc(
 	return id
 }
 
-@(private = "file")
-provider_try_proc :: proc(k: ^Checker, owner: Type_Id, name: string, policy: Type_Id) -> Symbol_Id {
-	return provider_constructor(
-		k.c, owner, name, .Try_Open, TYPE_ALLOCATOR, "parent", result_type(k, owner, TYPE_ALLOCATOR_ERROR), policy, default_allocator_arg(k.c),
-	)
-}
-
 // Which provider operation this call resolved to, or `.None`.
 call_provider_op :: proc(c: ^Compiler, v: ^Expr_Call) -> Provider_Op {
 	sym := symbol_of(c, v.resolution.chosen_overload)
@@ -194,7 +168,7 @@ Region_Set :: struct {
 	below:   Param_Reads,
 	default: bool, // the default provider's region
 	unknown: bool,
-	locals:  u64,  // one bit per local `mem.Arena` or `mem.Scratch`
+	locals:  u64,  // one bit per local `mem.Arena`
 	crowded: bool, // more local providers than bits: may be any of them
 	// `unknown` stands for a parameter past `REGION_PARAM_LIMIT`.
 	crowded_params: bool,

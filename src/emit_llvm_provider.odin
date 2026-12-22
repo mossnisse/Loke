@@ -1,12 +1,12 @@
-// The contributed `mem.Arena` and `mem.Scratch` provider bodies.
+// The contributed `mem.Arena` provider bodies.
 //
 // Part of the textual LLVM backend; see compiler-architecture.md.
 package lokec
 
 import "core:fmt"
 
-// One contributed `mem.Arena`/`mem.Scratch` operation. The value is one pointer
-// to an address-stable control block.
+// One contributed `mem.Arena` operation. The value is one pointer to an
+// address-stable control block.
 @(private)
 emit_synth_provider_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	function := begin_function_emission(e)

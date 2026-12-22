@@ -1282,8 +1282,8 @@ other attribute there or on a parameter or the struct (`L0734`), since the
 compiler supplies whatever one would say. It must name one of those names, or a
 member the compiler supplies to one of those types, describe it as the kind of
 declaration it is, and describe it once (`L0735`). Every public name the
-compiler supplies to the package, and every member it supplies to `mem.Arena`
-and `mem.Scratch`, has an intrinsic declaration (`L0737`), so none is missing
+compiler supplies to the package, and every member it supplies to `mem.Arena`,
+has an intrinsic declaration (`L0737`), so none is missing
 from the package's documentation. A constant written `Name :: ---;` without the
 attribute is a syntax error (`L0262`).
 
@@ -1440,7 +1440,7 @@ be file-private. Paths below are relative to `src/`.
 | `global_effects.odin` | Whole-program global writes and reads, and the writes' copy-hook and thread-entry diagnostics; each body's settled summaries, and what one call takes in from them. |
 | `provenance_global_effects.odin` | What the walk records of global effects: a body's own static accesses, the procedure values it stores and calls, and, once the effects are settled, the accesses each call, hook, drop, and pooled join makes, and what a `parallel` block's parent does with them while its tasks run. |
 | `thread_summaries.odin` | The reach and allocator-use effects, from the globals each body reaches, and thread-exit drops, settled over the calls the write effects resolved. |
-| `region.odin` | `Arena`/`Scratch` semantic types, and the region lattice: `Region_Set`, what each parameter's region was read as, and how sets merge and substitute. |
+| `region.odin` | The `Arena` semantic type, and the region lattice: `Region_Set`, what each parameter's region was read as, and how sets merge and substitute. |
 
 ### LLVM and toolchain
 
@@ -1467,7 +1467,7 @@ be file-private. Paths below are relative to `src/`.
 | `emit_llvm_lifecycle.odin` | Value clones and drops, and the generated `try_clone` and `clone` members. |
 | `emit_llvm_containers.odin` | Container operation tables, construction, synthesized element/key bodies, and map access. |
 | `emit_llvm_sequence.odin` | The members a dynamic array and a `[]mut T` share: `sort`, `swap`, `split_at_mut`, `chunks_mut`, and `core:slice`'s typed-comparator sort. |
-| `emit_llvm_provider.odin` | The contributed `mem.Arena`/`mem.Scratch` bodies. |
+| `emit_llvm_provider.odin` | The contributed `mem.Arena` bodies. |
 | `emit_llvm_iteration.odin` | Built-in iteration, iterable adapters, and synthesized iterator bodies. |
 | `emit_llvm_atomics.odin`, `emit_llvm_simd.odin` | Atomic instruction/fallback lowering and LLVM vector lowering. |
 | `emit_llvm_box.odin` | Box allocation layout, construction, unboxing, and recursive drop/clone thunks. |

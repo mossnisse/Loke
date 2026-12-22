@@ -1,4 +1,4 @@
-/* Local allocator regions: `mem.Arena` and `mem.Scratch` (m6b-plan step 5).
+/* Local allocator regions: `mem.Arena` (m6b-plan step 5).
  *
  * design.md "Allocator regions and region provenance": "Allocator values have a
  * region identity in addition to their allocation procedures and failure
@@ -254,7 +254,7 @@ void loke_rt_v1_arena_drop(loke_rt_arena_v1 *arena) {
 	}
 }
 
-/* design.md "Allocators": the zero `Arena` or `Scratch` owns an empty region.
+/* design.md "Allocators": the zero `Arena` owns an empty region.
  * Allocating from it fails and resetting it does nothing, so its handle is one
  * shared record with a NULL state rather than nil, which would mean the default
  * provider. */

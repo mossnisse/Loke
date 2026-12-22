@@ -24,7 +24,7 @@ box_outlives_local_arena :: proc() {
 scratch_break :: proc() {
 	xs: [dynamic]int = {};
 	for (true) {
-		a := mem.Scratch.init();
+		a := mem.Arena.init();
 		ys: [dynamic]int via a.allocator() = {};
 		ys.append(1);
 		xs = move(ys);
@@ -35,7 +35,7 @@ scratch_break :: proc() {
 scratch_continue :: proc() {
 	xs: [dynamic]int = {};
 	for (i := 0; i < 1; i += 1) {
-		a := mem.Scratch.init();
+		a := mem.Arena.init();
 		ys: [dynamic]int via a.allocator() = {};
 		ys.append(1);
 		xs = move(ys);

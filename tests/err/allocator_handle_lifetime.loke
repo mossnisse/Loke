@@ -11,9 +11,9 @@ after_drop :: proc() {
 }
 
 after_overwrite :: proc() {
-	owner := mem.Scratch.init();
+	owner := mem.Arena.init();
 	allocator := owner.allocator();
-	owner = mem.Scratch.init();
+	owner = mem.Arena.init();
 	p := box(0, allocator);
 	p^ = 42;
 }
@@ -25,7 +25,7 @@ temporary_handle :: proc() {
 }
 
 temporary_parent :: proc() {
-	child := mem.Scratch.init(mem.Arena.init().allocator());
+	child := mem.Arena.init(mem.Arena.init().allocator());
 	p := box(0, child.allocator());
 	p^ = 42;
 }

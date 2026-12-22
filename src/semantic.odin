@@ -279,8 +279,8 @@ Type_Info :: struct {
 	// design.md "Compile-time reflection": forbids materializing this descriptor
 	// into runtime storage.
 	descriptor:    bool,
-	// `mem.Arena` or `mem.Scratch` (`src/region.odin`), read by the lifecycle
-	// classifier, the region lattice, and the drop path.
+	// `mem.Arena` (`src/region.odin`), read by the lifecycle classifier, the
+	// region lattice, and the drop path.
 	provider:      bool,
 	// Cached natural layout (`src/layout.odin`). `offsets` has one entry per
 	// struct field, in declaration order.

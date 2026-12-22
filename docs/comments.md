@@ -3691,6 +3691,19 @@ policy. Their `try_` counterparts return a failure value. Keeping that conventio
 across built-ins and libraries makes error handling visible in the name without
 forcing every allocation into a separate panic wrapper.
 
+### One type owns a local region
+
+`core:mem` had two region owners until 2026-12-22: `Arena`, and a `Scratch` that
+was an `Arena` without `from_buffer`. Both were one pointer to the same control
+block. The second name said that a region was temporary, which a variable's name
+says as well, and that it was never laid over a caller's buffer, which no caller
+needs to know: whoever constructs an arena picks its storage, and the borrow
+checker holds the buffer for as long as the arena lives. Against that it cost a
+second type, constructor, and fallible twin, "`Arena` or `Scratch`" in every
+rule about regions, and a choice between two types that behave alike. A
+procedure taking one could not be given the other. A program that wants the name
+declares `Scratch :: mem.Arena;`.
+
 ### A container keeps its `op`/`try_op` pair
 
 `append`/`try_append`, `reserve`/`try_reserve`, and the rest double a

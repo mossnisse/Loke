@@ -31,7 +31,7 @@ smooth :: proc(input: []Sample, scratch: Allocator) -> f64 {
 // A caller that owns the region: it may reset one it created without any
 // promise from anyone, because no caller can own anything inside it.
 run_batches :: proc(samples: []Sample) {
-	scratch := mem.Scratch.init();
+	scratch := mem.Arena.init();
 	// A range walks by one, so a strided walk is what the three-part `for` is
 	// still for. Neither form is the fallback: each says what it means.
 	for (start := 0; start < samples.len(); start += 4) {

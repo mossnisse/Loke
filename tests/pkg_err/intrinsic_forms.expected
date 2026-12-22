@@ -6,10 +6,13 @@ L0737
 the compiler supplies `Failure_Policy` in this package
 L0737
 @4:9
-the compiler supplies `try_arena` in this package
+the compiler supplies `default_allocator` in this package
 L0737
 @4:9
-the compiler supplies `try_scratch` in this package
+the compiler supplies `try_arena` in this package
+L0734
+@13:1
+with no declared type or `where` clause
 L0734
 @16:1
 with no declared type or `where` clause
@@ -28,12 +31,6 @@ is a procedure ending in `---`
 L0736
 @30:20
 an `@(intrinsic)` procedure writes each parameter's type
-L0736
-@41:20
-an `@(intrinsic)` procedure writes each parameter's type
 L0734
-@45:1
-with no declared type or `where` clause
-L0734
-@48:1
+@34:1
 with no declared type or `where` clause

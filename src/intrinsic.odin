@@ -250,7 +250,7 @@ description_of :: proc(pkg: ^Package, symbol_id: Symbol_Id) -> ^Intrinsic_Decl {
 }
 
 // Every public name the compiler contributes, and every member it contributes
-// to a region provider, is described, so none is missing from documentation.
+// to `mem.Arena`, is described, so none is missing from documentation.
 @(private = "file")
 report_undescribed_contributions :: proc(k: ^Checker, pkg: ^Package) {
 	c := k.c

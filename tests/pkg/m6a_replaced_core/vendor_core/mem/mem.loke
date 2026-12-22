@@ -17,10 +17,4 @@ impl Arena {
 	@(intrinsic) init :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Arena ---;
 	@(intrinsic) allocator :: proc(self) -> Allocator ---;
 }
-@(intrinsic) Scratch :: ---;
-impl Scratch {
-	@(intrinsic) init :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Scratch ---;
-	@(intrinsic) allocator :: proc(self) -> Allocator ---;
-}
 @(intrinsic) try_arena :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Result(Arena, Allocator_Error) ---;
-@(intrinsic) try_scratch :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Result(Scratch, Allocator_Error) ---;
