@@ -88,3 +88,12 @@ cleaning up `arena` would end the region backing `doc`, which is still live here
 L0536
 @257:33
 this value is backed by an allocator region created in this procedure, so it cannot be stored in `items` (storage the caller owns), which outlives that region
+L0511
+@271:2
+this write of `h` is not compatible with the mutable pointer of it that is still in use
+L0511
+@279:9
+this read of `h` is not compatible with the mutable pointer of it that is still in use
+L0511
+@287:2
+this write of `rows` is not compatible with the mutable pointer of it that is still in use

@@ -25,4 +25,15 @@ local_use :: proc() {
 	fmt.println(view[0]);
 }
 
+// Merged below the pointer returned, not in it: `keep[11]` never held `&local`.
+Dozen :: struct { items: [12]^int }
+
+returned_below :: proc(@(escape=stored) input: ^int, into: ^mut Dozen) -> ^Dozen {
+	local := 2;
+	keep: [12]^int = {input, input, input, input, input, input, input, input, input, input, input, input};
+	keep[9] = &local;
+	into^.items[0] = keep[11];
+	return into;
+}
+
 main :: proc() {}

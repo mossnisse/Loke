@@ -257,4 +257,35 @@ owner_past_the_parameter :: proc(items: []mut string) {
 	foreach (&mut item in items) { item = fmt.to_string(arena.allocator(), 42); }
 }
 
+// A borrow of the storage the traversal goes through, stored in it, makes the source
+// borrow itself, as the same store written without the binding does.
+Counted :: struct { items: [1]^int, count: int }
+Rows :: struct { items: [1]^int, data: [dynamic]int }
+seven: int = 7;
+
+borrows_the_source :: proc() {
+	h := Counted{items = {&seven}, count = 1};
+	p := &mut h;
+	foreach (&mut item in p^.items) { item = &p^.count; }
+	held := p^.items[0];
+	h.count = 5;
+	fmt.println(held^);
+}
+
+returns_the_source :: proc() -> Counted {
+	h := Counted{items = {&seven}, count = 1};
+	p := &mut h;
+	foreach (&mut item in p^.items) { item = &p^.count; }
+	return h;
+}
+
+frees_what_the_source_borrows :: proc() {
+	rows := Rows{items = {&seven}, data = {1, 2, 3}};
+	p := &mut rows;
+	foreach (&mut item in p^.items) { item = &p^.data[0]; }
+	held := p^.items[0];
+	rows.data = {};
+	fmt.println(held^);
+}
+
 main :: proc() {}

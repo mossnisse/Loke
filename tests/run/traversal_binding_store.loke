@@ -159,6 +159,32 @@ left_in_a_parameter :: proc(items: []mut string) {
 	foreach (&mut item in items) { item = strings.copy("c"); }
 }
 
+// A borrow of the source stored in it ends when the element is given another.
+Counted :: struct { items: [1]^int, count: int }
+seven: int = 7;
+
+borrows_the_source_for_a_while :: proc() -> int {
+	h := Counted{items = {&seven}, count = 1};
+	p := &mut h;
+	foreach (&mut item in p^.items) { item = &p^.count; }
+	seen := p^.items[0]^;
+	p^.items[0] = &seven;
+	h.count = 5;
+	return seen + h.count + h.items[0]^;
+}
+
+Slots :: struct { cells: []mut ^int, spare: ^int }
+fill :: proc(slots: ^mut Slots) { foreach (&mut cell in slots^.cells) { cell = slots^.spare; } }
+
+filled_by_a_call :: proc() -> int {
+	a := 1; b := 2; c := 3;
+	cells := [2]^int{&a, &b};
+	slots := Slots{cells[mut :], &c};
+	fill(&mut slots);
+	fill(&mut slots);
+	return cells[0]^ + cells[1]^;
+}
+
 main :: proc() {
 	fmt.println(store_into_a_dead_source());
 	fmt.println(read_what_was_stored());
@@ -177,4 +203,6 @@ main :: proc() {
 	left_in_a_parameter(items[mut :]);
 	fmt.println(items[0]);
 	drop(items);
+	fmt.println(borrows_the_source_for_a_while());
+	fmt.println(filled_by_a_call());
 }

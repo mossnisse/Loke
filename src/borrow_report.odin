@@ -222,12 +222,13 @@ check_escape :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		return
 	}
 	it := slots_loans(state, prov_join(graph, event.sources, event.into))
-	for _, index in next_live_loan(&it) {
+	for slot, index in next_live_loan(&it) {
 		loan := graph.loans[index]
 		root := graph.roots[int(loan.root)]
 		if root_outlives_body(root.kind) || root_names_source(graph, root) {
 			continue
 		}
+		state.diagnostic_precision |= state.precision[slot]
 		// As in `report_borrow_conflict`.
 		escaping := "this %s cannot be returned: %s ends when this procedure returns"
 		if state.diagnostic_precision != {} {

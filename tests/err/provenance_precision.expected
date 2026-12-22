@@ -6,3 +6,11 @@ L0513
 this slice may be used after `inner`, the local it borrows, has ended
 provenance precision limit: fixed arrays longer than 8 elements merge element borrows
 this conservative dependency may cause the rejection
+L0647
+@35:2
+this pointer may borrow `local`, which does not outlive `into`: storage the caller owns
+L0526
+@36:9
+this pointer may depend on `local`, which ends when this procedure returns
+provenance precision limit: fixed arrays longer than 8 elements merge element borrows
+this conservative dependency may cause the rejection

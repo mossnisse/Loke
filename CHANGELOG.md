@@ -54,6 +54,15 @@ checklist.
   `^mut Node` in an array, the first of them `r`, `h := first(c); r^.value = 1; h^.value = 2;`
   was accepted, and is `L0641`. Upgrade as for the entry above.
 
+- A borrow stored through a `foreach` loop's `&mut` binding is kept where it borrows the storage the
+  loop goes through a pointer or a view to reach
+  ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). With
+  `p := &mut h`, `foreach (&mut item in p^.items) { item = &p^.count; }` left `h.items` borrowing
+  nothing, so `return h;` handed back a dangling pointer, and `h` could be written, or what it owns
+  freed, while an item was in use. Each is `L0511`, as after `p^.items[0] = &p^.count;`. Upgrade by
+  ending the use of what was stored before its storage is used again, or by storing a borrow of
+  storage that outlives the source.
+
 - A file-scope `when` condition waits for three declarations it took for settled
   ([when statement](docs/design.md#when-statement)), each of which silently selected the other
   branch. With `when (true) { byte :: i64; }` in the package, `when (width() == 8)` selected its
@@ -436,6 +445,10 @@ checklist.
 
 ### Fixed
 
+- `L0526` for a borrow found below the pointer a procedure returns says the pointer "may depend on"
+  the local, and names the limit, where a
+  [provenance precision limit](docs/design.md#minimum-provenance-precision) merged it. It said the
+  pointer "cannot be returned", as if the dependency were certain.
 - A map's `reserve` and `try_reserve` make room beside the slots of removed entries, so the
   insertions they reserved for do not allocate ([Container
   insertion](docs/design.md#container-insertion)). After filling a map to its capacity and removing

@@ -1174,12 +1174,8 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 	}
 	#partial switch event.kind {
 	case .Def:
-		mem.zero_slice(state.merged)
 		loss := graph.prov_slots[event.slot].precision | path_precision(event.path) | event.precision
-		for source in event.sources {
-			loss |= state.precision[source]
-			bytes_or(state.merged, reach_row(state, reach, source))
-		}
+		loss |= merge_sources(state, reach, event.sources)
 		if event.loan != NO_LOAN {
 			// A creation site that runs again starts a new, valid instance.
 			loss |= path_precision(graph.loans[int(event.loan)].path)
@@ -1234,20 +1230,7 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 	case .Publish:
 		// Joins into every root the carrier may name.
 		settled := publish_place_settled(state, event, reach)
-		mem.zero_slice(state.merged)
-		state.merged_precision = path_precision(settled.path)
-		for source in event.sources {
-			state.merged_precision |= state.precision[source]
-			bytes_or(state.merged, reach_row(state, reach, source))
-		}
-		if event.strips {
-			for slot in event.into {
-				row := reach_row(state, reach, slot)
-				for &byte, index in state.merged {
-					byte &= ~row[index]
-				}
-			}
-		}
+		state.merged_precision = path_precision(settled.path) | merge_sources(state, reach, event.sources)
 		one := publish_one_loan(state, settled, reach, ended)
 		for slot in event.into {
 			loans := set_bits(reach_row(state, reach, slot), state.loans)
@@ -1258,6 +1241,20 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 			}
 		}
 	}
+}
+
+// Makes `state.merged` what the slots of `sources` hold, leaving out the slot
+// `except`, and returns the precision they lost.
+@(private)
+merge_sources :: proc(state: ^Prov_Solve, reach: []u8, sources: []int, except := -1) -> (loss: Precision_Loss) {
+	mem.zero_slice(state.merged)
+	for source in sources {
+		if source != except {
+			loss |= state.precision[source]
+			bytes_or(state.merged, reach_row(state, reach, source))
+		}
+	}
+	return
 }
 
 // design.md "Places and overlap": the one element of a view parameter that `carriers` all

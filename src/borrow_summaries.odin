@@ -177,17 +177,7 @@ copies_outlast_body :: proc(state: ^Prov_Solve, root: Root_Id) -> bool {
 @(private = "file")
 note_published_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]Noted_Move) {
 	graph := state.graph
-	mem.zero_slice(state.merged)
-	for source in event.sources {
-		bytes_or(state.merged, reach_row(state, state.reach, source))
-	}
-	if event.strips {
-		for slot in event.into {
-			for &byte, index in state.merged {
-				byte &= ~reach_row(state, state.reach, slot)[index]
-			}
-		}
-	}
+	merge_sources(state, state.reach, event.sources)
 	types, any := carried_types(graph.k.c, event.carried, graph.alloc)
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
@@ -205,12 +195,7 @@ note_inout_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]
 	if len(event.sources) == 0 || !slot_stores_in_inout(graph, event.slot) {
 		return
 	}
-	mem.zero_slice(state.merged)
-	for source in event.sources {
-		if source != event.slot {
-			bytes_or(state.merged, reach_row(state, state.reach, source))
-		}
-	}
+	merge_sources(state, state.reach, event.sources, except = event.slot)
 	types, any := carried_types(graph.k.c, slot_carrier_type(graph, event.slot), graph.alloc)
 	symbol := graph.prov_slots[event.slot].symbol
 	for root, at in graph.roots {

@@ -662,9 +662,8 @@ Keep these contracts:
   another load of its own expression copied into a temporary. A store through a `foreach` loop's `&mut` binding
   also lands in the element it names, whichever that is, joined into what each
   holds (`Prov_Traversal`, `prov_publish_traversal`): by path into a source that
-  is a named place, otherwise as a `Publish` through what the traversal holds,
-  which leaves out those loans so the source does not come to borrow itself
-  (`Prov_Event.strips`). A user's iterator says nothing of where it lends, so a store
+  is a named place, otherwise as a `Publish` through what the traversal holds. A
+  user's iterator says nothing of where it lends, so a store
   through its binding lands by type (`Prov_Traversal.lent`,
   `Prov_Event.lands_by_type`): in any slot of the source that could hold it, and in
   any such slot where the source's mutable carriers lead. What a call leaves of a `stored` argument publishes

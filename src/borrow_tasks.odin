@@ -252,11 +252,8 @@ check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot
 				continue
 			}
 		}
-		row := reach_row(state, state.reach, slot)
-		for index in 0 ..< state.loans {
-			if !bit_get(row, index) || state.ended[index] {
-				continue
-			}
+		it := slots_loans(state, {slot})
+		for _, index in next_live_loan(&it) {
 			if task, shared := task_loan_overlapping(state, held[:], graph.loans[index], &reached); shared {
 				report_join_retention(state, event, sym, waker, graph.loans[index], task)
 				reported[info.symbol] = true

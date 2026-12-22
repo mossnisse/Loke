@@ -446,10 +446,6 @@ Prov_Event :: struct {
 	// `Publish`: part of an assignment that only reorders its targets' values
 	// (`prov_assign_permutes`).
 	permutes:      bool,
-	// `Publish`: `into` hold the source's own loans, as a traversal's do, which what
-	// is stored holds only for having been read through them: the source does not
-	// come to borrow itself (`prov_publish_traversal`).
-	strips:        bool,
 	// `Publish`: of a store through a user's iterator's binding, which says nothing
 	// of where it lands, so it lands only in slots that could hold `carried`
 	// (`Prov_Traversal.lent`).

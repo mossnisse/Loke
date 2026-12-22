@@ -949,7 +949,7 @@ prov_publish_traversal :: proc(
 		return
 	}
 	publish := Prov_Event{
-		kind = .Publish, span = span, sources = stored[:], into = traversal.into, strips = true, carried = type, lands_by_type = traversal.lent,
+		kind = .Publish, span = span, sources = stored[:], into = traversal.into, carried = type, lands_by_type = traversal.lent,
 		replaces_read = replaces_read,
 	}
 	if traversal.known {
