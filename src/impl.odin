@@ -625,7 +625,7 @@ member_named :: proc(c: ^Compiler, members: []Symbol_Id, name: Identifier_Id) ->
 // names it goes by in each scope say which blocks are its own.
 hoist_local_lifecycle_hooks :: proc(k: ^Checker, d: ^Decl) {
 	record := decl_record(d)
-	if d.kind != .Const || record == nil || record.kind != .Struct || len(d.symbols) != 1 || k.body.following == nil {
+	if record == nil || record.kind != .Struct || len(d.symbols) != 1 || k.body.following == nil {
 		return
 	}
 	sym := symbol_of(k.c, d.symbols[0])

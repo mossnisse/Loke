@@ -128,7 +128,6 @@ Return_Uses :: enum u8 {
 	Once_Or_Key,
 }
 
-// `a.b`, and the implicit-selector primary `.Member` when `operand` is nil.
 // A package a file may depend on without importing it (`File.implied`).
 Implied_Dependency :: enum u8 {
 	Thread, // a `parallel` block's
@@ -140,6 +139,7 @@ IMPLIED_PACKAGES := [Implied_Dependency]string {
 	.Slice  = STD_SLICE,
 }
 
+// `a.b`, and the implicit-selector primary `.Member` when `operand` is nil.
 Expr_Selector :: struct {
 	using base: Expr_Base,
 	operand:    Expr,
@@ -1046,7 +1046,7 @@ Stmt_For :: struct {
 	condition_only: bool, // the `for (cond)` header
 }
 
-// A `foreach` binding `$`? `&`? name, or a parenthesised group of them
+// A `foreach` binding, `$name`, `&mut name`, or a parenthesised group of them
 // (design.md "Element bindings"). A group has an empty `name.text` but a span.
 Foreach_Binding :: struct {
 	name:      Name,
@@ -1346,10 +1346,7 @@ decl_proc_literal :: proc(d: ^Decl) -> ^Expr_Proc {
 
 // The record of `Name :: struct {...}` or `union {...}`, or nil.
 decl_record :: proc(d: ^Decl) -> ^Type_Record {
-	if len(d.values) != 1 {
-		return nil
-	}
-	record, _ := d.values[0].(^Type_Record)
+	record, _ := decl_value(d).(^Type_Record)
 	return record
 }
 

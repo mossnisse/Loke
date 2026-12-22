@@ -494,6 +494,7 @@ checklist.
   asks for, and for a program no longer checks it a second time first. It answered nothing for 14
   seconds in a program of 130,000 lines. It also stops analyzing a program once its last document
   is closed.
+- `-dump-ast` writes a `switch` as `(switch ...)`, without the word `value`, which every one had.
 
 ### Fixed
 

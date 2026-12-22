@@ -13,7 +13,7 @@ Color :: enum u8 { Red, Green = 3 }
 
 Value :: union { count: int, label: string }
 
-Sequence :: interface($Self: type) {
+Sequence :: interface($Self: type) where Named(Self) {
 	(s: inout Self) s[0] -> inout Item;
 	slot next: proc(self: Self) -> Item;
 }

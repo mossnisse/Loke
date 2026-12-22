@@ -423,7 +423,7 @@ declared_written_hooks :: proc(k: ^Checker, info: ^Type_Info) -> Written_Hooks {
 // not count, so a generic record has one answer for all of its instances.
 check_copy_decision :: proc(k: ^Checker, d: ^Decl) {
 	record := decl_record(d)
-	if d.kind != .Const || record == nil || record.kind != .Struct || len(d.symbols) != 1 || decl_is_intrinsic(d) {
+	if record == nil || record.kind != .Struct || len(d.symbols) != 1 || decl_is_intrinsic(d) {
 		return
 	}
 	symbol_id := d.symbols[0]

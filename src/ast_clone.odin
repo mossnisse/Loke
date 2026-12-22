@@ -1,8 +1,9 @@
 // Deep syntax cloning. Type annotations live on the AST nodes
 // (compiler-architecture.md "One annotated AST"), so checking the same syntax
-// twice — a generic instance, a static `foreach` copy — needs a fresh copy. A clone keeps spans and written syntax and drops what the
-// checker fills in, except `Item_Impl.kind`, which a generic record's instance
-// reads from its template. Clones live in the semantic arena.
+// twice — a generic instance, a static `foreach` copy — needs a fresh copy. A
+// clone keeps spans and written syntax and drops what the checker fills in,
+// except `Item_Impl.kind`, which a generic record's instance reads from its
+// template. Clones live in the semantic arena.
 package lokec
 
 // What a clone rewrites as it copies, each nil for a plain clone.
@@ -364,6 +365,10 @@ clone_expr_with :: proc(c: ^Cloner, e: Expr) -> Expr {
 		return n
 
 	case ^Expr_Move:
+		if v.implicit {
+			// Written as the name alone, which its own check may transfer again.
+			return clone_expr_with(c, v.value)
+		}
 		n := new_clone(c, v)
 		n.value = clone_expr_with(c, v.value)
 		return n
@@ -456,7 +461,7 @@ clone_expr_with :: proc(c: ^Cloner, e: Expr) -> Expr {
 		if c.substitution != nil {
 			// The argument was already viewed where it was written.
 			if written, found := c.substitution[name_identifier(c.compiler, v.name)]; found {
-				return clone_expr(c.compiler, written, {capture = c.capture})
+				return clone_expr(c.compiler, written)
 			}
 		}
 		n := new_clone(c, v)
@@ -666,8 +671,8 @@ clone_impl_with :: proc(c: ^Cloner, v: ^Item_Impl) -> ^Item_Impl {
 	return n
 }
 
-// An impl's member: a declaration, a delegate, an error item, or a nested impl
-// (grammar.md "Source files").
+// An impl's member: a declaration, a delegate, or an error item (grammar.md
+// "Source files").
 @(private = "file")
 clone_item_with :: proc(c: ^Cloner, item: Item) -> Item {
 	switch v in item {
@@ -677,15 +682,12 @@ clone_item_with :: proc(c: ^Cloner, item: Item) -> Item {
 	case ^Item_Error:
 		return new_node_clone(c, v)
 
-	case ^Item_Impl:
-		return clone_impl_with(c, v)
-
 	case ^Item_Delegate:
 		n := new_node_clone(c, v)
 		n.symbols = v.symbols
 		return n
 
-	case ^Item_Import, ^Item_Foreign_Import, ^Item_Foreign_Block, ^Item_When, ^Item_Block, ^Item_Static_Assert:
+	case ^Item_Import, ^Item_Foreign_Import, ^Item_Foreign_Block, ^Item_Impl, ^Item_When, ^Item_Block, ^Item_Static_Assert:
 		unreachable()
 	}
 	return nil

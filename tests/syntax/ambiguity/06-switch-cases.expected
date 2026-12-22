@@ -2,46 +2,46 @@
   (const names=["main"]
     (proc (proc-type)
       (block
-        (switch value
+        (switch
           (subject (ident "x"))
           (case (int "1")
           )
         )
-        (switch value
+        (switch
           (subject (binary In (ident "x") (ident "set")))
           (case (ident "true")
           )
         )
-        (switch value
+        (switch
           (call (ident "init"))
           (subject (ident "figure"))
           (case (ident "int")
           )
         )
-        (switch value
+        (switch
           (call (ident "init"))
           (subject (ident "x"))
           (case (int "1")
           )
         )
-        (switch value
+        (switch
           (subject (ident "figure"))
           (case (call (ident "g") (ident "n")) (index (ident "xs") (int "0")) (postfix Caret (ident "p"))
           )
         )
-        (switch value
+        (switch
           (subject (ident "shape"))
           (case (call (selector _ "circle") (ident "r")) (call (selector _ "square") (unary Amp mut (ident "s")))
           )
         )
-        (switch value
+        (switch
           (subject (ident "shape"))
           (case (selector _ "empty")
           )
           (case (call (poly "variant") (unary Amp mut (ident "s")))
           )
         )
-        (switch value
+        (switch
           (subject (ident "shape"))
           (case (poly "variant")
           )

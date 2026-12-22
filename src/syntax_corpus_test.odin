@@ -51,6 +51,7 @@ syntax_corpus_parses :: proc(t: ^testing.T) {
 		dump := ast_dump(&p.f)
 		defer delete(dump)
 		testing.expectf(t, len(dump) > 0, "%s: the dump did not complete", path)
+		expect_clone_dumps_alike(t, &p, dump, path)
 	}
 }
 
@@ -77,6 +78,7 @@ ambiguity_goldens :: proc(t: ^testing.T) {
 		defer delete(dump)
 		want, _ := strings.replace_all(string(expected), "\r\n", "\n", context.temp_allocator)
 		testing.expectf(t, dump == want, "%s: dump changed:\n%s", path, dump)
+		expect_clone_dumps_alike(t, &p, dump, path)
 	}
 }
 
@@ -167,6 +169,24 @@ mutation_fuzzing :: proc(t: ^testing.T) {
 			testing.expectf(t, len(dump) > 0, "seed %d, %s: the dump did not complete", seed, path)
 		}
 	}
+}
+
+// A clone is the syntax its original was written as, so it dumps as `dump`, the
+// original's. `ast_clone_classifies_every_node_field` says which fields a clone
+// copies; this sees one the dump prints left out. The clones replace the items.
+@(private = "file")
+expect_clone_dumps_alike :: proc(t: ^testing.T, p: ^Checked, dump: string, path: string) {
+	for &item in p.f.items {
+		#partial switch v in item {
+		case ^Decl:
+			item = clone_decl(&p.c, v)
+		case ^Item_Impl:
+			item = clone_impl(&p.c, v)
+		}
+	}
+	cloned := ast_dump(&p.f)
+	defer delete(cloned)
+	testing.expectf(t, cloned == dump, "%s: a clone dumps differently:\n%s", path, cloned)
 }
 
 @(private = "file")

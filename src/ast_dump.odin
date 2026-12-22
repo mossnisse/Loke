@@ -339,9 +339,9 @@ dump_stmt :: proc(b: ^strings.Builder, stmt: Stmt, depth: int) {
 		dump_close(b, depth)
 
 	case ^Stmt_Switch:
-		// Always a value switch: the pattern kind and a case's bindings are the
-		// checker's, and every dump is of a tree straight from `parse`.
-		dump_head(b, "(switch value", node.attributes, depth)
+		// Its kind and its cases' bindings are the checker's, and every dump is of a
+		// tree straight from `parse`.
+		dump_head(b, "(switch", node.attributes, depth)
 		fmt.sbprintln(b)
 		if node.init != nil {
 			dump_stmt(b, node.init, depth + 1)
