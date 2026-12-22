@@ -60,25 +60,31 @@ main :: proc() {
 
 	s: Server
 	init_server(&s, write_output, nil)
+	s.poll, s.poll_data = proc(s: ^Server) -> bool { return handle_arrived(s, (^Inbox)(s.poll_data), 0) }, &inbox
 	for {
 		timeout := time.Duration(-1)
 		if has_pending_work(&s) { timeout = max(DEBOUNCE - time.tick_since(s.last_edit), 0) }
-		bodies, closed := take(&inbox, timeout)
-		handle_messages(&s, bodies[:])
-		for body in bodies { delete(body) }
-		delete(bodies)
+		_ = handle_arrived(&s, &inbox, timeout)
 		if s.exited { break }
-		// The client went away without `exit`.
-		if closed {
-			s.exit_code = s.phase == .Shutdown ? 0 : 1
-			break
-		}
 		if has_pending_work(&s) && time.tick_since(s.last_edit) >= DEBOUNCE {
 			run_pending_work(&s)
 		}
 		free_all(context.temp_allocator)
 	}
 	os.exit(s.exit_code)
+}
+
+// Waits for messages up to `timeout`, as `take` does, and handles them; false
+// when none came. The end of the input ends the server.
+@(private = "file")
+handle_arrived :: proc(s: ^Server, inbox: ^Inbox, timeout: time.Duration) -> bool {
+	bodies, closed := take(inbox, timeout)
+	defer delete(bodies)
+	handle_messages(s, bodies[:])
+	for body in bodies { delete(body) }
+	// The client went away without `exit`.
+	if closed && !s.exited { s.exited, s.exit_code = true, s.phase == .Shutdown ? 0 : 1 }
+	return closed || len(bodies) > 0
 }
 
 // Waits for messages up to `timeout`, forever when it is negative, and takes

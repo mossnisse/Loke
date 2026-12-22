@@ -379,7 +379,8 @@ Implementation order:
    source. Measure cold startup, warm edit latency, and memory on a representative
    multi-package workspace before calling the cache an improvement.
    `bench/workspace` is that workspace, and `perf.ps1` measures the language
-   server on it. There, provenance analysis is most of an incremental check,
+   server on it. There, provenance analysis is most of an incremental check
+   (the language server answers before it and runs it afterwards),
    and checkpoint images, each a copy of the whole semantic arena so far, cost
    more memory than the program's own state. Reusing provenance results for
    unchanged packages, and sharing unchanged image bytes, come next.

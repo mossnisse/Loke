@@ -61,7 +61,6 @@ same_binding :: proc(session: ^lokec.Compilation_Session, handle: lokec.Symbol_H
 Found_Location :: struct { key, path: string, lo: u32, range: Range }
 
 // Whether the location, by path key and offset, is new to `seen`, which marks it.
-@(private = "file")
 first_sighting :: proc(seen: ^map[string]bool, key: string, lo: u32) -> bool {
 	identity := fmt.tprintf("%s\x00%d", key, lo)
 	if seen[identity] { return false }

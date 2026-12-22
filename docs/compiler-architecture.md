@@ -1857,7 +1857,8 @@ session arenas, and optional package checkpoints. CLI presentation stays in
 | `init_session(&s, config)` | Initialize a zeroed session; copy configuration strings/arrays. Defaults to `DEFAULT_COMPILATION_CONFIG`. Invalid configuration returns false with diagnostics; a live session cannot be reinitialized. |
 | `check_session(&s, input)` | Replace the compilation, reload inputs, check, validate entry/exports, and finalize. Return false with diagnostics on errors. The input path is copied. |
 | `check_session(&s, input, documentation = true)` | Check for `-doc` and `-api`, without executable-entry validation or emission finalization. Cannot emit. |
-| `check_session_incremental(&s, input, documentation = false)` | Reuse an eligible dependency prefix; otherwise perform a full check. Documentation checks reuse their own checkpoints. See [Incremental checking](#incremental-checking). |
+| `check_session_incremental(&s, input, documentation = false, defer_analysis = false)` | Reuse an eligible dependency prefix; otherwise perform a full check. Documentation checks reuse their own checkpoints. See [Incremental checking](#incremental-checking). With `defer_analysis`, stop once every body is checked, leaving the rest to `analyze_session`. |
+| `analyze_session(&s, poll, poll_data)` | Finish a check that deferred its whole-program analysis: provenance, providers, entry/exports, finalization. The snapshot stays valid and gains the new diagnostics. `poll` runs between bodies and may query the snapshot; returning true abandons the analysis, and the program must be checked again. |
 | `session_check_stats(&s)` | Rechecked/reused package IDs and semantic/checkpoint byte counts. ID slices expire on the next check or destruction. |
 | `invalidate_session(&s)` | Expire the result after external changes. Repeated calls are safe; false only for an uninitialized/destroyed session. |
 | `emit_session_ir(&s)` | Return module text and a success flag; no files or tools. Requires a successful finalized check. Each module remains allocated until the next check or destruction. |
@@ -2057,29 +2058,42 @@ interrupted: its result is discarded if an edit arrives first. `shutdown` drops
 pending work; `exit` and the end of input stop the process.
 
 Each root is one `lokec` input with its own `Compilation_Session` and the same
-fixed configuration. Every open document is an overlay in every session. An edit
-marks every root dirty because any root may import the edited file. A change
+fixed configuration. Every open document is an overlay in every session, applied
+by `apply_overlays` when the root is checked, since an overlay expires the
+session's snapshot. An edit marks every root dirty because any root may import
+the edited file. Opening or closing a document whose text is what a root last
+read leaves that root as it was (`mark_reread`). A change
 that leaves the text as it was changes only the version its diagnostics are
 published with, so no root checks again and no waiting request becomes stale. A
 document's own root is its directory, or the file when two or more sibling files
 declare `main`. `refresh_roots` assigns a document to another root whose last
-check loaded its file, provided that root is some other open document's own
-root, so closing an application returns its imported packages to their own
+check loaded its file, provided that root is a project root, which the client
+named in `roots`, or some other open document's own root, so closing an application returns its imported packages to their own
 roots. If several roots qualify, it picks the outermost: the one whose own
 package no other candidate loads. Otherwise the document gets its own root.
 `declares_entry` runs the compiler's lexer and looks for `main :` outside
 brackets, once per document revision; each refresh counts open entries by
 directory. Assignment runs again after every check, so it does not depend on the
-order documents were opened. Roots that no open document uses are destroyed.
-`check_root` uses `check_session_incremental`, rechecking once in documentation
-mode when the root package is not `main`, so a root reuses the packages before
+order documents were opened, and waits for the first check of a project root,
+which shows what it loads. Roots that no open document uses are destroyed,
+project roots excepted. `check_root` uses `check_session_incremental`, in
+documentation mode when the root package is not `main`, so a root reuses the packages before
 the first one an edit reached. A root no edit reached reruns only its last
 package. It records the paths of loaded sources and copies snapshot diagnostics
 into the root's result arena with client positions. Diagnostics with no source
 location are shown on that root's open documents.
 
+`check_root` defers the whole-program analyses, which take most of a check: on a
+program of 130,000 lines, 9 of 11 seconds (2026-12-22), so an edit there is
+answered in 3 to 5 seconds instead of 13. When nothing else is left to do,
+`analyze_root` runs them. Between bodies it handles arrived messages through
+`Server.poll` and answers requests from the snapshot `check_root` left; an edit
+to the root, or a request that needs another root checked, abandons the
+analysis. The compiler's allocators are current while
+it runs, so the callback restores the server's context first.
+
 Diagnostics are published only after every root has been checked since the last
-edit. A file's list is the deduplicated union across roots, because an imported
+edit, and again after each analysis. A file's list is the deduplicated union across roots, because an imported
 package is checked by each importer. Notes are part of a diagnostic's identity:
 two programs can report one error with different declarations behind it, and the
 client gets both. The server records what it sent for each file and sends only
@@ -2088,7 +2102,8 @@ document keeps the client's URI spelling and receives its version.
 
 Position requests wait in `pending` until `refresh_roots` has run and their
 document's root is clean, so the root's snapshot was taken from the document's
-current text; references and rename also wait for every other root.
+current text; references, workspace symbols, and rename also wait for every
+other root, and rename and `loke.documentation` for the analyses.
 `run_pending_work` answers them before anything else and checks a requested root
 before other dirty roots. Each document records the server's edit `revision`; a
 request whose document changed or closed while it waited is answered

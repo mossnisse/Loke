@@ -6,6 +6,7 @@ package lsp
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
@@ -45,7 +46,13 @@ Server :: struct {
 	symbol_kinds: bit_set[0 ..< 64], // `SymbolKind` values the client shows
 	completion_kinds: bit_set[0 ..< 64], // `CompletionItemKind` values it shows
 	markdown_completion, label_offsets, prepare_rename: bool,
+	// Handles the messages that have arrived, without waiting, and returns whether
+	// there were any; called between bodies while `analyzing` is analyzed.
+	poll:         proc(s: ^Server) -> bool,
+	poll_data:    rawptr,
+	analyzing:    ^Root,
 	config:       lokec.Compilation_Config,
+	project_roots: []string, // absolute paths, in `config_arena`
 	config_arena: virtual.Arena,
 	documents:    map[string]^Document, // by path key
 	roots:        map[string]^Root,     // by path key
@@ -187,6 +194,8 @@ handle_request :: proc(s: ^Server, id: json.Value, method: string, params: json.
 		queue_request(s, id, .Prepare_Rename, params)
 	case method == "textDocument/rename":
 		queue_request(s, id, .Rename, params)
+	case method == "workspace/symbol":
+		queue_workspace_symbol(s, id, params)
 	case method == "textDocument/formatting":
 		format_document(s, id, params)
 	case method == "workspace/executeCommand":
@@ -221,7 +230,7 @@ handle_notification :: proc(s: ^Server, method: string, params: json.Value) {
 		// Disk changed under the sessions: new or deleted files, manifests,
 		// imports. Every root rebuilds (compiler-architecture.md
 		// "Invalidation rules").
-		for _, root in s.roots { lokec.invalidate_session(&root.session) }
+		for _, root in s.roots { root.dirty = true }
 		documents_changed(s, rescan = true)
 	}
 }
@@ -273,7 +282,7 @@ initialize :: proc(s: ^Server, id: json.Value, params: json.Value) {
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(
-		&b, `{{"capabilities":{{"positionEncoding":"%s","textDocumentSync":{{"openClose":true,"change":%d,"save":{{"includeText":false}}}},"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":["."]}},"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"referencesProvider":true,"renameProvider":%s,"documentFormattingProvider":true,"executeCommandProvider":{{"commands":["%s"]}}}},"serverInfo":{{"name":"%s","version":"%s"}}}}`,
+		&b, `{{"capabilities":{{"positionEncoding":"%s","textDocumentSync":{{"openClose":true,"change":%d,"save":{{"includeText":false}}}},"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":["."]}},"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"referencesProvider":true,"workspaceSymbolProvider":true,"renameProvider":%s,"documentFormattingProvider":true,"executeCommandProvider":{{"commands":["%s"]}}}},"serverInfo":{{"name":"%s","version":"%s"}}}}`,
 		s.utf8_positions ? "utf-8" : "utf-16", SYNC_FULL, s.prepare_rename ? `{"prepareProvider":true}` : "true", DOCUMENTATION_COMMAND, SERVER_NAME, lokec.VERSION_WITH_REVISION,
 	)
 	send_result(s, id, strings.to_string(b))
@@ -289,8 +298,8 @@ lists :: proc(list: json.Array, wanted: string) -> bool {
 }
 
 // `initializationOptions` carry what `lokec` takes as `-collection` and
-// `-define`; a relative collection path is relative to the first workspace
-// folder. The configuration is fixed for the server's lifetime, as for a session.
+// `-define`, and `roots`, inputs checked whether or not a document of theirs is
+// open; a relative path is relative to the first workspace folder. The configuration is fixed for the server's lifetime, as for a session.
 @(private = "file")
 configure :: proc(s: ^Server, options: json.Value, folder: string) {
 	allocator := virtual.arena_allocator(&s.config_arena)
@@ -309,6 +318,15 @@ configure :: proc(s: ^Server, options: json.Value, folder: string) {
 		append(&collections, strings.clone(text, allocator))
 	}
 	s.config.defines, s.config.collections = defines[:], collections[:]
+	roots := make([dynamic]string, allocator)
+	for entry in member_array(options, "roots") {
+		text, ok := entry.(json.String)
+		if !ok || text == "" { continue }
+		path := text if filepath.is_abs(text) || folder == "" else lokec.join_path({folder, text}, context.temp_allocator)
+		append(&roots, strings.clone(lokec.canonical_dir(path), allocator))
+	}
+	s.project_roots = roots[:]
+	s.layout_dirty = len(roots) > 0
 }
 
 @(private = "file")
@@ -339,7 +357,9 @@ did_open :: proc(s: ^Server, params: json.Value) {
 	s.revision += 1
 	doc.revision = s.revision
 	s.documents[doc.key] = doc
-	for _, root in s.roots { lokec.set_session_overlay(&root.session, doc.path, doc.text) }
+	mark_reread(s, doc.path, doc.text)
+	// The client knows the file by this URI and version from now on.
+	s.publish_due = true
 	documents_changed(s, rescan = true)
 }
 
@@ -378,7 +398,8 @@ did_change :: proc(s: ^Server, params: json.Value) {
 	replace_text(doc, current)
 	s.revision += 1
 	doc.revision = s.revision
-	for _, root in s.roots { lokec.set_session_overlay(&root.session, doc.path, doc.text) }
+	// Any edit can change any root's program, so every root checks again.
+	for _, root in s.roots { root.dirty = true }
 	documents_changed(s, rescan = false)
 }
 
@@ -386,8 +407,9 @@ did_change :: proc(s: ^Server, params: json.Value) {
 did_close :: proc(s: ^Server, params: json.Value) {
 	doc := find_document(s, member(params, "textDocument"))
 	if doc == nil { return }
-	for _, root in s.roots { lokec.remove_session_overlay(&root.session, doc.path) }
 	delete_key(&s.documents, doc.key)
+	disk, err := os.read_entire_file(doc.path, context.temp_allocator)
+	mark_reread(s, doc.path, string(disk), exists = err == nil)
 	destroy_document(doc)
 	documents_changed(s, rescan = true)
 }
@@ -401,12 +423,23 @@ did_save :: proc(s: ^Server, params: json.Value) {
 	s.layout_dirty = true
 }
 
-// Any edit can change any root's program, so every root checks again.
+// `path` now reads as `text`, as when a document opens or closes. A root whose
+// last check read the same, or that did not load the file and would find it on
+// disk as it is, keeps its results; any other checks again.
+@(private = "file")
+mark_reread :: proc(s: ^Server, path, text: string, exists := true) {
+	disk, err := os.read_entire_file(path, context.temp_allocator)
+	on_disk := exists && err == nil && string(disk) == text
+	for _, root in s.roots {
+		read, loaded := root_text(root, path)
+		root.dirty ||= loaded ? !exists || read != text : !on_disk
+	}
+}
+
 @(private = "file")
 documents_changed :: proc(s: ^Server, rescan: bool) {
 	s.last_edit = time.tick_now()
 	s.layout_dirty = true
-	for _, root in s.roots { root.dirty = true }
 	if rescan { clear_directory_scans(s) }
 }
 

@@ -324,6 +324,10 @@ Compiler :: struct {
 	// Set by `finish_program_analysis` once every body is checked and the
 	// whole-program provenance and provider analyses have run.
 	program_analyzed: bool,
+	// Asked between bodies while the program is analyzed: true abandons the
+	// analysis (`analyze_session`).
+	analysis_poll: proc(data: rawptr) -> bool,
+	analysis_poll_data: rawptr,
 	// Allocating binding and assignment copies of the body being analysed,
 	// reported once last-use transfer has settled which stay copies.
 	held_copy_reports: [dynamic]Held_Copy_Report,

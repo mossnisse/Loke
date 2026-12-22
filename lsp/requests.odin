@@ -20,7 +20,7 @@ HOVER_LINES :: 24
 
 Request_Kind :: enum {
 	Hover, Definition, Document_Symbol, Completion, Signature_Help,
-	References, Prepare_Rename, Rename, Documentation,
+	References, Prepare_Rename, Rename, Documentation, Workspace_Symbol,
 }
 
 Pending_Request :: struct {
@@ -30,14 +30,21 @@ Pending_Request :: struct {
 	revision: int,        // the document's text when the request arrived
 	position: Position,
 	include_declaration: bool,   // for references
-	new_name: string,            // for rename; owned
+	new_name: string,            // for rename, or the query for a workspace symbol; owned
 }
 
 // Requests that read every program the server checks, not only the
 // document's own.
 @(private = "file")
 reads_every_root :: proc(kind: Request_Kind) -> bool {
-	return kind == .References || kind == .Rename
+	return kind == .References || kind == .Rename || kind == .Workspace_Symbol
+}
+
+// Requests that ask whether the program is without errors, or show what the
+// whole-program analyses inferred, and so wait for them.
+@(private = "file")
+reads_analysis :: proc(kind: Request_Kind) -> bool {
+	return kind == .Prepare_Rename || kind == .Rename || kind == .Documentation
 }
 
 queue_request :: proc(s: ^Server, id: json.Value, kind: Request_Kind, params: json.Value) {
@@ -56,6 +63,14 @@ queue_document_request :: proc(s: ^Server, id: json.Value, kind: Request_Kind, d
 	if kind != .Document_Symbol && kind != .Documentation { request.position = json_position(member(params, "position")) }
 	request.include_declaration = member_bool(member(params, "context"), "includeDeclaration")
 	if name, named := member_string(params, "newName"); named { request.new_name = strings.clone(name) }
+	append(&s.pending, request)
+}
+
+// `workspace/symbol` names no document.
+queue_workspace_symbol :: proc(s: ^Server, id: json.Value, params: json.Value) {
+	query, _ := member_string(params, "query")
+	request := Pending_Request{id = id, kind = .Workspace_Symbol, new_name = strings.clone(query)}
+	if text, is_text := id.(json.String); is_text { request.id = json.String(strings.clone(text)) }
 	append(&s.pending, request)
 }
 
@@ -105,9 +120,12 @@ answer_requests :: proc(s: ^Server) {
 	for request in s.pending {
 		doc := s.documents[request.key]
 		switch {
-		case doc == nil || doc.revision != request.revision:
+		case request.kind == .Workspace_Symbol && !any_root_dirty(s):
+			send_result(s, request.id, workspace_symbols(s, request.new_name))
+		case request.kind != .Workspace_Symbol && (doc == nil || doc.revision != request.revision):
 			send_error(s, request.id, CONTENT_MODIFIED, "the document changed before the request was answered")
-		case doc.root == nil || doc.root.dirty || (reads_every_root(request.kind) && any_root_dirty(s)):
+		case request.kind == .Workspace_Symbol || doc.root == nil || doc.root.dirty || (reads_every_root(request.kind) && any_root_dirty(s)) ||
+		     (reads_analysis(request.kind) && next_unanalyzed_root(s) != nil):
 			s.pending[kept] = request
 			kept += 1
 			continue
@@ -175,8 +193,8 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 			send_error(s, request.id, REQUEST_FAILED, failure)
 			return
 		}
-	case .Documentation:
-		// Answered before the snapshot is consulted.
+	case .Documentation, .Workspace_Symbol:
+		// Answered without the document's snapshot.
 	}
 	send_result(s, request.id, result)
 }
@@ -336,6 +354,69 @@ document_symbols :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapsh
 	return strings.to_string(b)
 }
 
+// The most matches `workspace/symbol` answers with.
+WORKSPACE_SYMBOLS :: 100
+
+// `SymbolInformation[]`: the declarations outside procedures, in every checked
+// program but not the bundled library, whose names hold `query` in any case. A
+// name that is the query comes first, then one that starts with it.
+@(private = "file")
+workspace_symbols :: proc(s: ^Server, query: string) -> string {
+	Match :: struct { rank: int, name, container, path: string, kind: Lsp_Symbol_Kind, range: Range }
+	wanted := strings.to_lower(query, context.temp_allocator)
+	matches := make([dynamic]Match, context.temp_allocator)
+	seen := make(map[string]bool, context.temp_allocator)
+	for _, root in s.roots {
+		session := &root.session
+		snapshot := lokec.session_snapshot(session) or_continue
+		for file := u32(0); ; file += 1 {
+			source := lokec.query_source(session, snapshot, file) or_break
+			if source.bundled { continue }
+			handles, _ := lokec.query_symbols(session, snapshot, file)
+			for handle in handles {
+				symbol := lokec.query_symbol(session, handle) or_continue
+				name := strings.to_lower(symbol.name, context.temp_allocator)
+				at := strings.index(name, wanted)
+				if at < 0 || inside_procedure(session, symbol) { continue }
+				kind := outline_kind(session, symbol) or_continue
+				path, range := place(s, session, snapshot, symbol.definition, context.temp_allocator) or_continue
+				if !first_sighting(&seen, lokec.dir_key(path), symbol.definition.span.lo) { continue }
+				container := ""
+				if parent, found := lokec.query_symbol(session, symbol.parent); found { container = parent.name }
+				append(&matches, Match{name == wanted ? 0 : at == 0 ? 1 : 2, symbol.name, container, path, kind, range})
+			}
+		}
+	}
+	slice.sort_by(matches[:], proc(a, b: Match) -> bool {
+		if a.rank != b.rank { return a.rank < b.rank }
+		if a.name != b.name { return a.name < b.name }
+		if a.path != b.path { return a.path < b.path }
+		return a.range.start.line < b.range.start.line
+	})
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '[')
+	for match, index in matches[:min(len(matches), WORKSPACE_SYMBOLS)] {
+		if index > 0 { strings.write_byte(&b, ',') }
+		write_symbol(s, &b, match.name, match.container, match.path, match.kind, match.range)
+	}
+	strings.write_byte(&b, ']')
+	return strings.to_string(b)
+}
+
+// One `SymbolInformation`.
+@(private = "file")
+write_symbol :: proc(s: ^Server, b: ^strings.Builder, name, container, path: string, kind: Lsp_Symbol_Kind, range: Range) {
+	strings.write_string(b, `{"name":`)
+	write_json_string(b, name)
+	fmt.sbprintf(b, `,"kind":%d,"location":`, client_kind(s, kind))
+	write_location(s, b, path, range)
+	if container != "" {
+		strings.write_string(b, `,"containerName":`)
+		write_json_string(b, container)
+	}
+	strings.write_byte(b, '}')
+}
+
 // Parameters, locals, and anything declared in a procedure body.
 @(private = "file")
 inside_procedure :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Symbol) -> bool {
@@ -417,15 +498,7 @@ write_symbol_information :: proc(s: ^Server, b: ^strings.Builder, entries: []Out
 		entry := entries[slot]
 		if !first^ { strings.write_byte(b, ',') }
 		first^ = false
-		strings.write_string(b, `{"name":`)
-		write_json_string(b, entry.symbol.name)
-		fmt.sbprintf(b, `,"kind":%d,"location":`, client_kind(s, entry.kind))
-		write_location(s, b, doc.path, entry.range)
-		if container != "" {
-			strings.write_string(b, `,"containerName":`)
-			write_json_string(b, container)
-		}
-		strings.write_byte(b, '}')
+		write_symbol(s, b, entry.symbol.name, container, doc.path, entry.kind, entry.range)
 		write_symbol_information(s, b, entries, entry.children[:], doc, entry.symbol.name, first)
 	}
 }

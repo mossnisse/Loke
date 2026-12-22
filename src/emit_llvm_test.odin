@@ -30,7 +30,7 @@ check_for_emission :: proc(p: ^Checked, source: string, key := "", mode := Build
 	check_package_bodies(&k, p.pkg)
 	check_pending_impl_instances(&k)
 	// The production pipeline's own tail, so emission sees what the driver's does.
-	finish_program_analysis(&k)
+	_ = finish_program_analysis(&k)
 	if p.c.build_mode == .Exe && p.c.error_count == 0 { validate_executable(&p.c, p.pkg) }
 }
 

@@ -256,6 +256,10 @@ checklist.
   `iter_mut_reverse()`, as `Deque` does
   ([`core:container`](docs/standard-library.md#corecontainer)). The left operand of `in` names
   its type, `Direction.North in walls`, or is a variable: `.North in walls` is `L0385`.
+- The language server takes `roots` in its `initializationOptions`, inputs it keeps checked whether or
+  not a file of theirs is open ([Language server](docs/compiler-guide.md#language-server)), so that
+  references into a library find the uses in every program of a project. It also answers
+  `workspace/symbol`.
 
 ### Changed
 
@@ -414,6 +418,10 @@ checklist.
 - The [program rule](docs/standard-library.md#coreprocess) of `core:process` says what the code
   does with quotes on Windows: every `"` at either end of a `PATH` entry is removed, after the
   list is split at `;`.
+- The language server answers requests and reports type errors before the whole-program analysis, which
+  it runs afterwards and whose borrow errors follow. An edit to a program of 130,000 lines is answered
+  in 3 to 5 seconds instead of 13. A hover shows the `// inferred:` lines once that analysis has ended.
+  Opening or closing a file whose text the server has already checked checks nothing again.
 
 ### Fixed
 

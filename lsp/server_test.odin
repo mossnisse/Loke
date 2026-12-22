@@ -718,6 +718,8 @@ hover_shows_inferred_facts :: proc(t: ^testing.T) {
 	if !start(&h, t, "hover-inferred") { finish(&h); return }
 	defer finish(&h)
 	open(&h, "main.loke", text)
+	// The facts come from the analysis, which a hover does not wait for.
+	settle(&h)
 	testing.expect_value(
 		t, hover_value(ask(&h, "textDocument/hover", "main.loke", position_of(t, text, "rest(\"abc"))),
 		"// inferred: result borrows `text`\n// inferred: writes package state\nrest :: proc(text: string_view) -> string_view\n\nThe rest of `text`.",
@@ -1918,4 +1920,167 @@ documentation_fails_where_lokec_api_fails :: proc(t: ^testing.T) {
 		settle(&h)
 		take(&h)
 	}
+}
+
+// A program whose only error the whole-program analysis finds.
+@(private = "file")
+BORROWING :: "package main;\nNode :: struct { value: int }\nmain :: proc() {\n\tn := Node{1};\n\ta := &mut n;\n\tb := &mut n;\n\ta^.value = 1;\n\tb^.value = 2;\n}\n"
+
+@(test)
+requests_are_answered_before_the_analysis :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "staged") { finish(&h); return }
+	defer finish(&h)
+	write_file(&h, "main.loke", BORROWING)
+	open(&h, "main.loke", BORROWING)
+	at := fmt.tprintf(`{{"textDocument":{{"uri":%s}},"position":{{"line":3,"character":1}}}}`, quoted(uri_of(&h, "main.loke")))
+	request(&h, "1", "textDocument/hover", at)
+	testing.expect(t, run_pending_work(&h.s))
+	root := only_root(&h)
+	if root == nil { return }
+	testing.expect(t, !root.dirty && root.unanalyzed, "the first step analyzed the program too")
+
+	// Messages arriving during the analysis: a request is answered at once.
+	@(static) harness: ^Harness
+	@(static) polls: int
+	harness, polls = &h, 0
+	h.s.poll = proc(s: ^Server) -> bool {
+		polls += 1
+		if polls != 1 { return false }
+		request(harness, "2", "textDocument/definition", string(harness.s.poll_data == nil ? "" : (^string)(harness.s.poll_data)^))
+		return true
+	}
+	h.s.poll_data = &at
+	testing.expect(t, run_pending_work(&h.s))
+	answered := 0
+	for message in take(&h) {
+		if id, _ := member_int(message, "id"); (id == 1 || id == 2) && !is_null_result(message) { answered += 1 }
+	}
+	testing.expect(t, answered == 2 && polls > 1, "a request waited for the analysis")
+	h.s.poll = nil
+	settle(&h)
+	published := publications(take(&h))
+	if testing.expect_value(t, len(published), 1) {
+		testing.expect(t, len(published[0].diagnostics) > 0)
+		agrees_with_lokec(t, h.root, "main.loke", BORROWING, codes(published[0].diagnostics))
+	}
+}
+
+@(test)
+an_edit_abandons_the_analysis :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "abandoned") { finish(&h); return }
+	defer finish(&h)
+	open(&h, "main.loke", BORROWING)
+	testing.expect(t, run_pending_work(&h.s))
+	@(static) harness: ^Harness
+	harness = &h
+	h.s.poll = proc(s: ^Server) -> bool {
+		s.poll = nil
+		change(harness, "main.loke", "package main;\nmain :: proc() {}\n", 2)
+		return true
+	}
+	testing.expect(t, run_pending_work(&h.s))
+	root := only_root(&h)
+	testing.expect(t, root != nil && root.dirty, "the analysis of the old text was kept")
+	settle(&h)
+	for p in publications(take(&h)) { testing.expect_value(t, len(p.diagnostics), 0) }
+	// The borrow error is found again once its text is back.
+	change(&h, "main.loke", BORROWING, 3)
+	settle(&h)
+	published := publications(take(&h))
+	testing.expect(t, len(published) == 1 && len(published[0].diagnostics) > 0)
+}
+
+@(test)
+a_request_for_another_program_abandons_the_analysis :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "other-program") { finish(&h); return }
+	defer finish(&h)
+	OTHER :: "package main;\nmain :: proc() { x := 1; _ = x; }\n"
+	open(&h, "one/main.loke", BORROWING)
+	testing.expect(t, run_pending_work(&h.s))
+	@(static) harness: ^Harness
+	harness = &h
+	h.s.poll = proc(s: ^Server) -> bool {
+		s.poll = nil
+		open(harness, "two/main.loke", OTHER)
+		request(harness, "5", "textDocument/documentSymbol", fmt.tprintf(`{{"textDocument":{{"uri":%s}}}}`, quoted(uri_of(harness, "two/main.loke"))))
+		return true
+	}
+	testing.expect(t, run_pending_work(&h.s))
+	take(&h)
+	// The other program's check, then the answer before anything else is checked.
+	testing.expect(t, run_pending_work(&h.s) && run_pending_work(&h.s))
+	answered := false
+	for message in take(&h) { if id, _ := member_int(message, "id"); id == 5 { answered = !is_null_result(message) } }
+	testing.expect(t, answered, "the request waited for the first program")
+	settle(&h)
+	testing.expect_value(t, len(publications(take(&h))), 1)
+}
+
+@(test)
+opening_a_file_as_it_is_checks_nothing :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "reopen") { finish(&h); return }
+	defer finish(&h)
+	main_text := "package main;\nimport \"shapes\";\nmain :: proc() { _ = shapes.area(2); }\n"
+	shapes_text := "@(public) package shapes;\narea :: proc(side: int) -> int { return side * side; }\n"
+	write_file(&h, "main.loke", main_text)
+	write_file(&h, "shapes/shapes.loke", shapes_text)
+	open(&h, "main.loke", main_text)
+	settle(&h)
+	open(&h, "shapes/shapes.loke", shapes_text)
+	testing.expect(t, !any_root_dirty(&h.s), "opening an unchanged import dirtied the program")
+	settle(&h)
+	if root := only_root(&h); root == nil { return }
+	expect_definition(t, ask(&h, "textDocument/definition", "main.loke", position_of(t, main_text, "area")), uri_of(&h, "shapes/shapes.loke"), Position{1, 0})
+	close(&h, "shapes/shapes.loke")
+	testing.expect(t, !any_root_dirty(&h.s), "closing an unchanged import dirtied the program")
+
+	// Changed on disk since, though the client reported nothing.
+	changed := "@(public) package shapes;\n\narea :: proc(side: int) -> int { return side * side; }\n"
+	write_file(&h, "shapes/shapes.loke", changed)
+	open(&h, "shapes/shapes.loke", changed)
+	testing.expect(t, any_root_dirty(&h.s), "a file changed on disk kept the old check")
+	expect_definition(t, ask(&h, "textDocument/definition", "main.loke", position_of(t, main_text, "area")), uri_of(&h, "shapes/shapes.loke"), Position{2, 0})
+}
+
+@(test)
+project_roots_see_every_use :: proc(t: ^testing.T) {
+	h := Harness{t = t}
+	name := fmt.tprintf("tests/tmp/lsp-%d-project", os.get_pid())
+	params := fmt.tprintf(`{{"rootUri":%s,"capabilities":{{}},"initializationOptions":{{"roots":["all"]}}}}`, quoted(path_to_uri(lokec.canonical_dir(name), context.temp_allocator)))
+	if !start(&h, t, "project", params) { finish(&h); return }
+	defer finish(&h)
+	shapes_text := "@(public) package shapes;\nSquare :: struct { side: int }\narea :: proc(s: Square) -> int { return s.side * s.side; }\n"
+	write_file(&h, "all/all.loke", "package all;\nimport \"../app\";\nimport \"../tool\";\n")
+	write_file(&h, "shapes/shapes.loke", shapes_text)
+	write_file(&h, "app/app.loke", "@(public) package app;\nimport \"../shapes\";\nrun :: proc() -> int { return shapes.area(shapes.Square{side = 1}); }\n")
+	write_file(&h, "tool/tool.loke", "@(public) package tool;\nimport \"../shapes\";\nrun :: proc() -> int { return shapes.area(shapes.Square{side = 2}); }\n")
+	open(&h, "shapes/shapes.loke", shapes_text)
+	reply := ask(&h, "textDocument/references", "shapes/shapes.loke", position_of(t, shapes_text, "area"), `,"context":{"includeDeclaration":true}`)
+	testing.expect_value(t, len(member_array(reply, "result")), 3)
+	if root := only_root(&h); root == nil || !testing.expect(t, root.project && root.library) { return }
+
+	// Symbols of every package, the exact name first, no locals.
+	request(&h, "8", "workspace/symbol", `{"query":"AREA"}`)
+	request(&h, "9", "workspace/symbol", `{"query":"s"}`)
+	settle(&h)
+	for message in take(&h) {
+		id, _ := member_int(message, "id")
+		found := member_array(message, "result")
+		if id == 8 && testing.expect_value(t, len(found), 1) {
+			uri, _ := member_string(member(found[0], "location"), "uri")
+			testing.expect_value(t, uri, uri_of(&h, "shapes/shapes.loke"))
+		}
+		if id == 9 && testing.expect_value(t, len(found), 2) {
+			names: [2]string
+			for symbol, index in found { names[index], _ = member_string(symbol, "name") }
+			testing.expect_value(t, names, [2]string{"Square", "side"})
+		}
+	}
+	close(&h, "shapes/shapes.loke")
+	settle(&h)
+	testing.expect(t, only_root(&h) != nil, "the project root went with its last document")
 }

@@ -797,7 +797,8 @@ that produced the diagnostics:
 - **Hover** shows the declaration of the name under the cursor and its
   [doc comment](design.md#doc-comments), as [`-doc`](#common-options) shows it. A
   procedure shows its signature, under the [`// inferred:` lines](#inferred-lines)
-  of its interface file and what else holds on the target being checked, a type
+  of its interface file and what else holds on the target being checked, once
+  the whole-program analysis has found them, a type
   or constant its declaration, and a
   variable, parameter, or field its type.
 - **Go to definition** jumps to where the name is declared, including in an
@@ -815,6 +816,9 @@ that produced the diagnostics:
 - **Find references** lists every use of the binding under the cursor, in every
   program the server checks. A local of the same name in another scope is a
   different binding.
+- **Workspace symbols** finds the declarations outside procedures whose names
+  contain the text given, in any case, in every program the server checks but
+  not in the bundled library: at most 100, exact names first.
 - **Rename** changes the binding's declaration and every use, in every program
   the server checks, including a named argument for a parameter and a
   record literal's field name. It refuses rather than guess, and says why:
@@ -842,9 +846,16 @@ types it contains. A name the compiler could not resolve, such as one from a
 missing import, has no hover or definition. A request waits for the check of
 the text it was asked about, and references and rename wait for every program;
 if the document changes first, the server answers that the content was
-modified, and the editor asks again. References and rename see only the
-programs of open documents, together with the packages those programs load,
-so a program that is not open and uses the binding is not changed.
+modified, and the editor asks again. References, workspace symbols, and rename
+see only the programs of open documents and the `roots` the editor names,
+together with the packages those programs load, so a program that is neither
+and uses the binding is not changed.
+
+A check has two stages. Once every procedure body is checked, requests are
+answered and the diagnostics found so far are published. The whole-program
+analysis, which finds borrow errors and takes most of the time in a large
+program, follows, and its diagnostics are added when it ends. Rename and
+`loke.documentation` wait for it. An edit starts the check over.
 
 Two more operations reuse the command-line tools:
 
@@ -873,6 +884,8 @@ given:
   more than one such program exists, the outermost importer is used. When the
   importing documents close, the document is checked through its own root
   again.
+- A document that one of the `roots` below loads is checked as part of that
+  program, whether or not a document of the root's own is open.
 - Otherwise the root is the document's directory, so a package split across
   files is checked as one package, together with everything it imports.
 - If two or more files in that directory declare `main` outside any brackets,
@@ -902,12 +915,17 @@ the server restarts:
 ```json
 {
   "collections": ["shapes=../shapes"],
-  "defines": ["VERBOSE=true"]
+  "defines": ["VERBOSE=true"],
+  "roots": ["src/app"]
 }
 ```
 
-Each entry means what the same `-collection` or `-define` value means. A
-relative collection path is relative to the first workspace folder.
+Each entry of the first two means what the same `-collection` or `-define`
+value means. `roots` lists inputs, each a package directory or a file, that are
+checked from the start and stay checked, so that references into a library find
+the uses in programs that are not open. One root is one program in memory: a
+project of several programs can name a package that imports them all. A
+relative path is relative to the first workspace folder.
 
 ## Toolchain troubleshooting
 

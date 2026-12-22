@@ -3,9 +3,11 @@
 // session carries every open document as an overlay.
 package lsp
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
@@ -18,6 +20,10 @@ Root :: struct {
 	// is not named `main`.
 	library:   bool,
 	dirty:     bool,
+	// Its bodies are checked, and `analyze_root` has the rest of the check to do.
+	unanalyzed: bool,
+	// Named by the client's `roots`, so it stays without an open document.
+	project:   bool,
 	// The configuration was rejected; `unplaced` holds why, for good.
 	unconfigured: bool,
 	// Results of the last check, allocated in `result_arena`.
@@ -42,13 +48,15 @@ Related :: struct { path: string, range: Range, message: string }
 // Work left for `run_pending_work`.
 has_pending_work :: proc(s: ^Server) -> bool {
 	if s.phase != .Running { return false }
-	return s.layout_dirty || s.publish_due || len(s.pending) > 0 || any_root_dirty(s)
+	return s.layout_dirty || s.publish_due || len(s.pending) > 0 || any_root_dirty(s) || next_unanalyzed_root(s) != nil
 }
 
 // One step: assign roots and answer the requests they can, then check one
-// dirty root, a requested one first, or publish once none is dirty. Results are
-// published only when every root was checked since the last edit, which marks
-// them all dirty, so a result superseded by a later edit is never shown. True
+// dirty root, a requested one first, or publish once none is dirty, or analyze
+// one checked root. Results are published only when every root was checked since
+// the last edit, which marks them all dirty, so a result superseded by a later
+// edit is never shown. What the whole-program analyses report follows in a
+// second publication, as they take far longer than the rest of a check. True
 // while more steps remain.
 run_pending_work :: proc(s: ^Server) -> bool {
 	if s.phase != .Running { return false }
@@ -61,7 +69,10 @@ run_pending_work :: proc(s: ^Server) -> bool {
 		return true
 	}
 	if s.publish_due { publish(s) }
-	return false
+	root = next_unanalyzed_root(s)
+	if root == nil { return false }
+	analyze_root(s, root)
+	return true
 }
 
 // Assigns each open document its root, creating roots it needs and destroying
@@ -71,6 +82,15 @@ run_pending_work :: proc(s: ^Server) -> bool {
 // (compiler-guide.md "Projects"). Once no open document has that root as its
 // own, the package goes back to its own root.
 refresh_roots :: proc(s: ^Server) {
+	for path in s.project_roots {
+		key := lokec.dir_key(path)
+		if s.roots[key] != nil { continue }
+		root := create_root(s, path, key)
+		root.project = true
+		s.roots[root.key] = root
+	}
+	// What a project root loads decides where its documents belong.
+	for _, root in s.roots { if root.project && root.dirty && root.loaded == nil { return } }
 	s.layout_dirty = false
 	Own :: struct { path, key: string }
 	own := make(map[^Document]Own, context.temp_allocator)
@@ -102,8 +122,10 @@ refresh_roots :: proc(s: ^Server) {
 	}
 	unused := make([dynamic]^Root, context.temp_allocator)
 	for _, root in s.roots {
-		used := false
+		used := root.project
 		for _, doc in s.documents { used ||= doc.root == root }
+		// One being analyzed goes at the refresh after.
+		if !used && root == s.analyzing { s.layout_dirty = true; continue }
 		if !used { append(&unused, root) }
 	}
 	for root in unused {
@@ -113,18 +135,18 @@ refresh_roots :: proc(s: ^Server) {
 	}
 }
 
-// Of the other roots whose last check loaded the document and that are some
-// open document's own root, the outermost: one whose own package no other
+// Of the other roots whose last check loaded the document and that are a project
+// root or some open document's own, the outermost: one whose own package no other
 // candidate loads. Imports are acyclic, so there is one unless two
 // applications import the document, and then the first by path.
 @(private = "file")
 importing_root :: proc(s: ^Server, doc: ^Document, own_key: string, anchored: map[string]bool) -> ^Root {
 	best: ^Root
 	for _, candidate in s.roots {
-		if candidate.key == own_key || !anchored[candidate.key] || !candidate.loaded[doc.key] { continue }
+		if candidate.key == own_key || !(candidate.project || anchored[candidate.key]) || !candidate.loaded[doc.key] { continue }
 		outermost := true
 		for _, other in s.roots {
-			if other != candidate && other.key != own_key && anchored[other.key] && other.loaded[doc.key] &&
+			if other != candidate && other.key != own_key && (other.project || anchored[other.key]) && other.loaded[doc.key] &&
 			   (other.packages[candidate.key] || other.loaded[candidate.key]) {
 				outermost = false
 			}
@@ -203,15 +225,42 @@ create_root :: proc(s: ^Server, path, key: string) -> ^Root {
 	root := new(Root)
 	root.path, root.key = strings.clone(path), strings.clone(key)
 	root.dirty = true
+	root.library = names_library(s, path)
 	if !lokec.init_session(&root.session, s.config) {
 		// Every later overlay edit would hide the reason, so keep it now.
 		root.unconfigured = true
 		collect_results(s, root)
 	}
-	for _, doc in s.documents {
-		lokec.set_session_overlay(&root.session, doc.path, doc.text)
-	}
 	return root
+}
+
+// Whether the package at `path` is named otherwise than `main`, by its first
+// file's text; `check_root` corrects a wrong answer.
+@(private = "file")
+names_library :: proc(s: ^Server, path: string) -> bool {
+	file := path
+	if !strings.equal_fold(filepath.ext(path), ".loke") {
+		infos, _ := os.read_all_directory_by_path(path, context.temp_allocator)
+		for info in infos {
+			if lokec.is_source_file(info) { file = lokec.join_path({path, info.name}, context.temp_allocator); break }
+		}
+	}
+	text: string
+	if doc := s.documents[lokec.path_key(file, context.temp_allocator)]; doc != nil {
+		text = doc.text
+	} else {
+		data, _ := os.read_entire_file(file, context.temp_allocator)
+		text = string(data)
+	}
+	tokens := lokec.lex_text(text)
+	defer delete(tokens)
+	for token, index in tokens {
+		if token.kind == .Package && index + 1 < len(tokens) {
+			name := tokens[index + 1]
+			return name.kind == .Ident && text[name.lo:name.hi] != "main"
+		}
+	}
+	return false
 }
 
 destroy_root :: proc(root: ^Root) {
@@ -234,7 +283,8 @@ next_dirty_root :: proc(s: ^Server) -> ^Root {
 // Checks as `lokec <root>` or, for a package not named `main`, `lokec -doc
 // <root>` would, reusing the packages that come before the first changed one
 // (compiler-architecture.md "Incremental checking"). The first check of a
-// library finds out its name and checks again in the right mode.
+// root whose name `names_library` got wrong checks again in the right mode. The
+// whole-program analyses are left to `analyze_root`.
 @(private = "file")
 check_root :: proc(s: ^Server, root: ^Root) {
 	root.dirty = false
@@ -242,12 +292,75 @@ check_root :: proc(s: ^Server, root: ^Root) {
 	// What the program loads decides which documents join this root.
 	s.layout_dirty = true
 	if root.unconfigured { return }
-	lokec.check_session_incremental(&root.session, root.path, documentation = root.library)
+	apply_overlays(s, &root.session)
+	lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true)
 	if name, known := root_package_name(root); known && (name == "main") == root.library {
 		root.library = !root.library
-		lokec.check_session_incremental(&root.session, root.path, documentation = root.library)
+		lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true)
 	}
+	root.unanalyzed = root.session.analysis_owed
 	collect_results(s, root)
+}
+
+// Finishes a checked root with the whole-program analyses. Messages are handled
+// meanwhile, and requests answered from the snapshot `check_root` left; one that
+// outdates the root, or needs another checked, abandons the analysis, and the
+// next check of the root starts over.
+@(private = "file")
+analyze_root :: proc(s: ^Server, root: ^Root) {
+	Poll :: struct { s: ^Server, root: ^Root, ctx: runtime.Context }
+	data := Poll{s, root, context}
+	s.analyzing = root
+	defer s.analyzing = nil
+	_, finished := lokec.analyze_session(&root.session, proc(data: rawptr) -> bool {
+		data := (^Poll)(data)
+		// The compiler's allocators are not for the server's data.
+		context = data.ctx
+		s := data.s
+		if s.poll == nil || !s.poll(s) { return false }
+		if s.exited || s.phase != .Running || data.root.dirty { return true }
+		if s.layout_dirty { refresh_roots(s) }
+		answer_requests(s)
+		// One that needs another root checked does not wait for this one's analysis.
+		return requested_root(s) != nil
+	}, &data)
+	root.unanalyzed = false
+	if !finished {
+		root.dirty = true
+		return
+	}
+	s.publish_due = true
+	collect_results(s, root)
+}
+
+// The open documents' texts, and no others, over the files on disk. They reach a
+// session only here, as an overlay expires its snapshot.
+@(private = "file")
+apply_overlays :: proc(s: ^Server, session: ^lokec.Compilation_Session) {
+	closed := make([dynamic]string, context.temp_allocator)
+	for key, overlay in session.overlays { if key not_in s.documents { append(&closed, overlay.path) } }
+	for path in closed { lokec.remove_session_overlay(session, strings.clone(path, context.temp_allocator)) }
+	for key, doc in s.documents {
+		if overlay, found := session.overlays[key]; !found || overlay.text != doc.text {
+			lokec.set_session_overlay(session, doc.path, doc.text)
+		}
+	}
+}
+
+// What the root's last check read for a file, if it loaded it.
+root_text :: proc(root: ^Root, path: string) -> (text: string, loaded: bool) {
+	snapshot := lokec.session_snapshot(&root.session) or_return
+	file := lokec.query_file(&root.session, snapshot, path) or_return
+	source := lokec.query_source(&root.session, snapshot, file) or_return
+	return source.text, true
+}
+
+next_unanalyzed_root :: proc(s: ^Server) -> ^Root {
+	best: ^Root
+	for _, root in s.roots {
+		if root.unanalyzed && (best == nil || root.key < best.key) { best = root }
+	}
+	return best
 }
 
 @(private = "file")

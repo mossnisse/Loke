@@ -79,6 +79,14 @@ invalidate_session_snapshot :: proc(s: ^Compilation_Session) {
 	s.queries = {}
 }
 
+// Later diagnostics of the check a captured snapshot belongs to.
+@(private)
+refresh_snapshot_diagnostics :: proc(s: ^Compilation_Session) {
+	if !s.queries_ready { return }
+	context.allocator = virtual.arena_allocator(&s.query_arena)
+	build_query_diagnostics(s)
+}
+
 // Capture views once, on demand, including after failed initialization/checking.
 // Later calls and every query only read, so several threads may share them;
 // keep it that way (compiler-architecture.md "Snapshots and queries").

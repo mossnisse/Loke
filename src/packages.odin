@@ -10,14 +10,15 @@ import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 
-// Loads, discovers, and checks one program in dependency order.
-compile_program :: proc(c: ^Compiler, input: string) {
+// Loads, discovers, and checks one program in dependency order. True when every
+// body was checked, which leaves the program to `finish_program_analysis`.
+compile_program :: proc(c: ^Compiler, input: string) -> bool {
 	init_semantic_stores(c)
 	// Runtime types must exist before user signatures are resolved.
 	load_runtime_bootstrap(c)
 	root, loaded := load_root_package(c, input)
 	if !loaded {
-		return
+		return false
 	}
 	c.root_package = root
 	// Selected providers are build dependencies even without source imports.
@@ -30,11 +31,10 @@ compile_program :: proc(c: ^Compiler, input: string) {
 	// own selection included, before its dependents gives checkpoints a boundary
 	// with no references back into a later package.
 	_ = discover_imports(c)
-	if !check_import_cycles(c) { return }
+	if !check_import_cycles(c) { return false }
 	if static_package_graph(c) {
 		check_static_packages(&k, package_order(c), 0)
-		finish_program_analysis(&k)
-		return
+		return true
 	}
 	for {
 		order := package_order(c)
@@ -54,7 +54,7 @@ compile_program :: proc(c: ^Compiler, input: string) {
 			changed = true
 		}
 		if !check_import_cycles(c) {
-			return
+			return false
 		}
 		if !changed {
 			break
@@ -69,7 +69,7 @@ compile_program :: proc(c: ^Compiler, input: string) {
 		check_package_bodies(&k, id)
 		check_pending_impl_instances(&k)
 	}
-	finish_program_analysis(&k)
+	return true
 }
 
 // A file-scope `when` changes the package graph only if it selects an `import`
@@ -134,12 +134,13 @@ check_static_packages :: proc(k: ^Checker, order: []Package_Id, start: int) {
 
 // The whole-program analyses that follow checking every body. The emission
 // boundary requires the completion fact this records.
-finish_program_analysis :: proc(k: ^Checker) {
+finish_program_analysis :: proc(k: ^Checker) -> bool {
 	// What an analysis asks of a body takes every report made while checking it.
 	release_held_diagnostics(k.c)
-	analyze_program_provenance(k)
+	if !analyze_program_provenance(k) { return false }
 	resolve_provider_factories(k)
 	k.c.program_analyzed = true
+	return true
 }
 
 // ------------------------------------------------------------------ loading --

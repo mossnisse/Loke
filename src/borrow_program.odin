@@ -34,9 +34,15 @@ Body_Report :: struct {
 // first, over a worklist of direct callers, then each body's diagnostics are
 // reported: those its last summary solved for, or else those of a graph built
 // for them. One graph is built and released at a time.
-analyze_program_provenance :: proc(k: ^Checker) {
+// False when `analysis_poll` abandoned it, which leaves its summaries and
+// diagnostics partial: only another check of the program can follow.
+analyze_program_provenance :: proc(k: ^Checker) -> bool {
 	compute_global_writes(k)
-	reports := settle_result_summaries(k, diagnose = !k.c.thread_summaries_wanted)
+	reports, settled := settle_result_summaries(k, diagnose = !k.c.thread_summaries_wanted)
+	if !settled {
+		for &report in reports { drop_body_report(k.c, &report) }
+		return false
+	}
 	check_proc_contracts(k)
 	if k.c.thread_summaries_wanted {
 		compute_thread_summaries(k)
@@ -44,6 +50,10 @@ analyze_program_provenance :: proc(k: ^Checker) {
 	// Summaries are settled, so a body's declared escape is checked with it;
 	// `report` sorts diagnostics by position.
 	for body, index in k.c.checked_bodies {
+		if analysis_abandoned(k.c) {
+			for &report in reports[index:] { drop_body_report(k.c, &report) }
+			return false
+		}
 		if body.clean {
 			first := len(k.c.diagnostics)
 			if reports[index].diagnosed {
@@ -58,6 +68,12 @@ analyze_program_provenance :: proc(k: ^Checker) {
 			note_instance_sites(k, body.literal, first)
 		}
 	}
+	return true
+}
+
+@(private = "file")
+analysis_abandoned :: proc(c: ^Compiler) -> bool {
+	return c.analysis_poll != nil && c.analysis_poll(c.analysis_poll_data)
 }
 
 // A caller may precede its callee, so a body is queued again, and revisited, only
@@ -73,8 +89,8 @@ analyze_program_provenance :: proc(k: ^Checker) {
 // - The program has a `parallel` statement. Its diagnostics also read the
 //   thread summaries, which settle after these.
 @(private)
-settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> []Body_Report {
-	reports := make([]Body_Report, len(k.c.checked_bodies), context.temp_allocator)
+settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> (reports: []Body_Report, settled: bool) {
+	reports = make([]Body_Report, len(k.c.checked_bodies), context.temp_allocator)
 	clock := 0
 	grew_at := make([]int, len(k.c.symbols), context.temp_allocator)
 	made_at := make([]int, len(k.c.symbols), context.temp_allocator)
@@ -107,6 +123,7 @@ settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> []Body_Report {
 		return false
 	}
 	for body, index in k.c.checked_bodies {
+		if analysis_abandoned(k.c) { return reports, false }
 		if body.clean {
 			_ = visit(k, &clock, grew_at, made_at, visited_at, body.literal, diagnose ? &reports[index] : nil)
 		}
@@ -136,6 +153,7 @@ settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> []Body_Report {
 		}
 	}
 	for index in worklist_pop(&queue) {
+		if analysis_abandoned(k.c) { return reports, false }
 		literal := k.c.checked_bodies[index].literal
 		if !stale(k.c, grew_at, visited_at, literal) {
 			continue
@@ -156,7 +174,7 @@ settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> []Body_Report {
 			drop_body_report(k.c, &reports[index])
 		}
 	}
-	return reports
+	return reports, true
 }
 
 // `LOKE_RECHECK_PROVENANCE`: what `analyze_provenance` reports for the body is

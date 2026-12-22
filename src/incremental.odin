@@ -284,7 +284,6 @@ try_incremental_check :: proc(s: ^Compilation_Session, input: string, documentat
 	k := Checker{c = c}
 	_ = discover_imports(c)
 	check_static_packages(&k, cache.order, first)
-	finish_program_analysis(&k)
 	allocator := virtual.arena_allocator(&s.stats_arena)
 	s.check_stats.reused_packages = slice.clone(cache.order[:first], allocator)
 	s.check_stats.rechecked_packages = slice.clone(cache.order[first:], allocator)
