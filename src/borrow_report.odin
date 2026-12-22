@@ -45,6 +45,7 @@ report_provenance :: proc(state: ^Prov_Solve) {
 		block_table_put(block.links_entry, state.links_held)
 		block_table_put(block.below_entry, state.below.held)
 		for event, index in block.prov {
+			state.reporting = {Block_Id(id), index}
 			// Liveness after this event, which is what it consults.
 			undo := changes[marks[index + 1]:marks[index]]
 			#reverse for change in undo {
@@ -322,7 +323,15 @@ live_reborrow_of :: proc(state: ^Prov_Solve, source: int, live: []Slot_Use, use:
 			if use.load == .Deep && !deep_load_reaches_beside(state, use, source, slot) {
 				continue
 			}
+			same := Same_Storage.Yes
+			if use.kind == .Load && graph.prov_slots[source].kind == .Caller {
+				same = copied_where_read(state, use, slot)
+				if same == .No {
+					continue
+				}
+			}
 			if !at_once || at_once_reaches(state, use, source) {
+				state.diagnostic_precision |= shared_depth_precision(state, source, slot, same)
 				return reborrow, slot, true
 			}
 		}
@@ -431,6 +440,11 @@ check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Us
 			   in_another_part(state, loan, carrier) || taken_where_reported(state, carrier) {
 				continue
 			}
+			same := lent_to_a_holder(state, index, carrier, live, carrying)
+			if same == .No {
+				continue
+			}
+			state.diagnostic_precision |= shared_depth_precision(state, loan.slot, carrier, same)
 			state.diagnostic_precision |= state.precision[loan.slot] | state.precision[carrier] | event.precision
 			if loan.borrows {
 				report_place_borrowed(state, event, loan, carrier, later)
@@ -448,6 +462,47 @@ check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Us
 			return
 		}
 	}
+}
+
+// Whether the place of a place loan is in what `carrier` points at, by each live slot
+// keeping it lent (`place_loan_use`).
+@(private = "file")
+lent_to_a_holder :: proc(state: ^Prov_Solve, place_loan, carrier: int, live: []Slot_Use, carrying: Live_Place_Bits) -> Same_Storage {
+	out := Same_Storage.No
+	snapshot := state.graph.place_loans[place_loan].slot
+	if live[snapshot] != .None {
+		out = lent_where_accessed(state, place_loan, carrier, snapshot)
+	}
+	bit := place_bit(state, place_loan)
+	for slot in carrying.slots {
+		if bit_get(reach_row(state, state.reach, slot), bit) {
+			out = max(out, lent_where_accessed(state, place_loan, carrier, slot))
+		}
+	}
+	return out
+}
+
+// design.md "Minimum provenance precision": what a conflict between two slots owes to the
+// limit on loads told apart, where positions do not say (`Same_Storage`): the only loans
+// they share are the last of a parameter, each standing for every depth from its own on.
+@(private = "file")
+shared_depth_precision :: proc(state: ^Prov_Solve, a, b: int, same: Same_Storage) -> Precision_Loss {
+	if same != .Maybe {
+		return {}
+	}
+	graph := state.graph
+	it := slots_loans(state, {a})
+	for _, index in next_live_loan(&it) {
+		if !bit_get(reach_row(state, state.reach, b), index) {
+			continue
+		}
+		loan := graph.loans[index]
+		root := graph.roots[int(loan.root)]
+		if !loan.content || len(root.content_loans) < CARRIER_DEPTH || deeper_content_loan(root, loan, index) != index {
+			return {}
+		}
+	}
+	return {.Depth}
 }
 
 // standard-library.md "Splitting a mutable slice", "Chunks of a mutable slice": no

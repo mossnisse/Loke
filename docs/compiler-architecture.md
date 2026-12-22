@@ -512,6 +512,7 @@ behavioral controls for all of it.
 | Divisions: the chunks of a `chunks_mut` traversal and the halves of a `split_at_mut`, the marks saying which part a value is in, and the place loans that are apart for being in different parts | `Prov_Division`, `division_bit`, `Prov_Kind.Chunk_Step` in `borrow.odin`; `in_another_part` in `borrow_report.odin`; `prov_bind_chunk` in `cfg_provenance.odin`; `prov_divide_halves` in `provenance_results.odin`; `prov_parts_reached_through` in `provenance_places.odin` |
 | Access events, the places a slot's definitions may point at, those reaching a borrow, and their merging | `prov_access_through`, `Prov_Slot.offsets`, `prov_note_offset`, `Prov_Reach`, `prov_reaching_offsets`, `prov_union_offsets` |
 | What a block keeps of the solver's tables, in pages shared with its neighbors, and each row of reaching loans or reborrows once | `block_table_take`, `reach_row_written`, `reach_settle`, `reach_load`, `Interned_Rows` in `borrow_tables.odin` |
+| Where in what a parameter reaches a value was loaded from, past the loads its loans tell apart | `Positions`, `lent_where_accessed`, `copied_where_read` in `borrow_positions.odin`; `lent_to_a_holder`, `shared_depth_precision` in `borrow_report.odin`; `prov_paths_below` in `provenance_parameters.odin` |
 | What a load reads below the storage its carriers name, where one points below the whole of it | `prov_load_places`, `Prov_Event.load_places`, `load_pointee_content` |
 | Publication: a store through carriers, or what a call leaves of a `stored` argument | `publish_into_loan`, `publish_into_caller`, `read_caller_slots`, `resolve_content_reads`, `link_landed_stores` in `borrow.odin`; `prov_link_landed` in `provenance_reborrow.odin`; `prov_link_retained` in `provenance_retention.odin` |
 | What a slot holds of a carrier stored into it: its type's capability, or, for a slot standing for every carrier below a path and for the temporary holding a result whose contract merged paths, the most any carrier there may have | `Prov_Held`, `prov_held_as`, `prov_held_below`, `prov_held_in`, `prov_slot_takes` in `provenance_reborrow.odin`; `slot_carrier_type` in `borrow.odin` |
@@ -656,6 +657,16 @@ Keep these contracts:
   holding one of its reborrows (`live_reborrow_of`), unless the use loads only through
   that slot or through what was loaded below its current value on every path
   (`Loaded_Below`, solved with the links held), as a stepped cursor's `cur^.next^.next`.
+  A parameter's loans tell apart the storage `CARRIER_DEPTH` loads lead to, and the last
+  stands for every depth from its own on, with a caller slot for each carrier path there
+  (`prov_paths_below`); a cursor stepped in a loop holds the loans of every depth. So before
+  a conflict over what one slot or loan stands for is reported, the solve asks where each
+  value was loaded from (`Positions`): the loads from a parameter, or from a value nothing
+  more is known of. Two values with different ones point at different storage, as no mutable
+  path reaches one place twice when the body begins, and a load that may read what an
+  earlier store or call left starts from a value of its own. It is solved for a body only
+  when first asked. Where it cannot say and the shared loans are the last ones, the
+  diagnostic names the limit (`shared_depth_precision`).
   A deep load, as a call's use of all an argument reaches, is none either where it finds
   the carrier only through those slots, which it is asked again with them emptied
   (`deep_load_reaches_beside`, `load_reads_without`), and no load is a use of what
@@ -1430,6 +1441,7 @@ be file-private. Paths below are relative to `src/`.
 | `borrow_tables.odin` | What the solver keeps at block boundaries, in pages shared between neighbors and interned rows, and the bit-row primitives and joins over them. |
 | `borrow_summaries.odin` | What a body leaves for its callers' summaries: the carriers it moves, its `thread_local` writes, the regions it leaves in written arguments, and what may escape. |
 | `borrow_loaded_below.odin` | Which carriers each slot's value was loaded at or below on every path, which tells a read below a stepped cursor from a second copy of what it was copied out of. |
+| `borrow_positions.odin` | Where in what a parameter reaches each slot's value was loaded from, solved when a conflict is about to be reported, which tells apart places one loan stands for. |
 | `borrow_report.odin` | Root and region diagnostics: each block's events replayed against the settled facts, reporting conflicts, outlived storage, escapes, region resets, and retention. |
 | `carrier_shape.odin` | Carrier shapes, which need no solver state. |
 | `result_summary.odin` | Result summaries: what a procedure's result may depend on, region shapes, and how a call substitutes, shifts, or joins them. |

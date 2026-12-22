@@ -124,7 +124,7 @@ store_may_relink :: proc(state: ^Prov_Solve, carried: Type_Id) -> bool {
 
 // A slot standing for many places, as one for every node's `next`, has no one value to be
 // below: what is below one of them may be where another was copied from.
-@(private = "file")
+@(private)
 holds_one_value :: proc(slot: Prov_Slot) -> bool {
 	return slot.kind != .Caller && slot.kind != .Literal && !slot.content_truncated && !path_is_indistinct(slot.path)
 }

@@ -552,6 +552,10 @@ Prov_Solve :: struct {
 	links_held: []u32,
 	// Per slot, which carriers its value was loaded below (`Loaded_Below`).
 	below: Loaded_Below,
+	// Where in what the parameters reach each slot's value was loaded from, once a
+	// conflict asks, and the event the report is at.
+	positions: Positions,
+	reporting: Prov_Event_At,
 	// Each distinct row, with one bit per reborrow.
 	link_rows:      Interned_Rows,
 	link_row_bytes: int,
@@ -1830,6 +1834,7 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 					}
 				}
 				event.sources = reads[:]
+				event.reads_parameter = reads_only_parameters(state, event.into)
 				prov_reborrow_loaded(state.graph, event)
 			} else {
 				if event.kind == .Publish {
@@ -1842,6 +1847,23 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 			}
 		}
 	}
+}
+
+// Whether `carriers` hold loans, each of storage a parameter reaches (`Positions`).
+@(private = "file")
+reads_only_parameters :: proc(state: ^Prov_Solve, carriers: []int) -> bool {
+	graph := state.graph
+	some := false
+	it := slots_loans(state, carriers)
+	for _, index in next_live_loan(&it) {
+		loan := graph.loans[index]
+		root := graph.roots[int(loan.root)]
+		if root.kind != .Param || len(loan_own_slots(graph, loan, root)) > 0 {
+			return false
+		}
+		some = true
+	}
+	return some
 }
 
 // design.md "Values that contain borrows": what the storage a use's sources lend

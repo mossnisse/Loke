@@ -1,0 +1,109 @@
+// design.md "Weakening and reborrows", "Places and overlap": fields reached through a
+// carrier are different places however many pointers lead there from a parameter, and
+// however often a loop stepped the carrier.
+package main;
+
+import "core:fmt";
+
+Leaf :: struct { count: int, total: int }
+Node :: struct { count: int, total: int, next: ^mut Leaf, side: ^mut Leaf, kids: [2]^mut Leaf }
+Link :: struct { count: int, total: int, next: ^mut Link, side: ^mut Link, kids: [2]^mut Link }
+Refs :: struct { kept: [1]^int, other: ^int }
+A3 :: struct { below: ^mut Refs }
+A2 :: struct { below: ^mut A3 }
+A1 :: struct { below: ^mut A2 }
+A0 :: struct { below: ^mut A1 }
+D1 :: struct { below: ^mut Node }
+D2 :: struct { below: ^mut D1 }
+D3 :: struct { below: ^mut D2 }
+D4 :: struct { below: ^mut D3 }
+
+add_one :: proc(leaf: ^mut Leaf) { leaf^.count += 1; }
+
+sibling_field :: proc(top: ^mut A0) {
+	refs := top^.below^.below^.below^.below;
+	kept := &mut refs^.kept[0];
+	other := refs^.other;
+	kept^ = other;
+}
+
+sibling_in_a_loop :: proc(top: ^mut A0) {
+	refs := top^.below^.below^.below^.below;
+	foreach (&mut kept in refs^.kept) {
+		other := refs^.other;
+		kept = other;
+	}
+}
+
+// Written out, not through one local.
+sibling_carriers :: proc(top: ^mut D4) -> int {
+	next := top^.below^.below^.below^.below^.next;
+	side := top^.below^.below^.below^.below^.side;
+	next^.count = 10;
+	side^.count = 20;
+	next^.count += side^.count;
+	return next^.count;
+}
+
+beside_a_call :: proc(top: ^mut D4) -> int {
+	node := top^.below^.below^.below^.below;
+	count := &mut node^.count;
+	add_one(node^.side);
+	count^ += 100;
+	below := &mut node^.kids[0]^.total;
+	node^.total = 5;
+	below^ += node^.total;
+	return node^.count + below^;
+}
+
+// These two are only compiled: a chain of `Link`s has no end.
+after_a_loop :: proc(top: ^mut Link, steps: int) -> int {
+	cursor := top;
+	foreach (_ in 0 ..< steps) { cursor = cursor^.next; }
+	count := &mut cursor^.count;
+	next := cursor^.next;
+	next^.count = 7;
+	count^ = 1;
+	first := cursor^.kids[0];
+	second := cursor^.kids[1];
+	first^.total = 1;
+	second^.total = 2;
+	first^.total += second^.total;
+	return next^.count * 10 + count^ + first^.total;
+}
+
+in_a_loop :: proc(top: ^mut Link, steps: int) -> int {
+	cursor := top;
+	sum := 0;
+	foreach (_ in 0 ..< steps) {
+		count := &mut cursor^.count;
+		side := cursor^.side;
+		side^.count += 1;
+		count^ += side^.count;
+		sum += count^;
+		cursor = cursor^.next;
+	}
+	return sum;
+}
+
+main :: proc() {
+	a := 1; b := 2;
+	refs := Refs{{&a}, &b};
+	{
+		a3 := A3{&mut refs}; a2 := A2{&mut a3}; a1 := A1{&mut a2}; a0 := A0{&mut a1};
+		sibling_field(&mut a0);
+	}
+	fmt.println(refs.kept[0]^);
+	refs.kept[0] = &a;
+	{
+		a3 := A3{&mut refs}; a2 := A2{&mut a3}; a1 := A1{&mut a2}; a0 := A0{&mut a1};
+		sibling_in_a_loop(&mut a0);
+	}
+	fmt.println(refs.kept[0]^);
+
+	next := Leaf{1, 1}; side := Leaf{2, 2}; first := Leaf{3, 3}; second := Leaf{4, 4};
+	node := Node{0, 0, &mut next, &mut side, {&mut first, &mut second}};
+	d1 := D1{&mut node}; d2 := D2{&mut d1}; d3 := D3{&mut d2}; d4 := D4{&mut d3};
+	fmt.println(sibling_carriers(&mut d4));
+	fmt.println(beside_a_call(&mut d4));
+}

@@ -483,6 +483,9 @@ Prov_Event :: struct {
 	// `Load`: the one element of a view parameter it names, whose caller slots it
 	// reads when through that loan, instead of those standing for every element.
 	load_element:  Prov_Element_Slots,
+	// `Load`: its carriers hold only loans of storage parameters reach, which has no
+	// content here, as the solve settles (`resolve_content_reads`).
+	reads_parameter: bool,
 	// `Def` of a named slot: one more than the index of its definition in
 	// `view_defs` (`prov_note_view`), or 0.
 	view_def:      int,

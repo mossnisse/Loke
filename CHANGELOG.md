@@ -63,6 +63,13 @@ checklist.
   ending the use of what was stored before its storage is used again, or by storing a borrow of
   storage that outlives the source.
 
+- A place four or more pointers below a parameter stays borrowed after a store of a carrier of
+  another type down there ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With
+  `node` that far down, `total := &mut node^.kids[i]^.total;
+  node^.side^.view = &node^.kids[1]^.count; node^.kids[0]^.total = 2; total^ = 1;` was accepted,
+  though `kids[i]` may be `kids[0]`. It is `L0641`, as it is nearer the parameter. Upgrade by ending
+  the use of the borrow before the other place is used.
+
 - A file-scope `when` condition waits for three declarations it took for settled
   ([when statement](docs/design.md#when-statement)), each of which silently selected the other
   branch. With `when (true) { byte :: i64; }` in the package, `when (width() == 8)` selected its
@@ -445,6 +452,14 @@ checklist.
 
 ### Fixed
 
+- Fields reached through a carrier are told apart however many pointers below a parameter it was
+  read, and however often a loop stepped it
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). Four pointers down, or after
+  `cursor = cursor^.next;` in a loop, `count := &mut cursor^.count; next := cursor^.next;` with both
+  in use was `L0641`, as was `first := cursor^.kids[0]; second := cursor^.kids[1];`. Where a store or
+  a call may have moved a carrier in between, and only the limit on loads leaves two places
+  together, the diagnostic says the borrow "may cover this place" and names the
+  [provenance precision limit](docs/design.md#minimum-provenance-precision).
 - `L0526` for a borrow found below the pointer a procedure returns says the pointer "may depend on"
   the local, and names the limit, where a
   [provenance precision limit](docs/design.md#minimum-provenance-precision) merged it. It said the

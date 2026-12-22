@@ -1,0 +1,34 @@
+L0641
+@17:2
+`node` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@23:12
+`top` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@31:2
+`node` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@40:2
+`node` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@47:16
+`top` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+loads through a parameter are told apart up to 4 deep
+L0641
+@48:2
+`node` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@55:16
+`top` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@56:2
+`node` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@65:11
+`cursor` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@66:3
+`side` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@69:3
+`top` cannot be used here: a mutable reborrow of it is still in use

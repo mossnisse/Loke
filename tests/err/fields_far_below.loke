@@ -1,0 +1,73 @@
+// design.md "Weakening and reborrows": what `run/fields_far_below.loke` accepts, where the
+// two places may be one after all. Four pointers below a parameter one loan stands for
+// every depth, so only where a value was loaded from tells them apart.
+package main;
+
+Node :: struct { count: int, total: int, next: ^mut Node, side: ^mut Node, view: ^int, kids: [3]^mut Node }
+D1 :: struct { below: ^mut Node }
+D2 :: struct { below: ^mut D1 }
+D3 :: struct { below: ^mut D2 }
+D4 :: struct { below: ^mut D3 }
+
+duplicate :: proc(node: ^mut Node) { node^.side = node^.next; }
+
+one_field :: proc(top: ^mut D4) {
+	node := top^.below^.below^.below^.below;
+	count := &mut node^.count;
+	node^.count = 2;
+	count^ = 1;
+}
+
+one_carrier :: proc(top: ^mut D4) {
+	first := top^.below^.below^.below^.below^.next;
+	second := top^.below^.below^.below^.below^.next;
+	second^.count = 2;
+	first^.count = 1;
+}
+
+an_unknown_element :: proc(top: ^mut D4, i: int) {
+	node := top^.below^.below^.below^.below;
+	count := &mut node^.kids[i]^.count;
+	node^.kids[0]^.count = 2;
+	count^ = 1;
+}
+
+// The view stored says nothing of the elements, which share no slot with it.
+an_element_beside_a_store :: proc(top: ^mut D4, i: int) {
+	node := top^.below^.below^.below^.below;
+	total := &mut node^.kids[i]^.total;
+	node^.side^.view = &node^.kids[1]^.count;
+	node^.kids[0]^.total = 2;
+	total^ = 1;
+}
+
+after_a_store :: proc(top: ^mut D4) {
+	node := top^.below^.below^.below^.below;
+	node^.side = node^.next;
+	count := &mut node^.next^.count;
+	node^.side^.count = 2;
+	count^ = 1;
+}
+
+after_a_call :: proc(top: ^mut D4) {
+	node := top^.below^.below^.below^.below;
+	duplicate(node);
+	count := &mut node^.next^.count;
+	node^.side^.count = 2;
+	count^ = 1;
+}
+
+// `saved` is of the node an earlier step held, which `cursor^.side` may be.
+saved_by_an_earlier_step :: proc(top: ^mut Node, steps: int, saved: ^mut int) {
+	last := saved;
+	cursor := top^.side;
+	foreach (_ in 0 ..< steps) {
+		side := cursor^.side;
+		side^.count = 4;
+		last^ = 1;
+		last = &mut cursor^.count;
+		cursor = top;
+	}
+}
+
+main :: proc() {}
