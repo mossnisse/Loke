@@ -4,8 +4,6 @@
 // Part of the textual LLVM backend; see compiler-architecture.md.
 package lokec
 
-import "core:fmt"
-
 @(private)
 emit_conversion :: proc(e: ^Emitter, v: ^Expr_Call, clones: bool, as_type: Type_Id) -> string {
 	source := expr_base(v.bound[0]).type
@@ -16,11 +14,11 @@ emit_conversion :: proc(e: ^Emitter, v: ^Expr_Call, clones: bool, as_type: Type_
 // The types a conversion's instruction reads: a vector pair's lane types, or the
 // operands themselves.
 @(private = "file")
-conversion_lanes :: proc(c: ^Compiler, from, to: Type_Id) -> (from_lane, to_lane: Type_Id, lanes: bool) {
+conversion_lanes :: proc(c: ^Compiler, from, to: Type_Id) -> (from_lane, to_lane: Type_Id) {
 	if type_is_simd(c, from) && type_is_simd(c, to) {
-		return type_underlying(c, type_of(c, from).element), type_underlying(c, type_of(c, to).element), true
+		return type_underlying(c, type_of(c, from).element), type_underlying(c, type_of(c, to).element)
 	}
-	return from, to, false
+	return from, to
 }
 
 // A built-in conversion of an evaluated value. `checked` is `T(v)`'s promise
@@ -43,7 +41,7 @@ emit_value_conversion :: proc(e: ^Emitter, value: string, source, target: Type_I
 	}
 
 	// SIMD conversions use the same instruction over lane types.
-	from_lane, to_lane, _ := conversion_lanes(e.c, from, to)
+	from_lane, to_lane := conversion_lanes(e.c, from, to)
 	from_float := type_is_float(e.c, from_lane)
 	to_float := type_is_float(e.c, to_lane)
 	from_bits, to_bits := type_bits(e.c, from_lane), type_bits(e.c, to_lane)
@@ -74,8 +72,7 @@ emit_value_conversion :: proc(e: ^Emitter, value: string, source, target: Type_I
 // is checked lane-wise and, as a panic is not lane-wise, fails as a whole.
 @(private = "file")
 guard_integer_conversion :: proc(e: ^Emitter, value: string, from, to: Type_Id) {
-	from_lane, to_lane, lanes := conversion_lanes(e.c, from, to)
-	info := type_of(e.c, from)
+	from_lane, to_lane := conversion_lanes(e.c, from, to)
 	integral :: proc(c: ^Compiler, type: Type_Id) -> bool {
 		return type_is_integer(c, type) || type_is_rune(c, type) || underlying_kind(c, type) == .Enum
 	}
@@ -92,7 +89,7 @@ guard_integer_conversion :: proc(e: ^Emitter, value: string, from, to: Type_Id) 
 	if !test_high && !test_low {
 		return
 	}
-	form := lanes ? lane_int_form(e, info, llvm_type(e, from)) : scalar_int_form(e, from)
+	form := int_form(e, from)
 	bad := ""
 	if test_high {
 		to_max := bi_sub(e.c, bi_pow2(e.c, to_value_bits), bi_from_i64(e.c, 1))
@@ -137,24 +134,13 @@ guard_float_to_int :: proc(e: ^Emitter, value: string, from, from_lane, to_lane:
 	// infinity. Every finite value is then in range and only the infinity itself
 	// is not, so an equal operand has to fail rather than pass.
 	below := float_from_pattern(float_pattern(low_value, width), width) == low_value ? "ult" : "ule"
-	low := llvm_float(float_pattern(low_value, width), width)
-	high := llvm_float(float_pattern(high_value, width), width)
-
-	info := underlying_info(e.c, from)
-	lanes := type_is_simd(e.c, from)
-	if lanes {
-		low, high = simd_repeated(e, info, low), simd_repeated(e, info, high)
-	}
-	llvm := llvm_type(e, from)
-	under := emit_value(e, "fcmp %s %s %s, %s", below, llvm, value, low)
-	over := emit_value(e, "fcmp uge %s %s, %s", llvm, value, high)
-	predicate := lanes ? fmt.aprintf("<%d x i1>", info.count) : "i1"
-	bad := emit_value(e, "or %s %s, %s", predicate, under, over)
-	// A panic is not lane-wise, so one invalid lane faults the whole conversion.
-	if lanes {
-		bad = simd_any_lane(e, info, bad)
-	}
-	panic_if(e, bad, "cast.range", "a float outside the destination integer type's range")
+	form := int_form(e, from)
+	low := form_const(e, form, llvm_float(float_pattern(low_value, width), width))
+	high := form_const(e, form, llvm_float(float_pattern(high_value, width), width))
+	under := emit_value(e, "fcmp %s %s %s, %s", below, form.llvm, value, low)
+	over := emit_value(e, "fcmp uge %s %s, %s", form.llvm, value, high)
+	bad := emit_value(e, "or %s %s, %s", form.mask, under, over)
+	panic_if(e, form_any(e, form, bad), "cast.range", "a float outside the destination integer type's range")
 }
 
 // `U.name(payload)`.

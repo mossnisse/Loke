@@ -1,0 +1,22 @@
+package main;
+
+// compiler-architecture.md "LLVM and toolchain": a `distinct` type that reaches itself with no
+// record between is a cycle no debug format can write, so its description stops
+// where it comes back round.
+
+import "core:fmt";
+
+Link :: distinct ^Link;
+Pair_Link :: distinct ^[2]Pair_Link;
+Many :: distinct [^]Many;
+Node :: struct { link: Option(Link), next: Option(^Node) }
+
+main :: proc() {
+	link: Option(Link) = .none;
+	pair: Option(Pair_Link) = .none;
+	plain: Option(^Link) = .none;
+	array: Option(^[2]Pair_Link) = .none;
+	many: Option(Many) = .none;
+	node: Node = {.none, .none};
+	fmt.println(link == .none, pair == .none, plain == .none, array == .none, many == .none, node.next == .none);
+}

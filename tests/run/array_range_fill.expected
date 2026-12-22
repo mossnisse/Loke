@@ -1,0 +1,15 @@
+make 7
+make 6
+make 8
+6 7 107 8
+made 0
+made scope 42
+make 9
+109 109
+place 0
+place scope 40
+make 5
+-1
+exit 40
+120 1 true n3 n3
+3 4

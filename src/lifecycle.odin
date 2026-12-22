@@ -328,8 +328,8 @@ assign_cleanup_slots :: proc(k: ^Checker, graph: ^Flow_Graph, owners: []int) {
 		// storage": "No flag is required for every variable").
 		sym.drop_conditional = (sym.drop_at_exit && local.dead_exit) || local.conditional_assign
 		if sym.drop_conditional {
-			sym.cleanup_slot = k.defer_slots
-			k.defer_slots += 1
+			sym.cleanup_slot = k.drop_flag_count
+			k.drop_flag_count += 1
 		}
 	}
 }

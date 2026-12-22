@@ -11,16 +11,20 @@ emit_math_builtin :: proc(e: ^Emitter, v: ^Expr_Call, kind: Builtin_Kind, as_typ
 		return emitted_has_fma(e) ? "true" : "false"
 	case .Math_Fma_Instruction:
 		return emit_fma_instruction(e, v)
+	// `llvm.sqrt` is the instruction on every x86-64 level, correctly rounded as
+	// IEEE 754 requires. The four after it are SSE4.1's `roundsd` and `roundss`
+	// from `x86-64-v2`, and below it the C library's functions of those names; the
+	// result is exact either way.
 	case .Math_Sqrt_Instruction:
-		return emit_float_instruction(e, v, "sqrt")
+		return emit_unary_intrinsic(e, v, "sqrt")
 	case .Math_Floor_Instruction:
-		return emit_float_instruction(e, v, "floor")
+		return emit_unary_intrinsic(e, v, "floor")
 	case .Math_Ceil_Instruction:
-		return emit_float_instruction(e, v, "ceil")
+		return emit_unary_intrinsic(e, v, "ceil")
 	case .Math_Trunc_Instruction:
-		return emit_float_instruction(e, v, "trunc")
+		return emit_unary_intrinsic(e, v, "trunc")
 	case .Math_Round_Instruction:
-		return emit_float_instruction(e, v, "round")
+		return emit_unary_intrinsic(e, v, "round")
 	case .Math_Mod_Instruction:
 		llvm := llvm_type(e, expr_base(v.bound[0]).type)
 		x, y := emit_expr(e, v.bound[0]), emit_expr(e, v.bound[1])
@@ -38,7 +42,9 @@ emit_math_builtin :: proc(e: ^Emitter, v: ^Expr_Call, kind: Builtin_Kind, as_typ
 	case .Math_Bit_Width:
 		return emit_bit_width(e, v)
 	case .Math_Reverse_Bits:
-		return emit_reverse_bits(e, v)
+		// No x86-64 CPU level has an instruction for it, so LLVM expands it to a
+		// byte swap and shift-and-mask steps, never a loop.
+		return emit_unary_intrinsic(e, v, "bitreverse")
 	case .Math_Is_Power_Of_Two:
 		return emit_is_power_of_two(e, v)
 	case .Math_Next_Power_Of_Two:
@@ -50,12 +56,12 @@ emit_math_builtin :: proc(e: ^Emitter, v: ^Expr_Call, kind: Builtin_Kind, as_typ
 	return "0"
 }
 
-// The one-operand intrinsic `name`, overloaded on the operand's own LLVM type.
+// The one-operand intrinsic `llvm.<name>`, overloaded on the operand's own LLVM type.
 @(private = "file")
 emit_unary_intrinsic :: proc(e: ^Emitter, v: ^Expr_Call, name: string) -> string {
 	type := expr_base(v.bound[0]).type
 	llvm := llvm_type(e, type)
-	key := fmt.aprintf("%s.%s", name, intrinsic_suffix_of(e, type))
+	key := fmt.aprintf("llvm.%s.%s", name, intrinsic_suffix_of(e, type))
 	declare_intrinsic(e, key, llvm, llvm)
 	operand := emit_expr(e, v.bound[0])
 	return emit_value(e, "call %s @%s(%s %s)", llvm, key, llvm, operand)
@@ -77,7 +83,7 @@ emit_zero_count :: proc(e: ^Emitter, name: string, type: Type_Id, operand: strin
 @(private = "file")
 emit_bit_count :: proc(e: ^Emitter, v: ^Expr_Call, name: string) -> string {
 	source := expr_base(v.bound[0]).type
-	count := name == "ctpop" ? emit_unary_intrinsic(e, v, "llvm.ctpop") : emit_zero_count(e, name, source, emit_expr(e, v.bound[0]))
+	count := name == "ctpop" ? emit_unary_intrinsic(e, v, "ctpop") : emit_zero_count(e, name, source, emit_expr(e, v.bound[0]))
 	if type_is_simd(e.c, source) {
 		return count
 	}
@@ -97,13 +103,6 @@ emit_bit_width :: proc(e: ^Emitter, v: ^Expr_Call) -> string {
 		return emit_value(e, "sub %s %s, %s", llvm_type(e, source), width, leading)
 	}
 	return emit_value(e, "sub %s %d, %s", llvm_type(e, TYPE_INT), type_bits(e.c, source), leading)
-}
-
-// `llvm.bitreverse`. No x86-64 CPU level has an instruction for it, so LLVM
-// expands it to a byte swap and shift-and-mask steps, never a loop.
-@(private = "file")
-emit_reverse_bits :: proc(e: ^Emitter, v: ^Expr_Call) -> string {
-	return emit_unary_intrinsic(e, v, "llvm.bitreverse")
 }
 
 // A positive value with no bit below its highest: `x > 0` and `x & (x - 1)`
@@ -183,13 +182,4 @@ emit_fma_instruction :: proc(e: ^Emitter, v: ^Expr_Call) -> string {
 	declare_intrinsic(e, key, llvm, fmt.aprintf("%s, %s, %s", llvm, llvm, llvm))
 	a, b, c := emit_expr(e, v.bound[0]), emit_expr(e, v.bound[1]), emit_expr(e, v.bound[2])
 	return emit_value(e, "call %s @%s(%s %s, %s %s, %s %s)", llvm, key, llvm, a, llvm, b, llvm, c)
-}
-
-// `llvm.sqrt` is the instruction on every x86-64 level, correctly rounded as
-// IEEE 754 requires. `llvm.floor`, `ceil`, `trunc`, and `round` are SSE4.1's
-// `roundsd` and `roundss` from `x86-64-v2`, and below it the C library's
-// functions of those names; the result is exact either way.
-@(private = "file")
-emit_float_instruction :: proc(e: ^Emitter, v: ^Expr_Call, name: string) -> string {
-	return emit_unary_intrinsic(e, v, fmt.aprintf("llvm.%s", name))
 }

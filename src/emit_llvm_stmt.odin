@@ -7,7 +7,7 @@ import "core:fmt"
 
 @(private)
 emit_scoped_block :: proc(e: ^Emitter, b: ^Block) {
-	push_scope(e, b)
+	push_scope(e)
 	emit_block_statements(e, b)
 	if b != nil {
 		debug_mark_end(e, b.span)
@@ -78,10 +78,8 @@ emit_stmt :: proc(e: ^Emitter, stmt: Stmt) {
 		}
 
 	case ^Stmt_Defer:
-		entry := Deferred{kind = .Written, flag = e.defer_flags[s.slot], stmt = s.stmt, on_failure = s.on_failure}
+		entry := Deferred{kind = .Written, stmt = s.stmt, on_failure = s.on_failure}
 		unwind_reserve(e, &entry)
-		e.unwind.slot_by_defer[s.slot] = entry.slot
-		store_scalar(e, "i1", "true", e.defer_flags[s.slot])
 		unwind_register(e, entry)
 		append(&e.cleanups[len(e.cleanups) - 1], entry)
 
@@ -570,13 +568,7 @@ emit_compound_assign :: proc(e: ^Emitter, s: ^Stmt_Assign) {
 	rhs := emit_expr(e, s.rhs[0])
 	current := load_place(e, type, address)
 	op := compound_operator(s.op)
-	result: string
-	if type_is_simd(e.c, type) {
-		result = emit_simd_binary_values(e, op, type, current, rhs)
-	} else {
-		result = emit_binary_op(e, op, type, expr_base(s.rhs[0]).type, current, rhs)
-	}
-	store(e, type, result, address)
+	store(e, type, emit_binary_op(e, op, type, expr_base(s.rhs[0]).type, current, rhs), address)
 }
 
 // A value of type `from` that no expression node names, converted to `to` as an
@@ -599,7 +591,7 @@ emit_value_as :: proc(e: ^Emitter, value: string, from, to: Type_Id) -> string {
 // statement declares.
 @(private = "file")
 push_init_scope :: proc(e: ^Emitter, init: Stmt) {
-	push_scope(e, nil)
+	push_scope(e)
 	if init != nil {
 		emit_stmt(e, init)
 	}
@@ -704,41 +696,33 @@ emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
 	// until the statement ends.
 	subject := emit_borrowed_operand(e, s.subject)
 	done := new_label(e, "switch.done")
-	bodies, tests, order, fallback := switch_labels(e, s, done)
-	closed_fallback := fallback == done && s.exhaustive
-	if closed_fallback {
-		fallback = new_label(e, "switch.invalid")
-	}
-
-	branch(e, len(order) > 0 ? tests[order[0]] : fallback)
-	for case_index, position in order {
-		place_label(e, tests[case_index])
-		next := position + 1 < len(order) ? tests[order[position + 1]] : fallback
-		values := s.cases[case_index].values
-		// design.md "switch statement": testing stops at the first match. Each test
-		// is a complete expression, since the next may not run.
-		for value, value_index in values {
+	// design.md "switch statement": the values are tested in source order, wherever
+	// the default is written, and testing stops at the first match. Each test is a
+	// complete expression, since the next may not run.
+	bodies, fallback := make([]string, len(s.cases)), done
+	for entry, index in s.cases {
+		bodies[index] = new_label(e, "case.body")
+		if len(entry.values) == 0 {
+			fallback = bodies[index]
+		}
+		for value in entry.values {
 			push_temporaries(e)
 			matched := emit_case_test(e, s.subject, subject, value)
 			pop_temporaries(e)
-			if value_index == len(values) - 1 {
-				branch_if(e, matched, bodies[case_index], next)
-			} else {
-				more := new_label(e, "case.more")
-				branch_if(e, matched, bodies[case_index], more)
-				place_label(e, more)
-			}
+			next := new_label(e, "case.test")
+			branch_if(e, matched, bodies[index], next)
+			place_label(e, next)
 		}
 	}
-
-	if closed_fallback {
-		place_label(e, fallback)
+	if fallback == done && s.exhaustive {
 		emit_unreachable(e)
+	} else {
+		branch(e, fallback)
 	}
 
 	for entry, index in s.cases {
 		place_label(e, bodies[index])
-		push_scope_stmts(e, entry.stmts)
+		push_scope(e)
 		emit_statements(e, entry.stmts)
 		pop_scope(e)
 		branch(e, done)
@@ -747,27 +731,6 @@ emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
 	place_label(e, done)
 	debug_mark_end(e, s.span)
 	pop_scope(e)
-}
-
-// Value cases are tested in source order, falling through to the default body
-// wherever it was written, or to `done`.
-@(private = "file")
-switch_labels :: proc(
-	e: ^Emitter, s: ^Stmt_Switch, done: string,
-) -> (bodies, tests: []string, order: [dynamic]int, fallback: string) {
-	bodies = make([]string, len(s.cases))
-	tests = make([]string, len(s.cases))
-	fallback = done
-	for entry, index in s.cases {
-		bodies[index] = new_label(e, "case.body")
-		tests[index] = new_label(e, "case.test")
-		if len(entry.values) == 0 {
-			fallback = bodies[index]
-		} else {
-			append(&order, index)
-		}
-	}
-	return
 }
 
 // A type switch dispatches on a union's tag. A case binds at the variant's
@@ -821,7 +784,7 @@ emit_type_switch :: proc(e: ^Emitter, s: ^Stmt_Switch, result := TYPE_VOID) -> s
 
 	for entry, index in s.cases {
 		place_label(e, bodies[index])
-		push_scope_stmts(e, entry.stmts)
+		push_scope(e)
 		if len(entry.fields) > 0 {
 			emit_case_fields(e, entry, place, slot, consumes)
 		} else if place != "" && names_storage(e, entry.binding_symbol) {
@@ -879,7 +842,7 @@ emit_type_case_binding :: proc(e: ^Emitter, entry: Switch_Case, union_type: Type
 		store(e, union_type, value, binding)
 		return
 	}
-	store(e, entry.binding_type, emit_union_payload(e, entry.binding_type, slot), binding)
+	store(e, entry.binding_type, load_place(e, entry.binding_type, slot), binding)
 }
 
 // A binding over a place names the subject's storage unless that storage is a

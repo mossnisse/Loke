@@ -231,32 +231,7 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 	case .Union:
 		return union_constant(e, value, under)
 	case .Array, .Simd:
-		// A zero value stays short, and `store` writes a large one with memset.
-		if const_is_zero(e, value, under) {
-			return "zeroinitializer"
-		}
-		// A vector constant is `<...>`.
-		vector := info.kind == .Simd
-		lane := llvm_stored_type(e, info.element)
-		// An array of bytes is one string of them, not a member per byte.
-		if !vector && lane == "i8" {
-			bytes := make([]u8, int(info.count), context.temp_allocator)
-			if write_const_bytes(e, bytes, value, under) {
-				b := strings.builder_make()
-				write_byte_array_value(&b, bytes)
-				return strings.to_string(b)
-			}
-		}
-		b := strings.builder_make()
-		strings.write_string(&b, vector ? "<" : "[")
-		for index in 0 ..< int(info.count) {
-			if index > 0 {
-				strings.write_string(&b, ",")
-			}
-			fmt.sbprintf(&b, " %s %s", lane, llvm_stored_const(e, const_element(value, index), info.element))
-		}
-		strings.write_string(&b, vector ? " >" : " ]")
-		return strings.to_string(b)
+		return sequence_constant(e, value, int(info.count), info.element, vector = info.kind == .Simd)
 	case .Dyn, .Dynamic_Array, .Map:
 		return "zeroinitializer"
 	case .Struct:
@@ -287,6 +262,40 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 		return strings.to_string(b)
 	}
 	return "0"
+}
+
+// `count` elements of the aggregate `value` as an `[N x T]`, or as a `vector`'s
+// `<N x T>`.
+@(private = "file")
+sequence_constant :: proc(e: ^Emitter, value: Const_Value, count: int, element: Type_Id, vector := false) -> string {
+	// A zero value stays short, and `store` writes a large one with memset.
+	zero := true
+	for index in 0 ..< count {
+		zero &&= const_is_zero(e, const_element(value, index), element)
+	}
+	if zero {
+		return "zeroinitializer"
+	}
+	b := strings.builder_make()
+	lane := llvm_stored_type(e, element)
+	// An array of bytes is one string of them, not a member per byte.
+	if !vector && lane == "i8" {
+		bytes := make([]u8, count, context.temp_allocator)
+		known := true
+		for index in 0 ..< count {
+			known &&= write_const_bytes(e, bytes[index:][:1], const_element(value, index), element)
+		}
+		if known {
+			write_byte_array_value(&b, bytes)
+			return strings.to_string(b)
+		}
+	}
+	strings.write_string(&b, vector ? "<" : "[")
+	for index in 0 ..< count {
+		fmt.sbprintf(&b, "%s %s %s", index > 0 ? "," : "", lane, llvm_stored_const(e, const_element(value, index), element))
+	}
+	strings.write_string(&b, vector ? " >" : " ]")
+	return strings.to_string(b)
 }
 
 // An element of `value`; a missing one is the inert all-zero constant.
@@ -666,14 +675,7 @@ slice_literal_storage :: proc(e: ^Emitter, value: Const_Value, info: ^Type_Info)
 		contents = fmt.aprintf("%s %s", image_type, image)
 		align = fmt.aprintf(", align %d", type_align(e.c, info.element))
 	} else {
-		element := llvm_stored_type(e, info.element)
-		b := strings.builder_make()
-		fmt.sbprintf(&b, "[%d x %s] [", count, element)
-		for slot, index in value.aggregate.elements {
-			fmt.sbprintf(&b, "%s %s %s", index > 0 ? "," : "", element, llvm_stored_const(e, slot, info.element))
-		}
-		strings.write_string(&b, " ]")
-		contents = strings.to_string(b)
+		contents = fmt.aprintf("[%d x %s] %s", count, llvm_stored_type(e, info.element), sequence_constant(e, value, count, info.element))
 	}
 	if e.thread_local_initializer && (info.mutable || len(e.thread_local_pointers) > unclaimed) {
 		name := private_global(e, THREAD_LOCAL_SLICE_PREFIX, fmt.aprintf("private thread_local global %s%s", contents, align))

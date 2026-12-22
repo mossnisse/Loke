@@ -372,7 +372,9 @@ Variadic_Pack :: struct {
 	error:   string,
 }
 
-// design.md "Variadic parameters": the most a pack sized at run time may hold.
+// design.md "Variadic parameters": the most a pack sized at run time may hold on
+// the stack. A `..^T` pack goes to the heap above it (`emit_lent_pack_storage`),
+// and any other panics.
 PACK_STACK_BYTES :: 256 * 1024
 
 @(private = "file")
@@ -918,11 +920,11 @@ emit_call_instruction :: proc(
 	if call.inserted.from != INVALID_TYPE {
 		operands[consumed] = emit_union_widen(e, operands[consumed], call.inserted.from, callee_type.parameters[consumed])
 	}
-	// A large argument is passed as the address of a copy only the callee reads,
-	// and a large constant has no address yet.
+	// A large argument is passed as the address of storage only the callee reads: a
+	// copy, or a constant's global, unless the callee takes the value over.
 	for &operand, index in operands {
-		mode := param_mode_at(callee_type, index)
-		if !param_mode_is_pointer(mode) && is_large_value(e, callee_type.parameters[index]) && operand[0] != '%' {
+		addressed := operand[0] == '%' || operand[0] == '@' && index != consumed
+		if !addressed && !param_mode_is_pointer(param_mode_at(callee_type, index)) && is_large_value(e, callee_type.parameters[index]) {
 			spill := temporary_slot(e, callee_type.parameters[index])
 			store(e, callee_type.parameters[index], operand, spill)
 			operand = spill
@@ -1014,14 +1016,10 @@ emit_bound_call :: proc(
 	defer delete(call.argument_cleanups)
 
 	if convention_is_foreign(callee_type.convention) {
-		// A foreign signature takes no managed value, so its call owes no drop
-		// afterward. The foreign lowering runs no `emit_after_call`, so fail
-		// loudly if that ever changes.
-		owed := call.pack_cleanup.kind == .Array || call.pack_cleanup.kind == .Pack_Release
-		if owed || len(call.argument_cleanups) > 0 {
-			backend_fail(e, "a foreign call owes drops its lowering would skip")
-		}
-		return emit_foreign_call(e, callee, callee_type, call.operands, symbol, bound)
+		// A `@(by_ptr)` parameter may lend a managed temporary.
+		result := emit_foreign_call(e, callee, callee_type, call.operands, symbol, bound)
+		emit_after_call(e, &call, callee_type, result)
+		return result
 	}
 
 	sret := returns_sret(e, callee_type.result, callee_type.result_inout)

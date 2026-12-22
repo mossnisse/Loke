@@ -34,6 +34,31 @@ check_for_emission :: proc(p: ^Checked, source: string, key := "", mode := Build
 	if p.c.build_mode == .Exe && p.c.error_count == 0 { validate_executable(&p.c, p.pkg) }
 }
 
+// The module `source` is emitted as, kept past its compilation.
+@(private)
+emitted_module :: proc(t: ^testing.T, source: string, debug_info := false, panic_unwind := false, loc := #caller_location) -> (module: string, ok: bool) {
+	p: Checked
+	check_for_emission(&p, source)
+	defer destroy_checked(&p)
+	check_exports(&p.c, defines_entry = true)
+	if !testing.expect(t, p.c.error_count == 0, loc = loc) { report(&p.c); return }
+	p.c.debug_info, p.c.panic_unwind = debug_info, panic_unwind
+	finalize_semantics(&p.c)
+	text, emitted := emit_llvm_module(&p.c)
+	if !testing.expect(t, emitted && p.c.error_count == 0, loc = loc) { report(&p.c); return }
+	return strings.clone(text, context.temp_allocator), true
+}
+
+// The text of the function whose `define` line holds `signature`, from there to
+// its closing brace, or "".
+@(private = "file")
+function_text :: proc(t: ^testing.T, module, signature: string, loc := #caller_location) -> string {
+	start := strings.index(module, signature)
+	if !testing.expectf(t, start >= 0, "`%s` is missing", signature, loc = loc) { return "" }
+	rest := module[start:]
+	return rest[:max(strings.index(rest, "\n}"), 0)]
+}
+
 @(private = "file")
 expect_rejection :: proc(t: ^testing.T, c: ^Compiler, message: string, loc := #caller_location) {
 	last := len(c.diagnostics) > 0 ? c.diagnostics[len(c.diagnostics) - 1].message : ""
@@ -56,8 +81,7 @@ speed_alone_asks_for_loop_unswitching :: proc(t: ^testing.T) {
 
 @(test)
 debug_defer_copies_bind_each_local_address :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 stop :: proc() {}
 work :: proc(early: bool) {
     seed := 42;
@@ -69,20 +93,9 @@ work :: proc(early: bool) {
     if (early) { return; }
 }
 main :: proc() { work(false); }
-`)
-	defer destroy_checked(&p)
-	c := &p.c
-	if !testing.expect(t, c.error_count == 0) { report(c); return }
-	c.debug_info = true
-	finalize_semantics(c)
-	module, emitted := emit_llvm_module(c)
-	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
-	start := strings.index(module, "define internal void @loke.p.work(")
-	if !testing.expect(t, start >= 0) { return }
-	body := module[start:]
-	end := strings.index(body, "\n}\n")
-	if !testing.expect(t, end >= 0) { return }
-	body = body[:end]
+`, debug_info = true)
+	if !ok { return }
+	body := function_text(t, module, "define internal void @loke.p.work(")
 	copies := 0
 	for raw in strings.split_lines(body, context.temp_allocator) {
 		line := strings.trim_space(raw)
@@ -97,22 +110,14 @@ main :: proc() { work(false); }
 
 @(test)
 debug_exports_preserve_literal_link_names :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 @(export, link_name = "payment$41")
 answer :: proc "c" () -> i32 { return 7; }
 @(export, link_name = "loke.p.payment$41")
 prefixed :: proc "c" () -> i32 { return 8; }
 main :: proc() { _ = answer(); _ = prefixed(); }
-`)
-	defer destroy_checked(&p)
-	c := &p.c
-	check_exports(c, defines_entry = true)
-	if !testing.expect(t, c.error_count == 0) { report(c); return }
-	c.debug_info = true
-	finalize_semantics(c)
-	module, emitted := emit_llvm_module(c)
-	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+`, debug_info = true)
+	if !ok { return }
 	for name in ([]string{"payment$41", "loke.p.payment$41"}) {
 		testing.expectf(t, strings.contains(module, fmt.tprintf(`!DISubprogram(name: "%s",`, name)),
 		                "literal export %q was changed in debug metadata", name)
@@ -121,8 +126,7 @@ main :: proc() { _ = answer(); _ = prefixed(); }
 
 @(test)
 debug_wide_enums_expose_exact_storage :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 Wide :: enum u128 { Small = 1, Huge = 18446744073709551617 }
 Negative :: enum i128 { Huge = -(1 << 100) }
 main :: proc() {
@@ -130,14 +134,8 @@ main :: proc() {
     signed := Negative.Huge;
     integer: u128 = 1 << 100;
 }
-`)
-	defer destroy_checked(&p)
-	c := &p.c
-	if !testing.expect(t, c.error_count == 0) { report(c); return }
-	c.debug_info = true
-	finalize_semantics(c)
-	module, emitted := emit_llvm_module(c)
-	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+`, debug_info = true)
+	if !ok { return }
 	for name in ([]string{"Wide", "Negative", "u128"}) {
 		testing.expectf(t, strings.contains(module,
 		                fmt.tprintf(`!DICompositeType(tag: DW_TAG_structure_type, name: "%s", size: 128,`, name)),
@@ -166,6 +164,7 @@ main :: proc() {
 `)
 	defer destroy_checked(&p)
 	c := &p.c
+	check_exports(c, defines_entry = true)
 	if !testing.expect(t, c.error_count == 0) { report(c); return }
 	c.debug_info = true
 	finalize_semantics(c)
@@ -183,8 +182,7 @@ main :: proc() {
 // scoped to its procedure, as C describes a function-scope static.
 @(test)
 debug_static_locals_are_procedure_scoped_globals :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 main :: proc() {
     visits: static int = 5;
     local_tls: thread_local int = 6;
@@ -192,14 +190,8 @@ main :: proc() {
     local_tls += 3;
     assert(visits + local_tls == 16);
 }
-`)
-	defer destroy_checked(&p)
-	c := &p.c
-	if !testing.expect(t, c.error_count == 0) { report(c); return }
-	c.debug_info = true
-	finalize_semantics(c)
-	module, emitted := emit_llvm_module(c)
-	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+`, debug_info = true)
+	if !ok { return }
 	// The metadata number after `!` in `text` at `marker`.
 	number_after :: proc(text, marker: string) -> string {
 		at := strings.index(text, marker)
@@ -211,7 +203,7 @@ main :: proc() {
 	}
 	main_scope := number_after(module, " @loke.p.main() !dbg !")
 	if !testing.expect(t, main_scope != "", "main has no subprogram") { return }
-	for local in ([2][2]string{{"visits", " = global i64 5, !dbg !"}, {"local_tls", " = thread_local global i64 6, !dbg !"}}) {
+	for local in ([2][2]string{{"visits", " = internal global i64 5, !dbg !"}, {"local_tls", " = internal thread_local global i64 6, !dbg !"}}) {
 		attached := number_after(module, local[1])
 		variable := number_after(module, fmt.tprintf("\n!%s = !DIGlobalVariableExpression(var: !", attached))
 		testing.expectf(t, attached != "" && strings.contains(module, fmt.tprintf(
@@ -220,24 +212,35 @@ main :: proc() {
 	}
 }
 
+// LLVM reads a column in 16 bits, so one past them is unknown.
+@(test)
+debug_columns_past_llvms_limit_are_unknown :: proc(t: ^testing.T) {
+	padding := strings.repeat(" ", int(max(u16)), context.temp_allocator)
+	source := strings.concatenate({
+		"package main;\nmain :: proc() {", padding, "{ far := 1; assert(far == 1); } }\n",
+	}, context.temp_allocator)
+	module, ok := emitted_module(t, source, debug_info = true)
+	if !ok { return }
+	testing.expect(t, strings.contains(module, "!DILexicalBlock(") && strings.contains(module, "line: 2, column: 0"), "no column is unknown")
+	for line in strings.split_lines(module, context.temp_allocator) {
+		if at := strings.index(line, "column: "); at >= 0 {
+			column, _ := strconv.parse_int(line[at + len("column: "):strings.last_index_any(line, ",)")])
+			testing.expectf(t, column <= int(max(u16)), "a column LLVM cannot read: %s", line)
+		}
+	}
+}
+
 // A file-scope variable is named as its package's procedures are, so that two
 // packages' variables of one name stay apart in a debugger.
 @(test)
 debug_file_scope_variables_are_named_globals :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 count: int = 3;
 local_count: thread_local int = 4;
 main :: proc() { count += local_count; }
-`)
-	defer destroy_checked(&p)
-	c := &p.c
-	if !testing.expect(t, c.error_count == 0) { report(c); return }
-	c.debug_info = true
-	finalize_semantics(c)
-	module, emitted := emit_llvm_module(c)
-	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
-	for global in ([2][2]string{{"count", "@loke.g.count = global i64 3, !dbg !"}, {"local_count", "@loke.g.local_count = thread_local global i64 4, !dbg !"}}) {
+`, debug_info = true)
+	if !ok { return }
+	for global in ([2][2]string{{"count", "@loke.g.count = internal global i64 3, !dbg !"}, {"local_count", "@loke.g.local_count = internal thread_local global i64 4, !dbg !"}}) {
 		testing.expectf(t, strings.contains(module, global[1]), "`%s` has no debug attachment", global[0])
 		testing.expectf(t, strings.contains(module, fmt.tprintf(`!DIGlobalVariable(name: "%s", scope: !0, file: !`, global[0])),
 			"`%s` is not described as a global of the compile unit", global[0])
@@ -833,8 +836,7 @@ lifecycle_copy_dependencies_are_closed :: proc(t: ^testing.T) {
 
 @(test)
 converted_string_temporary_is_cleaned_up :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 make_key :: proc() -> string { return "x" + ""; }
 main :: proc() {
     m: map[string]int = {};
@@ -842,18 +844,8 @@ main :: proc() {
     _ = m.find(make_key());
 }
 `)
-	defer destroy_checked(&p)
-	c := &p.c
-	if !testing.expect(t, c.error_count == 0) { report(c); return }
-	finalize_semantics(c)
-	module, emitted := emit_llvm_module(c)
-	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
-	main_at := strings.index(module, "define internal void @loke.p.main()")
-	if !testing.expect(t, main_at >= 0) { return }
-	main_tail := module[main_at:]
-	main_end := strings.index(main_tail, "\n}\n")
-	if !testing.expect(t, main_end >= 0) { return }
-	main_ir := main_tail[:main_end]
+	if !ok { return }
+	main_ir := function_text(t, module, "define internal void @loke.p.main()")
 	made := strings.index(main_ir, "call %loke.string @loke.p.make_key()")
 	if !testing.expect(t, made >= 0) { return }
 	after_make := main_ir[made:]
@@ -970,8 +962,7 @@ nesting_below_the_limit_is_compiled :: proc(t: ^testing.T) {
 
 @(test)
 debug_else_if_conditions_keep_their_source_locations :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 choose :: proc(x: int) -> int {
     if (x == 1) {
         return 10;
@@ -987,22 +978,11 @@ choose :: proc(x: int) -> int {
     }
 }
 main :: proc() { assert(choose(2) == 20); }
-`)
-	defer destroy_checked(&p)
-	c := &p.c
-	if !testing.expect(t, c.error_count == 0) { report(c); return }
-	c.debug_info = true
-	finalize_semantics(c)
-	module, emitted := emit_llvm_module(c)
-	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
-	start := strings.index(module, "define internal i64 @loke.p.choose(")
-	if !testing.expect(t, start >= 0) { return }
-	tail := module[start:]
-	end := strings.index(tail, "\n}\n")
-	if !testing.expect(t, end >= 0) { return }
+`, debug_info = true)
+	if !ok { return }
 	expected := [2]int{3, 8}
 	conditions := 0
-	for line in strings.split_lines(tail[:end], context.temp_allocator) {
+	for line in strings.split_lines(function_text(t, module, "define internal i64 @loke.p.choose("), context.temp_allocator) {
 		if !strings.contains(line, " = icmp eq i64 ") { continue }
 		if !testing.expect(t, conditions < len(expected)) { return }
 		_, _, location := strings.partition(line, ", !dbg ")
@@ -1084,12 +1064,12 @@ runtime_bitcode_keeps_the_cpu_check_native :: proc(t: ^testing.T) {
 		}
 		return false
 	}
-	plain := runtime_compile_commands("runtime", sources, nil, target, .Speed, false)
+	plain := runtime_compile_commands("clang", "runtime", sources, nil, target, .Speed, false)
 	if testing.expectf(t, len(plain) == 1, "an unoptimized set took %d commands", len(plain)) {
 		testing.expect(t, !has(plain[0], "-flto"), "a machine-code set was compiled with -flto")
 		testing.expect(t, has(plain[0], "runtime/cpu.c") && has(plain[0], "runtime/alloc.c"), "a source is missing from the one command")
 	}
-	bitcode := runtime_compile_commands("runtime", sources, nil, target, .Speed, true)
+	bitcode := runtime_compile_commands("clang", "runtime", sources, nil, target, .Speed, true)
 	if testing.expectf(t, len(bitcode) == 2, "a bitcode set took %d commands", len(bitcode)) {
 		testing.expect(t, has(bitcode[0], "-flto") && has(bitcode[0], "runtime/alloc.c") && has(bitcode[0], "runtime/panic.c"), "the runtime was not compiled to bitcode")
 		testing.expect(t, !has(bitcode[0], "runtime/cpu.c"), "the CPU check was compiled to bitcode")
@@ -1120,18 +1100,10 @@ literal_frame :: proc(t: ^testing.T, open, entry, close: string, count: int) -> 
 	}
 	strings.write_string(&b, close)
 	strings.write_string(&b, ";\n}\n")
-	p: Checked
-	check_for_emission(&p, strings.to_string(b))
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	p.c.panic_unwind = true
-	module, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0) { report(&p.c); return }
-	start := strings.index(module, "define internal void @loke.p.main()")
-	if !testing.expect(t, start >= 0, "no `main` in the module") { return }
-	body := module[start:]
-	body = body[:strings.index(body, "\n}\n")]
+	module, emitted := emitted_module(t, strings.to_string(b), panic_unwind = true)
+	if !emitted { return }
+	body := function_text(t, module, "define internal void @loke.p.main()")
+	if body == "" { return }
 	defined := make(map[string]string, 64, context.temp_allocator)
 	block := "entry"
 	for line in strings.split_lines(body, context.temp_allocator)[1:] {
@@ -1189,8 +1161,7 @@ long_literal_frames_do_not_grow :: proc(t: ^testing.T) {
 // so no block is opened only to be named: none holds just a branch.
 @(test)
 short_circuit_phis_name_their_own_blocks :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 pick :: proc(a, b: int) -> int {
     both := a > 0 && b > 0;
     either := a > 0 || (b > 0 && a < b);
@@ -1198,15 +1169,9 @@ pick :: proc(a, b: int) -> int {
 }
 main :: proc() { _ = pick(1, 2); }
 `)
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	module, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0) { report(&p.c); return }
-	start := strings.index(module, "@loke.p.pick(")
-	if !testing.expect(t, start >= 0, "`pick` was not emitted") { return }
-	body := module[start:]
-	body = body[:strings.index(body, "\n}")]
+	if !ok { return }
+	body := function_text(t, module, "@loke.p.pick(")
+	if body == "" { return }
 	lines := strings.split_lines(body, context.temp_allocator)
 	phis := 0
 	for line, index in lines {
@@ -1223,8 +1188,7 @@ main :: proc() { _ = pick(1, 2); }
 // `tests/ll/union_format_switch.loke` checks formatting, which needs `core:fmt`.
 @(test)
 union_dispatch_is_one_switch :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 Shape :: union { none, circle: int, square: int, label: string }
 Narrow :: (circle: int | square: int);
 Wide :: (circle: int | square: int | other:);
@@ -1246,11 +1210,7 @@ main :: proc() {
     seen[s.clone()] = 1;
 }
 `)
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	module, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0) { report(&p.c); return }
+	if !ok { return }
 	// Each dispatch by the label its `switch` goes to: a user procedure's own,
 	// or the first switch to a label only that dispatch makes.
 	Dispatch :: struct { what, procedure, target: string }
@@ -1288,8 +1248,7 @@ main :: proc() {
 // use of the same text reads one literal.
 @(test)
 equal_constants_share_one_global :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 TABLE :: [1024]int{1, 2, 3, 4};
 VIEW := []int{5, 6, 7};
 OTHER := []int{5, 6, 7};
@@ -1299,11 +1258,7 @@ main :: proc() {
     _ = first[1] + second[2] + VIEW[0] + OTHER[0];
 }
 `)
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	module, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0) { report(&p.c); return }
+	if !ok { return }
 	tables, views := 0, 0
 	for line in strings.split_lines(module, context.temp_allocator) {
 		if strings.contains(line, "= private unnamed_addr constant [1024 x i64]") { tables += 1 }
@@ -1318,30 +1273,24 @@ main :: proc() {
 // is one global per type for the whole module.
 @(test)
 mutable_slice_literals_keep_their_own_storage :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 FIRST := []mut int{5, 6, 7};
 SECOND := []mut int{5, 6, 7};
 Big :: struct { cells: [1024]int }
-first :: proc() -> Big { return Big{}; }
-second :: proc() -> Big { return Big{}; }
+cell :: proc(big: Big, at: int) -> int { return big.cells[at]; }
 main :: proc() {
     FIRST[0] = 1;
-    _ = SECOND[0] + first().cells[0] + second().cells[1];
+    _ = SECOND[0] + cell(Big{}, 0) + cell(Big{}, 1);
 }
 `)
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	module, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0) { report(&p.c); return }
+	if !ok { return }
 	mutable, zeros := 0, 0
 	for line in strings.split_lines(module, context.temp_allocator) {
 		if strings.contains(line, "= private global [3 x i64]") { mutable += 1 }
 		if strings.has_prefix(line, LARGE_ZERO_PREFIX) { zeros += 1 }
 	}
 	testing.expectf(t, mutable == 2, "%d globals hold the two mutable slice literals", mutable)
-	testing.expectf(t, zeros <= 1, "%d globals hold the large zero of one type", zeros)
+	testing.expectf(t, zeros == 1, "%d globals hold the large zero of one type", zeros)
 }
 
 // A conditional whose arm diverges still meets in a phi that names only blocks
@@ -1349,8 +1298,7 @@ main :: proc() {
 // phi's block.
 @(test)
 phi_after_a_diverging_arm_names_its_predecessors :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 stop :: proc() -> ! { panic("stop"); }
 pick :: proc(c: bool, n: int) -> int {
     a: int = n if c else stop();
@@ -1359,15 +1307,9 @@ pick :: proc(c: bool, n: int) -> int {
 }
 main :: proc() { _ = pick(true, 2); }
 `)
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	module, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0) { report(&p.c); return }
-	start := strings.index(module, "@loke.p.pick(")
-	if !testing.expect(t, start >= 0, "`pick` was not emitted") { return }
-	body := module[start:]
-	body = body[:strings.index(body, "\n}")]
+	if !ok { return }
+	body := function_text(t, module, "@loke.p.pick(")
+	if body == "" { return }
 	lines := strings.split_lines(body, context.temp_allocator)[1:]
 	// Each block's last line.
 	terminators := make(map[string]string, context.temp_allocator)
@@ -1447,8 +1389,7 @@ main :: proc() { c := Circle{3}; assert(through_view((dyn Drawable)(&c)) == 3); 
 // words, and nothing is spelled after the tag.
 @(test)
 union_copies_move_words :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 Words :: union { ok: [3]int, err: u8 }
 Halves :: union { ok: [3]i32, err: u8 }
 Shorts :: union { ok: [3]i16, err: u8 }
@@ -1463,13 +1404,10 @@ wide: Wide = .ok({1, 2});
 main :: proc() {
     copy := words;
     assert(copy == words && failed != words);
+    halves = .err(1); shorts = .err(1); bytes = .none; wide = .err(1);
 }
 `)
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	module, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0) { report(&p.c); return }
+	if !ok { return }
 	for spelled in ([]string {
 		"{ i64, [2 x i64], i8 }\n", "{ i32, [2 x i32], i8 }\n", "{ i16, [2 x i16], i8 }\n", "{ i8, [4 x i8], i8 }\n",
 		"{ i128, [1 x i128], i8 }\n",
@@ -1487,8 +1425,7 @@ main :: proc() {
 // load or store.
 @(test)
 aggregate_copies_and_zeroes_move_bytes :: proc(t: ^testing.T) {
-	p: Checked
-	check_for_emission(&p, `package main;
+	module, ok := emitted_module(t, `package main;
 Pair :: struct { left: int, right: int, kind: u8 }
 Maybe :: union { some: Pair, none }
 Grid :: struct { cells: [4]Pair }
@@ -1501,11 +1438,7 @@ main :: proc() {
     assert(maybe == other && second.kind == 3);
 }
 `)
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	module, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0) { report(&p.c); return }
+	if !ok { return }
 
 	// The line of `module` that writes to the local `name`, less the numbers
 	// that tell one local from another.
@@ -1536,8 +1469,7 @@ main :: proc() {
 		testing.expectf(t, line == expected[1], "`%s` is written by `%s`", expected[0], line)
 	}
 	// The payload, read through the address of an element, and the built union.
-	main := module[strings.index(module, "@loke.p.main()"):]
-	main = main[:strings.index(main, "\n}\n")]
+	main := function_text(t, module, "@loke.p.main()")
 	testing.expect(t, strings.count(main, ", i64 24, i1 false)") == 2, "the payload is not copied into the union")
 	testing.expect(t, strings.count(main, "llvm.memcpy.p0.p0.i64(ptr %maybe.") == 1, "the built union is not copied")
 }

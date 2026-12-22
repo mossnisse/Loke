@@ -1,5 +1,5 @@
-// Container operation tables, construction, synthesized runtime bodies, map
-// access, and key hashing.
+// Container operation tables, construction, synthesized runtime bodies, and map
+// access.
 //
 // Part of the textual LLVM backend; see compiler-architecture.md.
 package lokec
@@ -123,8 +123,11 @@ container_clone_thunk :: proc(e: ^Emitter, part: Type_Id) -> string {
 		e, generated_name(e, fmt.aprintf("@loke.cclone.%d", int(type_underlying(e.c, part)))), part,
 		"i32", "ptr %out, ptr %src, ptr %a",
 		proc(e: ^Emitter, part: Type_Id) {
-			emit_ret_flag(e, emit_try_clone_into(e, part, "%out", "%src", "%a"))
+			cloned := emit_try_clone_into(e, part, "%out", "%src", "%a")
+			emit_unwind_pop(e)
+			emit_ret_flag(e, cloned)
 		},
+		framed = true,
 	)
 }
 

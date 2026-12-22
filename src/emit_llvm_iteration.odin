@@ -49,7 +49,7 @@ emit_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 
 	outer := e.loop
 	defer e.loop = outer
-	push_scope(e, nil)
+	push_scope(e)
 
 	switch s.kind {
 	case .Protocol:
@@ -102,7 +102,7 @@ open_loop :: proc(e: ^Emitter, counted: bool) -> Loop_Labels {
 @(private = "file")
 begin_step :: proc(e: ^Emitter, loop: Loop_Labels) {
 	place_label(e, loop.body)
-	push_scope(e, nil)
+	push_scope(e)
 }
 
 @(private = "file")
@@ -124,8 +124,7 @@ close_loop :: proc(e: ^Emitter, loop: Loop_Labels) {
 }
 
 // One source of a bound name: a place to read, a value in hand, or a place the
-// binding *is* (`&value`). `stored` means the source is the container's own
-// storage, so a managed value is cloned out for the step rather than loaded
+// binding *is*, `&value` or an element the source lends, which is never copied
 // (design.md "Element bindings").
 @(private = "file")
 Foreach_Field :: struct {
@@ -133,17 +132,7 @@ Foreach_Field :: struct {
 	address: string,
 	value:   string,
 	place:   bool,
-	stored:  bool,
 	children: []Foreach_Field,
-}
-
-@(private = "file")
-owned_field_value :: proc(e: ^Emitter, field: Foreach_Field) -> string {
-	value := field_value(e, field)
-	if field.stored && emit_lifecycle(e, field.type).managed {
-		return emit_clone_value(e, field.type, value)
-	}
-	return value
 }
 
 // One binding names the whole `Element`; N bindings name its fields. A
@@ -218,7 +207,6 @@ foreach_field_children :: proc(e: ^Emitter, logical: Type_Id, source: Foreach_Fi
 			type = field.type,
 			address = element_address(e, logical, address, index),
 			place = source.place,
-			stored = source.stored,
 		}
 	}
 	return fields
@@ -245,7 +233,7 @@ materialize_foreach_record :: proc(
 			nested := materialize_foreach_record(e, have, want, parts[index])
 			store(e, want, load_place(e, want, nested), at)
 		case:
-			store(e, want, owned_field_value(e, parts[index]), at)
+			store(e, want, field_value(e, parts[index]), at)
 		}
 	}
 	return slot
@@ -269,7 +257,7 @@ bind_foreach_field :: proc(e: ^Emitter, symbol: Symbol_Id, field: Foreach_Field)
 		return
 	}
 	// Otherwise the binding is the step's own copy, disposed of even if ignored.
-	slot := spill(e, field.type, owned_field_value(e, field))
+	slot := spill(e, field.type, field_value(e, field))
 	own_foreach_slot(e, symbol, field.type, slot)
 }
 
@@ -339,7 +327,7 @@ emit_text_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	type := type_underlying(e.c, expr_base(s.iterable).type)
 	storage := llvm_type(e, type)
 	value := load_place(e, type, spill_foreach_iterable(e, s.iterable))
-	data, length := string_parts(e, storage, value)
+	data, length := ptr_len_parts(e, storage, value)
 	offset := new_counter(e)
 	decoded := alloca(e, "i32")
 
@@ -390,10 +378,8 @@ emit_map_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	// a place, and the key stays read-only. One name gets a built entry.
 	place := s.borrows || foreach_is_place_loop(s)
 	halves := []Foreach_Field{
-		{type = container_key(e.c, container), address = load(e, "ptr", key_out),
-		 place = place, stored = true},
-		{type = container_element(e.c, container), address = load(e, "ptr", value_out),
-		 place = place, stored = true},
+		{type = container_key(e.c, container), address = load(e, "ptr", key_out), place = place},
+		{type = container_element(e.c, container), address = load(e, "ptr", value_out), place = place},
 	}
 	bind_foreach_element(e, s, loop, Foreach_Field{type = foreach_traversed_type(e.c, s), children = halves})
 	finish_step(e, s, loop)
@@ -539,11 +525,10 @@ emit_sequence_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 		last := emit_value(e, "sub i64 %s, 1", limit)
 		at = emit_value(e, "sub i64 %s, %s", last, current)
 	}
-	// `&value` and a lending traversal bind the element's address; only a
-	// copying loop owns a clone for the step (design.md "Borrowing iteration").
+	// `&value` and a lending traversal bind the element's address (design.md
+	// "Borrowing iteration").
 	bind_foreach_element(e, s, loop, Foreach_Field{
-		type = yielded, address = gep_at(e, llvm_type(e, yielded), base, at),
-		place = foreach_is_place_loop(s) || s.borrows, stored = true,
+		type = yielded, address = gep_at(e, llvm_type(e, yielded), base, at), place = foreach_is_place_loop(s) || s.borrows,
 	})
 	finish_step(e, s, loop)
 	close_loop(e, loop)
@@ -577,7 +562,7 @@ emit_protocol_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 
 	begin_step(e, loop)
 	payload := option_payload(e.c, option)
-	element := lent_yield_field(e, foreach_traversed_type(e.c, s), payload, emit_union_payload(e, payload, slot))
+	element := lent_yield_field(e, foreach_traversed_type(e.c, s), payload, load_place(e, payload, slot))
 	bind_foreach_element(e, s, loop, element)
 	finish_step(e, s, loop)
 	close_loop(e, loop)
@@ -595,15 +580,15 @@ emit_next_call :: proc(e: ^Emitter, next: Symbol_Id, iterator: string) -> (optio
 }
 
 // What `next` hands over: an owned `Element` or part is the value, which the step
-// takes without a copy; a lent one is the place its pointer names, and `stored`
-// because one name over a record copies it in; a record `Yield` has one per part.
+// takes without a copy; a lent one is the place its pointer names; a record
+// `Yield` has one per part.
 @(private = "file")
 lent_yield_field :: proc(e: ^Emitter, logical, payload: Type_Id, value: string) -> Foreach_Field {
 	if logical == payload {
 		return Foreach_Field{type = logical, value = value}
 	}
 	if type_is_pointer(e.c, payload) {
-		return Foreach_Field{type = logical, address = value, place = true, stored = true}
+		return Foreach_Field{type = logical, address = value, place = true}
 	}
 	logical_info := underlying_info(e.c, logical)
 	payload_info := underlying_info(e.c, payload)
@@ -890,6 +875,7 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	source := symbol.params[0]
 	info := type_of(e.c, source)
 	open_synth_receiver(e, name, symbol.result)
+	header := begin_generated_frame(e, name)
 	#partial switch symbol.synth {
 	case .Adapter_View:
 		held := "%arg0"
@@ -923,7 +909,7 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		branch_if(e, ok, yielded, stopped)
 		place_label(e, yielded)
 		handed := option_payload(e.c, inner_option)
-		payload := emit_union_payload(e, handed, slot)
+		payload := load_place(e, handed, slot)
 		item := option_payload(e.c, symbol.result)
 		wrapped: string
 		if symbol.synth == .Indexed_Next {
@@ -939,9 +925,12 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		emit_ret(e, symbol.result, "zeroinitializer")
 	}
 	fmt.sbprintln(&e.b, "}")
+	end_generated_frame(e, header)
 }
 
-// Copy borrowed leaves and preserve already-owned ones.
+// Copy borrowed leaves and preserve already-owned ones. A finished part is the
+// unwind's to drop while a later one's copy may panic (design.md "What the unwind
+// runs, and what it does not").
 @(private = "file")
 own_yielded :: proc(e: ^Emitter, payload: string, handed, wanted: Type_Id) -> string {
 	if handed == wanted {
@@ -957,9 +946,20 @@ own_yielded :: proc(e: ^Emitter, payload: string, handed, wanted: Type_Id) -> st
 	held := underlying_info(e.c, handed)
 	target := underlying_info(e.c, wanted)
 	parts := make([]string, len(target.fields))
+	guards := make([dynamic]Deferred, context.temp_allocator)
 	for id, index in target.fields {
 		part := record_part(e, handed, payload, index)
-		parts[index] = own_yielded(e, part, symbol_of(e.c, held.fields[index]).type, symbol_of(e.c, id).type)
+		type := symbol_of(e.c, id).type
+		parts[index] = own_yielded(e, part, symbol_of(e.c, held.fields[index]).type, type)
+		for later in target.fields[index + 1:] {
+			if emit_lifecycle(e, symbol_of(e.c, later).type).clone_fallible {
+				append(&guards, hold_temporary_value(e, type, parts[index]))
+				break
+			}
+		}
+	}
+	#reverse for guard in guards {
+		finish_temporary_drop(e, guard)
 	}
 	return build_record(e, wanted, ..parts)
 }

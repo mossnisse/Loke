@@ -3,19 +3,6 @@ package lokec
 import "core:strings"
 import "core:testing"
 
-// The module `source` is emitted as, kept past its compilation.
-@(private = "file")
-emitted_module :: proc(t: ^testing.T, source: string, loc := #caller_location) -> (module: string, ok: bool) {
-	p: Checked
-	check_for_emission(&p, source)
-	defer destroy_checked(&p)
-	if !testing.expect(t, p.c.error_count == 0, loc = loc) { report(&p.c); return }
-	finalize_semantics(&p.c)
-	text, emitted := emit_llvm_module(&p.c)
-	if !testing.expect(t, emitted && p.c.error_count == 0, loc = loc) { report(&p.c); return }
-	return strings.clone(text, context.temp_allocator), true
-}
-
 // A procedure nothing calls is not written: with one or without it, the module
 // is the same text, down to the number of every temporary and literal. Were its
 // body written and then dropped, those numbers would have moved.

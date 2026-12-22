@@ -55,14 +55,9 @@ check_layout_agreement :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 	defer if !opts.keep_temps {
 		os.remove(ll_path)
 	}
-	// The probe is not the program, so `-o` keeps what it holds, and it has no
-	// debug information for a PDB to carry.
+	// The probe is not the program, so `-o` keeps what it holds.
 	exe_path := replace_ext(opts.output, strings.concatenate({".layout", c.target.exe_ext}))
-	debug_info := c.debug_info
-	c.debug_info = false
-	code := link(c, ll_path, "", exe_path, opts)
-	c.debug_info = debug_info
-	if code != 0 {
+	if code := link(c, ll_path, "", exe_path, opts, program = false); code != 0 {
 		return code
 	}
 	defer if !opts.keep_temps {

@@ -10,4 +10,3 @@ typecase.body
 orreturn.fail
 orreturn.ok
 store %union.Outcome.
-defer.run

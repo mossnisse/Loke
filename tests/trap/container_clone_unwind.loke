@@ -1,0 +1,49 @@
+// design.md "What the unwind runs, and what it does not": a container's clone
+// that panics part-way releases the copies it finished. One panic finds three
+// unfinished ones, each copying the value of the one before it: an entry that
+// `copied()` yields and a map's entry, both with only the key copied, and a
+// dynamic array with two of its elements.
+package main;
+import "core:fmt";
+
+Leaf :: struct { id: int }
+impl Leaf {
+	hash :: proc(self, seed: uint) -> uint { return self.id.hash(seed); }
+	equal :: operator(==) proc(a, b: Leaf) -> bool { return a.id == b.id; }
+	copy_owned :: hook(copy) proc(self, allocator: Allocator) -> Result(Leaf, Allocator_Error) {
+		fmt.println("copy", self.id);
+		if (self.id == 5) { panic("copy failed"); }
+		return .ok(Leaf{self.id + 100});
+	}
+	release :: hook(drop) proc(self: inout Leaf) {
+		if (self.id > 100) { fmt.println("drop", self.id); }
+	}
+}
+
+Items :: struct { list: [dynamic]Leaf }
+impl Items {
+	copy_owned :: hook(copy) proc(self, allocator: Allocator) -> Result(Items, Allocator_Error) {
+		return .ok(Items{self.list.try_clone(allocator) or_return});
+	}
+}
+
+Table :: struct { entries: map[Leaf]Items }
+impl Table {
+	copy_owned :: hook(copy) proc(self, allocator: Allocator) -> Result(Table, Allocator_Error) {
+		return .ok(Table{self.entries.try_clone(allocator) or_return});
+	}
+}
+
+main :: proc() {
+	list: [dynamic]Leaf = {};
+	list.append(Leaf{3});
+	list.append(Leaf{4});
+	list.append(Leaf{5});
+	list.append(Leaf{6});
+	inner: map[Leaf]Items = {};
+	inner[Leaf{2}] = Items{move(list)};
+	outer: map[Leaf]Table = {};
+	outer[Leaf{1}] = Table{move(inner)};
+	fmt.println("---");
+	foreach (key, value in outer.copied()) { fmt.println(key.id); }
+}

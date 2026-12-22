@@ -1,0 +1,14 @@
+copy 2
+copy 1
+---
+copy 101
+copy 102
+copy 3
+copy 4
+copy 5
+drop 104
+drop 103
+drop 202
+drop 201
+drop 101
+drop 102

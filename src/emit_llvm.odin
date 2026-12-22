@@ -74,10 +74,9 @@ Emitter :: struct {
 	// (`emit_foreign_declarations`).
 	defined:  map[string]bool,
 	globals:  [dynamic]string,
-	// compiler-architecture.md "CPU dispatch": every procedure body by symbol, the
-	// copies for a higher level by name, those still to write, and each level's
-	// processor check (`src/emit_llvm_dispatch.odin`).
-	bodies:           map[Symbol_Id]^Expr_Proc,
+	// compiler-architecture.md "CPU dispatch": the copies for a higher level by
+	// name, those still to write, and each level's processor check
+	// (`src/emit_llvm_dispatch.odin`).
 	cpu_copies:       map[Cpu_Copy]string,
 	unwritten_copies: [dynamic]Cpu_Copy,
 	dispatch_checks:  [Cpu_Level]string,
@@ -208,7 +207,8 @@ Function_State :: struct {
 	abi_sret:    string,
 	// A foreign-convention body's classification (`emit_foreign_signature`).
 	abi:         Foreign_Abi,
-	defer_flags: []string,
+	// By `Symbol.cleanup_slot`, the hidden `i1` of each conditionally live local.
+	drop_flags:  []string,
 	cleanups:    [dynamic][dynamic]Deferred,
 	// design.md "Borrows and lifetimes": one frame per full expression, since a
 	// value temporary dies at its end.
@@ -355,23 +355,6 @@ backend_fail :: proc(e: ^Emitter, message: string) {
 	emission_contract_error(e.c, message)
 }
 
-// `pkg`'s file-scope variables. Its procedures are written on demand
-// (`name_package_symbols`).
-@(private = "file")
-emit_package_globals :: proc(e: ^Emitter, pkg: ^Package) {
-	for file in pkg.files {
-		for item in file.active_items {
-			d, is_decl := item.(^Decl)
-			if !is_decl || len(d.symbols) == 0 || decl_proc_literal(d) != nil {
-				continue
-			}
-			if !symbol_is_template(e.c, d.symbols[0]) && !omitted_with_test(e.c, d.symbols[0]) {
-				emit_global(e, d)
-			}
-		}
-	}
-}
-
 // The body of a procedure `name_package_symbols` listed.
 @(private)
 emit_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, literal: ^Expr_Proc) {
@@ -456,17 +439,11 @@ emit_proc_definition :: proc(
 	bind_parameters(e, symbol)
 	open_result_slot(e, symbol)
 
-	// One flag per syntactic defer, set when its registration is reached.
-	e.defer_flags = make([]string, literal.defer_count)
-	for index in 0 ..< literal.defer_count {
-		flag := fmt.aprintf("%%defer%d.%d", index, next_id(e))
-		alloca_named(e, flag, "i1")
-		e.defer_flags[index] = flag
-	}
+	open_drop_flags(e, literal.drop_flag_count, "%dropflag")
 
 	// design.md "Parameter semantics and ABI lowering": the callee drops a `move`
 	// parameter, in a scope outside the body's.
-	push_scope_stmts(e, nil)
+	push_scope(e)
 	for binding in symbol.param_symbols {
 		register_implicit_drop(e, binding)
 	}
@@ -480,7 +457,7 @@ emit_proc_definition :: proc(
 	end_generated_frame(e, header)
 }
 
-@(private = "file")
+@(private)
 emit_loke_signature :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name: string) {
 	if returns_sret(e, symbol.result, e.result_inout) {
 		e.abi_sret = "%sret"

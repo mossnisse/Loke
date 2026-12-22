@@ -13,16 +13,10 @@ emit_ptr_len :: proc(e: ^Emitter, storage, data, length: string) -> string {
 	return out
 }
 
-// A `string` or `string_view`'s data pointer and byte length.
-@(private)
-string_parts :: proc(e: ^Emitter, storage, value: string) -> (data: string, length: string) {
-	return extract(e, storage, value, STRING_DATA), extract(e, storage, value, STRING_LEN)
-}
-
 // A `string` borrowed as a `string_view`: the owning word is dropped.
 @(private)
 string_as_view :: proc(e: ^Emitter, storage, value: string) -> string {
-	data, length := string_parts(e, storage, value)
+	data, length := ptr_len_parts(e, storage, value)
 	return emit_ptr_len(e, STRING_VIEW_TYPE, data, length)
 }
 
@@ -53,7 +47,7 @@ emit_text_parts :: proc(e: ^Emitter, operand: Expr) -> (data: string, length: st
 		length = emit_value(e, "call i64 @loke_rt_v1_cstring_len(ptr %s)", value)
 		return value, length
 	}
-	return string_parts(e, llvm_type(e, type), value)
+	return ptr_len_parts(e, llvm_type(e, type), value)
 }
 
 @(private)

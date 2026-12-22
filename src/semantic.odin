@@ -596,6 +596,7 @@ Symbol :: struct {
 	// packed field, by that field's name. It is bound as a copy, and borrowing
 	// it is the misaligned borrow `&value.field` would be.
 	packed_field:     string,
+	// A conditionally live local's flag among its procedure's.
 	cleanup_slot:     int,
 	// design.md "Allocators": the written `via` expression, or nil for the lazy
 	// default. Kept on the *declaration* because it survives drop and move and is

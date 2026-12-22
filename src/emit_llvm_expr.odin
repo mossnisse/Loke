@@ -119,34 +119,15 @@ emit_implicit_conversion :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> (
 	// temporary a `..^T` pack lends is emitted at its own type for the address,
 	// and is a view type itself, which the cases below would convert again.
 	if from := base.view_from; from != INVALID_TYPE && from != as_type {
+		// design.md "Variadic parameters": a `T` a `..^T` pack lends, where it is or
+		// in a temporary that lives through the call.
+		if pointee, lends := variadic_lent_pointee(e.c, as_type); lends && pointee == from {
+			return emit_lent_address(e, expr, from), true
+		}
 		#partial switch underlying_kind(e.c, as_type) {
-		case .String_View:
-			// A `string` borrowed as a `string_view`: the owning word is dropped, and
-			// addressing the source keeps an owned temporary alive. A packed field's
-			// header may be byte-aligned (design.md "@(packed)").
-			return string_as_view(e, STRING_TYPE, load_place(e, from, emit_lent_address(e, expr, from))), true
-		case .Pointer:
-			// A `Box(T)` lent as the `^T` of its payload.
-			if underlying_kind(e.c, from) == .Box {
-				return emit_box_payload_address(e, from, load_place(e, from, emit_lent_address(e, expr, from))), true
-			}
-			// design.md "Variadic parameters": a `T` a `..^T` pack lends, where it is
-			// or in a temporary that lives through the call.
-			if pointee, lends := variadic_lent_pointee(e.c, as_type); lends && pointee == from {
-				return emit_lent_address(e, expr, from), true
-			}
-		case .Slice:
-			// A `[N]T` read as a `[]T` of all its elements.
-			if underlying_kind(e.c, from) == .Array {
-				address := emit_lent_address(e, expr, from)
-				length := fmt.tprintf("%d", underlying_info(e.c, from).count)
-				return emit_slice_value(e, as_type, address, length), true
-			}
-			// A `[dynamic]T` read as a `[]T` of its live elements.
-			value := load_place(e, from, emit_lent_address(e, expr, from))
-			data := extract(e, CONTAINER_TYPE, value, CONTAINER_STORAGE)
-			length := extract(e, CONTAINER_TYPE, value, CONTAINER_LEN)
-			return emit_slice_value(e, as_type, data, length), true
+		case .String_View, .Pointer, .Slice:
+			// Addressing the source keeps an owned temporary alive.
+			return emit_owner_view(e, emit_lent_address(e, expr, from), from, as_type), true
 		}
 	}
 	// design.md "SIMD vectors": a scalar widened to every lane.
@@ -154,6 +135,30 @@ emit_implicit_conversion :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> (
 		return emit_simd_splat(e, emit_expr_at(e, expr, from), as_type), true
 	}
 	return "", false
+}
+
+// The owner stored at `address`, a `from`, lent as the view type `into`. A packed
+// field's header may be byte-aligned (design.md "@(packed)").
+@(private = "file")
+emit_owner_view :: proc(e: ^Emitter, address: string, from, into: Type_Id) -> string {
+	#partial switch underlying_kind(e.c, from) {
+	case .String:
+		// The owning word is dropped.
+		return string_as_view(e, STRING_TYPE, load_place(e, from, address))
+	case .Box:
+		// The `^T` of its payload.
+		return emit_box_payload_address(e, from, load_place(e, from, address))
+	case .Array:
+		// A `[]T` of all its elements.
+		return emit_slice_value(e, into, address, fmt.aprintf("%d", underlying_info(e.c, from).count))
+	case .Dynamic_Array:
+		// A `[]T` of its live elements.
+		value := load_place(e, from, address)
+		data := extract(e, CONTAINER_TYPE, value, CONTAINER_STORAGE)
+		return emit_slice_value(e, into, data, extract(e, CONTAINER_TYPE, value, CONTAINER_LEN))
+	}
+	backend_fail(e, "a value with no borrowed view reached a view's conversion")
+	return "undef"
 }
 
 // Emits `expr` at `as_type`: its checked type, or the source type an implicit
@@ -296,12 +301,33 @@ emit_slice_literal :: proc(e: ^Emitter, v: ^Expr_Composite, as_type: Type_Id) ->
 		end_operand_temporaries(e, operand, info.element)
 		guards[index] = hold_built_part(e, info.element, slot)
 	}
-	unwind_stop_reusing(e)
-	for guard in guards {
-		finish_temporary_drop(e, guard)
-	}
+	finish_built_parts(e, guards)
 	register_scope_place(e, backing, root)
 	return emit_slice_value(e, as_type, root, fmt.aprintf("%d", len(v.elements)))
+}
+
+// A designated index range longer than this is filled by a loop.
+@(private = "file")
+RANGE_UNROLL_LIMIT :: 16
+
+// Fills the first `count` elements at `buffer` for a designated index range:
+// each with a copy of `value`, a `from`, but the first with `value` itself unless
+// `copies_first`. The cursor counts the finished elements, which the literal holds
+// through the result until it is complete.
+@(private = "file")
+emit_range_fill :: proc(e: ^Emitter, element: Type_Id, buffer, value: string, from: Type_Id, count: int, copies_first: bool) -> Deferred {
+	cursor, guard := new_counter(e), Deferred{}
+	if emit_lifecycle(e, element).managed {
+		guard = hold_cleanup(e, register_array_cleanup(e, element, buffer, "", cursor))
+	}
+	if !copies_first {
+		store(e, element, value, buffer)
+		store_scalar(e, "i64", "1", cursor)
+	}
+	loop := open_counted_loop(e, cursor, "range.fill", fmt.aprintf("%d", count))
+	store(e, element, emit_copy_of(e, value, from, element), gep_at(e, llvm_type(e, element), buffer, loop.index))
+	close_counted_loop(e, loop)
+	return guard
 }
 
 @(private)
@@ -369,6 +395,12 @@ emit_composite_into :: proc(e: ^Emitter, v: ^Expr_Composite, address: string, as
 		} else {
 			value = emit_copied_expr(e, element.value, element_type, clones)
 		}
+		if end - slot > RANGE_UNROLL_LIMIT {
+			first := gep_field(e, llvm_type(e, as_type), address, slot)
+			record_field_align(e, as_type, address, first, element_type)
+			append(&guards, emit_range_fill(e, element_type, first, value, from, end - slot, copies_first))
+			continue
+		}
 		for target in slot ..< end {
 			stored := value
 			if copies_first || target > slot {
@@ -387,8 +419,15 @@ emit_composite_into :: proc(e: ^Emitter, v: ^Expr_Composite, address: string, as
 			}
 		}
 	}
+	finish_built_parts(e, guards[:])
+}
+
+// The finished literal owns its parts, `guards`. The newest goes first, which
+// `release_held` finds at once.
+@(private = "file")
+finish_built_parts :: proc(e: ^Emitter, guards: []Deferred) {
 	unwind_stop_reusing(e)
-	for guard in guards {
+	#reverse for guard in guards {
 		finish_temporary_drop(e, guard)
 	}
 }
@@ -412,18 +451,15 @@ emit_unary :: proc(e: ^Emitter, v: ^Expr_Unary, as_type: Type_Id) -> string {
 // delegated operator applies it to the unwrapped value too.
 emit_unary_op :: proc(e: ^Emitter, op: Token_Kind, type: Type_Id, operand: string) -> string {
 	llvm := llvm_type(e, type)
-	info := underlying_info(e.c, type)
-	vector := info.kind == .Simd
 	#partial switch op {
 	case .Minus:
-		if type_is_float(e.c, vector ? info.element : type) {
+		if type_is_float(e.c, lane_type(e.c, type)) {
 			return emit_value(e, "fneg %s %s", llvm, operand)
-		} else if vector {
-			return emit_simd_checked(e, .Minus, info, llvm, "zeroinitializer", operand)
 		}
-		return emit_checked_integer(e, .Minus, type_signed(e.c, type), llvm, "0", operand)
+		form := int_form(e, type)
+		return emit_checked_integer(e, .Minus, form, form_zero(form), operand)
 	case .Tilde:
-		return emit_value(e, "xor %s %s, %s", llvm, operand, vector ? simd_all_ones(e, info) : "-1")
+		return emit_complement(e, type, operand)
 	case .Not:
 		return not_i1(e, operand)
 	}
@@ -501,8 +537,8 @@ collect_concat_operands :: proc(e: ^Emitter, v: ^Expr_Binary, operands: ^[dynami
 emit_text_concat_values :: proc(e: ^Emitter, type: Type_Id, lhs, rhs: string) -> string {
 	storage := llvm_type(e, type)
 	parts: [2]Text_Part
-	parts[0].data, parts[0].length = string_parts(e, storage, lhs)
-	parts[1].data, parts[1].length = string_parts(e, storage, rhs)
+	parts[0].data, parts[0].length = ptr_len_parts(e, storage, lhs)
+	parts[1].data, parts[1].length = ptr_len_parts(e, storage, rhs)
 	return emit_text_concat_parts(e, parts[:])
 }
 
@@ -553,61 +589,67 @@ arith_mnemonic :: proc(op: Token_Kind) -> Arith_Mnemonic {
 	return {}
 }
 
+// An arithmetic or bitwise operator over two evaluated operands: numbers, or
+// vectors, lane by lane (design.md "Lane-wise operators").
 @(private)
 emit_binary_op :: proc(e: ^Emitter, op: Token_Kind, type: Type_Id, rhs_type: Type_Id, lhs, rhs: string) -> string {
 	llvm := llvm_type(e, type)
-	if type_is_float(e.c, type) {
-		return emit_value(e, "%s %s %s, %s", arith_mnemonic(op).float, llvm, lhs, rhs)
+	float := type_is_float(e.c, lane_type(e.c, type))
+	right := rhs
+	if !float {
+		#partial switch op {
+		case .Plus, .Minus, .Star:
+			return emit_checked_integer(e, op, int_form(e, type), lhs, rhs)
+		case .Slash, .Percent:
+			return emit_divrem(e, op, int_form(e, type), lhs, rhs)
+		case .Shl, .Shr:
+			return emit_shift(e, op, int_form(e, type), int_form(e, rhs_type), lhs, rhs)
+		case .Amp_Tilde:
+			right = emit_complement(e, type, rhs)
+		}
 	}
+	mnemonics := arith_mnemonic(op == .Amp_Tilde ? .Amp : op)
+	mnemonic := float ? mnemonics.float : mnemonics.integer
+	if mnemonic == "" {
+		backend_fail(e, "an unhandled binary operator reached emission")
+		return "zeroinitializer"
+	}
+	return emit_value(e, "%s %s %s, %s", mnemonic, llvm, lhs, right)
+}
 
-	signed := type_signed(e.c, type)
-	#partial switch op {
-	case .Plus, .Minus, .Star:
-		return emit_checked_integer(e, op, signed, llvm, lhs, rhs)
-	case .Slash, .Percent:
-		return emit_divrem(e, op, scalar_int_form(e, type), lhs, rhs)
-	case .Shl, .Shr:
-		return emit_shift(e, op, scalar_int_form(e, type), scalar_int_form(e, rhs_type), lhs, rhs)
-	case .Amp_Tilde:
-		complement := emit_value(e, "xor %s %s, -1", llvm, rhs)
-		return emit_value(e, "and %s %s, %s", llvm, lhs, complement)
-	}
-	return emit_value(e, "%s %s %s, %s", arith_mnemonic(op).integer, llvm, lhs, rhs)
+// Every bit flipped, except that a mask's lanes stay 0 or 1.
+@(private = "file")
+emit_complement :: proc(e: ^Emitter, type: Type_Id, value: string) -> string {
+	ones := type_is_boolean(e.c, lane_type(e.c, type)) ? "1" : "-1"
+	return emit_value(e, "xor %s %s, %s", llvm_type(e, type), value, form_const(e, int_form(e, type), ones))
 }
 
 // design.md "Integer overflow": a `+`, `-`, or `*` result that does not fit its
-// integer type panics.
-emit_checked_integer :: proc(e: ^Emitter, op: Token_Kind, signed: bool, llvm, lhs, rhs: string) -> string {
-	wrapped, overflowed := emit_overflow_call(e, checked_intrinsic(op, signed, llvm), llvm, "i1", lhs, rhs)
-	panic_if(e, overflowed, "int.overflow", overflow_message(signed))
-	return wrapped
-}
-
-// A `*.with.overflow` intrinsic answers the wrapped value and whether it wrapped,
-// the latter in a `flag` of `i1` or `<N x i1>`.
-emit_overflow_call :: proc(e: ^Emitter, key, llvm, flag, lhs, rhs: string) -> (wrapped, overflowed: string) {
-	pair_type := strings.concatenate({"{ ", llvm, ", ", flag, " }"})
-	declare_intrinsic(e, key, pair_type, strings.concatenate({llvm, ", ", llvm}))
-	pair := emit_value(e, "call %s @%s(%s %s, %s %s)", pair_type, key, llvm, lhs, llvm, rhs)
-	return extract(e, pair_type, pair, 0), extract(e, pair_type, pair, 1)
-}
-
-// The intrinsic's name, with `suffix` the mangling of its operand type.
-checked_intrinsic :: proc(op: Token_Kind, signed: bool, suffix: string) -> string {
-	operation := signed ? "smul" : "umul"
+// integer type panics. A `*.with.overflow` intrinsic answers the wrapped value and
+// whether it wrapped.
+@(private)
+emit_checked_integer :: proc(e: ^Emitter, op: Token_Kind, form: Int_Form, lhs, rhs: string) -> string {
+	operation := form.signed ? "smul" : "umul"
 	#partial switch op {
-	case .Plus:  operation = signed ? "sadd" : "uadd"
-	case .Minus: operation = signed ? "ssub" : "usub"
+	case .Plus:  operation = form.signed ? "sadd" : "uadd"
+	case .Minus: operation = form.signed ? "ssub" : "usub"
 	}
-	return strings.concatenate({"llvm.", operation, ".with.overflow.", suffix})
+	suffix := form.lanes == nil ? form.llvm : fmt.aprintf("v%di%d", form.lanes.count, form.bits)
+	key := strings.concatenate({"llvm.", operation, ".with.overflow.", suffix})
+	pair_type := strings.concatenate({"{ ", form.llvm, ", ", form.mask, " }"})
+	declare_intrinsic(e, key, pair_type, strings.concatenate({form.llvm, ", ", form.llvm}))
+	pair := emit_value(e, "call %s @%s(%s %s, %s %s)", pair_type, key, form.llvm, lhs, form.llvm, rhs)
+	wrapped, overflowed := extract(e, pair_type, pair, 0), extract(e, pair_type, pair, 1)
+	panic_if(e, form_any(e, form, overflowed), "int.overflow", overflow_message(form.signed))
+	return wrapped
 }
 
 overflow_message :: proc(signed: bool) -> string {
 	return signed ? "signed integer overflow" : "unsigned integer overflow"
 }
 
-// What `emit_divrem` and `emit_shift` lower over: one integer, or a vector's lanes,
-// where `mask` is the comparison type and `lanes` the vector's type. Over lanes, a
+// What a checked operation lowers over: one number, or a vector's lanes, where
+// `mask` is the comparison type and `lanes` the vector's type. Over lanes, a
 // failing lane panics the whole operation (design.md "Lane-wise operators").
 @(private)
 Int_Form :: struct {
@@ -618,13 +660,20 @@ Int_Form :: struct {
 }
 
 @(private)
-scalar_int_form :: proc(e: ^Emitter, type: Type_Id) -> Int_Form {
-	return Int_Form {
-		llvm = llvm_type(e, type),
-		mask = "i1",
-		bits = type_bits(e.c, type),
-		signed = type_signed(e.c, type),
+int_form :: proc(e: ^Emitter, type: Type_Id) -> Int_Form {
+	lane := lane_type(e.c, type)
+	form := Int_Form{llvm = llvm_type(e, type), mask = "i1", bits = type_bits(e.c, lane), signed = type_signed(e.c, lane)}
+	if type_is_simd(e.c, type) {
+		form.lanes = underlying_info(e.c, type)
+		form.mask = fmt.aprintf("<%d x i1>", form.lanes.count)
 	}
+	return form
+}
+
+// A vector's lane type, or a number's own.
+@(private = "file")
+lane_type :: proc(c: ^Compiler, type: Type_Id) -> Type_Id {
+	return type_is_simd(c, type) ? underlying_info(c, type).element : type
 }
 
 @(private)
@@ -798,18 +847,8 @@ emit_union_failed :: proc(e: ^Emitter, union_type: Type_Id, value: string) -> st
 emit_failure_conversion :: proc(e: ^Emitter, value, address: string, from, into: Type_Id) -> string {
 	// A view of the payload where it is, as `emit_implicit_conversion` views an
 	// expression's.
-	if failure_assignment_borrows(e.c, from, into) {
-		#partial switch underlying_kind(e.c, from) {
-		case .String:
-			return string_as_view(e, STRING_TYPE, value)
-		case .Box:
-			return emit_box_payload_address(e, from, value)
-		case .Array:
-			return emit_slice_value(e, into, address, fmt.tprintf("%d", underlying_info(e.c, from).count))
-		case .Dynamic_Array:
-			data := extract(e, CONTAINER_TYPE, value, CONTAINER_STORAGE)
-			return emit_slice_value(e, into, data, extract(e, CONTAINER_TYPE, value, CONTAINER_LEN))
-		}
+	if type_views_as(e.c, from, into) {
+		return emit_owner_view(e, address, from, into)
 	}
 	// design.md "Borrowed callable views": a procedure is the view's data word,
 	// and a capture value is viewed where it is.
@@ -853,7 +892,7 @@ emit_or_else :: proc(e: ^Emitter, v: ^Expr_Or_Else) -> string {
 	place_label(e, success_label)
 	taken := "zeroinitializer"
 	if !unit {
-		taken = emit_union_payload(e, payload_type, slot)
+		taken = load_place(e, payload_type, slot)
 	}
 	if v.borrows && emit_lifecycle(e, payload_type).managed {
 		taken = emit_clone_value(e, payload_type, taken)
@@ -913,7 +952,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 		// does.
 		failure_type := shape.failure_type
 		if v.failure_maps {
-			error := emit_union_payload(e, failure_type, slot)
+			error := load_place(e, failure_type, slot)
 			if v.borrows && emit_lifecycle(e, failure_type).managed {
 				error = emit_clone_value(e, failure_type, error)
 			}
@@ -928,7 +967,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 		target, _ := fallible_of(e.c, e.result_type)
 		error := ""
 		if failure_type := shape.failure_type; failure_type != TYPE_VOID {
-			error = emit_union_payload(e, failure_type, slot)
+			error = load_place(e, failure_type, slot)
 			failure_into := target.failure_type
 			if v.borrows && emit_lifecycle(e, failure_type).managed &&
 			   !failure_assignment_borrows(e.c, failure_type, failure_into) {
@@ -945,7 +984,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 	if shape.success_type == TYPE_VOID {
 		return "zeroinitializer"
 	}
-	out := emit_union_payload(e, shape.success_type, slot)
+	out := load_place(e, shape.success_type, slot)
 	if v.borrows && emit_lifecycle(e, shape.success_type).managed {
 		out = emit_clone_value(e, shape.success_type, out)
 	}

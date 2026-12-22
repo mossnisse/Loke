@@ -49,10 +49,8 @@ Unwind_State :: struct {
 	env_count:    int,
 	// In the order they were written.
 	body_lines:   [dynamic]Unwind_Body_Line,
-	// Registration slots (`Deferred.slot`), so `move`/`drop` and a re-entered
-	// scope can clear them.
+	// Registration slots (`Deferred.slot`), so `move` and `drop` can clear them.
 	slot_by_symbol: map[Symbol_Id]int,
-	slot_by_defer:  map[int]int,
 	// True while the thunk is emitted, so replayed code registers nothing.
 	replaying: bool,
 	// While replaying, each name the thunk gave a symbol and what the symbol was
@@ -98,7 +96,6 @@ begin_unwind_frame :: proc(e: ^Emitter, llvm_name: string) {
 		env_bindings   = make([dynamic]Unwind_Env_Binding),
 		body_lines     = make([dynamic]Unwind_Body_Line),
 		slot_by_symbol = make(map[Symbol_Id]int),
-		slot_by_defer  = make(map[int]int),
 		env_align      = make(map[int]u64),
 	}
 	if !e.c.panic_unwind {
@@ -159,20 +156,19 @@ unwind_next_action :: proc(e: ^Emitter) -> int {
 
 // Every action from `from` on is a temporary's drop the body has cleared since it last
 // registered it, so later temporaries may take them again in order (`unwind_reuse`).
-// False when one is not, and nothing changes.
+// Nothing changes when one is not.
 @(private)
-unwind_rewind :: proc(e: ^Emitter, from: int) -> bool {
+unwind_rewind :: proc(e: ^Emitter, from: int) {
 	u := &e.unwind
 	if !unwind_enabled(e) || from > len(u.actions) {
-		return false
+		return
 	}
 	for index in from ..< len(u.actions) {
 		if !is_plain_temporary(u.actions[index]) || u.open[index] {
-			return false
+			return
 		}
 	}
 	u.reusing, u.reuse_at = true, from
-	return true
 }
 
 @(private)
@@ -423,15 +419,12 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 		rebind_name(e, binding.symbol, value)
 	}
 
-	// The `%deferN` flags are parent allocas the thunk cannot reach. Each gets a
-	// local stand-in seeded `true`: an action only runs where its live byte
-	// already says so.
-	e.defer_flags = make([]string, len(parent.defer_flags))
-	for index in 0 ..< len(parent.defer_flags) {
-		flag := fmt.aprintf("%%udefer%d.%d", index, next_id(e))
-		alloca_named(e, flag, "i1")
+	// The drop flags are parent allocas the thunk cannot reach. Each gets a local
+	// stand-in seeded `true`: an action only runs where its live byte already says
+	// so.
+	open_drop_flags(e, len(parent.drop_flags), "%udropflag")
+	for flag in e.drop_flags {
 		store_scalar(e, "i1", "true", flag)
-		e.defer_flags[index] = flag
 	}
 
 	for index := len(u.actions) - 1; index >= 0; index -= 1 {

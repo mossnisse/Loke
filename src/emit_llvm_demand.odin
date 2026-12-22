@@ -42,12 +42,22 @@ Demand :: struct {
 // Lists a procedure with a body to write (`name_package_symbols`).
 @(private)
 list_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, literal: ^Expr_Proc) {
-	// compiler-architecture.md "CPU dispatch": what a copy for a higher level may
-	// copy in turn, which a foreign entry's guard is not.
-	if !convention_is_foreign(proc_convention_of(e, symbol_of(e.c, symbol_id))) {
-		e.bodies[symbol_id] = literal
-	}
 	append(&e.demand.procs, Listed_Proc{symbol_id, literal})
+}
+
+// compiler-architecture.md "CPU dispatch": the body a copy for a higher level may
+// copy in turn, which a foreign entry's guard has none of, or nil.
+@(private)
+copied_literal :: proc(e: ^Emitter, symbol_id: Symbol_Id) -> ^Expr_Proc {
+	d := &e.demand
+	if int(symbol_id) >= len(d.slot_of_symbol) {
+		return nil
+	}
+	slot := d.slot_of_symbol[symbol_id] - 1
+	if slot < 0 || slot >= d.synth_base || convention_is_foreign(proc_convention_of(e, symbol_of(e.c, symbol_id))) {
+		return nil
+	}
+	return d.procs[slot].literal
 }
 
 // Gives everything listed its slot, and names what the linker can see: nothing

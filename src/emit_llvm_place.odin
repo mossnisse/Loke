@@ -549,7 +549,7 @@ check_index_below :: proc(e: ^Emitter, index: Index_Operands, length: string) ->
 	fail, ok := new_label(e, "bounds"), new_label(e, "ok")
 	branch_if_unlikely(e, combine_or(e, both_negative, outside), fail, ok)
 	place_label(e, fail)
-	emit_checked_integer(e, op, true, llvm, lhs, rhs)
+	emit_checked_integer(e, op, int_form(e, index.type), lhs, rhs)
 	emit_panic(e, "index out of range")
 	place_label(e, ok)
 	return checked
@@ -615,16 +615,16 @@ emit_slice_bound_values :: proc(e: ^Emitter, v: ^Expr_Slice) -> (low, high: stri
 // The bounds checked as `0 <= low <= high <= length` in one trap seam before
 // any address is formed, where a `high` not written is `length`. With no
 // `length`, as over a C pointer, `high` is required and only must not be
-// negative.
+// negative. Returns the high bound.
 @(private = "file")
-check_slice_bounds :: proc(e: ^Emitter, low, high, length, message: string) -> (string, string) {
+check_slice_bounds :: proc(e: ^Emitter, low, high, length, message: string) -> string {
 	high := high == "" ? length : high
 	reversed := emit_value(e, "icmp ugt i64 %s, %s", low, high)
 	past_end := length == "" \
 		? emit_value(e, "icmp slt i64 %s, 0", high) \
 		: emit_value(e, "icmp ugt i64 %s, %s", high, length)
 	panic_if(e, combine_or(e, reversed, past_end), "slice.bounds", message)
-	return low, high
+	return high
 }
 
 // `data[low:high]`, of `element`s, as a pointer and length of LLVM `storage`.
@@ -662,7 +662,7 @@ emit_builtin_slice :: proc(e: ^Emitter, v: ^Expr_Slice, as_type: Type_Id) -> str
 		low, high = emit_slice_bound_values(e, v)
 	}
 
-	low, high = check_slice_bounds(e, low, high, length, "slice bounds out of range")
+	high = check_slice_bounds(e, low, high, length, "slice bounds out of range")
 	return emit_subrange(e, llvm_type(e, as_type), llvm_type(e, info.element), data, low, high)
 }
 
@@ -678,12 +678,12 @@ emit_text_subrange :: proc(e: ^Emitter, v: ^Expr_Slice) -> string {
 		header := emit_address(e, v.operand, lending = true)
 		low, high = emit_slice_bound_values(e, v)
 		storage := llvm_type(e, operand.type)
-		data, length = string_parts(e, storage, load(e, storage, header))
+		data, length = ptr_len_parts(e, storage, load(e, storage, header))
 	} else {
 		data, length = emit_text_parts(e, v.operand)
 		low, high = emit_slice_bound_values(e, v)
 	}
-	low, high = check_slice_bounds(e, low, high, length, "string slice bounds out of range")
+	high = check_slice_bounds(e, low, high, length, "string slice bounds out of range")
 	if v.lo != nil {
 		emit_code_point_bound_check(e, data, low, length)
 	}
@@ -715,15 +715,11 @@ emit_code_point_bound_check :: proc(e: ^Emitter, data, bound, length: string) {
 emit_c_pointer_slice :: proc(e: ^Emitter, v: ^Expr_Slice, as_type: Type_Id) -> string {
 	element := llvm_type(e, underlying_info(e.c, expr_base(v.operand).type).element)
 	data := emit_expr(e, v.operand)
+	low, high := emit_slice_bound_values(e, v)
 	if v.hi == nil {
-		low := "0"
-		if v.lo != nil {
-			low = checked_index_to_i64(e, emit_expr(e, v.lo), expr_base(v.lo).type)
-		}
 		return gep_at(e, element, data, low)
 	}
-	low, high := emit_slice_bound_values(e, v)
-	low, high = check_slice_bounds(e, low, high, "", "slice bounds out of range")
+	high = check_slice_bounds(e, low, high, "", "slice bounds out of range")
 	return emit_subrange(e, llvm_type(e, as_type), element, data, low, high)
 }
 

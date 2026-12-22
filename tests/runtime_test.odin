@@ -355,21 +355,15 @@ runtime_cache_follows_build_inputs :: proc(t: ^testing.T) {
 	link_all(t, compiler, root, with_include, 1)
 	testing.expectf(t, len(sets(root)) == 5, "a second INCLUDE reused the first's set; %s", cache_state(root))
 
-	// A clang found on PATH has no path to stamp as written, but an upgrade
-	// still has to change the set.
+	// A clang found on PATH is named by where it is, so it takes the set its full
+	// path does, and an upgrade changes the set.
 	on_path := with_env(with_env(inherited, "LOKE_CLANG", "clang"), "PATH", fmt.tprintf("%s%r%s", filepath.dir(clang), filepath.LIST_SEPARATOR, os.get_env("PATH", context.temp_allocator)))
 	link_all(t, compiler, root, on_path, 1)
-	if !testing.expectf(t, len(sets(root)) == 6, "a clang on PATH did not get a set of its own; %s", cache_state(root)) {
-		return
-	}
-	stamped := false
+	testing.expectf(t, len(sets(root)) == 5, "a clang on PATH did not reuse the set of its full path; %s", cache_state(root))
 	for set in sets(root) {
 		manifest, _ := os.read_entire_file(fmt.tprintf("%s/build-inputs.txt", set.fullpath), context.temp_allocator)
-		if strings.has_prefix(string(manifest), "clang\n") {
-			stamped = !strings.contains(string(manifest), "clang modified 0\n")
-		}
+		testing.expectf(t, !strings.contains(string(manifest), "clang modified 0\n"), "`%s` was recorded without clang's modification time", set.name)
 	}
-	testing.expectf(t, stamped, "a clang on PATH was recorded without its modification time; %s", cache_state(root))
 }
 
 // A `declare`/`define` of a runtime function that starts a string literal or

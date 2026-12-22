@@ -117,11 +117,13 @@ compile_object :: proc(c: ^Compiler, ll_path: string, obj_path: string) -> int {
 	return 0
 }
 
-// clang does llc, the runtime's C sources, and the link in one process. Outside
-// a developer prompt it cannot find the MSVC toolset, so its headers and
-// libraries are located here.
+// Compiles the module and links it with the runtime, from its prebuilt objects
+// or, without them, its sources. Outside a developer prompt clang cannot find the
+// MSVC toolset, so its headers and libraries are located here. A module that is not
+// the `program`, the layout probe, calls nothing foreign, has no debug information,
+// and is a console program.
 @(private)
-link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emission_Options) -> int {
+link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emission_Options, program := true) -> int {
 	clang := find_clang()
 
 	// `-runtime=<dir>` replaces the bundled directory outright.
@@ -141,7 +143,11 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 		return 2
 	}
 
-	foreign_inputs, assembly_temporaries, foreign_ok := collect_foreign_link_inputs(c, exe_path)
+	foreign_inputs, assembly_temporaries: []string
+	foreign_ok := true
+	if program {
+		foreign_inputs, assembly_temporaries, foreign_ok = collect_foreign_link_inputs(c, exe_path)
+	}
 	// Also covers inputs assembled before a later one failed.
 	defer if !opts.keep_temps {
 		for object in assembly_temporaries {
@@ -165,7 +171,7 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 	append_codegen_flags(&command, c.target, c.opt_mode)
 	// The module carries its own debug information; `-g` has the linker write
 	// the PDB.
-	if c.debug_info {
+	if program && c.debug_info {
 		append(&command, "-g")
 	}
 	if natvis_path != "" {
@@ -178,7 +184,7 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 	// compiler-guide.md "Windowed programs": the CRT's own entry still starts the
 	// process and calls the generated entry, so only the subsystem changes. A
 	// test build stays a console program, whose report a terminal shows.
-	if c.target.os == .Windows && c.build_mode == .Exe && root_subsystem(c) == .Windows {
+	if program && c.target.os == .Windows && c.build_mode == .Exe && root_subsystem(c) == .Windows {
 		append(&command, "-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", fmt.aprintf("/ENTRY:%sCRTStartup", c.target.entry_symbol))
 	}
 	append(&command, ..runtime_inputs)
@@ -463,12 +469,12 @@ print_toolchain :: proc(target: Target_Info) -> int {
 }
 
 // LOKE_CLANG, else where LLVM's Windows installer puts clang, else `clang` as
-// PATH finds it. On Linux the distribution's is on PATH, and is named by
-// where it is, so the lld beside it can be found (`links_runtime_bitcode`).
+// PATH finds it. One found on PATH is named by where it is, so the lld beside it
+// can be found (`links_runtime_bitcode`).
 @(private)
 find_clang :: proc() -> string {
 	if configured := os.get_env("LOKE_CLANG", context.allocator); configured != "" {
-		return configured
+		return on_path_or_bare(configured)
 	}
 	when ODIN_OS == .Windows {
 		candidates := []string {
@@ -480,12 +486,15 @@ find_clang :: proc() -> string {
 				return candidate
 			}
 		}
-	} else {
-		if found := find_on_path("clang"); found != "" {
-			return found
-		}
 	}
-	return "clang"
+	return on_path_or_bare("clang")
+}
+
+// Where PATH finds a program named without a directory, else the name as it is.
+@(private = "file")
+on_path_or_bare :: proc(name: string) -> string {
+	found := filepath.base(name) == name ? find_on_path(name) : ""
+	return found != "" ? found : name
 }
 
 // What a link for `target` adds to clang's defaults: the support library and

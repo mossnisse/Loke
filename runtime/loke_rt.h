@@ -308,7 +308,10 @@ enum {
 	LOKE_RT_MAP_OCCUPIED = 2,
 	/* A tombstone whose value is still owned: its entry left the table and its
 	 * key's drop hook is running, or panicked. Only a drop reads the value. */
-	LOKE_RT_MAP_VALUE_OWED = 3
+	LOKE_RT_MAP_VALUE_OWED = 3,
+	/* A clone's entry whose value is still being copied: a tombstone but for the
+	 * key, which `loke_rt_v1_map_drop` finishes. */
+	LOKE_RT_MAP_KEY_OWED = 4
 };
 
 typedef struct loke_rt_map_table_v1 {
@@ -328,6 +331,9 @@ LOKE_RT_STATIC_ASSERT(sizeof(loke_rt_map_table_v1) % 8 == 0, map_table_header_si
  * requires of every fallible container operation. */
 int32_t loke_rt_v1_dyn_reserve(
 	loke_rt_dynamic_v1 *self, const loke_rt_container_ops_v1 *ops, int64_t min_capacity);
+/* A clone's `out` holds exactly the finished copies whenever a copy hook runs, so
+ * its caller may keep it registered for a hook that panics. A refused copy drops
+ * them and leaves `out` empty. */
 int32_t loke_rt_v1_dyn_clone(
 	loke_rt_dynamic_v1 *out, const loke_rt_dynamic_v1 *src,
 	const loke_rt_container_ops_v1 *ops, const loke_rt_allocator_v1 *a);

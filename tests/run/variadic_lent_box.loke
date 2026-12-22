@@ -1,0 +1,18 @@
+package main;
+
+// design.md "Variadic parameters": a `..^T` pack lends the value itself, also
+// where `T` is a `Box`, whose own borrow as an argument is its payload's address.
+
+import "core:fmt";
+
+sum :: proc(boxes: ..^Box(int)) -> int {
+	total := 0;
+	foreach (b in boxes) { total += b^^; }
+	return total;
+}
+payload :: proc(value: ^int) -> int { return value^; }
+
+main :: proc() {
+	kept := box(3);
+	fmt.println(sum(kept, box(4), kept), payload(kept));
+}

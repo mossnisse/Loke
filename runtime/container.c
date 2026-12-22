@@ -212,14 +212,12 @@ int32_t loke_rt_v1_dyn_clone(
 	}
 	for (i = 0; i < src->len; i += 1) {
 		if (!ops->elem_clone(dyn_at(out, ops, i), dyn_at(src, ops, i), a)) {
-			/* The initialized prefix, and only it, is destroyed. */
-			out->len = i;
 			loke_rt_v1_dyn_drop(out, ops);
 			out->allocator = a;
 			return 0;
 		}
+		out->len = i + 1;
 	}
-	out->len = src->len;
 	return 1;
 }
 
@@ -718,6 +716,11 @@ static void map_drop_entry(
 		if (ops->elem_drop != 0) {
 			ops->elem_drop(map_value_at(t, ops, slot));
 		}
+	} else if (controls[slot] == LOKE_RT_MAP_KEY_OWED) {
+		controls[slot] = LOKE_RT_MAP_TOMBSTONE;
+		if (ops->key_drop != 0) {
+			ops->key_drop(map_key_at(t, ops, slot));
+		}
 	}
 }
 
@@ -745,7 +748,8 @@ void loke_rt_v1_map_drop(loke_rt_map_v1 *self, const loke_rt_container_ops_v1 *o
 
 /* The whole block is copied first and each live key and value is then deepened
  * in place, so no slot moves and the clone never depends on two hashes of
- * "equal" keys agreeing. */
+ * "equal" keys agreeing. Until then a slot is a tombstone, since what it holds is
+ * still the source's, so a drop of `out` finds exactly the finished copies. */
 int32_t loke_rt_v1_map_clone(
 	loke_rt_map_v1 *out, const loke_rt_map_v1 *src,
 	const loke_rt_container_ops_v1 *ops, const loke_rt_allocator_v1 *a) {
@@ -764,50 +768,38 @@ int32_t loke_rt_v1_map_clone(
 		return 0;
 	}
 	memcpy(fresh, source, (size_t)source->block_size);
+	fresh->tombstones += src->len;
 	controls = map_controls(fresh);
 	for (slot = 0; slot < fresh->slot_count; slot += 1) {
-		if (controls[slot] != LOKE_RT_MAP_OCCUPIED) {
-			/* An owed value stays the source's; the clone has only its bits. */
-			if (controls[slot] == LOKE_RT_MAP_VALUE_OWED) {
-				controls[slot] = LOKE_RT_MAP_TOMBSTONE;
-			}
+		if (controls[slot] != LOKE_RT_MAP_EMPTY) {
+			controls[slot] = LOKE_RT_MAP_TOMBSTONE;
+		}
+	}
+	out->table = fresh;
+	out->cap = src->cap;
+	for (slot = 0; slot < fresh->slot_count; slot += 1) {
+		if (map_controls(source)[slot] != LOKE_RT_MAP_OCCUPIED) {
 			continue;
 		}
-		if (ops->key_clone != 0 &&
-		    !ops->key_clone(map_key_at(fresh, ops, slot), map_key_at(source, ops, slot), a)) {
-			break;
+		if (ops->key_clone != 0) {
+			if (!ops->key_clone(map_key_at(fresh, ops, slot), map_key_at(source, ops, slot), a)) {
+				break;
+			}
+			controls[slot] = LOKE_RT_MAP_KEY_OWED;
 		}
 		if (ops->elem_clone != 0 &&
 		    !ops->elem_clone(map_value_at(fresh, ops, slot), map_value_at(source, ops, slot), a)) {
-			/* The key of this slot is already deepened, so it is part of the
-			 * prefix that has to be destroyed. */
-			if (ops->key_drop != 0) {
-				ops->key_drop(map_key_at(fresh, ops, slot));
-			}
 			break;
 		}
+		controls[slot] = LOKE_RT_MAP_OCCUPIED;
+		fresh->tombstones -= 1;
+		out->len += 1;
 	}
 	if (slot < fresh->slot_count) {
-		/* Failure. Everything below `slot` is an independent clone; everything at
-		 * or above it still aliases the source and must not be dropped. */
-		int64_t done;
-		for (done = 0; done < slot; done += 1) {
-			if (controls[done] != LOKE_RT_MAP_OCCUPIED) {
-				continue;
-			}
-			if (ops->key_drop != 0) {
-				ops->key_drop(map_key_at(fresh, ops, done));
-			}
-			if (ops->elem_drop != 0) {
-				ops->elem_drop(map_value_at(fresh, ops, done));
-			}
-		}
-		loke_rt_v1_free(a, fresh, fresh->block_size, fresh->block_align);
+		loke_rt_v1_map_drop(out, ops);
+		out->allocator = a;
 		return 0;
 	}
-	out->table = fresh;
-	out->len = src->len;
-	out->cap = src->cap;
 	return 1;
 }
 

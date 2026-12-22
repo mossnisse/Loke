@@ -28,4 +28,7 @@ main :: proc() {
 	storage: Storage = {};
 	storage.total[3] = 1.0;
 	slots[1].held = .some(u64(storage.slots[2].packed.count) + 7);
+	// Written, so neither is left out as unused.
+	empties[1] = empties[0];
+	terminators[1] = "end";
 }

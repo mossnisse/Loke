@@ -1,8 +1,7 @@
 call void @loke.p.Res.release(ptr %b.*)
 call void @loke.p.Res.release(ptr %a.*)
-%defer0.* = alloca i8
-store i8 0, ptr %defer0.*
-store i8 1, ptr %defer0.*
+%dropflag0.* = alloca i8
+store i8 1, ptr %dropflag0.*
 call void @llvm.memset.p0.i64(ptr %b.*, i8 0, i64 8, i1 false)
 br i1 %t*, label %defer.run.*, label %defer.skip.*
 call void @loke.p.Res.release(ptr %a.*)

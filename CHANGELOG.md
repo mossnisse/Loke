@@ -393,6 +393,28 @@ checklist.
 
 ### Fixed
 
+- A copy hook that panics part-way through cloning a dynamic array or a map no longer leaks the
+  copies already made ([What the unwind runs, and what it does
+  not](docs/design.md#what-the-unwind-runs-and-what-it-does-not)): the unwind drops them, with a
+  map entry whose key was copied and whose value was not, and one a `copied()` iterator was
+  about to hand over.
+- A managed temporary passed `@(by_ptr)` to a foreign procedure compiles, and is dropped after the
+  call. It was `L0405`, an internal contract violation.
+- A `Box(T)` lent to a `..^Box(T)` pack is lent as itself. The pack held the address of the box's
+  payload instead, so the callee read the payload as a box and crashed.
+- `-g` compiles a `distinct` pointer that reaches itself, such as `P :: distinct ^P`, which crashed
+  Clang, and a source line longer than 65,535 bytes, whose columns LLVM rejected.
+- A procedure's `@(cpu_dispatch)` copy runs the higher level's copy of a procedure marked for one
+  ([`@(cpu_dispatch=<string>)`](docs/design.md#cpu_dispatchstring)). An `x86-64-v2` copy ran an
+  `x86-64-v2` copy of an `x86-64-v3` procedure, whatever the processor.
+- `-check-layout` links its probe without the program's foreign libraries and subsystem, so it
+  works on a windowed program and on one whose foreign object calls back into it.
+- A designated range of a fixed array literal, as `[20000]u8{0 ..< 20000 = x}`, no longer takes time
+  that grows with the square of its length to compile: 0.6 s where it was 42 s at `-opt=speed`.
+- File-scope and `static` variables are private to the module, so an unused one is left out and
+  one that is never written folds to its value.
+- `LOKE_CLANG=clang`, with no directory, finds the `lld-link` beside that Clang, so an optimized
+  build inlines the runtime as it does with a full path.
 - An owned map key is dropped when what is evaluated after it exits, as in
   `map[Key]int{make_key() = value() or_return}`, `make_key() in maps[index() or_return]`, and a
   multiple assignment to `m[make_key()]`. It was leaked.

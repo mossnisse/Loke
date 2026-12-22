@@ -46,11 +46,12 @@ cpu_suffix :: proc(cpu: Cpu_Level) -> string {
 }
 
 // In a copy, the callee's copy for the level, made on first use; a procedure with
-// no body has none. A helper shared between levels is written as its own function,
+// no body has none, and one marked for a higher level is called by its own name,
+// the dispatcher's. A helper shared between levels is written as its own function,
 // which is not a copy, so it names the callee itself.
 @(private)
 callee_name :: proc(e: ^Emitter, symbol_id: Symbol_Id) -> string {
-	if e.copy_cpu != .X86_64 && symbol_id in e.bodies {
+	if e.copy_cpu != .X86_64 && copied_literal(e, symbol_id) != nil && symbol_of(e.c, symbol_id).dispatch_cpu <= e.copy_cpu {
 		return cpu_copy_name(e, symbol_id, e.copy_cpu)
 	}
 	return symbol_name(e, symbol_id)
@@ -82,13 +83,13 @@ emit_dispatched_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, literal: ^Expr_P
 
 	function := begin_function_emission(e)
 	defer finish_function_emission(e, function)
-	inout := result_inout_of(e, symbol.proc_type)
-	result := llvm_result_type(e, symbol.result, inout)
+	e.result_inout = result_inout_of(e, symbol.proc_type)
+	result := llvm_result_type(e, symbol.result, e.result_inout)
 	// The parameter list, attributes such as `nonnull` included, doubles as the
 	// forwarded call's arguments: a call site accepts parameter attributes.
-	arguments := loke_param_list(e, symbol, inout)
-	// compiler-architecture.md "CPU dispatch": a call to a cold procedure is a call to its dispatcher.
-	open_function(e, "define %s%s %s(%s)%s", llvm_linkage(llvm_name), result, llvm_name, arguments, cold_attributes(symbol))
+	arguments := loke_param_list(e, symbol, e.result_inout)
+	emit_loke_signature(e, symbol, llvm_name)
+	open_entry_block(e)
 	fmt.sbprintfln(&e.b, "  %%has = call i1 %s()", check)
 	fmt.sbprintln(&e.b, "  br i1 %has, label %copy, label %plain")
 	for target in ([2]string{copy, plain}) {
@@ -105,15 +106,14 @@ emit_dispatched_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, literal: ^Expr_P
 emit_cpu_copies :: proc(e: ^Emitter) {
 	for len(e.unwritten_copies) > 0 {
 		key := pop(&e.unwritten_copies)
-		emit_proc_definition(e, key.symbol, e.bodies[key.symbol], e.cpu_copies[key], copy_cpu = key.cpu)
+		emit_proc_definition(e, key.symbol, copied_literal(e, key.symbol), e.cpu_copies[key], copy_cpu = key.cpu)
 	}
 }
 
 // A function answering whether the processor runs `cpu`, which asks the
 // runtime the first time and then reads its cached answer: 0 before it is
-// known, then 1 for no and 2 for yes. The cache belongs to this module and
-// level, so another object's dispatchers ask again, and so may threads racing
-// on the first call; each stores the same answer.
+// known, then 1 for no and 2 for yes. Threads racing on the first call may each
+// ask, and each stores the same answer.
 @(private = "file")
 dispatch_check :: proc(e: ^Emitter, cpu: Cpu_Level) -> string {
 	if name := e.dispatch_checks[cpu]; name != "" {

@@ -15,7 +15,5 @@ sc.rhs
 phi i1
 bounds
 extractvalue %struct.Point
-store i8 0, ptr %defer
-store i8 1, ptr %defer
-defer.run
+not %dropflag
 call i64 %t

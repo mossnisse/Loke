@@ -39,7 +39,9 @@ Deferred_Kind :: enum {
 @(private)
 Deferred :: struct {
 	kind: Deferred_Kind,
-	// Empty when the CFG proved the slot reached unconditionally.
+	// The `i1` slot saying whether a conditionally live local, or a temporary of an
+	// operand that may not run, holds a value; "" for a cleanup every exit owes,
+	// as each is dominated by its registration.
 	flag: string,
 	stmt:  Stmt,
 	// `errdefer`: run only on an exit returning the failure variant, or by
@@ -489,41 +491,9 @@ end_conditional :: proc(e: ^Emitter) { e.conditional -= 1 }
 // -------------------------------------------------------------- cleanups --
 
 @(private)
-push_scope :: proc(e: ^Emitter, b: ^Block) {
-	push_scope_stmts(e, b == nil ? nil : b.stmts)
-}
-
-@(private)
-push_scope_stmts :: proc(e: ^Emitter, stmts: []Stmt) {
+push_scope :: proc(e: ^Emitter) {
 	append(&e.cleanups, make([dynamic]Deferred))
 	debug_mark_scope(e, true)
-	reset_defer_flags(e, stmts)
-}
-
-// Flag storage is reused across loop iterations, so every flag written directly
-// in a scope (including inside a selected `when`) is reset on entry.
-@(private = "file")
-reset_defer_flags :: proc(e: ^Emitter, stmts: []Stmt) {
-	for stmt in stmts {
-		#partial switch s in stmt {
-		case ^Stmt_Defer:
-			if s.slot < len(e.defer_flags) {
-				store_scalar(e, "i1", "false", e.defer_flags[s.slot])
-			}
-			unwind_clear(e, e.unwind.slot_by_defer[s.slot])
-		case ^Decl:
-			for symbol_id in s.symbols {
-				if flag := drop_flag_of(e, symbol_id); flag != "" {
-					store_scalar(e, "i1", "false", flag)
-				}
-				unwind_clear(e, e.unwind.slot_by_symbol[symbol_id])
-			}
-		case ^Stmt_When:
-			if s.selected != nil {
-				reset_defer_flags(e, s.selected.stmts)
-			}
-		}
-	}
 }
 
 @(private)
@@ -553,25 +523,26 @@ run_cleanups :: proc(e: ^Emitter, down_to: int, failed := "") {
 				unwind_clear(e, entry.slot)
 				continue
 			}
-			if entry.flag == "" {
+			if entry.flag == "" && !entry.on_failure {
 				run_one_cleanup(e, entry)
 				continue
 			}
+			condition := failed
 			if entry.on_failure {
 				// Passing its place retires it either way, so a panic in an older
 				// cleanup does not replay one a success return skipped.
 				unwind_clear(e, entry.slot)
-			}
-			flag := load(e, "i1", entry.flag)
-			if entry.on_failure {
-				flag = combine_and(e, flag, failed)
+			} else {
+				condition = load(e, "i1", entry.flag)
 			}
 			run := new_label(e, "defer.run")
 			skip := new_label(e, "defer.skip")
-			branch_if(e, flag, run, skip)
+			branch_if(e, condition, run, skip)
 			place_label(e, run)
-			// A conditional temporary's flag is set again only if it is made again.
-			store_scalar(e, "i1", "false", entry.flag)
+			if entry.flag != "" {
+				// A conditional temporary's flag is set again only if it is made again.
+				store_scalar(e, "i1", "false", entry.flag)
+			}
 			run_one_cleanup(e, entry)
 			place_label(e, skip)
 		}
@@ -589,6 +560,8 @@ run_one_cleanup :: proc(e: ^Emitter, entry: Deferred) {
 		push_temporaries(e)
 		emit_stmt(e, entry.stmt)
 		pop_temporaries(e)
+		// One that ends in a panic leaves the walk its own unreachable block.
+		current_block(e, "defer.next")
 		debug_mark_location(e, exit)
 		return
 	}
@@ -639,15 +612,26 @@ revive_place :: proc(e: ^Emitter, target: Expr) {
 	unwind_revive(e, ident.symbol)
 }
 
+// A flag for each of the procedure's `count` conditionally live locals, set as its
+// drop is registered.
+@(private)
+open_drop_flags :: proc(e: ^Emitter, count: int, prefix: string) {
+	e.drop_flags = make([]string, count)
+	for &flag, index in e.drop_flags {
+		flag = fmt.aprintf("%s%d.%d", prefix, index, next_id(e))
+		alloca_named(e, flag, "i1")
+	}
+}
+
 // The hidden `i1` of a conditionally live local, or "" when its state is
 // definite at every cleanup point.
 @(private)
 drop_flag_of :: proc(e: ^Emitter, symbol_id: Symbol_Id) -> string {
 	sym := symbol_of(e.c, symbol_id)
-	if sym == nil || !sym.drop_conditional || sym.cleanup_slot >= len(e.defer_flags) {
+	if sym == nil || !sym.drop_conditional || sym.cleanup_slot >= len(e.drop_flags) {
 		return ""
 	}
-	return e.defer_flags[sym.cleanup_slot]
+	return e.drop_flags[sym.cleanup_slot]
 }
 
 // `move(x)` and `drop(x)` leave the source dead: the inert zero is written and

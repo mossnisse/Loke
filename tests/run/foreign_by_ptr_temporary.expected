@@ -1,0 +1,10 @@
+make 1
+make 1
+drop 1
+drop 1
+true
+make 3
+drop 3
+true
+end
+drop 2

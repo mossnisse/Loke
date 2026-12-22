@@ -6,6 +6,7 @@ package lokec
 
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -88,6 +89,9 @@ Debug_Info :: struct {
 	count:     int,
 	files:     map[u32]int,
 	types:     map[Type_Id]int,
+	// The pointers, arrays, and `distinct` types being described, with no record
+	// between them (`debug_type`).
+	chain:     [dynamic]Type_Id,
 	// By scope, line, and column.
 	locations: map[[3]int]int,
 	// Types only natvis names, kept by the compile unit.
@@ -295,7 +299,7 @@ debug_declare :: proc(d: ^Debug_Info, out: ^strings.Builder, p: ^Debug_Proc, mar
 		return
 	}
 	file := debug_file(d, symbol.span.file)
-	line, column := line_col(&d.c.sources[symbol.span.file], symbol.span.lo)
+	line, column := debug_line_col(d, symbol.span)
 	if len(p.blocks) > 0 && p.blocks[len(p.blocks) - 1] < 0 {
 		p.blocks[len(p.blocks) - 1] = debug_node(
 			d, "distinct !DILexicalBlock(scope: !%d, file: !%d, line: %d, column: %d)",
@@ -395,9 +399,16 @@ debug_subprogram :: proc(d: ^Debug_Info, symbol: ^Symbol, llvm_name: string) -> 
 	)
 }
 
+// LLVM allows a column 16 bits; 0 is an unknown one.
+@(private = "file")
+debug_line_col :: proc(d: ^Debug_Info, span: Span) -> (line, column: int) {
+	line, column = line_col(&d.c.sources[span.file], span.lo)
+	return line, column > int(max(u16)) ? 0 : column
+}
+
 @(private = "file")
 debug_location :: proc(d: ^Debug_Info, scope: int, span: Span) -> int {
-	line, column := line_col(&d.c.sources[span.file], span.lo)
+	line, column := debug_line_col(d, span)
 	key := [3]int{scope, line, column}
 	if id, found := d.locations[key]; found {
 		return id
@@ -424,10 +435,23 @@ debug_type_name :: proc(d: ^Debug_Info, type: Type_Id) -> string {
 // with no closer description is a named block of its size.
 @(private = "file")
 debug_type :: proc(d: ^Debug_Info, type: Type_Id) -> int {
+	c := d.c
 	if id, found := d.types[type]; found {
+		// Only a record may close a cycle: LLVM follows any other type to its end, so
+		// where `P :: distinct ^P` reaches itself it is a name for nothing.
+		if slice.contains(d.chain[:], type) {
+			return debug_node(d, `!DIDerivedType(tag: DW_TAG_typedef, name: "%s", baseType: null)`, llvm_escape(type_name(c, type)))
+		}
 		return id
 	}
-	c := d.c
+	outer := d.chain
+	defer d.chain = outer
+	d.chain = {}
+	#partial switch type_of(c, type).kind {
+	case .Pointer, .C_Pointer, .Distinct, .Array:
+		append(&d.chain, ..outer[:])
+		append(&d.chain, type)
+	}
 	id := d.count
 	d.count += 1
 	d.types[type] = id
@@ -626,8 +650,8 @@ debug_union :: proc(d: ^Debug_Info, id: int, type: Type_Id, name: string) {
 	debug_composite(d, id, name, shape.size * 8, strings.to_string(members))
 }
 
-// Natvis reads `{expr}` in display text and parses C++ type names in casts,
-// so the rules below are templates filled by replacement rather than `fmt`.
+// Natvis reads `{expr}` in display text, so these rules are plain text, and the
+// map's a template filled by replacement; `debug_dyn_natvis` doubles its braces.
 @(private = "file")
 NATVIS_HEADER :: `<?xml version="1.0" encoding="utf-8"?>
 <AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">

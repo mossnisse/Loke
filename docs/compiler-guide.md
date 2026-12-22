@@ -231,9 +231,7 @@ where the processor has the level. `core:math/repro`'s `f64` functions are
 marked, so a baseline executable runs them with the FMA instruction on a
 processor with `x86-64-v3`, most of the way to a `x86-64-v3` build's speed,
 with the same results either way. The answer for each level is cached on the
-first call, separately in each module the compiler writes, so two Loke objects
-linked into one C host each ask the runtime, and threads making the first call
-together may each ask. Setting the environment variable `LOKE_DISPATCH_CPU` to a level caps
+first call, and threads making the first call together may each ask. Setting the environment variable `LOKE_DISPATCH_CPU` to a level caps
 the copies that run at that level, and a value naming no level runs none, so
 a test can take the other path on any processor:
 
@@ -697,7 +695,10 @@ the CPU detection the runtime calls. No foreign input is read for its runtime.
 An object build accepts a root package without `main` and emits no executable
 entry point. Declarations marked `@(export)` provide symbols to the host.
 The final C host link must supply the required Loke runtime and foreign
-libraries; the object does not bundle them. To link the example object with
+libraries; the object does not bundle them. A host links one Loke object: each
+defines the entries the runtime calls back into, such as
+`loke_rt_v1_program_tls_init`, so a second one does not link. Build what the
+host needs as one root package. To link the example object with
 [its C host](../tests/obj/host.c), use an x64 Visual Studio developer PowerShell
 with Clang on `PATH`, from the repository root:
 

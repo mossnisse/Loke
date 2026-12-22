@@ -24,66 +24,19 @@ emit_simd_binary :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
 	return emit_simd_binary_values(e, v.op, expr_base(v.lhs).type, left, right)
 }
 
-// The operator over already-evaluated operands, as a compound assignment has.
-emit_simd_binary_values :: proc(e: ^Emitter, op: Token_Kind, vector: Type_Id, left, right_value: string) -> string {
-	right := right_value
-	info := underlying_info(e.c, vector)
-	llvm := llvm_type(e, vector)
-	float := type_is_float(e.c, info.element)
-
+// The operator over already-evaluated operands, as a delegated one has.
+emit_simd_binary_values :: proc(e: ^Emitter, op: Token_Kind, vector: Type_Id, left, right: string) -> string {
 	#partial switch op {
 	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq:
-		return emit_simd_compare(e, op, info, llvm, left, right)
-	case .Plus, .Minus, .Star:
-		if !float {
-			return emit_simd_checked(e, op, info, llvm, left, right)
-		}
-	case .Slash, .Percent:
-		if !float {
-			return emit_divrem(e, op, lane_int_form(e, info, llvm), left, right)
-		}
-	case .Shl, .Shr:
-		form := lane_int_form(e, info, llvm)
-		return emit_shift(e, op, form, form, left, right)
-	case .Amp_Tilde:
-		complement := emit_value(e, "xor %s %s, %s", llvm, right, simd_all_ones(e, info))
-		right = complement
+		return emit_simd_compare(e, op, underlying_info(e.c, vector), llvm_type(e, vector), left, right)
 	}
-	mnemonics := arith_mnemonic(op == .Amp_Tilde ? .Amp : op)
-	mnemonic := float ? mnemonics.float : mnemonics.integer
-	if mnemonic == "" {
-		backend_fail(e, "an unhandled SIMD operator reached emission")
-		return "zeroinitializer"
-	}
-	return emit_value(e, "%s %s %s, %s", mnemonic, llvm, left, right)
-}
-
-// design.md "Lane-wise operators": a lane that overflows panics the whole
-// operation, as the scalar operator would.
-emit_simd_checked :: proc(e: ^Emitter, op: Token_Kind, info: ^Type_Info, llvm, left, right: string) -> string {
-	signed := type_signed(e.c, info.element)
-	key := checked_intrinsic(op, signed, fmt.aprintf("v%d%s", info.count, llvm_stored_type(e, info.element)))
-	flag := fmt.aprintf("<%d x i1>", info.count)
-	wrapped, overflowed := emit_overflow_call(e, key, llvm, flag, left, right)
-	panic_if(e, simd_any_lane(e, info, overflowed), "int.overflow", overflow_message(signed))
-	return wrapped
+	return emit_binary_op(e, op, vector, vector, left, right)
 }
 
 @(private = "file")
 emit_simd_compare :: proc(e: ^Emitter, op: Token_Kind, info: ^Type_Info, llvm, left, right: string) -> string {
 	bits := emit_value(e, "%s %s %s, %s", compare_instruction(e, op, info.element), llvm, left, right)
 	return emit_value(e, "zext <%d x i1> %s to <%d x i8>", info.count, bits, info.count)
-}
-
-@(private)
-lane_int_form :: proc(e: ^Emitter, info: ^Type_Info, llvm: string) -> Int_Form {
-	return Int_Form {
-		llvm = llvm,
-		mask = fmt.aprintf("<%d x i1>", info.count),
-		bits = type_bits(e.c, info.element),
-		signed = type_signed(e.c, info.element),
-		lanes = info,
-	}
 }
 
 simd_repeated :: proc(e: ^Emitter, info: ^Type_Info, lane: string) -> string {
@@ -95,11 +48,6 @@ simd_repeated :: proc(e: ^Emitter, info: ^Type_Info, lane: string) -> string {
 	}
 	strings.write_string(&b, ">")
 	return strings.to_string(b)
-}
-
-// A mask lane must stay 0 or 1, so its complement flips only the low bit.
-simd_all_ones :: proc(e: ^Emitter, info: ^Type_Info) -> string {
-	return simd_repeated(e, info, simd_is_mask(e, info) ? "1" : "-1")
 }
 
 // True when any lane of an `<N x i1>` is.
@@ -154,7 +102,7 @@ emit_simd_reduce :: proc(e: ^Emitter, v: ^Expr_Call) -> string {
 			return emit_simd_widened_sum(e, lane, bits, count, value)
 		}
 		if !float {
-			return emit_simd_checked_fold(e, fold == .Add ? .Plus : .Star, signed, lane, count, value)
+			return emit_simd_checked_fold(e, fold == .Add ? .Plus : .Star, info, lane, value)
 		}
 		start := fmt.aprintf("%s %s, ", lane, llvm_float(float_pattern(fold == .Add ? -0.0 : 1.0, u16(bits)), u16(bits)))
 		return simd_call_reduce(e, fold == .Add ? "fadd" : "fmul", lane, count, value, start)
@@ -170,11 +118,11 @@ emit_simd_reduce :: proc(e: ^Emitter, v: ^Expr_Call) -> string {
 // scalar checked operator, so a partial result that does not fit panics as the
 // same loop over the lanes would.
 @(private = "file")
-emit_simd_checked_fold :: proc(e: ^Emitter, op: Token_Kind, signed: bool, lane: string, count: int, vector: string) -> string {
-	result := ""
-	for index in 0 ..< count {
-		element := emit_value(e, "extractelement <%d x %s> %s, i32 %d", count, lane, vector, index)
-		result = index == 0 ? element : emit_checked_integer(e, op, signed, lane, result, element)
+emit_simd_checked_fold :: proc(e: ^Emitter, op: Token_Kind, info: ^Type_Info, lane, vector: string) -> string {
+	form, result := int_form(e, info.element), ""
+	for index in 0 ..< int(info.count) {
+		element := emit_value(e, "extractelement <%d x %s> %s, i32 %d", info.count, lane, vector, index)
+		result = index == 0 ? element : emit_checked_integer(e, op, form, result, element)
 	}
 	return result
 }

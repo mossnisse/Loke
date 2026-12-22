@@ -624,8 +624,8 @@ Expr_Proc :: struct {
 	hoisted:       bool,
 	// The procedure this literal becomes.
 	symbol:        Symbol_Id,
-	// Cleanup slots this body needs, allocated in the entry block.
-	defer_count:   int,
+	// How many conditionally live locals the body has (`Symbol.cleanup_slot`).
+	drop_flag_count: int,
 	// A generic instance, whose `$` parameters are not in its runtime signature.
 	generic_instance: bool,
 }
@@ -1179,8 +1179,6 @@ Stmt_Defer :: struct {
 	// `errdefer`: runs only when the procedure leaves with its failure variant,
 	// or unwinds.
 	on_failure: bool,
-	// This registration's flag slot in the procedure's entry block.
-	slot:       int,
 }
 
 // `"inout"? Expression`

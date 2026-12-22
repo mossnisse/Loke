@@ -1,0 +1,39 @@
+package main;
+
+// design.md "Foreign system": a managed temporary passed `@(by_ptr)` lives
+// through the foreign call, which reads it where it is, and is dropped once
+// afterward.
+
+import "core:fmt";
+
+when (LOKE_OS == .Windows) {
+	foreign import libc "system:legacy_stdio_definitions.lib";
+} else {
+	foreign import libc "system:c";
+}
+
+@(move_only)
+Handle :: struct { id: i32 }
+impl Handle {
+	release :: hook(drop) proc(self: inout Handle) { fmt.println("drop", self.id); }
+}
+
+foreign libc {
+	@(link_name="memcmp")
+	compare :: proc "c" (@(by_ptr) a, b: Handle, count: uint) -> i32 ---;
+	@(link_name="strlen")
+	first_byte_length :: proc "c" (@(by_ptr) text: string) -> uint ---;
+}
+
+make_handle :: proc(id: i32) -> Handle {
+	fmt.println("make", id);
+	return Handle{id};
+}
+
+main :: proc() {
+	fmt.println(compare(make_handle(1), make_handle(1), 4) == 0);
+	kept := Handle{2};
+	fmt.println(compare(kept, make_handle(3), 4) < 0);
+	_ = first_byte_length("" + "lit");
+	fmt.println("end");
+}

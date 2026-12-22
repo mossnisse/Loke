@@ -1,0 +1,15 @@
+// The layout probe is not the program: it links nothing foreign, so a library
+// only the program's link can find is not looked for, and it stays a console
+// program whatever the program is.
+@(subsystem="windows")
+package main;
+
+foreign import missing "system:loke_no_such_library";
+
+Pair :: struct { a: i8, b: i64 }
+
+main :: proc() {
+	pair: Pair;
+	pair = Pair{1, 2};
+	_ = pair;
+}

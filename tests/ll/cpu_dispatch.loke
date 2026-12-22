@@ -15,6 +15,10 @@ scaled :: proc(x: f64) -> f64 { return math.fma(x, x, x); }
 @(cpu_dispatch="x86-64-v3")
 kernel :: proc(x: f64) -> f64 { return scaled(x) + 1.0; }
 
+// Its copy's level is below the kernel's, so it calls the kernel's dispatcher.
+@(cpu_dispatch="x86-64-v2")
+lower :: proc(x: f64) -> f64 { return kernel(x); }
+
 main :: proc() {
-	fmt.println(kernel(f64(os.args.len())), math.fma_is_instruction());
+	fmt.println(kernel(f64(os.args.len())), lower(1.0), math.fma_is_instruction());
 }

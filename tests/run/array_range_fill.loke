@@ -1,0 +1,64 @@
+package main;
+
+// design.md "Fixed arrays": a long designated index range is filled by a loop.
+// Each slot owns its copy: a value the literal makes goes to the first one, a
+// place is copied to them all, and an exit from a later element drops them.
+
+import "core:fmt";
+
+SIZE :: 40;
+drops := 0;
+
+Item :: struct { id: int }
+impl Item {
+	copy_owned :: hook(copy) proc(self, allocator: Allocator) -> Result(Item, Allocator_Error) {
+		return .ok(Item{self.id + 100});
+	}
+	release :: hook(drop) proc(self: inout Item) { drops += 1; }
+}
+
+report :: proc(what: string) {
+	fmt.println(what, drops);
+	drops = 0;
+}
+
+make_item :: proc(id: int) -> Item {
+	fmt.println("make", id);
+	return Item{id};
+}
+
+refused :: proc() -> Result(Item, int) { return .err(3); }
+
+partial :: proc() -> Result(int, int) {
+	items := [SIZE + 1]Item{0 ..< SIZE = make_item(5), SIZE = refused() or_return};
+	return .ok(items[0].id);
+}
+
+@(packed) Tight :: struct { tag: u8, words: [SIZE]u64 }
+
+main :: proc() {
+	{
+		items := [SIZE + 2]Item{1 ..= SIZE = make_item(7), 0 = make_item(6), SIZE + 1 = make_item(8)};
+		fmt.println(items[0].id, items[1].id, items[SIZE].id, items[SIZE + 1].id);
+		report("made");
+	}
+	report("made scope");
+	source := make_item(9);
+	{
+		items := [SIZE]Item{0 ..< SIZE = source};
+		fmt.println(items[0].id, items[SIZE - 1].id);
+		report("place");
+	}
+	report("place scope");
+	fmt.println(partial() or_else -1);
+	report("exit");
+
+	n := drops + 3;
+	tight := Tight{1, [SIZE]u64{0 ..< SIZE = u64(n)}};
+	sum := u64(0);
+	foreach (word in tight.words) { sum += word; }
+	names := [SIZE]string{2 ..< SIZE = "n" + "3"};
+	fmt.println(sum, tight.tag, names[1] == "", names[2], names[SIZE - 1]);
+	rows := [SIZE][2]int{0 ..< SIZE = {n, n + 1}};
+	fmt.println(rows[0][0], rows[SIZE - 1][1]);
+}

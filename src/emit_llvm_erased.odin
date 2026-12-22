@@ -30,13 +30,22 @@ dyn_view_value :: proc(e: ^Emitter, storage, data, second: string) -> string {
 // paired with the witness the checker requested for its type.
 @(private)
 emit_dyn_view_value :: proc(e: ^Emitter, address: string, from, as_type: Type_Id) -> string {
-	dyn := underlying_info(e.c, as_type)
-	witness := lookup_witness(e.c, dyn.dyn_interface, from, dyn.dyn_args)
+	witness := view_witness(e, from, as_type)
 	if witness == nil {
-		backend_fail(e, "a value reached a `dyn` view with no witness")
 		return "undef"
 	}
 	return dyn_view_value(e, llvm_type(e, as_type), address, witness_name(e, witness))
+}
+
+// The witness the checker requested for a `from` viewed as `view`.
+@(private = "file")
+view_witness :: proc(e: ^Emitter, from, view: Type_Id) -> ^Witness {
+	dyn := underlying_info(e.c, view)
+	witness := lookup_witness(e.c, dyn.dyn_interface, from, dyn.dyn_args)
+	if witness == nil {
+		backend_fail(e, "a value reached an erased view with no witness")
+	}
+	return witness
 }
 
 // design.md "Borrowed callable views": a procedure is the data word itself,
@@ -57,10 +66,8 @@ emit_dyn_proc_view :: proc(e: ^Emitter, data: string, from, as_type: Type_Id) ->
 	if underlying_kind(e.c, from) == .Proc {
 		code = symbol_name(e, e.c.dyn_proc_adapters[carrier_abi_type(e.c, as_type)])
 	} else {
-		dyn := underlying_info(e.c, as_type)
-		witness := lookup_witness(e.c, dyn.dyn_interface, from, dyn.dyn_args)
+		witness := view_witness(e, from, as_type)
 		if witness == nil {
-			backend_fail(e, "a capture literal reached a `dyn proc` view with no witness")
 			return "undef"
 		}
 		code = witness_thunk_name(e, witness, 0)
@@ -189,10 +196,8 @@ open_forwarding_function :: proc(
 emit_forwarding_call :: proc(
 	e: ^Emitter, symbol: ^Symbol, signature: ^Type_Info, callee, receiver_type, receiver: string,
 ) {
-	result_type := llvm_result_type(e, symbol.result, signature.result_inout)
-	sret := returns_sret(e, symbol.result, signature.result_inout)
 	args := make([dynamic]string, 0, len(symbol.params) + 1, context.temp_allocator)
-	if sret {
+	if returns_sret(e, symbol.result, signature.result_inout) {
 		append(&args, "ptr %sret")
 	}
 	if receiver_type != "" {
@@ -202,6 +207,6 @@ emit_forwarding_call :: proc(
 		append(&args, fmt.tprintf("%s %%arg%d", param_llvm(e, symbol.params[position], signature.param_modes[position]), position))
 	}
 	joined := strings.join(args[:], ", ", context.temp_allocator)
-	emit_forward_ret(e, "call", sret || symbol.result == INVALID_TYPE ? "void" : result_type, callee, joined)
+	emit_forward_ret(e, "call", llvm_result_type(e, symbol.result, signature.result_inout), callee, joined)
 	fmt.sbprintln(&e.b, "}")
 }

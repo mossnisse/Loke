@@ -31,18 +31,13 @@ only, so an `or_return` or `or_else` exit after it leaked it in a map literal, `
 multiple assignment. The key and its snapshot are held now, as the value beside them was;
 `tests/run/map_key_exit_drops.loke` pins it.
 
-### P2. A panicking copy hook leaks the finished parts of a container clone
+### P2. A panicking copy hook leaks the finished parts of a container clone — fixed
 
-[The unwind](../design.md#what-the-unwind-runs-and-what-it-does-not) releases the
-completed parts of a partially built value. Records and fixed arrays do;
-`tests/trap/clone_part_unwind.loke` covers only those. If the third element's copy
-panics in `ys := xs` for a dynamic array, the first two copies are never dropped.
-A map clone and `foreach (k, v in m.copied())` lose a cloned key the same way.
-
-[`emit_try_clone_into`](../../src/emit_llvm_lifecycle.odin#L19) registers nothing for
-its destination, and the runtime sets the clone's length only at the end. Advance
-the length per element and register the destination, frame the `copied()` body, and
-guard each finished part. A map needs its entries marked occupied as they finish.
+A panic from the third element's copy in `ys := xs` never dropped the first two, and a map clone
+and `foreach (k, v in m.copied())` lost a cloned key the same way. The runtime now counts each
+finished copy as it is made (`LOKE_RT_MAP_KEY_OWED` for a key whose value is still being copied),
+and [`emit_try_clone_into`](../../src/emit_llvm_lifecycle.odin) registers the destination.
+`tests/trap/container_clone_unwind.loke` pins all three.
 
 ### P2. A field of a packed struct loses its alignment in four places — fixed
 
@@ -53,157 +48,72 @@ takes an aligned copy, and an address published to the unwind keeps its alignmen
 (`Unwind_State.env_align`). `tests/run/packed_overaligned_fields.loke` and
 `tests/trap/packed_overaligned_unwind.loke` pin it.
 
-### P2. A managed temporary passed `@(by_ptr)` stops the compiler
+### P2. A managed temporary passed `@(by_ptr)` stops the compiler — fixed
 
-The checker accepts any pointee for `@(by_ptr)`, but the
-[foreign call](../../src/emit_llvm_calls.odin#L1016) assumes no managed argument exists:
+[`emit_bound_call`](../../src/emit_llvm_calls.odin) assumed a foreign call owes no drop, and
+reported `L0405` for `a("lit")` where `a` takes `@(by_ptr) s: string`. It runs `emit_after_call`
+for a foreign call too; `tests/run/foreign_by_ptr_temporary.loke` pins it.
 
-```loke
-package main;
-foreign import libc "system:legacy_stdio_definitions.lib";
-foreign libc { @(link_name="strlen") a :: proc "c" (@(by_ptr) s: string) -> uint ---; }
-main :: proc() { a("lit"); }
-```
+### P2. `-g` stops clang on a `distinct` pointer that reaches itself — fixed
 
-This reports `L0405`, an internal contract violation. A named place compiles. Run
-`emit_after_call` for a foreign call too, and delete the guard.
+`P :: distinct ^P;` and `P :: distinct ^[2]P;` made metadata cycles with no record in them, which
+killed clang. [`debug_type`](../../src/emit_llvm_debug.odin) ends such a cycle in a typedef of
+nothing; `tests/run/debug_distinct_cycle.loke` pins it.
 
-### P2. `-g` stops clang on a `distinct` pointer that reaches itself
+### P2. `-g` rejects a column above 65535 — fixed
 
-`P :: distinct ^P;` with a local of type `Option(P)` builds without `-g` and kills
-clang with it. `P :: distinct ^[2]P` does the same. The
-[typedef](../../src/emit_llvm_debug.odin#L461) and its pointer refer to each other with
-no record between them. Give a typedef reached again through pointers and arrays a
-null base.
+A generated one-line table reached LLVM's limit of 16 bits. `debug_line_col` writes column 0,
+unknown, above it; `debug_columns_past_llvms_limit_are_unknown` pins it.
 
-### P2. `-g` rejects a column above 65535
+### P2. A lower-level copy calls a lower-level copy of a higher-level procedure — fixed
 
-Both the [scope](../../src/emit_llvm_debug.odin#L298) and
-[location](../../src/emit_llvm_debug.odin#L399) writers pass the column through, and LLVM
-allows 16 bits: "value for 'column' too large". A generated one-line table reaches it.
-Write column 0, unknown, above the limit, from one helper.
+An `x86-64-v2` copy called an `x86-64-v2` copy of an `x86-64-v3` procedure, so it never ran the
+code marked for the processor. [`callee_name`](../../src/emit_llvm_dispatch.odin) names the
+dispatcher where the callee's own level is above the copy's; `tests/ll/cpu_dispatch.loke` pins it.
 
-### P2. A lower-level copy calls a lower-level copy of a higher-level procedure
+### P2. `-check-layout` fails to link valid programs — fixed
 
-[`callee_name`](../../src/emit_llvm_dispatch.odin#L52) gives a copy's callee the
-caller's level, even when the callee is marked for a higher one:
+The probe was linked as if it were the program, so a windowed program wanted `wmain` and a foreign
+object the program's exports. [`link`](../../src/emit_llvm_toolchain.odin) leaves out the foreign
+inputs, the subsystem, and `-g` for it; `tests/layout/not_the_program.loke` pins it.
 
-```loke
-package main;
-import "core:fmt";
-import "core:math";
-@(cpu_dispatch="x86-64-v3") hi :: proc() -> bool { return math.fma_is_instruction(); }
-@(cpu_dispatch="x86-64-v2") lo :: proc() -> bool { return hi(); }
-main :: proc() { p := hi; fmt.println(hi(), p(), lo()); }
-```
+### P2. File-scope and `static` variables are external symbols — fixed
 
-This prints `true true false` on a v3 processor.
-[`@(cpu_dispatch)`](../design.md#cpu_dispatchstring) has every call run the named
-level's copy where the processor has it. Call the dispatcher when the callee's own
-level is above the copy's, and add the exception to
-[CPU dispatch](../compiler-architecture.md#cpu-dispatch).
+[`emit_var_global`](../../src/emit_llvm_runtime.odin) wrote no linkage, so unused variables survived
+`prune_unreachable` and clang could not fold one that is never written. They are `internal`.
 
-### P2. `-check-layout` fails to link valid programs
+The guide said two Loke objects could share one C host. Their runtime entries, such as
+`loke_rt_v1_program_tls_init`, are defined twice then, so
+[it now says](../compiler-guide.md#building-an-object-for-a-c-host) a host links one.
 
-The [probe](../../src/emit_llvm_layout_probe.odin#L63) is linked as if it were the
-program. With `@(subsystem = "windows")` the linker wants `wmain`; with a foreign
-object that calls an exported Loke procedure, that export is missing. The probe calls
-nothing foreign, so `link` should leave out its foreign inputs, subsystem, and debug
-flags. That also removes the save and restore of `c.debug_info`.
+### P2. A ranged array literal is unrolled — fixed
 
-### P2. File-scope and `static` variables are external symbols
+`[N]u8{0 ..< N = x}` wrote a store per slot, which took 41.9 s to build for 20,000 at `-opt=speed`.
+[`emit_range_fill`](../../src/emit_llvm_expr.odin) fills a range longer than 16 in a loop, with one
+array cleanup: 0.6 s. `tests/run/array_range_fill.loke` pins the ownership.
 
-[`emit_var_global`](../../src/emit_llvm_runtime.odin#L407) writes no linkage, so
-`count: int = 3;` becomes `@loke.g.count = global i64 3`.
-[LLVM and toolchain](../compiler-architecture.md#llvm-and-toolchain) says a definition
-only the module uses is `internal` or `private`. As external symbols, unused ones
-survive `prune_unreachable`, and clang cannot fold one that is never written. Apply
-`llvm_linkage`; tests that pin `= global` need updating.
+### P1. A `Box` lent to a `..^Box(T)` pack is lent as its payload — fixed
 
-The names also collide when two Loke objects are linked into one host, which
-[the guide](../compiler-guide.md) describes under processor levels. Linkage fixes only
-the variables: `loke_rt_v1_program_tls_init`, `loke_rt_v1_program_tls_cleanup`, and
-`loke_rt_v1_sink_write` are duplicates too. Support that or correct the guide.
+Found while merging the two copies of the borrowed-view conversion:
+[`emit_implicit_conversion`](../../src/emit_llvm_expr.odin) asked whether the source was a `Box`
+before whether the pack lends the value itself, so the callee read a payload as a box and crashed.
+`tests/run/variadic_lent_box.loke` pins it.
 
-### P2. A ranged array literal is unrolled
+## Simplifications — done
 
-[`emit_composite_into`](../../src/emit_llvm_expr.odin#L379) writes an address and a
-store for every slot of `[N]u8{0 ..< N = x}`. One build each at `-opt=speed`:
+All of the listed ones are in: written `defer`s without flags (what is left are the flags of
+conditionally live locals, `drop_flags`), one integer arithmetic path over `Int_Form`, one loop for
+`switch` tests, shared unit test setup (`emitted_module`, `function_text`), and the smaller ones.
 
-| N | build |
-| --- | --- |
-| 2,500 | 0.6 s |
-| 5,000 | 1.4 s |
-| 10,000 | 6.1 s |
-| 20,000 | 41.9 s |
+`Foreach_Field.stored` and its clone were removed because
+[a borrowed leaf is never copied](../design.md#element-bindings) and an owned one is a value.
 
-A managed element costs about 1 KB of IR per slot. Its guards are also released first
-to last while `release_held` searches from the end, which is quadratic: releasing them
-in reverse finds each at once. Above a small limit, emit a counted loop, with one array
-cleanup for managed elements.
+## Smaller findings — fixed
 
-## Simplifications
-
-### P2
-
-- **Written `defer`s need no flag.** A `Deferred` joins `e.cleanups` where it is
-  registered, and everything that runs it later is dominated by that point.
-  [`reset_defer_flags`](../../src/emit_llvm_cleanup.odin#L488), `slot_by_defer`, and the
-  statement list given to `push_scope_stmts` can go, with a store, load, and branch per
-  `defer` and exit. Keep the flags of conditional locals and the `errdefer` test, and
-  open a new block after a deferred statement that terminates. A trial build passed the
-  248 `run` and `trap` programs tried, not the full gate.
-- **One integer arithmetic path.** `Int_Form` already covers a scalar or lanes for
-  division and shifts. Merging `scalar_int_form` and `lane_int_form` lets
-  `emit_simd_checked` and `emit_checked_integer` be one procedure, reduces
-  [`emit_simd_binary_values`](../../src/emit_llvm_simd.odin#L28) to comparisons, and
-  removes the lane branches of `guard_float_to_int`.
-- **`emit_switch`.** [The test order, position, and last-value cases](../../src/emit_llvm_stmt.odin#L697)
-  can be one loop over cases and values that branches to a body or the next test, about
-  25 lines shorter.
-- **Shared unit test setup.** About 25 tests in
-  [`emit_llvm_test.odin`](../../src/emit_llvm_test.odin) repeat the check, finalize, and
-  emit steps that `emitted_module` in `emit_llvm_demand_test.odin` has, and about seven
-  cut out a procedure's IR by hand. Two helpers save an estimated 150 lines.
-
-### P3
-
-- `emit_failure_conversion` repeats the view cases of `emit_implicit_conversion`.
-- `slice_literal_storage` repeats the array constant writer without its byte-string and
-  zero forms; share one `sequence_constant`.
-- `emit_dispatched_proc` respells the `define` line of `emit_loke_signature`.
-- `Emitter.bodies` stores what `Demand` already holds.
-- The four runtime declaration tables are always written together; make them one.
-- `emit_package_globals` tests what `emit_global` rejects anyway; merge the two.
-- The witness lookup is written twice in `emit_llvm_erased.odin`, and
-  `emit_forwarding_call` works out `void` again.
-- `emit_union_payload` is `load_place`; `string_parts` is `ptr_len_parts`.
-- `emit_unary_intrinsic` can add the `llvm.` prefix, removing two wrappers.
-- `emit_c_pointer_slice` repeats the low half of `emit_slice_bound_values`, and
-  `check_slice_bounds` returns `low` unchanged.
-- `emit_format_literal_to` can call `write_bytes_call`.
-- `emit_part_clone` can take the infallible case its three callers each choose.
-- `Foreach_Field.stored` and the clone in `owned_field_value` appear unreachable. A
-  failure planted there never fired in the same 248 programs.
-- `next_global_name` and `unwind_rewind` return results no caller reads.
-- `runtime_compile_commands` finds clang again for each command; pass the one its caller has.
-- A large constant argument is copied before the call though
-  [it has a global's address now](../../src/emit_llvm_calls.odin#L921). A consumed operand
-  still needs the copy.
-
-## Smaller findings
-
-- **P3 — A clang named without a path gets no LTO on Windows.** `LOKE_CLANG=clang` with
-  `lld-link` beside it reports `lto=no`; the full path reports `yes`. Resolve a bare name
-  in [`find_clang`](../../src/emit_llvm_toolchain.odin#L463) on both hosts.
-- **P3 — A test clause cannot fail.** `mutable_slice_literals_keep_their_own_storage`
-  asserts at most one shared zero global, and its program has none.
-- **P3 — Stale comments.** `PACK_STACK_BYTES` is not the most a pack may hold, since some
-  move to the heap (`emit_llvm_calls.odin:375`). "One process" no longer describes a
-  link with prebuilt runtime objects (`emit_llvm_toolchain.odin:120`). A failed container
-  clone does write `out` (`emit_llvm_lifecycle.odin:11`). Key hashing is not in
-  `emit_llvm_containers.odin`, as its first line says. Not every debugger rule is a
-  replaced template (`emit_llvm_debug.odin:629`).
+- A clang named without a path is looked up on `PATH` on both hosts (`on_path_or_bare`), so the
+  linker beside it is found.
+- `mutable_slice_literals_keep_their_own_storage` uses a large zero twice and wants one global.
+- The stale comments are corrected.
 
 ## Checked without a finding
 

@@ -1435,8 +1435,6 @@ check_defer :: proc(k: ^Checker, s: ^Stmt_Defer) -> Flow_Info {
 			}
 		}
 	}
-	s.slot = k.defer_slots
-	k.defer_slots += 1
 	k.in_defer = true
 	k.defer_loop_depth = k.loop_depth
 	check_stmt(k, s.stmt)

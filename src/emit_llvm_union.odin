@@ -338,12 +338,6 @@ emit_union_switch :: proc(e: ^Emitter, union_type: Type_Id, tag: string, targets
 	}
 }
 
-// The payload of the union stored at `address`, which is where it starts.
-@(private)
-emit_union_payload :: proc(e: ^Emitter, payload_type: Type_Id, address: string) -> string {
-	return load_place(e, payload_type, address)
-}
-
 // `Result(T, Allocator_Error)` from a runtime failure flag. The error is the
 // refused size (design.md "Allocation failure"): `error` when the failure is
 // already an `Allocator_Error`, else taken from the runtime's note. `value` is

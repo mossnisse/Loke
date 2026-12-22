@@ -39,7 +39,7 @@ runtime_link_inputs :: proc(
 	prebuilt: bool,
 ) {
 	bitcode = links_runtime_bitcode(clang, opt_mode, target)
-	if objects := prebuilt_runtime_objects(runtime_dir, sources, toolchain, target, opt_mode, bitcode); objects != nil {
+	if objects := prebuilt_runtime_objects(clang, runtime_dir, sources, toolchain, target, opt_mode, bitcode); objects != nil {
 		return objects, bitcode, true
 	}
 	return sources, false, false
@@ -52,14 +52,14 @@ runtime_link_inputs :: proc(
 // would need to know no link still reads them.
 @(private = "file")
 prebuilt_runtime_objects :: proc(
-	runtime_dir: string,
+	clang, runtime_dir: string,
 	sources, toolchain: []string,
 	target: Target_Info,
 	opt_mode: Opt_Mode,
 	bitcode: bool,
 ) -> []string {
-	commands := runtime_compile_commands(runtime_dir, sources, toolchain, target, opt_mode, bitcode)
-	manifest, identified := runtime_build_manifest(runtime_dir, target, commands)
+	commands := runtime_compile_commands(clang, runtime_dir, sources, toolchain, target, opt_mode, bitcode)
+	manifest, identified := runtime_build_manifest(clang, runtime_dir, target, commands)
 	if !identified {
 		return runtime_cache_failed(runtime_dir, "cannot read the runtime sources in `%s`", runtime_dir)
 	}
@@ -129,7 +129,7 @@ runtime_cache_failed :: proc(runtime_dir: string, format: string, args: ..any) -
 // Contents are hashed because an edit can keep both size and modification time;
 // a reinstall changes clang's modification time.
 @(private = "file")
-runtime_build_manifest :: proc(runtime_dir: string, target: Target_Info, commands: [][]string) -> (manifest: string, ok: bool) {
+runtime_build_manifest :: proc(clang, runtime_dir: string, target: Target_Info, commands: [][]string) -> (manifest: string, ok: bool) {
 	b := strings.builder_make()
 	for command, index in commands {
 		if index > 0 {
@@ -140,11 +140,7 @@ runtime_build_manifest :: proc(runtime_dir: string, target: Target_Info, command
 			strings.write_byte(&b, '\n')
 		}
 	}
-	clang := commands[0][0]
-	stamp, stamp_err := os.modification_time_by_path(clang)
-	if stamp_err != nil {
-		stamp, _ = os.modification_time_by_path(find_on_path(clang))
-	}
+	stamp, _ := os.modification_time_by_path(clang)
 	fmt.sbprintfln(&b, "clang modified %d", time.to_unix_nanoseconds(stamp))
 	// clang reads it when the commands name no toolset (`msvc_toolchain_flags`).
 	fmt.sbprintfln(&b, "INCLUDE %s", os.get_env("INCLUDE", context.temp_allocator))
@@ -186,11 +182,13 @@ prebuilt_current :: proc(dir: string, objects: []string, manifest: string) -> bo
 // it (compiler-guide.md "CPU levels").
 @(private)
 runtime_compile_commands :: proc(
-	runtime_dir: string, sources, toolchain: []string, target: Target_Info, opt_mode: Opt_Mode, bitcode: bool,
+	clang, runtime_dir: string, sources, toolchain: []string, target: Target_Info, opt_mode: Opt_Mode, bitcode: bool,
 ) -> [][]string {
-	compile :: proc(runtime_dir: string, sources, toolchain: []string, target: Target_Info, opt_mode: Opt_Mode, lto: bool) -> []string {
+	compile :: proc(
+		clang, runtime_dir: string, sources, toolchain: []string, target: Target_Info, opt_mode: Opt_Mode, lto: bool,
+	) -> []string {
 		command := make([dynamic]string, context.temp_allocator)
-		append(&command, find_clang(), "-c")
+		append(&command, clang, "-c")
 		append(&command, ..sources)
 		append_codegen_flags(&command, target, opt_mode)
 		if lto {
@@ -207,10 +205,10 @@ runtime_compile_commands :: proc(
 	}
 	commands := make([dynamic][]string, context.temp_allocator)
 	if len(optimized) > 0 {
-		append(&commands, compile(runtime_dir, optimized[:], toolchain, target, opt_mode, true))
+		append(&commands, compile(clang, runtime_dir, optimized[:], toolchain, target, opt_mode, true))
 	}
 	if len(native) > 0 {
-		append(&commands, compile(runtime_dir, native[:], toolchain, target, opt_mode, false))
+		append(&commands, compile(clang, runtime_dir, native[:], toolchain, target, opt_mode, false))
 	}
 	return commands[:]
 }

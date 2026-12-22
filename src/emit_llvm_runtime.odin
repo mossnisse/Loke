@@ -125,10 +125,6 @@ RUNTIME_DECLARATIONS := [?]Runtime_Declaration {
 	{"void", "loke_rt_v1_thread_detach", "", ""},
 	{"void", "loke_rt_v1_flush_stdout", "", ""},
 	{"i32", "loke_rt_v1_cpu_dispatch", "i32", ""},
-}
-
-@(private = "file", rodata)
-ENTRY_DECLARATIONS := [?]Runtime_Declaration {
 	{"void", "loke_rt_v1_args_init", "i32, ptr", ""},
 	{"i64", "loke_rt_v1_test_select", "ptr, i64", ""},
 	{"void", "loke_rt_v1_frame_push", "ptr, ptr, ptr", ""},
@@ -141,10 +137,6 @@ ENTRY_DECLARATIONS := [?]Runtime_Declaration {
 	// (design.md "Floating-point operators").
 	{"void", "llvm.x86.sse.stmxcsr", "ptr", ""},
 	{"void", "llvm.x86.sse.ldmxcsr", "ptr", ""},
-}
-
-@(private = "file", rodata)
-FORMAT_DECLARATIONS := [?]Runtime_Declaration {
 	{"void", "loke_rt_v1_fmt_bytes", "ptr, ptr, i64", ""},
 	{"void", "loke_rt_v1_fmt_i64", "ptr, i64, ptr", ""},
 	{"void", "loke_rt_v1_fmt_u64", "ptr, i64, ptr", ""},
@@ -158,6 +150,22 @@ FORMAT_DECLARATIONS := [?]Runtime_Declaration {
 	{"void", "loke_rt_v1_fmt_quoted", "ptr, ptr, i64", ""},
 	{"void", "loke_rt_v1_fmt_quoted_rune", "ptr, i32", ""},
 	{"void", "loke_rt_v1_fmt_ptr", "ptr, ptr", ""},
+	{"i32", "loke_rt_v1_string_from_bytes", "ptr, ptr, i64, ptr", ""},
+	{"i32", "loke_rt_v1_string_concat", "ptr, ptr, i64, ptr", ""},
+	{"i32", "loke_rt_v1_string_clone", "ptr, ptr, i64, ptr", ""},
+	{"i32", "loke_rt_v1_string_from_runes", "ptr, ptr, i64, ptr", ""},
+	{"i32", "loke_rt_v1_string_to_runes", "ptr, ptr, ptr, i64, ptr", ""},
+	{"ptr", "loke_rt_v1_arena_open", "ptr, i64", ""},
+	{"ptr", "loke_rt_v1_arena_open_fixed", "ptr, i64, i64", ""},
+	{"void", "loke_rt_v1_arena_drop", "ptr", ""},
+	{"ptr", "loke_rt_v1_arena_allocator", "ptr", ""},
+	{"void", "loke_rt_v1_string_retain", "i64", ""},
+	{"void", "loke_rt_v1_string_release", "i64", ""},
+	{"i64", "loke_rt_v1_utf8_prefix", "ptr, i64", ""},
+	{"i64", "loke_rt_v1_rune_count", "ptr, i64", ""},
+	{"i64", "loke_rt_v1_rune_at", "ptr, i64, i64, ptr", ""},
+	{"i32", "loke_rt_v1_bytes_compare", "ptr, i64, ptr, i64", ""},
+	{"i64", "loke_rt_v1_cstring_len", "ptr", ""},
 }
 
 @(private = "file")
@@ -169,11 +177,8 @@ emit_runtime_declarations :: proc(e: ^Emitter) {
 	if e.c.target.cpu != .X86_64 {
 		declare_runtime_entry(e, {"void", "loke_rt_v1_require_cpu", "i32", ""})
 	}
-	declare_runtime(e, ENTRY_DECLARATIONS[:])
-	declare_runtime(e, FORMAT_DECLARATIONS[:])
 	declare_runtime_entry(e, WRITE_STD_DECLARATION)
 	emit_carrier_types(e)
-	emit_text_declarations(e)
 	emit_container_declarations(e)
 	emit_atomic_declarations(e)
 }
@@ -225,31 +230,6 @@ emit_carrier_types :: proc(e: ^Emitter) {
 	fmt.sbprintln(&e.b, " = type { ptr, i64, i64, ptr }")
 	fmt.sbprint(&e.b, CONTAINER_OPS_TYPE)
 	fmt.sbprintln(&e.b, " = type { i64, i64, ptr, ptr, i64, i64, ptr, ptr, ptr, ptr }")
-}
-
-@(private = "file")
-emit_text_declarations :: proc(e: ^Emitter) {
-	declare_runtime(e, TEXT_DECLARATIONS[:])
-}
-
-@(private = "file", rodata)
-TEXT_DECLARATIONS := [?]Runtime_Declaration {
-	{"i32", "loke_rt_v1_string_from_bytes", "ptr, ptr, i64, ptr", ""},
-	{"i32", "loke_rt_v1_string_concat", "ptr, ptr, i64, ptr", ""},
-	{"i32", "loke_rt_v1_string_clone", "ptr, ptr, i64, ptr", ""},
-	{"i32", "loke_rt_v1_string_from_runes", "ptr, ptr, i64, ptr", ""},
-	{"i32", "loke_rt_v1_string_to_runes", "ptr, ptr, ptr, i64, ptr", ""},
-	{"ptr", "loke_rt_v1_arena_open", "ptr, i64", ""},
-	{"ptr", "loke_rt_v1_arena_open_fixed", "ptr, i64, i64", ""},
-	{"void", "loke_rt_v1_arena_drop", "ptr", ""},
-	{"ptr", "loke_rt_v1_arena_allocator", "ptr", ""},
-	{"void", "loke_rt_v1_string_retain", "i64", ""},
-	{"void", "loke_rt_v1_string_release", "i64", ""},
-	{"i64", "loke_rt_v1_utf8_prefix", "ptr, i64", ""},
-	{"i64", "loke_rt_v1_rune_count", "ptr, i64", ""},
-	{"i64", "loke_rt_v1_rune_at", "ptr, i64, i64, ptr", ""},
-	{"i32", "loke_rt_v1_bytes_compare", "ptr, i64, ptr, i64", ""},
-	{"i64", "loke_rt_v1_cstring_len", "ptr", ""},
 }
 
 // ---------------------------------------------------------------- globals --
@@ -373,13 +353,23 @@ thread_local_owners :: proc(e: ^Emitter) -> []Thread_Local_Owner {
 	return owners[:]
 }
 
-emit_global :: proc(e: ^Emitter, d: ^Decl) {
-	for symbol_id, i in d.symbols {
-		sym := symbol_of(e.c, symbol_id)
-		if sym == nil || sym.kind != .Var {
-			continue
+// `pkg`'s file-scope variables. Its procedures are written on demand
+// (`name_package_symbols`).
+@(private)
+emit_package_globals :: proc(e: ^Emitter, pkg: ^Package) {
+	for file in pkg.files {
+		for item in file.active_items {
+			d, is_decl := item.(^Decl)
+			if !is_decl {
+				continue
+			}
+			for symbol_id, position in d.symbols {
+				sym := symbol_of(e.c, symbol_id)
+				if sym != nil && sym.kind == .Var && !omitted_with_test(e.c, symbol_id) {
+					emit_var_global(e, symbol_name(e, symbol_id), symbol_id, d, position)
+				}
+			}
 		}
-		emit_var_global(e, symbol_name(e, symbol_id), symbol_id, d, i)
 	}
 	fmt.sbprintln(&e.b, "")
 }
@@ -404,7 +394,7 @@ emit_var_global :: proc(e: ^Emitter, name: string, symbol_id: Symbol_Id, d: ^Dec
 	}
 	qualifier := sym.duration == .Thread_Local ? "thread_local " : ""
 	debug_mark_global(e, symbol_id)
-	fmt.sbprintfln(&e.b, "%s = %sglobal %s %s%s", name, qualifier, value_type, value, align)
+	fmt.sbprintfln(&e.b, "%s = %s%sglobal %s %s%s", name, llvm_linkage(name), qualifier, value_type, value, align)
 }
 
 @(private)

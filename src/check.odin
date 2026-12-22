@@ -102,8 +102,9 @@ Body_Context :: struct {
 	loop_header:       bool,
 	// An `or_else` exit in the innermost loop's body has broken out of it.
 	loop_broken:       bool,
-	// One flag slot per syntactic `defer` in the procedure being checked.
-	defer_slots:       int,
+	// How many conditionally live locals the procedure being checked has so far,
+	// each with a flag (`Symbol.cleanup_slot`).
+	drop_flag_count:   int,
 	// The innermost `parallel` block of this procedure being checked, which a
 	// `spawn` joins (design.md "Spawn statements").
 	parallel_block:    ^Stmt_Parallel,
@@ -2042,7 +2043,7 @@ check_proc_body :: proc(k: ^Checker, literal: ^Expr_Proc) {
 		append(&k.c.checked_bodies, Checked_Body{literal = literal, clean = k.c.error_count == errors_before})
 		k.c.checked_body_symbols[literal.symbol] = true
 	}
-	literal.defer_count = k.defer_slots
+	literal.drop_flag_count = k.drop_flag_count
 	if symbol.result != INVALID_TYPE && flow.can_fall_through {
 		errorf(k.c, literal.span, "L0365", "this procedure can end without returning a value")
 	}

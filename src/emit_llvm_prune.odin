@@ -41,7 +41,7 @@ prune_unreachable :: proc(module: string) -> string {
 			continue
 		}
 		// `define <linkage> <type> @<name>(`, or `@<name> = <linkage> `.
-		name, after, _ := next_global_name(line, 0)
+		name, after := next_global_name(line, 0)
 		linkage := function ? line[len("define "):] : strings.trim_prefix(line[after:], " = ")
 		at += len(line)
 		// A function whose first line opens its body ends at the `}` that opens
@@ -67,7 +67,7 @@ prune_unreachable :: proc(module: string) -> string {
 		reached := definitions[pop(&work)]
 		text := module[reached.lo:reached.hi]
 		for at := 0; at < len(text); {
-			name, after, _ := next_global_name(text, at)
+			name, after := next_global_name(text, at)
 			at = after
 			if index, defined := by_name[name]; defined && !definitions[index].reached {
 				definitions[index].reached = true
@@ -100,10 +100,10 @@ line_at :: proc(text: string, at: int) -> string {
 
 // The first `@name` of `text` at or after `from`, as LLVM reads it, which is
 // without the quotes a name may be written in, and where the text after it
-// begins. A quoted string is skipped: its bytes name nothing, and one ending in
+// begins; "" when there is none. A quoted string is skipped: its bytes name nothing, and one ending in
 // `@` would otherwise read as the start of a quoted name.
 @(private = "file")
-next_global_name :: proc(text: string, from: int) -> (name: string, after: int, found: bool) {
+next_global_name :: proc(text: string, from: int) -> (name: string, after: int) {
 	for at := from; at < len(text); at += 1 {
 		switch text[at] {
 		case '"':
@@ -112,16 +112,16 @@ next_global_name :: proc(text: string, from: int) -> (name: string, after: int, 
 			lo := at + 1
 			if lo < len(text) && text[lo] == '"' {
 				hi := closing_quote(text, lo)
-				return text[lo + 1:hi], min(hi + 1, len(text)), true
+				return text[lo + 1:hi], min(hi + 1, len(text))
 			}
 			hi := lo
 			for hi < len(text) && unquoted_name_byte(text[hi]) {
 				hi += 1
 			}
-			return text[lo:hi], hi, true
+			return text[lo:hi], hi
 		}
 	}
-	return "", len(text), false
+	return "", len(text)
 }
 
 // The quote that closes the one at `open`. LLVM writes a quote inside a string

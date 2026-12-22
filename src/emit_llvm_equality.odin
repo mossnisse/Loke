@@ -39,8 +39,8 @@ emit_compare :: proc(e: ^Emitter, op: Token_Kind, type: Type_Id, lhs, rhs: strin
 	// Text is ordered byte-wise; one runtime call answers the four orderings.
 	if type_is_utf8_text(e.c, type) {
 		storage := llvm_type(e, type_underlying(e.c, type))
-		left_data, left_len := string_parts(e, storage, lhs)
-		right_data, right_len := string_parts(e, storage, rhs)
+		left_data, left_len := ptr_len_parts(e, storage, lhs)
+		right_data, right_len := ptr_len_parts(e, storage, rhs)
 		if op == .Eq_Eq || op == .Not_Eq {
 			equal := emit_text_equal(e, left_data, left_len, right_data, right_len)
 			return op == .Eq_Eq ? equal : not_i1(e, equal)
@@ -374,7 +374,7 @@ emit_hash_value :: proc(e: ^Emitter, type: Type_Id, value, seed: string) -> stri
 	// partner of the byte-wise `==` they already have.
 	if type_is_utf8_text(e.c, under) {
 		storage := llvm_type(e, under)
-		data, length := string_parts(e, storage, value)
+		data, length := ptr_len_parts(e, storage, value)
 		return emit_value(e, "call i64 @loke_rt_v1_hash_bytes(ptr %s, i64 %s, i64 %s)", data, length, seed)
 	}
 	return emit_hash_scalar(e, under, value, seed)

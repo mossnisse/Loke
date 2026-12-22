@@ -163,8 +163,7 @@ emit_format_literal :: proc(e: ^Emitter, text: string) {
 
 @(private = "file")
 emit_format_literal_to :: proc(e: ^Emitter, writer, text: string) {
-	global := text_literal_global(e, text)
-	fmt.sbprintfln(&e.b, "  call void %s(ptr %s, ptr %s, i64 %d)", generated_name(e, SINK_WRITE_BYTES), writer, global, len(text))
+	write_bytes_call(e, writer, text_literal_global(e, text), fmt.aprintf("%d", len(text)))
 }
 
 @(private = "file")
@@ -372,7 +371,7 @@ emit_format_union :: proc(e: ^Emitter, under: Type_Id, address: string) {
 	for variant, index in info.variants {
 		place_label(e, hits[index])
 		printed := variant != TYPE_VOID && variant != e.c.unit_type
-		payload := printed ? value_address(e, variant, emit_union_payload(e, variant, address)) : ""
+		payload := printed ? value_address(e, variant, load_place(e, variant, address)) : ""
 		name := identifier_text(e.c, info.variant_names[index])
 		emit_format_literal(e, printed ? fmt.aprintf(".%s(", name) : fmt.aprintf(".%s", name))
 		if printed {
