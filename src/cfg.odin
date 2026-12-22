@@ -1723,8 +1723,15 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 		!expression_is_borrowed_place(s.subject)
 	held := len(graph.held)
 	defer resize(&graph.held, held)
-	subject: []int
-	if graph.mode == .Lifecycle && s.kind != .Value && !consumes {
+	subject, tested: []int
+	if graph.mode != .Lifecycle && s.kind == .Value {
+		// Each test reads the subject once its value is evaluated.
+		values_write := false
+		for c in s.cases {
+			values_write ||= prov_indices_may_write(graph.k.c, c.values)
+		}
+		tested = prov_walk_operand(graph, s.subject, values_write)
+	} else if graph.mode == .Lifecycle && s.kind != .Value && !consumes {
 		append(&graph.held, ..walk_flow_reads(graph, s.subject))
 	} else {
 		subject = walk_flow_expr(graph, s.subject)
@@ -1747,6 +1754,7 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 				walk_flow_expr(graph, value)
 				if graph.mode != .Lifecycle && s.subject != nil {
 					prov_equality_effects(graph, expr_base(s.subject).type, expr_span(value))
+					prov_release_hold(graph, tested, expr_span(value))
 				}
 				link(graph, graph.current, bodies[index])
 				next := new_flow_block(graph)
@@ -1910,18 +1918,21 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 		if v.right_first {
 			first, second = second, first
 		}
-		walk_flow_expr(graph, first)
 		if v.op == .And_And || v.op == .Or_Or {
+			walk_flow_expr(graph, first)
 			merge := fork_flow_branch(graph)
 			walk_flow_expr(graph, second)
 			link(graph, graph.current, merge)
 			graph.current = merge
-		} else {
+		} else if prov {
+			hold := prov_walk_operand(graph, first, prov_expr_may_write(graph.k.c, second))
 			walk_flow_expr(graph, second)
-			if prov {
-				prov_operator_effects(graph, v)
-				prov_note_fresh_owner(graph, v)
-			}
+			prov_operator_effects(graph, v)
+			prov_note_fresh_owner(graph, v)
+			prov_release_hold(graph, hold, v.span)
+		} else {
+			walk_flow_expr(graph, first)
+			walk_flow_expr(graph, second)
 		}
 
 	case ^Expr_Unary:

@@ -92,6 +92,9 @@ emit_stmt :: proc(e: ^Emitter, stmt: Stmt) {
 		// This path owes what it leaves inside the loop. The statement holding the
 		// loop owes the rest, since the loop's exit still falls through to its end.
 		drain_temporaries(e, e.loop.frames, e.loop.held)
+		#reverse for saved in e.stack_saves[e.loop.frames:] {
+			restore_stack(e, saved)
+		}
 		run_cleanups(e, e.loop.cleanup_depth)
 		branch(e, s.kind == .Break ? e.loop.break_label : e.loop.continue_label)
 

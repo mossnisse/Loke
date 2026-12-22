@@ -1,0 +1,48 @@
+L0511
+@24:24
+this write of `s` is not compatible with the read-only borrow of it that is still in use
+L0511
+@25:30
+this write of `s` is not compatible with the read-only borrow of it that is still in use
+L0511
+@26:31
+this write of `s` is not compatible with the read-only borrow of it that is still in use
+L0512
+@27:14
+`label` cannot be modified by `relabel` here: a read-only borrow of it is still in use
+L0511
+@28:25
+this write of `xs` is not compatible with the read-only borrow of it that is still in use
+L0511
+@30:33
+this write of `s` is not compatible with the read-only string view of it that is still in use
+L0512
+@31:15
+`s` cannot be moved here: a read-only borrow of it is still in use
+L0641
+@35:30
+`p` cannot be used here: a read-only reborrow of it is still in use
+L0511
+@39:25
+this write of `s` is not compatible with the read-only borrow of it that is still in use
+L0511
+@40:24
+this write of `s` is not compatible with the read-only borrow of it that is still in use
+L0511
+@41:30
+this write of `s` is not compatible with the read-only string view of it that is still in use
+L0511
+@42:24
+this write of `n` is not compatible with the read-only borrow of it that is still in use
+L0511
+@43:26
+this write of `r` is not compatible with the read-only borrow of it that is still in use
+L0511
+@45:30
+this write of `s` is not compatible with the read-only string view of it that is still in use
+L0511
+@46:26
+this write of `s` is not compatible with the read-only borrow of it that is still in use
+L0511
+@51:26
+this write of `s` is not compatible with the read-only borrow of it that is still in use

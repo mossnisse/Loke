@@ -1265,13 +1265,13 @@ eval_slice :: proc(ev: ^Evaluator, v: ^Expr_Slice) -> (out: Eval_Value, success:
 	place: ^Eval_Value
 	base := expr_base(v.operand)
 	#partial switch underlying_kind(ev.k.c, base.type) {
-	case .Array, .Dynamic_Array:
+	case .Array, .Dynamic_Array, .String:
 		if eval_borrows_storage(ev, v.operand) {
 			place = eval_place(ev, v.operand) or_return
 			break
 		}
 		fallthrough
-	case .Slice, .String, .String_View:
+	case .Slice, .String_View:
 		value := eval_expr(ev, v.operand) or_return
 		operand = value
 	case:
@@ -1289,7 +1289,7 @@ eval_slice :: proc(ev: ^Evaluator, v: ^Expr_Slice) -> (out: Eval_Value, success:
 		}
 	}
 	// design.md "Evaluation order": a place is read once its bounds are
-	// evaluated, as a dynamic array one of them grew.
+	// evaluated, as a dynamic array one of them grew or a string one replaced.
 	if place != nil {
 		operand = place^
 	}

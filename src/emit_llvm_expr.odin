@@ -466,7 +466,7 @@ emit_binary :: proc(e: ^Emitter, v: ^Expr_Binary, as_type: Type_Id) -> string {
 		rhs := emit_borrowed_operand(e, v.rhs)
 		return emit_compare(e, v.op, operand_type, lhs, rhs)
 	}
-	if is_builtin_text_concat(e, v) {
+	if is_builtin_text_concat(e.c, v) {
 		return emit_text_concat(e, v)
 	}
 	lhs := emit_expr(e, v.lhs)
@@ -495,17 +495,12 @@ emit_text_concat :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
 collect_concat_operands :: proc(e: ^Emitter, v: ^Expr_Binary, operands: ^[dynamic]Expr) {
 	for operand in ([2]Expr{v.lhs, v.rhs}) {
 		inner, is_binary := operand.(^Expr_Binary)
-		if is_binary && is_builtin_text_concat(e, inner) && !base_is_const(expr_base(operand)) {
+		if is_binary && is_builtin_text_concat(e.c, inner) && !base_is_const(expr_base(operand)) {
 			collect_concat_operands(e, inner, operands)
 		} else {
 			append(operands, operand)
 		}
 	}
-}
-
-@(private = "file")
-is_builtin_text_concat :: proc(e: ^Emitter, v: ^Expr_Binary) -> bool {
-	return v.op == .Plus && v.resolution.kind != .User_Operator && type_is_utf8_text(e.c, expr_base(v.lhs).type)
 }
 
 // Two evaluated operands of one text `type`, as a delegated `+` has them.

@@ -1,0 +1,57 @@
+package main;
+
+// design.md "Evaluation order": a built-in operation that reads an operand's
+// text or storage reads it once its last operand is evaluated, so the operand
+// stays borrowed until then: a later one that replaced it would free what the
+// operation is about to read.
+
+Name :: distinct string;
+Record :: struct { text: string, n: int }
+Viewing :: struct { text: string_view, n: int }
+
+label: string = "label";
+
+replace :: proc(s: inout string) -> string { s = "new"; return "old"; }
+relabel :: proc() -> string { label = "new"; return "old"; }
+rename :: proc(n: inout Name) -> Name { n = Name("new"); return Name("old"); }
+rerecord :: proc(r: inout Record) -> Record { r = {"new", 2}; return {"old", 1}; }
+review :: proc(s: inout string) -> Viewing { s = "new"; return {"old", 1}; }
+push :: proc(xs: inout [dynamic]string) -> string { xs.append("new"); return "old"; }
+index :: proc(s: inout string) -> int { s = "new"; return 0; }
+take :: proc(s: move string) -> string { return s; }
+
+concatenated :: proc(s: move string, xs: move [dynamic]string) {
+	_ = s + replace(inout s);
+	_ = s + "-" + replace(inout s);
+	_ = "x" + (s + replace(inout s));
+	_ = label + relabel();
+	_ = xs[0] + push(inout xs);
+	view: string_view = s;
+	_ = "x" + view + replace(inout s);
+	_ = s + take(move(s));
+}
+
+through :: proc(p: ^mut Record) {
+	_ = p^.text + replace(inout p^.text);
+}
+
+compared :: proc(s: move string, n: move Name, r: move Record, ms: [1]map[string]int) {
+	_ = s == replace(inout s);
+	_ = s < replace(inout s);
+	_ = s[0:1] == replace(inout s);
+	_ = n == rename(inout n);
+	_ = r == rerecord(inout r);
+	viewing := Viewing{s, 1};
+	_ = viewing == review(inout s);
+	_ = s in ms[index(inout s)];
+}
+
+tested :: proc(s: move string) {
+	switch (s) {
+	case "a", replace(inout s):
+	case "b":
+	default:
+	}
+}
+
+main :: proc() {}

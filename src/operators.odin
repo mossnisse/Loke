@@ -1275,6 +1275,44 @@ comparison_runs_own_equality :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	return own_equalities_walk(c, type, nil, &seen, true)
 }
 
+// Whether comparing `type` values may read what a view in them borrows: text
+// through a `string_view`, or anything through an inherent `==`. A pointer
+// compares by its address.
+comparison_reads_view :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	seen: Type_Walk
+	defer delete(seen)
+	walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk) -> bool {
+		if type_own_equality(c, type) != INVALID_SYMBOL {
+			return true
+		}
+		under := type_underlying(c, type)
+		info := type_of(c, under)
+		if info == nil || !type_walk_enter(seen, under, info) {
+			return false
+		}
+		#partial switch info.kind {
+		case .String_View:
+			return true
+		case .Array:
+			return walk(c, info.element, seen)
+		case .Struct:
+			for field in info.fields {
+				if symbol := symbol_of(c, field); symbol != nil && walk(c, symbol.type, seen) {
+					return true
+				}
+			}
+		case .Union:
+			for variant in info.variants {
+				if walk(c, variant, seen) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(c, type, &seen)
+}
+
 // Whether `type` is a map whose lookups may run an inherent `==`. Such a map may
 // find two different constant keys equal, so they name no two entries (design.md
 // "Minimum provenance precision").

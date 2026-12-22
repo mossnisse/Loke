@@ -283,18 +283,28 @@ pop_temporaries :: proc(e: ^Emitter) {
 	mark := pop(&e.large_marks)
 	append(&e.large_free, ..e.large_taken[mark:])
 	resize(&e.large_taken, mark)
-	// Runtime-sized storage, such as a variadic pack's, ends here too, so a loop
-	// does not keep every iteration's. The slot is null on paths that took none.
-	if saved := pop(&e.stack_saves); saved != "" && !e.terminated {
-		pointer := load(e, "ptr", saved)
-		taken := not_null(e, pointer)
-		restore, done := new_label(e, "stack.restore"), new_label(e, "stack.done")
-		branch_if(e, taken, restore, done)
-		place_label(e, restore)
-		fmt.sbprintfln(&e.b, "  call void @llvm.stackrestore.p0(ptr %s)", pointer)
-		store_scalar(e, "ptr", "null", saved)
-		place_label(e, done)
+	if saved := pop(&e.stack_saves); !e.terminated {
+		restore_stack(e, saved)
 	}
+}
+
+// Ends the runtime-sized storage, such as a variadic pack's, of a full
+// expression whose stack pointer is in the slot `saved`, "" when it takes none,
+// so a loop does not keep every iteration's. The slot is null on paths that took
+// none.
+@(private)
+restore_stack :: proc(e: ^Emitter, saved: string) {
+	if saved == "" {
+		return
+	}
+	pointer := load(e, "ptr", saved)
+	taken := not_null(e, pointer)
+	restore, done := new_label(e, "stack.restore"), new_label(e, "stack.done")
+	branch_if(e, taken, restore, done)
+	place_label(e, restore)
+	fmt.sbprintfln(&e.b, "  call void @llvm.stackrestore.p0(ptr %s)", pointer)
+	store_scalar(e, "ptr", "null", saved)
+	place_label(e, done)
 }
 
 // Where one operand's temporaries start within the open full expression
@@ -374,7 +384,8 @@ note_lent_arguments :: proc(e: ^Emitter, callee_type: ^Type_Info, bound: []Expr)
 }
 
 // Saves the stack pointer for the open full expression before a runtime-sized
-// alloca, unless a path through it already has; `pop_temporaries` restores it.
+// alloca, unless a path through it already has; `pop_temporaries` restores it, as
+// does a `break` or `continue` that leaves the expression.
 @(private)
 save_stack_for_expression :: proc(e: ^Emitter) {
 	if len(e.stack_saves) == 0 {

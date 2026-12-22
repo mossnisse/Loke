@@ -796,8 +796,15 @@ Keep these contracts:
   destination's root again after the right operand
   (`walk_flow_assign_lifecycle`).
   The emitter and the evaluator read a dynamic array's storage and length after
-  its index (`emit_dynamic_element_address`, `eval_place`), so an operand that
-  is not in owned storage needs no hold.
+  its index (`emit_dynamic_element_address`, `eval_place`), and a sliced string's
+  after its bounds, so an operand that is not in owned storage needs no hold.
+- **A built-in operation's operand is borrowed until the operation runs.** The
+  emitter keeps a string's data pointer and length, not a copy, while it
+  evaluates the operands after it. `prov_walk_operand` borrows such an operand's
+  place, and captures the loans of the views a comparison or concatenation reads
+  (`comparison_reads_view`), when a later operand may run a program's code. It
+  follows a chain of text `+` as `emit_text_concat` does, since that evaluates
+  every operand before it reads one.
 - **A printed view through a mutable call result holds its loan for invalidation
   only.** A slot marked `Prov_Slot.read_only_hold` conflicts with no read of what its
   loans lend, as a read does not move what is viewed, and with any write or further

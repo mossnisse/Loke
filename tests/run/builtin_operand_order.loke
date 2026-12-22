@@ -1,0 +1,49 @@
+package main;
+import "core:fmt";
+
+// design.md "Evaluation order": a slice expression reads the string it slices
+// once its bounds are evaluated, as it reads a dynamic array, at compile time
+// too. A built-in operation borrows its operands until it runs, which a later
+// operand that reads them, or writes something else, does not conflict with.
+
+Pair :: struct { first, second: string }
+
+replace :: proc(s: inout string) -> int { s = "wxyz"; return 3; }
+sliced :: proc() -> string {
+	s: string = "abcd";
+	view := s[0:replace(inout s)];
+	return "" + view;
+}
+SLICED :: sliced() == "wxy";
+
+grow :: proc(s: inout string) -> int {
+	for (s.len() < 40) { s = s + "0123456789"; }
+	return s.len();
+}
+last :: proc(s: string_view) -> string { return "" + s[s.len() - 1:]; }
+other :: proc(s: inout string) -> string { s = "changed"; return "!"; }
+retarget :: proc(v: inout string_view) -> int { v = "q"; return 1; }
+through :: proc(p: ^mut Pair) -> string { return p^.first[:replace(inout p^.first)] + p^.second; }
+
+main :: proc() {
+	fmt.println(SLICED, sliced());
+
+	s: string = "start";
+	fmt.println(s[5:grow(inout s)]);
+	fmt.println(s + last(s), s == last(s), s + "-" + s.clone());
+
+	pair := Pair{"one", "two"};
+	fmt.println(pair.first + other(inout pair.second), pair.second);
+	fmt.println(through(&mut pair));
+
+	view: string_view = "zz";
+	fmt.println(view[0:retarget(inout view)], view);
+
+	switch (s) {
+	case last(s): fmt.println("last");
+	case s.clone():
+		s = "written in a case";
+		fmt.println(s);
+	default: fmt.println("neither");
+	}
+}

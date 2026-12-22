@@ -598,14 +598,6 @@ emit_base_address :: proc(e: ^Emitter, operand: Expr) -> (Type_Id, string) {
 	return type, emit_address(e, operand, lending = true)
 }
 
-// `lo` and `hi`, evaluated (`emit_slice_bound_values`) and checked against
-// `length` (`check_slice_bounds`).
-@(private = "file")
-emit_slice_bounds :: proc(e: ^Emitter, v: ^Expr_Slice, length, message: string) -> (low, high: string) {
-	low, high = emit_slice_bound_values(e, v)
-	return check_slice_bounds(e, low, high, length, message)
-}
-
 // `lo` and `hi`, each evaluated once in order: "0" without a `lo`, and ""
 // without a `hi`.
 @(private = "file")
@@ -678,8 +670,20 @@ emit_builtin_slice :: proc(e: ^Emitter, v: ^Expr_Slice, as_type: Type_Id) -> str
 // point is rejected along with an out-of-range one.
 @(private = "file")
 emit_text_subrange :: proc(e: ^Emitter, v: ^Expr_Slice) -> string {
-	data, length := emit_text_parts(e, v.operand)
-	low, high := emit_slice_bounds(e, v, length, "string slice bounds out of range")
+	data, length, low, high: string
+	operand := expr_base(v.operand)
+	if underlying_kind(e.c, operand.type) == .String && expression_is_borrowed_place(v.operand) && !base_is_const(operand) {
+		// design.md "Evaluation order": the bounds come before the string's storage
+		// and length are read, as for a dynamic array.
+		header := emit_address(e, v.operand, lending = true)
+		low, high = emit_slice_bound_values(e, v)
+		storage := llvm_type(e, operand.type)
+		data, length = string_parts(e, storage, load(e, storage, header))
+	} else {
+		data, length = emit_text_parts(e, v.operand)
+		low, high = emit_slice_bound_values(e, v)
+	}
+	low, high = check_slice_bounds(e, low, high, length, "string slice bounds out of range")
 	if v.lo != nil {
 		emit_code_point_bound_check(e, data, low, length)
 	}
@@ -718,7 +722,8 @@ emit_c_pointer_slice :: proc(e: ^Emitter, v: ^Expr_Slice, as_type: Type_Id) -> s
 		}
 		return gep_at(e, element, data, low)
 	}
-	low, high := emit_slice_bounds(e, v, "", "slice bounds out of range")
+	low, high := emit_slice_bound_values(e, v)
+	low, high = check_slice_bounds(e, low, high, "", "slice bounds out of range")
 	return emit_subrange(e, llvm_type(e, as_type), element, data, low, high)
 }
 

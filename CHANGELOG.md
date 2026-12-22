@@ -11,6 +11,14 @@ checklist.
 
 ### Breaking changes
 
+- A built-in operation borrows its operands until it runs
+  ([Evaluation order](docs/design.md#evaluation-order)). With
+  `replace :: proc(s: inout string) -> string`, `s + replace(inout s)` read `s` after `replace`
+  had freed its text. So did a chain such as `s + "-" + replace(inout s)`, a comparison, `in` on
+  a map, a `switch` whose case value replaces its subject, and each of them on a `string_view`
+  of `s`. Each is `L0511`, `L0512` where the string is file-scope or moved, or `L0641` through a
+  pointer, as the same operands passed to a procedure are. Upgrade by evaluating the later
+  operand into a local first.
 - A carrier a procedure copies out of storage an argument reaches is a reborrow of the carrier
   stored there, as the same copy written at the call is
   ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With
@@ -385,6 +393,12 @@ checklist.
 
 ### Fixed
 
+- `s[lo:hi]` reads the string `s` once its bounds are evaluated, as it reads a dynamic array
+  ([Evaluation order](docs/design.md#evaluation-order)). A bound that replaced `s` left the slice
+  over the text it freed.
+- A `break` or `continue` out of an expression that had built a pack with a spread, as
+  `total(1, ..values) + (found or_else continue)`, gives the pack's stack back. A loop that left
+  so on each iteration ran out of stack.
 - A callee may keep a copy of a value a `..^T` pack lent from a temporary when the value borrows
   nothing that ends ([Variadic parameters](docs/design.md#variadic-parameters)): with
   `@(escape=stored) names: ..^string_view` storing `name^`, `shelve(inout shelf, "b")` made the

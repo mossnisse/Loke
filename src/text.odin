@@ -14,6 +14,12 @@ type_is_utf8_text :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	return false
 }
 
+// Whether `v` is the built-in `+` on text. A chain of them is one operation, which
+// reads its operands once all of them are evaluated (`emit_text_concat`).
+is_builtin_text_concat :: proc(c: ^Compiler, v: ^Expr_Binary) -> bool {
+	return v.op == .Plus && v.resolution.kind != .User_Operator && type_is_utf8_text(c, expr_base(v.lhs).type)
+}
+
 // Nominal: a `distinct` text type inherits none of these operations (design.md
 // "Distinct types").
 @(private = "file")

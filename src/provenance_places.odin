@@ -574,6 +574,41 @@ prov_release_hold :: proc(graph: ^Flow_Graph, hold: []int, span: Span) {
 	}
 }
 
+// design.md "Evaluation order": a built-in operation that reads what an operand
+// names, as text `+`, a comparison, a map's `in`, and a `switch` test do, reads
+// it once its last operand is evaluated. Walks `operand` and returns what it
+// borrows until then, which `prov_release_hold` ends: none unless an operand
+// after it runs a program's code (`later_writes`), since nothing else writes.
+@(private)
+prov_walk_operand :: proc(graph: ^Flow_Graph, operand: Expr, later_writes: bool) -> []int {
+	c := graph.k.c
+	if !later_writes || operand == nil || is_const_expr(operand) {
+		walk_flow_expr(graph, operand)
+		return nil
+	}
+	// `a + b + c` is one operation, so `a` is borrowed while `c` is evaluated.
+	if concat, is_binary := operand.(^Expr_Binary); is_binary && is_builtin_text_concat(c, concat) {
+		first := prov_walk_operand(graph, concat.lhs, true)
+		return prov_join(graph, first, prov_walk_operand(graph, concat.rhs, true))
+	}
+	type, span, repr := prov_type(graph, operand), expr_span(operand), prov_repr(graph, operand)
+	converted := repr.view_from != INVALID_TYPE || repr.erased_from != INVALID_TYPE
+	reads_views := converted || comparison_reads_view(c, type)
+	if converted || !type_is_managed(c, type) || !expression_is_borrowed_place(operand) {
+		loans := walk_flow_expr(graph, operand)
+		return reads_views ? prov_capture(graph, loans, span, mutable = false) : nil
+	}
+	// A managed value is read where it is, so its place is borrowed, as an argument
+	// a view parameter takes is, along with what any view in it borrows.
+	hold := prov_borrow_place(graph, operand, false, span, "borrow")
+	if reads_views {
+		_, _, named := prov_place_of(graph, operand)
+		held := named ? prov_reread_carrier(graph, operand, reads_only = true) : prov_reread_through(graph, operand, reads_only = true)
+		hold = prov_join(graph, hold, prov_capture(graph, held, span, mutable = false))
+	}
+	return hold
+}
+
 // Whether `e` is a destination whose subscripts were walked when it was
 // prepared (`Flow_Graph.prepared`).
 @(private = "file")

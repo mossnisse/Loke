@@ -5980,13 +5980,19 @@ conditional expressions, expression evaluation is deterministic:
   of these are evaluated, so the later ones may read its place.
 - A binary expression evaluates its left operand and then its right operand. An
   operator overload receives those already evaluated values and does not change
-  their order.
+  their order. A built-in operation reads the storage or text its operands name
+  once the last is evaluated: `+` on text, where a chain `a + b + c` is one
+  operation, a comparison, `in` on a map, and each test of a `switch` against
+  its subject. An operand stays [borrowed](#capabilities-and-the-one-rule) until
+  then, as an argument a `string_view` parameter takes is, so
+  `s + replace(inout s)` is an error. Bind the later operand to a local first.
 - An index expression evaluates its operand, then its index, and then finds the
   element: the bounds check, a map's lookup, and the read of a dynamic array's
   storage and length come after the index. An index that grows the dynamic
   array it indexes therefore indexes the array as grown, so
   `xs[add(inout xs)] = 1` writes the element `add` appended. A slice expression
-  evaluates its operand and then its bounds in the same way. An operand that
+  evaluates its operand and then its bounds in the same way, and reads a `string`
+  it slices after them as it does a dynamic array. An operand that
   lies in storage a dynamic array, a map, or a box owns, as `rows[0].cells` does,
   was found in that storage before the index is evaluated, so it is
   [reserved](#weakening-and-reborrows) until the index or bounds are: they may
