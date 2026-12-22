@@ -1560,3 +1560,56 @@ main :: proc() {
 		expect_session_diagnostics(t, &s.compiler, &fresh.compiler)
 	}
 }
+
+// Every pass that settles an interface can be abandoned between bodies, and the
+// program stays checked: its own facts are there whenever `poll` asks, and the
+// interface is still written as a check that was never interrupted writes it.
+@(test)
+an_abandoned_interface_leaves_the_program_checked :: proc(t: ^testing.T) {
+	root := session_fixture(t, "abandoned-interface")
+	if root == "" { return }
+	defer remove_tree(root)
+	path := join_path({root, "main.loke"}, context.temp_allocator)
+	// `main` is missing, which only an executable needs.
+	if !write_session_source(t, path, `package main;
+count := 0;
+@(public) bump :: proc() { when (LOKE_ENDIAN == .Little) { count += 1; } }
+@(public) twice :: proc() { bump(); bump(); }
+@(public) reset :: proc() { count = 0; }
+`) { return }
+	written :: proc(s: ^Compilation_Session, path: string) -> string {
+		context.allocator = context.temp_allocator
+		text, ok := interface_of_source(&s.compiler, path)
+		return ok ? text : ""
+	}
+	fresh: Compilation_Session
+	defer destroy_session(&fresh)
+	testing.expect(t, init_session(&fresh, session_test_config()))
+	testing.expect(t, check_session(&fresh, path, documentation = true))
+	expected := written(&fresh, path)
+	testing.expect_value(t, strings.count(expected, "writes package state"), 1)
+
+	s: Compilation_Session
+	defer destroy_session(&s)
+	testing.expect(t, init_session(&s, session_test_config()))
+	testing.expect(t, !check_session(&s, path) && s.documentable)
+	Polls :: struct { c: ^Compiler, bump: Symbol_Id, count, stop, wrong: int }
+	poll :: proc(data: rawptr) -> bool {
+		polls := (^Polls)(data)
+		polls.count += 1
+		if len(inferred_facts(polls.c, polls.bump)) != 1 { polls.wrong += 1 }
+		return polls.count == polls.stop
+	}
+	bump := lookup_symbol(package_of(&s.compiler, s.compiler.root_package).scope, intern_identifier(&s.compiler, "bump"))
+	reported := len(s.compiler.diagnostics)
+	finished := false
+	for stop := 1; !finished; stop += 1 {
+		polls := Polls{c = &s.compiler, bump = bump, stop = stop}
+		finished = settle_interface(&s, poll, &polls)
+		testing.expect_value(t, polls.wrong, 0)
+		testing.expect(t, finished == (polls.count < stop) && interface_owed(&s) == !finished)
+		testing.expect(t, len(inferred_facts(&s.compiler, bump)) == 1 && len(s.compiler.diagnostics) == reported)
+		testing.expect(t, stop > 1 || !finished, "nothing asked for messages")
+	}
+	testing.expect_value(t, written(&s, path), expected)
+}

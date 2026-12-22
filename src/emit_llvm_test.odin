@@ -40,7 +40,7 @@ emitted_module :: proc(t: ^testing.T, source: string, debug_info := false, panic
 	p: Checked
 	check_for_emission(&p, source)
 	defer destroy_checked(&p)
-	check_exports(&p.c, defines_entry = true)
+	reject_entry_export(&p.c, check_exports(&p.c))
 	if !testing.expect(t, p.c.error_count == 0, loc = loc) { report(&p.c); return }
 	p.c.debug_info, p.c.panic_unwind = debug_info, panic_unwind
 	finalize_semantics(&p.c)
@@ -164,7 +164,7 @@ main :: proc() {
 `)
 	defer destroy_checked(&p)
 	c := &p.c
-	check_exports(c, defines_entry = true)
+	reject_entry_export(c, check_exports(c))
 	if !testing.expect(t, c.error_count == 0) { report(c); return }
 	c.debug_info = true
 	finalize_semantics(c)
@@ -1367,7 +1367,7 @@ main :: proc() { c := Circle{3}; assert(through_view((dyn Drawable)(&c)) == 3); 
 `)
 	defer destroy_checked(&p)
 	c := &p.c
-	check_exports(c, defines_entry = true)
+	reject_entry_export(c, check_exports(c))
 	if !testing.expect(t, c.error_count == 0) { report(c); return }
 	c.debug_info = true
 	finalize_semantics(c)

@@ -2026,6 +2026,135 @@ a_request_for_another_program_abandons_the_analysis :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(publications(take(&h))), 1)
 }
 
+// A program whose interface says less than its check for this target, as every
+// target's `when` branch is left out (compiler-guide.md "Inferred lines").
+@(private = "file")
+SELECTING :: "package main;\ncount := 0;\n@(public) bump :: proc() { when (LOKE_ENDIAN == .Little) { count += 1; } }\n@(public) reset :: proc() { count = 0; }\nmain :: proc() { bump(); reset(); }\n"
+
+// Settling the interface takes as long as an analysis, so requests are answered
+// meanwhile, from the check and not from what is half settled.
+@(test)
+requests_are_answered_while_documentation_is_made :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "documentation-staged") { finish(&h); return }
+	defer finish(&h)
+	write_file(&h, "main.loke", SELECTING)
+	open(&h, "main.loke", SELECTING)
+	settle(&h)
+	take(&h)
+	before := hover_value(ask(&h, "textDocument/hover", "main.loke", position_of(t, SELECTING, "bump")))
+	testing.expect(t, strings.contains(before, "writes package state"))
+
+	@(static) harness: ^Harness
+	@(static) polls: i64
+	harness, polls = &h, 0
+	h.s.poll = proc(s: ^Server) -> bool {
+		polls += 1
+		request(harness, fmt.tprintf("%d", 1000 + polls), "textDocument/hover", fmt.tprintf(
+			`{{"textDocument":{{"uri":%s}},"position":{{"line":2,"character":11}}}}`, quoted(uri_of(harness, "main.loke")),
+		))
+		return true
+	}
+	request_documentation(&h, 90, "main.loke")
+	testing.expect(t, run_pending_work(&h.s))
+	h.s.poll = nil
+	hovers := take(&h)
+	testing.expect(t, polls > 1 && i64(len(hovers)) == polls, "a request waited for the documentation")
+	for message in hovers { testing.expect_value(t, hover_value(message), before) }
+	settle(&h)
+	page, _ := member_string(reply_to(&h, take(&h), 90), "result")
+	testing.expect_value(t, page, fresh_documentation(&h, "main.loke", "main.loke", {}))
+	testing.expect_value(t, strings.count(page, "writes package state"), 1)
+	testing.expect_value(t, hover_value(ask(&h, "textDocument/hover", "main.loke", position_of(t, SELECTING, "bump"))), before)
+}
+
+// A cancelled documentation request stops its work, an edit answers it, and one
+// that another program's request interrupts is taken up again; none of them has
+// the checked program analyzed anew.
+@(test)
+documentation_gives_way_and_resumes :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "documentation-abandoned") { finish(&h); return }
+	defer finish(&h)
+	OTHER :: "package main;\nmain :: proc() {}\n"
+	write_file(&h, "one/main.loke", SELECTING)
+	write_file(&h, "two/main.loke", OTHER)
+	open(&h, "one/main.loke", SELECTING)
+	settle(&h)
+	take(&h)
+	root := only_root(&h)
+	if root == nil { return }
+	@(static) harness: ^Harness
+	harness = &h
+
+	h.s.poll = proc(s: ^Server) -> bool {
+		s.poll = nil
+		notify(harness, "$/cancelRequest", `{"id":90}`)
+		return true
+	}
+	request_documentation(&h, 90, "one/main.loke")
+	testing.expect(t, run_pending_work(&h.s))
+	testing.expect_value(t, error_code(reply_to(&h, take(&h), 90)), REQUEST_CANCELLED)
+	testing.expect(t, !root.dirty && !root.unanalyzed && lokec.interface_owed(&root.session), "the cancelled request was carried out")
+
+	h.s.poll = proc(s: ^Server) -> bool {
+		s.poll = nil
+		open(harness, "two/main.loke", OTHER)
+		request(harness, "91", "textDocument/documentSymbol", fmt.tprintf(`{{"textDocument":{{"uri":%s}}}}`, quoted(uri_of(harness, "two/main.loke"))))
+		return true
+	}
+	request_documentation(&h, 90, "one/main.loke")
+	testing.expect(t, run_pending_work(&h.s))
+	testing.expect(t, len(take(&h)) == 0 && !root.dirty)
+	testing.expect(t, run_pending_work(&h.s) && run_pending_work(&h.s))
+	testing.expect(t, !is_null_result(reply_to(&h, take(&h), 91)), "the request waited for the documentation")
+	settle(&h)
+	page, _ := member_string(reply_to(&h, take(&h), 90), "result")
+	testing.expect_value(t, page, fresh_documentation(&h, "one", "one/main.loke", {}))
+
+	change(&h, "one/main.loke", SELECTING + "// One.\n", 2)
+	settle(&h)
+	take(&h)
+	h.s.poll = proc(s: ^Server) -> bool {
+		s.poll = nil
+		change(harness, "one/main.loke", SELECTING, 3)
+		return true
+	}
+	request_documentation(&h, 90, "one/main.loke")
+	testing.expect(t, run_pending_work(&h.s) && root.dirty)
+	settle(&h)
+	testing.expect_value(t, error_code(reply_to(&h, take(&h), 90)), CONTENT_MODIFIED)
+	testing.expect_value(t, documentation_page(&h, "one/main.loke"), page)
+}
+
+// A program nothing uses any more is not analyzed to its end first.
+@(test)
+closing_a_program_abandons_its_analysis :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "closed-program") { finish(&h); return }
+	defer finish(&h)
+	other := "package main;\nmain :: proc() { x := 1; _ = x; }\n"
+	write_file(&h, "one/main.loke", BORROWING)
+	write_file(&h, "two/main.loke", other)
+	open(&h, "one/main.loke", BORROWING)
+	open(&h, "two/main.loke", other)
+	testing.expect(t, run_pending_work(&h.s) && run_pending_work(&h.s) && !any_root_dirty(&h.s))
+	take(&h)
+	@(static) harness: ^Harness
+	harness = &h
+	h.s.poll = proc(s: ^Server) -> bool {
+		s.poll = nil
+		close(harness, "one/main.loke")
+		request(harness, "5", "textDocument/documentSymbol", fmt.tprintf(`{{"textDocument":{{"uri":%s}}}}`, quoted(uri_of(harness, "two/main.loke"))))
+		return true
+	}
+	testing.expect(t, run_pending_work(&h.s) && len(h.s.roots) == 2 && next_dirty_root(&h.s) != nil, "the closed program was analyzed")
+	testing.expect(t, run_pending_work(&h.s))
+	testing.expect(t, !is_null_result(reply_to(&h, take(&h), 5)))
+	settle(&h)
+	testing.expect_value(t, len(h.s.roots), 1)
+}
+
 @(test)
 opening_a_file_as_it_is_checks_nothing :: proc(t: ^testing.T) {
 	h: Harness

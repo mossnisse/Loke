@@ -104,7 +104,7 @@ execute_command :: proc(s: ^Server, id: json.Value, params: json.Value) {
 // for a malformed manifest or a file with a byte order mark, still fails the
 // command, as `lokec -api` fails.
 answer_documentation :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
-	page, failure := documentation(s, doc)
+	page, failure := documentation(doc)
 	if failure != "" {
 		send_error(s, request.id, REQUEST_FAILED, failure)
 		return
@@ -114,23 +114,19 @@ answer_documentation :: proc(s: ^Server, request: Pending_Request, doc: ^Documen
 	send_result(s, request.id, strings.to_string(b))
 }
 
-// The interface file `lokec -api` writes for the document's package, checked
-// through its root, or why it would fail. A library root was checked exactly
-// as `lokec -api` checks it, so its snapshot is used; a program is checked
-// again in documentation mode, in a session of its own, so the root's reusable
-// packages stay as they are.
-documentation :: proc(s: ^Server, doc: ^Document) -> (page: string, failure: string) {
-	root := doc.root
-	if root.library {
-		if root.session.compiler.error_count > 0 { return "", documentation_failure(&root.session.compiler) }
-		return temporary_page(&root.session.compiler, doc.path)
-	}
-	session: lokec.Compilation_Session
-	defer lokec.destroy_session(&session)
-	if !lokec.init_session(&session, s.config) { return "", documentation_failure(&session.compiler) }
-	for _, open in s.documents { lokec.set_session_overlay(&session, open.path, open.text) }
-	if !lokec.check_session(&session, root.path, documentation = true) { return "", documentation_failure(&session.compiler) }
-	return temporary_page(&session.compiler, doc.path)
+// The interface file `lokec -api` writes for the document's package, from the
+// check of its root, or why it would fail. An error only an executable has, such
+// as a missing `main`, does not fail it (`Compilation_Session.documentable`).
+@(private = "file")
+documentation :: proc(doc: ^Document) -> (page: string, failure: string) {
+	session := &doc.root.session
+	if !session.documentable { return "", documentation_failure(&session.compiler) }
+	// `interface_of_source` allocates as it goes, as a command that writes once
+	// and exits may, so everything it allocates lives only as long as the request.
+	context.allocator = context.temp_allocator
+	text, ok := lokec.interface_of_source(&session.compiler, doc.path)
+	if !ok { return "", "internal error: the interface file would not parse" }
+	return text, ""
 }
 
 // Why `lokec -api` would fail: the first error it would report.
@@ -141,14 +137,4 @@ documentation_failure :: proc(c: ^lokec.Compiler) -> string {
 		if d.severity == .Error { return fmt.tprintf("%s; the first is %s: %s", FAILED, d.code, d.message) }
 	}
 	return FAILED
-}
-
-// `interface_of_source` allocates as it goes, as a command that writes once
-// and exits may, so everything it allocates lives only as long as the request.
-@(private = "file")
-temporary_page :: proc(c: ^lokec.Compiler, path: string) -> (page: string, failure: string) {
-	context.allocator = context.temp_allocator
-	text, ok := lokec.interface_of_source(c, path)
-	if !ok { return "", "internal error: the interface file would not parse" }
-	return text, ""
 }

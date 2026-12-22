@@ -46,11 +46,11 @@ reads_every_root :: proc(kind: Request_Kind) -> bool {
 	return false
 }
 
-// Requests that ask whether the program is without errors, or show what the
-// whole-program analyses inferred, and so wait for them.
+// Requests that ask whether every program is without errors, and so wait for the
+// whole-program analyses.
 @(private = "file")
 reads_analysis :: proc(kind: Request_Kind) -> bool {
-	return kind == .Prepare_Rename || kind == .Rename || kind == .Documentation
+	return kind == .Prepare_Rename || kind == .Rename
 }
 
 queue_request :: proc(s: ^Server, id: json.Value, kind: Request_Kind, params: json.Value) {
@@ -122,12 +122,23 @@ requested_root :: proc(s: ^Server) -> ^Root {
 	return nil
 }
 
+// Whether a waiting documentation request needs the root's interface settled.
+awaits_interface :: proc(s: ^Server, root: ^Root) -> bool {
+	if root.dirty || root.unanalyzed || !lokec.interface_owed(&root.session) { return false }
+	for request in s.pending {
+		if request.kind != .Documentation { continue }
+		if doc := s.documents[request.key]; doc != nil && doc.revision == request.revision && doc.root == root { return true }
+	}
+	return false
+}
+
 // Whether what the request reads has been checked; `doc` is nil for a request
 // that names no document.
 @(private = "file")
 is_checked :: proc(s: ^Server, request: Pending_Request, doc: ^Document) -> bool {
 	if doc != nil && (doc.root == nil || doc.root.dirty) { return false }
 	if reads_every_root(request.kind) && any_root_dirty(s) { return false }
+	if request.kind == .Documentation && (doc.root.unanalyzed || lokec.interface_owed(&doc.root.session)) { return false }
 	return !reads_analysis(request.kind) || next_unanalyzed_root(s) == nil
 }
 

@@ -141,16 +141,6 @@ a demonstrably smaller set of semantic rules.
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
 
-## The documentation command on a large program
-
-`loke.documentation` settles the program's summaries again, without the code its
-target selected (`interface_summaries`), and `loke-lsp` handles no messages
-meanwhile: 14 seconds on a program of 132,000 lines (2026-12-22). The result is
-kept until the next check. Settling already asks `analysis_abandoned` between
-bodies, so the command could answer requests as `analyze_root` does, but
-abandoning it must first put back the summaries it swaps out. Only an editor
-that shows the interface runs the command.
-
 ## Package and import versioning
 
 Import paths carry no version, and that is decided

@@ -865,8 +865,10 @@ A check has two stages. Once every procedure body is checked, requests are
 answered and the diagnostics found so far are published. The whole-program
 analysis, which finds borrow errors and takes most of the time in a large
 program, follows, and its diagnostics are added when it ends. Until then a file
-whose list would only lose what the last analysis found keeps it. Rename and
-`loke.documentation` wait for it. An edit starts the check over.
+whose list would only lose what the last analysis found keeps it. Rename waits
+for it. So does `loke.documentation`, whose first answer after a check then
+takes about as long again; the server answers other requests meanwhile. An edit
+starts the check over.
 
 Two more operations reuse the command-line tools:
 

@@ -35,6 +35,9 @@ Compilation_Session :: struct {
 	// Every body is checked, and the program waits for `analyze_session`, which
 	// finishes the check in the mode it began in.
 	analysis_owed, documentation: bool,
+	// The analyzed program has no error a documentation check would report, so
+	// its interfaces can be written, though one may keep it from being built.
+	documentable: bool,
 }
 
 init_session :: proc(s: ^Compilation_Session, config := DEFAULT_COMPILATION_CONFIG) -> bool {
@@ -120,6 +123,26 @@ analyze_session :: proc(s: ^Compilation_Session, poll: proc(data: rawptr) -> boo
 	return ok, true
 }
 
+// Whether `interface_of_source` would first settle what the program's interfaces
+// say of its procedures on every target, which takes as long as an analysis.
+interface_owed :: proc(s: ^Compilation_Session) -> bool {
+	return s.documentable && s.compiler.every_target == nil
+}
+
+// Settles it ahead of `interface_of_source`. `poll` is as for `analyze_session`,
+// but a program it abandons stays checked, and this can start over.
+settle_interface :: proc(s: ^Compilation_Session, poll: proc(data: rawptr) -> bool = nil, poll_data: rawptr = nil) -> (finished: bool) {
+	if !interface_owed(s) { return true }
+	context.allocator = s.allocator
+	context.temp_allocator = virtual.arena_allocator(&s.scratch_arena)
+	scratch := virtual.arena_temp_begin(&s.scratch_arena)
+	defer virtual.arena_temp_end(scratch)
+	c := &s.compiler
+	c.analysis_poll, c.analysis_poll_data = poll, poll_data
+	defer c.analysis_poll, c.analysis_poll_data = nil, nil
+	return settle_interface_summaries(c)
+}
+
 @(private = "file")
 check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation, incremental: bool, defer_analysis := false) -> bool {
 	if !s.configured { return false }
@@ -132,7 +155,7 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 	s.snapshot = next_snapshot_id()
 	virtual.arena_destroy(&s.stats_arena)
 	s.check_stats = {}
-	s.documentation = documentation
+	s.documentation, s.documentable = documentation, false
 	if incremental && s.started && try_incremental_check(s, input_copy, documentation) {
 		return finish_checked_bodies(s, defer_analysis)
 	}
@@ -187,13 +210,14 @@ release_program :: proc(s: ^Compilation_Session) {
 @(private = "file")
 finish_session_check :: proc(s: ^Compilation_Session) -> bool {
 	c, documentation := &s.compiler, s.documentation
-	if c.error_count == 0 {
-		if c.build_mode == .Exe && !documentation { validate_executable(c, c.root_package) }
-		if c.build_mode == .Test && !documentation { collect_tests(c, c.root_package) }
-		check_exports(c, defines_entry = c.build_mode != .Obj && !documentation)
-	}
 	if c.error_count > 0 { return false }
-	if documentation { return true }
+	entry_export := check_exports(c)
+	s.documentable = c.error_count == 0
+	if documentation { return s.documentable }
+	if c.build_mode == .Exe { validate_executable(c, c.root_package) }
+	if c.build_mode == .Test { collect_tests(c, c.root_package) }
+	if c.build_mode != .Obj { reject_entry_export(c, entry_export) }
+	if c.error_count > 0 { return false }
 	finalize_semantics(c)
 	s.ready = c.error_count == 0
 	return s.ready

@@ -1859,6 +1859,7 @@ session arenas, and optional package checkpoints. CLI presentation stays in
 | `check_session(&s, input, documentation = true)` | Check for `-doc` and `-api`, without executable-entry validation or emission finalization. Cannot emit. |
 | `check_session_incremental(&s, input, documentation = false, defer_analysis = false)` | Reuse an eligible dependency prefix; otherwise perform a full check. Documentation checks reuse their own checkpoints. See [Incremental checking](#incremental-checking). With `defer_analysis`, stop once every body is checked, leaving the rest to `analyze_session`. |
 | `analyze_session(&s, poll, poll_data)` | Finish a check that deferred its whole-program analysis: provenance, providers, entry/exports, finalization. The snapshot stays valid and gains the new diagnostics. `poll` runs between bodies and may query the snapshot; returning true abandons the analysis, and the program must be checked again. |
+| `settle_interface(&s, poll, poll_data)` | Settle ahead what `interface_of_source` reads of the program on every target, where `interface_owed(&s)` says that is still to do. `poll` is as for `analyze_session`, except that a program it abandons stays checked. |
 | `session_check_stats(&s)` | Rechecked/reused package IDs and semantic/checkpoint byte counts. ID slices expire on the next check or destruction. |
 | `invalidate_session(&s)` | Expire the result after external changes. Repeated calls are safe; false only for an uninitialized/destroyed session. |
 | `emit_session_ir(&s)` | Return module text and a success flag; no files or tools. Requires a successful finalized check. Each module remains allocated until the next check or destruction. |
@@ -2109,7 +2110,16 @@ to the root, or a request that needs another root checked, abandons the
 analysis. Every pass that builds each body's graph asks `analysis_abandoned`
 first, so a message waits for one body at most: 0.75 seconds for the largest of
 that program (2026-12-22). The compiler's allocators are current while
-it runs, so the callback restores the server's context first.
+it runs, so the callback restores the server's context first. A root that no
+document uses any more is abandoned too, and then destroyed.
+
+`loke.documentation` needs the program's summaries settled again, without the
+code its target selected, which took 14 seconds there (2026-12-22).
+`settle_root_interface` does it as a step of its own, handling messages as
+`analyze_root` does, and stops when nothing waits for the interface any more.
+`settle_interface_summaries` has the compiler hold the reduced program while it
+runs, and puts the checked one back whenever it asks for messages, so a hover
+never shows half-settled facts. The result is kept until the next check.
 
 Diagnostics are published only after every root has been checked since the last
 edit, and again after each analysis. In between, `publish` holds back a list that
@@ -2125,9 +2135,9 @@ document keeps the client's URI spelling and receives its version.
 Position requests wait in `pending` until `refresh_roots` has run and their
 document's root is clean, so the root's snapshot was taken from the document's
 current text; references, workspace symbols, and rename also wait for every
-other root, and rename and `loke.documentation` for the analyses.
-`run_pending_work` answers them before anything else and checks a requested root
-before other dirty roots. Each document records the server's edit `revision`; a
+other root, rename for every analysis, and `loke.documentation` for its own
+root's analysis and interface. `run_pending_work` answers them before anything
+else and checks a requested root before other dirty roots. Each document records the server's edit `revision`; a
 request whose document changed or closed while it waited is answered
 `ContentModified`, and a later `$/cancelRequest` or `shutdown` answers it as
 cancelled. Before answering, the server confirms the snapshot's text for the
@@ -2186,13 +2196,11 @@ start a line. A refusal reports the first error and its line. The
 `interface_of_source`, the interface file of the document's package. It skips
 the position requests' check that the snapshot holds the document, so a check
 that failed before loading it, such as for a malformed manifest, still fails
-the command, and a failure names the first error `lokec -api` would report. A
-library root was checked as `lokec -api` checks it, so its snapshot is used
-directly. A program root is checked again with `check_session` in
-documentation mode, in a temporary session with the same configuration and
-overlays, so that an executable-only error such as a missing `main` does not
-block the interface, and the root's checkpoints stay as they are. The text is
-built in the request's temporary memory because `interface_of_source` frees
+the command, and a failure names the first error `lokec -api` would report. The
+root's own check serves a program as well as a library:
+`Compilation_Session.documentable` says whether a documentation check would have
+passed, so an executable-only error such as a missing `main` does not block the
+interface. The text is built in the request's temporary memory because `interface_of_source` frees
 little.
 
 `editors/vscode/` is a thin client for VS Code and VSCodium: it starts the

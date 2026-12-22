@@ -429,6 +429,10 @@ checklist.
   in 3 to 5 seconds instead of 13. A hover shows the `// inferred:` lines once that analysis has ended.
   Opening or closing a file whose text the server has already checked checks nothing again. A borrow
   error stays shown through an edit until the analysis has looked again.
+- The language server answers other requests while it makes the interface file `loke.documentation`
+  asks for, and for a program no longer checks it a second time first. It answered nothing for 14
+  seconds in a program of 130,000 lines. It also stops analyzing a program once its last document
+  is closed.
 
 ### Fixed
 

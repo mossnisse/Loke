@@ -47,7 +47,8 @@ Server :: struct {
 	completion_kinds: bit_set[0 ..< 64], // `CompletionItemKind` values it shows
 	markdown_completion, label_offsets, prepare_rename: bool,
 	// Handles the messages that have arrived, without waiting, and returns whether
-	// there were any; called between bodies while `analyzing` is analyzed.
+	// there were any; called between bodies while `analyzing` is analyzed or its
+	// interface settled.
 	poll:         proc(s: ^Server) -> bool,
 	poll_data:    rawptr,
 	analyzing:    ^Root,

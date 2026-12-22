@@ -210,9 +210,9 @@ check_c_vararg_param :: proc(k: ^Checker, is_foreign: bool, literal: ^Expr_Proc,
 }
 
 // design.md "@(export)": a whole-program pass, so clashing external symbols are
-// reported with locations rather than failing at link time. `defines_entry` says
-// the build writes the startup entry, whose name no export can then take.
-check_exports :: proc(c: ^Compiler, defines_entry: bool) {
+// reported with locations rather than failing at link time. Returns the export
+// that takes the startup entry's name, for `reject_entry_export`.
+check_exports :: proc(c: ^Compiler) -> (entry: Symbol_Id) {
 	claimed := make(map[string]Symbol_Id, 16, context.temp_allocator)
 	linked := make(map[string]Symbol_Id, 16, context.temp_allocator)
 	for id in package_order(c) {
@@ -221,9 +221,6 @@ check_exports :: proc(c: ^Compiler, defines_entry: bool) {
 				check_item_exports(c, item, &claimed, &linked)
 			}
 		}
-	}
-	if entry, taken := claimed[c.target.entry_symbol]; taken && defines_entry {
-		errorf(c, symbol_of(c, entry).span, "L0635", "an exported symbol cannot use `%s`, this build's startup entry", c.target.entry_symbol)
 	}
 	// A foreign binding of an exported name links to that definition.
 	for name, bound_id in linked {
@@ -237,6 +234,14 @@ check_exports :: proc(c: ^Compiler, defines_entry: bool) {
 			errorf(c, bound.span, "L0600", "the foreign symbol `%s` is exported with a different type", name)
 			add_notef(c, defined.span, "`%s` is exported here", name)
 		}
+	}
+	return claimed[c.target.entry_symbol]
+}
+
+// For a build that writes the startup entry, whose name no export can then take.
+reject_entry_export :: proc(c: ^Compiler, entry: Symbol_Id) {
+	if entry != INVALID_SYMBOL {
+		errorf(c, symbol_of(c, entry).span, "L0635", "an exported symbol cannot use `%s`, this build's startup entry", c.target.entry_symbol)
 	}
 }
 

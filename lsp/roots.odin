@@ -56,12 +56,12 @@ has_pending_work :: proc(s: ^Server) -> bool {
 }
 
 // One step: assign roots and answer the requests they can, then check one
-// dirty root, a requested one first, or publish once none is dirty, or analyze
-// one checked root. Results are published only when every root was checked since
-// the last edit, which marks them all dirty, so a result superseded by a later
-// edit is never shown. What the whole-program analyses report follows in a
-// second publication, as they take far longer than the rest of a check. True
-// while more steps remain.
+// dirty root, a requested one first, or publish once none is dirty, or settle an
+// interface a request waits for, or analyze one checked root. Results are
+// published only when every root was checked since the last edit, which marks
+// them all dirty, so a result superseded by a later edit is never shown. What the
+// whole-program analyses report follows in a second publication, as they take far
+// longer than the rest of a check. True while more steps remain.
 run_pending_work :: proc(s: ^Server) -> bool {
 	if s.phase != .Running { return false }
 	if s.layout_dirty { refresh_roots(s) }
@@ -73,6 +73,12 @@ run_pending_work :: proc(s: ^Server) -> bool {
 		return true
 	}
 	if s.publish_due { publish(s) }
+	for _, waiting in s.roots {
+		if awaits_interface(s, waiting) {
+			settle_root_interface(s, waiting)
+			return true
+		}
+	}
 	root = next_unanalyzed_root(s)
 	if root == nil { return false }
 	analyze_root(s, root)
@@ -313,22 +319,10 @@ check_root :: proc(s: ^Server, root: ^Root) {
 // next check of the root starts over.
 @(private = "file")
 analyze_root :: proc(s: ^Server, root: ^Root) {
-	Poll :: struct { s: ^Server, root: ^Root, ctx: runtime.Context }
-	data := Poll{s, root, context}
+	data := Analysis_Poll{s, root, context}
 	s.analyzing = root
 	defer s.analyzing = nil
-	_, finished := lokec.analyze_session(&root.session, proc(data: rawptr) -> bool {
-		data := (^Poll)(data)
-		// The compiler's allocators are not for the server's data.
-		context = data.ctx
-		s := data.s
-		if s.poll == nil || !s.poll(s) { return false }
-		if s.exited || s.phase != .Running || data.root.dirty { return true }
-		if s.layout_dirty { refresh_roots(s) }
-		answer_requests(s)
-		// One that needs another root checked does not wait for this one's analysis.
-		return requested_root(s) != nil
-	}, &data)
+	_, finished := lokec.analyze_session(&root.session, poll_messages, &data)
 	root.unanalyzed = false
 	if !finished {
 		root.dirty = true
@@ -336,6 +330,41 @@ analyze_root :: proc(s: ^Server, root: ^Root) {
 	}
 	s.publish_due = true
 	collect_results(s, root, analyzed = true)
+}
+
+// Settles what the documentation command shows of an analyzed root, handling
+// messages meanwhile as `analyze_root` does. The root stays checked when that
+// abandons it, as when nothing waits for the interface any more.
+@(private = "file")
+settle_root_interface :: proc(s: ^Server, root: ^Root) {
+	data := Analysis_Poll{s, root, context}
+	s.analyzing = root
+	defer s.analyzing = nil
+	lokec.settle_interface(&root.session, proc(data: rawptr) -> bool {
+		poll := (^Analysis_Poll)(data)
+		return poll_messages(data) || !awaits_interface(poll.s, poll.root)
+	}, &data)
+}
+
+@(private = "file")
+Analysis_Poll :: struct { s: ^Server, root: ^Root, ctx: runtime.Context }
+
+// Handles the messages that arrived while a root is analyzed and answers what it
+// can. True when the analysis is to be abandoned.
+@(private = "file")
+poll_messages :: proc(data: rawptr) -> bool {
+	data := (^Analysis_Poll)(data)
+	// The compiler's allocators are not for the server's data.
+	context = data.ctx
+	s := data.s
+	if s.poll == nil || !s.poll(s) { return false }
+	if s.exited || s.phase != .Running || data.root.dirty { return true }
+	if s.layout_dirty { refresh_roots(s) }
+	// No document uses the root any more, and requests wait until it is gone.
+	if s.layout_dirty { return true }
+	answer_requests(s)
+	// One that needs another root checked does not wait for this one's analysis.
+	return requested_root(s) != nil
 }
 
 // The open documents' texts, and no others, over the files on disk. They reach a

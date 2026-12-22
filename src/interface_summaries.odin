@@ -25,39 +25,75 @@ new_program_summaries :: proc(c: ^Compiler) -> Program_Summaries {
 	}
 }
 
-// The summaries of the analyzed program without its selected code, settled once:
-// that code has none, and what calls it takes nothing from it.
+// The summaries of the analyzed program without its selected code, settled once.
 interface_summaries :: proc(c: ^Compiler) -> ^Program_Summaries {
 	if !c.program_analyzed {
 		return &c.summaries
 	}
-	if c.every_target != nil {
-		return c.every_target
+	if c.every_target == nil {
+		finished := settle_interface_summaries(c)
+		assert(finished, "an interface file has no poll to abandon its summaries")
 	}
-	this_target, bodies, reported := c.summaries, c.checked_bodies, len(c.diagnostics)
+	return c.every_target
+}
+
+// Settles `every_target`: the selected code has no summaries, and what calls it
+// takes nothing from it. The passes read their program from the compiler, so it
+// holds this one while they run, except while `analysis_poll` is asked, which
+// may query the checked one. False when that abandoned it, which leaves the
+// compiler as it was.
+@(private)
+settle_interface_summaries :: proc(c: ^Compiler) -> bool {
+	Program :: struct {
+		c:         ^Compiler,
+		summaries: Program_Summaries,
+		bodies:    [dynamic]Checked_Body,
+		poll:      proc(data: rawptr) -> bool,
+		poll_data: rawptr,
+	}
+	exchange :: proc(other: ^Program) {
+		c := other.c
+		c.summaries, other.summaries = other.summaries, c.summaries
+		c.checked_bodies, other.bodies = other.bodies, c.checked_bodies
+	}
+	other := Program{c, c.summaries, c.checked_bodies, c.analysis_poll, c.analysis_poll_data}
+	reported := len(c.diagnostics)
+	defer {
+		exchange(&other)
+		c.analysis_poll, c.analysis_poll_data = other.poll, other.poll_data
+		truncate_diagnostics(c, reported) // reported when the program was analyzed
+	}
+	if other.poll != nil {
+		c.analysis_poll_data = &other
+		c.analysis_poll = proc(data: rawptr) -> bool {
+			other := (^Program)(data)
+			exchange(other)
+			defer exchange(other)
+			return other.poll(other.poll_data)
+		}
+	}
+
 	c.summaries = new_program_summaries(c)
 	// A compiler-contributed member's was written directly.
-	for declaration, summary in this_target.result_summaries {
+	for declaration, summary in other.summaries.result_summaries {
 		if !c.checked_body_symbols[declaration] {
 			c.result_summaries[declaration] = summary
 		}
 	}
 	c.unselected = selected_code(c)
-	c.checked_bodies = make([dynamic]Checked_Body, 0, len(bodies), c.semantic_allocator)
-	for body in bodies {
+	c.checked_bodies = make([dynamic]Checked_Body, 0, len(other.bodies), c.semantic_allocator)
+	for body in other.bodies {
 		if !is_selected_code(c, body.literal.symbol) {
 			append(&c.checked_bodies, body)
 		}
 	}
 	k := Checker{c = c}
-	_ = compute_global_writes(&k)
-	settle_result_summaries(&k, diagnose = false)
-
-	settled := new(Program_Summaries, c.semantic_allocator)
-	settled^ = c.summaries
-	c.every_target, c.summaries, c.checked_bodies = settled, this_target, bodies
-	truncate_diagnostics(c, reported) // reported when the program was analyzed
-	return settled
+	compute_global_writes(&k) or_return
+	if _, settled := settle_result_summaries(&k, diagnose = false); !settled {
+		return false
+	}
+	c.every_target = new_clone(c.summaries, c.semantic_allocator)
+	return true
 }
 
 // Whether the summaries leave `declaration` out as selected code: a file-scope
