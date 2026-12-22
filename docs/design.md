@@ -3336,9 +3336,11 @@ through the complete expression, and a borrow from it cannot escape that
 expression.
 
 As a procedure value, a `self: ^` method has type `proc(self: ^Type) -> Result`,
-so `method := Type.method` stores an unbound method and a callback type spells
-its receiver as a pointer. Calling the stored `method` accepts either the value
-or its address. `inout` and `move` receivers retain those parameter modes.
+the type of a free procedure with that signature, so `method := Type.method`
+stores an unbound method and a callback type spells its receiver as a pointer.
+A call through the value passes the address, as `method(&value)`: only a call
+that names the method takes it implicitly. `inout` and `move` receivers retain
+those parameter modes.
 
 An interface slot written `self: ^` is also met by a method taking a plain
 `self`, which lends less; the protocol's `iter` is such a slot, so an iterator

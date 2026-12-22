@@ -132,7 +132,7 @@ state_owners :: proc(c: ^Compiler, own: Package_Id, globals: []Symbol_Id) -> []s
 	mine := false
 	for id in globals {
 		global := symbol_of(c, id)
-		if global == nil {
+		if global == nil || is_selected_code(c, id) {
 			continue
 		}
 		if global.pkg == own {

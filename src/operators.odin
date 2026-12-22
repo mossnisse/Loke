@@ -614,6 +614,10 @@ resolve_operator_set :: proc(k: ^Checker, span: Span, set: Operator_Set, args: [
 	}
 	warn_deprecated_choice(k, cand.symbol, span)
 	promote_operator_instance(k, cand.symbol, span)
+	// An operator `delegate` takes from the built-ins reads its operands in place.
+	if _, builtin := operator_delegate_end(k.c, cand.symbol); !builtin {
+		record_argument_copies(k, sym.proc_type, bound, .Operand)
+	}
 	return cand.symbol, bound
 }
 

@@ -1733,6 +1733,17 @@ contradict its type, and calling the type's operators would make record order
 run user code; that can come later if programs need it. See
 [Comparison operators](design.md#comparison-operators).
 
+### A borrowed method's value is an ordinary procedure
+
+`Type.method` for a `self: ^` method has the type of a free procedure taking a
+`^Type`, and a call through it writes `method(&value)`
+([Receiver forms](design.md#receiver-forms)). It used to take the value too,
+which took a type of its own: it printed as the pointer signature, converted to
+it and not back, and had another `typeid`. The alternative of marking the
+variable instead would have needed rules for a copy, an array element and a
+generic parameter. With one type, a procedure type means one thing, and the
+borrow shows at a call that does not name the method.
+
 ### Methods on structural types
 
 An anonymous record or union belongs to no package, so an `impl` on one is an
@@ -3970,6 +3981,14 @@ is its own root, and a project that imports it. The lines therefore take a
 procedure's own part and name only its package and the packages it imports,
 which a body from elsewhere cannot add to. A generic procedure has no line
 because it has no one contract.
+
+Nor may it depend on the target. A check sees only the branch of a `when` its
+own target takes, so it cannot tell a fact both branches share from one of
+them, and `-api-check` of one committed file would fail on the other platform.
+The interface file therefore settles the contracts and effects again without
+the selected code, which gives up a true line where the branches happen to
+agree. Dropping every line of a procedure that calls such code would have been
+simpler and given up more: what the procedure does itself holds on every target.
 
 A type declared in a procedure body has no documented fields, since the type
 itself is not documented there: `-doc` and an interface file never show a

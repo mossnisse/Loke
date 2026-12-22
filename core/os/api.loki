@@ -76,7 +76,6 @@ exit :: proc(status: i32) -> ! ---;
 	All three environment operations reject a name that is empty or holds `=` or
 	U+0000 as `Invalid_Data`, before the platform call.
 */
-// inferred: result is backed by `allocator`
 get_environment :: proc(
 	name: string_view, allocator: Allocator = mem.default_allocator(),
 ) -> Result(Option(string), io.Error) ---;
@@ -95,7 +94,6 @@ unset_environment :: proc(name: string_view) -> Status(io.Error) ---;
 	The absolute path of the process's working directory. The owning result
 	uses the supplied allocator.
 */
-// inferred: result is backed by `allocator`
 working_directory :: proc(
 	allocator: Allocator = mem.default_allocator(),
 ) -> Result(string, io.Error) ---;
@@ -111,7 +109,6 @@ set_working_directory :: proc(path: string_view) -> Status(io.Error) ---;
 	The absolute path of the running executable. The owning result uses the
 	supplied allocator.
 */
-// inferred: result is backed by `allocator`
 executable_path :: proc(
 	allocator: Allocator = mem.default_allocator(),
 ) -> Result(string, io.Error) ---;

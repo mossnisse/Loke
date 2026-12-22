@@ -108,6 +108,8 @@ Body_Context :: struct {
 	// The innermost `parallel` block of this procedure being checked, which a
 	// `spawn` joins (design.md "Spawn statements").
 	parallel_block:    ^Stmt_Parallel,
+	// The conditions of the body's `when` statements (`Checked_Body.whens`).
+	whens:             [dynamic]Expr,
 	// The statements still to come in the current scope, for
 	// `hoist_local_lifecycle_hooks`.
 	following:         ^Following_Stmts,
@@ -2040,7 +2042,11 @@ check_proc_body :: proc(k: ^Checker, literal: ^Expr_Proc) {
 	// Provenance runs later, once every body's summary is settled. A probe's body
 	// is not part of the program, as its literal is not hoisted.
 	if committing(k.c) {
-		append(&k.c.checked_bodies, Checked_Body{literal = literal, clean = k.c.error_count == errors_before})
+		append(&k.c.checked_bodies, Checked_Body{
+			literal = literal,
+			clean   = k.c.error_count == errors_before,
+			whens   = k.body.whens[:],
+		})
 		k.c.checked_body_symbols[literal.symbol] = true
 	}
 	literal.drop_flag_count = k.drop_flag_count
@@ -2059,6 +2065,7 @@ enter_procedure_body :: proc(k: ^Checker, literal: ^Expr_Proc, symbol: ^Symbol =
 	k.scope = new_scope(k.c, k.scope, .Procedure)
 	k.scope.owner_proc = literal
 	k.body = {proc_literal = literal, subject = k.impl_type}
+	k.body.whens = make([dynamic]Expr, 0, 0, k.c.semantic_allocator)
 	if symbol != nil {
 		k.body.result_type, k.body.result_inout = symbol.result, symbol.result_inout
 	}

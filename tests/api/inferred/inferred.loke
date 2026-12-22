@@ -115,3 +115,53 @@ impl Counter {
 	counter := Counter{};
 	journal.send((dyn mut journal.Sink)(&mut counter), value);
 }
+
+// compiler-guide.md "Inferred lines": what a procedure takes from code a `when`
+// selected differs between targets, so the lines leave it out, and keep the rest.
+ticks := 0;
+tick :: proc() { ticks += 1; }
+
+when (LOKE_OS == .Windows) {
+	ON_WINDOWS :: true;
+	selected: int = 0;
+	bump_native :: proc() { ticks += 1; }
+	view_native :: proc(text: string_view) -> string_view { return text; }
+	run_native :: proc(callback: proc()) { callback(); }
+} else {
+	ON_WINDOWS :: false;
+	selected: int = 0;
+	bump_native :: proc() {}
+	view_native :: proc(text: string_view) -> string_view { return ""; }
+	run_native :: proc(callback: proc()) {}
+}
+NOT_WINDOWS :: !ON_WINDOWS;
+
+/// One branch's procedure writes, and the other's does not.
+@(public) bump :: proc() { bump_native(); }
+
+/// A variable a `when` declares.
+@(public) select_next :: proc() { selected += 1; }
+
+/// One branch's procedure returns its argument.
+@(public) viewed :: proc(text: string_view) -> string_view { return view_native(text); }
+
+/// One branch's procedure calls what it is passed, here through another.
+@(public) relay :: proc(callback: proc()) { run_native(callback); }
+@(public) relayed :: proc() { relay(tick); }
+
+/// A `when` statement that asks for the target, and a caller of its procedure.
+@(public) branched :: proc(text: string_view) -> string_view {
+	when (NOT_WINDOWS) { return ""; } else { ticks += 1; return text; }
+}
+@(public) calls_branched :: proc(text: string_view) -> string_view { return branched(text); }
+
+/// Only what this one does itself.
+@(public) mixed :: proc(text: string_view) -> string_view {
+	ticks += 1;
+	bump_native();
+	_ = view_native(text);
+	return text;
+}
+
+/// A `when` statement that asks for something else is the same on every target.
+@(public) sized :: proc() { when (size_of(u8) == 1) { ticks += 1; } }

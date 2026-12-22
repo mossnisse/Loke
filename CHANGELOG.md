@@ -11,6 +11,12 @@ checklist.
 
 ### Breaking changes
 
+- A `self: ^` method taken as a value has the type of a free procedure taking a pointer
+  ([Receiver forms](docs/design.md#receiver-forms)). With `read :: proc(self: ^) -> int` in
+  `impl Cell` and `read_free :: proc(p: ^Cell) -> int`, `f := Cell.read; f = read_free;` was
+  `L0310`, naming one type twice, and `type_of(Cell.read) == type_of(read_free)` was false. A call
+  through the value now passes the address: `f(cell)` is `L0310`. Upgrade by writing `f(&cell)`;
+  `cell.read()` and `Cell.read(cell)` are as before.
 - A built-in operation borrows its operands until it runs
   ([Evaluation order](docs/design.md#evaluation-order)). With
   `replace :: proc(s: inout string) -> string`, `s + replace(inout s)` read `s` after `replace`
@@ -393,6 +399,16 @@ checklist.
 
 ### Fixed
 
+- The copy-cost warning `L0507` covers the operands of a declared operator, which are copied as
+  arguments are ([Copy-cost diagnostics](docs/compiler-guide.md#copy-cost-diagnostics)). With a
+  large record `big`, `3 in big`, `big + other`, `big[3]` through a plain `self`, and `grid += big`
+  each copied it and said nothing.
+- An interface file's `// inferred:` lines no longer depend on the target it was written on, so
+  `-api-check` of a committed file no longer fails on the other one
+  ([Inferred lines](docs/compiler-guide.md#inferred-lines)). The lines leave out what a procedure
+  takes from code a `when` selects for the target. `os.get_environment`,
+  `os.working_directory`, `os.executable_path`, `term.read_line`, and `term.prompt` lose
+  ``result is backed by `allocator` `` that way; what they return has not changed.
 - A copy hook that panics part-way through cloning a dynamic array or a map no longer leaks the
   copies already made ([What the unwind runs, and what it does
   not](docs/design.md#what-the-unwind-runs-and-what-it-does-not)): the unwind drops them, with a

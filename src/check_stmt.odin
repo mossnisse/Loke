@@ -316,6 +316,7 @@ check_when_stmt :: proc(k: ^Checker, s: ^Stmt_When) -> Flow_Info {
 		return FLOWS // already selected and checked
 	}
 	s.resolved = true
+	append(&k.body.whens, s.cond)
 	value, ok := check_when_condition(k, s.cond)
 	if !ok {
 		return FLOWS

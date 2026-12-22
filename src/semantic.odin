@@ -932,7 +932,6 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.lifecycle_operations = make(map[Type_Id]Lifecycle_Operations, c.semantic_allocator)
 	c.runtime_types = make(map[string]Type_Id, c.semantic_allocator)
 	c.formatters = make(map[Type_Id]^Witness, c.semantic_allocator)
-	c.result_summary_dependencies = make(map[Symbol_Id][]Symbol_Id, c.semantic_allocator)
 	c.reset_dead = make(map[Reset_Key]Reset_Liveness, c.semantic_allocator)
 	c.cleanup_reset_dead = make(map[Reset_Key]Reset_Liveness, c.semantic_allocator)
 	c.package_by_dir = make(map[string]Package_Id, c.semantic_allocator)
@@ -941,16 +940,9 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.map_keying = make([dynamic]Type_Id, c.semantic_allocator)
 	c.checked_bodies = make([dynamic]Checked_Body, 0, 16, c.semantic_allocator)
 	c.checked_body_symbols = make(map[Symbol_Id]bool, c.semantic_allocator)
-	c.result_summaries = make(map[Symbol_Id]^Result_Provenance, c.semantic_allocator)
+	c.summaries = new_program_summaries(c)
 	c.receiver_contracts = make(map[Symbol_Id]Symbol_Id, c.semantic_allocator)
 	c.receiver_contract_of = make(map[Symbol_Id]Symbol_Id, c.semantic_allocator)
-	c.written_summaries = make(map[Symbol_Id]Written_Summary, c.semantic_allocator)
-	c.carrier_moves = make(map[Symbol_Id][]Carrier_Move, c.semantic_allocator)
-	c.thread_local_writes = make(map[Symbol_Id][]Thread_Local_Write, c.semantic_allocator)
-	c.callback_thread_local_writes = make(map[Symbol_Id][]Callback_Write, c.semantic_allocator)
-	c.callback_result_reads = make(map[Symbol_Id][]Callback_Read, c.semantic_allocator)
-	c.called_values = make(map[Call_Site][]Effect_Arg, c.semantic_allocator)
-	c.argument_values = make(map[Call_Site][]Effect_Arg, c.semantic_allocator)
 	c.proc_contract_checks = make([dynamic]Proc_Contract_Check, 0, 4, c.semantic_allocator)
 	c.contract_joins = make([dynamic]Symbol_Id, 0, 4, c.semantic_allocator)
 	c.static_locals = make([dynamic]Symbol_Id, 0, 4, c.semantic_allocator)
@@ -1169,9 +1161,27 @@ symbol_of :: proc(c: ^Compiler, id: Symbol_Id) -> ^Symbol {
 	return c.symbols[index]
 }
 
-// The type of the value a symbol names: a procedure's is its procedure type.
+// The type a query shows for a symbol: a procedure's is its procedure type, as
+// declared, since a query makes no type (`procedure_value_type`).
 symbol_value_type :: proc(symbol: ^Symbol) -> Type_Id {
 	return symbol.kind == .Proc ? symbol.proc_type : symbol.type
+}
+
+// design.md "Receiver forms": as a value, a `self: ^T` method is a procedure
+// taking a `^T`. Only `proc_type`, which a direct call binds by, records that
+// the receiver is borrowed.
+procedure_value_type :: proc(c: ^Compiler, symbol: ^Symbol) -> Type_Id {
+	info := type_of(c, symbol.proc_type)
+	if param_mode_at(info, 0) != .Borrow {
+		return symbol.proc_type
+	}
+	parameters := slice.clone(info.parameters, context.temp_allocator)
+	modes := slice.clone(info.param_modes, context.temp_allocator)
+	parameters[0], modes[0] = pointer_to(c, parameters[0], false), .Value
+	return intern_proc_type(
+		c, parameters, modes, info.result, info.result_inout, info.convention, info.param_resets, info.param_by_ptr,
+		info.c_vararg, info.param_escapes, info.proc_contract, info.param_thread_checks,
+	)
 }
 
 // Static, thread-local, or file-scope storage: it outlives every procedure body.
@@ -1463,7 +1473,8 @@ proc_type_weakens_to :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
 	}
 	if a.convention != b.convention ||
 	   a.c_vararg != b.c_vararg ||
-	   !parameters_weaken_to(c, a, b) ||
+	   !slice.equal(a.parameters, b.parameters) ||
+	   !slice.equal(a.param_modes, b.param_modes) ||
 	   a.result != b.result ||
 	   a.result_inout != b.result_inout ||
 	   !equal_padded(a.param_resets, b.param_resets, false) ||
@@ -1516,29 +1527,6 @@ parameter_effects_meet :: proc(c: ^Compiler, have: ^Type_Info, index: int, wante
 	type := have.parameters[index]
 	return (param_mode_at(have, index) == .Value || param_mode_at(have, index) == .Variadic) &&
 	       type_records_finished(c, type) && !type_carries_borrow(c, type).any
-}
-
-// design.md "Receiver forms": a `self: ^Self` method is the same procedure as
-// one taking `^Self`, so a method value stores in a `proc(^T)` variable.
-@(private = "file")
-parameters_weaken_to :: proc(c: ^Compiler, a, b: ^Type_Info) -> bool {
-	if len(a.parameters) != len(b.parameters) || len(a.param_modes) != len(b.param_modes) {
-		return false
-	}
-	for index in 0 ..< len(a.parameters) {
-		from, to := a.parameters[index], b.parameters[index]
-		from_mode := param_mode_at(a, index)
-		to_mode := param_mode_at(b, index)
-		if from == to && from_mode == to_mode {
-			continue
-		}
-		target := type_of(c, to)
-		if from_mode != .Borrow || to_mode != .Value ||
-		   target.kind != .Pointer || target.mutable || target.element != from {
-			return false
-		}
-	}
-	return true
 }
 
 // What a call checks of an argument another thread may use, weakest first: a

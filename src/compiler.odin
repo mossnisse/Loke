@@ -32,6 +32,57 @@ Compilation_Settings :: struct {
 	log_level:           Log_Level,
 }
 
+// What the whole-program analyses settle over the checked bodies, apart from
+// their diagnostics: a body's contract, its effects, and what they depend on.
+Program_Summaries :: struct {
+	// Settled without what a `when` selects (`interface_summaries`); nil when
+	// settled for this target.
+	unselected: ^Selected_Code,
+	// Compile-time declaration metadata for cross-package checking; it does not
+	// change the runtime ABI (design.md "Temporaries and procedure boundaries").
+	// Keyed per declaration or instance, so two instances may differ.
+	result_summaries: map[Symbol_Id]^Result_Provenance,
+	// Per parameter, the regions of owners a body may leave in the storage that
+	// argument names (design.md "Allocator regions and region provenance").
+	written_summaries: map[Symbol_Id]Written_Summary,
+	// Per parameter, what a body may store in the storage that argument names
+	// out of what that same argument held (design.md "Values that contain
+	// borrows").
+	carrier_moves: map[Symbol_Id][]Carrier_Move,
+	// Each `thread_local` global whose borrow a body may leave in the storage
+	// an argument names, by parameter (`Thread_Local_Write`).
+	thread_local_writes: map[Symbol_Id][]Thread_Local_Write,
+	// What a body may leave in caller storage from its calls through the
+	// callbacks it received, substituted at each call (`Callback_Write`).
+	callback_thread_local_writes: map[Symbol_Id][]Callback_Write,
+	// What a body's result may hold that a callback it received leaves in an
+	// argument, substituted at each call (`Callback_Read`).
+	callback_result_reads: map[Symbol_Id][]Callback_Read,
+	// design.md "Global write effects": per call in a body, what a procedure
+	// variable it calls through may hold, and what each procedure-valued
+	// argument may be, as the write effects resolved them.
+	called_values:   map[Call_Site][]Effect_Arg,
+	argument_values: map[Call_Site][]Effect_Arg,
+	// Direct summary dependencies, discovered while building each body's first
+	// provenance graph. The solver schedules only callers of a changed callee.
+	result_summary_dependencies: map[Symbol_Id][]Symbol_Id,
+	// design.md "Global write effects": the globals an indirect call may write
+	// or read, settled before provenance runs; each body's are in its
+	// `Effect_Program` summary.
+	indirect_writes:     map[Effect_Key][]Symbol_Id,
+	indirect_reads:      map[Effect_Key][]Symbol_Id,
+	// Per body that calls a procedure value it received, its summaries apart
+	// from that value, which each call substitutes; and the bodies an indirect
+	// call may run, nil until there are bodies to choose from.
+	callback_summaries:  map[Symbol_Id]^Callback_Summary,
+	effect_unions:       map[Effect_Key][]int,
+	global_writes_ready: bool,
+	thread_spawns:       [dynamic]Thread_Spawn,
+	// The bodies the write effects settled over, with each one's summaries, for
+	// the summaries after them.
+	effect_program:      Effect_Program,
+}
+
 // Compiler-wide state.
 //
 // Batch source buffers and diagnostics use the process allocator and each File
@@ -300,31 +351,11 @@ Compiler :: struct {
 	// The procedures in `checked_bodies`, including inherent members whose
 	// symbols have neither a literal nor a declaration.
 	checked_body_symbols: map[Symbol_Id]bool,
-	// Compile-time declaration metadata for cross-package checking; it does not
-	// change the runtime ABI (design.md "Temporaries and procedure boundaries").
-	// Keyed per declaration or instance, so two instances may differ.
-	result_summaries: map[Symbol_Id]^Result_Provenance,
-	// Per parameter, the regions of owners a body may leave in the storage that
-	// argument names (design.md "Allocator regions and region provenance").
-	written_summaries: map[Symbol_Id]Written_Summary,
-	// Per parameter, what a body may store in the storage that argument names
-	// out of what that same argument held (design.md "Values that contain
-	// borrows").
-	carrier_moves: map[Symbol_Id][]Carrier_Move,
-	// Each `thread_local` global whose borrow a body may leave in the storage
-	// an argument names, by parameter (`Thread_Local_Write`).
-	thread_local_writes: map[Symbol_Id][]Thread_Local_Write,
-	// What a body may leave in caller storage from its calls through the
-	// callbacks it received, substituted at each call (`Callback_Write`).
-	callback_thread_local_writes: map[Symbol_Id][]Callback_Write,
-	// What a body's result may hold that a callback it received leaves in an
-	// argument, substituted at each call (`Callback_Read`).
-	callback_result_reads: map[Symbol_Id][]Callback_Read,
-	// design.md "Global write effects": per call in a body, what a procedure
-	// variable it calls through may hold, and what each procedure-valued
-	// argument may be, as the write effects resolved them.
-	called_values:   map[Call_Site][]Effect_Arg,
-	argument_values: map[Call_Site][]Effect_Arg,
+	// What the analyses settled of those bodies, for this target.
+	using summaries: Program_Summaries,
+	// What they settle of a package on every target, once an interface file asks
+	// (`interface_summaries`).
+	every_target:    ^Program_Summaries,
 	// design.md "Borrowed callable views": a signature's contract with the view
 	// as an added first parameter, both ways.
 	receiver_contracts:   map[Symbol_Id]Symbol_Id,
@@ -332,24 +363,6 @@ Compiler :: struct {
 	proc_contract_checks: [dynamic]Proc_Contract_Check,
 	// The contracts a conditional between two inferred callbacks joined.
 	contract_joins: [dynamic]Symbol_Id,
-	// Direct summary dependencies, discovered while building each body's first
-	// provenance graph. The solver schedules only callers of a changed callee.
-	result_summary_dependencies: map[Symbol_Id][]Symbol_Id,
-	// design.md "Global write effects": the globals an indirect call may write
-	// or read, settled before provenance runs; each body's are in its
-	// `Effect_Program` summary.
-	indirect_writes:     map[Effect_Key][]Symbol_Id,
-	indirect_reads:      map[Effect_Key][]Symbol_Id,
-	// Per body that calls a procedure value it received, its summaries apart
-	// from that value, which each call substitutes; and the bodies an indirect
-	// call may run, nil until there are bodies to choose from.
-	callback_summaries:  map[Symbol_Id]^Callback_Summary,
-	effect_unions:       map[Effect_Key][]int,
-	global_writes_ready: bool,
-	thread_spawns:       [dynamic]Thread_Spawn,
-	// The bodies the write effects settled over, with each one's summaries, for
-	// the summaries after them.
-	effect_program:      Effect_Program,
 	// design.md "Globals while tasks run": per body, the globals whose stored
 	// carriers it may reach and the allocator regions it may use (in
 	// `effect_program`); and what every thread runs when it exits, a

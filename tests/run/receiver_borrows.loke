@@ -99,6 +99,21 @@ forward :: proc(source: $S) -> int where interfaces.Iterable(S), S.Element == in
 	return total;
 }
 
+// design.md "Receiver forms": a method's value has the type of a free procedure
+// with its signature, at compile time too, and a call through it passes the
+// address.
+Cell :: struct { n: int }
+impl Cell { read :: proc(self: ^) -> int { return self.n; } }
+read_free :: proc(cell: ^Cell) -> int { return cell.n * 10; }
+apply :: proc(callback: $T, cell: ^Cell) -> int { return callback(cell); }
+stored_calls :: proc() -> int {
+	cell := Cell{4};
+	f := Cell.read;
+	return f(&cell) + apply(f, &cell) + Cell.read(cell);
+}
+static_assert(type_of(Cell.read) == type_of(read_free));
+static_assert(stored_calls() == 12);
+
 make_inline :: proc() -> Inline(int, 4) {
 	built: Inline(int, 4) = {};
 	built.push(3);
@@ -156,4 +171,16 @@ main :: proc() {
 	// with the address written or implied.
 	bag := Bag{[dynamic]int{1, 2, 3}};
 	fmt.println(free_view(&bag).len(), bag.view()[1], bag.spelled_view()[2], Bag.view(&bag)[0]);
+
+	cell := Cell{3};
+	f := Cell.read;
+	g := read_free;
+	fmt.println(f(&cell), g(&cell), stored_calls());
+	f, g = g, f;
+	fmt.println(f(&cell), g(&cell), typeid_of(type_of(Cell.read)) == typeid_of(type_of(read_free)));
+	table := [2]type_of(read_free){Cell.read, read_free};
+	fmt.println(table[0](&cell), apply(table[1], &cell));
+	view := Bag.view;
+	view = free_view;
+	fmt.println(view(&bag)[1]);
 }

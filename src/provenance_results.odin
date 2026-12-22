@@ -520,6 +520,9 @@ prov_has_direct_body :: proc(c: ^Compiler, id: Symbol_Id) -> bool {
 	if sym == nil || sym.kind != .Proc {
 		return false
 	}
+	if is_selected_code(c, id) {
+		return true // one that is never summarized, so a call of it adds nothing
+	}
 	if sym.proc_literal != nil {
 		return sym.proc_literal.body != nil
 	}

@@ -19,4 +19,6 @@ main :: proc() {
 	fmt.println(stored);
 	pointer := Counter_Pointer(&c);
 	fmt.println(Counter.read(pointer));
+	method := Counter.read;
+	fmt.println(method(c));
 }

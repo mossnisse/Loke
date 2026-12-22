@@ -102,3 +102,31 @@ impl List {
 // Sends through a sink of this package.
 // inferred: writes package state
 forward :: proc(value: int) ---;
+
+// One branch's procedure writes, and the other's does not.
+bump :: proc() ---;
+
+// A variable a `when` declares.
+select_next :: proc() ---;
+
+// One branch's procedure returns its argument.
+viewed :: proc(text: string_view) -> string_view ---;
+
+// One branch's procedure calls what it is passed, here through another.
+relay :: proc(callback: proc()) ---;
+
+relayed :: proc() ---;
+
+// A `when` statement that asks for the target, and a caller of its procedure.
+branched :: proc(text: string_view) -> string_view ---;
+
+calls_branched :: proc(text: string_view) -> string_view ---;
+
+// Only what this one does itself.
+// inferred: result borrows `text`
+// inferred: writes package state
+mixed :: proc(text: string_view) -> string_view ---;
+
+// A `when` statement that asks for something else is the same on every target.
+// inferred: writes package state
+sized :: proc() ---;

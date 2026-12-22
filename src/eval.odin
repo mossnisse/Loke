@@ -1866,6 +1866,14 @@ eval_argument_slot :: proc(
 ) -> (out: ^Eval_Value, success: bool) {
 	info := type_of(ev.k.c, symbol.proc_type)
 	mode := param_mode_at(info, index)
+	if mode == .Borrow && held == nil {
+		// design.md "Receiver forms": a call through the method's value passes the
+		// pointer itself.
+		type := values != nil ? values[index].type : expr_base(argument).type
+		if pointer_to_element(ev.k.c, type) == symbol.params[index] {
+			mode = .Value
+		}
+	}
 	slot: ^Eval_Value
 	if held != nil && mode != .Value {
 		// The storage the caller holds is the argument; a value parameter copies it.

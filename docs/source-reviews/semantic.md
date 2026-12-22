@@ -1,20 +1,10 @@
 # Review of `src/semantic.odin`
 
-## A borrowed method and its pointer signature get different types
+## A borrowed method and its pointer signature get different types — fixed
 
-[Receiver forms](../design.md#receiver-forms) gives the unbound method below the procedure type `proc(^Cell) -> int`. The checker rejects the assignment with L0310, printing that same type on both sides. Reversing the declarations to `f := read_free; f = Cell.read;` succeeds. Declaring `f: proc(p: ^Cell) -> int = Cell.read;` also accepts the subsequent assignment. Neither scalar result needs an [inferred contract](../../src/proc_contracts.odin#L16).
-
-```loke
-package main;
-Cell :: struct { n: int }
-impl Cell { read :: proc(self: ^) -> int { return self.n; } }
-read_free :: proc(p: ^Cell) -> int { return p.n; }
-main :: proc() { f := Cell.read; f = read_free; }
-```
-
-The [signature builder](../../src/check.odin#L1080) records a borrowed `Cell` for the method and a value of type `^Cell` for the free procedure. [Interning](../../src/semantic.odin#L1213) distinguishes both representations, and [conversion](../../src/semantic.odin#L1535) bridges them in only one direction. The [type printer](../../src/types.odin#L696) displays them alike. In separate checks both `static_assert(type_of(Cell.read) == type_of(read_free));` and the corresponding comparison of their `typeid_of` values fail.
-
-Use the pointer signature for the method's procedure-value identity. Preserve the [implicit address and explicit pointer forms](../../src/check_calls.odin#L686) for a stored method separately from that identity. Simply accepting the reverse assignment would still leave two type IDs. Extend the [receiver tests](../../tests/run/receiver_borrows.loke#L90) with both assignment orders, both identity checks, and calls through an inferred method with a value and its address. Keep result contracts and parameter effects in the comparison.
+A `self: ^` method's value has the pointer signature, and a call through it
+writes the address ([Receiver forms](../design.md#receiver-forms)).
+`tests/run/receiver_borrows.loke` pins both.
 
 ## The FIFO worklist retains consumed entries until it empties
 

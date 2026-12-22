@@ -585,13 +585,20 @@ report_argument_copies :: proc(k: ^Checker, v: ^Expr_Call) {
 	if sym != nil && sym.kind == .Builtin {
 		return
 	}
-	info := underlying_info(k.c, call_proc_type(k.c, v))
+	// A container insertion reports its element as the insertion it is.
+	inserted := sym != nil ? container_inserted_slot(sym.container_op) : -1
+	record_argument_copies(k, call_proc_type(k.c, v), v.bound, .Argument, inserted)
+}
+
+// The copies a call of a procedure of `proc_type` makes of `bound`, its
+// arguments by parameter, but for the one at `inserted`. An operator's operands
+// are bound and copied as a call's arguments are.
+record_argument_copies :: proc(k: ^Checker, proc_type: Type_Id, bound: []Expr, site: Copy_Site, inserted := -1) {
+	info := underlying_info(k.c, proc_type)
 	if info == nil {
 		return
 	}
-	// A container insertion reports its element as the insertion it is.
-	inserted := sym != nil ? container_inserted_slot(sym.container_op) : -1
-	for argument, index in v.bound {
+	for argument, index in bound {
 		if argument == nil || index >= len(info.parameters) || index == inserted {
 			continue
 		}
@@ -601,7 +608,7 @@ report_argument_copies :: proc(k: ^Checker, v: ^Expr_Call) {
 			continue
 		}
 		if expression_is_borrowed_place(argument) {
-			record_copy(k, .Argument, expr_span(argument), argument, type)
+			record_copy(k, site, expr_span(argument), argument, type)
 		}
 	}
 }

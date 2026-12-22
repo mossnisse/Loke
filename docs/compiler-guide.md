@@ -178,7 +178,8 @@ Linux is a target in progress ([Linux support plan](linux-support.md)).
 warnings are not part of the language: a program means the same with them on
 or off. They cover every copy [the ownership
 rule](design.md#value-semantics-and-the-ownership-rule) makes: bindings,
-assignments, argument copies, returns, place operands and fallbacks of
+assignments, argument copies, those of a declared
+[operator](design.md#operator-declarations)'s operands, returns, place operands and fallbacks of
 [`or_else` or `or_return`](design.md#operator-ownership), [aggregate
 literal](design.md#struct-literals) elements, [variant](design.md#unions)
 payloads, [container insertion](design.md#container-insertion), variadic pack
@@ -451,11 +452,21 @@ result is not also listed as borrowed, and an argument the result borrows is
 not also listed for its allocator. The receiver is the parameter `self`.
 
 Three things get no line. A generic procedure has a contract for each
-instantiation, not one. A procedure inside a `when` is checked for one target,
-and the file is every target's. And what a procedure value or `dyn` view
-handed to the procedure writes is the caller's to know, so only state of the
-procedure's own package and of the packages it imports is named. The lines are
-therefore the same whichever program the package is checked in.
+instantiation, not one. What a procedure value or `dyn` view handed to the
+procedure writes is the caller's to know, so only state of the procedure's own
+package and of the packages it imports is named. And code a `when` selects is
+checked for one target, and the file is every target's, so the lines leave out:
+
+- a procedure or variable declared inside a file-scope `when`, and whatever
+  another procedure takes from one by calling, returning, or writing it;
+- a procedure with a `when` statement that asks for the target: its condition
+  names `LOKE_OS`, `LOKE_ARCH`, `LOKE_ENDIAN`, a declaration inside a
+  file-scope `when`, or a constant computed from one of them.
+
+The lines are therefore the same whichever program the package is checked in,
+and for whichever target. No line does not say that there is nothing to know:
+`os.working_directory` calls a procedure each platform has its own of, and its
+doc comment says which allocator its result uses.
 
 The lines report what the compiler found in this version of the body. They
 are not part of the signature, and editing a body can change them; a release
@@ -786,7 +797,8 @@ that produced the diagnostics:
 - **Hover** shows the declaration of the name under the cursor and its
   [doc comment](design.md#doc-comments), as [`-doc`](#common-options) shows it. A
   procedure shows its signature, under the [`// inferred:` lines](#inferred-lines)
-  its interface file has, a type or constant its declaration, and a
+  of its interface file and what else holds on the target being checked, a type
+  or constant its declaration, and a
   variable, parameter, or field its type.
 - **Go to definition** jumps to where the name is declared, including in an
   imported package or the bundled library.

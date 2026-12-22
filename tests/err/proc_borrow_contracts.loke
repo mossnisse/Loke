@@ -22,18 +22,18 @@ write_borrow :: proc(value: ^Inline) { value.items[0] = 9; }
 escape :: proc() -> []int {
 	value: Inline = {};
 	f := Inline.view;
-	return f(value);
+	return f(&value);
 }
 invalidate :: proc() {
 	value: Inline = {};
 	f := Inline.view;
-	view := f(value);
+	view := f(&value);
 	drop(value);
 	fmt.println(view[0]);
 }
 temporary :: proc() {
 	f := Inline.view;
-	view := f(Inline{{1, 2}});
+	view := f(&Inline{{1, 2}});
 	fmt.println(view[0]);
 }
 main :: proc() {}

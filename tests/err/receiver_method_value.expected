@@ -4,3 +4,6 @@ cannot initialise `proc(Counter) -> int` with `proc(^Counter) -> int`
 L0310
 @21:27
 cannot pass `Counter` with `Counter_Pointer`
+L0310
+@23:21
+cannot pass `^Counter` with `Counter`

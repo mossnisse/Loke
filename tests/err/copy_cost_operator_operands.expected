@@ -1,0 +1,33 @@
+warning[L0507]: this return copies 1024 bytes from `a`
+@10:54
+warning[L0507]: this operand copies 1024 bytes from `big`
+@35:11
+an operator or method taking it by pointer, as `self: ^`, copies nothing
+warning[L0507]: this operand copies 1024 bytes from `big`
+@36:6
+warning[L0507]: this operand copies 1024 bytes from `other`
+@36:12
+warning[L0507]: this operand copies 1024 bytes from `big`
+@37:6
+warning[L0507]: this operand copies 1024 bytes from `other`
+@37:12
+warning[L0507]: this operand copies 1024 bytes from `big`
+@38:7
+warning[L0507]: this operand copies 1024 bytes from `big`
+@39:6
+warning[L0507]: this operand copies 1024 bytes from `big`
+@41:12
+warning[L0507]: this operand copies 1024 bytes from `big`
+@42:10
+warning[L0507]: this operand copies 1024 bytes from `big`
+@43:2
+warning[L0507]: this operand copies 1024 bytes from `other`
+@43:9
+warning[L0507]: this operand copies 1024 bytes from `renamed`
+@45:6
+warning[L0507]: this operand copies 1024 bytes from `big`
+@46:36
+this runs on every iteration of the enclosing loop
+L0315
+@55:2
+unknown name `not_declared`

@@ -1,0 +1,56 @@
+package main;
+
+// compiler-guide.md "Copy-cost diagnostics": an operand of a declared operator is
+// copied as an argument is, whatever form the operator is written in, and one the
+// operator takes by pointer is not.
+
+Big :: struct { words: [128]u64 }
+impl Big {
+	holds :: operator(in) proc(index: int, big: Big) -> bool { return big.words[index] != 0; }
+	plus :: operator(+) proc(a, b: Big) -> Big { return a; }
+	less :: operator(<) proc(a, b: Big) -> bool { return a.words[0] < b.words[0]; }
+	negated :: operator(-) proc(a: Big) -> u64 { return a.words[0]; }
+	at :: operator([]) proc(self, index: int) -> u64 { return self.words[index]; }
+	part :: operator([:]) proc(self: ^, lo, hi: int) -> []u64 { return self.words[lo:hi]; }
+	times :: operator(*) proc(self: ^, factor: u64) -> u64 { return self.words[0] * factor; }
+}
+
+Grid :: struct { sum: u64 }
+impl Grid {
+	at :: operator([]) proc(self, index: int) -> Big { return Big{}; }
+	set :: operator([]=) proc(self: inout Grid, index: int, value: Big) { self.sum += value.words[index]; }
+	add :: operator(+=) proc(self: inout Grid, value: Big) { self.sum += value.words[0]; }
+}
+
+Renamed :: distinct Big;
+impl Renamed { delegate(+); }
+
+// The built-in comparison a delegate reaches reads both arrays in place.
+Words :: distinct [128]u64;
+impl Words { delegate(==); }
+
+main :: proc() {
+	big := Big{};
+	other := Big{};
+	_ = 3 in big;
+	_ = big + other;
+	_ = big > other;
+	_ = -big;
+	_ = big[3];
+	grid := Grid{};
+	grid[0] = big;
+	grid += big;
+	big += other;
+	renamed := Renamed{};
+	_ = renamed + Renamed{};
+	foreach (i in 0 ..< 2) { _ = i in big; }
+
+	// None of these copies: a pointer receiver, a temporary, a move, a built-in.
+	_ = big[1:2].len();
+	_ = big * 2;
+	_ = 3 in Big{};
+	_ = 3 in move(other);
+	words := Words{};
+	_ = words == words;
+	not_declared();
+}

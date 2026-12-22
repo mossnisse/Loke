@@ -522,7 +522,7 @@ annotate_symbol_use :: proc(k: ^Checker, v: ^Expr_Base, symbol_id: Symbol_Id, na
 		if reject_test_procedure_use(k, sym, name, v.span) {
 			return
 		}
-		v.type = sym.proc_type
+		v.type = callee ? sym.proc_type : procedure_value_type(k.c, sym)
 		warn_deprecated_use(k, sym, name, v.span)
 
 	case .Builtin:

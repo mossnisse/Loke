@@ -601,6 +601,7 @@ classify_destructure :: proc(k: ^Checker, plan: ^Destructure, operand: Expr, sit
 // A point that duplicates a value instead of moving or borrowing it (compiler-guide.md "Copy-cost diagnostics").
 Copy_Site :: enum {
 	Argument,
+	Operand,
 	Binding,
 	Assignment,
 	Return,
@@ -623,6 +624,7 @@ Copy_Site :: enum {
 @(private = "file", rodata)
 COPY_SITE_TEXT := [Copy_Site]string {
 	.Argument          = "argument",
+	.Operand           = "operand",
 	.Binding           = "binding",
 	.Assignment        = "assignment",
 	.Return            = "return",
@@ -756,6 +758,12 @@ report_inline_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 	}
 	if held.site == .Adapter {
 		add_notef(k.c, NO_SPAN, "%s", adapter_hint(held))
+		return
+	}
+	// Not every operand may be a `move`: a compound assignment's target and an
+	// indexed value are places.
+	if held.site == .Operand {
+		add_notef(k.c, NO_SPAN, "an operator or method taking it by pointer, as `self: ^`, copies nothing")
 		return
 	}
 	// Never advise inout: it grants mutation and changes which aliases are legal

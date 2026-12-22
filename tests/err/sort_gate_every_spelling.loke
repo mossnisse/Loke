@@ -13,5 +13,6 @@ main :: proc() {
 	slice_sorter := ([]mut Slice).reverse_sort;
 	values := [dynamic]Taken{};
 	sorter(inout values);
-	slice_sorter([]mut Slice{});
+	slices := []mut Slice{};
+	slice_sorter(&slices);
 }

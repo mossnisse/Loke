@@ -17,6 +17,8 @@ LOKE_RECHECK_PROVENANCE :: #config(LOKE_RECHECK_PROVENANCE, false)
 Checked_Body :: struct {
 	literal: ^Expr_Proc,
 	clean:   bool,
+	// The conditions of the `when` statements written in it.
+	whens:   []Expr,
 }
 
 // What the solve of a body's last summary found to report, kept out of the
@@ -34,7 +36,7 @@ Body_Report :: struct {
 // for them. One graph is built and released at a time.
 analyze_program_provenance :: proc(k: ^Checker) {
 	compute_global_writes(k)
-	reports := settle_result_summaries(k)
+	reports := settle_result_summaries(k, diagnose = !k.c.thread_summaries_wanted)
 	check_proc_contracts(k)
 	if k.c.thread_summaries_wanted {
 		compute_thread_summaries(k)
@@ -70,10 +72,9 @@ analyze_program_provenance :: proc(k: ^Checker) {
 //   making an empty one is no growth to visit the caller again for.
 // - The program has a `parallel` statement. Its diagnostics also read the
 //   thread summaries, which settle after these.
-@(private = "file")
-settle_result_summaries :: proc(k: ^Checker) -> []Body_Report {
+@(private)
+settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> []Body_Report {
 	reports := make([]Body_Report, len(k.c.checked_bodies), context.temp_allocator)
-	diagnose := !k.c.thread_summaries_wanted
 	clock := 0
 	grew_at := make([]int, len(k.c.symbols), context.temp_allocator)
 	made_at := make([]int, len(k.c.symbols), context.temp_allocator)

@@ -58,7 +58,7 @@ impl Owned {
 CONSTANT :: Inline{{8, 9}};
 constant_view :: proc() -> []int {
 	f := Inline.view;
-	return f(CONSTANT);
+	return f(&CONSTANT);
 }
 
 allocate :: proc() -> Box(int) { return box(0); }
@@ -81,7 +81,7 @@ main :: proc() {
 	fmt.println(run(pick, values[:])[0], stored(values[:])[1]);
 	value := Inline{{3, 4}};
 	callback := Inline.view;
-	fmt.println(callback(value)[0]);
+	fmt.println(callback(&value)[0]);
 	fmt.println(read(Inline.view, &value)[1]);
 	summer: proc(self: Inline) -> int = Inline.sum;
 	fmt.println(summer(value), borrow_two(0, &value)[0]);

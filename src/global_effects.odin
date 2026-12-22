@@ -945,7 +945,7 @@ effect_targets :: proc(c: ^Compiler, call: Effect_Call, seen: ^map[Effect_Key]bo
 		// A distinct procedure type holds what the type it wraps holds.
 		held := type_underlying(c, call.type)
 		for body, index in bodies {
-			if used_as_value[body.symbol] && assignable(c, body.type, held) {
+			if used_as_value[body.symbol] && assignable(c, procedure_value_type(c, symbol_of(c, body.symbol)), held) {
 				append(&out, index)
 			}
 		}
@@ -1067,7 +1067,7 @@ procedure_value_targets :: proc(c: ^Compiler, v: ^Expr_Call) -> ([]Symbol_Id, bo
 		if sym == nil {
 			return nil, false
 		}
-		if !assignable(c, sym.proc_type, target.type) {
+		if !assignable(c, procedure_value_type(c, sym), target.type) {
 			continue
 		}
 		if _, summarized := result_summary(c, symbol); !summarized {
