@@ -132,14 +132,13 @@ impl String_Builder {
 		reads the assembled text need not allocate a `string`. The view reads the
 		builder's own buffer, so an append while the view is still live is
 		rejected. `copy_string` is the one to reach for when the text really must
-		outlast the builder.
+		outlast the builder. It takes constant time.
 	*/
 	// The rejection is L0512, "a read-only borrow of it is still in use".
 	// `path.join` hands the view straight to `path.clean`.
 	view :: proc(self: ^) -> string_view {
-		// Unreachable through the public surface, which never admits a partial
-		// rune. The diverging fallback is a guard, not a policy.
-		return string_view.from_utf8(self.data[:]) or_else panic("String_Builder holds invalid UTF-8");
+		// Every append takes text, a rune, or an ASCII byte, so the bytes are valid.
+		return view_of_valid(self.data[:]);
 	}
 
 	/// A copy of what is written so far. The builder is not disturbed either way.

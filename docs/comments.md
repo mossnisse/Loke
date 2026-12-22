@@ -122,6 +122,15 @@ split or one traversal are apart whatever names reach them, and nothing is
 known, or assumed, about two splits or two traversals of the same storage,
 which the suspended source rules out.
 
+Two mutable views whose elements interleave, such as the top and bottom rows of
+a column-major [`core:math/dense`](standard-library.md#coremathdense) matrix,
+have no such split, since neither's elements all come before the other's.
+Checking them apart would be a new kind of borrow, over strided index sets,
+in every rule that compares places, for one shape of one library's problem.
+It was declined. A blocked algorithm that updates two row blocks indexes both
+through the one view that holds them, as the package's own factorizations do,
+or copies the smaller into a panel; the left and right columns split.
+
 ### An atomic retains what it stores
 
 An `Atomic(^T)` is the one place checked code writes a pointer through a
@@ -1179,6 +1188,17 @@ negated result of a `!=`, `<=`, or `>=` fallback. A distinct boolean would give
 `a == b` and its fallback `a != b` different types, and `x in c` a type other
 than the comparison it stands beside.
 
+The tested value of a declared `in` may be an implicit selector or a typeless
+literal, `.North in walls`, and then waits for the operator's parameter as [an
+argument does](#arguments-typed-after-inference). The container already gives
+the tested value its type when it is a map or a range, so a declared set would
+otherwise be the one container that did not. The container alone then selects
+the operator, for the reason a waiting argument does not take part. Other
+operators do not do this: a comparison's selector takes the other operand's
+type, and an arithmetic operand's the destination's, and a third source would
+make `x: A = .Member + b` ambiguous between the destination and the overloads
+of `+` that take `b`.
+
 A procedure group's generic member is an ordinary procedure too, so its
 instances are checked against the group's operator only where an operator use
 selects one: `Value(int) + Value(int)` must take that shape, while a direct
@@ -1212,6 +1232,17 @@ silently moves arbitrary runtime work into compilation.
 File and environment access belong in explicit build inputs. Ambient compiler
 I/O would make evaluation depend on the machine instead of the source and build
 configuration. A runtime call with constant arguments remains a runtime call.
+
+Generating declarations, by injecting names, by handling tokens or syntax trees,
+or by expanding a static loop at file scope, was declined. A name no source
+writes cannot be found by a reader, `-api`, or the language server without
+running the program that makes it, and every file of a package would wait on
+that run before its names resolve. Serialization, printing, and command-line
+parsing are written with [reflection](design.md#compile-time-reflection) and
+static `foreach` inside one generic procedure, which needs no new names.
+Bindings to a foreign library do need new names, and a separate program that
+writes a `.loke` file gives them as source that is checked and read like any
+other.
 
 User lifecycle hooks are excluded from evaluated paths. Running them correctly
 would require reproducing runtime copies, moves, cleanup, and their order;
@@ -1321,9 +1352,18 @@ The main rejected alternatives were:
   hide the callable's layout and lifetime, and need rules for conditional or
   unreachable captures.
 - **Inferred receiver modes:** a body edit could change which callback APIs
-  accept the literal. The current plain `self` matches the library's callable
-  constraint; mutable and consuming callable designs remain
-  [open](open-questions.md#what-a-capture-literals-call-cannot-do).
+  accept the literal. The plain `self` matches the library's callable
+  constraint, reads the captures, and writes through `&mut` ones. State kept
+  inside the callable, or a capture given away by the call, matters only to a
+  callable that outlives its scope, so a mutable or consuming `call`, and a
+  `dyn mut proc` view to reach one, wait for an [owning erased
+  value](open-questions.md#owning-runtime-polymorphism).
+- **An opaque result type:** `-> some Callable(...)`, as Rust's `-> impl Fn`,
+  would let a procedure return its literal, whose type no signature can name.
+  The caller would then depend on the body for the result's size and borrows,
+  which a signature is meant to settle, and only one literal could be returned.
+  A callable that leaves its frame is a named record, or later that owning
+  value.
 - **A structural environment plus code pointer:** it would expose captures in
   type identity and make calls indirect. An ordinary generated record keeps
   generic calls direct and optimizable.
@@ -1333,6 +1373,15 @@ The main rejected alternatives were:
 
 `capture` is contextual after a procedure literal's signature, preserving its
 use as an ordinary identifier elsewhere.
+
+`capture(limit)` writes one name that defines the capture and uses the local.
+The compiler's [queries](compiler-architecture.md#snapshots-and-queries) answer
+no symbol there, and the language server refuses to rename either binding,
+saying so. A rename could rewrite the clause as `capture(new = limit)` or
+`capture(limit = new)`, and `capture(move(limit))` as `capture(limit =
+move(new))`, but it would then edit text that is not the name, in a request
+that promises to change one binding. Writing the clause in its `name = value`
+form first separates the two, and either then renames.
 
 [Compile-time evaluation](design.md#compile-time-procedure-evaluation) runs a
 capture literal as the record it abbreviates, so a constant can be computed
@@ -2170,9 +2219,16 @@ a wrapper type: an importer of `wrap.Wrap($T)` can extend every
 resolved by itself, so that it specializes `impl Io_Result($T)` as
 `impl Result(int, Io_Error)` would, whichever is written first. Only an
 application whose expansion applies a generic `struct` or `union` is such a
-block. One over `[$N]u8` would be a block on a shape, which no `impl` is yet
-([Generic implementations on structural
-shapes](open-questions.md#generic-implementations-on-structural-shapes)).
+block. One over `[$N]u8` would be a block on a shape, which no `impl` is.
+
+An `impl` over a shape, `impl (a: $T, b: $T)` or `impl [$N]u8`, was declined.
+A parameter's type may be such a pattern because the call names the procedure.
+A method is found from its receiver's type, and a shape belongs to no
+declaration, so every lookup on every record, array, or union in the package
+would have to try each pattern, and two that both match would need a rule to
+order them. A family of shapes has two spellings already: a free procedure
+with the pattern as its parameter, and a generic record or union that names
+the family and holds its methods.
 
 Diagnostics and `typeid` names spell the expansion, and that is settled, not
 left for later. A type is interned once, whatever spelling reached it, so
@@ -4398,6 +4454,27 @@ operation does.
 
 ## Standard-library API choices
 
+### Deterministic math functions
+
+[`core:math`](standard-library.md#coremath)'s transcendental functions bind
+the C library and are not deterministic. The statically linked UCRT chooses
+between an FMA3 and a legacy implementation at run time, and the two disagreed
+on up to one seeded argument in 40 (`tan`, 2026-10-27); LLVM also folds a call
+with constant arguments using the compiling machine's library. Neither path is
+more than an ulp from correct rounding, but `exp` misses it on about one
+argument in 200 and `sin` and `cos` on one in 40 (2026-10-29, against
+[the oracle](../tests/math_oracle.odin)), and `sinf` and `cosf` of an infinity
+return a negative NaN.
+
+The answer is a separate correctly rounded package,
+[`core:math/repro`](standard-library.md#coremathrepro), with platform math
+kept for the programs that want its speed. Whether `core:math` itself later
+takes those kernels is a release's decision once coverage and measurements
+justify it ([Standard-library
+maturity](future-plans.md#standard-library-maturity)).
+
+### Choices by package
+
 Public contracts live in [standard-library.md](standard-library.md). The package
 boundaries and API shapes follow a few common choices:
 
@@ -4712,6 +4789,18 @@ boundaries and API shapes follow a few common choices:
   exhaustive searches for hard-to-round cases give; `exp`, `log`, `sin`,
   `cos`, and `tan` rest on them, so they are as sound as those searches,
   and tests on a finite corpus are regression evidence.
+- **What is not proved of `core:math/repro`.** `sin`, `cos`, and `tan` are
+  [proved correctly rounded](standard-library.md#coremathrepro). `pow`'s slow
+  path is within 2^-240 of x^y, and a value within 2^-230 of a midpoint is
+  tested for being exactly that midpoint, so it decides every argument unless
+  an x^y that is not a midpoint comes within 2^-230 of one. The slow paths of
+  `atan2`, `asin`, and `acos`, within 2^-305, and of `log2` and `log10`,
+  within 2^-248, never meet a midpoint, but could meet a result that close to
+  one. For one-argument functions exhaustive searches bound that distance, but
+  none for binary64 `asin`, `acos`, `log2`, or `log10` is relied on here, and
+  no search covers two `f64` arguments. This is a limit of what is known, not
+  work left to choose: a published search would close a function's case, and
+  the results are the same everywhere either way.
 - **The composite magnitudes are `core:math/repro`'s.** The only callers of
   a nondeterministic function outside `core:math`'s own procedures were the
   magnitudes of `Complex` and `Quaternion`. `core:math` cannot call
@@ -5208,7 +5297,7 @@ boundaries and API shapes follow a few common choices:
   measured a 256 x 256 product through a view's checked `[r, c]` at five to
   eight times the final kernel's time, and checked index arithmetic alone
   kept the loop from vectorizing
-  ([Overflow checks in index arithmetic](open-questions.md#overflow-checks-in-index-arithmetic)).
+  ([Overflow checks in index arithmetic](#overflow-checks-in-index-arithmetic)).
   The one rule, not a run-time check, keeps `multiply_into(out, a, b)` from
   writing what it reads. Strides are not negative; a reversed view waits for
   a caller.
@@ -5619,6 +5708,9 @@ each dependency's source, version, immutable commit, and checksum
 ([Packages and dependencies](future-plans.md#packages-and-dependencies)). What
 identity and compatibility boundary that selection works within is open
 ([Package and import versioning](open-questions.md#package-and-import-versioning)).
+Writing the version in the import path instead, as Go does for a major version,
+was declined: an upgrade would edit every importing file, and two majors of one
+package in a program are what one name for one directory rules out.
 Why each file still names its package is under
 [Every file names its package](#every-file-names-its-package).
 
@@ -6224,6 +6316,23 @@ The same reviews proposed these changes of structure, which are declined:
   `argument_can_wait` each traverse a conditional argument: the walk is as
   deep as the conditional is written.
 
+### Source review costs measured and not taken (2026-12-22)
+
+Two more hypotheses of the source reviews, timed the same way:
+
+- **One pending list and reused name maps per selection round** (`select.odin`).
+  Each round of file-scope selection walks a file's items three times and
+  allocates its maps anew, so a chain in which each `when` branch declares the
+  constant the next condition reads is quadratic. 200 such links take 61 ms
+  against 59 for 200 independent branches, 400 take 81 against 56, and 1,600
+  take 485 against 61. Each link is a round, and no program is known with more
+  than a few.
+- **One set of effects for a procedure without callbacks**
+  (`settle_thread_facts`). Such a body's own and whole summaries are the same,
+  and both are kept. Settling every summary takes 0.06 ms of a run of
+  `bench/dense.loke` and 0.07 of `examples/corpus_runner.loke`, 1.5% of what
+  collecting them does, so a second representation would save nothing seen.
+
 ### `-opt=speed` unswitches loops
 
 A checked index such as `out[i + j*n]`, in a loop over `i`, leaves the
@@ -6248,6 +6357,39 @@ Loke's own checks, which C at `-O2` does not have, so removing it is what
 The option is LLVM's, not Clang's, so a Clang that drops it would fail every
 `-opt=speed` build. The optimization corpus of the full gate builds at that
 level.
+
+### Overflow checks in index arithmetic
+
+The checked operators panic on overflow
+([Integer overflow](design.md#integer-overflow)), and a branch per element
+keeps the optimizer from vectorizing a loop, even where the induction
+variable and the bound make an overflow impossible. A signed sum or
+difference written as an index has no branch of its own: its overflow is
+tested behind the bounds comparison
+([Runtime and library boundary](compiler-architecture.md#runtime-and-library-boundary)),
+and LLVM vectorizes past that, so `xs[i + offset]` and `xs[i - offset]` in a
+loop cost what the wrapping forms do. A check that does not vary in the loop,
+behind one that does, is removed by [unswitching the
+loop](#-optspeed-unswitches-loops): the checked `k*n` of
+`out[i + j*n] = out[i + j*n] + a[i + k*n]*factor`, or a `b[round]` after
+`a[r*n + c]`. Two shapes still pay, measured on 2026-11-16 after `c2645cd2`
+with Clang 22.1.8, and stay so:
+
+- **An operation below the last one.** In `xs[base + i + 1]` the inner
+  `base + i` keeps its branch. The bounds comparison cannot stand in for it,
+  since a valid index may pass through a negative result, as `xs[i - 10 + 20]`
+  does, and a sum that wrapped looks the same. `xs[i + (base + 1)]` is the
+  fast form.
+- **A product**, which can wrap to any index. Computed before the loop, or
+  written `*%` where its operands are known to be in range, it costs nothing.
+
+Proving the common shapes overflow-free (an index affine in loop variables
+whose ranges are known before the loop) was declined because it does not reach
+the loops that need it, such as `hand_multiply`'s of `bench/dense.loke`, where
+nothing bounds `n` before the loops. Versioning the loop would, at the cost of
+a second copy of every such loop, for a cost the program can already write
+away. A descending index, `xs[last - i]`, is not vectorized with `-%` either,
+so its checks are not what holds it.
 
 ### A temporary lent to a call keeps its slot
 

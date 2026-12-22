@@ -1,0 +1,10 @@
+// A negative capacity is named as the mistake, not reported as a length that
+// exceeds it (design.md "Allocators").
+package main;
+
+capacity :: proc() -> int { return -1; }
+
+main :: proc() {
+	xs := make([dynamic]int, 0, capacity());
+	_ = xs;
+}

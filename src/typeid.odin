@@ -145,15 +145,16 @@ request_referenced_typeids :: proc(c: ^Compiler, type: Type_Id) {
 		}
 		request_typeid(c, referenced)
 	}
-	element, key, _ := type_info_relations(c, type)
-	consider(c, element)
-	consider(c, key)
-	// A `distinct` type's parts are reached through the type it is declared over.
-	if info := type_of(c, type); c.format_requested && info != nil && info.kind != .Distinct {
+	// The parts of a type include what its metadata names.
+	if info := type_of(c, type); c.format_requested && info != nil {
 		for component in type_components(c, info) {
 			consider(c, component)
 		}
+		return
 	}
+	element, key, _ := type_info_relations(c, type)
+	consider(c, element)
+	consider(c, key)
 }
 
 // A symbol's package-qualified identity. A bare identifier is not one: two

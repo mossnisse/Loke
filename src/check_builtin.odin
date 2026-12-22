@@ -72,6 +72,8 @@ check_builtin_call :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, symbo
 		check_type_info_of(k, v, ident)
 	case .Strings_Allocate:
 		check_strings_allocate(k, v, ident)
+	case .Strings_View_Of_Valid:
+		check_strings_view_of_valid(k, v, ident)
 	case .Allocation_Failed:
 		check_allocation_failed(k, v, ident)
 	case .Atomic_Load, .Atomic_Store, .Atomic_Exchange, .Atomic_Compare_Exchange,
@@ -108,6 +110,17 @@ check_strings_allocate :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident) {
 	targets := []Type_Id{TYPE_STRING_VIEW, TYPE_ALLOCATOR}
 	if check_typed_builtin_args(k, v, ident, "L0637", "a `string_view` and an `Allocator`", targets) {
 		v.type = result_type(k, TYPE_STRING, TYPE_ALLOCATOR_ERROR)
+	}
+}
+
+// `view_of_valid(bytes) -> string_view`, package-private to `core:strings`: the
+// text conversion `string_view.from_utf8` is, without its validation.
+@(private = "file")
+check_strings_view_of_valid :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident) {
+	targets := []Type_Id{slice_of(k.c, TYPE_U8, mutable = false)}
+	if check_typed_builtin_args(k, v, ident, "L0637", "a `[]u8`", targets) {
+		v.operation = Call_Text_Conversion{op = .View_Of_Valid}
+		v.type = TYPE_STRING_VIEW
 	}
 }
 

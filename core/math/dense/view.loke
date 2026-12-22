@@ -63,7 +63,7 @@ check_block :: proc(row, column, rows, columns, row_count, column_count: int) {
 // The kernels index with this. Every index they form is below the view's
 // checked extent, so the arithmetic cannot overflow and is written wrapping:
 // a checked `+` or `*` is a branch per element, which keeps a loop from
-// vectorizing (open-questions.md "Overflow checks in index arithmetic").
+// vectorizing (comments.md "Overflow checks in index arithmetic").
 @(private)
 offset :: proc(row, column, row_stride, column_stride: int) -> int {
 	return row*%row_stride +% column*%column_stride;

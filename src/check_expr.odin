@@ -1237,11 +1237,13 @@ annotate_user_operator :: proc(k: ^Checker, v: ^Expr_Base, chosen: Symbol_Id) ->
 
 // design.md "Operator declarations": an operator with no overload of its own
 // that applies falls back to `==` or `<`, with the operands exchanged, the
-// result negated, or both.
+// result negated, or both. An `lhs` of INVALID_TYPE is an operand not yet checked,
+// which waits for the type of the chosen operator's parameter.
 check_user_binary :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) -> bool {
 	operands := [2]Type_Id{lhs, rhs}
 	written := make([]Arg_Info, 2, context.temp_allocator)
 	written[0] = arg_from_expr(v.lhs)
+	written[0].waiting = lhs == INVALID_TYPE
 	written[1] = arg_from_expr(v.rhs)
 	args := written
 	fallback: Operator_Fallback

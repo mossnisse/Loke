@@ -222,6 +222,10 @@ checklist.
 
 ### Added
 
+- The tested value of a declared `in` takes its type from the operator's parameter
+  ([Operator declarations](docs/design.md#operator-declarations)), as a map's key and a range's
+  element already did: with `walls` a `container.Bit_Set(Direction)`, `.North in walls` was
+  `L0385` and needed `Direction.North`. The container alone selects the operator.
 - `io.read_to_end_into(reader, inout collected, limit)` appends the rest of a stream to a caller's
   array, reading straight into the capacity it has
   ([Shared I/O contract](docs/standard-library.md#shared-io-contract)). `limit` bounds the bytes
@@ -248,6 +252,13 @@ checklist.
 
 ### Changed
 
+- `String_Builder.view` takes constant time
+  ([`String_Builder`](docs/standard-library.md#string_builder)). It read the whole text again to
+  validate it, on every call, and so did `finish`, `copy_string`, and their `try_` forms, and with
+  them `strings.join`, `repeat`, `replace`, `to_upper`, and `to_lower`.
+- `make([dynamic]T, 0, -1)` panics with "a container's capacity cannot be negative", as do
+  `Deque.init(-1)` and `Priority_Queue.init(-1)`, where it said that the length exceeded the
+  capacity.
 - A `move` parameter over 128 bytes is bound to the storage its caller hands over, as a value
   parameter of that size already was, rather than copied into the callee's frame, which is a
   copy smaller for it. Moving a 4,824-byte record down 20 levels of recursion 100,000 times

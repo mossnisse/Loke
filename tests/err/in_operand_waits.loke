@@ -1,0 +1,24 @@
+// design.md "Operator declarations": the tested value of an `in` waits for the
+// operator the container chooses, takes no part in choosing it, and is checked
+// against its parameter.
+package main;
+
+import "core:container";
+
+Direction :: enum { North, East, South, West }
+Color :: enum { Red, Green }
+
+Both :: struct { direction: Direction, color: Color }
+faces :: operator(in) proc(direction: Direction, both: Both) -> bool { return direction == both.direction; }
+shows :: operator(in) proc(color: Color, both: Both) -> bool { return color == both.color; }
+
+Box :: struct($T: type) { item: int }
+boxed :: operator(in) proc(item: Option($U), box: Box(int)) -> bool { return false; }
+
+main :: proc() {
+	walls := container.Bit_Set(Direction).of(.North);
+	_ = .Up in walls;
+	_ = .Red in Both{.North, .Red};
+	_ = .North in 5;
+	_ = .none in Box(int){1};
+}

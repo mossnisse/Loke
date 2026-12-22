@@ -23,7 +23,7 @@
 */
 // standard-library "`core:strings`".
 //
-// The compiler contributes one package-private primitive:
+// The compiler contributes two package-private primitives. The first is
 //
 //   allocate_string(text: string_view, allocator: Allocator)
 //       -> Result(string, Allocator_Error)
@@ -33,7 +33,12 @@
 // so this is the one thing a library cannot express — `copy` and `try_copy`
 // below are its public face. `fmt.to_string` has the primitive too and calls it
 // directly; the rest of the standard library goes through `copy` and `try_copy`
-// or a builder.
+// or a builder. The second is
+//
+//   view_of_valid(bytes: []u8) -> string_view
+//
+// which is `string_view.from_utf8` without the check. Only `String_Builder.view`
+// calls it, over bytes that were valid when they were appended.
 @(public)
 package strings;
 

@@ -164,6 +164,12 @@ argument_needs_context :: proc(e: Expr) -> bool {
 	return false
 }
 
+// Whether an argument has no type until its parameter gives it one (design.md
+// "Arguments typed after inference").
+argument_takes_context :: proc(e: Expr) -> bool {
+	return argument_needs_context(e) && argument_can_wait(e)
+}
+
 // A capture literal lowers to a composite but has its own type, so it is
 // checked, and binds, like any typed argument; only the forms that have no
 // type without a destination wait.

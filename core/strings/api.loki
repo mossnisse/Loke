@@ -114,7 +114,7 @@ impl String_Builder {
 		reads the assembled text need not allocate a `string`. The view reads the
 		builder's own buffer, so an append while the view is still live is
 		rejected. `copy_string` is the one to reach for when the text really must
-		outlast the builder.
+		outlast the builder. It takes constant time.
 	*/
 	// inferred: result borrows `self`
 	view :: proc(self: ^) -> string_view ---;

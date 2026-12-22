@@ -1812,7 +1812,8 @@ so code that reserves before each append reserves ahead.
 A reservation whose total exceeds the largest `int` is an allocation failure:
 `try_reserve` reports it and `reserve` applies the allocator's policy.
 
-`view` borrows the text written so far without allocating. The borrow checker
+`view` borrows the text written so far, in constant time and without
+allocating. The borrow checker
 rejects an append while the view is live, so a reader that only inspects the
 result (as `path.join` does before `path.clean`) need not copy it.
 
@@ -4333,7 +4334,7 @@ the functions it implements with results that agree, and the magnitudes
 `complex_abs` and `quaternion_abs`. The remaining
 procedures, `sqrt` and `mod` included, are exact or correctly rounded, so
 their results are the same everywhere. See
-[Deterministic math functions](open-questions.md#deterministic-math-functions).
+[Deterministic math functions](comments.md#deterministic-math-functions).
 
 ### Integer bit operations
 
@@ -4509,8 +4510,8 @@ not the `f64` one narrowed, which could round twice.
   tan in double precision", ARITH 2026, above 2^10, or 2^4 for `tan`, and
   CORE-MATH's below) leave no result within 2^-117 of a midpoint, relative
   to it, for `sin` and `cos`, and 2^-134 for `tan`. The proof is as sound
-  as those searches. The functions not yet proved are in
-  [Open questions](open-questions.md#deterministic-math-functions).
+  as those searches. What is known of the other functions is in
+  [comments.md](comments.md#choices-by-package).
 - `asin` and `acos` give radians, from -pi/2 to pi/2 and from 0 to pi. NaN
   and every argument outside [-1, 1], ±Inf included, give NaN. `asin(±0)`
   is ±0 and `asin(±1)` is ±pi/2; `acos(1)` is +0, `acos(-1)` is pi, and

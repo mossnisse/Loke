@@ -224,6 +224,7 @@ Text_Op :: enum {
 Text_Conversion :: enum {
 	String_From_Bytes,  // `string.from_utf8(bytes)` — validate and copy
 	View_From_Bytes,    // `string_view.from_utf8(bytes)` — validate and borrow
+	View_Of_Valid,      // `core:strings`' `view_of_valid(bytes)`: borrow bytes known to be valid
 	Prefix_From_Bytes,  // `string_view.from_utf8_prefix(bytes)`: borrow the valid prefix
 	String_From_C_View, // `string.from_utf8(cview)` — scan, validate, and copy
 	C_View_From_Bytes,  // `cstring_view.from_bytes(bytes)` — check the terminator and borrow

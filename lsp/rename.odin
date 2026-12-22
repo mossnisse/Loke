@@ -333,7 +333,7 @@ rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot:
 		where_written := written_at(source, token.lo)
 		if word == old {
 			if !resolved {
-				return fmt.tprintf("`%s` at %s has no binding the compiler recorded, as in an inactive `when` branch, a generic that is never instantiated, or an interface slot, so rename cannot tell what it names.", old, where_written)
+				return fmt.tprintf("`%s` at %s has no binding the compiler recorded, as in an inactive `when` branch, a generic that is never instantiated, an interface slot, or a capture named after its local, so rename cannot tell what it names.", old, where_written)
 			}
 			if !same_binding(rs, at.symbol, target) { continue }
 			// `f(old = value)` names the callee's parameter, which the caller's

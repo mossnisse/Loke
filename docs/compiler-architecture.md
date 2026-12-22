@@ -1076,6 +1076,9 @@ or every program importing the package reports `L0737`.
 Package-private `allocate_string` bridges `core:strings` and `core:fmt` to the
 runtime, returning `Result(string, Allocator_Error)`. `allocation_failed`
 applies allocator policy, including non-unwinding `.Trap` failure.
+`view_of_valid`, private to `core:strings`, is `string_view.from_utf8` without
+its check: `String_Builder.view` calls it over bytes that every append already
+knew to be valid, so a view takes constant time.
 `String_Builder.finish` copies because raw dynamic-array storage cannot become a
 string's reference-counted allocation directly.
 

@@ -34,8 +34,7 @@
 */
 // standard-library "`core:math`". The variation was measured: on one machine,
 // the C library's FMA3 and legacy paths disagree on about one `sin` in a
-// hundred. open-questions.md "Deterministic math functions" records the
-// proposed fix.
+// hundred (comments.md "Deterministic math functions").
 //
 // Deliberately not a procedure group — design.md "Operator lookup and overload
 // resolution" leaves `f32` vs `f64` overloads ambiguous for an untyped literal,

@@ -608,6 +608,9 @@ resolve_operator_set :: proc(k: ^Checker, span: Span, set: Operator_Set, args: [
 		return INVALID_SYMBOL, nil
 	}
 	sym := symbol_of(k.c, cand.symbol)
+	if !type_waiting_arguments(k, sym, cand, grouped = len(set.members) > 1) {
+		return INVALID_SYMBOL, nil
+	}
 	bound, ok := bind_candidate_slots(k, cand, sym, span)
 	if !ok {
 		return INVALID_SYMBOL, nil

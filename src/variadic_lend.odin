@@ -51,6 +51,14 @@ variadic_spread_type :: proc(c: ^Compiler, from, pack: Type_Id) -> (Type_Id, boo
 	return lent, true
 }
 
+// The element type a spread already checked as `variadic_spread_type` says is lent
+// as, and whether the pack lends its elements: only then is its type a `[]T` and
+// not the pack's own.
+checked_spread_lends :: proc(c: ^Compiler, spread, pack: Type_Id) -> (Type_Id, bool) {
+	pointee, lends := variadic_lent_pointee(c, slice_element(c, pack))
+	return pointee, lends && slice_element(c, spread) == pointee
+}
+
 // A pack element's base once it is checked against `expected`, unless ranking
 // already checked it, or nil if it has no type. Shared with `..dyn I` packs.
 checked_pack_element :: proc(k: ^Checker, e: Expr, expected: Type_Id, prechecked: bool) -> ^Expr_Base {
@@ -90,7 +98,7 @@ pass_lent_element :: proc(k: ^Checker, e: Expr, element, pointee: Type_Id, prech
 // A spread a `..^T` pack lends the elements of points where it points, as one
 // `^T` element whose targets are the spread's, and any other at the pack's type.
 prov_pack_spread_type :: proc(c: ^Compiler, spread, pack: Type_Id) -> Type_Id {
-	_, lends := variadic_spread_type(c, spread, pack)
+	_, lends := checked_spread_lends(c, spread, pack)
 	return lends ? slice_element(c, pack) : pack
 }
 

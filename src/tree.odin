@@ -122,6 +122,9 @@ write_tree_interfaces :: proc(root: string, config: Compilation_Config, check: b
 			return 1
 		}
 		if check_session(&s, dir, true) {
+			// The interface writer frees nothing (doc.odin), so what it builds
+			// lasts for this package.
+			context.allocator = context.temp_allocator
 			code = max(code, write_interfaces(c, c.root_package, check, root_only = true))
 		} else {
 			code = max(code, 1)

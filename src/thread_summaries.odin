@@ -183,7 +183,7 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> []Thread_Body {
 				handle_call_regions(c, &kept)
 			}
 			own.calls[position] = kept
-			own.parts[position] = slice.clone(call_parts(c, body.literal.symbol, kept, open = false), context.temp_allocator)
+			own.parts[position] = call_parts(c, body.literal.symbol, kept, open = false)
 		}
 		// Solved last: the solve's storage is the graph's.
 		body_global_reach(k, graph, &own.reach)
@@ -256,10 +256,8 @@ note_reached_globals :: proc(state: ^Prov_Solve, slot: int, span: Span, out: ^Ef
 	source := Effect_Source{span = span, precision = state.precision[slot]}
 	add_reached_global(c, out, graph.prov_slots[slot].symbol, source)
 	row := reach_row(state, state.reach, slot)
-	for index in 0 ..< state.loans {
-		if !bit_get(row, index) {
-			continue
-		}
+	bits := set_bits(row, state.loans)
+	for index in next_set_bit(&bits) {
 		root := graph.roots[int(graph.loans[index].root)]
 		if root.origin != INVALID_SYMBOL {
 			add_reached_global(c, out, root.origin, source)

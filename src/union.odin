@@ -560,56 +560,10 @@ finish_union_construct :: proc(k: ^Checker, v: ^Expr_Call, subject: Type_Id, ind
 
 	// design.md "Zero values": explicit constant variant construction is
 	// permitted at static duration when its payload is constant.
-	if inner := expr_base(value); inner != nil && base_is_const(inner) &&
-	   variant_payload_is_constant(k.c, payload, inner.const_value) {
+	if inner := expr_base(value); inner != nil && base_is_const(inner) {
 		// A payloadless variant's constant holds none.
 		v.const_value = union_const(k.c, subject, index, written == TYPE_VOID ? Const_Value{} : inner.const_value)
 	}
-}
-
-// Whether this constant has a complete target byte image to place in a union's
-// payload storage. Text holds relocatable pointers, so it has none.
-@(private = "file")
-variant_payload_is_constant :: proc(c: ^Compiler, payload: Type_Id, value: Const_Value) -> bool {
-	if type_size(c, payload) == 0 || value.kind == .Invalid || value.kind == .Nil {
-		return true
-	}
-	info := underlying_info(c, payload)
-	if info == nil {
-		return false
-	}
-	#partial switch info.kind {
-	case .Bool, .Int, .Enum, .Rune, .Float, .Typeid, .Allocator_Error:
-		return true
-	case .Array:
-		if value.aggregate == nil {
-			return false
-		}
-		for element in value.aggregate.elements {
-			if !variant_payload_is_constant(c, info.element, element) {
-				return false
-			}
-		}
-		return true
-	case .Struct:
-		if value.aggregate == nil {
-			return false
-		}
-		for element, index in value.aggregate.elements {
-			symbol := symbol_of(c, info.fields[index])
-			if symbol == nil || !variant_payload_is_constant(c, symbol.type, element) {
-				return false
-			}
-		}
-		return true
-	case .Union:
-		if value.aggregate == nil || value.aggregate.variant < 0 || value.aggregate.variant >= len(info.variants) {
-			return false
-		}
-		element := len(value.aggregate.elements) > 0 ? value.aggregate.elements[0] : Const_Value{}
-		return variant_payload_is_constant(c, info.variants[value.aggregate.variant], element)
-	}
-	return false
 }
 
 Variant_Key :: struct { union_type: Type_Id, index: int }

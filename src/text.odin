@@ -4,6 +4,8 @@
 // all built in, and Loke has no methods on built-in types.
 package lokec
 
+import "core:fmt"
+
 // The two carriers that promise valid UTF-8 and carry a byte length. A
 // `cstring_view` makes no encoding promise (design.md).
 type_is_utf8_text :: proc(c: ^Compiler, id: Type_Id) -> bool {
@@ -35,7 +37,7 @@ type_is_text :: proc(c: ^Compiler, id: Type_Id) -> bool {
 check_text_operation :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) -> bool {
 	name := sel.name.text
 	op := text_op_named(name)
-	if op == .None && name != "from_utf8" && name != "from_utf8_prefix" && name != "from_runes" && name != "from_bytes" {
+	if op == .None && !names_text_constructor(name) {
 		return false
 	}
 	operand := check_receiver(k, sel)
@@ -50,19 +52,13 @@ check_text_operation :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) ->
 	}
 
 	if base := expr_base(sel.operand); base.value_category == .Type {
-		switch {
-		case name == "from_utf8" && (base.denoted_type == TYPE_STRING || base.denoted_type == TYPE_STRING_VIEW):
-			check_from_utf8(k, v, base.denoted_type)
-		case name == "from_utf8_prefix" && base.denoted_type == TYPE_STRING_VIEW:
-			check_from_utf8(k, v, base.denoted_type, prefix = true)
-		case name == "from_bytes" && base.denoted_type == TYPE_CSTRING_VIEW:
-			check_from_utf8(k, v, base.denoted_type)
-		case name == "from_runes" && base.denoted_type == TYPE_STRING:
-			check_from_runes(k, v)
-		case:
-			return false
+		for constructor in TEXT_CONSTRUCTORS {
+			if constructor.name == name && constructor.target == base.denoted_type {
+				check_text_constructor(k, v, constructor)
+				return true
+			}
 		}
-		return true
+		return false
 	}
 	if op == .None || !type_is_text(k.c, operand) {
 		return false
@@ -126,90 +122,88 @@ TEXT_OP_NAMES := [Text_Op]string {
 @(private = "file")
 text_op_named :: proc(name: string) -> Text_Op {
 	for op_name, op in TEXT_OP_NAMES {
-		if op != .None && op_name == name {
+		if op_name == name {
 			return op
 		}
 	}
 	return .None
 }
 
+// A constructor written on a text type, `target.name(...)`.
+@(private = "file")
+Text_Constructor :: struct {
+	name:   string,
+	target: Type_Id,
+	op:     Text_Conversion,
+}
+
+@(private = "file", rodata)
+TEXT_CONSTRUCTORS := [?]Text_Constructor {
+	{"from_utf8", TYPE_STRING, .String_From_Bytes},
+	{"from_utf8", TYPE_STRING_VIEW, .View_From_Bytes},
+	{"from_utf8_prefix", TYPE_STRING_VIEW, .Prefix_From_Bytes},
+	{"from_bytes", TYPE_CSTRING_VIEW, .C_View_From_Bytes},
+	{"from_runes", TYPE_STRING, .String_From_Runes},
+}
+
+// Asked before the receiver is checked, so another member's name falls through.
+@(private = "file")
+names_text_constructor :: proc(name: string) -> bool {
+	for constructor in TEXT_CONSTRUCTORS {
+		if constructor.name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // design.md "string type conversions" and "Typed fallibility": the validating
 // constructors produce `Option(T)`, `.none` for invalid input, and the prefix
-// one a view, since some prefix is always valid. The one argument
-// is a value, by position or under `parameter`, and a `[dynamic]T` or `[N]T` reads
-// as the slice expected (design.md "Implicit type conversions"). Its type, or
-// INVALID_TYPE once reported.
+// one a view, since some prefix is always valid. The one argument is a value, by
+// position or by name, and a `[dynamic]T` or `[N]T` reads as the slice expected
+// (design.md "Implicit type conversions").
 @(private = "file")
-text_constructor_source :: proc(k: ^Checker, v: ^Expr_Call, name, parameter: string, element: Type_Id) -> Type_Id {
+check_text_constructor :: proc(k: ^Checker, v: ^Expr_Call, constructor: Text_Constructor) {
+	op, target := constructor.op, constructor.target
+	name := fmt.tprintf("%s.%s", type_name(k.c, target), constructor.name)
+	element, parameter := TYPE_U8, "bytes"
+	if op == .String_From_Runes {
+		element, parameter = TYPE_RUNE, "runes"
+	}
 	if len(v.args) != 1 {
 		errorf(k.c, v.span, "L0561", "`%s` takes one argument, found %d", name, len(v.args))
-		return INVALID_TYPE
+		return
 	}
 	arg := v.args[0]
 	if arg.mode != .Value || (arg.name.text != "" && arg.name.text != parameter) {
 		errorf(k.c, arg.span, "L0561", "`%s` takes one value argument named `%s`", name, parameter)
-		return INVALID_TYPE
+		return
 	}
 	expected := slice_of(k.c, element, mutable = false)
 	source := check_single_expr(k, arg.value, expected)
-	if source != INVALID_TYPE && array_views_as(k.c, source, expected) && !materialize(k, arg.value, expected) {
-		return INVALID_TYPE
-	}
-	return expr_base(arg.value).type
-}
-
-@(private = "file")
-bind_text_constructor :: proc(k: ^Checker, v: ^Expr_Call, op: Text_Conversion, target: Type_Id) {
-	v.resolution = Resolution{kind = .Builtin_Operator}
-	v.operation = Call_Text_Conversion{op = op}
-	v.bound = bound_exprs(k, v.args[0].value)
-	v.type = op == .Prefix_From_Bytes ? target : option_type(k, target, v.span)
-}
-
-@(private = "file")
-check_from_runes :: proc(k: ^Checker, v: ^Expr_Call) {
-	source := text_constructor_source(k, v, "string.from_runes", "runes", TYPE_RUNE)
-	if source == INVALID_TYPE {
-		return
-	}
-	if info := type_of(k.c, source); info.kind != .Slice || info.element != TYPE_RUNE {
-		errorf(
-			k.c, expr_span(v.args[0].value), "L0561",
-			"`string.from_runes` takes a `[]rune`, found `%s`", type_name(k.c, source),
-		)
-		return
-	}
-	bind_text_constructor(k, v, .String_From_Runes, TYPE_STRING)
-}
-
-@(private = "file")
-check_from_utf8 :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id, prefix := false) {
-	name, op := "string.from_utf8", Text_Conversion.String_From_Bytes
-	switch {
-	case prefix:                      name, op = "string_view.from_utf8_prefix", .Prefix_From_Bytes
-	case target == TYPE_STRING_VIEW:  name, op = "string_view.from_utf8", .View_From_Bytes
-	case target == TYPE_CSTRING_VIEW: name, op = "cstring_view.from_bytes", .C_View_From_Bytes
-	}
-	source := text_constructor_source(k, v, name, "bytes", TYPE_U8)
-	if source == INVALID_TYPE {
+	if source == INVALID_TYPE || (array_views_as(k.c, source, expected) && !materialize(k, arg.value, expected)) {
 		return
 	}
 	// design.md "Implicit type conversions": an unfixed string is the `cstring_view`
 	// source, read up to its first zero byte and validated like any other.
-	if target == TYPE_STRING && source == TYPE_UNTYPED_STRING {
-		if !materialize(k, v.args[0].value, TYPE_CSTRING_VIEW) {
-			return
-		}
-		source = TYPE_CSTRING_VIEW
-	}
-	// Nominal, like the receivers: a `distinct` byte slice needs a written conversion.
-	info := type_of(k.c, source)
-	if target == TYPE_STRING && info.kind == .CString_View {
-		op = .String_From_C_View
-	} else if info.kind != .Slice || info.element != TYPE_U8 {
-		accepted := target == TYPE_STRING ? "a `[]u8` or `cstring_view`" : "a `[]u8`"
-		errorf(k.c, expr_span(v.args[0].value), "L0561", "`%s` takes %s, found `%s`", name, accepted, type_name(k.c, source))
+	if op == .String_From_Bytes && expr_base(arg.value).type == TYPE_UNTYPED_STRING && !materialize(k, arg.value, TYPE_CSTRING_VIEW) {
 		return
 	}
-	bind_text_constructor(k, v, op, target)
+	// Nominal, like the receivers: a `distinct` slice needs a written conversion.
+	source = expr_base(arg.value).type
+	info := type_of(k.c, source)
+	if op == .String_From_Bytes && info.kind == .CString_View {
+		op = .String_From_C_View
+	} else if info.kind != .Slice || info.element != element {
+		accepted := op == .String_From_Bytes ? " or `cstring_view`" : ""
+		errorf(
+			k.c, expr_span(arg.value), "L0561", "`%s` takes a `%s`%s, found `%s`",
+			name, type_name(k.c, expected), accepted, type_name(k.c, source),
+		)
+		return
+	}
+	v.resolution = Resolution{kind = .Builtin_Operator}
+	v.operation = Call_Text_Conversion{op = op}
+	v.bound = bound_exprs(k, arg.value)
+	v.type = op == .Prefix_From_Bytes ? target : option_type(k, target, v.span)
 }

@@ -196,6 +196,10 @@ emit_text_conversion :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> st
 		data, length := emit_slice_parts(e, v.bound[0])
 		return emit_checked_view(e, as_type, data, length)
 
+	case .View_Of_Valid:
+		data, length := emit_slice_parts(e, v.bound[0])
+		return emit_ptr_len(e, STRING_VIEW_TYPE, data, length)
+
 	case .Prefix_From_Bytes:
 		// The same borrow, of the bytes that are valid.
 		data, length := emit_slice_parts(e, v.bound[0])

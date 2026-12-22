@@ -1352,6 +1352,9 @@ rename_follows_lookup_rules_from_review :: proc(t: ^testing.T) {
 		// is a reserved word.
 		{"keyword-generic", "package main;\nKind :: enum { default, other }\nunused :: proc(value: $T) { _ = Kind.default; }\nmain :: proc() { _ = Kind.default; }\n", "default, other", "plain", "has no binding the compiler recorded"},
 		{"keyword-when", "package main;\nKind :: enum { default, other }\nmain :: proc() { when (false) { _ = Kind.default; } _ = Kind.default; }\n", "default, other", "plain", "has no binding the compiler recorded"},
+		// A capture named after its local is one name for two bindings.
+		{"capture-shorthand", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "a capture named after its local"},
+		{"capture-named", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old = old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "main.loke:2"},
 		// `[dynamic]` is always the dynamic array; an index is not a type.
 		{"dynamic-length", "package main;\nN :: 2;\nmain :: proc() { a: [N]int = {}; _ = a; }\n", "N ::", "dynamic", "would be read as a keyword there"},
 		{"dynamic-length-parenthesised", "package main;\nN :: 2;\nmain :: proc() { a: [(N)]int = {}; _ = a; }\n", "N ::", "dynamic", "main.loke:2"},

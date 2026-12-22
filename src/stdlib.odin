@@ -137,6 +137,9 @@ contribute_standard_members :: proc(k: ^Checker, pkg: ^Package) {
 		// Copies known-valid UTF-8 from a supplied allocator, reporting failure;
 		// `core:strings` wraps it in `copy`/`try_copy`.
 		contribute_builtin(c, pkg, "allocate_string", .Strings_Allocate, public = false)
+		// Views a builder's bytes, which only valid UTF-8 is ever appended to,
+		// without reading them again. It checks nothing, so no other package has it.
+		contribute_builtin(c, pkg, "view_of_valid", .Strings_View_Of_Valid, public = false)
 		contribute_builtin(c, pkg, "allocation_failed", .Allocation_Failed, public = false)
 	case STD_SYNC:
 		// design.md "Concurrency and the memory model": the ordering enum is

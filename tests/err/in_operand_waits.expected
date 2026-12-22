@@ -1,0 +1,12 @@
+L0363
+@20:6
+`Direction` has no member `Up`
+L0391
+@21:11
+operator `in` is ambiguous here
+L0392
+@22:13
+no overload of operator `in` applies to these arguments
+L0392
+@23:12
+no overload of operator `in` applies to these arguments

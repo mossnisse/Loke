@@ -1,0 +1,15 @@
+// compiler-architecture.md "Runtime and library boundary": a builder's text was
+// valid when it was appended, so neither a view of it nor a finished copy reads
+// it again to validate it.
+package main;
+
+import "core:fmt";
+import "core:strings";
+
+main :: proc() {
+	builder: strings.String_Builder = {};
+	builder.append("text");
+	fmt.println(builder.view());
+	fmt.println(builder.copy_string());
+	fmt.println(builder.finish());
+}

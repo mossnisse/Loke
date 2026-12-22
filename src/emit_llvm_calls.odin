@@ -145,7 +145,7 @@ emit_call :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 	case .Free_All:
 		emit_region_reset(e, v)
 		return "0"
-	case .None, .Size_Of, .Align_Of, .Offset_Of, .Is_Copyable, .Is_Union,
+	case .None, .Strings_View_Of_Valid, .Size_Of, .Align_Of, .Offset_Of, .Is_Copyable, .Is_Union,
 	     .Static_Assert, .Build_Config, .Source_Location, .Caller_Location,
 	     .Type_Of, .Typeid_Of, .Fields_Of, .Enum_Values_Of, .Variants_Of:
 	}
@@ -274,17 +274,19 @@ emit_make_container :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> str
 	provider := gep_field(e, CONTAINER_TYPE, header, CONTAINER_ALLOC)
 	store_scalar(e, "ptr", allocator, provider)
 
-	// design.md: `cap` defaults to `len`, and a `len > cap` relationship is an
-	// ordinary program fault rather than an allocation failure.
+	// design.md "Allocators": a bad length or capacity is an ordinary program
+	// fault rather than an allocation failure. `cap` defaults to `len`.
 	length := values[0] == "" ? "0" : values[0]
 	capacity := length
+	negative := emit_value(e, "icmp slt i64 %s, 0", length)
+	panic_if(e, negative, "make.negative_len", "a container's length cannot be negative")
 	if !is_map && values[1] != "" {
 		capacity = values[1]
+		negative = emit_value(e, "icmp slt i64 %s, 0", capacity)
+		panic_if(e, negative, "make.negative_cap", "a container's capacity cannot be negative")
 		bad := emit_value(e, "icmp sgt i64 %s, %s", length, capacity)
 		panic_if(e, bad, "make.len_gt_cap", "a container's length cannot exceed its capacity")
 	}
-	negative := emit_value(e, "icmp slt i64 %s, 0", length)
-	panic_if(e, negative, "make.negative", "a container's length cannot be negative")
 
 	helper := is_map ? "loke_rt_v1_map_reserve" : "loke_rt_v1_dyn_reserve"
 	status := emit_value(e, "call i32 @%s(ptr %s, ptr %s, i64 %s)", helper, header, container_ops_global(e, checked.type), capacity)
@@ -535,10 +537,9 @@ emit_spread_pack :: proc(
 		if operand.spread {
 			data := operands.spread_data[next_spread]
 			advance = operands.spread_len[next_spread]
-			lent, spread_lends := variadic_spread_type(e.c, expr_base(operand.value).type, pack_type)
 			next_spread += 1
-			if spread_lends {
-				emit_pack_lend_spread(e, slice_element(e.c, lent), element, data, advance, buffer, position)
+			if lent, lends := checked_spread_lends(e.c, expr_base(operand.value).type, pack_type); lends {
+				emit_pack_lend_spread(e, lent, element, data, advance, buffer, position)
 			} else if lend || !managed {
 				// Bitwise, with any flags left clear.
 				bytes := emit_value(e, "mul i64 %s, %d", advance, size)

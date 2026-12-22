@@ -1,0 +1,2 @@
+define internal *String_Builder.view(
+not call i64 @loke_rt_v1_utf8_prefix

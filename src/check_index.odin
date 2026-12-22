@@ -231,8 +231,11 @@ check_in :: proc(k: ^Checker, v: ^Expr_Binary) {
 	}
 	// Nominal (design.md "Distinct types"): a distinct map reaches its own `in`.
 	if type_kind(k.c, container) != .Map {
-		element := check_single_expr(k, v.lhs)
-		if element == INVALID_TYPE {
+		// design.md "Operator declarations": an element with no type of its own waits
+		// for the declared operator's parameter, as an argument does.
+		waits := argument_takes_context(v.lhs)
+		element := waits ? INVALID_TYPE : check_single_expr(k, v.lhs)
+		if element == INVALID_TYPE && !waits {
 			return
 		}
 		if check_user_binary(k, v, element, container) {

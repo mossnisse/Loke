@@ -764,6 +764,18 @@ ziggurat tables. The remaining candidates are listed in
 [Standard-library maturity](#standard-library-maturity).
 None is added until a caller needs it.
 
+### `log(n!)` in `poisson`
+
+`stirling_error` in [discrete.loke](../core/random/discrete.loke) computes
+`log(n!)` for an integral `n` from 1 to 15 through a general `log_gamma`, its
+one caller. `n!` is an integer below 2^53 there, so one `repro.log` of the
+product is correctly rounded, where `log_gamma` is up to five ulps off, and
+removes about 25 lines. The value feeds `poisson`'s acceptance test from a mean
+of 10, so a candidate that close to the boundary would be decided the other
+way, a change of values under
+[Reproducibility](standard-library.md#reproducibility). It is made with the
+next change that increments `random.SEQUENCE_VERSION`, and not for itself.
+
 ### Longer seeds
 
 `from_seed` takes 64 bits, which is enough to name a run but not to reach

@@ -123,52 +123,6 @@ implicit call reborrows to analyze. Do not adopt those changes solely to work
 around the current implementation. Revisit them only with concrete examples and
 a demonstrably smaller set of semantic rules.
 
-## Source selection rounds
-
-The 2026-12-12 [review](source-reviews/select.md#structure-and-cost) of file-scope
-selection proposes collecting the pending conditions while the selected items
-are flattened and reusing that list, and the pending-name maps, within a
-round, where each round now walks a file's items three times and allocates the
-maps anew. A chain that exposes one declaration a round pays that
-quadratically. Nothing was measured; do it with a `perf.ps1` case that shows
-the rounds costing something.
-
-## Text, thread analysis and package trees
-
-- **Text constructors.** The [constructor review](source-reviews/text.md#structure-and-cost)
-  found three places that recognize the same names. Resolve each operation
-  once and share the argument check for runes and bytes. Preserve the
-  separate rules for method receivers and implicit argument conversions.
-- **Thread summaries.** [Call collection](source-reviews/thread_summaries.md#structure-and-cost)
-  clones call parts that already live long enough. Remove that copy first.
-  Procedures without callbacks also maintain two matching sets of effects.
-  Measure the benefit of sharing them before changing the worklist.
-- **Tree memory use.** [Interface generation](source-reviews/tree.md#interface-generation-retains-memory-across-packages)
-  retained 15 allocations per small package in a Windows tracking build.
-  Scope the interface writer's scratch space to one package, keeping it
-  alive through reporting.
-
-## Type identities, records and unions
-
-- **Metadata traversal.** When values are printed, a map's parts are requested
-  twice, once as its metadata and once as its components. The
-  [typeid review](source-reviews/typeid.md#simplify-metadata-traversal) would
-  request the components alone, which asks for the key before the value.
-  Check that no `typeid` changes before taking it.
-- **Union constants.** Which [payloads](source-reviews/union.md#separate-constant-folding-from-storage-layout)
-  must wait for evaluation even when the emitter can represent them? A text
-  or SIMD payload is constructed when the program runs, or by the evaluator
-  for a constant, where a number's is folded while checking; neither is
-  rejected.
-
-## Variadic lending
-
-- **Checked spreads.** Which consumers of a [checked spread](source-reviews/variadic_lend.md#use-the-checked-spread-type-after-argument-checking)
-  can read the selected slice type directly? Provenance and the emitter select
-  it again, at two assignability checks and a slice lookup for each spread.
-  Keep conversion checks during ranking, and where an argument check may have
-  failed.
-
 ## LLVM source review follow-ups
 
 - **Returning a large value.** A result over 128 bytes is written through a
@@ -189,17 +143,8 @@ the rounds costing something.
 
 ## Package and import versioning
 
-Should import paths encode package versions? The current version leaves
-dependency versions to the build system or package manager. A future package
-design may need reproducible version selection without making source imports
-depend on a particular registry.
-
-What is decided, and why, is in
-[Projects name dependencies, not versions](comments.md#projects-name-dependencies-not-versions)
-and [Every file names its package](comments.md#every-file-names-its-package).
-
-### Before versioned sources
-
+Import paths carry no version, and that is decided
+([Projects name dependencies, not versions](comments.md#projects-name-dependencies-not-versions)).
 The local-directory workflow is implemented; versioned resolution is still a
 direction, planned in
 [Packages and dependencies](future-plans.md#packages-and-dependencies). Two
@@ -240,70 +185,6 @@ generates it from source, checks it, or runs it. It leaves this open:
   answer it. It needs its own inferred effect, and then an `inferred:`
   phrasing.
 
-## Callable records, procedures, and closures
-
-A record with a `call` method is the callable convention: `x(args)` calls it
-([Calling a value](design.md#calling-a-value)),
-[`Callable`](standard-library.md#standard-interface-catalogue) lets one generic
-signature accept a procedure or such a record, a
-[capture literal](design.md#capture-literals) declares the record from a
-clause, and a [`dyn proc` view](design.md#borrowed-callable-views) erases
-either. Their rationale is in [comments.md](comments.md#capture-literals) and
-[comments.md "Borrowed callable views"](comments.md#borrowed-callable-views).
-What stays open follows.
-
-A callable that outlives its creation scope is a separate ownership question.
-`fmt.Writer` and `log.Logger` do not establish a need for one: a formatter lends
-its sink for the call, and a logger lends process-lifetime storage, both through
-[`dyn mut` views](comments.md#formatting-and-logging-sinks-are-dyn-views).
-
-### What a capture literal's `call` cannot do
-
-A literal's `call` takes a plain `self`, so it reads its captures and writes
-through `&mut` ones. What a plain `self` cannot do is keep mutable state inside
-the callable, or hand a capture away when called and so be callable once. Both
-matter only for a callable that outlives its scope: a stored generator, a
-deferred job, a thread worker. Those wait on [Owning runtime
-polymorphism](#owning-runtime-polymorphism) and [Thread transfer needs a visible
-contract](design-review-2026-10-31.md#thread-transfer-needs-a-visible-contract). Revisit `inout` and `move`
-calls when the first API takes such a callable; the receiver mode is then
-written, for example on the clause.
-
-### A capture that takes its local's name
-
-`capture(limit)` and `capture(move(buffer))` write one name that is both the
-capture's definition and a use of the local it captures
-([Capture literals](design.md#capture-literals)). The
-[snapshot](compiler-architecture.md#snapshots-and-queries) records both bindings
-at that span, so `query_at` there answers no symbol, as it does where two
-instances disagree. The body's uses resolve to the capture, and the clause is a
-reference of the local. What should that position answer, and what should a
-rename of either binding do: rewrite the clause as `new = limit`, rename both,
-or refuse? A capture written `name = value` has no such overlap.
-
-### Returning a capture literal
-
-No signature can name a capture literal's type, so it cannot be returned or held
-in a file-scope type. A callable that is returned or kept past its frame is
-either a file-scope record written by hand or an owning erased value under
-[Owning runtime polymorphism](#owning-runtime-polymorphism). Revisit when the
-first returned closure is needed. One answer then is an opaque result type,
-`-> some Callable(proc(a, b: int) -> bool)`, as Rust's `-> impl Fn`
-is; it makes a caller depend on the body for the result's size, which works
-against [Public borrow contracts should stand on their
-own](design-review-2026-10-31.md#public-borrow-contracts-should-stand-on-their-own), and it overlaps an
-owning `dyn`. A literal that can be returned could also be a constant's value,
-which [compile-time evaluation](design.md#compile-time-procedure-evaluation)
-keeps out today; decide that with the returned closure.
-
-### A mutable callable view
-
-A [`dyn proc` view](design.md#borrowed-callable-views) is read-only, since a
-`call` takes a plain `self`. Revisit `dyn mut proc` with the `inout` call in
-[What a capture literal's `call` cannot
-do](#what-a-capture-literals-call-cannot-do): a callable that keeps mutable
-state inside itself would need a mutable view to be called through one.
-
 ## Owning runtime polymorphism
 
 Borrowed `dyn Interface` views are now defined. Should a later version add an
@@ -313,7 +194,16 @@ or a library owner built over an exposed witness primitive?
 A closure that is returned or kept past its frame is a concrete use: a
 [capture literal](design.md#capture-literals) and its borrowed
 [`dyn proc` view](design.md#borrowed-callable-views) cannot leave the body
-that wrote it.
+that wrote it, so a stored generator, a deferred job, or a thread worker is a
+file-scope record written by hand. An answer for closures also settles how a
+callable keeps mutable state inside itself or gives a capture away when called,
+an `inout` or `move` `call` with a `dyn mut proc` view beside it, which matter
+only to one that outlives its scope
+([why the literal has neither, and no opaque result type](comments.md#capture-literals)).
+Handing one to a thread also waits on [Thread transfer needs a visible
+contract](design-review-2026-10-31.md#thread-transfer-needs-a-visible-contract).
+`fmt.Writer` and `log.Logger` are not such uses: both lend their sink through
+[`dyn mut` views](comments.md#formatting-and-logging-sinks-are-dyn-views).
 
 The proposal must specify allocator identity, alignment, fallible construction,
 move, clone, drop, thread-affine destruction, and whether inline small-object
@@ -386,103 +276,6 @@ about the attribute are open:
   checking every write to the field. A program whose record holds both a queue
   it sends from and an arena's owners should decide it.
 
-## Compile-time code generation
-
-The current language evaluates ordinary procedures at compile time, treats
-types as typed compile-time values, exposes typed reflection descriptors, and
-supports statement-level static `foreach`. It deliberately does not expose
-tokens or syntax trees, generate identifiers, inject declarations, or expand a
-static loop at file scope.
-
-Experience with serialization, GUI, RPC, and binding libraries should determine
-whether typed reflection and expansion are sufficient. If declaration
-generation is eventually required, it should preserve lexical name resolution,
-hygiene, incremental compilation, and readable diagnostics rather than exposing
-an untyped token macro system by default.
-
-## Open questions in `core:math`
-
-### Deterministic math functions
-
-[`core:math`](standard-library.md#coremath)'s transcendental functions bind
-the C library and are not deterministic. The statically linked UCRT chooses
-between an FMA3 and a legacy implementation at run time, and the two disagreed
-on up to one seeded argument in 40 (`tan`, 2026-10-27); LLVM also folds a call
-with constant arguments using the compiling machine's library. Neither path is
-more than an ulp from correct rounding, but `exp` misses it on about one
-argument in 200 and `sin` and `cos` on one in 40 (2026-10-29, against
-[the oracle](../tests/math_oracle.odin)), and `sinf` and `cosf` of an infinity
-return a negative NaN.
-
-The answer so far is a separate correctly rounded package,
-[`core:math/repro`](standard-library.md#coremathrepro), with platform math
-kept and a decision on the default after measurement
-([Future plans](future-plans.md#standard-library-maturity)). Open:
-
-- Can `core:math/repro`'s `pow`, `atan2`, `asin`, `acos`, `log2`, and
-  `log10` be proved correctly rounded? `pow`'s slow path is within 2^-240
-  of x^y, and a value within 2^-230 of a midpoint is tested for being
-  exactly that midpoint, so it decides every argument unless an x^y that is
-  not a midpoint comes within 2^-230 of one. The others' slow paths, within
-  2^-305 for `atan2`, `asin`, and `acos` and 2^-248 for `log2` and `log10`,
-  never meet a midpoint, but could meet a result that close to one. For
-  one-argument functions, exhaustive searches bound that distance, but none
-  for binary64 `asin`, `acos`, `log2`, or `log10` is relied on here; no
-  search covers two `f64` arguments, and no proof is known to rule it out.
-  Their results are the same everywhere either way.
-
-## Open questions in `core:strings`
-
-### A builder's text is validated on every view
-
-[`String_Builder.view`](standard-library.md#string_builder) makes its result
-with `string_view.from_utf8`, which checks every byte, although a builder
-accepts only text, runes, and ASCII bytes and so holds valid UTF-8 by
-construction. `copy_string`, `try_copy_string`, `finish`, and `try_finish` go
-through `view`, so each is a validation pass and then the copy: `join`,
-`repeat`, `replace`, `to_upper`, `to_lower`, and `utf16.decode` pay the pass
-once per result, and a caller that reads `builder.view()` in a loop pays it
-per iteration, which "borrows the text written so far without allocating" does
-not suggest. On a 1.24 MB ASCII builder the pass was 49 µs of the 388 µs
-`copy_string` took, and on 1.42 MB of Swedish text 471 µs of 844 µs
-(`-opt=speed`, 2026-12-18, from [the review of
-`core/strings`](source-reviews/core-strings.md#p2-every-view-finish-and-copy_string-validates-the-whole-buffer-again)).
-
-The library cannot avoid the pass: `unsafe.string_view` validates as well. The
-package already receives one private compiler primitive, `allocate_string`.
-Open is which second one it should get:
-
-- A view of known-valid bytes that checks nothing makes `view` constant time
-  and each finisher one copy, but is an unchecked construction the compiler
-  must keep private to the packages it trusts.
-- An `allocate_string` that takes the builder's bytes makes each finisher one
-  copy and leaves `view` as it is.
-
-Until one exists, neither the doc comment of `view` nor the specification says
-that it costs a pass over the text.
-
-## Open questions in `core:container`
-
-### An implicit selector as an operand of a declared operator
-
-`Bit_Set(E)` declares `operator(in) proc(member: E, set: Bit_Set(E))`, and
-`.North in walls` is `L0385`: [Implicit selector expression](design.md#implicit-selector-expression)
-names a call argument as a context that supplies the type, and an operand is
-not one, although `Bit_Set(Direction).is_member(.North, walls)` is the same
-call. So the spelling the operator was added for needs its type written,
-`Direction.North in walls`, or a variable. Open is whether the selected
-operator's parameter gives an operand its type as a procedure's gives an
-argument, and what that costs overload selection when several operators are
-candidates.
-
-### `make` with a negative capacity
-
-`make([dynamic]T, 0, -1)` panics with `a container's length cannot exceed its
-capacity`, which is true and does not name the mistake. `Deque.init(-1)` and
-`Priority_Queue.init(-1)` in `core:container` pass their capacity to `make` and
-show that text. A test of the capacity's sign, with its own message, would cost
-one compare where the length is not a constant.
-
 ## Open questions in `core:mem`
 
 ### `Scratch` beside `Arena`
@@ -525,30 +318,6 @@ buffer. Open is whether that is worth a type:
 
 The header comment of `mem.loke` on why the region types are compiler-owned
 holds either way.
-
-## Open questions in `core:random`
-
-### `poisson`'s exact test reaches `log(n!)` through a general `log_gamma`
-
-`stirling_error` in [discrete.loke](../core/random/discrete.loke) computes
-`log(n!)` for an integral `n` from 1 to 15 as `log_gamma(n + 1)`, numpy's
-`random_loggam`: Stirling's series after a shift, with ten coefficients and up
-to six `repro.log` calls. It is the procedure's one caller. `n!` is an integer
-below 2^53 there, so its correctly rounded logarithm is one call:
-
-    factorial := 1.0;
-    foreach (i in 2 ..= int(n)) { factorial *= f64(i); }
-    return repro.log(factorial) - (n + 0.5)*repro.log(n) + n - 0.5*LOG_TWO_PI;
-
-That removes `log_gamma` and its table, about 25 lines, and is exact where the
-present form is up to five ulps off (`n = 2` gives `0.6931471805599458` for
-`log(2)`, which is `0.6931471805599453`; measured 2026-12-20, from [the review
-of `core/random`](source-reviews/core-random.md)). But the value feeds
-`poisson`'s acceptance test from a mean of 10, so a candidate within that
-distance of the boundary would be decided the other way: a change of values
-under [Reproducibility](standard-library.md#reproducibility). No recorded
-stream is known to contain one. It waits for the next change that increments
-`random.SEQUENCE_VERSION`, and is made with it.
 
 ## Alias facts for the optimizer
 
@@ -626,9 +395,9 @@ Open:
   contain borrows](design.md#values-that-contain-borrows) to answer, and
   unchecked code can make either overlap.
 - Does it pay? With that fact and the two attributes, measure on the `bench/`
-  kernels, after [Overflow checks in index
-  arithmetic](#overflow-checks-in-index-arithmetic), whose branches block
-  vectorization before aliasing does.
+  kernels, on loops whose [overflow
+  checks](comments.md#overflow-checks-in-index-arithmetic) do not already keep
+  them from vectorizing.
 - What unchecked code must then promise. [What is not
   checked](design.md#what-is-not-checked) would have to say that it may not
   make two checked carriers that break the one rule. A cast that only drops
@@ -641,78 +410,10 @@ Open:
   2026-12-11, as several were in early November, so it would be emitted behind
   an option until "none known" has held for a while.
 
-## Open questions from the linear algebra spike
-
-A spike tried `linalg`'s `Real` interface and generic matrix shapes against
-the compiler ([tests/pkg/real_interface](../tests/pkg/real_interface)) before
-[`core:math/linalg`](standard-library.md#coremathlinalg) and then
-[`core:math/dense`](standard-library.md#coremathdense) were built on them.
-These language questions came out of that work, and the libraries cannot
-settle them by themselves.
-
-### Disjoint strided mutable views
-
-[`core:math/dense`](standard-library.md#coremathdense) gives
-two disjoint mutable blocks of a matrix by splitting its `[]mut T`, as
-[`split_at_mut`](standard-library.md#splitting-a-mutable-slice) does. That works only
-when one block's elements all precede the other's: the left and right columns
-of a column-major matrix. The top and bottom rows of the same matrix
-interleave in memory, so no split of the slice separates them, and two
-reborrows cannot be live at once. Blocked algorithms that update a panel and a
-trailing block together want exactly that pair. The language could check
-disjointness of strided index sets, which is decidable for a fixed stride
-pattern but is a new kind of borrow; or the library could build the two views
-through `core:unsafe`, which gives up the checker's guarantee for code the
-library does not control. The package's factorizations work through one view by
-index and need neither; the question is what a user writing their own blocked
-algorithm gets.
-
-### Overflow checks in index arithmetic
-
-The checked operators panic on overflow
-([Integer overflow](design.md#integer-overflow)), and a branch per element
-keeps the optimizer from vectorizing a loop, even where the induction
-variable and the bound make an overflow impossible. A signed sum or
-difference written as an index no longer has a branch of its own: its
-overflow is tested behind the bounds comparison
-([Runtime and library boundary](compiler-architecture.md#runtime-and-library-boundary)),
-and LLVM vectorizes past that, so `xs[i + offset]` and `xs[i - offset]` in a
-loop cost what the wrapping forms do. A check that does not vary in the loop,
-behind one that does, is removed by unswitching the loop, which `-opt=speed`
-[asks for](comments.md#-optspeed-unswitches-loops) as `-opt=aggressive` always
-did: the checked `k*n` of `out[i + j*n] = out[i + j*n] + a[i + k*n]*factor`,
-or a `b[round]` after `a[r*n + c]`. Two shapes still pay, measured on
-2026-11-16 after `c2645cd2` with Clang 22.1.8:
-
-- **An operation below the last one.** In `xs[base + i + 1]` the inner
-  `base + i` keeps its branch. The bounds comparison cannot stand in for it,
-  since a valid index may pass through a negative result, as `xs[i - 10 + 20]`
-  does, and a sum that wrapped looks the same. `xs[i + (base + 1)]` is the
-  fast form.
-- **A product**, which can wrap to any index.
-
-Proving the common shapes overflow-free (an index affine in loop variables
-whose ranges are known before the loop) does not reach a loop such as
-`hand_multiply`'s, where nothing bounds `n` before the loops; versioning the
-loop would, at the cost of a second copy of it. A descending index, `xs[last - i]`, is not vectorized
-with `-%` either, so its checks are not what holds it.
-
 ## Anonymous unions and their follow-ups (2026-10-18)
 
 What the adopted proposal left open; [comments.md](comments.md#anonymous-unions)
 records why it was adopted.
-
-### Generic implementations on structural shapes
-
-A parameter's anonymous record or union binds its `$` names by label
-([Specialization](design.md#specialization)), but an `impl` subject does not:
-`impl (a: $T, b: $T) { ... }` is `L0437`, since a generic `impl` names a
-generic record's application, as `impl Pair($T, $T)` does, or a [parametric
-alias](design.md#parametric-aliases) that stands for one; an alias over a
-shape, `impl Buf($N)` for `Buf :: [$N]u8`, is `L0746`. An `impl` over a
-shape would be an [extension](design.md#methods-and-implementation-blocks)
-whose subject is a pattern, which method lookup does not match today. Revisit
-when a program wants methods on a family of shapes.
 
 ### Combining error sets
 

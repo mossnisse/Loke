@@ -482,6 +482,7 @@ Builtin_Kind :: enum u8 {
 	// Package-private to `core:strings` and to `core:fmt`, which can't import
 	// `core:strings` without pulling in the whole package.
 	Strings_Allocate,
+	Strings_View_Of_Valid,
 	// design.md "Allocation failure": for an `Allocator_Error` a library wrapper
 	// got from a `try_` form.
 	Allocation_Failed,

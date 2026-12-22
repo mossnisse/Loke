@@ -169,7 +169,7 @@ The distribution and dependency model matter. On the ordered grid, asin is
 5.54 versus 64.23 ns (11.59 times), compared with 7.02 times on seeded inputs.
 With dependent inputs, exp is 15.67 versus 35.32 ns (2.25 times), compared
 with 4.50 times for independent calls. The earlier measurements in
-[open questions](../../docs/open-questions.md#deterministic-math-functions) are broadly
+[comments.md](../../docs/comments.md#deterministic-math-functions) are broadly
 consistent with these results, but their original timing programs were not
 found among the tracked files, so their exact loops cannot be audited here.
 

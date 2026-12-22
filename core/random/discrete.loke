@@ -109,7 +109,8 @@ stirling_error :: proc(n: f64) -> f64 {
 // numpy's `random_loggam` computes it. `stirling_error` is the one caller, with
 // an integral `x` from 2 to 16, and there the result is within five ulps of the
 // correctly rounded `log((x - 1)!)`. Those ulps reach `poisson`'s exact test, so
-// they are among the values `SEQUENCE_VERSION` covers.
+// they are among the values `SEQUENCE_VERSION` covers (future-plans.md "`log(n!)`
+// in `poisson`").
 @(private)
 log_gamma :: proc(x: f64) -> f64 {
 	if (x == 2.0) { return 0.0; }

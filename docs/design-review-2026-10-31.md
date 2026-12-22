@@ -16,7 +16,7 @@ and [comments.md](comments.md); earlier drafts and their reasoning are in git.
 carries what remains of the review this one built on. The compiler optimization
 review that was split from this one is in git, last at `057b4ad2` as
 `docs/compiler-optimizations-2026-10-31.md`; what it left open is
-[Overflow checks in index arithmetic](open-questions.md#overflow-checks-in-index-arithmetic).
+[Overflow checks in index arithmetic](comments.md#overflow-checks-in-index-arithmetic), since settled.
 
 ## Contents
 
@@ -118,9 +118,8 @@ general form is better: in a parameter's type, `some I(args)` is a fresh
 inferred `$T` with the bound `I(T, args)`, and `some proc(...)` follows as
 `some Callable(...)`, as `dyn proc(...)` is already `dyn Callable(...)`. A
 reader then learns one pair over one type syntax, erased through a witness or
-specialized per argument type, and the opaque result that [Returning a capture
-literal](open-questions.md#returning-a-capture-literal) considers is the same
-word in the other position.
+specialized per argument type. An opaque result, the same word in the other
+position, was [declined](comments.md#capture-literals).
 
 **Costs.** A procedure becomes generic with no `$` in its signature, so it is
 instantiated per argument type and has no single procedure value, which `some`

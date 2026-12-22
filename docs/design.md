@@ -2832,6 +2832,8 @@ parameter's written type names none of the procedure's `$` parameters:
 parameter written `Option(T)` has no type until `T` is inferred, so an
 implicit selector filling it is typed after the other arguments have inferred
 `T` ([Arguments typed after inference](#arguments-typed-after-inference)).
+The tested value of an [`in`](#operator-declarations) takes its type from the
+container.
 
 #### Iterating an enumeration
 
@@ -3549,6 +3551,13 @@ impl Bag {
 	}
 }
 ```
+
+A tested value that takes its type from context, as `.North` in
+`.North in walls` or `{1, 2}` in `{1, 2} in board`, has none of its own. It
+takes the operator's first parameter's type, as an argument
+[typed after inference](#arguments-typed-after-inference) does: the container
+alone selects the operator, and the value is then checked against it. An `in`
+on a map or a range types it from the key or the endpoints.
 
 A comparison operator and `operator(in)` produce `bool` itself, not a type
 distinct from it. A generic member of an operator group is checked against
@@ -10303,7 +10312,8 @@ own from [`box`](#owned-values).
 - `make(Container, ..., allocator := mem.default_allocator()) -> Container`
   constructs a dynamic array or map with selected backing storage. A length
   creates zero values and therefore requires one; capacity or map reservation
-  does not. The result is an ordinary owning value.
+  does not. A negative length or capacity, or a length above the capacity,
+  panics. The result is an ordinary owning value.
 
 ```loke
 zero_length := make([dynamic]int);

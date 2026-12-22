@@ -940,7 +940,7 @@ bind_chosen_call :: proc(k: ^Checker, v: ^Expr_Call, cand: Candidate) -> bool {
 	if sym == nil {
 		return false
 	}
-	if !type_waiting_arguments(k, v, sym, cand) {
+	if !type_waiting_arguments(k, sym, cand, grouped = len(v.overload_members) > 1) {
 		return false
 	}
 	info := type_of(k.c, sym.proc_type)
@@ -1002,8 +1002,8 @@ bind_candidate_slots :: proc(k: ^Checker, cand: Candidate, sym: ^Symbol, span: S
 // design.md "Arguments typed after inference": each waiting argument is checked
 // against the chosen candidate's parameter, its `$` names now substituted (for a
 // variadic pack, what an element is checked against: `pack_element_context`).
-@(private = "file")
-type_waiting_arguments :: proc(k: ^Checker, v: ^Expr_Call, sym: ^Symbol, cand: Candidate) -> bool {
+// `grouped` says that the other arguments chose it among several.
+type_waiting_arguments :: proc(k: ^Checker, sym: ^Symbol, cand: Candidate, grouped: bool) -> bool {
 	info := type_of(k.c, sym.proc_type)
 	pack := variadic_parameter_index(info)
 	ok := true
@@ -1021,7 +1021,7 @@ type_waiting_arguments :: proc(k: ^Checker, v: ^Expr_Call, sym: ^Symbol, cand: C
 		}
 		ok = false
 		// A group chose this member without it, which the error alone hides.
-		if len(v.overload_members) > 1 {
+		if grouped {
 			add_notef(
 				k.c, sym.span,
 				"the other arguments chose `%s`; an argument that takes its parameter's type does not take part in choosing",
