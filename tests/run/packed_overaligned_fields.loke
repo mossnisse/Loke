@@ -1,0 +1,58 @@
+package main;
+
+import "core:fmt";
+
+// design.md "@(packed)": a field of a packed struct may lie below its type's
+// alignment. A vector there faults when it is read as an aligned one, so what
+// reads a field in place reads it unaligned, and an operator, hook, or view that
+// takes its address takes an aligned copy's. Each field is over 128 bytes, which
+// keeps it in memory.
+
+Wide :: struct { v: Simd(f32, 4), pad: [40]int }
+
+impl Wide {
+	same :: operator(==) proc(a, b: Wide) -> bool { return (a.v + b.v)[0] == 2; }
+}
+
+Owner :: struct { v: Simd(f32, 4), pad: [40]int }
+
+impl Owner {
+	release :: hook(drop) proc(self: inout Owner) { fmt.println("drop", (self.v + 1.0)[0]); }
+	again :: hook(copy) proc(self, allocator: Allocator) -> Result(Owner, Allocator_Error) {
+		return .ok(Owner{self.v + 10.0, self.pad});
+	}
+}
+
+Parts :: struct { v: Simd(f32, 4), w: Simd(f32, 4), pad: [40]int }
+Choice :: union { parts: Parts, none }
+
+@(packed) Compared :: struct { tag: u8, wide: Wide }
+@(packed) Chosen :: struct { tag: u8, choice: Choice }
+@(packed) Owning :: struct { tag: u8, owner: Owner }
+@(packed) Several :: struct { tag: u8, owners: [2]Owner }
+@(packed) Calling :: struct($C: type) { tag: u8, f: C }
+
+call :: proc(f: dyn proc(x: f32) -> f32) -> f32 { return f(1); }
+calling :: proc(f: $C) -> Calling(C) { return {1, f}; }
+
+main :: proc() {
+	p := Compared{1, Wide{v = 1}};
+	q := Compared{1, Wide{v = 1}};
+	fmt.println(p == q, p.wide == q.wide);
+
+	chosen := Chosen{1, .parts({v = 1, w = 2})};
+	switch (chosen.choice) {
+	case .parts(v, w, _): fmt.println(v[0], w[1]);
+	case .none:
+	}
+
+	addend: Simd(f32, 4) = 3;
+	c := calling(proc(x: f32) -> f32 capture(addend) { return (addend + 1.0)[0] + x; });
+	fmt.println(call(c.f));
+
+	owning := Owning{1, Owner{v = 1}};
+	copied := owning;
+	fmt.println(owning.tag, copied.owner.v[0]);
+	several := Several{1, [2]Owner{Owner{v = 3}, Owner{v = 4}}};
+	fmt.println(several.tag);
+}

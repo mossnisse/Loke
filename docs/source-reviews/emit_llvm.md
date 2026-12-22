@@ -24,19 +24,12 @@ Only the path that fell through an expression restored its stack, so a loop that
 [`Stmt_Branch`](../../src/emit_llvm_stmt.odin) restores it now;
 `tests/run/variadic_pack_loop.loke` pins it.
 
-### P2. An owned map key is not dropped when a later operand exits
+### P2. An owned map key is not dropped when a later operand exits — fixed
 
-[`emit_map_key_slot`](../../src/emit_llvm_containers.odin#L878) registers the key for
-the unwind only, so `drain_temporaries` does not see it. With a `Key` that has a
-drop hook, none of these drops the key when `fail()` fails:
-
-- `map[Key]int{mk(1) = fail() or_return}`, and the same with `or_else continue`
-- `mk(5) in ms[fail() or_return]`
-- `m[mk(7)], a[fail() or_return] = 1, 2`
-
-Use `hold_built_part` there and for the key snapshot in `prepare_map_assignment`.
-A trial build drops each key once. `tests/run/literal_exit_drops.loke` has no
-owned key and should gain one.
+[`emit_map_key_slot`](../../src/emit_llvm_containers.odin) registered the key for the unwind
+only, so an `or_return` or `or_else` exit after it leaked it in a map literal, `in`, and a
+multiple assignment. The key and its snapshot are held now, as the value beside them was;
+`tests/run/map_key_exit_drops.loke` pins it.
 
 ### P2. A panicking copy hook leaks the finished parts of a container clone
 
@@ -51,20 +44,14 @@ its destination, and the runtime sets the clone's length only at the end. Advanc
 the length per element and register the destination, frame the `copied()` body, and
 guard each finished part. A map needs its entries marked occupied as they finish.
 
-### P2. A field of a packed struct loses its alignment in three places
+### P2. A field of a packed struct loses its alignment in four places — fixed
 
-Each segfaults at `-opt=none` when the field has a 16-aligned member such as
-`Simd(f32, 4)`:
-
-- [`emit_case_fields`](../../src/emit_llvm_stmt.odin#L925), a `case .big(v, w):` over
-  a union in a packed struct. The extra `gep_field(e, storage, from, 0)` drops the
-  recorded alignment; the payload is at the union's address, so pass that address.
-- [`emit_equal`](../../src/emit_llvm_equality.odin#L124), `==` on a packed struct with a
-  field over 128 bytes that has its own `operator(==)`. Pass both addresses through
-  `aligned_copy_if_needed`.
-- [`emit_dyn_proc_value`](../../src/emit_llvm_erased.odin#L50), a capture in a packed
-  field viewed as `dyn proc`. Call `emit_viewed_address`, after which
-  `spill_viewed_at` has one caller and can be inlined.
+A field holding a 16-aligned member such as `Simd(f32, 4)` faulted at `-opt=none` in a case that
+binds a payload's fields, an inherent `==`, a `dyn proc` view of a capture, and, found while
+fixing those, a `drop` hook, also where the unwind runs it. Each reads the field unaligned or
+takes an aligned copy, and an address published to the unwind keeps its alignment
+(`Unwind_State.env_align`). `tests/run/packed_overaligned_fields.loke` and
+`tests/trap/packed_overaligned_unwind.loke` pin it.
 
 ### P2. A managed temporary passed `@(by_ptr)` stops the compiler
 

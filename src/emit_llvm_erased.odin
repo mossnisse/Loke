@@ -47,7 +47,7 @@ emit_dyn_proc_value :: proc(e: ^Emitter, expr: Expr, from, as_type: Type_Id) -> 
 	if underlying_kind(e.c, from) == .Proc {
 		return emit_dyn_proc_view(e, emit_expr_at(e, expr, from), from, as_type)
 	}
-	return emit_dyn_proc_view(e, spill_viewed_at(e, expr, from), from, as_type)
+	return emit_dyn_proc_view(e, emit_viewed_address(e, expr, from), from, as_type)
 }
 
 // The view of `data`: a procedure value, or the address of a capture value.

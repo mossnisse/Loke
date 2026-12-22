@@ -817,7 +817,7 @@ prepare_map_assignment :: proc(e: ^Emitter, v: ^Expr_Index, snapshot_key: bool) 
 	if snapshot_key && emit_lifecycle(e, key).managed && expression_is_borrowed_place(v.indices[0]) {
 		value := emit_clone_value(e, key, load_place(e, key, key_slot))
 		store(e, key, value, key_slot)
-		cleanup = begin_temporary_drop(e, key, key_slot)
+		cleanup = hold_built_part(e, key, key_slot)
 	}
 	slots := make_map_entry_slots(e, container_element(e.c, container))
 	return Map_Assignment_Destination{container, header, key_slot, cleanup, slots}
@@ -871,8 +871,8 @@ key_is_borrowed_view :: proc(key, given: Type_Id) -> bool {
 }
 
 // Spills a key for the C helper, which only borrows it, into `storage` when the
-// caller has one to reuse. Only an owned temporary gets a cleanup; a borrowed
-// place stays its owner's.
+// caller has one to reuse. Only an owned temporary is held, for the caller to
+// drop; a borrowed place stays its owner's.
 @(private = "file")
 emit_map_key_slot :: proc(e: ^Emitter, index: Expr, container: Type_Id, storage := "") -> (string, Deferred) {
 	key := container_key(e.c, container)
@@ -882,11 +882,10 @@ emit_map_key_slot :: proc(e: ^Emitter, index: Expr, container: Type_Id, storage 
 	}
 	slot := storage != "" ? storage : alloca(e, llvm_type(e, key))
 	store(e, key, value, slot)
-	cleanup := Deferred{}
-	if emit_lifecycle(e, key).managed && !expression_is_borrowed_place(index) {
-		cleanup = begin_temporary_drop(e, key, slot)
+	if expression_is_borrowed_place(index) {
+		return slot, Deferred{}
 	}
-	return slot, cleanup
+	return slot, hold_built_part(e, key, slot)
 }
 
 // design.md "Maps": a `map[string]V` is queried with a `string_view`, spilled

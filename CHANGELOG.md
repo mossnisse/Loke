@@ -393,6 +393,13 @@ checklist.
 
 ### Fixed
 
+- An owned map key is dropped when what is evaluated after it exits, as in
+  `map[Key]int{make_key() = value() or_return}`, `make_key() in maps[index() or_return]`, and a
+  multiple assignment to `m[make_key()]`. It was leaked.
+- A [packed](docs/design.md#packed) struct's field whose type is 16-aligned, as one holding a
+  `Simd(f32, 4)` is, no longer faults where a `switch` binds its fields, an `==` its type declares
+  compares it, a `drop` hook runs for it, on the way out or in a panic's unwind, or it is viewed
+  as a `dyn proc`.
 - `s[lo:hi]` reads the string `s` once its bounds are evaluated, as it reads a dynamic array
   ([Evaluation order](docs/design.md#evaluation-order)). A bound that replaced `s` left the slice
   over the text it freed.

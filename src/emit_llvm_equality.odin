@@ -121,7 +121,9 @@ emit_equal :: proc(e: ^Emitter, type: Type_Id, lhs, rhs: string) -> string {
 	// design.md "Comparison operators": a part with its own `==` is compared by
 	// it, with both operands in memory.
 	if equal := type_own_equality(e.c, type); equal != INVALID_SYMBOL {
-		return emit_equal_hook_call(e, equal, type, value_address(e, type, lhs), value_address(e, type, rhs))
+		left := aligned_copy_if_needed(e, type, value_address(e, type, lhs))
+		right := aligned_copy_if_needed(e, type, value_address(e, type, rhs))
+		return emit_equal_hook_call(e, equal, type, left, right)
 	}
 	under := type_underlying(e.c, type)
 	info := type_of(e.c, under)

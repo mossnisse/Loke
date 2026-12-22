@@ -1,0 +1,19 @@
+literal
+drop key 1
+drop key 2
+drop key 101
+loop
+drop key 3
+drop key 4
+membership
+drop key 5
+destination
+drop key 6
+snapshot
+drop key 107
+drop key 7
+succeeds
+drop key 8
+drop key 9
+drop key 108
+drop key 109

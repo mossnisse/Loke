@@ -823,7 +823,7 @@ emit_type_switch :: proc(e: ^Emitter, s: ^Stmt_Switch, result := TYPE_VOID) -> s
 		place_label(e, bodies[index])
 		push_scope_stmts(e, entry.stmts)
 		if len(entry.fields) > 0 {
-			emit_case_fields(e, entry, union_type, place, slot, consumes)
+			emit_case_fields(e, entry, place, slot, consumes)
 		} else if place != "" && names_storage(e, entry.binding_symbol) {
 			bind_local(e, entry.binding_symbol, place)
 		} else {
@@ -911,10 +911,10 @@ binds_subject_storage :: proc(e: ^Emitter, s: ^Stmt_Switch) -> bool {
 // design.md "Inspecting a union": over a place each field binding names its
 // field of the stored payload. A consumed payload is taken apart: a retained
 // field moves into its binding, which drops it, and a discarded one drops with
-// the case.
+// the case. The payload is at the union's own address, `place` or `slot`, which
+// knows how a packed subject is aligned.
 @(private = "file")
-emit_case_fields :: proc(e: ^Emitter, entry: Switch_Case, union_type: Type_Id, place, slot: string, consumes: bool) {
-	storage := llvm_type(e, union_type)
+emit_case_fields :: proc(e: ^Emitter, entry: Switch_Case, place, slot: string, consumes: bool) {
 	for field in entry.fields {
 		if !consumes {
 			if field.symbol == INVALID_SYMBOL {
@@ -925,7 +925,7 @@ emit_case_fields :: proc(e: ^Emitter, entry: Switch_Case, union_type: Type_Id, p
 			// read in place.
 			stored := names_storage(e, field.symbol)
 			from := stored ? place : slot
-			address := element_address(e, entry.binding_type, gep_field(e, storage, from, 0), field.slot)
+			address := element_address(e, entry.binding_type, from, field.slot)
 			if stored || slot != place {
 				bind_local(e, field.symbol, address)
 			} else {
@@ -934,7 +934,7 @@ emit_case_fields :: proc(e: ^Emitter, entry: Switch_Case, union_type: Type_Id, p
 			}
 			continue
 		}
-		address := element_address(e, entry.binding_type, gep_field(e, storage, slot, 0), field.slot)
+		address := element_address(e, entry.binding_type, slot, field.slot)
 		if field.symbol == INVALID_SYMBOL {
 			register_scope_place(e, field.type, address)
 			continue

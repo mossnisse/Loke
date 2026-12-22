@@ -1,0 +1,29 @@
+package main;
+
+import "core:fmt";
+
+// design.md "What the unwind runs, and what it does not": the unwind drops a
+// packed struct's fields where they lie, below their types' alignment, so a hook
+// it runs takes an aligned copy as one run on the way out does
+// (tests/run/packed_overaligned_fields.loke).
+
+Owner :: struct { v: Simd(f32, 4), pad: [40]int }
+
+impl Owner {
+	release :: hook(drop) proc(self: inout Owner) { fmt.println("drop", (self.v + 1.0)[0]); }
+	again :: hook(copy) proc(self, allocator: Allocator) -> Result(Owner, Allocator_Error) { return .ok(Owner{self.v, self.pad}); }
+}
+
+Bomb :: struct { id: int }
+
+impl Bomb {
+	release :: hook(drop) proc(self: inout Bomb) { fmt.println("bomb"); panic("dropped"); }
+	again :: hook(copy) proc(self, allocator: Allocator) -> Result(Bomb, Allocator_Error) { return .ok(Bomb{self.id}); }
+}
+
+@(packed) Record :: struct { tag: u8, owner: Owner, owners: [2]Owner, bomb: Bomb }
+
+main :: proc() {
+	outer := Record{1, Owner{v = 8}, [2]Owner{Owner{v = 6}, Owner{v = 7}}, Bomb{0}};
+	fmt.println(outer.tag);
+}

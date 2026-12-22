@@ -500,6 +500,12 @@ emit_drop_place :: proc(e: ^Emitter, type: Type_Id, address: string) {
 		return
 	}
 	hook := operations.custom_drop
+	address := address
+	if hook != INVALID_SYMBOL {
+		// The hook reads its receiver at the type's alignment, which a packed field
+		// lacks (design.md "@(packed)"), so it and the parts drop from a copy.
+		address = aligned_copy_if_needed(e, type, address)
+	}
 	guards := guard_record_parts(e, type, address, hook != INVALID_SYMBOL)
 	emit_drop_hook(e, hook, address)
 	for index := len(guards) - 1; index >= 0; index -= 1 {

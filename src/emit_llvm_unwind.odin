@@ -58,6 +58,9 @@ Unwind_State :: struct {
 	// While replaying, each name the thunk gave a symbol and what the symbol was
 	// named before, restored once the thunk is written (`rebind_name`).
 	shadowed: [dynamic]Shadowed_Name,
+	// The lowest `Function_State.place_align` of the addresses published in an env
+	// slot, for the thunk to read a packed place by.
+	env_align: map[int]u64,
 }
 
 @(private)
@@ -96,6 +99,7 @@ begin_unwind_frame :: proc(e: ^Emitter, llvm_name: string) {
 		body_lines     = make([dynamic]Unwind_Body_Line),
 		slot_by_symbol = make(map[Symbol_Id]int),
 		slot_by_defer  = make(map[int]int),
+		env_align      = make(map[int]u64),
 	}
 	if !e.c.panic_unwind {
 		return
@@ -185,6 +189,10 @@ unwind_reserve_env :: proc(e: ^Emitter) -> int {
 
 @(private)
 unwind_publish_env :: proc(e: ^Emitter, index: int, address: string) {
+	if align, known := e.place_align[address]; known {
+		published, lower := e.unwind.env_align[index]
+		e.unwind.env_align[index] = lower ? min(align, published) : align
+	}
 	store_scalar(e, "ptr", address, unwind_env_address(e, index))
 }
 
@@ -254,7 +262,11 @@ unwind_env_address :: proc(e: ^Emitter, index: int) -> string {
 @(private = "file")
 unwind_env_load :: proc(e: ^Emitter, env: string, index: int) -> string {
 	address := emit_value(e, "getelementptr ptr, ptr %s, i64 %d", env, index)
-	return emit_value(e, "load ptr, ptr %s", address)
+	published := emit_value(e, "load ptr, ptr %s", address)
+	if align, known := e.unwind.env_align[index]; known {
+		e.place_align[published] = align
+	}
+	return published
 }
 
 // Marks an action registered, only once it is *fully* registered

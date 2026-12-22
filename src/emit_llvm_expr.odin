@@ -64,28 +64,21 @@ emit_move :: proc(e: ^Emitter, v: ^Expr_Move) -> string {
 	return value
 }
 
-// Addressable storage for `expr` at `as_type`. A non-addressable value gets a
-// slot, and an owned temporary is dropped when its full expression ends.
-@(private)
-spill_viewed_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
-	base := expr_base(expr)
-	if base.addressable {
-		return emit_lent_address(e, expr, as_type)
-	}
-	value := emit_expr_at(e, expr, as_type)
-	slot := spill(e, as_type, value)
-	if !base_is_const(base) {
-		hold_addressed_temporary(e, expr, as_type, slot)
-	}
-	return slot
-}
-
 // The address an erased view of `expr` holds: the place itself, or a temporary
-// holding the value. A view reads its target at the type's alignment, so it
-// views an aligned copy of a packed place.
+// holding the value, dropped when its full expression ends if it is owned. A view
+// reads its target at the type's alignment, so it views an aligned copy of a
+// packed place.
 @(private)
 emit_viewed_address :: proc(e: ^Emitter, expr: Expr, from: Type_Id) -> string {
-	return aligned_copy_if_needed(e, from, spill_viewed_at(e, expr, from))
+	base := expr_base(expr)
+	if base.addressable {
+		return aligned_copy_if_needed(e, from, emit_lent_address(e, expr, from))
+	}
+	slot := spill(e, from, emit_expr_at(e, expr, from))
+	if !base_is_const(base) {
+		hold_addressed_temporary(e, expr, from, slot)
+	}
+	return slot
 }
 
 // `address`, or where it is less aligned than `type` asks, as a packed field
