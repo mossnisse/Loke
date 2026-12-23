@@ -22,7 +22,7 @@ with an inflate of its own. Its backlog item F58 waits for a core encoder.
 
 | # | Milestone | Needs | Status |
 | --- | --- | --- | --- |
-| 1 | [`checksum.Adler32`](#1-checksumadler32) | | Not started |
+| 1 | [`checksum.Adler32`](#1-checksumadler32) | | Done |
 | 2 | [Decompression: `deflate` and `zlib`](#2-decompression) | 1 | Not started |
 | 3 | [Compression: `deflate` and `zlib`](#3-compression) | 2 | Not started |
 | 4 | [`core:image` and the PNG reader](#4-coreimage-and-the-png-reader) | 2 | Not started |
@@ -100,23 +100,8 @@ What follows from them:
 
 ## 1. `checksum.Adler32`
 
-```loke
-Adler32 :: struct { /* private */ }
-
-impl Adler32 {
-	of     :: proc(bytes: []u8) -> u32;
-	update :: proc(self: inout, bytes: []u8);
-	sum    :: proc(self) -> u32;
-	write  :: proc(self: inout, source: []u8) -> Result(int, io.Error);
-}
-```
-
-It has `Crc`'s shape and rules. Adler-32 of no bytes is 1, not 0, so the first
-sum is stored less one; the zero value is then the checksum of no bytes, as it is
-for `Crc`.
-
-**Tests:** `"Wikipedia"` is `0x11E60398`; every split of a string; and long runs
-of `0xFF` around the 5552-byte block after which the sums must be reduced.
+Done. The API is in [`core:checksum`](standard-library.md#corechecksum), and
+`tests/run/lib_checksum_adler32.loke` tests it.
 
 ## 2. Decompression
 
@@ -136,21 +121,36 @@ decompress :: proc(source: []u8, limit: int,
 
 // Appends to `out`, and answers how many bytes of `source` the stream used.
 decompress_into :: proc(source: []u8, out: inout [dynamic]u8,
-	limit: int) -> Result(int, Error);
+	limit: int, max_distance: int = 32768) -> Result(int, Error);
 ```
 
-`zlib` has the same two procedures. Its codes add `Unsupported`, for a preset
-dictionary, and `Bad_Checksum`.
+`zlib` offers both calls and omits `max_distance`. Its codes add `Unsupported`
+for a preset dictionary and `Bad_Checksum` for an Adler-32 mismatch.
+
+In both packages, `decompress_into` consumes one stream and leaves any suffix
+for the caller. Count the last partial byte of DEFLATE, excluding whole bytes
+held in the bit reader. The zlib count includes its header and four-byte
+trailer. `decompress` requires exactly one stream and reports `Trailing_Data`
+at the first unused byte.
 
 Start from DerpMiner's `src/png/decode.loke`, which has a 64-bit bit reader, a
 10-bit lookup table, and all three block kinds. Loke and DerpMiner have the same
 licence and copyright holder. Change these points:
 
-- A distance may reach back only to where this call began to write, not into
-  bytes the caller's array already held.
-- Refuse an incomplete code set when it is read, as zlib does, not when a missing
-  code is met. The exceptions are a distance code of one symbol and none at all.
-- In `zlib`, refuse a distance beyond the window the header declares.
+- A match distance must fit both `max_distance` and the bytes written by this
+  call, including earlier blocks. A caller-supplied bound outside 1 to 32768
+  panics. Validate the zlib header, including `CINFO <= 7`, before passing
+  `1 << (CINFO + 8)` to `deflate.decompress_into`. At the returned offset in
+  the payload, check the trailer against the bytes just appended. Restore
+  the original output length on any error, including a short or bad trailer.
+- Build all 32 five-bit fixed distance codes. Reject distance symbols 30 and
+  31 before indexing the distance tables, and literal/length symbols 286 and
+  287 before looking up a length.
+- Reject oversubscribed trees at construction. Require a complete code-length
+  tree and a literal/length tree containing end-of-block (256). The only
+  incomplete trees allowed are a single one-bit end-of-block code, a single
+  one-bit distance code, or an empty distance tree. Reject any match with an
+  empty distance tree and any use of an unassigned code.
 - Copy a match in slices where it does not overlap itself, not a byte at a time.
 - Replace `.none` with a code and an offset at each failure.
 
@@ -158,6 +158,14 @@ licence and copyright holder. Change these points:
 
 - Streams written by hand and pinned as bytes, one for each block kind and each
   refusal, so that our reader and writer cannot share a mistake.
+- Empty raw streams with fixed codes (`03 00`) and a dynamic end-of-block
+  code alone (`05 c0 81 08 00 00 00 00 20 7f eb 03`). Reject `03 3e` and
+  `03 7e` for reserved distance symbols.
+- After 257 literals, a distance of 257 fails with a 256-byte zlib window
+  and succeeds with a 512-byte window. A distance of 256 works in both.
+- Append a sentinel byte to each kind of stream. Check the consumed count
+  and the `Trailing_Data` offset. With a nonempty output prefix, check that
+  a truncated trailer and a wrong checksum both leave the prefix alone.
 - Streams from Python's zlib at several levels and strategies, pinned with the
   script that made them.
 - One valid stream cut at every length and with each bit flipped: an error or a
@@ -186,15 +194,19 @@ try_compress_into :: proc(source: []u8, out: inout [dynamic]u8,
 
 In this order, each step a working compressor:
 
-1. A bit writer and stored blocks: `Level.Stored`.
+1. A bit writer and `Level.Stored`. Split input into blocks of at most 65,535
+   bytes. Empty input still needs one final block.
 2. Matching. Hash chains over the 32 KiB window; compare eight bytes at a time and
    find the first difference with `math.trailing_zeros`. `Fast` looks at one
    candidate. `Default` follows a bounded chain and defers a match by one byte
    when the next is longer.
-3. Coding. Collect a fixed number of symbols, build codes limited to 15 bits (7
-   for the code of code lengths), work out the exact size of the block as stored,
-   fixed, and dynamic, and write the smallest. Incompressible input then costs
-   only the stored blocks' headers.
+3. Coding. Collect a fixed number of tokens and track how many input bytes
+   they cover. Build codes limited to 15 bits (7 for the code of code lengths).
+   Compare the exact sizes of fixed and dynamic coding with the cost of
+   storing the same bytes using step 1. Count each stored block's three header
+   bits, padding to the next byte boundary and four length bytes. Start at the
+   current bit position and set the final flag only on the last block of the
+   stream. Write the smallest representation.
 
 Both levels share the coder and differ only in search bounds.
 
@@ -203,6 +215,9 @@ Both levels share the coder and differ only in search bounds.
 - Round trips through our own reader at every level: empty input, one byte,
   lengths around 258, 32768, and 65535, long runs, random bytes, text, and
   symbol counts skewed enough to reach the 15-bit limit.
+- Check stored sizes and final flags at 65,535 and 65,536 bytes, including
+  after a block ending mid-byte. Compare predicted and actual stored sizes
+  for a batch of matches covering more than 65,535 bytes.
 - The same output through Odin's `core:compress/zlib`, from a test in the
   harness. It is an independent decoder, and the harness already has it.
 - Pinned output for one small input at each level, which shows a change of bytes
@@ -237,7 +252,7 @@ impl Image {
 
 ```loke
 // core:image/png
-Header :: struct { width: int, height: int, format: image.Format }
+Header :: struct { width: int, height: int }
 Options :: struct { max_pixels: int }
 
 read_header :: proc(bytes: []u8) -> Result(Header, Error);
@@ -254,14 +269,29 @@ decode :: proc(bytes: []u8, allocator: Allocator = mem.default_allocator(),
 - **`widened` only adds**: grey to RGB, opaque alpha, or 8 bits to 16. Any other
   conversion is `.none`, since dropping colour, alpha, or precision needs a
   choice the caller should make.
-- **`decode` reads every valid still PNG**: all colour types, 1 to 16 bits,
-  interlaced or not. It answers the smallest `Format` that holds the file's: a
-  palette becomes `Rgb8`, or `Rgba8` with transparency, and 1 to 4-bit grey is
-  scaled to `Gray8`.
-- **Size is checked before pixels are allocated**, against `max_pixels` (zero
-  selects a default) and against what the compressed bytes could expand to.
-  `read_header` lets a caller that wants one size refuse a file without
-  decoding it.
+- **`read_header` returns dimensions only.** Check the signature and first
+  chunk (`IHDR`), including its fields and CRC, then stop. A caller can refuse
+  a size before decoding. A later `tRNS` chunk can still change the format.
+- **`decode` reads every valid still PNG** within the size limits, including
+  Adam7 interlacing. Return the smallest `Format` that preserves the samples
+  and explicit alpha. Expand palettes to `Rgb8` and scale 1-, 2- and 4-bit grey
+  to `Gray8`. With `tRNS`, add alpha to indexed, grey or RGB pixels. Compare
+  grey and RGB keys at the original sample depth before scaling. Palette
+  entries beyond the alpha table are opaque.
+- **Check sizes separately.** Reject a pixel count above `max_pixels` (zero
+  selects a default). Check that the count times the decoded bytes per pixel
+  fits before allocating pixels. Check all size arithmetic for overflow and
+  return a limit error before an operation could panic.
+- **Bound inflation by the exact filtered size.** For each nonempty pass,
+  count `pass_height * (1 + ceil(pass_width * bits_per_pixel / 8))` bytes
+  using the file's packed bits per pixel. The extra byte is the row filter.
+  Use one pass for a noninterlaced image. Check the total against the
+  [expansion bound](#decisions-for-every-package-here) for the combined
+  `IDAT` payloads. Pass that exact total as the limit to `zlib.decompress_into`.
+  Check that the output grew by exactly that many bytes before allocating
+  pixels. The return value counts compressed bytes consumed. Allow unused bytes
+  only in the [last IDAT](https://www.w3.org/TR/png-3/#11IDAT) and check
+  every chunk's CRC, including those unused bytes.
 - **`Error` is a code and an offset.** The codes tell apart not a PNG, a file cut
   short, a bad checksum, a bad header, a bad or misplaced chunk, bad image data,
   a limit, and allocation failure.
@@ -272,6 +302,15 @@ decode :: proc(bytes: []u8, allocator: Allocator = mem.default_allocator(),
   its pixels with Odin's `core:image/png`; refuse every corrupt one. Confirm
   that its licence allows a copy in `tests/` before adding it.
 - One small file for each filter, cut at every length and with each bit flipped.
+- Pairs with identical `IHDR` and different `tRNS` presence for indexed, grey
+  and RGB images. Check equal headers, decoded formats and alpha values.
+- An 8192 × 32 noninterlaced one-bit grey image of zeros with filter zero uses
+  32,800 filtered bytes and 262,144 decoded bytes. Compress it enough that
+  the decoded size exceeds 1032 times the compressed size and check that
+  decoding succeeds. Include a tiny Adam7 image with empty passes and
+  streams one filtered byte short and one too long.
+- Split a zlib trailer across two `IDAT` chunks. Check unused bytes in the
+  last chunk with a good CRC and a bad one.
 - Headers claiming huge sizes, which must fail without a large allocation.
 
 ## 5. The PNG writer
@@ -303,10 +342,16 @@ row of the measurements, and the time to encode a 1280 x 720 capture is recorded
 A change in DerpMiner's repository, under its own `AGENTS.md`, against a Loke
 build that has milestone 5:
 
-- `src/app/capture.loke`, `src/headless/map.loke`, `src/gfx/resources.loke`,
-  `src/world/tables.loke`, and `bench/content.loke` call `core:image/png`.
-- A small helper turns `png.Error` into the phrases its content errors use, and
-  checks the wanted size with `read_header`.
+- `src/app/capture.loke`, `src/headless/map.loke` and the RGB fixture in
+  `src/world/content_test.loke` pass `Rgb8` views to `png.encode`.
+- `src/gfx/resources.loke`, `src/world/tables.loke` and `bench/content.loke`
+  share a texture reader. It checks the wanted size with `read_header`,
+  translates `png.Error` into the game's content errors and returns RGBA8.
+  Keep an `Rgba8` image without copying. Use `widened(.Rgba8)` for `Gray8`,
+  `Gray_Alpha8` and `Rgb8`. Continue to reject 16-bit textures.
+- Test that the RGB fixture reaches colour averaging and texture upload with
+  four bytes per pixel and alpha 255. Check that the reader preserves existing
+  alpha and reports a content error for a 16-bit texture.
 - `src/png` is removed, and its tests kept only where they check DerpMiner's own
   files.
 - F58 asks for export time beside file size, and startup must stay within its

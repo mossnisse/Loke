@@ -1813,7 +1813,9 @@ API:
   at every length and flips each of its bits.
 - For `core:checksum`: the catalogue's check values, every split of the check string,
   and `lib_checksum_reference`, which compares each table entry and each update path
-  with a bitwise computation from the Rocksoft model, from outside the package.
+  with a bitwise computation from the Rocksoft model, from outside the package. For
+  `Adler32`, zlib's known answers, a first sum of zero, and runs of `FF` around the
+  5552-byte reduction from the largest sums, against a reduction after every byte.
 - For `core:random`: known-answer vectors from each generator's reference
   implementation, draw counts compared through `state()`, a scripted `Source`
   for rejection paths and float ends, and seeded statistical checks with

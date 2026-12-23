@@ -4554,6 +4554,10 @@ boundaries and API shapes follow a few common choices:
   importer. `tests/run/lib_checksum_reference.loke` reaches each table entry from the
   public API instead: a byte at each place in an eight-byte block, against a bitwise
   computation.
+- **`Adler32` stores its first sum less one.** Adler-32 of no bytes is 1, and a zero
+  value that meant 0 would be a forgotten initialization. Its loop adds a byte at a
+  time with `+%`: at `-opt=speed` that ran at 3.0 GB/s, against 2.2 with checked
+  additions and 2.5 for a weighted sum written to be vectorized.
 - **Files and process state are separate.** `core:fs` owns files; `core:os` owns
   process state. There is one spelling for opening a file.
 - **I/O errors own scalar data.** An operation enum and native code avoid

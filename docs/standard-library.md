@@ -192,7 +192,7 @@ core:cstrings         owned zero-terminated buffers
 core:encoding/utf16   UTF-8 to UTF-16 and back
 core:encoding/json    JSON documents, values, and a streaming writer
 core:encoding/binary  typed fields over bytes, bounded readers, sink-generic writers
-core:checksum         CRCs of any catalogue parameter set
+core:checksum         CRCs of any catalogue parameter set, and Adler-32
 core:endian           fixed byte-order wrappers and byte-slice fields
 core:math             elementary functions, Complex, Quaternion
 core:math/repro       correctly rounded elementary functions
@@ -2393,6 +2393,15 @@ CRC64_XZ       :: Crc_Params(u64){ /* the table below */ };
 Crc32  :: Crc(u32, CRC32_ISO_HDLC);   // zlib, gzip, PNG, ZIP
 Crc32c :: Crc(u32, CRC32_ISCSI);      // iSCSI, ext4, Btrfs
 Crc64  :: Crc(u64, CRC64_XZ);         // xz
+
+Adler32 :: struct { /* private */ }
+
+impl Adler32 {
+	of     :: proc(bytes: []u8) -> u32;
+	update :: proc(self: inout, bytes: []u8);
+	sum    :: proc(self) -> u32;
+	write  :: proc(self: inout, source: []u8) -> Result(int, io.Error);
+}
 ```
 
 - **A polynomial is in normal form** with the top bit implied, whatever the
@@ -2412,6 +2421,11 @@ Crc64  :: Crc(u64, CRC64_XZ);         // xz
 - **Tables are constants**, computed at compile time per parameter set, so a program
   pays only for the sets it names. Their layout, and any use of faster tables or
   instructions, is not part of the contract.
+- **`Adler32` is used as a `Crc` is**, with the same zero value, `update`, `sum`, and
+  `write`. It is the checksum of a zlib stream
+  ([RFC 1950](https://www.rfc-editor.org/rfc/rfc1950)), and its sum of no bytes is 1.
+  It finds less than CRC-32 does, in short inputs above all, so a new format is better
+  served by `Crc32`.
 
 The check value is the CRC of the nine bytes `123456789`.
 

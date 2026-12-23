@@ -329,6 +329,8 @@ checklist.
 
 ### Added
 
+- `checksum.Adler32`, the checksum of a zlib stream, used as `checksum.Crc32` is
+  ([`core:checksum`](docs/standard-library.md#corechecksum)).
 - `fmt.spell_f64`, `spell_f32`, and `spell_f16` write a float's shortest text into a fixed buffer.
   They are Loke code, so a constant can hold the text
   ([`core:fmt`](docs/standard-library.md#corefmt)).

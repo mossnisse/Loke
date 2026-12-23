@@ -1,0 +1,123 @@
+package main;
+
+import "core:checksum";
+import "core:fmt";
+import "core:io";
+
+// `checksum.Adler32` (standard-library "`core:checksum`"). Known answers are zlib's;
+// `reference` is RFC 1950's definition, reduced after every byte, for the runs at
+// which the package reduces.
+
+failures := 0;
+
+expect :: proc(name: string_view, got, want: u32) {
+	if (got != want) {
+		failures += 1;
+		fmt.println("FAILED", name, "got", got, "want", want);
+	}
+}
+
+reference :: proc(bytes: []u8) -> u32 {
+	first := u32(1);
+	second := u32(0);
+	foreach (value in bytes) {
+		first = (first + u32(value)) % 65521;
+		second = (second + first) % 65521;
+	}
+	return (second << 16) | first;
+}
+
+// `count` bytes of `value`.
+repeated :: proc(value: u8, count: int) -> [dynamic]u8 {
+	bytes: [dynamic]u8 = {};
+	foreach (_ in 0 ..< count) { bytes.append(value); }
+	return bytes;
+}
+
+known_answers :: proc() {
+	expect("no bytes", checksum.Adler32.of({}), 1);
+	expect("Wikipedia", checksum.Adler32.of("Wikipedia".bytes()), 0x11E60398);
+	expect("5551 of FF", checksum.Adler32.of(repeated(0xFF, 5551)[:]), 0x56039A8D);
+	expect("5552 of FF", checksum.Adler32.of(repeated(0xFF, 5552)[:]), 0xF18F9B8C);
+	expect("5553 of FF", checksum.Adler32.of(repeated(0xFF, 5553)[:]), 0x8E299C8B);
+	expect("11104 of FF", checksum.Adler32.of(repeated(0xFF, 11104)[:]), 0xFF6F3726);
+	expect("11105 of FF", checksum.Adler32.of(repeated(0xFF, 11105)[:]), 0x37A33825);
+	expect("100000 of FF", checksum.Adler32.of(repeated(0xFF, 100000)[:]), 0x149A302C);
+}
+
+every_split :: proc() {
+	bytes := "Wikipedia".bytes();
+	foreach (split in 0 ..= bytes.len()) {
+		foreach (second in split ..= bytes.len()) {
+			a: checksum.Adler32 = {};
+			a.update(bytes[:split]);
+			_ = a.sum();
+			a.update({});
+			a.update(bytes[split:second]);
+			a.update(bytes[second:]);
+			expect("a split", a.sum(), 0x11E60398);
+		}
+	}
+}
+
+// The first sum reaches the modulus itself, so it is zero, which stored less one
+// is the largest value it can have.
+first_sum_of_zero :: proc() {
+	bytes := repeated(0xFF, 256);
+	bytes.append(0xF0);
+	a: checksum.Adler32 = {};
+	a.update(bytes[:]);
+	expect("a first sum of zero", a.sum(), 0x08000000);
+	a.update({});
+	expect("nothing after it", a.sum(), 0x08000000);
+	a.update([]u8{1});
+	expect("a byte after it", a.sum(), 0x08010001);
+}
+
+// A run of the largest bytes from the largest sums, which comes nearest to
+// wrapping. A first sum of 65520 is -1, so each zero byte takes one off the second.
+largest_run :: proc() {
+	bytes := repeated(0xFF, 256);
+	bytes.append(0xEF);
+	for (reference(bytes[:]) != 0xFFF0FFF0) {
+		short := reference(bytes[:]) >> 16;
+		foreach (_ in 0 ..= short) { bytes.append(0); }
+	}
+	a: checksum.Adler32 = {};
+	a.update(bytes[:]);
+	expect("the largest sums", a.sum(), 0xFFF0FFF0);
+	foreach (count in ([]int){5551, 5552, 5553}) {
+		b := a;
+		run := repeated(0xFF, count);
+		b.update(run[:]);
+		all := bytes.clone();
+		all.append(..run[:]);
+		expect("the largest run", b.sum(), reference(all[:]));
+		expect("the largest run at once", checksum.Adler32.of(all[:]), reference(all[:]));
+	}
+}
+
+// What `io.Writer` gives a checksum, and a reset.
+stream :: proc() -> Status(io.Error) {
+	bytes := "Wikipedia".bytes();
+	a: checksum.Adler32 = {};
+	fmt.println(a.write(bytes[:4]) or_return, a.write({}) or_return);
+	view := (dyn mut io.Writer)(&mut a);
+	io.write_all(inout view, bytes[4:]) or_return;
+	expect("a stream", a.sum(), 0x11E60398);
+	a = {};
+	expect("a reset", a.sum(), 1);
+	return .ok;
+}
+
+main :: proc() {
+	known_answers();
+	every_split();
+	first_sum_of_zero();
+	largest_run();
+	switch (stream()) {
+	case .ok:
+	case .err(error): fmt.println("FAILED stream", error);
+	}
+	fmt.println("failures", failures);
+}

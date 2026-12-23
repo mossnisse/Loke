@@ -1,7 +1,7 @@
 /**
 	Checksums, for finding accidental corruption.
 
-	A CRC is not an identity, since collisions are easy to construct, and not
+	A checksum is not an identity, since collisions are easy to construct, and not
 	security, since anyone can recompute it. A stable content hash is a separate
 	decision for a separate package.
 
@@ -209,3 +209,63 @@ Crc32c :: Crc(u32, CRC32_ISCSI);
 
 /// The CRC-64 of xz.
 Crc64 :: Crc(u64, CRC64_XZ);
+
+/**
+	A running Adler-32, the checksum at the end of a zlib stream (RFC 1950). It is
+	used as a `Crc` is: the zero value is the checksum of no bytes, which is 1, and
+	`update` in any pieces gives the same sum.
+
+	It finds less than a CRC-32 does, in short inputs above all, so a new format is
+	better served by `Crc32`.
+*/
+// Two sums modulo `ADLER_MODULUS`: the first of the bytes, starting from 1, and the
+// second of every value the first has had. `first` is stored less one, modulo the
+// modulus, which is what makes the zero value right.
+Adler32 :: struct {
+	@(private) first:  u32,
+	@(private) second: u32,
+}
+
+// The largest prime below 2^16.
+@(private) ADLER_MODULUS :: u32(65521);
+
+// The most bytes whose sums stay within a `u32` from any reduced start: the largest
+// `n` with 255*n*(n + 1)/2 + (n + 1)*(ADLER_MODULUS - 1) < 2^32.
+@(private) ADLER_RUN :: 5552;
+
+impl Adler32 {
+	/// The checksum of `bytes`, in one call.
+	of :: proc(bytes: []u8) -> u32 {
+		a: Adler32 = {};
+		a.update(bytes);
+		return a.sum();
+	}
+
+	/// Adds `bytes` to the checksum.
+	update :: proc(self: inout, bytes: []u8) {
+		first := (self.first + 1) % ADLER_MODULUS;
+		second := self.second;
+		for (at := 0; at < bytes.len(); at += ADLER_RUN) {
+			// Nothing wraps within a run; `+%` spares the check of each addition.
+			foreach (value in bytes[at:math.min(at + ADLER_RUN, bytes.len())]) {
+				first = first +% u32(value);
+				second = second +% first;
+			}
+			first %= ADLER_MODULUS;
+			second %= ADLER_MODULUS;
+		}
+		self.first = (first + ADLER_MODULUS - 1) % ADLER_MODULUS;
+		self.second = second;
+	}
+
+	/// The checksum of everything so far.
+	sum :: proc(self) -> u32 {
+		return (self.second << 16) | ((self.first + 1) % ADLER_MODULUS);
+	}
+
+	/// The `io.Writer` slot. It never fails.
+	write :: proc(self: inout, source: []u8) -> Result(int, io.Error) {
+		self.update(source);
+		return source.len();
+	}
+}
