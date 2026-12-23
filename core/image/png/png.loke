@@ -51,6 +51,9 @@ SIGNATURE :: [8]u8{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
 @(private) CHUNK_HEAD :: 8;
 @(private) CHUNK_TAIL :: 4;
 
+// The most a four-byte number in a file may be, a chunk's length among them.
+@(private) MOST_NUMBER :: u32(0x7FFFFFFF);
+
 // Chunk types, as the big-endian number their four letters are.
 @(private) IHDR :: u32(0x49484452);
 @(private) PLTE :: u32(0x504C5445);

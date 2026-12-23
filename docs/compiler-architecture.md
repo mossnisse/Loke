@@ -1831,8 +1831,9 @@ API:
   `tests/png/suite` under its own licence, with Odin's reader, and checks why each broken
   one is refused. `lib_png` builds files a chunk at a time: every filter, transparent
   colours, sizes and limits, the rules for chunks, and image data split anywhere. Files
-  are cut at every length, and have each bit flipped with their checksums left wrong and
-  put right. `lib_image` widens every format to every other.
+  are cut at every length, and have each bit flipped: with the chunks' checksums left
+  wrong, with them put right, and in the rows before those are compressed. `lib_image`
+  widens every format to every other.
 - For `core:random`: known-answer vectors from each generator's reference
   implementation, draw counts compared through `state()`, a scripted `Source`
   for rejection paths and float ends, and seeded statistical checks with

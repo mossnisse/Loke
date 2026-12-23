@@ -25,6 +25,7 @@ large Invalid_Data 41 of 66
 larger Limit_Exceeded 8 of 66
 six allowed 3 2 Gray8 [1, 2, 3, 4, 5, 6]
 five allowed Limit_Exceeded 8 of 73
+too short Error{code = Invalid_Data, offset = 41}
 200 Error{code = Out_Of_Memory, offset = 41}
 400 Error{code = Out_Of_Memory, offset = 41}
 700 200
@@ -33,6 +34,8 @@ bytes 3 2 Gray8 [1, 2, 3, 4, 5, 6]
 unused bytes 3 2 Gray8 [1, 2, 3, 4, 5, 6]
 unused bytes, damaged Bad_Checksum 60 of 76
 unused bytes before the last chunk Invalid_Data 57 of 89
+a long chunk Unexpected_End 45 of 45
+a long chunk Invalid_Chunk 33 of 45
 in order 1 1 Rgba8 [7, 8, 9, 5]
 with more to skip 1 1 Rgba8 [7, 8, 9, 5]
 no palette Invalid_Chunk 33 of 67

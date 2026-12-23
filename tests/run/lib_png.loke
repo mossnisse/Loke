@@ -76,15 +76,28 @@ reads :: proc(file: []u8) -> bool {
 // there is not.
 filters :: proc() {
 	foreach (filter in 0 ..= 5) {
-		file := begin(3, 3, 8, GRAY_ALPHA);
 		f := u8(filter);
-		finish(inout file, []u8{
+		rows := [21]u8{
 			f, 10, 20, 30, 40, 250, 60,
 			f, 1, 2, 3, 4, 5, 6,
 			f, 200, 100, 50, 25, 12, 6,
-		});
+		};
+		file := begin(3, 3, 8, GRAY_ALPHA);
+		finish(inout file, rows[:]);
 		show(fmt.to_string(mem.default_allocator(), "filter", filter), file[:]);
 		damaged(file[:]);
+
+		// Each bit of the rows flipped before they are compressed, which every checksum
+		// then agrees with: only a filter there is not is refused.
+		foreach (bit in 0 ..< 8*rows.len()) {
+			mask := u8(1) << uint(bit % 8);
+			rows[bit / 8] ~= mask;
+			file = begin(3, 3, 8, GRAY_ALPHA);
+			finish(inout file, rows[:]);
+			valid := rows[0] <= 4 && rows[7] <= 4 && rows[14] <= 4;
+			if (reads(file[:]) != valid) { fail("filter", filter, "with bit", bit, "of the rows flipped"); }
+			rows[bit / 8] ~= mask;
+		}
 	}
 }
 
@@ -171,6 +184,17 @@ sizes :: proc() {
 	show("six allowed", small[:], {max_pixels = 6});
 	show("five allowed", small[:], {max_pixels = 5});
 
+	// A byte more than one byte of data can become, which is refused before memory runs out.
+	short := begin(1032, 1, 8, GRAY);
+	chunk(inout short, "IDAT", []u8{0x78});
+	chunk(inout short, "IEND", {});
+	little: [256]u8 = {};
+	nearly := mem.Arena.from_buffer(little[mut :]);
+	switch (png.decode(short[:], nearly.allocator())) {
+	case .ok: fail("one byte is read as 1033");
+	case .err(error): fmt.println("too short", error);
+	}
+
 	// Too little for the rows, then for the pixels beside them, and enough for both.
 	rows.clear();
 	rows.resize(210);
@@ -228,6 +252,14 @@ chunks :: proc() {
 	chunk(inout file, "IEND", {});
 	show("unused bytes before the last chunk", file[:]);
 
+	// The longest length a chunk may have, and one more, on a chunk that is not all there.
+	foreach (length in ([]u32){0x7FFFFFFF, 0x80000000}) {
+		cut := begin(3, 2, 8, GRAY);
+		chunk(inout cut, "vpAg", {});
+		endian.store(cut[mut cut.len() - 12:], length, .Big);
+		show("a long chunk", cut[:]);
+	}
+
 	// Each rule of order and length, on a palette image of one pixel.
 	order("in order", []string_view{"PLTE", "tRNS", "IDAT", "IEND"});
 	order("with more to skip", []string_view{"gAMA", "PLTE", "tEXt", "tRNS", "IDAT", "tIME", "IEND"});
@@ -282,7 +314,8 @@ order :: proc(name: string_view, kinds: []string_view) {
 // ----------------------------------------------------------------- damage --
 
 // A valid file cut at every length, and with each bit flipped, first as it is, which a
-// checksum catches, and then with every checksum put right again.
+// checksum catches, and then with every chunk's checksum put right again, which leaves the
+// one inside the image data.
 damaged :: proc(file: []u8) {
 	foreach (count in 0 ..< file.len()) {
 		switch (png.decode(file[:count])) {

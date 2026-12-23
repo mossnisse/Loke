@@ -90,7 +90,8 @@ read_chunk :: proc(bytes: []u8, at: int) -> Result(Chunk, Error) {
 	room := bytes.len() - at - CHUNK_HEAD - CHUNK_TAIL;
 	if (room < 0) { return .err({.Unexpected_End, bytes.len()}); }
 	length := endian.load(u32, bytes[at:], .Big);
-	if (i64(length) > i64(room)) { return .err({.Unexpected_End, bytes.len()}); }
+	if (length > MOST_NUMBER) { return .err({.Invalid_Chunk, at}); }
+	if (int(length) > room) { return .err({.Unexpected_End, bytes.len()}); }
 	body := bytes[at + CHUNK_HEAD:][:int(length)];
 	c := Chunk{kind = endian.load(u32, bytes[at + 4:], .Big), at = at, body = body};
 	sum_at := c.end() - CHUNK_TAIL;
@@ -123,7 +124,7 @@ read_ihdr :: proc(bytes: []u8) -> Result(Ihdr, Error) {
 	invalid := Error{.Invalid_Header, c.body_at()};
 	width := endian.load(u32, c.body, .Big);
 	height := endian.load(u32, c.body[4:], .Big);
-	if (width == 0 || height == 0 || width > 0x7FFFFFFF || height > 0x7FFFFFFF) { return .err(invalid); }
+	if (width == 0 || height == 0 || width > MOST_NUMBER || height > MOST_NUMBER) { return .err(invalid); }
 	depth := int(c.body[8]);
 	colour: Colour;
 	valid := depth == 8 || depth == 16;
@@ -251,7 +252,7 @@ inflate :: proc(bytes: []u8, file: ^File, allocator: Allocator) -> Result([dynam
 		if (columns > 0) { total += pass.rows(file.ihdr.height) * (1 + (columns*file.bits() + 7) / 8); }
 	}
 	// Nothing is allocated for an image its data is too short for.
-	if (total / MOST_EXPANSION > file.data_length) { return .err({.Invalid_Data, file.data_at}); }
+	if (total > file.data_length * MOST_EXPANSION) { return .err({.Invalid_Data, file.data_at}); }
 
 	// One chunk's body is a stream as it is; several are gathered into one.
 	memory := Error{.Out_Of_Memory, file.data_at};

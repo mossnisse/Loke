@@ -2612,8 +2612,9 @@ decode :: proc(bytes: []u8, allocator: Allocator = mem.default_allocator(),
   size before anything is decompressed. It cannot say the format, which a later chunk may
   change.
 - **Limits come before memory.** An image of more than `max_pixels` pixels, 2^28 unless
-  the options say otherwise, is `Limit_Exceeded`. One whose data is too short for its
-  size is `Invalid_Data`, before anything is allocated for it.
+  the options say otherwise, is `Limit_Exceeded`. One whose data is too short to
+  decompress to its size, however well it was compressed, is `Invalid_Data` before
+  anything is allocated for it.
 - **The rules are kept.** A bad checksum, a chunk out of place or of the wrong length, an
   unknown chunk that a reader may not skip, and data for more or fewer rows than the
   image has are all errors. Chunks that only inform, gamma and colour profiles among
