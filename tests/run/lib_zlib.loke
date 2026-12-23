@@ -116,8 +116,57 @@ memory :: proc() {
 	reserved.reserve(1000);
 	before := reserved.cap();
 	fmt.println(deflate.decompress_into(stream[:], inout reserved, 1000), reserved.len(), reserved.cap() == before);
+	reserves();
 	// The largest limit is no limit, even behind what an array holds.
 	fmt.println(deflate.decompress_into(stream[:], inout reserved, 0x7FFFFFFFFFFFFFFF), reserved.len());
+}
+
+// Reserved room is used to its last byte before the allocator, which here has none,
+// is asked for more: by a literal, by a match, and by a stored block.
+reserves :: proc() {
+	streams := ([][]u8){
+		[]u8{0x4B, 0x04, 0x00},                   // "a", fixed
+		[]u8{0x4B, 0x4C, 0x04, 0x01, 0x00},       // "a" and a match of 5
+		[]u8{0x01, 0x03, 0x00, 0xFC, 0xFF, 1, 2, 3},
+	};
+	foreach (stream in streams) {
+		size := (deflate.decompress(stream, 1000) or_else {}).len();
+		foreach (short in 0 ..= 1) {
+			buffer: [dynamic]u8 = {};
+			buffer.resize(256);
+			arena := mem.Arena.from_buffer(buffer[mut :]);
+			out: [dynamic]u8 via arena.allocator() = {};
+			_ = out.try_reserve(size - short);
+			rest: [dynamic][dynamic]u8 = {};
+			for (left := 256; left > 0; left -= 1) {
+				piece: [dynamic]u8 via arena.allocator() = {};
+				_ = piece.try_reserve(left);
+				rest.append(move(piece));
+			}
+			fmt.println(size, "in", out.cap(), deflate.decompress_into(stream, inout out, 1000), out);
+		}
+	}
+
+	// Blocks of one byte each: growing for every one would use up the arena.
+	blocks: [dynamic]u8 = {};
+	foreach (i in 0 ..< 2000) { blocks.append(1 if i == 1999 else 0, 1, 0, 0xFE, 0xFF, u8(i % 251)); }
+	buffer: [dynamic]u8 = {};
+	buffer.resize(32768);
+	arena := mem.Arena.from_buffer(buffer[mut :]);
+	switch (deflate.decompress(blocks[:], limit = 100000, allocator = arena.allocator())) {
+	case .ok(out): fmt.println("blocks", out.len(), out[1999] == 1999 % 251);
+	case .err(error): fmt.println("blocks", error);
+	}
+
+	// What follows a stream asks for no room, and nor does a guess at more to come
+	// when there is only enough for what is there.
+	small: [256]u8 = {};
+	narrow := mem.Arena.from_buffer(small[mut :]);
+	suffixed: [dynamic]u8 = {};
+	suffixed.append(1, 1, 0, 0xFE, 0xFF, 'A');
+	suffixed.resize(1024);
+	out: [dynamic]u8 via narrow.allocator() = {};
+	fmt.println("suffixed", deflate.decompress_into(suffixed[:], inout out, 1000), out);
 }
 
 main :: proc() {

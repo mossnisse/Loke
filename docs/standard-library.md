@@ -2473,11 +2473,13 @@ decompress_into :: proc(source: []u8, out: inout [dynamic]u8, limit: int,
 
 - **`limit` is required**, and bounds the bytes a call adds: a stream can expand to 1032
   times its size. Exactly `limit` bytes is allowed. The output grows as bytes are
-  decoded, so a large limit reserves nothing.
+  decoded, so a large limit reserves nothing, and `Out_Of_Memory` means that the next of
+  them had no room.
 - **`decompress` takes exactly one stream.** Bytes after it are `Trailing_Data`.
 - **`decompress_into` appends**, and answers how many bytes of `source` the stream took,
   its last partial byte included, so that a format reads on from there. After an error
-  `out` holds what it did before. It writes straight into capacity `out` already has.
+  `out` holds what it did before. It writes straight into capacity `out` already has,
+  which a caller that knows the size reserves.
 - **A match stays inside the call's own output**, never in what `out` held, and within
   `max_distance`, for a format that declares a smaller window.
 - **An error is a code and a byte offset**: the input's length for `Unexpected_End`, the
@@ -2486,7 +2488,8 @@ decompress_into :: proc(source: []u8, out: inout [dynamic]u8, limit: int,
   `MAX_DISTANCE`, is the caller's mistake and does.
 - **Incomplete codes are refused**, as zlib refuses them, but for the two a block needs
   to say that it hardly uses an alphabet: a single code of one bit, and no distance code
-  at all.
+  at all. A block may declare all 32 distance codes, as the RFC allows and zlib does not,
+  but not use the last two.
 
 ## `core:compress/zlib`
 

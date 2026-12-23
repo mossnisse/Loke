@@ -54,6 +54,9 @@ decompress_into :: proc(
 	}
 }
 
+// The least an array grows by, where there is memory for it.
+@(private) FIRST_ROOM :: 256;
+
 // The longest an array's length can be, for a limit too large to add to one.
 @(private) MAX_LENGTH :: 0x7FFFFFFFFFFFFFFF;
 
@@ -248,22 +251,29 @@ impl Decoder {
 			literals := FIXED_LITERALS;
 			distances := FIXED_DISTANCES;
 			if (kind == 2) { self.bits.trees(inout literals, inout distances) or_return; }
-			for (!(self.symbols(&literals, &distances, out[mut :]) or_return)) {
-				self.grow(inout out, MAX_MATCH) or_return;
+			for (;;) {
+				room := self.symbols(&literals, &distances, out[mut :]) or_return;
+				if (room == 0) { break; }
+				self.grow(inout out, room) or_return;
 			}
 		}
 		return .ok;
 	}
 
-	// Lengthens `out` to hold `room` more bytes, or as many as the limit leaves. It
-	// at least doubles what is written, so growing costs each byte a constant share,
-	// and starts from four times the input, which most streams stay within.
+	// Lengthens `out`, if it must be, to hold `room` more bytes, which the limit
+	// allows. What is written at least doubles, so growing costs each byte a constant
+	// share, first within the capacity there is. Only when `room` alone cannot be had
+	// is there no memory.
 	grow :: proc(self: inout, out: inout [dynamic]u8, room: int) -> Status(Error) {
-		step := math.max(room, math.max(self.at - self.start, 4*self.bits.data.len()));
-		length := self.at + math.min(step, self.end - self.at);
-		if (length <= out.len()) { return .ok; }
-		out.try_reserve(length) or_return self.bits.fail(.Out_Of_Memory);
-		out.resize(length);
+		if (room <= out.len() - self.at) { return .ok; }
+		step := math.min(math.max(room, math.max(self.at - self.start, FIRST_ROOM)), self.end - self.at);
+		if (room > out.cap() - self.at) {
+			switch (out.try_reserve(self.at + step)) {
+			case .ok:
+			case .err: out.try_reserve(self.at + room) or_return self.bits.fail(.Out_Of_Memory);
+			}
+		}
+		out.resize(self.at + math.min(step, out.cap() - self.at));
 		return .ok;
 	}
 
@@ -285,30 +295,34 @@ impl Decoder {
 	}
 
 	/*
-		Decodes symbols into `out` up to the end of the block, and answers whether it
-		got there: it stops with `false`, between two symbols, when `out` might not hold
-		the next match and may still grow.
+		Decodes symbols into `out` up to the end of the block and answers 0, or, where
+		`out` is full, stops before the symbol that does not fit and answers the room
+		that one needs.
 	*/
 	symbols :: proc(
 		self: inout, literals, distances: ^Huffman, out: []mut u8,
-	) -> Result(bool, Error) {
+	) -> Result(int, Error) {
 		bits := self.bits; // a copy, which can stay in registers
+		before := bits;
 		at := self.at;
-		stop := out.len() if out.len() == self.end else out.len() - MAX_MATCH;
-		for (at <= stop) {
+		room := 0;
+		for (;;) {
 			bits.fill();
+			before = bits;
 			symbol := bits.symbol(literals);
 			if (bits.overrun()) { return .err(bits.fail()); }
 			if (symbol < END_OF_BLOCK) {
-				if (at == out.len()) { return .err(bits.fail(.Limit_Exceeded)); }
+				if (at == out.len()) {
+					room = 1;
+					break;
+				}
 				out[at] = u8(symbol);
 				at += 1;
 				continue;
 			}
 			if (symbol == END_OF_BLOCK) {
-				self.bits = bits;
-				self.at = at;
-				return true;
+				before = bits;
+				break;
 			}
 			symbol -= END_OF_BLOCK + 1;
 			if (symbol >= LENGTHS) { return .err(bits.fail()); }
@@ -319,13 +333,17 @@ impl Decoder {
 			if (bits.overrun() || distance > self.max_distance || distance > at - self.start) {
 				return .err(bits.fail());
 			}
-			if (length > out.len() - at) { return .err(bits.fail(.Limit_Exceeded)); }
+			if (length > out.len() - at) {
+				room = length;
+				break;
+			}
 			copy_match(out, at, distance, length);
 			at += length;
 		}
-		self.bits = bits;
+		if (room > self.end - at) { return .err(bits.fail(.Limit_Exceeded)); }
+		self.bits = before;
 		self.at = at;
-		return false;
+		return room;
 	}
 }
 
@@ -351,7 +369,7 @@ impl Bits {
 		literal_count := self.take(5) + END_OF_BLOCK + 1;
 		distance_count := self.take(5) + 1;
 		sent := self.take(4) + 4;
-		if (literal_count > END_OF_BLOCK + 1 + LENGTHS || distance_count > DISTANCES || self.overrun()) {
+		if (literal_count > END_OF_BLOCK + 1 + LENGTHS || distance_count > DISTANCE_CODES || self.overrun()) {
 			return .err(self.fail());
 		}
 		order: [19]u8 = {};
@@ -363,7 +381,7 @@ impl Bits {
 		code_lengths := huffman(order[:], sparse = false) or_return self.fail();
 
 		// The lengths of both codes run on as one sequence.
-		lengths: [END_OF_BLOCK + 1 + LENGTHS + DISTANCES]u8 = {};
+		lengths: [END_OF_BLOCK + 1 + LENGTHS + DISTANCE_CODES]u8 = {};
 		total := literal_count + distance_count;
 		for (n := 0; n < total;) {
 			self.fill();

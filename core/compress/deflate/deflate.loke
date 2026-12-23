@@ -40,15 +40,16 @@ Error :: struct {
 /// The farthest back a match can reach.
 MAX_DISTANCE :: 32768;
 
-// The longest match, and the longest code of the three kinds of tree.
-@(private) MAX_MATCH :: 258;
+// The longest code of the three kinds of tree.
 @(private) MAX_CODE :: 15;
 
 // The symbol that ends a block, and how many length symbols follow it and distance
-// symbols there are. The fixed codes have two more of each, which mean nothing.
+// symbols there are. The fixed codes have two more of each, which mean nothing, and a
+// dynamic block may declare the two of distance.
 @(private) END_OF_BLOCK :: 256;
 @(private) LENGTHS :: 29;
 @(private) DISTANCES :: 30;
+@(private) DISTANCE_CODES :: 32;
 
 // Each length symbol's shortest length and its extra bits, from symbol 257, and the
 // same for each distance symbol (RFC 1951 section 3.2.5).
@@ -74,4 +75,4 @@ MAX_DISTANCE :: 32768;
 
 // The code lengths of a fixed block (RFC 1951 section 3.2.6).
 @(private) FIXED_LITERAL_LENGTHS :: [288]u8{0 ..= 143 = 8, 144 ..= 255 = 9, 256 ..= 279 = 7, 280 ..= 287 = 8};
-@(private) FIXED_DISTANCE_LENGTHS :: [32]u8{0 ..= 31 = 5};
+@(private) FIXED_DISTANCE_LENGTHS :: [DISTANCE_CODES]u8{0 ..< DISTANCE_CODES = 5};

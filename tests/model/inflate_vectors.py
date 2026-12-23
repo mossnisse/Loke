@@ -5,7 +5,7 @@ decompressors of core:compress, from two sources neither of which is Loke's.
 
 The first are composed here a bit field at a time from RFC 1951, valid ones and one
 for each refusal, with the offset of the byte that holds the last bit read. Python's
-zlib must agree about each, except where zlib is documented to be laxer. The second
+zlib must agree about each, except where it is stricter than the RFC. The second
 are zlib's own, at several levels and strategies. zlib may compress differently in
 another version, so a rerun can change those bytes; any it writes are valid vectors.
 """
@@ -101,10 +101,14 @@ def alphabet(count, **lengths):
 vectors = []  # (name, bytes, its text or None, the offset it is refused at)
 
 
-def good(name, stream, text):
+def good(name, stream, text, zlib_agrees=True):
     data = stream.bytes()
     d = zlib.decompressobj(-15)
-    assert d.decompress(data) + d.flush() == text and d.eof and not d.unused_data, name
+    try:
+        assert d.decompress(data) + d.flush() == text and d.eof and not d.unused_data, name
+        assert zlib_agrees, f"zlib accepts {name}"
+    except zlib.error:
+        assert not zlib_agrees, f"zlib refuses {name}"
     vectors.append((name, data, text, None))
 
 
@@ -145,6 +149,15 @@ def compose():
          Stream().dynamic(run, [2, 2, 2, 2], spelling=[(18, 86, 7), 1, (18, 127, 7), (18, 9, 7), 2, 2, (16, 1, 2)])
          .code(0, 1).code(3, 2).code(0, 2).code(2, 2), b"aaaa")
 
+    # RFC 1951 lets a block declare all 32 distance codes, of which 30 and 31 may not be
+    # used. zlib refuses more than 30.
+    good("31 distance codes", Stream().dynamic(run, [1] + [0] * 30)
+         .code(0, 1).code(3, 2).code(0, 1).code(2, 2), b"aaaa", zlib_agrees=False)
+    good("32 distance codes, the last with a code", Stream().dynamic(run, [1] + [0] * 30 + [1])
+         .code(0, 1).code(3, 2).code(0, 1).code(2, 2), b"aaaa", zlib_agrees=False)
+    refused("dynamic distance symbol 31", Stream().dynamic(run, [1] + [0] * 30 + [1])
+            .code(0, 1).code(3, 2).code(1, 1))
+
     refused("a block type of 3", Stream().put(7, 3))
     refused("a stored length unlike its complement", Stream().put(1, 8).put(1, 16).put(0xFFFF, 16))
     refused("fixed length symbol 286", Stream().fixed().literal(286))
@@ -153,7 +166,6 @@ def compose():
     refused("fixed distance symbol 31", Stream().fixed().literal(257).code(31, 5))
     refused("a distance before the first byte", Stream().fixed().literal(97).literal(257).code(1, 5))
     refused("287 literal codes", Stream().put(1, 1).put(2, 2).put(30, 5).put(0, 5).put(0, 4))
-    refused("31 distance codes", Stream().put(1, 1).put(2, 2).put(0, 5).put(30, 5).put(0, 4))
 
     header = lambda: Stream().put(1, 1).put(2, 2).put(0, 5).put(0, 5).put(0, 4)
     refused("a code length code of too many codes", header().put(1, 3).put(1, 3).put(1, 3).put(0, 3))
@@ -219,11 +231,11 @@ def main():
         lines.append(f"// Of {len(text)} bytes whose Adler-32 is 0x{zlib.adler32(text):08X}.")
         lines.append(f"{title} :: []string_view{{")
         for level, strategy, name in (
-            (0, zlib.Z_DEFAULT_STRATEGY, "stored"), (1, zlib.Z_DEFAULT_STRATEGY, "level 1"),
-            (6, zlib.Z_DEFAULT_STRATEGY, "level 6"), (9, zlib.Z_DEFAULT_STRATEGY, "level 9"),
+            (1, zlib.Z_DEFAULT_STRATEGY, "level 1"), (6, zlib.Z_DEFAULT_STRATEGY, "level 6"),
+            (9, zlib.Z_DEFAULT_STRATEGY, "level 9"),
             (6, zlib.Z_HUFFMAN_ONLY, "Huffman only"), (6, zlib.Z_RLE, "runs only"), (6, zlib.Z_FIXED, "fixed"),
         ):
-            if level == 0 or (title == "SKEWED" and name != "Huffman only"):
+            if title == "SKEWED" and name != "Huffman only":
                 continue
             c = zlib.compressobj(level, zlib.DEFLATED, 15, 8, strategy)
             lines.append(f"\t// {name}\n\t{loke_bytes(c.compress(text) + c.flush())},")

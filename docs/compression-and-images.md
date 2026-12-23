@@ -109,8 +109,9 @@ Done. The API is in [`core:compress/deflate`](standard-library.md#corecompressde
 and [`core:compress/zlib`](standard-library.md#corecompresszlib), and its tests in
 [Standard-library verification](compiler-architecture.md#standard-library-verification).
 
-Measured on 2026-12-23 at `-opt=speed`: 220 to 330 MB/s of output on DerpMiner's
-image data and an executable, about half of zlib-ng's 430 to 630. Tune it from
+Measured on 2026-12-23 at `-opt=speed`: 240 to 340 MB/s of output on DerpMiner's
+image data and an executable, about half of zlib-ng's 430 to 630, into reserved room.
+An output that has to grow costs about a tenth more. Tune it from
 `bench/compress.loke`, which milestone 3 adds.
 
 ## 3. Compression

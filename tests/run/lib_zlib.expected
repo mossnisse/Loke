@@ -44,4 +44,12 @@ followed ok 14 of 16 gives 3 true
 65536 ok 1000
 65536 ok 22 5003
 .ok(1005) 1000 true
+1 in 1 .ok(3) [97]
+1 in 0 .err(Error{code = Out_Of_Memory, offset = 0}) []
+6 in 6 .ok(5) [97, 97, 97, 97, 97, 97]
+6 in 5 .err(Error{code = Out_Of_Memory, offset = 2}) []
+3 in 3 .ok(8) [1, 2, 3]
+3 in 2 .err(Error{code = Out_Of_Memory, offset = 4}) []
+blocks 2000 true
+suffixed .ok(6) [65]
 .ok(1005) 2000
