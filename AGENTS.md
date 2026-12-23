@@ -19,7 +19,6 @@ short: link to detailed guidance rather than repeat it.
 | Standard library design and APIs | [standard-library.md](docs/standard-library.md) |
 | Later work | [future-plans.md](docs/future-plans.md) |
 | The Linux port: order of work and status | [linux-support.md](docs/linux-support.md) |
-| Compression and PNG: order of work and status | [compression-and-images.md](docs/compression-and-images.md) |
 | What each release changed | [CHANGELOG.md](CHANGELOG.md) |
 | What a version promises, and how to release | [releasing.md](docs/releasing.md) |
 

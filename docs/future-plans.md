@@ -124,8 +124,15 @@ nearly all uses, and an owning doubly-linked list has no good expression under t
 borrow rules. `Slot_Map` with indices gives the same O(1) unlinking with checked
 handles.
 
-DEFLATE, zlib, and PNG have a caller, and a plan of their own:
-[compression-and-images.md](compression-and-images.md).
+What could follow [`core:compress/deflate`](standard-library.md#corecompressdeflate) and
+[`core:image/png`](standard-library.md#coreimagepng) without changing them, when a caller
+needs it: gzip; a compressor and a decompressor that stream, as types of their own beside
+the whole-buffer calls; QOI, TGA, and BMP; and PNG files with palettes, gamma, or text
+chunks. Decompression ran at 240 to 340 MB/s on 2026-12-23, about half of zlib-ng's speed
+on the same data; `bench/compress.loke` measures it. Zstandard or LZ4, which suit save
+files better than DEFLATE, would be a decision of its own. JPEG, WebP, and other large
+codecs, animated PNG, and resizing, drawing, and colour management are not planned for
+`core:`.
 
 Current optional gaps, to add only when a caller establishes their contract:
 `core:bytes`, `core:unicode`,
