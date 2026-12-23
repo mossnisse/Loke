@@ -124,6 +124,9 @@ nearly all uses, and an owning doubly-linked list has no good expression under t
 borrow rules. `Slot_Map` with indices gives the same O(1) unlinking with checked
 handles.
 
+DEFLATE, zlib, and PNG have a caller, and a plan of their own:
+[compression-and-images.md](compression-and-images.md).
+
 Current optional gaps, to add only when a caller establishes their contract:
 `core:bytes`, `core:unicode`,
 `core:encoding/base64`, and `core:testing`; in
