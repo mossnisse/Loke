@@ -207,7 +207,8 @@ eval_bind_local :: proc(ev: ^Evaluator, frame: ^Eval_Frame, symbol_id: Symbol_Id
 	return true
 }
 
-// design.md "Destructuring": one evaluation; fields of a place are copied.
+// design.md "Destructuring": one evaluation; fields the record does not own are
+// copied.
 @(private = "file")
 eval_destructure :: proc(ev: ^Evaluator, plan: ^Destructure, operand: Expr) -> (out: []Eval_Value, success: bool) {
 	record := eval_expr(ev, operand) or_return
@@ -218,18 +219,17 @@ eval_destructure :: proc(ev: ^Evaluator, plan: ^Destructure, operand: Expr) -> (
 	if err != nil {
 		return nil, false
 	}
+	owned := eval_owns_value(operand)
 	for index in 0 ..< len(plan.fields) {
 		if index < len(plan.retained) && !plan.retained[index] {
 			continue
 		}
 		// A padding field fills no binding, so the field's own slot is read.
 		slot := int(symbol_of(ev.k.c, plan.fields[index]).index)
-		if !plan.from_place {
-			values[index] = record.elements[slot]
-			continue
+		values[index] = record.elements[slot]
+		if !owned {
+			values[index] = copy_value(ev, record.elements[slot]) or_return
 		}
-		copied := copy_value(ev, record.elements[slot]) or_return
-		values[index] = copied
 	}
 	return values, true
 }
@@ -451,7 +451,9 @@ eval_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 			if !ok { return .Fail }
 			return eval_sequence_foreach(ev, s, container.elements)
 		}
-		container, ok := eval_expr(ev, s.iterable)
+		// The loop borrows a place, so nothing writes it meanwhile; what another
+		// value was read from may be written.
+		container, ok := eval_owned(ev, s.iterable, !eval_borrows_storage(ev, s.iterable))
 		if !ok { return .Fail }
 		return eval_sequence_foreach(ev, s, container.elements)
 
@@ -756,11 +758,16 @@ eval_switch :: proc(ev: ^Evaluator, s: ^Stmt_Switch) -> Eval_Flow {
 		if !ok { return .Fail }
 		return eval_variant_switch(ev, s, place^, place)
 	}
-	subject, ok := eval_expr(ev, s.subject)
-	if !ok { return .Fail }
 	if s.kind == .Pattern {
-		return eval_variant_switch(ev, s, subject)
+		subject, ok := eval_expr(ev, s.subject)
+		return ok ? eval_variant_switch(ev, s, subject) : .Fail
 	}
+	tests_write := false
+	for entry in s.cases {
+		tests_write ||= prov_indices_may_write(ev.k.c, entry.values)
+	}
+	subject, ok := eval_owned(ev, s.subject, tests_write)
+	if !ok { return .Fail }
 	default_index := -1
 	for entry, index in s.cases {
 		if len(entry.values) == 0 {
@@ -861,8 +868,8 @@ eval_dispatch :: proc(ev: ^Evaluator, s: ^Stmt_Switch) -> (out: Eval_Value, succ
 	return {}, eval_fail(ev, s.span, "L0341", "this union value has no variant to dispatch")
 }
 
-// Whether `subject` is a place rooted in this frame's storage, which a binding then
-// names rather than copies.
+// Whether `subject` is a place rooted in this frame's storage or reached through a
+// pointer, which a binding then names rather than copies.
 @(private = "file")
 eval_frame_place :: proc(ev: ^Evaluator, subject: Expr) -> bool {
 	if !expression_is_borrowed_place(subject) {
@@ -879,8 +886,12 @@ eval_frame_place :: proc(ev: ^Evaluator, subject: Expr) -> bool {
 			_, local := frame.locals[v.symbol]
 			return local
 		case ^Expr_Selector:
-			if v.operand == nil || type_is_pointer(ev.k.c, expr_base(v.operand).type) {
+			if v.operand == nil {
 				return false
+			}
+			// `p.f` is a field of what `p` points at.
+			if type_is_pointer(ev.k.c, expr_base(v.operand).type) {
+				return true
 			}
 			cur = v.operand
 		case ^Expr_Index:

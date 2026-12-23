@@ -193,17 +193,27 @@ eval_fail :: proc(ev: ^Evaluator, span: Span, code: string, format: string, args
 	} else {
 		errorf(c, ev.origin, code, format, ..args)
 	}
-	if ev.what != "" {
-		add_notef(c, ev.origin, "%s is required at compile time", ev.what)
-	}
+	eval_note_required(ev)
 	if span.file != NO_FILE && (span.file != ev.origin.file || span.lo != ev.origin.lo) {
 		add_notef(c, span, "evaluation stopped here")
 	}
+	eval_note_calls(ev)
+	return false
+}
+
+@(private = "file")
+eval_note_required :: proc(ev: ^Evaluator) {
+	if ev.what != "" {
+		add_notef(ev.k.c, ev.origin, "%s is required at compile time", ev.what)
+	}
+}
+
+@(private = "file")
+eval_note_calls :: proc(ev: ^Evaluator) {
 	for index := len(ev.frames) - 1; index >= 0; index -= 1 {
 		frame := ev.frames[index]
-		add_notef(c, frame.site, "in `%s`, called here", eval_proc_name(c, frame.symbol))
+		add_notef(ev.k.c, frame.site, "in `%s`, called here", eval_proc_name(ev.k.c, frame.symbol))
 	}
-	return false
 }
 
 @(private = "file")
@@ -322,6 +332,43 @@ copy_value :: proc(ev: ^Evaluator, v: Eval_Value) -> (out: Eval_Value, success: 
 eval_copied :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
 	value := eval_expr(ev, e) or_return
 	return copy_value(ev, value)
+}
+
+// Whether the value of `e` is elements of its own. Any other may share those of
+// a place it was read from, as `a if c else b` and `Alias(a)` do.
+@(private)
+eval_owns_value :: proc(e: Expr) -> bool {
+	if base_is_const(expr_base(e)) {
+		return true
+	}
+	#partial switch v in e {
+	case ^Expr_Binary, ^Expr_Composite, ^Expr_Move:
+		return true
+	case ^Expr_Call:
+		#partial switch _ in v.operation {
+		case Call_Conversion, Call_Reflect, Call_Box_Unbox:
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// `e` as a value that a write to what it was read from leaves alone. With
+// `written` false, nothing makes one while the value is used.
+@(private)
+eval_owned :: proc(ev: ^Evaluator, e: Expr, written := true) -> (out: Eval_Value, success: bool) {
+	if !written || eval_owns_value(e) {
+		return eval_expr(ev, e)
+	}
+	return eval_copied(ev, e)
+}
+
+// design.md "Evaluation order": an operand is evaluated before those `later`
+// than it, so one of them that writes what it was read from does not change it.
+@(private)
+eval_operand :: proc(ev: ^Evaluator, e: Expr, later: []Expr) -> (out: Eval_Value, success: bool) {
+	return eval_owned(ev, e, prov_indices_may_write(ev.k.c, later))
 }
 
 // What evaluation hands the program. design.md "Compile-time procedure
@@ -450,16 +497,15 @@ zero_value :: proc(ev: ^Evaluator, type: Type_Id) -> (out: Eval_Value, success: 
 		return Eval_Value{kind = info.kind == .Rune ? .Rune : .Integer, type = type, integer = bi_zero(ev.alloc)}, true
 	case .Array, .Struct, .Dyn:
 		count := info.kind == .Array ? int(info.count) : len(info.fields)
-		kind, element, fields := info.kind, info.element, info.fields
 		// design.md "Uninitialized capacity": an `Uninit(T)`'s storage is no value.
 		if type_info_is_uninit(ev.k.c, info) {
 			return value_from_const(ev, uninit_const(ev.k.c, type), type)
 		}
 		elements := eval_elements(ev, count) or_return
 		for index in 0 ..< count {
-			element_type := element
-			if kind != .Array {
-				field := symbol_of(ev.k.c, fields[index])
+			element_type := info.element
+			if info.kind != .Array {
+				field := symbol_of(ev.k.c, info.fields[index])
 				if field == nil { return Eval_Value{}, false }
 				element_type = field.type
 			}
@@ -697,7 +743,7 @@ eval_index :: proc(ev: ^Evaluator, v: ^Expr_Index) -> (out: Eval_Value, success:
 		element := eval_place(ev, v) or_return
 		return element^, true
 	}
-	operand := eval_aggregate_value(ev, v.operand) or_return
+	operand := eval_aggregate_value(ev, v.operand, v.indices) or_return
 	// design.md "Maps": a read never inserts.
 	if type_is_map(ev.k.c, operand.type) {
 		key := eval_expr(ev, v.indices[0]) or_return
@@ -864,8 +910,9 @@ eval_unary_value :: proc(ev: ^Evaluator, op: Token_Kind, site: Span, value: Cons
 	case:
 		return {}, eval_fail(ev, site, "L0341", "`%s` has no compile-time meaning", operator_text(op))
 	}
+	errors := ev.k.c.error_count
 	folded, ok := fold_unary(ev.k.c, op, site, value, type, ev.alloc)
-	return eval_folded(ev, folded, ok, type)
+	return eval_folded(ev, folded, ok, type, errors)
 }
 
 @(private = "file")
@@ -892,8 +939,9 @@ eval_binary :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, succes
 		return scalar(bool_const(right.boolean), v.type), true
 	}
 
-	left := eval_expr(ev, v.lhs) or_return
-	right := eval_expr(ev, v.rhs) or_return
+	operands: [2]Eval_Value
+	eval_operands(ev, {v.lhs, v.rhs}, operands[:]) or_return
+	left, right := operands[0], operands[1]
 
 	// design.md "SIMD vectors": lane-wise, since `constant` carries no lanes.
 	if type_is_simd(ev.k.c, v.type) {
@@ -910,8 +958,9 @@ eval_scalar_binary :: proc(ev: ^Evaluator, op: Token_Kind, site: Span, a, b: Eva
 		answer := eval_compare_at(ev, op, a, b, site) or_return
 		return scalar(bool_const(answer), result), true
 	}
+	errors := ev.k.c.error_count
 	folded, ok := fold_arithmetic(ev.k.c, op, site, a.constant, b.constant, operand, ev.alloc)
-	return eval_folded(ev, folded, ok, result)
+	return eval_folded(ev, folded, ok, result, errors)
 }
 
 // `-v` and `~v`, one lane at a time. `+v` is the operand.
@@ -1010,17 +1059,23 @@ eval_simd_reduce :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, suc
 	return result, true
 }
 
-// A fold's result as a value of `type`. A failed fold reported its own failure,
-// unless memory ran out.
+// A fold's result as a value of `type`. A failed fold reported its own failure
+// where it stopped, past the `errors` counted before it, unless memory ran out.
 @(private = "file")
-eval_folded :: proc(ev: ^Evaluator, folded: Const_Value, ok: bool, type: Type_Id) -> (Eval_Value, bool) {
-	if !ok {
-		if eval_memory_ok(ev) {
-			ev.failed = true
-		}
+eval_folded :: proc(ev: ^Evaluator, folded: Const_Value, ok: bool, type: Type_Id, errors: int) -> (Eval_Value, bool) {
+	if ok {
+		return scalar(folded, type), true
+	}
+	if !eval_memory_ok(ev) {
 		return {}, false
 	}
-	return scalar(folded, type), true
+	if ev.k.c.error_count == errors {
+		return {}, eval_fail(ev, ev.origin, "L0341", "this operation has no compile-time meaning")
+	}
+	ev.failed = true
+	eval_note_required(ev)
+	eval_note_calls(ev)
+	return {}, false
 }
 
 // Pointer and procedure identity are the evaluator's own.
@@ -1056,6 +1111,7 @@ eval_compare :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value) -> (out: 
 				return false, false
 			}
 			for element, index in a.elements {
+				eval_step(ev, ev.origin) or_return
 				other := b.elements[index]
 				equal := eval_compare(ev, .Eq_Eq, element, other) or_return
 				if equal {
@@ -1087,6 +1143,7 @@ eval_compare :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value) -> (out: 
 		// unknown.
 		known := true
 		for element, index in a.elements {
+			eval_step(ev, ev.origin) or_return
 			same, ok := eval_compare(ev, .Eq_Eq, element, b.elements[index])
 			switch {
 			case ev.failed:
@@ -1163,7 +1220,7 @@ eval_place :: proc(ev: ^Evaluator, e: Expr) -> (out: ^Eval_Value, success: bool)
 	}
 	eval_step(ev, expr_span(e)) or_return
 	if key, named := materialized_key_of(ev.k.c, e); named {
-		return eval_constant_storage(ev, key, expr_base(e).type)
+		return eval_constant_storage(ev, key, expr_base(e).type, expr_span(e))
 	}
 	#partial switch v in e {
 	case ^Expr_Ident:
@@ -1229,11 +1286,13 @@ eval_place :: proc(ev: ^Evaluator, e: Expr) -> (out: ^Eval_Value, success: bool)
 // design.md "Materialization": every use of a named constant that needs storage
 // shares one read-only backing object, so two borrows of it compare equal.
 @(private = "file")
-eval_constant_storage :: proc(ev: ^Evaluator, key: Materialized_Key, type: Type_Id) -> (out: ^Eval_Value, success: bool) {
+eval_constant_storage :: proc(ev: ^Evaluator, key: Materialized_Key, type: Type_Id, site: Span) -> (out: ^Eval_Value, success: bool) {
 	if slot, held := ev.constants[key]; held {
 		return slot, true
 	}
-	value := value_from_const(ev, symbol_of(ev.k.c, key.symbol).const_value, type) or_return
+	constant := symbol_of(ev.k.c, key.symbol).const_value
+	eval_constant_hooks_supported(ev, constant, type, site) or_return
+	value := value_from_const(ev, constant, type) or_return
 	slot := eval_slot(ev, value) or_return
 	if ev.constants == nil {
 		ev.constants = make(map[Materialized_Key]^Eval_Value, 4, ev.alloc)
@@ -1349,10 +1408,12 @@ eval_reflected_field :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: ^Eval_Value
 	return &record.elements[field.index], true
 }
 
-// The aggregate a selection reads, where `p.f` means `p^.f`.
+// The aggregate a selection reads, where `p.f` means `p^.f`. Its element is read
+// once the `indices` are evaluated: from the storage it names, or else from the
+// value it had before them.
 @(private = "file")
-eval_aggregate_value :: proc(ev: ^Evaluator, operand: Expr) -> (out: Eval_Value, success: bool) {
-	value := eval_expr(ev, operand) or_return
+eval_aggregate_value :: proc(ev: ^Evaluator, operand: Expr, indices: []Expr = nil) -> (out: Eval_Value, success: bool) {
+	value := eval_operand(ev, operand, eval_borrows_storage(ev, operand) ? nil : indices) or_return
 	if type_is_pointer(ev.k.c, expr_base(operand).type) {
 		target := eval_deref(ev, value, expr_span(operand)) or_return
 		return target^, true
@@ -1373,7 +1434,7 @@ eval_aggregate_place :: proc(ev: ^Evaluator, operand: Expr) -> (out: ^Eval_Value
 	}
 	produced := !expression_is_borrowed_place(operand) && !eval_borrows_storage(ev, operand)
 	if produced || type_is_slice(ev.k.c, base.type) && !base.addressable {
-		value := eval_expr(ev, operand) or_return
+		value := eval_owned(ev, operand) or_return
 		return eval_slot(ev, value)
 	}
 	return eval_place(ev, operand)
@@ -1672,7 +1733,7 @@ eval_standard_customization :: proc(ev: ^Evaluator, v: ^Expr_Call, chosen: ^Symb
 @(private = "file")
 eval_operands :: proc(ev: ^Evaluator, bound: []Expr, operands: []Eval_Value) -> bool {
 	for &operand, index in operands {
-		operand = eval_expr(ev, bound[index]) or_return
+		operand = eval_operand(ev, bound[index], bound[index + 1:]) or_return
 	}
 	return true
 }
@@ -1693,6 +1754,7 @@ eval_wrap_u64 :: proc(ev: ^Evaluator, integer: Big_Int) -> u64 {
 // union's tag and then its payload, and a scalar as `hash_const` does.
 @(private)
 eval_hash :: proc(ev: ^Evaluator, value: Eval_Value, type: Type_Id, seed: u64, span: Span) -> (out: u64, success: bool) {
+	eval_step(ev, span) or_return
 	c := ev.k.c
 	if own := part_own_hash(c, type); own != INVALID_SYMBOL {
 		result := eval_invoke(ev, own, nil, span, []Eval_Value{value, eval_uint_value(ev, seed)}) or_return
@@ -1929,13 +1991,10 @@ eval_operator_call :: proc(
 	}
 	operands: [2]Eval_Value
 	count := min(max(len(args), len(values)), len(operands))
-	for index in 0 ..< count {
-		if index < len(values) {
-			operands[index] = values[index]
-			continue
-		}
-		operand := eval_expr(ev, args[index]) or_return
-		operands[index] = operand
+	if values != nil {
+		copy(operands[:], values)
+	} else {
+		eval_operands(ev, args, operands[:count]) or_return
 	}
 	op := operator_token(symbol.operator)
 	if type_is_simd(ev.k.c, symbol.delegate_underlying) {
@@ -2048,10 +2107,7 @@ eval_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (out: Ev
 	case .Box_New, .Try_Box:
 		// design.md "Owned values": a box is one value held apart, so the
 		// evaluator keeps it as a one-element aggregate with value semantics.
-		payload := eval_expr(ev, v.bound[0]) or_return
-		if expression_is_borrowed_place(v.bound[0]) {
-			payload = copy_value(ev, payload) or_return
-		}
+		payload := eval_owned(ev, v.bound[0]) or_return
 		// The allocator argument runs for its effects; the evaluator's box holds
 		// no storage of its own to take from it.
 		if len(v.bound) > 1 && v.bound[1] != nil {
@@ -2093,10 +2149,7 @@ eval_unsafe_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (
 
 	case .Unsafe_Write:
 		place := eval_place(ev, v.bound[0]) or_return
-		value := eval_expr(ev, v.bound[1]) or_return
-		if expression_is_borrowed_place(v.bound[1]) {
-			value = copy_value(ev, value) or_return
-		}
+		value := eval_owned(ev, v.bound[1]) or_return
 		value.type = place.type
 		place^ = value
 		return eval_void(), true
@@ -2211,11 +2264,12 @@ eval_math_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		power, fits := power_of_two_const(ev.k.c, operand.integer, source, .Math_Next_Power_Of_Two, ev.alloc)
 		return eval_option(ev, v.type, scalar(power, source), fits)
 	}
+	errors := ev.k.c.error_count
 	result, fits := power_of_two_const(ev.k.c, operand.integer, source, symbol.builtin, ev.alloc)
 	if !fits {
 		report_integer_overflow(ev.k.c, v.span, result.integer, source, ev.alloc)
 	}
-	return eval_folded(ev, result, fits, v.type)
+	return eval_folded(ev, result, fits, v.type, errors)
 }
 
 // standard-library.md "Integer bit operations": the operations that read a bit

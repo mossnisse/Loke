@@ -54,3 +54,22 @@ hold_live :: proc(n: int) -> int {
 	if (n == 0) { return 0; }
 	return int(row[0]) + hold_live(n - 1);
 }
+
+// Comparing or hashing costs a step for each part, so neither runs on for long
+// between two steps of the program.
+COMPARED :: compare_often();
+compare_often :: proc() -> int {
+	a := [2000]int{};
+	b := [2000]int{};
+	n := 0;
+	for (i := 0; i < 1000; i += 1) { if (a == b) { n += 1; } }
+	return n;
+}
+
+HASHED :: hash_often();
+hash_often :: proc() -> int {
+	a := [2000]int{};
+	n := 0;
+	for (i := 0; i < 1000; i += 1) { if (a.hash(0) == 1) { n += 1; } }
+	return n;
+}

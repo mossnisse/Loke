@@ -1,0 +1,14 @@
+L0397
+@7:56
+a constant initialiser is required at compile time
+in `add`, called here
+in `outer`, called here
+L0319
+@8:43
+in `divide`, called here
+L0397
+@9:38
+in `negate`, called here
+L0397
+@10:37
+in `power`, called here

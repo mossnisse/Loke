@@ -11,6 +11,17 @@ checklist.
 
 ### Breaking changes
 
+- Compile-time evaluation rejects a borrow of a constant whose type has a `hook(drop)` or
+  `hook(copy)`, as it does any other use of one
+  ([Compile-time procedure evaluation](docs/design.md#compile-time-procedure-evaluation)). With
+  `H :: Hooked{1};`, `p := &H; q := p^;` copied `H` without running its hook, so a constant could
+  differ from what the same call gives at run time. It is `L0341`, and so are a slice of such a
+  constant array and a `foreach` over one. Upgrade by reading the fields that are needed, `H.n`, or
+  by making the call at run time.
+- Comparing or hashing an array or record at compile time counts a step for each part, toward the
+  limit of 1,000,000 ([Compile-time procedure
+  evaluation](docs/design.md#compile-time-procedure-evaluation)). Comparing two arrays of 20,000
+  elements 20,000 times took 40 seconds, and is `L0342`. Upgrade by comparing less in one constant.
 - A call's `inout` result, and each part of one, is borrowed as the place it is
   ([`inout` results](docs/design.md#inout-results)). With
   `rec_of :: proc(o: inout Outer) -> inout Rec`, `v: []int = rec_of(inout o).xs; o.rec.xs.clear();`
@@ -498,6 +509,18 @@ checklist.
 
 ### Fixed
 
+- Compile-time evaluation keeps a value apart from the variable it was read from
+  ([Evaluation order](docs/design.md#evaluation-order)). After `x, y := s if c else t;`, a write of
+  `x[0]` changed `s` too, as it did for `or_else`, `or_return`, and a conversion. An operand
+  changed when a later one wrote its variable: `v + set(inout v)` on a vector, `==` and `in` on an
+  array or record, the subject of a `switch`, and `(a if c else b)[set(inout a)]` each read what
+  `set` wrote. So did a `foreach` over such a value. Run time was right.
+- `switch (p.u)` through a pointer binds the payload where it lies in compile-time evaluation, as
+  `switch (p^.u)` does ([Switch ownership](docs/design.md#switch-ownership)). `&payload` was the
+  address of a copy.
+- An overflow, a division by zero, and any other arithmetic error in a procedure evaluated at
+  compile time names the constant that needed the call and each call in between, as a panic there
+  does.
 - Reading one field through what a call hands back no longer takes the borrows another field holds
   ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). `r = holder_of(&mut o)^.a`
   kept a borrow stored in `o.h.b`, so using `r` after it had ended was `L0513`.

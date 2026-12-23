@@ -396,7 +396,7 @@ eval_map_slot :: proc(ev: ^Evaluator, symbol: ^Symbol, slot: ^Eval_Value) -> (Ev
 @(private)
 eval_in :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, success: bool) {
 	// A failing `or_return` in the key leaves before the subject is evaluated.
-	key := eval_expr(ev, v.lhs) or_return
+	key := eval_operand(ev, v.lhs, {v.rhs}) or_return
 	subject := eval_expr(ev, v.rhs) or_return
 	present: bool
 	if info := type_of(ev.k.c, subject.type); info != nil && info.is_range &&

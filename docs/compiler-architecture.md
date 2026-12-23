@@ -407,8 +407,11 @@ cursors of arrays, slices, ranges, and text. A map's view or cursor can be made,
 but no step of one runs, since the order is unspecified. A borrow of a named
 constant names one slot per constant for the evaluation, as its uses share one
 materialized object at run time, and a produced value that is reached into is a
-temporary slot of its own. Aggregate assignment deep-copies, except that slices share elements
-and pointers share targets. `eval_memory.odin` charges each block to the memory
+temporary slot of its own. `eval_expr` hands back an aggregate that may share the
+elements of the place it was read from, as `a if c else b` does, so a value held
+while other code runs is read with `eval_owned` or `eval_operand`. Aggregate
+assignment deep-copies, except that slices share elements and pointers share
+targets. `eval_memory.odin` charges each block to the memory
 limit until it is released and reuses released blocks by size class. Returned
 frames, assignment scratch, and integer temporaries are released; a value is
 not, since copies share its digits and elements, so it stays charged until

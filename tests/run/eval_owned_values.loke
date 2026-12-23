@@ -1,0 +1,96 @@
+package main;
+import "core:fmt";
+import "core:math";
+
+// design.md "Evaluation order": a value is its own once it is evaluated, so a
+// later write to the place it was read from leaves it alone, and a write to it
+// leaves the place alone. Every procedure runs twice from one body, folded into a
+// constant and called from `main`, and each line prints the pair.
+
+Two :: struct { xs: [2]int, ys: [2]int }
+Alias :: distinct Two;
+Pair :: struct { a: int, b: int }
+two :: proc() -> Two { return Two{{1, 2}, {3, 4}}; }
+
+// Destructuring a value read from a place.
+conditional :: proc(c: bool) -> int { s := two(); t := Two{}; x, y := s if c else t; x[0] = 100; y[1] = 100; return s.xs[0] * 10 + s.ys[1]; }
+assigned :: proc(c: bool) -> int { s := two(); t := Two{}; x: [2]int; y: [2]int; x, y = s if c else t; x[0] = 100; y[1] = 100; return s.xs[0] * 10 + s.ys[1]; }
+fallback :: proc() -> int { s := two(); o: Option(Two) = .none; x, _ := o or_else s; x[0] = 100; return s.xs[0]; }
+payload :: proc() -> int { o: Option(Two) = .some(two()); x, _ := o or_else Two{}; x[0] = 100; return (o or_else Two{}).xs[0]; }
+returned :: proc() -> Option(int) { o: Option(Two) = .some(two()); x, _ := o or_return; x[0] = 100; return .some((o or_return).xs[0]); }
+converted :: proc() -> int { s := two(); x, _ := Alias(s); x[0] = 100; return s.xs[0]; }
+behind :: proc(c: bool) -> int { s := two(); t := Two{}; x, _ := s if c else t; p := &mut s; p.xs = {8, 8}; return x[0]; }
+
+// An operand a later one writes.
+fill :: proc(a: inout [3]int) -> [3]int { a[0] = 9; return {1, 2, 3}; }
+first :: proc(p: inout Pair) -> Pair { p.a = 9; return {1, 2}; }
+arrays :: proc() -> bool { a := [3]int{1, 2, 3}; return a == fill(inout a); }
+records :: proc() -> bool { p := Pair{1, 2}; return p == first(inout p); }
+poke :: proc(a: inout [3]int) -> int { a[1] = 50; return 1; }
+member :: proc() -> bool { a := [3]int{1, 2, 3}; ms := [2]map[[3]int]int{{}, {[3]int{1, 2, 3} = 1}}; return a in ms[poke(inout a)]; }
+subject :: proc() -> int { p := Pair{1, 2}; switch (p) { case Pair{9, 2}: return 1; case first(inout p): return p.a; default: return 2; } }
+
+Vector :: Simd(u32, 4);
+Named :: distinct Vector;
+impl Named { delegate(+); }
+lane :: proc(v: inout Vector) -> Vector { v[0] = 9; return {1, 1, 1, 1}; }
+whole :: proc(v: inout Named) -> Named { v = Named(Vector{9, 9, 9, 9}); return Named(Vector{1, 1, 1, 1}); }
+lanes :: proc() -> u32 { v := Vector{1, 2, 3, 4}; w := v + lane(inout v); return w[0]; }
+delegated :: proc() -> u32 { v := Named(Vector{1, 2, 3, 4}); w := v + whole(inout v); return Vector(w)[0]; }
+rotated :: proc() -> u32 { v := Vector{1, 2, 3, 4}; w := math.rotate_left(v, lane(inout v)); return w[0]; }
+
+// An indexed place is read after its index, and any other value before it.
+place :: proc() -> int { a := [3]int{1, 2, 3}; return a[poke(inout a)]; }
+chosen :: proc(c: bool) -> int { a := [3]int{1, 2, 3}; b := [3]int{}; return (a if c else b)[poke(inout a)]; }
+
+// A loop over a value read from a place its body writes.
+looped :: proc(c: bool) -> int { a := [3]int{1, 2, 3}; b := [3]int{}; n := 0; foreach (x in (a if c else b)) { a[2] = 50; n += x; } return n; }
+looped_field :: proc(c: bool) -> int { s := two(); t := Two{}; n := 0; foreach (x in (s if c else t).xs) { s.xs[1] = 50; n += x; } return n; }
+
+// design.md "Switch ownership": a binding names the payload in the subject's
+// storage, reached through a pointer with or without its `^`.
+Value :: union { num: int, empty }
+Holder :: struct { value: Value, list: [2]Value }
+same_payload :: proc() -> bool {
+	h := Holder{.num(1), {.num(2), .num(3)}};
+	p := &h;
+	switch (p.list[1]) {
+	case .num(a):
+		switch (p^.list[1]) {
+		case .num(b): return &a == &b;
+		case .empty: return false;
+		}
+	case .empty: return false;
+	}
+}
+
+CONDITIONAL :: conditional(true);
+ASSIGNED :: assigned(true);
+FALLBACK :: fallback();
+PAYLOAD :: payload();
+RETURNED :: returned() or_else -1;
+CONVERTED :: converted();
+BEHIND :: behind(true);
+ARRAYS :: arrays();
+RECORDS :: records();
+MEMBER :: member();
+SUBJECT :: subject();
+LANES :: lanes();
+DELEGATED :: delegated();
+ROTATED :: rotated();
+PLACE :: place();
+CHOSEN :: chosen(true);
+LOOPED :: looped(true);
+LOOPED_FIELD :: looped_field(true);
+SAME_PAYLOAD :: same_payload();
+
+main :: proc() {
+	fmt.println("destructured", CONDITIONAL, conditional(true), ASSIGNED, assigned(true));
+	fmt.println("fallible", FALLBACK, fallback(), PAYLOAD, payload(), RETURNED, returned() or_else -1);
+	fmt.println("converted", CONVERTED, converted(), BEHIND, behind(true));
+	fmt.println("compared", ARRAYS, arrays(), RECORDS, records(), MEMBER, member(), SUBJECT, subject());
+	fmt.println("vectors", LANES, lanes(), DELEGATED, delegated(), ROTATED, rotated());
+	fmt.println("indexed", PLACE, place(), CHOSEN, chosen(true));
+	fmt.println("looped", LOOPED, looped(true), LOOPED_FIELD, looped_field(true));
+	fmt.println("payload", SAME_PAYLOAD, same_payload());
+}

@@ -20,3 +20,11 @@ L0342
 @50:9
 compile-time evaluation exceeded 67108864 bytes of scratch memory
 in `hold_live`, called here
+L0342
+@60:13
+compile-time evaluation exceeded 1000000 steps
+in `compare_often`, called here
+L0342
+@69:11
+compile-time evaluation exceeded 1000000 steps
+in `hash_often`, called here

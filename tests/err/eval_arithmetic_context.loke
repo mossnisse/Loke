@@ -1,0 +1,18 @@
+package main;
+import "core:math";
+
+// design.md "Compile-time procedure evaluation": an arithmetic error in an
+// evaluated procedure is reported where it is, and names the constant that needed
+// the value and the calls in between, as a panic does.
+add :: proc(n: int) -> int { x: i8 = 100; return int(x + i8(n)); }
+divide :: proc(n: int) -> int { return 10 / n; }
+negate :: proc(n: i8) -> i8 { return -n; }
+power :: proc(n: u8) -> u8 { return math.next_power_of_two(n); }
+outer :: proc(n: int) -> int { return add(n); }
+
+ADDED :: outer(100);
+DIVIDED :: divide(0);
+NEGATED :: negate(-128);
+POWER :: power(200);
+
+main :: proc() { _ = ADDED + DIVIDED + int(NEGATED) + int(POWER); }

@@ -5996,12 +5996,13 @@ conditional expressions, expression evaluation is deterministic:
   of these are evaluated, so the later ones may read its place.
 - A binary expression evaluates its left operand and then its right operand. An
   operator overload receives those already evaluated values and does not change
-  their order. A built-in operation reads the storage or text its operands name
-  once the last is evaluated: `+` on text, where a chain `a + b + c` is one
-  operation, a comparison, `in` on a map, and each test of a `switch` against
-  its subject. An operand stays [borrowed](#capabilities-and-the-one-rule) until
-  then, as an argument a `string_view` parameter takes is, so
-  `s + replace(inout s)` is an error. Bind the later operand to a local first.
+  their order. So does a built-in operation: with `a` a fixed array,
+  `a == fill(inout a)` compares what `a` held before `fill` wrote it. The text or
+  storage such a value refers to is read once the last operand is evaluated: by
+  `+` on text, where a chain `a + b + c` is one operation, a comparison, `in` on
+  a map, and each test of a `switch` against its subject. An operand stays
+  [borrowed](#capabilities-and-the-one-rule) until then, as an argument a
+  `string_view` parameter takes is, so `s + replace(inout s)` is an error. Bind the later operand to a local first.
 - An index expression evaluates its operand, then its index, and then finds the
   element: the bounds check, a map's lookup, and the read of a dynamic array's
   storage and length come after the index. An index that grows the dynamic

@@ -45,4 +45,19 @@ zero_choice :: proc() -> int { choice := Zero_Choice{}; return 1; }
 Choice_Field :: struct { choice: Zero_Choice, n: int }
 field_choice :: proc(n: int) -> int { holder := Choice_Field{n = n}; return holder.n; }
 
-main :: proc() { _ = EXPLICIT + HELD + DECLARED + COPIED + PLAIN + EMPTY + UNION_CONSTANT + ZERO_CHOICE + FIELD_CHOICE; }
+// A borrow of a constant is no way around it: its element, its slice, and a loop
+// over it name the same storage. A field that has no hook is still read.
+H :: Copied{1};
+HS :: [2]Copied{{1}, {2}};
+through_pointer :: proc() -> int { p := &H; q := p^.clone(); return q.n; }
+through_element :: proc() -> int { p := &HS[1]; q := p^.clone(); return q.n; }
+through_slice :: proc() -> int { s := HS[:]; q := s[1].clone(); return q.n; }
+through_loop :: proc() -> int { n := 0; foreach (h in HS) { q := h.clone(); n += q.n; } return n; }
+field_only :: proc() -> int { return H.n; }
+THROUGH_POINTER :: through_pointer();
+THROUGH_ELEMENT :: through_element();
+THROUGH_SLICE :: through_slice();
+THROUGH_LOOP :: through_loop();
+FIELD_ONLY :: field_only();
+
+main :: proc() { _ = EXPLICIT + HELD + DECLARED + COPIED + PLAIN + EMPTY + UNION_CONSTANT + ZERO_CHOICE + FIELD_CHOICE + THROUGH_POINTER + THROUGH_ELEMENT + THROUGH_SLICE + THROUGH_LOOP + FIELD_ONLY; }
