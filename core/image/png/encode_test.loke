@@ -1,0 +1,50 @@
+package png;
+
+import "core:compress/zlib";
+import "core:image";
+import "core:slice";
+
+// Image data too long for one chunk goes into as few as hold it, all full but the last,
+// and they read as one. `encode` calls for this past 2^31 - 1 bytes.
+@(test)
+long_data_is_split_into_chunks :: proc() {
+	pixels := []u8{1, 2, 3, 4, 5, 6};
+	whole := encode({width = 3, height = 2, format = .Gray8, stride = 0, pixels = pixels});
+	length := whole.len() - IHDR_END - 2*(CHUNK_HEAD + CHUNK_TAIL);
+	foreach (most in 1 ..= length + 1) {
+		file: [dynamic]u8 = {};
+		file.append(..whole[:IHDR_END + CHUNK_HEAD + length]);
+		finish(inout file, most) or_else panic("out of memory");
+
+		at := IHDR_END;
+		for (left := length; left > 0;) {
+			c := read_chunk(file[:], at) or_else panic("a chunk is malformed");
+			assert(c.kind == IDAT && c.body.len() == (most if most < left else left), "most", most);
+			left -= c.body.len();
+			at = c.end();
+		}
+		assert(at + CHUNK_HEAD + CHUNK_TAIL == file.len(), "most", most);
+		back := decode(file[:]) or_else panic("the file is refused");
+		assert(slice.equal(back.pixels[:], pixels), "most", most);
+	}
+}
+
+// Rows that one filter leaves nothing of but the first pixel get that filter, or the
+// first in order that does as well.
+@(test)
+each_row_gets_its_best_filter :: proc() {
+	rows := []u8{
+		0, 0, 0, 0, 0, 0,         // 0: nothing to take off
+		50, 50, 50, 50, 50, 50,   // 1: each as the one before it
+		50, 50, 50, 50, 50, 50,   // 2: each as the one above it
+		90, 13, 200, 77, 41, 160, // whichever
+		45, 29, 114, 95, 68, 114, // 3: each the mean of the two
+		55, 45, 114, 95, 68, 114, // 4: each the nearest of the three
+	};
+	file := encode({width = 6, height = 6, format = .Gray8, stride = 0, pixels = rows});
+	stream := (read_chunk(file[:], IHDR_END) or_else panic("a chunk is malformed")).body;
+	lines := zlib.decompress(stream, rows.len() + 6) or_else panic("the stream is malformed");
+	foreach (best, y in ([]int){0, 1, 2, -1, 3, 4}.indexed()) {
+		assert(best < 0 || int(lines[7*y]) == best, "row", y);
+	}
+}

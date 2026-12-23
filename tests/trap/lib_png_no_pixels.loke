@@ -1,0 +1,9 @@
+package main;
+
+import "core:fmt";
+import "core:image/png";
+
+// standard-library.md "`core:image/png`": an image without pixels is the caller's mistake.
+main :: proc() {
+	fmt.println(png.encode({width = 0, height = 1, format = .Gray8, stride = 0, pixels = {}}));
+}

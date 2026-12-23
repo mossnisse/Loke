@@ -1,0 +1,12 @@
+package main;
+
+import "core:fmt";
+import "core:image/png";
+
+// standard-library.md "`core:image/png`": a stride counts bytes, and a row of two RGB
+// pixels has six.
+main :: proc() {
+	pixels: [12]u8 = {};
+	fmt.println(png.encode({width = 2, height = 2, format = .Rgb8, stride = 6, pixels = pixels[:]}).len() > 0);
+	fmt.println(png.encode({width = 2, height = 2, format = .Rgb8, stride = 5, pixels = pixels[:]}));
+}

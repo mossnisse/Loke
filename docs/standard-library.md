@@ -20,7 +20,7 @@ Examples use Loke syntax; the API summaries use Odin-style declaration sketches.
 | Read or write JSON | [`core:encoding/json`](#coreencodingjson) |
 | Read or write a binary format | [`core:encoding/binary`](#coreencodingbinary) |
 | Detect accidental corruption with a CRC | [`core:checksum`](#corechecksum) |
-| Read a PNG file | [`core:image/png`](#coreimagepng), into [`core:image`](#coreimage)'s types |
+| Read or write a PNG file | [`core:image/png`](#coreimagepng), with [`core:image`](#coreimage)'s types |
 | Compress or decompress zlib or DEFLATE data | [`core:compress/zlib`](#corecompresszlib), [`core:compress/deflate`](#corecompressdeflate) |
 | Call foreign text APIs | [`core:cstrings`](#corecstrings), [`core:encoding/utf16`](#coreencodingutf16) |
 | Store integers in a fixed byte order, or read a field of validated bytes | [`core:endian`](#coreendian) |
@@ -198,7 +198,7 @@ core:checksum         CRCs of any catalogue parameter set, and Adler-32
 core:compress/deflate raw DEFLATE compression and decompression
 core:compress/zlib    zlib streams: DEFLATE with a header and an Adler-32
 core:image            pixel formats, and images that own or borrow their pixels
-core:image/png        a PNG reader
+core:image/png        a PNG reader and writer
 core:endian           fixed byte-order wrappers and byte-slice fields
 core:math             elementary functions, Complex, Quaternion
 core:math/repro       correctly rounded elementary functions
@@ -2585,8 +2585,7 @@ impl Image {
 
 ## `core:image/png`
 
-A reader of PNG files, [third edition](https://www.w3.org/TR/png-3/). A writer is
-[planned](compression-and-images.md).
+A reader and a writer of PNG files, [third edition](https://www.w3.org/TR/png-3/).
 
 ```loke
 Code :: enum {
@@ -2600,7 +2599,14 @@ Options :: struct { max_pixels: int }
 read_header :: proc(bytes: []u8) -> Result(Header, Error);
 decode :: proc(bytes: []u8, allocator: Allocator = mem.default_allocator(),
 	options: Options = {}) -> Result(image.Image, Error);
+
+encode :: proc(source: image.View, allocator: Allocator = mem.default_allocator(),
+	level: deflate.Level = .Default) -> [dynamic]u8;
+try_encode :: proc(source: image.View, allocator: Allocator = mem.default_allocator(),
+	level: deflate.Level = .Default) -> Result([dynamic]u8, Allocator_Error);
 ```
+
+Reading:
 
 - **`decode` reads every still PNG**: each colour type and bit depth, interlaced or not.
   An animation gives its still image.
@@ -2623,6 +2629,22 @@ decode :: proc(bytes: []u8, allocator: Allocator = mem.default_allocator(),
   negative `max_pixels` does.
 - **Every allocation comes from `allocator`**: the image, and for the call its packed rows
   and, when the file splits it, the compressed data.
+
+Writing, as `fs.write_bytes(path, png.encode(picture.view())[:])` does:
+
+- **`encode` writes the view's format as it is**, not interlaced and with only the chunks
+  a file must have. `decode` gives the same pixels back, in the same format.
+- **`level` is [`core:compress/deflate`](#corecompressdeflate)'s.** Each row gets the
+  filter the specification's heuristic picks, except at `.Stored`, where filtering gains
+  nothing.
+- **The same pixels and level give the same file** on every target and optimization
+  level. A later release may compress differently; only the pixels are lasting.
+- **It fails only by allocating**, which `encode` leaves to the allocator's failure policy
+  and `try_encode` reports. The file, the rows as it packs them, and the compressor's
+  tables all come from `allocator`.
+- **A view that is no image panics**: one without pixels, with a side above 2^31 - 1, with
+  a stride shorter than a row, or whose rows go past its `pixels`. The last row needs no
+  gap after it.
 
 ## `core:slice`
 

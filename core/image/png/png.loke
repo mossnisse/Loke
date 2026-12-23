@@ -1,6 +1,8 @@
 /**
 	PNG files ([PNG, third edition](https://www.w3.org/TR/png-3/)): a reader of every
-	still image the format has.
+	still image the format has, and a writer of every `image.Format`.
+
+	    fs.write_bytes("shot.png", png.encode(picture.view())[:]) or_return;
 
 	    switch (png.decode(bytes)) {
 	    case .ok(image):  show(image.width, image.height, image.pixels[:]);
@@ -50,6 +52,11 @@ SIGNATURE :: [8]u8{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
 // A chunk is its length, its type, that many bytes, and a checksum of all but the length.
 @(private) CHUNK_HEAD :: 8;
 @(private) CHUNK_TAIL :: 4;
+
+// The header is the first chunk, always of this size.
+@(private) IHDR_AT :: SIGNATURE.len();
+@(private) IHDR_SIZE :: 13;
+@(private) IHDR_END :: IHDR_AT + CHUNK_HEAD + IHDR_SIZE + CHUNK_TAIL;
 
 // The most a four-byte number in a file may be, a chunk's length among them.
 @(private) MOST_NUMBER :: u32(0x7FFFFFFF);

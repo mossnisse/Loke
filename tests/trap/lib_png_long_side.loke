@@ -1,0 +1,9 @@
+package main;
+
+import "core:fmt";
+import "core:image/png";
+
+// standard-library.md "`core:image/png`": PNG has no side above 2^31 - 1.
+main :: proc() {
+	fmt.println(png.encode({width = 1, height = 1 << 31, format = .Gray8, stride = 0, pixels = {}}));
+}

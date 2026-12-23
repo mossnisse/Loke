@@ -1,0 +1,12 @@
+package main;
+
+import "core:fmt";
+import "core:image/png";
+
+// standard-library.md "`core:image/png`": the last row needs no gap after it, but has to
+// be there.
+main :: proc() {
+	pixels: [14]u8 = {};
+	fmt.println(png.encode({width = 2, height = 2, format = .Rgb8, stride = 8, pixels = pixels[:]}).len() > 0);
+	fmt.println(png.encode({width = 2, height = 2, format = .Rgb8, stride = 8, pixels = pixels[:13]}));
+}

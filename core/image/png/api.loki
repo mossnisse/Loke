@@ -2,7 +2,9 @@
 
 /*
 	PNG files ([PNG, third edition](https://www.w3.org/TR/png-3/)): a reader of every
-	still image the format has.
+	still image the format has, and a writer of every `image.Format`.
+
+	    fs.write_bytes("shot.png", png.encode(picture.view())[:]) or_return;
 
 	    switch (png.decode(bytes)) {
 	    case .ok(image):  show(image.width, image.height, image.pixels[:]);
@@ -14,6 +16,7 @@
 */
 package png;
 
+import "core:compress/deflate";
 import "core:image";
 import "core:mem";
 
@@ -56,6 +59,31 @@ read_header :: proc(bytes: []u8) -> Result(Header, Error) ---;
 decode :: proc(
 	bytes: []u8, allocator: Allocator = mem.default_allocator(), options: Options = {},
 ) -> Result(image.Image, Error) ---;
+
+/*
+	`source` as a PNG file, in the format it has: not interlaced, and with only the chunks
+	a file must have. `decode` gives the same pixels back. The same pixels and level give
+	the same file on every target, but a later release may compress differently.
+
+	`level` is how hard to compress. At `.Stored` the rows are not filtered either, since
+	that only makes them easier to compress.
+
+	Panics if `source` has no pixels, a side longer than 2^31 - 1, a stride shorter than a
+	row, or rows that go past the end of its `pixels`.
+
+	Every allocation comes from `allocator`, whose failure policy it follows: the file, and
+	for the call the rows as the file packs them and the compressor's tables.
+*/
+// inferred: result is backed by `allocator`
+encode :: proc(
+	source: image.View, allocator: Allocator = mem.default_allocator(), level: deflate.Level = .Default,
+) -> [dynamic]u8 ---;
+
+// `encode`, reporting an allocation failure instead of following the allocator's policy.
+// inferred: result is backed by `allocator`
+try_encode :: proc(
+	source: image.View, allocator: Allocator = mem.default_allocator(), level: deflate.Level = .Default,
+) -> Result([dynamic]u8, Allocator_Error) ---;
 
 // Why reading failed.
 Code :: enum {

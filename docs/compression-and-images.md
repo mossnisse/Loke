@@ -26,7 +26,7 @@ with an inflate of its own. Its backlog item F58 waits for a core encoder.
 | 2 | [Decompression: `deflate` and `zlib`](#2-decompression) | 1 | Done |
 | 3 | [Compression: `deflate` and `zlib`](#3-compression) | 2 | Done |
 | 4 | [`core:image` and the PNG reader](#4-coreimage-and-the-png-reader) | 2 | Done |
-| 5 | [The PNG writer](#5-the-png-writer) | 3, 4 | Not started |
+| 5 | [The PNG writer](#5-the-png-writer) | 3, 4 | Done |
 | 6 | [DerpMiner uses them](#6-derpminer-uses-them) | 5 | Not started |
 
 Each milestone lands on its own with its specification, tests, `api.loki`, and
@@ -145,27 +145,20 @@ textures in 3.6 ms, against 5.3.
 
 ## 5. The PNG writer
 
-```loke
-// core:image/png
-encode :: proc(source: image.View, allocator: Allocator = mem.default_allocator(),
-	level: deflate.Level = .Default) -> [dynamic]u8;
-try_encode :: proc(source: image.View, allocator: Allocator = mem.default_allocator(),
-	level: deflate.Level = .Default) -> Result([dynamic]u8, Allocator_Error);
-```
+Done. The API is in [`core:image/png`](standard-library.md#coreimagepng), its tests in
+[Standard-library verification](compiler-architecture.md#standard-library-verification),
+and [png_image.loke](../examples/png_image.loke) writes a picture and reads it back.
 
-- It writes the view's format as it is, not interlaced, with no optional chunks.
-- Rows are filtered adaptively, and not at all at `Level.Stored`, where filtering
-  gains nothing.
-- Compressed data is cut into more than one `IDAT` only where a chunk's length
-  field, 2^31 - 1 bytes, requires it.
-- Writing the file stays with `core:fs`: `fs.write_bytes(path, png.encode(view)[:])`.
+Measured on 2026-12-23 at `-opt=speed`, on the images of
+[Measurements](#measurements-behind-the-design), beside zlib's level 6 on the same rows:
 
-**Tests:** round trips of every format, one-pixel sides, and strides with a gap;
-the same files through Odin's reader; and pinned bytes for one small image. Add
-`examples/png_image.loke`, which draws an image, writes it, and reads it back.
+| Data | `Default` | Level 6 | `Fast` |
+| --- | --- | --- | --- |
+| Captures | 44.3% | 44.2% | 46.5% |
+| Maps | 29.7% | 29.6% | 32.0% |
 
-**Done when** a capture and the map layers come within 5% of the adaptive level 6
-row of the measurements, and the time to encode a 1280 x 720 capture is recorded.
+A capture of 1280 x 720 takes 67 to 84 ms at `Default` and 34 to 39 ms at `Fast`, 5 ms
+of either for the filters. The 24 map layers take 0.2 s and 0.11 s together.
 
 ## 6. DerpMiner uses them
 

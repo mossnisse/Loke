@@ -4580,6 +4580,12 @@ boundaries and API shapes follow a few common choices:
 - **The PNG reader is strict.** It refuses what the specification calls an error, even
   where other readers carry on: a caller can loosen its own rule about a refused file,
   but cannot find out that a lenient reader guessed.
+- **`png.encode` has no filter option.** Picking each row's filter by the least sum of
+  differences took ten points off DerpMiner's captures and six off its maps, for 5 ms of
+  the 67 to 84 a capture of 1280 x 720 takes. The few images that are smallest unfiltered
+  are not worth a choice every caller has to read about.
+- **`png.encode` takes a `View` and not an `Image`**, so that a frame read back from a GPU,
+  with its padded rows, or a part of a larger image is written without a copy.
 - **Files and process state are separate.** `core:fs` owns files; `core:os` owns
   process state. There is one spelling for opening a file.
 - **I/O errors own scalar data.** An operation enum and native code avoid

@@ -3718,6 +3718,7 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 		{"mixer",          .Output},
 		{"orders",         .Output},
 		{"parallel",       .Output},
+		{"png_image",      .Driven},
 		{"shapes",         .Output},
 		{"streaming",      .Driven},
 		{"timestamps",     .Driven},
@@ -3800,6 +3801,20 @@ example_dice_replays_its_seed :: proc(t: ^testing.T) {
 	testing.expectf(
 		t, strings.has_prefix(string(stdout), "seed: "),
 		"dice: an unseeded run must print its seed first, got %q", string(stdout),
+	)
+}
+
+// `png_image` writes the file it is told to, so it is told one out of the way.
+@(test)
+example_png_image_reads_what_it_writes :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	exe := fmt.tprintf("%s/example-png_image.exe", TMP)
+	if !compile_example(t, "examples/png_image.loke", exe, nil) {
+		return
+	}
+	expect_example_output(
+		t, "examples/png_image.loke", exe, []string{fmt.tprintf("%s/example-png_image.png", TMP)}, "",
+		"tests/examples/png_image.expected",
 	)
 }
 

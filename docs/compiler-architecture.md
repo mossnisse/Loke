@@ -1829,11 +1829,15 @@ API:
   `tests/compress/streams.loke` with Odin's own decompressor.
 - For `core:image/png`: `tests/png_test.odin` compares every file of PngSuite, in
   `tests/png/suite` under its own licence, with Odin's reader, and checks why each broken
-  one is refused. `lib_png` builds files a chunk at a time: every filter, transparent
+  one is refused. It then has Odin's reader read each image as `png.encode` writes it.
+  `lib_png` builds files a chunk at a time: every filter, transparent
   colours, sizes and limits, the rules for chunks, and image data split anywhere. Files
   are cut at every length, and have each bit flipped: with the chunks' checksums left
-  wrong, with them put right, and in the rows before those are compressed. `lib_image`
-  widens every format to every other.
+  wrong, with them put right, and in the rows before those are compressed. `lib_png_encode`
+  reads back every format at every size to 9 by 9, with and without gaps between rows and
+  at each level, pins the bytes of one small image, and runs out of memory at every stage.
+  The package's own tests split image data into chunks of every length and check which
+  filter a row gets. `lib_image` widens every format to every other.
 - For `core:random`: known-answer vectors from each generator's reference
   implementation, draw counts compared through `state()`, a scripted `Source`
   for rejection paths and float ends, and seeded statistical checks with

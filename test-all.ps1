@@ -160,6 +160,7 @@ try {
     $matrix = @(
         'programs_run', 'programs_trap', 'packages_run', 'library_packages_pass_their_tests',
         'examples_compile_and_run', 'example_greeting_appends_to_its_file',
+        'example_png_image_reads_what_it_writes',
         'example_streaming_reads_its_input', 'example_dice_replays_its_seed',
         'tutorials_compile_and_run', 'cpu_levels_compute_what_baseline_does',
         'repro_functions_round_correctly', 'dispatched_procedures_compute_what_their_copies_do',

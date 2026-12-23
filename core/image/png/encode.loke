@@ -1,0 +1,215 @@
+@(public)
+package png;
+
+import "core:checksum";
+import "core:compress/deflate";
+import "core:compress/zlib";
+import "core:endian";
+import "core:image";
+import "core:math";
+import "core:mem";
+
+/**
+	`source` as a PNG file, in the format it has: not interlaced, and with only the chunks
+	a file must have. `decode` gives the same pixels back. The same pixels and level give
+	the same file on every target, but a later release may compress differently.
+
+	`level` is how hard to compress. At `.Stored` the rows are not filtered either, since
+	that only makes them easier to compress.
+
+	Panics if `source` has no pixels, a side longer than 2^31 - 1, a stride shorter than a
+	row, or rows that go past the end of its `pixels`.
+
+	Every allocation comes from `allocator`, whose failure policy it follows: the file, and
+	for the call the rows as the file packs them and the compressor's tables.
+*/
+encode :: proc(
+	source: image.View, allocator: Allocator = mem.default_allocator(), level: deflate.Level = .Default,
+) -> [dynamic]u8 {
+	switch (try_encode(source, allocator, level)) {
+	case .ok(file): return move(file);
+	case .err(error): allocation_failed(error, allocator);
+	}
+}
+
+/// `encode`, reporting an allocation failure instead of following the allocator's policy.
+try_encode :: proc(
+	source: image.View, allocator: Allocator = mem.default_allocator(), level: deflate.Level = .Default,
+) -> Result([dynamic]u8, Allocator_Error) {
+	length := row_length(source);
+	line := 1 + length;
+	// The rows, between a line of zeros that `filter` finds above the first and one more
+	// that it moves them down into.
+	lines := try_make([dynamic]u8, (source.height + 2) * line, allocator) or_return;
+	pack(source, length, lines[mut line:lines.len() - line]);
+	rows := lines[line:lines.len() - line];
+	if (level != .Stored) {
+		filter(lines[mut :], line, source.format.pixel_size());
+		rows = lines[2*line:];
+	}
+
+	file: [dynamic]u8 via allocator = {};
+	file.try_reserve(IHDR_END + CHUNK_HEAD) or_return;
+	file.append(..SIGNATURE[:]);
+	file.resize(IHDR_END + CHUNK_HEAD);
+	header := file[mut IHDR_AT:IHDR_END];
+	body := header[mut CHUNK_HEAD:];
+	endian.store(body, u32(source.width), .Big);
+	endian.store(body[mut 4:], u32(source.height), .Big);
+	body[8] = u8(8 * source.format.sample_size());
+	body[9] = u8(colour_of(source.format));
+	seal(header, IHDR);
+
+	zlib.try_compress_into(rows, inout file, level) or_return;
+	finish(inout file, int(MOST_NUMBER)) or_return;
+	return .ok(move(file));
+}
+
+// The bytes of a row, once `source` is known to have the rows it says.
+@(private)
+row_length :: proc(source: image.View) -> int {
+	if (source.width <= 0 || source.height <= 0) { panic("the image has no pixels"); }
+	most := int(MOST_NUMBER);
+	if (source.width > most || source.height > most) { panic("a side of the image is too long for PNG"); }
+	length := source.width * source.format.pixel_size();
+	if (source.stride != 0 && source.stride < length) { panic("the stride is shorter than a row"); }
+	after := source.pixels.len() - length; // the first row, for those below it
+	if (after < 0 || after / math.max(source.stride, length) < source.height - 1) {
+		panic("the image's rows go past its pixels");
+	}
+	return length;
+}
+
+@(private)
+colour_of :: proc(format: image.Format) -> Colour {
+	switch (format) {
+	case .Gray8, .Gray16:             return .Gray;
+	case .Gray_Alpha8, .Gray_Alpha16: return .Gray_Alpha;
+	case .Rgb8, .Rgb16:               return .Rgb;
+	case .Rgba8, .Rgba16:             return .Rgba;
+	}
+}
+
+// Puts each row in `rows` as the file has it, behind a zero, which stands for no filter.
+@(private)
+pack :: proc(source: image.View, length: int, rows: []mut u8) {
+	stride := math.max(source.stride, length);
+	foreach (y in 0 ..< source.height) {
+		from := source.pixels[y*stride:][:length];
+		to := rows[mut y*(1 + length) + 1:][mut :length];
+		if (source.format.sample_size() == 1) {
+			foreach (i in 0 ..< length) { to[i] = from[i]; }
+		} else {
+			foreach (i in 0 ..< length / 2) {
+				endian.store(to[mut 2*i:], endian.load(u16, from[2*i:], endian.host_order()), .Big);
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------- filters --
+
+/*
+	Filters the rows of `lines`, which are all but its first and last line, each with
+	whichever filter leaves the least sum of its bytes taken as signed, as the specification
+	suggests. A row is filtered by what was above it, so they go from the last up, each to
+	the line below its own, which nothing needs any more. They end at the last line.
+*/
+@(private)
+filter :: proc(lines: []mut u8, line, step: int) {
+	for (at := lines.len() - 2*line; at > 0; at -= line) {
+		sources, rest := lines[mut at - line:].split_at_mut(2*line);
+		above := sources[1:line];
+		row := sources[line + 1:];
+		costs := [5]u32{
+			cost(0, row, above, step), cost(1, row, above, step), cost(2, row, above, step),
+			cost(3, row, above, step), cost(4, row, above, step),
+		};
+		best := 0;
+		foreach (value, i in costs.indexed()) { if (value < costs[best]) { best = i; } }
+		rest[0] = u8(best);
+		target := rest[mut 1:line];
+		switch (best) {
+		case 0: apply(0, row, above, step, target);
+		case 1: apply(1, row, above, step, target);
+		case 2: apply(2, row, above, step, target);
+		case 3: apply(3, row, above, step, target);
+		case:   apply(4, row, above, step, target);
+		}
+	}
+}
+
+// What filter `$F` takes off a byte, from those `unfilter` adds it back from.
+@(private)
+guess :: proc($F: int, left, above, corner: u8) -> u8 {
+	when (F == 0) { return 0; }
+	else when (F == 1) { return left; }
+	else when (F == 2) { return above; }
+	else when (F == 3) { return u8((int(left) + int(above)) / 2); }
+	else { return nearest(left, above, corner); }
+}
+
+// The loops below have slices of one length and a sum that wraps, since without checks in
+// them the compiler takes many bytes at once. Only a row of over 2^25 bytes can wrap it,
+// and then at worst gets another filter than the best.
+
+@(private)
+cost :: proc($F: int, row, above: []u8, step: int) -> u32 {
+	sum := u32(0);
+	foreach (i in 0 ..< step) { sum = sum +% size(row[i] -% guess(F, 0, above[i], 0)); }
+	count := row.len() - step;
+	left, corner := row[:count], above[:count];
+	here, over := row[step:][:count], above[step:][:count];
+	foreach (i in 0 ..< count) { sum = sum +% size(here[i] -% guess(F, left[i], over[i], corner[i])); }
+	return sum;
+}
+
+@(private)
+size :: proc(value: u8) -> u32 { return u32(math.min(value, 0 -% value)); }
+
+@(private)
+apply :: proc($F: int, row, above: []u8, step: int, target: []mut u8) {
+	foreach (i in 0 ..< step) { target[i] = row[i] -% guess(F, 0, above[i], 0); }
+	count := row.len() - step;
+	left, corner := row[:count], above[:count];
+	here, over := row[step:][:count], above[step:][:count];
+	to := target[mut step:][mut :count];
+	foreach (i in 0 ..< count) { to[i] = here[i] -% guess(F, left[i], over[i], corner[i]); }
+}
+
+// ----------------------------------------------------------------- chunks --
+
+// Fills in what is around the body of a chunk that has room for it.
+@(private)
+seal :: proc(chunk: []mut u8, kind: u32) {
+	sum_at := chunk.len() - CHUNK_TAIL;
+	endian.store(chunk, u32(sum_at - CHUNK_HEAD), .Big);
+	endian.store(chunk[mut 4:], kind, .Big);
+	endian.store(chunk[mut sum_at:], checksum.Crc32.of(chunk[4:sum_at]), .Big);
+}
+
+/*
+	Makes the stream that ends `file`, behind room for a chunk's head, into chunks of at
+	most `most` bytes, and adds the last chunk.
+*/
+@(private)
+finish :: proc(file: inout [dynamic]u8, most: int) -> Status(Allocator_Error) {
+	around := CHUNK_HEAD + CHUNK_TAIL;
+	length := file.len() - IHDR_END - CHUNK_HEAD;
+	extra := (length - 1) / most; // chunks past the first
+	size := file.len() + extra*around + CHUNK_TAIL + around;
+	file.try_reserve(size) or_return;
+	file.resize(size);
+	// The last chunk moves furthest, so it is out of the way of the one before it.
+	foreach (i in (0 ..= extra).reversed()) {
+		from := IHDR_END + CHUNK_HEAD + i*most;
+		count := math.min(length - i*most, most);
+		if (i > 0) {
+			for (k := count - 1; k >= 0; k -= 1) { file[from + i*around + k] = file[from + k]; }
+		}
+		at := IHDR_END + i*(most + around);
+		seal(file[mut at:at + around + count], IDAT);
+	}
+	seal(file[mut size - around:], IEND);
+	return .ok;
+}

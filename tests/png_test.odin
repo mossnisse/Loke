@@ -1,5 +1,5 @@
 // compiler-architecture.md "Standard-library verification":
-// `core:image/png` against Odin's reader over PngSuite.
+// `core:image/png`'s reader and writer against Odin's reader over PngSuite.
 package tests
 
 import "core:bytes"
@@ -13,7 +13,8 @@ import "core:testing"
 
 // Every file of PngSuite, which has one for each colour type, depth, interlacing, filter,
 // and odd size the format allows, decodes to the pixels Odin's reader makes of it, and
-// each broken one is refused for what is wrong with it.
+// each broken one is refused for what is wrong with it. Written again, each still has those
+// pixels to Odin's reader: between them the files have every format there is to write.
 @(test)
 pngsuite_decodes_as_elsewhere :: proc(t: ^testing.T) {
 	paths, _ := filepath.glob("tests/png/suite/*.png", context.temp_allocator)
@@ -23,10 +24,10 @@ pngsuite_decodes_as_elsewhere :: proc(t: ^testing.T) {
 	root := fmt.tprintf("%s/png", TMP)
 	os.make_directory(TMP)
 	os.make_directory(root)
-	exe := fmt.tprintf("%s/decode.exe", root)
-	written := fmt.tprintf("%s/pixels.bin", root)
+	exe := fmt.tprintf("%s/suite.exe", root)
+	written := fmt.tprintf("%s/suite.bin", root)
 	build := make([dynamic]string, context.temp_allocator)
-	append(&build, compiler_path(), "tests/png/decode.loke", "-o", exe)
+	append(&build, compiler_path(), "tests/png/suite.loke", "-o", exe)
 	append(&build, ..env_flags())
 	run := make([dynamic]string, context.temp_allocator)
 	append(&run, launch_path(exe), written)
@@ -66,13 +67,17 @@ pngsuite_decodes_as_elsewhere :: proc(t: ^testing.T) {
 		}
 		numbers: [4]int
 		for &number in numbers {
-			value, _ := endian.get_u32(rest, .Little)
-			number = int(value)
-			rest = rest[4:]
+			number = take_number(&rest)
 		}
 		size := numbers[0] * numbers[1] * numbers[2] * numbers[3]
 		pixels := rest[:size]
 		rest = rest[size:]
+		again: [2][]byte
+		for &file in again {
+			length := take_number(&rest)
+			file = rest[:length]
+			rest = rest[length:]
+		}
 
 		source, _ := os.read_entire_file(path, context.temp_allocator)
 		expected, err := png.load_from_bytes(source, allocator = context.temp_allocator)
@@ -82,6 +87,25 @@ pngsuite_decodes_as_elsewhere :: proc(t: ^testing.T) {
 		shape := [4]int{expected.width, expected.height, expected.channels, expected.depth / 8}
 		testing.expectf(t, numbers == shape, "%s is %v, not %v", name, numbers, shape)
 		testing.expectf(t, bytes.equal(pixels, expected.pixels.buf[:]), "%s has other pixels", name)
+		for file, i in again {
+			level := i == 0 ? "Default" : "Stored"
+			got, again_err := png.load_from_bytes(file, allocator = context.temp_allocator)
+			if !testing.expectf(t, again_err == nil, "Odin refuses %s written at %s: %v", name, level, again_err) {
+				continue
+			}
+			testing.expectf(
+				t, got.width == shape[0] && got.height == shape[1] && got.channels == shape[2] &&
+					got.depth / 8 == shape[3] && bytes.equal(got.pixels.buf[:], pixels),
+				"%s written at %s is another image", name, level,
+			)
+		}
 	}
-	testing.expect(t, len(rest) == 0, "decode.loke wrote more than was asked for")
+	testing.expect(t, len(rest) == 0, "suite.loke wrote more than was asked for")
+}
+
+@(private = "file")
+take_number :: proc(rest: ^[]byte) -> int {
+	value, _ := endian.get_u32(rest^, .Little)
+	rest^ = rest[4:]
+	return int(value)
 }

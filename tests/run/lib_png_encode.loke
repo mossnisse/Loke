@@ -1,0 +1,110 @@
+package main;
+
+import "core:compress/deflate";
+import "core:fmt";
+import "core:image";
+import "core:image/png";
+import "core:mem";
+import "core:random";
+import "core:slice";
+
+// `core:image/png`'s writer (standard-library "`core:image/png`"), read back by its
+// reader. tests/png_test.odin has another reader read what it writes, too.
+
+failures := 0;
+
+fail :: proc(args: ..dyn fmt.Formattable) {
+	failures += 1;
+	fmt.println("FAILED", args);
+}
+
+// Whether `file` holds just what `pixels` do.
+holds :: proc(file: []u8, view: image.View, pixels: []u8) -> bool {
+	switch (png.decode(file)) {
+	case .ok(got):
+		return got.width == view.width && got.height == view.height && got.format == view.format
+			&& slice.equal(got.pixels[:], pixels);
+	case .err: return false;
+	}
+}
+
+// Every format at every small size, with rows that touch and rows with a gap between
+// them, the last of which need not have one after it, at each level. The pixels are noise,
+// a slope, or flat, so that each filter gets its turn.
+round_trips :: proc() {
+	source := random.Pcg64.from_seed(5);
+	files := 0;
+	foreach (format in ([]image.Format){
+		.Gray8, .Gray_Alpha8, .Rgb8, .Rgba8, .Gray16, .Gray_Alpha16, .Rgb16, .Rgba16,
+	}) {
+		foreach (width in 1 ..= 9) {
+			foreach (height in 1 ..= 9) {
+				length := width * format.pixel_size();
+				pixels: [dynamic]u8 = {};
+				foreach (i in 0 ..< length*height) {
+					noise := random.in_range(inout source, 0 ..< 256);
+					pixels.append(u8(([3]int{noise, (i*3 + i/length*7 + noise/100) % 256, 77})[(width + height) % 3]));
+				}
+				view := image.View{width = width, height = height, format = format, stride = 0, pixels = pixels[:]};
+				packed := png.encode(view);
+				if (!holds(packed[:], view, pixels[:])) { fail(format, width, height); }
+
+				gap := 1 + (width + height) % 4;
+				apart: [dynamic]u8 = {};
+				foreach (y in 0 ..< height) {
+					if (y > 0) { foreach (_ in 0 ..< gap) { apart.append(0xEE); } }
+					apart.append(..pixels[y*length:][:length]);
+				}
+				view.stride = length + gap;
+				view.pixels = apart[:];
+				if (!slice.equal(png.encode(view)[:], packed[:])) { fail(format, width, height, "with a gap of", gap); }
+				foreach (level in ([]deflate.Level){.Fast, .Stored}) {
+					if (!holds(png.encode(view, level = level)[:], view, pixels[:])) { fail(format, width, height, level); }
+				}
+				files += 4;
+			}
+		}
+	}
+	fmt.println("files", files);
+}
+
+// The bytes of one small image, which are the same on every target. A change to them is
+// one for the changelog.
+known :: proc() {
+	pixels := []u8{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 128, 128, 128, 0, 0, 0};
+	view := image.View{width = 3, height = 2, format = .Rgb8, stride = 0, pixels = pixels};
+	fmt.println(png.encode(view));
+	fmt.println(png.encode(view, level = .Stored));
+}
+
+// With less memory than the call needs it reports so, whichever allocation fails, and with
+// more it does not.
+memory :: proc() {
+	pixels: [600]u8 = {};
+	view := image.View{width = 20, height = 10, format = .Rgb8, stride = 0, pixels = pixels[:]};
+	foreach (level in ([]deflate.Level){.Fast, .Stored}) {
+		refused, last := 0, false;
+		buffer: [dynamic]u8 = {};
+		buffer.resize(300000);
+		foreach (step in 0 ..= 300) {
+			room := 200 + (step*8 if level == .Stored else step*900);
+			arena := mem.Arena.from_buffer(buffer[mut :room]);
+			switch (png.try_encode(view, arena.allocator(), level)) {
+			case .ok(file):
+				last = true;
+				if (!holds(file[:], view, pixels[:])) { fail(level, room); }
+			case .err:
+				refused += 1;
+				if (last) { fail(level, room, "is not enough and less is"); }
+			}
+		}
+		fmt.println(level, refused > 0, last);
+	}
+}
+
+main :: proc() {
+	round_trips();
+	known();
+	memory();
+	fmt.println("failures", failures);
+}

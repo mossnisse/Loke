@@ -1,5 +1,6 @@
 package main;
 
+import "core:compress/deflate";
 import "core:endian";
 import "core:fs";
 import "core:image";
@@ -9,7 +10,8 @@ import "core:os";
 // Decodes each file named after the first argument and writes what it got to the first:
 // a byte that is 0 or one more than the error's code, and for an image its width, height,
 // channels, and sample size, then its pixels. Grey is written as three equal colours, as
-// Odin's reader gives it. tests/png_test.odin runs this and compares.
+// Odin's reader gives it. Behind them is the image as `png.encode` writes it, filtered and
+// not, each file after its length. tests/png_test.odin runs this and compares.
 main :: proc() {
 	out: [dynamic]u8 = {};
 	foreach (i in 2 ..< os.args.len()) {
@@ -27,15 +29,24 @@ main :: proc() {
 			wide := decoded.widened(format) or_else panic("a wider format is refused");
 			out.append(0);
 			foreach (number in ([4]int{wide.width, wide.height, format.channels(), format.sample_size()})) {
-				at := out.len();
-				out.resize(at + 4);
-				endian.store(out[mut at:], u32(number), .Little);
+				append_number(inout out, number);
 			}
 			out.append(..wide.pixels[:]);
+			foreach (level in ([]deflate.Level){.Default, .Stored}) {
+				file := png.encode(decoded.view(), level = level);
+				append_number(inout out, file.len());
+				out.append(..file[:]);
+			}
 		}
 	}
 	switch (fs.write_bytes(os.args[1], out[:])) {
 	case .ok:
 	case .err: panic("cannot write the pixels");
 	}
+}
+
+append_number :: proc(out: inout [dynamic]u8, number: int) {
+	at := out.len();
+	out.resize(at + 4);
+	endian.store(out[mut at:], u32(number), .Little);
 }

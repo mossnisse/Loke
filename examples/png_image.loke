@@ -1,0 +1,53 @@
+package main;
+
+// A picture drawn in memory, written as a PNG file, and read back. The file is the
+// argument, or png_image.png in the working directory, and stays there to be looked at.
+
+import "core:fmt";
+import "core:fs";
+import "core:image";
+import "core:image/png";
+import "core:io";
+import "core:os";
+import "core:slice";
+
+SIDE :: 256;
+
+Failure :: union {
+	io:  io.Error,
+	png: png.Error,
+}
+
+// A disc shaded from corner to corner. Nothing is behind it: the pixels around it are
+// transparent, and those on its edge partly so.
+draw :: proc() -> image.Image {
+	picture := image.Image{width = SIDE, height = SIDE, format = .Rgba8};
+	foreach (y in 0 ..< SIDE) {
+		foreach (x in 0 ..< SIDE) {
+			// From the middle of the picture to the middle of the pixel, in half pixels.
+			dx, dy := 2*x + 1 - SIDE, 2*y + 1 - SIDE;
+			inside := 240*240 - dx*dx - dy*dy;
+			alpha := 255 if inside > 900 else 0 if inside < 0 else inside * 255 / 900;
+			picture.pixels.append(u8(x), u8(y), u8(255 - (x + y) / 2), u8(alpha));
+		}
+	}
+	return picture;
+}
+
+main :: proc() -> Status(Failure) {
+	path := os.args[1] if os.args.len() > 1 else "png_image.png";
+	picture := draw();
+	file := png.encode(picture.view());
+	fs.write_bytes(path, file[:]) or_return .io;
+	fmt.println(picture.pixels.len(), "bytes of pixels in a file of", file.len());
+
+	// The header alone says how large an image is, which is worth a look before decoding a
+	// file from somewhere else.
+	bytes := fs.read_bytes(path) or_return .io;
+	header := png.read_header(bytes[:]) or_return .png;
+	fmt.println("the file is", header.width, "by", header.height);
+
+	again := png.decode(bytes[:]) or_return .png;
+	fmt.println("read back as", again.format, "with the same pixels:", slice.equal(again.pixels[:], picture.pixels[:]));
+	return .ok;
+}

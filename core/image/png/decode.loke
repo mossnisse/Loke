@@ -110,8 +110,6 @@ Ihdr :: struct {
 	interlaced: bool,
 }
 
-@(private) IHDR_AT :: SIGNATURE.len();
-
 // The signature and the first chunk, which has to be the header.
 @(private)
 read_ihdr :: proc(bytes: []u8) -> Result(Ihdr, Error) {
@@ -120,7 +118,7 @@ read_ihdr :: proc(bytes: []u8) -> Result(Ihdr, Error) {
 		if (bytes[i] != value) { return .err({.Not_Png, i}); }
 	}
 	c := read_chunk(bytes, IHDR_AT) or_return;
-	if (c.kind != IHDR || c.body.len() != 13) { return .err({.Invalid_Chunk, c.at}); }
+	if (c.kind != IHDR || c.body.len() != IHDR_SIZE) { return .err({.Invalid_Chunk, c.at}); }
 	invalid := Error{.Invalid_Header, c.body_at()};
 	width := endian.load(u32, c.body, .Big);
 	height := endian.load(u32, c.body[4:], .Big);
@@ -195,7 +193,7 @@ read_file :: proc(bytes: []u8) -> Result(File, Error) {
 	file := File{ihdr = read_ihdr(bytes) or_return};
 	colour := file.ihdr.colour;
 	previous := IHDR;
-	for (at := IHDR_AT + CHUNK_HEAD + 13 + CHUNK_TAIL;;) {
+	for (at := IHDR_END;;) {
 		c := read_chunk(bytes, at) or_return;
 		length := c.body.len();
 		before_data := file.data_chunks == 0;
@@ -375,9 +373,9 @@ add_left :: proc(row: []mut u8, step: int) {
 // Paeth's predictor: whichever is nearest to `left + above - corner`, in that order.
 @(private)
 nearest :: proc(left, above, corner: u8) -> u8 {
-	a := int(left);
-	b := int(above);
-	c := int(corner);
+	a := i16(left);
+	b := i16(above);
+	c := i16(corner);
 	from_a := magnitude(b - c);
 	from_b := magnitude(a - c);
 	from_c := magnitude(a + b - 2*c);
@@ -386,7 +384,7 @@ nearest :: proc(left, above, corner: u8) -> u8 {
 }
 
 @(private)
-magnitude :: proc(value: int) -> int { return value if value >= 0 else -value; }
+magnitude :: proc(value: i16) -> i16 { return value if value >= 0 else -value; }
 
 // ---------------------------------------------------------------- samples --
 
