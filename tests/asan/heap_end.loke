@@ -1,0 +1,12 @@
+// A read past the end of an allocation: the sanitizer sees what the runtime
+// allocates.
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+main :: proc() {
+	first: [^]int = unsafe.new(4);
+	fmt.println(first[1]);
+	unsafe.free(first);
+}

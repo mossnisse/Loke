@@ -27,6 +27,10 @@
 //   tests/doc/*.loke + .expected   document with -doc, compare stdout exactly
 //   tests/test/*.loke or <case>/   build with -test and compare the runner's
 //     with <case>.expected         report; a `FAIL` line in it expects exit 1
+//   tests/asan/*.loke + .expected  broken programs AddressSanitizer must report,
+//                                  each with the kind of error it must name; it
+//                                  also runs the run/trap corpora
+//                                  (tests/sanitizer_test.odin)
 //
 // Two cases are one-off rather than a corpus, because each needs something the
 // glob-and-compare shape cannot express:
@@ -798,10 +802,16 @@ a_missing_tool_is_named_by_the_path_it_tried :: proc(t: ^testing.T) {
 	)
 }
 
+// `inherited` with `entry` added. `os.environ` ends with an empty entry on
+// Linux, which AddressSanitizer takes for the end of the environment.
 @(private)
 append_env :: proc(inherited: []string, entry: string) -> []string {
 	out := make([dynamic]string, 0, len(inherited) + 1, context.temp_allocator)
-	append(&out, ..inherited)
+	for existing in inherited {
+		if existing != "" {
+			append(&out, existing)
+		}
+	}
 	append(&out, entry)
 	return out[:]
 }
@@ -1257,13 +1267,19 @@ is_digits :: proc(s: string) -> bool {
 @(test)
 programs_run :: proc(t: ^testing.T) {
 	os.make_directory(TMP)
-	paths, _ := filepath.glob("tests/run/*.loke")
-	testing.expect(t, len(paths) > 0, "no run cases found; is the working directory the repo root?")
+	run_programs(t, corpus_cases(t, "tests/run", TMP))
+}
+
+// Each `.loke` file in `dir`, built as `<out_dir>/<prefix><case>.exe`.
+@(private)
+corpus_cases :: proc(t: ^testing.T, dir, out_dir: string, prefix := "") -> []Program_Case {
+	paths, _ := filepath.glob(fmt.tprintf("%s/*.loke", dir))
+	testing.expectf(t, len(paths) > 0, "no cases found under %s; is the working directory the repo root?", dir)
 	cases := make([]Program_Case, len(paths), context.temp_allocator)
 	for path, i in paths {
-		cases[i] = {path, expected_path(path), fmt.tprintf("%s/%s.exe", TMP, filepath.stem(path))}
+		cases[i] = {path, expected_path(path), fmt.tprintf("%s/%s%s.exe", out_dir, prefix, filepath.stem(path))}
 	}
-	run_programs(t, cases)
+	return cases
 }
 
 // A non-zero exit alone cannot prove what a panic did on the way down, so a
@@ -1275,13 +1291,7 @@ programs_run :: proc(t: ^testing.T) {
 @(test)
 programs_trap :: proc(t: ^testing.T) {
 	os.make_directory(TMP)
-	paths, _ := filepath.glob("tests/trap/*.loke")
-	testing.expect(t, len(paths) > 0, "no runtime-trap cases found")
-	cases := make([]Program_Case, len(paths), context.temp_allocator)
-	for path, i in paths {
-		cases[i] = {path, expected_path(path), fmt.tprintf("%s/trap-%s.exe", TMP, filepath.stem(path))}
-	}
-	run_programs(t, cases, trap = true)
+	run_programs(t, corpus_cases(t, "tests/trap", TMP, "trap-"), trap = true)
 }
 
 // design.md "Test procedures": `-test` builds the root package's tests and runs
@@ -3390,13 +3400,7 @@ Program_Case :: struct {
 // one asserts a build without warnings, which the exit code alone cannot.
 @(private)
 run_programs :: proc(t: ^testing.T, all_cases: []Program_Case, trap := false) {
-	kept := make([dynamic]Program_Case, 0, len(all_cases), context.temp_allocator)
-	for c in all_cases {
-		if runs_on_target(c.path) {
-			append(&kept, c)
-		}
-	}
-	cases := kept[:]
+	cases := cases_on_target(all_cases)
 	compiles := make([]Exec, len(cases), context.temp_allocator)
 	for c, i in cases {
 		command := make([dynamic]string, context.temp_allocator)
@@ -3406,18 +3410,10 @@ run_programs :: proc(t: ^testing.T, all_cases: []Program_Case, trap := false) {
 		compiles[i].command = command[:]
 	}
 	exec_all(compiles)
-
-	runs := make([]Exec, len(cases), context.temp_allocator)
 	for c, i in cases {
 		job := compiles[i]
-		if !testing.expectf(t, job.err == nil, "%s: cannot run %s", c.path, compiler_path()) {
-			continue
-		}
-		if !testing.expectf(t, job.state.exit_code == 0, "%s: compile failed\n%s", c.path, string(job.stderr)) {
-			continue
-		}
 		diagnostics, diagnostics_err := read_expected(fmt.tprintf("%s-compile", c.expected_file), context.temp_allocator)
-		if diagnostics_err == nil {
+		if diagnostics_err == nil && job.err == nil && job.state.exit_code == 0 {
 			testing.expectf(
 				t,
 				normalise(string(job.stderr)) == normalise(string(diagnostics)),
@@ -3427,8 +3423,40 @@ run_programs :: proc(t: ^testing.T, all_cases: []Program_Case, trap := false) {
 				normalise(string(job.stderr)),
 			)
 		}
+	}
+	run_built_programs(t, cases, compiles, trap)
+}
+
+@(private)
+cases_on_target :: proc(cases: []Program_Case) -> []Program_Case {
+	kept := make([dynamic]Program_Case, 0, len(cases), context.temp_allocator)
+	for c in cases {
+		if runs_on_target(c.path) {
+			append(&kept, c)
+		}
+	}
+	return kept[:]
+}
+
+// Run every case whose build, `builds[i]`, succeeded, and compare what it
+// printed. `envs`, unless nil, holds each case's environment.
+@(private)
+run_built_programs :: proc(t: ^testing.T, cases: []Program_Case, builds: []Exec, trap: bool, envs: [][]string = nil) {
+	runs := make([]Exec, len(cases), context.temp_allocator)
+	for c, i in cases {
+		build := builds[i]
+		if !testing.expectf(t, build.err == nil, "%s: cannot run %s", c.path, build.command[0]) {
+			continue
+		}
+		// Microsoft's linker reports on standard output.
+		if !testing.expectf(t, build.state.exit_code == 0, "%s: compile failed\n%s%s", c.path, string(build.stdout), string(build.stderr)) {
+			continue
+		}
 		runs[i].command = make([]string, 1, context.temp_allocator)
 		runs[i].command[0] = launch_path(c.exe)
+		if envs != nil {
+			runs[i].env = envs[i]
+		}
 	}
 	exec_all(runs)
 
@@ -3441,7 +3469,7 @@ run_programs :: proc(t: ^testing.T, all_cases: []Program_Case, trap := false) {
 		if trap {
 			testing.expectf(t, run.state.exit_code != 0, "%s: expected a runtime failure", c.path)
 		} else {
-			testing.expectf(t, run.state.exit_code == 0, "%s: exited with %d", c.path, run.state.exit_code)
+			testing.expectf(t, run.state.exit_code == 0, "%s: exited with %d\n%s", c.path, run.state.exit_code, string(run.stderr))
 		}
 
 		expected, expected_err := read_expected(c.expected_file, context.temp_allocator)

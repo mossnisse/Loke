@@ -1,0 +1,22 @@
+// An error in a process the program starts, which goes on as if nothing had
+// happened: the child's report is not lost with its output.
+package main;
+
+import "core:fmt";
+import "core:os";
+import "core:process";
+import "core:unsafe";
+
+main :: proc() {
+	if (os.args.len() > 1) {
+		first: [^]int = unsafe.new(4);
+		fmt.println(first[1]);
+		unsafe.free(first);
+		return;
+	}
+	switch (os.executable_path()) {
+	case .ok(program): _ = process.run(process.Command{program = program, arguments = []string_view{"child"}, stdout = .Null, stderr = .Null});
+	case .err: fmt.println("no executable path");
+	}
+	fmt.println("done");
+}

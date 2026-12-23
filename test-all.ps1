@@ -1,10 +1,11 @@
 [CmdletBinding()]
 param(
     # The quick run is every check once, at the default optimization level. Full
-    # adds what multiplies the cost: the whole corpus again at each -opt level,
-    # the checker mutation fuzzer, and lokec and loke-lsp built optimized, as a
-    # release is. CI runs it; use it locally for changes targeting that extra
-    # coverage or to investigate a CI failure (AGENTS.md).
+    # adds what multiplies the cost: the whole corpus again at each -opt level
+    # and under AddressSanitizer, the checker mutation fuzzer, and lokec and
+    # loke-lsp built optimized, as a release is. CI runs it; use it locally for
+    # changes targeting that extra coverage or to investigate a CI failure
+    # (AGENTS.md).
     [switch]$Full,
     # Turns the harness's tool skips into failures: nasm and a C host toolset are
     # not shipped here, and without this a machine missing one still runs green
