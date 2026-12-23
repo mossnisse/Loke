@@ -25,6 +25,7 @@ STD_SYNC :: "core:sync"
 STD_THREAD :: "core:thread"
 // `format.odin` also finds the float spellings by this key.
 STD_DECIMAL :: "core:strconv/decimal"
+STD_DEFLATE :: "core:compress/deflate"
 STD_SIMD :: "core:simd"
 STD_LOG :: "core:log"
 STD_META :: "base:meta"
@@ -137,7 +138,7 @@ contribute_standard_members :: proc(k: ^Checker, pkg: ^Package) {
 		// A float's encoding. Contributed privately rather than imported: `core:fmt`
 		// imports this package, so almost every program would load `core:unsafe`.
 		contribute_builtin(c, pkg, "transmute", .Unsafe_Transmute, public = false)
-	case STD_SLICE:
+	case STD_SLICE, STD_DEFLATE:
 		contribute_builtin(c, pkg, "allocation_failed", .Allocation_Failed, public = false)
 	case STD_STRINGS:
 		// Copies known-valid UTF-8 from a supplied allocator, reporting failure;

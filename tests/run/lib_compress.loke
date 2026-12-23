@@ -1,0 +1,136 @@
+package main;
+
+import "core:compress/deflate";
+import "core:compress/zlib";
+import "core:fmt";
+import "core:mem";
+import "core:random";
+import "core:slice";
+
+// Compressing (standard-library "`core:compress/deflate`"): every shape of input
+// round-trips through our own reader at every level. tests/compress_test.odin reads
+// more of the same with Odin's.
+
+LEVELS :: []deflate.Level{.Default, .Fast, .Stored};
+PREFIX :: "held before";
+
+failures := 0;
+
+fail :: proc(args: ..dyn fmt.Formattable) {
+	failures += 1;
+	fmt.println("FAILED", args);
+}
+
+// What `deflate` and `zlib` make of `source` at each level, behind a prefix, and
+// back. Answers the sizes of the bare streams.
+round_trip :: proc(name: string_view, source: []u8) -> [3]int {
+	sizes: [3]int = {};
+	foreach (level, i in LEVELS.indexed()) {
+		out: [dynamic]u8 = {};
+		out.append(..PREFIX.bytes());
+		deflate.compress_into(source, inout out, level);
+		stream := out[PREFIX.len():];
+		sizes[i] = stream.len();
+		if (!slice.equal(out[:PREFIX.len()], PREFIX.bytes())) { fail(name, level, "wrote over the prefix"); }
+		switch (deflate.decompress(stream, source.len())) {
+		case .ok(back): if (!slice.equal(back[:], source)) { fail(name, level, "came back different"); }
+		case .err(error): fail(name, level, error);
+		}
+		alone := deflate.compress(source, level = level);
+		if (!slice.equal(alone[:], stream)) { fail(name, level, "depends on what is before it"); }
+
+		wrapped := zlib.compress(source, level = level);
+		if (!slice.equal(wrapped[2:wrapped.len() - 4], stream)) { fail(name, level, "differs inside zlib"); }
+		switch (zlib.decompress(wrapped[:], source.len())) {
+		case .ok(back): if (!slice.equal(back[:], source)) { fail(name, level, "came back different from zlib"); }
+		case .err(error): fail(name, level, error);
+		}
+	}
+	return sizes;
+}
+
+repeated :: proc(value: u8, count: int) -> [dynamic]u8 {
+	bytes: [dynamic]u8 = {};
+	bytes.resize(count);
+	foreach (i in 0 ..< count) { bytes[i] = value; }
+	return bytes;
+}
+
+noise :: proc(count: int, values: int) -> [dynamic]u8 {
+	source := random.Pcg64.from_seed(1);
+	bytes: [dynamic]u8 = {};
+	foreach (_ in 0 ..< count) { bytes.append(u8(random.in_range(inout source, 0 ..< values))); }
+	return bytes;
+}
+
+// Symbol `i` as often as the `i`th Fibonacci number, for which Huffman's own code is
+// as deep as it can be: deeper than 15 bits from 17 symbols on.
+fibonacci :: proc(symbols: int) -> [dynamic]u8 {
+	bytes: [dynamic]u8 = {};
+	count, next := 1, 1;
+	foreach (i in 0 ..< symbols) {
+		foreach (_ in 0 ..< count) { bytes.append(u8(i)); }
+		count, next = next, count + next;
+	}
+	// In an order that leaves nothing to match.
+	source := random.Pcg64.from_seed(2);
+	random.shuffle(inout source, bytes[mut :]);
+	return bytes;
+}
+
+main :: proc() {
+	fmt.println("nothing", round_trip("nothing", {}));
+	fmt.println("one byte", round_trip("one byte", "a".bytes()));
+	fmt.println("pinned", deflate.compress("a man a plan a canal panama".bytes()));
+	fmt.println("pinned", deflate.compress("a man a plan a canal panama".bytes(), level = .Fast));
+	fmt.println("pinned", zlib.compress("abc".bytes(), level = .Stored));
+
+	foreach (count in ([]int){2, 3, 4, 5, 257, 258, 259, 260, 261, 262, 32767, 32768, 32769, 65535, 65536}) {
+		fmt.println("run of", count, round_trip("run", repeated(7, count)[:]));
+	}
+	fmt.println("noise", round_trip("noise", noise(70000, 256)[:]));
+	fmt.println("two values", round_trip("two values", noise(70000, 2)[:]));
+	fmt.println("sixty values", round_trip("sixty values", noise(200000, 60)[:]));
+	foreach (symbols in 14 ..= 20) {
+		fmt.println("skewed", symbols, round_trip("skewed", fibonacci(symbols)[:]));
+	}
+
+	// Two copies of noise, matched only while the first is within the window.
+	foreach (apart in ([]int){32768, 32769}) {
+		bytes := noise(apart, 256);
+		bytes.append(..noise(1000, 256)[:]);
+		fmt.println("copy", apart, "back", round_trip("copy", bytes[:]));
+	}
+
+	// Text, then noise that is stored behind a block ending mid-byte, then a run whose
+	// matches cover far more than a stored block holds.
+	mixed: [dynamic]u8 = {};
+	foreach (_ in 0 ..< 3) {
+		mixed.append(..noise(20001, 3)[:]);
+		mixed.append(..noise(90000, 256)[:]);
+		mixed.append(..repeated(0, 5000000 / 3)[:]);
+	}
+	fmt.println("mixed", round_trip("mixed", mixed[:]));
+
+	memory();
+	fmt.println("failures", failures);
+}
+
+// An allocator with too little for the tables, for the output, and enough for both.
+memory :: proc() {
+	source := noise(3000, 256);
+	foreach (size in ([]int){256, 40000, 60000, 200000}) {
+		foreach (level in LEVELS) {
+			buffer: [dynamic]u8 = {};
+			buffer.resize(size);
+			arena := mem.Arena.from_buffer(buffer[mut :]);
+			out: [dynamic]u8 via arena.allocator() = {};
+			_ = out.try_append(1, 2, 3);
+			outcome := zlib.try_compress_into(source[:], inout out, level);
+			switch (outcome) {
+			case .ok: fmt.println(size, level, "ok", out.len());
+			case .err: fmt.println(size, level, "fails and leaves", out);
+			}
+		}
+	}
+}

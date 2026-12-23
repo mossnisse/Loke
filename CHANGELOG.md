@@ -329,8 +329,9 @@ checklist.
 
 ### Added
 
-- `core:compress/zlib` and `core:compress/deflate` decompress a buffer, or append to an array,
-  under a required limit ([`core:compress/deflate`](docs/standard-library.md#corecompressdeflate),
+- `core:compress/zlib` and `core:compress/deflate` compress a buffer at one of three levels and
+  decompress one under a required limit, into a new array or onto the end of one
+  ([`core:compress/deflate`](docs/standard-library.md#corecompressdeflate),
   [`core:compress/zlib`](docs/standard-library.md#corecompresszlib)).
 - `checksum.Adler32`, the checksum of a zlib stream, used as `checksum.Crc32` is
   ([`core:checksum`](docs/standard-library.md#corechecksum)).

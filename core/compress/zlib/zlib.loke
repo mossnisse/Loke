@@ -2,7 +2,8 @@
 	zlib streams: DEFLATE between a two-byte header and an Adler-32 of the bytes
 	([RFC 1950](https://www.rfc-editor.org/rfc/rfc1950)). PNG's image data is one.
 
-	    pixels := zlib.decompress(bytes, limit = expected) or_return;
+	    bytes := zlib.compress(pixels);
+	    again := zlib.decompress(bytes[:], limit = pixels.len()) or_return;
 
 	A stream can expand to 1032 times its size, so decompressing always takes a
 	limit. Malformed input is an error with a byte offset, never a panic.
@@ -45,6 +46,78 @@ Error :: struct {
 
 @(private) HEADER_SIZE :: 2;
 @(private) TRAILER_SIZE :: 4;
+
+/**
+	`source` as one stream, compressed as `deflate.compress` does: the same on every
+	target but not in every release, and allocating only from `allocator`, whose failure
+	policy it follows.
+*/
+compress :: proc(
+	source: []u8, allocator: Allocator = mem.default_allocator(), level: deflate.Level = .Default,
+) -> [dynamic]u8 {
+	out: [dynamic]u8 via allocator = {};
+	compress_into(source, inout out, level);
+	return out;
+}
+
+/// `compress`, reporting an allocation failure instead of following the allocator's policy.
+try_compress :: proc(
+	source: []u8, allocator: Allocator = mem.default_allocator(), level: deflate.Level = .Default,
+) -> Result([dynamic]u8, Allocator_Error) {
+	out: [dynamic]u8 via allocator = {};
+	try_compress_into(source, inout out, level) or_return;
+	return .ok(move(out));
+}
+
+/// Appends `source` as one stream to `out`, allocating as `compress` does from `out`'s allocator.
+compress_into :: proc(source: []u8, out: inout [dynamic]u8, level: deflate.Level = .Default) {
+	header := header_of(level);
+	trailer := trailer_of(source);
+	out.append(..header[:]);
+	deflate.compress_into(source, inout out, level);
+	out.append(..trailer[:]);
+}
+
+/**
+	`compress_into`, reporting an allocation failure instead of following the
+	allocator's policy. `out` then holds what it did before.
+*/
+try_compress_into :: proc(
+	source: []u8, out: inout [dynamic]u8, level: deflate.Level = .Default,
+) -> Status(Allocator_Error) {
+	start := out.len();
+	switch (append_stream(source, inout out, level)) {
+	case .ok: return .ok;
+	case .err(error):
+		out.resize(start);
+		return .err(error);
+	}
+}
+
+@(private)
+append_stream :: proc(
+	source: []u8, out: inout [dynamic]u8, level: deflate.Level,
+) -> Status(Allocator_Error) {
+	header := header_of(level);
+	trailer := trailer_of(source);
+	out.try_append(..header[:]) or_return;
+	deflate.try_compress_into(source, inout out, level) or_return;
+	return out.try_append(..trailer[:]);
+}
+
+// A 32 KiB window, whatever the input's size, and how hard the compressor tried, which
+// only informs. The second byte's low bits make the two a multiple of 31.
+@(private)
+header_of :: proc(level: deflate.Level) -> [HEADER_SIZE]u8 {
+	return {0x78, 0x9C if level == .Default else 0x01};
+}
+
+@(private)
+trailer_of :: proc(source: []u8) -> [TRAILER_SIZE]u8 {
+	trailer: [TRAILER_SIZE]u8 = {};
+	endian.store(trailer[mut :], checksum.Adler32.of(source), .Big);
+	return trailer;
+}
 
 /**
 	The bytes of the one stream `source` holds, at most `limit` of them. Anything

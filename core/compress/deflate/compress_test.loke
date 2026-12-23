@@ -1,0 +1,74 @@
+package deflate;
+
+// Every length and distance has the symbol whose base and extra bits spell it.
+@(test)
+symbols_spell_each_length_and_distance :: proc() {
+	foreach (length in 3 ..= MAX_MATCH) {
+		s := length_symbol(length);
+		at := s.symbol - END_OF_BLOCK - 1;
+		assert(int(LENGTH_BASE[at]) + s.rest == length && int(LENGTH_EXTRA[at]) == s.extra, "length", length);
+		assert(s.rest < 1 << uint(s.extra), "length", length);
+	}
+	foreach (distance in 1 ..= MAX_DISTANCE) {
+		s := distance_symbol(distance);
+		assert(int(DISTANCE_BASE[s.symbol]) + s.rest == distance, "distance", distance);
+		assert(int(DISTANCE_EXTRA[s.symbol]) == s.extra && s.rest < 1 << uint(s.extra), "distance", distance);
+	}
+}
+
+// Stored blocks take the bits worked out for them, wherever in a byte they start and
+// however many blocks the bytes need, and only the last is marked as such.
+@(test)
+stored_blocks_take_their_predicted_size :: proc() {
+	source: [dynamic]u8 = {};
+	source.resize(2*STORED_MAX + 1);
+	foreach (length in ([]int){0, 1, STORED_MAX, STORED_MAX + 1, 2*STORED_MAX, 2*STORED_MAX + 1}) {
+		foreach (before in 0 ..< 8) {
+			foreach (last in ([]bool){false, true}) {
+				out: [dynamic]u8 = {};
+				pending := Pending{0, before};
+				bits := stored_bits(length, before);
+				w := open(inout out, inout pending, bits) or_else panic("out of memory");
+				w.stored(source[:length], last);
+				pending = w.close(); // which checks the size
+
+				assert(pending.count == 0 && 8*out.len() == before + bits, "length and bits before", length, before);
+				// A block after the first starts on a byte, and its first bit is its mark.
+				first := int(out[before / 8] >> uint(before % 8)) & 1;
+				assert(first == (1 if last && length <= STORED_MAX else 0), "length and bits before", length, before);
+				if (length > STORED_MAX) {
+					final := out.len() - 5 - (length - 1) % STORED_MAX - 1;
+					assert(out[final] == (1 if last else 0), "length and bits before", length, before);
+				}
+			}
+		}
+	}
+}
+
+// A code of limited length is complete, gives a rarer symbol no shorter a code, and is
+// Huffman's own when that is short enough.
+@(test)
+code_lengths_keep_their_limit :: proc() {
+	counts: [40]int = {};
+	count, next := 1, 1;
+	foreach (symbol in 0 ..< 40) {
+		counts[symbol] = count;
+		count, next = next, count + next;
+	}
+	foreach (limit in ([]int){6, 7, MAX_CODE}) {
+		lengths := code_lengths(&counts, limit);
+		room := 1 << uint(limit);
+		foreach (length, symbol in lengths.indexed()) {
+			assert(length >= 1 && int(length) <= limit, "limit and symbol", limit, symbol);
+			assert(symbol == 0 || length <= lengths[symbol - 1], "limit and symbol", limit, symbol);
+			room -= 1 << uint(limit - int(length));
+		}
+		assert(room == 0, "limit and room left", limit, room);
+	}
+	small := [6]int{5, 0, 9, 12, 13, 16};
+	assert(code_lengths(&small, MAX_CODE) == [6]u8{3, 0, 3, 2, 2, 2});
+	alone := [3]int{0, 7, 0};
+	assert(code_lengths(&alone, MAX_CODE) == [3]u8{0, 1, 0});
+	none := [3]int{};
+	assert(code_lengths(&none, MAX_CODE) == [3]u8{});
+}

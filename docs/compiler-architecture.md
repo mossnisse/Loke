@@ -1823,6 +1823,10 @@ API:
   prefix, before a trailing byte, one byte under its limit, cut at every length, and with
   each bit flipped. `lib_zlib` covers headers, windows, checksums, reserved capacity used
   to its last byte, and arenas that run out before and after output has begun.
+  `lib_compress` compresses every shape of input and reads it back, and pins small
+  streams; the package's own tests check the predicted size of stored blocks, the
+  symbols, and the limited code lengths. `tests/compress_test.odin` reads the streams of
+  `tests/compress/streams.loke` with Odin's own decompressor.
 - For `core:random`: known-answer vectors from each generator's reference
   implementation, draw counts compared through `state()`, a scripted `Source`
   for rejection paths and float ends, and seeded statistical checks with

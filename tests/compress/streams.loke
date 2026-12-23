@@ -1,0 +1,27 @@
+package main;
+
+import "core:compress/deflate";
+import "core:compress/zlib";
+import "core:endian";
+import "core:fs";
+import "core:os";
+
+// Compresses each file named after the first argument at each level, and writes the
+// zlib streams to the first, each behind its length. tests/compress_test.odin runs it
+// and reads them with Odin's decompressor.
+main :: proc() {
+	out: [dynamic]u8 = {};
+	foreach (i in 2 ..< os.args.len()) {
+		source := fs.read_bytes(os.args[i]) or_else panic("cannot read a source");
+		foreach (level in ([]deflate.Level){.Default, .Fast, .Stored}) {
+			start := out.len();
+			out.append(0, 0, 0, 0);
+			zlib.compress_into(source[:], inout out, level);
+			endian.store(out[mut start:], u32(out.len() - start - 4), .Little);
+		}
+	}
+	switch (fs.write_bytes(os.args[1], out[:])) {
+	case .ok:
+	case .err: panic("cannot write the streams");
+	}
+}

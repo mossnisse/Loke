@@ -20,7 +20,7 @@ Examples use Loke syntax; the API summaries use Odin-style declaration sketches.
 | Read or write JSON | [`core:encoding/json`](#coreencodingjson) |
 | Read or write a binary format | [`core:encoding/binary`](#coreencodingbinary) |
 | Detect accidental corruption with a CRC | [`core:checksum`](#corechecksum) |
-| Decompress zlib or DEFLATE data | [`core:compress/zlib`](#corecompresszlib), [`core:compress/deflate`](#corecompressdeflate) |
+| Compress or decompress zlib or DEFLATE data | [`core:compress/zlib`](#corecompresszlib), [`core:compress/deflate`](#corecompressdeflate) |
 | Call foreign text APIs | [`core:cstrings`](#corecstrings), [`core:encoding/utf16`](#coreencodingutf16) |
 | Store integers in a fixed byte order, or read a field of validated bytes | [`core:endian`](#coreendian) |
 | Access process state or start a child | [`core:os`](#coreos-additions), [`core:process`](#coreprocess) |
@@ -194,7 +194,7 @@ core:encoding/utf16   UTF-8 to UTF-16 and back
 core:encoding/json    JSON documents, values, and a streaming writer
 core:encoding/binary  typed fields over bytes, bounded readers, sink-generic writers
 core:checksum         CRCs of any catalogue parameter set, and Adler-32
-core:compress/deflate raw DEFLATE decompression
+core:compress/deflate raw DEFLATE compression and decompression
 core:compress/zlib    zlib streams: DEFLATE with a header and an Adler-32
 core:endian           fixed byte-order wrappers and byte-slice fields
 core:math             elementary functions, Complex, Quaternion
@@ -2456,8 +2456,8 @@ The library guarantees the arithmetic; these choices are the format's:
 ## `core:compress/deflate`
 
 Raw DEFLATE, [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951): the compressed format
-inside zlib, gzip, PNG, and ZIP, with no header, length, or checksum of its own. It
-decompresses; a compressor is [planned](compression-and-images.md).
+inside zlib, gzip, PNG, and ZIP, with no header, length, or checksum of its own. A
+format that carries it adds them.
 
 ```loke
 Code :: enum { Unexpected_End, Invalid_Data, Limit_Exceeded, Trailing_Data, Out_Of_Memory }
@@ -2469,7 +2469,16 @@ decompress :: proc(source: []u8, limit: int,
 	allocator: Allocator = mem.default_allocator()) -> Result([dynamic]u8, Error);
 decompress_into :: proc(source: []u8, out: inout [dynamic]u8, limit: int,
 	max_distance: int = MAX_DISTANCE) -> Result(int, Error);
+
+Level :: enum { Default, Fast, Stored }
+
+compress :: proc(source: []u8, allocator: Allocator = mem.default_allocator(),
+	level: Level = .Default) -> [dynamic]u8;
+compress_into :: proc(source: []u8, out: inout [dynamic]u8, level: Level = .Default);
+// try_compress and try_compress_into report an Allocator_Error instead.
 ```
+
+Decompressing:
 
 - **`limit` is required**, and bounds the bytes a call adds: a stream can expand to 1032
   times its size. Exactly `limit` bytes is allowed. The output grows as bytes are
@@ -2491,6 +2500,20 @@ decompress_into :: proc(source: []u8, out: inout [dynamic]u8, limit: int,
   at all. A block may declare all 32 distance codes, as the RFC allows and zlib does not,
   but not use the last two.
 
+Compressing:
+
+- **`Default` searches for the smallest output**, about what zlib's level 6 makes.
+  `Fast` looks in one place for each match: about twice as fast, and larger. `Stored`
+  only frames the bytes. Bytes that do not compress are stored at any level, which adds
+  a few bytes to each block of them.
+- **It fails only for want of memory.** Every allocation, the working tables' included,
+  comes from the allocator of the output: up to 320 KiB beside it. In an arena
+  they stay until the region is reset. `compress` and `compress_into` follow the
+  allocator's failure policy; after an error the `try_` forms leave `out` as it was.
+- **The same bytes and level give the same stream** on every target and at every
+  optimization level. A release may compress differently, and the changelog then says
+  so: do not compare streams to compare what they hold.
+
 ## `core:compress/zlib`
 
 zlib streams, [RFC 1950](https://www.rfc-editor.org/rfc/rfc1950): DEFLATE between a
@@ -2506,9 +2529,14 @@ Error :: struct { code: Code, offset: int }
 decompress :: proc(source: []u8, limit: int,
 	allocator: Allocator = mem.default_allocator()) -> Result([dynamic]u8, Error);
 decompress_into :: proc(source: []u8, out: inout [dynamic]u8, limit: int) -> Result(int, Error);
+
+compress :: proc(source: []u8, allocator: Allocator = mem.default_allocator(),
+	level: deflate.Level = .Default) -> [dynamic]u8;
+compress_into :: proc(source: []u8, out: inout [dynamic]u8, level: deflate.Level = .Default);
+// try_compress and try_compress_into report an Allocator_Error instead.
 ```
 
-Both follow [`core:compress/deflate`](#corecompressdeflate)'s rules, and what
+All follow [`core:compress/deflate`](#corecompressdeflate)'s rules, and what
 `decompress_into` answers includes the header and the checksum. `Unsupported` is a
 stream that needs a preset dictionary. `Bad_Checksum`, at the checksum's first byte, is
 found only once everything is decompressed, and leaves `out` as it was all the same. A

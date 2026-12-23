@@ -1,0 +1,73 @@
+package main;
+
+import "core:compress/deflate";
+import "core:fmt";
+import "core:math";
+import "core:random";
+import "core:slice";
+import "core:time";
+
+// Compressing and decompressing what an image format does: the rows of a smooth
+// picture with some noise, each less the pixel to its left, and rows of flat areas.
+// The output pins the compressed sizes, and standard error has the speed of each
+// direction. perf.ps1 times the whole.
+
+WIDTH :: 1280;
+HEIGHT :: 720;
+ROW :: 3*WIDTH;
+
+smooth :: proc() -> [dynamic]u8 {
+	bytes: [dynamic]u8 = {};
+	bytes.resize(ROW*HEIGHT);
+	source := random.Pcg64.from_seed(1);
+	left: [3]int = {};
+	foreach (y in 0 ..< HEIGHT) {
+		left = {};
+		foreach (x in 0 ..< WIDTH) {
+			foreach (c in 0 ..< 3) {
+				value := (x*(c + 1) + y*2) / 12 + (x*y >> 14) + random.in_range(inout source, 0 ..< 3);
+				bytes[y*ROW + 3*x + c] = u8((value - left[c]) & 0xFF);
+				left[c] = value;
+			}
+		}
+	}
+	return bytes;
+}
+
+flat :: proc() -> [dynamic]u8 {
+	bytes: [dynamic]u8 = {};
+	bytes.resize(ROW*HEIGHT);
+	foreach (y in 0 ..< HEIGHT) {
+		foreach (x in 0 ..< WIDTH) {
+			area := (x*x + y*y*3) >> 15;
+			foreach (c in 0 ..< 3) { bytes[y*ROW + 3*x + c] = u8((area*(37 + 50*c)) & 0xFF); }
+		}
+	}
+	return bytes;
+}
+
+// Megabytes of `source` a second.
+speed :: proc(source: []u8, seconds: f64) -> int { return int(f64(source.len()) / seconds / 1e6); }
+
+measure :: proc(name: string_view, source: []u8) {
+	foreach (level in ([]deflate.Level){.Default, .Fast, .Stored}) {
+		packing, unpacking := 1e9, 1e9;
+		stream: [dynamic]u8 = {};
+		foreach (_ in 0 ..< 3) {
+			from := time.tick_now();
+			stream = deflate.compress(source, level = level);
+			between := time.tick_now();
+			back := deflate.decompress(stream[:], source.len()) or_else {};
+			packing = math.min(packing, (between - from).seconds_f64());
+			unpacking = math.min(unpacking, (time.tick_now() - between).seconds_f64());
+			if (!slice.equal(back[:], source)) { fmt.println("came back different"); }
+		}
+		fmt.println(name, level, source.len(), stream.len());
+		fmt.eprintln(name, level, speed(source, packing), "MB/s in", speed(source, unpacking), "MB/s out");
+	}
+}
+
+main :: proc() {
+	measure("smooth", smooth()[:]);
+	measure("flat", flat()[:]);
+}

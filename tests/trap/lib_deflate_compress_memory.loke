@@ -1,0 +1,18 @@
+package main;
+
+import "core:compress/deflate";
+import "core:fmt";
+import "core:mem";
+
+// standard-library.md "`core:compress/deflate`": `compress` follows the failure policy
+// of the allocator it is given, which its working tables come from too.
+main :: proc() {
+	source: [4096]u8 = {};
+	buffer: [4096]u8 = {};
+	arena := mem.Arena.from_buffer(buffer[mut :]);
+	switch (deflate.try_compress(source[:], arena.allocator())) {
+	case .ok: fmt.println("compressed");
+	case .err: fmt.println("out of memory");
+	}
+	fmt.println(deflate.compress(source[:], arena.allocator()).len());
+}

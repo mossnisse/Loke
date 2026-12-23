@@ -7,7 +7,8 @@
 	It has no header, length, or checksum of its own: a format that carries it adds
 	them, as `core:compress/zlib` does.
 
-	    text := deflate.decompress(bytes, limit = 1 << 20) or_return;
+	    bytes := deflate.compress(text);
+	    again := deflate.decompress(bytes[:], limit = 1 << 20) or_return;
 
 	A stream can expand to 1032 times its size, so decompressing always takes a
 	limit. Malformed input is an error with a byte offset, never a panic.
@@ -15,6 +16,46 @@
 package deflate;
 
 import "core:mem";
+
+// How hard compressing looks for something to leave out.
+Level :: enum {
+	// The smallest output, from a bounded search.
+	Default,
+	// Only the nearest place to look: about twice as fast, and larger.
+	Fast,
+	// No compression, only the format around the bytes.
+	Stored,
+}
+
+/*
+	`source` as one stream. The same bytes and level give the same stream on every
+	target, but a later release may compress differently: only what the stream
+	decompresses to is lasting.
+
+	Every allocation, the working tables' included, comes from `allocator` and follows
+	its failure policy.
+*/
+// inferred: result is backed by `allocator`
+compress :: proc(
+	source: []u8, allocator: Allocator = mem.default_allocator(), level: Level = .Default,
+) -> [dynamic]u8 ---;
+
+// `compress`, reporting an allocation failure instead of following the allocator's policy.
+// inferred: result is backed by `allocator`
+try_compress :: proc(
+	source: []u8, allocator: Allocator = mem.default_allocator(), level: Level = .Default,
+) -> Result([dynamic]u8, Allocator_Error) ---;
+
+// Appends `source` as one stream to `out`, allocating as `compress` does from `out`'s allocator.
+compress_into :: proc(source: []u8, out: inout [dynamic]u8, level: Level = .Default) ---;
+
+/*
+	`compress_into`, reporting an allocation failure instead of following the
+	allocator's policy. `out` then holds what it did before.
+*/
+try_compress_into :: proc(
+	source: []u8, out: inout [dynamic]u8, level: Level = .Default,
+) -> Status(Allocator_Error) ---;
 
 /*
 	The bytes of the one stream `source` holds, at most `limit` of them. Anything

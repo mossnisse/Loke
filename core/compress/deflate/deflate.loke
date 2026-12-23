@@ -5,7 +5,8 @@
 	It has no header, length, or checksum of its own: a format that carries it adds
 	them, as `core:compress/zlib` does.
 
-	    text := deflate.decompress(bytes, limit = 1 << 20) or_return;
+	    bytes := deflate.compress(text);
+	    again := deflate.decompress(bytes[:], limit = 1 << 20) or_return;
 
 	A stream can expand to 1032 times its size, so decompressing always takes a
 	limit. Malformed input is an error with a byte offset, never a panic.

@@ -4564,6 +4564,13 @@ boundaries and API shapes follow a few common choices:
 - **`decompress_into` answers what it consumed, not what it wrote.** The array's length
   says the second. The first is all a container format has to find what follows the
   stream, since DEFLATE does not announce its length.
+- **No compression level above `Default`.** On DerpMiner's captures and maps, searching
+  eight times as many places made the output one to two percent smaller at half the
+  speed. A caller who needs the last percent needs another format.
+- **A compressor's tables come from the output's allocator**, not the default one: a
+  program that chose an allocator, or has no default to spare, gets no surprise, and
+  one allocator's failure policy covers the whole call. The cost is that an arena holds
+  the tables until it is reset.
 - **Files and process state are separate.** `core:fs` owns files; `core:os` owns
   process state. There is one spelling for opening a file.
 - **I/O errors own scalar data.** An operation enum and native code avoid

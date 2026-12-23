@@ -24,7 +24,7 @@ with an inflate of its own. Its backlog item F58 waits for a core encoder.
 | --- | --- | --- | --- |
 | 1 | [`checksum.Adler32`](#1-checksumadler32) | | Done |
 | 2 | [Decompression: `deflate` and `zlib`](#2-decompression) | 1 | Done |
-| 3 | [Compression: `deflate` and `zlib`](#3-compression) | 2 | Not started |
+| 3 | [Compression: `deflate` and `zlib`](#3-compression) | 2 | Done |
 | 4 | [`core:image` and the PNG reader](#4-coreimage-and-the-png-reader) | 2 | Not started |
 | 5 | [The PNG writer](#5-the-png-writer) | 3, 4 | Not started |
 | 6 | [DerpMiner uses them](#6-derpminer-uses-them) | 5 | Not started |
@@ -112,62 +112,26 @@ and [`core:compress/zlib`](standard-library.md#corecompresszlib), and its tests 
 Measured on 2026-12-23 at `-opt=speed`: 240 to 340 MB/s of output on DerpMiner's
 image data and an executable, about half of zlib-ng's 430 to 630, into reserved room.
 An output that has to grow costs about a tenth more. Tune it from
-`bench/compress.loke`, which milestone 3 adds.
+`bench/compress.loke`.
 
 ## 3. Compression
 
-```loke
-// core:compress/deflate, and the same in core:compress/zlib
-Level :: enum {
-	Default, // lazy matching over the whole window
-	Fast,    // the first match found
-	Stored,  // no compression
-}
+Done. The API is in [`core:compress/deflate`](standard-library.md#corecompressdeflate)
+and [`core:compress/zlib`](standard-library.md#corecompresszlib), its tests in
+[Standard-library verification](compiler-architecture.md#standard-library-verification),
+and `bench/compress.loke` prints the speed of both directions.
 
-compress :: proc(source: []u8, allocator: Allocator = mem.default_allocator(),
-	level: Level = .Default) -> [dynamic]u8;
-try_compress :: proc(source: []u8, allocator: Allocator = mem.default_allocator(),
-	level: Level = .Default) -> Result([dynamic]u8, Allocator_Error);
-compress_into :: proc(source: []u8, out: inout [dynamic]u8, level: Level = .Default);
-try_compress_into :: proc(source: []u8, out: inout [dynamic]u8,
-	level: Level = .Default) -> Status(Allocator_Error);
-```
+Measured on 2026-12-23 at `-opt=speed`, on the data of
+[Measurements](#measurements-behind-the-design), beside zlib-ng's levels 6 and 1:
 
-In this order, each step a working compressor:
+| Data | `Default` | Level 6 | `Fast` | Level 1 |
+| --- | --- | --- | --- | --- |
+| Captures, adaptive | 44.2%, 37 MB/s | 44.2%, 44 MB/s | 46.5%, 81 MB/s | 65.4%, 161 MB/s |
+| Captures, none | 54.4%, 46 MB/s | 54.5%, 59 MB/s | 56.9%, 71 MB/s | 69.7%, 135 MB/s |
+| Maps, adaptive | 29.7%, 58 MB/s | 29.6%, 66 MB/s | 31.9%, 106 MB/s | 42.3%, 251 MB/s |
+| Maps, none | 35.7%, 69 MB/s | 35.5%, 82 MB/s | 38.5%, 97 MB/s | 45.9%, 226 MB/s |
 
-1. A bit writer and `Level.Stored`. Split input into blocks of at most 65,535
-   bytes. Empty input still needs one final block.
-2. Matching. Hash chains over the 32 KiB window; compare eight bytes at a time and
-   find the first difference with `math.trailing_zeros`. `Fast` looks at one
-   candidate. `Default` follows a bounded chain and defers a match by one byte
-   when the next is longer.
-3. Coding. Collect a fixed number of tokens and track how many input bytes
-   they cover. Build codes limited to 15 bits (7 for the code of code lengths).
-   Compare the exact sizes of fixed and dynamic coding with the cost of
-   storing the same bytes using step 1. Count each stored block's three header
-   bits, padding to the next byte boundary and four length bytes. Start at the
-   current bit position and set the final flag only on the last block of the
-   stream. Write the smallest representation.
-
-Both levels share the coder and differ only in search bounds.
-
-**Tests:**
-
-- Round trips through our own reader at every level: empty input, one byte,
-  lengths around 258, 32768, and 65535, long runs, random bytes, text, and
-  symbol counts skewed enough to reach the 15-bit limit.
-- Check stored sizes and final flags at 65,535 and 65,536 bytes, including
-  after a block ending mid-byte. Compare predicted and actual stored sizes
-  for a batch of matches covering more than 65,535 bytes.
-- The same output through Odin's `core:compress/zlib`, from a test in the
-  harness. It is an independent decoder, and the harness already has it.
-- Pinned output for one small input at each level, which shows a change of bytes
-  and any difference between targets.
-
-**Done when** `Default` is within 5% of the zlib level 6 sizes in
-[Measurements](#measurements-behind-the-design), and a new `bench/compress.loke`
-records throughput in both directions. Speed is recorded first and tuned from
-that baseline; this plan promises none.
+A capture of 1280 x 720 then takes about 75 ms at `Default` and 35 ms at `Fast`.
 
 ## 4. `core:image` and the PNG reader
 

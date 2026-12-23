@@ -4,13 +4,15 @@
 	zlib streams: DEFLATE between a two-byte header and an Adler-32 of the bytes
 	([RFC 1950](https://www.rfc-editor.org/rfc/rfc1950)). PNG's image data is one.
 
-	    pixels := zlib.decompress(bytes, limit = expected) or_return;
+	    bytes := zlib.compress(pixels);
+	    again := zlib.decompress(bytes[:], limit = pixels.len()) or_return;
 
 	A stream can expand to 1032 times its size, so decompressing always takes a
 	limit. Malformed input is an error with a byte offset, never a panic.
 */
 package zlib;
 
+import "core:compress/deflate";
 import "core:mem";
 
 // Why decompressing failed.
@@ -39,6 +41,33 @@ Error :: struct {
 	code:   Code,
 	offset: int,
 }
+
+/*
+	`source` as one stream, compressed as `deflate.compress` does: the same on every
+	target but not in every release, and allocating only from `allocator`, whose failure
+	policy it follows.
+*/
+// inferred: result is backed by `allocator`
+compress :: proc(
+	source: []u8, allocator: Allocator = mem.default_allocator(), level: deflate.Level = .Default,
+) -> [dynamic]u8 ---;
+
+// `compress`, reporting an allocation failure instead of following the allocator's policy.
+// inferred: result is backed by `allocator`
+try_compress :: proc(
+	source: []u8, allocator: Allocator = mem.default_allocator(), level: deflate.Level = .Default,
+) -> Result([dynamic]u8, Allocator_Error) ---;
+
+// Appends `source` as one stream to `out`, allocating as `compress` does from `out`'s allocator.
+compress_into :: proc(source: []u8, out: inout [dynamic]u8, level: deflate.Level = .Default) ---;
+
+/*
+	`compress_into`, reporting an allocation failure instead of following the
+	allocator's policy. `out` then holds what it did before.
+*/
+try_compress_into :: proc(
+	source: []u8, out: inout [dynamic]u8, level: deflate.Level = .Default,
+) -> Status(Allocator_Error) ---;
 
 /*
 	The bytes of the one stream `source` holds, at most `limit` of them. Anything

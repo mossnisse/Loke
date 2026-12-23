@@ -1,0 +1,599 @@
+@(public)
+package deflate;
+
+import "core:endian";
+import "core:math";
+import "core:mem";
+
+/// How hard compressing looks for something to leave out.
+Level :: enum {
+	/// The smallest output, from a bounded search.
+	Default,
+	/// Only the nearest place to look: about twice as fast, and larger.
+	Fast,
+	/// No compression, only the format around the bytes.
+	Stored,
+}
+
+/**
+	`source` as one stream. The same bytes and level give the same stream on every
+	target, but a later release may compress differently: only what the stream
+	decompresses to is lasting.
+
+	Every allocation, the working tables' included, comes from `allocator` and follows
+	its failure policy.
+*/
+compress :: proc(
+	source: []u8, allocator: Allocator = mem.default_allocator(), level: Level = .Default,
+) -> [dynamic]u8 {
+	out: [dynamic]u8 via allocator = {};
+	compress_into(source, inout out, level);
+	return out;
+}
+
+/// `compress`, reporting an allocation failure instead of following the allocator's policy.
+try_compress :: proc(
+	source: []u8, allocator: Allocator = mem.default_allocator(), level: Level = .Default,
+) -> Result([dynamic]u8, Allocator_Error) {
+	out: [dynamic]u8 via allocator = {};
+	try_compress_into(source, inout out, level) or_return;
+	return .ok(move(out));
+}
+
+/// Appends `source` as one stream to `out`, allocating as `compress` does from `out`'s allocator.
+compress_into :: proc(source: []u8, out: inout [dynamic]u8, level: Level = .Default) {
+	switch (try_compress_into(source, inout out, level)) {
+	case .ok:
+	case .err(error): allocation_failed(error, out.allocator());
+	}
+}
+
+/**
+	`compress_into`, reporting an allocation failure instead of following the
+	allocator's policy. `out` then holds what it did before.
+*/
+try_compress_into :: proc(
+	source: []u8, out: inout [dynamic]u8, level: Level = .Default,
+) -> Status(Allocator_Error) {
+	start := out.len();
+	switch (write_stream(source, inout out, level)) {
+	case .ok: return .ok;
+	case .err(error):
+		out.resize(start);
+		return .err(error);
+	}
+}
+
+@(private)
+write_stream :: proc(source: []u8, out: inout [dynamic]u8, level: Level) -> Status(Allocator_Error) {
+	pending: Pending = {};
+	switch (level) {
+	case .Default: write_matched(source, inout out, inout pending, DEFAULT_SEARCH) or_return;
+	case .Fast:    write_matched(source, inout out, inout pending, FAST_SEARCH) or_return;
+	case .Stored:
+		w := open(inout out, inout pending, stored_bits(source.len(), pending.count)) or_return;
+		w.stored(source, last = true);
+		pending = w.close();
+	}
+	if (pending.count > 0) {
+		lengthen(inout out, 1) or_return;
+		out[out.len() - 1] = u8(pending.bits);
+	}
+	return .ok;
+}
+
+// --------------------------------------------------------------- matching --
+
+// How far a search goes: how many earlier places it compares, the length from which
+// it does not look for a longer match one byte on, and the length it stops at.
+@(private)
+Search :: struct {
+	tries: int,
+	lazy:  int,
+	nice:  int,
+}
+@(private) DEFAULT_SEARCH :: Search{tries = 16, lazy = 16, nice = 128};
+@(private) FAST_SEARCH :: Search{tries = 1, lazy = 0, nice = 258};
+
+// The shortest match looked for, which is how many bytes are hashed, and the longest.
+@(private) MIN_MATCH :: 4;
+@(private) MAX_MATCH :: 258;
+
+@(private) HASH_BITS :: 15;
+
+// How many literals and matches share a block, and so its codes.
+@(private) BLOCK_TOKENS :: 16384;
+
+// A literal is its byte, and a match its length, above a distance of 16 bits, which
+// is zero for a literal.
+@(private) Token :: u32;
+
+@(private)
+Match :: struct {
+	length:   int, // 0 for none
+	distance: int,
+}
+
+// Where each hash was last seen, and for each place in the window where its hash was
+// seen before that. Places are the low 32 bits of offsets, so a stale one can name
+// any offset at all; `find` checks the bytes at whatever it leads to.
+@(private)
+Finder :: struct {
+	heads:    [dynamic]u32,
+	previous: [dynamic]u32,
+	shift:    uint,
+	next:     int, // the first offset not entered yet
+}
+
+impl Finder {
+	init :: proc(length: int, allocator: Allocator) -> Result(Finder, Allocator_Error) {
+		// A short input needs no more places than it has bytes.
+		bits := math.min(math.bit_width(length), HASH_BITS);
+		return .ok({
+			heads = try_make([dynamic]u32, 1 << uint(bits), allocator) or_return,
+			previous = try_make([dynamic]u32, 1 << uint(bits), allocator) or_return,
+			shift = uint(32 - bits),
+		});
+	}
+
+	// Enters the next offset, and answers the offset last entered with its hash.
+	enter :: proc(self: inout, source: []u8) -> u32 {
+		at := self.next;
+		self.next += 1;
+		hash := int((endian.load(u32, source[at:], .Little) *% 0x9E3779B1) >> self.shift);
+		before := self.heads[hash];
+		self.heads[hash] = math.wrap(u32, at);
+		self.previous[at & (self.previous.len() - 1)] = before;
+		return before;
+	}
+
+	// Enters the offsets before `end`.
+	skip :: proc(self: inout, source: []u8, end: int) {
+		stop := math.min(end, source.len() - MIN_MATCH + 1);
+		for (self.next < stop) { _ = self.enter(source); }
+		self.next = end;
+	}
+
+	// Enters `next`, and answers the longest match there that is longer than `beat`,
+	// the nearest of them.
+	find :: proc(self: inout, source: []u8, beat: int, search: Search) -> Match {
+		at := self.next;
+		most := math.min(MAX_MATCH, source.len() - at);
+		if (most < MIN_MATCH) {
+			self.next += 1;
+			return {};
+		}
+		place := self.enter(source);
+		best := Match{length = math.max(beat, MIN_MATCH - 1)};
+		if (best.length >= most) { return {}; }
+		farthest := math.min(at, MAX_DISTANCE);
+		distance := 0;
+		foreach (_ in 0 ..< search.tries) {
+			nearer := distance;
+			distance = int(math.wrap(u32, at) -% place);
+			// Each step goes farther back, or has left the chain.
+			if (distance <= nearer || distance > farthest) { break; }
+			from := at - distance;
+			if (source[from + best.length] == source[at + best.length]) {
+				length := common_length(source, from, at, most);
+				if (length > best.length) {
+					best = {length, distance};
+					if (length >= search.nice || length == most) { break; }
+				}
+			}
+			place = self.previous[from & (self.previous.len() - 1)];
+		}
+		return best if best.distance > 0 else {};
+	}
+}
+
+// How many bytes from `left` on equal those from `right` on, up to `most`, which the
+// second of them has.
+@(private)
+common_length :: proc(source: []u8, left, right, most: int) -> int {
+	n := 0;
+	for (; n + 8 <= most; n += 8) {
+		differ := endian.load(u64, source[left + n:], .Little) ~ endian.load(u64, source[right + n:], .Little);
+		if (differ != 0) { return n + math.trailing_zeros(differ) / 8; }
+	}
+	for (n < most && source[left + n] == source[right + n]) { n += 1; }
+	return n;
+}
+
+@(private)
+write_matched :: proc(
+	source: []u8, out: inout [dynamic]u8, pending: inout Pending, search: Search,
+) -> Status(Allocator_Error) {
+	finder := Finder.init(source.len(), out.allocator()) or_return;
+	tokens := try_make([dynamic]Token, 0, math.min(source.len(), BLOCK_TOKENS), out.allocator()) or_return;
+	begun := 0; // where the block being collected starts
+	at := 0;
+	match := finder.find(source, 0, search);
+	for (at < source.len()) {
+		later: Match = {};
+		if (match.length > 0 && match.length < search.lazy) { later = finder.find(source, match.length, search); }
+		if (match.length == 0 || later.length > 0) {
+			tokens.append(Token(source[at]) << 16);
+			at += 1;
+		} else {
+			tokens.append(Token(match.length) << 16 | Token(match.distance));
+			at += match.length;
+			finder.skip(source, at);
+		}
+		if (tokens.len() == BLOCK_TOKENS) {
+			write_block(source[begun:at], tokens[:], at == source.len(), inout out, inout pending) or_return;
+			tokens.clear();
+			begun = at;
+		}
+		match = later if later.length > 0 else finder.find(source, 0, search);
+	}
+	if (begun < at || at == 0) {
+		write_block(source[begun:at], tokens[:], true, inout out, inout pending) or_return;
+	}
+	return .ok;
+}
+
+// ----------------------------------------------------------------- coding --
+
+// The symbol of a match's length or distance: `value` counts up from the shortest,
+// and each power of two from `1 << (split + 1)` on is split in `1 << split` symbols.
+@(private)
+Symbol :: struct {
+	symbol: int,
+	extra:  int, // how many bits follow it
+	rest:   int, // and what they hold
+}
+
+@(private)
+symbol_of :: proc(value: int, split: int) -> Symbol {
+	extra := math.bit_width(value) - 1 - split;
+	if (extra <= 0) { return {symbol = value}; }
+	symbol := (extra << uint(split)) + (value >> uint(extra));
+	return {symbol, extra, value & ((1 << uint(extra)) - 1)};
+}
+
+@(private)
+length_symbol :: proc(length: int) -> Symbol {
+	if (length == MAX_MATCH) { return {symbol = END_OF_BLOCK + LENGTHS}; }
+	s := symbol_of(length - 3, 2);
+	s.symbol += END_OF_BLOCK + 1;
+	return s;
+}
+
+@(private)
+distance_symbol :: proc(distance: int) -> Symbol { return symbol_of(distance - 1, 1); }
+
+// A symbol's code, its first bit lowest as it is sent, above its length in four bits.
+@(private) Sent :: u32;
+
+@(private)
+sent_codes :: proc(lengths: [$N]u8) -> [N]Sent {
+	counts: [MAX_CODE + 1]int = {};
+	foreach (length in lengths) { counts[length] += 1; }
+	counts[0] = 0;
+	next: [MAX_CODE + 2]int = {};
+	foreach (length in 1 ..= MAX_CODE) { next[length + 1] = (next[length] + counts[length]) << 1; }
+	codes: [N]Sent = {};
+	foreach (length, symbol in lengths.indexed()) {
+		if (length == 0) { continue; }
+		code := math.reverse_bits(u16(next[length])) >> uint(16 - length);
+		codes[symbol] = Sent(code) << 4 | Sent(length);
+		next[length] += 1;
+	}
+	return codes;
+}
+
+@(private) FIXED_SENT_LITERALS :: sent_codes(FIXED_LITERAL_LENGTHS);
+@(private) FIXED_SENT_DISTANCES :: sent_codes(FIXED_DISTANCE_LENGTHS);
+
+/*
+	The lengths, none above `limit`, of a code for symbols used `counts` times, nearly
+	the shortest there is: Huffman's, with the codes that come out too long shortened
+	at the cost of the rarest that can grow. An unused symbol has none, and a symbol
+	used alone has one bit.
+*/
+@(private)
+code_lengths :: proc(counts: ^[$N]int, limit: int) -> [N]u8 {
+	lengths: [N]u8 = {};
+	order: [N]u64 = {}; // the used symbols, the rarest first
+	used := 0;
+	foreach (count, symbol in counts.indexed()) {
+		if (count == 0) { continue; }
+		order[used] = u64(count) << 16 | u64(symbol);
+		used += 1;
+	}
+	if (used == 0) { return lengths; }
+	order[mut :used].sort();
+
+	// The leaves and then the nodes above them are each in order of weight, so the two
+	// lightest are always next in one of the two.
+	weights: [2*N]u64 = {};
+	parents: [2*N]u16 = {};
+	foreach (i in 0 ..< used) { weights[i] = order[i] >> 16; }
+	leaf := 0;
+	node := used;
+	root := 2*used - 2;
+	foreach (made in used ..= root) {
+		foreach (_ in 0 ..< 2) {
+			lightest := node;
+			if (leaf < used && (node == made || weights[leaf] <= weights[node])) {
+				lightest = leaf;
+				leaf += 1;
+			} else {
+				node += 1;
+			}
+			weights[made] += weights[lightest];
+			parents[lightest] = u16(made);
+		}
+	}
+	depths: [2*N]u16 = {};
+	for (i := root - 1; i >= 0; i -= 1) { depths[i] = depths[parents[i]] + 1; }
+
+	of_length: [MAX_CODE + 1]int = {};
+	room := 1 << uint(limit); // in codes of `limit` bits
+	foreach (i in 0 ..< used) {
+		length := math.min(math.max(int(depths[i]), 1), limit);
+		of_length[length] += 1;
+		room -= 1 << uint(limit - length);
+	}
+	// A code cut to `limit` takes room that is not there. Giving one up and splitting a
+	// shorter code in two makes room for one.
+	for (; room < 0; room += 1) {
+		shorter := limit - 1;
+		for (of_length[shorter] == 0) { shorter -= 1; }
+		of_length[limit] -= 1;
+		of_length[shorter] -= 1;
+		of_length[shorter + 1] += 2;
+	}
+	at := 0;
+	for (length := limit; length > 0; length -= 1) {
+		foreach (_ in 0 ..< of_length[length]) {
+			lengths[int(order[at] & 0xFFFF)] = u8(length);
+			at += 1;
+		}
+	}
+	return lengths;
+}
+
+// How many bits the symbols used `counts` times take in a code of these `lengths`.
+@(private)
+coded_bits :: proc(counts: []int, lengths: []u8) -> int {
+	bits := 0;
+	foreach (count, symbol in counts.indexed()) { bits += count * int(lengths[symbol]); }
+	return bits;
+}
+
+// How a dynamic block sends its two codes: their lengths as one sequence, in which
+// symbols of a third code stand for a length or for a run of them.
+@(private)
+Trees :: struct {
+	literals:  int, // how many lengths of each code are sent
+	distances: int,
+	runs:      [LITERALS + DISTANCES]Symbol,
+	run_count: int,
+	lengths:   [19]u8, // of the third code
+	sent:      int,    // how many of those are, in their own order
+	bits:      int,    // what all this takes
+}
+
+@(private) LITERALS :: END_OF_BLOCK + 1 + LENGTHS;
+
+@(private)
+trees_of :: proc(literal_lengths: [LITERALS]u8, distance_lengths: [DISTANCES]u8) -> Trees {
+	t := Trees{literals = LITERALS, distances = DISTANCES, sent = 19};
+	for (t.literals > END_OF_BLOCK + 1 && literal_lengths[t.literals - 1] == 0) { t.literals -= 1; }
+	for (t.distances > 1 && distance_lengths[t.distances - 1] == 0) { t.distances -= 1; }
+	sequence: [LITERALS + DISTANCES]u8 = {};
+	foreach (i in 0 ..< t.literals) { sequence[i] = literal_lengths[i]; }
+	foreach (i in 0 ..< t.distances) { sequence[t.literals + i] = distance_lengths[i]; }
+
+	total := t.literals + t.distances;
+	counts: [19]int = {};
+	for (at := 0; at < total;) {
+		value := sequence[at];
+		run := 1;
+		for (at + run < total && sequence[at + run] == value) { run += 1; }
+		s := Symbol{symbol = int(value)};
+		taken := 1;
+		if (value == 0 && run >= 11) {
+			taken = math.min(run, 138);
+			s = {18, 7, taken - 11};
+		} else if (value == 0 && run >= 3) {
+			taken = run;
+			s = {17, 3, taken - 3};
+		} else if (at > 0 && sequence[at - 1] == value && run >= 3) {
+			taken = math.min(run, 6);
+			s = {16, 2, taken - 3};
+		}
+		t.runs[t.run_count] = s;
+		t.run_count += 1;
+		counts[s.symbol] += 1;
+		t.bits += s.extra;
+		at += taken;
+	}
+	t.lengths = code_lengths(&counts, 7);
+	for (t.lengths[CODE_LENGTH_ORDER[t.sent - 1]] == 0) { t.sent -= 1; }
+	t.bits += 14 + 3*t.sent + coded_bits(counts[:], t.lengths[:]);
+	return t;
+}
+
+// Writes the bytes `source` holds as one block of `tokens`, in whichever of the
+// three forms takes the fewest bits.
+@(private)
+write_block :: proc(
+	source: []u8, tokens: []Token, last: bool, out: inout [dynamic]u8, pending: inout Pending,
+) -> Status(Allocator_Error) {
+	literal_counts: [LITERALS]int = {};
+	distance_counts: [DISTANCES]int = {};
+	literal_counts[END_OF_BLOCK] = 1;
+	extra := 0; // bits that follow symbols, the same in either code
+	foreach (token in tokens) {
+		distance := int(token & 0xFFFF);
+		if (distance == 0) {
+			literal_counts[int(token >> 16)] += 1;
+			continue;
+		}
+		l := length_symbol(int(token >> 16));
+		d := distance_symbol(distance);
+		literal_counts[l.symbol] += 1;
+		distance_counts[d.symbol] += 1;
+		extra += l.extra + d.extra;
+	}
+	literal_lengths := code_lengths(&literal_counts, MAX_CODE);
+	distance_lengths := code_lengths(&distance_counts, MAX_CODE);
+	trees := trees_of(literal_lengths, distance_lengths);
+
+	fixed := 3 + extra + coded_bits(literal_counts[:], FIXED_LITERAL_LENGTHS[:LITERALS])
+		+ coded_bits(distance_counts[:], FIXED_DISTANCE_LENGTHS[:DISTANCES]);
+	dynamic := 3 + extra + trees.bits + coded_bits(literal_counts[:], literal_lengths[:])
+		+ coded_bits(distance_counts[:], distance_lengths[:]);
+	stored := stored_bits(source.len(), pending.count);
+
+	w := open(inout out, inout pending, math.min(stored, math.min(fixed, dynamic))) or_return;
+	if (stored <= fixed && stored <= dynamic) {
+		w.stored(source, last);
+	} else {
+		w.put(1 if last else 0, 1);
+		if (fixed <= dynamic) {
+			w.put(1, 2);
+			w.tokens(tokens, FIXED_SENT_LITERALS[:], FIXED_SENT_DISTANCES[:]);
+		} else {
+			w.put(2, 2);
+			w.trees(&trees);
+			literals := sent_codes(literal_lengths);
+			distances := sent_codes(distance_lengths);
+			w.tokens(tokens, literals[:], distances[:]);
+		}
+	}
+	pending = w.close();
+	return .ok;
+}
+
+// The bits after the last whole byte written, of which there are fewer than eight.
+@(private)
+Pending :: struct {
+	bits:  u64,
+	count: int,
+}
+
+// The most bytes a stored block holds.
+@(private) STORED_MAX :: 65535;
+
+// What `Bit_Writer.stored` writes for `length` bytes behind `pending` bits: each block
+// takes three bits, those up to a whole byte, and two lengths of 16.
+@(private)
+stored_bits :: proc(length, pending: int) -> int {
+	blocks := math.max((length + STORED_MAX - 1) / STORED_MAX, 1);
+	return 3 + ((5 - pending) & 7) + 32 + 40*(blocks - 1) + 8*length;
+}
+
+// Writes one block's bits, whose number is known beforehand, into just the bytes they
+// fill.
+@(private)
+Bit_Writer :: struct {
+	target: []mut u8,
+	at:     int,
+	bits:   u64,
+	count:  int, // fewer than 32
+}
+
+// A writer of `bits` bits behind `pending` ones, at the end of `out`.
+@(private)
+open :: proc(out: inout [dynamic]u8, pending: inout Pending, bits: int) -> Result(Bit_Writer, Allocator_Error) {
+	start := out.len();
+	lengthen(inout out, (pending.count + bits) / 8) or_return;
+	return .ok({out[mut start:], 0, pending.bits, pending.count});
+}
+
+// Lengthens `out` by `count` bytes, in capacity that at least doubles when there is
+// memory for that, so that growing costs each byte a constant share.
+@(private)
+lengthen :: proc(out: inout [dynamic]u8, count: int) -> Status(Allocator_Error) {
+	length := out.len() + count;
+	if (length > out.cap()) {
+		switch (out.try_reserve(math.max(length, 2*out.cap()))) {
+		case .ok:
+		case .err: out.try_reserve(length) or_return;
+		}
+	}
+	out.resize(length);
+	return .ok;
+}
+
+impl Bit_Writer {
+	// `value` in `count` bits, 32 at most.
+	put :: proc(self: inout, value: u32, count: int) {
+		self.bits |= u64(value) << uint(self.count);
+		self.count += count;
+		if (self.count >= 32) {
+			endian.store(self.target[mut self.at:], math.wrap(u32, self.bits), .Little);
+			self.at += 4;
+			self.bits >>= 32;
+			self.count -= 32;
+		}
+	}
+
+	symbol :: proc(self: inout, code: Sent) { self.put(code >> 4, int(code & 15)); }
+
+	// Writes the whole bytes there are.
+	flush :: proc(self: inout) {
+		for (; self.count >= 8; self.count -= 8) {
+			self.target[self.at] = u8(self.bits & 0xFF);
+			self.at += 1;
+			self.bits >>= 8;
+		}
+	}
+
+	close :: proc(self: inout) -> Pending {
+		self.flush();
+		assert(self.at == self.target.len(), "a block is not the size worked out for it");
+		return {self.bits, self.count};
+	}
+
+	stored :: proc(self: inout, source: []u8, last: bool) {
+		rest := source;
+		for (;;) {
+			block := rest[:math.min(rest.len(), STORED_MAX)];
+			rest = rest[block.len():];
+			self.put(1 if last && rest.len() == 0 else 0, 3);
+			self.put(0, -self.count & 7);
+			self.put(u32(block.len()), 16);
+			self.put(u32(STORED_MAX - block.len()), 16);
+			self.flush();
+			target := self.target[mut self.at:self.at + block.len()];
+			foreach (value, i in block.indexed()) { target[i] = value; }
+			self.at += block.len();
+			if (rest.len() == 0) { return; }
+		}
+	}
+
+	trees :: proc(self: inout, t: ^Trees) {
+		self.put(u32(t.literals - END_OF_BLOCK - 1), 5);
+		self.put(u32(t.distances - 1), 5);
+		self.put(u32(t.sent - 4), 4);
+		foreach (i in 0 ..< t.sent) { self.put(u32(t.lengths[CODE_LENGTH_ORDER[i]]), 3); }
+		codes := sent_codes(t.lengths);
+		foreach (i in 0 ..< t.run_count) {
+			run := t.runs[i];
+			self.symbol(codes[run.symbol]);
+			self.put(u32(run.rest), run.extra);
+		}
+	}
+
+	tokens :: proc(self: inout, tokens: []Token, literals, distances: []Sent) {
+		foreach (token in tokens) {
+			distance := int(token & 0xFFFF);
+			if (distance == 0) {
+				self.symbol(literals[int(token >> 16)]);
+				continue;
+			}
+			l := length_symbol(int(token >> 16));
+			self.symbol(literals[l.symbol]);
+			self.put(u32(l.rest), l.extra);
+			d := distance_symbol(distance);
+			self.symbol(distances[d.symbol]);
+			self.put(u32(d.rest), d.extra);
+		}
+		self.symbol(literals[END_OF_BLOCK]);
+	}
+}
