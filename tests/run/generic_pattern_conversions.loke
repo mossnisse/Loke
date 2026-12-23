@@ -1,0 +1,40 @@
+package main; import "core:fmt";
+
+// design.md "Specialization": a pattern binds through an implicit conversion of
+// the argument, in a pack as in a parameter, and one written through a
+// parametric alias binds as its expansion does.
+View :: []$T;
+Ref :: ^$T;
+Same :: $T;
+
+len_of :: proc(xs: View($T)) -> int { return xs.len(); }
+read :: proc(p: Ref($T)) -> T { return p^; }
+last :: proc(a, b: Same($T)) -> T { return b; }
+width :: proc($N: Same($I)) -> int { return size_of(I); }
+total :: proc(rows: ..[]$T) -> int {
+	n := 0;
+	foreach (row in rows) { n += row.len(); }
+	return n;
+}
+
+// design.md "Operator lookup and overload resolution": in `self, u: []$U`, `self`
+// is the receiver and has no pattern, so `slices` is the more specialized.
+Plain :: struct { v: int }
+impl Plain {
+	slices :: proc(self, u: []$U) -> int { return 1; }
+	anything :: proc(self: Plain, u: $V) -> int { return 2; }
+	pick :: proc{slices, anything}
+}
+
+main :: proc() {
+	xs := [3]int{1, 2, 3};
+	fmt.println(len_of(xs), len_of(xs[:]));
+	boxed := box(5);
+	fmt.println(read(boxed));
+	x := 2.5;
+	fmt.println(last(x, 0), last(0, x), last(1, 2.5));
+	fmt.println(width(u8(3)));
+	fmt.println(total(xs, xs[:]), total(xs[:], xs));
+	p: Plain = {1};
+	fmt.println(p.pick(xs[:]), p.pick(1));
+}

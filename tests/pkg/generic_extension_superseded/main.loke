@@ -1,0 +1,11 @@
+package main;
+
+import "core:fmt";
+import "./adapter";
+import "./vendor";
+
+main :: proc() {
+	ints: vendor.Holder([]int) = {a = {}};
+	bytes: vendor.Holder([]u8) = {a = {}};
+	fmt.println(adapter.rank(ints), adapter.rank(bytes));
+}

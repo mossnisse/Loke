@@ -404,11 +404,9 @@ capability_relation :: proc(left, right: bool) -> Pattern_Relation {
 	return left ? .Left : .Right
 }
 
+// A receiver written without a type is nil: concrete, as its block's type is.
 @(private = "file")
 pattern_relation :: proc(a, b: Expr) -> Pattern_Relation {
-	if a == nil || b == nil {
-		return a == b ? .Equal : .Crossed
-	}
 	a_poly := type_syntax_has_poly(a)
 	b_poly := type_syntax_has_poly(b)
 	if !a_poly || !b_poly {
@@ -569,15 +567,19 @@ compare_generic_specificity :: proc(k: ^Checker, a, b: ^Generic_Template) -> int
 	if left == nil || right == nil || left.signature == nil || right.signature == nil {
 		return 0
 	}
-	views :: proc(k: ^Checker, scope: ^Scope, params: []Parameter) -> []Expr {
+	views :: proc(k: ^Checker, template: ^Generic_Template, params: []Parameter) -> []Expr {
 		types := flat_parameter_types(params)
+		// `proc(self, u: $U)` is one group, but `self` takes the block's type.
+		if template.impl_type != INVALID_TYPE && len(params) > 0 && parameter_splits_receiver(params[0], 0) {
+			types[0] = nil
+		}
 		for &type in types {
-			type = alias_view(k, scope, type)
+			type = alias_view(k, template.scope, type)
 		}
 		return types
 	}
 	order: i8
-	switch pattern_relations(views(k, a.scope, left.signature.params), views(k, b.scope, right.signature.params)) {
+	switch pattern_relations(views(k, a, left.signature.params), views(k, b, right.signature.params)) {
 	case .Left:  order = -1
 	case .Right: order = 1
 	case .Equal, .Crossed:
@@ -678,7 +680,7 @@ pattern_names :: proc(e: Expr) -> []Name {
 // Every `$` name a procedure's signature binds, in written order, repeats
 // included.
 @(private = "file")
-signature_poly_names :: proc(literal: ^Expr_Proc) -> []Name {
+signature_poly_names :: proc(literal: ^Expr_Proc) -> [dynamic]Name {
 	names := make([dynamic]Name, context.temp_allocator)
 	for parameter in literal.signature.params {
 		for entry in parameter.names {
@@ -688,7 +690,7 @@ signature_poly_names :: proc(literal: ^Expr_Proc) -> []Name {
 		}
 		pattern_shape(parameter.type, &names)
 	}
-	return names[:]
+	return names
 }
 
 // Where `sym`'s declaration is read: its own lexical scope, or its package's
@@ -1268,25 +1270,40 @@ bind_generic_name :: proc(k: ^Checker, scope: ^Scope, binding: Generic_Binding) 
 
 // -------------------------------------------------------- pattern matching --
 
-// design.md "Dynamic arrays" and "Fixed arrays": a `[dynamic]T` or `[N]T`
-// argument reaches a `[]T` pattern through the implicit view, so
-// `sum(xs: []$T)` accepts one.
+// Matches the whole written type of a parameter or pack element. design.md
+// "Specialization": a pattern binds through an implicit conversion of the argument,
+// so a `[dynamic]T` or `[N]T` is also matched as the `[]T` it is viewed as, and a
+// `Box(T)` as a `^T`. The argument's type is what changes, so a pattern written
+// through an alias matches as its expansion does.
 @(private = "file")
-match_array_as_view :: proc(
+match_parameter_pattern :: proc(
 	k: ^Checker, pattern: Expr, actual: Type_Id, scope: ^Scope, out: ^[dynamic]Generic_Binding,
 ) -> bool {
+	if match_type_pattern(k, pattern, actual, scope, out) {
+		return true
+	}
 	info := underlying_info(k.c, actual)
 	if info == nil {
 		return false
 	}
-	// A `Box(T)` reaches a `^T` pattern the same way (design.md "Owned values").
-	if pointer, is_pointer := pattern.(^Type_Pointer); is_pointer && info.kind == .Box && !pointer.mutable {
+	#partial switch info.kind {
+	case .Box:
 		return match_type_pattern(k, pattern, pointer_to(k.c, info.element, false), scope, out)
-	}
-	if _, is_slice := pattern.(^Type_Slice); is_slice && (info.kind == .Dynamic_Array || info.kind == .Array) {
+	case .Dynamic_Array, .Array:
 		return match_type_pattern(k, pattern, slice_of(k.c, info.element, false), scope, out)
 	}
 	return false
+}
+
+// The `$` name a pattern is, written `$T` or through an alias as `Same($T)` for
+// `Same :: $T`. Read in `k.scope`.
+@(private = "file")
+bare_pattern :: proc(k: ^Checker, pattern: Expr) -> (poly: ^Type_Poly, bare: bool) {
+	view := pattern
+	if _, is_call := pattern.(^Expr_Call); is_call {
+		view = alias_view(k, k.scope, pattern)
+	}
+	return view.(^Type_Poly)
 }
 
 // Binds every `$` name in a written parameter type from the shape of a supplied
@@ -1600,26 +1617,26 @@ generic_parameter_written :: proc(
 	return
 }
 
-// The `$` names inference left unbound, and the first one a waiting
-// argument's parameter type names; an inline definition, which is not looked
-// into, counts as naming the first.
+// Some of a procedure's `$` names, and the first one written type syntax names
+// (`names_sought`); an inline definition, which is not looked into, counts as
+// naming the first.
 @(private = "file")
-Unbound_Names :: struct {
-	names: [dynamic]string,
+Name_Search :: struct {
+	names: [dynamic]Name,
 	found: string,
 }
 
 @(private = "file")
-names_unbound_parameter :: proc(data: rawptr, node: Expr) -> bool {
-	unbound := (^Unbound_Names)(data)
+names_sought :: proc(data: rawptr, node: Expr) -> bool {
+	search := (^Name_Search)(data)
 	text, inline := classify_type_name(node)
 	if inline {
-		unbound.found = unbound.names[0]
+		search.found = search.names[0].text
 		return true
 	}
-	for name in unbound.names {
-		if name == text {
-			unbound.found = name
+	for name in search.names {
+		if name.text == text {
+			search.found = text
 			return true
 		}
 	}
@@ -1630,20 +1647,8 @@ names_unbound_parameter :: proc(data: rawptr, node: Expr) -> bool {
 // holds an inline definition, which is not looked into.
 @(private = "file")
 names_poly_parameter_in :: proc(template: ^Generic_Template, written: Expr) -> bool {
-	poly := signature_poly_names(decl_proc_literal(template.decl))
-	return type_syntax_any_name(written, &poly, proc(data: rawptr, node: Expr) -> bool {
-		text, inline := classify_type_name(node)
-		_, is_poly := node.(^Type_Poly)
-		if inline || is_poly {
-			return true
-		}
-		for name in (^[]Name)(data)^ {
-			if name.text == text {
-				return true
-			}
-		}
-		return false
-	})
+	search := Name_Search{names = signature_poly_names(decl_proc_literal(template.decl))}
+	return type_syntax_any_name(written, &search, names_sought)
 }
 
 // Whether a written signature ends in a variadic pack.
@@ -1685,8 +1690,11 @@ Unfixed_Binder :: struct {
 // one was held.
 @(private = "file")
 hold_unfixed_constant :: proc(k: ^Checker, walk: ^Inference_Walk, written: Expr, arg: Arg_Info, position: int) -> bool {
-	poly, bare := written.(^Type_Poly)
-	if !bare || arg.mode == .Spread || !type_is_untyped(k.c, arg.type) {
+	if arg.mode == .Spread || !type_is_untyped(k.c, arg.type) {
+		return false
+	}
+	poly, bare := bare_pattern(k, written)
+	if !bare {
 		return false
 	}
 	append(&walk.constants, Unfixed_Binder{poly.name, arg.type, position})
@@ -1705,12 +1713,12 @@ bind_constants :: proc(k: ^Checker, walk: ^Inference_Walk, needed: Expr, every :
 	if len(walk.constants) == 0 {
 		return ""
 	}
-	held := Unbound_Names{names = make([dynamic]string, 0, len(walk.constants), context.temp_allocator)}
+	held := Name_Search{names = make([dynamic]Name, 0, len(walk.constants), context.temp_allocator)}
 	for constant in walk.constants {
-		append(&held.names, constant.name.text)
+		append(&held.names, constant.name)
 	}
-	reads_held := proc(needed: Expr, held: ^Unbound_Names) -> bool {
-		return needed != nil && type_syntax_any_name(needed, held, names_unbound_parameter)
+	reads_held := proc(needed: Expr, held: ^Name_Search) -> bool {
+		return needed != nil && type_syntax_any_name(needed, held, names_sought)
 	}
 	if !every && !reads_held(needed, &held) {
 		return ""
@@ -1730,14 +1738,14 @@ bind_constants :: proc(k: ^Checker, walk: ^Inference_Walk, needed: Expr, every :
 		if constant.type == TYPE_UNTYPED_NIL && !name_is_bound(k.c, walk.bindings[:], constant.name) {
 			walk.constants[kept] = constant
 			kept += 1
-			append(&held.names, constant.name.text)
+			append(&held.names, constant.name)
 		}
 	}
 	resize(&walk.constants, kept)
 	if kept == 0 {
 		return ""
 	}
-	held.found = held.names[0]
+	held.found = held.names[0].text
 	if !every && !reads_held(needed, &held) {
 		return ""
 	}
@@ -1896,7 +1904,7 @@ infer_parameter_argument :: proc(
 			return ""
 		}
 		result.compile_omitted += 1
-		return bind_default_compile_time_argument(k, entry.name, parameter.default, parameter.type, walk, &walk.bindings)
+		return bind_default_compile_time_argument(k, entry.name, parameter.default, parameter.type, walk)
 	}
 	arg := walk.args[index]
 	if arg.waiting {
@@ -1914,8 +1922,7 @@ infer_parameter_argument :: proc(
 		// An ordinary runtime parameter, whose written type may still be a
 		// pattern binding parts of the argument's type.
 		if hold_unfixed_constant(k, walk, parameter.type, arg, position) ||
-		   match_type_pattern(k, parameter.type, arg.type, walk.scope, &walk.bindings) ||
-		   match_array_as_view(k, parameter.type, arg.type, walk.scope, &walk.bindings) {
+		   match_parameter_pattern(k, parameter.type, arg.type, walk.scope, &walk.bindings) {
 			return ""
 		}
 		if arg.type == TYPE_UNTYPED_NIL {
@@ -1967,7 +1974,7 @@ infer_variadic_pack :: proc(k: ^Checker, walk: ^Inference_Walk, element: Expr, l
 		if walk.args[index].mode == .Spread {
 			matched = slice_element(k.c, matched)
 		}
-		if matched == INVALID_TYPE || !match_type_pattern(k, element, matched, walk.scope, &walk.bindings) {
+		if matched == INVALID_TYPE || !match_parameter_pattern(k, element, matched, walk.scope, &walk.bindings) {
 			return fmt.aprintf(
 				"`%s` does not match the variadic parameter's element shape",
 				type_name(k.c, walk.args[index].type),
@@ -2005,17 +2012,17 @@ unbound_wait_reason :: proc(
 	if len(waits) == 0 {
 		return
 	}
-	unbound := Unbound_Names{names = make([dynamic]string, 0, 2, context.temp_allocator)}
+	unbound := Name_Search{names = make([dynamic]Name, 0, 2, context.temp_allocator)}
 	for name in signature_poly_names(literal) {
 		if !name_is_bound(k.c, bindings, name) {
-			append(&unbound.names, name.text)
+			append(&unbound.names, name)
 		}
 	}
 	if len(unbound.names) == 0 {
 		return
 	}
 	for wait in waits {
-		if type_syntax_any_name(wait.written, &unbound, names_unbound_parameter) {
+		if type_syntax_any_name(wait.written, &unbound, names_sought) {
 			return fmt.aprintf(
 				"argument %d takes its type from parameter `%s`, whose type names `%s`, and no other argument binds `%s`",
 				wait.index + 1, wait.parameter, unbound.found, unbound.found,
@@ -2033,7 +2040,7 @@ unbound_wait_reason :: proc(
 poly_parameter_type :: proc(
 	k: ^Checker, declared: Expr, arg_type: Type_Id, scope: ^Scope, out: ^[dynamic]Generic_Binding,
 ) -> (wanted: Type_Id, reason: string) {
-	if poly, is_poly := declared.(^Type_Poly); is_poly {
+	if poly, is_poly := bare_pattern(k, declared); is_poly {
 		value_type := default_type(k.c, arg_type)
 		if value_type == INVALID_TYPE {
 			return INVALID_TYPE, fmt.aprintf("`nil` has no type to infer `$%s` from", poly.name.text, allocator = k.c.semantic_allocator)
@@ -2114,14 +2121,8 @@ claim_argument :: proc(
 // the same words. Why not, or empty.
 @(private = "file")
 bind_default_compile_time_argument :: proc(
-	k: ^Checker,
-	name: Name,
-	default: Expr,
-	declared: Expr,
-	walk: ^Inference_Walk,
-	out: ^[dynamic]Generic_Binding,
+	k: ^Checker, name: Name, default, declared: Expr, walk: ^Inference_Walk,
 ) -> string {
-	scope := walk.scope
 	context_type := resolve_type_syntax(k, clone_expr(k.c, declared))
 	// Checked per call on a copy, as `twice(size_of(T))` resolves per `T`. A failure
 	// only makes the candidate inapplicable, so this is a speculation.
@@ -2141,7 +2142,7 @@ bind_default_compile_time_argument :: proc(
 	}
 	// `$N: $I = 3` binds `I` from the default's type, as a written argument's
 	// type binds it.
-	wanted, reason := poly_parameter_type(k, declared, type, scope, out)
+	wanted, reason := poly_parameter_type(k, declared, type, walk.scope, &walk.bindings)
 	if reason != "" {
 		return reason
 	}
@@ -2152,7 +2153,7 @@ bind_default_compile_time_argument :: proc(
 		type        = type,
 		const_value = folded,
 	}
-	return bind_compile_time_argument(k, name, arg, wanted, scope, out)
+	return bind_compile_time_argument(k, name, arg, wanted, walk.scope, &walk.bindings)
 }
 
 // A `$N: int` or `$T: type` argument. `type` receives a type; everything else
@@ -2171,8 +2172,9 @@ bind_compile_time_argument :: proc(
 		if base := expr_base(arg.expr); base != nil {
 			denoted = base.denoted_type
 		}
-		if denoted == INVALID_TYPE {
-			denoted = resolve_type_syntax(k, arg.expr)
+		// Not resolved again: this is the template's scope, not the caller's.
+		if denoted == INVALID_TYPE && arg.const_value.kind == .Type {
+			denoted = arg.const_value.type_value
 		}
 		if denoted == INVALID_TYPE {
 			return "a `$` parameter of type `type` needs a type argument"
@@ -2532,7 +2534,7 @@ generic_args_of :: proc(c: ^Compiler, bindings: []Generic_Binding) -> []Generic_
 
 // A generic type applied in type position: `Table(string, int)`.
 instantiate_record_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool) -> Type_Id {
-	bindings, scope, bound := bind_record_application(k, v, template, report)
+	bindings, scope, bound := bind_application(k, v, template, report)
 	if !bound {
 		return INVALID_TYPE
 	}
@@ -2546,43 +2548,43 @@ instantiate_record_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Ge
 	return instance.type
 }
 
-// The arguments of a generic type's application, bound to its parameters: the
-// key of its instance. `scope` is the instance's, or nil where the parameters
-// need none.
-bind_record_application :: proc(
+// The arguments of a generic type's or a parametric alias's application, bound to
+// its parameters: the key of its instance or expansion. `scope` is the one to
+// read either in, or nil where the parameters need none.
+bind_application :: proc(
 	k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool,
 ) -> (bound: []Generic_Binding, scope: ^Scope, ok: bool) {
 	if template_rejected(k, template) || !generic_application_fits(k, v.args, v.span, template, report) {
 		return
 	}
-
 	// Every use of `Option(int)` comes here, and all but the first find its
-	// instance: parameters that are all types need no scope to read them in, so
-	// one is made only if the cache misses.
-	all_types := true
+	// instance: a scope is made only if the cache misses, unless a parameter's
+	// type must be read in one.
 	for parameter in template.params {
-		all_types &&= parameter_takes_type(parameter)
+		if written_parameter_kind(parameter) == INVALID_TYPE {
+			scope = new_instance_scope(k, template)
+			break
+		}
 	}
-	scope = all_types ? nil : new_instance_scope(k, template)
+	applied := template_parameters(template)
 	bindings := make([dynamic]Generic_Binding, 0, len(template.params), context.temp_allocator)
 	saved_scope := k.scope
 	ok = true
 	for parameter, index in template.params {
-		wanted := TYPE_TYPE
-		if !parameter_takes_type(parameter) {
-			// A constant parameter's type can apply this template again, as
+		wanted := written_parameter_kind(parameter)
+		if wanted == INVALID_TYPE {
+			// Resolving a parameter's type can apply this template again, as
 			// `$V: Record(T, 0)` does, before any instance is pushed, so the limit
 			// counts it.
 			if !push_application_frame(k, v.span, template.symbol, bindings[:], report) {
 				return nil, scope, false
 			}
-			k.scope = scope
-			// A copy, so `[N]int` names this application's `N` and not a cached earlier one.
-			wanted = resolve_type_syntax(k, clone_expr(k.c, parameter.type_syntax))
+			wanted = parameter_type_in(k, applied, index, scope, report)
 			k.scope = saved_scope
 			pop(&k.c.instantiation_stack)
-			// At the limit `wanted` is invalid, and the argument must not then be read as a type.
-			if wanted == INVALID_TYPE && k.c.instantiation_limit_hit {
+			// Reported there, or by the earlier argument it names; this one has no
+			// type to be read by.
+			if wanted == INVALID_TYPE {
 				return nil, scope, false
 			}
 		}
@@ -2617,11 +2619,17 @@ generic_arguments_positional :: proc(k: ^Checker, args: []Argument, code: string
 	return true
 }
 
-// Whether a record's or interface's parameter is written `$T: type`, which needs
-// no resolving.
-parameter_takes_type :: proc(parameter: Generic_Param_Decl) -> bool {
-	_, is_type := parameter.type_syntax.(^Type_Type)
-	return is_type || parameter.type_syntax == nil
+// What a parameter is bound by where its declaration alone says: `type` for one
+// written `$T: type`, or the kind an alias's body settled. INVALID_TYPE where its
+// type must be resolved.
+written_parameter_kind :: proc(parameter: Generic_Param_Decl) -> Type_Id {
+	if parameter.dependent_on != nil {
+		return INVALID_TYPE
+	}
+	if _, is_type := parameter.type_syntax.(^Type_Type); is_type || parameter.type_syntax == nil {
+		return parameter.fixed_type != INVALID_TYPE ? parameter.fixed_type : TYPE_TYPE
+	}
+	return INVALID_TYPE
 }
 
 // Whether an application's arguments are positional and as many as the template
@@ -2652,10 +2660,7 @@ instantiate_record_types :: proc(k: ^Checker, symbol: Symbol_Id, args: []Type_Id
 	}
 	bindings := make([dynamic]Generic_Binding, 0, len(args), context.temp_allocator)
 	for parameter, index in template.params {
-		name := Name{text = identifier_text(k.c, parameter.name), span = span, id = parameter.name}
-		if !bind_pattern_name(k, name, Generic_Arg{is_type = true, type = args[index]}, nil, &bindings) {
-			return INVALID_TYPE
-		}
+		append(&bindings, Generic_Binding{name = parameter.name, span = span, arg = Generic_Arg{is_type = true, type = args[index]}})
 	}
 	instance, made := instantiate_generic(k, template, bindings[:], nil, span, report = true)
 	if !made {
@@ -2682,7 +2687,7 @@ bind_record_argument :: proc(
 		return false
 	}
 	bound: Generic_Arg
-	if wanted == TYPE_TYPE || wanted == INVALID_TYPE {
+	if wanted == TYPE_TYPE {
 		denoted, checked := resolve_type_expression(k, arg.value)
 		if !checked {
 			return false
@@ -2738,7 +2743,6 @@ bind_record_argument :: proc(
 }
 
 // A constant generic argument converted to its parameter's type, or why not.
-@(private = "file")
 convert_generic_value :: proc(k: ^Checker, value: Const_Value, value_type, wanted: Type_Id) -> (Const_Value, string) {
 	converted, fits := convert_constant_argument(k.c, value, value_type, wanted)
 	if fits {

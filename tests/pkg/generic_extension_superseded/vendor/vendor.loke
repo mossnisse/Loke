@@ -1,0 +1,3 @@
+@(public) package vendor;
+
+Holder :: struct($A: type) { a: A }

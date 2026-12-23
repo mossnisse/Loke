@@ -1,0 +1,28 @@
+package main;
+
+// A type argument is read where the call is, so the local `Foo` is not the type
+// the template's own scope calls `Foo`.
+Foo :: struct { x: [4]int }
+size :: proc($T: type) -> int where size_of(T) <= 8 { return size_of(T); }
+
+// A constant parameter whose type is rejected says why once: `3` is not then
+// asked to be a type.
+Small :: struct($T: type) where size_of(T) <= 8 { v: T }
+Sized :: struct($T: type, $V: Small(T)) { x: T }
+
+// Neither receiver has a pattern, so `self, u: $U` and `self: Plain, u: $V` are
+// equally specialized.
+Plain :: struct { v: int }
+impl Plain {
+	first :: proc(self, u: $U) -> int { return 1; }
+	second :: proc(self: Plain, u: $V) -> int { return 2; }
+	either :: proc{first, second}
+}
+
+main :: proc() {
+	Foo := 5;
+	size(Foo);
+	h: Sized(string, 3) = {"a"};
+	p: Plain = {1};
+	p.either(1);
+}

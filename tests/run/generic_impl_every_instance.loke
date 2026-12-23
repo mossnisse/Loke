@@ -1,0 +1,37 @@
+package main; import "core:fmt";
+
+// design.md "Generic types": a block applies to every instance its subject
+// matches, not only the first. Each pattern here nests its `$` names in syntax
+// that keeps the type it denoted.
+Vec :: struct($T: type, $N: int) { x: T }
+Holder :: struct($A: type) { a: A }
+impl Holder([$N]$U) { count :: proc(self) -> int { return N; } }
+impl Holder(Option($V)) { size :: proc(self) -> int { return size_of(V); } }
+impl Holder([]Vec($T, 2)) { size :: proc(self) -> int { return size_of(T); } }
+impl Holder((a: $V, b: $E)) { size :: proc(self) -> int { return size_of(V); } }
+impl Holder(proc(a: $V) -> $E) { size :: proc(self) -> int { return size_of(V); } }
+
+wide :: proc(a: int) -> int { return a; }
+narrow :: proc(a: u8) -> int { return int(a); }
+
+// A pattern's part may name what another argument binds, on either side.
+Pair :: struct($A, $B: type) { a: A, b: B }
+impl Pair($T, Vec(T, $N)) { after :: proc(self) -> int { return N; } }
+impl Pair(Vec(T, $N), $T) { before :: proc(self) -> int { return N; } }
+
+main :: proc() {
+	a: Holder([2]int) = {{}}; b: Holder([3]u8) = {{}};
+	fmt.println(a.count(), b.count());
+	c: Holder(Option(int)) = {.none}; d: Holder(Option(u8)) = {.none};
+	fmt.println(c.size(), d.size());
+	e: Holder([]Vec(int, 2)) = {{}}; f: Holder([]Vec(u8, 2)) = {{}};
+	fmt.println(e.size(), f.size());
+	g: Holder((a: int, b: int)) = {{1, 2}}; h: Holder((a: u8, b: u8)) = {{1, 2}};
+	fmt.println(g.size(), h.size());
+	i: Holder(proc(a: int) -> int) = {wide}; j: Holder(proc(a: u8) -> int) = {narrow};
+	fmt.println(i.size(), j.size());
+
+	k: Pair(int, Vec(int, 5)) = {1, {2}}; l: Pair(u8, Vec(u8, 6)) = {1, {2}};
+	m: Pair(Vec(int, 7), int) = {{2}, 1}; n: Pair(Vec(u8, 8), u8) = {{2}, 1};
+	fmt.println(k.after(), l.after(), m.before(), n.before());
+}

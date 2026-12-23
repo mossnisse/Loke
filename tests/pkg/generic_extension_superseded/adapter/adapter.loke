@@ -1,0 +1,9 @@
+package adapter;
+
+import "../vendor";
+
+// `Ints` is `[]int`, so its block is the more specialized and replaces the
+// other's `rank` on `Holder([]int)`, under the package's name for it too.
+Ints :: []int;
+impl vendor.Holder([]$T) { @(public) rank :: proc(self) -> int { return 1; } }
+impl vendor.Holder(Ints) { @(public) rank :: proc(self) -> int { return 2; } }

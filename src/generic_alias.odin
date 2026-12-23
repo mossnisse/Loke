@@ -23,83 +23,88 @@ alias_parameters :: proc(k: ^Checker, body: Expr) -> []Generic_Param_Decl {
 	return params[:]
 }
 
-// One place a `$` name of an alias's body is bound: by a type, or by a
-// constant of `value_type`, or by a constant whose type `dependent_on`'s earlier
-// arguments decide.
+// One place a `$` name of an alias's body is bound.
 @(private = "file")
 Alias_Binding_Use :: struct {
-	name:            Identifier_Id,
-	span:            Span,
-	value_type:      Type_Id, // TYPE_TYPE for a type
+	name:           Identifier_Id,
+	span:           Span,
+	using position: Pattern_Position,
+}
+
+// One part of a pattern, and what it is bound by: `type`, or a constant's type.
+// `kind` is INVALID_TYPE where earlier arguments decide it, with `dependent_on` as in
+// `Generic_Param_Decl`, and where the parameter's type does not resolve, which was
+// reported.
+Pattern_Position :: struct {
+	part:            Expr,
+	kind:            Type_Id,
 	dependent_on:    ^Expr_Call,
 	dependent_index: int,
 }
 
-// The positions `match_type_pattern` binds a `$` name in, and what each binds
-// it by, at any depth. Callees resolve in `k.scope`, the alias's own.
-@(private = "file")
-alias_binding_uses :: proc(k: ^Checker, e: Expr, out: ^[dynamic]Alias_Binding_Use) {
-	if e == nil {
-		return
-	}
-	value_use :: proc(k: ^Checker, e: Expr, value_type: Type_Id, out: ^[dynamic]Alias_Binding_Use) {
-		if poly, is_poly := e.(^Type_Poly); is_poly {
-			append(out, Alias_Binding_Use{name = name_identifier(k.c, poly.name), span = poly.span, value_type = value_type})
+// The parts `match_type_pattern` matches one layer of a pattern by. Callees
+// resolve in `k.scope`. An argument past an application's parameters, which the
+// application reports, counts as a type.
+pattern_positions :: proc(k: ^Checker, pattern: Expr) -> []Pattern_Position {
+	out := make([dynamic]Pattern_Position, context.temp_allocator)
+	call: ^Expr_Call
+	#partial switch v in pattern {
+	case ^Type_Array:
+		append(&out, Pattern_Position{part = v.length, kind = TYPE_INT}, Pattern_Position{part = v.elem, kind = TYPE_TYPE})
+		return out[:]
+	case ^Type_Dyn:
+		call, _ = v.interface_expr.(^Expr_Call)
+	case ^Expr_Call:
+		call = v
+		if predeclared_callee(k, v.callee, "Simd") && len(v.args) == 2 {
+			append(&out, Pattern_Position{part = v.args[0].value, kind = TYPE_TYPE}, Pattern_Position{part = v.args[1].value, kind = TYPE_INT})
+			return out[:]
 		}
 	}
-	// Each argument against the parameter it binds, for a generic type and for a
-	// `dyn` interface alike.
-	application_uses :: proc(k: ^Checker, call: ^Expr_Call, out: ^[dynamic]Alias_Binding_Use) {
-		applied := applied_parameters(k, call.callee)
-		for arg, index in call.args {
-			at := applied.first + index
-			poly, is_poly := arg.value.(^Type_Poly)
-			if at < len(applied.params) && is_poly {
-				kind, dependent := generic_parameter_kind(k, applied, at)
-				if dependent {
-					append(out, Alias_Binding_Use {
-						name = name_identifier(k.c, poly.name), span = poly.span,
-						dependent_on = call, dependent_index = at,
-					})
-					continue
-				}
-				if kind != TYPE_TYPE {
-					value_use(k, poly, kind, out)
-					continue
-				}
+	if call == nil {
+		for part in type_pattern_parts(pattern) {
+			append(&out, Pattern_Position{part = part, kind = TYPE_TYPE})
+		}
+		return out[:]
+	}
+	applied := applied_parameters(k, call.callee)
+	for arg, index in call.args {
+		position := Pattern_Position{part = arg.value, kind = TYPE_TYPE}
+		if at := applied.first + index; at < len(applied.params) {
+			dependent: bool
+			if position.kind, dependent = generic_parameter_kind(k, applied, at); dependent {
+				position.dependent_on, position.dependent_index = call, at
 			}
-			alias_binding_uses(k, arg.value, out)
+		}
+		append(&out, position)
+	}
+	return out[:]
+}
+
+// The positions a `$` name is bound in, at any depth. Callees resolve in
+// `k.scope`, the alias's own.
+@(private = "file")
+alias_binding_uses :: proc(k: ^Checker, e: Expr, out: ^[dynamic]Alias_Binding_Use) {
+	bind_use :: proc(k: ^Checker, position: Pattern_Position, out: ^[dynamic]Alias_Binding_Use) {
+		if poly, is_poly := position.part.(^Type_Poly); is_poly {
+			append(out, Alias_Binding_Use{name_identifier(k.c, poly.name), poly.span, position})
+		} else if position.kind == TYPE_TYPE {
+			alias_binding_uses(k, position.part, out)
 		}
 	}
 	#partial switch v in e {
 	case ^Type_Poly:
-		append(out, Alias_Binding_Use{name = name_identifier(k.c, v.name), span = v.span, value_type = TYPE_TYPE})
-	case ^Type_Dyn:
-		// `dyn Named($T)` binds its arguments as `dyn` does, for any interface.
-		if call, is_call := v.interface_expr.(^Expr_Call); is_call {
-			application_uses(k, call, out)
-		} else {
-			alias_binding_uses(k, v.interface_expr, out)
-		}
-	case ^Type_Array:
-		value_use(k, v.length, TYPE_INT, out)
-		alias_binding_uses(k, v.elem, out)
+		bind_use(k, {part = e, kind = TYPE_TYPE}, out)
+		return
 	case ^Expr_Call:
-		if predeclared_callee(k, v.callee, "Simd") && len(v.args) == 2 {
-			alias_binding_uses(k, v.args[0].value, out)
-			value_use(k, v.args[1].value, TYPE_INT, out)
-			return
-		}
 		// A call that computes a type cannot be read backwards from the type it
 		// computes. A callee naming nothing is left for its application to report.
 		if _, is_ident := v.callee.(^Expr_Ident); !alias_constructor_callee(k, v.callee) && (!is_ident || named_callee_symbol(k, v.callee) != INVALID_SYMBOL) {
 			return
 		}
-		application_uses(k, v, out)
-	case:
-		for part in type_pattern_parts(e) {
-			alias_binding_uses(k, part, out)
-		}
+	}
+	for position in pattern_positions(k, e) {
+		bind_use(k, position, out)
 	}
 }
 
@@ -131,14 +136,15 @@ applied_parameters :: proc(k: ^Checker, callee: Expr) -> Applied_Parameters {
 	if template == nil {
 		return {}
 	}
-	#partial switch template.kind {
-	case .Record:
-		return {params = template.params, scope = template.scope}
-	case .Alias:
+	if template.kind == .Alias {
 		template_rejected(k, template)
-		return {params = template.params, scope = template.scope, alias = template}
 	}
-	return {}
+	return template_parameters(template)
+}
+
+// A template's own; none for a procedure's, which are not applied.
+template_parameters :: proc(template: ^Generic_Template) -> Applied_Parameters {
+	return {params = template.params, scope = template.scope, alias = template.kind == .Alias ? template : nil}
 }
 
 // What parameter `at` is bound by: `type`, or the constant's type. `dependent`
@@ -147,11 +153,11 @@ applied_parameters :: proc(k: ^Checker, callee: Expr) -> Applied_Parameters {
 // resolve.
 generic_parameter_kind :: proc(k: ^Checker, applied: Applied_Parameters, at: int) -> (kind: Type_Id, dependent: bool) {
 	parameter := applied.params[at]
-	if applied.alias != nil {
-		return parameter.fixed_type, parameter.dependent_on != nil
+	if kind = written_parameter_kind(parameter); kind != INVALID_TYPE {
+		return kind, false
 	}
-	if parameter_takes_type(parameter) {
-		return TYPE_TYPE, false
+	if parameter.dependent_on != nil {
+		return INVALID_TYPE, true
 	}
 	marks := make([]bool, at, context.temp_allocator)
 	mark_named_parameters(k, applied.params[:at], parameter.type_syntax, marks)
@@ -207,16 +213,16 @@ applied_parameter_type :: proc(k: ^Checker, args: []Argument, applied: Applied_P
 }
 
 // The type of applied parameter `at`, with those before it bound in `inner`.
-@(private = "file")
 parameter_type_in :: proc(k: ^Checker, applied: Applied_Parameters, at: int, inner: ^Scope, report: bool) -> Type_Id {
 	parameter := applied.params[at]
-	if applied.alias != nil {
-		if parameter.dependent_on != nil {
-			return alias_dependent_type(k, applied.alias, parameter, inner, report)
-		}
-		return parameter.fixed_type
+	if kind := written_parameter_kind(parameter); kind != INVALID_TYPE {
+		return kind
+	}
+	if parameter.dependent_on != nil {
+		return alias_dependent_type(k, applied.alias, parameter, inner, report)
 	}
 	k.scope = inner
+	// A copy, so `[N]int` names this application's `N` and not a cached earlier one.
 	return resolve_type_syntax(k, clone_expr(k.c, parameter.type_syntax))
 }
 
@@ -357,21 +363,21 @@ settle_alias_parameter_kinds :: proc(k: ^Checker, template: ^Generic_Template, u
 				dependent = dependent == nil ? &use : dependent
 				continue
 			}
-			if use.value_type == INVALID_TYPE {
+			if use.kind == INVALID_TYPE {
 				failed = true
 				break
 			}
-			if dependent != nil && use.value_type == TYPE_TYPE {
+			if dependent != nil && use.kind == TYPE_TYPE {
 				report_alias_binding_conflict(k, use.span, parameter.name, TYPE_TYPE, DEPENDENT_BINDING)
 				failed = true
 				break
 			}
-			if kind != INVALID_TYPE && kind != use.value_type {
-				report_alias_binding_conflict(k, use.span, parameter.name, use.value_type, kind)
+			if kind != INVALID_TYPE && kind != use.kind {
+				report_alias_binding_conflict(k, use.span, parameter.name, use.kind, kind)
 				failed = true
 				break
 			}
-			kind = use.value_type
+			kind = use.kind
 		}
 		parameter.fixed_type = kind == INVALID_TYPE ? TYPE_TYPE : kind
 		// A written type is the answer wherever one use gives it; the use whose
@@ -448,7 +454,7 @@ alias_refers_to :: proc(k: ^Checker, body: Expr, scope: ^Scope, target: Symbol_I
 // with `$E` bound to `int`, and has no identity of its own. The body resolves
 // where the alias is declared; the arguments, where they are written.
 resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool) -> Type_Id {
-	bindings, scope, bound := bind_alias_application(k, v, template, report)
+	bindings, scope, bound := bind_application(k, v, template, report)
 	if !bound {
 		return INVALID_TYPE
 	}
@@ -487,52 +493,6 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 @(private = "file")
 alias_body_scope :: proc(k: ^Checker, template: ^Generic_Template, bindings: []Generic_Binding, scope: ^Scope) -> ^Scope {
 	return scope != nil ? scope : new_bound_instance_scope(k, template, bindings)
-}
-
-// The arguments of an alias's application, bound to its parameters: the key
-// of its expansion. `scope` is nil unless a parameter's type had to be read
-// in one.
-@(private = "file")
-bind_alias_application :: proc(
-	k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool,
-) -> (bound: []Generic_Binding, scope: ^Scope, ok: bool) {
-	if template_rejected(k, template) || !generic_application_fits(k, v.args, v.span, template, report) {
-		return
-	}
-	// Most applications find their expansion, so a scope waits for a cache miss
-	// unless a dependent parameter's type must be read in one.
-	for parameter in template.params {
-		if parameter.dependent_on != nil {
-			scope = new_instance_scope(k, template)
-			break
-		}
-	}
-	bindings := make([dynamic]Generic_Binding, 0, len(template.params), context.temp_allocator)
-	ok = true
-	for parameter, index in template.params {
-		wanted := parameter.fixed_type
-		if parameter.dependent_on != nil {
-			// The arguments it depends on are earlier ones, reported if they failed.
-			if !ok {
-				continue
-			}
-			// Resolving its type can apply this alias again, as through a record's
-			// `$V: Alias(T, 0)`, so the limit counts it as it counts an expansion.
-			if !push_application_frame(k, v.span, template.symbol, bindings[:], report) {
-				return nil, scope, false
-			}
-			wanted = alias_dependent_type(k, template, parameter, scope, report)
-			pop(&k.c.instantiation_stack)
-			if wanted == INVALID_TYPE {
-				ok = false
-				continue
-			}
-		}
-		if !bind_record_argument(k, parameter, v.args[index], wanted, scope, &bindings, report) {
-			ok = false
-		}
-	}
-	return bindings[:], scope, ok
 }
 
 // One alias application on the way from a written application to the record
@@ -630,13 +590,13 @@ existing_expansion_instance :: proc(k: ^Checker, head: Alias_Expansion_Head) -> 
 	entered := len(k.c.instantiation_stack)
 	defer resize(&k.c.instantiation_stack, entered)
 	#reverse for step in steps {
-		bindings, scope, bound := bind_alias_application(k, step.call, step.alias, false)
+		bindings, scope, bound := bind_application(k, step.call, step.alias, false)
 		if !bound || !push_application_frame(k, step.call.span, step.alias.symbol, bindings, false) {
 			return nil
 		}
 		enter_instance(k, step.alias, alias_body_scope(k, step.alias, bindings, scope))
 	}
-	bindings, _, bound := bind_record_application(k, head.application, head.record, false)
+	bindings, _, bound := bind_application(k, head.application, head.record, false)
 	if !bound {
 		return nil
 	}

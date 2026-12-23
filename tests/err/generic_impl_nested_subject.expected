@@ -1,0 +1,23 @@
+L0306
+@9:17
+unknown type `Nope`
+L0432
+@10:21
+`"x"` is not representable
+L0431
+@11:15
+`Vec` takes 2 generic arguments, found 1
+L0306
+@12:13
+unknown type `Missing`
+L0315
+@13:14
+unknown name `M`
+L0463
+@14:14
+`dyn Named` takes 1 argument beyond its erased subject, found 2
+L0463
+@15:18
+`dyn` needs an interface
+L0432
+@16:14

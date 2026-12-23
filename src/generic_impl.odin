@@ -115,9 +115,11 @@ check_generic_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) {
 	if !written {
 		return
 	}
+	names := new_scope(k.c, k.scope, .Local)
 	for arg in call.args {
 		for name in pattern_names(arg.value) {
 			reject_reserved_name(k, name_identifier(k.c, name), name.span)
+			declare_stand_in(k, names, name.text, name.span)
 		}
 	}
 	// A generic type, or a parametric alias that stands for one. An alias's
@@ -133,27 +135,80 @@ check_generic_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) {
 	if template_rejected(k, applies) || !generic_application_fits(k, call.args, expr_span(item.type), applies, true) {
 		return
 	}
-	applied := applied_parameters(k, call.callee)
-	for arg, index in call.args {
-		if type_syntax_has_poly(arg.value) {
+	check_subject_parts(k, call, names, nested = false)
+}
+
+// Each part of a pattern in a block's subject, against what it is bound by. `names`
+// stands in for the subject's `$` names: a part `nested` in an argument may name one
+// another part binds, as in `Pair($T, Vec(T, $N))`, and what it means waits for an
+// instance.
+@(private = "file")
+check_subject_parts :: proc(k: ^Checker, pattern: Expr, names: ^Scope, nested := true) {
+	for position in pattern_positions(k, pattern) {
+		// The template said why, as this parameter's type names no other.
+		if position.kind == INVALID_TYPE && position.dependent_on == nil {
 			continue
 		}
-		// A type an earlier argument decides has no one answer here; only constness
-		// is known, as for `$V` in `struct($T: type, $V: T)`.
-		wanted, dependent := generic_parameter_kind(k, applied, index)
-		switch {
-		case wanted == TYPE_TYPE:
-			resolve_type_reporting(k, arg.value)
-		case dependent:
-			if check_single_expr(k, arg.value) != INVALID_TYPE {
-				require_const(k, arg.value, "a generic argument", "L0432")
-			}
-		case wanted == INVALID_TYPE:
-			// The template said why, as this parameter's type names no other.
-		case check_single_expr(k, arg.value, wanted) != INVALID_TYPE:
-			require_const(k, arg.value, "a generic argument", "L0432")
+		check_subject_argument(k, position.part, position.kind, names, nested)
+	}
+}
+
+// One part of a subject: a type for `TYPE_TYPE`, or a constant of type `wanted`,
+// which is INVALID_TYPE where an earlier argument decides it: only constness is
+// then known, as for `$V` in `struct($T: type, $V: T)`.
+@(private = "file")
+check_subject_argument :: proc(k: ^Checker, e: Expr, wanted: Type_Id, names: ^Scope, nested := true) {
+	is_type := wanted == TYPE_TYPE
+	if type_syntax_has_poly(e) {
+		if is_type {
+			check_subject_pattern(k, e, names)
+		}
+		return
+	}
+	if nested {
+		if _, reached := check_against_stand_ins(k, names, e, is_type); reached {
+			return
 		}
 	}
+	if is_type {
+		resolve_type_reporting(k, e)
+		return
+	}
+	if check_single_expr(k, e, wanted) == INVALID_TYPE {
+		return
+	}
+	value, evaluated := require_const(k, e, "a generic argument", "L0432")
+	if !evaluated || wanted == INVALID_TYPE {
+		return
+	}
+	if _, problem := convert_generic_value(k, value, expr_base(e).type, wanted); problem != "" {
+		errorf(k.c, expr_span(e), "L0432", "%s", problem)
+	}
+}
+
+// The concrete parts of a pattern. One that names nothing would match no instance.
+@(private = "file")
+check_subject_pattern :: proc(k: ^Checker, pattern: Expr, names: ^Scope) {
+	#partial switch v in pattern {
+	case ^Type_Dyn:
+		if call, is_call := v.interface_expr.(^Expr_Call); is_call {
+			if info := dyn_interface(k, v, call.callee); info == nil || !dyn_arguments_fit(k, v, info, len(call.args)) {
+				return
+			}
+		}
+	case ^Expr_Call:
+		if !predeclared_callee(k, v.callee, "Simd", "Box", "Range") {
+			applies := generic_template_of_callee(k, v.callee, TYPE_GENERICS)
+			if applies == nil {
+				report_unresolved_type(k, pattern)
+				return
+			}
+			if template_rejected(k, applies) || !generic_application_fits(k, v.args, v.span, applies, true) {
+				return
+			}
+		}
+	}
+	check_subject_parts(k, pattern, names)
 }
 
 // A public procedure on a generic extension gets its package name as an empty
@@ -420,12 +475,15 @@ declare_generic_impl_block :: proc(k: ^Checker, instance: ^Instance, block: ^Gen
 @(private = "file")
 written_arguments_match :: proc(k: ^Checker, block: ^Generic_Impl, instance: ^Instance, scope: ^Scope) -> bool {
 	bindings := make([dynamic]Generic_Binding, 0, len(block.args), context.temp_allocator)
+	// Every name first, since an argument's pattern may name one a later argument
+	// binds.
 	for written, index in block.args {
-		bound := instance.bindings[index].arg
-		has_poly := type_syntax_has_poly(written)
-		if has_poly && !match_generic_arg(k, written, bound, scope, &bindings) {
+		if !match_generic_arg(k, written, instance.bindings[index].arg, scope, &bindings) {
 			return false
 		}
+	}
+	for written, index in block.args {
+		bound := instance.bindings[index].arg
 		// A bare `$T` asks for nothing the matcher has not bound.
 		if _, bare := written.(^Type_Poly); bare {
 			continue
@@ -435,20 +493,23 @@ written_arguments_match :: proc(k: ^Checker, block: ^Generic_Impl, instance: ^In
 		// nor `Pair(int, $T)` take `Pair(bool, int)`.
 		if bound.is_type {
 			probe := begin_probe(k.c)
-			resolved := resolve_type_syntax(k, written)
+			// A copy: type syntax keeps what it denoted, which the block's next
+			// instance would then be compared with.
+			resolved := resolve_type_syntax(k, clone_expr(k.c, written))
 			end_probe(k.c, probe)
 			if resolved != bound.type {
 				return false
 			}
 			continue
 		}
-		if has_poly {
+		if type_syntax_has_poly(written) {
 			continue
 		}
 		folded, evaluated := Const_Value{}, false
 		probe := begin_probe(k.c)
-		if check_single_expr(k, written, bound.value_type) != INVALID_TYPE {
-			folded, evaluated = require_const(k, written, "a generic argument", "L0432")
+		constant := clone_expr(k.c, written)
+		if check_single_expr(k, constant, bound.value_type) != INVALID_TYPE {
+			folded, evaluated = require_const(k, constant, "a generic argument", "L0432")
 			if evaluated {
 				folded, evaluated = convert_const(k.c, folded, bound.value_type, false)
 			}
@@ -738,6 +799,7 @@ join_impl_candidates :: proc(
 	#reverse for index in superseded {
 		// Never checked or emitted for this instance.
 		symbol_of(k.c, stored[index].symbol).superseded = true
+		withdraw_instance_extension_name(k, stored[index], key.name)
 		ordered_remove(stored, index)
 	}
 	append(stored, candidate)
@@ -781,23 +843,42 @@ impl_block_member_name :: proc(k: ^Checker, block: ^Generic_Impl, name: Identifi
 	return nil
 }
 
-// The package-qualified name of a public procedure of an instantiated `extend`
-// block: each instance adds its own to the group `register_generic_extension_groups`
-// reserved for the name. A name the package uses for something else keeps its
-// meaning.
+// The group `register_generic_extension_groups` reserved for `name` in a block's
+// package. A name the package uses for something else keeps its meaning, so it
+// has none.
 @(private = "file")
-register_instance_extension_name :: proc(k: ^Checker, block: ^Generic_Impl, name: Identifier_Id, member: Symbol_Id) {
+extension_group_members :: proc(
+	k: ^Checker, block: ^Generic_Impl, name: Identifier_Id,
+) -> (group: ^Symbol, members: ^[dynamic]Symbol_Id) {
 	pkg := package_of(k.c, block.pkg)
 	if pkg == nil || pkg.scope == nil {
 		return
 	}
-	group := pkg.scope.names[name]
-	members, reserved := &k.c.extension_groups[group]
-	if !reserved {
+	id := pkg.scope.names[name]
+	return symbol_of(k.c, id), &k.c.extension_groups[id]
+}
+
+// The package-qualified name of a public procedure of an instantiated `extend`
+// block: each instance adds its own to the name's group.
+@(private = "file")
+register_instance_extension_name :: proc(k: ^Checker, block: ^Generic_Impl, name: Identifier_Id, member: Symbol_Id) {
+	if group, members := extension_group_members(k, block, name); members != nil {
+		append(members, member)
+		group.members = members[:]
+	}
+}
+
+// Takes a superseded candidate out of the group its name joined, if any.
+@(private = "file")
+withdraw_instance_extension_name :: proc(k: ^Checker, candidate: Impl_Candidate, name: Identifier_Id) {
+	group, members := extension_group_members(k, candidate.block, name)
+	if members == nil {
 		return
 	}
-	append(members, member)
-	symbol_of(k.c, group).members = members[:]
+	if index, found := slice.linear_search(members[:], candidate.symbol); found {
+		ordered_remove(members, index)
+		group.members = members[:]
+	}
 }
 
 // Positions the checker in the instantiated block that declares `sym`, as

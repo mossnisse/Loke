@@ -11,6 +11,18 @@ checklist.
 
 ### Breaking changes
 
+- A receiver written `self, u: $U` counts as the type it is when members are ranked, not as a `$U`
+  ([Operator lookup and overload
+  resolution](docs/design.md#operator-lookup-and-overload-resolution)). In a group of
+  `first :: proc(self, u: $U)` and `second :: proc(self: Plain, u: $V)`, `second` was chosen, though
+  neither is more specialized, and the call is `L0391`. A group of `proc(self, u: []$U)` and
+  `proc(self: Plain, u: $V)` was `L0391` for a slice, and chooses the first. Upgrade by calling the
+  member by its own name, or by removing one from the group.
+- A part of an `impl` subject's pattern that could match no instance is an error however deep it is
+  ([Generic types](docs/design.md#generic-types)). `impl Holder(Vec(Nope, $N))`,
+  `impl Holder([]Vec($T))` with too few arguments, and `impl Vec($T, "x")` for an `int` parameter
+  were accepted, and the block was on no type. Each is reported as the application itself would be,
+  `L0306`, `L0431`, or `L0432`. Upgrade by correcting the subject, or by removing the block.
 - Compile-time evaluation rejects a borrow of a constant whose type has a `hook(drop)` or
   `hook(copy)`, as it does any other use of one
   ([Compile-time procedure evaluation](docs/design.md#compile-time-procedure-evaluation)). With
@@ -509,6 +521,28 @@ checklist.
 
 ### Fixed
 
+- An `impl` block applies to every instance its subject matches
+  ([Generic types](docs/design.md#generic-types)). With `impl Holder(Option($V)) { ... }`, only the
+  first `Holder(Option(T))` a program named got the members, and the next was `L0363`. So it was for
+  a nested application, `[$N]$U`, an anonymous record, and a procedure type. An argument may also
+  name what a later one binds, as in `impl Pair(Vec(T, $N), $T)`.
+- An extension procedure that a more specialized block replaces is no longer called by the package's
+  name for it ([Methods and implementation
+  blocks](docs/design.md#methods-and-implementation-blocks)). With `Ints :: []int`, extensions on
+  `Holder([]$T)` and `Holder(Ints)` made `adapter.rank(h)` an `L0408` in the first block.
+- A pattern written through a parametric alias binds through the conversions its expansion does
+  ([Specialization](docs/design.md#specialization)). With `View :: []$T`, a parameter `View($T)`
+  refused a `[3]int`; with `Ref :: ^$T`, `Ref($T)` refused a `Box(int)`; and with `Same :: $T`,
+  `proc(a, b: Same($T))` refused `(x, 0)`.
+- An `impl` subject through an alias may write a constant whose type an earlier argument decides
+  ([Parametric aliases](docs/design.md#parametric-aliases)). With `Value :: struct($T: type, $V: T)`
+  and `Al :: Value($T, $V)`, `impl Al($T, 3)` was `L0350`, a compiler defect.
+- A pack of `..[]$T` takes a fixed or dynamic array first, as it did after a slice
+  ([Specialization](docs/design.md#specialization)).
+- A `$T: type` argument that is not a type says so. Where a local variable had the name of a type
+  the generic procedure could see, the procedure's bound was reported to fail for that type.
+- A constant argument of a generic type whose parameter's own type is rejected is no longer also
+  reported as `L0432`, "needs a type argument".
 - Compile-time evaluation keeps a value apart from the variable it was read from
   ([Evaluation order](docs/design.md#evaluation-order)). After `x, y := s if c else t;`, a write of
   `x[0]` changed `s` too, as it did for `or_else`, `or_return`, and a conversion. An operand

@@ -10,9 +10,16 @@ R :: struct($T: type, $V: T) { x: T }
 impl R(int, 0) { first :: proc(self) -> int { return self.x; } }
 impl R(string, "s") { first :: proc(self) -> string { return self.x; } }
 
+// Through an alias, whose own parameter the first argument decides as well.
+Via :: R($T, $V);
+impl Via($T, 3) { third :: proc(self) -> int { return size_of(T); } }
+
 main :: proc() {
 	a := R(int, 0){1};
 	b := R(string, "s"){"two"};
 	fmt.println(a.first());
 	fmt.println(b.first());
+	c := R(int, 3){1};
+	d := R(u8, 3){1};
+	fmt.println(c.third(), d.third());
 }

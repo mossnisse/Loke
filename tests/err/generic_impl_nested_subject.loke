@@ -1,0 +1,18 @@
+package main;
+
+// A part of an `impl` subject's pattern that could match no instance is reported
+// at the block, however deep it is, as an argument without a `$` is.
+Vec :: struct($T: type, $N: int) { x: T }
+Holder :: struct($A: type) { a: A }
+Named :: interface($Self: type, $T: type) { slot get: proc(self: ^) -> T; }
+
+impl Holder(Vec(Nope, $N)) { a :: proc(self) -> int { return 1; } }
+impl Holder(Vec($T, "x")) { b :: proc(self) -> int { return 1; } }
+impl Holder([]Vec($T)) { c :: proc(self) -> int { return 1; } }
+impl Holder(Missing($T)) { d :: proc(self) -> int { return 1; } }
+impl Holder([M]$T) { e :: proc(self) -> int { return 1; } }
+impl Holder(^dyn Named($T, int)) { f :: proc(self) -> int { return 1; } }
+impl Holder(^dyn Vec($T, 1)) { g :: proc(self) -> int { return 1; } }
+impl Vec($T, "x") { h :: proc(self) -> int { return 1; } }
+
+main :: proc() {}

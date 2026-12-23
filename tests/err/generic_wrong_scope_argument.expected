@@ -1,0 +1,9 @@
+L0434
+@11:31
+`Small(string)` does not satisfy the bound
+L0392
+@24:2
+a `$` parameter of type `type` needs a type argument
+L0391
+@27:2
+method `either` is ambiguous here

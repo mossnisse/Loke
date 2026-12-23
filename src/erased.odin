@@ -713,25 +713,14 @@ resolve_dyn_type :: proc(k: ^Checker, v: ^Type_Dyn) -> Type_Id {
 		return callable_dyn_type(k, info, resolved, v)
 	}
 	callee, args := application_parts(v.interface_expr)
-	info := interface_info_for(k, named_callee_symbol(k, callee))
+	info := dyn_interface(k, v, callee)
 	if info == nil {
-		errorf(k.c, expr_span(v.interface_expr), "L0463", "`dyn` needs an interface")
 		return INVALID_TYPE
 	}
 	if !dyn_compatible(k, info) {
 		return dyn_type(k, info, nil, v.span, v.mutable)
 	}
-	if len(args) != len(info.params) - 1 {
-		errorf(
-			k.c,
-			v.span,
-			"L0463",
-			"`dyn %s` takes %d argument%s beyond its erased subject, found %d",
-			identifier_text(k.c, symbol_of(k.c, info.symbol).name),
-			len(info.params) - 1,
-			len(info.params) - 1 == 1 ? "" : "s",
-			len(args),
-		)
+	if !dyn_arguments_fit(k, v, info, len(args)) {
 		return INVALID_TYPE
 	}
 	bound, ok := interface_arguments_for(k, args, info, dyn_view = true, report = true)
@@ -742,6 +731,29 @@ resolve_dyn_type :: proc(k: ^Checker, v: ^Type_Dyn) -> Type_Id {
 		return callable_dyn_type(k, info, bound[0].type, v)
 	}
 	return dyn_type(k, info, bound, v.span, v.mutable)
+}
+
+// The interface `dyn` type syntax names by `callee`, or nil, reported.
+dyn_interface :: proc(k: ^Checker, v: ^Type_Dyn, callee: Expr) -> ^Interface_Info {
+	info := interface_info_for(k, named_callee_symbol(k, callee))
+	if info == nil {
+		errorf(k.c, expr_span(v.interface_expr), "L0463", "`dyn` needs an interface")
+	}
+	return info
+}
+
+// Whether `dyn` type syntax writes an argument for each of its interface's
+// parameters but the erased subject; reported.
+dyn_arguments_fit :: proc(k: ^Checker, v: ^Type_Dyn, info: ^Interface_Info, count: int) -> bool {
+	wanted := len(info.params) - 1
+	if count == wanted {
+		return true
+	}
+	errorf(
+		k.c, v.span, "L0463", "`dyn %s` takes %d argument%s beyond its erased subject, found %d",
+		identifier_text(k.c, symbol_of(k.c, info.symbol).name), wanted, wanted == 1 ? "" : "s", count,
+	)
+	return false
 }
 
 // design.md "Borrowed callable views": the view of one signature, which a
