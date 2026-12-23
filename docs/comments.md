@@ -5046,12 +5046,37 @@ boundaries and API shapes follow a few common choices:
 - **JSON recognition is not `strconv`'s.** `strconv` accepts whitespace, a
   leading `+`, prefixes, and underscores, none of which JSON allows, so the
   scanner checks the spelling and `strconv` only converts it.
-- **Spelling a float has a fallible form.** Printed float text goes through
-  the C library's "C" numeric locale, whose creation can fail. Printing has no
-  way to report that and panics; a JSON writer must report it, so
-  `fmt.try_spell_f64` exposes the failure while the algorithm stays in `fmt`.
-  A bounded output buffer would not make the panic recoverable. Reading a float
-  has no such failure, as the next entry says.
+- **Floats are printed in Loke.** The runtime tried `snprintf` precisions until
+  `strtod` read the value back, in the C library's "C" numeric locale, whose
+  creation can fail. So printing a float could panic, `fmt.try_spell_f64` had a
+  `Backend_Error` for writers that must report every failure, JSON's error codes
+  carried it, and no constant could hold a float's text. Raffaello Giulietti's
+  Schubfach needs one multiplication by a power of five for the value and one for
+  each end of the interval that reads back, and removes all of that; Ryu gives
+  the same text by dividing out digits, with more cases. `fmt.fixed` moved too,
+  over a big integer, since it needed the same locale. The text did not change:
+  on 2026-12-23 both printed the same for every `f16`, for each power of two and
+  of ten with its neighbours, and for 27 million random `f64`, `f32`, and `fixed`
+  values. Nothing of a float is spelled in C any more. Integers, runes, and
+  quoting still are: they cannot fail, and one C copy serves every integer type.
+- **The powers of five are computed from 105 words.** Parsing had a table of 1302
+  words, which printing could have shared: it needs five to the -292 up to the
+  324, 16 entries more than the table had, and rounds up where the table rounds
+  down, which adding one corrects. But almost every program imports `core:fmt`,
+  and would have parsed the table: 3.4 ms in the front end of a program that took
+  17.4. Every 27th power to 192 bits and the powers up to 5^26 give the same 128
+  bits for one more multiplication by each of three words. That costs parsing
+  about 6 ns a number, 25 ns against 20 for a few digits and 56 against 51 for 17
+  (`-opt=speed`; 139 against 101 and 306 against 254 without optimization).
+- **`core:strconv/decimal` is a package of its own.** `core:strconv` imports
+  `core:math`, which imports `core:fmt`, so `core:fmt` cannot import
+  `core:strconv`. Declaring the shared parts in `core:fmt` would put a big integer
+  and powers of five in its public interface, and a program whose only printing is
+  a formatted panic would load all of `core:fmt`. Loading the package and checking
+  its bodies costs a program that imports `core:fmt` about 7 ms in the front end,
+  and a program that prints floats another 70 ms, or 120 with `fixed`, in clang at
+  `-opt=speed`, which optimizes Loke code where it linked the C library's. Its
+  executable is 50 KB smaller.
 - **`strconv.parse_f64` is written in Loke.** It rounded through the C
   library's `strtod`. That made it foreign code, which
   [compile-time evaluation](design.md#compile-time-procedure-evaluation) keeps
@@ -5060,21 +5085,19 @@ boundaries and API shapes follow a few common choices:
   no text causes, and `core:encoding/json` two access codes for them; and the
   UCRT reads only 768 significant digits, so the text was respelled into a
   fixed buffer first. The parser is now the Eisel-Lemire algorithm: up to 19
-  significant digits are one multiplication by a tabulated power of five,
+  significant digits are one multiplication by a power of five,
   which rounds every such input correctly. A longer spelling is rounded at its
   first 19 digits and at one more than them; if the two differ, every digit is
   compared with the point halfway between, as big integers. The two removed
   names and the two access codes are the breaking part.
 
-  It costs about 100 lines more than the `strtod` version had, and a table of
-  1302 words, 10 KB in a program that parses a float. A million numbers of a
-  few digits parse in 36 ms where `strtod` took 152, and a million of 17
+  It cost about 100 lines more than the `strtod` version had, and a table of
+  1302 words, since replaced (see "The powers of five are computed from 105
+  words" above). With the table, a million numbers of a
+  few digits parsed in 36 ms where `strtod` took 152, and a million of 17
   digits in 62 ms where it took 264 (`-opt=speed`; 220 and 350 ms against 309
-  and 520 without optimization). The table's literals added about 11 ms to the
-  front end of a program importing the package; on 2026-11-27, after faster
-  lexing and integer literals read without big integers below 65 bits, they
-  add about 2.5 ms of the 11 ms the import costs. A constant that only decodes the table from a string, less work
-  than computing it, took over 200 ms to evaluate. Clinger's exact path for
+  and 520 without optimization). A constant that only decoded the table from a
+  string, less work than computing it, took over 200 ms to evaluate. Clinger's exact path for
   short mantissas, one floating-point multiplication or division, was 23%
   faster on numbers of a few digits and was left out: a third path to keep
   right, for a fifth of the time of the shortest inputs.
@@ -5730,9 +5753,10 @@ Why each file still names its package is under
 ### An implied package is bound from syntax
 
 A `parallel` block and a `sort` or `reverse_sort` member make their file
-depend on `core:thread` or `core:slice` without an import, and discovery
-[binds that edge](compiler-architecture.md#lowering-parallel-blocks) from the
-parser's record of the keyword or the member's name, before any name is
+depend on `core:thread` or `core:slice` without an import, as a formatted panic
+does on [`core:strconv/decimal`](compiler-architecture.md#printing-a-float), and
+discovery [binds that edge](compiler-architecture.md#lowering-parallel-blocks) from
+the parser's record of the keyword or the name, before any name is
 resolved. So it is bound for a `sort` member that turns out to be the
 program's own. A package that is missing or empty is no error then, since only
 a use that needs it reports `L0329`. One that is there is loaded as an import

@@ -1,0 +1,52 @@
+package main;
+
+import "core:fmt";
+import "core:math";
+
+// Prints floats of every kind a program does, into a sink that only hashes the
+// bytes: short decimals, random `f64` and `f32` bit patterns, which take the
+// most digits, and fixed-precision columns. perf.ps1 times the whole; the
+// output pins every byte.
+
+VALUES :: 100000;
+
+Hash :: struct { state: u64, count: int }
+
+impl Hash {
+	write :: proc(self: inout, bytes: []u8) {
+		foreach (b in bytes) { self.state = (self.state ~ u64(b)) *% 1099511628211; }
+		self.count += bytes.len();
+	}
+}
+
+// Steele and Vigna's SplitMix64.
+next :: proc(state: inout u64) -> u64 {
+	state = state +% 0x9E3779B97F4A7C15;
+	z := state;
+	z = (z ~ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+	z = (z ~ (z >> 27)) *% 0x94D049BB133111EB;
+	return z ~ (z >> 31);
+}
+
+report :: proc(name: string_view, hash: Hash) {
+	fmt.println(name, hash.count, hash.state);
+}
+
+main :: proc() {
+	short := Hash{14695981039346656037, 0};
+	foreach (i in 0 ..< VALUES) { fmt.format_to((fmt.Writer)(&mut short), f64(i) / 100.0); }
+	report("short", short);
+
+	state: u64 = 1;
+	doubles := Hash{14695981039346656037, 0};
+	foreach (_ in 0 ..< VALUES) { fmt.format_to((fmt.Writer)(&mut doubles), math.from_bits(next(inout state))); }
+	report("f64", doubles);
+
+	singles := Hash{14695981039346656037, 0};
+	foreach (_ in 0 ..< VALUES) { fmt.format_to((fmt.Writer)(&mut singles), math.from_bits(u32(next(inout state) >> 32))); }
+	report("f32", singles);
+
+	columns := Hash{14695981039346656037, 0};
+	foreach (i in 0 ..< VALUES) { fmt.format_to((fmt.Writer)(&mut columns), fmt.fixed(f64(i) / 7.0, 2)); }
+	report("fixed", columns);
+}

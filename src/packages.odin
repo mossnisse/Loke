@@ -414,12 +414,13 @@ selected_implied_use :: proc(c: ^Compiler, file: ^File, kind: Implied_Dependency
 	for item in file.active_items {
 		span := item_span(item)
 		if lo, holds := first_offset_within(file.implied[kind], span); holds {
-			// The keyword or member name there, which the parser recorded by its start.
-			word := "parallel"
-			if kind == .Slice {
-				word = strings.has_prefix(c.sources[span.file].text[lo:], "reverse_sort") ? "reverse_sort" : "sort"
+			// The keyword or name there, which the parser recorded by its start.
+			text := c.sources[span.file].text
+			hi := lo
+			for int(hi) < len(text) && (text[hi] == '_' || text[hi] >= 'a' && text[hi] <= 'z') {
+				hi += 1
 			}
-			return Span{file = span.file, lo = lo, hi = lo + u32(len(word))}, true
+			return Span{file = span.file, lo = lo, hi = hi}, true
 		}
 	}
 	return NO_SPAN, false
@@ -437,8 +438,10 @@ first_offset_within :: proc(offsets: []u32, span: Span) -> (offset: u32, within:
 }
 
 // A dependency no source names: a `parallel` block's hidden scope is
-// `core:thread`'s (compiler-architecture.md "Lowering parallel blocks"), and a
-// `sort` member is `core:slice`'s (standard-library.md "Sorting slices"). The
+// `core:thread`'s (compiler-architecture.md "Lowering parallel blocks"), a
+// `sort` member is `core:slice`'s (standard-library.md "Sorting slices"), and a
+// float a panic or a failed `main` reports is `core:strconv/decimal`'s to spell
+// (compiler-architecture.md "Printing a float"). The
 // edge binds no alias, and the package's own uses need none. Where no collection
 // provides the package, in a directory or in unsaved files, the use that needs it
 // says so, and a use in a branch no check reaches needs nothing: a `sort` member

@@ -132,11 +132,15 @@ Return_Uses :: enum u8 {
 Implied_Dependency :: enum u8 {
 	Thread, // a `parallel` block's
 	Slice,  // `sort` and `reverse_sort` members'
+	// What the compiler prints without `core:fmt`, which may hold a float: the
+	// values of a formatted `panic` or `assert`, and the failure of `main`.
+	Decimal,
 }
 
 IMPLIED_PACKAGES := [Implied_Dependency]string {
-	.Thread = STD_THREAD,
-	.Slice  = STD_SLICE,
+	.Thread  = STD_THREAD,
+	.Slice   = STD_SLICE,
+	.Decimal = STD_DECIMAL,
 }
 
 // `a.b`, and the implicit-selector primary `.Member` when `operand` is nil.
@@ -1523,8 +1527,9 @@ File :: struct {
 	// source order.
 	imports:        []^Item_Import,
 	// Where each use of a package no import names is: a `parallel` keyword, whose
-	// hidden scope is a `core:thread` type, and a `sort` or `reverse_sort` member,
-	// which is `core:slice`'s procedure. That package is a dependency of a file
+	// hidden scope is a `core:thread` type, a `sort` or `reverse_sort` member,
+	// which is `core:slice`'s procedure, and a `panic`, an `assert`, or a `main`
+	// whose report may spell a float, which `core:strconv/decimal` does. That package is a dependency of a file
 	// whose selected items hold one; `implied_bound` once import discovery has
 	// added it. Ascending, so an item finds its first use by search.
 	implied:        [Implied_Dependency][]u32,

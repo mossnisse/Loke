@@ -351,6 +351,8 @@ Compiler :: struct {
 	// The ordinary Formattable witness recovered from an erased value's typeid.
 	formatters:          map[Type_Id]^Witness,
 	formatters_ready:    bool,
+	// `core:strconv/decimal`'s spelling of each float type that printing meets.
+	float_spellings:     map[Type_Id]Symbol_Id,
 	// The `base:runtime` types the compiler needs to build that table, resolved
 	// through the import that made them nameable so there is one identity.
 	runtime_types:       map[string]Type_Id,

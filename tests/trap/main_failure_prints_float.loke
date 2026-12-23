@@ -1,0 +1,11 @@
+package main;
+
+// compiler-architecture.md "Printing a float": the failure `main` returns may
+// hold a float in a program that never imports `core:fmt`.
+
+Limit :: union { exceeded: f32 }
+
+main :: proc() -> Status(Limit) {
+	limit: f32 = 0.1;
+	return .err(.exceeded(limit));
+}

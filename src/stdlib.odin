@@ -23,6 +23,8 @@ STD_STRINGS :: "core:strings"
 STD_SYNC :: "core:sync"
 // Contributes nothing; `parallel.odin` and `packages.odin` find it by this key.
 STD_THREAD :: "core:thread"
+// `format.odin` also finds the float spellings by this key.
+STD_DECIMAL :: "core:strconv/decimal"
 STD_SIMD :: "core:simd"
 STD_LOG :: "core:log"
 STD_META :: "base:meta"
@@ -131,6 +133,10 @@ contribute_standard_members :: proc(k: ^Checker, pkg: ^Package) {
 		// every program, and importing `core:strings` would emit that whole package.
 		contribute_builtin(c, pkg, "allocate_string", .Strings_Allocate, public = false)
 		contribute_builtin(c, pkg, "allocation_failed", .Allocation_Failed, public = false)
+	case STD_DECIMAL:
+		// A float's encoding. Contributed privately rather than imported: `core:fmt`
+		// imports this package, so almost every program would load `core:unsafe`.
+		contribute_builtin(c, pkg, "transmute", .Unsafe_Transmute, public = false)
 	case STD_SLICE:
 		contribute_builtin(c, pkg, "allocation_failed", .Allocation_Failed, public = false)
 	case STD_STRINGS:

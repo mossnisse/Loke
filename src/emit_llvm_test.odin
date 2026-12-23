@@ -541,6 +541,7 @@ emission_rejects_incomplete_registries :: proc(t: ^testing.T) {
 		{"map", "map key operation was not resolved"},
 		{"formatter", "formatter has no emitted witness"},
 		{"formatter_slots", "formatter has no emitted witness"},
+		{"float_spelling", "printed float has no checked spelling"},
 		{"instance", "generic body is missing from its package"},
 		{"witness", "witness has no concrete type"},
 		{"spawn", "spawn has no registered frame"},
@@ -583,6 +584,7 @@ emission_rejects_incomplete_registries :: proc(t: ^testing.T) {
 			witness.concrete = TYPE_INT
 			append(&c.witness_order, witness)
 			c.formatters[TYPE_INT] = witness
+		case "float_spelling": c.float_spellings[TYPE_F64] = INVALID_SYMBOL
 		case "instance":
 			instance := new(Instance, c.semantic_allocator)
 			instance.body_checked = true

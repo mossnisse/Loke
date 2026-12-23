@@ -11,6 +11,11 @@ checklist.
 
 ### Breaking changes
 
+- Spelling a float cannot fail ([`core:fmt`](docs/standard-library.md#corefmt)).
+  `fmt.try_spell_f64` and `fmt.Backend_Error` are removed, and `json.Write_Code` loses
+  `Backend_Failure`. Upgrade by calling `fmt.spell_f64`, which answers the count itself, without the
+  `or_return` or `switch` around it, and by removing the `Backend_Failure` case of a `switch` over a
+  JSON write error.
 - A receiver written `self, u: $U` counts as the type it is when members are ranked, not as a `$U`
   ([Operator lookup and overload
   resolution](docs/design.md#operator-lookup-and-overload-resolution)). In a group of
@@ -313,6 +318,9 @@ checklist.
 
 ### Added
 
+- `fmt.spell_f64`, `spell_f32`, and `spell_f16` write a float's shortest text into a fixed buffer.
+  They are Loke code, so a constant can hold the text
+  ([`core:fmt`](docs/standard-library.md#corefmt)).
 - The tested value of a declared `in` takes its type from the operator's parameter
   ([Operator declarations](docs/design.md#operator-declarations)), as a map's key and a range's
   element already did: with `walls` a `container.Bit_Set(Direction)`, `.North in walls` was
@@ -353,6 +361,11 @@ checklist.
 
 ### Changed
 
+- Printing a float runs no C library code and cannot panic, and prints the same text as before.
+  400,000 floats print in 30 ms instead of 2063 (`bench/floats.loke`), and an executable is 5 KB
+  smaller, or 50 KB if it prints floats. A program that imports `core:fmt` takes about 7 ms more to
+  check, and one that prints floats about 70 ms more to build with `-opt=speed`.
+  `strconv.parse_f64` takes about 6 ns more a number.
 - `String_Builder.view` takes constant time
   ([`String_Builder`](docs/standard-library.md#string_builder)). It read the whole text again to
   validate it, on every call, and so did `finish`, `copy_string`, and their `try_` forms, and with

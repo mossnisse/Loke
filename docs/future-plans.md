@@ -124,19 +124,6 @@ nearly all uses, and an owning doubly-linked list has no good expression under t
 borrow rules. `Slot_Map` with indices gives the same O(1) unlinking with checked
 handles.
 
-Float printing moves into Loke, decided on 2026-11-27. Printing a float still
-goes through the C library: the runtime tries `snprintf` precisions until
-`strtod` reads the value back, both in a "C" numeric locale whose creation can
-fail. So printing a float can panic, `try_spell_f64` has a `Backend_Error`, and,
-being foreign code, neither runs in a
-[constant](design.md#compile-time-procedure-evaluation). A shortest-spelling
-algorithm written in Loke, Ryu or Schubfach, removes all three, and is worth its
-code: [`strconv.parse_f64`](standard-library.md#corestrconv) is Loke code
-already, and whether its table of powers of five can serve the printer is the
-first thing to settle. Done when a float prints in a constant, printing one
-cannot fail, and `Backend_Error` is gone. A table of its own costs about 2 µs a
-literal in every build that imports it, as `parse_f64`'s 1302 cost about 2.5 ms.
-
 Current optional gaps, to add only when a caller establishes their contract:
 `core:bytes`, `core:unicode`,
 `core:encoding/base64`, and `core:testing`; in
@@ -254,9 +241,7 @@ evidence, in this order; the designs that wait for a caller are in
    reject its required-invalid cases, and record the result of every
    implementation-defined case.
 2. Fuzz scanner and document agreement and writer call sequences, and check
-   writer output with an independent parser. The locale fault host in
-   `tests/obj` checks the runtime's fallible float spelling; carry an injected
-   locale failure through `fmt` and the JSON write errors too.
+   writer output with an independent parser.
 3. Keep a benchmark corpus: state files of 2–64 KiB, large numeric arrays, many
    small objects, long ASCII strings, non-ASCII text, and dense escapes of
    1–64 MiB, plus tiny tokens and large-then-small document reuse. Report time,

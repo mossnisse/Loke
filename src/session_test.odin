@@ -687,6 +687,39 @@ session_implied_packages_are_optional_and_may_be_unsaved :: proc(t: ^testing.T) 
 	}
 }
 
+// A formatted panic binds `core:strconv/decimal`, which spells a float it prints.
+// Without the package, only a panic that prints one is an error.
+@(test)
+session_printed_float_needs_its_spelling :: proc(t: ^testing.T) {
+	root := session_fixture(t, "implied-decimal")
+	if root == "" { return }
+	defer remove_tree(root)
+	decimal := "package decimal; @(public) spell_f32 :: proc(value: f32, out: ^mut [32]u8) -> int { return 0; }"
+	cases := []struct { core, unsaved_decimal, argument: string, ok: bool } {
+		{"spelled", decimal, "f32(1.5)", true},
+		{"no-float", "", "1", true},
+		{"missing", "", "f32(1.5)", false},
+		{"other-width", decimal, "1.5", false},
+	}
+	for c in cases {
+		config := session_test_config()
+		config.collections[1] = fmt.tprintf("core=%s", canonical_dir(join_path({root, c.core}, context.temp_allocator)))
+		s: Compilation_Session
+		if !testing.expect(t, init_session(&s, config)) { continue }
+		defer destroy_session(&s)
+		if c.unsaved_decimal != "" {
+			testing.expect(t, set_session_overlay(&s, join_path({root, c.core, "strconv", "decimal", "decimal.loke"}, context.temp_allocator), c.unsaved_decimal))
+		}
+		path := join_path({root, c.core, "main.loke"}, context.temp_allocator)
+		testing.expect(t, set_session_overlay(&s, path, fmt.tprintf("package main; main :: proc() {{ panic(\"bad\", %s); }}", c.argument)))
+		ok := check_session(&s, path)
+		if !testing.expectf(t, ok == c.ok, "%s: checked is %v", c.core, ok) { report(&s.compiler) }
+		if !c.ok && testing.expect(t, len(s.compiler.diagnostics) == 1) {
+			testing.expect_value(t, s.compiler.diagnostics[0].code, "L0329")
+		}
+	}
+}
+
 // An implied edge is bound from the syntax, so a `sort` member of a package's
 // own closes a cycle where `core:slice` imports that package. The report is at
 // the member that asked for the edge (comments.md "An implied package is bound

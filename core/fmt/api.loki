@@ -14,6 +14,8 @@
 */
 package fmt;
 
+import "core:strconv/decimal";
+
 /*
 	One byte sink. Any record with this `write` is one, so the same view serves a
 	stream, a buffer, and a counting sink; `(fmt.Writer)(&mut sink)` makes it.
@@ -143,24 +145,19 @@ impl Padded($T) {
 	format :: proc(self, writer: Writer, options: Options) ---;
 }
 
-/*
-	What can stop `try_spell_f64`: the "C" numeric locale every float spelling
-	goes through could not be made. `Out_Of_Memory` when that was an allocation
-	failure, `Unavailable` otherwise. Printing panics instead, because a sink
-	has no way to report it.
-*/
-Backend_Error :: enum { Out_Of_Memory, Unavailable }
-
-// The most bytes `try_spell_f64` writes.
-FLOAT_SPELLING_MAX :: 32;
+// The most bytes `spell_f64`, `spell_f32`, or `spell_f16` writes.
+FLOAT_SPELLING_MAX :: decimal.SPELLING_MAX;
 
 /*
 	`value` as `print` spells it, written to the start of `destination`,
 	answering how many bytes it took: the shortest text that reads back as the
-	same value, or `nan`, `inf`, and `-inf`. It neither allocates nor writes
-	through a sink, so a writer that must report every failure can spell a
-	float without one.
+	same value, or `nan`, `inf`, or `-inf`. Nothing here can fail, allocates, or
+	writes through a sink, so a constant can hold a float's text.
 */
-try_spell_f64 :: proc(
-	value: f64, destination: ^mut [FLOAT_SPELLING_MAX]u8,
-) -> Result(int, Backend_Error) ---;
+spell_f64 :: proc(value: f64, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int ---;
+
+// The same for an `f32`, whose text need only read back as that `f32`.
+spell_f32 :: proc(value: f32, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int ---;
+
+// The same for an `f16`.
+spell_f16 :: proc(value: f16, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int ---;

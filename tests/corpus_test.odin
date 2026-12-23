@@ -44,8 +44,6 @@
 //     fault.{loke,c}               fails, run under a time limit
 //   tests/obj/microsoft_linker.    a stand-in for a clang whose linker reports
 //     loke                         a failed link on standard output
-//   tests/obj/numeric_locale_      a C host over its own copy of format.c
-//     fault.c                      whose "C" locale cannot be created
 //   tests/obj/dispatch_kernels.    an object build disassembled function by
 //     loke                         function (tests/cpu_test.odin)
 //
@@ -2927,37 +2925,6 @@ a_foreign_object_for_the_dynamic_crt_is_warned_about :: proc(t: ^testing.T) {
 			testing.expectf(t, !strings.contains(report, "L0755"), "a static-runtime object drew L0755:\n%s", report)
 		}
 	}
-}
-
-// standard-library "`core:fmt`": when the runtime cannot create its "C" numeric
-// locale, printing a float panics instead of using the process locale.
-// `numeric_locale_fault.c` builds its own copy of `runtime/format.c` with that
-// creation failing, and exits 0 from the panic.
-@(test)
-numeric_locale_failure_panics :: proc(t: ^testing.T) {
-	clang, include_flags, found, links := toolchain_report()
-	if !found {
-		skipped_capability(t, "no clang or MSVC toolset, so the locale fault host is never built")
-		return
-	}
-	os.make_directory(TMP)
-	exe := fmt.tprintf("%s/numeric-locale-fault.exe", TMP)
-	command := make([dynamic]string, context.temp_allocator)
-	append(&command, clang, "tests/obj/numeric_locale_fault.c", "-I", "runtime", "-o", exe)
-	append(&command, ..include_flags)
-	append(&command, ..links)
-	cc_state, _, cc_stderr, cc_err := exec(os.Process_Desc{command = command[:]}, context.allocator)
-	if !testing.expectf(t, cc_err == nil && cc_state.exit_code == 0, "cannot build the locale fault host:\n%s", string(cc_stderr)) {
-		return
-	}
-	run_state, run_stdout, _, run_err := exec(os.Process_Desc{command = []string{launch_path(exe)}}, context.allocator)
-	if !testing.expectf(t, run_err == nil, "cannot run %s", exe) {
-		return
-	}
-	testing.expectf(
-		t, run_state.exit_code == 0, "a failed numeric locale did not panic (exit %d):\n%s",
-		run_state.exit_code, string(run_stdout),
-	)
 }
 
 // design.md "Build modes" and "Build-selected providers": an

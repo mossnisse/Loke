@@ -179,6 +179,11 @@ validate_witnesses :: proc(c: ^Compiler) -> bool {
 		}
 		ordered[witness] = true
 	}
+	for _, spelling in c.float_spellings {
+		if !emission_procedure_available(c, spelling) {
+			return emission_contract_error(c, "a printed float has no checked spelling")
+		}
+	}
 	// Erased formatting calls through the same table as an explicit interface view.
 	for _, witness in c.formatters {
 		if !ordered[witness] || len(witness.slots) != 1 {

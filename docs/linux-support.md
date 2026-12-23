@@ -103,10 +103,9 @@ calls are declared by hand in four of them.
 | `args.c` | Most of it: UTF-16 `argv` through `WideCharToMultiByte`, `_setmode` for binary standard streams |
 | `fail.c` | Most of it: the debugger fallback (`OutputDebugStringW`) for a program with no standard error |
 | `alloc.c` | `_aligned_malloc`, `_aligned_realloc`, `_aligned_free` |
-| `format.c` | `_create_locale`, `_strtod_l` for the C numeric locale |
 | `panic.c`, `alloc.c`, `fail.c` | The spelling `__declspec(thread)` |
 | `cpu.c` | Only its no-standard-error fallback; detection is compiler-rt's |
-| `atomic.c`, `container.c`, `arena.c`, `text.c` | Nothing |
+| `atomic.c`, `container.c`, `arena.c`, `format.c`, `text.c` | Nothing |
 
 The runtime creates no threads, installs no signal or exception handler, and
 sets up no floating-point environment: it relies on the default the process is

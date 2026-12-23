@@ -2,6 +2,8 @@
 // Formattable witnesses that erased arguments recover through their typeid.
 package lokec
 
+import "core:fmt"
+
 // A generated method is an ordinary slot candidate. Hypothetical requirements
 // may create its signature, but only a real use enrolls its body and typeid.
 ensure_format_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) {
@@ -191,6 +193,30 @@ discover_formatters :: proc(c: ^Compiler) {
 	c.formatters_ready = true
 	report_misdeclared_formatters(c)
 	build_formatter_witnesses(c)
+	resolve_float_spellings(c)
+}
+
+// compiler-architecture.md "Printing a float": the procedure each float type's
+// generated format calls. `core:fmt` imports the package that declares them, and
+// discovery binds it for a file whose panics or `main` print without `core:fmt`.
+@(private = "file")
+resolve_float_spellings :: proc(c: ^Compiler) {
+	if !c.format_requested {
+		return
+	}
+	pkg := standard_package(c, STD_DECIMAL)
+	for type in c.typeid_order {
+		float := type_underlying(c, type)
+		if type_kind(c, float) != .Float || float in c.float_spellings {
+			continue
+		}
+		name := fmt.tprintf("spell_%s", type_name(c, float))
+		spelling := package_symbol_named(c, pkg, name)
+		if spelling == INVALID_SYMBOL {
+			errorf(c, NO_SPAN, "L0329", "printing an `%s` calls `%s` of `%s`, which no collection provides", type_name(c, float), name, STD_DECIMAL)
+		}
+		c.float_spellings[float] = spelling
+	}
 }
 
 // Checks every type's `format`, printed or not, so a wrong one is an error in
