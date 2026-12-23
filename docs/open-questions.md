@@ -276,6 +276,22 @@ about the attribute are open:
   checking every write to the field. A program whose record holds both a queue
   it sends from and an arena's owners should decide it.
 
+## Following an allocator's failure policy from a library
+
+A procedure that allocates comes in two forms: `try_encode` returns the
+`Allocator_Error`, and `encode` follows the allocator's
+[failure policy](design.md#allocation-failure). Written over the first, the second
+needs a way to hand an error to that policy, and `allocation_failed` is one that
+`src/stdlib.odin` gives to five packages by name: `core:fmt`, `core:slice`,
+`core:strings`, `core:compress/deflate`, and `core:image/png`. Any other library
+writes its allocating steps twice, as `core:compress/zlib` does, and each bundled
+package that wants the shorter way is a compiler change.
+
+The question is whether it should be public, in `core:mem` or as a method of
+`Allocator`. For it: the language asks every library for the pair, and gives only
+its own the means. Against it: a call can apply the policy to an error that this
+allocator never gave, and one that is `.Trap` ends the program without unwinding.
+
 ## Alias facts for the optimizer
 
 The emitter writes `nonnull` on pointer parameters and nothing else, and a

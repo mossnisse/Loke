@@ -121,21 +121,13 @@ filter :: proc(lines: []mut u8, line, step: int) {
 		sources, rest := lines[mut at - line:].split_at_mut(2*line);
 		above := sources[1:line];
 		row := sources[line + 1:];
-		costs := [5]u32{
-			cost(0, row, above, step), cost(1, row, above, step), cost(2, row, above, step),
-			cost(3, row, above, step), cost(4, row, above, step),
-		};
-		best := 0;
-		foreach (value, i in costs.indexed()) { if (value < costs[best]) { best = i; } }
+		best, least := 0, cost(0, row, above, step);
+		foreach ($f in 1 ..< 5) {
+			if (sum := cost(f, row, above, step); sum < least) { best, least = f, sum; }
+		}
 		rest[0] = u8(best);
 		target := rest[mut 1:line];
-		switch (best) {
-		case 0: apply(0, row, above, step, target);
-		case 1: apply(1, row, above, step, target);
-		case 2: apply(2, row, above, step, target);
-		case 3: apply(3, row, above, step, target);
-		case:   apply(4, row, above, step, target);
-		}
+		foreach ($f in 0 ..< 5) { if (f == best) { apply(f, row, above, step, target); } }
 	}
 }
 

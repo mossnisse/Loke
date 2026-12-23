@@ -5,6 +5,8 @@ tests/tmp/
 *.obj
 *.ilk
 runtime/prebuilt/
+# What examples/png_image.loke writes when it is given no path.
+/png_image.png
 # Linux builds: the binaries, the test runners, and objects.
 /lokec
 /loke-lsp

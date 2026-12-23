@@ -1,0 +1,54 @@
+package main;
+
+import "core:compress/deflate";
+import "core:fmt";
+import "core:image";
+import "core:image/png";
+import "core:math";
+import "core:random";
+import "core:slice";
+import "core:time";
+
+// Writing and reading PNG files of a smooth picture with some noise. The filters, whose
+// loops only run fast while the compiler vectorizes them, show most at `Fast`: unvectorized
+// they double its time. The output pins the sizes, and standard error has the milliseconds
+// of each direction. perf.ps1 times the whole.
+
+WIDTH :: 1280;
+HEIGHT :: 720;
+
+smooth :: proc(format: image.Format) -> image.Image {
+	picture := image.Image{width = WIDTH, height = HEIGHT, format = format};
+	source := random.Pcg64.from_seed(1);
+	foreach (y in 0 ..< HEIGHT) {
+		foreach (x in 0 ..< WIDTH) {
+			foreach (c in 0 ..< format.pixel_size()) {
+				value := (x*(c + 1) + y*2) / 12 + (x*y >> 14) + random.in_range(inout source, 0 ..< 3);
+				picture.pixels.append(u8(value & 0xFF));
+			}
+		}
+	}
+	return picture;
+}
+
+main :: proc() {
+	foreach (format in ([]image.Format){.Gray8, .Rgb8, .Rgba8}) {
+		picture := smooth(format);
+		foreach (level in ([]deflate.Level){.Default, .Fast, .Stored}) {
+			writing, reading := 1e9, 1e9;
+			size := 0;
+			foreach (_ in 0 ..< 3) {
+				from := time.tick_now();
+				file := png.encode(picture.view(), level = level);
+				between := time.tick_now();
+				back := png.decode(file[:]) or_else panic("the file is refused");
+				writing = math.min(writing, (between - from).seconds_f64());
+				reading = math.min(reading, (time.tick_now() - between).seconds_f64());
+				if (!slice.equal(back.pixels[:], picture.pixels[:])) { fmt.println("came back different"); }
+				size = file.len();
+			}
+			fmt.println(format, level, picture.pixels.len(), size);
+			fmt.eprintln(format, level, writing * 1000, "ms to write", reading * 1000, "ms to read");
+		}
+	}
+}

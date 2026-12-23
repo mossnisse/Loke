@@ -146,8 +146,9 @@ textures in 3.6 ms, against 5.3.
 ## 5. The PNG writer
 
 Done. The API is in [`core:image/png`](standard-library.md#coreimagepng), its tests in
-[Standard-library verification](compiler-architecture.md#standard-library-verification),
-and [png_image.loke](../examples/png_image.loke) writes a picture and reads it back.
+[Standard-library verification](compiler-architecture.md#standard-library-verification).
+[png_image.loke](../examples/png_image.loke) writes a picture and reads it back, and
+`bench/png.loke` prints the speed of both directions.
 
 Measured on 2026-12-23 at `-opt=speed`, on the images of
 [Measurements](#measurements-behind-the-design), beside zlib's level 6 on the same rows:
