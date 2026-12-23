@@ -23,7 +23,7 @@ with an inflate of its own. Its backlog item F58 waits for a core encoder.
 | # | Milestone | Needs | Status |
 | --- | --- | --- | --- |
 | 1 | [`checksum.Adler32`](#1-checksumadler32) | | Done |
-| 2 | [Decompression: `deflate` and `zlib`](#2-decompression) | 1 | Not started |
+| 2 | [Decompression: `deflate` and `zlib`](#2-decompression) | 1 | Done |
 | 3 | [Compression: `deflate` and `zlib`](#3-compression) | 2 | Not started |
 | 4 | [`core:image` and the PNG reader](#4-coreimage-and-the-png-reader) | 2 | Not started |
 | 5 | [The PNG writer](#5-the-png-writer) | 3, 4 | Not started |
@@ -105,73 +105,13 @@ Done. The API is in [`core:checksum`](standard-library.md#corechecksum), and
 
 ## 2. Decompression
 
-```loke
-// core:compress/deflate
-Code :: enum {
-	Unexpected_End, // the stream ends before its last block does
-	Invalid_Data,   // a bad block type, stored length, code set, or distance
-	Limit_Exceeded, // more output than `limit`
-	Trailing_Data,  // bytes after the stream
-	Out_Of_Memory,
-}
-Error :: struct { code: Code, offset: int }
+Done. The API is in [`core:compress/deflate`](standard-library.md#corecompressdeflate)
+and [`core:compress/zlib`](standard-library.md#corecompresszlib), and its tests in
+[Standard-library verification](compiler-architecture.md#standard-library-verification).
 
-decompress :: proc(source: []u8, limit: int,
-	allocator: Allocator = mem.default_allocator()) -> Result([dynamic]u8, Error);
-
-// Appends to `out`, and answers how many bytes of `source` the stream used.
-decompress_into :: proc(source: []u8, out: inout [dynamic]u8,
-	limit: int, max_distance: int = 32768) -> Result(int, Error);
-```
-
-`zlib` offers both calls and omits `max_distance`. Its codes add `Unsupported`
-for a preset dictionary and `Bad_Checksum` for an Adler-32 mismatch.
-
-In both packages, `decompress_into` consumes one stream and leaves any suffix
-for the caller. Count the last partial byte of DEFLATE, excluding whole bytes
-held in the bit reader. The zlib count includes its header and four-byte
-trailer. `decompress` requires exactly one stream and reports `Trailing_Data`
-at the first unused byte.
-
-Start from DerpMiner's `src/png/decode.loke`, which has a 64-bit bit reader, a
-10-bit lookup table, and all three block kinds. Loke and DerpMiner have the same
-licence and copyright holder. Change these points:
-
-- A match distance must fit both `max_distance` and the bytes written by this
-  call, including earlier blocks. A caller-supplied bound outside 1 to 32768
-  panics. Validate the zlib header, including `CINFO <= 7`, before passing
-  `1 << (CINFO + 8)` to `deflate.decompress_into`. At the returned offset in
-  the payload, check the trailer against the bytes just appended. Restore
-  the original output length on any error, including a short or bad trailer.
-- Build all 32 five-bit fixed distance codes. Reject distance symbols 30 and
-  31 before indexing the distance tables, and literal/length symbols 286 and
-  287 before looking up a length.
-- Reject oversubscribed trees at construction. Require a complete code-length
-  tree and a literal/length tree containing end-of-block (256). The only
-  incomplete trees allowed are a single one-bit end-of-block code, a single
-  one-bit distance code, or an empty distance tree. Reject any match with an
-  empty distance tree and any use of an unassigned code.
-- Copy a match in slices where it does not overlap itself, not a byte at a time.
-- Replace `.none` with a code and an offset at each failure.
-
-**Tests:**
-
-- Streams written by hand and pinned as bytes, one for each block kind and each
-  refusal, so that our reader and writer cannot share a mistake.
-- Empty raw streams with fixed codes (`03 00`) and a dynamic end-of-block
-  code alone (`05 c0 81 08 00 00 00 00 20 7f eb 03`). Reject `03 3e` and
-  `03 7e` for reserved distance symbols.
-- After 257 literals, a distance of 257 fails with a 256-byte zlib window
-  and succeeds with a 512-byte window. A distance of 256 works in both.
-- Append a sentinel byte to each kind of stream. Check the consumed count
-  and the `Trailing_Data` offset. With a nonempty output prefix, check that
-  a truncated trailer and a wrong checksum both leave the prefix alone.
-- Streams from Python's zlib at several levels and strategies, pinned with the
-  script that made them.
-- One valid stream cut at every length and with each bit flipped: an error or a
-  bounded result, never a panic.
-- Output one byte under, at, and over the limit; an `_into` call that fails after
-  output has begun; and allocation failure from a small `mem.Arena`.
+Measured on 2026-12-23 at `-opt=speed`: 220 to 330 MB/s of output on DerpMiner's
+image data and an executable, about half of zlib-ng's 430 to 630. Tune it from
+`bench/compress.loke`, which milestone 3 adds.
 
 ## 3. Compression
 

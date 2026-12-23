@@ -1816,6 +1816,13 @@ API:
   with a bitwise computation from the Rocksoft model, from outside the package. For
   `Adler32`, zlib's known answers, a first sum of zero, and runs of `FF` around the
   5552-byte reduction from the largest sums, against a reduction after every byte.
+- For `core:compress`: `lib_inflate_vectors`, written by
+  `tests/model/inflate_vectors.py`, has streams composed a bit field at a time from RFC
+  1951, one for each block kind and each refusal, which Python's zlib must agree about,
+  and zlib's own at several levels and strategies. A valid stream is also tried behind a
+  prefix, before a trailing byte, one byte under its limit, cut at every length, and with
+  each bit flipped. `lib_zlib` covers headers, windows, checksums, reserved capacity, and
+  an arena that runs out before and after output has begun.
 - For `core:random`: known-answer vectors from each generator's reference
   implementation, draw counts compared through `state()`, a scripted `Source`
   for rejection paths and float ends, and seeded statistical checks with

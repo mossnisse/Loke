@@ -1,0 +1,393 @@
+@(public)
+package deflate;
+
+import "core:endian";
+import "core:math";
+import "core:mem";
+
+/**
+	The bytes of the one stream `source` holds, at most `limit` of them. Anything
+	after the stream is `Trailing_Data`. A negative `limit` panics.
+*/
+decompress :: proc(
+	source: []u8, limit: int, allocator: Allocator = mem.default_allocator(),
+) -> Result([dynamic]u8, Error) {
+	out: [dynamic]u8 via allocator = {};
+	used := decompress_into(source, inout out, limit) or_return;
+	if (used < source.len()) { return .err({.Trailing_Data, used}); }
+	return .ok(move(out));
+}
+
+/**
+	Appends the bytes of the stream at the start of `source` to `out`, and answers how
+	many bytes of `source` it took, so that a format can read on from there. The bits
+	left over in the stream's last byte are part of it.
+
+	`limit` bounds the bytes added, whatever `out` held. No match reaches back into
+	what it held, or farther than `max_distance`, which a format that declares a
+	smaller window lowers. After an error `out` holds what it did before.
+
+	Capacity `out` has is written into directly, so a caller that knows the size
+	reserves it. A negative `limit`, or a `max_distance` outside 1 to `MAX_DISTANCE`,
+	panics.
+*/
+decompress_into :: proc(
+	source: []u8, out: inout [dynamic]u8, limit: int, max_distance: int = MAX_DISTANCE,
+) -> Result(int, Error) {
+	if (limit < 0) { panic("a decompression limit is negative"); }
+	if (max_distance < 1 || max_distance > MAX_DISTANCE) { panic("max_distance is not 1 to 32768"); }
+	start := out.len();
+	d := Decoder{
+		bits = {data = source},
+		start = start,
+		at = start,
+		end = start + math.min(limit, MAX_LENGTH - start),
+		max_distance = max_distance,
+	};
+	switch (d.stream(inout out)) {
+	case .ok:
+		out.resize(d.at);
+		return d.bits.position();
+	case .err(error):
+		out.resize(start);
+		return .err(error);
+	}
+}
+
+// The longest an array's length can be, for a limit too large to add to one.
+@(private) MAX_LENGTH :: 0x7FFFFFFFFFFFFFFF;
+
+// ------------------------------------------------------------------- bits --
+
+// The bits of a stream, the least significant of each byte first.
+//
+// `buffer` holds the next `count` of them, and above those either zeros or the bits
+// that follow, so that ORing the same bytes in again changes nothing. `count` goes
+// below zero when more is taken than there is: a caller takes what an item needs and
+// then asks `overrun` once, before it uses what it got to index or to write.
+@(private)
+Bits :: struct {
+	data:   []u8,
+	at:     int,
+	buffer: u64,
+	count:  int,
+}
+
+impl Bits {
+	// Buffers at least 56 bits, or all there are. A whole match takes 48.
+	fill :: proc(self: inout) {
+		if (self.data.len() - self.at >= 8) {
+			self.buffer |= endian.load(u64, self.data[self.at:], .Little) << uint(self.count);
+			self.at += (63 - self.count) >> 3;
+			self.count |= 56;
+			return;
+		}
+		for (; self.count <= 56 && self.at < self.data.len(); self.count += 8) {
+			self.buffer |= u64(self.data[self.at]) << uint(self.count);
+			self.at += 1;
+		}
+	}
+
+	// The next `n` bits as a number, out of what is buffered.
+	take :: proc(self: inout, n: int) -> int {
+		value := int(self.buffer & ((u64(1) << uint(n)) - 1));
+		self.skip(n);
+		return value;
+	}
+
+	skip :: proc(self: inout, n: int) {
+		self.buffer >>= uint(n);
+		self.count -= n;
+	}
+
+	// The next symbol of `code`, out of what is buffered.
+	symbol :: proc(self: inout, code: ^Huffman) -> int {
+		entry := int(code.short[int(self.buffer & (SHORT_SIZE - 1))]);
+		if (entry == 0) { entry = code.long(self.buffer); }
+		self.skip(entry & 15);
+		return entry >> 4;
+	}
+
+	overrun :: proc(self) -> bool { return self.count < 0; }
+
+	// How many bytes have been read, one read in part included.
+	position :: proc(self) -> int { return self.at - self.count / 8; }
+
+	// Moves to the next whole byte and answers its offset, with nothing buffered.
+	align :: proc(self: inout) -> int {
+		self.at = self.position();
+		self.buffer = 0;
+		self.count = 0;
+		return self.at;
+	}
+
+	// The failure for what was just read: the input's end if it ran past that.
+	fail :: proc(self, code: Code = .Invalid_Data) -> Error {
+		if (self.overrun()) { return {.Unexpected_End, self.data.len()}; }
+		return {code, self.position() - 1};
+	}
+}
+
+// ---------------------------------------------------------------- Huffman --
+
+// How many bits are looked up at once. A longer code is rare, and is walked.
+@(private) SHORT_BITS :: 10;
+@(private) SHORT_SIZE :: 1 << SHORT_BITS;
+
+// The symbol of a code that has none, above every symbol that means something.
+@(private) UNASSIGNED :: 512;
+
+// A canonical Huffman code (RFC 1951 section 3.2.2). `short` answers the next
+// `SHORT_BITS` bits with `symbol << 4 | length`, or 0 where the code is longer.
+@(private)
+Huffman :: struct {
+	short:   [SHORT_SIZE]u16,
+	counts:  [MAX_CODE + 1]u16, // the codes of each length
+	symbols: [288]u16,          // in the order of their codes
+}
+
+/*
+	The code whose symbols have these `lengths`, 0 for a symbol without a code, or
+	`.none` for lengths no code has or that leave codes without a symbol.
+
+	A `sparse` tree may be a single code of one bit, or empty: how a block spells an
+	alphabet it hardly uses. What is then left over reads as `UNASSIGNED`.
+*/
+@(private)
+huffman :: proc(lengths: []u8, sparse: bool) -> Option(Huffman) {
+	h: Huffman = {};
+	foreach (length in lengths) { h.counts[length] += 1; }
+	used := lengths.len() - int(h.counts[0]);
+	h.counts[0] = 0;
+	left := 1;
+	next: [MAX_CODE + 2]int = {}; // where in `symbols` each length's go
+	foreach (length in 1 ..= MAX_CODE) {
+		left = 2*left - int(h.counts[length]);
+		if (left < 0) { return .none; }
+		next[length + 1] = next[length] + int(h.counts[length]);
+	}
+	if (left > 0) {
+		if (!sparse || used > 1 || int(h.counts[1]) != used) { return .none; }
+		foreach (i in 0 ..< SHORT_SIZE) { h.short[i] = UNASSIGNED << 4 | 1; }
+	}
+	foreach (length, symbol in lengths.indexed()) {
+		if (length == 0) { continue; }
+		h.symbols[next[length]] = u16(symbol);
+		next[length] += 1;
+	}
+	code := 0;
+	index := 0;
+	foreach (length in 1 ..= SHORT_BITS) {
+		foreach (_ in 0 ..< int(h.counts[length])) {
+			// A code's first bit is sent lowest, and any bits may follow it.
+			first := int(math.reverse_bits(u16(code))) >> uint(16 - length);
+			for (slot := first; slot < SHORT_SIZE; slot += 1 << uint(length)) {
+				h.short[slot] = h.symbols[index] << 4 | u16(length);
+			}
+			code += 1;
+			index += 1;
+		}
+		code <<= 1;
+	}
+	return .some(move(h));
+}
+
+impl Huffman {
+	// `short`'s answer for a code longer than `SHORT_BITS`. The codes of each length
+	// follow the shorter ones', so a code is the first below its length's last.
+	long :: proc(self: ^, buffer: u64) -> int {
+		code := 0;
+		first := 0;
+		index := 0;
+		foreach (length in 1 ..= MAX_CODE) {
+			code |= int((buffer >> uint(length - 1)) & 1);
+			count := int(self.counts[length]);
+			if (code - first < count) { return int(self.symbols[index + code - first]) << 4 | length; }
+			index += count;
+			first = (first + count) << 1;
+			code <<= 1;
+		}
+		return UNASSIGNED << 4 | 1;
+	}
+}
+
+// The codes of a fixed block, computed during compilation.
+@(private) FIXED_LITERALS :: fixed_code(FIXED_LITERAL_LENGTHS);
+@(private) FIXED_DISTANCES :: fixed_code(FIXED_DISTANCE_LENGTHS);
+
+@(private)
+fixed_code :: proc(lengths: [$N]u8) -> Huffman {
+	return huffman(lengths[:], sparse = false) or_else panic("a fixed code is incomplete");
+}
+
+// ----------------------------------------------------------------- blocks --
+
+// One stream being decoded into an array whose length runs ahead of `at`, where the
+// next byte goes. `start` is where its first went and `end` is as far as it may go.
+@(private)
+Decoder :: struct {
+	bits:         Bits,
+	start:        int,
+	at:           int,
+	end:          int,
+	max_distance: int,
+}
+
+impl Decoder {
+	stream :: proc(self: inout, out: inout [dynamic]u8) -> Status(Error) {
+		last := false;
+		for (!last) {
+			self.bits.fill();
+			last = self.bits.take(1) == 1;
+			kind := self.bits.take(2);
+			if (kind == 3 || self.bits.overrun()) { return .err(self.bits.fail()); }
+			if (kind == 0) {
+				self.stored(inout out) or_return;
+				continue;
+			}
+			literals := FIXED_LITERALS;
+			distances := FIXED_DISTANCES;
+			if (kind == 2) { self.bits.trees(inout literals, inout distances) or_return; }
+			for (!(self.symbols(&literals, &distances, out[mut :]) or_return)) {
+				self.grow(inout out, MAX_MATCH) or_return;
+			}
+		}
+		return .ok;
+	}
+
+	// Lengthens `out` to hold `room` more bytes, or as many as the limit leaves. It
+	// at least doubles what is written, so growing costs each byte a constant share,
+	// and starts from four times the input, which most streams stay within.
+	grow :: proc(self: inout, out: inout [dynamic]u8, room: int) -> Status(Error) {
+		step := math.max(room, math.max(self.at - self.start, 4*self.bits.data.len()));
+		length := self.at + math.min(step, self.end - self.at);
+		if (length <= out.len()) { return .ok; }
+		out.try_reserve(length) or_return self.bits.fail(.Out_Of_Memory);
+		out.resize(length);
+		return .ok;
+	}
+
+	stored :: proc(self: inout, out: inout [dynamic]u8) -> Status(Error) {
+		data := self.bits.data;
+		from := self.bits.align() + 4;
+		if (from > data.len()) { return .err({.Unexpected_End, data.len()}); }
+		length := int(endian.load(u16, data[from - 4:], .Little));
+		self.bits.at = from;
+		if (length != 0xFFFF - int(endian.load(u16, data[from - 2:], .Little))) { return .err(self.bits.fail()); }
+		if (length > data.len() - from) { return .err({.Unexpected_End, data.len()}); }
+		if (length > self.end - self.at) { return .err(self.bits.fail(.Limit_Exceeded)); }
+		self.grow(inout out, length) or_return;
+		target := out[mut self.at:self.at + length];
+		foreach (value, i in data[from:from + length].indexed()) { target[i] = value; }
+		self.at += length;
+		self.bits.at = from + length;
+		return .ok;
+	}
+
+	/*
+		Decodes symbols into `out` up to the end of the block, and answers whether it
+		got there: it stops with `false`, between two symbols, when `out` might not hold
+		the next match and may still grow.
+	*/
+	symbols :: proc(
+		self: inout, literals, distances: ^Huffman, out: []mut u8,
+	) -> Result(bool, Error) {
+		bits := self.bits; // a copy, which can stay in registers
+		at := self.at;
+		stop := out.len() if out.len() == self.end else out.len() - MAX_MATCH;
+		for (at <= stop) {
+			bits.fill();
+			symbol := bits.symbol(literals);
+			if (bits.overrun()) { return .err(bits.fail()); }
+			if (symbol < END_OF_BLOCK) {
+				if (at == out.len()) { return .err(bits.fail(.Limit_Exceeded)); }
+				out[at] = u8(symbol);
+				at += 1;
+				continue;
+			}
+			if (symbol == END_OF_BLOCK) {
+				self.bits = bits;
+				self.at = at;
+				return true;
+			}
+			symbol -= END_OF_BLOCK + 1;
+			if (symbol >= LENGTHS) { return .err(bits.fail()); }
+			length := int(LENGTH_BASE[symbol]) + bits.take(int(LENGTH_EXTRA[symbol]));
+			symbol = bits.symbol(distances);
+			if (symbol >= DISTANCES || bits.overrun()) { return .err(bits.fail()); }
+			distance := int(DISTANCE_BASE[symbol]) + bits.take(int(DISTANCE_EXTRA[symbol]));
+			if (bits.overrun() || distance > self.max_distance || distance > at - self.start) {
+				return .err(bits.fail());
+			}
+			if (length > out.len() - at) { return .err(bits.fail(.Limit_Exceeded)); }
+			copy_match(out, at, distance, length);
+			at += length;
+		}
+		self.bits = bits;
+		self.at = at;
+		return false;
+	}
+}
+
+// Copies `length` bytes from `distance` before `at` to `at`. They may overlap, and
+// then the copied bytes repeat.
+@(private)
+copy_match :: proc(out: []mut u8, at, distance, length: int) {
+	from := at - distance;
+	if (distance >= 8 && out.len() - at >= length + 8) {
+		// A word at a time, and past the match's end, where the next bytes go.
+		for (i := 0; i < length; i += 8) {
+			endian.store(out[mut at + i:], endian.load(u64, out[from + i:], .Little), .Little);
+		}
+		return;
+	}
+	foreach (i in 0 ..< length) { out[at + i] = out[from + i]; }
+}
+
+impl Bits {
+	// The two codes a dynamic block starts with (RFC 1951 section 3.2.7).
+	trees :: proc(self: inout, literals, distances: inout Huffman) -> Status(Error) {
+		self.fill();
+		literal_count := self.take(5) + END_OF_BLOCK + 1;
+		distance_count := self.take(5) + 1;
+		sent := self.take(4) + 4;
+		if (literal_count > END_OF_BLOCK + 1 + LENGTHS || distance_count > DISTANCES || self.overrun()) {
+			return .err(self.fail());
+		}
+		order: [19]u8 = {};
+		foreach (i in 0 ..< sent) {
+			self.fill();
+			order[CODE_LENGTH_ORDER[i]] = u8(self.take(3));
+		}
+		if (self.overrun()) { return .err(self.fail()); }
+		code_lengths := huffman(order[:], sparse = false) or_return self.fail();
+
+		// The lengths of both codes run on as one sequence.
+		lengths: [END_OF_BLOCK + 1 + LENGTHS + DISTANCES]u8 = {};
+		total := literal_count + distance_count;
+		for (n := 0; n < total;) {
+			self.fill();
+			symbol := self.symbol(&code_lengths);
+			value := u8(0);
+			times := 1;
+			switch (symbol) {
+			case 16:
+				if (n == 0) { return .err(self.fail()); }
+				value = lengths[n - 1];
+				times = 3 + self.take(2);
+			case 17: times = 3 + self.take(3);
+			case 18: times = 11 + self.take(7);
+			case: value = u8(symbol);
+			}
+			if (self.overrun() || times > total - n) { return .err(self.fail()); }
+			foreach (_ in 0 ..< times) {
+				lengths[n] = value;
+				n += 1;
+			}
+		}
+		if (lengths[END_OF_BLOCK] == 0) { return .err(self.fail()); }
+		literals = huffman(lengths[:literal_count], sparse = true) or_return self.fail();
+		distances = huffman(lengths[literal_count:total], sparse = true) or_return self.fail();
+		return .ok;
+	}
+}

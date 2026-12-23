@@ -329,6 +329,9 @@ checklist.
 
 ### Added
 
+- `core:compress/zlib` and `core:compress/deflate` decompress a buffer, or append to an array,
+  under a required limit ([`core:compress/deflate`](docs/standard-library.md#corecompressdeflate),
+  [`core:compress/zlib`](docs/standard-library.md#corecompresszlib)).
 - `checksum.Adler32`, the checksum of a zlib stream, used as `checksum.Crc32` is
   ([`core:checksum`](docs/standard-library.md#corechecksum)).
 - `fmt.spell_f64`, `spell_f32`, and `spell_f16` write a float's shortest text into a fixed buffer.

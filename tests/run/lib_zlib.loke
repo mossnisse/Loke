@@ -1,0 +1,127 @@
+package main;
+
+import "core:checksum";
+import "core:compress/deflate";
+import "core:compress/zlib";
+import "core:endian";
+import "core:fmt";
+import "core:mem";
+
+// `core:compress/zlib` (standard-library "`core:compress/zlib`"), and what
+// `core:compress/deflate` promises about the caller's array. lib_inflate_vectors has
+// the streams that exercise the format itself.
+
+PREFIX :: "held before";
+
+// Decompresses behind a prefix, and prints the outcome and what was added.
+show :: proc(name: string_view, source: []u8, limit: int = 1000) {
+	out: [dynamic]u8 = {};
+	out.append(..PREFIX.bytes());
+	outcome := zlib.decompress_into(source, inout out, limit);
+	added := out.len() - PREFIX.len();
+	text := string_view.from_utf8(out[:PREFIX.len()]) or_else "";
+	switch (outcome) {
+	case .ok(used): fmt.println(name, "ok", used, "of", source.len(), "gives", added, text == PREFIX);
+	case .err(error): fmt.println(name, error.code, error.offset, "adds", added, text == PREFIX);
+	}
+}
+
+// "abc" in a stored block.
+ABC :: []u8{0x78, 0x01, 0x01, 3, 0, 0xFC, 0xFF, 'a', 'b', 'c', 0x02, 0x4D, 0x01, 0x27};
+
+changed :: proc(at: int, value: u8) -> [dynamic]u8 {
+	bytes: [dynamic]u8 = {};
+	bytes.append(..ABC);
+	bytes[at] = value;
+	return bytes;
+}
+
+headers :: proc() {
+	show("whole", ABC);
+	show("another method", changed(0, 0x77)[:]);
+	show("a window past 32 KiB", changed(0, 0x88)[:]);
+	show("a wrong check", changed(1, 0x02)[:]);
+	show("a dictionary", changed(1, 0x20)[:]);
+	show("a wrong checksum", changed(13, 0x28)[:]);
+	show("a wrong byte", changed(8, 'x')[:]);
+	show("a wrong length", changed(3, 4)[:]);
+	show("one byte over the limit", ABC, limit = 2);
+	show("at the limit", ABC, limit = 3);
+	foreach (count in 0 ..< ABC.len()) { show("cut", ABC[:count]); }
+
+	longer: [dynamic]u8 = {};
+	longer.append(..ABC);
+	longer.append(9, 9);
+	show("followed", longer[:]);
+	fmt.println(zlib.decompress(longer[:], limit = 1000));
+	fmt.println(zlib.decompress(ABC, limit = 1000));
+}
+
+// 257 literals and then a match of 3 at `distance`, as a zlib stream with a window
+// of `header`'s size and as bare DEFLATE with `max_distance`.
+windows :: proc() {
+	far := []u8{0x03, 0x06, 0x00, 0x00};  // 257 back
+	near := []u8{0x03, 0xFA, 0x1F, 0x00}; // 256 back
+	foreach (match, i in ([][]u8){near, far}.indexed()) {
+		raw: [dynamic]u8 = {};
+		raw.append(0, 1, 1, 0xFE, 0xFE);
+		plain: [dynamic]u8 = {};
+		foreach (value in 0 ..< 257) { plain.append(u8(value % 251)); }
+		raw.append(..plain[:]);
+		raw.append(..match);
+		foreach (_ in 0 ..< 3) { plain.append(plain[plain.len() - 256 - i]); }
+		sum: [4]u8 = {};
+		endian.store(sum[mut :], checksum.Adler32.of(plain[:]), .Big);
+		foreach (header in ([][2]u8){{0x08, 0x1D}, {0x18, 0x19}}) {
+			stream: [dynamic]u8 = {};
+			stream.append(..header[:]);
+			stream.append(..raw[:]);
+			stream.append(..sum[:]);
+			show(fmt.to_string(mem.default_allocator(), 256 + i, "back in", 256 << uint(header[0] >> 4)), stream[:]);
+		}
+		foreach (most in ([]int){1, 256, 257, deflate.MAX_DISTANCE}) {
+			out: [dynamic]u8 = {};
+			fmt.println(most, deflate.decompress_into(raw[:], inout out, 1000, max_distance = most), out.len());
+		}
+	}
+}
+
+// 5000 zeros, which outgrow the first room made for so short a stream.
+ZEROS :: []u8{0xED, 0xC1, 0x31, 0x01, 0x00, 0x00, 0x00, 0xC2, 0xA0, 0xF5, 0x4F, 0x6D, 0x0A, 0x3F, 0xA0, 0x00, 0x00, 0x00, 0x00, 0x80, 0xB7, 0x01};
+
+memory :: proc() {
+	// 1000 zeros in a stored block.
+	stream: [dynamic]u8 = {};
+	stream.append(1, 0xE8, 0x03, 0x17, 0xFC);
+	stream.resize(1005);
+	foreach (size in ([]int){256, 4096, 65536}) {
+		buffer: [dynamic]u8 = {};
+		buffer.resize(size);
+		arena := mem.Arena.from_buffer(buffer[mut :]);
+		switch (deflate.decompress(stream[:], limit = 1000, allocator = arena.allocator())) {
+		case .ok(out): fmt.println(size, "ok", out.len());
+		case .err(error): fmt.println(size, error);
+		}
+		// Out of memory with output already written.
+		out: [dynamic]u8 via arena.allocator() = {};
+		_ = out.try_append(1, 2, 3);
+		switch (deflate.decompress_into(ZEROS, inout out, 5000)) {
+		case .ok(used): fmt.println(size, "ok", used, out.len());
+		case .err(error): fmt.println(size, error.code, out);
+		}
+	}
+
+	// Room the caller reserved is enough, however little is left of the allocator.
+	reserved: [dynamic]u8 = {};
+	reserved.reserve(1000);
+	before := reserved.cap();
+	fmt.println(deflate.decompress_into(stream[:], inout reserved, 1000), reserved.len(), reserved.cap() == before);
+	// The largest limit is no limit, even behind what an array holds.
+	fmt.println(deflate.decompress_into(stream[:], inout reserved, 0x7FFFFFFFFFFFFFFF), reserved.len());
+}
+
+main :: proc() {
+	headers();
+	windows();
+	memory();
+}

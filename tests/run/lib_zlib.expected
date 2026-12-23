@@ -1,0 +1,47 @@
+whole ok 14 of 14 gives 3 true
+another method Invalid_Data 0 adds 0 true
+a window past 32 KiB Invalid_Data 0 adds 0 true
+a wrong check Invalid_Data 1 adds 0 true
+a dictionary Unsupported 1 adds 0 true
+a wrong checksum Bad_Checksum 10 adds 0 true
+a wrong byte Bad_Checksum 10 adds 0 true
+a wrong length Invalid_Data 6 adds 0 true
+one byte over the limit Limit_Exceeded 6 adds 0 true
+at the limit ok 14 of 14 gives 3 true
+cut Unexpected_End 0 adds 0 true
+cut Unexpected_End 1 adds 0 true
+cut Unexpected_End 2 adds 0 true
+cut Unexpected_End 3 adds 0 true
+cut Unexpected_End 4 adds 0 true
+cut Unexpected_End 5 adds 0 true
+cut Unexpected_End 6 adds 0 true
+cut Unexpected_End 7 adds 0 true
+cut Unexpected_End 8 adds 0 true
+cut Unexpected_End 9 adds 0 true
+cut Unexpected_End 10 adds 0 true
+cut Unexpected_End 11 adds 0 true
+cut Unexpected_End 12 adds 0 true
+cut Unexpected_End 13 adds 0 true
+followed ok 14 of 16 gives 3 true
+.err(Error{code = Trailing_Data, offset = 14})
+.ok([97, 98, 99])
+256 back in 256 ok 272 of 272 gives 260 true
+256 back in 512 ok 272 of 272 gives 260 true
+1 .err(Error{code = Invalid_Data, offset = 264}) 0
+256 .ok(266) 260
+257 .ok(266) 260
+32768 .ok(266) 260
+257 back in 256 Invalid_Data 266 adds 0 true
+257 back in 512 ok 272 of 272 gives 260 true
+1 .err(Error{code = Invalid_Data, offset = 264}) 0
+256 .err(Error{code = Invalid_Data, offset = 264}) 0
+257 .ok(266) 260
+32768 .ok(266) 260
+256 Error{code = Out_Of_Memory, offset = 4}
+256 Out_Of_Memory [1, 2, 3]
+4096 ok 1000
+4096 Out_Of_Memory [1, 2, 3]
+65536 ok 1000
+65536 ok 22 5003
+.ok(1005) 1000 true
+.ok(1005) 2000

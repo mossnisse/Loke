@@ -1,0 +1,10 @@
+package main;
+
+import "core:compress/deflate";
+import "core:fmt";
+
+// standard-library.md "`core:compress/deflate`": a caller's mistake panics, whatever the
+// stream holds.
+main :: proc() {
+	fmt.println(deflate.decompress([]u8{3, 0}, limit = -1));
+}

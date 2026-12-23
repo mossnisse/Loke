@@ -1,0 +1,10 @@
+package main;
+
+import "core:compress/zlib";
+import "core:fmt";
+
+// standard-library.md "`core:compress/zlib`": a caller's mistake panics, whatever the
+// stream holds.
+main :: proc() {
+	fmt.println(zlib.decompress({}, limit = -1));
+}

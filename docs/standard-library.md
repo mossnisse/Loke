@@ -20,6 +20,7 @@ Examples use Loke syntax; the API summaries use Odin-style declaration sketches.
 | Read or write JSON | [`core:encoding/json`](#coreencodingjson) |
 | Read or write a binary format | [`core:encoding/binary`](#coreencodingbinary) |
 | Detect accidental corruption with a CRC | [`core:checksum`](#corechecksum) |
+| Decompress zlib or DEFLATE data | [`core:compress/zlib`](#corecompresszlib), [`core:compress/deflate`](#corecompressdeflate) |
 | Call foreign text APIs | [`core:cstrings`](#corecstrings), [`core:encoding/utf16`](#coreencodingutf16) |
 | Store integers in a fixed byte order, or read a field of validated bytes | [`core:endian`](#coreendian) |
 | Access process state or start a child | [`core:os`](#coreos-additions), [`core:process`](#coreprocess) |
@@ -193,6 +194,8 @@ core:encoding/utf16   UTF-8 to UTF-16 and back
 core:encoding/json    JSON documents, values, and a streaming writer
 core:encoding/binary  typed fields over bytes, bounded readers, sink-generic writers
 core:checksum         CRCs of any catalogue parameter set, and Adler-32
+core:compress/deflate raw DEFLATE decompression
+core:compress/zlib    zlib streams: DEFLATE with a header and an Adler-32
 core:endian           fixed byte-order wrappers and byte-slice fields
 core:math             elementary functions, Complex, Quaternion
 core:math/repro       correctly rounded elementary functions
@@ -2449,6 +2452,64 @@ The library guarantees the arithmetic; these choices are the format's:
   the magic and the length too.
 - **Check before trusting.** Verify a body's CRC before interpreting its fields, and
   still bound-check them, because a CRC does not defend against a crafted file.
+
+## `core:compress/deflate`
+
+Raw DEFLATE, [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951): the compressed format
+inside zlib, gzip, PNG, and ZIP, with no header, length, or checksum of its own. It
+decompresses; a compressor is [planned](compression-and-images.md).
+
+```loke
+Code :: enum { Unexpected_End, Invalid_Data, Limit_Exceeded, Trailing_Data, Out_Of_Memory }
+Error :: struct { code: Code, offset: int }
+
+MAX_DISTANCE :: 32768;
+
+decompress :: proc(source: []u8, limit: int,
+	allocator: Allocator = mem.default_allocator()) -> Result([dynamic]u8, Error);
+decompress_into :: proc(source: []u8, out: inout [dynamic]u8, limit: int,
+	max_distance: int = MAX_DISTANCE) -> Result(int, Error);
+```
+
+- **`limit` is required**, and bounds the bytes a call adds: a stream can expand to 1032
+  times its size. Exactly `limit` bytes is allowed. The output grows as bytes are
+  decoded, so a large limit reserves nothing.
+- **`decompress` takes exactly one stream.** Bytes after it are `Trailing_Data`.
+- **`decompress_into` appends**, and answers how many bytes of `source` the stream took,
+  its last partial byte included, so that a format reads on from there. After an error
+  `out` holds what it did before. It writes straight into capacity `out` already has.
+- **A match stays inside the call's own output**, never in what `out` held, and within
+  `max_distance`, for a format that declares a smaller window.
+- **An error is a code and a byte offset**: the input's length for `Unexpected_End`, the
+  first unused byte for `Trailing_Data`, and otherwise the last byte read. Malformed
+  input never panics. A negative `limit`, or a `max_distance` outside 1 to
+  `MAX_DISTANCE`, is the caller's mistake and does.
+- **Incomplete codes are refused**, as zlib refuses them, but for the two a block needs
+  to say that it hardly uses an alphabet: a single code of one bit, and no distance code
+  at all.
+
+## `core:compress/zlib`
+
+zlib streams, [RFC 1950](https://www.rfc-editor.org/rfc/rfc1950): DEFLATE between a
+two-byte header and a big-endian Adler-32 of the decompressed bytes.
+
+```loke
+Code :: enum {
+	Unexpected_End, Invalid_Data, Unsupported, Bad_Checksum,
+	Limit_Exceeded, Trailing_Data, Out_Of_Memory,
+}
+Error :: struct { code: Code, offset: int }
+
+decompress :: proc(source: []u8, limit: int,
+	allocator: Allocator = mem.default_allocator()) -> Result([dynamic]u8, Error);
+decompress_into :: proc(source: []u8, out: inout [dynamic]u8, limit: int) -> Result(int, Error);
+```
+
+Both follow [`core:compress/deflate`](#corecompressdeflate)'s rules, and what
+`decompress_into` answers includes the header and the checksum. `Unsupported` is a
+stream that needs a preset dictionary. `Bad_Checksum`, at the checksum's first byte, is
+found only once everything is decompressed, and leaves `out` as it was all the same. A
+match farther back than the window the header declares is `Invalid_Data`.
 
 ## `core:slice`
 

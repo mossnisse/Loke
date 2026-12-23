@@ -4558,6 +4558,12 @@ boundaries and API shapes follow a few common choices:
   value that meant 0 would be a forgotten initialization. Its loop adds a byte at a
   time with `+%`: at `-opt=speed` that ran at 3.0 GB/s, against 2.2 with checked
   additions and 2.5 for a weighted sum written to be vectorized.
+- **Decompression requires a limit.** A default would be wrong for someone and forgotten
+  by everyone else, and with none a small file can use up memory. Formats nearly always
+  know the size or the most they accept.
+- **`decompress_into` answers what it consumed, not what it wrote.** The array's length
+  says the second. The first is all a container format has to find what follows the
+  stream, since DEFLATE does not announce its length.
 - **Files and process state are separate.** `core:fs` owns files; `core:os` owns
   process state. There is one spelling for opening a file.
 - **I/O errors own scalar data.** An operation enum and native code avoid

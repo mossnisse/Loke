@@ -1,0 +1,11 @@
+package main;
+
+import "core:compress/deflate";
+import "core:fmt";
+
+// standard-library.md "`core:compress/deflate`": a caller's mistake panics, whatever the
+// stream holds.
+main :: proc() {
+	out: [dynamic]u8 = {};
+	fmt.println(deflate.decompress_into([]u8{3, 0}, inout out, 1, max_distance = 32769));
+}
