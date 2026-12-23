@@ -75,14 +75,12 @@ first_sum_of_zero :: proc() {
 }
 
 // A run of the largest bytes from the largest sums, which comes nearest to
-// wrapping. A first sum of 65520 is -1, so each zero byte takes one off the second.
+// wrapping. The first 257 bytes give sums of 65520 and 2047; 65520 is -1, so each zero
+// byte takes one off the second, and 2048 of them bring it to 65520 as well.
 largest_run :: proc() {
 	bytes := repeated(0xFF, 256);
 	bytes.append(0xEF);
-	for (reference(bytes[:]) != 0xFFF0FFF0) {
-		short := reference(bytes[:]) >> 16;
-		foreach (_ in 0 ..= short) { bytes.append(0); }
-	}
+	bytes.resize(bytes.len() + 2048);
 	a: checksum.Adler32 = {};
 	a.update(bytes[:]);
 	expect("the largest sums", a.sum(), 0xFFF0FFF0);
