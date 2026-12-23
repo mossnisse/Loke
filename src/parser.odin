@@ -1186,6 +1186,11 @@ finish_constant :: proc(p: ^Parser, d: ^Decl, start: Token, in_header: bool) -> 
 		adopt_record_attributes(p, d, record)
 	}
 	d.values = one(p, value)
+	// design.md "Program entry and exit": a failure `main` returns is printed.
+	if literal, is_proc := value.(^Expr_Proc); is_proc && !in_header && len(d.names) == 1 &&
+	   d.names[0].text == "main" && literal.signature.result != nil {
+		append_implied(p, .Decimal, d.names[0].span.lo)
+	}
 
 	// Do not compound a malformed value with a missing-`;` diagnostic.
 	if expr_has_error(value) {
@@ -2502,6 +2507,12 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 			c.callee = e
 			c.args = args
 			c.has_error = !args_ok || expr_has_error(e)
+			// design.md "Built-in procedures": the values after the message are
+			// printed, and `core:strconv/decimal` spells a float among them.
+			if callee, named := e.(^Expr_Ident); named &&
+			   (callee.name == "panic" && len(args) > 1 || callee.name == "assert" && len(args) > 2) {
+				append_implied(p, .Decimal, callee.span.lo)
+			}
 			e = c
 
 		case .Lbracket:

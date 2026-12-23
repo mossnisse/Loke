@@ -7,7 +7,7 @@ import "core:strconv";
 // Float text does not follow the process locale (standard-library
 // "`core:strconv`" and "`core:fmt`"): a program that switches the C library to
 // a decimal-comma locale for its own C code still parses and prints `1.5`.
-// Parsing consults no locale, and printing uses the "C" one. Before,
+// Neither consults a locale. Before,
 // `parse_f64("1.5")` stopped at the point and answered `1.0`, and `fmt`
 // printed `1.,5`.
 //
@@ -31,16 +31,16 @@ main :: proc() {
 	value := strconv.parse_f64(fmt.to_string(mem.default_allocator(), 0.1)) or_else 0.0;
 	fmt.println(value == 0.1);
 
-	// The fallible form spells in the same locale.
+	// So does the text in a buffer.
 	spelled: [fmt.FLOAT_SPELLING_MAX]u8 = {};
 	values := []f64{1.5, -0.0, 0.1, 1e21, 5e-324, -2.2250738585072014e-308};
 	foreach (number in values) {
-		used := fmt.try_spell_f64(number, &mut spelled) or_else panic("no numeric locale");
+		used := fmt.spell_f64(number, &mut spelled);
 		fmt.print(string_view.from_utf8(spelled[:used]) or_else "?", "");
 	}
 	zero := 0.0;
-	nan_used := fmt.try_spell_f64(zero / zero, &mut spelled) or_else panic("no numeric locale");
+	nan_used := fmt.spell_f64(zero / zero, &mut spelled);
 	fmt.print(string_view.from_utf8(spelled[:nan_used]) or_else "?", "");
-	infinity_used := fmt.try_spell_f64(-1.0 / zero, &mut spelled) or_else panic("no numeric locale");
+	infinity_used := fmt.spell_f64(-1.0 / zero, &mut spelled);
 	fmt.println(string_view.from_utf8(spelled[:infinity_used]) or_else "?");
 }

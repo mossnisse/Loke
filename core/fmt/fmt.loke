@@ -11,9 +11,12 @@
 	change a type's printed representation.
 */
 // standard-library.md "Printed forms". Both layouts are shared with the seed
-// runtime, which is where a formatter's bytes finally go.
+// runtime, which is where a formatter's bytes finally go. It spells the integers
+// too; a float is `core:strconv/decimal`'s.
 @(public)
 package fmt;
+
+import "core:strconv/decimal";
 
 /**
 	One byte sink. Any record with this `write` is one, so the same view serves a
@@ -214,7 +217,9 @@ Fixed :: struct { @(private) value: f64, @(private) digits: int }
 
 impl Fixed {
 	format :: proc(self, writer: Writer, options: Options) {
-		rt_fmt_fixed(&writer, self.value, self.digits);
+		text: [decimal.FIXED_SPELLING_MAX]u8 = {};
+		used := decimal.spell_fixed(self.value, self.digits, &mut text);
+		writer.write(text[:used]);
 	}
 }
 
@@ -323,48 +328,29 @@ impl Unsigned {
 	}
 }
 
-// ------------------------------------------------------ fallible spelling --
+// --------------------------------------------------------- float spelling --
 
-/**
-	What can stop `try_spell_f64`: the "C" numeric locale every float spelling
-	goes through could not be made. `Out_Of_Memory` when that was an allocation
-	failure, `Unavailable` otherwise. Printing panics instead, because a sink
-	has no way to report it.
-*/
-Backend_Error :: enum { Out_Of_Memory, Unavailable }
-
-/// The most bytes `try_spell_f64` writes.
-FLOAT_SPELLING_MAX :: 32;
+/// The most bytes `spell_f64`, `spell_f32`, or `spell_f16` writes.
+FLOAT_SPELLING_MAX :: decimal.SPELLING_MAX;
 
 /**
 	`value` as `print` spells it, written to the start of `destination`,
 	answering how many bytes it took: the shortest text that reads back as the
-	same value, or `nan`, `inf`, and `-inf`. It neither allocates nor writes
-	through a sink, so a writer that must report every failure can spell a
-	float without one.
+	same value, or `nan`, `inf`, or `-inf`. Nothing here can fail, allocates, or
+	writes through a sink, so a constant can hold a float's text.
 */
-// standard-library "`core:fmt`": the shared fallible primitive
-// `core:encoding/json` writes floats with.
-try_spell_f64 :: proc(
-	value: f64, destination: ^mut [FLOAT_SPELLING_MAX]u8,
-) -> Result(int, Backend_Error) {
-	used := rt_try_spell_f64(destination, value);
-	if (used == -NUMERIC_OUT_OF_MEMORY) { return .err(.Out_Of_Memory); }
-	if (used < 0) { return .err(.Unavailable); }
-	return used;
+// standard-library "`core:fmt`": the same procedures a float's generated
+// `format` calls.
+spell_f64 :: proc(value: f64, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int {
+	return decimal.spell_f64(value, destination);
 }
 
-// `loke_rt.h`'s answer for a locale that failed to allocate.
-@(private)
-NUMERIC_OUT_OF_MEMORY :: 2;
+/// The same for an `f32`, whose text need only read back as that `f32`.
+spell_f32 :: proc(value: f32, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int {
+	return decimal.spell_f32(value, destination);
+}
 
-// The seed runtime is part of every link, and a `Writer` has its writer record's
-// layout. Private, or the file-wide `@(public)` would export them as
-// `fmt.rt_fmt_fixed` and `fmt.rt_try_spell_f64`.
-@(private)
-foreign loke_runtime {
-	@(link_name="loke_rt_v1_fmt_fixed")
-	rt_fmt_fixed :: proc "c" (writer: ^Writer, value: f64, digits: int) ---;
-	@(link_name="loke_rt_v1_try_spell_f64")
-	rt_try_spell_f64 :: proc "c" (out: ^mut [FLOAT_SPELLING_MAX]u8, value: f64) -> int ---;
+/// The same for an `f16`.
+spell_f16 :: proc(value: f16, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int {
+	return decimal.spell_f16(value, destination);
 }

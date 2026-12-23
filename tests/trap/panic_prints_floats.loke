@@ -1,0 +1,14 @@
+package main;
+
+// compiler-architecture.md "Printing a float": a formatted `panic` spells its
+// floats, each at its own width, in a program that never imports `core:fmt`.
+
+Celsius :: distinct f32;
+Reading :: struct { value: Celsius, raw: [2]f64 }
+
+main :: proc() {
+	half: f16 = 0.1;
+	reading := Reading{36.6, {1e21, -0.0}};
+	zero := 0.0;
+	panic("reading", half, reading, zero / zero, -1.0 / zero);
+}

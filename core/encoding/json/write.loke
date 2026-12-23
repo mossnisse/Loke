@@ -145,11 +145,8 @@ impl Writer($W) {
 		self.check() or_return;
 		if (!math.is_finite(value)) { return self.fail(.Non_Finite); }
 		spelled: [fmt.FLOAT_SPELLING_MAX]u8 = {};
-		switch (fmt.try_spell_f64(value, &mut spelled)) {
-		case .ok(count): return self.scalar(spelled[:count]);
-		case .err(error):
-			return self.fail(Write_Code.Out_Of_Memory if error == .Out_Of_Memory else Write_Code.Backend_Failure);
-		}
+		used := fmt.spell_f64(value, &mut spelled);
+		return self.scalar(spelled[:used]);
 	}
 
 	/// The number exactly as it is spelled.

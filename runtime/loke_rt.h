@@ -500,20 +500,6 @@ void loke_rt_v1_fmt_i128(
 	const loke_rt_writer_v1 *w, uint64_t low, uint64_t high, const loke_rt_options_v1 *o);
 void loke_rt_v1_fmt_u128(
 	const loke_rt_writer_v1 *w, uint64_t low, uint64_t high, const loke_rt_options_v1 *o);
-void loke_rt_v1_fmt_f64(const loke_rt_writer_v1 *w, double value);
-void loke_rt_v1_fmt_f32(const loke_rt_writer_v1 *w, float value);
-/* The C ABI has no `f16`, so it arrives as the `float` holding it exactly. */
-void loke_rt_v1_fmt_f16(const loke_rt_writer_v1 *w, float value);
-void loke_rt_v1_fmt_fixed(const loke_rt_writer_v1 *w, double value, int64_t digits);
-/* Float text in the "C" numeric locale, whatever the process locale is, for
- * `fmt.try_spell_f64`, which answers a failure to make that locale where
- * printing panics. It writes what `fmt_f64` prints into `out`, which holds
- * `LOKE_RT_FLOAT_SPELLING_MAX` bytes, and answers the count, or one of the
- * codes below negated. */
-#define LOKE_RT_NUMERIC_OUT_OF_MEMORY 2
-#define LOKE_RT_NUMERIC_UNAVAILABLE 3
-#define LOKE_RT_FLOAT_SPELLING_MAX 32
-int64_t loke_rt_v1_try_spell_f64(uint8_t *out, double value);
 void loke_rt_v1_fmt_bool(const loke_rt_writer_v1 *w, int32_t value);
 void loke_rt_v1_fmt_rune(const loke_rt_writer_v1 *w, int32_t value);
 void loke_rt_v1_fmt_quoted(const loke_rt_writer_v1 *w, const uint8_t *bytes, int64_t count);

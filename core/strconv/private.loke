@@ -3,6 +3,7 @@
 package strconv;
 
 import "core:math";
+import "core:strconv/decimal";
 
 // The significant digits `parse_f64` keeps in a `u64`: every 19-digit number
 // fits, and so does one more than the largest.
@@ -19,6 +20,10 @@ KEPT_DIGITS :: 768;
 // written exponent need not be read exactly beyond it.
 EXPONENT_LIMIT :: 400;
 
+// The powers of ten between: `round_decimal` says why no other is needed.
+MIN_POWER_OF_TEN :: -342;
+MAX_POWER_OF_TEN :: 308;
+
 // An `f64`'s bits: the sign, the infinity, and the bit a normal mantissa
 // leaves implicit.
 SIGN :: u64(0x8000000000000000);
@@ -31,16 +36,17 @@ IMPLICIT_BIT :: u64(0x0010000000000000);
 //
 // This is the Eisel-Lemire algorithm as the `fast_float` library has it. Ten to
 // `exponent` is two to it times five to it, and the first only moves the binary
-// exponent, so the bits wanted are the top of `mantissa` times a power of five.
-// `POWERS_OF_FIVE` holds 128 bits of each power, and the product of those with
-// a 64-bit mantissa always has the 55 bits used here right, which
-// "powers_of_five.loke" gives the reference for; so no input needs a fallback.
+// exponent, so the bits wanted are the top of `mantissa` times a power of five
+// (Daniel Lemire, "Number Parsing at a Gigabyte per Second", 2021). The product
+// of 128 bits of the power with a 64-bit mantissa always has the 55 bits used
+// here right (Noble Mushtak and Daniel Lemire, "Fast Number Parsing Without
+// Fallback", 2023); so no input needs a fallback.
 round_decimal :: proc(mantissa: u64, exponent: int) -> u64 {
 	// The largest mantissa `parse_f64` passes, ten to the 19th, is at ten to the
 	// -343 still below half the smallest subnormal, and the smallest, one, is at
 	// ten to the 309 above the largest `f64`.
-	if (mantissa == 0 || exponent < MIN_POWER_OF_FIVE) { return 0; }
-	if (exponent > MAX_POWER_OF_FIVE) { return INFINITY; }
+	if (mantissa == 0 || exponent < MIN_POWER_OF_TEN) { return 0; }
+	if (exponent > MAX_POWER_OF_TEN) { return INFINITY; }
 
 	// The mantissa with its top bit set, and the `zeros` that were above it.
 	zeros := math.leading_zeros(mantissa);
@@ -49,10 +55,14 @@ round_decimal :: proc(mantissa: u64, exponent: int) -> u64 {
 	// The 55 bits are the 53 of an `f64`'s mantissa, one to round by, and one
 	// more because the product's top bit may be clear. The low half of the power
 	// can change them only when the nine bits below them are all ones.
-	index := 2 * (exponent - MIN_POWER_OF_FIVE);
-	product := u128(w) *% u128(POWERS_OF_FIVE[index]);
+	power := decimal.power_of_five(exponent);
+	// The proof is of `fast_float`'s table, which rounds the reciprocal of a power
+	// that fits 64 bits up, so that a mantissa the power divides gives a product
+	// no smaller than the exact quotient.
+	if (exponent < 0 && exponent >= -27) { power += 1; }
+	product := u128(w) *% (power >> 64);
 	if ((product >> 64) & 0x1FF == 0x1FF) {
-		product += (u128(w) *% u128(POWERS_OF_FIVE[index + 1])) >> 64;
+		product += (u128(w) *% (power & 0xFFFFFFFFFFFFFFFF)) >> 64;
 	}
 	high := u64(product >> 64);
 	low := u64(product & 0xFFFFFFFFFFFFFFFF);
@@ -86,46 +96,6 @@ round_decimal :: proc(mantissa: u64, exponent: int) -> u64 {
 	return bits if bits < INFINITY else INFINITY;
 }
 
-// A natural number as little-endian 64-bit limbs, for `above_halfway`. Neither
-// side of its comparison reaches 2^2607: the largest is a halfway point's 54
-// bits times five to the 1092, for `KEPT_DIGITS` and a sticky digit at the
-// smallest power of ten, times two to the 17.
-BIG_LIMBS :: 41;
-
-Big :: struct {
-	limbs: [BIG_LIMBS]u64,
-	used:  int,
-}
-
-impl Big {
-	// `self` times `factor`, plus `addend`.
-	mul_add :: proc(self: inout Big, factor: u64, addend: u64) {
-		carry := addend;
-		for (i := 0; i < self.used; i += 1) {
-			wide := u128(self.limbs[i]) *% u128(factor) + u128(carry);
-			self.limbs[i] = u64(wide & 0xFFFFFFFFFFFFFFFF);
-			carry = u64(wide >> 64);
-		}
-		if (carry != 0) {
-			self.limbs[self.used] = carry;
-			self.used += 1;
-		}
-	}
-
-	// `self` times `base` to the `power`, as many factors at a time as a `u64`
-	// holds. A `power` of zero or less changes nothing.
-	scale :: proc(self: inout Big, base: u64, power: int) {
-		factor: u64 = 1;
-		for (left := power; left > 0; left -= 1) {
-			factor *= base;
-			if (left == 1 || factor > 0xFFFFFFFFFFFFFFFF / base) {
-				self.mul_add(factor, 0);
-				factor = 1;
-			}
-		}
-	}
-}
-
 // Whether the decimal `digits`, which may hold underscores and a point, rounds
 // to the `f64` after the one with bits `low` rather than to that one. `low` is
 // not negative, `exponent` is the power of ten of the decimal's first
@@ -135,23 +105,26 @@ impl Big {
 // The decimal is compared with the point halfway between them, exactly: both
 // are an integer times powers of two and five, a negative power on one side is
 // a positive one on the other, and what is left is two integers. `KEPT_DIGITS`
-// says why a sticky one may stand for the digits past those.
+// says why a sticky one may stand for the digits past those. Neither side reaches
+// 2^2607, which `decimal.Big` holds: the largest is a halfway point's 54 bits
+// times five to the 1092, for `KEPT_DIGITS` and a sticky digit at the smallest
+// power of ten, times two to the 17.
 above_halfway :: proc(digits: []u8, exponent: int, low: u64) -> bool {
-	// `decimal` times ten to `power10`.
-	decimal: Big = {};
+	// `written` times ten to `power10`.
+	written: decimal.Big = {};
 	count := 0;
 	sticky := false;
 	foreach (byte in digits) {
 		if (!is_digit(byte) || (count == 0 && byte == u8('0'))) { continue; }
 		if (count < KEPT_DIGITS) {
-			decimal.mul_add(10, u64(byte - u8('0')));
+			written.mul_add(10, u64(byte - u8('0')));
 			count += 1;
 		} else if (byte != u8('0')) {
 			sticky = true;
 		}
 	}
 	if (sticky) {
-		decimal.mul_add(10, 1);
+		written.mul_add(10, 1);
 		count += 1;
 	}
 	power10 := exponent + MANTISSA_DIGITS - count;
@@ -166,16 +139,16 @@ above_halfway :: proc(digits: []u8, exponent: int, low: u64) -> bool {
 		mantissa |= IMPLICIT_BIT;
 		power2 = int(low >> 52) - 1076;
 	}
-	halfway: Big = {};
+	halfway: decimal.Big = {};
 	halfway.mul_add(1, 2 * mantissa + 1);
 
-	decimal.scale(5, power10);
+	written.scale(5, power10);
 	halfway.scale(5, -power10);
-	decimal.scale(2, power10 - power2);
+	written.scale(2, power10 - power2);
 	halfway.scale(2, power2 - power10);
-	if (decimal.used != halfway.used) { return decimal.used > halfway.used; }
-	for (i := decimal.used - 1; i >= 0; i -= 1) {
-		if (decimal.limbs[i] != halfway.limbs[i]) { return decimal.limbs[i] > halfway.limbs[i]; }
+	if (written.used != halfway.used) { return written.used > halfway.used; }
+	for (i := written.used - 1; i >= 0; i -= 1) {
+		if (written.limbs[i] != halfway.limbs[i]) { return written.limbs[i] > halfway.limbs[i]; }
 	}
 	// A tie goes to the even mantissa, which is the odd one's neighbour.
 	return low & 1 == 1;

@@ -624,7 +624,6 @@ write_status :: proc(outcome: Status(json.Write_Error)) -> string_view {
 		case .Limit_Exceeded:  return "Limit_Exceeded";
 		case .Non_Finite:      return "Non_Finite";
 		case .Out_Of_Memory:   return "Out_Of_Memory";
-		case .Backend_Failure: return "Backend_Failure";
 		case .Io:              return "Io";
 		}
 	}

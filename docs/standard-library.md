@@ -186,6 +186,7 @@ core:simd             cross-lane SIMD operations
 core:thread           threads, mutexes, monitors, channels, rings, and pools
 core:fmt              value formatting and process diagnostics
 core:strconv          scalar parsing
+core:strconv/decimal  the decimal text of floats, below core:fmt and core:strconv
 core:strings          UTF-8 algorithms and String_Builder
 core:cstrings         owned zero-terminated buffers
 core:encoding/utf16   UTF-8 to UTF-16 and back
@@ -1499,10 +1500,10 @@ pad_left(value: $T, width: int) -> Padded(T)
 pad_right(value: $T, width: int) -> Padded(T)
 zero_pad(value: $T, width: int) -> Padded(T) where Integral(T), T != rune
 
-Backend_Error :: enum { Out_Of_Memory, Unavailable }
 FLOAT_SPELLING_MAX :: 32
-try_spell_f64(value: f64, destination: ^mut [FLOAT_SPELLING_MAX]u8)
-	-> Result(int, Backend_Error)
+spell_f64(value: f64, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int
+spell_f32(value: f32, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int
+spell_f16(value: f16, destination: ^mut [FLOAT_SPELLING_MAX]u8) -> int
 ```
 
 A `Writer` borrows its sink: any record with a `write(self: inout, bytes:
@@ -1528,19 +1529,30 @@ back to back for a `format` method or a line whose punctuation is its own.
 `Options.base` is 2 to 36 and any other
 value reads as 10; it and `uppercase` reach integers and whatever a type's
 `format` passes them to. A float prints the shortest spelling that reads back
-as the same value at its own width. Floats always print with a `.` point,
-whatever numeric locale foreign code has set for the C library; if the C
-library cannot create its "C" numeric locale for this, printing a float panics.
+as the same value at its own width; of those equally short it is the nearest
+one to the value, and of two equally near the one with the even last digit.
+Floats always print with a `.` point: no locale is consulted, whatever foreign
+code has set for the C library, and spelling a float cannot fail.
 [Printed forms](#printed-forms) gives every generated form, including floats and
 the quoting of strings inside aggregates.
 
-`try_spell_f64` writes the bytes printing would write for an `f64`, `nan`,
-`inf`, and `-inf` included, to the start of a caller's fixed buffer and
-answers their count. It neither allocates nor writes through a sink, and it
-reports the numeric locale failure as a `Backend_Error` instead of panicking:
-`Out_Of_Memory` when creating the locale failed to allocate, `Unavailable`
-otherwise. A writer that must report every failure, such as
-[`core:encoding/json`'s](#writing), spells floats with it.
+`spell_f64`, `spell_f32`, and `spell_f16` write the bytes printing would write
+for the value, `nan`, `inf`, and `-inf` included, to the start of a caller's
+fixed buffer and answer their count. They allocate nothing, write through no
+sink, and call no foreign code, so a constant can hold a float's text
+([Compile-time procedure evaluation](design.md#compile-time-procedure-evaluation)):
+
+```loke
+Text :: struct { bytes: [fmt.FLOAT_SPELLING_MAX]u8, used: int }
+
+text_of :: proc(value: f64) -> Text {
+	text := Text{};
+	text.used = fmt.spell_f64(value, &mut text.bytes);
+	return text;
+}
+
+TENTH :: text_of(0.1); // the bytes of `0.1`
+```
 
 Width and precision belong to one value, not to a call, so they are spelled
 by wrapping it: nothing nested and no type's own `format` has to interpret
@@ -2082,7 +2094,7 @@ at its nearer end.
 ```loke
 Write_Code :: enum {
 	Invalid_State, Invalid_Options, Limit_Exceeded, Non_Finite, Out_Of_Memory,
-	Backend_Failure, Io,
+	Io,
 }
 Write_Error :: struct { code: Write_Code, io: io.Error }
 Write_Options :: struct { pretty: bool, max_depth: int, max_bytes: int }
@@ -2116,12 +2128,12 @@ open containers inline, so it allocates nothing for structure or buffering.
 Bytes reach the output with `io.write_all` when the buffer fills and at
 `finish`; a span longer than the buffer goes straight through after the
 buffered bytes. Integers are spelled by `core:fmt` into a local buffer, and
-floats by [`fmt.try_spell_f64`](#corefmt), so numeric output cannot panic.
+floats by [`fmt.spell_f64`](#corefmt), so numeric output cannot fail.
 
 The writer accepts one root value, a `key` before each member's value, and
 closes that match what is open. The first failure of any kind is latched:
 invalid ordering, an unmatched close, a depth or output limit, a non-finite
-float, an allocation or numeric backend failure, and an `io.Error` from the
+float, an allocation failure, and an `io.Error` from the
 output, which `Write_Error.io` keeps. Every later call writes nothing and
 returns that error. `finish` requires a complete root, flushes the buffer, and
 seals the writer; a repeated `finish` succeeds without I/O, and any other call
@@ -3230,6 +3242,11 @@ it ([Compile-time procedure evaluation](design.md#compile-time-procedure-evaluat
 ```loke
 PLANCK :: strconv.parse_f64("6.62607015e-34") or_else 0.0;
 ```
+
+`core:strconv/decimal` holds what parsing a float and printing one share, below
+both `core:strconv` and `core:fmt`: the float spellings, 128-bit powers of five,
+and a fixed-size big integer. A program uses the other two packages, and
+[its interface file](../core/strconv/decimal/api.loki) documents this one.
 
 Parsing allocates nothing, however long the text: digits past the 768th
 significant one are reduced to whether any of them is nonzero, which is all

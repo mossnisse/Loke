@@ -9,6 +9,10 @@ import "core:strings"
 // prints without a `base:runtime` import.
 TYPE_NAMES :: "@.loke.type_names"
 
+// `decimal.SPELLING_MAX` bytes.
+@(private = "file")
+FLOAT_SPELLING_STORAGE :: "[32 x i8]"
+
 // The constant message a `panic`/`assert` was written with.
 @(private = "file")
 panic_message_text :: proc(v: ^Expr_Call, index: int, fallback: string) -> string {
@@ -277,19 +281,14 @@ emit_format_body :: proc(e: ^Emitter, type: Type_Id, address: string) {
 		fmt.sbprintfln(&e.b, "  call void @loke_rt_v1_fmt_rune(ptr %%w, i32 %s)", value)
 
 	case .Float:
+		// `core:strconv/decimal`'s procedure for this width writes the text into a
+		// buffer. Widened, a float's shortest spelling would carry the binary noise
+		// of the narrower type.
 		llvm := llvm_type(e, under)
+		text := alloca(e, FLOAT_SPELLING_STORAGE)
 		value := load(e, llvm, address)
-		// A float prints at its own precision: widened, its shortest spelling
-		// would carry the binary noise of the narrower type.
-		switch llvm {
-		case "double":
-			fmt.sbprintfln(&e.b, "  call void @loke_rt_v1_fmt_f64(ptr %%w, double %s)", value)
-		case "float":
-			fmt.sbprintfln(&e.b, "  call void @loke_rt_v1_fmt_f32(ptr %%w, float %s)", value)
-		case:
-			widened := emit_value(e, "fpext %s %s to float", llvm, value)
-			fmt.sbprintfln(&e.b, "  call void @loke_rt_v1_fmt_f16(ptr %%w, float %s)", widened)
-		}
+		length := emit_value(e, "call i64 %s(%s %s, ptr %s)", symbol_name(e, e.c.float_spellings[under]), llvm, value, text)
+		write_bytes_call(e, "%w", text, length)
 
 	// standard-library.md "Printed forms": a checked pointer always names a
 	// value, so it prints that value, as a box does; an unchecked address prints

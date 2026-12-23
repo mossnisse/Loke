@@ -914,6 +914,19 @@ Keep these contracts:
   operands are held while later operands run, and a moved argument leaves
   that set on entry to the callee.
 
+### Printing a float
+
+The generated format of a float calls `spell_f16`, `spell_f32`, or `spell_f64` of
+[`core:strconv/decimal`](../core/strconv/decimal/decimal.loke), which writes the
+text into a buffer in the caller's frame, and hands that to the writer. The
+runtime spells no float. `core:fmt` imports the package. A formatted `panic` or
+`assert` and the failure of `main` print without `core:fmt`, so the parser records
+them (`Implied_Dependency.Decimal`) and discovery binds the package for their file,
+as it binds [`core:thread` for a `parallel` block](#lowering-parallel-blocks).
+`resolve_float_spellings` in `format.odin` finds the procedure for each float type
+the program may print, once `typeid` values are frozen, and reports `L0329` where no
+collection provides it.
+
 ### Lowering parallel blocks
 
 A [`parallel` block](design.md#structured-concurrency) needs no runtime entry

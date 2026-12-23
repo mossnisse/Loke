@@ -121,8 +121,6 @@ Write_Code :: enum {
 	/// A NaN or an infinity, which JSON cannot spell.
 	Non_Finite,
 	Out_Of_Memory,
-	/// The float spelling could not be set up (`fmt.Backend_Error`).
-	Backend_Failure,
 	/// The output stream failed; `io` holds its error.
 	Io,
 }

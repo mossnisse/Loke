@@ -1,0 +1,447 @@
+/**
+	The decimal text of floats, below `core:fmt` and `core:strconv`.
+
+	A program prints with [`core:fmt`](../../fmt/api.loki), whose `spell_f64` is
+	this package's, and parses with [`core:strconv`](../api.loki). They share the
+	powers of five and the big integers here, and `core:strconv` cannot hold them:
+	it imports `core:math`, which imports `core:fmt`.
+*/
+// standard-library "`core:fmt`" and "`core:strconv`".
+//
+// The generated `format` of a float calls `spell_f16`, `spell_f32`, and
+// `spell_f64` by name (`src/format.odin`), in a program that never imports
+// `core:fmt` too: a formatted panic prints floats. Almost every program loads
+// this package, so it imports none; `transmute` is contributed by the compiler
+// (`src/stdlib.odin`).
+@(public)
+package decimal;
+
+// -------------------------------------------------------- shortest spelling --
+
+/// The most bytes `spell_f64`, `spell_f32`, or `spell_f16` writes.
+SPELLING_MAX :: 32;
+
+/**
+	`value` as printing spells it, written to the start of `destination`,
+	answering how many bytes it took: the shortest decimal that reads back as the
+	same `f64`, or `nan`, `inf`, or `-inf`.
+*/
+spell_f64 :: proc(value: f64, destination: ^mut [SPELLING_MAX]u8) -> int {
+	return spell(transmute(u64, value), 52, 11, destination^[mut :]);
+}
+
+/// The same for an `f32`, whose text need only read back as that `f32`.
+spell_f32 :: proc(value: f32, destination: ^mut [SPELLING_MAX]u8) -> int {
+	return spell(u64(transmute(u32, value)), 23, 8, destination^[mut :]);
+}
+
+/// The same for an `f16`.
+spell_f16 :: proc(value: f16, destination: ^mut [SPELLING_MAX]u8) -> int {
+	return spell(u64(transmute(u16, value)), 10, 5, destination^[mut :]);
+}
+
+// A float's encoding taken apart: its magnitude is `mantissa` times two to
+// `exponent`. Neither means anything for a NaN or an infinity.
+@(private)
+Parts :: struct {
+	negative: bool,
+	finite:   bool,
+	mantissa: u64,
+	exponent: int,
+	// The float is a power of two whose neighbour below is half as far away as
+	// the one above.
+	narrow_below: bool,
+}
+
+// The parts of the format with this many stored mantissa and exponent bits.
+@(private)
+take_apart :: proc(bits: u64, mantissa_bits: int, exponent_bits: int) -> Parts {
+	implicit := u64(1) << mantissa_bits;
+	largest := (1 << exponent_bits) - 1;
+	fraction := bits & (implicit - 1);
+	biased := int(bits >> mantissa_bits) & largest;
+	// A subnormal has the exponent of the smallest normal, and no implicit bit.
+	normal := biased != 0;
+	return Parts{
+		negative = bits >> (mantissa_bits + exponent_bits) != 0,
+		finite = biased != largest,
+		mantissa = fraction | (implicit if normal else 0),
+		exponent = (biased if normal else 1) - largest / 2 - mantissa_bits,
+		narrow_below = fraction == 0 && biased > 1,
+	};
+}
+
+// `nan`, `inf`, or `-inf`. A NaN's sign carries no value.
+@(private)
+spell_special :: proc(bits: u64, mantissa_bits: int, negative: bool, out: []mut u8) -> int {
+	if (bits & ((u64(1) << mantissa_bits) - 1) != 0) { return put(out, 0, "nan"); }
+	return put(out, 0, "-inf" if negative else "inf");
+}
+
+// `text` at `out[at]`, answering where it ends.
+@(private)
+put :: proc(out: []mut u8, at: int, text: string_view) -> int {
+	end := at;
+	foreach (byte in text.bytes()) {
+		out[end] = byte;
+		end += 1;
+	}
+	return end;
+}
+
+// standard-library.md "Printed forms": fixed notation from 1e-4 to below 1e17,
+// which keeps one fractional digit so that a float never reads as an integer,
+// and a bare exponent outside that. The longest is `-2.2250738585072014e-308`,
+// 24 bytes.
+@(private)
+spell :: proc(bits: u64, mantissa_bits: int, exponent_bits: int, out: []mut u8) -> int {
+	value := take_apart(bits, mantissa_bits, exponent_bits);
+	if (!value.finite) { return spell_special(bits, mantissa_bits, value.negative, out); }
+	at := put(out, 0, "-") if value.negative else 0;
+	if (value.mantissa == 0) { return put(out, at, "0.0"); }
+
+	number := shortest(value);
+	for (; number.digits % 10 == 0; number.digits /= 10) { number.exponent += 1; }
+	digits: [20]u8 = {};
+	first := put_digits(&mut digits, number.digits);
+	count := digits.len() - first;
+	// Of the first digit, which is how many digits come before the point, less
+	// one.
+	exponent := number.exponent + count - 1;
+
+	if (exponent < -4 || exponent >= 17) {
+		out[at] = digits[first];
+		at += 1;
+		if (count > 1) { at = put(out, at, "."); }
+		for (i := first + 1; i < digits.len(); i += 1) {
+			out[at] = digits[i];
+			at += 1;
+		}
+		at = put(out, at, "e-" if exponent < 0 else "e");
+		first = put_digits(&mut digits, u64(-exponent if exponent < 0 else exponent));
+		for (i := first; i < digits.len(); i += 1) {
+			out[at] = digits[i];
+			at += 1;
+		}
+		return at;
+	}
+	// From the place of the first digit, or the `0` before the point, to that of
+	// the last, or the one after it.
+	last := number.exponent if number.exponent < 0 else -1;
+	for (place := exponent if exponent > 0 else 0; place >= last; place -= 1) {
+		if (place == -1) { at = put(out, at, "."); }
+		index := first + exponent - place;
+		out[at] = digits[index] if index >= first && index < digits.len() else u8('0');
+		at += 1;
+	}
+	return at;
+}
+
+// `value`'s digits at the end of `out`, answering where they begin. Zero has
+// none.
+@(private)
+put_digits :: proc(out: ^mut [20]u8, value: u64) -> int {
+	first := out.len();
+	for (rest := value; rest != 0; rest /= 10) {
+		first -= 1;
+		out[first] = u8('0') + u8(rest % 10);
+	}
+	return first;
+}
+
+// `digits` times ten to `exponent`.
+@(private)
+Decimal :: struct { digits: u64, exponent: int }
+
+// The shortest decimal that reads back as `value`, which is not zero, and of
+// those the one nearest to it, a tie going to the even digit.
+//
+// This is Raffaello Giulietti's Schubfach ("The Schubfach way to render
+// doubles", 2020). A decimal reads back when it lies between the points halfway
+// to `value`'s two neighbours, or on one when the mantissa is even, as parsing
+// rounds a tie to even. With `k` such that ten to it is at most the width of that
+// interval and ten to `k + 1` more, a multiple of ten to `k + 1` in it is the
+// only one, and the shortest; otherwise the nearest multiple of ten to `k` is.
+@(private)
+shortest :: proc(value: Parts) -> Decimal {
+	// `floor(log10(width))`, the width being two to `exponent`, or three
+	// quarters of that.
+	k := (value.exponent * 1262611 - (524031 if value.narrow_below else 0)) >> 22;
+	power := power_of_five(-k);
+	// Rounded up, where the power is not exact.
+	if (-k < 0 || -k > LARGEST_EXACT) { power += 1; }
+	// Everything is in quarters of ten to `k`. `shift` puts the product's integer
+	// part above its 128 lowest bits.
+	shift := value.exponent - k + floor_log2_of_five(-k) + 1;
+	quarters := 4 * value.mantissa;
+	lower := scale(quarters - (1 if value.narrow_below else 2), shift, power);
+	center := scale(quarters, shift, power);
+	upper := scale(quarters + 2, shift, power);
+	if (value.mantissa & 1 != 0) {
+		lower += 1;
+		upper -= 1;
+	}
+
+	down := center / 40;
+	below := lower <= 40 * down;
+	above := 40 * down + 40 <= upper;
+	if (below != above) { return Decimal{down + (1 if above else 0), k + 1}; }
+
+	down = center / 4;
+	below = lower <= 4 * down;
+	above = 4 * down + 4 <= upper;
+	if (below == above) {
+		half := 4 * down + 2;
+		above = center > half || (center == half && down & 1 != 0);
+	}
+	return Decimal{down + (1 if above else 0), k};
+}
+
+// `value` shifted left by `shift`, times `power`, over two to the 128, with the
+// lowest bit set when that is not exact. A comparison with an even number then
+// answers as the exact product would.
+//
+// `power` is up to one too large, which adds less than `multiplier` to the
+// product. That never reaches the integer part, and a fraction below `multiplier`
+// is that excess alone. Both were checked on 2026-12-23 with exact integers, for
+// each exponent an `f64` has and every multiplier up to four times the largest
+// mantissa plus two, by the extremes of `n * a mod b`; the narrower formats' are
+// among them.
+@(private)
+scale :: proc(value: u64, shift: int, power: u128) -> u64 {
+	multiplier := u128(value << shift);
+	low := multiplier * (power & 0xFFFFFFFFFFFFFFFF);
+	high := multiplier * (power >> 64) + (low >> 64);
+	inexact := multiplier *% power >= multiplier;
+	return u64(high >> 64) | (1 if inexact else 0);
+}
+
+// ----------------------------------------------------------- fixed spelling --
+
+/// The most bytes `spell_fixed` writes: a sign, the 309 digits before the point
+/// of the largest `f64`, the point, and `FIXED_DIGITS_MAX` more.
+FIXED_SPELLING_MAX :: 351;
+
+/// The most digits after the point `spell_fixed` writes.
+FIXED_DIGITS_MAX :: 40;
+
+/**
+	`value` with exactly `digits` digits after the point, rounded to nearest with
+	ties to even, written to the start of `destination`, answering how many bytes
+	it took. A `digits` outside 0 to `FIXED_DIGITS_MAX` reads as the nearer end. A
+	NaN or an infinity is spelled as `spell_f64` spells it.
+*/
+spell_fixed :: proc(value: f64, digits: int, destination: ^mut [FIXED_SPELLING_MAX]u8) -> int {
+	bits := transmute(u64, value);
+	parts := take_apart(bits, 52, 11);
+	if (!parts.finite) { return spell_special(bits, 52, parts.negative, destination^[mut :]); }
+	places := 0 if digits < 0 else FIXED_DIGITS_MAX if digits > FIXED_DIGITS_MAX else digits;
+
+	// The digits, without the point, are this integer's.
+	number: Big = {};
+	number.mul_add(1, parts.mantissa);
+	number.scale(10, places);
+	number.scale(2, parts.exponent);
+	number.round_shift(-parts.exponent);
+
+	// Written from the last digit back, then moved to the start.
+	text: [FIXED_SPELLING_MAX]u8 = {};
+	first := text.len();
+	for (written := 0; number.used > 0 || written <= places; ) {
+		rest := number.div_rem(CHUNK);
+		// Every chunk but the last has all its digits.
+		for (left := CHUNK_DIGITS; left > 0; left -= 1) {
+			if (rest == 0 && number.used == 0 && written > places) { break; }
+			if (written == places && places > 0) {
+				first -= 1;
+				text[first] = u8('.');
+			}
+			first -= 1;
+			text[first] = u8('0') + u8(rest % 10);
+			rest /= 10;
+			written += 1;
+		}
+	}
+	at := put(destination^[mut :], 0, "-") if parts.negative else 0;
+	for (i := first; i < text.len(); i += 1) {
+		destination[at] = text[i];
+		at += 1;
+	}
+	return at;
+}
+
+// The largest power of ten a `u64` holds.
+@(private)
+CHUNK_DIGITS :: 19;
+@(private)
+CHUNK :: u64(10000000000000000000);
+
+// ------------------------------------------------------------- big integers --
+
+/**
+	A natural number as little-endian 64-bit limbs, the first `used` of them, the
+	last of which is not zero. It holds 2624 bits; more is an index out of range.
+*/
+// `strconv.parse_f64` needs the most: "above_halfway" there says how much.
+Big :: struct {
+	limbs: [41]u64,
+	used:  int,
+}
+
+impl Big {
+	/// `self` times `factor`, plus `addend`. `factor` is not zero.
+	mul_add :: proc(self: inout, factor: u64, addend: u64) {
+		carry := addend;
+		for (i := 0; i < self.used; i += 1) {
+			wide := u128(self.limbs[i]) *% u128(factor) + u128(carry);
+			self.limbs[i] = u64(wide & 0xFFFFFFFFFFFFFFFF);
+			carry = u64(wide >> 64);
+		}
+		if (carry != 0) {
+			self.limbs[self.used] = carry;
+			self.used += 1;
+		}
+	}
+
+	/// `self` times `base` to the `power`. A `power` of zero or less changes
+	/// nothing.
+	// As many factors at a time as a `u64` holds.
+	scale :: proc(self: inout, base: u64, power: int) {
+		factor: u64 = 1;
+		for (left := power; left > 0; left -= 1) {
+			factor *= base;
+			if (left == 1 || factor > 0xFFFFFFFFFFFFFFFF / base) {
+				self.mul_add(factor, 0);
+				factor = 1;
+			}
+		}
+	}
+
+	// `self` over `divisor`, answering the remainder.
+	@(private)
+	div_rem :: proc(self: inout, divisor: u64) -> u64 {
+		rest: u64 = 0;
+		for (i := self.used - 1; i >= 0; i -= 1) {
+			wide := (u128(rest) << 64) | u128(self.limbs[i]);
+			self.limbs[i] = u64(wide / u128(divisor));
+			rest = u64(wide % u128(divisor));
+		}
+		self.trim();
+		return rest;
+	}
+
+	// `self` over two to the `count`, rounded to nearest with ties to even. A
+	// `count` of zero or less changes nothing.
+	@(private)
+	round_shift :: proc(self: inout, count: int) {
+		if (count <= 0) { return; }
+		half := self.bit(count - 1);
+		sticky := false;
+		for (i := 0; i < self.used && 64 * i < count - 1; i += 1) {
+			left := count - 1 - 64 * i;
+			mask := (u64(1) << left) - 1 if left < 64 else 0xFFFFFFFFFFFFFFFF;
+			if (self.limbs[i] & mask != 0) { sticky = true; }
+		}
+		limbs := count / 64;
+		bits := count % 64;
+		for (i := 0; i < self.used; i += 1) {
+			low := self.limb(i + limbs) >> bits;
+			self.limbs[i] = low | (self.limb(i + limbs + 1) << (64 - bits) if bits > 0 else 0);
+		}
+		self.trim();
+		if (half && (sticky || self.bit(0))) { self.mul_add(1, 1); }
+	}
+
+	@(private)
+	limb :: proc(self, index: int) -> u64 {
+		return self.limbs[index] if index < self.used else 0;
+	}
+
+	@(private)
+	bit :: proc(self, index: int) -> bool {
+		return (self.limb(index / 64) >> (index % 64)) & 1 != 0;
+	}
+
+	// Drops the zero limbs at the top.
+	@(private)
+	trim :: proc(self: inout) {
+		for (; self.used > 0 && self.limbs[self.used - 1] == 0; self.used -= 1) {}
+	}
+}
+
+// ---------------------------------------------------------- powers of five --
+
+/**
+	The top 128 bits of five to `exponent`, the first of them set and the rest
+	dropped: exact from 0 to 55. `exponent` is from -342 to 326.
+*/
+// Written out, the powers are 1338 words, which every program that prints would
+// parse. These are 105: every 27th power to 192 bits, rounded down, and the
+// smaller ones that fit a `u64`. The product of two is below the exact power by
+// less than one part in two to the 128, and its top 128 bits are the exact
+// power's at every exponent accepted (compared with exact integers on
+// 2026-12-23; `tests/run/lib_float_spelling.loke` holds a digest of them).
+power_of_five :: proc(exponent: int) -> u128 {
+	index := exponent - FIRST_STEP;
+	step := index / STEP_SIZE;
+	factor := u128(SMALL_POWERS[index % STEP_SIZE]);
+	low := u128(STEPS[3 * step + 2]) * factor;
+	middle := u128(STEPS[3 * step + 1]) * factor + (low >> 64);
+	high := u128(STEPS[3 * step]) * factor + (middle >> 64);
+	// The product has as many bits more than 192 as the power has more than the
+	// step.
+	spare := 64 - floor_log2_of_five(exponent) + floor_log2_of_five(FIRST_STEP + STEP_SIZE * step);
+	return (high << spare) | ((middle & 0xFFFFFFFFFFFFFFFF) >> (64 - spare));
+}
+
+// `floor(log2(5^exponent))`.
+@(private)
+floor_log2_of_five :: proc(exponent: int) -> int { return (exponent * 1217359) >> 19; }
+
+// The largest power of five of at most 128 bits.
+@(private)
+LARGEST_EXACT :: 55;
+
+@(private)
+FIRST_STEP :: -351;
+@(private)
+STEP_SIZE :: 27;
+
+@(private)
+STEPS :: [?]u64{
+	0x8049A4AC0C5811AE, 0x205B896D777D6278, 0xAC261E9F5141430B, // 5^-351
+	0xCF42894A5DCE35EA, 0x52064CAC828675B9, 0x475F2B7D7DF1AD7A, // 5^-324
+	0xA76C582338ED2621, 0xAF2AF2B80AF6F24E, 0x657C8F4D43323A36, // 5^-297
+	0x873E4F75E2224E68, 0x5A7744A6E804A291, 0xCC35EDDFCF0996D7, // 5^-270
+	0xDA7F5BF590966848, 0xAF39A475506A899E, 0xA30294CC2934E662, // 5^-243
+	0xB080392CC4349DEC, 0xBD8D794D96AACFB3, 0xFE13A5C86AF64418, // 5^-216
+	0x8E938662882AF53E, 0x547EB47B7282EE9C, 0x41B0230E1421487D, // 5^-189
+	0xE65829B3046B0AFA, 0x0CB4A5A3112A5112, 0xA3B561B1CB208396, // 5^-162
+	0xBA121A4650E4DDEB, 0x92F34D62616CE413, 0x21A0183E10583CD3, // 5^-135
+	0x964E858C91BA2655, 0x3A6A07F8D510F86F, 0xE9082F25E9C5E9EC, // 5^-108
+	0xF2D56790AB41C2A2, 0xFAE27299423FB9C3, 0x3695DAD7E8858901, // 5^-81
+	0xC428D05AA4751E4C, 0xAA97E14C3C26B886, 0x96842DC95323F5A8, // 5^-54
+	0x9E74D1B791E07E48, 0x775EA264CF55347D, 0xCA49F1C05120C9C7, // 5^-27
+	0x8000000000000000, 0x0000000000000000, 0x0000000000000000, // 5^0
+	0xCECB8F27F4200F3A, 0x0000000000000000, 0x0000000000000000, // 5^27
+	0xA70C3C40A64E6C51, 0x999090B65F67D924, 0x0000000000000000, // 5^54
+	0x86F0AC99B4E8DAFD, 0x69A028BB3DED71A3, 0xDF9F915627C04E28, // 5^81
+	0xDA01EE641A708DE9, 0xE80E6F4820CC9495, 0xD74BAAD03BC1D8D3, // 5^108
+	0xB01AE745B101E9E4, 0x5EC05DCFF72E7F8F, 0xC04C79FFE324301F, // 5^135
+	0x8E41ADE9FBEBC27D, 0x14588F13BE847307, 0x23BD6A2059C002F5, // 5^162
+	0xE5D3EF282A242E81, 0x8F1668C8A86DA5FA, 0xF0B5CCF5176ECC7C, // 5^189
+	0xB9A74A0637CE2EE1, 0x6D953E2BD7173692, 0x88EFB0037AC08BDE, // 5^216
+	0x95F83D0A1FB69CD9, 0x4ABDAF101564F98E, 0x0D5A4AF7B3A98E47, // 5^243
+	0xF24A01A73CF2DCCF, 0xBC633B39673C8CEC, 0x3D9C44CD2F36917C, // 5^270
+	0xC3B8358109E84F07, 0x0A862F80EC4700C8, 0x02606EA01029DC37, // 5^297
+	0x9E19DB92B4E31BA9, 0x6C07A2C26A8346D1, 0x4944D9F52CD0DEC2, // 5^324
+};
+
+@(private)
+SMALL_POWERS :: [STEP_SIZE]u64{
+	1, 5, 25, 125, 625, 3125,
+	15625, 78125, 390625, 1953125, 9765625, 48828125,
+	244140625, 1220703125, 6103515625, 30517578125, 152587890625, 762939453125,
+	3814697265625, 19073486328125, 95367431640625, 476837158203125, 2384185791015625, 11920928955078125,
+	59604644775390625, 298023223876953125, 1490116119384765625,
+};
