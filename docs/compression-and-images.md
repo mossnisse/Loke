@@ -126,12 +126,12 @@ Measured on 2026-12-23 at `-opt=speed`, on the data of
 
 | Data | `Default` | Level 6 | `Fast` | Level 1 |
 | --- | --- | --- | --- | --- |
-| Captures, adaptive | 44.2%, 37 MB/s | 44.2%, 44 MB/s | 46.5%, 81 MB/s | 65.4%, 161 MB/s |
-| Captures, none | 54.4%, 46 MB/s | 54.5%, 59 MB/s | 56.9%, 71 MB/s | 69.7%, 135 MB/s |
-| Maps, adaptive | 29.7%, 58 MB/s | 29.6%, 66 MB/s | 31.9%, 106 MB/s | 42.3%, 251 MB/s |
-| Maps, none | 35.7%, 69 MB/s | 35.5%, 82 MB/s | 38.5%, 97 MB/s | 45.9%, 226 MB/s |
+| Captures, adaptive | 44.2%, 37 MB/s | 44.2%, 44 MB/s | 46.5%, 85 MB/s | 65.4%, 161 MB/s |
+| Captures, none | 54.4%, 46 MB/s | 54.5%, 59 MB/s | 56.9%, 72 MB/s | 69.7%, 135 MB/s |
+| Maps, adaptive | 29.7%, 58 MB/s | 29.6%, 66 MB/s | 31.9%, 110 MB/s | 42.3%, 251 MB/s |
+| Maps, none | 35.7%, 69 MB/s | 35.5%, 82 MB/s | 38.5%, 104 MB/s | 45.9%, 226 MB/s |
 
-A capture of 1280 x 720 then takes about 75 ms at `Default` and 35 ms at `Fast`.
+A capture of 1280 x 720 then takes about 75 ms at `Default` and 33 ms at `Fast`.
 
 ## 4. `core:image` and the PNG reader
 

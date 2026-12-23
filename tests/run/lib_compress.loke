@@ -63,18 +63,28 @@ noise :: proc(count: int, values: int) -> [dynamic]u8 {
 	return bytes;
 }
 
-// Symbol `i` as often as the `i`th Fibonacci number, for which Huffman's own code is
-// as deep as it can be: deeper than 15 bits from 17 symbols on.
-fibonacci :: proc(symbols: int) -> [dynamic]u8 {
+// Codes of 15 bits: no four bytes come twice, so nothing matches, and ten of the
+// symbols are as frequent as the Fibonacci numbers, for which Huffman's own code would
+// be deeper still.
+deep :: proc() -> [dynamic]u8 {
 	bytes: [dynamic]u8 = {};
-	count, next := 1, 1;
-	foreach (i in 0 ..< symbols) {
-		foreach (_ in 0 ..< count) { bytes.append(u8(i)); }
-		count, next = next, count + next;
+	rare := u8(32);
+	left, last, next := 1, 1, 2;
+	foreach (i in 0 ..< 4096) {
+		foreach (j in 0 ..< 4) {
+			value := u8(8*j + ((i >> uint(3*j)) & 7));
+			if (value == 0 && rare < 42) {
+				value = rare;
+				left -= 1;
+				if (left == 0) {
+					rare += 1;
+					left = next;
+					last, next = next, last + next;
+				}
+			}
+			bytes.append(value);
+		}
 	}
-	// In an order that leaves nothing to match.
-	source := random.Pcg64.from_seed(2);
-	random.shuffle(inout source, bytes[mut :]);
 	return bytes;
 }
 
@@ -91,9 +101,7 @@ main :: proc() {
 	fmt.println("noise", round_trip("noise", noise(70000, 256)[:]));
 	fmt.println("two values", round_trip("two values", noise(70000, 2)[:]));
 	fmt.println("sixty values", round_trip("sixty values", noise(200000, 60)[:]));
-	foreach (symbols in 14 ..= 20) {
-		fmt.println("skewed", symbols, round_trip("skewed", fibonacci(symbols)[:]));
-	}
+	fmt.println("deep codes", round_trip("deep codes", deep()[:]));
 
 	// Two copies of noise, matched only while the first is within the window.
 	foreach (apart in ([]int){32768, 32769}) {
@@ -131,6 +139,19 @@ memory :: proc() {
 			case .ok: fmt.println(size, level, "ok", out.len());
 			case .err: fmt.println(size, level, "fails and leaves", out);
 			}
+		}
+	}
+
+	// Just enough for the tables and one copy of the output: the last few bytes of a
+	// stream do not ask for as much again, and `Fast` has one table fewer.
+	source = noise(200000, 256);
+	foreach (size, i in ([]int){527900, 396800, 200200}.indexed()) {
+		buffer: [dynamic]u8 = {};
+		buffer.resize(size);
+		arena := mem.Arena.from_buffer(buffer[mut :]);
+		switch (zlib.try_compress(source[:], arena.allocator(), LEVELS[i])) {
+		case .ok(out): fmt.println(size, LEVELS[i], "ok", out.len());
+		case .err: fail(size, LEVELS[i], "is too little");
 		}
 	}
 }

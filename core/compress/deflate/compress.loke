@@ -116,7 +116,8 @@ Match :: struct {
 
 // Where each hash was last seen, and for each place in the window where its hash was
 // seen before that. Places are the low 32 bits of offsets, so a stale one can name
-// any offset at all; `find` checks the bytes at whatever it leads to.
+// any offset at all; `find` checks the bytes at whatever it leads to. A search of one
+// try goes no farther than `heads`, and has no `previous`.
 @(private)
 Finder :: struct {
 	heads:    [dynamic]u32,
@@ -126,12 +127,12 @@ Finder :: struct {
 }
 
 impl Finder {
-	init :: proc(length: int, allocator: Allocator) -> Result(Finder, Allocator_Error) {
+	init :: proc(length: int, search: Search, allocator: Allocator) -> Result(Finder, Allocator_Error) {
 		// A short input needs no more places than it has bytes.
 		bits := math.min(math.bit_width(length), HASH_BITS);
 		return .ok({
 			heads = try_make([dynamic]u32, 1 << uint(bits), allocator) or_return,
-			previous = try_make([dynamic]u32, 1 << uint(bits), allocator) or_return,
+			previous = try_make([dynamic]u32, 1 << uint(bits) if search.tries > 1 else 0, allocator) or_return,
 			shift = uint(32 - bits),
 		});
 	}
@@ -143,7 +144,7 @@ impl Finder {
 		hash := int((endian.load(u32, source[at:], .Little) *% 0x9E3779B1) >> self.shift);
 		before := self.heads[hash];
 		self.heads[hash] = math.wrap(u32, at);
-		self.previous[at & (self.previous.len() - 1)] = before;
+		if (self.previous.len() > 0) { self.previous[at & (self.previous.len() - 1)] = before; }
 		return before;
 	}
 
@@ -181,6 +182,7 @@ impl Finder {
 					if (length >= search.nice || length == most) { break; }
 				}
 			}
+			if (self.previous.len() == 0) { break; }
 			place = self.previous[from & (self.previous.len() - 1)];
 		}
 		return best if best.distance > 0 else {};
@@ -204,7 +206,7 @@ common_length :: proc(source: []u8, left, right, most: int) -> int {
 write_matched :: proc(
 	source: []u8, out: inout [dynamic]u8, pending: inout Pending, search: Search,
 ) -> Status(Allocator_Error) {
-	finder := Finder.init(source.len(), out.allocator()) or_return;
+	finder := Finder.init(source.len(), search, out.allocator()) or_return;
 	tokens := try_make([dynamic]Token, 0, math.min(source.len(), BLOCK_TOKENS), out.allocator()) or_return;
 	begun := 0; // where the block being collected starts
 	at := 0;

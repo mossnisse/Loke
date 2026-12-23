@@ -2507,7 +2507,7 @@ Compressing:
   only frames the bytes. Bytes that do not compress are stored at any level, which adds
   a few bytes to each block of them.
 - **It fails only for want of memory.** Every allocation, the working tables' included,
-  comes from the allocator of the output: up to 320 KiB beside it. In an arena
+  comes from the allocator of the output: up to 320 KiB beside it, or 192 at `Fast`. In an arena
   they stay until the region is reset. `compress` and `compress_into` follow the
   allocator's failure policy; after an error the `try_` forms leave `out` as it was.
 - **The same bytes and level give the same stream** on every target and at every

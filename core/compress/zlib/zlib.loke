@@ -73,8 +73,10 @@ try_compress :: proc(
 compress_into :: proc(source: []u8, out: inout [dynamic]u8, level: deflate.Level = .Default) {
 	header := header_of(level);
 	trailer := trailer_of(source);
+	out.reserve(out.len() + HEADER_SIZE);
 	out.append(..header[:]);
 	deflate.compress_into(source, inout out, level);
+	out.reserve(out.len() + TRAILER_SIZE);
 	out.append(..trailer[:]);
 }
 
@@ -94,15 +96,21 @@ try_compress_into :: proc(
 	}
 }
 
+// The few bytes at each end reserve just their own room, here and in `compress_into`:
+// an append could double a whole stream's for them. The stream between them grows
+// geometrically, so many small ones in one array still do.
 @(private)
 append_stream :: proc(
 	source: []u8, out: inout [dynamic]u8, level: deflate.Level,
 ) -> Status(Allocator_Error) {
 	header := header_of(level);
 	trailer := trailer_of(source);
-	out.try_append(..header[:]) or_return;
+	out.try_reserve(out.len() + HEADER_SIZE) or_return;
+	out.append(..header[:]);
 	deflate.try_compress_into(source, inout out, level) or_return;
-	return out.try_append(..trailer[:]);
+	out.try_reserve(out.len() + TRAILER_SIZE) or_return;
+	out.append(..trailer[:]);
+	return .ok;
 }
 
 // A 32 KiB window, whatever the input's size, and how hard the compressor tried, which

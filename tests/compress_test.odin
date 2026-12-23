@@ -68,7 +68,7 @@ Compress_Source :: struct {
 }
 
 // Inputs that reach each kind of block and code: nothing, one byte, a run, noise,
-// few values, and symbols as frequent as the Fibonacci numbers, for codes of 15 bits.
+// few values, and codes of 15 bits.
 @(private = "file")
 compress_sources :: proc() -> []Compress_Source {
 	context.allocator = context.temp_allocator
@@ -81,24 +81,29 @@ compress_sources :: proc() -> []Compress_Source {
 		noise[i] = byte(state >> 24)
 		few[i] = 'a' + byte((state >> 16) % 3)
 	}
-	skewed := make([dynamic]byte)
-	count, next := 1, 1
-	for symbol in 0 ..< 20 {
-		for _ in 0 ..< count {
-			append(&skewed, byte(symbol))
+	// No four bytes come twice, so nothing matches, and ten of the symbols are as
+	// frequent as the Fibonacci numbers, for which a code would be deeper still.
+	deep := make([]byte, 4 * 4096)
+	rare, left, next := byte(32), 1, 2
+	last := 1
+	for i in 0 ..< len(deep) {
+		j := uint(i % 4)
+		deep[i] = byte(8 * int(j) + (i / 4 >> (3 * j)) & 7)
+		if deep[i] == 0 && rare < 42 {
+			deep[i] = rare
+			left -= 1
+			if left == 0 {
+				rare += 1
+				left = next
+				last, next = next, last + next
+			}
 		}
-		count, next = next, count + next
-	}
-	// Every one apart from its like, by a step that visits each place once.
-	scattered := make([]byte, len(skewed))
-	for value, i in skewed {
-		scattered[i * 7919 % len(skewed)] = value
 	}
 	mixed := bytes.concatenate([][]byte{few[:30001], noise, run, few})
 	sources := make([dynamic]Compress_Source)
 	append(&sources, ..[]Compress_Source{
 		{"empty", nil}, {"one", noise[:1]}, {"run", run}, {"noise", noise},
-		{"few", few}, {"skewed", scattered}, {"mixed", mixed},
+		{"few", few}, {"deep", deep}, {"mixed", mixed},
 	})
 	return sources[:]
 }

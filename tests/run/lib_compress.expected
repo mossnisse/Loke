@@ -21,13 +21,7 @@ run of 65536 [79, 79, 65546]
 noise [70025, 70025, 70010]
 two values [11816, 13142, 70010]
 sixty values [148792, 148802, 200020]
-skewed 14 [397, 401, 991]
-skewed 15 [633, 646, 1601]
-skewed 16 [1025, 1046, 2588]
-skewed 17 [1654, 1687, 4185]
-skewed 18 [2652, 2717, 6769]
-skewed 19 [4291, 4412, 10950]
-skewed 20 [6925, 7142, 17715]
+deep codes [10401, 10401, 16389]
 copy 32768 back [32793, 32803, 33773]
 copy 32769 back [33784, 33784, 33774]
 mixed [299930, 300706, 5330411]
@@ -35,7 +29,7 @@ mixed [299930, 300706, 5330411]
 256 Fast fails and leaves [1, 2, 3]
 256 Stored fails and leaves [1, 2, 3]
 40000 Default fails and leaves [1, 2, 3]
-40000 Fast fails and leaves [1, 2, 3]
+40000 Fast ok 3014
 40000 Stored ok 3014
 60000 Default ok 3014
 60000 Fast ok 3014
@@ -43,4 +37,7 @@ mixed [299930, 300706, 5330411]
 200000 Default ok 3014
 200000 Fast ok 3014
 200000 Stored ok 3014
+527900 Default ok 200071
+396800 Fast ok 200071
+200200 Stored ok 200026
 failures 0
