@@ -1,0 +1,15 @@
+// A read of a local after its procedure returned.
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+numbers_of_a_dead_frame :: proc() -> [^]int {
+	numbers: [4]int = {1, 2, 3, 4};
+	return unsafe.raw_data(&numbers);
+}
+
+main :: proc() {
+	first := numbers_of_a_dead_frame();
+	fmt.println(first[2]);
+}

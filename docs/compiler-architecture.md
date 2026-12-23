@@ -1650,8 +1650,9 @@ The quick gate checks heading citations, that every bundled document's links to
 other documents resolve inside the release zip (`bundle.ps1`, which also stages
 that zip for release.yml), and layering, runs unit tests, rebuilds
 `lokec.exe`, and runs baseline integration tests. `-Full` adds the checker
-mutation fuzzer, reruns optimization-sensitive corpora at every supported
-level, and builds `lokec.exe` and `loke-lsp.exe` with Odin's `-o:speed`, as a
+mutation fuzzer, runs the run and trap corpora under
+[AddressSanitizer](#addresssanitizer), reruns optimization-sensitive corpora at
+every supported level, and builds `lokec.exe` and `loke-lsp.exe` with Odin's `-o:speed`, as a
 release is built, rather than its quicker default. Use it locally for that additional coverage or to investigate CI
 failures. `-Exhaustive` adds `core:math/repro`'s exhaustive comparison: every
 `f32` bit pattern through each function's single-`f64` first approximation and
@@ -1659,7 +1660,9 @@ through a copy of the package without it, which must agree. It takes about 25
 minutes on six cores, so it is a release step rather than part of CI; run it
 after changing an `f32` path.
 
-Some checks need external tools: NASM, clang with a C-host toolset, the
+Some checks need external tools: NASM, clang with a C-host toolset, clang's
+AddressSanitizer runtime (part of LLVM's Windows installer, and the
+`libclang-rt-<version>-dev` package on Debian and Ubuntu), the
 `llvm-objdump` beside clang, which disassembles object code to check which CPU
 level's instructions it holds, or the debugger, cdb (WinDbg/ Windows SDK,
 optionally selected by `LOKE_CDB`) on Windows and lldb on Linux. Missing capabilities
@@ -1694,6 +1697,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `doc/`, `examples/` | Generated documentation and classified real example programs with expected output. |
 | `test/` | Test builds: the `-test` runner's report against `.expected`, exiting 1 when it lists a failure. `test_tree/` is a tree input's report. `core/...` and `base/...` are also tested as trees, and must pass. |
 | `api/` | Interface files: `-api-check` against each case's checked-in `api.loki`, with and without `-debug`, and `-api` restoring them to a copy. |
+| `asan/` | Broken programs, each of which AddressSanitizer must report as the kind of error in its `.expected`. |
 | `debugger/` | Debug information: a debugger runs a `-g` build, stops in it, and shows the caller's locals: cdb through the Natvis rules on Windows, lldb through `editors/lldb/loke.py` on Linux. |
 | `tutorial_test.odin` | Programs, auxiliary files, outputs, panics, and diagnostics extracted from tutorial fences. |
 | `runtime_test.odin` | Runtime-header ABI agreement and concurrent runtime-cache creation/reuse. |
@@ -1790,6 +1794,49 @@ with the latest release's `perf.json`; releases attach their own record. The
 tests of `perf.ps1` itself drive it with `tests/perf/fake_compiler.loke` in
 place of `lokec`. For structural backend refactors, also compare emitted `.ll`
 using identical source paths and options to catch naming or ordering drift.
+
+### AddressSanitizer
+
+`programs_are_clean_under_address_sanitizer` in `tests/sanitizer_test.odin`
+builds each `run/` and `trap/` case, and `runtime/*.c`, with Clang's
+AddressSanitizer. Each case must behave as its expectations say, and neither it
+nor a process it starts may be reported. It finds a read or write outside an
+object on the heap, on the stack, or in a global, and a use of memory after it
+was freed or of a frame after its procedure returned, whether or not the output
+shows it. Before the corpora it runs the broken programs in `tests/asan/`, which
+must be reported, so that a sanitizer that sees nothing cannot pass. Only
+`-Full` runs it: it takes about six minutes on six cores on Windows, much of it
+the sanitizer's own start in each process, and two on Linux. To run it alone:
+
+```powershell
+$env:LOKE_TEST_FULL = "1"
+odin test tests -define:ODIN_TEST_TRACK_MEMORY=false -define:ODIN_TEST_NAMES=tests.programs_are_clean_under_address_sanitizer
+Remove-Item Env:LOKE_TEST_FULL
+```
+
+A failure quotes the report of a second build of the case with `-g`, which names
+Loke's procedures and lines. The programs stay in `tests/tmp/asan/`, as
+`<case>.exe`, `trap-<case>.exe`, and, for a second build, `debug-<case>.exe`,
+with their IR and reports beside them.
+
+The compiler has no option for this. All the sanitizer needs of it is an
+attribute on each function, which the test adds to the output of `-emit-ll`; the
+rest is Clang's flags. A `-sanitize` option would also have to choose a runtime
+to cache, answer for `-opt`'s bitcode link, and place a DLL beside each
+executable, on every target, and would then be a promise to users, whom the
+language keeps from these errors outside `core:unsafe` and foreign code. The
+test therefore does not cover:
+
+- The compiler's own link, and code above `-opt=none`. The test builds at `-O0`,
+  since the optimizer may delete a bad access before it is instrumented.
+- C libraries, whose code is not instrumented, beyond the functions the
+  sanitizer intercepts, such as `memcpy`.
+- Leaks: a program may exit holding memory.
+- `thread_spawn_failure_unwind`, which uses up the memory its process may commit
+  and leaves the sanitizer none.
+
+A case that imports a new system library on Windows adds it to
+`FOREIGN_LIBRARIES`, since `-emit-ll` leaves linking to the harness.
 
 ### Standard-library verification
 
