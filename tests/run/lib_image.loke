@@ -1,0 +1,37 @@
+package main;
+
+import "core:endian";
+import "core:fmt";
+import "core:image";
+
+// `core:image` (standard-library "`core:image`"): which formats widen to which, and to
+// what.
+
+FORMATS :: []image.Format{.Gray8, .Gray_Alpha8, .Rgb8, .Rgba8, .Gray16, .Gray_Alpha16, .Rgb16, .Rgba16};
+
+main :: proc() {
+	foreach (from in FORMATS) {
+		fmt.println(from, from.channels(), from.sample_size(), from.pixel_size(), from.has_alpha());
+		// Two pixels of samples 1, 2, 3, and so on, in 16 bits as 0x0101 times that.
+		source := image.Image{width = 2, height = 1, format = from};
+		foreach (i in 0 ..< 2*from.pixel_size()) { source.pixels.append(u8(i / from.sample_size() + 1)); }
+		foreach (to in FORMATS) {
+			switch (source.widened(to)) {
+			case .some(wide): fmt.println("  ", to, wide.width, wide.height, wide.format, wide.pixels);
+			case .none:
+			}
+		}
+	}
+
+	// A 16-bit sample is the host's, and keeps both its bytes.
+	deep := image.Image{width = 1, height = 1, format = .Gray16};
+	deep.pixels.resize(2);
+	endian.store(deep.pixels[mut :], u16(0x1234), endian.host_order());
+	wide := deep.widened(.Rgba16) or_else panic("grey does not widen");
+	foreach (c in 0 ..< 4) { fmt.println(endian.load(u16, wide.pixels[2*c:], endian.host_order()) == (0x1234 if c < 3 else 0xFFFF)); }
+
+	view := wide.view();
+	fmt.println(view.width, view.height, view.format, view.stride, view.pixels.len());
+	none := image.Image{};
+	fmt.println((none.widened(.Rgb8) or_else panic("nothing does not widen")).pixels.len());
+}

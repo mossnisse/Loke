@@ -2,3 +2,5 @@
 # working tree at the mercy of each clone's core.autocrlf, which is how this
 # tree ended up half CRLF; `eol=lf` makes it the repository's decision instead.
 * text=auto eol=lf
+# PngSuite, kept byte for byte: some of its files are broken by their line endings.
+tests/png/suite/* -text

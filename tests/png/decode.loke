@@ -1,0 +1,41 @@
+package main;
+
+import "core:endian";
+import "core:fs";
+import "core:image";
+import "core:image/png";
+import "core:os";
+
+// Decodes each file named after the first argument and writes what it got to the first:
+// a byte that is 0 or one more than the error's code, and for an image its width, height,
+// channels, and sample size, then its pixels. Grey is written as three equal colours, as
+// Odin's reader gives it. tests/png_test.odin runs this and compares.
+main :: proc() {
+	out: [dynamic]u8 = {};
+	foreach (i in 2 ..< os.args.len()) {
+		bytes := fs.read_bytes(os.args[i]) or_else panic("cannot read an image");
+		switch (png.decode(bytes[:])) {
+		case .err(error): out.append(u8(int(error.code) + 1));
+		case .ok(decoded):
+			format: image.Format;
+			switch (decoded.format) {
+			case .Gray8, .Rgb8:          format = .Rgb8;
+			case .Gray_Alpha8, .Rgba8:   format = .Rgba8;
+			case .Gray16, .Rgb16:        format = .Rgb16;
+			case .Gray_Alpha16, .Rgba16: format = .Rgba16;
+			}
+			wide := decoded.widened(format) or_else panic("a wider format is refused");
+			out.append(0);
+			foreach (number in ([4]int{wide.width, wide.height, format.channels(), format.sample_size()})) {
+				at := out.len();
+				out.resize(at + 4);
+				endian.store(out[mut at:], u32(number), .Little);
+			}
+			out.append(..wide.pixels[:]);
+		}
+	}
+	switch (fs.write_bytes(os.args[1], out[:])) {
+	case .ok:
+	case .err: panic("cannot write the pixels");
+	}
+}

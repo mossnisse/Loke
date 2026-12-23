@@ -1,0 +1,87 @@
+/**
+	PNG files ([PNG, third edition](https://www.w3.org/TR/png-3/)): a reader of every
+	still image the format has.
+
+	    switch (png.decode(bytes)) {
+	    case .ok(image):  show(image.width, image.height, image.pixels[:]);
+	    case .err(error): fmt.eprintln("not a picture:", error.code, "at byte", error.offset);
+	    }
+
+	Malformed input is an error with a byte offset, never a panic, and a small file
+	cannot claim more memory than what it holds can fill.
+*/
+// standard-library "`core:image/png`".
+@(public)
+package png;
+
+/// Why reading failed.
+Code :: enum {
+	/// The input does not start as a PNG does.
+	Not_Png,
+	/// The input ends before the image does.
+	Unexpected_End,
+	/// A chunk, or the image data, is not what its checksum is of.
+	Bad_Checksum,
+	/// A size, colour type, bit depth, or method the format does not have.
+	Invalid_Header,
+	/// A chunk out of place, of the wrong length, or needed and unknown.
+	Invalid_Chunk,
+	/// Image data that does not decompress to an image of the header's size.
+	Invalid_Data,
+	/// More pixels than the options allow.
+	Limit_Exceeded,
+	Out_Of_Memory,
+}
+
+/**
+	A failure and the zero-based byte offset it was found at: the input's length for
+	`Unexpected_End`, a chunk's first byte or checksum for what is wrong with it, and for
+	image data the byte its decompression stopped at, or where the data starts if what it
+	decompresses to is at fault.
+*/
+Error :: struct {
+	code:   Code,
+	offset: int,
+}
+
+@(private)
+SIGNATURE :: [8]u8{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+
+// A chunk is its length, its type, that many bytes, and a checksum of all but the length.
+@(private) CHUNK_HEAD :: 8;
+@(private) CHUNK_TAIL :: 4;
+
+// Chunk types, as the big-endian number their four letters are.
+@(private) IHDR :: u32(0x49484452);
+@(private) PLTE :: u32(0x504C5445);
+@(private) TRNS :: u32(0x74524E53);
+@(private) IDAT :: u32(0x49444154);
+@(private) IEND :: u32(0x49454E44);
+
+// The colour types.
+@(private)
+Colour :: enum u8 {
+	Gray = 0,
+	Rgb = 2,
+	Indexed = 3,
+	Gray_Alpha = 4,
+	Rgba = 6,
+}
+
+// One pass over an image: the pixels it has, from `x`, `y` on at these steps.
+@(private)
+Pass :: struct {
+	x:      int,
+	y:      int,
+	x_step: int,
+	y_step: int,
+}
+@(private) WHOLE :: [1]Pass{{0, 0, 1, 1}};
+@(private) ADAM7 :: [7]Pass{
+	{0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8}, {2, 0, 4, 4}, {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2},
+};
+
+impl Pass {
+	columns :: proc(self, width: int) -> int { return (width - self.x + self.x_step - 1) / self.x_step; }
+	rows :: proc(self, height: int) -> int { return (height - self.y + self.y_step - 1) / self.y_step; }
+}

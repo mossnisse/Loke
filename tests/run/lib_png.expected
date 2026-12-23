@@ -1,0 +1,62 @@
+filter 0 3 3 Gray_Alpha8 [10, 20, 30, 40, 250, 60, 1, 2, 3, 4, 5, 6, 200, 100, 50, 25, 12, 6]
+filter 1 3 3 Gray_Alpha8 [10, 20, 40, 60, 34, 120, 1, 2, 4, 6, 9, 12, 200, 100, 250, 125, 6, 131]
+filter 2 3 3 Gray_Alpha8 [10, 20, 30, 40, 250, 60, 11, 22, 33, 44, 255, 66, 211, 122, 83, 69, 11, 72]
+filter 3 3 3 Gray_Alpha8 [10, 20, 35, 50, 11, 85, 6, 12, 23, 35, 22, 66, 203, 106, 163, 95, 104, 86]
+filter 4 3 3 Gray_Alpha8 [10, 20, 40, 60, 34, 120, 11, 22, 43, 64, 39, 126, 211, 122, 5, 147, 17, 153]
+filter 5 Invalid_Data 41 of 86
+indexed 4 1 Rgb8 [1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3]
+grey of 4 bits 4 1 Gray8 [0, 51, 255, 51]
+grey of 16 bits 2 1 Gray16 [4660, 4661]
+rgb 3 1 Rgb8 [1, 2, 3, 1, 2, 4, 3, 2, 1]
+rgb of 16 bits 2 1 Rgb16 [1, 512, 3, 256, 2, 768]
+indexed 4 1 Rgba8 [1, 2, 3, 0, 4, 5, 6, 128, 7, 8, 9, 255, 1, 2, 3, 0]
+grey of 4 bits 4 1 Gray_Alpha8 [0, 255, 51, 0, 255, 255, 51, 0]
+grey of 16 bits 2 1 Gray_Alpha16 [4660, 0, 4661, 65535]
+rgb 3 1 Rgba8 [1, 2, 3, 0, 1, 2, 4, 255, 3, 2, 1, 255]
+rgb of 16 bits 2 1 Rgba16 [1, 512, 3, 0, 256, 2, 768, 65535]
+wide 262144 true
+interlaced Invalid_Data 54 of 70
+interlaced 1 3 Gray8 [11, 22, 33]
+interlaced Invalid_Data 50 of 72
+.ok(Header{width = 2147483647, height = 2147483647})
+huge Limit_Exceeded 8 of 66
+huge, allowed Limit_Exceeded 8 of 66
+large Invalid_Data 41 of 66
+larger Limit_Exceeded 8 of 66
+six allowed 3 2 Gray8 [1, 2, 3, 4, 5, 6]
+five allowed Limit_Exceeded 8 of 73
+200 Error{code = Out_Of_Memory, offset = 41}
+400 Error{code = Out_Of_Memory, offset = 41}
+700 200
+splits read 17 of 17
+bytes 3 2 Gray8 [1, 2, 3, 4, 5, 6]
+unused bytes 3 2 Gray8 [1, 2, 3, 4, 5, 6]
+unused bytes, damaged Bad_Checksum 60 of 76
+unused bytes before the last chunk Invalid_Data 57 of 89
+in order 1 1 Rgba8 [7, 8, 9, 5]
+with more to skip 1 1 Rgba8 [7, 8, 9, 5]
+no palette Invalid_Chunk 33 of 67
+two palettes Invalid_Chunk 48 of 97
+a palette after its alpha Invalid_Chunk 33 of 95
+a palette after the data Invalid_Chunk 70 of 97
+alpha after the data Invalid_Chunk 70 of 95
+two alphas Invalid_Chunk 61 of 108
+data in two places Invalid_Chunk 82 of 116
+no data Invalid_Chunk 48 of 60
+no end Unexpected_End 70 of 70
+two headers Invalid_Chunk 33 of 94
+an unknown chunk that matters Invalid_Chunk 48 of 94
+a type that is not letters Invalid_Chunk 48 of 94
+something after the end 1 1 Rgb8 [7, 8, 9]
+a palette for grey Invalid_Chunk 33 of 48
+a transparent colour beside alpha Invalid_Chunk 33 of 51
+three colours for one bit Invalid_Chunk 33 of 54
+a colour past the palette Invalid_Data 56 of 83
+.err(Error{code = Invalid_Header, offset = 16})
+.err(Error{code = Invalid_Header, offset = 16})
+.err(Error{code = Invalid_Header, offset = 16})
+.err(Error{code = Invalid_Header, offset = 16})
+.err(Error{code = Invalid_Header, offset = 16})
+.err(Error{code = Invalid_Header, offset = 16}) .err(Error{code = Invalid_Header, offset = 16})
+.err(Error{code = Unexpected_End, offset = 0}) .err(Error{code = Not_Png, offset = 0})
+failures 0

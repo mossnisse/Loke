@@ -1,0 +1,461 @@
+@(public)
+package png;
+
+import "core:checksum";
+import "core:compress/zlib";
+import "core:endian";
+import "core:image";
+import "core:math";
+import "core:mem";
+
+/// What `read_header` answers.
+Header :: struct {
+	width:  int,
+	height: int,
+}
+
+/**
+	Limits on one image. Zero for `max_pixels` selects its default, 2^28, the pixels of
+	an image of 16384 by 16384; a negative one panics.
+*/
+Options :: struct {
+	max_pixels: int,
+}
+
+@(private) DEFAULT_MAX_PIXELS :: 1 << 28;
+
+// Above any limit asked for, so that sizes in bytes and bits fit an `int`.
+@(private) MOST_PIXELS :: 1 << 56;
+
+// How many bytes one byte of DEFLATE can become.
+@(private) MOST_EXPANSION :: 1032;
+
+/**
+	The size of the image `bytes` start, from the header alone, whose own rules and
+	checksum hold: enough to refuse an image before `decode` reads the rest. What format it
+	decodes to depends on what follows.
+*/
+read_header :: proc(bytes: []u8) -> Result(Header, Error) {
+	ihdr := read_ihdr(bytes) or_return;
+	return .ok({ihdr.width, ihdr.height});
+}
+
+/**
+	The image `bytes` hold, in the smallest format that keeps its samples and any alpha:
+
+	- grey of 1, 2, or 4 bits becomes `.Gray8`, scaled to the whole range;
+	- a palette becomes `.Rgb8`; and
+	- a transparent colour, or a palette with alpha, adds an alpha channel.
+
+	Every colour type, bit depth, and interlacing is read, and every chunk's checksum is
+	checked. Chunks that only inform, colour profiles and gamma among them, are skipped, as
+	is anything after the last chunk; an animation gives its still image.
+
+	Every allocation comes from `allocator`: the image, and for the call its rows as the
+	file packs them and, if the file has them in several chunks, the compressed data.
+*/
+decode :: proc(
+	bytes: []u8, allocator: Allocator = mem.default_allocator(), options: Options = {},
+) -> Result(image.Image, Error) {
+	if (options.max_pixels < 0) { panic("max_pixels is negative"); }
+	limit := math.min(options.max_pixels if options.max_pixels > 0 else DEFAULT_MAX_PIXELS, MOST_PIXELS);
+	file := read_file(bytes) or_return;
+	if (file.ihdr.width > limit / file.ihdr.height) { return .err({.Limit_Exceeded, IHDR_AT}); }
+	filtered := inflate(bytes, &file, allocator) or_return;
+
+	format := file.decoded();
+	pixels := try_make([dynamic]u8, file.ihdr.width * file.ihdr.height * format.pixel_size(), allocator)
+		or_return Error{.Out_Of_Memory, file.data_at};
+	if (!expand(&file, filtered[mut :], pixels[mut :], format)) { return .err({.Invalid_Data, file.data_at}); }
+	return .ok({width = file.ihdr.width, height = file.ihdr.height, format = format, pixels = move(pixels)});
+}
+
+// ----------------------------------------------------------------- chunks --
+
+@(private)
+Chunk :: struct {
+	kind: u32,
+	at:   int, // where it starts
+	body: []u8,
+}
+
+impl Chunk {
+	body_at :: proc(self) -> int { return self.at + CHUNK_HEAD; }
+	end :: proc(self) -> int { return self.body_at() + self.body.len() + CHUNK_TAIL; }
+}
+
+// The chunk at `at`, whose checksum is right.
+@(private)
+read_chunk :: proc(bytes: []u8, at: int) -> Result(Chunk, Error) {
+	room := bytes.len() - at - CHUNK_HEAD - CHUNK_TAIL;
+	if (room < 0) { return .err({.Unexpected_End, bytes.len()}); }
+	length := endian.load(u32, bytes[at:], .Big);
+	if (i64(length) > i64(room)) { return .err({.Unexpected_End, bytes.len()}); }
+	body := bytes[at + CHUNK_HEAD:][:int(length)];
+	c := Chunk{kind = endian.load(u32, bytes[at + 4:], .Big), at = at, body = body};
+	sum_at := c.end() - CHUNK_TAIL;
+	if (checksum.Crc32.of(bytes[at + 4:sum_at]) != endian.load(u32, bytes[sum_at:], .Big)) {
+		return .err({.Bad_Checksum, sum_at});
+	}
+	return .ok(c);
+}
+
+@(private)
+Ihdr :: struct {
+	width:      int,
+	height:     int,
+	depth:      int,
+	colour:     Colour,
+	interlaced: bool,
+}
+
+@(private) IHDR_AT :: SIGNATURE.len();
+
+// The signature and the first chunk, which has to be the header.
+@(private)
+read_ihdr :: proc(bytes: []u8) -> Result(Ihdr, Error) {
+	foreach (value, i in SIGNATURE.indexed()) {
+		if (i == bytes.len()) { return .err({.Unexpected_End, i}); }
+		if (bytes[i] != value) { return .err({.Not_Png, i}); }
+	}
+	c := read_chunk(bytes, IHDR_AT) or_return;
+	if (c.kind != IHDR || c.body.len() != 13) { return .err({.Invalid_Chunk, c.at}); }
+	invalid := Error{.Invalid_Header, c.body_at()};
+	width := endian.load(u32, c.body, .Big);
+	height := endian.load(u32, c.body[4:], .Big);
+	if (width == 0 || height == 0 || width > 0x7FFFFFFF || height > 0x7FFFFFFF) { return .err(invalid); }
+	depth := int(c.body[8]);
+	colour: Colour;
+	valid := depth == 8 || depth == 16;
+	switch (c.body[9]) {
+	case 0:
+		colour = .Gray;
+		valid = valid || depth == 1 || depth == 2 || depth == 4;
+	case 2: colour = .Rgb;
+	case 3:
+		colour = .Indexed;
+		valid = depth == 1 || depth == 2 || depth == 4 || depth == 8;
+	case 4: colour = .Gray_Alpha;
+	case 6: colour = .Rgba;
+	case: return .err(invalid);
+	}
+	// One compression method, one set of filters, and Adam7 or no interlacing.
+	if (!valid || c.body[10] != 0 || c.body[11] != 0 || c.body[12] > 1) { return .err(invalid); }
+	return .ok({int(width), int(height), depth, colour, c.body[12] == 1});
+}
+
+// What a file says about its image, apart from the image data.
+@(private)
+File :: struct {
+	ihdr:        Ihdr,
+	palette:     []u8, // three bytes a colour
+	transparent: []u8, // the body of tRNS
+	data_at:     int,  // where the first IDAT's body starts
+	data_chunks: int,
+	data_length: int,  // of all of them
+	data_last:   int,  // of the last of them
+}
+
+impl File {
+	// How many bits a pixel takes in the file.
+	bits :: proc(self: ^) -> int {
+		samples := 1;
+		switch (self.ihdr.colour) {
+		case .Gray, .Indexed: samples = 1;
+		case .Gray_Alpha:     samples = 2;
+		case .Rgb:            samples = 3;
+		case .Rgba:           samples = 4;
+		}
+		return samples * self.ihdr.depth;
+	}
+
+	// The smallest format that keeps the samples and any alpha.
+	decoded :: proc(self: ^) -> image.Format {
+		wide := self.ihdr.depth == 16;
+		alpha := self.transparent.len() > 0;
+		switch (self.ihdr.colour) {
+		case .Gray:
+			if (alpha) { return .Gray_Alpha16 if wide else .Gray_Alpha8; }
+			return .Gray16 if wide else .Gray8;
+		case .Rgb, .Indexed:
+			if (alpha) { return .Rgba16 if wide else .Rgba8; }
+			return .Rgb16 if wide else .Rgb8;
+		case .Gray_Alpha: return .Gray_Alpha16 if wide else .Gray_Alpha8;
+		case .Rgba:       return .Rgba16 if wide else .Rgba8;
+		}
+	}
+
+	passes :: proc(self: ^) -> []Pass { return ADAM7[:] if self.ihdr.interlaced else WHOLE[:]; }
+}
+
+// Every chunk up to the last, each where it may be and as long as it must be.
+@(private)
+read_file :: proc(bytes: []u8) -> Result(File, Error) {
+	file := File{ihdr = read_ihdr(bytes) or_return};
+	colour := file.ihdr.colour;
+	previous := IHDR;
+	for (at := IHDR_AT + CHUNK_HEAD + 13 + CHUNK_TAIL;;) {
+		c := read_chunk(bytes, at) or_return;
+		length := c.body.len();
+		before_data := file.data_chunks == 0;
+		valid := true;
+		switch (c.kind) {
+		case PLTE:
+			valid = before_data && file.palette.len() == 0 && file.transparent.len() == 0;
+			valid = valid && colour != .Gray && colour != .Gray_Alpha;
+			valid = valid && length > 0 && length % 3 == 0 && length <= 3 * 256;
+			if (colour == .Indexed) { valid = valid && length <= 3 << uint(file.ihdr.depth); }
+			file.palette = c.body;
+		case TRNS:
+			valid = before_data && file.transparent.len() == 0;
+			switch (colour) {
+			case .Gray:              valid = valid && length == 2;
+			case .Rgb:               valid = valid && length == 6;
+			case .Indexed:           valid = valid && length > 0 && length <= file.palette.len() / 3;
+			case .Gray_Alpha, .Rgba: valid = false;
+			}
+			file.transparent = c.body;
+		case IDAT:
+			valid = before_data || previous == IDAT;
+			valid = valid && (colour != .Indexed || file.palette.len() > 0);
+			if (before_data) { file.data_at = c.body_at(); }
+			file.data_chunks += 1;
+			file.data_length += length;
+			file.data_last = length;
+		case IEND:
+			if (before_data || length != 0) { return .err({.Invalid_Chunk, at}); }
+			return .ok(file);
+		case:
+			// A type is four letters, and the first is a capital for a chunk no reader may
+			// skip.
+			foreach (letter in bytes[at + 4:at + 8]) {
+				lower := letter | 0x20;
+				valid = valid && lower >= 'a' && lower <= 'z';
+			}
+			valid = valid && (bytes[at + 4] & 0x20) != 0;
+		}
+		if (!valid) { return .err({.Invalid_Chunk, at}); }
+		previous = c.kind;
+		at = c.end();
+	}
+}
+
+// ------------------------------------------------------------- image data --
+
+// The rows of every pass, each behind the byte that names its filter.
+@(private)
+inflate :: proc(bytes: []u8, file: ^File, allocator: Allocator) -> Result([dynamic]u8, Error) {
+	total := 0;
+	foreach (pass in file.passes()) {
+		columns := pass.columns(file.ihdr.width);
+		if (columns > 0) { total += pass.rows(file.ihdr.height) * (1 + (columns*file.bits() + 7) / 8); }
+	}
+	// Nothing is allocated for an image its data is too short for.
+	if (total / MOST_EXPANSION > file.data_length) { return .err({.Invalid_Data, file.data_at}); }
+
+	// One chunk's body is a stream as it is; several are gathered into one.
+	memory := Error{.Out_Of_Memory, file.data_at};
+	stream := bytes[file.data_at:][:file.data_last];
+	gathered: [dynamic]u8 via allocator = {};
+	if (file.data_chunks > 1) {
+		gathered.try_reserve(file.data_length) or_return memory;
+		at := file.data_at;
+		foreach (_ in 0 ..< file.data_chunks) {
+			length := body_length(bytes, at);
+			gathered.append(..bytes[at:at + length]);
+			at += length + CHUNK_TAIL + CHUNK_HEAD;
+		}
+		stream = gathered[:];
+	}
+
+	filtered: [dynamic]u8 via allocator = {};
+	filtered.try_reserve(total) or_return memory;
+	switch (zlib.decompress_into(stream, inout filtered, total)) {
+	case .ok(used):
+		// Unused bytes may only be in the last chunk.
+		if (filtered.len() != total || used < file.data_length - file.data_last) {
+			return .err({.Invalid_Data, offset_in(bytes, file, used)});
+		}
+	case .err(error):
+		code := Code.Invalid_Data;
+		if (error.code == .Bad_Checksum) { code = .Bad_Checksum; }
+		if (error.code == .Out_Of_Memory) { code = .Out_Of_Memory; }
+		return .err({code, offset_in(bytes, file, error.offset)});
+	}
+	return .ok(move(filtered));
+}
+
+// The length of the chunk whose body starts at `at`.
+@(private)
+body_length :: proc(bytes: []u8, at: int) -> int { return int(endian.load(u32, bytes[at - CHUNK_HEAD:], .Big)); }
+
+// Where in the file byte `offset` of the image data is, or its end for one past it.
+@(private)
+offset_in :: proc(bytes: []u8, file: ^File, offset: int) -> int {
+	at := file.data_at;
+	rest := offset;
+	foreach (_ in 1 ..< file.data_chunks) {
+		length := body_length(bytes, at);
+		if (rest < length) { break; }
+		rest -= length;
+		at += length + CHUNK_TAIL + CHUNK_HEAD;
+	}
+	return at + rest;
+}
+
+// Undoes the filters of `filtered` in place, and puts each pass's pixels where they go in
+// `pixels`. False for a filter or a palette entry there is not.
+@(private)
+expand :: proc(file: ^File, filtered, pixels: []mut u8, format: image.Format) -> bool {
+	size := format.pixel_size();
+	bits := file.bits();
+	from := 0; // the row's filter byte
+	foreach (pass in file.passes()) {
+		columns := pass.columns(file.ihdr.width);
+		if (columns == 0) { continue; }
+		length := (columns*bits + 7) / 8;
+		foreach (row in 0 ..< pass.rows(file.ihdr.height)) {
+			end := from + 1 + length;
+			if (row == 0) {
+				if (!unfilter_first(filtered[from], filtered[mut from + 1:end], math.max(bits / 8, 1))) { return false; }
+			} else {
+				above, rest := filtered[mut from - length:end].split_at_mut(length);
+				if (!unfilter(rest[0], rest[mut 1:], above, math.max(bits / 8, 1))) { return false; }
+			}
+			at := ((pass.y + row*pass.y_step) * file.ihdr.width + pass.x) * size;
+			target := pixels[mut at:];
+			if (!place(file, filtered[from + 1:end], columns, target, pass.x_step * size)) { return false; }
+			from = end;
+		}
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------- filters --
+
+// Adds back to each byte of `row` what `filter` took off it: a guess from the byte
+// `step` before it, the one above it, and the one before that, where those are.
+@(private)
+unfilter :: proc(filter: u8, row: []mut u8, above: []u8, step: int) -> bool {
+	switch (filter) {
+	case 0:
+	case 1: add_left(row, step);
+	case 2: foreach (i in 0 ..< row.len()) { row[i] = row[i] +% above[i]; }
+	case 3:
+		foreach (i in 0 ..< step) { row[i] = row[i] +% above[i] / 2; }
+		foreach (i in step ..< row.len()) { row[i] = row[i] +% u8((int(row[i - step]) + int(above[i])) / 2); }
+	case 4:
+		foreach (i in 0 ..< step) { row[i] = row[i] +% above[i]; }
+		foreach (i in step ..< row.len()) {
+			row[i] = row[i] +% nearest(row[i - step], above[i], above[i - step]);
+		}
+	case: return false;
+	}
+	return true;
+}
+
+// `unfilter` for a pass's first row, above which there are zeros.
+@(private)
+unfilter_first :: proc(filter: u8, row: []mut u8, step: int) -> bool {
+	switch (filter) {
+	case 0, 2:
+	case 1, 4: add_left(row, step);
+	case 3: foreach (i in step ..< row.len()) { row[i] = row[i] +% row[i - step] / 2; }
+	case: return false;
+	}
+	return true;
+}
+
+@(private)
+add_left :: proc(row: []mut u8, step: int) {
+	foreach (i in step ..< row.len()) { row[i] = row[i] +% row[i - step]; }
+}
+
+// Paeth's predictor: whichever is nearest to `left + above - corner`, in that order.
+@(private)
+nearest :: proc(left, above, corner: u8) -> u8 {
+	a := int(left);
+	b := int(above);
+	c := int(corner);
+	from_a := magnitude(b - c);
+	from_b := magnitude(a - c);
+	from_c := magnitude(a + b - 2*c);
+	if (from_a <= from_b && from_a <= from_c) { return left; }
+	return above if from_b <= from_c else corner;
+}
+
+@(private)
+magnitude :: proc(value: int) -> int { return value if value >= 0 else -value; }
+
+// ---------------------------------------------------------------- samples --
+
+/*
+	Writes the `columns` pixels packed in `row` to `target`, `step` bytes apart. False for
+	a palette entry there is not.
+*/
+@(private)
+place :: proc(file: ^File, row: []u8, columns: int, target: []mut u8, step: int) -> bool {
+	depth := file.ihdr.depth;
+	switch (file.ihdr.colour) {
+	case .Indexed:
+		foreach (x in 0 ..< columns) {
+			entry := int(sample(row, x, depth));
+			if (3*entry >= file.palette.len()) { return false; }
+			to := target[mut x*step:];
+			foreach (c in 0 ..< 3) { to[c] = file.palette[3*entry + c]; }
+			if (file.transparent.len() > 0) {
+				to[3] = file.transparent[entry] if entry < file.transparent.len() else 0xFF;
+			}
+		}
+		return true;
+	case .Gray:       place_samples(file, 1, row, columns, target, step);
+	case .Gray_Alpha: place_samples(file, 2, row, columns, target, step);
+	case .Rgb:        place_samples(file, 3, row, columns, target, step);
+	case .Rgba:       place_samples(file, 4, row, columns, target, step);
+	}
+	return true;
+}
+
+// `place` for pixels of `$N` samples of their own.
+@(private)
+place_samples :: proc(file: ^File, $N: int, row: []u8, columns: int, target: []mut u8, step: int) {
+	depth := file.ihdr.depth;
+	keyed := file.transparent.len() > 0;
+	key: [N]u16 = {};
+	if (keyed) {
+		// Bits above the depth are not part of the colour.
+		mask := math.wrap(u16, (1 << uint(depth)) - 1);
+		foreach (c in 0 ..< N) { key[c] = endian.load(u16, file.transparent[2*c:], .Big) & mask; }
+	}
+	if (depth == 16) {
+		foreach (x in 0 ..< columns) {
+			to := target[mut x*step:];
+			clear := keyed;
+			foreach (c in 0 ..< N) {
+				value := endian.load(u16, row[2*(x*N + c):], .Big);
+				clear = clear && value == key[c];
+				endian.store(to[mut 2*c:], value, endian.host_order());
+			}
+			if (keyed) { endian.store(to[mut 2*N:], u16(0) if clear else u16(0xFFFF), endian.host_order()); }
+		}
+		return;
+	}
+	scale := u8(255 / ((1 << uint(depth)) - 1));
+	foreach (x in 0 ..< columns) {
+		to := target[mut x*step:];
+		clear := keyed;
+		foreach (c in 0 ..< N) {
+			value := row[x*N + c] if depth == 8 else sample(row, x, depth);
+			clear = clear && u16(value) == key[c];
+			to[c] = value * scale;
+		}
+		if (keyed) { to[N] = 0 if clear else 0xFF; }
+	}
+}
+
+// Sample `x` of a row of samples of 8 bits or fewer, the first in a byte's high bits.
+@(private)
+sample :: proc(row: []u8, x, depth: int) -> u8 {
+	bit := x * depth;
+	return (row[bit / 8] >> uint(8 - depth - bit % 8)) & u8((1 << uint(depth)) - 1);
+}

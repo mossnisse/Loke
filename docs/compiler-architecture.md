@@ -1827,6 +1827,12 @@ API:
   streams; the package's own tests check the predicted size of stored blocks, the
   symbols, and the limited code lengths. `tests/compress_test.odin` reads the streams of
   `tests/compress/streams.loke` with Odin's own decompressor.
+- For `core:image/png`: `tests/png_test.odin` compares every file of PngSuite, in
+  `tests/png/suite` under its own licence, with Odin's reader, and checks why each broken
+  one is refused. `lib_png` builds files a chunk at a time: every filter, transparent
+  colours, sizes and limits, the rules for chunks, and image data split anywhere. Files
+  are cut at every length, and have each bit flipped with their checksums left wrong and
+  put right. `lib_image` widens every format to every other.
 - For `core:random`: known-answer vectors from each generator's reference
   implementation, draw counts compared through `state()`, a scripted `Source`
   for rejection paths and float ends, and seeded statistical checks with

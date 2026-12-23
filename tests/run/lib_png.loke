@@ -1,0 +1,324 @@
+package main;
+
+import "core:checksum";
+import "core:compress/zlib";
+import "core:endian";
+import "core:fmt";
+import "core:image";
+import "core:image/png";
+import "core:mem";
+
+// `core:image/png`'s reader (standard-library "`core:image/png`") on files made here a
+// chunk at a time. tests/png_test.odin compares it with another reader over PngSuite.
+
+failures := 0;
+
+fail :: proc(args: ..dyn fmt.Formattable) {
+	failures += 1;
+	fmt.println("FAILED", args);
+}
+
+// ---------------------------------------------------------- making files --
+
+chunk :: proc(file: inout [dynamic]u8, kind: string_view, body: []u8) {
+	at := file.len();
+	file.append(0, 0, 0, 0);
+	endian.store(file[mut at:], u32(body.len()), .Big);
+	file.append(..kind.bytes());
+	file.append(..body);
+	sum := checksum.Crc32.of(file[at + 4:]);
+	file.append(0, 0, 0, 0);
+	endian.store(file[mut file.len() - 4:], sum, .Big);
+}
+
+GRAY :: 0;
+RGB :: 2;
+INDEXED :: 3;
+GRAY_ALPHA :: 4;
+RGBA :: 6;
+
+begin :: proc(width, height: u32, depth, colour: u8, interlace: u8 = 0) -> [dynamic]u8 {
+	file: [dynamic]u8 = {};
+	file.append(0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A);
+	body: [13]u8 = {};
+	endian.store(body[mut 0:], width, .Big);
+	endian.store(body[mut 4:], height, .Big);
+	body[8] = depth;
+	body[9] = colour;
+	body[12] = interlace;
+	chunk(inout file, "IHDR", body[:]);
+	return file;
+}
+
+finish :: proc(file: inout [dynamic]u8, rows: []u8) {
+	stream := zlib.compress(rows);
+	chunk(inout file, "IDAT", stream[:]);
+	chunk(inout file, "IEND", {});
+}
+
+show :: proc(name: string_view, file: []u8, options: png.Options = {}) {
+	switch (png.decode(file, options = options)) {
+	case .ok(got): fmt.println(name, got.width, got.height, got.format, got.pixels);
+	case .err(error): fmt.println(name, error.code, error.offset, "of", file.len());
+	}
+}
+
+reads :: proc(file: []u8) -> bool {
+	switch (png.decode(file)) {
+	case .ok: return true;
+	case .err: return false;
+	}
+}
+
+// ----------------------------------------------------------------- pixels --
+
+// Each filter on a first row and on those below it, with two bytes a pixel, and one
+// there is not.
+filters :: proc() {
+	foreach (filter in 0 ..= 5) {
+		file := begin(3, 3, 8, GRAY_ALPHA);
+		f := u8(filter);
+		finish(inout file, []u8{
+			f, 10, 20, 30, 40, 250, 60,
+			f, 1, 2, 3, 4, 5, 6,
+			f, 200, 100, 50, 25, 12, 6,
+		});
+		show(fmt.to_string(mem.default_allocator(), "filter", filter), file[:]);
+		damaged(file[:]);
+	}
+}
+
+// Pairs that differ only in having a transparent colour.
+transparency :: proc() {
+	foreach (with in ([]bool){false, true}) {
+		file := begin(4, 1, 2, INDEXED);
+		chunk(inout file, "PLTE", []u8{1, 2, 3, 4, 5, 6, 7, 8, 9});
+		if (with) { chunk(inout file, "tRNS", []u8{0, 128}); }
+		finish(inout file, []u8{0, 0b00_01_10_00});
+		show("indexed", file[:]);
+
+		file = begin(4, 1, 4, GRAY);
+		if (with) { chunk(inout file, "tRNS", []u8{0xAB, 0xF3}); } // of which the low four bits count
+		finish(inout file, []u8{0, 0x03, 0xF3});
+		show("grey of 4 bits", file[:]);
+
+		file = begin(2, 1, 16, GRAY);
+		if (with) { chunk(inout file, "tRNS", []u8{0x12, 0x34}); }
+		finish(inout file, []u8{0, 0x12, 0x34, 0x12, 0x35});
+		sixteen("grey of 16 bits", file[:]);
+
+		file = begin(3, 1, 8, RGB);
+		if (with) { chunk(inout file, "tRNS", []u8{0, 1, 0, 2, 0, 3}); }
+		finish(inout file, []u8{0, 1, 2, 3, 1, 2, 4, 3, 2, 1});
+		show("rgb", file[:]);
+
+		file = begin(2, 1, 16, RGB);
+		if (with) { chunk(inout file, "tRNS", []u8{0, 1, 2, 0, 0, 3}); }
+		finish(inout file, []u8{0, 0, 1, 2, 0, 0, 3, 1, 0, 0, 2, 3, 0});
+		sixteen("rgb of 16 bits", file[:]);
+	}
+}
+
+// `show` with the samples as numbers, which do not depend on the host's byte order.
+sixteen :: proc(name: string_view, file: []u8) {
+	got := png.decode(file) or_else panic("a 16-bit image is refused");
+	samples: [dynamic]u16 = {};
+	foreach (i in 0 ..< got.pixels.len() / 2) {
+		samples.append(endian.load(u16, got.pixels[2*i:], endian.host_order()));
+	}
+	fmt.println(name, got.width, got.height, got.format, samples);
+}
+
+// ------------------------------------------------------------------ sizes --
+
+sizes :: proc() {
+	// One bit a pixel, of which there are 1032 for more than each byte compressed.
+	rows: [dynamic]u8 = {};
+	rows.resize(32800);
+	file := begin(8192, 32, 1, GRAY);
+	stream := zlib.compress(rows[:]);
+	chunk(inout file, "IDAT", stream[:]);
+	chunk(inout file, "IEND", {});
+	switch (png.decode(file[:])) {
+	case .ok(got): fmt.println("wide", got.pixels.len(), got.pixels.len() > 1032*stream.len());
+	case .err(error): fail("wide", error);
+	}
+
+	// Interlaced, with three passes that have no pixels, and then a byte off either way.
+	foreach (size in 5 ..= 7) {
+		interlaced := begin(1, 3, 8, GRAY, 1);
+		passes := []u8{0, 11, 0, 33, 0, 22, 0}; // rows 0, 2, and 1
+		body: [dynamic]u8 = {};
+		body.append(..passes[:size]);
+		finish(inout interlaced, body[:]);
+		show("interlaced", interlaced[:]);
+	}
+
+	// A size is refused from the header, before anything is allocated for it.
+	huge := begin(0x7FFFFFFF, 0x7FFFFFFF, 16, RGBA);
+	finish(inout huge, []u8{0});
+	fmt.println(png.read_header(huge[:]));
+	show("huge", huge[:]);
+	show("huge, allowed", huge[:], {max_pixels = 0x7FFFFFFFFFFFFFFF});
+	large := begin(16384, 16384, 16, RGBA);
+	finish(inout large, []u8{0});
+	show("large", large[:]);
+	taller := begin(16384, 16385, 1, GRAY);
+	finish(inout taller, []u8{0});
+	show("larger", taller[:]);
+	small := begin(3, 2, 8, GRAY);
+	finish(inout small, []u8{0, 1, 2, 3, 0, 4, 5, 6});
+	show("six allowed", small[:], {max_pixels = 6});
+	show("five allowed", small[:], {max_pixels = 5});
+
+	// Too little for the rows, then for the pixels beside them, and enough for both.
+	rows.clear();
+	rows.resize(210);
+	flat := begin(20, 10, 8, GRAY);
+	finish(inout flat, rows[:]);
+	foreach (room in ([]int){200, 400, 700}) {
+		buffer: [dynamic]u8 = {};
+		buffer.resize(room);
+		arena := mem.Arena.from_buffer(buffer[mut :]);
+		switch (png.decode(flat[:], arena.allocator())) {
+		case .ok(got): fmt.println(room, got.pixels.len());
+		case .err(error): fmt.println(room, error);
+		}
+	}
+}
+
+// ----------------------------------------------------------------- chunks --
+
+chunks :: proc() {
+	rows := []u8{0, 1, 2, 3, 0, 4, 5, 6};
+	stream := zlib.compress(rows);
+
+	// The stream in every two pieces, its checksum's among them, and byte by byte with
+	// empty chunks between.
+	whole := 0;
+	foreach (split in 0 ..= stream.len()) {
+		file := begin(3, 2, 8, GRAY);
+		chunk(inout file, "IDAT", stream[:split]);
+		chunk(inout file, "IDAT", stream[split:]);
+		chunk(inout file, "IEND", {});
+		if (reads(file[:])) { whole += 1; }
+	}
+	fmt.println("splits read", whole, "of", stream.len() + 1);
+	pieces := begin(3, 2, 8, GRAY);
+	foreach (value in stream) {
+		chunk(inout pieces, "IDAT", []u8{value});
+		chunk(inout pieces, "IDAT", {});
+	}
+	chunk(inout pieces, "IEND", {});
+	show("bytes", pieces[:]);
+
+	// Bytes the stream does not use, in its own chunk, in the last, and in one before it.
+	longer: [dynamic]u8 = {};
+	longer.append(..stream[:]);
+	longer.append(1, 2, 3);
+	file := begin(3, 2, 8, GRAY);
+	chunk(inout file, "IDAT", longer[:]);
+	chunk(inout file, "IEND", {});
+	show("unused bytes", file[:]);
+	file[file.len() - 12 - 5] ~= 1; // the last of them
+	show("unused bytes, damaged", file[:]);
+	file = begin(3, 2, 8, GRAY);
+	chunk(inout file, "IDAT", longer[:]);
+	chunk(inout file, "IDAT", []u8{4});
+	chunk(inout file, "IEND", {});
+	show("unused bytes before the last chunk", file[:]);
+
+	// Each rule of order and length, on a palette image of one pixel.
+	order("in order", []string_view{"PLTE", "tRNS", "IDAT", "IEND"});
+	order("with more to skip", []string_view{"gAMA", "PLTE", "tEXt", "tRNS", "IDAT", "tIME", "IEND"});
+	order("no palette", []string_view{"IDAT", "IEND"});
+	order("two palettes", []string_view{"PLTE", "PLTE", "IDAT", "IEND"});
+	order("a palette after its alpha", []string_view{"tRNS", "PLTE", "IDAT", "IEND"});
+	order("a palette after the data", []string_view{"PLTE", "IDAT", "PLTE", "IEND"});
+	order("alpha after the data", []string_view{"PLTE", "IDAT", "tRNS", "IEND"});
+	order("two alphas", []string_view{"PLTE", "tRNS", "tRNS", "IDAT", "IEND"});
+	order("data in two places", []string_view{"PLTE", "IDAT", "tEXt", "IDAT", "IEND"});
+	order("no data", []string_view{"PLTE", "IEND"});
+	order("no end", []string_view{"PLTE", "IDAT"});
+	order("two headers", []string_view{"IHDR", "PLTE", "IDAT", "IEND"});
+	order("an unknown chunk that matters", []string_view{"PLTE", "ABCD", "IDAT", "IEND"});
+	order("a type that is not letters", []string_view{"PLTE", "a1cd", "IDAT", "IEND"});
+	order("something after the end", []string_view{"PLTE", "IDAT", "IEND", "junk"});
+
+	grey := begin(1, 1, 8, GRAY);
+	chunk(inout grey, "PLTE", []u8{1, 2, 3});
+	show("a palette for grey", grey[:]);
+	alpha := begin(1, 1, 8, RGBA);
+	chunk(inout alpha, "tRNS", []u8{0, 1, 0, 2, 0, 3});
+	show("a transparent colour beside alpha", alpha[:]);
+	few := begin(1, 1, 1, INDEXED);
+	chunk(inout few, "PLTE", []u8{1, 2, 3, 4, 5, 6, 7, 8, 9});
+	show("three colours for one bit", few[:]);
+	missing := begin(2, 1, 8, INDEXED);
+	chunk(inout missing, "PLTE", []u8{1, 2, 3});
+	finish(inout missing, []u8{0, 0, 1});
+	show("a colour past the palette", missing[:]);
+	foreach (header in ([][4]u8){{3, GRAY, 0, 0}, {16, INDEXED, 0, 0}, {4, RGB, 0, 0}, {8, 5, 0, 0}, {8, GRAY, 0, 2}}) {
+		fmt.println(png.read_header(begin(1, 1, header[0], header[1], header[3])[:]));
+	}
+	fmt.println(png.read_header(begin(0, 1, 8, GRAY)[:]), png.read_header(begin(1, 0x80000000, 8, GRAY)[:]));
+	fmt.println(png.read_header({}), png.read_header("GIF89a".bytes()));
+}
+
+order :: proc(name: string_view, kinds: []string_view) {
+	file := begin(1, 1, 8, INDEXED);
+	stream := zlib.compress([]u8{0, 0});
+	foreach (kind in kinds) {
+		switch (kind) {
+		case "PLTE": chunk(inout file, kind, []u8{7, 8, 9});
+		case "tRNS": chunk(inout file, kind, []u8{5});
+		case "IDAT": chunk(inout file, kind, stream[:]);
+		case:        chunk(inout file, kind, {});
+		}
+	}
+	show(name, file[:]);
+}
+
+// ----------------------------------------------------------------- damage --
+
+// A valid file cut at every length, and with each bit flipped, first as it is, which a
+// checksum catches, and then with every checksum put right again.
+damaged :: proc(file: []u8) {
+	foreach (count in 0 ..< file.len()) {
+		switch (png.decode(file[:count])) {
+		case .ok: fail("cut at", count, "is read");
+		case .err(error): if (error.code != .Unexpected_End || error.offset != count) { fail("cut at", count, error); }
+		}
+	}
+	bytes: [dynamic]u8 = {};
+	bytes.append(..file);
+	foreach (bit in 0 ..< 8*file.len()) {
+		mask := u8(1) << uint(bit % 8);
+		bytes[bit / 8] ~= mask;
+		if (reads(bytes[:])) { fail("bit", bit, "does not matter"); }
+		mended := mend(bytes[:]);
+		_ = png.decode(mended[:], options = {max_pixels = 100000});
+		bytes[bit / 8] ~= mask;
+	}
+}
+
+mend :: proc(file: []u8) -> [dynamic]u8 {
+	bytes: [dynamic]u8 = {};
+	bytes.append(..file);
+	for (at := 8; at + 12 <= bytes.len();) {
+		length := int(endian.load(u32, bytes[at:], .Big));
+		if (length > bytes.len() - at - 12) { break; }
+		sum := checksum.Crc32.of(bytes[at + 4:at + 8 + length]);
+		endian.store(bytes[mut at + 8 + length:], sum, .Big);
+		at += 12 + length;
+	}
+	return bytes;
+}
+
+main :: proc() {
+	filters();
+	transparency();
+	sizes();
+	chunks();
+	fmt.println("failures", failures);
+}

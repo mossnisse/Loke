@@ -25,7 +25,7 @@ with an inflate of its own. Its backlog item F58 waits for a core encoder.
 | 1 | [`checksum.Adler32`](#1-checksumadler32) | | Done |
 | 2 | [Decompression: `deflate` and `zlib`](#2-decompression) | 1 | Done |
 | 3 | [Compression: `deflate` and `zlib`](#3-compression) | 2 | Done |
-| 4 | [`core:image` and the PNG reader](#4-coreimage-and-the-png-reader) | 2 | Not started |
+| 4 | [`core:image` and the PNG reader](#4-coreimage-and-the-png-reader) | 2 | Done |
 | 5 | [The PNG writer](#5-the-png-writer) | 3, 4 | Not started |
 | 6 | [DerpMiner uses them](#6-derpminer-uses-them) | 5 | Not started |
 
@@ -135,88 +135,13 @@ A capture of 1280 x 720 then takes about 75 ms at `Default` and 33 ms at `Fast`.
 
 ## 4. `core:image` and the PNG reader
 
-```loke
-// core:image
-Format :: enum {
-	Gray8, Gray_Alpha8, Rgb8, Rgba8,
-	Gray16, Gray_Alpha16, Rgb16, Rgba16,
-}
+Done. The APIs are in [`core:image`](standard-library.md#coreimage) and
+[`core:image/png`](standard-library.md#coreimagepng), and their tests in
+[Standard-library verification](compiler-architecture.md#standard-library-verification).
 
-// Pixels it owns: rows top to bottom with nothing between them.
-Image :: struct { width: int, height: int, format: Format, pixels: [dynamic]u8 }
-
-// Pixels it borrows. `stride` is the bytes from one row to the next; 0 means no gap.
-View :: struct { width: int, height: int, format: Format, stride: int, pixels: []u8 }
-
-impl Image {
-	view    :: proc(self: ^) -> View;
-	widened :: proc(self: ^, format: Format,
-		allocator: Allocator = mem.default_allocator()) -> Option(Image);
-}
-```
-
-```loke
-// core:image/png
-Header :: struct { width: int, height: int }
-Options :: struct { max_pixels: int }
-
-read_header :: proc(bytes: []u8) -> Result(Header, Error);
-decode :: proc(bytes: []u8, allocator: Allocator = mem.default_allocator(),
-	options: Options = {}) -> Result(image.Image, Error);
-```
-
-- **`core:image` exists from the start.** Moving `Image` out of `png` when a
-  second format arrives would break every caller.
-- **16-bit samples are in the host's byte order**, so they can be read as `u16`
-  or uploaded. `png` swaps them.
-- **Alpha is not premultiplied**, and samples are the file's. Gamma and colour
-  profile chunks are skipped.
-- **`widened` only adds**: grey to RGB, opaque alpha, or 8 bits to 16. Any other
-  conversion is `.none`, since dropping colour, alpha, or precision needs a
-  choice the caller should make.
-- **`read_header` returns dimensions only.** Check the signature and first
-  chunk (`IHDR`), including its fields and CRC, then stop. A caller can refuse
-  a size before decoding. A later `tRNS` chunk can still change the format.
-- **`decode` reads every valid still PNG** within the size limits, including
-  Adam7 interlacing. Return the smallest `Format` that preserves the samples
-  and explicit alpha. Expand palettes to `Rgb8` and scale 1-, 2- and 4-bit grey
-  to `Gray8`. With `tRNS`, add alpha to indexed, grey or RGB pixels. Compare
-  grey and RGB keys at the original sample depth before scaling. Palette
-  entries beyond the alpha table are opaque.
-- **Check sizes separately.** Reject a pixel count above `max_pixels` (zero
-  selects a default). Check that the count times the decoded bytes per pixel
-  fits before allocating pixels. Check all size arithmetic for overflow and
-  return a limit error before an operation could panic.
-- **Bound inflation by the exact filtered size.** For each nonempty pass,
-  count `pass_height * (1 + ceil(pass_width * bits_per_pixel / 8))` bytes
-  using the file's packed bits per pixel. The extra byte is the row filter.
-  Use one pass for a noninterlaced image. Check the total against the
-  [expansion bound](#decisions-for-every-package-here) for the combined
-  `IDAT` payloads. Pass that exact total as the limit to `zlib.decompress_into`.
-  Check that the output grew by exactly that many bytes before allocating
-  pixels. The return value counts compressed bytes consumed. Allow unused bytes
-  only in the [last IDAT](https://www.w3.org/TR/png-3/#11IDAT) and check
-  every chunk's CRC, including those unused bytes.
-- **`Error` is a code and an offset.** The codes tell apart not a PNG, a file cut
-  short, a bad checksum, a bad header, a bad or misplaced chunk, bad image data,
-  a limit, and allocation failure.
-
-**Tests:**
-
-- [PngSuite](http://www.schaik.com/pngsuite/): decode every valid file and compare
-  its pixels with Odin's `core:image/png`; refuse every corrupt one. Confirm
-  that its licence allows a copy in `tests/` before adding it.
-- One small file for each filter, cut at every length and with each bit flipped.
-- Pairs with identical `IHDR` and different `tRNS` presence for indexed, grey
-  and RGB images. Check equal headers, decoded formats and alpha values.
-- An 8192 × 32 noninterlaced one-bit grey image of zeros with filter zero uses
-  32,800 filtered bytes and 262,144 decoded bytes. Compress it enough that
-  the decoded size exceeds 1032 times the compressed size and check that
-  decoding succeeds. Include a tiny Adam7 image with empty passes and
-  streams one filtered byte short and one too long.
-- Split a zlib trailer across two `IDAT` chunks. Check unused bytes in the
-  last chunk with a good CRC and a bad one.
-- Headers claiming huge sizes, which must fail without a large allocation.
+Measured on 2026-12-23 at `-opt=speed`, a compressed 1280 x 720 capture of DerpMiner's
+decodes in 20 to 23 ms, about a third less than its own reader takes, and its content
+textures in 3.6 ms, against 5.3.
 
 ## 5. The PNG writer
 
@@ -267,10 +192,8 @@ before the API is in a release.
 
 ## Open points
 
-Each is settled in the milestone that meets it:
+To be settled in the milestone that meets it:
 
-- The default `max_pixels` (milestone 4). DerpMiner's own reader refuses a side
-  over 16384.
 - Whether capturing should move to another thread, if encoding takes longer than
   a frame (milestone 6). That is DerpMiner's choice; the library starts no
   threads.

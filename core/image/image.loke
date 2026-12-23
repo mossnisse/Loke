@@ -1,0 +1,125 @@
+/**
+	Pixels in memory: what every image format reads into and writes from. The formats
+	are packages of their own, such as `core:image/png`, and this one processes nothing.
+
+	Samples are as a file has them: no colour space is applied, and alpha is not
+	premultiplied. A 16-bit sample is in the host's byte order, so a slice of them can be
+	read as `u16` or uploaded as it is.
+*/
+// standard-library "`core:image`".
+@(public)
+package image;
+
+import "core:mem";
+
+/// What a pixel holds: its channels in this order, each of 8 or 16 bits.
+Format :: enum {
+	Gray8,
+	Gray_Alpha8,
+	Rgb8,
+	Rgba8,
+	Gray16,
+	Gray_Alpha16,
+	Rgb16,
+	Rgba16,
+}
+
+impl Format {
+	/// How many samples a pixel has, its alpha included.
+	channels :: proc(self) -> int {
+		switch (self) {
+		case .Gray8, .Gray16:             return 1;
+		case .Gray_Alpha8, .Gray_Alpha16: return 2;
+		case .Rgb8, .Rgb16:               return 3;
+		case .Rgba8, .Rgba16:             return 4;
+		}
+	}
+
+	/// The bytes of one sample, 1 or 2.
+	sample_size :: proc(self) -> int {
+		switch (self) {
+		case .Gray8, .Gray_Alpha8, .Rgb8, .Rgba8:     return 1;
+		case .Gray16, .Gray_Alpha16, .Rgb16, .Rgba16: return 2;
+		}
+	}
+
+	/// The bytes of one pixel.
+	pixel_size :: proc(self) -> int { return self.channels() * self.sample_size(); }
+
+	/// Whether a pixel's last sample is its alpha.
+	has_alpha :: proc(self) -> bool { return self.channels() % 2 == 0; }
+}
+
+/// An image that owns its pixels: rows from the top down with nothing between them.
+Image :: struct {
+	width:  int,
+	height: int,
+	format: Format,
+	pixels: [dynamic]u8,
+}
+
+/**
+	An image whose pixels are borrowed, from the top row down. `stride` is how many bytes
+	one row starts after the one above it, and 0 stands for rows with nothing between them.
+*/
+View :: struct {
+	width:  int,
+	height: int,
+	format: Format,
+	stride: int,
+	pixels: []u8,
+}
+
+impl Image {
+	view :: proc(self: ^) -> View {
+		return {
+			width = self.width, height = self.height, format = self.format,
+			stride = 0, pixels = self.pixels[:],
+		};
+	}
+
+	/**
+		A copy in a `format` that holds all this one does: grey as three equal colours,
+		an alpha that is opaque, 8 bits as the same share of 16. `.none` for a format that
+		would lose colour, alpha, or precision, since how is the caller's choice. The copy
+		comes from `allocator` and follows its failure policy.
+	*/
+	widened :: proc(
+		self: ^, format: Format, allocator: Allocator = mem.default_allocator(),
+	) -> Option(Image) {
+		from := bytes_widened(self.format, format) or_return;
+		size := format.pixel_size();
+		old_size := self.format.pixel_size();
+		count := self.width * self.height;
+		assert(self.pixels.len() == count * old_size, "an image's pixels are not its size");
+		wide := Image{width = self.width, height = self.height, format = format};
+		wide.pixels = make([dynamic]u8, count * size, allocator);
+		foreach (i in 0 ..< count) {
+			pixel := self.pixels[i*old_size:(i + 1)*old_size];
+			target := wide.pixels[mut i*size:(i + 1)*size];
+			foreach (k in 0 ..< size) { target[k] = pixel[from[k]] if from[k] >= 0 else 0xFF; }
+		}
+		return .some(move(wide));
+	}
+}
+
+// For each byte of a pixel of `to`, the byte of a pixel of `from` it is, or -1 for one
+// of an opaque alpha. An 8-bit sample is the same share of 16 bits when both bytes are
+// it, whatever their order.
+@(private)
+bytes_widened :: proc(from, to: Format) -> Option([8]int) {
+	colours := from.channels() - (1 if from.has_alpha() else 0);
+	to_colours := to.channels() - (1 if to.has_alpha() else 0);
+	sample := from.sample_size();
+	to_sample := to.sample_size();
+	if (colours > to_colours || (from.has_alpha() && !to.has_alpha()) || sample > to_sample) { return .none; }
+	source: [8]int = {};
+	foreach (channel in 0 ..< to.channels()) {
+		old := channel if channel < colours else 0; // grey is each colour
+		if (channel == to_colours) { old = colours if from.has_alpha() else -1; }
+		foreach (b in 0 ..< to_sample) {
+			source[channel*to_sample + b] = old if old < 0 else old*sample + b % sample;
+		}
+	}
+	return .some(source);
+}

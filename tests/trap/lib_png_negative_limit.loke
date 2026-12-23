@@ -1,0 +1,10 @@
+package main;
+
+import "core:fmt";
+import "core:image/png";
+
+// standard-library.md "`core:image/png`": a caller's mistake panics, whatever the file
+// holds.
+main :: proc() {
+	fmt.println(png.decode({}, options = {max_pixels = -1}));
+}

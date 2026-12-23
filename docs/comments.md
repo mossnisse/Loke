@@ -4571,6 +4571,15 @@ boundaries and API shapes follow a few common choices:
   program that chose an allocator, or has no default to spare, gets no surprise, and
   one allocator's failure policy covers the whole call. The cost is that an arena holds
   the tables until it is reset.
+- **An image's types are apart from its formats.** With `Image` in `core:image/png`, a
+  second format would have to import PNG or have a type of its own, and moving it later
+  would break every caller.
+- **A PNG decodes to the format its file calls for**, rather than always RGBA of 8 bits: a
+  grey height map keeps its 16 bits and takes no more memory than it needs. `widened` is
+  the one call that makes every texture alike, and it cannot lose anything.
+- **The PNG reader is strict.** It refuses what the specification calls an error, even
+  where other readers carry on: a caller can loosen its own rule about a refused file,
+  but cannot find out that a lenient reader guessed.
 - **Files and process state are separate.** `core:fs` owns files; `core:os` owns
   process state. There is one spelling for opening a file.
 - **I/O errors own scalar data.** An operation enum and native code avoid

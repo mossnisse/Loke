@@ -329,6 +329,8 @@ checklist.
 
 ### Added
 
+- `core:image/png` reads every still PNG ([`core:image/png`](docs/standard-library.md#coreimagepng))
+  into the image types of `core:image` ([`core:image`](docs/standard-library.md#coreimage)).
 - `core:compress/zlib` and `core:compress/deflate` compress a buffer at one of three levels and
   decompress one under a required limit, into a new array or onto the end of one
   ([`core:compress/deflate`](docs/standard-library.md#corecompressdeflate),

@@ -20,6 +20,7 @@ Examples use Loke syntax; the API summaries use Odin-style declaration sketches.
 | Read or write JSON | [`core:encoding/json`](#coreencodingjson) |
 | Read or write a binary format | [`core:encoding/binary`](#coreencodingbinary) |
 | Detect accidental corruption with a CRC | [`core:checksum`](#corechecksum) |
+| Read a PNG file | [`core:image/png`](#coreimagepng), into [`core:image`](#coreimage)'s types |
 | Compress or decompress zlib or DEFLATE data | [`core:compress/zlib`](#corecompresszlib), [`core:compress/deflate`](#corecompressdeflate) |
 | Call foreign text APIs | [`core:cstrings`](#corecstrings), [`core:encoding/utf16`](#coreencodingutf16) |
 | Store integers in a fixed byte order, or read a field of validated bytes | [`core:endian`](#coreendian) |
@@ -196,6 +197,8 @@ core:encoding/binary  typed fields over bytes, bounded readers, sink-generic wri
 core:checksum         CRCs of any catalogue parameter set, and Adler-32
 core:compress/deflate raw DEFLATE compression and decompression
 core:compress/zlib    zlib streams: DEFLATE with a header and an Adler-32
+core:image            pixel formats, and images that own or borrow their pixels
+core:image/png        a PNG reader
 core:endian           fixed byte-order wrappers and byte-slice fields
 core:math             elementary functions, Complex, Quaternion
 core:math/repro       correctly rounded elementary functions
@@ -2541,6 +2544,84 @@ All follow [`core:compress/deflate`](#corecompressdeflate)'s rules, and what
 stream that needs a preset dictionary. `Bad_Checksum`, at the checksum's first byte, is
 found only once everything is decompressed, and leaves `out` as it was all the same. A
 match farther back than the window the header declares is `Invalid_Data`.
+
+## `core:image`
+
+Pixels in memory: the types image formats read into and write from. Each format is a
+package of its own, and this one processes nothing.
+
+```loke
+Format :: enum {
+	Gray8, Gray_Alpha8, Rgb8, Rgba8,
+	Gray16, Gray_Alpha16, Rgb16, Rgba16,
+}
+
+impl Format {
+	channels    :: proc(self) -> int;   // alpha included
+	sample_size :: proc(self) -> int;   // 1 or 2 bytes
+	pixel_size  :: proc(self) -> int;   // bytes
+	has_alpha   :: proc(self) -> bool;
+}
+
+Image :: struct { width: int, height: int, format: Format, pixels: [dynamic]u8 }
+View  :: struct { width: int, height: int, format: Format, stride: int, pixels: []u8 }
+
+impl Image {
+	view    :: proc(self: ^) -> View;
+	widened :: proc(self: ^, format: Format,
+		allocator: Allocator = mem.default_allocator()) -> Option(Image);
+}
+```
+
+- **Rows go from the top down.** An `Image` has nothing between them. A `View`'s
+  `stride` is how many bytes one starts after the one above it, and 0 stands for no gap.
+- **A 16-bit sample is in the host's byte order**, so pixels can be read as `u16` or
+  uploaded as they are.
+- **Samples are the file's.** No colour space is applied, and alpha is not
+  premultiplied.
+- **`widened` only adds**: grey as three equal colours, an opaque alpha, or 8 bits as the
+  same share of 16. It is `.none` for a format that would lose colour, alpha, or
+  precision, since how to lose them is the caller's choice. The same format gives a copy.
+
+## `core:image/png`
+
+A reader of PNG files, [third edition](https://www.w3.org/TR/png-3/). A writer is
+[planned](compression-and-images.md).
+
+```loke
+Code :: enum {
+	Not_Png, Unexpected_End, Bad_Checksum, Invalid_Header,
+	Invalid_Chunk, Invalid_Data, Limit_Exceeded, Out_Of_Memory,
+}
+Error   :: struct { code: Code, offset: int }
+Header  :: struct { width: int, height: int }
+Options :: struct { max_pixels: int }
+
+read_header :: proc(bytes: []u8) -> Result(Header, Error);
+decode :: proc(bytes: []u8, allocator: Allocator = mem.default_allocator(),
+	options: Options = {}) -> Result(image.Image, Error);
+```
+
+- **`decode` reads every still PNG**: each colour type and bit depth, interlaced or not.
+  An animation gives its still image.
+- **The format is the smallest that keeps the samples and any alpha.** Grey of 1, 2, or 4
+  bits is scaled to `Gray8`, and a palette becomes `Rgb8`. A transparent colour, or a
+  palette with alpha, adds an alpha channel. A caller that wants one format calls
+  [`widened`](#coreimage).
+- **`read_header` checks only the signature and the header**, so a caller can refuse a
+  size before anything is decompressed. It cannot say the format, which a later chunk may
+  change.
+- **Limits come before memory.** An image of more than `max_pixels` pixels, 2^28 unless
+  the options say otherwise, is `Limit_Exceeded`. One whose data is too short for its
+  size is `Invalid_Data`, before anything is allocated for it.
+- **The rules are kept.** A bad checksum, a chunk out of place or of the wrong length, an
+  unknown chunk that a reader may not skip, and data for more or fewer rows than the
+  image has are all errors. Chunks that only inform, gamma and colour profiles among
+  them, are skipped once their checksum holds, as is anything after the last chunk.
+- **An error is a code and a byte offset** in the file. Malformed input never panics; a
+  negative `max_pixels` does.
+- **Every allocation comes from `allocator`**: the image, and for the call its packed rows
+  and, when the file splits it, the compressed data.
 
 ## `core:slice`
 
