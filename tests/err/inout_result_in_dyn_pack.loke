@@ -1,0 +1,51 @@
+// design.md "Variadic parameters": a `..dyn I` pack views an `inout` result, or a
+// part of one, that owns storage where it is, so the result's borrow lasts until the
+// call returns, as an explicit `(dyn I)(&place)` borrows it. So do the report of an
+// `assert` or `panic`, and a `dyn proc` view of a capture literal. What owns nothing
+// is copied, in tests/run/inout_result_in_dyn_pack.loke.
+package main;
+
+import "core:fmt";
+
+Rec :: struct { n: int, name: string, xs: [dynamic]int }
+Outer :: struct { q: int, rec: Rec }
+
+rec_of :: proc(o: inout Outer) -> inout Rec { return inout o.rec; }
+name_of :: proc(o: inout Outer) -> inout string { return inout o.rec.name; }
+empty :: proc(o: inout Outer) -> int { o.rec.name = ""; o.rec.xs.clear(); o.rec.xs.shrink(); return 0; }
+
+Names :: struct { all: [dynamic]string }
+impl Names {
+	at :: operator([]) proc(self: inout, index: int) -> inout string { return inout self.all[index]; }
+}
+
+results :: proc(o: inout Outer) {
+	fmt.println(name_of(inout o), empty(inout o));
+	fmt.println(name_of(inout o), name_of(inout o));
+}
+
+parts :: proc(o: inout Outer) {
+	fmt.println(rec_of(inout o).xs, empty(inout o));
+	fmt.println(rec_of(inout o), empty(inout o));
+}
+
+operators :: proc(names: inout Names) { fmt.println(names[0], names[1]); }
+
+reports :: proc(o: inout Outer) {
+	assert(o.q == 0, "names", name_of(inout o), empty(inout o));
+}
+
+Holder :: struct($C: type) { call: C }
+held_of :: proc(h: inout Holder($C)) -> inout C { return inout h.call; }
+holding :: proc(call: $C) -> Holder(C) { return Holder(C){call}; }
+
+callable :: proc() {
+	n := 1;
+	h := holding(proc() -> int capture(n) { return n; });
+	view: dyn proc() -> int = held_of(inout h);
+	other := move(h);
+	fmt.println(view());
+	_ = other;
+}
+
+main :: proc() {}

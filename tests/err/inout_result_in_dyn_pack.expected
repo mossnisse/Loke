@@ -1,0 +1,21 @@
+L0511
+@23:44
+this write of `o` is not compatible with the read-only borrow of it that is still in use
+L0511
+@24:46
+this write of `o` is not compatible with the read-only borrow of it that is still in use
+L0511
+@28:46
+this write of `o` is not compatible with the read-only borrow of it that is still in use
+L0511
+@29:43
+this write of `o` is not compatible with the read-only borrow of it that is still in use
+L0512
+@32:63
+`names` cannot be modified here: a read-only borrow of it is still in use
+L0511
+@35:58
+this write of `o` is not compatible with the mutable borrow of it that is still in use
+L0512
+@46:11
+`h` cannot be moved here: a read-only borrow of it is still in use

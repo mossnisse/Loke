@@ -89,15 +89,6 @@ prov_call_node :: proc(graph: ^Flow_Graph, e: Expr) -> ^Expr_Call {
 	return nil
 }
 
-// design.md "`inout` results": whether `e` is a call's `inout` result, or a part of
-// one with no carrier between. It is a place, though no root or carrier the walk
-// can name holds it.
-@(private)
-prov_in_inout_result :: proc(graph: ^Flow_Graph, e: Expr) -> bool {
-	at, _ := prov_inout_result_in(graph, e)
-	return at != nil
-}
-
 // The loan a borrow of `e` holds, where the walk evaluated `e` and it is no place
 // that a root or a carrier holds: what the `inout` result it is in names, which that
 // call's `inout` arguments borrow, or the temporary it is part of, beside the
@@ -140,41 +131,22 @@ prov_inout_result_place :: proc(graph: ^Flow_Graph, e: Expr, span: Span) -> (pla
 	return in_result ? prov_point_below(graph, named, below, span) : nil, in_result
 }
 
-// The call `e` is, or is part of the result of with no carrier between, when
-// that result is `inout`, and `e`'s path `below` that result; nil otherwise.
+// The call `e` is, or is part of the result of (`inout_result_holding`), and `e`'s
+// path `below` that result; nil where there is none.
 @(private = "file")
 prov_inout_result_in :: proc(graph: ^Flow_Graph, e: Expr) -> (at: Expr, below: []Proj_Step) {
-	c := graph.k.c
-	at = e
-	for !prov_names_inout_result(graph, at) {
-		#partial switch v in at {
-		case ^Expr_Selector:
-			if v.resolution.kind != .Field || v.operand == nil || type_is_pointer(c, expr_base(v.operand).type) {
-				return nil, nil
-			}
-			below = prov_concat_path(graph, prov_extend(graph, nil, prov_field_step(graph, v)), below)
-			at = v.operand
-		case ^Expr_Postfix:
-			if v.op != .Caret || !v.boxed {
-				return nil, nil
-			}
-			below = prov_concat_path(graph, prov_extend(graph, nil, proj_wild()), below)
-			at = v.operand
-		case ^Expr_Index:
-			operand := expr_base(v.operand).type
-			if len(v.bound) > 0 || v.resolution.kind == .User_Operator || type_indexes_through_view(c, operand) {
-				return nil, nil
-			}
-			#partial switch underlying_kind(c, operand) {
-			case .Array, .Dynamic_Array, .Map, .Simd:
-			case:
-				return nil, nil
-			}
-			below = prov_concat_path(graph, prov_index_path(graph, v), below)
-			at = v.operand
-		case:
-			return nil, nil
+	at = inout_result_holding(graph.k.c, e)
+	if at == nil {
+		return
+	}
+	for part := e; part != at; part = part_held_in(graph.k.c, part) {
+		step: []Proj_Step
+		#partial switch v in part {
+		case ^Expr_Selector: step = prov_extend(graph, nil, prov_field_step(graph, v))
+		case ^Expr_Index:    step = prov_index_path(graph, v)
+		case:                step = prov_extend(graph, nil, proj_wild()) // a box's payload
 		}
+		below = prov_concat_path(graph, step, below)
 	}
 	return
 }
@@ -188,7 +160,7 @@ prov_inout_result_in :: proc(graph: ^Flow_Graph, e: Expr) -> (at: Expr, below: [
 // (`prov_write_prepared_result`).
 @(private)
 prov_prepare_inout_result :: proc(graph: ^Flow_Graph, e: Expr) -> (place: []int, ok: bool) {
-	at, _ := prov_inout_result_in(graph, e)
+	at := inout_result_holding(graph.k.c, e)
 	if at == nil {
 		return nil, false
 	}
@@ -209,12 +181,6 @@ prov_write_prepared_result :: proc(graph: ^Flow_Graph, span: Span) -> bool {
 	prov_emit(graph, Prov_Event{kind = .Live, sources = place, span = span})
 	prov_reach(graph, place, span)
 	return true
-}
-
-@(private)
-prov_names_inout_result :: proc(graph: ^Flow_Graph, e: Expr) -> bool {
-	call := prov_call_node(graph, e)
-	return call != nil && prov_result_is_inout(graph, call)
 }
 
 // The loans of every argument not marked `@(escape=none)`, as far as a callee may

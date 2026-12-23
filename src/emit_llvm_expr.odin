@@ -65,13 +65,13 @@ emit_move :: proc(e: ^Emitter, v: ^Expr_Move) -> string {
 }
 
 // The address an erased view of `expr` holds: the place itself, or a temporary
-// holding the value, dropped when its full expression ends if it is owned. A view
-// reads its target at the type's alignment, so it views an aligned copy of a
-// packed place.
+// holding the value, dropped when its full expression ends if it is owned, or a copy
+// of the place (`viewed_as_copy`). A view reads its target at the type's alignment,
+// so it views an aligned copy of a packed place.
 @(private)
 emit_viewed_address :: proc(e: ^Emitter, expr: Expr, from: Type_Id) -> string {
 	base := expr_base(expr)
-	if base.addressable {
+	if base.addressable && !viewed_as_copy(e.c, expr, from) {
 		return aligned_copy_if_needed(e, from, emit_lent_address(e, expr, from))
 	}
 	slot := spill(e, from, emit_expr_at(e, expr, from))

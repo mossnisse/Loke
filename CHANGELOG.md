@@ -11,6 +11,17 @@ checklist.
 
 ### Breaking changes
 
+- An `inout` result, or a part of one, that a `..dyn I` pack views stays borrowed until the call
+  returns when its type is a `string`, a container, or anything else with a copy or drop to run
+  ([Variadic parameters](docs/design.md#variadic-parameters)). With
+  `pick :: proc(d: inout [dynamic]string) -> inout string`, `fmt.println(pick(inout d), empty(inout d))`
+  printed what `empty` had left in the freed element, and is `L0511`. So is
+  `fmt.println(pick(inout d), pick(inout d))`, a formatted `assert` or `panic` given the same, and a
+  `dyn proc` view of a capture literal in an `inout` result while what holds it is written. Any other
+  type is copied where it is written, so `fmt.println(n_of(inout o), bump(inout o))` prints the `n`
+  from before `bump`. Upgrade by borrowing once, as `r := &rec_of(inout o);` for
+  `fmt.println(r.name, r.n)`, by adding a value `operator([])` beside an `inout` one, or by making the
+  calls in separate statements.
 - A receiver written `self, u: $U` counts as the type it is when members are ranked, not as a `$U`
   ([Operator lookup and overload
   resolution](docs/design.md#operator-lookup-and-overload-resolution)). In a group of

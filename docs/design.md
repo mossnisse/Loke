@@ -7232,13 +7232,17 @@ A `..dyn I` parameter, whose element is a read-only
 [`dyn` view](#borrowed-dynamic-interface-values) other than a `dyn proc`, also
 takes values whose types satisfy `I`. Each such argument converts
 implicitly to a view of itself, borrowed where it is or from a temporary holding
-it. Nothing is copied, so a move-only place stays usable after the call. An
-untyped constant converts at its default type. An argument that is already a
-`dyn I`, or converts to one as a `dyn mut I` or a view of a composing interface
-does, is passed as it is rather than viewed again. A spread must already be a
-`[]dyn I`. The conversion applies only to the elements of such a pack; a `dyn`
-local, an ordinary `dyn` parameter, and a `..dyn mut I` element take an explicit
-`(dyn I)(&value)`.
+it. Nothing is copied, so a move-only place stays usable after the call. The one
+exception is an [`inout` result](#inout-results), or a part of one, whose type
+has no copy or drop to run, such as a number or a record of them: it is read
+where it is written and a copy is viewed, so its borrow ends there. Any other
+`inout` result stays borrowed until the call returns, as one given to a
+`value: T` parameter does. An untyped constant converts at its default type. An argument
+that is already a `dyn I`, or converts to one as a `dyn mut I` or a view of a
+composing interface does, is passed as it is rather than viewed again. A spread
+must already be a `[]dyn I`. The conversion applies only to the elements of such
+a pack; a `dyn` local, an ordinary `dyn` parameter, and a `..dyn mut I` element
+take an explicit `(dyn I)(&value)`.
 
 ```loke
 Area :: interface($Self: type) {
@@ -9618,10 +9622,11 @@ such as a literal or a named string constant; a runtime `string` value is
 rejected. Runtime values go after it. Each may be any value with a [printed
 form](standard-library.md#printed-forms), not a capture literal or a compile-time-only
 value, and an untyped constant takes its default type. The report borrows each
-argument where it is, or from a temporary that lives until the report ends, and
-prints it after the message, preceded by a space, as `fmt.eprintln` would.
-Nothing is copied, so a move-only value stays usable when an `assert` holds.
-Until the last argument is printed, each is held as a [read-only
+argument as a [`..dyn I` pack](#variadic-parameters) does, where it is or from a
+temporary that lives until the report ends, and prints it after the message,
+preceded by a space, as `fmt.eprintln` would. Nothing that owns storage is
+copied, so a move-only value stays usable when an `assert` holds. Until the last
+argument is printed, each is held as a [read-only
 reborrow](#weakening-and-reborrows) of what it holds, with what a pointer in it
 points to, since that is what [prints](standard-library.md#printed-forms). So
 `assert(false, "state:", p, grow(p))` is an error where `grow` takes `p` as `^mut`,

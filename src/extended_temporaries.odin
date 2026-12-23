@@ -156,6 +156,56 @@ part_of :: proc(e: Expr) -> Expr {
 	return nil
 }
 
+// `part_of`, where `e` is in the storage of that value itself: nil too where a
+// pointer or a view stands between, whose target the value does not hold.
+part_held_in :: proc(c: ^Compiler, e: Expr) -> Expr {
+	whole := part_of(e)
+	if whole == nil {
+		return nil
+	}
+	type := expr_base(whole).type
+	#partial switch v in e {
+	case ^Expr_Selector:
+		return type_is_pointer(c, type) ? nil : whole
+	case ^Expr_Index:
+		return underlying_kind(c, type) in Type_Kinds{.Array, .Dynamic_Array, .Map, .Simd} ? whole : nil
+	}
+	return whole
+}
+
+// design.md "`inout` results": the call whose `inout` result `e` is, or is a part of
+// with no carrier between, or nil. Such an `e` is a place.
+inout_result_holding :: proc(c: ^Compiler, e: Expr) -> Expr {
+	at := e
+	for at != nil && !names_inout_result(c, at) {
+		at = part_held_in(c, at)
+	}
+	return at
+}
+
+// Whether `e` is itself a call, or a user operator's, whose result is `inout`.
+names_inout_result :: proc(c: ^Compiler, e: Expr) -> bool {
+	#partial switch v in e {
+	case ^Expr_Call:
+		info := v.dispatch == nil ? underlying_info(c, call_proc_type(c, v)) : nil
+		return info != nil && info.result_inout
+	case ^Expr_Index, ^Expr_Slice, ^Expr_Binary, ^Expr_Unary:
+		resolution := expr_base(e).resolution
+		sym := resolution.kind == .User_Operator ? symbol_of(c, resolution.symbol) : nil
+		return sym != nil && sym.result_inout
+	}
+	return false
+}
+
+// design.md "Variadic parameters": whether a view of `e`, a `type`, that a call makes
+// for itself is of a copy: `e` is in a call's `inout` result and owns nothing, so it
+// is read as a `value: T` argument is, and the result's borrow ends there. The
+// provenance walk and the emitter both ask, so what is viewed in place is borrowed. A
+// capture literal is viewed where it is, since a `dyn proc` view of it may be kept.
+viewed_as_copy :: proc(c: ^Compiler, e: Expr, type: Type_Id) -> bool {
+	return !type_is_managed(c, type) && !type_is_capture_record(c, type) && inout_result_holding(c, e) != nil
+}
+
 // The whole value `e` is a part of: itself, when it is part of none.
 whole_of :: proc(e: Expr) -> Expr {
 	whole := e

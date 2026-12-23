@@ -322,12 +322,19 @@ prov_read_only_view :: proc(graph: ^Flow_Graph, e: Expr, span: Span) -> (held: [
 }
 
 // What a read-only view of `e` holds beside the `loans` it read: a loan of the
-// place, or of the temporary holding the value. A constant has neither, and
-// holds the `loans` alone.
+// place, or of the temporary holding the value, which a copy of an `inout` result
+// is (`viewed_as_copy`). A constant has neither, and holds the `loans` alone.
 @(private = "file")
 prov_lend_read_only :: proc(graph: ^Flow_Graph, e: Expr, loans: []int, span: Span) -> (held: []int, lent: bool) {
 	if root, path, ok := prov_place_of(graph, e); ok {
 		return prov_join(graph, loans, prov_borrow(graph, root, path, false, span, "view")), true
+	}
+	repr := prov_repr(graph, e)
+	viewed := repr.erased_from != INVALID_TYPE ? repr.erased_from : repr.type
+	if !viewed_as_copy(graph.k.c, e, viewed) {
+		if place, in_result := prov_inout_result_place(graph, e, span); in_result {
+			return prov_join(graph, loans, place), true
+		}
 	}
 	// A temporary ends with its statement unless a local's value extends it
 	// (design.md "Temporaries and procedure boundaries"), and the view with it.

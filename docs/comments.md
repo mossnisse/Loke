@@ -2108,6 +2108,21 @@ the copy lives.
 
 A callee that wants to keep a value itself takes a `..T` pack, which copies it in.
 
+### A view of an `inout` result
+
+An `inout` result is a mutable borrow, so while a
+[`..dyn I` pack](design.md#variadic-parameters) views one in place, nothing else
+may borrow what the call was given. Applied to every type, that would reject
+`fmt.println(grid[0], grid[1])` where `operator([])` has only an `inout` form,
+though each argument is a number that the caller means to read. A `value: T`
+parameter already accepts `f(grid[0], grid[1])` for such a type, because it reads
+the number and is done with the borrow, and the pack follows it.
+
+A `string` or a container stays borrowed, in the pack as for a `value: T`
+parameter. A `string` could be copied too, since that only retains its storage, but
+the two would then differ, and a print would pay two atomic operations for each
+such argument.
+
 ### A pack never outlives its call
 
 Any [pack](design.md#variadic-parameters) is a temporary built for one call, so

@@ -122,7 +122,7 @@ prov_argument_kind :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, input:
 	if index == 0 && input.receiver == .Move {
 		return .Moved_Receiver
 	}
-	if inout && prov_in_inout_result(graph, argument) {
+	if inout && inout_result_holding(c, argument) != nil {
 		return .Inout_Result
 	}
 	if index == 0 && input.receiver == .Inout {

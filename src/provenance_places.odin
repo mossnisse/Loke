@@ -484,7 +484,7 @@ prov_root_place :: proc(graph: ^Flow_Graph, place: Prov_Place) -> (Root_Id, []Pr
 // the target, as `m[key].n`, leaves none.
 @(private)
 prov_walk_subscripts :: proc(graph: ^Flow_Graph, e: Expr, publish_map_key := false, through: []int = nil) {
-	if prov_names_inout_result(graph, e) || prov_is_prepared(graph, e) {
+	if names_inout_result(graph.k.c, e) || prov_is_prepared(graph, e) {
 		return
 	}
 	#partial switch v in e {

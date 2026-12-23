@@ -1,0 +1,66 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Variadic parameters": an `inout` result, or a part of one, that owns
+// nothing is read where it is written, so a `..dyn I` pack views a copy and the
+// result's borrow ends there. One that owns storage is viewed where it is, which
+// tests/err/inout_result_in_dyn_pack.loke holds to its borrow.
+
+Show :: interface($Self: type) {
+	slot show: proc(self: ^) -> int;
+}
+impl int { show :: proc(self: ^) -> int { return self^; } }
+
+// Larger than a value the emitter keeps in a register.
+Big :: struct { cells: [40]int }
+impl Big { show :: proc(self: ^) -> int { return self.cells[39]; } }
+
+@(packed) Tight :: struct { tag: u8, n: int }
+Outer :: struct { q: int, big: Big, tight: Tight, arr: [3]int, m: map[string]int, name: string }
+
+q_of :: proc(o: inout Outer) -> inout int { return inout o.q; }
+whole :: proc(o: inout Outer) -> inout Outer { return inout o; }
+bump :: proc(o: inout Outer) -> int {
+	o.q += 1;
+	o.big.cells[39] += 1;
+	o.tight.n += 1;
+	o.arr[1] += 1;
+	o.m["k"] += 1;
+	return o.q;
+}
+
+Cells :: struct { all: [4]int }
+impl Cells {
+	at :: operator([]) proc(self: inout, index: int) -> inout int { return inout self.all[index]; }
+}
+
+total :: proc(args: ..dyn Show) -> int {
+	sum := 0;
+	foreach (arg in args) { sum = sum * 100 + arg.show(); }
+	return sum;
+}
+
+Holder :: struct($C: type) { call: C }
+held_of :: proc(h: inout Holder($C)) -> inout C { return inout h.call; }
+holding :: proc(call: $C) -> Holder(C) { return Holder(C){call}; }
+
+main :: proc() {
+	o := Outer{name = "text".copy()};
+	o.m["k"] = 0;
+	fmt.println(q_of(inout o), bump(inout o), q_of(inout o));
+	fmt.println(total(whole(inout o).big, bump(inout o), whole(inout o).big));
+	fmt.println(total(whole(inout o).tight.n, bump(inout o)));
+	fmt.println(whole(inout o).arr, bump(inout o), whole(inout o).arr[1], whole(inout o).m["k"]);
+
+	cells := Cells{[4]int{1, 2, 3, 4}};
+	fmt.println(cells[0], cells[1], cells[2] + cells[3]);
+
+	// Viewed where it is, with only reads beside it.
+	fmt.println(whole(inout o).name, o.q);
+
+	n := 5;
+	h := holding(proc() -> int capture(n) { return n; });
+	view: dyn proc() -> int = held_of(inout h);
+	fmt.println(view(), view());
+}
