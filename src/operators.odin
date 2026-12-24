@@ -240,6 +240,7 @@ operator_candidates :: proc(k: ^Checker, symbol: string, operands: []Type_Id) ->
 	settle_pending_operators(k)
 	for operand in operands {
 		settle_delegates(k, operand)
+		settle_installing_members(k, operand, operator = symbol)
 		if info := type_of(k.c, operand); info != nil {
 			add_operator_members(k, info.members, symbol, &out)
 		}
@@ -298,7 +299,9 @@ add_operator_members :: proc(k: ^Checker, members: []Symbol_Id, symbol: string, 
 			continue
 		}
 		if sym.kind == .Proc_Group {
-			for nested in sym.members {
+			members := make([dynamic]Symbol_Id, 0, len(sym.members), context.temp_allocator)
+			append_group_members(k, sym, &members)
+			for nested in members {
 				append_unique(out, nested)
 			}
 			continue
@@ -424,8 +427,15 @@ inherent_self_operator :: proc(c: ^Compiler, type: Type_Id, symbol_text: string)
 		}
 		for nested in sym.members {
 			if inner := symbol_of(c, nested); inner != nil && operator_on_self(inner, type) {
-				return nested, member
+				// Two from crossed generic blocks are ambiguous, so neither is the type's.
+				if callable != INVALID_SYMBOL {
+					return INVALID_SYMBOL, INVALID_SYMBOL
+				}
+				callable, declared = nested, member
 			}
+		}
+		if callable != INVALID_SYMBOL {
+			return
 		}
 	}
 	return INVALID_SYMBOL, INVALID_SYMBOL
@@ -1275,6 +1285,29 @@ own_equalities_within :: proc(c: ^Compiler, type: Type_Id, out: ^[dynamic]Type_I
 	seen: Type_Walk
 	defer delete(seen)
 	own_equalities_walk(c, type, out, &seen, false)
+}
+
+// Records on every type whose equality `use` of a value of `type` settles, itself
+// included, that one took place (`Type_Info.equality_uses`).
+note_equality_use :: proc(c: ^Compiler, type: Type_Id, use: Equality_Use) {
+	walk :: proc(c: ^Compiler, type: Type_Id, use: Equality_Use, seen: ^Type_Walk) {
+		info := type_of(c, type)
+		if info == nil || !type_walk_enter(seen, type, info) {
+			return
+		}
+		info.equality_uses += {use}
+		#partial switch info.kind {
+		case .Distinct:
+			walk(c, info.element, use, seen)
+		case .Array, .Struct, .Union:
+			for part in type_owned_parts(c, info) {
+				walk(c, part, use, seen)
+			}
+		}
+	}
+	seen: Type_Walk
+	defer delete(seen)
+	walk(c, type, use, &seen)
 }
 
 // Those a comparison or hash of a value of `type` calls: a zero-length array has

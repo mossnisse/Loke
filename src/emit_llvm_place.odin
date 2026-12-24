@@ -307,11 +307,22 @@ emit_lent_address :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
 	return emit_address_at(e, expr, as_type, lending = true)
 }
 
-// A field or element read out of a literal whose type has a lifecycle: the
-// literal is still a temporary that is built and dropped (design.md "Evaluation
-// order"), so its read does not fold to the constant it would select.
+// Whether `expr`, which folded to a constant, reads a temporary that is still
+// built and dropped (design.md "Evaluation order"): a literal it selects a part
+// of, or a compared value with a drop hook.
 @(private)
-projects_managed_literal :: proc(e: ^Emitter, expr: Expr) -> bool {
+folds_owned_temporary :: proc(e: ^Emitter, expr: Expr) -> bool {
+	#partial switch v in expr {
+	case ^Expr_Unary:
+		return folds_owned_temporary(e, v.operand)
+	case ^Expr_Binary:
+		for operand in ([2]Expr{v.lhs, v.rhs}) {
+			if emit_lifecycle(e, expr_base(operand).type).drop_may_panic || folds_owned_temporary(e, operand) {
+				return true
+			}
+		}
+		return false
+	}
 	literal, is_literal := whole_of(expr).(^Expr_Composite)
 	return is_literal && Expr(literal) != expr && emit_lifecycle(e, literal.type).managed
 }
@@ -476,6 +487,14 @@ hold_addressed_temporary :: proc(e: ^Emitter, expr: Expr, type: Type_Id, place: 
 	register_temporary_place(e, type, place)
 }
 
+// Whether dropping a temporary of the constant `base` does nothing: its text and
+// containers are static storage, but a user hook still runs for a record that has
+// one, whatever its fields hold.
+@(private)
+constant_needs_no_drop :: proc(e: ^Emitter, base: ^Expr_Base, type: Type_Id) -> bool {
+	return base_is_const(base) && !emit_lifecycle(e, type).drop_may_panic
+}
+
 // An operand read by value that its operation never owns, such as a comparison
 // side or a text operation's receiver. An owned managed temporary lives until
 // its full expression ends, so a view into it stays valid that long.
@@ -483,7 +502,7 @@ hold_addressed_temporary :: proc(e: ^Emitter, expr: Expr, type: Type_Id, place: 
 emit_borrowed_operand :: proc(e: ^Emitter, expr: Expr) -> string {
 	value := emit_expr(e, expr)
 	base := expr_base(expr)
-	if base_is_const(base) || !emit_lifecycle(e, base.type).managed || expression_is_borrowed_place(expr) {
+	if constant_needs_no_drop(e, base, base.type) || !emit_lifecycle(e, base.type).managed || expression_is_borrowed_place(expr) {
 		return value
 	}
 	hold_in_temporary(e, expr, base.type, value)

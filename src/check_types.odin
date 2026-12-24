@@ -319,7 +319,6 @@ Shell_Name :: struct {
 
 // Bounds the aliases followed, so aliases naming each other end; they are
 // reported where they are checked.
-@(private = "file")
 MAX_SHELL_ALIASES :: 16
 
 shell_name_target :: proc(k: ^Checker, ident: ^Expr_Ident, hops := 0) -> Shell_Name {
@@ -523,6 +522,8 @@ resolve_composite_type :: proc(k: ^Checker, syntax: Expr, shell := false, hops :
 // inside an instance. An unbound `$N` reports nothing here; `report_unresolved_type`
 // names it.
 constant_count :: proc(k: ^Checker, written: Expr, what, code: string) -> (u64, bool) {
+	finding := pause_finding_instances(k.c)
+	defer k.c.finding_instances = finding
 	folded: Const_Value
 	type: Type_Id
 	if poly, is_poly := written.(^Type_Poly); is_poly {

@@ -144,6 +144,12 @@ Type_Site :: struct {
 	scope: ^Scope,
 }
 
+Equality_Use :: enum {
+	Compared,
+	// Which compares too, as a map does two keys.
+	Hashed,
+}
+
 Type_Info :: struct {
 	kind:       Type_Kind,
 	name:       Identifier_Id,
@@ -207,8 +213,12 @@ Type_Info :: struct {
 	// ran first would suppress the other.
 	contributed: bit_set[Contribution],
 	// A generic instance whose hooks are declared and whose hooks' bounds are not
-	// all evaluated, so `lifecycle_of` keeps no answer about it yet.
+	// all evaluated, or a body-local record whose hooks are still being found, so
+	// `lifecycle_of` keeps no answer about it yet.
 	hooks_resolving: bool,
+	// What was done with a value of the type before now by the `==` and `hash` it
+	// had, so a body-local block may not change them any more.
+	equality_uses: bit_set[Equality_Use],
 	parameters: []Type_Id,
 	param_modes: []Param_Mode,
 	// design.md "Procedure type": the reset effect and the escape levels are part
@@ -677,6 +687,12 @@ Symbol :: struct {
 	// before any use: no longer a member, so its body is neither checked nor
 	// emitted for that instance.
 	superseded: bool,
+	// `where` bounds of an instantiated generic `impl` member that are yet to be
+	// evaluated and may exclude it.
+	bound_pending: bool,
+	// On a private member of an instance that a public one of a less specialized
+	// block would have supplied: that one, which other packages find.
+	public_fallback: Symbol_Id,
 	// A member lookup found this entry, so a later block can no longer replace it.
 	looked_up: bool,
 	// A procedure the compiler contributes: it has a real symbol and signature,
@@ -882,6 +898,8 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.field_names = make(map[Type_Id]map[Identifier_Id]Symbol_Id, c.semantic_allocator)
 	c.instantiation_stack = make([dynamic]Instantiation_Frame, 0, 8, c.semantic_allocator)
 	c.pending_impl_instances = make([dynamic]Pending_Impl, 0, 4, c.semantic_allocator)
+	c.queued_instances = make([dynamic]Queued_Instance, c.semantic_allocator)
+	c.installing = make([dynamic][]Impl_Install, c.semantic_allocator)
 	c.pending_delegates = make(map[Type_Id][dynamic]Pending_Block, c.semantic_allocator)
 	c.pending_operator_blocks = make([dynamic]Pending_Block, 0, 8, c.semantic_allocator)
 	c.pending_operators = make([dynamic]Pending_Operator, 0, 8, c.semantic_allocator)

@@ -1659,8 +1659,7 @@ check_comparison :: proc(k: ^Checker, v: ^Expr_Binary, operand_type: Type_Id) {
 
 	owned := make([dynamic]Type_Id, context.temp_allocator)
 	if !ordered {
-		own_equalities_within(k.c, operand_type, &owned)
-		if !own_equalities_visible(k, owned[:], operand_type, v.op_span) {
+		if !require_part_equalities(k, operand_type, v.op_span, &owned) {
 			return
 		}
 	}
@@ -1689,9 +1688,12 @@ check_comparison :: proc(k: ^Checker, v: ^Expr_Binary, operand_type: Type_Id) {
 	v.type = TYPE_BOOL
 }
 
-// design.md "Maps": one type has one equality, so a part whose inherent `==` is
-// not `@(public)` cannot be compared field-wise from here either.
-own_equalities_visible :: proc(k: ^Checker, owned: []Type_Id, compared: Type_Id, span: Span) -> bool {
+// Settles how a value of `compared` is compared part by part, listing the parts with
+// an `==` of their own in `owned`. design.md "Maps": one type has one equality, so
+// one that is not `@(public)` cannot be compared field-wise from here either.
+require_part_equalities :: proc(k: ^Checker, compared: Type_Id, span: Span, owned: ^[dynamic]Type_Id) -> bool {
+	own_equalities_within(k.c, compared, owned)
+	note_equality_use(k.c, compared, .Compared)
 	for part in owned {
 		_, declared := own_equality(k.c, part)
 		sym := symbol_of(k.c, declared)

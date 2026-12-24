@@ -799,8 +799,12 @@ resolve_group_members :: proc(k: ^Checker, group_id: Symbol_Id, value: ^Expr_Pro
 	added := make(map[Symbol_Id]struct{}, len(value.names), context.temp_allocator)
 	group := symbol_of(k.c, group_id)
 	owner_type := group == nil ? INVALID_TYPE : group.owner_type
-	named := make([]Symbol_Id, len(value.names), context.temp_allocator)
-	for name, index in value.names {
+	Named :: struct {
+		symbol: Symbol_Id,
+		name:   Name,
+	}
+	named := make([dynamic]Named, 0, len(value.names), context.temp_allocator)
+	for name in value.names {
 		id := name_identifier(k.c, name)
 		member := INVALID_SYMBOL
 		if owner_type != INVALID_TYPE {
@@ -815,8 +819,20 @@ resolve_group_members :: proc(k: ^Checker, group_id: Symbol_Id, value: ^Expr_Pro
 			errorf(k.c, name.span, "L0395", "unknown name `%s` in this procedure group", name.text)
 			continue
 		}
-		named[index] = member
-		if sym := symbol_of(k.c, member); sym != nil && sym.kind == .Proc { append(&members, member) }
+		// What crossed generic blocks give one name is not a group anyone wrote, so
+		// the name stands for each of them.
+		if sym := symbol_of(k.c, member); owner_type != INVALID_TYPE && sym.kind == .Proc_Group && sym.decl == nil {
+			crossed := make([dynamic]Symbol_Id, 0, len(sym.members), context.temp_allocator)
+			append_group_members(k, sym, &crossed)
+			for nested in crossed {
+				append(&named, Named{nested, name})
+			}
+			continue
+		}
+		append(&named, Named{member, name})
+	}
+	for entry in named {
+		if sym := symbol_of(k.c, entry.symbol); sym != nil && sym.kind == .Proc { append(&members, entry.symbol) }
 	}
 	// A member's default may call the group, whichever is declared first, so it has
 	// its members before their signatures resolve.
@@ -824,11 +840,8 @@ resolve_group_members :: proc(k: ^Checker, group_id: Symbol_Id, value: ^Expr_Pro
 		group.members = slice.clone(members[:], k.c.semantic_allocator)
 	}
 	clear(&members)
-	for name, index in value.names {
-		member := named[index]
-		if member == INVALID_SYMBOL {
-			continue
-		}
+	for entry in named {
+		member, name := entry.symbol, entry.name
 		// In the member's own scope and block, not the group's.
 		sym := member_with_signature(k, member)
 		if sym == nil || sym.kind != .Proc {

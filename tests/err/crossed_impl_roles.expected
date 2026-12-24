@@ -1,0 +1,21 @@
+L0409
+@18:2
+`Own(int, int)` gets a member `dup` from two `impl` blocks, and neither is more specialized
+L0409
+@19:2
+`Own(int, int)` gets a member `release` from two `impl` blocks, and neither is more specialized
+L0409
+@20:2
+`Own(int, int)` gets a member `eq` from two `impl` blocks, and neither is more specialized
+L0409
+@21:2
+`Own(int, int)` gets a member `hash` from two `impl` blocks, and neither is more specialized
+L0409
+@23:2
+`Own(int, int)` gets a member `mixed` from two `impl` blocks, and neither is more specialized
+L0391
+@46:16
+operator `+` is ambiguous here: 2 candidates are equally good
+L0363
+@48:14
+`Late(int)` has no field or member `name`

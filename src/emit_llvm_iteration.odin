@@ -616,7 +616,9 @@ spill_foreach_iterable_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> 
 	}
 	value := emit_expr_at(e, expr, as_type)
 	slot := spill(e, as_type, value)
-	if !base_is_const(base) {
+	// A named constant is lent from the storage its uses share (design.md
+	// "Materialization"), which nothing drops.
+	if constant_symbol_of(e.c, expr) == INVALID_SYMBOL && !constant_needs_no_drop(e, base, as_type) {
 		register_scope_place(e, as_type, slot)
 	}
 	return slot
@@ -928,38 +930,87 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	end_generated_frame(e, header)
 }
 
-// Copy borrowed leaves and preserve already-owned ones. A finished part is the
-// unwind's to drop while a later one's copy may panic (design.md "What the unwind
-// runs, and what it does not").
+// What `own_yielded` still has to do: the copies left that may panic, and the
+// parts the unwind drops until the last of them is made.
+@(private = "file")
+Yield_Copies :: struct {
+	fallible: int,
+	guards:   [dynamic]Deferred,
+}
+
+// Copy borrowed leaves and preserve already-owned ones. While a copy may panic,
+// the unwind drops every part the iterator handed over and every finished copy
+// (design.md "What the unwind runs, and what it does not").
 @(private = "file")
 own_yielded :: proc(e: ^Emitter, payload: string, handed, wanted: Type_Id) -> string {
+	copies := Yield_Copies{fallible_yield_copies(e, handed, wanted), make([dynamic]Deferred, context.temp_allocator)}
+	if copies.fallible > 0 {
+		hold_owned_leaves(e, payload, handed, wanted, &copies)
+	}
+	owned := copy_borrowed_leaves(e, payload, handed, wanted, &copies)
+	#reverse for guard in copies.guards {
+		finish_temporary_drop(e, guard)
+	}
+	return owned
+}
+
+@(private = "file")
+fallible_yield_copies :: proc(e: ^Emitter, handed, wanted: Type_Id) -> (count: int) {
+	switch {
+	case handed == wanted:
+	case type_is_pointer(e.c, handed):
+		return int(emit_lifecycle(e, wanted).clone_fallible)
+	case:
+		for _, index in underlying_info(e.c, wanted).fields {
+			count += fallible_yield_copies(e, yield_field(e, handed, index), yield_field(e, wanted, index))
+		}
+	}
+	return
+}
+
+@(private = "file")
+hold_owned_leaves :: proc(e: ^Emitter, payload: string, handed, wanted: Type_Id, copies: ^Yield_Copies) {
+	switch {
+	case handed == wanted:
+		if emit_lifecycle(e, wanted).managed {
+			append(&copies.guards, hold_temporary_value(e, wanted, payload))
+		}
+	case type_is_pointer(e.c, handed):
+	case:
+		for _, index in underlying_info(e.c, wanted).fields {
+			from, to := yield_field(e, handed, index), yield_field(e, wanted, index)
+			hold_owned_leaves(e, record_part(e, handed, payload, index), from, to, copies)
+		}
+	}
+}
+
+@(private = "file")
+copy_borrowed_leaves :: proc(e: ^Emitter, payload: string, handed, wanted: Type_Id, copies: ^Yield_Copies) -> string {
 	if handed == wanted {
 		return payload
 	}
 	if type_is_pointer(e.c, handed) {
 		value := load_place(e, wanted, payload)
-		if emit_lifecycle(e, wanted).managed {
-			return emit_clone_value(e, wanted, value)
+		lifecycle := emit_lifecycle(e, wanted)
+		if !lifecycle.managed {
+			return value
+		}
+		value = emit_clone_value(e, wanted, value)
+		copies.fallible -= int(lifecycle.clone_fallible)
+		if copies.fallible > 0 {
+			append(&copies.guards, hold_temporary_value(e, wanted, value))
 		}
 		return value
 	}
-	held := underlying_info(e.c, handed)
-	target := underlying_info(e.c, wanted)
-	parts := make([]string, len(target.fields))
-	guards := make([dynamic]Deferred, context.temp_allocator)
-	for id, index in target.fields {
-		part := record_part(e, handed, payload, index)
-		type := symbol_of(e.c, id).type
-		parts[index] = own_yielded(e, part, symbol_of(e.c, held.fields[index]).type, type)
-		for later in target.fields[index + 1:] {
-			if emit_lifecycle(e, symbol_of(e.c, later).type).clone_fallible {
-				append(&guards, hold_temporary_value(e, type, parts[index]))
-				break
-			}
-		}
-	}
-	#reverse for guard in guards {
-		finish_temporary_drop(e, guard)
+	parts := make([]string, len(underlying_info(e.c, wanted).fields))
+	for &part, index in parts {
+		from, to := yield_field(e, handed, index), yield_field(e, wanted, index)
+		part = copy_borrowed_leaves(e, record_part(e, handed, payload, index), from, to, copies)
 	}
 	return build_record(e, wanted, ..parts)
+}
+
+@(private = "file")
+yield_field :: proc(e: ^Emitter, record: Type_Id, index: int) -> Type_Id {
+	return symbol_of(e.c, underlying_info(e.c, record).fields[index]).type
 }

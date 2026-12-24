@@ -250,6 +250,7 @@ key_hash_signature_ok :: proc(c: ^Compiler, sym: ^Symbol, key: Type_Id) -> bool 
 settle_part_hashes :: proc(k: ^Checker, type: Type_Id) {
 	parts := make([dynamic]Type_Id, context.temp_allocator)
 	own_equalities_within(k.c, type, &parts)
+	note_equality_use(k.c, type, .Hashed)
 	for part in parts {
 		if own, _ := part_hash_member(k.c, part); own != INVALID_SYMBOL {
 			resolve_symbol_signature_in_place(k, own)

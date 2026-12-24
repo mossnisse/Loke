@@ -1460,6 +1460,9 @@ Item_Impl :: struct {
 	// (`declare_alias_application_block`).
 	applies:    ^Expr_Call,
 	template:   Symbol_Id,
+	// The alias of another package that `applies` is the declaration of, where its
+	// arguments are read.
+	applies_from: Symbol_Id,
 }
 
 // `Name` of `impl Name`, `impl Name($T)`, and `impl ^Name`, and otherwise the

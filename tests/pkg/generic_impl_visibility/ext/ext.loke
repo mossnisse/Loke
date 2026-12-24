@@ -1,0 +1,8 @@
+package ext;
+
+import "../geo";
+
+impl geo.Box($T) { @(public) half :: proc(self) -> int { return 5; } }
+impl geo.Box(int) { half :: proc(self) -> int { return 6; } }
+
+@(public) inside :: proc(p: geo.Box(int)) -> int { return p.half(); }

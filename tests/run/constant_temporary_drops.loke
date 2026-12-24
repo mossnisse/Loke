@@ -1,0 +1,32 @@
+// design.md "Temporaries and procedure boundaries": a literal that folds to a constant
+// is still a temporary its statement owns, and a drop hook runs for it.
+package main;
+
+import "core:fmt";
+
+@(move_only) O :: struct { id: int }
+impl O { release :: hook(drop) proc(self: inout O) { fmt.println("drop", self.id); } }
+Source :: struct { count: int }
+impl Source {
+	Element :: int;
+	iter :: proc(self) -> Counter { return {self.count}; }
+	release :: hook(drop) proc(self: inout Source) { fmt.println("drop source", self.count); }
+	dup :: hook(copy) proc(self, allocator: Allocator) -> Result(Source, Allocator_Error) { return .ok(Source{self.count}); }
+}
+Counter :: struct { left: int }
+impl Counter {
+	next :: proc(self: inout) -> Option(int) { if (self.left == 0) { return .none; } self.left -= 1; return .some(self.left); }
+}
+
+returns :: proc() -> int { foreach (x in [2]O{{6}, {7}}) { return x.id; } return 0; }
+
+main :: proc() {
+	foreach (x in [2]O{{4}, {5}}) { fmt.println(x.id); }
+	foreach (x in Source{1}) { fmt.println(x); }
+	foreach (x, i in [1]O{{8}}.indexed()) { fmt.println(x.id, i); }
+	fmt.println(returns());
+	fmt.println(O{1} == O{2});
+	if (!(O{1} == O{1}) || O{3} != O{3}) { fmt.println("differ"); }
+	switch (Source{9}) { default: fmt.println("in"); }
+	foreach (s in [2]string{"a", "b"}) { fmt.println(s); }
+}

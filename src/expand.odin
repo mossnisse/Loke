@@ -513,6 +513,15 @@ variant_case_values :: proc(c: ^Compiler, label: string, span: Span) -> []Expr {
 	return values
 }
 
+// Whether `clause` is written once for many variants.
+case_is_expanded :: proc(clause: Switch_Case) -> bool {
+	if len(clause.values) != 1 {
+		return false
+	}
+	_, _, expanded := expanded_case_pattern(clause.values[0])
+	return expanded
+}
+
 // `$variant` or `$variant(payload)`, as the parser reads either: a `$` name,
 // alone or called.
 @(private = "file")

@@ -168,12 +168,13 @@ eval_local_decl :: proc(ev: ^Evaluator, d: ^Decl) -> Eval_Flow {
 	}
 	for symbol_id, index in d.symbols {
 		symbol := symbol_of(ev.k.c, symbol_id)
-		// A body-local type holds no value.
-		if symbol != nil && symbol.kind == .Type {
+		// Only a variable holds storage: a constant, a type, a procedure or a group is
+		// read where it is named.
+		if symbol != nil && symbol.kind != .Var {
 			continue
 		}
-		// Only a declaration without an initializer needs its type's zero; an
-		// unfixed constant such as `N :: 3` has none, and `_: T` binds nothing.
+		// Only a declaration without an initializer needs its type's zero, and
+		// `_: T` binds nothing.
 		value: Eval_Value
 		ok: bool
 		if index < len(d.values) && d.values[index] != nil {
@@ -356,9 +357,8 @@ eval_compound_assign :: proc(ev: ^Evaluator, s: ^Stmt_Assign) -> Eval_Flow {
 		// The user `+` it falls back to, its destination evaluated once, then a
 		// replacing write.
 		result, ok = eval_operator_call(ev, s.operator, nil, s.op_span, []Eval_Value{slot^, operand})
-		// design.md "Widening by label": a narrower result takes the destination's tags.
-		if from := symbol_of(ev.k.c, s.operator).result; ok && union_widens_to(ev.k.c, from, slot.type) {
-			result = widen_eval_value(ev.k.c, result, from, slot.type)
+		if ok {
+			result, ok = eval_value_as(ev, result, symbol_of(ev.k.c, s.operator).result, slot.type)
 		}
 	case type_is_simd(ev.k.c, slot.type):
 		// Lane-wise, since `constant` carries no lanes.
@@ -425,8 +425,7 @@ eval_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 		// borrowed binding over a place or a named constant, which is
 		// materialized for it (design.md "Borrowing iteration"). A slice is a
 		// view of that storage, whichever expression made it.
-		_, constant := constant_root_of(ev.k.c, s.iterable)
-		stored := eval_frame_place(ev, s.iterable) || constant != INVALID_SYMBOL
+		stored := eval_borrows_storage(ev, s.iterable)
 		if s.kind != .Slice && (foreach_is_place_loop(s) || s.borrows && stored) {
 			container, ok := eval_place(ev, s.iterable)
 			if !ok { return .Fail }
@@ -434,7 +433,7 @@ eval_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 		}
 		// The loop borrows a place, so nothing writes it meanwhile; what another
 		// value was read from may be written.
-		container, ok := eval_owned(ev, s.iterable, !eval_borrows_storage(ev, s.iterable))
+		container, ok := eval_owned(ev, s.iterable, !stored)
 		if !ok { return .Fail }
 		return eval_sequence_foreach(ev, s, container.elements)
 
@@ -494,8 +493,8 @@ eval_range_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 	defer bi_release(last)
 	count, fits := bi_to_i64(ev.alloc, span)
 	if !fits {
-		// A high endpoint far below the low one yields nothing; the step limit
-		// ends a very long range first.
+		// A high endpoint far below the low one yields nothing; an evaluation
+		// limit ends a very long range first.
 		count = bi_sign(span) < 0 ? 0 : max(i64)
 	}
 	bi_release(one, span)
@@ -734,7 +733,7 @@ eval_switch :: proc(ev: ^Evaluator, s: ^Stmt_Switch) -> Eval_Flow {
 	}
 	// A `.name(&mut binding)` case binds the payload in the subject's own storage,
 	// and so does any binding over a place (design.md "Switch ownership").
-	if switch_binds_place(s) || s.kind == .Pattern && eval_frame_place(ev, s.subject) {
+	if switch_binds_place(s) || s.kind == .Pattern && eval_borrows_storage(ev, s.subject) {
 		place, ok := eval_place(ev, s.subject)
 		if !ok { return .Fail }
 		return eval_variant_switch(ev, s, place^, place)
@@ -820,7 +819,7 @@ eval_bind_case_payload :: proc(
 eval_dispatch :: proc(ev: ^Evaluator, s: ^Stmt_Switch) -> (out: Eval_Value, success: bool) {
 	subject: Eval_Value
 	place: ^Eval_Value
-	if eval_frame_place(ev, s.subject) {
+	if eval_borrows_storage(ev, s.subject) {
 		found := eval_place(ev, s.subject) or_return
 		subject, place = found^, found
 	} else {
@@ -847,60 +846,6 @@ eval_dispatch :: proc(ev: ^Evaluator, s: ^Stmt_Switch) -> (out: Eval_Value, succ
 		return eval_expr(ev, entry.arm)
 	}
 	return {}, eval_fail(ev, s.span, "L0341", "this union value has no variant to dispatch")
-}
-
-// Whether `subject` is a place rooted in this frame's storage or reached through a
-// pointer, which a binding then names rather than copies.
-@(private = "file")
-eval_frame_place :: proc(ev: ^Evaluator, subject: Expr) -> bool {
-	if !expression_is_borrowed_place(subject) {
-		return false
-	}
-	frame := current_frame(ev)
-	if frame == nil {
-		return false
-	}
-	cur := subject
-	for {
-		#partial switch v in cur {
-		case ^Expr_Ident:
-			_, local := frame.locals[v.symbol]
-			return local
-		case ^Expr_Selector:
-			if v.operand == nil {
-				return false
-			}
-			// `p.f` is a field of what `p` points at.
-			if type_is_pointer(ev.k.c, expr_base(v.operand).type) {
-				return true
-			}
-			cur = v.operand
-		case ^Expr_Index:
-			// An element lives in its container's storage, which `eval_place`
-			// reaches through the operand; a slice's is the storage it views.
-			if v.resolution.kind == .User_Operator {
-				return false
-			}
-			#partial switch underlying_kind(ev.k.c, expr_base(v.operand).type) {
-			case .Array, .Dynamic_Array, .Slice, .Map:
-				cur = v.operand
-			case:
-				return false
-			}
-		case ^Expr_Postfix:
-			// A pointer's target is storage wherever it lives; a box's payload is
-			// its own.
-			if v.op != .Caret {
-				return false
-			}
-			if !v.boxed {
-				return true
-			}
-			cur = v.operand
-		case:
-			return false
-		}
-	}
 }
 
 // design.md "Inspecting a union": each field binding names its field of the

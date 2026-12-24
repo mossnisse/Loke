@@ -1,0 +1,75 @@
+// design.md "Lifecycle hooks and resource types": a body-local record's hooks count
+// from its declaration on, whatever a `when` before their block asks, and only a hook
+// the program selects joins it.
+package main;
+
+import "core:fmt";
+
+N :: 1;
+U :: union { a: int }
+
+asked_in_array :: proc() {
+	C :: struct { x: int }
+	when (is_copyable([2]C)) { M :: 1; } else { M :: 0; }
+	when (is_copyable(Option(C))) {
+		impl C {
+			dup :: hook(copy) proc(self, allocator: Allocator) -> Result(C, Allocator_Error) { fmt.println("dup", self.x); return .ok(C{self.x + 10}); }
+			close :: hook(drop) proc(self: inout C) { fmt.println("close", self.x); }
+		}
+	}
+	a: [2]C = {C{1}, C{2}};
+	b := a.clone();
+	fmt.println(a[0].x, b[0].x, M);
+}
+
+cloned_in_condition :: proc() {
+	C :: struct { x: int }
+	when (C{1}.clone().x == 1) { M :: 1; } else { M :: 0; }
+	fmt.println(M);
+}
+
+// A name declared between the record and the `when` is the one the condition reads.
+shadowed :: proc() {
+	@(move_only) H :: struct { x: int }
+	N :: 2;
+	string :: i32;
+	when (N == 1) {
+		impl H { close :: hook(drop) proc(self: inout H) { fmt.println("one", self.x); } }
+	} else when (size_of(string) == 4) {
+		impl H { shut :: hook(drop) proc(self: inout H) { fmt.println("two", self.x); } }
+	}
+	h := H{3};
+	fmt.println(h.x);
+}
+
+unselected :: proc() {
+	@(move_only) H :: struct { x: int }
+	h := H{4};
+	N :: 2;
+	when (N == 1) { impl H { close :: hook(drop) proc(self: inout H) { fmt.println("one", self.x); } } }
+	fmt.println(h.x);
+}
+
+// A per-variant case is checked as copies, of which there may be none.
+expanded :: proc(u: U) {
+	@(move_only) H :: struct { x: int }
+	@(move_only) K :: struct { x: int }
+	switch (u) {
+	case .a(n): fmt.println(n);
+	case $v(p): impl H { close :: hook(drop) proc(self: inout H) { fmt.println("never", self.x); } }
+	}
+	switch (u) {
+	case $v(p): impl K { close :: hook(drop) proc(self: inout K) { fmt.println("close", self.x); } }
+	}
+	h := H{5};
+	k := K{6};
+	fmt.println(h.x, k.x);
+}
+
+main :: proc() {
+	asked_in_array();
+	cloned_in_condition();
+	shadowed();
+	unselected();
+	expanded(.a(1));
+}

@@ -1,0 +1,58 @@
+// design.md "Generic types", "where clauses": which block supplies a member, and what
+// becomes of the ones that do not.
+package main;
+
+import "core:fmt";
+
+Cell :: struct($T, $U: type) { x: T }
+impl Cell($T, $U) {
+	one :: proc(self) -> int { return 1; }
+	two :: proc(self, n: int) -> int { return 2; }
+	// Replaced for `u8`, where neither is read: the group would lose a member's name
+	// and the constant would divide by zero.
+	both :: proc{one, two};
+	SHARE :: 10 / (size_of(T) - 1);
+	LIMIT :: 5;
+	read :: proc(self, v: $V) -> int { return 7; }
+}
+impl Cell(u8, $U) { both :: proc(self) -> int { return 30; } SHARE :: 7; }
+// Neither bound holds, so the general constant and the general generic method stand.
+impl Cell($T, int) {
+	LIMIT :: proc(self) -> int where size_of(T) == 0 { return 6; }
+	read :: proc(self, v: $V) -> int where size_of(T) == 0, size_of(V) > 0 { return 9; }
+}
+
+// A name another argument binds is used without `$`, in a constant too.
+Box :: struct($T: type) { v: T }
+Slot :: struct($T: type) { a, b: T }
+Pair :: struct($A, $B: type) { a: A, b: B }
+impl Pair($T, T) { same :: proc(self) -> T { return self.b; } }
+impl Pair($T, Box(T)) { inner :: proc(self) -> T { return self.b.v; } }
+impl Pair($T, [size_of(Slot(T))]u8) { bytes :: proc(self) -> int { return self.b.len(); } }
+
+// Matching a block makes no type the program does not name: `Wide_Box(int)` has no
+// `width`, and `Nested($T)` would lead to `Box(Box(...))` without end.
+Wide :: struct { n: int }
+impl Wide { width :: proc(self) -> int { return self.n; } }
+Wide_Box :: struct($T: type) { v: T }
+impl Wide_Box($T) { width :: proc(self) -> int { return self.v.width(); } }
+Holds :: struct($A, $B: type) { b: B }
+impl Holds($T, Wide_Box(T)) { get :: proc(self) -> int { return self.b.width(); } }
+Nested :: Holds($T, Holds(Box(T), int));
+impl Nested($T) { deep :: proc(self) -> int { return 1; } }
+
+// A group takes in every method crossed blocks give a name.
+Cross :: struct($A, $B: type) { n: int }
+impl Cross($A, int) { a :: proc(self) -> int { return 1; } sum :: operator(+) proc(l: Cross(A, int), r: int) -> int { return l.n + r; } }
+impl Cross(int, $B) { a :: proc(self, x: int) -> int { return 2; } sum :: operator(+) proc(l: Cross(int, B), r: bool) -> int { return -l.n; } }
+impl Cross($A, $B) { c :: proc(self, x, y: int) -> int { return 3; } any :: proc{a, c}; }
+
+main :: proc() {
+	fmt.println(Cell(int, bool){1}.both(), Cell(int, bool){1}.both(1), Cell(u8, bool){1}.both());
+	fmt.println(Cell(u8, bool).SHARE, Cell(int, bool).SHARE);
+	fmt.println(Cell(int, int).LIMIT, Cell(int, int){1}.read(true));
+	fmt.println(Pair(int, int){1, 2}.same(), Pair(int, Box(int)){1, {3}}.inner(), Pair(i32, [8]u8){1, {}}.bytes());
+	fmt.println(Holds(int, Wide_Box(Wide)){{{2}}}.b.v.n, Holds(int, int){1}.b);
+	x := Cross(int, int){4};
+	fmt.println(x.any(), x.any(1), x.any(1, 2), x + 1, x + true);
+}

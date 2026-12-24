@@ -1,0 +1,7 @@
+package geo;
+
+@(public) Pair :: struct($A, $B: type) { @(public) n: int }
+impl Pair($A, int) { @(public) get :: proc(self) -> int { return 1; } }
+impl Pair(int, $B) { get :: proc(self, secret: int) -> int { return 2; } }
+
+@(public) inside :: proc(p: Pair(int, int)) -> int { return p.get(5); }

@@ -1,0 +1,38 @@
+// design.md "Methods and implementation blocks": a body-local block cannot change how
+// values that were already compared, or used as keys, compare and hash.
+package main;
+
+import "core:fmt";
+
+main :: proc() {
+	S :: struct { x: int }
+	fmt.println(S{1} == S{2});
+	impl S { eq :: operator(==) proc(a, b: S) -> bool { return true; } }
+
+	In_Array :: struct { x: int }
+	a: [1]In_Array = {{1}};
+	fmt.println(a == a);
+	impl In_Array { eq :: operator(==) proc(a, b: In_Array) -> bool { return true; } }
+
+	Key :: struct { x: int }
+	m: map[Key]int = {};
+	impl Key {
+		eq :: operator(==) proc(a, b: Key) -> bool { return true; }
+		hash :: proc(self, seed: uint) -> uint { return seed; }
+	}
+	fmt.println(m.len());
+
+	Kind :: enum { a, b }
+	switch (Kind.a) { case .a: case .b: }
+	impl Kind { eq :: operator(==) proc(a, b: Kind) -> bool { return true; } }
+
+	// In time: only what uses the equality counts, and `hash` is no part of `==`.
+	T :: struct { x: int }
+	t := T{1};
+	fmt.println(t, size_of(T));
+	impl T { eq :: operator(==) proc(a, b: T) -> bool { return true; } }
+	fmt.println(t == t);
+	impl T { hash :: proc(self, seed: uint) -> uint { return seed; } }
+	n: map[T]int = {};
+	fmt.println(n.len());
+}

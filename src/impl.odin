@@ -109,7 +109,8 @@ declare_queued_impl_blocks :: proc(k: ^Checker, blocks: []Pending_Block, quiet: 
 //
 // These are declared at file scope, so a probe that led here does not take them
 // with it (`begin_settling_file_scope`).
-declare_impl_blocks_on :: proc(k: ^Checker, type: Type_Id) {
+declare_impl_blocks_on :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) {
+	defer settle_installing_members(k, type, name)
 	queue := k.c.impl_queue
 	if len(queue.blocks) == 0 {
 		return
@@ -144,26 +145,60 @@ impl_subject_application :: proc(k: ^Checker, item: ^Item_Impl) -> ^Expr_Call {
 	if call, is_call := item.type.(^Expr_Call); is_call {
 		return call
 	}
-	ident, is_ident := item.type.(^Expr_Ident)
 	// A body-local block names a type declared in its body, never an instance.
-	if !is_ident || k.scope == nil || k.scope.kind != .Package {
+	if k.scope == nil || k.scope.kind != .Package {
 		return nil
 	}
-	target := shell_name_target(k, ident)
-	call, is_call := target.value.(^Expr_Call)
-	// An alias in this package's scope, where the block's own names are read too.
-	// A parametric alias's bare name names nothing (design.md "Parametric aliases"),
-	// so a block on it is resolved, and reported, as written.
-	if !is_call || target.scope != k.scope || type_syntax_has_poly(call) {
-		return nil
+	saved := k.location
+	defer k.location = saved
+	subject := item.type
+	from := INVALID_SYMBOL
+	for _ in 0 ..< MAX_SHELL_ALIASES {
+		#partial switch v in subject {
+		case ^Expr_Ident:
+			target := shell_name_target(k, v)
+			// An alias in a package's scope, where the block's own names are read too.
+			if target.value == nil || target.scope != k.scope {
+				return nil
+			}
+			if subject == item.type {
+				v.symbol = target.named
+			}
+			subject = target.value
+		case ^Expr_Selector:
+			// Another package's alias is read where it is declared.
+			_, alias, is_alias := selector_package_alias(k, v)
+			if !is_alias {
+				return nil
+			}
+			pkg := package_of(k.c, symbol_of(k.c, alias).pkg)
+			if pkg == nil || pkg.scope == nil {
+				return nil
+			}
+			from = pkg.scope.names[name_identifier(k.c, v.name)]
+			sym := symbol_of(k.c, from)
+			if sym == nil || sym.kind != .Const || !sym.public || sym.decl == nil || len(sym.decl.names) != 1 || sym.decl.declared_type != nil {
+				return nil
+			}
+			enter_generic_location(k, declaration_location(k.c, sym))
+			subject = decl_value(sym.decl)
+		case ^Expr_Call:
+			// A parametric alias's bare name names nothing (design.md "Parametric
+			// aliases"), so a block on it is resolved, and reported, as written.
+			if type_syntax_has_poly(v) {
+				return nil
+			}
+			template := generic_template_of_callee(k, v.callee, {.Record})
+			if template == nil {
+				return nil
+			}
+			item.applies, item.template, item.applies_from = v, template.symbol, from
+			return v
+		case:
+			return nil
+		}
 	}
-	template := generic_template_of_callee(k, call.callee, {.Record})
-	if template == nil {
-		return nil
-	}
-	ident.symbol = target.named
-	item.applies, item.template = call, template.symbol
-	return call
+	return nil
 }
 
 // The generic record a block's subject applies, with the application: the one
@@ -227,8 +262,14 @@ declare_alias_application_block :: proc(k: ^Checker, item: ^Item_Impl, call: ^Ex
 // which a block declared from the alias's syntax never asked.
 @(private = "file")
 denote_alias_subject :: proc(k: ^Checker, item: ^Item_Impl) {
+	if item.applies == nil {
+		return
+	}
+	if _, selected := item.type.(^Expr_Selector); selected {
+		resolve_type_syntax(k, item.type)
+	}
 	ident, is_ident := item.type.(^Expr_Ident)
-	if item.applies == nil || !is_ident {
+	if !is_ident {
 		return
 	}
 	if type := const_type_value(k, ident.symbol); type != INVALID_TYPE {
@@ -381,6 +422,7 @@ check_local_impl :: proc(k: ^Checker, item: ^Item_Impl) {
 			continue
 		}
 		reject_unhoisted_local_hook(k, d, subject)
+		reject_late_equality(k, d, subject)
 		// A hoisted hook resolves here, where its block is written.
 		for id in d.symbols {
 			if sym := symbol_of(k.c, id); sym != nil {
@@ -428,6 +470,31 @@ reject_unhoisted_local_hook :: proc(k: ^Checker, d: ^Decl, subject: Type_Id) {
 			hook_name(decl_hook_kind(d)), type_name(k.c, subject), type_name(k.c, subject),
 		)
 	}
+}
+
+// design.md "Methods and implementation blocks": a statement before the block that
+// compared or hashed values of the type did so without this `==` or `hash`.
+@(private = "file")
+reject_late_equality :: proc(k: ^Checker, d: ^Decl, subject: Type_Id) {
+	info := type_of(k.c, subject)
+	uses := info.equality_uses
+	name := ""
+	if operator, is_operator := decl_value(d).(^Expr_Operator); is_operator && operator.symbol == "==" && uses != {} {
+		name = "=="
+	} else if len(d.names) == 1 && d.names[0].text == "hash" && .Hashed in uses &&
+	          member_named(k.c, info.members, name_identifier(k.c, d.names[0])) == INVALID_SYMBOL {
+		// `declare_impl_member` reports one beside a generated `hash`.
+		name = "hash"
+	}
+	if name == "" {
+		return
+	}
+	errorf(
+		k.c, d.names[0].span, "L0409",
+		"`%s` was already %s, so this `%s` comes too late",
+		type_name(k.c, subject), .Compared in uses ? "compared" : "used as a map key or hashed", name,
+	)
+	add_notef(k.c, d.span, "write the block before the first statement that compares or hashes such a value")
 }
 
 @(private = "file")
@@ -620,9 +687,25 @@ member_named :: proc(c: ^Compiler, members: []Symbol_Id, name: Identifier_Id) ->
 	return INVALID_SYMBOL
 }
 
+// The search for a body-local record's hooks among the statements after it.
+@(private = "file")
+Hook_Hoist :: struct {
+	k:       ^Checker,
+	subject: Type_Id,
+	// The names the record goes by in the scope being read. A local name is never
+	// shadowed in its body, so they say which blocks are the record's own.
+	names:   [dynamic]string,
+	// What the statements passed over declare. None of it is in scope at the
+	// record, so a `when` condition reading one cannot be answered there.
+	passed:  [dynamic]string,
+	// Only asking whether some block holds a hook of the record, or could under a
+	// name declared here: every branch is read, and nothing joins the record.
+	looking: bool,
+	found:   bool,
+}
+
 // A body-local record's hooks, from the `impl` statements after it in its scope
-// (`declare_local_impl_hooks`). A local name is never shadowed in its body, so the
-// names it goes by in each scope say which blocks are its own.
+// (`declare_local_impl_hooks`).
 hoist_local_lifecycle_hooks :: proc(k: ^Checker, d: ^Decl) {
 	record := decl_record(d)
 	if record == nil || record.kind != .Struct || len(d.symbols) != 1 || k.body.following == nil {
@@ -632,99 +715,149 @@ hoist_local_lifecycle_hooks :: proc(k: ^Checker, d: ^Decl) {
 	if sym == nil || sym.kind != .Type {
 		return
 	}
-	subject := sym.type
-	names := make([dynamic]string, 0, 2, context.temp_allocator)
-	append(&names, d.names[0].text)
+	h := Hook_Hoist {
+		k       = k,
+		subject = sym.type,
+		names   = make([dynamic]string, 0, 2, context.temp_allocator),
+		passed  = make([dynamic]string, context.temp_allocator),
+	}
+	append(&h.names, d.names[0].text)
+	// A `when` condition asked on the way may read the record, or a type holding
+	// it, before a hook joins, so no lifecycle is kept until all have.
+	delete_key(&k.c.lifecycles, type_underlying(k.c, h.subject))
+	set_hooks_resolving(k.c, h.subject, true)
 	for following := k.body.following; following != nil; following = following.outer {
-		hoist_hooks_in_stmts(k, subject, &names, following.stmts)
+		hoist_hooks_in_stmts(&h, following.stmts)
 	}
-	// A `when` condition asked on the way may have read the record before a hook.
-	delete_key(&k.c.lifecycles, type_underlying(k.c, subject))
+	set_hooks_resolving(k.c, h.subject, false)
 }
 
 @(private = "file")
-hoist_hooks_in_stmts :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]string, stmts: []Stmt) {
+hoist_hooks_in_stmts :: proc(h: ^Hook_Hoist, stmts: []Stmt) {
 	for stmt in stmts {
-		hoist_hooks_in_stmt(k, subject, names, stmt)
+		hoist_hooks_in_stmt(h, stmt)
 	}
 }
 
-// A block is a scope of its own: the aliases it declares end with it, and a
-// sibling may reuse their names for another record.
+// A block is a scope of its own: the names it declares end with it, and a
+// sibling may reuse them, for another record too.
 @(private = "file")
-hoist_hooks_in_block :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]string, block: ^Block) {
+hoist_hooks_in_scope :: proc(h: ^Hook_Hoist, stmts: []Stmt) {
+	names, passed := len(h.names), len(h.passed)
+	hoist_hooks_in_stmts(h, stmts)
+	resize(&h.names, names)
+	resize(&h.passed, passed)
+}
+
+@(private = "file")
+hoist_hooks_in_block :: proc(h: ^Hook_Hoist, block: ^Block) {
 	if block != nil {
-		hoist_hooks_in_scope(k, subject, names, block.stmts)
+		hoist_hooks_in_scope(h, block.stmts)
+	}
+}
+
+// A `when` branch, which has no scope of its own (design.md "when statement").
+@(private = "file")
+hoist_hooks_in_branch :: proc(h: ^Hook_Hoist, branch: Stmt) {
+	if block, is_block := branch.(^Block); !is_block {
+		hoist_hooks_in_stmt(h, branch)
+	} else if block != nil {
+		hoist_hooks_in_stmts(h, block.stmts)
 	}
 }
 
 @(private = "file")
-hoist_hooks_in_scope :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]string, stmts: []Stmt) {
-	outer := len(names)
-	hoist_hooks_in_stmts(k, subject, names, stmts)
-	resize(names, outer)
-}
-
-@(private = "file")
-hoist_hooks_in_stmt :: proc(k: ^Checker, subject: Type_Id, names: ^[dynamic]string, stmt: Stmt) {
-	names_subject :: proc(names: []string, e: Expr) -> bool {
+hoist_hooks_in_stmt :: proc(h: ^Hook_Hoist, stmt: Stmt) {
+	names_record :: proc(h: ^Hook_Hoist, e: Expr) -> bool {
 		ident, is_ident := e.(^Expr_Ident)
-		return is_ident && slice.contains(names, ident.name)
+		return is_ident && slice.contains(h.names[:], ident.name)
 	}
 	#partial switch s in stmt {
 	case ^Item_Impl:
-		if names_subject(names[:], s.type) {
-			declare_local_impl_hooks(k, s, subject)
+		if !names_record(h, s.type) {
+			return
+		}
+		if !h.looking {
+			declare_local_impl_hooks(h.k, s, h.subject)
+			return
+		}
+		for member in s.members {
+			d, is_decl := member.(^Decl)
+			h.found ||= is_decl && decl_is_lifecycle_hook(d)
 		}
 	case ^Decl:
+		for name in s.names {
+			append(&h.passed, name.text)
+		}
 		// `Alias :: Record;` names the same record.
-		if s.kind == .Const && len(s.names) == 1 && len(s.values) == 1 && names_subject(names[:], s.values[0]) {
-			append(names, s.names[0].text)
+		if s.kind == .Const && len(s.names) == 1 && len(s.values) == 1 && names_record(h, s.values[0]) {
+			append(&h.names, s.names[0].text)
+			h.found = true
 		}
 	case ^Block:
-		hoist_hooks_in_block(k, subject, names, s)
+		hoist_hooks_in_block(h, s)
 	case ^Stmt_If:
-		hoist_hooks_in_block(k, subject, names, s.then)
-		hoist_hooks_in_stmt(k, subject, names, s.otherwise)
+		hoist_hooks_in_block(h, s.then)
+		hoist_hooks_in_stmt(h, s.otherwise)
 	case ^Stmt_For:
-		hoist_hooks_in_block(k, subject, names, s.body)
+		hoist_hooks_in_block(h, s.body)
 	case ^Stmt_Foreach:
 		// A static expansion checks copies of its body, each a block of its own.
 		if !any_static_binding(s.bindings) {
-			hoist_hooks_in_block(k, subject, names, s.body)
+			hoist_hooks_in_block(h, s.body)
 		}
 	case ^Stmt_Switch:
 		for case_clause in s.cases {
-			hoist_hooks_in_scope(k, subject, names, case_clause.stmts)
+			// So does a per-variant case.
+			if !case_is_expanded(case_clause) {
+				hoist_hooks_in_scope(h, case_clause.stmts)
+			}
 		}
 	case ^Stmt_Defer:
-		hoist_hooks_in_stmt(k, subject, names, s.stmt)
+		hoist_hooks_in_stmt(h, s.stmt)
 	case ^Stmt_Parallel:
-		hoist_hooks_in_block(k, subject, names, s.body)
+		hoist_hooks_in_block(h, s.body)
 	case ^Stmt_When:
-		// A condition naming a constant declared later cannot be answered yet.
-		if first_unresolved_name(k, s.cond) != "" {
-			return
-		}
-		probe := begin_probe(k.c)
-		value, answered := check_when_condition(k, s.cond)
-		end_probe(k.c, probe)
-		if !answered {
-			return
-		}
-		// A selected branch has no scope of its own (design.md "when statement").
-		branch := s.otherwise
-		if value {
-			branch = s.then
-		}
-		if block, is_block := branch.(^Block); is_block {
-			if block != nil {
-				hoist_hooks_in_stmts(k, subject, names, block.stmts)
-			}
-		} else {
-			hoist_hooks_in_stmt(k, subject, names, branch)
-		}
+		hoist_hooks_in_when(h, s)
 	}
+}
+
+@(private = "file")
+hoist_hooks_in_when :: proc(h: ^Hook_Hoist, s: ^Stmt_When) {
+	if h.looking {
+		hoist_hooks_in_branch(h, s.then)
+		hoist_hooks_in_branch(h, s.otherwise)
+		return
+	}
+	// The condition matters only where a branch holds a hook of the record. If it
+	// cannot be answered here, what either branch declares counts as passed.
+	names, passed := len(h.names), len(h.passed)
+	h.looking, h.found = true, false
+	hoist_hooks_in_when(h, s)
+	h.looking = false
+	resize(&h.names, names)
+	if !h.found || reads_any_name(s.cond, h.passed[:passed]) || first_unresolved_name(h.k, s.cond) != "" {
+		return
+	}
+	probe := begin_probe(h.k.c)
+	value, answered := check_when_condition(h.k, s.cond)
+	end_probe(h.k.c, probe)
+	if !answered {
+		return
+	}
+	resize(&h.passed, passed)
+	hoist_hooks_in_branch(h, value ? s.then : s.otherwise)
+}
+
+// Whether `e` writes one of `names`.
+reads_any_name :: proc(e: Expr, names: []string) -> bool {
+	if ident, is_ident := e.(^Expr_Ident); is_ident {
+		return slice.contains(names, ident.name)
+	}
+	names := names
+	return expr_children(e, &names, proc(data: rawptr, child: Expr) -> bool {
+		return reads_any_name(child, (^[]string)(data)^)
+	})
 }
 
 // ---------------------------------------------------------- later phases --
@@ -794,7 +927,7 @@ lookup_package :: proc(k: ^Checker) -> Package_Id {
 // declared them, after the hand-written blocks still waiting to be declared.
 @(private = "file")
 ensure_contributed_members :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) {
-	declare_impl_blocks_on(k, type)
+	declare_impl_blocks_on(k, type, name)
 	ensure_format_member(k, type, name)
 	ensure_standard_customization_members(k, type)
 	ensure_hash_member(k, type, name)
@@ -902,19 +1035,19 @@ require_visible_field :: proc(k: ^Checker, span: Span, subject: Type_Id, field: 
 
 @(private = "file")
 expand_visible_members :: proc(k: ^Checker, subject: Type_Id, members: []Symbol_Id, name: Identifier_Id, out: ^[dynamic]Symbol_Id) {
-	for member in members {
-		sym := symbol_of(k.c, member)
-		if sym == nil || sym.name != name || !member_is_visible(k, sym) {
+	for entry in members {
+		sym := symbol_of(k.c, entry)
+		if sym == nil || sym.name != name {
+			continue
+		}
+		member := visible_or_fallback(k, entry)
+		if member == INVALID_SYMBOL {
 			continue
 		}
 		sym = member_with_signature(k, member, subject)
 		sym.looked_up = true
 		if sym.kind == .Proc_Group {
-			for nested in sym.members {
-				if !symbol_of(k.c, nested).bound_excluded {
-					append(out, nested)
-				}
-			}
+			append_group_members(k, sym, out)
 			continue
 		}
 		append(out, member)
@@ -947,11 +1080,25 @@ find_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_I
 
 @(private = "file")
 visible_member_named :: proc(k: ^Checker, members: []Symbol_Id, name: Identifier_Id) -> Symbol_Id {
-	member := member_named(k.c, members, name)
-	sym := symbol_of(k.c, member)
-	if !member_is_visible(k, sym) {
-		return INVALID_SYMBOL
+	member := visible_or_fallback(k, member_named(k.c, members, name))
+	if sym := symbol_of(k.c, member); sym != nil {
+		sym.looked_up = true
 	}
-	sym.looked_up = true
 	return member
+}
+
+// `member` if the observer sees it, or the public member of a less specialized block
+// that its package sees it in place of (`Symbol.public_fallback`).
+@(private = "file")
+visible_or_fallback :: proc(k: ^Checker, member: Symbol_Id) -> Symbol_Id {
+	sym := symbol_of(k.c, member)
+	switch {
+	case member_is_visible(k, sym):
+		return member
+	case sym != nil && member_is_visible(k, symbol_of(k.c, sym.public_fallback)):
+		// The table holds the private one, whose place no late block may take now.
+		sym.looked_up = true
+		return sym.public_fallback
+	}
+	return INVALID_SYMBOL
 }

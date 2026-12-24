@@ -63,8 +63,7 @@ check_switch_subject :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 		return Flow_Info{}
 	}
 	owned := make([dynamic]Type_Id, context.temp_allocator)
-	own_equalities_within(k.c, subject, &owned)
-	if !own_equalities_visible(k, owned[:], subject, expr_span(s.subject)) {
+	if !require_part_equalities(k, subject, expr_span(s.subject), &owned) {
 		return Flow_Info{}
 	}
 
@@ -284,6 +283,17 @@ switch_binds_place :: proc(s: ^Stmt_Switch) -> bool {
 	return false
 }
 
+// Whether a case binds the payload or a field of it.
+@(private = "file")
+switch_binds_name :: proc(s: ^Stmt_Switch) -> bool {
+	for entry in s.cases {
+		if entry.binding.text != "" || len(entry.fields) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 check_variant_cases :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id) -> Flow_Info {
 	if type_is_dyn(k.c, subject) {
 		errorf(
@@ -310,6 +320,12 @@ check_variant_cases :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id) -> F
 	if switch_binds_place(s) && !expr_base(s.subject).assignable {
 		report_not_assignable(k, expr_base(s.subject), "switched with a mutable payload binding")
 		return Flow_Info{}
+	}
+	// design.md "Materialization": a binding names the payload in the storage every
+	// use of the constant shares, not in a copy that ends with the statement.
+	base := expr_base(s.subject)
+	if borrows && !base.addressable && switch_binds_name(s) && request_materialization(k, s.subject) {
+		base.addressable = true
 	}
 
 	// Indexed by tag, as a generated union can have many variants.

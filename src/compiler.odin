@@ -167,6 +167,16 @@ Compiler :: struct {
 	// a deep instantiation does not attach it once per level.
 	last_noted_diagnostic: int,
 	pending_impl_instances: [dynamic]Pending_Impl,
+	// The instances of generic records whose fields are being resolved, how many, and
+	// those that wait for one of them to be given their blocks
+	// (`install_generic_impls`).
+	instances_resolving:   int,
+	queued_instances:      [dynamic]Queued_Instance,
+	// The blocks being installed, a set within another where a bound of one made an
+	// instance (`settle_installing_members`).
+	installing:            [dynamic][]Impl_Install,
+	// While positive, applying a generic record finds its instance and makes none.
+	finding_instances:     int,
 	// The blocks of each subject whose `delegate` items have yet to run
 	// (`settle_delegates`).
 	pending_delegates:     map[Type_Id][dynamic]Pending_Block,

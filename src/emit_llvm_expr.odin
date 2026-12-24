@@ -75,7 +75,7 @@ emit_viewed_address :: proc(e: ^Emitter, expr: Expr, from: Type_Id) -> string {
 		return aligned_copy_if_needed(e, from, emit_lent_address(e, expr, from))
 	}
 	slot := spill(e, from, emit_expr_at(e, expr, from))
-	if !base_is_const(base) {
+	if !constant_needs_no_drop(e, base, from) {
 		hold_addressed_temporary(e, expr, from, slot)
 	}
 	return slot
@@ -169,7 +169,7 @@ emit_expr_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
 		return converted
 	}
 	base := expr_base(expr)
-	if base_is_const(base) && !projects_managed_literal(e, expr) {
+	if base_is_const(base) && !folds_owned_temporary(e, expr) {
 		return const_operand(e, base.const_value, as_type)
 	}
 

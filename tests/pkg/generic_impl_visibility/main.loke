@@ -1,0 +1,22 @@
+// design.md "Generic types": the more specialized member wins where both are visible,
+// so a private one does not take the public one from another package.
+package main;
+
+import "core:fmt";
+import "./geo";
+import "./ext";
+
+Named :: interface($T: type) { slot get: proc(self: ^) -> int; }
+
+// A block on an imported alias is one on what the alias stands for.
+impl geo.Box($T) { rank :: proc(self) -> int { return 1; } }
+impl geo.Int_Box { rank :: proc(self) -> int { return 2; } }
+
+asked :: proc(x: ^$T) -> int where Named(T) { return x.get(); }
+
+main :: proc() {
+	i, b := geo.Box(int){v = 1}, geo.Box(bool){v = true};
+	fmt.println(geo.inside(), i.get(), b.get(), geo.Box(int).LIMIT, asked(&i));
+	fmt.println(ext.inside(i), ext.half(i), ext.half(b));
+	fmt.println(i.rank(), b.rank());
+}

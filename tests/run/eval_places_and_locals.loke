@@ -1,0 +1,60 @@
+// design.md "Compile-time procedure evaluation": each line prints what the compiler
+// evaluated, then what the program computes.
+package main;
+
+import "core:fmt";
+import "core:simd";
+
+// A binding over a place names that place, however the place is reached.
+Shape :: union { a: int, b: f32 }
+SHAPES :: [2]Shape{.a(1), .a(2)};
+Holder :: struct { slot: Option(int), cells: [2]int }
+Grid :: struct { holders: [2]Holder }
+impl Holder {
+	row :: proc(self: inout) -> inout [2]int { return inout self.cells; }
+	value :: proc(self: inout) -> inout Option(int) { return inout self.slot; }
+}
+impl Grid { at :: operator([]) proc(self: inout, i: int) -> inout Holder { return inout self.holders[i]; } }
+
+in_row :: proc(h: inout Holder) -> ^int { foreach (x in h.row()) { return &x; } return &h.cells[1]; }
+in_value :: proc(h: inout Holder) -> ^int { switch (h.value()) { case .some(x): return &x; case .none: } return &h.cells[1]; }
+in_grid :: proc(g: inout Grid) -> ^int { foreach (x in g[1].cells) { return &x; } return &g.holders[0].cells[0]; }
+in_constant :: proc() -> ^int { switch (SHAPES[1]) { case .a(x): return &x; case .b: panic("no"); } }
+
+places :: proc() -> [4]bool {
+	h := Holder{.some(1), {1, 2}};
+	out: [4]bool = {};
+	{ p := in_row(inout h); out[0] = p == &h.cells[0]; }
+	{ p := in_value(inout h); switch (h.slot) { case .some(x): out[1] = p == &x; case .none: } }
+	g := Grid{{{.none, {1, 2}}, {.none, {3, 4}}}};
+	{ p := in_grid(inout g); out[2] = p == &g.holders[1].cells[0]; }
+	out[3] = in_constant() == in_constant();
+	return out;
+}
+PLACES :: places();
+
+// A scalar a user `+` gives fills the vector that `+=` writes.
+K :: struct { n: f32 }
+add :: operator(+) proc(a: Simd(f32, 4), b: K) -> f32 { return a[0] + b.n; }
+splat :: proc() -> Simd(f32, 4) { v: Simd(f32, 4) = 1.0; v += K{2.0}; v[1] = 5.0; return v; }
+SPLAT :: splat();
+
+// A local generic procedure or a group is no storage.
+locals :: proc() -> int {
+	same :: proc(a: $T) -> T { return a; }
+	of_int :: proc(a: int) -> int { return a; }
+	of_text :: proc(a: string) -> int { return 1; }
+	either :: proc{of_int, of_text};
+	total := 0;
+	foreach (i in 0 ..< 3) { STEP :: 10; total += same(STEP) + either(i) + either("x"); }
+	return total;
+}
+LOCALS :: locals();
+
+main :: proc() {
+	fmt.println(PLACES, places());
+	v := splat();
+	c := SPLAT;
+	fmt.println(c[0], c[1], c[3], v[0], v[1], v[3]);
+	fmt.println(LOCALS, locals());
+}

@@ -1,0 +1,14 @@
+package geo;
+
+@(public) Box :: struct($T: type) { @(public) v: T }
+@(public) Int_Box :: Box(int);
+impl Box($T) {
+	@(public) get :: proc(self) -> int { return 1; }
+	@(public) LIMIT :: 10;
+}
+impl Box(int) {
+	get :: proc(self) -> int { return 2; }
+	LIMIT :: 20;
+}
+
+@(public) inside :: proc() -> int { return Box(int){1}.get() + Box(int).LIMIT; }

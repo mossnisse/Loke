@@ -1,0 +1,55 @@
+// design.md "Generic types", "where clauses": neither the instance a program names
+// first, nor the order of a block's members, nor that of the blocks decides which
+// member an instance has.
+package main;
+
+import "core:fmt";
+
+Has_F :: interface($T: type) { slot f: proc(self: ^) -> int; }
+Has_Get :: interface($T: type) { slot get: proc(self: ^) -> int; }
+
+// Two records that name each other.
+A :: struct($T: type) { b: Option(^B(T)), n: int }
+B :: struct($T: type) { a: Option(^A(T)), n: int }
+impl A($T) { f :: proc(self) -> int { return 1; } }
+impl B($T) { g :: proc(self) -> string_view { return "general"; } }
+impl B(int) { g :: proc(self) -> string_view where Has_F(A(int)) { return "special"; } }
+impl B(u8) { g :: proc(self) -> string_view where Has_F(A(u8)) { return "special"; } }
+a_first: A(int) = {.none, 1};
+b_second: B(int) = {.none, 1};
+b_first: B(u8) = {.none, 1};
+a_second: A(u8) = {.none, 1};
+
+// A bound that asks for a member written after it, in its own block or behind it.
+Cell :: struct($T, $U: type) { x: T }
+impl Cell($T, $U) {
+	get :: proc(self) -> int { return 7; }
+	before :: proc(self) -> string_view { return "general"; }
+	after :: proc(self) -> string_view { return "general"; }
+}
+impl Cell($T, int) {
+	before :: proc(self) -> string_view where Has_Get(Cell(T, int)) { return "special"; }
+	get :: proc(self) -> int where size_of(T) == 0 { return 9; }
+	after :: proc(self) -> string_view where Has_Get(Cell(T, int)) { return "special"; }
+}
+
+// A bound that asks about its own member.
+Knot :: struct($T: type) { v: T }
+impl Knot($T) { get :: proc(self) -> int { return 1; } }
+impl Knot(int) { get :: proc(self) -> int where !Has_Get(Knot(int)) { return 2; } }
+impl Knot(bool) { get :: proc(self) -> int where Has_Get(Knot(bool)) { return 3; } }
+
+// Two crossed constants a third block decides, though it is written last.
+Rows :: [][]int;
+Trio :: struct($A, $B: type) { a: A, b: B }
+impl Trio([][]$E, $B) { N :: 1; }
+impl Trio($A, [][]$E) { N :: 2; }
+impl Trio(Rows, Rows) { N :: 3; }
+
+main :: proc() {
+	fmt.println(b_second.g(), b_first.g(), a_first.f(), a_second.f());
+	c := Cell(int, int){1};
+	fmt.println(c.get(), c.before(), c.after());
+	fmt.println(Knot(int){1}.get(), Knot(bool){true}.get());
+	fmt.println(Trio(Rows, Rows).N);
+}

@@ -1100,10 +1100,10 @@ above the statement that declares them, with signatures that cannot resolve ther
 Two kinds of hook cannot join in time, and [are
 errors](design.md#lifecycle-hooks-and-resource-types) once an earlier statement relied on
 how the record is copied or dropped. One is under a `when` that can only be selected
-later. The other is in a static `foreach` body, which is checked once per expansion, each
-a copy of its own made after the record; a hook there serves its record only when at most
-one expansion holds it, so finding it early would mean expanding the loop ahead of its
-statement. Running either hook from its block on would release values copied earlier
+later. The other is in the body of a static `foreach` or a per-variant case, which is
+checked once per expansion, each a copy of its own made after the record; a hook there
+serves its record only when at most one expansion holds it, so finding it early would mean
+expanding the statement ahead of its turn. Running either hook from its block on would release values copied earlier
 without it a second time. Only that reliance matters: what asks for the record's size
 alone has decided nothing a hook changes.
 
@@ -1111,7 +1111,8 @@ A member the compiler already generated for an earlier use, as `format` or `hash
 also an error](design.md#methods-and-implementation-blocks) to write later. That member
 is chosen once per type: a written one from the block on would leave the earlier
 `println` printing the generated form with the written one in scope, and a map's entries
-hashed two ways.
+hashed two ways. An `==` or `hash` written after values were compared or used as keys is
+the same mistake without a generated member to clash with.
 
 Accepting any of these would need a rule for which hook or member such a program means,
 and moving the block, the constant, or the uses already says it.

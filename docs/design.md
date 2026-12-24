@@ -3285,8 +3285,10 @@ A body-local block's members are visible from its statement on; its hooks are th
 exception, under [Lifecycle hooks and resource
 types](#lifecycle-hooks-and-resource-types). A block is an error if it declares a
 member with the name of one that a use before it made the compiler generate for its
-type, as `format` for printing a value or `hash` for a map key. Write the block before
-that use.
+type, as `format` for printing a value or `hash` for a map key. So is one that declares
+an `==` after a statement that compared values of the type, or an `==` or `hash` after
+one that made it a map key or hashed it, on their own or inside another type. Write the
+block before that use.
 
 ```loke
 main :: proc() {
@@ -3473,8 +3475,24 @@ binding site, not a use.
 
 A block may target one specialization, `impl Table(string, int) { ... }`; when
 both are visible the more specialized wins by tie-breaker 5 of [overload
-resolution](#operator-lookup-and-overload-resolution). A subject written through
-a [parametric alias](#parametric-aliases) is its expansion. Constraints use a `where`
+resolution](#operator-lookup-and-overload-resolution). So a package that cannot see
+a private specialized member finds the public general one. That does not hold for an
+operator, a hook, or a protocol member such as `hash` or `iter`, which a type has once,
+whoever asks.
+
+Where neither block is more specialized, as `impl Pair($A, int)` and
+`impl Pair(int, $B)` on a `Pair(int, int)`, their methods and operators of one name
+are overloads, and a use both serve equally is ambiguous. No use chooses a constant,
+a `hook(copy)` or `hook(drop)`, an `==`, or a `hash`, nor between two members of
+different roles, such as an operator and a plain method, so two of those are an error
+for that instance.
+
+Neither the order of a block's members nor which instance a program names first decides
+which blocks apply or which bounds hold. A specialized member written for an instance
+after a bound has already called the general one in its place is an error.
+
+A subject written through a [parametric alias](#parametric-aliases) is its
+expansion, and matching one names no type of its own. Constraints use a `where`
 clause on the procedure, not the block. This is what lets a generic container
 satisfy an [interface](#interfaces-as-reusable-constraints), whose requirements
 use method syntax.
@@ -4372,8 +4390,9 @@ are copied or dropped, as by making one. Asking only for the record's size, as
 - a block that a [`when`](#when-statement) selects by a condition that cannot be
   decided where the record is declared, as one naming a constant declared after the
   record. Declaring what the condition reads before the record also fixes it.
-- a block in the body of a [static `foreach`](#static-foreach-expansion), whose
-  expansions are each checked as a copy of their own.
+- a block in the body of a [static `foreach`](#static-foreach-expansion) or of a
+  [per-variant case](#per-variant-switch-cases), whose expansions are each checked as a
+  copy of their own.
 
 Writing those statements after the block fixes either.
 
@@ -5545,6 +5564,8 @@ at the point of use with no storage involved. Some uses need storage anyway:
 - a slice expression
 - taking its address with `&`
 - a borrowing traversal, which lends the elements themselves
+- a `switch` over an element or field of it that [binds the
+  payload](#switch-ownership), which the binding names where it is stored
 
 **A constant used in any of those ways is materialized into read-only storage.**
 All uses of that constant share one backing object. A constant whose type holds
@@ -7922,7 +7943,8 @@ Runtime preconditions are ordinary `if` and `assert` statements in the procedure
 body.
 
 **A failed bound on a generic `impl` method excludes the method from that
-instantiation.** The type remains valid, but lookup cannot find the method,
+instantiation**, unless the bound names a generic parameter of the method's own, which
+only a call decides. The type remains valid, but lookup cannot find the method,
 its body is not checked, and no code is emitted for it. Calling it reports a
 missing-member error with a note identifying the failed bound. A container can
 therefore support element types that permit only some of its operations:

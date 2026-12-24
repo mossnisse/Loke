@@ -11,6 +11,18 @@ checklist.
 
 ### Breaking changes
 
+- Two generic `impl` blocks of equal rank cannot both give an instance a `hook(copy)`, `hook(drop)`,
+  `==`, or `hash` of one name, nor an operator and a method of one name
+  ([Generic types](docs/design.md#generic-types)). Neither hook ran, so a resource was never released,
+  or was released twice, and `==` compared the fields. It is `L0409`. Upgrade by giving the instance a
+  block of its own, or by bounding one of the two.
+- A private member is not found from another package because a block of equal rank gives a public one
+  the same name ([Generic types](docs/design.md#generic-types)). It is `L0392`. Upgrade by marking it
+  `@(public)`.
+- A body-local `impl` block cannot declare an `==` or `hash` after values of the type were compared,
+  hashed, or used as map keys
+  ([Methods and implementation blocks](docs/design.md#methods-and-implementation-blocks)). Some of the
+  earlier uses ran it and some did not. It is `L0409`. Upgrade by moving the block before them.
 - A temporary's `hook(drop)` counts as a call where the temporary ends
   ([Global write effects](docs/design.md#global-write-effects)). With a hook that clears `cache`,
   `n := make_guard().get();` left a live `view := cache[:]` over freed memory. It is `L0512`, or
@@ -726,6 +738,39 @@ checklist.
 
 ### Fixed
 
+- A literal whose parts are all constants is dropped as any temporary is where a `foreach` walks it, a
+  `switch` tests it, or `==` compares it ([Temporaries and procedure
+  boundaries](docs/design.md#temporaries-and-procedure-boundaries)). Its `hook(drop)` never ran.
+- `copied()` drops every part its iterator handed over owned when copying another part panics. One
+  after the copied part leaked.
+- A pointer to what a `switch` case binds in an element or field of a constant points at the constant
+  ([Materialization](docs/design.md#materialization)). It pointed at a copy that ended with the
+  procedure.
+- A body-local record's hooks run although a `when` before their block asks about a type holding the
+  record, as `is_copyable([2]C)`
+  ([Lifecycle hooks and resource types](docs/design.md#lifecycle-hooks-and-resource-types)). Arrays of
+  the record were copied bitwise and never dropped. A `when` that clones such a record, a hook in a
+  branch that a local constant leaves unselected, and one in a `case $v(p):` body no longer stop the
+  compiler.
+- Whether a `where` bound on a generic `impl` member holds no longer depends on which instance the
+  program names first, or on the order of the members ([where clauses](docs/design.md#where-clauses)).
+  A more general method could run in place of the specialized one.
+- In generic `impl` blocks ([Generic types](docs/design.md#generic-types)): a general member that a
+  specialized one replaces is not read for that instance, where a group was a compiler defect
+  (`L0350`) and a constant could divide by zero; a general constant or generic method stands in for a
+  specialized one whose bound fails; `impl Pair($T, T)` is accepted; a block may name an alias another
+  package declares; a procedure group may name what two blocks of equal rank supply; and an instance a
+  third block decides reports no conflict between the other two.
+- Matching a generic `impl` block against an instance makes no further instances. `impl
+  Pair($T, Vec(T))` checked the body of a `Vec` the program never named.
+- A package that cannot see a private specialized member of a generic type finds the public general
+  one ([Generic types](docs/design.md#generic-types)). It was `L0363`.
+- Compile-time evaluation agrees with the program for `v += x` on a `Simd` vector through an `operator(+)`
+  that gives a scalar, which filled no lane, and for a pointer to what a `foreach` or `switch` binds in
+  an `inout` result or a user `operator([])`, which pointed at a copy. It also runs a procedure that
+  declares a generic procedure or a procedure group in its body.
+- Compile time no longer grows with the square of the body-local records and `when` statements in one
+  body.
 - An exit drops a header's temporary after the locals and `defer`s of the body it leaves
   ([Temporaries and procedure boundaries](docs/design.md#temporaries-and-procedure-boundaries)). A
   `return` or `break` from a `switch`, `foreach`, `if`, or `for` over a view of a temporary dropped it

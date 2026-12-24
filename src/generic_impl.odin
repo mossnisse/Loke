@@ -19,6 +19,9 @@ Generic_Impl :: struct {
 	// block's shape but not its names: those of the alias's body resolve where
 	// the alias is declared, so an instance is matched against this instead.
 	alias:       ^Expr_Call,
+	// Where `args` are read, when an alias another package declares supplied them
+	// (`Item_Impl.applies`); INVALID_SYMBOL reads them where the block is.
+	args_from:   Symbol_Id,
 }
 
 Impl_Member_Key :: struct {
@@ -38,6 +41,7 @@ Impl_Candidate :: struct {
 // so a method may itself use the instance.
 Pending_Impl :: struct {
 	item:      ^Item_Impl,
+	block:     ^Generic_Impl,
 	using location: Generic_Location,
 	// Members another installed block also supplies, reported when the block is
 	// checked: installing may happen inside a probe, which would roll them back.
@@ -45,8 +49,9 @@ Pending_Impl :: struct {
 }
 
 // A member name two `impl` blocks both give one instance and no use can
-// decide: their patterns are equal, the member is not a procedure, or the name
-// was already looked up when the later block arrived.
+// decide: their patterns are equal, they cross over what is not an ordinary
+// procedure (`crossing_conflicts`), or the name was already looked up when the
+// later block arrived.
 Impl_Conflict :: struct {
 	name:  Name,
 	other: ^Generic_Impl,
@@ -88,13 +93,23 @@ register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id
 	block.args = written
 	block.specificity = specificity
 	block.alias = alias
+	block.args_from = item.applies_from
 	register_generic_extension_groups(k, block)
 	append(&k.c.generic_impls[template], block)
 	item.declared = true
 	// A late block still applies to instances that already exist. An instance
 	// made while it is installed gets it with the other blocks.
 	if existing := k.c.generic_templates[template]; existing != nil {
-		install_generic_impl_blocks(k, slice.clone(existing.instances[:], context.temp_allocator), {block})
+		pairs := make([dynamic]Impl_Pair, 0, len(existing.instances), context.temp_allocator)
+		queued: for instance in existing.instances {
+			for waiting in k.c.queued_instances {
+				if waiting.instance == instance {
+					continue queued
+				}
+			}
+			append(&pairs, Impl_Pair{instance, block})
+		}
+		install_generic_impl_blocks(k, pairs[:])
 	}
 }
 
@@ -135,21 +150,20 @@ check_generic_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) {
 	if template_rejected(k, applies) || !generic_application_fits(k, call.args, expr_span(item.type), applies, true) {
 		return
 	}
-	check_subject_parts(k, call, names, nested = false)
+	check_subject_parts(k, call, names)
 }
 
 // Each part of a pattern in a block's subject, against what it is bound by. `names`
-// stands in for the subject's `$` names: a part `nested` in an argument may name one
-// another part binds, as in `Pair($T, Vec(T, $N))`, and what it means waits for an
-// instance.
+// stands in for the subject's `$` names: a part may name one another part binds, as in
+// `Pair($T, T)` and `Pair($T, Vec(T, $N))`, and what it means waits for an instance.
 @(private = "file")
-check_subject_parts :: proc(k: ^Checker, pattern: Expr, names: ^Scope, nested := true) {
+check_subject_parts :: proc(k: ^Checker, pattern: Expr, names: ^Scope) {
 	for position in pattern_positions(k, pattern) {
 		// The template said why, as this parameter's type names no other.
 		if position.kind == INVALID_TYPE && position.dependent_on == nil {
 			continue
 		}
-		check_subject_argument(k, position.part, position.kind, names, nested)
+		check_subject_argument(k, position.part, position.kind, names)
 	}
 }
 
@@ -157,7 +171,7 @@ check_subject_parts :: proc(k: ^Checker, pattern: Expr, names: ^Scope, nested :=
 // which is INVALID_TYPE where an earlier argument decides it: only constness is
 // then known, as for `$V` in `struct($T: type, $V: T)`.
 @(private = "file")
-check_subject_argument :: proc(k: ^Checker, e: Expr, wanted: Type_Id, names: ^Scope, nested := true) {
+check_subject_argument :: proc(k: ^Checker, e: Expr, wanted: Type_Id, names: ^Scope) {
 	is_type := wanted == TYPE_TYPE
 	if type_syntax_has_poly(e) {
 		if is_type {
@@ -165,10 +179,8 @@ check_subject_argument :: proc(k: ^Checker, e: Expr, wanted: Type_Id, names: ^Sc
 		}
 		return
 	}
-	if nested {
-		if _, reached := check_against_stand_ins(k, names, e, is_type); reached {
-			return
-		}
+	if _, reached := check_against_stand_ins(k, names, e, is_type); reached {
+		return
 	}
 	if is_type {
 		resolve_type_reporting(k, e)
@@ -255,21 +267,85 @@ register_generic_extension_groups :: proc(k: ^Checker, block: ^Generic_Impl) {
 	}
 }
 
-// Installs every matching block on a fresh instance, most specialized first, so
-// a specialized member wins (tie-breaker 5).
+// A fresh instance of a generic record, with its fields resolved, whose blocks are
+// not installed yet.
+Queued_Instance :: struct {
+	template: ^Generic_Template,
+	instance: ^Instance,
+}
+
+// Installs every matching block on a fresh instance. One that refers to a record
+// still resolving its fields waits for it: `A(int)` and `B(int)` that name each other
+// get their members together, whichever of them the program names first, since a bound
+// on either may ask for a member of the other. A lookup that needs it earlier installs
+// it then (`settle_installing_members`).
 install_generic_impls :: proc(k: ^Checker, template: ^Generic_Template, instance: ^Instance) {
-	blocks, found := k.c.generic_impls[template.symbol]
-	if !found || len(blocks) == 0 {
+	if len(k.c.generic_impls[template.symbol]) > 0 {
+		set_hooks_resolving(k.c, instance.type, true)
+		append(&k.c.queued_instances, Queued_Instance{template, instance})
+	}
+	if k.c.instances_resolving == 0 {
+		install_queued_instances(k)
 		return
 	}
-	ordered := slice.clone(blocks[:], context.temp_allocator)
-	slice.stable_sort_by(ordered, proc(a, b: ^Generic_Impl) -> bool {
-		return a.specificity > b.specificity
-	})
-	install_generic_impl_blocks(k, {instance}, ordered)
+	seen: Type_Walk
+	defer delete(seen)
+	if !type_names_resolving_instance(k.c, instance.type, &seen) {
+		install_queued_instances(k, instance.type)
+	}
+}
+
+// Whether `type` is, or anywhere names, an instance whose fields are being resolved.
+@(private = "file")
+type_names_resolving_instance :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk) -> bool {
+	info := type_of(c, type)
+	if info == nil || !type_walk_enter(seen, type, info) {
+		return false
+	}
+	if info.instance_of != INVALID_SYMBOL && record_resolving(c, info) {
+		return true
+	}
+	for part in type_parts(c, info) {
+		if type_names_resolving_instance(c, part, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// Installs the queued instances, or only that of `type`, each block after those more
+// specialized, so a specialized member wins (tie-breaker 5).
+install_queued_instances :: proc(k: ^Checker, type := INVALID_TYPE) {
+	if len(k.c.queued_instances) == 0 {
+		return
+	}
+	pairs := make([dynamic]Impl_Pair, context.temp_allocator)
+	kept := 0
+	for queued in k.c.queued_instances {
+		if type != INVALID_TYPE && queued.instance.type != type {
+			k.c.queued_instances[kept] = queued
+			kept += 1
+			continue
+		}
+		ordered := slice.clone(k.c.generic_impls[queued.template.symbol][:], context.temp_allocator)
+		slice.stable_sort_by(ordered, proc(a, b: ^Generic_Impl) -> bool {
+			return a.specificity > b.specificity
+		})
+		for block in ordered {
+			append(&pairs, Impl_Pair{queued.instance, block})
+		}
+	}
+	resize(&k.c.queued_instances, kept)
+	install_generic_impl_blocks(k, pairs[:])
 }
 
 @(private = "file")
+Impl_Pair :: struct {
+	instance: ^Instance,
+	block:    ^Generic_Impl,
+}
+
+// One block being installed on one instance.
 Impl_Install :: struct {
 	instance:  ^Instance,
 	block:     ^Generic_Impl,
@@ -279,6 +355,8 @@ Impl_Install :: struct {
 	// Members a more specialized block's member keeps out unless that member's
 	// bound fails.
 	held:      [dynamic]Held_Member,
+	// Which of the clone's members have been asked for their bound.
+	settled:   []bool,
 }
 
 // design.md "where clauses": a member a more specialized one supersedes only if
@@ -291,17 +369,8 @@ Held_Member :: struct {
 	candidate: Impl_Candidate,
 	// Held for its own bound, not a supplier's: its block arrived after the
 	// instance had the name, so it changes what the name means only if its bound
-	// holds. Every supplier is settled by then, so it is settled at its turn
-	// among the block's members, where a sibling's bound after it sees the result.
+	// holds.
 	late:      bool,
-}
-
-// How far the bounds of an instance's members have been evaluated.
-@(private = "file")
-Bound_Phase :: enum {
-	Declared,
-	Hooks,
-	Members,
 }
 
 // design.md "Lifecycle hooks and resource types": a hook counts wherever it is
@@ -309,33 +378,30 @@ Bound_Phase :: enum {
 // which makes each hook's role known, and the hooks' bounds are evaluated before
 // any other member's: a bound on `helper` that asks `is_copyable` sees a
 // `hook(copy)` written after it, in this block or another. A hook's own bound
-// that asks gets what is known so far (`Type_Info.hooks_resolving`). A member
-// held behind a more specialized one joins as soon as that one's bound fails.
+// that asks gets what is known so far (`Type_Info.hooks_resolving`).
 //
-// A fresh instance takes every block and a late block every instance there is,
-// each phase on all of them before the next: the block is declared on every
-// instance before any bound is evaluated, since a bound may ask about another
-// instance.
+// A bound that asks for a member whose own bound is still to be evaluated has it
+// evaluated then (`settle_installing_members`), so neither the order of a block's
+// members nor that of the instances decides an answer. A member held behind a more
+// specialized one is settled with it.
 @(private = "file")
-install_generic_impl_blocks :: proc(k: ^Checker, instances: []^Instance, blocks: []^Generic_Impl) {
-	installs := make([dynamic]Impl_Install, 0, len(instances) * len(blocks), context.temp_allocator)
-	for instance in instances {
-		set_hooks_resolving(k.c, instance.type, true)
+install_generic_impl_blocks :: proc(k: ^Checker, pairs: []Impl_Pair) {
+	installs := make([dynamic]Impl_Install, 0, len(pairs), context.temp_allocator)
+	for pair in pairs {
+		set_hooks_resolving(k.c, pair.instance.type, true)
 	}
-	for block in blocks {
-		for instance in instances {
-			if install, matched := declare_generic_impl_block(k, instance, block); matched {
-				append(&installs, install)
-			}
+	for pair in pairs {
+		if install, matched := declare_generic_impl_block(k, pair.instance, pair.block); matched {
+			append(&installs, install)
 		}
 	}
-	resolve_impl_members(k, installs[:], hooks = true)
-	release_held_members(k, installs[:], .Hooks)
-	for instance in instances {
-		set_hooks_resolving(k.c, instance.type, false)
+	append(&k.c.installing, installs[:])
+	settle_install_members(k, installs[:], hooks = true)
+	for pair in pairs {
+		set_hooks_resolving(k.c, pair.instance.type, false)
 	}
-	resolve_impl_members(k, installs[:], hooks = false)
-	release_held_members(k, installs[:], .Members)
+	settle_install_members(k, installs[:], hooks = false)
+	pop(&k.c.installing)
 	for install in installs {
 		instance := install.instance
 		location := impl_install_location(install)
@@ -343,7 +409,7 @@ install_generic_impl_blocks :: proc(k: ^Checker, instances: []^Instance, blocks:
 		// Groups go last: a group declared before its members must not take one in
 		// before its bound has excluded it.
 		for member in install.clone.members {
-			if d, is_decl := member.(^Decl); is_decl && decl_is_proc_group(d) && !decl_held(k.c, d) {
+			if d, is_decl := member.(^Decl); is_decl && decl_is_proc_group(d) && !decl_replaced(k.c, d) {
 				resolve_declaration_signature(k, d)
 			}
 		}
@@ -352,13 +418,14 @@ install_generic_impl_blocks :: proc(k: ^Checker, instances: []^Instance, blocks:
 				check_delegate(k, delegate, instance.type, install.clone.kind, location.pkg)
 			}
 		}
-		append(&k.c.pending_impl_instances, Pending_Impl{item = install.clone, location = location, conflicts = install.conflicts[:]})
+		append(&k.c.pending_impl_instances, Pending_Impl {
+			item = install.clone, block = install.block, location = location, conflicts = install.conflicts[:],
+		})
 		k.location = saved
 	}
 }
 
 // Reacquires the type: resolving a member may grow the type store.
-@(private = "file")
 set_hooks_resolving :: proc(c: ^Compiler, type: Type_Id, resolving: bool) {
 	if info := type_of(c, type); info != nil {
 		info.hooks_resolving = resolving
@@ -373,64 +440,96 @@ impl_install_location :: proc(install: Impl_Install) -> Generic_Location {
 	return location
 }
 
-// The blocks' lifecycle hooks, or their other members that are not groups, each
-// with its bound, a block at a time in written order. The installs of one block
-// are adjacent, and each member is resolved on all of their instances before
-// the next, so a bound that asks about another of those instances finds the
-// members written before it settled there too.
+// The blocks' lifecycle hooks, or their other members.
 @(private = "file")
-resolve_impl_members :: proc(k: ^Checker, installs: []Impl_Install, hooks: bool) {
-	rest := installs
-	for len(rest) > 0 {
-		count := 1
-		for count < len(rest) && rest[count].block == rest[0].block {
-			count += 1
-		}
-		for index in 0 ..< len(rest[0].clone.members) {
-			for &install in rest[:count] {
-				resolve_instance_impl_member(k, &install, install.clone.members[index], hooks)
+settle_install_members :: proc(k: ^Checker, installs: []Impl_Install, hooks: bool) {
+	for &install in installs {
+		for member, index in install.clone.members {
+			if d, is_decl := member.(^Decl); is_decl && decl_is_lifecycle_hook(d) == hooks {
+				settle_install_member(k, &install, index)
 			}
 		}
-		rest = rest[count:]
 	}
 }
 
-// A held member waits for `release_held_members`, a late one only for its turn
-// here.
+// Settles, ahead of its turn, what a lookup of `name`, or of the operator `operator`,
+// in the members of `type` may find: an instance still queued gets its blocks, and one
+// being given them has the bounds of those members evaluated. A bound that leads back
+// to its own member finds that member as it is.
+settle_installing_members :: proc(k: ^Checker, type: Type_Id, name := INVALID_IDENTIFIER, operator := "") {
+	for queued in k.c.queued_instances {
+		if queued.instance.type == type {
+			install_queued_instances(k, type)
+			break
+		}
+	}
+	#reverse for installs in k.c.installing {
+		for &install in installs {
+			if install.instance.type != type {
+				continue
+			}
+			for member, index in install.clone.members {
+				d, is_decl := member.(^Decl)
+				if !is_decl || install.settled[index] {
+					continue
+				}
+				wanted := false
+				if operator != "" {
+					symbol, _ := decl_role(d)
+					wanted = symbol == operator
+				} else {
+					for written in d.names {
+						wanted ||= name_identifier(k.c, written) == name
+					}
+				}
+				if wanted {
+					settle_install_member(k, &install, index)
+				}
+			}
+		}
+	}
+}
+
+// Resolves one member that is not a group and evaluates its bound, or joins it to the
+// instance if it is held and no supplier's bound kept it out.
 @(private = "file")
-resolve_instance_impl_member :: proc(k: ^Checker, install: ^Impl_Install, member: Item, hooks: bool) {
-	d, is_decl := member.(^Decl)
-	if !is_decl || decl_is_proc_group(d) || decl_is_lifecycle_hook(d) != hooks {
+settle_install_member :: proc(k: ^Checker, install: ^Impl_Install, index: int) {
+	d := install.clone.members[index].(^Decl)
+	if install.settled[index] || decl_is_proc_group(d) {
 		return
 	}
-	if !decl_held(k.c, d) {
-		saved := enter_generic_location(k, impl_install_location(install^))
-		resolve_declaration_signature(k, d)
-		exclude_member_on_failed_bound(k, d)
-		k.location = saved
-		return
+	install.settled[index] = true
+	if !decl_replaced(k.c, d) {
+		resolve_impl_member(k, install, d)
 	}
 	for &held in install.held {
-		if sym := symbol_of(k.c, held.candidate.symbol); held.late && sym != nil && sym.decl == d {
-			settle_held_member(k, install, &held, .Members)
+		if sym := symbol_of(k.c, held.candidate.symbol); sym != nil && sym.decl == d {
+			settle_held_member(k, install, &held)
+			// Still held: the supplier's own bound led here, and its turn comes again.
+			install.settled[index] &&= held.candidate.symbol == INVALID_SYMBOL
 		}
 	}
 }
 
-// Whether every name `d` declares for the instance is superseded: held, or
-// replaced by a more specialized block.
 @(private = "file")
-decl_held :: proc(c: ^Compiler, d: ^Decl) -> bool {
-	held := false
-	for id in d.symbols {
-		if sym := symbol_of(c, id); sym != nil {
-			if !sym.superseded {
-				return false
-			}
-			held = true
+resolve_impl_member :: proc(k: ^Checker, install: ^Impl_Install, d: ^Decl) {
+	saved := enter_generic_location(k, impl_install_location(install^))
+	resolve_declaration_signature(k, d)
+	exclude_member_on_failed_bound(k, d)
+	k.location = saved
+}
+
+// Whether no name `d` declares is a member of the instance as things stand: each is
+// superseded, held, or never got a symbol, as one a more specialized block supplies.
+// `_` names no member, so what it is given is checked all the same.
+@(private = "file")
+decl_replaced :: proc(c: ^Compiler, d: ^Decl) -> bool {
+	for id, index in d.symbols {
+		if sym := symbol_of(c, id); sym != nil ? !sym.superseded : d.names[index].text == "_" {
+			return false
 		}
 	}
-	return held
+	return len(d.symbols) > 0
 }
 
 @(private = "file")
@@ -461,6 +560,7 @@ declare_generic_impl_block :: proc(k: ^Checker, instance: ^Instance, block: ^Gen
 		scope     = scope,
 		conflicts = make([dynamic]Impl_Conflict, 0, 0, k.c.semantic_allocator),
 		held      = make([dynamic]Held_Member, 0, 0, context.temp_allocator),
+		settled   = make([]bool, len(clone.members), context.temp_allocator),
 	}
 	declare_instance_impl_members(k, &install)
 	return install, true
@@ -472,8 +572,17 @@ declare_generic_impl_block :: proc(k: ^Checker, instance: ^Instance, block: ^Gen
 // never match, so each comparison here is a speculation whose diagnostics are
 // rolled back. A pattern binds its `$` names as a parameter's does, so
 // `impl Pair($T, $T)` needs both arguments equal and `impl Box([]$E)` binds `E`.
+// Resolving `Pair($T, Vec(T, $U))` must not make a `Vec` the program never names, and
+// one that does not exist is no part of the instance (`Compiler.finding_instances`).
 @(private = "file")
 written_arguments_match :: proc(k: ^Checker, block: ^Generic_Impl, instance: ^Instance, scope: ^Scope) -> bool {
+	saved := k.location
+	defer k.location = saved
+	if block.args_from != INVALID_SYMBOL {
+		enter_generic_location(k, declaration_location(k.c, symbol_of(k.c, block.args_from)))
+	}
+	k.c.finding_instances += 1
+	defer k.c.finding_instances -= 1
 	bindings := make([dynamic]Generic_Binding, 0, len(block.args), context.temp_allocator)
 	// Every name first, since an argument's pattern may name one a later argument
 	// binds.
@@ -506,6 +615,8 @@ written_arguments_match :: proc(k: ^Checker, block: ^Generic_Impl, instance: ^In
 			continue
 		}
 		folded, evaluated := Const_Value{}, false
+		finding := pause_finding_instances(k.c)
+		defer k.c.finding_instances = finding
 		probe := begin_probe(k.c)
 		constant := clone_expr(k.c, written)
 		if check_single_expr(k, constant, bound.value_type) != INVALID_TYPE {
@@ -542,7 +653,9 @@ alias_subject_matches :: proc(k: ^Checker, subject: ^Expr_Call, instance: ^Insta
 		return false
 	}
 	probe := begin_probe(k.c)
+	k.c.finding_instances += 1
 	existing := existing_expansion_instance(k, head)
+	k.c.finding_instances -= 1
 	end_probe(k.c, probe)
 	return existing == instance
 }
@@ -555,12 +668,20 @@ decl_is_proc_group :: proc(d: ^Decl) -> bool {
 	return is_group
 }
 
+// The operator a member declares, or "", and its hook.
+@(private = "file")
+decl_role :: proc(d: ^Decl) -> (operator: string, hook: Hook_Kind) {
+	wrapper, is_wrapper := decl_value(d).(^Expr_Operator)
+	return wrapper.symbol if is_wrapper else "", wrapper.hook if is_wrapper else .None
+}
+
 // design.md "where clauses": a method whose bound fails is dropped from that
 // instance, as `Small_Array` drops copying methods for a move-only `T`.
 // Evaluated beside the signature, since calls resolve before bodies.
 @(private = "file")
 exclude_member_on_failed_bound :: proc(k: ^Checker, d: ^Decl) {
-	if !member_has_instance_bound(d) || len(d.symbols) == 0 || d.symbols[0] == INVALID_SYMBOL {
+	bounds := instance_bounds(k.c, d)
+	if len(bounds) == 0 || len(d.symbols) == 0 || d.symbols[0] == INVALID_SYMBOL {
 		return
 	}
 	symbol := symbol_of(k.c, d.symbols[0])
@@ -572,19 +693,33 @@ exclude_member_on_failed_bound :: proc(k: ^Checker, d: ^Decl) {
 	// over a typo.
 	errors := k.c.error_count
 	literal := decl_proc_literal(d)
-	ok := check_where_clauses(k, literal.where_clauses, literal.span, name, report = false, report_malformed = true)
+	ok := check_where_clauses(k, bounds, literal.span, name, report = false, report_malformed = true)
+	symbol.bound_pending = false
 	if !ok && k.c.error_count == errors {
 		symbol.bound_excluded = true
 	}
 }
 
-// Whether `d` is a method whose bound each instance evaluates. One with its own
-// generic parameters is a generic procedure, whose bounds may name those
-// parameters; they are evaluated when a call instantiates it.
+// The bounds of the method `d` that each instance evaluates. One naming a generic
+// parameter of the method's own waits for a call to instantiate it; the others are
+// copied, since that call reads them again.
 @(private = "file")
-member_has_instance_bound :: proc(d: ^Decl) -> bool {
+instance_bounds :: proc(c: ^Compiler, d: ^Decl) -> []Expr {
 	literal := decl_proc_literal(d)
-	return literal != nil && len(literal.where_clauses) > 0 && !proc_signature_is_generic(literal)
+	if literal == nil || len(literal.where_clauses) == 0 || !proc_signature_is_generic(literal) {
+		return literal == nil ? nil : literal.where_clauses
+	}
+	own := make([dynamic]string, context.temp_allocator)
+	for name in signature_poly_names(literal) {
+		append(&own, name.text)
+	}
+	bounds := make([dynamic]Expr, context.temp_allocator)
+	for clause in literal.where_clauses {
+		if !reads_any_name(clause, own[:]) {
+			append(&bounds, clone_expr(c, clause))
+		}
+	}
+	return bounds[:]
 }
 
 // Members of an instantiated block. A name a more specialized block already
@@ -592,7 +727,8 @@ member_has_instance_bound :: proc(d: ^Decl) -> bool {
 // block is more specialized than every supplier of is taken over; a crossed one
 // is kept beside the others for a use to find ambiguous (design.md "Generic
 // types": tie-breaker 5). A block that arrives after the instance has the name
-// does either only once its own bound holds (`Held_Member.late`).
+// does either, and one that conflicts does so, only once its own bound holds
+// (`Held_Member.late`).
 @(private = "file")
 declare_instance_impl_members :: proc(k: ^Checker, install: ^Impl_Install) {
 	item := install.clone
@@ -624,8 +760,8 @@ declare_instance_impl_member :: proc(
 	name_id := name_identifier(k.c, name)
 	key := Impl_Member_Key{name = name_id, kind = kind, pkg = kind == .Impl ? INVALID_PACKAGE : block.pkg}
 	current := member_named(k.c, impl_member_table(k, kind, subject, block.pkg), name_id)
-	verdict := Impl_Verdict.Join
-	superseded: []int
+	judgement: Impl_Judgement
+	bounded := len(instance_bounds(k.c, d)) > 0
 	late := false
 	if current != INVALID_SYMBOL {
 		// A name from outside the generic blocks keeps its meaning.
@@ -633,21 +769,26 @@ declare_instance_impl_member :: proc(
 		if len(candidates) == 0 {
 			return INVALID_SYMBOL
 		}
-		crossed: bool
-		verdict, superseded, crossed = judge_impl_candidate(k, candidates[:], block, d, name, .Declared, &install.conflicts)
-		if verdict == .Lose {
+		judgement = judge_impl_candidate(k, candidates[:], block, d, name_id)
+		#partial switch judgement.verdict {
+		case .Lose:
 			return INVALID_SYMBOL
-		}
-		if verdict == .Join {
+		case .Conflict:
+			if !bounded {
+				append(&install.conflicts, Impl_Conflict{name = name, other = judgement.other})
+				return INVALID_SYMBOL
+			}
+			judgement.verdict, late = .Hold, true
+		case .Join:
 			// The block arrived after the name had a meaning here. Taking a
 			// candidate's place or changing a name already looked up needs this
 			// member's own bound to hold, so one with a bound waits for it.
 			looked_up := symbol_of(k.c, current).looked_up
 			switch {
-			case member_has_instance_bound(d) && (looked_up || len(superseded) > 0):
-				verdict, late = .Hold, true
+			case bounded && (looked_up || len(judgement.superseded) > 0):
+				judgement.verdict, late = .Hold, true
 			case looked_up:
-				append(&install.conflicts, Impl_Conflict{name = name, other = candidates[0].block, late = !crossed})
+				append(&install.conflicts, Impl_Conflict{name = name, other = candidates[0].block, late = !judgement.crossed})
 				return INVALID_SYMBOL
 			}
 		}
@@ -657,16 +798,21 @@ declare_instance_impl_member :: proc(
 		return INVALID_SYMBOL
 	}
 	id := new_impl_member(k, d, name, name_id, subject, block.pkg)
+	symbol_of(k.c, id).bound_pending = bounded
 	candidate := Impl_Candidate{symbol = id, block = block}
-	if verdict == .Hold {
+	#partial switch judgement.verdict {
+	case .Hold:
 		symbol_of(k.c, id).superseded = true
 		append(&install.held, Held_Member{key = key, name = name, candidate = candidate, late = late})
+		return id
+	case .Fall_Back:
+		join_public_fallback(k, key, candidate, current)
 		return id
 	}
 	if current == INVALID_SYMBOL {
 		append(added, id)
 	}
-	join_impl_candidates(k, instance, key, candidate, superseded, current)
+	join_impl_candidates(k, instance, key, candidate, judgement.superseded, current)
 	return id
 }
 
@@ -675,132 +821,189 @@ Impl_Verdict :: enum {
 	Join,
 	Hold,
 	Lose,
+	// It loses, but stays what packages that cannot see the winner find.
+	Fall_Back,
+	Conflict,
 }
 
-// Whether `block`'s member joins the candidates for its name, and the indices,
-// ascending, of those it supersedes: the candidates its block is more
-// specialized than, and those whose bound failed. A more specialized supplier
-// makes it lose silently, or holds it while that supplier's bound is pending in
-// `phase`; an equal one or a crossed constant is a conflict.
+@(private = "file")
+Impl_Judgement :: struct {
+	verdict:    Impl_Verdict,
+	// For one that joins, the indices, ascending, of the candidates it supersedes:
+	// those its block is more specialized than, and those whose bound failed.
+	superseded: []int,
+	// The block it conflicts with.
+	other:      ^Generic_Impl,
+	// Some candidate stays beside it.
+	crossed:    bool,
+}
+
+// Whether `block`'s member joins the candidates for its name. A more specialized
+// supplier makes it lose, and an equal one or some crossed ones
+// (`crossing_conflicts`) are a conflict; while such a supplier's bound may still
+// exclude it, the member is held instead.
 @(private = "file")
 judge_impl_candidate :: proc(
-	k: ^Checker, candidates: []Impl_Candidate, block: ^Generic_Impl, d: ^Decl, name: Name, phase: Bound_Phase,
-	conflicts: ^[dynamic]Impl_Conflict,
-) -> (verdict: Impl_Verdict, superseded: []int, crossed: bool) {
-	dropped := make([dynamic]int, 0, len(candidates), context.temp_allocator)
+	k: ^Checker, candidates: []Impl_Candidate, block: ^Generic_Impl, d: ^Decl, name: Identifier_Id,
+) -> (out: Impl_Judgement) {
+	superseded := make([dynamic]int, 0, len(candidates), context.temp_allocator)
+	held := false
 	for candidate, index in candidates {
 		sym := symbol_of(k.c, candidate.symbol)
 		if sym.bound_excluded {
-			append(&dropped, index)
+			append(&superseded, index)
 			continue
 		}
 		switch pattern_relations(candidate.block.args, block.args) {
 		case .Left:
-			// Only a procedure waits: a constant has no body to leave unchecked.
-			if !bound_pending(sym, phase) || decl_proc_literal(d) == nil {
-				return .Lose, nil, crossed
+			if !sym.bound_pending {
+				return {verdict = hides_public_member(k, sym.decl, d, name) ? .Fall_Back : .Lose}
 			}
-			verdict = .Hold
+			held = true
 		case .Equal:
-			append(conflicts, Impl_Conflict{name = name, other = candidate.block})
-			return .Lose, nil, crossed
+			held ||= sym.bound_pending
+			out.other = candidate.block
 		case .Crossed:
-			crossed = true
-			if decl_proc_literal(d) == nil || sym.kind != .Proc {
-				append(conflicts, Impl_Conflict{name = name, other = candidate.block})
-				return .Lose, nil, crossed
+			if crossing_conflicts(k, sym.decl, d, name) {
+				held ||= sym.bound_pending
+				out.other = candidate.block
+			} else {
+				out.crossed = true
 			}
 		case .Right:
-			append(&dropped, index)
+			append(&superseded, index)
 		}
 	}
-	return verdict, dropped[:], crossed
-}
-
-// Whether `sym`'s bound may still exclude it from the instance: hooks' bounds
-// are evaluated first.
-@(private = "file")
-bound_pending :: proc(sym: ^Symbol, phase: Bound_Phase) -> bool {
-	switch phase {
-	case .Declared: return member_has_instance_bound(sym.decl)
-	case .Hooks:    return member_has_instance_bound(sym.decl) && !decl_is_lifecycle_hook(sym.decl)
-	case .Members:
+	out.superseded = superseded[:]
+	switch {
+	case held:             out.verdict = .Hold
+	case out.other != nil: out.verdict = .Conflict
 	}
-	return false
+	return
 }
 
-// Settles each held member whose more specialized suppliers' bounds are known.
+// Whether two members of one name from crossed blocks cannot stand side by side for a
+// use to choose between. No use chooses a constant. Nor does one name a lifecycle
+// hook, an `==` or a `hash`: a type has one of each, which the compiler runs. Two
+// different roles are no overloads of each other.
 @(private = "file")
-release_held_members :: proc(k: ^Checker, installs: []Impl_Install, phase: Bound_Phase) {
-	for &install in installs {
-		for &held in install.held {
-			sym := symbol_of(k.c, held.candidate.symbol)
-			if sym != nil && (phase != .Hooks || decl_is_lifecycle_hook(sym.decl)) {
-				settle_held_member(k, &install, &held, phase)
-			}
+crossing_conflicts :: proc(k: ^Checker, a, b: ^Decl, name: Identifier_Id) -> bool {
+	if decl_proc_literal(a) == nil || decl_proc_literal(b) == nil {
+		return true
+	}
+	operator, hook := decl_role(a)
+	other_operator, other_hook := decl_role(b)
+	return operator != other_operator || hook != other_hook || hook == .Copy || hook == .Drop || operator == "==" ||
+		identifier_text(k.c, name) == "hash"
+}
+
+// design.md "Generic types": the more specialized member wins where both are visible,
+// so the public `general` stays what other packages find in place of a private
+// `special`. Not one whose role the compiler itself gives a meaning, which a type has
+// once, whoever asks.
+@(private = "file")
+hides_public_member :: proc(k: ^Checker, special, general: ^Decl, name: Identifier_Id) -> bool {
+	if declaration_is_public(k, special) || !declaration_is_public(k, general) {
+		return false
+	}
+	for d in ([2]^Decl{special, general}) {
+		if _, has_role := decl_value(d).(^Expr_Operator); has_role {
+			return false
 		}
 	}
+	switch identifier_text(k.c, name) {
+	case "hash", "format", "iter", "next", "Element", "Iterator":
+		return false
+	}
+	return true
 }
 
-// Settles a held member unless a more specialized supplier's bound is still
-// pending in `phase`: if they all failed, it joins the instance with its own
+// Settles a held member unless a more specialized supplier's bound is still being
+// evaluated, further up: if they all failed, it joins the instance with its own
 // bound evaluated now, as it would have been had it never been held. A late
 // member whose bound holds finds its name already looked up as any late member
 // does: a conflict, where one whose bound failed leaves the name alone.
 @(private = "file")
-settle_held_member :: proc(k: ^Checker, install: ^Impl_Install, held: ^Held_Member, phase: Bound_Phase) {
+settle_held_member :: proc(k: ^Checker, install: ^Impl_Install, held: ^Held_Member) {
 	instance := install.instance
+	settle_installing_members(k, instance.type, held.key.name)
 	sym := symbol_of(k.c, held.candidate.symbol)
-	candidates := instance.impl_candidates[held.key]
-	verdict, superseded, crossed := judge_impl_candidate(k, candidates[:], install.block, sym.decl, held.name, phase, &install.conflicts)
-	if verdict == .Hold {
+	if sym == nil {
+		return
+	}
+	judgement := judge_impl_candidate(k, instance.impl_candidates[held.key][:], install.block, sym.decl, held.key.name)
+	if judgement.verdict == .Hold {
 		return
 	}
 	candidate := held.candidate
 	held.candidate.symbol = INVALID_SYMBOL
-	if verdict == .Lose {
+	if judgement.verdict == .Lose {
 		return
 	}
 	sym.superseded = false
-	saved := enter_generic_location(k, impl_install_location(install^))
-	resolve_declaration_signature(k, sym.decl)
-	exclude_member_on_failed_bound(k, sym.decl)
-	k.location = saved
+	resolve_impl_member(k, install, sym.decl)
 	if sym.bound_excluded {
 		return
 	}
+	// Its bound may have settled others of its name.
+	judgement = judge_impl_candidate(k, instance.impl_candidates[held.key][:], install.block, sym.decl, held.key.name)
 	current := member_named(k.c, impl_member_table(k, held.key.kind, instance.type, install.block.pkg), held.key.name)
-	if held.late && current != INVALID_SYMBOL && symbol_of(k.c, current).looked_up {
+	#partial switch judgement.verdict {
+	case .Fall_Back:
+		join_public_fallback(k, held.key, candidate, current)
+		return
+	case .Conflict:
 		sym.superseded = true
-		append(&install.conflicts, Impl_Conflict{name = held.name, other = candidates[0].block, late = !crossed})
+		append(&install.conflicts, Impl_Conflict{name = held.name, other = judgement.other})
 		return
 	}
-	join_impl_candidates(k, instance, held.key, candidate, superseded, current)
+	if held.late && current != INVALID_SYMBOL && symbol_of(k.c, current).looked_up {
+		sym.superseded = true
+		other := instance.impl_candidates[held.key][0].block
+		append(&install.conflicts, Impl_Conflict{name = held.name, other = other, late = !judgement.crossed})
+		return
+	}
+	join_impl_candidates(k, instance, held.key, candidate, judgement.superseded, current)
+}
+
+// Keeps `candidate` for the packages that cannot see the private member in the table,
+// `current`. The first is the most specialized.
+@(private = "file")
+join_public_fallback :: proc(k: ^Checker, key: Impl_Member_Key, candidate: Impl_Candidate, current: Symbol_Id) {
+	winner := symbol_of(k.c, current)
+	if winner.public_fallback != INVALID_SYMBOL {
+		symbol_of(k.c, candidate.symbol).superseded = true
+		return
+	}
+	winner.public_fallback = candidate.symbol
+	register_instance_extension_name(k, key, candidate)
 }
 
 // Adds `candidate` in place of the candidates it supersedes, and puts the
 // survivor, or a group of the crossed survivors, in the table where `current`
-// was. A public extension procedure also joins its package-qualified name.
+// was.
 @(private = "file")
 join_impl_candidates :: proc(
 	k: ^Checker, instance: ^Instance, key: Impl_Member_Key, candidate: Impl_Candidate, superseded: []int, current: Symbol_Id,
 ) {
 	member := symbol_of(k.c, candidate.symbol)
-	// design.md "Methods and implementation blocks": a public extension procedure
-	// also gets its plain package-qualified spelling. A constant has none, since
-	// each instance gives it its own value.
-	if key.kind == .Extend && member.public && member.kind == .Proc {
-		register_instance_extension_name(k, candidate.block, key.name, candidate.symbol)
-	}
+	register_instance_extension_name(k, key, candidate)
 	_, stored, inserted, _ := map_entry(&instance.impl_candidates, key)
 	if inserted {
 		stored^ = make([dynamic]Impl_Candidate, 0, 1, k.c.semantic_allocator)
 	}
+	fallback := current == INVALID_SYMBOL ? INVALID_SYMBOL : symbol_of(k.c, current).public_fallback
 	#reverse for index in superseded {
-		// Never checked or emitted for this instance.
-		symbol_of(k.c, stored[index].symbol).superseded = true
-		withdraw_instance_extension_name(k, stored[index], key.name)
+		replaced := stored[index]
 		ordered_remove(stored, index)
+		sym := symbol_of(k.c, replaced.symbol)
+		if fallback == INVALID_SYMBOL && !sym.bound_excluded && hides_public_member(k, member.decl, sym.decl, key.name) {
+			fallback = replaced.symbol
+			continue
+		}
+		// Never checked or emitted for this instance.
+		sym.superseded = true
+		withdraw_instance_extension_name(k, replaced, key.name)
 	}
 	append(stored, candidate)
 	if current == INVALID_SYMBOL {
@@ -815,6 +1018,8 @@ join_impl_candidates :: proc(
 			members[index] = survivor.symbol
 			public ||= symbol_of(k.c, survivor.symbol).public
 		}
+		// The survivors share a role (`crossing_conflicts`).
+		operator, _ := decl_role(member.decl)
 		entry = new_symbol(k.c, Symbol {
 			name        = key.name,
 			span        = member.span,
@@ -822,11 +1027,24 @@ join_impl_candidates :: proc(
 			pkg         = candidate.block.pkg,
 			lookup_pkg  = candidate.block.pkg,
 			owner_type  = instance.type,
+			operator    = operator,
 			public      = public,
 			members     = members,
 		})
 	}
+	symbol_of(k.c, entry).public_fallback = fallback
 	replace_impl_member(k, key.kind, instance.type, candidate.block.pkg, current, entry)
+}
+
+// The members of the group `sym` that the lookup in progress may find: all of one that
+// is written, which stands for them, and those visible of one crossed blocks made
+// (`join_impl_candidates`), which only gathers them.
+append_group_members :: proc(k: ^Checker, sym: ^Symbol, out: ^[dynamic]Symbol_Id) {
+	for nested in sym.members {
+		if member := symbol_of(k.c, nested); !member.bound_excluded && (sym.decl != nil || member_is_visible(k, member)) {
+			append(out, nested)
+		}
+	}
 }
 
 @(private = "file")
@@ -858,12 +1076,17 @@ extension_group_members :: proc(
 	return symbol_of(k.c, id), &k.c.extension_groups[id]
 }
 
-// The package-qualified name of a public procedure of an instantiated `extend`
-// block: each instance adds its own to the name's group.
+// design.md "Methods and implementation blocks": a public extension procedure also
+// gets its plain package-qualified spelling, in a group each instance adds its own to.
+// A constant has none, since each instance gives it its own value.
 @(private = "file")
-register_instance_extension_name :: proc(k: ^Checker, block: ^Generic_Impl, name: Identifier_Id, member: Symbol_Id) {
-	if group, members := extension_group_members(k, block, name); members != nil {
-		append(members, member)
+register_instance_extension_name :: proc(k: ^Checker, key: Impl_Member_Key, candidate: Impl_Candidate) {
+	member := symbol_of(k.c, candidate.symbol)
+	if key.kind != .Extend || !member.public || member.kind != .Proc {
+		return
+	}
+	if group, members := extension_group_members(k, candidate.block, key.name); members != nil {
+		append(members, candidate.symbol)
 		group.members = members[:]
 	}
 }
@@ -922,7 +1145,7 @@ check_pending_impl_instance :: proc(k: ^Checker, pending: Pending_Impl) {
 	defer k.location = saved
 	report_impl_conflicts(k, pending)
 	for member in pending.item.members {
-		if d, is_decl := member.(^Decl); is_decl {
+		if d, is_decl := member.(^Decl); is_decl && !decl_replaced(k.c, d) {
 			check_decl(k, d)
 			validate_instance_member_position(k, d)
 		}
@@ -939,6 +1162,9 @@ check_pending_impl_instance :: proc(k: ^Checker, pending: Pending_Impl) {
 @(private = "file")
 report_impl_conflicts :: proc(k: ^Checker, pending: Pending_Impl) {
 	for conflict in pending.conflicts {
+		if conflict_settled(k, pending, conflict) {
+			continue
+		}
 		subject := type_name(k.c, pending.impl_type)
 		if conflict.late {
 			errorf(
@@ -957,6 +1183,27 @@ report_impl_conflicts :: proc(k: ^Checker, pending: Pending_Impl) {
 			add_notef(k.c, other.span, "the other `%s` is declared here", conflict.name.text)
 		}
 	}
+}
+
+// Whether a block more specialized than the one that conflicted has given the instance
+// the name since, which leaves the conflict nothing to decide.
+@(private = "file")
+conflict_settled :: proc(k: ^Checker, pending: Pending_Impl, conflict: Impl_Conflict) -> bool {
+	if conflict.late {
+		return false
+	}
+	key := Impl_Member_Key {
+		name = name_identifier(k.c, conflict.name),
+		kind = pending.item.kind,
+		pkg  = pending.item.kind == .Impl ? INVALID_PACKAGE : pending.pkg,
+	}
+	for candidate in pending.scope.instance.impl_candidates[key] {
+		if !symbol_of(k.c, candidate.symbol).bound_excluded &&
+		   pattern_relations(candidate.block.args, pending.block.args) == .Left {
+			return true
+		}
+	}
+	return false
 }
 
 // Queues the block's procedures for emission with their package's items.

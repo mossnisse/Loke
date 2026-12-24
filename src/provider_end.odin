@@ -115,12 +115,9 @@ provider_place_owner :: proc(c: ^Compiler, place: Expr) -> (root: Symbol_Id, dir
 
 // The variable a place is in the own storage of: a field or element path that
 // never follows a pointer, a slice, or a binding viewing another owner's
-// storage, and does follow a box to its payload. Not direct otherwise. Two walks
-// look alike but differ in rule, so they stay apart: `place_root_symbol` in
-// `ownership_forms.odin` names the variable a field or index path starts at,
-// through pointers too and through no box, and `eval_frame_place` in
-// `eval_stmt.odin` asks whether a place is an evaluator frame's own, through
-// fields and fixed-array elements only.
+// storage, and does follow a box to its payload. Not direct otherwise. `place_root_symbol`
+// in `ownership_forms.odin` looks alike but differs in rule: it names the variable a
+// field or index path starts at, through pointers too and through no box.
 @(private = "file")
 place_direct_root :: proc(c: ^Compiler, place: Expr) -> (root: Symbol_Id, direct: bool) {
 	#partial switch v in place {

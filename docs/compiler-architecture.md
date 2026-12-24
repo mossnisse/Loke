@@ -456,7 +456,11 @@ blocks `resolve_package_operators` still has to declare, those a quiet attempt
 left because their subject may need an operator, are that phase's queue.
 `generic.odin` owns inference, specialization, `where` checks, caching, and body
 commitment, with parametric aliases in `generic_alias.odin` and `impl` blocks in
-`generic_impl.odin`. Procedures and records are monomorphized with definition-site
+`generic_impl.odin`. An instance that refers to one still resolving its fields is
+queued, and gets its blocks with it; and a lookup in an instance whose blocks are being
+installed first evaluates the bounds of the members it may find
+(`settle_installing_members`). So no bound's answer depends on what was declared or
+instantiated first. Procedures and records are monomorphized with definition-site
 lookup; caller-local extensions cannot change a specialization. Human-readable
 arguments and bounded diagnostic names are separate from `const_key_text`
 cache encodings.

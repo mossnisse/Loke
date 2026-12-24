@@ -895,7 +895,7 @@ check_slot_requirement :: proc(
 slot_candidates :: proc(k: ^Checker, subject: Type_Id, name: Identifier_Id, owner_pkg: Package_Id) -> []Symbol_Id {
 	// design.md "when statement": a bound holds wherever the block that meets it
 	// is written.
-	declare_impl_blocks_on(k, subject)
+	declare_impl_blocks_on(k, subject, name)
 	ensure_format_member(k, subject, name)
 	ensure_iteration_members(k, subject)
 	ensure_lifecycle_members(k, subject, name)
@@ -974,7 +974,8 @@ type_is_exported :: proc(c: ^Compiler, type: Type_Id) -> bool {
 
 @(private = "file")
 collect_slot_members :: proc(k: ^Checker, members: []Symbol_Id, name: Identifier_Id, out: ^[dynamic]Symbol_Id, private_ok: bool) {
-	for member in members {
+	for entry in members {
+		member := entry
 		sym := symbol_of(k.c, member)
 		if sym == nil || sym.name != name {
 			continue
@@ -986,7 +987,12 @@ collect_slot_members :: proc(k: ^Checker, members: []Symbol_Id, name: Identifier
 		// What the compiler contributes is the type's own behavior, not a member
 		// its author kept private.
 		if !private_ok && !sym.public && sym.synth == .None {
-			continue
+			// Unless its package keeps a public one for others to find.
+			member = sym.public_fallback
+			sym = symbol_of(k.c, member)
+			if sym == nil || sym.bound_excluded {
+				continue
+			}
 		}
 		// In the member's own file and block: a bound probed from an earlier
 		// file, or from another type's block, would otherwise read `self` as
@@ -995,7 +1001,9 @@ collect_slot_members :: proc(k: ^Checker, members: []Symbol_Id, name: Identifier
 		// A witness member is never a group, so the group's members are candidates.
 		if sym.kind == .Proc_Group {
 			for nested in sym.members {
-				if !symbol_of(k.c, nested).bound_excluded {
+				inner := symbol_of(k.c, nested)
+				// Crossed blocks' private members are gathered with the public ones.
+				if !inner.bound_excluded && (sym.decl != nil || private_ok || inner.public) {
 					append(out, nested)
 				}
 			}

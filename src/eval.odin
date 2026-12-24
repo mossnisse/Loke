@@ -728,6 +728,20 @@ widen_eval_value :: proc(c: ^Compiler, value: Eval_Value, from, to: Type_Id) -> 
 	return widened
 }
 
+// A `from` value where an `into` is stored (`emit_value_as`): a narrower union takes
+// the destination's tags (design.md "Widening by label"), and a scalar fills every
+// lane of a vector.
+@(private)
+eval_value_as :: proc(ev: ^Evaluator, value: Eval_Value, from, into: Type_Id) -> (out: Eval_Value, success: bool) {
+	switch {
+	case union_widens_to(ev.k.c, from, into):
+		return widen_eval_value(ev.k.c, value, from, into), true
+	case type_is_simd(ev.k.c, into) && !type_is_simd(ev.k.c, from):
+		return eval_simd_splat(ev, value, into)
+	}
+	return value, true
+}
+
 // `eval_expr` before an implicit loan recorded on the node itself.
 @(private = "file")
 eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
@@ -1397,7 +1411,7 @@ eval_place :: proc(ev: ^Evaluator, e: Expr) -> (out: ^Eval_Value, success: bool)
 		}
 		symbol := symbol_of(ev.k.c, v.symbol)
 		if symbol != nil && symbol.kind == .Var {
-			return nil, eval_fail(ev, v.span, "L0341", "`%s` is a mutable variable and cannot be written at compile time", v.name)
+			return nil, eval_fail(ev, v.span, "L0341", "`%s` is a mutable variable and cannot be used at compile time", v.name)
 		}
 		return nil, eval_fail(ev, v.span, "L0341", "`%s` is not compile-time storage", v.name)
 
@@ -1714,11 +1728,7 @@ eval_failure_conversion :: proc(
 		return {}, eval_fail(ev, span, "L0341", "a `dyn proc` view has no compile-time value")
 	case !failure_assignment_borrows(c, from, into):
 		out = copy_value(ev, payload) or_return
-		if union_widens_to(c, from, into) {
-			out = widen_eval_value(c, out, from, into)
-		} else if type_is_simd(c, into) && !type_is_simd(c, from) {
-			out = eval_simd_splat(ev, out, into) or_return
-		}
+		out = eval_value_as(ev, out, from, into) or_return
 	case underlying_kind(c, from) == .Box:
 		// design.md "Owned values": a box lent as the `^T` of its payload.
 		holder := eval_slot(ev, payload) or_return

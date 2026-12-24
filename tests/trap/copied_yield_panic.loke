@@ -1,0 +1,33 @@
+// design.md "What the unwind runs, and what it does not": when a copy `copied()` makes
+// panics, every part `next` handed over already owned is dropped, at any depth and
+// whichever side of the borrowed part it stands.
+package main;
+
+import "core:fmt";
+
+Tracked :: struct { id: int }
+impl Tracked {
+	dup :: hook(copy) proc(self, allocator: Allocator) -> Result(Tracked, Allocator_Error) {
+		fmt.println("copy", self.id);
+		if (self.id == 3) { panic("copy failed"); }
+		return .ok(Tracked{self.id + 100});
+	}
+	release :: hook(drop) proc(self: inout Tracked) { fmt.println("drop", self.id); }
+}
+Row :: struct { first: Tracked, key: (owned: Tracked, lent: Tracked), last: Tracked }
+Rows :: struct { items: []Tracked }
+Cursor :: struct { items: []Tracked, at: int }
+impl Rows { Element :: Row; iter :: proc(self) -> Cursor { return {self.items, 0}; } }
+impl Cursor {
+	next :: proc(self: inout Cursor) -> Option((first: ^Tracked, key: (owned: Tracked, lent: ^Tracked), last: Tracked)) {
+		if (self.at >= self.items.len()) { return .none; }
+		p := &self.items[self.at];
+		self.at += 1;
+		return .some({first = &self.items[0], key = {owned = Tracked{50 + self.at}, lent = p}, last = Tracked{60 + self.at}});
+	}
+}
+
+main :: proc() {
+	items := [2]Tracked{Tracked{1}, Tracked{3}};
+	foreach (row in Rows{items[:]}.copied()) { fmt.println("body", row.first.id, row.key.owned.id, row.key.lent.id, row.last.id); }
+}

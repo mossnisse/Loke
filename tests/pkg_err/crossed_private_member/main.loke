@@ -1,0 +1,12 @@
+// design.md "Methods and implementation blocks": a private member stays private beside
+// a public one that another block of equal rank gives the same name.
+package main;
+
+import "core:fmt";
+import "./geo";
+
+main :: proc() {
+	p := geo.Pair(int, int){n = 1};
+	fmt.println(p.get(), geo.inside(p));
+	fmt.println(p.get(5));
+}

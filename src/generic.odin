@@ -687,7 +687,6 @@ pattern_names :: proc(e: Expr) -> []Name {
 
 // Every `$` name a procedure's signature binds, in written order, repeats
 // included.
-@(private = "file")
 signature_poly_names :: proc(literal: ^Expr_Proc) -> [dynamic]Name {
 	names := make([dynamic]Name, context.temp_allocator)
 	for parameter in literal.signature.params {
@@ -2294,6 +2293,9 @@ instantiate_generic :: proc(
 		return existing, existing.signature_ok
 	}
 
+	if k.c.finding_instances > 0 && template.kind == .Record {
+		return nil, false
+	}
 	if len(k.c.instantiation_stack) >= MAX_INSTANTIATION_DEPTH ||
 	   k.c.instantiation_count >= MAX_INSTANTIATIONS {
 		report_instantiation_limit(
@@ -2571,6 +2573,7 @@ instantiate_record_body :: proc(
 	before := len(k.c.diagnostics)
 	// design.md "Interface bodies": the fields have the grant of the record's bounds.
 	k.body.bounds, k.body.bounds_set = record.where_clauses, true
+	k.c.instances_resolving += 1
 	if record.kind == .Struct {
 		resolve_struct_fields(k, type, record)
 	} else {
@@ -2582,6 +2585,7 @@ instantiate_record_body :: proc(
 	// A record containing itself by value is one of those errors.
 	path := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
 	check_finite_size(k, type, template.decl.span, &path)
+	k.c.instances_resolving -= 1
 	if report && len(k.c.diagnostics) > before {
 		note_instantiation_stack(k, before)
 	}
@@ -2596,6 +2600,9 @@ instantiate_record_body :: proc(
 			info.fields, info.variants = nil, nil
 		}
 		instance.signature_ok = false
+		if k.c.instances_resolving == 0 {
+			install_queued_instances(k)
+		}
 		return false
 	}
 
@@ -2750,6 +2757,15 @@ instantiate_record_types :: proc(k: ^Checker, symbol: Symbol_Id, args: []Type_Id
 	return instance.type
 }
 
+// A constant is evaluated in full even where a type is only looked for, as in
+// `[size_of(Slot(T))]u8`: what its value asks about need not exist yet. The caller
+// restores what this returns.
+pause_finding_instances :: proc(c: ^Compiler) -> int {
+	finding := c.finding_instances
+	c.finding_instances = 0
+	return finding
+}
+
 // One written argument of a type application against its parameter: a type, or a
 // constant converted to `wanted`. Reported when `report`, or rolled back with it.
 bind_record_argument :: proc(
@@ -2801,6 +2817,8 @@ bind_record_argument :: proc(
 			}
 			value, value_type = sym.const_value, sym.type
 		} else {
+			finding := pause_finding_instances(k.c)
+			defer k.c.finding_instances = finding
 			if check_single_expr(k, arg.value, wanted) == INVALID_TYPE {
 				return false
 			}
