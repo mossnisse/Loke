@@ -1,0 +1,108 @@
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+// design.md "Compile-time procedure evaluation": each line prints what the
+// compiler evaluated and then what the program does, which agree.
+
+// design.md "Evaluation order": a place prepared inside an array, a struct or a
+// vector survives a write of the whole.
+Lanes :: Simd(u32, 4);
+grow_lanes :: proc(v: inout Lanes) -> u32 { v += Lanes{1, 1, 1, 1}; return 5; }
+lane :: proc() -> u32 { v := Lanes{1, 2, 3, 4}; v[0] += grow_lanes(inout v); return v[0]; }
+
+A :: struct { x: [2]int }
+impl A { plus :: operator(+) proc(a: A, b: A) -> A { return A{{a.x[0] + b.x[0], a.x[1] + b.x[1]}}; } }
+grow :: proc(a: inout A) -> int { a += A{{10, 10}}; return 0; }
+compound :: proc() -> int { a := A{{1, 2}}; a.x[0] += grow(inout a); return a.x[0]; }
+indexed :: proc() -> int { a := A{{1, 2}}; return a.x[grow(inout a)]; }
+later :: proc() -> int { a := A{{1, 2}}; b := [1]int{0}; a.x[1], b[grow(inout a)] = 100, 3; return a.x[1]; }
+swap_rows :: proc(a: []mut [2]int) -> int { a.swap(0, 1); return 5; }
+swapped :: proc() -> int { a := [2][2]int{{1, 2}, {3, 4}}; a[0][0] += swap_rows(a[mut:]); return a[0][0] * 100 + a[1][0]; }
+
+S :: struct { a: [2]int, b: int }
+moved :: proc() -> int { s := S{{1, 2}, 3}; t := move(s); s = S{{7, 8}, 9}; return t.a[0] * 100 + t.b * 10 + s.a[0]; }
+exchanged :: proc() -> int { s := S{{1, 2}, 3}; t := exchange(inout s, S{{7, 8}, 9}); return t.a[0] * 100 + t.b * 10 + s.a[0]; }
+dropped :: proc() -> int { s := S{{1, 2}, 3}; k := s; drop(s); s = S{{4, 4}, 4}; return s.a[0] * 10 + k.a[0]; }
+
+// design.md "Comparison operators": pointers are equal where their addresses are.
+Empty :: struct {}
+Led :: struct { e: Empty, n: int }
+first_field :: proc() -> bool { s := S{{1, 2}, 3}; return rawptr(&s) == rawptr(&s.a[0]) && rawptr(&s) != rawptr(&s.b); }
+after_empty :: proc() -> bool { l := Led{{}, 1}; return rawptr(&l) == rawptr(&l.n); }
+round_trip :: proc() -> i32 { x: i32 = -1; p := (^i32)(rawptr((^u32)(rawptr(&x)))); return p^; }
+
+By_Value :: distinct ^int;
+impl By_Value { eq :: operator(==) proc(a: By_Value, b: By_Value) -> bool { return (^int)(a)^ == (^int)(b)^; } }
+Held :: struct { p: By_Value }
+own_equality :: proc() -> bool { a := 1; b := 1; return Held{By_Value(&a)} == Held{By_Value(&b)}; }
+
+// design.md "The failure operand": the error is this activation's.
+inner :: proc(n: int) -> Result(int, int) { return .err(n); }
+times_10 :: proc(e: int) -> int { return e * 10; }
+times_100 :: proc(e: int) -> int { return e * 100; }
+Mapper :: proc(e: int) -> int;
+choose :: proc(n: int) -> Mapper {
+	if (n > 0) {
+		switch (again(n - 1)) { case .ok: ; case .err(e): if (e < 0) { return times_100; } }
+	}
+	return times_10;
+}
+again :: proc(n: int) -> Result(int, int) { v := inner(n + 1) or_return choose(n); return .ok(v); }
+mapped :: proc() -> int { switch (again(2)) { case .ok(v): return v; case .err(e): return e; } }
+
+// design.md "Variadic parameters".
+count :: proc(base: int, xs: ..int) -> int { n := base; foreach (x in xs) { n = n * 10 + x; } return n; }
+packs :: proc() -> int { a := [2]int{3, 4}; return count(1) + count(1, 2) + count(1, 2, ..a[:], 5) + count(1, ..a[:]); }
+
+// A hook matters where a value that has it is made, and none is here.
+@(move_only) Hook :: struct { n: int }
+impl Hook { release :: hook(drop) proc(self: inout Hook) {} }
+@(zero=held) U :: union { held: Hook, count: int }
+W :: struct { u: U, n: int }
+make_u :: proc() -> U { return .count(3); }
+unmade :: proc() -> int {
+	w := W{u = .count(4)};
+	n := 0;
+	switch (make_u()) { case .held: ; case .count(c): n += c; }
+	switch (w.u) { case .held: ; case .count(c): n += c * 10; }
+	return n;
+}
+partial :: proc() -> [4]int { return [4]int{1..=2 = 7}; }
+
+LANE :: lane();
+COMPOUND :: compound();
+INDEXED :: indexed();
+LATER :: later();
+SWAPPED :: swapped();
+MOVED :: moved();
+EXCHANGED :: exchanged();
+DROPPED :: dropped();
+FIRST_FIELD :: first_field();
+AFTER_EMPTY :: after_empty();
+ROUND_TRIP :: round_trip();
+OWN_EQUALITY :: own_equality();
+MAPPED :: mapped();
+PACKS :: packs();
+UNMADE :: unmade();
+PARTIAL :: partial();
+
+main :: proc() {
+	fmt.println(LANE, lane());
+	fmt.println(COMPOUND, compound());
+	fmt.println(INDEXED, indexed());
+	fmt.println(LATER, later());
+	fmt.println(SWAPPED, swapped());
+	fmt.println(MOVED, moved());
+	fmt.println(EXCHANGED, exchanged());
+	fmt.println(DROPPED, dropped());
+	fmt.println(FIRST_FIELD, first_field());
+	fmt.println(AFTER_EMPTY, after_empty());
+	fmt.println(ROUND_TRIP, round_trip());
+	fmt.println(OWN_EQUALITY, own_equality());
+	fmt.println(MAPPED, mapped());
+	fmt.println(PACKS, packs());
+	fmt.println(UNMADE, unmade());
+	fmt.println(PARTIAL, partial());
+}

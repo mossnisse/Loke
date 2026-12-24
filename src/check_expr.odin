@@ -465,6 +465,7 @@ ensure_decl_checked :: proc(
 	case .Unchecked:
 		check_symbol_decl_in_place(k, symbol_id, subject)
 	case .Checking:
+		note_unfinished(k.c)
 		errorf(
 			k.c, span, "L0324", "%s initialisation cycle involving `%s`",
 			sym.kind == .Const ? "constant" : "global", name,

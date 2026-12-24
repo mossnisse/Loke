@@ -85,6 +85,7 @@ compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) -> ^Type_Info {
 	// Fields are incomplete while their declaration signature is resolving.
 	if info.kind == .Struct || info.kind == .Union {
 		if record_resolving(c, info) {
+			note_unfinished(c)
 			errorf(c, symbol_of(c, info.symbol).span, "L0364", "the layout of `%s` is written in terms of its own layout", type_name(c, type))
 			info.layout_state = .Finite
 			return info

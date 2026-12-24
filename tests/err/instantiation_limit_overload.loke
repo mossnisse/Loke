@@ -1,0 +1,16 @@
+package main;
+
+// design.md "Specialization": past the instantiation limit a group's more
+// specific member has no answer, so the call is refused rather than given the
+// next member. `step(62)` prints "array" twice.
+
+special :: proc(x: ^[$N]int) -> string { return "array"; }
+plain :: proc(x: ^$T) -> string { return "pointer"; }
+pick :: proc{special, plain};
+
+step :: proc($N: int) -> string {
+	a: [N + 1]int = {};
+	when (N > 0) { _ = a; return step(N - 1); } else { return pick(&a); }
+}
+
+main :: proc() { _ = step(63); }

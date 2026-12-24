@@ -1,0 +1,3 @@
+package other;
+
+@(public) Outer :: struct { @(public) x: int }

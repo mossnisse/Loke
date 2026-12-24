@@ -863,6 +863,17 @@ report_no_match :: proc(
 		instantiate_generic(k, all[0].template, all[0].bindings, all[0].scope, span, report = true)
 		return
 	}
+	// One the instantiation limit stopped, which is reported, may have been the one.
+	if k.c.instantiation_limit_hit {
+		for cand in all {
+			if cand.template == nil {
+				continue
+			}
+			if _, formed := cached_instance(k.c, cand.template.symbol, cand.bindings); !formed {
+				return
+			}
+		}
+	}
 	errorf(k.c, span, "L0392", "no overload of %s applies to these arguments", description)
 	for cand in all {
 		sym := symbol_of(k.c, cand.symbol)

@@ -1,0 +1,71 @@
+package shapes;
+
+import "../other";
+
+// design.md "Private names in public declarations": what a public declaration
+// reaches by another route than the private name's own spelling.
+
+@(public) use :: proc() {}
+@(private) Fill :: struct { x: int }
+@(public) Point :: struct { x: int }
+@(public) Box :: struct($T: type) { v: T }
+
+// A member through an alias of its `impl`'s subject, or on an imported type.
+impl Point {
+	@(private) Hidden :: Point;
+	@(private) K :: 3;
+	@(public) Shown :: Point;
+}
+impl Box($T) { @(private) Hidden :: []T; }
+impl other.Outer { @(private) Hidden :: Point; @(private) K :: 3; }
+@(public) Short :: Point;
+@(public) IntBox :: Box(int);
+@(public) through_alias :: proc(a: Short.Hidden) {}
+@(public) shown_alias :: proc(a: Short.Shown) {}
+@(public) bound_alias :: proc($N: int) where Short.K == N {}
+@(public) Target :: Short.Hidden;
+@(public) through_instance :: proc(a: IntBox.Hidden) {}
+@(public) imported :: proc(a: other.Outer.Hidden) {}
+@(public) imported_bound :: proc($N: int) where other.Outer.K == N {}
+
+// A method called on a value.
+@(public) Limits :: struct { @(public) lo, hi: int }
+impl Limits {
+	@(private) valid :: proc(self) -> bool { return self.lo <= self.hi; }
+	@(public) shown_valid :: proc(self) -> bool { return self.lo <= self.hi; }
+}
+@(public) CORNER :: Limits{1, 2};
+@(public) on_literal :: proc($N: int) where (Limits{0, N}).valid() {}
+@(public) shown_literal :: proc($N: int) where (Limits{0, N}).shown_valid() {}
+@(public) Kept :: struct($N: int) where (Limits{0, N}).valid() { @(public) a: int }
+@(public) on_constant :: proc($N: int) where CORNER.valid() {}
+
+// The members of an operator's group.
+impl Point {
+	@(private) less_fill :: proc(a: Point, b: Fill) -> Point { return a; }
+	@(private) less_int :: proc(a: Point, b: int) -> Point { return a; }
+	@(public) minus :: operator(-) proc{less_fill, less_int};
+}
+
+// An inferred type that a procedure type or a `dyn` view names.
+@(private) Drawn :: interface($T: type) { slot draw: proc(self) -> int; }
+@(private) taking :: proc() -> Option(proc(a: Fill) -> int) { return .none; }
+@(private) giving :: proc() -> Option(proc() -> Fill) { return .none; }
+@(private) viewing :: proc() -> Option(dyn Drawn) { return .none; }
+@(private) calling :: proc() -> Option(dyn proc(a: Fill)) { return .none; }
+@(private) plain :: proc() -> Option(proc(a: Point) -> int) { return .none; }
+@(public) TAKING :: taking();
+@(public) GIVING :: giving();
+@(public) VIEWING :: viewing();
+@(public) CALLING :: calling();
+@(public) PLAIN :: plain();
+
+// A parameter whose default gives its type.
+@(private) FILLED :: Fill{1};
+@(private) SEVEN :: 7;
+@(public) defaulted :: proc(a := Fill{1}) {}
+@(public) defaulted_named :: proc(a, b := FILLED) {}
+@(public) defaulted_plain :: proc(a := SEVEN) {}
+@(private) grouped :: proc(a := FILLED) {}
+@(private) grouped_int :: proc(a: int) {}
+@(public) group :: proc{grouped, grouped_int};

@@ -13,6 +13,10 @@ EVAL_MAX_STEPS  :: 1_000_000
 EVAL_MAX_DEPTH  :: 256
 EVAL_MAX_MEMORY :: 64 * 1024 * 1024
 
+// What one step covers of an operation that walks its operand on the host.
+EVAL_TEXT_PER_STEP     :: 4096
+EVAL_ELEMENTS_PER_STEP :: 64
+
 // Measured rather than counted: the evaluator recurses on the host stack, where
 // one call costs 16-53 KB, and it may start deep inside the checker. It stops
 // with this much of `COMPILER_STACK` left, for reporting and unwinding.
@@ -52,9 +56,16 @@ Eval_Frame :: struct {
 	result_type:  Type_Id,
 	// The storage a `return inout` named (design.md "`inout` results").
 	result_place: ^Eval_Value,
+	// The error each `or_return` mapper here is called with, in the arena.
+	propagated:   map[^Expr_Postfix]Eval_Value,
 	// Set by a failing `or_return` or an `or_else` exit; the enclosing statement
 	// turns it into this flow.
 	exiting:      Eval_Flow,
+}
+
+Text_Key :: struct {
+	data:   rawptr,
+	length: int,
 }
 
 Evaluator :: struct {
@@ -67,8 +78,10 @@ Evaluator :: struct {
 	// The context that required this evaluation, where the diagnostic points.
 	origin: Span,
 	what:   string,
-	// The error each `or_return` mapper is called with, in the arena.
-	propagated: map[^Expr_Postfix]Eval_Value,
+	// What `freeze` made for the program, and each text among it, which the values
+	// that shared it while evaluation ran still share.
+	frozen_bytes: int,
+	frozen_text:  map[Text_Key]string,
 	// design.md "Materialization": the one backing object of each named constant
 	// a place was taken in, which every such use shares. In the arena.
 	constants:  map[Materialized_Key]^Eval_Value,
@@ -238,6 +251,13 @@ eval_step :: proc(ev: ^Evaluator, span: Span) -> bool {
 	return true
 }
 
+// The step of an operation over `amount` bytes or elements at once.
+@(private)
+eval_bulk_step :: proc(ev: ^Evaluator, span: Span, amount, per_step: int) -> bool {
+	ev.steps += amount / per_step
+	return eval_step(ev, span)
+}
+
 @(private = "file")
 init_evaluator :: proc(ev: ^Evaluator) {
 	ev.alloc = mem.Allocator{eval_allocator_proc, &ev.storage}
@@ -258,6 +278,46 @@ eval_slot :: proc(ev: ^Evaluator, value: Eval_Value) -> (^Eval_Value, bool) {
 	if slot == nil { return nil, false }
 	slot^ = value
 	return slot, true
+}
+
+// design.md "Evaluation order": an inline element keeps its place when its
+// array or struct is written whole, so a place prepared inside it still names the
+// storage it holds. Every write to a slot that holds a value comes here.
+@(private)
+store_in_place :: proc(c: ^Compiler, slot: ^Eval_Value, value: Eval_Value) {
+	elements := slot.elements
+	if holds_parts_inline(c, slot.type) && len(elements) == len(value.elements) {
+		for element, index in value.elements {
+			store_in_place(c, &elements[index], element)
+		}
+		slot^ = value
+		slot.elements = elements
+		return
+	}
+	slot^ = value
+}
+
+// The value of `place` apart from the block `store_in_place` leaves there, for the
+// caller to write another over it.
+@(private)
+take_value :: proc(ev: ^Evaluator, place: Eval_Value) -> (out: Eval_Value, success: bool) {
+	out = place
+	if holds_parts_inline(ev.k.c, place.type) {
+		out.elements = eval_elements(ev, len(place.elements)) or_return
+		for element, index in place.elements {
+			out.elements[index] = take_value(ev, element) or_return
+		}
+	}
+	return out, true
+}
+
+@(private = "file")
+holds_parts_inline :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	#partial switch underlying_kind(c, type) {
+	case .Array, .Simd, .Struct:
+		return true
+	}
+	return false
 }
 
 @(private)
@@ -398,11 +458,44 @@ eval_holds_capture :: proc(c: ^Compiler, v: Eval_Value) -> bool {
 	return false
 }
 
-// Into immutable compilation storage; a pointer cannot make the trip.
+// `text` in storage the program keeps, once however many values share it.
+@(private = "file")
+freeze_text :: proc(ev: ^Evaluator, text: string) -> (out: string, success: bool) {
+	key := Text_Key{raw_data(text), len(text)}
+	if held, found := ev.frozen_text[key]; found {
+		return held, true
+	}
+	eval_charge_frozen(ev, len(text)) or_return
+	out = strings.clone(text, ev.k.c.semantic_allocator)
+	if ev.frozen_text == nil {
+		ev.frozen_text = make(map[Text_Key]string, 4, ev.alloc)
+	}
+	ev.frozen_text[key] = out
+	return out, eval_memory_ok(ev)
+}
+
+// design.md "Compile-time procedure evaluation": what a result takes counts as
+// memory too, since a value several of its parts share is written out for each.
+@(private = "file")
+eval_charge_frozen :: proc(ev: ^Evaluator, bytes: int) -> bool {
+	ev.frozen_bytes += bytes
+	ev.storage.exhausted ||= ev.frozen_bytes > EVAL_MAX_MEMORY
+	return eval_memory_ok(ev)
+}
+
+// Into immutable compilation storage, or `allocator`'s; a pointer cannot make the
+// trip, nor yet can a procedure (known-gaps.md).
 @(private = "file")
 freeze :: proc(ev: ^Evaluator, v: Eval_Value, allocator: mem.Allocator = {}) -> (out: Const_Value, success: bool) {
 	storage := value_allocator(ev.k.c, allocator)
-	if v.target != nil || v.proc_value != INVALID_SYMBOL {
+	kept := allocator.procedure == nil
+	if v.proc_value != INVALID_SYMBOL {
+		return {}, eval_fail(
+			ev, ev.origin, "L0341", "the procedure value `%s` cannot be the result of compile-time evaluation yet",
+			eval_proc_name(ev.k.c, v.proc_value),
+		)
+	}
+	if v.target != nil {
 		return {}, eval_fail(ev, ev.origin, "L0341", "a pointer cannot escape compile-time evaluation")
 	}
 	// design.md "Compile-time procedure evaluation": a box owns an allocation the
@@ -426,15 +519,22 @@ freeze :: proc(ev: ^Evaluator, v: Eval_Value, allocator: mem.Allocator = {}) -> 
 	if v.kind == .Integer || v.kind == .Rune || (v.kind == .Type && !bi_is_zero(v.integer)) {
 		cv.integer = bi_clone(storage, v.integer)
 	} else if v.kind == .String {
-		cv.text = strings.clone(v.text, storage)
+		if kept {
+			cv.text = freeze_text(ev, v.text) or_return
+		} else {
+			cv.text = strings.clone(v.text, storage)
+		}
 	} else if v.kind == .Float && v.exact != nil {
 		cv.exact = new_clone(Rational{bi_clone(storage, v.exact.numerator), bi_clone(storage, v.exact.denominator)}, storage)
 	}
 	if v.kind == .Aggregate {
+		if kept {
+			eval_charge_frozen(ev, len(v.elements) * size_of(Const_Value)) or_return
+		}
 		elements, err := make([]Const_Value, len(v.elements), storage)
 		if err != nil { return Const_Value{}, false }
 		for element, index in v.elements {
-			frozen := freeze(ev, element, storage) or_return
+			frozen := freeze(ev, element, allocator) or_return
 			elements[index] = frozen
 		}
 		aggregate := new(Const_Aggregate, storage)
@@ -592,7 +692,7 @@ current_frame :: proc(ev: ^Evaluator) -> ^Eval_Frame {
 eval_expr :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
 	base := expr_base(e)
 	if base == nil {
-		return Eval_Value{}, false
+		return Eval_Value{}, eval_fail(ev, ev.origin, "L0341", "this expression has no compile-time meaning")
 	}
 	// design.md "Borrowed callable views" and "Variadic parameters": a view is
 	// built at run time.
@@ -632,9 +732,6 @@ widen_eval_value :: proc(c: ^Compiler, value: Eval_Value, from, to: Type_Id) -> 
 @(private = "file")
 eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
 	defer { if !eval_memory_ok(ev) { success = false } }
-	if e == nil {
-		return Eval_Value{}, false
-	}
 	eval_step(ev, expr_span(e)) or_return
 	base := expr_base(e)
 	if base == nil || base.type == INVALID_TYPE {
@@ -662,8 +759,10 @@ eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, succes
 		return eval_postfix(ev, v)
 
 	case ^Expr_Propagated_Error:
-		if error, ok := ev.propagated[v.owner]; ok {
-			return error, true
+		if frame := current_frame(ev); frame != nil {
+			if error, ok := frame.propagated[v.owner]; ok {
+				return error, true
+			}
 		}
 		return {}, eval_fail(ev, v.span, "L0341", "this `or_return` has no compile-time target")
 
@@ -848,12 +947,12 @@ eval_range :: proc(ev: ^Evaluator, v: ^Expr_Range) -> (out: Eval_Value, success:
 @(private = "file")
 eval_move :: proc(ev: ^Evaluator, v: ^Expr_Move) -> (out: Eval_Value, success: bool) {
 	place := eval_place(ev, v.value) or_return
-	value := place^
-	if zeroed, made := zero_value(ev, place.type); made {
-		place^ = zeroed
-	} else {
-		place^ = Eval_Value{kind = .Invalid, type = value.type}
+	value := take_value(ev, place^) or_return
+	zeroed, made := zero_value(ev, place.type)
+	if !made {
+		zeroed = Eval_Value{kind = .Invalid, type = value.type}
 	}
+	store_in_place(ev.k.c, place, zeroed)
 	return value, true
 }
 
@@ -1080,20 +1179,52 @@ eval_folded :: proc(ev: ^Evaluator, folded: Const_Value, ok: bool, type: Type_Id
 	return {}, false
 }
 
-// Pointer and procedure identity are the evaluator's own.
+// design.md "Comparison operators": pointers are equal where their addresses are, so
+// a record, its first field, and an array and its first element are. `known` is
+// false where only the layout says: next to storage of no size, or in a union,
+// whose payload may follow its tag.
+@(private = "file")
+eval_same_address :: proc(ev: ^Evaluator, a, b: ^Eval_Value) -> (same, known: bool) {
+	if a == b || a == nil || b == nil {
+		return a == b, true
+	}
+	first, second := eval_first_part(ev.k.c, a), eval_first_part(ev.k.c, b)
+	if first == second {
+		return true, true
+	}
+	apart := !eval_takes_no_space(ev.k.c, first) && !eval_takes_no_space(ev.k.c, second) &&
+	         !eval_payload_holds(ev.k.c, first, second) && !eval_payload_holds(ev.k.c, second, first)
+	return false, apart
+}
+
+// The innermost part that starts where `slot` does.
+@(private = "file")
+eval_first_part :: proc(c: ^Compiler, slot: ^Eval_Value) -> ^Eval_Value {
+	if holds_parts_inline(c, slot.type) {
+		for &part in slot.elements {
+			if !eval_takes_no_space(c, &part) {
+				return eval_first_part(c, &part)
+			}
+		}
+	}
+	return slot
+}
+
+@(private = "file")
+eval_takes_no_space :: proc(c: ^Compiler, slot: ^Eval_Value) -> bool {
+	return holds_parts_inline(c, slot.type) && type_size(c, slot.type) == 0
+}
+
+// Whether `part` starts the payload of the union `slot` holds.
+@(private = "file")
+eval_payload_holds :: proc(c: ^Compiler, slot, part: ^Eval_Value) -> bool {
+	return type_is_union(c, slot.type) && len(slot.elements) == 1 &&
+	       (eval_first_part(c, &slot.elements[0]) == part || eval_payload_holds(c, eval_first_part(c, &slot.elements[0]), part))
+}
+
+// Procedure identity is the evaluator's own.
 @(private)
 eval_compare :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value) -> (out: bool, success: bool) {
-	if a.target != nil || b.target != nil || a.proc_value != INVALID_SYMBOL || b.proc_value != INVALID_SYMBOL {
-		if op != .Eq_Eq && op != .Not_Eq {
-			return false, false
-		}
-		equal := a.target == b.target && a.proc_value == b.proc_value
-		return equal == (op == .Eq_Eq), true
-	}
-	// Two null addresses compare as the constants do, ordering included.
-	if a.kind == .Nil && b.kind == .Nil {
-		return fold_comparison(ev.k.c, op, a.constant, b.constant, ev.alloc)
-	}
 	// design.md "Comparison operators": a part with its own `==` runs it, a
 	// scalar `distinct` one as much as a record.
 	if op == .Eq_Eq || op == .Not_Eq {
@@ -1104,6 +1235,14 @@ eval_compare :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value) -> (out: 
 			}
 			return result.boolean == (op == .Eq_Eq), true
 		}
+	}
+	if a.target != nil || b.target != nil || a.proc_value != INVALID_SYMBOL || b.proc_value != INVALID_SYMBOL {
+		if op != .Eq_Eq && op != .Not_Eq {
+			return false, false
+		}
+		same := eval_same_address(ev, a.target, b.target) or_return
+		equal := same && a.proc_value == b.proc_value
+		return equal == (op == .Eq_Eq), true
 	}
 	if a.kind == .Aggregate && b.kind == .Aggregate {
 		// design.md "Comparison operators": an anonymous record orders by its
@@ -1161,6 +1300,9 @@ eval_compare :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value) -> (out: 
 		}
 		return op == .Eq_Eq, known
 	}
+	if a.kind == .String {
+		eval_bulk_step(ev, ev.origin, min(len(a.text), len(b.text)), EVAL_TEXT_PER_STEP) or_return
+	}
 	return fold_comparison(ev.k.c, op, a.constant, b.constant, ev.alloc)
 }
 
@@ -1181,15 +1323,26 @@ eval_composite :: proc(ev: ^Evaluator, v: ^Expr_Composite) -> (out: Eval_Value, 
 	if type_is_container(ev.k.c, v.type) || type_is_slice(ev.k.c, v.type) {
 		return eval_container_literal(ev, v)
 	}
-	eval_hooks_supported(ev, v.type, v.span) or_return
-	value := zero_value(ev, v.type) or_return
-	if value.kind != .Aggregate {
-		return {}, eval_fail(ev, v.span, "L0341", "this literal has no compile-time value")
-	}
 	info := underlying_info(ev.k.c, v.type)
 	if info == nil {
 		return Eval_Value{}, false
 	}
+	if len(v.elements) == 0 {
+		eval_hooks_supported(ev, v.type, v.span) or_return
+		value := zero_value(ev, v.type) or_return
+		if value.kind != .Aggregate {
+			return {}, eval_fail(ev, v.span, "L0341", "this literal has no compile-time value")
+		}
+		return value, true
+	}
+	if info.kind == .Struct {
+		eval_record_hooks_supported(ev, v.type, v.span) or_return
+	}
+	value := Eval_Value{kind = .Aggregate, type = v.type}
+	value.elements = eval_elements(ev, info.kind == .Struct ? len(info.fields) : int(info.count)) or_return
+	filled := make([]bool, len(value.elements), ev.alloc)
+	defer delete(filled, ev.alloc)
+	eval_memory_ok(ev) or_return
 	for element, index in v.elements {
 		slot, end := composite_element_slots(v, index)
 		if info.kind == .Struct {
@@ -1202,8 +1355,16 @@ eval_composite :: proc(ev: ^Evaluator, v: ^Expr_Composite) -> (out: Eval_Value, 
 		computed := eval_expr(ev, element.value) or_return
 		// A designated index range fills each of its slots with a copy.
 		for target in slot ..< end {
-			copied := copy_value(ev, computed) or_return
-			value.elements[target] = copied
+			value.elements[target] = copy_value(ev, computed) or_return
+			filled[target] = true
+		}
+	}
+	// Only what the literal leaves out is a zero.
+	for &part, index in value.elements {
+		if !filled[index] {
+			type := element_type_at(ev.k.c, v.type, index, 0)
+			eval_hooks_supported(ev, type, v.span) or_return
+			part = zero_value(ev, type) or_return
 		}
 	}
 	return value, true
@@ -1249,7 +1410,7 @@ eval_place :: proc(ev: ^Evaluator, e: Expr) -> (out: ^Eval_Value, success: bool)
 			return eval_reflected_field(ev, v)
 		}
 		target := eval_call_target(ev, v) or_return
-		return eval_call_place(ev, target, v.bound, v.span, v.bound_order)
+		return eval_call_place(ev, target, v.bound, v.span, v.bound_order, v)
 
 	case ^Expr_Index:
 		if v.resolution.kind == .User_Operator {
@@ -1364,6 +1525,7 @@ eval_slice :: proc(ev: ^Evaluator, v: ^Expr_Slice) -> (out: Eval_Value, success:
 	}
 	if operand.kind == .String {
 		text := operand.text[low:high]
+		eval_bulk_step(ev, v.span, len(text), EVAL_TEXT_PER_STEP) or_return
 		// An empty slice still needs its bound at a sequence start or the end.
 		split := low < i64(len(operand.text)) && !utf8.rune_start(operand.text[low])
 		if split || !utf8.valid_string(text) {
@@ -1378,6 +1540,19 @@ eval_slice :: proc(ev: ^Evaluator, v: ^Expr_Slice) -> (out: Eval_Value, success:
 eval_deref :: proc(ev: ^Evaluator, pointer: Eval_Value, span: Span) -> (^Eval_Value, bool) {
 	if pointer.target == nil {
 		return nil, eval_fail(ev, span, "L0343", "this dereferences a nil pointer")
+	}
+	// A pointer converted through `rawptr` reaches storage of another type, whose
+	// bytes the evaluator does not have.
+	c := ev.k.c
+	info := underlying_info(c, pointer.type)
+	if info == nil {
+		return nil, eval_fail(ev, span, "L0341", "this pointer has no compile-time type")
+	}
+	reached, holds := info.element, pointer.target.type
+	if type_underlying(c, reached) != type_underlying(c, holds) {
+		return nil, eval_fail(
+			ev, span, "L0341", "storage of a `%s` cannot be used as a `%s` at compile time", type_name(c, holds), type_name(c, reached),
+		)
 	}
 	return pointer.target, true
 }
@@ -1501,10 +1676,10 @@ eval_or_return :: proc(ev: ^Evaluator, v: ^Expr_Postfix) -> (out: Eval_Value, su
 	if v.failure_exit != nil {
 		if v.failure_maps {
 			error := copy_value(ev, eval_union_payload(value)) or_return
-			if ev.propagated == nil {
-				ev.propagated = make(map[^Expr_Postfix]Eval_Value, 4, ev.alloc)
+			if frame.propagated == nil {
+				frame.propagated = make(map[^Expr_Postfix]Eval_Value, 4, ev.alloc)
 			}
-			ev.propagated[v] = error
+			frame.propagated[v] = error
 		}
 		if eval_stmt(ev, v.failure_exit) != .Fail {
 			frame.exiting = .Return
@@ -1664,7 +1839,7 @@ eval_call :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: b
 		}
 	}
 
-	result := eval_invoke(ev, target, v.bound, v.span, order = v.bound_order) or_return
+	result := eval_invoke(ev, target, v.bound, v.span, order = v.bound_order, call = v) or_return
 	if result.type == INVALID_TYPE {
 		return eval_void(), true
 	}
@@ -1683,6 +1858,7 @@ eval_text_op :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success
 		return eval_count_value(ev, len(subject.text)), true
 
 	case .Rune_Count:
+		eval_bulk_step(ev, v.span, len(subject.text), EVAL_TEXT_PER_STEP) or_return
 		return eval_count_value(ev, utf8.rune_count_in_string(subject.text)), true
 
 	case .Bytes:
@@ -1796,6 +1972,7 @@ eval_hash :: proc(ev: ^Evaluator, value: Eval_Value, type: Type_Id, seed: u64, s
 			return eval_hash(ev, value.elements[0], payload, tagged, span)
 		}
 	}
+	eval_bulk_step(ev, span, len(value.text), EVAL_TEXT_PER_STEP) or_return
 	frozen := freeze(ev, value, ev.alloc) or_return
 	// design.md "`type` and `typeid`": a `typeid_of(T)` has no number yet.
 	if underlying_kind(c, type) == .Typeid {
@@ -1821,11 +1998,12 @@ eval_call_target :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Symbol_Id, succ
 
 // Hands back the one declared result, or an invalid value when the procedure has
 // none. `receiver` is the storage the first parameter names, when the caller
-// holds it rather than an expression for it.
+// holds it rather than an expression for it, and `call` the written call, whose
+// variadic pack `args` leaves out.
 @(private)
 eval_invoke :: proc(
 	ev: ^Evaluator, symbol_id: Symbol_Id, args: []Expr, site: Span, values: []Eval_Value = nil, order: []int = nil,
-	result_place: ^^Eval_Value = nil, receiver: ^Eval_Value = nil,
+	result_place: ^^Eval_Value = nil, receiver: ^Eval_Value = nil, call: ^Expr_Call = nil,
 ) -> (out: Eval_Value, success: bool) {
 	defer { if !eval_memory_ok(ev) { success = false } }
 	// An operator is reached through its resolution, not by name, and a member
@@ -1858,12 +2036,11 @@ eval_invoke :: proc(
 
 	frame := eval_push_frame(ev, symbol_id, site) or_return
 	defer eval_pop_frame(ev, frame)
-	eval_bind_arguments(ev, frame, symbol, args, values, order, receiver) or_return
+	eval_bind_arguments(ev, frame, symbol, args, values, order, receiver, call) or_return
 
-	// Zero until a `return` or `or_return` sets it.
+	// No value until a `return` or `or_return` sets one.
 	if symbol.result != INVALID_TYPE {
-		eval_hooks_supported(ev, symbol.result, site) or_return
-		frame.result = zero_value(ev, symbol.result) or_return
+		frame.result = Eval_Value{kind = .Invalid, type = symbol.result}
 		frame.result_type = symbol.result
 	}
 
@@ -1895,6 +2072,7 @@ eval_push_frame :: proc(ev: ^Evaluator, symbol: Symbol_Id, site: Span) -> (^Eval
 @(private = "file")
 eval_bind_arguments :: proc(
 	ev: ^Evaluator, frame: ^Eval_Frame, symbol: ^Symbol, args: []Expr, values: []Eval_Value, order: []int, receiver: ^Eval_Value,
+	call: ^Expr_Call,
 ) -> bool {
 	for step in 0 ..< max(len(args), len(values), receiver != nil ? 1 : 0) {
 		index := step
@@ -1910,7 +2088,13 @@ eval_bind_arguments :: proc(
 		if !is_default {
 			pop(&ev.frames)
 		}
-		slot, ok := eval_argument_slot(ev, symbol, index, argument, values, index == 0 ? receiver : nil)
+		slot: ^Eval_Value
+		ok: bool
+		if call != nil && call_packs(call, index) {
+			slot, ok = eval_pack_slot(ev, call, symbol.params[index])
+		} else {
+			slot, ok = eval_argument_slot(ev, symbol, index, argument, values, index == 0 ? receiver : nil)
+		}
 		if !is_default {
 			append(&ev.frames, frame)
 		}
@@ -1922,6 +2106,13 @@ eval_bind_arguments :: proc(
 		}
 	}
 	return true
+}
+
+// The slice a call's variadic pack makes.
+@(private = "file")
+eval_pack_slot :: proc(ev: ^Evaluator, call: ^Expr_Call, pack: Type_Id) -> (out: ^Eval_Value, success: bool) {
+	elements := eval_appended(ev, call) or_return
+	return eval_slot(ev, Eval_Value{kind = .Aggregate, type = pack, elements = elements})
 }
 
 @(private = "file")
@@ -1971,6 +2162,7 @@ eval_argument_slot :: proc(
 eval_pop_frame :: proc(ev: ^Evaluator, frame: ^Eval_Frame) {
 	pop(&ev.frames)
 	delete(frame.locals)
+	delete(frame.propagated)
 	delete(frame.defers)
 	free(frame, ev.alloc)
 }
@@ -2015,12 +2207,14 @@ eval_operator_call :: proc(
 // design.md "`inout` results": a call returning `inout T` is a place, the
 // storage its `return inout` named.
 @(private = "file")
-eval_call_place :: proc(ev: ^Evaluator, target: Symbol_Id, args: []Expr, site: Span, order: []int = nil) -> (out: ^Eval_Value, success: bool) {
+eval_call_place :: proc(
+	ev: ^Evaluator, target: Symbol_Id, args: []Expr, site: Span, order: []int = nil, call: ^Expr_Call = nil,
+) -> (out: ^Eval_Value, success: bool) {
 	if symbol := symbol_of(ev.k.c, target); symbol == nil || !symbol.result_inout {
 		return nil, eval_fail(ev, site, "L0341", "this expression is not compile-time storage")
 	}
 	place: ^Eval_Value
-	eval_invoke(ev, target, args, site, order = order, result_place = &place) or_return
+	eval_invoke(ev, target, args, site, order = order, result_place = &place, call = call) or_return
 	if place == nil {
 		return nil, eval_fail(ev, site, "L0341", "this call returned no storage")
 	}
@@ -2050,6 +2244,7 @@ eval_conversion :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, succ
 	}
 	if source.target != nil || source.proc_value != INVALID_SYMBOL {
 		if type_is_pointer(c, v.type) {
+
 			retyped := source
 			retyped.type = v.type
 			return retyped, true
@@ -2104,8 +2299,23 @@ eval_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (out: Ev
 	case .Drop:
 		// Nothing to release here; only the zero write applies.
 		slot := eval_place(ev, v.bound[0]) or_return
-		slot^ = zero_value(ev, slot.type) or_return
+		zero := zero_value(ev, slot.type) or_return
+		store_in_place(ev.k.c, slot, zero)
 		return eval_void(), true
+
+	case .Make, .Try_Make:
+		return {}, eval_fail(
+			ev, v.span, "L0341", "`%s` asks an allocator for storage, and compile-time evaluation has none; start from an empty literal, and `resize` or `append`",
+			identifier_text(ev.k.c, symbol.name),
+		)
+
+	case .Exchange:
+		place := eval_place(ev, v.bound[0]) or_return
+		replacement := eval_owned(ev, v.bound[1]) or_return
+		replacement.type = place.type
+		previous := take_value(ev, place^) or_return
+		store_in_place(ev.k.c, place, replacement)
+		return previous, true
 
 	case .Box_New, .Try_Box:
 		// design.md "Owned values": a box is one value held apart, so the
@@ -2154,7 +2364,7 @@ eval_unsafe_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (
 		place := eval_place(ev, v.bound[0]) or_return
 		value := eval_owned(ev, v.bound[1]) or_return
 		value.type = place.type
-		place^ = value
+		store_in_place(ev.k.c, place, value)
 		return eval_void(), true
 
 	case .Unsafe_Forget:

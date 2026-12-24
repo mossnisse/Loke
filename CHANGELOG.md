@@ -11,6 +11,31 @@ checklist.
 
 ### Breaking changes
 
+- A constant of a `distinct` type is a generic argument only where its type is wanted
+  ([Generic argument identity](docs/design.md#generic-argument-identity)). With `M : Meters : 2.0;`,
+  `C(M)` was accepted for a `C :: struct($V: Feet)`, and for a `$V: f64`. It is `L0432`, or `L0443`
+  for an interface. Upgrade by converting the constant, as in `C(Feet(M))`.
+- A `$` parameter given by position and again by name is an error, as for a plain parameter
+  ([Named arguments](docs/design.md#named-arguments)). `two(1, N = 2)` for a
+  `two :: proc($N: int, $M: int)` gave the 1 to `M`. It is `L0392`. Upgrade by naming the parameter
+  that is meant.
+- An unknown name in a `where` bound is an error
+  ([where clauses](docs/design.md#where-clauses)). A misspelled `Sortabel(T)` silently took the
+  procedure out of its group. It is `L0315`. Upgrade by correcting the name.
+- Exceeding the generic instantiation limit is `L0436` wherever it happens
+  ([Specialization](docs/design.md#specialization)). While a group's member was tried, the member was
+  dropped instead, and the call went to another. Upgrade by instantiating less deeply.
+- A constant cannot hold a `[]mut T` that has elements
+  ([Materialization](docs/design.md#materialization)). `X :: []mut int{1, 2, 3};` was accepted, and
+  a write through a copy of `X` changed it for the next use. It is `L0705`. Upgrade by writing
+  `[]int`, or a variable.
+- Compile-time evaluation refuses to use storage through a pointer to another type
+  ([Compile-time procedure evaluation](docs/design.md#compile-time-procedure-evaluation)).
+  `(^u32)(rawptr(&x))^` of an `f32` answered 0, not its bits. It is `L0341`. Upgrade with
+  `unsafe.transmute`.
+- A pack that a `..` spread joins, of more than 262,144 elements of no size with a copy or drop hook,
+  panics ([Variadic parameters](docs/design.md#variadic-parameters)). It overflowed the stack at
+  about a million. Upgrade by passing the slice as a lone spread.
 - A call that stores a borrow its argument holds through another carrier the argument holds retains it
   ([Retaining a borrow](docs/design.md#retaining-a-borrow)). With
   `f :: proc(p: ^mut Pack) { p^.dest^.view = p^.src; }`, `pack := Pack{&mut global, local[:]};
@@ -672,6 +697,30 @@ checklist.
 
 ### Fixed
 
+- A generic candidate refused while something its bound asks about is still being resolved is asked
+  again later. The refusal was kept, so a later valid call was a compiler defect (`L0405`), or went
+  to another member of its group depending on which call came first.
+- A pattern `proc(xs: ..$T)` binds `T` to the pack's element rather than its slice, and a name in a
+  pack's pattern may be bound by an element after the first
+  ([Specialization](docs/design.md#specialization)).
+- Compile-time evaluation agrees with the program in more cases
+  ([Compile-time procedure evaluation](docs/design.md#compile-time-procedure-evaluation)): an element,
+  field, or lane written after a compound assignment or a `swap` replaced the array, struct, or vector
+  it is in; a record and its first field compared as `rawptr`; a distinct pointer with its own `==`
+  inside a compared value; and an `or_return` operand that calls the same procedure again.
+- Compile-time evaluation runs calls that pack variadic arguments, and `exchange`, and does not
+  report a hook of a type whose value is never made, as another variant of a union.
+- The step limit of compile-time evaluation counts the text and elements one operation walks, and the
+  memory limit counts the result. A short loop over a long string kept the compiler busy for minutes,
+  and 2,000 uses of one took 2 GB.
+- `&xs[i]` in a `[dynamic]T` of a `T` of no size is not null, so `Option(^T).some(&xs[i])` is no
+  longer `.none`.
+- `L0740` also warns about a private member selected through an alias or on an imported type, a
+  private method called on a value in a `where` clause, the private members of an operator's group, a
+  private type in a procedure type or a `dyn` view that a constant's type holds, and one that a
+  parameter takes from its default
+  ([Private names in public declarations](docs/design.md#private-names-in-public-declarations)).
+- `make` of a map with a negative capacity says capacity, not length.
 - `Box`, `Range`, `Simd`, `math.wrap`, and `unsafe.transmute` take any constant `type` expression, as
   `Option` and `size_of` do ([`type` and `typeid`](docs/design.md#type-and-typeid)):
   `Box(u8 if SMALL else u32)` and `math.wrap(fields_of(S)[0].type, n)` were errors. `Box(3)` is

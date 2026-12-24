@@ -1,0 +1,2 @@
+L0436
+instantiating `special(1)` exceeds the compiler's generic instantiation limit (64 deep, 4096 instances)

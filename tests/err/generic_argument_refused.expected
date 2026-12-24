@@ -1,0 +1,21 @@
+L0315
+@20:34
+unknown name `Sortabel`
+L0392
+@25:6
+no overload of `two` applies to these arguments
+L0392
+@26:6
+no overload of `mix` applies to these arguments
+L0392
+@27:6
+no overload of `rest` applies to these arguments
+L0432
+@28:10
+`2` has type `Meters`, and the generic parameter's type is `Feet`
+L0432
+@29:11
+`2` has type `Meters`, and the generic parameter's type is `f64`
+L0443
+@32:28
+`2` has type `Meters`, and the generic parameter's type is `f64`

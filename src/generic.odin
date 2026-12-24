@@ -1418,7 +1418,13 @@ match_type_pattern :: proc(
 			return false
 		}
 		for parameter, index in parameters {
-			if !match_type_pattern(k, parameter, info.parameters[index], scope, out) {
+			taken := info.parameters[index]
+			// A pack is written by its element and held as a slice of it. Only the
+			// last parameter is one.
+			if index == len(parameters) - 1 && v.params[len(v.params) - 1].mode == .Variadic {
+				taken = slice_element(k.c, taken)
+			}
+			if taken == INVALID_TYPE || !match_type_pattern(k, parameter, taken, scope, out) {
 				return false
 			}
 		}
@@ -1774,6 +1780,16 @@ name_is_bound :: proc(c: ^Compiler, bindings: []Generic_Binding, name: Name) -> 
 }
 
 @(private = "file")
+all_names_bound :: proc(c: ^Compiler, bindings: []Generic_Binding, names: []Name) -> bool {
+	for name in names {
+		if !name_is_bound(c, bindings, name) {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
 refuse :: proc(k: ^Checker, result: ^Inference, format: string, args: ..any) -> Inference {
 	result.reason = fmt.aprintf(format, ..args, allocator = k.c.semantic_allocator)
 	return result^
@@ -1830,7 +1846,7 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 		if template.impl_type != INVALID_TYPE && parameter_splits_receiver(parameter, parameter_index) {
 			position += 1
 			if _, found := claim_argument(args, names[0].name.id, &walk.next, walk.claimed); !found {
-				return refuse(k, &result, "it needs more arguments than were supplied")
+				return refuse(k, &result, NEEDS_MORE_ARGUMENTS)
 			}
 			names = names[1:]
 		}
@@ -1844,6 +1860,16 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 		for entry in names {
 			position += 1
 			result.reason = infer_parameter_argument(k, &walk, &result, parameter, entry, position)
+			if result.reason == NEEDS_MORE_ARGUMENTS {
+				// One it names as well as gives by position left this parameter short.
+				for arg, index in args {
+					earlier := parameter_position_named(literal, arg.name)
+					if !walk.claimed[index] && earlier > 0 && earlier < position {
+						result.reason = unclaimed_argument_reason(k, literal, args, index, position)
+						break
+					}
+				}
+			}
 			if result.reason != "" {
 				return result
 			}
@@ -1851,7 +1877,7 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 	}
 	for _, index in args {
 		if !walk.claimed[index] {
-			result.reason = unclaimed_argument_reason(k, args, index, position)
+			result.reason = unclaimed_argument_reason(k, literal, args, index, position)
 			return result
 		}
 	}
@@ -1878,6 +1904,9 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 	return result
 }
 
+@(private = "file")
+NEEDS_MORE_ARGUMENTS :: "it needs more arguments than were supplied"
+
 // The argument one named parameter claims, matched against its written type or
 // bound to its `$` name, or an omitted `$` parameter's default bound. Why not, or
 // empty.
@@ -1887,7 +1916,7 @@ infer_parameter_argument :: proc(
 ) -> string {
 	index, found := claim_argument(walk.args, entry.name.id, &walk.next, walk.claimed, walk.spread_ends_fixed)
 	if !found && parameter.default == nil {
-		return "it needs more arguments than were supplied"
+		return NEEDS_MORE_ARGUMENTS
 	}
 	if entry.is_poly {
 		// A `$` parameter's type, and an omitted one's default, read what is
@@ -1951,11 +1980,13 @@ infer_parameter_argument :: proc(
 }
 
 // The rest of the arguments, into a variadic pack. A pattern in the element type
-// binds from the first that neither waits nor is held as an unfixed constant;
-// the rest are ranked, not matched. Why not, or empty.
+// binds from the first that neither waits nor is held as an unfixed constant, and a
+// name that one lacks, as `T` in a `(some: $T | none:)` given `(none:)`, from a later
+// one; the rest are ranked, not matched. Why not, or empty.
 @(private = "file")
 infer_variadic_pack :: proc(k: ^Checker, walk: ^Inference_Walk, element: Expr, label: string, position: int) -> string {
 	matched_one := false
+	names := pattern_names(element)
 	for {
 		index, found := claim_argument(walk.args, INVALID_IDENTIFIER, &walk.next, walk.claimed)
 		if !found {
@@ -1965,10 +1996,10 @@ infer_variadic_pack :: proc(k: ^Checker, walk: ^Inference_Walk, element: Expr, l
 			append(&walk.waits, Waiting_Argument{index, element, label})
 			continue
 		}
-		if matched_one || hold_unfixed_constant(k, walk, element, walk.args[index], position) {
+		if matched_one && all_names_bound(k.c, walk.bindings[:], names) ||
+		   hold_unfixed_constant(k, walk, element, walk.args[index], position) {
 			continue
 		}
-		matched_one = true
 		matched := walk.args[index].type
 		// A spread supplies the pack slice, while the written variadic type is
 		// its element. Infer `$T` in `..$T` from `..values`, not from the
@@ -1976,30 +2007,48 @@ infer_variadic_pack :: proc(k: ^Checker, walk: ^Inference_Walk, element: Expr, l
 		if walk.args[index].mode == .Spread {
 			matched = slice_element(k.c, matched)
 		}
-		if matched == INVALID_TYPE || !match_parameter_pattern(k, element, matched, walk.scope, &walk.bindings) {
+		fits := matched != INVALID_TYPE && match_parameter_pattern(k, element, matched, walk.scope, &walk.bindings)
+		if !fits && !matched_one {
 			return fmt.aprintf(
 				"`%s` does not match the variadic parameter's element shape",
 				type_name(k.c, walk.args[index].type),
 				allocator = k.c.semantic_allocator,
 			)
 		}
+		matched_one = true
 	}
 }
 
 // Why an argument no parameter claimed is one too many. A named one says so by
 // name, as a call of a procedure that is not generic does (`named_slot_is_open`).
 @(private = "file")
-unclaimed_argument_reason :: proc(k: ^Checker, args: []Arg_Info, index, count: int) -> string {
+unclaimed_argument_reason :: proc(k: ^Checker, literal: ^Expr_Proc, args: []Arg_Info, index, count: int) -> string {
 	name := args[index].name
 	if name == INVALID_IDENTIFIER {
 		return arity_reason(count, len(args))
 	}
-	for earlier in args[:index] {
-		if earlier.name == name {
-			return fmt.aprintf("`%s` is given twice", identifier_text(k.c, name), allocator = k.c.semantic_allocator)
+	return fmt.aprintf(
+		parameter_position_named(literal, name) > 0 ? "`%s` is given twice" : "no parameter named `%s`",
+		identifier_text(k.c, name), allocator = k.c.semantic_allocator,
+	)
+}
+
+// The position, from 1, of the parameter `name` names, or 0. No name reaches a pack.
+@(private = "file")
+parameter_position_named :: proc(literal: ^Expr_Proc, name: Identifier_Id) -> int {
+	position := 0
+	for parameter in literal.signature.params {
+		if name == INVALID_IDENTIFIER || parameter.mode == .Variadic {
+			break
+		}
+		for entry in parameter.names {
+			position += 1
+			if entry.name.id == name {
+				return position
+			}
 		}
 	}
-	return fmt.aprintf("no parameter named `%s`", identifier_text(k.c, name), allocator = k.c.semantic_allocator)
+	return 0
 }
 
 // design.md "Arguments typed after inference": a waiting argument takes its
@@ -2079,24 +2128,15 @@ bindings_in_declaration_order :: proc(
 	return ordered[:]
 }
 
-// The argument a parameter takes: the one written with its name if any,
-// otherwise the next unclaimed positional argument. Named arguments match
-// first, so `f(reader, limit = 5)` binds `limit` to its own parameter rather
-// than the one it sits next to. With `stop_at_spread`, a fixed parameter of a
+// The argument a parameter takes: the next positional one, all of which come
+// before the named ones, or else the one written with its name. One named as well
+// as given by position stays unclaimed. With `stop_at_spread`, a fixed parameter of a
 // variadic procedure takes no spread, which is the pack's: one left before it
 // is omitted, as `bind_variadic_arguments` places it.
 @(private = "file")
 claim_argument :: proc(
 	args: []Arg_Info, name: Identifier_Id, next: ^int, claimed: []bool, stop_at_spread := false,
 ) -> (int, bool) {
-	if name != INVALID_IDENTIFIER {
-		for arg, index in args {
-			if !claimed[index] && arg.name == name {
-				claimed[index] = true
-				return index, true
-			}
-		}
-	}
 	for next^ < len(args) {
 		index := next^
 		next^ += 1
@@ -2112,6 +2152,14 @@ claim_argument :: proc(
 		}
 		claimed[index] = true
 		return index, true
+	}
+	if name != INVALID_IDENTIFIER {
+		for arg, index in args {
+			if !claimed[index] && arg.name == name {
+				claimed[index] = true
+				return index, true
+			}
+		}
 	}
 	return -1, false
 }
@@ -2226,6 +2274,7 @@ instantiate_generic :: proc(
 	existing, key, found := cached_or_key(k.c, k.c.instances, template.symbol, bindings)
 	if found {
 		if existing.provisional {
+			note_unfinished(k.c)
 			if report {
 				report_instantiation_cycle(k, span, template, bindings)
 			}
@@ -2239,14 +2288,11 @@ instantiate_generic :: proc(
 
 	if len(k.c.instantiation_stack) >= MAX_INSTANTIATION_DEPTH ||
 	   k.c.instantiation_count >= MAX_INSTANTIATIONS {
-		// Reported once, and never by a silent probe.
-		if report && !k.c.instantiation_limit_hit {
-			report_instantiation_limit(
-				k, span, "instantiating `%s` exceeds the compiler's generic instantiation limit (%d deep, %d instances)",
-				short_instantiation_name(k.c, generic_instance_name(k.c, template.symbol, bindings)),
-				MAX_INSTANTIATION_DEPTH, MAX_INSTANTIATIONS,
-			)
-		}
+		report_instantiation_limit(
+			k, span, "instantiating `%s` exceeds the compiler's generic instantiation limit (%d deep, %d instances)",
+			short_instantiation_name(k.c, generic_instance_name(k.c, template.symbol, bindings)),
+			MAX_INSTANTIATION_DEPTH, MAX_INSTANTIATIONS,
+		)
 		return nil, false
 	}
 
@@ -2261,6 +2307,7 @@ instantiate_generic :: proc(
 	// Reserved before resolution, which may instantiate recursively. A rejected
 	// entry stays cached, so repeated probes cost no further slots.
 	k.c.instantiation_count += 1
+	unfinished := k.c.unfinished_answers
 
 	name := generic_instance_name(k.c, template.symbol, bindings)
 	append(&k.c.instantiation_stack, Instantiation_Frame{symbol = template.symbol, bindings = instance.bindings, span = span, silent = !report})
@@ -2287,6 +2334,12 @@ instantiate_generic :: proc(
 	if !report {
 		if !instance.signature_ok {
 			instance.rejection = instance_rejection_since(k.c, probe.diagnostics)
+			// A rejection that asked about something half made holds only until that
+			// is finished, so a later request asks again. A record past its bounds
+			// may already be named by what its fields reached, and keeps its entry.
+			if instance.provisional && k.c.unfinished_answers != unfinished {
+				delete_key(&k.c.instances, key)
+			}
 		}
 		end_probe(k.c, probe, keep = instance.signature_ok)
 	}
@@ -2303,6 +2356,12 @@ instance_rejection_since :: proc(c: ^Compiler, mark: int) -> Instance_Rejection 
 		}
 	}
 	return {}
+}
+
+// What was asked had no answer yet: a signature or definition being resolved, or an
+// instance past the limit. A silent rejection made meanwhile is not kept.
+note_unfinished :: proc(c: ^Compiler) {
+	c.unfinished_answers += 1
 }
 
 @(private = "file")
@@ -2361,24 +2420,35 @@ report_instantiation_cycle :: proc(k: ^Checker, span: Span, template: ^Generic_T
 // the frame.
 push_application_frame :: proc(k: ^Checker, span: Span, symbol: Symbol_Id, bindings: []Generic_Binding, report: bool) -> bool {
 	if len(k.c.instantiation_stack) >= MAX_INSTANTIATION_DEPTH {
-		if report && !k.c.instantiation_limit_hit {
-			report_instantiation_limit(
-				k, span, "expanding `%s` exceeds the compiler's generic instantiation limit (%d deep)",
-				short_instantiation_name(k.c, generic_instance_name(k.c, symbol, bindings)), MAX_INSTANTIATION_DEPTH,
-			)
-		}
+		report_instantiation_limit(
+			k, span, "expanding `%s` exceeds the compiler's generic instantiation limit (%d deep)",
+			short_instantiation_name(k.c, generic_instance_name(k.c, symbol, bindings)), MAX_INSTANTIATION_DEPTH,
+		)
 		return false
 	}
 	append(&k.c.instantiation_stack, Instantiation_Frame{symbol = symbol, bindings = bindings, span = span, silent = !report})
 	return true
 }
 
-// The limit's report, made once. A report a probe will roll back has not been made.
+// The limit's report, made once, and for the program even from a probe: past the
+// limit a candidate has no answer, so a selection that dropped it would be a guess.
 @(private = "file")
 report_instantiation_limit :: proc(k: ^Checker, span: Span, format: string, args: ..any) {
-	k.c.instantiation_limit_hit = committing(k.c)
-	errorf(k.c, span, "L0436", format, ..args)
-	note_instantiation_stack(k)
+	note_unfinished(k.c)
+	if k.c.instantiation_limit_hit {
+		return
+	}
+	k.c.instantiation_limit_hit = true
+	// A candidate tried for a call has no place of its own.
+	at := span
+	if stack := k.c.instantiation_stack[:]; at.file == NO_FILE && len(stack) > 0 {
+		at = stack[len(stack) - 1].span
+	}
+	mark := len(k.c.diagnostics)
+	settling := begin_settling_file_scope(k.c)
+	errorf(k.c, at, "L0436", format, ..args)
+	note_instantiation_stack(k, mark)
+	end_settling(k.c, settling)
 }
 
 // The innermost frames name a recursion, and the outermost the call that began
@@ -2744,14 +2814,26 @@ bind_record_argument :: proc(
 	return true
 }
 
-// A constant generic argument converted to its parameter's type, or why not.
+// A constant generic argument converted to its parameter's type, or why not. One
+// of a built-in type converts by its value, as `$N` written as a length does where an
+// `i64` is wanted; an enum or a `distinct` type keeps its values apart.
 convert_generic_value :: proc(k: ^Checker, value: Const_Value, value_type, wanted: Type_Id) -> (Const_Value, string) {
-	converted, fits := convert_constant_argument(k.c, value, value_type, wanted)
-	if fits {
-		return converted, ""
+	// An untyped constant is no enum's variant.
+	is_enum := type_is_enum(k.c, wanted)
+	nominal := is_enum || type_kind(k.c, wanted) == .Distinct || type_kind(k.c, value_type) == .Distinct
+	untyped := type_is_untyped(k.c, value_type) && !is_enum
+	if nominal && !untyped && !assignable(k.c, value_type, wanted) {
+		if is_enum {
+			return {}, "an enum generic argument must be a variant of the parameter's enum type"
+		}
+		return {}, fmt.aprintf(
+			"`%s` has type `%s`, and the generic parameter's type is `%s`",
+			generic_value_text(k.c, value), type_name(k.c, value_type), type_name(k.c, wanted),
+			allocator = k.c.semantic_allocator,
+		)
 	}
-	if type_is_enum(k.c, wanted) && !assignable(k.c, value_type, wanted) {
-		return {}, "an enum generic argument must be a variant of the parameter's enum type"
+	if converted, fits := convert_const(k.c, value, wanted, false); fits && nil_converts(k.c, value_type, wanted) {
+		return converted, ""
 	}
 	return {}, fmt.aprintf(
 		"`%s` is not representable by the generic parameter's type `%s`",
@@ -2759,14 +2841,6 @@ convert_generic_value :: proc(k: ^Checker, value: Const_Value, value_type, wante
 	)
 }
 
-// A constant converted for a `$` parameter of type `wanted`. An enum parameter
-// takes only its own variants, and `nil` only what it converts to.
-convert_constant_argument :: proc(c: ^Compiler, value: Const_Value, value_type, wanted: Type_Id) -> (Const_Value, bool) {
-	converted, fits := convert_const(c, value, wanted, false)
-	fits &&= !type_is_enum(c, wanted) || assignable(c, value_type, wanted)
-	fits &&= nil_converts(c, value_type, wanted)
-	return converted, fits
-}
 
 // ---------------------------------------------------- procedure instances --
 
@@ -2894,7 +2968,8 @@ promote_generic_instance :: proc(k: ^Checker, instance: ^Instance, span: Span) {
 
 // design.md "where clauses": a failed bound silently drops a candidate, or is an
 // error when `report` is set. `report_malformed` still reports a bound that is
-// not a compile-time boolean at all.
+// not a compile-time boolean at all. An unknown name in one is reported even so: no
+// argument makes it known, and dropping the candidate would hide the mistake.
 check_where_clauses :: proc(
 	k: ^Checker, clauses: []Expr, span: Span, what: string, report: bool,
 	report_malformed := false, false_bound: ^Expr = nil,
@@ -2905,6 +2980,9 @@ check_where_clauses :: proc(
 	k.body.bounds, k.body.bounds_set, k.body.subject = clauses, true, k.impl_type
 	defer k.body.bounds, k.body.bounds_set, k.body.subject = outer_bounds, outer_set, outer_subject
 	for clause in clauses {
+		if unknown_name_reported(k.c, clause) {
+			return false
+		}
 		errors := k.c.error_count
 		probe: Probe
 		if !report {
@@ -2916,6 +2994,9 @@ check_where_clauses :: proc(
 		// A reporting check is committed, so what a passing bound reported stays;
 		// so does a malformed bound's report when that is asked for.
 		if !report {
+			if type == INVALID_TYPE && !report_malformed {
+				keep_unknown_name(k.c, clause, probe.diagnostics)
+			}
 			end_probe(k.c, probe, keep = failed && report_malformed)
 		}
 		if !failed && folded.boolean {
@@ -2942,6 +3023,38 @@ check_where_clauses :: proc(
 		return false
 	}
 	return true
+}
+
+@(private = "file")
+is_unknown_name_in :: proc(d: Diagnostic, clause: Expr) -> bool {
+	span := expr_span(clause)
+	return d.code == "L0315" && d.span.file == span.file && d.span.lo >= span.lo && d.span.hi <= span.hi
+}
+
+@(private = "file")
+unknown_name_reported :: proc(c: ^Compiler, clause: Expr) -> bool {
+	for list in ([2][]Diagnostic{c.diagnostics[:], c.held_diagnostics[:]}) {
+		for d in list {
+			if is_unknown_name_in(d, clause) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Reports for the program the unknown name a probe found in `clause` since `mark`.
+@(private = "file")
+keep_unknown_name :: proc(c: ^Compiler, clause: Expr, mark: int) {
+	for d in diagnostics_since(c, mark) {
+		if is_unknown_name_in(d, clause) {
+			span, message := d.span, strings.clone(d.message, context.temp_allocator)
+			settling := begin_settling_file_scope(c)
+			errorf(c, span, "L0315", "%s", message)
+			end_settling(c, settling)
+			return
+		}
+	}
 }
 
 // Why a silent probe's `where` bounds rejected `instance`, for an overload note.

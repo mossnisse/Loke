@@ -60,7 +60,7 @@ L0392
 no overload of `Taker` applies to these arguments
 L0443
 @47:26
-`nil` is not representable by the interface parameter's type `Allocator`
+`nil` is not representable by the generic parameter's type `Allocator`
 L0432
 @48:13
 `nil` is not representable by the generic parameter's type `Allocator_Error`

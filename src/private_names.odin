@@ -18,7 +18,7 @@ check_private_names :: proc(k: ^Checker, package_id: Package_Id) {
 	x := exposure_of(k, pkg)
 	for file in pkg.files {
 		x.file = file
-		k.file, k.file_node, k.scope = file.file, file, pkg.scope
+		enter_package_file(k, pkg, file)
 		for item in file.active_items {
 			#partial switch v in item {
 			case ^Decl:
@@ -247,11 +247,8 @@ collect_group_exports :: proc(c: ^Compiler, names: ^Package_Names, file: ^File) 
 
 @(private = "file")
 note_group_exports :: proc(c: ^Compiler, file: ^File, names: ^Package_Names, block: ^Item_Impl, d: ^Decl) {
-	if len(d.values) == 0 {
-		return
-	}
-	group, is_group := d.values[0].(^Expr_Proc_Group)
-	if !is_group || !decl_is_public(c, file, d) {
+	group := decl_proc_group(d)
+	if group == nil || !decl_is_public(c, file, d) {
 		return
 	}
 	for name in group.names {
@@ -349,14 +346,16 @@ read_public_decl :: proc(x: ^Exposure, d: ^Decl) {
 		read_signature(x, literal)
 		return
 	}
+	if group := decl_proc_group(d); group != nil {
+		read_group(x, group)
+		return
+	}
 	if len(d.values) == 0 {
 		return
 	}
 	symbol := decl_symbol(x.c, d)
 	value := d.values[0]
 	#partial switch v in value {
-	case ^Expr_Proc_Group:
-		read_group(x, v)
 	case ^Type_Record:
 		read_record(x, v)
 	case ^Type_Interface:
@@ -435,7 +434,12 @@ read_signature :: proc(x: ^Exposure, literal: ^Expr_Proc) {
 	defer resize(&x.bound, mark)
 	bind_signature(&x.bound, signature)
 	for parameter in signature.params {
-		walk(x, parameter.type, .Type) // a default is a value the importer need not name
+		// A default is a value the importer need not name, but where no type is
+		// written, it gives the parameter one.
+		walk(x, parameter.type, .Type)
+		if parameter.type == nil && parameter.default != nil {
+			read_defaulted_type(x, parameter)
+		}
 	}
 	if signature.result != nil {
 		walk(x, signature.result.type, .Type)
@@ -443,6 +447,25 @@ read_signature :: proc(x: ^Exposure, literal: ^Expr_Proc) {
 	for clause in literal.where_clauses {
 		walk(x, clause, .Where)
 	}
+}
+
+// `a := Fill{}` takes a `Fill`. One whose default writes a `$` name takes what the
+// name means, as `a: T` does.
+@(private = "file")
+read_defaulted_type :: proc(x: ^Exposure, parameter: Parameter) {
+	if writes_bound_name(parameter.default, x.bound[:]) || len(parameter.names) == 0 {
+		return
+	}
+	probe := begin_probe(x.c)
+	type := check_single_expr(x.k, clone_expr(x.c, parameter.default))
+	end_probe(x.c, probe)
+	found := private_type_in(x.c, x.scope, type, nil)
+	if found == nil {
+		return
+	}
+	named := Named{span = found.span, is_type = true}
+	name := identifier_text(x.c, found.name)
+	report_name(x, name, parameter.names[0].name.span, named, "takes the", "")
 }
 
 // design.md "Private names in public declarations": a group's members are not
@@ -675,17 +698,63 @@ member_selected :: proc(x: ^Exposure, e: Expr) -> (written: string, named: Named
 	if call, is_call := operand.(^Expr_Call); is_call {
 		operand = call.callee
 	}
-	subject, is_ident := operand.(^Expr_Ident)
-	if !is_ident || slice.contains(x.bound[:], subject.name) {
+	if subject, is_ident := operand.(^Expr_Ident); is_ident {
+		if slice.contains(x.bound[:], subject.name) {
+			return
+		}
+		if selector.name.text in x.names.members[subject.name] {
+			named = x.names.members[subject.name][selector.name.text]
+			written = strings.concatenate({subject.name, ".", selector.name.text}, context.temp_allocator)
+			if named.several {
+				named = member_resolved(x, selector) or_return
+			}
+			return written, named, true
+		}
+	}
+	return member_of_operand(x, selector)
+}
+
+// The member an `impl` of the package gives the type `selector`'s operand is or has,
+// where the text of no `impl`'s subject says so: through an alias or an imported
+// name, or on a value, as `(Limits{0, N}).valid` is.
+@(private = "file")
+member_of_operand :: proc(x: ^Exposure, selector: ^Expr_Selector) -> (written: string, named: Named, found: bool) {
+	operand := selector.operand
+	is_literal := false
+	if literal, composite := operand.(^Expr_Composite); composite && literal.type_expr != nil {
+		operand, is_literal = literal.type_expr, true
+	}
+	if names_unscoped(x, operand) {
 		return
 	}
-	members := x.names.members[subject.name] or_return
-	named = members[selector.name.text] or_return
-	written = strings.concatenate({subject.name, ".", selector.name.text}, context.temp_allocator)
-	if named.several {
-		named = member_resolved(x, selector) or_return
+	// What a `$` name decides here, a later instance may decide otherwise.
+	x.undecided ||= writes_bound_name(operand, x.bound[:])
+	probe := begin_probe(x.c)
+	defer end_probe(x.c, probe)
+	checked := clone_expr(x.c, operand)
+	type := check_single_expr(x.k, checked)
+	written = source_text(x.c, selector)
+	if type == TYPE_TYPE {
+		type = expr_base(checked).denoted_type
 	}
-	return written, named, true
+	if info := type_of(x.c, type); info != nil && info.kind == .Pointer {
+		type = info.element
+	}
+	if type == INVALID_TYPE {
+		return
+	}
+	if is_literal || expr_base(checked).denoted_type == INVALID_TYPE {
+		written = strings.concatenate({type_name(x.c, type), ".", selector.name.text}, context.temp_allocator)
+	}
+	symbol := symbol_of(x.c, find_member(x.k, type, name_identifier(x.c, selector.name)))
+	if symbol == nil || symbol.decl == nil {
+		return
+	}
+	// An import's private member is not this package's, and is not visible here.
+	if symbol.decl.names[0].span not_in x.names.blocks {
+		return
+	}
+	return written, named_of(x.c, symbol, symbol.decl, symbol.span), true
 }
 
 // The member a selection means when several blocks of its subject declare that
@@ -710,11 +779,22 @@ member_resolved :: proc(x: ^Exposure, selector: ^Expr_Selector) -> (named: Named
 
 @(private = "file")
 found_name :: proc(x: ^Exposure, written: string, span: Span, e: Expr, named: Named, position: Position) {
-	if named.public || slice.contains(x.reported[:], written) {
+	if named.public {
 		return
 	}
-	is_type := named.is_type || (position == .Type && named.unresolved && resolves_to_type(x, e))
-	if position == .Type && !is_type {
+	named := named
+	named.is_type ||= position == .Type && named.unresolved && resolves_to_type(x, e)
+	if position == .Type && !named.is_type {
+		return
+	}
+	named.is_type &&= position == .Type
+	report_name(x, written, span, named, "names the", " in a `where` clause" if position == .Where else "")
+}
+
+// Warns that the declaration being read `verb` the private `written`, once.
+@(private = "file")
+report_name :: proc(x: ^Exposure, written: string, span: Span, named: Named, verb, place: string) {
+	if slice.contains(x.reported[:], written) {
 		return
 	}
 	append(&x.reported, written)
@@ -728,11 +808,10 @@ found_name :: proc(x: ^Exposure, written: string, span: Span, e: Expr, named: Na
 	if x.group != "" {
 		opening = strings.concatenate({"`", x.owner, "`, which the public group `", x.group, "` exports,"}, context.temp_allocator)
 	}
-	where_clause := position == .Where
 	warnf(
 		x.c, span, "L0740",
-		"%s names the private %s`%s`%s, which an importer cannot name",
-		opening, "type " if is_type && !where_clause else "", written, " in a `where` clause" if where_clause else "",
+		"%s %s private %s`%s`%s, which an importer cannot name",
+		opening, verb, "type " if named.is_type else "", written, place,
 	)
 	add_notef(x.c, named.span, "declared here; make it `@(public)` if it is part of the API")
 }
@@ -773,8 +852,8 @@ report_private_constant :: proc(c: ^Compiler, name: Name, owner: string, symbol:
 }
 
 // A private type the package whose scope is `scope` declares, which `type` is
-// or holds as an element, a key, a generic argument, or a member of an
-// anonymous record or union. A part that is one of
+// or holds as an element, a key, a generic argument, a procedure type's parameter
+// or result, a `dyn` view's interface, or a member of an anonymous record or union. A part that is one of
 // `bound`, the types an instance binds to `$` names, is not read: it is what
 // the parameter means, not a name the declaration writes.
 @(private = "file")
@@ -794,7 +873,7 @@ private_type_reached :: proc(c: ^Compiler, scope: ^Scope, type: Type_Id, seen: ^
 		return nil
 	}
 	seen[type] = {}
-	for id in ([]Symbol_Id{info.symbol, info.instance_of}) {
+	for id in ([]Symbol_Id{info.symbol, info.instance_of, info.dyn_interface}) {
 		symbol := symbol_of(c, id)
 		if symbol != nil && symbol_names_type(c, symbol) && !symbol.public && symbol.decl != nil {
 			declared := symbol_of(c, scope.names[symbol.name])
@@ -807,9 +886,11 @@ private_type_reached :: proc(c: ^Compiler, scope: ^Scope, type: Type_Id, seen: ^
 	// written with its members' types wherever it appears; a named one's are
 	// read where it is declared, by what is public there.
 	parts := make([dynamic]Type_Id, context.temp_allocator)
-	for argument in info.instance_args {
-		if argument.is_type {
-			append(&parts, argument.type)
+	for arguments in ([][]Generic_Arg{info.instance_args, info.dyn_args}) {
+		for argument in arguments {
+			if argument.is_type {
+				append(&parts, argument.type)
+			}
 		}
 	}
 	#partial switch info.kind {
@@ -817,6 +898,9 @@ private_type_reached :: proc(c: ^Compiler, scope: ^Scope, type: Type_Id, seen: ^
 		append(&parts, info.element)
 	case .Map:
 		append(&parts, info.key, info.element)
+	case .Proc:
+		append(&parts, ..info.parameters)
+		append(&parts, info.result)
 	case .Struct:
 		if info.anonymous_record {
 			for id in info.fields {
@@ -1103,12 +1187,12 @@ check_generic_private_names :: proc(k: ^Checker, read: Pending_Private_Read) {
 
 @(private = "file")
 constant_value :: proc(d: ^Decl) -> bool {
-	if d.kind != .Const || decl_proc_literal(d) != nil || len(d.values) == 0 {
+	if d.kind != .Const || decl_proc_literal(d) != nil || decl_proc_group(d) != nil || len(d.values) == 0 {
 		return false
 	}
 	for value in d.values {
 		#partial switch _ in value {
-		case ^Expr_Proc_Group, ^Type_Record, ^Type_Enum, ^Type_Interface, ^Type_Distinct, ^Type_Proc:
+		case ^Type_Record, ^Type_Enum, ^Type_Interface, ^Type_Distinct, ^Type_Proc:
 			return false
 		}
 	}

@@ -1,0 +1,21 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Specialization": a procedure type's pack is written by its element,
+// and a name one element of a pack lacks is bound by a later one.
+
+sum :: proc(xs: ..int) -> int { n := 0; foreach (x in xs) { n += x; } return n; }
+labelled :: proc(label: string, xs: ..f64) -> int { return xs.len(); }
+
+apply :: proc(run: proc(xs: ..$T) -> int, x: T) -> int { return run(x, x); }
+apply_labelled :: proc(run: proc(label: $L, xs: ..$T) -> int, label: L, x: T) -> int { return run(label, x, x, x); }
+
+last :: proc(xs: ..(some: $T | none: | other:)) -> int { return size_of(T); }
+few :: proc() -> (none: | other:) { return .none; }
+full :: proc() -> (some: i16 | none: | other:) { return .none; }
+
+main :: proc() {
+	fmt.println(apply(sum, 4), apply_labelled(labelled, "x", 1.5));
+	fmt.println(last(full(), few()), last(few(), full()), last(few(), few(), full()));
+}

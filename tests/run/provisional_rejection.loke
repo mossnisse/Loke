@@ -1,0 +1,30 @@
+package main;
+
+import "core:fmt";
+
+// design.md "where clauses": a candidate refused while what its bound asks is
+// half made is asked again once that is finished, whichever call came first.
+
+sized :: proc($T: type) -> int where size_of(T) > 0 { return 1; }
+other :: proc($T: type, $D: int = 0) -> int { return 2; }
+pick :: proc{sized, other};
+Node :: struct { x: int, k: [pick(Node)]int }
+
+g1 :: proc($T: type) -> int where f(T) > 0 { return 1; }
+g2 :: proc($T: type, $D: int = 0) -> int { return 2; }
+g :: proc{g1, g2};
+f :: proc($T: type) -> int where g(T) > 0 { return 3; }
+
+ok_a :: proc($T: type) -> bool where size_of(Bounded(T)) >= 0 { return true; }
+no_a :: proc($T: type, $D: int = 0) -> bool { return true; }
+q :: proc{ok_a, no_a};
+Bounded :: struct($T: type) where q(T) { x: T }
+
+main :: proc() {
+	n: Node = {};
+	fmt.println(n.k.len(), sized(Node));
+	fmt.println(f(int), g(int), g1(int));
+	fmt.println(g(string), f(string));
+	b: Bounded(int) = {};
+	fmt.println(b.x, ok_a(int));
+}

@@ -1,0 +1,40 @@
+L0310
+@7:15
+warning[L0740]: public `through_alias` names the private type `Short.Hidden`
+@23:42
+warning[L0740]: public `bound_alias` names the private `Short.K` in a `where` clause
+@25:52
+warning[L0740]: public `Target` names the private type `Short.Hidden`
+@26:27
+warning[L0740]: public `through_instance` names the private type `IntBox.Hidden`
+@27:46
+warning[L0740]: public `imported` names the private type `other.Outer.Hidden`
+@28:43
+warning[L0740]: public `imported_bound` names the private `other.Outer.K` in a `where` clause
+@29:61
+warning[L0740]: public `on_literal` names the private `Limits.valid` in a `where` clause
+@38:60
+warning[L0740]: public `Kept` names the private `Limits.valid` in a `where` clause
+@40:56
+warning[L0740]: public `on_constant` names the private `Limits.valid` in a `where` clause
+@41:53
+warning[L0740]: `Point.less_fill`, which the public group `Point.minus` exports, names the private type `Fill`
+@45:44
+warning[L0740]: public `TAKING` has the private type `Fill`
+@57:11
+warning[L0740]: public `GIVING` has the private type `Fill`
+@58:11
+warning[L0740]: public `VIEWING` has the private type `Drawn`
+@59:11
+warning[L0740]: public `CALLING` has the private type `Fill`
+@60:11
+warning[L0740]: public `defaulted` takes the private type `Fill`
+@66:29
+warning[L0740]: public `defaulted_named` takes the private type `Fill`
+@67:35
+warning[L0740]: `grouped`, which the public group `group` exports, takes the private type `Fill`
+@69:28
+!`shown_alias`
+!`shown_literal`
+!`PLAIN`
+!`defaulted_plain`

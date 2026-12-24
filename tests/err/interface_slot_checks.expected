@@ -3,8 +3,8 @@ L0442
 `read` is a slot of both `A` and `B`
 L0443
 @18:18
-`300` is not representable by the interface parameter's type `u8`
+`300` is not representable by the generic parameter's type `u8`
 L0443
 @26:18
-`1.5` is not representable by the interface parameter's type `int`
+`1.5` is not representable by the generic parameter's type `int`
 !f64:

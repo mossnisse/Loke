@@ -1,0 +1,35 @@
+package main;
+
+// design.md "Named arguments": a `$` parameter is given once.
+two :: proc($N: int, $M: int) -> int { return N * 10 + M; }
+mix :: proc($N: int, x: int) -> int { return N * 10 + x; }
+rest :: proc($N: int, x: int = 0, xs: ..int) -> int { return N + x + xs.len(); }
+
+// design.md "Generic argument identity": a `distinct` argument is of its
+// parameter's type, while a built-in number converts by its value.
+Meters :: distinct f64;
+Feet :: distinct f64;
+LENGTH : Meters : 2.0;
+WIDE : i64 : 5;
+Span :: struct($V: Feet) {}
+Plain :: struct($V: f64) {}
+Sized :: struct($N: int) {}
+Marked :: interface($Self: type, $V: f64) { (s: Self) s == s -> bool; }
+
+// design.md "where clauses": an unknown name is an error, not a bound that fails.
+fast :: proc(x: $T) -> int where Sortabel(T) { return 1; }
+slow :: proc(x: $T, d: int = 0) -> int { return 2; }
+either :: proc{fast, slow};
+
+main :: proc() {
+	_ = two(1, N = 2);
+	_ = mix(7, N = 3);
+	_ = rest(1, 2, 3, x = 4);
+	a: Span(LENGTH) = {};
+	b: Plain(LENGTH) = {};
+	c: Sized(WIDE) = {};
+	d: Span(2.0) = {};
+	static_assert(Marked(int, LENGTH));
+	_ = either(2);
+	_ = either("text");
+}

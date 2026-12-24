@@ -101,6 +101,12 @@ static int64_t dyn_growth_target(int64_t cap, int64_t min_capacity) {
 	return want < 8 ? 8 : want;
 }
 
+/* What an array of zero-sized elements holds for storage: no allocation, but an
+ * address its elements can be pointed to at, since a `^T` is never null. */
+static void *dyn_unallocated(const loke_rt_container_ops_v1 *ops) {
+	return (void *)(uintptr_t)sane_container_align(ops->elem_align);
+}
+
 /* The bytes behind `count` elements, for a count no larger than a capacity
  * this array already holds: every capacity is checked when it is set, so no
  * product below one can wrap. */
@@ -131,7 +137,7 @@ static int32_t dyn_set_capacity(
 	 * failure. */
 	if (new_bytes == 0) {
 		dyn_release(self, ops, self->data, self->cap);
-		self->data = 0;
+		self->data = target == 0 ? 0 : dyn_unallocated(ops);
 		self->cap = target;
 		return 1;
 	}
@@ -254,6 +260,7 @@ static int32_t dyn_regrow(
 		return 0;
 	}
 	if (bytes == 0) {
+		self->data = dyn_unallocated(ops);
 		self->cap = target;
 		return 1;
 	}

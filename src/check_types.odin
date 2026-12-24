@@ -137,6 +137,7 @@ type_resolving :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
 // design.md "Built-in procedures": a type's own definition cannot ask what the rest of
 // that definition decides. `what` names the question.
 report_own_definition :: proc(k: ^Checker, span: Span, type: Type_Id, what: string) {
+	note_unfinished(k.c)
 	errorf(k.c, span, "L0364", "`%s` asks about `%s` inside the definition of `%s`", what, type_name(k.c, type), type_name(k.c, type))
 }
 

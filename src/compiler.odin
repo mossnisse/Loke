@@ -161,6 +161,8 @@ Compiler :: struct {
 	field_names:           map[Type_Id]map[Identifier_Id]Symbol_Id,
 	instantiation_count:   int,
 	instantiation_limit_hit: bool,
+	// How often something half made was asked about (`note_unfinished`).
+	unfinished_answers:    int,
 	// The diagnostic that already carries the instantiation stack, so unwinding
 	// a deep instantiation does not attach it once per level.
 	last_noted_diagnostic: int,

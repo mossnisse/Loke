@@ -279,7 +279,7 @@ emit_make_container :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> str
 	length := values[0] == "" ? "0" : values[0]
 	capacity := length
 	negative := emit_value(e, "icmp slt i64 %s, 0", length)
-	panic_if(e, negative, "make.negative_len", "a container's length cannot be negative")
+	panic_if(e, negative, "make.negative_len", is_map ? "a container's capacity cannot be negative" : "a container's length cannot be negative")
 	if !is_map && values[1] != "" {
 		capacity = values[1]
 		negative = emit_value(e, "icmp slt i64 %s, 0", capacity)
@@ -509,7 +509,8 @@ emit_spread_pack :: proc(
 	element_llvm := llvm_type(e, element)
 	managed := emit_lifecycle(e, element).managed
 	size := type_size(e.c, element)
-	limit := size == 0 ? u64(max(i64)) : PACK_STACK_BYTES / size
+	// Each managed element has a flag beside it, so one of no size is not free.
+	limit := size == 0 && !managed ? u64(max(i64)) : PACK_STACK_BYTES / max(size, 1)
 	too_large := emit_value(e, "icmp ugt i64 %s, %d", operands.total, limit)
 	if _, lends := variadic_lent_pointee(e.c, element); lends {
 		buffer, cleanup = emit_lent_pack_storage(e, element, operands.total, too_large)

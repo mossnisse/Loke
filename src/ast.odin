@@ -1357,6 +1357,16 @@ decl_proc_literal :: proc(d: ^Decl) -> ^Expr_Proc {
 	return literal
 }
 
+// The group of `name :: proc{...}` or `name :: operator(+) proc{...}`, or nil.
+decl_proc_group :: proc(d: ^Decl) -> ^Expr_Proc_Group {
+	value := decl_value(d)
+	if operator, is_operator := value.(^Expr_Operator); is_operator {
+		value = operator.value
+	}
+	group, _ := value.(^Expr_Proc_Group)
+	return group
+}
+
 // The record of `Name :: struct {...}` or `union {...}`, or nil.
 decl_record :: proc(d: ^Decl) -> ^Type_Record {
 	record, _ := decl_value(d).(^Type_Record)

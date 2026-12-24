@@ -68,6 +68,29 @@ f :: proc() -> [dynamic]int {
 }
 ```
 
+### A procedure value or a borrow of a constant is no evaluated result
+
+design.md "Materialization" lets a borrow of a materialized constant be stored in
+a global, and names nothing that keeps a procedure out of a constant. Each of
+these is `L0341`, since a folded constant has no form for either:
+
+```loke
+Op :: proc(value: int) -> int;
+add :: proc(value: int) -> int { return value + 1; }
+operation: Op = add;
+C :: 4;
+AT :: &C;
+```
+
+Assigning the global when the program starts works for both.
+
+### Compile-time evaluation runs no `make`
+
+design.md "Compile-time procedure evaluation" allows temporary containers but no
+runtime allocator, and does not say which `make` with the default allocator is.
+`xs := make([dynamic]int, 3);` is `L0341` on an evaluated path, and
+`xs := [dynamic]int{}; xs.resize(3);` works there.
+
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union

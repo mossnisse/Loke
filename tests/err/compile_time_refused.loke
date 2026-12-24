@@ -1,0 +1,57 @@
+package main;
+
+import "core:unsafe";
+
+// design.md "Compile-time procedure evaluation": what the evaluator cannot answer
+// as a run would, it refuses, and a resource limit is a diagnostic.
+
+reinterpreted :: proc() -> u32 { x: f32 = 1.5; p := (^u32)(rawptr(&x)); return p^; }
+REINTERPRETED :: reinterpreted();
+
+// Whether two fields of no size share an address is the layout's to say.
+Empty :: struct {}
+Pair :: struct { a: Empty, b: Empty }
+same :: proc() -> bool { p := Pair{}; return &p.a == &p.b; }
+SAME :: same();
+
+// A comparison of a long text and a shift of many elements cost what they walk.
+long_text :: proc() -> int {
+	a := "x";
+	for (i := 0; i < 23; i += 1) { a = a + a; }
+	b := a + "";
+	n := 0;
+	for (i := 0; i < 100000; i += 1) { if (a == b) { n += 1; } }
+	return n;
+}
+LONG_TEXT :: long_text();
+shifted :: proc() -> int {
+	xs := [dynamic]int{};
+	xs.resize(100000);
+	for (i := 0; i < 100000; i += 1) { xs.remove(0); xs.append(i); }
+	return xs.len();
+}
+SHIFTED :: shifted();
+
+// Each copy of a shared slice is written out in the result.
+TABLE :: [10000]int{};
+repeated :: proc() -> [2000][]int {
+	r: [2000][]int = {};
+	for (i := 0; i < 2000; i += 1) { r[i] = TABLE[:]; }
+	return r;
+}
+REPEATED :: repeated();
+
+made :: proc() -> int { xs := make([dynamic]int, 3); return xs.len(); }
+MADE :: made();
+
+Op :: proc(value: int) -> int;
+add :: proc(value: int) -> int { return value + 1; }
+operation: Op = add;
+
+// design.md "Materialization": nothing writes a constant's storage.
+WRITABLE :: []mut int{1, 2, 3};
+Holder :: struct { view: []mut int, n: int }
+HOLDER :: Holder{[]mut int{1}, 2};
+EMPTY_HOLDER :: Holder{};
+
+main :: proc() {}

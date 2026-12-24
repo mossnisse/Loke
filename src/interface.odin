@@ -369,15 +369,10 @@ constant_interface_argument :: proc(
 		}
 		value, value_type = folded, expr_base(arg.value).type
 	}
-	converted, fits := convert_constant_argument(k.c, value, value_type, wanted)
-	if !fits {
+	converted, problem := convert_generic_value(k, value, value_type, wanted)
+	if problem != "" {
 		if report {
-			errorf(
-				k.c, arg.span, code,
-				"`%s` is not representable by the interface parameter's type `%s`",
-				generic_value_text(k.c, value),
-				type_name(k.c, wanted),
-			)
+			errorf(k.c, arg.span, code, "%s", problem)
 		}
 		return {}, false
 	}

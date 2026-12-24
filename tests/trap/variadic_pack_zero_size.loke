@@ -1,0 +1,21 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Variadic parameters": a managed element of no size still has a flag in
+// the pack, so a pack of too many panics instead of overflowing the stack.
+
+Token :: struct {}
+impl Token {
+	copy_token :: hook(copy) proc(self, allocator: Allocator) -> Result(Token, Allocator_Error) { return .ok(Token{}); }
+	retire :: hook(drop) proc(self: inout Token) {}
+}
+
+count :: proc(xs: ..Token) -> int { return xs.len(); }
+
+main :: proc() {
+	tokens: [dynamic]Token = {};
+	tokens.resize(2000000);
+	fmt.println(count(..tokens[:]), count(..tokens[:1000], Token{}));
+	fmt.println(count(..tokens[:], Token{}));
+}

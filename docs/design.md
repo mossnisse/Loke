@@ -5573,8 +5573,8 @@ Because the storage is static, a borrow of a materialized constant outlives
 every scope, exactly like [a slice over a string literal](#slices). It may be
 returned, stored in a global, or sent to another thread.
 
-A constant cannot contain a managed owner, a pointer to non-static storage, or
-another value that needs lifecycle operations.
+A constant cannot contain a managed owner, a pointer to non-static storage, a
+`[]mut T` that has elements, or another value that needs lifecycle operations.
 
 ### Compile-time phases
 
@@ -5684,7 +5684,8 @@ parses and type-checks unless discarded by `when`. A reached panic or failed
 `assert` is a compilation error. Resource limits must also produce a diagnostic
 rather than silently moving evaluation to runtime. A memory limit bounds the
 storage evaluation holds at one time, not all it uses: storage released along
-the way is reused rather than counted again. An implementation may still count
+the way is reused rather than counted again. The result counts as it is written
+out, where a slice that several parts share is repeated. An implementation may still count
 a value the evaluation can no longer reach until evaluation ends.
 
 Compile-time evaluation is deterministic and hermetic. It receives target and
@@ -7238,7 +7239,9 @@ all :: proc(nums: ..int) -> []int { return nums; } // error: the pack lives only
 A pack lives on the stack, except a large `..^T` one (below). A lone spread
 passes its own slice and copies nothing, so `sum(..odds)` has no limit. A spread
 among other operands is copied into a pack sized when the call runs, and one
-whose elements would take more than 256 KiB panics instead of being built.
+whose elements would take more than 256 KiB panics instead of being built, where
+an element of no size counts as one byte if its type has a `hook(copy)` or a
+`hook(drop)`.
 
 A `..dyn I` parameter, whose element is a read-only
 [`dyn` view](#borrowed-dynamic-interface-values) other than a `dyn proc`, also
@@ -7573,7 +7576,10 @@ An instantiation is identified by its declaration and ordered generic
 arguments; an application of a [parametric alias](#parametric-aliases) is not
 an instantiation, and has its expansion's identity. A type argument uses type
 identity. A value argument uses its
-declared parameter type and the constant after conversion to that type.
+declared parameter type and the constant after conversion to that type. A
+constant of a built-in type converts by its value, so an `int` may supply an
+`i64` parameter that can hold it; a value of an enum or a `distinct` type
+supplies only a parameter that a variable of that type could be assigned to.
 
 A floating argument uses its exact IEEE-754 encoding at the converted width.
 `0.0` and `-0.0` therefore identify different specializations; two NaNs with
@@ -7800,6 +7806,10 @@ halve :: proc(value: int) -> f64 { return f64(value) / 2; }
 half := apply(7, halve);   // U is f64
 ```
 
+A pack is written in the shape by its element, so `proc(xs: ..$T) -> int` binds
+`T` to `int` from a `proc(xs: ..int) -> int`. A shape in a call's own pack, as in
+`..(some: $T | none:)`, binds each name from the first element that has it.
+
 An [anonymous record](#anonymous-records) or [anonymous
 union](#anonymous-unions) is a shape as well, matched by label:
 
@@ -7896,7 +7906,8 @@ a composite literal parenthesizes it, as in `where (Limits{0, N}).valid()`.
 A bound may reference generic type and value parameters in scope from the
 declaration or an enclosing generic `impl`, plus constants, types, interface
 applications, compile-time built-ins, and ordinary procedures that can be
-evaluated at compile time. It may not depend on a runtime parameter, local
+evaluated at compile time. An unknown name in a bound is an error wherever the
+bound is evaluated, and never a bound that fails. It may not depend on a runtime parameter, local
 variable, mutable global, or call that requires runtime execution. A declaration
 with no generic parameters in scope therefore cannot have a `where` clause, and
 neither can a procedure literal, which is a value and never generic itself; a
@@ -9536,8 +9547,11 @@ a `where` clause written in private terms. The warning applies to:
   requirement binds and gives; and a constant's written type. A constant with
   no written type is read by the type of its value: `DEFAULT :: Fill{}` names
   `Fill`, and so does a value whose type holds `Fill` where writing that type
-  would name it: as an element, a key, a generic argument, or a member of an
-  [anonymous record](#anonymous-records) or [union](#anonymous-unions). In a
+  would name it: as an element, a key, a generic argument, a [procedure
+  type](#procedure-type)'s parameter or result, a `dyn` view's interface, or a
+  member of an [anonymous record](#anonymous-records) or
+  [union](#anonymous-unions). So too a parameter with no written type is read by
+  the type its default gives it. In a
   [generic `impl`](#generic-types), a value that names none of the block's `$`
   names has the same type in every instance and is read at the
   declaration, whether or not an instance exists; one that names a `$` name

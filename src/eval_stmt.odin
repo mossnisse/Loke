@@ -305,25 +305,6 @@ eval_write_targets :: proc(ev: ^Evaluator, s: ^Stmt_Assign, values: []Eval_Value
 	return .Normal
 }
 
-// design.md "Evaluation order": an inline element keeps its place when its
-// array or struct is written whole, so a later destination prepared inside it
-// still names the storage it writes.
-@(private = "file")
-store_in_place :: proc(c: ^Compiler, slot: ^Eval_Value, value: Eval_Value) {
-	elements := slot.elements
-	#partial switch underlying_kind(c, slot.type) {
-	case .Array, .Simd, .Struct:
-		if len(elements) == len(value.elements) {
-			for element, index in value.elements {
-				store_in_place(c, &elements[index], element)
-			}
-			slot^ = value
-			slot.elements = elements
-			return
-		}
-	}
-	slot^ = value
-}
 
 // A prepared assignment destination. `m[key] = elem` keeps its map and key and
 // inserts in the write phase, as at run time, so the insertion cannot move an
@@ -386,7 +367,7 @@ eval_compound_assign :: proc(ev: ^Evaluator, s: ^Stmt_Assign) -> Eval_Flow {
 		result, ok = eval_scalar_binary(ev, compound_operator(s.op), s.op_span, slot^, operand, slot.type, slot.type)
 	}
 	if !ok { return .Fail }
-	slot^ = result
+	store_in_place(ev.k.c, slot, result)
 	return .Normal
 }
 

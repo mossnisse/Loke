@@ -399,7 +399,6 @@ for_each_package_decl :: proc(k: ^Checker, pkg: ^Package, visit: proc(k: ^Checke
 	}
 }
 
-@(private = "file")
 enter_package_file :: proc(k: ^Checker, pkg: ^Package, file: ^File) {
 	k.file, k.file_node, k.scope = file.file, file, pkg.scope
 }
@@ -1917,6 +1916,13 @@ check_decl_value :: proc(k: ^Checker, d: ^Decl, value: Expr, declared: Type_Id, 
 	folded, evaluated := Const_Value{}, false
 	if d.kind == .Const {
 		folded, evaluated = require_const(k, value, "a constant initialiser", "L0311")
+		if view := constant_mutable_view(k.c, folded); view != INVALID_TYPE {
+			errorf(
+				k.c, expr_span(value), "L0705",
+				"a constant's storage is read-only, so its value cannot hold the `%s` that would write it; use a read-only slice, or a variable",
+				type_name(k.c, view),
+			)
+		}
 	}
 	if symbol := symbol_of(k.c, symbol_id); symbol != nil {
 		symbol.type = final
@@ -1928,6 +1934,24 @@ check_decl_value :: proc(k: ^Checker, d: ^Decl, value: Expr, declared: Type_Id, 
 			}
 		}
 	}
+}
+
+// The type of a `[]mut T` over elements that `value` holds, if any. An empty one
+// writes nothing, as in a record's zero.
+@(private = "file")
+constant_mutable_view :: proc(c: ^Compiler, value: Const_Value) -> Type_Id {
+	if value.kind != .Aggregate || value.aggregate == nil || len(value.aggregate.elements) == 0 {
+		return INVALID_TYPE
+	}
+	if info := underlying_info(c, value.aggregate.type); info != nil && info.kind == .Slice && info.mutable {
+		return value.aggregate.type
+	}
+	for element in value.aggregate.elements {
+		if view := constant_mutable_view(c, element); view != INVALID_TYPE {
+			return view
+		}
+	}
+	return INVALID_TYPE
 }
 
 // The destructure of a checked record `value`: its fields, which of them are

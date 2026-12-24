@@ -1,0 +1,27 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Types with no zero value": a `^T` is never null, to an element of no
+// size included, so an `Option` of one keeps its variant.
+
+Empty :: struct {}
+
+held :: proc(p: Option(^Empty)) -> bool {
+	switch (p) { case .some: return true; case .none: return false; }
+}
+
+main :: proc() {
+	made := make([dynamic]Empty, 3);
+	literal := [dynamic]Empty{{}, {}};
+	grown: [dynamic]Empty = {};
+	grown.append(Empty{});
+	copied := made.clone();
+	fmt.println(held(.some(&made[0])), held(.some(&made[2])), held(.some(&literal[1])), held(.some(&grown[0])), held(.some(&copied[0])));
+	made.resize(1);
+	made.shrink(0);
+	grown.append(Empty{}, Empty{});
+	fmt.println(held(.some(&made[0])), made.len(), grown.len());
+	views := made[:];
+	fmt.println(held(.some(&views[0])));
+}

@@ -120,6 +120,7 @@ map_entry_place :: proc(ev: ^Evaluator, m: ^Eval_Value, key: Eval_Value) -> (out
 @(private = "file")
 eval_splice :: proc(ev: ^Evaluator, self: ^Eval_Value, at, removed: int, inserted: ..Eval_Value) -> bool {
 	count := len(self.elements) - removed + len(inserted)
+	eval_bulk_step(ev, ev.origin, len(self.elements) - at, EVAL_ELEMENTS_PER_STEP) or_return
 	room := max(self.capacity, len(self.elements))
 	block := raw_data(self.elements)[:room]
 	if count > room {
@@ -195,7 +196,9 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 				return {}, eval_fail(ev, v.span, "L0361", "index %d is out of range", at)
 			}
 		}
-		self.elements[left], self.elements[right] = self.elements[right], self.elements[left]
+		held := take_value(ev, self.elements[left]) or_return
+		store_in_place(ev.k.c, &self.elements[left], self.elements[right])
+		store_in_place(ev.k.c, &self.elements[right], held)
 		return eval_void(), true
 
 	case .Chunks_Mut:
@@ -341,9 +344,9 @@ eval_count_argument :: proc(ev: ^Evaluator, v: ^Expr_Call, index: int) -> (out: 
 	return int(number), true
 }
 
-// What `append` adds, in written order; a spread adds a copy of each element it
-// views (design.md "Variadic parameters").
-@(private = "file")
+// What `append` adds, or a call packs, in written order; a spread adds a copy of
+// each element it views (design.md "Variadic parameters").
+@(private)
 eval_appended :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: []Eval_Value, success: bool) {
 	added := make([dynamic]Eval_Value, 0, len(v.variadic_pack), ev.alloc)
 	if v.variadic_forwards {
