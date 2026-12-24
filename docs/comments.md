@@ -6646,6 +6646,14 @@ copy. The linking is flow-sensitive in the callee as well as in the caller: a
 body reading `links[0].to` before its own call to `duplicate` holds a carrier
 nothing has copied yet.
 
+What moves is not always of the type it came from: `s^.p = &s^.xs[0]` leaves in a pointer what a
+slice held. A summary of the types stored alone gave `s.p` what other pointers held and nothing of
+`s.xs`, so a pointer into ended storage was accepted. Letting every carrier be a source is sound and
+rejects a `swap` of two pointers beside a slice that has ended, so the summary pairs the types. The
+type a value came from is taken from the carriers that held its loan when the call began, or, past
+the depth loans tell apart, from the value being a plain copy of one loaded. The
+pair also says which side a link goes from, so the pointer may be used first and the slice after.
+
 A chain is the case that keeps a copy from being any store of a held carrier:
 `list^.head = list^.head^.next` reads a carrier below the place it lands, and
 what it replaces is the only path to that carrier, so the body is `Rearrange`
@@ -6945,11 +6953,17 @@ container free and still lets a copy's source reach the value.
 
 Narrowing a store to the place its pointer points at had a hole of its own, found while
 looking at this: the walk asks what the definitions it has met say, and one that comes over a
-loop's back edge is not among them. Only a store depended on that alone: a read, a write, or a
-borrow through such a pointer already conflicts by the place loan bits the solve carries around
-the loop. So the store now asks those bits too (`publish_place_settled`), rather than the walk
-meeting every definition first. A definition holding no such bit, as a pointer a call returns,
-is a whole reborrow of what it came from, which any use of that between conflicts with.
+loop's back edge is not among them. Nor does it know where a pointer read back out of a record
+points. An access through such a pointer conflicts all the same, by the place loan bits its value
+carries, but where a store lands and what a load reads depended on the walk alone, so a borrow
+stored through `hp^.q` was lost. Both now add the places those bits name
+(`gather_carried_places`), rather than the walk meeting every definition first. A definition over
+the back edge may also be a direct borrow, as `c = &mut other.a` after `c := &mut r^.b`, which
+carries no bit, and neither does what a call returns: a slot whose places were read in a loop
+before a definition there added one is marked, and may point at each of its places. Judging by the
+loans instead, one that no place loan was taken through being direct, rejected every call result
+that points inside its argument. A value read through a place carries that place's bit too, though it points elsewhere, so
+a place counts only where the storage has a slot the walk's own places miss.
 
 ### A read-only carrier does not stop a call writing what it reaches
 

@@ -192,6 +192,9 @@ store_may_hold :: proc(c: ^Compiler, stored, type: Type_Id) -> bool {
 // The one place a load reads below what its carriers point at; false for several.
 @(private = "file")
 load_place :: proc(event: Prov_Event) -> (path: []Proj_Step, one: bool) {
+	if event.several_places {
+		return nil, false
+	}
 	switch len(event.load_places) {
 	case 0: return event.path, true
 	case 1: return event.load_places[0], true
@@ -275,8 +278,7 @@ note_store_place :: proc(state: ^Prov_Solve, event: Prov_Event, site: Prov_Event
 	if !positions.known[positions.known[place.at].root].fixed {
 		place.at = NOWHERE
 	}
-	// What the walk took the carriers to point at may leave out a place (`publish_place_settled`).
-	if !place.deep && len(event.place_path) == 0 {
+	if !place.deep && !event.several_places {
 		place.path = event.path
 	}
 	store := &positions.stores[index]

@@ -65,14 +65,21 @@ prov_note_proc_value :: proc(graph: ^Flow_Graph, e: Expr) {
 
 // The callee a call's global writes come from.
 @(private)
-call_effect :: proc(c: ^Compiler, v: ^Expr_Call) -> (Effect_Call, bool) {
+call_effect :: proc(c: ^Compiler, v: ^Expr_Call) -> (target: Effect_Call, ok: bool) {
 	// A task's `run` makes the spawned call from its frame, which holds what
 	// the parent evaluated (design.md "Spawn statements").
 	if task, spawned := c.spawn_calls[v]; spawned && task.call != nil {
-		target, ok := call_effect(c, task.call)
+		target, ok = call_effect(c, task.call)
 		target.values_from = task.parent
-		return target, ok
+		return
 	}
+	target, ok = effect_callee(c, v)
+	target.call = site_call(v)
+	return
+}
+
+@(private = "file")
+effect_callee :: proc(c: ^Compiler, v: ^Expr_Call) -> (Effect_Call, bool) {
 	#partial switch op in v.operation {
 	case Call_Dyn_Slot:
 		sel, is_selector := v.callee.(^Expr_Selector)
@@ -190,10 +197,27 @@ prov_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	if !c.global_writes_ready {
 		note_thread_spawn(graph, v)
 		if target.callee != INVALID_SYMBOL && target.values_from == INVALID_SYMBOL {
+			note_default_reads(graph, target.callee, v)
 			target.args = effect_args(c, v, graph.alloc)
 		}
 	}
 	prov_effect_call(graph, target, v.span, regions_of = prov_tracks_allocator_use(graph) ? v : nil)
+}
+
+// A default the call passes reads the callee's own parameters, which hold what
+// the call binds to them.
+@(private = "file")
+note_default_reads :: proc(graph: ^Flow_Graph, callee: Symbol_Id, v: ^Expr_Call) {
+	sym := symbol_of(graph.k.c, callee)
+	last := -1
+	for argument, index in v.bound {
+		if is_default_argument(sym, index, argument) {
+			last = index
+		}
+	}
+	for index in 0 ..< min(last, len(sym.param_symbols)) {
+		prov_note_proc_store(graph, sym.param_symbols[index], v.bound[index], declares = true)
+	}
 }
 
 // Each argument that is a named procedure or a variable's value, with the
@@ -323,21 +347,20 @@ prov_note_assigned_procs :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 	}
 }
 
-// What a variable may hold: a parameter what its caller passed, and either
-// every value stored into it. One no declaration of this body made, as a loop's
-// binding, may hold anything.
+// What a variable may hold: the body's own parameter what its caller passed, and
+// any variable every value stored into it. One neither declared nor bound here, as
+// a loop's binding, may hold anything.
 @(private)
-effect_variable_values :: proc(c: ^Compiler, stores: []Effect_Store, variable: Symbol_Id) -> []Effect_Arg {
+effect_variable_values :: proc(graph: ^Flow_Graph, variable: Symbol_Id) -> []Effect_Arg {
 	out := make([dynamic]Effect_Arg, 0, 2, context.temp_allocator)
 	visited := make(map[Symbol_Id]bool, 4, context.temp_allocator)
-	collect_variable_values(c, stores, variable, &out, &visited)
+	collect_variable_values(graph, variable, &out, &visited)
 	return out[:]
 }
 
 @(private = "file")
 collect_variable_values :: proc(
-	c: ^Compiler,
-	stores: []Effect_Store,
+	graph: ^Flow_Graph,
 	variable: Symbol_Id,
 	out: ^[dynamic]Effect_Arg,
 	visited: ^map[Symbol_Id]bool,
@@ -347,18 +370,18 @@ collect_variable_values :: proc(
 	}
 	visited^[variable] = true
 	declared := false
-	if sym := symbol_of(c, variable); sym != nil && sym.kind == .Parameter {
-		append_unique(out, Effect_Arg{kind = .Parameter, parameter = int(sym.index)})
+	if c := graph.k.c; body_declares_parameter(c, graph.literal.symbol, variable) {
+		append_unique(out, Effect_Arg{kind = .Parameter, parameter = int(symbol_of(c, variable).index)})
 		declared = true
 	}
-	for store in stores {
+	for store in graph.effect_stores {
 		if store.variable != variable {
 			continue
 		}
 		declared ||= store.declares
 		#partial switch store.value.kind {
 		case .Variable:
-			collect_variable_values(c, stores, store.value.symbol, out, visited)
+			collect_variable_values(graph, store.value.symbol, out, visited)
 		case .Nil:
 		case:
 			append_unique(out, store.value)
@@ -371,14 +394,14 @@ collect_variable_values :: proc(
 
 // A call's arguments with each variable replaced by what it may hold.
 @(private)
-effect_resolved_args :: proc(c: ^Compiler, stores: []Effect_Store, args: []Effect_Arg) -> []Effect_Arg {
+effect_resolved_args :: proc(graph: ^Flow_Graph, args: []Effect_Arg) -> []Effect_Arg {
 	out := make([dynamic]Effect_Arg, 0, len(args), context.temp_allocator)
 	for arg in args {
 		if arg.kind != .Variable {
 			append_unique(&out, arg)
 			continue
 		}
-		for value in effect_variable_values(c, stores, arg.symbol) {
+		for value in effect_variable_values(graph, arg.symbol) {
 			bound := value
 			bound.binding = arg.binding
 			append_unique(&out, bound)
@@ -387,43 +410,108 @@ effect_resolved_args :: proc(c: ^Compiler, stores: []Effect_Store, args: []Effec
 	return out[:]
 }
 
+// A call of a member the compiler supplies, by its first argument's type: the
+// regions of that argument and of a key's element (`.Drops_Given`), where
+// `prov_drop_region` finds them.
+@(private = "file")
+Supplied_Call :: struct {
+	sym:           ^Symbol,
+	subject:       Type_Id,
+	span:          Span,
+	forwards:      bool, // a lone spread lent to the pack
+	region, given: Maybe(Prov_Use_Region),
+}
+
+@(private = "file")
+prov_implicit_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
+	sym := symbol_of(graph.k.c, v.resolution.chosen_overload)
+	if sym != nil && len(v.bound) > 0 && v.bound[0] != nil {
+		prov_supplied_call_effects(graph, {sym = sym, subject = expr_base(v.bound[0]).type, span = v.span, forwards = v.variadic_forwards})
+	}
+}
+
+// What the supplied member `id` runs and which regions it uses, as a graph
+// holding only that. Its parameters' regions are its own.
+@(private)
+supplied_member_graph :: proc(k: ^Checker, id: Symbol_Id) -> ^Flow_Graph {
+	c := k.c
+	alloc := c.analysis_allocator
+	graph := new_bound(Flow_Graph, alloc)
+	graph.k, graph.alloc, graph.mode = k, alloc, .Prov_Summary
+	graph.prov = new_prov_state(alloc, new_prov_input(alloc))
+	// The regions are noted as the calls are, rather than in a second walk.
+	c.thread_facts_pending = true
+	defer c.thread_facts_pending = false
+
+	sym := symbol_of(c, id)
+	parameter :: proc(index: int) -> (set: Region_Set) {
+		region_add_param(&set, index)
+		return
+	}
+	if inner, forwards := forwarding_effect(c, sym); forwards {
+		prov_effect_call(graph, inner, sym.span)
+	} else if len(sym.params) > 0 {
+		call := Supplied_Call{sym = sym, subject = sym.params[0], span = sym.span, forwards = true, region = parameter(0), given = parameter(2)}
+		prov_supplied_call_effects(graph, call)
+		prov_supplied_drop_effects(graph, call)
+	}
+	info := underlying_info(c, sym.proc_type)
+	allocators := Region_Set{}
+	for type, index in sym.params {
+		mode := param_mode_at(info, index)
+		if type_is_allocator(c, type) {
+			region_add_param(&allocators, index)
+			prov_note_allocator_use(graph, parameter(index), sym.span)
+		} else if supplied_changes_storage(sym) && type_owns_allocation(c, type) && (mode == .Inout || mode == .Move) {
+			prov_note_allocator_use(graph, parameter(index), sym.span, owned = true)
+		}
+	}
+	if type_owns_allocation(c, sym.result) {
+		prov_note_allocator_use(graph, allocators, sym.span, owned = true)
+	}
+	return graph
+}
+
+// Whether a supplied member changes storage, as only a growing or shrinking
+// container operation does.
+@(private)
+supplied_changes_storage :: proc(member: ^Symbol) -> bool {
+	return member.synth == .Container_Op && .Allocates in CONTAINER_OP_EFFECTS[member.container_op]
+}
+
 // A member the compiler supplies that calls a type's own `hash`, `==`, or `<`: a
 // generated `hash`, a map operation on its keys, or a sort of its elements.
 @(private = "file")
-prov_implicit_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
+prov_supplied_call_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
 	c := graph.k.c
-	sym := symbol_of(c, v.resolution.chosen_overload)
-	if sym == nil || len(v.bound) == 0 || v.bound[0] == nil {
-		return
-	}
-	subject := expr_base(v.bound[0]).type
+	sym, subject, span := call.sym, call.subject, call.span
 	#partial switch sym.synth {
 	case .Clone, .Try_Clone:
-		prov_copy_effects(graph, subject, v.span)
+		prov_copy_effects(graph, subject, span)
 	case .Adapter_View:
 		// A view holding its source by value keeps a copy of it.
-		if type_of(c, sym.result).adapter_by_value { prov_copy_effects(graph, subject, v.span) }
+		if type_of(c, sym.result).adapter_by_value { prov_copy_effects(graph, subject, span) }
 	case .Adapter_Iter, .Iterator_Copy, .Indexed_Next, .Copied_Next, .Array_Next:
-		prov_iteration_member_effects(graph, sym, v.span)
+		prov_iteration_member_effects(graph, sym, span)
 	case .Standard_Hash:
-		prov_hash_effects(graph, subject, v.span)
+		prov_hash_effects(graph, subject, span)
 	case .Container_Op:
 		effects := CONTAINER_OP_EFFECTS[sym.container_op]
 		if .Hashes_Key in effects {
-			prov_key_effects(graph, subject, v.span)
+			prov_key_effects(graph, subject, span)
 		}
 		// An `append` keeps a copy of what a lone spread lends it, and a lookup
 		// hands back a copy of what it finds.
-		if sym.container_op == .Map_Lookup_Value || sym.container_op == .Append && v.variadic_forwards {
-			prov_copy_effects(graph, container_element(c, subject), v.span)
+		if sym.container_op == .Map_Lookup_Value || sym.container_op == .Append && call.forwards {
+			prov_copy_effects(graph, container_element(c, subject), span)
 		}
 		if .Stores_Key in effects {
-			prov_copy_effects(graph, container_key(c, subject), v.span)
+			prov_copy_effects(graph, container_key(c, subject), span)
 		}
 		// A sort is a call of `core:slice`'s, which compares with the element's `<`.
 		if .Compares_Elements in effects {
 			if sorter := sort_instance(c, sequence_element(c, subject), sym.container_op); sorter != INVALID_SYMBOL {
-				prov_effect_call(graph, Effect_Call{callee = sorter}, v.span)
+				prov_effect_call(graph, Effect_Call{callee = sorter}, span)
 			}
 		}
 	}
@@ -650,30 +738,40 @@ prov_discarded_drop_effects :: proc(graph: ^Flow_Graph, expr: Expr) {
 	}
 }
 
-// `clear` and a `resize` that may shrink drop what they discard. A map's `try_insert`
-// drops the element a present key replaces, its `find_or_insert` the one a present
-// key does not take, which is in its own region, and its `remove` the stored key;
-// `pop` and `remove` hand the element back.
 prov_container_drop_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	c := graph.k.c
 	sym := symbol_of(c, v.resolution.chosen_overload)
 	if graph.mode == .Lifecycle || sym == nil || sym.synth != .Container_Op || len(v.bound) == 0 {
 		return
 	}
-	subject := expr_base(v.bound[0]).type
-	region := prov_drop_region(graph, v.bound[0])
-	effects := CONTAINER_OP_EFFECTS[sym.container_op]
+	prov_supplied_drop_effects(graph, {
+		sym = sym, subject = expr_base(v.bound[0]).type, span = v.span, region = prov_drop_region(graph, v.bound[0]),
+		given = prov_drop_region(graph, v.bound[2] if .Drops_Given in CONTAINER_OP_EFFECTS[sym.container_op] else nil),
+	})
+}
+
+// `clear` and a `resize` that may shrink drop what they discard. A map's `try_insert`
+// drops the element a present key replaces, its `find_or_insert` the one a present
+// key does not take, which is in its own region, and its `remove` the stored key;
+// `pop` and `remove` hand the element back.
+@(private = "file")
+prov_supplied_drop_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
+	if call.sym.synth != .Container_Op {
+		return
+	}
+	c := graph.k.c
+	effects := CONTAINER_OP_EFFECTS[call.sym.container_op]
 	if .Drops_Contents in effects {
-		prov_drop_effects(graph, subject, v.span, region = region)
+		prov_drop_effects(graph, call.subject, call.span, region = call.region)
 	}
 	if .Drops_Element in effects {
-		prov_drop_effects(graph, container_element(c, subject), v.span, region = region)
+		prov_drop_effects(graph, container_element(c, call.subject), call.span, region = call.region)
 	}
 	if .Drops_Given in effects {
-		prov_drop_effects(graph, container_element(c, subject), v.span, region = prov_drop_region(graph, v.bound[2]))
+		prov_drop_effects(graph, container_element(c, call.subject), call.span, region = call.given)
 	}
 	if .Drops_Key in effects {
-		prov_drop_effects(graph, container_key(c, subject), v.span, region = region)
+		prov_drop_effects(graph, container_key(c, call.subject), call.span, region = call.region)
 	}
 }
 

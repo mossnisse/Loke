@@ -1,0 +1,12 @@
+// design.md "Anonymous records": padding is no field to name, and a record that has some is
+// not the unlabelled one of its other fields.
+package main;
+
+P :: (_: u32, a: int, b: int);
+
+main :: proc() {
+	p: P = {1, 2};
+	q: (u32, int, int) = p;
+	r := p._;
+	s: P = {_ = 1, a = 2, b = 3};
+}

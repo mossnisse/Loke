@@ -1,0 +1,142 @@
+// design.md "Places and overlap", "Values that contain borrows": a load or a store through
+// a pointer reaches every place the pointer may name there: one given over a loop's back
+// edge, one of a field beside one of a whole variable, and one read back out of a record.
+package main;
+
+import "core:fmt";
+
+X :: struct { v, w: ^int }
+R :: struct { a, b: X }
+H :: struct { q: ^mut X }
+
+store_in_loop :: proc() {
+	one := 1;
+	pair := R{X{&one, &one}, X{&one, &one}};
+	other := R{X{&one, &one}, X{&one, &one}};
+	{
+		data := [dynamic]int{5, 6};
+		r := &mut pair;
+		c := &mut r^.b;
+		for (i := 0; i < 2; i += 1) { c^.v = &data[0]; c = &mut other.a; }
+		pair.b.v = &one;
+	}
+	fmt.println(other.a.v^);
+}
+
+load_in_loop :: proc() {
+	one := 1;
+	n := [dynamic]int{5, 6};
+	pair := R{X{&one, &one}, X{&one, &one}};
+	r := &mut pair;
+	r^.a.v = &n[0];
+	p := &r^.b;
+	for (i := 0; i < 2; i += 1) {
+		q := p^.v;
+		if (i == 1) { drop(n); fmt.println(q^); break; }
+		p = &r^.a;
+	}
+}
+
+load_of_either :: proc(c: bool) {
+	one := 1;
+	n := [dynamic]int{5, 6};
+	pair := R{X{&one, &one}, X{&one, &one}};
+	x := X{&one, &one};
+	r := &mut pair;
+	r^.b.v = &n[0];
+	p := &x;
+	if (c) { p = &r^.b; }
+	q := p^.v;
+	drop(n);
+	fmt.println(q^);
+}
+
+store_in_either :: proc(c: bool) {
+	one := 1;
+	pair := R{X{&one, &one}, X{&one, &one}};
+	x := X{&one, &one};
+	{
+		n := [dynamic]int{5, 6};
+		r := &mut pair;
+		p := &mut x;
+		if (c) { p = &mut r^.b; }
+		p^.v = &n[0];
+		x.v = &one;
+	}
+	fmt.println(pair.b.v^);
+}
+
+store_through_stored :: proc() {
+	one := 1;
+	pair := R{X{&one, &one}, X{&one, &one}};
+	{
+		n := [dynamic]int{5, 6};
+		r := &mut pair;
+		h := H{&mut r^.b};
+		hp := &h;
+		hp^.q^.v = &n[0];
+	}
+	// Nothing landed in the field beside it.
+	fmt.println(pair.b.w^);
+	fmt.println(pair.b.v^);
+}
+
+load_through_stored :: proc() {
+	one := 1;
+	n := [dynamic]int{5, 6};
+	pair := R{X{&one, &one}, X{&one, &one}};
+	r := &mut pair;
+	r^.b.v = &n[0];
+	h := H{&mut r^.b};
+	hp := &h;
+	w := hp^.q^.w;
+	v := hp^.q^.v;
+	drop(n);
+	fmt.println(w^);
+	fmt.println(v^);
+}
+
+part_of :: proc(r: ^mut R) -> ^mut X { return &mut r^.b; }
+
+store_through_result_in_loop :: proc() {
+	one := 1;
+	x := X{&one, &one};
+	pair := R{X{&one, &one}, X{&one, &one}};
+	{
+		n := [dynamic]int{5};
+		c := &mut x;
+		for (i := 0; i < 2; i += 1) { d := c; d^.v = &n[0]; c = part_of(&mut pair); }
+		x.v = &one;
+	}
+	fmt.println(pair.b.v^);
+}
+
+// Only `b.w` and `a.v` are read, so `n` is free to go.
+apart :: proc() {
+	one := 1;
+	pair := R{X{&one, &one}, X{&one, &one}};
+	n := [dynamic]int{5};
+	r := &mut pair;
+	r^.b.v = &n[0];
+	sum := 0;
+	for (i := 0; i < 2; i += 1) {
+		p := &r^.a;
+		sum += p^.v^;
+		p = &r^.b;
+		sum += p^.w^;
+	}
+	q := (&r^.a)^.v;
+	drop(n);
+	fmt.println(q^, sum);
+}
+
+main :: proc() {
+	store_through_result_in_loop();
+	apart();
+	store_in_loop();
+	load_in_loop();
+	load_of_either(true);
+	store_in_either(true);
+	store_through_stored();
+	load_through_stored();
+}

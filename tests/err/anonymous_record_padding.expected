@@ -1,0 +1,9 @@
+L0310
+@9:23
+cannot initialise `(u32, int, int)` with `(_: u32, a: int, b: int)`
+L0363
+@10:7
+`(_: u32, a: int, b: int)` has no field or member `_`
+L0363
+@11:10
+`(_: u32, a: int, b: int)` has no field `_`

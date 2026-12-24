@@ -199,6 +199,18 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Bo
 		body_global_reach(k, graph, &own.reach)
 		free_all(c.analysis_allocator)
 	}
+	for member, position in program.supplied {
+		index := len(program.bodies) - len(program.supplied) + position
+		if wanted != nil && !wanted[index] {
+			continue
+		}
+		own := &facts[index]
+		own.use, own.calls = member.use, member.calls
+		own.parts = make([][]Call_Part, len(member.calls), context.temp_allocator)
+		for call, at in member.calls {
+			own.parts[at] = call_parts(c, program.bodies[index].symbol, call, open = false)
+		}
+	}
 	return facts, true
 }
 

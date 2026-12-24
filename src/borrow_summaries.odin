@@ -11,13 +11,19 @@ import "core:slice"
 // a writable parameter names out of what that argument held, as `links[0] =
 // links[1]` or `pair^.a = pair^.b` (`prov_call_carrier_moves`).
 Carrier_Move :: struct {
-	// The carrier types stored there, or `any` for every one.
-	types: []Type_Id,
+	// The carriers stored there, or `any` for every one.
+	types: []Moved_Carrier,
 	any:   bool,
 	// A mutable carrier stored there may also stay where it was read, unlike
 	// one read from below the place it lands, as `list^.head = list^.head^.next`
 	// (design.md "Weakening and reborrows").
 	copied: bool,
+}
+
+// A carrier of type `into` stored, and the type of the one that held what it holds:
+// `[]int` for the `^int` of `s^.p = &s^.xs[0]`, and INVALID_TYPE when it may be any.
+Moved_Carrier :: struct {
+	into, from: Type_Id,
 }
 
 @(private)
@@ -63,6 +69,9 @@ collect_body_summaries :: proc(
 ) -> bool {
 	graph := state.graph
 	moves := make([dynamic]Noted_Move, graph.alloc)
+	if moves_carriers {
+		state.copied_types = find_copied_types(graph)
+	}
 	changed := false
 	for block in graph.blocks {
 		if !solve_enter_block(state, block) {
@@ -130,8 +139,10 @@ settle_carrier_moves :: proc(state: ^Prov_Solve, declaration: Symbol_Id, moves: 
 // ends. A carrier read out of that storage holds a link from the slot it was read from
 // until the slot holds another (`end_links_of_value`), so a copy is left only where one
 // of the storage's slots holds a link from another, at an end of the body. A reordering's
-// link moves the carrier, leaving none behind. With no links solved, nothing says the
-// copy ended.
+// link moves the carrier, leaving none behind. A borrow through a carrier of the
+// storage, as `s^.p = &mut s^.xs[0]`, is held by its place loan instead, for as long as
+// that carrier still holds what it lent. With no links solved, nothing says the copy
+// ended.
 @(private = "file")
 copies_outlast_body :: proc(state: ^Prov_Solve, root: Root_Id) -> bool {
 	graph := state.graph
@@ -154,9 +165,18 @@ copies_outlast_body :: proc(state: ^Prov_Solve, root: Root_Id) -> bool {
 			bit_mark(copies, index)
 		}
 	}
+	lenders := place_loan_lenders(graph, storage)
 	for block in graph.blocks {
 		if len(block.succs) > 0 || block.unwind {
 			continue
+		}
+		reach_load(state, block.reach_exit)
+		for from, index in lenders {
+			for holds, slot in storage {
+				if holds && bit_get(reach_row(state, state.reach, slot), place_bit(state, index)) && lender_holds_too(state, from, slot) {
+					return true
+				}
+			}
 		}
 		block_table_put(block.links_exit, state.links_held)
 		for held, slot in state.links_held {
@@ -173,18 +193,66 @@ copies_outlast_body :: proc(state: ^Prov_Solve, root: Root_Id) -> bool {
 	return false
 }
 
+// Per place loan that is a mutable borrow, the slots of `storage` whose carriers it was
+// taken through, as the links from them to its own carriers say.
+@(private = "file")
+place_loan_lenders :: proc(graph: ^Flow_Graph, storage: []bool) -> [][]int {
+	out := make([][]int, len(graph.place_loans), graph.alloc)
+	for block in graph.blocks {
+		for event in block.prov {
+			if event.kind != .Def || event.place_loan == 0 {
+				continue
+			}
+			loan := graph.place_loans[event.place_loan - 1]
+			if !loan.borrows || !loan.mutable {
+				continue
+			}
+			lenders := make([dynamic]int, 0, 2, graph.alloc)
+			reached := slice.clone_to_dynamic(event.sources, graph.alloc)
+			for index := 0; index < len(reached); index += 1 {
+				if storage[reached[index]] {
+					append_unique(&lenders, reached[index])
+					continue
+				}
+				taken := prov_reborrows_deriving(graph, reached[index])
+				for reborrow in prov_next_reborrow(graph, &taken) {
+					append_unique(&reached, reborrow.source)
+				}
+			}
+			out[event.place_loan - 1] = lenders[:]
+		}
+	}
+	return out
+}
+
+// Whether a slot of `lenders` other than `slot` holds a loan `slot` does.
+@(private = "file")
+lender_holds_too :: proc(state: ^Prov_Solve, lenders: []int, slot: int) -> bool {
+	for lender in lenders {
+		if lender == slot {
+			continue
+		}
+		loans := set_bits(reach_row(state, state.reach, slot), state.loans)
+		for index in next_set_bit(&loans) {
+			if bit_get(reach_row(state, state.reach, lender), index) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // A store through carriers moves what it stores to every loan they hold.
 @(private = "file")
 note_published_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]Noted_Move) {
 	graph := state.graph
-	merge_sources(state, state.reach, event.sources)
 	types, any := carried_types(graph.k.c, event.carried, graph.alloc)
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
 		loan := graph.loans[index]
 		// Reordering copies nothing: no place is deep enough to count.
 		level := event.permutes ? -1 : loan.depth + 1
-		note_carrier_move(state, moves, loan.root, level, types, any)
+		note_carrier_move(state, moves, loan.root, level, event.sources, types, any)
 	}
 }
 
@@ -195,12 +263,11 @@ note_inout_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]
 	if len(event.sources) == 0 || !slot_stores_in_inout(graph, event.slot) {
 		return
 	}
-	merge_sources(state, state.reach, event.sources, except = event.slot)
 	types, any := carried_types(graph.k.c, slot_carrier_type(graph, event.slot), graph.alloc)
 	symbol := graph.prov_slots[event.slot].symbol
 	for root, at in graph.roots {
 		if root.kind == .Param && root.symbol == symbol {
-			note_carrier_move(state, moves, Root_Id(at), 0, types, any)
+			note_carrier_move(state, moves, Root_Id(at), 0, event.sources, types, any, except = event.slot)
 		}
 	}
 }
@@ -219,11 +286,11 @@ note_rearranged_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyn
 }
 
 // A store of `types` into parameter storage at `root`, at `level` loads below
-// the parameter, of what `state.merged` holds: a move when that holds what the
+// the parameter, of what each of `sources` holds: a move when that is what the
 // same parameter held, and a copy when it came from no deeper than it lands.
 @(private = "file")
 note_carrier_move :: proc(
-	state: ^Prov_Solve, moves: ^[dynamic]Noted_Move, root: Root_Id, level: int, types: []Type_Id, any: bool,
+	state: ^Prov_Solve, moves: ^[dynamic]Noted_Move, root: Root_Id, level: int, sources: []int, types: []Type_Id, any: bool, except := -1,
 ) {
 	graph := state.graph
 	c := graph.k.c
@@ -233,25 +300,138 @@ note_carrier_move :: proc(
 	}
 	type := symbol_of(c, descriptor.symbol).type
 	pointee := carrier_pointee_shape(c, type)
-	held, copied := false, false
-	for loan, index in graph.loans {
-		if loan.root != root || !loan.content || !bit_get(state.merged, index) {
+	for source in sources {
+		if source == except {
 			continue
 		}
-		held = true
-		// A mutable carrier stored as a read-only one is a reborrow all the same.
-		// One pointee path's loan says whether that path holds one; otherwise
-		// the path it is on is not known.
-		mutable := loan.mutable
-		if loan.pointee == 0 && len(pointee) > 0 {
-			mutable = false
-			for path in pointee { mutable ||= path.mutable }
+		row := reach_row(state, state.reach, source)
+		held := make([dynamic]Type_Id, 0, 2, context.temp_allocator)
+		copied := false
+		for loan, index in graph.loans {
+			if loan.root != root || !loan.content || !bit_get(row, index) {
+				continue
+			}
+			add_loan_holders(graph, Loan_Id(index), &held)
+			// A mutable carrier stored as a read-only one is a reborrow all the same.
+			// One pointee path's loan says whether that path holds one; otherwise
+			// the path it is on is not known.
+			mutable := loan.mutable
+			if loan.pointee == 0 && len(pointee) > 0 {
+				mutable = false
+				for path in pointee { mutable ||= path.mutable }
+			}
+			copied ||= mutable && loan.depth <= level
 		}
-		copied ||= mutable && loan.depth <= level
+		if len(held) > 0 {
+			append(moves, Noted_Move{root, Carrier_Move{moved_carriers(state, source, types, held[:]), any, copied}})
+		}
 	}
-	if held {
-		append(moves, Noted_Move{root, Carrier_Move{types, any, copied}})
+}
+
+// Adds the type of each carrier that held `loan` when the call began, or
+// INVALID_TYPE where they are not known. The last of a parameter's content loans
+// also stands for what is below it (`prov_caller_slots`), which is nothing where
+// what its carriers point at holds no carrier.
+@(private = "file")
+add_loan_holders :: proc(graph: ^Flow_Graph, loan: Loan_Id, held: ^[dynamic]Type_Id) {
+	c := graph.k.c
+	known, unknown, stands_below, holds_below := false, false, false, false
+	for entry in graph.entry_defs {
+		if entry.loan != loan {
+			continue
+		}
+		type := slot_carrier_type(graph, entry.slot)
+		if type != INVALID_TYPE {
+			known = true
+			append_unique(held, type)
+			#partial switch underlying_kind(c, type) {
+			case .Pointer, .Slice:
+				holds_below ||= type_carries_borrow(c, prov_pointee_type(c, type)).any
+			case .String_View, .CString_View:
+			case:
+				holds_below = true
+			}
+		} else if slice.contains(graph.caller_slots[loan][:], entry.slot) {
+			stands_below = true
+		} else {
+			unknown = true
+		}
 	}
+	if !known || unknown || stands_below && holds_below {
+		append_unique(held, INVALID_TYPE)
+	}
+}
+
+// Per slot, the type of the carrier its value is a copy of, as loaded, or INVALID_TYPE
+// where a definition made it another way, as by borrowing through that carrier.
+@(private = "file")
+find_copied_types :: proc(graph: ^Flow_Graph) -> []Type_Id {
+	copied := make([]Type_Id, len(graph.prov_slots), graph.alloc)
+	settled := make([]bool, len(graph.prov_slots), graph.alloc)
+	for entry in graph.entry_defs {
+		settled[entry.slot] = true
+	}
+	for entry, slot in graph.prov_slots {
+		if entry.loaded {
+			copied[slot] = slot_carrier_type(graph, slot)
+		}
+	}
+	// A copy takes its source's type until another definition disagrees.
+	for changed := true; changed; {
+		changed = false
+		for block in graph.blocks {
+			for event in block.prov {
+				if event.kind != .Def || settled[event.slot] || graph.prov_slots[event.slot].loaded {
+					continue
+				}
+				own := slot_carrier_type(graph, event.slot)
+				agree := event.loan == NO_LOAN && event.place_loan == 0
+				type := copied[event.slot]
+				for source in event.sources {
+					from := copied[source]
+					if from == INVALID_TYPE && !settled[source] && !graph.prov_slots[source].loaded {
+						continue // not known yet
+					}
+					agree &&= from != INVALID_TYPE && (type == INVALID_TYPE || from == type) && (own == INVALID_TYPE || own == from)
+					type = from
+				}
+				if !agree {
+					copied[event.slot], settled[event.slot], changed = INVALID_TYPE, true, true
+				} else if type != copied[event.slot] {
+					copied[event.slot], changed = type, true
+				}
+			}
+		}
+	}
+	return copied
+}
+
+// What a store of `types` out of the slot `source` moves, of what carriers of the
+// types `held` held. A slot of one carrier is stored as that one, and a copy of one
+// loaded came from a carrier of its own type (`find_copied_types`).
+@(private = "file")
+moved_carriers :: proc(state: ^Prov_Solve, source: int, types, held: []Type_Id) -> []Moved_Carrier {
+	graph := state.graph
+	c := graph.k.c
+	type := slot_carrier_type(graph, source)
+	fitting :: proc(c: ^Compiler, types: []Type_Id, type: Type_Id) -> []Type_Id {
+		out := make([dynamic]Type_Id, 0, len(types), context.temp_allocator)
+		for each in types {
+			if carrier_may_land_in(c, each, type) { append(&out, each) }
+		}
+		return out[:] if len(out) > 0 else types
+	}
+	from := held
+	if copied := state.copied_types[source]; copied != INVALID_TYPE {
+		from = slice.clone([]Type_Id{copied}, context.temp_allocator)
+	}
+	out := make([dynamic]Moved_Carrier, 0, len(types), graph.alloc)
+	for into in fitting(c, types, type) {
+		for each in from {
+			append(&out, Moved_Carrier{into, each})
+		}
+	}
+	return out[:]
 }
 
 // The carriers in a value of `type`, or `any` when they are not all known. An

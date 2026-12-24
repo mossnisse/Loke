@@ -1621,8 +1621,14 @@ anon_record_type :: proc(c: ^Compiler, fields: []Anon_Member) -> Type_Id {
 		}
 	}
 
+	// Padding has no position to convert to, so a record with any has no
+	// unlabelled counterpart.
+	padded := false
+	for field in fields {
+		padded ||= field.name == INVALID_IDENTIFIER
+	}
 	unlabelled := INVALID_TYPE
-	if len(fields) >= 2 && !name_is_positional(identifier_text(c, fields[0].name)) {
+	if len(fields) >= 2 && !padded && !name_is_positional(identifier_text(c, fields[0].name)) {
 		positional := make([]Anon_Member, len(fields), context.temp_allocator)
 		for field, index in fields {
 			positional[index] = {name = positional_field_name(c, index), type = field.type}
@@ -1656,7 +1662,7 @@ anon_record_display :: proc(c: ^Compiler, fields: []Anon_Member) -> string {
 		}
 		// A positional field is spelled by its type alone.
 		if text := identifier_text(c, field.name); !name_is_positional(text) {
-			strings.write_string(&b, text)
+			strings.write_string(&b, text != "" ? text : "_")
 			strings.write_string(&b, ": ")
 		}
 		strings.write_string(&b, type_name(c, field.type))

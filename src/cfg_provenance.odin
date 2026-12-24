@@ -873,6 +873,8 @@ Prov_Traversal :: struct {
 	path:  []Proj_Step,
 	into:  []int,
 	known: bool,
+	// Of `path`, what the slots `into` point at.
+	place: []Proj_Step,
 	// A user's iterator lends it: `root` and `path` are the source, and `into`
 	// the storage it may reach through carriers.
 	lent:  bool,
@@ -902,7 +904,7 @@ prov_note_traversal :: proc(
 		traversal.into = through
 		entry := graph.prov_slots[through[0]]
 		if paths := prov_offset_paths(graph, entry.offsets); !protocol && len(through) == 1 && !entry.offsets_merged && len(paths) == 1 {
-			traversal.path, traversal.known = prov_concat_path(graph, paths[0], element), true
+			traversal.path, traversal.place, traversal.known = prov_concat_path(graph, paths[0], element), paths[0], true
 		}
 		if protocol {
 			traversal.into = prov_join(graph, through, prov_load_writable(graph, through, expr_span(s.iterable)))
@@ -953,7 +955,7 @@ prov_publish_traversal :: proc(
 		replaces_read = replaces_read,
 	}
 	if traversal.known {
-		publish.path = prov_concat_path(graph, traversal.path, at)
+		publish.path, publish.place_path = prov_concat_path(graph, traversal.path, at), traversal.place
 	}
 	if type != INVALID_TYPE && type_is_carrier(graph.k.c, type) {
 		publish.linked = true

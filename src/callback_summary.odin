@@ -7,6 +7,7 @@
 package lokec
 
 import "core:mem"
+import "core:slice"
 
 // design.md "Borrows crossing between tasks": a body that calls a callback it
 // received may leave in its parameter `into` what that callback leaves in its
@@ -78,7 +79,6 @@ call_thread_local_left :: proc(
 			}
 		}
 	}
-	site := Call_Site{body = body, span = call.span}
 	for target in targets {
 		append(consulted, target)
 		sym := symbol_of(c, target)
@@ -97,7 +97,7 @@ call_thread_local_left :: proc(
 				continue
 			}
 			type := symbol_of(c, sym.param_symbols[write.callback]).type
-			for value in passed_values(c, site, call, passed) {
+			for value in passed_values(c, body, call, passed) {
 				value_left(c, value, type, write.argument, at, body, forward, consulted, &seen, &out)
 			}
 		}
@@ -153,10 +153,10 @@ call_summary_targets :: proc(c: ^Compiler, call: ^Expr_Call, body: Symbol_Id, fo
 // for a procedure variable, or a callable view the calling body received.
 @(private = "file")
 callee_values :: proc(c: ^Compiler, call: ^Expr_Call, body: Symbol_Id) -> ([]Effect_Arg, bool) {
-	if values, found := c.called_values[Call_Site{body = body, span = call.span}]; found {
+	if values, found := c.called_values[call_site(body, call)]; found {
 		return values, true
 	}
-	if callback := called_parameter(c, call); callback != INVALID_SYMBOL {
+	if callback := called_parameter(c, call, body); callback != INVALID_SYMBOL {
 		single := make([]Effect_Arg, 1, context.temp_allocator)
 		single[0] = Effect_Arg{kind = .Parameter, parameter = int(symbol_of(c, callback).index)}
 		return single, true
@@ -167,9 +167,9 @@ callee_values :: proc(c: ^Compiler, call: ^Expr_Call, body: Symbol_Id) -> ([]Eff
 // What the argument a call passes at `passed` may be: what the write effects
 // resolved for it, or else what the expression names.
 @(private = "file")
-passed_values :: proc(c: ^Compiler, site: Call_Site, call: ^Expr_Call, passed: int) -> []Effect_Arg {
+passed_values :: proc(c: ^Compiler, body: Symbol_Id, call: ^Expr_Call, passed: int) -> []Effect_Arg {
 	out := make([dynamic]Effect_Arg, 0, 2, context.temp_allocator)
-	for value in c.argument_values[site] {
+	for value in c.argument_values[call_site(body, call)] {
 		if value.binding == passed {
 			append(&out, value)
 		}
@@ -185,7 +185,7 @@ passed_values :: proc(c: ^Compiler, site: Call_Site, call: ^Expr_Call, passed: i
 	named := Effect_Arg{}
 	if sym := symbol_of(c, id); sym != nil && sym.kind == .Proc {
 		named = Effect_Arg{kind = .Procedure, symbol = id}
-	} else if sym != nil && sym.kind == .Parameter {
+	} else if sym != nil && body_declares_parameter(c, body, id) {
 		named = Effect_Arg{kind = .Parameter, parameter = int(sym.index)}
 	}
 	append(&out, named)
@@ -204,6 +204,14 @@ body_parameter :: proc(c: ^Compiler, body: Symbol_Id, index: int) -> Symbol_Id {
 		return INVALID_SYMBOL
 	}
 	return sym.param_symbols[index]
+}
+
+// Whether `id` is a parameter of `body` itself: a call that omits an argument
+// also names its callee's, which the default it passes reads.
+@(private)
+body_declares_parameter :: proc(c: ^Compiler, body, id: Symbol_Id) -> bool {
+	declared := symbol_of(c, body)
+	return declared != nil && slice.contains(declared.param_symbols, id)
 }
 
 // Whether `body` has a parameter that holds a callable: what `forward` tells
@@ -237,7 +245,6 @@ call_callback_reads :: proc(
 	}
 	out := make([dynamic]Thread_Local_Left, 0, 2, context.temp_allocator)
 	seen := make(map[[2]int]bool, context.temp_allocator)
-	site := Call_Site{body = body, span = call.span}
 	for member in contract_members(c, contract) {
 		append(consulted, member)
 		sym := symbol_of(c, member)
@@ -247,7 +254,7 @@ call_callback_reads :: proc(
 		shift := len(call.bound) - len(sym.param_symbols)
 		for read in c.callback_result_reads[member] {
 			type := symbol_of(c, sym.param_symbols[read.callback]).type
-			for value in passed_values(c, site, call, read.callback + shift) {
+			for value in passed_values(c, body, call, read.callback + shift) {
 				value_left(c, value, type, read.argument, 0, body, forward, consulted, &seen, &out)
 			}
 		}
@@ -258,13 +265,13 @@ call_callback_reads :: proc(
 // The parameter of the calling body a call goes through: `f(out)`, or
 // `f.call(out)` on a callable view.
 @(private = "file")
-called_parameter :: proc(c: ^Compiler, call: ^Expr_Call) -> Symbol_Id {
+called_parameter :: proc(c: ^Compiler, call: ^Expr_Call, body: Symbol_Id) -> Symbol_Id {
 	ident, is_ident := callable_view_operand(c, call.callee).(^Expr_Ident)
 	if !is_ident {
 		return INVALID_SYMBOL
 	}
 	sym := symbol_of(c, ident.symbol)
-	if sym == nil || sym.kind != .Parameter || callable_arity(c, sym.type) < 0 {
+	if sym == nil || !body_declares_parameter(c, body, ident.symbol) || callable_arity(c, sym.type) < 0 {
 		return INVALID_SYMBOL
 	}
 	return ident.symbol

@@ -33,8 +33,10 @@ Effect_Call :: struct {
 	// A task's call on its worker: its values are those the `spawn` in this
 	// procedure resolved, where none of its parameters are `run`'s.
 	values_from:   Symbol_Id,
-	// Where the call is, and while the thread summaries collect, the region of
-	// each argument by callee parameter, nil when no argument has one.
+	// The call, nil for one no expression spells, and where it is; and while the
+	// thread summaries collect, the region of each argument by callee parameter,
+	// nil when no argument has one.
+	call:          ^Expr_Call,
 	span:          Span,
 	regions:       []Region_Set,
 	// The call is a bare block's task, which runs on a thread of its own: its
@@ -44,10 +46,25 @@ Effect_Call :: struct {
 	elsewhere:     bool,
 }
 
-// A call in one body; a generic's instances share its spans.
+// A call in one body. A generic's instances share its spans, and so do an
+// unrolled `foreach`'s passes, whose calls are apart by node. Calls no
+// expression spells share a site where they share a span (`note_site_values`).
 Call_Site :: struct {
 	body: Symbol_Id,
 	span: Span,
+	call: ^Expr_Call,
+}
+
+// `call` as a `Call_Site` holds it: nil for a node the walk made for a user
+// operator (`prov_synthetic_call`), which does not outlast the body's graph.
+@(private)
+site_call :: proc(call: ^Expr_Call) -> ^Expr_Call {
+	return nil if call == nil || call.resolution.kind == .User_Operator else call
+}
+
+@(private)
+call_site :: proc(body: Symbol_Id, call: ^Expr_Call) -> Call_Site {
+	return {body = body, span = call.span, call = site_call(call)}
 }
 
 // What a procedure value may be.
@@ -100,8 +117,31 @@ Effect_Program :: struct {
 	// Per body, whether the thread summaries settle it (`thread_fact_bodies`);
 	// nil when no check reads them.
 	thread_bodies: []bool,
+	// The members the compiler supplies that a value may run, each a body from
+	// `len(bodies) - len(supplied)` on. They are apart from `index_of`, as a
+	// direct call of one records what it runs itself.
+	supplied:      []Supplied_Body,
+	supplied_of:   map[Symbol_Id]int,
 	// What every thread's exit runs (`thread_exit_hooks`), found with them.
 	exit_hooks:    []Thread_Exit_Hook,
+}
+
+// What a member the compiler supplies runs, and the allocator regions it uses
+// itself, in terms of its own parameters.
+Supplied_Body :: struct {
+	calls: []Effect_Call,
+	use:   Region_Set,
+}
+
+// The body a value naming `symbol`, or a `dyn` slot it fills, runs: its own or a
+// supplied member's.
+@(private = "file")
+value_body :: proc(c: ^Compiler, symbol: Symbol_Id) -> (index: int, found: bool) {
+	program := &c.effect_program
+	if index, found = program.index_of[symbol]; found {
+		return
+	}
+	return program.supplied_of[symbol]
 }
 
 // design.md "Global write effects", "Globals while tasks run": the globals a
@@ -139,10 +179,12 @@ part_summary :: proc(c: ^Compiler, part: Call_Part) -> ^Body_Summary {
 // instead.
 @(private)
 thread_body_summary :: proc(c: ^Compiler, body: Symbol_Id) -> Body_Summary {
-	if index, found := c.effect_program.index_of[body]; found {
-		assert_thread_body(c, index)
+	index, found := value_body(c, body)
+	if !found {
+		return {}
 	}
-	return body_summary(c, body)
+	assert_thread_body(c, index)
+	return c.effect_program.whole[index]
 }
 
 @(private)
@@ -253,7 +295,7 @@ call_values :: proc(c: ^Compiler, body: Symbol_Id, call: Effect_Call) -> (args: 
 		return nil, slice.clone([]Effect_Arg{{kind = .Procedure, symbol = call.held}}, context.temp_allocator), true
 	}
 	from := call.values_from if call.values_from != INVALID_SYMBOL else body
-	site := Call_Site{body = from, span = call.span}
+	site := Call_Site{body = from, span = call.span, call = call.call}
 	args = c.argument_values[site]
 	values, followed = c.called_values[site]
 	if from != body {
@@ -334,10 +376,9 @@ call_parts :: proc(c: ^Compiler, body: Symbol_Id, call: Effect_Call, open: bool)
 // The parts one value contributes; `any` reaches every value it may be.
 @(private = "file")
 value_parts :: proc(c: ^Compiler, out: ^[dynamic]Call_Part, value: Effect_Arg, any: Effect_Call, part: Call_Part, open: bool) {
-	program := &c.effect_program
 	#partial switch value.kind {
 	case .Procedure:
-		if index, found := program.index_of[value.symbol]; found {
+		if index, found := value_body(c, value.symbol); found {
 			named := part
 			named.body = index
 			append(out, named)
@@ -655,9 +696,15 @@ compute_global_writes :: proc(k: ^Checker) -> bool {
 	program := &c.effect_program
 	program.bodies = make([]Effect_Body, len(bodies), c.semantic_allocator)
 	program.index_of = make(map[Symbol_Id]int, len(bodies), c.semantic_allocator)
+	program.supplied_of = make(map[Symbol_Id]int, c.semantic_allocator)
+	first_supplied := len(bodies) - len(program.supplied)
 	for body, index in bodies {
 		program.bodies[index] = Effect_Body{symbol = body.symbol, type = body.type}
-		program.index_of[body.symbol] = index
+		if index < first_supplied {
+			program.index_of[body.symbol] = index
+		} else {
+			program.supplied_of[body.symbol] = index
+		}
 	}
 	c.effect_unions = make(map[Effect_Key][]int, 16, c.semantic_allocator)
 	for called, index in settle_called_parameters(c, bodies) {
@@ -722,12 +769,13 @@ collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool)
 		// The graph's storage is reset below; what each call's values may be is
 		// kept by site. A task's call on its worker is resolved at its `spawn`.
 		for &call in effects.calls {
-			site := Call_Site{body = body.literal.symbol, span = call.span}
+			site := Call_Site{body = body.literal.symbol, span = call.span, call = call.call}
 			if call.variable != INVALID_SYMBOL && call.values_from == INVALID_SYMBOL {
-				c.called_values[site] = slice.clone(effect_variable_values(c, graph.effect_stores[:], call.variable), c.semantic_allocator)
+				note_site_values(c, &c.called_values, site, effect_variable_values(graph, call.variable))
 			}
-			if len(call.args) > 0 {
-				c.argument_values[site] = slice.clone(effect_resolved_args(c, graph.effect_stores[:], call.args), c.semantic_allocator)
+			// A call with no node may share its site with one that has values.
+			if len(call.args) > 0 || call.call == nil && call.callee != INVALID_SYMBOL {
+				note_site_values(c, &c.argument_values, site, effect_resolved_args(graph, call.args))
 			}
 			call.args = nil
 		}
@@ -739,7 +787,86 @@ collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool)
 		free_all(c.analysis_allocator)
 	}
 	c.effect_program.used_as_value = used_as_value
+	collect_supplied_bodies(k, &bodies)
 	return bodies[:], true
+}
+
+// Keeps what a call at `site` resolved to. Two calls sharing one hold what
+// either does, and an argument only one of them follows may be anything.
+@(private = "file")
+note_site_values :: proc(c: ^Compiler, sites: ^map[Call_Site][]Effect_Arg, site: Call_Site, values: []Effect_Arg) {
+	kept, shared := sites[site]
+	if !shared {
+		sites[site] = slice.clone(values, c.semantic_allocator)
+		return
+	}
+	binds :: proc(values: []Effect_Arg, binding: int) -> bool {
+		for value in values {
+			if value.binding == binding {
+				return true
+			}
+		}
+		return false
+	}
+	merged := make([dynamic]Effect_Arg, 0, len(kept) + len(values), c.semantic_allocator)
+	for pair in ([2][2][]Effect_Arg{{kept, values}, {values, kept}}) {
+		for value in pair[0] {
+			append_unique(&merged, value)
+			if !binds(pair[1], value.binding) {
+				append_unique(&merged, Effect_Arg{binding = value.binding})
+			}
+		}
+	}
+	sites[site] = merged[:]
+}
+
+// design.md "Global write effects": a member the compiler supplies has no body,
+// and a direct call records what it runs, such as the `hook(drop)`s of what a
+// `clear` drops. One used as a value, or filling a `dyn` slot, gets a body here
+// that a call through the value or the slot reaches.
+@(private = "file")
+collect_supplied_bodies :: proc(k: ^Checker, bodies: ^[dynamic]Body_Effects) {
+	c := k.c
+	symbols := make([dynamic]Symbol_Id, context.temp_allocator)
+	add :: proc(c: ^Compiler, symbols: ^[dynamic]Symbol_Id, id: Symbol_Id) {
+		if sym := symbol_of(c, id); sym != nil && sym.kind == .Proc && sym.synth != .None {
+			append(symbols, id)
+		}
+	}
+	for id in c.effect_program.used_as_value {
+		add(c, &symbols, id)
+	}
+	for _, witnesses in c.interface_witnesses {
+		for witness in witnesses {
+			for slot in witness.slots {
+				add(c, &symbols, slot.target)
+			}
+		}
+	}
+	// The maps' order is not the program's.
+	slice.sort(symbols[:])
+	ids := slice.unique(symbols[:])
+	supplied := make([]Supplied_Body, len(ids), c.semantic_allocator)
+	for id, index in ids {
+		graph := supplied_member_graph(k, id)
+		calls := slice.clone(graph.effect_calls[:], c.semantic_allocator)
+		for &call in calls {
+			call.regions = clone_regions(call.regions, c.semantic_allocator)
+		}
+		supplied[index] = {calls, graph.allocator_use}
+		append(bodies, Body_Effects {
+			symbol     = id,
+			type       = symbol_of(c, id).proc_type,
+			own        = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
+			writes     = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
+			own_reads  = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
+			reads      = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
+			copy_hooks = slice.clone(graph.effect_copy_hooks[:], context.temp_allocator),
+			calls      = calls,
+		})
+		free_all(c.analysis_allocator)
+	}
+	c.effect_program.supplied = supplied
 }
 
 // design.md "Globals while tasks run": the bodies whose thread summaries some
@@ -929,7 +1056,7 @@ reject_copy_hook_writes :: proc(c: ^Compiler) {
 // inside another's leaves out what that one has reached.
 @(private = "file")
 effect_targets :: proc(c: ^Compiler, call: Effect_Call, seen: ^map[Effect_Key]bool = nil) -> []int {
-	bodies, index_of, used_as_value := c.effect_program.bodies, c.effect_program.index_of, c.effect_program.used_as_value
+	bodies, used_as_value := c.effect_program.bodies, c.effect_program.used_as_value
 	key := effect_key(call)
 	// A view of itself would otherwise recurse.
 	if seen != nil && key in seen^ {
@@ -973,7 +1100,7 @@ effect_targets :: proc(c: ^Compiler, call: Effect_Call, seen: ^map[Effect_Key]bo
 				continue
 			}
 			target := witness.slots[call.dyn_index].target
-			if index, found := index_of[target]; found {
+			if index, found := value_body(c, target); found {
 				add(&out, &taken, index)
 			}
 			// A view of a view runs what the inner view may run.
@@ -1145,9 +1272,14 @@ callable_type_targets :: proc(c: ^Compiler, type: Type_Id) -> []Symbol_Id {
 @(private = "file")
 effect_target_symbols :: proc(c: ^Compiler, call: Effect_Call) -> []Symbol_Id {
 	reached := effect_targets(c, call)
-	out := make([]Symbol_Id, len(reached), context.temp_allocator)
-	for index, position in reached {
-		out[position] = c.effect_program.bodies[index].symbol
+	out := make([dynamic]Symbol_Id, 0, len(reached), context.temp_allocator)
+	program := &c.effect_program
+	for index in reached {
+		// A supplied member's result has a summary of its own
+		// (`procedure_value_targets`), and it leaves nothing in its arguments.
+		if index < len(program.bodies) - len(program.supplied) {
+			append(&out, program.bodies[index].symbol)
+		}
 	}
-	return out
+	return out[:]
 }

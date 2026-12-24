@@ -224,10 +224,10 @@ Api_Item :: struct {
 	// imports it qualifies names with.
 	refs:       []^Decl,
 	qualifiers: []string,
-	// `.Impl`: its members, and its subject when that is a private type of the
-	// package.
-	members:         [dynamic]Api_Item,
-	private_subject: ^Decl,
+	// `.Impl`: its members, and what declares its subject when that is a private
+	// type of the package, one declaration for each `when` branch that has one.
+	members:          [dynamic]Api_Item,
+	private_subjects: []^Decl,
 	// `.When`: each branch, taken or not.
 	branches:   [dynamic]Api_Branch,
 }
@@ -287,13 +287,21 @@ Api_Builder :: struct {
 	a:    ^Api_Package,
 	file: ^File,
 	// The `when` branches around what is being read, outermost first.
-	branches: [dynamic]^Item_Block,
-	// Each declaration of the package, at file scope or in an `impl`, by the
-	// span of its written name, which an instance's copy keeps.
-	declared: map[Span]^Decl,
+	branches: [dynamic]When_Branch,
+	// Each declaration of the package, at file scope or in an `impl`, as its
+	// name in `named`, by the span of its written name, which an instance's copy
+	// keeps.
+	declared: map[Span]string,
 	// The same declarations by the name a written reference reaches them by,
 	// `Subject.name` for an `impl` member.
 	named:    map[string][dynamic]Api_Entry,
+}
+
+// One branch of the `when` that `chain` begins, with every `else when` of it.
+@(private = "file")
+When_Branch :: struct {
+	chain: ^Item_When,
+	block: ^Item_Block,
 }
 
 // A declaration and the `when` branches it is in: the declarations of one name
@@ -301,15 +309,16 @@ Api_Builder :: struct {
 @(private = "file")
 Api_Entry :: struct {
 	decl:     ^Decl,
-	branches: []^Item_Block,
+	branches: []When_Branch,
 	public:   bool,
 }
 
 // design.md "Private names in public declarations". An importer cannot name such
 // a declaration but does reach it, so it is shown, marked private, once a shown
-// item refers to it. A reference follows what the checker resolved, and only in
-// syntax it never resolved goes by written name, to the declarations of that
-// name in the branches it can be read with.
+// item refers to it. A reference follows what the checker resolved, and in
+// syntax it never resolved goes by written name. Either reaches the declarations
+// of that name in every branch it can be read with, not only the one this build
+// takes.
 @(private = "file")
 api_package :: proc(c: ^Compiler, id: Package_Id, taken_only := false) -> Api_Package {
 	pkg := package_of(c, id)
@@ -355,20 +364,30 @@ collect_declared :: proc(b: ^Api_Builder, items: []Item) {
 			}
 		case ^Item_Import:
 			b.a.import_names[import_binding_name(v)] = true
-		case ^Item_Block:
-			append(&b.branches, v)
-			collect_declared(b, v.items)
-			pop(&b.branches)
 		case ^Item_When:
-			collect_declared(b, []Item{v.then, v.otherwise})
+			for node := v; node != nil; {
+				collect_branch(b, v, node.then)
+				otherwise, _ := node.otherwise.(^Item_Block)
+				collect_branch(b, v, otherwise)
+				node, _ = node.otherwise.(^Item_When)
+			}
 		}
+	}
+}
+
+@(private = "file")
+collect_branch :: proc(b: ^Api_Builder, chain: ^Item_When, block: ^Item_Block) {
+	if block != nil {
+		append(&b.branches, When_Branch{chain, block})
+		collect_declared(b, block.items)
+		pop(&b.branches)
 	}
 }
 
 @(private = "file")
 declare :: proc(b: ^Api_Builder, d: ^Decl, name: string, public: bool) {
 	for written in d.names {
-		b.declared[written.span] = d
+		b.declared[written.span] = name
 	}
 	entries := b.named[name]
 	append(&entries, Api_Entry{d, slice.clone(b.branches[:]), public})
@@ -376,39 +395,49 @@ declare :: proc(b: ^Api_Builder, d: ^Decl, name: string, public: bool) {
 }
 
 // The declarations a reference written as `name` may reach from the branches
-// being read: those outside every `when`, those in these branches or in
-// branches inside them, and, from outside a `when`, those in any branch of it.
-// A reference in one branch never reaches the declarations of another.
+// being read: all but those in a branch the same `when` chooses instead of one
+// of these.
 @(private = "file")
 named_entries :: proc(b: ^Api_Builder, name: string) -> []Api_Entry {
 	reached := make([dynamic]Api_Entry, context.temp_allocator)
 	// Ranging over `b.named[name]` itself would dereference a missing entry.
 	entries := b.named[name]
 	for entry in entries {
-		shared := min(len(entry.branches), len(b.branches))
-		if slice.equal(entry.branches[:shared], b.branches[:shared]) {
+		exclusive := false
+		for branch, depth in entry.branches[:min(len(entry.branches), len(b.branches))] {
+			if branch != b.branches[depth] {
+				exclusive = branch.chain == b.branches[depth].chain
+				break
+			}
+		}
+		if !exclusive {
 			append(&reached, entry)
 		}
 	}
 	return reached[:]
 }
 
-// design.md "Private names in public declarations": the private type of the
-// package that `impl` `v` is on, or nil when that type is public, as it is
-// through a private alias of a public type (`subject_type_is_public`). A block
-// the checker never reached follows the alias it names as written.
+// design.md "Private names in public declarations": what declares the private
+// type of the package that `impl` `v` is on, or nil when that type is public, as
+// it is through a private alias of a public type (`subject_type_is_public`). A
+// block the checker never reached, or whose subject another `when` branch
+// declares too, follows the alias it names as written.
 @(private = "file")
-private_subject :: proc(b: ^Api_Builder, v: ^Item_Impl) -> ^Decl {
+private_subjects :: proc(b: ^Api_Builder, v: ^Item_Impl) -> []^Decl {
 	checked := v.applies != nil || v.subject != INVALID_TYPE
 	if checked && subject_type_is_public(b.c, v) {
 		return nil
 	}
-	for entry in named_entries(b, subject_name(b.c, v.type)) {
-		if !entry.public && (checked || !aliases_public_type(b, entry.decl)) {
-			return entry.decl
+	entries := named_entries(b, subject_name(b.c, v.type))
+	as_written := !checked || len(entries) > 1
+	subjects := make([dynamic]^Decl)
+	for entry in entries {
+		if entry.public || as_written && aliases_public_type(b, entry.decl) {
+			return nil
 		}
+		append(&subjects, entry.decl)
 	}
-	return nil
+	return subjects[:]
 }
 
 // Whether `d` names, through the package's aliases, a public type of the
@@ -468,7 +497,7 @@ api_impl :: proc(b: ^Api_Builder, v: ^Item_Impl, out: ^[dynamic]Api_Item) {
 	impl := Api_Item{kind = .Impl}
 	impl.text = shown_text(b, source, v.span.lo, expr_span(v.type).hi)
 	impl.refs, impl.qualifiers = refs_of(b, v.type), text_qualifiers(b.a, impl.text)
-	impl.private_subject = private_subject(b, v)
+	impl.private_subjects = private_subjects(b, v)
 	// `impl Box($T)` binds `T` for its members.
 	bound := make([dynamic]string)
 	bind_poly_names(&bound, v.type)
@@ -497,11 +526,11 @@ api_when :: proc(b: ^Api_Builder, v: ^Item_When, out: ^[dynamic]Api_Item) {
 	chosen := Api_Item{kind = .When}
 	node, prefix, selected := v, "", false
 	for {
-		head := shown_text(b, source, node.span.lo, node.then.span.lo)
+		head := shown_text(b, source, node.span.lo, node.then.span.lo, docs = false)
 		branch := Api_Branch{head = strings.concatenate({prefix, head}), taken = node.state == .Taken && !selected}
 		selected ||= node.state == .Taken
 		branch.refs, branch.qualifiers = refs_of(b, node.cond), text_qualifiers(b.a, head)
-		branch_items(b, node.then, &branch.items)
+		branch_items(b, {v, node.then}, &branch.items)
 		append(&chosen.branches, branch)
 		#partial switch next in node.otherwise {
 		case ^Item_When:
@@ -509,7 +538,7 @@ api_when :: proc(b: ^Api_Builder, v: ^Item_When, out: ^[dynamic]Api_Item) {
 			continue
 		case ^Item_Block:
 			otherwise := Api_Branch{head = "else", taken = node.state == .Not_Taken && !selected}
-			branch_items(b, next, &otherwise.items)
+			branch_items(b, {v, next}, &otherwise.items)
 			append(&chosen.branches, otherwise)
 		}
 		break
@@ -518,9 +547,9 @@ api_when :: proc(b: ^Api_Builder, v: ^Item_When, out: ^[dynamic]Api_Item) {
 }
 
 @(private = "file")
-branch_items :: proc(b: ^Api_Builder, branch: ^Item_Block, out: ^[dynamic]Api_Item) {
+branch_items :: proc(b: ^Api_Builder, branch: When_Branch, out: ^[dynamic]Api_Item) {
 	append(&b.branches, branch)
-	api_items(b, branch.items, out, in_when = true)
+	api_items(b, branch.block.items, out, in_when = true)
 	pop(&b.branches)
 }
 
@@ -575,7 +604,15 @@ api_decl :: proc(
 		if record := decl_record(d); record != nil && record.kind == .Struct {
 			item.text = public_struct(b, record, lo)
 		} else {
-			item.text = strings.trim_right(shown_text(b, source, lo, d.span.hi), ";")
+			// Only a type's own members have doc comments inside it.
+			members := false
+			if len(d.values) == 1 {
+				#partial switch _ in d.values[0] {
+				case ^Type_Record, ^Type_Enum, ^Type_Interface:
+					members = true
+				}
+			}
+			item.text = strings.trim_right(shown_text(b, source, lo, d.span.hi, docs = members), ";")
 		}
 		for value in d.values {
 			api_refs(&w, value)
@@ -612,30 +649,42 @@ shown_attributes :: proc(b: ^Api_Builder, source: ^Source, attributes: []Attribu
 proc_interface_text :: proc(b: ^Api_Builder, d: ^Decl, literal: ^Expr_Proc, block: ^Item_Foreign_Block) -> string {
 	source := &b.c.sources[d.span.file]
 	lo := d.names[0].span.lo
-	hi := literal.body != nil ? literal.body.span.lo : d.span.hi
+	hi := literal.body != nil ? literal.body.span.lo : literal.span.hi
 	// The convention is read as written, not from the checked signature: a
 	// member in a `when` branch the target does not take is never checked, and
 	// the file is every target's.
 	after_proc := literal.span.lo + u32(len("proc"))
 	if block == nil || first_token_is(source.text[after_proc:hi], .String) {
-		return signature_text(b, source, lo, hi)
+		return signature_text(b, source, lo, literal.span.lo, hi)
 	}
 	convention, _, written := written_default_convention(b.c, block)
 	if !written {
 		convention = "c"
 	}
 	return fmt.aprintf(
-		"%s \"%s\" %s", shown_text(b, source, lo, after_proc), convention,
-		signature_text(b, source, after_proc, hi),
+		"%s \"%s\" %s", signature_text(b, source, lo, literal.span.lo, after_proc), convention,
+		signature_text(b, source, after_proc, after_proc, hi),
 	)
 }
 
-// The written text between `lo` and `hi` without the `---;` that ends a
-// bodiless procedure.
+// The written text between `lo` and `hi` of a definition that starts at `start`,
+// without the `---` that ends a bodiless procedure.
 @(private = "file")
-signature_text :: proc(b: ^Api_Builder, source: ^Source, lo, hi: u32) -> string {
-	written := strings.trim_right(shown_text(b, source, lo, hi), ";")
+signature_text :: proc(b: ^Api_Builder, source: ^Source, lo, start, hi: u32) -> string {
+	written := definition_text(b, source, lo, start, hi)
 	return strings.trim_space(strings.trim_suffix(written, "---"))
+}
+
+// `source.text[lo:hi]` for a declaration written at `lo` whose value starts at
+// `start`, without the parentheses the value may be in: the text stops short of
+// their end.
+@(private = "file")
+definition_text :: proc(b: ^Api_Builder, source: ^Source, lo, start, hi: u32) -> string {
+	name := shown_text(b, source, lo, start, docs = false)
+	if !strings.has_suffix(name, "(") {
+		return shown_text(b, source, lo, hi, docs = false)
+	}
+	return fmt.aprintf("%s %s", strings.trim_right(name, "( \t\r\n"), shown_text(b, source, start, hi, docs = false))
 }
 
 // Whether `text` begins, after any comments, with a token of `kind`.
@@ -651,7 +700,7 @@ first_token_is :: proc(text: string, kind: Token_Kind) -> bool {
 @(private = "file")
 public_struct :: proc(b: ^Api_Builder, record: ^Type_Record, lo: u32) -> string {
 	source := &b.c.sources[record.span.file]
-	head := shown_text(b, source, lo, record.body_lo + 1)
+	head := definition_text(b, source, lo, record.span.lo, record.body_lo + 1)
 	if len(record.fields) == 0 {
 		return fmt.aprintf("%s}", head)
 	}
@@ -839,12 +888,13 @@ ref_named :: proc(w: ^Ref_Walk, name: string) {
 	}
 }
 
-// The declaration `symbol` was written as, which an instance's copy shares.
+// The declarations of the name `symbol` was written as, which an instance's copy
+// shares: each other `when` branch may have its own.
 @(private = "file")
 ref_symbol :: proc(w: ^Ref_Walk, symbol: Symbol_Id) {
 	if s := symbol_of(w.b.c, symbol); s != nil {
-		if d, declared := w.b.declared[s.span]; declared {
-			append(&w.refs, d)
+		if name, declared := w.b.declared[s.span]; declared {
+			ref_named(w, name)
 		}
 	}
 }
@@ -879,7 +929,11 @@ item_shown :: proc(a: ^Api_Package, item: ^Api_Item) -> bool {
 	case .Import:
 		return item.name in a.qualifiers
 	case .Impl:
-		if item.private_subject != nil && !(item.private_subject in a.reached) {
+		hidden := len(item.private_subjects) > 0
+		for subject in item.private_subjects {
+			hidden &&= !(subject in a.reached)
+		}
+		if hidden {
 			return false
 		}
 		for &member in item.members {
@@ -948,12 +1002,13 @@ import_text :: proc(imported: Api_Import) -> string {
 	return fmt.aprintf("import %s", imported.path)
 }
 
-// `source.text[lo:hi]`, trimmed, without its comments other than doc comments:
-// one on a line of its own goes with its line, one ending a line with the spaces
-// before it, and one between two tokens leaves a space. The result must lex to
-// the same tokens; the package is marked damaged if it does not.
+// `source.text[lo:hi]`, trimmed, without its comments other than, with `docs`,
+// doc comments, which document nothing elsewhere: one on a line of its own goes
+// with its line, one ending a line with the spaces before it, and one between two
+// tokens leaves a space. The result must lex to the same tokens; the package is
+// marked damaged if it does not.
 @(private = "file")
-shown_text :: proc(b: ^Api_Builder, source: ^Source, lo, hi: u32) -> string {
+shown_text :: proc(b: ^Api_Builder, source: ^Source, lo, hi: u32, docs := true) -> string {
 	text := source.text
 	out := strings.builder_make()
 	at := lo
@@ -962,7 +1017,7 @@ shown_text :: proc(b: ^Api_Builder, source: ^Source, lo, hi: u32) -> string {
 		if comment.hi > hi {
 			break
 		}
-		if is_doc_comment(text[comment.lo:comment.hi]) {
+		if docs && is_doc_comment(text[comment.lo:comment.hi]) {
 			continue
 		}
 		line_start := u32(strings.last_index_byte(text[:comment.lo], '\n') + 1)

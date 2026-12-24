@@ -679,6 +679,10 @@ prov_publish_store :: proc(graph: ^Flow_Graph, targets: []Expr, target: Expr, so
 	// (`publish_into_loan`); a prefix places were merged into is not one.
 	offsets, found, merged := prov_value_offset(graph, through)
 	paths := prov_offset_paths(graph, offsets) if found && !merged else nil
+	for at in offsets {
+		// A path that is another's prefix stands for both in `paths`.
+		if len(paths) == 1 && !prov_same_path(at.path, paths[0]) { paths = nil }
+	}
 	if len(paths) == 1 && !offsets[0].fitted && prov_offsets_agree(graph, through, offsets) && path_is_exact(paths[0]) {
 		if path_is_exact(below) {
 			publish.path, publish.one_place, publish.place_path = prov_concat_path(graph, paths[0], below), true, paths[0]

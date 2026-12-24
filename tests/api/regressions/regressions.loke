@@ -90,3 +90,36 @@ uses_member :: proc() -> int {
 shadows :: proc(Shadowed: int, v: $T, w := Shadowed) -> Shadowed {
 	return {};
 }
+
+// The private types an `impl`'s members and a signature name are those of every branch
+// they can be read with, not only the one this build takes.
+when (LOKE_DEBUG) {
+	@(private) Branched :: struct { @(public) dbg: int }
+} else {
+	@(private) Branched :: struct { @(public) rel: int }
+}
+
+branched :: proc() -> Branched { return {}; }
+
+impl Branched {
+	/// Outside both branches.
+	id :: proc(self) -> int { return 1; }
+}
+
+// Two `when`s of one condition choose together.
+when (LOKE_OS == .Linux) {
+	@(private) Split :: struct { value: i32 }
+}
+when (LOKE_OS == .Linux) {
+	split :: proc() -> Split { return {}; }
+}
+
+// Parentheses around a definition are not part of it.
+Wrapped :: (struct { x: int, @(private) y: int });
+wrapped :: (proc(a: int) -> int { return a; });
+
+// Nothing ends a bodiless signature but its own `---`, whatever is written after it.
+foreign import counters "system:kernel32";
+foreign counters {
+	@(link_name="GetTickCount") ticks :: proc() -> u32 --- ;
+}

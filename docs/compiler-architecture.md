@@ -649,10 +649,15 @@ Keep these contracts:
   has settled, each carrier the store copies is linked as a reborrow to the slots it
   landed in (`link_landed_stores`, `prov_link_landed`), from that store on
   (`Prov_Reborrow.from_store`), and only a store whose every copy is linked there
-  skips the parameter itself (`Prov_Event.linked`). Where the walk took a store's
-  carriers to point at one place (`Prov_Event.place_path`), the solve checks the
-  place loan bits they may hold there, as a definition may come over a loop's back
-  edge after the walk met the store (`publish_place_settled`). A store to one place ends what
+  skips the parameter itself (`Prov_Event.linked`). The walk says where a load's or a
+  store's carriers point (`Prov_Event.load_places`, `Prov_Event.place_path`) from the
+  definitions it has met, so the solve adds the places the place loan bits they hold
+  there name: for a carrier read back out of storage, or defined over a loop's back
+  edge after the walk met the event (`gather_carried_places`). A borrow taken directly
+  and a call's result carry no such bit, so a slot redefined to a new place in a loop
+  that read it before is marked, with what is copied from it (`Prov_Slot.late_from`,
+  `prov_settle_late_offsets`). A store with such a place
+  lands at each and replaces nothing (`publish_settled`). A store to one place ends what
   was taken from what it replaced, unless it stores what it read there
   (`end_links_of_value`), which for a slot with many reborrows asks each interned row
   about them once (`row_holds_reborrow_of`). Which reborrows each slot's value may have come through is
@@ -688,13 +693,16 @@ Keep these contracts:
   linked there is extended rather than suspended (`Prov_Reborrow.passes_on`).
   Publishing into a parameter's own storage what it already holds retains
   nothing, so `summarize_body` records it instead: `Compiler.carrier_moves` says
-  per parameter which carrier types may move there and whether a mutable one
-  may be left in two places. A store copies when what it read stays where it was,
+  per parameter which carrier types may move there, each with the type of the carrier
+  that held what it holds (`Moved_Carrier`), as `[]int` for the `^int` of
+  `s^.p = &s^.xs[0]`, and whether a mutable one may be left in two places. A store copies when what it read stays where it was,
   and the copy counts only if one of the parameter's slots still holds a link from
-  another at an end of the body, which the links solve says (`copies_outlast_body`):
+  another at an end of the body, which the links solve says, or a place loan taken
+  through another (`copies_outlast_body`):
   a later store over either place ends it, as a swap through a temporary does. A call emits a `Rearrange` joining what the
   argument's carriers hold (`rearrange_carriers`). For a copy the solve also links
-  the carriers it reached as reborrows of each other through a hub, which
+  the carriers it reached as reborrows through a hub, those of a type stored of those
+  of a type read, and so of each other where the two are one type, which
   hold from that `Rearrange` on (`Prov_Reborrow.from_store`), so an earlier use
   conflicts with nothing, and only a store replacing one ends them. A copy of a
   read-only carrier that may come to hold a reborrow is linked as pending, and the
@@ -891,7 +899,14 @@ Keep these contracts:
   contract bounds only the result. Effects settle per call, not per procedure
   type ([Global write effects](design.md#global-write-effects)), and each
   summary part keeps the call or hook it came through, so a rejection names
-  its origin.
+  its origin. A call is told from another by its node (`Call_Site`), as an unrolled
+  `foreach`'s passes share their spans, and a default argument's reads of its callee's
+  parameters resolve to what the call binds (`note_default_reads`).
+- **A supplied member has a body only as a value.** A direct call of a member the
+  compiler supplies, such as `clear`, records the hooks and operators it runs where it
+  is walked. One used as a value, or filling a `dyn` slot, gets a body of its own
+  among the effects', built from the same rules (`supplied_member_graph`), and it is
+  kept apart from `Effect_Program.index_of` so a direct call does not count it twice.
 - **Thread facts are opt-in, and built by need.** Once the result summaries
   settle, `compute_thread_summaries` builds a body's graph once more for the
   summaries a `parallel` block's checks read ([Globals while tasks

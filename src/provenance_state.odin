@@ -116,6 +116,10 @@ Prov_State :: struct {
 	// Per named slot, what each of its definitions may point at, so a borrow
 	// through it takes the places of those reaching it (`prov_reaching_offsets`).
 	offset_reach:   Prov_Reach,
+	// The outermost loop being walked, numbered from 1, or 0; how many there were; and
+	// whether one redefined a slot after its offsets were read (`Prov_Slot.late_from`).
+	outer_loop, loops: int,
+	has_late_offsets:  bool,
 	// A local's own slots (`root_own_slots`): its carrier's one, or one per
 	// `carrier_shape` path when it holds carriers.
 	own_slots: map[Symbol_Id][]int,
@@ -469,10 +473,11 @@ Prov_Event :: struct {
 	// reaching has settled, whose earlier values it ends as a `Def` does.
 	one_place:     bool,
 	replaces:      []int,
-	// `Publish`: what the walk took its carriers to point at, which `path` starts with:
-	// what the definitions it had met said, so one over a loop's back edge may say more
-	// (`publish_place_settled`).
+	// `Publish`: what the walk took its carriers to point at, which `path` starts with.
 	place_path:    []Proj_Step,
+	// `Load`, `Publish`: its carriers may point at more places than the walk knew, as the
+	// solve settles (`gather_carried_places`).
+	several_places: bool,
 	// `Publish`: tells its links from another store's (`Prov_Reborrow.from_store`).
 	store_id:      int,
 	// `Rearrange`: see `Prov_Kind`.

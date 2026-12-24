@@ -1,0 +1,75 @@
+// design.md "Values that contain borrows", "Weakening and reborrows": a call may leave in
+// one carrier what it borrowed through another, of any type, and a mutable borrow taken so
+// is one of what the other holds.
+package main;
+
+import "core:fmt";
+
+Views :: struct { xs: []int, p, q: ^int }
+
+link :: proc(v: ^mut Views) { v^.p = &v^.xs[0]; }
+swap :: proc(v: ^mut Views) { t := v^.p; v^.p = v^.q; v^.q = t; }
+
+linked :: proc() {
+	one := 1;
+	v := Views{{}, &one, &one};
+	{
+		ys := [dynamic]int{5, 6};
+		v.xs = ys[:];
+		link(&mut v);
+		v.xs = {};
+	}
+	fmt.println(v.p^);
+}
+
+// `swap` moves nothing out of `xs`.
+swapped :: proc() {
+	one, two := 1, 2;
+	v := Views{{}, &one, &two};
+	{
+		ys := [dynamic]int{5, 6};
+		v.xs = ys[:];
+		swap(&mut v);
+		v.xs = {};
+	}
+	fmt.println(v.p^, v.q^);
+}
+
+Muts :: struct { xs: []mut int, p: ^mut int }
+Pair :: struct { a, b: ^mut int }
+
+lend :: proc(m: ^mut Muts) { m^.p = &mut m^.xs[0]; }
+again :: proc(p: ^mut Pair) { p^.b = &mut p^.a^; }
+
+lent :: proc() {
+	one := 1;
+	ys := [3]int{5, 6, 7};
+	m := Muts{ys[mut:], &mut one};
+	lend(&mut m);
+	p := m.p;
+	m.xs[0] = 4;
+	p^ = 3;
+	fmt.println(m.xs[0]);
+}
+
+// `p` is the borrow of `xs`, and not the other way round, so using it first is fine.
+lent_first :: proc() {
+	one := 1;
+	ys := [3]int{5, 6, 7};
+	m := Muts{ys[mut:], &mut one};
+	lend(&mut m);
+	m.p^ = 3;
+	fmt.println(m.xs[0]);
+}
+
+reborrowed :: proc() {
+	one, two := 1, 2;
+	pair := Pair{&mut one, &mut two};
+	again(&mut pair);
+	p := pair.b;
+	pair.a^ = 4;
+	p^ = 3;
+	fmt.println(pair.a^);
+}
+
+main :: proc() { linked(); swapped(); lent(); lent_first(); reborrowed(); }

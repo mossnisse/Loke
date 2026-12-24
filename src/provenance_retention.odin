@@ -21,7 +21,12 @@ prov_call_carrier_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container_op:
 		receiver := underlying_info(c, prov_parameter_type(graph, v, 0))
 		element := receiver == nil ? INVALID_TYPE : receiver.element
 		if type_carries_borrow(c, element).any {
-			moves[0].types, moves[0].any = carried_types(c, element, graph.alloc)
+			types, any := carried_types(c, element, graph.alloc)
+			moved := make([]Moved_Carrier, len(types), graph.alloc)
+			for type, index in types {
+				moved[index] = {type, type}
+			}
+			moves[0].types, moves[0].any = moved, any
 		}
 	}
 	for move, index in moves {
@@ -48,28 +53,30 @@ prov_call_carrier_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container_op:
 
 // Every slot of lasting storage, or slot standing for caller storage, that holds a
 // carrier a call may have copied there, of those `rearranged` found it reaching, is
-// linked to the others through the slot of the call's `Rearrange`, as there may be many.
+// linked to the others through the slot of the call's `Rearrange`, as there may be many:
+// one that may have been read from as what the others reborrow, and one of a type stored
+// as a reborrow. Between two of one type, which was read is not known.
 // Each link holds from that event on (`Prov_Reborrow.from_store`).
 @(private)
 prov_link_copied_carriers :: proc(graph: ^Flow_Graph, event: Prov_Event, rearranged: []int) {
 	c := graph.k.c
 	hub := event.slot
-	may_hold :: proc(c: ^Compiler, type: Type_Id, move: Carrier_Move) -> bool {
+	// Whether the call may have read a carrier of `type`, and stored one.
+	may_move :: proc(c: ^Compiler, type: Type_Id, move: Carrier_Move) -> (read, stored: bool) {
 		if type == INVALID_TYPE || move.any {
-			return true
+			return true, true
 		}
 		for moved in move.types {
-			if carrier_may_land_in(c, moved, type) {
-				return true
-			}
+			read ||= carrier_may_land_in(c, moved.from, type)
+			stored ||= carrier_may_land_in(c, moved.into, type)
 		}
-		return false
+		return
 	}
 	// A body that leaves only read-only carriers there weakened what it copied, so what
 	// came of it suspends no read of the carrier it came from.
 	copies_mutable := event.rearranged.any
 	for moved in event.rearranged.types {
-		copies_mutable ||= carrier_is_mutable(c, moved)
+		copies_mutable ||= carrier_is_mutable(c, moved.into)
 	}
 	for candidate in rearranged {
 		entry := graph.prov_slots[candidate]
@@ -81,10 +88,13 @@ prov_link_copied_carriers :: proc(graph: ^Flow_Graph, event: Prov_Event, rearran
 		if type != INVALID_TYPE && (!type_is_carrier(c, type) || type_is_region_provider(c, type)) {
 			continue
 		}
-		if may_hold(c, type, event.rearranged) {
+		read, stored := may_move(c, type, event.rearranged)
+		if read {
 			// Only a mutable one suspends a read of it.
 			mutable := copies_mutable && (type == INVALID_TYPE || carrier_is_mutable(c, type))
 			prov_add_reborrow(graph, Prov_Reborrow{source = candidate, derived = hub, span = event.span, mutable = mutable})
+		}
+		if stored {
 			prov_add_reborrow(graph, Prov_Reborrow{source = hub, derived = candidate, span = event.span, mutable = true})
 		}
 	}

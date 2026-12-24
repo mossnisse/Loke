@@ -108,6 +108,11 @@ prov_note_offset :: proc(graph: ^Flow_Graph, slot: int, sources: []int) {
 	if !found {
 		return
 	}
+	if loop := graph.outer_loop; loop != 0 && entry.offsets_read_in == loop &&
+	   !prov_offsets_include(prov_slot_offsets(graph, slot), at) {
+		entry.late_from = slot + 1
+		graph.has_late_offsets = true
+	}
 	if entry.offsets != nil {
 		joined: bool
 		entry.offsets, joined = prov_union_offsets(graph, entry.offsets, at)
@@ -116,6 +121,45 @@ prov_note_offset :: proc(graph: ^Flow_Graph, slot: int, sources: []int) {
 		entry.offsets = at
 	}
 	entry.offsets_merged ||= merged
+}
+
+// Numbers the outermost loop for as long as the calling procedure walks it.
+@(private, deferred_in_out = prov_leave_loop)
+prov_walk_loop :: proc(graph: ^Flow_Graph) -> (outermost: bool) {
+	if graph.prov == nil || graph.outer_loop != 0 {
+		return false
+	}
+	graph.loops += 1
+	graph.outer_loop = graph.loops
+	return true
+}
+
+@(private = "file")
+prov_leave_loop :: proc(graph: ^Flow_Graph, outermost: bool) {
+	if outermost { graph.outer_loop = 0 }
+}
+
+// Once a body is walked: a value made from a slot redefined over a loop's back edge
+// (`Prov_Slot.late_from`) may point where that slot came to, too.
+@(private)
+prov_settle_late_offsets :: proc(graph: ^Flow_Graph) {
+	for grew := graph.has_late_offsets; grew; {
+		grew = false
+		for block in graph.blocks {
+			for event in block.prov {
+				if event.kind != .Def || graph.prov_slots[event.slot].late_from != 0 {
+					continue
+				}
+				for source in event.sources {
+					if from := graph.prov_slots[source].late_from; from != 0 {
+						graph.prov_slots[event.slot].late_from = from
+						grew = true
+						break
+					}
+				}
+			}
+		}
+	}
 }
 
 // The most places of one storage a value is told apart at, and the most in
@@ -177,6 +221,9 @@ prov_reach_mask :: proc(graph: ^Flow_Graph, slot: int, offsets: []Prov_Offset) -
 @(private)
 prov_carrier_offsets :: proc(graph: ^Flow_Graph, slot: int) -> (offsets: []Prov_Offset, merged: bool) {
 	offsets, merged = prov_slot_offsets(graph, slot), graph.prov_slots[slot].offsets_merged
+	if graph.outer_loop != 0 && (Prov_Reach_Key{slot, graph.current} not_in graph.offset_reach.defined) {
+		graph.prov_slots[slot].offsets_read_in = graph.outer_loop
+	}
 	if reaching, reaching_merged, found := prov_reaching_offsets(graph, slot, offsets); found {
 		return reaching, merged || reaching_merged
 	}
@@ -367,8 +414,8 @@ prov_slot_offsets :: proc(graph: ^Flow_Graph, slot: int) -> []Prov_Offset {
 
 // design.md "Places and overlap": a load's `path` is below what its carriers point
 // at, and the storage their loans name is what a load reads. So `h^.to` after
-// `h := &mut r^.b` reads `r^.b.to`, and no other field's. Nil when they point at the
-// whole of that storage.
+// `h := &mut r^.b` reads `r^.b.to`, and no other field's. Nil when they all point at
+// the whole of that storage.
 @(private)
 prov_load_places :: proc(graph: ^Flow_Graph, carriers: []int, path: []Proj_Step) -> [][]Proj_Step {
 	pointing := false
@@ -382,10 +429,12 @@ prov_load_places :: proc(graph: ^Flow_Graph, carriers: []int, path: []Proj_Step)
 	if !found {
 		return nil
 	}
+	below := merged
 	for at in offsets {
-		if len(at.path) == 0 && !merged {
-			return nil
-		}
+		below ||= len(at.path) > 0
+	}
+	if !below {
+		return nil
 	}
 	return prov_offset_paths(graph, prov_offsets_below(graph, offsets, merged, path))
 }
@@ -641,6 +690,19 @@ prov_offsets_cover :: proc(outer, inner: []Prov_Offset, any_storage := false) ->
 		if !prov_offset_covered_in(outer, at.path, -1 if any_storage else at.storage) {
 			return false
 		}
+	}
+	return true
+}
+
+// Whether each path of `inner` is one of `outer`'s, of whatever storage: a place inside
+// another is not the one a load below that other reads.
+@(private)
+prov_offsets_include :: proc(outer, inner: []Prov_Offset) -> bool {
+	next: for at in inner {
+		for known in outer {
+			if prov_same_path(known.path, at.path) { continue next }
+		}
+		return false
 	}
 	return true
 }

@@ -1437,7 +1437,9 @@ match_type_pattern :: proc(
 		}
 		for field, index in fields {
 			member := symbol_of(k.c, info.fields[index])
-			if member == nil || (field.name != "" && identifier_text(k.c, member.name) != field.name) {
+			padding := field_is_padding(k.c, info.fields[index])
+			if member == nil || padding != (field.name == "_") ||
+			   !padding && field.name != "" && identifier_text(k.c, member.name) != field.name {
 				return false
 			}
 			if !match_type_pattern(k, field.type, member.type, scope, out) {

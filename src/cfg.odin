@@ -340,6 +340,7 @@ build_flow_pass :: proc(
 
 	if mode != .Lifecycle {
 		prov_end_overwrites(graph)
+		prov_settle_late_offsets(graph)
 		return graph
 	}
 	return len(graph.tracked) == 0 ? nil : graph
@@ -1588,6 +1589,7 @@ walk_flow_if :: proc(graph: ^Flow_Graph, s: ^Stmt_If) {
 walk_flow_for :: proc(graph: ^Flow_Graph, s: ^Stmt_For) {
 	enter_flow_header_scope(graph, s.init)
 	defer leave_flow_scope(graph)
+	prov_walk_loop(graph)
 	head := new_flow_block(graph)
 	link(graph, graph.current, head)
 	graph.current = head
@@ -1676,6 +1678,7 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 		enter_flow_scope(graph)
 		prov_note_iterator_drop(graph, s)
 	}
+	prov_walk_loop(graph)
 	head := new_flow_block(graph)
 	link(graph, graph.current, head)
 	graph.current = head

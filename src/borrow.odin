@@ -290,6 +290,11 @@ Prov_Slot :: struct {
 	// (`prov_union_offsets`), so this covers places the value may never point at
 	// (design.md "Minimum provenance precision").
 	offsets_merged: bool,
+	// The last loop the slot's offsets were read in, where a definition over its back edge
+	// may reach the read, and one more than the slot redefined so, itself or the one its
+	// value came from (`prov_settle_late_offsets`), or 0.
+	offsets_read_in: int,
+	late_from:       int,
 	// Held beside the carrier a call handed back, whose type tells the two apart
 	// (`prov_point_within`), so it says nothing of where the value points.
 	beside: bool,
@@ -552,6 +557,8 @@ Prov_Solve :: struct {
 	// of their bits (`Rebind`).
 	loans_of_root: [][dynamic]int,
 	root_mask:     []u8,
+	// What a stored slot's value is a copy of (`find_copied_types`).
+	copied_types: []Type_Id,
 	// The slots the last `Rearrange` reached.
 	rearranged: [dynamic]int,
 	// Per slot, which links its value may have come through, as a handle of
@@ -593,6 +600,13 @@ Prov_Solve :: struct {
 	// Scratch: the loans a load has gone on through, and those it has yet to.
 	load_expanded: []bool,
 	load_pending:  []u8,
+	// Scratch: the places the carriers of a load or a store hold borrows of that the walk
+	// did not know, the slots there of one loan, and where a store lands at them; and
+	// whether the last load read any.
+	carried:       [dynamic]Carried_Place,
+	carried_slots: [dynamic]int,
+	landings:      [dynamic]Carried_Landing,
+	carried_read:  bool,
 	live:    []Slot_Use,
 	uses:    []Span,
 	merged:  []u8,
@@ -768,6 +782,9 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	state.link_holders = make([dynamic]int, graph.alloc)
 	state.load_expanded = make([]bool, state.loans, graph.alloc)
 	state.load_pending = make([]u8, state.row_bytes, graph.alloc)
+	state.carried = make([dynamic]Carried_Place, graph.alloc)
+	state.carried_slots = make([dynamic]int, graph.alloc)
+	state.landings = make([dynamic]Carried_Landing, graph.alloc)
 	state.ended = make([]bool, state.loans, graph.alloc)
 	state.rearranged = make([dynamic]int, graph.alloc)
 	state.live = make([]Slot_Use, state.slots, graph.alloc)
@@ -1240,7 +1257,7 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 		}
 	case .Publish:
 		// Joins into every root the carrier may name.
-		settled := publish_place_settled(state, event, reach)
+		settled := publish_settled(state, event, reach)
 		state.merged_precision = path_precision(settled.path) | merge_sources(state, reach, event.sources)
 		one := publish_one_loan(state, settled, reach, ended)
 		for slot in event.into {
@@ -1249,6 +1266,12 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 				if !ended[index] {
 					publish_into_loan(state, reach, index, settled, index == one, state.precision[slot])
 				}
+			}
+		}
+		for landing in state.landings {
+			if !ended[landing.loan] {
+				settled.path = prov_concat_path(state.graph, landing.at.path, landing.at.below)
+				publish_into_loan(state, reach, landing.loan, settled, false, state.precision[landing.carrier])
 			}
 		}
 	}
@@ -1301,21 +1324,54 @@ carriers_element :: proc(state: ^Prov_Solve, carriers: []int, reach: []u8, loan_
 	return found
 }
 
-// A store whose carriers the walk took to point at one place (`Prov_Event.place_path`),
-// or that place's store with nothing known of where it lands when a borrow they may hold
-// here names another: `p` in a loop that ends in `p = &mut r^.b` names `r^.b` from the
-// second iteration on, as the walk had not reached when it met a store through `p`.
+// A place below what a loan lends: `below` the place `path`.
 @(private)
-publish_place_settled :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) -> Prov_Event {
-	settled := event
-	if event.through_element && event.store == nil {
-		if element := carriers_element(state, event.into, reach); len(element.slots) > 0 {
-			settled.store = element
+Carried_Place :: struct {
+	path, below: []Proj_Step,
+}
+
+// A slot a store reaches only at a place of `Prov_Solve.carried`, through `loan`, which
+// the carrier `carrier` holds.
+@(private)
+Carried_Landing :: struct {
+	loan:    int,
+	carrier: int,
+	at:      Carried_Place,
+}
+
+// The steps of a load's or a store's `path` below what its carriers point at.
+@(private = "file")
+event_path_below :: proc(event: Prov_Event) -> []Proj_Step {
+	return event.path[len(event.place_path):]
+}
+
+// The places a load or a store reaches in what its carriers name, as the walk took them
+// to point. A store with no path lands anywhere there.
+@(private = "file")
+walked_places :: proc(event: Prov_Event, whole: ^[1][]Proj_Step) -> [][]Proj_Step {
+	if event.load_places != nil {
+		return event.load_places
+	}
+	whole[0] = event.path
+	return whole[:]
+}
+
+// design.md "Places and overlap": gathers in `state.carried` the places, besides those
+// `walked`, that the borrows the carriers of a load or a store may hold here are of. The
+// walk knows where a carrier points from the definitions it has met, which say nothing of
+// one read back out of storage, as `hp^.q` is after `h.q = &mut r^.b`, nor of a definition
+// over a loop's back edge. The place loans a value carries say it in either case, and for
+// a borrow taken directly, or a call's result, the slot redefined there does
+// (`Prov_Slot.late_from`).
+@(private = "file")
+gather_carried_places :: proc(state: ^Prov_Solve, event: Prov_Event, walked: [][]Proj_Step, reach: []u8) {
+	clear(&state.carried)
+	for place in walked {
+		if len(place) == 0 {
+			return
 		}
 	}
-	if len(event.place_path) == 0 {
-		return settled
-	}
+	below := event_path_below(event)
 	for slot in event.into {
 		row := reach_row(state, reach, slot)
 		for loan, index in state.graph.place_loans {
@@ -1323,18 +1379,110 @@ publish_place_settled :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8
 				continue
 			}
 			for path in loan.paths {
-				if !paths_nest(path, event.place_path) {
-					settled.path, settled.one_place, settled.place_path = nil, false, nil
-					return settled
-				}
+				add_carried_place(state, walked, {path, below})
+			}
+		}
+		entry := state.graph.prov_slots[slot]
+		if entry.late_from == 0 {
+			continue
+		}
+		late := state.graph.prov_slots[entry.late_from - 1]
+		if !prov_offsets_include(late.offsets, entry.offsets) {
+			add_carried_place(state, walked, {}) // below one of those, so it is not known where
+			continue
+		}
+		for at in late.offsets {
+			add_carried_place(state, walked, {at.path, late.offsets_merged ? nil : below})
+		}
+	}
+}
+
+@(private = "file")
+add_carried_place :: proc(state: ^Prov_Solve, walked: [][]Proj_Step, at: Carried_Place) {
+	if place_is_walked(walked, at) {
+		return
+	}
+	for known in state.carried {
+		if prov_same_path(known.path, at.path) && len(known.below) == len(at.below) { return }
+	}
+	append(&state.carried, at)
+}
+
+@(private = "file")
+place_is_walked :: proc(walked: [][]Proj_Step, at: Carried_Place) -> bool {
+	for place in walked {
+		if len(place) == len(at.path) + len(at.below) && prov_same_path(place[:len(at.path)], at.path) &&
+		   prov_same_path(place[len(at.path):], at.below) {
+			return true
+		}
+	}
+	return false
+}
+
+// The slots `walked` misses at the places of `state.carried` in what `loan_index` lends,
+// left in `state.carried_slots`, and the last such place.
+@(private = "file")
+find_carried_slots :: proc(state: ^Prov_Solve, walked: [][]Proj_Step, loan_index: int) -> (found: Carried_Place) {
+	graph := state.graph
+	loan := graph.loans[loan_index]
+	clear(&state.carried_slots)
+	for at in state.carried {
+		before := len(state.carried_slots)
+		within :: proc(state: ^Prov_Solve, walked: [][]Proj_Step, slot: int, path: []Proj_Step, at: Carried_Place) {
+			if !paths_overlap_joined(path, at.path, at.below) {
+				return
+			}
+			for place in walked {
+				if paths_overlap(path, place) { return }
+			}
+			append_unique(&state.carried_slots, slot)
+		}
+		for slot in loan_own_slots(graph, loan, graph.roots[int(loan.root)]) {
+			path := graph.prov_slots[slot].path
+			if paths_overlap(path, loan.path) {
+				within(state, walked, slot, path[min(len(path), len(loan.path)):], at)
+			}
+		}
+		for slot in graph.caller_slots[Loan_Id(loan_index)][:] {
+			within(state, walked, slot, graph.prov_slots[slot].path, at)
+		}
+		if len(state.carried_slots) > before { found = at }
+	}
+	return
+}
+
+// A store as it lands here: in the one element its carriers may all name, and with the
+// landings the walk missed in `state.landings` (`gather_carried_places`), which leave it
+// more than one place.
+@(private)
+publish_settled :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) -> Prov_Event {
+	settled := event
+	if event.through_element && event.store == nil {
+		if element := carriers_element(state, event.into, reach); len(element.slots) > 0 {
+			settled.store = element
+		}
+	}
+	clear(&state.landings)
+	whole: [1][]Proj_Step
+	walked := walked_places(event, &whole)
+	if len(event.path) == 0 {
+		return settled
+	}
+	gather_carried_places(state, event, walked, reach)
+	for slot in event.into {
+		loans := set_bits(reach_row(state, reach, slot), state.loans)
+		for index in next_set_bit(&loans) {
+			if at := find_carried_slots(state, walked, index); len(state.carried_slots) > 0 {
+				append(&state.landings, Carried_Landing{index, slot, at})
 			}
 		}
 	}
+	settled.one_place &&= len(state.landings) == 0
 	return settled
 }
 
 // The one loan a store's carriers name (`Prov_Event.one_place`, as settled by
-// `publish_place_settled`), or -1 when it may land in more than one storage
+// `publish_settled`), or -1 when it may land in more than one storage
 // (design.md "Values that contain borrows"). A pointer holding no loan on some path
 // is unchecked, whose use is the program's responsibility (design.md "What is not
 // checked").
@@ -1449,6 +1597,7 @@ load_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 @(private)
 read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, reads: ^[dynamic]int = nil) -> Precision_Loss {
 	graph := state.graph
+	state.carried_read = false
 	if event.load == .Writable {
 		return read_writable_content(state, event, reach, reads)
 	}
@@ -1458,9 +1607,9 @@ read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 	if event.through_element {
 		named = carriers_element(state, event.into, reach)
 	}
-	// Without places of its own, the load reads `path`.
-	whole := [1][]Proj_Step{event.path}
-	places := event.load_places if event.load_places != nil else whole[:]
+	whole: [1][]Proj_Step
+	places := walked_places(event, &whole)
+	gather_carried_places(state, event, places, reach)
 	for carrier in event.into {
 		loans := set_bits(reach_row(state, reach, carrier), state.loans)
 		for index in next_set_bit(&loans) {
@@ -1471,8 +1620,14 @@ read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 			if narrowed, known := view_element_loan(graph, event.element, index); known {
 				lent = narrowed.path
 			}
+			find_carried_slots(state, places, index)
+			for slot in state.carried_slots {
+				read_slot(state, slot, reach, &loss, reads)
+			}
+			elsewhere := len(state.carried_slots) > 0
+			state.carried_read ||= elsewhere
 			for place in places {
-				if !load_through_loan(state, index, place, reach, &loss, reads, elements, lent) {
+				if !load_through_loan(state, index, place, reach, &loss, reads, elements, lent, elsewhere) {
 					loss |= state.precision[carrier]
 				}
 			}
@@ -1586,35 +1741,35 @@ slot_carrier_type :: proc(graph: ^Flow_Graph, index: int) -> Type_Id {
 
 // design.md "Values that contain borrows": a call moves carriers among the
 // storage its argument's mutable carriers lead to, so each there of a type the
-// call moves may now hold what any there of a type it may have come from held.
+// call moves may now hold what any there of the type it came from held.
 @(private)
 rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 	clear(&state.rearranged)
 	land_load(state, event, reach, read_writable_content(state, event, reach, &state.rearranged))
 	reads := state.rearranged
-	join :: proc(state: ^Prov_Solve, reach: []u8, reads: []int, type: Type_Id, every: bool) {
+	join :: proc(state: ^Prov_Solve, reach: []u8, reads: []int, moved: Moved_Carrier, every: bool) {
 		graph := state.graph
 		mem.zero_slice(state.merged)
 		loss: Precision_Loss
 		for index in reads {
-			if every || carrier_may_land_in(graph.k.c, type, slot_carrier_type(graph, index)) {
+			if every || carrier_may_land_in(graph.k.c, moved.from, slot_carrier_type(graph, index)) {
 				bytes_or(state.merged, reach_row(state, reach, index))
 				loss |= state.precision[index]
 			}
 		}
 		for index in reads {
-			if every || slot_carrier_type(graph, index) == type || slot_carrier_type(graph, index) == INVALID_TYPE {
+			if every || slot_carrier_type(graph, index) == moved.into || slot_carrier_type(graph, index) == INVALID_TYPE {
 				bytes_or(reach_row_written(state, reach, index), state.merged)
 				state.precision[index] |= loss
 			}
 		}
 	}
 	if event.rearranged.any {
-		join(state, reach, reads[:], INVALID_TYPE, true)
+		join(state, reach, reads[:], {}, true)
 		return
 	}
-	for type in event.rearranged.types {
-		join(state, reach, reads[:], type, false)
+	for moved in event.rearranged.types {
+		join(state, reach, reads[:], moved, false)
 	}
 }
 
@@ -1707,7 +1862,8 @@ deeper_content_loan :: proc(root: Prov_Root, loan: Prov_Loan, loan_index: int) -
 // Joins into `state.merged` what the storage one loan names holds at `path`;
 // false when that storage has no local content, and the loan stands for it. A
 // parameter's caller storage is never local: its `content_loans` stand for it,
-// and `elements`, when given, for the one element of it the load names.
+// and `elements`, when given, for the one element of it the load names. With
+// `elsewhere`, the load read that storage at another place, so it has content.
 @(private = "file")
 load_through_loan :: proc(
 	state: ^Prov_Solve,
@@ -1718,6 +1874,7 @@ load_through_loan :: proc(
 	reads: ^[dynamic]int,
 	elements: []int = nil,
 	lent: []Proj_Step = nil,
+	elsewhere := false,
 ) -> bool {
 	graph := state.graph
 	loan := graph.loans[loan_index]
@@ -1736,19 +1893,25 @@ load_through_loan :: proc(
 			continue
 		}
 		found = true
-		loss^ |= state.precision[index]
-		bytes_or(state.merged, reach_row(state, reach, index))
-		note_read(reads, index)
+		read_slot(state, index, reach, loss, reads)
 	}
 	if found {
 		return true
 	}
 	loss^ |= path_precision(loan.path)
-	if !read_caller_slots(state, loan_index, path, reach, loss, reads, elements) &&
+	if !read_caller_slots(state, loan_index, path, reach, loss, reads, elements) && !elsewhere &&
 	   !(root.kind == .Param && !loan.content && load_pointee_paths(state, root, path)) {
 		bit_mark(state.merged, deeper_content_loan(root, loan, loan_index))
 	}
 	return false
+}
+
+// Joins what `slot` holds into `state.merged`.
+@(private = "file")
+read_slot :: proc(state: ^Prov_Solve, slot: int, reach: []u8, loss: ^Precision_Loss, reads: ^[dynamic]int) {
+	loss^ |= state.precision[slot]
+	bytes_or(state.merged, reach_row(state, reach, slot))
+	note_read(reads, slot)
 }
 
 @(private = "file")
@@ -1786,9 +1949,7 @@ read_caller_slots :: proc(
 			continue
 		}
 		read = true
-		loss^ |= state.precision[slot]
-		bytes_or(state.merged, reach_row(state, reach, slot))
-		note_read(reads, slot)
+		read_slot(state, slot, reach, loss, reads)
 	}
 	return read
 }
@@ -1840,12 +2001,14 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 						}
 					}
 				}
+				event.several_places = state.carried_read
 				event.sources = reads[:]
 				event.reads_parameter = reads_only_parameters(state, event.into)
 				prov_reborrow_loaded(state.graph, event)
 			} else {
 				if event.kind == .Publish {
 					event.replaces = publish_replaced_slots(state, event, state.reach, state.ended)
+					event.several_places = len(state.landings) > 0
 				}
 				if event.kind == .Live {
 					event.keeps_live = with_held_content(state, event.hands_on ? event.sources : event.keeps_live, content_loans[:])
@@ -1939,7 +2102,7 @@ view_elements_apart :: proc(state: ^Prov_Solve, a: Prov_View_At, a_slot: int, b:
 // The slots a store through carriers replaces (`publish_into_loan`).
 @(private = "file")
 publish_replaced_slots :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended: []bool) -> []int {
-	settled := publish_place_settled(state, event, reach)
+	settled := publish_settled(state, event, reach)
 	one := publish_one_loan(state, settled, reach, ended)
 	if one < 0 {
 		return nil

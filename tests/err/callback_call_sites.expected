@@ -1,0 +1,21 @@
+L0512
+@22:3
+`cache` cannot be modified by a procedure this call may reach here: a read-only slice of it is still in use
+L0731
+@44:14
+`apply` may write `hits`, which every task and the parent share
+L0731
+@44:30
+`apply` may write `hits`, which every task and the parent share
+L0512
+@58:2
+`cache` cannot be modified by `resets` here: a read-only slice of it is still in use
+L0512
+@72:2
+`cache` cannot be modified by `pass` here: a read-only slice of it is still in use
+L0512
+@76:2
+`cache` cannot be modified by a procedure this call may reach here: a read-only slice of it is still in use
+L0512
+@88:2
+`cache` cannot be modified by a procedure this call may reach here: a read-only slice of it is still in use

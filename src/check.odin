@@ -926,8 +926,10 @@ resolve_anon_record :: proc(k: ^Checker, value: ^Type_Anon_Record) -> Type_Id {
 			continue
 		}
 		for name in field.names {
-			name_id := name_identifier(k.c, name)
+			// grammar.md "Records": `_` is unnamed padding, as in a struct.
+			name_id := INVALID_IDENTIFIER
 			if name.text != "_" {
+				name_id = name_identifier(k.c, name)
 				if name_id in names {
 					errorf(k.c, name.span, "L0304", "`%s` is already a field of this record", name.text)
 					continue

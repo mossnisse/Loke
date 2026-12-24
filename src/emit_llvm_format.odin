@@ -503,8 +503,8 @@ emit_format_struct :: proc(e: ^Emitter, type, under: Type_Id, address: string) {
 	written := 0
 	for field, index in info.fields {
 		sym := symbol_of(e.c, field)
-		if sym == nil || !sym.public {
-			continue // the same public rule the metadata table follows
+		if sym == nil || !sym.public || field_is_padding(e.c, field) {
+			continue // as the metadata table leaves out
 		}
 		if written > 0 {
 			strings.write_string(&text, ", ")

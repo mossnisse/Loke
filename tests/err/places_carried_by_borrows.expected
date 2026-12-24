@@ -1,0 +1,21 @@
+L0513
+@23:14
+this pointer is used after `data`, the local it borrows, has ended
+L0512
+@35:17
+`n` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@50:2
+`n` cannot be dropped here: a read-only pointer of it is still in use
+L0513
+@66:14
+this pointer is used after `n`, the local it borrows, has ended
+L0513
+@81:14
+this pointer is used after `n`, the local it borrows, has ended
+L0512
+@94:2
+`n` cannot be dropped here: a read-only pointer of it is still in use
+L0513
+@111:14
+this pointer is used after `n`, the local it borrows, has ended

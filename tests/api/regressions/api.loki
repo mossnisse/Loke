@@ -83,3 +83,51 @@ Shadowed :: struct {
 }
 
 shadows :: proc(Shadowed: int, v: $T, w := Shadowed) -> Shadowed ---;
+
+when (LOKE_DEBUG) {
+
+// Private to the package, but a public declaration names it.
+Branched :: struct {
+	dbg: int,
+}
+
+} else {
+
+// Private to the package, but a public declaration names it.
+Branched :: struct {
+	rel: int,
+}
+
+}
+
+branched :: proc() -> Branched ---;
+
+impl Branched {
+	// Outside both branches.
+	id :: proc(self) -> int ---;
+}
+
+when (LOKE_OS == .Linux) {
+
+// Private to the package, but a public declaration names it.
+Split :: struct {
+	value: i32,
+}
+
+}
+
+when (LOKE_OS == .Linux) {
+
+split :: proc() -> Split ---;
+
+}
+
+Wrapped :: struct {
+	x: int,
+	// and fields private to the package
+};
+
+wrapped :: proc(a: int) -> int ---;
+
+@(link_name="GetTickCount")
+ticks :: proc "c" () -> u32 ---;

@@ -253,12 +253,11 @@ prov_call_allocator_use :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	if builtin == .Drop || builtin == .Free_All {
 		return
 	}
-	// A supplied member changes storage only as a growing or shrinking
-	// container operation does, and a conversion, as `rawptr(p)`, never does.
+	// A conversion, as `rawptr(p)`, never changes storage.
 	member := symbol_of(c, v.resolution.chosen_overload)
 	supplied := member != nil && member.synth != .None
 	_, converts := v.operation.(Call_Conversion)
-	changes_storage := !converts && (!supplied || (member.synth == .Container_Op && .Allocates in CONTAINER_OP_EFFECTS[member.container_op]))
+	changes_storage := !converts && (!supplied || supplied_changes_storage(member))
 	followed := call_follows_bodies(c, v)
 	info := underlying_info(c, call_proc_type(c, v))
 	// A text operation borrows its operands rather than copying them.

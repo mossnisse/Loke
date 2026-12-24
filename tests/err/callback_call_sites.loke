@@ -1,0 +1,106 @@
+// design.md "Global write effects": what a call passes, or goes through, is resolved for
+// that call alone: the passes of an unrolled `foreach` share its span, a default argument
+// reads what its own call binds, and a member the compiler supplies runs the hooks and
+// operators a direct call of it does.
+package main;
+
+import "core:fmt";
+
+cache: [dynamic]int;
+hits: int;
+
+quiet :: proc() {}
+reset :: proc() { cache.clear(); cache.shrink(); }
+tally :: proc() { hits += 1; }
+apply :: proc(f: proc()) { f(); }
+
+unrolled :: proc() {
+	view: []int = cache;
+	foreach ($i in 0 ..< 2) {
+		f := quiet;
+		when (i == 0) { f = reset; }
+		f();
+	}
+	fmt.println(view[0]);
+}
+
+// Only the second pass resets, after its last use of the view.
+unrolled_last :: proc() {
+	foreach ($i in 0 ..< 2) {
+		f := quiet;
+		when (i == 1) { f = reset; }
+		view: []int = cache;
+		n := view[0];
+		f();
+		when (i == 0) { n += view[0]; }
+		fmt.println(n);
+	}
+}
+
+unrolled_tasks :: proc() {
+	foreach ($i in 0 ..< 2) {
+		f := quiet;
+		when (i == 0) { f = tally; }
+		parallel { spawn apply(f); spawn apply(f); }
+	}
+}
+
+run :: proc(f: proc()) -> int { f(); return 1; }
+defaulted :: proc(f: proc(), n: int = run(f)) -> int { return n; }
+resets :: proc() { _ = defaulted(reset); }
+// `f` in the default is `quiet`, not the callback received here.
+received :: proc(h: proc()) { _ = defaulted(quiet); }
+
+default_argument :: proc() {
+	view: []int = cache;
+	received(reset);
+	fmt.println(view[0]);
+	resets();
+	fmt.println(view[0]);
+}
+
+@(move_only)
+Guard :: struct { n: int }
+impl Guard {
+	done :: hook(drop) proc(self: inout Guard) { if (self.n != 0) { reset(); } }
+}
+
+pass :: proc(f: proc(xs: inout [dynamic]Guard), xs: inout [dynamic]Guard) { f(inout xs); }
+
+supplied_drop :: proc(xs: inout [dynamic]Guard) {
+	view: []int = cache;
+	pass(([dynamic]Guard).clear, inout xs);
+	fmt.println(view[0]);
+	again: []int = cache;
+	f := ([dynamic]Guard).clear;
+	f(inout xs);
+	fmt.println(again[0]);
+}
+
+Ranked :: struct { n: int }
+impl Ranked {
+	less :: operator(<) proc(a, b: Ranked) -> bool { reset(); return a.n < b.n; }
+}
+
+supplied_order :: proc(xs: inout [dynamic]Ranked) {
+	view: []int = cache;
+	f := ([dynamic]Ranked).sort;
+	f(inout xs);
+	fmt.println(view[0]);
+	// This one runs neither.
+	last: []int = cache;
+	g := ([dynamic]Ranked).reserve;
+	g(inout xs, 4);
+	fmt.println(last[0]);
+}
+
+main :: proc() {
+	unrolled();
+	unrolled_last();
+	unrolled_tasks();
+	default_argument();
+	guards: [dynamic]Guard = {};
+	supplied_drop(inout guards);
+	ranked: [dynamic]Ranked = {};
+	supplied_order(inout ranked);
+}

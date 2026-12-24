@@ -35,6 +35,24 @@ checklist.
   `T.SCALE` was; it is `L0408`. Upgrade by dropping one bound, or by making the members agree.
 - A composite literal's type is not written in parentheses, as [grammar.md](docs/grammar.md) says:
   `(Foo){x = 1}` was accepted. Upgrade by removing the parentheses.
+- A call through a procedure value takes in what the value runs in three cases that were missed
+  ([Global write effects](docs/design.md#global-write-effects)): a value that differs between the
+  passes of an unrolled `foreach`; a parameter read by another parameter's default, as in
+  `two :: proc(f: proc(), n: int = run(f))`; and a member the compiler supplies, as
+  `f := ([dynamic]Guard).clear`, which runs its elements' `drop` hooks or operators. A borrow of a
+  global the call writes was used after it, and tasks could race. Each is `L0512`, `L0511`, or
+  `L0731`. Upgrade by ending the borrow before the call, or by not sharing the global.
+- A call that stores a borrow it took through one field of its argument into a field of another type
+  leaves that borrow there
+  ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). After
+  `link :: proc(s: ^mut S) { s^.p = &s^.xs[0]; }`, `s.p` could outlive what `s.xs` borrowed, and a
+  mutable one was used beside `s.xs`. Each is `L0513`, `L0512`, or `L0641`. Upgrade by keeping what
+  the slice borrows for as long as the pointer, or by using one of them at a time.
+- A load or a store through a pointer reaches every place it may point at
+  ([Places and overlap](docs/design.md#places-and-overlap)). Missed were a place the pointer is given
+  later in a loop, a field reached through another pointer where it may also name a whole variable,
+  and a pointer read back out of a record, as `h^.q^.v`. A borrow stored there could be used after
+  its storage ended. Each is `L0513` or `L0512`. Upgrade by ending the use before the storage.
 - An `inout` result, or a part of one, that a `..dyn I` pack views stays borrowed until the call
   returns when its type is a `string`, a container, or anything else with a copy or drop to run
   ([Variadic parameters](docs/design.md#variadic-parameters)). With
@@ -590,6 +608,12 @@ checklist.
   ([Interface bodies](docs/design.md#interface-bodies)); calling it was `L0363`.
 - A bare bound in an interface's own `where` clause grants its requirements what satisfied it
   ([`where` clauses](docs/design.md#where-clauses)), as one written in its body does.
+- A `_` padding field of an anonymous record takes no element, binds nothing, and is not printed, as
+  in a struct ([Anonymous records](docs/design.md#anonymous-records)).
+- An interface file shows the private types every `when` branch of a declaration names, not only
+  those of the branch this build takes, drops the parentheses around a definition, and ends a
+  foreign signature written `--- ;` as one written `---;`
+  ([Interface files](docs/compiler-guide.md#interface-files)). Some such files did not parse.
 - Code nested past the parser's limit in procedure literal arguments is reported at once. Each
   argument around it doubled the time, so 16 of them took over ten seconds.
 - A missing `;` before `if (name) {` is one error, not four.
