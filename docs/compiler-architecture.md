@@ -797,7 +797,17 @@ Keep these contracts:
   runs after the carrier was read, so the carrier is captured (`prov_capture`),
   read-only for the hold, and the hold of a captured or loaded carrier is a
   reborrow made once the place is complete (`prov_reserve_carriers`), so that
-  the index's own use of the carrier is no conflict with the reservation.
+  the index's own use of the carrier is no conflict with the reservation. Where
+  the index or a bound itself wrote a carrier the place is reached through, the
+  call uses what was captured instead of finding the place again
+  (`prov_begin_evaluation`, `prov_end_evaluation`).
+- **What is evaluated is kept as it was.** A walk returns the slots of the
+  variable an expression names, which a later write redefines. Where what is
+  evaluated next may write it, `prov_capture_before` copies those slots into
+  temporaries: a sliced or indexed operand before its bounds or indices, and each
+  value of a declaration or assignment before the values and destinations after
+  it. A `foreach` captures a source that is no place (`walk_flow_foreach`), while
+  a place is read again at each step.
 - **A place found in owned storage is held until it is used.** design.md
   "Evaluation order" reserves an indexed or sliced operand while its index or
   bounds are evaluated, and a compound assignment's destination while its right

@@ -45,12 +45,17 @@ prov_case_field :: proc(
 // The loans a binding that views another place holds, which a borrow of it holds
 // beside its own (`prov_borrow`). They decide where a borrow of a lending binding
 // may go; one whose loans end with its step stays a local (`root_names_source`).
+// With `source_type`, some of `loans` are what a value of it holds, and the binding
+// is its part at `at`.
 @(private)
-prov_bind_view :: proc(graph: ^Flow_Graph, id: Symbol_Id, loans: []int, lends := true) {
+prov_bind_view :: proc(
+	graph: ^Flow_Graph, id: Symbol_Id, loans: []int, lends := true, source_type := INVALID_TYPE, at: []Proj_Step = nil,
+) {
 	if id == INVALID_SYMBOL || len(loans) == 0 {
 		return
 	}
 	graph.view_loans[id] = loans
+	graph.view_places[id] = Prov_View_Place{source_type, at}
 	if !lends {
 		graph.step_views[id] = true
 	}
@@ -64,6 +69,18 @@ prov_root_view :: proc(graph: ^Flow_Graph, root: Root_Id) -> []int {
 		return nil
 	}
 	return graph.view_loans[graph.roots[int(root)].symbol]
+}
+
+// `prov_root_view` for an access to `path` in the binding, which uses only what its
+// source holds there.
+@(private)
+prov_root_view_at :: proc(graph: ^Flow_Graph, root: Root_Id, path: []Proj_Step) -> []int {
+	viewed := prov_root_view(graph, root)
+	if len(viewed) == 0 {
+		return nil
+	}
+	place := graph.view_places[graph.roots[int(root)].symbol]
+	return prov_select_content(graph, viewed, place.type, prov_concat_path(graph, place.at, path))
 }
 
 // design.md "Switch ownership": a payload binding over a place names the
@@ -200,9 +217,15 @@ prov_bind_case_region :: proc(graph: ^Flow_Graph, id: Symbol_Id, subject: Value_
 		graph.region_aliases[id] = aliases
 		if !uncertain { return }
 	}
-	if underlying_kind(graph.k.c, subject_type) == .Union && len(variants) == 1 {
-		path := prov_extend(graph, nil, proj_field(variants[0]))
-		if slot >= 0 { path = prov_extend(graph, path, proj_field(slot)) }
+	path: []Proj_Step
+	if underlying_kind(graph.k.c, subject_type) == .Union {
+		for variant in variants {
+			path = prov_extend(graph, nil, proj_field(variant))
+			if slot >= 0 { path = prov_extend(graph, path, proj_field(slot)) }
+			prov_note_binding_alias(graph, id, subject, path)
+		}
+	}
+	if len(path) > 0 && len(variants) == 1 {
 		if type_is_carrier(graph.k.c, sym.type) || type_is_allocator(graph.k.c, sym.type) ||
 		   type_is_region_provider(graph.k.c, sym.type) {
 			prov_merge_region_of(graph, id, prov_result_region_at(graph, subject, path))

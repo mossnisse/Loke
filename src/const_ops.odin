@@ -526,6 +526,10 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 		// design.md "Comparison operators": two null addresses are both zero, so
 		// equal, and ordered as equal values are.
 		order = 0
+	case a.kind == .Nil && const_is_integral(b), const_is_integral(a) && b.kind == .Nil:
+		// design.md "Allocation failure": no failure is the zero error, `.Nil`
+		// here, and a refused size is never zero (`const_from_storage`).
+		order = a.kind == .Nil ? -1 : 1
 	case a.kind == .Type && b.kind == .Type:
 		if op != .Eq_Eq && op != .Not_Eq {
 			return false, false
@@ -826,8 +830,12 @@ const_from_storage :: proc(c: ^Compiler, storage: mem.Allocator, bytes: []u8, wr
 
 // Converts a constant to a target type. Only an `explicit` `T(v)` turns a float
 // into an integer, truncating it; an implicit conversion refuses even an
-// integral float.
-convert_const :: proc(c: ^Compiler, value: Const_Value, target: Type_Id, explicit: bool, allocator: mem.Allocator = {}) -> (Const_Value, bool) {
+// integral float. `typed` says that the value has a runtime type: an integer
+// that overflows a float is then an infinity, as at run time, where an unfixed
+// one is refused.
+convert_const :: proc(
+	c: ^Compiler, value: Const_Value, target: Type_Id, explicit: bool, allocator: mem.Allocator = {}, typed := false,
+) -> (Const_Value, bool) {
 	storage := value_allocator(c, allocator)
 	info := underlying_info(c, target)
 	if info == nil {
@@ -898,10 +906,10 @@ convert_const :: proc(c: ^Compiler, value: Const_Value, target: Type_Id, explici
 			if value.float_bits == info.bits && value.exact == nil {
 				return value, true
 			}
-			// design.md "Number literals": an unfixed value is rounded once, and a
-			// finite constant may not round to an infinity.
+			// design.md "Number literals": a finite unfixed value is rounded once,
+			// and may not round to an infinity. A typed value has no exact one.
 			converted := float_const(exact_to_float(storage, value, info.bits), info.bits)
-			return converted, !math.is_inf(converted.float) || (value.exact == nil && math.is_inf(value.float))
+			return converted, value.exact == nil || !math.is_inf(converted.float)
 		case .Integer, .Rune:
 			// design.md "Implicit type conversions": a rune constant never
 			// becomes a float implicitly.
@@ -909,6 +917,7 @@ convert_const :: proc(c: ^Compiler, value: Const_Value, target: Type_Id, explici
 				return value, false
 			}
 			converted, fits := bi_to_float(storage, value.integer, info.bits)
+			fits ||= typed
 			return fits ? float_const(converted, info.bits) : value, fits
 		}
 	case .Typeid, .Type:
@@ -917,6 +926,8 @@ convert_const :: proc(c: ^Compiler, value: Const_Value, target: Type_Id, explici
 		if value.kind == .Type {
 			return value, true
 		}
+	case .Allocator_Error:
+		return value, value.kind == .Integer
 	case .Simd:
 		// design.md "SIMD vectors": each lane converts as a scalar would, and a
 		// scalar splats into every lane.
@@ -936,14 +947,14 @@ convert_const :: proc(c: ^Compiler, value: Const_Value, target: Type_Id, explici
 		}
 		if value.kind == .Aggregate {
 			for lane, index in value.aggregate.elements {
-				converted, fits := convert_const(c, lane, info.element, explicit, allocator)
+				converted, fits := convert_const(c, lane, info.element, explicit, allocator, typed = true)
 				if !fits {
 					return value, false
 				}
 				elements[index] = converted
 			}
 		} else {
-			splat, fits := convert_const(c, value, info.element, explicit, allocator)
+			splat, fits := convert_const(c, value, info.element, explicit, allocator, typed)
 			if !fits {
 				return value, false
 			}
@@ -951,7 +962,7 @@ convert_const :: proc(c: ^Compiler, value: Const_Value, target: Type_Id, explici
 		}
 		aggregate^ = Const_Aggregate{type = target, elements = elements}
 		return Const_Value{kind = .Aggregate, aggregate = aggregate}, true
-	case .Struct, .Array, .Union, .Dynamic_Array, .Map:
+	case .Struct, .Array, .Slice, .Union, .Dynamic_Array, .Map:
 		return retype_aggregate(c, value, target, explicit, storage)
 	}
 	return value, false
@@ -990,7 +1001,7 @@ truncate_float_const :: proc(storage: mem.Allocator, value: Const_Value, bits: i
 	return Const_Value{kind = kind, integer = truncated}, true
 }
 
-// A struct, array, union, or empty container constant keeps its representation when it converts
+// A struct, array, slice, union, or empty container constant keeps its representation when it converts
 // to its own type, when a labelled record drops its labels, or, written out,
 // between a distinct type and its underlying one (design.md "Distinct types").
 @(private = "file")

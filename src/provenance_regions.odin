@@ -688,12 +688,6 @@ prov_type_or_wrapped :: proc(
 	return false
 }
 
-@(private = "file")
-prov_carries_allocator :: proc(c: ^Compiler, type: Type_Id) -> bool {
-	return prov_type_or_wrapped(c, type, proc(c: ^Compiler, type: Type_Id) -> bool {
-		return type_is_allocator(c, type)
-	})
-}
 
 // Whether a value of `type` holds an allocator handle anywhere in it, a record's
 // fields and a union's payloads included, not behind a carrier.
@@ -851,7 +845,7 @@ prov_region_of :: proc(graph: ^Flow_Graph, id: Value_Id) -> Region_Set {
 		}
 		return prov_call_region(graph, id, value.type)
 	}
-	return Region_Set{unknown = prov_carries_allocator(c, value.type)}
+	return Region_Set{unknown = prov_holds_allocator(c, value.type)}
 }
 
 // design.md "Allocator regions and region provenance": a copy of a managed
@@ -907,7 +901,7 @@ prov_viewed_region :: proc(graph: ^Flow_Graph, id: Value_Id, whole := true) -> R
 		out, known := prov_carrier_storage_regions(graph, id, nil, .All)
 		// One a parameter holds, which no write here pointed anywhere, views what its
 		// argument's carriers lead to (`prov_region_content_at`).
-		if root, path, _ := prov_value_place_of(graph, id); !known && root != NO_ROOT && prov_root_is_parameter(graph, root) {
+		if root, path, _ := prov_value_place_of(graph, id); !known && root != NO_ROOT {
 			region_merge(&out, prov_region_content_at(graph, root, path, .All, id))
 		}
 		return whole ? prov_unnamed_allocator(graph, out, known, viewed) : out
@@ -1034,16 +1028,18 @@ prov_add_loaded_parameter :: proc(set: ^Region_Set, direct: Region_Set, read: Re
 // it is one more load below for this body's callers (`prov_region_content_at`). Unless
 // the read may have been of `handles`, the allocator handles there are left out: what
 // was read holds owners alone, and a handle beside them backs none of them
-// (`Region_Read`). `known` says whether every target the argument may have was found,
+// (`Region_Read`). With `handles_only`, for a call that may build its result with one,
+// only those are found. `known` says whether every target the argument may have was found,
 // so the walk left none of what it views out.
 @(private = "file")
-prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, loaded: bool) -> (out: Region_Set, known: bool) {
+prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, loaded: bool, handles_only := false) -> (out: Region_Set, known: bool) {
 	Walk :: struct {
 		graph:   ^Flow_Graph,
 		seen:    Written_Alias_Visits,
 		out:     Region_Set,
 		handles: bool,
 		loaded:  bool,
+		only:    bool,
 	}
 	walk :: proc(w: ^Walk, target: Storage_Id, at: []Proj_Step) {
 		if target == 0 {
@@ -1057,11 +1053,11 @@ prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, lo
 		}
 		root := prov_root_for_storage(graph, target)
 		type := prov_type_at(c, prov_storage(graph, target).type, bounded)
-		if w.handles {
+		if w.handles && !w.only {
 			region_merge(&w.out, prov_region_content_at(graph, root, bounded, .All))
 		} else {
 			for field in region_field_shape(c, type, graph.alloc) {
-				if region_field_is_allocator(c, type, field) { continue }
+				if region_field_is_allocator(c, type, field) != w.only { continue }
 				region_merge(&w.out, prov_region_content_at(graph, root, prov_concat_path(graph, bounded, field.path), field.own ? .Own : .All))
 			}
 		}
@@ -1072,7 +1068,7 @@ prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, lo
 			}
 		}
 	}
-	w := Walk{graph = graph, seen = make(Written_Alias_Visits, graph.alloc), handles = handles, loaded = loaded}
+	w := Walk{graph = graph, seen = make(Written_Alias_Visits, graph.alloc), handles = handles, loaded = loaded, only = handles_only}
 	aliases := prov_value_aliases(graph, argument)
 	// A target standing for what a parameter's carriers lead to says nothing of where.
 	known = len(aliases) > 0
@@ -1172,14 +1168,30 @@ prov_bind_element_region :: proc(
 		graph, prov_effect_active(graph) && prov_effect_symbol_relevant(graph, id),
 		Prov_Effect_Element{id, iterable, prov_effect_copy(graph, element), traversed, next},
 	)
-	sym := symbol_of(graph.k.c, id)
-	if sym != nil && traversed && prov_type_has_region(graph.k.c, sym.type) {
-		prov_bind_traversal_aliases(graph, id, iterable, element)
-	}
-	if sym == nil || !(type_is_managed(graph.k.c, sym.type) || type_is_carrier(graph.k.c, sym.type)) {
+	c := graph.k.c
+	sym := symbol_of(c, id)
+	if sym == nil || !prov_type_has_region(c, sym.type) {
 		return
 	}
+	if traversed {
+		prov_bind_traversal_aliases(graph, id, iterable, element)
+		if prov_aliases_settle(graph.region_aliases[id]) { return }
+	}
 	set, step := prov_owned_step_region(graph, sym, next)
+	source := prov_value(graph, iterable).type
+	stored := element != nil && prov_type_stores_elements(c, source)
+	if stored {
+		prov_note_binding_alias(graph, id, iterable, element)
+	} else {
+		prov_note_yielded_alias(graph, id, iterable)
+	}
+	views := type_is_carrier(c, source)
+	// design.md "Region tracking": a container's own allocation is separate from its
+	// elements' regions, so what is taken from the element is in those alone.
+	if stored && step == .Storage && !traversed && !views && !type_is_carrier(c, sym.type) {
+		prov_define_value_regions(graph, prov_root_for_symbol(graph, id), nil, iterable, element)
+		return
+	}
 	if step != .Result {
 		region_merge(&set, prov_storage_region(graph, iterable))
 	}
@@ -1193,13 +1205,23 @@ prov_bind_element_region :: proc(
 	case .Storage:
 		// An iterator that hands out views, as `chunks_mut`'s does, is a record and
 		// no view itself: what it yields views what its own carriers do.
-		if prov_type_is_view_carrier(graph.k.c, sym.type) && !type_is_carrier(graph.k.c, prov_value(graph, iterable).type) {
+		if prov_type_is_view_carrier(c, sym.type) && !views {
 			region_merge(&set, prov_viewed_region(graph, iterable))
 		}
 	}
 	if !region_is_empty(set) {
 		prov_merge_region_of(graph, id, set)
 	}
+}
+
+// Whether a loop over a value of `type` reads elements stored in it or in what it
+// views, one step below it; an iterator, as `chunks_mut`'s, makes its own.
+@(private)
+prov_type_stores_elements :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	#partial switch underlying_kind(c, type) {
+	case .Array, .Dynamic_Array, .Map, .Slice: return true
+	}
+	return false
 }
 
 // Where a loop element's regions come from: the storage the loop iterates; the
@@ -1326,9 +1348,9 @@ prov_call_region :: proc(graph: ^Flow_Graph, id: Value_Id, result_type: Type_Id)
 	out := Region_Set{}
 	form := prov_value(graph, id).form.(Prov_Form_Call)
 	v, bound := form.call, prov_bound_values(form)
-	allocator_result := prov_carries_allocator(c, result_type)
-	// A diverging call's value is never produced, so it is in no region.
-	if (!type_is_managed(c, result_type) && !allocator_result) || call_diverges(c, v) {
+	// What a returned view is backed by is what it views (`prov_call_viewed_region`). A
+	// diverging call's value is never produced, so it is in no region.
+	if !prov_type_has_region(c, result_type) || prov_type_is_view_carrier(c, result_type) || call_diverges(c, v) {
 		return out
 	}
 	if transfer := prov_value_transfer(graph, id); transfer != nil {
@@ -1389,7 +1411,7 @@ prov_call_region :: proc(graph: ^Flow_Graph, id: Value_Id, result_type: Type_Id)
 			continue
 		}
 		moved := param_mode_at(info, index) == .Move
-		if moved || type_is_allocator(c, prov_value(graph, argument).type) {
+		if moved || prov_holds_allocator(c, prov_value(graph, argument).type) {
 			// design.md "Allocator regions and region provenance": without a body
 			// to follow, an owner built with an allocator argument takes its
 			// region. A direct call's summary already names the allocators its
@@ -1412,7 +1434,18 @@ prov_call_region :: proc(graph: ^Flow_Graph, id: Value_Id, result_type: Type_Id)
 			region_merge(&out, prov_substitute_region(graph, form, summary.region))
 		}
 	}
-	out.unknown ||= !known && region_is_empty(out)
+	// One that may be any procedure may build its result with a handle its arguments
+	// lead to, a `dyn` call's subject included.
+	if !known && type_is_managed(c, result_type) {
+		for argument in bound {
+			if argument != 0 && type_carries_borrow(c, prov_value(graph, argument).type).any {
+				reached, _ := prov_reached_regions(graph, argument, handles = true, loaded = true, handles_only = true)
+				region_merge(&out, reached)
+			}
+		}
+	}
+	// A record of views alone is in what they view, which is no allocation of the call's.
+	out.unknown ||= !known && region_is_empty(out) && (type_is_managed(c, result_type) || prov_holds_allocator(c, result_type))
 	return out
 }
 

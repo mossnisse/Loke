@@ -23,9 +23,6 @@ L0641
 @47:23
 `twos` cannot be used here: a mutable reborrow of it is still in use
 L0641
-@47:31
-`two` cannot be used here: a mutable reborrow of it is still in use
-L0641
 @47:39
 `two` cannot be used here: a mutable reborrow of it is still in use
 L0641

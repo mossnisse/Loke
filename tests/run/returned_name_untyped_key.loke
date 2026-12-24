@@ -88,6 +88,14 @@ large_named_once :: proc() -> Held {
 	return Held{item, width({item = 2})};
 }
 
+// One with nothing to transfer is copied whole, and the copy costs what it holds.
+Plain :: struct { pad: [600]u8 }
+Kept_Plain :: struct { item: Plain, n: int }
+plain_named_once :: proc() -> Kept_Plain {
+	item := Plain{};
+	return Kept_Plain{item, width({item = 2})};
+}
+
 main :: proc() {
 	p := named_twice();
 	fmt.println(p.s, p.n);
@@ -112,5 +120,6 @@ main :: proc() {
 	}
 	held := large_named_once();
 	fmt.println(held.item.text, held.n);
+	fmt.println(plain_named_once().n);
 	fmt.println("end");
 }

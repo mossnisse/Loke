@@ -27,6 +27,7 @@ Prov_State :: struct {
 	// What a non-owning binding (a loop element, a switch payload over a place)
 	// views: every access and borrow through it also uses the source.
 	view_loans:     map[Symbol_Id][]int,
+	view_places:    map[Symbol_Id]Prov_View_Place,
 	// The stored carrier a switch payload binding over a place names, which a
 	// use of the binding uses (`prov_note_view_use`).
 	view_uses:      map[Symbol_Id]Prov_View_Use,
@@ -191,6 +192,8 @@ Prov_State :: struct {
 	// the first of them (`Prov_Reserved.watched`).
 	reserving:       int,
 	reserved_writes: [dynamic]Prov_Reserved_Place,
+	// How many writes through carriers the walk recorded (`prov_end_evaluation`).
+	through_writes:  int,
 }
 
 // design.md "Allocator regions and region provenance": the flow-insensitive
@@ -576,6 +579,13 @@ Prov_Self_Reads :: struct {
 	symbol:  Symbol_Id,
 	index:   int,
 	sources: [dynamic]Prov_Region_Source,
+}
+
+// Where a view binding is in the source it views (`prov_bind_view`): at `at` in a
+// value of `type`, or anywhere in it when that is not given.
+Prov_View_Place :: struct {
+	type: Type_Id,
+	at:   []Proj_Step,
 }
 
 // What a use of a switch payload binding also uses: the slots of the named

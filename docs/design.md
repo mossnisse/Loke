@@ -10247,7 +10247,8 @@ region provenance. Result provenance follows these rules:
   provider provides. A call whose body the checker follows is backed
   by exactly the allocators that body builds the result with, so an allocator
   argument the body never uses backs nothing. A call it cannot follow, through a
-  procedure value or a `dyn` slot, is backed by every allocator argument, and
+  procedure value or a `dyn` slot, is backed by every allocator argument and
+  every handle an argument, or the `dyn` value itself, holds or leads to, and
   one through a procedure value by what backs the result of any procedure it
   may be (see [Procedure result contracts](#procedure-result-contracts)). When
   the result can retain shared storage or borrows, it also conservatively keeps
@@ -10275,7 +10276,9 @@ region provenance. Result provenance follows these rules:
   channel's receiver hands out is not in the receiver's regions, and an owner
   taken out of a queue the iterable points at, or built with an allocator it
   holds, is in that queue's or that allocator's. A lent or mutable element is
-  in the regions of the storage it views.
+  in the regions of the storage it views; a value copied out of a container's
+  element is in the element's own, as a copy of `values[i]` is, and not in that
+  of the container's [backing allocation](#region-tracking).
 
 A diagnostic identifies the escaping owner and its shorter-lived allocator
 region.

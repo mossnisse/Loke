@@ -1,0 +1,9 @@
+L0641
+@12:7
+`xs` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@19:7
+`xs` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@27:16
+`xs` cannot be used here: a mutable reborrow of it is still in use

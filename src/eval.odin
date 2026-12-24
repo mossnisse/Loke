@@ -2060,7 +2060,8 @@ eval_conversion :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, succ
 		frozen := freeze(ev, source, ev.alloc) or_return
 		operand = frozen
 	}
-	converted, fits := convert_const(c, operand, v.type, true, ev.alloc)
+	typed := !type_is_untyped(c, expr_base(v.bound[0]).type)
+	converted, fits := convert_const(c, operand, v.type, true, ev.alloc, typed)
 	// A vector's lanes are scalars that the result copies out, so both tables
 	// are scratch once it is made, as `unsafe.transmute`'s are.
 	defer if operand.kind == .Aggregate && type_is_simd(c, v.type) {

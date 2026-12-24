@@ -701,10 +701,10 @@ warn_copy_cost :: proc(
 	}
 	held := held
 	held.site, held.span, held.source, held.type, held.in_loop, held.inline = site, span, source, type, in_loop, !allocates
-	// design.md "Returned constructions": `settle_returned_value` may yet make an
-	// operand's copy a transfer, whatever the copy costs.
+	// design.md "Returned constructions": `settle_returned_value` may yet make a
+	// managed operand's copy a transfer, whatever the copy costs.
 	ident, is_ident := source.(^Expr_Ident)
-	settles := held.operand_of != nil && is_ident && ident.return_uses == .Once_Or_Key
+	settles := held.operand_of != nil && is_ident && ident.return_uses == .Once_Or_Key && type_is_managed(k.c, type)
 	waits := held.adapter != nil || settles || allocates && (held.decl != nil || held.assign != nil || held.operand_of != nil)
 	if !waits {
 		report_copy(k, held)
@@ -810,7 +810,6 @@ report_allocating_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 	add_notef(k.c, NO_SPAN, "%s", hint)
 }
 
-// The held reports, from `mark` on, whose copies last-use transfer left copies.
 // Whether the copy a held report names is still made, now the body is checked.
 @(private = "file")
 held_copy_is_made :: proc(held: Held_Copy_Report) -> bool {

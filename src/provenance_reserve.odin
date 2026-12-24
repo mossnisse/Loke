@@ -93,13 +93,44 @@ prov_end_reserve :: proc(
 	append(reserved, entry)
 }
 
-// Whether an argument evaluated after `entry` wrote a place holding a carrier its
-// place was reached through.
+// Where the evaluation of a reserved argument's place starts, by the writes noted
+// so far.
+Prov_Evaluation :: struct {
+	writes:  int,
+	through: int,
+}
+
+// Starts noting what evaluating a reserved argument's place writes.
+@(private)
+prov_begin_evaluation :: proc(graph: ^Flow_Graph) -> Prov_Evaluation {
+	graph.reserving += 1
+	return {len(graph.reserved_writes), graph.through_writes}
+}
+
+// The place of a reserved argument is evaluated. Its own indices or bounds may have
+// written a carrier it is reached through, as `s[mut exchange(inout s, t).len():]`
+// does, so that finding the place again where the call starts would find another
+// (design.md "Evaluation order"). Then these are `carriers`, as they were captured
+// before the write, for the call to use in its stead; otherwise none. A carrier
+// loaded through another may be written through any pointer.
+@(private)
+prov_end_evaluation :: proc(graph: ^Flow_Graph, start: Prov_Evaluation, carriers: []int, watched: []Prov_Reserved_Place, place: Expr) -> []int {
+	rewritten := prov_reserved_carrier_written(graph, watched, start.writes) ||
+	             graph.through_writes != start.through && len(prov_place_hops(graph, place)) > 1
+	graph.reserving -= 1
+	if graph.reserving == 0 {
+		clear(&graph.reserved_writes)
+	}
+	return carriers if rewritten else nil
+}
+
+// Whether one of the `watched` places, which hold carriers another was reached
+// through, was written since there were `from` writes noted.
 @(private = "file")
-prov_reserved_carrier_written :: proc(graph: ^Flow_Graph, entry: Prov_Reserved) -> bool {
+prov_reserved_carrier_written :: proc(graph: ^Flow_Graph, watched: []Prov_Reserved_Place, from: int) -> bool {
 	// Not cleared before every reserving call has started (`prov_start_reserved`).
-	for written in graph.reserved_writes[entry.writes:] {
-		for place in entry.watched {
+	for written in graph.reserved_writes[from:] {
+		for place in watched {
 			if written.root == place.root && paths_overlap(written.path, place.path) {
 				return true
 			}
@@ -129,7 +160,7 @@ prov_start_reserved :: proc(graph: ^Flow_Graph, v: ^Expr_Call, reserved: []Prov_
 			entry.kept = true
 			continue
 		}
-		if prov_reserved_carrier_written(graph, entry) {
+		if prov_reserved_carrier_written(graph, entry.watched, entry.writes) {
 			copy(graph.blocks[entry.block].prov[entry.first:], entry.events)
 			entry.kept = true
 			continue
@@ -209,7 +240,7 @@ prov_reserve_place :: proc(
 }
 
 // The carriers a named place holds, read again where a call starts. Its
-// subscripts were evaluated where the argument was (`prov_read_rooted`).
+// subscripts were evaluated where the argument was (`prov_read_place`).
 @(private)
 prov_reread_carrier :: proc(graph: ^Flow_Graph, operand: Expr, reads_only := false) -> []int {
 	if ident, is_ident := operand.(^Expr_Ident); is_ident {

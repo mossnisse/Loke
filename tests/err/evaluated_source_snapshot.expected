@@ -1,0 +1,24 @@
+L0512
+@18:2
+`a` cannot be dropped here: a read-only slice of it is still in use
+L0512
+@27:2
+`a` cannot be dropped here: a read-only slice of it is still in use
+L0513
+@39:14
+this pointer is used after `a`, the local it borrows, has ended
+L0513
+@51:14
+this pointer is used after `a`, the local it borrows, has ended
+L0512
+@59:2
+`a` cannot be dropped here: a read-only slice of it is still in use
+L0512
+@69:2
+`a` cannot be dropped here: a read-only slice of it is still in use
+L0512
+@80:3
+`a` cannot be modified here: a read-only slice of it is still in use
+L0512
+@91:3
+`a` cannot be modified here: a read-only slice of it is still in use

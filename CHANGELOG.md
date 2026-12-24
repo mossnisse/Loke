@@ -368,6 +368,26 @@ checklist.
   `mem.try_scratch(..)` is `mem.try_arena(..)`, and the type `mem.Scratch` is `mem.Arena`. The
   arguments and behavior are the same. A program that wants the old name can declare
   `Scratch :: mem.Arena;`.
+- What an expression evaluated keeps borrowing what it did when a later part of the statement, or
+  the body of a `foreach` over it, writes the variable it came from
+  ([Evaluation order](docs/design.md#evaluation-order)). Missed were a slice whose bounds write the
+  slice it is taken of, as `s[exchange(inout s, t).len() - 3:]`; a value of `a, b := s, exchange(..)`
+  or `rows[exchange(..)] = s`; and `foreach (v in s[:])`, `foreach (v in move(s))`, and a `foreach`
+  over a conditional whose body assigns `s`. The storage viewed could then be freed while the view
+  was in use. Each is `L0512`, `L0513`, or `L0641`. Upgrade by ending the use of the view first.
+- Reading a plain element of a slice, as `xs[i]`, or traversing the slice by value, is a use of the
+  element ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With
+  `first := &mut xs[0];`, `y := xs[i]; first^ = 1;` was accepted, and is `L0641`, as it is for a field
+  of an element. Upgrade by ending the use of `first` before the read.
+- An allocator handle and a view keep their region inside a record
+  ([Allocator regions and region
+  provenance](docs/design.md#allocator-regions-and-region-provenance)). Missed were a `foreach`
+  element that is a record or union holding either; a record a procedure value returns or a
+  container's `remove`, `pop`, or `lookup_value` hands back; a record, `Option`, or pointer given to a
+  procedure value or a `dyn` slot; a handle the `dyn` value's own subject holds; and a view appended
+  to or inserted in a container. What they back could be returned, or used after a reset, once its
+  arena had ended. Each is `L0592` or `L0537`. Upgrade by allocating what outlives the arena
+  elsewhere.
 
 ### Added
 
@@ -596,6 +616,22 @@ checklist.
 
 ### Fixed
 
+- A typed constant that overflows a narrower float is an infinity, as it is at run time
+  ([Number literals](docs/design.md#number-literals)): `f32(f64(1e300))` was `L0373`. An unfixed one,
+  as `f32(1e39)`, is still an error.
+- A constant slice converts to a distinct slice type, and a constant `Allocator_Error` that is a
+  refused size converts to its own type and compares with success.
+- A large unmanaged local put in a returned literal beside a key of its name, as `item` in
+  `Held{item, width({item = 2})}`, gets its copy warning
+  ([Copy-cost diagnostics](docs/compiler-guide.md#copy-cost-diagnostics)).
+- A `foreach` over a container keeps the fields of its element apart, as `values[i]` does
+  ([Minimum provenance precision](docs/design.md#minimum-provenance-precision)). Using `v.a` and `v.b`
+  together was `L0641` when both are mutable views, and a copy of one was said to borrow what the
+  other does, or a map's value what its key does.
+- An element copied out of a `foreach` over a container is not in the region of the container's own
+  allocation ([Region tracking](docs/design.md#region-tracking)): `foreach (s in xs) { return s; }`
+  was `L0592` where `return xs[0];` was accepted. A `foreach (&mut s in xs)` that stores nothing no
+  longer puts the elements in that region either.
 - A copy that a `defer` reads because a later operand panicked stays a copy
   ([Last-use transfer](docs/design.md#last-use-transfer)). In `y, x = x, make();`, `x` was moved, and
   a `defer` that read it as `make` panicked found it empty.

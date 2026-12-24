@@ -122,6 +122,14 @@ prov_call_result_aliases :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_
 		}
 		return nil
 	}
+	// design.md "Borrowed dynamic interface values": a `dyn` view made from a pointer
+	// points where that does.
+	if underlying_kind(c, prov_value(graph, id).type) == .Dyn && len(form.arguments) == 1 {
+		#partial switch _ in form.call.operation {
+		case Call_Conversion, Call_Dyn_Conversion:
+			return prov_value_aliases(graph, form.arguments[0])
+		}
+	}
 	summary, found := result_summary(c, call_contract_declaration(c, form.call))
 	if !found || summary.unknown {
 		return nil
@@ -400,6 +408,88 @@ prov_note_alias_source :: proc(graph: ^Flow_Graph, local: Storage_Id, value: Val
 		rest := alias.path[min(len(source), len(alias.path)):]
 		prov_add_written_alias(graph, local, Written_Alias{target = alias.target, at = alias.at,
 		                       path = prov_concat_path(graph, prefix, rest), loaded = alias.loaded, precision = alias.precision})
+	}
+}
+
+// What the carriers a `foreach` or case binding holds may reach, as
+// `prov_note_written_alias` for a declaration: those `value` holds at `source`, or
+// when it is a view, those stored there in what it views.
+@(private)
+prov_note_binding_alias :: proc(graph: ^Flow_Graph, id: Symbol_Id, value: Value_Id, source: []Proj_Step) {
+	if value != 0 && type_carries_borrow(graph.k.c, symbol_of(graph.k.c, id).type).any {
+		prov_note_element_alias(graph, prov_storage_id(graph, Written_Storage{symbol = id}), nil, value, source)
+	}
+}
+
+// What a record of views an iterator hands out may reach: whatever the iterator's own
+// carriers do, anywhere in it.
+@(private)
+prov_note_yielded_alias :: proc(graph: ^Flow_Graph, id: Symbol_Id, iterator: Value_Id) {
+	c := graph.k.c
+	type := symbol_of(c, id).type
+	if iterator == 0 || type_is_carrier(c, type) || !type_carries_borrow(c, type).any {
+		return
+	}
+	for alias in prov_value_aliases(graph, iterator) {
+		alias := alias
+		alias.path = nil
+		prov_add_written_alias(graph, prov_storage_id(graph, Written_Storage{symbol = id}), alias)
+	}
+}
+
+// `prov_note_alias_source`, of what a view `value` views rather than of the view.
+@(private = "file")
+prov_note_element_alias :: proc(graph: ^Flow_Graph, local: Storage_Id, prefix: []Proj_Step, value: Value_Id, source: []Proj_Step) {
+	if !type_is_carrier(graph.k.c, prov_value(graph, value).type) {
+		prov_note_alias_source(graph, local, value, prefix, source)
+		return
+	}
+	for target in prov_written_targets(graph, value) {
+		if target.target == 0 {
+			prov_add_written_alias(graph, local, Written_Alias{path = prefix})
+			continue
+		}
+		for alias in prov_written_aliases_of(graph, target.target, prov_concat_path(graph, target.at, source)) {
+			alias := alias
+			alias.path = prov_concat_path(graph, prefix, alias.path)
+			prov_add_written_alias(graph, local, alias)
+		}
+	}
+}
+
+// What a container operation stores at `element` below the container `into` keeps
+// pointing where it did, as what an indexed assignment stores there does: `value`,
+// or for a `spread` its elements.
+@(private)
+prov_note_inserted_alias :: proc(graph: ^Flow_Graph, into, value: Value_Id, element: []Proj_Step, spread := false) {
+	prov_effect_scope(
+		graph, prov_effect_active(graph),
+		Prov_Effect_Insert{into, value, prov_effect_copy(graph, element), spread},
+	)
+	c := graph.k.c
+	if value == 0 || !type_carries_borrow(c, prov_value(graph, value).type).any {
+		return
+	}
+	note :: proc(graph: ^Flow_Graph, storage: Storage_Id, path: []Proj_Step, value: Value_Id, spread: bool) {
+		sym := symbol_of(graph.k.c, prov_storage(graph, storage).key.symbol)
+		if sym == nil || sym.kind != .Var || sym.duration != .None {
+			return
+		}
+		if spread {
+			prov_note_element_alias(graph, storage, path, value, {proj_wild()})
+		} else {
+			prov_note_alias_source(graph, storage, value, path)
+		}
+	}
+	if root, path, named := prov_value_place_of(graph, into); named {
+		note(graph, prov_storage_for_root(graph, root), prov_concat_path(graph, path, element), value, spread)
+		return
+	}
+	below := prov_concat_path(graph, prov_path_below_carrier(graph, into), element)
+	for target in prov_written_targets(graph, into, as_place = true) {
+		if target.target != 0 {
+			note(graph, target.target, prov_concat_path(graph, target.at, below), value, spread)
+		}
 	}
 }
 

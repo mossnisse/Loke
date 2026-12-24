@@ -1,0 +1,37 @@
+// A typed constant converts as the same value does at run time: a float conversion that
+// overflows gives an infinity (design.md "Number literals" refuses only an unfixed one),
+// and a constant slice or `Allocator_Error` is converted and compared like any other.
+package main;
+
+import "core:fmt";
+import "core:mem";
+import "core:unsafe";
+
+narrow :: proc(n: f64) -> f32 { return f32(n); }
+narrow_int :: proc(n: int) -> f16 { return f16(n); }
+
+FLOAT :: narrow(1e300);
+INT :: narrow_int(-100000);
+FLOATS :: Simd(f32, 2)(Simd(f64, 2){1e300, 1});
+INTS :: Simd(f16, 2)(Simd(int, 2){100000, 1});
+
+Counts :: distinct []int;
+Words :: distinct []string;
+Both :: struct { counts: Counts, words: Words }
+SOURCE :: []int{1, 2, 3};
+BOTH :: Both{Counts(SOURCE), Words([]string{"a", "bc"})};
+
+REFUSED :: unsafe.transmute(mem.Allocator_Error, uint(8));
+NOTHING :: unsafe.transmute(mem.Allocator_Error, uint(0));
+static_assert(REFUSED != NOTHING);
+static_assert(!(NOTHING == REFUSED));
+static_assert(mem.Allocator_Error(REFUSED) == REFUSED);
+
+main :: proc() {
+	fmt.println(f32(f64(1e300)), f32(f64(-1e300)), f16(int(100000)), f16(f32(1e6)));
+	fmt.println(FLOAT, INT, FLOATS[0], FLOATS[1], INTS[0], INTS[1]);
+	counts := Counts(SOURCE);
+	fmt.println(([]int)(counts).len(), ([]int)(counts)[2], ([]int)(BOTH.counts)[0], ([]string)(BOTH.words)[1]);
+	refused := REFUSED;
+	fmt.println(mem.Allocator_Error(REFUSED) == refused, mem.Allocator_Error(REFUSED) == NOTHING);
+}

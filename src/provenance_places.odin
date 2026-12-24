@@ -126,6 +126,9 @@ prov_access_through :: proc(
 	if len(carriers) == 0 || graph.current == NO_BLOCK {
 		return -1
 	}
+	if access == .Write {
+		graph.through_writes += 1
+	}
 	first := len(graph.blocks[graph.current].prov)
 	offsets, _, merged := prov_value_offset(graph, carriers)
 	if prov_offsets_agree(graph, carriers, offsets) {
@@ -424,6 +427,7 @@ prov_reserved_carriers :: proc(graph: ^Flow_Graph, place: Expr) -> []Prov_Reserv
 	out[0] = held_in
 	return out
 }
+
 
 // The index expressions from `from` down to the carrier `to`, or to the root
 // when `to` is nil, in the order they are evaluated.

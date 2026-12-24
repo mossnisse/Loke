@@ -111,11 +111,17 @@ L0641
 @639:10
 `h` cannot be used here: a mutable reborrow of it is still in use
 L0641
+@640:11
+`high` cannot be used here: a mutable reborrow of it is still in use
+L0641
 @645:2
 `h` cannot be used here: a mutable reborrow of it is still in use
 L0641
 @651:10
 `h` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@652:11
+`high` cannot be used here: a mutable reborrow of it is still in use
 L0641
 @656:7
 `h` cannot be used here: a read-only reborrow of it is still in use

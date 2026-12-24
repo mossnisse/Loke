@@ -247,13 +247,18 @@ prov_call_argument :: proc(
 			borrowed^ = prov_join(graph, borrowed^, actual)
 			return actual
 		}
-		held, _, _ := prov_read_through_carrier(graph, argument, reads_only = true)
+		watched := prov_reserved_carriers(graph, argument)
+		start := prov_begin_evaluation(graph)
+		held, below, _ := prov_read_through_carrier(graph, argument, reads_only = true)
+		carriers := prov_end_evaluation(graph, start, held, watched, argument)
 		hold := prov_reserve_carriers(graph, held, span)
 		mark := prov_begin_reserve(graph)
-		carriers, below, _ := prov_read_through_carrier(graph, argument, again = true)
+		if carriers == nil {
+			carriers, _, _ = prov_read_through_carrier(graph, argument, again = true)
+		}
 		prov_write_through(graph, carriers, below, span, "mutable argument", argument)
 		actual = prov_lend_carrier(graph, carriers, borrowed^, span)
-		prov_end_reserve(graph, reserved, mark, index, hold, actual, actual, prov_reserved_carriers(graph, argument))
+		prov_end_reserve(graph, reserved, mark, index, hold, actual, actual, watched)
 		return nil
 	case .Lookup_Receiver:
 		// `lookup_value` copies the payload, carrying its stored dependencies.
@@ -474,6 +479,8 @@ Prov_Reserved_Argument :: struct {
 	// The places holding the carriers it was reached through
 	// (`Prov_Reserved.watched`).
 	watched: []Prov_Reserved_Place,
+	// What the call uses instead of finding the place again (`prov_end_evaluation`).
+	evaluated: []int,
 }
 
 // design.md "Weakening and reborrows": whether `argument`, given to a parameter
@@ -494,7 +501,7 @@ prov_reserve_argument :: proc(graph: ^Flow_Graph, argument: Expr, parameter: Typ
 		return
 	case .Borrow:
 		ok: bool
-		if reserved.hold, reserved.watched, ok = prov_reserve_borrow(graph, argument); !ok {
+		if reserved.hold, reserved.watched, reserved.evaluated, ok = prov_reserve_borrow(graph, argument); !ok {
 			return {}
 		}
 		return
@@ -514,11 +521,13 @@ prov_reserve_argument :: proc(graph: ^Flow_Graph, argument: Expr, parameter: Typ
 	// A carrier read out of a record reborrows the record read-only, which holds it
 	// too.
 	made := len(graph.reborrows)
+	start := prov_begin_evaluation(graph)
 	held := prov_read_carrier(graph, place, true)
 	prov_mark_reserved(graph, made)
 	if bounds != nil {
-		prov_walk_slice_bounds(graph, bounds)
+		held = prov_walk_slice_bounds(graph, bounds, held)
 	}
+	reserved.evaluated = prov_end_evaluation(graph, start, held, reserved.watched, place)
 	prov_reserve_through(graph, held, nil, span, "mutable argument")
 	reserved.hold = prov_reserve_carriers(graph, held, span)
 	return
@@ -530,11 +539,13 @@ prov_reserve_argument :: proc(graph: ^Flow_Graph, argument: Expr, parameter: Typ
 @(private = "file")
 prov_take_reserved_argument :: proc(graph: ^Flow_Graph, argument: Expr, reserved: Prov_Reserved_Argument) -> (carried: []int) {
 	if reserved.form == .Borrow {
-		return prov_take_reserved_borrow(graph, argument)
+		return prov_take_reserved_borrow(graph, argument, reserved.evaluated)
 	}
 	place := reserved.place
 	_, is_ident := place.(^Expr_Ident)
-	if _, _, named := prov_place_of(graph, place); named || is_ident {
+	if reserved.evaluated != nil {
+		carried = reserved.evaluated
+	} else if _, _, named := prov_place_of(graph, place); named || is_ident {
 		carried = prov_reread_carrier(graph, place)
 	} else {
 		carried = prov_reread_through(graph, place)

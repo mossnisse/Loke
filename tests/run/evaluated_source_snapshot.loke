@@ -1,0 +1,74 @@
+// design.md "Evaluation order": what is written after an operand was evaluated is
+// not what the result borrows, and a bound may read the carrier it slices.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+last_two :: proc(xs: []int) -> int { return xs.len() - 2; }
+fill :: proc(xs: []mut int, n: int) { xs[0] = n; }
+
+written_variable_is_free :: proc() {
+	a := [dynamic]int{1, 2, 3};
+	b := [dynamic]int{4, 5, 6};
+	s: []int = a[:];
+	part := s[exchange(inout s, b[:]).len() - 2:];
+	s = {};
+	drop(b);
+	fmt.println(part[0]);
+}
+
+bounds_read_the_operand :: proc(xs: []mut int) {
+	part := xs[mut last_two(xs):];
+	part[0] = 7;
+	fill(xs[mut last_two(xs):], xs[1] + 1);
+	foreach (&mut x in xs[mut last_two(xs):]) { x += 1; }
+	fmt.println(xs[0], xs[1], xs[2]);
+}
+
+// Each field of an element keeps its own borrow.
+Two :: struct { a: []mut int, b: []mut int }
+
+fields_apart :: proc() {
+	x := [2]int{1, 2};
+	y := [2]int{3, 4};
+	src := [1]Two{Two{x[mut :], y[mut :]}};
+	foreach (v in src) {
+		p := v.a;
+		q := v.b;
+		p[0] = 5;
+		q[0] = 6;
+	}
+	fmt.println(x[0], y[0]);
+}
+
+key_apart_from_value :: proc() -> int {
+	name := "key".copy();
+	cells := [1]int{8};
+	m: map[string_view][]int = {};
+	m[name[:]] = cells[:];
+	last: []int = {};
+	foreach (k, v in m) { last = v; }
+	m.clear();
+	drop(name);
+	return last[0];
+}
+
+// design.md "Region tracking": the array is in the arena, its elements are not.
+elements_apart_from_the_array :: proc() -> string {
+	arena := mem.Arena.init();
+	xs: [dynamic]string via arena.allocator() = {};
+	xs.append("element".copy());
+	foreach (&mut s in xs) { _ = s.len(); }
+	foreach (s in xs) { return s; }
+	return xs[0];
+}
+
+main :: proc() {
+	written_variable_is_free();
+	xs := [3]int{1, 2, 3};
+	bounds_read_the_operand(xs[mut :]);
+	fields_apart();
+	fmt.println(key_apart_from_value());
+	fmt.println(elements_apart_from_the_array());
+}

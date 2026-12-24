@@ -753,13 +753,18 @@ prov_clear_content :: proc(graph: ^Flow_Graph, id: Symbol_Id, span: Span) {
 }
 
 // Binds loans to a name no declaration defines: a `foreach` element or a case
-// binding.
+// binding. With `source_type`, `sources` are what a value of it holds and the
+// binding is its part at `at`, which holds only the sources there.
 @(private)
-prov_bind_value :: proc(graph: ^Flow_Graph, id: Symbol_Id, sources: []int, span: Span, copies := true) {
+prov_bind_value :: proc(
+	graph: ^Flow_Graph, id: Symbol_Id, sources: []int, span: Span, copies := true, source_type := INVALID_TYPE, at: []Proj_Step = nil,
+) {
 	if id == INVALID_SYMBOL {
 		return
 	}
+	sources := sources
 	if slot, is_carrier := prov_slot_for_symbol(graph, id); is_carrier {
+		sources = prov_select_content(graph, sources, source_type, at)
 		if copies {
 			prov_reborrow(graph, sources, symbol_of(graph.k.c, id).type, slot, span, copies = true)
 		} else {
@@ -768,8 +773,14 @@ prov_bind_value :: proc(graph: ^Flow_Graph, id: Symbol_Id, sources: []int, span:
 		prov_emit(graph, Prov_Event{kind = .Def, slot = slot, loan = NO_LOAN, sources = sources, span = span})
 		return
 	}
-	if content := prov_content_slots(graph, id); len(content) > 0 {
+	content := prov_content_slots(graph, id)
+	if source_type == INVALID_TYPE {
 		prov_define_content(graph, content, sources, span, copies = copies)
+		return
+	}
+	for slot in content {
+		held := prov_select_content(graph, sources, source_type, prov_concat_path(graph, at, graph.prov_slots[slot].path))
+		prov_define_one_content(graph, slot, held, span, copies = copies)
 	}
 }
 
@@ -1054,12 +1065,16 @@ prov_hold_result :: proc(graph: ^Flow_Graph, sources: []int, result_type: Type_I
 // was evaluated. A mutable carrier is reborrowed, others copied. With
 // `keep_reborrows`, a slot that is already a mutable reborrow is kept as it is,
 // since the carrier it suspends cannot be written meanwhile. The reborrow is
-// `mutable` unless the value is only read through what it captured.
+// `mutable` unless the value is only read through what it captured. With
+// `keep_fresh`, a fresh borrow is kept as it is, for its consumer to weaken.
 @(private)
-prov_capture :: proc(graph: ^Flow_Graph, slots: []int, span: Span, keep_reborrows := false, mutable := true) -> []int {
+prov_capture :: proc(
+	graph: ^Flow_Graph, slots: []int, span: Span, keep_reborrows := false, mutable := true, keep_fresh := false,
+) -> []int {
 	out := make([dynamic]int, 0, len(slots), graph.alloc)
 	for slot in slots {
-		if keep_reborrows && prov_slot_is_reborrow(graph, slot, mutable_only = true) {
+		if keep_fresh && graph.prov_slots[slot].borrow != nil ||
+		   keep_reborrows && prov_slot_is_reborrow(graph, slot, mutable_only = true) {
 			append(&out, slot)
 			continue
 		}
@@ -1068,6 +1083,25 @@ prov_capture :: proc(graph: ^Flow_Graph, slots: []int, span: Span, keep_reborrow
 			continue
 		}
 		append(&out, prov_hold_reborrow(graph, slot, span))
+	}
+	return out[:]
+}
+
+// design.md "Evaluation order": `slots`, held as they are now where `later`,
+// evaluated after them, may write the variables they stand for. What stands for no
+// variable stays as it is, since nothing after it defines it again.
+@(private)
+prov_capture_before :: proc(graph: ^Flow_Graph, slots: []int, later: []Expr, span: Span, mutable := true) -> []int {
+	if len(slots) == 0 || !prov_indices_may_write(graph.k.c, later) {
+		return slots
+	}
+	out := make([dynamic]int, 0, len(slots), graph.alloc)
+	for slot in slots {
+		if prov_slot_is_stored(graph.prov_slots[slot]) {
+			append(&out, ..prov_capture(graph, prov_one(graph, slot), span, mutable = mutable))
+		} else {
+			append(&out, slot)
+		}
 	}
 	return out[:]
 }
@@ -1345,7 +1379,7 @@ prov_access :: proc(
 	// it there would.
 	name := graph.roots[int(root)].name
 	use, found := graph.view_uses[graph.roots[int(root)].symbol]
-	if viewed := prov_root_view(graph, root); len(viewed) > 0 {
+	if viewed := prov_root_view_at(graph, root, path); len(viewed) > 0 {
 		event := Prov_Event{kind = .Live, sources = viewed, span = span, name = name}
 		if found && use.load {
 			event.reads_only = reads_only
@@ -1394,22 +1428,15 @@ prov_concat_path :: proc(graph: ^Flow_Graph, prefix, path: []Proj_Step) -> []Pro
 	return path_concat(prefix, path, graph.alloc)
 }
 
-// A place read by its root, when it has one.
+// A place read by its root, or through the carriers reaching it, when it has either.
 @(private = "file")
-prov_read_rooted :: proc(graph: ^Flow_Graph, e: Expr) -> (content: []int, ok: bool) {
-	root, path, rooted := prov_place_of(graph, e)
-	if !rooted {
-		return nil, false
+prov_read_place :: proc(graph: ^Flow_Graph, e: Expr) -> (content: []int, ok: bool) {
+	if root, path, rooted := prov_place_of(graph, e); rooted {
+		prov_walk_subscripts(graph, e)
+		prov_access(graph, root, path, .Read, expr_span(e))
+		// The read yields the place's content, with no lasting borrow.
+		return prov_read_content(graph, root, path, prov_type(graph, e), expr_span(e)), true
 	}
-	prov_walk_subscripts(graph, e)
-	prov_access(graph, root, path, .Read, expr_span(e))
-	// The read yields the place's content, with no lasting borrow.
-	return prov_read_content(graph, root, path, prov_type(graph, e), expr_span(e)), true
-}
-
-// A place read through the carriers reaching it, when it has any.
-@(private = "file")
-prov_read_carried :: proc(graph: ^Flow_Graph, e: Expr) -> (content: []int, ok: bool) {
 	only := prov_read_is_reads_only(graph.k.c, prov_type(graph, e))
 	carriers, path, through := prov_read_through_carrier(graph, e, only)
 	if !through {
@@ -1423,10 +1450,7 @@ prov_read_deref :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix) -> []int {
 	// design.md "Owned values": reading `b^` reads the box, as reading `xs[i]`
 	// reads a dynamic array.
 	if v.boxed {
-		if content, ok := prov_read_rooted(graph, v); ok {
-			return content
-		}
-		if content, ok := prov_read_carried(graph, v); ok {
+		if content, ok := prov_read_place(graph, v); ok {
 			return content
 		}
 		loans := walk_flow_expr(graph, v.operand)
@@ -1439,10 +1463,7 @@ prov_read_deref :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix) -> []int {
 
 @(private)
 prov_read_selector :: proc(graph: ^Flow_Graph, v: ^Expr_Selector) -> []int {
-	if content, ok := prov_read_rooted(graph, v); ok {
-		return content
-	}
-	if content, ok := prov_read_carried(graph, v); ok {
+	if content, ok := prov_read_place(graph, v); ok {
 		return content
 	}
 	loans := walk_flow_expr(graph, v.operand)
@@ -1471,23 +1492,10 @@ prov_read_index :: proc(graph: ^Flow_Graph, v: ^Expr_Index) -> []int {
 		return prov_call(graph, prov_operator_call(graph, v))
 	}
 	prov_map_element_read_effects(graph, v)
-	if content, ok := prov_read_rooted(graph, v); ok {
+	if content, ok := prov_read_place(graph, v); ok {
 		return content
 	}
-	// An element of plain data read out of a slice local only reads the
-	// carrier (design.md "Weakening and reborrows").
-	if ident, plain := prov_plain_slice_local(graph, v.operand); plain && len(v.bound) == 0 &&
-	   !prov_indices_may_write(graph.k.c, v.indices) {
-		carriers := prov_read_ident(graph, ident, reads_only = true)
-		for index in v.indices {
-			walk_flow_expr(graph, index)
-		}
-		return prov_load_content(graph, carriers, nil, prov_type(graph, v), v.span)
-	}
-	if content, ok := prov_read_carried(graph, v); ok {
-		return content
-	}
-	loans := walk_flow_expr(graph, v.operand)
+	loans := prov_capture_before(graph, walk_flow_expr(graph, v.operand), v.indices, expr_span(v.operand))
 	for index in v.indices {
 		loans = prov_join(graph, loans, walk_flow_expr(graph, index))
 	}
@@ -1651,9 +1659,15 @@ walk_foreach_binding_provenance :: proc(
 		// it afterwards adds to.
 		delete_key(&graph.traversals, binding.symbol)
 		prov_forget_region_binding(graph, binding.symbol)
-		prov_bind_value(graph, binding.symbol, loans, expr_span(s.iterable), copies = !lent)
 		// A user's iterator says nothing of where in the source it lends.
 		element := s.kind == .Protocol ? nil : prov_concat_path(graph, prov_extend(graph, nil, proj_wild()), at)
+		// A container's own element keeps its fields apart, as `values[i]` does. A
+		// whole map entry or `indexed()` pair has no such place in the source.
+		source := prov_type(graph, s.iterable)
+		if s.kind == .Protocol || carrier || part_pattern != .Value || !prov_type_stores_elements(graph.k.c, source) {
+			source = INVALID_TYPE
+		}
+		prov_bind_value(graph, binding.symbol, loans, expr_span(s.iterable), copies = !lent, source_type = source, at = element)
 		prov_bind_element_region(
 			graph, binding.symbol, prov_input_value(graph, s.iterable), element, binding.is_ref,
 			next = s.kind == .Protocol ? s.next_symbol : INVALID_SYMBOL,
@@ -1672,7 +1686,7 @@ walk_foreach_binding_provenance :: proc(
 					viewed = carriers
 				}
 			}
-			prov_bind_view(graph, binding.symbol, viewed, lends = !foreach_is_place_loop(s))
+			prov_bind_view(graph, binding.symbol, viewed, lends = !foreach_is_place_loop(s), source_type = source, at = element)
 		}
 		if binding.is_ref {
 			prov_note_traversal(graph, s, binding.symbol, at, element, iterated, elements, through)
@@ -1788,15 +1802,22 @@ prov_borrow_named :: proc(
 // range, as a slice of a named place does (design.md "Places and overlap"), and
 // has its bounds evaluated after the carriers. False when `place` is reached
 // through no carrier. `again` takes the borrow of a place already evaluated,
-// where a call starts (`prov_take_reserved_borrow`).
+// where a call starts (`prov_take_reserved_borrow`), through `evaluated` when its
+// carriers were written since (`prov_end_evaluation`).
 @(private = "file")
 prov_borrow_through :: proc(
 	graph: ^Flow_Graph, place: Expr, mutable: bool, span: Span, what: string, bounds: ^Expr_Slice = nil, again := false,
+	evaluated: []int = nil,
 ) -> (loans: []int, through: bool) {
 	walk := make([dynamic]Prov_Event_At, 0, 0, graph.alloc)
-	carriers, below, reached := prov_read_through_carrier(
-		graph, place, reads_only = !mutable, walk = &walk, reads = false, again = again,
-	)
+	carriers, below, reached := evaluated, []Proj_Step{}, evaluated != nil
+	if reached {
+		below = prov_place_hops(graph, place)[0].path
+	} else {
+		carriers, below, reached = prov_read_through_carrier(
+			graph, place, reads_only = !mutable, walk = &walk, reads = false, again = again,
+		)
+	}
 	if !reached {
 		return nil, false
 	}
@@ -1805,7 +1826,7 @@ prov_borrow_through :: proc(
 		prov_read_through(graph, carriers, borrowed, expr_span(place), place)
 	}
 	if bounds != nil && !again {
-		prov_walk_slice_bounds(graph, bounds, carriers)
+		carriers = prov_walk_slice_bounds(graph, bounds, carriers, mutable)
 	}
 	at, end := -1, -1
 	if mutable {
@@ -1855,9 +1876,9 @@ prov_borrowed_place :: proc(graph: ^Flow_Graph, e: Expr) -> (place: Expr, bounds
 // `watched` are the places holding the carriers it was reached through
 // (`Prov_Reserved.watched`). False when the place cannot be found again where the
 // call starts (`prov_place_reservable`), or is none: a temporary or an
-// `inout` result.
+// `inout` result. `evaluated` is as `Prov_Reserved_Argument.evaluated`.
 @(private)
-prov_reserve_borrow :: proc(graph: ^Flow_Graph, argument: Expr) -> (hold: []int, watched: []Prov_Reserved_Place, reserves: bool) {
+prov_reserve_borrow :: proc(graph: ^Flow_Graph, argument: Expr) -> (hold: []int, watched: []Prov_Reserved_Place, evaluated: []int, reserves: bool) {
 	place, bounds, span, what := prov_borrowed_place(graph, argument)
 	if place == nil {
 		return
@@ -1871,29 +1892,32 @@ prov_reserve_borrow :: proc(graph: ^Flow_Graph, argument: Expr) -> (hold: []int,
 		if held := prov_carrier_slots(graph, place); len(held) > 0 && bounds == nil {
 			prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span, reads_only = true})
 		}
-		return hold, nil, true
+		return hold, nil, nil, true
 	}
 	if !prov_place_reservable(graph, place) {
 		return
 	}
+	watched = prov_reserved_carriers(graph, place)
+	start := prov_begin_evaluation(graph)
 	carriers, below, _ := prov_read_through_carrier(graph, place, reads_only = true, reads = false)
 	if bounds != nil {
-		prov_walk_slice_bounds(graph, bounds, carriers)
+		carriers = prov_walk_slice_bounds(graph, bounds, carriers)
 	}
+	evaluated = prov_end_evaluation(graph, start, carriers, watched, place)
 	borrowed := prov_borrowed_path(graph, below, bounds)
 	prov_reserve_through(graph, carriers, borrowed, span, "mutable borrow", place)
 	prov_use_held(graph, carriers, below, prov_type(graph, place), span, true)
 	hold = prov_place_loan(graph, carriers, borrowed, false, what, place, borrows = true, reserved = .Call)
-	return hold, prov_reserved_carriers(graph, place), true
+	return hold, watched, evaluated, true
 }
 
 // The mutable borrow `prov_reserve_borrow` reserved, taken where the call starts.
 @(private)
-prov_take_reserved_borrow :: proc(graph: ^Flow_Graph, argument: Expr) -> []int {
+prov_take_reserved_borrow :: proc(graph: ^Flow_Graph, argument: Expr, evaluated: []int) -> []int {
 	place, bounds, span, what := prov_borrowed_place(graph, argument)
 	root, path, named := prov_place_of(graph, place)
 	if !named {
-		loans, _ := prov_borrow_through(graph, place, true, span, what, bounds, again = true)
+		loans, _ := prov_borrow_through(graph, place, true, span, what, bounds, again = true, evaluated = evaluated)
 		return loans
 	}
 	return prov_borrow_named(graph, root, path, place, bounds, true, span, what)
@@ -1929,18 +1953,21 @@ prov_use_held :: proc(graph: ^Flow_Graph, carriers: []int, path: []Proj_Step, ty
 }
 
 // The bounds of `v`, evaluated after its operand, which is held meanwhile
-// (`prov_hold_place`), through the carriers `through` when it is reached
-// through any.
+// (`prov_hold_place`). `operand` is what it holds, or the carriers it is reached
+// through; returned as it was before the bounds, captured with the capability
+// the slice takes, `mutable` or not.
 @(private)
-prov_walk_slice_bounds :: proc(graph: ^Flow_Graph, v: ^Expr_Slice, through: []int = nil) {
+prov_walk_slice_bounds :: proc(graph: ^Flow_Graph, v: ^Expr_Slice, operand: []int = nil, mutable := false) -> []int {
 	bounds := []Expr{v.lo, v.hi}
-	hold := prov_hold_place(graph, v.operand, bounds, through)
+	held := prov_capture_before(graph, operand, bounds, expr_span(v.operand), mutable)
+	hold := prov_hold_place(graph, v.operand, bounds, held)
 	for bound in bounds {
 		if bound != nil {
 			walk_flow_expr(graph, bound)
 		}
 	}
 	prov_end_hold(graph, hold, bounds)
+	return held
 }
 
 @(private)
@@ -1972,7 +1999,7 @@ prov_slice :: proc(graph: ^Flow_Graph, v: ^Expr_Slice) -> []int {
 	} else {
 		source = walk_flow_expr(graph, v.operand)
 	}
-	prov_walk_slice_bounds(graph, v)
+	source = prov_walk_slice_bounds(graph, v, source, mutable)
 	// Reslicing a carrier keeps its loans; slicing an owner also borrows it, and
 	// a temporary owner such as `[dynamic]int{1, 2}` ends with its statement
 	// unless a local's value extends it.

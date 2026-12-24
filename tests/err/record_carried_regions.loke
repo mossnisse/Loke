@@ -1,0 +1,162 @@
+// design.md "Allocator regions and region provenance": an allocator handle or a view
+// keeps its region inside a record, through a loop or case binding, a call that cannot
+// be followed, and a container.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+Handle :: struct { a: Allocator }
+Views :: struct { v: []string }
+Ints :: [dynamic]int;
+
+element_holds_a_handle :: proc() -> Ints {
+	arena := mem.Arena.init();
+	hs: [2]Handle = {Handle{arena.allocator()}, Handle{arena.allocator()}};
+	foreach (h in hs) { return make(Ints, 4, h.a); }
+	return {};
+}
+
+wrap_handle :: proc(a: Allocator) -> Handle { return Handle{a}; }
+wrap_views :: proc(v: []string) -> Views { return Views{v}; }
+
+value_returns_a_handle :: proc() -> Ints {
+	arena := mem.Arena.init();
+	f: proc(a: Allocator) -> Handle = wrap_handle;
+	h := f(arena.allocator());
+	return make(Ints, 4, h.a);
+}
+
+removed_handle :: proc() -> Ints {
+	arena := mem.Arena.init();
+	hs: [dynamic]Handle = {};
+	hs.append(Handle{arena.allocator()});
+	h := hs.remove(0);
+	return make(Ints, 4, h.a);
+}
+
+Maker :: interface($Self: type) {
+	slot from_record: proc(self, h: Handle, a: Allocator) -> Ints;
+	slot from_pointer: proc(self, h: ^Handle) -> Ints;
+	slot from_self: proc(self) -> Ints;
+}
+Made :: struct { a: Allocator, other: Ints }
+impl Made {
+	from_record :: proc(self, h: Handle, a: Allocator) -> Ints { return make(Ints, 4, h.a); }
+	from_pointer :: proc(self, h: ^Handle) -> Ints { return make(Ints, 4, h^.a); }
+	from_self :: proc(self) -> Ints { return make(Ints, 4, self.a); }
+}
+
+slot_given_a_handle :: proc() {
+	arena := mem.Arena.init();
+	made := Made{mem.default_allocator(), {}};
+	maker := (dyn Maker)(&made);
+	xs := maker.from_record(Handle{arena.allocator()}, mem.default_allocator());
+	free_all(arena.allocator());
+	fmt.println(xs[0]);
+}
+
+slot_given_a_pointer :: proc() -> Ints {
+	arena := mem.Arena.init();
+	made := Made{mem.default_allocator(), {}};
+	maker := (dyn Maker)(&made);
+	h := Handle{arena.allocator()};
+	return maker.from_pointer(&h);
+}
+
+subject_holds_a_handle :: proc() -> Ints {
+	arena := mem.Arena.init();
+	made := Made{arena.allocator(), {}};
+	maker := (dyn Maker)(&made);
+	return maker.from_self();
+}
+
+value_returns_views :: proc() -> string {
+	arena := mem.Arena.init();
+	xs: [dynamic]string = {};
+	xs.append(fmt.to_string(arena.allocator(), "text ", 42));
+	f: proc(v: []string) -> Views = wrap_views;
+	r := f(xs[:]);
+	return r.v[0];
+}
+
+element_holds_views :: proc() -> string {
+	arena := mem.Arena.init();
+	xs: [dynamic]string = {};
+	xs.append(fmt.to_string(arena.allocator(), "text ", 42));
+	rs: [1]Views = {Views{xs[:]}};
+	foreach (r in rs[:]) { return r.v[0]; }
+	return "";
+}
+
+appended_views :: proc() -> string {
+	arena := mem.Arena.init();
+	xs: [dynamic]string = {};
+	xs.append(fmt.to_string(arena.allocator(), "text ", 42));
+	rs: [dynamic]Views = {};
+	rs.append(Views{xs[:]});
+	return rs[0].v[0];
+}
+
+payload_holds_views :: proc() -> string {
+	arena := mem.Arena.init();
+	xs: [dynamic]string = {};
+	xs.append(fmt.to_string(arena.allocator(), "text ", 42));
+	rs: [dynamic]Views = {};
+	rs.append(..[]Views{Views{xs[:]}});
+	o: Option(Views) = .some(rs[0]);
+	switch (o) {
+	case .some(r): return r.v[0];
+	case .none:
+	}
+	return "";
+}
+
+mapped_views :: proc() -> string {
+	arena := mem.Arena.init();
+	xs: [dynamic]string = {};
+	xs.append(fmt.to_string(arena.allocator(), "text ", 42));
+	m: map[int]Views = {};
+	_ = m.try_insert(1, Views{xs[:]});
+	return m[1].v[0];
+}
+
+Once :: struct { views: Views, done: bool }
+impl Once {
+	Element :: Views;
+	Iterator :: Once;
+	iter :: proc(self) -> Once { return self; }
+	next :: proc(self: inout) -> Option(Views) {
+		if (self.done) { return .none; }
+		self.done = true;
+		return .some(self.views);
+	}
+}
+
+yielded_views :: proc() -> string {
+	arena := mem.Arena.init();
+	xs: [dynamic]string = {};
+	xs.append(fmt.to_string(arena.allocator(), "text ", 42));
+	once := Once{Views{xs[:]}, false};
+	foreach (r in once) { return r.v[0]; }
+	return "";
+}
+
+// The payload of a computed subject is in the region it was built in.
+payload_built_in_a_region :: proc() -> Ints {
+	arena := mem.Arena.init();
+	switch (try_make(Ints, 4, arena.allocator())) {
+	case .ok(xs): return move(xs);
+	case .err: return {};
+	}
+}
+
+// The subject's own array is in the arena, and the handle a slot builds with is not.
+owner_beside_the_handle :: proc() -> Ints {
+	arena := mem.Arena.init();
+	made := Made{mem.default_allocator(), make(Ints, 2, arena.allocator())};
+	maker := (dyn Maker)(&made);
+	return maker.from_self();
+}
+
+main :: proc() {}

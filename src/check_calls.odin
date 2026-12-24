@@ -1125,7 +1125,7 @@ builtin_conversion :: proc(k: ^Checker, v: ^Expr_Call, target, source: Type_Id) 
 	converted: Const_Value
 	if folds {
 		fits: bool
-		converted, fits = convert_const(k.c, base.const_value, target, true)
+		converted, fits = convert_const(k.c, base.const_value, target, true, typed = typed)
 		fits &&= nil_converts(k.c, source, target)
 		if !fits && report_constant_out_of_range(k.c, v.span, base.const_value, target) {
 			return true

@@ -1,0 +1,40 @@
+// design.md "Weakening and reborrows": a mutable reborrow of an element of a view
+// suspends reads of that element too, and an index that is not a constant, or a
+// traversal, may read it.
+package main;
+
+import "core:fmt";
+
+Item :: struct { n: int }
+
+at_a_variable :: proc(xs: []mut int, i: int) -> int {
+	first := &mut xs[0];
+	y := xs[i];
+	first^ = 1;
+	return y;
+}
+
+at_the_same_constant :: proc(xs: []mut Item) -> Item {
+	first := &mut xs[0];
+	y := xs[0];
+	first^.n = 1;
+	return y;
+}
+
+traversed :: proc(xs: []mut int) -> int {
+	first := &mut xs[0];
+	sum := 0;
+	foreach (x in xs) { first^ = 5; sum += x; }
+	return sum;
+}
+
+// Another constant element is another place, and the use may end first.
+allowed :: proc(xs: []mut int) -> int {
+	first := &mut xs[0];
+	y := xs[1];
+	first^ = 1;
+	foreach (x in xs) { y += x + xs[0]; }
+	return y;
+}
+
+main :: proc() {}

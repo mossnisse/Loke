@@ -42,19 +42,31 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 		// A spread's elements are copied in, keeping the regions they are in; a
 		// lone one is forwarded as its slice, with no pack.
 		spreads := type_is_managed(c, info.element)
-		if spreads && v.variadic_forwards {
-			prov_store_spread_region(graph, into, prov_input_value(graph, v.bound[v.variadic_slot]))
+		add_spread :: proc(graph: ^Flow_Graph, into, value: Value_Id, spreads: bool) {
+			if spreads {
+				prov_store_spread_region(graph, into, value)
+			}
+			prov_note_inserted_alias(graph, into, value, {proj_wild()}, spread = true)
+		}
+		if v.variadic_forwards {
+			add_spread(graph, into, prov_input_value(graph, v.bound[v.variadic_slot]), spreads)
 		}
 		for operand in v.variadic_pack {
-			if !operand.spread {
-				prov_store_region(graph, into, prov_input_value(graph, operand.value), element = true)
-			} else if spreads {
-				prov_store_spread_region(graph, into, prov_input_value(graph, operand.value))
+			value := prov_input_value(graph, operand.value)
+			if operand.spread {
+				add_spread(graph, into, value, spreads)
+			} else {
+				prov_store_region(graph, into, value, element = true)
+				prov_note_inserted_alias(graph, into, value, {proj_wild()})
 			}
 		}
 	} else if first > 0 {
-		for value in v.bound[min(first, len(v.bound)):] {
-			prov_store_region(graph, into, prov_input_value(graph, value), element = true)
+		for argument, index in v.bound[min(first, len(v.bound)):] {
+			value := prov_input_value(graph, argument)
+			prov_store_region(graph, into, value, element = true)
+			// A map's key is stored first, and then its value.
+			entry := []Proj_Step{proj_wild(), proj_field(index == 0 ? PROJ_MAP_KEY : PROJ_MAP_VALUE)}
+			prov_note_inserted_alias(graph, into, value, entry if map_op else entry[:1])
 		}
 	}
 	if .Empties in effects {

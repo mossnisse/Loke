@@ -1,0 +1,95 @@
+// design.md "Evaluation order": an operand, a value of a multiple assignment, and
+// the source of a `foreach` are what they were when they were evaluated, so what
+// writes their variable afterwards leaves the result borrowing what it did.
+package main;
+
+import "core:fmt";
+
+Cells :: struct { items: [4]int }
+
+read :: proc(xs: []int) -> []int { return xs; }
+keep :: proc(p: ^mut int) -> ^mut int { return p; }
+
+bounds_write_the_operand :: proc() {
+	a := [dynamic]int{1, 2, 3};
+	b := [dynamic]int{4, 5, 6};
+	s: []int = a[:];
+	part := s[exchange(inout s, b[:]).len() - 3:];
+	drop(a);
+	fmt.println(part[0]);
+}
+
+bounds_write_the_operand_of_an_argument :: proc() {
+	a := [dynamic]int{1, 2, 3};
+	b := [dynamic]int{4, 5, 6};
+	s: []int = a[:];
+	part := read(s[exchange(inout s, b[:]).len() - 3:]);
+	drop(a);
+	fmt.println(part[0]);
+}
+
+bounds_write_the_pointer :: proc() {
+	b := Cells{{4, 5, 6, 7}};
+	part: []int = {};
+	{
+		a := Cells{{1, 2, 3, 4}};
+		p := &a;
+		part = p^.items[exchange(inout p, &b)^.items[0] - 1:];
+	}
+	fmt.println(part[0]);
+}
+
+index_writes_the_pointer_of_an_argument :: proc() {
+	b := Cells{{4, 5, 6, 7}};
+	zero := 0;
+	cell := &mut zero;
+	{
+		a := Cells{{1, 2, 3, 4}};
+		p := &mut a;
+		cell = keep(&mut p^.items[exchange(inout p, &mut b)^.items[0] - 1]);
+	}
+	fmt.println(cell^);
+}
+
+later_value_writes_the_first :: proc() {
+	a := [dynamic]int{1, 2, 3};
+	b := [dynamic]int{4, 5, 6};
+	s: []int = a[:];
+	t, n := s, exchange(inout s, b[:]).len();
+	drop(a);
+	fmt.println(t[0], n);
+}
+
+destination_writes_the_value :: proc() {
+	a := [dynamic]int{1, 2, 3};
+	b := [dynamic]int{4, 5, 6};
+	s: []int = a[:];
+	rows := [2][]int{{}, {}};
+	rows[exchange(inout s, b[:]).len() - 3] = s;
+	drop(a);
+	fmt.println(rows[0][0]);
+}
+
+body_writes_the_source :: proc() {
+	a := [dynamic]int{1, 2, 3};
+	b := [dynamic]int{4, 5, 6};
+	s: []int = a[:];
+	foreach (v in s[:]) {
+		fmt.println(v);
+		s = b[:];
+		a.resize(100000);
+	}
+}
+
+body_writes_the_moved_source :: proc() {
+	a := [dynamic]int{1, 2, 3};
+	b := [dynamic]int{4, 5, 6};
+	s: []int = a[:];
+	foreach (v in move(s)) {
+		fmt.println(v);
+		s = b[:];
+		a.resize(100000);
+	}
+}
+
+main :: proc() {}

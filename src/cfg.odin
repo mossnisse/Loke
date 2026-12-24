@@ -1213,11 +1213,16 @@ walk_flow_decl_provenance :: proc(graph: ^Flow_Graph, d: ^Decl) {
 	defer resize(&graph.held_owners, held)
 	value_loans := make([][]int, len(d.values), graph.alloc)
 	for value, index in d.values {
+		stored := prov_type(graph, value)
 		if sym := symbol_of(graph.k.c, decl_value_symbol(d, index)); sym != nil {
-			value_loans[index] = prov_walk_stored(graph, value, sym.type)
+			stored = sym.type
+			value_loans[index] = prov_walk_stored(graph, value, stored)
 		} else {
 			value_loans[index] = walk_flow_expr(graph, value)
 		}
+		value_loans[index] = prov_capture_before(
+			graph, value_loans[index], d.values[index + 1:], expr_span(value), type_carries_borrow(graph.k.c, stored).mutable,
+		)
 		prov_hold_owner(graph, value)
 	}
 	walk_declared_vias(graph, d)
@@ -1388,12 +1393,25 @@ walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 		prov_note_overwrites(graph, s)
 		return
 	}
+	// design.md "Evaluation order": what is evaluated after each value: the values
+	// after it, and then the destinations.
+	later := make([dynamic]Expr, 0, len(s.rhs), graph.alloc)
+	append(&later, ..s.rhs)
+	if s.op == .Assign {
+		for target in s.lhs {
+			prov_segment_indices(target, nil, &later)
+		}
+	}
 	for value, index in s.rhs {
 		// A setter's call reads its value with its other arguments (`prov_assign`).
 		if assign_setter(s, index) != nil {
 			continue
 		}
-		value_loans[index] = walk_flow_assigned(graph, s, value, index)
+		stored := s.destructure.active || index >= len(s.lhs) || is_discard(s.lhs[index]) ? value : s.lhs[index]
+		value_loans[index] = prov_capture_before(
+			graph, walk_flow_assigned(graph, s, value, index), later[index + 1:], expr_span(value),
+			type_carries_borrow(graph.k.c, prov_type(graph, stored)).mutable,
+		)
 		prov_hold_owner(graph, value)
 		walk_clone_via(graph, s, index)
 	}
@@ -1646,6 +1664,12 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 		iterated = walk_flow_expr(graph, iterable)
 	}
 	if graph.mode != .Lifecycle {
+		// design.md "Borrowing iteration": the traversal keeps the source its header
+		// computed, which the body may write the variables of. A place is read again
+		// at each step.
+		if !prov_reads_as_place(graph, iterable) {
+			iterated = prov_capture(graph, iterated, expr_span(iterable), mutable = place_loop, keep_fresh = true)
+		}
 		first_read := len(graph.reborrows)
 		iterated = prov_reborrow_traversal(graph, iterated, expr_span(s.iterable), place_loop)
 		for &reborrow in graph.reborrows[first_read:] {
@@ -1729,6 +1753,11 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 		prov_emit(graph, Prov_Event{
 			kind = .Live, sources = step_reads, span = expr_span(s.iterable), revives = true,
 		})
+		// Through a view, the step reads the element as `values[i]` does, which a
+		// mutable reborrow of it forbids (design.md "Weakening and reborrows").
+		if s.kind != .Protocol && type_is_carrier(graph.k.c, prov_type(graph, iterable)) {
+			prov_read_through(graph, step_reads, nil, expr_span(iterable))
+		}
 	}
 	if graph.mode != .Lifecycle {
 		// A step of a built-in traversal that does not lend its element clones it
