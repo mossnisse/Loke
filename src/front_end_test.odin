@@ -52,6 +52,54 @@ main :: proc() { _ = deep(1); }
 	testing.expect_value(t, frames[len(frames) - 1], "while instantiating `deep(int)`")
 }
 
+// Checks a `grow(levels, 1)` that makes 2^(levels + 1) - 1 instances, none more
+// than `levels + 1` deep, with `spent` of the total already counted.
+@(private = "file")
+check_branching_generic :: proc(p: ^Checked, levels, spent: int) {
+	parse_source(p, fmt.tprint(`package main;
+WRAP :: 1 << 60; // Keeps the tag within an int.
+grow :: proc($N: int, $P: int) -> int {
+	when (N > 0) { return grow(N - 1, 2 * P % WRAP) + grow(N - 1, 2 * P % WRAP + 1); } else { return P; }
+}
+main :: proc() { _ = grow(`, levels, `, 1); }
+`, sep = ""))
+	p.c.instantiation_count = spent
+	check_parsed(p)
+}
+
+// A large program holds more than 4096 instances.
+@(test)
+generic_instances_of_a_large_program_fit :: proc(t: ^testing.T) {
+	p: Checked
+	defer destroy_checked(&p)
+	check_branching_generic(&p, 12, 0)
+	testing.expect_value(t, p.c.error_count, 0)
+	testing.expect_value(t, p.c.instantiation_count, 8191 + BOOTSTRAP_INSTANCES)
+}
+
+// A recursion that branches without nesting deeply ends at the total, once.
+@(test)
+branching_generic_recursion_stops_at_the_total :: proc(t: ^testing.T) {
+	p: Checked
+	defer destroy_checked(&p)
+	check_branching_generic(&p, 40, MAX_INSTANTIATIONS - 100)
+	if !testing.expect_value(t, p.c.error_count, 1) { report(&p.c); return }
+	testing.expect_value(t, p.c.diagnostics[0].code, "L0436")
+	testing.expect_value(t, p.c.instantiation_count, MAX_INSTANTIATIONS)
+}
+
+// One that nests past the depth does not then spend the whole total on the
+// siblings of each frame it leaves.
+@(test)
+branching_generic_recursion_stops_after_the_depth :: proc(t: ^testing.T) {
+	p: Checked
+	defer destroy_checked(&p)
+	check_branching_generic(&p, 100, 0)
+	if !testing.expect_value(t, p.c.error_count, 1) { report(&p.c); return }
+	testing.expect_value(t, p.c.diagnostics[0].code, "L0436")
+	testing.expect(t, len(p.c.instances) <= MAX_INSTANTIATION_DEPTH + INSTANTIATIONS_PAST_LIMIT + BOOTSTRAP_INSTANCES)
+}
+
 // The body of the file's `main :: proc() { ... }`.
 @(private = "file")
 main_body :: proc(f: ^File) -> ^Block {

@@ -9,9 +9,17 @@ import "core:reflect"
 import "core:slice"
 import "core:strings"
 
-// Recursive instantiation need not terminate; running out is a diagnostic.
+// Recursive instantiation need not terminate; running out is a diagnostic. The
+// depth stops a recursion that nests. The total stops one that branches, which
+// can make 2^40 instances 41 deep. It counts the whole program, whose element
+// types cost several instances each, so it is far past what one is written with.
 MAX_INSTANTIATION_DEPTH :: 64
-MAX_INSTANTIATIONS :: 4096
+MAX_INSTANTIATIONS :: 65536
+
+// What is left of the total once a limit is reported: enough to check the rest
+// of most programs, and not all of it, which a recursion that branches would
+// spend on the siblings of each frame it leaves.
+INSTANTIATIONS_PAST_LIMIT :: 4096
 
 Generic_Kind :: enum {
 	None,
@@ -2439,6 +2447,7 @@ report_instantiation_limit :: proc(k: ^Checker, span: Span, format: string, args
 		return
 	}
 	k.c.instantiation_limit_hit = true
+	k.c.instantiation_count = max(k.c.instantiation_count, MAX_INSTANTIATIONS - INSTANTIATIONS_PAST_LIMIT)
 	// A candidate tried for a call has no place of its own.
 	at := span
 	if stack := k.c.instantiation_stack[:]; at.file == NO_FILE && len(stack) > 0 {

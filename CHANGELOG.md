@@ -550,6 +550,9 @@ checklist.
 
 ### Changed
 
+- A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
+  program, where each element type of an array, slice, or map costs several. Instantiation nested
+  more than 64 deep is refused as before.
 - Printing a float runs no C library code and cannot panic, and prints the same text as before.
   400,000 floats print in 30 ms instead of 2063 (`bench/floats.loke`), and an executable is 5 KB
   smaller, or 50 KB if it prints floats. A program that imports `core:fmt` takes about 7 ms more to
