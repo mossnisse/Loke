@@ -1210,7 +1210,10 @@ readable[0] = 99;                  // ERROR: elements of `[]int` are read-only
 The backing array of a slice literal is a hidden fixed-array owner that is
 always [extended](#temporaries-and-procedure-boundaries): it lives until the end
 of the block holding the statement, wherever the literal appears, so a view of
-it that a call returns can be kept. At file scope it has static lifetime. A
+it that a call returns can be kept. What runs again or alone, holding no block, is a
+scope of its own: a `for` condition or update, one value of a `switch` case, and
+a `defer`'s single statement each end the literals in them. At file scope a
+literal has static lifetime. A
 `[]mut` literal in a `thread_local` initializer has an array for each thread,
 as the variable has an instance for each thread.
 Read-only slice literals with equal constant elements may be backed by one
@@ -6853,7 +6856,10 @@ member declares, and the hooks and bounds that decide `is_copyable`. It waits fo
 a branch, in its package or one it imports, holding an `impl` block that may
 declare a member of that name, while it cannot find the member, or cannot look
 because the receiver is a local of a procedure it reads. A field is not a member,
-so selecting one waits for no block. While any such branch holds a lifecycle
+so selecting one waits for no block. A declared operator, a `hook(convert)`, and a
+type's `iter` and `next` are read and waited for in the same way where an
+expression, a `T(x)`, or a `foreach` may use one, which an operand that is a
+number, text, or a `bool` rules out. While any such branch holds a lifecycle
 hook, `is_copyable` waits too. A condition still waiting when no more branches
 can be selected is an error, and selects neither branch.
 
@@ -8473,10 +8479,13 @@ A value temporary lives until the end of its complete expression. A borrow
 derived from it may be used during that expression, including by a called
 procedure, but cannot escape it. A temporary in a `foreach` iterable, `switch`
 subject, or `if`, `for`, or `switch` initial statement instead lives until that
-complete statement ends. On a procedure exit, discarded expression temporaries
-end before local cleanup; dependencies carried by the returned value must still
-survive that cleanup. This boundary applies to implicit failure returns from
-`or_return` as well as explicit `return` statements. Only branches that reach a
+complete statement ends. An exit, by `return`, `or_return`, `break`, or
+`continue`, ends temporaries in the order the statements it leaves would: those
+of the exiting expression first, before any local cleanup, and those of a header
+after the locals and `defer`s of its body, which may use them. A `switch`
+subject's end before what the same header's initial statement declared.
+Dependencies carried by a returned value must still survive the cleanup. Only
+branches that reach a
 later expression contribute live temporaries there. A field or element of a
 temporary is a place in it: reading one by value copies it, as from any place,
 and the temporary is dropped whole when it ends, so `x := make_pair().a` clones
@@ -8906,7 +8915,9 @@ fmt.println(view[0]);
 
 A `foreach` over the [iteration protocol](#iteration-protocol) calls `iter` once and
 `next` at each step, and drops the iterator when the loop ends, and each of these
-counts as a call there.
+counts as a call there. So does every other `hook(drop)` a statement runs without
+naming it: of a temporary, where it ends, and of an element or payload a `try_`
+operation may be left with when it runs out of memory.
 
 The effect covers a value parameter, whose managed storage is shared with the
 caller for the call, as much as a view. Since no variable is [public](#public), a

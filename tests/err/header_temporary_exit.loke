@@ -1,0 +1,37 @@
+// design.md "Temporaries and procedure boundaries", "Slice literals": a borrow of a
+// header's temporary ends with an exit from its body, whose defers may not reset what
+// backs it, and a view of a loop header's literal does not reach the next pass.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+@(move_only) Owner :: struct { id: int }
+impl Owner {
+	release :: hook(drop) proc(self: inout Owner) { fmt.println("drop"); self.id = -1; }
+	view :: proc(self: ^) -> Option(^int) { return .some(&self.id); }
+}
+f :: proc() {
+	kept: Option(^int) = .none;
+	defer fmt.println("outer", kept);
+	switch (Owner{7}.view()) { case .some(p): kept = .some(p); return; case .none: }
+}
+Buffer :: struct { xs: [dynamic]int }
+impl Buffer { view :: proc(self: ^) -> Option(^[dynamic]int) { return .some(&self.xs); } }
+reset :: proc() {
+	buffer: [512]u8 = {}; arena := mem.Arena.from_buffer(buffer[mut :]);
+	switch (Buffer{make([dynamic]int, 4, arena.allocator())}.view()) {
+	case .some(p): defer free_all(arena.allocator()); fmt.println(p^.len()); return;
+	case .none:
+	}
+}
+fine :: proc() {
+	buffer: [512]u8 = {}; arena := mem.Arena.from_buffer(buffer[mut :]);
+	defer free_all(arena.allocator());
+	switch (Buffer{make([dynamic]int, 4, arena.allocator())}.view()) {
+	case .some(p): fmt.println(p^.len()); return;
+	case .none:
+	}
+}
+update :: proc() { a: []int = {}; b: []int = {}; for (i := 0; i < 3; a, b = b, []int{i}) { i += 1; if (a.len() > 0) { fmt.println(a[0]); } } }
+main :: proc() {}

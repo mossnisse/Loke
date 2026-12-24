@@ -1,0 +1,27 @@
+// design.md "Global write effects": what a statement's temporaries drop, and what a
+// copy hook allocates from the allocator it is given, conflicts with nothing here.
+package main; import "core:fmt"; import "core:mem";
+T :: struct { n: int, xs: [dynamic]int }
+impl T { dup :: hook(copy) proc(self, allocator: Allocator) -> Result(T, Allocator_Error) { return .ok(T{self.n, self.xs.try_clone(allocator) or_return}); } }
+seen: int;
+@(move_only) G :: struct { n: int }
+impl G { rel :: hook(drop) proc(self: inout G) { seen += self.n; } get :: proc(self: ^) -> int { return self.n; } }
+mk :: proc(n: int) -> G { return G{n}; }
+opt :: proc(n: int) -> Option(G) { return .some(G{n}); }
+copies :: proc(t: ^T) -> int { c := t^; return c.n; }
+main :: proc() {
+	t := T{1, [dynamic]int{1}};
+	a, b: int;
+	parallel { spawn a = copies(&t); spawn b = copies(&t); c := t; fmt.println(c.n); }
+	fmt.println(a, b, t.n);
+	before := seen; n := mk(3).get() + mk(4).n; fmt.println(n, seen - before);
+	view := &seen; fmt.println(view^);
+	switch (opt(5)) { case .some: case .none: }
+	fmt.println(seen);
+	buffer: [512]u8 = {};
+	arena := mem.Arena.from_buffer(buffer[mut :]);
+	{ xs := make([dynamic]int, 4, arena.allocator()); fmt.println(xs.len()); }
+	fmt.println(make([dynamic]int, 4, arena.allocator()).len()); free_all(arena.allocator());
+	x := move(a); _ = x;
+	for (i := 0; i < 2 && mk(1).get() == 1; i += mk(1).n) { fmt.println("pass", i); }
+}

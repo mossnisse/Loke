@@ -1,0 +1,31 @@
+// design.md "Globals while tasks run": a copy hook a task or its parent runs reaches
+// and allocates what a call of it would.
+package main;
+
+import "core:mem";
+import "core:thread";
+
+values: [1]int;
+view: []mut int;
+stored: Option(Allocator);
+
+T :: struct { n: int }
+impl T {
+	dup :: hook(copy) proc(self, allocator: Allocator) -> Result(T, Allocator_Error) { view[0] += 1; return .ok(T{self.n}); }
+}
+U :: struct { n: int }
+impl U {
+	dup :: hook(copy) proc(self, allocator: Allocator) -> Result(U, Allocator_Error) {
+		scratch := make([dynamic]int, 4, stored.as(.some) or_else mem.default_allocator()); _ = scratch;
+		return .ok(U{self.n});
+	}
+}
+quiet :: proc() {}
+copies :: proc(t: ^T) { c := t^; _ = c; }
+allocates :: proc(u: ^U) { c := u^; _ = c; }
+
+tasks :: proc() { t := T{1}; parallel { spawn copies(&t); spawn copies(&t); } }
+parent :: proc() { t := T{1}; parallel { spawn quiet(); c := t; _ = c; } }
+regions :: proc() { u := U{1}; parallel { spawn allocates(&u); spawn allocates(&u); } }
+
+main :: proc() {}

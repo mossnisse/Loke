@@ -1,0 +1,54 @@
+// design.md "Temporaries and procedure boundaries": an exit drops a header's
+// temporary after the locals and defers of the body it leaves, and a `switch`
+// subject's before what the initial statement declared.
+package main; import "core:fmt";
+@(move_only) Res :: struct { id: int }
+impl Res { release :: hook(drop) proc(self: inout Res) { if (self.id != 0) { fmt.println("drop", self.id); self.id = -self.id; } } }
+mk :: proc(id: int) -> Res { fmt.println("mk", id); return Res{id}; }
+
+Tab :: struct { items: [dynamic]string }
+impl Tab { find :: proc(self: ^, i: int) -> Option(^string) { return .some(&self.items[i]); } }
+tab :: proc() -> Tab { t := Tab{}; s := "abc"; s2 := s + "defghijklmnopqrstuvwxyz0123456789"; t.items.append(s2); return t; }
+@(move_only) Show :: struct { p: ^string }
+impl Show { rel :: hook(drop) proc(self: inout Show) { fmt.println("show", self.p^); } }
+a :: proc() -> int {
+	switch (tab().find(0)) {
+	case .some(p): s := Show{p}; return s.p^.len();
+	case .none:
+	}
+	return 0;
+}
+b :: proc() -> int {
+	for (i := 0; i < 2; i += 1) {
+	if (case .some(p) = tab().find(0)) { defer fmt.println("defer", p^); if (i == 0) { continue; } break; }
+	}
+	return 0;
+}
+ok :: proc() -> int {
+	switch (tab().find(0)) { case .some(p): defer fmt.println("defer", p^); case .none: }
+	return 0;
+}
+E2 :: struct {}
+fail :: proc() -> Status(E2) { return .err(E2{}); }
+c :: proc() -> Status(E2) {
+	switch (tab().find(0)) { case .some(p): defer fmt.println("defer", p^); fail() or_return; case .none: }
+}
+initx :: proc(n: int) -> int {
+	if (p := tab().find(0); n > 0) { s := p; defer { if (case .some(q) = s) { fmt.println("init", q^); } } return 1; }
+	return 0;
+}
+exits :: proc() { ok(); fmt.println("--a"); a(); fmt.println("--b"); b(); fmt.println("--c"); _ = c(); fmt.println("--i"); initx(1); }
+@(move_only) Owner :: struct { id: int }
+impl Owner { release :: hook(drop) proc(self: inout Owner) { fmt.println("drop owner", self.id); self.id = -1; } }
+@(move_only) G :: struct { p: ^Owner }
+impl G { release :: hook(drop) proc(self: inout G) { fmt.println("drop guard of", self.p^.id); } get :: proc(self: ^) -> ^int { return &self.p^.id; } }
+subjects :: proc() {
+	switch (o := Owner{7}; G{&o}.get()^) { case 7: defer fmt.println("body"); default: }
+	switch (o := Owner{8}; Option(^int).some(G{&o}.get())) { case .some(p): defer fmt.println("body", p^); return; case .none: }
+}
+loops :: proc() -> int {
+	foreach (x in tab().items) { defer fmt.println("each", x); if (x.len() > 3) { break; } }
+	for (p := tab().find(0); true;) { defer { if (case .some(q) = p) { fmt.println("for", q^); } } return 1; }
+	return 0;
+}
+main :: proc() { exits(); subjects(); loops(); }

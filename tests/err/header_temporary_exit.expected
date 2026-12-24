@@ -1,0 +1,9 @@
+L0513
+@16:29
+this borrow is used after this temporary has ended
+L0537
+@24:23
+this reset would end the region backing `this temporary`, which is still live here
+L0513
+@36:104
+this slice is used after this slice literal has ended

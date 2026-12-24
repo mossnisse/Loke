@@ -1,0 +1,36 @@
+// design.md "Global write effects": a delegated or inherited operator runs the one
+// it stands for, and `exchange` stores the procedure it is given.
+package main;
+
+import "core:fmt";
+import "core:thread";
+
+counter: int;
+
+K :: struct { n: int }
+impl K {
+	eq :: operator(==) proc(a, b: K) -> bool { counter += 1; return a.n == b.n; }
+	lt :: operator(<) proc(a, b: K) -> bool { counter += 1; return a.n < b.n; }
+	add :: operator(+) proc(a, b: K) -> K { counter += 1; return a; }
+	at :: operator([]) proc(self, i: int) -> int { counter += 1; return i; }
+}
+D :: distinct K;
+DD :: distinct K;
+impl DD { delegate(+, ==, []); }
+Wrap :: struct { k: K }
+E :: distinct Wrap;
+quiet :: proc() {}
+tally :: proc() { counter += 1; }
+
+inherited :: proc(a, b: D) { v := &counter; c := a == b; fmt.println(v^, c); }
+ordered :: proc(a, b: D) { v := &counter; c := a >= b; fmt.println(v^, c); }
+delegated :: proc(a, b: DD) { v := &counter; c := a + b; fmt.println(v^, c); }
+chained :: proc(a, b: DD) { v := &counter; c := a != b; fmt.println(v^, c); }
+indexed :: proc(a: DD) { v := &counter; c := a[1]; fmt.println(v^, c); }
+structural :: proc(a, b: E) { v := &counter; c := a == b; fmt.println(v^, c); }
+exchanged :: proc() { f := quiet; _ = exchange(inout f, tally); v := &counter; f(); fmt.println(v^); }
+raced :: proc() { f := quiet; _ = exchange(inout f, tally); parallel { spawn f(); spawn quiet(); } }
+
+fine :: proc() { f := quiet; _ = exchange(inout f, quiet); v := &counter; f(); fmt.println(v^); }
+
+main :: proc() {}

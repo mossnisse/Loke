@@ -1,0 +1,18 @@
+defer abcdefghijklmnopqrstuvwxyz0123456789
+--a
+show abcdefghijklmnopqrstuvwxyz0123456789
+--b
+defer abcdefghijklmnopqrstuvwxyz0123456789
+defer abcdefghijklmnopqrstuvwxyz0123456789
+--c
+defer abcdefghijklmnopqrstuvwxyz0123456789
+--i
+init abcdefghijklmnopqrstuvwxyz0123456789
+body
+drop guard of 7
+drop owner 7
+body 8
+drop guard of 8
+drop owner 8
+each abcdefghijklmnopqrstuvwxyz0123456789
+for abcdefghijklmnopqrstuvwxyz0123456789

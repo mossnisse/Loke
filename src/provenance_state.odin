@@ -140,13 +140,14 @@ Prov_State :: struct {
 	effect_writes: [dynamic]Symbol_Id,
 	effect_reads:  [dynamic]Symbol_Id,
 	effect_calls:  [dynamic]Effect_Call,
-	// The `hook(copy)`s this body's copies may run, which only read.
-	effect_copy_hooks: [dynamic]Symbol_Id,
+
 	// Procedures this body uses as values, and the callee being walked, which is
 	// a call rather than a use.
 	effect_values: [dynamic]Symbol_Id,
-	// What each variable holding a procedure may be given.
-	effect_stores: [dynamic]Effect_Store,
+	// What each variable holding a procedure may be given, and what
+	// `effect_variable_values` made of it.
+	effect_stores:   map[Symbol_Id]^Effect_Variable,
+	effect_resolved: map[Symbol_Id][]Effect_Arg,
 	// `thread.spawn` calls, kept on the graph so a repeated pass notes each once.
 	thread_spawns: [dynamic]Thread_Spawn,
 	// The allocator use this body's own operations make, while the thread

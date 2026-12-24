@@ -1,0 +1,45 @@
+// design.md "Slice literals": a literal in a `case` value, a `for` condition or
+// update, a report, or a one-statement `defer` ends with it.
+package main;
+import "core:fmt";
+@(move_only) T :: struct { id: int }
+impl T { release :: hook(drop) proc(self: inout T) { if (self.id != 0) { fmt.println("drop", self.id); } } }
+mk :: proc(id: int) -> T { fmt.println("make", id); return T{id}; }
+sum :: proc(xs: []T) -> int { n := 0; foreach (x in xs) { n += x.id; } return n; }
+loops :: proc() {
+	for (i := 1; sum([]T{mk(i)}) < 3; i += 1) { fmt.println("body", i); }
+	fmt.println("--update");
+	for (i := 1; i < 3; i += sum([]T{mk(1)})) { fmt.println("body", i); }
+	fmt.println("--and");
+	foreach (i in 1 ..= 2) { if (i == 2 && sum([]T{mk(i)}) == 2) { fmt.println("yes"); } }
+	fmt.println("--defer");
+	foreach (i in 1 ..= 2) { defer fmt.println(sum([]T{mk(i)})); }
+	fmt.println("--cond");
+	foreach (i in 1 ..= 2) { v := sum([]T{mk(i)}) if i == 2 else sum([]T{mk(10), mk(11)}); fmt.println(v); }
+	fmt.println("--orelse");
+	foreach (i in 1 ..= 2) { o: Option(int) = .some(1) if i == 1 else .none; v := o or_else sum([]T{mk(i)}); fmt.println(v); }
+	fmt.println("--while");
+	n := 0;
+	for (n < 2 || sum([]T{mk(n)}) < 3) { n += 1; if (n == 1) { continue; } fmt.println("n", n);}
+}
+sw :: proc(x: int) {
+	switch (x) {
+	case 1: fmt.println("one");
+	case sum([]T{mk(2)}): fmt.println("two");
+	case: fmt.println("default");
+	}
+	fmt.println("end");
+}
+join :: proc(xs: []string) -> int { return xs.len(); }
+check :: proc(n: int) { assert(n > 0, "bad parts:", join([]string{"a".copy(), "b".copy()})); fmt.println("checked", n); }
+E :: enum { Bad }
+name :: proc() -> string { return "0123456789".copy(); }
+show :: proc(xs: []string) { fmt.println("shown", xs[0]); }
+step :: proc(fail: bool) -> Status(E) { if (fail) { return .err(.Bad); } return .ok; }
+run :: proc(fail: bool) -> Status(E) {
+	defer show([]string{name()});
+	step(fail) or_return;
+	fmt.println("stepped");
+	return .ok;
+}
+main :: proc() { loops(); sw(1); sw(2); sw(3); check(1); check(2); fmt.println(run(true)); fmt.println(run(false)); }

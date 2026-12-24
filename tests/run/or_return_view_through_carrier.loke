@@ -1,0 +1,13 @@
+// design.md "or_return operator": the error an `or_return` returns may be a view of
+// one in a place reached through a pointer or a slice.
+package main;
+import "core:fmt";
+Holder :: struct { text: Result(int, string) }
+a :: proc(h: ^Holder) -> Result(int, string_view) { n := h.text or_return; return .ok(n); }
+b :: proc(h: inout Result(int, string)) -> Result(int, string_view) { n := h or_return; return .ok(n); }
+c :: proc(r: ^Result(int, string)) -> Result(int, string_view) { n := r^ or_return; return .ok(n); }
+d :: proc(r: []Result(int, string)) -> Result(int, string_view) { n := r[0] or_return; return .ok(n); }
+main :: proc() {
+	h := Holder{.err("bad".copy())}; fmt.println(a(&h)); fmt.println(b(inout h.text)); fmt.println(c(&h.text));
+	r := [1]Result(int, string){.err("worse".copy())}; fmt.println(d(r[:]));
+}

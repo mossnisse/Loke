@@ -30,12 +30,26 @@ emit_statements :: proc(e: ^Emitter, stmts: []Stmt) {
 		if e.terminated {
 			place_label(e, new_label(e, "unreachable"))
 		}
-		// A block statement's full-expression boundary, which also holds an initial
-		// statement's temporaries; a loop update declares its own.
-		push_temporaries(e)
-		emit_stmt(e, stmt)
-		pop_temporaries(e)
+		emit_full_statement(e, stmt)
 	}
+}
+
+// A statement's full-expression boundary, which also holds an initial
+// statement's temporaries.
+@(private = "file")
+emit_full_statement :: proc(e: ^Emitter, stmt: Stmt) {
+	push_temporaries(e)
+	emit_stmt(e, stmt)
+	pop_temporaries(e)
+}
+
+// A statement no block holds, a loop's update or a deferred one: the slice
+// literals in it end with it (design.md "Slice literals").
+@(private)
+emit_scoped_statement :: proc(e: ^Emitter, stmt: Stmt) {
+	push_scope(e)
+	emit_full_statement(e, stmt)
+	pop_scope(e)
 }
 
 @(private)
@@ -81,7 +95,7 @@ emit_stmt :: proc(e: ^Emitter, stmt: Stmt) {
 		entry := Deferred{kind = .Written, stmt = s.stmt, on_failure = s.on_failure}
 		unwind_reserve(e, &entry)
 		unwind_register(e, entry)
-		append(&e.cleanups[len(e.cleanups) - 1], entry)
+		append(&innermost_scope(e).entries, entry)
 
 	case ^Stmt_Return:
 		emit_return_values(e, s)
@@ -89,11 +103,10 @@ emit_stmt :: proc(e: ^Emitter, stmt: Stmt) {
 	case ^Stmt_Branch:
 		// This path owes what it leaves inside the loop. The statement holding the
 		// loop owes the rest, since the loop's exit still falls through to its end.
-		drain_temporaries(e, e.loop.frames, e.loop.held)
-		#reverse for saved in e.stack_saves[e.loop.frames:] {
+		leave_scopes(e, e.loop.cleanup_depth, e.loop.outer)
+		#reverse for saved in e.stack_saves[e.loop.outer.frames:] {
 			restore_stack(e, saved)
 		}
-		run_cleanups(e, e.loop.cleanup_depth)
 		branch(e, s.kind == .Break ? e.loop.break_label : e.loop.continue_label)
 
 	case ^Block:
@@ -260,7 +273,14 @@ emit_local_decl :: proc(e: ^Emitter, d: ^Decl) {
 	for symbol_id, i in d.symbols {
 		sym := symbol_of(e.c, symbol_id)
 		// Constants fold at use; static storage lives at module level.
-		if sym == nil || sym.kind != .Var || sym.duration != .None {
+		if d.kind != .Var || d.duration != .None {
+			continue
+		}
+		if sym == nil {
+			// `_ := value` evaluates its value and drops it, as `_ = value` does.
+			if i < len(d.values) && d.values[i] != nil {
+				emit_discarded_temporary(e, d.values[i], emit_expr(e, d.values[i]))
+			}
 			continue
 		}
 		slot := declare_local(e, symbol_id)
@@ -416,10 +436,12 @@ emit_assign :: proc(e: ^Emitter, s: ^Stmt_Assign) {
 		return
 	}
 	values := make([]string, len(s.rhs))
-	// A value waiting for its write is held for the unwind: a map insertion's
-	// while later keys are evaluated, and with several destinations each one's
-	// while an earlier write drops what it replaced.
+	// A value waiting for its write is held: while a destination that may panic
+	// or exit is prepared, and with several while an earlier write drops what it
+	// replaced.
 	guards := make([]Deferred, len(s.rhs))
+	waits := len(s.lhs) > 1 || len(assign_preparations(s, 0)) > 0 ||
+	         !expr_cannot_panic(e.c, s.lhs[0]) || expr_can_exit(s.lhs[0])
 	for value, index in s.rhs {
 		target := s.lhs[index]
 		if assign_setter(s, index) != nil {
@@ -428,7 +450,8 @@ emit_assign :: proc(e: ^Emitter, s: ^Stmt_Assign) {
 		type := expr_base(target).type
 		clones := index < len(s.rhs_clones) && s.rhs_clones[index]
 		values[index] = emit_copied_expr(e, value, type, clones, destination = place_root_symbol(target))
-		if inserting_map_index(target) != nil || (len(s.lhs) > 1 && !is_discard(target)) {
+		// `_` owns only a value nothing else does.
+		if waits && !(is_discard(target) && expression_is_borrowed_place(value)) {
 			guards[index] = hold_temporary_value(e, type, values[index])
 		}
 	}
@@ -437,7 +460,11 @@ emit_assign :: proc(e: ^Emitter, s: ^Stmt_Assign) {
 		if setter := assign_setter(s, index); setter != nil {
 			emit_operator_call(e, setter.symbol, setter.bound)
 		} else if is_discard(target) {
-			emit_discarded_temporary(e, s.rhs[index], values[index])
+			if waits {
+				drop_temporary_value(e, guards[index])
+			} else {
+				emit_discarded_temporary(e, s.rhs[index], values[index])
+			}
 		} else {
 			emit_destination_write(e, s, destinations, index, expr_base(target).type, values[index], guards[index])
 		}
@@ -622,9 +649,7 @@ emit_if :: proc(e: ^Emitter, s: ^Stmt_If) {
 		place_label(e, else_label)
 		// An `else if` is a statement of its own, so its initial statement's
 		// temporaries end with it, on this path only.
-		push_temporaries(e)
-		emit_stmt(e, s.otherwise)
-		pop_temporaries(e)
+		emit_full_statement(e, s.otherwise)
 		branch(e, done_label)
 	}
 	place_label(e, done_label)
@@ -639,8 +664,7 @@ enter_loop :: proc(e: ^Emitter, break_label, continue_label: string) {
 		break_label = break_label,
 		continue_label = continue_label,
 		cleanup_depth = len(e.cleanups),
-		frames = len(e.temporaries),
-		held = len(e.held),
+		outer = open_temporaries(e),
 	}
 }
 
@@ -662,10 +686,13 @@ emit_for :: proc(e: ^Emitter, s: ^Stmt_For) {
 	place_label(e, head)
 	if s.cond != nil {
 		debug_mark_location(e, expr_span(s.cond))
-		// A boundary per evaluation, since the temporaries' storage is reused.
+		// A boundary per evaluation, since the temporaries' storage is reused, and
+		// a scope for its slice literals (design.md "Slice literals").
+		push_scope(e)
 		push_temporaries(e)
 		cond := emit_expr(e, s.cond)
 		pop_temporaries(e)
+		pop_scope(e)
 		branch_if(e, cond, body, done)
 	} else {
 		branch(e, body)
@@ -677,9 +704,7 @@ emit_for :: proc(e: ^Emitter, s: ^Stmt_For) {
 
 	place_label(e, post)
 	if s.post != nil {
-		push_temporaries(e)
-		emit_stmt(e, s.post)
-		pop_temporaries(e)
+		emit_scoped_statement(e, s.post)
 	}
 	branch(e, head)
 
@@ -694,8 +719,7 @@ emit_for :: proc(e: ^Emitter, s: ^Stmt_For) {
 // jump table when a measured switch is hot.
 @(private = "file")
 emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
-	push_init_scope(e, s.init)
-	debug_mark_location(e, expr_span(s.subject))
+	push_switch_scope(e, s)
 	// design.md "Temporaries and procedure boundaries": a produced subject lives
 	// until the statement ends.
 	subject := emit_borrowed_operand(e, s.subject)
@@ -710,9 +734,11 @@ emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
 			fallback = bodies[index]
 		}
 		for value in entry.values {
+			push_scope(e)
 			push_temporaries(e)
 			matched := emit_case_test(e, s.subject, subject, value)
 			pop_temporaries(e)
+			pop_scope(e)
 			next := new_label(e, "case.test")
 			branch_if(e, matched, bodies[index], next)
 			place_label(e, next)
@@ -734,6 +760,26 @@ emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
 
 	place_label(e, done)
 	debug_mark_end(e, s.span)
+	pop_switch_scope(e, s)
+}
+
+// The scope of a `switch`. Its subject's temporaries end before what an initial
+// statement declared, which they may borrow; without one they are the enclosing
+// full expression's.
+@(private = "file")
+push_switch_scope :: proc(e: ^Emitter, s: ^Stmt_Switch) {
+	push_init_scope(e, s.init)
+	if s.init != nil {
+		push_temporaries(e)
+	}
+	debug_mark_location(e, expr_span(s.subject))
+}
+
+@(private = "file")
+pop_switch_scope :: proc(e: ^Emitter, s: ^Stmt_Switch) {
+	if s.init != nil {
+		pop_temporaries(e)
+	}
 	pop_scope(e)
 }
 
@@ -743,8 +789,7 @@ emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
 // at `result` (design.md "Union argument expansion").
 @(private)
 emit_type_switch :: proc(e: ^Emitter, s: ^Stmt_Switch, result := TYPE_VOID) -> string {
-	push_init_scope(e, s.init)
-	debug_mark_location(e, expr_span(s.subject))
+	push_switch_scope(e, s)
 	union_type := expr_base(s.subject).type
 	// A produced subject is the switch's to drop; a named place is borrowed.
 	consumes := !expression_is_borrowed_place(s.subject)
@@ -820,7 +865,7 @@ emit_type_switch :: proc(e: ^Emitter, s: ^Stmt_Switch, result := TYPE_VOID) -> s
 
 	place_label(e, done)
 	debug_mark_end(e, s.span)
-	pop_scope(e)
+	pop_switch_scope(e, s)
 	if joined == "" {
 		return ""
 	}
@@ -1004,7 +1049,7 @@ returned_failure :: proc(e: ^Emitter) -> string {
 	}
 	pending := false
 	for scope in e.cleanups {
-		for entry in scope {
+		for entry in scope.entries {
 			pending ||= entry.on_failure
 		}
 	}
@@ -1018,8 +1063,7 @@ returned_failure :: proc(e: ^Emitter) -> string {
 @(private)
 emit_epilogue :: proc(e: ^Emitter) {
 	defer e.terminated = true
-	drain_temporaries(e, 0, 0)
-	run_cleanups(e, 0, returned_failure(e))
+	leave_scopes(e, 0, {}, returned_failure(e))
 	emit_unwind_pop(e)
 	if e.abi_foreign {
 		emit_foreign_return(e)

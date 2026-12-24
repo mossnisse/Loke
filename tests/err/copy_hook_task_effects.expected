@@ -1,0 +1,18 @@
+warning[L0507]
+@24:30
+this binding clones a value that may allocate
+warning[L0507]
+@25:33
+this binding clones a value that may allocate
+L0731
+@27:41
+`copies` reaches through `view`, which every task and the parent share: `view` holds `[]mut int`, through which another thread may write as well
+L0731
+@27:59
+`copies` reaches through `view`, which every task and the parent share: `view` holds `[]mut int`, through which another thread may write as well
+L0731
+@28:62
+`dup` reaches through `view` while this `parallel` block's tasks may be running: `view` holds `[]mut int`, through which another thread may write as well
+L0732
+@29:64
+this task may use an allocator region this procedure cannot tell apart from it, which a task started earlier reserves until the join

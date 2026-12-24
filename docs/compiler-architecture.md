@@ -526,7 +526,7 @@ behavioral controls for all of it.
 | Region shapes and queries of a value's fields | `region_field_shape`, `Region_Query`, `prov_result_region_at`, `prov_result_region_fields` |
 | Copies and clones | `Prov_Region_Copy`, `prov_copied_region_at`, `prov_clone_region_at`, `prov_define_value_regions` |
 | Implicit failure returns | `prov_error_region_fields`, `Expr_Propagated_Error` |
-| Temporaries, resets, and the cleanup walk | `Flow_Graph.temp_roots`, `Flow_Graph.held_owners`, `emit_cleanups`, `emit_return_cleanups` in `cfg.odin` |
+| Temporaries, resets, and the cleanup walk | `Flow_Graph.temp_roots`, `Flow_Graph.held_owners`, `end_temp_roots`, `emit_cleanups` in `cfg.odin` |
 | Written aliases: what a local's carriers may reach | `Written_Alias`, `written_aliases`, `prov_written_targets`, `prov_call_written_aliases`, `WRITTEN_ALIAS_DEPTH` |
 | Which paths a result's loads through a parameter go along: the first load's, and below each of those the last's where each load between reads one carrier, and the routes a caller loads along | `Load_Paths`, `carrier_below`, `last_load_shape`, `result_load_routes` in `result_summary.odin`; `Prov_Loan.last`, `merge_param_load_paths` |
 | What a call leaves in its arguments | `prov_leave_region`, `prov_region_escape_into`, `content_loans`, `prov_mutable_reach`, `prov_load_writable` |
@@ -1215,7 +1215,7 @@ ends the reuse.
 
 An exit from inside an expression, `or_return` or an `or_else` exit, owes the
 same drops a panic there would, and takes them from `Function_State.held`
-(`drain_temporaries`): the owned values an operation has finished and still
+(`leave_scopes`): the owned values an operation has finished and still
 holds while it evaluates what comes next. A call holds its earlier arguments
 (`hold_temporary_value`), and a literal holds the parts it has built, each
 registered for the unwind and held by one call (`hold_built_part`,

@@ -83,12 +83,12 @@ Effect_Arg_Kind :: enum u8 {
 	Nil,       // none: a declaration without a value
 }
 
-// A value stored into a variable that holds a procedure. A declaration's makes
-// the variable followed; a parameter is followed from the start.
-Effect_Store :: struct {
-	variable: Symbol_Id,
-	value:    Effect_Arg,
-	declares: bool,
+// What a body stores into a variable that holds a procedure, each value once. A
+// declaration makes the variable followed; a parameter is followed from the start.
+Effect_Variable :: struct {
+	declared: bool,
+	values:   [dynamic]Effect_Arg,
+	stored:   map[Effect_Arg]bool,
 }
 
 // A call passing a named procedure for a `@(cross_thread)` parameter, and that
@@ -218,8 +218,6 @@ Body_Effects :: struct {
 	own_reads: Global_Set,
 	reads:     Global_Set,
 	calls:     []Effect_Call,
-	// The `hook(copy)`s it may run, which take no part in the other summaries.
-	copy_hooks: []Symbol_Id,
 	// For `thread_fact_bodies`: it has a `parallel` statement, and it names a
 	// global whose own storage it could lend.
 	has_parallel:   bool,
@@ -761,7 +759,6 @@ collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool)
 			writes     = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
 			own_reads  = {list = slice.clone_to_dynamic(graph.effect_reads[:], context.temp_allocator)},
 			reads      = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
-			copy_hooks = slice.clone(graph.effect_copy_hooks[:], context.temp_allocator),
 			calls      = slice.clone(graph.effect_calls[:], context.temp_allocator),
 			has_parallel   = graph.has_parallel,
 			names_lendable = c.thread_summaries_wanted && graph_names_lendable_global(graph),
@@ -861,7 +858,6 @@ collect_supplied_bodies :: proc(k: ^Checker, bodies: ^[dynamic]Body_Effects) {
 			writes     = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
 			own_reads  = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
 			reads      = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
-			copy_hooks = slice.clone(graph.effect_copy_hooks[:], context.temp_allocator),
 			calls      = calls,
 		})
 		free_all(c.analysis_allocator)
@@ -953,18 +949,13 @@ graph_names_lendable_global :: proc(graph: ^Flow_Graph) -> bool {
 // reads likewise.
 @(private = "file")
 settle_body_effects :: proc(c: ^Compiler, bodies: []Body_Effects) {
-	program := &c.effect_program
 	parts := make([][]Call_Part, len(bodies), context.temp_allocator)
 	for body, index in bodies {
 		list := make([dynamic]Call_Part, 0, len(body.calls), context.temp_allocator)
 		for call in body.calls {
 			append(&list, ..call_parts(c, body.symbol, call, open = false))
 		}
-		for hook in body.copy_hooks {
-			if target, found := program.index_of[hook]; found {
-				append(&list, Call_Part{body = target, whole = true, via = -1, callback = -1})
-			}
-		}
+
 		parts[index] = list[:]
 	}
 	numbers := number_body_globals(c, bodies)

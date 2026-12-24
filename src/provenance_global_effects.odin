@@ -116,7 +116,12 @@ effect_callee :: proc(c: ^Compiler, v: ^Expr_Call) -> (Effect_Call, bool) {
 			}
 			return forwarded, true
 		}
-		return Effect_Call{callee = id}, true
+		// A delegated operator has no body: it runs what its chain ends in, and
+		// what a built-in one runs is `prov_builtin_operator_effects`'.
+		if sym.delegated {
+			id, _ = operator_delegate_end(c, id)
+		}
+		return Effect_Call{callee = id}, id != INVALID_SYMBOL
 	}
 	if base := expr_base(v.callee); base != nil && underlying_kind(c, base.type) == .Proc {
 		call := Effect_Call{type = base.type}
@@ -192,6 +197,7 @@ prov_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	prov_implicit_call_effects(graph, v)
 	target, ok := call_effect(c, v)
 	if !ok {
+		prov_builtin_operator_effects(graph, v)
 		return
 	}
 	if !c.global_writes_ready {
@@ -202,6 +208,19 @@ prov_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 		}
 	}
 	prov_effect_call(graph, target, v.span, regions_of = prov_tracks_allocator_use(graph) ? v : nil)
+}
+
+// design.md "Delegating operators": an `==` or `!=` delegated to the built-in one
+// compares the operands' parts.
+@(private = "file")
+prov_builtin_operator_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
+	c := graph.k.c
+	operator := v.resolution.chosen_overload
+	if sym := symbol_of(c, operator); sym != nil && sym.delegated && sym.result == TYPE_BOOL && len(v.bound) == 2 {
+		if _, builtin := operator_delegate_end(c, operator); builtin {
+			prov_equality_effects(graph, type_underlying(c, prov_type(graph, v.bound[0])), v.span)
+		}
+	}
 }
 
 // A default the call passes reads the callee's own parameters, which hold what
@@ -319,12 +338,22 @@ prov_note_proc_store :: proc(graph: ^Flow_Graph, variable: Symbol_Id, value: Exp
 		return
 	}
 	stored := written ? effect_value(c, value) : Effect_Arg{kind = .Nil}
-	for existing in graph.effect_stores {
-		if existing.variable == variable && existing.value == stored && existing.declares == declares {
-			return
-		}
+	held := graph.effect_stores[variable]
+	if held == nil {
+		held = new_bound(Effect_Variable, graph.alloc)
+		graph.effect_stores[variable] = held
 	}
-	append(&graph.effect_stores, Effect_Store{variable = variable, value = stored, declares = declares})
+	held.declared ||= declares
+	append_new(&held.values, &held.stored, stored)
+}
+
+// Appends `value` unless `seen`, the set of what `list` holds, has it.
+@(private = "file")
+append_new :: proc(list: ^[dynamic]Effect_Arg, seen: ^map[Effect_Arg]bool, value: Effect_Arg) {
+	if value not_in seen^ {
+		seen^[value] = true
+		append(list, value)
+	}
 }
 
 prov_note_declared_procs :: proc(graph: ^Flow_Graph, d: ^Decl) {
@@ -349,62 +378,63 @@ prov_note_assigned_procs :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 
 // What a variable may hold: the body's own parameter what its caller passed, and
 // any variable every value stored into it. One neither declared nor bound here, as
-// a loop's binding, may hold anything.
+// a loop's binding, may hold anything. Asked once the body is walked, so each
+// variable's answer is kept.
 @(private)
 effect_variable_values :: proc(graph: ^Flow_Graph, variable: Symbol_Id) -> []Effect_Arg {
-	out := make([dynamic]Effect_Arg, 0, 2, context.temp_allocator)
+	if resolved, found := graph.effect_resolved[variable]; found {
+		return resolved
+	}
+	out := make([dynamic]Effect_Arg, 0, 2, graph.alloc)
+	seen := make(map[Effect_Arg]bool, 4, context.temp_allocator)
 	visited := make(map[Symbol_Id]bool, 4, context.temp_allocator)
-	collect_variable_values(graph, variable, &out, &visited)
+	pending := make([dynamic]Symbol_Id, 0, 4, context.temp_allocator)
+	visited[variable] = true
+	append(&pending, variable)
+	for len(pending) > 0 {
+		at := pop(&pending)
+		declared := false
+		if c := graph.k.c; body_declares_parameter(c, graph.literal.symbol, at) {
+			append_new(&out, &seen, Effect_Arg{kind = .Parameter, parameter = int(symbol_of(c, at).index)})
+			declared = true
+		}
+		if held := graph.effect_stores[at]; held != nil {
+			declared ||= held.declared
+			for value in held.values {
+				#partial switch value.kind {
+				case .Variable:
+					if value.symbol not_in visited {
+						visited[value.symbol] = true
+						append(&pending, value.symbol)
+					}
+				case .Nil:
+				case:
+					append_new(&out, &seen, value)
+				}
+			}
+		}
+		if !declared {
+			append_new(&out, &seen, Effect_Arg{})
+		}
+	}
+	graph.effect_resolved[variable] = out[:]
 	return out[:]
-}
-
-@(private = "file")
-collect_variable_values :: proc(
-	graph: ^Flow_Graph,
-	variable: Symbol_Id,
-	out: ^[dynamic]Effect_Arg,
-	visited: ^map[Symbol_Id]bool,
-) {
-	if variable in visited^ {
-		return
-	}
-	visited^[variable] = true
-	declared := false
-	if c := graph.k.c; body_declares_parameter(c, graph.literal.symbol, variable) {
-		append_unique(out, Effect_Arg{kind = .Parameter, parameter = int(symbol_of(c, variable).index)})
-		declared = true
-	}
-	for store in graph.effect_stores {
-		if store.variable != variable {
-			continue
-		}
-		declared ||= store.declares
-		#partial switch store.value.kind {
-		case .Variable:
-			collect_variable_values(graph, store.value.symbol, out, visited)
-		case .Nil:
-		case:
-			append_unique(out, store.value)
-		}
-	}
-	if !declared {
-		append_unique(out, Effect_Arg{})
-	}
 }
 
 // A call's arguments with each variable replaced by what it may hold.
 @(private)
 effect_resolved_args :: proc(graph: ^Flow_Graph, args: []Effect_Arg) -> []Effect_Arg {
 	out := make([dynamic]Effect_Arg, 0, len(args), context.temp_allocator)
+	seen := make(map[Effect_Arg]bool, len(args), context.temp_allocator)
 	for arg in args {
 		if arg.kind != .Variable {
-			append_unique(&out, arg)
+			append_new(&out, &seen, arg)
 			continue
 		}
 		for value in effect_variable_values(graph, arg.symbol) {
 			bound := value
 			bound.binding = arg.binding
-			append_unique(&out, bound)
+			append_new(&out, &seen, bound)
 		}
 	}
 	return out[:]
@@ -419,6 +449,7 @@ Supplied_Call :: struct {
 	subject:       Type_Id,
 	span:          Span,
 	forwards:      bool, // a lone spread lent to the pack
+	lends:         bool, // the inserted element is a place, copied once there is room
 	region, given: Maybe(Prov_Use_Region),
 }
 
@@ -488,6 +519,8 @@ prov_supplied_call_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
 	#partial switch sym.synth {
 	case .Clone, .Try_Clone:
 		prov_copy_effects(graph, subject, span)
+		// A copy that runs out of memory drops the parts it had made.
+		if sym.synth == .Try_Clone { prov_drop_effects(graph, subject, span, region = call.region) }
 	case .Adapter_View:
 		// A view holding its source by value keeps a copy of it.
 		if type_of(c, sym.result).adapter_by_value { prov_copy_effects(graph, subject, span) }
@@ -612,26 +645,17 @@ prov_entry_report_effects :: proc(graph: ^Flow_Graph, span: Span) {
 // copies run is unspecified, so each copy site counts, and a copy last-use
 // transfer turns into a move counts as well. Answers whether a copy runs a hook.
 prov_copy_effects :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span) -> (runs_hooks: bool) {
-	c := graph.k.c
-	hooks := type_copy_hooks(c, type)
+	hooks := type_copy_hooks(graph.k.c, type)
 	for hook in hooks {
-		if !c.global_writes_ready {
-			append_unique(&graph.effect_copy_hooks, hook)
-			continue
-		}
-		reads := body_summary(c, hook).reads
-		if len(reads) == 0 {
-			continue
-		}
-		name := effect_call_description(c, Effect_Call{callee = hook}, "read", "", "", false)
-		for global in reads {
-			if prov_effect_is_access(graph, global) {
-				prov_access(graph, prov_root_for_symbol(graph, global), nil, .Read, span, name)
-			}
-		}
+		prov_effect_call(graph, Effect_Call{callee = hook, regions = COPY_HOOK_REGIONS[:]}, span)
 	}
 	return len(hooks) > 0
 }
+
+// The regions of a `hook(copy)`'s value and allocator: the copy's own allocation is
+// noted where the copy is made, so only what the hook uses besides them counts.
+@(private = "file", rodata)
+COPY_HOOK_REGIONS := [2]Region_Set{}
 
 // `prov_copy_effects` for a copy of a value holding `loans`. Its hook is handed that
 // value, so what it holds is in use across the hook's reads, whether or not the value
@@ -744,16 +768,19 @@ prov_container_drop_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	if graph.mode == .Lifecycle || sym == nil || sym.synth != .Container_Op || len(v.bound) == 0 {
 		return
 	}
+	slot := container_inserted_slot(sym.container_op)
+	given := v.bound[slot] if slot >= 0 && slot < len(v.bound) else nil
 	prov_supplied_drop_effects(graph, {
 		sym = sym, subject = expr_base(v.bound[0]).type, span = v.span, region = prov_drop_region(graph, v.bound[0]),
-		given = prov_drop_region(graph, v.bound[2] if .Drops_Given in CONTAINER_OP_EFFECTS[sym.container_op] else nil),
+		given = prov_drop_region(graph, given), lends = given != nil && expression_is_borrowed_place(given),
 	})
 }
 
 // `clear` and a `resize` that may shrink drop what they discard. A map's `try_insert`
 // drops the element a present key replaces, its `find_or_insert` the one a present
 // key does not take, which is in its own region, and its `remove` the stored key;
-// `pop` and `remove` hand the element back.
+// `pop` and `remove` hand the element back. A `try_` insertion that runs out of
+// memory drops the elements it was given or had copied.
 @(private = "file")
 prov_supplied_drop_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
 	if call.sym.synth != .Container_Op {
@@ -767,7 +794,8 @@ prov_supplied_drop_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
 	if .Drops_Element in effects {
 		prov_drop_effects(graph, container_element(c, call.subject), call.span, region = call.region)
 	}
-	if .Drops_Given in effects {
+	inserts := .Inserts_Element in effects || call.sym.container_op == .Append
+	if .Drops_Given in effects || inserts && !call.lends && container_member_is_fallible(c, call.sym) {
 		prov_drop_effects(graph, container_element(c, call.subject), call.span, region = call.given)
 	}
 	if .Drops_Key in effects {

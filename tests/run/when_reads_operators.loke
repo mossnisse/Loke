@@ -1,0 +1,69 @@
+// design.md "when statement": a file-scope condition reads the operators,
+// conversions, and iteration members it may use, and waits for a branch that may
+// declare one, so each constant agrees with the program.
+package main;
+import "core:fmt";
+C :: struct { n: int }
+CI :: struct { n: int }
+Pt :: struct { x: int }
+W :: struct { p: Pt }
+eq_w :: proc(a: W, b: W) -> bool { return a == b; }
+index :: proc() -> int { p := Pt{2}; p += Pt{3}; return p.x; }
+local :: proc(n: int) -> bool { t := n; i := 0; for (i < 3) { i += 1; t -= 1; } return t == n - 3 && n != 9; }
+set :: proc() -> int { p := Pt{1}; p[4] = 5; return p.x; }
+sw :: proc(p: Pt) -> int { switch (p) { case Pt{1}: return 1; case: return 0; } }
+loops :: proc(c: C) -> int { t := 0; foreach (x in c) { t += x; } return t; }
+when (eq_w(W{{1}}, W{{2}})) { A :: 1; } else { A :: 2; }
+when (index() == 105) { B :: 1; } else { B :: 2; }
+when (set() == 9) { D :: 1; } else { D :: 2; }
+when (sw(Pt{2}) == 1) { E :: 1; } else { E :: 2; }
+when (loops(C{3}) == 6) { F :: 1; } else { F :: 2; }
+when (Pt{1} != Pt{2}) { G :: 1; } else { G :: 2; }
+when (local(4)) {
+	impl Pt {
+		eq :: operator(==) proc(a, b: Pt) -> bool { return true; }
+		add :: operator(+) proc(a, b: Pt) -> Pt { return Pt{a.x + b.x + 100}; }
+		put :: operator([]=) proc(self: inout Pt, i: int, v: int) { self.x = i + v; }
+	}
+	impl C { Element :: int; Iterator :: CI; iter :: proc(self) -> CI { return CI{self.n}; } }
+	impl CI { Element :: int; next :: proc(self: inout) -> Option(int) { if (self.n == 0) { return .none; } self.n -= 1; return .some(self.n + 1); } }
+}
+
+V :: struct { x: int }
+impl V { eq :: operator(==) proc(a, b: V) -> bool { return LATE_TRUE; } }
+v_same :: proc() -> bool { return V{1} == V{2}; }
+when (V{1} == V{2}) { H :: 1; } else { H :: 2; }
+when (v_same()) { I :: 1; } else { I :: 2; }
+when (true) { LATE_TRUE :: true; }
+
+Dist :: distinct int;
+impl Dist { delegate(+, ==); }
+when (Dist(1) + Dist(2) == Dist(3)) { J :: 1; } else { J :: 2; }
+
+Sum :: interface($T: type) { (a: T) a + a -> T; }
+R :: struct { x: f32 }
+when (Ordered(R)) { L :: 1; } else { L :: 2; }
+when (Sum(R)) { M :: 1; } else { M :: 2; }
+when (R{1}[2] == 3) { N :: 1; } else { N :: 2; }
+when (true) {
+	impl R {
+		less :: operator(<) proc(a, b: R) -> bool { return a.x < b.x; }
+		add :: operator(+) proc(a, b: R) -> R { return a; }
+		at :: operator([]) proc(self: R, i: int) -> int { return i + 1; }
+	}
+}
+
+Mm :: struct { x: int }
+Km :: struct { x: int }
+Cm :: struct { x: int }
+impl Km { from :: hook(convert) proc(m: Mm) -> Km { return Km{m.x + LATE_ONE}; } }
+when (Km(Mm{1}).x == 2) { O :: 1; } else { O :: 2; }
+when (Cm(Mm{1}).x == 2) { P :: 1; } else { P :: 2; }
+when (true) { LATE_ONE :: 1; impl Cm { from :: hook(convert) proc(m: Mm) -> Cm { return Cm{m.x + 1}; } } }
+
+main :: proc() {
+	fmt.println(A, B, D, E, F, G);
+	fmt.println(eq_w(W{{1}}, W{{2}}), index(), set(), sw(Pt{2}), loops(C{3}), Pt{1} != Pt{2});
+	fmt.println(H, I, J, L, M, N, O, P);
+	fmt.println(V{1} == V{2}, v_same(), Dist(1) + Dist(2) == Dist(3), Ordered(R), Sum(R), R{1}[2], Km(Mm{1}).x, Cm(Mm{1}).x);
+}

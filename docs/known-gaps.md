@@ -91,6 +91,22 @@ runtime allocator, and does not say which `make` with the default allocator is.
 `xs := make([dynamic]int, 3);` is `L0341` on an evaluated path, and
 `xs := [dynamic]int{}; xs.resize(3);` works there.
 
+### A `when` condition does not wait for a conversion to a generic parameter
+
+design.md "when statement" has a condition wait for a branch that may declare
+what it reads. A conversion to a `$` parameter in a body the condition calls does
+not wait, and this is `L0373`:
+
+```loke
+A :: struct { n: int }
+B :: struct { n: int }
+to :: proc($T: type, a: A) -> int { return T(a).n; }
+when (to(B, A{1}) == 1) { PICKED :: 1; }
+when (true) { impl B { from :: hook(convert) proc(a: A) -> B { return B{a.n}; } } }
+```
+
+It compiles with the `impl` outside the `when`, or with `B(a)` in place of `T(a)`.
+
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union

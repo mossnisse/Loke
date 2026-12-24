@@ -1551,6 +1551,9 @@ prov_or_return_escape :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix, operand_loan
 		if root, path, is_place := prov_place_of(graph, v.operand); is_place {
 			block, index := prov_access(graph, root, path, .Read, v.span)
 			escaping = prov_join(graph, escaping, prov_borrow(graph, root, path, false, v.span, "view", block, index))
+		} else if expression_is_borrowed_place(v.operand) && !prov_expr_is_temporary(v.operand) {
+			// Reached through a pointer or a view, as `h^` or `h.text`.
+			escaping = prov_join(graph, escaping, prov_borrow_place(graph, v.operand, false, v.span, "view"))
 		} else {
 			escaping = prov_join(graph, escaping, prov_borrow(graph, prov_temp_root(graph, v.span), nil, false, v.span, "view"))
 		}
@@ -1728,7 +1731,7 @@ prov_bind_case_name :: proc(
 		}
 	} else {
 		root := prov_root_for_symbol(graph, symbol)
-		append(&graph.in_scope, Flow_Cleanup{kind = .Prov_Root, root = root, span = span})
+		register_cleanup(graph, {kind = .Prov_Root, root = root, span = span})
 	}
 }
 
@@ -2043,7 +2046,7 @@ prov_slice_literal :: proc(graph: ^Flow_Graph, literal: ^Expr_Composite, mutable
 		copies := index < len(literal.element_clones) && literal.element_clones[index]
 		prov_define_value_regions(graph, root, {prov_array_element_step(literal, index)}, prov_input_value(graph, element.value), copies = copies)
 	}
-	append(&graph.in_scope, Flow_Cleanup{kind = .Prov_Root, root = root, span = span})
+	register_cleanup(graph, {kind = .Prov_Root, root = root, span = span})
 	// All of the array, as `a[:]` lends it, which tells the elements apart.
 	count := underlying_info(graph.k.c, backing).count
 	path := count > 0 ? prov_extend(graph, nil, proj_range(0, i64(count))) : nil
@@ -2080,15 +2083,18 @@ prov_iterate :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, iterated: []int) -> [
 	return prov_join(graph, iterated, prov_borrow(graph, root, path, mutable, span, "iterator"))
 }
 
-// A protocol loop's iterator is dropped with the loop, like an extended temporary
-// nothing can name.
+// A value nothing can name is dropped with the scope being entered, like an
+// extended temporary: a protocol loop's iterator with the loop, and what a
+// consumed `switch` subject holds that its case leaves unbound with the case.
 @(private)
-prov_note_iterator_drop :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
-	span := expr_span(s.iterable)
-	root := prov_new_root(graph, .Temporary, span, "this iterator")
+prov_note_scope_drop :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span, name: string) {
+	if len(type_drop_hooks(graph.k.c, type)) == 0 {
+		return
+	}
+	root := prov_new_root(graph, .Temporary, span, name)
 	graph.roots[int(root)].extended = true
-	graph.roots[int(root)].dropped = s.iterator_type
-	append(&graph.in_scope, Flow_Cleanup{kind = .Prov_Root, root = root, span = span})
+	graph.roots[int(root)].dropped = type
+	register_cleanup(graph, {kind = .Prov_Root, root = root, span = span})
 }
 
 // A root that ends with the statement that created it.
@@ -2097,6 +2103,45 @@ prov_temp_root :: proc(graph: ^Flow_Graph, span: Span) -> Root_Id {
 	root := prov_new_root(graph, .Temporary, span, "this temporary")
 	append(&graph.temp_roots, root)
 	return root
+}
+
+// The whole owned temporary `e` is, or is a part of, is dropped with its
+// statement, though nothing borrows it as `prov_temp_root_of`'s are.
+@(private)
+prov_note_temporary :: proc(graph: ^Flow_Graph, e: Expr) {
+	whole := whole_of(e)
+	if whole == nil || expr_base(whole).extended || expression_is_borrowed_place(whole) ||
+	   !type_is_managed(graph.k.c, prov_type(graph, whole)) {
+		return
+	}
+	#reverse for root in graph.temp_roots {
+		if graph.roots[int(root)].owner == whole {
+			return
+		}
+	}
+	id := prov_temp_root(graph, expr_span(whole))
+	root := &graph.roots[int(id)]
+	root.owner, root.dropped = whole, prov_type(graph, whole)
+}
+
+// Notes the temporaries a read of `e` takes a part of or looks at in place.
+@(private)
+prov_note_read_temporaries :: proc(graph: ^Flow_Graph, e: Expr) {
+	#partial switch v in e {
+	case ^Expr_Selector, ^Expr_Index, ^Expr_Postfix:
+		if part_of(e) != nil {
+			prov_note_temporary(graph, e)
+		}
+	case ^Expr_Slice:
+		if v.resolution.kind != .User_Operator {
+			prov_note_temporary(graph, v.operand)
+		}
+	case ^Expr_Binary:
+		if v.resolution.kind != .User_Operator {
+			prov_note_temporary(graph, v.lhs)
+			prov_note_temporary(graph, v.rhs)
+		}
+	}
 }
 
 // The root of the temporary `e` holds: one ending with its block when the
@@ -2109,7 +2154,7 @@ prov_temp_root_of :: proc(graph: ^Flow_Graph, e: Expr, content: []int) -> Root_I
 	storage := prov_storage_id(graph, Written_Storage{temporary = expr_base(e), type = prov_type(graph, e)})
 	root := prov_root_for_storage(graph, storage)
 	if extends {
-		append(&graph.in_scope, Flow_Cleanup{kind = .Prov_Root, root = root, span = span})
+		register_cleanup(graph, {kind = .Prov_Root, root = root, span = span})
 	} else {
 		append(&graph.temp_roots, root)
 	}

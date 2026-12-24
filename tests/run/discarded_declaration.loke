@@ -1,0 +1,26 @@
+// design.md "Variable declarations": `_ := value` evaluates its value and drops it.
+package main; import "core:fmt";
+@(move_only) Res :: struct { id: int }
+impl Res { release :: hook(drop) proc(self: inout Res) { if (self.id != 0) { fmt.println("drop", self.id); self.id = -self.id; } } }
+mk :: proc(id: int) -> Res { fmt.println("mk", id); return Res{id}; }
+
+Bad :: struct {}
+fail :: proc() -> Result(int, Bad) { return .err(Bad{}); }
+a :: proc() -> Status(Bad) { _ := fail() or_return; fmt.println("not reached"); }
+b :: proc() -> Status(Bad) { _ = fail() or_return; fmt.println("not reached"); }
+c :: proc() { r := mk(1); _ := move(r); fmt.println("c end"); }
+d :: proc() { r := mk(2); _ = move(r); fmt.println("d end"); }
+next :: proc(n: inout int) -> int { n += 1; return n; }
+count :: proc() -> int { n := 0; _ := next(inout n); return n; }
+control :: proc() -> int { n := 0; _ = next(inout n); return n; }
+K :: count();
+say :: proc(n: int) -> int { fmt.println("call", n); return n; }
+main :: proc() {
+	fmt.println(count(), control(), K);
+	_ := say(1);
+	kept, _ := say(2), say(3);
+	_, _ := say(4), mk(5);
+	_: int = say(6);
+	fmt.println(kept);
+	fmt.println(a(), b()); c(); d();
+}

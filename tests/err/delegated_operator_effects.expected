@@ -1,0 +1,24 @@
+L0512
+@25:50
+`counter` cannot be modified by `eq` here: a read-only pointer of it is still in use
+L0512
+@26:48
+`counter` cannot be modified by `lt` here: a read-only pointer of it is still in use
+L0512
+@27:51
+`counter` cannot be modified by `add` here: a read-only pointer of it is still in use
+L0512
+@28:49
+`counter` cannot be modified by `eq` here: a read-only pointer of it is still in use
+L0512
+@29:46
+`counter` cannot be modified by `at` here: a read-only pointer of it is still in use
+L0512
+@30:51
+`counter` cannot be modified by `eq` here: a read-only pointer of it is still in use
+L0512
+@31:80
+`counter` cannot be modified by a procedure this call may reach here: a read-only pointer of it is still in use
+L0731
+@32:72
+`f` may write `counter`, which every task and the parent share

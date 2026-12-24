@@ -1325,6 +1325,8 @@ Decl :: struct {
 	top_level:     bool,
 	// A member of a foreign block (design.md "Foreign system").
 	in_foreign_block: bool,
+	// An operator already left for a lookup to resolve (`queue_operator`).
+	operator_queued: bool,
 	// Separate, since the evaluator may need a body before its checking phase.
 	sig_state:     Check_State,
 	check_state:   Check_State,

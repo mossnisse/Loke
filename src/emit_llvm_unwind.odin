@@ -479,9 +479,7 @@ emit_replay_action :: proc(e: ^Emitter, entry: Deferred, env: string) {
 		flags := entry.array_flags == "" ? "" : unwind_env_load(e, env, entry.array_flags_env)
 		emit_drop_elements_reversed(e, entry.type, buffer, count, flags)
 	case .Written:
-		push_temporaries(e)
-		emit_stmt(e, entry.stmt)
-		pop_temporaries(e)
+		emit_scoped_statement(e, entry.stmt)
 	case .Box_Release:
 		emit_box_release(e, entry.type, unwind_env_load(e, env, entry.place_env))
 	case .Frame_Release:

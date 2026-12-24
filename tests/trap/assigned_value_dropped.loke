@@ -1,0 +1,11 @@
+// design.md "Assignment statements": a value waiting for its destination is dropped
+// when preparing the destination leaves the procedure or panics.
+package main; import "core:fmt";
+@(move_only) Res :: struct { id: int }
+impl Res { release :: hook(drop) proc(self: inout Res) { fmt.println("drop", self.id); } }
+index :: proc() -> Option(int) { return .none; }
+one :: proc() -> Option(Unit) { xs := [1]Res{Res{1}}; xs[index() or_return] = Res{2}; }
+two :: proc() -> Option(Unit) { xs := [2]Res{Res{1}, Res{1}}; xs[0], xs[index() or_return] = Res{2}, Res{3}; }
+disc :: proc() -> Option(Unit) { xs := [1]Res{Res{1}}; _, xs[index() or_return] = Res{2}, Res{3}; }
+out :: proc(i: int) { xs := [1]Res{Res{1}}; xs[i] = Res{4}; }
+main :: proc() { _ = two(); fmt.println("--"); _ = one(); fmt.println("--"); _ = disc(); fmt.println("--"); out(5); }

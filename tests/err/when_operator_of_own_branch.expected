@@ -1,0 +1,6 @@
+L0389
+@7:7
+this `when` condition may use `operator(==)`, which a `when` not selected may declare
+L0389
+@8:7
+this `when` condition may use `hook(convert)`, which a `when` not selected may declare

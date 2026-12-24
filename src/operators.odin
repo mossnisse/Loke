@@ -687,7 +687,7 @@ resolve_package_operators :: proc(k: ^Checker, pkg: ^Package) {
 	for_each_package_item(k, pkg, proc(k: ^Checker, item: Item) {
 		#partial switch v in item {
 		case ^Decl:
-			defer_if_operator(k, v)
+			queue_operator(k, v)
 		case ^Item_Impl:
 			append(&k.c.pending_operator_blocks, Pending_Block{v, k.location})
 		}
@@ -708,9 +708,12 @@ Pending_Block :: struct {
 	location: Checker_Location,
 }
 
-@(private = "file")
-defer_if_operator :: proc(k: ^Checker, d: ^Decl) {
-	if value, is_operator := decl_value(d).(^Expr_Operator); is_operator && value.hook == .None {
+// Leaves the operator `d` declares, if any, for a lookup to resolve. Once is enough:
+// a condition's selection queues those it can see before the bodies queue all.
+@(private)
+queue_operator :: proc(k: ^Checker, d: ^Decl) {
+	if value, is_operator := decl_value(d).(^Expr_Operator); is_operator && value.hook == .None && !d.operator_queued {
+		d.operator_queued = true
 		append(&k.c.pending_operators, Pending_Operator{d, k.location})
 	}
 }
@@ -746,7 +749,7 @@ settle_pending_operators :: proc(k: ^Checker) {
 		k.impl_type = entry.item.subject
 		for member in entry.item.members {
 			if d, is_decl := member.(^Decl); is_decl {
-				defer_if_operator(k, d)
+				queue_operator(k, d)
 			}
 		}
 	}

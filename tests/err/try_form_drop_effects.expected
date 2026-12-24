@@ -1,0 +1,21 @@
+L0512
+@14:63
+`counter` cannot be modified by `release` here: a read-only pointer of it is still in use
+L0512
+@15:63
+`counter` cannot be modified by `release` here: a read-only pointer of it is still in use
+L0512
+@16:60
+`counter` cannot be modified by `release` here: a read-only pointer of it is still in use
+L0512
+@17:72
+`counter` cannot be modified by `release` here: a read-only pointer of it is still in use
+L0512
+@18:59
+`counter` cannot be modified by `release` here: a read-only pointer of it is still in use
+L0512
+@19:70
+`counter` cannot be modified by `release` here: a read-only pointer of it is still in use
+warning[L0507]
+@22:81
+this insertion clones `f`, which may allocate

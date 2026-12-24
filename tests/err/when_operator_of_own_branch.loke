@@ -1,0 +1,9 @@
+// design.md "when statement": a condition that may use an operator, conversion, or
+// iteration member only its own branch declares selects neither.
+package main;
+V :: struct { x: int }
+K :: struct { x: int }
+same :: proc(a, b: $T) -> bool { return a == b; }
+when (V{1} == V{2}) { impl V { eq :: operator(==) proc(a, b: V) -> bool { return true; } } }
+when (K(1).x == 1) { impl K { from :: hook(convert) proc(n: int) -> K { return K{n}; } } }
+main :: proc() {}

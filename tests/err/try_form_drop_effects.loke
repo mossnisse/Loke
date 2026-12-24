@@ -1,0 +1,24 @@
+// design.md "Global write effects": what a `try_` operation holds when it runs out of
+// memory is dropped there, so its drop hook counts as a call.
+package main;
+
+import "core:fmt";
+
+counter: int;
+
+@(move_only) G :: struct { n: int }
+impl G { release :: hook(drop) proc(self: inout G) { counter += self.n; } }
+@(fieldwise_copy) F :: struct { n: int, s: [dynamic]int }
+impl F { release :: hook(drop) proc(self: inout F) { counter += self.n; } }
+
+append_one :: proc(xs: inout [dynamic]G) { v := &counter; _ = xs.try_append(G{1}); fmt.println(v^); }
+insert_one :: proc(xs: inout [dynamic]G) { v := &counter; _ = xs.try_insert(0, G{1}); fmt.println(v^); }
+find_one :: proc(xs: inout map[int]G) { v := &counter; _ = xs.try_find_or_insert(0, G{1}); fmt.println(v^); }
+append_all :: proc(xs: inout [dynamic]F, ys: []F) { v := &counter; _ = xs.try_append(..ys); fmt.println(v^); }
+boxed :: proc(a: Allocator) -> bool { v := &counter; r := try_box(G{1}, a); fmt.println(v^); if (case .ok = r) { return true; } return false; }
+cloned :: proc(xs: [2]F, a: Allocator) -> bool { v := &counter; r := xs.try_clone(a); fmt.println(v^); if (case .ok = r) { return true; } return false; }
+
+panics :: proc(xs: inout [dynamic]G) { v := &counter; xs.append(G{1}); fmt.println(v^); }
+lends :: proc(xs: inout [dynamic]F, f: F) { v := &counter; _ = xs.try_insert(0, f); fmt.println(v^); }
+
+main :: proc() {}

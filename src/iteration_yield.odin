@@ -207,6 +207,10 @@ derive_member :: proc(k: ^Checker, type: Type_Id, which: Derived_Member, entry: 
 		member = iteration_member(k, type, entry)
 		start = symbol_of(k.c, member)
 	}
+	// A block still to be declared may add it.
+	if start == nil && k.c.impls_declaring > 0 {
+		delete_key(&k.c.derived_members, key)
+	}
 	if start == nil || start.generic { return }
 	// A signature still on the stack below this lookup can answer a later one.
 	if start.kind == .Proc_Group || (start.kind == .Proc && start.result == INVALID_TYPE) {

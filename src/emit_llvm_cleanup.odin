@@ -222,7 +222,7 @@ hold_built_part :: proc(e: ^Emitter, type: Type_Id, place: string) -> Deferred {
 }
 
 // `entry`, registered for the unwind, is also held: an exit from what the
-// operation evaluates next drops it (`drain_temporaries`).
+// operation evaluates next drops it (`leave_scopes`).
 @(private)
 hold_cleanup :: proc(e: ^Emitter, entry: Deferred) -> Deferred {
 	if entry.order != 0 {
@@ -240,7 +240,7 @@ register_scope_place :: proc(e: ^Emitter, type: Type_Id, place: string) {
 	}
 	entry := begin_temporary_drop(e, type, place)
 	entry.flag = conditional_flag(e)
-	append(&e.cleanups[len(e.cleanups) - 1], entry)
+	append(&innermost_scope(e).entries, entry)
 }
 
 @(private)
@@ -278,7 +278,7 @@ push_temporaries :: proc(e: ^Emitter) {
 @(private)
 pop_temporaries :: proc(e: ^Emitter) {
 	if !e.terminated {
-		drain_temporaries(e, len(e.temporaries) - 1, len(e.held))
+		drain_temporaries(e, {len(e.temporaries) - 1, len(e.held)}, open_temporaries(e))
 	}
 	delete(pop(&e.temporaries))
 	// Nothing reads a value temporary after its full expression.
@@ -321,7 +321,7 @@ begin_operand_temporaries :: proc(e: ^Emitter) -> Operand_Temporaries {
 	return {
 		large       = len(e.large_taken),
 		temporaries = len(e.temporaries) > 0 ? len(e.temporaries[len(e.temporaries) - 1]) : 0,
-		scope       = len(e.cleanups) > 0 ? len(e.cleanups[len(e.cleanups) - 1]) : 0,
+		scope       = len(e.cleanups) > 0 ? len(innermost_scope(e).entries) : 0,
 		held        = len(e.held),
 		actions     = unwind_next_action(e),
 		lent        = e.lent_to_calls,
@@ -405,23 +405,36 @@ save_stack_for_expression :: proc(e: ^Emitter) {
 	store_scalar(e, "ptr", kept, slot^)
 }
 
-// Drops the frames from `frame` up, innermost first, without closing them: an
-// exit that branches away owes their drops, while the fall-through path pops.
+// How many temporary frames are open and how many values held at some point.
 @(private)
-drain_temporaries :: proc(e: ^Emitter, frame, first_held: int) {
-	// An exit from inside an operation also owes what it holds from `first_held`
-	// up; its other paths still drop those values themselves, so the list
-	// survives. Both kinds are dropped newest first, across the two lists
-	// (design.md "Evaluation order").
-	if !temporaries_owed(e, frame, first_held) {
-		return
-	}
+Temporary_Depth :: struct {
+	frames, held: int,
+}
+
+@(private)
+open_temporaries :: proc(e: ^Emitter) -> Temporary_Depth {
+	return {len(e.temporaries), len(e.held)}
+}
+
+// Drops what the frames opened between `from` and `to` hold, without closing
+// them: an exit that branches away owes their drops, while the fall-through path
+// pops.
+@(private = "file")
+drain_temporaries :: proc(e: ^Emitter, from, to: Temporary_Depth) {
+	// An exit from inside an operation also owes what it holds; its other paths
+	// still drop those values themselves, so the list survives. Both kinds are
+	// dropped newest first, across the two lists (design.md "Evaluation order").
 	owed := make([dynamic]Deferred, context.temp_allocator)
-	held := slice.clone(e.held[:], context.temp_allocator)
-	append(&owed, ..held[first_held:])
-	for depth in frame ..< len(e.temporaries) {
+	if to.held > from.held {
+		append(&owed, ..e.held[from.held:to.held])
+	}
+	for depth in from.frames ..< to.frames {
 		append(&owed, ..e.temporaries[depth][:])
 	}
+	if len(owed) == 0 {
+		return
+	}
+	held := slice.clone(e.held[:], context.temp_allocator)
 	slice.stable_sort_by(owed[:], proc(a, b: Deferred) -> bool { return a.order > b.order })
 	for entry in owed {
 		if entry.kind == .Array {
@@ -442,20 +455,6 @@ drain_temporaries :: proc(e: ^Emitter, frame, first_held: int) {
 	append(&e.held, ..held)
 }
 
-// Whether `drain_temporaries` has anything to drop, so the common case of
-// nothing held copies nothing.
-@(private = "file")
-temporaries_owed :: proc(e: ^Emitter, frame, first_held: int) -> bool {
-	if len(e.held) > first_held {
-		return true
-	}
-	for depth in frame ..< len(e.temporaries) {
-		if len(e.temporaries[depth]) > 0 {
-			return true
-		}
-	}
-	return false
-}
 
 @(private)
 register_temporary_place :: proc(e: ^Emitter, type: Type_Id, place: string) {
@@ -490,10 +489,23 @@ end_conditional :: proc(e: ^Emitter) { e.conditional -= 1 }
 
 // -------------------------------------------------------------- cleanups --
 
+// A lexical scope's registrations, and the temporaries open when it began, which
+// outlive it.
+@(private)
+Cleanup_Scope :: struct {
+	entries: [dynamic]Deferred,
+	outer:   Temporary_Depth,
+}
+
 @(private)
 push_scope :: proc(e: ^Emitter) {
-	append(&e.cleanups, make([dynamic]Deferred))
+	append(&e.cleanups, Cleanup_Scope{outer = open_temporaries(e)})
 	debug_mark_scope(e, true)
+}
+
+@(private)
+innermost_scope :: proc(e: ^Emitter) -> ^Cleanup_Scope {
+	return &e.cleanups[len(e.cleanups) - 1]
 }
 
 @(private)
@@ -502,50 +514,60 @@ pop_scope :: proc(e: ^Emitter) {
 		return
 	}
 	if !e.terminated {
-		run_cleanups(e, len(e.cleanups) - 1)
+		run_cleanups(e, innermost_scope(e).entries[:])
 	}
 	pop(&e.cleanups)
 	debug_mark_scope(e, false)
 }
 
-// Runs every scope above `down_to`, innermost first and in reverse registration
-// order within each. `failed` is the `i1` saying a returning exit carries the
-// failure variant; "" for an exit that does not return, which discards an
-// `errdefer` (design.md "defer statement").
+// What an exit owes on its way out of every scope above `down_to`, with the
+// temporaries above `outer`: each scope's registrations, after the temporaries
+// made inside it and before those of the header it is under (design.md
+// "Temporaries and procedure boundaries"). `failed` is `run_cleanups`'.
 @(private)
-run_cleanups :: proc(e: ^Emitter, down_to: int, failed := "") {
-	for depth := len(e.cleanups) - 1; depth >= down_to; depth -= 1 {
-		entries := e.cleanups[depth]
-		for index := len(entries) - 1; index >= 0; index -= 1 {
-			entry := entries[index]
-			if entry.on_failure && failed == "" {
-				// Its scope ends without a failure, so no panic replays it either.
-				unwind_clear(e, entry.slot)
-				continue
-			}
-			if entry.flag == "" && !entry.on_failure {
-				run_one_cleanup(e, entry)
-				continue
-			}
-			condition := failed
-			if entry.on_failure {
-				// Passing its place retires it either way, so a panic in an older
-				// cleanup does not replay one a success return skipped.
-				unwind_clear(e, entry.slot)
-			} else {
-				condition = load(e, "i1", entry.flag)
-			}
-			run := new_label(e, "defer.run")
-			skip := new_label(e, "defer.skip")
-			branch_if(e, condition, run, skip)
-			place_label(e, run)
-			if entry.flag != "" {
-				// A conditional temporary's flag is set again only if it is made again.
-				store_scalar(e, "i1", "false", entry.flag)
-			}
-			run_one_cleanup(e, entry)
-			place_label(e, skip)
+leave_scopes :: proc(e: ^Emitter, down_to: int, outer: Temporary_Depth, failed := "") {
+	open := open_temporaries(e)
+	#reverse for scope in e.cleanups[down_to:] {
+		drain_temporaries(e, scope.outer, open)
+		run_cleanups(e, scope.entries[:], failed)
+		open = scope.outer
+	}
+	drain_temporaries(e, outer, open)
+}
+
+// Runs one scope's `entries`, newest first. `failed` is the `i1` saying a
+// returning exit carries the failure variant; "" for an exit that does not
+// return, which discards an `errdefer` (design.md "defer statement").
+@(private = "file")
+run_cleanups :: proc(e: ^Emitter, entries: []Deferred, failed := "") {
+	#reverse for entry in entries {
+		if entry.on_failure && failed == "" {
+			// Its scope ends without a failure, so no panic replays it either.
+			unwind_clear(e, entry.slot)
+			continue
 		}
+		if entry.flag == "" && !entry.on_failure {
+			run_one_cleanup(e, entry)
+			continue
+		}
+		condition := failed
+		if entry.on_failure {
+			// Passing its place retires it either way, so a panic in an older
+			// cleanup does not replay one a success return skipped.
+			unwind_clear(e, entry.slot)
+		} else {
+			condition = load(e, "i1", entry.flag)
+		}
+		run := new_label(e, "defer.run")
+		skip := new_label(e, "defer.skip")
+		branch_if(e, condition, run, skip)
+		place_label(e, run)
+		if entry.flag != "" {
+			// A conditional temporary's flag is set again only if it is made again.
+			store_scalar(e, "i1", "false", entry.flag)
+		}
+		run_one_cleanup(e, entry)
+		place_label(e, skip)
 	}
 }
 
@@ -557,9 +579,7 @@ run_one_cleanup :: proc(e: ^Emitter, entry: Deferred) {
 		// design.md "Evaluation order": it is its own complete expression, so its
 		// temporaries end with it, before the walk goes on.
 		exit := e.debug_span
-		push_temporaries(e)
-		emit_stmt(e, entry.stmt)
-		pop_temporaries(e)
+		emit_scoped_statement(e, entry.stmt)
 		// One that ends in a panic leaves the walk its own unreachable block.
 		current_block(e, "defer.next")
 		debug_mark_location(e, exit)
@@ -593,7 +613,7 @@ register_implicit_drop :: proc(e: ^Emitter, symbol_id: Symbol_Id, live := true) 
 		unwind_register(e, entry)
 	}
 	if sym.drop_at_exit {
-		append(&e.cleanups[len(e.cleanups) - 1], entry)
+		append(&innermost_scope(e).entries, entry)
 	}
 }
 

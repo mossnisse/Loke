@@ -309,7 +309,7 @@ prov_erase :: proc(graph: ^Flow_Graph, e: Expr) -> []int {
 	}
 	// A constant's hidden storage is a frame slot that follows the lexical scope.
 	root := prov_new_root(graph, .Temporary, span, "this erased value")
-	append(&graph.in_scope, Flow_Cleanup{kind = .Prov_Root, root = root, span = span})
+	register_cleanup(graph, {kind = .Prov_Root, root = root, span = span})
 	graph.roots[int(root)].extended = true
 	return prov_borrow(graph, root, nil, false, span, "view")
 }

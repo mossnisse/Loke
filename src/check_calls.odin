@@ -1203,7 +1203,7 @@ builtin_conversion :: proc(k: ^Checker, v: ^Expr_Call, target, source: Type_Id) 
 
 // Every inherent conversion hook, matched by role rather than name. Crossed
 // generic blocks' hooks of one name stand in the table as a group.
-@(private = "file")
+@(private)
 conversion_hooks :: proc(k: ^Checker, target: Type_Id) -> []Symbol_Id {
 	info := type_of(k.c, target)
 	if info == nil {

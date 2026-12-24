@@ -730,24 +730,32 @@ prov_use_copied :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_Held
 
 // design.md "Global write effects": a temporary lent to a value parameter is
 // dropped once the call is done with it, and its drop hooks write what they
-// would anywhere. A container operation may keep its element, so it is left
-// to the container's own effects.
+// would anywhere; one lent by address, as a receiver, lasts until its statement
+// ends. A container operation may keep its element, so all but its receiver is
+// left to the container's own effects.
 @(private)
 prov_argument_drop_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	c := graph.k.c
-	if sym := symbol_of(c, v.resolution.chosen_overload); sym != nil && sym.synth == .Container_Op {
-		return
-	}
+	sym := symbol_of(c, v.resolution.chosen_overload)
+	stores := sym != nil && sym.synth == .Container_Op
 	info := underlying_info(c, call_proc_type(c, v))
 	if info == nil {
 		return
 	}
-	for argument, index in v.bound {
-		if argument == nil || index >= len(info.param_modes) || info.param_modes[index] != .Value ||
-		   expression_is_borrowed_place(argument) {
+	for argument, index in v.bound[:stores ? min(1, len(v.bound)) : len(v.bound)] {
+		if argument == nil || index >= len(info.param_modes) || expression_is_borrowed_place(argument) {
 			continue
 		}
-		prov_drop_effects(graph, prov_type(graph, argument), expr_span(argument), region = prov_drop_region(graph, argument))
+		mode := info.param_modes[index]
+		if stores || param_mode_is_pointer(mode) {
+			prov_note_temporary(graph, argument)
+		} else if mode == .Value {
+			prov_drop_effects(graph, prov_type(graph, argument), expr_span(argument), region = prov_drop_region(graph, argument))
+		}
+	}
+	// A pack holds each element it was given or copied, and drops them all.
+	if slot := v.variadic_slot; !stores && v.is_variadic && call_packs(v, slot) && len(v.variadic_pack) > 0 {
+		prov_drop_effects(graph, slice_element(c, info.parameters[slot]), v.span)
 	}
 }
 

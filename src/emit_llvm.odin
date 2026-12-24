@@ -162,13 +162,14 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	return module, true
 }
 
-// Where `break` and `continue` go, and what they owe on the way. Both unwind
-// cleanups to `cleanup_depth`, and only the temporary frames and held values made
-// since the loop began.
+// Where `break` and `continue` go, and what they owe on the way
+// (`leave_scopes`): the scopes above `cleanup_depth`, and the temporaries made
+// since the loop began, above `outer`.
 @(private)
 Loop_Targets :: struct {
 	break_label, continue_label: string,
-	cleanup_depth, frames, held: int,
+	cleanup_depth: int,
+	outer: Temporary_Depth,
 }
 
 // The enclosing function's buffer and state, restored when a nested one ends.
@@ -209,7 +210,7 @@ Function_State :: struct {
 	abi:         Foreign_Abi,
 	// By `Symbol.cleanup_slot`, the hidden `i1` of each conditionally live local.
 	drop_flags:  []string,
-	cleanups:    [dynamic][dynamic]Deferred,
+	cleanups:    [dynamic]Cleanup_Scope,
 	// design.md "Borrows and lifetimes": one frame per full expression, since a
 	// value temporary dies at its end.
 	temporaries: [dynamic][dynamic]Deferred,

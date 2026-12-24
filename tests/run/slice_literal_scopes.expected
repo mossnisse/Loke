@@ -1,0 +1,64 @@
+make 1
+drop 1
+body 1
+make 2
+drop 2
+body 2
+make 3
+drop 3
+--update
+body 1
+make 1
+drop 1
+body 2
+make 1
+drop 1
+--and
+make 2
+yes
+drop 2
+--defer
+make 1
+1
+drop 1
+make 2
+2
+drop 2
+--cond
+make 10
+make 11
+21
+drop 11
+drop 10
+make 2
+2
+drop 2
+--orelse
+1
+make 2
+2
+drop 2
+--while
+n 2
+make 2
+drop 2
+n 3
+make 3
+drop 3
+one
+end
+make 2
+drop 2
+two
+end
+make 2
+drop 2
+default
+end
+checked 1
+checked 2
+shown 0123456789
+.err(Bad)
+stepped
+shown 0123456789
+.ok

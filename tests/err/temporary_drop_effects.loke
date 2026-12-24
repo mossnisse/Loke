@@ -1,0 +1,61 @@
+// design.md "Global write effects": a drop hook a statement runs on a temporary, a
+// discarded value, or an unbound payload or element counts as a call.
+package main; import "core:fmt";
+cache: [dynamic]int;
+@(move_only) G :: struct { n: int }
+impl G { rel :: hook(drop) proc(self: inout G) { if (self.n != 0) { cache.clear(); cache.shrink(); } } get :: proc(self: ^) -> int { return self.n; } val :: proc(self) -> int { return self.n; } mut_ :: proc(self: inout) -> int { return self.n; }
+ eq :: operator(==) proc(a, b: G) -> bool { return a.n == b.n; } }
+mk :: proc() -> G { return G{1}; }
+mo :: proc() -> Option(G) { return .some(G{1}); }
+mr :: proc() -> Result(int, G) { return .err(G{1}); }
+P :: struct { g: G, n: int }
+mp :: proc() -> P { return P{G{1}, 2}; }
+ma :: proc() -> [dynamic]G { xs: [dynamic]G = {}; xs.append(G{1}); return xs; }
+mm :: proc() -> map[int]G { xs: map[int]G = {}; xs[1] = G{1}; return xs; }
+byref :: proc(g: ^G) -> int { return g.n; }
+bysl :: proc(g: []G) -> int { return g.len(); }
+Num :: struct { n: int }
+impl Num { cv :: hook(convert) proc(g: G) -> Num { return {g.n}; } }
+e_val :: proc() { v := cache[:]; n := mk().val(); fmt.println(v[0], n); }
+e_sl :: proc() { v := cache[:]; n := bysl(ma()[:]); fmt.println(v[0], n); }
+e_slimpl :: proc() { v := cache[:]; n := bysl(ma()); fmt.println(v[0], n); }
+e_sllit :: proc() { v := cache[:]; { n := bysl([]G{G{1}}); } fmt.println(v[0]); }
+e_len :: proc() { v := cache[:]; n := ma().len(); fmt.println(v[0], n); }
+e_idx :: proc() { v := cache[:]; n := ma()[0].n; fmt.println(v[0], n); }
+e_field2 :: proc() { v := cache[:]; n := mp().g.n; fmt.println(v[0], n); }
+e_fieldother :: proc() { v := cache[:]; n := mp().n; fmt.println(v[0], n); }
+e_print :: proc() { v := cache[:]; fmt.println(mk()); fmt.println(v[0]); }
+e_eq :: proc() { v := cache[:]; b := mk() == mk(); fmt.println(v[0], b); }
+e_foreach :: proc() { v := cache[:]; foreach (x in ma()) { _ = x.n; } fmt.println(v[0]); }
+e_switchsub :: proc() { v := cache[:]; switch (mk().n) { case 1: case: } fmt.println(v[0]); }
+e_conv :: proc() { v := cache[:]; n := Num(mk()); fmt.println(v[0], n.n); }
+e_box :: proc() { v := cache[:]; n := box(G{1}).get(); fmt.println(v[0], n); }
+e_boxf :: proc() { v := cache[:]; n := box(G{1}).n; fmt.println(v[0], n); }
+e_mapf :: proc() { v := cache[:]; n := mm().len(); fmt.println(v[0], n); }
+e_in :: proc() { v := cache[:]; n := 1 in mm(); fmt.println(v[0], n); }
+e_isome :: proc() { v := cache[:]; n := mo().as(.none); fmt.println(v[0]); _ = n; }
+e_orelseerr :: proc() { v := cache[:]; n := mr() or_else 3; fmt.println(v[0], n); }
+e_orret :: proc() -> Result(int, int) { v := cache[:]; n := mr() or_return 3; return .ok(v[0] + n); }
+e_idxin :: proc(xs: []int) { v := cache[:]; n := xs[mk().n]; fmt.println(v[0], n); }
+e_retexpr :: proc() -> []int { return cache[0:mk().n]; }
+ret :: proc() -> int { return mk().n; }
+e_callee :: proc() { v := cache[:]; n := ret(); fmt.println(v[0], n); }
+e_whilec :: proc() { v := cache[:]; for (mk().get() == 2) { } fmt.println(v[0]); }
+e_defer :: proc() { v := cache[:]; { defer _ = mk().n; } fmt.println(v[0]); }
+e_assign :: proc(x: inout int) { v := cache[:]; x = mk().n; fmt.println(v[0]); }
+e_comp :: proc(x: inout int) { v := cache[:]; x += mk().n; fmt.println(v[0]); }
+e_inoutf :: proc() { v := cache[:]; _ = mk().n; fmt.println(v[0]); }
+cache_n: int;
+@(fieldwise_copy) F :: struct { n: int }
+impl F { rel :: hook(drop) proc(self: inout F) { cache_n += self.n; } }
+It :: struct { n: int }
+impl It { Element :: G; iter :: proc(self) -> It { return self; } next :: proc(self: inout) -> Option(G) { if (self.n == 0) { return .none; } self.n -= 1; return .some(G{1}); } }
+take :: proc(gs: ..G) -> int { return gs.len(); }
+decl_discard :: proc() { v := cache[:]; _ := mk(); fmt.println(v[0]); }
+pack :: proc() { v := cache[:]; n := take(mk(), mk()); fmt.println(v[0], n); }
+packcopy :: proc(f: F) { v := &cache_n; n := takef(f, f); fmt.println(v^, n); }
+takef :: proc(gs: ..F) -> int { return gs.len(); }
+loop :: proc() { v := cache[:]; foreach (_ in It{2}) { } fmt.println(v[0]); }
+e_payload :: proc() { v := cache[:]; switch (mo()) { case .some: case .none: } fmt.println(v[0]); }
+e_exit :: proc(xs: []int) -> int { v := cache[:]; for (;;) { switch (mk().n) { case 1: break; case: } } return v[0]; }
+main :: proc() {}

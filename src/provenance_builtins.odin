@@ -115,6 +115,10 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 				}
 			}
 			allocation := v.operation.(Call_Allocation)
+			if allocation.fallible {
+				// Out of memory, it drops the payload it was handed or had copied.
+				prov_drop_effects(graph, prov_type(graph, v.bound[0]), v.span, region = prov_drop_region(graph, v.bound[0]))
+			}
 			return prov_boxed_content(graph, v, loans, allocation.type, allocation.fallible), true
 		case .Default_Allocator:
 			return prov_synthetic_borrow(graph, v, .Static, TYPE_ALLOCATOR), true
@@ -144,6 +148,9 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 		case .Exchange:
 			if len(v.bound) == 2 {
 				provider_exchange_end(graph, v)
+				if ident, is_ident := v.bound[0].(^Expr_Ident); is_ident {
+					prov_note_proc_store(graph, ident.symbol, v.bound[1])
+				}
 				return prov_replace(graph, v.bound[0], v.bound[1], v.span, "exchanged", takes_old = true), true
 			}
 			return nil, true

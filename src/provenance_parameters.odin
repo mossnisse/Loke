@@ -78,7 +78,7 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 						graph.provider_parents[id] = graph.region_of[id]
 						graph.region_of[id] = prov_provider_region(graph, id)
 					}
-					append(&graph.in_scope, Flow_Cleanup{kind = .Prov_Root, root = prov_root_for_symbol(graph, id), span = sym.span})
+					register_cleanup(graph, {kind = .Prov_Root, root = prov_root_for_symbol(graph, id), span = sym.span})
 				}
 			}
 			slot, is_carrier := prov_slot_for_symbol(graph, id)

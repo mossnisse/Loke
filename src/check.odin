@@ -242,6 +242,7 @@ prepare_package :: proc(k: ^Checker, package_id: Package_Id) {
 		}
 	}
 	declare_queued_impl_blocks(k, resolved[:], quiet = true)
+	note_waiting_declarations(k, pkg)
 }
 
 // The package whose scope an `impl` subject is written in, read off the syntax

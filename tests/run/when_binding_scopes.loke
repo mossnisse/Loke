@@ -1,0 +1,65 @@
+// design.md "when statement": a name a declaration binds for itself hides a
+// package-scope name only where it is in scope, so each condition waits for the
+// `byte` below and agrees with the program.
+package main;
+
+import "core:fmt";
+import "core:math";
+
+in_branch :: proc(x: $T) -> int {
+	when (T == int) { byte := 1; _ = byte; return 1; } else { return size_of(byte); }
+}
+when (in_branch(true) == 8) { A :: 1; } else { A :: 2; }
+
+after_branch :: proc(x: $T) -> int {
+	when (T == int) { byte := 1; _ = byte; }
+	return size_of(byte);
+}
+when (after_branch(true) == 8) { B :: 1; } else { B :: 2; }
+
+parameter :: proc(a: byte, byte: int) -> int { return size_of(a); }
+when (parameter(1, 2) == 8) { C :: 1; } else { C :: 2; }
+
+Getter :: interface($T: type) { (byte: T) byte.size() -> int; T.get() -> byte; }
+S :: struct { x: int }
+impl S {
+	size :: proc(self) -> int { return 1; }
+	get :: proc() -> i64 { return 1; }
+}
+when (Getter(S)) { D :: 1; } else { D :: 2; }
+
+local_block :: proc() -> int {
+	L :: struct { x: int }
+	impl L { byte :: proc() -> int { return 1; } g :: proc() -> int { return size_of(byte); } }
+	return L.g();
+}
+when (local_block() == 8) { E :: 1; } else { E :: 2; }
+
+R :: struct { x: int }
+local_import :: proc() -> int { math := R{3}; return math.zork(); }
+when (local_import() == 1) { F :: 1; } else { F :: 2; }
+
+take :: proc(x: int) -> int { return x; }
+local_builtin :: proc() -> int { build_config := take; return build_config(LATE); }
+when (local_builtin() == 3) { G :: 1; } else { G :: 2; }
+
+Held :: struct($T: type) { value: T }
+when (is_copyable(Held(i64))) { H :: 1; } else { H :: 2; }
+impl Held($T) {
+	dup :: hook(copy) proc(self, allocator: Allocator) -> Result(Held(T), Allocator_Error) where T == byte {
+		return .ok(Held(T){self.value});
+	}
+}
+
+Sized :: interface($T: type) { T.total() -> int; }
+when (Sized(R)) { I :: 1; } else { I :: 2; }
+when (R.total() == 7) { J :: 1; } else { J :: 2; }
+impl Alias { total :: proc() -> int { return 7; } }
+
+when (true) { byte :: i64; LATE :: 3; Alias :: R; impl R { zork :: proc(self) -> int { return 1; } } }
+
+main :: proc() {
+	fmt.println(A, B, C, D, E, F, G, H, I, J);
+	fmt.println(in_branch(true), after_branch(true), parameter(1, 2), Getter(S), local_block(), local_import());
+	fmt.println(local_builtin(), is_copyable(Held(i64)), Sized(R), R.total(), math.PI > 3);
+}

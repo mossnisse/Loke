@@ -11,6 +11,32 @@ checklist.
 
 ### Breaking changes
 
+- A temporary's `hook(drop)` counts as a call where the temporary ends
+  ([Global write effects](docs/design.md#global-write-effects)). With a hook that clears `cache`,
+  `n := make_guard().get();` left a live `view := cache[:]` over freed memory. It is `L0512`, or
+  `L0731` or `L0732` in a `parallel` block. So are the drops of a `switch` payload or `foreach` element
+  nothing binds, of the failure `or_else` replaces, and of what `try_append`, `try_insert`, `try_box`,
+  and `try_clone` hold when they run out of memory. Upgrade by ending the borrow first, or taking it
+  again after the statement.
+- What a delegated or inherited operator writes and reads counts at its use
+  ([Global write effects](docs/design.md#global-write-effects)). `a == b` on a `D :: distinct K` ran
+  `K`'s `==` unseen. It is `L0512`, or `L0731` in a `parallel` block. Upgrade as for a call of `K`'s
+  operator.
+- `exchange(inout f, g)` on a procedure variable gives it `g`
+  ([Global write effects](docs/design.md#global-write-effects)). A later `f()` was taken to run only
+  what `f` held before. Upgrade by ending the borrow that `g` invalidates, or by not sharing what it
+  writes.
+- A `hook(copy)` counts among what a task or its parent runs
+  ([Globals while tasks run](docs/design.md#globals-while-tasks-run)). A hook writing through a view
+  stored in a global, or allocating from an allocator stored in one, ran in two tasks at once. It is
+  `L0731` or `L0732`. Upgrade by copying before the block, or by using an `Atomic`.
+- A slice literal in a `for` condition or update, a `case` value, or a `defer` of a single statement
+  ends with it ([Slice literals](docs/design.md#slice-literals)). A view of one kept for the next pass
+  saw the next pass's elements. It is `L0513`. Upgrade by declaring the slice before the loop.
+- A file-scope `when` condition waits for a branch that may declare an operator, a `hook(convert)`, or
+  the `iter` or `next` it may use ([when statement](docs/design.md#when-statement)). One that only its
+  own branch could answer was answered without it, and is `L0389`. Upgrade by moving the declaration
+  out of the branch.
 - A constant of a `distinct` type is a generic argument only where its type is wanted
   ([Generic argument identity](docs/design.md#generic-argument-identity)). With `M : Meters : 2.0;`,
   `C(M)` was accepted for a `C :: struct($V: Feet)`, and for a `$V: f64`. It is `L0432`, or `L0443`
@@ -697,6 +723,28 @@ checklist.
 
 ### Fixed
 
+- An exit drops a header's temporary after the locals and `defer`s of the body it leaves
+  ([Temporaries and procedure boundaries](docs/design.md#temporaries-and-procedure-boundaries)). A
+  `return` or `break` from a `switch`, `foreach`, `if`, or `for` over a view of a temporary dropped it
+  first, and a `defer` in the body read freed memory.
+- A slice literal in a later `case` value, an `assert` report, a `for` condition or update, or a
+  `defer` of a single statement is dropped once for each time it is made
+  ([Slice literals](docs/design.md#slice-literals)). It was dropped unmade, or leaked.
+- `_ := f();` calls `f`. Nothing was evaluated, so `_ := f() or_return;` did not return either.
+- A value being assigned is dropped when preparing its destination panics or leaves the procedure, as
+  in `xs[i] = make_value();` out of range or `p^[f() or_return] = make_value();`. It leaked.
+- `or_return` on a `Result` reached through a pointer or an index may return a view of its error, as
+  one on a variable may ([or_return operator](docs/design.md#or_return-operator)). `h.text or_return`
+  with `h: ^Holder` was `L0526`.
+- A file-scope `when` condition sees declared operators
+  ([when statement](docs/design.md#when-statement)). `when (V{1} == V{2})` compared the fields although
+  `V` declares `==`, and one met later in the program could stay that way.
+- A file-scope `when` condition waits for the names in a local `impl` block's bodies, in the `where`
+  of a lifecycle hook, and in a `hook(convert)`, and for an `impl` block whose subject a branch
+  declares. A local, parameter, or requirement binding hides a name only where it is in scope. Each
+  could select the wrong branch.
+- Compile time no longer grows with the square of the assignments to a procedure variable. A
+  procedure with a thousand took 8 seconds.
 - A generic candidate refused while something its bound asks about is still being resolved is asked
   again later. The refusal was kept, so a later valid call was a compiler defect (`L0405`), or went
   to another member of its group depending on which call came first.

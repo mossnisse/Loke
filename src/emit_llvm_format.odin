@@ -32,10 +32,14 @@ emit_formatted_panic :: proc(e: ^Emitter, v: ^Expr_Call, message_index: int, fal
 		emit_panic(e, message)
 		return
 	}
-	// The arguments' temporaries belong to this path, which never reaches the
-	// statement's end; the unwind drops them.
+	// The arguments' temporaries and slice literals belong to this path, which
+	// never reaches the end of the statement or the block; the unwind drops them.
+	push_scope(e)
 	push_temporaries(e)
-	defer pop_temporaries(e)
+	defer {
+		pop_temporaries(e)
+		pop_scope(e)
+	}
 	args := v.bound[message_index + 1:]
 	addresses := make([]string, len(args), context.temp_allocator)
 	for arg, index in args {

@@ -9,11 +9,15 @@ prov_declare :: proc(graph: ^Flow_Graph, d: ^Decl, value_loans: [][]int) {
 	for id, symbol_index in d.symbols {
 		sym := symbol_of(graph.k.c, id)
 		if sym == nil || sym.kind != .Var {
+			// `_ := value` drops it where it is, as `_ = value` does.
+			if sym == nil && !d.destructure.active && symbol_index < len(d.values) {
+				prov_discarded_drop_effects(graph, d.values[symbol_index])
+			}
 			continue
 		}
 		root := prov_root_for_symbol(graph, id)
 		if root != NO_ROOT && graph.roots[int(root)].kind == .Local {
-			append(&graph.in_scope, Flow_Cleanup{kind = .Prov_Root, root = root, span = sym.span})
+			register_cleanup(graph, {kind = .Prov_Root, root = root, span = sym.span})
 		}
 		initializer: Expr
 		if d.destructure.active {
