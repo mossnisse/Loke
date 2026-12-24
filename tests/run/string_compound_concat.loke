@@ -1,0 +1,49 @@
+package main;
+import "core:fmt";
+
+// design.md "Compound binary operator and assign": `s += t` on a `string` is `s = s + t`,
+// its destination evaluated once and read after the right operand.
+Rec :: struct { name: string, tail: int }
+grow :: proc(s: ^mut string) -> string { s^ = "new"; return "!"; }
+suffix :: proc(n: int) -> string { return "<" + ("a" if n == 1 else "b") + ">"; }
+JOINED :: join();
+join :: proc() -> string { s: string = "a"; s += "b"; s += s; r := Rec{name = s, tail = 1}; r.name += "c"; return r.name; }
+total: string = "";
+main :: proc() {
+	static_assert(JOINED == "ababc");
+	s: string = "a";
+	s += "b";
+	s += s;
+	s += suffix(1);
+	fmt.println(s);
+	r := Rec{name = "r", tail = 2};
+	r.name += s;
+	p := &mut r;
+	p.name += "-" + s + "-";
+	fmt.println(r.name, r.tail);
+	xs: [dynamic]string = {}; xs.append("x"); xs.append("y");
+	i := 0;
+	xs[i] += xs[1];
+	xs[1] += xs[0] + suffix(2);
+	fmt.println(xs);
+	m: map[string]string = {}; m["k"] = "v"; m["k"] += "w"; m["k"] += m["k"];
+	fmt.println(m["k"]);
+	total += s; total += "!";
+	fmt.println(total);
+	v: string_view = "view";
+	s += v;
+	s += "yes" if i == 0 else "no";
+	fmt.println(s);
+	v += "ed";
+	v += v;
+	fmt.println(v);
+	c: string = "old";
+	c += grow(&mut c);
+	fmt.println(c);
+	late: string = "";
+	if (i == 0) { late = "late"; }
+	for (n := 0; n < 3; n += 1) { late += suffix(n); }
+	fmt.println(late);
+	b := box(string("boxed")); b^ += "+"; fmt.println(b^);
+	u: string = ""; u += ""; fmt.println(u.len());
+}

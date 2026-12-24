@@ -115,6 +115,10 @@ check_or_return :: proc(k: ^Checker, v: ^Expr_Postfix) {
 		errorf(k.c, v.op_span, "L0429", "`or_return` is only valid inside a procedure")
 		return
 	}
+	if k.in_default {
+		errorf(k.c, v.op_span, "L0429", "`or_return` cannot appear in a parameter's default, which is evaluated for the call")
+		return
+	}
 	if k.in_defer {
 		errorf(k.c, v.op_span, "L0429", "`or_return` cannot appear inside a deferred statement")
 		return
@@ -610,6 +614,10 @@ check_or_else_exit :: proc(k: ^Checker, v: ^Expr_Or_Else) -> bool {
 	}
 	if k.proc_literal == nil {
 		errorf(k.c, exit_span, "L0718", "`or_else %s` is only valid inside a procedure", keyword)
+		return false
+	}
+	if is_return && k.in_default {
+		errorf(k.c, exit_span, "L0718", "`or_else return` cannot appear in a parameter's default, which is evaluated for the call")
 		return false
 	}
 	if (is_return && k.in_defer) || branch_leaves_defer(k) {

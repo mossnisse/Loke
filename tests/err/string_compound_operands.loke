@@ -1,0 +1,22 @@
+package main;
+import "core:fmt";
+
+// design.md "Compound binary operator and assign": `s += t` is `s = s + t`, so it
+// takes the operands `+` does and replaces what `s` held.
+R :: struct { v: string_view }
+D :: distinct string;
+f :: proc(s: string) { s += "b"; }
+
+main :: proc() {
+	s: string = "a";
+	s += 'b';
+	s += 1;
+	s -= "a";
+	d: D = "x";
+	d += "y";
+	r := R{v = "a"};
+	r.v += "b";
+	v: string_view = s;
+	s += "b";
+	fmt.println(v);
+}

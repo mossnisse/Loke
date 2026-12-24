@@ -378,9 +378,9 @@ Expr_Binary :: struct {
 	// `a > b` and `a <= b` through a user `<`, called as `b < a`. `lhs` and `rhs`
 	// stay as written, so they are still evaluated in that order.
 	swapped:    bool,
-	// A compound assignment's fallback written out (`lower_compound_view`):
-	// `rhs` is evaluated before `lhs`, which reads the destination (design.md
-	// "Evaluation order").
+	// A compound assignment's operator (`lower_compound_view`,
+	// `Stmt_Assign.concat`): `rhs` is evaluated before `lhs`, which reads the
+	// destination (design.md "Evaluation order").
 	right_first: bool,
 }
 
@@ -403,6 +403,12 @@ binary_operator_operands :: proc(v: ^Expr_Binary) -> (bound: [2]Expr, order: []i
 // direct overload takes the destination's address before it.
 compound_operator_operands :: proc(s: ^Stmt_Assign) -> (bound: [2]Expr, order: []int) {
 	return {s.lhs[0], s.rhs[0]}, s.operator_direct ? nil : REVERSED_OPERANDS[:]
+}
+
+// Whether a compound assignment stores a new value over its destination, as
+// `lhs = lhs op rhs` does, rather than update it in place.
+compound_replaces :: proc(s: ^Stmt_Assign) -> bool {
+	return s.concat != nil || s.operator != INVALID_SYMBOL && !s.operator_direct
 }
 
 // `a ..= b` and `a ..< b`, kept apart from Expr_Binary.
@@ -995,6 +1001,9 @@ Stmt_Assign :: struct {
 	// A user `+=`, or the `+` it falls back to; INVALID_SYMBOL when built in.
 	operator:        Symbol_Id,
 	operator_direct: bool,
+	// `s += t` on text: the `s + t`, over the same operand nodes, whose new
+	// `string` replaces the destination's.
+	concat:          ^Expr_Binary,
 	// Per destination, nil when none: a `grid[x, y] = v` that calls
 	// `operator([]=)` as its write.
 	setters:         []Place_Setter,

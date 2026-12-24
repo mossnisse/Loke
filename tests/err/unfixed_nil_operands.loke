@@ -1,0 +1,10 @@
+package main;
+
+// design.md "Conditional expression": an unfixed `nil` takes a default type where
+// nothing gives it one, and has none.
+main :: proc() {
+	c := true;
+	a := (nil if c else nil) == nil;
+	b := nil == (nil if c else nil);
+	d := 1 << (nil if c else nil);
+}

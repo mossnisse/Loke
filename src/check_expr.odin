@@ -24,6 +24,9 @@ Expr_Position :: enum u8 {
 	// design.md "Indexing and slicing": a place position requires an `inout`
 	// `operator([])`.
 	Place,
+	// What a place is selected, indexed, or dereferenced from. A pointer or a
+	// slice held there leads to the place itself, so its value will do.
+	Projected,
 	// design.md "Maps": the destination of a plain assignment, the one place
 	// where `m[key]` may create an entry.
 	Insert,
@@ -36,8 +39,8 @@ Expr_Position :: enum u8 {
 // and never inserts.
 operand_position :: proc(position: Expr_Position) -> Expr_Position {
 	switch position {
-	case .Place, .Insert:
-		return .Place
+	case .Place, .Projected, .Insert:
+		return .Projected
 	case .Sliced_Mutably:
 		return .Sliced_Mutably
 	case .Value, .Callee:
@@ -506,6 +509,10 @@ annotate_symbol_use :: proc(k: ^Checker, v: ^Expr_Base, symbol_id: Symbol_Id, na
 		// Resolved on demand, so a constant may call a procedure declared later.
 		if sym.proc_type == INVALID_TYPE && sym.decl != nil {
 			resolve_symbol_signature_in_place(k, symbol_id)
+			if signature_pending(sym) {
+				errorf(k.c, v.span, "L0324", "the signature of `%s` depends on itself", name)
+				return
+			}
 		}
 		// design.md "`type` and `typeid`": only the compiler runs it, so it has
 		// no address to hold.
@@ -758,6 +765,10 @@ check_value_selector :: proc(k: ^Checker, v: ^Expr_Selector, checked: Type_Id, c
 		}
 	}
 	if report_missing_dyn_slot(k, v.span, operand, v.name.text) {
+		return
+	}
+	if member := symbol_of(k.c, find_member(k, operand, name_identifier(k.c, v.name))); signature_pending(member) {
+		errorf(k.c, v.span, "L0324", "the signature of `%s` depends on itself", v.name.text)
 		return
 	}
 	errorf(k.c, v.span, "L0363", "`%s` has no field or member `%s`", type_name(k.c, operand), v.name.text)
@@ -1396,7 +1407,7 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 		return
 	}
 	if shift {
-		check_shift(k, v, expected, lhs, rhs)
+		check_shift(k, v, lhs, rhs)
 		return
 	}
 
@@ -1509,10 +1520,11 @@ check_logical :: proc(k: ^Checker, v: ^Expr_Binary) {
 
 // design.md "Arithmetic operators": the shift count is an integer, a signed one
 // panicking when negative, or an untyped constant representable by an unsigned
-// integer; an untyped left operand first takes the type it would have on its
-// own.
+// integer; an untyped left operand takes the type it would have on its own, so
+// a shift with a runtime part stays unfixed until its context settles that
+// (`materialize_unfixed_parts`).
 @(private = "file")
-check_shift :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id, lhs, rhs: Type_Id) {
+check_shift :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) {
 	if !shiftable_type(k.c, lhs) {
 		operator_mismatch2(k, v.op_span, v.op, lhs, rhs)
 		return
@@ -1523,15 +1535,6 @@ check_shift :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id, lhs, rhs: T
 	left, right := expr_base(v.lhs), expr_base(v.rhs)
 	v.type = lhs
 	if !base_is_const(left) || !base_is_const(right) {
-		// A runtime shift needs a concrete left operand to shift.
-		if type_is_untyped(k.c, lhs) {
-			target := shiftable_type(k.c, expected) && !type_is_untyped(k.c, expected) ? expected : default_type(k.c, lhs)
-			if !materialize(k, v.lhs, target) {
-				v.type = INVALID_TYPE
-				return
-			}
-			v.type = left.type
-		}
 		return
 	}
 
@@ -1563,8 +1566,10 @@ check_shift_count :: proc(k: ^Checker, e: Expr) -> bool {
 validate_shift_count :: proc(k: ^Checker, e: Expr, checked: Type_Id) -> bool {
 	base := expr_base(e)
 	// An unfixed count with a runtime part is an ordinary value of its default type.
-	if type_is_untyped(k.c, checked) && !base_is_const(base) && !materialize(k, e, default_type(k.c, checked)) {
-		return false
+	if type_is_untyped(k.c, checked) && !base_is_const(base) {
+		if fixed := inferred_type(k, e, checked); fixed == INVALID_TYPE || !materialize(k, e, fixed) {
+			return false
+		}
 	}
 	type := base.type
 	if type_is_untyped(k.c, type) {
@@ -1663,6 +1668,10 @@ check_comparison :: proc(k: ^Checker, v: ^Expr_Binary, operand_type: Type_Id) {
 	// Unfixed operands with a runtime part compare as ordinary values.
 	if type_is_untyped(k.c, operand_type) && (!base_is_const(left) || !base_is_const(right)) {
 		target := unfixed_receiver_type(k.c, operand_type)
+		if target == INVALID_TYPE {
+			inferred_type(k, base_is_const(left) ? v.rhs : v.lhs, operand_type)
+			return
+		}
 		if !materialize(k, v.lhs, target) || !materialize(k, v.rhs, target) {
 			return
 		}
@@ -2008,7 +2017,8 @@ fold_constant_at :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) -> bool
 }
 
 // `a if c else b` with a runtime condition is unfixed but not constant, and so
-// is arithmetic over one: the parts take the type, and the operator runs at it.
+// are arithmetic over one and `1 << n`: the parts take the type, but for a
+// shift's count, and the operator runs at it.
 @(private = "file")
 materialize_unfixed_parts :: proc(k: ^Checker, e: Expr, target: Type_Id) -> bool {
 	base := expr_base(e)
@@ -2019,7 +2029,8 @@ materialize_unfixed_parts :: proc(k: ^Checker, e: Expr, target: Type_Id) -> bool
 		}
 		base.type = expr_base(v.then).type
 	case ^Expr_Binary:
-		if !materialize(k, v.lhs, target) || !materialize(k, v.rhs, target) {
+		shift := v.op == .Shl || v.op == .Shr
+		if !materialize(k, v.lhs, target) || !shift && !materialize(k, v.rhs, target) {
 			return false
 		}
 		base.type = expr_base(v.lhs).type
@@ -2123,20 +2134,37 @@ report_invalid_utf8 :: proc(k: ^Checker, span: Span, target: Type_Id) {
 	)
 }
 
-// design.md "Type conversion": an integer constant converts only to a type that
-// holds it, where a runtime one would panic. False when `value` is not an
-// integer bound for an integer type, which is some other conversion's failure.
-report_constant_out_of_range :: proc(c: ^Compiler, span: Span, value: Const_Value, target: Type_Id) -> bool {
-	if (value.kind != .Integer && value.kind != .Rune) ||
-	   !(type_is_integer(c, target) || type_is_rune(c, target)) || type_is_untyped(c, target) {
+// design.md "Type conversion": a numeric constant converts only to a type that
+// holds it, where a runtime one would panic. False when it is not a number bound
+// for a numeric type or a vector's lanes, which is some other conversion's failure.
+report_constant_out_of_range :: proc(c: ^Compiler, span: Span, operand: ^Expr_Base, target: Type_Id) -> bool {
+	value, lane := operand.const_value, target
+	if type_is_simd(c, target) { lane = underlying_info(c, target).element }
+	if type_is_untyped(c, lane) || !convertible(c, default_type(c, operand.type), lane) {
 		return false
 	}
-	errorf(
-		c, span, "L0712",
-		"the value %s does not fit `%s`; `math.wrap(%s, value)` keeps its low bits, and `math.to` tests whether it fits",
-		bi_text(value_allocator(c, {}), value.integer), type_name(c, target), type_name(c, target),
-	)
-	return true
+	#partial switch value.kind {
+	case .Integer, .Rune:
+		text := bi_text(value_allocator(c, {}), value.integer)
+		if !type_is_integer(c, lane) && !type_is_rune(c, lane) {
+			errorf(c, span, "L0712", "the value %s does not fit `%s`", text, type_name(c, target))
+			return true
+		}
+		errorf(
+			c, span, "L0712",
+			"the value %s does not fit `%s`; `math.wrap(%s, value)` keeps its low bits, and `math.to` tests whether it fits",
+			text, type_name(c, target), type_name(c, target),
+		)
+		return true
+	case .Float:
+		if value.exact != nil && math.is_inf(value.float) {
+			errorf(c, span, "L0712", "the constant is too large for `%s`", type_name(c, target))
+		} else {
+			errorf(c, span, "L0712", "the value %v does not fit `%s`", value.float, type_name(c, target))
+		}
+		return true
+	}
+	return false
 }
 
 // design.md "The `unsafe` package": the file's `core:unsafe` import is what

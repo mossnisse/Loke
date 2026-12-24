@@ -1,0 +1,22 @@
+package main;
+
+// design.md "Evaluation order": a setter's key is read again when it writes, so
+// code that changes it meanwhile through a pointer it already has is rejected,
+// as it is for a map's.
+Named :: struct { log: int }
+impl Named {
+	get :: operator([]) proc(self: Named, key: string) -> int { return key.len(); }
+	set :: operator([]=) proc(self: inout Named, key: string, value: int) { self.log = value; }
+}
+rename :: proc(p: ^mut string) -> int { p^ = "renamed"; return 9; }
+
+main :: proc() {
+	n: Named = {};
+	m: map[string]int = {};
+	key: string = "old";
+	p := &mut key;
+	n[key] += rename(p);
+	m[key] += rename(p);
+	// Named here, the write is known, and the old key is kept.
+	n[key] += rename(&mut key);
+}

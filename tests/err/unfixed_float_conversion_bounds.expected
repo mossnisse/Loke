@@ -1,9 +1,9 @@
-L0373
-@7:17
-`untyped float` cannot be converted to `u32`
-L0373
-@8:14
-`untyped float` cannot be converted to `i8`
-L0373
-@9:13
-`untyped float` cannot be converted to `i8`
+L0712
+@7:13
+the value -0.5 does not fit `u32`
+L0712
+@8:11
+the value -128.5 does not fit `i8`
+L0712
+@9:10
+the value 128 does not fit `i8`

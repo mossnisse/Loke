@@ -1,0 +1,17 @@
+package main;
+import "core:fmt";
+
+// design.md "defer statement": a `break` may leave a loop inside the deferred
+// code, a static expansion's included.
+main :: proc() {
+	for (k := 0; k < 2; k += 1) {
+		defer {
+			foreach ($i in 0..<2) {
+				for (;;) {
+					fmt.println(k, i);
+					break;
+				}
+			}
+		}
+	}
+}

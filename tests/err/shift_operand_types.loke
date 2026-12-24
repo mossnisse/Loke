@@ -1,0 +1,14 @@
+package main;
+
+// design.md "Arithmetic operators": the unfixed left operand of `1 << n` takes the
+// type `1` would have in its place, and the shift must apply to it.
+D :: distinct u8;
+main :: proc() {
+	n := 3;
+	a: f64 = 1 << n;
+	b := f64(1 << n); // an `int`, converted
+	c: u8 = 300 << n;
+	d: D = 1 << n;
+	e := 1.5 + (1 << n);
+	g: string = 1 << n;
+}

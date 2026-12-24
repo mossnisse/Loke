@@ -61,7 +61,7 @@ ast_clone_classifies_every_node_field :: proc(t: ^testing.T) {
 		{Decl, "kind names duration declared_type via values top_level in_foreign_block", "symbols value_clones destructure sig_state check_state check_failed"},
 		{Stmt_Error, "partial", ""},
 		{Stmt_Expr, "exprs", ""},
-		{Stmt_Assign, "op op_span lhs rhs", "rhs_clones destination_live destructure operator operator_direct setters prepared preparations lowered lowered_inline"},
+		{Stmt_Assign, "op op_span lhs rhs", "rhs_clones destination_live destructure operator operator_direct concat setters prepared preparations lowered lowered_inline"},
 		{Stmt_If, "init cond then otherwise", ""},
 		{Stmt_For, "init cond post body condition_only", ""},
 		{Stmt_Foreach, "bindings iterable body", "kind reversed indexings element_type item_type borrows count iterator_type iter_symbol next_symbol expansion"},

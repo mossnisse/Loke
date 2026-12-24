@@ -1,0 +1,11 @@
+package main;
+
+// design.md "Constant declarations": `_ ::` binds no name, but its definition is
+// checked.
+_ :: proc() -> int { return "x"; }
+_ :: proc{unknown};
+
+main :: proc() {
+	_ :: proc(a: Nope) {}
+	_ :: proc() { unknown(); }
+}

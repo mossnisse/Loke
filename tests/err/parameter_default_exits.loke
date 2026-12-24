@@ -1,0 +1,13 @@
+package main;
+
+// design.md "Default values": a default is evaluated for the call, so nothing in
+// it can leave the procedure that declares it.
+g :: proc() -> Option(int) { return .none; }
+a :: proc(x: int = g() or_else return) {}
+b :: proc(x := g() or_else return 5) -> int { return x; }
+c :: proc(x: int = g() or_return) -> Option(int) { return x; }
+d :: proc(x := g() or_return) -> Option(int) { return x; }
+// A literal's body is its own.
+e :: proc(x: proc() -> int = proc() -> int { return g() or_else return 5; }) {}
+
+main :: proc() {}

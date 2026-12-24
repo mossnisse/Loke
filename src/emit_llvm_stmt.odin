@@ -565,6 +565,10 @@ emit_compound_assign :: proc(e: ^Emitter, s: ^Stmt_Assign) {
 	}
 	// design.md "Evaluation order": the destination is read after the right operand.
 	address := emit_address(e, target)
+	if s.concat != nil {
+		emit_replacing_store(e, s, 0, type, emit_text_concat(e, s.concat, address), address)
+		return
+	}
 	rhs := emit_expr(e, s.rhs[0])
 	current := load_place(e, type, address)
 	op := compound_operator(s.op)

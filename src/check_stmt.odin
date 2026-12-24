@@ -431,7 +431,15 @@ flow_past :: proc(c: ^Compiler, exprs: ..[]Expr) -> Flow_Info {
 @(private = "file")
 assign_flow :: proc(c: ^Compiler, s: ^Stmt_Assign) -> Flow_Info {
 	if s.lowered == nil {
-		return flow_past(c, s.lhs, s.rhs)
+		flow := flow_past(c, s.lhs, s.rhs)
+		for stmts in s.preparations {
+			for stmt in stmts {
+				if bound, is_decl := stmt.(^Decl); is_decl {
+					flow_then(&flow, flow_past(c, bound.values))
+				}
+			}
+		}
+		return flow
 	}
 	flow := FLOWS
 	for stmt in s.lowered.stmts {
@@ -634,8 +642,7 @@ assigned_value_type :: proc(k: ^Checker, op_span: Span, target, value: Expr) -> 
 //
 // so the receiver and indices are evaluated once, then the right operand
 // (design.md "Evaluation order"). A temporary is left out where evaluating the
-// expression twice is the same: a variable or field path receiver, a constant,
-// and a name other than a scalar variable's that the right operand cannot write.
+// expression twice is the same (`bind_index_place`).
 // Each has the type the expression would take written in place (`lowered_type`).
 @(private = "file")
 lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index) -> bool {
@@ -646,7 +653,7 @@ lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index)
 	span := s.span
 	scope := new_scope(k.c, k.scope, .Local)
 	stmts := make([dynamic]Stmt, 0, len(target.indices) + 3, k.c.semantic_allocator)
-	receiver, index_names := bind_index_place(k, &stmts, scope, target, "compound$", span, writes_of(k, s.rhs[0]), reads = true)
+	place := bind_index_place(k, &stmts, scope, target, "compound$", span, writes_of(k, s.rhs[0]), reads = true)
 	// A constant right operand keeps its unfixed type for the operator to settle.
 	value := clone_expr(k.c, s.rhs[0])
 	if needs_temporary(k, s.rhs[0]) {
@@ -655,14 +662,10 @@ lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index)
 		value = synth_ident(k.c, "compound$value", span)
 	}
 
-	read := lowered_index(k, target, index_names, receiver, span)
-	combined := new(Expr_Binary, k.c.semantic_allocator)
-	combined.span = span
-	combined.op = op
-	combined.op_span = s.op_span
-	combined.lhs = read
-	combined.rhs = value
-	append(&stmts, synth_assign(k.c, {lowered_index(k, target, index_names, receiver, span)}, {combined}, s.op_span, span))
+	combined := synth_compound_binary(k.c, s, op, clone_expr(k.c, place), value)
+	write := synth_assign(k.c, {place}, {combined}, s.op_span, span)
+	write.prepared = true
+	append(&stmts, write)
 	check_lowered_block(k, s, stmts[:], scope)
 	return true
 }
@@ -690,18 +693,23 @@ lower_compound_view :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 	if !viewed {
 		return false
 	}
-	combined := new(Expr_Binary, k.c.semantic_allocator)
-	combined.span = s.span
-	combined.op = op
-	combined.op_span = s.op_span
-	combined.lhs = clone_expr(k.c, s.lhs[0])
-	combined.rhs = clone_expr(k.c, s.rhs[0])
+	combined := synth_compound_binary(k.c, s, op, clone_expr(k.c, s.lhs[0]), clone_expr(k.c, s.rhs[0]))
 	combined.right_first = true
 	stmts := make([]Stmt, 1, k.c.semantic_allocator)
 	stmts[0] = synth_assign(k.c, {clone_expr(k.c, s.lhs[0])}, {combined}, s.op_span, s.span)
 	check_lowered_block(k, s, stmts, k.scope)
 	s.lowered_inline = true
 	return true
+}
+
+// The `lhs op rhs` that the compound assignment `s` stores.
+@(private = "file")
+synth_compound_binary :: proc(c: ^Compiler, s: ^Stmt_Assign, op: Token_Kind, lhs, rhs: Expr) -> ^Expr_Binary {
+	combined := new(Expr_Binary, c.semantic_allocator)
+	combined.span = s.span
+	combined.op, combined.op_span = op, s.op_span
+	combined.lhs, combined.rhs = lhs, rhs
+	return combined
 }
 
 // `s` as the block that stands for it, checked in `scope`, which holds the
@@ -720,7 +728,8 @@ check_lowered_block :: proc(k: ^Checker, s: ^Stmt_Assign, stmts: []Stmt, scope: 
 @(private = "file")
 Writes :: struct {
 	places:    [dynamic]Expr,
-	// Whether a call runs meanwhile, which may write any static variable.
+	// Whether a call runs meanwhile, which may write any static variable, and any
+	// other through a pointer it was given or captured (`held_place`).
 	runs_code: bool,
 }
 
@@ -860,44 +869,98 @@ place_is_static :: proc(k: ^Checker, place: Expr) -> bool {
 // change, so its address is taken before that write.
 @(private = "file")
 reached_through_changing :: proc(k: ^Checker, place: Expr, writes: Writes) -> bool {
-	operand: Expr
-	#partial switch v in place {
-	case ^Expr_Selector:
-		operand = v.operand
-	case ^Expr_Index:
-		operand = v.operand
-	case ^Expr_Postfix:
-		operand = v.operand
-	}
+	operand := place_operand(place)
 	if operand == nil {
 		return false
 	}
-	return type_points_elsewhere(k.c, expr_base(operand).type) && place_changes(k, operand, writes) ||
-		reached_through_changing(k, operand, writes)
+	return type_points_elsewhere(k.c, expr_base(operand^).type) && place_changes(k, operand^, writes) ||
+		reached_through_changing(k, operand^, writes)
 }
 
 // Binds an indexed destination's receiver, by address, and its indices to
-// temporaries named from `prefix`, so later statements reuse them rather than
-// evaluate them again. What reads the same each time stays as written, its
-// name "". `reads` says that `operator([])` takes the indices too.
+// temporaries named from `prefix`, and returns the place written with them, so
+// later statements reuse them rather than evaluate them again. What reads the
+// same each time stays as written, and what only a pointer could change is held
+// (`held_place`). `reads` says that `operator([])` takes the indices too.
 @(private = "file")
 bind_index_place :: proc(
 	k: ^Checker, stmts: ^[dynamic]Stmt, scope: ^Scope, target: ^Expr_Index, prefix: string, span: Span, writes: Writes, reads := false,
-) -> (receiver: string, index_names: []string) {
-	if !is_effect_free_place(target.operand) || reached_through_changing(k, checked_copy(k, target.operand, .Place), writes) {
-		receiver = concat(k.c, prefix, "receiver")
-		append(stmts, synth_decl(k.c, .Var, receiver, lowered_address(k, target.operand, span), span))
+) -> ^Expr_Index {
+	place := new(Expr_Index, k.c.semantic_allocator)
+	place.span = target.span
+	receiver := concat(k.c, prefix, "receiver")
+	checked := checked_copy(k, target.operand, .Place)
+	if !is_effect_free_place(target.operand) || reached_through_changing(k, checked, writes) {
+		append(stmts, synth_decl(k.c, .Var, receiver, synth_address(k.c, clone_expr(k.c, target.operand), true, span), span))
+		place.operand = synth_deref(k.c, synth_ident(k.c, receiver, span), span)
+	} else {
+		place.operand = clone_expr(k.c, target.operand)
+		if writes.runs_code { hold_receiver_pointer(k, stmts, &place.operand, checked, receiver, span) }
 	}
-	index_names = make([]string, len(target.indices), k.c.semantic_allocator)
+	place.indices = make([]Expr, len(target.indices), k.c.semantic_allocator)
 	for index, position in target.indices {
-		if needs_temporary(k, index, writes) {
-			name := lowered_position_name(k, concat(k.c, prefix, "index"), position, "")
+		name := lowered_position_name(k, concat(k.c, prefix, "index"), position, "")
+		switch {
+		case needs_temporary(k, index, writes):
 			declared := lowered_type(k, scope, name, index, setter_index_type(k, target, position, reads), span)
 			append(stmts, synth_decl(k.c, .Var, name, clone_expr(k.c, index), span, declared))
-			index_names[position] = name
+			place.indices[position] = synth_ident(k.c, name, span)
+		case writes.runs_code && place_is_mutable(k, index):
+			place.indices[position] = held_place(k, stmts, index, name, span)
+		case:
+			place.indices[position] = clone_expr(k.c, index)
 		}
 	}
-	return
+	return place
+}
+
+// `place` read through the address `name` binds, so it stays borrowed until its
+// last read: code that writes it meanwhile through a pointer is the conflict it
+// is for a built-in map's key, and no copy is made to find that out.
+@(private = "file")
+held_place :: proc(k: ^Checker, stmts: ^[dynamic]Stmt, place: Expr, name: string, span: Span) -> Expr {
+	append(stmts, synth_decl(k.c, .Var, name, synth_address(k.c, clone_expr(k.c, place), false, span), span))
+	return synth_deref(k.c, synth_ident(k.c, name, span), span)
+}
+
+// Holds the last pointer variable or field that the effect-free `receiver` is
+// reached through, where one could be changed. `checked` is its checked copy.
+@(private = "file")
+hold_receiver_pointer :: proc(k: ^Checker, stmts: ^[dynamic]Stmt, receiver: ^Expr, checked: Expr, name: string, span: Span) {
+	inner := place_operand(receiver^)
+	if inner == nil {
+		return
+	}
+	pointer := place_operand(checked)^
+	if underlying_kind(k.c, expr_base(pointer).type) != .Pointer {
+		hold_receiver_pointer(k, stmts, inner, pointer, name, span)
+	} else if place_is_mutable(k, pointer) {
+		inner^ = held_place(k, stmts, inner^, name, span)
+	}
+}
+
+// What a selection, an index, or a dereference reaches into, or nil.
+@(private = "file")
+place_operand :: proc(place: Expr) -> ^Expr {
+	#partial switch v in place {
+	case ^Expr_Selector: return &v.operand
+	case ^Expr_Index:    return &v.operand
+	case ^Expr_Postfix:  return &v.operand
+	}
+	return nil
+}
+
+// Whether a pointer may exist that writes the effect-free `place`: its root is a
+// variable that can be assigned, or a pointer leads to it.
+@(private = "file")
+place_is_mutable :: proc(k: ^Checker, place: Expr) -> bool {
+	if ident, is_ident := place.(^Expr_Ident); is_ident {
+		sym := ident_symbol(k, ident)
+		return sym != nil && (sym.kind == .Var || sym.kind == .Parameter) && !sym.immutable
+	}
+	operand := place_operand(place)
+	return operand != nil && is_effect_free_place(operand^) &&
+		(type_points_elsewhere(k.c, expr_base(operand^).type) || place_is_mutable(k, operand^))
 }
 
 // The type a setter's index is checked against, as `index_arguments` gives it;
@@ -994,6 +1057,10 @@ lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 		// The destination gives the value its context, as it does written in
 		// place (design.md "Assignment statements").
 		name := lowered_position_name(k, "assign$value", position, "")
+		if len(s.lhs) == 1 && is_effect_free_place(value) && !needs_temporary(k, value, writes_of(k, target)) {
+			values[position] = held_place(k, &stmts, value, name, span)
+			continue
+		}
 		declared: Expr
 		if type := assigned_value_type(k, s.op_span, target, value); type != INVALID_TYPE {
 			declared = synth_type_name(k.c, scope, name, concat(k.c, name, "$type"), type, span)
@@ -1025,8 +1092,7 @@ lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 		// Checked here, before the last statement names what they bind, and
 		// run by it.
 		bound := make([dynamic]Stmt, 0, len(indexed.indices) + 1, k.c.semantic_allocator)
-		receiver, index_names := bind_index_place(k, &bound, scope, indexed, lowered_position_name(k, "assign$", position, "$"), span, writes)
-		append(&destinations, lowered_index(k, indexed, index_names, receiver, span))
+		append(&destinations, bind_index_place(k, &bound, scope, indexed, lowered_position_name(k, "assign$", position, "$"), span, writes))
 		preparations[len(destinations) - 1] = bound[:]
 		append(&stmts, ..bound[:])
 	}
@@ -1055,18 +1121,31 @@ setter_order_matters :: proc(k: ^Checker, target: ^Expr_Index, value: Expr) -> b
 		acts ||= !is_name && !lowered_constant(k, index)
 	}
 	if is_effect_free_place(value) {
-		return acts && place_changes(k, checked_copy(k, value), writes_of(k, target))
+		if !acts {
+			return false
+		}
+		read, writes := checked_copy(k, value), writes_of(k, target)
+		return writes.runs_code && place_is_mutable(k, read) || place_changes(k, read, writes)
 	}
 	if acts {
 		return true
 	}
 	writes := writes_of(k, value)
 	for index in target.indices {
-		if place_changes(k, index, writes) {
+		if writes.runs_code && place_is_mutable(k, index) || place_changes(k, index, writes) {
 			return true
 		}
 	}
-	return reached_through_changing(k, checked_copy(k, target.operand, .Place), writes)
+	receiver := checked_copy(k, target.operand, .Place)
+	return writes.runs_code && reached_through_mutable(k, receiver) || reached_through_changing(k, receiver, writes)
+}
+
+// Whether the checked `place` is reached through a pointer that code could change.
+@(private = "file")
+reached_through_mutable :: proc(k: ^Checker, place: Expr) -> bool {
+	operand := place_operand(place)
+	return operand != nil &&
+		(type_points_elsewhere(k.c, expr_base(operand^).type) && place_is_mutable(k, operand^) || reached_through_mutable(k, operand^))
 }
 
 // design.md "Destructuring": a record filling destinations, one of them an
@@ -1164,33 +1243,6 @@ lowered_position_name :: proc(k: ^Checker, prefix: string, position: int, suffix
 	return concat(k.c, prefix, strconv.write_int(digits[:], i64(position), 10), suffix)
 }
 
-// `&mut place`.
-@(private = "file")
-lowered_address :: proc(k: ^Checker, place: Expr, span: Span) -> Expr {
-	return synth_address(k.c, clone_expr(k.c, place), true, span)
-}
-
-// `r^[i0]`, or the written receiver and indices where they were not bound; a
-// receiver bound to an address is named by `receiver`.
-@(private = "file")
-lowered_index :: proc(k: ^Checker, target: ^Expr_Index, index_names: []string, receiver: string, span: Span) -> Expr {
-	out := new(Expr_Index, k.c.semantic_allocator)
-	out.span = target.span
-	if receiver != "" {
-		out.operand = synth_deref(k.c, synth_ident(k.c, receiver, span), span)
-	} else {
-		out.operand = clone_expr(k.c, target.operand)
-	}
-	out.indices = make([]Expr, len(target.indices), k.c.semantic_allocator)
-	for index, position in target.indices {
-		if index_names[position] == "" {
-			out.indices[position] = clone_expr(k.c, index)
-		} else {
-			out.indices[position] = synth_ident(k.c, index_names[position], span)
-		}
-	}
-	return out
-}
 
 // The `operator([]=)` overloads a store to `target` calls, or nil for an ordinary
 // store: design.md "Operator lookup and overload resolution" lets none shadow
@@ -1259,7 +1311,14 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 	// direct `+=` overload, and failing that the binary `+` fallback.
 	if !compound_applies(k.c, op, type) {
 		if check_user_compound(k, s, op, type) == .Absent {
-			errorf(k.c, s.op_span, "L0318", "`%s` does not apply to `%s`", operator_text(op), type_name(k.c, type))
+			if op == .Plus && type_is_utf8_text(k.c, type) && type_kind(k.c, type) != .Distinct {
+				errorf(
+					k.c, s.op_span, "L0318", "`+` does not apply to `%s` and `%s`",
+					type_name(k.c, type), type_name(k.c, expr_base(s.rhs[0]).type),
+				)
+			} else {
+				errorf(k.c, s.op_span, "L0318", "`%s` does not apply to `%s`", operator_text(op), type_name(k.c, type))
+			}
 		}
 		return
 	}
@@ -1289,8 +1348,8 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 	constant_zero_divisor(k, op, s.op_span, s.rhs[0])
 }
 
-// What `check_user_compound` found: no user operator, one it checked, or a
-// binary fallback whose result the destination would view.
+// What `check_user_compound` found: no operator, one it checked, or a binary
+// one whose result the destination would view.
 @(private = "file")
 User_Compound :: enum u8 {
 	Absent,
@@ -1298,7 +1357,8 @@ User_Compound :: enum u8 {
 	Viewed,
 }
 
-// A direct compound overload, or the binary operator plus an assignment.
+// Built-in concatenation, a direct compound overload, or the binary operator plus
+// an assignment.
 @(private = "file")
 check_user_compound :: proc(
 	k: ^Checker, s: ^Stmt_Assign, op: Token_Kind, type: Type_Id,
@@ -1312,6 +1372,9 @@ check_user_compound :: proc(
 		}
 	}
 	operands := []Type_Id{type, rhs_type}
+	if op == .Plus && type_is_utf8_text(k.c, type) && builtin_binary_defined(k, op, type, rhs_type) {
+		return check_compound_concat(k, s, type)
+	}
 
 	compound := operator_spelling(s.op)
 	direct_args := make([]Arg_Info, 2, context.temp_allocator)
@@ -1366,16 +1429,39 @@ check_user_compound :: proc(
 	// assignment to a whole local keeps alive (`lower_compound_view`).
 	erases := dyn_proc_signature(k.c, type) != INVALID_TYPE && !type_is_dyn(k.c, result.result)
 	if erases || type_views_as(k.c, result.result, type) {
-		errorf(
-			k.c, s.op_span, "L0417",
-			"`%s` produces `%s`, which a compound assignment cannot borrow as `%s`",
-			binary, type_name(k.c, result.result), type_name(k.c, type),
-		)
-		add_notef(k.c, NO_SPAN, "only a whole local variable keeps the result it views alive")
+		report_compound_view(k, s, op, result.result, type)
 		return .Viewed
 	}
 	s.lhs[0], s.rhs[0] = bound[0], bound[1]
 	s.operator, s.operator_direct = chosen, false
+	return .Checked
+}
+
+@(private = "file")
+report_compound_view :: proc(k: ^Checker, s: ^Stmt_Assign, op: Token_Kind, result, type: Type_Id) {
+	errorf(
+		k.c, s.op_span, "L0417",
+		"`%s` produces `%s`, which a compound assignment cannot borrow as `%s`",
+		operator_text(op), type_name(k.c, result), type_name(k.c, type),
+	)
+	add_notef(k.c, NO_SPAN, "only a whole local variable keeps the result it views alive")
+}
+
+// `s += t` on text, both operands checked: design.md "Arithmetic operators" gives
+// a new `string`, which replaces the destination's.
+@(private = "file")
+check_compound_concat :: proc(k: ^Checker, s: ^Stmt_Assign, type: Type_Id) -> User_Compound {
+	if type_underlying(k.c, type) == TYPE_STRING_VIEW {
+		report_compound_view(k, s, .Plus, TYPE_STRING, type)
+		return .Viewed
+	}
+	if type_is_untyped(k.c, expr_base(s.rhs[0]).type) && !materialize(k, s.rhs[0], TYPE_STRING_VIEW) {
+		return .Checked
+	}
+	s.concat = synth_compound_binary(k.c, s, .Plus, s.lhs[0], s.rhs[0])
+	s.concat.type, s.concat.value_category = TYPE_STRING, .Value
+	s.concat.resolution.kind = .Builtin_Operator
+	s.concat.right_first = true
 	return .Checked
 }
 

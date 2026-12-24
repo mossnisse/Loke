@@ -1,0 +1,18 @@
+L0358
+@8:24
+a value parameter is immutable and cannot be an assignment destination
+L0318
+@12:4
+`+` does not apply to `string` and `untyped rune`
+L0318
+@13:4
+`+` does not apply to `string` and `untyped int`
+L0318
+@14:4
+`-` does not apply to `string`
+L0318
+@16:4
+`+` does not apply to `D`
+L0417
+@18:6
+`+` produces `string`, which a compound assignment cannot borrow as `string_view`

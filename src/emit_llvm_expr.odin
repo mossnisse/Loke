@@ -506,14 +506,21 @@ emit_binary :: proc(e: ^Emitter, v: ^Expr_Binary, as_type: Type_Id) -> string {
 // Concatenation allocates from the default allocator and follows its failure
 // policy. Every operand is valid UTF-8, so the result is too. A chain such as
 // `a + b + c` evaluates its operands in order and allocates once, with no
-// string for `a + b`.
-@(private = "file")
-emit_text_concat :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
+// string for `a + b`. A compound assignment's reads its destination last
+// (`right_first`), at `left_place` when that is already prepared.
+@(private)
+emit_text_concat :: proc(e: ^Emitter, v: ^Expr_Binary, left_place := "") -> string {
 	operands := make([dynamic]Expr, context.temp_allocator)
 	collect_concat_operands(e, v, &operands)
 	parts := make([]Text_Part, len(operands), context.temp_allocator)
-	for operand, i in operands {
-		parts[i].data, parts[i].length = emit_text_parts(e, operand)
+	for step in 0 ..< len(operands) {
+		i := v.right_first ? (step + 1) % len(operands) : step
+		if i == 0 && left_place != "" {
+			storage := llvm_type(e, expr_base(v.lhs).type)
+			parts[0].data, parts[0].length = ptr_len_parts(e, storage, load(e, storage, left_place))
+		} else {
+			parts[i].data, parts[i].length = emit_text_parts(e, operands[i])
+		}
 	}
 	return emit_text_concat_parts(e, parts)
 }

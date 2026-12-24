@@ -197,6 +197,9 @@ Compiler :: struct {
 	// `caller_location`, kept before checking rewrites it in place, for each call
 	// that omits it to check afresh (`substitute_caller_location`).
 	written_defaults: map[^Expr_Base]Expr,
+	// The parameter defaults being checked, outermost first, each of which a call
+	// in it may not evaluate again (`default_reaches_pending`).
+	pending_defaults: [dynamic]Expr,
 
 	// Interface declarations (`src/interface.odin`), keyed by their symbol.
 	interfaces:            map[Symbol_Id]^Interface_Info,

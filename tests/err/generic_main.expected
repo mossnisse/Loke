@@ -1,0 +1,3 @@
+L0303
+@5:1
+`main` takes no parameters and returns nothing, an `i32` status, or a fallible union such as `Status(E)`: `main :: proc() -> i32 { ... }`

@@ -1,0 +1,21 @@
+package main;
+
+// design.md "Default values": a default is part of the signature, whose type an
+// inferred one decides, and is evaluated by every call that omits it.
+S :: struct { n: int }
+impl S {
+	make :: proc(x := S.make(S{1})) -> S { return x; }
+	method :: proc(self, q := self.method(1)) -> int { return q; }
+	omits :: proc(self, q: int = self.omits()) -> int { return q; }
+}
+inferred :: proc(x := inferred(1)) -> int { return x; }
+omitted :: proc(x: int = omitted()) -> int { return x; }
+first :: proc(x: int = second()) -> int { return x; }
+second :: proc(x: int = first()) -> int { return x; }
+left :: proc(x: int = left(x = 1), y: int = left(y = 1)) -> int { return x + y; }
+sized :: proc(x: [N]int) -> int { return 3; }
+N :: sized({});
+group :: proc{grouped};
+grouped :: proc(x: int = group()) -> int { return x; }
+
+main :: proc() {}

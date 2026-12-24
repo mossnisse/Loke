@@ -1378,17 +1378,23 @@ walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 		graph.prepared = destination[:]
 		hold = prov_hold_place(graph, s.lhs[0], s.rhs, through)
 	}
-	if s.operator != INVALID_SYMBOL {
+	if compound_replaces(s) {
 		// The binary operator reads the destination after the right operand, and
 		// the destination, prepared above, is then assigned its result:
 		// `lhs = lhs op rhs`, which keeps what the result borrows.
-		bound, order := compound_operator_operands(s)
-		result := symbol_of(graph.k.c, s.operator).result
-		call := prov_synthetic_call(graph, s.operator, bound[:], result, s.op_span, order = order)
-		value_loans[0] = prov_call(graph, call)
+		result: Expr
+		if s.concat != nil {
+			result = s.concat
+			value_loans[0] = walk_flow_expr(graph, result)
+		} else {
+			bound, order := compound_operator_operands(s)
+			call := prov_synthetic_call(graph, s.operator, bound[:], symbol_of(graph.k.c, s.operator).result, s.op_span, order = order)
+			result = call
+			value_loans[0] = prov_call(graph, call)
+		}
 		prov_end_hold(graph, hold, s.rhs)
 		store := s^
-		store.op, store.rhs, store.rhs_clones = .Assign, {Expr(call)}, nil
+		store.op, store.rhs, store.rhs_clones = .Assign, {result}, nil
 		prov_assign(graph, &store, value_loans)
 		prov_note_overwrites(graph, s)
 		return
@@ -1441,8 +1447,7 @@ walk_flow_assign_lifecycle :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 		if root := place_root_ident(s.lhs[0]); root != nil {
 			walk_flow_expr(graph, root)
 		}
-		// One that falls back to its binary operator assigns over the destination.
-		if s.operator != INVALID_SYMBOL && !s.operator_direct {
+		if compound_replaces(s) {
 			provider_assign_end(graph, s.lhs[0])
 		}
 		return

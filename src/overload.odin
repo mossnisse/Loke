@@ -485,8 +485,11 @@ build_candidate :: proc(k: ^Checker, symbol_id: Symbol_Id, args: []Arg_Info, sit
 		return cand
 	}
 	if sym.proc_type == INVALID_TYPE && sym.decl != nil {
-		resolve_declaration_signature(k, sym.decl)
-		sym = symbol_of(k.c, symbol_id)
+		sym = member_with_signature(k, symbol_id)
+		if signature_pending(sym) {
+			cand.reason = "its signature depends on this call"
+			return cand
+		}
 	}
 	info := type_of(k.c, sym.proc_type)
 	if info == nil || info.kind != .Proc {

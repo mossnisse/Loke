@@ -10,9 +10,9 @@ reached through a read-only `^T` and cannot be an inserting map index
 L0353
 @9:30
 is not representable by `f32`
-L0373
-@9:45
-`untyped float` cannot be converted to `f32`
+L0712
+@9:41
+the value -1e+300 does not fit `f32`
 L0310
 @12:33
 `nil` is not a value of `string`

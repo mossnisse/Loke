@@ -940,8 +940,10 @@ eval_binary :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, succes
 	}
 
 	operands: [2]Eval_Value
-	eval_operands(ev, {v.lhs, v.rhs}, operands[:]) or_return
-	left, right := operands[0], operands[1]
+	first, second := v.right_first ? 1 : 0, v.right_first ? 0 : 1
+	written := [2]Expr{v.lhs, v.rhs}
+	eval_operands(ev, {written[first], written[second]}, operands[:]) or_return
+	left, right := operands[first], operands[second]
 
 	// design.md "SIMD vectors": lane-wise, since `constant` carries no lanes.
 	if type_is_simd(ev.k.c, v.type) {

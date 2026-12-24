@@ -1,0 +1,12 @@
+L0503
+@11:7
+`[dynamic]D` is move-only, so this variadic argument cannot copy it; write `move(...)` to transfer ownership instead
+L0503
+@13:7
+`map[int]D` is move-only, so this variadic argument cannot copy it; write `move(...)` to transfer ownership instead
+L0503
+@15:9
+`[dynamic]D` is move-only, so a `..` spread cannot copy its elements into the pack
+L0503
+@17:15
+`[dynamic]D` is move-only, so this variadic argument cannot copy it; write `move(...)` to transfer ownership instead

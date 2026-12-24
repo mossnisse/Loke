@@ -499,6 +499,8 @@ check_group_call :: proc(k: ^Checker, v: ^Expr_Call, group: Symbol_Id) {
 	resolve_symbol_signature_in_place(k, group)
 	sym := symbol_of(k.c, group)
 	members := sym.kind == .Proc_Group ? sym.members : []Symbol_Id{group}
+	// One whose default calls its own group is reached before the rest resolved.
+	for member in members { resolve_symbol_signature_in_place(k, member) }
 	check_overloaded_call(k, v, sym.name, members, group, live = true)
 }
 
@@ -794,10 +796,24 @@ fill_defaults :: proc(
 			}
 			return false
 		}
-		bound[index] = substitute_caller_location(k, declared, index, v.span)
+		bound[index] = omitted_argument(k, declared, index, v.span)
+		if bound[index] == nil {
+			return false
+		}
 		append(order, index)
 	}
 	return true
+}
+
+// The default that fills parameter `index` of the call at `span`, or nil once
+// reported: a default whose evaluation would evaluate it again never finishes.
+@(private = "file")
+omitted_argument :: proc(k: ^Checker, declared: ^Symbol, index: int, span: Span) -> Expr {
+	if default_reaches_pending(k.c, declared.param_defaults[index]) {
+		errorf(k.c, span, "L0324", "a default of `%s` depends on itself", identifier_text(k.c, declared.name))
+		return nil
+	}
+	return substitute_caller_location(k, declared, index, span)
 }
 
 // The binder for a call with no candidates: a single named procedure or a
@@ -993,7 +1009,8 @@ bind_candidate_slots :: proc(k: ^Checker, cand: Candidate, sym: ^Symbol, span: S
 	}
 	for slot in 0 ..< len(bound) {
 		if !cand.filled[slot] {
-			bound[slot] = substitute_caller_location(k, sym, slot, span)
+			bound[slot] = omitted_argument(k, sym, slot, span)
+			ok = ok && bound[slot] != nil
 		}
 	}
 	return bound, ok
@@ -1072,8 +1089,10 @@ check_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 	if source == INVALID_TYPE {
 		return
 	}
-	if type_is_enum(k.c, target) && (type_is_numeric(k.c, source) || type_is_enum(k.c, source)) &&
-	   type_underlying(k.c, source) != type_underlying(k.c, target) {
+	// design.md "Integer conversion": no number converts to an enum. Another enum's
+	// value may, by a hook.
+	if type_is_enum(k.c, target) && type_underlying(k.c, source) != type_underlying(k.c, target) &&
+	   (type_is_numeric(k.c, source) || type_is_enum(k.c, source) && len(conversion_hooks(k, target)) == 0) {
 		errorf(k.c, v.span, "L0410", "an enum is closed; use `%s.from_int(value)` to validate a backing integer", type_name(k.c, target))
 		return
 	}
@@ -1089,6 +1108,24 @@ check_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 	check_conversion_hook_call(k, v, target)
 }
 
+// Whether the unfixed `e`, which has a runtime part, takes its value from a shift
+// that has one.
+@(private = "file")
+has_unfixed_shift :: proc(e: Expr) -> bool {
+	if base_is_const(expr_base(e)) {
+		return false
+	}
+	#partial switch v in e {
+	case ^Expr_Cond:
+		return has_unfixed_shift(v.then) || has_unfixed_shift(v.otherwise)
+	case ^Expr_Unary:
+		return has_unfixed_shift(v.operand)
+	case ^Expr_Binary:
+		return v.op == .Shl || v.op == .Shr || has_unfixed_shift(v.lhs) || has_unfixed_shift(v.rhs)
+	}
+	return false
+}
+
 // The built-in half of `T(v)`, including pointer and `distinct` conversions.
 // Returns false, silently, when only a conversion hook could apply.
 @(private = "file")
@@ -1097,10 +1134,11 @@ builtin_conversion :: proc(k: ^Checker, v: ^Expr_Call, target, source: Type_Id) 
 	// design.md "Conditional expression": an unfixed result that is not constant
 	// takes the target as a constant of its kind would, or else its default type,
 	// and then converts as a runtime value. It stays unfixed when no built-in
-	// conversion applies, for a hook to give it a parameter's type.
+	// conversion applies, for a hook to give it a parameter's type. A shift by a
+	// runtime count gets no context here (design.md "Arithmetic operators").
 	source := source
 	if !base_is_const(base) && type_is_untyped(k.c, source) {
-		fixed := assignable(k.c, source, target) ? target : default_type(k.c, source)
+		fixed := assignable(k.c, source, target) && !has_unfixed_shift(v.args[0].value) ? target : default_type(k.c, source)
 		if fixed == INVALID_TYPE || !convertible(k.c, fixed, target) {
 			return false
 		}
@@ -1127,7 +1165,7 @@ builtin_conversion :: proc(k: ^Checker, v: ^Expr_Call, target, source: Type_Id) 
 		fits: bool
 		converted, fits = convert_const(k.c, base.const_value, target, true, typed = typed)
 		fits &&= nil_converts(k.c, source, target)
-		if !fits && report_constant_out_of_range(k.c, v.span, base.const_value, target) {
+		if !fits && report_constant_out_of_range(k.c, v.span, base, target) {
 			return true
 		}
 		if !fits {
@@ -1369,7 +1407,7 @@ bind_variadic_arguments :: proc(
 		}
 		ok = ok && passed
 	}
-	if type_is_managed(k.c, element) && needs_element_clone && !lifecycle_of(k.c, element).intrinsic {
+	if type_is_managed(k.c, element) && needs_element_clone {
 		if type_clone_disabled(k.c, element) {
 			// design.md "Container insertion": each borrowed element is reported
 			// where `move(...)` belongs; a spread has no `move` form.
@@ -1381,7 +1419,7 @@ bind_variadic_arguments :: proc(
 				}
 			}
 			ok = false
-		} else {
+		} else if !lifecycle_of(k.c, element).intrinsic {
 			contribute_lifecycle_members(k, element)
 			for operand in operands {
 				if operand.spread {

@@ -1,0 +1,12 @@
+L0310
+@5:29
+this constant is not a value of `int`
+L0395
+@6:11
+unknown name `unknown` in this procedure group
+L0306
+@9:15
+unknown type `Nope`
+L0315
+@10:16
+unknown name `unknown`

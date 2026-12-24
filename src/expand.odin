@@ -68,10 +68,10 @@ expand_one_element :: proc(
 	copy_block := clone_block(k.c, s.body)
 
 	before := len(k.c.diagnostics)
-	outer_loop, outer_expanded := k.loop_depth, k.expanded_in_loops
-	k.loop_depth, k.expanded_in_loops = 0, outer_expanded + outer_loop
+	outer_loop, outer_expanded, outer_defer := k.loop_depth, k.expanded_in_loops, k.defer_loop_depth
+	k.loop_depth, k.expanded_in_loops, k.defer_loop_depth = 0, outer_expanded + outer_loop, 0
 	flow := check_block(k, copy_block)
-	k.loop_depth, k.expanded_in_loops = outer_loop, outer_expanded
+	k.loop_depth, k.expanded_in_loops, k.defer_loop_depth = outer_loop, outer_expanded, outer_defer
 	if len(k.c.diagnostics) > before {
 		add_notef(
 			k.c,

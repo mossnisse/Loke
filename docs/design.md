@@ -3747,6 +3747,10 @@ them before ranking:
    if none exists, `operator([]=)` is used; if neither, the expression is not
    assignable.
 2. Everywhere else the value overload is preferred, even for a mutable receiver.
+   That includes the `c[i]` of a destination `c[i].x` or `c[i]^` when it gives a
+   pointer, or a slice for `c[i][j]`: the location is what that leads to, and
+   `c[i]` is only read. A `c[i]` that holds the location itself, as a record or a
+   [`Box`](#owned-values) does, is in place position with it.
 
 The operand of [`a[mut lo:hi]`](#slices) is a place position when an `inout`
 overload exists. With only a value overload it stays a value, which a result
@@ -5765,17 +5769,22 @@ type may be any value except a negative one, which **panics**, as a negative
 compilation error. If the left operand of a non-constant shift expression is an
 unfixed constant, it is first implicitly converted to the type it would assume
 if the shift expression were replaced solely by the left operand alone (with
-type inference and hinting rules applied).
+type inference and hinting rules applied). A [conversion](#type-conversion) gives
+no such type: in `T(1 << n)` the shift runs at the default type and its result
+converts, so a value `T` cannot hold is checked, not shifted out.
 
 ```loke
 n: u32 = 3;
 a: u8 = 1 << n;   // `1` is a `u8`, as in `a: u8 = 1`
 b := 1 << n;      // `1` is an `int`, as in `b := 1`
+e := a & (1 << n); // `1` is a `u8`, as in `a & 1`
+f: f64 = 1 << n;  // ERROR: `1` is an `f64`, which has no shift
+g := f64(1 << n); // `1` is an `int`
 k := 2;
 c := 1 << k;      // `k` is an `int`
 d := 1 << -1;     // ERROR: an unfixed constant count cannot be negative
 k = -1;
-e := 1 << k;      // panics: negative shift count
+h := 1 << k;      // panics: negative shift count
 ```
 
 ### Comparison operators
@@ -5871,6 +5880,9 @@ Each eager arithmetic and bitwise binary operator has a compound-assignment form
 and `a op= b` is `a = a op b`: `+=`, `-=`, `*=`, `+%=`, `-%=`, `*%=`, `/=`, `%=`,
 `|=`, `~=`, `&=`, `&~=`, `<<=`, and `>>=`. Short-circuiting logical operations have
 none; write `x = x && y` explicitly.
+
+`s += t` on text makes a new `string`, so `s` is a `string`, or a whole local
+`string_view`, which [keeps the result alive](#temporaries-and-procedure-boundaries).
 
 ### Address operator
 
@@ -7468,6 +7480,11 @@ compile-time-known value. The expression is evaluated once for each call that
 omits that argument; it is not evaluated when the caller supplies the argument.
 Names in the expression are resolved in the lexical scope of the procedure
 declaration.
+
+A default runs for the call, not in the procedure's body, so `or_return` and
+`or_else return` in one are errors. So is a default that depends on itself: a
+`name := default` whose type needs the procedure's own signature, or a default
+that calls something omitting the argument it is the default of.
 
 A default may additionally reference `self` and ordinary parameters declared to
 its left. It may not reference its own parameter or any parameter to its right,

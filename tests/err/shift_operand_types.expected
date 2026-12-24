@@ -1,0 +1,15 @@
+L0318
+@8:13
+`<<` does not apply to `f64` and `int`
+L0352
+@10:10
+300 is not representable by `u8`
+L0318
+@11:11
+`<<` does not apply to `D` and `int`
+L0318
+@12:16
+`<<` does not apply to `untyped float` and `int`
+L0352
+@13:14
+1 is not representable by `string`

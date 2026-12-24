@@ -1,0 +1,29 @@
+package main;
+import "core:fmt";
+
+// design.md "Import cycles": declarations refer to each other in any order, so a
+// member's default may call the group wherever that is declared.
+g :: proc{a, b, c};
+a :: proc(x: int = g("s")) -> int { return x; }
+b :: proc(s: string_view) -> int { return 7; }
+c :: proc(x: f64, y := g("s")) -> int { return y + 1; }
+
+S :: struct { n: int }
+impl S {
+	z :: proc{b, y};
+	b :: proc(self, s: string_view) -> int { return 3; }
+	y :: proc(self, q: int = self.z("a")) -> int { return q; }
+}
+
+// A default may call its own procedure with what it needs written, or one that
+// calls it back.
+self_call :: proc(x: int = self_call(1), y: int = 5) -> int { return x + y; }
+back :: proc(n: int, k: int = forth()) -> int { return n + k; }
+forth :: proc() -> int { return back(1, 1); }
+
+main :: proc() {
+	fmt.println(a(), g("x"), g(1.5));
+	s := S{1};
+	fmt.println(s.y(), s.z("b"));
+	fmt.println(self_call(), back(1));
+}

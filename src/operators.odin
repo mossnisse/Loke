@@ -527,7 +527,8 @@ builtin_operator_applies :: proc(c: ^Compiler, op: Token_Kind, type: Type_Id) ->
 	return false
 }
 
-// `a op= b`: the same table without concatenation.
+// `a op= b` updates its destination in place: the same table without concatenation,
+// which replaces it (`check_compound_concat`).
 compound_applies :: proc(c: ^Compiler, op: Token_Kind, type: Type_Id) -> bool {
 	return !operator_concatenates(c, type) && builtin_operator_applies(c, op, type)
 }

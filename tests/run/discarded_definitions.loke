@@ -1,0 +1,20 @@
+package main;
+import "core:fmt";
+
+// design.md "Constant declarations": `_ ::` binds no name, a definition's included.
+_ :: proc() -> int { return 1; }
+_ :: proc(x: $T) -> T { return x; }
+h :: proc() {}
+_ :: proc{h};
+
+S :: struct {}
+impl S {
+	_ :: proc(self) {}
+	_ :: proc(self) {}
+}
+
+main :: proc() {
+	_ :: proc() -> int { return 1; }
+	_ :: proc() {}
+	fmt.println("done");
+}

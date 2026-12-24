@@ -1,0 +1,18 @@
+package main;
+import "core:fmt";
+
+// design.md "Resolving `T(...)`": another enum's value converts to an enum by a
+// hook, as text does; only a number never does.
+Color :: enum { Red, Green }
+Other :: enum { A, B }
+impl Color {
+	from_other :: hook(convert) proc(o: Other) -> Color { return .Red if o == .A else .Green; }
+	from_text :: hook(convert) proc(o: string_view) -> Color { return .Green; }
+}
+
+FOLDED :: Color(Other.B);
+
+main :: proc() {
+	o := Other.B;
+	fmt.println(Color(o), Color(Other.A), Color("x"), FOLDED);
+}

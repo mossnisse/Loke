@@ -1,0 +1,59 @@
+package main;
+import "core:fmt";
+
+// design.md "Evaluation order": code that runs between preparing a setter's
+// destination and writing it, reading what that destination names.
+Named :: struct { log: int }
+impl Named {
+	get :: operator([]) proc(self: Named, key: string) -> int { return key.len(); }
+	set :: operator([]=) proc(self: inout Named, key: string, value: int) { self.log += value; fmt.println("set", key, value); }
+	total :: proc(self: Named) -> int { return self.log; }
+}
+Hold :: struct { inner: Named, p: ^mut Named, n: int }
+f :: proc() -> int { return 5; }
+up :: proc(h: inout Hold) -> int { h.n += 1; return h.n; }
+use :: proc(h: inout Hold, q: ^mut Hold, key: string, self: ^mut Named) {
+	h.inner[key] = f();
+	h.inner[key] += f();
+	h.inner[key] += h.inner.total();
+	h.p^[key] += up(inout h);
+	h.p^[key] = up(inout h);
+	q.inner[key] += q.inner.total();
+	q.inner[key] = q.inner.total();
+	self^[key] += self.total();
+	self^[key], h.inner[key] = f(), f();
+}
+Grid :: struct { a: [4]int }
+impl Grid {
+	get :: operator([]) proc(self: Grid, i: int) -> int { return self.a[i]; }
+	set :: operator([]=) proc(self: inout Grid, i: int, v: int) { self.a[i] = v; }
+}
+bump :: proc(p: ^mut int) -> int { p^ += 1; return 9; }
+
+// An index that diverges ends the path before `y` is written.
+never :: proc() -> int {
+	g: Grid = {};
+	y := 0;
+	g[panic("x")], y = f(), 2;
+}
+
+main :: proc() {
+	other := Named{log = 0};
+	n := Named{log = 0};
+	h := Hold{inner = Named{log = 1}, p = &mut other, n = 0};
+	third := Named{log = 0};
+	q := Hold{inner = Named{log = 2}, p = &mut third, n = 0};
+	use(inout h, &mut q, "k", &mut n);
+	key: string = "loc";
+	n[key] = f();
+	n[key] += n.total();
+	n[key], other[key] = f(), 1;
+	for (i := 0; i < 2; i += 1) { n[key] += f(); key += "x"; }
+
+	// The value runs first, and moves the index through a pointer it already has.
+	g: Grid = {};
+	i := 0;
+	p := &mut i;
+	g[i] = bump(p);
+	fmt.println(g.a);
+}

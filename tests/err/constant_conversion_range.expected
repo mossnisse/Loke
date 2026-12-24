@@ -1,0 +1,12 @@
+L0712
+@10:7
+the value 300.5 does not fit `Small`
+L0712
+@11:7
+the value 300 does not fit `u8`
+L0712
+@12:7
+the constant is too large for `f64`
+L0712
+@13:7
+the value 1606938044258990275541962092341162602522202993782792835301376 does not fit `f32`

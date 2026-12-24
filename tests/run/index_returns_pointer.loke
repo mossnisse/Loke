@@ -1,0 +1,47 @@
+package main;
+import "core:fmt";
+
+// design.md "Indexing and slicing": what an index's pointer or slice leads to is
+// written through its value, so only the value overload is needed.
+P :: struct { x: int }
+C :: struct { p: ^mut P }
+impl C { at :: operator([]) proc(self: C, i: int) -> ^mut P { return self.p; } }
+
+Rows :: struct { a: [dynamic]int }
+impl Rows { row :: operator([]) proc(self: inout Rows, i: int) -> []mut int { return self.a[mut i:]; } }
+
+Both :: struct { ps: [2]^mut P }
+impl Both {
+	value :: operator([]) proc(self: Both, i: int) -> ^mut P { return self.ps[i]; }
+	place :: operator([]) proc(self: inout Both, i: int) -> inout ^mut P { return inout self.ps[i]; }
+}
+
+inc :: proc(x: inout int) { x += 100; }
+// `b` itself is not written, so it need not be mutable.
+write :: proc(b: Both) { b[0].x = 77; b[0].x += 1; }
+
+main :: proc() {
+	p := P{x = 1};
+	c := C{p = &mut p};
+	c[0].x += 3;
+	q := &mut c[0].x;
+	q^ += 10;
+	inc(inout c[0].x);
+	c[0]^.x *= 2;
+	fmt.println(c[0].x);
+	c[0]^ = P{x = 4};
+	fmt.println(p.x);
+
+	o := P{x = 5};
+	w := P{x = 8};
+	b := Both{ps = {&mut p, &mut w}};
+	write(b);
+	fmt.println(b[0].x);
+	b[1] = &mut o;
+	b[1].x = 6;
+	fmt.println(o.x, w.x);
+
+	s := Rows{a = [dynamic]int{1, 2, 3}};
+	s[1][0] = 9;
+	fmt.println(s.a);
+}

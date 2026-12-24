@@ -1,0 +1,15 @@
+package main;
+
+// design.md "`type` and `typeid`": a `type` is not stored in a variable, nor in
+// anything one holds.
+pair :: proc() -> (type, int) { return {int, 1}; }
+global: Option(type);
+f :: proc(x := Option(type).some(int)) {}
+
+main :: proc() {
+	a: [dynamic]type = {};
+	b := [2][]type{};
+	c, d := pair();
+	e := pair();
+	_, g := pair();
+}

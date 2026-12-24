@@ -1,0 +1,29 @@
+package main;
+import "core:fmt";
+
+// design.md "Indexing and slicing": the keys an `operator([]=)` may take while code runs
+// before its write: a record, a move-only value, a view, and a generic one.
+Key :: struct { a: string, n: int }
+T :: struct { v: int }
+impl T { get :: operator([]) proc(self: T, k: Key) -> int { return k.n; } set :: operator([]=) proc(self: inout T, k: Key, v: int) { fmt.println(k.a, v); } }
+@(move_only) MK :: struct { n: Box(int) }
+U :: struct { v: int }
+impl U { get :: operator([]) proc(self: U, k: MK) -> int { return k.n^; } set :: operator([]=) proc(self: inout U, k: MK, v: int) { fmt.println(k.n^, v); } }
+W :: struct { v: int }
+impl W { get :: operator([]) proc(self: W, i: int) -> string { return "w"; } set :: operator([]=) proc(self: inout W, i: int, v: string) { fmt.println(i, v); } }
+f :: proc() -> int { return 4; }
+s :: proc() -> string { return "s"; }
+view :: proc(k: string_view, t: inout T2) { t[k] = f(); t[k] += f(); }
+T2 :: struct { v: int }
+impl T2 { get :: operator([]) proc(self: T2, k: string_view) -> int { return k.len(); } set :: operator([]=) proc(self: inout T2, k: string_view, v: int) { fmt.println(k, v); } }
+gen :: proc(t: inout $C, k: $K) { t[k] = f(); t[k] += f(); }
+G: string = "glob";
+main :: proc() {
+	t: T = {}; k := Key{a = "k", n = 1}; t[k] = f(); t[k] += f();
+	u: U = {}; m := MK{n = box(7)}; u[m] = f(); u[m] += f();
+	w: W = {}; i := 3; w[i] = s(); w[i] += s(); w[i] += "lit"; q := "own" + s(); w[f()] = q; fmt.println(q);
+	t2: T2 = {}; view("ab", inout t2); t2["lit"] += f(); name: string = "nm"; t2[name] += f(); t2[G] = f(); t2[G] += f();
+	gen(inout t, k); gen(inout t2, name);
+	foreach (x in [dynamic]string{"p", "q"}) { t2[x] += f(); }
+	b := box(T2{v = 1}); b^[name] += f(); 
+}

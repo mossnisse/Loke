@@ -1,14 +1,14 @@
-L0373
-@7:15
-`untyped float` cannot be converted to `rune`
+L0712
+@7:10
+the value 2.147483648e+09 does not fit `rune`
 
-L0373
-@8:15
-`f64` cannot be converted to `rune`
+L0712
+@8:10
+the value -2.147483649e+09 does not fit `rune`
 
-L0373
-@9:22
-`untyped float` cannot be converted to `rune`
+L0712
+@9:17
+the value NaN does not fit `rune`
 
 L0353
 @12:19

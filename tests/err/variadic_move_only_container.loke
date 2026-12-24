@@ -1,0 +1,20 @@
+package main;
+
+// design.md "Container insertion": a container of a move-only element is itself
+// move-only, so a pack or an insertion cannot copy one.
+@(move_only) D :: struct { b: Box(int) }
+pack :: proc(xs: ..[dynamic]D) {}
+maps :: proc(xs: ..map[int]D) {}
+
+main :: proc() {
+	xs := [dynamic]D{D{box(41)}};
+	pack(xs, [dynamic]D{});
+	m: map[int]D = {};
+	maps(m);
+	ys := [2][dynamic]D{{}, {}};
+	pack(..ys[:], {});
+	outer: [dynamic][dynamic]D = {};
+	outer.append(xs);
+	pack(..ys[:]);
+	pack(move(xs), [dynamic]D{});
+}

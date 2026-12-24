@@ -1,0 +1,5 @@
+package main;
+
+// design.md "Program entry and exit": `main` takes no parameters, a compile-time
+// one included.
+main :: proc($T: type) {}

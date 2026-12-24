@@ -389,6 +389,30 @@ checklist.
   arena had ended. Each is `L0592` or `L0537`. Upgrade by allocating what outlives the arena
   elsewhere.
 
+
+- A container of a move-only element cannot be copied into a variadic pack or a container
+  ([Container insertion](docs/design.md#container-insertion)): `pack(xs)` for a `..[dynamic]D`
+  parameter and `outer.append(xs)` copied its storage, which was then used after it was freed. Each is
+  `L0503`. Upgrade by writing `move(xs)`.
+- A parameter's default cannot hold `or_return` or `or_else return`
+  ([Default values](docs/design.md#default-values)). It left the caller, without a result or with one
+  of the wrong type. Each is `L0429` or `L0718`. Upgrade by handling the failure in the default or in
+  the body.
+- A number constant that its type cannot hold is never a conversion hook's argument
+  ([Type conversion](docs/design.md#type-conversion)): with a hook from a distinct `f64`,
+  `Small(300.5)` ran it where a variable of that value panicked. It is `L0712`, as is `u8(300.0)`,
+  which was `L0373`. Upgrade by converting to the hook's parameter type first.
+- A variable's type may not hold a `type`, as `[dynamic]type`, `Option(type)`, or a field a
+  destructuring binds does ([`type` and `typeid`](docs/design.md#type-and-typeid)). It is `L0378`.
+  Upgrade by using a `typeid`.
+- The key and the receiver's pointer in `box[key] op= value` through an `operator([]=)`, or in one
+  destination of several, may not be changed through a pointer before the write
+  ([Evaluation order](docs/design.md#evaluation-order)). The write used the changed key. It is `L0511`,
+  as for a map. Upgrade by copying the key into a local first.
+- `_ :: proc() {...}` and `_ :: proc{...}` are checked
+  ([Constant declarations](docs/design.md#constant-declarations)). Upgrade by correcting or removing
+  the definition.
+
 ### Added
 
 - `core:image/png` reads every still PNG into the image types of `core:image`, and writes
@@ -440,6 +464,9 @@ checklist.
 - The language server takes `notesInMessages`, which puts a diagnostic's notes in its message for a
   client that drops them otherwise, as Claude Code does
   ([Language server](docs/compiler-guide.md#language-server)).
+- `s += t` joins a `string` with text in place of `s = s + t`
+  ([Compound binary operator and assign](docs/design.md#compound-binary-operator-and-assign)), with
+  its destination evaluated once, and `v += t` does for a whole local `string_view`. Both were `L0318`.
 
 ### Changed
 
@@ -993,6 +1020,26 @@ checklist.
 - `L0731` for a drop hook a thread's exit runs says the hook "may reach" through a global, and
   names the limit, where the reach is past a
   [provenance precision limit](docs/design.md#minimum-provenance-precision). It said "reaches".
+- The unfixed left operand of a shift with a runtime count takes the other operand's type
+  ([Arithmetic operators](docs/design.md#arithmetic-operators)): `x & (1 << n)` with a `u64` `x` was
+  `L0354`, as the `1` was an `int` unless a destination gave its type.
+- `c[i].x = v` and `c[i]^ = v` need no `operator([])` returning `inout` where the value one gives a
+  pointer, nor `c[i][j] = v` where it gives a slice
+  ([Indexing and slicing](docs/design.md#indexing-and-slicing)). Each was `L0419`.
+- `g[i] = f(p)` through an `operator([]=)` compiles where `f` may write `i` through `p`: the value is
+  evaluated first ([Evaluation order](docs/design.md#evaluation-order)). It was `L0511`. A destination
+  index that diverges, as `g[panic("x")], y = f(), 2`, ends the path, where it was `L0365`.
+- A `break` leaves a loop inside a static `foreach` inside a deferred statement
+  ([`defer` statement](docs/design.md#defer-statement)), where it was `L0369` if the `defer` was in a loop.
+- A member's default may call its own procedure group wherever the group is declared
+  ([Import cycles](docs/design.md#import-cycles)). Declared first, the group had "no overloads".
+- An enum's `hook(convert)` from another enum is called
+  ([Resolving `T(...)`](docs/design.md#resolving-t)), where the conversion was `L0410`.
+- A procedure whose signature or default depends on itself is `L0324`
+  ([Default values](docs/design.md#default-values)). `f :: proc(x: int = f())` ended the compiler
+  without a message.
+- A generic `main` is `L0303`, and an unfixed `nil` with a runtime part, as `(nil if c else nil) == nil`,
+  is `L0310`. Each was an internal error.
 
 ## [0.11.0] - 2026-12-06
 

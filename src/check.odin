@@ -4,6 +4,7 @@
 // (compiler-architecture.md "One annotated AST").
 package lokec
 
+import "core:slice"
 import "core:strings"
 
 Checker :: struct {
@@ -91,6 +92,9 @@ Body_Context :: struct {
 	// Inside a static expansion, where a `break` or `continue` outside every
 	// loop targets it: the locations already reported (L0455).
 	expansion_branches: ^map[Span]bool,
+	// design.md "Default values": a parameter's default, which runs for the call,
+	// so nothing in it can exit this procedure.
+	in_default:        bool,
 	in_defer:          bool,
 	// The place whose address a `rawptr(&place)` conversion is taking, which
 	// is not an access to a synchronized field on its chain (design.md
@@ -493,7 +497,7 @@ validate_executable :: proc(c: ^Compiler, package_id: Package_Id) {
 	} else if symbol_is_test(symbol) {
 		// design.md "Test procedures": only a test build calls one.
 		errorf(c, symbol.span, "L0303", "`main` is a test procedure, so only a test build calls it; an executable needs an ordinary `main`")
-	} else if info := type_of(c, symbol.proc_type); info == nil || len(info.parameters) != 0 ||
+	} else if info := type_of(c, symbol.proc_type); symbol.generic || info == nil || len(info.parameters) != 0 ||
 	   (info.result != INVALID_TYPE && info.result != TYPE_I32 && !entry_result_is_fallible(c, info.result)) {
 		errorf(
 			c, symbol.span, "L0303",
@@ -571,18 +575,21 @@ declare_all :: proc(k: ^Checker, d: ^Decl, top_level := false) {
 	public := top_level && declaration_is_public(k, d)
 	symbols := make([dynamic]Symbol_Id, 0, len(d.names), k.c.semantic_allocator)
 	for name in d.names {
-		if !check_new_local(k, name, k.scope) {
+		// `_ :: proc() {}` declares a procedure or group no name reaches, which is
+		// checked like any other.
+		unnamed := name.text == "_" && !d.in_foreign_block && d.kind == .Const && (decl_proc_literal(d) != nil || decl_is_proc_group(d))
+		if !unnamed && !check_new_local(k, name, k.scope) {
 			append(&symbols, INVALID_SYMBOL)
 			continue
 		}
 
-		name_id := name_identifier(k.c, name)
+		name_id := unnamed ? INVALID_IDENTIFIER : name_identifier(k.c, name)
 		sym := Symbol {
 			name   = name_id,
 			span   = name.span,
 			decl   = d,
 			pkg    = k.pkg,
-			public = public,
+			public = public && !unnamed,
 			// An instantiation resolves names in the declaration's own scope.
 			def_scope     = k.scope,
 			def_file      = k.file,
@@ -602,7 +609,7 @@ declare_all :: proc(k: ^Checker, d: ^Decl, top_level := false) {
 			sym.kind = .Var
 		}
 		id := new_symbol(k.c, sym)
-		k.scope.names[name_id] = id
+		if !unnamed { k.scope.names[name_id] = id }
 		append(&symbols, id)
 	}
 	d.symbols = symbols[:]
@@ -764,7 +771,7 @@ resolve_declaration_signature :: proc(k: ^Checker, d: ^Decl) {
 		resolve_enum_members(k, symbol.type, value)
 		apply_type_metadata(k, d, symbol.type)
 	case ^Expr_Proc_Group:
-		symbol.kind = .Proc_Group
+		symbol.kind = .Proc_Group // `declare_all` does not collect a block's
 		resolve_group_members(k, d.symbols[0], value)
 		apply_proc_metadata(k, d, d.symbols[0])
 	case ^Expr_Operator:
@@ -790,7 +797,8 @@ resolve_group_members :: proc(k: ^Checker, group_id: Symbol_Id, value: ^Expr_Pro
 	added := make(map[Symbol_Id]struct{}, len(value.names), context.temp_allocator)
 	group := symbol_of(k.c, group_id)
 	owner_type := group == nil ? INVALID_TYPE : group.owner_type
-	for name in value.names {
+	named := make([]Symbol_Id, len(value.names), context.temp_allocator)
+	for name, index in value.names {
 		id := name_identifier(k.c, name)
 		member := INVALID_SYMBOL
 		if owner_type != INVALID_TYPE {
@@ -803,6 +811,20 @@ resolve_group_members :: proc(k: ^Checker, group_id: Symbol_Id, value: ^Expr_Pro
 		}
 		if member == INVALID_SYMBOL {
 			errorf(k.c, name.span, "L0395", "unknown name `%s` in this procedure group", name.text)
+			continue
+		}
+		named[index] = member
+		if sym := symbol_of(k.c, member); sym != nil && sym.kind == .Proc { append(&members, member) }
+	}
+	// A member's default may call the group, whichever is declared first, so it has
+	// its members before their signatures resolve.
+	if group != nil {
+		group.members = slice.clone(members[:], k.c.semantic_allocator)
+	}
+	clear(&members)
+	for name, index in value.names {
+		member := named[index]
+		if member == INVALID_SYMBOL {
 			continue
 		}
 		// In the member's own scope and block, not the group's.
@@ -1414,6 +1436,7 @@ check_param_defaults :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symbol
 	defer k.scope, k.body = outer_scope, outer_body
 	// The body's context, so `source_location()` reports this procedure.
 	enter_procedure_body(k, literal, symbol_of(k.c, symbol_id))
+	k.in_default = true
 	for parameter, position in literal.signature.params {
 		// A `$` default is checked at its declaration and bound per call
 		// (`bind_default_compile_time_argument`), never in an instance's copy.
@@ -1423,10 +1446,45 @@ check_param_defaults :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symbol
 			if k.impl_type != INVALID_TYPE && parameter_splits_receiver(parameter, position) {
 				install_symbols(k.scope, k.c, parameter.symbols[:1])
 			}
+			append(&k.c.pending_defaults, parameter.default)
 			check_value_expr(k, parameter.default, resolve_type_syntax(k, parameter.type), "pass")
+			pop(&k.c.pending_defaults)
 		}
 		install_symbols(k.scope, k.c, parameter.symbols)
 	}
+}
+
+// Whether evaluating the default `e` for an omitted argument evaluates one that is
+// being checked, so that a call in that one would never finish.
+default_reaches_pending :: proc(c: ^Compiler, e: Expr) -> bool {
+	visit :: proc(data: rawptr, e: Expr) -> bool {
+		c := (^Compiler)(data)
+		if e == nil {
+			return false
+		}
+		for pending in c.pending_defaults {
+			if expr_base(e) == expr_base(pending) {
+				return true
+			}
+		}
+		// A bound call's written arguments are among what it binds.
+		call, is_call := e.(^Expr_Call)
+		if !is_call || len(call.bound) == 0 {
+			return expr_children(e, c, visit)
+		}
+		for argument in call.bound {
+			if visit(c, argument) {
+				return true
+			}
+		}
+		for operand in call.variadic_pack {
+			if visit(c, operand.value) {
+				return true
+			}
+		}
+		return false
+	}
+	return len(c.pending_defaults) > 0 && visit(c, e)
 }
 
 parameter_is_poly :: proc(parameter: Parameter) -> bool {
@@ -1447,6 +1505,7 @@ infer_param_default_type :: proc(k: ^Checker, literal: ^Expr_Proc, position: int
 	outer_scope, outer_body := k.scope, k.body
 	defer k.scope, k.body = outer_scope, outer_body
 	enter_procedure_body(k, literal)
+	k.in_default = true
 	for earlier in literal.signature.params[:position] {
 		install_symbols(k.scope, k.c, earlier.symbols)
 	}
@@ -1462,8 +1521,8 @@ infer_param_default_type :: proc(k: ^Checker, literal: ^Expr_Proc, position: int
 		return INVALID_TYPE
 	}
 	materialize(k, parameter.default, final)
-	if type_is_compile_time_only(k.c, final) {
-		report_compile_time_only(k, final, parameter.span)
+	if offender := compile_time_only_component(k.c, final); offender != INVALID_TYPE {
+		report_compile_time_only(k, offender, parameter.span)
 		return INVALID_TYPE
 	}
 	return final
@@ -1630,8 +1689,7 @@ check_decl_inner :: proc(k: ^Checker, d: ^Decl) {
 	if !check_via_policy(k, d, declared) {
 		return
 	}
-	if declared != INVALID_TYPE && type_is_compile_time_only(k.c, declared) && d.kind != .Const {
-		report_compile_time_only(k, declared, d.span)
+	if d.kind != .Const && reject_compile_time_variable(k, declared, d.span) {
 		return
 	}
 
@@ -1761,11 +1819,29 @@ check_decl_destructure :: proc(k: ^Checker, d: ^Decl, value_mark: int) -> bool {
 	d.destructure = plan
 	for symbol_id, index in d.symbols {
 		field := symbol_of(k.c, plan.fields[index])
-		if symbol := symbol_of(k.c, symbol_id); symbol != nil && field != nil {
+		if symbol := symbol_of(k.c, symbol_id); symbol != nil && field != nil && !reject_compile_time_variable(k, field.type, symbol.span) {
 			symbol.type = field.type
 		}
 	}
 	return true
+}
+
+// design.md "`type` and `typeid`": a variable of a `type`, or of anything that
+// holds one, is reported.
+@(private = "file")
+reject_compile_time_variable :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
+	offender := compile_time_only_component(k.c, type)
+	if offender == INVALID_TYPE {
+		return false
+	}
+	report_compile_time_only(k, offender, span)
+	return true
+}
+
+// Whether `sym` is a procedure whose signature is still being resolved, so what
+// asks for its type now is part of it.
+signature_pending :: proc(sym: ^Symbol) -> bool {
+	return sym != nil && sym.kind == .Proc && sym.proc_type == INVALID_TYPE && sym.decl != nil && sym.decl.sig_state == .Checking
 }
 
 // `x: T = ---`.
@@ -1820,8 +1896,8 @@ check_decl_value :: proc(k: ^Checker, d: ^Decl, value: Expr, declared: Type_Id, 
 			return
 		}
 		materialize(k, value, final)
-		if type_is_compile_time_only(k.c, final) && d.kind != .Const {
-			report_compile_time_only(k, final, d.span)
+		if d.kind != .Const && compile_time_only_component(k.c, final) != INVALID_TYPE {
+			if evaluable { reject_compile_time_variable(k, final, d.span) }
 			return
 		}
 		if !gate_type(k, final, d.span) {

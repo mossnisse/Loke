@@ -1,0 +1,12 @@
+L0718
+@6:32
+`or_else return` cannot appear in a parameter's default, which is evaluated for the call
+L0718
+@7:28
+`or_else return` cannot appear in a parameter's default, which is evaluated for the call
+L0429
+@8:24
+`or_return` cannot appear in a parameter's default, which is evaluated for the call
+L0429
+@9:20
+`or_return` cannot appear in a parameter's default, which is evaluated for the call

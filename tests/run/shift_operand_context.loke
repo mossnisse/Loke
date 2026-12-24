@@ -1,0 +1,25 @@
+package main;
+import "core:fmt";
+
+// design.md "Arithmetic operators": the unfixed left operand of a shift with a runtime
+// count takes the type it would have written alone. A conversion gives it none.
+idt :: proc(x: $T) -> T { return x; }
+wide :: proc(x: u64) -> u64 { return x; }
+main :: proc() {
+	n: u32 = 3; c := n == 3; x: u64 = 9; b: u8 = 0x0f;
+	fmt.println(x & (1 << n) != 0, x & ~(1 << n), x | 1 << n, 1 << n == x);
+	fmt.println(b & ~(1 << n), b + (1 << n), (1 if c else 2) << 2, 1 << n, -(1 << n));
+	arr := [16]int{}; arr[1 << n] = 5; fmt.println(arr[8], arr[1 << n]);
+	fmt.println(idt(1 << n), wide(1 << 63 >> n), wide(1 << (n + 60)));
+	for (i := 0; i < 1 << n; i += 4) { fmt.println(i); }
+	foreach (i in 0..<(1 << 2)) { b += 1; }
+	foreach (i in 0 ..< (1 << n)) { b += 1; }
+	fmt.println(b, 2 << (1 << n), u64(1 << (n + 50)), u8((1 << (n + 5)) - 1), f64(1 << n), 1 << n if c else 7);
+	switch (1 << n) { case 8: fmt.println("eight"); case: }
+	r: rune = 1 << n; fmt.println(int(r));
+	xs := [dynamic]u8{}; xs.append(1 << n); xs.append((1 << n) + 1); fmt.println(xs);
+	y := (1 << n) - 1; fmt.println(y, (1 << n | 1 << (n + 1)) + x);
+	m := make_slice(1 << n); fmt.println(m);
+	x <<= 1 << 1; x += 1 << n; x |= 1 << (n+1); fmt.println(x);
+}
+make_slice :: proc(n: int) -> int { return n * 2; }

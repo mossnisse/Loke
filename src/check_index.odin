@@ -314,7 +314,11 @@ check_user_index :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, position
 	if len(all) == 0 {
 		return false
 	}
-	candidates := select_by_place(k, all, operand_position(position) != .Value)
+	candidates: []Symbol_Id
+	if position == .Projected { candidates = select_leading_elsewhere(k, all) }
+	if len(candidates) == 0 {
+		candidates = select_by_place(k, all, operand_position(position) != .Value)
+	}
 	if len(candidates) == 0 && position == .Sliced_Mutably {
 		candidates = all
 	}
@@ -343,6 +347,25 @@ check_user_index :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, position
 		mark_writable_place(&v.base)
 	}
 	return true
+}
+
+// The value overloads when each returns a pointer or a slice, which reaches a
+// place without being one, or nil.
+@(private = "file")
+select_leading_elsewhere :: proc(k: ^Checker, all: []Symbol_Id) -> []Symbol_Id {
+	values := select_by_place(k, all, false)
+	for id in values {
+		sym := symbol_of(k.c, id)
+		if sym == nil || operator_result_is_place(k, id) {
+			return nil
+		}
+		#partial switch underlying_kind(k.c, sym.result) {
+		case .Pointer, .C_Pointer, .Slice:
+		case:
+			return nil
+		}
+	}
+	return values
 }
 
 // `x[lo:hi]`: built in for a carrier, `operator([:])` for anything else.

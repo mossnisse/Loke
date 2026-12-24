@@ -34,6 +34,6 @@ L0318
 @28:11
 `||` does not apply to `B` and `untyped bool`
 
-L0310
-@29:9
-cannot initialise `D` with `int`
+L0318
+@29:11
+`<<` does not apply to `D` and `int`
