@@ -1,0 +1,15 @@
+L0378
+@8:14
+`type` is compile-time only and cannot be stored in a variable
+L0453
+@9:14
+`[4]type` exists only during compilation and cannot be stored at run time
+L0378
+@10:15
+`type` is compile-time only and cannot be stored in a variable
+L0378
+@11:18
+`type` is compile-time only and cannot be stored in a variable
+L0453
+@12:14
+`meta.Field` exists only during compilation and cannot be stored at run time

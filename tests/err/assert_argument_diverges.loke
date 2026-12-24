@@ -1,0 +1,15 @@
+// design.md "Built-in procedures": what an `assert` prints is evaluated only when its
+// condition fails, so a call there that never returns ends nothing.
+package main;
+
+die :: proc() -> ! { panic("die"); }
+same :: proc(x: int) -> int { return x; }
+holds :: proc(x: int) -> bool { return x > 0; }
+
+falls_off :: proc(ok: bool) -> int { assert(ok, "x", same(die())); }
+returns :: proc(ok: bool) -> ! { assert(ok, "x", same(die())); }
+
+// The condition is always evaluated.
+condition :: proc() -> int { assert(holds(die()), "x"); }
+
+main :: proc() { _ = falls_off(true); _ = condition(); returns(true); }

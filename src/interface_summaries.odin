@@ -133,7 +133,7 @@ selected_code :: proc(c: ^Compiler) -> ^Selected_Code {
 			selected.whens[file.file] = spans
 		}
 	}
-	walk := Target_Walk{c, selected}
+	walk := Target_Walk{c, selected, make(map[Symbol_Id]bool, context.temp_allocator)}
 	for body in c.checked_bodies {
 		for condition in body.whens {
 			if names_target(&walk, condition) {
@@ -147,8 +147,10 @@ selected_code :: proc(c: ^Compiler) -> ^Selected_Code {
 
 @(private = "file")
 Target_Walk :: struct {
-	c:        ^Compiler,
-	selected: ^Selected_Code,
+	c:         ^Compiler,
+	selected:  ^Selected_Code,
+	// The constants whose values were read, and whether one names the target.
+	constants: map[Symbol_Id]bool,
 }
 
 // Whether a checked condition asks which target the build is for: it names a
@@ -175,10 +177,15 @@ names_target :: proc(w: ^Target_Walk, e: Expr) -> bool {
 			return true
 		}
 		if sym.kind == .Const && sym.decl != nil {
-			for value in sym.decl.values {
-				if names_target(w, value) {
-					return true
+			names, known := w.constants[named]
+			if !known {
+				for value in sym.decl.values {
+					names ||= names_target(w, value)
 				}
+				w.constants[named] = names
+			}
+			if names {
+				return true
 			}
 		}
 	}

@@ -78,21 +78,28 @@ type_is_reflection_value :: proc(c: ^Compiler, id: Type_Id) -> bool {
 
 // `type_is_supported` rejects a whole shape when a compile-time-only type sits
 // anywhere inside it, so `proc(f: meta.Field)` has no name of its own to blame.
-// This finds the component to blame, or INVALID_TYPE. Driven off the recorded
-// components rather than an exhaustive kind switch: a kind this misses falls
-// back to the generic gate, which is where it already was.
+// This finds the component to blame, or INVALID_TYPE.
 compile_time_only_component :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
+	return type_component(c, id, type_is_compile_time_only)
+}
+
+// `id` or the first type inside it that `matches`, or INVALID_TYPE. Driven off the
+// recorded components rather than an exhaustive kind switch: a kind this misses falls
+// back to the generic gate.
+type_component :: proc(c: ^Compiler, id: Type_Id, matches: proc(c: ^Compiler, id: Type_Id) -> bool) -> Type_Id {
 	seen: Type_Walk
 	defer delete(seen)
-	return compile_time_only_walk(c, id, &seen)
+	return type_component_walk(c, id, matches, &seen)
 }
 
 @(private = "file")
-compile_time_only_walk :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> Type_Id {
+type_component_walk :: proc(
+	c: ^Compiler, id: Type_Id, matches: proc(c: ^Compiler, id: Type_Id) -> bool, seen: ^Type_Walk,
+) -> Type_Id {
 	if id == INVALID_TYPE {
 		return INVALID_TYPE
 	}
-	if type_is_compile_time_only(c, id) {
+	if matches(c, id) {
 		return id
 	}
 	if own := type_of(c, id); own == nil || !type_walk_enter(seen, id, own) {
@@ -103,7 +110,7 @@ compile_time_only_walk :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> T
 		return INVALID_TYPE
 	}
 	for component in type_components(c, info) {
-		if found := compile_time_only_walk(c, component, seen); found != INVALID_TYPE {
+		if found := type_component_walk(c, component, matches, seen); found != INVALID_TYPE {
 			return found
 		}
 	}
@@ -273,6 +280,10 @@ check_reflection_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident,
 		return
 	}
 
+	if info := underlying_info(k.c, subject); info != nil && type_resolving(k.c, info) {
+		report_own_definition(k, v.span, subject, ident.name)
+		return
+	}
 	type: Type_Id
 	value: Const_Value
 	ok: bool

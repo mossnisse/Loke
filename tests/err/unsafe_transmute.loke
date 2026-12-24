@@ -42,7 +42,7 @@ invalid_constants :: proc() {
 
 shapes :: proc() {
 	only_one := unsafe.transmute(u32);
-	not_a_type := unsafe.transmute(only_one, u32(1));
+	not_a_type := unsafe.transmute(predeclared, u32(1));
 }
 
 // Never predeclared: bit reinterpretation is reached through `core:unsafe` and

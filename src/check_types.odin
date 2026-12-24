@@ -86,6 +86,14 @@ check_finite_size :: proc(k: ^Checker, type: Type_Id, span: Span, path: ^[dynami
 		k.size_incomplete = true
 		return true
 	}
+	// This walk went through it already and found no cycle; going again at each
+	// place that holds it would take time exponential in the nesting.
+	if len(path) == 0 {
+		k.size_open = make(map[Type_Id]bool, context.temp_allocator)
+	} else if k.size_open[type] {
+		k.size_incomplete = true
+		return true
+	}
 	outer_incomplete := k.size_incomplete
 	k.size_incomplete = false
 
@@ -94,26 +102,9 @@ check_finite_size :: proc(k: ^Checker, type: Type_Id, span: Span, path: ^[dynami
 	defer pop(path)
 
 	ok := true
-	#partial switch info.kind {
-	case .Struct:
-		for field in info.fields {
-			symbol := symbol_of(k.c, field)
-			if symbol == nil {
-				continue
-			}
-			if !check_finite_size(k, symbol.type, span, path) {
-				ok = false
-			}
-		}
-	case .Array, .Distinct:
-		if info.element != INVALID_TYPE {
-			ok = check_finite_size(k, info.element, span, path)
-		}
-	case .Union:
-		for variant in info.variants {
-			if !check_finite_size(k, variant, span, path) {
-				ok = false
-			}
+	for part in type_parts(k.c, info) {
+		if part != INVALID_TYPE && !check_finite_size(k, part, span, path) {
+			ok = false
 		}
 	}
 	// Reacquired: the walk may have grown the type store.
@@ -123,6 +114,7 @@ check_finite_size :: proc(k: ^Checker, type: Type_Id, span: Span, path: ^[dynami
 		info.size_state = .Cyclic
 	case k.size_incomplete:
 		info.size_state = .Unchecked
+		k.size_open[type] = true
 	case:
 		info.size_state = .Finite
 	}
@@ -133,11 +125,19 @@ check_finite_size :: proc(k: ^Checker, type: Type_Id, span: Span, path: ^[dynami
 // A record whose fields are still being resolved: its declaration signature is
 // on the stack.
 record_resolving :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
-	if info.kind != .Struct && info.kind != .Union {
-		return false
-	}
+	return (info.kind == .Struct || info.kind == .Union) && type_resolving(c, info)
+}
+
+// A record or an enum whose members are still being resolved.
+type_resolving :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
 	sym := symbol_of(c, info.symbol)
 	return sym != nil && sym.decl != nil && sym.decl.sig_state == .Checking
+}
+
+// design.md "Built-in procedures": a type's own definition cannot ask what the rest of
+// that definition decides. `what` names the question.
+report_own_definition :: proc(k: ^Checker, span: Span, type: Type_Id, what: string) {
+	errorf(k.c, span, "L0364", "`%s` asks about `%s` inside the definition of `%s`", what, type_name(k.c, type), type_name(k.c, type))
 }
 
 @(private = "file")
@@ -194,6 +194,16 @@ resolve_type_expression :: proc(k: ^Checker, e: Expr) -> (type: Type_Id, checked
 	}
 	base := expr_base(e)
 	return base.value_category == .Type ? base.denoted_type : INVALID_TYPE, true
+}
+
+// The type argument of a predeclared application such as `Box(T)`, as one of a
+// declared generic type is read (`bind_record_argument`).
+resolve_type_argument :: proc(k: ^Checker, e: Expr) -> Type_Id {
+	type, checked := resolve_type_expression(k, e)
+	if type == INVALID_TYPE && checked {
+		errorf(k.c, expr_span(e), "L0432", "a generic `type` parameter needs a type argument")
+	}
+	return type
 }
 
 resolve_type_syntax :: proc(k: ^Checker, syntax: Expr) -> Type_Id {
@@ -513,13 +523,13 @@ resolve_composite_type :: proc(k: ^Checker, syntax: Expr, shell := false, hops :
 // names it.
 constant_count :: proc(k: ^Checker, written: Expr, what, code: string) -> (u64, bool) {
 	folded: Const_Value
-	numeric := true
+	type: Type_Id
 	if poly, is_poly := written.(^Type_Poly); is_poly {
 		bound := symbol_of(k.c, lookup_symbol(k.scope, name_identifier(k.c, poly.name)))
 		if bound == nil || bound.kind != .Const {
 			return 0, false
 		}
-		folded = bound.const_value
+		folded, type = bound.const_value, bound.type
 	} else {
 		if check_single_expr(k, written, TYPE_INT) == INVALID_TYPE {
 			return 0, false
@@ -529,11 +539,11 @@ constant_count :: proc(k: ^Checker, written: Expr, what, code: string) -> (u64, 
 		if !evaluated {
 			return 0, false
 		}
-		// An enum is closed, so its constant's backing integer is no count, as it
-		// is no index.
-		numeric = !type_is_enum(k.c, expr_base(written).type)
+		type = expr_base(written).type
 	}
-	if folded.kind != .Integer || !numeric {
+	// An enum is closed, so its constant's backing integer is no count, as it is no
+	// index.
+	if folded.kind != .Integer || type_is_enum(k.c, type) {
 		errorf(k.c, expr_span(written), code, "%s must be a constant integer", what)
 		return 0, false
 	}
@@ -769,19 +779,13 @@ gate_type :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
 	if type == INVALID_TYPE {
 		return false
 	}
-	// design.md "Interfaces as reusable constraints".
-	if type_is_interface(k.c, type) {
-		errorf(
-			k.c,
-			span,
-			"L0441",
-			"`%s` is an interface, which is compile-time metadata; write `dyn %s` for a runtime value",
-			type_name(k.c, type),
-			type_name(k.c, type),
-		)
-		return false
-	}
 	if !type_is_supported(k.c, type) {
+		// design.md "Interfaces as reusable constraints".
+		if interface := type_component(k.c, type, type_is_interface); interface != INVALID_TYPE {
+			name := type_name(k.c, interface)
+			errorf(k.c, span, "L0441", "`%s` is an interface, which is compile-time metadata; write `dyn %s` for a runtime value", name, name)
+			return false
+		}
 		// A component that never resolved was already reported.
 		if type_mentions_invalid(k.c, type) {
 			return false

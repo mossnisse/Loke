@@ -198,6 +198,8 @@ check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use
 		check_escape(state, event)
 	case .Retain:
 		check_retention(state, event)
+	case .Rearrange:
+		check_rearranged(state, event)
 	case .Reset:
 		check_region_reset(state, event, live, uses)
 	case .Region_Escape:
@@ -994,6 +996,63 @@ check_retention :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	report_retention(state, event, event.retain, event.root, destination)
 }
 
+// design.md "Retaining a borrow": a call that stores through what its
+// argument holds may leave any borrow it moves in any storage reached there that can
+// hold it (`rearrange_carriers`), so the borrow must outlive that storage.
+@(private = "file")
+check_rearranged :: proc(state: ^Prov_Solve, event: Prov_Event) {
+	if !event.rearranged.through_held {
+		return
+	}
+	graph := state.graph
+	c := state.k.c
+	destinations, loss := held_destinations(state, event)
+	every := [1]Moved_Carrier{{INVALID_TYPE, INVALID_TYPE}}
+	moves := event.rearranged.any ? every[:] : event.rearranged.types
+	sources := make([dynamic]int, context.temp_allocator)
+	for index in destinations {
+		loan := graph.loans[index]
+		destination := graph.roots[int(loan.root)]
+		into := retain_kind_for_root(destination.kind)
+		if into == .None {
+			continue
+		}
+		clear(&sources)
+		for moved in moves {
+			if !loan_may_hold(c, loan, destination, moved.into) {
+				continue
+			}
+			for slot in state.rearranged {
+				if carrier_may_land_in(c, moved.from, slot_carrier_type(graph, slot)) {
+					append_unique(&sources, slot)
+				}
+			}
+		}
+		stored := event
+		stored.sources = sources[:]
+		if report_retention(state, stored, into, loan.root, destination, loss) {
+			add_notef(c, event.span, "this call may move a borrow from one place its argument leads to into another")
+			return
+		}
+	}
+}
+
+// Whether the storage `loan` names may hold a carrier of `type`: one its declared
+// type shows, or any where that does not say what the loan names.
+@(private = "file")
+loan_may_hold :: proc(c: ^Compiler, loan: Prov_Loan, root: Prov_Root, type: Type_Id) -> bool {
+	sym := symbol_of(c, root.symbol)
+	if sym == nil || loan.content || type == INVALID_TYPE {
+		return true
+	}
+	holder := sym.type
+	if info := underlying_info(c, holder); root.kind == .Param && info != nil && type_is_carrier(c, holder) {
+		holder = info.element
+	}
+	types, any := carried_types(c, holder, context.temp_allocator)
+	return any || slice.contains(types, type)
+}
+
 // Reports the first loan of the stored value that does not reach the
 // destination; returns whether it did. `destination_loss` is the precision of
 // the carrier that names the destination.
@@ -1020,8 +1079,10 @@ report_retention :: proc(
 		// Storing into the same storage is not retention. A parameter has two
 		// roots (entry loan and places), so compare the symbol too. A new
 		// borrow of a parameter's own storage is, since the caller's root would
-		// then borrow itself.
-		same := loan.root == target || (root.symbol != INVALID_SYMBOL && root.symbol == destination.symbol)
+		// then borrow itself; so is one of a by-value parameter's frame storage
+		// stored in what a carrier inside that parameter leads to.
+		names_same := root.symbol != INVALID_SYMBOL && root.symbol == destination.symbol
+		same := loan.root == target || names_same && root.kind == .Param
 		if same && (root.kind != .Param || loan.content) {
 			continue
 		}
@@ -1052,8 +1113,9 @@ report_retention :: proc(
 			}
 			errorf(
 				state.k.c, event.span, "L0647",
-				"this %s %s %s, which does not outlive %s%s: %s",
-				loan.what, borrows, root_phrase(root), retain_destination(event, destination), stored, retain_kind_text(into),
+				"this %s %s %s, which does not outlive %s%s%s: %s",
+				loan.what, borrows, root_phrase(root), names_same ? "what is reached through " : "",
+				retain_destination(event, destination), stored, retain_kind_text(into),
 			)
 		}
 		state.diagnostic_precision |= destination_loss

@@ -141,7 +141,7 @@ lifecycle_of :: proc(c: ^Compiler, type: Type_Id) -> ^Lifecycle {
 	// hooks are being resolved, what this type holds can still gain or lose one, so
 	// the answer is what is known so far, and is not kept.
 	open := c.impls_declaring > 0
-	if !lifecycle_fields_resolved(c, under, &visiting, &open) {
+	if resolving_owned_part(c, under, &visiting, &open) != INVALID_TYPE {
 		entry.clone_disabled = true
 		entry.managed = true
 		return entry
@@ -173,18 +173,20 @@ lifecycle_of :: proc(c: ^Compiler, type: Type_Id) -> ^Lifecycle {
 	return entry
 }
 
-@(private = "file")
-lifecycle_fields_resolved :: proc(c: ^Compiler, type: Type_Id, visiting: ^map[Type_Id]bool, open: ^bool) -> bool {
+// The record `type` is or owns whose fields are still being resolved, so that what a
+// copy or a drop of `type` does is not known yet, or INVALID_TYPE. `open` is set where
+// one's hooks are.
+resolving_owned_part :: proc(c: ^Compiler, type: Type_Id, visiting: ^map[Type_Id]bool, open: ^bool) -> Type_Id {
 	under := type_underlying(c, type)
 	info := type_of(c, under)
-	if info == nil || visiting[under] { return true }
-	if record_resolving(c, info) { return false }
+	if info == nil || visiting[under] { return INVALID_TYPE }
+	if record_resolving(c, info) { return under }
 	open^ ||= info.hooks_resolving
 	visiting[under] = true
 	for part in type_owned_parts(c, info) {
-		if !lifecycle_fields_resolved(c, part, visiting, open) { return false }
+		if found := resolving_owned_part(c, part, visiting, open); found != INVALID_TYPE { return found }
 	}
-	return true
+	return INVALID_TYPE
 }
 
 // Inherent, hand-written members only: extensions never contribute a hook.

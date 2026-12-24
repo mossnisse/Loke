@@ -1124,13 +1124,18 @@ walk_flow_return :: proc(graph: ^Flow_Graph, s: ^Stmt_Return) {
 	graph.current = NO_BLOCK
 }
 
-// Returning an owned local moves it into the result (design.md "Parameter
+// The local a `return` hands over: returning an owned one moves it (design.md "Parameter
 // semantics and ABI lowering"). Only a managed local transfers; a scalar is
 // copied, so a deferred read still sees it (design.md "defer statement").
+@(private)
+returned_local :: proc(graph: ^Flow_Graph, value: ^Return_Value) -> (^Expr_Ident, bool) {
+	ident, is_ident := value.expr.(^Expr_Ident)
+	return ident, is_ident && !value.is_inout && !value.clone_on_return && type_is_managed(graph.k.c, copied_type(ident, prov_type(graph, ident)))
+}
+
 @(private = "file")
 walk_returned_value :: proc(graph: ^Flow_Graph, value: ^Return_Value) {
-	if ident, is_ident := value.expr.(^Expr_Ident); is_ident && !value.clone_on_return &&
-	   type_is_managed(graph.k.c, copied_type(ident, prov_type(graph, ident))) {
+	if ident, transfers := returned_local(graph, value); transfers {
 		if slot, tracked := graph.by_symbol[ident.symbol]; tracked {
 			flow_emit(graph, Flow_Event{kind = .Kill, slot = slot, span = ident.span, name = ident.name})
 			return

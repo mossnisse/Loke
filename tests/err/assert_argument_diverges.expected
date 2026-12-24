@@ -1,0 +1,6 @@
+L0365
+@9:14
+this procedure can end without returning a value
+L0710
+@10:12
+this procedure is declared `-> !` but can reach its end

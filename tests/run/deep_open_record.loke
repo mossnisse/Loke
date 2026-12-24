@@ -1,0 +1,51 @@
+// A record still waiting for its fields is reached along 2^40 paths here, and each type
+// on them is walked once (`check_finite_size`).
+package main;
+
+import "core:fmt";
+
+Held :: struct($T: type) { v: T }
+S :: struct { a: Option(^Held(D40)), x: int }
+D0 :: struct { a: S, b: [0]S }
+D1 :: struct { a: D0, b: [0]D0 }
+D2 :: struct { a: D1, b: [0]D1 }
+D3 :: struct { a: D2, b: [0]D2 }
+D4 :: struct { a: D3, b: [0]D3 }
+D5 :: struct { a: D4, b: [0]D4 }
+D6 :: struct { a: D5, b: [0]D5 }
+D7 :: struct { a: D6, b: [0]D6 }
+D8 :: struct { a: D7, b: [0]D7 }
+D9 :: struct { a: D8, b: [0]D8 }
+D10 :: struct { a: D9, b: [0]D9 }
+D11 :: struct { a: D10, b: [0]D10 }
+D12 :: struct { a: D11, b: [0]D11 }
+D13 :: struct { a: D12, b: [0]D12 }
+D14 :: struct { a: D13, b: [0]D13 }
+D15 :: struct { a: D14, b: [0]D14 }
+D16 :: struct { a: D15, b: [0]D15 }
+D17 :: struct { a: D16, b: [0]D16 }
+D18 :: struct { a: D17, b: [0]D17 }
+D19 :: struct { a: D18, b: [0]D18 }
+D20 :: struct { a: D19, b: [0]D19 }
+D21 :: struct { a: D20, b: [0]D20 }
+D22 :: struct { a: D21, b: [0]D21 }
+D23 :: struct { a: D22, b: [0]D22 }
+D24 :: struct { a: D23, b: [0]D23 }
+D25 :: struct { a: D24, b: [0]D24 }
+D26 :: struct { a: D25, b: [0]D25 }
+D27 :: struct { a: D26, b: [0]D26 }
+D28 :: struct { a: D27, b: [0]D27 }
+D29 :: struct { a: D28, b: [0]D28 }
+D30 :: struct { a: D29, b: [0]D29 }
+D31 :: struct { a: D30, b: [0]D30 }
+D32 :: struct { a: D31, b: [0]D31 }
+D33 :: struct { a: D32, b: [0]D32 }
+D34 :: struct { a: D33, b: [0]D33 }
+D35 :: struct { a: D34, b: [0]D34 }
+D36 :: struct { a: D35, b: [0]D35 }
+D37 :: struct { a: D36, b: [0]D36 }
+D38 :: struct { a: D37, b: [0]D37 }
+D39 :: struct { a: D38, b: [0]D38 }
+D40 :: struct { a: D39, b: [0]D39 }
+
+main :: proc() { fmt.println(size_of(D40) == size_of(S)); }

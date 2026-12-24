@@ -67,3 +67,19 @@ f :: proc() -> [dynamic]int {
 	return v();
 }
 ```
+
+### Nested union argument expansions take exponential time to compile
+
+An argument written before a `..u` is checked once per variant (design.md "Union
+argument expansion"), so an expansion nested there is checked and emitted once per
+combination: n levels over a union of v variants are vⁿ calls. The borrow report then
+takes time quadratic in the size of that body. Ten levels over two variants take
+0.6 seconds, and each further level more than twice as long:
+
+```loke
+U :: union { a: int, b: int }
+add :: proc(n: int, a: int = 0, b: int = 0) -> int { return n + a - b; }
+total :: proc(u: U) -> int { return add(add(add(0, ..u), ..u), ..u); }
+```
+
+Binding each inner call to a local first makes it linear.

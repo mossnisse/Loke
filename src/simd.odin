@@ -18,7 +18,7 @@ resolve_simd_application :: proc(k: ^Checker, v: ^Expr_Call) -> Type_Id {
 		errorf(k.c, v.span, "L0681", "`Simd` takes an element type and a lane count, as in `Simd(f32, 4)`")
 		return INVALID_TYPE
 	}
-	element := resolve_type_reporting(k, v.args[0].value)
+	element := resolve_type_argument(k, v.args[0].value)
 	if element == INVALID_TYPE {
 		return INVALID_TYPE
 	}

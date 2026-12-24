@@ -1,0 +1,56 @@
+// design.md "Retaining a borrow": what a call stores through a carrier its argument
+// holds must outlive the storage that carrier leads to.
+package main;
+
+Holder :: struct { view: []int }
+Pack :: struct { dest: ^mut Holder, src: []int }
+Deep :: struct { inner: ^mut Pack }
+Owner :: struct { dest: ^mut Holder, items: [dynamic]int, fixed: [4]int }
+
+g: Holder;
+t: thread_local Holder;
+
+by_pointer :: proc(p: ^mut Pack) { p^.dest^.view = p^.src; }
+by_value :: proc(p: Pack) { p.dest^.view = p.src; }
+by_inout :: proc(p: inout Pack) { p.dest^.view = p.src; }
+forwarded :: proc(p: ^mut Pack) { by_pointer(p); }
+repacked :: proc(p: ^mut Pack) { q := Pack{p^.dest, p^.src}; by_pointer(&mut q); }
+below :: proc(d: ^mut Deep) { by_pointer(d^.inner); }
+
+globals :: proc() {
+	nums := [dynamic]int{1};
+	by_value(Pack{&mut g, nums[:]});
+	a := Pack{&mut g, nums[:]};
+	by_pointer(&mut a);
+	b := Pack{&mut g, nums[:]};
+	by_value(b);
+	c := Pack{&mut g, nums[:]};
+	by_inout(inout c);
+	d := Pack{&mut t, nums[:]};
+	by_pointer(&mut d);
+}
+
+indirect :: proc() {
+	nums := [dynamic]int{1};
+	a := Pack{&mut g, nums[:]};
+	forwarded(&mut a);
+	b := Pack{&mut g, nums[:]};
+	repacked(&mut b);
+	c := Pack{&mut g, nums[:]};
+	d := Deep{&mut c};
+	below(&mut d);
+	e := Pack{&mut g, nums[:]};
+	call := by_pointer;
+	call(&mut e);
+}
+
+parameters :: proc(h: ^mut Holder, xs: []int) {
+	pack := Pack{h, xs};
+	by_pointer(&mut pack);
+}
+
+// A by-value parameter's own storage ends with the call.
+owned :: proc(o: move Owner) { o.dest^.view = o.items[:]; }
+fixed :: proc(o: ^mut Holder, p: move Owner) { p.dest^.view = p.fixed[:]; }
+
+main :: proc() { globals(); indirect(); }

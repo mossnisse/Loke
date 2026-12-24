@@ -1514,6 +1514,8 @@ prov_return_value :: proc(graph: ^Flow_Graph, value: ^Return_Value) -> []int {
 	sources: []int
 	if value.is_inout {
 		sources = prov_borrow_place(graph, value.expr, true, expr_span(value.expr), "`inout` result")
+	} else if ident, transfers := returned_local(graph, value); transfers {
+		sources = prov_consume(graph, ident, ident.span, RETURNED_VERB)
 	} else {
 		sources = walk_flow_expr(graph, value.expr)
 	}

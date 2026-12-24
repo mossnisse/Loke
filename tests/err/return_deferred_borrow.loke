@@ -1,0 +1,24 @@
+// design.md "Returned constructions": a plain `return local;` follows the checks of an
+// explicit `move`, so a `defer` that runs after it cannot use a borrow of the local.
+package main;
+
+import "core:fmt";
+
+plain :: proc() -> [dynamic]int {
+	a := [dynamic]int{1};
+	p := &a;
+	defer fmt.println(p^.len());
+	return a;
+}
+
+view :: proc(a: move [dynamic]int) -> [dynamic]int {
+	v := a[:];
+	defer fmt.println(v.len());
+	return a;
+}
+
+// A scalar is copied, and so is a clone.
+scalar :: proc() -> int { a := 1; p := &a; defer fmt.println(p^); return a; }
+cloned :: proc() -> [dynamic]int { a := [dynamic]int{1}; p := &a; defer fmt.println(p^.len()); return a.clone(); }
+
+main :: proc() { _ = plain(); _ = view([dynamic]int{1}); _ = scalar(); _ = cloned(); }

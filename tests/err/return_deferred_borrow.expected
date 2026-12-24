@@ -1,0 +1,6 @@
+L0512
+@11:9
+`a` cannot be moved into the returned value here: a read-only pointer of it is still in use
+L0512
+@17:9
+`a` cannot be moved into the returned value here: a read-only slice of it is still in use

@@ -576,7 +576,7 @@ check_layout_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kin
 	}
 
 	operand := operand_type(k, v.args[0].value, ident.name, true)
-	if operand == INVALID_TYPE || !gate_type(k, operand, expr_span(v.args[0].value)) {
+	if operand == INVALID_TYPE || !gate_runtime_type(k, operand, expr_span(v.args[0].value)) {
 		return
 	}
 
@@ -591,6 +591,10 @@ check_layout_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kin
 		name := name_operand(&v.args[1])
 		if name == nil {
 			errorf(k.c, expr_span(v.args[1].value), "L0386", "`offset_of` needs a field name")
+			return
+		}
+		if info := underlying_info(k.c, operand); info != nil && record_resolving(k.c, info) {
+			report_own_definition(k, v.span, operand, ident.name)
 			return
 		}
 		field := field_named(k.c, operand, intern_identifier(k.c, name.name))
@@ -627,13 +631,32 @@ check_type_predicate_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Id
 	}
 	// A kind needs no runtime storage, so a reflection descriptor or an
 	// interface is simply not a union. Copying asks about runtime values.
-	if builtin == .Is_Copyable && !gate_type(k, operand, expr_span(v.args[0].value)) {
-		return
+	if builtin == .Is_Copyable {
+		if !gate_runtime_type(k, operand, expr_span(v.args[0].value)) {
+			return
+		}
+		visiting := make(map[Type_Id]bool, context.temp_allocator)
+		hooks_open: bool
+		if own := resolving_owned_part(k.c, operand, &visiting, &hooks_open); own != INVALID_TYPE {
+			report_own_definition(k, v.span, own, ident.name)
+			return
+		}
 	}
 	v.type = TYPE_BOOL
 	// design.md "Distinct types": a distinct type over a union is not one here.
 	holds := builtin == .Is_Union ? type_kind(k.c, operand) == .Union : !type_clone_disabled(k.c, operand)
 	v.const_value = bool_const(holds)
+}
+
+// A built-in that measures a runtime value of the type: `type` itself, which a
+// parameter may be written with, has none.
+@(private = "file")
+gate_runtime_type :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
+	if offender := compile_time_only_component(k.c, type); offender != INVALID_TYPE {
+		report_compile_time_only(k, offender, span)
+		return false
+	}
+	return gate_type(k, type, span)
 }
 
 // The type an operand denotes, checked once and never evaluated. Only
@@ -717,13 +740,11 @@ check_free_operand :: proc(k: ^Checker, e: Expr, pointer: Type_Id) -> bool {
 }
 
 // The written destination type of `unsafe.transmute` or `math.wrap`: a variable
-// here is a mistake, not `type_of(x)`. An error from the reading itself is the
-// report; otherwise this wasn't type syntax at all.
+// here is a mistake, not `type_of(x)`.
 @(private = "file")
 check_destination_type :: proc(k: ^Checker, e: Expr, code, builtin: string) -> Type_Id {
-	before := k.c.error_count
-	target := resolve_type_syntax(k, e)
-	if target == INVALID_TYPE && k.c.error_count == before {
+	target, checked := resolve_type_expression(k, e)
+	if target == INVALID_TYPE && checked {
 		errorf(k.c, expr_span(e), code, "`%s` names the destination type first", builtin)
 	}
 	return target
@@ -1067,6 +1088,8 @@ check_location :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kind: Bui
 		errorf(k.c, v.span, "L0573", "`source_location` takes at most one name, found %d", len(v.args))
 		return
 	case:
+		// A capture literal's body read a captured name as its place.
+		name_operand(&v.args[0])
 		ok: bool
 		span, procedure, ok = entity_declaration(k, v.args[0].value)
 		if !ok {

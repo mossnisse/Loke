@@ -1,0 +1,24 @@
+L0364
+@6:11
+`fields_of` asks about `S` inside the definition of `S`
+L0422
+@8:17
+this union variant payload is not a type
+L0364
+@9:13
+`variants_of` asks about `U` inside the definition of `U`
+L0364
+@12:11
+`enum_values_of` asks about `E` inside the definition of `E`
+L0364
+@15:18
+`is_copyable` asks about `C` inside the definition of `C`
+L0364
+@19:16
+`is_copyable` asks about `Nested` inside the definition of `Nested`
+L0364
+@21:32
+`is_copyable` asks about `Self` inside the definition of `Self`
+L0364
+@25:11
+`offset_of` asks about `Offset` inside the definition of `Offset`

@@ -1,0 +1,31 @@
+// design.md "Built-in procedures": a type's own definition cannot ask what the rest of
+// that definition decides.
+package main;
+
+S :: struct { a: [FIELDS]int, b: ^S }
+FIELDS :: fields_of(S).len();
+
+U :: union { a: [VARIANTS]int, b, c: int }
+VARIANTS :: variants_of(U).len();
+
+E :: enum { A = 1, B = VALUES }
+VALUES :: enum_values_of(E).len();
+
+C :: struct { a: [COPYABLE]int, b: int }
+COPYABLE :: 3 if is_copyable(C) else 4;
+
+// Whether an array of it is copyable is the same question.
+Nested :: struct { a: [NESTED]int }
+NESTED :: 3 if is_copyable([2]Nested) else 4;
+
+Held :: struct($T: type) where is_copyable(T) { p: ^T }
+Self :: struct { a: Option(^Held(Self)), b: int }
+
+Offset :: struct { a: [OFFSET]int, b: int }
+OFFSET :: offset_of(Offset, b);
+
+// A pointer is copyable whatever it leads to.
+Linked :: struct { a: [LINKED]int, next: ^Linked }
+LINKED :: 3 if is_copyable(^Linked) else 4;
+
+main :: proc() { static_assert(fields_of(Linked).len() == 2); }

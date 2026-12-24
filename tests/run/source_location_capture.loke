@@ -1,0 +1,18 @@
+// design.md "`source_location() or source_location(<entity>)`": a capture is declared by
+// its entry in the clause.
+package main;
+
+import "core:fmt";
+
+main :: proc() {
+	n := 1;
+	show := proc() capture(
+		n,
+		m = n + 1,
+	) {
+		own := n + m;
+		fmt.println(source_location(n).line, source_location(m).line, source_location(own).line);
+	};
+	show();
+	fmt.println(source_location(n).line);
+}

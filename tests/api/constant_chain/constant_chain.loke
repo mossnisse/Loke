@@ -1,0 +1,46 @@
+// Each constant is read once to see whether `f` asks for the target, not once per path.
+package constant_chain;
+
+C0 :: 1;
+C1 :: C0 + C0 - 1;
+C2 :: C1 + C1 - 1;
+C3 :: C2 + C2 - 1;
+C4 :: C3 + C3 - 1;
+C5 :: C4 + C4 - 1;
+C6 :: C5 + C5 - 1;
+C7 :: C6 + C6 - 1;
+C8 :: C7 + C7 - 1;
+C9 :: C8 + C8 - 1;
+C10 :: C9 + C9 - 1;
+C11 :: C10 + C10 - 1;
+C12 :: C11 + C11 - 1;
+C13 :: C12 + C12 - 1;
+C14 :: C13 + C13 - 1;
+C15 :: C14 + C14 - 1;
+C16 :: C15 + C15 - 1;
+C17 :: C16 + C16 - 1;
+C18 :: C17 + C17 - 1;
+C19 :: C18 + C18 - 1;
+C20 :: C19 + C19 - 1;
+C21 :: C20 + C20 - 1;
+C22 :: C21 + C21 - 1;
+C23 :: C22 + C22 - 1;
+C24 :: C23 + C23 - 1;
+C25 :: C24 + C24 - 1;
+C26 :: C25 + C25 - 1;
+C27 :: C26 + C26 - 1;
+C28 :: C27 + C27 - 1;
+C29 :: C28 + C28 - 1;
+C30 :: C29 + C29 - 1;
+C31 :: C30 + C30 - 1;
+C32 :: C31 + C31 - 1;
+C33 :: C32 + C32 - 1;
+C34 :: C33 + C33 - 1;
+C35 :: C34 + C34 - 1;
+C36 :: C35 + C35 - 1;
+C37 :: C36 + C36 - 1;
+C38 :: C37 + C37 - 1;
+C39 :: C38 + C38 - 1;
+C40 :: C39 + C39 - 1;
+
+@(public) f :: proc() -> int { when (C40 == 1) { return 1; } else { return 2; } }

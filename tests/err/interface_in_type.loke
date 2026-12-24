@@ -1,0 +1,11 @@
+// design.md "Interfaces as reusable constraints": an interface is no runtime type,
+// however deep it is written.
+package main;
+
+Addable :: interface($T: type) { (a: T) a + a -> T; }
+
+S :: struct { a: []Addable }
+parameter :: proc(a: Addable) {}
+callback: proc(a: [2]^Addable) = nil;
+
+main :: proc() { x: Option(Box(Addable)) = .none; }

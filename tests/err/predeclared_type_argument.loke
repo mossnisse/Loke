@@ -1,0 +1,15 @@
+// design.md "Generic types": the type argument of a predeclared type is read as one of
+// a declared generic type is.
+package main;
+
+f :: proc() {}
+G :: struct($T: type) { v: T }
+
+main :: proc() {
+	a: Box(3);
+	b: Box(nope);
+	c: Box(G);
+	d: Range(f);
+	e: Simd(3, 4);
+	h: G(3);
+}

@@ -514,15 +514,13 @@ call_carrier_moves :: proc(
 		}
 		append(consulted, target)
 		if sym.is_foreign {
-			for &move in out { move.any = true }
+			for &move in out { move.any, move.through_held = true, true }
 			continue
 		}
 		shift := count - len(sym.param_symbols)
 		for row, position in c.carrier_moves[target] {
 			if at := position + shift; at >= 0 && at < count {
-				out[at].any ||= row.any
-				out[at].copied ||= row.copied
-				set_join(&out[at].types, row.types, allocator)
+				join_carrier_move(&out[at], row, allocator)
 			}
 		}
 	}

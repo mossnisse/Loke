@@ -1,0 +1,9 @@
+// design.md "Fixed arrays": an enum constant is no length, also where a `$N` holds it.
+package main;
+
+Color :: enum { A, B, C }
+Bound :: struct($N: Color) { a: [$N]int }
+Named :: struct($N: Color) { a: [N]int }
+Counted :: struct($N: int) { a: [$N]int }
+
+main :: proc() { a: Bound(.B); b: Named(.B); c: Counted(2); }

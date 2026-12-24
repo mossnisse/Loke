@@ -8776,6 +8776,24 @@ held: Holder = {};
 fmt.println(held.view[0]); // ERROR: `numbers` has ended
 ```
 
+A call may also store a borrow its argument holds through another carrier the same
+argument holds. That is a retention at the call, whatever level the parameter is
+written with: each borrow the call may move must outlive each storage it may move
+it into.
+
+```loke
+Pack :: struct { dest: ^mut Holder, src: []int }
+forward :: proc(p: ^mut Pack) { p^.dest^.view = p^.src; }
+
+held: Holder = {};              // at file scope
+
+fill :: proc() {
+	numbers := [3]int{1, 2, 3};
+	pack := Pack{&mut held, numbers[:]};
+	forward(&mut pack);         // ERROR: `numbers` does not outlive `held`
+}
+```
+
 A [`dyn` view](#borrowed-dynamic-interface-values) the call receives is such a
 destination when one of its slots, or the signature of a [callable
 view](#borrowed-callable-views), marks a parameter `stored` or `static`: the
@@ -9633,6 +9651,20 @@ The predeclared operations used by this document are:
 `size_of`, `align_of`, and `offset_of` all result in `int`. Element counts and
 capacities are receiver members, not built-ins: see [Standard customization
 procedures](#standard-customization-procedures).
+
+A type that exists only during compilation, such as `type` itself or a reflection
+descriptor, has no size, alignment, or copy, so `size_of`, `align_of`, and
+`is_copyable` reject it.
+
+A type's own definition cannot ask what the rest of that definition decides. Its size,
+alignment, and field offsets, its members through `fields_of`, `enum_values_of`, or
+`variants_of`, and whether it, or a type that owns one, `is_copyable` are errors there,
+also in the bound of a generic type the definition names:
+
+```loke
+S :: struct { items: [COUNT]int, next: ^S }
+COUNT :: fields_of(S).len();    // ERROR: inside the definition of `S`
+```
 
 The `message` of `assert` and `panic` must be a compile-time string constant,
 such as a literal or a named string constant; a runtime `string` value is

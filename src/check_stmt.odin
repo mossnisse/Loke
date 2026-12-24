@@ -386,8 +386,8 @@ call_diverges :: proc(c: ^Compiler, e: Expr) -> bool {
 
 // design.md "Diverging procedures": whether evaluating `e` certainly reaches a
 // call that never returns. Only what is always evaluated counts: the left of
-// `&&` and `||`, the value of `or_else`, and a conditional's condition, but none
-// of what they may skip, and nothing of a folded constant.
+// `&&` and `||`, the value of `or_else`, and the condition of a conditional or an
+// `assert`, but none of what they may skip, and nothing of a folded constant.
 expr_diverges :: proc(c: ^Compiler, e: Expr) -> bool {
 	base := expr_base(e)
 	if base == nil || base_is_const(base) {
@@ -400,6 +400,12 @@ expr_diverges :: proc(c: ^Compiler, e: Expr) -> bool {
 	case ^Expr_Binary:
 		if v.op == .And_And || v.op == .Or_Or {
 			return expr_diverges(c, v.lhs)
+		}
+	case ^Expr_Call:
+		// design.md "Built-in procedures": what an `assert` prints is evaluated only
+		// when it fails.
+		if is_builtin_call(c, e, .Assert) {
+			return len(v.args) > 0 && expr_diverges(c, v.args[0].value)
 		}
 	case ^Expr_Or_Else:
 		return expr_diverges(c, v.value)

@@ -1,0 +1,18 @@
+L0432
+@9:9
+a generic `type` parameter needs a type argument
+L0315
+@10:9
+unknown name `nope`
+L0431
+@11:9
+`G` is generic and needs its arguments; an uninstantiated generic is not a value
+L0432
+@12:11
+a generic `type` parameter needs a type argument
+L0432
+@13:10
+a generic `type` parameter needs a type argument
+L0432
+@14:7
+a generic `type` parameter needs a type argument

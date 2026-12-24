@@ -11,6 +11,35 @@ checklist.
 
 ### Breaking changes
 
+- A call that stores a borrow its argument holds through another carrier the argument holds retains it
+  ([Retaining a borrow](docs/design.md#retaining-a-borrow)). With
+  `f :: proc(p: ^mut Pack) { p^.dest^.view = p^.src; }`, `pack := Pack{&mut global, local[:]};
+  f(&mut pack);` left `global` with a slice of freed memory. It is `L0647`, or `L0646` where the
+  borrow is a parameter's. Upgrade by packing a borrow that lasts as long as the destination, or by
+  writing the parameter `@(escape=stored)`.
+- A by-value or `move` parameter's own storage may not be borrowed into what a carrier in the same
+  parameter leads to ([Retaining a borrow](docs/design.md#retaining-a-borrow)).
+  `p.dest^.view = p.items[:]` with `p: move Owner` left the destination with a slice of freed memory,
+  and is `L0647`. Upgrade by storing a copy, or a borrow of something that lasts longer.
+- A call that never returns, written among what an `assert` prints, does not end a procedure
+  ([Built-in procedures](docs/design.md#built-in-procedures)). `assert(ok, "x", g(die()));` was taken
+  to diverge, so a procedure could end without a result, or return although declared `-> !`. It is
+  `L0365` or `L0710`. Upgrade by writing the missing `return` or `panic`.
+- A type's own definition cannot ask for its members or whether it is copyable
+  ([Built-in procedures](docs/design.md#built-in-procedures)). An array length from `fields_of(S).len()`
+  in `S` was 0, and `is_copyable(S)` there false, whatever the finished type answers. Each is `L0364`,
+  as `size_of(S)` is, and so is a bound that asks, as `where is_copyable(T)` on the `Held(S)` of a
+  field of `S`. Upgrade by writing the length out, or by dropping the bound.
+- A `defer` that uses a borrow of a local a plain `return` hands over is an error
+  ([Returned constructions](docs/design.md#returned-constructions)). `p := &a; defer log(p^.len());
+  return a;` read the local after it was moved, and is `L0512`, as `return move(a)` is. Upgrade by
+  returning `a.clone()`, or by logging before the `return`.
+- An enum constant that a `$N` parameter holds is no array length and no `Simd` lane count
+  ([Fixed arrays](docs/design.md#fixed-arrays)): `[$N]int` with `$N: Color` was accepted where `[N]int`
+  was not. It is `L0384` or `L0683`. Upgrade by writing `[int(N)]int`.
+- `size_of`, `align_of`, and `is_copyable` reject `type` and a type that holds one
+  ([Built-in procedures](docs/design.md#built-in-procedures)), which exist only during compilation.
+  Each answered a number, and is `L0378` or `L0453`. Upgrade by removing the question.
 - What a pending `defer` reads must be live, and not outlived, wherever a panic may start
   ([`defer` statement](docs/design.md#defer-statement)). Missed were a panic in a deferred statement
   written without a block, as `defer x = make();` over an older `defer` that reads `x`; in a loop's
@@ -643,6 +672,17 @@ checklist.
 
 ### Fixed
 
+- `Box`, `Range`, `Simd`, `math.wrap`, and `unsafe.transmute` take any constant `type` expression, as
+  `Option` and `size_of` do ([`type` and `typeid`](docs/design.md#type-and-typeid)):
+  `Box(u8 if SMALL else u32)` and `math.wrap(fields_of(S)[0].type, n)` were errors. `Box(3)` is
+  `L0432` instead of a compiler defect.
+- `source_location(n)` takes a captured name in a capture literal's body, and locates its entry in
+  the clause; it was `L0573`.
+- An interface written inside another type, as `[]Addable`, is reported by name with the `dyn` form to
+  write; it was reported as a compiler defect.
+- A type that reaches a record through many paths while that record's fields are being resolved, and a
+  chain of constants each reading the one before twice, no longer take time exponential in their
+  depth. 24 levels of the first took 3 seconds, and 26 constants 10 seconds with `-api`.
 - A typed constant that overflows a narrower float is an infinity, as it is at run time
   ([Number literals](docs/design.md#number-literals)): `f32(f64(1e300))` was `L0373`. An unfixed one,
   as `f32(1e39)`, is still an error.

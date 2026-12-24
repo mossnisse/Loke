@@ -1773,6 +1773,32 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 	}
 }
 
+// The loans of storage a `Rearrange` may store in through a carrier its argument held
+// (`Carrier_Move.through_held`), and the precision finding them loses. The slots it
+// may move from are left in `state.rearranged`.
+@(private)
+held_destinations :: proc(state: ^Prov_Solve, event: Prov_Event) -> ([]int, Precision_Loss) {
+	graph := state.graph
+	clear(&state.rearranged)
+	loss := read_writable_content(state, event, state.reach, &state.rearranged)
+	// An argument passed by value is storage of its own, whose carriers are moved
+	// from and written through as those in storage are.
+	for slot in event.into {
+		if len(graph.prov_slots[slot].path) > 0 {
+			append_unique(&state.rearranged, slot)
+			bytes_or(state.merged, reach_row(state, state.reach, slot))
+		}
+	}
+	out := make([dynamic]int, context.temp_allocator)
+	loans := set_bits(state.merged, state.loans)
+	for index in next_set_bit(&loans) {
+		if graph.loans[index].mutable && !state.ended[index] {
+			append(&out, index)
+		}
+	}
+	return out[:], loss
+}
+
 // The carriers in the storage one loan names, as `load_through_loan` finds
 // them: a mutable one's loans join `state.merged`, and those of any carrier a
 // write may go on through become `pending`. Storage with no local content

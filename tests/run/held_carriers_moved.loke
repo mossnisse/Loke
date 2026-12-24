@@ -1,0 +1,40 @@
+// design.md "Retaining a borrow": a call may move borrows among what its argument leads
+// to wherever each outlives the storage it lands in, and one that stores only in the
+// storage the argument names lands in nothing longer-lived.
+package main;
+
+import "core:fmt";
+
+Holder :: struct { view: []int }
+Pack :: struct { dest: ^mut Holder, src: []int }
+Other :: struct { log: ^mut Holder, a: []int, b: []int }
+
+g: Holder;
+table: [3]int = {3, 1, 2};
+views: [dynamic][]int = {};
+
+store :: proc(p: ^mut Pack) { p^.dest^.view = p^.src; }
+forwarded :: proc(p: ^mut Pack) { store(p); }
+allowed :: proc(h: ^mut Holder, @(escape=stored) xs: []int) { pack := Pack{h, xs}; store(&mut pack); }
+swap :: proc(o: ^mut Other) { t := o^.a; o^.a = o^.b; o^.b = t; }
+beside_global :: proc(log: ^mut Holder, xs: []int) -> int { o := Other{log, xs, xs[:1]}; swap(&mut o); return o.a.len(); }
+reverse :: proc(xs: []mut []int) { t := xs[0]; xs[0] = xs[1]; xs[1] = t; }
+
+main :: proc() {
+	pack := Pack{&mut g, table[:]};
+	forwarded(&mut pack);
+	fmt.println(g.view.len());
+
+	nums := [dynamic]int{4, 5};
+	own := Holder{nums[:]};
+	short := Pack{&mut own, nums[:1]};
+	store(&mut short);
+	allowed(&mut own, nums[:]);
+	fmt.println(own.view.len(), beside_global(&mut g, nums[:]));
+
+	views.append(table[:]);
+	views.append(table[0:1]);
+	reverse(views[mut :]);
+	fmt.println(views[0].len(), views[1].len());
+	views.clear();
+}

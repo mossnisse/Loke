@@ -1,0 +1,20 @@
+// design.md "`type` and `typeid`": a constant `type` expression stands where a type
+// argument or a destination type is written.
+package main;
+
+import "core:fmt";
+import "core:math";
+import "core:unsafe";
+
+WIDE :: false;
+Q :: struct { a: u8, b: u32 }
+
+main :: proc() {
+	boxed: Box(u16 if WIDE else u8) = box(u8(7));
+	range: Range(fields_of(Q)[0].type) = u8(1) ..< u8(4);
+	lanes: Simd(u16 if WIDE else u32, 4) = {1, 2, 3, 4};
+	fmt.println(boxed^, range.high, size_of(lanes));
+
+	fmt.println(math.wrap(u16 if WIDE else u8, 300), math.wrap(fields_of(Q)[0].type, 300));
+	fmt.println(unsafe.transmute(u16 if WIDE else u8, i8(-1)));
+}

@@ -18,6 +18,10 @@ Carrier_Move :: struct {
 	// one read from below the place it lands, as `list^.head = list^.head^.next`
 	// (design.md "Weakening and reborrows").
 	copied: bool,
+	// One may be stored through a carrier the argument held, as `pack^.dest^.view =
+	// pack^.src`, so in storage the argument does not name and that may outlive what
+	// it held (`held_destinations`).
+	through_held: bool,
 }
 
 // A carrier of type `into` stored, and the type of the one that held what it holds:
@@ -252,7 +256,7 @@ note_published_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyna
 		loan := graph.loans[index]
 		// Reordering copies nothing: no place is deep enough to count.
 		level := event.permutes ? -1 : loan.depth + 1
-		note_carrier_move(state, moves, loan.root, level, event.sources, types, any)
+		note_carrier_move(state, moves, loan.root, level, event.sources, types, any, through_held = loan.content)
 	}
 }
 
@@ -272,15 +276,36 @@ note_inout_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]
 	}
 }
 
-// A call's own moves apply to every parameter its argument's carriers name.
+// A call's own moves apply to every parameter its argument's carriers name, and one
+// through what the argument held to every parameter that lent both ends of it, as
+// `pack := Pack{p^.dest, p^.src}` does.
 @(private = "file")
 note_rearranged_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]Noted_Move) {
 	graph := state.graph
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
-		root := graph.loans[index].root
-		if graph.roots[int(root)].kind == .Param {
-			append(moves, Noted_Move{root, event.rearranged})
+		loan := graph.loans[index]
+		if graph.roots[int(loan.root)].kind == .Param {
+			move := event.rearranged
+			move.through_held ||= loan.content
+			append(moves, Noted_Move{loan.root, move})
+		}
+	}
+	if !event.rearranged.through_held {
+		return
+	}
+	destinations, _ := held_destinations(state, event)
+	for destination in destinations {
+		root := graph.loans[destination].root
+		if graph.roots[int(root)].kind != .Param {
+			continue
+		}
+		moved := slots_loans(state, state.rearranged[:])
+		for _, index in next_live_loan(&moved) {
+			if loan := graph.loans[index]; loan.root == root && loan.content {
+				append(moves, Noted_Move{root, event.rearranged})
+				break
+			}
 		}
 	}
 }
@@ -290,7 +315,8 @@ note_rearranged_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyn
 // same parameter held, and a copy when it came from no deeper than it lands.
 @(private = "file")
 note_carrier_move :: proc(
-	state: ^Prov_Solve, moves: ^[dynamic]Noted_Move, root: Root_Id, level: int, sources: []int, types: []Type_Id, any: bool, except := -1,
+	state: ^Prov_Solve, moves: ^[dynamic]Noted_Move, root: Root_Id, level: int, sources: []int, types: []Type_Id, any: bool,
+	except := -1, through_held := false,
 ) {
 	graph := state.graph
 	c := graph.k.c
@@ -323,7 +349,7 @@ note_carrier_move :: proc(
 			copied ||= mutable && loan.depth <= level
 		}
 		if len(held) > 0 {
-			append(moves, Noted_Move{root, Carrier_Move{moved_carriers(state, source, types, held[:]), any, copied}})
+			append(moves, Noted_Move{root, Carrier_Move{moved_carriers(state, source, types, held[:]), any, copied, through_held}})
 		}
 	}
 }
@@ -471,11 +497,17 @@ merge_carrier_move :: proc(c: ^Compiler, declaration: Symbol_Id, index: int, mov
 		c.carrier_moves[declaration] = rows
 	}
 	row := &rows[index]
-	changed := move.any && !row.any || move.copied && !row.copied
+	return join_carrier_move(row, move, c.semantic_allocator)
+}
+
+// Adds what `move` says to `row`; returns whether that says more now.
+@(private)
+join_carrier_move :: proc(row: ^Carrier_Move, move: Carrier_Move, allocator: mem.Allocator) -> bool {
+	changed := move.any && !row.any || move.copied && !row.copied || move.through_held && !row.through_held
 	row.any ||= move.any
 	row.copied ||= move.copied
-	changed = set_join(&row.types, move.types, c.semantic_allocator) || changed
-	return changed
+	row.through_held ||= move.through_held
+	return set_join(&row.types, move.types, allocator) || changed
 }
 
 // The bodies whose summaries this one read. A callback's summary is read only

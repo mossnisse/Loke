@@ -25,6 +25,8 @@ Checker :: struct {
 	// Set by `check_finite_size` when its walk reached a record still resolving
 	// its fields, so the answer is not cached.
 	size_incomplete: bool,
+	// The types that walk has been through without an answer to cache.
+	size_open: map[Type_Id]bool,
 }
 
 // Where the code being checked sits. An on-demand check saves and restores the

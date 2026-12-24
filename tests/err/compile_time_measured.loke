@@ -1,0 +1,14 @@
+// design.md "Built-in procedures": a type that exists only during compilation has no
+// size, alignment, or copy.
+package main;
+
+Q :: struct { a: u8 }
+
+main :: proc() {
+	_ = size_of(type);
+	_ = size_of([4]type);
+	_ = align_of(type);
+	_ = is_copyable(type);
+	_ = size_of(fields_of(Q)[0]);
+	_ = is_union(type);
+}
