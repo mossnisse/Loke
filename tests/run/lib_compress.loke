@@ -95,7 +95,7 @@ main :: proc() {
 	fmt.println("pinned", deflate.compress("a man a plan a canal panama".bytes(), level = .Fast));
 	fmt.println("pinned", zlib.compress("abc".bytes(), level = .Stored));
 
-	foreach (count in ([]int){2, 3, 4, 5, 257, 258, 259, 260, 261, 262, 32767, 32768, 32769, 65535, 65536}) {
+	foreach (count in []int{2, 3, 4, 5, 257, 258, 259, 260, 261, 262, 32767, 32768, 32769, 65535, 65536}) {
 		fmt.println("run of", count, round_trip("run", repeated(7, count)[:]));
 	}
 	fmt.println("noise", round_trip("noise", noise(70000, 256)[:]));
@@ -104,7 +104,7 @@ main :: proc() {
 	fmt.println("deep codes", round_trip("deep codes", deep()[:]));
 
 	// Two copies of noise, matched only while the first is within the window.
-	foreach (apart in ([]int){32768, 32769}) {
+	foreach (apart in []int{32768, 32769}) {
 		bytes := noise(apart, 256);
 		bytes.append(..noise(1000, 256)[:]);
 		fmt.println("copy", apart, "back", round_trip("copy", bytes[:]));
@@ -127,7 +127,7 @@ main :: proc() {
 // An allocator with too little for the tables, for the output, and enough for both.
 memory :: proc() {
 	source := noise(3000, 256);
-	foreach (size in ([]int){256, 40000, 60000, 200000}) {
+	foreach (size in []int{256, 40000, 60000, 200000}) {
 		foreach (level in LEVELS) {
 			buffer: [dynamic]u8 = {};
 			buffer.resize(size);
@@ -145,7 +145,7 @@ memory :: proc() {
 	// Just enough for the tables and one copy of the output: the last few bytes of a
 	// stream do not ask for as much again, and `Fast` has one table fewer.
 	source = noise(200000, 256);
-	foreach (size, i in ([]int){527900, 396800, 200200}.indexed()) {
+	foreach (size, i in []int{527900, 396800, 200200}.indexed()) {
 		buffer: [dynamic]u8 = {};
 		buffer.resize(size);
 		arena := mem.Arena.from_buffer(buffer[mut :]);

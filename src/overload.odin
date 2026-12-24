@@ -83,6 +83,9 @@ Candidate :: struct {
 	scope:      ^Scope,
 	viable:     bool,
 	reason:     Rejection,
+	// The generic, or its signature for these arguments, is itself an error, so
+	// this is no overload that merely does not apply.
+	broken:     bool,
 	// Inference left a waiting argument's parameter type with an unbound `$`
 	// name; `waiting_arg` is that argument's index.
 	unbound_wait: bool,
@@ -607,7 +610,7 @@ written_argument_index :: proc(compile_time: []bool, runtime: int) -> int {
 @(private = "file")
 build_generic_candidate :: proc(k: ^Checker, template: ^Generic_Template, args: []Arg_Info, site: Span) -> Candidate {
 	if template_rejected(k, template) {
-		return Candidate{symbol = template.symbol, args = args, template = template}
+		return Candidate{symbol = template.symbol, args = args, template = template, broken = true}
 	}
 	inference := infer_generic_arguments(k, template, args, site)
 	if !inference.ok {
@@ -621,9 +624,9 @@ build_generic_candidate :: proc(k: ^Checker, template: ^Generic_Template, args: 
 	}
 	instance, made := instantiate_generic(k, template, inference.bindings, inference.scope, NO_SPAN, report = false)
 	if !made {
-		reason := "its `where` bounds are not satisfied by these arguments"
+		reason, broken := "its `where` bounds are not satisfied by these arguments", false
 		if instance != nil && instance.rejection.message != "" {
-			reason = instance.rejection.message
+			reason, broken = instance.rejection.message, true
 		} else if instance != nil && instance.failed_bound != nil {
 			reason = failed_bound_reason(k, template, instance)
 		}
@@ -631,6 +634,7 @@ build_generic_candidate :: proc(k: ^Checker, template: ^Generic_Template, args: 
 			symbol   = template.symbol,
 			args     = args,
 			reason   = reason,
+			broken   = broken,
 			template = template,
 			bindings = inference.bindings,
 			scope    = inference.scope,
@@ -804,6 +808,15 @@ choose_candidate :: proc(
 candidates_viable :: proc(all: []Candidate) -> bool {
 	for cand in all {
 		if cand.viable {
+			return true
+		}
+	}
+	return false
+}
+
+candidates_broken :: proc(all: []Candidate) -> bool {
+	for cand in all {
+		if cand.broken {
 			return true
 		}
 	}

@@ -62,7 +62,7 @@ headers :: proc() {
 windows :: proc() {
 	far := []u8{0x03, 0x06, 0x00, 0x00};  // 257 back
 	near := []u8{0x03, 0xFA, 0x1F, 0x00}; // 256 back
-	foreach (match, i in ([][]u8){near, far}.indexed()) {
+	foreach (match, i in [][]u8{near, far}.indexed()) {
 		raw: [dynamic]u8 = {};
 		raw.append(0, 1, 1, 0xFE, 0xFE);
 		plain: [dynamic]u8 = {};
@@ -72,14 +72,14 @@ windows :: proc() {
 		foreach (_ in 0 ..< 3) { plain.append(plain[plain.len() - 256 - i]); }
 		sum: [4]u8 = {};
 		endian.store(sum[mut :], checksum.Adler32.of(plain[:]), .Big);
-		foreach (header in ([][2]u8){{0x08, 0x1D}, {0x18, 0x19}}) {
+		foreach (header in [][2]u8{{0x08, 0x1D}, {0x18, 0x19}}) {
 			stream: [dynamic]u8 = {};
 			stream.append(..header[:]);
 			stream.append(..raw[:]);
 			stream.append(..sum[:]);
 			show(fmt.to_string(mem.default_allocator(), 256 + i, "back in", 256 << uint(header[0] >> 4)), stream[:]);
 		}
-		foreach (most in ([]int){1, 256, 257, deflate.MAX_DISTANCE}) {
+		foreach (most in []int{1, 256, 257, deflate.MAX_DISTANCE}) {
 			out: [dynamic]u8 = {};
 			fmt.println(most, deflate.decompress_into(raw[:], inout out, 1000, max_distance = most), out.len());
 		}
@@ -94,7 +94,7 @@ memory :: proc() {
 	stream: [dynamic]u8 = {};
 	stream.append(1, 0xE8, 0x03, 0x17, 0xFC);
 	stream.resize(1005);
-	foreach (size in ([]int){256, 4096, 65536}) {
+	foreach (size in []int{256, 4096, 65536}) {
 		buffer: [dynamic]u8 = {};
 		buffer.resize(size);
 		arena := mem.Arena.from_buffer(buffer[mut :]);
@@ -124,7 +124,7 @@ memory :: proc() {
 // Reserved room is used to its last byte before the allocator, which here has none,
 // is asked for more: by a literal, by a match, and by a stored block.
 reserves :: proc() {
-	streams := ([][]u8){
+	streams := [][]u8{
 		[]u8{0x4B, 0x04, 0x00},                   // "a", fixed
 		[]u8{0x4B, 0x4C, 0x04, 0x01, 0x00},       // "a" and a match of 5
 		[]u8{0x01, 0x03, 0x00, 0xFC, 0xFF, 1, 2, 3},

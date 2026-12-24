@@ -1,0 +1,5 @@
+package one;
+import "../widget";
+
+@(public) A :: interface($T: type) { T.SCALE -> int; slot length: proc(self) -> int; }
+impl widget.Rod { SCALE :: 1; length :: proc(self) -> int { return self.n; } }

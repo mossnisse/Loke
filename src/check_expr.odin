@@ -682,6 +682,9 @@ check_type_selector :: proc(k: ^Checker, v: ^Expr_Selector, subject: Type_Id, ca
 	if select_associated_member(k, v, subject, callee) {
 		return
 	}
+	if report_conflicting_constants(k, subject, name_identifier(k.c, v.name), v.span) {
+		return
+	}
 	errorf(k.c, v.span, "L0408", "`%s` has no member `%s`", type_name(k.c, subject), v.name.text)
 	note_excluded_member(k, subject, v.name.text)
 	note_missing_callable_result(k, subject, v.name.text)
@@ -1267,6 +1270,12 @@ check_user_binary :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) -> bo
 		}
 		derived := falls_back ? form_fallback_set(k, base.symbol, operands[:], args, v.op_span) : Operator_Set{}
 		if !candidates_viable(derived.formed) {
+			// design.md "Operator lookup and overload resolution": the default
+			// comparison is used when no explicit overload is viable.
+			joined, joins := join_operand_types(k, lhs, rhs)
+			if joins && has_default_comparison(k.c, v.op, joined) && !candidates_broken(set.formed) {
+				return false
+			}
 			// The operand types in either order: only whether one is mentioned.
 			if operator_exists(k, set.members, operands[:]) {
 				resolve_operator_set(k, v.op_span, set, written)
@@ -1292,6 +1301,17 @@ check_user_binary :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) -> bo
 	v.negated, v.swapped = fallback.negate, fallback.swap
 	annotate_user_operator(k, &v.base, chosen)
 	return true
+}
+
+@(private = "file")
+has_default_comparison :: proc(c: ^Compiler, op: Token_Kind, type: Type_Id) -> bool {
+	#partial switch op {
+	case .Eq_Eq, .Not_Eq:
+		return type_is_comparable(c, type)
+	case .Lt, .Lt_Eq, .Gt, .Gt_Eq:
+		return type_is_ordered(c, type)
+	}
+	return false
 }
 
 @(private = "file")

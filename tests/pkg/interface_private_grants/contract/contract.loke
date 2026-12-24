@@ -1,0 +1,4 @@
+package contract;
+
+@(public) Readable :: interface($T: type) { T.Element -> type; slot read: proc(self) -> T.Element; }
+@(public) get :: proc(x: $T) -> int where Readable(T) { return int(x.read()); }

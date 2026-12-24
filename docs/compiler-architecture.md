@@ -490,8 +490,10 @@ the statements after its declaration (`hoist_local_lifecycle_hooks`), with their
 signatures waiting for the block's own statement.
 
 Normal exits and panic unwind consume the same cleanup facts. Where `defer`
-is registered, CFG construction models a possible panic at each statement and
-walks the applicable cleanups. Unwind blocks record liveness for provenance but
+is registered, CFG construction models a possible panic at each statement, a
+deferred one included, at each operation after a move or a copy that may become
+one, at each repeat of a loop's header, and at each `drop` hook a scope's end
+runs, and walks the applicable cleanups. Unwind blocks record liveness for provenance but
 do not report lifecycle errors or add normal-path cleanup points.
 
 `borrow.odin` and the `borrow_*` files beside it track two related facts:

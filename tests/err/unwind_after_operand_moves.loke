@@ -1,0 +1,86 @@
+// design.md "defer statement": a statement that may panic is a path to every
+// pending `defer`, whichever part of it panics: a deferred statement of its own,
+// a later arm, a loop's header as it runs again, or a `drop` hook at the end of
+// a scope. What the `defer` reads must be live, and not outlived, on each.
+package main;
+import "core:fmt";
+
+g: int;
+
+make_list :: proc() -> [dynamic]int { return [dynamic]int{1}; }
+more :: proc() -> bool { return g > 0; }
+place :: proc() -> ^int { return &g; }
+pair :: proc(a, b: ^int) {}
+
+@(move_only) Hooked :: struct { n: int }
+impl Hooked { done :: hook(drop) proc(self: inout Hooked) { fmt.println(self.n); } }
+take :: proc(h: move Hooked) {}
+
+single_deferred_statement :: proc() {
+	x: [dynamic]int;
+	defer fmt.println(x.len());
+	defer x = make_list();
+}
+
+arm_of_a_conditional :: proc(c: bool) {
+	p := &g;
+	defer fmt.println(p^);
+	pair(move(p) if c else place(), place());
+	p = &g;
+}
+
+condition_again :: proc() {
+	p := &g;
+	defer fmt.println(p^);
+	for (more()) { p = &g; drop(p); }
+	p = &g;
+}
+
+update_again :: proc() {
+	p := &g;
+	defer fmt.println(p^);
+	for (i := 0; i < 3; i += 1) { p = &g; drop(p); }
+	p = &g;
+}
+
+hook_at_scope_end :: proc() {
+	p := &g;
+	defer fmt.println(p^);
+	{ h := Hooked{1}; drop(p); }
+	p = &g;
+}
+
+condition_outlives :: proc() {
+	p := &g;
+	defer fmt.println(p^);
+	for (more()) { q := 7; p = &q; }
+	p = &g;
+}
+
+hook_outlives :: proc() {
+	p := &g;
+	defer fmt.println(p^);
+	{ h := Hooked{1}; q := 7; p = &q; }
+	p = &g;
+}
+
+// The hook has nothing to drop, and the condition cannot panic.
+nothing_panics :: proc(c: bool) {
+	p := &g;
+	defer fmt.println(p^);
+	{ h := Hooked{1}; take(move(h)); drop(p); }
+	p = &g;
+	for (c) { p = &g; drop(p); }
+	p = &g;
+}
+
+main :: proc() {
+	single_deferred_statement();
+	arm_of_a_conditional(true);
+	condition_again();
+	update_again();
+	hook_at_scope_end();
+	condition_outlives();
+	hook_outlives();
+	nothing_panics(false);
+}

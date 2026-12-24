@@ -103,8 +103,8 @@ parse :: proc(c: ^Compiler, file: u32, tokens: []Token, syntax_allocator := mem.
 	result.items = parse_items(&p, stop_at_rbrace = false)
 	result.imports = p.imports[:]
 	for &offsets, kind in p.implied {
-		// Ascending, as `File.implied` promises: a probe parsed again from scratch
-		// records its uses a second time.
+		// Ascending, as `File.implied` promises: a declaration or a call records
+		// its use at its start once it is parsed, after those inside it.
 		slice.sort(offsets[:])
 		result.implied[kind] = offsets[:]
 	}
@@ -2439,6 +2439,8 @@ parse_unary :: proc(p: ^Parser) -> Expr {
 @(private = "file")
 parse_postfix :: proc(p: ^Parser) -> Expr {
 	lo := current(p).lo
+	// The tree drops the parentheses, and grammar.md `Composite_Type` has none.
+	parenthesized := at(p, .Lparen)
 	started_as_type := starts_type(current(p).kind) && !p.type_value
 	p.type_value = false
 	e, height := measure_height(p, parse_primary)
@@ -2467,7 +2469,7 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 		case .Period, .Lparen, .Lbracket, .Caret, .Or_Return:
 		case .Lbrace:
 			// Calls are composite types only when their callee names a type.
-			if p.no_composite || !is_composite_type(e) {
+			if p.no_composite || parenthesized || !is_composite_type(e) {
 				break chain
 			}
 		case:
@@ -2800,9 +2802,6 @@ parse_argument_value :: proc(p: ^Parser) -> Expr {
 
 	index := p.index
 	last := p.last
-	suppress := p.suppress
-	depth_reported := p.depth_reported
-	diagnostic_count := len(p.c.diagnostics)
 
 	candidate, height := measure_height(p, parse_type_or_literal)
 	proc_literal := is_proc_literal(candidate)
@@ -2821,18 +2820,11 @@ parse_argument_value :: proc(p: ^Parser) -> Expr {
 		return candidate
 	}
 
-	// A probe that reached the depth limit is parsed again from scratch, so its
-	// suppressed diagnostics are reported.
-	if p.suppress == suppress && p.depth_reported == depth_reported {
-		p.probed = {index, p.index, p.last, height, candidate}
-	} else {
-		truncate_diagnostics(p.c, diagnostic_count)
-	}
-
+	// One that reached the depth limit too: parsing it again would double the
+	// work at each enclosing argument.
+	p.probed = {index, p.index, p.last, height, candidate}
 	p.index = index
 	p.last = last
-	p.suppress = suppress
-	p.depth_reported = depth_reported
 	value := parse_expr(p)
 	p.probed = {}
 	return value

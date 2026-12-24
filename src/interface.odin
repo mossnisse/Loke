@@ -420,13 +420,14 @@ interface_scope :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg)
 
 // Moves into one application's scope, package and file, under the grant its
 // requirements have: they, and the arguments of what it composes, reach its
-// associated constants. The caller saves `k.location` and restores it.
+// associated constants, and what its own bare bounds grant. The caller saves
+// `k.location` and restores it.
 enter_interface :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg) {
 	k.scope, k.pkg, k.lookup_pkg = interface_scope(k, info, args), info.pkg, info.pkg
 	if info.file_node != nil {
 		k.file, k.file_node = info.file, info.file_node
 	}
-	k.body = {requiring = info, requiring_args = args}
+	k.body = {requiring = info, requiring_args = args, bounds = info.node.where_clauses, bounds_set = true}
 }
 
 // The call an expression is, and the interface it applies if any.
@@ -1096,9 +1097,10 @@ slot_target :: proc(k: ^Checker, entry: Interface_Slot, subject: Type_Id) -> Sym
 	owner := interface_info_for(k, entry.owner)
 	saved := k.location
 	defer k.location = saved
-	// The slot's declaring package decides which extensions may supply it.
-	k.pkg, k.lookup_pkg = owner.pkg, owner.pkg
-	slot := slot_signature_for(k, owner, entry, subject)
+	// The slot's declaring package decides which extensions may supply it, and
+	// its signature reaches the associated types its interface requires.
+	enter_interface(k, owner, entry.args)
+	slot, _ := slot_signature(k, entry.type, subject)
 	if slot == INVALID_TYPE {
 		return INVALID_SYMBOL
 	}
@@ -1510,25 +1512,59 @@ bound_slot_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -
 // design.md "Interface bodies": the associated constant `type.name` that the
 // application being checked, or a bare bound of this declaration, requires.
 // Ordinary lookup has already failed.
-required_associated_constant :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_Id {
+required_associated_constant :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> (required: Required_Constant) {
 	if k.requiring != nil {
-		if found := application_constant(k, k.requiring, k.requiring_args, type, name); found != INVALID_SYMBOL {
-			return found
+		application_constant(k, k.requiring, k.requiring_args, type, name, &required)
+	}
+	bound_associated_constant(k, type, name, &required)
+	if required.found == INVALID_SYMBOL {
+		if saved, entered := enter_subject_bounds(k); entered {
+			defer k.location = saved
+			bound_associated_constant(k, type, name, &required)
 		}
 	}
-	if found := bound_associated_constant(k, type, name); found != INVALID_SYMBOL {
-		return found
-	}
-	if saved, entered := enter_subject_bounds(k); entered {
-		defer k.location = saved
-		return bound_associated_constant(k, type, name)
-	}
-	return INVALID_SYMBOL
+	return
 }
 
-// The associated constant `granting_bounds` grants here.
+// What every requirement of one selector found: they must agree (design.md
+// "Interface bodies"), so a member of another value is `conflicting`.
+Required_Constant :: struct {
+	found, conflicting: Symbol_Id,
+}
+
 @(private = "file")
-bound_associated_constant :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_Id {
+add_required_constant :: proc(c: ^Compiler, required: ^Required_Constant, id: Symbol_Id) {
+	if required.found == INVALID_SYMBOL {
+		required.found = id
+		return
+	}
+	a, b := symbol_of(c, required.found), symbol_of(c, id)
+	agree := a.kind == b.kind && a.type == b.type &&
+		(a.kind == .Type || const_key_text(c, a.const_value) == const_key_text(c, b.const_value))
+	if !agree && required.conflicting == INVALID_SYMBOL {
+		required.conflicting = id
+	}
+}
+
+// Says so when `type.name` names nothing because the constraints here require
+// members of that name that differ.
+report_conflicting_constants :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id, span: Span) -> bool {
+	required := required_associated_constant(k, type, name)
+	if required.conflicting == INVALID_SYMBOL {
+		return false
+	}
+	errorf(
+		k.c, span, "L0408", "`%s.%s` is ambiguous: the constraints here require members of that name that differ",
+		type_name(k.c, type), identifier_text(k.c, name),
+	)
+	add_notef(k.c, symbol_of(k.c, required.found).span, "one is declared here")
+	add_notef(k.c, symbol_of(k.c, required.conflicting).span, "and another here")
+	return true
+}
+
+// The associated constants `granting_bounds` grants here.
+@(private = "file")
+bound_associated_constant :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id, required: ^Required_Constant) {
 	for clause in granting_bounds(k) {
 		call, info := interface_call_of(k, clause)
 		if info == nil || interface_is_callable(k.c, info) || !interface_names_constant(k, info, name) {
@@ -1539,14 +1575,10 @@ bound_associated_constant :: proc(k: ^Checker, type: Type_Id, name: Identifier_I
 		k.body.bounds, k.body.bounds_set, k.body.requiring = nil, true, nil
 		args, bound := bound_arguments(k, call, info)
 		k.body = outer
-		if !bound {
-			continue
-		}
-		if found := application_constant(k, info, args, type, name); found != INVALID_SYMBOL {
-			return found
+		if bound {
+			application_constant(k, info, args, type, name, required)
 		}
 	}
-	return INVALID_SYMBOL
 }
 
 // Whether `info` or an interface it composes writes a requirement `X.name -> R`,
@@ -1585,18 +1617,20 @@ composition_names_constant :: proc(k: ^Checker, info: ^Interface_Info, name: Ide
 // The member a requirement `X.name -> R` of `info(args)`, or of an application
 // it composes, requires of `type`, as `slot_candidates` finds a slot's.
 @(private = "file")
-application_constant :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, type: Type_Id, name: Identifier_Id) -> Symbol_Id {
+application_constant :: proc(
+	k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, type: Type_Id, name: Identifier_Id, required: ^Required_Constant,
+) {
 	if interface_is_callable(k.c, info) || !interface_names_constant(k, info, name) || !step_into_interface(k) {
-		return INVALID_SYMBOL
+		return
 	}
 	defer k.interface_depth -= 1
 	saved := k.location
 	defer k.location = saved
 	enter_interface(k, info, args)
 
-	// The application's own requirements first, so resolving a composed
-	// argument that names one finds it without composing again.
-	for requirement in info.node.requirements {
+	// The application's own requirements first. A composed argument that names
+	// what one of them found would compose again, so it is then left out.
+	own: for requirement in info.node.requirements {
 		if requirement.kind == .Slot || requirement.result == nil || len(requirement.bindings) > 0 {
 			continue
 		}
@@ -1609,16 +1643,15 @@ application_constant :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic
 		}
 		for candidate in slot_candidates(k, type, name, info.pkg) {
 			if sym := symbol_of(k.c, candidate); sym != nil && (sym.kind == .Const || sym.kind == .Type) {
-				return candidate
+				add_required_constant(k.c, required, candidate)
+				k.body = {}
+				break own
 			}
 		}
 	}
 	for requirement in info.node.requirements {
 		if composed, composed_args, valid := composed_application(k, requirement); valid {
-			if found := application_constant(k, composed, composed_args, type, name); found != INVALID_SYMBOL {
-				return found
-			}
+			application_constant(k, composed, composed_args, type, name, required)
 		}
 	}
-	return INVALID_SYMBOL
 }

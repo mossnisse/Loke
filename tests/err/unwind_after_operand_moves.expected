@@ -1,0 +1,21 @@
+L0500
+@21:20
+`x` cannot be used here: it has no value yet
+L0500
+@27:20
+`p` cannot be used here: it is live on only some of the paths that reach this point
+L0500
+@34:20
+`p` cannot be used here: it is live on only some of the paths that reach this point
+L0500
+@41:20
+`p` cannot be used here: it is live on only some of the paths that reach this point
+L0500
+@48:20
+`p` cannot be used here: it has already been moved, dropped, or released
+L0513
+@55:20
+this pointer is used after `q`, the local it borrows, has ended
+L0513
+@62:20
+this pointer is used after `q`, the local it borrows, has ended

@@ -939,8 +939,8 @@ find_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_I
 		return required[0]
 	}
 	// design.md "Interface bodies": and the associated constants a bound requires.
-	if constant := required_associated_constant(k, type, name); constant != INVALID_SYMBOL {
-		return constant
+	if required := required_associated_constant(k, type, name); required.found != INVALID_SYMBOL {
+		return required.conflicting == INVALID_SYMBOL ? required.found : INVALID_SYMBOL
 	}
 	return iteration_adapter_member(k, type, name)
 }

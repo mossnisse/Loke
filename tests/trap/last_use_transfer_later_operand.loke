@@ -1,0 +1,17 @@
+// design.md "Last-use transfer": a `defer` that runs because a later operand
+// panics reads the local after the copy, so it stays a copy.
+package main;
+import "core:fmt";
+
+make_list :: proc(n: int) -> [dynamic]int { return [dynamic]int{n, n, n}; }
+fail :: proc(n: int) -> [dynamic]int {
+	if (n > 0) { panic("fail"); }
+	return make_list(n);
+}
+
+main :: proc() {
+	x := make_list(7);
+	defer fmt.println("defer", x.len(), x[0]);
+	y := make_list(1);
+	y, x = x, fail(9);
+}

@@ -34,7 +34,7 @@ holds :: proc(file: []u8, view: image.View, pixels: []u8) -> bool {
 round_trips :: proc() {
 	source := random.Pcg64.from_seed(5);
 	files := 0;
-	foreach (format in ([]image.Format){
+	foreach (format in []image.Format{
 		.Gray8, .Gray_Alpha8, .Rgb8, .Rgba8, .Gray16, .Gray_Alpha16, .Rgb16, .Rgba16,
 	}) {
 		foreach (width in 1 ..= 9) {
@@ -58,7 +58,7 @@ round_trips :: proc() {
 				view.stride = length + gap;
 				view.pixels = apart[:];
 				if (!slice.equal(png.encode(view)[:], packed[:])) { fail(format, width, height, "with a gap of", gap); }
-				foreach (level in ([]deflate.Level){.Fast, .Stored}) {
+				foreach (level in []deflate.Level{.Fast, .Stored}) {
 					if (!holds(png.encode(view, level = level)[:], view, pixels[:])) { fail(format, width, height, level); }
 				}
 				files += 4;
@@ -82,7 +82,7 @@ known :: proc() {
 memory :: proc() {
 	pixels: [600]u8 = {};
 	view := image.View{width = 20, height = 10, format = .Rgb8, stride = 0, pixels = pixels[:]};
-	foreach (level in ([]deflate.Level){.Fast, .Stored}) {
+	foreach (level in []deflate.Level{.Fast, .Stored}) {
 		refused, last := 0, false;
 		buffer: [dynamic]u8 = {};
 		buffer.resize(300000);

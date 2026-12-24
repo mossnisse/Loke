@@ -162,7 +162,7 @@ expr_may_panic_itself :: proc(c: ^Compiler, e: Expr) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private)
 expr_cannot_panic :: proc(c: ^Compiler, e: Expr) -> bool {
 	base := expr_base(e)
 	if base == nil || base.has_error {

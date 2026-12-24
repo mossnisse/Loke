@@ -1,0 +1,6 @@
+// grammar.md `Composite_Type`: a type in parentheses is not one.
+package main;
+
+a := (Foo){1};
+
+sentinel :: proc() { }

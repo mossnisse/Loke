@@ -32,7 +32,7 @@ main :: proc() {
 				append_number(inout out, number);
 			}
 			out.append(..wide.pixels[:]);
-			foreach (level in ([]deflate.Level){.Default, .Stored}) {
+			foreach (level in []deflate.Level{.Default, .Stored}) {
 				file := png.encode(decoded.view(), level = level);
 				append_number(inout out, file.len());
 				out.append(..file[:]);

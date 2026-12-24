@@ -50,7 +50,7 @@ flat :: proc() -> [dynamic]u8 {
 speed :: proc(source: []u8, seconds: f64) -> int { return int(f64(source.len()) / seconds / 1e6); }
 
 measure :: proc(name: string_view, source: []u8) {
-	foreach (level in ([]deflate.Level){.Default, .Fast, .Stored}) {
+	foreach (level in []deflate.Level{.Default, .Fast, .Stored}) {
 		packing, unpacking := 1e9, 1e9;
 		stream: [dynamic]u8 = {};
 		foreach (_ in 0 ..< 3) {

@@ -1,0 +1,12 @@
+// design.md "Distinct types": a hidden `<` makes ordering an error through a
+// distinct type that inherits it or delegates to it too, not the built-in order.
+package main;
+
+import "./lib";
+
+Twice :: distinct lib.Reverse;
+
+main :: proc() {
+	_ = Twice(lib.Reverse(1)) < Twice(lib.Reverse(2));
+	_ = lib.Wrapped(lib.Reverse(1)) < lib.Wrapped(lib.Reverse(2));
+}

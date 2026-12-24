@@ -110,6 +110,9 @@ Flow_Block :: struct {
 	// what those statements declare themselves (`Flow_Event.unwinding`).
 	unwind:      bool,
 	unwind_at:   Span,
+	// The unwind path of a local's `drop` hook starts here, and is taken only
+	// where the local, by its tracked slot, is live to drop.
+	dropping:    Maybe(int),
 
 	// Provenance modes, solved by `src/borrow.odin`. Each table is the solver's flat
 	// one at this block's entry or exit, kept in pages shared with its neighbors
@@ -212,8 +215,9 @@ Flow_Graph :: struct {
 	unwind_at:      Span,
 	// Where the unwind path of the statement being walked starts, or
 	// NO_BLOCK (`emit_unwind_branch`). An operation that may panic links to it
-	// again once `kills`, the `Kill` events so far, passes `unwind_kills`, the
-	// count when it was last linked (`link_unwind_after_moves`).
+	// again once `kills`, the `Kill` events and the copies that may become one
+	// (`Last_Use`) so far, passes `unwind_kills`, the count when it was last
+	// linked (`link_unwind_after_moves`).
 	unwind_entry:   Block_Id,
 	kills:          int,
 	unwind_kills:   int,
@@ -435,8 +439,20 @@ moved_since_unwind_link :: proc(graph: ^Flow_Graph) -> bool {
 	return graph.unwind_entry != NO_BLOCK && graph.current != NO_BLOCK && graph.kills != graph.unwind_kills
 }
 
+// Where a conditional's arms rejoin, a link one arm made did not see what
+// another moved, so the count before them stands again.
+@(private = "file")
+relink_after_arms :: proc(graph: ^Flow_Graph, kills, unwind_kills: int) {
+	if graph.kills != kills {
+		graph.unwind_kills = unwind_kills
+	}
+}
+
 @(private = "file")
 link_unwind :: proc(graph: ^Flow_Graph) {
+	if graph.unwind_entry == NO_BLOCK || graph.current == NO_BLOCK {
+		return
+	}
 	graph.unwind_kills = graph.kills
 	from := graph.current
 	link(graph, from, graph.unwind_entry)
@@ -505,7 +521,7 @@ walk_flow_bound_value :: proc(graph: ^Flow_Graph, value: Expr, decl: ^Decl, assi
 	}
 	site, clone := last_use_site(graph, decl, assign, index)
 	if clone != nil && clone^ && clone_may_allocate(graph.k.c, copied_type(ident, prov_type(graph, ident))) {
-		append(&graph.last_uses, Last_Use{graph.current, len(events) - 1, site, clone, nil})
+		note_last_use(graph, Last_Use{graph.current, len(events) - 1, site, clone, nil})
 	}
 }
 
@@ -610,10 +626,18 @@ note_operand_use :: proc(graph: ^Flow_Graph, ident: ^Expr_Ident, slot: int) {
 	for operand in graph.operands {
 		if operand.ident == ident {
 			event := len(graph.blocks[graph.current].events) - 1
-			append(&graph.last_uses, Last_Use{graph.current, event, operand.site, operand.clone, operand.also})
+			note_last_use(graph, Last_Use{graph.current, event, operand.site, operand.clone, operand.also})
 			return
 		}
 	}
+}
+
+// The copy may become a move, so what may panic after it links to the unwind
+// path, whose deferred reads then keep it a copy.
+@(private = "file")
+note_last_use :: proc(graph: ^Flow_Graph, use: Last_Use) {
+	append(&graph.last_uses, use)
+	graph.kills += 1
 }
 
 // ------------------------------------------------------------- the walk --
@@ -709,10 +733,12 @@ walk_flow_stmts :: proc(graph: ^Flow_Graph, stmts: []Stmt, lends := true) {
 // design.md "Panics and unwinding": a panic in a statement runs the cleanups
 // registered so far, newest first, as an exit from the procedure does. Only a
 // registered `defer` can observe them afterwards, so the path is modeled where
-// one is in scope, from the statement's start, and from each operation in it
-// that may panic after a local was moved (`link_unwind_after_moves`); without
-// one, the owners live there need only their drops. A statement that cannot
-// panic has no such path. Returns where the path starts, or NO_BLOCK.
+// one is in scope, from the statement's start, from each operation in it that
+// may panic after a local was moved (`link_unwind_after_moves`), and from each
+// repeat of a loop's header (`link_unwind`); without one, the owners live there
+// need only their drops. A statement that cannot panic has no such path. A
+// `drop` hook at a scope's end has its own (`emit_drop_unwind`). Returns where
+// the path starts, or NO_BLOCK.
 @(private = "file")
 emit_unwind_branch :: proc(graph: ^Flow_Graph, stmt: Stmt) -> Block_Id {
 	if graph.current == NO_BLOCK || graph.expansion.unwinding {
@@ -733,15 +759,29 @@ emit_unwind_branch :: proc(graph: ^Flow_Graph, stmt: Stmt) -> Block_Id {
 	if !deferred {
 		return NO_BLOCK
 	}
-	// The block ends here, so the unwind sees the state before the statement.
+	return walk_unwind(graph, stmt_span(stmt), stmt_base(stmt))
+}
+
+// The path of a panic at `at`, which runs every registration in scope. The
+// block ends here, so the path sees the state before what panics. Lifecycle
+// takes the path of a `dropping` local's hook only where that local is live,
+// and records whether it is.
+@(private = "file")
+walk_unwind :: proc(graph: ^Flow_Graph, at: Span, exit: rawptr, dropping := INVALID_SYMBOL) -> Block_Id {
 	from := graph.current
 	outer := graph.expansion
 	graph.expansion.unwinding = true
-	graph.unwind_at = stmt_span(stmt)
+	graph.unwind_at = at
 	entry := new_flow_block(graph)
 	graph.current = entry
 	link(graph, from, entry)
-	emit_cleanups(graph, 0, stmt_base(stmt), unwinding = true)
+	if dropping != INVALID_SYMBOL && graph.mode == .Lifecycle {
+		graph.blocks[entry].dropping = graph.by_symbol[dropping]
+		key := Reset_Key{graph.literal, exit, dropping, outer}
+		graph.k.c.cleanup_reset_dead[key] = {}
+		flow_emit(graph, Flow_Event{kind = .Reset_Point, reset = key, span = at})
+	}
+	emit_cleanups(graph, 0, exit, unwinding = true)
 	graph.expansion = outer
 	resume := new_flow_block(graph)
 	link(graph, from, resume)
@@ -749,16 +789,45 @@ emit_unwind_branch :: proc(graph: ^Flow_Graph, stmt: Stmt) -> Block_Id {
 	return entry
 }
 
+// A local's `drop` hook may panic as its scope ends, with what the statements
+// before it moved. The older `defer`s this exit runs itself read the same
+// state after it, so only one it leaves pending, or an `errdefer` it discards,
+// needs the path: `down_to` and `failing` are `emit_cleanups`'. The lifecycle
+// walk records a reset point where the path starts, and the provenance walk
+// follows each path that one found the local live on.
+@(private = "file")
+emit_drop_unwind :: proc(graph: ^Flow_Graph, id: Symbol_Id, down_to: int, failing: bool) {
+	sym := symbol_of(graph.k.c, id)
+	if graph.current == NO_BLOCK || graph.expansion.unwinding || sym == nil || !type_drop_runs_hook(graph.k.c, sym.type) {
+		return
+	}
+	// The local stands for the statement: an exit's own would name its unwind.
+	node := rawptr(uintptr(id))
+	if graph.mode != .Lifecycle {
+		if graph.k.c.cleanup_reset_dead[reset_key(graph, node, id)].reached {
+			walk_unwind(graph, sym.span, node)
+		}
+		return
+	}
+	pending := false
+	for action, index in graph.in_scope {
+		pending ||= action.kind == .Defer && (index < down_to || action.deferred.on_failure && !failing)
+	}
+	if pending {
+		walk_unwind(graph, sym.span, node, dropping = id)
+	}
+}
+
 // The cleanup walk already popped this registration and everything after it,
 // as at runtime, so a diagnosed `return` cannot expand this defer again. What
 // the deferred statement moves is no part of the unwinding statement's state.
 @(private = "file")
 emit_deferred :: proc(graph: ^Flow_Graph, action: Flow_Cleanup, exit: rawptr) {
-	outer, entry := graph.expansion, graph.unwind_entry
+	outer := graph.expansion
 	graph.expansion = {action.deferred, exit, outer.unwinding}
-	graph.unwind_entry = NO_BLOCK
-	walk_flow_stmt(graph, action.deferred.stmt)
-	graph.expansion, graph.unwind_entry = outer, entry
+	stmts := [1]Stmt{action.deferred.stmt}
+	walk_flow_stmts(graph, stmts[:], lends = false)
+	graph.expansion = outer
 }
 
 // How a `return` meets a pending `errdefer` (design.md "defer statement"): one
@@ -849,6 +918,7 @@ emit_cleanups :: proc(
 				unwind_drop_effects(graph, root.symbol, graph.unwind_at, exit)
 			} else {
 				prov_scope_drop_effects(graph, root.symbol, action.span)
+				emit_drop_unwind(graph, root.symbol, down_to, failing)
 			}
 			prov_drop_use(graph, root.symbol, action.span, at_scope_exit = true)
 			prov_emit(graph, Prov_Event{kind = .Root_End, root = action.root, span = action.span})
@@ -858,6 +928,8 @@ emit_cleanups :: proc(
 			provider_region_end(graph, id, sym.span, exit)
 			if unwinding {
 				unwind_drop_effects(graph, id, graph.unwind_at, exit)
+			} else {
+				emit_drop_unwind(graph, id, down_to, failing)
 			}
 			flow_emit(graph, Flow_Event {
 				kind = .Cleanup,
@@ -1359,7 +1431,9 @@ walk_flow_assign_lifecycle :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 	// design.md "Evaluation order": every destination is prepared before any
 	// write. A write through a field or element is a use of its root.
 	revived := make([]bool, len(s.lhs), graph.alloc)
+	prepared_at := make([]int, len(s.lhs), graph.alloc)
 	for target, index in s.lhs {
+		defer prepared_at[index] = graph.kills
 		walk_flow_preparations(graph, s, index)
 		if s.op == .Assign {
 			if ident, is_ident := target.(^Expr_Ident); is_ident {
@@ -1371,6 +1445,11 @@ walk_flow_assign_lifecycle :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 			provider_assign_end(graph, target)
 		}
 		walk_flow_expr(graph, target)
+	}
+	for target, index in s.lhs {
+		if !revived[index] {
+			use_storage_after_moves(graph, target, prepared_at[index])
+		}
 	}
 	link_unwind_before_writes(graph, s)
 	// Then the writes, in order: a full assignment revives the variable.
@@ -1409,6 +1488,45 @@ place_root_ident :: proc(place: Expr) -> ^Expr_Ident {
 		}
 	}
 	return nil
+}
+
+@(private = "file")
+is_view :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	kind := underlying_kind(c, type)
+	return kind == .Slice || kind == .String_View
+}
+
+// design.md "Evaluation order": an element is found in its variable's storage
+// after the index is evaluated, and a destination is written after every
+// operand is, so the variable is used again after what they moved since `kills`
+// counted `since`. A pointer or a slice on the way was read before them.
+@(private = "file")
+use_storage_after_moves :: proc(graph: ^Flow_Graph, place: Expr, since: int) {
+	if graph.kills == since {
+		return
+	}
+	place := place
+	for {
+		#partial switch v in place {
+		case ^Expr_Ident:
+			walk_flow_expr(graph, v)
+			return
+		case ^Expr_Selector:
+			place = v.operand
+		case ^Expr_Index:
+			place = v.operand
+		case ^Expr_Postfix:
+			if !v.boxed {
+				return
+			}
+			place = v.operand
+		case:
+			return
+		}
+		if base := expr_base(place); base == nil || is_view(graph.k.c, base.type) {
+			return
+		}
+	}
 }
 
 // What prepares destination `index` of `s`, in its turn (`Stmt_Assign.preparations`).
@@ -1473,6 +1591,10 @@ walk_flow_for :: proc(graph: ^Flow_Graph, s: ^Stmt_For) {
 	head := new_flow_block(graph)
 	link(graph, graph.current, head)
 	graph.current = head
+	// The condition and the update run again with what the body moved.
+	if s.cond != nil && !expr_cannot_panic(graph.k.c, s.cond) {
+		link_unwind(graph)
+	}
 	walk_flow_expr(graph, s.cond)
 	// A condition can split into blocks of its own; both edges leave the last.
 	tested := graph.current
@@ -1489,6 +1611,9 @@ walk_flow_for :: proc(graph: ^Flow_Graph, s: ^Stmt_For) {
 	link(graph, graph.current, post)
 	graph.current = post
 	if s.post != nil {
+		if !stmt_cannot_panic(graph.k.c, s.post) {
+			link_unwind(graph)
+		}
 		walk_flow_stmt(graph, s.post)
 	}
 	link(graph, graph.current, head)
@@ -1553,8 +1678,16 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 	}
 	head := new_flow_block(graph)
 	link(graph, graph.current, head)
+	graph.current = head
+	// A step runs again with what the body moved, and a protocol's `next` or an
+	// element's clone may panic.
+	clones := !s.borrows && !place_loop && s.element_type != INVALID_TYPE && type_is_managed(graph.k.c, s.element_type)
+	if s.kind == .Protocol || clones {
+		link_unwind(graph)
+	}
+	step := graph.current
 	done := new_flow_block(graph)
-	link(graph, head, done)
+	link(graph, step, done)
 	// The iteration reads its source every step, so the loan stays live through
 	// the body (design.md "Borrowing iteration"). A by-value step reads its
 	// element only when it runs, so the element's own borrows are read on entering the body, not on the way
@@ -1569,7 +1702,6 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 		}
 		head_reads, step_reads = outer[:], elements
 	}
-	graph.current = head
 	if len(head_reads) > 0 {
 		prov_emit(graph, Prov_Event{
 			kind = .Live, sources = head_reads, span = expr_span(s.iterable), revives = true,
@@ -1588,7 +1720,7 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 	}
 
 	body := new_flow_block(graph)
-	link(graph, head, body)
+	link(graph, step, body)
 	graph.current = body
 	if len(step_reads) > 0 {
 		prov_emit(graph, Prov_Event{
@@ -1736,6 +1868,8 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 	} else {
 		subject = walk_flow_expr(graph, s.subject)
 	}
+	kills, unwind_kills := graph.kills, graph.unwind_kills
+	defer relink_after_arms(graph, kills, unwind_kills)
 	merge := new_flow_block(graph)
 	bodies := make([]Block_Id, len(s.cases), graph.alloc)
 	for _, index in s.cases {
@@ -1845,8 +1979,15 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 	if prov {
 		prov_note_proc_value(graph, e)
 	}
-	// After the operands, as the operation itself may panic.
-	defer link_unwind_after_moves(graph, e)
+	// After the operands, as the operation itself may panic. A copy of a local
+	// panics before it could become the local's move.
+	_, is_ident := e.(^Expr_Ident)
+	if is_ident {
+		link_unwind_after_moves(graph, e)
+	}
+	defer if !is_ident {
+		link_unwind_after_moves(graph, e)
+	}
 	// An extended temporary keeps what it carries live until its drop, though
 	// the borrow extending it may name only a field of it.
 	defer if prov {
@@ -1964,17 +2105,23 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 			return prov_read_index(graph, v)
 		}
 		walk_flow_expr(graph, v.operand)
+		since := graph.kills
 		for index in v.indices {
 			walk_flow_expr(graph, index)
 		}
+		use_storage_after_moves(graph, v, since)
 
 	case ^Expr_Slice:
 		if prov {
 			return prov_slice(graph, v)
 		}
 		walk_flow_expr(graph, v.operand)
+		since := graph.kills
 		walk_flow_expr(graph, v.lo)
 		walk_flow_expr(graph, v.hi)
+		if !is_view(graph.k.c, expr_base(v.operand).type) {
+			use_storage_after_moves(graph, v.operand, since)
+		}
 
 	case ^Expr_Composite:
 		return walk_flow_composite(graph, v)
@@ -2043,6 +2190,8 @@ walk_flow_composite :: proc(graph: ^Flow_Graph, v: ^Expr_Composite) -> []int {
 @(private = "file")
 walk_flow_cond :: proc(graph: ^Flow_Graph, v: ^Expr_Cond) -> []int {
 	walk_flow_expr(graph, v.cond)
+	kills, unwind_kills := graph.kills, graph.unwind_kills
+	defer relink_after_arms(graph, kills, unwind_kills)
 	roots, cleanups := len(graph.temp_roots), len(graph.in_scope)
 	entry := graph.current
 	merge := new_flow_block(graph)
@@ -2213,7 +2362,9 @@ walk_flow_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		if len(v.bound) == 2 {
 			provider_exchange_end(graph, v)
 			walk_flow_operand(graph, v.bound[0], .Use, v.span, "exchanged")
+			since := graph.kills
 			walk_flow_expr(graph, v.bound[1])
+			use_storage_after_moves(graph, v.bound[0], since)
 		}
 		return nil
 	case .Unsafe_Take, .Unsafe_Write, .Unsafe_Storage:

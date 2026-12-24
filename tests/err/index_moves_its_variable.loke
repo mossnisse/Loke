@@ -1,0 +1,44 @@
+// design.md "Evaluation order": an element is found after its index is
+// evaluated, and a destination is written after every operand is, so neither may
+// move the variable. design.md "Exchange": nor may a replacement.
+package main;
+
+Pair :: struct { xs: [dynamic]int, n: int }
+
+one :: proc(xs: move [dynamic]int) -> int { return 1; }
+one_of :: proc(p: move Pair) -> int { return 1; }
+list :: proc() -> [dynamic]int { return [dynamic]int{1, 2}; }
+
+read :: proc() -> int { xs := list(); return xs[one(move(xs))]; }
+write :: proc() { xs := list(); xs[one(move(xs))] = 9; }
+field :: proc() -> int { p := Pair{list(), 1}; return p.xs[one_of(move(p))]; }
+slice :: proc() -> int { xs := list(); return xs[0:one(move(xs))].len(); }
+key :: proc() {
+	m := map[int]int{};
+	count :: proc(m: move map[int]int) -> int { return 1; }
+	m[count(move(m))] = 4;
+}
+earlier_destination :: proc() {
+	p := Pair{list(), 1};
+	ys := list();
+	p.n, ys[one_of(move(p))] = 8, 9;
+}
+replacement :: proc() { x := list(); _ = exchange(inout x, move(x)); }
+
+// A view was read before its index, and an assigned variable is live again.
+accepted :: proc() -> int {
+	first :: proc(s: []int) -> int { return 0; }
+	xs, ys := list(), list();
+	s := xs[:];
+	n := s[first(move(s))];
+	xs, ys[one(move(xs))] = list(), 2;
+	return n + xs[0];
+}
+
+main :: proc() {
+	_ = read() + field() + slice() + accepted();
+	write();
+	key();
+	earlier_destination();
+	replacement();
+}

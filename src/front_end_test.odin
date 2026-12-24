@@ -2809,6 +2809,34 @@ nested_procedure_literal_arguments_parse_linearly :: proc(t: ^testing.T) {
 	testing.expect(t, p.f.arena.total_used < 1 << 20)
 }
 
+// An argument that reaches the depth limit is not parsed again at each argument
+// around it, which took 2^n parses, and the limit is reported once.
+@(test)
+nested_arguments_past_the_depth_limit_parse_linearly :: proc(t: ^testing.T) {
+	LEVELS :: 40
+	NEGATIONS :: 2100 // past the limit at any stack size
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "package main; main :: proc() { ")
+	for _ in 0 ..< LEVELS {
+		strings.write_string(&b, "sink(proc() { ")
+	}
+	strings.write_string(&b, "x = ")
+	for _ in 0 ..< NEGATIONS {
+		strings.write_byte(&b, '!')
+	}
+	strings.write_string(&b, "1;")
+	for _ in 0 ..< LEVELS {
+		strings.write_string(&b, " });")
+	}
+	strings.write_string(&b, " }")
+	p: Checked
+	defer destroy_checked(&p)
+	parse_source(&p, strings.to_string(b))
+	if testing.expect_value(t, p.c.error_count, 1) {
+		testing.expect_value(t, p.c.diagnostics[0].code, "L0222")
+	}
+}
+
 // A folded array literal's unwritten elements share one zero value, as
 // `zero_const`'s elements do, rather than each building its own.
 @(test)

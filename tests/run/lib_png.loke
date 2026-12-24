@@ -103,7 +103,7 @@ filters :: proc() {
 
 // Pairs that differ only in having a transparent colour.
 transparency :: proc() {
-	foreach (with in ([]bool){false, true}) {
+	foreach (with in []bool{false, true}) {
 		file := begin(4, 1, 2, INDEXED);
 		chunk(inout file, "PLTE", []u8{1, 2, 3, 4, 5, 6, 7, 8, 9});
 		if (with) { chunk(inout file, "tRNS", []u8{0, 128}); }
@@ -200,7 +200,7 @@ sizes :: proc() {
 	rows.resize(210);
 	flat := begin(20, 10, 8, GRAY);
 	finish(inout flat, rows[:]);
-	foreach (room in ([]int){200, 400, 700}) {
+	foreach (room in []int{200, 400, 700}) {
 		buffer: [dynamic]u8 = {};
 		buffer.resize(room);
 		arena := mem.Arena.from_buffer(buffer[mut :]);
@@ -253,7 +253,7 @@ chunks :: proc() {
 	show("unused bytes before the last chunk", file[:]);
 
 	// The longest length a chunk may have, and one more, on a chunk that is not all there.
-	foreach (length in ([]u32){0x7FFFFFFF, 0x80000000}) {
+	foreach (length in []u32{0x7FFFFFFF, 0x80000000}) {
 		cut := begin(3, 2, 8, GRAY);
 		chunk(inout cut, "vpAg", {});
 		endian.store(cut[mut cut.len() - 12:], length, .Big);
@@ -290,7 +290,7 @@ chunks :: proc() {
 	chunk(inout missing, "PLTE", []u8{1, 2, 3});
 	finish(inout missing, []u8{0, 0, 1});
 	show("a colour past the palette", missing[:]);
-	foreach (header in ([][4]u8){{3, GRAY, 0, 0}, {16, INDEXED, 0, 0}, {4, RGB, 0, 0}, {8, 5, 0, 0}, {8, GRAY, 0, 2}}) {
+	foreach (header in [][4]u8{{3, GRAY, 0, 0}, {16, INDEXED, 0, 0}, {4, RGB, 0, 0}, {8, 5, 0, 0}, {8, GRAY, 0, 2}}) {
 		fmt.println(png.read_header(begin(1, 1, header[0], header[1], header[3])[:]));
 	}
 	fmt.println(png.read_header(begin(0, 1, 8, GRAY)[:]), png.read_header(begin(1, 0x80000000, 8, GRAY)[:]));

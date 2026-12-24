@@ -1,0 +1,3 @@
+package widget;
+
+@(public) Rod :: struct { @(public) n: int }

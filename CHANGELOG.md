@@ -11,6 +11,30 @@ checklist.
 
 ### Breaking changes
 
+- What a pending `defer` reads must be live, and not outlived, wherever a panic may start
+  ([`defer` statement](docs/design.md#defer-statement)). Missed were a panic in a deferred statement
+  written without a block, as `defer x = make();` over an older `defer` that reads `x`; in a loop's
+  condition or update as it runs again; in what follows a conditional expression one arm of which
+  moves; and in a `drop` hook at the end of a scope. The `defer` read uninitialized, dropped, or
+  ended storage. Each is `L0500` or `L0513`. Upgrade by giving the variable its value before the
+  statement that may panic, or by registering the `defer` after it.
+- An index, a slice bound, or a later destination's index may not move the variable the element is
+  in ([Evaluation order](docs/design.md#evaluation-order)), and neither may the replacement of an
+  `exchange` ([Exchange](docs/design.md#exchange)). `xs[take(move(xs))]` panicked or read a moved
+  value, and `exchange(inout x, move(x))` returned one. Each is `L0500`. Upgrade by evaluating the
+  index or the replacement into a local first.
+- Ordering a distinct type is an error where a `<` it inherits or delegates to is not `@(public)`
+  ([Distinct types](docs/design.md#distinct-types)). It was ordered by the built-in `<` instead.
+  Upgrade by exporting the operator.
+- A distinct type that declares `>`, `<=`, or `>=` but no `<` inherits its underlying type's `<`
+  ([Distinct types](docs/design.md#distinct-types)), and one that declares `!=` but no `==` its
+  `==`. It was compared by the built-in operator, so `a < b` and `a > b` could both hold, and `sort`
+  used that order. Upgrade by declaring the `<` or `==` that is wanted.
+- Two bounds that require an associated constant or type of one name must agree on it
+  ([Interface bodies](docs/design.md#interface-bodies)). The bound written first decided what
+  `T.SCALE` was; it is `L0408`. Upgrade by dropping one bound, or by making the members agree.
+- A composite literal's type is not written in parentheses, as [grammar.md](docs/grammar.md) says:
+  `(Foo){x = 1}` was accepted. Upgrade by removing the parentheses.
 - An `inout` result, or a part of one, that a `..dyn I` pack views stays borrowed until the call
   returns when its type is a `string`, a container, or anything else with a copy or drop to run
   ([Variadic parameters](docs/design.md#variadic-parameters)). With
@@ -554,6 +578,21 @@ checklist.
 
 ### Fixed
 
+- A copy that a `defer` reads because a later operand panicked stays a copy
+  ([Last-use transfer](docs/design.md#last-use-transfer)). In `y, x = x, make();`, `x` was moved, and
+  a `defer` that read it as `make` panicked found it empty.
+- An overloaded `==` or `<` no longer takes the default comparison from types it does not apply to
+  ([Operator lookup and overload
+  resolution](docs/design.md#operator-lookup-and-overload-resolution)). A generic `==` anywhere in a
+  package made comparing two values of any enum or record there `L0392`, and `Point == int` did so
+  for `Point == Point`.
+- A bound grants a slot whose signature names an associated type that is not `@(public)`
+  ([Interface bodies](docs/design.md#interface-bodies)); calling it was `L0363`.
+- A bare bound in an interface's own `where` clause grants its requirements what satisfied it
+  ([`where` clauses](docs/design.md#where-clauses)), as one written in its body does.
+- Code nested past the parser's limit in procedure literal arguments is reported at once. Each
+  argument around it doubled the time, so 16 of them took over ten seconds.
+- A missing `;` before `if (name) {` is one error, not four.
 - An `impl` block applies to every instance its subject matches
   ([Generic types](docs/design.md#generic-types)). With `impl Holder(Option($V)) { ... }`, only the
   first `Holder(Option(T))` a program named got the members, and the next was `L0363`. So it was for

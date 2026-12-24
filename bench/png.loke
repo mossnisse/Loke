@@ -32,9 +32,9 @@ smooth :: proc(format: image.Format) -> image.Image {
 }
 
 main :: proc() {
-	foreach (format in ([]image.Format){.Gray8, .Rgb8, .Rgba8}) {
+	foreach (format in []image.Format{.Gray8, .Rgb8, .Rgba8}) {
 		picture := smooth(format);
-		foreach (level in ([]deflate.Level){.Default, .Fast, .Stored}) {
+		foreach (level in []deflate.Level{.Default, .Fast, .Stored}) {
 			writing, reading := 1e9, 1e9;
 			size := 0;
 			foreach (_ in 0 ..< 3) {

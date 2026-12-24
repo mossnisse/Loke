@@ -55,9 +55,6 @@ analyze_ownership :: proc(k: ^Checker, literal: ^Expr_Proc, held: int) {
 	free_all(k.c.analysis_allocator)
 }
 
-// Forward dataflow to a fixed point. The lattice has three points and the graph
-// is finite, so the worklist terminates; a block is re-queued only when one of
-// its predecessors produced a new exit state.
 // The tracked slots of managed locals, in tracking order: the owners a panic or
 // a region's end may find live, and the locals with a cleanup.
 @(private = "file")
@@ -71,6 +68,9 @@ managed_slots :: proc(k: ^Checker, graph: ^Flow_Graph) -> []int {
 	return owners[:]
 }
 
+// Forward dataflow to a fixed point. The lattice has three points and the graph
+// is finite, so the worklist terminates; a block is re-queued only when one of
+// its predecessors produced a new exit state.
 @(private = "file")
 solve_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, owners: []int) {
 	tracked := len(graph.tracked)
@@ -105,6 +105,9 @@ solve_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, owners: []int) {
 				}
 				first = false
 			}
+		}
+		if slot, dropping := block.dropping.?; dropping && liveness(state[slot]) == .Dead {
+			continue // no hook runs, so none panics
 		}
 		copy(block.entry_state, state)
 		for event in block.events {
@@ -274,6 +277,16 @@ record_reset_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, event: Flow_Event
 		live.owners = live_owners[:]
 	}
 	table := event.call != nil ? &k.c.reset_dead : &k.c.cleanup_reset_dead
+	// Two exits may unwind through one point, which is dead only if it is on both.
+	if earlier := table[event.reset]; earlier.reached {
+		live.dead &&= earlier.dead
+		owners := make([dynamic]Symbol_Id, 0, len(live.owners) + len(earlier.owners), k.c.semantic_allocator)
+		append(&owners, ..earlier.owners)
+		for owner in live.owners {
+			append_unique(&owners, owner)
+		}
+		live.owners = owners[:]
+	}
 	table[event.reset] = live
 }
 

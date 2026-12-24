@@ -1,0 +1,5 @@
+package two;
+import "../widget";
+
+@(public) B :: interface($T: type) { T.SCALE -> int; T.Unit -> type; T.SAME -> int; }
+impl widget.Rod { SCALE :: 2; Unit :: u8; SAME :: 5; }

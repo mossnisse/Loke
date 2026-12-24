@@ -1,0 +1,17 @@
+// design.md "Interface bodies": requirements of one member must agree, whichever
+// is written first. `SAME` does, and either bound alone is unambiguous.
+package main;
+import "./one";
+import "./two";
+import "./widget";
+
+value :: proc(x: $T) -> int where one.A(T), two.B(T) { return T.SCALE + T.SAME; }
+swapped :: proc(x: $T) -> int where two.B(T), one.A(T) { return T.SCALE; }
+unit :: proc(x: $T) where one.A(T), two.B(T) { u: T.Unit; }
+alone :: proc(x: $T) -> int where one.A(T) { return T.SCALE; }
+
+main :: proc() {
+	r := widget.Rod{n = 1};
+	_ = value(r) + swapped(r) + alone(r);
+	unit(r);
+}

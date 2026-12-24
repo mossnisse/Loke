@@ -1,0 +1,11 @@
+// grammar.md `Composite_Type` has no parenthesized form, so a `{` after one
+// opens no literal, and a missing `;` before an `if` is one error.
+package main;
+
+missing :: proc() {
+	a := 1
+	if (a) { b(); }
+	c();
+}
+
+sentinel :: proc() { }

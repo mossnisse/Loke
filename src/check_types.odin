@@ -828,6 +828,10 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 			return
 		}
 		// `S.Item` or `S.Iterator.Item` names an associated type.
+		if subject := resolve_type_syntax(k, value.operand); subject != INVALID_TYPE &&
+		   report_conflicting_constants(k, subject, name_identifier(k.c, value.name), value.span) {
+			return
+		}
 		head := source_text(k.c, value.operand)
 		errorf(
 			k.c, value.span, "L0306", "unknown type `%s.%s`: `%s` has no associated type `%s`",

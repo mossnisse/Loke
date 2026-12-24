@@ -22,9 +22,9 @@ symbols_spell_each_length_and_distance :: proc() {
 stored_blocks_take_their_predicted_size :: proc() {
 	source: [dynamic]u8 = {};
 	source.resize(2*STORED_MAX + 1);
-	foreach (length in ([]int){0, 1, STORED_MAX, STORED_MAX + 1, 2*STORED_MAX, 2*STORED_MAX + 1}) {
+	foreach (length in []int{0, 1, STORED_MAX, STORED_MAX + 1, 2*STORED_MAX, 2*STORED_MAX + 1}) {
 		foreach (before in 0 ..< 8) {
-			foreach (last in ([]bool){false, true}) {
+			foreach (last in []bool{false, true}) {
 				out: [dynamic]u8 = {};
 				pending := Pending{0, before};
 				bits := stored_bits(length, before);
@@ -55,7 +55,7 @@ code_lengths_keep_their_limit :: proc() {
 		counts[symbol] = count;
 		count, next = next, count + next;
 	}
-	foreach (limit in ([]int){6, 7, MAX_CODE}) {
+	foreach (limit in []int{6, 7, MAX_CODE}) {
 		lengths := code_lengths(&counts, limit);
 		room := 1 << uint(limit);
 		foreach (length, symbol in lengths.indexed()) {

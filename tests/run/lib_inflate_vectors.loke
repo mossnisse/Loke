@@ -340,7 +340,7 @@ accepted :: proc(name: string_view, stream: []u8, want: []u8) {
 	longer: [dynamic]u8 = {};
 	longer.append(..stream);
 	longer.append(0xA5);
-	foreach (source in ([][]u8){stream, longer[:]}) {
+	foreach (source in [][]u8{stream, longer[:]}) {
 		switch (inflate(name, source, want.len())) {
 		case .ok(got):
 			if (got.used != stream.len()) { fail(name, "took", got.used, "of", stream.len()); }

@@ -13,7 +13,7 @@ main :: proc() {
 	out: [dynamic]u8 = {};
 	foreach (i in 2 ..< os.args.len()) {
 		source := fs.read_bytes(os.args[i]) or_else panic("cannot read a source");
-		foreach (level in ([]deflate.Level){.Default, .Fast, .Stored}) {
+		foreach (level in []deflate.Level{.Default, .Fast, .Stored}) {
 			start := out.len();
 			out.append(0, 0, 0, 0);
 			zlib.compress_into(source[:], inout out, level);

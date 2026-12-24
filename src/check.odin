@@ -56,7 +56,8 @@ Body_Context :: struct {
 	proc_literal:      ^Expr_Proc,
 	// design.md "Interface bodies": the `where` clauses whose bare bounds grant
 	// what satisfied them to the code being checked when it is a signature, a
-	// `where` clause, or a record's fields; set, they replace `proc_literal`'s.
+	// `where` clause, a record's fields, or an interface's requirements; set,
+	// they replace `proc_literal`'s.
 	bounds:            []Expr,
 	bounds_set:        bool,
 	// The subject of the `impl` block the signature, `where` clause, or body

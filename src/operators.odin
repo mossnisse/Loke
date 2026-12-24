@@ -374,13 +374,13 @@ hidden_inherent_operator :: proc(k: ^Checker, symbol: string, operands: []Type_I
 				continue
 			}
 			if sym.kind != .Proc_Group {
-				if overload_is_exactly(sym, operands) {
+				if overload_is_exactly(k.c, member, operands) {
 					return true
 				}
 				continue
 			}
 			for nested in sym.members {
-				if inner := symbol_of(k.c, nested); inner != nil && overload_is_exactly(inner, operands) {
+				if overload_is_exactly(k.c, nested, operands) {
 					return true
 				}
 			}
@@ -389,12 +389,17 @@ hidden_inherent_operator :: proc(k: ^Checker, symbol: string, operands: []Type_I
 	return false
 }
 
-// A `delegate` forwards to the underlying type's operator, which is what the
-// built-in table reaches for a `distinct` anyway. Nothing is being substituted,
-// so nothing is worth reporting.
+// A `delegate` that ends at the built-in operator is what the built-in table
+// reaches for a `distinct` anyway. Nothing is being substituted, so nothing is
+// worth reporting.
 @(private = "file")
-overload_is_exactly :: proc(sym: ^Symbol, operands: []Type_Id) -> bool {
-	return !sym.bound_excluded && !sym.delegated && slice.equal(sym.params, operands)
+overload_is_exactly :: proc(c: ^Compiler, id: Symbol_Id, operands: []Type_Id) -> bool {
+	sym := symbol_of(c, id)
+	if sym == nil || sym.bound_excluded || !slice.equal(sym.params, operands) {
+		return false
+	}
+	_, builtin := operator_delegate_end(c, id)
+	return !builtin
 }
 
 // The procedure a type's own `symbol_text` operator runs over two of its
@@ -634,7 +639,9 @@ promote_operator_instance :: proc(k: ^Checker, operator: Symbol_Id, span: Span) 
 	}
 }
 
-// Whether a related candidate exists, used only to choose a diagnostic path.
+// Whether a related candidate exists, so that an operator no candidate applies
+// to is reported as a failed resolution, not as undefined. A comparison the
+// operands' type has by default is neither (`check_user_binary`).
 operator_exists :: proc(k: ^Checker, members: []Symbol_Id, operands: []Type_Id) -> bool {
 	for candidate in members {
 		sym := symbol_of(k.c, candidate)
@@ -791,13 +798,13 @@ settle_delegates :: proc(k: ^Checker, type: Type_Id) {
 }
 
 // design.md "Distinct types": comparisons are inherited, and one declared for
-// the distinct type takes precedence. A distinct type that declares neither
-// equality operator gets each one its underlying type declares over two of its
-// values, as `delegate` would forward it, and likewise for the four orderings,
-// so a chain compares by its nearest declarations. A built-in comparison needs
-// nothing: `type_is_comparable` and `type_is_ordered` reach it. A forwarded
-// `==` is not the type's own, so a key's pair is still looked up down the
-// chain (`own_equality`).
+// the distinct type takes precedence, as does one that falls back to it. So a
+// distinct type that declares no `==` gets each equality operator it lacks that
+// its underlying type declares over two of its values, as `delegate` would
+// forward it, and one that declares no `<` gets each ordering likewise. A
+// built-in comparison needs nothing: `type_is_comparable` and `type_is_ordered`
+// reach it. A forwarded `==` is not the type's own, so a key's pair is still
+// looked up down the chain (`own_equality`).
 @(private = "file")
 inherit_comparisons :: proc(k: ^Checker, type: Type_Id) {
 	info := type_of(k.c, type)
@@ -811,10 +818,9 @@ inherit_comparisons :: proc(k: ^Checker, type: Type_Id) {
 
 @(private = "file")
 inherit_comparison_group :: proc(k: ^Checker, type: Type_Id, group: []string) {
-	for text in group {
-		if own, _ := inherent_self_operator(k.c, type, text); own != INVALID_SYMBOL {
-			return
-		}
+	// The others fall back to the first, `==` or `<`.
+	if basis, _ := inherent_self_operator(k.c, type, group[0]); basis != INVALID_SYMBOL {
+		return
 	}
 	// Read before interning a signature can move `info`.
 	info := type_of(k.c, type)
@@ -824,6 +830,9 @@ inherit_comparison_group :: proc(k: ^Checker, type: Type_Id, group: []string) {
 		span = declaration.span
 	}
 	for text in group {
+		if own, _ := inherent_self_operator(k.c, type, text); own != INVALID_SYMBOL {
+			continue
+		}
 		target, declared := inherent_self_operator(k.c, base, text)
 		if _, builtin := operator_delegate_end(k.c, target); target == INVALID_SYMBOL || builtin {
 			continue

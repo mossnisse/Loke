@@ -1,0 +1,19 @@
+// design.md "Interface bodies": a bound grants a slot whose signature names an
+// associated type the type's package keeps private, and an interface's own bare
+// bound grants its requirements what satisfied it.
+package main;
+import "core:fmt";
+import "./contract";
+import "./one";
+import "./widget";
+
+Item :: struct { n: int }
+impl Item { Element :: int; read :: proc(self) -> int { return self.n; } }
+
+Bounded :: interface($T: type) where one.A(T) { T.SCALE == 1; (x: T) x.length() -> int; }
+Composed :: interface($T: type) { one.A(T); T.SCALE == 1; }
+
+main :: proc() {
+	fmt.println(contract.get(Item{n = 3}));
+	fmt.println(Bounded(widget.Rod), Composed(widget.Rod), Bounded(int));
+}

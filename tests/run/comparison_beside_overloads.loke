@@ -1,0 +1,31 @@
+// design.md "Operator lookup and overload resolution": the default comparison is
+// used when no explicit overload is viable, whatever others are in scope.
+// design.md "Distinct types": a declared `>` leaves the inherited `<` as it was.
+package main;
+import "core:fmt";
+
+Box :: struct($T: type) { a: T }
+box_eq :: operator(==) proc(a, b: Box($T)) -> bool { return true; }
+box_lt :: operator(<) proc(a, b: Box($T)) -> bool { return true; }
+
+Colour :: enum { Red, Green }
+Id :: distinct int;
+Point :: struct { x: int }
+point_eq :: operator(==) proc(a: Point, n: int) -> bool { return a.x == n; }
+id_lt :: operator(<) proc(a: Id, b: Point) -> bool { return int(a) < b.x; }
+
+Reverse :: distinct int;
+impl Reverse { less :: operator(<) proc(a, b: Reverse) -> bool { return int(b) < int(a); } }
+Own :: distinct Reverse;
+impl Own { more :: operator(>) proc(a, b: Own) -> bool { return Reverse(a) > Reverse(b); } }
+
+main :: proc() {
+	c := Colour.Red;
+	fmt.println(c == .Red, c < .Green, Box(int){1} == Box(int){2});
+	fmt.println(Point{1} == Point{1}, Point{1} != Point{1}, Point{1} == 1);
+	fmt.println(Id(1) == 1, Id(1) < 2, Id(1) >= 2, Id(1) < Point{5});
+	fmt.println(Own(1) < Own(2), Own(1) > Own(2), Own(1) <= Own(2), Own(1) >= Own(2));
+	xs := [dynamic]Own{1, 3, 2};
+	xs.sort();
+	fmt.println(int(xs[0]), int(xs[1]), int(xs[2]));
+}

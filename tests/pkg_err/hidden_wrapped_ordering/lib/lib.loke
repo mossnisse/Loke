@@ -1,0 +1,7 @@
+package lib;
+
+@(public) Reverse :: distinct int;
+impl Reverse { less :: operator(<) proc(a, b: Reverse) -> bool { return int(b) < int(a); } }
+
+@(public) Wrapped :: distinct Reverse;
+impl Wrapped { delegate(<); }

@@ -84,7 +84,7 @@ largest_run :: proc() {
 	a: checksum.Adler32 = {};
 	a.update(bytes[:]);
 	expect("the largest sums", a.sum(), 0xFFF0FFF0);
-	foreach (count in ([]int){5551, 5552, 5553}) {
+	foreach (count in []int{5551, 5552, 5553}) {
 		b := a;
 		run := repeated(0xFF, count);
 		b.update(run[:]);
