@@ -1021,10 +1021,18 @@ collect_slot_members :: proc(k: ^Checker, members: []Symbol_Id, name: Identifier
 // since one slot serves every subject. Nothing is reported: an application whose
 // slot does not resolve is false.
 slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> (type: Type_Id, problem: string) {
-	unresolved :: proc(k: ^Checker, mark: int) -> (Type_Id, string) {
+	unresolved :: proc(k: ^Checker, mark: int, type: Expr = nil) -> (Type_Id, string) {
+		// A requirement says which type; an intrinsic's declaration says what the
+		// compiler supplies instead.
+		if type != nil && k.in_slot && !errors_since(k.c, mark) {
+			report_unresolved_type(k, type)
+		}
 		reason, _ := captured_reason(k, mark, "")
 		return INVALID_TYPE, reason
 	}
+	outer := k.in_slot
+	k.in_slot = k.requiring != nil
+	defer k.in_slot = outer
 	mark := len(k.c.diagnostics)
 	builder := Signature_Builder {
 		params        = make([dynamic]Type_Id, 0, len(signature.params), context.temp_allocator),
@@ -1036,7 +1044,7 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 	for parameter, position in signature.params {
 		written := parameter_is_bare_self(parameter, position) ? subject : resolve_type_syntax(k, parameter.type)
 		if written == INVALID_TYPE {
-			return unresolved(k, mark)
+			return unresolved(k, mark, parameter.type)
 		}
 		for name_index in 0 ..< max(len(parameter.names), 1) {
 			checked := check_signature_parameter(
@@ -1051,7 +1059,7 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 	if result := signature.result; result != nil && !result.diverges {
 		result_type = resolve_type_syntax(k, result.type)
 		if result_type == INVALID_TYPE {
-			return unresolved(k, mark)
+			return unresolved(k, mark, result.type)
 		}
 		result_inout = result.is_inout
 	}
@@ -1086,28 +1094,24 @@ slot_matches :: proc(c: ^Compiler, sym: ^Symbol, slot: Type_Id, effects := true)
 
 // One flattened slot's procedure type for `receiver`, with its interface's
 // parameters bound, or INVALID_TYPE.
-slot_signature_for :: proc(k: ^Checker, owner: ^Interface_Info, entry: Interface_Slot, receiver: Type_Id) -> Type_Id {
-	saved := k.scope
-	k.scope = interface_scope(k, owner, entry.args)
-	defer k.scope = saved
-	type, _ := slot_signature(k, entry.type, receiver)
-	return type
+slot_signature_for :: proc(k: ^Checker, entry: Interface_Slot, receiver: Type_Id) -> (type: Type_Id, problem: string) {
+	saved := k.location
+	defer k.location = saved
+	// The slot's declaring package decides which extensions may supply it and what
+	// its types name, so a view's slots and its witnesses' agree wherever either is
+	// first asked for (design.md "Runtime polymorphism").
+	enter_interface(k, interface_info_for(k, entry.owner), entry.args)
+	return slot_signature(k, entry.type, receiver)
 }
 
 // The method that meets one flattened slot on `subject`, or INVALID_SYMBOL:
 // what a witness holds and a bare bound grants.
 slot_target :: proc(k: ^Checker, entry: Interface_Slot, subject: Type_Id) -> Symbol_Id {
-	owner := interface_info_for(k, entry.owner)
-	saved := k.location
-	defer k.location = saved
-	// The slot's declaring package decides which extensions may supply it, and
-	// its signature reaches the associated types its interface requires.
-	enter_interface(k, owner, entry.args)
-	slot, _ := slot_signature(k, entry.type, subject)
+	slot, _ := slot_signature_for(k, entry, subject)
 	if slot == INVALID_TYPE {
 		return INVALID_SYMBOL
 	}
-	method, _ := matching_slot(k, subject, entry.name, owner.pkg, slot)
+	method, _ := matching_slot(k, subject, entry.name, interface_info_for(k, entry.owner).pkg, slot)
 	return method
 }
 
@@ -1158,8 +1162,20 @@ composed_application :: proc(k: ^Checker, requirement: Requirement) -> (^Interfa
 	return composed, args, valid
 }
 
-// The flattened slots of an interface application, composition included.
-interface_slots :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, out: ^[dynamic]Interface_Slot) {
+// One interface applied to its arguments, subject included.
+Interface_Application :: struct {
+	interface: Symbol_Id,
+	args:      []Generic_Arg,
+}
+
+// The flattened slots of an interface application, composition included, and in
+// `bases`, if asked for, each application it composes. The composition whose
+// arguments do not resolve, whose slots are then missing, or NO_SPAN.
+interface_slots :: proc(
+	k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, out: ^[dynamic]Interface_Slot,
+	bases: ^[dynamic]Interface_Application = nil,
+) -> (unresolved: Span) {
+	unresolved = NO_SPAN
 	if !step_into_interface(k) {
 		return
 	}
@@ -1183,10 +1199,19 @@ interface_slots :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg,
 			})
 			continue
 		}
-		if composed, composed_args, valid := composed_application(k, requirement); valid {
-			interface_slots(k, composed, composed_args, out)
+		composed, composed_args, valid := composed_application(k, requirement)
+		if valid {
+			if bases != nil {
+				append(bases, Interface_Application{composed.symbol, composed_args})
+			}
+			if inner := interface_slots(k, composed, composed_args, out, bases); inner != NO_SPAN {
+				unresolved = inner
+			}
+		} else if composed != nil {
+			unresolved = requirement.span
 		}
 	}
+	return
 }
 
 // ---------------------------------------------------------------- Callable --
@@ -1518,6 +1543,9 @@ bound_slot_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -
 required_associated_constant :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> (required: Required_Constant) {
 	if k.requiring != nil {
 		application_constant(k, k.requiring, k.requiring_args, type, name, &required)
+		if k.in_slot && required.found == INVALID_SYMBOL {
+			slot_constant(k, type, name, k.requiring.pkg, &required)
+		}
 	}
 	bound_associated_constant(k, type, name, &required)
 	if required.found == INVALID_SYMBOL {
@@ -1617,6 +1645,19 @@ composition_names_constant :: proc(k: ^Checker, info: ^Interface_Info, name: Ide
 	return false
 }
 
+// The associated constant `type.name` a slot of an interface in `owner_pkg` would
+// find, as `slot_candidates` finds its method. Whether there is one.
+@(private = "file")
+slot_constant :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id, owner_pkg: Package_Id, required: ^Required_Constant) -> bool {
+	for candidate in slot_candidates(k, type, name, owner_pkg) {
+		if sym := symbol_of(k.c, candidate); sym != nil && (sym.kind == .Const || sym.kind == .Type) {
+			add_required_constant(k.c, required, candidate)
+			return true
+		}
+	}
+	return false
+}
+
 // The member a requirement `X.name -> R` of `info(args)`, or of an application
 // it composes, requires of `type`, as `slot_candidates` finds a slot's.
 @(private = "file")
@@ -1644,12 +1685,9 @@ application_constant :: proc(
 		if resolve_type_syntax(k, clone_expr(k.c, selector.operand)) != type {
 			continue
 		}
-		for candidate in slot_candidates(k, type, name, info.pkg) {
-			if sym := symbol_of(k.c, candidate); sym != nil && (sym.kind == .Const || sym.kind == .Type) {
-				add_required_constant(k.c, required, candidate)
-				k.body = {}
-				break own
-			}
+		if slot_constant(k, type, name, info.pkg, required) {
+			k.body = {}
+			break own
 		}
 	}
 	for requirement in info.node.requirements {

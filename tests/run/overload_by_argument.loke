@@ -1,0 +1,79 @@
+// design.md "Operator lookup and overload resolution": what each argument of a
+// call says of a member, whichever parameter it fills there.
+package main;
+
+import "core:fmt";
+
+// Tie-breaker 5 compares the parameters one argument fills.
+nested :: proc(a: [][]$T, b: $U) -> string { return "nested"; }
+swapped :: proc(b: $V, a: []$W) -> string { return "swapped"; }
+by_name :: proc{nested, swapped};
+
+one :: proc(x: []$T, rest: ..$U) -> string { return "slice"; }
+two :: proc(x: $T, y: $V, rest: ..$U) -> string { return "any"; }
+packs :: proc{one, two};
+
+// An argument that waits for inference chooses nothing, so it is not consumed.
+moved :: proc(x: $T, p: move [2]T) -> string { return "generic move"; }
+plain :: proc(x: int, p: [2]int) -> string { return "plain"; }
+waits :: proc{moved, plain};
+
+Color :: enum { Red, Green }
+show_color :: proc(x: int, color: Color) -> string { return "color"; }
+show_option :: proc(x: $T, value: move Option(T)) -> string { return "option"; }
+show :: proc{show_color, show_option};
+
+// Each constant of an unfixed conditional has to fit.
+byte :: proc(x: u8) -> string { return "u8"; }
+text :: proc(x: string) -> string { return "string"; }
+real :: proc(x: f32) -> string { return "f32"; }
+fits :: proc{byte, text, real};
+
+// `&` and an operator pass the type an operand needs.
+P :: struct { x, y: int }
+add :: operator(+) proc(a, b: P) -> P { return P{a.x + b.x, a.y + b.y}; }
+sub :: operator(-) proc(a: P) -> P { return P{-a.x, -a.y}; }
+C :: struct { n: int }
+impl C {
+	lent :: proc(self, p: ^P) -> int { return p.x; }
+	held :: proc(self, p: P) -> int { return p.x; }
+	by_ref :: proc(self: ^) -> string { return "borrow"; }
+	by_value :: proc(self) -> string { return "value"; }
+	either :: proc{by_ref, by_value};
+}
+lent :: proc(p: ^P) -> int { return p.x; }
+lent_with :: proc(p: ^P, s: string) -> int { return p.x; }
+lends :: proc{lent, lent_with};
+lent_generic :: proc(p: ^P, t: $T) -> int { return p.x; }
+pair :: proc(x: $T, p: ^[2]T) -> T { return p[1]; }
+
+// A member that cannot take the call gives none of its arguments a type.
+A :: enum { X, Y }
+B :: enum { X, Z }
+takes_a :: proc(a: A) -> string { return "A"; }
+takes_b :: proc(b: B, n: int) -> string { return "B"; }
+takes_c :: proc(o: Option($T), n: T, m: T) -> string { return "C"; }
+picks :: proc{takes_a, takes_b};
+picks_generic :: proc{takes_a, takes_b, takes_c};
+named_a :: proc(kind: A, size := 1) -> string { return "named A"; }
+named_b :: proc(sort: B, size := 1) -> string { return "named B"; }
+picks_named :: proc{named_a, named_b};
+
+main :: proc() {
+	rows: [][]int = {};
+	row: []int = {};
+	fmt.println(by_name(a = rows, b = 1), by_name(b = 1, a = rows), packs(row, 1, 2));
+	fmt.println(waits(1, {2, 3}), waits(1, [2]int{2, 3}), waits("a", {"b", "c"}), show(1, .Red));
+
+	b := true;
+	fmt.println(fits(300 if b else 1), fits((300 if b else 1) + 1));
+
+	c := C{1};
+	q := P{1, 1};
+	fmt.println(lends(&{1, 2}), lent_generic(&{3, 4}, "x"), c.lent(&{5, 6}), pair(1, &{7, 8}));
+	fmt.println(c.held({1, 2} + q), c.held(-{1, 2}), c.held(q + {4, 0}));
+	fmt.println(c.either(), C.either(c), C.either(&c));
+
+	fmt.println(picks(.X), picks(.Z, 1), picks_generic(.X), picks_generic(.Z, 1));
+	fmt.println(picks_named(kind = .X), picks_named(sort = .X, size = 2));
+}

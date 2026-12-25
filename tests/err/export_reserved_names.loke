@@ -1,0 +1,9 @@
+// design.md "@(export)": the names an implementation gives its runtime are reserved
+// (compiler-guide.md "C runtime").
+package main;
+
+@(export, link_name = "loke_rt_mine") a :: proc "c" () {}
+@(export, link_name = "llvm.sqrt.f64") b :: proc "c" (x: f64) -> f64 { return x; }
+@(export, link_name = "llvmish") c :: proc "c" () {}
+
+main :: proc() {}

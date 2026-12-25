@@ -820,6 +820,12 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 	case ^Expr_Call:
 		report_unresolved_call(k, value)
 
+	case ^Type_Dyn:
+		// `resolve_dyn_type` says why itself, perhaps in a report now held aside.
+		if !any_error_reported(k.c) {
+			unsupported_construct(k, value.span)
+		}
+
 	case ^Type_Poly:
 		errorf(k.c, value.span, "L0437", "`$%s` is not bound here", value.name.text)
 

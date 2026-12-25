@@ -544,7 +544,7 @@ emit_protocol_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	// the statement's duration.
 	subject := spill_foreach_iterable_at(e, s.iterable, subject_type)
 	if !param_mode_is_pointer(subject_mode) {
-		subject = load_place(e, subject_type, subject)
+		subject = passed_operand(e, subject_type, load_place(e, subject_type, subject))
 	}
 	iterator_type := llvm_type(e, s.iterator_type)
 	iterator := alloca(e, iterator_type)
@@ -892,7 +892,7 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		target := symbol_of(e.c, symbol.iteration_target)
 		// A value `self` takes the source itself.
 		mode := symbol_param_mode(e.c, target, 0)
-		source_arg := param_mode_is_pointer(mode) ? address : load_place(e, target.params[0], address)
+		source_arg := param_mode_is_pointer(mode) ? address : passed_operand(e, target.params[0], load_place(e, target.params[0], address))
 		arguments := fmt.aprintf("%s %s", param_llvm(e, target.params[0], mode), source_arg)
 		value := emit_call_result(e, target.result, symbol_name(e, symbol.iteration_target), arguments)
 		#partial switch info.adapter_kind {

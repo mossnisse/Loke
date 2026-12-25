@@ -1,0 +1,20 @@
+// design.md "Runtime polymorphism": the view's slot takes what the interface's
+// package says it does, not what this package calls `int.Elem`.
+package main;
+
+import "lib";
+
+impl int { Elem :: int; }
+
+Tok :: struct { n: int }
+impl Tok {
+	put_int :: proc(self, x: int) -> int { return x; }
+	put_text :: proc(self, x: string) -> int { return int(x.bytes()[0]); }
+	put :: proc{put_int, put_text};
+}
+
+main :: proc() {
+	t := Tok{4};
+	d := (dyn lib.Sink(int))(&t);
+	d.put(7);
+}

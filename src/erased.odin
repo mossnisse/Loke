@@ -166,7 +166,31 @@ dyn_type :: proc(
 	read_only := INVALID_TYPE
 	if mutable {
 		read_only = dyn_type(k, info, args, span, false)
+		if read_only == INVALID_TYPE {
+			return INVALID_TYPE
+		}
+		// A slot of the interface that names this type has just made it.
+		if existing, found := k.c.dyn_types[key]; found {
+			return existing
+		}
 	}
+	// A slot may name another application of its interface, and that one a further
+	// one. Past the limit, what is still being formed unwinds without retrying.
+	if k.c.dyn_depth > 0 && k.c.instantiation_limit_hit {
+		return INVALID_TYPE
+	}
+	if k.c.dyn_depth >= MAX_INSTANTIATION_DEPTH {
+		mark := len(k.c.diagnostics)
+		// Held, since the slot that led here rolls back what its signature reports.
+		defer hold_diagnostics(k.c, mark)
+		report_instantiation_limit(
+			k, span, "forming `%s` exceeds the compiler's limit of %d `dyn` types whose slots name one another",
+			short_instantiation_name(k.c, dyn_display_name(k.c, info, args, mutable)), MAX_INSTANTIATION_DEPTH,
+		)
+		return INVALID_TYPE
+	}
+	k.c.dyn_depth += 1
+	defer k.c.dyn_depth -= 1
 	name := intern_identifier(k.c, dyn_display_name(k.c, info, args, mutable))
 	type := new_type(k.c, Type_Info {
 		kind          = .Dyn,
@@ -179,21 +203,37 @@ dyn_type :: proc(
 	stored := type_of(k.c, type)
 	stored.fields = owned_fields(k.c, {DYN_DATA = {"data", TYPE_RAWPTR, false}, DYN_WITNESS = {"witness", TYPE_RAWPTR, false}})
 	stored.backend_label = fmt.aprintf("dyn.%s", identifier_text(k.c, name), allocator = k.c.semantic_allocator)
-	k.c.dyn_types[strings.clone(key, k.c.semantic_allocator)] = type
-	install_dyn_forwarding_slots(k, info, args, type)
+	key = strings.clone(key, k.c.semantic_allocator)
+	k.c.dyn_types[key] = type
+	if failure, installed := install_dyn_forwarding_slots(k, info, args, type); !installed {
+		// Forgotten, so that a later request reports it again.
+		delete_key(&k.c.dyn_types, key)
+		if !k.c.instantiation_limit_hit {
+			errorf(k.c, span, "L0463", "`%s` cannot be formed: %s", type_name(k.c, type), failure.reason)
+			add_notef(k.c, failure.span, "this is the requirement")
+		}
+		return INVALID_TYPE
+	}
 	return type
 }
 
 // design.md "Borrowed dynamic interface values": `dyn I` satisfies `I` through
-// forwarding methods that call through the view's own witness.
+// forwarding methods that call through the view's own witness. The requirement
+// that does not resolve for these arguments, if one does not.
 @(private = "file")
-install_dyn_forwarding_slots :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, dyn: Type_Id) {
+install_dyn_forwarding_slots :: proc(
+	k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, dyn: Type_Id,
+) -> (failure: Requirement_Failure, ok: bool) {
 	if signature := dyn_proc_signature(k.c, dyn); signature != INVALID_TYPE {
 		install_dyn_call_slot(k, dyn, signature)
-		return
+		return {}, true
 	}
 	flattened := make([dynamic]Interface_Slot, 0, 4, context.temp_allocator)
-	interface_slots(k, info, interface_application(k.c, info, dyn, args), &flattened)
+	bases := make([dynamic]Interface_Application, 0, 2, k.c.semantic_allocator)
+	if unresolved := interface_slots(k, info, interface_application(k.c, info, dyn, args), &flattened, &bases); unresolved != NO_SPAN {
+		return Requirement_Failure{unresolved, "the arguments of an interface it composes do not resolve"}, false
+	}
+	k.c.dyn_bases[dyn] = bases[:]
 
 	dyn_mutable := dyn_is_mutable(k.c, dyn)
 	k.c.dyn_slots[dyn] = slice.clone(flattened[:], k.c.semantic_allocator)
@@ -203,9 +243,12 @@ install_dyn_forwarding_slots :: proc(k: ^Checker, info: ^Interface_Info, args: [
 		// The slot's own type, so a call through the view is checked as the slot
 		// states: its parameters' modes, reset effects, escape levels, and thread
 		// checks.
-		proc_type := slot_signature_for(k, interface_info_for(k, entry.owner), entry, dyn)
+		proc_type, problem := slot_signature_for(k, entry, dyn)
 		if proc_type == INVALID_TYPE {
-			continue
+			return Requirement_Failure{entry.span, reasonf(
+				k, "slot `%s` has no signature here%s%s",
+				identifier_text(k.c, entry.name), problem == "" ? "" : ": ", problem,
+			)}, false
 		}
 		// A read-only view leaves a hole for an `inout` slot, so calling it is a
 		// capability error (L0643) rather than a missing member.
@@ -242,6 +285,7 @@ install_dyn_forwarding_slots :: proc(k: ^Checker, info: ^Interface_Info, args: [
 		members[index] = id
 		enroll_synth(k.c, id)
 	}
+	return {}, true
 }
 
 // Whether a slot's receiver is `self: inout`. The `inout` of a split
@@ -444,6 +488,64 @@ view_witness_types :: proc(c: ^Compiler, view: ^Type_Info) -> []Type_Id {
 	return out[:]
 }
 
+// The composed base interface of the `dyn` type `from` that `to` views, by its
+// index in `dyn_bases`; -1 when `from` composes none or `to` asks for a
+// capability it lacks. design.md "Implicit type conversions": `dyn Derived`
+// converts to `dyn Base`. Nominal, as `carrier_weakens_to` is.
+dyn_base_index :: proc(c: ^Compiler, from, to: Type_Id) -> int {
+	derived, base := type_of(c, from), type_of(c, to)
+	if derived == nil || base == nil || derived.kind != .Dyn || base.kind != .Dyn || base.mutable && !derived.mutable {
+		return -1
+	}
+	for application, index in c.dyn_bases[from] {
+		// The first argument is the erased subject.
+		if application.interface == base.dyn_interface && generic_args_equal(c, application.args[1:], base.dyn_args) {
+			return index
+		}
+	}
+	return -1
+}
+
+dyn_converts_to_base :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
+	return dyn_base_index(c, from, to) >= 0
+}
+
+// Has every witness a `from` view may hold, those requested later included, point
+// at its type's witness for the base interface `to` views. A program that never
+// converts a view this way keeps its witnesses as small as their slots.
+request_dyn_base :: proc(k: ^Checker, from, to: Type_Id) {
+	view := carrier_abi_type(k.c, from)
+	base := dyn_base_index(k.c, from, to)
+	wanted := k.c.dyn_bases_used[view]
+	if !committing(k.c) || slice.contains(wanted[:], base) {
+		return
+	}
+	if wanted == nil {
+		wanted = make([dynamic]int, 0, 2, k.c.semantic_allocator)
+	}
+	append(&wanted, base)
+	k.c.dyn_bases_used[view] = wanted
+	info := type_of(k.c, view)
+	// By index, since a base's own request may be of this interface and grow the list.
+	for index := 0; index < len(k.c.interface_witnesses[info.dyn_interface]); index += 1 {
+		witness := k.c.interface_witnesses[info.dyn_interface][index]
+		if generic_args_equal(k.c, witness.args, info.dyn_args) {
+			request_base_witnesses(k, witness, view)
+		}
+	}
+}
+
+// The witnesses `witness` points at after its slots, in the order of
+// `dyn_bases_used[view]`.
+@(private = "file")
+request_base_witnesses :: proc(k: ^Checker, witness: ^Witness, view: Type_Id) {
+	for len(witness.bases) < len(k.c.dyn_bases_used[view]) {
+		application := k.c.dyn_bases[view][k.c.dyn_bases_used[view][len(witness.bases)]]
+		info := interface_info_for(k, application.interface)
+		append(&witness.bases, request_witness(k, info, witness.concrete, application.args[1:], NO_SPAN))
+	}
+}
+
 // design.md "Dyn compatibility", computed once per declaration.
 @(private = "file")
 dyn_compatible :: proc(k: ^Checker, info: ^Interface_Info) -> bool {
@@ -559,6 +661,9 @@ dyn_slot_is_compatible :: proc(k: ^Checker, requirement: Requirement, subject: I
 		if parameter.default != nil {
 			return reasonf(k, "slot `%s` has a default argument", name), false
 		}
+		if parameter_is_poly(parameter) || type_syntax_has_poly(parameter.type) {
+			return reasonf(k, "slot `%s` is generic", name), false
+		}
 		// In `proc(self, canvas: inout Canvas)` the type belongs to `canvas`.
 		split := parameter_splits_receiver(parameter, position)
 		if position == 0 && !split {
@@ -599,6 +704,9 @@ Witness :: struct {
 	args:             []Generic_Arg,
 	// In the flattened order slot calls index by.
 	slots:            []Witness_Slot,
+	// The same type's witnesses for the base interfaces a view converts to, which
+	// the table holds after its slots (`request_dyn_base`).
+	bases:            [dynamic]^Witness,
 }
 
 Witness_Slot :: struct {
@@ -616,6 +724,7 @@ request_witness :: proc(k: ^Checker, info: ^Interface_Info, concrete: Type_Id, a
 	witness.interface_symbol = info.symbol
 	witness.concrete = concrete
 	witness.args = args
+	witness.bases = make([dynamic]^Witness, k.c.semantic_allocator)
 	if interface_is_callable(k.c, info) {
 		witness.slots = callable_witness_slots(k, info, concrete, args, span)
 	} else {
@@ -631,6 +740,9 @@ request_witness :: proc(k: ^Checker, info: ^Interface_Info, concrete: Type_Id, a
 		append(&same_interface, witness)
 		k.c.interface_witnesses[info.symbol] = same_interface
 		for slot in witness.slots { enroll_synth(k.c, slot.target) }
+		if view, viewed := k.c.dyn_types[dyn_key(k.c, info.symbol, args, false)]; viewed {
+			request_base_witnesses(k, witness, view)
+		}
 	}
 	return witness
 }
@@ -774,7 +886,8 @@ callable_dyn_type :: proc(k: ^Checker, info: ^Interface_Info, signature: Type_Id
 		return INVALID_TYPE
 	}
 	args := make([]Generic_Arg, 1, k.c.semantic_allocator)
-	args[0] = Generic_Arg{is_type = true, type = signature}
+	// A distinct procedure type is called as what it wraps, so its view is the same.
+	args[0] = Generic_Arg{is_type = true, type = type_underlying(k.c, signature)}
 	return dyn_type(k, info, args, v.span, false)
 }
 
@@ -813,6 +926,15 @@ check_dyn_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 			)
 			return
 		}
+	}
+	// design.md "Borrowed dynamic interface values": a view converts to its
+	// read-only capability and to a composed base interface, as it does unwritten.
+	if type_is_dyn(k.c, source) && assignable(k.c, source, target) {
+		v.operation = Call_Conversion{}
+		if materialize_value_expr(k, v.args[0].value, target, "convert") {
+			v.type = target
+		}
+		return
 	}
 	if pointer == nil || pointer.kind != .Pointer {
 		errorf(

@@ -1,0 +1,4 @@
+package lib;
+
+@(public) Sink :: interface($Self: type, $V: type) { slot put: proc(self, x: V.Elem) -> int; }
+impl int { Elem :: string; }

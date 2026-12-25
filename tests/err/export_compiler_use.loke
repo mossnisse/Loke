@@ -1,0 +1,10 @@
+// compiler-guide.md "C runtime": an exported C name the compiler calls itself is what
+// it then calls, so it has to have the type that call expects.
+package main;
+
+@(export) memcmp :: proc "c" (a: i32) -> i32 { return a; }
+
+main :: proc() {
+	a := "hello".copy();
+	assert(a == "hello" && a != "world");
+}

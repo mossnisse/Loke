@@ -77,6 +77,8 @@ Candidate :: struct {
 	// Tie-breaker 2: arguments a `..^T` pack lends rather than copies or passes.
 	lent:       int,
 	instance:   ^Instance,
+	// Generic candidates: which written arguments `$` parameters took.
+	compile_time: []bool,
 	// The originating generic, also used to report a rejected bound.
 	template:   ^Generic_Template,
 	bindings:   []Generic_Binding,
@@ -121,18 +123,18 @@ collect_call_arguments :: proc(
 			info.type = settle_single_value(k, arg.value, expr_base(arg.value).type, INVALID_TYPE)
 		} else {
 			expected := INVALID_TYPE
-			if argument_needs_context(arg.value) {
+			if need := argument_context(arg.value); need != .None {
 				context_candidates := candidates
 				if live_group != INVALID_SYMBOL {
 					if group := symbol_of(k.c, live_group); group != nil && group.kind == .Proc_Group {
 						context_candidates = group.members
 					}
 				}
+				context_candidates = candidates_taking_shape(k, context_candidates, args, offset)
 				expected = common_argument_type(k, context_candidates, info.name, position)
 				// design.md "Arguments typed after inference": typed once a
 				// candidate is chosen, against its parameter.
-				if expected == INVALID_TYPE && arg.mode == .Value && argument_can_wait(arg.value) &&
-				   argument_waits(k, context_candidates, info.name, position) {
+				if expected == INVALID_TYPE && arg.mode == .Value && need == .Waits && argument_waits(k, context_candidates, info.name, position) {
 					info.waiting = true
 					out[index] = info
 					continue
@@ -150,40 +152,139 @@ collect_call_arguments :: proc(
 	return out, ok
 }
 
-// Typeless aggregates and implicit selectors need a destination type, and a
-// conditional passes its own to both operands.
-argument_needs_context :: proc(e: Expr) -> bool {
+// What an argument needs of the parameter it fills.
+Argument_Context :: enum {
+	None,
+	// A capture literal lowers to a composite but has its own type: it is checked,
+	// and binds, like any typed argument, with the parameter's type as a hint.
+	Hint,
+	// It has no type until the parameter gives it one, so it may wait for
+	// inference (design.md "Arguments typed after inference").
+	Waits,
+}
+
+// Typeless aggregates and implicit selectors need a destination type. A
+// conditional passes its own to both operands, and so does an operator whose
+// result has its operands' type; `&` passes the pointee.
+argument_context :: proc(e: Expr) -> Argument_Context {
 	#partial switch v in e {
 	case ^Expr_Cond:
-		return argument_needs_context(v.then) || argument_needs_context(v.otherwise)
+		return max(argument_context(v.then), argument_context(v.otherwise))
+	case ^Expr_Unary:
+		return argument_context(v.operand)
+	case ^Expr_Binary:
+		if comparison_operator(v.op) || v.op == .And_And || v.op == .Or_Or || v.op == .In {
+			return .None
+		}
+		// A shift's count has a type of its own.
+		if v.op == .Shl || v.op == .Shr {
+			return argument_context(v.lhs)
+		}
+		return max(argument_context(v.lhs), argument_context(v.rhs))
 	case ^Expr_Composite:
-		return v.type_expr == nil
+		if v.type_expr != nil {
+			return .None
+		}
+		return v.capture == nil ? .Waits : .Hint
 	case ^Expr_Selector:
-		return v.operand == nil
+		return v.operand == nil ? .Waits : .None
 	case ^Expr_Call:
-		sel, is_selector := v.callee.(^Expr_Selector)
-		return is_selector && sel.operand == nil
+		return is_implicit_selector(v.callee) ? .Waits : .None
 	}
-	return false
+	return .None
 }
 
-// Whether an argument has no type until its parameter gives it one (design.md
-// "Arguments typed after inference").
-argument_takes_context :: proc(e: Expr) -> bool {
-	return argument_needs_context(e) && argument_can_wait(e)
-}
-
-// A capture literal lowers to a composite but has its own type, so it is
-// checked, and binds, like any typed argument; only the forms that have no
-// type without a destination wait.
+// The candidates the call's argument count and names fit, since no other gives
+// an argument its type; all of them when none fits, which the call then reports.
 @(private = "file")
-argument_can_wait :: proc(e: Expr) -> bool {
-	#partial switch v in e {
-	case ^Expr_Cond:
-		return (argument_needs_context(v.then) && argument_can_wait(v.then)) ||
-			(argument_needs_context(v.otherwise) && argument_can_wait(v.otherwise))
-	case ^Expr_Composite:
-		return v.capture == nil
+candidates_taking_shape :: proc(k: ^Checker, candidates: []Symbol_Id, args: []Argument, offset: int) -> []Symbol_Id {
+	if len(candidates) < 2 {
+		return candidates
+	}
+	fitting := make([dynamic]Symbol_Id, 0, len(candidates), context.temp_allocator)
+	for candidate in candidates {
+		if candidate_takes_shape(k, candidate, args, offset) {
+			append(&fitting, candidate)
+		}
+	}
+	return len(fitting) > 0 ? fitting[:] : candidates
+}
+
+@(private = "file")
+candidate_takes_shape :: proc(k: ^Checker, candidate: Symbol_Id, args: []Argument, offset: int) -> bool {
+	Slot :: struct {
+		name:           Identifier_Id,
+		optional, pack: bool,
+	}
+	sym := symbol_of(k.c, candidate)
+	if sym == nil {
+		return true
+	}
+	slots := make([dynamic]Slot, context.temp_allocator)
+	open := false // takes any number of positional arguments
+	if sym.generic {
+		template := generic_template_for(k, candidate)
+		literal := template == nil ? nil : decl_proc_literal(template.decl)
+		if literal == nil || literal.signature == nil {
+			return true
+		}
+		for parameter in literal.signature.params {
+			pack := parameter.mode == .Variadic
+			open ||= pack
+			for entry in parameter.names {
+				append(&slots, Slot{name_identifier(k.c, entry.name), pack || parameter.default != nil, pack})
+			}
+		}
+	} else {
+		info := underlying_info(k.c, sym.proc_type)
+		if info == nil || info.kind != .Proc {
+			return true
+		}
+		pack_index := variadic_parameter_index(info)
+		open = pack_index >= 0 || info.c_vararg
+		for _, index in sym.params {
+			slot := Slot{pack = index == pack_index}
+			slot.optional = slot.pack || index < len(sym.param_defaults) && sym.param_defaults[index] != nil
+			if index < len(sym.param_symbols) {
+				if parameter := symbol_of(k.c, sym.param_symbols[index]); parameter != nil {
+					slot.name = parameter.name
+				}
+			}
+			append(&slots, slot)
+		}
+	}
+	// What an argument fills needs no default.
+	for index in 0 ..< min(offset, len(slots)) {
+		slots[index].optional = true
+	}
+	for arg, index in args {
+		if arg.mode == .Spread {
+			return open
+		}
+		if arg.name.text == "" {
+			if index + offset < len(slots) {
+				slots[index + offset].optional = true
+			} else if !open {
+				return false
+			}
+			continue
+		}
+		name := intern_identifier(k.c, arg.name.text)
+		found := false
+		for &slot in slots {
+			if slot.name == name && !slot.pack {
+				slot.optional, found = true, true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	for slot in slots {
+		if !slot.optional {
+			return false
+		}
 	}
 	return true
 }
@@ -269,14 +370,41 @@ constant_conversion_preserves_kind :: proc(c: ^Compiler, from, to: Type_Id) -> b
 	return false
 }
 
-// Whether an argument's constant, when it has one, is representable as `type`.
+// Whether an argument's constant, or each one an unfixed argument with a run-time
+// part leaves to its parameter (`materialize_unfixed_parts`), is representable as
+// `type`.
 @(private = "file")
 constant_fits :: proc(c: ^Compiler, arg: Arg_Info, type: Type_Id) -> bool {
 	if arg.const_value.kind == .Invalid {
-		return true
+		return unfixed_parts_fit(c, arg.expr, type)
 	}
 	_, fits := convert_const(c, arg.const_value, type, false)
 	return fits
+}
+
+@(private = "file")
+unfixed_parts_fit :: proc(c: ^Compiler, e: Expr, type: Type_Id) -> bool {
+	base := expr_base(e)
+	if base == nil || !type_is_untyped(c, base.type) {
+		return true
+	}
+	if base.const_value.kind != .Invalid {
+		_, fits := convert_const(c, base.const_value, type, false)
+		return fits
+	}
+	#partial switch v in e {
+	case ^Expr_Cond:
+		return unfixed_parts_fit(c, v.then, type) && unfixed_parts_fit(c, v.otherwise, type)
+	case ^Expr_Unary:
+		return unfixed_parts_fit(c, v.operand, type)
+	case ^Expr_Binary:
+		if comparison_operator(v.op) {
+			return true
+		}
+		shift := v.op == .Shl || v.op == .Shr
+		return unfixed_parts_fit(c, v.lhs, type) && (shift || unfixed_parts_fit(c, v.rhs, type))
+	}
+	return true
 }
 
 // Side-effect-free conversion rank; materialization happens after selection.
@@ -291,10 +419,13 @@ argument_rank :: proc(k: ^Checker, arg: Arg_Info, param: Type_Id, mode: Param_Mo
 	if param == INVALID_TYPE || arg.type == INVALID_TYPE {
 		return RANK_NONE
 	}
-	adjusted := false
+	// A value for a parameter written `self: ^` is borrowed, whether it is the
+	// receiver or passed as an argument to `Type.method`.
+	adjusted := mode == .Borrow
 	if arg.is_receiver {
-		// A receiver's mode is implicit, so it costs `RANK_ADJUST` instead of
-		// needing a match.
+		// A receiver's mode is implicit, so an `inout` one costs `RANK_ADJUST`
+		// instead of needing a match, and a consuming one takes an owned receiver
+		// as it is.
 		if mode == .Move {
 			if !expression_is_owned_argument(arg.expr) {
 				return RANK_NONE
@@ -305,8 +436,7 @@ argument_rank :: proc(k: ^Checker, arg: Arg_Info, param: Type_Id, mode: Param_Mo
 			// design.md "Receiver forms": `self: inout` borrows the caller's variable.
 			return RANK_NONE
 		}
-		// A consuming receiver takes an owned receiver as it is.
-		adjusted = mode != .Value && mode != .Move
+		adjusted ||= mode == .Inout
 	} else if (mode == .Inout) != (arg.mode == .Inout) || (mode == .Move && !expression_is_owned_argument(arg.expr)) {
 		return RANK_NONE
 	}
@@ -572,8 +702,9 @@ build_candidate :: proc(k: ^Checker, symbol_id: Symbol_Id, args: []Arg_Info, sit
 			return cand
 		}
 		cand.ranks[index] = rank
-		// `argument_rank` lets only an owned argument reach a `move` parameter.
-		if mode == .Move {
+		// `argument_rank` lets only an owned argument reach a `move` parameter, or
+		// one that waits, which takes no part in choosing.
+		if mode == .Move && !arg.waiting {
 			cand.consumed += 1
 		}
 	}
@@ -678,6 +809,7 @@ build_generic_candidate :: proc(k: ^Checker, template: ^Generic_Template, args: 
 	cand.parametric = true
 	cand.omitted += inference.compile_omitted
 	cand.instance = instance
+	cand.compile_time = inference.compile_time
 	return cand
 }
 
@@ -726,7 +858,36 @@ tie_break :: proc(k: ^Checker, a, b: ^Candidate) -> int {
 	if a.parametric != b.parametric {
 		return a.parametric ? 1 : -1
 	}
-	return a.parametric ? compare_generic_specificity(k, a.template, b.template) : 0
+	if !a.parametric {
+		return 0
+	}
+	#partial switch pattern_relations(argument_patterns(k, a), argument_patterns(k, b)) {
+	case .Left:  return -1
+	case .Right: return 1
+	}
+	return 0
+}
+
+// The written parameter type each of the call's arguments fills, which
+// tie-breaker 5 compares, or nil where none takes part: a `$` parameter's is
+// concrete, and an argument that waits chooses nothing (design.md "Arguments
+// typed after inference").
+@(private = "file")
+argument_patterns :: proc(k: ^Checker, cand: ^Candidate) -> []Expr {
+	patterns := make([]Expr, len(cand.compile_time), context.temp_allocator)
+	runtime := runtime_parameter_patterns(k, cand.template)
+	next := 0
+	for compile_time, index in cand.compile_time {
+		if compile_time {
+			continue
+		}
+		slot := cand.slots[next]
+		if slot >= 0 && slot < len(runtime) && !cand.args[next].waiting {
+			patterns[index] = runtime[slot]
+		}
+		next += 1
+	}
+	return patterns
 }
 
 @(private = "file")

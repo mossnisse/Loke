@@ -1,0 +1,29 @@
+// design.md "Borrowed dynamic interface values": a view of a base interface keeps
+// the borrow and the capability of the view it came from.
+package main;
+
+Named :: interface($Self: type) { slot name: proc(self) -> int; slot set: proc(self: inout Self, n: int); }
+Derived :: interface($Self: type) { Named(Self); }
+Other :: interface($Self: type) { slot other: proc(self) -> int; }
+A :: struct { n: int }
+impl A { name :: proc(self) -> int { return self.n; } set :: proc(self: inout, n: int) { self.n = n; } }
+
+passed :: proc(d: dyn Derived) -> dyn Named { return d; }
+local :: proc() -> dyn Named { a := A{1}; d := (dyn Derived)(&a); return d; }
+
+held :: proc() {
+	a := A{1};
+	d := (dyn mut Derived)(&mut a);
+	n: dyn Named = d;
+	d.set(3);
+	n.name();
+}
+
+main :: proc() {
+	a := A{1};
+	r := (dyn Derived)(&a);
+	q: dyn mut Named = r;
+	s := (dyn mut Named)(r);
+	o: dyn Other = r;
+	back: dyn Derived = passed(r);
+}

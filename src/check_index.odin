@@ -232,7 +232,7 @@ check_in :: proc(k: ^Checker, v: ^Expr_Binary) {
 	if type_kind(k.c, container) != .Map {
 		// design.md "Operator declarations": an element with no type of its own waits
 		// for the declared operator's parameter, as an argument does.
-		waits := argument_takes_context(v.lhs)
+		waits := argument_context(v.lhs) == .Waits
 		element := waits ? INVALID_TYPE : check_single_expr(k, v.lhs)
 		if element == INVALID_TYPE && !waits {
 			return

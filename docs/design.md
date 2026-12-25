@@ -3665,7 +3665,10 @@ impl Meters {
 
 Candidates are ranked with the same algorithm as named-procedure overloads.
 Candidate formation first rejects an arity mismatch, an incompatible parameter
-mode, or an unsatisfied constraint. Each remaining candidate gets one conversion
+mode, or an unsatisfied constraint. An unfixed constant that the parameter's type
+cannot represent rejects it too, and so does either operand of `300 if wide else 1`.
+A name that nothing declares, written in a candidate's signature, is an error
+there, generic or not, and rejects nothing. Each remaining candidate gets one conversion
 rank per argument:
 
 0. Exact type and parameter-mode match.
@@ -3698,7 +3701,8 @@ When conversion vectors are identical, tie-breakers apply in order:
    candidate consuming more owned arguments wins. Owned arguments can still use
    ordinary parameters if no consuming candidate is viable. Borrowed places
    cannot use `move` parameters. This preference applies only to tied conversion
-   vectors and precedes structural tie-breakers.
+   vectors and precedes structural tie-breakers. An argument that waits for
+   inference is not counted.
 2. A fixed-arity candidate beats a variadic one, and of two variadic
    candidates, the one whose `..^T` pack lends fewer arguments wins, so a pack
    that copies beats one that lends.
@@ -3706,7 +3710,9 @@ When conversion vectors are identical, tie-breakers apply in order:
 4. A non-parametric candidate beats a parametric one.
 5. Between parametric candidates, a structural specialization beats an
    unspecialized parameter (`Table(string, int)` beats `Table($K, $V)`); if
-   neither is more specialized, the call is ambiguous.
+   neither is more specialized, the call is ambiguous. The parameters compared are
+   the ones each argument fills, whatever their positions, so named arguments and
+   elements of a pack count alike; an argument that waits for inference is left out.
 
 **Constraints decide whether a candidate is viable, never which viable candidate
 wins.** `interface` applications and `where` clauses are filters; only structure
@@ -4720,7 +4726,9 @@ requirement. The application's other requirements, and the applications it
 composes, reach that member through the same selector. So when `Measured(T)`
 requires `T.Unit -> type` and composes `Length(T.Unit)`, a type that the
 package of `Measured` extends with a private `Unit` meets `Measured` in every
-package, and `Length` is applied to that `Unit`.
+package, and `Length` is applied to that `Unit`. An associated constant that a
+slot's signature names, such as `V.Element`, is found the same way, whether or not
+a requirement asks for it.
 
 **Named slot form** `slot name: proc(...);` declares a method requirement:
 
@@ -4862,7 +4870,9 @@ immutable evidence that the concrete type satisfies the interface's named slots.
 Its slot implementations must be inherent to the concrete type or declared in
 the interface's own package; caller-local extensions do not participate. So two
 packages cannot erase the same type behind the same interface and get different
-behavior, and no import can change what a `dyn` value does.
+behavior, and no import can change what a `dyn` value does. The types in a slot's
+signature are read there too: where `V.Element` is an associated constant that two
+packages each add to `V`, a view's slot means the one of the interface's package.
 
 A witness is not a source-level value. It is used only for calls through `dyn`.
 
@@ -4882,6 +4892,12 @@ slots and invoked without knowing the subject's size. It must meet all of these:
   convention, and has no omitted-argument defaults;
 - the subject occurs exactly once in the slot signature, as the first `self`,
   `self: ^`, or `self: inout Self` receiver, and nowhere else.
+
+A `dyn` type is also an error when a slot's signature, or an application the
+interface composes, does not resolve for its arguments, as `V.Element` does not
+for a `V` without one. A slot may name a `dyn` view of its own interface, but not
+of an endless series of applications, as a slot of `Grow(N)` taking
+`dyn Grow(N + 1)` does; an implementation limits how many follow one another.
 
 These rules exclude constructors, `Self`-returning methods, consuming methods,
 generic methods, and binary operations needing another value of the same hidden
@@ -5021,7 +5037,8 @@ owner and callbacks; a `dyn` view never extends the payload's lifetime.
 `dyn proc(parameters) -> Result` borrows any [callable](#calling-a-value) with
 that signature. It abbreviates
 `dyn Callable(proc(parameters) -> Result)`; both spellings name the
-same type. Its two words hold a data pointer and the code pointer to call,
+same type, and so does `dyn Callable(Op)` where `Op` is distinct over that
+procedure type. Its two words hold a data pointer and the code pointer to call,
 rather than a slot table.
 
 A non-generic callback API can use this view without knowing the callable's
@@ -7746,9 +7763,11 @@ t := same(x, "a"); // error: `"a"` does not convert to f64
 
 An argument that takes its type from its parameter, an [implicit
 selector](#implicit-selector-expression) such as `.Red`, `.none`, or
-`.some(y)`, a literal written without its type such as `{4, 5}`, or a
-[conditional expression](#conditional-expression) with such an operand, has no
-type of its own to infer from. When the runtime parameter it fills names the
+`.some(y)`, a literal written without its type such as `{4, 5}`, or an
+expression that passes its type on to such an operand, has no type of its own to
+infer from. A [conditional expression](#conditional-expression) passes its type
+on, `&{4, 5}` its pointee's, and an operator other than a comparison its result's,
+as in `{4, 5} + offset`. When the runtime parameter it fills names the
 procedure's `$` parameters, the argument waits: the other arguments, and
 omitted `$` parameters' defaults, bind them first, and the argument is then
 typed against the parameter type with them substituted. Named arguments,
@@ -7781,7 +7800,9 @@ still evaluated in written order ([Evaluation order](#evaluation-order)).
 
 In a call through a [procedure group](#explicit-procedure-overloading), an
 argument waits when any member's parameter for it names that member's `$`
-parameters. It then takes no part in choosing the member: the group is resolved
+parameters. Only the members the call could fill are asked, here and for the type
+an argument takes from its parameter: a member that takes fewer arguments, needs
+more, or has no parameter of a written name gives none of them a type. It then takes no part in choosing the member: the group is resolved
 from the other arguments, as a destination type checks a selected result
 afterward ([Operator lookup and overload
 resolution](#operator-lookup-and-overload-resolution)), and the argument is

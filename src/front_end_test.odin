@@ -2946,3 +2946,18 @@ shared_record_chain_is_counted_within_the_budget :: proc(t: ^testing.T) {
 	testing.expect(t, const_exceeds_budget(c, array_of(c, array_of(c, TYPE_U8, max(u64)), max(u64))))
 	testing.expect(t, !const_exceeds_budget(c, array_of(c, array_of(c, TYPE_U8, max(u64)), 0)))
 }
+
+// A snippet of a long line shows the part around the error, in whole characters.
+@(test)
+test_snippet_window :: proc(t: ^testing.T) {
+	short := "x := # 2;"
+	lo, hi := snippet_window(short, 5)
+	testing.expect(t, lo == 0 && hi == len(short), "a short line is not shown whole")
+
+	long := strings.repeat("é", 1000, context.temp_allocator)
+	for at in ([]int{0, 2, 998, 1000, 1998, 2000}) {
+		lo, hi = snippet_window(long, at)
+		testing.expectf(t, lo <= at && at <= hi && hi - lo <= SNIPPET_BYTES + 2, "%d is not in %d..%d", at, lo, hi)
+		testing.expectf(t, lo % 2 == 0 && hi % 2 == 0, "%d..%d cuts a character", lo, hi)
+	}
+}

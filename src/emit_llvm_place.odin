@@ -28,7 +28,62 @@ LARGE_VALUE_BYTES :: 128
 
 @(private)
 is_large_value :: proc(e: ^Emitter, type: Type_Id) -> bool {
-	return type != INVALID_TYPE && type_size(e.c, type) > LARGE_VALUE_BYTES
+	return type != INVALID_TYPE &&
+	       (type_size(e.c, type) > LARGE_VALUE_BYTES || type_kind_is_aggregate(e.c, type) && holds_wide_vector(e, type))
+}
+
+@(private = "file")
+type_kind_is_aggregate :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	#partial switch underlying_kind(c, type) {
+	case .Struct, .Union, .Array:
+		return true
+	}
+	return false
+}
+
+// Whether a value of `type` crosses calls by pointer: a large one, or a vector
+// that baseline code and a copy for a higher level would pass in different
+// registers, which is a first-class value on both sides of the call.
+@(private)
+passes_by_address :: proc(e: ^Emitter, type: Type_Id) -> bool {
+	return is_large_value(e, type) || type != INVALID_TYPE && underlying_kind(e.c, type) == .Simd && holds_wide_vector(e, type)
+}
+
+// `value` as an operand of a call that takes a `type` by value.
+@(private)
+passed_operand :: proc(e: ^Emitter, type: Type_Id, value: string) -> string {
+	return passes_by_address(e, type) ? value_address(e, type, value) : value
+}
+
+// compiler-architecture.md "CPU dispatch": whether `type` is or holds by value a
+// vector wider than the 16 bytes every x86-64 processor has registers for, in a
+// module with copies for a level whose registers are wider.
+@(private = "file")
+holds_wide_vector :: proc(e: ^Emitter, type: Type_Id) -> bool {
+	if !e.widens_registers || type_size(e.c, type) <= 16 {
+		return false
+	}
+	if held, known := e.wide_vectors[type]; known {
+		return held
+	}
+	held := false
+	info := underlying_info(e.c, type)
+	#partial switch info.kind {
+	case .Simd:
+		held = true
+	case .Array:
+		held = holds_wide_vector(e, info.element)
+	case .Struct:
+		for field in info.fields {
+			held ||= holds_wide_vector(e, symbol_of(e.c, field).type)
+		}
+	case .Union:
+		for payload in info.variants {
+			held ||= payload != INVALID_TYPE && holds_wide_vector(e, payload)
+		}
+	}
+	e.wide_vectors[type] = held
+	return held
 }
 
 // Storage for one value of `type` within the current full expression, aligned

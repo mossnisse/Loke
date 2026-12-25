@@ -5,7 +5,7 @@ package main;
 
 @(deprecated = "old") N :: proc() -> int { return 2; }
 
-f :: proc($T: type, a: [N()]int, b: Unknown) {}
+f :: proc($T: type, a: [N()]int, b: T.Unknown) {}
 
 main :: proc() {
 	f(int, [2]int{1, 2}, 1);

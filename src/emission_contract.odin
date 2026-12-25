@@ -179,6 +179,13 @@ validate_witnesses :: proc(c: ^Compiler) -> bool {
 		}
 		ordered[witness] = true
 	}
+	for witness in c.witness_order {
+		for base in witness.bases {
+			if !ordered[base] {
+				return emission_contract_error(c, "a witness holds a base interface's that is not emitted")
+			}
+		}
+	}
 	for _, spelling in c.float_spellings {
 		if !emission_procedure_available(c, spelling) {
 			return emission_contract_error(c, "a printed float has no checked spelling")

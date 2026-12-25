@@ -11,6 +11,25 @@ checklist.
 
 ### Breaking changes
 
+- An unknown name in a generic procedure's signature is `L0306` where it is declared
+  ([Operator lookup and overload
+  resolution](docs/design.md#operator-lookup-and-overload-resolution)). A group passed over the member
+  and ran another. Upgrade by correcting the name, or by removing the procedure.
+- An argument typed after inference no longer makes a group prefer a member that takes it by `move`,
+  and the more specialized member is found by comparing what each argument fills rather than parameters
+  by position ([Operator lookup and overload
+  resolution](docs/design.md#operator-lookup-and-overload-resolution)). A few calls run another member,
+  or are `L0391`. Upgrade by calling the member by name, or by writing the argument's type.
+- The types in a slot's signature mean the same in every package that views the interface: what they
+  mean in the interface's own ([Runtime polymorphism](docs/design.md#runtime-polymorphism)). With an
+  `int.Elem` in two packages, a call through the view passed one type to a method that took the other.
+  Upgrade by passing what the interface's package says, or by declaring the constant there alone.
+- A `dyn` type is `L0463` when a slot is generic, or when a slot's signature does not resolve for the
+  view's arguments ([Dyn compatibility](docs/design.md#dyn-compatibility)). The slot was missing from
+  the view. Upgrade by correcting the slot, or by moving it to an interface that no view names.
+- An `@(export)` of `memcmp` with another type is `L0600`, and one whose name starts with `llvm.` is
+  `L0635` ([C runtime](docs/compiler-guide.md#c-runtime)). The first made every text comparison wrong,
+  and the second failed in clang. Upgrade by renaming the export with `@(link_name)`.
 - Two generic `impl` blocks of equal rank cannot both give an instance a `hook(copy)`, `hook(drop)`,
   `==`, or `hash` of one name, nor an operator and a method of one name
   ([Generic types](docs/design.md#generic-types)). Neither hook ran, so a resource was never released,
@@ -738,6 +757,26 @@ checklist.
 
 ### Fixed
 
+- A `dyn` view converts to a view of an interface its own composes, written or not, as design.md
+  said ([Implicit type conversions](docs/design.md#implicit-type-conversions)). It was `L0310` or
+  `L0464`. `(dyn I)(view)` of a `dyn mut I` is accepted too.
+- An interface with a slot that takes or returns a `dyn mut` view of itself can be viewed. Its two
+  views disagreed about the type, as in "cannot pass `dyn mut I` with `dyn mut I`".
+- An interface whose slot names a view of a further application of it, as `dyn Grow(N + 1)` in
+  `Grow(N)`, is `L0436`. The compiler overflowed its stack.
+- `dyn Callable(Op)` with a distinct procedure type `Op` holds an `Op`, and is the same type as the
+  `dyn proc` it wraps ([Borrowed callable views](docs/design.md#borrowed-callable-views)).
+- A value that is or holds a vector wider than 16 bytes reaches and leaves an
+  [`@(cpu_dispatch="x86-64-v3")`](docs/design.md#cpu_dispatchstring) procedure and what it calls whole.
+  Lanes were lost, or the program crashed.
+- In a call of a method, a group or a generic procedure
+  ([Operator lookup and overload
+  resolution](docs/design.md#operator-lookup-and-overload-resolution)): `&{1, 2}` and `{1, 2} + p` take
+  their types from the parameter; `300 if b else 1` does not choose a `u8`; `C.method(c)` prefers a
+  plain `self` to a `self: ^` as `c.method()` does; and a member that cannot take the call's arguments
+  no longer leaves `.X` without a type.
+- A diagnostic on a line longer than 240 bytes shows the part of it around the error. Generated code on
+  one line printed the whole line for each error: 97 MB for 8,000 of them.
 - A literal whose parts are all constants is dropped as any temporary is where a `foreach` walks it, a
   `switch` tests it, or `==` compares it ([Temporaries and procedure
   boundaries](docs/design.md#temporaries-and-procedure-boundaries)). Its `hook(drop)` never ran.

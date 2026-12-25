@@ -172,6 +172,10 @@ prov_transferred_type :: proc(c: ^Compiler, argument: Expr) -> Type_Id {
 	if base.erased_from != INVALID_TYPE {
 		return base.erased_from
 	}
+	// A view converted to a base interface's is still what it was.
+	if type_is_dyn(c, base.widened_from) {
+		return base.widened_from
+	}
 	if call, is_call := argument.(^Expr_Call); is_call && len(call.bound) == 1 && call.bound[0] != nil {
 		kind := underlying_kind(c, call.type)
 		#partial switch _ in call.operation {

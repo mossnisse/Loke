@@ -28,7 +28,8 @@ Expr_Base :: struct {
 	// A scalar widened to a SIMD vector: the lane type to splat from.
 	splat_from:  Type_Id,
 	// An anonymous union widened by label: the smaller union to remap from. A
-	// copy site clones at this type before remapping.
+	// copy site clones at this type before remapping. Or a `dyn` view converted to
+	// a composed base interface: the view it was.
 	widened_from: Type_Id,
 	// A copy site's source: the type a copy of this place clones at, which may
 	// run `hook(copy)`.

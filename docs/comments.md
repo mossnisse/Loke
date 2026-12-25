@@ -3467,6 +3467,8 @@ package's benefit.
 Only a direct call reaches a copy. A call through a procedure value or `dyn`
 value reaches the procedure as written, which is correct at any level and
 only slower; following values would make a copy of every procedure of a type.
+It is correct because a vector wider than 16 bytes then travels by address: LLVM
+would pass it in the registers of whichever level each side was compiled for.
 
 `math.fma_is_instruction()` stopped being a constant for this, since a copy
 must answer differently from the procedure it copies, which a `when` decided

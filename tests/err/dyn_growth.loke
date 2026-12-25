@@ -1,0 +1,9 @@
+// design.md "Dyn compatibility": a view whose slot names a view of a further
+// application of the interface has no end.
+package main;
+
+Grow :: interface($Self: type, $N: int) { slot grow: proc(self, x: ^dyn Grow(N + 1)) -> int; slot n: proc(self) -> int; }
+
+take :: proc(x: dyn Grow(1)) -> int { return x.n(); }
+
+main :: proc() {}

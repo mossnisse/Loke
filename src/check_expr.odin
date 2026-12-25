@@ -1989,6 +1989,14 @@ materialize :: proc(k: ^Checker, e: Expr, target: Type_Id) -> bool {
 		base.type = target
 		return true
 	}
+	// design.md "Borrowed dynamic interface values": the same data pointer with the
+	// base interface's witness, which the backend reads from the view's own.
+	if dyn_converts_to_base(k.c, base.type, target) {
+		request_dyn_base(k, base.type, target)
+		base.widened_from = base.type
+		base.type = target
+		return true
+	}
 	if !type_is_untyped(k.c, base.type) {
 		record_proc_contract_check(k.c, base.type, target, base.span)
 		return true

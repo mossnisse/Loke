@@ -1,0 +1,63 @@
+// design.md "Borrowed dynamic interface values": a view converts to its read-only
+// capability and to each interface its own composes, written out or not, and an
+// interface may name views of itself.
+package main;
+
+import "core:fmt";
+import "base:interfaces";
+
+Named :: interface($Self: type) { slot name: proc(self) -> string; }
+Sized :: interface($Self: type, $N: int) { slot size: proc(self: ^) -> int; slot grow: proc(self: inout Self, by: int); }
+Both :: interface($Self: type) { Named(Self); Sized(Self, 4); slot both: proc(self) -> int; }
+Top :: interface($Self: type) { Both(Self); }
+A :: struct { n: int }
+impl A { name :: proc(self) -> string { return "A"; } size :: proc(self: ^) -> int { return self.n; } grow :: proc(self: inout, by: int) { self.n += by; } both :: proc(self) -> int { return self.n * 100; } }
+B :: struct { s: string }
+impl B { name :: proc(self) -> string { return self.s; } size :: proc(self: ^) -> int { return 7; } grow :: proc(self: inout, by: int) { } both :: proc(self) -> int { return 1; } }
+say :: proc(d: dyn Named) -> string { return d.name(); }
+up :: proc(d: dyn mut Top) -> dyn mut Sized(4) { return d; }
+Holder :: struct { v: dyn Named }
+pack :: proc(xs: ..dyn Named) { foreach (x in xs) { fmt.print(x.name(), ""); } fmt.println(); }
+which :: proc(d: dyn Both) -> string { return "both"; }
+whichn :: proc(d: dyn Named) -> string { return "named"; }
+w :: proc{which, whichn};
+
+// A slot that names the view being formed.
+Next :: interface($Self: type) { slot next: proc(self, o: dyn mut Next) -> int; slot id: proc(self) -> int; }
+impl A { id :: proc(self) -> int { return self.n; } next :: proc(self, o: dyn mut Next) -> int { return o.id(); } }
+
+// A distinct procedure type is viewed as what it wraps.
+Op :: distinct proc(n: int) -> int;
+inc :: proc(n: int) -> int { return n + 1; }
+
+main :: proc() {
+	a := A{5}; b := B{"bee"};
+	t := (dyn mut Top)(&mut a);
+	s := up(t);
+	s.grow(3);
+	fmt.println(t.both());
+	x := (dyn Top)(&b);
+	n: dyn Named = x;
+	fmt.println(say(x), say(n), n.name(), say((dyn Named)(x)));
+	bb: dyn Both = x;
+	fmt.println(bb.both(), say(bb), ((dyn Sized(4))(bb)).size());
+	h := Holder{v = x};
+	fmt.println(h.v.name());
+	hs := [dynamic]dyn Named{};
+	hs.append(x); hs.append(bb);
+	fmt.println(hs[1].name());
+	pack(x, A{1}, bb, n);
+	c := true;
+	m: dyn Named = x if c else bb;
+	fmt.println(m.name(), w(bb), w(n));
+	o: Option(dyn Named) = .some(x);
+	switch (o) { case .some(v): fmt.println(v.name()); case .none: }
+	r := (dyn Top)(t);
+	fmt.println(r.both());
+	k := A{1}; l := A{2};
+	fmt.println(((dyn Next)(&k)).next((dyn mut Next)(&mut l)));
+	op: Op = inc;
+	held: dyn interfaces.Callable(Op) = op;
+	same: dyn proc(n: int) -> int = held;
+	fmt.println(held(1), same(2));
+}

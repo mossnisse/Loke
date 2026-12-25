@@ -1,0 +1,25 @@
+// design.md "Operator lookup and overload resolution": neither member of a group
+// is the more specialized when each is for another argument, an argument that waits
+// decides nothing, and an unknown name in a member's signature is an error rather
+// than a reason to pass the member over.
+package main;
+
+outer :: proc(a: [][]$T, b: $U) {}
+inner :: proc(b: []$V, a: $W) {}
+crossed :: proc{outer, inner};
+
+copied :: proc(x: $T, p: [2]T) {}
+moved :: proc(x: $T, p: move [2]T) {}
+waits :: proc{copied, moved};
+
+broken :: proc(x: []$T) -> Missing { return x; }
+whole :: proc(x: $T) {}
+group :: proc{broken, whole};
+
+main :: proc() {
+	rows: [][]int = {};
+	row: []int = {};
+	crossed(a = rows, b = row);
+	waits(1, {2, 3});
+	group(row);
+}

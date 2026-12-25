@@ -3,6 +3,7 @@
 package lokec
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 // `(dyn I)(&value)`: the data pointer plus the witness, or for a callable view
@@ -35,6 +36,20 @@ emit_dyn_view_value :: proc(e: ^Emitter, address: string, from, as_type: Type_Id
 		return "undef"
 	}
 	return dyn_view_value(e, llvm_type(e, as_type), address, witness_name(e, witness))
+}
+
+// The `from` view as one of the base interface `into` views: the same data, with
+// the base's witness, which follows the slots of the view's own (`emit_witness`).
+@(private)
+emit_dyn_base_view :: proc(e: ^Emitter, view: string, from, into: Type_Id) -> string {
+	position, requested := slice.linear_search(e.c.dyn_bases_used[carrier_abi_type(e.c, from)][:], dyn_base_index(e.c, from, into))
+	if !requested {
+		backend_fail(e, "a view reached a base interface that no witness holds")
+		return "undef"
+	}
+	storage := llvm_type(e, from)
+	witness := emit_witness_slot(e, extract(e, storage, view, DYN_WITNESS), len(e.c.dyn_slots[from]) + position)
+	return dyn_view_value(e, llvm_type(e, into), extract(e, storage, view, DYN_DATA), witness)
 }
 
 // The witness the checker requested for a `from` viewed as `view`.
@@ -92,7 +107,7 @@ emit_witness_slot :: proc(e: ^Emitter, witness: string, index: int) -> string {
 
 // The witness table `witness_order[order]`, one per `(Interface, Concrete,
 // arguments)`, after the thunk it holds per slot, which re-types the erased
-// receiver.
+// receiver. The witnesses of its base interfaces follow the slots.
 @(private)
 emit_witness :: proc(e: ^Emitter, order: int) {
 	witness := e.c.witness_order[order]
@@ -100,14 +115,17 @@ emit_witness :: proc(e: ^Emitter, order: int) {
 		emit_witness_thunk(e, witness, slot, index)
 	}
 	debug_mark_witness(e, order)
-	fmt.sbprintf(&e.b, "%s = private unnamed_addr constant [%d x ptr] [", witness_name(e, witness), len(witness.slots))
+	entries := make([dynamic]string, 0, len(witness.slots) + len(witness.bases), context.temp_allocator)
 	for _, index in witness.slots {
-		if index > 0 {
-			fmt.sbprint(&e.b, ",")
-		}
-		fmt.sbprintf(&e.b, " ptr %s", witness_thunk_name(e, witness, index))
+		append(&entries, fmt.tprintf("ptr %s", witness_thunk_name(e, witness, index)))
 	}
-	fmt.sbprintln(&e.b, " ]")
+	for base in witness.bases {
+		append(&entries, fmt.tprintf("ptr %s", witness_name(e, base)))
+	}
+	fmt.sbprintfln(
+		&e.b, "%s = private unnamed_addr constant [%d x ptr] [ %s ]",
+		witness_name(e, witness), len(entries), strings.join(entries[:], ", ", context.temp_allocator),
+	)
 	fmt.sbprintln(&e.b, "")
 }
 
@@ -137,7 +155,7 @@ emit_witness_thunk :: proc(e: ^Emitter, witness: ^Witness, slot: Witness_Slot, i
 	receiver_type, receiver := "ptr", "%arg0"
 	if !param_mode_is_pointer(symbol_param_mode(e.c, target, 0)) {
 		receiver_type = param_llvm(e, target.params[0], .Value)
-		receiver = load_place(e, target.params[0], "%arg0")
+		receiver = passed_operand(e, target.params[0], load_place(e, target.params[0], "%arg0"))
 	}
 	emit_forwarding_call(e, target, signature, symbol_name(e, slot.target), receiver_type, receiver)
 	fmt.sbprintln(&e.b, "")

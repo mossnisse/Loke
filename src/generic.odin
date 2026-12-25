@@ -73,6 +73,8 @@ Generic_Template :: struct {
 	// Alias templates only: the view of an application is being built, so one
 	// reached again from inside stays an application (`alias_view_of_application`).
 	expanding:   bool,
+	// Procedure templates only, once asked for (`runtime_parameter_patterns`).
+	runtime_patterns: []Expr,
 }
 
 Generic_Param_Decl :: struct {
@@ -218,6 +220,7 @@ reject_uninstantiated_generic :: proc(k: ^Checker, d: ^Decl) {
 		for name in signature_poly_names(literal) {
 			rejected |= reject_reserved_name(k, name.id, name.span)
 		}
+		rejected |= reject_unknown_signature_names(k, literal.signature)
 	}
 	if record := decl_record(d); record != nil {
 		stand_ins := new_scope(k.c, k.scope, .Local)
@@ -247,6 +250,39 @@ reject_uninstantiated_generic :: proc(k: ^Checker, d: ^Decl) {
 		}
 		errorf(k.c, d.span, "L0438", "a generic procedure cannot use a foreign calling convention")
 	}
+}
+
+// A name in a generic signature that nothing declares is an error in every
+// instance, so it is reported here: a call would otherwise find only that the
+// procedure does not apply, and a group would pass over it for another member.
+@(private = "file")
+reject_unknown_signature_names :: proc(k: ^Checker, signature: ^Type_Proc) -> bool {
+	Search :: struct {
+		k:     ^Checker,
+		bound: [dynamic]string,
+		found: bool,
+	}
+	search := Search{k = k, bound = make([dynamic]string, context.temp_allocator)}
+	bind_signature(&search.bound, signature)
+	unknown :: proc(data: rawptr, node: Expr) -> bool {
+		search := (^Search)(data)
+		ident, is_ident := node.(^Expr_Ident)
+		if !is_ident || slice.contains(search.bound[:], ident.name) ||
+		   lookup_symbol(search.k.scope, identifier_of(search.k.c, ident)) != INVALID_SYMBOL ||
+		   predeclared_callee(search.k, ident, "Simd", "Range", "Box") {
+			return false
+		}
+		errorf(search.k.c, ident.span, "L0306", "unknown type `%s`", ident.name)
+		search.found = true
+		return false
+	}
+	for parameter in signature.params {
+		type_syntax_any_name(parameter.type, &search, unknown, skip_field_keys = true)
+	}
+	if signature.result != nil {
+		type_syntax_any_name(signature.result.type, &search, unknown, skip_field_keys = true)
+	}
+	return search.found
 }
 
 // What a `$` parameter's type may name that only an instance binds, as a type
@@ -557,43 +593,37 @@ anon_union_pattern_variant :: proc(written: ^Type_Anon_Union, label: string) -> 
 	return nil
 }
 
-// design.md "Parametric aliases": a parameter written through an alias ranks
-// as its expansion, so `Io_Result($T)` is more specialized than
-// `Result($T, $E)`. The answer depends on the two declarations alone and is
-// kept: the views are clones in the semantic arena, which a group called at
-// thousands of sites would otherwise build again at each.
-compare_generic_specificity :: proc(k: ^Checker, a, b: ^Generic_Template) -> int {
-	if a == nil || b == nil {
-		return 0
+// The written types of a procedure template's runtime parameters, one per name,
+// for `pattern_relations` to compare; nil for a receiver, which takes its block's
+// type. design.md "Parametric aliases": a parameter written through an alias ranks
+// as its expansion, so `Io_Result($T)` is more specialized than `Result($T, $E)`.
+// Kept with the template: the views are clones in the semantic arena, which a
+// group called at thousands of sites would otherwise build again at each.
+runtime_parameter_patterns :: proc(k: ^Checker, template: ^Generic_Template) -> []Expr {
+	if template.runtime_patterns != nil {
+		return template.runtime_patterns
 	}
-	pair := [2]Symbol_Id{a.symbol, b.symbol}
-	if known, found := k.c.specificity[pair]; found {
-		return int(known)
-	}
-	left := decl_proc_literal(a.decl)
-	right := decl_proc_literal(b.decl)
-	if left == nil || right == nil || left.signature == nil || right.signature == nil {
-		return 0
-	}
-	views :: proc(k: ^Checker, template: ^Generic_Template, params: []Parameter) -> []Expr {
-		types := flat_parameter_types(params)
+	patterns := make([dynamic]Expr, k.c.semantic_allocator)
+	for parameter, parameter_index in decl_proc_literal(template.decl).signature.params {
 		// `proc(self, u: $U)` is one group, but `self` takes the block's type.
-		if template.impl_type != INVALID_TYPE && len(params) > 0 && parameter_splits_receiver(params[0], 0) {
-			types[0] = nil
+		splits := template.impl_type != INVALID_TYPE && parameter_splits_receiver(parameter, parameter_index)
+		view: Expr
+		for entry, index in parameter.names {
+			if entry.is_poly {
+				continue
+			}
+			if splits && index == 0 {
+				append(&patterns, nil)
+				continue
+			}
+			if view == nil {
+				view = alias_view(k, template.scope, parameter.type)
+			}
+			append(&patterns, view)
 		}
-		for &type in types {
-			type = alias_view(k, template.scope, type)
-		}
-		return types
 	}
-	order: i8
-	switch pattern_relations(views(k, a, left.signature.params), views(k, b, right.signature.params)) {
-	case .Left:  order = -1
-	case .Right: order = 1
-	case .Equal, .Crossed:
-	}
-	k.c.specificity[pair] = order
-	return int(order)
+	template.runtime_patterns = patterns[:]
+	return template.runtime_patterns
 }
 
 // The patterns a written type is built from, in written order. design.md
@@ -1224,7 +1254,6 @@ generic_value_text :: proc(c: ^Compiler, value: Const_Value, depth := 0) -> stri
 }
 
 // Keep the beginning and end of deep instance names without cutting UTF-8.
-@(private = "file")
 short_instantiation_name :: proc(c: ^Compiler, name: string) -> string {
 	if len(name) <= 80 { return name }
 	end, start := 64, len(name) - 12
@@ -2442,7 +2471,6 @@ push_application_frame :: proc(k: ^Checker, span: Span, symbol: Symbol_Id, bindi
 
 // The limit's report, made once, and for the program even from a probe: past the
 // limit a candidate has no answer, so a selection that dropped it would be a guess.
-@(private = "file")
 report_instantiation_limit :: proc(k: ^Checker, span: Span, format: string, args: ..any) {
 	note_unfinished(k.c)
 	if k.c.instantiation_limit_hit {

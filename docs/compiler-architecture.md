@@ -1278,6 +1278,14 @@ through a procedure value or a `dyn` value reaches the procedure as written, and
 so does one in code shared between levels, such as a generated copy of a value,
 a container's drop of its elements, or a task's start.
 
+Such a call crosses between levels, so every procedure has to pass its values the
+same way at each. LLVM passes a vector wider than 16 bytes in one register where
+the level has one that wide and in several where it does not. In a module with a
+copy for `x86-64-v3` or above, a value that is or holds such a vector therefore
+crosses calls by address, as a large value does (`passes_by_address`); a record or
+union holding one is a large value throughout (`is_large_value`). Other modules
+pass vectors in registers.
+
 A procedure that is also [`@(cold)`](design.md#cold) is cold in both of its
 copies, and so is the dispatch between them. A callee that a copy takes with it
 is cold only if it is marked itself.

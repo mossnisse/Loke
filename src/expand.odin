@@ -648,7 +648,7 @@ union_spread :: proc(k: ^Checker, v: ^Expr_Call) -> (spread: int, subject: Type_
 	// variadic path. Any other operand is checked once: a recheck would double per
 	// level of nested spreads.
 	operand := v.args[spread].value
-	if argument_needs_context(operand) {
+	if argument_context(operand) != .None {
 		return
 	}
 	subject = check_expr(k, operand)

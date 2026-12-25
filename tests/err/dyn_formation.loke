@@ -1,0 +1,16 @@
+// design.md "Dyn compatibility": a slot is non-generic, and one whose types do not
+// resolve for the view's arguments is reported where the view is named.
+package main;
+
+Generic :: interface($Self: type) { slot get: proc(self, x: $T) -> int; }
+Misspelled :: interface($Self: type) { slot get: proc(self) -> Missing; }
+Element :: interface($Self: type, $V: type) { slot get: proc(self) -> V.Element; }
+Of :: interface($Self: type, $V: type) { slot get: proc(self) -> V; }
+Composed :: interface($Self: type, $T: type) { Of(Self, T.Element); }
+
+a :: proc(d: dyn Generic) {}
+b :: proc(d: dyn Misspelled) {}
+c :: proc(d: dyn mut Element(int)) {}
+e :: proc(d: dyn Composed(int)) {}
+
+main :: proc() {}

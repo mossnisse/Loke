@@ -281,6 +281,11 @@ check_export_decl :: proc(c: ^Compiler, d: ^Decl, claimed: ^map[string]Symbol_Id
 			errorf(c, sym.span, "L0635", "an exported symbol cannot use the reserved `loke_rt_` runtime prefix: `%s`", name)
 			continue
 		}
+		// A binding may name an intrinsic, but no module can define one.
+		if strings.has_prefix(name, "llvm.") {
+			errorf(c, sym.span, "L0635", "an exported symbol cannot use the `llvm.` prefix, which names LLVM's intrinsics: `%s`", name)
+			continue
+		}
 		// Already L0438.
 		if sym.generic {
 			continue

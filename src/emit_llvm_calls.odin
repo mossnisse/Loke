@@ -926,9 +926,15 @@ emit_call_instruction :: proc(
 	// copy, or a constant's global, unless the callee takes the value over.
 	for &operand, index in operands {
 		addressed := operand[0] == '%' || operand[0] == '@' && index != consumed
-		if !addressed && !param_mode_is_pointer(param_mode_at(callee_type, index)) && is_large_value(e, callee_type.parameters[index]) {
-			spill := temporary_slot(e, callee_type.parameters[index])
-			store(e, callee_type.parameters[index], operand, spill)
+		parameter := callee_type.parameters[index]
+		if param_mode_is_pointer(param_mode_at(callee_type, index)) || index == 0 && receiver_type != "" {
+			continue
+		}
+		if !is_large_value(e, parameter) {
+			operand = passed_operand(e, parameter, operand)
+		} else if !addressed {
+			spill := temporary_slot(e, parameter)
+			store(e, parameter, operand, spill)
 			operand = spill
 		}
 	}
@@ -1028,14 +1034,16 @@ emit_bound_call :: proc(
 	sret_slot := sret ? temporary_slot(e, callee_type.result) : ""
 	joined, joined_slot := emit_refusal_branch(e, &call, callee_type, sret_slot)
 	result := emit_call_instruction(e, callee, callee_type, &call, consumed, sret_slot, receiver_type)
+	result_place := sret_slot
 	if joined != "" {
 		if !sret {
 			store(e, callee_type.result, result, joined_slot)
 		}
 		place_label(e, joined)
-		if !sret {
-			result = load_temporary(e, callee_type.result, joined_slot)
-		}
+		result_place = joined_slot
+	}
+	if result_place != "" {
+		result = load_temporary(e, callee_type.result, result_place)
 	}
 	emit_after_call(e, &call, callee_type, result)
 	e.call_slot = sret_slot
@@ -1082,7 +1090,7 @@ SRET_PARAM :: "ptr noalias %sret"
 
 @(private)
 llvm_result_type :: proc(e: ^Emitter, result: Type_Id, inout := false) -> string {
-	if result == INVALID_TYPE || !inout && is_large_value(e, result) {
+	if result == INVALID_TYPE || returns_sret(e, result, inout) {
 		return "void"
 	}
 	return inout ? "ptr" : llvm_type(e, result)
@@ -1090,7 +1098,7 @@ llvm_result_type :: proc(e: ^Emitter, result: Type_Id, inout := false) -> string
 
 @(private)
 returns_sret :: proc(e: ^Emitter, result: Type_Id, inout: bool) -> bool {
-	return !inout && is_large_value(e, result)
+	return !inout && passes_by_address(e, result)
 }
 
 // `ptr %sret, ` ahead of a procedure's own parameters when its result is
@@ -1123,7 +1131,7 @@ emit_call_result :: proc(e: ^Emitter, result: Type_Id, callee, arguments: string
 	if returns_sret(e, result, false) {
 		out := temporary_slot(e, result)
 		fmt.sbprintfln(&e.b, "  call void %s(ptr %s%s%s)", callee, out, arguments == "" ? "" : ", ", arguments)
-		return out
+		return load_temporary(e, result, out)
 	}
 	return emit_value(e, "call %s %s(%s)", llvm_type(e, result), callee, arguments)
 }
@@ -1131,14 +1139,14 @@ emit_call_result :: proc(e: ^Emitter, result: Type_Id, callee, arguments: string
 // A pointer-mode parameter, or a large value, travels as an address.
 @(private)
 param_llvm :: proc(e: ^Emitter, type: Type_Id, mode: Param_Mode) -> string {
-	return param_mode_is_pointer(mode) || is_large_value(e, type) ? "ptr" : llvm_type(e, type)
+	return param_mode_is_pointer(mode) || passes_by_address(e, type) ? "ptr" : llvm_type(e, type)
 }
 
 // design.md "Types with no zero value": a non-null type held as one address,
 // and the address a pointer-mode or large parameter arrives at, is never null.
 @(private)
 param_nonnull :: proc(e: ^Emitter, type: Type_Id, mode: Param_Mode) -> string {
-	if param_mode_is_pointer(mode) || is_large_value(e, type) {
+	if param_mode_is_pointer(mode) || passes_by_address(e, type) {
 		return " nonnull"
 	}
 	#partial switch underlying_kind(e.c, type) {
@@ -1183,7 +1191,7 @@ hook_argument :: proc(e: ^Emitter, hook: Symbol_Id, index: int, type: Type_Id, a
 	if param_mode_is_pointer(mode) {
 		return fmt.aprintf("ptr %s", address)
 	}
-	return fmt.aprintf("%s %s", param_llvm(e, type, mode), load_temporary(e, type, address))
+	return fmt.aprintf("%s %s", param_llvm(e, type, mode), passed_operand(e, type, load_temporary(e, type, address)))
 }
 
 // The receiver operand for a direct call to `hook` when the caller holds the
@@ -1196,7 +1204,7 @@ call_receiver_operand :: proc(
 ) -> (receiver_type: string, receiver: string) {
 	sym := symbol_of(e.c, hook)
 	if sym == nil || !param_mode_is_pointer(symbol_param_mode(e.c, sym, 0)) {
-		return param_llvm(e, type, .Value), value
+		return param_llvm(e, type, .Value), passed_operand(e, type, value)
 	}
 	slot := temporary_slot(e, type)
 	store(e, type, value, slot)

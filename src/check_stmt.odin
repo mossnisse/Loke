@@ -1331,7 +1331,7 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 	// Whether a SIMD operation is built in depends on the right operand, so it is
 	// checked first.
 	if type_is_simd(k.c, type) {
-		hint := argument_needs_context(s.rhs[0]) ? type : INVALID_TYPE
+		hint := argument_context(s.rhs[0]) != .None ? type : INVALID_TYPE
 		rhs_type := check_single_expr(k, s.rhs[0], hint)
 		if rhs_type == INVALID_TYPE {
 			return

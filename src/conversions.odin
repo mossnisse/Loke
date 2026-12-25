@@ -44,7 +44,8 @@ assignable :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
 		}
 		return assignable(c, from, underlying_info(c, to).element)
 	}
-	if carrier_weakens_to(c, from, to) || record_drops_labels_to(c, from, to) || union_widens_to(c, from, to) {
+	if carrier_weakens_to(c, from, to) || record_drops_labels_to(c, from, to) || union_widens_to(c, from, to) ||
+	   dyn_converts_to_base(c, from, to) {
 		return true
 	}
 	// design.md "Escape levels".

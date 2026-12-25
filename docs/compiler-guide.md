@@ -652,8 +652,13 @@ attaches the initial thread, initializes the providers, and calls `main`; a
 test build's selects its test before initializing the providers. On Linux an
 argument's bytes that are not UTF-8 each become U+FFFD, as an unpaired
 surrogate does on Windows. An
-[`@(export)`](design.md#export) may not use the `loke_rt_` prefix, and an
-executable or test build may not export its entry's name.
+[`@(export)`](design.md#export) may not use the `loke_rt_` prefix, nor the `llvm.`
+prefix, which names LLVM's intrinsics, and an executable or test build may not
+export its entry's name.
+
+An exported name may be one of the C library's. Comparing text calls `memcmp`, so
+a program that exports `memcmp` supplies it, and the build reports `L0600` at an
+export whose type does not lower to the signature that call expects.
 
 A [foreign](design.md#foreign-system) declaration may bind a name the compiler
 declares itself: a runtime entry, or an LLVM intrinsic a built-in calls, such

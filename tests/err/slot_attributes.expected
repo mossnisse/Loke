@@ -24,9 +24,9 @@ L0444
 @85:2
 `Plain` does not satisfy `Starter(Plain)`
 while instantiating `bound(Plain)`
-L0444
-@86:15
-this requirement does not hold: `@(allocator_reset)` marks an `Allocator` parameter whose region a call may end, found `int`
-L0444
-@87:16
-this requirement does not hold: `@(cross_thread)` marks a `move` parameter, or a parameter or `..` pack of procedure type
+L0463
+@86:16
+`@(allocator_reset)` marks an `Allocator` parameter whose region a call may end, found `int`
+L0463
+@87:17
+`@(cross_thread)` marks a `move` parameter, or a parameter or `..` pack of procedure type

@@ -72,6 +72,9 @@ Body_Context :: struct {
 	// reach the associated constants it requires as a bound's body does.
 	requiring:         ^Interface_Info,
 	requiring_args:    []Generic_Arg,
+	// Whether what is being checked is a slot's signature, which also reaches the
+	// associated constants a slot would find (design.md "Interface bodies").
+	in_slot:           bool,
 	// The capture record whose literal is being checked, which alone may
 	// initialise its fields (design.md "Capture literals").
 	building_capture:  Type_Id,

@@ -1,0 +1,3 @@
+L0600
+@5:11
+the exported symbol `memcmp` has a different type from the compiler's own use of it, `i32 (ptr, ptr, i64)`

@@ -1,0 +1,12 @@
+L0463
+@11:14
+`Generic` is not dyn-compatible: slot `get` is generic
+L0463
+@12:14
+`dyn Misspelled` cannot be formed: slot `get` has no signature here: unknown type `Missing`
+L0463
+@13:14
+`dyn Element(int)` cannot be formed: slot `get` has no signature here: unknown type `V.Element`: `V` has no associated type `Element`
+L0463
+@14:14
+`dyn Composed(int)` cannot be formed: the arguments of an interface it composes do not resolve

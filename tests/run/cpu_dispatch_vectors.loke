@@ -1,0 +1,59 @@
+// design.md "@(cpu_dispatch=<string>)": both copies compute the same results, though
+// the registers a vector wider than 16 bytes travels in differ between them.
+package main;
+import "core:fmt";
+V :: Simd(f64, 4);
+W :: Simd(i32, 16);
+M :: Simd(bool, 32);
+S :: struct { v: V, tag: int }
+U :: union { a: V, b: int }
+Own :: struct { v: V, name: string }
+Meters :: distinct V;
+impl S { twice :: proc(self) -> S { return S{v = self.v + self.v, tag = self.tag * 2}; } first :: proc(self) -> f64 { return self.v[0]; } }
+impl V { total :: proc(self) -> f64 { return self[0] + self[1] + self[2] + self[3]; } }
+Summed :: interface($Self: type) { slot first: proc(self) -> f64; slot twice: proc(self) -> S; }
+Adder :: interface($Self: type) { slot add_to: proc(self, v: V) -> V; }
+impl Own { add_to :: proc(self, v: V) -> V { return self.v + v; } }
+@(cold) base :: proc(v: V, w: W) -> V { return v * v + f64(w[15]); }
+@(cold) take :: proc(o: move Own) -> V { return o.v; }
+@(cold) mv :: proc(v: move V) -> V { v[1] = 9.0; return v; }
+@(cold) grow :: proc(v: inout V) -> V { v = v + 1.0; return v; }
+@(cold) arr :: proc(a: [2]V) -> [2]V { return {a[1], a[0]}; }
+@(cold) opt :: proc(v: V, some: bool) -> Option(V) { if (some) { return .some(v); } return .none; }
+@(cold) un :: proc(u: U) -> U { switch (u) { case .a(v): return U.a(v + 1.0); case .b(n): return U.b(n + 1); } }
+@(cold) mask :: proc(m: M) -> M { return m; }
+@(cold) gen :: proc(x: $T) -> T { return x; }
+@(cold) pack :: proc(xs: ..V) -> f64 { t := 0.0; foreach (x in xs) { t += x[3]; } return t; }
+@(cold) def :: proc(n: int, v: V = {5.0, 6.0, 7.0, 8.0}) -> V { return v; }
+@(cold) meters :: proc(m: Meters) -> Meters { return m; }
+@(cold) @(cpu_dispatch="x86-64-v3")
+run :: proc(n: f64, f: proc(v: V, w: W) -> V, d: dyn Summed, a: dyn Adder, g: dyn proc(v: V) -> V) -> f64 {
+	v: V = {n, 2.0, 3.0, 4.0};
+	w: W = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	fmt.println(base(v, w), f(v, w), g(v), a.add_to(v), d.first(), d.twice().v);
+	fmt.println(take(Own{v = v, name = "x".copy()}), mv(v.clone()), mv(v + v), grow(inout v), v);
+	fmt.println(arr({v, v + v})[0], opt(v, true) or_else {}, opt(v, false) or_else {1.0});
+	fmt.println(meters(Meters(v)), def(1), pack(v, v, v + v), v.total());
+	u := un(U.a(v)); switch (u) { case .a(x): fmt.println(x); case .b: }
+	m := w > w; fmt.println(gen(v), gen(S{v = v, tag = 3}).twice().tag);
+	mm: M = {}; mm[31] = true; mm = mask(mm); fmt.println(mm[31], mm[0]);
+	xs: [dynamic]V = {}; xs.append(v); xs.append(v + 1.0, v + 2.0); xs.insert(1, {8.0}); 
+	fmt.println(xs[1]); fmt.println(xs.pop() or_else {}); fmt.println(xs.len());
+	ys := xs.clone(); ys[0] = {}; fmt.println(ys[0], xs[0]);
+	ss: [dynamic]Own = {}; ss.append(Own{v = v, name = "n".copy()}); zs := ss.clone(); fmt.println(zs[0].v, zs[0].name, zs[0].add_to(v));
+	mp: map[int]V = {}; mp[3] = v; mp[4] = v + 4.0; fmt.println(mp[3], mp[4]); fmt.println(mp.remove(3) or_else {});
+	mo: map[string]S = {}; mo["k"] = S{v = v, tag = 1}; fmt.println(mo["k"].v, "q" in mo);
+	foreach (x in xs) { fmt.print(x[0], ""); }
+	foreach (x, i in xs.indexed()) { fmt.print(x[0], i, ""); }
+	fmt.println();
+	s := S{v = v, tag = 2}; t := s; t.v[0] = 77.0;
+	cap := proc(k: f64) -> V capture(v) { return v * k; };
+	fmt.println(s.v, t.v, cap(2.0));
+	b := box(v) ; fmt.println(b^);
+	return v[0];
+}
+main :: proc() {
+	s := S{v = {1.0, 2.0, 3.0, 4.0}, tag = 1}; o := Own{v = {10.0, 20.0, 30.0, 40.0}, name = "o"};
+	k := 3.0; g := proc(v: V) -> V capture(k) { return v * k; };
+	fmt.println(run(1.0, base, (dyn Summed)(&s), (dyn Adder)(&o), g));
+}

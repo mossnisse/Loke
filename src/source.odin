@@ -402,6 +402,25 @@ report :: proc(c: ^Compiler) {
 	if previous != nil { fmt.eprintln() }
 }
 
+// A snippet shows at most this many bytes of its line. Generated code may be one
+// long line with an error in each part, and would otherwise print it whole each time.
+@(private)
+SNIPPET_BYTES :: 240
+
+// The part of `text` a snippet marking byte `at` shows, whole characters only: all
+// of a line that fits, or else what is around `at`.
+@(private)
+snippet_window :: proc(text: string, at: int) -> (lo, hi: int) {
+	if len(text) <= SNIPPET_BYTES {
+		return 0, len(text)
+	}
+	lo = clamp(at - SNIPPET_BYTES / 2, 0, len(text) - SNIPPET_BYTES)
+	hi = lo + SNIPPET_BYTES
+	for lo > 0 && !utf8.rune_start(text[lo]) { lo -= 1 }
+	for hi < len(text) && !utf8.rune_start(text[hi]) { hi += 1 }
+	return
+}
+
 @(private = "file")
 render :: proc(c: ^Compiler, d: ^Diagnostic) {
 	severity := d.severity == .Error ? "error" : "warning"
@@ -417,13 +436,16 @@ render :: proc(c: ^Compiler, d: ^Diagnostic) {
 		col = min(col, len(text) + 1)
 		line_start := src.line_starts[line - 1]
 		marked_end := int(underline_end(src, d.span, line_start + u32(len(text)))) - int(line_start)
-		carets := max(utf8.rune_count_in_string(text[col - 1:max(marked_end, col - 1)]), 1)
+		shown_lo, shown_hi := snippet_window(text, col - 1)
+		carets := max(utf8.rune_count_in_string(text[col - 1:clamp(marked_end, col - 1, shown_hi)]), 1)
+		before, after := shown_lo > 0 ? "..." : "", shown_hi < len(text) ? "..." : ""
 
 		// The caret line keeps the prefix's tabs, so the marker stays under the
 		// right column whatever the reader's tab width is, and has one blank for
 		// each other character, however many bytes it takes.
 		indent := strings.builder_make(context.temp_allocator)
-		for r in text[:col - 1] {
+		strings.write_string(&indent, before == "" ? "" : "   ")
+		for r in text[shown_lo:col - 1] {
 			strings.write_byte(&indent, r == '\t' ? '\t' : ' ')
 		}
 
@@ -431,7 +453,8 @@ render :: proc(c: ^Compiler, d: ^Diagnostic) {
 		fmt.eprintf("%*s |\n", gutter, "")
 		// Diagnostics are text, so a line that is not valid UTF-8, which L0003
 		// reports, shows each run of bad bytes as one U+FFFD rather than echoing it.
-		fmt.eprintf("%d | %s\n", line, strings.to_valid_utf8(text, "�", context.temp_allocator))
+		shown := strings.to_valid_utf8(text[shown_lo:shown_hi], "�", context.temp_allocator)
+		fmt.eprintf("%d | %s%s%s\n", line, before, shown, after)
 		fmt.eprintf("%*s | %s%s", gutter, "", strings.to_string(indent), strings.repeat("^", carets, context.temp_allocator))
 		if d.label != "" {
 			fmt.eprintf(" %s", d.label)

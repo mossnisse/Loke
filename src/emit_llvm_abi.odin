@@ -24,32 +24,38 @@ emit_foreign_declarations :: proc(e: ^Emitter) {
 	for symbol_id, name in e.names {
 		if sym := symbol_of(e.c, symbol_id);
 		   sym != nil && !sym.is_foreign && (sym.kind == .Proc || sym.kind == .Var) {
-			e.defined[name] = true
+			e.defined[name] = sym.exported ? {declared_signature(e, sym), symbol_id} : {}
 		}
 	}
 	// What the compiler defines after this point.
-	e.defined["@loke_rt_v1_program_tls_cleanup"] = true
-	e.defined["@loke_rt_v1_program_tls_init"] = true
-	e.defined["@loke_rt_v1_sink_write"] = true
+	e.defined["@loke_rt_v1_program_tls_cleanup"] = {}
+	e.defined["@loke_rt_v1_program_tls_init"] = {}
+	e.defined["@loke_rt_v1_sink_write"] = {}
 	if any_provider_selected(e.c) {
-		e.defined["@loke_rt_v1_program_init"] = true
+		e.defined["@loke_rt_v1_program_init"] = {}
 	}
 	if e.c.build_mode != .Obj {
-		e.defined[entry_llvm_name(e)] = true
+		e.defined[entry_llvm_name(e)] = {}
 	}
 	for id in e.foreign_symbols {
 		sym := symbol_of(e.c, id)
 		name := e.names[id]
-		if e.defined[name] {
+		if name in e.defined {
 			continue
 		}
-		signature := sym.kind == .Proc \
-			? foreign_function_type(e, type_of(e.c, sym.proc_type)) \
-			: fmt.aprintf("global %s", llvm_stored_type(e, sym.type))
-		if register_declaration(e, name, signature, id) {
+		if register_declaration(e, name, declared_signature(e, sym), id) {
 			emit_foreign_declare(e, sym, name)
 		}
 	}
+}
+
+// What a foreign binding or an export lowers to, as a `Declaration` holds it.
+@(private = "file")
+declared_signature :: proc(e: ^Emitter, sym: ^Symbol) -> string {
+	if sym.kind == .Proc {
+		return foreign_function_type(e, type_of(e.c, sym.proc_type))
+	}
+	return fmt.aprintf("global %s", llvm_stored_type(e, sym.type))
 }
 
 @(private = "file")

@@ -37,6 +37,11 @@ Emitter :: struct {
 	struct_names: map[Type_Id]string,
 	// Every witness table's global, numbered in commit order (`name_witnesses`).
 	witness_names: map[^Witness]string,
+	// Whether the module has copies for a level with wider vector registers than
+	// the build's, and per type whether it holds a vector that shows it
+	// (`holds_wide_vector`).
+	widens_registers: bool,
+	wide_vectors:     map[Type_Id]bool,
 	// Every materialized constant's global (`emit_materialized_constants`).
 	materialized_names: map[^Materialized]string,
 	// The error each `or_return` mapper is called with, while its failure path
@@ -72,7 +77,7 @@ Emitter :: struct {
 	// Every function or global the program or the compiler defines in this
 	// module, by LLVM name with its `@`, which a declaration must not repeat
 	// (`emit_foreign_declarations`).
-	defined:  map[string]bool,
+	defined:  map[string]Declaration,
 	globals:  [dynamic]string,
 	// compiler-architecture.md "CPU dispatch": the copies for a higher level by
 	// name, those still to write, and each level's processor check
@@ -99,6 +104,9 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 		module, ok = "", emission_contract_error(c, "emission added to the checked program")
 	}
 	e := make_emitter(c)
+	for sym in c.symbols {
+		e.widens_registers ||= sym != nil && sym.dispatch_cpu > c.target.cpu && sym.dispatch_cpu >= .X86_64_V3
+	}
 
 	reserve_link_names(&e)
 	emit_preamble(&e)
@@ -299,9 +307,22 @@ open_synth_function :: proc(e: ^Emitter, symbol: ^Symbol, name: string, extra :=
 		if index > 0 {
 			fmt.sbprint(&e.b, ", ")
 		}
-		fmt.sbprintf(&e.b, "%s %%arg%d", synth_param_llvm(e, symbol, index), index)
+		fmt.sbprintf(&e.b, "%s %%arg%d%s", synth_param_llvm(e, symbol, index), index, arrives_as_vector(e, symbol, index) ? ".at" : "")
 	}
 	open_function(e, "%s)", extra)
+	// The body names each value parameter by its value.
+	for type, index in symbol.params {
+		if arrives_as_vector(e, symbol, index) {
+			fmt.sbprintfln(&e.b, "  %%arg%d = load %s, ptr %%arg%d.at", index, llvm_type(e, type), index)
+		}
+	}
+}
+
+// Whether value parameter `index` is a vector passed by address.
+@(private = "file")
+arrives_as_vector :: proc(e: ^Emitter, symbol: ^Symbol, index: int) -> bool {
+	type := symbol.params[index]
+	return !param_mode_is_pointer(symbol_param_mode(e.c, symbol, index)) && passes_by_address(e, type) && !is_large_value(e, type)
 }
 
 @(private)
@@ -483,7 +504,7 @@ bind_parameters :: proc(e: ^Emitter, symbol: ^Symbol) {
 			continue
 		}
 		mode := symbol_param_mode(e.c, symbol, index)
-		if !e.abi_foreign && (mode == .Value || mode == .Move) && is_large_value(e, parameter) {
+		if !e.abi_foreign && (mode == .Value || mode == .Move) && passes_by_address(e, parameter) {
 			bind_local(e, binding, fmt.aprintf("%%arg%d", index))
 			continue
 		}
@@ -545,21 +566,29 @@ temp :: proc(e: ^Emitter) -> string {
 // The LLVM intrinsic `key`, declared on its first use unless the module already
 // declares the name, as a foreign binding to it does, or defines it. An export
 // of a C name the compiler calls, such as `memcmp`, is then what the call
-// reaches, as it would be from C.
+// reaches, as it would be from C, so it must have the type the call expects.
 @(private)
 declare_intrinsic :: proc(e: ^Emitter, key, result, parameters: string) {
 	name := strings.concatenate({"@", key})
-	if e.defined[name] {
+	signature := function_type(result, parameters)
+	if definition, defined := &e.defined[name]; defined {
+		if export := symbol_of(e.c, definition.binding); export != nil && definition.signature != signature {
+			errorf(
+				e.c, export.span, "L0600", "the exported symbol `%s` has a different type from the compiler's own use of it, `%s`",
+				export.link_name, signature,
+			)
+			definition.binding = INVALID_SYMBOL // reported once
+		}
 		return
 	}
-	if register_declaration(e, name, function_type(result, parameters)) {
+	if register_declaration(e, name, signature) {
 		append(&e.globals, fmt.aprintf("declare %s %s(%s)\n", result, name, parameters))
 	}
 }
 
-// What every use of a declared name agrees on: the LLVM function type
+// What every use of a declared or defined name agrees on: the LLVM function type
 // (`function_type`), or `global <type>`, and the foreign binding that declared
-// it, if one did.
+// it or the export that defines it, if one did.
 @(private)
 Declaration :: struct {
 	signature: string,

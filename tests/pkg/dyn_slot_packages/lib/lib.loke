@@ -1,0 +1,7 @@
+package lib;
+
+@(public) Sink :: interface($Self: type, $V: type) { slot put: proc(self, x: V.Elem) -> int; }
+@(public) Holder :: interface($Self: type, $V: type) { slot get: proc(self) -> V.Elem; }
+impl int { Elem :: f64; }
+
+@(public) from_lib :: proc(s: ^$T) -> int { return ((dyn Sink(int))(s)).put(7.0); }

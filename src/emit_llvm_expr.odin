@@ -103,6 +103,10 @@ emit_implicit_conversion :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> (
 	if from := base.widened_from; from != INVALID_TYPE && union_widens_to(e.c, from, as_type) {
 		return emit_union_widen(e, emit_expr_at(e, expr, from), from, as_type), true
 	}
+	// design.md "Borrowed dynamic interface values": a view of a composed base.
+	if from := base.widened_from; from != INVALID_TYPE && from != as_type && type_is_dyn(e.c, from) {
+		return emit_dyn_base_view(e, emit_expr_at(e, expr, from), from, as_type), true
+	}
 	// design.md "Borrowed callable views": a procedure or capture value becoming
 	// a `dyn proc` view.
 	if from := base.erased_from; from != INVALID_TYPE && type_is_dyn(e.c, as_type) &&

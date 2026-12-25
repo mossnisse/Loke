@@ -1,0 +1,18 @@
+L0526
+@12:74
+this pointer cannot be returned: `a` ends when this procedure returns
+L0641
+@18:2
+`d` cannot be used here: a read-only reborrow of it is still in use
+L0310
+@25:21
+cannot initialise `dyn mut Named` with `dyn Derived`
+L0464
+@26:23
+a `dyn` conversion takes `^Concrete`, found `dyn Derived`
+L0310
+@27:17
+cannot initialise `dyn Other` with `dyn Derived`
+L0310
+@28:22
+cannot initialise `dyn Derived` with `dyn Named`

@@ -1,0 +1,25 @@
+// design.md "Runtime polymorphism": a slot's types mean what they do in the
+// interface's package, whichever package first names the view; and as a slot
+// reaches a private type's own members, its signature reaches the type's constants.
+package main;
+
+import "core:fmt";
+import "lib";
+
+impl int { Elem :: int; }
+
+Tok :: struct { n: int }
+impl Tok {
+	Elem :: i32;
+	get :: proc(self) -> i32 { return i32(self.n); }
+	put_int :: proc(self, x: int) -> int { return 1000 + x; }
+	put_float :: proc(self, x: f64) -> int { return 2000 + int(x); }
+	put :: proc{put_int, put_float};
+}
+
+main :: proc() {
+	t := Tok{4};
+	d := (dyn lib.Sink(int))(&t);
+	fmt.println(d.put(7.0), lib.from_lib(&t));
+	fmt.println(((dyn lib.Holder(Tok))(&t)).get());
+}

@@ -1,0 +1,9 @@
+L0306
+@15:28
+unknown type `Missing`
+L0391
+@22:2
+`crossed` is ambiguous here: 2 candidates are equally good
+L0391
+@23:2
+`waits` is ambiguous here: 2 candidates are equally good

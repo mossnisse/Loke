@@ -154,9 +154,6 @@ Compiler :: struct {
 	// same key, so an alias names one type however often it is applied.
 	alias_expansions:      map[string]Type_Id,
 	instantiation_stack:   [dynamic]Instantiation_Frame,
-	// Which of two generic templates is the more specialized, once asked
-	// (`compare_generic_specificity`).
-	specificity:           map[[2]Symbol_Id]i8,
 	// The members of a long record or enum by name (`field_named`).
 	field_names:           map[Type_Id]map[Identifier_Id]Symbol_Id,
 	instantiation_count:   int,
@@ -301,6 +298,12 @@ Compiler :: struct {
 	dyn_types:     map[string]Type_Id,
 	// Per `dyn` type: the flattened slots, in witness order.
 	dyn_slots:     map[Type_Id][]Interface_Slot,
+	// Per `dyn` type: the applications its interface composes, and by their index
+	// those that a view of the read-only type converts to (`request_dyn_base`).
+	dyn_bases:     map[Type_Id][]Interface_Application,
+	dyn_bases_used: map[Type_Id][dynamic]int,
+	// How many `dyn` types are being formed, one inside the slots of another.
+	dyn_depth:     int,
 	witnesses:     map[string]^Witness,
 	witness_order: [dynamic]^Witness,
 	interface_witnesses: map[Symbol_Id][dynamic]^Witness,
