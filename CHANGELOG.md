@@ -1503,6 +1503,9 @@ checklist.
   record's parameters, `T` in `Holder :: struct($T: type) { value: T }`, in its declaration.
   References and rename follow both, as an import's alias. The document outline no longer lists the
   parameters of a generic `impl` block.
+- `Deque`, `Small_Array`, and what is built on them take a record of two or more fields that carries
+  a borrow, as `Deque((id: int, text: string_view))`. Naming the type was `L0526` inside the
+  library.
 
 ## [0.11.0] - 2026-12-06
 
