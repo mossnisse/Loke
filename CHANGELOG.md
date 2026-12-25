@@ -655,6 +655,9 @@ checklist.
 - An interface requirement `T.LIMIT -> u8` does not hold where the constant does not fit the type
   ([Interface bodies](docs/design.md#interface-bodies)). A body that used `T.LIMIT` as a `u8` was
   `L0352`. Upgrade by requiring a type that holds the constant.
+- A constant whose value is a parenthesized procedure or type ends with a `;`, as `F :: (proc() { });`, as
+  every expression constant does ([Declarations](docs/grammar.md#declarations)). Leaving it out was
+  accepted, and is `L0209`. Upgrade by adding the `;`.
 
 ### Added
 
@@ -890,6 +893,7 @@ checklist.
 ### Fixed
 
 
+- Applying a type that is not generic, as in `x: Foo();`, says so. It named an unknown type.
 - Whether an interface holds no longer depends on how many others it is composed of, or on which was
   checked first ([Interface bodies](docs/design.md#interface-bodies)). One composing more than 32 levels
   was false. The limit is 64, past which it is `L0436`.

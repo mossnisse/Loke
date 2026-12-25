@@ -1181,6 +1181,7 @@ finish_constant :: proc(p: ^Parser, d: ^Decl, start: Token, in_header: bool) -> 
 		return end_declaration(p, d, start)
 	}
 
+	parenthesized := at(p, .Lparen)
 	value := parse_constant_value(p)
 	if record, is_record := value.(^Type_Record); is_record {
 		adopt_record_attributes(p, d, record)
@@ -1202,8 +1203,9 @@ finish_constant :: proc(p: ^Parser, d: ^Decl, start: Token, in_header: bool) -> 
 		return d
 	}
 
-	// A brace-bodied value ends at its own `}`; everything else needs `;`.
-	if ends_with_brace(value) {
+	// A brace-bodied value ends at its own `}`; everything else needs `;`, one in
+	// parentheses too.
+	if !parenthesized && ends_with_brace(value) {
 		d.span = span_to_here(p, start)
 		return d
 	}

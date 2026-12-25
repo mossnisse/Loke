@@ -23,12 +23,6 @@ name :: proc() -> string { return "a" + "b"; }
 main :: proc() { t := T{1}; t[name()] += 3; }
 ```
 
-### Two forms the grammar refuses are parsed
-
-grammar.md "Declarations" ends an expression constant with `;`, and "Types"
-gives an application at least one argument. `F :: (proc() { })` without a `;` is
-accepted, and `a: Foo();` parses and is then an unknown type `Foo`.
-
 ### A call through a `dyn proc` view loses an allocator the callable captured
 
 design.md "Allocator regions and region provenance" backs the result by every

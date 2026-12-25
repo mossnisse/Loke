@@ -938,7 +938,12 @@ report_unresolved_call :: proc(k: ^Checker, call: ^Expr_Call) {
 		}
 		return
 	}
-	errorf(k.c, expr_span(call.callee), "L0306", "unknown type `%s`", source_text(k.c, call.callee))
+	name := source_text(k.c, call.callee)
+	if callee_id != INVALID_SYMBOL && resolve_type_syntax(k, call.callee) != INVALID_TYPE {
+		errorf(k.c, call.span, "L0306", "`%s` is not generic, so it takes no arguments", name)
+		return
+	}
+	errorf(k.c, expr_span(call.callee), "L0306", "unknown type `%s`", name)
 }
 
 // The component of a composed type that did not resolve, or nil.
