@@ -1,0 +1,44 @@
+// design.md "Retaining a borrow": a `stored` argument's borrows reach any compatible mutable
+// destination. A `[]int` can hold what another `[]int` views and no borrow of that variable,
+// so a helper may swap two of them, and both are free to use afterwards.
+// tests/err/borrow_variables_swapped.loke holds what the call does leave in each.
+package main;
+
+import "core:fmt";
+
+swap_views :: proc(@(escape=stored) a: inout []int, @(escape=stored) b: inout []int) { a, b = b, a; }
+swap_mutable :: proc(@(escape=stored) a: inout []mut int, @(escape=stored) b: inout []mut int) { a, b = b, a; }
+swap_pointers :: proc(@(escape=stored) a: inout ^int, @(escape=stored) b: inout ^int) { a, b = b, a; }
+swap_text :: proc(@(escape=stored) a: inout string_view, @(escape=stored) b: inout string_view) { a, b = b, a; }
+swap_any :: proc(@(escape=stored) a: inout $T, @(escape=stored) b: inout T) { a, b = b, a; }
+
+main :: proc() {
+	x := [2]int{1, 2};
+	y := [2]int{3, 4};
+	{
+		a, b := x[:], y[:];
+		swap_views(inout a, inout b);
+		fmt.println(a[0], b[0]);
+		swap_any(inout a, inout b);
+		fmt.println(a[0], b[0]);
+		a = {};
+		fmt.println(a.len(), b[1]);
+	}
+	{
+		a, b := &x[0], &y[1];
+		swap_pointers(inout a, inout b);
+		fmt.println(a^, b^);
+	}
+	{
+		a, b := x[mut :], y[mut :];
+		swap_mutable(inout a, inout b);
+		a[0] = 9;
+	}
+	{
+		a: string_view = "left";
+		b: string_view = "right";
+		swap_text(inout a, inout b);
+		fmt.println(a, b);
+	}
+	fmt.println(x, y);
+}

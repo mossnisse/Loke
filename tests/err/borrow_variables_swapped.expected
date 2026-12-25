@@ -1,0 +1,18 @@
+L0512
+@17:2
+`x` cannot be modified here: a read-only slice of it is still in use
+L0526
+@24:9
+this slice cannot be returned: `x` ends when this procedure returns
+L0641
+@30:2
+`a` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@31:2
+`b` cannot be used here: a mutable reborrow of it is still in use
+L0512
+@40:2
+`a` cannot be assigned here: a mutable borrow of it is still in use
+L0511
+@48:2
+this write of `a` is not compatible with the read-only borrow of it that is still in use

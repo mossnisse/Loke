@@ -277,29 +277,6 @@ is clang's failure to assemble the output:
 @(export, link_name="\x01dup") b :: proc "c" () -> i32 { return 2; }
 ```
 
-### A helper cannot swap two borrow variables
-
-design.md "Retaining a borrow" lets a `stored` argument's borrows reach any compatible
-mutable destination. A `[]int` can hold the elements the other one views, and not a borrow of
-the other variable, but the call is taken to leave that too, so reading either afterwards is
-L0511. `a, b = b, a;` is accepted in place of the call:
-
-```loke
-swap :: proc(@(escape=stored) a: inout []int, @(escape=stored) b: inout []int) {
-	t := a;
-	a = b;
-	b = t;
-}
-main :: proc() {
-	x := [2]int{1, 2};
-	y := [2]int{3, 4};
-	a := x[:];
-	b := y[:];
-	swap(inout a, inout b);
-	_ = a[0];
-}
-```
-
 ### Go to definition misses import aliases and a generic record's parameters
 
 The language server of compiler-guide.md jumps to where a name is declared. On the alias `m` in

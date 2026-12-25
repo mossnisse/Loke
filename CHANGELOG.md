@@ -742,6 +742,9 @@ checklist.
   place returns, no longer keeps the place borrowed ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). `p := rest(inout h^.it); h^.it.at = 0;` with
   `p` used later was `L0641` where `rest` returns `it.v`, while a method doing the same was accepted.
+- A helper may swap two borrow variables ([Retaining a borrow](docs/design.md#retaining-a-borrow)).
+  After `swap(inout a, inout b)` with two `@(escape=stored)` `inout []int` parameters, the call was
+  held to leave a borrow of `b` in `a`, which a `[]int` cannot hold, and reading either was `L0511`.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.

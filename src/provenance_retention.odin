@@ -151,15 +151,49 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 		if destinations == nil {
 			destinations = prov_writable_arguments(graph, v, proc_type)
 		}
-		mutable := type_carries_borrow(graph.k.c, prov_parameter_type(graph, v, index)).mutable
+		type := prov_parameter_type(graph, v, index)
+		mutable := type_carries_borrow(graph.k.c, type).mutable
+		stored, is_stored := prov_inout_stored(graph, v, index)
+		if is_stored {
+			stored = prov_argument_kept(graph, v, proc_type, index, stored)
+		}
 		for target in destinations {
-			if target == index {
-				prov_retain_into_self(graph, v, index, slots, mutable)
-			} else {
-				prov_retain_into_argument(graph, v, target, actuals[target], slots, retained = true, retained_mutable = mutable)
+			left, names_place := slots, true
+			if is_stored && !prov_may_point_at_place(graph.k.c, prov_parameter_type(graph, v, target), type) {
+				left, names_place = stored, false
+			}
+			if target != index {
+				prov_retain_into_argument(graph, v, target, actuals[target], left, retained = true, retained_mutable = mutable)
+			} else if names_place {
+				prov_retain_into_self(graph, v, index, left, mutable)
 			}
 		}
 	}
+}
+
+// Whether a carrier in a value of type `destination` could point at a variable of the
+// carrier type `variable`, as an `^[]int` can at a `[]int` and another `[]int` cannot: one
+// that points only at values holding no borrow points at no variable that holds one.
+@(private = "file")
+prov_may_point_at_place :: proc(c: ^Compiler, destination, variable: Type_Id) -> bool {
+	if !type_is_carrier(c, variable) {
+		return true
+	}
+	for path in carrier_shape(c, destination) {
+		if path.truncated {
+			return true
+		}
+		#partial switch info := underlying_info(c, path.type); info.kind {
+		case .String_View, .CString_View:
+		case .Slice, .Pointer:
+			if type_carries_borrow(c, info.element).any {
+				return true
+			}
+		case:
+			return true
+		}
+	}
+	return false
 }
 
 // design.md "Borrows crossing between tasks": what the task's call may write
