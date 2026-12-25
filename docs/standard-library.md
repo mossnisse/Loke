@@ -2927,8 +2927,8 @@ Nothing is copied and no element is read.
 
 ## `core:container`
 
-`Small_Array`, `Bit_Set`, `Enum_Array`, `Priority_Queue`, `Deque`, and `Set`, with the
-index sets below. The exact declarations are in the package's `api.loki`.
+`Small_Array`, `Bit_Set`, `Enum_Array`, `Priority_Queue`, `Deque`, `Set`, `Ordered_Map`,
+and `Ordered_Set`, with the index sets below. The exact declarations are in the package's `api.loki`.
 
 ### Choosing a container
 
@@ -2942,6 +2942,7 @@ index sets below. The exact declarations are in the package's `api.loki`.
 | Pass items between threads | [`thread.Channel`](#channels), [`thread.Ring`](#rings) |
 | Look up by key | `map[K]V` |
 | Which values are present | [`Set(T)`](#sets) |
+| Either of those in order, the nearest key, or a range of keys | [`Ordered_Map(K, V)`, `Ordered_Set(T)`](#ordered-maps-and-sets) |
 | Sets of enum members or small indices | `Bit_Set(E)`, [index sets](#corecontainer-index-sets) |
 
 `Bit_Set(E)` holds one bit for each declared member of `E`. `set.contains(member)`
@@ -3001,9 +3002,10 @@ fmt.println(x.len(), x.cap()); // 3 8
 ### Conventions of the growable containers
 
 `Priority_Queue` and `Deque` do what a dynamic array does wherever the two can be
-compared, so that a call reads the same. [`Set`](#sets) follows the same rules, except
-that its members are a map's keys: they are copyable, an insertion stores a copy, and it
-prints in braces.
+compared, so that a call reads the same. [`Set`](#sets), [`Ordered_Map`, and
+`Ordered_Set`](#ordered-maps-and-sets) follow the same rules, except that a key or a member is
+copyable and an insertion stores a copy of it, as in a `map`. A set prints in braces, and an
+ordered map as a `map` does.
 
 - **Fallible forms.** `push`, `append`, `reserve`, and the rest follow the
   allocator's [failure policy](design.md#allocation-failure). Each `try_` form
@@ -3299,6 +3301,91 @@ the members.
 
 A `keep`, a hash, or an `==` that [panics](design.md#panics-and-unwinding) leaves the set
 as it was before that member, and every member is dropped once.
+
+### Ordered maps and sets
+
+```loke
+Ordered_Map_By :: struct($K, $V, $C: type)
+	where is_copyable(K), Callable(C, proc(left, right: K) -> bool) { /* private */ }
+Ordered_Map :: Ordered_Map_By($K, $V, slice.Ascending(K));
+
+Ordered_Set_By :: struct($T, $C: type)
+	where is_copyable(T), Callable(C, proc(left, right: T) -> bool) { /* private */ }
+Ordered_Set :: Ordered_Set_By($T, slice.Ascending(T));
+```
+
+```loke
+due: container.Ordered_Map(i64, string) = {};
+due.insert(30, "tea");
+due.insert(10, "bread");
+due.insert(20, "eggs");
+foreach (time, what in due.range_to(25)) { fmt.println(time, what); }   // 10 bread, 20 eggs
+fmt.println(due.first());                                               // .some((key = 10, value = "bread"))
+```
+
+An `Ordered_Map` keeps its entries in the order of their keys, so it answers what a `map`
+cannot: the first and the last entry, the one nearest a key, and every entry of a range. Its
+order of iteration and of printing is that order too. A `map` finds one key several times
+faster, so it is the one to use where only that is asked.
+
+The order is the key's own `<`. `Ordered_Map_By` and `Ordered_Set_By` store a comparator, as a
+[priority queue](#priority-queues) does and with the same kinds of one: it must define a
+strict weak ordering, what it reads stays borrowed while the map is live, and a map whose
+comparator has no zero value needs `init`. **Two keys neither of which comes before the other
+are one key**, whatever their `==` says. A comparator that is no such ordering, or that
+panics, gives an unspecified order and nothing worse: every entry is in the map once, and each
+operation still ends.
+
+```loke
+Ordered_Map_By(K, V, C).init(less: move C, capacity := 0, allocator := mem.default_allocator()) -> Ordered_Map_By(K, V, C)
+Ordered_Map_By(K, V, C).try_init(less: move C, capacity := 0, allocator := mem.default_allocator())
+	-> Result(Ordered_Map_By(K, V, C), Allocator_Error)
+
+container.ordered_map($K, $V: type, less: move $C, capacity := 0, allocator := mem.default_allocator())
+	-> Ordered_Map_By(K, V, C)
+container.ordered_set($T: type, less: move $C, capacity := 0, allocator := mem.default_allocator())
+	-> Ordered_Set_By(T, C)
+```
+
+`Ordered_Set_By` has the same two. A stateless comparator is spelled `{}`, as in
+`container.Ordered_Map(int, string).init({}, 64)`.
+
+| Member of an ordered map | Cost | Meaning |
+| --- | --- | --- |
+| `len()`, `is_empty()` | O(1) | As on a map. |
+| `key in m`, `contains(key)`, `find(key)`, `find_mut(key)`, `lookup_value(key)` | O(log n) | As on a map. |
+| `m[key]`, `m[key] = v`, `m[key] += 1` | O(log n) | The value of a key that is there. A missing one panics, in an assignment too: `insert` adds one. |
+| `insert(key, value)`, `try_insert(key, value)` | O(log n) | Stores the value, in place of the one there may be. |
+| `find_or_insert(key, value) -> ^mut V`, `try_find_or_insert` | O(log n) | As on a map. |
+| `remove(key) -> Option(V)` | O(log n) | As on a map. Never allocates. |
+| `first()`, `last()` | O(log n) | The entry with the least or the greatest key. |
+| `at_or_after(key)`, `after(key)` | O(log n) | The first entry from `key` on, or past it. |
+| `at_or_before(key)`, `before(key)` | O(log n) | The last entry up to `key`, or short of it. |
+| `pop_first()`, `pop_last() -> Option((key: K, value: V))` | O(log n) | Remove and return an end. Never allocate. |
+| `retain(keep)` | O(n) | Drops each entry for which `keep(key, value)` is false, first to last. Never allocates. |
+| `iter()`, `iter_reverse()`, `iter_mut()`, `iter_mut_reverse()` | O(log n) | Traverse from either end, O(1) a step. `foreach` borrows, as for a map. |
+| `range(low, high)`, `range_from(low)`, `range_to(high)` | O(log n) | The entries with `low <= key < high`, those from `low` on, and those before `high`, each to iterate or to take `reversed()`. A `high` before `low` panics, as for a slice. |
+| `range_mut(low, high)` | O(log n) | As `range`, for writing the values. |
+| `reserve(n)`, `try_reserve(n)` | O(n) | Makes room for `n` entries in all, whatever their order. |
+| `shrink(min)`, `try_shrink(min)`, `clear()` | O(n) | Capacity, as on a map. There is no `cap()`, as how many entries fit depends on how they came. |
+| `==` | O(n) | Equal keys with equal values, in the same order. |
+| `format` | O(n) | Prints as a map does, in order: `["a" = 1, "b" = 2]`. |
+
+The six members that return an entry lend it, as `Option((key: ^K, value: ^V))`, until the map
+next changes. A key is never lent for writing, so the order stays right. An
+`Ordered_Map(string, V)` is queried with a `string_view` where a `map[string]V` is, except by
+`m[key]`.
+
+An `Ordered_Set` has the members of a [`Set`](#sets), with the same meanings, and those of an
+ordered map that concern keys: `first`, `last`, the four nearest, the ranges, `pop_first`,
+`pop_last`, `iter_reverse`, and the capacity members. An operation with an `other` costs
+O(log n) for each member it asks about, `==` costs O(n), and both sets have one comparator
+type; that they order alike is the caller's to ensure where it holds state.
+
+An insertion copies the key, and a borrowed value, and makes room, before it changes anything.
+So a failure to allocate, a copy that fails, or a comparator or copy hook that panics leaves
+the map as it was. A copy clones every entry, and a `clear` or a drop drops them in no
+particular order.
 
 ## `core:container` index sets
 

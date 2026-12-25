@@ -713,6 +713,10 @@ checklist.
 - `core:container` has `Set(T)`, a hash set of anything a map takes as a key: `insert` and `remove`
   say whether they changed it, `in` tests, and `insert_all`, `retain_all`, `remove_all`, and
   `toggle_all` are the set algebra, in place ([Sets](docs/standard-library.md#sets)).
+- `core:container` has `Ordered_Map(K, V)` and `Ordered_Set(T)`, which keep their keys in order:
+  `first`, `last`, `at_or_after` and its three relatives, `range`, `pop_first`, and iteration from
+  either end, beside the operations of a `map` and a `Set`. `Ordered_Map_By` and `Ordered_Set_By`
+  take a comparator ([Ordered maps and sets](docs/standard-library.md#ordered-maps-and-sets)).
 
 ### Changed
 

@@ -5698,6 +5698,21 @@ boundaries and API shapes follow a few common choices:
   in place. The type asks for no `Hashable(T)`, since that bound is an expression
   requirement and does not see the private `hash` of a type in `package main`, while a
   map's key policy does.
+- **An `Ordered_Map` is a B-tree in one dynamic array.** Its nodes hold up to eleven
+  entries and name each other by index, so the array's clone, drop, allocator, and
+  growth are the map's, and the tree needs no unchecked code. A node that a removal
+  frees gives its place to the last one, so there is no list of unused nodes, and
+  `shrink` is the array's. A node knows its parent, which costs a write to each child
+  that moves and lets an iterator be two positions rather than two paths. Within a node
+  the keys are scanned and not bisected: among 1000 `int`s a lookup took 38 ns rather
+  than 64 (`-opt=speed`, 2026-12-26), as long as bisecting one sorted array.
+- **The nearest entries are named by what they are next to.** `at_or_after`, `after`,
+  `at_or_before`, and `before` say which of the four a call wants, where `ceiling`,
+  `higher`, `floor`, and `lower`, or a lower and an upper bound, have to be learned.
+- **`m[key] = v` does not add an entry to an ordered map.** An index a program declares
+  gives a place that exists, and only the built-in map's form creates one
+  ([Indexing and slicing](design.md#indexing-and-slicing)). `insert` adds, and `m[key]`
+  can then be read, written, and changed in place.
 - **None of these is a language built-in.** Nothing here needs the compiler, and the
   [package rule](standard-library.md#small-packages-and-explicit-imports) keeps what
   needs no compiler out of `base:`.

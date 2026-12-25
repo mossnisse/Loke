@@ -442,3 +442,20 @@ impl S {
 	}
 }
 ```
+
+### `exchange` refuses a place reached through a pointer a call returned
+
+`exchange(place, value)` is refused where any other call with the same `inout` argument, or an
+assignment, is accepted:
+
+```loke
+S :: struct { xs: [dynamic]int }
+impl S { at :: proc(self: inout, i: int) -> ^mut int { return &mut self.xs[i]; } }
+put :: proc(p: inout int) {}
+f :: proc(s: inout S) -> int {
+	put(inout s.at(0)^);
+	return exchange(inout s.at(0)^, 3);          // error[L0512]
+}
+```
+
+Binding the pointer first avoids it.

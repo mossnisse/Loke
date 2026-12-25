@@ -1,0 +1,31 @@
+package main;
+
+import "core:container";
+import "core:fmt";
+
+// standard-library.md "Ordered maps and sets": a drop that panics while the map is
+// cleared. The other values are dropped all the same, each once, and the map is empty and
+// works.
+dropped: static [40]int = {};
+
+@(move_only) Tracked :: struct { id: int }
+impl Tracked {
+	gone :: hook(drop) proc(self: inout) {
+		dropped[self.id] += 1;
+		if (self.id == 20) { panic("drop failed"); }
+	}
+}
+
+main :: proc() {
+	m: container.Ordered_Map(int, Tracked) = {};
+	defer {
+		once := true;
+		foreach (count in dropped) { once = once && count == 1; }
+		fmt.println("each dropped once:", once, m.len(), m.first() == .none);
+		m.insert(1, Tracked{1});
+		fmt.println(m.len(), 1 in m);
+	}
+	foreach (i in 0 ..< 40) { m.insert(i, Tracked{i}); }
+	m.clear();
+	fmt.println("unreachable");
+}

@@ -1,0 +1,64 @@
+package main;
+
+import "core:container";
+
+// standard-library.md "Ordered maps and sets": what the map lends keeps it borrowed,
+// its keys cannot be written, an entry's own borrow is carried, and the types it takes
+// are checked where it is named.
+
+use :: proc(value: $T) {}
+
+find_then_insert :: proc(m: inout container.Ordered_Map(int, int)) {
+	p := m.find(1);
+	m.insert(2, 2);
+	use(p);
+}
+
+first_then_pop :: proc(m: inout container.Ordered_Map(int, int)) {
+	entry := m.first();
+	_ = m.pop_first();
+	use(entry);
+}
+
+range_and_remove :: proc(m: inout container.Ordered_Map(int, int)) {
+	foreach (key, _ in m.range(0, 10)) { m.remove(key); }
+}
+
+write_a_key :: proc(m: inout container.Ordered_Map(int, int)) {
+	foreach (&mut key, value in m) { key = value; }
+}
+
+set_with_itself :: proc(s: inout container.Ordered_Set(int)) {
+	s.insert_all(s);
+}
+
+kept_past_its_source :: proc() {
+	m: container.Ordered_Map(int, []int) = {};
+	{
+		local := [1]int{42};
+		m.insert(1, local[:]);
+	}
+	use(m.len());
+}
+
+compared_while_in_use :: proc() {
+	cost := [4]int{9, 1, 5, 3};
+	m := container.ordered_map(int, int, proc(left, right: int) -> bool capture(&cost) { return cost[left] < cost[right]; });
+	m.insert(0, 0);
+	cost[0] = 2;
+	m.insert(1, 0);
+}
+
+@(move_only) Token :: struct { id: int }
+
+move_only_key: container.Ordered_Map_By(Token, int, proc(left, right: Token) -> bool);
+not_a_comparator: container.Ordered_Set_By(int, int);
+
+move_only_value :: proc(m: inout container.Ordered_Map(int, Token), token: ^Token) {
+	m.insert(1, token^);
+	copied := m.clone();
+	read := m[1];
+	_ = m.lookup_value(1);
+}
+
+main :: proc() {}

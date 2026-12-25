@@ -1,0 +1,256 @@
+/**
+	`Ordered_Set(T)`: which values are present, kept in order.
+
+	It is an `Ordered_Map` with no values, and has the same order, costs, and rules.
+	Its verbs are `Set`'s, which is faster where the order is not needed.
+*/
+// standard-library.md "Ordered maps and sets".
+@(public)
+package container;
+
+import "core:fmt";
+import "core:mem";
+import "core:slice";
+
+/// A set of `T`, ordered by the members' own `<`. The zero value is the empty set.
+Ordered_Set :: Ordered_Set_By($T, slice.Ascending(T));
+
+/**
+	A set of `T` in the order `C` defines. Use `Ordered_Set` for the members' own order.
+	Two values neither of which comes before the other are one member.
+*/
+Ordered_Set_By :: struct($T, $C: type) where is_copyable(T), Callable(C, proc(left, right: T) -> bool) {
+	@(private) entries: Ordered_Map_By(T, Unit, C),
+}
+
+/**
+	`Ordered_Set_By(T, C).init` with `C` inferred, which spares naming the type of a
+	capture literal: `ordered_set(int, move(less))`.
+*/
+ordered_set :: proc(
+	$T: type, less: move $C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+) -> Ordered_Set_By(T, C) where is_copyable(T), Callable(C, proc(left, right: T) -> bool) {
+	return Ordered_Set_By(T, C).init(move(less), capacity, allocator);
+}
+
+impl Ordered_Set_By($T, $C) {
+	Element :: T;
+	Iterator :: Ordered_Set_Iterator(T);
+
+	/**
+		An empty set with room for `capacity` members, drawing on `allocator`. A negative
+		`capacity` panics. A stateless comparator is spelled `{}`.
+	*/
+	init :: proc(
+		less: move C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+	) -> Ordered_Set_By(T, C) {
+		return {Ordered_Map_By(T, Unit, C).init(move(less), capacity, allocator)};
+	}
+
+	/// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(
+		less: move C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+	) -> Result(Ordered_Set_By(T, C), Allocator_Error) {
+		entries := Ordered_Map_By(T, Unit, C).try_init(move(less), capacity, allocator) or_return;
+		return .ok(Ordered_Set_By(T, C){move(entries)});
+	}
+
+	// ------------------------------------------------------------- queries --
+
+	len :: proc(self: ^) -> int { return self.entries.len(); }
+	is_empty :: proc(self: ^) -> bool { return self.entries.is_empty(); }
+
+	contains_item :: proc(self: ^, item: T) -> bool { return self.entries.contains_key(item); }
+	contains_text :: proc(self: ^, item: string_view) -> bool where T == string, C == slice.Ascending(string) {
+		return self.entries.contains_text(item);
+	}
+
+	/// Whether `item` is present.
+	contains :: proc{contains_item, contains_text};
+
+	/// `item in set`, as `contains`.
+	is_member :: operator(in) proc(item: T, set: Ordered_Set_By(T, C)) -> bool { return set.entries.contains_key(item); }
+	is_text_member :: operator(in) proc(item: string_view, set: Ordered_Set_By(T, C)) -> bool
+		where T == string, C == slice.Ascending(string)
+	{
+		return set.entries.contains_text(item);
+	}
+
+	/// The least member.
+	first :: proc(self: ^) -> Option(^T) { return lent_key(self.entries.first()); }
+
+	/// The greatest member.
+	last :: proc(self: ^) -> Option(^T) { return lent_key(self.entries.last()); }
+
+	/// `item` itself, or else the first member after it.
+	at_or_after :: proc(self: ^, item: T) -> Option(^T) { return lent_key(self.entries.at_or_after(item)); }
+
+	/// The first member after `item`, whether or not `item` is one.
+	after :: proc(self: ^, item: T) -> Option(^T) { return lent_key(self.entries.after(item)); }
+
+	/// `item` itself, or else the last member before it.
+	at_or_before :: proc(self: ^, item: T) -> Option(^T) { return lent_key(self.entries.at_or_before(item)); }
+
+	/// The last member before `item`, whether or not `item` is one.
+	before :: proc(self: ^, item: T) -> Option(^T) { return lent_key(self.entries.before(item)); }
+
+	/// Whether every member is in `other`.
+	is_subset_of :: proc(self: ^, other: Ordered_Set_By(T, C)) -> bool {
+		if (self.len() > other.len()) { return false; }
+		foreach (item in self^) {
+			if (!other.contains_item(item)) { return false; }
+		}
+		return true;
+	}
+
+	/// Whether any member is in `other`.
+	intersects :: proc(self: ^, other: Ordered_Set_By(T, C)) -> bool {
+		if (self.len() > other.len()) { return other.intersects(self^); }
+		foreach (item in self^) {
+			if (other.contains_item(item)) { return true; }
+		}
+		return false;
+	}
+
+	/// Equal members, in the same order.
+	equal :: operator(==) proc(left, right: Ordered_Set_By(T, C)) -> bool where Equatable(T) {
+		return left.entries == right.entries;
+	}
+
+	// ----------------------------------------------------------- iteration --
+
+	/// Every member, in order.
+	iter :: proc(self: ^) -> Ordered_Set_Iterator(T) { return {self.entries.iter()}; }
+	iter_reverse :: proc(self: ^) -> Ordered_Set_Iterator(T) { return {self.entries.iter_reverse()}; }
+
+	/**
+		The members with `low <= item < high`, in order. A `high` before `low` panics, as
+		for a slice. `reversed()` reads them from the end.
+	*/
+	range :: proc(self: ^, low, high: T) -> Ordered_Set_Iterator(T) { return {self.entries.range(low, high)}; }
+
+	/// The members from `low` on.
+	range_from :: proc(self: ^, low: T) -> Ordered_Set_Iterator(T) { return {self.entries.range_from(low)}; }
+
+	/// The members before `high`.
+	range_to :: proc(self: ^, high: T) -> Ordered_Set_Iterator(T) { return {self.entries.range_to(high)}; }
+
+	// ------------------------------------------------------------ mutation --
+
+	/**
+		Adds a copy of a value, in O(log n), and returns whether it was absent. The set
+		keeps the member it has when there is one.
+	*/
+	insert :: proc(self: inout, @(escape=stored) item: T) -> bool {
+		before := self.len();
+		_ = self.entries.find_or_insert(item, {});
+		return self.len() > before;
+	}
+
+	/// As `insert`, but a failure to allocate is returned and leaves the set unchanged.
+	try_insert :: proc(self: inout, @(escape=stored) item: T) -> Result(bool, Allocator_Error) {
+		before := self.len();
+		_ = self.entries.try_find_or_insert(item, {}) or_return;
+		return .ok(self.len() > before);
+	}
+
+	remove_item :: proc(self: inout, item: T) -> bool { return self.entries.remove_key(item) != .none; }
+	remove_text :: proc(self: inout, item: string_view) -> bool where T == string, C == slice.Ascending(string) {
+		return self.entries.remove_text(item) != .none;
+	}
+
+	/// Removes a value, in O(log n), and returns whether it was present. Never allocates.
+	remove :: proc{remove_item, remove_text};
+
+	/// Removes and returns the least member, in O(log n). Never allocates.
+	pop_first :: proc(self: inout) -> Option(T) {
+		item, _ := self.entries.pop_first() or_else return .none;
+		return item;
+	}
+
+	/// Removes and returns the greatest member, in O(log n). Never allocates.
+	pop_last :: proc(self: inout) -> Option(T) {
+		item, _ := self.entries.pop_last() or_else return .none;
+		return item;
+	}
+
+	/// Drops each member for which `keep(item)` is false, in O(n), first to last. Never allocates.
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(item: T) -> bool) {
+		self.entries.retain(proc(item: T, _: Unit) -> bool capture(&keep) { return keep(item); });
+	}
+
+	/// Adds every member of `other`: the union, in place.
+	// It walks the tree itself, as does `toggle_all`: an iterator's `next` lends each
+	// member through a pointer, and what the member borrows then counts as borrowed
+	// from `other`.
+	insert_all :: proc(self: inout, @(escape=stored) other: Ordered_Set_By(T, C)) {
+		for (at := other.entries.first_spot(); at.node != NO_NODE; at = tree_after(other.entries.nodes[:], at)) {
+			self.insert(other.entries.key_at(at)^);
+		}
+	}
+
+	/// Drops every member not in `other`: the intersection, in place. Never allocates.
+	retain_all :: proc(self: inout, other: Ordered_Set_By(T, C)) {
+		self.entries.retain(proc(item: T, _: Unit) -> bool capture(&other) { return other.contains_item(item); });
+	}
+
+	/// Drops every member of `other`: the difference, in place. Never allocates.
+	remove_all :: proc(self: inout, other: Ordered_Set_By(T, C)) {
+		foreach (item in other) { self.remove_item(item); }
+	}
+
+	/// Drops the members of `other` that are present and adds the rest: the symmetric difference, in place.
+	toggle_all :: proc(self: inout, @(escape=stored) other: Ordered_Set_By(T, C)) {
+		for (at := other.entries.first_spot(); at.node != NO_NODE; at = tree_after(other.entries.nodes[:], at)) {
+			item := other.entries.key_at(at);
+			if (!self.remove_item(item^)) { self.insert(item^); }
+		}
+	}
+
+	// ------------------------------------------------------------ capacity --
+
+	/**
+		Makes room for `capacity` members in all, so inserting that many cannot fail for
+		want of space. A negative `capacity` panics.
+	*/
+	reserve :: proc(self: inout, capacity: int) { self.entries.reserve(capacity); }
+
+	/// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) { return self.entries.try_reserve(capacity); }
+
+	/// Gives back the storage that neither the members nor room for `minimum` of them needs.
+	shrink :: proc(self: inout, minimum: int = 0) { self.entries.shrink(minimum); }
+
+	/// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) { return self.entries.try_shrink(minimum); }
+
+	/// Drops every member, in no particular order, and keeps the storage.
+	clear :: proc(self: inout) { self.entries.clear(); }
+
+	/// Prints as `{1, 2, 3}`, in order.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_braced(self.iter(), writer, options); }
+}
+
+@(private)
+lent_key :: proc(entry: Option((key: ^$T, value: ^Unit))) -> Option(^T) {
+	found := entry or_else return .none;
+	return found.key;
+}
+
+/**
+	The members of an ordered set from one value to another, in order. The set cannot
+	change while this is live. `reversed()` reads them from the end.
+*/
+Ordered_Set_Iterator :: struct($T: type) {
+	@(private) entries: Ordered_Map_Iterator(T, Unit),
+}
+
+impl Ordered_Set_Iterator($T) {
+	Element :: T;
+	Iterator :: Ordered_Set_Iterator(T);
+
+	iter :: proc(self) -> Ordered_Set_Iterator(T) { return self; }
+	iter_reverse :: proc(self) -> Ordered_Set_Iterator(T) { return {self.entries.iter_reverse()}; }
+
+	next :: proc(self: inout) -> Option(^T) { return lent_key(self.entries.next()); }
+}

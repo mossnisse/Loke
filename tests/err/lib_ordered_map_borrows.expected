@@ -1,0 +1,39 @@
+L0512
+@13:2
+`m` cannot be modified here: a read-only borrow of it is still in use
+L0512
+@19:6
+`m` cannot be modified here: a read-only borrow of it is still in use
+L0512
+@24:39
+`m` cannot be modified here: a read-only borrow of it is still in use
+L0457
+@28:16
+`key` is lent read-only, so it cannot be taken by reference
+L0512
+@32:2
+`s` cannot be modified here: a read-only borrow of it is still in use
+L0513
+@41:6
+this slice may be used after `local`, the local it borrows, has ended
+L0511
+@48:2
+this write of `cost` is not compatible with the read-only pointer of it that is still in use
+L0434
+@54:16
+`Ordered_Map_By(Token, int, proc(Token, Token) -> bool)` does not satisfy the bound `is_copyable(K)`
+L0444
+@55:19
+`int` does not satisfy `Callable(int, proc(int, int) -> bool)`
+L0392
+@58:2
+no overload of method `insert` applies to these arguments
+L0363
+@59:12
+`Ordered_Map_By(int, Token, Ascending(int))` has no field or member `clone`
+L0503
+@60:10
+`Token` is move-only, so this binding cannot copy it; write `move(...)` to transfer ownership instead
+L0363
+@61:6
+`Ordered_Map_By(int, Token, Ascending(int))` has no field or member `lookup_value`
