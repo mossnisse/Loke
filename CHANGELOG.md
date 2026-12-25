@@ -893,6 +893,8 @@ checklist.
 ### Fixed
 
 
+- `t[name()] += 3` compiles where `operator([]=)` takes the index as a `move` parameter, as
+  `t[name()] = 3` does ([Indexing and slicing](docs/design.md#indexing-and-slicing)). It was `L0392`.
 - Applying a type that is not generic, as in `x: Foo();`, says so. It named an unknown type.
 - Whether an interface holds no longer depends on how many others it is composed of, or on which was
   checked first ([Interface bodies](docs/design.md#interface-bodies)). One composing more than 32 levels
