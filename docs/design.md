@@ -6080,7 +6080,10 @@ conditional expressions, expression evaluation is deterministic:
   element: the bounds check, a map's lookup, and the read of a dynamic array's
   storage and length come after the index. An index that grows the dynamic
   array it indexes therefore indexes the array as grown, so
-  `xs[add(inout xs)] = 1` writes the element `add` appended. A slice expression
+  `xs[add(inout xs)] = 1` writes the element `add` appended. The
+  [reborrow](#weakening-and-reborrows) an element takes of a pointer or view it is
+  reached through starts where the element is found too, so with `xs: []mut int`
+  the index in `xs[bump(xs)]` may write through `xs`. A slice expression
   evaluates its operand and then its bounds in the same way, and reads a `string`
   it slices after them as it does a dynamic array. An operand that
   lies in storage a dynamic array, a map, or a box owns, as `rows[0].cells` does,

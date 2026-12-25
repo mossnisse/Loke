@@ -334,22 +334,6 @@ avoid it:
 loke_rt_map_table_v1 :: struct { bogus: int }
 ```
 
-### An index may write through the carrier whose element is borrowed or read by field
-
-design.md "Weakening and reborrows" makes an element read through a mutable carrier reborrow
-it, from before the index is evaluated. `whole` is L0641, and the other two are accepted. No
-memory error follows, as the program reads the element's address after the index:
-
-```loke
-@(move_only) Job :: struct { d: int }
-one :: proc(j: Job) -> int { return j.d; }
-at :: proc(j: ^Job) -> int { return j^.d; }
-grab :: proc(values: []mut Job) -> int { values[1].d = 0; return 0; }
-whole :: proc(values: []mut Job) -> int { return one(values[grab(values)]); }
-address :: proc(values: []mut Job) -> int { return at(&values[grab(values)]); }
-field :: proc(values: []mut Job) -> int { return values[grab(values)].d; }
-```
-
 ### A view a procedure returns out of a pointer's target keeps the target borrowed
 
 design.md "Weakening and reborrows" ends a reborrow with its last use, and a view copied out of what

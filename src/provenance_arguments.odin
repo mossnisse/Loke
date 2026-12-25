@@ -112,9 +112,7 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 		loan = prov_borrow(graph, root, path, false, expr_span(argument), what)
 	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true); through {
 		// `Type.method(&value)`, or a place behind a pointer, which is borrowed as
-		// `&p^.field` is: for that place only (design.md "Weakening and reborrows"). An
-		// index on the way ran after the carriers were read, which are in use until now.
-		prov_emit(graph, Prov_Event{kind = .Live, sources = carriers, span = expr_span(argument), reads_only = true})
+		// `&p^.field` is: for that place only (design.md "Weakening and reborrows").
 		loan = prov_place_loan(graph, carriers, below, false, what, argument, borrows = true)
 	} else if index == 0 && prov_dispatches_on_view(c, v) {
 		// design.md "Borrowed dynamic interface values": the slot is given the

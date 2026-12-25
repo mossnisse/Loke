@@ -725,6 +725,10 @@ checklist.
 
 ### Changed
 
+- The index of an element read through a mutable pointer or view may write through it also where the
+  element is not copyable and is passed to a call
+  ([Evaluation order](docs/design.md#evaluation-order)): `one(values[bump(values)])` was `L0641`,
+  while `&values[bump(values)]` and a field of the element were accepted.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.

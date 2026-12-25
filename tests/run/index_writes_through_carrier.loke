@@ -1,0 +1,50 @@
+// design.md "Evaluation order": an element is found after its index, so an index may write
+// through the carrier the element is read through, whether the element is passed whole,
+// borrowed, or read by field, and may grow or replace the container it indexes. What it
+// may not do is in tests/err/computed_index_reads.loke.
+package main;
+
+import "core:fmt";
+
+@(move_only) Job :: struct { d: int }
+Holder :: struct { jobs: [dynamic]Job, table: map[int]Job }
+Cursor :: struct { at: int, cells: [4]int, source: []int }
+
+one :: proc(job: Job) -> int { return job.d; }
+at :: proc(job: ^Job) -> int { return job^.d; }
+show :: proc(left, right: Job) { fmt.println(left.d, right.d); }
+
+bump :: proc(values: []mut Job) -> int { values[1].d += 10; return 1; }
+grow :: proc(jobs: ^mut [dynamic]Job) -> int {
+	for (i := 0; i < 100; i += 1) { jobs^.append(Job{d = 100 + i}); }
+	return jobs^.len() - 1;
+}
+replace :: proc(holder: ^mut Holder) -> int { holder^.jobs = [dynamic]Job{Job{7}, Job{8}}; return 1; }
+refill :: proc(holder: ^mut Holder) -> int { holder^.table = map[int]Job{5 = Job{9}}; return 5; }
+
+read :: proc(values: []mut Job) {
+	fmt.println(one(values[bump(values)]));
+	fmt.println(at(&values[bump(values)]));
+	fmt.println(values[bump(values)].d);
+}
+grown :: proc(jobs: ^mut [dynamic]Job) { show(jobs^[grow(jobs)], jobs^[1]); }
+replaced :: proc(holder: ^mut Holder) { show(holder^.jobs[replace(holder)], holder^.jobs[0]); }
+refilled :: proc(holder: ^mut Holder) { fmt.println(one(holder^.table[refill(holder)])); }
+
+impl Cursor {
+	step :: proc(self: inout) -> int { self.at += 1; return self.at; }
+	next :: proc(self: inout) -> int { return self.cells[self.step()] + self.source[self.step()]; }
+}
+next_of :: proc(cursor: ^mut Cursor) -> int { return cursor^.cells[cursor^.step()]; }
+
+main :: proc() {
+	holder := Holder{[dynamic]Job{Job{1}, Job{2}}, {}};
+	read(holder.jobs[mut :]);
+	grown(&mut holder.jobs);
+	replaced(&mut holder);
+	refilled(&mut holder);
+	source := [3]int{10, 20, 30};
+	cursor := Cursor{0, [4]int{1, 2, 3, 4}, source[:]};
+	fmt.println(cursor.next());
+	fmt.println(next_of(&mut cursor));
+}

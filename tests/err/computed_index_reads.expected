@@ -1,9 +1,21 @@
 L0641
-@17:70
-`values` cannot be used here: a read-only reborrow of it is still in use
-L0641
-@18:73
+@17:85
 `jobs` cannot be used here: a read-only reborrow of it is still in use
 L0641
-@19:80
-`holder` cannot be used here: a read-only reborrow of it is still in use
+@18:92
+`jobs` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@19:94
+`jobs` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@20:88
+`jobs` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@21:79
+`holder` cannot be used here: a reserved reborrow of it is still in use
+L0641
+@22:79
+`holder` cannot be used here: a reserved reborrow of it is still in use
+L0511
+@26:23
+this write of `jobs` is not compatible with the mutable slice of it that is still in use
