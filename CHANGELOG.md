@@ -1488,6 +1488,8 @@ checklist.
   reserved names.
 - Under `-g` on Windows, a program that declares a type named `loke_rt_map_table_v1` no longer hides
   the entries of every map in the debugger.
+- The natvis file of a build on Windows no longer grows with the square of how many instances of one
+  generic interface the program views. Each instance listed the types of every other.
 
 ## [0.11.0] - 2026-12-06
 

@@ -1435,6 +1435,39 @@ main :: proc() { c := Circle{3}; assert(through_view((dyn Drawable)(&c)) == 3); 
 	testing.expectf(t, strings.count(c.natvis, `Condition="witness == &amp;witness$`) == 2, "natvis names a dropped witness table:\n%s", c.natvis)
 }
 
+// A view of one instance of a generic interface never holds another instance's
+// witness, so no natvis rule compares it with one.
+@(test)
+natvis_compares_a_view_with_its_own_instances_witnesses :: proc(t: ^testing.T) {
+	p: Checked
+	check_for_emission(&p, `package main;
+Holds :: interface($Self: type, $T: type) { slot take: proc(self) -> T; }
+Number :: struct { n: int }
+impl Number {
+    take :: proc(self) -> int { return self.n; }
+}
+Flag :: struct { set: bool }
+impl Flag {
+    take :: proc(self) -> bool { return self.set; }
+}
+main :: proc() {
+    number, flag := Number{3}, Flag{true};
+    n := (dyn Holds(int))(&number);
+    f := (dyn Holds(bool))(&flag);
+    assert(f.take() && n.take() == 3);
+}
+`)
+	defer destroy_checked(&p)
+	c := &p.c
+	if !testing.expect(t, c.error_count == 0) { report(c); return }
+	c.debug_info = true
+	finalize_semantics(c)
+	_, emitted := emit_llvm_module(c)
+	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+	// Each view names its one witness in a display string and in an expansion.
+	testing.expectf(t, strings.count(c.natvis, `Condition="witness == &amp;witness$`) == 4, "natvis compares a view with another instance's witness:\n%s", c.natvis)
+}
+
 // The System V classification of an array ends however many elements of no size
 // it has.
 @(test)

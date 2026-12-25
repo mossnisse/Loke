@@ -780,7 +780,8 @@ debug_dyn_natvis :: proc(d: ^Debug_Info) {
 		info := type_of(d.c, type)
 		shown, expanded: strings.Builder
 		for index in d.witnesses {
-			if d.c.witness_order[index].interface_symbol != info.dyn_interface {
+			witness := d.c.witness_order[index]
+			if witness.interface_symbol != info.dyn_interface || !generic_args_equal(d.c, witness.args, info.dyn_args) {
 				continue
 			}
 			fmt.sbprintfln(&shown, `    <DisplayString Condition="witness == &amp;witness$%d">{{*(witness$%d$type*)data}}</DisplayString>`, index, index)

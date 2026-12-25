@@ -169,9 +169,6 @@ a demonstrably smaller set of semantic rules.
   procedure's scope, so two named `n` cannot be told apart. A closure's captured `n` is
   reachable only as `self$capture.capture$n`. `Box` could be a pointer to a record with the
   value at `box_payload_offset`, and `Simd` an array.
-- **Natvis rules for a generic interface grow quadratically.** The witnesses are compared by
-  `interface_symbol` alone, so each instance lists those of every other: 250 instances make a
-  12.5 MB `.natvis`. Comparing the generic arguments as well would end it.
 - **Rename's refusal is vague.** "has no binding the compiler recorded, as in ..." lists
   causes that may not apply to the name under the cursor.
 - **Further simplifications found in review (2026-12-25), not made.**
