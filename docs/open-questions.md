@@ -198,19 +198,6 @@ a demonstrably smaller set of semantic rules.
   could serve arrays, vectors, and records, `slice_literal_storage` builds one definition in
   several places, and `const_operand` names every large constant `@.image.`. The `pointing`
   loop in `prov_load_places` looks redundant.
-- **Indexing overloads split by key type between forms.** Position selects a form before ranking
-  ([Indexing and slicing](design.md#indexing-and-slicing)). With a value `operator([])` taking an
-  `int` and an `inout` one taking a `string_view`, `t["ab"]` read as a value is L0392, though
-  `t["ab"] = 9` works. Likewise an `inout` `operator([])` for `int` hides an `operator([]=)` for
-  `string_view`. Decide whether a form with no overload for the indices gives way to the other,
-  or have the message name the other form's overload.
-- **A rune as a slice bound.** `xs['\x01']` is accepted, as [Fixed
-  arrays](design.md#fixed-arrays) says, and `xs[r:]` with `r` a `rune` is L0477, on which
-  [Slices](design.md#slices) is silent. Decide which it is, and state it.
-- **What messages about indexing say.** `d[0, 1]` on a dynamic array, a map, or a vector is
-  "`[dynamic]int` cannot be indexed", where an array is said to take one index. `p[1]` on a
-  `^Box([2]int)` says no more than that it cannot be indexed, though `p^[1]` can. `q[:]` on a
-  `^[2]int` asks for an `operator([:])`, and not for `q^[:]`.
 - **Two types with one printed name.** "cannot pass `T` with `T`" is reported for a local `T` and
   the package's, and for one name in two packages. A note could say where each is declared.
 - **What messages about imports say.** An import that fails is L0327, and each use of its name

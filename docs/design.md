@@ -1158,8 +1158,9 @@ therefore spells its borrow explicitly: `fill(buffer[mut :])`. The `mut` is part
 of the slice expression, whose result takes members as any value does:
 `values[mut :].indexed()`.
 
-`a[low:high]` includes `low` and excludes `high`. Omitted bounds default to zero
-and length, so `a[:]` views the whole sequence. `x.len()` returns a slice's
+`a[low:high]` includes `low` and excludes `high`. A bound is an integer or a rune,
+as an [index](#fixed-arrays) is. Omitted bounds default to zero and length, so
+`a[:]` views the whole sequence. `x.len()` returns a slice's
 length.
 
 ```loke
@@ -3781,7 +3782,7 @@ value := grid[3, 2];     // calls `index`
 ```
 
 When both a value and an `inout` overload are visible, position selects between
-them before ranking:
+them before ranking, whatever indices each takes:
 
 1. In a **place position** (the target of an assignment or compound assignment,
    the operand of `&`, or an `inout` argument) the `inout` overload is required;

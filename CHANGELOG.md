@@ -729,6 +729,11 @@ checklist.
 
 ### Changed
 
+- A slice bound may be a rune, as an index may: `table[r:]` with `r` a `rune` compiles
+  ([Slices](docs/design.md#slices)).
+- The messages about indexing say more: a dynamic array, a map, and a vector take one index, a sequence
+  behind a pointer is reached with `p^[...]`, and an overload of `operator([])` that takes the index but
+  is for the other position is named.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.

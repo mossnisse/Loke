@@ -6605,6 +6605,13 @@ procedure in a constant as used as a value wherever the constant is.
 - **A type application with no arguments.** `x: pick();` parses, since a
   [call that computes a type](design.md#type-and-typeid) may take none. A type that is not
   generic is refused by the checker, which can name it.
+- **A rune as a slice bound.** An index may be a rune, so that a table can be indexed by a
+  character, and a constant rune was already accepted as a bound. A bound counts the same
+  positions as an index, so it takes the same types.
+- **Indexing overloads that take different types.** Where the form that position selects has no
+  overload for the indices, the other form is not tried, and the message names its overload.
+  Otherwise whether `t[key]` reads a value or finds a location would depend on the type of
+  `key` as well as on where it is written, and adding an overload could change which it is.
 - **`@(require_results)` on an operator.** An operator overload is a procedure with a name, and
   `a.plus(b)` already required its result. That `a + b` did not made the attribute depend on
   the spelling of the call.

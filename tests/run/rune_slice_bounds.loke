@@ -1,0 +1,23 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Slices": a bound is an integer or a rune, as an index is.
+
+below :: proc(limit: rune) -> int {
+	counts := [128]int{};
+	counts['a'] = 3;
+	counts['z'] = 4;
+	total := 0;
+	foreach (count in counts['a':limit]) { total += count; }
+	return total;
+}
+
+FOLDED :: below('z');
+
+main :: proc() {
+	low: rune = 'b';
+	bytes := [128]u8{};
+	fmt.println(FOLDED, below('z'), below('{'));
+	fmt.println(bytes[low:].len(), bytes[:low].len(), bytes[u8(1):low].len(), bytes['\x02':'\x05'].len());
+}
