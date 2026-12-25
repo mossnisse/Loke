@@ -210,6 +210,48 @@ a demonstrably smaller set of semantic rules.
   could serve arrays, vectors, and records, `slice_literal_storage` builds one definition in
   several places, and `const_operand` names every large constant `@.image.`. The `pointing`
   loop in `prov_load_places` looks redundant.
+- **Indexing overloads split by key type between forms.** Position selects a form before ranking
+  ([Indexing and slicing](design.md#indexing-and-slicing)). With a value `operator([])` taking an
+  `int` and an `inout` one taking a `string_view`, `t["ab"]` read as a value is L0392, though
+  `t["ab"] = 9` works. Likewise an `inout` `operator([])` for `int` hides an `operator([]=)` for
+  `string_view`. Decide whether a form with no overload for the indices gives way to the other,
+  or have the message name the other form's overload.
+- **A rune as a slice bound.** `xs['\x01']` is accepted, as [Fixed
+  arrays](design.md#fixed-arrays) says, and `xs[r:]` with `r` a `rune` is L0477, on which
+  [Slices](design.md#slices) is silent. Decide which it is, and state it.
+- **What messages about indexing say.** `d[0, 1]` on a dynamic array, a map, or a vector is
+  "`[dynamic]int` cannot be indexed", where an array is said to take one index. `p[1]` on a
+  `^Box([2]int)` says no more than that it cannot be indexed, though `p^[1]` can. `q[:]` on a
+  `^[2]int` asks for an `operator([:])`, and not for `q^[:]`.
+- **Two types with one printed name.** "cannot pass `T` with `T`" is reported for a local `T` and
+  the package's, and for one name in two packages. A note could say where each is declared.
+- **What messages about imports say.** An import that fails is L0327, and each use of its name
+  then L0315 or L0306, which adds nothing. `my_ext.A` after `import "my-ext";` is L0315, with no
+  hint that the import gave no name and needs an alias. A directory with no `.loke` files is named
+  by its absolute path, and a missing one as written.
+- **A package none of whose files can be read.** `load_package_dir` remembers no failure, so each
+  import reports it again, and does not call `note_missing_package`, so the language server may
+  keep the result after the files can be read.
+- **A package directory whose path is over 260 characters.** On Windows it is L0327, "cannot find
+  package". An extended-length path (`\\?\`) would reach it.
+- **A junction to a package directory is a second package.** Importing `real` and a junction
+  `link` to it gives two types `T` that do not convert. [Import
+  statement](design.md#import-statement) says that two names for one package refer to the same
+  declarations, and does not say whether a link is such a name.
+- **Many managed locals with an exit after each make large IR.** Each exit writes the drop of every
+  local before it: n pairs of `r := R{i}; if (c()) { return; }` with a `hook(drop)` make 4 MB of IR
+  at 250, 15 at 500, and 61 at 1000. Exits could share a chain of cleanup blocks.
+- **The frame a `spawn` frees on an early exit has no regression test.** A program cannot see the
+  default provider's live memory, and `tests/ll` cannot count a shape. Two spellings of one
+  directory by an 8.3 name have none either, as a volume may make no such names.
+- **Simplifications found in the latest review (2026-12-25), not made.** In
+  `emit_llvm_cleanup.odin`, `drain_temporaries` and `register_array_cleanup` could be shorter, and
+  one procedure could emit a cleanup entry for both a scope's end and the unwind. In
+  `packages.odin`, `visit_for_cycle` and `visit_for_order` walk the same graph and could be one,
+  and the import resolution messages could share a helper. `check_unary` could call
+  `reject_packed_place` in place of its own copy. `type_resolving` and `record_finished` read one
+  state in nearly opposite senses, in two files. `typed_operand` in `select.odin` tests
+  `type_is_rune` beside `type_is_numeric`, which includes it.
 
 ## Package and import versioning
 
