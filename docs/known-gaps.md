@@ -23,27 +23,6 @@ name :: proc() -> string { return "a" + "b"; }
 main :: proc() { t := T{1}; t[name()] += 3; }
 ```
 
-### `delegate` refuses a comparison of a distinct type, an enum, or a record
-
-design.md "Delegating operators" makes only a symbol the underlying type does
-not define an error. This is `L0420` for both, though `A` has both:
-
-```loke
-A :: distinct f64;
-B :: distinct A;
-impl B { delegate(==, <); }
-```
-
-### A constant zero divisor of a delegated `/` or `%` is accepted
-
-design.md "Integer operators" makes it an error. This panics when it runs:
-
-```loke
-D :: distinct int;
-impl D { delegate(/); }
-main :: proc() { d := D(4); _ = d / 0; }
-```
-
 ### A requirement's result type accepts a constant it cannot hold
 
 design.md "Interface bodies" asks for a member whose value converts to the

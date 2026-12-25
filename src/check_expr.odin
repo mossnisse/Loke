@@ -1315,7 +1315,6 @@ check_user_binary :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) -> bo
 	return true
 }
 
-@(private = "file")
 has_default_comparison :: proc(c: ^Compiler, op: Token_Kind, type: Type_Id) -> bool {
 	#partial switch op {
 	case .Eq_Eq, .Not_Eq:
@@ -1452,7 +1451,7 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 		v.type = TYPE_STRING
 	}
 
-	if constant_zero_divisor(k, v.op, v.op_span, v.rhs) {
+	if reject_constant_right(k, v.op, v.op_span, v.rhs, operand_type) {
 		v.type = INVALID_TYPE
 		return
 	}
@@ -1468,15 +1467,35 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 	v.const_value = folded
 }
 
-// design.md "Integer operators": a constant zero divisor is an error even when
-// the dividend is only known at run time. A vector's lanes are
-// `reject_constant_lanes`'.
-constant_zero_divisor :: proc(k: ^Checker, op: Token_Kind, op_span: Span, divisor: Expr) -> bool {
-	value := expr_base(divisor).const_value
-	if (op != .Slash && op != .Percent) || (value.kind != .Integer && value.kind != .Rune) || !bi_is_zero(value.integer) {
+// Reports a constant right operand the built-in `op` over `type` cannot take, even
+// where the left one is only known at run time: a zero divisor (design.md
+// "Integer operators") or a negative shift count.
+reject_constant_right :: proc(k: ^Checker, op: Token_Kind, op_span: Span, right: Expr, type: Type_Id) -> bool {
+	if type_is_simd(k.c, type) {
+		return reject_constant_lanes(k, op, op_span, right, type)
+	}
+	value := expr_base(right).const_value
+	#partial switch op {
+	case .Shl, .Shr:
+		return reject_negative_count(k, right)
+	case .Slash, .Percent:
+		if (value.kind == .Integer || value.kind == .Rune) && bi_is_zero(value.integer) {
+			errorf(k.c, op_span, "L0319", "division by zero")
+			return true
+		}
+	}
+	return false
+}
+
+// design.md "Arithmetic operators": a constant negative count is an error whatever
+// the left operand is, so it never reaches run time.
+@(private = "file")
+reject_negative_count :: proc(k: ^Checker, count: Expr) -> bool {
+	value := expr_base(count).const_value
+	if (value.kind != .Integer && value.kind != .Rune) || bi_sign(value.integer) >= 0 {
 		return false
 	}
-	errorf(k.c, op_span, "L0319", "division by zero")
+	errorf(k.c, expr_span(count), "L0356", "a shift count cannot be negative, found %s", bi_text(k.c, value.integer))
 	return true
 }
 
@@ -1575,23 +1594,10 @@ validate_shift_count :: proc(k: ^Checker, e: Expr, checked: Type_Id) -> bool {
 	type := base.type
 	if type_is_untyped(k.c, type) {
 		if base.const_value.kind == .Integer || base.const_value.kind == .Rune {
-			if bi_sign(base.const_value.integer) < 0 {
-				errorf(k.c, expr_span(e), "L0356", "a shift count cannot be negative")
-				return false
-			}
-			return materialize(k, e, TYPE_UINT)
+			return !reject_negative_count(k, e) && materialize(k, e, TYPE_UINT)
 		}
 	} else if type_is_integer(k.c, type) {
-		// design.md "Arithmetic operators": a constant negative count is an
-		// error whatever the left operand is, so it never reaches run time.
-		if base.const_value.kind == .Integer && bi_sign(base.const_value.integer) < 0 {
-			errorf(
-				k.c, expr_span(e), "L0356", "a shift count cannot be negative, found %s",
-				bi_text(k.c, base.const_value.integer),
-			)
-			return false
-		}
-		return true
+		return !reject_negative_count(k, e)
 	}
 	errorf(
 		k.c,

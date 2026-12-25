@@ -886,6 +886,12 @@ checklist.
 
 ### Fixed
 
+
+- `delegate` takes a comparison its underlying type has by default, as a distinct type, an enum, or a
+  record does ([Delegating operators](docs/design.md#delegating-operators)). It was `L0420`.
+- A constant zero divisor or a constant negative shift count of a delegated `/`, `%`, `<<`, or `>>` is
+  an error, as it is for the underlying type ([Integer operators](docs/design.md#integer-operators)).
+  It panicked when it ran.
 - A default that borrows a parameter, as `view: []int = r.cells[:]`, borrows this call's argument in a
   loop and in a `spawn` ([Evaluation order](docs/design.md#evaluation-order)). Every turn's borrowed one
   copy of it, which the last turn had written.

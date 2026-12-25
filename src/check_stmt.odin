@@ -1365,7 +1365,7 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 			return
 		}
 		if materialize_value_expr(k, s.rhs[0], type, "assign") {
-			reject_constant_lanes(k, op, s.op_span, s.rhs[0], type)
+			reject_constant_right(k, op, s.op_span, s.rhs[0], type)
 		}
 		return
 	}
@@ -1376,7 +1376,7 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 	} else if !check_value_expr(k, s.rhs[0], type, "assign") {
 		return
 	}
-	constant_zero_divisor(k, op, s.op_span, s.rhs[0])
+	reject_constant_right(k, op, s.op_span, s.rhs[0], type)
 }
 
 // What `check_user_compound` found: no operator, one it checked, or a binary
