@@ -1,0 +1,9 @@
+package main;
+
+// The one file of `marked` starts with a byte order mark (grammar.md "Source encoding"),
+// which is reported once, however many imports lead to it.
+
+import "marked";
+import "second";
+
+main :: proc() { _ = marked.VALUE + second.VALUE; }

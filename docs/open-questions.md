@@ -195,13 +195,6 @@ a demonstrably smaller set of semantic rules.
   loop in `prov_load_places` looks redundant.
 - **Two types with one printed name.** "cannot pass `T` with `T`" is reported for a local `T` and
   the package's, and for one name in two packages. A note could say where each is declared.
-- **What messages about imports say.** An import that fails is L0327, and each use of its name
-  then L0315 or L0306, which adds nothing. `my_ext.A` after `import "my-ext";` is L0315, with no
-  hint that the import gave no name and needs an alias. A directory with no `.loke` files is named
-  by its absolute path, and a missing one as written.
-- **A package none of whose files can be read.** `load_package_dir` remembers no failure, so each
-  import reports it again, and does not call `note_missing_package`, so the language server may
-  keep the result after the files can be read.
 - **A package directory whose path is over 260 characters.** On Windows it is L0327, "cannot find
   package". An extended-length path (`\\?\`) would reach it.
 - **A junction to a package directory is a second package.** Importing `real` and a junction
@@ -217,8 +210,7 @@ a demonstrably smaller set of semantic rules.
 - **Simplifications found in the latest review (2026-12-25), not made.** In
   `emit_llvm_cleanup.odin`, `drain_temporaries` and `register_array_cleanup` could be shorter, and
   one procedure could emit a cleanup entry for both a scope's end and the unwind. In
-  `packages.odin`, `visit_for_cycle` and `visit_for_order` walk the same graph and could be one,
-  and the import resolution messages could share a helper. `check_unary` could call
+  `check_expr.odin`, `check_unary` could call
   `reject_packed_place` in place of its own copy. `type_resolving` and `record_finished` read one
   state in nearly opposite senses, in two files. `typed_operand` in `select.odin` tests
   `type_is_rune` beside `type_is_numeric`, which includes it.

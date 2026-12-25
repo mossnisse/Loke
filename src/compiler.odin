@@ -362,6 +362,8 @@ Compiler :: struct {
 	// Directories an import named that hold no package, so that a tool can tell
 	// when one appears.
 	missing_packages: [dynamic]string,
+	// The imports that bind no name, which an unknown name is looked for among.
+	unbound_imports:  [dynamic]Unbound_Import,
 	// Asked between bodies while the program is analyzed: true abandons the
 	// analysis (`analyze_session`).
 	analysis_poll: proc(data: rawptr) -> bool,

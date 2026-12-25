@@ -729,6 +729,9 @@ checklist.
 
 ### Changed
 
+- An import that fails is reported once, without an error for each use of its name, and an unknown name
+  that is the name of a package imported as `import "my-ext";` is told to write an alias
+  ([Import statement](docs/design.md#import-statement)).
 - The messages about `spawn` say what to write instead: `spawn _ = f();`, a required result, a
   union argument expansion, which [Spawn statements](docs/design.md#spawn-statements) now names as not
   spawned, and a parameter as a result's destination, which was reported twice.

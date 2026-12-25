@@ -6332,11 +6332,9 @@ is worth its change:
   unsaved directory scans the documents only after a failed `os.is_dir`, 48 µs,
   and stops at the first one below the path. Timed in a loop of its own, at
   `-o:speed`.
-- **One post-order for cycle validation and dependency ordering**
-  (`check_import_cycles`, `package_order`). Each is one walk of the import
-  graph, a few edges a package. The cycle walk keeps the path of import
-  statements it reports and stops at the first cycle; the order walk runs
-  again whenever discovery has added packages.
+- **One post-order for cycle validation and dependency ordering**. Each was one
+  walk of the import graph, a few edges a package. They are one walk now
+  (`package_order`), which is shorter, not faster.
 
 Two costs the measurements did find. The first was a hypothesis. A file's
 uses of `core:slice` and `core:thread` are recorded by offset, and discovery

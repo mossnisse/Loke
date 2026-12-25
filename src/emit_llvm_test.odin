@@ -22,7 +22,8 @@ check_for_emission :: proc(p: ^Checked, source: string, key := "", mode := Build
 	ensure_runtime_bootstrap(&k)
 	rebuild_active_items(&p.c, package_of(&p.c, p.pkg))
 	prepare_package(&k, p.pkg)
-	for id in package_order(&p.c) {
+	order := package_order(&p.c)
+	for id in order {
 		if id == p.pkg { continue }
 		check_package_bodies(&k, id)
 		check_pending_impl_instances(&k)

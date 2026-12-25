@@ -31,13 +31,12 @@ compile_program :: proc(c: ^Compiler, input: string) -> bool {
 	// own selection included, before its dependents gives checkpoints a boundary
 	// with no references back into a later package.
 	_ = discover_imports(c)
-	if !check_import_cycles(c) { return false }
+	order := package_order(c) or_return
 	if static_package_graph(c) {
-		check_static_packages(&k, package_order(c), 0)
+		check_static_packages(&k, order, 0)
 		return true
 	}
 	for {
-		order := package_order(c)
 		for id in order {
 			prepare_package(&k, id)
 		}
@@ -53,9 +52,7 @@ compile_program :: proc(c: ^Compiler, input: string) -> bool {
 		if discover_imports(c) {
 			changed = true
 		}
-		if !check_import_cycles(c) {
-			return false
-		}
+		order = package_order(c) or_return
 		if !changed {
 			break
 		}
@@ -65,7 +62,7 @@ compile_program :: proc(c: ^Compiler, input: string) -> bool {
 	// condition may wait on what another package's stalled branch holds.
 	report_stalled_whens(&k, c.packages[1:])
 	// Bodies wait until selections and imports are stable.
-	for id in package_order(c) {
+	for id in order {
 		check_package_bodies(&k, id)
 		check_pending_impl_instances(&k)
 	}
@@ -180,7 +177,7 @@ load_root_package :: proc(c: ^Compiler, input: string) -> (Package_Id, bool) {
 load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, optional := false) -> (Package_Id, bool) {
 	canonical := canonical_dir(dir)
 	if existing, found := c.package_by_dir[dir_key(canonical)]; found {
-		return existing, true
+		return existing, existing != INVALID_PACKAGE
 	}
 	if !is_source_directory(c, canonical) {
 		if !optional {
@@ -193,7 +190,7 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 	if len(paths) == 0 {
 		if !optional {
 			note_missing_package(c, canonical)
-			errorf(c, at, "L0327", "`%s` holds no `.loke` files", canonical)
+			errorf(c, at, "L0327", "package `%s` holds no `.loke` files", written == "" ? dir : written)
 		}
 		return INVALID_PACKAGE, false
 	}
@@ -207,6 +204,9 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 		append(&files, file)
 	}
 	if len(files) == 0 {
+		// Each file's own error is enough, however many imports lead here.
+		note_missing_package(c, canonical)
+		c.package_by_dir[dir_key(canonical, c.semantic_allocator)] = INVALID_PACKAGE
 		return INVALID_PACKAGE, false
 	}
 
@@ -361,35 +361,14 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 		return
 	}
 	dir, why := resolve_import_path(c, file, path)
-	switch why {
-	case .Backslash:
-		errorf(c, imported.span, "L0329", "an import path separates its elements with `/`, and `%s` holds a `\\`", path)
+	if why != .Ok {
+		errorf(c, imported.span, "L0329", "%s", import_path_problem(path, why))
+		note_unbound_import(c, file, imported, INVALID_PACKAGE)
 		return
-	case .No_Collection:
-		errorf(
-			c,
-			imported.span,
-			"L0329",
-			"no collection is registered for `%s`; add `require %s <path>` to loke.project, or pass `-collection %s=<path>`",
-			path,
-			collection_prefix(path),
-			collection_prefix(path),
-		)
-		return
-	case .Outside_Collection:
-		errorf(
-			c,
-			imported.span,
-			"L0329",
-			"`%s` leaves the `%s` collection; a prefixed path names a package inside it",
-			path,
-			collection_prefix(path),
-		)
-		return
-	case .Ok:
 	}
 	target, loaded := load_package_dir(c, dir, path, imported.span)
 	if !loaded {
+		note_unbound_import(c, file, imported, INVALID_PACKAGE)
 		return
 	}
 	// design.md "Exported names": `package main` is an executable's root, which
@@ -397,13 +376,53 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 	if identifier_text(c, package_of(c, target).name) == "main" {
 		errorf(c, imported.span, "L0719", "`%s` is a `package main`, which cannot be imported", path)
 		add_notef(c, NO_SPAN, "move what both programs share into a package of its own")
+		note_unbound_import(c, file, imported, INVALID_PACKAGE)
 		return
 	}
-	append(&package_of(c, id).imports, Package_Import {
-		target = target,
-		span   = imported.span,
-		alias  = imported.alias.text != "" ? imported.alias.text : default_import_name(path),
-	})
+	alias := imported.alias.text != "" ? imported.alias.text : default_import_name(path)
+	if alias == "" {
+		note_unbound_import(c, file, imported, target)
+	}
+	append(&package_of(c, id).imports, Package_Import{target = target, span = imported.span, alias = alias})
+}
+
+// An import that binds no name in its file: one that failed, whose uses need no
+// report of their own, or one whose path ends in no identifier.
+Unbound_Import :: struct {
+	file:   u32,
+	name:   string, // what a use would write: the alias, the default name, or the package's
+	path:   string, // as written
+	span:   Span,
+	failed: bool,
+}
+
+@(private = "file")
+note_unbound_import :: proc(c: ^Compiler, file: ^File, imported: ^Item_Import, target: Package_Id) {
+	if c.unbound_imports == nil { c.unbound_imports = make([dynamic]Unbound_Import, c.semantic_allocator) }
+	failed := target == INVALID_PACKAGE
+	name := failed ? import_binding_name(imported, c.semantic_allocator) : identifier_text(c, package_of(c, target).name)
+	append(&c.unbound_imports, Unbound_Import{file.file, name, imported.path, imported.span, failed})
+}
+
+// Whether `name`, unknown at `span`, is what an import of that file failed to bind,
+// so that its own report is enough.
+names_failed_import :: proc(c: ^Compiler, name: string, span: Span) -> bool {
+	for entry in c.unbound_imports {
+		if entry.failed && entry.file == span.file && entry.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Tells the unknown `name` just reported at `span` from a package that file
+// imports without naming it.
+note_unnamed_import :: proc(c: ^Compiler, name: string, span: Span) {
+	for entry in c.unbound_imports {
+		if !entry.failed && entry.file == span.file && entry.name == name {
+			add_notef(c, entry.span, "%s gives this import no name; write one, as in `import %s %s;`", entry.path, name, entry.path)
+		}
+	}
 }
 
 // The first use of `kind`'s package a selected item holds: an unselected `when`
@@ -489,6 +508,22 @@ Import_Resolution :: enum {
 	Backslash,
 	No_Collection,
 	Outside_Collection,
+}
+
+// What is wrong with `path`, for a `why` that is not `.Ok`.
+import_path_problem :: proc(path: string, why: Import_Resolution) -> string {
+	context.allocator = context.temp_allocator
+	prefix := collection_prefix(path)
+	#partial switch why {
+	case .Backslash:
+		return fmt.aprintf("an import path separates its elements with `/`, and `%s` holds a `\\`", path)
+	case .No_Collection:
+		return fmt.aprintf(
+			"no collection is registered for `%s`; add `require %s <path>` to loke.project, or pass `-collection %s=<path>`",
+			path, prefix, prefix,
+		)
+	}
+	return fmt.aprintf("`%s` leaves the `%s` collection; a prefixed path names a package inside it", path, prefix)
 }
 
 resolve_import_path :: proc(c: ^Compiler, file: ^File, path: string) -> (dir: string, why: Import_Resolution) {
@@ -625,22 +660,23 @@ stored_case :: proc(root, rest: string) -> string {
 
 // -------------------------------------------------------------- graph shape --
 
-// Rejects a cycle in the currently active import graph, reporting it as the
-// ordered path of import statements that closes it.
-@(private = "file")
-check_import_cycles :: proc(c: ^Compiler) -> bool {
+// Dependency-first order of the currently active import graph, deterministic because
+// the edge list is built in source order and the walk is a post-order DFS. A cycle is
+// reported, as the ordered path of import statements that closes it.
+package_order :: proc(c: ^Compiler) -> (order: []Package_Id, acyclic: bool) #optional_ok {
 	state := make([]u8, len(c.packages), context.temp_allocator) // 0 new, 1 on stack, 2 done
 	path := make([dynamic]Package_Import, 0, 8, context.temp_allocator)
+	visited := make([dynamic]Package_Id, 0, len(c.packages), context.temp_allocator)
 	for index in 1 ..< len(c.packages) {
-		if !visit_for_cycle(c, Package_Id(index), state, &path) {
-			return false
-		}
+		visit_package(c, Package_Id(index), state, &path, &visited) or_return
 	}
-	return true
+	return visited[:], true
 }
 
 @(private = "file")
-visit_for_cycle :: proc(c: ^Compiler, id: Package_Id, state: []u8, path: ^[dynamic]Package_Import) -> bool {
+visit_package :: proc(
+	c: ^Compiler, id: Package_Id, state: []u8, path: ^[dynamic]Package_Import, order: ^[dynamic]Package_Id,
+) -> bool {
 	if state[id] == 2 {
 		return true
 	}
@@ -663,37 +699,12 @@ visit_for_cycle :: proc(c: ^Compiler, id: Package_Id, state: []u8, path: ^[dynam
 		return false
 	}
 	state[id] = 1
-	defer state[id] = 2
-	pkg := package_of(c, id)
-	for edge in pkg.imports {
+	for edge in package_of(c, id).imports {
 		append(path, edge)
-		if !visit_for_cycle(c, edge.target, state, path) {
-			return false
-		}
+		visit_package(c, edge.target, state, path, order) or_return
 		pop(path)
 	}
-	return true
-}
-
-// Dependency-first order, deterministic because the edge list is built in
-// source order and the walk is a post-order DFS.
-package_order :: proc(c: ^Compiler) -> []Package_Id {
-	visited := make([]bool, len(c.packages), context.temp_allocator)
-	order := make([dynamic]Package_Id, 0, len(c.packages), context.temp_allocator)
-	for index in 1 ..< len(c.packages) {
-		visit_for_order(c, Package_Id(index), visited, &order)
-	}
-	return order[:]
-}
-
-@(private = "file")
-visit_for_order :: proc(c: ^Compiler, id: Package_Id, visited: []bool, order: ^[dynamic]Package_Id) {
-	if visited[id] {
-		return
-	}
-	visited[id] = true
-	for edge in package_of(c, id).imports {
-		visit_for_order(c, edge.target, visited, order)
-	}
+	state[id] = 2
 	append(order, id)
+	return true
 }

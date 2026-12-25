@@ -1,0 +1,5 @@
+package second;
+
+import "../marked";
+
+@(public) VALUE :: marked.VALUE;

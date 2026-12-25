@@ -1,0 +1,4 @@
+package my_ext;
+
+@(public) SIZE :: 1;
+@(public) Item :: struct { x: int }
