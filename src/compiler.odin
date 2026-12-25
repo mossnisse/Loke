@@ -211,6 +211,8 @@ Compiler :: struct {
 	written_defaults: map[^Expr_Base]Expr,
 	// What each such copy reads of the parameters to its left.
 	default_parameters: map[^Expr_Base][]Default_Parameter,
+	// The parameters the container operations share (`container_parameter`).
+	container_parameters: map[Named_Type]Symbol_Id,
 	// The parameter defaults being checked, outermost first, each of which a call
 	// in it may not evaluate again (`default_reaches_pending`).
 	pending_defaults: [dynamic]Expr,

@@ -667,6 +667,11 @@ checklist.
 
 ### Added
 
+- The parameters of a container's operations have names, so `xs.insert(index = 0, elem = v)` and
+  `m.try_insert(key = "a", elem = 1)` compile ([Dynamic array container
+  operations](docs/design.md#dynamic-array-container-operations), [Map container
+  operations](docs/design.md#map-container-operations)). Compile-time evaluation runs them in
+  written order, as it did not for a named `key`.
 - A constant may hold a procedure, so `TABLE : [2]Op : {add, twice};` and a file-scope
   `operation: Op = add;` compile, and a procedure's name is a generic value argument, as in
   `call(add, 1)` for `$F: Op` ([Materialization](docs/design.md#materialization), [Generic argument

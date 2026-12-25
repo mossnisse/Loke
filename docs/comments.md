@@ -6610,6 +6610,9 @@ procedure in a constant as used as a value wherever the constant is.
   overload for the indices, the other form is not tried, and the message names its overload.
   Otherwise whether `t[key]` reads a value or finds a location would depend on the type of
   `key` as well as on where it is written, and adding an overload could change which it is.
+- **The names of a container operation's parameters.** Only `key` could be named, though
+  design.md already wrote `try_insert(key, elem)`. Each now has the name its description uses,
+  so that `xs.insert(index = 0, elem = v)` can say which of two `int`s is which.
 - **`@(require_results)` on an operator.** An operator overload is a procedure with a name, and
   `a.plus(b)` already required its result. That `a + b` did not made the attribute depend on
   the spelling of the call.

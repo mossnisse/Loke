@@ -1,0 +1,9 @@
+package main;
+
+// design.md "Dynamic array container operations": the names an argument may use.
+
+main :: proc() {
+	xs := [dynamic]int{};
+	xs.insert(at = 0, elem = 1);
+	xs.append(elems = 1);
+}

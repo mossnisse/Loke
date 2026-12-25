@@ -253,24 +253,24 @@ ensure_dynamic_members :: proc(k: ^Checker, type: Type_Id, element: Type_Id) {
 	none, status := INVALID_TYPE, k.c.alloc_result_type
 	pack := slice_of(k.c, element, mutable = false)
 	add_members(k.c, type, []Symbol_Id{
-		container_member(k, type, "append", .Append, .Inout, {pack}, none, variadic = true),
-		container_member(k, type, "try_append", .Append, .Inout, {pack}, status, variadic = true),
-		container_member(k, type, "insert", .Insert, .Inout, {TYPE_INT, element}, none),
-		container_member(k, type, "try_insert", .Insert, .Inout, {TYPE_INT, element}, status),
+		container_member(k, type, "append", .Append, .Inout, {{"elems", pack}}, none, variadic = true),
+		container_member(k, type, "try_append", .Append, .Inout, {{"elems", pack}}, status, variadic = true),
+		container_member(k, type, "insert", .Insert, .Inout, {{"index", TYPE_INT}, {"elem", element}}, none),
+		container_member(k, type, "try_insert", .Insert, .Inout, {{"index", TYPE_INT}, {"elem", element}}, status),
 		container_member(k, type, "pop", .Pop, .Inout, nil, option_type(k, element), lends = true),
-		container_member(k, type, "remove", .Remove, .Inout, {TYPE_INT}, element, lends = true),
-		container_member(k, type, "remove_unordered", .Remove_Unordered, .Inout, {TYPE_INT}, element, lends = true),
+		container_member(k, type, "remove", .Remove, .Inout, {{"index", TYPE_INT}}, element, lends = true),
+		container_member(k, type, "remove_unordered", .Remove_Unordered, .Inout, {{"index", TYPE_INT}}, element, lends = true),
 		container_member(k, type, "clear", .Clear, .Inout, nil, none),
-		container_member(k, type, "resize", .Resize, .Inout, {TYPE_INT}, none),
-		container_member(k, type, "try_resize", .Resize, .Inout, {TYPE_INT}, status),
-		container_member(k, type, "reserve", .Reserve, .Inout, {TYPE_INT}, none),
-		container_member(k, type, "try_reserve", .Reserve, .Inout, {TYPE_INT}, status),
+		container_member(k, type, "resize", .Resize, .Inout, {{"count", TYPE_INT}}, none),
+		container_member(k, type, "try_resize", .Resize, .Inout, {{"count", TYPE_INT}}, status),
+		container_member(k, type, "reserve", .Reserve, .Inout, {{"capacity", TYPE_INT}}, none),
+		container_member(k, type, "try_reserve", .Reserve, .Inout, {{"capacity", TYPE_INT}}, status),
 		// `shrink()` is `shrink(0)`: the target is `max(len, min_capacity)`.
-		container_member(k, type, "shrink", .Shrink, .Inout, {TYPE_INT}, none, defaults_zero = true),
-		container_member(k, type, "try_shrink", .Shrink, .Inout, {TYPE_INT}, status, defaults_zero = true),
+		container_member(k, type, "shrink", .Shrink, .Inout, {{"min_capacity", TYPE_INT}}, none, defaults_zero = true),
+		container_member(k, type, "try_shrink", .Shrink, .Inout, {{"min_capacity", TYPE_INT}}, status, defaults_zero = true),
 		container_member(k, type, "sort", .Sort, .Inout, nil, none),
 		container_member(k, type, "reverse_sort", .Reverse_Sort, .Inout, nil, none),
-		container_member(k, type, "swap", .Swap, .Inout, {TYPE_INT, TYPE_INT}, none),
+		container_member(k, type, "swap", .Swap, .Inout, {{"left", TYPE_INT}, {"right", TYPE_INT}}, none),
 		allocator_member(k, type),
 	})
 }
@@ -296,14 +296,14 @@ ensure_slice_members :: proc(k: ^Checker, type: Type_Id) {
 		{name = intern_identifier(k.c, "left"), type = type},
 		{name = intern_identifier(k.c, "right"), type = type},
 	})
-	split := container_member(k, type, "split_at_mut", .Split_At_Mut, .Borrow, {TYPE_INT}, halves)
+	split := container_member(k, type, "split_at_mut", .Split_At_Mut, .Borrow, {{"mid", TYPE_INT}}, halves)
 	set_synth_result_summary(k.c, split, 0, per_path = true)
-	chunks := container_member(k, type, "chunks_mut", .Chunks_Mut, .Borrow, {TYPE_INT}, chunks_mut_type(k, type))
+	chunks := container_member(k, type, "chunks_mut", .Chunks_Mut, .Borrow, {{"size", TYPE_INT}}, chunks_mut_type(k, type))
 	set_synth_result_summary(k.c, chunks, 0, per_path = true)
 	add_members(k.c, type, []Symbol_Id{
 		container_member(k, type, "sort", .Sort, .Borrow, nil, none),
 		container_member(k, type, "reverse_sort", .Reverse_Sort, .Borrow, nil, none),
-		container_member(k, type, "swap", .Swap, .Borrow, {TYPE_INT, TYPE_INT}, none),
+		container_member(k, type, "swap", .Swap, .Borrow, {{"left", TYPE_INT}, {"right", TYPE_INT}}, none),
 		split,
 		chunks,
 	})
@@ -348,22 +348,22 @@ ensure_map_members :: proc(k: ^Checker, type: Type_Id, key, value: Type_Id) {
 	slot := pointer_to(k.c, value, true)
 	add_members(k.c, type, []Symbol_Id{
 		// `inout`, because the returned pointer can mutate the stored value.
-		container_member(k, type, "find_mut", .Map_Find, .Inout, {query}, option_type(k, slot), lends = true),
-		container_member(k, type, "find", .Map_Find, .Borrow, {query}, option_type(k, pointer_to(k.c, value, false)), lends = true),
+		container_member(k, type, "find_mut", .Map_Find, .Inout, {{"key", query}}, option_type(k, slot), lends = true),
+		container_member(k, type, "find", .Map_Find, .Borrow, {{"key", query}}, option_type(k, pointer_to(k.c, value, false)), lends = true),
 		// The owning read, so the receiver is immutable.
-		container_member(k, type, "lookup_value", .Map_Lookup_Value, .Borrow, {query}, option_type(k, value), lends = true),
-		container_member(k, type, "find_or_insert", .Map_Find_Or_Insert, .Inout, {key, value}, slot, lends = true),
+		container_member(k, type, "lookup_value", .Map_Lookup_Value, .Borrow, {{"key", query}}, option_type(k, value), lends = true),
+		container_member(k, type, "find_or_insert", .Map_Find_Or_Insert, .Inout, {{"key", key}, {"elem", value}}, slot, lends = true),
 		container_member(
-			k, type, "try_find_or_insert", .Map_Find_Or_Insert, .Inout, {key, value},
+			k, type, "try_find_or_insert", .Map_Find_Or_Insert, .Inout, {{"key", key}, {"elem", value}},
 			result_type(k, slot, TYPE_ALLOCATOR_ERROR), lends = true,
 		),
-		container_member(k, type, "try_insert", .Map_Try_Insert, .Inout, {key, value}, status),
-		container_member(k, type, "remove", .Map_Remove, .Inout, {query}, option_type(k, value), lends = true),
+		container_member(k, type, "try_insert", .Map_Try_Insert, .Inout, {{"key", key}, {"elem", value}}, status),
+		container_member(k, type, "remove", .Map_Remove, .Inout, {{"key", query}}, option_type(k, value), lends = true),
 		container_member(k, type, "clear", .Map_Clear, .Inout, nil, none),
-		container_member(k, type, "reserve", .Map_Reserve, .Inout, {TYPE_INT}, none),
-		container_member(k, type, "try_reserve", .Map_Reserve, .Inout, {TYPE_INT}, status),
-		container_member(k, type, "shrink", .Map_Shrink, .Inout, {TYPE_INT}, none, defaults_zero = true),
-		container_member(k, type, "try_shrink", .Map_Shrink, .Inout, {TYPE_INT}, status, defaults_zero = true),
+		container_member(k, type, "reserve", .Map_Reserve, .Inout, {{"capacity", TYPE_INT}}, none),
+		container_member(k, type, "try_reserve", .Map_Reserve, .Inout, {{"capacity", TYPE_INT}}, status),
+		container_member(k, type, "shrink", .Map_Shrink, .Inout, {{"min_capacity", TYPE_INT}}, none, defaults_zero = true),
+		container_member(k, type, "try_shrink", .Map_Shrink, .Inout, {{"min_capacity", TYPE_INT}}, status, defaults_zero = true),
 		map_view_member(k, type, "entries", .Map_Entries, .Entries),
 		map_view_member(k, type, "keys", .Map_Keys, .Keys),
 		map_view_member(k, type, "values", .Map_Values, .Values),
@@ -377,6 +377,31 @@ map_view_member :: proc(k: ^Checker, type: Type_Id, name: string, op: Container_
 	result := container_view_type(k.c, type, kind)
 	ensure_iteration_members(k, result)
 	return container_member(k, type, name, op, .Borrow, nil, result, lends = true)
+}
+
+// A parameter past the receiver, by the name an argument may write.
+@(private = "file")
+Container_Parameter :: struct {
+	name: string,
+	type: Type_Id,
+}
+
+Named_Type :: struct {
+	name: Identifier_Id,
+	type: Type_Id,
+}
+
+// The symbol every container operation shares for a parameter of this name and type:
+// it has no body to be bound in, and is read only for its name.
+@(private = "file")
+container_parameter :: proc(c: ^Compiler, parameter: Container_Parameter) -> Symbol_Id {
+	key := Named_Type{intern_identifier(c, parameter.name), parameter.type}
+	id, found := c.container_parameters[key]
+	if !found {
+		id = new_parameter(c, key.name, key.type, .Value)
+		c.container_parameters[key] = id
+	}
+	return id
 }
 
 // One operation: its receiver, by `receiver`, then by-value parameters of the
@@ -394,7 +419,7 @@ container_member :: proc(
 	name: string,
 	op: Container_Op,
 	receiver: Param_Mode,
-	trailing: []Type_Id,
+	trailing: []Container_Parameter,
 	result: Type_Id,
 	defaults_zero := false,
 	variadic := false,
@@ -404,7 +429,9 @@ container_member :: proc(
 	modes: [3]Param_Mode
 	count := 1 + len(trailing)
 	params[0], modes[0] = owner, receiver
-	copy(params[1:], trailing)
+	for parameter, index in trailing {
+		params[1 + index] = parameter.type
+	}
 	if variadic {
 		modes[count - 1] = .Variadic
 	}
@@ -429,10 +456,8 @@ container_member :: proc(
 	if defaults_zero {
 		sym.param_defaults[1] = zero_literal_arg(k.c, TYPE_INT)
 	}
-	// Named `key` for named-argument binding.
-	#partial switch op {
-	case .Map_Find, .Map_Find_Or_Insert, .Map_Lookup_Value, .Map_Try_Insert, .Map_Remove:
-		sym.param_symbols[1] = new_parameter(k.c, intern_identifier(k.c, "key"), trailing[0], .Value)
+	for parameter, index in trailing {
+		sym.param_symbols[1 + index] = container_parameter(k.c, parameter)
 	}
 	if lends {
 		set_synth_result_summary(k.c, id, 0)

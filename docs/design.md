@@ -1376,25 +1376,30 @@ element reserves ahead, as
 
 #### Dynamic array container operations
 
-Along with `len` and `cap`, a dynamic array supports:
+Along with `len` and `cap`, a dynamic array supports these, whose parameters have
+the names written here, for a [named argument](#named-arguments) such as
+`x.insert(index = 0, elem = v)`:
 
+- `x.append(..elems)` adds elements at the end, and `x.insert(index, elem)` adds one
+  before the element at `index`, or at the end when `index` is `x.len()`. Both
+  follow [Container insertion](#container-insertion).
 - `x[low:high]` slices it, producing a borrowed view under the ordinary [slice
   rules](#slices).
 - `x.sort()` sorts in place, as [`slice.sort`](standard-library.md#sorting-slices) does for a
   `[]mut T`.
 - `x.swap(left, right)` makes two elements [trade contents](standard-library.md#swapping-elements).
 - `x.clear()` sets `len` to 0 and leaves `cap` unchanged.
-- `x.resize(n)` sets the length to `n`, zero-filling new elements and growing
-  the capacity if needed.
-- `x.reserve(n)` makes the capacity at least `n` without changing the length.
-  An array that has to grow gets a capacity of exactly `n`.
-- `x.shrink()` reduces the capacity to the current length, or to a specified
-  minimum.
+- `x.resize(count)` sets the length to `count`, zero-filling new elements and
+  growing the capacity if needed.
+- `x.reserve(capacity)` makes the capacity at least `capacity` without changing the
+  length. An array that has to grow gets a capacity of exactly that.
+- `x.shrink(min_capacity = 0)` reduces the capacity to the current length, or to
+  `min_capacity` when that is more.
 - `x.pop()` removes and returns the last element as `Option(T)`; an empty array
   has nothing to pop and returns `.none`.
-- `x.remove_unordered(i)` removes and returns an element in O(1) by moving the
+- `x.remove_unordered(index)` removes and returns an element in O(1) by moving the
   last element into its location.
-- `x.remove(i)` removes and returns an element while preserving order.
+- `x.remove(index)` removes and returns an element while preserving order.
 - `x.allocator()` returns the allocator the array allocates from (see [Dynamic
   arrays](#dynamic-arrays)).
 
@@ -1736,7 +1741,8 @@ still take the owned `string`.
 
 #### Map container operations
 
-The built-in map supports these container operations:
+The built-in map supports these container operations, whose parameters have the
+names written here:
 
 - `some_map.len()` returns the number of entries.
 - `some_map.cap()` returns the current capacity. An insertion can reallocate
@@ -1744,7 +1750,8 @@ The built-in map supports these container operations:
 - `some_map.clear()` removes all entries and retains the capacity.
 - `some_map.reserve(capacity)` reserves capacity for at least the requested
   number of entries.
-- `some_map.shrink()` removes excess capacity.
+- `some_map.shrink(min_capacity = 0)` removes excess capacity, keeping room for at
+  least `min_capacity` entries.
 - `some_map.allocator()` returns the map's allocator, as for a [dynamic
   array](#dynamic-arrays).
 - `some_map.try_insert(key, elem)` inserts or updates the entry, returning the

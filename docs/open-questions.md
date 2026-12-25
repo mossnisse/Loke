@@ -218,9 +218,6 @@ a demonstrably smaller set of semantic rules.
   is only read until the call starts. `same(inout r).xs.append(same(inout r).xs.len())` is L0511, and
   the same through a call that names a global is L0512. The second call may change what the first
   found, so it is no error to refuse it; a call that is shown to write nothing could be let by.
-- **What a container calls its parameters.** Only the `key` of a map operation can be named:
-  `m.try_insert(key = "a", elem = 1)` and `xs.insert(index = 0, value = 1)` are L0392. Give each a
-  name, and state them with the operations.
 - **Simplifications found in the review of `provenance_call_walk`, `container`, `hooks`, and
   `parallel` (2026-12-25), not made.** One helper could borrow the place an expression names, for
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and

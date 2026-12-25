@@ -921,6 +921,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.generic_impl_types = make(map[Span]bool, c.semantic_allocator)
 	c.written_defaults = make(map[^Expr_Base]Expr, c.semantic_allocator)
 	c.default_parameters = make(map[^Expr_Base][]Default_Parameter, c.semantic_allocator)
+	c.container_parameters = make(map[Named_Type]Symbol_Id, c.semantic_allocator)
 	c.pending_defaults = make([dynamic]Expr, c.semantic_allocator)
 	c.interfaces = make(map[Symbol_Id]^Interface_Info, c.semantic_allocator)
 	c.satisfied_interfaces = make(map[Satisfaction_Key]struct{}, c.semantic_allocator)

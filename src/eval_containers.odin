@@ -156,7 +156,8 @@ eval_make :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: b
 	counts: [2]int
 	for index in 0 ..< allocator {
 		if v.bound[index] != nil {
-			counts[index] = eval_count_argument(ev, v, index) or_return
+			count := eval_expr(ev, v.bound[index]) or_return
+			counts[index] = eval_count(ev, count, expr_span(v.bound[index])) or_return
 		}
 	}
 	if v.bound[allocator] != nil {
@@ -187,6 +188,14 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 	receiver: Eval_Value
 	self := eval_receiver(ev, v, symbol, &receiver) or_return
 	element := sequence_element(ev.k.c, self.type)
+	// What follows the receiver, evaluated in written order; `append` takes a pack.
+	operands: [3]Eval_Value
+	for step in 1 ..< len(v.bound) {
+		if symbol.container_op != .Append {
+			index := v.bound_order == nil ? step : v.bound_order[step]
+			operands[index] = eval_copied(ev, v.bound[index]) or_return
+		}
+	}
 
 	switch symbol.container_op {
 	case .None:
@@ -227,8 +236,8 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		if symbol.receiver != .Inout && underlying_kind(ev.k.c, self.type) != .Slice {
 			return {}, eval_fail(ev, v.span, "L0341", "this value cannot be rearranged at compile time")
 		}
-		left := eval_count_argument(ev, v, 1) or_return
-		right := eval_count_argument(ev, v, 2) or_return
+		left := eval_count(ev, operands[1], expr_span(v.bound[1])) or_return
+		right := eval_count(ev, operands[2], expr_span(v.bound[2])) or_return
 		for at in ([2]int{left, right}) {
 			if at >= len(self.elements) {
 				return {}, eval_fail(ev, v.span, "L0361", "index %d is out of range", at)
@@ -247,7 +256,7 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 	case .Split_At_Mut:
 		// Both halves view the receiver's elements (standard-library.md "Splitting a
 		// mutable slice").
-		mid := eval_count_argument(ev, v, 1) or_return
+		mid := eval_count(ev, operands[1], expr_span(v.bound[1])) or_return
 		if mid > len(self.elements) {
 			return {}, eval_fail(ev, v.span, "L0361", "split index %d is out of range for length %d", mid, len(self.elements))
 		}
@@ -257,12 +266,11 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		return Eval_Value{kind = .Aggregate, type = symbol.result, elements = halves}, true
 
 	case .Insert:
-		at := eval_count_argument(ev, v, 1) or_return
-		value := eval_copied(ev, v.bound[2]) or_return
+		at := eval_count(ev, operands[1], expr_span(v.bound[1])) or_return
 		if at > len(self.elements) {
 			return {}, eval_fail(ev, v.span, "L0361", "index %d is out of range", at)
 		}
-		eval_splice(ev, self, at, 0, value) or_return
+		eval_splice(ev, self, at, 0, operands[2]) or_return
 		return eval_alloc_ok(ev, symbol)
 
 	case .Pop:
@@ -274,7 +282,7 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		return eval_option(ev, symbol.result, last, true)
 
 	case .Remove, .Remove_Unordered:
-		at := eval_count_argument(ev, v, 1) or_return
+		at := eval_count(ev, operands[1], expr_span(v.bound[1])) or_return
 		if at >= len(self.elements) {
 			return {}, eval_fail(ev, v.span, "L0361", "index %d is out of range", at)
 		}
@@ -293,7 +301,7 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		return eval_void(), true
 
 	case .Resize:
-		size := eval_count_argument(ev, v, 1) or_return
+		size := eval_count(ev, operands[1], expr_span(v.bound[1])) or_return
 		if size <= len(self.elements) {
 			self.elements = self.elements[:size]
 			return eval_alloc_ok(ev, symbol)
@@ -304,19 +312,19 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 	case .Reserve, .Shrink, .Map_Reserve,
 	     .Map_Shrink:
 		// No allocation here, so these do nothing observable.
-		eval_count_argument(ev, v, 1) or_return
+		eval_count(ev, operands[1], expr_span(v.bound[1])) or_return
 		return eval_alloc_ok(ev, symbol)
 
 	case .Map_Entries, .Map_Keys, .Map_Values,
 	     .Map_Lookup_Value, .Map_Find, .Map_Remove,
 	     .Map_Find_Or_Insert, .Map_Try_Insert:
-		return eval_map_op(ev, v, symbol, self)
+		return eval_map_op(ev, symbol, self, operands[1], operands[2])
 	}
 	return Eval_Value{}, false
 }
 
 @(private = "file")
-eval_map_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol, self: ^Eval_Value) -> (out: Eval_Value, success: bool) {
+eval_map_op :: proc(ev: ^Evaluator, symbol: ^Symbol, self: ^Eval_Value, key, value: Eval_Value) -> (out: Eval_Value, success: bool) {
 	#partial switch symbol.container_op {
 	case .Map_Entries, .Map_Keys, .Map_Values:
 		// design.md "Maps": only walking a view asks for the unspecified order,
@@ -325,7 +333,6 @@ eval_map_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol, self: ^Eval_
 		return zero_value(ev, symbol.result)
 
 	case .Map_Lookup_Value, .Map_Find, .Map_Remove:
-		key := eval_expr(ev, v.bound[1]) or_return
 		at := map_find(ev, self, key) or_return
 		if at < 0 {
 			return eval_option(ev, symbol.result, Eval_Value{}, false)
@@ -348,8 +355,6 @@ eval_map_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol, self: ^Eval_
 		return eval_option(ev, symbol.result, copied, true)
 
 	case .Map_Find_Or_Insert, .Map_Try_Insert:
-		key := eval_copied(ev, v.bound[1]) or_return
-		value := eval_copied(ev, v.bound[2]) or_return
 		at := map_find(ev, self, key) or_return
 		if at < 0 {
 			at = len(self.elements)
@@ -369,11 +374,10 @@ eval_map_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol, self: ^Eval_
 
 // An `int` argument, with the negative-count fault the runtime raises.
 @(private = "file")
-eval_count_argument :: proc(ev: ^Evaluator, v: ^Expr_Call, index: int) -> (out: int, success: bool) {
-	value := eval_expr(ev, v.bound[index]) or_return
+eval_count :: proc(ev: ^Evaluator, value: Eval_Value, span: Span) -> (out: int, success: bool) {
 	number, fits := bi_to_i64(ev.alloc, value.integer)
 	if !fits || number < 0 {
-		return 0, eval_fail(ev, expr_span(v.bound[index]), "L0343", "a container count cannot be negative")
+		return 0, eval_fail(ev, span, "L0343", "a container count cannot be negative")
 	}
 	return int(number), true
 }
