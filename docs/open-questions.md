@@ -152,6 +152,41 @@ a demonstrably smaller set of semantic rules.
   `foreign_spill_operand`; `emit_address_at` spells out what `element_address` and
   `gep_at` do for a field and a fixed array's element; and `prov_declare` and
   `prov_declare_region` build one field path twice.
+- **`@(require_results)` on an operator.** The attribute is accepted on an `operator`
+  member and does nothing: `u := a + a;` with `u` never read is not reported, and neither is
+  an operator whose result type is marked, while a method or a `hook(convert)` is.
+  [`@(require_results)`](design.md#require_results) speaks of a call's results and of a
+  procedure declaration. Decide whether an operator's use is such a call, or reject the
+  attribute there.
+- **An attribute before a receiver that shares its type.** In
+  `proc(@(escape=none) self, x: ^int)` the leading `self` is split off as the
+  [receiver](design.md#receiver-forms), and the attribute is checked against its type, so this is
+  L0648. `@(allocator_reset) self, al: Allocator` is accepted, so the two attributes do not
+  agree on whether it belongs to `self`, to the parameters after it, or to both.
+- **What a debugger shows under `-g`.** `Box(T)` and `Simd(T, N)` are opaque blocks, so a
+  list linked by boxes cannot be followed. cdb cannot read an `f16` ("Type information
+  missing"), which may be its own limit. The `static` locals of sibling blocks all belong to the
+  procedure's scope, so two named `n` cannot be told apart. A closure's captured `n` is
+  reachable only as `self$capture.capture$n`. `Box` could be a pointer to a record with the
+  value at `box_payload_offset`, and `Simd` an array.
+- **`-g` changes the emitted code slightly.** A location marker between a load and the store
+  that follows it hides the load from `loaded_is_newest`, so `lib_json` has 1543 aggregate
+  loads with `-g` and 1536 without. Both marker procedures should keep that state.
+- **Natvis rules for a generic interface grow quadratically.** The witnesses are compared by
+  `interface_symbol` alone, so each instance lists those of every other: 250 instances make a
+  12.5 MB `.natvis`. Comparing the generic arguments as well would end it.
+- **Deeply nested record types are slow to check.** A chain of `T0 :: struct { v: T1, n: int }`,
+  and so on, takes about 0.8 seconds at 500 types, 1.5 at 1000, and 4.2 at 2000 with `-doc`,
+  which emits no code. The cause is not known.
+- **Rename's refusal is vague.** "has no binding the compiler recorded, as in ..." lists
+  causes that may not apply to the name under the cursor.
+- **Further simplifications found in review (2026-12-25), not made.**
+  `prov_call_moved_owner` looks redundant with `prov_call_written_regions`, apart from its
+  `.Static` event; `prov_link_retained` runs two identical loops through an inner procedure,
+  where one over both lists would do; `validate_instance_member_position` could go if a generic
+  member's position were decided once, from `decl_proc_group`; six queries copy a whole
+  `Query_Symbol` where `valid_symbol` would answer; and `debug_type` copies and restores
+  `chain` where an append and a pop would do.
 
 ## Package and import versioning
 

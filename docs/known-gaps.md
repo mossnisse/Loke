@@ -230,3 +230,99 @@ A call lending n mutable borrows, `reset(&mut x0, &mut x1, ...)`, takes 0.25 sec
 a use of them all. Rotating n mutable pointers in one assignment, `p0, p1, ... = p1, p2, ...`,
 takes 0.1 seconds at 60, 0.7 at 120, and 6.5 at 240; its cause is not known. Splitting the
 statement avoids both.
+
+### An attribute error in a generic is found only where it is instantiated
+
+design.md "Attributes" and its sections restrict where an attribute may appear and what it
+may say. In a generic procedure's signature, and on a member of a generic `impl`, several of
+these are checked on the instance only, so a package that never makes one is told nothing.
+Both of these are accepted until `scale` is called and `G(int).limit` is read:
+
+```loke
+scale :: proc(x: $T, @(allocator_reset) y: int) {}
+G :: struct($T: type) { value: T }
+impl G($T) { @(public, private) limit :: 1; }
+```
+
+An unknown attribute on such a parameter has the opposite fault: it is reported at the
+declaration, and again for the instance.
+
+### A misplaced attribute on an `impl` member is described wrongly
+
+A type declared in an `impl` block is reported as "a constant declaration", and in a generic
+one some members get two errors that name different kinds. `@(require_results)` is also
+refused on `D`, which design.md "`@(require_results)`" allows on a distinct type and which
+is accepted at file scope:
+
+```loke
+S :: struct { x: int }
+impl S { @(require_results) D :: distinct int; }
+```
+
+### An export whose name starts with the byte 1 escapes the duplicate check
+
+LLVM drops a leading `\x01` from a symbol's name, so these two export one symbol. design.md
+"`@(export)`" makes that a compile-time error naming both declarations, and what is reported
+is clang's failure to assemble the output:
+
+```loke
+@(export, link_name="dup") a :: proc "c" () -> i32 { return 1; }
+@(export, link_name="\x01dup") b :: proc "c" () -> i32 { return 2; }
+```
+
+### A helper cannot swap two borrow variables
+
+design.md "Retaining a borrow" lets a `stored` argument's borrows reach any compatible
+mutable destination. A `[]int` can hold the elements the other one views, and not a borrow of
+the other variable, but the call is taken to leave that too, so reading either afterwards is
+L0511. `a, b = b, a;` is accepted in place of the call:
+
+```loke
+swap :: proc(@(escape=stored) a: inout []int, @(escape=stored) b: inout []int) {
+	t := a;
+	a = b;
+	b = t;
+}
+main :: proc() {
+	x := [2]int{1, 2};
+	y := [2]int{3, 4};
+	a := x[:];
+	b := y[:];
+	swap(inout a, inout b);
+	_ = a[0];
+}
+```
+
+### A borrow of a `foreach` element taken by reference is held to be of a local
+
+`x` below is the element in `p`, but a borrow of its field stored in the element is refused,
+L0513 and L0647, as if `x` were a local that ends with the loop body. The same store written
+`p[i].view = p[i].items[:];` in a counted loop is accepted:
+
+```loke
+Item :: struct { items: [4]int, view: []int }
+link :: proc(@(escape=stored) p: inout [dynamic]Item) {
+	foreach (&mut x in p) { x.view = x.items[:]; }
+}
+```
+
+### Go to definition misses import aliases and a generic record's parameters
+
+The language server of compiler-guide.md jumps to where a name is declared. On the alias `m` in
+`m.PI`, and on `T` in the field below, it finds nothing:
+
+```loke
+import m "core:math";
+Holder :: struct($T: type) { value: T }
+```
+
+### A type named as the map formatter's own hides map entries in the debugger
+
+Under `-g` on Windows, the natvis rule for maps casts to a helper type,
+`loke_rt_map_table_v1`. A program that declares a type of that name replaces it, and no map
+shows its entries. A helper name no Loke identifier can spell, such as `map$table`, would
+avoid it:
+
+```loke
+loke_rt_map_table_v1 :: struct { bogus: int }
+```
