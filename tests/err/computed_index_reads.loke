@@ -5,7 +5,7 @@
 package main;
 
 @(move_only) Job :: struct { d: int }
-Holder :: struct { pair: Box([2]Job), rows: [dynamic][dynamic]Job }
+Holder :: struct { pair: Box([2]Job), rows: [dynamic][dynamic]Job, inner: ^mut Holder }
 
 one :: proc(job: Job) -> int { return job.d; }
 at :: proc(job: ^Job) -> int { return job^.d; }
@@ -20,6 +20,8 @@ address :: proc(jobs: ^mut [dynamic]Job) -> int { view := jobs^[mut :]; return a
 field :: proc(jobs: ^mut [dynamic]Job) -> int { view := jobs^[mut :]; return view[grow(jobs)].d; }
 in_a_row :: proc(holder: ^mut Holder) -> int { return one(holder^.rows[0][add(holder)]); }
 in_a_box :: proc(holder: ^mut Holder) -> int { return one(holder^.pair^[fresh(holder)]); }
+// What `inner` points at may be `holder`, and has no name to report it by.
+in_an_inner_box :: proc(holder: ^mut Holder) -> int { return one(holder^.inner^.pair^[fresh(holder)]); }
 of_a_local :: proc() -> int {
 	jobs := [dynamic]Job{Job{1}};
 	view := jobs[mut :];

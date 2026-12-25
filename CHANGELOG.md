@@ -748,6 +748,8 @@ checklist.
 - An `inout` argument reached through a pointer or slice lends its own place, as `&mut p^.a` does
   ([Places and overlap](docs/design.md#places-and-overlap)). `swap(inout p^.a, inout p^.b)` was
   `L0641`, because each argument lent all that `p` points at.
+- A borrow conflict over a [union argument expansion](docs/design.md#union-argument-expansion) is one
+  error that names the union, not up to three with one naming `dispatch$payload`.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.

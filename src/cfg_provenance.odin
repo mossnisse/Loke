@@ -32,6 +32,11 @@ prov_emit :: proc(graph: ^Flow_Graph, event: Prov_Event) {
 		}
 	}
 	emitted := event
+	// What a union argument expansion does around its subject comes from reading it.
+	if graph.dispatch != nil {
+		subject := expr_span(graph.dispatch.subject)
+		emitted.repeats_inner ||= event.span.file == subject.file && event.span.lo < subject.lo && subject.hi <= event.span.hi
+	}
 	if event.kind == .Def {
 		prov_note_offset(graph, event.slot, event.sources)
 		prov_note_element_pointer(graph, event)
@@ -85,7 +90,7 @@ prov_root_for_symbol :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> Root_Id {
 	storage := prov_storage_id(graph, Written_Storage{symbol = id})
 	if storage == 0 { return NO_ROOT }
 	kind := prov_storage(graph, storage).kind
-	root := prov_new_root(graph, kind, sym.span, identifier_text(graph.k.c, sym.name))
+	root := prov_new_root(graph, kind, sym.span, flow_symbol_name(graph, sym))
 	graph.roots[int(root)].symbol = id
 	graph.roots[int(root)].storage = storage
 	graph.root_by_storage[storage] = root
@@ -133,7 +138,7 @@ prov_slot_for_symbol :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> (int, bool) {
 		return 0, false
 	}
 	entry := empty_prov_slot(id)
-	entry.name = identifier_text(graph.k.c, sym.name)
+	entry.name = flow_symbol_name(graph, sym)
 	entry.span = sym.span
 	slot := prov_add_slot(graph, entry)
 	graph.slot_by_symbol[id] = slot
@@ -407,7 +412,7 @@ prov_content_slots :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> []int {
 	slots := make([]int, len(shape), graph.alloc)
 	for path, index in shape {
 		entry := prov_content_entry(id, path, sym.type)
-		entry.name = identifier_text(graph.k.c, sym.name)
+		entry.name = flow_symbol_name(graph, sym)
 		entry.span = sym.span
 		slots[index] = prov_add_slot(graph, entry)
 		if unknown_root != NO_ROOT {

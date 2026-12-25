@@ -308,24 +308,6 @@ f :: proc(k: int, g: int = (proc() -> int capture(n = 5) { return n; })()) -> in
 }
 ```
 
-### A borrow conflict over a union argument expansion names `dispatch$payload`
-
-Rejecting `use` is right, but the one conflict is three L0641 errors, and one of them says
-"`dispatch$payload` cannot be used here", a name the program does not have:
-
-```loke
-U :: union { a: []mut int, b: int }
-view :: proc { of_a, of_b }
-of_a :: proc(a: []mut int) -> []mut int { return a; }
-of_b :: proc(b: int) -> []mut int { return {}; }
-use :: proc(m: U) {
-	x := view(..m);
-	y := view(..m);
-	y[0] = 1;
-	x[0] = 2;
-}
-```
-
 ### Many reborrows kept lent in one loop take superlinear time to check
 
 Repeating the loop's line n times takes 1.5 seconds at 50 and 7.5 at 100, as each `u` may point

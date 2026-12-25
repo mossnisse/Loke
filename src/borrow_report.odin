@@ -900,7 +900,7 @@ report_suspended_reborrow :: proc(
 	capability := capability_text(reborrow.mutable, reborrow.reserved)
 	// A place, or a temporary, used through a binding that views it. A slice
 	// literal's element has a description rather than a name.
-	name := fmt.tprintf("`%s`", event.name if event.name != "" else source.name)
+	name := used_name(event.name if event.name != "" else source.name)
 	if event.name == "" && source.kind == .Literal {
 		name = source.name
 	}
@@ -919,13 +919,20 @@ report_suspended_reborrow :: proc(
 @(private = "file")
 report_place_borrowed :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov_Place_Loan, carrier: int, later: Span) {
 	k := state.k
-	name := event.name if event.name != "" else carrier_name(state, carrier)
+	name := used_name(event.name if event.name != "" else carrier_name(state, carrier))
 	capability := capability_text(loan.mutable, loan.reserved)
 	// As in `report_borrow_conflict`.
 	covers := state.diagnostic_precision != {} ? " that may cover this place" : ""
-	errorf(k.c, event.span, "L0641", "`%s` cannot be used here: a %s reborrow of it%s is still in use", name, capability, covers)
+	errorf(k.c, event.span, "L0641", "%s cannot be used here: a %s reborrow of it%s is still in use", name, capability, covers)
 	add_notef(k.c, loan.span, "the %s reborrow of `%s` is taken here", capability, loan.place)
 	add_use_note(state, later, loan.reserved)
+}
+
+// How a message starts that says a carrier called `name` cannot be used: one read out of
+// a place has none.
+@(private = "file")
+used_name :: proc(name: string) -> string {
+	return name == "" ? "this value" : fmt.tprintf("`%s`", name)
 }
 
 // A carrier's name, or for a temporary reborrowed from one, as the read-only

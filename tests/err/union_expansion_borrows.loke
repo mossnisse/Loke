@@ -1,0 +1,27 @@
+// design.md "Union argument expansion": a borrow conflict over the expanded union is one
+// error, which names the union as the program does.
+package main;
+
+U :: union { view: []mut int, number: int }
+Holder :: struct { union_field: U, n: int }
+Owner :: union { list: [dynamic]int, number: int }
+
+pick :: proc { pick_view, pick_number }
+pick_view :: proc(view: []mut int) -> []mut int { return view; }
+pick_number :: proc(number: int) -> []mut int { return {}; }
+
+pair :: proc { pair_view, pair_number }
+pair_view :: proc(x: []mut int, view: []mut int) -> []mut int { return view; }
+pair_number :: proc(x: []mut int, number: int) -> []mut int { return x; }
+
+replace :: proc { replace_list, replace_number }
+replace_list :: proc(to: ^mut Owner, list: [dynamic]int) -> int { to^ = Owner.number(1); return list.len(); }
+replace_number :: proc(to: ^mut Owner, number: int) -> int { return number; }
+
+twice :: proc(m: U) { x := pick(..m); y := pick(..m); y[0] = 1; x[0] = 2; }
+field :: proc(h: Holder) { x := pick(..h.union_field); y := pick(..h.union_field); y[0] = 1; x[0] = 2; }
+beside :: proc(m: U, xs: []mut int) { x := pair(xs, ..m); y := pair(xs, ..m); y[0] = 1; x[0] = 2; }
+replaced :: proc() { o := Owner.list({1}); _ = replace(&mut o, ..o); }
+returned :: proc() -> []mut int { xs := [1]int{1}; m := U.view(xs[mut :]); return pick(..m); }
+
+main :: proc() {}

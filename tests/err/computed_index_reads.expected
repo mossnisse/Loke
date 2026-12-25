@@ -16,6 +16,9 @@ L0641
 L0641
 @22:79
 `holder` cannot be used here: a reserved reborrow of it is still in use
+L0641
+@24:93
+this value cannot be used here: a reserved reborrow of it is still in use
 L0511
-@26:23
+@28:23
 this write of `jobs` is not compatible with the mutable slice of it that is still in use

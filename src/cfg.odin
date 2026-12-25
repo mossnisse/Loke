@@ -217,6 +217,9 @@ Flow_Graph :: struct {
 	// The call the `spawn` being walked starts. It runs on the worker, so one that
 	// diverges does not end this path.
 	spawned:        ^Expr_Call,
+	// The innermost union argument expansion being walked (design.md "Union argument
+	// expansion").
+	dispatch:       ^Stmt_Switch,
 	// Lifecycle counts temporary providers until their statement boundary;
 	// provenance keeps their region tokens in `temp_providers` instead.
 	temp_provider_count: int,
@@ -987,7 +990,7 @@ emit_cleanups :: proc(
 				kind = .Cleanup,
 				slot = action.slot,
 				span = sym.span,
-				name = identifier_text(graph.k.c, sym.name),
+				name = flow_symbol_name(graph, sym),
 				unwinding = unwinding,
 			})
 		}
@@ -1011,7 +1014,7 @@ unwind_drop_effects :: proc(graph: ^Flow_Graph, id: Symbol_Id, span: Span, exit:
 	if !provenance || !live.reached || live.dead {
 		return
 	}
-	prov_drop_effects(graph, sym.type, span, identifier_text(graph.k.c, sym.name), region = prov_symbol_drop_region(graph, id))
+	prov_drop_effects(graph, sym.type, span, flow_symbol_name(graph, sym), region = prov_symbol_drop_region(graph, id))
 }
 
 // A cleanup that may end a region, as one reset point of both walks. The lifecycle
@@ -1359,7 +1362,7 @@ walk_flow_decl_lifecycle :: proc(graph: ^Flow_Graph, d: ^Decl) {
 			kind = .Init,
 			slot = slot,
 			span = sym.span,
-			name = identifier_text(graph.k.c, sym.name),
+			name = flow_symbol_name(graph, sym),
 		})
 		note_required_write(graph, id, symbol_index < len(d.values) ? initializer : nil)
 	}
@@ -2002,6 +2005,17 @@ note_discarded_leaves :: proc(graph: ^Flow_Graph, bindings: []Foreach_Binding, e
 	}
 }
 
+// What a message calls `sym`: a union argument expansion's payload has no written name,
+// and is what the program names the union for.
+@(private)
+flow_symbol_name :: proc(graph: ^Flow_Graph, sym: ^Symbol) -> string {
+	name := identifier_text(graph.k.c, sym.name)
+	if graph.dispatch != nil && name == DISPATCH_PAYLOAD {
+		return source_text(graph.k.c, graph.dispatch.subject)
+	}
+	return name
+}
+
 // An owned binding starts live (design.md "Variable declarations"; see
 // `track_local`).
 @(private = "file")
@@ -2011,7 +2025,7 @@ track_owned_binding :: proc(graph: ^Flow_Graph, symbol: Symbol_Id, sym: ^Symbol)
 		kind = .Init,
 		slot = slot,
 		span = sym.span,
-		name = identifier_text(graph.k.c, sym.name),
+		name = flow_symbol_name(graph, sym),
 	})
 }
 
@@ -2260,6 +2274,9 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 
 	case ^Expr_Call:
 		if v.dispatch != nil {
+			outer := graph.dispatch
+			graph.dispatch = v.dispatch
+			defer graph.dispatch = outer
 			return walk_flow_switch(graph, v.dispatch)
 		}
 		loans := walk_flow_call(graph, v)
