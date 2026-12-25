@@ -317,17 +317,6 @@ import m "core:math";
 Holder :: struct($T: type) { value: T }
 ```
 
-### A type named as the map formatter's own hides map entries in the debugger
-
-Under `-g` on Windows, the natvis rule for maps casts to a helper type,
-`loke_rt_map_table_v1`. A program that declares a type of that name replaces it, and no map
-shows its entries. A helper name no Loke identifier can spell, such as `map$table`, would
-avoid it:
-
-```loke
-loke_rt_map_table_v1 :: struct { bogus: int }
-```
-
 ### An index may write through the carrier whose element is borrowed or read by field
 
 design.md "Weakening and reborrows" makes an element read through a mutable carrier reborrow

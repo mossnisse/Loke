@@ -720,7 +720,8 @@ debug_map :: proc(d: ^Debug_Info, id: int, type: Type_Id) {
 		for field, index in ([]string{"seed", "keys_offset", "values_offset", "block_size", "block_align"}) {
 			debug_member(d, &header, field, TYPE_U64, u64(index + 2) * 8)
 		}
-		debug_composite(d, d.map_table, "loke_rt_map_table_v1", 7 * 64, strings.to_string(header))
+		// No declared type can take the name from the natvis rules, which cast to it.
+		debug_composite(d, d.map_table, "map$table", 7 * 64, strings.to_string(header))
 	}
 	name := fmt.aprintf("map$%d", u32(type))
 	members: strings.Builder

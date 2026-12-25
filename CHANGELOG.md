@@ -1486,6 +1486,8 @@ checklist.
 - A [`@(link_name)`](docs/design.md#link_namestring) that starts with the byte 1 keeps it in the
   symbol. LLVM dropped it, so `"\x01dup"` was exported as `dup`, past the checks for duplicate and
   reserved names.
+- Under `-g` on Windows, a program that declares a type named `loke_rt_map_table_v1` no longer hides
+  the entries of every map in the debugger.
 
 ## [0.11.0] - 2026-12-06
 
