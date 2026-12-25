@@ -150,7 +150,6 @@ same_discovery :: proc(s: ^Compilation_Session, probe: ^Compiler, input: string,
 	}
 	if manifest_count != len(probe.sources) { return false }
 	for _, id in c.package_by_dir {
-		if id == INVALID_PACKAGE { return false }
 		if id == c.root_package && !cache.directory_root { continue }
 		files := package_of(c, id).files
 		dir := canonical_dir(path_dir(c.sources[files[0].file].path, context.temp_allocator))

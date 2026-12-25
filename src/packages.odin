@@ -177,7 +177,7 @@ load_root_package :: proc(c: ^Compiler, input: string) -> (Package_Id, bool) {
 load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, optional := false) -> (Package_Id, bool) {
 	canonical := canonical_dir(dir)
 	if existing, found := c.package_by_dir[dir_key(canonical)]; found {
-		return existing, existing != INVALID_PACKAGE
+		return existing, true
 	}
 	if !is_source_directory(c, canonical) {
 		if !optional {
@@ -195,6 +195,7 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 		return INVALID_PACKAGE, false
 	}
 
+	mark := len(c.diagnostics)
 	files := make([dynamic]^File, 0, len(paths), context.temp_allocator)
 	for path in paths {
 		file, ok := parse_file(c, path)
@@ -204,9 +205,13 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 		append(&files, file)
 	}
 	if len(files) == 0 {
-		// Each file's own error is enough, however many imports lead here.
-		note_missing_package(c, canonical)
-		c.package_by_dir[dir_key(canonical, c.semantic_allocator)] = INVALID_PACKAGE
+		// Each file's own error is enough, however many imports lead here. It is no
+		// entry of `package_by_dir`, so a corrected package can be loaded.
+		if slice.contains(c.missing_packages[:], canonical) {
+			truncate_diagnostics(c, mark)
+		} else {
+			note_missing_package(c, canonical)
+		}
 		return INVALID_PACKAGE, false
 	}
 
