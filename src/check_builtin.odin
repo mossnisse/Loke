@@ -1344,15 +1344,14 @@ is_caller_location :: proc(c: ^Compiler, call: ^Expr_Call) -> bool {
 	return sym != nil && sym.kind == .Builtin && sym.builtin == .Caller_Location
 }
 
-// Whether `e` holds an identifier spelled as one of `names`.
+// Whether `e` holds an identifier spelled as one of `names`, a literal's bare key
+// included: whether that is a field's name or a map's key is not known yet.
 @(private = "file")
 names_identifier :: proc(e: Expr, names: ..string) -> bool {
 	names := names
-	if ident, is_ident := e.(^Expr_Ident); is_ident && slice.contains(names, ident.name) {
-		return true
-	}
-	return expr_children(e, &names, proc(data: rawptr, child: Expr) -> bool {
-		return child != nil && names_identifier(child, ..(^[]string)(data)^)
+	return type_syntax_any_name(e, &names, proc(data: rawptr, node: Expr) -> bool {
+		ident, is_ident := node.(^Expr_Ident)
+		return is_ident && slice.contains((^[]string)(data)^, ident.name)
 	})
 }
 

@@ -460,10 +460,19 @@ load_reads_without :: proc(state: ^Prov_Solve, use: Prov_Event, source: int, hid
 // is its own.
 @(private = "file")
 check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use, uses: []Span) {
+	if len(state.graph.place_loans) == 0 {
+		return
+	}
 	carrying: Live_Place_Bits
 	gathered := false
+	clear(&state.carried)
+	if len(event.path) > 0 {
+		for carrier in event.into {
+			add_places_pointed_at(state, reach_row(state, state.reach, carrier), {event.path}, event.below)
+		}
+	}
 	for loan, index in state.graph.place_loans {
-		if (event.access == .Read && !loan.mutable) || !place_loan_overlaps(loan, event.path) {
+		if (event.access == .Read && !loan.mutable) || !place_loan_accessed(state, loan, event.path) {
 			continue
 		}
 		if !gathered {
@@ -473,14 +482,15 @@ check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Us
 		if !lent {
 			continue
 		}
-		bit := place_bit(state, index)
 		for carrier in event.into {
-			if !prov_slots_overlap(state, loan.slot, carrier) || bit_get(reach_row(state, state.reach, carrier), bit) ||
+			if !prov_slots_overlap(state, loan.slot, carrier) || !accessed_apart(state, index, carrier, event) ||
 			   accessed_beside(state, index, carrier) || view_elements_apart(state, loan.element, loan.slot, event.element, carrier) ||
 			   in_another_part(state, loan, carrier) || taken_where_reported(state, carrier) {
 				continue
 			}
-			same := lent_to_a_holder(state, index, carrier, live, carrying)
+			// `accessed_apart` found the value on some path no use of the loan, and it is
+			// no other holder of it than itself.
+			same := lent_to_a_holder(state, index, carrier, live, carrying, itself = !bit_get(reach_row(state, state.reach, carrier), place_bit(state, index)))
 			if same == .No {
 				continue
 			}
@@ -505,9 +515,9 @@ check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Us
 }
 
 // Whether the place of a place loan is in what `carrier` points at, by each live slot
-// keeping it lent (`place_loan_use`).
+// keeping it lent (`place_loan_use`), `carrier` among them with `itself`.
 @(private = "file")
-lent_to_a_holder :: proc(state: ^Prov_Solve, place_loan, carrier: int, live: []Slot_Use, carrying: Live_Place_Bits) -> Same_Storage {
+lent_to_a_holder :: proc(state: ^Prov_Solve, place_loan, carrier: int, live: []Slot_Use, carrying: Live_Place_Bits, itself: bool) -> Same_Storage {
 	out := Same_Storage.No
 	snapshot := state.graph.place_loans[place_loan].slot
 	if live[snapshot] != .None {
@@ -515,7 +525,7 @@ lent_to_a_holder :: proc(state: ^Prov_Solve, place_loan, carrier: int, live: []S
 	}
 	bit := place_bit(state, place_loan)
 	for slot in carrying.slots {
-		if bit_get(reach_row(state, state.reach, slot), bit) {
+		if (itself || slot != carrier) && bit_get(reach_row(state, state.reach, slot), bit) {
 			out = max(out, lent_where_accessed(state, place_loan, carrier, slot))
 		}
 	}
@@ -614,19 +624,86 @@ taken_where_reported :: proc(state: ^Prov_Solve, carrier: int) -> bool {
 	return false
 }
 
+// Whether an access through `carrier` may be to the place of place loan `index` and no use
+// of the loan itself, by each borrow the carrier's value may be: one that came through the
+// loan on some paths only, as `q` after `if (c) { q = &mut r^.a; }`, conflicts where it
+// points on the others, and only in the storage each names. A value that is no such borrow
+// is wherever the walk found it, which `check_place_loans` asked.
+@(private = "file")
+accessed_apart :: proc(state: ^Prov_Solve, index, carrier: int, event: Prov_Event) -> bool {
+	graph := state.graph
+	loan := graph.place_loans[index]
+	row, lent := reach_row(state, state.reach, carrier), reach_row(state, state.reach, loan.slot)
+	partly := bit_get(row, place_bit(state, index))
+	if came_through(state, row, index) {
+		return false
+	}
+	pointed := pointed_at(state, row)
+	for at in next_pointing(state, &pointed) {
+		pointing := graph.pointings[at]
+		if at == loan.pointing || !rows_share_loan(state, pointing.loans, lent) {
+			continue
+		}
+		// A call's result may be joined to what the call was given.
+		if pointing.place_loan < 0 && partly {
+			continue
+		}
+		if pointing.place_loan >= 0 {
+			other := graph.place_loans[pointing.place_loan]
+			if view_elements_apart(state, other.element, other.slot, loan.element, loan.slot) || in_another_part(state, loan, other.slot) {
+				continue
+			}
+		}
+		for path, position in pointing.paths {
+			if position < len(pointing.through) && bit_get(pointing.through[position], index) {
+				continue
+			}
+			for lent_at in graph.pointings[loan.pointing].paths {
+				if paths_overlap_joined(lent_at, path, pointing.merged ? nil : event.below) { return true }
+			}
+		}
+	}
+	return !partly && !borrows_name_shared_loans(state, row, lent)
+}
+
+@(private = "file")
+rows_share_loan :: proc(state: ^Prov_Solve, a, b: []u8) -> bool {
+	loans := set_bits(a, state.loans)
+	for index in next_set_bit(&loans) {
+		if !state.ended[index] && bit_get(b, index) { return true }
+	}
+	return false
+}
+
+// Whether each loan `row` shares with `lent` is one its value has by a borrow of a place.
+@(private = "file")
+borrows_name_shared_loans :: proc(state: ^Prov_Solve, row, lent: []u8) -> bool {
+	loans := set_bits(row, state.loans)
+	next: for index in next_set_bit(&loans) {
+		if state.ended[index] || !bit_get(lent, index) { continue }
+		pointed := pointed_at(state, row)
+		for at in next_pointing(state, &pointed) {
+			if bit_get(state.graph.pointings[at].loans, index) { continue next }
+		}
+		return false
+	}
+	return true
+}
+
 // Whether `carrier` was read out through another place loan of the storage
 // place loan `index` names, at a place beside it, as `left` is for `right`
 // in `.add(&mut left, &mut right)`: what it reaches is inside that place, so
-// an access through it is beside this one too.
+// an access through it is beside this one too. One that may be at another place,
+// as a pointer moved on one branch, was not on every path.
 @(private = "file")
 accessed_beside :: proc(state: ^Prov_Solve, index: int, carrier: int) -> bool {
 	loans := state.graph.place_loans
 	row := reach_row(state, state.reach, carrier)
 	for other, at in loans {
-		if at == index || !other.borrows || !bit_get(row, place_bit(state, at)) || !prov_slots_overlap(state, other.slot, loans[index].slot) {
+		if at == index || !other.borrows || !came_through(state, row, at) || !prov_slots_overlap(state, other.slot, loans[index].slot) {
 			continue
 		}
-		if !place_loans_overlap(other, loans[index]) || view_elements_apart(state, other.element, other.slot, loans[index].element, loans[index].slot) {
+		if !place_loans_overlap(state.graph, other, loans[index]) || view_elements_apart(state, other.element, other.slot, loans[index].element, loans[index].slot) {
 			return true
 		}
 	}
@@ -634,8 +711,8 @@ accessed_beside :: proc(state: ^Prov_Solve, index: int, carrier: int) -> bool {
 }
 
 @(private = "file")
-place_loan_overlaps :: proc(loan: Prov_Place_Loan, path: []Proj_Step) -> bool {
-	for at in loan.paths {
+place_loan_overlaps :: proc(graph: ^Flow_Graph, loan: Prov_Place_Loan, path: []Proj_Step) -> bool {
+	for at in graph.pointings[loan.pointing].paths {
 		if paths_overlap(at, path) {
 			return true
 		}
@@ -643,10 +720,27 @@ place_loan_overlaps :: proc(loan: Prov_Place_Loan, path: []Proj_Step) -> bool {
 	return false
 }
 
+// Whether an access at `path`, or at one of the places in `state.carried`, is in the
+// place of `loan`.
 @(private = "file")
-place_loans_overlap :: proc(a, b: Prov_Place_Loan) -> bool {
-	for at in a.paths {
-		if place_loan_overlaps(b, at) {
+place_loan_accessed :: proc(state: ^Prov_Solve, loan: Prov_Place_Loan, path: []Proj_Step) -> bool {
+	if place_loan_overlaps(state.graph, loan, path) {
+		return true
+	}
+	for at in state.carried {
+		for lent in state.graph.pointings[loan.pointing].paths {
+			if paths_overlap_joined(lent, at.path, at.below) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+@(private = "file")
+place_loans_overlap :: proc(graph: ^Flow_Graph, a, b: Prov_Place_Loan) -> bool {
+	for at in graph.pointings[a.pointing].paths {
+		if place_loan_overlaps(graph, b, at) {
 			return true
 		}
 	}
@@ -657,15 +751,7 @@ place_loans_overlap :: proc(a, b: Prov_Place_Loan) -> bool {
 // loan, so overwriting either one ends the reborrow.
 @(private = "file")
 prov_slots_overlap :: proc(state: ^Prov_Solve, source_slot, derived_slot: int) -> bool {
-	source := reach_row(state, state.reach, source_slot)
-	derived := reach_row(state, state.reach, derived_slot)
-	loans := set_bits(source, state.loans)
-	for index in next_set_bit(&loans) {
-		if !state.ended[index] && bit_get(derived, index) {
-			return true
-		}
-	}
-	return false
+	return rows_share_loan(state, reach_row(state, state.reach, source_slot), reach_row(state, state.reach, derived_slot))
 }
 
 // A reset is rejected when the body may not reset that region at all, or when an

@@ -1,0 +1,36 @@
+L0641
+@21:13
+`q` cannot be used here: a read-only reborrow of it that may cover this place is still in use
+L0641
+@29:13
+`q` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@38:34
+`p` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@39:13
+`q` cannot be used here: a read-only reborrow of it that may cover this place is still in use
+L0641
+@47:38
+`g` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@48:13
+`g` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@56:28
+`q` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@56:39
+`p` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@66:13
+`h` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@74:7
+`q` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@74:10
+`w` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@81:10
+`q` cannot be used here: a mutable reborrow of it is still in use

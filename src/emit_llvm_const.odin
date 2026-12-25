@@ -561,12 +561,38 @@ const_operand :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string 
 	if !large && !const_needs_image(e, value, type) {
 		return llvm_const(e, value, type)
 	}
-	image_type, image, align := global_initializer(e, value, type)
-	if large && image == "zeroinitializer" {
-		return large_zero(e, type)
+	key := Spelled_Constant{value.aggregate, type, false}
+	name, known := e.spelled[key]
+	if !known {
+		mutable := e.mutable_literals
+		image_type, image, align := global_initializer(e, value, type)
+		if large && image == "zeroinitializer" {
+			name = large_zero(e, type)
+		} else {
+			name = private_constant(e, "@.image.", fmt.aprintf("%s %s%s", image_type, image, align))
+		}
+		remember_spelled(e, key, name, mutable)
 	}
-	name := private_constant(e, "@.image.", fmt.aprintf("%s %s%s", image_type, image, align))
 	return large ? name : load(e, llvm_type(e, type), name)
+}
+
+// A constant that is spelled once however often it is used: a table of n elements would
+// otherwise cost n at each use, only to find the global it already has. `elements` says
+// it is the backing array of a read-only slice of `type`.
+@(private)
+Spelled_Constant :: struct {
+	aggregate: ^Const_Aggregate,
+	type:      Type_Id,
+	elements:  bool,
+}
+
+// Keeps `name` for `key`, unless spelling it gave a `[]mut` literal an array, which the
+// next use needs one of its own for. `mutable` is `e.mutable_literals` from before.
+@(private = "file")
+remember_spelled :: proc(e: ^Emitter, key: Spelled_Constant, name: string, mutable: int) {
+	if key.aggregate != nil && e.mutable_literals == mutable {
+		e.spelled[key] = name
+	}
 }
 
 // A new private global named by `prefix` and the count of globals so far, and
@@ -663,6 +689,14 @@ carrier_constant :: proc(e: ^Emitter, value: Const_Value, info: ^Type_Info) -> (
 // whose elements point at such an array, is per thread.
 @(private = "file")
 slice_literal_storage :: proc(e: ^Emitter, value: Const_Value, info: ^Type_Info) -> string {
+	key := Spelled_Constant{value.aggregate, info.element, true}
+	if name, known := e.spelled[key]; known && !info.mutable {
+		return name
+	}
+	mutable := e.mutable_literals
+	if info.mutable {
+		e.mutable_literals += 1
+	}
 	count := len(value.aggregate.elements)
 	imaged := false
 	for slot in value.aggregate.elements {
@@ -684,7 +718,9 @@ slice_literal_storage :: proc(e: ^Emitter, value: Const_Value, info: ^Type_Info)
 	}
 	// Only a mutable literal's elements need storage of their own.
 	if !info.mutable {
-		return private_constant(e, "@.slice.", fmt.aprintf("%s%s", contents, align))
+		name := private_constant(e, "@.slice.", fmt.aprintf("%s%s", contents, align))
+		remember_spelled(e, key, name, mutable)
+		return name
 	}
 	return private_global(e, "@.slice.", fmt.aprintf("private global %s%s", contents, align))
 }

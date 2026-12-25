@@ -296,13 +296,6 @@ names_capture :: proc(k: ^Checker, name: ^Expr_Ident) -> bool {
 	return captured
 }
 
-// What a capture's name reads where the rewrite left it alone, such as a map
-// literal's bare key; nil for any other name.
-capture_place_of :: proc(k: ^Checker, name: ^Expr_Ident) -> Expr {
-	field, captured := capture_in_body(k, lookup_symbol(k.scope, identifier_of(k.c, name)))
-	return captured ? capture_field_place(k.c, field, name.span) : nil
-}
-
 Capture_Placeholder :: struct {
 	field:  Capture_Field,
 	method: ^Expr_Proc,

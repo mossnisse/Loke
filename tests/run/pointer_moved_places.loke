@@ -1,0 +1,103 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Places and overlap": a pointer moved to another place borrows only where it
+// points now, so the place it left may be written, and two places apart may be used in
+// one call.
+
+P :: struct { x, y: int }
+R :: struct { z, b, a: P }
+T :: struct { list: [dynamic]int, key: string }
+X :: struct { v, w: ^int }
+Y :: struct { z, b, a: X }
+
+cond :: proc() -> bool { return true; }
+
+moved :: proc(h: ^mut R) -> int {
+	p := &h^.a;
+	p = &h^.b;
+	w := &p^.x;
+	h^.a.x = 1;
+	return w^;
+}
+
+moved_local :: proc() -> int {
+	s := R{{1, 2}, {3, 4}, {5, 6}};
+	p := &s.a;
+	p = &s.b;
+	w := &p^.x;
+	s.a.x = 1;
+	return w^;
+}
+
+moved_storage :: proc(h, g: ^mut R) -> int {
+	p := &h^.a;
+	p = &g^.b;
+	w := &p^.x;
+	h^.a.x = 1;
+	g^.a.x = 1;
+	return w^;
+}
+
+moved_on_other_branch :: proc(h: ^mut R) -> int {
+	other := 9;
+	p := &h^.a;
+	w := &other;
+	if (cond()) { w = &p^.x; } else { p = &h^.b; }
+	h^.b.x = 1;
+	return w^;
+}
+
+moved_mutable :: proc(h: ^mut R) -> int {
+	p := &mut h^.z;
+	w := &mut p^.x;
+	w^ = 1;
+	p = &mut h^.b;
+	w = &mut p^.x;
+	h^.z.x = 4;
+	w^ = 2;
+	return h^.z.x * 10 + h^.b.x;
+}
+
+swap_apart :: proc(h: ^mut R) -> int {
+	p := &mut h^.a;
+	q := &mut h^.b;
+	p, q = q, p;
+	add(p, q);
+	return h^.b.x;
+}
+add :: proc(to, from: ^mut P) { to^.x += from^.x; from^.x = 0; }
+
+put :: proc(list: inout [dynamic]int, key: string) { list.append(key.len()); }
+two_fields :: proc(t: ^mut T) -> int {
+	put(inout t^.list, t^.key);
+	return t^.list[0];
+}
+
+// The borrow this reads changes with where the pointer may point, round the loops.
+settles :: proc(n: int) -> int {
+	one := 1;
+	t: ^int = &one;
+	pair := Y{{&one, &one}, {&one, &one}, {&one, &one}};
+	o := Y{{&one, &one}, {&one, &one}, {&one, &one}};
+	r := &mut pair;
+	p := &r^.b;
+	q := &r^.a;
+	p, q = q, p;
+	if (n == 2) {
+		for (i := 0; i < n; i += 1) { p = &o.a; }
+		for (i := 0; i < n; i += 1) {
+			if (i == 1) { t = p^.v; } else { p = &r^.b; }
+		}
+	}
+	return t^;
+}
+
+main :: proc() {
+	h, g := R{{1, 2}, {3, 4}, {5, 6}}, R{{1, 2}, {3, 4}, {5, 6}};
+	fmt.println(moved(&mut h), moved_local(), moved_storage(&mut h, &mut g), moved_on_other_branch(&mut h));
+	fmt.println(moved_mutable(&mut h), swap_apart(&mut h), settles(2));
+	t := T{key = "key"};
+	fmt.println(two_fields(&mut t));
+}

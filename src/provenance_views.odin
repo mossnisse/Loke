@@ -152,7 +152,7 @@ prov_subject_view :: proc(graph: ^Flow_Graph, subject: Expr, mutable: bool, slot
 			shared.slot, shared.loan = prov_new_borrow_slot(graph, root, path, false, span, "payload")
 			shared.sources = prov_join(graph, prov_one(graph, shared.slot), prov_root_view(graph, root))
 		}
-		prov_emit(graph, Prov_Event{kind = .Def, slot = shared.slot, loan = shared.loan, span = span})
+		prov_emit(graph, Prov_Event{kind = .Def, slot = shared.slot, loan = shared.loan, span = span, views = len(shared.sources) > 1})
 		return shared.sources
 	}
 	if mutable && slot >= 0 && ok {

@@ -1,0 +1,38 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Evaluation order": a default that reads a parameter to its left reads the
+// call's own argument, also as the bare name written for a map literal's key.
+
+MM :: map[string]int;
+
+recursive :: proc(a: int, depth: int, m: map[int]int = {a = 1}) -> int {
+	if (depth == 0) { return m.lookup_value(a) or_else -1; }
+	return recursive(a + 1, depth - 1);
+}
+
+recursive_text :: proc(a: string, depth: int, m: map[string]int = {a = 1}) -> int {
+	if (depth == 0) { return m.len() * 10 + (m.lookup_value(a) or_else -1); }
+	return recursive_text("inner", depth - 1);
+}
+
+typed :: proc(a: string, m: map[string]int = map[string]int{a = 1}) -> int { return m[a]; }
+named :: proc(a: string, m: MM = MM{a = a.len()}) -> int { return m[a]; }
+nested :: proc(a: string, m: [1]map[string]int = {{a = 1}}) -> int { return m[0][a]; }
+both :: proc(a: int, b: int, m: map[int]int = {a = b}) -> int { return m[a]; }
+
+S :: struct { a: string, b: int }
+field :: proc(a: string, s: S = {a = a}) -> int { return s.b + s.a.len(); }
+
+captured :: proc(
+	a: string,
+	n: int = (proc(k: string) -> int capture(m = map[string]int{a = 5}) { return m[k]; })("zz"),
+) -> int {
+	return n;
+}
+
+main :: proc() {
+	fmt.println(recursive(7, 1, {7 = 1}), recursive_text("outer", 1, {"x" = 1}));
+	fmt.println(typed("k"), named("key"), nested("k"), both(7, 8), field("abc"), captured("zz"));
+}

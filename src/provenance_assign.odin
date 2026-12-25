@@ -3,6 +3,7 @@
 package lokec
 
 import "core:fmt"
+import "core:slice"
 
 // design.md "Evaluation order": every value of a declaration or an assignment is
 // evaluated before the first write, so what each lends, and takes from a carrier, lasts
@@ -256,7 +257,15 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 	prepared := graph.prepared
 	defer graph.prepared = prepared
 	written := prov_assign_redefines(graph, s)
+	permutes := prov_assign_permutes(graph, s)
 	if len(written) > 0 && value_loans != nil {
+		// A reordering has every value in use at once, whatever order they are written in:
+		// after `q = p`, `p, q = q, p` reads `p` while its reborrow is still to be stored.
+		for loans, index in value_loans {
+			if permutes && index + 1 < len(value_loans) && slice.contains(written, len(loans) == 1 ? loans[0] : -1) {
+				prov_emit(graph, Prov_Event{kind = .Live, sources = loans, span = expr_span(s.rhs[index]), repeats_inner = true})
+			}
+		}
 		captured := make([][]int, len(value_loans), graph.alloc)
 		for loans, index in value_loans {
 			captured[index] = prov_capture_slots(graph, loans, written, s.op_span)
@@ -264,7 +273,6 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 		value_loans = captured
 	}
 	destinations := prov_assign_destinations(graph, s, written)
-	permutes := prov_assign_permutes(graph, s)
 	clones := s.destructure.active ? s.destructure.clones : s.rhs_clones
 	for target, index in s.lhs {
 		unwritten := prov_hold_unwritten(graph, s, index, destinations)

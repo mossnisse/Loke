@@ -3,6 +3,8 @@
 // precision").
 package lokec
 
+import "core:slice"
+
 // Which places a named slot's definitions may have left it pointing at where,
 // for `prov_reaching_offsets`. Bit `i` of a mask stands for place `i` of the
 // slot's `places`, and `PROV_REACH_UNKNOWN` for a definition that names no storage
@@ -108,11 +110,6 @@ prov_note_offset :: proc(graph: ^Flow_Graph, slot: int, sources: []int) {
 	if !found {
 		return
 	}
-	if loop := graph.outer_loop; loop != 0 && entry.offsets_read_in == loop &&
-	   !prov_offsets_include(prov_slot_offsets(graph, slot), at) {
-		entry.late_from = slot + 1
-		graph.has_late_offsets = true
-	}
 	if entry.offsets != nil {
 		joined: bool
 		entry.offsets, joined = prov_union_offsets(graph, entry.offsets, at)
@@ -121,45 +118,6 @@ prov_note_offset :: proc(graph: ^Flow_Graph, slot: int, sources: []int) {
 		entry.offsets = at
 	}
 	entry.offsets_merged ||= merged
-}
-
-// Numbers the outermost loop for as long as the calling procedure walks it.
-@(private, deferred_in_out = prov_leave_loop)
-prov_walk_loop :: proc(graph: ^Flow_Graph) -> (outermost: bool) {
-	if graph.prov == nil || graph.outer_loop != 0 {
-		return false
-	}
-	graph.loops += 1
-	graph.outer_loop = graph.loops
-	return true
-}
-
-@(private = "file")
-prov_leave_loop :: proc(graph: ^Flow_Graph, outermost: bool) {
-	if outermost { graph.outer_loop = 0 }
-}
-
-// Once a body is walked: a value made from a slot redefined over a loop's back edge
-// (`Prov_Slot.late_from`) may point where that slot came to, too.
-@(private)
-prov_settle_late_offsets :: proc(graph: ^Flow_Graph) {
-	for grew := graph.has_late_offsets; grew; {
-		grew = false
-		for block in graph.blocks {
-			for event in block.prov {
-				if event.kind != .Def || graph.prov_slots[event.slot].late_from != 0 {
-					continue
-				}
-				for source in event.sources {
-					if from := graph.prov_slots[source].late_from; from != 0 {
-						graph.prov_slots[event.slot].late_from = from
-						grew = true
-						break
-					}
-				}
-			}
-		}
-	}
 }
 
 // The most places of one storage a value is told apart at, and the most in
@@ -221,35 +179,23 @@ prov_reach_mask :: proc(graph: ^Flow_Graph, slot: int, offsets: []Prov_Offset) -
 @(private)
 prov_carrier_offsets :: proc(graph: ^Flow_Graph, slot: int) -> (offsets: []Prov_Offset, merged: bool) {
 	offsets, merged = prov_slot_offsets(graph, slot), graph.prov_slots[slot].offsets_merged
-	if graph.outer_loop != 0 && (Prov_Reach_Key{slot, graph.current} not_in graph.offset_reach.defined) {
-		graph.prov_slots[slot].offsets_read_in = graph.outer_loop
-	}
 	if reaching, reaching_merged, found := prov_reaching_offsets(graph, slot, offsets); found {
 		return reaching, merged || reaching_merged
 	}
 	return
 }
 
-// design.md "Minimum provenance precision": a named slot whose definitions
-// point into several storages, as `p` for `p := s; ...; p = t`, is taken to
-// point where the event about to be emitted is at what the definitions
-// reaching there do (`prov_reaching_mask`), so a place taken through it
-// counts against only the storage it names there. Each place of `all`, what
-// the slot's definitions recorded so far may point at, that none of theirs
-// covers is kept too, so `all` still bounds the paths taken. Not found for a
-// slot of one storage, past `PROV_REACHING_PLACES`, or where a definition that
-// names no storage, or the procedure's entry, may reach.
+// design.md "Minimum provenance precision": a named slot whose definitions point at
+// several places, as `p` for `p := &r.a; ...; p = &r.b`, is taken to point where the event
+// about to be emitted is at what the definitions reaching there do
+// (`prov_reaching_mask`). A definition the walk has not met yet, over a loop's back edge,
+// the solve adds (`add_places_pointed_at`). Not found for a slot of one place, past
+// `PROV_REACHING_PLACES`, or where a definition that names no storage, or the procedure's
+// entry, may reach.
 @(private)
 prov_reaching_offsets :: proc(graph: ^Flow_Graph, slot: int, all: []Prov_Offset) -> (out: []Prov_Offset, merged: bool, found: bool) {
-	several := false
-	for at in all {
-		several ||= at.storage != all[0].storage
-	}
-	if !several || graph.current == NO_BLOCK {
-		return
-	}
 	places, recorded := graph.offset_reach.places[slot]
-	if !recorded || len(places) > PROV_REACHING_PLACES {
+	if len(all) < 2 && len(places) < 2 || graph.current == NO_BLOCK || !recorded || len(places) > PROV_REACHING_PLACES {
 		return
 	}
 	mask := prov_reaching_mask(graph, slot)
@@ -263,22 +209,7 @@ prov_reaching_offsets :: proc(graph: ^Flow_Graph, slot: int, all: []Prov_Offset)
 		}
 	}
 	merged = prov_merge_past_limits(&reaching)
-	out, found = reaching[:], true
-	extra: [dynamic]Prov_Offset
-	for at in all {
-		if !prov_offset_covered_in(out, at.path, -1) {
-			if extra == nil {
-				extra = make([dynamic]Prov_Offset, 0, len(all), graph.alloc)
-			}
-			append(&extra, at)
-		}
-	}
-	if extra != nil {
-		joined: bool
-		out, joined = prov_union_offsets(graph, out, extra[:])
-		merged ||= joined
-	}
-	return
+	return reaching[:], merged, true
 }
 
 // The places `slot` may point at, by its definitions that reach the end of the
@@ -541,7 +472,43 @@ prov_pointing_at :: proc(graph: ^Flow_Graph, slot: int, paths: [][]Proj_Step, me
 	merged = prov_merge_past_limits(&places) || merged || base_merged
 	held := prov_stand_in(graph, slot, span)
 	graph.prov_slots[held].offsets, graph.prov_slots[held].offsets_merged = places[:], merged
+	prov_add_pointing(graph, slice.clone(paths, graph.alloc), places[:], merged)
+	#reverse for &event in graph.blocks[graph.current].prov {
+		if event.kind == .Def && event.slot == held {
+			event.pointing = len(graph.pointings)
+			break
+		}
+	}
 	return held
+}
+
+// Where a value pointing at `places`, `below` where its carriers do, points.
+@(private)
+prov_add_pointing :: proc(graph: ^Flow_Graph, below: [][]Proj_Step, places: []Prov_Offset, merged: bool, place_loan := -1) {
+	append(&graph.pointings, Prov_Pointing {
+		below = below, paths = prov_offset_paths(graph, places), merged = merged, place_loan = place_loan,
+		through = make([dynamic][]u8, graph.alloc),
+	})
+}
+
+// Another place `pointing` is at. Past the limit in all, its places are taken as the
+// prefix they share, whole.
+@(private)
+prov_add_pointed_path :: proc(graph: ^Flow_Graph, pointing: ^Prov_Pointing, path: []Proj_Step) {
+	if len(pointing.paths) < PROV_OFFSET_TOTAL {
+		out := make([][]Proj_Step, len(pointing.paths) + 1, graph.alloc)
+		copy(out, pointing.paths)
+		out[len(pointing.paths)] = path
+		pointing.paths = out
+		return
+	}
+	shared := path
+	for known in pointing.paths {
+		shared = path_common_prefix(shared, known)
+	}
+	pointing.paths, pointing.merged = make([][]Proj_Step, 1, graph.alloc), true
+	pointing.paths[0] = shared
+	clear(&pointing.through)
 }
 
 // The places of `offsets`, apart from which storage each was reached in, as a
@@ -690,19 +657,6 @@ prov_offsets_cover :: proc(outer, inner: []Prov_Offset, any_storage := false) ->
 		if !prov_offset_covered_in(outer, at.path, -1 if any_storage else at.storage) {
 			return false
 		}
-	}
-	return true
-}
-
-// Whether each path of `inner` is one of `outer`'s, of whatever storage: a place inside
-// another is not the one a load below that other reads.
-@(private)
-prov_offsets_include :: proc(outer, inner: []Prov_Offset) -> bool {
-	next: for at in inner {
-		for known in outer {
-			if prov_same_path(known.path, at.path) { continue next }
-		}
-		return false
 	}
 	return true
 }

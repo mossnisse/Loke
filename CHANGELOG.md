@@ -602,6 +602,12 @@ checklist.
   `L0627` ([`@(by_ptr)`](docs/design.md#by_ptr)), and any attribute on a compile-time parameter, or
   another beside `@(c_vararg)`, is `L0607`. Each was ignored. Upgrade by removing it; a callback whose C
   type takes a pointer writes `^T`.
+- What is borrowed through a pointer keeps the place it was taken in, wherever the pointer points later
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)): a pointer moved on one branch,
+  in a loop, by `pp^ = &x` or a call given `&mut p`, or by a swap with its own reborrow. After
+  `v := q^.items[:]; if (c) { q = p; }`, `q^.items.append(1)` could free what `v` views. It is `L0641`,
+  `L0511`, or `L0512`. Upgrade by ending the borrow before the pointer is used again, or by
+  using a second pointer.
 
 ### Added
 
@@ -1369,6 +1375,21 @@ checklist.
 - With `-g`, a debugger shows a `foreach` or `case` binding that names a place after its last use too
   ([Common options](docs/compiler-guide.md#common-options)). It was unavailable or missing.
 - On Windows, `lokec` reads a path with characters outside the system's code page.
+- A default whose map literal has a parameter's bare name as a key, as `m: map[int]int = {a = 1}`,
+  compiles for every type of key, and in a recursive call reads the new call's parameter
+  ([Evaluation order](docs/design.md#evaluation-order)). It read the caller's.
+- A generic parameter, a variant that `@(zero=)` or `@(failure=)` names, or a name an interface's
+  requirement binds may be the name of a capture of the body it is declared in
+  ([Capture literals](docs/design.md#capture-literals)), or of a local around an interface. Each was
+  reported as an unknown name or an enclosing procedure's local.
+- Static and thread storage of an enum with no zero value may be `---`
+  ([Built-in values](docs/design.md#built-in-values)). It was an internal error.
+- `break` and `continue` in a static `foreach` inside another that makes no copies are reported, as
+  elsewhere.
+- A pointer moved to another place no longer borrows the one it left, and `f(inout t^.list, t^.key)`
+  takes two fields behind one pointer ([Places and overlap](docs/design.md#places-and-overlap)).
+- `lokec` no longer hangs on some loops that swap pointers and read through them, and a large slice
+  constant used in many places compiles in time that does not grow with each use.
 
 ## [0.11.0] - 2026-12-06
 

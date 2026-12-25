@@ -1,0 +1,49 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Capture literals": a declaration in a capturing body has names of its own, which a
+// capture of the same name does not replace.
+
+variants :: proc() -> int {
+	none := 3;
+	f := proc() -> int capture(none) {
+		@(zero=none, failure=none) M :: union { none, some: int }
+		m: M = {};
+		switch (m) { case .none: return none; case .some(v): return v; }
+	};
+	return f();
+}
+
+record :: proc() -> int {
+	n := 3;
+	f := proc() -> int capture(n) {
+		G :: struct($n: int) { xs: [n]int }
+		H :: struct($n: type) { x: n }
+		g: G(4) = {};
+		h: H(int) = {};
+		return g.xs.len() * 10 + h.x + n;
+	};
+	return f();
+}
+
+choice :: proc() -> int {
+	n := 3;
+	f := proc() -> int capture(n) {
+		@(zero=none) U :: union($n: type) { none, some: n }
+		u: U(int) = .some(4);
+		switch (u) { case .some(v): return v + n; case .none: return 0; }
+	};
+	return f();
+}
+
+// design.md "Interfaces as reusable constraints": one declared in a body binds names in its requirements.
+required :: proc() -> int {
+	q := 3;
+	Sum :: interface($T: type) { (q: T) q + q -> T; }
+	static_assert(Sum(int));
+	add :: proc(a, b: $T) -> T where Sum(T) { return a + b; }
+	return add(1, 2) + q;
+}
+
+main :: proc() { fmt.println(variants(), record(), choice(), required()); }

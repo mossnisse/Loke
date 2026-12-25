@@ -1,0 +1,9 @@
+L0512
+@21:2
+`n` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@34:2
+`n` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@48:2
+`n` cannot be dropped here: a read-only pointer of it is still in use

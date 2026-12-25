@@ -19,6 +19,8 @@ Prov_State :: struct {
 	// each one's index by its snapshot slot.
 	place_loans:    [dynamic]Prov_Place_Loan,
 	place_loan_of:  map[int]int,
+	// Where each place loan, and each value a call hands back of a place, points.
+	pointings:      [dynamic]Prov_Pointing,
 	entry_defs:     [dynamic]Prov_Entry_Def,
 	root_by_symbol: map[Symbol_Id]Root_Id,
 	// By global, the root of what a call may hand back or leave of the carriers stored in
@@ -124,10 +126,6 @@ Prov_State :: struct {
 	// Per named slot, what each of its definitions may point at, so a borrow
 	// through it takes the places of those reaching it (`prov_reaching_offsets`).
 	offset_reach:   Prov_Reach,
-	// The outermost loop being walked, numbered from 1, or 0; how many there were; and
-	// whether one redefined a slot after its offsets were read (`Prov_Slot.late_from`).
-	outer_loop, loops: int,
-	has_late_offsets:  bool,
 	// A local's own slots (`root_own_slots`): its carrier's one, or one per
 	// `carrier_shape` path when it holds carriers.
 	own_slots: map[Symbol_Id][]int,
@@ -446,6 +444,11 @@ Prov_Event :: struct {
 	// `Def`: one more than the index of the place loan the slot is the
 	// snapshot of, which its value then carries (`Prov_Place_Loan`), or 0.
 	place_loan:    int,
+	// `Def`: a borrow of a binding, whose view it is held beside, so where that points is
+	// where the borrow does.
+	views:         bool,
+	// `Def`: one more than the index of the `Prov_Pointing` the value was given, or 0.
+	pointing:      int,
 	// `Def`: one more than the mark of the part the slot's value is made in
 	// (`Prov_Division`), or 0. `Chunk_Step`: one more than the first mark of the
 	// traversal stepping.
@@ -497,6 +500,8 @@ Prov_Event :: struct {
 	store_id:      int,
 	// `Rearrange`: see `Prov_Kind`.
 	rearranged:    Carrier_Move,
+	// `Through`: the end of `path` that is below where its carriers point.
+	below:         []Proj_Step,
 	// `Load`: what it reads below the storage its carriers name, where one of them
 	// points below the whole of it (`prov_load_places`); nil reads `path`.
 	load_places:   [][]Proj_Step,

@@ -1,7 +1,8 @@
 package main;
 
 // design.md "Static `foreach` expansion": a `break` or `continue` nested under
-// `else if` or a `switch` case is reported once, not per copy; a value with no
+// `else if` or a `switch` case is reported once, not per copy, and so is one in
+// a nested expansion of which the outer one makes no copy; a value with no
 // elements is not a compile-time iterable.
 
 A :: [2]int{1, 2};
@@ -15,4 +16,10 @@ main :: proc() {
 		switch (y) { case 1: continue; case: }
 	}
 	foreach ($z in S) { }
+	foreach ($v in A) {
+		foreach ($w in A) { break; }
+	}
+	foreach ($v in 0 ..< 0) {
+		foreach ($w in A) { continue; }
+	}
 }

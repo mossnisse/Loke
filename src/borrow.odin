@@ -290,11 +290,6 @@ Prov_Slot :: struct {
 	// (`prov_union_offsets`), so this covers places the value may never point at
 	// (design.md "Minimum provenance precision").
 	offsets_merged: bool,
-	// The last loop the slot's offsets were read in, where a definition over its back edge
-	// may reach the read, and one more than the slot redefined so, itself or the one its
-	// value came from (`prov_settle_late_offsets`), or 0.
-	offsets_read_in: int,
-	late_from:       int,
 	// Held beside the carrier a call handed back, whose type tells the two apart
 	// (`prov_point_within`), so it says nothing of where the value points.
 	beside: bool,
@@ -415,7 +410,8 @@ Prov_Reborrow :: struct {
 // the place is in, if any.
 Prov_Place_Loan :: struct {
 	slot:    int,
-	paths:   [][]Proj_Step,
+	// Where in what the carriers name it is: an index of `pointings`.
+	pointing: int,
 	mutable: bool,
 	borrows: bool,
 	reserved: Prov_Reservation,
@@ -425,6 +421,30 @@ Prov_Place_Loan :: struct {
 	element: Prov_View_At,
 	// The slots of the view parameter's element the place is in (`carriers_element`).
 	in_element: Prov_Element_Slots,
+}
+
+// Where a borrow of a place reached through carriers points: `below` where they do, each
+// of `paths`. The walk gives those it knows, and the solve adds those of the carriers'
+// values it finds there (`settle_pointing`), as of one defined over a loop's back edge or
+// stored through a pointer. A value made by the borrow carries a bit saying it points here
+// (`Row_Bits.at`), and one a call hands back may point at any of several places below.
+Prov_Pointing :: struct {
+	below: [][]Proj_Step,
+	paths: [][]Proj_Step,
+	// Places past the limits were merged, so each path covers all that is below it.
+	merged: bool,
+	// Per path, the place loans the borrow came through whenever it was taken there, a bit
+	// each, once the solve has met it.
+	through: [dynamic][]u8,
+	// The place loan pointing here, or -1.
+	place_loan: int,
+	// Every loan its carriers held whenever it was taken, a bit each.
+	loans: []u8,
+	// The row it was last settled for, and `Prov_Solve.pointings_changed` then.
+	seen:    []u8,
+	seen_at: int,
+	// `Prov_Solve.pointings_changed` as `paths` or `through` last changed.
+	changed_at: int,
 }
 
 // Storage divided into parts that never overlap: the chunks of one `chunks_mut`
@@ -627,6 +647,14 @@ Prov_Solve :: struct {
 	carried_slots: [dynamic]int,
 	landings:      [dynamic]Carried_Landing,
 	carried_read:  bool,
+	// Whether `settle_pointing` found a place since the last pass over the blocks.
+	pointings_grew: bool,
+	// How often it changed any, and scratch for the place loans a row came through.
+	pointings_changed: int,
+	came_through:      []u8,
+	// What a row holds besides loans (`Row_Bits`), and scratch for a row of them.
+	bits:          Row_Bits,
+	origin:        []u8,
 	live:    []Slot_Use,
 	uses:    []Span,
 	merged:  []u8,
@@ -641,18 +669,82 @@ reach_row :: proc(state: ^Prov_Solve, buffer: []u8, slot: int) -> []u8 {
 	return buffer[slot * state.row_bytes:(slot + 1) * state.row_bytes]
 }
 
-// The bit a place loan's snapshot sets in its row, after every loan's two
-// (`Prov_Place_Loan`). Only rows are joined over it, so no loan's check sees it.
+// Where the bits of a row that name no loan begin. Rows are joined and copied whole, and
+// no loan's check sees these. `count` is all a row holds.
 @(private)
-place_bit :: proc(state: ^Prov_Solve, place_loan: int) -> int {
-	return 2 * state.loans + place_loan
+Row_Bits :: struct {
+	// Per place loan: the value may have come through it.
+	place:    int,
+	// Per mark of a division (`Prov_Division`): the value may be in that part.
+	division: int,
+	// Per place loan: on some path the value came not through it, so without the bit it
+	// came through it on every one (`came_through`).
+	apart:    int,
+	// Per `Prov_Pointing`: the value may point there in what its loans name.
+	at:       int,
+	// The value may point at the whole of what its loans name.
+	whole:    int,
+	count:    int,
+	// Rows of every `apart` bit; of those and `whole`, as a borrow taken directly has;
+	// and of the `at` bits and `whole`.
+	apart_mask, direct_mask, at_mask: []u8,
 }
 
-// The bit a division's mark sets in a row, after every place loan's
-// (`Prov_Division`). As with a place loan's bit, no loan's check sees it.
+@(private = "file")
+make_row_bits :: proc(graph: ^Flow_Graph, loans: int) -> (bits: Row_Bits) {
+	places := len(graph.place_loans)
+	bits.place = 2 * loans
+	bits.division = bits.place + places
+	bits.count = bits.division + 2 * len(graph.divisions)
+	if places > 0 || len(graph.pointings) > 0 {
+		bits.apart = bits.count
+		bits.at = bits.apart + places
+		bits.whole = bits.at + len(graph.pointings)
+		bits.count = bits.whole + 1
+	}
+	return
+}
+
+@(private = "file")
+make_bit_masks :: proc(state: ^Prov_Solve) {
+	alloc := state.graph.alloc
+	bits := &state.bits
+	bits.apart_mask = make([]u8, state.row_bytes, alloc)
+	bits.direct_mask = make([]u8, state.row_bytes, alloc)
+	bits.at_mask = make([]u8, state.row_bytes, alloc)
+	if bits.whole == 0 {
+		return
+	}
+	for bit in bits.apart ..< bits.at { bit_mark(bits.apart_mask, bit) }
+	for bit in bits.at ..= bits.whole { bit_mark(bits.at_mask, bit) }
+	copy(bits.direct_mask, bits.apart_mask)
+	bit_mark(bits.direct_mask, bits.whole)
+}
+
+// The bit a place loan's snapshot sets in its row (`Prov_Place_Loan`).
+@(private)
+place_bit :: proc(state: ^Prov_Solve, place_loan: int) -> int {
+	return state.bits.place + place_loan
+}
+
 @(private)
 division_bit :: proc(state: ^Prov_Solve, mark: int) -> int {
-	return 2 * state.loans + len(state.graph.place_loans) + mark
+	return state.bits.division + mark
+}
+
+// Whether the value of `row` came through a place loan on every path here: it is that
+// loan's, or was read out through a carrier that is.
+@(private)
+came_through :: proc(state: ^Prov_Solve, row: []u8, place_loan: int) -> bool {
+	return bit_get(row, place_bit(state, place_loan)) && !bit_get(row, state.bits.apart + place_loan)
+}
+
+// Makes `state.merged` hold a loan taken directly: it came through no place loan, and
+// points at the whole of what the loan names.
+@(private = "file")
+mark_direct_loan :: proc(state: ^Prov_Solve, loan: int) {
+	bit_mark(state.merged, loan)
+	bytes_or(state.merged, state.bits.direct_mask)
 }
 
 // The later use keeping a place loan lent: of its snapshot, or else of a live
@@ -785,9 +877,12 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	if state.loans == 0 && !graph.has_region_event && !graph.has_window_event {
 		return false
 	}
-	// A row holds each loan's bit, whether it was invalidated, then a bit per
-	// place loan (`place_bit`), and then two per division (`division_bit`).
-	state.row_bytes = (2 * state.loans + len(graph.place_loans) + 2 * len(graph.divisions) + 7) / 8
+	// A row holds each loan's bit, whether it was invalidated, and then `Row_Bits`.
+	state.bits = make_row_bits(graph, state.loans)
+	state.row_bytes = (state.bits.count + 7) / 8
+	make_bit_masks(state)
+	state.origin = make([]u8, state.row_bytes, graph.alloc)
+	state.came_through = make([]u8, (len(graph.place_loans) + 7) / 8, graph.alloc)
 	for block in graph.blocks {
 		block.prov_visited = false
 	}
@@ -871,7 +966,30 @@ link_landed_stores :: proc(state: ^Prov_Solve) {
 solve_reaching :: proc(state: ^Prov_Solve) {
 	graph := state.graph
 	queue := block_queue_from_entry(graph)
-	for id in worklist_pop(&queue) {
+	visits := make([]int, len(graph.blocks), graph.alloc)
+	for {
+		reach_blocks(state, &queue, visits)
+		if !state.pointings_grew {
+			return
+		}
+		// What a borrow points at has grown, which every block may read.
+		state.pointings_grew = false
+		for block, id in graph.blocks {
+			if block.prov_visited { worklist_wake(&queue, id) }
+		}
+	}
+}
+
+// How often a block is walked before it only adds to what left it. What a load reads
+// depends on what its carriers may point at, so more of that can mean less of what it
+// read, and two such loads round one loop would undo each other's answer for ever.
+@(private = "file")
+REACH_VISITS_UNJOINED :: 16
+
+@(private = "file")
+reach_blocks :: proc(state: ^Prov_Solve, queue: ^Worklist, visits: []int) {
+	graph := state.graph
+	for id in worklist_pop(queue) {
 		block := graph.blocks[id]
 		first := join_block_entry(state, block, id)
 		reach_settle(state)
@@ -880,6 +998,12 @@ solve_reaching :: proc(state: ^Prov_Solve) {
 		block_table_take(&block.ended_entry, state.ended, first == nil ? nil : first.ended_exit, graph.alloc)
 		for event in block.prov {
 			run_prov_event(state, event, state.reach, state.ended)
+		}
+		visits[id] += 1
+		if visits[id] > REACH_VISITS_UNJOINED {
+			reach_join(state, block.reach_exit)
+			block_table_or(block.precision_exit, state.precision)
+			block_table_and(block.ended_exit, state.ended)
 		}
 		reach_settle(state)
 		if block.prov_visited &&
@@ -892,7 +1016,7 @@ solve_reaching :: proc(state: ^Prov_Solve) {
 		block_table_take(&block.precision_exit, state.precision, block.precision_entry, graph.alloc)
 		block_table_take(&block.ended_exit, state.ended, block.ended_entry, graph.alloc)
 		block.prov_visited = true
-		worklist_wake_all(&queue, block.succs[:])
+		worklist_wake_all(queue, block.succs[:])
 	}
 }
 
@@ -905,7 +1029,9 @@ join_block_entry :: proc(state: ^Prov_Solve, block: ^Flow_Block, id: int) -> ^Fl
 		enter_block_tables(state, nil, nil, nil)
 		// A borrowed parameter arrives already holding the caller's root.
 		for entry in graph.entry_defs {
-			bit_mark(reach_row_written(state, state.reach, entry.slot), int(entry.loan))
+			row := reach_row_written(state, state.reach, entry.slot)
+			bit_mark(row, int(entry.loan))
+			bytes_or(row, state.bits.direct_mask)
 			state.precision[entry.slot] |= graph.prov_slots[entry.slot].precision
 		}
 		return nil
@@ -1229,11 +1355,24 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 		if event.loan != NO_LOAN {
 			// A creation site that runs again starts a new, valid instance.
 			loss |= path_precision(graph.loans[int(event.loan)].path)
-			bit_mark(state.merged, int(event.loan))
+			if event.views {
+				bit_mark(state.merged, int(event.loan))
+			} else {
+				mark_direct_loan(state, int(event.loan))
+			}
 			bit_clear(state.merged, state.loans + int(event.loan))
 		}
-		if event.place_loan > 0 {
-			bit_mark(state.merged, place_bit(state, event.place_loan - 1))
+		if event.pointing > 0 {
+			settle_pointing(state, event.pointing - 1, state.merged)
+		}
+		if at := event.place_loan - 1; at >= 0 {
+			bit_mark(state.merged, place_bit(state, at))
+			bit_clear(state.merged, state.bits.apart + at)
+		}
+		// A switch's payload is only viewed there, so its carriers point where they did.
+		if event.pointing > 0 && (event.place_loan == 0 || graph.place_loans[event.place_loan - 1].borrows) {
+			for mask, at in state.bits.at_mask { state.merged[at] &~= mask }
+			bit_mark(state.merged, state.bits.at + event.pointing - 1)
 		}
 		if event.division_mark > 0 {
 			bit_mark(state.merged, division_bit(state, event.division_mark - 1))
@@ -1381,10 +1520,9 @@ walked_places :: proc(event: Prov_Event, whole: ^[1][]Proj_Step) -> [][]Proj_Ste
 // design.md "Places and overlap": gathers in `state.carried` the places, besides those
 // `walked`, that the borrows the carriers of a load or a store may hold here are of. The
 // walk knows where a carrier points from the definitions it has met, which say nothing of
-// one read back out of storage, as `hp^.q` is after `h.q = &mut r^.b`, nor of a definition
-// over a loop's back edge. The place loans a value carries say it in either case, and for
-// a borrow taken directly, or a call's result, the slot redefined there does
-// (`Prov_Slot.late_from`).
+// one read back out of storage, as `hp^.q` is after `h.q = &mut r^.b`, of one stored through
+// a pointer, nor of a definition over a loop's back edge. What a value's row says of where
+// it points does in each case (`Row_Bits.at`).
 @(private = "file")
 gather_carried_places :: proc(state: ^Prov_Solve, event: Prov_Event, walked: [][]Proj_Step, reach: []u8) {
 	clear(&state.carried)
@@ -1395,26 +1533,133 @@ gather_carried_places :: proc(state: ^Prov_Solve, event: Prov_Event, walked: [][
 	}
 	below := event_path_below(event)
 	for slot in event.into {
-		row := reach_row(state, reach, slot)
-		for loan, index in state.graph.place_loans {
-			if !loan.borrows || !bit_get(row, place_bit(state, index)) {
+		add_places_pointed_at(state, reach_row(state, reach, slot), walked, below)
+	}
+}
+
+// Adds to `state.carried` the places `below` where the value of `row` may point.
+@(private)
+add_places_pointed_at :: proc(state: ^Prov_Solve, row: []u8, walked: [][]Proj_Step, below: []Proj_Step) {
+	if state.bits.whole == 0 {
+		return
+	}
+	if bit_get(row, state.bits.whole) {
+		add_carried_place(state, walked, {nil, below})
+	}
+	pointed := pointed_at(state, row)
+	for index in next_pointing(state, &pointed) {
+		pointing := state.graph.pointings[index]
+		for path in pointing.paths {
+			add_carried_place(state, walked, {path, pointing.merged ? nil : below})
+		}
+	}
+}
+
+// The `Prov_Pointing`s the value of `row` may point at.
+@(private)
+pointed_at :: proc(state: ^Prov_Solve, row: []u8) -> Set_Bits {
+	return {row = row, at = state.bits.at, count = state.bits.whole}
+}
+
+@(private)
+next_pointing :: proc(state: ^Prov_Solve, pointed: ^Set_Bits) -> (index: int, ok: bool) {
+	index, ok = next_set_bit(pointed)
+	return index - state.bits.at, ok
+}
+
+// A borrow taken through carriers whose values `row` joins: adds the places it points at
+// that the walk did not know, and notes what it came through to each. Through a borrow the
+// carrier already came through, as `cur = &mut cur^.next` in a loop, only a place outside
+// all it points at counts, since each round is a step further below the last.
+@(private = "file")
+settle_pointing :: proc(state: ^Prov_Solve, index: int, row: []u8) {
+	graph := state.graph
+	pointing := &graph.pointings[index]
+	if pointing.loans == nil {
+		pointing.loans = make([]u8, (state.loans + 7) / 8, graph.alloc)
+		pointing.seen = make([]u8, len(row), graph.alloc)
+	} else if slice.equal(pointing.seen, row) && !pointed_at_changed(state, pointing, row) {
+		return
+	}
+	copy(pointing.seen, row)
+	pointing.seen_at = state.pointings_changed
+	carried := set_bits(row, state.loans)
+	for loan in next_set_bit(&carried) { bit_mark(pointing.loans, loan) }
+	// The place loans every value of the row came through.
+	mem.zero_slice(state.came_through)
+	places := Set_Bits{row = row, at = state.bits.place, count = state.bits.division}
+	for bit in next_set_bit(&places) {
+		loan := bit - state.bits.place
+		if came_through(state, row, loan) { bit_mark(state.came_through, loan) }
+	}
+	repeats := pointing.merged || bit_get(row, state.bits.at + index)
+	if bit_get(row, state.bits.whole) {
+		settle_pointed_path(state, pointing, repeats, nil, false, -1, nil)
+	}
+	pointed := pointed_at(state, row)
+	for at in next_pointing(state, &pointed) {
+		from := graph.pointings[at]
+		for path, position in from.paths {
+			through := from.through[position] if position < len(from.through) else nil
+			settle_pointed_path(state, pointing, repeats, path, from.merged, from.place_loan, through)
+		}
+	}
+}
+
+@(private = "file")
+note_pointing_changed :: proc(state: ^Prov_Solve, pointing: ^Prov_Pointing) {
+	state.pointings_changed += 1
+	pointing.changed_at = state.pointings_changed
+}
+
+// Whether `pointing`, or one that `row` may point at, changed since `pointing` last settled.
+@(private = "file")
+pointed_at_changed :: proc(state: ^Prov_Solve, pointing: ^Prov_Pointing, row: []u8) -> bool {
+	changed := pointing.changed_at > pointing.seen_at
+	pointed := pointed_at(state, row)
+	for at in next_pointing(state, &pointed) {
+		changed ||= state.graph.pointings[at].changed_at > pointing.seen_at
+	}
+	return changed
+}
+
+// One place the carriers of `pointing` may point at, `path`, taken whole when `merged`:
+// they came there through what every value of their row did, `through`, and the place loan
+// `own`, if any.
+@(private = "file")
+settle_pointed_path :: proc(
+	state: ^Prov_Solve, pointing: ^Prov_Pointing, repeats: bool, path: []Proj_Step, merged: bool, own: int, through: []u8,
+) {
+	graph := state.graph
+	for below in pointing.below {
+		at := prov_concat_path(graph, path, merged ? nil : below)
+		found := false
+		for known in pointing.paths {
+			found ||= prov_same_path(known, at) || repeats && path_has_prefix(at, known)
+		}
+		if !found {
+			prov_add_pointed_path(graph, pointing, at)
+			state.pointings_grew = true
+			note_pointing_changed(state, pointing)
+		}
+		for len(pointing.through) < len(pointing.paths) {
+			all := make([]u8, (len(graph.place_loans) + 7) / 8, graph.alloc)
+			slice.fill(all, 0xff)
+			append(&pointing.through, all)
+		}
+		for known, position in pointing.paths {
+			if !path_has_prefix(at, known) {
 				continue
 			}
-			for path in loan.paths {
-				add_carried_place(state, walked, {path, below})
+			for &byte, index in pointing.through[position] {
+				kept := state.came_through[index]
+				if through != nil { kept |= through[index] }
+				if own >= 0 && own >> 3 == index { kept |= 1 << u8(own & 7) }
+				if byte &~ kept != 0 {
+					byte &= kept
+					note_pointing_changed(state, pointing)
+				}
 			}
-		}
-		entry := state.graph.prov_slots[slot]
-		if entry.late_from == 0 {
-			continue
-		}
-		late := state.graph.prov_slots[entry.late_from - 1]
-		if !prov_offsets_include(late.offsets, entry.offsets) {
-			add_carried_place(state, walked, {}) // below one of those, so it is not known where
-			continue
-		}
-		for at in late.offsets {
-			add_carried_place(state, walked, {at.path, late.offsets_merged ? nil : below})
 		}
 	}
 }
@@ -1674,9 +1919,19 @@ read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 }
 
 // Makes a load's slot hold what it read, `state.merged`, and carry the place bits of
-// what it was read through.
+// what it was read through. It came through a place loan where what was stored did, or
+// each carrier did.
 @(private)
 land_load :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, loss: Precision_Loss) {
+	if state.bits.whole > 0 {
+		mem.zero_slice(state.origin)
+		for carrier in event.into {
+			bytes_or(state.origin, reach_row(state, reach, carrier))
+		}
+		for mask, at in state.bits.apart_mask {
+			state.merged[at] &= ~mask | state.origin[at]
+		}
+	}
 	carry_place_bits(state, event, reach)
 	copy(reach_row_written(state, reach, event.slot), state.merged)
 	state.precision[event.slot] = loss
@@ -1900,7 +2155,7 @@ load_writable_through :: proc(
 	}
 	loss^ |= path_precision(loan.path)
 	if !read_caller_slots(state, loan_index, nil, reach, loss, reads) {
-		bit_mark(state.merged, deeper_content_loan(root, loan, loan_index))
+		mark_direct_loan(state, deeper_content_loan(root, loan, loan_index))
 		return
 	}
 	// A carrier stored there from elsewhere is followed as one in a local's
@@ -1973,7 +2228,7 @@ load_through_loan :: proc(
 	loss^ |= path_precision(loan.path)
 	if !read_caller_slots(state, loan_index, path, reach, loss, reads, elements) && !elsewhere &&
 	   !(root.kind == .Param && !loan.content && load_pointee_paths(state, root, path)) {
-		bit_mark(state.merged, deeper_content_loan(root, loan, loan_index))
+		mark_direct_loan(state, deeper_content_loan(root, loan, loan_index))
 	}
 	return false
 }
@@ -2039,7 +2294,7 @@ load_pointee_paths :: proc(state: ^Prov_Solve, root: Prov_Root, path: []Proj_Ste
 	marked := false
 	for loans, position in root.pointee_loans {
 		if paths_overlap(shape[position].steps, path) {
-			bit_mark(state.merged, int(loans[0]))
+			mark_direct_loan(state, int(loans[0]))
 			marked = true
 		}
 	}
@@ -2392,7 +2647,7 @@ stored_carrier_at :: proc(c: ^Compiler, stored: Type_Id, below: []Proj_Step, typ
 }
 
 // `paths_overlap` of `a` and `prefix` followed by `rest`.
-@(private = "file")
+@(private)
 paths_overlap_joined :: proc(a, prefix, rest: []Proj_Step) -> bool {
 	return paths_overlap(a, prefix) && paths_overlap(a[min(len(a), len(prefix)):], rest)
 }

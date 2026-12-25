@@ -520,6 +520,7 @@ behavioral controls for all of it.
 | Place loans, taken by a borrow, slice, traversal, switch, or `inout` receiver of a place reached through carriers, and the constant view element one is in | `Prov_Place_Loan`, `place_bit`, `Prov_View_At`, `view_elements_apart` in `borrow.odin`; `check_place_loans` in `borrow_report.odin`; `prov_place_loan`, `prov_view_at` in `provenance_places.odin` |
 | Divisions: the chunks of a `chunks_mut` traversal and the halves of a `split_at_mut`, the marks saying which part a value is in, and the place loans that are apart for being in different parts | `Prov_Division`, `division_bit`, `Prov_Kind.Chunk_Step` in `borrow.odin`; `in_another_part` in `borrow_report.odin`; `prov_bind_chunk` in `cfg_provenance.odin`; `prov_divide_halves` in `provenance_results.odin`; `prov_parts_reached_through` in `provenance_places.odin` |
 | Access events, the places a slot's definitions may point at, those reaching a borrow, and their merging | `prov_access_through`, `Prov_Slot.offsets`, `prov_note_offset`, `Prov_Reach`, `prov_reaching_offsets`, `prov_union_offsets` |
+| Where a value may point once solved, and the place loans it came through | `Row_Bits`, `Prov_Pointing`, `settle_pointing`, `came_through` in `borrow.odin`; `accessed_apart` in `borrow_report.odin`; `prov_add_pointing` in `provenance_offsets.odin` |
 | What a block keeps of the solver's tables, in pages shared with its neighbors, and each row of reaching loans or reborrows once | `block_table_take`, `reach_row_written`, `reach_settle`, `reach_load`, `Interned_Rows` in `borrow_tables.odin` |
 | Where in what a parameter reaches a value was loaded from, past the loads its loans tell apart | `Positions`, `lent_where_accessed`, `copied_where_read` in `borrow_positions.odin`; `lent_to_a_holder`, `shared_depth_precision` in `borrow_report.odin`; `prov_paths_below` in `provenance_parameters.odin` |
 | What a load reads below the storage its carriers name, where one points below the whole of it | `prov_load_places`, `Prov_Event.load_places`, `load_pointee_content` |
@@ -593,8 +594,8 @@ Keep these contracts:
   name. A slot's offsets gather every definition's, so a named slot whose
   definitions point into several storages, as `p` for `p := s; ...; p = t`,
   is taken where a borrow goes through it to point where the definitions
-  reaching there do (`prov_reaching_offsets`), keeping any place of the
-  gathered offsets those do not cover. The definitions reaching are found
+  reaching there do (`prov_reaching_offsets`); the solve adds what the walk
+  has not met. The definitions reaching are found
   walking back over the blocks linked so far, carrying the set of places they
   point at rather than the definitions themselves, so neither how many there
   are nor how many blocks lie between them is limited. What reaches a finished
@@ -615,6 +616,19 @@ Keep these contracts:
   `Precision_Limit.Places`, and one from offsets of several storages that do
   not cover each other `Precision_Limit.Storages`, so its `L0641` or `L0511`
   says the reborrow *may* cover the place and names the limit.
+- **A value's row says where it points and what it came through.** Beside its
+  loans, a slot's row holds a bit per place its value may point at (`Row_Bits.at`),
+  one for the whole of what its loans name, and per place loan whether the value may
+  have come through it and whether it may have come some other way, so a value came
+  through a loan on every path only with the first bit alone (`came_through`). Each
+  place loan, and each call result handed back below its argument, has a
+  `Prov_Pointing`: the walk gives the places it knows, and the solve adds those it
+  finds the carriers' values pointing at, with what the borrow came through to each
+  (`settle_pointing`), and walks the blocks again until none grows
+  (`solve_reaching`). More places can mean less read by a load, so a block walked
+  many times only adds to what left it (`REACH_VISITS_UNJOINED`). An access
+  conflicts with a place loan where some borrow its carrier may hold is at an
+  overlapping place and did not come through the loan (`accessed_apart`).
 - **A store through carriers is a `Publish` event.** It joins what is stored
   into the slots of each storage the carriers' loans name. Where they name one
   place with one live loan of exact path, the slot of the stored type at that
@@ -655,13 +669,10 @@ Keep these contracts:
   (`Prov_Reborrow.from_store`), and only a store whose every copy is linked there
   skips the parameter itself (`Prov_Event.linked`). The walk says where a load's or a
   store's carriers point (`Prov_Event.load_places`, `Prov_Event.place_path`) from the
-  definitions it has met, so the solve adds the places the place loan bits they hold
-  there name: for a carrier read back out of storage, or defined over a loop's back
-  edge after the walk met the event (`gather_carried_places`). A borrow taken directly
-  and a call's result carry no such bit, so a slot redefined to a new place in a loop
-  that read it before is marked, with what is copied from it (`Prov_Slot.late_from`,
-  `prov_settle_late_offsets`). A store with such a place
-  lands at each and replaces nothing (`publish_settled`). A store to one place ends what
+  definitions it has met, so the solve adds the places their values may point at there:
+  for a carrier read back out of storage, stored through a pointer, or defined over a
+  loop's back edge after the walk met the event (`gather_carried_places`). A store with
+  such a place lands at each and replaces nothing (`publish_settled`). A store to one place ends what
   was taken from what it replaced, unless it stores what it read there
   (`end_links_of_value`), which for a slot with many reborrows asks each interned row
   about them once (`row_holds_reborrow_of`). Which reborrows each slot's value may have come through is

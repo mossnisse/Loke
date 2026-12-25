@@ -26,8 +26,11 @@ prov_place_loan :: proc(
 	}
 	slot := prov_temp_slot(graph)
 	graph.place_loan_of[slot] = len(graph.place_loans)
+	below := make([][]Proj_Step, 1, graph.alloc)
+	below[0] = path
+	prov_add_pointing(graph, below, places, merged, len(graph.place_loans))
 	append(&graph.place_loans, Prov_Place_Loan {
-		slot = slot, paths = prov_offset_paths(graph, places), mutable = mutable, borrows = borrows, reserved = reserved,
+		slot = slot, pointing = len(graph.pointings) - 1, mutable = mutable, borrows = borrows, reserved = reserved,
 		what = what, span = span,
 		place = span_text(graph.k.c, span), element = element, in_element = in_element,
 	})
@@ -38,7 +41,7 @@ prov_place_loan :: proc(
 	graph.prov_slots[slot].precision |= prov_offset_precision(places, merged)
 	prov_emit(graph, Prov_Event {
 		kind = .Def, slot = slot, loan = NO_LOAN, sources = carriers, span = span, place_loan = len(graph.place_loans),
-		element = element,
+		pointing = len(graph.pointings), element = element,
 	})
 	// A place in a chunk or a half is lent out of that part, whichever copy of
 	// the part it was reached through (`Prov_Division`). The loan reborrows what
@@ -136,7 +139,7 @@ prov_access_through :: proc(
 		precision := prov_offset_precision(offsets, merged)
 		for at in prov_offset_paths(graph, prov_offsets_below(graph, offsets, merged, path)) {
 			prov_emit(graph, Prov_Event {
-				kind = .Through, into = carriers, path = at, span = span, verb = verb, access = access,
+				kind = .Through, into = carriers, path = at, below = path, span = span, verb = verb, access = access,
 				precision = precision, element = element,
 			})
 		}

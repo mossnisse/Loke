@@ -1,0 +1,84 @@
+package main;
+
+// design.md "Weakening and reborrows": what is borrowed through a pointer keeps the
+// place it was taken in, wherever the pointer may point by then: moved on one branch, by
+// a later round of a loop, by a store through a pointer to it, or by a swap.
+
+S :: struct { n: int, items: [dynamic]int }
+R :: struct { z, b, a: S }
+H :: struct { q: ^mut S }
+
+cond :: proc() -> bool { return true; }
+sink :: proc(n: int) {}
+grow :: proc(xs: inout [dynamic]int) { xs.append(77); }
+both :: proc(a, b: ^mut S) {}
+
+branch :: proc(h, g: ^mut R) {
+	p := &mut h^.a;
+	q := &mut g^.b;
+	v := q^.items[:];
+	if (cond()) { q = p; }
+	grow(inout q^.items);
+	sink(v[0]);
+}
+
+branch_same_storage :: proc(g: ^mut R) {
+	q := &mut g^.b;
+	v := q^.items[:];
+	if (cond()) { q = &mut g^.a; }
+	grow(inout q^.items);
+	sink(v[0]);
+}
+
+loop :: proc(h, g: ^mut R) {
+	p := &mut h^.a;
+	q := &mut g^.b;
+	z := [dynamic]int{5};
+	v := z[:];
+	for (cond()) { v = q^.items[:]; q = p; }
+	grow(inout q^.items);
+	sink(v[0]);
+}
+
+loop_direct :: proc(g: ^mut R) {
+	q := &mut g^.b;
+	z := [dynamic]int{5};
+	v := z[:];
+	for (cond()) { v = q^.items[:]; q = &mut g^.a; }
+	grow(inout g^.a.items);
+	sink(v[0]);
+}
+
+loop_moved_later :: proc(h, g: ^mut R) {
+	p := &mut h^.a;
+	q := &mut g^.b;
+	v := p^.items[:];
+	for (cond()) { grow(inout q^.items); q = p; }
+	sink(v[0]);
+}
+
+stored_through :: proc(g: ^mut R) {
+	z := S{};
+	h := H{&mut z};
+	hp := &mut h;
+	hp^.q = &mut g^.a;
+	v := h.q^.items[:];
+	grow(inout h.q^.items);
+	sink(v[0]);
+}
+
+own_reborrow :: proc(g: ^mut R) {
+	q := &mut g^.b;
+	w := &mut q^;
+	if (cond()) { q = w; }
+	both(q, w);
+}
+
+swapped :: proc(h: ^mut R) {
+	p := &mut h^.a;
+	q := &mut p^;
+	p, q = q, p;
+	both(p, q);
+}
+
+main :: proc() {}

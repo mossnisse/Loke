@@ -1,0 +1,37 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Slice literals": a mutable slice literal has storage of its own at
+// each place it is written and each evaluation, also where the constants are equal.
+
+H :: struct { n: int, xs: []mut int }
+
+g1: []mut int = []mut int{1, 2};
+g2: []mut int = []mut int{1, 2};
+g3: [][]mut int = [][]mut int{[]mut int{1}, []mut int{1}};
+
+alone :: proc() -> int { s := []mut int{1, 2, 3}; s[0] += 1; return s[0]; }
+in_record :: proc() -> int { h := H{1, []mut int{1, 2, 3}}; h.xs[0] += 1; return h.xs[0]; }
+in_array :: proc() -> int {
+	l := [2][]mut int{[]mut int{1}, []mut int{1}};
+	l[0][0] += 1;
+	l[1][0] += 10;
+	return l[0][0] * 100 + l[1][0];
+}
+rec :: proc(n: int) -> int { s := []mut int{1}; s[0] += n; if (n > 0) { rec(n - 1); } return s[0]; }
+
+gen :: proc($T: type) -> T {
+	s: static []mut T = []mut T{T(1)};
+	s[0] = T(int(s[0]) + 1);
+	return s[0];
+}
+D :: distinct int;
+
+main :: proc() {
+	for (i := 0; i < 2; i += 1) { fmt.println(alone(), in_record(), in_array(), rec(3)); }
+	g1[0] = 9;
+	g3[0][0] = 7;
+	fmt.println(g1, g2, g3);
+	fmt.println(gen(int), gen(int), gen(D), gen(D));
+}

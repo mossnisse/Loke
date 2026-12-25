@@ -456,9 +456,13 @@ Expr_Move :: struct {
 }
 
 // `Element`. A nil `key` is an unkeyed element.
+// `place` is what a bare name before `=` reads where the clone of a body or a
+// default rewrote that name (`Clone_Rewrite`): a map key or an array index takes
+// it for its key, and a field's name is only a name.
 Element :: struct {
 	span:  Span,
 	key:   Expr,
+	place: Expr,
 	value: Expr,
 }
 

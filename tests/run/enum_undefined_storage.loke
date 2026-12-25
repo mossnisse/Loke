@@ -1,0 +1,25 @@
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+// design.md "Built-in values": `---` leaves storage of an enum with no zero value for
+// the program to write before it is read, in static and thread storage too.
+
+Q :: enum i8 { X = -3, Y = 4 }
+R :: struct { n: int, q: Q }
+
+q: Q = ---;
+several: [3]Q = ---;
+each: thread_local R = ---;
+
+main :: proc() {
+	kept: static Q = ---;
+	here: Q = ---;
+	q = .Y;
+	several = {.X, .Y, .X};
+	each = {1, .Y};
+	kept = .Y;
+	here = .X;
+	fmt.println(q, several, each, kept, here);
+}

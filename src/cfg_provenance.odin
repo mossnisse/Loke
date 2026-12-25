@@ -1336,8 +1336,9 @@ prov_borrow :: proc(
 	access_index := -1,
 ) -> []int {
 	slot, loan := prov_new_borrow_slot(graph, root, path, mutable, span, what, access_block, access_index)
-	prov_emit(graph, Prov_Event{kind = .Def, slot = slot, loan = loan, span = span})
-	return prov_join(graph, prov_one(graph, slot), prov_root_view(graph, root))
+	view := prov_root_view(graph, root)
+	prov_emit(graph, Prov_Event{kind = .Def, slot = slot, loan = loan, span = span, views = len(view) > 0})
+	return prov_join(graph, prov_one(graph, slot), view)
 }
 
 // The loan and slot of a fresh borrow, before anything defines the slot.

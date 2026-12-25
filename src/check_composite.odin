@@ -426,8 +426,7 @@ resolve_array_slots :: proc(k: ^Checker, v: ^Expr_Composite) -> (int, bool) {
 		} else {
 			keyed = true
 			resolved: bool
-			lower_captured_key(k, v, index)
-			lo, hi, resolved = array_key_slots(k, v.elements[index].key)
+			lo, hi, resolved = array_key_slots(k, element_key(v, index))
 			if !resolved {
 				ok = false
 				continue
@@ -502,15 +501,15 @@ check_dynamic_literal :: proc(k: ^Checker, v: ^Expr_Composite, target: Type_Id, 
 	}
 }
 
-// design.md "Capture literals": a bare name before `=`, which the body's rewrite
-// took for a field name, is a capture where it is a map key or an array index.
+// The key of a map's entry or an array's element: what a rewrite made of a bare name
+// (`Element.place`), where it made something.
 @(private = "file")
-lower_captured_key :: proc(k: ^Checker, v: ^Expr_Composite, index: int) {
-	if name, is_name := v.elements[index].key.(^Expr_Ident); is_name {
-		if place := capture_place_of(k, name); place != nil {
-			v.elements[index].key = place
-		}
+element_key :: proc(v: ^Expr_Composite, index: int) -> Expr {
+	element := &v.elements[index]
+	if element.place != nil {
+		element.key, element.place = element.place, nil
 	}
+	return element.key
 }
 
 // `{key = value, ...}` (design.md "Maps"); allocates like a dynamic array's.
@@ -527,8 +526,7 @@ check_map_literal :: proc(k: ^Checker, v: ^Expr_Composite, target: Type_Id, info
 			)
 			continue
 		}
-		lower_captured_key(k, v, index)
-		if check_value_expr(k, v.elements[index].key, info.key, "use as a key") {
+		if check_value_expr(k, element_key(v, index), info.key, "use as a key") {
 			check_composite_element(k, v, index, info.element)
 		}
 	}

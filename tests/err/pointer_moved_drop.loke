@@ -1,0 +1,52 @@
+package main;
+
+// design.md "Values that contain borrows": what is read through a pointer moved to
+// another place borrows what that place holds, whichever way the pointer was moved.
+
+X :: struct { v, w: ^int }
+R :: struct { a, b: X }
+H :: struct { q: ^X }
+set :: proc(p: ^mut ^X, @(escape=stored) x: ^X) { p^ = x; }
+
+through_pointer :: proc() -> int {
+	one := 1;
+	n := [dynamic]int{5};
+	pair := R{X{&one, &one}, X{&one, &one}};
+	x := X{&n[0], &one};
+	r := &mut pair;
+	p := &r^.b;
+	pp := &mut p;
+	pp^ = &x;
+	t := p^.v;
+	drop(n);
+	return t^;
+}
+
+by_call :: proc() -> int {
+	one := 1;
+	n := [dynamic]int{5};
+	pair := R{X{&one, &one}, X{&one, &one}};
+	x := X{&n[0], &one};
+	r := &mut pair;
+	p := &r^.b;
+	set(&mut p, &x);
+	t := p^.v;
+	drop(n);
+	return t^;
+}
+
+in_record :: proc() -> int {
+	one := 1;
+	n := [dynamic]int{5};
+	pair := R{X{&one, &one}, X{&one, &one}};
+	x := X{&n[0], &one};
+	r := &mut pair;
+	h := H{&r^.b};
+	hp := &mut h;
+	hp^.q = &x;
+	t := h.q^.v;
+	drop(n);
+	return t^;
+}
+
+main :: proc() {}

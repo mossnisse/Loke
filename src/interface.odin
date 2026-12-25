@@ -405,6 +405,8 @@ interface_application :: proc(c: ^Compiler, info: ^Interface_Info, subject: Type
 // A scope binding the interface's parameters to one application's arguments.
 interface_scope :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg) -> ^Scope {
 	scope := new_param_scope(k, info.scope)
+	// The names bound here are the interface's own, also where a body declares it.
+	scope.owner_proc = nil
 	for parameter, index in info.params {
 		if index < len(args) {
 			bind_generic_name(k, scope, Generic_Binding{name = parameter.name, span = parameter.span, arg = args[index]})

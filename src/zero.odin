@@ -201,7 +201,9 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, answered: ^Type_Walk) -> (Const_
 	case .Float:
 		return float_const(0, info.bits), true
 	case .Enum:
-		return int_const(c, 0), type_has_zero(c, type)
+		// Without a member 0, all-zero bits are no value of the type, as for a
+		// reference, and still what `---` leaves.
+		return int_const(c, 0), !build || type_has_zero(c, type)
 	case .Typeid:
 		// design.md "`type` and `typeid`": `Invalid`, numerically 0.
 		return type_const(INVALID_TYPE), true

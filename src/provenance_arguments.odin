@@ -109,12 +109,11 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 	if root, path, ok := prov_place_of(graph, argument); ok && !expression_converts_storage(argument) {
 		loan = prov_borrow(graph, root, path, false, expr_span(argument), what)
 	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true); through {
-		// `Type.method(&value)`, or a place behind a pointer. The borrow is
-		// read-only, so a mutable carrier is reborrowed read-only for the
-		// call, as one passed to a read-only parameter is, which another
-		// read-only reborrow of it allows (design.md "Weakening and
-		// reborrows").
-		loan = prov_point_below(graph, prov_reborrow_traversal(graph, carriers, expr_span(argument), false), below, expr_span(argument))
+		// `Type.method(&value)`, or a place behind a pointer, which is borrowed as
+		// `&p^.field` is: for that place only (design.md "Weakening and reborrows"). An
+		// index on the way ran after the carriers were read, which are in use until now.
+		prov_emit(graph, Prov_Event{kind = .Live, sources = carriers, span = expr_span(argument), reads_only = true})
+		loan = prov_place_loan(graph, carriers, below, false, what, argument, borrows = true)
 	} else if index == 0 && prov_dispatches_on_view(c, v) {
 		// design.md "Borrowed dynamic interface values": the slot is given the
 		// viewed value, never the view itself, so a temporary view lends only

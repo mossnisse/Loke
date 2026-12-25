@@ -1,11 +1,19 @@
 L0455
 `break` cannot target a static expansion
-@12:38
+@13:38
 
 L0455
 `continue` cannot target a static expansion
-@15:24
+@16:24
 
 L0454
 needs a compile-time array or slice, subrange,
-@17:17
+@18:17
+
+L0455
+`break` cannot target a static expansion
+@20:23
+
+L0455
+`continue` cannot target a static expansion
+@23:23

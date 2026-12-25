@@ -63,6 +63,10 @@ Emitter :: struct {
 	literals: map[string]string,
 	// Private constant globals by type and initializer (`private_constant`).
 	constants: map[string]string,
+	// The global that holds a constant already spelled (`spelled_constant`), and how
+	// many `[]mut` literals have an array so far, each its own.
+	spelled: map[Spelled_Constant]string,
+	mutable_literals: int,
 	// One zeroed global per large type that has a zero constant (`large_zero`).
 	large_zeros: map[Type_Id]string,
 	// Set while a `thread_local`'s initializer is written, and the pointers to

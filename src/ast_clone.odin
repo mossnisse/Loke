@@ -42,6 +42,27 @@ without_names :: proc(c: ^Cloner) -> Cloner {
 	return inner
 }
 
+// The same clone inside what the groups of `list`, `Generic_Param` or `Binding_Group`,
+// bind names for, which are no captures there.
+@(private = "file")
+within_groups :: proc(c: ^Cloner, list: []$T) -> Cloner {
+	inner := c^
+	if c.capture == nil || len(list) == 0 {
+		return inner
+	}
+	inner.capture = new(Capture_Rewrite, context.temp_allocator)
+	inner.capture.captures = make(map[Identifier_Id]Capture_Field, len(c.capture.captures), context.temp_allocator)
+	for id, field in c.capture.captures {
+		inner.capture.captures[id] = field
+	}
+	for group in list {
+		for name in group.names {
+			delete_key(&inner.capture.captures, name_identifier(c.compiler, name))
+		}
+	}
+	return inner
+}
+
 // ----------------------------------------------------------------- entries --
 
 clone_expr :: proc(c: ^Compiler, e: Expr, rewrite := Clone_Rewrite{}) -> Expr {
@@ -120,9 +141,12 @@ new_node_clone :: proc(c: ^Cloner, src: ^$T) -> ^T {
 @(private = "file")
 clone_attributes :: proc(c: ^Cloner, list: []Attribute) -> []Attribute {
 	out := clone_slice(c, list)
+	plain := without_names(c)
 	for entry, index in list {
 		out[index] = entry
-		out[index].value = clone_expr_with(c, entry.value)
+		// A bare name is the attribute's own, as `none` in `@(zero=none)`.
+		_, is_name := entry.value.(^Expr_Ident)
+		out[index].value = clone_expr_with(is_name ? &plain : c, entry.value)
 	}
 	return out
 }
@@ -159,15 +183,18 @@ clone_arguments_into :: proc(c: ^Cloner, list, out: []Argument) {
 @(private = "file")
 clone_elements :: proc(c: ^Cloner, list: []Element) -> []Element {
 	out := clone_slice(c, list)
+	plain := without_names(c)
 	for entry, index in list {
 		out[index] = entry
-		// A bare name before `=` is a field, never a capture.
+		key := clone_expr_with(c, entry.key)
+		place := entry.place != nil ? clone_expr_with(&plain, entry.place) : nil
+		// A bare name before `=` is a field's, unless the literal turns out to hold keys.
 		if _, is_name := entry.key.(^Expr_Ident); is_name {
-			plain := without_names(c)
-			out[index].key = clone_expr_with(&plain, entry.key)
-		} else {
-			out[index].key = clone_expr_with(c, entry.key)
+			if _, kept := key.(^Expr_Ident); !kept {
+				key, place = clone_expr_with(&plain, entry.key), key
+			}
 		}
+		out[index].key, out[index].place = key, place
 		out[index].value = clone_expr_with(c, entry.value)
 	}
 	return out
@@ -261,11 +288,12 @@ clone_typed_groups :: proc(c: ^Cloner, list: []$T) -> []T {
 
 @(private = "file")
 clone_requirement_with :: proc(c: ^Cloner, requirement: Requirement) -> Requirement {
+	inner := within_groups(c, requirement.bindings)
 	out := requirement
-	out.bindings = clone_typed_groups(c, requirement.bindings)
-	out.expr = clone_expr_with(c, requirement.expr)
-	out.result = clone_expr_with(c, requirement.result)
-	out.slot_type = clone_expr_with(c, requirement.slot_type)
+	out.bindings = clone_typed_groups(&inner, requirement.bindings)
+	out.expr = clone_expr_with(&inner, requirement.expr)
+	out.result = clone_expr_with(&inner, requirement.result)
+	out.slot_type = clone_expr_with(&inner, requirement.slot_type)
 	return out
 }
 
@@ -469,7 +497,9 @@ clone_expr_with :: proc(c: ^Cloner, e: Expr) -> Expr {
 		if c.substitution != nil {
 			// The argument was already viewed where it was written.
 			if written, found := c.substitution[name_identifier(c.compiler, v.name)]; found {
-				return clone_expr(c.compiler, written)
+				// Shared by each use of the parameter: a copy for each doubles the view
+				// at every alias of a chain, and a view is only read.
+				return written
 			}
 		}
 		n := new_clone(c, v)
@@ -487,12 +517,13 @@ clone_expr_with :: proc(c: ^Cloner, e: Expr) -> Expr {
 		n := new_clone(c, v)
 		n.kind = v.kind
 		n.move_only = v.move_only
-		n.generic_params = clone_typed_groups(c, v.generic_params)
-		n.attributes = clone_attributes(c, v.attributes)
-		n.where_clauses = clone_each(c, v.where_clauses, clone_expr_with)
+		inner := within_groups(c, v.generic_params)
+		n.generic_params = clone_typed_groups(&inner, v.generic_params)
+		n.attributes = clone_attributes(&inner, v.attributes)
+		n.where_clauses = clone_each(&inner, v.where_clauses, clone_expr_with)
 		n.body_lo = v.body_lo
-		n.fields = clone_fields(c, v.fields)
-		n.variants = clone_variants(c, v.variants)
+		n.fields = clone_fields(&inner, v.fields)
+		n.variants = clone_variants(&inner, v.variants)
 		return n
 
 	case ^Type_Anon_Record:
@@ -513,9 +544,10 @@ clone_expr_with :: proc(c: ^Cloner, e: Expr) -> Expr {
 
 	case ^Type_Interface:
 		n := new_clone(c, v)
-		n.generic_params = clone_typed_groups(c, v.generic_params)
-		n.where_clauses = clone_each(c, v.where_clauses, clone_expr_with)
-		n.requirements = clone_each(c, v.requirements, clone_requirement_with)
+		inner := within_groups(c, v.generic_params)
+		n.generic_params = clone_typed_groups(&inner, v.generic_params)
+		n.where_clauses = clone_each(&inner, v.where_clauses, clone_expr_with)
+		n.requirements = clone_each(&inner, v.requirements, clone_requirement_with)
 		return n
 	}
 	return nil
