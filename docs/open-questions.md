@@ -169,9 +169,6 @@ a demonstrably smaller set of semantic rules.
   procedure's scope, so two named `n` cannot be told apart. A closure's captured `n` is
   reachable only as `self$capture.capture$n`. `Box` could be a pointer to a record with the
   value at `box_payload_offset`, and `Simd` an array.
-- **`-g` changes the emitted code slightly.** A location marker between a load and the store
-  that follows it hides the load from `loaded_is_newest`, so `lib_json` has 1543 aggregate
-  loads with `-g` and 1536 without. Both marker procedures should keep that state.
 - **Natvis rules for a generic interface grow quadratically.** The witnesses are compared by
   `interface_symbol` alone, so each instance lists those of every other: 250 instances make a
   12.5 MB `.natvis`. Comparing the generic arguments as well would end it.

@@ -152,6 +152,27 @@ main :: proc() { _ = answer(); _ = prefixed(); }
 	}
 }
 
+// `-g` describes the code and does not change it: a marker between a `load` and
+// the `store` of what it read leaves that a copy (`Loaded_Value`).
+@(test)
+debug_info_leaves_the_code_alone :: proc(t: ^testing.T) {
+	source :: `package main;
+Failure :: struct { line: int, column: int, text: string_view }
+Outcome :: union { ok: int, failed: Failure }
+read :: proc(n: int) -> Result(int, Failure) {
+    if (n > 0) { return .err(Failure{n, 1, "late"}); }
+    return .ok(n);
+}
+twice :: proc(n: int) -> Result(int, Failure) { return .ok(read(n) or_return * 2); }
+main :: proc() { _ = twice(1); }
+`
+	count :: proc(module: string) -> [2]int { return {strings.count(module, " = load "), strings.count(module, "llvm.memcpy")} }
+	plain, plain_ok := emitted_module(t, source)
+	described, described_ok := emitted_module(t, source, debug_info = true)
+	if !plain_ok || !described_ok { return }
+	testing.expect_value(t, count(described), count(plain))
+}
+
 @(test)
 debug_wide_enums_expose_exact_storage :: proc(t: ^testing.T) {
 	module, ok := emitted_module(t, `package main;

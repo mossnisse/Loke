@@ -25,6 +25,15 @@ WITNESS_MARKER :: ";dbg.witness "
 @(private = "file")
 GLOBAL_MARKER :: ";dbg.global "
 
+// Writes a line that `attach_debug_info` takes out again, so that marking code
+// does not change it: the newest `load` stays the newest.
+@(private = "file")
+debug_mark :: proc(e: ^Emitter, format: string, args: ..any) {
+	held := loaded_is_newest(e)
+	fmt.sbprintfln(&e.b, format, ..args)
+	keep_loaded(e, held)
+}
+
 @(private)
 debug_mark_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id) {
 	if e.c.debug_info {
@@ -35,7 +44,7 @@ debug_mark_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id) {
 @(private)
 debug_mark_location :: proc(e: ^Emitter, span: Span) {
 	if e.c.debug_info && span.file != NO_FILE {
-		fmt.sbprintfln(&e.b, "%s%d %d", LOCATION_MARKER, span.file, span.lo)
+		debug_mark(e, "%s%d %d", LOCATION_MARKER, span.file, span.lo)
 		e.debug_span = span
 	}
 }
@@ -52,7 +61,7 @@ debug_mark_end :: proc(e: ^Emitter, span: Span) {
 @(private)
 debug_mark_scope :: proc(e: ^Emitter, open: bool) {
 	if e.c.debug_info {
-		fmt.sbprintln(&e.b, open ? OPEN_MARKER : CLOSE_MARKER)
+		debug_mark(e, "%s", open ? OPEN_MARKER : CLOSE_MARKER)
 	}
 }
 
@@ -89,7 +98,8 @@ debug_mark_variable :: proc(e: ^Emitter, symbol_id: Symbol_Id, address: string, 
 		store_scalar(e, "ptr", address, slot)
 		named = fmt.tprintf("*%s", slot)
 	}
-	fmt.sbprintfln(&e.b, "%s%d %s", VARIABLE_MARKER, u32(symbol_id), named)
+	keep_loaded(e, held) // a slot of the debugger's own
+	debug_mark(e, "%s%d %s", VARIABLE_MARKER, u32(symbol_id), named)
 }
 
 @(private = "file")
