@@ -121,6 +121,7 @@ check_generic_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) {
 		for member in item.members {
 			if d, is_decl := member.(^Decl); is_decl {
 				require_impl_member_form(k, d)
+				reject_member_attributes(k, d, item.type)
 			}
 		}
 	}
@@ -1147,7 +1148,6 @@ check_pending_impl_instance :: proc(k: ^Checker, pending: Pending_Impl) {
 	for member in pending.item.members {
 		if d, is_decl := member.(^Decl); is_decl && !decl_replaced(k.c, d) {
 			check_decl(k, d)
-			validate_instance_member_position(k, d)
 		}
 	}
 	validate_instance_hooks(k, pending.item)

@@ -203,34 +203,6 @@ a use of them all. Rotating n mutable pointers in one assignment, `p0, p1, ... =
 takes 0.1 seconds at 60, 0.7 at 120, and 6.5 at 240; its cause is not known. Splitting the
 statement avoids both.
 
-### An attribute error in a generic is found only where it is instantiated
-
-design.md "Attributes" and its sections restrict where an attribute may appear and what it
-may say. In a generic procedure's signature, and on a member of a generic `impl`, several of
-these are checked on the instance only, so a package that never makes one is told nothing.
-Both of these are accepted until `scale` is called and `G(int).limit` is read:
-
-```loke
-scale :: proc(x: $T, @(allocator_reset) y: int) {}
-G :: struct($T: type) { value: T }
-impl G($T) { @(public, private) limit :: 1; }
-```
-
-An unknown attribute on such a parameter has the opposite fault: it is reported at the
-declaration, and again for the instance.
-
-### A misplaced attribute on an `impl` member is described wrongly
-
-A type declared in an `impl` block is reported as "a constant declaration", and in a generic
-one some members get two errors that name different kinds. `@(require_results)` is also
-refused on `D`, which design.md "`@(require_results)`" allows on a distinct type and which
-is accepted at file scope:
-
-```loke
-S :: struct { x: int }
-impl S { @(require_results) D :: distinct int; }
-```
-
 ### An export whose name starts with the byte 1 escapes the duplicate check
 
 LLVM drops a leading `\x01` from a symbol's name, so these two export one symbol. design.md

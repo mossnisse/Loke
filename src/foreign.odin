@@ -35,7 +35,7 @@ declare_foreign_block :: proc(k: ^Checker, block: ^Item_Foreign_Block) {
 	}
 	block.declared = true
 	convention := foreign_default_convention(k, block)
-	block_default := attributes_are_public(k, block.attributes, block.span, "foreign block")
+	block_default := attributes_are_public(k, block.attributes)
 
 	for d in block.members {
 		declare_all(k, d, top_level = true)

@@ -3323,7 +3323,10 @@ There are four receiver modes:
 
 Each form may also spell the type, as in `self: Type`, `self: ^Type`, or
 `self: inout Type`; left out, it is the `impl` type, and when written it must be
-the `impl` type for the parameter to be a receiver.
+the `impl` type for the parameter to be a receiver. In `proc(self, x, y: int)` the
+type written is that of `x` and `y`, and so are any
+[attributes](#procedure-parameter-attributes) before the group; a receiver that takes
+its own is written with its form or its type, as in `@(escape=none) self: Type`.
 
 A plain `self` is a value: nothing borrowed from it outlives the call. A method
 that hands out a view of its receiver says so with `self: ^`. In the body `self`

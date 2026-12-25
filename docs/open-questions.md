@@ -158,11 +158,6 @@ a demonstrably smaller set of semantic rules.
   [`@(require_results)`](design.md#require_results) speaks of a call's results and of a
   procedure declaration. Decide whether an operator's use is such a call, or reject the
   attribute there.
-- **An attribute before a receiver that shares its type.** In
-  `proc(@(escape=none) self, x: ^int)` the leading `self` is split off as the
-  [receiver](design.md#receiver-forms), and the attribute is checked against its type, so this is
-  L0648. `@(allocator_reset) self, al: Allocator` is accepted, so the two attributes do not
-  agree on whether it belongs to `self`, to the parameters after it, or to both.
 - **What a debugger shows under `-g`.** `Box(T)` and `Simd(T, N)` are opaque blocks, so a
   list linked by boxes cannot be followed. cdb cannot read an `f16` ("Type information
   missing"), which may be its own limit. The `static` locals of sibling blocks all belong to the
@@ -180,8 +175,7 @@ a demonstrably smaller set of semantic rules.
 - **Further simplifications found in review (2026-12-25), not made.**
   `prov_call_moved_owner` looks redundant with `prov_call_written_regions`, apart from its
   `.Static` event; `prov_link_retained` runs two identical loops through an inner procedure,
-  where one over both lists would do; `validate_instance_member_position` could go if a generic
-  member's position were decided once, from `decl_proc_group`; six queries copy a whole
+  where one over both lists would do; six queries copy a whole
   `Query_Symbol` where `valid_symbol` would answer; and `debug_type` copies and restores
   `chain` where an append and a pop would do.
 - **`spawn` of a union argument expansion.** `spawn show(..u);` is L0728, whose message says

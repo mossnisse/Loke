@@ -652,12 +652,12 @@ checklist.
   ([Diverging procedures](docs/design.md#diverging-procedures)): what follows it in the block is
   checked, and what it was lent stays borrowed until the join. A local could be changed or moved while
   the task read it. It is `L0500`, `L0511`, or `L0512`. Upgrade by ending the uses before the `spawn`.
-- An interface requirement `T.LIMIT -> u8` does not hold where the constant does not fit the type
-  ([Interface bodies](docs/design.md#interface-bodies)). A body that used `T.LIMIT` as a `u8` was
-  `L0352`. Upgrade by requiring a type that holds the constant.
 - A constant whose value is a parenthesized procedure or type ends with a `;`, as `F :: (proc() { });`, as
   every expression constant does ([Declarations](docs/grammar.md#declarations)). Leaving it out was
   accepted, and is `L0209`. Upgrade by adding the `;`.
+- An interface requirement `T.LIMIT -> u8` does not hold where the constant does not fit the type
+  ([Interface bodies](docs/design.md#interface-bodies)). A body that used `T.LIMIT` as a `u8` was
+  `L0352`. Upgrade by requiring a type that holds the constant.
 
 ### Added
 
@@ -892,15 +892,22 @@ checklist.
 
 ### Fixed
 
-
+- What is wrong with an attribute in a generic declaration is reported once, where it is written, whether
+  or not anything instantiates it ([Attributes](docs/design.md#attributes)): both visibilities, an
+  unknown `@(escape=...)` level, and what one asks of a parameter whose type names no `$` parameter.
+- `@(require_results)` applies to a distinct type declared in an `impl` block
+  ([`@(require_results)`](docs/design.md#require_results)). It was `L0607`, "a constant declaration". On
+  a name for another type it is `L0607` in a generic block too, where it had no effect.
+- The attributes in `proc(@(escape=none) self, x: ^int)` are those of `x`, whose type they stand before
+  ([Receiver forms](docs/design.md#receiver-forms)). `@(escape)` was asked of `self` too, as `L0648`.
 - A default in an operator declaration may select from a `self` written without its type, as in
   `step: int = self.n` ([Default values](docs/design.md#default-values)). It was `L0363`.
 - `t[name()] += 3` compiles where `operator([]=)` takes the index as a `move` parameter, as
   `t[name()] = 3` does ([Indexing and slicing](docs/design.md#indexing-and-slicing)). It was `L0392`.
-- Applying a type that is not generic, as in `x: Foo();`, says so. It named an unknown type.
 - Whether an interface holds no longer depends on how many others it is composed of, or on which was
   checked first ([Interface bodies](docs/design.md#interface-bodies)). One composing more than 32 levels
   was false. The limit is 64, past which it is `L0436`.
+- Applying a type that is not generic, as in `x: Foo();`, says so. It named an unknown type.
 - `delegate` takes a comparison its underlying type has by default, as a distinct type, an enum, or a
   record does ([Delegating operators](docs/design.md#delegating-operators)). It was `L0420`.
 - A constant zero divisor or a constant negative shift count of a delegated `/`, `%`, `<<`, or `>>` is

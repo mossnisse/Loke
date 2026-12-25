@@ -210,6 +210,7 @@ reject_uninstantiated_generic :: proc(k: ^Checker, d: ^Decl) {
 	if literal != nil && literal.signature != nil {
 		stand_ins := signature_stand_ins(k, literal.signature.params)
 		check_independent_poly_defaults(k, literal.signature.params, stand_ins)
+		rejected |= reject_independent_attributes(k, literal.signature.params, stand_ins)
 		for parameter in literal.signature.params {
 			for entry in parameter.names {
 				if entry.is_poly {
@@ -286,10 +287,14 @@ reject_unknown_signature_names :: proc(k: ^Checker, signature: ^Type_Proc) -> bo
 }
 
 // What a `$` parameter's type may name that only an instance binds, as a type
-// naming an earlier `$T` does. Each stand-in resolves to nothing, and marks the scope.
+// naming an earlier `$T` does, and in a block's member what the block's `subject`
+// binds. Each stand-in resolves to nothing, and marks the scope.
 @(private = "file")
-signature_stand_ins :: proc(k: ^Checker, params: []Parameter) -> ^Scope {
+signature_stand_ins :: proc(k: ^Checker, params: []Parameter, subject: Expr = nil) -> ^Scope {
 	stand_ins := new_scope(k.c, k.scope, .Local)
+	for name in pattern_names(subject) {
+		declare_stand_in(k, stand_ins, name.text, name.span)
+	}
 	for parameter in params {
 		for entry in parameter.names {
 			declare_stand_in(k, stand_ins, entry.name.text, entry.name.span)
@@ -355,6 +360,39 @@ check_independent_poly_defaults :: proc(k: ^Checker, params: []Parameter, stand_
 		if !stand_ins.reached {
 			check_poly_default(k, parameter.default, wanted)
 		}
+	}
+}
+
+// What a parameter's attributes ask is the same in every instance where its type
+// names no `$` parameter, so it is asked here; of another, only what holds for any
+// type is.
+@(private = "file")
+reject_independent_attributes :: proc(k: ^Checker, params: []Parameter, stand_ins: ^Scope) -> bool {
+	reported := k.c.error_count
+	for parameter, position in params {
+		if len(parameter.attributes) == 0 || parameter_is_poly(parameter) {
+			continue
+		}
+		type := INVALID_TYPE
+		if parameter.type != nil && !type_syntax_has_poly(parameter.type) {
+			if independent, reached := check_against_stand_ins(k, stand_ins, parameter.type, as_type = true); !reached {
+				type = independent
+			}
+		}
+		for _, name_index in parameter.names {
+			check_signature_parameter(
+				k, params, position, name_index, type,
+				generic = type == INVALID_TYPE || in_generic_signature(k), in_foreign = false, receiver = k.impl_type,
+			)
+		}
+	}
+	return k.c.error_count > reported
+}
+
+// The same for a member of a generic `impl` block on `subject`.
+reject_member_attributes :: proc(k: ^Checker, member: ^Decl, subject: Expr) {
+	if literal := decl_proc_literal(member); literal != nil && literal.signature != nil {
+		reject_independent_attributes(k, literal.signature.params, signature_stand_ins(k, literal.signature.params, subject))
 	}
 }
 
