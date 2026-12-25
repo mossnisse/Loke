@@ -300,19 +300,6 @@ main :: proc() {
 }
 ```
 
-### A borrow of a `foreach` element taken by reference is held to be of a local
-
-`x` below is the element in `p`, but a borrow of its field stored in the element is refused,
-L0513 and L0647, as if `x` were a local that ends with the loop body. The same store written
-`p[i].view = p[i].items[:];` in a counted loop is accepted:
-
-```loke
-Item :: struct { items: [4]int, view: []int }
-link :: proc(@(escape=stored) p: inout [dynamic]Item) {
-	foreach (&mut x in p) { x.view = x.items[:]; }
-}
-```
-
 ### Go to definition misses import aliases and a generic record's parameters
 
 The language server of compiler-guide.md jumps to where a name is declared. On the alias `m` in

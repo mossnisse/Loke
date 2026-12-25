@@ -54,8 +54,7 @@ root_names_source :: proc(graph: ^Flow_Graph, root: Prov_Root) -> bool {
 	if root.kind != .Local || root.symbol == INVALID_SYMBOL {
 		return false
 	}
-	loans, viewed := graph.view_loans[root.symbol]
-	return viewed && len(loans) > 0 && !graph.step_views[root.symbol]
+	return len(graph.view_loans[root.symbol]) > 0 && !graph.step_views[root.symbol]
 }
 
 // How a diagnostic names a root: quoted source text, or the root's own
@@ -79,6 +78,15 @@ root_phrase :: proc(root: Prov_Root) -> string {
 		}
 	}
 	return fmt.tprintf("the %s it borrows", root_kind_text(root.kind))
+}
+
+// Whether a root is the element an `&mut` traversal lends for a step.
+root_is_step :: proc(graph: ^Flow_Graph, root: Prov_Root) -> bool {
+	return root.kind == .Local && root.symbol != INVALID_SYMBOL && graph.step_views[root.symbol]
+}
+
+root_noun :: proc(graph: ^Flow_Graph, root: Prov_Root) -> string {
+	return root_is_step(graph, root) ? "loop element" : root_kind_text(root.kind)
 }
 
 root_kind_text :: proc(kind: Root_Kind) -> string {

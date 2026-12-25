@@ -233,11 +233,12 @@ check_escape :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		}
 		state.diagnostic_precision |= state.precision[slot]
 		// As in `report_borrow_conflict`.
-		escaping := "this %s cannot be returned: %s ends when this procedure returns"
+		escaping := "this %s cannot be returned: %s ends %s"
 		if state.diagnostic_precision != {} {
-			escaping = "this %s may depend on %s, which ends when this procedure returns"
+			escaping = "this %s may depend on %s, which ends %s"
 		}
-		errorf(c, event.span, "L0526", escaping, loan.what, root_phrase(root))
+		ends := root_is_step(graph, root) ? "with its step of the loop" : "when this procedure returns"
+		errorf(c, event.span, "L0526", escaping, loan.what, root_phrase(root), ends)
 		add_root_notes(state, root, loan)
 		add_plain_call_note(state, loan)
 		return
@@ -963,13 +964,15 @@ report_root_outlived :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov_L
 	if root.symbol == INVALID_SYMBOL {
 		errorf(k.c, span, "L0513", "this %s %s after %s has ended", loan.what, used, label)
 	} else {
-		errorf(k.c, span, "L0513", "this %s %s after %s, the %s it borrows, has ended", loan.what, used, label, root_kind_text(root.kind))
+		errorf(k.c, span, "L0513", "this %s %s after %s, the %s it borrows, has ended", loan.what, used, label, root_noun(state.graph, root))
 	}
 	if root.span.file != NO_FILE {
 		if root.kind == .Temporary && root.extended {
 			add_notef(k.c, root.span, "%s is kept until the end of the block that created it", label)
 		} else if root.kind == .Temporary {
 			add_notef(k.c, root.span, "%s ends with the statement that created it", label)
+		} else if root_is_step(state.graph, root) {
+			add_step_note(state, root)
 		} else {
 			add_notef(k.c, root.span, "%s is declared here and ends with its scope", label)
 		}
@@ -999,10 +1002,22 @@ later_is_task_hold :: proc(state: ^Prov_Solve, later: Span) -> bool {
 
 @(private = "file")
 add_root_notes :: proc(state: ^Prov_Solve, root: Prov_Root, loan: Prov_Loan) {
-	if root.symbol != INVALID_SYMBOL && root.span.file != NO_FILE {
+	if root_is_step(state.graph, root) {
+		add_step_note(state, root)
+	} else if root.symbol != INVALID_SYMBOL && root.span.file != NO_FILE {
 		add_notef(state.k.c, root.span, "%s is declared here", root_label(root))
 	}
 	add_notef(state.k.c, loan.span, "the %s is created here", loan.what)
+}
+
+// design.md "By-reference iteration": what an `&mut` element lends ends with its step.
+@(private = "file")
+add_step_note :: proc(state: ^Prov_Solve, root: Prov_Root) {
+	add_notef(
+		state.k.c, root.span,
+		"%s names an element for one step of this loop, and what is borrowed from it ends with the step; borrow the element by its index to keep the borrow",
+		root_label(root),
+	)
 }
 
 // design.md "Procedure result contracts": a loan created in the arguments of a
@@ -1035,7 +1050,7 @@ add_borrow_notes :: proc(state: ^Prov_Solve, root: Prov_Root, loan: Prov_Loan, l
 			root.span,
 			"%s is the %s this %s borrows",
 			root_label(root),
-			root_kind_text(root.kind),
+			root_noun(state.graph, root),
 			loan.what,
 		)
 	}

@@ -1,0 +1,9 @@
+L0513
+@9:24
+this slice is used after `item`, the loop element it borrows, has ended
+L0647
+@9:33
+this slice borrows `item`, which does not outlive `items`: storage the caller owns
+L0526
+@12:40
+this pointer cannot be returned: `item` ends with its step of the loop
