@@ -293,17 +293,6 @@ S :: struct { x: int }
 impl S { @(require_results) D :: distinct int; }
 ```
 
-### An export whose name starts with the byte 1 escapes the duplicate check
-
-LLVM drops a leading `\x01` from a symbol's name, so these two export one symbol. design.md
-"`@(export)`" makes that a compile-time error naming both declarations, and what is reported
-is clang's failure to assemble the output:
-
-```loke
-@(export, link_name="dup") a :: proc "c" () -> i32 { return 1; }
-@(export, link_name="\x01dup") b :: proc "c" () -> i32 { return 2; }
-```
-
 ### A helper cannot swap two borrow variables
 
 design.md "Retaining a borrow" lets a `stored` argument's borrows reach any compatible

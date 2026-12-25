@@ -6,13 +6,14 @@ package lokec
 import "core:fmt"
 import "core:strings"
 
-// Preserve an external symbol byte-for-byte; LLVM quotes names with punctuation.
+// Preserve an external symbol byte-for-byte; LLVM quotes names with punctuation,
+// and drops one leading byte 1, so a name that starts with one is given another.
 // One that starts `loke.` is quoted too, to read apart from a generated name
 // (`llvm_linkage`).
 @(private)
 llvm_external_name :: proc(name: string) -> string {
 	plain := llvm_plain_name(name) && !(name[0] >= '0' && name[0] <= '9') && !strings.has_prefix(name, "loke.")
-	return plain ? fmt.aprintf("@%s", name) : fmt.aprintf("@\"%s\"", llvm_escape(name))
+	return plain ? fmt.aprintf("@%s", name) : fmt.aprintf("@\"%s%s\"", name[0] == 1 ? "\\01" : "", llvm_escape(name))
 }
 
 // Emit each foreign symbol once, under the name the naming pass gave it, unless

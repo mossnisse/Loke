@@ -1483,6 +1483,9 @@ checklist.
   constant used in many places compiles in time that does not grow with each use.
 - A record holding an array of many elements of no size, as `[4000000000][0]u8`, crosses a C
   boundary for Linux. Classifying it did not end.
+- A [`@(link_name)`](docs/design.md#link_namestring) that starts with the byte 1 keeps it in the
+  symbol. LLVM dropped it, so `"\x01dup"` was exported as `dup`, past the checks for duplicate and
+  reserved names.
 
 ## [0.11.0] - 2026-12-06
 
