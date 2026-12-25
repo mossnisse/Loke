@@ -233,18 +233,6 @@ wrapper around it, which Loke callers call, has neither:
 @(cold) failed :: proc "c" (code: i32) -> i32 { return code * code; }
 ```
 
-### A container's header in a packed field is loaded as if it were aligned
-
-design.md "`@(packed)`" removes the padding before a field. Indexing or slicing a dynamic
-array there, and slicing a `string`, loads its data pointer and length without `align 1`
-in the emitted IR, which claims an alignment they do not have. No wrong output has been
-seen on x86-64:
-
-```loke
-@(packed) P :: struct { tag: u8, xs: [dynamic]int }
-at :: proc(p: ^P, i: int) -> int { return p.xs[i]; }
-```
-
 ### A borrow conflict in a default is reported at the declaration
 
 With an argument that a default conflicts with, the call is what to change. The error is at

@@ -661,11 +661,13 @@ check_index_below :: proc(e: ^Emitter, index: Index_Operands, length: string) ->
 	return checked
 }
 
-// The current allocation and length of the dynamic array at `header`.
+// The current allocation and length of the `type`, a dynamic array, at `header`,
+// which a packed field may leave under-aligned.
 @(private = "file")
-load_dynamic_parts :: proc(e: ^Emitter, header: string) -> (data, length: string) {
-	data = load(e, "ptr", gep_field(e, CONTAINER_TYPE, header, CONTAINER_STORAGE))
-	length = load(e, "i64", gep_field(e, CONTAINER_TYPE, header, CONTAINER_LEN))
+load_dynamic_parts :: proc(e: ^Emitter, type: Type_Id, header: string) -> (data, length: string) {
+	align := align_suffix(e, header, type)
+	data = load(e, "ptr", gep_field(e, CONTAINER_TYPE, header, CONTAINER_STORAGE), align)
+	length = load(e, "i64", gep_field(e, CONTAINER_TYPE, header, CONTAINER_LEN), align)
 	return
 }
 
@@ -677,7 +679,7 @@ emit_dynamic_element_address :: proc(e: ^Emitter, v: ^Expr_Index) -> string {
 	operand_type := expr_base(v.operand).type
 	header := emit_address(e, v.operand, lending = true)
 	operands := emit_index_operands(e, v)
-	data, length := load_dynamic_parts(e, header)
+	data, length := load_dynamic_parts(e, operand_type, header)
 	index := check_index_below(e, operands, length)
 	return gep_at(e, llvm_type(e, container_element(e.c, operand_type)), data, index)
 }
@@ -761,7 +763,7 @@ emit_builtin_slice :: proc(e: ^Emitter, v: ^Expr_Slice, as_type: Type_Id) -> str
 		// the array's storage and length are read.
 		header := emit_address(e, v.operand, lending = true)
 		low, high = emit_slice_bound_values(e, v)
-		data, length = load_dynamic_parts(e, header)
+		data, length = load_dynamic_parts(e, operand_type, header)
 	case:
 		data = emit_lent_address(e, v.operand, operand_type)
 		length = fmt.aprintf("%d", info.count)
@@ -783,8 +785,7 @@ emit_text_subrange :: proc(e: ^Emitter, v: ^Expr_Slice) -> string {
 		// and length are read, as for a dynamic array.
 		header := emit_address(e, v.operand, lending = true)
 		low, high = emit_slice_bound_values(e, v)
-		storage := llvm_type(e, operand.type)
-		data, length = ptr_len_parts(e, storage, load(e, storage, header))
+		data, length = ptr_len_parts(e, STRING_TYPE, load_place(e, operand.type, header))
 	} else {
 		data, length = emit_text_parts(e, v.operand)
 		low, high = emit_slice_bound_values(e, v)
