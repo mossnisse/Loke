@@ -17,9 +17,10 @@ Checker :: struct {
 	// Likewise, a generic union's designated payload (`check_deferred_union_zeros`).
 	deferred_union_zeros: [dynamic]Deferred_Union_Zero,
 	using location: Checker_Location,
-	// How deep interface composition is, and how many applications the outermost
-	// one has entered, so one that composes itself is a failure, not a spin
-	// (`step_into_interface`).
+	// The interface application being checked, how deep composition is, and how many
+	// applications the outermost one has entered, so one that composes itself is a
+	// failure, not a spin (`step_into_interface`).
+	open_interface:  ^Open_Interface,
 	interface_depth: int,
 	interface_steps: int,
 	// Set by `check_finite_size` when its walk reached a record still resolving

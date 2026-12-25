@@ -23,24 +23,6 @@ name :: proc() -> string { return "a" + "b"; }
 main :: proc() { t := T{1}; t[name()] += 3; }
 ```
 
-### A requirement's result type accepts a constant it cannot hold
-
-design.md "Interface bodies" asks for a member whose value converts to the
-result. `Limited(Item)` holds, and a body that uses `T.LIMIT` as a `u8` is
-`L0352`:
-
-```loke
-Limited :: interface($T: type) { T.LIMIT -> u8; }
-Item :: struct {}
-impl Item { LIMIT :: 300; }
-```
-
-### Whether a deep composition of interfaces holds depends on what was checked
-
-With `I0 :: interface($T: type) { (a: T) a + a -> T; }`, `I1` composing
-`I0(T)`, and so on, `I35(int)` is false and its bound "composes itself", unless
-`I30(int)` was checked first.
-
 ### Two forms the grammar refuses are parsed
 
 grammar.md "Declarations" ends an expression constant with `;`, and "Types"

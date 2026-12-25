@@ -652,6 +652,9 @@ checklist.
   ([Diverging procedures](docs/design.md#diverging-procedures)): what follows it in the block is
   checked, and what it was lent stays borrowed until the join. A local could be changed or moved while
   the task read it. It is `L0500`, `L0511`, or `L0512`. Upgrade by ending the uses before the `spawn`.
+- An interface requirement `T.LIMIT -> u8` does not hold where the constant does not fit the type
+  ([Interface bodies](docs/design.md#interface-bodies)). A body that used `T.LIMIT` as a `u8` was
+  `L0352`. Upgrade by requiring a type that holds the constant.
 
 ### Added
 
@@ -887,6 +890,9 @@ checklist.
 ### Fixed
 
 
+- Whether an interface holds no longer depends on how many others it is composed of, or on which was
+  checked first ([Interface bodies](docs/design.md#interface-bodies)). One composing more than 32 levels
+  was false. The limit is 64, past which it is `L0436`.
 - `delegate` takes a comparison its underlying type has by default, as a distinct type, an enum, or a
   record does ([Delegating operators](docs/design.md#delegating-operators)). It was `L0420`.
 - A constant zero divisor or a constant negative shift count of a delegated `/`, `%`, `<<`, or `>>` is

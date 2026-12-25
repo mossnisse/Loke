@@ -1,0 +1,83 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Interface bodies": an application holds when its requirements do,
+// however long the composition, and whichever of its parts was asked for first.
+Deep0 :: interface($T: type) { (a: T) a + a -> T; }
+Deep1 :: interface($T: type) { Deep0(T); }
+Deep2 :: interface($T: type) { Deep1(T); }
+Deep3 :: interface($T: type) { Deep2(T); }
+Deep4 :: interface($T: type) { Deep3(T); }
+Deep5 :: interface($T: type) { Deep4(T); }
+Deep6 :: interface($T: type) { Deep5(T); }
+Deep7 :: interface($T: type) { Deep6(T); }
+Deep8 :: interface($T: type) { Deep7(T); }
+Deep9 :: interface($T: type) { Deep8(T); }
+Deep10 :: interface($T: type) { Deep9(T); }
+Deep11 :: interface($T: type) { Deep10(T); }
+Deep12 :: interface($T: type) { Deep11(T); }
+Deep13 :: interface($T: type) { Deep12(T); }
+Deep14 :: interface($T: type) { Deep13(T); }
+Deep15 :: interface($T: type) { Deep14(T); }
+Deep16 :: interface($T: type) { Deep15(T); }
+Deep17 :: interface($T: type) { Deep16(T); }
+Deep18 :: interface($T: type) { Deep17(T); }
+Deep19 :: interface($T: type) { Deep18(T); }
+Deep20 :: interface($T: type) { Deep19(T); }
+Deep21 :: interface($T: type) { Deep20(T); }
+Deep22 :: interface($T: type) { Deep21(T); }
+Deep23 :: interface($T: type) { Deep22(T); }
+Deep24 :: interface($T: type) { Deep23(T); }
+Deep25 :: interface($T: type) { Deep24(T); }
+Deep26 :: interface($T: type) { Deep25(T); }
+Deep27 :: interface($T: type) { Deep26(T); }
+Deep28 :: interface($T: type) { Deep27(T); }
+Deep29 :: interface($T: type) { Deep28(T); }
+Deep30 :: interface($T: type) { Deep29(T); }
+Deep31 :: interface($T: type) { Deep30(T); }
+Deep32 :: interface($T: type) { Deep31(T); }
+Deep33 :: interface($T: type) { Deep32(T); }
+Deep34 :: interface($T: type) { Deep33(T); }
+Deep35 :: interface($T: type) { Deep34(T); }
+Deep36 :: interface($T: type) { Deep35(T); }
+Deep37 :: interface($T: type) { Deep36(T); }
+Deep38 :: interface($T: type) { Deep37(T); }
+Deep39 :: interface($T: type) { Deep38(T); }
+Deep40 :: interface($T: type) { Deep39(T); }
+
+static_assert(Deep40(int));
+static_assert(!Deep40(bool));
+
+// One application reached twice contributes its slots once, at every level.
+Twice0 :: interface($T: type) { slot f: proc(self) -> int; slot g: proc(self) -> int; }
+Twice1 :: interface($T: type) { Twice0(T); Twice0(T); }
+Twice2 :: interface($T: type) { Twice1(T); Twice1(T); }
+Twice3 :: interface($T: type) { Twice2(T); Twice2(T); }
+Twice4 :: interface($T: type) { Twice3(T); Twice3(T); }
+Twice5 :: interface($T: type) { Twice4(T); Twice4(T); }
+Twice6 :: interface($T: type) { Twice5(T); Twice5(T); }
+Twice7 :: interface($T: type) { Twice6(T); Twice6(T); }
+Twice8 :: interface($T: type) { Twice7(T); Twice7(T); }
+Twice9 :: interface($T: type) { Twice8(T); Twice8(T); }
+Twice10 :: interface($T: type) { Twice9(T); Twice9(T); }
+Twice11 :: interface($T: type) { Twice10(T); Twice10(T); }
+Twice12 :: interface($T: type) { Twice11(T); Twice11(T); }
+Twice13 :: interface($T: type) { Twice12(T); Twice12(T); }
+Twice14 :: interface($T: type) { Twice13(T); Twice13(T); }
+Twice15 :: interface($T: type) { Twice14(T); Twice14(T); }
+Twice16 :: interface($T: type) { Twice15(T); Twice15(T); }
+
+Item :: struct { n: int }
+impl Item {
+	f :: proc(self) -> int { return self.n; }
+	g :: proc(self) -> int { return self.n * 2; }
+}
+static_assert(Twice16(Item));
+call :: proc(x: $T) -> int where Twice16(T) { return x.f() + x.g(); }
+
+main :: proc() {
+	item := Item{4};
+	view := (dyn Twice16)(&item);
+	fmt.println(call(item), view.f(), view.g());
+}

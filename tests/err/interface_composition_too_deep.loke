@@ -1,0 +1,79 @@
+package main;
+
+// design.md "Interface bodies": past the compiler's limit an application has no
+// answer, so the program is rejected rather than the application taken to be false.
+I0 :: interface($T: type) { (a: T) a + a -> T; }
+I1 :: interface($T: type) { I0(T); }
+I2 :: interface($T: type) { I1(T); }
+I3 :: interface($T: type) { I2(T); }
+I4 :: interface($T: type) { I3(T); }
+I5 :: interface($T: type) { I4(T); }
+I6 :: interface($T: type) { I5(T); }
+I7 :: interface($T: type) { I6(T); }
+I8 :: interface($T: type) { I7(T); }
+I9 :: interface($T: type) { I8(T); }
+I10 :: interface($T: type) { I9(T); }
+I11 :: interface($T: type) { I10(T); }
+I12 :: interface($T: type) { I11(T); }
+I13 :: interface($T: type) { I12(T); }
+I14 :: interface($T: type) { I13(T); }
+I15 :: interface($T: type) { I14(T); }
+I16 :: interface($T: type) { I15(T); }
+I17 :: interface($T: type) { I16(T); }
+I18 :: interface($T: type) { I17(T); }
+I19 :: interface($T: type) { I18(T); }
+I20 :: interface($T: type) { I19(T); }
+I21 :: interface($T: type) { I20(T); }
+I22 :: interface($T: type) { I21(T); }
+I23 :: interface($T: type) { I22(T); }
+I24 :: interface($T: type) { I23(T); }
+I25 :: interface($T: type) { I24(T); }
+I26 :: interface($T: type) { I25(T); }
+I27 :: interface($T: type) { I26(T); }
+I28 :: interface($T: type) { I27(T); }
+I29 :: interface($T: type) { I28(T); }
+I30 :: interface($T: type) { I29(T); }
+I31 :: interface($T: type) { I30(T); }
+I32 :: interface($T: type) { I31(T); }
+I33 :: interface($T: type) { I32(T); }
+I34 :: interface($T: type) { I33(T); }
+I35 :: interface($T: type) { I34(T); }
+I36 :: interface($T: type) { I35(T); }
+I37 :: interface($T: type) { I36(T); }
+I38 :: interface($T: type) { I37(T); }
+I39 :: interface($T: type) { I38(T); }
+I40 :: interface($T: type) { I39(T); }
+I41 :: interface($T: type) { I40(T); }
+I42 :: interface($T: type) { I41(T); }
+I43 :: interface($T: type) { I42(T); }
+I44 :: interface($T: type) { I43(T); }
+I45 :: interface($T: type) { I44(T); }
+I46 :: interface($T: type) { I45(T); }
+I47 :: interface($T: type) { I46(T); }
+I48 :: interface($T: type) { I47(T); }
+I49 :: interface($T: type) { I48(T); }
+I50 :: interface($T: type) { I49(T); }
+I51 :: interface($T: type) { I50(T); }
+I52 :: interface($T: type) { I51(T); }
+I53 :: interface($T: type) { I52(T); }
+I54 :: interface($T: type) { I53(T); }
+I55 :: interface($T: type) { I54(T); }
+I56 :: interface($T: type) { I55(T); }
+I57 :: interface($T: type) { I56(T); }
+I58 :: interface($T: type) { I57(T); }
+I59 :: interface($T: type) { I58(T); }
+I60 :: interface($T: type) { I59(T); }
+I61 :: interface($T: type) { I60(T); }
+I62 :: interface($T: type) { I61(T); }
+I63 :: interface($T: type) { I62(T); }
+I64 :: interface($T: type) { I63(T); }
+I65 :: interface($T: type) { I64(T); }
+I66 :: interface($T: type) { I65(T); }
+I67 :: interface($T: type) { I66(T); }
+I68 :: interface($T: type) { I67(T); }
+I69 :: interface($T: type) { I68(T); }
+I70 :: interface($T: type) { I69(T); }
+
+f :: proc(x: $T) -> int where !I70(T) { return 1; }
+
+main :: proc() { _ = f(1); }

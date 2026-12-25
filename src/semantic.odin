@@ -923,6 +923,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.pending_defaults = make([dynamic]Expr, c.semantic_allocator)
 	c.interfaces = make(map[Symbol_Id]^Interface_Info, c.semantic_allocator)
 	c.satisfied_interfaces = make(map[Satisfaction_Key]struct{}, c.semantic_allocator)
+	c.interfaces_found = make(map[Satisfaction_Key]struct{}, c.semantic_allocator)
 	c.interface_subjects = make(map[Interface_Subject]struct{}, c.semantic_allocator)
 	c.map_key_policies = make(map[Type_Id]Key_Policy, c.semantic_allocator)
 	c.sortable_elements = make(map[Type_Id]bool, c.semantic_allocator)
