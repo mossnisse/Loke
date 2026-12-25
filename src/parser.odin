@@ -368,7 +368,39 @@ expect :: proc(p: ^Parser, kind: Token_Kind, code: string, what: string) -> (Tok
 	}
 	t := current(p)
 	parse_error(p, span_of(p, t), code, fmt_found(p, t), "expected %s", what)
+	note_other_spelling(p, t)
 	return t, false // NOT consumed: never use this token to end a span
+}
+
+// What Loke writes for the word or operator `t`, on the error just reported there.
+@(private = "file")
+note_other_spelling :: proc(p: ^Parser, t: Token) {
+	if p.suppress {
+		return
+	}
+	hint: string
+	#partial switch t.kind {
+	case .Ident:
+		hint = other_spelling(text_of(p, t))
+	case .Struct, .Union, .Enum, .Interface:
+		hint = "a type is declared `Name :: struct { ... }`, and so with `union`, `enum`, and `interface`"
+	case .Proc:
+		hint = "a procedure is declared `name :: proc(...) { ... }`"
+	case .Star:
+		hint = "a pointer type is written `^T`, and what `p` points to is `p^`"
+	case .Semicolon, .Rparen:
+		// `x++` reads as `x` plus the operand after a unary `+`.
+		if p.index < 2 {
+			break
+		}
+		first, second := p.tokens[p.index - 2], p.tokens[p.index - 1]
+		if first.kind == second.kind && first.hi == second.lo && (first.kind == .Plus || first.kind == .Minus) {
+			hint = first.kind == .Plus ? "one is added by `x += 1`" : "one is subtracted by `x -= 1`"
+		}
+	}
+	if hint != "" {
+		add_notef(p.c, NO_SPAN, "%s", hint)
+	}
 }
 
 @(private = "file")
@@ -700,6 +732,7 @@ parse_top_level_item :: proc(p: ^Parser) -> (Item, bool) {
 
 	if !starts_declaration(p) {
 		parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a declaration")
+		note_other_spelling(p, t)
 		sync_to_item(p)
 		return error_item(p, span_of(p, t)), true
 	}
@@ -861,6 +894,7 @@ parse_member_list :: proc(p: ^Parser, kind: Member_Context) -> []Item {
 		case:
 			t := current(p)
 			parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a declaration")
+			note_other_spelling(p, t)
 			sync_to_statement(p, true)
 			append(&members, error_item(p, span_of(p, t)))
 		}
@@ -1473,6 +1507,20 @@ parse_statement :: proc(p: ^Parser) -> (Stmt, bool) {
 		return error_stmt(p, span_of(p, t)), true
 	}
 
+	if starts_foreign_statement(p) {
+		// As in `x as T`, the word may be what a missing `;` was reported at.
+		reported := len(p.c.diagnostics)
+		if reported == 0 || p.c.diagnostics[reported - 1].span != span_of(p, t) {
+			parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a statement")
+			note_other_spelling(p, t)
+		}
+		sync_to_statement(p, true)
+		for at(p, .Else) {
+			sync_to_statement(p, true)
+		}
+		return error_stmt(p, span_to_here(p, t)), true
+	}
+
 	simple := parse_simple_statement(p)
 	if stmt_has_error(simple) || at(p, .Error) {
 		sync_to_statement(p)
@@ -1977,6 +2025,31 @@ starts_parallel :: proc(p: ^Parser) -> bool {
 	return false
 }
 
+// Whether what stands here is another language's statement, such as `while (x) { }`
+// or `var x = 1;`: a word `other_spelling` knows, before a name or a body. A
+// literal of a type so named goes on after its `}`.
+@(private = "file")
+starts_foreign_statement :: proc(p: ^Parser) -> bool {
+	if !at(p, .Ident) || other_spelling(text_of(p, current(p))) == "" {
+		return false
+	}
+	next := 1
+	#partial switch peek_token(p, next).kind {
+	case .Ident:
+		return true
+	case .Lparen:
+		next = matching_offset(p, next) + 1
+	}
+	if next == 0 || peek_token(p, next).kind != .Lbrace {
+		return false
+	}
+	#partial switch peek_token(p, matching_offset(p, next) + 1).kind {
+	case .Period, .Lbracket:
+		return false
+	}
+	return true
+}
+
 // The offset of the token closing the bracket at `offset`, or -1 when the
 // brackets between do not balance.
 @(private = "file")
@@ -2281,6 +2354,18 @@ parse_expr :: proc(p: ^Parser) -> Expr {
 			expr_has_error(cond) ||
 			expr_has_error(otherwise)
 		return e
+	case .Question:
+		// Parsed whole, so the rest of it is not reported too.
+		parse_error(
+			p, span_of(p, current(p)), "L0221", fmt_found(p, current(p)),
+			"a conditional expression is written `value if condition else other`",
+		)
+		advance(p)
+		parse_expr(p)
+		if allow(p, .Colon) {
+			parse_expr(p)
+		}
+		return error_expr(p, span_of(p, p.last))
 	}
 	return lhs
 }
@@ -2914,6 +2999,7 @@ parse_primary :: proc(p: ^Parser) -> Expr {
 	}
 
 	parse_error(p, span_of(p, t), "L0220", fmt_found(p, t), "expected an expression")
+	note_other_spelling(p, t)
 	if t.kind != .EOF &&
 	   t.kind != .Semicolon &&
 	   t.kind != .Rparen &&
@@ -3088,6 +3174,7 @@ parse_type_or_literal :: proc(p: ^Parser) -> Expr {
 	}
 
 	parse_error(p, span_of(p, t), "L0210", fmt_found(p, t), "expected a type")
+	note_other_spelling(p, t)
 	return error_expr(p, span_of(p, t))
 }
 

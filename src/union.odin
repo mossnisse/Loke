@@ -633,6 +633,7 @@ check_union_as :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, subject:
 	}
 	if !check_union_variant_selector(k, variant, subject, false) {
 		errorf(k.c, variant.span, "L0425", "`%s` has no variant `%s`", type_name(k.c, subject), variant.name.text)
+		note_near_field(k, subject, variant.name.text)
 		return
 	}
 	index := variant.variant_index

@@ -1,0 +1,67 @@
+L0206
+@5:1
+expected a declaration
+a type is declared `Name :: struct { ... }`, and so with `union`, `enum`, and `interface`
+L0206
+@7:1
+expected a declaration
+a procedure is declared `name :: proc(...) -> Result { ... }`
+L0206
+@10:2
+expected a declaration
+a procedure is declared `name :: proc(...) -> Result { ... }`
+L0206
+@15:2
+expected a statement
+a variable is declared `name := value;` or `name: Type = value;`
+L0206
+@16:2
+expected a statement
+a variable is declared `name := value;` or `name: Type = value;`
+L0206
+@17:2
+expected a statement
+a constant is declared `NAME :: value;`
+L0206
+@18:2
+expected a statement
+a loop with a condition is written `for (condition) { ... }`
+L0206
+@19:2
+expected a statement
+a loop with a condition is written `for (condition) { ... }`
+L0206
+@20:2
+expected a statement
+an endless loop is written `for (;;) { ... }`
+L0206
+@21:2
+expected a statement
+a loop that tests its condition last is a `for (;;) { ... }` that ends with `if (!condition) { break; }`
+L0206
+@22:2
+expected a statement
+a choice between values is written `switch (value) { case ...: ... }`
+L0206
+@23:18
+expected a statement
+a second condition is written `else if (condition) { ... }`
+L0220
+@24:5
+expected an expression
+one is added by `x += 1`
+L0221
+@25:17
+a conditional expression is written `value if condition else other`
+L0220
+@26:7
+expected an expression
+a pointer type is written `^T`, and what `p` points to is `p^`
+L0209
+@27:9
+expected `;` after the declaration
+a conversion is written `Type(value)`
+L0210
+@30:20
+expected a type
+a pointer type is written `^T`, and what `p` points to is `p^`

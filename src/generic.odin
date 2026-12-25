@@ -274,6 +274,7 @@ reject_unknown_signature_names :: proc(k: ^Checker, signature: ^Type_Proc) -> bo
 			return false
 		}
 		errorf(search.k.c, ident.span, "L0306", "unknown type `%s`", ident.name)
+		note_unknown_name(search.k, ident.name, ident.span, types_only = true)
 		search.found = true
 		return false
 	}
@@ -3150,8 +3151,15 @@ keep_unknown_name :: proc(c: ^Compiler, clause: Expr, mark: int) {
 	for d in diagnostics_since(c, mark) {
 		if is_unknown_name_in(d, clause) {
 			span, message := d.span, strings.clone(d.message, context.temp_allocator)
+			notes := slice.clone(d.notes[:], context.temp_allocator)
+			for &note in notes {
+				note.message = strings.clone(note.message, context.temp_allocator)
+			}
 			settling := begin_settling_file_scope(c)
 			errorf(c, span, "L0315", "%s", message)
+			for note in notes {
+				add_notef(c, note.span, "%s", note.message)
+			}
 			end_settling(c, settling)
 			return
 		}

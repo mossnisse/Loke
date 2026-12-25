@@ -510,6 +510,7 @@ case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 			k.c, expr_span(value), "L0426",
 			"`%s` has no variant `%s`", type_name(k.c, subject), sel.name.text,
 		)
+		note_near_field(k, subject, sel.name.text)
 		return -1
 	}
 	sel.type = subject

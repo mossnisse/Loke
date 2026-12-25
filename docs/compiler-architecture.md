@@ -1442,6 +1442,7 @@ be file-private. Paths below are relative to `src/`.
 | `formatter.odin` | Token-preserving `-fmt` and `-fmt-check` for parseable source. |
 | `migrate.odin` | `-migrate` and `-migrate-check`: rewrites earlier spellings, proving each result parses to the same tree. |
 | `doc.odin` | `-doc` Markdown and `-api` interface files for the checked root and imported project packages, from one model of each package's API. |
+| `hints.odin` | The notes of an unknown name: the declared name spelled nearly alike, the bundled package not imported, or what Loke writes for another language's word. |
 | `inferred.odin` | The `// inferred:` phrases of an interface file and a hover, read off a procedure's result contract and write effect. |
 | `interface_summaries.odin` | The result contracts and write effects an interface file shows, settled again without what a `when` selected for this target. |
 | `doc_comments.odin` | The doc-comment reader and the `L0260` check. |

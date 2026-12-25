@@ -401,7 +401,7 @@ check_ident :: proc(k: ^Checker, v: ^Expr_Ident, callee: bool) {
 				errorf(k.c, v.span, "L0314", "`_` cannot be read")
 			} else if !names_failed_import(k.c, v.name, v.span) {
 				errorf(k.c, v.span, "L0315", "unknown name `%s`", v.name)
-				note_unnamed_import(k.c, v.name, v.span)
+				note_unknown_name(k, v.name, v.span)
 			}
 		}
 		return
@@ -636,6 +636,7 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 		wanted := underlying_info(k.c, expected)
 		if type_is_union(k.c, expected) {
 			errorf(k.c, v.span, "L0425", "`%s` has no variant `%s`", type_name(k.c, expected), v.name.text)
+			note_near_field(k, expected, v.name.text)
 		} else if wanted != nil && wanted.kind == .Proc && type_is_union(k.c, wanted.result) &&
 		          union_variant_index(k.c, wanted.result, v.name.id) >= 0 {
 			// A constructor value names its union: the destination never picks one.
@@ -651,6 +652,7 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 	member := field_named(k.c, enum_type, v.name.id)
 	if member == INVALID_SYMBOL {
 		errorf(k.c, v.span, "L0363", "`%s` has no member `%s`", type_name(k.c, expected), v.name.text)
+		note_near_field(k, expected, v.name.text)
 		return
 	}
 	select_enum_member(k, v, member, expected)
@@ -697,6 +699,7 @@ check_type_selector :: proc(k: ^Checker, v: ^Expr_Selector, subject: Type_Id, ca
 	}
 	errorf(k.c, v.span, "L0408", "`%s` has no member `%s`", type_name(k.c, subject), v.name.text)
 	note_excluded_member(k, subject, v.name.text)
+	note_near_member(k, subject, v.name.text)
 	note_missing_callable_result(k, subject, v.name.text)
 }
 
@@ -776,6 +779,7 @@ check_value_selector :: proc(k: ^Checker, v: ^Expr_Selector, checked: Type_Id, c
 	}
 	errorf(k.c, v.span, "L0363", "`%s` has no field or member `%s`", type_name(k.c, operand), v.name.text)
 	note_excluded_member(k, operand, v.name.text)
+	note_near_member(k, operand, v.name.text)
 }
 
 // design.md "Calling a value": the `call` method `x(args)` calls, found as
@@ -1104,6 +1108,7 @@ check_package_selector :: proc(k: ^Checker, v: ^Expr_Selector, ident: ^Expr_Iden
 	symbol_id, found := target.scope.names[v.name.id]
 	if !found {
 		errorf(k.c, v.span, "L0335", "package `%s` has no declaration `%s`", ident.name, v.name.text)
+		note_near_export(k, target, v.name.text)
 		return
 	}
 	symbol := symbol_of(k.c, symbol_id)

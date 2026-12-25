@@ -1,0 +1,49 @@
+package name_hints;
+
+import "core:fmt";
+
+// A report of an unknown name says what the writer probably meant: the declared
+// name spelled nearly alike, the word Loke uses for another language's, or the
+// bundled package that is not imported.
+Point :: struct { width: int, height: int }
+impl Point { area :: proc(self) -> int { return self.width * self.height; } }
+Color :: enum { Red, Green }
+Shape :: union { circle: int, none }
+
+compute :: proc(first: int, second := 2) -> int { return first + second; }
+
+near :: proc() {
+	count := 1;
+	a := coutn;
+	fmt.printnl(count);
+	p := Point{widht = 1, height = 2};
+	q := Point{width = 1, height = 2};
+	b := q.heigth + q.aera() + q.Width;
+	c: Color = .Gren;
+	d := Color.red;
+	e: Shape = .circel(1);
+	compute(1, secnd = 3);
+	f: strnig = "a";
+	g: Pint;
+	h: Reslut(int, int);
+	xs: [dynamic]int = {};
+	xs.apend(1);
+	i := offset_of(Point, heigt);
+}
+
+// Names of one or two letters are never near, and a bound's are as any other.
+far :: proc(x: $T) where Iterabel(T) { y := xs; }
+use :: proc() { far(1); }
+
+elsewhere :: proc() {
+	a := null;
+	b := len("text");
+	c: float;
+	d := json.parse("1");
+	e: time.Instant;
+	f: List(int);
+	g: [string]int;
+	not(true);
+}
+
+main :: proc() {}

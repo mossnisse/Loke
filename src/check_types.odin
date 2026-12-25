@@ -509,6 +509,9 @@ resolve_composite_type :: proc(k: ^Checker, syntax: Expr, shell := false, hops :
 			return value.denoted_type
 		}
 		length, counted := constant_count(k, value.length, "an array length", "L0384")
+		if !counted && expr_base(value.length).value_category == .Type {
+			add_notef(k.c, NO_SPAN, "a map is written `map[Key]Value`")
+		}
 		return counted ? denote(&value.base, array_of(k.c, element, length)) : INVALID_TYPE
 
 	case ^Type_Map:
@@ -847,7 +850,7 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 				k.c, value.span, "L0306", "unknown type `%s.%s`: `%s` is not an imported package",
 				operand.name, value.name.text, operand.name,
 			)
-			note_unnamed_import(k.c, operand.name, value.span)
+			note_unknown_name(k, operand.name, operand.span)
 			return
 		}
 		// `S.Item` or `S.Iterator.Item` names an associated type.
@@ -910,6 +913,7 @@ report_unresolved_name :: proc(k: ^Checker, ident: ^Expr_Ident) {
 		return
 	}
 	errorf(k.c, ident.span, "L0306", "unknown type `%s`", ident.name)
+	note_unknown_name(k, ident.name, ident.span, types_only = true)
 }
 
 // `Name(args)` that names no type.
@@ -953,6 +957,9 @@ report_unresolved_call :: proc(k: ^Checker, call: ^Expr_Call) {
 		}
 	}
 	errorf(k.c, expr_span(call.callee), "L0306", "unknown type `%s`", name)
+	if ident, is_ident := call.callee.(^Expr_Ident); is_ident {
+		note_unknown_name(k, ident.name, ident.span, types_only = true)
+	}
 }
 
 // The component of a composed type that did not resolve, or nil.

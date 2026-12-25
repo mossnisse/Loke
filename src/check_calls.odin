@@ -738,21 +738,6 @@ parameter_slot_named :: proc(c: ^Compiler, declared: ^Symbol, name: Identifier_I
 	return -1
 }
 
-// Whether a written name reached a slot the call has not filled yet; reports why
-// not. `bound` holds the arguments placed so far.
-@(private = "file")
-named_slot_is_open :: proc(k: ^Checker, arg: Argument, slot: int, bound: []Expr) -> bool {
-	if slot < 0 {
-		errorf(k.c, arg.span, "L0371", "no parameter named `%s`", arg.name.text)
-		return false
-	}
-	if bound[slot] != nil {
-		errorf(k.c, arg.span, "L0371", "`%s` is given twice", arg.name.text)
-		return false
-	}
-	return true
-}
-
 // The slot of a named argument on a call without candidates, a `dyn` slot call
 // among them, or -1 once reported.
 named_argument_slot :: proc(k: ^Checker, arg: Argument, declared: ^Symbol, bound: []Expr, limit := -1) -> int {
@@ -761,7 +746,16 @@ named_argument_slot :: proc(k: ^Checker, arg: Argument, declared: ^Symbol, bound
 		return -1
 	}
 	slot := parameter_slot_named(k.c, declared, name_identifier(k.c, arg.name), limit)
-	return named_slot_is_open(k, arg, slot, bound) ? slot : -1
+	if slot < 0 {
+		errorf(k.c, arg.span, "L0371", "no parameter named `%s`", arg.name.text)
+		note_near_parameter(k, declared.param_symbols, arg.name.text)
+		return -1
+	}
+	if bound[slot] != nil {
+		errorf(k.c, arg.span, "L0371", "`%s` is given twice", arg.name.text)
+		return -1
+	}
+	return slot
 }
 
 @(private = "file")
