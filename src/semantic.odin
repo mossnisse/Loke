@@ -943,6 +943,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.has_region = make(map[Type_Id]bool, c.semantic_allocator)
 	c.holds_allocator = make(map[Type_Id]bool, c.semantic_allocator)
 	c.owns_allocator = make(map[Type_Id]bool, c.semantic_allocator)
+	c.leads_to_allocator = make(map[Type_Id]bool, c.semantic_allocator)
 	c.lends_synchronized = make(map[Type_Id]bool, c.semantic_allocator)
 	c.lends_owning_synchronized = make(map[Type_Id]bool, c.semantic_allocator)
 	c.view_reaches_provider = make(map[Type_Id]bool, c.semantic_allocator)

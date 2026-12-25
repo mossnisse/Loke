@@ -11,6 +11,13 @@ checklist.
 
 ### Breaking changes
 
+- What a call through a `dyn` view returns is backed by the allocator handles that the view's value
+  holds or leads to, also where a capture literal captured the handle, the view was a procedure's
+  parameter, or the handle is behind a second pointer ([Allocator regions and region
+  provenance](docs/design.md#allocator-regions-and-region-provenance)). With `k` a literal that
+  captured `arena.allocator()`, a procedure could return `run(k)`, an array whose arena had ended. It
+  is `L0592`, or `L0537` at a reset. Upgrade by keeping the arena longer, or by copying the result
+  into the default allocator.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`

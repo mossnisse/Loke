@@ -68,22 +68,6 @@ grammar.md "Declarations" ends an expression constant with `;`, and "Types"
 gives an application at least one argument. `F :: (proc() { })` without a `;` is
 accepted, and `a: Foo();` parses and is then an unknown type `Foo`.
 
-### A call through a `dyn proc` view loses an allocator the callable captured
-
-design.md "Allocator regions and region provenance" backs the result by every
-handle the `dyn` value holds. `return k();` is `L0592`, and this is accepted and
-returns an array whose arena has ended:
-
-```loke
-f :: proc() -> [dynamic]int {
-	arena := mem.Arena.init();
-	a := arena.allocator();
-	k := proc() -> [dynamic]int capture(a) { return make([dynamic]int, 4, a); };
-	v: dyn proc() -> [dynamic]int = k;
-	return v();
-}
-```
-
 ### A record passed by value may leave one of its borrows in what it owns
 
 design.md "Retaining a borrow" has a call that moves a borrow within one argument checked

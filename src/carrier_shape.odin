@@ -160,6 +160,35 @@ prov_type_reaches_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	return reaches
 }
 
+// design.md "Allocator regions and region provenance": whether a value of `type` holds or
+// leads to an allocator handle or a provider at any depth, or to a view, whose hidden
+// subject may hold one.
+prov_type_leads_to_allocator :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	if cached, found := c.leads_to_allocator[type]; found {
+		return cached
+	}
+	leads := false
+	reached := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
+	append(&reached, type)
+	search: for index := 0; index < len(reached); index += 1 {
+		leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
+		walking := make(map[Type_Id]bool, context.temp_allocator)
+		carrier_leaves(c, reached[index], &leaves, &walking)
+		for leaf in leaves {
+			info := underlying_info(c, leaf)
+			if type_is_allocator(c, leaf) || info.provider || info.is_view || info.kind == .Dyn {
+				leads = true
+				break search
+			}
+			if info.kind == .Pointer || info.kind == .Slice {
+				append_unique(&reached, info.element)
+			}
+		}
+	}
+	c.leads_to_allocator[type] = leads
+	return leads
+}
+
 // design.md "Values that contain borrows": whether a callee receiving `type` can write
 // through it at all, a borrow or an owner.
 prov_type_is_written_through :: proc(c: ^Compiler, type: Type_Id) -> bool {

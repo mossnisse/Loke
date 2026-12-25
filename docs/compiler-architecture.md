@@ -885,7 +885,8 @@ Keep these contracts:
   read of each parameter (`Region_Read`), apart for what the argument names
   (`Region_Set.named`) and what its carriers lead to (`Region_Set.below`): a value
   holding owners alone takes only what the owners there are in, not what the handles
-  beside them name. A read of a carrier leaves that open, as does a carrier parameter's
+  beside them name, and what a call through a `dyn` slot may build takes the handles alone
+  (`prov_argument_handles`). A read of a carrier leaves that open, as does a carrier parameter's
   own region, seeded as what it views (`prov_parameter_read`), a record parameter read
   whole (`prov_region_for_symbol`), and a value holding carriers read through a pointer
   parameter (`prov_merge_read_through`); a read through the carrier, or through a local

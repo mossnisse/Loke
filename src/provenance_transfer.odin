@@ -76,14 +76,20 @@ prov_describe_transfer :: proc(graph: ^Flow_Graph, id: Value_Id) -> Prov_Transfe
 	// not describe an aggregate with no region dependencies.
 	if is_const_expr(e) && type_is_allocator(c, value.type) { return nil }
 	// A plain identifier names its storage; no transfer describes it.
-	if _, named := value.form.(Prov_Form_Symbol); named && value.view_from == INVALID_TYPE && value.widened_from == INVALID_TYPE { return nil }
-	if owner := value.view_from; owner != INVALID_TYPE {
-		source := prov_value_beneath(graph, id, .View)
+	if _, named := value.form.(Prov_Form_Symbol); named && value.view_from == INVALID_TYPE && value.erased_from == INVALID_TYPE && value.widened_from == INVALID_TYPE { return nil }
+	// design.md "Borrowed callable views": a procedure is the view's data word itself, so
+	// a view of one borrows nothing. Any other erased value is borrowed.
+	if dyn_proc_signature(c, value.type) != INVALID_TYPE && underlying_kind(c, value.erased_from) == .Proc {
+		return Prov_Transfer_Parts{}
+	}
+	conversion := Prov_Conversion.Erasure if value.erased_from != INVALID_TYPE else .View
+	if owner := value.erased_from if conversion == .Erasure else value.view_from; owner != INVALID_TYPE {
+		source := prov_value_beneath(graph, id, conversion)
 		place := prov_value(graph, source).place
 		storage, direct := place.base.(Storage_Id)
 		path := direct ? place.path : nil
 		if !direct { storage = prov_storage_id(graph, Written_Storage{temporary = expr_base(e), type = owner}) }
-		if type_is_box(c, owner) { path = prov_extend(graph, path, proj_wild()) }
+		if conversion == .View && type_is_box(c, owner) { path = prov_extend(graph, path, proj_wild()) }
 		return Prov_Transfer_Borrow{storage, path, source, !direct}
 	}
 	if from := value.widened_from; union_widens_to(c, from, value.type) {

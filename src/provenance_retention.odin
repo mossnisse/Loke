@@ -736,9 +736,8 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 			moved := param_mode_at(info, index) == .Move
 			if moved || (unfollowed ? prov_holds_allocator : type_is_allocator)(c, info.parameters[index]) {
 				region_merge(&everything, prov_region_of(graph, argument))
-			} else if unfollowed && type_carries_borrow(c, info.parameters[index]).any {
-				reached, _ := prov_reached_regions(graph, argument, handles = true, loaded = true, handles_only = true)
-				region_merge(&everything, reached)
+			} else if unfollowed {
+				region_merge(&everything, prov_argument_handles(graph, argument))
 			}
 		}
 		if unfollowed {
