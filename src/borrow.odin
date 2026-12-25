@@ -792,7 +792,7 @@ live_place_bits :: proc(state: ^Prov_Solve, live: []Slot_Use, read: bool) -> Liv
 
 // Iterates every still-valid loan held by some slots, as (slot, loan index):
 // each slot with a later use (`live_loans`), or each of a list (`slots_loans`).
-@(private = "file")
+@(private)
 Live_Loans :: struct {
 	state: ^Prov_Solve,
 	slots: []int,

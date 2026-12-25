@@ -1,0 +1,51 @@
+// design.md "Globals while tasks run": a mutable borrow of a global that a call holds is in
+// use while the tasks the call starts run, whatever names it there, so the global may not be
+// one that a task may read through a borrow the program keeps, or that its thread's exit reads.
+package main;
+
+table: [2]int;
+total: int;
+view: []int;                               // `main` keeps a borrow of `table` here
+
+Holder :: struct { p: ^mut int, n: int }
+Runner :: interface($Self: type) { slot go: proc(self: ^, p: ^mut int) -> int; }
+Task :: struct { n: int }
+Op :: proc(p: ^mut int) -> int;
+
+work :: proc() -> int { return view[0]; }
+
+by_pointer :: proc(p: ^mut int) -> int { r: int; parallel { spawn r = work(); p^ += 1; } return r; }
+by_place :: proc(p: inout int) -> int { r: int; parallel { spawn r = work(); p += 1; } return r; }
+by_field :: proc(h: Holder) -> int { r: int; parallel { spawn r = work(); h.p^ += 1; } return r; }
+by_holder :: proc(h: ^Holder) -> int { r: int; parallel { spawn r = work(); h^.p^ += 1; } return r; }
+read_only :: proc(p: ^int) -> int { r: int; parallel { spawn r = work(); _ = p^; } return r; }
+through :: proc(p: ^mut int) -> int { return by_pointer(p); }
+passed :: proc(op: Op, p: ^mut int) -> int { return op(p); }
+called :: proc(op: dyn proc() -> int) -> int { return op(); }
+no_task :: proc(p: ^mut int) { p^ += 1; }
+impl Task { go :: proc(self: ^, p: ^mut int) -> int { return by_pointer(p); } }
+
+main :: proc() {
+	view = table[:];
+	_ = by_pointer(&mut table[0]);
+	_ = by_place(inout table[0]);
+	_ = by_field(Holder{&mut table[0], 1});
+	holder := Holder{&mut table[0], 1};
+	_ = by_holder(&holder);
+	_ = through(&mut table[0]);
+	_ = passed(by_pointer, &mut table[0]);
+	_ = (dyn Runner)(&Task{1}).go(&mut table[0]);
+	kept := &mut table[1];
+	_ = by_pointer(kept);
+	_ = called(proc() -> int capture(&mut table) { return by_place(inout table[0]); });
+
+	// The call writes nothing, starts no task, or is given another place.
+	_ = read_only(&table[0]);
+	no_task(&mut table[0]);
+	_ = by_pointer(&mut total);
+	local := 1;
+	_ = by_pointer(&mut local);
+	beside := &mut table[1];
+	_ = by_pointer(&mut local);
+	beside^ = 3;
+}

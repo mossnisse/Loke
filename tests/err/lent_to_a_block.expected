@@ -1,0 +1,27 @@
+L0731
+@30:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps
+L0731
+@31:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps
+L0731
+@32:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps
+L0731
+@34:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps
+L0731
+@35:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps
+L0731
+@36:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps
+L0731
+@37:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps
+L0731
+@39:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps
+L0731
+@40:6
+`table` is borrowed mutably while a task this call starts may be running, and a task may read it through a borrow the program keeps

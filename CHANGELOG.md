@@ -79,8 +79,9 @@ checklist.
 - More races on globals are `L0731`
   ([Globals while tasks run](docs/design.md#globals-while-tasks-run)): a write through a mutable borrow
   taken before the first `spawn`, of a global that a kept view or a thread's exit reads; one through a
-  `[]mut T` that a helper returned, or left in an argument, out of a global; and a read of
-  `mutex.value`. Upgrade by ending the borrow before the block, or by locking.
+  `[]mut T` that a helper returned, or left in an argument, out of a global; one through a mutable
+  borrow of a global, which a kept view or a thread's exit reads, given to a call that runs a block;
+  and a read of `mutex.value`. Upgrade by ending the borrow before the block, or by locking.
 - More joins that could wait forever are `L0733`
   ([Releasing before the join](docs/design.md#releasing-before-the-join)): with a guard and its mutex
   in one parameter or capture, and with a task that locks a global mutex by name. Upgrade by dropping

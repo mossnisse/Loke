@@ -11186,7 +11186,8 @@ given it holds until the join ([Task borrows and the
 join](#task-borrows-and-the-join)). Such a loan is itself a write of the variable while
 it is mutable and in use at a spawn, whether the parent or a task holds it, so the
 variable may not be one a task reserves for a borrow left elsewhere, or for its thread's
-exit.
+exit. The same holds of a loan that a call is given, in an argument or a capture, when
+the call may run a `parallel` block: the block may write through it while its tasks run.
 
 ```loke
 table: [2]int;                             // file scope

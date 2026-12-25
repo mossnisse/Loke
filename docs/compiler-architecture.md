@@ -1093,7 +1093,10 @@ The checks run on the `Prov_Diagnose` graph:
   `Compiler.lent_globals`, the globals a borrow of which some body returns,
   retains, or stores through a carrier, which the thread summaries collect
   from each body's `Escape`, `Retain`, and `Publish` events
-  (`note_lent_global`). The emission contract validates each recorded spawn.
+  (`note_lent_global`). A call that may run a block (`Body_Summary.spawns`,
+  settled with the write effects) emits `Task_Call` with what its arguments
+  hold, which `check_lent_writers` checks as it does what is live at a
+  `Task_Start`. The emission contract validates each recorded spawn.
 - **`thread_local` effects depend on the executor.** A spawned call's effects
   are recorded with `task_effects` set, and none of its `thread_local` writes
   become accesses at the spawn (`prov_effect_call`). A bare block's call is

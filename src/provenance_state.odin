@@ -297,6 +297,8 @@ Prov_Kind :: enum u8 {
 	// is `slot`, and every task started in it.
 	Task_Start,
 	Task_Join,
+	// A call that may start tasks and join them is given what `sources` hold.
+	Task_Call,
 	// The body's own write of the global `symbol`, or with `access` `Read` its
 	// reach through what the global stores, made by a call `name` describes
 	// when it is not empty. Emitted only inside a `parallel` block.
