@@ -1,0 +1,47 @@
+// design.md "Weakening and reborrows": a view copied out of the place a borrow names is no
+// use of that place, so the place may be written while the copy lives, whether the copy was
+// read through a pointer or returned by a call given the place by pointer or `inout`.
+// tests/err/view_copied_out.loke holds the borrows that do keep the place.
+package main;
+
+import "core:fmt";
+
+Cursor :: struct { rest: []int, at: int, rows: [dynamic][]int }
+Holder :: struct { cursor: Cursor }
+
+take :: proc(c: inout Cursor) -> []int { c.at += 1; return c.rest; }
+take_through :: proc(c: ^mut Cursor) -> []int { c^.at += 1; return c^.rest; }
+look :: proc(c: ^Cursor) -> []int { return c^.rest; }
+row :: proc(c: inout Cursor) -> []int { return c.rows[0]; }
+both :: proc(c: inout Cursor, other: []int) -> [2][]int { return {c.rest, other}; }
+impl Cursor { left :: proc(self: inout) -> []int { self.at += 1; return self.rest; } }
+
+by_place :: proc(h: ^mut Holder) -> int { p := take(inout h^.cursor); h^.cursor.at = 0; return p.len(); }
+by_pointer :: proc(h: ^mut Holder) -> int { p := take_through(&mut h^.cursor); h^.cursor.at = 0; return p.len(); }
+read_only :: proc(h: ^mut Holder) -> int { p := look(&h^.cursor); h^.cursor.at = 0; return p.len(); }
+by_method :: proc(h: ^mut Holder) -> int { p := h^.cursor.left(); h^.cursor.at = 0; return p.len(); }
+of_a_field :: proc(h: inout Holder) -> int { p := take(inout h.cursor); h.cursor.at = 0; return p.len(); }
+same :: proc(h: inout Holder) -> inout Holder { return inout h; }
+of_a_result :: proc(h: inout Holder) -> int {
+	p := take(inout same(inout h).cursor);
+	q := same(inout h).cursor.left();
+	h.cursor.at = 0;
+	return p.len() + q.len();
+}
+of_a_row :: proc(h: ^mut Holder) -> int { p := row(inout h^.cursor); h^.cursor.rows.clear(); return p[0]; }
+of_two :: proc(h: ^mut Holder, xs: []int) -> int { p := both(inout h^.cursor, xs); h^.cursor.at = 0; return p[0].len() + p[1].len(); }
+of_a_local :: proc(xs: []int) -> int {
+	cursor := Cursor{xs, 0, {}};
+	p := take(inout cursor);
+	cursor = Cursor{{}, 0, {}};
+	return p.len();
+}
+through_a_borrow :: proc(h: ^mut Holder) -> int { c := &mut h^.cursor; p := c^.rest; h^.cursor.at = 0; return p.len(); }
+
+main :: proc() {
+	xs := [3]int{1, 2, 3};
+	h := Holder{Cursor{xs[:], 0, [dynamic][]int{xs[1:]}}};
+	fmt.println(by_place(&mut h), by_pointer(&mut h), read_only(&mut h), by_method(&mut h), of_a_field(inout h));
+	fmt.println(of_a_result(inout h));
+	fmt.println(of_a_row(&mut h), of_two(&mut h, xs[1:]), of_a_local(xs[:]), through_a_borrow(&mut h));
+}

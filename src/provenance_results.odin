@@ -509,9 +509,18 @@ prov_substitute_result :: proc(
 			out = prov_join(graph, out, prov_point_within(graph, actuals[index], named, pointee, v.span))
 			continue
 		}
+		// A view copied out of the place keeps no borrow of it (design.md "Weakening and
+		// reborrows"), where a mutable one reborrows what is stored there.
+		stored, copied := []int{}, !type_carries_borrow(graph.k.c, type).mutable
+		if copied {
+			stored, copied = prov_inout_stored(graph, v, index)
+		}
+		if !copied {
+			stored = actuals[index]
+		}
 		for named, position in paths {
 			if named {
-				held := prov_select_content(graph, actuals[index], param_type, shape[position].steps)
+				held := prov_select_content(graph, stored, param_type, shape[position].steps)
 				path := shape[position]
 				named := types_pointed_at(graph.k.c, {path.truncated ? path.cut : path.type}, context.temp_allocator)
 				out = prov_join(graph, out, prov_point_within(graph, held, named, pointee, v.span))
@@ -531,6 +540,30 @@ prov_substitute_result :: proc(
 		return prov_one(graph, slot)
 	}
 	return out
+}
+
+// The carriers that the place given to `inout` parameter `index` stores, without the
+// borrow of the place that the call was lent.
+@(private)
+prov_inout_stored :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int) -> (stored: []int, ok: bool) {
+	argument := v.bound[index]
+	if argument == nil || !prov_argument_is_inout(graph, v, index) {
+		return
+	}
+	if _, _, named := prov_place_of(graph, argument); named {
+		return prov_carrier_slots(graph, argument), true
+	}
+	carriers: []int
+	below: []Proj_Step
+	if prov_place_reservable(graph, argument) {
+		carriers, below, ok = prov_read_through_carrier(graph, argument, reads_only = true, reads = false, again = true)
+	} else {
+		carriers, ok = prov_inout_result_place(graph, argument, v.span)
+	}
+	if ok {
+		stored = prov_load_content(graph, carriers, below, prov_type(graph, argument), v.span, reads_only = true, place = argument)
+	}
+	return
 }
 
 // The roots besides its arguments that a result with `dependencies` borrows, each

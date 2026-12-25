@@ -524,7 +524,7 @@ lent_to_a_holder :: proc(state: ^Prov_Solve, place_loan, carrier: int, live: []S
 	if live[snapshot] != .None {
 		out = lent_where_accessed(state, place_loan, carrier, snapshot)
 	}
-	bit := place_bit(state, place_loan)
+	bit := lent_bit(state, place_loan)
 	for slot in carrying.slots {
 		if (itself || slot != carrier) && bit_get(reach_row(state, state.reach, slot), bit) {
 			out = max(out, lent_where_accessed(state, place_loan, carrier, slot))

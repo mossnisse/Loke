@@ -692,6 +692,10 @@ Row_Bits :: struct {
 	at:       int,
 	// The value may point at the whole of what its loans name.
 	whole:    int,
+	// Per place loan: the value may be a borrow of its place, and so keeps the place lent
+	// (`place_loan_use`), where a view read out of the place may have come through the
+	// loan but is a copy of what is stored there.
+	lent:     int,
 	count:    int,
 	// Rows of every `apart` bit; of those and `whole`, as a borrow taken directly has;
 	// and of the `at` bits and `whole`.
@@ -708,7 +712,8 @@ make_row_bits :: proc(graph: ^Flow_Graph, loans: int) -> (bits: Row_Bits) {
 		bits.apart = bits.count
 		bits.at = bits.apart + places
 		bits.whole = bits.at + len(graph.pointings)
-		bits.count = bits.whole + 1
+		bits.lent = bits.whole + 1
+		bits.count = bits.lent + places
 	}
 	return
 }
@@ -733,6 +738,12 @@ make_bit_masks :: proc(state: ^Prov_Solve) {
 @(private)
 place_bit :: proc(state: ^Prov_Solve, place_loan: int) -> int {
 	return state.bits.place + place_loan
+}
+
+// The bit of a value that keeps the place lent (`Row_Bits.lent`).
+@(private)
+lent_bit :: proc(state: ^Prov_Solve, place_loan: int) -> int {
+	return state.bits.lent + place_loan
 }
 
 @(private)
@@ -764,7 +775,7 @@ place_loan_use :: proc(state: ^Prov_Solve, place_loan: int, live: []Slot_Use, us
 	if live[snapshot] != .None {
 		return uses[snapshot], true
 	}
-	bit := place_bit(state, place_loan)
+	bit := lent_bit(state, place_loan)
 	if !bit_get(carrying.row, bit) {
 		return {}, false
 	}
@@ -1375,6 +1386,7 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 		}
 		if at := event.place_loan - 1; at >= 0 {
 			bit_mark(state.merged, place_bit(state, at))
+			bit_mark(state.merged, lent_bit(state, at))
 			bit_clear(state.merged, state.bits.apart + at)
 		}
 		// A switch's payload is only viewed there, so its carriers point where they did.
@@ -1948,14 +1960,19 @@ land_load :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, loss: Prec
 // What is loaded through a carrier holding a place loan's bit is read out
 // through that loan, so it carries the bit on (`place_loan_use`), and an
 // access through it is the loan's own: `&mut left^` for a `&mut left`
-// binding, or what a call given it reaches.
+// binding, or what a call given it reaches. A read-only view read out is a copy of the
+// one stored there, and keeps no place lent (design.md "Weakening and reborrows").
 @(private = "file")
 carry_place_bits :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
+	copies := prov_slot_is_loaded_read_only(state.graph, event.slot)
 	for carrier in event.into {
 		row := reach_row(state, reach, carrier)
 		for index in 0 ..< len(state.graph.place_loans) {
 			if bit := place_bit(state, index); bit_get(row, bit) {
 				bit_mark(state.merged, bit)
+				if !copies && bit_get(row, lent_bit(state, index)) {
+					bit_mark(state.merged, lent_bit(state, index))
+				}
 			}
 		}
 	}
