@@ -454,8 +454,10 @@ sysv_classify_into :: proc(c: ^Compiler, type: Type_Id, offset: u64, eightbytes:
 		}
 		return true
 	case .Array:
+		// Elements that take no storage are all alike, however many there are.
 		step := type_size(c, info.element)
-		for index in 0 ..< u64(info.count) {
+		count := step == 0 ? min(u64(info.count), 1) : u64(info.count)
+		for index in 0 ..< count {
 			sysv_classify_into(c, info.element, offset + index * step, eightbytes) or_return
 		}
 		return true

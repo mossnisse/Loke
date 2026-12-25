@@ -1481,6 +1481,8 @@ checklist.
   takes two fields behind one pointer ([Places and overlap](docs/design.md#places-and-overlap)).
 - `lokec` no longer hangs on some loops that swap pointers and read through them, and a large slice
   constant used in many places compiles in time that does not grow with each use.
+- A record holding an array of many elements of no size, as `[4000000000][0]u8`, crosses a C
+  boundary for Linux. Classifying it did not end.
 
 ## [0.11.0] - 2026-12-06
 

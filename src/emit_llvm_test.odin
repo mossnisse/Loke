@@ -1414,6 +1414,27 @@ main :: proc() { c := Circle{3}; assert(through_view((dyn Drawable)(&c)) == 3); 
 	testing.expectf(t, strings.count(c.natvis, `Condition="witness == &amp;witness$`) == 2, "natvis names a dropped witness table:\n%s", c.natvis)
 }
 
+// The System V classification of an array ends however many elements of no size
+// it has.
+@(test)
+sysv_classifies_many_elements_of_no_size :: proc(t: ^testing.T) {
+	p: Checked
+	check_for_emission(&p, `package main;
+T :: struct { x: i32, y: [4000000000][0]u8 }
+@(export) f :: proc "c" (t: T) -> T { return t; }
+main :: proc() {}
+`)
+	defer destroy_checked(&p)
+	c := &p.c
+	reject_entry_export(c, check_exports(c))
+	if !testing.expect(t, c.error_count == 0) { report(c); return }
+	c.target = target_info(.Linux_Amd64, .X86_64)
+	finalize_semantics(c)
+	module, emitted := emit_llvm_module(c)
+	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+	testing.expect(t, strings.contains(module, "define i32 @f(i32 %arg0) {"), "the record does not cross in an integer register")
+}
+
 // compiler-architecture.md "Union layout": a union's payload is spelled in
 // units of its alignment, in its storage and in a constant, so a copy moves
 // words, and nothing is spelled after the tag.

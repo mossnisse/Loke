@@ -245,17 +245,6 @@ seen on x86-64:
 at :: proc(p: ^P, i: int) -> int { return p.xs[i]; }
 ```
 
-### An array of zero-sized arrays passed to C hangs the compiler for Linux
-
-The System V classification visits every element of an array, also where the elements take
-no storage, so the 16-byte limit does not end it. This does not finish for `linux-amd64`,
-and compiles at once for `windows-amd64`:
-
-```loke
-T :: struct { x: i32, y: [4000000000][0]u8 }
-@(export) f :: proc "c" (t: T) -> T { return t; }
-```
-
 ### A borrow conflict in a default is reported at the declaration
 
 With an argument that a default conflicts with, the call is what to change. The error is at
