@@ -432,7 +432,7 @@ MXCSR_FLAGS :: 0x3f
 @(private)
 emit_foreign_entry_guard :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name, body: string) {
 	ret, params, _ := foreign_signature(e, symbol)
-	emit_entry_guard(e, llvm_name, ret, params, body)
+	emit_entry_guard(e, llvm_name, ret, params, body, cold_attributes(symbol))
 }
 
 // The externally callable half of a function foreign code enters, a Loke
@@ -443,9 +443,10 @@ emit_foreign_entry_guard :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name, body: 
 // with the same arguments, and restores the caller's control bits on return,
 // keeping the flags raised meanwhile. `body` is `noinline`, so none of its
 // arithmetic can be moved into this function and run before the switch; this
-// one does no floating-point arithmetic of its own.
+// one does no floating-point arithmetic of its own. `attributes` follow its
+// signature.
 @(private)
-emit_entry_guard :: proc(e: ^Emitter, llvm_name, ret: string, params: []string, body: string) {
+emit_entry_guard :: proc(e: ^Emitter, llvm_name, ret: string, params: []string, body: string, attributes := "") {
 	// Calls `body`, binding what it returns to `result`, and gives the `ret` that
 	// returns the same. A `ret` names the type without the return attribute a
 	// `define` carries.
@@ -459,7 +460,7 @@ emit_entry_guard :: proc(e: ^Emitter, llvm_name, ret: string, params: []string, 
 	}
 
 	arguments := strings.join(params, ", ")
-	open_function(e, "define %s%s %s(%s)", llvm_linkage(llvm_name), ret, llvm_name, arguments)
+	open_function(e, "define %s%s %s(%s)%s", llvm_linkage(llvm_name), ret, llvm_name, arguments, attributes)
 	// design.md "Values that outlive every scope": a thread the runtime did not
 	// start attaches the first time it enters; attaching again does nothing.
 	fmt.sbprintln(&e.b, "  call void @loke_rt_v1_thread_attach()")

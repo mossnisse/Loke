@@ -223,16 +223,6 @@ impl S {
 }
 ```
 
-### The wrapper of a `@(cold)` procedure with a foreign convention is not cold
-
-design.md "`@(cold)`" keeps a cold procedure out of its callers and takes a call to it to be
-unlikely, with any calling convention. The emitted body has `noinline cold`, but the
-wrapper around it, which Loke callers call, has neither:
-
-```loke
-@(cold) failed :: proc "c" (code: i32) -> i32 { return code * code; }
-```
-
 ### A borrow conflict in a default is reported at the declaration
 
 With an argument that a default conflicts with, the call is what to change. The error is at
