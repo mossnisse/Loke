@@ -1,0 +1,52 @@
+// design.md "Places and overlap": an `inout` argument reached through a pointer lends its own
+// place, so two of them may be fields apart, and two that may overlap are refused.
+// tests/run/inout_places_through_a_pointer.loke holds the calls that are fine.
+package main;
+
+Item :: struct { x: int, y: int }
+Holder :: struct {
+	a: int, b: int,
+	items: [2]Item,
+	numbers: [dynamic]int,
+	view: []int,
+	mutable: []mut int,
+}
+
+two :: proc(a: inout int, b: inout int) {}
+with_whole :: proc(a: inout int, h: ^Holder) {}
+whole_and_field :: proc(h: inout Holder, a: inout int) {}
+with_value :: proc(a: inout int, n: int) {}
+write :: proc(h: ^mut Holder) -> int { h^.a = 1; return 1; }
+keep :: proc(@(escape=stored) d: inout [dynamic]int, v: inout []int) { v = d[:]; }
+keep_view :: proc(@(escape=stored) d: inout []mut int, v: inout []int) { v = d; }
+
+same_field :: proc(h: ^mut Holder) { two(inout h^.a, inout h^.a); }
+field_of_whole :: proc(h: ^mut Holder) { whole_and_field(inout h^, inout h^.a); }
+read_whole :: proc(h: ^mut Holder) { with_whole(inout h^.a, h); }
+written_by_an_argument :: proc(h: ^mut Holder) { with_value(inout h^.a, write(h)); }
+unknown_element :: proc(h: ^mut Holder, i: int) { two(inout h^.items[i].x, inout h^.items[0].x); }
+unknown_slice_element :: proc(xs: []mut int, i: int) { two(inout xs[0], inout xs[i]); }
+kept_view_cleared :: proc(@(escape=stored) h: ^mut Holder) -> int {
+	v: []int = {};
+	keep(inout h^.numbers, inout v);
+	h^.numbers.clear();
+	return v.len();
+}
+kept_beside_it :: proc(@(escape=stored) h: ^mut Holder) -> int {
+	keep(inout h^.numbers, inout h^.view);
+	h^.numbers.clear();
+	return h^.view.len();
+}
+kept_reborrow_written :: proc(@(escape=stored) h: ^mut Holder) -> int {
+	v: []int = {};
+	keep_view(inout h^.mutable, inout v);
+	h^.mutable[0] = 1;
+	return v[0];
+}
+lent_already :: proc(h: ^mut Holder) {
+	p := &mut h^.a;
+	two(inout h^.a, inout h^.b);
+	p^ = 1;
+}
+
+main :: proc() {}

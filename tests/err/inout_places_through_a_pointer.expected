@@ -1,0 +1,30 @@
+L0641
+@23:60
+`h` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@24:74
+`h` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@25:55
+`h` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@26:79
+`h` cannot be used here: a reserved reborrow of it is still in use
+L0641
+@27:82
+`h` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@28:79
+`xs` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@32:2
+`h` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@37:2
+`h` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@43:2
+`h` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@48:12
+`h` cannot be used here: a mutable reborrow of it is still in use

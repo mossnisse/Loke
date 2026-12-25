@@ -1,0 +1,53 @@
+// design.md "Places and overlap": an `inout` argument reached through a pointer lends its own
+// place and leaves the ones apart from it free, as `&mut p^.field` does.
+// tests/err/inout_places_through_a_pointer.loke holds the calls that are refused.
+package main;
+
+import "core:fmt";
+
+Item :: struct { x: int, y: int }
+Node :: struct { value: int, next: ^mut Item }
+Holder :: struct {
+	a: int, b: int,
+	items: [2]Item,
+	node: ^mut Node,
+}
+Views :: struct { left: []int, right: []int }
+
+swap :: proc(a: inout int, b: inout int) { a, b = b, a; }
+swap_views :: proc(@(escape=stored) a: inout []int, @(escape=stored) b: inout []int) { a, b = b, a; }
+add :: proc(a: inout int, n: int) { a += n; }
+total :: proc(h: ^Holder) -> int { return h^.a + h^.b; }
+
+step :: proc(h: ^mut Holder, i: int) {
+	swap(inout h^.a, inout h^.b);
+	swap(inout h^.items[i].x, inout h^.items[0].y);
+	swap(inout h^.items[0].x, inout h^.items[1].x);
+	swap(inout h^.node^.value, inout h^.node^.next^.x);
+	add(inout h^.a, total(h));
+	add(inout h^.a, h^.a);
+	p := &mut h^.a;
+	swap(inout h^.b, inout h^.node^.value);
+	p^ += 1;
+}
+
+exchange :: proc(@(escape=stored) v: ^mut Views) {
+	swap_views(inout v^.left, inout v^.right);
+	fmt.println(v^.left.len(), v^.right.len());
+}
+ends :: proc(xs: []mut int) { swap(inout xs[0], inout xs[1]); }
+
+main :: proc() {
+	last := Item{4, 0};
+	first := Node{3, &mut last};
+	h := Holder{1, 2, {{10, 11}, {12, 13}}, &mut first};
+	step(&mut h, 1);
+	fmt.println(h.a, h.b, h.items[0].x, h.items[0].y, h.items[1].x);
+	fmt.println(h.node^.value, h.node^.next^.x);
+	x, y := [1]int{5}, [2]int{6, 7};
+	views := Views{x[:], y[:]};
+	exchange(&mut views);
+	pair := [2]int{1, 2};
+	ends(pair[mut :]);
+	fmt.println(pair);
+}

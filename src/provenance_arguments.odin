@@ -233,7 +233,7 @@ prov_call_argument :: proc(
 		if !prov_place_reservable(graph, argument) {
 			carriers, below, _ := prov_read_through_carrier(graph, argument)
 			prov_write_through(graph, carriers, below, span, "mutable argument", argument)
-			actual = prov_lend_carrier(graph, carriers, borrowed^, span)
+			actual = prov_lend_place(graph, carriers, below, borrowed^, argument)
 			borrowed^ = prov_join(graph, borrowed^, actual)
 			return actual
 		}
@@ -247,7 +247,7 @@ prov_call_argument :: proc(
 			carriers, _, _ = prov_read_through_carrier(graph, argument, again = true)
 		}
 		prov_write_through(graph, carriers, below, span, "mutable argument", argument)
-		actual = prov_lend_carrier(graph, carriers, borrowed^, span)
+		actual = prov_lend_place(graph, carriers, below, borrowed^, argument)
 		prov_end_reserve(graph, reserved, mark, index, hold, actual, actual, watched)
 		return nil
 	case .Lookup_Receiver:
@@ -816,6 +816,17 @@ prov_lend_carrier :: proc(graph: ^Flow_Graph, carriers, held: []int, span: Span)
 	lent := prov_reborrow_traversal(graph, carriers, span, true)
 	if len(held) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span})
+	}
+	return lent
+}
+
+// As `prov_lend_carrier`, for the place `argument` that an `inout` parameter is given,
+// `below` what `carriers` name: only that place is lent, as by `&mut p^.field`.
+@(private)
+prov_lend_place :: proc(graph: ^Flow_Graph, carriers: []int, below: []Proj_Step, held: []int, argument: Expr) -> []int {
+	lent := prov_place_loan(graph, carriers, below, true, "borrow", argument, borrows = true)
+	if len(held) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = expr_span(argument)})
 	}
 	return lent
 }

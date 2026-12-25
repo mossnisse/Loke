@@ -745,6 +745,9 @@ checklist.
 - A helper may swap two borrow variables ([Retaining a borrow](docs/design.md#retaining-a-borrow)).
   After `swap(inout a, inout b)` with two `@(escape=stored)` `inout []int` parameters, the call was
   held to leave a borrow of `b` in `a`, which a `[]int` cannot hold, and reading either was `L0511`.
+- An `inout` argument reached through a pointer or slice lends its own place, as `&mut p^.a` does
+  ([Places and overlap](docs/design.md#places-and-overlap)). `swap(inout p^.a, inout p^.b)` was
+  `L0641`, because each argument lent all that `p` points at.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.
