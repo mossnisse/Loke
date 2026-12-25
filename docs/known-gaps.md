@@ -143,3 +143,68 @@ total :: proc(u: U) -> int { return add(add(add(0, ..u), ..u), ..u); }
 ```
 
 Binding each inner call to a local first makes it linear.
+
+### A default in an operator declaration cannot select from `self`
+
+design.md "Default values" lets a default reference `self`. This is `L0363`, "`^S` has no
+field or member `n`", and is accepted when `at` is an ordinary method:
+
+```loke
+S :: struct { n: int }
+impl S {
+	at :: operator([]) proc(self: ^, i: int, step: int = self.n) -> int { return i + step; }
+}
+```
+
+### The wrapper of a `@(cold)` procedure with a foreign convention is not cold
+
+design.md "`@(cold)`" keeps a cold procedure out of its callers and takes a call to it to be
+unlikely, with any calling convention. The emitted body has `noinline cold`, but the
+wrapper around it, which Loke callers call, has neither:
+
+```loke
+@(cold) failed :: proc "c" (code: i32) -> i32 { return code * code; }
+```
+
+### A container's header in a packed field is loaded as if it were aligned
+
+design.md "`@(packed)`" removes the padding before a field. Indexing or slicing a dynamic
+array there, and slicing a `string`, loads its data pointer and length without `align 1`
+in the emitted IR, which claims an alignment they do not have. No wrong output has been
+seen on x86-64:
+
+```loke
+@(packed) P :: struct { tag: u8, xs: [dynamic]int }
+at :: proc(p: ^P, i: int) -> int { return p.xs[i]; }
+```
+
+### An array of zero-sized arrays passed to C hangs the compiler for Linux
+
+The System V classification visits every element of an array, also where the elements take
+no storage, so the 16-byte limit does not end it. This does not finish for `linux-amd64`,
+and compiles at once for `windows-amd64`:
+
+```loke
+T :: struct { x: i32, y: [4000000000][0]u8 }
+@(export) f :: proc "c" (t: T) -> T { return t; }
+```
+
+### A borrow conflict in a default is reported at the declaration
+
+With an argument that a default conflicts with, the call is what to change. The error is at
+the default in the signature, and only its notes name the call:
+
+```loke
+counter: [dynamic]int;
+grow :: proc() -> int { counter.append(1); return 1; }
+use :: proc(xs: []int, n: int = grow()) -> int { return xs.len() + n; }
+main :: proc() { _ = use(counter[:]); }
+```
+
+### Many mutable borrows in one statement take superlinear time to check
+
+A call lending n mutable borrows, `reset(&mut x0, &mut x1, ...)`, takes 0.25 seconds at 500,
+1.7 at 1000, and about 17 at 2000. Each one copies the list of those before it, and emits
+a use of them all. Rotating n mutable pointers in one assignment, `p0, p1, ... = p1, p2, ...`,
+takes 0.1 seconds at 60, 0.7 at 120, and 6.5 at 240; its cause is not known. Splitting the
+statement avoids both.

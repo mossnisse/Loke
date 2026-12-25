@@ -141,6 +141,18 @@ a demonstrably smaller set of semantic rules.
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
 
+- **An over-aligned record in a packed one, on Windows.** With `A` marked
+  `@(align=16)`, `@(packed) struct { t: u8, a: A }` has size 17 and alignment 1. Clang
+  gives the same on Linux, but size 32 and alignment 16 for `windows-msvc`, so passing one
+  to C by value there misreads it. [`@(packed)`](design.md#packed) records are safe only
+  where the C side packs the same way, so this breaks no rule. Open is whether to say
+  so for this case, or to reject the type at a Win64 C boundary.
+- **Simplifications found in review (2026-12-25), not made.** `emit_foreign_signature`
+  classifies a signature twice; the `.Memory` case of `foreign_value_operand` repeats
+  `foreign_spill_operand`; `emit_address_at` spells out what `element_address` and
+  `gep_at` do for a field and a fixed array's element; and `prov_declare` and
+  `prov_declare_region` build one field path twice.
+
 ## Package and import versioning
 
 Import paths carry no version, and that is decided
