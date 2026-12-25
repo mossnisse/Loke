@@ -1166,6 +1166,8 @@ const_key_text :: proc(c: ^Compiler, value: Const_Value) -> string {
 		return fmt.aprintf("t%d", u32(value.type_value), allocator = context.temp_allocator)
 	case .Nil:
 		return "nil"
+	case .Procedure:
+		return fmt.aprintf("p%d", u32(value.procedure), allocator = context.temp_allocator)
 	case .Aggregate:
 		if value.aggregate == nil {
 			return "{}"
@@ -1286,7 +1288,7 @@ generic_value_text :: proc(c: ^Compiler, value: Const_Value, depth := 0) -> stri
 		return strings.to_string(b)
 	case .Invalid:
 		return "<invalid value>"
-	case .Integer, .Boolean, .Type:
+	case .Integer, .Boolean, .Type, .Procedure:
 		return const_display_text(c, value)
 	}
 	return "<value>"
@@ -2315,10 +2317,15 @@ bind_compile_time_argument :: proc(
 		}
 		return ""
 	}
-	if arg.const_value.kind == .Invalid {
-		return "a `$` parameter needs a compile-time constant argument"
-	}
 	value := arg.const_value
+	if value.kind == .Invalid {
+		// A procedure's name is a constant that no fold has made one.
+		id := named_value_symbol(arg.expr)
+		if sym := symbol_of(k.c, id); sym == nil || sym.kind != .Proc {
+			return "a `$` parameter needs a compile-time constant argument"
+		}
+		value = keep_procedure_const(k.c, id)
+	}
 	value_type := default_type(k.c, arg.type)
 	if wanted != INVALID_TYPE {
 		converted, problem := convert_generic_value(k, value, arg.type, wanted)
@@ -2914,7 +2921,7 @@ bind_record_argument :: proc(
 convert_generic_value :: proc(k: ^Checker, value: Const_Value, value_type, wanted: Type_Id) -> (Const_Value, string) {
 	// An untyped constant is no enum's variant.
 	is_enum := type_is_enum(k.c, wanted)
-	nominal := is_enum || type_kind(k.c, wanted) == .Distinct || type_kind(k.c, value_type) == .Distinct
+	nominal := is_enum || value.kind == .Procedure || type_kind(k.c, wanted) == .Distinct || type_kind(k.c, value_type) == .Distinct
 	untyped := type_is_untyped(k.c, value_type) && !is_enum
 	if nominal && !untyped && !assignable(k.c, value_type, wanted) {
 		if is_enum {

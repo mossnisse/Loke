@@ -664,6 +664,13 @@ checklist.
 
 ### Added
 
+- A constant may hold a procedure, so `TABLE : [2]Op : {add, twice};` and a file-scope
+  `operation: Op = add;` compile, and a procedure's name is a generic value argument, as in
+  `call(add, 1)` for `$F: Op` ([Materialization](docs/design.md#materialization), [Generic argument
+  identity](docs/design.md#generic-argument-identity)).
+- `make`, `try_make`, `try_clone`, `mem.default_allocator()`, and a container's operation called
+  through a procedure value run during [compile-time
+  evaluation](docs/design.md#compile-time-procedure-evaluation).
 - `core:image/png` reads every still PNG into the image types of `core:image`, and writes
   them as compressed PNG files ([`core:image/png`](docs/standard-library.md#coreimagepng),
   [`core:image`](docs/standard-library.md#coreimage)).

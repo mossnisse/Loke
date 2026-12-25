@@ -5637,7 +5637,9 @@ every scope, exactly like [a slice over a string literal](#slices). It may be
 returned, stored in a global, or sent to another thread.
 
 A constant cannot contain a managed owner, a pointer to non-static storage, a
-`[]mut T` that has elements, or another value that needs lifecycle operations.
+`[]mut T` that has elements, or another value that needs lifecycle operations. It
+may contain a [procedure value](#procedure-type), whose code pointer is known when
+the program is built, so a table of procedures is a constant.
 
 ### Compile-time phases
 
@@ -5708,15 +5710,18 @@ managed containers. It may not:
   process operations;
 - observe a runtime address, convert a pointer to an integer, or retain a
   pointer to evaluator-owned storage;
-- use a runtime allocator or transfer an evaluator-owned managed value into the
-  generated program;
+- use a runtime allocator other than the default one, or transfer an
+  evaluator-owned managed value into the generated program;
 - make a value whose drop or copy would run a hand-written `hook(drop)` or
   `hook(copy)`: a record that declares one, or a record, fixed array, or union
   holding such a record. A container or `Option` that holds no such value, such
   as an empty `[dynamic]T` or `.none`, may still be used.
 
-Temporary managed values may be used while evaluation runs, but the final result
-must satisfy the [materialization](#materialization) rules. In particular, a
+The evaluator's own storage stands for the default allocator's: `make`, `box`, and a
+container's growth and copy take from it, their `try_` forms never fail for want of
+memory, and `mem.default_allocator()` and a container's `allocator()` are the zero
+`Allocator`. Temporary managed values may be used while evaluation runs, but the final
+result must satisfy the [materialization](#materialization) rules. In particular, a
 runtime-owning dynamic array or map must first be converted to a fixed array,
 immutable string, or ordinary record.
 
@@ -7656,7 +7661,9 @@ A floating argument uses its exact IEEE-754 encoding at the converted width.
 `0.0` and `-0.0` therefore identify different specializations; two NaNs with
 the same encoding identify the same specialization, while different signs,
 payloads, or quiet/signalling bits distinguish them. Aggregate arguments apply
-this rule recursively to their elements and include the active union variant.
+this rule recursively to their elements and include the active union variant. A
+[procedure](#procedure-type) argument, `call(add, 1)` for `call :: proc($F: Op, x: int)`,
+is the declaration or procedure literal it names.
 
 The same identity rule compares repeated pattern bindings and concrete
 arguments in a generic `impl` subject, and identifies interface applications,

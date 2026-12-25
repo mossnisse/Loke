@@ -134,6 +134,49 @@ eval_splice :: proc(ev: ^Evaluator, self: ^Eval_Value, at, removed: int, inserte
 	return true
 }
 
+// Appends zeroes to a dynamic array until it has `size` elements.
+@(private = "file")
+eval_grow :: proc(ev: ^Evaluator, self: ^Eval_Value, size: int, span: Span) -> bool {
+	element := container_element(ev.k.c, self.type)
+	eval_hooks_supported(ev, element, span) or_return
+	for len(self.elements) < size {
+		zero := zero_value(ev, element) or_return
+		eval_splice(ev, self, len(self.elements), 0, zero) or_return
+	}
+	return true
+}
+
+// `make(T, counts..., allocator)`. design.md "Compile-time procedure evaluation":
+// the storage is the evaluator's own, whichever allocator is named, so only what
+// the operands do and a bad count are left of the allocation.
+@(private)
+eval_make :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: bool) {
+	checked := v.operation.(Call_Allocation)
+	allocator := len(v.bound) - 1
+	counts: [2]int
+	for index in 0 ..< allocator {
+		if v.bound[index] != nil {
+			counts[index] = eval_count_argument(ev, v, index) or_return
+		}
+	}
+	if v.bound[allocator] != nil {
+		eval_expr(ev, v.bound[allocator]) or_return
+	}
+	made := zero_value(ev, checked.type) or_return
+	if !type_is_map(ev.k.c, checked.type) {
+		if v.bound[1] != nil && counts[0] > counts[1] {
+			return {}, eval_fail(ev, v.span, "L0343", "a container's length cannot exceed its capacity")
+		}
+		if counts[0] > 0 {
+			eval_grow(ev, &made, counts[0], v.span) or_return
+		}
+	}
+	if checked.fallible {
+		return eval_named_union(ev, v.type, "ok", made)
+	}
+	return made, true
+}
+
 // A mutating operation needs a place; a read can take any value.
 @(private)
 eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (out: Eval_Value, success: bool) {
@@ -142,12 +185,7 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		return Eval_Value{}, false
 	}
 	receiver: Eval_Value
-	self := &receiver
-	if symbol.receiver == .Inout {
-		self = eval_place(ev, v.bound[0]) or_return
-	} else {
-		receiver = eval_expr(ev, v.bound[0]) or_return
-	}
+	self := eval_receiver(ev, v, symbol, &receiver) or_return
 	element := sequence_element(ev.k.c, self.type)
 
 	switch symbol.container_op {
@@ -260,11 +298,7 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 			self.elements = self.elements[:size]
 			return eval_alloc_ok(ev, symbol)
 		}
-		eval_hooks_supported(ev, element, v.span) or_return
-		for len(self.elements) < size {
-			zero := zero_value(ev, element) or_return
-			eval_splice(ev, self, len(self.elements), 0, zero) or_return
-		}
+		eval_grow(ev, self, size, v.span) or_return
 		return eval_alloc_ok(ev, symbol)
 
 	case .Reserve, .Shrink, .Map_Reserve,

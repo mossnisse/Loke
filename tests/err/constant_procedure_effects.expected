@@ -1,0 +1,6 @@
+L0392
+@22:11
+`narrow` has type `proc(int) -> u8`, and the generic parameter's type is `proc(int) -> int`
+L0512
+@26:7
+`total` cannot be modified by a procedure this call may reach here

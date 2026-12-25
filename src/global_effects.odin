@@ -783,6 +783,9 @@ collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool)
 		append(&bodies, effects)
 		free_all(c.analysis_allocator)
 	}
+	for id in c.constant_procedures {
+		used_as_value[id] = true
+	}
 	c.effect_program.used_as_value = used_as_value
 	collect_supplied_bodies(k, &bodies)
 	return bodies[:], true

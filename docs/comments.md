@@ -6577,6 +6577,26 @@ cost is temporaries the program creates and drops. An `append` in evaluated code
 copies the whole array into new storage, so building a long array by appending
 keeps every earlier copy charged.
 
+### `make` runs at compile time
+
+design.md allowed evaluation temporary containers but no runtime allocator, which left
+`make` with the default allocator undecided. The other two ways to ask the default
+allocator for storage, `box(value)` and a container that grows, already ran there, on the
+evaluator's own storage, and so did a container's `allocator()`, as the zero handle. Refusing
+`make` alone meant that an ordinary procedure could not be evaluated for how it wrote an
+empty container. An allocator that evaluation can name is therefore always the default one,
+since every other needs a provider in runtime storage.
+
+### A constant may hold a procedure
+
+A procedure's address is known when the program is linked, like that of a string's bytes, so
+nothing in the rules for [materialization](design.md#materialization) kept a table of
+procedures from being a constant, and a file-scope variable of a procedure type, which has no
+zero value, could not be declared at all. As a value argument, a procedure is identified by
+its declaration rather than by its address, so an instance does not depend on what the
+linker folds together. The [global write effects](design.md#global-write-effects) count a
+procedure in a constant as used as a value wherever the constant is.
+
 ### Compiler architecture audit (2026-09-28)
 
 The audit of `b2cc712` and its follow-up favored enforcing existing phase

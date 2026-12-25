@@ -183,6 +183,8 @@ write_value_key :: proc(c: ^Compiler, b: ^strings.Builder, value: Const_Value, k
 		} else {
 			fmt.sbprintf(b, "t{{%s}}", typeid_sort_key_walk(c, value.type_value, keys))
 		}
+	case .Procedure:
+		write_symbol_identity(c, b, value.procedure, keys)
 	case .Aggregate:
 		strings.write_string(b, "{")
 		if value.aggregate != nil {

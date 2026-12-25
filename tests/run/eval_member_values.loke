@@ -1,0 +1,71 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// design.md "Compile-time procedure evaluation": a member the compiler wrote runs through
+// a procedure value as in a direct call, and `make` takes from the evaluator's storage.
+
+Pair :: struct { n: int, text: string }
+
+lists :: proc() -> int {
+	xs := [dynamic]int{1};
+	put := ([dynamic]int).insert;
+	put(inout xs, 0, 5);                 // 5 1
+	add := ([dynamic]int).append;
+	add(inout xs, 7, 8);                 // 5 1 7 8
+	swap := ([dynamic]int).swap;
+	swap(inout xs, 0, 3);                // 8 1 7 5
+	pop := ([dynamic]int).pop;
+	_ = pop(inout xs);                   // 8 1 7
+	return xs[0] * 100 + xs[1] * 10 + xs[2];
+}
+
+maps :: proc() -> int {
+	m := map[int]int{1 = 5};
+	entry := (map[int]int).find_or_insert;
+	entry(inout m, 7, 8)^ += 1;
+	find := (map[int]int).find;
+	switch (find(&m, 7)) {
+	case .some(at): return at^ * 10 + m.len();
+	case .none: return -1;
+	}
+}
+
+clones :: proc() -> int {
+	pair := Pair{3, "abc"};
+	copy_of := Pair.clone;
+	copied := copy_of(&pair, {});
+	xs := [dynamic]int{1, 2};
+	switch (xs.try_clone()) {
+	case .ok(ys): xs[0] = 40; return copied.n * 100 + ys[0] * 10 + copied.text.len();
+	case .err: return -1;
+	}
+}
+
+made :: proc(count: int, allocator: mem.Allocator) -> int {
+	xs := make([dynamic]string, count, allocator);
+	ys := make([dynamic]int, count, 2 * count);
+	xs[1] = "ab";
+	ys[0] = 4;
+	names := try_make(map[string]int, count, allocator = allocator);
+	switch (names) {
+	case .ok(&mut m):
+		m["a"] = 3;
+		return xs.len() * 1000 + xs[1].len() * 100 + ys[0] * 10 + m["a"] + ys[1];
+	case .err: return -1;
+	}
+}
+
+LISTS :: lists();
+MAPS :: maps();
+CLONES :: clones();
+MADE :: made(3, mem.default_allocator());
+MADE_ZERO :: made(3, {});
+
+main :: proc() {
+	fmt.println(LISTS, lists());
+	fmt.println(MAPS, maps());
+	fmt.println(CLONES, clones());
+	fmt.println(MADE, MADE_ZERO, made(3, mem.default_allocator()));
+}

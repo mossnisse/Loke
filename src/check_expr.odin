@@ -2125,7 +2125,7 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 			return
 		}
 		fallthrough
-	case .Boolean, .Type, .Aggregate, .Invalid:
+	case .Boolean, .Type, .Procedure, .Aggregate, .Invalid:
 		errorf(k.c, base.span, "L0310", "this constant is not a value of `%s`", type_name(k.c, target))
 	}
 }

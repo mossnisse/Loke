@@ -78,6 +78,9 @@ Program_Summaries :: struct {
 	effect_unions:       map[Effect_Key][]int,
 	global_writes_ready: bool,
 	thread_spawns:       [dynamic]Thread_Spawn,
+	// The procedures a constant holds, which a call through any value of their
+	// type may reach.
+	constant_procedures: [dynamic]Symbol_Id,
 	// The bodies the write effects settled over, with each one's summaries, for
 	// the summaries after them.
 	effect_program:      Effect_Program,
