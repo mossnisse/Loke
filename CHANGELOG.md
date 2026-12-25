@@ -895,6 +895,10 @@ checklist.
 
 ### Fixed
 
+
+- A `when` condition waits for a `hook(convert)` that another branch declares where a generic body it
+  runs converts to its type parameter, as `T(a)` ([when statement](docs/design.md#when-statement)). It
+  was `L0373`.
 - What is wrong with an attribute in a generic declaration is reported once, where it is written, whether
   or not anything instantiates it ([Attributes](docs/design.md#attributes)): both visibilities, an
   unknown `@(escape=...)` level, and what one asks of a parameter whose type names no `$` parameter.

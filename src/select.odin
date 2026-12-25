@@ -777,14 +777,33 @@ unresolved_in_conversion :: proc(w: ^When_Walk, v: ^Expr_Call) -> string {
 		return ""
 	}
 	target, is_value, typed := callee_type(w, v.callee)
-	if !typed || is_value || operand_is_builtin(k, target) {
+	if typed ? is_value || operand_is_builtin(k, target) :
+	   !names_bound_type(w, v.callee) || operand_of(w, v.args[0].value).kind == .Scalar {
 		return ""
 	}
 	if pending_operator_may_exist(k.c, w.origin, CONVERT_HOOK) {
 		w.wait = .Operator
 		return CONVERT_HOOK
 	}
-	return unresolved_in_operators(w, conversion_hooks(k, target))
+	return unresolved_in_operators(w, conversion_hooks(k, target)) if typed else ""
+}
+
+// Whether `callee` may be a type only an instance knows, as `T`, `T.Element`, or
+// `Box(T)` in a generic body is.
+@(private = "file")
+names_bound_type :: proc(w: ^When_Walk, callee: Expr) -> bool {
+	#partial switch v in callee {
+	case ^Expr_Ident:
+		value, holds_value := bound_value(w, v.name)
+		return is_bound(w, v.name) && (!holds_value || value.type == TYPE_TYPE)
+	case ^Expr_Selector:
+		return names_bound_type(w, v.operand)
+	case ^Expr_Call:
+		return generic_template_of_callee(w.k, v.callee, TYPE_GENERICS) != nil && reads_bound_name(w, v)
+	case ^Expr_Cond:
+		return names_bound_type(w, v.then) || names_bound_type(w, v.otherwise)
+	}
+	return false
 }
 
 // design.md "Iteration protocol": a loop over a value that is no built-in sequence
@@ -831,12 +850,8 @@ operand_of :: proc(w: ^When_Walk, e: Expr) -> Operand {
 		return {kind = .Container}
 	case ^Expr_Ident:
 		if is_bound(w, v.name) {
-			for index := len(w.bound) - 1; index >= w.visible; index -= 1 {
-				if w.bound[index] == v.name {
-					value := w.values[index]
-					return value.operand if value.name == v.name else {}
-				}
-			}
+			operand, _ := bound_value(w, v.name)
+			return operand
 		}
 	case ^Expr_Composite:
 		if v.type_expr != nil {
@@ -918,6 +933,18 @@ typed_operand :: proc(k: ^Checker, type: Type_Id) -> Operand {
 bind_value :: proc(w: ^When_Walk, name: string, operand: Operand) {
 	w.values[len(w.bound)] = {name, operand}
 	append(&w.bound, name)
+}
+
+// What is known of the innermost binding of `name`, if that one holds a value.
+@(private = "file")
+bound_value :: proc(w: ^When_Walk, name: string) -> (operand: Operand, found: bool) {
+	#reverse for bound, index in w.bound[w.visible:] {
+		if bound == name {
+			value := w.values[w.visible + index]
+			return value.operand, value.name == name
+		}
+	}
+	return
 }
 
 // Whether a reached declaration binds `name` for itself where the walk stands.
