@@ -1,0 +1,60 @@
+// design.md "Interface bodies", "Container insertion": a container's own operations are
+// procedure values and meet slots, whether or not the program called them before.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+Sorts :: interface($Self: type) { slot sort: proc(self: inout Self); }
+Removes :: interface($Self: type) { slot remove: proc(self: inout Self, at: int) -> int; }
+Clears :: interface($Self: type) { slot clear: proc(self: inout Self); }
+
+through_slots :: proc() {
+	xs := [dynamic]int{3, 1, 2};
+	(dyn mut Sorts)(&mut xs).sort();
+	fmt.println(xs);
+	fmt.println((dyn mut Removes)(&mut xs).remove(0), xs.len());
+	(dyn mut Clears)(&mut xs).clear();
+	fmt.println(xs.len());
+}
+
+as_values :: proc() {
+	insert := ([dynamic]int).insert;
+	append := ([dynamic]int).append;
+	views := ([dynamic]^int).insert;
+	n := 5;
+	xs: [dynamic]int = {};
+	append(inout xs, 1, 2);
+	insert(inout xs, 0, 9);
+	held: [dynamic]^int = {};
+	views(inout held, 0, &n);
+	fmt.println(xs, held[0]^);
+}
+
+// A constant a `when` needs early sorts by an operator declared in a later one, and
+// keys a map by its hash.
+when (SMALLEST == 1) { BRANCH :: "small"; } else { BRANCH :: "big"; }
+SMALLEST :: smallest();
+smallest :: proc() -> int {
+	cards := [dynamic]Card{{3}, {1}, {2}};
+	cards.sort();
+	return cards[0].n;
+}
+Card :: struct { n: int }
+when (true) { impl Card { less :: operator(<) proc(a, b: Card) -> bool { return a.n < b.n; } } }
+
+// design.md "Allocators": a container allocates for its own storage, whatever it holds.
+@(move_only) Token :: struct { n: int }
+move_only_elements :: proc() {
+	arena := mem.Arena.init();
+	xs: [dynamic]Token via arena.allocator() = {};
+	xs.append(Token{4});
+	fmt.println(xs[0].n);
+}
+
+main :: proc() {
+	through_slots();
+	as_values();
+	fmt.println(SMALLEST, BRANCH);
+	move_only_elements();
+}

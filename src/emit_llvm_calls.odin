@@ -702,19 +702,34 @@ consuming_op_name :: proc(e: ^Emitter, symbol_id: Symbol_Id) -> string {
 }
 
 // Binds what the default `argument` reads of the parameters to its left, whose operands
-// are evaluated (`Default_Parameter`). A written argument reads none.
+// are evaluated (`Default_Parameter`). A written argument reads none. `places` holds the
+// storage of a by-value operand that has some of its own, which outlives this call: what
+// a default borrows of it may be returned, or kept by a task.
 @(private)
-bind_default_parameters :: proc(e: ^Emitter, argument: Expr, callee_type: ^Type_Info, operands: []string) {
+bind_default_parameters :: proc(e: ^Emitter, argument: Expr, callee_type: ^Type_Info, operands, places: []string) {
 	if argument == nil {
 		return
 	}
 	for read in e.c.default_parameters[expr_base(argument)] {
 		operand := operands[read.index]
 		if read.pointed && !param_mode_is_pointer(param_mode_at(callee_type, read.index)) {
-			operand = value_address(e, callee_type.parameters[read.index], operand)
+			place := places[read.index]
+			operand = place != "" ? place : value_address(e, callee_type.parameters[read.index], operand)
 		}
 		e.param_values[read.symbol] = operand
 	}
+}
+
+// Whether the default of an argument after `index` borrows what is bound there.
+@(private = "file")
+default_borrows_argument :: proc(e: ^Emitter, bound: []Expr, index: int) -> bool {
+	for later in bound[index + 1:] {
+		if later == nil { continue }
+		for read in e.c.default_parameters[expr_base(later)] {
+			if read.index == index && read.pointed { return true }
+		}
+	}
+	return false
 }
 
 // A call's bound operands, and what the caller still owes once it is made.
@@ -739,6 +754,8 @@ emit_call_operands :: proc(
 ) -> Bound_Operands {
 	out := Bound_Operands{operands = make([]string, len(bound)), }
 	operands := out.operands
+	places := make([]string, len(bound))
+	defer delete(places)
 	pack := -1
 	if call_node != nil && call_node.is_variadic {
 		pack = call_node.variadic_slot
@@ -749,8 +766,9 @@ emit_call_operands :: proc(
 	for step in 0 ..< len(bound) {
 		index := step < len(order) ? order[step] : step
 		argument := bound[index]
-		bind_default_parameters(e, argument, callee_type, operands)
+		bind_default_parameters(e, argument, callee_type, operands, places)
 		if index == 0 && receiver_place != "" {
+			places[0] = receiver_place
 			pointer := param_mode_is_pointer(param_mode_at(callee_type, 0))
 			operands[0] = pointer ? receiver_place : load_place(e, callee_type.parameters[0], receiver_place)
 			continue
@@ -798,6 +816,10 @@ emit_call_operands :: proc(
 		} else if index == consumed && expression_is_borrowed_place(argument) && index < len(callee_type.parameters) {
 			out.inserted = emit_insertion_copy(e, argument, callee_type.parameters[index], operands[0], container_member_is_fallible(e.c, symbol))
 			operands[index] = out.inserted.value
+		} else if mode == .Value && expression_is_borrowed_place(argument) && !expression_converts_storage(argument) &&
+		   default_borrows_argument(e, bound, index) {
+			places[index] = emit_address(e, argument)
+			operands[index] = load_place(e, callee_type.parameters[index], places[index])
 		} else {
 			operands[index] = emit_expr(e, argument)
 		}
@@ -824,6 +846,7 @@ emit_call_operands :: proc(
 				// expression (design.md "Temporaries and procedure boundaries").
 				held := spill(e, parameter, operands[index])
 				register_temporary_place(e, parameter, held)
+				places[index] = held
 			}
 		}
 	}

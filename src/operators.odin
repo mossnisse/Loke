@@ -737,7 +737,6 @@ queue_operator :: proc(k: ^Checker, d: ^Decl) {
 // Resolves what is pending, from wherever a lookup asked. A signature already being
 // resolved below this call returns at once and finishes there. All of these are
 // declared at file scope, so a probe that led here does not take them with it.
-@(private = "file")
 settle_pending_operators :: proc(k: ^Checker) {
 	c := k.c
 	if c.next_pending_operator_block == len(c.pending_operator_blocks) && c.next_pending_operator == len(c.pending_operators) {

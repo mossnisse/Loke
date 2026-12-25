@@ -344,12 +344,26 @@ prov_reach_hop :: proc(
 	// Neither a store's own subscripts, which its caller walks, nor a place found
 	// again where a call starts has an index evaluated here.
 	if !(store && at == 0) && !again {
-		if prov_indices_may_write(graph.k.c, indices[:]) {
+		writes := prov_indices_may_write(graph.k.c, indices[:])
+		if writes {
 			slots = prov_capture(graph, slots, expr_span(inner), mutable = !reads_only)
 		}
 		prov_walk_segment(graph, inner, carrier, slots)
+		if writes {
+			prov_keep_found(graph, slots, expr_span(inner))
+		}
 	}
 	return prov_reach(graph, slots, expr_span(inner))
+}
+
+// What `carriers`, read before an index that may write, lead to is still there at
+// `span`, where that index is done. The index may give the variable a carrier was read
+// from another one, so this is no use of that (`Slot_Use.Kept`).
+@(private = "file")
+prov_keep_found :: proc(graph: ^Flow_Graph, carriers: []int, span: Span) {
+	if len(carriers) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, holds = carriers, span = span})
+	}
 }
 
 // Walks the index expressions from `from` down to the carrier `to`, in the
@@ -512,6 +526,9 @@ prov_walk_subscripts :: proc(graph: ^Flow_Graph, e: Expr, publish_map_key := fal
 			}
 		}
 		prov_end_hold(graph, hold, v.indices)
+		if prov_indices_may_write(graph.k.c, v.indices) {
+			prov_keep_found(graph, through, v.span)
+		}
 		if len(v.bound) == 0 && underlying_kind(graph.k.c, prov_type(graph, v.operand)) == .Map {
 			// A map index hashes its key and compares it with the stored ones.
 			prov_key_effects(graph, prov_type(graph, v.operand), v.span)
@@ -537,6 +554,10 @@ prov_walk_subscripts :: proc(graph: ^Flow_Graph, e: Expr, publish_map_key := fal
 prov_hold_place :: proc(graph: ^Flow_Graph, place: Expr, later: []Expr, through: []int = nil) -> []int {
 	if !prov_indices_may_write(graph.k.c, later) {
 		return nil
+	}
+	if at, in_result := prov_inout_result_place(graph, place, expr_span(place)); in_result {
+		// The write of a prepared destination uses what the call names itself.
+		return prov_is_prepared(graph, place) ? nil : at
 	}
 	return prov_hold_found(graph, place, through, .Place)
 }

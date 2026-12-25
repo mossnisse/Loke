@@ -203,13 +203,13 @@ emit_spawn_frame :: proc(e: ^Emitter, task: ^Spawn_Task) -> string {
 emit_spawn_arguments :: proc(
 	e: ^Emitter, task: ^Spawn_Task, call: ^Expr_Call, callee_type: ^Type_Info, frame: string,
 ) -> (owned: [dynamic]Deferred) {
-	operands := make([]string, len(call.bound))
-	defer delete(operands)
+	operands, places := make([]string, len(call.bound)), make([]string, len(call.bound))
+	defer { delete(operands); delete(places) }
 	for step in 0 ..< len(call.bound) {
 		index := call_slot_at(call, step)
 		argument := call.bound[index]
 		type := callee_type.parameters[index]
-		bind_default_parameters(e, argument, callee_type, operands)
+		bind_default_parameters(e, argument, callee_type, operands, places)
 		field := spawn_field_address(e, task.frame, frame, spawn_argument_field(task, index))
 		if call_packs(call, index) {
 			pack := symbol_of(e.c, type_of(e.c, task.frame).fields[spawn_argument_field(task, index)]).type
@@ -217,10 +217,13 @@ emit_spawn_arguments :: proc(
 			continue
 		}
 		bound: string
+		// The task's own copy is in the frame; a place it is lent is the parent's.
+		places[index] = field
 		switch task.kinds[index] {
 		case .Address:
 			address := emit_address(e, argument)
 			store_scalar(e, "ptr", address, field)
+			places[index] = address
 			mode := param_mode_at(callee_type, index)
 			bound = param_mode_is_pointer(mode) ? address : load_place(e, type, address)
 		case .Copy:

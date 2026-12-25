@@ -620,6 +620,38 @@ checklist.
   its elements are dropped there. They were dropped at the end of the statement, though a view of them
   could be used later. Upgrade by giving the header an initial statement, or a block around it, where
   the earlier drop matters.
+- What an indexed or sliced value was found in stays borrowed until its indices are evaluated
+  ([Evaluation order](docs/design.md#evaluation-order)), also when it is a call's result, a literal, or
+  a view: `row(inout g, 0).cells[clear(inout g)]` and `xs[:][replace(inout xs)]` read freed memory. So
+  does the place an `inout` result names while a map literal's value or `box`'s allocator is. It is
+  `L0511`, `L0512`, `L0537`, or `L0641`. Upgrade by evaluating the index first.
+- The place a call's `inout` result names is borrowed from what the call was lent through a pointer an
+  argument holds, and from a global the callee names ([`inout`
+  results](docs/design.md#inout-results)). A borrow of a local could be stored there, and
+  `shared().xs.append(shared().xs.len())` names the global twice. It is `L0511`, `L0512`, `L0513`, or
+  `L0647`. Upgrade by storing what lives longer, or by evaluating the argument first.
+- An allocator taken from a provider a call names, as `place(inout pool).allocator()` or
+  `pool.lent()^.allocator()`, or from one inside an `inout` parameter, is that provider's
+  ([Allocator regions and region provenance](docs/design.md#allocator-regions-and-region-provenance)).
+  What it allocated could be returned past the end of the arena. It is `L0592` or `L0537`. Upgrade by
+  taking the arena from the caller.
+- Two calls a constant `foreach` makes to one operator, or two uses of one default, each borrow their
+  own arguments. The first call's were taken for the second's, so freed memory could be read. It is
+  `L0511` or `L0512`. Upgrade by ending the borrow first.
+- A container's insertion taken as a procedure value or met as a slot is `L0491` for move-only
+  elements, and so is an `append` of elements that hold borrows; another keeps what its element
+  borrows ([Container insertion](docs/design.md#container-insertion)). `([dynamic]Token).insert` freed
+  an element twice, and a borrow could outlive its local. A kept borrow is `L0513` or `L0592`. Upgrade
+  by wrapping the operation in a procedure.
+- A file-scope `when` condition that calls a procedure whose body uses a record or a distinct type waits
+  for the branches that may declare its lifecycle hooks, and so does one asking for `Cloneable`
+  ([when statement](docs/design.md#when-statement)). The body kept the copies and drops of a type
+  without the hook, in the program too. Where such a branch depends on the condition, it is `L0389`.
+  Upgrade by moving the `impl` block out of the `when`.
+- A `spawn` of a procedure that never returns is a task as any other
+  ([Diverging procedures](docs/design.md#diverging-procedures)): what follows it in the block is
+  checked, and what it was lent stays borrowed until the join. A local could be changed or moved while
+  the task read it. It is `L0500`, `L0511`, or `L0512`. Upgrade by ending the uses before the `spawn`.
 
 ### Added
 
@@ -854,6 +886,28 @@ checklist.
 
 ### Fixed
 
+- A default that borrows a parameter, as `view: []int = r.cells[:]`, borrows this call's argument in a
+  loop and in a `spawn` ([Evaluation order](docs/design.md#evaluation-order)). Every turn's borrowed one
+  copy of it, which the last turn had written.
+- A container's `sort`, `resize`, and other operations work through a slot or a procedure value that is
+  their only use, and a container meets a slot whether or not the program looked its operation up first
+  ([Interface bodies](docs/design.md#interface-bodies)). A slot was reported missing, or the program
+  did not link.
+- `sort` and a map's keys in a body that runs for an early `when` find an `operator(<)`, `==`, or `hash`
+  declared in a later one ([when statement](docs/design.md#when-statement)).
+- A container of move-only elements may have a `via` allocator
+  ([Allocators](docs/design.md#allocators)).
+- Of several `hook(copy)`s with bounds on a generic record, the one whose bound holds makes the copies
+  ([Lifecycle hooks and resource types](docs/design.md#lifecycle-hooks-and-resource-types)). The
+  record was move-only where the first one's did not.
+- A type that contains itself through many fixed arrays is checked in time that does not double with
+  each.
+- A warning in a spawned call, or in its procedure, is reported once, and an unknown type in that
+  procedure's signature is no longer an internal error.
+- What `pop` or `remove` takes from a container in a call's `inout` result, and what a method returns
+  out of a record behind a pointer, borrows nothing of the container or record
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). Of two `inout` arguments, only
+  the one an `inout` result is in stays borrowed.
 - An index or an `in` element that a built-in type does not take finds a user `operator([])`,
   `operator([]=)`, or `operator(in)`, as `a[Dir.north]` or `s[1]` on a `string` ([Operator lookup and
   overload resolution](docs/design.md#operator-lookup-and-overload-resolution)).

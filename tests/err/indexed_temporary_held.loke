@@ -1,0 +1,50 @@
+// design.md "Evaluation order": an indexed operand is evaluated before its indices and
+// read after them, so what a temporary one borrows or owns must still be there. Each call
+// a constant loop makes borrows its own turn's arguments.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+View :: struct { v: []int }
+impl View {
+	at :: operator([]) proc(self: View, i: int) -> int { return self.v[i]; }
+	part :: operator([:]) proc(self: View, lo, hi: int) -> []int { return self.v[lo:hi]; }
+	same :: operator(-) proc(a: View) -> View { return a; }
+}
+wrap :: proc(xs: []int) -> View { return View{xs}; }
+pick :: proc(a: View, b: View = -a) -> View { return b; }
+replace :: proc(xs: inout [dynamic]int) -> int { xs = [dynamic]int{5}; return 0; }
+
+slice_local :: proc(xs: inout [dynamic]int) -> int { v := xs[:]; return v[replace(inout xs)]; }          // ERROR
+slice_written :: proc(xs: inout [dynamic]int) -> int { return xs[:][replace(inout xs)]; }                // ERROR
+call_result :: proc(xs: inout [dynamic]int) -> int { return wrap(xs[:])[replace(inout xs)]; }            // ERROR
+literal :: proc(xs: inout [dynamic]int) -> int { return View{xs[:]}[replace(inout xs)]; }                // ERROR
+part :: proc(xs: inout [dynamic]int) -> int { return wrap(xs[:])[replace(inout xs) : 1].len(); }         // ERROR
+
+turns :: proc() {
+	lists := [2][dynamic]int{{0}, {1}};
+	last := View{};
+	foreach ($i in 0 ..< 2) { last = -View{lists[i][:]}; }
+	lists[1] = [dynamic]int{2};   // ERROR
+	fmt.println(last.v[0]);
+}
+
+defaults :: proc() {
+	a := [dynamic]int{0};
+	b := [dynamic]int{1};
+	_ = pick(View{a[:]});
+	last := pick(View{b[:]});
+	b = [dynamic]int{2};   // ERROR
+	fmt.println(last.v[0]);
+}
+
+numbers :: proc(a: mem.Allocator) -> [dynamic]int { return make([dynamic]int, 2, a); }
+reset :: proc(@(allocator_reset) a: mem.Allocator) -> int { free_all(a); return 0; }
+owned :: proc() -> int {
+	arena := mem.Arena.init();
+	a := arena.allocator();
+	return numbers(a)[reset(a)];   // ERROR
+}
+
+main :: proc() {}

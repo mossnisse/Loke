@@ -418,9 +418,11 @@ report_stalled_when :: proc(k: ^Checker, item: ^Item_When) -> bool {
 		)
 		return false
 	case .Hook:
+		asks := missing == "is_copyable" || missing == "try_clone" || missing == "clone"
 		errorf(
 			k.c, expr_span(item.cond), "L0389",
-			"this `when` condition asks `is_copyable`, whose answer a lifecycle hook in an `impl` block in a `when` not selected may change",
+			"this `when` condition %s `%s`, whose %s a lifecycle hook in an `impl` block in a `when` not selected may change",
+			asks ? "asks" : "runs a body that uses", missing, asks ? "answer" : "copies and drops",
 		)
 		return false
 	case .Operator:
@@ -530,13 +532,16 @@ When_Walk :: struct {
 	missing:   string,
 	// What ended the walk.
 	wait:      When_Wait,
+	// Inside a body the condition runs, whose copies and drops are decided when it is
+	// checked, and it is checked once.
+	in_body:   bool,
 	// The package whose imports bound which pending `impl` blocks it waits on.
 	origin:    Package_Id,
 }
 
 // What a condition waits on: a name a branch may declare, a member an `impl`
 // block in a branch may declare, an operator or conversion one may, or, for
-// `is_copyable`, a hook one may hold.
+// `is_copyable`, `Cloneable`, or a record a body it runs handles, a hook one may hold.
 When_Wait :: enum u8 {
 	Name,
 	Member,
@@ -627,6 +632,11 @@ unresolved_name :: proc(w: ^When_Walk, e: Expr) -> string {
 		}
 		if missing := unresolved_name(w, v.operand); missing != "" {
 			return missing
+		}
+		if v.operand != nil && (v.name.text == "sort" || v.name.text == "reverse_sort") {
+			if missing := unresolved_in_operation(w, {"<"}, v.operand); missing != "" {
+				return missing
+			}
 		}
 		return unresolved_in_member(w, v)
 	case ^Expr_Call:
@@ -1103,7 +1113,14 @@ unresolved_in_package :: proc(w: ^When_Walk, target: ^Package, ident: ^Expr_Iden
 unresolved_in_symbol :: proc(w: ^When_Walk, id: Symbol_Id) -> string {
 	k := w.k
 	symbol := symbol_of(k.c, id)
-	if symbol == nil || symbol.decl == nil || id in w.seen {
+	if symbol == nil || symbol.decl == nil {
+		return ""
+	}
+	if w.in_body && decl_may_have_hook(symbol.decl) && pending_block_holds_hook(k.c, w.origin) {
+		w.wait = .Hook
+		return identifier_text(k.c, symbol.name)
+	}
+	if id in w.seen {
 		return ""
 	}
 	w.seen[id] = true
@@ -1120,6 +1137,17 @@ unresolved_in_symbol :: proc(w: ^When_Walk, id: Symbol_Id) -> string {
 	w.visible = bound
 	w.group_owner = symbol.owner_type
 	return unresolved_in_stmt(w, symbol.decl)
+}
+
+// Whether `d` declares a type a lifecycle hook can belong to: a record, a union that may
+// hold one, or a distinct type.
+@(private = "file")
+decl_may_have_hook :: proc(d: ^Decl) -> bool {
+	#partial switch _ in decl_value(d) {
+	case ^Type_Record, ^Type_Distinct:
+		return true
+	}
+	return false
 }
 
 // A form that binds names of its own, which end with it.
@@ -1141,6 +1169,9 @@ unresolved_in_own_scope :: proc(w: ^When_Walk, e: Expr) -> string {
 		if missing := unresolved_in(w, ..v.where_clauses); missing != "" {
 			return missing
 		}
+		in_body := w.in_body
+		defer w.in_body = in_body
+		w.in_body = true
 		return unresolved_in_stmt(w, v.body)
 	case ^Type_Record:
 		if missing := unresolved_in_generics(w, v.generic_params); missing != "" {
@@ -1175,6 +1206,11 @@ unresolved_in_own_scope :: proc(w: ^When_Walk, e: Expr) -> string {
 			return missing
 		}
 		for requirement in v.requirements {
+			// The compiler supplies these two to what a hook leaves copyable.
+			if slot := requirement.name.text; (slot == "try_clone" || slot == "clone") && pending_block_holds_hook(w.k.c, w.origin) {
+				w.wait = .Hook
+				return slot
+			}
 			// A requirement's bindings are its own, and name values only in its expression.
 			requirement_bound := len(w.bound)
 			for group in requirement.bindings {

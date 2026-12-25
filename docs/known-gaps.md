@@ -359,6 +359,24 @@ address :: proc(values: []mut Job) -> int { return at(&values[grab(values)]); }
 field :: proc(values: []mut Job) -> int { return values[grab(values)].d; }
 ```
 
+### A view a procedure returns out of a pointer's target keeps the target borrowed
+
+design.md "Weakening and reborrows" ends a reborrow with its last use, and a view copied out of what
+it names is not one. A procedure given the record by pointer or `inout` that returns such a view keeps
+the record borrowed for as long as the view is used; a method called on the record does not:
+
+```loke
+It :: struct { v: []int, at: int }
+rest :: proc(it: inout It) -> []int { it.at += 1; return it.v; }
+impl It { left :: proc(self: inout) -> []int { self.at += 1; return self.v; } }
+Holder :: struct { it: It }
+method :: proc(h: ^mut Holder) -> int { p := h^.it.left(); h^.it.at = 0; return p.len(); }
+free :: proc(h: ^mut Holder) -> int { p := rest(inout h^.it); h^.it.at = 0; return p.len(); }   // error[L0641]
+```
+
+So does a method called on a part of a call's `inout` result, as `same(inout h).it.left()`. Writing the
+record before the call, or a method, avoids it.
+
 ### A pointer may be swapped with a reborrow written `&mut p^`
 
 design.md "Evaluation order" borrows what each value of an assignment does until it is

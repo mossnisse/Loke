@@ -51,6 +51,8 @@ prov_inout_receiver :: proc(
 	         prov_receiver_contract(c, symbol_of(c, v.resolution.chosen_overload)) == .Lends_Held
 	removes := .Removes_Element in CONTAINER_OP_EFFECTS[input.container]
 	switch {
+	case lends && through:
+		actual = prov_load_content(graph, carriers, below, prov_type(graph, argument), expr_span(argument), reads_only = true, place = argument)
 	case lends:
 		actual = prov_carrier_slots(graph, argument)
 	case named && removes:
@@ -204,6 +206,13 @@ prov_call_argument :: proc(
 		walk_flow_expr(graph, argument)
 		actual, _ = prov_inout_result_place(graph, argument, expr_span(argument))
 		borrowed^ = prov_join(graph, borrowed^, actual)
+		if index == 0 && .Removes_Element in CONTAINER_OP_EFFECTS[input.container] {
+			element := underlying_info(c, prov_type(graph, argument)).element
+			actual = prov_load_content(graph, actual, prov_element_path(graph, v, nil, input.container), element, v.span)
+			for slot in actual {
+				graph.prov_slots[slot].moved_out = true
+			}
+		}
 		return actual
 	case .Inout_Receiver:
 		return prov_inout_receiver(graph, v, index, input, borrowed, reserved)

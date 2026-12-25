@@ -1,0 +1,21 @@
+L0592
+@19:63
+this result is backed by `a`, an allocator region that ends when this procedure returns
+L0592
+@20:71
+this result is backed by `p`, an allocator region that ends when this procedure returns
+L0592
+@21:65
+this result is backed by `a`, an allocator region that ends when this procedure returns
+L0592
+@22:75
+this result is backed by `p`, an allocator region that ends when this procedure returns
+L0592
+@23:73
+this result is backed by `p`, an allocator region that ends when this procedure returns
+L0592
+@24:76
+this result is backed by `p`, an allocator region that ends when this procedure returns
+L0537
+@29:2
+this reset would end the region backing `xs`, which is still live here

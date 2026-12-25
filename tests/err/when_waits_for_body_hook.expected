@@ -1,0 +1,3 @@
+L0389
+@7:7
+this `when` condition runs a body that uses `H`, whose copies and drops a lifecycle hook in an `impl` block in a `when` not selected may change

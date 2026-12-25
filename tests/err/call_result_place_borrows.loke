@@ -1,0 +1,66 @@
+// design.md "`inout` results": the place a call names is borrowed from what the call was
+// lent, or from what the callee reaches by itself, for as long as the place is used:
+// while an index into it is evaluated, for a pointer taken from it, and for what is
+// stored there. The controls in tests/run/call_result_place_borrows.loke are accepted.
+package main;
+
+import "core:fmt";
+
+Row :: struct { cells: [4]int, xs: [dynamic]int, m: map[int]int, name: string, view: []int, n: int }
+Grid :: struct { rows: [dynamic]Row }
+impl Grid { at :: operator([]) proc(self: inout Grid, i: int) -> inout Row { return inout self.rows[i]; } }
+row :: proc(g: inout Grid, i: int) -> inout Row { return inout g.rows[i]; }
+clear :: proc(g: inout Grid) -> int { g.rows.clear(); return 0; }
+
+Squares :: struct { cells: [4]int }
+impl Squares {
+	get :: operator([]) proc(self: Squares, i: int) -> int { return self.cells[i]; }
+	set :: operator([]=) proc(self: inout Squares, i: int, v: int) { self.cells[i] = v; }
+}
+Board :: struct { all: [dynamic]Squares }
+square :: proc(b: inout Board, i: int) -> inout Squares { return inout b.all[i]; }
+wipe :: proc(b: inout Board) -> int { b.all.clear(); return 0; }
+
+// The index frees the storage the place was found in.
+array_part :: proc(g: inout Grid) -> int { return row(inout g, 0).cells[clear(inout g)]; }     // ERROR
+list_part :: proc(g: inout Grid) -> int { return row(inout g, 0).xs[clear(inout g)]; }         // ERROR
+map_part :: proc(g: inout Grid) -> int { return row(inout g, 0).m[clear(inout g)]; }           // ERROR
+operator_part :: proc(g: inout Grid) -> int { return g[0].cells[clear(inout g)]; }             // ERROR
+user_index :: proc(b: inout Board) -> int { return square(inout b, 0)[wipe(inout b)]; }        // reads a copy
+user_store :: proc(b: inout Board) { square(inout b, 0)[wipe(inout b)] = 7; }                  // ERROR
+
+// A key and a boxed value are cloned once what follows them is evaluated.
+map_key :: proc(g: inout Grid) { m := map[string]int{row(inout g, 0).name = clear(inout g)}; _ = m; }   // ERROR
+
+// A place reached through what the argument holds is in what that names.
+Holder :: struct { target: ^mut Row }
+held :: proc(h: inout Holder) -> inout Row { return inout h.target^; }
+stored_below :: proc() {
+	kept := Row{};
+	h := Holder{&mut kept};
+	{
+		local := [2]int{1, 2};
+		held(inout h).view = local[:];   // ERROR: `local` ends before `kept`
+	}
+	fmt.println(kept.view.len());
+}
+
+// So is one in a global.
+state: Row;
+shared :: proc() -> inout Row { return inout state; }
+stored_in_global :: proc() { local := [2]int{1, 2}; shared().view = local[:]; }                // ERROR
+global_pointer :: proc() { p := &mut shared().n; state.n = 1; p^ = 2; }                        // ERROR
+global_index :: proc() -> int { return shared().xs[refill()]; }                                // ERROR
+refill :: proc() -> int { state.xs = [dynamic]int{5}; return 0; }
+
+// Of two arguments, the one the summary names.
+second :: proc(a: inout Row, b: inout Row) -> inout Row { return inout b; }
+second_argument :: proc() {
+	a := Row{};
+	b := Row{};
+	p := &mut second(inout a, inout b).n;
+	b.n = 1;   // ERROR
+	p^ = 2;
+}
+
+main :: proc() {}

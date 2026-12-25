@@ -966,6 +966,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.spawn_tasks = make([dynamic]^Spawn_Task, 0, 2, c.semantic_allocator)
 	c.spawn_calls = make(map[^Expr_Call]^Spawn_Task, 2, c.semantic_allocator)
 	c.lifecycles = make(map[Type_Id]^Lifecycle, c.semantic_allocator)
+	c.open_lifecycles = make([dynamic]Type_Id, c.semantic_allocator)
 	c.validated_attributes = make(map[u64]bool, c.semantic_allocator)
 	c.reported_copy_failures = make(map[u64]bit_set[Copy_Failure], c.semantic_allocator)
 	c.reported_generic_hooks = make(map[u64]bool, c.semantic_allocator)

@@ -41,7 +41,9 @@ prov_written_targets :: proc(graph: ^Flow_Graph, destination: Value_Id, as_place
 	if as_place || !type_is_carrier(graph.k.c, value.type) {
 		if through := prov_place_carrier(graph, destination); through != 0 {
 			carrier = through
-		} else if as_place && value.temporary && !type_is_carrier(graph.k.c, value.type) {
+		} else if as_place && prov_expr_is_temporary(value.origin) && !type_is_carrier(graph.k.c, value.type) {
+			// A temporary, or a place a call's `inout` result names by unsafe means, as a
+			// lock's guard does, is storage of its own.
 			storage := prov_storage_id(graph, Written_Storage{temporary = expr_base(value.origin), type = value.type})
 			prov_note_alias_source(graph, storage, destination, nil)
 			return slice.clone([]Written_Alias{{target = storage}}, graph.alloc)
@@ -91,7 +93,9 @@ prov_place_aliases :: proc(graph: ^Flow_Graph, id: Value_Id, unresolved: bool) -
 	case Value_Id:
 		aliases = prov_load_aliases(graph, prov_place_aliases(graph, base, unresolved), value.place.path, value.unknown_alias)
 	case:
-		if _, is_call := value.form.(Prov_Form_Call); is_call {
+		if places, in_result := prov_inout_result_places(graph, id); in_result {
+			aliases = prov_load_aliases(graph, places, nil, value.unknown_alias)
+		} else if _, is_call := value.form.(Prov_Form_Call); is_call {
 			aliases = prov_call_result_aliases(graph, id)
 		} else {
 			aliases = prov_place_aliases(graph, prov_read_fallback(value.form), unresolved)
@@ -101,6 +105,47 @@ prov_place_aliases :: proc(graph: ^Flow_Graph, id: Value_Id, unresolved: bool) -
 		return make([]Written_Alias, 1, graph.alloc)
 	}
 	return aliases
+}
+
+// Where the place `id` names is: what a borrow of it points at. An unresolved
+// alternative alone where nothing says.
+@(private)
+prov_named_places :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_Alias {
+	value := prov_value(graph, id)
+	if storage, direct := value.place.base.(Storage_Id); direct {
+		return slice.clone([]Written_Alias{{target = storage, at = value.place.path}}, graph.alloc)
+	}
+	if places, in_result := prov_inout_result_places(graph, id); in_result && len(places) > 0 {
+		return places
+	}
+	out := make([dynamic]Written_Alias, graph.alloc)
+	for alias in prov_written_targets(graph, id, as_place = true) {
+		alias := alias
+		alias.at = prov_concat_path(graph, alias.at, value.place.path)
+		append(&out, alias)
+	}
+	if len(out) == 0 { append(&out, Written_Alias{}) }
+	return out[:]
+}
+
+// design.md "`inout` results": where the place `id` names is, when it is a call's
+// `inout` result or a part of one, which the call's own arguments say.
+@(private)
+prov_inout_result_places :: proc(graph: ^Flow_Graph, id: Value_Id) -> (places: []Written_Alias, ok: bool) {
+	at, below := prov_inout_result_in(graph, prov_value(graph, id).origin)
+	if at == nil {
+		return nil, false
+	}
+	call := id
+	for expr_base(prov_value(graph, call).origin) != expr_base(at) {
+		call = prov_read_fallback(prov_value(graph, call).form)
+	}
+	if operator := prov_operator_value(prov_value(graph, call).form); operator != 0 {
+		call = operator
+	}
+	places = prov_call_result_aliases(graph, call)
+	for &alias in places { alias.at = prov_concat_path(graph, alias.at, below) }
+	return places, true
 }
 
 // design.md "Procedure result contracts": what a call's result may point at, by
@@ -160,7 +205,9 @@ prov_dependency_aliases :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, argume
 		append(&out, Written_Alias{})
 	}
 	for index in 0 ..< min(len(arguments), len(dependencies.params)) {
-		held := prov_value_aliases(graph, arguments[index])
+		// A lent argument is named by its place, as a pointer to it would be.
+		lent := prov_argument_lends_place(graph, form.call, index)
+		held := lent ? prov_named_places(graph, arguments[index]) : prov_value_aliases(graph, arguments[index])
 		if dependencies.params[index] {
 			append(&out, ..prov_result_taken_aliases(graph, form, dependencies, index, held))
 		}

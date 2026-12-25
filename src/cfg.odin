@@ -214,6 +214,9 @@ Flow_Graph :: struct {
 	// is part of, made when the destination was prepared
 	// (`prov_prepare_inout_result`): `prov_call` does not make it again.
 	prepared_call:  ^Expr_Call,
+	// The call the `spawn` being walked starts. It runs on the worker, so one that
+	// diverges does not end this path.
+	spawned:        ^Expr_Call,
 	// Lifecycle counts temporary providers until their statement boundary;
 	// provenance keeps their region tokens in `temp_providers` instead.
 	temp_provider_count: int,
@@ -1236,6 +1239,9 @@ walk_returned_value :: proc(graph: ^Flow_Graph, value: ^Return_Value) {
 // enclosing scope's cleanup drops after the join.
 @(private = "file")
 walk_flow_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
+	outer := graph.spawned
+	defer graph.spawned = outer
+	graph.spawned, _ = s.call.(^Expr_Call)
 	if graph.mode != .Lifecycle {
 		prov_spawn(graph, s)
 		return
@@ -2259,7 +2265,7 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 		loans := walk_flow_call(graph, v)
 		// design.md "Diverging procedures": once its operands are evaluated, a
 		// diverging call ends the path, so nothing after it is reached.
-		if call_diverges(graph.k.c, v) {
+		if v != graph.spawned && call_diverges(graph.k.c, v) {
 			link_unwind_after_moves(graph, e)
 			graph.current = NO_BLOCK
 		}

@@ -1,0 +1,15 @@
+// design.md "Spawn statements", "Diverging procedures": a spawned call that never returns
+// diverges on its task, so what it was lent stays borrowed until the join its parent waits at.
+package main;
+
+import "core:os";
+
+serve :: proc(p: ^int) -> ! { os.exit(i32(p^)); }
+
+main :: proc() {
+	n := 7;
+	parallel {
+		spawn serve(&n);
+		n = 8;   // ERROR
+	}
+}

@@ -332,6 +332,11 @@ prov_provided_region :: proc(graph: ^Flow_Graph, id: Value_Id) -> Region_Set {
 		if descriptor := graph.roots[int(root)]; descriptor.kind == .Local && descriptor.symbol != INVALID_SYMBOL {
 			return prov_provider_region_at(graph, descriptor.symbol, path)
 		}
+		// One inside a parameter, as `pool.arena`: what that received.
+		symbol := graph.roots[int(root)].symbol
+		if sym := symbol_of(c, symbol); sym != nil && sym.kind == .Parameter && symbol in graph.region_of {
+			return graph.region_of[symbol]
+		}
 	}
 	if set, known := prov_provider_through_carrier(graph, id); known {
 		return set
@@ -340,22 +345,27 @@ prov_provided_region :: proc(graph: ^Flow_Graph, id: Value_Id) -> Region_Set {
 }
 
 // A provider reached through a carrier, when that names one: what a local pointer
-// points at, or what a call's result does, which for a handle's `get()` is the
-// handle, whose end ends the provider (design.md "Shared ownership"). What a received
-// carrier reaches is its argument's, which the parameter's position names.
+// points at, a call's `inout` result, or what a call's result points at, which for
+// a handle's `get()` is the handle, whose end ends the provider (design.md "Shared
+// ownership"). What a received carrier reaches is its argument's, which the
+// parameter's position names.
 @(private = "file")
 prov_provider_through_carrier :: proc(graph: ^Flow_Graph, id: Value_Id) -> (Region_Set, bool) {
 	value := prov_value(graph, id)
+	// design.md "`inout` results": a place a call names is in what it was lent.
+	aliases, in_result := prov_inout_result_places(graph, id)
 	carrier := id
 	if base, indirect := value.place.base.(Value_Id); indirect { carrier = base }
-	if !prov_type_is_view_carrier(graph.k.c, prov_value(graph, carrier).type) { return {}, false }
-	aliases := prov_value_aliases(graph, carrier)
+	if !in_result {
+		if !prov_type_is_view_carrier(graph.k.c, prov_value(graph, carrier).type) { return {}, false }
+		aliases = prov_value_aliases(graph, carrier)
+	}
 	if len(aliases) == 0 { return {}, false }
 	set := Region_Set{}
 	// A place reached through the carrier is that part of what it views.
-	viewed := underlying_info(graph.k.c, prov_value(graph, carrier).type).element
-	below: []Proj_Step
-	if carrier != id { viewed, below = value.type, value.place.path }
+	viewed := value.type
+	if carrier == id && !in_result { viewed = underlying_info(graph.k.c, value.type).element }
+	below := value.place.path if carrier != id else nil
 	for alias in aliases {
 		at := alias
 		at.at = prov_concat_path(graph, alias.at, below)
@@ -378,7 +388,7 @@ prov_merge_provider_viewed :: proc(graph: ^Flow_Graph, alias: Written_Alias, vie
 	holder := symbol_of(c, descriptor.symbol)
 	if holder != nil && holder.kind == .Parameter {
 		received, seeded := graph.region_of[descriptor.symbol]
-		if !seeded || !prov_type_is_view_carrier(c, holder.type) { return false }
+		if !seeded || !prov_type_is_view_carrier(c, holder.type) && !param_mode_is_pointer(holder.mode) { return false }
 		region_merge(set, received)
 		return true
 	}

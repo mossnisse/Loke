@@ -52,7 +52,7 @@ prov_synthetic_call :: proc(
 	graph: ^Flow_Graph, callee: Symbol_Id, bound: []Expr, type: Type_Id, span: Span, indexes := false,
 	order: []int = nil,
 ) -> ^Expr_Call {
-	key := Prov_Synthetic_Call_Key{callee, type, span, graph.expansion, indexes}
+	key := Prov_Synthetic_Call_Key{rawptr(expr_base(bound[0])), callee, type, span, graph.expansion, indexes}
 	cached := graph.effect_program != nil
 	if cached {
 		if call, found := graph.input.synthetic_calls[key]; found { return call }
@@ -65,7 +65,7 @@ prov_synthetic_call :: proc(
 	call.resolution = Resolution{kind = .User_Operator, symbol = callee, chosen_overload = callee}
 	call.operation = Call_Procedure{}
 	call.bound_order = order
-	if indexes && len(bound) > 1 {
+	if indexes && len(bound) > 1 && prov_receiver_found_again(graph, bound[0]) {
 		call.bound_order = make([]int, len(bound), graph.alloc)
 		for index in 1 ..< len(bound) {
 			call.bound_order[index - 1] = index
@@ -74,6 +74,15 @@ prov_synthetic_call :: proc(
 	}
 	if cached { graph.input.synthetic_calls[key] = call }
 	return call
+}
+
+// Whether an indexing receiver is a place named or reached from a named one.
+@(private = "file")
+prov_receiver_found_again :: proc(graph: ^Flow_Graph, receiver: Expr) -> bool {
+	if _, _, named := prov_place_of(graph, receiver); named {
+		return true
+	}
+	return prov_place_reservable(graph, receiver)
 }
 
 // The call an expression makes, if it is one: a spelled call or a user operator.
@@ -135,7 +144,7 @@ prov_inout_result_place :: proc(graph: ^Flow_Graph, e: Expr, span: Span) -> (pla
 
 // The call `e` is, or is part of the result of (`inout_result_holding`), and `e`'s
 // path `below` that result; nil where there is none.
-@(private = "file")
+@(private)
 prov_inout_result_in :: proc(graph: ^Flow_Graph, e: Expr) -> (at: Expr, below: []Proj_Step) {
 	at = inout_result_holding(graph.k.c, e)
 	if at == nil {
@@ -359,7 +368,8 @@ prov_handle_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	region, _ := prov_handle_region(graph, v, receiver_value)
 	// Querying a policy does not evaluate it. Only this walk creates a
 	// provider whose lifetime ends with the statement (design.md "Allocators").
-	if prov_expr_is_temporary(receiver) && region.locals != 0 {
+	temporary := prov_value(graph, receiver_value).temporary
+	if temporary && region.locals != 0 {
 		append(&graph.temp_providers, Temp_Provider{bit = region.locals, span = expr_span(receiver)})
 	}
 	root: Root_Id
@@ -375,7 +385,9 @@ prov_handle_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		if _, named := receiver.(^Expr_Ident); named && graph.effect_program != nil {
 			append(&graph.effect_program.root_regions, Prov_Root_Region{root, v, receiver_value})
 		}
-	} else if prov_expr_is_temporary(receiver) {
+	} else if held, in_result := prov_inout_result_place(graph, receiver, expr_span(receiver)); in_result {
+		return prov_join(graph, loans, held)
+	} else if temporary {
 		root = prov_temp_root(graph, expr_span(receiver))
 	} else {
 		return loans
@@ -687,6 +699,11 @@ prov_lend_copied_place :: proc(graph: ^Flow_Graph, value: Expr) -> []int {
 	}
 	if carriers, _, through := prov_read_through_carrier(graph, value, reads_only = true); through {
 		return prov_reborrow_traversal(graph, carriers, expr_span(value), false)
+	}
+	if inout_result_holding(graph.k.c, value) != nil {
+		walk_flow_expr(graph, value)
+		place, _ := prov_inout_result_place(graph, value, expr_span(value))
+		return place
 	}
 	return nil
 }

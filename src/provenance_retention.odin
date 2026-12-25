@@ -116,6 +116,10 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 	}
 	prov_call_written_regions(graph, prov_input_value(graph, v))
 	prov_call_thread_local_writes(graph, v, actuals)
+	// What a container operation keeps lands in its place (`prov_container_content`).
+	if call_container_op(graph.k.c, v) != .None {
+		return
+	}
 	destinations: []int
 	for held, index in actuals {
 		level := proc_param_escape(graph.k.c, proc_type, index)
@@ -801,8 +805,20 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 prov_targets_left :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, targets: []Symbol_Id, index: int) -> (region, owned: Region_Set) {
 	c := graph.k.c
 	for target in targets {
+		sym := symbol_of(c, target)
+		// A container's insertion called through a value or a slot has no body to
+		// summarize: it leaves in the container what it stores.
+		if .Stores_Content in CONTAINER_OP_EFFECTS[sym.container_op] {
+			if index == 0 && call_container_op(c, form.call) == .None {
+				for parameter in 1 ..< len(sym.params) {
+					region_add_param(&region, parameter)
+					region_add_param(&owned, parameter)
+				}
+			}
+			continue
+		}
 		summary, found := c.written_summaries[target]
-		hidden := len(form.call.bound) - len(symbol_of(c, target).param_symbols)
+		hidden := len(form.call.bound) - len(sym.param_symbols)
 		if !found || hidden < 0 || hidden > 1 || index < hidden {
 			continue
 		}

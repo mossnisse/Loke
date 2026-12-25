@@ -1,0 +1,24 @@
+L0511
+@19:89
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0511
+@20:83
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0511
+@21:87
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0511
+@22:83
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0511
+@23:80
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0511
+@29:2
+this write of `lists` is not compatible with the read-only slice of it that is still in use
+L0512
+@38:2
+`b` cannot be assigned here: a read-only slice of it is still in use
+L0537
+@47:20
+this reset would end the region backing `this temporary`, which is still live here

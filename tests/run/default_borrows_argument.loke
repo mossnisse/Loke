@@ -1,0 +1,30 @@
+// design.md "Evaluation order": a default that borrows a parameter borrows this call's
+// argument, in a loop and on a task as anywhere else.
+package main;
+
+import "core:fmt";
+
+Record :: struct { cells: [2]int, xs: [dynamic]int, name: string }
+record :: proc(n: int) -> Record { return Record{{n, n}, {n}, "r".copy()}; }
+
+cells :: proc(r: Record, view: []int = r.cells[:]) -> []int { return view; }
+store_field :: proc(slot: []mut int, r: Record, xs: [dynamic]int = r.xs) { slot[0] = r.cells[0] * 10 + xs[0]; }
+store_pointer :: proc(slot: []mut int, r: Record, p: ^Record = &r) { slot[0] = r.cells[0] * 10 + p.cells[1]; }
+written :: proc(r: inout Record, n: int = r.cells[0]) -> int { r.cells[0] = 5; return n; }
+
+main :: proc() {
+	records := [3]Record{record(1), record(2), record(3)};
+	views: [3][]int = {};
+	foreach (i in 0 ..< 3) { views[i] = cells(records[i]); }
+	fmt.println(views[0][0], views[1][0], views[2][0]);
+
+	fields: [3]int = {};
+	pointers: [3]int = {};
+	parallel {
+		foreach (slot, i in fields[mut :].chunks_mut(1).indexed()) { spawn store_field(slot, records[i]); }
+		foreach (slot, i in pointers[mut :].chunks_mut(1).indexed()) { spawn store_pointer(slot, records[i]); }
+	}
+	old: int;
+	parallel { spawn old = written(inout records[0]); }
+	fmt.println(fields, pointers, old, records[0].cells);
+}

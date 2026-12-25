@@ -1,0 +1,99 @@
+// design.md "`inout` results", "Evaluation order": what stays accepted beside
+// tests/err/call_result_place_borrows.loke, indexed_temporary_held.loke and
+// provider_through_call.loke.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+View :: struct { v: []int }
+impl View { at :: operator([]) proc(self: View, i: int) -> int { return self.v[i]; } }
+same_view :: proc(a: View) -> View { return a; }
+Iterator :: struct { v: []int, at: int }
+impl Iterator { rest :: proc(self: inout) -> []int { self.at += 1; return self.v[self.at:]; } }
+Row :: struct { views: [dynamic]View, named: map[string]View, it: Iterator, xs: [dynamic]int, n: int }
+
+same :: proc(r: inout Row) -> inout Row { return inout r; }
+second :: proc(a: inout Row, b: inout Row) -> inout Row { return inout b; }
+
+// Only the argument the result is in stays borrowed.
+other_argument :: proc() {
+	a := Row{};
+	b := Row{};
+	p := &mut second(inout a, inout b).n;
+	a.n = 1;
+	p^ = 2;
+	{
+		local := [1]int{1};
+		second(inout a, inout b).it.v = local[:];
+		second(inout a, inout b).it.v = {};
+	}
+	fmt.println(a.n, b.n, a.it.v.len());
+}
+
+// What is removed, or read through a receiver, borrows nothing of the container.
+taken :: proc(values: []int) {
+	r := Row{views = {View{values}, View{values[1:]}}, named = {"a" = View{values}}, it = {values, 0}};
+	last := same(inout r).views.pop() or_else View{};
+	first := same(inout r).views.remove(0);
+	named := same(inout r).named.remove("a") or_else View{};
+	r.views.append(View{});
+	r.named["b"] = View{};
+	fmt.println(last.v, first.v, named.v);
+}
+through_pointer :: proc(r: ^mut Row) {
+	rest := r^.it.rest();
+	r^.it.at = 0;
+	fmt.println(rest);
+}
+
+state: Row;
+shared :: proc() -> inout Row { return inout state; }
+global :: proc() {
+	shared().n = 3;
+	shared().xs.append(1);
+	shared().xs.append(2);
+	last := shared().xs[1];
+	fmt.println(state.n, state.xs.len(), last);
+}
+
+turns :: proc() {
+	lists := [2][dynamic]int{{0}, {1}};
+	last := View{};
+	foreach ($i in 0 ..< 2) { last = same_view(View{lists[i][:]}); }
+	lists[0] = [dynamic]int{2};
+	fmt.println(last[0], lists[0][0]);
+}
+
+// An index may give the variable a carrier was read from another one.
+exchanged :: proc() {
+	a := [2]int{1, 2};
+	b := [2]int{3, 4};
+	p := &mut a;
+	n := p^[exchange(inout p, &mut b)^[0] - 1];
+	fmt.println(n, p^[0]);
+}
+
+Pool :: struct { arena: mem.Arena, used: int }
+arena_of :: proc(p: inout Pool) -> inout mem.Arena { return inout p.arena; }
+pointer_to :: proc(p: inout Pool) -> ^mut mem.Arena { return &mut p.arena; }
+numbers :: proc(p: inout Pool, n: int) -> [dynamic]int { p.used += 1; return make([dynamic]int, n, p.arena.allocator()); }
+allocated :: proc() {
+	p := Pool{mem.Arena.init(), 0};
+	xs := make([dynamic]int, 2, arena_of(inout p).allocator());
+	ys := make([dynamic]int, 3, pointer_to(inout p)^.allocator());
+	zs := numbers(inout p, 4);
+	fmt.println(xs.len(), ys.len(), zs.len(), p.used);
+}
+
+main :: proc() {
+	values := [3]int{7, 8, 9};
+	r := Row{it = {values[:], 0}};
+	other_argument();
+	taken(values[:]);
+	through_pointer(&mut r);
+	global();
+	turns();
+	exchanged();
+	allocated();
+}

@@ -1519,8 +1519,16 @@ prov_read_index :: proc(graph: ^Flow_Graph, v: ^Expr_Index) -> []int {
 		return content
 	}
 	loans := prov_capture_before(graph, walk_flow_expr(graph, v.operand), v.indices, expr_span(v.operand))
+	owners := len(graph.held_owners)
+	defer resize(&graph.held_owners, owners)
+	prov_hold_owner(graph, v.operand)
 	for index in v.indices {
 		loans = prov_join(graph, loans, walk_flow_expr(graph, index))
+	}
+	// The operand was found before its indices and is read after them.
+	if prov_indices_may_write(graph.k.c, v.indices) {
+		place, _ := prov_inout_result_place(graph, v.operand, expr_span(v.operand))
+		prov_release_hold(graph, prov_join(graph, place, loans), v.span)
 	}
 	return prov_project_content(
 		graph, loans, prov_type(graph, v.operand), prov_index_path(graph, v), prov_type(graph, v), v.span,

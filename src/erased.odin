@@ -739,7 +739,12 @@ request_witness :: proc(k: ^Checker, info: ^Interface_Info, concrete: Type_Id, a
 		}
 		append(&same_interface, witness)
 		k.c.interface_witnesses[info.symbol] = same_interface
-		for slot in witness.slots { enroll_synth(k.c, slot.target) }
+		for slot in witness.slots {
+			enroll_synth(k.c, slot.target)
+			if target := symbol_of(k.c, slot.target); target != nil {
+				check_container_value(k, span, target)
+			}
+		}
 		if view, viewed := k.c.dyn_types[dyn_key(k.c, info.symbol, args, false)]; viewed {
 			request_base_witnesses(k, witness, view)
 		}

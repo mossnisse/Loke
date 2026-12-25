@@ -1,0 +1,9 @@
+// design.md "when statement": a condition running a body that uses a record waits for the
+// branches that may declare its hooks, so one that decides such a branch cannot be settled.
+package main;
+
+H :: struct { id: int }
+f :: proc() -> int { h := H{1}; return h.id; }
+when (f() == 1) { impl H { release :: hook(drop) proc(self: inout H) {} } }   // ERROR
+
+main :: proc() {}

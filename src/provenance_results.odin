@@ -356,7 +356,8 @@ prov_inout_value :: proc(graph: ^Flow_Graph, place: []int, type: Type_Id, span: 
 
 // design.md "`inout` results": the place a call's `inout` result names, of
 // `result_type`, is in what an `inout` argument is, or in what a mutable carrier it is
-// given leads to, where the callee's summary says it may be.
+// given leads to, where the callee's summary says it may be, or in what the callee
+// reaches by itself, as a global.
 @(private = "file")
 prov_inout_actuals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int, result_type: Type_Id) -> []int {
 	c := graph.k.c
@@ -365,23 +366,47 @@ prov_inout_actuals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int, 
 	prov_note_summary_dependency(graph, callee)
 	summary, _ := result_summary(c, callee)
 	direct := prov_has_direct_body(c, callee)
+	// A place the body reaches by unsafe means, as a lock's guard does, is in nothing the
+	// summary names, so any `inout` argument may have lent it.
+	traced := summary.static || summary.thread || len(summary.globals) > 0 || len(summary.contents) > 0
+	for wanted, index in summary.params {
+		traced ||= wanted || summary.param_loads[index] != 0
+	}
 	out: []int
 	for slots, index in actuals {
-		if prov_argument_is_inout(graph, v, index) {
+		is_inout := prov_argument_is_inout(graph, v, index)
+		if !is_inout && (!type_carries_borrow(c, prov_parameter_type(graph, v, index)).mutable || proc_param_escape(c, proc_type, index) == .None) {
+			continue
+		}
+		summarized := index < len(summary.params)
+		loads := summarized ? summary.param_loads[index] != 0 : !direct
+		if !loads && !(summarized && summary.params[index]) && !(is_inout && !traced) {
+			continue
+		}
+		if is_inout {
+			// Reached through what the argument holds, the place still ends with it, as
+			// what a lock's guard hands out does.
 			named := []Type_Id{prov_parameter_type(graph, v, index)}
 			out = prov_join(graph, out, prov_point_within(graph, slots, named, result_type, v.span))
-			continue
-		}
-		if !type_carries_borrow(c, prov_parameter_type(graph, v, index)).mutable || proc_param_escape(c, proc_type, index) == .None {
-			continue
-		}
-		if index < len(summary.params) ? !summary.params[index] && summary.param_loads[index] == 0 : direct {
-			continue
+			if !loads {
+				continue
+			}
 		}
 		kept := prov_argument_kept(graph, v, proc_type, index, slots)
 		out = prov_join(graph, out, prov_point_within(graph, kept, prov_types_reached(graph, v, index), result_type, v.span))
 	}
-	return out
+	// Only with nothing of the call's to be in is the place unknown.
+	summary.unknown = (summary.unknown || !direct) && len(out) == 0
+	synthetic := [3]Root_Id{NO_ROOT, NO_ROOT, NO_ROOT}
+	return prov_join(graph, out, prov_summary_roots(graph, v, summary.dependencies, result_type, true, "borrow", &synthetic))
+}
+
+// Whether argument `index` is lent as the place it is, `inout` or as a `self: ^`
+// receiver, and not as a value.
+@(private)
+prov_argument_lends_place :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int) -> bool {
+	input := prov_input_call(graph, v)
+	return prov_argument_is_inout(graph, v, index) || index == 0 && input.has_receiver && input.receiver == .Borrow
 }
 
 // The types of what argument `index` names, `depth` loads down: what it points at,
@@ -393,10 +418,8 @@ prov_types_named :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index, depth: int) -
 		return prov_types_reached(graph, v, index)
 	}
 	c := graph.k.c
-	type := prov_parameter_type(graph, v, index)
-	input := prov_input_call(graph, v)
-	named := []Type_Id{type}
-	if !prov_argument_is_inout(graph, v, index) && !(index == 0 && input.has_receiver && input.receiver == .Borrow) {
+	named := []Type_Id{prov_parameter_type(graph, v, index)}
+	if !prov_argument_lends_place(graph, v, index) {
 		named = types_pointed_at(c, named, context.temp_allocator)
 	}
 	for _ in 0 ..< depth {
@@ -495,15 +518,40 @@ prov_substitute_result :: proc(
 			}
 		}
 	}
+	c := graph.k.c
+	out = prov_join(graph, out,
+		prov_summary_roots(graph, v, dependencies, pointee, type_carries_borrow(c, type).mutable, carrier_noun(c, type), synthetic))
+	if dependencies.precision != {} && len(out) > 0 {
+		// It holds what the result does, so it reborrows what that would
+		// (design.md "Weakening and reborrows").
+		slot := prov_temp_slot(graph)
+		graph.prov_slots[slot].precision = dependencies.precision
+		prov_slot_takes(graph, slot, type)
+		prov_define_one_content(graph, slot, out, v.span)
+		return prov_one(graph, slot)
+	}
+	return out
+}
+
+// The roots besides its arguments that a result with `dependencies` borrows, each
+// borrowed as `what`: the globals it names and what they hold, and storage only its
+// duration is known of, which `synthetic` keeps one root of each kind for. What the
+// result points at, or the place an `inout` result is, is a `pointee`.
+@(private = "file")
+prov_summary_roots :: proc(
+	graph: ^Flow_Graph, v: ^Expr_Call, dependencies: Result_Dependencies, pointee: Type_Id, mutable: bool, what: string,
+	synthetic: ^[3]Root_Id,
+) -> []int {
+	out: []int
 	// design.md "Global write effects": a borrow of a named global is a loan on
 	// that global's own root, as the same borrow written here would be.
 	for global in dependencies.globals {
-		borrow := prov_root_borrow(graph, prov_root_for_symbol(graph, global), type, v.span)
+		borrow := prov_borrow(graph, prov_root_for_symbol(graph, global), nil, mutable, v.span, what)
 		named := []Type_Id{symbol_of(graph.k.c, global).type}
 		out = prov_join(graph, out, prov_point_within(graph, borrow, named, pointee, v.span))
 	}
 	for global in dependencies.contents {
-		out = prov_join(graph, out, prov_root_borrow(graph, prov_stored_content_root(graph, global), type, v.span))
+		out = prov_join(graph, out, prov_borrow(graph, prov_stored_content_root(graph, global), nil, mutable, v.span, what))
 	}
 	kinds := [3]Root_Kind{.Static, .Thread_Local, .Unknown}
 	wanted := [3]bool{dependencies.static, dependencies.thread, dependencies.unknown || dependencies.local}
@@ -514,16 +562,7 @@ prov_substitute_result :: proc(
 		if synthetic[index] == NO_ROOT {
 			synthetic[index] = prov_synthetic_root(graph, v, kinds[index])
 		}
-		out = prov_join(graph, out, prov_root_borrow(graph, synthetic[index], type, v.span))
-	}
-	if dependencies.precision != {} && len(out) > 0 {
-		// It holds what the result does, so it reborrows what that would
-		// (design.md "Weakening and reborrows").
-		slot := prov_temp_slot(graph)
-		graph.prov_slots[slot].precision = dependencies.precision
-		prov_slot_takes(graph, slot, type)
-		prov_define_one_content(graph, slot, out, v.span)
-		return prov_one(graph, slot)
+		out = prov_join(graph, out, prov_borrow(graph, synthetic[index], nil, mutable, v.span, what))
 	}
 	return out
 }

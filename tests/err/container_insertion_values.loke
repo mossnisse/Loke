@@ -1,0 +1,34 @@
+// design.md "Container insertion": an insertion takes a move-only element over, and keeps
+// what an element borrows. One called through a value or a slot goes by its type alone,
+// which says neither for a move-only element, nor the second for a pack.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+@(move_only) Token :: struct { n: int }
+Inserts :: interface($Self: type, $V: type) { slot insert: proc(self: inout Self, at: int, value: V); }
+
+move_only_value :: proc() { f := ([dynamic]Token).insert; _ = f; }                            // ERROR
+move_only_slot :: proc(xs: inout [dynamic]Token) { d := (dyn mut Inserts(Token))(&mut xs); _ = d; }   // ERROR
+borrowing_pack :: proc() { f := ([dynamic]^int).append; _ = f; }                              // ERROR
+
+kept_borrow :: proc() {
+	xs: [dynamic]^int = {};
+	insert := ([dynamic]^int).insert;
+	{
+		n := 5;
+		insert(inout xs, 0, &n);   // ERROR: `n` ends before `xs`
+	}
+	fmt.println(xs[0]^);
+}
+
+kept_region :: proc() -> [dynamic]string {
+	arena := mem.Arena.init();
+	out: [dynamic]string = {};
+	insert := ([dynamic]string).insert;
+	insert(inout out, 0, fmt.to_string(arena.allocator(), "text", 5));
+	return move(out);   // ERROR: the string is in `arena`
+}
+
+main :: proc() {}

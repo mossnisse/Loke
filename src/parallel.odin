@@ -416,8 +416,17 @@ lower_spawn :: proc(k: ^Checker, s: ^Stmt_Spawn, block: ^Stmt_Parallel, proc_typ
 
 	inner := spawn_make_call(k, task, &layout)
 	run_decl := synth_decl(c, .Const, "spawn$run", spawn_run_literal(k, task, layout.stmts[:]), span)
-	errors := c.error_count
+	errors, reported := c.error_count, len(c.diagnostics)
 	check_local_declaration(k, run_decl)
+	// A warning about the call was given for it as written, and here would name what
+	// the program did not write.
+	for &d in take_diagnostics(c, reported, context.temp_allocator) {
+		if d.severity == .Error {
+			restore_diagnostics(c, {d})
+		} else {
+			destroy_diagnostic(c, &d)
+		}
+	}
 	if c.error_count != errors || len(run_decl.symbols) != 1 {
 		return
 	}
@@ -466,6 +475,9 @@ spawn_lay_out_arguments :: proc(k: ^Checker, task: ^Spawn_Task, proc_type: Type_
 	}
 	for argument, index in call.bound {
 		type := parameters[index]
+		if type == INVALID_TYPE {
+			return false // reported where the parameter is declared
+		}
 		mode := proc_parameter_mode(c, proc_type, index)
 		name := fmt.aprintf("arg%d", index, allocator = c.semantic_allocator)
 		field := frame_select(c, name, span)

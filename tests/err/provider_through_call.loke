@@ -1,0 +1,33 @@
+// design.md "Allocator regions and region provenance": an allocator taken from a provider
+// that a call names, by an `inout` result or a pointer, or that lies inside a parameter,
+// is that provider's.
+package main;
+
+import "core:mem";
+
+Pool :: struct { arena: mem.Arena, used: int }
+impl Pool {
+	lent :: proc(self: inout) -> ^mut mem.Arena { return &mut self.arena; }
+	seen :: proc(self: ^) -> ^mem.Arena { return &self.arena; }
+}
+place :: proc(p: inout Pool) -> inout mem.Arena { return inout p.arena; }
+same :: proc(a: inout mem.Arena) -> inout mem.Arena { return inout a; }
+pointer :: proc(a: inout mem.Arena) -> ^mut mem.Arena { return &mut a; }
+numbers :: proc(p: inout Pool) -> [dynamic]int { return make([dynamic]int, 2, p.arena.allocator()); }
+Numbers :: [dynamic]int;
+
+by_place :: proc() -> Numbers { a := mem.Arena.init(); return make(Numbers, 2, same(inout a).allocator()); }              // ERROR
+by_part :: proc() -> Numbers { p := Pool{mem.Arena.init(), 0}; return make(Numbers, 2, place(inout p).allocator()); }     // ERROR
+by_pointer :: proc() -> Numbers { a := mem.Arena.init(); return make(Numbers, 2, pointer(inout a)^.allocator()); }        // ERROR
+by_receiver :: proc() -> Numbers { p := Pool{mem.Arena.init(), 0}; return make(Numbers, 2, p.lent()^.allocator()); }      // ERROR
+by_reader :: proc() -> Numbers { p := Pool{mem.Arena.init(), 0}; return make(Numbers, 2, p.seen()^.allocator()); }        // ERROR
+in_parameter :: proc() -> Numbers { p := Pool{mem.Arena.init(), 0}; return numbers(inout p); }                            // ERROR
+
+reset :: proc() -> int {
+	p := Pool{mem.Arena.init(), 0};
+	xs := make(Numbers, 2, p.arena.allocator());
+	free_all(place(inout p).allocator());   // ERROR
+	return xs[0];
+}
+
+main :: proc() {}

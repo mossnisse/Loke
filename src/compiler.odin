@@ -329,6 +329,10 @@ Compiler :: struct {
 
 	// Lifecycle classification (`src/hooks.odin`), cached per nominal type.
 	lifecycles: map[Type_Id]^Lifecycle,
+	// Entries a hook may still change, dropped once the outermost `lifecycle_of` of
+	// `lifecycle_depth` returns.
+	open_lifecycles: [dynamic]Type_Id,
+	lifecycle_depth: int,
 	// Above zero while `prepare_package` or `activate_when_items` runs: a file-scope
 	// `impl` block may not be declared yet, so `lifecycle_of` and `interface_check`
 	// keep no answer.

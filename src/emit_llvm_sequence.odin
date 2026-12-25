@@ -33,15 +33,17 @@ emit_synth_sort :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 
 	open_synth_function(e, symbol, name)
 
-	// Only a use of the member requests the instance, so without one the member
-	// is never called and its body can be empty.
-	if sorter := sort_instance(e.c, element, symbol.container_op); sorter != INVALID_SYMBOL {
-		data, count := synth_sequence_storage(e, symbol)
-		values := slice_of(e.c, element, mutable = true)
-		slot := temporary_slot(e, values)
-		store(e, values, emit_ptr_len(e, llvm_type(e, values), data, count), slot)
-		fmt.sbprintfln(&e.b, "  call void %s(%s)", symbol_name(e, sorter), hook_argument(e, sorter, 0, values, slot))
+	// Each use of the member requests the instance.
+	sorter := sort_instance(e.c, element, symbol.container_op)
+	if sorter == INVALID_SYMBOL {
+		backend_fail(e, "a sort has no instance to call")
+		return
 	}
+	data, count := synth_sequence_storage(e, symbol)
+	values := slice_of(e.c, element, mutable = true)
+	slot := temporary_slot(e, values)
+	store(e, values, emit_ptr_len(e, llvm_type(e, values), data, count), slot)
+	fmt.sbprintfln(&e.b, "  call void %s(%s)", symbol_name(e, sorter), hook_argument(e, sorter, 0, values, slot))
 	fmt.sbprintln(&e.b, "  ret void")
 	fmt.sbprintln(&e.b, "}")
 }

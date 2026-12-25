@@ -9,9 +9,6 @@ import "core:slice"
 Lifecycle :: struct {
 	custom_drop:      Symbol_Id,
 	custom_try_clone: Symbol_Id,
-	// The contributed public copy entry points.
-	clone:            Symbol_Id,
-	try_clone:        Symbol_Id,
 	// `@(move_only)`, a provider, holding a move-only part, an instance whose
 	// `hook(copy)` its `where` clause excluded, or an `Uninit(T)` of a managed
 	// `T` that no `hook(copy)` of its holder copies: no copy exists.
@@ -28,6 +25,8 @@ Lifecycle :: struct {
 	// supplies both.
 	boxed:            bool,
 	state:            Size_State,
+	// The entry is complete, but for a hook that may still be declared.
+	open:             bool,
 	// The hand-written hooks a drop or a copy of the type may run (`type_hooks`),
 	// kept by role once the entry is `.Finite`, when what it owns has its hooks for good.
 	drop_hooks:       []Symbol_Id,
@@ -38,6 +37,9 @@ Lifecycle :: struct {
 // Emission reads a finalized value snapshot, not the checker's lazy cache.
 Lifecycle_Operations :: struct {
 	using facts: Lifecycle,
+	// The enrolled public copy entry points, which a move-only type has none of.
+	clone:          Symbol_Id,
+	try_clone:      Symbol_Id,
 	clone_fallible: bool,
 	// Whether dropping one can run a user hook, and so panic. A container's
 	// element hooks run inside the runtime, so one with managed parts counts.
@@ -68,6 +70,14 @@ finalize_type_lifecycle :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	if under == INVALID_TYPE { return true }
 	facts := lifecycle_of(c, under)^
 	operations := Lifecycle_Operations{facts = facts}
+	if info := type_of(c, under); !facts.clone_disabled && .Lifecycle_Enrolled in info.contributed {
+		for id in info.members {
+			#partial switch symbol_of(c, id).synth {
+			case .Clone:     operations.clone = id
+			case .Try_Clone: operations.try_clone = id
+			}
+		}
+	}
 	operations.state = .Checking
 	operations.clone_fallible = copy_itself_allocates(facts)
 	if facts.boxed {
@@ -121,6 +131,9 @@ resolved_lifecycle_operations :: proc(c: ^Compiler, type: Type_Id) -> (Lifecycle
 	return operations, c.lifecycle_operations_ready && found && operations.state == .Finite
 }
 
+// `state` is `.Finite` once the answer is kept, and `.Unchecked` where the fields of what
+// `type` owns are still being resolved. An answer given while a hook may still be
+// declared is what is known so far.
 lifecycle_of :: proc(c: ^Compiler, type: Type_Id) -> ^Lifecycle {
 	under := type_underlying(c, type)
 	// An entry still `.Checking` is a record reached through a container of
@@ -139,7 +152,8 @@ lifecycle_of :: proc(c: ^Compiler, type: Type_Id) -> ^Lifecycle {
 	// design.md "Lifecycle hooks and resource types": a hook counts wherever it is
 	// written. While file-scope blocks are still being declared, or an instance's
 	// hooks are being resolved, what this type holds can still gain or lose one, so
-	// the answer is what is known so far, and is not kept.
+	// the answer is what is known so far, and is kept only until the question that asked
+	// for it is answered, which may reach the type by many paths.
 	open := c.impls_declaring > 0
 	if resolving_owned_part(c, under, &visiting, &open) != INVALID_TYPE {
 		entry.clone_disabled = true
@@ -148,6 +162,14 @@ lifecycle_of :: proc(c: ^Compiler, type: Type_Id) -> ^Lifecycle {
 	}
 	entry.state = .Checking
 	c.lifecycles[under] = entry
+	c.lifecycle_depth += 1
+	defer {
+		c.lifecycle_depth -= 1
+		if c.lifecycle_depth == 0 {
+			for asked in c.open_lifecycles { delete_key(&c.lifecycles, asked) }
+			clear(&c.open_lifecycles)
+		}
+	}
 
 	info := type_of(c, under)
 	if info != nil {
@@ -166,10 +188,11 @@ lifecycle_of :: proc(c: ^Compiler, type: Type_Id) -> ^Lifecycle {
 			has_managed_part(c, info)
 	}
 	if open {
-		delete_key(&c.lifecycles, under)
-		return entry
+		entry.open = true
+		append(&c.open_lifecycles, under)
+	} else {
+		entry.state = .Finite
 	}
-	entry.state = .Finite
 	return entry
 }
 
@@ -183,6 +206,9 @@ resolving_owned_part :: proc(c: ^Compiler, type: Type_Id, visiting: ^map[Type_Id
 	if record_resolving(c, info) { return under }
 	open^ ||= info.hooks_resolving
 	visiting[under] = true
+	if info.kind == .Array && info.count == 0 {
+		return INVALID_TYPE // it holds no element (`lifecycle_owned_parts`)
+	}
 	for part in type_owned_parts(c, info) {
 		if found := resolving_owned_part(c, part, visiting, open); found != INVALID_TYPE { return found }
 	}
@@ -319,8 +345,9 @@ type_clone_disabled :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	return lifecycle_of(c, type).clone_disabled
 }
 
-// Containers count: their clone deep-copies elements. The question is whether a move-only type is reachable, so each type is visited
-// once. What a walk finds holds for the queried type only, so nothing is cached.
+// Containers count: their clone deep-copies elements. The question is whether a
+// move-only type is reachable, so each type is visited once. What a walk finds holds
+// for the queried type only, so nothing is cached.
 // `lifecycle_of` asks this while it builds the entry, so the walk cannot be
 // `some_lifecycle_part`, which asks `lifecycle_of` of every part; it reads only
 // entries already finished.
@@ -367,7 +394,7 @@ uninit_has_no_copy :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
 	payload := type_underlying(c, symbol_of(c, info.fields[0]).type)
 	// An entry still being built is a `T` that reaches this storage through
 	// itself, so through a container, which is managed.
-	if existing, found := c.lifecycles[payload]; found && existing.state != .Finite {
+	if existing, found := c.lifecycles[payload]; found && existing.state != .Finite && !existing.open {
 		return true
 	}
 	return lifecycle_of(c, payload).managed
@@ -412,8 +439,8 @@ Copy_Hook_State :: enum {
 	Excluded,
 }
 
-// The hand-written `hook(copy)` of `info`, if it has one. One its bound
-// excluded decides, whatever else is declared.
+// The hand-written `hook(copy)` of `info`, if it has one: the one whose bound holds,
+// where there are several (design.md "Lifecycle hooks and resource types").
 @(private = "file")
 copy_hook_state :: proc(c: ^Compiler, info: ^Type_Info) -> Copy_Hook_State {
 	state := Copy_Hook_State.None
@@ -422,10 +449,10 @@ copy_hook_state :: proc(c: ^Compiler, info: ^Type_Info) -> Copy_Hook_State {
 		if sym == nil || sym.synth != .None || sym.hook != .Copy {
 			continue
 		}
-		if sym.bound_excluded {
-			return .Excluded
+		if !sym.bound_excluded {
+			return .Usable
 		}
-		state = .Usable
+		state = .Excluded
 	}
 	return state
 }
@@ -491,11 +518,6 @@ enroll_lifecycle_members :: proc(c: ^Compiler, type: Type_Id) {
 		sym := symbol_of(c, id)
 		if sym == nil || (sym.synth != .Clone && sym.synth != .Try_Clone) { continue }
 		enroll_synth(c, id)
-		// A `distinct` name's pair is its own; the entry records the underlying's.
-		if type_underlying(c, type) == type {
-			entry := lifecycle_of(c, type)
-			if sym.synth == .Try_Clone { entry.try_clone = id } else { entry.clone = id }
-		}
 	}
 }
 
@@ -517,8 +539,10 @@ contribute_underlying_lifecycle_members :: proc(k: ^Checker, type: Type_Id, requ
 		emission_contract_error(k.c, "lifecycle members were requested after finalization")
 		return
 	}
+	// What a hook may still change is decided on what is known, as a copy is, but only
+	// a copy the type has: a later lookup asks again.
 	entry := lifecycle_of(k.c, type)
-	if entry.state != .Finite { return }
+	if entry.state != .Finite && (!entry.open || entry.clone_disabled) { return }
 	created := .Lifecycle in info.contributed
 	info.contributed += {.Lifecycle}
 
@@ -666,7 +690,7 @@ some_lifecycle_part_walk :: proc(c: ^Compiler, type: Type_Id, entry: ^Lifecycle,
 generated_hook :: proc(k: ^Checker, type: Type_Id, kind: Synth_Kind) -> Symbol_Id {
 	fallible := kind == .Try_Clone
 	result := fallible ? result_type(k, type, TYPE_ALLOCATOR_ERROR) : type
-	// `enroll_lifecycle_members` enrolls it and records it in the lifecycle entry.
+	// `enroll_lifecycle_members` enrolls it.
 	id := synth_receiver_proc(
 		k.c, fallible ? "try_clone" : "clone", kind, type,
 		[]Type_Id{type, TYPE_ALLOCATOR}, []Param_Mode{.Borrow, .Value}, result,

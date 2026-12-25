@@ -1,0 +1,33 @@
+L0511
+@25:85
+this write of `g` is not compatible with the mutable borrow of it that is still in use
+L0511
+@26:81
+this write of `g` is not compatible with the mutable borrow of it that is still in use
+L0511
+@27:79
+this write of `g` is not compatible with the mutable borrow of it that is still in use
+L0511
+@28:77
+this write of `g` is not compatible with the mutable borrow of it that is still in use
+L0511
+@30:68
+this write of `b` is not compatible with the mutable borrow of it that is still in use
+L0511
+@33:89
+this write of `g` is not compatible with the mutable borrow of it that is still in use
+L0513
+@45:14
+this slice is used after `local`, the local it borrows, has ended
+L0647
+@51:53
+this slice borrows `local`, which does not outlive `state`: process-lifetime storage
+L0511
+@52:50
+this write of `state` is not compatible with the mutable borrow of it that is still in use
+L0512
+@53:52
+`state` cannot be modified by `refill` here: a mutable borrow of it is still in use
+L0511
+@62:2
+this write of `b` is not compatible with the mutable borrow of it that is still in use

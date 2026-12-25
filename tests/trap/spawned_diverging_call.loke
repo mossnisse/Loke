@@ -1,0 +1,12 @@
+// design.md "Spawn statements", "Diverging procedures": a task that never returns ends the
+// program by its panic; its parent waits at the join and does not go past it.
+package main;
+
+import "core:fmt";
+
+fail :: proc(n: int) -> ! { panic("task panicked"); }
+
+main :: proc() {
+	parallel { spawn fail(1); }
+	fmt.println("past the join");
+}

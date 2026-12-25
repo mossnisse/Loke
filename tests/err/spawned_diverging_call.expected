@@ -1,0 +1,8 @@
+L0306
+@10:23
+unknown type `Missing`
+L0500
+@20:8
+`t` cannot be moved here: it has already been moved, dropped, or released
+warning[L0611]: `old` is deprecated: use `serve`
+@21:13

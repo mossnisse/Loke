@@ -411,6 +411,21 @@ container_member :: proc(
 	id := synth_receiver_proc(k.c, name, .Container_Op, owner, params[:count], modes[:count], result, enroll = false)
 	sym := symbol_of(k.c, id)
 	sym.container_op = op
+	// design.md "Escape levels": a call through a procedure value or a slot reads what
+	// an insertion keeps from the type.
+	if .Stores_Content in CONTAINER_OP_EFFECTS[op] {
+		levels: [3]Escape_Level
+		stored := false
+		for type, index in params[:count] {
+			keeps := index > 0 && type != TYPE_INT && (!type_records_finished(k.c, type) || type_carries_borrow(k.c, type).any)
+			levels[index] = keeps ? .Stored : .Result
+			stored ||= keeps
+		}
+		if stored {
+			convention := type_of(k.c, sym.proc_type).convention
+			sym.proc_type = intern_proc_type(k.c, params[:count], modes[:count], result, false, convention, param_escapes = levels[:count])
+		}
+	}
 	if defaults_zero {
 		sym.param_defaults[1] = zero_literal_arg(k.c, TYPE_INT)
 	}
@@ -454,6 +469,7 @@ require_sort_order :: proc(k: ^Checker, receiver, element: Type_Id, span: Span) 
 	}
 	// A distinct element inherits its underlying type's `<` (design.md "Distinct
 	// types").
+	settle_pending_operators(k)
 	settle_delegates(k, element)
 	reason := element_order_blocker(k.c, element)
 	if reason == "" {
@@ -539,9 +555,35 @@ check_container_call :: proc(k: ^Checker, v: ^Expr_Call, chosen: ^Symbol) {
 	}
 }
 
-// What a container operation requires of its element type, so it holds for a
-// call and for the operation taken as a procedure value. A call gives `resize`'s
-// bound `count`.
+// A container operation taken as a procedure value or met as an interface's slot, whose
+// calls go through its type alone. design.md "Container insertion": an insertion takes a
+// move-only element over, which no by-value parameter does, and a pack's level does not
+// reach its elements, so neither has a type to be called through.
+check_container_value :: proc(k: ^Checker, span: Span, chosen: ^Symbol) {
+	if chosen.container_op == .None {
+		return
+	}
+	check_container_element(k, span, chosen)
+	appends := chosen.container_op == .Append
+	if !appends && container_inserted_slot(chosen.container_op) < 0 {
+		return
+	}
+	element, name := container_element(k.c, chosen.params[0]), identifier_text(k.c, chosen.name)
+	reason := ""
+	switch {
+	case type_clone_disabled(k.c, element):
+		reason = "is move-only, and its element parameter would only borrow one"
+	case appends && type_carries_borrow(k.c, element).any:
+		reason = "holds a borrow, and the type of its pack cannot say that it is kept"
+	case:
+		return
+	}
+	errorf(k.c, span, "L0491", "`%s` cannot be a procedure value or meet a slot here: `%s` %s", name, type_name(k.c, element), reason)
+	add_notef(k.c, NO_SPAN, "a procedure of your own that calls `%s` can be", name)
+}
+
+// What a container operation requires of its element type, whichever way it is called. A
+// call gives `resize`'s bound `count`.
 check_container_element :: proc(k: ^Checker, span: Span, chosen: ^Symbol, count: Expr = nil) {
 	if chosen.container_op == .None {
 		return

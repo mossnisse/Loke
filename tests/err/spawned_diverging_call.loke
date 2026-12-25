@@ -1,0 +1,27 @@
+// design.md "Spawn statements", "Diverging procedures": a spawned call that never returns
+// diverges on its task, so its parent goes on. What is wrong in a spawned call, or
+// deprecated, is reported once.
+package main;
+
+import "core:os";
+
+serve :: proc(code: i32) -> ! { os.exit(code); }
+@(deprecated="use `serve`") old :: proc(n: int) -> int { return n; }
+unknown :: proc(line: Missing = 3) {}   // ERROR
+@(move_only) Token :: struct { n: int }
+take :: proc(t: move Token) {}
+
+start :: proc() {
+	t := Token{1};
+	a: int;
+	parallel {
+		spawn serve(0);
+		take(move(t));
+		take(move(t));   // ERROR
+		spawn a = old(3);   // WARNING
+		spawn unknown();
+	}
+	_ = a;
+}
+
+main :: proc() {}

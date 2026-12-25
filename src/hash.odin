@@ -286,6 +286,7 @@ require_map_key_policy :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
 		)
 		return false
 	}
+	settle_pending_operators(k)
 	settle_part_hashes(k, key)
 	policy, reason := resolve_map_key_policy(k.c, key)
 	if reason == "" && policy.kind == .Inherent {

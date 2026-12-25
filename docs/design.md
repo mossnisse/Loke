@@ -1350,6 +1350,12 @@ present it does not store its element and drops it, so every element is dropped
 exactly once. A `..` spread lends its elements, so spreading a move-only slice
 into `append` is rejected.
 
+Of these operations, one called through a procedure value or a slot goes by its type
+alone, which has no way to take over an element or to say what a pack's element leaves
+behind. So an insertion into a container of move-only elements, or an `append` or
+`try_append` of elements that hold borrows, is not a procedure value and meets no slot:
+a procedure of the program's own that calls it can be.
+
 The `try_` forms (`try_append`, `try_insert`, and `try_find_or_insert`) use the
 same ownership rules and leave the container unchanged on failure:
 
@@ -4445,6 +4451,9 @@ names, such as `impl Cell($T)`, which applies to every instance: one written onl
 in `impl Cell(int)` beside a drop hook in `impl Cell($T)` leaves `Cell(string)`
 undecided, and is an error.
 
+A generic record may have several `hook(copy)`s with bounds. The one whose bound an
+instance meets makes its copies, and an instance that meets none of them is move-only.
+
 A `hook(copy)` on a record with no copy to customize is an error: a `@(move_only)`
 one, or one a move-only field makes move-only. On a generic record that depends
 on the arguments, so a bound on the hook, such as `where is_copyable(T)`, leaves it
@@ -6911,7 +6920,9 @@ so selecting one waits for no block. A declared operator, a `hook(convert)`, and
 type's `iter` and `next` are read and waited for in the same way where an
 expression, a `T(x)`, or a `foreach` may use one, which an operand that is a
 number, text, or a `bool` rules out. While any such branch holds a lifecycle
-hook, `is_copyable` waits too. A condition still waiting when no more branches
+hook, `is_copyable` and a bound such as `Cloneable` wait too, and so does a condition
+that calls a procedure whose body uses a record or a distinct type, since the hook may
+change what the body copies and drops. A condition still waiting when no more branches
 can be selected is an error, and selects neither branch.
 
 ```loke

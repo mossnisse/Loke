@@ -62,6 +62,7 @@ Prov_Value :: struct {
 }
 
 Prov_Synthetic_Call_Key :: struct {
+	operand: rawptr,
 	callee: Symbol_Id,
 	type: Type_Id,
 	span: Span,
@@ -247,7 +248,7 @@ prov_intern_value :: proc(graph: ^Flow_Graph, expression: Expr, repr: Prov_Repr)
 	place := prov_describe_place(graph, e)
 	form := prov_describe_form(graph, e)
 	value := &graph.input.values[int(id)]
-	value.place, value.form, value.temporary = place, form, prov_expr_is_temporary(e)
+	value.place, value.form, value.temporary = place, form, prov_expr_is_temporary(e) && inout_result_holding(graph.k.c, e) == nil
 	value.unknown_alias = prov_alias_source_is_unknown(graph.k.c, repr.type, e)
 	value.read_at = prov_read_point(graph)
 	value.replaced = prov_overwritten_at(graph, place, value.read_at)

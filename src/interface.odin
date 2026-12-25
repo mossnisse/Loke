@@ -901,6 +901,7 @@ slot_candidates :: proc(k: ^Checker, subject: Type_Id, name: Identifier_Id, owne
 	ensure_format_member(k, subject, name)
 	ensure_iteration_members(k, subject)
 	ensure_lifecycle_members(k, subject, name)
+	ensure_container_members(k, subject)
 	out := make([dynamic]Symbol_Id, 0, 4, context.temp_allocator)
 	// design.md "Distinct types": a `distinct` name's own members, never its
 	// underlying type's, as for ordinary member lookup.

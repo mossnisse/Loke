@@ -2044,12 +2044,13 @@ check_via_policy :: proc(k: ^Checker, d: ^Decl, declared: Type_Id) -> bool {
 	return true
 }
 
-// A trivial or borrowed value owns no allocation; a move-only value has no
-// clone to pass an allocator to; an immutable `string` shares storage through
-// a retain rather than allocating into a destination.
+// A container allocates as it grows, whatever its elements. A trivial or borrowed value
+// owns no allocation; another move-only value has no clone to pass an allocator to; an
+// immutable `string` shares storage through a retain rather than allocating into a
+// destination.
 @(private = "file")
 type_accepts_via :: proc(c: ^Compiler, type: Type_Id) -> bool {
-	return type_is_managed(c, type) && !type_clone_disabled(c, type) && underlying_kind(c, type) != .String
+	return type_is_container(c, type) || type_is_managed(c, type) && !type_clone_disabled(c, type) && underlying_kind(c, type) != .String
 }
 
 // design.md "Storage modifiers": a file-scope variable, and a local `static` or

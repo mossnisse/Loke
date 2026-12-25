@@ -24,17 +24,8 @@ prov_value_aliases :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_Alias 
 		prov_note_borrowed_owner(graph, id)
 		return slice.clone([]Written_Alias{{target = operation.storage, at = operation.path}}, graph.alloc)
 	case Prov_Transfer_Address:
-		source := prov_value(graph, operation.source)
 		if operation.storage {
-			if storage, direct := source.place.base.(Storage_Id); direct {
-				return slice.clone([]Written_Alias{{target = storage, at = source.place.path}}, graph.alloc)
-			}
-			out := make([dynamic]Written_Alias, graph.alloc)
-			for alias in prov_written_targets(graph, operation.source, as_place = true) {
-				append(&out, Written_Alias{target = alias.target, at = prov_concat_path(graph, alias.at, source.place.path), loaded = alias.loaded, precision = alias.precision})
-			}
-			if len(out) == 0 { append(&out, Written_Alias{}) }
-			return out[:]
+			return prov_named_places(graph, operation.source)
 		}
 		// Every path here builds a fresh slice, so this clears no stored fact.
 		out := prov_value_aliases(graph, operation.source)

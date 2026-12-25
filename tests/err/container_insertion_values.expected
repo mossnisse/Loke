@@ -1,0 +1,15 @@
+L0491
+@12:34
+`insert` cannot be a procedure value or meet a slot here: `Token` is move-only, and its element parameter would only borrow one
+L0491
+@13:57
+`insert` cannot be a procedure value or meet a slot here: `Token` is move-only, and its element parameter would only borrow one
+L0491
+@14:33
+`append` cannot be a procedure value or meet a slot here: `^int` holds a borrow, and the type of its pack cannot say that it is kept
+L0513
+@23:14
+this pointer is used after `n`, the local it borrows, has ended
+L0592
+@31:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns

@@ -1,0 +1,61 @@
+// design.md "when statement", "Lifecycle hooks and resource types": a body the compiler
+// runs for an early condition, and a condition asking whether a type is copied, leave no
+// trace on a type whose hooks are found later; and of several copy hooks the one whose
+// bound holds copies.
+package main;
+
+import "core:fmt";
+import "base:interfaces";
+
+Handle :: struct { id: int }
+Plain :: struct { n: int, s: string }
+
+when (is_copyable(Plain) && interfaces.Cloneable(Plain)) { COPIED :: "copied"; } else { COPIED :: "moved"; }
+when (interfaces.Cloneable(Handle)) { CLONED :: "cloned"; } else { CLONED :: "moved"; }
+when (sum(4) == 6) {
+	impl Handle {
+		retain :: hook(copy) proc(self, allocator: Allocator) -> Result(Handle, Allocator_Error) {
+			fmt.println("retain", self.id);
+			return .ok(Handle{self.id + 1});
+		}
+		release :: hook(drop) proc(self: inout) { fmt.println("release", self.id); }
+	}
+}
+when (pick(8) == 1) { SIZE :: "small"; } else { SIZE :: "big"; }
+
+// It runs no type of the program's, so a hook may depend on it.
+sum :: proc(n: int) -> int { total := 0; foreach (i in 0 ..< n) { total += i; } return total; }
+pick :: proc(size: int) -> int {
+	if (size > 100) {
+		a := Handle{1};
+		b := a.clone();
+		fmt.println("two", a.id, b.id);
+		return 2;
+	}
+	return 1;
+}
+
+// A body that copies a plain record is run for an early condition too.
+use :: proc(k: int) -> int { p := Plain{k, "a"}; q := p.clone(); return p.n + q.n; }
+when (use(2) == 4) { USED :: "yes"; } else { USED :: "no"; }
+
+Cell :: struct($T: type) { value: T }
+impl Cell($T) {
+	whole :: hook(copy) proc(self, allocator: Allocator) -> Result(Cell(T), Allocator_Error) where T == int {
+		fmt.println("int copy");
+		return .ok(Cell(T){self.value});
+	}
+	text :: hook(copy) proc(self, allocator: Allocator) -> Result(Cell(T), Allocator_Error) where T == string {
+		fmt.println("string copy");
+		return .ok(Cell(T){self.value});
+	}
+}
+
+main :: proc() {
+	fmt.println(COPIED, CLONED, SIZE, USED, use(100));
+	fmt.println(pick(200));
+	number := Cell(int){1};
+	text := Cell(string){"a"};
+	copied_number, copied_text := number.clone(), text.clone();
+	fmt.println(copied_number.value, copied_text.value, is_copyable(Cell(u8)));
+}
