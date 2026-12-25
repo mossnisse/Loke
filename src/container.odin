@@ -63,13 +63,11 @@ type_is_container :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	return kind == .Dynamic_Array || kind == .Map
 }
 
-// The element (`[dynamic]T`'s `T`, `map[K]V`'s `V`), or INVALID_TYPE.
+// The element of a container or a slice (`[dynamic]T`'s or `[]T`'s `T`, `map[K]V`'s
+// `V`), or INVALID_TYPE.
 container_element :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
 	info := underlying_info(c, id)
-	if info == nil || (info.kind != .Dynamic_Array && info.kind != .Map) {
-		return INVALID_TYPE
-	}
-	return info.element
+	return info != nil && (info.kind == .Dynamic_Array || info.kind == .Map || info.kind == .Slice) ? info.element : INVALID_TYPE
 }
 
 container_key :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
@@ -78,12 +76,6 @@ container_key :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
 		return INVALID_TYPE
 	}
 	return info.key
-}
-
-// The element of a container or a slice, or INVALID_TYPE: what a sort orders.
-sequence_element :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
-	info := underlying_info(c, id)
-	return info != nil && (info.kind == .Dynamic_Array || info.kind == .Map || info.kind == .Slice) ? info.element : INVALID_TYPE
 }
 
 // ------------------------------------------------------ contributed members --
@@ -613,7 +605,7 @@ check_container_element :: proc(k: ^Checker, span: Span, chosen: ^Symbol, count:
 	if chosen.container_op == .None {
 		return
 	}
-	element := sequence_element(k.c, chosen.params[0])
+	element := container_element(k.c, chosen.params[0])
 	#partial switch chosen.container_op {
 	case .Resize:
 		// design.md "Zero values": growth fills new slots with the element's zero,

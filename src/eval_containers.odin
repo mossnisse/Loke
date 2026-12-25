@@ -187,7 +187,7 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 	}
 	receiver: Eval_Value
 	self := eval_receiver(ev, v, symbol, &receiver) or_return
-	element := sequence_element(ev.k.c, self.type)
+	element := container_element(ev.k.c, self.type)
 	// What follows the receiver, evaluated in written order; `append` takes a pack.
 	operands: [3]Eval_Value
 	for step in 1 ..< len(v.bound) {

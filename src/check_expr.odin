@@ -1163,11 +1163,7 @@ check_unary :: proc(k: ^Checker, v: ^Expr_Unary, expected: Type_Id) {
 			return
 		}
 		// A packed field may be misaligned (design.md "@(packed)").
-		if field, packed := packed_field_reached(k, v.operand); packed {
-			errorf(
-				k.c, v.op_span, "L0614",
-				"cannot take the address of `%s`: it is reached through a packed struct", field,
-			)
+		if reject_packed_place(k, v.operand, v.op_span, "take the address of") {
 			return
 		}
 		v.type = pointer_to(k.c, operand, v.mutable)

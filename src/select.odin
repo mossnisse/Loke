@@ -924,7 +924,7 @@ typed_operand :: proc(k: ^Checker, type: Type_Id) -> Operand {
 	case .String, .String_View, .CString_View:
 		return {.Scalar, type}
 	}
-	scalar := type_is_numeric(k.c, type) || type_is_boolean(k.c, type) || type_is_rune(k.c, type)
+	scalar := type_is_numeric(k.c, type) || type_is_boolean(k.c, type)
 	return {scalar ? .Scalar : .Unknown, type}
 }
 

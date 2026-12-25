@@ -37,9 +37,6 @@ Spawn_Task :: struct {
 	start:  Symbol_Id,
 	kinds:  []Spawn_Field_Kind,
 	result: Symbol_Id, // INVALID_SYMBOL for a bare spawn
-	// A call with a variadic pack: its slot's field is a record holding each
-	// element and spread in `variadic_pack`, with how each reaches the task.
-	pack:   []Spawn_Field_Kind,
 	// The block runs on a pool, so a worker of it joining the block may run
 	// the task on the joining thread (design.md "Parallel blocks").
 	pooled: bool,
@@ -573,6 +570,7 @@ spawn_run_literal :: proc(k: ^Checker, task: ^Spawn_Task, stmts: []Stmt) -> ^Exp
 
 // design.md "Spawn statements": the record holding a pack's operands until the
 // worker packs them again, and the worker's arguments for them, in written order.
+// The task owns each element of a managed type (`emit_spawn_pack`).
 @(private = "file")
 spawn_lay_out_pack :: proc(k: ^Checker, task: ^Spawn_Task, pack: Type_Id, field: Expr, layout: ^Spawn_Layout) -> Type_Id {
 	c := k.c
@@ -580,7 +578,6 @@ spawn_lay_out_pack :: proc(k: ^Checker, task: ^Spawn_Task, pack: Type_Id, field:
 	span := task.call.span
 	element := slice_element(c, pack)
 	owned := type_is_managed(c, element)
-	task.pack = make([]Spawn_Field_Kind, len(operands), c.semantic_allocator)
 	types := make([]Type_Id, len(operands), c.semantic_allocator)
 	names := make([]string, len(operands), c.semantic_allocator)
 	for operand, index in operands {
@@ -593,7 +590,6 @@ spawn_lay_out_pack :: proc(k: ^Checker, task: ^Spawn_Task, pack: Type_Id, field:
 			types[index] = spawn_spread_type(c, operand.value, pack)
 			argument.mode = .Spread
 		case owned:
-			task.pack[index] = .Owned
 			local := fmt.aprintf("spawn$pack$owned$%d", index, allocator = c.semantic_allocator)
 			argument.value = synth_move(c, spawn_take_local(c, &layout.stmts, local, held, span), span)
 		}

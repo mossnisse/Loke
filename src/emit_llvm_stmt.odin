@@ -258,7 +258,7 @@ emit_spawn_pack :: proc(
 			continue
 		}
 		value := emit_copied_expr(e, expr, element, managed && expression_is_borrowed_place(expr))
-		if task.pack[position] == .Owned {
+		if managed {
 			append(owned, hold_temporary_value(e, element, value))
 		}
 		store(e, element, value, slot)

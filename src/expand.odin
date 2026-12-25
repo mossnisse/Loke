@@ -114,21 +114,15 @@ check_static_bindings :: proc(k: ^Checker, bindings: []Foreach_Binding, names: ^
 			errorf(k.c, binding.name.span, "L0454", "a static binding is immutable and cannot use `&`")
 			return false
 		}
-		if !static_name_is_free(k, binding.name, names) {
+		if binding.name.text == "_" {
+			continue
+		}
+		if !check_new_local(k, binding.name, names) {
 			return false
 		}
-		if binding.name.text != "_" {
-			names.names[name_identifier(k.c, binding.name)] = INVALID_SYMBOL
-		}
+		names.names[name_identifier(k.c, binding.name)] = INVALID_SYMBOL
 	}
 	return true
-}
-
-// The checks `declare_all` gives a local (design.md "Variable declarations"), for
-// a static name going into `scope`. False when it cannot be declared.
-@(private = "file")
-static_name_is_free :: proc(k: ^Checker, name: Name, scope: ^Scope) -> bool {
-	return name.text == "_" || name.text == "" || check_new_local(k, name, scope)
 }
 
 // Checks that the pattern fits `type` and, given a value, binds each name to its
@@ -329,9 +323,6 @@ fold_checked_iterable :: proc(k: ^Checker, iterable: Expr) -> ([]Const_Value, Ty
 	if range := type_of(k.c, type); range != nil && range.is_range {
 		return fold_static_range(k, iterable, range.element)
 	}
-	if written, is_slice := iterable.(^Expr_Slice); is_slice {
-		return fold_static_slice(k, written)
-	}
 	info := underlying_info(k.c, type)
 	if info == nil || (info.kind != .Array && info.kind != .Dynamic_Array && info.kind != .Slice) {
 		errorf(
@@ -376,40 +367,6 @@ fold_static_range :: proc(k: ^Checker, iterable: Expr, element: Type_Id) -> ([]C
 		current = bi_add(k.c, current, one)
 	}
 	return elements, element, true
-}
-
-@(private = "file")
-fold_static_slice :: proc(k: ^Checker, written: ^Expr_Slice) -> ([]Const_Value, Type_Id, bool) {
-	elements, element, folded := fold_checked_iterable(k, written.operand)
-	if !folded {
-		return nil, INVALID_TYPE, false
-	}
-	lo, lo_ok := static_slice_endpoint(k, written.lo, 0)
-	hi, hi_ok := static_slice_endpoint(k, written.hi, i64(len(elements)))
-	if !lo_ok || !hi_ok {
-		return nil, INVALID_TYPE, false
-	}
-	if lo < 0 || hi < lo || hi > i64(len(elements)) {
-		errorf(k.c, written.span, "L0454", "a static `foreach` slice is out of bounds")
-		return nil, INVALID_TYPE, false
-	}
-	return elements[int(lo):int(hi)], element, true
-}
-
-@(private = "file")
-static_slice_endpoint :: proc(k: ^Checker, endpoint: Expr, missing: i64) -> (i64, bool) {
-	if endpoint == nil {
-		return missing, true
-	}
-	value, ok := require_const(k, endpoint, "a static `foreach` slice endpoint", "L0454")
-	if !ok {
-		return 0, false
-	}
-	n, fits := bi_to_i64(k.c, value.integer)
-	if !fits {
-		errorf(k.c, expr_span(endpoint), "L0454", "a static `foreach` slice endpoint does not fit in `int`")
-	}
-	return n, fits
 }
 
 // ------------------------------------------------------- expanded cases --
@@ -547,7 +504,7 @@ expanded_case_pattern :: proc(value: Expr) -> (^Type_Poly, []Argument, bool) {
 expanded_case_bindings :: proc(k: ^Checker, value: Expr) -> (descriptor: Name, payload: Case_Field, ok: bool) {
 	poly, args, _ := expanded_case_pattern(value)
 	descriptor = poly.name
-	if !static_name_is_free(k, descriptor, new_scope(k.c, k.scope, .Local)) {
+	if descriptor.text != "_" && !check_new_local(k, descriptor, new_scope(k.c, k.scope, .Local)) {
 		return
 	}
 	if len(args) > 1 {
@@ -583,7 +540,7 @@ bind_expanded_case :: proc(k: ^Checker, entry: ^Switch_Case, payload: Type_Id) {
 	if payload != TYPE_VOID || entry.binding.text == "" {
 		return
 	}
-	if static_name_is_free(k, entry.binding, k.scope) {
+	if check_new_local(k, entry.binding, k.scope) {
 		bind_static(k, entry.binding, aggregate_const(k.c, k.c.unit_type, nil), k.c.unit_type)
 	}
 	entry.binding = {}
