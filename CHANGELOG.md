@@ -886,6 +886,9 @@ checklist.
   seconds in a program of 130,000 lines. It also stops analyzing a program once its last document
   is closed.
 - `-dump-ast` writes a `switch` as `(switch ...)`, without the word `value`, which every one had.
+- Exits from one procedure or loop share the code that cleans up what they all owe, so a procedure
+  with many managed locals and an exit after each compiles far faster: with 500 of them, 7 seconds
+  rather than 426 at `-opt=speed`, and an executable a fourteenth of the size.
 
 ### Fixed
 

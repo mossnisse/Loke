@@ -1,0 +1,99 @@
+// An exit that owes much cleanup branches into the code an earlier exit wrote
+// (compiler-architecture.md "Ownership, lifecycle, and provenance"). Each still
+// runs exactly what it owes, newest first: what was registered between the two,
+// a moved local's flag, an `errdefer` only for a failure, and a slice literal
+// that registers with the block around the scope both exits leave.
+package main;
+import "core:fmt";
+
+Refused :: enum { No }
+
+at, target: int;
+chosen :: proc() -> bool { at += 1; return at == target; }
+
+@(move_only) R :: struct { n: int }
+impl R { release :: hook(drop) proc(self: inout R) { fmt.print("", self.n); } }
+
+make_one :: proc(n: int) -> Result(R, Refused) {
+	if (chosen()) { return .err(.No); }
+	return .ok(R{n});
+}
+eat :: proc(r: move R) { fmt.print(" eat"); }
+holds :: proc(rs: []R) -> bool { return chosen() && rs.len() > 0; }
+
+returns :: proc() -> Result(R, Refused) {
+	r1, r2, r3, r4 := R{1}, R{2}, R{3}, R{4};
+	r5, r6, r7, r8 := R{5}, R{6}, R{7}, R{8};
+	errdefer fmt.print(" undo");
+	r9 := make_one(9) or_return;
+	if (chosen()) { eat(move(r3)); }
+	if (chosen()) { return .ok(R{100}); }
+	defer { t := R{10}; fmt.print(" defer"); }
+	r11 := make_one(11) or_return;
+	if (h := R{12}; chosen()) {
+		return .ok(R{101});
+	} else if (holds([]R{R{13}, R{14}})) {
+		return .ok(R{102});
+	} else if (holds([]R{R{15}})) {
+		return .err(.No);
+	}
+	return .ok(R{103});
+}
+
+loops :: proc() -> Status(Refused) {
+	r0 := R{0};
+	foreach (i in 0 ..< 2) {
+		r1, r2, r3, r4 := R{1}, R{2}, R{3}, R{4};
+		r5, r6, r7, r8 := R{5}, R{6}, R{7}, R{8};
+		errdefer fmt.print(" undo");
+		r9 := R{9};
+		if (chosen()) { continue; }
+		if (chosen()) { break; }
+		defer fmt.print(" defer");
+		if (chosen()) { r10 := R{10}; continue; }
+		if (chosen()) { r11 := R{11}; break; }
+		if (chosen()) { return .err(.No); }
+	}
+	fmt.print(" after");
+}
+
+Event :: union { key: R, quit }
+handle :: proc { on_key, on_quit }
+on_key :: proc(a: int, rs: []R, b: int, key: R) { fmt.print(" key"); }
+on_quit :: proc(a: int, rs: []R, b: int, quit: Unit) {}
+number :: proc() -> Result(int, Refused) {
+	if (chosen()) { return .err(.No); }
+	return .ok(1);
+}
+
+// The payload registers in the arm that calls `on_key`, and the literal, made
+// after it, in the procedure's block.
+arguments :: proc() -> Status(Refused) {
+	r1, r2, r3, r4 := R{1}, R{2}, R{3}, R{4};
+	r5, r6, r7, r8 := R{5}, R{6}, R{7}, R{8};
+	handle(number() or_return, []R{R{10}, R{11}}, number() or_return, ..Event.key(R{9}));
+}
+
+main :: proc() {
+	foreach (t in 1 ..= 8) {
+		at = 0;
+		target = t;
+		fmt.print("returns", t, ":");
+		_ = returns();
+		fmt.println();
+	}
+	foreach (t in 1 ..= 11) {
+		at = 0;
+		target = t;
+		fmt.print("loops", t, ":");
+		_ = loops();
+		fmt.println();
+	}
+	foreach (t in 1 ..= 3) {
+		at = 0;
+		target = t;
+		fmt.print("arguments", t, ":");
+		_ = arguments();
+		fmt.println();
+	}
+}

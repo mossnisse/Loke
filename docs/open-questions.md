@@ -230,9 +230,6 @@ a demonstrably smaller set of semantic rules.
   `link` to it gives two types `T` that do not convert. [Import
   statement](design.md#import-statement) says that two names for one package refer to the same
   declarations, and does not say whether a link is such a name.
-- **Many managed locals with an exit after each make large IR.** Each exit writes the drop of every
-  local before it: n pairs of `r := R{i}; if (c()) { return; }` with a `hook(drop)` make 4 MB of IR
-  at 250, 15 at 500, and 61 at 1000. Exits could share a chain of cleanup blocks.
 - **The frame a `spawn` frees on an early exit has no regression test.** A program cannot see the
   default provider's live memory, and `tests/ll` cannot count a shape. Two spellings of one
   directory by an 8.3 name have none either, as a volume may make no such names.

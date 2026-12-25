@@ -745,6 +745,29 @@ main :: proc() { assert(lookup() == 7); }
 	if !testing.expect(t, emitted && c.error_count == 0, "LLVM repeated member lookup") { report(c) }
 }
 
+// Exits share the cleanup they both owe rather than each writing all of it.
+@(test)
+exit_cleanup_ir_grows_linearly :: proc(t: ^testing.T) {
+	sizes: [2]int
+	counts := [2]int{64, 128}
+	for count, index in counts {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `package main;
+@(move_only) R :: struct { n: int }
+impl R { release :: hook(drop) proc(self: inout R) { self.n = 0; } }
+work :: proc(n: int) -> R {
+`)
+		for i in 0 ..< count {
+			fmt.sbprintfln(&b, "    r%d := R{{%d}}; if (n == %d) {{ return R{{n}}; }}", i, i, i)
+		}
+		strings.write_string(&b, "    return R{n};\n}\nmain :: proc() { _ = work(1); }\n")
+		module, emitted := emitted_module(t, strings.to_string(b), panic_unwind = true)
+		if !emitted { return }
+		sizes[index] = len(module)
+	}
+	testing.expectf(t, sizes[1] < 3 * sizes[0], "doubling the exits grew the IR from %d to %d bytes", sizes[0], sizes[1])
+}
+
 // Failure cleanup must not emit a separate copy of every earlier array part.
 @(test)
 fixed_array_clone_ir_grows_linearly :: proc(t: ^testing.T) {

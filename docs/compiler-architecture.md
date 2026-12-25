@@ -500,6 +500,14 @@ one, at each repeat of a loop's header, and at each `drop` hook a scope's end
 runs, and walks the applicable cleanups. Unwind blocks record liveness for provenance but
 do not report lifecycle errors or add normal-path cleanup points.
 
+A `return`, `or_return`, `break`, or `continue` writes the cleanup it owes in place, up to eight
+registrations. One that owes more starts a block at each, and a later exit to the same destination
+branches into the block of the first registration that owes the same rest (`leave_scopes`,
+`Exit_Chain`), so n managed locals with an exit after each cost n drops rather than n * n / 2. A
+debugger and a panic's trace show shared cleanup at the end of the procedure or the loop. The
+returned value is registered for the unwind by each exit, and handed over to the registration that
+the shared block ends (`unwind_hand_over`), which keeps a replay newest first.
+
 `borrow.odin` and the `borrow_*` files beside it track two related facts:
 
 - **Root provenance:** which storage a view, pointer-like result, or aggregate

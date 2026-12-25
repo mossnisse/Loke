@@ -92,7 +92,7 @@ emit_stmt :: proc(e: ^Emitter, stmt: Stmt) {
 		}
 
 	case ^Stmt_Defer:
-		entry := Deferred{kind = .Written, stmt = s.stmt, on_failure = s.on_failure}
+		entry := Deferred{kind = .Written, stmt = s.stmt, on_failure = s.on_failure, order = next_id(e)}
 		unwind_reserve(e, &entry)
 		unwind_register(e, entry)
 		append(&innermost_scope(e).entries, entry)
@@ -103,11 +103,9 @@ emit_stmt :: proc(e: ^Emitter, stmt: Stmt) {
 	case ^Stmt_Branch:
 		// This path owes what it leaves inside the loop. The statement holding the
 		// loop owes the rest, since the loop's exit still falls through to its end.
-		leave_scopes(e, e.loop.cleanup_depth, e.loop.outer)
-		#reverse for saved in e.stack_saves[e.loop.outer.frames:] {
-			restore_stack(e, saved)
-		}
-		branch(e, s.kind == .Break ? e.loop.break_label : e.loop.continue_label)
+		breaks := s.kind == .Break
+		leave_scopes(e, breaks ? &e.loop.breaks : &e.loop.continues, e.loop.cleanup_depth, e.loop.outer)
+		branch(e, breaks ? e.loop.break_label : e.loop.continue_label)
 
 	case ^Block:
 		emit_scoped_block(e, s)
@@ -660,12 +658,14 @@ emit_if :: proc(e: ^Emitter, s: ^Stmt_If) {
 	pop_scope(e)
 }
 
-// A loop begins here, with these `break` and `continue` targets.
+// The loop at `span` begins here, with these `break` and `continue` targets.
 @(private)
-enter_loop :: proc(e: ^Emitter, break_label, continue_label: string) {
+enter_loop :: proc(e: ^Emitter, span: Span, break_label, continue_label: string) {
 	e.loop = Loop_Targets {
 		break_label = break_label,
 		continue_label = continue_label,
+		breaks = {span = span},
+		continues = {span = span},
 		cleanup_depth = len(e.cleanups),
 		outer = open_temporaries(e),
 	}
@@ -684,7 +684,7 @@ emit_for :: proc(e: ^Emitter, s: ^Stmt_For) {
 	done := new_label(e, "for.done")
 	// `break` lands in the loop's own scope, whose exit disposes of what the
 	// initial statement declared once.
-	enter_loop(e, done, post)
+	enter_loop(e, s.span, done, post)
 
 	place_label(e, head)
 	if s.cond != nil {
@@ -1069,11 +1069,14 @@ emit_epilogue :: proc(e: ^Emitter) {
 	// design.md "What the unwind runs, and what it does not": the result is the
 	// procedure's until its cleanups are done.
 	result: Deferred
-	if e.result_type != INVALID_TYPE && !e.result_inout && emit_lifecycle(e, e.result_type).managed && exit_cleanups_may_panic(e) {
+	if e.result_type != INVALID_TYPE && !e.result_inout && emit_lifecycle(e, e.result_type).managed &&
+	   (exit_shares_cleanups(e, 0, {}) || exit_cleanups_may_panic(e)) {
 		result = begin_temporary_drop(e, e.result_type, e.result_slot)
 	}
-	leave_scopes(e, 0, {}, returned_failure(e))
-	finish_temporary_drop(e, result)
+	leave_scopes(e, &e.returns, 0, {}, returned_failure(e), result)
+	if e.terminated {
+		return
+	}
 	emit_unwind_pop(e)
 	if e.abi_foreign {
 		emit_foreign_return(e)

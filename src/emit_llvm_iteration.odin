@@ -84,7 +84,7 @@ new_counter :: proc(e: ^Emitter) -> string {
 }
 
 @(private = "file")
-open_loop :: proc(e: ^Emitter, counted: bool) -> Loop_Labels {
+open_loop :: proc(e: ^Emitter, span: Span, counted: bool) -> Loop_Labels {
 	loop := Loop_Labels{
 		head = new_label(e, "foreach.head"), body = new_label(e, "foreach.body"),
 		post = new_label(e, "foreach.post"), done = new_label(e, "foreach.done"),
@@ -93,7 +93,7 @@ open_loop :: proc(e: ^Emitter, counted: bool) -> Loop_Labels {
 		loop.counter = new_counter(e)
 	}
 	// `break` lands in the loop scope, whose exit disposes of the iterator once.
-	enter_loop(e, loop.done, loop.post)
+	enter_loop(e, span, loop.done, loop.post)
 	return loop
 }
 
@@ -331,7 +331,7 @@ emit_text_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	offset := new_counter(e)
 	decoded := alloca(e, "i32")
 
-	loop := open_loop(e, s.indexings > 0)
+	loop := open_loop(e, s.span, s.indexings > 0)
 	place_label(e, loop.head)
 	current := load(e, "i64", offset)
 	branch_if(e, text_at_end(e, current, length), loop.done, loop.body)
@@ -368,7 +368,7 @@ emit_map_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	table := extract(e, llvm_type(e, container), header, CONTAINER_STORAGE)
 	cursor := new_counter(e)
 
-	loop := open_loop(e, s.indexings > 0)
+	loop := open_loop(e, s.span, s.indexings > 0)
 	place_label(e, loop.head)
 	finished, key_out, value_out := map_scan_step(e, table, ops, load(e, "i64", cursor), cursor)
 	branch_if(e, finished, loop.done, loop.body)
@@ -417,7 +417,7 @@ emit_range_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	cursor := alloca(e, element)
 	store_scalar(e, element, first, cursor)
 
-	loop := open_loop(e, s.indexings > 0)
+	loop := open_loop(e, s.span, s.indexings > 0)
 	signed := type_signed(e.c, yielded) || type_is_rune(e.c, yielded)
 	branch_if(e, emit_range_live(e, signed, false, element, low, high, closed), loop.head, loop.done)
 	place_label(e, loop.head)
@@ -511,7 +511,7 @@ emit_sequence_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 		limit = extract(e, llvm_type(e, source), header, CONTAINER_LEN)
 	}
 
-	loop := open_loop(e, true)
+	loop := open_loop(e, s.span, true)
 	place_label(e, loop.head)
 	current := load(e, "i64", loop.counter)
 	test := emit_value(e, "icmp slt i64 %s, %s", current, limit)
@@ -555,7 +555,7 @@ emit_protocol_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 	store(e, s.iterator_type, made, iterator)
 	register_scope_place(e, s.iterator_type, iterator)
 
-	loop := open_loop(e, s.indexings > 0)
+	loop := open_loop(e, s.span, s.indexings > 0)
 	place_label(e, loop.head)
 	option, ok, slot := emit_next_call(e, s.next_symbol, iterator)
 	branch_if(e, ok, loop.body, loop.done)
