@@ -432,6 +432,7 @@ clone_expr_with :: proc(c: ^Cloner, e: Expr) -> Expr {
 		n.where_clauses = clone_each(&inner, v.where_clauses, clone_expr_with)
 		n.body = clone_block_with(&inner, v.body)
 		n.bodiless = v.bodiless
+		n.body_failed = v.body_failed
 		return n
 
 	case ^Expr_Proc_Group:

@@ -925,6 +925,8 @@ checklist.
 
 ### Fixed
 
+- A procedure whose body holds a syntax error is no longer run at compile time without the statement
+  that did not parse, which reported a second error about what the rest of the body computed.
 
 - A `when` condition waits for a `hook(convert)` that another branch declares where a generic body it
   runs converts to its type parameter, as `T(a)` ([when statement](docs/design.md#when-statement)). It

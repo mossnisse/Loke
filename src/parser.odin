@@ -3448,10 +3448,12 @@ parse_proc :: proc(p: ^Parser) -> Expr {
 	}
 
 	body: ^Block
-	bodiless := false
+	bodiless, body_failed := false, false
 	switch {
 	case at(p, .Lbrace), at(p, .At):
+		mark := len(p.c.diagnostics)
 		body = parse_block(p)
+		body_failed = errors_since(p.c, mark)
 		bad = bad || body == nil
 	case at(p, .Uninit):
 		advance(p)
@@ -3477,6 +3479,7 @@ parse_proc :: proc(p: ^Parser) -> Expr {
 	e.where_clauses = where_clauses
 	e.body = body
 	e.bodiless = bodiless
+	e.body_failed = body_failed
 	e.has_error = bad || exprs_have_error(where_clauses)
 	if capture == nil {
 		return e

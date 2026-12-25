@@ -2057,7 +2057,7 @@ eval_invoke :: proc(
 	}
 	// Its errors are already reported; running it would trip over nodes the
 	// checker gave up on.
-	if symbol.decl != nil && symbol.decl.check_failed {
+	if literal.body_failed || symbol.decl != nil && symbol.decl.check_failed {
 		return {}, eval_fail(ev, site, "L0344", "`%s` cannot be called at compile time: its body has errors", eval_proc_name(ev.k.c, symbol_id))
 	}
 
