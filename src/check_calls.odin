@@ -298,26 +298,27 @@ set_call_result :: proc(v: ^Expr_Call, result: Type_Id, result_inout: bool, resu
 }
 
 // design.md "@(require_results)": a bare call statement discards its results;
-// `_ = call()` is an assignment and never reaches this.
-report_discarded_required_results :: proc(k: ^Checker, expr: Expr) {
+// `_ = call()` is an assignment and never reaches this. A `spawned` call has no
+// such form (design.md "Spawn statements").
+report_discarded_required_results :: proc(k: ^Checker, expr: Expr, spawned := false) -> (reported: bool) {
 	call, is_call := expr.(^Expr_Call)
 	if !is_call || call.type == TYPE_VOID || call.type == INVALID_TYPE {
-		return // not a call, a call with no results, or one that did not resolve
+		return false // not a call, a call with no results, or one that did not resolve
 	}
-	if name, required := required_result_of_call(k, call); required {
-		if name != "" {
-			errorf(
-				k.c, call.span, "L0612",
-				"the result of `%s` must be used or discarded with `_ = ...`", name,
-			)
-			return
-		}
-		errorf(
-			k.c, call.span, "L0612",
-			"this call produces `%s`, which must be used or discarded with `_ = ...`",
-			type_name(k.c, call.type),
-		)
+	name, required := required_result_of_call(k, call)
+	if !required {
+		return false
 	}
+	remedy := "used or discarded with `_ = ...`"
+	if spawned {
+		remedy = "used: write `spawn result = ...` with a local declared before the block"
+	}
+	if name != "" {
+		errorf(k.c, call.span, "L0612", "the result of `%s` must be %s", name, remedy)
+	} else {
+		errorf(k.c, call.span, "L0612", "this call produces `%s`, which must be %s", type_name(k.c, call.type), remedy)
+	}
+	return true
 }
 
 // design.md "@(require_results)": whether `value` is what a call returned, that of

@@ -1251,7 +1251,8 @@ walk_flow_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 		return
 	}
 	if slot, tracked := graph.by_symbol[s.result.symbol]; tracked {
-		flow_emit(graph, Flow_Event{kind = .Spawn_Result, slot = slot, span = s.result.span, name = s.result.name})
+		// A refused spawn is not reported again for what the local held.
+		flow_emit(graph, Flow_Event{kind = s.task == nil ? .Init : .Spawn_Result, slot = slot, span = s.result.span, name = s.result.name})
 	}
 }
 

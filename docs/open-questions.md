@@ -172,11 +172,6 @@ a demonstrably smaller set of semantic rules.
   where one over both lists would do; six queries copy a whole
   `Query_Symbol` where `valid_symbol` would answer; and `debug_type` copies and restores
   `chain` where an append and a pop would do.
-- **`spawn` of a union argument expansion.** `spawn show(..u);` is L0728, whose message says
-  "a built-in or a conversion cannot be spawned yet", though `show` is an ordinary procedure.
-  [Spawn statements](design.md#spawn-statements) does not mention an
-  [expansion](design.md#union-argument-expansion). Decide whether the task runs the chosen
-  call, or state that it may not and say so in the message.
 - **`move` of a parameter in a later one's default.** `b: [dynamic]int = move(a)`, with `a` a
   `move` parameter, is rightly refused, and the message says to "move the owner out of the
   aggregate first", as the default's copy names `a` through a pointer.
@@ -239,10 +234,6 @@ a demonstrably smaller set of semantic rules.
 - **What a container calls its parameters.** Only the `key` of a map operation can be named:
   `m.try_insert(key = "a", elem = 1)` and `xs.insert(index = 0, value = 1)` are L0392. Give each a
   name, and state them with the operations.
-- **What messages about `spawn` say.** `spawn _ = f();` is L0314, "`_` cannot be read", and could say
-  to leave the result out. A `move` parameter as a task's result gets two L0728, that it already holds
-  a value and that it is no local. An unknown name as a block's executor gets the note that an
-  executor is a `^thread.Pool`.
 - **Simplifications found in the review of `provenance_call_walk`, `container`, `hooks`, and
   `parallel` (2026-12-25), not made.** One helper could borrow the place an expression names, for
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and

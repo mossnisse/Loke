@@ -126,7 +126,7 @@ check_parallel :: proc(k: ^Checker, s: ^Stmt_Parallel) -> Flow_Info {
 		pool = hidden_pool_declaration(k, s, pool_type)
 		errors := k.c.error_count
 		check_local_declaration(k, pool)
-		if k.c.error_count != errors {
+		if k.c.error_count != errors && expr_base(s.executor).type != INVALID_TYPE {
 			add_notef(k.c, expr_span(s.executor), "a `parallel` block's executor is a `^thread.Pool`, such as `&pool`")
 		}
 		append(&hidden, pool)
@@ -213,7 +213,12 @@ check_spawn :: proc(k: ^Checker, s: ^Stmt_Spawn) -> Flow_Info {
 	}
 	result_type := INVALID_TYPE
 	if s.result != nil {
-		if names_capture(k, s.result) {
+		if s.result.name == "_" {
+			errorf(
+				k.c, s.result.span, "L0728",
+				"a task's result goes to a local variable declared before the `parallel` block; to drop it, write the call alone",
+			)
+		} else if names_capture(k, s.result) {
 			errorf(
 				k.c, s.result.span, "L0728",
 				"a task's result goes to a local variable declared before the `parallel` block, and `%s` is a capture",
@@ -224,8 +229,8 @@ check_spawn :: proc(k: ^Checker, s: ^Stmt_Spawn) -> Flow_Info {
 		}
 	}
 	type := check_expr(k, call)
-	if s.result == nil {
-		report_discarded_required_results(k, call)
+	if s.result == nil && report_discarded_required_results(k, call, spawned = true) {
+		return FLOWS // `run` would discard it again
 	}
 	if block == nil || k.in_defer || block.scope == INVALID_SYMBOL ||
 	   type == INVALID_TYPE || (s.result != nil && result_type == INVALID_TYPE) {
@@ -251,7 +256,14 @@ spawned_callee :: proc(k: ^Checker, call: ^Expr_Call) -> (Type_Id, bool) {
 	if !call_through_value(c, call) && !slot {
 		_, procedure := call.operation.(Call_Procedure)
 		sym := symbol_of(c, call.resolution.symbol)
-		if !procedure || call.dispatch != nil || sym == nil || sym.kind != .Proc ||
+		if call.dispatch != nil {
+			errorf(
+				c, call.span, "L0728",
+				"a union argument expansion is a call for each variant, and `spawn` starts one; spawn a procedure that makes it",
+			)
+			return INVALID_TYPE, false
+		}
+		if !procedure || sym == nil || sym.kind != .Proc ||
 		   (sym.synth != .None && sym.synth != .Dyn_Forward) || sym.delegated {
 			errorf(
 				c, expr_span(call.callee), "L0728",

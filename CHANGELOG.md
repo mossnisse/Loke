@@ -729,6 +729,9 @@ checklist.
 
 ### Changed
 
+- The messages about `spawn` say what to write instead: `spawn _ = f();`, a required result, a
+  union argument expansion, which [Spawn statements](docs/design.md#spawn-statements) now names as not
+  spawned, and a parameter as a result's destination, which was reported twice.
 - A slice bound may be a rune, as an index may: `table[r:]` with `r` a `rune` compiles
   ([Slices](docs/design.md#slices)).
 - The messages about indexing say more: a dynamic array, a map, and a vector take one index, a sequence

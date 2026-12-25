@@ -10861,7 +10861,9 @@ thread, or on a worker of the block's pool.
 - A built-in procedure, a conversion, and a foreign procedure or a procedure
   value with a foreign [calling convention](#calling-conventions) are not
   spawned: wrap any of those in a procedure the task calls. Calls the task makes
-  in turn may be indirect too.
+  in turn may be indirect too. A [union argument
+  expansion](#union-argument-expansion) is a call for each variant rather than
+  one, so it is not spawned either.
 - The whole statement is one call. `spawn call or_return;` is not supported, and
   a task cannot hand back an [`inout` result](#inout-results), which is a place
   of the worker's own call. `spawn` is a statement, not an expression.
