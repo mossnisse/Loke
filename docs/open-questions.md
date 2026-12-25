@@ -252,6 +252,30 @@ a demonstrably smaller set of semantic rules.
   `reject_packed_place` in place of its own copy. `type_resolving` and `record_finished` read one
   state in nearly opposite senses, in two files. `typed_operand` in `select.odin` tests
   `type_is_rune` beside `type_is_numeric`, which includes it.
+- **An element of a container inserted into it.** `xs.append(xs[0])` and `m[3] = m[1]` copy a
+  managed element, and `xs.insert(0, xs[1])` and `m.try_insert(2, m[1])` are L0512, as any call that
+  borrows an argument from what it changes. [Container
+  insertion](design.md#container-insertion) says that all of them copy a borrowed place. Decide
+  whether the others copy it before they move anything too.
+- **A receiver found by a call is not reserved.** `r.xs.append(r.xs.len())` is accepted, since `r.xs`
+  is only read until the call starts. `same(inout r).xs.append(same(inout r).xs.len())` is L0511, and
+  the same through a call that names a global is L0512. The second call may change what the first
+  found, so it is no error to refuse it; a call that is shown to write nothing could be let by.
+- **What a container calls its parameters.** Only the `key` of a map operation can be named:
+  `m.try_insert(key = "a", elem = 1)` and `xs.insert(index = 0, value = 1)` are L0392. Give each a
+  name, and state them with the operations.
+- **What messages about `spawn` say.** `spawn _ = f();` is L0314, "`_` cannot be read", and could say
+  to leave the result out. A `move` parameter as a task's result gets two L0728, that it already holds
+  a value and that it is no local. An unknown name as a block's executor gets the note that an
+  executor is a `^thread.Pool`.
+- **Simplifications found in the review of `provenance_call_walk`, `container`, `hooks`, and
+  `parallel` (2026-12-25), not made.** One helper could borrow the place an expression names, for
+  `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
+  `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since
+  `prov_argument_kind` answers `.Inout_Result` first. `collect_hooks` and `copy_hook_state` look
+  through the same members. `Spawn_Task.pack` says what the operand's spread and the element's type
+  already do. `container_element` is `sequence_element` without slices, and `.Append` lacks
+  `.Inserts_Element`, which its readers then test for apart.
 
 ## Package and import versioning
 

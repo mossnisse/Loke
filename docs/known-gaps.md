@@ -150,6 +150,35 @@ runtime allocator, and does not say which `make` with the default allocator is.
 `xs := make([dynamic]int, 3);` is `L0341` on an evaluated path, and
 `xs := [dynamic]int{}; xs.resize(3);` works there.
 
+### Some generated members do not run at compile time
+
+`x.try_clone()`, and a container's operation called through a procedure value, are `L0341`, "has no
+body to evaluate", on an evaluated path, where `x.clone()` and a direct call run:
+
+```loke
+f :: proc() -> int { xs := [dynamic]int{1}; put := ([dynamic]int).insert; put(inout xs, 0, 5); return xs[0]; }
+N :: f();   // error[L0341]; `xs.insert(0, 5)` is accepted
+```
+
+### A spawned call's default cannot borrow an argument the task holds
+
+design.md "Spawn statements" gives a task its temporary arguments, and a copy of a plain value, so a
+default that borrows one is good for as long as the task runs. It is refused, as if the storage
+ended in the parent, and for a plain value the message names the callee's parameter:
+
+```loke
+P :: struct { x: int }
+at :: proc(p: P, q: ^P = &p) -> int { return p.x + q.x; }
+main :: proc() {
+	s: int;
+	parallel { spawn s = at(P{3}); }   // error[L0513]: ... after `p`, the local it borrows, has ended
+}
+```
+
+`at(P{3})` outside a `spawn` is accepted. Holding the argument in a local declared before the block
+and writing the default out, as `spawn s = at(p, &p)`, avoids it. A managed argument needs only the
+local.
+
 ### A `when` condition does not wait for a conversion to a generic parameter
 
 design.md "when statement" has a condition wait for a branch that may declare
