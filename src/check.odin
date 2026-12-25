@@ -1267,7 +1267,7 @@ resolve_proc_signature :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symb
 	}
 	symbol.kind = .Proc
 	symbol.type = TYPE_VOID
-	validate_param_attributes(k, literal.signature.params)
+	validate_param_attributes(k, literal.signature.params, symbol.is_foreign ? .Foreign : .Global)
 	// design.md "Interface bodies": the signature has the grant of its own bounds,
 	// and of its block's subject's.
 	outer_bounds, outer_set, outer_subject := k.body.bounds, k.body.bounds_set, k.body.subject
@@ -1342,11 +1342,7 @@ resolve_proc_signature :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symb
 @(private = "file")
 append_signature_group :: proc(k: ^Checker, builder: ^Signature_Builder, literal: ^Expr_Proc, parameter: ^Parameter, position: int) {
 	// `@(by_ptr) p: T` lowers to `T const *`; it is foreign-declaration metadata.
-	is_by_ptr := has_attribute(parameter.attributes, "by_ptr")
-	if is_by_ptr && !builder.is_foreign {
-		errorf(k.c, parameter.span, "L0626", "`@(by_ptr)` is only allowed on a foreign procedure parameter")
-		is_by_ptr = false
-	}
+	is_by_ptr := builder.is_foreign && has_attribute(parameter.attributes, "by_ptr")
 	parameter_type := resolve_type_reporting(k, parameter.type)
 	// design.md "Default values": `name := default` takes the default's type. A
 	// split receiver is in scope for it, so it is bound first.

@@ -46,6 +46,15 @@ right :: proc() {
 	fmt.println(held.inner.gamma);
 }
 
+// A binding that names a place is shown after its last use too.
+places :: proc(boxes: []Box) {
+	foreach (placed in boxes) {
+		fmt.println(placed.width);
+		stop();
+		fmt.println("shown");
+	}
+}
+
 main :: proc() {
 	name := "loke";
 	view: string_view = name;
@@ -74,4 +83,6 @@ main :: proc() {
 	inspect(box, view);
 	right();
 	left();
+	boxes := [1]Box{Box{width = 31, height = 41}};
+	places(boxes[:]);
 }

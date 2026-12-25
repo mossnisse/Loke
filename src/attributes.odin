@@ -16,6 +16,8 @@ Attr_Pos :: enum {
 	Type_Decl,
 	Struct_Field,
 	Parameter,
+	Poly_Parameter,
+	C_Variadic,
 	Struct_Decl,
 	Union_Decl,
 	Foreign_Block,
@@ -82,8 +84,10 @@ attribute_spec :: proc(name: string) -> (Attr_Spec, bool) {
 		return {{.Proc_Decl, .Var_Decl}, .Value_Required, {.Local}}, true
 	case "default_calling_convention":
 		return {{.Foreign_Block}, .Value_Required, {}}, true
-	case "allocator_reset", "by_ptr", "c_vararg":
+	case "allocator_reset", "by_ptr":
 		return {{.Parameter}, .None, {}}, true
+	case "c_vararg":
+		return {{.Parameter, .C_Variadic}, .None, {}}, true
 	case "escape":
 		// A bare level identifier, checked by `check_escape_attribute`.
 		return {{.Parameter}, .Deferred, {}}, true
@@ -127,6 +131,8 @@ ATTR_POS_NAMES := [Attr_Pos]string {
 	.Type_Decl      = "a type declaration",
 	.Struct_Field   = "a struct field",
 	.Parameter      = "a parameter",
+	.Poly_Parameter = "a compile-time parameter",
+	.C_Variadic     = "a C variadic parameter",
 	.Struct_Decl    = "a struct declaration",
 	.Union_Decl     = "a union declaration",
 	.Foreign_Block  = "a foreign block",
@@ -202,6 +208,13 @@ validate_attribute_list :: proc(
 		}
 		if scope in spec.barred_scopes {
 			errorf(k.c, attribute.span, "L0607", "`@(%s)` cannot appear on %s", name, ATTR_SCOPE_NAMES[scope])
+			continue
+		}
+		if pos == .Parameter && scope != .Foreign && (name == "by_ptr" || name == "c_vararg") {
+			errorf(
+				k.c, attribute.span, name == "by_ptr" ? "L0626" : "L0627",
+				"`@(%s)` is only allowed on a foreign procedure parameter", name,
+			)
 			continue
 		}
 		switch spec.shape {
@@ -322,7 +335,7 @@ validate_decl_attributes :: proc(k: ^Checker, d: ^Decl, scope := Attr_Scope.Glob
 	// A generic template never resolves, so its parameters and record are
 	// reached here rather than only at resolution.
 	if literal := decl_proc_literal(d); literal != nil {
-		validate_param_attributes(k, literal.signature.params)
+		validate_param_attributes(k, literal.signature.params, scope)
 	}
 	if record := decl_record(d); record != nil {
 		validate_record_attributes(k, record)
@@ -349,9 +362,17 @@ validate_synchronized_variable :: proc(k: ^Checker, attribute: Attribute, scope:
 	}
 }
 
-validate_param_attributes :: proc(k: ^Checker, params: []Parameter) {
+// `scope` tells a foreign declaration's parameters from any other's, a procedure
+// type's among them.
+validate_param_attributes :: proc(k: ^Checker, params: []Parameter, scope := Attr_Scope.Global) {
 	for param in params {
-		validate_attribute_list(k, param.attributes, .Parameter)
+		pos := Attr_Pos.Parameter
+		if parameter_is_poly(param) {
+			pos = .Poly_Parameter
+		} else if scope == .Foreign && has_attribute(param.attributes, "c_vararg") {
+			pos = .C_Variadic
+		}
+		validate_attribute_list(k, param.attributes, pos, scope)
 	}
 }
 

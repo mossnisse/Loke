@@ -1,0 +1,39 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Temporaries and procedure boundaries", "Capabilities and the one rule":
+// a method called through a pointer to a temporary uses what the temporary holds for
+// that call alone, as one called through a pointer to a named record does.
+Holder :: struct { view: []int }
+Pack :: struct { dest: ^mut Holder, src: []int }
+impl Pack { act :: proc(self: ^Pack) { self.dest^.view = self.src; } }
+
+// Types that all name each other: what a call may reach through one is found without
+// walking every order of them (design.md "Retaining a borrow").
+T0 :: struct { v: []int, p1: Option(^mut T1), p2: Option(^mut T2), p3: Option(^mut T3), p4: Option(^mut T4), p5: Option(^mut T5), p6: Option(^mut T6), p7: Option(^mut T7), p8: Option(^mut T8), p9: Option(^mut T9), p10: Option(^mut T10) }
+T1 :: struct { v: []int, p0: Option(^mut T0), p2: Option(^mut T2), p3: Option(^mut T3), p4: Option(^mut T4), p5: Option(^mut T5), p6: Option(^mut T6), p7: Option(^mut T7), p8: Option(^mut T8), p9: Option(^mut T9), p10: Option(^mut T10) }
+T2 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p3: Option(^mut T3), p4: Option(^mut T4), p5: Option(^mut T5), p6: Option(^mut T6), p7: Option(^mut T7), p8: Option(^mut T8), p9: Option(^mut T9), p10: Option(^mut T10) }
+T3 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p2: Option(^mut T2), p4: Option(^mut T4), p5: Option(^mut T5), p6: Option(^mut T6), p7: Option(^mut T7), p8: Option(^mut T8), p9: Option(^mut T9), p10: Option(^mut T10) }
+T4 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p2: Option(^mut T2), p3: Option(^mut T3), p5: Option(^mut T5), p6: Option(^mut T6), p7: Option(^mut T7), p8: Option(^mut T8), p9: Option(^mut T9), p10: Option(^mut T10) }
+T5 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p2: Option(^mut T2), p3: Option(^mut T3), p4: Option(^mut T4), p6: Option(^mut T6), p7: Option(^mut T7), p8: Option(^mut T8), p9: Option(^mut T9), p10: Option(^mut T10) }
+T6 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p2: Option(^mut T2), p3: Option(^mut T3), p4: Option(^mut T4), p5: Option(^mut T5), p7: Option(^mut T7), p8: Option(^mut T8), p9: Option(^mut T9), p10: Option(^mut T10) }
+T7 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p2: Option(^mut T2), p3: Option(^mut T3), p4: Option(^mut T4), p5: Option(^mut T5), p6: Option(^mut T6), p8: Option(^mut T8), p9: Option(^mut T9), p10: Option(^mut T10) }
+T8 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p2: Option(^mut T2), p3: Option(^mut T3), p4: Option(^mut T4), p5: Option(^mut T5), p6: Option(^mut T6), p7: Option(^mut T7), p9: Option(^mut T9), p10: Option(^mut T10) }
+T9 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p2: Option(^mut T2), p3: Option(^mut T3), p4: Option(^mut T4), p5: Option(^mut T5), p6: Option(^mut T6), p7: Option(^mut T7), p8: Option(^mut T8), p10: Option(^mut T10) }
+T10 :: struct { v: []int, p0: Option(^mut T0), p1: Option(^mut T1), p2: Option(^mut T2), p3: Option(^mut T3), p4: Option(^mut T4), p5: Option(^mut T5), p6: Option(^mut T6), p7: Option(^mut T7), p8: Option(^mut T8), p9: Option(^mut T9) }
+put :: proc(t: ^mut T0, @(escape=stored) x: []int) { t^.v = x; }
+put_on :: proc(t: ^mut T0, @(escape=stored) x: []int) { put(t, x); }
+
+main :: proc() {
+	values := [3]int{4, 5, 6};
+	h: Holder = {};
+	d := &Pack{&mut h, values[:]};
+	d.act();
+	Pack.act(d);
+	fmt.println(h.view[1], h.view.len());
+
+	t: T0 = {};
+	put_on(&mut t, values[1:]);
+	fmt.println(t.v[0]);
+}

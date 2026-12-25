@@ -17,9 +17,10 @@ prov_retain_escape :: proc(graph: ^Flow_Graph, target: Expr, sources: []int, spa
 	}
 }
 
-// `prov_retain_escape` for a place whose root its caller has found.
+// `prov_retain_escape` for a place whose root its caller has found. Only a store
+// through a read-only borrow needs its `path` (`retain_kind_for_place`).
 @(private)
-prov_retain_root :: proc(graph: ^Flow_Graph, root: Root_Id, sources: []int, span: Span) {
+prov_retain_root :: proc(graph: ^Flow_Graph, root: Root_Id, sources: []int, span: Span, path: []Proj_Step = nil) {
 	if len(sources) == 0 {
 		return
 	}
@@ -29,7 +30,7 @@ prov_retain_root :: proc(graph: ^Flow_Graph, root: Root_Id, sources: []int, span
 		return
 	}
 	descriptor := graph.roots[int(root)]
-	into := retain_kind_for_root(descriptor.kind)
+	into := retain_kind_for_place(graph.k.c, descriptor, path)
 	if into == .None {
 		return
 	}

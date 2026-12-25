@@ -847,10 +847,14 @@ resolve_dyn_type :: proc(k: ^Checker, v: ^Type_Dyn) -> Type_Id {
 
 // The interface `dyn` type syntax names by `callee`, or nil, reported.
 dyn_interface :: proc(k: ^Checker, v: ^Type_Dyn, callee: Expr) -> ^Interface_Info {
-	info := interface_info_for(k, named_callee_symbol(k, callee))
+	named := named_callee_symbol(k, callee)
+	info := interface_info_for(k, named)
 	if info == nil {
 		errorf(k.c, expr_span(v.interface_expr), "L0463", "`dyn` needs an interface")
+		return nil
 	}
+	// For the language server, which reads what each written name was resolved to.
+	expr_base(callee).resolution.symbol = named
 	return info
 }
 

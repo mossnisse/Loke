@@ -179,7 +179,12 @@ main :: proc() {
 // test, 2 invalid command-line usage or a backend/toolchain failure.
 @(private = "file")
 run :: proc() -> int {
-	opts, args_ok := parse_args(os.args[1:])
+	arguments := command_line_arguments()
+	defer {
+		for argument in arguments { delete(argument) }
+		delete(arguments)
+	}
+	opts, args_ok := parse_args(arguments)
 	defer {
 		delete(opts.defines)
 		delete(opts.collections)

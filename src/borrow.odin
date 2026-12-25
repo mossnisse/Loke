@@ -482,6 +482,22 @@ retain_kind_for_root :: proc(kind: Root_Kind) -> Retain_Kind {
 	return .None
 }
 
+// As `retain_kind_for_root`, for a place at `path` in the root's storage. What a
+// by-value parameter owns is shared with the caller's argument, so an atomic or a lock
+// there is in the caller's storage (design.md "Retaining a borrow").
+retain_kind_for_place :: proc(c: ^Compiler, root: Prov_Root, path: []Proj_Step) -> Retain_Kind {
+	sym := symbol_of(c, root.symbol)
+	if root.kind != .Local || sym == nil || sym.kind != .Parameter || sym.mode != .Value {
+		return retain_kind_for_root(root.kind)
+	}
+	for length in 0 ..< len(path) {
+		if type_owns_elements(c, prov_type_at(c, sym.type, path[:length])) {
+			return .Caller
+		}
+	}
+	return value_lends_synchronized(c, prov_type_at(c, sym.type, path)) ? .Caller : .None
+}
+
 retain_kind_text :: proc(kind: Retain_Kind) -> string {
 	switch kind {
 	case .Process: return "process-lifetime storage"

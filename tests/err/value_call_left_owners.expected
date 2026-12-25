@@ -1,0 +1,24 @@
+L0537
+@23:4
+cleaning up `ar` would end the region backing `x`, which is still live here
+L0537
+@28:4
+cleaning up `ar` would end the region backing `x`, which is still live here
+L0537
+@33:4
+cleaning up `ar` would end the region backing `x`, which is still live here
+L0537
+@38:4
+cleaning up `ar` would end the region backing `x`, which is still live here
+L0537
+@43:4
+cleaning up `ar` would end the region backing `x`, which is still live here
+L0537
+@48:4
+cleaning up `ar` would end the region backing `x`, which is still live here
+L0537
+@53:4
+cleaning up `ar` would end the region backing `x`, which is still live here
+L0537
+@59:3
+cleaning up `ar` would end the region backing `x`, which is still live here

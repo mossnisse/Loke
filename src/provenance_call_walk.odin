@@ -103,8 +103,9 @@ prov_borrow_evaluated :: proc(graph: ^Flow_Graph, e: Expr, content: []int, mutab
 		return content
 	}
 	// A borrow of a temporary cannot escape its expression (design.md), even
-	// when the temporary also holds borrows, as `&box(view)^` does.
-	return prov_join(graph, content, prov_borrow(graph, prov_temp_root_of(graph, e, content), nil, mutable, span, what))
+	// when the temporary also holds borrows, as `&box(view)^` does. What it holds is
+	// found through its root, not beside the borrow, as for a named place.
+	return prov_borrow(graph, prov_temp_root_of(graph, e, content), nil, mutable, span, what)
 }
 
 // design.md "`inout` results": the place a store's target `e` is in when it
@@ -623,7 +624,6 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	}
 	prov_call_resets(graph, v)
 	prov_call_thread_checks(graph, v)
-	prov_call_retention(graph, v, actuals)
 	{
 		prov_task_effects_scope(graph, spawned)
 		prov_call_effects(graph, v)
@@ -633,9 +633,10 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	if len(borrowed) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = borrowed, span = v.span, hands_on = true})
 	}
-	// What the container stores reborrows the arguments, so it is stored after
-	// their use in the call: the operation's own read of an argument is not a
+	// What the call or its container stores reborrows the arguments, so it is stored
+	// after their use in the call: the operation's own read of an argument is not a
 	// use of it while the stored copy lives.
+	prov_call_retention(graph, v, actuals)
 	prov_container_content(graph, v, input.container, actuals)
 	prov_call_carrier_moves(graph, v, input.container, actuals)
 	if v == graph.spawning {

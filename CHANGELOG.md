@@ -582,6 +582,26 @@ checklist.
 - `_ :: proc() {...}` and `_ :: proc{...}` are checked
   ([Constant declarations](docs/design.md#constant-declarations)). Upgrade by correcting or removing
   the definition.
+- A `stored` argument may land in itself however the call names it
+  ([Retaining a borrow](docs/design.md#retaining-a-borrow)): as `&mut p^`, `inout p` with `p` the
+  caller's own parameter, or a receiver behind a pointer or a `dyn` view. A returned record could view
+  the ended frame. It is `L0646`, `L0511`, `L0526`, or `L0641`. Upgrade by marking the caller's
+  parameter `@(escape=stored)`, or by not returning the value.
+- An `Atomic` or a `Mutex` in a box, dynamic array, or map keeps what is stored in it, also where the
+  callee takes the owner by value
+  ([Retaining a borrow](docs/design.md#retaining-a-borrow)); and a capture literal stored directly in a
+  `dyn proc` variable moves what its captures do, as one named first does. A borrow stored there could
+  outlive what it borrows. It is `L0512`, `L0537`, `L0646`, or `L0647`. Upgrade by ending the use
+  first, or by marking the parameter `@(escape=stored)`.
+- An owner that a call through a procedure value or a view leaves in an argument is in the arena it was
+  built with ([Allocator regions and region
+  provenance](docs/design.md#allocator-regions-and-region-provenance)), also where the call was handed
+  the allocator in a record, a pack, or a capture. It could be used after its arena had ended. It is
+  `L0537`. Upgrade by keeping the arena longer.
+- `@(by_ptr)` and `@(c_vararg)` on a parameter of a procedure type or an interface slot are `L0626` and
+  `L0627` ([`@(by_ptr)`](docs/design.md#by_ptr)), and any attribute on a compile-time parameter, or
+  another beside `@(c_vararg)`, is `L0607`. Each was ignored. Upgrade by removing it; a callback whose C
+  type takes a pointer writes `^T`.
 
 ### Added
 
@@ -1335,7 +1355,20 @@ checklist.
   ([Default values](docs/design.md#default-values)). `f :: proc(x: int = f())` ended the compiler
   without a message.
 - A generic `main` is `L0303`, and an unfixed `nil` with a runtime part, as `(nil if c else nil) == nil`,
-  is `L0310`. Each was an internal error.
+  is `L0310`. Each was an internal error. So was an `interface` declared in an `impl` block, now `L0717`.
+- What a method called through a pointer to a temporary uses ends with the call
+  ([Temporaries and procedure boundaries](docs/design.md#temporaries-and-procedure-boundaries)). After
+  `d := &Pack{&mut h, xs}; d.act();`, a read of `h` was `L0511`.
+- Types that all name each other through mutable pointers compile quickly beside a `stored` parameter.
+  The time grew tenfold with each type, to 4 seconds for eight.
+- The language server's rename no longer changes what a name means in the body of `if (case ...)` or in
+  an `impl Box($T)`, `struct`, or `interface` with a compile-time parameter; it refuses. It works on a
+  generic procedure's parameters, from a use of a generic, and on names in `Pair(int)` and `dyn Shape`,
+  as do hover, go-to-definition, and references; and a name used thousands of times is renamed in under
+  a second.
+- With `-g`, a debugger shows a `foreach` or `case` binding that names a place after its last use too
+  ([Common options](docs/compiler-guide.md#common-options)). It was unavailable or missing.
+- On Windows, `lokec` reads a path with characters outside the system's code page.
 
 ## [0.11.0] - 2026-12-06
 

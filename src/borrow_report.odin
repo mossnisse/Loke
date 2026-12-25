@@ -1015,15 +1015,16 @@ check_retention :: proc(state: ^Prov_Solve, event: Prov_Event) {
 			for slot, index in next_live_loan(&it) {
 				target := graph.loans[index].root
 				destination := graph.roots[int(target)]
-				// A view leads to what its subject only reads as well.
-				if destination.kind != .Param && !loan_may_be_stored_in(state.k.c, graph, index) {
+				// A view leads to what its subject only reads as well, and a parameter's
+				// content to what it holds, which is written only where its type can be.
+				if destination.kind != .Param ? !loan_may_be_stored_in(state.k.c, graph, index) : graph.loans[index].content && only_reads_content(state.k.c, destination) {
 					continue
 				}
 				if seen[target] || (destination.symbol != INVALID_SYMBOL) != named {
 					continue
 				}
 				seen[target] = true
-				into := retain_kind_for_root(destination.kind)
+				into := retain_kind_for_place(state.k.c, destination, graph.loans[index].path)
 				if into != .None && report_retention(state, event, into, target, destination, state.precision[slot]) {
 					return
 				}
@@ -1036,6 +1037,13 @@ check_retention :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		destination = graph.roots[int(event.root)]
 	}
 	report_retention(state, event, event.retain, event.root, destination)
+}
+
+// Whether nothing can be written through what the parameter `root` stands for holds.
+@(private = "file")
+only_reads_content :: proc(c: ^Compiler, root: Prov_Root) -> bool {
+	sym := symbol_of(c, root.symbol)
+	return sym != nil && !prov_type_is_written_through(c, sym.type)
 }
 
 // design.md "Retaining a borrow": a call that stores through what its
@@ -1055,7 +1063,7 @@ check_rearranged :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	for index in destinations {
 		loan := graph.loans[index]
 		destination := graph.roots[int(loan.root)]
-		into := retain_kind_for_root(destination.kind)
+		into := retain_kind_for_place(c, destination, loan.path)
 		if into == .None {
 			continue
 		}

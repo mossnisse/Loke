@@ -703,6 +703,31 @@ prov_owns_allocator :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	return prov_record_holds(c, &c.owns_allocator, type, type_is_allocator, owned = true)
 }
 
+// Whether a value of `type` owns storage holding an atomic or a lock a borrow can be
+// stored in, or with `owners` an owner can. A by-value parameter shares that storage
+// with the caller's argument, where what the value holds inline is a copy.
+@(private)
+value_lends_synchronized :: proc(c: ^Compiler, type: Type_Id, owners := false) -> bool {
+	if owners {
+		return prov_record_holds(c, &c.lends_owning_synchronized, type, proc(c: ^Compiler, type: Type_Id) -> bool {
+			return type_owns_elements(c, type) && synchronized_field_within(c, type, owning = true) != nil
+		})
+	}
+	return prov_record_holds(c, &c.lends_synchronized, type, proc(c: ^Compiler, type: Type_Id) -> bool {
+		return type_owns_elements(c, type) && synchronized_field_within(c, type, borrowing = true) != nil
+	})
+}
+
+// Whether `type` is a box or container, whose value owns the storage its elements are in.
+@(private)
+type_owns_elements :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	#partial switch underlying_kind(c, type) {
+	case .Box, .Dynamic_Array, .Map:
+		return true
+	}
+	return false
+}
+
 // Whether a value of `type` can depend on an allocator region: somewhere in it
 // is an owner, a view, an `Allocator`, or a provider (design.md "Allocator
 // regions and region provenance"). An `int` read out of a region-backed
@@ -1031,7 +1056,7 @@ prov_add_loaded_parameter :: proc(set: ^Region_Set, direct: Region_Set, read: Re
 // (`Region_Read`). With `handles_only`, for a call that may build its result with one,
 // only those are found. `known` says whether every target the argument may have was found,
 // so the walk left none of what it views out.
-@(private = "file")
+@(private)
 prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, loaded: bool, handles_only := false) -> (out: Region_Set, known: bool) {
 	Walk :: struct {
 		graph:   ^Flow_Graph,

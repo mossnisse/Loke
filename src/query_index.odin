@@ -9,8 +9,11 @@ Query_Index :: struct {
 	visited:   map[rawptr]bool,
 	// Syntax that opens a lexical scope.
 	regions:   [dynamic]Span,
-	// Each `foreach` among them, to its body.
+	// Each `foreach` among them, to its body, and the pattern of an `if (case ...)`.
 	loops:     map[Span]Span,
+	// Each generic parameter's name in a record, an interface, or an `impl` subject,
+	// to the declaration it can be named in.
+	generics:  map[Span]Span,
 	// A capture record's field, to the name its literal's body reads it by.
 	captures:  map[Symbol_Id]Symbol_Id,
 	// The span of the statement a lowered block stands for, which the nodes
@@ -19,13 +22,14 @@ Query_Index :: struct {
 }
 
 // Written syntax first, then the clones and generated declarations only symbols
-// reach. Returns the regions and each `foreach` region's body, in the temporary
-// allocator like the rest of what only the walk reads.
+// reach. Returns the regions, each `foreach` region's body, and the scopes of generic
+// parameters, in the temporary allocator like the rest of what only the walk reads.
 @(private)
-index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> (regions: []Span, loops: map[Span]Span) {
+index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> (regions: []Span, loops, generics: map[Span]Span) {
 	index := Query_Index {
 		c = c, q = q, visited = make(map[rawptr]bool, allocator = context.temp_allocator),
 		regions = make([dynamic]Span, context.temp_allocator), loops = make(map[Span]Span, allocator = context.temp_allocator),
+		generics = make(map[Span]Span, allocator = context.temp_allocator),
 		captures = make(map[Symbol_Id]Symbol_Id, allocator = context.temp_allocator),
 	}
 	for file in c.parsed_files { for item in file.items { index_query_item(&index, item) } }
@@ -33,7 +37,7 @@ index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> (regions: []Sp
 		if symbol.decl != nil { index_query_decl(&index, symbol.decl) }
 		if symbol.proc_literal != nil { index_query_expr(&index, symbol.proc_literal) }
 	}
-	return index.regions[:], index.loops
+	return index.regions[:], index.loops, index.generics
 }
 
 @(private)
@@ -123,10 +127,13 @@ index_query_fields :: proc(index: ^Query_Index, fields: []Field) {
 	}
 }
 
-// A record's or an interface's generic parameters and `where` clauses.
+// The generic parameters and `where` clauses of the record or interface at `span`.
 @(private = "file")
-index_query_generics :: proc(index: ^Query_Index, parameters: []Generic_Param, clauses: []Expr) {
-	for parameter in parameters { index_query_expr(index, parameter.type) }
+index_query_generics :: proc(index: ^Query_Index, span: Span, parameters: []Generic_Param, clauses: []Expr) {
+	for parameter in parameters {
+		for name in parameter.names { index.generics[name.span] = span }
+		index_query_expr(index, parameter.type)
+	}
 	for clause in clauses { index_query_expr(index, clause) }
 }
 
@@ -159,6 +166,11 @@ index_query_item :: proc(index: ^Query_Index, item: Item) {
 	case ^Decl, ^Item_Error, ^Item_Import, ^Item_Foreign_Import, ^Item_Delegate:
 	case ^Item_Foreign_Block: for member in v.members { index_query_decl(index, member) }
 	case ^Item_Impl:
+		if subject, applied := v.type.(^Expr_Call); applied {
+			for argument in subject.args {
+				if poly, named := argument.value.(^Type_Poly); named { index.generics[poly.name.span] = v.span }
+			}
+		}
 		index_query_expr(index, v.type)
 		for member in v.members { index_query_item(index, member) }
 	case ^Item_Block: for member in v.items { index_query_item(index, member) }
@@ -227,6 +239,10 @@ index_query_stmt :: proc(index: ^Query_Index, stmt: Stmt) {
 		index_query_expr(index, v.subject)
 		for entry in v.cases {
 			index_query_region(index, entry.span)
+			// `if (case P = x)` binds for its body, past the pattern the case spans.
+			if len(entry.stmts) == 1 {
+				if body, braced := entry.stmts[0].(^Block); braced && body.span.lo >= entry.span.hi { index.loops[entry.span] = body.span }
+			}
 			// An expanded case's copies name their variants with selectors the
 			// source never wrote (design.md "Per-variant switch cases").
 			if entry.descriptor.aggregate == nil {
@@ -284,6 +300,13 @@ is_implicit_deref :: proc(expr: Expr) -> bool {
 index_query_call :: proc(index: ^Query_Index, call: ^Expr_Call, args: []Argument) {
 	index_query_expr(index, call.callee)
 	callee := symbol_of(index.c, expr_base(call.callee).resolution.symbol)
+	// The application of a generic type or an interface resolves as a whole.
+	if applied := call.resolution; callee == nil && (applied.kind == .Type || applied.kind == .Call) {
+		#partial switch v in call.callee {
+		case ^Expr_Ident: index_query_name(index, v.span, v.name, applied.symbol, INVALID_TYPE)
+		case ^Expr_Selector: index_query_name(index, v.name.span, v.name.text, applied.symbol, INVALID_TYPE)
+		}
+	}
 	for argument in args {
 		if argument.name.text != "" && callee != nil { index_query_bound_name(index, argument.name, callee.param_symbols) }
 		index_query_expr(index, argument.value)
@@ -378,7 +401,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		}
 		if v.result != nil { index_query_expr(index, v.result.type) }
 	case ^Type_Record:
-		index_query_generics(index, v.generic_params, v.where_clauses)
+		index_query_generics(index, v.span, v.generic_params, v.where_clauses)
 		index_query_fields(index, v.fields)
 		for variant in v.variants { index_query_expr(index, variant.type) }
 	case ^Type_Anon_Record: index_query_fields(index, v.fields)
@@ -389,7 +412,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 			index_query_expr(index, field.value)
 		}
 	case ^Type_Interface:
-		index_query_generics(index, v.generic_params, v.where_clauses)
+		index_query_generics(index, v.span, v.generic_params, v.where_clauses)
 		for requirement in v.requirements {
 			for binding in requirement.bindings { index_query_expr(index, binding.type) }
 			index_query_expr(index, requirement.expr)

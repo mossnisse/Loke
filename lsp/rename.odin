@@ -28,6 +28,8 @@ find_target :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: l
 	if !defined { return target, true }
 	source := lokec.query_source(session, snapshot, definition.span.file) or_return
 	target.path, target.lo, target.hi, target.defined = source.path, definition.span.lo, definition.span.hi, true
+	// An instance of a generic is named with its arguments.
+	target.symbol.name = source.text[target.lo:target.hi]
 	return target, true
 }
 
@@ -437,12 +439,9 @@ first_line :: proc(text: string) -> string {
 // The binding an unqualified `name` reaches at the offset, if any.
 @(private = "file")
 visible_named :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file, offset: u32, name: string) -> (lokec.Query_Symbol, bool) {
-	visible, found := lokec.query_visible(session, snapshot, file, offset, context.temp_allocator)
-	if !found { return {}, false }
-	for handle in visible {
-		if symbol, known := lokec.query_symbol(session, handle); known && symbol.name == name { return symbol, true }
-	}
-	return {}, false
+	visible, found := lokec.query_visible(session, snapshot, file, offset, name, context.temp_allocator)
+	if !found || len(visible) == 0 { return {}, false }
+	return lokec.query_symbol(session, visible[0])
 }
 
 // Why a local declared with the new name at `at` would conflict once the
@@ -469,14 +468,8 @@ local_conflict :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Comp
 // with `package_only` as one of its package's names rather than a local.
 @(private = "file")
 reaches :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file, offset: u32, target: Target, package_only := false) -> bool {
-	visible, found := lokec.query_visible(session, snapshot, file, offset, context.temp_allocator)
-	if !found { return false }
-	for handle in visible {
-		symbol, known := lokec.query_symbol(session, handle)
-		if !known || symbol.name != target.symbol.name { continue }
-		return same_binding(session, handle, target) && (!package_only || symbol.scope.span.file == lokec.NO_FILE)
-	}
-	return false
+	symbol, visible := visible_named(session, snapshot, file, offset, target.symbol.name)
+	return visible && same_binding(session, symbol.handle, target) && (!package_only || symbol.scope.span.file == lokec.NO_FILE)
 }
 
 // Whether the member's type already has a member spelled `new_name`, as its

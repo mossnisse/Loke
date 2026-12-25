@@ -75,11 +75,21 @@ debug_mark_global :: proc(e: ^Emitter, symbol_id: Symbol_Id) {
 	}
 }
 
+// The local `symbol_id` is at `address` from here on: its slot, or with `computed` a
+// place in another value's storage. LLVM keeps a computed address only until its last
+// use, so the debugger reads that one from a slot of its own, written `*<slot>`.
 @(private)
-debug_mark_variable :: proc(e: ^Emitter, symbol_id: Symbol_Id, address: string) {
-	if e.c.debug_info && symbol_id != INVALID_SYMBOL {
-		fmt.sbprintfln(&e.b, "%s%d %s", VARIABLE_MARKER, u32(symbol_id), address)
+debug_mark_variable :: proc(e: ^Emitter, symbol_id: Symbol_Id, address: string, computed := false) {
+	if !e.c.debug_info || symbol_id == INVALID_SYMBOL {
+		return
 	}
+	named := address
+	if computed {
+		slot := alloca(e, "ptr")
+		store_scalar(e, "ptr", address, slot)
+		named = fmt.tprintf("*%s", slot)
+	}
+	fmt.sbprintfln(&e.b, "%s%d %s", VARIABLE_MARKER, u32(symbol_id), named)
 }
 
 @(private = "file")
@@ -285,14 +295,18 @@ debug_scope :: proc(p: ^Debug_Proc) -> int {
 	return p.subprogram
 }
 
-// `<symbol> <address>` becomes the local's declaration, at its own line, in the
-// innermost open scope, so two sibling scopes' locals of one name never appear
-// side by side. That scope's block starts here: the code before a local's
-// declaration does not see it.
+// `<symbol> <address>` (`debug_mark_variable`) becomes the local's declaration, at
+// its own line, in the innermost open scope, so two sibling scopes' locals of one
+// name never appear side by side. That scope's block starts here: the code before a
+// local's declaration does not see it.
 @(private = "file")
 debug_declare :: proc(d: ^Debug_Info, out: ^strings.Builder, p: ^Debug_Proc, marker: string) {
 	id_text, _, address := strings.partition(marker, " ")
 	id, _ := strconv.parse_uint(id_text)
+	expression := ""
+	if strings.has_prefix(address, "*") {
+		address, expression = address[1:], "DW_OP_deref"
+	}
 	symbol_id := Symbol_Id(id)
 	symbol := symbol_of(d.c, symbol_id)
 	if symbol.span.file != p.symbol.span.file {
@@ -324,8 +338,8 @@ debug_declare :: proc(d: ^Debug_Info, out: ^strings.Builder, p: ^Debug_Proc, mar
 	)
 	fmt.sbprintfln(
 		out,
-		"  call void @llvm.dbg.declare(metadata ptr %s, metadata !%d, metadata !DIExpression()), !dbg !%d",
-		address, variable, debug_location(d, scope, symbol.span),
+		"  call void @llvm.dbg.declare(metadata ptr %s, metadata !%d, metadata !DIExpression(%s)), !dbg !%d",
+		address, variable, expression, debug_location(d, scope, symbol.span),
 	)
 }
 

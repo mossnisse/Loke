@@ -2206,11 +2206,12 @@ prov_temp_root_of :: proc(graph: ^Flow_Graph, e: Expr, content: []int) -> Root_I
 		extended.owner = holder
 	}
 	// An erased value is named here by its `dyn` type, whose shape is the view's
-	// and not the value's: with nothing to hold, it gets no slots, and a load
-	// through the view stands for the temporary.
-	if len(content) > 0 || prov_repr(graph, e).erased_from == INVALID_TYPE {
-		prov_temp_root_content(graph, root, prov_type(graph, e), content, span)
+	// and not the value's.
+	held_type := prov_type(graph, e)
+	if erased := prov_repr(graph, e).erased_from; erased != INVALID_TYPE {
+		held_type = erased
 	}
+	prov_temp_root_content(graph, root, held_type, content, span)
 	if extends {
 		held := content
 		if holder != e {

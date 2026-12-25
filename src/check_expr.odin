@@ -1080,7 +1080,7 @@ method_candidates :: proc(k: ^Checker, receiver: Type_Id, name: Identifier_Id) -
 	return out[:]
 }
 
-@(private = "file")
+@(private)
 annotate_package_alias :: proc(ident: ^Expr_Ident, alias: Symbol_Id) {
 	ident.symbol = alias
 	ident.resolution = Resolution{kind = .Package, symbol = alias}

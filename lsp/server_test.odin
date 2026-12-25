@@ -1363,6 +1363,17 @@ rename_follows_lookup_rules_from_review :: proc(t: ^testing.T) {
 		// A capture named after its local is one name for two bindings.
 		{"capture-shorthand", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "a capture named after its local"},
 		{"capture-named", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old = old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "main.loke:2"},
+		// Names bound outside a procedure's own blocks, and names
+		// a generic's use, a default, or a view resolves as a whole.
+		{"if-case", "package main;\nLIMIT :: 5;\npick :: proc(found: Option(int)) -> int { if (case .some(value) = found) { return value * 10 + LIMIT; } return LIMIT; }\nmain :: proc() { _ = pick(.some(1)); }\n", "LIMIT ::", "value", "`value` already names"},
+		{"if-case-binding", "package main;\nLIMIT :: 5;\npick :: proc(found: Option(int)) -> int { if (case .some(value) = found) { return value * 10 + LIMIT; } return LIMIT; }\nmain :: proc() { _ = pick(.some(1)); }\n", "value) =", "held", "main.loke:2"},
+		{"impl-generic", "package main;\nElem :: int;\nBox :: struct($V: type) { value: V }\nimpl Box($T) { count :: proc(self) -> Elem { return 1; } }\nmain :: proc() { b := Box(string){\"x\"}; _ = b.count(); }\n", "Elem ::", "T", "`T` already names"},
+		{"struct-generic", "package main;\nElem :: int;\nBox :: struct($T: type) { value: T, count: Elem }\nmain :: proc() { b := Box(string){\"x\", 1}; _ = b.count; }\n", "Elem ::", "T", "`T` already names"},
+		{"generic-parameter", "package main;\ntwice :: proc(old: $T) -> T { return old + old; }\nmain :: proc() { _ = twice(1); _ = twice(1.5); }\n", "old: $T", "value", "main.loke:3"},
+		{"generic-use", "package main;\ntwice :: proc(value: $T) -> T { return value + value; }\nmain :: proc() { _ = twice(1); }\n", "twice ::", "double", "main.loke:2"},
+		{"defaulted", "package main;\nf :: proc(old: int, n: int = old + 1) -> int { return old + n; }\nmain :: proc() { _ = f(1); }\n", "old: int", "first", "main.loke:3"},
+		{"generic-type", "package main;\nPair :: struct($A: type) { first: A }\nmain :: proc() { p := Pair(int){1}; _ = p.first; }\n", "Pair ::", "Two", "main.loke:2"},
+		{"dyn-interface", "package main;\nShape :: interface($T: type) { slot area: proc(self: ^) -> int; }\nSquare :: struct { side: int }\nimpl Square { area :: proc(self: ^) -> int { return self.side; } }\nbounded :: proc(value: $V) -> int where Shape(V) { return value.area(); }\nmain :: proc() { s := Square{3}; d := (dyn Shape)(&s); _ = d.area(); _ = bounded(s); }\n", "Shape ::", "Figure", "main.loke:3"},
 		// `[dynamic]` is always the dynamic array; an index is not a type.
 		{"dynamic-length", "package main;\nN :: 2;\nmain :: proc() { a: [N]int = {}; _ = a; }\n", "N ::", "dynamic", "would be read as a keyword there"},
 		{"dynamic-length-parenthesised", "package main;\nN :: 2;\nmain :: proc() { a: [(N)]int = {}; _ = a; }\n", "N ::", "dynamic", "main.loke:2"},

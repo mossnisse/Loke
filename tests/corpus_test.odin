@@ -771,6 +771,20 @@ main :: proc() { _ = absent(); }
 	)
 }
 
+// A path on the command line may use any character, which Windows' narrow arguments
+// cannot say. Both the one read and the one reported keep it.
+@(test)
+a_path_may_hold_any_character :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	source := fmt.tprintf("%s/caf\u00e9-\u65e5.loke", TMP)
+	_ = os.write_entire_file(source, transmute([]u8)string("package main;\n\nmain :: proc() {}\n"))
+	defer os.remove(source)
+	state, _, stderr, err := exec(os.Process_Desc{command = []string{compiler_path(), source, "-doc"}}, context.allocator)
+	testing.expectf(t, err == nil && state.exit_code == 0, "%s was not read:\n%s", source, string(stderr))
+	absent := fmt.tprintf("%s/no-such-\u00e9\u65e5.loke", TMP)
+	expect_diagnostic(t, {compiler_path(), absent}, 1, "L0001", absent)
+}
+
 // The two tools the driver shells out to, each named by the path it tried. Both
 // are reported from the environment override, which is the only way a machine
 // that has the tool can be asked what a machine without it sees -- and the
@@ -1003,7 +1017,7 @@ a_debugger_shows_values :: proc(t: ^testing.T) {
 	if !testing.expectf(t, err == nil && state.exit_code == 0, "the -g build failed:\n%s", string(stderr)) {
 		return
 	}
-	commands := "ld debugger_values; bp debugger_values!stop; g; .frame 1; dv /t; dx ages; dx ids; dx shape; g; .frame 1; dx point; dx label; g; g; .frame 1; dx held.inner; q"
+	commands := "ld debugger_values; bp debugger_values!stop; g; .frame 1; dv /t; dx ages; dx ids; dx shape; g; .frame 1; dx point; dx label; g; g; .frame 1; dx held.inner; g; .frame 1; dx placed; q"
 	run, stdout, stderr2, err2 := exec(
 		os.Process_Desc{command = []string{cdb, "-lines", "-y", dir, "-c", commands, exe}},
 		context.allocator,
@@ -1027,6 +1041,7 @@ a_debugger_shows_values :: proc(t: ^testing.T) {
 		`height           : 4`,
 		`label            : "loke"`,
 		`alpha            : 11`,
+		`height           : 41`,
 	}) {
 		testing.expectf(t, strings.contains(string(stdout), shown), "cdb does not show `%s`:\n%s", shown, string(stdout))
 	}

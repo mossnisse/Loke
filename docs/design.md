@@ -8808,7 +8808,10 @@ every root that carrier may name.
 An [atomic operation](#concurrency-and-the-memory-model) writes through a
 read-only borrow, so an `Atomic(T)` whose `T` can hold a borrow is a
 destination wherever it is reached: as a borrowed receiver or through a `^T` as
-through a `^mut T`. `store`, `exchange`, and `compare_exchange` retain the value
+through a `^mut T`, and in what a box, dynamic array, or map there owns. An
+ordinary parameter shares what it owns with the caller, so an atomic that a
+`Box(T)` parameter owns is in storage the caller owns, and one that a parameter
+holds inline is not. `store`, `exchange`, and `compare_exchange` retain the value
 they write as an assignment to the atomic would, and what `load`, `exchange`,
 and `compare_exchange` return borrows what the atomic held:
 
@@ -8881,7 +8884,9 @@ A parameter's new borrow of its own storage is the exception.
 `h.view = h.items[:]` leaves the caller's storage borrowing itself, which the
 caller must know to stop the value outliving that storage, so it is a retention
 of `h` and needs `@(escape=stored)`. At a call, a `stored` argument that is also
-a mutable destination may land in itself:
+a mutable destination may land in itself, and in what its own carriers lead to,
+however the argument names it, as `&mut p^`, `inout p`, and the receiver of
+`p^.keep()` do:
 
 ```loke
 Holder :: struct { items: [4]int, view: []int }
@@ -11674,7 +11679,7 @@ An attribute specifies a property of a declaration, parameter, field, statement,
 or block. Use `@(name)` for an attribute without a value. Use
 `@(name=value, ...)` for attributes with values. The grammar also admits
 attributes on statements and blocks, but this specification defines none for
-those positions.
+those positions, nor for a compile-time parameter, such as `$T: type`.
 
 A struct's or union's attributes are written on its declaration, those about the
 type beside those about the name: `@(public, packed) Header :: struct { ... }`.
@@ -12332,8 +12337,8 @@ foreign libc {
 }
 ```
 
-The parameter is the declaration's last, the only name in its group, and writes
-`..` with no type: a C variadic argument has no Loke element type, and each uses
+The parameter is the declaration's last, the only name in its group, and takes no
+other attribute. A procedure type has none. It writes `..` with no type: a C variadic argument has no Loke element type, and each uses
 the C default argument promotions. A bare `..` is legal only with the attribute;
 any other variadic parameter names its element type. A call to such a procedure
 is positional: it names none of its arguments.
@@ -12348,8 +12353,8 @@ passed, and a call that names an argument has no C-variadic candidate.
 ##### `@(by_ptr)`
 
 Adapts a foreign const-reference parameter to a pointer-based ABI while keeping
-it read-only in Loke. It is allowed only on foreign declarations, not as a
-performance annotation for ordinary parameters.
+it read-only in Loke. It is allowed only on foreign declarations, not in a
+procedure type, nor as a performance annotation for ordinary parameters.
 
 ```loke
 foreign graphics {

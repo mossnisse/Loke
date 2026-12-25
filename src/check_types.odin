@@ -280,6 +280,13 @@ resolve_type_syntax :: proc(k: ^Checker, syntax: Expr) -> Type_Id {
 		}
 		return denote(&value.base, value.denoted_type)
 
+	case ^Type_Interface:
+		// design.md "Interfaces as reusable constraints": declared, and never a value's type.
+		errorf(
+			k.c, value.span, "L0717",
+			"an `interface` is declared, `Name :: interface(...) {{ ... }}`, not written in place",
+		)
+
 	case ^Type_Proc:
 		return resolve_proc_type(k, value)
 

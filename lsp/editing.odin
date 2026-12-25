@@ -115,7 +115,7 @@ member_items :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Compil
 // Every binding an unqualified name reaches at the offset, then the keywords.
 @(private = "file")
 scope_items :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file, offset: u32) -> (items: []Completion_Item, found: bool) {
-	visible := lokec.query_visible(session, snapshot, file, offset, context.temp_allocator) or_return
+	visible := lokec.query_visible(session, snapshot, file, offset, allocator = context.temp_allocator) or_return
 	list := make([dynamic]Completion_Item, context.temp_allocator)
 	for handle in visible {
 		symbol, known := lokec.query_symbol(session, handle)

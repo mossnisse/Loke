@@ -1,0 +1,63 @@
+package main;
+
+// design.md "Retaining a borrow": a call may store a borrow its argument holds through
+// another carrier the same argument holds. A capture literal stored directly as a view
+// holds what its captures do, as one named first does.
+Holder :: struct { view: []int }
+Reg :: struct { f: dyn proc() }
+see :: proc(x: []int) { _ = x.len(); }
+run :: proc(f: dyn proc()) { f(); }
+
+called :: proc() {
+	v := [dynamic]int{1};
+	h: Holder = {};
+	s := v[:];
+	f: dyn proc() = proc() capture(&mut h, s) { h.view = s; };
+	f();
+	drop(v); // ERROR
+	see(h.view);
+}
+
+passed_on :: proc() {
+	v := [dynamic]int{1};
+	h: Holder = {};
+	s := v[:];
+	f: dyn proc() = proc() capture(&mut h, s) { h.view = s; };
+	run(f);
+	drop(v); // ERROR
+	see(h.view);
+}
+
+in_record :: proc() {
+	v := [dynamic]int{1};
+	h: Holder = {};
+	s := v[:];
+	f: dyn proc() = proc() capture(&mut h, s) { h.view = s; };
+	r := Reg{f};
+	r.f();
+	drop(v); // ERROR
+	see(h.view);
+}
+
+named_first :: proc() {
+	v := [dynamic]int{1};
+	h: Holder = {};
+	s := v[:];
+	g := proc() capture(&mut h, s) { h.view = s; };
+	f: dyn proc() = g;
+	f();
+	drop(v); // ERROR
+	see(h.view);
+}
+
+never_called :: proc() {
+	v := [dynamic]int{1};
+	h: Holder = {};
+	s := v[:];
+	f: dyn proc() = proc() capture(&mut h, s) { h.view = s; };
+	_ = f;
+	drop(v);
+	see(h.view);
+}
+
+main :: proc() {}

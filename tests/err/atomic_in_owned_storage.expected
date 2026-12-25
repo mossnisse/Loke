@@ -1,0 +1,36 @@
+L0646
+@18:43
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `c`
+L0646
+@19:55
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `c`
+L0646
+@20:44
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `b`
+L0646
+@21:44
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `c`
+L0646
+@22:57
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `c`
+L0647
+@23:50
+this pointer borrows `v`, which does not outlive `c`: storage the caller owns
+L0512
+@28:83
+`v` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@29:90
+`v` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@30:73
+`v` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@36:2
+`v` cannot be dropped here: a read-only pointer of it may still be in use
+L0537
+@45:47
+cleaning up `ar` would end the region backing `m`, which is still live here
+L0537
+@46:45
+cleaning up `ar` would end the region backing `m`, which is still live here

@@ -1,0 +1,48 @@
+package main;
+
+import "core:mem";
+import "core:sync";
+import "core:thread";
+
+// design.md "Retaining a borrow": an atomic whose value can hold a borrow is a
+// destination wherever it is reached, in a box, dynamic array, or map too. What a
+// by-value parameter owns is its caller's, so the atomic there is in caller storage.
+Cell :: struct { slot: sync.Atomic(Option(^int)) }
+Both :: struct { owned: Box(Cell), inline: Cell }
+Lock :: thread.Mutex([dynamic]int);
+
+through_pointer :: proc(c: ^Box(Cell), @(escape=stored) p: ^int) { c^^.slot.store(.some(p)); }
+through_array :: proc(c: ^[dynamic]Cell, @(escape=stored) p: ^int) { c^[0].slot.store(.some(p)); }
+by_value :: proc(c: Box(Cell), @(escape=stored) p: ^int) { c^.slot.store(.some(p)); }
+
+unmarked :: proc(c: Box(Cell), p: ^int) { c^.slot.store(.some(p)); }                 // ERROR
+unmarked_element :: proc(c: [dynamic]Cell, p: ^int) { c[0].slot.store(.some(p)); }   // ERROR
+unmarked_field :: proc(b: Both, p: ^int) { b.owned^.slot.store(.some(p)); }          // ERROR
+passed_on :: proc(c: Box(Cell), p: ^int) { by_value(c, p); }                         // ERROR
+aliased :: proc(c: Box(Cell), p: ^int) { q := &c^.slot; q.store(.some(p)); }         // ERROR
+into_caller :: proc(c: Box(Cell)) { v := box(1); by_value(c, &v^); }                 // ERROR
+
+// Allowed: the record's own bytes are a copy the call ends with.
+inline :: proc(b: Both, p: ^int) { b.inline.slot.store(.some(p)); }
+
+pointer_call :: proc() { a := box(Cell{}); v := box(1); through_pointer(&a, &v^); drop(v); _ = a^.slot.load(); }  // ERROR
+array_call :: proc() { a := make([dynamic]Cell, 1); v := box(1); through_array(&a, &v^); drop(v); _ = a[0].slot.load(); }  // ERROR
+value_call :: proc() { a := box(Cell{}); v := box(1); by_value(a, &v^); drop(v); _ = a^.slot.load(); }  // ERROR
+field_call :: proc() {
+	b := Both{box(Cell{}), Cell{}};
+	q := &b;
+	v := box(1);
+	by_value(q^.owned, &v^);
+	drop(v); // ERROR
+	_ = b.owned^.slot.load();
+}
+temporary_call :: proc() { v := box(1); by_value(box(Cell{}), &v^); drop(v); }
+
+// An owner a lock's guard stores is left the same way (design.md "Allocator regions
+// and region provenance").
+fill_pointer :: proc(m: ^Box(Lock), a: Allocator) { g := m^^.lock(); g.get() = make([dynamic]int, 4, a); }
+fill_value :: proc(m: Box(Lock), a: Allocator) { g := m^.lock(); g.get() = make([dynamic]int, 4, a); }
+pointer_owner :: proc() { m := box(Lock{}); { ar := mem.Arena.init(); fill_pointer(&m, ar.allocator()); } _ = m^.lock(); }  // ERROR
+value_owner :: proc() { m := box(Lock{}); { ar := mem.Arena.init(); fill_value(m, ar.allocator()); } _ = m^.lock(); }        // ERROR
+
+main :: proc() {}

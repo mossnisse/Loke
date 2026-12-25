@@ -1,0 +1,22 @@
+package main;
+
+// design.md "`@(by_ptr)`", "`@(c_vararg)`": only a foreign declaration's parameters
+// have them, so a procedure type's and a slot's are refused.
+Callback :: proc "c" (@(by_ptr) a: i32) -> i32;
+Variadic :: proc(@(c_vararg) x: int) -> int;
+Shape :: interface($T: type) { slot area: proc(self: ^, @(by_ptr) x: int); }
+
+// A C variadic parameter and a compile-time one take no other attribute, and no
+// attribute.
+foreign import libc "system:msvcrt.lib";
+foreign libc {
+	printf :: proc(format: cstring_view, @(c_vararg, by_ptr) args: ..) -> i32 ---;
+	sprintf :: proc(out: [^]u8, format: cstring_view, @(c_vararg, escape=stored) args: ..) -> i32 ---;
+}
+scaled :: proc(@(escape=none, allocator_reset) $N: int, x: int) -> int { return x * N; }
+
+// design.md "Interfaces as reusable constraints": an `impl` block declares none.
+Item :: struct { n: int }
+impl Item { Inner :: interface($U: type) { (a: U) a + a -> U; } }
+
+main :: proc() {}

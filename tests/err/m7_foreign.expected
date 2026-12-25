@@ -28,7 +28,7 @@ a bare `..` is a C variadic parameter
 
 L0626
 `@(by_ptr)` is only allowed on a foreign procedure parameter
-@28:21
+@28:23
 
 L0628
 a C-variadic call cannot spread; pass each concrete argument

@@ -1,0 +1,12 @@
+L0512
+@17:2
+`v` cannot be dropped here: a read-only slice of it is still in use
+L0512
+@27:2
+`v` cannot be dropped here: a read-only slice of it is still in use
+L0512
+@38:2
+`v` cannot be dropped here: a read-only slice of it is still in use
+L0512
+@49:2
+`v` cannot be dropped here: a read-only slice of it is still in use

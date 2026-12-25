@@ -1167,7 +1167,7 @@ impl Value {
 
 @(private = "file")
 visible_test_names :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, file: u32, text, needle: string) -> []string {
-	handles, found := query_visible(s, snapshot, file, u32(strings.index(text, needle)), context.temp_allocator)
+	handles, found := query_visible(s, snapshot, file, u32(strings.index(text, needle)), allocator = context.temp_allocator)
 	if !found { return nil }
 	names := make([]string, len(handles), context.temp_allocator)
 	for handle, index in handles {
@@ -1307,7 +1307,7 @@ session_queries_bind_a_loop_name_in_its_body :: proc(t: ^testing.T) {
 	// What each position resolves to is what completion and rename are offered there.
 	for use in ([]struct { needle: string, expected: Symbol_Handle }{{"numbers) {", constant}, {"numbers; }", binding}}) {
 		testing.expect_value(t, snapshot_test_position(t, &s, snapshot, file, text, use.needle).symbol, use.expected)
-		visible, listed := query_visible(&s, snapshot, file, u32(strings.index(text, use.needle)), context.temp_allocator)
+		visible, listed := query_visible(&s, snapshot, file, u32(strings.index(text, use.needle)), allocator = context.temp_allocator)
 		testing.expect(t, listed)
 		for handle in visible {
 			if symbol, _ := query_symbol(&s, handle); symbol.name == "numbers" {

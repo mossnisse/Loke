@@ -835,7 +835,7 @@ emit_type_switch :: proc(e: ^Emitter, s: ^Stmt_Switch, result := TYPE_VOID) -> s
 		if len(entry.fields) > 0 {
 			emit_case_fields(e, entry, place, slot, consumes)
 		} else if place != "" && names_storage(e, entry.binding_symbol) {
-			bind_local(e, entry.binding_symbol, place)
+			bind_local(e, entry.binding_symbol, place, computed = true)
 		} else {
 			emit_type_case_binding(e, entry, union_type, value, slot)
 		}
@@ -937,7 +937,7 @@ emit_case_fields :: proc(e: ^Emitter, entry: Switch_Case, place, slot: string, c
 			from := stored ? place : slot
 			address := element_address(e, entry.binding_type, from, field.slot)
 			if stored || slot != place {
-				bind_local(e, field.symbol, address)
+				bind_local(e, field.symbol, address, computed = true)
 			} else {
 				binding := declare_case_binding(e, field.symbol, field.type)
 				store(e, field.type, load_place(e, field.type, address), binding)

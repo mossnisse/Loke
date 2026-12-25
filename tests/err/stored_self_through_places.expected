@@ -1,0 +1,27 @@
+L0646
+@16:37
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `p`
+L0646
+@17:37
+this slice borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `p`
+L0646
+@18:41
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `p`
+L0646
+@19:38
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `p`
+L0646
+@20:40
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `p`
+L0646
+@21:37
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `p`
+L0511
+@23:80
+this read of `a` is not compatible with the mutable pointer of it that is still in use
+L0511
+@24:81
+this read of `a` is not compatible with the mutable pointer of it that is still in use
+L0511
+@25:84
+this read of `a` is not compatible with the mutable pointer of it that is still in use

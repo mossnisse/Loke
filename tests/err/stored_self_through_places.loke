@@ -1,0 +1,48 @@
+package main;
+
+// design.md "Escape levels": a `stored` argument that is also a mutable destination
+// may land in itself. That holds however the argument names its place: through a
+// pointer, as this body's own parameter, or in what a carrier it holds leads to.
+Self :: struct { items: [4]int, view: []int }
+Outer :: struct { h: Self, other: int }
+Pt :: interface($S: type) { slot pt: proc(@(escape=stored) self: inout S); }
+
+impl Self { pt :: proc(@(escape=stored) self: inout Self) { self.view = self.items[:]; } }
+
+point :: proc(@(escape=stored) h: ^mut Self) { h.view = h.items[:]; }
+point_in :: proc(@(escape=stored) h: inout Self) { h.view = h.items[:]; }
+point_held :: proc(@(escape=stored) w: inout ^mut Self) { w^.view = w^.items[:]; }
+
+by_pointer :: proc(p: ^mut Outer) { point(&mut p^.h); }          // ERROR
+by_element :: proc(p: []mut Self) { point(&mut p[0]); }          // ERROR
+by_inout_place :: proc(p: ^mut Outer) { point_in(inout p^.h); }  // ERROR
+by_receiver :: proc(p: ^mut Outer) { p^.h.pt(); }                // ERROR
+own_parameter :: proc(p: inout Self) { point_in(inout p); }      // ERROR
+own_field :: proc(p: inout Outer) { point_in(inout p.h); }       // ERROR
+
+returned :: proc() -> Self { a: Self = {}; p := &mut a; point(&mut p^); return a; }      // ERROR
+held :: proc() -> Self { a: Self = {}; p := &mut a; point_held(inout p); return a; }     // ERROR
+viewed :: proc() -> Self { a: Self = {}; d := (dyn mut Pt)(&mut a); d.pt(); return a; }  // ERROR
+
+// Allowed: the parameter says so, or nothing outlives the place, which can still be
+// read beside the borrow of it.
+marked :: proc(@(escape=stored) p: ^mut Outer) { point(&mut p^.h); }
+read_after :: proc() {
+	a: Self = {};
+	p := &mut a;
+	point(&mut p^);
+	_ = p^.items[0];
+	_ = p^.view.len();
+	b: Self = {};
+	q := &mut b;
+	point_held(inout q);
+	_ = q^.items[0];
+	_ = q^.view.len();
+	c: Self = {};
+	r := &mut c;
+	r^.pt();
+	_ = r^.items[0];
+	_ = r^.view.len();
+}
+
+main :: proc() {}

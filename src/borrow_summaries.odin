@@ -629,7 +629,8 @@ stored_thread_facts :: proc(state: ^Prov_Solve, sources: []int) -> (globals: []S
 }
 
 param_writes_caller :: proc(c: ^Compiler, param: ^Symbol) -> bool {
-	return param != nil && (param.mode == .Inout || carrier_is_mutable(c, param.type) || prov_type_reaches_mutable(c, param.type))
+	return param != nil && (param.mode == .Inout || carrier_is_mutable(c, param.type) || prov_type_reaches_mutable(c, param.type) ||
+	       param.mode == .Value && value_lends_synchronized(c, param.type, owners = true))
 }
 
 @(private)
@@ -717,11 +718,15 @@ note_region_left :: proc(state: ^Prov_Solve, event: Prov_Event, declaration: Sym
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
 		root := state.graph.roots[int(state.graph.loans[index].root)]
-		if root.kind != .Param || root.param_index < 0 || root.param_index >= count {
+		at := root.kind == .Param ? root.param_index : -1
+		// A by-value parameter is a local, which shares what it owns with the caller.
+		if sym := symbol_of(c, root.symbol); root.kind == .Local && sym != nil && sym.kind == .Parameter && param_writes_caller(c, sym) {
+			at = int(sym.index)
+		}
+		if at < 0 || at >= count {
 			continue
 		}
 		summary := written_summary_of(c, declaration, count)
-		at := root.param_index
 		changed = region_merge(&summary.regions[at], event.region) || changed
 		changed = region_merge(&summary.owners[at], event.region) || changed
 		changed = merge_written_content(c, &summary.content[at], {{region = event.region}}) || changed

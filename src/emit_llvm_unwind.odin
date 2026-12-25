@@ -203,11 +203,12 @@ unwind_note_body_line :: proc(e: ^Emitter, start, binding: int) {
 // locals the thunk reads is known only once it is written, after the body, so
 // every one is stored here through its slot's name, and `unwind_finished_body`
 // then removes the stores of those it does not read, which are all of them when
-// nothing is registered. The prologue defines the names of those it does.
+// nothing is registered. The prologue defines the names of those it does. `computed`
+// says the address is of a place in another value (`debug_mark_variable`).
 @(private)
-bind_local :: proc(e: ^Emitter, symbol_id: Symbol_Id, name: string) {
+bind_local :: proc(e: ^Emitter, symbol_id: Symbol_Id, name: string, computed := false) {
 	rebind_name(e, symbol_id, name)
-	debug_mark_variable(e, symbol_id, name)
+	debug_mark_variable(e, symbol_id, name, computed)
 	if symbol_id == INVALID_SYMBOL || !unwind_enabled(e) {
 		return
 	}

@@ -1021,10 +1021,11 @@ named_callee_symbol :: proc(k: ^Checker, callee: Expr) -> Symbol_Id {
 	case ^Expr_Ident:
 		return lookup_symbol(k.scope, identifier_of(k.c, v))
 	case ^Expr_Selector:
-		_, alias, is_alias := selector_package_alias(k, v)
+		ident, alias, is_alias := selector_package_alias(k, v)
 		if !is_alias {
 			return INVALID_SYMBOL
 		}
+		annotate_package_alias(ident, alias)
 		target := package_of(k.c, symbol_of(k.c, alias).pkg)
 		if target == nil || target.scope == nil {
 			return INVALID_SYMBOL

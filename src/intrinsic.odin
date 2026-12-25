@@ -203,7 +203,8 @@ validate_intrinsic_attributes :: proc(k: ^Checker, d: ^Decl) {
 	validate_attribute_list(k, d.attributes, position, allow_intrinsic = true)
 	reject_described_attributes(k, d.attributes, true, "an `@(intrinsic)` declaration")
 	if literal != nil {
-		validate_param_attributes(k, literal.signature.params)
+		// `reject_described_attributes` refuses a foreign parameter's.
+		validate_param_attributes(k, literal.signature.params, .Foreign)
 		for parameter in literal.signature.params {
 			reject_described_attributes(k, parameter.attributes, false, "a parameter of an `@(intrinsic)` procedure")
 		}

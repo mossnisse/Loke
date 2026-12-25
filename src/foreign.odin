@@ -194,8 +194,7 @@ check_foreign_global :: proc(k: ^Checker, d: ^Decl) {
 // design.md "`@(c_vararg)`".
 check_c_vararg_param :: proc(k: ^Checker, is_foreign: bool, literal: ^Expr_Proc, position: int, parameter: Parameter) {
 	if !is_foreign {
-		errorf(k.c, parameter.span, "L0627", "`@(c_vararg)` is only allowed on a foreign procedure parameter")
-		return
+		return // `validate_attribute_list` reports it
 	}
 	if parameter.mode != .Variadic || parameter.type != nil {
 		errorf(

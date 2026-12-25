@@ -1,0 +1,78 @@
+package main;
+
+import "core:mem";
+
+// design.md "Allocator regions and region provenance": an owner a call leaves in an
+// argument is in the region of what it was built with, through a procedure value or a
+// view as in a direct call, wherever the call was handed the allocator.
+Handle :: struct { a: Allocator, n: int }
+Lent :: struct { arena: ^mut mem.Arena }
+Maker :: interface($Self: type) { slot make_it: proc(self: ^Self, out: inout [dynamic]int); }
+impl Handle { make_it :: proc(self: ^Handle, out: inout [dynamic]int) { out = make([dynamic]int, 4, self.a); } }
+
+fill_record :: proc(out: inout [dynamic]int, h: Handle) { out = make([dynamic]int, 4, h.a); }
+fill_pointer :: proc(out: inout [dynamic]int, h: ^Handle) { out = make([dynamic]int, 4, h.a); }
+fill_arena :: proc(out: inout [dynamic]int, h: ^mut mem.Arena) { out = make([dynamic]int, 4, h^.allocator()); }
+fill_lent :: proc(out: inout [dynamic]int, h: Lent) { out = make([dynamic]int, 4, h.arena^.allocator()); }
+fill_pack :: proc(out: inout [dynamic]int, h: ..Allocator) { out = make([dynamic]int, 4, h[0]); }
+fill_beside :: proc(out: inout [dynamic]int, h: ^[dynamic]int) { out = make([dynamic]int, 4, h^.allocator()); }
+ignore :: proc(out: inout [dynamic]int, h: ^mut Handle) { out = [dynamic]int{h.n}; }
+
+record :: proc(f: proc(out: inout [dynamic]int, h: Handle)) {
+	x: [dynamic]int = {};
+	{ ar := mem.Arena.init(); f(inout x, Handle{ar.allocator(), 1}); } // ERROR
+	x.append(5);
+}
+pointer :: proc(f: proc(out: inout [dynamic]int, h: ^Handle)) {
+	x: [dynamic]int = {};
+	{ ar := mem.Arena.init(); f(inout x, &Handle{ar.allocator(), 1}); } // ERROR
+	x.append(5);
+}
+arena :: proc(f: proc(out: inout [dynamic]int, h: ^mut mem.Arena)) {
+	x: [dynamic]int = {};
+	{ ar := mem.Arena.init(); f(inout x, &mut ar); } // ERROR
+	x.append(5);
+}
+lent :: proc(f: proc(out: inout [dynamic]int, h: Lent)) {
+	x: [dynamic]int = {};
+	{ ar := mem.Arena.init(); f(inout x, Lent{&mut ar}); } // ERROR
+	x.append(5);
+}
+pack :: proc(f: proc(out: inout [dynamic]int, h: ..Allocator)) {
+	x: [dynamic]int = {};
+	{ ar := mem.Arena.init(); f(inout x, ar.allocator()); } // ERROR
+	x.append(5);
+}
+beside :: proc(f: proc(out: inout [dynamic]int, h: ^[dynamic]int)) {
+	x: [dynamic]int = {};
+	{ ar := mem.Arena.init(); y := make([dynamic]int, 4, ar.allocator()); f(inout x, &y); } // ERROR
+	x.append(5);
+}
+slot_call :: proc() {
+	x: [dynamic]int = {};
+	{ ar := mem.Arena.init(); h := Handle{ar.allocator(), 1}; d := (dyn Maker)(&h); d.make_it(inout x); } // ERROR
+	x.append(5);
+}
+view_call :: proc() {
+	x: [dynamic]int = {};
+	{
+		ar := mem.Arena.init(); // ERROR
+		a := ar.allocator();
+		f := proc(o: inout [dynamic]int) capture(a) { o = make([dynamic]int, 4, a); };
+		g: dyn proc(o: inout [dynamic]int) = f;
+		g(inout x);
+	}
+	x.append(5);
+}
+
+// Allowed: no procedure of this type builds what it leaves with the handle.
+unused :: proc(f: proc(out: inout [dynamic]int, h: ^mut Handle)) {
+	x: [dynamic]int = {};
+	{ ar := mem.Arena.init(); h := Handle{ar.allocator(), 1}; f(inout x, &mut h); }
+	x.append(5);
+}
+
+main :: proc() {
+	record(fill_record); pointer(fill_pointer); arena(fill_arena); lent(fill_lent); pack(fill_pack); beside(fill_beside);
+	unused(ignore);
+}

@@ -108,6 +108,34 @@ main :: proc() { work(false); }
 	testing.expect(t, copies == 2, "the regression must cover both cleanup exits")
 }
 
+// A binding that names a place has a computed address, which LLVM keeps only until its
+// last use, so its declaration reads that from a slot. One with a slot of its own is
+// declared there.
+@(test)
+debug_places_are_read_from_a_slot :: proc(t: ^testing.T) {
+	module, ok := emitted_module(t, `package main;
+Pair :: struct { a: int, b: int, c: int }
+Shape :: union { pair: Pair, none }
+stop :: proc() {}
+main :: proc() {
+    pairs := [2]Pair{};
+    foreach (item, index in pairs.indexed()) { _ = item.a; _ = index; stop(); }
+    shape: Shape = .pair(pairs[0]);
+    switch (shape) {
+    case .pair(_, second, _): _ = second; stop();
+    case .none:
+    }
+    switch (shape) {
+    case .pair(whole): _ = whole.a; stop();
+    case .none:
+    }
+}
+`, debug_info = true)
+	if !ok { return }
+	testing.expect_value(t, strings.count(module, "metadata !DIExpression(DW_OP_deref)), !dbg"), 3)
+	testing.expect_value(t, strings.count(module, "metadata !DIExpression()), !dbg"), 3)
+}
+
 @(test)
 debug_exports_preserve_literal_link_names :: proc(t: ^testing.T) {
 	module, ok := emitted_module(t, `package main;

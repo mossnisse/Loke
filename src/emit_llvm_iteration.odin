@@ -253,7 +253,7 @@ bind_foreach_field :: proc(e: ^Emitter, symbol: Symbol_Id, field: Foreach_Field)
 			bind_foreach_place(e, symbol, slot)
 			return
 		}
-		bind_foreach_place(e, symbol, field.address)
+		bind_foreach_place(e, symbol, field.address, computed = true)
 		return
 	}
 	// Otherwise the binding is the step's own copy, disposed of even if ignored.
@@ -274,11 +274,11 @@ own_foreach_slot :: proc(e: ^Emitter, symbol: Symbol_Id, type: Type_Id, slot: st
 }
 
 @(private = "file")
-bind_foreach_place :: proc(e: ^Emitter, symbol: Symbol_Id, address: string) {
+bind_foreach_place :: proc(e: ^Emitter, symbol: Symbol_Id, address: string, computed := false) {
 	if symbol == INVALID_SYMBOL {
 		return // the discard binding names nothing
 	}
-	bind_local(e, symbol, address)
+	bind_local(e, symbol, address, computed)
 }
 
 @(private = "file")

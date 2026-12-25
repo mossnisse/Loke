@@ -36,7 +36,7 @@ Query_Symbol :: struct {
 	documentable: bool,
 	// Where a local, parameter, or loop binding can be named: the innermost
 	// block, statement, or procedure holding its name, or a `foreach` binding's
-	// loop body. No span otherwise.
+	// loop body; the whole declaration for its generic parameter. No span otherwise.
 	scope: Query_Location,
 }
 Query_Type :: struct {
@@ -241,17 +241,21 @@ query_at :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, file, 
 @(private = "file")
 occurrence_at :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, lists: [][dynamic]Query_Occurrence, file, offset: u32) -> (Query_Position, bool) {
 	if source, found := query_source(s, snapshot, file); !found || int(offset) >= len(source.text) { return {}, false }
-	best := Query_Occurrence{span = NO_SPAN}
+	// Syntax nests, so of the nodes starting at or before the offset, sorted by start
+	// and then outermost first, the last one holding it is the narrowest.
+	occurrences := lists[file][:]
+	at, _ := slice.binary_search_by(occurrences, offset, proc(occurrence: Query_Occurrence, offset: u32) -> slice.Ordering {
+		return occurrence.span.lo <= offset ? .Less : .Greater
+	})
+	at -= 1
+	for at >= 0 && offset >= occurrences[at].span.hi { at -= 1 }
+	if at < 0 { return {}, false }
+	first := at
+	for first > 0 && occurrences[first - 1].span == occurrences[at].span { first -= 1 }
+	best := occurrences[first]
 	symbol_conflict, type_conflict := false, false
-	for occurrence in lists[file] {
-		span := occurrence.span
-		if offset < span.lo || offset >= span.hi { continue }
-		if best.span.file == NO_FILE || span.hi - span.lo < best.span.hi - best.span.lo {
-			best = occurrence
-			symbol_conflict, type_conflict = false, false
-		} else if span == best.span {
-			merge_occurrence(s, &best, occurrence, &symbol_conflict, &type_conflict)
-		}
+	for occurrence in occurrences[first + 1:at + 1] {
+		merge_occurrence(s, &best, occurrence, &symbol_conflict, &type_conflict)
 	}
 	if best.span.file == NO_FILE || (best.symbol == INVALID_SYMBOL && best.type == INVALID_TYPE) { return {}, false }
 	return Query_Position{
@@ -288,8 +292,9 @@ query_selector_operand :: proc(s: ^Compilation_Session, snapshot: Compilation_Sn
 }
 
 // Innermost first; a shadowed binding is omitted. A local is reachable from the
-// end of its name, so its own initializer counts. The caller owns the array.
-query_visible :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, file, offset: u32, allocator := context.allocator) -> ([]Symbol_Handle, bool) {
+// end of its name, so its own initializer counts. With `named`, only the binding that
+// name reaches, if any. The caller owns the array.
+query_visible :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, file, offset: u32, named := "", allocator := context.allocator) -> ([]Symbol_Handle, bool) {
 	source, found := query_source(s, snapshot, file)
 	if !found || int(offset) > len(source.text) { return nil, false }
 	c, q := &s.compiler, &s.queries
@@ -299,7 +304,9 @@ query_visible :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, f
 	locals := make([dynamic]Local, allocator)
 	defer delete(locals)
 	for handle in q.documents[file] {
-		scope, definition := q.symbols[handle.id].scope.span, q.symbols[handle.id].definition.span
+		symbol := &q.symbols[handle.id]
+		if named != "" && symbol.name != named { continue }
+		scope, definition := symbol.scope.span, symbol.definition.span
 		if scope.file != file || offset < definition.hi || offset < scope.lo || offset >= scope.hi { continue }
 		append(&locals, Local{scope.hi - scope.lo, definition.lo, handle.id})
 	}
@@ -316,7 +323,15 @@ query_visible :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, f
 		seen[name] = true
 		append(&out, Symbol_Handle{s.snapshot, local.id})
 	}
+	// A name the program never spells is not interned, and a query interns none.
+	wanted, spelled := c.identifier_by_name[named]
 	for scope := pkg.scope; scope != nil; scope = scope.parent {
+		if named != "" {
+			id, bound := scope.names[wanted]
+			if len(out) > 0 || !spelled { break }
+			if bound && int(id) > 0 && int(id) < len(q.symbols) { append(&out, Symbol_Handle{s.snapshot, id}) }
+			continue
+		}
 		start := len(out)
 		for _, id in scope.names {
 			if int(id) <= 0 || int(id) >= len(q.symbols) { continue }
@@ -530,18 +545,30 @@ build_query_symbols :: proc(s: ^Compilation_Session) {
 	q.canonical = make([]Symbol_Id, len(c.symbols))
 	// Cloned syntax represents the same written binding, even when its types
 	// differ by specialization. Instance procedures point back to the template.
-	Binding_Key :: struct { span: Span, kind: Symbol_Kind, name: Identifier_Id }
+	template_of :: proc(c: ^Compiler, id: Symbol_Id) -> Symbol_Id {
+		id := id
+		for source := symbol_of(c, id); source.instance_of != INVALID_SYMBOL; source = symbol_of(c, id) { id = source.instance_of }
+		return id
+	}
+	Binding_Key :: struct { span: Span, name: Identifier_Id }
 	bindings := make(map[Binding_Key]Symbol_Id, allocator = context.temp_allocator)
+	// The first symbol made for a binding is its own, but one a checked declaration
+	// has comes before a stand-in its generic declaration was read with.
+	for stand_ins in ([2]bool{false, true}) {
+		for symbol, index in c.symbols {
+			if index == 0 || (symbol.kind == .Invalid) != stand_ins { continue }
+			id := template_of(c, Symbol_Id(index))
+			source := symbol_of(c, id)
+			key := Binding_Key{source.span, source.name}
+			if key not_in bindings && written_query_binding(c, source) { bindings[key] = id }
+		}
+	}
 	for symbol, index in c.symbols {
 		if index == 0 { continue }
-		id := Symbol_Id(index)
-		for source := symbol; source.instance_of != INVALID_SYMBOL; source = symbol_of(c, id) { id = source.instance_of }
+		id := template_of(c, Symbol_Id(index))
 		source := symbol_of(c, id)
-		written := written_query_binding(c, source)
-		if written {
-			key := Binding_Key{source.span, source.kind, source.name}
-			if existing, found := bindings[key]; found { id = existing } else { bindings[key] = id }
-		}
+		binding, written := bindings[Binding_Key{source.span, source.name}]
+		if written { id = binding }
 		q.canonical[index] = id
 		type := symbol_value_type(symbol)
 		q.symbols[index] = Query_Symbol{
@@ -558,7 +585,7 @@ build_query_symbols :: proc(s: ^Compilation_Session) {
 		}
 	}
 	for id, index in q.canonical {
-		if index > 0 && int(id) != index && q.symbols[id].type.id != q.symbols[index].type.id { q.symbols[id].type.id = INVALID_TYPE }
+		if index > 0 && int(id) != index && c.symbols[index].kind != .Invalid && q.symbols[id].type.id != q.symbols[index].type.id { q.symbols[id].type.id = INVALID_TYPE }
 	}
 }
 
@@ -640,7 +667,16 @@ build_query_diagnostics :: proc(s: ^Compilation_Session) {
 @(private = "file")
 build_query_index :: proc(s: ^Compilation_Session) {
 	c, q := &s.compiler, &s.queries
-	regions, loops := index_query_syntax(c, q)
+	regions, loops, generics := index_query_syntax(c, q)
+	for lists in ([2][][dynamic]Query_Occurrence{q.occurrences, q.operands}) {
+		for list in lists {
+			// Stable, so the first recorded of the nodes at one span is still first.
+			slice.stable_sort_by(list[:], proc(a, b: Query_Occurrence) -> bool {
+				if a.span.lo != b.span.lo { return a.span.lo < b.span.lo }
+				return a.span.hi > b.span.hi
+			})
+		}
+	}
 	slice.sort_by(regions, proc(a, b: Span) -> bool {
 		if a.file != b.file { return a.file < b.file }
 		if a.lo != b.lo { return a.lo < b.lo }
@@ -654,7 +690,7 @@ build_query_index :: proc(s: ^Compilation_Session) {
 			if symbol.extent.span.file == NO_FILE { symbol.extent = symbol.definition }
 		}
 		nest_query_bindings(q, handles[:])
-		scope_query_locals(q, handles[:], u32(file), regions, loops)
+		scope_query_locals(q, handles[:], u32(file), regions, loops, generics)
 	}
 	// The same items `check_doc_comments` accepts a doc comment above.
 	for pkg in c.packages {
@@ -682,15 +718,20 @@ build_query_index :: proc(s: ^Compilation_Session) {
 // holding its name: syntax nests, so a sweep in source order finds it. A
 // `foreach` holds its bindings' names and no other's outside its body, and its
 // iterable is checked before they are bound (design.md "foreach statement"), so theirs is
-// the body, which `loops` gives for the loop. A field, member, or a record's
-// generic parameter is not a local, nor is a package-level declaration, which
-// no region holds.
+// the body, which `loops` gives for the loop, as it does for an `if (case ...)`. A
+// generic parameter of a record, an interface, or an `impl` block is reachable in all of
+// it, which `generics` gives by the parameter's name. A field or member is not a local,
+// nor is a package-level declaration, which no region holds.
 @(private = "file")
-scope_query_locals :: proc(q: ^Snapshot_Queries, handles: []Symbol_Handle, file: u32, regions: []Span, loops: map[Span]Span) {
+scope_query_locals :: proc(q: ^Snapshot_Queries, handles: []Symbol_Handle, file: u32, regions: []Span, loops, generics: map[Span]Span) {
 	Binding :: struct { lo: u32, id: Symbol_Id }
 	bindings := make([dynamic]Binding, context.temp_allocator)
 	for handle in handles {
-		symbol := q.symbols[handle.id]
+		symbol := &q.symbols[handle.id]
+		if declaration, generic := generics[symbol.definition.span]; generic {
+			symbol.scope.span = declaration
+			continue
+		}
 		#partial switch symbol.kind {
 		case .Field, .Enum_Member, .Package_Alias, .Builtin, .Invalid: continue
 		}

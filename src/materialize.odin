@@ -123,7 +123,8 @@ materialized_key_of :: proc(c: ^Compiler, e: Expr) -> (key: Materialized_Key, na
 // `Atomic`'s `value`: what synchronizing operations write through a read-only
 // `^`. With `borrowing`, only one that can hold a borrow: an atomic's, which an
 // atomic operation stores, or a lock's, which its guard writes (design.md
-// "Retaining a borrow"). With `owning`, only one that can hold an owner.
+// "Retaining a borrow"). With `owning`, only one that can hold an owner. Either
+// also finds one in what the value owns, which is written as the value is.
 synchronized_field_within :: proc(c: ^Compiler, type: Type_Id, borrowing := false, owning := false) -> ^Symbol {
 	seen := make(Type_Walk, context.temp_allocator)
 	return synchronized_field_walk(c, type, &seen, borrowing, owning)
@@ -141,6 +142,15 @@ synchronized_field_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk, b
 		if info.count > 0 {
 			return synchronized_field_walk(c, info.element, seen, borrowing, owning)
 		}
+	case .Box, .Dynamic_Array, .Map:
+		// An empty constant's owner has no storage for one yet.
+		if !borrowing && !owning {
+			return nil
+		}
+		if found := synchronized_field_walk(c, info.key, seen, borrowing, owning); found != nil {
+			return found
+		}
+		return synchronized_field_walk(c, info.element, seen, borrowing, owning)
 	case .Distinct:
 		return synchronized_field_walk(c, info.element, seen, borrowing, owning)
 	case .Union:

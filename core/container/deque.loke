@@ -555,22 +555,24 @@ impl Deque($T) {
 	// holds start at slot `self.count`, right after them. Moves cannot fail, so an
 	// allocation failure happened before this and left the deque as it was. The old
 	// deque is then empty, so dropping it frees its ring and drops no element.
-	// What the elements borrow goes with them into `next`, so `self` is `stored`.
+	// What the elements borrow only passes through a ring of this body's own, so
+	// `self` keeps nothing it did not hold.
 	@(private)
-	adopt :: proc(@(escape=stored) self: inout, @(escape=stored) next: move Deque(T)) {
+	adopt :: proc(self: inout, @(escape=stored) next: move Deque(T)) {
+		ring := move(next);
 		count := self.count;
 		at := self.head;
 		from := self.slots_mut();
-		into := next.slots_mut();
+		into := ring.slots_mut();
 		foreach (to in 0 ..< count) {
 			unsafe.write(into[to], unsafe.take(from[at]));
 			at += 1;
 			if (at == from.len()) { at = 0; }
 		}
 		self.count = 0;
-		next.head = 0;
-		next.count += count;
-		_ = exchange(inout self, move(next));
+		ring.head = 0;
+		ring.count += count;
+		_ = exchange(inout self, move(ring));
 	}
 
 	// The remaining live range is accurate before each user drop hook runs, and it
