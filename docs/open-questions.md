@@ -187,6 +187,32 @@ a demonstrably smaller set of semantic rules.
   member's position were decided once, from `decl_proc_group`; six queries copy a whole
   `Query_Symbol` where `valid_symbol` would answer; and `debug_type` copies and restores
   `chain` where an append and a pop would do.
+- **`spawn` of a union argument expansion.** `spawn show(..u);` is L0728, whose message says
+  "a built-in or a conversion cannot be spawned yet", though `show` is an ordinary procedure.
+  [Spawn statements](design.md#spawn-statements) does not mention an
+  [expansion](design.md#union-argument-expansion). Decide whether the task runs the chosen
+  call, or state that it may not and say so in the message.
+- **`move` of a parameter in a later one's default.** `b: [dynamic]int = move(a)`, with `a` a
+  `move` parameter, is rightly refused, and the message says to "move the owner out of the
+  aggregate first", as the default's copy names `a` through a pointer.
+- **A large constant that is mostly zero is stored whole at `-opt=none`.** Each call that passes
+  `U.number(1)`, with `U` also holding a `[65536]u8`, adds 64 KB to the executable: 40 of them make
+  it 2.8 MB, against 0.2 for one. A `memset` and a store of the prefix that is not zero would
+  avoid it.
+- **Many managed locals with a `defer` are slow to check.** n blocks
+  `{ defer t += 1; s := string("a"); t += s.len(); }` take 1.5 seconds at 2000 and 5 at 4000 with
+  `-doc`, from a static `foreach` or written out. The cause is not known.
+- **`llvm_const` hides an unexpected kind of value.** It ends in `return "0"`, and writes
+  `null` for a pointer-like type whatever the value, where `llvm_type` calls `backend_fail`. No
+  program is known to reach either.
+- **More simplifications found in review (2026-12-25), not made.** In `expand.odin`,
+  `fold_static_slice` and `static_slice_endpoint` could go, as the compile-time evaluator folds
+  the same slices and words the bounds error better, and `static_name_is_free` and
+  `bind_static` repeat a test `check_new_local` makes. In `emit_llvm_const.odin`,
+  `write_byte_array_value` could use `llvm_escape`, one `const_is_zero` test in `llvm_const`
+  could serve arrays, vectors, and records, `slice_literal_storage` builds one definition in
+  several places, and `const_operand` names every large constant `@.image.`. The `pointing`
+  loop in `prov_load_places` looks redundant.
 
 ## Package and import versioning
 

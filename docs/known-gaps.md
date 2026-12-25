@@ -326,3 +326,82 @@ avoid it:
 ```loke
 loke_rt_map_table_v1 :: struct { bogus: int }
 ```
+
+### An index may write through the carrier whose element is borrowed or read by field
+
+design.md "Weakening and reborrows" makes an element read through a mutable carrier reborrow
+it, from before the index is evaluated. `whole` is L0641, and the other two are accepted. No
+memory error follows, as the program reads the element's address after the index:
+
+```loke
+@(move_only) Job :: struct { d: int }
+one :: proc(j: Job) -> int { return j.d; }
+at :: proc(j: ^Job) -> int { return j^.d; }
+grab :: proc(values: []mut Job) -> int { values[1].d = 0; return 0; }
+whole :: proc(values: []mut Job) -> int { return one(values[grab(values)]); }
+address :: proc(values: []mut Job) -> int { return at(&values[grab(values)]); }
+field :: proc(values: []mut Job) -> int { return values[grab(values)].d; }
+```
+
+### A pointer may be swapped with a reborrow written `&mut p^`
+
+design.md "Evaluation order" borrows what each value of an assignment does until it is
+written, so `p` may not be read while the value of `q` is held. With `q = p` in place of
+`q := &mut p^` this is L0641, as it is when either is written with a temporary. Using both
+pointers in one call afterwards is still rejected:
+
+```loke
+S :: struct { n: int }
+swap :: proc(r: ^mut S) {
+	p := &mut r^;
+	q := &mut p^;
+	p, q = q, p;
+}
+```
+
+### A capture literal is accepted in a parameter's default
+
+design.md "Capture literals" allows one only in a procedure body. This compiles, and works:
+
+```loke
+f :: proc(k: int, g: int = (proc() -> int capture(n = 5) { return n; })()) -> int {
+	return k + g;
+}
+```
+
+### A borrow conflict over a union argument expansion names `dispatch$payload`
+
+Rejecting `use` is right, but the one conflict is three L0641 errors, and one of them says
+"`dispatch$payload` cannot be used here", a name the program does not have:
+
+```loke
+U :: union { a: []mut int, b: int }
+view :: proc { of_a, of_b }
+of_a :: proc(a: []mut int) -> []mut int { return a; }
+of_b :: proc(b: int) -> []mut int { return {}; }
+use :: proc(m: U) {
+	x := view(..m);
+	y := view(..m);
+	y[0] = 1;
+	x[0] = 2;
+}
+```
+
+### Many reborrows kept lent in one loop take superlinear time to check
+
+Repeating the loop's line n times takes 1.5 seconds at 50 and 7.5 at 100, as each `u` may point
+at all the places those before it do:
+
+```loke
+N :: struct { n: int, kids: [dynamic]N }
+f :: proc(root: ^mut N, c: bool) {
+	cur := &mut root^;
+	for (c) {
+		{ u := &mut cur^.kids[0]; if (c) { cur = u; } cur^.n += 1; }
+	}
+}
+```
+
+With `p` a pointer lent throughout, 2000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 22
+seconds. Pointers that may each name two storages are slow too: 2000 of
+`p := &h^.a; if (c) { p = &g^.a; }` take 13.
