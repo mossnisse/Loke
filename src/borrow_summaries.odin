@@ -905,8 +905,10 @@ merge_param_paths :: proc(
 	loan_path := slice.clone(loan.path, state.graph.alloc)
 	widen_summary_map_path(state.k.c, sym.type, loan_path)
 	changed := merge_precision(&into.precision, path_precision(loan_path))
+	// A borrow of the parameter's own storage, as `self.items[:]`, is none of the
+	// carriers it holds, though some may be in what is borrowed: depend on all of it.
 	matched := false
-	for path, position in shape {
+	for path, position in loan.content ? shape : nil {
 		if !paths_overlap(path.steps, loan_path) {
 			continue
 		}
@@ -917,8 +919,6 @@ merge_param_paths :: proc(
 		}
 	}
 	if !matched {
-		// The parameter's own storage (`&self.count`), which no carrier path
-		// describes: depend on all of it.
 		into.param_paths[index] = nil
 		return true
 	}

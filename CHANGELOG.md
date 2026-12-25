@@ -25,6 +25,11 @@ checklist.
   accepted with the pointer still in `cells`. It is `L0512`, `L0513`, `L0641`, `L0646`, or `L0647`.
   Upgrade by ending the use first, by borrowing what lives longer, or by writing `@(escape=stored)` on
   the parameter.
+- A borrow of a container of records holding views that a method with `self: inout` returns keeps the
+  receiver borrowed ([Procedure result contracts](docs/design.md#procedure-result-contracts)). After
+  `p := table.first()`, where `first` returns `&self.entries[0]` and an entry holds a `[]int`,
+  `table.entries.clear()` was accepted, and `p` read freed memory. It is `L0511`, `L0512`, or `L0641`.
+  Upgrade by ending the use of `p` first, or by copying the entry.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
