@@ -7572,7 +7572,8 @@ even when a later parameter is supplied by name at a particular call. This makes
 every referenced parameter initialized before the default is evaluated and keeps
 the meaning independent of the caller's argument ordering. `$` parameters are
 compile-time values and may be referenced when they are declared to the left
-under the same rule.
+under the same rule. A default reads or borrows such a parameter; it may not
+`move` or `drop` one, which the call still gives to the body.
 
 Only ordinary value parameters and `$` parameters may have defaults. An `inout`
 parameter needs a caller-owned place, a `move` parameter must show the ownership

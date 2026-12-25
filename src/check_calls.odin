@@ -1246,6 +1246,7 @@ check_conversion_hook_call :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) 
 	if len(usable) == 0 {
 		attempted := expr_base(v.args[0].value).type
 		errorf(k.c, expr_span(v.args[0].value), "L0373", "`%s` cannot be converted to `%s`", type_name(k.c, attempted), type_name(k.c, target))
+		note_types_named_alike(k.c, attempted, target)
 		note_mutable_slicing(k, v.args[0].value, attempted, type_underlying(k.c, target))
 		if (target == TYPE_STRING || target == TYPE_STRING_VIEW) &&
 		   (slice_element(k.c, attempted) == TYPE_U8 || (target == TYPE_STRING && underlying_kind(k.c, attempted) == .CString_View)) {

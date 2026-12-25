@@ -729,6 +729,10 @@ checklist.
 
 ### Changed
 
+- A default that moves or drops a parameter to its left is reported where it is declared, called or
+  not, and a call no longer says to move the owner "out of the aggregate" ([Default
+  values](docs/design.md#default-values)).
+- An error that names two types which print alike says where each is declared.
 - An import that fails is reported once, without an error for each use of its name, and an unknown name
   that is the name of a package imported as `import "my-ext";` is told to write an alias
   ([Import statement](docs/design.md#import-statement)).

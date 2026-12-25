@@ -1047,6 +1047,9 @@ report_no_match :: proc(
 			identifier_text(k.c, sym.name),
 			rejection_text(k, cand),
 		)
+		if why, rejected := cand.reason.(Rejected_Argument); rejected {
+			note_types_named_alike(k.c, cand.args[why.index].type, why.want)
+		}
 	}
 	note_mutable_slice_arguments(k, span, args, members)
 }

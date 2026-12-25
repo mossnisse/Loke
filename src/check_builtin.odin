@@ -1202,6 +1202,7 @@ default_for_call :: proc(k: ^Checker, callee: ^Symbol, index: int, bound: []Expr
 	defer k.location = saved
 	enter_symbol_location(k, declared)
 	enter_procedure_body(k, literal, declared)
+	k.in_default = true
 	pointed := make([dynamic]Identifier_Id, context.temp_allocator)
 	reads := default_parameters_read(k.c, declared, index, written, bound, &pointed)
 	for read in reads {

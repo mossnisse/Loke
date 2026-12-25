@@ -172,9 +172,6 @@ a demonstrably smaller set of semantic rules.
   where one over both lists would do; six queries copy a whole
   `Query_Symbol` where `valid_symbol` would answer; and `debug_type` copies and restores
   `chain` where an append and a pop would do.
-- **`move` of a parameter in a later one's default.** `b: [dynamic]int = move(a)`, with `a` a
-  `move` parameter, is rightly refused, and the message says to "move the owner out of the
-  aggregate first", as the default's copy names `a` through a pointer.
 - **A large constant that is mostly zero is stored whole at `-opt=none`.** Each call that passes
   `U.number(1)`, with `U` also holding a `[65536]u8`, adds 64 KB to the executable: 40 of them make
   it 2.8 MB, against 0.2 for one. A `memset` and a store of the prefix that is not zero would
@@ -193,8 +190,6 @@ a demonstrably smaller set of semantic rules.
   could serve arrays, vectors, and records, `slice_literal_storage` builds one definition in
   several places, and `const_operand` names every large constant `@.image.`. The `pointing`
   loop in `prov_load_places` looks redundant.
-- **Two types with one printed name.** "cannot pass `T` with `T`" is reported for a local `T` and
-  the package's, and for one name in two packages. A note could say where each is declared.
 - **A package directory whose path is over 260 characters.** On Windows it is L0327, "cannot find
   package". An extended-length path (`\\?\`) would reach it.
 - **A junction to a package directory is a second package.** Importing `real` and a junction

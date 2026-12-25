@@ -1,0 +1,21 @@
+L0310
+@14:7
+cannot pass `[2]T` with `[2]T`
+one `T` is declared here
+the other `T` is declared here
+L0354
+@15:12
+mismatched operand types `T` and `T`
+one `T` is declared here
+the other `T` is declared here
+L0373
+@16:8
+`T` cannot be converted to `T`
+one `T` is declared here
+the other `T` is declared here
+L0392
+@18:2
+no overload of method `append` applies to these arguments
+`append` does not apply: argument 2 is `T` where `T` is wanted
+one `T` is declared here
+the other `T` is declared here

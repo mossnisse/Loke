@@ -259,6 +259,7 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 			type_name(k.c, target),
 			type_name(k.c, final),
 		)
+		note_types_named_alike(k.c, final, target)
 		note_overload_selection(k, e, target)
 		note_union_widening(k, expr_span(e), final, target)
 		note_mutable_slicing(k, e, final, target)
@@ -2256,6 +2257,7 @@ operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id) {
 		type_name(k.c, lhs),
 		type_name(k.c, rhs),
 	)
+	note_types_named_alike(k.c, lhs, rhs)
 }
 
 // ------------------------------------------------------------------ helpers --
