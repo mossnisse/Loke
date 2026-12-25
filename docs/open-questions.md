@@ -147,10 +147,7 @@ a demonstrably smaller set of semantic rules.
   to C by value there misreads it. [`@(packed)`](design.md#packed) records are safe only
   where the C side packs the same way, so this breaks no rule. Open is whether to say
   so for this case, or to reject the type at a Win64 C boundary.
-- **Simplifications found in review (2026-12-25), not made.** `emit_foreign_signature`
-  classifies a signature twice; the `.Memory` case of `foreign_value_operand` repeats
-  `foreign_spill_operand`; `emit_address_at` spells out what `element_address` and
-  `gep_at` do for a field and a fixed array's element; and `prov_declare` and
+- **Simplifications found in review (2026-12-25), not made.** `prov_declare` and
   `prov_declare_region` build one field path twice.
 - **`@(require_results)` on an operator.** The attribute is accepted on an `operator`
   member and does nothing: `u := a + a;` with `u` never read is not reported, and neither is
@@ -169,13 +166,11 @@ a demonstrably smaller set of semantic rules.
   reachable only as `self$capture.capture$n`.
 - **Rename's refusal is vague.** "has no binding the compiler recorded, as in ..." lists
   causes that may not apply to the name under the cursor.
-- **Further simplifications found in review (2026-12-25), not made.**
-  `prov_call_moved_owner` looks redundant with `prov_call_written_regions`, apart from its
-  `.Static` event; `prov_link_retained` runs two identical loops through an inner procedure,
-  where one over both lists would do; `validate_instance_member_position` could go if a generic
-  member's position were decided once, from `decl_proc_group`; six queries copy a whole
-  `Query_Symbol` where `valid_symbol` would answer; and `debug_type` copies and restores
-  `chain` where an append and a pop would do.
+- **Further simplifications found in review (2026-12-25), not made.** `prov_call_moved_owner` looks
+  redundant with `prov_call_written_regions`, apart from its `.Static` event; `prov_link_retained`
+  runs two identical loops through an inner procedure, where one over both lists would do;
+  `validate_instance_member_position` could go if a generic member's position were decided once,
+  from `decl_proc_group`.
 - **`spawn` of a union argument expansion.** `spawn show(..u);` is L0728, whose message says
   "a built-in or a conversion cannot be spawned yet", though `show` is an ordinary procedure.
   [Spawn statements](design.md#spawn-statements) does not mention an
@@ -184,24 +179,13 @@ a demonstrably smaller set of semantic rules.
 - **`move` of a parameter in a later one's default.** `b: [dynamic]int = move(a)`, with `a` a
   `move` parameter, is rightly refused, and the message says to "move the owner out of the
   aggregate first", as the default's copy names `a` through a pointer.
-- **A large constant that is mostly zero is stored whole at `-opt=none`.** Each call that passes
-  `U.number(1)`, with `U` also holding a `[65536]u8`, adds 64 KB to the executable: 40 of them make
-  it 2.8 MB, against 0.2 for one. A `memset` and a store of the prefix that is not zero would
-  avoid it.
 - **Many managed locals with a `defer` are slow to check.** n blocks
   `{ defer t += 1; s := string("a"); t += s.len(); }` take 1.5 seconds at 2000 and 5 at 4000 with
   `-doc`, from a static `foreach` or written out. The cause is not known.
-- **`llvm_const` hides an unexpected kind of value.** It ends in `return "0"`, and writes
-  `null` for a pointer-like type whatever the value, where `llvm_type` calls `backend_fail`. No
-  program is known to reach either.
 - **More simplifications found in review (2026-12-25), not made.** In `expand.odin`,
-  `fold_static_slice` and `static_slice_endpoint` could go, as the compile-time evaluator folds
-  the same slices and words the bounds error better, and `static_name_is_free` and
-  `bind_static` repeat a test `check_new_local` makes. In `emit_llvm_const.odin`,
-  `write_byte_array_value` could use `llvm_escape`, one `const_is_zero` test in `llvm_const`
-  could serve arrays, vectors, and records, `slice_literal_storage` builds one definition in
-  several places, and `const_operand` names every large constant `@.image.`. The `pointing`
-  loop in `prov_load_places` looks redundant.
+  `fold_static_slice` and `static_slice_endpoint` could go, as the compile-time evaluator folds the
+  same slices and words the bounds error better, and `static_name_is_free` and `bind_static` repeat
+  a test `check_new_local` makes. The `pointing` loop in `prov_load_places` looks redundant.
 - **Indexing overloads split by key type between forms.** Position selects a form before ranking
   ([Indexing and slicing](design.md#indexing-and-slicing)). With a value `operator([])` taking an
   `int` and an `inout` one taking a `string_view`, `t["ab"]` read as a value is L0392, though
@@ -233,14 +217,12 @@ a demonstrably smaller set of semantic rules.
 - **The frame a `spawn` frees on an early exit has no regression test.** A program cannot see the
   default provider's live memory, and `tests/ll` cannot count a shape. Two spellings of one
   directory by an 8.3 name have none either, as a volume may make no such names.
-- **Simplifications found in the latest review (2026-12-25), not made.** In
-  `emit_llvm_cleanup.odin`, `drain_temporaries` and `register_array_cleanup` could be shorter, and
-  one procedure could emit a cleanup entry for both a scope's end and the unwind. In
-  `packages.odin`, `visit_for_cycle` and `visit_for_order` walk the same graph and could be one,
-  and the import resolution messages could share a helper. `check_unary` could call
-  `reject_packed_place` in place of its own copy. `type_resolving` and `record_finished` read one
-  state in nearly opposite senses, in two files. `typed_operand` in `select.odin` tests
-  `type_is_rune` beside `type_is_numeric`, which includes it.
+- **Simplifications found in the latest review (2026-12-25), not made.** In `packages.odin`,
+  `visit_for_cycle` and `visit_for_order` walk the same graph and could be one, and the import
+  resolution messages could share a helper. `check_unary` could call `reject_packed_place` in place
+  of its own copy. `type_resolving` and `record_finished` read one state in nearly opposite senses,
+  in two files. `typed_operand` in `select.odin` tests `type_is_rune` beside `type_is_numeric`,
+  which includes it.
 - **An element of a container inserted into it.** `xs.append(xs[0])` and `m[3] = m[1]` copy a
   managed element, and `xs.insert(0, xs[1])` and `m.try_insert(2, m[1])` are L0512, as any call that
   borrows an argument from what it changes. [Container

@@ -724,8 +724,12 @@ emit_for :: proc(e: ^Emitter, s: ^Stmt_For) {
 emit_switch :: proc(e: ^Emitter, s: ^Stmt_Switch) {
 	push_switch_scope(e, s)
 	// design.md "Temporaries and procedure boundaries": a produced subject lives
-	// until the statement ends.
-	subject := emit_borrowed_operand(e, s.subject)
+	// until the statement ends. A `type` or a descriptor is no runtime value, and
+	// `emit_case_test` compares the constants.
+	subject := ""
+	if !type_is_reflection_value(e.c, expr_base(s.subject).type) {
+		subject = emit_borrowed_operand(e, s.subject)
+	}
 	done := new_label(e, "switch.done")
 	// design.md "switch statement": the values are tested in source order, wherever
 	// the default is written, and testing stops at the first match. Each test is a

@@ -6519,6 +6519,12 @@ falls with the variant's size: 6 characters a byte. The executable holds the
 same bytes either way. That is too little to carry a second spelling of
 union globals, until a program has many of them.
 
+Such a constant is also stored whole, 64 KiB in the executable for each value
+that differs. 40 of them came to 2.8 MB at `-opt=none` and 0.2 at `-opt=speed`,
+where LLVM drops those a call does not read (2026-12-25). Clearing a slot and
+storing only the part that is not zero would save the bytes, but a use now
+costs an address and no copy, and would then clear 64 KiB each time it runs.
+
 ### A long anonymous type is named by a digest
 
 The IR names a type at every mention, and an anonymous record or union is named

@@ -65,7 +65,7 @@ emit_foreign_declare :: proc(e: ^Emitter, sym: ^Symbol, name: string) {
 		fmt.sbprintfln(&e.b, "%s = external global %s", name, llvm_stored_type(e, sym.type))
 		return
 	}
-	ret, params, _ := foreign_parameters(e, type_of(e.c, sym.proc_type), sym.result, sym.params, named = false)
+	ret, params, _, _ := foreign_parameters(e, type_of(e.c, sym.proc_type), sym.result, sym.params, named = false)
 	fmt.sbprintfln(&e.b, "declare %s %s(%s)", ret, name, strings.join(params, ", "))
 }
 
@@ -361,9 +361,9 @@ memory_align :: proc(e: ^Emitter, type: Type_Id) -> u64 {
 // body's parameters and return follow.
 @(private)
 emit_foreign_signature :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name: string) {
-	ret, params, sret := foreign_signature(e, symbol)
-	e.abi_sret = sret
-	e.abi = foreign_abi(e, type_of(e.c, symbol.proc_type), symbol.result, symbol.params)
+	ret: string
+	params: []string
+	ret, params, e.abi_sret, e.abi = foreign_signature(e, symbol)
 	fmt.sbprintf(&e.b, "define %s%s %s(%s) noinline", llvm_linkage(llvm_name), ret, llvm_name, strings.join(params, ", "))
 	// design.md "@(cold)": the body is `noinline` already.
 	fmt.sbprintln(&e.b, cold_attributes(symbol) != "" ? " cold {" : " {")
@@ -377,10 +377,10 @@ sret_parameter :: proc(e: ^Emitter, result: Type_Id) -> string {
 }
 
 // The return type and the parameters, each with its attributes and name, as
-// a `define` writes them and a call that forwards them writes them again, and
-// the name of the hidden `sret` pointer among them, or "".
+// a `define` writes them and a call that forwards them writes them again, the
+// name of the hidden `sret` pointer among them, or "", and the classification.
 @(private = "file")
-foreign_signature :: proc(e: ^Emitter, symbol: ^Symbol) -> (ret: string, params: []string, sret: string) {
+foreign_signature :: proc(e: ^Emitter, symbol: ^Symbol) -> (ret: string, params: []string, sret: string, abi: Foreign_Abi) {
 	return foreign_parameters(e, type_of(e.c, symbol.proc_type), symbol.result, symbol.params, named = true)
 }
 
@@ -388,13 +388,14 @@ foreign_signature :: proc(e: ^Emitter, symbol: ^Symbol) -> (ret: string, params:
 // pointer first when the result takes one, and a C variadic's `...` last. A
 // `declare` spells them with their attributes; `named` adds the names a
 // `define` gives the parameters, and the `sret` pointer's is returned. Without
-// `attributes`, they are the bare types a function type names.
+// `attributes`, they are the bare types a function type names. `abi` is the
+// classification they follow.
 @(private = "file")
 foreign_parameters :: proc(
 	e: ^Emitter, info: ^Type_Info, result: Type_Id, parameters: []Type_Id, named: bool, attributes := true,
-) -> (ret: string, params: []string, sret: string) {
+) -> (ret: string, params: []string, sret: string, abi: Foreign_Abi) {
 	out := make([dynamic]string, 0, len(parameters) + 2)
-	abi := foreign_abi(e, info, result, parameters)
+	abi = foreign_abi(e, info, result, parameters)
 	indirect: bool
 	ret, indirect = foreign_result_llvm(e, result, info, abi.result)
 	if !attributes {
@@ -415,7 +416,7 @@ foreign_parameters :: proc(
 	if info.c_vararg {
 		append(&out, "...")
 	}
-	return ret, out[:], sret
+	return ret, out[:], sret, abi
 }
 
 // design.md "Floating-point operators": MXCSR's control bits, the rounding
@@ -431,7 +432,7 @@ MXCSR_FLAGS :: 0x3f
 
 @(private)
 emit_foreign_entry_guard :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name, body: string) {
-	ret, params, _ := foreign_signature(e, symbol)
+	ret, params, _, _ := foreign_signature(e, symbol)
 	emit_entry_guard(e, llvm_name, ret, params, body, cold_attributes(symbol))
 }
 
@@ -676,15 +677,15 @@ coerce_reinterpret :: proc(e: ^Emitter, type: Type_Id, arg: Abi_Arg, value: stri
 	return emit_value(e, "load %s, ptr %s, align %d", to_coerced ? coerced : whole, slot, align)
 }
 
-// A value copied to storage for the call, as the `ptr <slot>` operand that
-// crosses for it. Windows x64 aligns the caller's copy of an aggregate passed by
+// A value copied to storage for the call, as the operand that crosses for it, its
+// address `spelled` as the parameter is. Windows x64 aligns the caller's copy of an aggregate passed by
 // reference to 16 bytes; a `@(by_ptr)` copy is aligned as its pointee
 // (`align` 0).
 @(private = "file")
-foreign_spill_operand :: proc(e: ^Emitter, type: Type_Id, operand: string, align: u64 = 0) -> string {
+foreign_spill_operand :: proc(e: ^Emitter, type: Type_Id, operand: string, align: u64 = 0, spelled := "ptr") -> string {
 	slot := temporary_slot(e, type, align)
 	store(e, type, operand, slot)
-	return fmt.aprintf("ptr %s", slot)
+	return fmt.aprintf("%s %s", spelled, slot)
 }
 
 @(private = "file")
@@ -701,9 +702,7 @@ foreign_value_operand :: proc(e: ^Emitter, type: Type_Id, arg: Abi_Arg, operand:
 	case .Indirect:
 		return foreign_spill_operand(e, type, operand, max(WIN64_INDIRECT_ALIGN, type_align(e.c, type)))
 	case .Memory:
-		slot := temporary_slot(e, type, memory_align(e, type))
-		store(e, type, operand, slot)
-		return fmt.aprintf("%s %s", memory_parameter(e, type), slot)
+		return foreign_spill_operand(e, type, operand, memory_align(e, type), memory_parameter(e, type))
 	case .Direct:
 		if arg.extend != "" {
 			return fmt.aprintf("%s %s %s", llvm_type(e, type), arg.extend, operand)
@@ -747,7 +746,7 @@ emit_c_vararg_promote :: proc(e: ^Emitter, type: Type_Id, arg: Abi_Arg, operand:
 // variadic call names explicitly.
 @(private = "file")
 foreign_function_type :: proc(e: ^Emitter, callee_type: ^Type_Info) -> string {
-	ret, params, _ := foreign_parameters(e, callee_type, callee_type.result, callee_type.parameters, named = false, attributes = false)
+	ret, params, _, _ := foreign_parameters(e, callee_type, callee_type.result, callee_type.parameters, named = false, attributes = false)
 	return function_type(ret, strings.join(params, ", "))
 }
 

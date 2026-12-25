@@ -492,9 +492,7 @@ emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := fa
 		}
 		symbol := symbol_of(e.c, v.resolution.symbol)
 		base_type, base_address := emit_base_address(e, v.operand)
-		out := gep_field(e, llvm_type(e, base_type), base_address, int(symbol.index))
-		record_field_align(e, base_type, base_address, out, symbol.type)
-		return out
+		return element_address(e, base_type, base_address, int(symbol.index))
 
 	case ^Expr_Index:
 		operand_type := expr_base(v.operand).type
