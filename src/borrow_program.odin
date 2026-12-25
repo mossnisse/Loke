@@ -280,7 +280,8 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 	stores_borrows := writes
 	for id in sym.param_symbols {
 		param := symbol_of(k.c, id)
-		stores_borrows ||= param != nil && prov_type_is_written_through(k.c, param.type)
+		stores_borrows ||= param != nil && (prov_type_is_written_through(k.c, param.type) ||
+			param.mode == .Value && value_lends_synchronized(k.c, param.type))
 	}
 	returns := sym.result != INVALID_TYPE
 	if !returns && !stores_borrows {

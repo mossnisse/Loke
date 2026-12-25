@@ -1735,7 +1735,8 @@ walk_foreach_binding_provenance :: proc(
 			}
 			prov_bind_view(graph, binding.symbol, viewed, lends = !foreach_is_place_loop(s), source_type = source, at = element)
 		}
-		if binding.is_ref {
+		// An atomic or a lock in a read-only element is written through too.
+		if binding.is_ref || lent && synchronized_field_within(graph.k.c, sym.type, borrowing = true) != nil {
 			prov_note_traversal(graph, s, binding.symbol, at, element, iterated, elements, through)
 		}
 	}

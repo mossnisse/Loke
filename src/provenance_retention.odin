@@ -45,6 +45,9 @@ prov_call_carrier_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container_op:
 				into = prov_carrier_slots(graph, v.bound[0])
 			}
 		}
+		if prov_argument_lends_synchronized(graph, v, index) {
+			into = prov_join(graph, into, prov_shared_places(graph, v.bound[index]))
+		}
 		slot := prov_temp_slot(graph)
 		prov_emit(graph, Prov_Event{kind = .Rearrange, slot = slot, into = into, span = v.span, rearranged = move})
 		graph.has_linked_store ||= move.copied
@@ -56,7 +59,8 @@ prov_call_carrier_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container_op:
 // linked to the others through the slot of the call's `Rearrange`, as there may be many:
 // one that may have been read from as what the others reborrow, and one of a type stored
 // as a reborrow. Between two of one type, which was read is not known. A carrier in a
-// record passed by value (`names_own_carrier`) is only read from.
+// record passed by value (`names_own_carrier`) is only read from, unless the record
+// shares the place holding it with the call.
 // Each link holds from that event on (`Prov_Reborrow.from_store`).
 @(private)
 prov_link_copied_carriers :: proc(graph: ^Flow_Graph, event: Prov_Event, rearranged: []int) {
@@ -83,8 +87,7 @@ prov_link_copied_carriers :: proc(graph: ^Flow_Graph, event: Prov_Event, rearran
 		own := at == 1
 		for candidate in part {
 			entry := graph.prov_slots[candidate]
-			sym := symbol_of(c, entry.symbol)
-			if own ? !names_own_carrier(graph, candidate) : entry.kind == .Temporary || sym != nil && sym.kind == .Parameter && sym.immutable {
+			if own ? !names_own_carrier(graph, candidate) : entry.kind == .Temporary || slot_is_read_only_binding(graph, candidate) {
 				continue
 			}
 			type := slot_carrier_type(graph, candidate)
@@ -97,7 +100,7 @@ prov_link_copied_carriers :: proc(graph: ^Flow_Graph, event: Prov_Event, rearran
 				mutable := copies_mutable && (type == INVALID_TYPE || carrier_is_mutable(c, type))
 				prov_add_reborrow(graph, Prov_Reborrow{source = candidate, derived = hub, span = event.span, mutable = mutable})
 			}
-			if stored && !own {
+			if stored && (!own || slot_is_shared_by_value(graph, candidate)) {
 				prov_add_reborrow(graph, Prov_Reborrow{source = hub, derived = candidate, span = event.span, mutable = true})
 			}
 		}
@@ -363,6 +366,23 @@ prov_argument_lends_synchronized :: proc(graph: ^Flow_Graph, v: ^Expr_Call, inde
 	return by_value && value_lends_synchronized(graph.k.c, prov_type(graph, v.bound[index]))
 }
 
+// Where the call may store what it moves in the place `argument`, which it is passed by
+// value: the slots there that it shares (`slot_is_shared_by_value`), or the carriers
+// the place is reached through. A value computed for the call is seen by nothing after.
+@(private = "file")
+prov_shared_places :: proc(graph: ^Flow_Graph, argument: Expr) -> []int {
+	root, path, named := prov_place_of(graph, argument)
+	if !named {
+		holders, _, _ := prov_read_through_carrier(graph, argument, reads_only = true, reads = false, again = true)
+		return holders
+	}
+	out := make([dynamic]int, graph.alloc)
+	for slot in prov_content_at(graph, root, path) {
+		if slot_is_shared_by_value(graph, slot) { append(&out, slot) }
+	}
+	return out[:]
+}
+
 // One argument receiving what another may leave in it, joined since the callee
 // may leave it alone. An `inout` argument is the place, as is a borrowed receiver an
 // atomic operation stores in, or a by-value argument whose storage it does, when a
@@ -559,8 +579,7 @@ prov_link_retained :: proc(graph: ^Flow_Graph, event: Prov_Event, retained: Prov
 			candidate := graph.prov_slots[into]
 			held := prov_held_in(graph, into)
 			if candidate.symbol != INVALID_SYMBOL {
-				sym := symbol_of(c, candidate.symbol)
-				if sym == nil || sym.kind == .Parameter && sym.immutable || !held.carrier {
+				if symbol_of(c, candidate.symbol) == nil || slot_is_read_only_binding(graph, into) || !held.carrier {
 					return
 				}
 			} else if candidate.kind == .Temporary {

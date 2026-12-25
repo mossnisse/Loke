@@ -2039,10 +2039,15 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 				}
 			}
 		}
-		for index in reads {
-			if every || slot_carrier_type(graph, index) == moved.into || slot_carrier_type(graph, index) == INVALID_TYPE {
-				bytes_or(reach_row_written(state, reach, index), state.merged)
-				state.precision[index] |= loss
+		for part, at in ([2][]int{reads, event.into}) {
+			for index in part {
+				if at == 1 && !(names_own_carrier(graph, index) && slot_is_shared_by_value(graph, index)) {
+					continue
+				}
+				if every || slot_carrier_type(graph, index) == moved.into || slot_carrier_type(graph, index) == INVALID_TYPE {
+					bytes_or(reach_row_written(state, reach, index), state.merged)
+					state.precision[index] |= loss
+				}
 			}
 		}
 	}
@@ -2057,10 +2062,27 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 
 // Whether `slot`, of a call's argument, is a carrier in a record passed by value, which
 // is storage of the call's own: the call may move what it holds, and write through it,
-// but stores nothing there its caller sees.
+// but what it stores there its caller sees only where the two share it
+// (`slot_is_shared_by_value`).
 @(private)
 names_own_carrier :: proc(graph: ^Flow_Graph, slot: int) -> bool {
 	return len(graph.prov_slots[slot].path) > 0
+}
+
+// Whether `slot` is held in a parameter's own binding, which nothing in its body
+// writes.
+@(private)
+slot_is_read_only_binding :: proc(graph: ^Flow_Graph, slot: int) -> bool {
+	sym := symbol_of(graph.k.c, graph.prov_slots[slot].symbol)
+	return sym != nil && sym.kind == .Parameter && sym.immutable && !slot_is_shared_by_value(graph, slot)
+}
+
+// design.md "Retaining a borrow": whether `slot` is an atomic's or a lock's in storage
+// its value owns, which a copy of the value passed to a call shares.
+@(private)
+slot_is_shared_by_value :: proc(graph: ^Flow_Graph, slot: int) -> bool {
+	entry := graph.prov_slots[slot]
+	return value_shares_synchronized_at(graph.k.c, entry.content_shape, entry.path)
 }
 
 // The loans of storage a `Rearrange` may store in through a carrier its argument held

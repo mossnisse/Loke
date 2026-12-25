@@ -52,7 +52,7 @@ graph_may_move_carriers :: proc(graph: ^Flow_Graph) -> bool {
 			case event.kind == .Publish && len(event.sources) > 0 && len(event.into) > 0, event.kind == .Rearrange:
 				return true
 			case event.kind == .Def && len(event.sources) > 0:
-				if slot_stores_in_inout(graph, event.slot) {
+				if slot_stores_in_caller(graph, event.slot) {
 					return true
 				}
 			}
@@ -61,12 +61,27 @@ graph_may_move_carriers :: proc(graph: ^Flow_Graph) -> bool {
 	return false
 }
 
-// Whether `slot` is storage of an `inout` parameter: a store into it needs no
-// carrier to name the caller's storage.
+// Whether `slot` is storage of an `inout` parameter, or what a by-value one shares with
+// its caller: a store into it needs no carrier to name the caller's storage.
 @(private = "file")
-slot_stores_in_inout :: proc(graph: ^Flow_Graph, slot: int) -> bool {
+slot_stores_in_caller :: proc(graph: ^Flow_Graph, slot: int) -> bool {
 	sym := symbol_of(graph.k.c, graph.prov_slots[slot].symbol)
-	return sym != nil && sym.kind == .Parameter && sym.mode == .Inout
+	if sym == nil || sym.kind != .Parameter { return false }
+	return sym.mode == .Inout || sym.mode == .Value && slot_is_shared_by_value(graph, slot)
+}
+
+// The parameter root for the caller's storage that `loan` names, which for a place a
+// by-value parameter shares with its caller is not the root of its frame storage.
+@(private = "file")
+loan_caller_root :: proc(graph: ^Flow_Graph, loan: Prov_Loan) -> Root_Id {
+	root := graph.roots[int(loan.root)]
+	if root.kind == .Param || retain_kind_for_place(graph.k.c, root, loan.path) != .Caller {
+		return loan.root
+	}
+	for own, at in graph.roots {
+		if own.kind == .Param && own.symbol == root.symbol { return Root_Id(at) }
+	}
+	return loan.root
 }
 
 // A `Carrier_Move` a store makes into the storage parameter root `root` names.
@@ -274,15 +289,15 @@ note_published_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyna
 		loan := graph.loans[index]
 		// Reordering copies nothing: no place is deep enough to count.
 		level := event.permutes ? -1 : loan.depth + 1
-		note_carrier_move(state, moves, loan.root, level, event.sources, types, any, through_held = loan.content)
+		note_carrier_move(state, moves, loan_caller_root(graph, loan), level, event.sources, types, any, through_held = loan.content)
 	}
 }
 
-// A definition of an `inout` parameter's storage moves what it stores there.
+// A definition of storage a parameter shares with its caller moves what it stores there.
 @(private = "file")
 note_inout_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]Noted_Move) {
 	graph := state.graph
-	if len(event.sources) == 0 || !slot_stores_in_inout(graph, event.slot) {
+	if len(event.sources) == 0 || !slot_stores_in_caller(graph, event.slot) {
 		return
 	}
 	types, any := carried_types(graph.k.c, slot_carrier_type(graph, event.slot), graph.alloc)
@@ -303,10 +318,10 @@ note_rearranged_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyn
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
 		loan := graph.loans[index]
-		if graph.roots[int(loan.root)].kind == .Param {
+		if root := loan_caller_root(graph, loan); graph.roots[int(root)].kind == .Param {
 			move := event.rearranged
 			move.through_held ||= loan.content
-			append(moves, Noted_Move{loan.root, move})
+			append(moves, Noted_Move{root, move})
 		}
 	}
 	if !event.rearranged.through_held {
@@ -314,7 +329,7 @@ note_rearranged_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyn
 	}
 	destinations, _ := held_destinations(state, event)
 	for destination in destinations {
-		root := graph.loans[destination].root
+		root := loan_caller_root(graph, graph.loans[destination])
 		if graph.roots[int(root)].kind != .Param {
 			continue
 		}

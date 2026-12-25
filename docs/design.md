@@ -8829,10 +8829,10 @@ every root that carrier may name.
 An [atomic operation](#concurrency-and-the-memory-model) writes through a
 read-only borrow, so an `Atomic(T)` whose `T` can hold a borrow is a
 destination wherever it is reached: as a borrowed receiver or through a `^T` as
-through a `^mut T`, and in what a box, dynamic array, or map there owns. An
-ordinary parameter shares what it owns with the caller, so an atomic that a
-`Box(T)` parameter owns is in storage the caller owns, and one that a parameter
-holds inline is not. `store`, `exchange`, and `compare_exchange` retain the value
+through a `^mut T`, in the element a `foreach` lends, and in what a box, dynamic
+array, map, or shared handle there owns. An ordinary parameter shares what it owns
+with the caller, so an atomic that a `Box(T)` parameter owns is in storage the
+caller owns, and one that a parameter holds inline is not. `store`, `exchange`, and `compare_exchange` retain the value
 they write as an assignment to the atomic would, and what `load`, `exchange`,
 and `compare_exchange` return borrows what the atomic held:
 

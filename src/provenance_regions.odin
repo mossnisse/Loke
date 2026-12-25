@@ -718,14 +718,34 @@ value_lends_synchronized :: proc(c: ^Compiler, type: Type_Id, owners := false) -
 	})
 }
 
-// Whether `type` is a box or container, whose value owns the storage its elements are in.
+// Whether the place at `path` in a value of `type` is one a borrow can be stored in
+// though the value was passed by value: an atomic's or a lock's, in storage the value
+// owns (`value_lends_synchronized`).
+@(private)
+value_shares_synchronized_at :: proc(c: ^Compiler, type: Type_Id, path: []Proj_Step) -> bool {
+	owned := false
+	for step, length in path {
+		holder := prov_type_at(c, type, path[:length])
+		owned ||= type_owns_elements(c, holder)
+		if info := underlying_info(c, holder); owned && step.kind == .Field && info != nil && info.kind == .Struct {
+			if field := symbol_of(c, info.fields[int(step.lo)]); field != nil && field.synchronized {
+				return true
+			}
+		}
+	}
+	held := prov_type_at(c, type, path)
+	return owned ? synchronized_field_within(c, held, borrowing = true) != nil : value_lends_synchronized(c, held)
+}
+
+// Whether `type` is a box, a container, or a shared handle, whose value owns the storage
+// its elements or its payload are in.
 @(private)
 type_owns_elements :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	#partial switch underlying_kind(c, type) {
 	case .Box, .Dynamic_Array, .Map:
 		return true
 	}
-	return false
+	return type_is_shared_handle(c, type)
 }
 
 // Whether a value of `type` can depend on an allocator region: somewhere in it

@@ -68,28 +68,6 @@ grammar.md "Declarations" ends an expression constant with `;`, and "Types"
 gives an application at least one argument. `F :: (proc() { })` without a `;` is
 accepted, and `a: Foo();` parses and is then an unknown type `Foo`.
 
-### A record passed by value may leave one of its borrows in what it owns
-
-design.md "Retaining a borrow" has a call that moves a borrow within one argument checked
-at the call. A record passed by value counts only as read from, though the box it owns is
-shared with the caller. This prints a freed `int`; passing `&w` is `L0512`:
-
-```loke
-Cell :: struct { slot: sync.Atomic(Option(^int)) }
-Held :: struct { owned: Box(Cell), p: ^int }
-keep :: proc(w: Held) { w.owned^.slot.store(.some(w.p)); }
-
-main :: proc() {
-	first := box(1);
-	second := box(2);
-	w := Held{box(Cell{}), &first^};
-	keep(w);
-	w.p = &second^;
-	drop(first);
-	switch (w.owned^.slot.load()) { case .some(p): fmt.println(p^); case .none: }
-}
-```
-
 ### A procedure value or a borrow of a constant is no evaluated result
 
 design.md "Materialization" lets a borrow of a materialized constant be stored in

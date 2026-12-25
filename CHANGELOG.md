@@ -18,6 +18,13 @@ checklist.
   captured `arena.allocator()`, a procedure could return `run(k)`, an array whose arena had ended. It
   is `L0592`, or `L0537` at a reset. Upgrade by keeping the arena longer, or by copying the result
   into the default allocator.
+- What an `Atomic` or a `Mutex` is given through a read-only element or handle is kept there
+  ([Retaining a borrow](docs/design.md#retaining-a-borrow)): one in the element a `foreach` lends, one
+  in the payload of a `Shared` parameter, and one in what a record passed by value owns, given another
+  borrow of the same record. After `foreach (c in cells) { c.slot.store(.some(&x^)); }`, `drop(x)` was
+  accepted with the pointer still in `cells`. It is `L0512`, `L0513`, `L0641`, `L0646`, or `L0647`.
+  Upgrade by ending the use first, by borrowing what lives longer, or by writing `@(escape=stored)` on
+  the parameter.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`

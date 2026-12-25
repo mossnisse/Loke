@@ -1,0 +1,197 @@
+// design.md "Retaining a borrow": an atomic or a lock is written through a read-only place, so a
+// borrow is kept in the element a `foreach` lends, in a shared handle's payload, and in what a
+// record passed by value owns, also when it is another borrow of that record.
+// tests/run/atomic_kept_through_read_only.loke holds what stays allowed.
+package main;
+
+import "core:sync";
+import "core:thread";
+
+Cell :: struct { slot: sync.Atomic(Option(^int)) }
+Locked :: struct { slot: thread.Mutex(Option(^int)) }
+Held :: struct { owned: Box(Cell), p: ^int }
+Outer :: struct { held: Held }
+Guarded :: struct { owned: Box(Locked), p: ^int }
+Cells :: struct { cells: [dynamic]Cell, p: ^int }
+Handle :: struct { owned: Shared(Cell), p: ^int }
+Mutable :: struct { owned: Box(Slot), p: ^mut int }
+Slot :: struct { slot: sync.Atomic(Option(^mut int)) }
+Table :: struct { cells: [dynamic]Cell, ps: [dynamic]^int }
+Keep :: proc(w: Held);
+
+use :: proc(o: Option(^int)) { }
+read :: proc(w: Held) { use(w.owned^.slot.load()); }
+
+keep :: proc(w: Held) { w.owned^.slot.store(.some(w.p)); }
+keep_through :: proc(w: Held) { keep(w); }
+keep_field :: proc(w: Outer) { keep(w.held); }
+keep_view :: proc(w: Held) { c := &w.owned^; c^.slot.store(.some(w.p)); }
+keep_locked :: proc(w: Guarded) { g := w.owned^.slot.lock(); g.get() = .some(w.p); }
+keep_element :: proc(w: Cells) { w.cells[0].slot.store(.some(w.p)); }
+keep_shared :: proc(w: Handle) { w.owned.get()^.slot.store(.some(w.p)); }
+keep_mutable :: proc(w: Mutable) { w.owned^.slot.store(.some(w.p)); }
+keep_each :: proc(w: ^Table) { foreach (c in w^.cells) { c.slot.store(.some(w^.ps[0])); } }
+keep_each_by_value :: proc(w: Table) { foreach (c in w.cells) { foreach (p in w.ps) { c.slot.store(.some(p)); } } }
+run :: proc(f: Keep, w: Held) { f(w); }
+impl Held { keep_own :: proc(self) { self.owned^.slot.store(.some(self.p)); } }
+
+// What a record passed by value holds beside what it owns.
+by_value :: proc() {
+	first := box(1); second := box(2);
+	w := Held{box(Cell{}), &first^};
+	keep(w); w.p = &second^;
+	drop(first);
+	read(w);
+}
+through_a_helper :: proc() {
+	first := box(1); second := box(2);
+	w := Held{box(Cell{}), &first^};
+	keep_through(w); w.p = &second^;
+	drop(first);
+	read(w);
+}
+part_of_the_argument :: proc() {
+	first := box(1); second := box(2);
+	w := Outer{Held{box(Cell{}), &first^}};
+	keep_field(w); w.held.p = &second^;
+	drop(first);
+	read(w.held);
+}
+through_a_view :: proc() {
+	first := box(1); second := box(2);
+	w := Held{box(Cell{}), &first^};
+	keep_view(w); w.p = &second^;
+	drop(first);
+	read(w);
+}
+receiver :: proc() {
+	first := box(1); second := box(2);
+	w := Held{box(Cell{}), &first^};
+	w.keep_own(); w.p = &second^;
+	drop(first);
+	read(w);
+}
+behind_a_pointer :: proc() {
+	first := box(1); second := box(2);
+	w := Held{box(Cell{}), &first^};
+	r := &mut w;
+	keep(r^); r^.p = &second^;
+	drop(first);
+	read(r^);
+}
+unknown_callee :: proc() {
+	first := box(1); second := box(2);
+	w := Held{box(Cell{}), &first^};
+	run(keep, w); w.p = &second^;
+	drop(first);
+	read(w);
+}
+under_a_lock :: proc() {
+	first := box(1); second := box(2);
+	w := Guarded{box(Locked{}), &first^};
+	keep_locked(w); w.p = &second^;
+	drop(first);
+	g := w.owned^.slot.lock(); use(g.get());
+}
+in_a_container :: proc() {
+	first := box(1); second := box(2);
+	w := Cells{[dynamic]Cell{Cell{}}, &first^};
+	keep_element(w); w.p = &second^;
+	drop(first);
+	use(w.cells[0].slot.load());
+}
+mutable :: proc() {
+	x := 1;
+	w := Mutable{box(Slot{}), &mut x};
+	keep_mutable(w);
+	q := w.p;
+	switch (w.owned^.slot.load()) { case .some(p): p^ = 3; case .none: }
+	q^ = 4;
+}
+
+// A shared handle's payload.
+beside_a_handle :: proc() {
+	first := box(1); second := box(2);
+	w := Handle{shared(Cell{}), &first^};
+	keep_shared(w); w.p = &second^;
+	drop(first);
+	use(w.owned.get()^.slot.load());
+}
+undeclared :: proc(o: Shared(Cell), p: ^int) { o.get()^.slot.store(.some(p)); }
+declared :: proc(o: Shared(Cell), @(escape=stored) p: ^int) { o.get()^.slot.store(.some(p)); }
+into_a_handle :: proc() {
+	s := shared(Cell{});
+	x := box(1);
+	declared(s, &x^);
+	drop(x);
+	use(s.get()^.slot.load());
+}
+into_a_copy :: proc() {
+	s := shared(Cell{});
+	x := box(1);
+	t := s.clone();
+	declared(t, &x^);
+	drop(x);
+	use(s.get()^.slot.load());
+}
+
+// The element a `foreach` lends.
+element :: proc() {
+	x := box(1);
+	cells := [dynamic]Cell{Cell{}};
+	foreach (c in cells) { c.slot.store(.some(&x^)); }
+	drop(x);
+	use(cells[0].slot.load());
+}
+indexed_element :: proc() {
+	x := box(1);
+	cells := [dynamic]Cell{Cell{}};
+	foreach (c, i in cells.indexed()) { c.slot.store(.some(&x^)); }
+	drop(x);
+	use(cells[0].slot.load());
+}
+element_of_a_view :: proc() {
+	x := box(1);
+	cells := [dynamic]Cell{Cell{}};
+	view := cells[:];
+	foreach (c in view) { c.slot.store(.some(&x^)); }
+	drop(x);
+	use(cells[0].slot.load());
+}
+entry_value :: proc() {
+	x := box(1);
+	cells := map[int]Cell{1 = Cell{}};
+	foreach (key, c in cells) { c.slot.store(.some(&x^)); }
+	drop(x);
+	foreach (key, c in cells) { use(c.slot.load()); }
+}
+nested_element :: proc() {
+	x := box(1);
+	rows := [dynamic][dynamic]Cell{[dynamic]Cell{Cell{}}};
+	foreach (row in rows) { foreach (c in row) { c.slot.store(.some(&x^)); } }
+	drop(x);
+	use(rows[0][0].slot.load());
+}
+local_of_the_step :: proc() {
+	cells := [dynamic]Cell{Cell{}};
+	foreach (c in cells) { x := box(1); c.slot.store(.some(&x^)); }
+	use(cells[0].slot.load());
+}
+moved_in_a_callee :: proc() {
+	x := box(1);
+	w := Table{[dynamic]Cell{Cell{}}, [dynamic]^int{&x^}};
+	keep_each(&w);
+	w.ps.clear();
+	drop(x);
+	use(w.cells[0].slot.load());
+}
+moved_by_value :: proc() {
+	x := box(1);
+	w := Table{[dynamic]Cell{Cell{}}, [dynamic]^int{&x^}};
+	keep_each_by_value(w);
+	w.ps.clear();
+	drop(x);
+	use(w.cells[0].slot.load());
+}
+
+main :: proc() {}
