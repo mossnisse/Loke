@@ -1,0 +1,24 @@
+L0647
+@27:2
+this slice borrows `xs`, which does not outlive `held`: process-lifetime storage
+L0647
+@33:2
+this slice borrows `xs`, which does not outlive `held`: process-lifetime storage
+L0647
+@40:2
+this slice borrows `xs`, which does not outlive `held`: process-lifetime storage
+L0512
+@49:2
+`tls` cannot be assigned here: a read-only borrow of it is still in use
+L0537
+@57:3
+cleaning up `arena` would end the region backing `h`, which is still live here
+L0536
+@59:3
+an owner this call leaves is backed by an allocator region created in this procedure, so it cannot be stored in storage reached through a pointer or slice, which outlives that region
+L0537
+@67:3
+cleaning up `arena` would end the region backing `h`, which is still live here
+L0536
+@69:3
+an owner this call leaves is backed by an allocator region created in this procedure, so it cannot be stored in storage reached through a pointer or slice, which outlives that region

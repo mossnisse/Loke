@@ -1,0 +1,61 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+import "core:thread";
+
+// design.md "Allocator regions and region provenance": an owner of a received region stored
+// through what a call returned is in what each argument of that call leads to, and may not
+// be in static storage.
+
+Holder :: struct { xs: [dynamic]int, ys: [dynamic][dynamic]int }
+g: Holder;
+global :: proc() -> ^mut Holder { return &mut g; }
+Getter :: interface($Self: type) { slot get: proc(self: inout Self) -> ^mut Holder; }
+impl Holder { get :: proc(self: inout Holder) -> ^mut Holder { return &mut self; } }
+
+in_static_storage :: proc(a: Allocator) { global()^.xs = make([dynamic]int, 4, a); }
+in_a_subject :: proc(d: dyn mut Getter, a: Allocator) { d.get()^.xs = make([dynamic]int, 4, a); }
+append_to :: proc(d: dyn mut Getter, a: Allocator) { d.get()^.ys.append(make([dynamic]int, 4, a)); }
+fill :: proc(h: ^mut Holder, a: Allocator) { h^.xs = make([dynamic]int, 4, a); }
+passed_on :: proc(d: dyn mut Getter, a: Allocator) { fill(d.get(), a); }
+in_a_lock :: proc(m: ^thread.Mutex([dynamic]int), a: Allocator) { guard := m.lock(); guard.get() = make([dynamic]int, 4, a); }
+
+stored :: proc() {
+	h: Holder = {};
+	{
+		arena := mem.Arena.init();
+		in_a_subject((dyn mut Getter)(&mut h), arena.allocator());
+	}
+	fmt.println(h.xs.len());
+}
+
+appended :: proc() {
+	h: Holder = {};
+	{
+		arena := mem.Arena.init();
+		append_to((dyn mut Getter)(&mut h), arena.allocator());
+	}
+	fmt.println(h.ys.len());
+}
+
+filled :: proc() {
+	h: Holder = {};
+	{
+		arena := mem.Arena.init();
+		passed_on((dyn mut Getter)(&mut h), arena.allocator());
+	}
+	fmt.println(h.xs.len());
+}
+
+locked :: proc() {
+	m: thread.Mutex([dynamic]int) = {};
+	{
+		arena := mem.Arena.init();
+		in_a_lock(&m, arena.allocator());
+	}
+	guard := m.lock();
+	fmt.println(guard.get().len());
+}
+
+main :: proc() {}

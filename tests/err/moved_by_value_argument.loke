@@ -1,0 +1,73 @@
+package main;
+
+import "core:fmt";
+import "core:sync";
+
+// design.md "Values that contain borrows": what a call may move includes the carriers a
+// record it takes by value holds, and it may store through an atomic behind a read-only
+// carrier as through a mutable one.
+
+P :: struct { a: ^int }
+From :: struct { p: ^mut P, src: ^int }
+from_value :: proc(n: From) { n.p^.a = n.src; }
+
+by_value :: proc() {
+	xs := [dynamic]int{42};
+	ok := 1;
+	p := P{&ok};
+	from_value(From{&mut p, &xs[0]});
+	drop(xs);
+	fmt.println(p.a^);
+}
+
+captured :: proc() {
+	xs := [dynamic]int{42};
+	ok := 1;
+	at: ^int = &ok;
+	src: ^int = &xs[0];
+	k := proc() capture(&mut at, src) { at = src; };
+	k();
+	drop(xs);
+	fmt.println(at^);
+}
+
+Pair :: struct { a: ^mut int, b: ^mut int }
+Into :: struct { p: ^mut Pair, a: ^mut int }
+copy_into :: proc(d: Into) { d.p^.a = d.a; }
+
+copied :: proc() {
+	x := [2]int{1, 1};
+	y := 2;
+	p := Pair{&mut x[0], &mut x[1]};
+	z := &mut y;
+	copy_into(Into{&mut p, z});
+	one := p.a;
+	two := z;
+	one^ = 10;
+	two^ = 20;
+	one^ += 1;
+}
+
+Cell :: struct { at: sync.Atomic(Option(^int)) }
+Held :: struct { cell: ^Cell, src: ^int }
+cell: Cell = {};
+publish :: proc(h: ^Held) { h.cell.at.store(.some(h.src)); }
+
+through_an_atomic :: proc() {
+	xs := [dynamic]int{42};
+	h := Held{&cell, &xs[0]};
+	publish(&h);
+}
+
+tls: thread_local [dynamic]int;
+spare: static int = 1;
+leave :: proc(c: ^Cell) { c.at.store(.some(&tls[0])); }
+
+written_back :: proc() {
+	mine: Cell = {};
+	leave(&mine);
+	tls = {};
+	fmt.println((mine.at.load() or_else &spare)^);
+}
+
+main :: proc() {}

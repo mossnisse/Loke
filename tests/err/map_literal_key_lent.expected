@@ -1,0 +1,15 @@
+L0511
+@17:44
+this write of `s` is not compatible with the read-only borrow of it that is still in use
+L0512
+@22:36
+`s` cannot be moved here: a read-only borrow of it is still in use
+L0512
+@25:56
+`g` cannot be modified by `change` here: a read-only borrow of it is still in use
+L0641
+@30:47
+`p` cannot be used here: a read-only reborrow of it is still in use
+L0512
+@35:38
+`xs` cannot be modified here: a read-only borrow of it is still in use

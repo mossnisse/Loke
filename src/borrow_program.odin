@@ -276,8 +276,14 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 		return false
 	}
 	writes := proc_may_write_owners(k.c, sym)
+	// An atomic or a lock is written through a read-only carrier.
+	stores_borrows := writes
+	for id in sym.param_symbols {
+		param := symbol_of(k.c, id)
+		stores_borrows ||= param != nil && prov_type_is_written_through(k.c, param.type)
+	}
 	returns := sym.result != INVALID_TYPE
-	if !returns && !writes {
+	if !returns && !stores_borrows {
 		return false
 	}
 	defer free_all(k.c.analysis_allocator)
@@ -290,8 +296,8 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 	record_summary_dependencies(k.c, literal.symbol, graph.summary_callees[:])
 	// What a body stores in caller storage needs solving only when it borrows
 	// `thread_local` storage at all, or may store what an argument held.
-	stores_thread_local := writes && graph_borrows_thread_local(graph)
-	moves_carriers := writes && graph_may_move_carriers(graph)
+	stores_thread_local := stores_borrows && graph_borrows_thread_local(graph)
+	moves_carriers := stores_borrows && graph_may_move_carriers(graph)
 	summary: ^Result_Provenance
 	if returns {
 		found: bool
@@ -301,7 +307,7 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 			k.c.result_summaries[literal.symbol] = summary
 		}
 	}
-	summarizes := returns || stores_thread_local || moves_carriers
+	summarizes := returns || stores_thread_local || moves_carriers || graph_leaves_regions(graph)
 	diagnoses := report != nil && !graph.summary_only
 	state := Prov_Solve{graph = graph, k = k}
 	if (summarizes || diagnoses) && prepare_state(&state) {

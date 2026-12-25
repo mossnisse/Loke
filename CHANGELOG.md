@@ -11,6 +11,39 @@ checklist.
 
 ### Breaking changes
 
+- What a call may move or store is followed through more of what it is given
+  ([Values that contain borrows](docs/design.md#values-that-contain-borrows)): the carriers of a
+  record passed by value and a capture's own; an `Atomic` or a `Mutex` behind a read-only pointer; and
+  the subject of a `dyn` view, a read-only one too. After `f(Into{&mut p, &xs[0]})` stored the
+  pointer in `p`, `drop(xs)` was accepted with `p` in use. It is `L0512`, `L0641`, `L0647`, `L0537`, or
+  `L0730`. Upgrade by ending the use first, or by borrowing what lives longer.
+- An owner built with an allocator a procedure received, and stored through what a call returned, as
+  `d.get()^.xs = make([dynamic]int, 4, a)` or a `Mutex`'s guard does, is in the caller's argument
+  ([Allocator regions and region
+  provenance](docs/design.md#allocator-regions-and-region-provenance)). It could be used after its
+  arena had ended. It is `L0537`, or `L0536` where the argument or static storage outlives the arena.
+  Upgrade by keeping the arena longer, or by using the default allocator.
+- A managed place written as a map literal's key may not be changed or moved by its value
+  ([Evaluation order](docs/design.md#evaluation-order)): `map[string]int{s = replace(inout s)}` read
+  freed memory. It is `L0511`, `L0512`, or `L0641`. Upgrade by writing `s.clone()` as the key.
+- A mutable pointer or view taken from a `foreach` or `case` binding suspends the stored one it names
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). Two loops over one array of
+  `^mut int` could each `spawn` a task writing through them. It is `L0641`; one loop is accepted.
+  Upgrade by spawning from one loop in each `parallel` block.
+- The drop of a `move` parameter at its procedure's end uses what the parameter borrows
+  ([Parameter semantics and ABI
+  lowering](docs/design.md#parameter-semantics-and-abi-lowering)). A hook could read a local that had
+  ended, and a guard given by `move` could hold up a task the procedure waits for. It is `L0513` or
+  `L0733`. Upgrade by dropping the parameter first.
+- More races on globals are `L0731`
+  ([Globals while tasks run](docs/design.md#globals-while-tasks-run)): a write through a mutable borrow
+  taken before the first `spawn`, of a global that a kept view or a thread's exit reads; one through a
+  `[]mut T` that a helper returned, or left in an argument, out of a global; and a read of
+  `mutex.value`. Upgrade by ending the borrow before the block, or by locking.
+- More joins that could wait forever are `L0733`
+  ([Releasing before the join](docs/design.md#releasing-before-the-join)): with a guard and its mutex
+  in one parameter or capture, and with a task that locks a global mutex by name. Upgrade by dropping
+  the guard before the block ends.
 - An unknown name in a generic procedure's signature is `L0306` where it is declared
   ([Operator lookup and overload
   resolution](docs/design.md#operator-lookup-and-overload-resolution)). A group passed over the member
@@ -757,6 +790,9 @@ checklist.
 
 ### Fixed
 
+- A record of mutable pointers can be swapped whole through a pointer, as `p^ = P{p^.b, p^.a}`, and
+  both used afterwards ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). It was
+  `L0641`.
 - A `dyn` view converts to a view of an interface its own composes, written or not, as design.md
   said ([Implicit type conversions](docs/design.md#implicit-type-conversions)). It was `L0310` or
   `L0464`. `(dyn I)(view)` of a `dyn mut I` is accepted too.

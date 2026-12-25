@@ -1,0 +1,21 @@
+L0731
+@20:3
+`table` is borrowed mutably while this task may be running, and a task may read it through a borrow the program keeps
+L0731
+@29:3
+`table` is borrowed mutably while this task may be running, and a task may read it through a borrow the program keeps
+L0731
+@53:3
+this reaches through `cell_view` while this `parallel` block's tasks may be running: `cell_view` holds `[]mut int`, through which another thread may write as well
+L0731
+@59:13
+this task is given what `cell_view` stores, which every task and the parent share: `cell_view` holds `[]mut int`, through which another thread may write as well
+L0731
+@68:3
+this reaches through `cell_view` while this `parallel` block's tasks may be running: `cell_view` holds `[]mut int`, through which another thread may write as well
+L0731
+@79:15
+`pair` is read at a synchronized field while a task that may read it is running
+L0731
+@85:13
+`peek` may write `pair`, which every task and the parent share

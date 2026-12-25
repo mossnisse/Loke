@@ -123,14 +123,14 @@ materialized_key_of :: proc(c: ^Compiler, e: Expr) -> (key: Materialized_Key, na
 // `Atomic`'s `value`: what synchronizing operations write through a read-only
 // `^`. With `borrowing`, only one that can hold a borrow: an atomic's, which an
 // atomic operation stores, or a lock's, which its guard writes (design.md
-// "Retaining a borrow").
-synchronized_field_within :: proc(c: ^Compiler, type: Type_Id, borrowing := false) -> ^Symbol {
+// "Retaining a borrow"). With `owning`, only one that can hold an owner.
+synchronized_field_within :: proc(c: ^Compiler, type: Type_Id, borrowing := false, owning := false) -> ^Symbol {
 	seen := make(Type_Walk, context.temp_allocator)
-	return synchronized_field_walk(c, type, &seen, borrowing)
+	return synchronized_field_walk(c, type, &seen, borrowing, owning)
 }
 
 @(private = "file")
-synchronized_field_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk, borrowing: bool) -> ^Symbol {
+synchronized_field_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk, borrowing, owning: bool) -> ^Symbol {
 	info := type_of(c, type)
 	if type == INVALID_TYPE || info == nil || !type_walk_enter(seen, type, info) {
 		return nil
@@ -139,13 +139,13 @@ synchronized_field_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk, b
 	case .Array:
 		// design.md "Fixed arrays": an empty array holds no element.
 		if info.count > 0 {
-			return synchronized_field_walk(c, info.element, seen, borrowing)
+			return synchronized_field_walk(c, info.element, seen, borrowing, owning)
 		}
 	case .Distinct:
-		return synchronized_field_walk(c, info.element, seen, borrowing)
+		return synchronized_field_walk(c, info.element, seen, borrowing, owning)
 	case .Union:
 		for variant in info.variants {
-			if found := synchronized_field_walk(c, variant, seen, borrowing); found != nil {
+			if found := synchronized_field_walk(c, variant, seen, borrowing, owning); found != nil {
 				return found
 			}
 		}
@@ -155,10 +155,10 @@ synchronized_field_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk, b
 			if sym == nil {
 				continue
 			}
-			if sym.synchronized && (!borrowing || type_carries_borrow(c, sym.type).any) {
+			if sym.synchronized && (!borrowing || type_carries_borrow(c, sym.type).any) && (!owning || type_is_managed(c, sym.type)) {
 				return sym
 			}
-			if found := synchronized_field_walk(c, sym.type, seen, borrowing); found != nil {
+			if found := synchronized_field_walk(c, sym.type, seen, borrowing, owning); found != nil {
 				return found
 			}
 		}

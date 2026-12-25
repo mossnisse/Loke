@@ -55,7 +55,8 @@ prov_call_carrier_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container_op:
 // carrier a call may have copied there, of those `rearranged` found it reaching, is
 // linked to the others through the slot of the call's `Rearrange`, as there may be many:
 // one that may have been read from as what the others reborrow, and one of a type stored
-// as a reborrow. Between two of one type, which was read is not known.
+// as a reborrow. Between two of one type, which was read is not known. A carrier in a
+// record passed by value (`names_own_carrier`) is only read from.
 // Each link holds from that event on (`Prov_Reborrow.from_store`).
 @(private)
 prov_link_copied_carriers :: proc(graph: ^Flow_Graph, event: Prov_Event, rearranged: []int) {
@@ -78,24 +79,27 @@ prov_link_copied_carriers :: proc(graph: ^Flow_Graph, event: Prov_Event, rearran
 	for moved in event.rearranged.types {
 		copies_mutable ||= carrier_is_mutable(c, moved.into)
 	}
-	for candidate in rearranged {
-		entry := graph.prov_slots[candidate]
-		sym := symbol_of(c, entry.symbol)
-		if entry.kind == .Temporary || sym != nil && sym.kind == .Parameter && sym.immutable {
-			continue
-		}
-		type := slot_carrier_type(graph, candidate)
-		if type != INVALID_TYPE && (!type_is_carrier(c, type) || type_is_region_provider(c, type)) {
-			continue
-		}
-		read, stored := may_move(c, type, event.rearranged)
-		if read {
-			// Only a mutable one suspends a read of it.
-			mutable := copies_mutable && (type == INVALID_TYPE || carrier_is_mutable(c, type))
-			prov_add_reborrow(graph, Prov_Reborrow{source = candidate, derived = hub, span = event.span, mutable = mutable})
-		}
-		if stored {
-			prov_add_reborrow(graph, Prov_Reborrow{source = hub, derived = candidate, span = event.span, mutable = true})
+	for part, at in ([2][]int{rearranged, event.into}) {
+		own := at == 1
+		for candidate in part {
+			entry := graph.prov_slots[candidate]
+			sym := symbol_of(c, entry.symbol)
+			if own ? !names_own_carrier(graph, candidate) : entry.kind == .Temporary || sym != nil && sym.kind == .Parameter && sym.immutable {
+				continue
+			}
+			type := slot_carrier_type(graph, candidate)
+			if type != INVALID_TYPE && (!type_is_carrier(c, type) || type_is_region_provider(c, type)) {
+				continue
+			}
+			read, stored := may_move(c, type, event.rearranged)
+			if read {
+				// Only a mutable one suspends a read of it.
+				mutable := copies_mutable && (type == INVALID_TYPE || carrier_is_mutable(c, type))
+				prov_add_reborrow(graph, Prov_Reborrow{source = candidate, derived = hub, span = event.span, mutable = mutable})
+			}
+			if stored && !own {
+				prov_add_reborrow(graph, Prov_Reborrow{source = hub, derived = candidate, span = event.span, mutable = true})
+			}
 		}
 	}
 }
@@ -159,7 +163,7 @@ report_thread_local_writes :: proc(c: ^Compiler, call: ^Expr_Call, body: Symbol_
 	consulted := make([dynamic]Symbol_Id, 0, 4, context.temp_allocator)
 	reported := make([]bool, len(call.bound), context.temp_allocator)
 	for left in call_thread_local_left(c, call, body, false, &consulted) {
-		if left.global == INVALID_SYMBOL || left.at >= len(call.bound) || reported[left.at] {
+		if !global_is_thread_local(c, left.global) || left.at >= len(call.bound) || reported[left.at] {
 			continue
 		}
 		span, written := prov_argument_span(call, left.at)
@@ -213,7 +217,7 @@ prov_call_thread_local_writes :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals
 		}
 		if left.global != INVALID_SYMBOL {
 			first := len(graph.loans)
-			sources := prov_borrow(graph, prov_root_for_symbol(graph, left.global), nil, false, v.span, spawned ? "written-back borrow" : "borrow")
+			sources := prov_borrow(graph, prov_left_root(graph, left.global), nil, false, v.span, spawned ? "written-back borrow" : "borrow")
 			// The spawn reports it from the summary, so the crossing check passes over it.
 			for &loan in graph.loans[first:] { loan.written_back = spawned }
 			prov_retain_into_argument(graph, v, left.at, actuals[left.at], sources)
@@ -457,12 +461,22 @@ prov_link_retained_places :: proc(graph: ^Flow_Graph, sources, places: []int, mu
 // (`prov_mutable_reach`), so neither what `slot: ^int` points at in
 // `publish(&mut slot)` nor a read-only field beside a mutable one is a
 // destination. Carriers that `names_place`, lent for an `inout` place or an
-// atomic receiver, are the destination themselves.
+// atomic receiver, are the destination themselves. What a callee writes back through a
+// view lands in the subject the view hides, or where that leads.
 @(private = "file")
 prov_retain_through :: proc(
 	graph: ^Flow_Graph, held: []int, type: Type_Id, sources: []int, span: Span, retained, retained_mutable: bool, names_place := false,
 ) {
 	carriers := names_place ? held : prov_mutable_reach(graph, held, type, span)
+	if !names_place && !retained {
+		for path in carrier_shape(graph.k.c, type) {
+			if info := underlying_info(graph.k.c, path.type); info != nil && info.kind == .Dyn {
+				subjects := prov_select_content(graph, held, type, path.steps)
+				carriers = prov_join(graph, carriers, subjects)
+				carriers = prov_join(graph, carriers, prov_load_writable(graph, subjects, span))
+			}
+		}
+	}
 	if len(carriers) == 0 {
 		return
 	}
@@ -660,6 +674,7 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 			}
 		}
 	}
+	subject, subject_owned, through_view := prov_view_subject_left(graph, form, info, direct)
 	// Where the summary keeps paths, what it leaves lands at them, so a field
 	// the callee never wrote keeps its own regions.
 	rows, has_rows := written_content_summary(c, callee)
@@ -670,7 +685,9 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 		}
 		region, owned := everything, everything
 		contents: []Prov_Region_Content
-		if found {
+		if index == 0 && through_view {
+			region, owned = subject, subject_owned
+		} else if found {
 			if index >= len(written) {
 				continue
 			}
@@ -702,6 +719,27 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 			prov_leave_region(graph, destination, region, owned, contents)
 		}
 	}
+}
+
+// What a call through a view may leave in the subject the view hides, which its contract
+// does not name: what any body it may run leaves in its own receiver. A plain procedure
+// the view holds has none. False for any other call, and while those bodies are not known.
+@(private = "file")
+prov_view_subject_left :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, info: ^Type_Info, direct: bool) -> (region, owned: Region_Set, through_view: bool) {
+	c := graph.k.c
+	if direct || !c.global_writes_ready || len(info.parameters) == 0 || underlying_kind(c, info.parameters[0]) != .Dyn {
+		return
+	}
+	targets, _ := call_summary_targets(c, form.call, graph.literal.symbol, forward = false)
+	prov_note_summary_dependencies(graph, targets[:])
+	for target in targets {
+		summary, found := c.written_summaries[target]
+		if found && len(symbol_of(c, target).param_symbols) == len(form.call.bound) {
+			region_merge(&region, summary.regions[0])
+			region_merge(&owned, summary.owners[0])
+		}
+	}
+	return prov_substitute_region(graph, form, region), prov_substitute_region(graph, form, owned), true
 }
 
 // The caller's half: a moved owner the call may keep takes its region into each

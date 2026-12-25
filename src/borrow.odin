@@ -400,6 +400,10 @@ Prov_Reborrow :: struct {
 	// not a copy of it, so a reordering through the binding moves the carrier stored in
 	// the element, and what it moves holds nothing of this read (`run_links_held_event`).
 	names_element: bool,
+	// Taken from a stored carrier through the binding lent that element, whose slot is
+	// one less than this (`Flow_Graph.lent_aliases`). A loop's step to its next element,
+	// and a use of the binding there, are no use of the element lent before.
+	lent_by: int,
 }
 
 // A loan of `place`, reached through carriers, at `path` below their pointee
@@ -1155,7 +1159,9 @@ run_links_held_event :: proc(state: ^Prov_Solve, event: Prov_Event, held: []u32)
 			}
 		}
 		for slot in event.replaces {
-			end_links_of_value(state, held, slot, stored)
+			// A record stored whole leaves each place the carriers of its own field, which
+			// is what the store's links made that place hold.
+			end_links_of_value(state, held, slot, links ? state.link_rows.rows[held[slot]] : stored)
 		}
 	}
 }
@@ -1747,14 +1753,19 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 	clear(&state.rearranged)
 	land_load(state, event, reach, read_writable_content(state, event, reach, &state.rearranged))
 	reads := state.rearranged
-	join :: proc(state: ^Prov_Solve, reach: []u8, reads: []int, moved: Moved_Carrier, every: bool) {
+	join :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, reads: []int, moved: Moved_Carrier, every: bool) {
 		graph := state.graph
 		mem.zero_slice(state.merged)
 		loss: Precision_Loss
-		for index in reads {
-			if every || carrier_may_land_in(graph.k.c, moved.from, slot_carrier_type(graph, index)) {
-				bytes_or(state.merged, reach_row(state, reach, index))
-				loss |= state.precision[index]
+		for part, at in ([2][]int{reads, event.into}) {
+			for index in part {
+				if at == 1 && !names_own_carrier(graph, index) {
+					continue
+				}
+				if every || carrier_may_land_in(graph.k.c, moved.from, slot_carrier_type(graph, index)) {
+					bytes_or(state.merged, reach_row(state, reach, index))
+					loss |= state.precision[index]
+				}
 			}
 		}
 		for index in reads {
@@ -1765,12 +1776,20 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 		}
 	}
 	if event.rearranged.any {
-		join(state, reach, reads[:], {}, true)
+		join(state, event, reach, reads[:], {}, true)
 		return
 	}
 	for moved in event.rearranged.types {
-		join(state, reach, reads[:], moved, false)
+		join(state, event, reach, reads[:], moved, false)
 	}
+}
+
+// Whether `slot`, of a call's argument, is a carrier in a record passed by value, which
+// is storage of the call's own: the call may move what it holds, and write through it,
+// but stores nothing there its caller sees.
+@(private)
+names_own_carrier :: proc(graph: ^Flow_Graph, slot: int) -> bool {
+	return len(graph.prov_slots[slot].path) > 0
 }
 
 // The loans of storage a `Rearrange` may store in through a carrier its argument held
@@ -1781,10 +1800,8 @@ held_destinations :: proc(state: ^Prov_Solve, event: Prov_Event) -> ([]int, Prec
 	graph := state.graph
 	clear(&state.rearranged)
 	loss := read_writable_content(state, event, state.reach, &state.rearranged)
-	// An argument passed by value is storage of its own, whose carriers are moved
-	// from and written through as those in storage are.
 	for slot in event.into {
-		if len(graph.prov_slots[slot].path) > 0 {
+		if names_own_carrier(graph, slot) {
 			append_unique(&state.rearranged, slot)
 			bytes_or(state.merged, reach_row(state, state.reach, slot))
 		}
@@ -1792,11 +1809,24 @@ held_destinations :: proc(state: ^Prov_Solve, event: Prov_Event) -> ([]int, Prec
 	out := make([dynamic]int, context.temp_allocator)
 	loans := set_bits(state.merged, state.loans)
 	for index in next_set_bit(&loans) {
-		if graph.loans[index].mutable && !state.ended[index] {
+		if !state.ended[index] && loan_may_be_stored_in(state.k.c, graph, index) {
 			append(&out, index)
 		}
 	}
 	return out[:], loss
+}
+
+// Whether a borrow may be stored in what a loan names through the loan: it is mutable, or
+// an atomic or a lock there stores one through a read-only carrier (design.md "Retaining
+// a borrow").
+@(private)
+loan_may_be_stored_in :: proc(c: ^Compiler, graph: ^Flow_Graph, index: int) -> bool {
+	loan := graph.loans[index]
+	if loan.mutable {
+		return true
+	}
+	sym := symbol_of(c, graph.roots[int(loan.root)].symbol)
+	return sym != nil && !loan.content && synchronized_field_within(c, prov_type_at(c, sym.type, loan.path), borrowing = true) != nil
 }
 
 // The carriers in the storage one loan names, as `load_through_loan` finds

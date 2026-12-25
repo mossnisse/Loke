@@ -243,6 +243,9 @@ dependency_contract_within :: proc(a, b: Result_Dependencies) -> bool {
 	for global in a.globals {
 		if !slice.contains(b.globals, global) { return false }
 	}
+	for global in a.contents {
+		if !slice.contains(b.contents, global) { return false }
+	}
 	for depths, index in a.param_loads {
 		if depths != 0 && (index >= len(b.param_loads) || depths & ~b.param_loads[index] != 0) { return false }
 		remaining := depths

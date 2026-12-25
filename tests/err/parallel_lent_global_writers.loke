@@ -1,0 +1,88 @@
+package main;
+
+import "core:fmt";
+import "core:thread";
+
+// design.md "Globals while tasks run": a mutable borrow of a global in use while a task runs
+// writes it without naming it, a call hands on what a global stores, and a synchronized
+// field is not read without its lock.
+
+table: [2]int;
+table_view: []int;
+setup :: proc() { table_view = table[:]; }
+work :: proc() -> int { return table_view[0]; }
+bump :: proc(xs: []mut int) { xs[0] += 1; }
+
+parent_writes :: proc() {
+	r: int;
+	p := &mut table[0];
+	parallel {
+		spawn r = work();
+		p^ += 1;
+	}
+}
+
+task_writes :: proc() {
+	r: int;
+	parallel {
+		spawn bump(table[mut:]);
+		spawn r = work();
+	}
+}
+
+ended_first :: proc() {
+	r: int;
+	p := &mut table[0];
+	p^ += 1;
+	parallel { spawn r = work(); }
+}
+
+cells: [2]int;
+cell_view: []mut int;
+share :: proc() { cell_view = cells[mut:]; }
+shared :: proc() -> []mut int { return cell_view; }
+G :: struct { v: []mut int }
+hand_on :: proc(g: ^mut G) { g^.v = cell_view; }
+first :: proc() -> int { return cells[0]; }
+
+returned :: proc() {
+	r: int;
+	v := shared();
+	parallel {
+		spawn r = first();
+		v[0] = 1;
+	}
+}
+
+given_to_a_task :: proc() {
+	v := shared();
+	parallel { spawn bump(v); }
+}
+
+left_in_an_argument :: proc() {
+	r: int;
+	g: G = {};
+	hand_on(&mut g);
+	parallel {
+		spawn r = first();
+		g.v[0] = 1;
+	}
+}
+
+pair: thread.Mutex([2]int);
+store_pair :: proc() { held := pair.lock(); held.get()[0] = 1; }
+peek :: proc() -> int { return pair.value[0]; }
+
+synchronized_field :: proc() {
+	parallel {
+		spawn store_pair();
+		fmt.println(pair.value[0]);
+	}
+}
+
+synchronized_field_in_a_task :: proc() {
+	r: int;
+	parallel { spawn r = peek(); }
+}
+
+main :: proc() {}

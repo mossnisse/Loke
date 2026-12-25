@@ -338,10 +338,10 @@ parent_wide_later_spawned :: proc() {
 }
 
 // A write-back below the cut may land in any carrier the cut merged with a
-// mutable one, so it names the limit and says only that a read-only sibling of
+// mutable one, so it names the limit and says only that a sibling naming
 // static storage may receive it.
-fallback := 1;
-Split0 :: struct { out: ^mut ^int, view: ^int }
+fallback: Option(^int) = {};
+Split0 :: struct { out: ^mut ^int, other: ^mut Option(^int) }
 Split1 :: struct { split: Split0 }
 Split2 :: struct { split: Split1 }
 Split3 :: struct { split: Split2 }
@@ -351,7 +351,7 @@ publish_split :: proc(root: ^mut Split4) { root^.split.split.split.split.out^ = 
 parent_truncated_sibling :: proc() {
 	other := 0;
 	slot: ^int = &other;
-	split := Split4{Split3{Split2{Split1{Split0{&mut slot, &fallback}}}}};
+	split := Split4{Split3{Split2{Split1{Split0{&mut slot, &mut fallback}}}}};
 	publish_split(&mut split);
 	_ = slot^;
 }

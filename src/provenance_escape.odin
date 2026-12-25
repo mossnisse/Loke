@@ -430,7 +430,9 @@ prov_store_region_through :: proc(graph: ^Flow_Graph, destination: Value_Id, reg
 	below := prov_concat_path(graph, prov_path_below_carrier(graph, destination), suffix)
 	// A call's rows say which of the destination's carriers they went through.
 	targets := prov_written_targets(graph, destination, held = by_carrier)
+	placed := len(targets) > 0
 	for alias in targets {
+		placed &&= alias.target != 0
 		at := prov_concat_path(graph, alias.at, below)
 		landed := contents
 		if by_carrier && len(alias.path) > 0 {
@@ -466,7 +468,22 @@ prov_store_region_through :: proc(graph: ^Flow_Graph, destination: Value_Id, reg
 	}
 	// design.md "Allocator regions and region provenance": only owners are checked,
 	// as in prov_store_region.
-	prov_region_escape_through(graph, span, owned, owner)
+	if !prov_region_escape_through(graph, span, owned, owner) && !placed {
+		prov_region_left_through(graph, destination, span, owned, owner)
+	}
+}
+
+// An owner of a region this procedure received, stored where the facts cannot place it,
+// as through what a call returned. The loans of the carriers leading there say whether a
+// parameter leads to it, whose caller then holds the owner (`note_region_left`), or
+// storage that outlives every region received does (`check_region_escape`).
+@(private = "file")
+prov_region_left_through :: proc(graph: ^Flow_Graph, destination: Value_Id, span: Span, owned: Region_Set, owner: string) {
+	through := graph.input.written_through[destination]
+	if len(through) == 0 || !region_is_parameter_backed(owned) {
+		return
+	}
+	prov_emit(graph, Prov_Event{kind = .Region_Escape, span = span, verb = owner, region = owned, into = through})
 }
 
 @(private)
@@ -550,13 +567,15 @@ CALL_LEFT_OWNER :: "an owner this call leaves"
 
 // Where a carrier argument takes what the callee leaves through it. `&mut
 // place` names the place, and also what the place's own mutable carriers
-// reach; any other carrier, `&place` among them, is written through, as
-// `p^ = owner` is (design.md "Allocator regions and region provenance").
+// reach, as does `&place` for a lock a guard changes; any other carrier, any other
+// `&place` among them, is written through, as `p^ = owner` is (design.md "Allocator
+// regions and region provenance").
 @(private)
 prov_leave_region :: proc(graph: ^Flow_Graph, argument: Value_Id, region, owned: Region_Set, contents: []Prov_Region_Content = nil) {
 	c := graph.k.c
 	value := prov_value(graph, argument)
-	if address, ok := value.form.(Prov_Form_Unary); ok && address.op == .Amp && carrier_is_mutable(c, value.type) {
+	if address, ok := value.form.(Prov_Form_Unary); ok && address.op == .Amp &&
+	   (carrier_is_mutable(c, value.type) || synchronized_field_within(c, prov_value(graph, address.operand).type, owning = true) != nil) {
 		prov_leave_in_place(graph, address.operand, region, owned, contents)
 		return
 	}

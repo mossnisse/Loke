@@ -22,12 +22,12 @@ prov_root_global :: proc(graph: ^Flow_Graph, root: Root_Id) -> Symbol_Id {
 
 // A write, invalidation, or mutable borrow of a global's storage, kept while the
 // effects settle.
-prov_note_static_write :: proc(graph: ^Flow_Graph, root: Root_Id, span: Span) {
+prov_note_static_write :: proc(graph: ^Flow_Graph, root: Root_Id, span: Span, name := "") {
 	global := prov_root_global(graph, root)
 	if global == INVALID_SYMBOL {
 		return
 	}
-	prov_note_shared_effect(graph, global, .Write, span)
+	prov_note_shared_effect(graph, global, .Write, span, name)
 	if !graph.k.c.global_writes_ready {
 		append_unique(&graph.effect_writes, global)
 	}

@@ -1,0 +1,3 @@
+L0731
+@17:3
+`released` is borrowed mutably while this task may be running, and each task drops `cache` when its thread exits, whose hook `release` may read it

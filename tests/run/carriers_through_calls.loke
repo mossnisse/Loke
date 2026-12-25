@@ -1,0 +1,73 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+import "core:thread";
+
+// design.md "Weakening and reborrows": a record of carriers swapped whole through a pointer
+// leaves each field the other's carrier.
+P :: struct { a: ^mut int, b: ^mut int }
+swap_whole :: proc(p: ^mut P) { p^ = P{p^.b, p^.a}; }
+swap_local :: proc(p: ^mut P) { q := P{p^.b, p^.a}; p^ = q; }
+
+use_both :: proc(p: P) {
+	one, two := p.a, p.b;
+	one^ = 10;
+	two^ = 20;
+	one^ += 1;
+}
+
+// design.md "Task borrows and the join": each step of a loop lends its task another element.
+bump :: proc(p: ^mut int) { p^ += 1; }
+show :: proc(p: ^int) { assert(p^ == 2); }
+
+// design.md "Allocator regions and region provenance": a lock may be filled from an arena
+// that outlives it.
+fill :: proc(m: ^thread.Mutex([dynamic]int), a: Allocator) {
+	held := m.lock();
+	held.get() = make([dynamic]int, 2, a);
+}
+
+Worker :: interface($Self: type) { slot work: proc(self: ^, a: Allocator) -> int; }
+Plain :: struct { n: int }
+impl Plain { work :: proc(self: ^Plain, a: Allocator) -> int { return make([dynamic]int, self.n, a).len(); } }
+
+// A key no copy of which owns storage is read when it is reached.
+next :: proc(n: inout int) -> int { n += 1; return n; }
+
+main :: proc() {
+	x, y := 1, 2;
+	p := P{&mut x, &mut y};
+	swap_whole(&mut p);
+	use_both(p);
+	fmt.println(x, y);
+	p = P{&mut x, &mut y};
+	swap_local(&mut p);
+	use_both(p);
+	fmt.println(x, y);
+
+	n, m := 0, 0;
+	ps := [dynamic]^mut int{&mut n, &mut m};
+	parallel { foreach (q in ps) { spawn bump(q); } }
+	parallel { foreach (q in ps[:]) { spawn bump(q); } }
+	parallel {
+		foreach (q in ps) { spawn show(q); }
+		fmt.println(ps[1]^);
+	}
+
+	arena := mem.Arena.init();
+	lock: thread.Mutex([dynamic]int) = {};
+	fill(&lock, arena.allocator());
+	held := lock.lock();
+	fmt.println(held.get().len());
+
+	plain := Plain{3};
+	{
+		scratch := mem.Arena.init();
+		view := (dyn Worker)(&plain);
+		fmt.println(view.work(scratch.allocator()));
+	}
+	k := 5;
+	entries := map[int]int{k = next(inout k)};
+	foreach (key, value in entries) { fmt.println(key, value); }
+}

@@ -93,7 +93,8 @@ store :: proc(@(escape=static) xs: []mut int) { shared = xs; }
 	expect_no_reach(t, &p, "poke", "shared")
 	expect_reach(t, &p, "hand_off", "shared")
 	expect_reach(t, &p, "get", "shared")
-	expect_reach(t, &p, "through_result", "shared", via = "get")
+	// Its own reach, as what `get` returned is what `shared` stores.
+	expect_reach(t, &p, "through_result", "shared")
 	expect_reach(t, &p, "caller", "shared", via = "write_through")
 	expect_reach(t, &p, "field_through", "holder")
 	expect_reach(t, &p, "pointer_through", "holder")

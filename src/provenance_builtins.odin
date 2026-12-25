@@ -110,9 +110,7 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 			if len(v.bound) > 1 {
 				lent := prov_lend_copied_place(graph, v.bound[0])
 				walk_flow_expr(graph, v.bound[1])
-				if len(lent) > 0 {
-					prov_emit(graph, Prov_Event{kind = .Live, sources = lent, span = v.span, hands_on = true})
-				}
+				prov_use_lent_place(graph, lent, v.span)
 			}
 			allocation := v.operation.(Call_Allocation)
 			if allocation.fallible {

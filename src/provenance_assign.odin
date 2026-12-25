@@ -627,7 +627,9 @@ prov_assign_through_carrier :: proc(
 	if !walked {
 		prov_write_through(graph, through, below, expr_span(target), "write", target)
 	}
-	prov_store_region(graph, prov_input_value(graph, target), prov_input_value(graph, value))
+	stored := prov_input_value(graph, target)
+	graph.input.written_through[stored] = through
+	prov_store_region(graph, stored, prov_input_value(graph, value))
 	prov_walk_subscripts(graph, target, true, through)
 	if len(through) > 0 {
 		prov_publish_store(graph, targets, target, sources, through, below, permutes, replaces_read)

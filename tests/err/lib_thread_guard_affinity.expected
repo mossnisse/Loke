@@ -10,6 +10,10 @@ L0724
 @29:25
 `Monitor_Guard(int)` is `@(thread_affine)`, so it cannot cross to another thread
 
+L0733
+@35:2
+`guard` is kept past this join while it borrows `gate`
+
 L0724
 @36:17
 `Monitor_Guard(int)` is `@(thread_affine)`, so it cannot cross to another thread

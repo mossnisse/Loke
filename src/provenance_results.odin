@@ -308,11 +308,28 @@ prov_callback_loans :: proc(graph: ^Flow_Graph, v: ^Expr_Call, lefts: []Thread_L
 		if left.callback != INVALID_SYMBOL {
 			root = prov_forwarded_root(graph, left.callback, left.argument, v.span)
 		} else {
-			root = prov_root_for_symbol(graph, left.global)
+			root = prov_left_root(graph, left.global)
 		}
 		out = prov_join(graph, out, prov_root_borrow(graph, root, result_type, v.span))
 	}
 	return out
+}
+
+// The root of what the carriers stored in `global` view, for one a call handed on.
+@(private = "file")
+prov_stored_content_root :: proc(graph: ^Flow_Graph, global: Symbol_Id) -> Root_Id {
+	if root, found := graph.stored_content_roots[global]; found {
+		return root
+	}
+	root := prov_existing_content_root(graph, global, symbol_of(graph.k.c, global))
+	graph.stored_content_roots[global] = root
+	return root
+}
+
+// The root a `Thread_Local_Left` of `global` names.
+@(private)
+prov_left_root :: proc(graph: ^Flow_Graph, global: Symbol_Id) -> Root_Id {
+	return global_is_thread_local(graph.k.c, global) ? prov_root_for_symbol(graph, global) : prov_stored_content_root(graph, global)
 }
 
 // A borrow of all of `root`, at `type`'s capability and noun.
@@ -484,6 +501,9 @@ prov_substitute_result :: proc(
 		borrow := prov_root_borrow(graph, prov_root_for_symbol(graph, global), type, v.span)
 		named := []Type_Id{symbol_of(graph.k.c, global).type}
 		out = prov_join(graph, out, prov_point_within(graph, borrow, named, pointee, v.span))
+	}
+	for global in dependencies.contents {
+		out = prov_join(graph, out, prov_root_borrow(graph, prov_stored_content_root(graph, global), type, v.span))
 	}
 	kinds := [3]Root_Kind{.Static, .Thread_Local, .Unknown}
 	wanted := [3]bool{dependencies.static, dependencies.thread, dependencies.unknown || dependencies.local}

@@ -148,7 +148,8 @@ prov_type_reaches_destination :: proc(c: ^Compiler, type: Type_Id) -> bool {
 // design.md "Allocator regions and region provenance": whether a callee
 // receiving `type` can write an owner through it: through a mutable carrier at
 // any depth, whatever it points at, as `outs[0]^ = make(...)` does through
-// `outs: ..^mut [dynamic]int`.
+// `outs: ..^mut [dynamic]int`, or through a view, whose hidden subject may be or hold
+// one.
 prov_type_reaches_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	if cached, found := c.reaches_mutable[type]; found {
 		return cached
@@ -159,8 +160,14 @@ prov_type_reaches_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	return reaches
 }
 
+// design.md "Values that contain borrows": whether a callee receiving `type` can write
+// through it at all, a borrow or an owner.
+prov_type_is_written_through :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return prov_type_reaches_mutable(c, type) || prov_type_reaches_destination(c, type)
+}
+
 // With `owners`, any mutable carrier is a destination, not only one whose
-// pointee can hold a borrow.
+// pointee can hold a borrow, and so is any view.
 @(private = "file")
 type_reaches_destination :: proc(c: ^Compiler, type: Type_Id, visited: ^map[Type_Id]bool, owners := false) -> bool {
 	if visited[type] {
@@ -189,7 +196,7 @@ carrier_reaches_destination :: proc(c: ^Compiler, type: Type_Id, mutable: bool, 
 	if info == nil {
 		return false
 	}
-	if mutable && (owners || type_carries_borrow(c, info.element).any) || !owners && dyn_keeps_arguments(c, info) {
+	if mutable && (owners || type_carries_borrow(c, info.element).any) || (owners ? info.kind == .Dyn : dyn_keeps_arguments(c, info)) {
 		return true
 	}
 	return pointee_reaches_destination(c, info.element, visited, owners)
@@ -278,7 +285,7 @@ dyn_keeps_arguments :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
 // read-only carrier, or a destination reached further down.
 @(private = "file")
 pointee_reaches_destination :: proc(c: ^Compiler, pointee: Type_Id, visited: ^map[Type_Id]bool, owners: bool) -> bool {
-	if !owners && synchronized_field_within(c, pointee, borrowing = true) != nil {
+	if synchronized_field_within(c, pointee, borrowing = !owners, owning = owners) != nil {
 		return true
 	}
 	return type_reaches_destination(c, pointee, visited, owners)

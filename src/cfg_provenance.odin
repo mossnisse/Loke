@@ -150,7 +150,7 @@ prov_slot_for_symbol :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> (int, bool) {
 
 // Another body may have filled static storage, with borrows that outlive the
 // process, or the thread for a `thread_local` (design.md "Retaining a borrow").
-@(private = "file")
+@(private)
 prov_existing_content_root :: proc(graph: ^Flow_Graph, id: Symbol_Id, sym: ^Symbol) -> Root_Id {
 	root := prov_new_root(
 		graph, sym.duration == .Thread_Local ? .Thread_Local : .Static, sym.span,
@@ -186,13 +186,16 @@ prov_composite_content :: proc(graph: ^Flow_Graph, v: ^Expr_Composite, content: 
 		}
 	}
 	for element, index in v.elements {
+		key_lent: []int
 		// Each entry is inserted once its value is evaluated (`prov_key_effects`).
 		defer if is_map {
+			prov_use_lent_place(graph, key_lent, v.span)
 			prov_key_effects(graph, literal_type, v.span)
 		}
 		if is_map {
 			loans := walk_flow_expr(graph, element.key)
 			prov_hold_owner(graph, element.key)
+			key_lent = prov_lend_copied_place(graph, element.key)
 			// The key is evaluated before its own value, which may write what it
 			// read, as may a later element.
 			if len(loans) > 0 && (prov_expr_may_write(graph.k.c, element.value) || index < last_write) {
@@ -1357,8 +1360,12 @@ prov_access :: proc(
 	if root == NO_ROOT {
 		return NO_BLOCK, -1
 	}
+	// design.md "Globals while tasks run": outside its package, a read of a synchronized
+	// field needs what a write does, as another thread may write it through a lock.
+	if kind != .Read || path_is_synchronized(path) {
+		prov_note_static_write(graph, root, span, kind == .Read ? "read at a synchronized field" : "")
+	}
 	if kind != .Read {
-		prov_note_static_write(graph, root, span)
 		if graph.reserving > 0 {
 			append(&graph.reserved_writes, Prov_Reserved_Place{root, path})
 		}
@@ -1369,7 +1376,6 @@ prov_access :: proc(
 	}
 	// design.md "@(synchronized)": a synchronizing operation may write the
 	// field through any read-only borrow, so even reading it conflicts with one.
-	// It is still no write to a global's effect.
 	access := kind
 	if kind == .Read && path_is_synchronized(path) {
 		access = .Write
@@ -1380,7 +1386,7 @@ prov_access :: proc(
 	name := graph.roots[int(root)].name
 	use, found := graph.view_uses[graph.roots[int(root)].symbol]
 	if viewed := prov_root_view_at(graph, root, path); len(viewed) > 0 {
-		event := Prov_Event{kind = .Live, sources = viewed, span = span, name = name}
+		event := Prov_Event{kind = .Live, sources = viewed, span = span, name = name, symbol = graph.roots[int(root)].symbol}
 		if found && use.load {
 			event.reads_only = reads_only
 		}
@@ -1650,10 +1656,15 @@ walk_foreach_binding_provenance :: proc(
 		// of it keeps only the element's own borrows; reading the binding still
 		// uses the carrier through the view below.
 		if lent && carrier {
+			first := prov_next_event(graph)
 			loans = prov_load_content(
 				graph, elements, binding.is_ref ? at : nil, sym.type, expr_span(s.iterable),
 				reads_only = prov_read_is_reads_only(graph.k.c, sym.type),
 			)
+			for index in first ..< prov_next_event(graph) {
+				event := &graph.blocks[graph.current].prov[index]
+				event.steps = event.kind == .Load
+			}
 			if binding.is_ref {
 				for slot in loans {
 					graph.prov_slots[slot].names_element = true
@@ -1673,6 +1684,12 @@ walk_foreach_binding_provenance :: proc(
 			source = INVALID_TYPE
 		}
 		prov_bind_value(graph, binding.symbol, loans, expr_span(s.iterable), copies = !lent, source_type = source, at = element)
+		if slot, bound := prov_slot_for_symbol(graph, binding.symbol); lent && bound {
+			graph.lent_steps[slot] = expr_span(s.iterable)
+			if carrier {
+				for loaded in loans { graph.lent_loads[loaded] = slot + 1 }
+			}
+		}
 		prov_bind_element_region(
 			graph, binding.symbol, prov_input_value(graph, s.iterable), element, binding.is_ref,
 			next = s.kind == .Protocol ? s.next_symbol : INVALID_SYMBOL,

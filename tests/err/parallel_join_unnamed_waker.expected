@@ -1,0 +1,12 @@
+L0733
+@19:37
+the caller keeps `pair` past this join, and it may borrow storage a task of the block borrows too; dropping it may be what the task waits for
+L0733
+@25:45
+the caller keeps `self$capture` past this join, and it may borrow storage a task of the block borrows too; dropping it may be what the task waits for
+L0733
+@31:2
+`held` is kept past this join while it borrows `total`, which a task of the block borrows too; dropping it may be what the task waits for
+L0733
+@34:61
+the caller keeps `held` past this join, and it may borrow storage a task of the block borrows too; dropping it may be what the task waits for

@@ -21,6 +21,9 @@ Prov_State :: struct {
 	place_loan_of:  map[int]int,
 	entry_defs:     [dynamic]Prov_Entry_Def,
 	root_by_symbol: map[Symbol_Id]Root_Id,
+	// By global, the root of what a call may hand back or leave of the carriers stored in
+	// it (`prov_stored_content_root`).
+	stored_content_roots: map[Symbol_Id]Root_Id,
 	root_by_storage: map[Storage_Id]Root_Id,
 	captured_values: map[Value_Id][]int,
 	slot_by_symbol: map[Symbol_Id]int,
@@ -37,6 +40,10 @@ Prov_State :: struct {
 	// The carrier slots of a lent loop element, which is the stored carrier
 	// rather than a copy: a copy taken from one reborrows these instead.
 	lent_aliases:   map[int][]int,
+	// By the slot of a `foreach` binding lent an element, the traversal's span, and by
+	// that of an element loaded for one, one more than the binding's.
+	lent_steps:     map[int]Span,
+	lent_loads:     map[int]int,
 	// The `chunks_mut` traversals and `split_at_mut` calls, and the index of each
 	// by the slots its parts are made in: a traversal's chunk binding
 	// (`prov_bind_chunk`), a split's two halves (`prov_divide_halves`).
@@ -413,6 +420,8 @@ Prov_Event :: struct {
 	// `Live`: re-establishes its loans. A loop head re-reads its iterable, so a
 	// body invalidation must not cross the back edge.
 	revives:       bool,
+	// `Load`: a `foreach` step's read of the element it lends its binding (`lent_again`).
+	steps:         bool,
 	load:          Prov_Load_Kind,
 	// `Live`: the carrier is only read, so a live read-only reborrow of it does
 	// not conflict (design.md "Weakening and reborrows").
@@ -444,7 +453,7 @@ Prov_Event :: struct {
 	// `Publish`: the type stored, or INVALID_TYPE when not known
 	// (`Carrier_Move`).
 	carried:       Type_Id,
-	// `Task_Start`, `Shared_Effect`: see `Prov_Kind`.
+	// `Task_Start`, `Shared_Effect`: see `Prov_Kind`. `Live`: the view binding used.
 	symbol:        Symbol_Id,
 	// `Publish`, `Def`: the value stored was read below the place it replaces, as
 	// `cur^.next = cur^.next^.next`. Where that place's old value holds no reborrow, no

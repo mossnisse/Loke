@@ -71,7 +71,7 @@ report_provenance :: proc(state: ^Prov_Solve) {
 					reported^[at] = true
 				}
 			}
-			check_shared_event(state, event, window, &shared)
+			check_shared_event(state, event, window, &shared, state.live)
 			window_step(graph, window, event)
 			run_prov_event(state, event, state.reach, state.ended)
 			run_links_held_event(state, event, state.links_held)
@@ -252,10 +252,45 @@ check_region_escape :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		errorf(c, event.span, "L0536", "`%s` was received by `move`, and its `@(escape=...)` level does not let it be stored in %s", event.moved, event.name)
 		return
 	}
+	destination := event.name
+	if len(event.into) > 0 {
+		it := slots_loans(state, event.into)
+		for _, index in next_live_loan(&it) {
+			root := state.graph.roots[int(state.graph.loans[index].root)]
+			if root.kind == .Static || root.kind == .Thread_Local {
+				destination = root_phrase(root)
+			}
+		}
+		if destination == "" {
+			return
+		}
+	}
 	errorf(
 		c, event.span, "L0536", "%s is backed by an allocator region %s, so it cannot be stored in %s, which outlives that region",
-		event.verb, region_has_local(event.region) ? "created in this procedure" : "this procedure received", event.name,
+		event.verb, region_has_local(event.region) ? "created in this procedure" : "this procedure received", destination,
 	)
+}
+
+// Whether `use` is only of the element a loop's binding is lent now, or its step to it,
+// and `reborrow` was taken from what the binding was lent (`Prov_Reborrow.lent_by`). A
+// binding's own slot tells the element it is lent now from an earlier step's.
+@(private = "file")
+lent_again :: proc(graph: ^Flow_Graph, reborrow: Prov_Reborrow, use: Prov_Event) -> bool {
+	lender := reborrow.lent_by
+	if lender == 0 {
+		lender = graph.lent_loads[reborrow.derived]
+	}
+	if lender == 0 {
+		return false
+	}
+	walk, steps := graph.lent_steps[lender - 1]
+	if !steps {
+		return false
+	}
+	if use.revives || use.steps {
+		return use.span == walk
+	}
+	return use.symbol != INVALID_SYMBOL && use.symbol == graph.prov_slots[lender - 1].symbol
 }
 
 // design.md "Weakening and reborrows": the first reborrow of `source` that a live slot still
@@ -285,6 +320,9 @@ live_reborrow_of :: proc(state: ^Prov_Solve, source: int, live: []Slot_Use, use:
 		// Only a mutable reborrow excludes a read; what is derived from a
 		// read-only one is read-only too.
 		if reborrow.passes_on || reborrow.moved || (use.reads_only && !reborrow.mutable) {
+			continue
+		}
+		if lent_again(graph, reborrow, use) {
 			continue
 		}
 		// Only its own expression reads a temporary, so a later use of one is of a new
@@ -977,6 +1015,10 @@ check_retention :: proc(state: ^Prov_Solve, event: Prov_Event) {
 			for slot, index in next_live_loan(&it) {
 				target := graph.loans[index].root
 				destination := graph.roots[int(target)]
+				// A view leads to what its subject only reads as well.
+				if destination.kind != .Param && !loan_may_be_stored_in(state.k.c, graph, index) {
+					continue
+				}
 				if seen[target] || (destination.symbol != INVALID_SYMBOL) != named {
 					continue
 				}

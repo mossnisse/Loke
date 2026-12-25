@@ -71,6 +71,7 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 			// the argument's region. A split receiver is not its group's mode.
 			if sym.mode == .Move {
 				prov_scope_drop_effects(graph, id, sym.span)
+				register_cleanup(graph, {kind = .Move_Parameter, parameter = id, span = sym.span})
 				// A provider moved in is this body's to end, as a local's is: what it
 				// backs must end first. Its own parents are still the argument's.
 				if provider_local(graph.k.c, id) {

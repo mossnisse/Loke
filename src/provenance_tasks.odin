@@ -171,6 +171,7 @@ prov_spawn_reborrows :: proc(graph: ^Flow_Graph, hold: int, held: []int, span, j
 			reborrows = true
 			prov_add_reborrow(graph, Prov_Reborrow {
 				source = reborrow.source, derived = hold, span = span, mutable = reborrow.mutable, passes_on = reborrow.passes_on, pending = reborrow.pending,
+				lent_by = reborrow.lent_by,
 			})
 		}
 		if prov_slot_may_come_to_reborrow(graph, lent) {

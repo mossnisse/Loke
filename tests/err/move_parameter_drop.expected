@@ -1,0 +1,6 @@
+L0513
+@12:25
+this slice is used after `mine`, the local it borrows, has ended
+L0733
+@20:2
+`held` is kept past this join while it borrows storage its caller passed, which a task of the block borrows too; dropping it may be what the task waits for

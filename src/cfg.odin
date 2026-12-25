@@ -145,6 +145,8 @@ Flow_Block :: struct {
 Flow_Cleanup_Kind :: enum {
 	Local,
 	Defer,
+	// A `move` parameter, whose drop at the end of the body may use what it borrows.
+	Move_Parameter,
 	// A provenance root whose storage ends with its scope.
 	Prov_Root,
 }
@@ -152,14 +154,15 @@ Flow_Cleanup_Kind :: enum {
 // Locals and defers share one cleanup order: a deferred read is valid only if
 // every local it names is still live where it runs.
 Flow_Cleanup :: struct {
-	kind:     Flow_Cleanup_Kind,
-	slot:     int,
-	deferred: ^Stmt_Defer,
-	root:     Root_Id,
-	span:     Span,
+	kind:      Flow_Cleanup_Kind,
+	slot:      int,
+	deferred:  ^Stmt_Defer,
+	root:      Root_Id,
+	parameter: Symbol_Id,
+	span:      Span,
 	// How many of `temp_roots` outlive this registration, as those of the header
 	// its block is under do. An exit ends the rest before running it.
-	temps:    int,
+	temps:     int,
 }
 
 Tracked_Local :: struct {
@@ -934,6 +937,8 @@ emit_cleanups :: proc(
 				continue
 			}
 			emit_deferred(graph, action, exit)
+		case .Move_Parameter:
+			prov_drop_use(graph, action.parameter, action.span, at_scope_exit = true)
 		case .Prov_Root:
 			root := graph.roots[int(action.root)]
 			if root.extended && root.dropped != INVALID_TYPE {
@@ -1776,6 +1781,11 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 	}
 	through: []int
 	if graph.mode != .Lifecycle {
+		if s.kind != .Protocol && type_is_carrier(graph.k.c, prov_type(graph, iterable)) && type_carries_borrow(graph.k.c, s.element_type).mutable {
+			// The loop as a whole uses the carriers its elements hold, which its steps then
+			// lend one after another (`lent_again`).
+			_ = prov_load_content(graph, elements, nil, s.element_type, expr_span(iterable))
+		}
 		iterated = prov_iterate(graph, s, iterated)
 		through = foreach_reborrow_through_carrier(graph, s, place_loop)
 		if s.kind == .Protocol {
@@ -2344,12 +2354,17 @@ walk_flow_composite :: proc(graph: ^Flow_Graph, v: ^Expr_Composite) -> []int {
 	}
 	is_map := underlying_kind(graph.k.c, prov_type(graph, v)) == .Map
 	for element, index in v.elements {
+		lent: []int
 		if is_map {
 			walk_flow_expr(graph, element.key)
-			if prov { prov_hold_owner(graph, element.key) }
+			if prov {
+				prov_hold_owner(graph, element.key)
+				lent = prov_lend_copied_place(graph, element.key)
+			}
 		}
 		loans := walk_flow_expr(graph, element.value)
 		if prov {
+			prov_use_lent_place(graph, lent, v.span)
 			prov_hold_owner(graph, element.value)
 			prov_repeated_element_effects(graph, v, prov_type(graph, v), index, loans)
 			// Each entry is inserted once its value is evaluated.

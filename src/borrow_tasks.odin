@@ -127,9 +127,10 @@ Shared_Reports :: struct {
 }
 
 @(private)
-check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, shared: ^Shared_Reports) {
+check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, shared: ^Shared_Reports, live: []Slot_Use) {
 	#partial switch event.kind {
 	case .Task_Start:
+		check_lent_writers(state, event, shared, live)
 		check_task_globals(state, event, shared)
 		check_thread_exit_drops(state, event, shared)
 		check_task_reservation(state, event, window)
@@ -226,7 +227,7 @@ check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot
 	}
 	reported := make(map[Symbol_Id]bool, graph.alloc)
 	wakers := make(map[Symbol_Id]Type_Id, graph.alloc)
-	reached := make(map[Root_Id]Reached_Storage, graph.alloc)
+	reached := make(map[Type_Id]Reached_Storage, graph.alloc)
 	for slot in 0 ..< state.slots {
 		info := graph.prov_slots[slot]
 		sym := symbol_of(c, info.symbol)
@@ -254,11 +255,20 @@ check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot
 		}
 		it := slots_loans(state, {slot})
 		for _, index in next_live_loan(&it) {
-			if task, shared := task_loan_overlapping(state, held[:], graph.loans[index], &reached); shared {
-				report_join_retention(state, event, sym, waker, graph.loans[index], task)
-				reported[info.symbol] = true
-				break
+			retained := graph.loans[index]
+			if task, shared := task_loan_overlapping(state, held[:], retained, &reached); shared {
+				report_join_retention(state, event, sym, waker, retained)
+				if task.span.file != NO_FILE {
+					add_notef(c, task.span, "a task borrows it here")
+				}
+			} else if site, global, named := task_global_overlapping(state, event.slot, retained, &reached); named {
+				report_join_retention(state, event, sym, waker, retained)
+				add_notef(c, site.span, "`%s` may use `%s` by name, and is started here", site.name, identifier_text(c, symbol_of(c, global).name))
+			} else {
+				continue
 			}
+			reported[info.symbol] = true
+			break
 		}
 	}
 }
@@ -271,7 +281,7 @@ kept_by_caller :: proc(sym: ^Symbol) -> bool {
 }
 
 @(private = "file")
-task_loan_overlapping :: proc(state: ^Prov_Solve, held: []int, retained: Prov_Loan, reached: ^map[Root_Id]Reached_Storage) -> (Prov_Loan, bool) {
+task_loan_overlapping :: proc(state: ^Prov_Solve, held: []int, retained: Prov_Loan, reached: ^map[Type_Id]Reached_Storage) -> (Prov_Loan, bool) {
 	graph := state.graph
 	it := slots_loans(state, held)
 	for _, index in next_live_loan(&it) {
@@ -283,14 +293,53 @@ task_loan_overlapping :: proc(state: ^Prov_Solve, held: []int, retained: Prov_Lo
 	return {}, false
 }
 
+// The task of block `block` that may use by name a global whose storage `retained` may
+// borrow. Behind a parameter or in unknown storage, only a global another thread's lock or
+// atomic operation changes is one a task could wait on.
+@(private = "file")
+task_global_overlapping :: proc(
+	state: ^Prov_Solve, block: int, retained: Prov_Loan, reached: ^map[Type_Id]Reached_Storage,
+) -> (task: Task_Site, global: Symbol_Id, found: bool) {
+	graph := state.graph
+	c := state.k.c
+	root := graph.roots[int(retained.root)]
+	for site in graph.task_sites {
+		if site.block != block {
+			continue
+		}
+		summary := body_summary(c, site.runs)
+		for effects in ([2][]Symbol_Id{summary.reads, summary.writes}) {
+			for used in effects {
+				#partial switch root.kind {
+				case .Static:
+					found = root.symbol == used
+				case .Param, .Unknown:
+					type := symbol_of(c, used).type
+					found = synchronized_field_within(c, type) != nil &&
+					        (root.kind == .Unknown || types_may_share_storage(graph, root_type(graph, retained.root), type, reached))
+				}
+				if found {
+					return site, used, true
+				}
+			}
+		}
+	}
+	return
+}
+
 // Two loans may borrow overlapping storage: one root and overlapping paths,
 // or roots the body cannot tell apart. Unknown storage may be anything, and a
 // parameter's may be the caller's storage another parameter or a global names,
-// unless their types rule it out; a local of this body is neither.
+// unless their types rule it out; a local of this body is neither. Two carriers in a
+// record passed by value are as two parameters.
 @(private = "file")
-loans_may_share_storage :: proc(graph: ^Flow_Graph, a, b: Prov_Loan, reached: ^map[Root_Id]Reached_Storage) -> bool {
+loans_may_share_storage :: proc(graph: ^Flow_Graph, a, b: Prov_Loan, reached: ^map[Type_Id]Reached_Storage) -> bool {
+	c := graph.k.c
 	if a.root == b.root {
-		return paths_overlap(a.path, b.path)
+		type := root_type(graph, a.root)
+		held := graph.roots[int(a.root)].content_loans != nil && !type_is_carrier(c, type)
+		return paths_overlap(a.path, b.path) ||
+		       held && types_may_share_storage(graph, prov_type_at(c, type, a.path), prov_type_at(c, type, b.path), reached)
 	}
 	first, second := graph.roots[int(a.root)].kind, graph.roots[int(b.root)].kind
 	if first == .Unknown || second == .Unknown {
@@ -306,11 +355,17 @@ loans_may_share_storage :: proc(graph: ^Flow_Graph, a, b: Prov_Loan, reached: ^m
 	if !((first == .Param && external(second)) || (second == .Param && external(first))) {
 		return false
 	}
-	return roots_may_share_storage(graph, a.root, b.root, reached)
+	return types_may_share_storage(graph, root_type(graph, a.root), root_type(graph, b.root), reached)
 }
 
-// What storage a root's symbol may borrow, by object type: `objects` holds the
-// symbol's own type and the type of everything it reaches, `unknown` that it
+@(private = "file")
+root_type :: proc(graph: ^Flow_Graph, root: Root_Id) -> Type_Id {
+	sym := symbol_of(graph.k.c, graph.roots[int(root)].symbol)
+	return sym == nil ? INVALID_TYPE : sym.type
+}
+
+// What storage a value may borrow, by object type: `objects` holds the
+// value's own type and the type of everything it reaches, `unknown` that it
 // reaches storage of no known type.
 @(private = "file")
 Reached_Storage :: struct {
@@ -318,14 +373,14 @@ Reached_Storage :: struct {
 	unknown: bool,
 }
 
-// design.md "Releasing before the join": two external roots share no storage
+// design.md "Overlap at a join": two external values share no storage
 // when no object one reaches holds, inline, an object the other reaches, or
 // is held by one. Storage of one type lies within storage of another only as a
 // field, element, or variant, so two objects that overlap are nested.
 @(private = "file")
-roots_may_share_storage :: proc(graph: ^Flow_Graph, a, b: Root_Id, reached: ^map[Root_Id]Reached_Storage) -> bool {
+types_may_share_storage :: proc(graph: ^Flow_Graph, a, b: Type_Id, reached: ^map[Type_Id]Reached_Storage) -> bool {
 	c := graph.k.c
-	first, second := root_reached_storage(graph, a, reached), root_reached_storage(graph, b, reached)
+	first, second := type_reached_storage(graph, a, reached), type_reached_storage(graph, b, reached)
 	if first.unknown || second.unknown {
 		return true
 	}
@@ -340,14 +395,14 @@ roots_may_share_storage :: proc(graph: ^Flow_Graph, a, b: Root_Id, reached: ^map
 }
 
 @(private = "file")
-root_reached_storage :: proc(graph: ^Flow_Graph, root: Root_Id, reached: ^map[Root_Id]Reached_Storage) -> Reached_Storage {
-	if found, cached := reached[root]; cached {
+type_reached_storage :: proc(graph: ^Flow_Graph, type: Type_Id, reached: ^map[Type_Id]Reached_Storage) -> Reached_Storage {
+	if found, cached := reached[type]; cached {
 		return found
 	}
 	c := graph.k.c
 	result := Reached_Storage{objects = make([dynamic]Type_Id, 0, 8, graph.alloc)}
-	if sym := symbol_of(c, graph.roots[int(root)].symbol); sym != nil && sym.type != INVALID_TYPE {
-		append(&result.objects, sym.type)
+	if type != INVALID_TYPE {
+		append(&result.objects, type)
 		inside := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
 		for index := 0; index < len(result.objects) && !result.unknown; index += 1 {
 			result.unknown = !collect_pointees(c, result.objects[index], &result.objects, &inside)
@@ -355,12 +410,12 @@ root_reached_storage :: proc(graph: ^Flow_Graph, root: Root_Id, reached: ^map[Ro
 	} else {
 		result.unknown = true
 	}
-	reached[root] = result
+	reached[type] = result
 	return result
 }
 
 @(private = "file")
-report_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, sym: ^Symbol, waker: Type_Id, retained, task: Prov_Loan) {
+report_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, sym: ^Symbol, waker: Type_Id, retained: Prov_Loan) {
 	c := state.k.c
 	graph := state.graph
 	name := identifier_text(c, sym.name)
@@ -391,9 +446,6 @@ report_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, sym: ^Symbo
 	}
 	if waker != sym.type {
 		add_notef(c, sym.span, "it holds or reaches `%s`, which is `@(wakes_on_drop)`", type_name(c, waker))
-	}
-	if task.span.file != NO_FILE {
-		add_notef(c, task.span, "a task borrows it here")
 	}
 }
 
@@ -555,6 +607,12 @@ find_parent_write_reserver :: proc(state: ^Prov_Solve, global: Symbol_Id, window
 			return {site = running, writes = writes}, true
 		}
 	}
+	return find_unnamed_reserver(c, global)
+}
+
+// What reserves a global against a write in every block, whatever its tasks name.
+@(private = "file")
+find_unnamed_reserver :: proc(c: ^Compiler, global: Symbol_Id) -> (Parent_Write_Reserver, bool) {
 	for &drop in c.thread_exit_drops {
 		writes := slice.contains(drop.writes, global)
 		if writes || slice.contains(drop.reads, global) {
@@ -608,6 +666,44 @@ check_parent_write :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, 
 		add_notef(c, reserver.lent, "a borrow of `%s` outlasts its statement here, so a task may reach it without naming `%s`", name, name)
 	}
 	add_notef(c, sym.span, "declared here; write it before %s or after the block, or make it an `Atomic` or a `thread.Mutex`", before)
+}
+
+// design.md "Globals while tasks run": a mutable borrow of a global that is in use while a
+// task runs may write it through no name of it, whether the parent or a task holds the
+// borrow. The loans conflict with a task that names the global, but not with one that may
+// read it through a borrow the program keeps, or in its thread-exit drops.
+@(private = "file")
+check_lent_writers :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^Shared_Reports, live: []Slot_Use) {
+	c := state.k.c
+	graph := state.graph
+	it := live_loans(state, live)
+	for _, index in next_live_loan(&it) {
+		loan := graph.loans[index]
+		root := graph.roots[int(loan.root)]
+		if !loan.mutable || root.kind != .Static || root.symbol == INVALID_SYMBOL || !global_is_lendable(c, root.symbol) {
+			continue
+		}
+		reserver, reserved := find_unnamed_reserver(c, root.symbol)
+		if !reserved || !first_report(shared, loan.span, root.symbol) {
+			continue
+		}
+		name := identifier_text(c, symbol_of(c, root.symbol).name)
+		if reserver.drop != nil {
+			errorf(
+				c, event.span, "L0731",
+				"`%s` is borrowed mutably while this task may be running, and each task drops `%s` when its thread exits, whose hook `%s` may %s it",
+				name, identifier_text(c, symbol_of(c, reserver.drop.variable).name), identifier_text(c, symbol_of(c, reserver.drop.hook).name),
+				reserver.writes ? "write" : "read",
+			)
+		} else {
+			errorf(
+				c, event.span, "L0731",
+				"`%s` is borrowed mutably while this task may be running, and a task may read it through a borrow the program keeps", name,
+			)
+			add_notef(c, reserver.lent, "a borrow of `%s` outlasts its statement here, so a task may reach it without naming `%s`", name, name)
+		}
+		add_notef(c, loan.span, "the mutable borrow is taken here, and is still in use")
+	}
 }
 
 // A printed argument is reached where it is read and again by the call that

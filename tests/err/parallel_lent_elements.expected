@@ -1,0 +1,33 @@
+L0641
+@15:17
+`ps` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@24:3
+`ps` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@33:15
+`ps` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@42:18
+`ps` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@52:18
+`ps` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@63:4
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@73:12
+`o` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@73:23
+`o` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@73:39
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@82:17
+`vs` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@93:2
+`ps` cannot be used here: a read-only reborrow of it is still in use

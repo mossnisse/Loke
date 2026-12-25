@@ -30,6 +30,10 @@ Result_Dependencies :: struct {
 	// that writes one, conflicts with the result (design.md "Global write
 	// effects"). `static` and `thread` cover storage no symbol names.
 	globals:      []Symbol_Id,
+	// The globals whose stored carriers the result may be, as `return view` for a global
+	// `view: []mut T`, so what goes through it is seen to go through the global (design.md
+	// "Globals while tasks run").
+	contents:     []Symbol_Id,
 	local:        bool, // already an error in the callee
 	unknown:      bool,
 }
@@ -527,6 +531,7 @@ merge_result_dependencies :: proc(into: ^Result_Dependencies, from: Result_Depen
 merge_provenance :: proc(into: ^Result_Dependencies, from: Result_Dependencies, allocator: mem.Allocator) -> bool {
 	changed := false
 	changed = set_join(&into.globals, from.globals, allocator) || changed
+	changed = set_join(&into.contents, from.contents, allocator) || changed
 	if from.static && !into.static   { into.static, changed  = true, true }
 	if from.thread && !into.thread   { into.thread, changed  = true, true }
 	if from.local && !into.local     { into.local, changed   = true, true }

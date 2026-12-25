@@ -30,6 +30,20 @@ Moved_Carrier :: struct {
 	into, from: Type_Id,
 }
 
+// Whether a body stores an owner of a region it received where only its loans say
+// (`prov_region_left_through`).
+@(private)
+graph_leaves_regions :: proc(graph: ^Flow_Graph) -> bool {
+	for block in graph.blocks {
+		for event in block.prov {
+			if event.kind == .Region_Escape && len(event.into) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 @(private)
 graph_may_move_carriers :: proc(graph: ^Flow_Graph) -> bool {
 	for block in graph.blocks {
@@ -97,6 +111,10 @@ collect_body_summaries :: proc(
 				if moves_carriers { note_inout_move(state, event, &moves) }
 			case .Rearrange:
 				if moves_carriers { note_rearranged_move(state, event, &moves) }
+			case .Region_Escape:
+				if len(event.into) > 0 {
+					changed = note_region_left(state, event, declaration) || changed
+				}
 			}
 			run_prov_event(state, event, state.reach, state.ended)
 		}
@@ -524,15 +542,16 @@ record_summary_dependencies :: proc(c: ^Compiler, declaration: Symbol_Id, callee
 @(private)
 graph_borrows_thread_local :: proc(graph: ^Flow_Graph) -> bool {
 	for root in graph.roots {
-		if root.kind == .Thread_Local || root.forwarded {
+		if root.kind == .Thread_Local || root.forwarded || root.kind == .Static && root.origin != INVALID_SYMBOL {
 			return true
 		}
 	}
 	return false
 }
 
-// design.md "Borrows crossing between tasks": each `thread_local` global a
-// stored value borrows (`Thread_Local_Write`), and each callback's stand-in it
+// design.md "Borrows crossing between tasks", "Globals while tasks run": each
+// `thread_local` global a stored value borrows, or other global whose stored carriers it
+// holds (`Thread_Local_Write`), and each callback's stand-in it
 // holds (`Callback_Write`), recorded for each parameter whose caller storage
 // receives it: the stored place's root, or the roots of the carrier it was
 // written through. A call leaves the same borrows in its argument
@@ -597,6 +616,8 @@ stored_thread_facts :: proc(state: ^Prov_Solve, sources: []int) -> (globals: []S
 		switch {
 		case root.forwarded:
 			append(&out, root)
+		case root.kind == .Static && root.origin != INVALID_SYMBOL:
+			append_unique(&found, root.origin)
 		case root.kind != .Thread_Local:
 		case root.symbol != INVALID_SYMBOL:
 			append_unique(&found, root.symbol)
@@ -635,16 +656,7 @@ Written_Summary :: struct {
 // region facts. A region local to the body is its own error there.
 @(private)
 collect_written_regions :: proc(c: ^Compiler, graph: ^Flow_Graph, declaration: Symbol_Id, sym: ^Symbol) -> bool {
-	summary, found := c.written_summaries[declaration]
-	if !found {
-		count := len(sym.param_symbols)
-		summary = Written_Summary{
-			regions = make([]Region_Set, count, c.semantic_allocator),
-			owners  = make([]Region_Set, count, c.semantic_allocator),
-			content = make([][]Prov_Region_Content, count, c.semantic_allocator),
-		}
-		c.written_summaries[declaration] = summary
-	}
+	summary := written_summary_of(c, declaration, len(sym.param_symbols))
 	changed := false
 	for id, index in sym.param_symbols {
 		if !param_writes_caller(c, symbol_of(c, id)) {
@@ -676,6 +688,44 @@ collect_written_regions :: proc(c: ^Compiler, graph: ^Flow_Graph, declaration: S
 			}
 		}
 		changed = merge_written_content(c, &summary.content[index], content) || changed
+	}
+	return changed
+}
+
+// The summary of `declaration`, of `count` parameters, made empty where there is none.
+@(private = "file")
+written_summary_of :: proc(c: ^Compiler, declaration: Symbol_Id, count: int) -> Written_Summary {
+	summary, found := c.written_summaries[declaration]
+	if !found {
+		summary = Written_Summary{
+			regions = make([]Region_Set, count, c.semantic_allocator),
+			owners  = make([]Region_Set, count, c.semantic_allocator),
+			content = make([][]Prov_Region_Content, count, c.semantic_allocator),
+		}
+		c.written_summaries[declaration] = summary
+	}
+	return summary
+}
+
+// An owner stored through carriers the facts could not place (`prov_region_left_through`)
+// is in what each parameter those carriers may borrow leads to, at no known path.
+@(private = "file")
+note_region_left :: proc(state: ^Prov_Solve, event: Prov_Event, declaration: Symbol_Id) -> bool {
+	c := state.k.c
+	count := len(symbol_of(c, declaration).param_symbols)
+	changed := false
+	it := slots_loans(state, event.into)
+	for _, index in next_live_loan(&it) {
+		root := state.graph.roots[int(state.graph.loans[index].root)]
+		if root.kind != .Param || root.param_index < 0 || root.param_index >= count {
+			continue
+		}
+		summary := written_summary_of(c, declaration, count)
+		at := root.param_index
+		changed = region_merge(&summary.regions[at], event.region) || changed
+		changed = region_merge(&summary.owners[at], event.region) || changed
+		changed = merge_written_content(c, &summary.content[at], {{region = event.region}}) || changed
+		c.written_summaries[declaration] = summary
 	}
 	return changed
 }
@@ -786,6 +836,8 @@ merge_loan_provenance :: proc(state: ^Prov_Solve, into: ^Result_Dependencies, in
 	case .Static, .Thread_Local:
 		if root.symbol != INVALID_SYMBOL {
 			one.globals = []Symbol_Id{root.symbol}
+		} else if root.origin != INVALID_SYMBOL {
+			one.contents = []Symbol_Id{root.origin}
 		} else if root.kind == .Static {
 			one.static = true
 		} else {

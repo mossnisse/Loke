@@ -521,6 +521,17 @@ prov_reborrow_into_temp :: proc(graph: ^Flow_Graph, slot: int, span: Span, mutab
 	derived := prov_temp_slot_at(graph, slot)
 	prov_def_copy(graph, derived, slot, span)
 	prov_add_reborrow(graph, Prov_Reborrow{source = slot, derived = derived, span = span, mutable = mutable})
+	// What is taken from a lent element reborrows the stored carrier it names, which the
+	// traversal itself only read.
+	existing := len(graph.reborrows)
+	for aliased in graph.lent_aliases[slot] {
+		prov_add_reborrow(graph, Prov_Reborrow{source = aliased, derived = derived, span = span, mutable = mutable, lent_by = slot + 1})
+		deriving := prov_reborrows_deriving(graph, aliased)
+		deriving.before = existing
+		for traversal in prov_next_reborrow(graph, &deriving) {
+			prov_add_reborrow(graph, Prov_Reborrow{source = traversal.source, derived = derived, span = span, mutable = mutable, lent_by = slot + 1})
+		}
+	}
 	return derived
 }
 

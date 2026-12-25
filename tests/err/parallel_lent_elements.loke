@@ -1,0 +1,97 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Weakening and reborrows", "Task borrows and the join": a binding lent a stored
+// carrier names it, so what is taken from the binding reborrows the carrier stored there.
+// A loop lends each of its own steps another element.
+
+bump :: proc(p: ^mut int) { p^ += 1; }
+bumps :: proc(p: []mut int) { p[0] += 1; }
+
+two_loops :: proc(ps: [dynamic]^mut int) {
+	parallel {
+		foreach (p in ps) { spawn bump(p); }
+		foreach (p in ps) { spawn bump(p); }
+	}
+}
+
+written_after :: proc() {
+	n := 0;
+	ps := [dynamic]^mut int{&mut n};
+	parallel {
+		foreach (p in ps) { spawn bump(p); }
+		ps[0]^ = 2;
+	}
+}
+
+read_after :: proc() {
+	n := 0;
+	ps := [1]^mut int{&mut n};
+	parallel {
+		foreach (p in ps) { spawn bump(p); }
+		fmt.println(ps[0]^);
+	}
+}
+
+loop_run_twice :: proc() {
+	n := 0;
+	ps := [dynamic]^mut int{&mut n};
+	parallel {
+		foreach (_ in 0 ..< 2) {
+			foreach (p in ps) { spawn bump(p); }
+		}
+	}
+}
+
+view_run_twice :: proc() {
+	n := 0;
+	ps := [dynamic]^mut int{&mut n};
+	parallel {
+		foreach (_ in 0 ..< 2) {
+			foreach (p in ps[:]) { spawn bump(p); }
+		}
+	}
+}
+
+used_in_its_step :: proc() {
+	n := 0;
+	ps := [dynamic]^mut int{&mut n};
+	parallel {
+		foreach (p in ps) {
+			spawn bump(p);
+			p^ = 2;
+		}
+	}
+}
+
+payload :: proc() {
+	n := 0;
+	o: Option(^mut int) = .some(&mut n);
+	parallel {
+		if (case .some(p) = o) { spawn bump(p); }
+		if (case .some(p) = o) { spawn bump(p); }
+	}
+}
+
+elements_of_views :: proc() {
+	xs := [2]int{1, 2};
+	vs := [dynamic][]mut int{xs[mut:]};
+	parallel {
+		foreach (v in vs) { spawn bumps(v); }
+		foreach (v in vs) { spawn bumps(v); }
+	}
+}
+
+view_of :: proc(p: ^mut [dynamic]int) -> []int { return p^[:]; }
+
+kept_past_the_loop :: proc() {
+	d := [dynamic]int{11};
+	ps := [dynamic]^mut [dynamic]int{&mut d};
+	v: []int = {};
+	foreach (p in ps) { v = view_of(p); }
+	ps[0]^ = {};
+	fmt.println(v[0]);
+}
+
+main :: proc() {}

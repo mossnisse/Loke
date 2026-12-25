@@ -98,6 +98,9 @@ Prov_Input :: struct {
 	// A constant map key's entry slot, at most `MAP_KEY_SLOTS` of them; cached
 	// paths name these.
 	map_key_entries: map[Prov_Map_Key]int,
+	// By what a store or a call writes, the slots of the carriers leading there, whose
+	// loans say where an owner lands that the facts cannot place (`prov_region_left_through`).
+	written_through: map[Value_Id][]int,
 }
 
 // A constant map key: its kind with the integer, rune or boolean value as

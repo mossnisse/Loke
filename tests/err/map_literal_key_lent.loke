@@ -1,0 +1,38 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Evaluation order": a map literal's key is copied into its entry once the
+// entry's value is evaluated, so a managed place written as one stays borrowed until then.
+
+S :: struct { name: string }
+g: S = {};
+swap :: proc(s: inout string) -> int { s = "short"; return 1; }
+up :: proc(s: string_view) -> string { return s + "X"; }
+change :: proc() -> int { g.name = "x"; return 1; }
+through :: proc(p: ^mut S) -> int { p^.name = "x"; return 1; }
+
+local :: proc() {
+	s := up("a");
+	fmt.println(map[string]int{s = swap(inout s)});
+}
+
+moved :: proc() {
+	s := up("a");
+	fmt.println(map[string]string{s = move(s)});
+}
+
+global :: proc() { fmt.println(map[string]int{g.name = change()}); }
+
+behind_a_pointer :: proc() {
+	h: S = {};
+	p := &mut h;
+	fmt.println(map[string]int{p^.name = through(p)});
+}
+
+element :: proc() {
+	xs := [dynamic]string{"a"};
+	fmt.println(map[string]int{xs[0] = (xs.pop() or_else "q").len()});
+}
+
+main :: proc() {}

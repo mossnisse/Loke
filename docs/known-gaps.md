@@ -84,6 +84,27 @@ AT :: &C;
 
 Assigning the global when the program starts works for both.
 
+### A block does not see that a parameter names a global its tasks use
+
+design.md "Globals while tasks run" keeps the parent from writing a global a running
+task reserves. A procedure that spawns the task and writes through a parameter is
+checked without its callers. Once `table_view = table[:]` has run, `f(&mut table[0])` is
+accepted, though the two race:
+
+```loke
+table: [2]int;
+table_view: []int;
+work :: proc() -> int { return table_view[0]; }
+f :: proc(p: ^mut int) -> int {
+	r: int;
+	parallel { spawn r = work(); p^ += 1; }
+	return r;
+}
+```
+
+So is a call that passes a `[]mut int` stored in a global to such a procedure, whose task
+reads what the view is of by name.
+
 ### Compile-time evaluation runs no `make`
 
 design.md "Compile-time procedure evaluation" allows temporary containers but no

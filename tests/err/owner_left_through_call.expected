@@ -1,0 +1,24 @@
+L0536
+@17:43
+this value is backed by an allocator region this procedure received, so it cannot be stored in `g`, which outlives that region
+L0537
+@27:3
+cleaning up `arena` would end the region backing `h`, which is still live here
+L0536
+@28:16
+an owner this call leaves is backed by an allocator region created in this procedure, so it cannot be stored in storage reached through a pointer or slice, which outlives that region
+L0537
+@36:3
+cleaning up `arena` would end the region backing `h`, which is still live here
+L0536
+@37:13
+an owner this call leaves is backed by an allocator region created in this procedure, so it cannot be stored in storage reached through a pointer or slice, which outlives that region
+L0537
+@45:3
+cleaning up `arena` would end the region backing `h`, which is still live here
+L0536
+@46:13
+an owner this call leaves is backed by an allocator region created in this procedure, so it cannot be stored in storage reached through a pointer or slice, which outlives that region
+L0537
+@54:3
+cleaning up `arena` would end the region backing `m`, which is still live here

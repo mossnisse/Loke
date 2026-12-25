@@ -6072,7 +6072,10 @@ conditional expressions, expression evaluation is deterministic:
   to a local first.
 - Array, struct, union, map, and container literal elements are evaluated in
   source order. A named struct literal still uses source order rather than field
-  declaration order.
+  declaration order. A map entry's key is evaluated before its value and enters the
+  map after it, so a managed place written as the key stays
+  [borrowed](#capabilities-and-the-one-rule) until then:
+  `map[string]int{s = replace(inout s)}` is an error. Write `s.clone()` as the key.
 - A simple or multiple assignment evaluates all right-hand expressions from left
   to right before evaluating destination place expressions from left to right.
   Writes then occur from left to right, but only after every value and
@@ -8157,6 +8160,13 @@ borrows held there stay in use for the call, however many carriers lie between
 the argument and the storage. Only the call's signature is known here, so this
 holds of a call that reads nothing it was handed. A use that hands the carrier to
 no call, as copying it does, reads nothing held there.
+
+A call may also store a borrow its arguments hold wherever they let it write: through
+a mutable carrier at any depth, through one that a record passed by value or a capture
+holds, through an [`Atomic(T)`](#retaining-a-borrow) or a lock behind a read-only one,
+and through what the subject of a `dyn` view leads to, whichever capability the view
+has. For a call the checker follows, or one through a view, only what the bodies it
+may run do counts.
 
 ```loke
 values := [dynamic]int{7};
@@ -10318,7 +10328,10 @@ region through a return, static-duration storage, storage the caller owns,
 aggregate, or container. Moving the owner preserves the dependency, and so does
 storing it: a container or aggregate holding the owner is backed by its region
 too. A write through a pointer or slice has no destination the checker can name,
-so an owner backed by a local region may not be written through one.
+so an owner backed by a local region may not be written through one. An owner backed by
+a region the procedure received may be: where the pointer came from a call, as in
+`d.get()^.xs = make([dynamic]int, 4, allocator)`, the owner is left in each argument the
+result may borrow, and it is an error if that may be static storage.
 
 An allocator handle carries a region identity without owning storage in that
 region. In a record holding both handles and owners, only the regions backing
@@ -10891,7 +10904,9 @@ A spawn's call is checked as a call that lasts until the join:
   passed by name reborrows the carrier until the join, so
   `spawn add(view); spawn add(view);` is an error, as two `&mut` arguments would
   be. A fresh binding of a disjoint chunk on the next loop iteration may be lent
-  to another task. An argument copied into the task lends nothing of its own
+  to another task, and so may the mutable carrier the next element holds, as in
+  `foreach (p in pointers) { spawn add(p); }`, which leaves `pointers` lent until the
+  join. An argument copied into the task lends nothing of its own
   storage; only the borrows it carries last until the join.
 - The task may read what the storage it is lent or given holds, at any depth,
   so the borrows a lent record's fields or a lent container's elements carry
@@ -10941,7 +10956,13 @@ keeps:
 - a task's result local, and a local a task writes through an `inout`
   argument, though the parent cannot read either until the join;
 - every parameter: the caller keeps what a borrowed parameter reaches, and
-  ending this procedure's borrow of it does not drop it.
+  ending this procedure's borrow of it does not drop it. A `move` parameter is kept
+  as a local is, as it is dropped when the procedure returns.
+
+A task also borrows, for this, each global in its procedure's [read or write
+effect](#global-write-effects): one that locks a global mutex by name waits for a guard
+the parent holds on it. Behind a parameter's borrow, only a global holding a
+[`@(synchronized)`](#synchronized) field counts.
 
 A marked value is found through fields, variants, container elements,
 pointees, owned and shared payloads, and a generic record's type arguments.
@@ -11132,7 +11153,10 @@ also reserves a variable whose borrow, anywhere in the program, is returned,
 find that borrow where it was left and read the variable without naming it. A
 borrow that stays in the body taking it is a loan there instead, which a task
 given it holds until the join ([Task borrows and the
-join](#task-borrows-and-the-join)).
+join](#task-borrows-and-the-join)). Such a loan is itself a write of the variable while
+it is mutable and in use at a spawn, whether the parent or a task holds it, so the
+variable may not be one a task reserves for a borrow left elsewhere, or for its thread's
+exit.
 
 ```loke
 table: [2]int;                             // file scope
@@ -11148,7 +11172,7 @@ parallel {
 What a procedure reaches is its **reach [effect](#inferred-effects)**: the
 globals whose stored carriers it dereferences, indexes, slices, calls, or
 dispatches through, after copies into locals and through the helpers it hands
-them to. The write effect alone
+them to, and what a call returns or leaves in an argument of them. The write effect alone
 misses a write through a pointer or view stored in a global, which the reach
 effect catches: two tasks writing through a global `[]mut T` are rejected though
 its header never changes.
@@ -11165,7 +11189,9 @@ parallel {
 ```
 
 An atomic operation, and the declaring package's access to a `@(synchronized)`
-field, is not a write here. A `@(synchronized)` variable is exempt as a whole,
+field, is not a write here. Any access to one from another package is, a read included,
+as a task may be changing it: `mutex.value` is read before the first spawn, after the
+join, or through a guard. A `@(synchronized)` variable is exempt as a whole,
 since its package vouches for every access to it and through the carriers stored
 in it; `core:log` publishes the selected logger through one, so a task may log.
 A task's own `thread_local` storage may be written, but a carrier stored there
@@ -12505,7 +12531,8 @@ returned directly.
 borrowed storage may overlap storage a task borrows. Two roots are compared this
 way:
 
-One root with overlapping paths may overlap; so may unknown storage and anything,
+One root with overlapping paths may overlap, and so may what two carriers in one
+parameter borrow, as two parameters' may; so may unknown storage and anything,
 and a parameter's storage and another parameter's or a global's, which the caller
 may have made the same, unless their types rule it out. Two such roots may overlap
 only where an object one's type reaches is, holds, or lies within an object the

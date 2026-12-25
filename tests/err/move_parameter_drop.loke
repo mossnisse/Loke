@@ -1,0 +1,28 @@
+package main;
+
+import "core:fmt";
+import "core:thread";
+
+// design.md "Parameter semantics and ABI lowering": a `move` parameter is dropped when its
+// procedure returns, after the body's locals, and its drop uses what it borrows.
+
+@(move_only) D :: struct { view: []int }
+impl D { release :: hook(drop) proc(self: inout D) { fmt.println(self.view.len()); } }
+
+borrows_a_local :: proc(d: move D) {
+	mine := [dynamic]int{7};
+	d.view = mine[:];
+}
+
+add :: proc(total: ^thread.Mutex(int)) { sum := total.lock(); sum.get() += 1; }
+
+guard_held_past_the_join :: proc(total: ^thread.Mutex(int), held: move thread.Guard(int)) {
+	parallel { spawn add(total); }
+}
+
+guard_dropped_first :: proc(total: ^thread.Mutex(int), held: move thread.Guard(int)) {
+	drop(held);
+	parallel { spawn add(total); }
+}
+
+main :: proc() {}

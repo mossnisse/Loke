@@ -1,0 +1,20 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Globals while tasks run": every task's exit drops `cache`, whose hook reads
+// `released`, which a borrow taken before the block writes.
+
+released: int;
+@(move_only) Cache :: struct { n: int }
+impl Cache { release :: hook(drop) proc(self: inout Cache) { fmt.println(released); } }
+cache: thread_local Cache;
+work :: proc() {}
+
+main :: proc() {
+	p := &mut released;
+	parallel {
+		spawn work();
+		p^ += 1;
+	}
+}

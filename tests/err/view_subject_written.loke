@@ -1,0 +1,74 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// design.md "Values that contain borrows": a view hides its subject, and a call through it,
+// read-only or not, may write what the subject leads to.
+
+Holder :: struct { view: []int, xs: [dynamic]int }
+Pack :: struct { dest: ^mut Holder, src: []int }
+Mover :: interface($Self: type) {
+	slot go: proc(self: ^);
+	slot fill: proc(self: ^, a: Allocator);
+}
+impl Pack {
+	go :: proc(self: ^Pack) { self.dest^.view = self.src; }
+	fill :: proc(self: ^Pack, a: Allocator) { self.dest^.xs = make([dynamic]int, 4, a); }
+}
+held: Holder;
+through :: proc(d: dyn Mover) { d.go(); }
+run :: proc(d: dyn proc()) { d(); }
+
+moved :: proc() {
+	xs := [dynamic]int{42};
+	p := Pack{&mut held, xs[:]};
+	d := (dyn Mover)(&p);
+	d.go();
+}
+
+moved_by_a_helper :: proc() {
+	xs := [dynamic]int{42};
+	p := Pack{&mut held, xs[:]};
+	through((dyn Mover)(&p));
+}
+
+moved_by_a_capture :: proc() {
+	xs := [dynamic]int{42};
+	v := xs[:];
+	h := &mut held;
+	run(proc() capture(h, v) { h^.view = v; });
+}
+
+tls: thread_local [dynamic]int;
+one: static int = 1;
+
+thread_local_left :: proc() {
+	out: ^int = &one;
+	run(proc() capture(&mut out) { out = &tls[0]; });
+	tls = {};
+	fmt.println(out^);
+}
+
+owner_left :: proc() {
+	h: Holder = {};
+	p := Pack{&mut h, {}};
+	{
+		arena := mem.Arena.init();
+		d := (dyn Mover)(&p);
+		d.fill(arena.allocator());
+	}
+	fmt.println(h.xs.len());
+}
+
+owner_left_by_a_capture :: proc() {
+	h: Holder = {};
+	{
+		arena := mem.Arena.init();
+		d: dyn proc(b: Allocator) = proc(b: Allocator) capture(&mut h) { h.xs = make([dynamic]int, 4, b); };
+		d(arena.allocator());
+	}
+	fmt.println(h.xs.len());
+}
+
+main :: proc() {}

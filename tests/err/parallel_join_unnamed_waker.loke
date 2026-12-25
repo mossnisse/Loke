@@ -1,0 +1,42 @@
+package main;
+
+import "core:thread";
+
+// design.md "Releasing before the join", "Overlap at a join": two carriers in one record a
+// parameter passes may be of one lock, and a task may wait on a global's lock by its name.
+
+Pair :: struct { held: thread.Guard(int), total: ^thread.Mutex(int) }
+Apart :: struct { held: thread.Guard(int), other: ^thread.Mutex(bool) }
+total: thread.Mutex(int);
+flag: thread.Mutex(bool);
+limit: int = 3;
+
+add :: proc(m: ^thread.Mutex(int)) { sum := m.lock(); sum.get() += 1; }
+set :: proc(m: ^thread.Mutex(bool)) { on := m.lock(); on.get() = true; }
+add_total :: proc() { sum := total.lock(); sum.get() += limit; }
+set_flag :: proc() { on := flag.lock(); on.get() = limit > 2; }
+
+one_parameter :: proc(pair: Pair) { parallel { spawn add(pair.total); } }
+unrelated_types :: proc(apart: Apart) { parallel { spawn set(apart.other); } }
+
+captured :: proc() {
+	mine: thread.Mutex(int) = {};
+	held := mine.lock();
+	run := proc() capture(move(held), &mine) { parallel { spawn add(&mine); } };
+	run();
+}
+
+global_by_name :: proc() {
+	held := total.lock();
+	parallel { spawn add_total(); }
+}
+
+guard_of_a_global_maybe :: proc(held: ^thread.Guard(int)) { parallel { spawn add_total(); } }
+guard_of_another_type :: proc(held: ^thread.Guard(int)) { parallel { spawn set_flag(); } }
+
+another_global :: proc() {
+	held := total.lock();
+	parallel { spawn set_flag(); }
+}
+
+main :: proc() {}

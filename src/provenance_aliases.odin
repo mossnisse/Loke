@@ -156,7 +156,7 @@ prov_call_result_aliases :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_
 @(private = "file")
 prov_dependency_aliases :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, arguments: []Value_Id, dependencies: Result_Dependencies) -> []Written_Alias {
 	out := make([dynamic]Written_Alias, graph.alloc)
-	if dependencies.static || dependencies.thread || dependencies.local || len(dependencies.globals) > 0 {
+	if dependencies.static || dependencies.thread || dependencies.local || len(dependencies.globals) > 0 || len(dependencies.contents) > 0 {
 		append(&out, Written_Alias{})
 	}
 	for index in 0 ..< min(len(arguments), len(dependencies.params)) {

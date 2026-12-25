@@ -21,6 +21,10 @@ Callback_Write :: struct {
 // `Callback_Read` names: what a call through it returns.
 CALLBACK_RESULT :: -1
 
+// The subject a callable view hides, as such an argument: the record a capture literal's
+// body writes its captures through.
+CALLBACK_SUBJECT :: -2
+
 // design.md "Borrows crossing between tasks": a body's result may hold what a
 // callback it received, in parameter `callback`, leaves in its own argument
 // `argument`. Each call of the body substitutes the callback it passes
@@ -31,7 +35,9 @@ Callback_Read :: struct {
 
 // design.md "Borrows crossing between tasks": a body may leave a borrow of the
 // `thread_local` global `global` in the caller storage its parameter `param`
-// names. A call leaves each in its argument (`call_thread_local_left`).
+// names. A call leaves each in its argument (`call_thread_local_left`). A `global` that is
+// not `thread_local` is one whose stored carriers the body may leave there, which design.md
+// "Globals while tasks run" asks about.
 Thread_Local_Write :: struct {
 	param:  int,
 	global: Symbol_Id,
@@ -73,6 +79,9 @@ call_thread_local_left :: proc(
 				continue
 			}
 			position := index - (count - callable_arity(c, type))
+			if position < 0 {
+				position = CALLBACK_SUBJECT
+			}
 			// Only a type some procedure of which may leave one needs a stand-in.
 			if type_may_leave(c, type, position, consulted, &seen) {
 				append(&out, Thread_Local_Left{at = index, global = INVALID_SYMBOL, callback = callback, argument = position})
@@ -358,7 +367,14 @@ procedure_left_at :: proc(
 		return
 	}
 	index := argument
-	if argument != CALLBACK_RESULT {
+	switch argument {
+	case CALLBACK_RESULT:
+	case CALLBACK_SUBJECT:
+		index = len(sym.param_symbols) - arity - 1
+		if index < 0 {
+			return // a plain procedure
+		}
+	case:
 		index += len(sym.param_symbols) - arity
 	}
 	// A cycle of callbacks adds nothing its first visit does not.
@@ -477,15 +493,11 @@ call_writes_caller :: proc(c: ^Compiler, call: ^Expr_Call) -> bool {
 	return false
 }
 
-// Counts only a mutable carrier that can hold a borrow, where `param_writes_caller`
-// counts any, as an owner can be left through it. design.md "Borrows crossing between
-// tasks": a read-only carrier that reaches a mutable one counts too, such as
-// `outs: []^mut ^int` or a variadic `..^mut ^int`.
+// design.md "Borrows crossing between tasks": a read-only carrier that reaches a mutable
+// one counts too, such as `outs: []^mut ^int` or a variadic `..^mut ^int`.
 @(private = "file")
 parameter_may_hold_written_borrow :: proc(c: ^Compiler, info: ^Type_Info, index: int) -> bool {
-	type := info.parameters[index]
-	return param_mode_at(info, index) == .Inout || carrier_is_mutable(c, type) ||
-		prov_type_reaches_destination(c, type)
+	return param_mode_at(info, index) == .Inout || prov_type_is_written_through(c, info.parameters[index])
 }
 
 // What a call may do to each of its `count` arguments' carriers, by argument,

@@ -542,6 +542,9 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	for argument, index in v.bound {
 		mode := index == 0 && input.has_receiver ? input.receiver : input.arguments[index].mode
 		if mode != .Move { prov_hold_owner(graph, argument) }
+		if argument != nil && len(actuals[index]) > 0 {
+			graph.input.written_through[prov_input_value(graph, argument)] = actuals[index]
+		}
 	}
 	prov_call_resets(graph, v)
 	prov_call_thread_checks(graph, v)
@@ -594,9 +597,10 @@ prov_hold_owner :: proc(graph: ^Flow_Graph, value: Expr) {
 	}
 }
 
-// design.md "Evaluation order": a managed place given to `box` is read when it is
-// reached but cloned from the allocator evaluated after it, so it stays
-// borrowed until then, as a call's argument does.
+// design.md "Evaluation order": a managed place given to `box`, or written as a map
+// literal's key, is read when it is reached but cloned only after the allocator or the
+// entry's value is evaluated, so it stays borrowed until then (`prov_use_lent_place`), as
+// a call's argument does.
 @(private)
 prov_lend_copied_place :: proc(graph: ^Flow_Graph, value: Expr) -> []int {
 	if !type_is_managed(graph.k.c, prov_type(graph, value)) || !expression_is_borrowed_place(value) {
@@ -609,4 +613,12 @@ prov_lend_copied_place :: proc(graph: ^Flow_Graph, value: Expr) -> []int {
 		return prov_reborrow_traversal(graph, carriers, expr_span(value), false)
 	}
 	return nil
+}
+
+// Where the place `prov_lend_copied_place` lent is cloned, at `span`.
+@(private)
+prov_use_lent_place :: proc(graph: ^Flow_Graph, lent: []int, span: Span) {
+	if len(lent) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, sources = lent, span = span, hands_on = true})
+	}
 }
