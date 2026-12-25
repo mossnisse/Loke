@@ -150,18 +150,6 @@ total :: proc(u: U) -> int { return add(add(add(0, ..u), ..u), ..u); }
 
 Binding each inner call to a local first makes it linear.
 
-### A default in an operator declaration cannot select from `self`
-
-design.md "Default values" lets a default reference `self`. This is `L0363`, "`^S` has no
-field or member `n`", and is accepted when `at` is an ordinary method:
-
-```loke
-S :: struct { n: int }
-impl S {
-	at :: operator([]) proc(self: ^, i: int, step: int = self.n) -> int { return i + step; }
-}
-```
-
 ### The wrapper of a `@(cold)` procedure with a foreign convention is not cold
 
 design.md "`@(cold)`" keeps a cold procedure out of its callers and takes a call to it to be

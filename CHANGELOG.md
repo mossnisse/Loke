@@ -893,6 +893,8 @@ checklist.
 ### Fixed
 
 
+- A default in an operator declaration may select from a `self` written without its type, as in
+  `step: int = self.n` ([Default values](docs/design.md#default-values)). It was `L0363`.
 - `t[name()] += 3` compiles where `operator([]=)` takes the index as a `move` parameter, as
   `t[name()] = 3` does ([Indexing and slicing](docs/design.md#indexing-and-slicing)). It was `L0392`.
 - Applying a type that is not generic, as in `x: Foo();`, says so. It named an unknown type.

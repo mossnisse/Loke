@@ -1448,6 +1448,7 @@ check_param_defaults :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symbol
 		return
 	}
 	outer_scope, outer_body := k.scope, k.body
+	settle_receiver_declaration(k)
 	defer k.scope, k.body = outer_scope, outer_body
 	// The body's context, so `source_location()` reports this procedure.
 	enter_procedure_body(k, literal, symbol_of(k.c, symbol_id))
@@ -1470,6 +1471,15 @@ check_param_defaults :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symbol
 }
 
 // Whether evaluating the default `e` for an omitted argument evaluates one that is
+// An operator's signature resolves ahead of the package's records, and its bare
+// `self` names none, so a default that selects from it needs the fields first.
+@(private = "file")
+settle_receiver_declaration :: proc(k: ^Checker) {
+	if info := type_of(k.c, k.impl_type); info != nil {
+		resolve_symbol_signature_in_place(k, info.symbol)
+	}
+}
+
 // being checked, so that a call in that one would never finish.
 default_reaches_pending :: proc(c: ^Compiler, e: Expr) -> bool {
 	visit :: proc(data: rawptr, e: Expr) -> bool {
@@ -1518,6 +1528,7 @@ parameter_is_poly :: proc(parameter: Parameter) -> bool {
 infer_param_default_type :: proc(k: ^Checker, literal: ^Expr_Proc, position: int) -> Type_Id {
 	parameter := literal.signature.params[position]
 	outer_scope, outer_body := k.scope, k.body
+	settle_receiver_declaration(k)
 	defer k.scope, k.body = outer_scope, outer_body
 	enter_procedure_body(k, literal)
 	k.in_default = true
