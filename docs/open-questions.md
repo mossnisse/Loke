@@ -163,12 +163,10 @@ a demonstrably smaller set of semantic rules.
   [receiver](design.md#receiver-forms), and the attribute is checked against its type, so this is
   L0648. `@(allocator_reset) self, al: Allocator` is accepted, so the two attributes do not
   agree on whether it belongs to `self`, to the parameters after it, or to both.
-- **What a debugger shows under `-g`.** `Box(T)` and `Simd(T, N)` are opaque blocks, so a
-  list linked by boxes cannot be followed. cdb cannot read an `f16` ("Type information
+- **What a debugger shows under `-g`.** cdb cannot read an `f16` ("Type information
   missing"), which may be its own limit. The `static` locals of sibling blocks all belong to the
   procedure's scope, so two named `n` cannot be told apart. A closure's captured `n` is
-  reachable only as `self$capture.capture$n`. `Box` could be a pointer to a record with the
-  value at `box_payload_offset`, and `Simd` an array.
+  reachable only as `self$capture.capture$n`.
 - **Rename's refusal is vague.** "has no binding the compiler recorded, as in ..." lists
   causes that may not apply to the name under the cursor.
 - **Further simplifications found in review (2026-12-25), not made.**

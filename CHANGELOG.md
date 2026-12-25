@@ -707,6 +707,9 @@ checklist.
 - `s += t` joins a `string` with text in place of `s = s + t`
   ([Compound binary operator and assign](docs/design.md#compound-binary-operator-and-assign)), with
   its destination evaluated once, and `v += t` does for a whole local `string_view`. Both were `L0318`.
+- Under `-g`, a debugger shows a `Box(T)` as a pointer to its allocation, whose `value` is the
+  payload, so a list linked by boxes can be followed, and a `Simd(T, N)` as the array of its lanes.
+  Both were blocks of bytes.
 
 ### Changed
 

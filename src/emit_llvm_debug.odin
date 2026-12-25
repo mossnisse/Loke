@@ -92,6 +92,7 @@ debug_mark_variable :: proc(e: ^Emitter, symbol_id: Symbol_Id, address: string, 
 	if !e.c.debug_info || symbol_id == INVALID_SYMBOL {
 		return
 	}
+	held := loaded_is_newest(e)
 	named := address
 	if computed {
 		slot := alloca(e, "ptr")
@@ -504,6 +505,14 @@ debug_type :: proc(d: ^Debug_Info, type: Type_Id) -> int {
 		debug_node_at(d, id, `!DIBasicType(name: "%s", size: %d, encoding: DW_ATE_unsigned)`, name, size)
 	case .Pointer, .C_Pointer:
 		debug_node_at(d, id, "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", debug_type(d, info.element))
+	case .Box:
+		// The allocation behind it, a record that names the payload.
+		block := d.count
+		d.count += 1
+		debug_node_at(d, id, `!DIDerivedType(tag: DW_TAG_pointer_type, name: "%s", baseType: !%d, size: 64)`, name, block)
+		members: strings.Builder
+		debug_member(d, &members, "value", info.element, box_payload_offset(c, info.element))
+		debug_composite(d, block, fmt.aprintf("%s$block", name), box_block_size(c, info.element) * 8, strings.to_string(members))
 	case .Raw_Pointer, .CString_View:
 		debug_node_at(d, id, `!DIDerivedType(tag: DW_TAG_pointer_type, name: "%s", baseType: null, size: 64)`, name)
 	case .Proc:
@@ -513,7 +522,7 @@ debug_type :: proc(d: ^Debug_Info, type: Type_Id) -> int {
 			d, id, `!DIDerivedType(tag: DW_TAG_typedef, name: "%s", baseType: !%d)`,
 			name, debug_type(d, info.element),
 		)
-	case .Array:
+	case .Array, .Simd:
 		debug_node_at(
 			d, id, "!DICompositeType(tag: DW_TAG_array_type, baseType: !%d, size: %d, elements: !{{!DISubrange(count: %d)}})",
 			debug_type(d, info.element), size, info.count,

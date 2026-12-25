@@ -173,6 +173,32 @@ main :: proc() { _ = twice(1); }
 	testing.expect_value(t, count(described), count(plain))
 }
 
+// A box is a pointer to a record of its payload, so a list linked by boxes can
+// be followed, and a vector is an array of its lanes.
+@(test)
+debug_boxes_and_vectors_show_what_they_hold :: proc(t: ^testing.T) {
+	module, ok := emitted_module(t, `package main;
+@(align=16) Wide :: struct { first: int }
+Node :: struct { value: int, next: Option(Box(Node)) }
+main :: proc() {
+    list := Node{1, .some(box(Node{2, .none}))};
+    wide := box(Wide{3});
+    lanes := Simd(f32, 4){1, 2, 3, 4};
+    _ = lanes[0];
+}
+`, debug_info = true)
+	if !ok { return }
+	for shape in ([]string{
+		`!DIDerivedType(tag: DW_TAG_pointer_type, name: "Box(Node)", baseType: !`,
+		`!DICompositeType(tag: DW_TAG_structure_type, name: "Box(Node)$block", size: 192, elements: !{!`,
+		`!DICompositeType(tag: DW_TAG_structure_type, name: "Box(Wide)$block", size: 256, elements: !{!`,
+		`size: 128, offset: 128)`,
+		`size: 128, elements: !{!DISubrange(count: 4)})`,
+	}) {
+		testing.expectf(t, strings.contains(module, shape), "missing `%s`", shape)
+	}
+}
+
 @(test)
 debug_wide_enums_expose_exact_storage :: proc(t: ^testing.T) {
 	module, ok := emitted_module(t, `package main;
