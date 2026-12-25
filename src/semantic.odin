@@ -801,8 +801,10 @@ Scope :: struct {
 Package_Import :: struct {
 	target:  Package_Id,
 	span:    Span,
-	// The name it binds, or "".
-	alias:   string,
+	// The name it binds, or "", and where that is written: the whole import when
+	// it is the path's last element.
+	alias:      string,
+	alias_span: Span,
 	implied: bool,
 }
 

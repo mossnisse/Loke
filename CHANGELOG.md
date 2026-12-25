@@ -1493,6 +1493,10 @@ checklist.
   the entries of every map in the debugger.
 - The natvis file of a build on Windows no longer grows with the square of how many instances of one
   generic interface the program views. Each instance listed the types of every other.
+- The language server's go to definition finds a package's name in its import, and a generic
+  record's parameters, `T` in `Holder :: struct($T: type) { value: T }`, in its declaration.
+  References and rename follow both, as an import's alias. The document outline no longer lists the
+  parameters of a generic `impl` block.
 
 ## [0.11.0] - 2026-12-06
 

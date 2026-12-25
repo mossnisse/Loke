@@ -204,7 +204,9 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 		}
 	case .Definition:
 		if at, ok := symbol_at(s, session, snapshot, file, doc.text, request.position); ok {
-			if location, defined := lokec.query_definition(session, at.symbol); defined {
+			location, defined := lokec.query_definition(session, at.symbol)
+			if !defined { location, defined = lokec.query_import(session, at.symbol) }
+			if defined {
 				if path, range, placed := place(s, session, snapshot, location, context.temp_allocator); placed {
 					b := strings.builder_make(context.temp_allocator)
 					write_location(s, &b, path, range)
@@ -302,7 +304,8 @@ declaration_text :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Quer
 			if symbol.kind == .Type && len(lines) > HOVER_LINES {
 				return fmt.tprintf("%s\n\t...", strings.join(lines[:HOVER_LINES], "\n", context.temp_allocator))
 			}
-			if symbol.kind == .Type || len(lines) == 1 { return written }
+			// A generic parameter's declaration is its name alone.
+			if symbol.kind == .Type || len(lines) == 1 && symbol.extent != symbol.definition { return written }
 		}
 	case .Package_Alias:
 		return fmt.tprintf("package %s", symbol.name)
@@ -363,7 +366,7 @@ document_symbols :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapsh
 	slot_of := make(map[lokec.Symbol_Id]int, context.temp_allocator)
 	for handle in handles {
 		symbol, found := lokec.query_symbol(session, handle)
-		if !found || symbol.extent.span.file != file || inside_procedure(session, symbol) { continue }
+		if !found || symbol.extent.span.file != file || is_local(session, symbol) { continue }
 		kind, listed := outline_kind(session, symbol)
 		if !listed { continue }
 		slot_of[handle.id] = len(entries)
@@ -417,7 +420,7 @@ workspace_symbols :: proc(s: ^Server, query: string) -> string {
 				symbol := lokec.query_symbol(session, handle) or_continue
 				name := strings.to_lower(symbol.name, context.temp_allocator)
 				at := strings.index(name, wanted)
-				if at < 0 || inside_procedure(session, symbol) { continue }
+				if at < 0 || is_local(session, symbol) { continue }
 				kind := outline_kind(session, symbol) or_continue
 				path, range := place(s, session, snapshot, symbol.definition, context.temp_allocator) or_continue
 				if !first_sighting(&seen, lokec.dir_key(path), symbol.definition.span.lo) { continue }
@@ -457,8 +460,9 @@ write_symbol :: proc(s: ^Server, b: ^strings.Builder, name, container, path: str
 	strings.write_byte(b, '}')
 }
 
-// Parameters, locals, and anything declared in a procedure body.
-inside_procedure :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Symbol) -> bool {
+// Parameters, generic ones included, locals, and anything declared in a procedure body.
+is_local :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Symbol) -> bool {
+	if symbol.scope.span.file != lokec.NO_FILE { return true }
 	current := symbol
 	for _ in 0 ..< 64 {
 		if current.parent.id == lokec.INVALID_SYMBOL { return false }

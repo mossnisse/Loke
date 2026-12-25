@@ -807,7 +807,8 @@ that produced the diagnostics:
   or constant its declaration, and a
   variable, parameter, or field its type.
 - **Go to definition** jumps to where the name is declared, including in an
-  imported package or the bundled library.
+  imported package or the bundled library, and from a package's name to its
+  import.
 - **Document symbols** list the file's package-level declarations, with the
   fields of each record and the members of each enum inside it.
 - **Completion** after `value.` offers the fields and methods of `value`'s
@@ -857,9 +858,9 @@ that produced the diagnostics:
 These work in unfinished code: a statement the compiler could not parse to the
 end, such as `value.` or `call(first, `, is still checked for the names and
 types it contains. A name the compiler could not resolve, such as one from a
-missing import, has no hover or definition. A request waits for the check of
-the text it was asked about, and references, calls, implementations, and rename
-wait for every program;
+missing import, has no hover or definition, and nor has one in a generic that is
+never instantiated. A request waits for the check of the text it was asked
+about, and references, calls, implementations, and rename wait for every program;
 if the document changes first, the server answers that the content was
 modified, and the editor asks again. References, workspace symbols, and rename
 see only the programs of open documents and the `roots` the editor names,

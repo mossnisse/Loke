@@ -307,16 +307,6 @@ link :: proc(@(escape=stored) p: inout [dynamic]Item) {
 }
 ```
 
-### Go to definition misses import aliases and a generic record's parameters
-
-The language server of compiler-guide.md jumps to where a name is declared. On the alias `m` in
-`m.PI`, and on `T` in the field below, it finds nothing:
-
-```loke
-import m "core:math";
-Holder :: struct($T: type) { value: T }
-```
-
 ### An index may write through the carrier whose element is borrowed or read by field
 
 design.md "Weakening and reborrows" makes an element read through a mutable carrier reborrow
