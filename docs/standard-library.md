@@ -2927,7 +2927,7 @@ Nothing is copied and no element is read.
 
 ## `core:container`
 
-`Small_Array`, `Bit_Set`, `Enum_Array`, `Priority_Queue`, and `Deque`, with the
+`Small_Array`, `Bit_Set`, `Enum_Array`, `Priority_Queue`, `Deque`, and `Set`, with the
 index sets below. The exact declarations are in the package's `api.loki`.
 
 ### Choosing a container
@@ -2941,6 +2941,7 @@ index sets below. The exact declarations are in the package's `api.loki`.
 | The same, with no allocation or in a caller's buffer | [`core:slice` heap algorithms](#heaps) over a `[]mut T` |
 | Pass items between threads | [`thread.Channel`](#channels), [`thread.Ring`](#rings) |
 | Look up by key | `map[K]V` |
+| Which values are present | [`Set(T)`](#sets) |
 | Sets of enum members or small indices | `Bit_Set(E)`, [index sets](#corecontainer-index-sets) |
 
 `Bit_Set(E)` holds one bit for each declared member of `E`. `set.contains(member)`
@@ -3000,7 +3001,9 @@ fmt.println(x.len(), x.cap()); // 3 8
 ### Conventions of the growable containers
 
 `Priority_Queue` and `Deque` do what a dynamic array does wherever the two can be
-compared, so that a call reads the same.
+compared, so that a call reads the same. [`Set`](#sets) follows the same rules, except
+that its members are a map's keys: they are copyable, an insertion stores a copy, and it
+prints in braces.
 
 - **Fallible forms.** `push`, `append`, `reserve`, and the rest follow the
   allocator's [failure policy](design.md#allocation-failure). Each `try_` form
@@ -3243,6 +3246,59 @@ first to last. If an element's drop raises the first panic under `unwind`, the
 remaining elements still drop once, in the same order, before the storage is
 released. A [second panic during unwinding](design.md#panic-during-unwinding) aborts
 immediately; neither that case nor the `abort` strategy promises the rest.
+
+### Sets
+
+```loke
+Set :: struct($T: type) { /* private */ }
+```
+
+```loke
+seen: container.Set(string) = {};
+foreach (word in words) {
+	if (!seen.insert(word)) { fmt.println("again:", word); }
+}
+```
+
+A member is anything a [map](design.md#maps) takes as a key, and is hashed and compared as a
+key is, so the order of iteration and of printing is unspecified. As with a map, a
+`Set(string)` answers `in`, `contains`, and `remove` for a `string_view` too, and builds no
+`string` for it. For small whole numbers an [index set](#corecontainer-index-sets) is
+smaller and faster, and for an enum's members `Bit_Set(E)` is.
+
+```loke
+Set(T).init(capacity := 0, allocator := mem.default_allocator()) -> Set(T)
+Set(T).try_init(capacity := 0, allocator := mem.default_allocator()) -> Result(Set(T), Allocator_Error)
+Set(T).of(items: ..^T) -> Set(T)   // `of("a", "b")`, or `of(..slice)`
+```
+
+The zero value is an empty, usable set. `other` is a `Set(T)`, which is only read.
+
+| Member | Cost | Meaning |
+| --- | --- | --- |
+| `len()`, `cap()`, `is_empty()` | O(1) | As on a map. |
+| `contains(item)`, `item in set` | O(1) | Whether `item` is present. |
+| `insert(item) -> bool` | O(1) amortized | Adds a copy, and is false when an equal member is there already, which stays. |
+| `try_insert(item) -> Result(bool, Allocator_Error)` | O(1) amortized | The same, with a failure to allocate returned. |
+| `remove(item) -> bool` | O(1) | Removes a member, and is false when there is none. |
+| `retain(keep)` | O(n) | Drops each member for which `keep(item)` is false. |
+| `insert_all(other)` | O(m) | The union, in place. |
+| `retain_all(other)` | O(n) | The intersection, in place. |
+| `remove_all(other)` | O(min(n, m)) | The difference, in place. |
+| `toggle_all(other)` | O(m) | The symmetric difference, in place. |
+| `is_subset_of(other)`, `==` | O(n) | Whether every member is in `other`, and whether that holds both ways. |
+| `intersects(other)` | O(min(n, m)) | Whether any member is in `other`. |
+| `reserve(n)`, `try_reserve(n)`, `shrink(min)`, `try_shrink(min)`, `clear()` | as on a map | Capacity, as on a map. |
+| `iter()` | O(1) | Reads every member. `foreach` borrows, as for a map. |
+| `format` | O(n) | Prints as `{1, 2, 3}`. |
+
+Costs count hashes and comparisons, for a set of n members and an `other` of m. Testing and
+removing never allocate. The set algebra works in place, so a program sees where a set is
+built: `a.clone()`, and then `insert_all(b)`, is the union as a set of its own. A copy clones
+the members.
+
+A `keep`, a hash, or an `==` that [panics](design.md#panics-and-unwinding) leaves the set
+as it was before that member, and every member is dropped once.
 
 ## `core:container` index sets
 

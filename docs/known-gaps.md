@@ -403,3 +403,22 @@ f :: proc(root: ^mut N, c: bool) {
 With `p` a pointer lent throughout, 2000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 22
 seconds. Pointers that may each name two storages are slow too: 2000 of
 `p := &h^.a; if (c) { p = &g^.a; }` take 13.
+
+### What an element borrows is lost through an iterator that lends it
+
+design.md "Values that contain borrows" lets a view that was stored in a container outlive it, and a
+`foreach` over a dynamic array or a slice does so. Over an iterator whose `next` returns a pointer,
+`Deque`'s and `Set`'s included, the element is held to borrow the container too:
+
+```loke
+lent :: proc(xs: [dynamic]string_view) -> string_view {
+	foreach (x in xs) { return x; }
+	return "";
+}
+walked :: proc(xs: container.Deque(string_view)) -> string_view {
+	foreach (x in xs) { return x; }          // error[L0526]
+	return "";
+}
+```
+
+`map.keys()` does the same. Destructuring the map's entries, or indexing the deque, avoids it.

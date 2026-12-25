@@ -1,0 +1,31 @@
+package main;
+
+import "core:container";
+import "core:fmt";
+
+// standard-library.md "Sets": a hash that panics as a member is removed while the
+// set is walked. Every member is still dropped once, the one just handed to
+// `insert` included.
+Tracked :: struct { id: int }
+panics: bool;
+impl Tracked {
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Tracked, Allocator_Error) { return .ok(Tracked{self.id}); }
+	gone :: hook(drop) proc(self: inout) { fmt.println("drop"); }
+	equal :: operator(==) proc(left, right: Tracked) -> bool { return left.id == right.id; }
+	hash :: proc(self, seed: uint) -> uint {
+		if (panics) { panic("hash failed"); }
+		return self.id.hash(seed);
+	}
+}
+
+main :: proc() {
+	s: container.Set(Tracked) = {};
+	s.insert(Tracked{1});
+	s.insert(Tracked{2});
+	s.remove(Tracked{2});
+	fmt.println("removed");
+	s.insert(Tracked{3});
+	panics = true;
+	s.retain(proc(item: Tracked) -> bool { return false; });
+	fmt.println("unreachable");
+}

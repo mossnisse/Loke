@@ -1961,7 +1961,8 @@ API:
   whose drop hook counts is dropped exactly once on each path, including a panicking
   comparator or drop under `unwind` on wrapped and unwrapped rings (`tests/trap/lib_deque_*`).
   `tests/err/lib_deque_borrows` and `lib_priority_queue_borrows` keep a compiler or
-  library change from quietly unhooking a borrow or a region.
+  library change from quietly unhooking a borrow or a region. `Set` is checked against an
+  array of flags, with sets of random members as the other operand.
 - For `core:time`: known answers checked against another calendar
   implementation, at both ends of every range and around 1970; a walk over
   every day from 0000-01-01 to 9999-12-31; every parse error; and a

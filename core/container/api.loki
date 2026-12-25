@@ -80,6 +80,18 @@
 	either, and needs `init`. Elements may be move-only: the members that copy one
 	are absent from such an instance.
 
+	`Set(T)`: which values are present, found by hash.
+
+	Anything a map takes as a key can be a member, and is hashed and compared as a
+	key is. A `Set(string)` also answers for a `string_view`, without building a
+	`string`.
+
+	The order of iteration and of printing is unspecified, and may differ between
+	runs. For small whole numbers, `Dynamic_Index_Set` is smaller and faster, and for
+	an enum's members `Bit_Set` is.
+
+	The zero value is the empty set. Copying one clones its members.
+
 	`Small_Array(T, N)`: a growable sequence with inline fixed capacity.
 
 	Its backing storage never allocates. Operations that would exceed `N` panic;
@@ -948,6 +960,120 @@ impl Priority_Queue($T, $C) {
 	Elements are lent where the queue stores them, so a move-only `T` is read too.
 */
 Priority_Queue_Iterator :: Slice_Iterator($T);
+
+// A set of `T`, with the members found by hash.
+Set :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Set($T) {
+	Element :: T;
+
+	Iterator :: Set_Iterator(T);
+
+	// An empty set with room for `capacity` members, drawing on `allocator`. A negative `capacity` panics.
+	init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Set(T) ---;
+
+	// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Result(Set(T), Allocator_Error) ---;
+
+	// The listed values, each once. `Set(int).of(..values)` takes a slice's.
+	of :: proc(@(escape=stored) items: ..^T) -> Set(T) ---;
+
+	len :: proc(self: ^) -> int ---;
+
+	cap :: proc(self: ^) -> int ---;
+
+	is_empty :: proc(self: ^) -> bool ---;
+
+	contains_item :: proc(self: ^, item: T) -> bool ---;
+
+	contains_text :: proc(self: ^, item: string_view) -> bool where T == string ---;
+
+	// Whether `item` is present.
+	contains :: proc{contains_item, contains_text};
+
+	// `item in set`, as `contains`.
+	is_member :: operator(in) proc(item: T, set: Set(T)) -> bool ---;
+
+	is_text_member :: operator(in) proc(item: string_view, set: Set(T)) -> bool where T == string ---;
+
+	// Whether every member is in `other`.
+	is_subset_of :: proc(self: ^, other: Set(T)) -> bool ---;
+
+	// Whether any member is in `other`.
+	intersects :: proc(self: ^, other: Set(T)) -> bool ---;
+
+	// Equal members, whatever the order.
+	equal :: operator(==) proc(left, right: Set(T)) -> bool ---;
+
+	// Reads every member, in unspecified order.
+	iter :: proc(self: ^) -> Set_Iterator(T) ---;
+
+	/*
+		Adds a copy of a value, in amortized O(1), and returns whether it was absent. The
+		set keeps the member it has when the two are equal.
+	*/
+	insert :: proc(self: inout, @(escape=stored) item: T) -> bool ---;
+
+	// As `insert`, but a failure to allocate is returned and leaves the set unchanged.
+	try_insert :: proc(self: inout, @(escape=stored) item: T) -> Result(bool, Allocator_Error) ---;
+
+	remove_item :: proc(self: inout, item: T) -> bool ---;
+
+	remove_text :: proc(self: inout, item: string_view) -> bool where T == string ---;
+
+	// Removes a value, in O(1), and returns whether it was present. Never allocates.
+	remove :: proc{remove_item, remove_text};
+
+	// Drops each member for which `keep(item)` is false, in O(n). Never allocates.
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(item: T) -> bool) ---;
+
+	// Adds every member of `other`: the union, in place.
+	insert_all :: proc(self: inout, @(escape=stored) other: Set(T)) ---;
+
+	// Drops every member not in `other`: the intersection, in place. Never allocates.
+	retain_all :: proc(self: inout, other: Set(T)) ---;
+
+	// Drops every member of `other`: the difference, in place. Never allocates.
+	remove_all :: proc(self: inout, other: Set(T)) ---;
+
+	// Drops the members of `other` that are present and adds the rest: the symmetric difference, in place.
+	toggle_all :: proc(self: inout, @(escape=stored) other: Set(T)) ---;
+
+	reserve :: proc(self: inout, capacity: int) ---;
+
+	// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) ---;
+
+	shrink :: proc(self: inout, minimum: int = 0) ---;
+
+	// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) ---;
+
+	// Drops every member and keeps the capacity.
+	clear :: proc(self: inout) ---;
+
+	// Prints as `{1, 2, 3}`, in unspecified order.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
+// A borrow of the set's members. The set cannot change while this is live.
+Set_Iterator :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Set_Iterator($T) {
+	Element :: T;
+
+	Item :: ^T;
+
+	Iterator :: Set_Iterator(T);
+
+	iter :: proc(self) -> Set_Iterator(T) ---;
+
+	next :: proc(self: inout) -> Option(^T) ---;
+}
 
 // What a `try_` operation reports when the array is full.
 Capacity_Error :: struct {

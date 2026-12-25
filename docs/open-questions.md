@@ -232,6 +232,13 @@ a demonstrably smaller set of semantic rules.
   is only read until the call starts. `same(inout r).xs.append(same(inout r).xs.len())` is L0511, and
   the same through a call that names a global is L0512. The second call may change what the first
   found, so it is no error to refuse it; a call that is shown to write nothing could be let by.
+- **A map copies a key it is given.** [Maps](design.md#maps) says that a key is copied on insertion,
+  so `m[build()] = 1` and `m.find_or_insert(move(k), 1)` clone the key and drop the original, where
+  an element is moved in ([Container insertion](design.md#container-insertion)). For a key that owns
+  storage this is an allocation too many. Decide whether a temporary or a `move(k)` transfers.
+- **Where a type that is no key is reported.** `b: container.Set(f64) = {};` is L0586 at a line of
+  `core/container/set.loke`, with no note that names the use, as the first mention of the map is in
+  a member's signature.
 - **What a container calls its parameters.** Only the `key` of a map operation can be named:
   `m.try_insert(key = "a", elem = 1)` and `xs.insert(index = 0, value = 1)` are L0392. Give each a
   name, and state them with the operations.

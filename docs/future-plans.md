@@ -112,7 +112,6 @@ merits. Concurrent containers stay in [`core:thread`](standard-library.md#coreth
 
 | Type | What it adds | Shape |
 | --- | --- | --- |
-| `Set(T)` | Hash set with `in` and set algebra. | A wrapper over `map[T]Unit` with `T` `Hashable`. A map with a zero-sized value already works. |
 | `Ordered_Map(K, V)`, `Ordered_Set(T)` | Sorted iteration, nearest-key and range queries, which `map` cannot offer. | A B-tree, ordered by `Ordered(K)` or a stored comparator exactly as `Priority_Queue` stores one. |
 | `Slot_Map(T)` | Stable handles with generation checks, O(1) insert and remove. For graphs and entity tables that would otherwise fight the borrow checker. | Dense or sparse slots, with a `Handle` value type. |
 | `Indexed_Priority_Queue` | True decrease-key, for a caller who has measured that duplicates cost too much. | Keys are `0 ..< cap`, with a position table beside the heap, so `set_priority(key, value)` is O(log n). |

@@ -1,0 +1,50 @@
+package main;
+
+import "core:container";
+
+// standard-library.md "Sets": a set cannot change while its members are read or
+// while it is the other operand, and a member's own borrow is carried.
+
+use :: proc(value: $T) {}
+
+iterate_and_insert :: proc(s: inout container.Set(int)) {
+	foreach (item in s) { s.insert(item + 1); }
+}
+
+iterator_then_remove :: proc(s: inout container.Set(int)) {
+	it := s.iter();
+	s.remove(1);
+	use(it.next());
+}
+
+with_itself :: proc(s: inout container.Set(int)) {
+	s.toggle_all(s);
+}
+
+retain_writes :: proc(s: inout container.Set(int)) {
+	s.retain(proc(item: int) -> bool capture(&mut s) { s.clear(); return true; });
+}
+
+kept_past_its_source :: proc() {
+	s: container.Set(string_view) = {};
+	{
+		local := string("text");
+		s.insert(local);
+	}
+	use(s.len());
+}
+
+listed_past_its_source :: proc() -> container.Set(string_view) {
+	local := string("text");
+	view: string_view = local;
+	return container.Set(string_view).of(view);
+}
+
+united_past_its_source :: proc(s: inout container.Set(string_view)) {
+	local := string("text");
+	other: container.Set(string_view) = {};
+	other.insert(local);
+	s.insert_all(other);
+}
+
+main :: proc() {}

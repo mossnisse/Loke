@@ -5687,7 +5687,18 @@ boundaries and API shapes follow a few common choices:
   `remove(0)` then changes one type and one call. The queue is not a `Sequence`, because
   an index into a heap means nothing a caller could use, and has no `==`, because two
   equal queues can have different layouts.
-- **Neither queue is a language built-in.** Nothing here needs the compiler, and the
+- **A `Set` is a map with nothing in it, and changes in place.** A map whose values
+  take no space already has the storage, the seeds, the clone and drop, and the
+  failure behavior a set needs, so the set adds names. It has the verbs of the index
+  sets and not their `|` and `&`: an operator would allocate from an allocator the
+  expression does not name, and a union written as a clone and `insert_all` shows both.
+  `insert` answers whether the value was absent, which is the question a search asks
+  of its visited set, in one probe. `retain` removes as it walks, which a program
+  cannot write over a map without collecting the keys first: a removal leaves its slot
+  in place. The type asks for no `Hashable(T)`, since that bound is an expression
+  requirement and does not see the private `hash` of a type in `package main`, while a
+  map's key policy does.
+- **None of these is a language built-in.** Nothing here needs the compiler, and the
   [package rule](standard-library.md#small-packages-and-explicit-imports) keeps what
   needs no compiler out of `base:`.
 

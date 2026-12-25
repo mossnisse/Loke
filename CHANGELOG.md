@@ -710,6 +710,9 @@ checklist.
 - Under `-g`, a debugger shows a `Box(T)` as a pointer to its allocation, whose `value` is the
   payload, so a list linked by boxes can be followed, and a `Simd(T, N)` as the array of its lanes.
   Both were blocks of bytes.
+- `core:container` has `Set(T)`, a hash set of anything a map takes as a key: `insert` and `remove`
+  say whether they changed it, `in` tests, and `insert_all`, `retain_all`, `remove_all`, and
+  `toggle_all` are the set algebra, in place ([Sets](docs/standard-library.md#sets)).
 
 ### Changed
 
