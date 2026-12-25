@@ -362,30 +362,62 @@ emit_lent_address :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
 	return emit_address_at(e, expr, as_type, lending = true)
 }
 
-// Whether `expr`, which folded to a constant, reads a temporary that is still
-// built and dropped (design.md "Evaluation order"): a literal it selects a part
-// of, or a compared value with a drop hook.
+// Whether `expr`, which folded to a constant, reads a temporary whose drop hook
+// still runs (design.md "Evaluation order"): a literal it takes a part of, compares,
+// or is given anywhere below it, and does not hand on as part of its own value.
 @(private)
 folds_owned_temporary :: proc(e: ^Emitter, expr: Expr) -> bool {
 	#partial switch v in expr {
-	case ^Expr_Unary:
-		return folds_owned_temporary(e, v.operand)
-	case ^Expr_Binary:
-		for operand in ([2]Expr{v.lhs, v.rhs}) {
-			if emit_lifecycle(e, expr_base(operand).type).drop_may_panic || folds_owned_temporary(e, operand) {
+	case ^Expr_Composite:
+		// What it holds is dropped with it, by whoever takes the value.
+		for element in v.elements {
+			if folds_owned_temporary(e, element.value) {
 				return true
 			}
 		}
 		return false
+	case ^Expr_Cond:
+		return reads_owned_literal(e, v.cond) || folds_owned_temporary(e, v.then) || folds_owned_temporary(e, v.otherwise)
+	case ^Expr_Call:
+		#partial switch operation in v.operation {
+		case Call_Conversion, Call_Union_Construct:
+			for argument in v.args {
+				if folds_owned_temporary(e, argument.value) {
+					return true
+				}
+			}
+			return false
+		case Call_Compile_Time, Call_Reflect:
+			return false
+		}
+		// One that only inspects its operand's type evaluates nothing.
+		if symbol := symbol_of(e.c, v.resolution.symbol); symbol != nil {
+			#partial switch symbol.builtin {
+			case .Static_Assert ..= .Variants_Of:
+				return false
+			}
+		}
 	}
-	literal, is_literal := whole_of(expr).(^Expr_Composite)
-	return is_literal && Expr(literal) != expr && emit_lifecycle(e, literal.type).managed
+	return expr_children(expr, e, proc(data: rawptr, child: Expr) -> bool {
+		return reads_owned_literal((^Emitter)(data), child)
+	})
+}
+
+// `folds_owned_temporary` of a value that is only read, and so is dropped itself.
+@(private = "file")
+reads_owned_literal :: proc(e: ^Emitter, read: Expr) -> bool {
+	base := expr_base(read)
+	if base == nil || base.value_category == .Type {
+		return false
+	}
+	_, is_literal := read.(^Expr_Composite)
+	return is_literal && type_drop_runs_hook(e.c, base.type) || folds_owned_temporary(e, read)
 }
 
 // Storage for the temporary `expr` makes. A large one is shared between full
 // expressions, so one a local's value extends past its own gets storage of its
 // own instead.
-@(private = "file")
+@(private)
 temporary_slot_for :: proc(e: ^Emitter, expr: Expr, type: Type_Id) -> string {
 	if expr_base(expr).extended {
 		return alloca(e, llvm_type(e, type))
@@ -435,11 +467,8 @@ emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := fa
 	case ^Expr_Ident:
 		// A default argument selecting from a parameter to its left.
 		if bound, ok := e.param_values[v.symbol]; ok {
-			if bound.by_address {
-				return bound.operand
-			}
 			slot := temporary_slot(e, as_type)
-			store(e, as_type, bound.operand, slot)
+			store(e, as_type, bound, slot)
 			return slot
 		}
 		return symbol_place(e, v.symbol)

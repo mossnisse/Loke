@@ -74,7 +74,9 @@ emit_viewed_address :: proc(e: ^Emitter, expr: Expr, from: Type_Id) -> string {
 	if base.addressable && !viewed_as_copy(e.c, expr, from) {
 		return aligned_copy_if_needed(e, from, emit_lent_address(e, expr, from))
 	}
-	slot := spill(e, from, emit_expr_at(e, expr, from))
+	value := emit_expr_at(e, expr, from)
+	slot := temporary_slot_for(e, expr, from)
+	store(e, from, value, slot)
 	if !constant_needs_no_drop(e, base, from) {
 		hold_addressed_temporary(e, expr, from, slot)
 	}
@@ -187,7 +189,7 @@ emit_expr_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
 	case ^Expr_Ident:
 		// A default argument reading a parameter to its left.
 		if bound, ok := e.param_values[v.symbol]; ok {
-			return bound.by_address ? load_place(e, as_type, bound.operand) : bound.operand
+			return bound
 		}
 		symbol := symbol_of(e.c, v.symbol)
 		if symbol != nil && symbol.kind == .Proc {

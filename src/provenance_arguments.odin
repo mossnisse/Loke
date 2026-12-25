@@ -101,11 +101,13 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 	c := graph.k.c
 	argument := v.bound[index]
 	is_receiver := index == 0 && input.has_receiver
+	// design.md "Iteration adapters": a map view borrows the map.
+	what := index == 0 && .Returns_View in CONTAINER_OP_EFFECTS[input.container] ? "view" : "borrow"
 	held := walk_flow_expr(graph, argument)
 	loan: []int
 	// Walking the argument above already read the place.
 	if root, path, ok := prov_place_of(graph, argument); ok && !expression_converts_storage(argument) {
-		loan = prov_borrow(graph, root, path, false, expr_span(argument), "borrow")
+		loan = prov_borrow(graph, root, path, false, expr_span(argument), what)
 	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true); through {
 		// `Type.method(&value)`, or a place behind a pointer. The borrow is
 		// read-only, so a mutable carrier is reborrowed read-only for the
@@ -120,7 +122,7 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 	} else if place, in_result := prov_inout_result_place(graph, argument, expr_span(argument)); in_result {
 		loan = place
 	} else {
-		loan = prov_borrow(graph, prov_temp_root(graph, expr_span(argument)), nil, false, v.span, "borrow")
+		loan = prov_borrow(graph, prov_temp_root(graph, expr_span(argument)), nil, false, v.span, what)
 		// design.md "Spawn statements": a spawn's temporary belongs to the
 		// task, so only a result borrowing it outlives the statement.
 		if v == graph.spawning {
@@ -129,8 +131,10 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 	}
 	// A `value: T` callee shares the owner's allocations only for the call
 	// (design.md "Parameter semantics and ABI lowering"): the argument stays
-	// borrowed until it returns, but the result cannot derive from it.
-	if !is_receiver && input.arguments[index].mode == .Value {
+	// borrowed until it returns, but the result cannot derive from it. So with a
+	// receiver that is only copied.
+	copies := is_receiver && prov_receiver_contract(c, symbol_of(c, v.resolution.chosen_overload)) == .Copies
+	if copies || input.arguments[index].mode == .Value {
 		borrowed^ = prov_join(graph, borrowed^, loan)
 		return held
 	}
@@ -150,7 +154,7 @@ prov_call_argument :: proc(
 ) -> (actual: []int) {
 	c := graph.k.c
 	argument := v.bound[index]
-	is_receiver := index == 0 && input.has_receiver
+	is_lent := prov_receiver_is_lent(graph, v, index)
 	param_type := input.arguments[index].type
 	switch prov_argument_kind(graph, v, index, input) {
 	case .Absent:
@@ -173,7 +177,7 @@ prov_call_argument :: proc(
 			operand := packed.value
 			type := packed.spread ? prov_pack_spread_type(c, prov_type(graph, operand), param_type) : element
 			lent: []int
-			if reserving := prov_reserve_argument(graph, operand, type, false); reserving.form != .None {
+			if reserving := prov_reserve_argument(graph, operand, type); reserving.form != .None {
 				// The pack's actual names what the operand lends, which is defined
 				// where the call starts, and joins `borrowed` there.
 				mark := prov_begin_reserve(graph)
@@ -204,26 +208,6 @@ prov_call_argument :: proc(
 		return actual
 	case .Inout_Receiver:
 		return prov_inout_receiver(graph, v, index, input, borrowed, reserved)
-	case .View_Receiver:
-		// design.md "Iteration adapters": a map view read-borrows the map, and
-		// also carries what the stored elements borrow.
-		held := walk_flow_expr(graph, argument)
-		if root, path, ok := prov_place_of(graph, argument); ok {
-			prov_access(graph, root, path, .Read, expr_span(argument))
-			held = prov_join(
-				graph, held, prov_borrow(graph, root, path, false, expr_span(argument), "view"),
-			)
-		} else if place, in_result := prov_inout_result_place(graph, argument, expr_span(argument)); in_result {
-			held = prov_join(graph, held, place)
-		} else if prov_expr_is_temporary(argument) {
-			held = prov_join(
-				graph, held,
-				prov_borrow(graph, prov_temp_root(graph, expr_span(argument)), nil, false, v.span, "view"),
-			)
-		}
-		actual = held
-		borrowed^ = prov_join(graph, borrowed^, held)
-		return actual
 	case .Inout_Place:
 		// design.md "Weakening and reborrows": reserved until the call starts.
 		root, path, _ := prov_place_of(graph, argument)
@@ -301,10 +285,6 @@ prov_call_argument :: proc(
 		}
 		prov_emit(graph, Prov_Event{kind = .Live, keeps_live = kept, span = expr_span(argument)})
 		return actual
-	case .Copied_Receiver:
-		actual = walk_flow_expr(graph, argument)
-		borrowed^ = prov_join(graph, borrowed^, actual)
-		return actual
 	case .Borrowed:
 		actual = prov_borrowed_argument(graph, v, index, input, borrowed)
 	case .Read_Only:
@@ -320,7 +300,7 @@ prov_call_argument :: proc(
 	case .Value:
 		// design.md "Weakening and reborrows": the events from `mark` on are the
 		// mutable loan, which starts with the call.
-		reserving := prov_reserve_argument(graph, argument, param_type, is_receiver)
+		reserving := is_lent ? {} : prov_reserve_argument(graph, argument, param_type)
 		mark: Prov_Reserve_Mark
 		if reserving.form == .None {
 			actual = walk_flow_expr(graph, argument)
@@ -329,7 +309,7 @@ prov_call_argument :: proc(
 			actual = prov_take_reserved_argument(graph, argument, reserving)
 		}
 		reached := -1
-		if !is_receiver {
+		if !is_lent {
 			reached = prov_use_reached(graph, actual, param_type, expr_span(argument))
 		}
 		// A callee given a mutable carrier may write what it names, below where
@@ -351,7 +331,7 @@ prov_call_argument :: proc(
 		}
 	}
 	prov_use_reached_in_record(graph, v, index, argument, actual, param_type)
-	actual = prov_lend_argument(graph, actual, param_type, borrowed^, expr_span(argument), is_receiver)
+	actual = prov_lend_argument(graph, actual, param_type, borrowed^, expr_span(argument), is_lent)
 	borrowed^ = prov_join(graph, borrowed^, actual)
 	return actual
 }
@@ -359,15 +339,15 @@ prov_call_argument :: proc(
 // What `actual`, passed as a parameter of `type`, lends the call. A mutable carrier
 // passed on as one is reborrowed until the call and what it returns are done with
 // it, so no other argument may use it meanwhile. A record holding one is lent as
-// its carriers are (design.md "Values that contain borrows"). A receiver is the
-// place the call borrows instead. `borrowed` is what the arguments before it lend.
-// It takes this where the loan starts, which is the caller's to say: here, or for a
+// its carriers are (design.md "Values that contain borrows"). One that `is_lent`
+// already (`prov_receiver_is_lent`) is the place the call borrows instead. `borrowed` is
+// what the arguments before it lend. It takes this where the loan starts, which is the caller's to say: here, or for a
 // reserved argument where the call starts (`Prov_Reserved.lent`).
 @(private = "file")
-prov_lend_argument :: proc(graph: ^Flow_Graph, actual: []int, type: Type_Id, borrowed: []int, span: Span, is_receiver := false) -> []int {
+prov_lend_argument :: proc(graph: ^Flow_Graph, actual: []int, type: Type_Id, borrowed: []int, span: Span, is_lent := false) -> []int {
 	c := graph.k.c
 	prov_reborrow(graph, actual, type)
-	if is_receiver {
+	if is_lent {
 		return actual
 	}
 	if type_carries_borrow(c, type).mutable {
@@ -490,10 +470,7 @@ Prov_Reserved_Argument :: struct {
 // where the call starts. `None` for a carrier the argument computes, as a call's
 // result, which is in use from where it is made.
 @(private = "file")
-prov_reserve_argument :: proc(graph: ^Flow_Graph, argument: Expr, parameter: Type_Id, is_receiver: bool) -> (reserved: Prov_Reserved_Argument) {
-	if is_receiver {
-		return
-	}
+prov_reserve_argument :: proc(graph: ^Flow_Graph, argument: Expr, parameter: Type_Id) -> (reserved: Prov_Reserved_Argument) {
 	bounds: ^Expr_Slice
 	reserved.form, reserved.place, bounds = prov_reserved_form(graph, argument, parameter)
 	switch reserved.form {
@@ -582,13 +559,13 @@ prov_carrier_reaches_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 
 // One load of all that the carriers in `slots` reach, into a slot of its own.
 @(private = "file")
-prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_only: bool) -> int {
+prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_only: bool, repeats_inner := false) -> int {
 	if len(slots) == 0 {
 		return -1
 	}
 	graph.has_content_load = true
 	slot := prov_temp_slot(graph)
-	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = slots, load = .Deep, span = span, reads_only = reads_only})
+	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = slots, load = .Deep, span = span, reads_only = reads_only, repeats_inner = repeats_inner})
 	return slot
 }
 
@@ -632,11 +609,17 @@ prov_use_reached_in_record :: proc(
 	}
 }
 
-// A receiver written `self: ^` is lent, not handed over.
+// A receiver written `self: ^` is lent, not handed over. So is one of an operation of
+// the compiler's own, which runs nothing that could use it another way, and a capturing
+// procedure value, whose carriers no argument can name: `k(k(1))` is two calls in turn.
 @(private = "file")
 prov_receiver_is_lent :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int) -> bool {
 	input := prov_input_call(graph, v)
-	return index == 0 && input.has_receiver && input.receiver != .Value && input.receiver != .Move
+	if index != 0 || !input.has_receiver || input.receiver == .Move {
+		return false
+	}
+	return input.receiver != .Value || !prov_call_may_use_reach(graph, v) ||
+	       type_is_capture_record(graph.k.c, input.arguments[0].type)
 }
 
 // An operation of the compiler's own runs nothing that uses what its arguments reach,
@@ -659,7 +642,7 @@ prov_call_may_use_reach :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> bool {
 // through its arguments at once, so one of them and a live reborrow of it are never
 // both left to it, however the arguments reach them (`Prov_Load_Kind.At_Once`).
 @(private)
-prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, borrowed: []int) {
+prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int, borrowed: []int) {
 	c := graph.k.c
 	if len(borrowed) == 0 || !prov_call_may_use_reach(graph, v) {
 		return
@@ -681,8 +664,27 @@ prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, borrowed: []
 	if !reaches {
 		return
 	}
+	prov_use_reached_beside(graph, v, actuals)
 	graph.has_content_load = true
 	prov_emit(graph, Prov_Event{kind = .Load, slot = prov_temp_slot(graph), into = into, load = .At_Once, span = v.span, repeats_inner = true})
+}
+
+// A place an argument lends was used with all it reaches where the argument was
+// evaluated, before a later one took a reborrow out of it, as in `f(&c, c.v)`: the call
+// uses both, so each such place is used again now.
+@(private = "file")
+prov_use_reached_beside :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) {
+	c := graph.k.c
+	reborrows := false
+	#reverse for _, step in v.bound {
+		index := call_slot_at(v, step)
+		type := prov_parameter_type(graph, v, index)
+		pointer := param_mode_is_pointer(prov_input_call(graph, v).arguments[index].mode)
+		if reborrows && (prov_carrier_reaches_mutable(c, type) || pointer && type_carries_borrow(c, type).mutable) {
+			prov_load_reached(graph, actuals[index], v.span, reads_only = false, repeats_inner = true)
+		}
+		reborrows ||= type_carries_borrow(c, type).any
+	}
 }
 
 // design.md "Weakening and reborrows", "Switch ownership": copying carriers out of
@@ -784,6 +786,11 @@ prov_snapshot :: proc(graph: ^Flow_Graph, slots: []int, span: Span) -> []int {
 // is already a reborrow of the carrier stored there, which what is lent extends.
 @(private)
 prov_lend_split_receiver :: proc(graph: ^Flow_Graph, receiver, read: []int, span: Span) -> []int {
+	// It is held until now, and only read meanwhile.
+	for slot in read {
+		graph.prov_slots[slot].read_only_hold = true
+	}
+	prov_emit(graph, Prov_Event{kind = .Live, sources = read, span = span, reads_only = true})
 	out := prov_snapshot(graph, read, span)
 	for slot, index in out {
 		from := receiver[index]

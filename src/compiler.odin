@@ -203,9 +203,11 @@ Compiler :: struct {
 	// in the template records, so `check_private_names` reads them as type aliases.
 	generic_impl_types: map[Span]bool,
 	// A copy of the written syntax of each parameter default that names
-	// `caller_location`, kept before checking rewrites it in place, for each call
-	// that omits it to check afresh (`substitute_caller_location`).
+	// `caller_location` or a parameter, kept before checking rewrites it in place, for
+	// each call that omits it to check afresh (`default_for_call`).
 	written_defaults: map[^Expr_Base]Expr,
+	// What each such copy reads of the parameters to its left.
+	default_parameters: map[^Expr_Base][]Default_Parameter,
 	// The parameter defaults being checked, outermost first, each of which a call
 	// in it may not evaluate again (`default_reaches_pending`).
 	pending_defaults: [dynamic]Expr,

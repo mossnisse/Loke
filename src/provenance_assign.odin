@@ -4,6 +4,48 @@ package lokec
 
 import "core:fmt"
 
+// design.md "Evaluation order": every value of a declaration or an assignment is
+// evaluated before the first write, so what each lends, and takes from a carrier, lasts
+// until then: through the values after it here, and until its own write
+// (`prov_use_written`).
+@(private)
+prov_use_earlier_values :: proc(graph: ^Flow_Graph, values: []Expr, value_loans: [][]int) {
+	if len(values) < 2 {
+		return
+	}
+	used := make([dynamic]int, graph.alloc)
+	for loans in value_loans[:len(values) - 1] {
+		for slot in loans {
+			if !prov_slot_is_stored(graph.prov_slots[slot]) {
+				append(&used, slot)
+			}
+		}
+	}
+	if len(used) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, sources = used[:], span = expr_span(values[len(values) - 1])})
+	}
+}
+
+// `value`, which `sources` describe, is written into a place of `type` at `span`. What a
+// temporary borrowed is only held on to, as an earlier write may have gone through the
+// carrier it was taken from. One of `several` values uses the carrier it is read from
+// too, which an earlier write may have taken a reborrow of.
+@(private = "file")
+prov_use_written :: proc(graph: ^Flow_Graph, sources: []int, value: Expr, several: bool, type: Type_Id, span: Span) {
+	stored := make([dynamic]int, 0, len(sources), graph.alloc)
+	held := make([dynamic]int, 0, len(sources), graph.alloc)
+	for slot in sources {
+		append(prov_slot_is_stored(graph.prov_slots[slot]) ? &stored : &held, slot)
+	}
+	if several && len(stored) > 0 {
+		reads_only := !type_carries_borrow(graph.k.c, type).mutable
+		prov_emit(graph, Prov_Event{kind = .Live, sources = stored[:], span = expr_span(value), reads_only = reads_only})
+	}
+	if len(held) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, holds = held[:], span = span})
+	}
+}
+
 @(private)
 prov_declare :: proc(graph: ^Flow_Graph, d: ^Decl, value_loans: [][]int) {
 	for id, symbol_index in d.symbols {
@@ -48,6 +90,7 @@ prov_declare :: proc(graph: ^Flow_Graph, d: ^Decl, value_loans: [][]int) {
 			} else if symbol_index < len(value_loans) {
 				sources = value_loans[symbol_index]
 			}
+			prov_use_written(graph, sources, initializer, len(d.values) > 1, sym.type, sym.span)
 		}
 		if !is_carrier {
 			prov_define_content(graph, content, sources, sym.span)
@@ -279,13 +322,15 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 			}
 		}
 		target_type := prov_type(graph, target)
+		drops := false
 		if s.op == .Assign {
 			// The old value ends first; a provider moved in then joins the local.
 			// A destination already moved out holds nothing to drop, and neither
 			// does the `_` of a destructuring, whose field is dropped after the
 			// last write (below).
 			discards_field := s.destructure.active && is_discard(target)
-			if !discards_field && (index >= len(s.destination_live) || s.destination_live[index] != .Dead) {
+			drops = !discards_field && (index >= len(s.destination_live) || s.destination_live[index] != .Dead)
+			if drops {
 				prov_drop_effects(graph, target_type, expr_span(target), region = prov_drop_region(graph, target))
 			}
 			// `_ = value` drops the value in its turn.
@@ -303,7 +348,7 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 		if ident, is_ident := target.(^Expr_Ident); is_ident && s.op == .Assign {
 			prov_assign_local(graph, s, ident, value, sources, source, copies, target_type)
 		} else {
-			prov_assign_place(graph, s, target, value, sources, source, copies, target_type, destination, permutes)
+			prov_assign_place(graph, s, target, value, sources, source, copies, target_type, destination, permutes, drops)
 		}
 	}
 	if s.destructure.active {
@@ -367,7 +412,7 @@ prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: s
 	}
 	// Stored as an assignment stores it there; a place in a temporary keeps
 	// only its region.
-	if !prov_assign_through_carrier(graph, {place}, place, value, sources, destination, false, false) {
+	if !prov_assign_through_carrier(graph, {place}, place, value, sources, destination, false, false, false) {
 		if !takes_old {
 			walk_flow_expr(graph, place)
 		}
@@ -395,6 +440,7 @@ prov_assign_local :: proc(
 	}
 	prov_note_written_alias(graph, ident.symbol, value, source = source)
 	prov_retain_escape(graph, target, sources, expr_span(target))
+	prov_use_written(graph, sources, value, len(s.lhs) > 1, is_discard(target) && value != nil ? prov_type(graph, value) : target_type, expr_span(target))
 	prov_drop_use(graph, ident.symbol, expr_span(target))
 	prov_invalidate(graph, target, expr_span(target), "assigned")
 	if slot, is_carrier := prov_slot_for_symbol(graph, ident.symbol); is_carrier {
@@ -408,11 +454,11 @@ prov_assign_local :: proc(
 }
 
 // `prov_assign` to a place, rooted or reached through carriers, or with an
-// operator such as `+=`.
+// operator such as `+=`. `drops` when the place holds a value the write ends.
 @(private = "file")
 prov_assign_place :: proc(
 	graph: ^Flow_Graph, s: ^Stmt_Assign, target, value: Expr, sources: []int, source: []Proj_Step, copies: bool, target_type: Type_Id,
-	destination: Prov_Destination, permutes: bool,
+	destination: Prov_Destination, permutes, drops: bool,
 ) {
 	replaces_read := value != nil && len(s.lhs) == 1 && prov_reads_below(graph.k.c, value, target)
 	root, path, place_ok := prov_place_of(graph, target)
@@ -423,7 +469,7 @@ prov_assign_place :: proc(
 		prov_note_written_alias(graph, graph.roots[int(root)].symbol, value, path, target_type, source)
 	}
 	if !place_ok && s.op == .Assign {
-		if prov_assign_through_carrier(graph, s.lhs, target, value, sources, destination, permutes, replaces_read) {
+		if prov_assign_through_carrier(graph, s.lhs, target, value, sources, destination, permutes, replaces_read, drops) {
 			return
 		}
 	}
@@ -434,6 +480,12 @@ prov_assign_place :: proc(
 			prov_define_value_regions(graph, root, path, prov_input_value(graph, value), source, copies, place_root_symbol(target))
 		}
 		prov_walk_subscripts(graph, target, s.op == .Assign)
+		if s.op == .Assign {
+			prov_use_written(graph, sources, value, len(s.lhs) > 1, target_type, expr_span(target))
+		}
+		if drops {
+			prov_overwritten_drop_use(graph, target_type, root, nil, path, expr_span(target))
+		}
 		prov_access(graph, root, path, .Write, expr_span(target))
 		// design.md "Weakening and reborrows": storing a carrier into itself
 		// suspends nothing, and leaves what the place holds as it is.
@@ -609,10 +661,11 @@ prov_prepared_after :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, index: int) -> 
 // `get().value` does; false when `target` is neither. design.md "Weakening and
 // reborrows": the store reads each carrier it goes through, so one read out of
 // another, as `p^^.a` in `p^^.a^.value = 3`, uses what a copy of it, as
-// `node := p^^.a`, suspends. `targets` are all that the statement writes.
+// `node := p^^.a`, suspends. `targets` are all that the statement writes. `drops` when
+// the place holds a value the store ends.
 @(private = "file")
 prov_assign_through_carrier :: proc(
-	graph: ^Flow_Graph, targets: []Expr, target, value: Expr, sources: []int, evaluated: Prov_Destination, permutes, replaces_read: bool,
+	graph: ^Flow_Graph, targets: []Expr, target, value: Expr, sources: []int, evaluated: Prov_Destination, permutes, replaces_read, drops: bool,
 ) -> bool {
 	destination := evaluated.read ? evaluated : prov_destination_of(graph, target)
 	through, below, reached, walked := destination.through, destination.below, destination.reached, destination.walked
@@ -623,6 +676,10 @@ prov_assign_through_carrier :: proc(
 	if len(through) == 0 && !walked {
 		return false
 	}
+	target_type := prov_type(graph, target)
+	if drops {
+		prov_overwritten_drop_use(graph, target_type, NO_ROOT, through, below, expr_span(target))
+	}
 	prov_retain_into(graph, through, sources, expr_span(target))
 	if !walked {
 		prov_write_through(graph, through, below, expr_span(target), "write", target)
@@ -631,6 +688,7 @@ prov_assign_through_carrier :: proc(
 	graph.input.written_through[stored] = through
 	prov_store_region(graph, stored, prov_input_value(graph, value))
 	prov_walk_subscripts(graph, target, true, through)
+	prov_use_written(graph, sources, value, len(targets) > 1, target_type, expr_span(target))
 	if len(through) > 0 {
 		prov_publish_store(graph, targets, target, sources, through, below, permutes, replaces_read)
 	}

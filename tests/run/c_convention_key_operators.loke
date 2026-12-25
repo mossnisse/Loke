@@ -1,0 +1,33 @@
+// design.md "Comparison operators", "Maps": an `==` or `hash` with the C calling
+// convention compares and hashes the parts of a value, and the keys of a map, as it does
+// where it is written. Its operands were passed as Loke passes them.
+package main;
+
+import "core:fmt";
+
+Small :: struct { id: i32, note: i32 }
+Large :: struct { id: i64, note: i64, more: i64 }
+Row :: struct { n: int, small: Small, large: Large }
+
+impl Small {
+	equal :: operator(==) proc "c" (a, b: Small) -> bool { return a.id == b.id; }
+	hash :: proc "c" (self, seed: uint) -> uint { return uint(self.id) + seed; }
+}
+impl Large {
+	equal :: operator(==) proc "c" (a, b: Large) -> bool { return a.id == b.id; }
+	hash :: proc "c" (self, seed: uint) -> uint { return uint(self.id) * 31 + seed; }
+}
+
+main :: proc() {
+	a := Row{1, Small{1, 2}, Large{1, 2, 3}};
+	b := Row{1, Small{1, 9}, Large{1, 9, 9}};
+	fmt.println(a.small == b.small, a.large == b.large, a == b);
+	fmt.println([2]Small{{1, 2}, {3, 4}} == [2]Small{{1, 5}, {3, 6}}, [1]Large{{1, 2, 3}} == [1]Large{{2, 2, 3}});
+	small := map[Small]int{};
+	small[Small{1, 2}] = 10;
+	small[Small{1, 3}] = 20;
+	large := map[Large]int{};
+	large[Large{1, 2, 3}] = 10;
+	large[Large{1, 4, 5}] = 20;
+	fmt.println(small.len(), small[Small{1, 0}], large.len(), large[Large{1, 0, 0}]);
+}

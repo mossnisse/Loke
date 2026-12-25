@@ -6,6 +6,8 @@
 // template. Clones live in the semantic arena.
 package lokec
 
+import "core:slice"
+
 // What a clone rewrites as it copies, each nil for a plain clone.
 Clone_Rewrite :: struct {
 	// A capture literal's body cloned into its record's `call`: the captured
@@ -19,8 +21,11 @@ Clone_Rewrite :: struct {
 	alias_view:   ^Checker,
 	// A default copied for each call that omits it: a procedure literal in it is
 	// one value, the declaration's, so it is shared rather than copied
-	// (`substitute_caller_location`).
+	// (`default_for_call`).
 	share_literals: bool,
+	// In such a copy, the parameters whose name there is a pointer to what the call
+	// binds (`Default_Parameter.pointed`): each read of one, `a`, becomes `a^`.
+	pointed:        []Identifier_Id,
 }
 
 @(private = "file")
@@ -29,11 +34,11 @@ Cloner :: struct {
 	using rewrite:  Clone_Rewrite,
 }
 
-// The same clone with captured names left as written.
+// The same clone with the names a rewrite replaces left as written.
 @(private = "file")
-without_capture :: proc(c: ^Cloner) -> Cloner {
+without_names :: proc(c: ^Cloner) -> Cloner {
 	inner := c^
-	inner.capture = nil
+	inner.capture, inner.pointed = nil, nil
 	return inner
 }
 
@@ -131,7 +136,7 @@ clone_arguments :: proc(c: ^Cloner, list: []Argument) -> []Argument {
 
 @(private = "file")
 clone_arguments_into :: proc(c: ^Cloner, list, out: []Argument) {
-	plain := without_capture(c)
+	plain := without_names(c)
 	for entry, index in list {
 		value := clone_expr_with(c, entry.value)
 		// A bare name the rewrite read as a capture is kept as written too.
@@ -158,7 +163,7 @@ clone_elements :: proc(c: ^Cloner, list: []Element) -> []Element {
 		out[index] = entry
 		// A bare name before `=` is a field, never a capture.
 		if _, is_name := entry.key.(^Expr_Ident); is_name {
-			plain := without_capture(c)
+			plain := without_names(c)
 			out[index].key = clone_expr_with(&plain, entry.key)
 		} else {
 			out[index].key = clone_expr_with(c, entry.key)
@@ -285,6 +290,9 @@ clone_expr_with :: proc(c: ^Cloner, e: Expr) -> Expr {
 		}
 		n := new_clone(c, v)
 		n.name, n.name_id = v.name, v.name_id
+		if len(c.pointed) > 0 && slice.contains(c.pointed, identifier_of(c.compiler, v)) {
+			return synth_deref(c.compiler, n, v.span)
+		}
 		return n
 
 	case ^Expr_Selector:
@@ -390,7 +398,7 @@ clone_expr_with :: proc(c: ^Cloner, e: Expr) -> Expr {
 		}
 		// A nested literal's body is its own: it captures nothing from this one
 		// unless its clause names it, and that clause is rewritten by the caller.
-		inner := without_capture(c)
+		inner := without_names(c)
 		n := new_clone(c, v)
 		n.signature = clone_expr_with(&inner, v.signature).(^Type_Proc)
 		n.where_clauses = clone_each(&inner, v.where_clauses, clone_expr_with)
@@ -636,7 +644,7 @@ clone_stmt :: proc(c: ^Cloner, s: Stmt) -> Stmt {
 		if v.result != nil {
 			// Not rewritten: a capture is no place for a task's result, and
 			// `check_spawn` says so of the name as written.
-			plain := without_capture(c)
+			plain := without_names(c)
 			n.result = clone_expr_with(&plain, v.result).(^Expr_Ident)
 		}
 		n.call = clone_expr_with(c, v.call)

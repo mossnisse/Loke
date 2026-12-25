@@ -83,8 +83,6 @@ Prov_Argument_Kind :: enum u8 {
 	// A call's `inout` result, or a part of one, passed on `inout`.
 	Inout_Result,
 	Inout_Receiver,
-	// The receiver of a call returning a view of a map (`Returns_View`).
-	View_Receiver,
 	// An `inout` argument naming a root's place, or one reached through carriers.
 	Inout_Place,
 	Inout_Through,
@@ -93,8 +91,6 @@ Prov_Argument_Kind :: enum u8 {
 	Only_Read_Slice,
 	// A place given to what reads only its length or capacity.
 	Measured_Receiver,
-	// A value borrowed from the caller by what only copies it (`Copies`).
-	Copied_Receiver,
 	// A value borrowed from the caller.
 	Borrowed,
 	// A carrier place given to a parameter that can write through nothing it
@@ -128,9 +124,6 @@ prov_argument_kind :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, input:
 	if index == 0 && input.receiver == .Inout {
 		return .Inout_Receiver
 	}
-	if index == 0 && .Returns_View in CONTAINER_OP_EFFECTS[input.container] {
-		return .View_Receiver
-	}
 	if inout {
 		place := prov_input_place(graph, argument)
 		if _, _, named := prov_root_place(graph, place); named {
@@ -159,13 +152,8 @@ prov_argument_kind :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, input:
 			if prov_reads_as_place(graph, argument) {
 				return .Measured_Receiver
 			}
-		case .Copies:
-			return .Copied_Receiver
 		}
 		return .Borrowed
-	}
-	if is_receiver {
-		return .Value
 	}
 	if param_mode_is_pointer(part.mode) || (part.mode == .Value && type_is_managed(c, part.type)) {
 		return .Borrowed

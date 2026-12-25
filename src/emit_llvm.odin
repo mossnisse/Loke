@@ -232,7 +232,7 @@ Function_State :: struct {
 	// The innermost loop.
 	loop: Loop_Targets,
 	// Arguments already bound at the current call, for default expressions.
-	param_values: map[Symbol_Id]Bound_Parameter,
+	param_values: map[Symbol_Id]string,
 	unwind: Unwind_State,
 	// Fixed-size allocas, spliced into the entry block so a loop can't grow the stack.
 	prologue: [dynamic]string,

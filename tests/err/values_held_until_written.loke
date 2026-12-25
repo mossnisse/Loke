@@ -1,0 +1,40 @@
+// design.md "Evaluation order": every value of a declaration or an assignment is
+// evaluated before the first write, so what one borrows is borrowed until its own write:
+// through the values after it, the destinations, and the writes before it.
+package main;
+
+@(move_only) Guard :: struct { p: ^int }
+impl Guard { done :: hook(drop) proc(self: inout) { _ = self.p^; } }
+List :: struct { head: ^mut int }
+
+grow :: proc(xs: inout [dynamic]int) -> int { xs.clear(); xs.shrink(); return 0; }
+
+later_value :: proc() -> int { xs := [dynamic]int{7}; p, n := xs[:], grow(inout xs); return p.len() + n; }
+later_assigned :: proc() -> int { xs := [dynamic]int{7}; p: []int = {}; n := 0; p, n = xs[:], grow(inout xs); return p.len() + n; }
+moved_later :: proc() -> int { xs := [dynamic]int{7}; p, ys := xs[:], move(xs); return p.len() + ys.len(); }
+destination :: proc() -> int { xs := [dynamic]int{7}; views := [1][]int{}; views[grow(inout xs)] = xs[:]; return views[0].len(); }
+earlier_write :: proc() -> int { xs := [dynamic]int{7}; p: []int = {}; xs, p = [dynamic]int{5}, xs[:]; return p.len(); }
+earlier_field :: proc() -> int { xs := [2]int{7, 7}; p := [1][]int{}; xs[0], p[0] = 5, xs[:]; return p[0][0]; }
+through_pointer :: proc(xs: ^mut [dynamic]int) -> int { p: []int = {}; xs^, p = [dynamic]int{5}, xs^[:]; return p.len(); }
+discarded :: proc() { b := box(1); b, _ = box(2), Guard{&b^}; }
+
+// Two borrows, or two reborrows of one carrier, are two whichever statement takes them.
+two_borrows :: proc() { x := 1; p, q := &mut x, &mut x; q^ = 2; p^ = 1; }
+two_reborrows :: proc(xs: []mut int) { p, q := xs, xs; q[0] = 2; p[0] = 1; }
+two_loaded :: proc(list: ^mut List) { p, q := list^.head, list^.head; q^ = 2; p^ = 1; }
+
+accepted :: proc(xs: []mut int) {
+	ys := [4]int{};
+	a, b := ys[mut :1], ys[mut 1:];
+	a[0], b[0] = 1, 2;
+	a, b = b, a;
+	x := 1; y := 2;
+	p := &mut x;
+	p, x = &mut y, 3;
+	p^ = 4;
+	xs[0], xs[1] = xs[1], xs[0];
+	first, count := xs[:], xs.len();
+	_ = first[0] + count;
+}
+
+main :: proc() {}

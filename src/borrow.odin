@@ -2419,9 +2419,11 @@ run_live_event :: proc(event: Prov_Event, live: []Slot_Use, uses: []Span, change
 		for source in event.sources {
 			set(live, uses, changes, source, .Used, event.span)
 		}
-		for slot in event.keeps_live {
-			if live[slot] != .Used {
-				set(live, uses, changes, slot, .Kept, event.span)
+		for kept in ([2][]int{event.holds, event.keeps_live}) {
+			for slot in kept {
+				if live[slot] != .Used {
+					set(live, uses, changes, slot, .Kept, event.span)
+				}
 			}
 		}
 	}

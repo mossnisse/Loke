@@ -203,7 +203,7 @@ prov_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	if !c.global_writes_ready {
 		note_thread_spawn(graph, v)
 		if target.callee != INVALID_SYMBOL && target.values_from == INVALID_SYMBOL {
-			note_default_reads(graph, target.callee, v)
+			note_default_reads(graph, v)
 			target.args = effect_args(c, v, graph.alloc)
 		}
 	}
@@ -223,19 +223,13 @@ prov_builtin_operator_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	}
 }
 
-// A default the call passes reads the callee's own parameters, which hold what
-// the call binds to them.
+// A default the call passes reads what the call binds to the parameters to its left.
 @(private = "file")
-note_default_reads :: proc(graph: ^Flow_Graph, callee: Symbol_Id, v: ^Expr_Call) {
-	sym := symbol_of(graph.k.c, callee)
-	last := -1
-	for argument, index in v.bound {
-		if is_default_argument(sym, index, argument) {
-			last = index
+note_default_reads :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
+	for argument in v.bound {
+		for read in argument == nil ? nil : graph.k.c.default_parameters[expr_base(argument)] {
+			prov_note_proc_store(graph, read.symbol, v.bound[read.index], declares = true)
 		}
-	}
-	for index in 0 ..< min(last, len(sym.param_symbols)) {
-		prov_note_proc_store(graph, sym.param_symbols[index], v.bound[index], declares = true)
 	}
 }
 

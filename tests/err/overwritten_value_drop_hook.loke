@@ -1,0 +1,29 @@
+// design.md "Owners and `drop`": an overwritten value's drop hook may read what the value
+// borrows, in a field, an element, a pointee, or a map entry as in a whole local.
+package main;
+
+@(move_only) Guard :: struct { p: ^int }
+impl Guard { done :: hook(drop) proc(self: inout) { _ = self.p^; } }
+Outer :: struct { guard: Guard, n: int }
+
+local :: proc() { x := 1; b := box(1); g := Guard{&b^}; drop(b); g = Guard{&x}; }
+field :: proc() { x := 1; b := box(1); o := Outer{Guard{&b^}, 1}; drop(b); o.guard = Guard{&x}; }
+one_of_several :: proc() { x := 1; b := box(1); o := Outer{Guard{&b^}, 1}; drop(b); o.n, o.guard = 2, Guard{&x}; }
+destructured :: proc() { x := 1; n := 0; b := box(1); o := Outer{Guard{&b^}, 1}; drop(b); o.guard, n = Outer{Guard{&x}, 1}; }
+element :: proc() { x := 1; b := box(1); o := [1]Guard{Guard{&b^}}; drop(b); o[0] = Guard{&x}; }
+pointee :: proc() { x := 1; b := box(1); g := Guard{&b^}; p := &mut g; drop(b); p^ = Guard{&x}; }
+entry :: proc() { x := 1; b := box(1); m := map[int]Guard{}; m[1] = Guard{&b^}; drop(b); m[1] = Guard{&x}; }
+
+// The hook ran for the old value, so what it borrowed may go.
+accepted :: proc() {
+	x := 1;
+	b := box(1);
+	o := Outer{Guard{&b^}, 1};
+	o.guard = Guard{&x};
+	drop(b);
+	g := Guard{&x};
+	p := &mut g;
+	p^ = Guard{&x};
+}
+
+main :: proc() {}

@@ -914,8 +914,12 @@ Keep these contracts:
   type ([Global write effects](design.md#global-write-effects)), and each
   summary part keeps the call or hook it came through, so a rejection names
   its origin. A call is told from another by its node (`Call_Site`), as an unrolled
-  `foreach`'s passes share their spans, and a default argument's reads of its callee's
-  parameters resolve to what the call binds (`note_default_reads`).
+  `foreach`'s passes share their spans.
+- **Defaults are checked per call.** A default that reads a parameter to its left, or
+  names `caller_location`, is copied and checked for each call that omits it
+  (`default_for_call`). The copy reads symbols of its own (`Default_Parameter`), each a
+  local holding what the call binds, or a pointer to it, so the borrow analysis, the
+  evaluator, and the emitter need no rule for a callee's parameter in a caller's body.
 - **A supplied member has a body only as a value.** A direct call of a member the
   compiler supplies, such as `clear`, records the hooks and operators it runs where it
   is walked. One used as a value, or filling a `dyn` slot, gets a body of its own

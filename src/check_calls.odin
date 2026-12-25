@@ -796,7 +796,7 @@ fill_defaults :: proc(
 			}
 			return false
 		}
-		bound[index] = omitted_argument(k, declared, index, v.span)
+		bound[index] = omitted_argument(k, declared, index, bound, v.span)
 		if bound[index] == nil {
 			return false
 		}
@@ -808,12 +808,12 @@ fill_defaults :: proc(
 // The default that fills parameter `index` of the call at `span`, or nil once
 // reported: a default whose evaluation would evaluate it again never finishes.
 @(private = "file")
-omitted_argument :: proc(k: ^Checker, declared: ^Symbol, index: int, span: Span) -> Expr {
+omitted_argument :: proc(k: ^Checker, declared: ^Symbol, index: int, bound: []Expr, span: Span) -> Expr {
 	if default_reaches_pending(k.c, declared.param_defaults[index]) {
 		errorf(k.c, span, "L0324", "a default of `%s` depends on itself", identifier_text(k.c, declared.name))
 		return nil
 	}
-	return substitute_caller_location(k, declared, index, span)
+	return default_for_call(k, declared, index, bound, span)
 }
 
 // The binder for a call with no candidates: a single named procedure or a
@@ -1009,7 +1009,7 @@ bind_candidate_slots :: proc(k: ^Checker, cand: Candidate, sym: ^Symbol, span: S
 	}
 	for slot in 0 ..< len(bound) {
 		if !cand.filled[slot] {
-			bound[slot] = omitted_argument(k, sym, slot, span)
+			bound[slot] = omitted_argument(k, sym, slot, bound, span)
 			ok = ok && bound[slot] != nil
 		}
 	}

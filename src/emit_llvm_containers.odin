@@ -307,10 +307,10 @@ Map_Entry_Slots :: struct {
 make_map_entry_slots :: proc(e: ^Emitter, element: Type_Id, value := "") -> Map_Entry_Slots {
 	slots := Map_Entry_Slots{inserted = alloca(e, "i32"), place = alloca(e, "ptr"), value = value}
 	if slots.value == "" {
-		slots.value = alloca(e, llvm_type(e, element))
+		slots.value = temporary_slot(e, element)
 	}
 	if emit_lifecycle(e, element).managed {
-		slots.old = alloca(e, llvm_type(e, element))
+		slots.old = temporary_slot(e, element)
 	}
 	return slots
 }
@@ -883,7 +883,7 @@ emit_map_key_slot :: proc(e: ^Emitter, index: Expr, container: Type_Id, storage 
 	if key_is_borrowed_view(key, expr_base(index).type) {
 		return emit_borrowed_key_slot(e, value), Deferred{}
 	}
-	slot := storage != "" ? storage : alloca(e, llvm_type(e, key))
+	slot := storage != "" ? storage : temporary_slot(e, key)
 	store(e, key, value, slot)
 	if expression_is_borrowed_place(index) {
 		return slot, Deferred{}

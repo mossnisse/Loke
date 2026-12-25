@@ -701,57 +701,20 @@ consuming_op_name :: proc(e: ^Emitter, symbol_id: Symbol_Id) -> string {
 	return fmt.aprintf("%s.consume", e.names[symbol_id])
 }
 
-// A call's parameter bindings, which its default arguments read. A default reads
-// the parameters already bound to its left; a written argument sees only the
-// bindings of the default it is written in, if any.
+// Binds what the default `argument` reads of the parameters to its left, whose operands
+// are evaluated (`Default_Parameter`). A written argument reads none.
 @(private)
-Default_Scope :: struct {
-	callee:       ^Symbol,
-	has_defaults: bool,
-	outer, own:   map[Symbol_Id]Bound_Parameter,
-}
-
-// A parameter's operand, which is its address if it passes by pointer.
-@(private)
-Bound_Parameter :: struct {
-	operand:    string,
-	by_address: bool,
-}
-
-// Bindings are kept only when one of the `bound` arguments is a default.
-@(private)
-begin_default_scope :: proc(e: ^Emitter, callee: ^Symbol, bound: []Expr) -> Default_Scope {
-	scope := Default_Scope{callee = callee, outer = e.param_values}
-	if callee != nil && len(callee.param_defaults) > 0 {
-		for argument, index in bound {
-			scope.has_defaults ||= is_default_argument(callee, index, argument)
-		}
-	}
-	return scope
-}
-
-// Selects the bindings that parameter `index`'s `argument` is evaluated under.
-@(private)
-enter_default_scope :: proc(e: ^Emitter, scope: ^Default_Scope, index: int, argument: Expr) {
-	is_default := scope.has_defaults && is_default_argument(scope.callee, index, argument)
-	e.param_values = is_default ? scope.own : scope.outer
-}
-
-@(private)
-bind_default_scope :: proc(e: ^Emitter, scope: ^Default_Scope, index: int, operand: string) {
-	if !scope.has_defaults || index >= len(scope.callee.param_symbols) {
+bind_default_parameters :: proc(e: ^Emitter, argument: Expr, callee_type: ^Type_Info, operands: []string) {
+	if argument == nil {
 		return
 	}
-	if parameter := scope.callee.param_symbols[index]; parameter != INVALID_SYMBOL {
-		by_address := param_mode_is_pointer(symbol_param_mode(e.c, scope.callee, index))
-		scope.own[parameter] = Bound_Parameter{operand, by_address}
+	for read in e.c.default_parameters[expr_base(argument)] {
+		operand := operands[read.index]
+		if read.pointed && !param_mode_is_pointer(param_mode_at(callee_type, read.index)) {
+			operand = value_address(e, callee_type.parameters[read.index], operand)
+		}
+		e.param_values[read.symbol] = operand
 	}
-}
-
-@(private)
-end_default_scope :: proc(e: ^Emitter, scope: ^Default_Scope) {
-	delete(scope.own)
-	e.param_values = scope.outer
 }
 
 // A call's bound operands, and what the caller still owes once it is made.
@@ -774,9 +737,6 @@ emit_call_operands :: proc(
 	e: ^Emitter, symbol: ^Symbol, callee_type: ^Type_Info, bound: []Expr, call_node: ^Expr_Call, order: []int,
 	receiver, receiver_place: string, consumed: int, consuming_body: bool,
 ) -> Bound_Operands {
-	scope := begin_default_scope(e, symbol, bound)
-	defer end_default_scope(e, &scope)
-
 	out := Bound_Operands{operands = make([]string, len(bound)), }
 	operands := out.operands
 	pack := -1
@@ -789,16 +749,14 @@ emit_call_operands :: proc(
 	for step in 0 ..< len(bound) {
 		index := step < len(order) ? order[step] : step
 		argument := bound[index]
-		enter_default_scope(e, &scope, index, argument)
+		bind_default_parameters(e, argument, callee_type, operands)
 		if index == 0 && receiver_place != "" {
 			pointer := param_mode_is_pointer(param_mode_at(callee_type, 0))
 			operands[0] = pointer ? receiver_place : load_place(e, callee_type.parameters[0], receiver_place)
-			bind_default_scope(e, &scope, 0, operands[0])
 			continue
 		}
 		if index == 0 && receiver != "" {
 			operands[0] = receiver
-			bind_default_scope(e, &scope, 0, receiver)
 			continue
 		}
 		if index == pack {
@@ -868,7 +826,6 @@ emit_call_operands :: proc(
 				register_temporary_place(e, parameter, held)
 			}
 		}
-		bind_default_scope(e, &scope, index, operands[index])
 	}
 
 	// A consumed pack transfers to the callee.

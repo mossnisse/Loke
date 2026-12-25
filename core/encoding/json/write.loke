@@ -334,7 +334,7 @@ impl Writer($W) {
 		self.written += count;
 		if (count > self.buffer.len() - self.used) {
 			self.drain() or_return;
-			if (count >= self.buffer.len()) { return self.send(bytes); }
+			if (count >= self.buffer.len()) { return self.sent(io.write_all(inout self.output^, bytes)); }
 		}
 		for (i := 0; i < count; i += 1) { self.buffer[self.used + i] = bytes[i]; }
 		self.used += count;
@@ -343,13 +343,13 @@ impl Writer($W) {
 	@(private)
 	drain :: proc(self: inout) -> Status(Write_Error) {
 		if (self.used == 0) { return .ok; }
-		self.send(self.buffer[:self.used]) or_return;
+		self.sent(io.write_all(inout self.output^, self.buffer[:self.used])) or_return;
 		self.used = 0;
 	}
 
 	@(private)
-	send :: proc(self: inout, bytes: []u8) -> Status(Write_Error) {
-		switch (io.write_all(inout self.output^, bytes)) {
+	sent :: proc(self: inout, result: Status(io.Error)) -> Status(Write_Error) {
+		switch (result) {
 		case .ok: return .ok;
 		case .err(error): return self.latch(Write_Error{.Io, error});
 		}

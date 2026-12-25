@@ -11,6 +11,32 @@ checklist.
 
 ### Breaking changes
 
+- What a value of a multiple declaration or assignment borrows is borrowed until that value is
+  written: through the values after it, the destinations, and earlier writes
+  ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
+  viewing freed memory, and `p, q := &mut x, &mut x` gave two mutable pointers to one place. It is
+  `L0511`, `L0512`, or `L0641`, also where the borrow is never used again. Upgrade by writing separate
+  statements, or by borrowing after the write.
+- Overwriting a field, an element, a pointee, or a map entry uses what the old value's `hook(drop)`
+  may read, as overwriting a whole local does ([Lifecycle hooks and resource
+  types](docs/design.md#lifecycle-hooks-and-resource-types)). The hook could read a value already
+  dropped. It is `L0512` or `L0511`. Upgrade by overwriting the value before what it borrows ends.
+- A default that reads a parameter to its left borrows from the argument, as a written one does
+  ([Evaluation order](docs/design.md#evaluation-order)). With `b: ^mut T = a`, a call gave the callee
+  two mutable pointers to one place, and a returned default could outlive the argument or its arena. It
+  is `L0511`, `L0512`, `L0526`, `L0592`, or `L0641`. Upgrade by making the parameter an `Option`, and
+  using the other one where it is `.none`.
+- A receiver is held for its call as any other argument is
+  ([Parameter semantics and ABI lowering](docs/design.md#parameter-semantics-and-abi-lowering)): a plain
+  `self` of a managed type, or one that is or holds a mutable view; `x.clone(allocator)`; a map behind
+  a pointer whose `keys()`, `values()`, or `entries()` are kept; and one of `split_at_mut`,
+  `chunks_mut`, or an indexing operator while the arguments after it run. `b^.value(eat(move(b)))`
+  read freed memory. It is `L0511`, `L0512`, or `L0641`. Upgrade by evaluating the later argument, or
+  ending the view, first.
+- A call may not take a place holding a mutable pointer or view together with a reborrow of it, in
+  either order ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)): `f(&c, c.p)` was
+  accepted and `f(b = c.p, a = &c)` was not. So a method taking `self: inout` cannot be given a slice of
+  a `[]mut T` field of the same value. It is `L0641`. Upgrade by passing the parts the callee needs.
 - What a call may move or store is followed through more of what it is given
   ([Values that contain borrows](docs/design.md#values-that-contain-borrows)): the carriers of a
   record passed by value and a capture's own; an `Atomic` or a `Mutex` behind a read-only pointer; and
@@ -790,6 +816,16 @@ checklist.
 
 ### Fixed
 
+- An `operator(==)` or `hash` declared `proc "c"` compares and hashes array elements, record fields,
+  and map keys correctly ([Calling conventions](docs/design.md#calling-conventions)). Equal arrays
+  compared unequal, a map held one key twice, or the program crashed.
+- A drop hook runs for a literal that a constant expression reads through a conversion, a conditional,
+  `.len()`, or another literal, as in `u8(O{4}.id)` ([Temporaries and procedure
+  boundaries](docs/design.md#temporaries-and-procedure-boundaries)).
+- Statements using large map keys or entries, or printing large values, share their storage. A
+  procedure with many of them overflowed the stack.
+- In a recursive call, a default reads the new call's parameters. A borrow of the caller's own
+  parameter was reported there as `L0641`.
 - A record of mutable pointers can be swapped whole through a pointer, as `p^ = P{p^.b, p^.a}`, and
   both used afterwards ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). It was
   `L0641`.

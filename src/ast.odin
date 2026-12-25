@@ -44,7 +44,7 @@ Expr_Base :: struct {
 	returned:    bool,
 	// A default argument copied for the call that omits it, which runs beside
 	// the callee's parameters as the declared default does
-	// (`substitute_caller_location`, `is_default_argument`).
+	// (`default_for_call`, `is_default_argument`).
 	default_copy: bool,
 }
 

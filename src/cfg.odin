@@ -1299,6 +1299,7 @@ walk_flow_decl_provenance :: proc(graph: ^Flow_Graph, d: ^Decl) {
 		)
 		prov_hold_owner(graph, value)
 	}
+	prov_use_earlier_values(graph, d.values, value_loans)
 	walk_declared_vias(graph, d)
 	prov_note_declared_procs(graph, d)
 	if d.destructure.active {
@@ -1496,6 +1497,7 @@ walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 		walk_clone_via(graph, s, index)
 	}
 	prov_end_hold(graph, hold, s.rhs)
+	prov_use_earlier_values(graph, s.rhs, value_loans)
 	if s.destructure.active {
 		prov_destructure_copy_effects(graph, &s.destructure, s.rhs[0])
 	}

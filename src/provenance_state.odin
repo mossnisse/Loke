@@ -441,6 +441,8 @@ Prov_Event :: struct {
 	// (`with_held_content`, `Slot_Use`). Without `hands_on`, what a measured receiver
 	// holds, and so what that storage holds in turn.
 	keeps_live:    []int,
+	// `Live`: `Kept` slots whose storage's content is not read (`prov_use_written`).
+	holds:         []int,
 	// `Def`: one more than the index of the place loan the slot is the
 	// snapshot of, which its value then carries (`Prov_Place_Loan`), or 0.
 	place_loan:    int,

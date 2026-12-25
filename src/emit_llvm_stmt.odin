@@ -203,15 +203,13 @@ emit_spawn_frame :: proc(e: ^Emitter, task: ^Spawn_Task) -> string {
 emit_spawn_arguments :: proc(
 	e: ^Emitter, task: ^Spawn_Task, call: ^Expr_Call, callee_type: ^Type_Info, frame: string,
 ) -> (owned: [dynamic]Deferred) {
-	// A procedure value has no declaration: its call supplies every argument.
-	callee := task.through_value ? nil : symbol_of(e.c, call.resolution.symbol)
-	scope := begin_default_scope(e, callee, call.bound)
-	defer end_default_scope(e, &scope)
+	operands := make([]string, len(call.bound))
+	defer delete(operands)
 	for step in 0 ..< len(call.bound) {
 		index := call_slot_at(call, step)
 		argument := call.bound[index]
 		type := callee_type.parameters[index]
-		enter_default_scope(e, &scope, index, argument)
+		bind_default_parameters(e, argument, callee_type, operands)
 		field := spawn_field_address(e, task.frame, frame, spawn_argument_field(task, index))
 		if call_packs(call, index) {
 			pack := symbol_of(e.c, type_of(e.c, task.frame).fields[spawn_argument_field(task, index)]).type
@@ -234,7 +232,7 @@ emit_spawn_arguments :: proc(
 			append(&owned, hold_temporary_value(e, type, bound))
 			store(e, type, bound, field)
 		}
-		bind_default_scope(e, &scope, index, bound)
+		operands[index] = bound
 	}
 	return
 }

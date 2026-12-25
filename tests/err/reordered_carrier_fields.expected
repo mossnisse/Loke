@@ -1,4 +1,7 @@
 L0641
+@16:42
+`links` cannot be used here: a mutable reborrow of it is still in use
+L0641
 @17:12
 `links` cannot be used here: a mutable reborrow of it is still in use
 L0641

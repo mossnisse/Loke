@@ -4,6 +4,7 @@
 package lokec
 
 import "core:fmt"
+import "core:slice"
 
 check_builtin_call :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, symbol_id: Symbol_Id, expected: Type_Id) {
 	sym := symbol_of(k.c, symbol_id)
@@ -1060,7 +1061,7 @@ check_integer_operand :: proc(k: ^Checker, e: Expr, ident: ^Expr_Ident, lanes :=
 // design.md "`source_location() or source_location(<entity>)`" and
 // "`caller_location()`": a constant `runtime.Source_Code_Location` for the call,
 // or for a named entity's declaration. A `caller_location()` default is folded
-// again at every call that omits it, by `substitute_caller_location`.
+// again at every call that omits it, by `default_for_call`.
 @(private = "file")
 check_location :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kind: Builtin_Kind) {
 	// Positional value arguments only (design.md "Parameters").
@@ -1168,8 +1169,9 @@ entity_declaration :: proc(k: ^Checker, e: Expr) -> (span: Span, procedure: stri
 
 // The default of `callee`'s parameter `index` for a call at `at` that omits it.
 // One holding `caller_location()` is folded for *this* call (design.md
-// "`caller_location()`"); any other passes through untouched.
-substitute_caller_location :: proc(k: ^Checker, callee: ^Symbol, index: int, at: Span) -> Expr {
+// "`caller_location()`"), and one reading a parameter to its left reads what this call
+// binds to it, `bound` (`Default_Parameter`); any other passes through untouched.
+default_for_call :: proc(k: ^Checker, callee: ^Symbol, index: int, bound: []Expr, at: Span) -> Expr {
 	default := callee.param_defaults[index]
 	caller := caller_site(k, at)
 	if call, is_call := default.(^Expr_Call); is_call && call.type != INVALID_TYPE && is_caller_location(k.c, call) {
@@ -1200,16 +1202,79 @@ substitute_caller_location :: proc(k: ^Checker, callee: ^Symbol, index: int, at:
 	defer k.location = saved
 	enter_symbol_location(k, declared)
 	enter_procedure_body(k, literal, declared)
-	install_symbols(k.scope, k.c, declared.param_symbols[:index])
+	pointed := make([dynamic]Identifier_Id, context.temp_allocator)
+	reads := default_parameters_read(k.c, declared, index, written, bound, &pointed)
+	for read in reads {
+		install_symbols(k.scope, k.c, {read.symbol})
+	}
 	k.body.caller = &caller
-	clone := clone_expr(k.c, written, {share_literals = true})
+	clone := clone_expr(k.c, written, {share_literals = true, pointed = pointed[:]})
 	mark := len(k.c.diagnostics)
 	check_value_expr(k, clone, declared.params[index], "pass")
 	if !keep_call_diagnostics(k.c, mark, declared, index, at) {
 		return default
 	}
 	expr_base(clone).default_copy = true
+	if len(reads) > 0 {
+		k.c.default_parameters[expr_base(clone)] = reads
+	}
 	return clone
+}
+
+// A parameter that a default copied for one call reads, by a symbol of the call's own:
+// the callee's parameter holds what each call binds to it, and is the caller's too where
+// the call is recursive.
+Default_Parameter :: struct {
+	index:       int,
+	symbol:      Symbol_Id,
+	// The symbol is a pointer to what the call binds, which is a place, or a managed
+	// value the call borrows, that the default reads where it is.
+	pointed:     bool,
+	// What the symbol holds: the argument, or its address when `pointed`.
+	initializer: Expr,
+}
+
+// The parameters the default `written` of parameter `index` names, and in `pointed` the
+// names of those read through a pointer.
+@(private = "file")
+default_parameters_read :: proc(
+	c: ^Compiler, declared: ^Symbol, index: int, written: Expr, bound: []Expr, pointed: ^[dynamic]Identifier_Id,
+) -> []Default_Parameter {
+	reads := make([dynamic]Default_Parameter, c.semantic_allocator)
+	for id, at in declared.param_symbols[:index] {
+		parameter := symbol_of(c, id)
+		if parameter == nil || !names_identifier(written, identifier_text(c, parameter.name)) {
+			continue
+		}
+		mode := symbol_param_mode(c, declared, at)
+		read := Default_Parameter{index = at, initializer = bound[at]}
+		local := parameter^
+		local.kind, local.mode = .Var, .Value
+		// A `self: ^` parameter is a pointer already.
+		if read.pointed = mode == .Inout || mode != .Borrow && type_is_managed(c, parameter.type); read.pointed {
+			local.type = pointer_to(c, parameter.type, mode == .Inout)
+			append(pointed, parameter.name)
+		}
+		if read.pointed || mode == .Borrow {
+			read.initializer = address_of_argument(c, bound[at], local.type)
+		}
+		read.symbol = new_symbol(c, local)
+		append(&reads, read)
+	}
+	return reads[:]
+}
+
+// `&argument`, or `&mut argument`, of the pointer type `type`, unless `argument` is such a
+// pointer already, as in `Type.method(&value)`.
+@(private = "file")
+address_of_argument :: proc(c: ^Compiler, argument: Expr, type: Type_Id) -> Expr {
+	base := expr_base(argument)
+	if type_is_pointer(c, base.type) && pointer_to_element(c, base.type) == pointer_to_element(c, type) {
+		return argument
+	}
+	address := synth_address(c, argument, carrier_is_mutable(c, type), base.span)
+	address.type, address.value_category = type, .Value
+	return address
 }
 
 // The diagnostics checking a default's copy gave since `mark`, past those its
@@ -1244,15 +1309,20 @@ reported_already :: proc(c: ^Compiler, d: Diagnostic) -> bool {
 	return false
 }
 
-// Keeps the written syntax of `literal`'s defaults that name `caller_location`
-// for `substitute_caller_location`, before its signature checks them. A default
+// Keeps the written syntax of `literal`'s defaults that name `caller_location` or a
+// parameter for `default_for_call`, before its signature checks them. A default
 // whose name resolves elsewhere is only checked again to the same result. A
 // procedure literal stays the declaration's own, one value however many calls
 // copy the default.
-keep_written_location_defaults :: proc(c: ^Compiler, literal: ^Expr_Proc) {
+keep_written_defaults :: proc(c: ^Compiler, literal: ^Expr_Proc) {
+	names := make([dynamic]string, context.temp_allocator)
+	append(&names, "caller_location")
 	for parameter in literal.signature.params {
+		for entry in parameter.names {
+			append(&names, entry.name.text)
+		}
 		default := parameter.default
-		if default != nil && expr_base(default) not_in c.written_defaults && names_caller_location(c, default) {
+		if default != nil && expr_base(default) not_in c.written_defaults && names_identifier(default, ..names[:]) {
 			c.written_defaults[expr_base(default)] = clone_expr(c, default, {share_literals = true})
 		}
 	}
@@ -1274,13 +1344,15 @@ is_caller_location :: proc(c: ^Compiler, call: ^Expr_Call) -> bool {
 	return sym != nil && sym.kind == .Builtin && sym.builtin == .Caller_Location
 }
 
+// Whether `e` holds an identifier spelled as one of `names`.
 @(private = "file")
-names_caller_location :: proc(c: ^Compiler, e: Expr) -> bool {
-	if ident, is_ident := e.(^Expr_Ident); is_ident && ident.name == "caller_location" {
+names_identifier :: proc(e: Expr, names: ..string) -> bool {
+	names := names
+	if ident, is_ident := e.(^Expr_Ident); is_ident && slice.contains(names, ident.name) {
 		return true
 	}
-	return expr_children(e, c, proc(data: rawptr, child: Expr) -> bool {
-		return child != nil && names_caller_location((^Compiler)(data), child)
+	return expr_children(e, &names, proc(data: rawptr, child: Expr) -> bool {
+		return child != nil && names_identifier(child, ..(^[]string)(data)^)
 	})
 }
 

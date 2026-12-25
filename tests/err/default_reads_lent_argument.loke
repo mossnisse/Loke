@@ -1,0 +1,38 @@
+// design.md "Evaluation order": a default that reads a parameter to its left reads what
+// the call binds to it, so it borrows from the argument as a written argument would.
+package main;
+
+import "core:mem";
+
+Source :: struct { xs: [dynamic]int }
+impl Source {
+	first :: proc(self: ^, item: ^int = &self.xs[0]) -> ^int { return item; }
+}
+
+both :: proc(a: ^mut [dynamic]int, b: ^mut [dynamic]int = a) {}
+again :: proc(a: ^mut [dynamic]int, b: ^mut [dynamic]int = &mut a^) {}
+beside :: proc(a: inout [dynamic]int, b: []int = a[:]) {}
+slices :: proc(a: []mut int, b: []mut int = a[mut 1:]) {}
+pick :: proc(a: []int, b: []int = a) -> []int { return b; }
+part :: proc(a: [dynamic]int, b: []int = a[1:]) -> int { return b[0]; }
+allocated :: proc(a: mem.Allocator, b: mem.Allocator = a) -> [dynamic]int { return make([dynamic]int, 3, b); }
+count :: proc(a: ^mut [dynamic]int, n: int = a^.len()) -> int { return n; }
+
+mutable_twice :: proc() { xs := [dynamic]int{1}; both(&mut xs); }
+through_a_carrier :: proc(p: ^mut [dynamic]int) { both(p); }
+borrowed_again :: proc() { xs := [dynamic]int{1}; again(&mut xs); }
+beside_inout :: proc() { xs := [dynamic]int{1}; beside(inout xs); }
+two_slices :: proc(xs: []mut int) { slices(xs); }
+returned :: proc() -> []int { xs := [dynamic]int{1}; return pick(xs[:]); }
+kept :: proc() -> int { s := Source{[dynamic]int{1}}; p := s.first(); drop(s); return p^; }
+region :: proc() -> [dynamic]int { arena := mem.Arena.init(); return allocated(arena.allocator()); }
+
+accepted :: proc() -> int {
+	xs := [dynamic]int{1, 2};
+	s := Source{[dynamic]int{1}};
+	n := count(&mut xs) + part(xs) + s.first()^;
+	drop(s);
+	return n + pick(xs[:])[0];
+}
+
+main :: proc() {}

@@ -4,6 +4,7 @@
 package lokec
 
 import "core:slice"
+import "core:strings"
 
 // design.md "Operator declarations": a user operator is a call to the procedure
 // it resolved to, its operands bound in parameter order. Each operator node keeps
@@ -438,14 +439,23 @@ prov_bound_arguments :: proc(graph: ^Flow_Graph, v: ^Expr_Call, input: Prov_Call
 	// design.md "Weakening and reborrows": the mutable loans the arguments take,
 	// which start once they are all evaluated.
 	reserved := make([dynamic]Prov_Reserved, 0, 0, graph.alloc)
+	// What each argument lends besides, which a default after it may read.
+	lends := make([][]int, len(v.bound), graph.alloc)
+	indexed, hold := prov_hold_indexed(graph, v)
 	for step in 0 ..< len(v.bound) {
 		index := call_slot_at(v, step)
+		if step == len(indexed) {
+			prov_end_hold(graph, hold, indexed)
+		}
 		if index == 0 && input.capture != 0 {
 			split_receiver = walk_flow_expr(graph, v.bound[0])
 			graph.captured_values[input.capture] = prov_snapshot(graph, split_receiver, expr_span(v.bound[0]))
 			continue
 		}
+		prov_bind_default_parameters(graph, v, index, actuals, lends, reserved[:])
+		before := len(borrowed)
 		actuals[index] = prov_call_argument(graph, v, index, input, &borrowed, &reserved)
+		lends[index] = borrowed[before:]
 		prov_hold_owner(graph, v.bound[index])
 	}
 	prov_start_reserved(graph, v, reserved[:], actuals, &borrowed)
@@ -454,6 +464,71 @@ prov_bound_arguments :: proc(graph: ^Flow_Graph, v: ^Expr_Call, input: Prov_Call
 		borrowed = prov_join(graph, borrowed, actuals[0])
 	}
 	return
+}
+
+// design.md "Evaluation order": an indexing operator finds its receiver before its
+// indices, and borrows it after them, as a built-in container is indexed
+// (`prov_synthetic_call`). The indices `indexed` it is held for, and the hold.
+@(private = "file")
+prov_hold_indexed :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (indexed: []Expr, hold: []int) {
+	c := graph.k.c
+	operator := symbol_of(c, v.resolution.chosen_overload)
+	if v.resolution.kind != .User_Operator || operator == nil || !strings.has_prefix(operator.operator, "[") {
+		return
+	}
+	// The value a setter stores is no index.
+	indexed = v.bound[1:operator.operator == "[]=" ? len(v.bound) - 1 : len(v.bound)]
+	receiver := v.bound[0]
+	if !prov_indices_may_write(c, indexed) || !in_owned_storage(c, receiver) {
+		return
+	}
+	through: []int
+	if _, _, named := prov_place_of(graph, receiver); !named {
+		through, _, _ = prov_read_through_carrier(graph, receiver, reads_only = true, again = true)
+	}
+	return indexed, prov_hold_place(graph, receiver, indexed, through)
+}
+
+// Declares what the default that argument `index` is, if it is one, reads of the
+// parameters to its left, as this call binds them (`Default_Parameter`): each a local
+// holding the argument, or a pointer to it. One whose loan is reserved until the call
+// starts holds what the reservation does.
+@(private = "file")
+prov_bind_default_parameters :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, actuals, lends: [][]int, reserved: []Prov_Reserved) {
+	if v.bound[index] == nil {
+		return
+	}
+	for read in graph.k.c.default_parameters[expr_base(v.bound[index])] {
+		held := actuals[read.index]
+		name := identifier_text(graph.k.c, symbol_of(graph.k.c, read.symbol).name)
+		if read.pointed {
+			// The loan of the place, without what the place holds.
+			loans := make([dynamic]int, 0, len(lends[read.index]), graph.alloc)
+			for slot in lends[read.index] {
+				if !prov_slot_is_stored(graph.prov_slots[slot]) {
+					append(&loans, slot)
+				}
+			}
+			held = loans[:]
+		}
+		for entry in reserved {
+			if entry.index == read.index {
+				held = entry.hold
+			}
+		}
+		// A diagnostic about the parameter names it.
+		for slot in held {
+			if graph.prov_slots[slot].name == "" {
+				graph.prov_slots[slot].name = name
+			}
+		}
+		declared := new(Decl, graph.alloc)
+		declared.kind = .Var
+		declared.span = expr_span(v.bound[index])
+		declared.symbols = slice.clone([]Symbol_Id{read.symbol}, graph.alloc)
+		declared.values = slice.clone([]Expr{read.initializer}, graph.alloc)
+		prov_declare(graph, declared, slice.clone([][]int{held}, graph.alloc))
+	}
 }
 
 @(private)
@@ -554,7 +629,7 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		prov_call_effects(graph, v)
 		prov_argument_drop_effects(graph, v)
 	}
-	prov_use_reached_at_once(graph, v, borrowed)
+	prov_use_reached_at_once(graph, v, actuals, borrowed)
 	if len(borrowed) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = borrowed, span = v.span, hands_on = true})
 	}

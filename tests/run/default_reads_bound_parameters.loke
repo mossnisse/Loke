@@ -1,0 +1,61 @@
+// design.md "Evaluation order": a default reads what this call binds to the parameters to
+// its left, whatever they are passed as, and a recursive call's are not the caller's own.
+package main;
+import "core:fmt";
+
+Pair :: struct { a: int, n: int }
+Src :: struct { xs: [dynamic]int, name: string }
+Big :: struct { data: [64]int, n: int }
+impl Src {
+	first :: proc(self: ^, at: int = self.xs.len() - 1) -> int { return self.xs[at]; }
+	view :: proc(self, part: []int = self.xs[1:]) -> int { return part[0]; }
+	grow :: proc(self: inout, by: int = self.xs[0]) -> int { self.xs.append(by); return self.xs.len(); }
+	get :: operator([]) proc(self: ^, i: int, step: int = i) -> int { return self.xs[i] * 100 + step; }
+}
+chain :: proc(a: int, b: int = a + 1, c: int = a + b) -> int { return a * 100 + b * 10 + c; }
+literal :: proc(a: int, p: Pair = {a = a, n = -a}) -> int { return p.a * 10 + p.n; }
+text :: proc(s: string, n: int = s.len(), v: string_view = s) -> int { return n * 10 + v.len(); }
+moved :: proc(s: move [dynamic]int, n: int = s.len()) -> int { return s.len() * 10 + n; }
+big :: proc(b: Big, n: int = b.n, c: int = n) -> int { return n + c; }
+gen :: proc(x: $T, y: T = x) -> T { return y; }
+box_len :: proc(b: Box([3]int), n: int = b^[2]) -> int { return n; }
+call :: proc(f: proc(x: int) -> int, n: int = f(4)) -> int { return n; }
+twice :: proc(x: int) -> int { return x * 2; }
+outer :: proc(a: int, b: int = chain(a)) -> int { return b; }
+inout_pair :: proc(p: inout Pair, n: int = p.n) -> int { p.n += 1; return n; }
+via_pointer :: proc(p: ^mut Pair, n: int = p.n) -> int { p^.n += n; return p^.n; }
+at_compile_time :: proc(p: inout Pair, n: int = p.n, m: int = p.a) -> int { p.n = 7; return n * 10 + m; }
+folded :: proc() -> int { p := Pair{3, 4}; return at_compile_time(inout p) * 10 + p.n; }
+FOLDED :: folded();
+CHAIN :: chain(2);
+// `q` borrows this call's `a`; the default reads the inner one's.
+down :: proc(a: ^mut int, depth: int, b: int = a^) -> int {
+	if (depth == 0) { return b; }
+	local := b + 5;
+	q := &mut a^;
+	r := down(&mut local, depth - 1);
+	q^ += 1;
+	return r;
+}
+mk :: proc() -> [dynamic]int { return [dynamic]int{4, 5, 6}; }
+sum :: proc(v: [dynamic]int, w: []int = v[1:]) -> int { return w[0] + w[1] + v.len(); }
+
+main :: proc() {
+	s := Src{[dynamic]int{7, 8, 9}, "abc"};
+	fmt.println(s.first(), s.view());
+	fmt.println(s.grow());
+	fmt.println(s[1], s.first(0));
+	fmt.println(chain(1), chain(1, 5), literal(3), text(s.name), text("hello"), moved([dynamic]int{1, 2}));
+	fmt.println(big(Big{n = 6}), gen(5), gen("x"), box_len(box([3]int{1, 2, 3})), call(twice), outer(1));
+	p := Pair{1, 2};
+	fmt.println(inout_pair(inout p), p.n);
+	fmt.println(via_pointer(&mut p));
+	fmt.println(p.n, FOLDED, CHAIN);
+	x := 1;
+	fmt.println(down(&mut x, 2), x);
+	fmt.println(sum(mk()), sum(s.xs));
+	rows := [2]Pair{{1, 2}, {3, 4}};
+	foreach (i in 0 ..< 2) { fmt.println(inout_pair(inout rows[i])); fmt.println(rows[i].n); }
+	done: int;
+	parallel { spawn done = sum(s.xs); } fmt.println(done);
+}

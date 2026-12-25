@@ -1,0 +1,33 @@
+L0511
+@12:81
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0511
+@13:106
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0512
+@14:71
+`xs` cannot be moved here: a read-only slice of it is still in use
+L0511
+@15:93
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0512
+@16:72
+`xs` cannot be assigned here: a read-only slice of it is still in use
+L0511
+@17:71
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0641
+@18:72
+`xs` cannot be used here: a read-only reborrow of it is still in use
+L0512
+@19:36
+`b` cannot be assigned here: a read-only pointer of it is still in use
+L0511
+@22:49
+this write of `x` is not compatible with the mutable pointer of it that is still in use
+L0641
+@23:52
+`xs` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@24:59
+`list` cannot be used here: a mutable reborrow of it is still in use

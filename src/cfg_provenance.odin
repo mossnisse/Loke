@@ -687,10 +687,26 @@ prov_consume :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) 
 @(private)
 prov_drop_reads :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> bool {
 	sym := symbol_of(graph.k.c, id)
-	if sym == nil || len(prov_content_slots(graph, id)) == 0 {
-		return false
+	return sym != nil && len(prov_content_slots(graph, id)) > 0 && prov_drop_reads_type(graph.k.c, sym.type)
+}
+
+@(private = "file")
+prov_drop_reads_type :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return type_drop_runs_hook(c, type) || type_reaches_waker(c, type) != INVALID_TYPE
+}
+
+// As `prov_drop_reads`, for the value of `type` a store ends in the place `path` below
+// `root`, or `path` below what `through` name.
+@(private)
+prov_overwritten_drop_use :: proc(graph: ^Flow_Graph, type: Type_Id, root: Root_Id, through: []int, path: []Proj_Step, span: Span) {
+	if !type_carries_borrow(graph.k.c, type).any || !prov_drop_reads_type(graph.k.c, type) {
+		return
 	}
-	return type_drop_runs_hook(graph.k.c, sym.type) || type_reaches_waker(graph.k.c, sym.type) != INVALID_TYPE
+	held := root != NO_ROOT ? prov_content_at(graph, root, path) : prov_load_content(graph, through, path, type, span)
+	if len(held) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span})
+		prov_reach(graph, held, span)
+	}
 }
 
 @(private)

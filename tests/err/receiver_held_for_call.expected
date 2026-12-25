@@ -1,0 +1,33 @@
+L0511
+@24:93
+this write of `row` is not compatible with the read-only borrow of it that is still in use
+L0511
+@28:56
+this write of `rows` is not compatible with the read-only borrow of it that is still in use
+L0512
+@31:84
+`b` cannot be moved here: a read-only borrow of it is still in use
+L0641
+@32:45
+`rows` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@35:2
+`m` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@40:62
+`cell` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@41:64
+`cell` cannot be used here: a mutable reborrow of it is still in use
+L0511
+@42:107
+this write of `xs` is not compatible with the mutable slice of it that is still in use
+L0511
+@43:110
+this write of `xs` is not compatible with the mutable slice of it that is still in use
+L0511
+@44:72
+this write of `rows` is not compatible with the reserved borrow of it that is still in use
+L0511
+@45:57
+this write of `rows` is not compatible with the reserved borrow of it that is still in use

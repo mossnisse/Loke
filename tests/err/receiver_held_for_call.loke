@@ -1,0 +1,60 @@
+// design.md "Parameter semantics and ABI lowering": a receiver is an argument like any
+// other: borrowed until the call returns, and through the arguments after it.
+package main;
+
+import "core:mem";
+
+Row :: struct { xs: [dynamic]int }
+Cell :: struct { row: ^mut Row }
+impl Row {
+	value :: proc(self, n: int) -> int { return self.xs.len() + n; }
+	at :: operator([]) proc(self: ^, i: int) -> int { return self.xs[i]; }
+	put :: operator([]=) proc(self: inout, i: int, value: int) { self.xs[i] = value; }
+}
+impl []mut Row { wipe :: proc(self, seen: []Row) {} }
+
+grow :: proc(rows: inout [dynamic]Row) -> int { rows.clear(); rows.shrink(); return 0; }
+grow_ints :: proc(xs: inout [dynamic]int) -> int { xs.clear(); xs.shrink(); return 0; }
+reset :: proc(row: inout Row) -> int { row = Row{}; return 0; }
+ended :: proc(b: move Box(Row)) -> mem.Allocator { return mem.default_allocator(); }
+by_inout :: proc(cell: inout Cell, row: ^Row) {}
+by_pointer :: proc(cell: ^Cell, row: ^mut Row) {}
+filled :: proc() -> [dynamic]Row { return [dynamic]Row{Row{[dynamic]int{1, 2}}}; }
+
+value_receiver :: proc() -> int { row := Row{[dynamic]int{1}}; return row.value(reset(inout row)); }
+in_a_task :: proc() -> int {
+	rows := filled();
+	n: int;
+	parallel { spawn n = rows[0].value(1); _ = grow(inout rows); }
+	return n;
+}
+cloned :: proc() -> int { b := box(Row{[dynamic]int{1}}); return b^.xs.clone(ended(move(b))).len(); }
+mutable_receiver :: proc(rows: []mut Row) { rows.wipe(rows); }
+map_view :: proc(m: ^mut map[int]int) -> int {
+	keys := m^.keys();
+	m^.clear();
+	n := 0;
+	foreach (key in keys) { n += key; }
+	return n;
+}
+reached_by_inout :: proc(row: ^mut Row) { cell := Cell{row}; by_inout(inout cell, cell.row); }
+reached_by_pointer :: proc(row: ^mut Row) { cell := Cell{row}; by_pointer(&cell, cell.row); }
+split :: proc() -> int { xs := [dynamic]int{1, 2}; r := xs[mut :]; a, b := r.split_at_mut(grow_ints(inout xs)); return a.len() + b.len(); }
+chunked :: proc() { xs := [dynamic]int{1, 2}; r := xs[mut :]; foreach (chunk in r.chunks_mut(grow_ints(inout xs) + 1)) { chunk[0] = 1; } }
+indexed :: proc() -> int { rows := filled(); return rows[0][grow(inout rows)]; }
+stored :: proc() { rows := filled(); rows[0][grow(inout rows)] = 1; }
+
+accepted :: proc(m: ^mut map[int]int) -> int {
+	xs := [dynamic]int{1, 2, 3, 4};
+	a, b := xs[mut :].split_at_mut(xs.len() / 2);
+	a[0] = b[0];
+	row := Row{[dynamic]int{1, 2}};
+	row[row.xs.len() - 1] = row[0] + row.value(row.xs.len());
+	add := proc(n: int) -> int capture(&mut xs) { xs[0] += n; return xs[0]; };
+	n := add(add(1));
+	foreach (key in m^.keys()) { n += key; }
+	m^.clear();
+	return n;
+}
+
+main :: proc() {}

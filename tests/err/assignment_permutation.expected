@@ -1,4 +1,13 @@
 L0641
+@14:90
+`links` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@15:77
+`links` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@16:91
+`links` cannot be used here: a mutable reborrow of it is still in use
+L0641
 @28:11
 `links` cannot be used here: a mutable reborrow of it is still in use
 L0641

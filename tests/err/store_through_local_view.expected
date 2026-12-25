@@ -13,6 +13,9 @@ L0641
 L0641
 @215:15
 `arr` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@227:28
+`s` cannot be used here: a mutable reborrow of it is still in use
 L0511
 @229:2
 this write of `e` is not compatible with the mutable pointer of it that is still in use

@@ -124,7 +124,7 @@ Body_Context :: struct {
 	// `hoist_local_lifecycle_hooks`.
 	following:         ^Following_Stmts,
 	// The call a default is checked again for, whose site `caller_location()`
-	// names (`substitute_caller_location`).
+	// names (`default_for_call`).
 	caller:            ^Caller_Site,
 }
 
@@ -1290,7 +1290,7 @@ resolve_proc_signature :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symb
 		is_foreign    = symbol.is_foreign,
 	}
 	saw_c_vararg := false
-	keep_written_location_defaults(k.c, literal)
+	keep_written_defaults(k.c, literal)
 
 	for &parameter, position in literal.signature.params {
 		// design.md "`@(c_vararg)`": checker-only, never a lowered parameter.

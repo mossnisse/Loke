@@ -150,16 +150,39 @@ emit_equal :: proc(e: ^Emitter, type: Type_Id, lhs, rhs: string) -> string {
 // A direct call of the inherent `==` `equal` on two `type` values in memory.
 @(private)
 emit_equal_hook_call :: proc(e: ^Emitter, equal: Symbol_Id, type: Type_Id, left, right: string) -> string {
-	return emit_value(
-		e, "call i1 %s(%s, %s)", callee_name(e, equal),
-		hook_argument(e, equal, 0, type, left), hook_argument(e, equal, 1, type, right),
-	)
+	return emit_key_hook_call(e, equal, "i1", type, {left, right})
 }
 
 // A direct call of the inherent `hash` `hash` on a `type` value in memory.
 @(private)
 emit_hash_hook_call :: proc(e: ^Emitter, hash: Symbol_Id, type: Type_Id, address, seed: string) -> string {
-	return emit_value(e, "call i64 %s(%s, i64 %s)", callee_name(e, hash), hook_argument(e, hash, 0, type, address), seed)
+	return emit_key_hook_call(e, hash, "i64", type, {address}, seed)
+}
+
+// `hook` on the `type` values at `addresses`, and `seed` where there is one. One with
+// a foreign calling convention is given them as C passes them (`emit_foreign_call`).
+@(private = "file")
+emit_key_hook_call :: proc(e: ^Emitter, hook: Symbol_Id, result: string, type: Type_Id, addresses: []string, seed := "") -> string {
+	symbol := symbol_of(e.c, hook)
+	c_convention := convention_is_foreign(proc_convention_of(e, symbol))
+	operands := make([dynamic]string, 0, 2)
+	for address, index in addresses {
+		switch {
+		case !c_convention:
+			append(&operands, hook_argument(e, hook, index, type, address))
+		case param_mode_is_pointer(symbol_param_mode(e.c, symbol, index)):
+			append(&operands, address)
+		case:
+			append(&operands, load_temporary(e, type, address))
+		}
+	}
+	if seed != "" {
+		append(&operands, c_convention ? seed : fmt.aprintf("i64 %s", seed))
+	}
+	if c_convention {
+		return emit_foreign_call(e, callee_name(e, hook), type_of(e.c, symbol.proc_type), operands[:], symbol, nil)
+	}
+	return emit_value(e, "call %s %s(%s)", result, callee_name(e, hook), strings.join(operands[:], ", "))
 }
 
 // design.md "Comparison operators": parts compare in order, and the first

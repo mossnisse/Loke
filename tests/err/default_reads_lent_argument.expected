@@ -1,0 +1,24 @@
+L0511
+@21:55
+this write of `xs` is not compatible with the reserved pointer of it that is still in use
+L0641
+@22:51
+`a` cannot be used here: a mutable reborrow of it is still in use
+L0511
+@23:57
+this write of `xs` is not compatible with the reserved pointer of it that is still in use
+L0511
+@24:62
+this write of `xs` is not compatible with the reserved borrow of it that is still in use
+L0641
+@25:37
+`a` cannot be used here: a mutable reborrow of it is still in use
+L0526
+@26:61
+this slice cannot be returned: `xs` ends when this procedure returns
+L0512
+@27:71
+`s` cannot be dropped here: a read-only borrow of it is still in use
+L0592
+@28:70
+this result is backed by `arena`, an allocator region that ends when this procedure returns

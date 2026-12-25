@@ -2094,6 +2094,9 @@ eval_bind_arguments :: proc(
 		}
 		argument := index < len(args) ? args[index] : Expr(nil)
 		is_default := is_default_argument(symbol, index, argument)
+		if is_default {
+			eval_bind_default_parameters(ev, frame, symbol, argument) or_return
+		}
 
 		if !is_default {
 			pop(&ev.frames)
@@ -2114,6 +2117,19 @@ eval_bind_arguments :: proc(
 		if binding := symbol.param_symbols[index]; binding != INVALID_SYMBOL {
 			frame.locals[binding] = slot
 		}
+	}
+	return true
+}
+
+// What the default `argument` reads of the parameters already bound (`Default_Parameter`).
+@(private = "file")
+eval_bind_default_parameters :: proc(ev: ^Evaluator, frame: ^Eval_Frame, symbol: ^Symbol, argument: Expr) -> bool {
+	for read in ev.k.c.default_parameters[expr_base(argument)] {
+		slot := frame.locals[symbol.param_symbols[read.index]]
+		if read.pointed {
+			slot = eval_slot(ev, Eval_Value{kind = .Nil, type = symbol_of(ev.k.c, read.symbol).type, target = slot}) or_return
+		}
+		frame.locals[read.symbol] = slot
 	}
 	return true
 }

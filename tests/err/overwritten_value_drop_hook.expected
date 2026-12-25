@@ -1,0 +1,21 @@
+L0512
+@9:57
+`b` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@10:67
+`b` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@11:76
+`b` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@12:82
+`b` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@13:69
+`b` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@14:72
+`b` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@15:81
+`b` cannot be dropped here: a read-only pointer of it is still in use
