@@ -6597,6 +6597,18 @@ its declaration rather than by its address, so an instance does not depend on wh
 linker folds together. The [global write effects](design.md#global-write-effects) count a
 procedure in a constant as used as a value wherever the constant is.
 
+### Smaller decisions from the December 2026 reviews
+
+- **An attribute before a `self` that shares its type.** In `@(escape) self, other: ^T` the
+  receiver's own type is written by the first name alone, so an attribute there could only be
+  meant for the names after it, and [Receiver forms](design.md#receiver-forms) says so.
+- **A type application with no arguments.** `x: pick();` parses, since a
+  [call that computes a type](design.md#type-and-typeid) may take none. A type that is not
+  generic is refused by the checker, which can name it.
+- **`@(require_results)` on an operator.** An operator overload is a procedure with a name, and
+  `a.plus(b)` already required its result. That `a + b` did not made the attribute depend on
+  the spelling of the call.
+
 ### Compiler architecture audit (2026-09-28)
 
 The audit of `b2cc712` and its follow-up favored enforcing existing phase

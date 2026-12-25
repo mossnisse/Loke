@@ -320,27 +320,30 @@ report_discarded_required_results :: proc(k: ^Checker, expr: Expr) {
 	}
 }
 
-// design.md "@(require_results)": the call whose result `value` is, or nil. A
-// value built in place, such as `.err(code)`, was produced by no call.
-producing_call :: proc(value: Expr) -> ^Expr_Call {
-	call, is_call := value.(^Expr_Call)
-	if !is_call {
-		return nil
+// design.md "@(require_results)": whether `value` is what a call returned, that of
+// an operator overload included. A value built in place, such as `.err(code)`, was
+// produced by none.
+is_call_result :: proc(value: Expr) -> bool {
+	base := expr_base(value)
+	if base == nil || base.type == INVALID_TYPE {
+		return false
 	}
-	if _, built := call.operation.(Call_Union_Construct); built {
-		return nil
+	if call, is_call := value.(^Expr_Call); is_call {
+		_, built := call.operation.(Call_Union_Construct)
+		return !built
 	}
-	return call
+	return base.resolution.kind == .User_Operator
 }
 
 // Whether a call's result must be handled, and the declaration or group that
 // says so; an empty name means the result type requires it.
-required_result_of_call :: proc(k: ^Checker, call: ^Expr_Call) -> (name: string, required: bool) {
+required_result_of_call :: proc(k: ^Checker, value: Expr) -> (name: string, required: bool) {
+	call, is_call := value.(^Expr_Call)
 	// design.md "Union argument expansion": the value is one of its calls'.
-	if call.dispatch != nil {
+	if is_call && call.dispatch != nil {
 		for entry in call.dispatch.cases {
-			if arm, is_call := entry.arm.(^Expr_Call); is_call {
-				if name, required = required_result_of_call(k, arm); required {
+			if is_call_result(entry.arm) {
+				if name, required = required_result_of_call(k, entry.arm); required {
 					return
 				}
 			}
@@ -348,13 +351,16 @@ required_result_of_call :: proc(k: ^Checker, call: ^Expr_Call) -> (name: string,
 		return "", false
 	}
 	// A generic call chose an instance; the attribute is on its template.
-	if declared := declaration_of_choice(k, call.resolution.chosen_overload); declared != nil && declared.require_results {
+	base := expr_base(value)
+	if declared := declaration_of_choice(k, base.resolution.chosen_overload); declared != nil && declared.require_results {
 		return identifier_text(k.c, declared.name), true
 	}
-	if group := symbol_of(k.c, call.group); group != nil && group.require_results {
-		return identifier_text(k.c, group.name), true
+	if is_call {
+		if group := symbol_of(k.c, call.group); group != nil && group.require_results {
+			return identifier_text(k.c, group.name), true
+		}
 	}
-	return "", type_requires_results(k.c, call.type)
+	return "", type_requires_results(k.c, base.type)
 }
 
 // Rewrites `pkg.builtin(...)` to the identifier form, keeping the written span.

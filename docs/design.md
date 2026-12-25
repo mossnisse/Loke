@@ -11981,8 +11981,9 @@ outcome = save();       // ERROR: overwritten or out of scope before a read
 The requirement can originate in either a declaration or a result type:
 
 - On a procedure declaration, it applies to that procedure's results regardless
-  of their types. On a procedure group or foreign block, it applies to the
-  procedures in that group or block.
+  of their types. An [operator overload](#operator-declarations)'s is asked for
+  where the operator is used: `a + b` is a call of it. On a procedure group or
+  foreign block, it applies to the procedures in that group or block.
 - On a type declaration (a union, struct, enum, or distinct type), it is a
   property of the type. It also applies when an aggregate contains that type,
   and is preserved through overloads, generic instances, imports, and calls

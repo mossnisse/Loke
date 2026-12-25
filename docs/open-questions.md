@@ -152,12 +152,6 @@ a demonstrably smaller set of semantic rules.
   `foreign_spill_operand`; `emit_address_at` spells out what `element_address` and
   `gep_at` do for a field and a fixed array's element; and `prov_declare` and
   `prov_declare_region` build one field path twice.
-- **`@(require_results)` on an operator.** The attribute is accepted on an `operator`
-  member and does nothing: `u := a + a;` with `u` never read is not reported, and neither is
-  an operator whose result type is marked, while a method or a `hook(convert)` is.
-  [`@(require_results)`](design.md#require_results) speaks of a call's results and of a
-  procedure declaration. Decide whether an operator's use is such a call, or reject the
-  attribute there.
 - **What a debugger shows under `-g`.** `Box(T)` and `Simd(T, N)` are opaque blocks, so a
   list linked by boxes cannot be followed. cdb cannot read an `f16` ("Type information
   missing"), which may be its own limit. The `static` locals of sibling blocks all belong to the

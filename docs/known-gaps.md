@@ -112,7 +112,10 @@ add :: proc(n: int, a: int = 0, b: int = 0) -> int { return n + a - b; }
 total :: proc(u: U) -> int { return add(add(add(0, ..u), ..u), ..u); }
 ```
 
-Binding each inner call to a local first makes it linear.
+Binding each inner call to a local first makes it linear. The compiler could do the same,
+by evaluating a nested expansion once into a local of its own ahead of the switch, but the
+switch has no place for one, and each phase that reads an expansion would need to know of
+it. That is more than the problem is worth until a program nests more than a few levels.
 
 ### The wrapper of a `@(cold)` procedure with a foreign convention is not cold
 

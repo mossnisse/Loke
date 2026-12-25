@@ -95,14 +95,13 @@ report_unread_required_bindings :: proc(k: ^Checker, d: ^Decl) {
 		}
 		// Only a call's result is asked about, as `note_required_write` asks it.
 		initializer, _ := declared_initializer(d, index)
-		call := producing_call(initializer)
-		if call == nil || call.type == INVALID_TYPE {
+		if !is_call_result(initializer) {
 			continue
 		}
 		required := type_requires_results(k.c, sym.type)
 		source := ""
 		if !required && index < len(d.values) {
-			source, required = required_result_of_call(k, call)
+			source, required = required_result_of_call(k, initializer)
 		}
 		if !required {
 			continue

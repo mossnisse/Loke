@@ -1370,11 +1370,10 @@ walk_flow_decl_lifecycle :: proc(graph: ^Flow_Graph, d: ^Decl) {
 @(private = "file")
 note_required_write :: proc(graph: ^Flow_Graph, id: Symbol_Id, value: Expr) {
 	sym := symbol_of(graph.k.c, id)
-	call := producing_call(value)
-	if sym == nil || !sym.named || graph.current == NO_BLOCK || call == nil || prov_type(graph, call) == INVALID_TYPE {
+	if sym == nil || !sym.named || graph.current == NO_BLOCK || !is_call_result(value) {
 		return
 	}
-	if source, required := required_result_of_call(graph.k, call); required {
+	if source, required := required_result_of_call(graph.k, value); required {
 		event := len(graph.blocks[graph.current].events) - 1
 		append(&graph.required, Required_Write{graph.current, event, source})
 	}

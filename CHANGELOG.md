@@ -661,6 +661,9 @@ checklist.
 - A capture literal in a parameter's default is `L0716`, as anywhere outside a procedure body
   ([Capture literals](docs/design.md#capture-literals)). It was accepted. Upgrade by moving it into a
   procedure the default calls.
+- [`@(require_results)`](docs/design.md#require_results) on an operator overload, or on the type of its
+  result, holds where the operator is used: `sum := a + a;` with `sum` never read is L0698, as
+  `sum := a.plus(a);` was. To upgrade, use the result or write `_ = a + a;`.
 
 ### Added
 
