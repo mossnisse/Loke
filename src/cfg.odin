@@ -727,6 +727,25 @@ leave_flow_scope :: proc(graph: ^Flow_Graph) {
 	resize(&graph.in_scope, cleanups)
 }
 
+// Closes the scope of an arm of a union argument expansion, which its slice literals
+// outlive: the block holding the statement ends them (design.md "Slice literals").
+@(private = "file")
+leave_flow_arm :: proc(graph: ^Flow_Graph) {
+	start := graph.scopes[len(graph.scopes) - 1]
+	literals := make([dynamic]Flow_Cleanup, context.temp_allocator)
+	for index := start; index < len(graph.in_scope); {
+		action := graph.in_scope[index]
+		if action.kind == .Prov_Root && graph.roots[int(action.root)].kind == .Slice_Literal {
+			append(&literals, action)
+			ordered_remove(&graph.in_scope, index)
+		} else {
+			index += 1
+		}
+	}
+	leave_flow_scope(graph)
+	append(&graph.in_scope, ..literals[:])
+}
+
 @(private)
 register_cleanup :: proc(graph: ^Flow_Graph, action: Flow_Cleanup) {
 	action := action
@@ -1645,24 +1664,33 @@ walk_clone_via :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, index: int) {
 }
 
 // A header declaration is scoped to the whole statement (design.md "Control-flow
-// headers"), as in `emit_if`/`emit_for`/`emit_switch`. The caller closes it with
-// `defer leave_flow_scope(graph)`.
+// headers"), as in `emit_if`/`emit_for`/`emit_switch`; a header that declares
+// nothing leaves its slice literals to the block around it (design.md "Slice
+// literals"). The caller closes it with `defer leave_flow_header_scope(graph, init)`.
 @(private = "file")
 enter_flow_header_scope :: proc(graph: ^Flow_Graph, init: Stmt) {
+	if init == nil {
+		return
+	}
 	enter_flow_scope(graph)
+	start := len(graph.in_scope)
+	walk_flow_stmt(graph, init, extend = true, lends = true)
+	// The initial statement's temporaries end after what it declares.
+	for &action in graph.in_scope[start:] { action.temps = len(graph.temp_roots) }
+	emit_panic_point(graph) // what the header goes on to evaluate may panic
+}
+
+@(private = "file")
+leave_flow_header_scope :: proc(graph: ^Flow_Graph, init: Stmt) {
 	if init != nil {
-		start := len(graph.in_scope)
-		walk_flow_stmt(graph, init, extend = true, lends = true)
-		// The initial statement's temporaries end after what it declares.
-		for &action in graph.in_scope[start:] { action.temps = len(graph.temp_roots) }
-		emit_panic_point(graph) // what the header goes on to evaluate may panic
+		leave_flow_scope(graph)
 	}
 }
 
 @(private = "file")
 walk_flow_if :: proc(graph: ^Flow_Graph, s: ^Stmt_If) {
 	enter_flow_header_scope(graph, s.init)
-	defer leave_flow_scope(graph)
+	defer leave_flow_header_scope(graph, s.init)
 	// The condition's temporaries end before either branch runs.
 	mark := mark_temporaries(graph)
 	walk_flow_expr(graph, s.cond)
@@ -1692,7 +1720,7 @@ walk_flow_if :: proc(graph: ^Flow_Graph, s: ^Stmt_If) {
 @(private = "file")
 walk_flow_for :: proc(graph: ^Flow_Graph, s: ^Stmt_For) {
 	enter_flow_header_scope(graph, s.init)
-	defer leave_flow_scope(graph)
+	defer leave_flow_header_scope(graph, s.init)
 	head := new_flow_block(graph)
 	link(graph, graph.current, head)
 	graph.current = head
@@ -2011,7 +2039,7 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 			end_temporaries(graph, mark, expr_base(s.subject), expr_span(s.subject))
 		}
 		graph.statement_temps = outer_temps
-		leave_flow_scope(graph)
+		leave_flow_header_scope(graph, s.init)
 	}
 	// A switch over a temporary consumes it into the case binding; one over a
 	// place borrows it, for the whole switch.
@@ -2075,6 +2103,7 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 			link(graph, graph.current, merge)
 		}
 	}
+	arms := begin_arms(graph)
 	roots := len(graph.temp_roots)
 	arm_roots := make([dynamic]Root_Id, graph.alloc)
 	carried := make([dynamic]int, graph.alloc)
@@ -2116,13 +2145,16 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 		if c.arm != nil {
 			emit_panic_point(graph)
 			append(&carried, ..walk_flow_expr(graph, c.arm))
+			leave_flow_arm(graph)
+		} else {
+			leave_flow_scope(graph)
 		}
-		leave_flow_scope(graph)
 		if graph.current != NO_BLOCK { append(&arm_roots, ..graph.temp_roots[roots:]) }
 		resize(&graph.temp_roots, roots)
 		link(graph, graph.current, merge)
 	}
 	append(&graph.temp_roots, ..arm_roots[:])
+	forget_arm_values(graph, arms, carried[:])
 	graph.current = merge
 	return carried[:]
 }
@@ -2373,6 +2405,36 @@ walk_flow_composite :: proc(graph: ^Flow_Graph, v: ^Expr_Composite) -> []int {
 	return nil
 }
 
+// Where an expression's arms leave: the block, and the first slot an arm makes.
+@(private = "file")
+Arms_Mark :: struct {
+	entry: Block_Id,
+	slots: int,
+}
+
+@(private = "file")
+begin_arms :: proc(graph: ^Flow_Graph) -> Arms_Mark {
+	return {graph.current, graph.mode == .Lifecycle ? 0 : len(graph.prov_slots)}
+}
+
+// The value of an expression joins what each of its arms `carried`, on whichever path
+// ran. The slots an arm made hold nothing where another ran: one an earlier round of a
+// loop took may have ended since. So they are emptied where the arms leave.
+@(private = "file")
+forget_arm_values :: proc(graph: ^Flow_Graph, arms: Arms_Mark, carried: []int) {
+	if graph.mode == .Lifecycle {
+		return
+	}
+	current := graph.current
+	defer graph.current = current
+	graph.current = arms.entry
+	for slot in carried {
+		if slot >= arms.slots && graph.prov_slots[slot].symbol == INVALID_SYMBOL && !prov_slot_is_stored(graph.prov_slots[slot]) {
+			prov_emit(graph, Prov_Event{kind = .Def, slot = slot, loan = NO_LOAN})
+		}
+	}
+}
+
 // A branch's temporaries and cleanups reach the merge only if the branch does.
 @(private = "file")
 walk_flow_cond :: proc(graph: ^Flow_Graph, v: ^Expr_Cond) -> []int {
@@ -2380,10 +2442,10 @@ walk_flow_cond :: proc(graph: ^Flow_Graph, v: ^Expr_Cond) -> []int {
 	kills, unwind_kills := graph.kills, graph.unwind_kills
 	defer relink_after_arms(graph, kills, unwind_kills)
 	roots, cleanups := len(graph.temp_roots), len(graph.in_scope)
-	entry := graph.current
+	arms := begin_arms(graph)
 	merge := new_flow_block(graph)
 	graph.current = new_flow_block(graph)
-	link(graph, entry, graph.current)
+	link(graph, arms.entry, graph.current)
 	then_loans := walk_flow_expr(graph, v.then)
 	then_reaches := graph.current != NO_BLOCK
 	then_roots: []Root_Id
@@ -2396,7 +2458,7 @@ walk_flow_cond :: proc(graph: ^Flow_Graph, v: ^Expr_Cond) -> []int {
 	resize(&graph.in_scope, cleanups)
 	link(graph, graph.current, merge)
 	graph.current = new_flow_block(graph)
-	link(graph, entry, graph.current)
+	link(graph, arms.entry, graph.current)
 	else_loans := walk_flow_expr(graph, v.otherwise)
 	else_reaches := graph.current != NO_BLOCK
 	if !else_reaches {
@@ -2407,7 +2469,9 @@ walk_flow_cond :: proc(graph: ^Flow_Graph, v: ^Expr_Cond) -> []int {
 	append(&graph.in_scope, ..then_cleanups)
 	link(graph, graph.current, merge)
 	graph.current = then_reaches || else_reaches ? merge : NO_BLOCK
-	return prov_join(graph, then_loans, else_loans)
+	carried := prov_join(graph, then_loans, else_loans)
+	forget_arm_values(graph, arms, carried)
+	return carried
 }
 
 @(private = "file")
@@ -2428,9 +2492,11 @@ walk_flow_or_else :: proc(graph: ^Flow_Graph, v: ^Expr_Or_Else) -> []int {
 		graph.current = resume
 		return prov_payload_content(graph, value_loans, prov_type(graph, v.value), prov_type(graph, v), v.span)
 	}
+	arms := begin_arms(graph)
 	merge := fork_flow_branch(graph)
 	drops_error(graph, v)
 	fallback_loans := walk_flow_expr(graph, v.fallback)
+	forget_arm_values(graph, arms, fallback_loans)
 	link(graph, graph.current, merge)
 	graph.current = merge
 	payload := prov_payload_content(graph, value_loans, prov_type(graph, v.value), prov_type(graph, v), v.span)

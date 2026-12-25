@@ -313,14 +313,18 @@ require_map_key_policy :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
 require_nested_map_key_policies :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
 	seen: Type_Walk
 	defer delete(seen)
-	return require_nested_map_key_policies_walk(k, type, span, &seen)
+	if !require_nested_map_key_policies_walk(k, type, span, &seen) {
+		return false
+	}
+	type_note_answer(k.c, type, seen, .Map_Keys)
+	return true
 }
 
 @(private = "file")
 require_nested_map_key_policies_walk :: proc(k: ^Checker, type: Type_Id, span: Span, seen: ^Type_Walk) -> bool {
 	if type == INVALID_TYPE { return true }
 	info := type_of(k.c, type)
-	if info == nil || !type_walk_enter(seen, type, info) { return true }
+	if info == nil || .Map_Keys in info.known || !type_walk_enter(seen, type, info) { return true }
 	if info.kind == .Map && !require_map_key_policy(k, type, span) {
 		return false
 	}

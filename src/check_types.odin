@@ -122,10 +122,10 @@ check_finite_size :: proc(k: ^Checker, type: Type_Id, span: Span, path: ^[dynami
 	return ok
 }
 
-// A record whose fields are still being resolved: its declaration signature is
-// on the stack.
+// A record or a distinct type whose parts are still being resolved: its declaration
+// signature is on the stack.
 record_resolving :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
-	return (info.kind == .Struct || info.kind == .Union) && type_resolving(c, info)
+	return info.kind in DECLARED_KINDS && type_resolving(c, info)
 }
 
 // A record or an enum whose members are still being resolved.
@@ -790,7 +790,7 @@ gate_type :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
 	}
 	if !type_is_supported(k.c, type) {
 		// design.md "Interfaces as reusable constraints".
-		if interface := type_component(k.c, type, type_is_interface); interface != INVALID_TYPE {
+		if interface := interface_component(k.c, type); interface != INVALID_TYPE {
 			name := type_name(k.c, interface)
 			errorf(k.c, span, "L0441", "`%s` is an interface, which is compile-time metadata; write `dyn %s` for a runtime value", name, name)
 			return false

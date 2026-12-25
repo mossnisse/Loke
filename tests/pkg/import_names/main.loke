@@ -1,0 +1,12 @@
+package main;
+
+// design.md "Import statement": `_` names nothing, so it may be written twice, and a last
+// path element that is no identifier gives no default name.
+import "core:fmt";
+import _ "exta";
+import _ "extb";
+import "my-ext";
+import "shared.lib";
+import lib "shared.lib";
+
+main :: proc() { fmt.println(lib.VALUE); }

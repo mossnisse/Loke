@@ -123,10 +123,11 @@ path_below :: proc(base, path: string) -> (relative: string, below: bool) {
 	return relative, err == nil && relative != ".." && !strings.has_prefix(relative, "../")
 }
 
-// Produces a temporary absolute, cleaned, `/`-separated path.
+// Produces a temporary absolute, cleaned, `/`-separated path, with no short name of the
+// host's (`expand_short_names`).
 canonical_dir :: proc(path: string) -> string {
 	absolute, abs_err := absolute_path(path, context.temp_allocator)
-	return forward_slashes(filepath.clean(abs_err == nil ? absolute : path, context.temp_allocator) or_else path)
+	return expand_short_names(forward_slashes(filepath.clean(abs_err == nil ? absolute : path, context.temp_allocator) or_else path))
 }
 
 // Whether the host reads two spellings of a path that differ only by case as

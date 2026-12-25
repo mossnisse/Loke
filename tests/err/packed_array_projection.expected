@@ -1,21 +1,27 @@
 L0614
-@19:13
+@24:13
 cannot take the address of `data`
 L0614
-@20:12
+@25:12
 cannot take the address of `nested`
 L0614
-@21:10
+@26:10
 cannot slice `data`
 L0614
-@22:20
+@27:20
 cannot slice `data`
 L0614
-@23:18
+@28:18
 cannot slice `data`
 L0614
-@24:18
+@29:18
 cannot lend `data`
 L0614
-@27:32
+@32:32
 cannot slice `data`
+L0614
+@35:10
+cannot take the address of `v`
+L0614
+@36:13
+cannot take the address of `v`

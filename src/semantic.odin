@@ -150,6 +150,16 @@ Equality_Use :: enum {
 	Hashed,
 }
 
+// An answer about a type and all it reaches (`Type_Info.known`).
+Type_Answer :: enum u8 {
+	// `type_is_supported`.
+	Supported,
+	// Nothing there exists only during compilation (`compile_time_only_component`).
+	Runtime,
+	// Every map has a valid key (`require_nested_map_key_policies`).
+	Map_Keys,
+}
+
 Type_Info :: struct {
 	kind:       Type_Kind,
 	name:       Identifier_Id,
@@ -254,9 +264,9 @@ Type_Info :: struct {
 	// Set once the finite-size check has visited this nominal type, so a cycle
 	// is reported at one place instead of once per reference.
 	size_state: Size_State,
-	// `type_is_supported` said yes, of a type whose records were all finished, so
-	// the answer cannot change.
-	known_supported: bool,
+	// What is known of the type and all it reaches, once every record there was
+	// finished, so that it cannot change.
+	known: bit_set[Type_Answer],
 	// A monomorphized instance: the template it came from and the arguments that
 	// produced it. Structural specialization matches against these.
 	instance_of:   Symbol_Id,
@@ -787,11 +797,13 @@ Scope :: struct {
 
 // One resolved `import` edge, with the statement that wrote it: a cycle is
 // reported as an ordered path of those spans, not as a set of package names.
-// An implied edge has no alias, and its span is the use that asked for it.
+// An implied edge's span is the use that asked for it.
 Package_Import :: struct {
-	target: Package_Id,
-	span:   Span,
-	alias:  string,
+	target:  Package_Id,
+	span:    Span,
+	// The name it binds, or "".
+	alias:   string,
+	implied: bool,
 }
 
 Package :: struct {

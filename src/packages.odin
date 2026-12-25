@@ -402,7 +402,7 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 	append(&package_of(c, id).imports, Package_Import {
 		target = target,
 		span   = imported.span,
-		alias  = imported.alias.text != "" ? imported.alias.text : path_tail(path),
+		alias  = imported.alias.text != "" ? imported.alias.text : default_import_name(path),
 	})
 }
 
@@ -458,30 +458,29 @@ bind_implied_edge :: proc(c: ^Compiler, id: Package_Id, key: string, use: Span) 
 	if !loaded || target == id {
 		return
 	}
-	append(&package_of(c, id).imports, Package_Import{target = target, span = use})
+	append(&package_of(c, id).imports, Package_Import{target = target, span = use, implied = true})
 }
 
 // The name an import binds: its alias, or the last element of its decoded
-// path. Available before the import is resolved, for stalled-condition checks
+// path, or "" for none. Available before the import is resolved, for stalled-condition checks
 // and the imports of a branch no check selects.
 import_binding_name :: proc(imported: ^Item_Import, allocator := context.allocator) -> string {
 	if imported.alias.text != "" {
 		return imported.alias.text
 	}
 	path, _ := decode_string_literal(imported.path, false, allocator)
-	return path_tail(path)
+	return default_import_name(path)
 }
 
+// The last element of `path`, or "" when no program can write it as a name: it is empty,
+// as for `core:`, no identifier, as `my-lib`, or a keyword.
 @(private = "file")
-path_tail :: proc(path: string) -> string {
-	cleaned := strings.trim_right(path, "/")
-	if slash := strings.last_index_byte(cleaned, '/'); slash >= 0 {
-		return cleaned[slash + 1:]
+default_import_name :: proc(path: string) -> string {
+	name := strings.trim_right(path, "/")
+	if start := strings.last_index_any(name, "/:"); start >= 0 {
+		name = name[start + 1:]
 	}
-	if colon := strings.index_byte(cleaned, ':'); colon >= 0 {
-		return cleaned[colon + 1:]
-	}
-	return cleaned
+	return identifier_spelling(name) && reserved_word_kind(name) == .Ident ? name : ""
 }
 
 // The caller reports resolution failures because imports and providers differ.
@@ -618,14 +617,7 @@ stored_case :: proc(root, rest: string) -> string {
 	parts := strings.split(rest, "/", context.temp_allocator)
 	dir := root
 	for &part in parts {
-		if entries, err := os.read_all_directory_by_path(dir, context.temp_allocator); err == nil {
-			for entry in entries {
-				if entry.type == .Directory && same_spelling(entry.name, part) {
-					part = entry.name
-					break
-				}
-			}
-		}
+		part = stored_name(dir, part)
 		dir = strings.concatenate({dir, "/", part}, context.temp_allocator)
 	}
 	return strings.join(parts, "/", context.temp_allocator)
@@ -664,8 +656,7 @@ visit_for_cycle :: proc(c: ^Compiler, id: Package_Id, state: []u8, path: ^[dynam
 		errorf(c, path[len(path) - 1].span, "L0330", "import cycle")
 		from := id
 		for edge in cycle {
-			// Only an implied edge binds no alias (`bind_implied_edge`).
-			format := edge.alias != "" ? "`%s` imports `%s` here" : "`%s` may call `%s` here, as a `sort` member and a `parallel` block do"
+			format := edge.implied ? "`%s` may call `%s` here, as a `sort` member, a `parallel` block, and a float a panic prints do" : "`%s` imports `%s` here"
 			add_notef(c, edge.span, format, identifier_text(c, package_of(c, from).name), identifier_text(c, package_of(c, edge.target).name))
 			from = edge.target
 		}

@@ -1,0 +1,23 @@
+4 40 40 12
+[8, 5]
+5
+5 1 true false true
+98
+true false true false
+40 [1, 2, 8, 40]
+9 1
+6 [0, 6]
+1 2 3 name
+9
+set k1 v1
+make b
+make a
+set a! b!
+make e
+make f
+make c
+set c! e!
+set d f!
+make 2
+make 1
+job 2 3

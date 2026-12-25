@@ -748,6 +748,9 @@ unresolved_in_binary :: proc(w: ^When_Walk, op: Token_Kind, lhs, rhs: Expr) -> s
 	case .And_And, .Or_Or:
 		return ""
 	case .In:
+		if missing := unresolved_in_operation(w, {"in"}, lhs, rhs); missing != "" {
+			return missing
+		}
 		// A map compares the key with its own, and a range orders it.
 		return unresolved_in_operation(w, {"==", "<"}, lhs)
 	}

@@ -1,0 +1,28 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Distinct types": a distinct type may be declared before what it wraps is
+// complete, and what is asked of it meanwhile is answered again once it is.
+
+Keep :: proc(xs: inout [dynamic]$T, @(escape=stored) x: T);
+Ref :: distinct ^Node;
+Node :: struct { n: int, cb: Option(Keep(Ref)), c: Option(proc "c" (x: Ref) -> Ref) }
+
+keep :: proc(xs: inout [dynamic]Ref, @(escape=stored) x: Ref) { xs.append(x); }
+
+Rows :: distinct [dynamic]Row;
+Row :: struct { bytes: [size_of([dynamic]int)]u8, next: Option(^Holder(Rows)), n: int }
+Holder :: struct($T: type) where is_copyable(^T) { x: Option(^T) }
+
+main :: proc() {
+	n := Node{7, .some(keep), .none};
+	list := [dynamic]Ref{};
+	switch (n.cb) {
+	case .some(f): f(inout list, Ref(&n));
+	case .none:
+	}
+	fmt.println((^Node)(list[0]).n);
+	row := Row{n = 3};
+	fmt.println(row.n);
+}

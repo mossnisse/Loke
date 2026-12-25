@@ -82,14 +82,12 @@ compute_layout :: proc(c: ^Compiler, type: Type_Id, span: Span) -> ^Type_Info {
 	defer if !committing(c) && c.error_count > errors {
 		info.layout_state = .Unchecked
 	}
-	// Fields are incomplete while their declaration signature is resolving.
-	if info.kind == .Struct || info.kind == .Union {
-		if record_resolving(c, info) {
-			note_unfinished(c)
-			errorf(c, symbol_of(c, info.symbol).span, "L0364", "the layout of `%s` is written in terms of its own layout", type_name(c, type))
-			info.layout_state = .Finite
-			return info
-		}
+	// Its parts are incomplete while its declaration signature is resolving.
+	if record_resolving(c, info) {
+		note_unfinished(c)
+		errorf(c, symbol_of(c, info.symbol).span, "L0364", "the layout of `%s` is written in terms of its own layout", type_name(c, type))
+		info.layout_state = .Finite
+		return info
 	}
 	info.layout_state = .Checking
 

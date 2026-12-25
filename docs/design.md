@@ -1210,7 +1210,10 @@ readable[0] = 99;                  // ERROR: elements of `[]int` are read-only
 The backing array of a slice literal is a hidden fixed-array owner that is
 always [extended](#temporaries-and-procedure-boundaries): it lives until the end
 of the block holding the statement, wherever the literal appears, so a view of
-it that a call returns can be kept. What runs again or alone, holding no block, is a
+it that a call returns can be kept. That includes one in the header of an `if`,
+`switch`, or `foreach`, and in an `else if`, unless the header has an initial
+statement: like what that statement declares, its literals end with the whole
+statement. What runs again or alone, holding no block, is a
 scope of its own: a `for` condition or update, one value of a `switch` case, and
 a `defer`'s single statement each end the literals in them. At file scope a
 literal has static lifetime. A
@@ -3641,7 +3644,9 @@ local operator set can shadow an outer one.
 type and the language defines that operator on those operands, the built-in
 operation always wins: `a + b` on two `int`s is integer addition everywhere.
 Where no built-in operation exists (`string + []u8`), there is nothing to shadow
-and an ordinary overload is found normally.
+and an ordinary overload is found normally. An index or an element tested by `in`
+is such an operand: `a[Dir.north]` on a `[2]int`, or `1.5 in 0 ..< 3`, is
+undefined by the language, so a visible overload that takes it is called.
 
 An [anonymous record](#anonymous-records) or [anonymous
 union](#anonymous-unions) is a built-in type for this rule, since no package
@@ -3782,6 +3787,11 @@ them before ranking:
 The operand of [`a[mut lo:hi]`](#slices) is a place position when an `inout`
 overload exists. With only a value overload it stays a value, which a result
 carrying a `[]mut T` can still slice.
+
+A [`Box`](#owned-values) is indexed through its payload, and a pointer through
+what it points at when no overload takes the pointer itself, as for a
+[method](#methods-and-implementation-blocks): with `p: ^mut Grid`, `p[3, 2] = 1.0`
+is `p^[3, 2] = 1.0`.
 
 The same rule applies to built-in indexing of maps and dynamic arrays. Place
 position selects *which operation runs*; it never creates a missing element (see
@@ -5229,7 +5239,7 @@ operand its value is constructed from.
 | context | a place | a temporary, or `move(x)` |
 | --- | --- | --- |
 | [binding and assignment](#assignment-statements) | cloned | transferred |
-| ordinary parameter [`value: T`](#parameter-semantics-and-abi-lowering) | borrowed for the call; borrows of its own storage cannot escape | borrowed; the temporary is destroyed after the full expression |
+| ordinary parameter [`value: T`](#parameter-semantics-and-abi-lowering) | borrowed for the call; borrows of its own storage cannot escape | borrowed; the temporary is destroyed when the call returns, or after the full expression where the result may borrow from it |
 | a [`self: ^`](#receiver-forms) receiver | aliases the caller's storage | borrowed for the full expression |
 | `inout T` parameter | exclusive mutable borrow | not accepted: `inout` names a caller's variable |
 | `move T` parameter | transferred, and written `move(x)` at the call | transferred, with no marker |
@@ -9532,8 +9542,9 @@ file. `/` separates a path's elements on every host, and a path that holds a
 
 By convention, the package name is the last element of the import path. Thus,
 files in `core:fmt` normally declare `package fmt;`. The compiler does not
-require this convention. When possible, it uses the last path element as the
-default import name.
+require this convention. It uses the last path element as the default import
+name, unless that is no identifier or is a keyword, as in `import "my-ext";`:
+the package is then imported without a name, and only an alias can name it.
 
 An import can specify an alias instead of the default name:
 

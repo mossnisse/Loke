@@ -7,6 +7,22 @@ to match a bug, unless the rewording is the intended fix.
 
 ## Gaps
 
+### A compound assignment cannot move a temporary index into `operator([]=)`
+
+design.md "Indexing and slicing" makes `t[name()] += 3` a read and a write with one
+index. The held index is no temporary to the write, so this is `L0392`, though
+`t[name()] = 3` is accepted:
+
+```loke
+T :: struct { n: int }
+impl T {
+	at :: operator([]) proc(self: T, k: string) -> int { return self.n; }
+	set :: operator([]=) proc(self: inout T, k: move string, v: int) { self.n = v; }
+}
+name :: proc() -> string { return "a" + "b"; }
+main :: proc() { t := T{1}; t[name()] += 3; }
+```
+
 ### `delegate` refuses a comparison of a distinct type, an enum, or a record
 
 design.md "Delegating operators" makes only a symbol the underlying type does

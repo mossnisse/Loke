@@ -426,7 +426,7 @@ prov_constant_view_element :: proc(graph: ^Flow_Graph, place: Expr) -> (Symbol_I
 		case ^Expr_Selector:
 			e = v.operand
 		case ^Expr_Index:
-			if _, named := v.operand.(^Expr_Ident); named && len(v.indices) == 1 {
+			if _, named := v.operand.(^Expr_Ident); named && len(v.indices) == 1 && v.resolution.kind != .User_Operator {
 				index, operand = v.indices[0], v.operand
 			}
 			e = v.operand

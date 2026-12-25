@@ -90,12 +90,13 @@ begin_temporary_drop :: proc(e: ^Emitter, type: Type_Id, place: string) -> Defer
 
 // design.md "Failure to start a task": a spawn's frame is the
 // parent's until `Task_Scope.start` returns, so a panic before then, in an
-// argument or in starting the thread, releases it.
+// argument or in starting the thread, releases it, and so does an argument's
+// `or_return`.
 @(private)
 begin_frame_release :: proc(e: ^Emitter, frame_type: Type_Id, frame: string) -> Deferred {
-	entry := Deferred{kind = .Frame_Release, type = frame_type}
+	entry := Deferred{kind = .Frame_Release, type = frame_type, place = frame, order = next_id(e)}
 	register_published(e, &entry, frame)
-	return entry
+	return hold_cleanup(e, entry)
 }
 
 @(private)
@@ -243,6 +244,21 @@ register_scope_place :: proc(e: ^Emitter, type: Type_Id, place: string) {
 	append(&innermost_scope(e).entries, entry)
 }
 
+// A slice literal's hidden array, whose drop belongs to the block holding the
+// statement, whatever header or branch of it this is.
+@(private)
+register_literal_array :: proc(e: ^Emitter, type: Type_Id, place: string) {
+	if !emit_lifecycle(e, type).managed || len(e.cleanups) == 0 {
+		return
+	}
+	scope, conditional := literal_scope(e)
+	entry := begin_temporary_drop(e, type, place)
+	if conditional { begin_conditional(e) }
+	entry.flag = conditional_flag(e)
+	if conditional { end_conditional(e) }
+	append(&scope.entries, entry)
+}
+
 @(private)
 drop_temporary_value :: proc(e: ^Emitter, entry: Deferred) {
 	if entry.place == "" { return }
@@ -256,7 +272,11 @@ drop_temporary_value :: proc(e: ^Emitter, entry: Deferred) {
 	}
 	// Clear before invoking a user drop hook, which can itself panic.
 	finish_temporary_drop(e, entry)
-	emit_drop_place(e, entry.type, entry.place)
+	if entry.kind == .Frame_Release {
+		emit_frame_release(e, entry.type, entry.place)
+	} else {
+		emit_drop_place(e, entry.type, entry.place)
+	}
 	if skip != "" {
 		place_label(e, skip)
 	}
@@ -313,15 +333,17 @@ restore_stack :: proc(e: ^Emitter, saved: string) {
 // (`end_operand_temporaries`).
 @(private)
 Operand_Temporaries :: struct {
-	large, temporaries, scope, held, actions, lent: int,
+	large, temporaries, scope, literals, held, actions, lent: int,
 }
 
 @(private)
 begin_operand_temporaries :: proc(e: ^Emitter) -> Operand_Temporaries {
+	owner, _ := literal_scope(e)
 	return {
 		large       = len(e.large_taken),
 		temporaries = len(e.temporaries) > 0 ? len(e.temporaries[len(e.temporaries) - 1]) : 0,
 		scope       = len(e.cleanups) > 0 ? len(innermost_scope(e).entries) : 0,
+		literals    = owner != nil ? len(owner.entries) : 0,
 		held        = len(e.held),
 		actions     = unwind_next_action(e),
 		lent        = e.lent_to_calls,
@@ -345,7 +367,7 @@ begin_operand_temporaries :: proc(e: ^Emitter) -> Operand_Temporaries {
 @(private)
 end_operand_temporaries :: proc(e: ^Emitter, mark: Operand_Temporaries, types: ..Type_Id) {
 	now := begin_operand_temporaries(e)
-	if now.temporaries != mark.temporaries || now.scope != mark.scope || now.held != mark.held {
+	if now.temporaries != mark.temporaries || now.scope != mark.scope || now.literals != mark.literals || now.held != mark.held {
 		return
 	}
 	unwind_rewind(e, mark.actions)
@@ -489,18 +511,45 @@ end_conditional :: proc(e: ^Emitter) { e.conditional -= 1 }
 
 // -------------------------------------------------------------- cleanups --
 
+// Whose the slice literals evaluated in a scope are (design.md "Slice literals").
+@(private)
+Cleanup_Scope_Kind :: enum {
+	// The scope's own, as a block's.
+	Block,
+	// Those of the block around it, as in a header that declares nothing.
+	Header,
+	// The same, of code that may not run: an `else if`, or one arm of a union
+	// argument expansion.
+	Branch,
+}
+
 // A lexical scope's registrations, and the temporaries open when it began, which
 // outlive it.
 @(private)
 Cleanup_Scope :: struct {
+	kind:    Cleanup_Scope_Kind,
 	entries: [dynamic]Deferred,
 	outer:   Temporary_Depth,
 }
 
 @(private)
-push_scope :: proc(e: ^Emitter) {
-	append(&e.cleanups, Cleanup_Scope{outer = open_temporaries(e)})
+push_scope :: proc(e: ^Emitter, kind := Cleanup_Scope_Kind.Block) {
+	append(&e.cleanups, Cleanup_Scope{kind = kind, outer = open_temporaries(e)})
 	debug_mark_scope(e, true)
+}
+
+// The scope that owns a slice literal evaluated here, and whether its code may run
+// without the literal's.
+@(private = "file")
+literal_scope :: proc(e: ^Emitter) -> (scope: ^Cleanup_Scope, conditional: bool) {
+	#reverse for &open in e.cleanups {
+		scope = &open
+		if open.kind == .Block {
+			break
+		}
+		conditional ||= open.kind == .Branch
+	}
+	return
 }
 
 @(private)
@@ -533,6 +582,27 @@ leave_scopes :: proc(e: ^Emitter, down_to: int, outer: Temporary_Depth, failed :
 		open = scope.outer
 	}
 	drain_temporaries(e, outer, open)
+}
+
+// Whether a cleanup an exit from the procedure runs may panic, after which the
+// unwind owes the result already made.
+@(private)
+exit_cleanups_may_panic :: proc(e: ^Emitter) -> bool {
+	may_panic :: proc(e: ^Emitter, entries: []Deferred) -> bool {
+		for entry in entries {
+			if entry.kind == .Written || entry.type != INVALID_TYPE && emit_lifecycle(e, entry.type).drop_may_panic {
+				return true
+			}
+		}
+		return false
+	}
+	for scope in e.cleanups {
+		if may_panic(e, scope.entries[:]) { return true }
+	}
+	for frame in e.temporaries {
+		if may_panic(e, frame[:]) { return true }
+	}
+	return may_panic(e, e.held[:])
 }
 
 // Runs one scope's `entries`, newest first. `failed` is the `i1` saying a

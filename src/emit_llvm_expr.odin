@@ -225,10 +225,6 @@ emit_expr_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
 
 	case ^Expr_Selector, ^Expr_Index:
 		if index, is_index := expr.(^Expr_Index); is_index {
-			// A read does not insert and panics for a missing key (design.md "Maps").
-			if !index.map_inserts && type_is_map(e.c, expr_base(index.operand).type) {
-				return emit_map_lookup(e, index)
-			}
 			// A value `operator([])` produces the element; an `inout` one its address.
 			if base.resolution.kind == .User_Operator {
 				result := emit_operator_call(e, index.resolution.symbol, index.bound)
@@ -236,6 +232,10 @@ emit_expr_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
 					return result
 				}
 				return load_place(e, as_type, result)
+			}
+			// A read does not insert and panics for a missing key (design.md "Maps").
+			if !index.map_inserts && type_is_map(e.c, expr_base(index.operand).type) {
+				return emit_map_lookup(e, index)
 			}
 		}
 		// `pkg.f` as a value is the procedure itself, not storage holding one.
@@ -288,7 +288,7 @@ emit_expr_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
 	return "0"
 }
 
-// A slice literal views a hidden fixed array owned by the enclosing scope
+// A slice literal views a hidden fixed array owned by the enclosing block
 // (design.md "Slice literals"), which drops its elements like a named `[N]T`.
 @(private = "file")
 emit_slice_literal :: proc(e: ^Emitter, v: ^Expr_Composite, as_type: Type_Id) -> string {
@@ -308,7 +308,7 @@ emit_slice_literal :: proc(e: ^Emitter, v: ^Expr_Composite, as_type: Type_Id) ->
 		guards[index] = hold_built_part(e, info.element, slot)
 	}
 	finish_built_parts(e, guards)
-	register_scope_place(e, backing, root)
+	register_literal_array(e, backing, root)
 	return emit_slice_value(e, as_type, root, fmt.aprintf("%d", len(v.elements)))
 }
 

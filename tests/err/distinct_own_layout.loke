@@ -1,0 +1,10 @@
+package main;
+
+// design.md "Distinct types": a distinct type declared before the record it wraps cannot be
+// laid out by its own size either.
+Same :: distinct Whole;
+Whole :: struct { p: Option(^[size_of(Same)]int), b: [3]int }
+
+Boxed :: distinct Box([size_of(Boxed)]int);
+
+main :: proc() {}

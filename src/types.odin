@@ -168,7 +168,7 @@ type_is_numeric :: proc(c: ^Compiler, id: Type_Id) -> bool {
 }
 
 type_is_aggregate :: proc(c: ^Compiler, id: Type_Id) -> bool {
-	return underlying_kind(c, id) in Type_Kinds{.Struct, .Array}
+	return underlying_kind(c, id) in Type_Kinds{.Struct, .Array, .Union}
 }
 
 // The type an untyped value takes when nothing else selects one
@@ -433,13 +433,23 @@ type_is_supported :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	}
 	if walk.finished {
 		for reached in walk.seen {
-			type_of(c, reached).known_supported = true
+			type_of(c, reached).known += {.Supported}
 		}
 	}
 	return true
 }
 
-// Whether no record `id` reaches is still waiting for its fields, so a question
+// Keeps `answer`, which holds of everything the walk `seen` of `id` reached, once it
+// cannot change.
+type_note_answer :: proc(c: ^Compiler, id: Type_Id, seen: Type_Walk, answer: Type_Answer) {
+	if type_is_supported(c, id) && type_records_finished(c, id) {
+		for reached in seen {
+			type_of(c, reached).known += {answer}
+		}
+	}
+}
+
+// Whether no record or distinct type `id` reaches is still waiting for its declaration, so a question
 // about what it holds has its final answer.
 type_records_finished :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	walk := Support_Walk{finished = true}
@@ -451,7 +461,7 @@ type_records_finished :: proc(c: ^Compiler, id: Type_Id) -> bool {
 @(private = "file")
 Support_Walk :: struct {
 	seen:     Type_Walk,
-	// No record reached is still waiting for its fields.
+	// No record or distinct type reached is still waiting for its declaration.
 	finished: bool,
 }
 
@@ -461,7 +471,7 @@ type_is_supported_walk :: proc(c: ^Compiler, id: Type_Id, walk: ^Support_Walk) -
 	if info == nil {
 		return false
 	}
-	if info.known_supported || !type_walk_enter(&walk.seen, id, info) {
+	if .Supported in info.known || !type_walk_enter(&walk.seen, id, info) {
 		return true
 	}
 	// A descriptor exists only during compilation. A string form is a runtime
@@ -471,8 +481,12 @@ type_is_supported_walk :: proc(c: ^Compiler, id: Type_Id, walk: ^Support_Walk) -
 	if info.descriptor || info.kind == .Invalid || info.kind == .Interface {
 		return false
 	}
-	if info.kind == .Struct || info.kind == .Union {
-		walk.finished &&= record_finished(c, info)
+	if info.kind in DECLARED_KINDS && !record_finished(c, info) {
+		walk.finished = false
+		// What it wraps is not known yet, which is no reason to refuse it.
+		if info.kind == .Distinct && info.element == INVALID_TYPE {
+			return true
+		}
 	}
 	for part in type_parts(c, info) {
 		if !type_is_supported_walk(c, part, walk) {
@@ -482,8 +496,11 @@ type_is_supported_walk :: proc(c: ^Compiler, id: Type_Id, walk: ^Support_Walk) -
 	return true
 }
 
-// Whether a record's declaration has given it its fields. A compiler-made or
-// structural one has them from the start.
+// The kinds whose parts a declaration gives, after the type itself exists.
+DECLARED_KINDS :: Type_Kinds{.Struct, .Union, .Distinct}
+
+// Whether the declaration of a type of `DECLARED_KINDS` has given it its parts. A
+// compiler-made or structural one has them from the start.
 @(private = "file")
 record_finished :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
 	sym := symbol_of(c, info.symbol)
@@ -695,6 +712,10 @@ write_proc_type_name :: proc(w: ^Type_Name_Writer, info: ^Type_Info) {
 		case .Inout:  type_name_text(w, "inout ")
 		case .Borrow: type_name_text(w, "^")
 		case .Move:   type_name_text(w, "move ")
+		case .Variadic:
+			type_name_text(w, "..")
+			write_type_name(w, type_of(c, parameter).element)
+			continue
 		}
 		write_type_name(w, parameter)
 	}

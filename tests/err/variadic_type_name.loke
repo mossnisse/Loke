@@ -1,0 +1,15 @@
+package main;
+
+// design.md "Variadic parameters": a variadic parameter is part of a procedure's type, so
+// a message shows it.
+Pack :: proc(xs: ..int);
+View :: proc(xs: []int);
+pack :: proc(xs: ..int) {}
+view :: proc(xs: []int) {}
+
+main :: proc() {
+	a: View = pack;
+	b: Pack = view;
+	_ = a;
+	_ = b;
+}

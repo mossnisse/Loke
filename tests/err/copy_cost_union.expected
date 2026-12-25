@@ -1,0 +1,7 @@
+warning[L0507]: this return copies 1600 bytes from `h`
+@8:37
+warning[L0507]: this return copies 1608 bytes from `h`
+@9:37
+L0502
+@12:44
+`Only` is move-only, so a borrowed value of it cannot be returned by value

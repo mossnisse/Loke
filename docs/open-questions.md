@@ -175,9 +175,6 @@ a demonstrably smaller set of semantic rules.
 - **Natvis rules for a generic interface grow quadratically.** The witnesses are compared by
   `interface_symbol` alone, so each instance lists those of every other: 250 instances make a
   12.5 MB `.natvis`. Comparing the generic arguments as well would end it.
-- **Deeply nested record types are slow to check.** A chain of `T0 :: struct { v: T1, n: int }`,
-  and so on, takes about 0.8 seconds at 500 types, 1.5 at 1000, and 4.2 at 2000 with `-doc`,
-  which emits no code. The cause is not known.
 - **Rename's refusal is vague.** "has no binding the compiler recorded, as in ..." lists
   causes that may not apply to the name under the cursor.
 - **Further simplifications found in review (2026-12-25), not made.**

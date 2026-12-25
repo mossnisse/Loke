@@ -274,7 +274,7 @@ bind_import_aliases :: proc(k: ^Checker, pkg: ^Package) {
 	defer pkg.bound_aliases = len(pkg.imports)
 	for index in pkg.bound_aliases ..< len(pkg.imports) {
 		edge := pkg.imports[index]
-		if edge.target == INVALID_PACKAGE || edge.alias == "" {
+		if edge.target == INVALID_PACKAGE || edge.alias == "" || edge.alias == "_" {
 			continue
 		}
 		name := intern_identifier(k.c, edge.alias)
@@ -1194,7 +1194,7 @@ mark_template_receiver :: proc(k: ^Checker, d: ^Decl) {
 	if k.impl_type == INVALID_TYPE {
 		return
 	}
-	literal := decl_proc(d)
+	literal := decl_proc_literal(d)
 	if literal == nil || literal.signature == nil || len(literal.signature.params) == 0 {
 		return
 	}

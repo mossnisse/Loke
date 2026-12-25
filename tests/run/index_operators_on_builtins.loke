@@ -1,0 +1,108 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Operator lookup and overload resolution": a built-in operation wins only
+// where it is defined on the operands, so a user `operator([])`, `operator([]=)`, or
+// `operator(in)` on a built-in type takes the index or element the language does not.
+
+Dir :: enum { north, south }
+
+by_dir :: operator([]) proc(a: [2]int, d: Dir) -> int { return a[int(d)] * 10; }
+by_pair :: operator([]) proc(a: [2]int, i, j: int) -> int { return a[i] * a[j]; }
+set_dir :: operator([]=) proc(a: inout [2]int, d: Dir, value: int) { a[int(d)] = value / 10; }
+by_name :: operator([]) proc(a: [dynamic]int, name: string_view) -> int { return a.len() + name.len(); }
+by_flag :: operator([]) proc(m: map[int]int, flag: bool) -> int { return m.len() if flag else -1; }
+in_text :: operator([]) proc(s: string, i: int) -> u8 { return s.bytes()[i]; }
+in_range :: operator(in) proc(x: f64, r: Range(int)) -> bool { return f64(r.low) <= x && x < f64(r.high); }
+in_map :: operator(in) proc(d: Dir, m: map[int]int) -> bool { return int(d) in m; }
+
+builtins :: proc() {
+	a := [2]int{3, 4};
+	fmt.println(a[1], a[Dir.south], a[.south], a[0, 1]);
+	a[.north] = 70;
+	a[.south] += 10;
+	a[0] += 1;
+	fmt.println(a);
+	fmt.println(([dynamic]int{1, 2})["abc"]);
+	m := map[int]int{1 = 5};
+	fmt.println(m[1], m[true], Dir.south in m, .north in m, 1 in m);
+	s := "ab" + "c";
+	fmt.println(s[1]);
+	r := 0 ..< 3;
+	x := 2.5;
+	fmt.println(x in r, x in 0 ..< 2, 2 in r, 3 in r);
+}
+
+// design.md "Indexing and slicing": reached through a pointer or a box, as the built-in
+// forms are.
+Grid :: struct { cells: [4]int }
+impl Grid {
+	at :: operator([]) proc(self: Grid, x, y: int) -> int { return self.cells[y * 2 + x]; }
+	set :: operator([]=) proc(self: inout Grid, x, y: int, value: int) { self.cells[y * 2 + x] = value; }
+}
+Row :: struct { cells: [2]int }
+impl Row {
+	at :: operator([]) proc(self: inout Row, x: Dir) -> inout int { return inout self.cells[int(x)]; }
+}
+
+through_pointers :: proc() {
+	g := Grid{{1, 2, 3, 4}};
+	p := &mut g;
+	p[1, 1] = 40;
+	p[0, 1] += 5;
+	fmt.println(p[1, 1], g.cells);
+	b := box(g);
+	b[0, 0] = 9;
+	fmt.println(b[0, 0], g[0, 0]);
+	row := Row{};
+	q := &mut row;
+	q[.south] = 6;
+	fmt.println(q[.south], row.cells);
+}
+
+// design.md "Arguments typed after inference": an index waits as an argument does.
+Keyed :: struct { n: int }
+impl Keyed {
+	at :: operator([]) proc(self: Keyed, k: $K, other: Option(K)) -> K { return other or_else k; }
+	set :: operator([]=) proc(self: inout Keyed, k: Option($K), value: K) { self.n = int(k or_else 0) + int(value); }
+	get :: operator([]) proc(self: Keyed, k: $K) -> K { return k; }
+}
+
+generic :: proc() {
+	t := Keyed{};
+	fmt.println(t[1, .none], t[1, .some(2)], t.at(3, .none), t.get("name"));
+	t[Option(int).some(4)] = 5;
+	fmt.println(t.n);
+}
+
+// design.md "Evaluation order": holding a value or an index until the write does not
+// change which parameters it may fill.
+Moved :: struct { n: int }
+impl Moved {
+	set :: operator([]=) proc(self: inout Moved, key: move string, value: move string) { fmt.println("set", key, value); }
+}
+@(move_only) Job :: struct { id: int }
+Jobs :: struct { n: int }
+impl Jobs {
+	set :: operator([]=) proc(self: inout Jobs, k: int, value: move Job) { fmt.println("job", k, value.id); }
+}
+text :: proc(s: string) -> string { fmt.println("make", s); return s + "!"; }
+number :: proc(n: int) -> int { fmt.println("make", n); return n + 1; }
+
+moves :: proc() {
+	m := Moved{};
+	k, v := "k" + "1", "v" + "1";
+	m[move(k)] = move(v);
+	m[text("a")] = text("b");
+	m[text("c")], m["d"] = text("e"), text("f");
+	jobs := Jobs{};
+	jobs[number(1)] = Job{number(2)};
+}
+
+main :: proc() {
+	builtins();
+	through_pointers();
+	generic();
+	moves();
+}

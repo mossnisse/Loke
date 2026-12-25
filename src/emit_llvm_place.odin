@@ -535,6 +535,9 @@ emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := fa
 		return out
 
 	case ^Expr_Composite:
+		if v.backing != INVALID_TYPE {
+			break // a slice, whose elements are in storage of their own
+		}
 		slot := temporary_slot_for(e, expr, as_type)
 		emit_composite_into(e, v, slot, as_type)
 		if lending {

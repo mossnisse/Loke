@@ -1,0 +1,6 @@
+L0310
+@11:12
+cannot initialise `proc([]int)` with `proc(..int)`
+L0310
+@12:12
+cannot initialise `proc(..int)` with `proc([]int)`

@@ -80,21 +80,28 @@ type_is_reflection_value :: proc(c: ^Compiler, id: Type_Id) -> bool {
 // anywhere inside it, so `proc(f: meta.Field)` has no name of its own to blame.
 // This finds the component to blame, or INVALID_TYPE.
 compile_time_only_component :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
-	return type_component(c, id, type_is_compile_time_only)
-}
-
-// `id` or the first type inside it that `matches`, or INVALID_TYPE. Driven off the
-// recorded components rather than an exhaustive kind switch: a kind this misses falls
-// back to the generic gate.
-type_component :: proc(c: ^Compiler, id: Type_Id, matches: proc(c: ^Compiler, id: Type_Id) -> bool) -> Type_Id {
 	seen: Type_Walk
 	defer delete(seen)
-	return type_component_walk(c, id, matches, &seen)
+	found := type_component_walk(c, id, type_is_compile_time_only, .Runtime, &seen)
+	if found == INVALID_TYPE {
+		type_note_answer(c, id, seen, .Runtime)
+	}
+	return found
 }
 
+// The interface in a type `type_is_supported` refused, or INVALID_TYPE.
+interface_component :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
+	seen: Type_Walk
+	defer delete(seen)
+	return type_component_walk(c, id, type_is_interface, .Supported, &seen)
+}
+
+// `id` or the first type inside it that `matches`, or INVALID_TYPE; one of which
+// `without` is known has none. Driven off the recorded components rather than an
+// exhaustive kind switch: a kind this misses falls back to the generic gate.
 @(private = "file")
 type_component_walk :: proc(
-	c: ^Compiler, id: Type_Id, matches: proc(c: ^Compiler, id: Type_Id) -> bool, seen: ^Type_Walk,
+	c: ^Compiler, id: Type_Id, matches: proc(c: ^Compiler, id: Type_Id) -> bool, without: Type_Answer, seen: ^Type_Walk,
 ) -> Type_Id {
 	if id == INVALID_TYPE {
 		return INVALID_TYPE
@@ -102,7 +109,7 @@ type_component_walk :: proc(
 	if matches(c, id) {
 		return id
 	}
-	if own := type_of(c, id); own == nil || !type_walk_enter(seen, id, own) {
+	if own := type_of(c, id); own == nil || without in own.known || !type_walk_enter(seen, id, own) {
 		return INVALID_TYPE
 	}
 	info := underlying_info(c, id)
@@ -110,7 +117,7 @@ type_component_walk :: proc(
 		return INVALID_TYPE
 	}
 	for component in type_components(c, info) {
-		if found := type_component_walk(c, component, matches, seen); found != INVALID_TYPE {
+		if found := type_component_walk(c, component, matches, without, seen); found != INVALID_TYPE {
 			return found
 		}
 	}

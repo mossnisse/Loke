@@ -31,21 +31,10 @@ check_index :: proc(k: ^Checker, v: ^Expr_Index, position: Expr_Position) {
 		pointer_mutable = info.mutable
 	}
 	info := type_of(k.c, base_type)
-	if !builtin_indexes(info, len(v.indices)) {
+	if !index_is_builtin(k, operand, v.indices, "[]") {
 		// A user `operator([])` supplies what built-in indexing does not.
-		if check_user_index(k, v, operand, position) {
-			return
-		}
-		if info != nil && (info.kind == .Array || info.kind == .Slice) {
-			// Permanently reserved for a user `operator([])` (design.md "Indexing
-			// and slicing").
-			errorf(
-				k.c, v.span, "L0362",
-				"`%s` takes one index; `a[i, j]` is reserved for a user `operator([])` taking that many",
-				type_name(k.c, operand),
-			)
-		} else {
-			errorf(k.c, v.span, "L0362", "`%s` cannot be indexed", type_name(k.c, operand))
+		if !check_user_index(k, v, operand, position) {
+			report_not_indexable(k, v, operand, info)
 		}
 		return
 	}
@@ -56,14 +45,6 @@ check_index :: proc(k: ^Checker, v: ^Expr_Index, position: Expr_Position) {
 		through_pointer = false
 	}
 	#partial switch info.kind {
-	case .String, .String_View:
-		// A UTF-8 code point may span several bytes (design.md "string type").
-		errorf(
-			k.c, v.span, "L0563",
-			"`%s` cannot be indexed by an integer, because a UTF-8 code point may span several bytes",
-			type_name(k.c, operand),
-		)
-		add_notef(k.c, v.span, "use `text.bytes()[index]`, a subrange `text[low:high]`, or rune iteration")
 	case .C_Pointer:
 		// Unchecked, and writable exactly as `p^` is (design.md "C pointers").
 		if !check_integer_index(k, v.indices[0]) { return }
@@ -107,35 +88,67 @@ index_box_payload :: proc(c: ^Compiler, operand: Type_Id) -> (Type_Id, bool) {
 	return info.element, true
 }
 
-// Whether built-in indexing answers `info[...]` with `indices` indices, after
-// the box and pointer hops: a string to report it, or a built-in sequence, map,
-// or vector with one index. It cannot be shadowed, and a distinct type is
-// nominal, so it never answers one.
+// Neither the language nor an overload indexes `operand`, which reaches `info`.
 @(private = "file")
-builtin_indexes :: proc(info: ^Type_Info, indices: int) -> bool {
-	if info == nil {
+report_not_indexable :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, info: ^Type_Info) {
+	#partial switch info == nil ? .Invalid : info.kind {
+	case .String, .String_View:
+		// A UTF-8 code point may span several bytes (design.md "string type").
+		errorf(
+			k.c, v.span, "L0563",
+			"`%s` cannot be indexed by an integer, because a UTF-8 code point may span several bytes",
+			type_name(k.c, operand),
+		)
+		add_notef(k.c, v.span, "use `text.bytes()[index]`, a subrange `text[low:high]`, or rune iteration")
+	case .Array, .Slice:
+		// Permanently reserved for a user `operator([])` (design.md "Indexing
+		// and slicing").
+		errorf(
+			k.c, v.span, "L0362",
+			"`%s` takes one index; `a[i, j]` is reserved for a user `operator([])` taking that many",
+			type_name(k.c, operand),
+		)
+	case:
+		errorf(k.c, v.span, "L0362", "`%s` cannot be indexed", type_name(k.c, operand))
+	}
+}
+
+// Whether built-in indexing answers `operand[indices]`, directly or through a
+// pointer: a built-in sequence, map, or vector with one index it takes. A
+// distinct type is nominal, so it never answers one. It cannot be shadowed, so
+// only an index it does not take leaves the operand to the overloads of `symbol`
+// (design.md "Operator lookup and overload resolution").
+index_is_builtin :: proc(k: ^Checker, operand: Type_Id, indices: []Expr, symbol: string) -> bool {
+	info := type_of(k.c, operand)
+	if info != nil && info.kind == .Pointer {
+		info = type_of(k.c, info.element)
+	}
+	if info == nil || len(indices) != 1 {
 		return false
 	}
 	#partial switch info.kind {
-	case .String, .String_View:
-		return true
 	case .C_Pointer, .Slice, .Dynamic_Array, .Map, .Simd, .Array:
-		return indices == 1
+	case:
+		return false
 	}
-	return false
+	if overloads, _ := index_operators(k, symbol, operand); len(overloads) == 0 {
+		return true
+	}
+	probe := begin_probe(k.c)
+	defer end_probe(k.c, probe)
+	index := clone_expr(k.c, indices[0])
+	return info.kind == .Map ? check_map_key(k, index, info.key, true) : check_integer_index(k, index)
 }
 
-// Whether `check_index` answers `operand[...]` itself.
-index_is_builtin :: proc(c: ^Compiler, operand: Type_Id, indices: int) -> bool {
-	subject := operand
-	if payload, boxed := index_box_payload(c, subject); boxed {
-		subject = payload
+// The indexing overloads of `symbol` that take `operand`: its own, and failing
+// those what a pointer leads to, as a method is found.
+index_operators :: proc(k: ^Checker, symbol: string, operand: Type_Id) -> (overloads: []Symbol_Id, through_pointer: bool) {
+	overloads = operator_candidates_for_receiver(k, symbol, operand)
+	info := type_of(k.c, operand)
+	if len(overloads) > 0 || info == nil || info.kind != .Pointer {
+		return overloads, false
 	}
-	info := type_of(c, subject)
-	if info != nil && info.kind == .Pointer {
-		info = type_of(c, info.element)
-	}
-	return builtin_indexes(info, indices)
+	return operator_candidates_for_receiver(k, symbol, info.element), true
 }
 
 // `a[i]` for a fixed array.
@@ -214,6 +227,10 @@ check_in :: proc(k: ^Checker, v: ^Expr_Binary) {
 		if check_single_expr(k, written, hint) == INVALID_TYPE {
 			return
 		}
+		tested := type_of(k.c, written.type).element
+		if user_in_applies(k, v, written.type, tested) && check_user_binary(k, v, element, written.type) {
+			return
+		}
 		check_range_membership(k, v, written.type)
 		return
 	}
@@ -221,15 +238,10 @@ check_in :: proc(k: ^Checker, v: ^Expr_Binary) {
 	if container == INVALID_TYPE {
 		return
 	}
-	if info := type_of(k.c, container); info != nil && info.is_range {
-		if check_single_expr(k, v.lhs, info.element) == INVALID_TYPE {
-			return
-		}
-		check_range_membership(k, v, container)
-		return
-	}
 	// Nominal (design.md "Distinct types"): a distinct map reaches its own `in`.
-	if type_kind(k.c, container) != .Map {
+	info := type_of(k.c, container)
+	tested := info.is_range ? info.element : info.kind == .Map ? info.key : INVALID_TYPE
+	if tested == INVALID_TYPE || user_in_applies(k, v, container, tested) {
 		// design.md "Operator declarations": an element with no type of its own waits
 		// for the declared operator's parameter, as an argument does.
 		waits := argument_context(v.lhs) == .Waits
@@ -246,10 +258,33 @@ check_in :: proc(k: ^Checker, v: ^Expr_Binary) {
 		)
 		return
 	}
-	if !check_map_key(k, v.lhs, container_key(k.c, container), true) {
-		return
+	if info.is_range {
+		if check_single_expr(k, v.lhs, tested) != INVALID_TYPE {
+			check_range_membership(k, v, container)
+		}
+	} else if check_map_key(k, v.lhs, tested, true) {
+		v.type = TYPE_BOOL
 	}
-	v.type = TYPE_BOOL
+}
+
+// Whether a user `operator(in)` answers `v` for a built-in container of
+// `tested`: the element is no such value, and an overload mentions the operands.
+@(private = "file")
+user_in_applies :: proc(k: ^Checker, v: ^Expr_Binary, container, tested: Type_Id) -> bool {
+	probe := begin_probe(k.c)
+	defer end_probe(k.c, probe)
+	if check_map_key(k, clone_expr(k.c, v.lhs), tested, true) {
+		return false
+	}
+	element := INVALID_TYPE
+	if argument_context(v.lhs) != .Waits {
+		element = check_single_expr(k, clone_expr(k.c, v.lhs))
+		if element == INVALID_TYPE {
+			return false
+		}
+	}
+	operands := []Type_Id{element, container}
+	return operator_exists(k, operator_candidates(k, "in", operands), operands)
 }
 
 // design.md "Ranges": `x in r` holds when `r.low <= x` and `x` is below
@@ -310,9 +345,13 @@ check_map_index :: proc(
 // overload; any other position prefers the value one.
 @(private = "file")
 check_user_index :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, position: Expr_Position) -> bool {
-	all := operator_candidates_for_receiver(k, "[]", operand)
+	all, through_pointer := index_operators(k, "[]", operand)
 	if len(all) == 0 {
 		return false
+	}
+	if through_pointer {
+		info := type_of(k.c, operand)
+		v.operand = implicit_pointer_deref(k, v.operand, info.element, info.mutable)
 	}
 	candidates: []Symbol_Id
 	if position == .Projected { candidates = select_leading_elsewhere(k, all) }
@@ -597,6 +636,12 @@ index_arguments :: proc(
 	ok := true
 	for index, position in indices {
 		expected := agreed_index_param(k, candidates, position, len(indices))
+		// design.md "Arguments typed after inference".
+		if expected == INVALID_TYPE && argument_context(index) == .Waits &&
+		   argument_waits(k, candidates, INVALID_IDENTIFIER, position + 1) {
+			args[position + 1] = Arg_Info{expr = index, span = expr_span(index), waiting = true}
+			continue
+		}
 		if check_single_expr(k, index, expected) == INVALID_TYPE {
 			ok = false
 			continue
@@ -671,13 +716,14 @@ packed_field_reached :: proc(k: ^Checker, operand: Expr) -> (string, bool) {
 		case ^Expr_Selector:
 			name, next = v.name.text, v.operand
 		case ^Expr_Index:
-			// An embedded array's element shares the array's storage; any other
-			// indexed container is separate storage.
-			if underlying_kind(k.c, expr_base(v.operand).type) != .Array {
-				return "", false
+			// An embedded array's element or vector's lane shares its storage; any
+			// other indexed container is separate storage.
+			#partial switch underlying_kind(k.c, expr_base(v.operand).type) {
+			case .Array, .Simd:
+				cur = v.operand
+				continue
 			}
-			cur = v.operand
-			continue
+			return "", false
 		case ^Expr_Call:
 			// `field.get(value)` selects from what `value` points at.
 			reflect, is_reflect := v.operation.(Call_Reflect)

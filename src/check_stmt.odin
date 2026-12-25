@@ -622,22 +622,40 @@ resolve_place_setter :: proc(
 	return resolve_operator(k, op_span, "[]=", setters, args)
 }
 
-// The type `target = value` holds its value at: the selected setter's value
-// parameter, or the destination's own type. Asked of copies under a probe;
-// INVALID_TYPE when the assignment does not check, which its own check reports.
+// The type `target = value` holds its value at, the selected setter's value
+// parameter or the destination's own type, and that setter, if there is one.
+// Asked of copies under a probe; INVALID_TYPE when the assignment does not check,
+// which its own check reports.
 @(private = "file")
-assigned_value_type :: proc(k: ^Checker, op_span: Span, target, value: Expr) -> Type_Id {
+assigned_value_type :: proc(k: ^Checker, op_span: Span, target, value: Expr) -> (Type_Id, ^Symbol) {
 	probe := begin_probe(k.c)
 	defer end_probe(k.c, probe)
 	destination := clone_expr(k.c, target)
 	indexed, is_index := destination.(^Expr_Index)
 	setters := is_index ? place_setters(k, indexed) : nil
 	if setters == nil {
-		return check_assign_target(k, destination, INVALID_TYPE)
+		return check_assign_target(k, destination, INVALID_TYPE), nil
 	}
 	chosen, _ := resolve_place_setter(k, op_span, indexed, clone_expr(k.c, value), setters)
 	sym := symbol_of(k.c, chosen)
-	return sym != nil && len(sym.params) > 0 ? sym.params[len(sym.params) - 1] : INVALID_TYPE
+	if sym == nil || len(sym.params) < len(indexed.indices) + 2 {
+		return INVALID_TYPE, nil
+	}
+	return sym.params[len(sym.params) - 1], sym
+}
+
+// The temporary `name`, which holds what `written` gave, as the setter's argument
+// `position`: given up to a `move` parameter, as the temporary `written` itself
+// would be. A borrowed place cannot be (design.md "Operator lookup and overload
+// resolution").
+@(private = "file")
+setter_argument :: proc(k: ^Checker, setter: ^Symbol, position: int, name: string, written: Expr, span: Span) -> Expr {
+	held := synth_ident(k.c, name, span)
+	if setter == nil || param_mode_at(type_of(k.c, setter.proc_type), position) != .Move ||
+	   expr_base(checked_copy(k, written)).value_category == .Place {
+		return held
+	}
+	return synth_move(k.c, held, span)
 }
 
 // design.md "Indexing and slicing": with no location to hand out, `box[i] += v`
@@ -659,7 +677,7 @@ lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index)
 	span := s.span
 	scope := new_scope(k.c, k.scope, .Local)
 	stmts := make([dynamic]Stmt, 0, len(target.indices) + 3, k.c.semantic_allocator)
-	place := bind_index_place(k, &stmts, scope, target, "compound$", span, writes_of(k, s.rhs[0]), reads = true)
+	place := bind_index_place(k, &stmts, scope, target, "compound$", span, writes_of(k, s.rhs[0]), nil)
 	// A constant right operand keeps its unfixed type for the operator to settle.
 	value := clone_expr(k.c, s.rhs[0])
 	if needs_temporary(k, s.rhs[0]) {
@@ -890,7 +908,7 @@ reached_through_changing :: proc(k: ^Checker, place: Expr, writes: Writes) -> bo
 // (`held_place`). `reads` says that `operator([])` takes the indices too.
 @(private = "file")
 bind_index_place :: proc(
-	k: ^Checker, stmts: ^[dynamic]Stmt, scope: ^Scope, target: ^Expr_Index, prefix: string, span: Span, writes: Writes, reads := false,
+	k: ^Checker, stmts: ^[dynamic]Stmt, scope: ^Scope, target: ^Expr_Index, prefix: string, span: Span, writes: Writes, setter: ^Symbol,
 ) -> ^Expr_Index {
 	place := new(Expr_Index, k.c.semantic_allocator)
 	place.span = target.span
@@ -908,9 +926,10 @@ bind_index_place :: proc(
 		name := lowered_position_name(k, concat(k.c, prefix, "index"), position, "")
 		switch {
 		case needs_temporary(k, index, writes):
-			declared := lowered_type(k, scope, name, index, setter_index_type(k, target, position, reads), span)
+			expected := setter != nil ? setter.params[position + 1] : compound_index_type(k, target, position)
+			declared := lowered_type(k, scope, name, index, expected, span)
 			append(stmts, synth_decl(k.c, .Var, name, clone_expr(k.c, index), span, declared))
-			place.indices[position] = synth_ident(k.c, name, span)
+			place.indices[position] = setter_argument(k, setter, position + 1, name, index, span)
 		case writes.runs_code && place_is_mutable(k, index):
 			place.indices[position] = held_place(k, stmts, index, name, span)
 		case:
@@ -969,16 +988,16 @@ place_is_mutable :: proc(k: ^Checker, place: Expr) -> bool {
 		(type_points_elsewhere(k.c, expr_base(operand^).type) || place_is_mutable(k, operand^))
 }
 
-// The type a setter's index is checked against, as `index_arguments` gives it;
-// where `operator([])` takes it too, only one both agree on.
+// The type a compound assignment's index is checked against, as `index_arguments`
+// gives it: only one the `operator([]=)` and `operator([])` overloads agree on.
 @(private = "file")
-setter_index_type :: proc(k: ^Checker, target: ^Expr_Index, position: int, reads: bool) -> Type_Id {
+compound_index_type :: proc(k: ^Checker, target: ^Expr_Index, position: int) -> Type_Id {
 	probe := begin_probe(k.c)
 	defer end_probe(k.c, probe)
 	operand := check_single_expr(k, clone_expr(k.c, target.operand), position = .Place)
 	arity := len(target.indices)
 	type := agreed_index_param(k, operator_candidates_for_receiver(k, "[]=", operand), position, arity + 1)
-	if reads && type != agreed_index_param(k, operator_candidates_for_receiver(k, "[]", operand), position, arity) {
+	if type != agreed_index_param(k, operator_candidates_for_receiver(k, "[]", operand), position, arity) {
 		return INVALID_TYPE
 	}
 	return type
@@ -1050,12 +1069,15 @@ lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 	scope := new_scope(k.c, k.scope, .Local)
 	stmts := make([dynamic]Stmt, 0, 3 * len(s.lhs), k.c.semantic_allocator)
 	values := make([]Expr, len(s.rhs), context.temp_allocator)
+	setters := make([]^Symbol, len(s.rhs), context.temp_allocator)
 	for value, position in s.rhs {
 		target := s.lhs[position]
 		if is_discard(target) {
 			append(&stmts, synth_assign(k.c, {clone_expr(k.c, target)}, {clone_expr(k.c, value)}, s.op_span, span))
 			continue
 		}
+		type: Type_Id
+		type, setters[position] = assigned_value_type(k, s.op_span, target, value)
 		if lowered_constant(k, value) {
 			values[position] = clone_expr(k.c, value)
 			continue
@@ -1068,11 +1090,11 @@ lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 			continue
 		}
 		declared: Expr
-		if type := assigned_value_type(k, s.op_span, target, value); type != INVALID_TYPE {
+		if type != INVALID_TYPE {
 			declared = synth_type_name(k.c, scope, name, concat(k.c, name, "$type"), type, span)
 		}
 		append(&stmts, synth_decl(k.c, .Var, name, clone_expr(k.c, value), span, declared))
-		values[position] = synth_ident(k.c, name, span)
+		values[position] = setter_argument(k, setters[position], setters[position] == nil ? 0 : len(setters[position].params) - 1, name, value, span)
 	}
 	// Between a destination's preparation and its write run the indices of those
 	// after it, and the setters and `drop` hooks of the writes before it.
@@ -1098,7 +1120,7 @@ lower_setter_assign :: proc(k: ^Checker, s: ^Stmt_Assign) -> bool {
 		// Checked here, before the last statement names what they bind, and
 		// run by it.
 		bound := make([dynamic]Stmt, 0, len(indexed.indices) + 1, k.c.semantic_allocator)
-		append(&destinations, bind_index_place(k, &bound, scope, indexed, lowered_position_name(k, "assign$", position, "$"), span, writes))
+		append(&destinations, bind_index_place(k, &bound, scope, indexed, lowered_position_name(k, "assign$", position, "$"), span, writes, setters[position]))
 		preparations[len(destinations) - 1] = bound[:]
 		append(&stmts, ..bound[:])
 	}
@@ -1260,22 +1282,25 @@ place_setters :: proc(k: ^Checker, target: ^Expr_Index) -> []Symbol_Id {
 	probe := begin_probe(k.c)
 	defer end_probe(k.c, probe)
 	operand := check_single_expr(k, clone_expr(k.c, target.operand), position = .Place)
-	if operand == INVALID_TYPE || index_is_builtin(k.c, operand, len(target.indices)) {
-		return nil
-	}
 	// design.md "Owned values": `b[i] = v` stores into the box's payload.
 	payload, boxed := index_box_payload(k.c, operand)
 	if boxed { operand = payload }
-	setters := operator_candidates_for_receiver(k, "[]=", operand)
+	if operand == INVALID_TYPE || index_is_builtin(k, operand, target.indices, "[]=") {
+		return nil
+	}
+	setters, through_pointer := index_operators(k, "[]=", operand)
 	if len(setters) == 0 {
 		return nil
 	}
-	for candidate in operator_candidates_for_receiver(k, "[]", operand) {
+	places, _ := index_operators(k, "[]", operand)
+	for candidate in places {
 		if operator_result_is_place(k, candidate) {
 			return nil
 		}
 	}
-	if boxed { target.operand = synth_deref(k.c, target.operand, expr_span(target.operand)) }
+	span := expr_span(target.operand)
+	if boxed { target.operand = synth_deref(k.c, target.operand, span) }
+	if through_pointer { target.operand = synth_deref(k.c, target.operand, span) }
 	return setters
 }
 

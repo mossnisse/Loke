@@ -620,7 +620,7 @@ emit_value_as :: proc(e: ^Emitter, value: string, from, to: Type_Id) -> string {
 // statement declares.
 @(private = "file")
 push_init_scope :: proc(e: ^Emitter, init: Stmt) {
-	push_scope(e)
+	push_scope(e, init != nil ? .Block : .Header)
 	if init != nil {
 		emit_stmt(e, init)
 	}
@@ -647,7 +647,9 @@ emit_if :: proc(e: ^Emitter, s: ^Stmt_If) {
 		place_label(e, else_label)
 		// An `else if` is a statement of its own, so its initial statement's
 		// temporaries end with it, on this path only.
+		push_scope(e, .Branch)
 		emit_full_statement(e, s.otherwise)
+		pop_scope(e)
 		branch(e, done_label)
 	}
 	place_label(e, done_label)
@@ -831,7 +833,7 @@ emit_type_switch :: proc(e: ^Emitter, s: ^Stmt_Switch, result := TYPE_VOID) -> s
 
 	for entry, index in s.cases {
 		place_label(e, bodies[index])
-		push_scope(e)
+		push_scope(e, entry.arm != nil ? .Branch : .Block)
 		if len(entry.fields) > 0 {
 			emit_case_fields(e, entry, place, slot, consumes)
 		} else if place != "" && names_storage(e, entry.binding_symbol) {
@@ -1061,7 +1063,14 @@ returned_failure :: proc(e: ^Emitter) -> string {
 @(private)
 emit_epilogue :: proc(e: ^Emitter) {
 	defer e.terminated = true
+	// design.md "What the unwind runs, and what it does not": the result is the
+	// procedure's until its cleanups are done.
+	result: Deferred
+	if e.result_type != INVALID_TYPE && !e.result_inout && emit_lifecycle(e, e.result_type).managed && exit_cleanups_may_panic(e) {
+		result = begin_temporary_drop(e, e.result_type, e.result_slot)
+	}
 	leave_scopes(e, 0, {}, returned_failure(e))
+	finish_temporary_drop(e, result)
 	emit_unwind_pop(e)
 	if e.abi_foreign {
 		emit_foreign_return(e)

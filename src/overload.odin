@@ -291,7 +291,6 @@ candidate_takes_shape :: proc(k: ^Checker, candidate: Symbol_Id, args: []Argumen
 
 // Whether a generic candidate's parameter for this argument names the
 // candidate's `$` parameters, so the argument waits for inference.
-@(private = "file")
 argument_waits :: proc(k: ^Checker, candidates: []Symbol_Id, name: Identifier_Id, position: int) -> bool {
 	for candidate in candidates {
 		sym := symbol_of(k.c, candidate)

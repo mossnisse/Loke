@@ -1,0 +1,18 @@
+package main;
+
+// compiler-guide.md: `-copy-cost` counts a union's bytes as it does a record's.
+S :: struct { a: [200]int }
+U :: union { a: [200]int, b: int }
+H :: struct { s: S, u: U }
+
+record :: proc(h: ^H) -> S { return h.s; }
+either :: proc(h: ^H) -> U { return h.u; }
+
+@(move_only) Only :: struct { id: int }
+error :: proc(only: Only) -> Only { return only; }
+
+main :: proc() {
+	h := H{S{}, U.b(1)};
+	_ = record(&h);
+	_ = either(&h);
+}

@@ -1434,7 +1434,7 @@ be file-private. Paths below are relative to `src/`.
 | `overlays.odin`, `queries.odin`, `query_index.odin` | Unsaved sources, snapshot APIs, and the read-only query index. |
 | `incremental.odin` | Bounded package checkpoints, input validation, dependency-prefix replay, reclamation, and checking statistics. |
 | `stack.odin`, `stack_windows.odin`, `stack_linux.odin` | 64 MiB compiler stack: its size, and per host how it is reserved and how much is left. The parser's nesting limit and the evaluator's guard both follow what is left. |
-| `install.odin`, `packages.odin`, `paths.odin`, `project.odin`, `select.odin` | Installation-relative roots, `-collection` entries and `loke.project` dependencies, package loading/import graph, dependency order, path utilities, and `when` selection. |
+| `install.odin`, `packages.odin`, `paths.odin`, `paths_windows.odin`, `paths_linux.odin`, `project.odin`, `select.odin` | Installation-relative roots, `-collection` entries and `loke.project` dependencies, package loading/import graph, dependency order, path utilities, and `when` selection. |
 | `compiler.odin` | The `Compiler` record and the `Compilation_Settings` it shares with a session's configuration; destruction lives in `semantic.odin`. |
 | `source.odin` | Sources, spans, and diagnostics. |
 | `lexer.odin` | Tokens, lexical scanning, and decoding a string or rune literal's spelling. |

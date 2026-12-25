@@ -339,7 +339,13 @@ template_overload_for_receiver :: proc(k: ^Checker, id: Symbol_Id, receiver: Typ
 	template := generic_template_for(k, id)
 	inference := infer_generic_arguments(k, template, template_arguments(k, template, receiver, 0), NO_SPAN)
 	if inference.unbound_wait {
-		return id
+		// Nothing was inferred from a receiver whose type names no `$` parameter.
+		sym := symbol_of(k.c, id)
+		subject := sym.has_receiver ? sym.owner_type : INVALID_TYPE
+		if subject == INVALID_TYPE {
+			subject, _ = generic_parameter_context_type(k, template, INVALID_IDENTIFIER, 0)
+		}
+		return subject == INVALID_TYPE || subject == receiver ? id : INVALID_SYMBOL
 	}
 	if !inference.ok {
 		return INVALID_SYMBOL

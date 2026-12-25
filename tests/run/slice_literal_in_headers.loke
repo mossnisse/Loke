@@ -1,0 +1,94 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Slice literals": a literal lives until the end of the block holding the
+// statement, wherever it appears: in the header of an `if`, `switch`, or `foreach`, in an
+// `else if` that may not run, and in one arm of a union argument expansion. With an
+// initial statement that declares something, it ends with the whole statement.
+
+@(move_only) R :: struct { id: int }
+impl R { release :: hook(drop) proc(self: inout R) { fmt.println("drop", self.id); } }
+
+keep :: proc(@(escape=stored) to: inout []R, @(escape=stored) s: []R) -> bool { to = s; return true; }
+count :: proc(@(escape=stored) to: inout []R, @(escape=stored) s: []R) -> int { to = s; return 1; }
+
+if_header :: proc() {
+	v: []R = {};
+	if (keep(inout v, []R{R{1}, R{2}})) { fmt.println("then", v[1].id); }
+	fmt.println("after", v[0].id);
+}
+
+switch_header :: proc() {
+	v: []R = {};
+	switch (count(inout v, []R{R{3}})) { case 1: fmt.println("one"); case: }
+	fmt.println("after", v[0].id);
+}
+
+foreach_header :: proc() {
+	v: []R = {};
+	foreach (i in 0 ..< count(inout v, []R{R{4}})) { fmt.println("step", i); }
+	fmt.println("after", v[0].id);
+}
+
+// Dropped by each round that made it, and by no other.
+else_if :: proc() {
+	v: []R = {};
+	for (i := 0; i < 4; i += 1) {
+		w: []R = {};
+		if (i == 0) {
+			fmt.println("round 0");
+		} else if (keep(inout w, []R{R{10 + i}}) && i == 2) {
+			fmt.println("round 2");
+			continue;
+		} else if (i == 3) {
+			break;
+		}
+		fmt.println("end", i, w.len());
+	}
+	_ = v;
+}
+
+initial :: proc() {
+	if (x := []R{R{20}}; x.len() == 1) { fmt.println("then", x[0].id); }
+	fmt.println("after");
+}
+
+U :: union { a: int, b: bool }
+pick :: proc { pick_a, pick_b }
+pick_a :: proc(s: []R, a: int) -> []R { return s; }
+pick_b :: proc(s: []R, b: bool) -> []R { return s; }
+
+expansion :: proc(u: U) {
+	v := pick([]R{R{30}}, ..u);
+	fmt.println("after", v[0].id);
+}
+
+expansion_in_loop :: proc() {
+	for (i := 0; i < 3; i += 1) {
+		u: U = .a(i);
+		if (i == 1) { u = .b(true); }
+		v := pick([]R{R{40 + i}}, ..u);
+		if (i == 1) { continue; }
+		fmt.println("kept", v[0].id);
+	}
+}
+
+// A literal used as a receiver has its elements where any other does.
+receivers :: proc() {
+	fmt.println([]int{70, 80}.len(), []int{70, 80, 90}.len(), ([]int{5}).len());
+	fmt.println([]R{R{50}, R{51}}.len());
+	fmt.println("after");
+}
+
+main :: proc() {
+	if_header();
+	switch_header();
+	foreach_header();
+	else_if();
+	initial();
+	expansion(.a(1));
+	expansion(.b(true));
+	expansion_in_loop();
+	receivers();
+}

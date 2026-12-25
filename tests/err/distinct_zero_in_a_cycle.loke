@@ -1,0 +1,9 @@
+package main;
+
+// design.md "Zero values": a field that is required leaves its record without a zero
+// value, and so a distinct type over it, though that is declared before the record.
+@(zero=some) U :: union($T: type) { some: T, none }
+D :: distinct [2]R;
+R :: struct { xs: []U(D), @(required) id: int }
+
+main :: proc() {}

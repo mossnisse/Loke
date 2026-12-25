@@ -49,7 +49,7 @@ emit_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 
 	outer := e.loop
 	defer e.loop = outer
-	push_scope(e)
+	push_scope(e, .Header)
 
 	switch s.kind {
 	case .Protocol:

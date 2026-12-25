@@ -54,7 +54,7 @@ emit_compare :: proc(e: ^Emitter, op: Token_Kind, type: Type_Id, lhs, rhs: strin
 	if op != .Eq_Eq && op != .Not_Eq && underlying_kind(e.c, type) == .Struct {
 		return emit_record_order(e, op, type, lhs, rhs)
 	}
-	if type_is_aggregate(e.c, type) || type_is_union(e.c, type) {
+	if type_is_aggregate(e.c, type) {
 		equal := emit_equal(e, type, lhs, rhs)
 		return op == .Eq_Eq ? equal : not_i1(e, equal)
 	}

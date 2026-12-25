@@ -1,0 +1,19 @@
+package main;
+
+// design.md "Distinct types": a distinct pointer to a record declared after it carries a
+// borrow, though a signature in the record asks before either is complete.
+Keep :: proc(xs: inout [dynamic]$T, @(escape=stored) x: T);
+D :: distinct ^R;
+R :: struct { n: int, cb: Option(Keep(D)) }
+H :: struct { d: D }
+
+dangle :: proc() -> D { r := R{7, .none}; return D(&r); }
+hold :: proc() -> H { b := box(R{7, .none}); return H{D(&b^)}; }
+
+main :: proc() {
+	b := box(R{41, .none});
+	d := D(&b^);
+	h := H{d};
+	drop(b);
+	_ = h;
+}

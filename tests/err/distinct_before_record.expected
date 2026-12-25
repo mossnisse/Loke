@@ -1,0 +1,9 @@
+L0526
+@10:50
+this pointer cannot be returned: `r` ends when this procedure returns
+L0526
+@11:53
+this pointer cannot be returned: `b` ends when this procedure returns
+L0512
+@17:2
+`b` cannot be dropped here: a read-only pointer of it is still in use

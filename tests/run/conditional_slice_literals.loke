@@ -1,0 +1,22 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Slice literals": each arm's array lives as long as the block's, and a later
+// round of a loop makes its own.
+
+@(move_only) R :: struct { id: int }
+impl R { release :: hook(drop) proc(self: inout R) { fmt.println("drop", self.id); } }
+
+main :: proc() {
+	total := 0;
+	for (i := 0; i < 3; i += 1) {
+		v := []int{i} if i == 1 else []int{i, 2};
+		total += v[0] + v.len();
+	}
+	fmt.println(total);
+	for (i := 0; i < 2; i += 1) {
+		w := []R{R{i}} if i == 0 else []R{R{10}, R{11}};
+		fmt.println("have", w.len());
+	}
+}

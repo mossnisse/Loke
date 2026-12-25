@@ -608,6 +608,18 @@ checklist.
   `v := q^.items[:]; if (c) { q = p; }`, `q^.items.append(1)` could free what `v` views. It is `L0641`,
   `L0511`, or `L0512`. Upgrade by ending the borrow before the pointer is used again, or by
   using a second pointer.
+- A `distinct` type over a pointer or a record declared after it is checked as what it wraps
+  ([Distinct types](docs/design.md#distinct-types)), also where a signature in that record names it.
+  Its borrows were not followed, so `D(&local)` could be returned, and `@(zero=)` accepted a payload
+  with no zero value. It is `L0526`, `L0512`, `L0511`, or `L0423`. Upgrade as for the wrapped type.
+- A lane of a vector in a packed struct may not be borrowed or passed `inout`
+  ([`@(packed)`](docs/design.md#packed)), as an element of an array there may not. The reference was
+  misaligned. It is `L0614`. Upgrade by copying the lane or the vector to a local.
+- A slice literal in the header of an `if`, `switch`, or `foreach` with no initial statement, or in an
+  `else if`, lives until the end of the block ([Slice literals](docs/design.md#slice-literals)), and
+  its elements are dropped there. They were dropped at the end of the statement, though a view of them
+  could be used later. Upgrade by giving the header an initial statement, or a block around it, where
+  the earlier drop matters.
 
 ### Added
 
@@ -842,6 +854,31 @@ checklist.
 
 ### Fixed
 
+- An index or an `in` element that a built-in type does not take finds a user `operator([])`,
+  `operator([]=)`, or `operator(in)`, as `a[Dir.north]` or `s[1]` on a `string` ([Operator lookup and
+  overload resolution](docs/design.md#operator-lookup-and-overload-resolution)).
+- A user indexing operator is found through a pointer, as `p[1, 1]`, and one with a `$` parameter in an
+  ordinary `impl` can be called as a method. An index such as `.none` may wait for the others' types
+  ([Indexing and slicing](docs/design.md#indexing-and-slicing)). A generic operator is no longer listed
+  for a receiver it cannot take.
+- `m[key()] = value()` can fill `move` parameters of an `operator([]=)`, with a move-only value too. It
+  was `L0392` where the value or the index had to be held.
+- A result is dropped when a `defer` or a `hook(drop)` panics as the procedure returns
+  ([What the unwind runs](docs/design.md#what-the-unwind-runs-and-what-it-does-not)). It leaked.
+- `spawn f(try() or_return)` frees the task's memory when it returns early. It leaked for each one.
+- `v := []int{i} if c else []int{i, 2};` in a loop is accepted. It was `L0513`.
+- `[]int{1, 2}.len()`, and other methods of a slice literal, compile. The backend failed.
+- A slice literal in one arm of a union argument expansion lives as long as the block. A view of it
+  could be used after it had ended.
+- Several files may import packages as `_`, in one file too, and a package whose directory name is no
+  identifier or is a keyword imports without an alias ([Import
+  statement](docs/design.md#import-statement)). Two of either were `L0331`.
+- A directory reached by its long name and by its 8.3 short name is one package.
+- `-copy-cost` counts copies of unions.
+- A message writes a variadic procedure type as `proc(..int)`, not `proc([]int)`, and an import cycle
+  through a call the compiler adds says so.
+- Checking many imports, and deeply nested types, is much faster: 400 packages in one directory took
+  14 seconds and take 0.4.
 - An `operator(==)` or `hash` declared `proc "c"` compares and hashes array elements, record fields,
   and map keys correctly ([Calling conventions](docs/design.md#calling-conventions)). Equal arrays
   compared unequal, a map held one key twice, or the program crashed.

@@ -5,10 +5,15 @@ import "core:sync";
 // design.md "@(packed)" and "Address operator": an element of an array inside
 // a packed struct may be misaligned, so neither `&` nor slicing exposes it.
 // An implicit `[N]T` -> `[]T` view is a slice too, and a `..^T` pack lends
-// the place itself. A dynamic array's elements are separate storage.
+// the place itself. A dynamic array's elements are separate storage. A vector's lanes are in
+// the vector.
 @(packed) Packed :: struct { tag: u8, data: [1]int, nested: [1][1]int, list: [dynamic]int }
 
 @(packed, align = 8) Holder :: struct { tag: u8, data: [1]sync.Atomic(u64) }
+
+@(packed) Lanes :: struct { tag: u8, v: Simd(f64, 2) }
+
+bump :: proc(x: inout f64) { x += 1; }
 
 first :: proc(values: []int) -> int { return values[0]; }
 
@@ -25,6 +30,11 @@ main :: proc() {
 	separate: []int = p.list;
 	h: Holder = {};
 	atomics: []sync.Atomic(u64) = h.data;
+	lanes := Lanes{1, {1.0, 2.0}};
+	lanes.v[0] = 3;
+	lane := &mut lanes.v[0];
+	bump(inout lanes.v[1]);
+	_ = lane;
 	_ = element;
 	_ = deeper;
 	_ = view;

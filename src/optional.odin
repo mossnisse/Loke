@@ -50,7 +50,8 @@ note_anonymous_union_is_data :: proc(k: ^Checker, type: Type_Id, span: Span) {
 }
 
 note_optional_replacement :: proc(k: ^Checker, e: Expr) {
-	if index, is_index := e.(^Expr_Index); is_index && index.operand != nil && type_is_map(k.c, expr_base(index.operand).type) && !index.map_inserts {
+	if index, is_index := e.(^Expr_Index); is_index && index.operand != nil && index.resolution.kind != .User_Operator &&
+	   type_is_map(k.c, expr_base(index.operand).type) && !index.map_inserts {
 		add_notef(k.c, expr_span(e), "`m[key]` reads one value; `m.lookup_value(key)` yields `Option(V)`")
 	}
 }
