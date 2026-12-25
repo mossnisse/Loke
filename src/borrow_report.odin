@@ -51,13 +51,15 @@ report_provenance :: proc(state: ^Prov_Solve) {
 			#reverse for change in undo {
 				state.live[change.slot], state.uses[change.slot] = change.live, change.use
 			}
+			// What a default does is of the call that uses it.
+			span := event.default_of == nil ? event.span : event.default_of.call
 			// A temporary's end has no span of its own and is never merged.
-			at := [2]u32{event.span.file, event.span.lo}
+			at := [2]u32{span.file, span.lo}
 			placed := event.span != Span{}
+			before := len(state.k.c.diagnostics)
 			if !placed || !reported^[at] {
-				before := len(state.k.c.diagnostics)
 				starts_call := event.reserved_call != Span{}
-				already := event.repeats_inner && reported_within(reported^, event.span) ||
+				already := event.repeats_inner && reported_within(reported^, span) ||
 				           starts_call && reported_within(reported^, event.reserved_call)
 				if !already {
 					check_prov_event(state, event, state.live, state.uses)
@@ -72,9 +74,27 @@ report_provenance :: proc(state: ^Prov_Solve) {
 				}
 			}
 			check_shared_event(state, event, window, &shared, state.live)
+			report_at_call(state.k.c, before, event)
 			window_step(graph, window, event)
 			run_prov_event(state, event, state.reach, state.ended)
 			run_links_held_event(state, event, state.links_held)
+		}
+	}
+}
+
+// The diagnostics since `mark` at an `event` of a default are of the call that uses it,
+// which is what there is to change.
+@(private = "file")
+report_at_call :: proc(c: ^Compiler, mark: int, event: Prov_Event) {
+	if event.default_of == nil {
+		return
+	}
+	for &d in c.diagnostics[mark:] {
+		if d.span == event.span {
+			d.span = event.default_of.call
+			parameter := identifier_text(c, symbol_of(c, event.default_of.parameter).name)
+			context.allocator = diagnostic_allocator(c)
+			inject_at(&d.notes, 0, Note{span = event.span, message = fmt.aprintf("in the default of `%s`, which this call uses", parameter)})
 		}
 	}
 }

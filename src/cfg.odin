@@ -181,6 +181,12 @@ Tracked_Local :: struct {
 	live_at_panic:      bool,
 }
 
+// A call that leaves an argument to `parameter`'s default.
+Default_Use :: struct {
+	call:      Span,
+	parameter: Symbol_Id,
+}
+
 Flow_Graph :: struct {
 	blocks:    [dynamic]^Flow_Block,
 	tracked:   [dynamic]Tracked_Local,
@@ -220,6 +226,8 @@ Flow_Graph :: struct {
 	// The innermost union argument expansion being walked (design.md "Union argument
 	// expansion").
 	dispatch:       ^Stmt_Switch,
+	// The call whose argument the default being walked is, the outermost of them.
+	default_of:     ^Default_Use,
 	// Lifecycle counts temporary providers until their statement boundary;
 	// provenance keeps their region tokens in `temp_providers` instead.
 	temp_provider_count: int,

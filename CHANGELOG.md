@@ -750,6 +750,9 @@ checklist.
   `L0641`, because each argument lent all that `p` points at.
 - A borrow conflict over a [union argument expansion](docs/design.md#union-argument-expansion) is one
   error that names the union, not up to three with one naming `dispatch$payload`.
+- A borrow conflict with what a parameter's default does is reported at each call that leaves the
+  argument out, with a note at the default. It was reported at the default, once for all the calls
+  of a procedure.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.

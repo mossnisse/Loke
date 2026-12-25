@@ -1,0 +1,12 @@
+L0512
+@15:6
+`counter` cannot be modified by `grow` here: a read-only slice of it is still in use
+L0512
+@16:6
+`counter` cannot be modified by `grow` here: a read-only slice of it is still in use
+L0512
+@17:6
+`counter` cannot be modified by `grow` here: a read-only slice of it is still in use
+L0511
+@23:6
+this write of `total` is not compatible with the read-only pointer of it that is still in use

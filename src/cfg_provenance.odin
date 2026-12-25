@@ -37,6 +37,7 @@ prov_emit :: proc(graph: ^Flow_Graph, event: Prov_Event) {
 		subject := expr_span(graph.dispatch.subject)
 		emitted.repeats_inner ||= event.span.file == subject.file && event.span.lo < subject.lo && subject.hi <= event.span.hi
 	}
+	emitted.default_of = graph.default_of
 	if event.kind == .Def {
 		prov_note_offset(graph, event.slot, event.sources)
 		prov_note_element_pointer(graph, event)

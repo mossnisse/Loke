@@ -218,18 +218,6 @@ T :: struct { x: i32, y: [4000000000][0]u8 }
 @(export) f :: proc "c" (t: T) -> T { return t; }
 ```
 
-### A borrow conflict in a default is reported at the declaration
-
-With an argument that a default conflicts with, the call is what to change. The error is at
-the default in the signature, and only its notes name the call:
-
-```loke
-counter: [dynamic]int;
-grow :: proc() -> int { counter.append(1); return 1; }
-use :: proc(xs: []int, n: int = grow()) -> int { return xs.len() + n; }
-main :: proc() { _ = use(counter[:]); }
-```
-
 ### Many mutable borrows in one statement take superlinear time to check
 
 A call lending n mutable borrows, `reset(&mut x0, &mut x1, ...)`, takes 0.25 seconds at 500,
