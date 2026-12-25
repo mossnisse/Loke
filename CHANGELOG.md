@@ -2359,8 +2359,7 @@ checklist.
   `-opt=speed` a million numbers of a few digits parse in 36 ms, from 152, a million of 17
   digits in 62 ms, from 264, and 20,000 of 4,095 digits in 139 ms, from 353; a default build
   takes 220 ms, from 309, for the first. A program that parses a float carries a 10 KB table of
-  those powers, and the front end takes about 11 ms longer for one that imports the package
-  ([Constant tables in the front end](docs/open-questions.md#constant-tables-in-the-front-end)).
+  those powers, and the front end takes about 11 ms longer for one that imports the package.
 - [`core:strings`](docs/standard-library.md#corestrings) searches a one-byte needle or an ASCII
   rune with `memchr`, converts ASCII case in place in one copy of the text, builds `repeat` by
   doubling the written prefix, and trims trailing whitespace from the end instead of scanning the
@@ -4794,7 +4793,7 @@ checklist.
   over slices, written `out[i + j*n]`, take 38 ms at `-opt=aggressive`, from 115, and at
   `-opt=speed` 102 ms, from 134, or 38 ms, from 118, with `j*n` computed before the inner
   loop: the multiplication keeps its own check, and `-opt=speed` leaves that in the loop
-  ([Overflow checks in index arithmetic](docs/open-questions.md#overflow-checks-in-index-arithmetic)).
+  ([Overflow checks in index arithmetic](docs/comments.md#overflow-checks-in-index-arithmetic)).
 - The fourteen interfaces of the [standard interface catalogue](docs/standard-library.md#standard-interface-catalogue)
   are [predeclared names](docs/design.md#predeclared-names), rationale under
   ["The interface catalogue is predeclared"](docs/comments.md#the-interface-catalogue-is-predeclared).
@@ -9217,7 +9216,7 @@ checklist.
 - [comments.md](docs/comments.md) separates current rationale from design history and
   compiler notes, explains borrow-checking terms, and corrects stale pointer,
   map, and `Option` descriptions. Callable proposals are in
-  [open-questions.md](docs/open-questions.md#callable-records-procedures-and-closures).
+  [open-questions.md](docs/open-questions.md).
 - Stale open questions are removed or corrected against the current compiler
   and tutorials. The completed compiler audit is recorded in
   [comments.md](docs/comments.md#compiler-architecture-audit-2026-09-28), with its
