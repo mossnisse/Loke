@@ -321,16 +321,6 @@ swap :: proc(r: ^mut S) {
 }
 ```
 
-### A capture literal is accepted in a parameter's default
-
-design.md "Capture literals" allows one only in a procedure body. This compiles, and works:
-
-```loke
-f :: proc(k: int, g: int = (proc() -> int capture(n = 5) { return n; })()) -> int {
-	return k + g;
-}
-```
-
 ### A borrow conflict over a union argument expansion names `dispatch$payload`
 
 Rejecting `use` is right, but the one conflict is three L0641 errors, and one of them says

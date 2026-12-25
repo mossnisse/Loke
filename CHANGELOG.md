@@ -658,6 +658,9 @@ checklist.
 - An interface requirement `T.LIMIT -> u8` does not hold where the constant does not fit the type
   ([Interface bodies](docs/design.md#interface-bodies)). A body that used `T.LIMIT` as a `u8` was
   `L0352`. Upgrade by requiring a type that holds the constant.
+- A capture literal in a parameter's default is `L0716`, as anywhere outside a procedure body
+  ([Capture literals](docs/design.md#capture-literals)). It was accepted. Upgrade by moving it into a
+  procedure the default calls.
 
 ### Added
 
