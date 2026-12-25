@@ -29,8 +29,9 @@ checklist.
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
   viewing freed memory, and `p, q := &mut x, &mut x` gave two mutable pointers to one place. It is
-  `L0511`, `L0512`, or `L0641`, also where the borrow is never used again. Upgrade by writing separate
-  statements, or by borrowing after the write.
+  `L0511`, `L0512`, or `L0641`, also where the borrow is never used again, and so is a mutable pointer
+  or view among the values after a live reborrow of it, as in `p, q = q, p` after `q := &mut p^`.
+  Upgrade by writing separate statements, or by borrowing after the write.
 - Overwriting a field, an element, a pointee, or a map entry uses what the old value's `hook(drop)`
   may read, as overwriting a whole local does ([Lifecycle hooks and resource
   types](docs/design.md#lifecycle-hooks-and-resource-types)). The hook could read a value already

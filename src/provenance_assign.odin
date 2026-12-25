@@ -8,14 +8,23 @@ import "core:slice"
 // design.md "Evaluation order": every value of a declaration or an assignment is
 // evaluated before the first write, so what each lends, and takes from a carrier, lasts
 // until then: through the values after it here, and until its own write
-// (`prov_use_written`).
+// (`prov_use_written`). `stored` is the type each value is stored as: a copy of a
+// carrier uses all it points to where it is read, so of a mutable carrier and a live
+// reborrow of it only one is among the values.
 @(private)
-prov_use_earlier_values :: proc(graph: ^Flow_Graph, values: []Expr, value_loans: [][]int) {
+prov_use_earlier_values :: proc(graph: ^Flow_Graph, values: []Expr, value_loans: [][]int, stored: []Type_Id) {
 	if len(values) < 2 {
 		return
 	}
+	c := graph.k.c
 	used := make([dynamic]int, graph.alloc)
-	for loans in value_loans[:len(values) - 1] {
+	for loans, index in value_loans[:len(values)] {
+		if carries := type_carries_borrow(c, stored[index]); index > 0 && carries.any {
+			prov_use_copied(graph, prov_stored_slots(graph, loans), prov_held_as(c, stored[index]), expr_span(values[index]), carries.mutable)
+		}
+		if index + 1 == len(values) {
+			break
+		}
 		for slot in loans {
 			if !prov_slot_is_stored(graph.prov_slots[slot]) {
 				append(&used, slot)
@@ -25,6 +34,17 @@ prov_use_earlier_values :: proc(graph: ^Flow_Graph, values: []Expr, value_loans:
 	if len(used) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = used[:], span = expr_span(values[len(values) - 1])})
 	}
+}
+
+@(private = "file")
+prov_stored_slots :: proc(graph: ^Flow_Graph, slots: []int) -> []int {
+	out := make([dynamic]int, 0, len(slots), graph.alloc)
+	for slot in slots {
+		if prov_slot_is_stored(graph.prov_slots[slot]) {
+			append(&out, slot)
+		}
+	}
+	return out[:]
 }
 
 // `value`, which `sources` describe, is written into a place of `type` at `span`. What a

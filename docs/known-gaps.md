@@ -368,22 +368,6 @@ free :: proc(h: ^mut Holder) -> int { p := rest(inout h^.it); h^.it.at = 0; retu
 So does a method called on a part of a call's `inout` result, as `same(inout h).it.left()`. Writing the
 record before the call, or a method, avoids it.
 
-### A pointer may be swapped with a reborrow written `&mut p^`
-
-design.md "Evaluation order" borrows what each value of an assignment does until it is
-written, so `p` may not be read while the value of `q` is held. With `q = p` in place of
-`q := &mut p^` this is L0641, as it is when either is written with a temporary. Using both
-pointers in one call afterwards is still rejected:
-
-```loke
-S :: struct { n: int }
-swap :: proc(r: ^mut S) {
-	p := &mut r^;
-	q := &mut p^;
-	p, q = q, p;
-}
-```
-
 ### A capture literal is accepted in a parameter's default
 
 design.md "Capture literals" allows one only in a procedure body. This compiles, and works:

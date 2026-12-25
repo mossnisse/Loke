@@ -32,5 +32,8 @@ L0641
 @74:10
 `w` cannot be used here: a mutable reborrow of it is still in use
 L0641
+@80:12
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0641
 @81:10
 `q` cannot be used here: a mutable reborrow of it is still in use

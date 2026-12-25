@@ -1309,21 +1309,21 @@ walk_declared_vias :: proc(graph: ^Flow_Graph, d: ^Decl) {
 walk_flow_decl_provenance :: proc(graph: ^Flow_Graph, d: ^Decl) {
 	held := len(graph.held_owners)
 	defer resize(&graph.held_owners, held)
-	value_loans := make([][]int, len(d.values), graph.alloc)
+	value_loans, stored := make([][]int, len(d.values), graph.alloc), make([]Type_Id, len(d.values), graph.alloc)
 	for value, index in d.values {
-		stored := prov_type(graph, value)
+		stored[index] = prov_type(graph, value)
 		if sym := symbol_of(graph.k.c, decl_value_symbol(d, index)); sym != nil {
-			stored = sym.type
-			value_loans[index] = prov_walk_stored(graph, value, stored)
+			stored[index] = sym.type
+			value_loans[index] = prov_walk_stored(graph, value, sym.type)
 		} else {
 			value_loans[index] = walk_flow_expr(graph, value)
 		}
 		value_loans[index] = prov_capture_before(
-			graph, value_loans[index], d.values[index + 1:], expr_span(value), type_carries_borrow(graph.k.c, stored).mutable,
+			graph, value_loans[index], d.values[index + 1:], expr_span(value), type_carries_borrow(graph.k.c, stored[index]).mutable,
 		)
 		prov_hold_owner(graph, value)
 	}
-	prov_use_earlier_values(graph, d.values, value_loans)
+	prov_use_earlier_values(graph, d.values, value_loans, stored)
 	walk_declared_vias(graph, d)
 	prov_note_declared_procs(graph, d)
 	if d.destructure.active {
@@ -1448,7 +1448,7 @@ walk_flow_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 @(private = "file")
 walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 	prov_note_assigned_procs(graph, s)
-	value_loans := make([][]int, len(s.rhs), graph.alloc)
+	value_loans, stored := make([][]int, len(s.rhs), graph.alloc), make([]Type_Id, len(s.rhs), graph.alloc)
 	// design.md "Operator declarations": a direct compound overload is the
 	// whole statement, a call like any other.
 	if s.operator_direct {
@@ -1512,16 +1512,16 @@ walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 		if assign_setter(s, index) != nil {
 			continue
 		}
-		stored := s.destructure.active || index >= len(s.lhs) || is_discard(s.lhs[index]) ? value : s.lhs[index]
+		stored[index] = prov_type(graph, s.destructure.active || index >= len(s.lhs) || is_discard(s.lhs[index]) ? value : s.lhs[index])
 		value_loans[index] = prov_capture_before(
 			graph, walk_flow_assigned(graph, s, value, index), later[index + 1:], expr_span(value),
-			type_carries_borrow(graph.k.c, prov_type(graph, stored)).mutable,
+			type_carries_borrow(graph.k.c, stored[index]).mutable,
 		)
 		prov_hold_owner(graph, value)
 		walk_clone_via(graph, s, index)
 	}
 	prov_end_hold(graph, hold, s.rhs)
-	prov_use_earlier_values(graph, s.rhs, value_loans)
+	prov_use_earlier_values(graph, s.rhs, value_loans, stored)
 	if s.destructure.active {
 		prov_destructure_copy_effects(graph, &s.destructure, s.rhs[0])
 	}
