@@ -127,26 +127,6 @@ walked :: proc(xs: container.Deque(string_view)) -> string_view {
 
 `map.keys()` does the same. Destructuring the map's entries, or indexing the deque, avoids it.
 
-### A record copied out of a slice in a loop is held to borrow what lent the slice
-
-The same section lets a field's borrow outlive the record it was read from. Here the copy of `item` is
-held to borrow `self` as well. A `foreach` over `self.items[0:self.count]`, an indexed loop, or an `R`
-of one field is accepted:
-
-```loke
-R :: struct { k: int, v: []int }
-S :: struct { items: [2]R, count: int }
-impl S {
-	view :: proc(self: ^) -> []R { return self.items[0:self.count]; }
-	put :: proc(self: inout, @(escape=stored) value: R) { self.items[self.count] = value; }
-	copied :: proc(self) -> S {
-		out: S = {};
-		foreach (item in self.view()) { out.put(item); }
-		return out;                                   // error[L0526]
-	}
-}
-```
-
 ### A method that changes its receiver is refused on an element an index operator gives
 
 Where a type has both forms of `operator([])`, the element is a place in an assignment and as a

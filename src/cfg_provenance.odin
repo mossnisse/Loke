@@ -1238,6 +1238,7 @@ prov_temp_slot_at :: proc(graph: ^Flow_Graph, slot: int) -> int {
 	entry.content_truncated = source.content_truncated
 	entry.content_mutable = source.content_mutable
 	entry.precision = source.precision
+	entry.beside = source.beside
 	return held
 }
 

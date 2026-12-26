@@ -1056,6 +1056,9 @@ checklist.
 
 ### Fixed
 
+- A record of several fields that a `foreach` copies out of a slice a method returned, as
+  `foreach (item in self.view()) { out.put(item); }`, no longer borrows `self` ([Values that contain
+  borrows](docs/design.md#values-that-contain-borrows)). Returning `out` was `L0526`.
 - `value.clone(allocator)` holds what `value` borrows and nothing of the allocator, and writes nothing
   where `value` points, also where `value` is or holds a mutable pointer or view ([Standard
   customization procedures](docs/design.md#standard-customization-procedures)). With `items` a

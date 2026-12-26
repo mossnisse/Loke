@@ -1,0 +1,18 @@
+L0512
+@14:3
+`t` cannot be modified here: a read-only borrow of it is still in use
+L0526
+@23:9
+this borrow cannot be returned: `t` ends when this procedure returns
+L0526
+@28:9
+this borrow cannot be returned: `t` ends when this procedure returns
+L0526
+@36:9
+this slice cannot be returned: `numbers` ends when this procedure returns
+L0526
+@44:9
+this slice cannot be returned: `numbers` ends when this procedure returns
+L0512
+@50:2
+`t` cannot be modified here: a read-only borrow of it is still in use

@@ -1,0 +1,52 @@
+// design.md "Values that contain borrows": a record copied out of a slice that a method lent
+// keeps what its own fields borrow, and nothing of the slice or of what lent it.
+// tests/err/record_copied_in_a_loop.loke holds the programs that are refused.
+package main;
+
+import "core:fmt";
+
+Item :: struct { key: int, seen: []int }
+Few :: struct { items: [2]Item, count: int }
+impl Few {
+	view :: proc(self: ^) -> []Item { return self.items[0:self.count]; }
+	put :: proc(self: inout, @(escape=stored) value: Item) { self.items[self.count] = value; self.count += 1; }
+	copied :: proc(self) -> Few {
+		out: Few = {};
+		foreach (item in self.view()) { out.put(item); }
+		return out;
+	}
+	last :: proc(self) -> []int {
+		out: []int = {};
+		foreach (item in self.view()) { out = item.seen; }
+		return out;
+	}
+}
+Many :: struct { items: [dynamic]Item }
+impl Many { all :: proc(self: ^) -> []Item { return self.items[:]; } }
+
+take_all :: proc(from: inout Many) -> [dynamic]Item {
+	out := [dynamic]Item{};
+	foreach (item in from.all()) { out.append(item); }
+	from.items.clear();
+	return out;
+}
+
+main :: proc() {
+	numbers := [3]int{1, 2, 3};
+	few := Few{};
+	few.put(Item{1, numbers[:]});
+	few.put(Item{2, numbers[1:]});
+	kept := Few{};
+	last: []int = {};
+	{
+		inner := few.copied();
+		kept = inner.copied();
+		last = inner.last();
+	}
+	fmt.println(kept.count, kept.items[0].seen, kept.items[1].seen, last);
+
+	many := Many{};
+	many.items.append(Item{3, numbers[:1]}, Item{4, numbers[2:]});
+	taken := take_all(inout many);
+	fmt.println(many.items.len(), taken.len(), taken[0].seen, taken[1].seen);
+}
