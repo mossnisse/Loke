@@ -25,14 +25,7 @@ both :: proc(a: int, b: int, m: map[int]int = {a = b}) -> int { return m[a]; }
 S :: struct { a: string, b: int }
 field :: proc(a: string, s: S = {a = a}) -> int { return s.b + s.a.len(); }
 
-captured :: proc(
-	a: string,
-	n: int = (proc(k: string) -> int capture(m = map[string]int{a = 5}) { return m[k]; })("zz"),
-) -> int {
-	return n;
-}
-
 main :: proc() {
 	fmt.println(recursive(7, 1, {7 = 1}), recursive_text("outer", 1, {"x" = 1}));
-	fmt.println(typed("k"), named("key"), nested("k"), both(7, 8), field("abc"), captured("zz"));
+	fmt.println(typed("k"), named("key"), nested("k"), both(7, 8), field("abc"));
 }

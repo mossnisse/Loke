@@ -1,0 +1,12 @@
+L0248
+@7:3
+expected `case` or `default` to begin an arm
+L0248
+@12:3
+expected `case` or `default` to begin an arm
+L0225
+@14:21
+expected a name after `.`
+L0225
+@15:21
+expected a name after `.`

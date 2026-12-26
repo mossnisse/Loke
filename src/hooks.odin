@@ -110,7 +110,7 @@ lifecycle_parts :: proc(c: ^Compiler, type: Type_Id) -> []Type_Id {
 	info := underlying_info(c, type)
 	// A type that contains itself by value is already `L0364`, and walking its
 	// parts would not end.
-	if info == nil || info.size_state == .Cyclic {
+	if info == nil || !size_is_finite(c, type_underlying(c, type)) {
 		return nil
 	}
 	#partial switch info.kind {

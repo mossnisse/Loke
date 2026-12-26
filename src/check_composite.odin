@@ -217,6 +217,7 @@ struct_literal_field :: proc(
 		switch {
 		case field == INVALID_SYMBOL:
 			errorf(k.c, element.span, "L0363", "`%s` has no field `%s`", type_name(k.c, target), key.name)
+			note_near_field(k, target, key.name)
 		case !require_visible_field(k, element.span, target, field, "L0473", "initialised"):
 		case seen[symbol_of(k.c, field).index]:
 			errorf(k.c, element.span, "L0376", "field `%s` is set twice", key.name)

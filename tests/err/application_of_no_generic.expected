@@ -1,0 +1,15 @@
+L0306
+@7:5
+`Plain` is not generic, so it takes no arguments
+L0306
+@8:7
+`Plain` is not generic, so it takes no arguments
+L0306
+@9:5
+`int` is not generic, so it takes no arguments
+L0306
+@10:5
+unknown type `Missing`
+L0306
+@11:5
+`Plain` is not generic, so it takes no arguments

@@ -1,3 +1,3 @@
 L0658
 @4:3
-the allocator provider's package `.\provider` holds a `\`
+the allocator provider names no package: an import path separates its elements with `/`, and `.\provider` holds a `\`

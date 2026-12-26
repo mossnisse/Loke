@@ -1,0 +1,15 @@
+package main;
+
+// design.md "Default values": a default reads or borrows a parameter to its left, and
+// does not take it from the body. It is an error of the declaration, called or not.
+
+eat :: proc(items: move [dynamic]int) -> int { return 1; }
+moves :: proc(items: move [dynamic]int, other: [dynamic]int = move(items)) {}
+passes :: proc(items: move [dynamic]int, count: int = eat(move(items))) {}
+drops :: proc(items: [dynamic]int, count: int = drop(items)) {}
+reads :: proc(items: move [dynamic]int, count: int = items.len()) {}
+
+main :: proc() {
+	moves({1});
+	reads({1});
+}

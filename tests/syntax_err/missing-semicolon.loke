@@ -1,11 +1,14 @@
 // Missing terminators. Each declaration is retained and the next one still
-// parses.
+// parses. A brace-bodied value in parentheses is an expression, which needs one too.
 package main;
 
 a := 1
 b := 2;
 
 Const :: 3
+
+Grouped :: (proc() { })
+Braced :: proc() { }
 
 main :: proc() {
 	x := 1

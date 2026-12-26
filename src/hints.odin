@@ -1,0 +1,465 @@
+// What a report of an unknown name says besides: what Loke writes where another
+// language writes this word, the bundled package an import would name, or the
+// declared name this one is a slip from. Only notes, so a report reads the same
+// without them, and none is made for a name that resolves.
+package lokec
+
+import "core:os"
+import "core:slice"
+import "core:strings"
+
+// What Loke writes for `word`, a keyword, type, or built-in of another language,
+// or "" for any other word. The parser asks for one where no statement or
+// declaration starts, the checker for one that names nothing.
+other_spelling :: proc(word: string) -> string {
+	switch word {
+	case "var", "let", "auto":
+		return "a variable is declared `name := value;` or `name: Type = value;`"
+	case "const":
+		return "a constant is declared `NAME :: value;`"
+	case "func", "fn", "def", "function":
+		return "a procedure is declared `name :: proc(...) -> Result { ... }`"
+	case "class":
+		return "a type is declared `Name :: struct { ... }`, and its methods go in an `impl Name { ... }` block"
+	case "while", "until":
+		return "a loop with a condition is written `for (condition) { ... }`"
+	case "loop":
+		return "an endless loop is written `for (;;) { ... }`"
+	case "do":
+		return "a loop that tests its condition last is a `for (;;) { ... }` that ends with `if (!condition) { break; }`"
+	case "elif", "elsif", "elseif":
+		return "a second condition is written `else if (condition) { ... }`"
+	case "match":
+		return "a choice between values is written `switch (value) { case ...: ... }`"
+	case "try", "catch", "throw", "raise":
+		return "a failure is a `Result` value: `or_return` passes it on, and `or_else` replaces it"
+	case "and":
+		return "both conditions are required by `&&`"
+	case "or":
+		return "either condition is enough for `||`"
+	case "not":
+		return "a condition is negated by `!`"
+	case "cast", "as":
+		return "a conversion is written `Type(value)`"
+	case "null", "NULL", "nullptr", "None", "undefined":
+		return "a value that may be absent is an `Option(T)`, and `.none` when it is"
+	case "True":
+		return "it is written `true`"
+	case "False":
+		return "it is written `false`"
+	case "this":
+		return "a method's receiver is `self`"
+	case "len":
+		return "the element count is a member, `values.len()`"
+	case "cap":
+		return "the capacity is a member, `values.cap()`"
+	case "append", "push":
+		return "adding an element is a member, `values.append(value)`"
+	case "new", "malloc":
+		return "a value in an allocation of its own is made by `box(value)`"
+	case "delete", "free":
+		return "an owned value is released where its scope ends, or before that by `drop(value)`"
+	case "sizeof":
+		return "it is written `size_of(Type)`"
+	case "typeof":
+		return "it is written `type_of(value)`"
+	case "print", "println", "printf":
+		return "`core:fmt` prints: `import \"core:fmt\";` and then `fmt.println(value)`"
+	case "float", "double", "float32", "float64":
+		return "the floating-point types are `f16`, `f32`, and `f64`"
+	case "char":
+		return "`rune` holds a character, and `u8` a byte"
+	case "str", "String":
+		return "`string` owns its text, and `string_view` views text stored elsewhere"
+	case "void":
+		return "a procedure that returns nothing is written without `->` and a result"
+	case "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "long", "short", "unsigned":
+		return "the integer types are `int` and `uint`, or `i32`, `u8`, and so on for a fixed width"
+	case "isize":
+		return "the integer of the machine's width is `int`"
+	case "usize", "size_t":
+		return "the unsigned integer of the machine's width is `uint`"
+	case "boolean":
+		return "it is written `bool`"
+	case "vector", "Vec", "List":
+		return "a growable array is a `[dynamic]T`"
+	case "dict", "HashMap", "Dictionary":
+		return "a map is a `map[Key]Value`"
+	}
+	return ""
+}
+
+// The notes of an unknown name just reported at `span`. `types_only` says that
+// only a type could stand there.
+note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := false) {
+	if note_unnamed_import(k.c, name, span) {
+		return
+	}
+	if hint := other_spelling(name); hint != "" {
+		add_notef(k.c, NO_SPAN, "%s", hint)
+		return
+	}
+	text := k.c.sources[span.file].text
+	next := int(span.hi) < len(text) ? text[span.hi] : 0
+	// Only what is selected from can be a package.
+	if next == '.' {
+		if path := bundled_package_named(k.c, name); path != "" {
+			add_notef(k.c, NO_SPAN, "a bundled package has that name: `import \"%s\";`", path)
+			if committing(k.c) {
+				add_unbound_import(k.c, Unbound_Import{file = span.file, name = name, reported = true})
+			}
+			return
+		}
+	}
+	near := near_name(name)
+	for scope := k.scope; scope != nil; scope = scope.parent {
+		for id, symbol in scope.names {
+			if !types_only || symbol_names_type(k, symbol) {
+				consider_name(&near, identifier_text(k.c, id))
+			}
+		}
+	}
+	// A type or a procedure is likelier to be a bundled package's than a slip.
+	slip := near.best != "" && !types_only && next != '('
+	if slip || !note_bundled_declaration(k, name) {
+		note_near_name(k.c, near)
+	}
+}
+
+// The bundled packages that declare `name`, which another package reaches only
+// through an import.
+@(private = "file")
+note_bundled_declaration :: proc(k: ^Checker, name: string) -> bool {
+	declared := strings.concatenate({"\n", name, " :: "}, context.temp_allocator)
+	named := make([dynamic]string, context.temp_allocator)
+	for bundled in bundled_packages(k.c) {
+		if !strings.contains(bundled.api, declared) {
+			continue
+		}
+		binding := last_path_name(bundled.path)
+		if sym := symbol_of(k.c, lookup_symbol(k.scope, intern_identifier(k.c, binding))); sym != nil && sym.kind == .Package_Alias {
+			add_notef(k.c, NO_SPAN, "did you mean `%s.%s`?", binding, name)
+			return true
+		}
+		append(&named, bundled.path)
+	}
+	if len(named) == 0 {
+		return false
+	}
+	add_notef(
+		k.c, NO_SPAN, "`%s`%s: `import \"%s\";` and then `%s.%s`",
+		named[0], len(named) == 1 ? " declares it" : strings.concatenate({" and `", named[1], "` declare it"}, context.temp_allocator),
+		named[0], last_path_name(named[0]), name,
+	)
+	return true
+}
+
+@(private = "file")
+symbol_names_type :: proc(k: ^Checker, id: Symbol_Id) -> bool {
+	if sym := symbol_of(k.c, id); sym == nil || sym.kind != .Type {
+		return symbol_is_generic(k, id)
+	}
+	return true
+}
+
+// The nearest of what `type` holds by name: its fields, variants or members, and
+// what the visible `impl` and `extend` blocks give it.
+note_near_member :: proc(k: ^Checker, type: Type_Id, name: string) {
+	near := near_name(name)
+	pkg := lookup_package(k)
+	consider_members(k, &near, impl_member_table(k, .Impl, type, pkg))
+	consider_members(k, &near, impl_member_table(k, .Extend, type, pkg))
+	consider_fields(k, &near, type)
+	if near.best == "" {
+		if hint := container_spelling(type_kind(k.c, type_underlying(k.c, type)), name); hint != "" {
+			add_notef(k.c, NO_SPAN, "%s", hint)
+		}
+		return
+	}
+	note_near_name(k.c, near)
+}
+
+// What Loke writes for the member `name` that another language gives a container
+// of this kind, or "".
+@(private = "file")
+container_spelling :: proc(kind: Type_Kind, name: string) -> string {
+	#partial switch kind {
+	case .Array, .Slice, .Dynamic_Array, .Map, .String, .String_View:
+	case:
+		return ""
+	}
+	switch name {
+	case "length", "size", "count":
+		return "the element count, or a text's length in bytes, is `len()`"
+	case "empty", "is_empty":
+		return "a container is empty when `len() == 0`"
+	}
+	#partial switch kind {
+	case .Dynamic_Array:
+		switch name {
+		case "push", "push_back", "add":
+			return "an element is added by `append(value)`"
+		case "erase", "delete", "remove_at":
+			return "an element is removed by `remove(index)`"
+		}
+	case .Map:
+		switch name {
+		case "put", "insert", "set", "add":
+			return "an entry is written by `table[key] = value`"
+		case "get", "lookup":
+			return "a value is looked up by `find(key)`, or read by `table[key]` where the key is present"
+		case "has", "has_key", "contains", "contains_key":
+			return "a key is tested by `key in table`"
+		case "delete", "erase":
+			return "an entry is removed by `remove(key)`"
+		}
+	}
+	return ""
+}
+
+// As `note_near_member`, where only a field, enum member, or variant can stand.
+note_near_field :: proc(k: ^Checker, type: Type_Id, name: string) {
+	near := near_name(name)
+	consider_fields(k, &near, type)
+	note_near_name(k.c, near)
+}
+
+// The nearest name `pkg` exports.
+note_near_export :: proc(k: ^Checker, pkg: ^Package, name: string) {
+	near := near_name(name)
+	for id, symbol in pkg.scope.names {
+		if sym := symbol_of(k.c, symbol); sym != nil && sym.public {
+			consider_name(&near, identifier_text(k.c, id))
+		}
+	}
+	note_near_name(k.c, near)
+}
+
+// The nearest parameter of the procedure a call named.
+note_near_parameter :: proc(k: ^Checker, parameters: []Symbol_Id, name: string) {
+	near := near_name(name)
+	for id in parameters {
+		if sym := symbol_of(k.c, id); sym != nil {
+			consider_name(&near, identifier_text(k.c, sym.name))
+		}
+	}
+	note_near_name(k.c, near)
+}
+
+@(private = "file")
+consider_fields :: proc(k: ^Checker, near: ^Near_Name, type: Type_Id) {
+	info := underlying_info(k.c, type)
+	if info == nil {
+		return
+	}
+	if info.kind == .Pointer {
+		info = underlying_info(k.c, info.element)
+	}
+	if info != nil {
+		consider_members(k, near, info.fields)
+		for variant in info.variant_names {
+			consider_name(near, identifier_text(k.c, variant))
+		}
+	}
+}
+
+@(private = "file")
+consider_members :: proc(k: ^Checker, near: ^Near_Name, members: []Symbol_Id) {
+	for id in members {
+		if sym := symbol_of(k.c, id); member_is_visible(k, sym) && sym.hook == .None {
+			consider_name(near, identifier_text(k.c, sym.name))
+		}
+	}
+}
+
+// Where a value of type `given` cannot stand as `target`: how a union takes it, or
+// how what a failable result holds is taken out.
+note_wrapped_value :: proc(k: ^Checker, given, target: Type_Id) {
+	if type_is_union(k.c, target) {
+		info := underlying_info(k.c, target)
+		found := -1
+		for payload, index in info.variants {
+			if payload == TYPE_VOID || !value_may_be(k.c, given, payload) {
+				continue
+			}
+			if found >= 0 {
+				return
+			}
+			found = index
+		}
+		if found >= 0 {
+			name := union_variant_name(k.c, target, found)
+			add_notef(k.c, NO_SPAN, "`%s` holds it as `.%s(value)`", type_name(k.c, target), name)
+		}
+		return
+	}
+	info := underlying_info(k.c, given)
+	if !type_is_union(k.c, given) || !info.failure_designated {
+		return
+	}
+	for payload, index in info.variants {
+		if index != info.failure_variant && payload != TYPE_VOID && value_may_be(k.c, payload, target) {
+			add_notef(
+				k.c, NO_SPAN,
+				"`or_else` or `or_return` takes out what the `%s` holds, and a `switch` tells its cases apart",
+				type_name(k.c, given),
+			)
+			return
+		}
+	}
+}
+
+// Whether a value of type `given`, an unfixed constant's among them, may be a
+// `target` as written.
+@(private = "file")
+value_may_be :: proc(c: ^Compiler, given, target: Type_Id) -> bool {
+	#partial switch type_kind(c, given) {
+	case .Untyped_Int, .Untyped_Rune:
+		return type_is_numeric(c, target) || type_is_rune(c, target)
+	case .Untyped_Float:
+		return underlying_kind(c, target) == .Float
+	case .Untyped_String:
+		return underlying_kind(c, target) == .String || underlying_kind(c, target) == .String_View
+	case .Untyped_Bool:
+		return underlying_kind(c, target) == .Bool
+	}
+	return assignable(c, given, target)
+}
+
+// The declared name nearest to `written`: the fewest single letters added, left
+// out, replaced, or swapped with a neighbour, then the first in byte order, so
+// the order candidates come in decides nothing.
+@(private = "file")
+Near_Name :: struct {
+	written, best: string,
+	distance:      int,
+}
+
+@(private = "file")
+NEAR_NAME_LIMIT :: 32
+
+@(private = "file")
+near_name :: proc(written: string) -> Near_Name {
+	// A third of the letters may differ, so a short name has no near ones.
+	return Near_Name{written = written, distance = min(len(written) / 3, 3)}
+}
+
+@(private = "file")
+consider_name :: proc(near: ^Near_Name, candidate: string) {
+	// A name the compiler made up holds a `$`.
+	if candidate == near.written || len(candidate) > NEAR_NAME_LIMIT || strings.index_byte(candidate, '$') >= 0 {
+		return
+	}
+	distance := strings.equal_fold(candidate, near.written) ? 0 : edit_distance(near.written, candidate, near.distance)
+	if distance < near.distance || distance == near.distance && (near.best == "" || candidate < near.best) {
+		near.best, near.distance = candidate, distance
+	}
+}
+
+@(private = "file")
+note_near_name :: proc(c: ^Compiler, near: Near_Name) {
+	if near.best != "" {
+		add_notef(c, NO_SPAN, "did you mean `%s`?", near.best)
+	}
+}
+
+// The optimal string alignment distance of `a` and `b`, or `limit + 1` when it is
+// more than `limit`.
+@(private = "file")
+edit_distance :: proc(a, b: string, limit: int) -> int {
+	if abs(len(a) - len(b)) > limit || len(a) > NEAR_NAME_LIMIT || len(b) > NEAR_NAME_LIMIT {
+		return limit + 1
+	}
+	// Two rows back is what a swap of neighbours reads.
+	rows: [3][NEAR_NAME_LIMIT + 1]int
+	for column in 0 ..= len(b) {
+		rows[0][column] = column
+	}
+	for row in 1 ..= len(a) {
+		current, above, before := &rows[row % 3], &rows[(row + 2) % 3], &rows[(row + 1) % 3]
+		current[0] = row
+		for column in 1 ..= len(b) {
+			replaced := above[column - 1] + int(a[row - 1] != b[column - 1])
+			current[column] = min(replaced, above[column] + 1, current[column - 1] + 1)
+			if row > 1 && column > 1 && a[row - 1] == b[column - 2] && a[row - 2] == b[column - 1] {
+				current[column] = min(current[column], before[column - 2] + 1)
+			}
+		}
+	}
+	return min(rows[len(a) % 3][len(b)], limit + 1)
+}
+
+// The bundled package an import of the missing `path` may have meant: one with its
+// last name, or with a name spelled nearly alike.
+note_missing_import :: proc(c: ^Compiler, path: string) {
+	if strings.has_prefix(path, ".") || strings.contains(path, ":") && !strings.has_prefix(path, "core:") {
+		return
+	}
+	name := last_path_name(path)
+	meant := bundled_package_named(c, name)
+	if meant == "" {
+		near := near_name(name)
+		for bundled in bundled_packages(c) {
+			best := near.best
+			consider_name(&near, last_path_name(bundled.path))
+			if near.best != best {
+				meant = bundled.path
+			}
+		}
+	}
+	if meant != "" {
+		add_notef(c, NO_SPAN, "did you mean `import \"%s\";`?", meant)
+	}
+}
+
+@(private = "file")
+last_path_name :: proc(path: string) -> string {
+	return path[strings.last_index_any(path, ":/") + 1:]
+}
+
+// The import path of the bundled package named `name`, or "".
+@(private = "file")
+bundled_package_named :: proc(c: ^Compiler, name: string) -> string {
+	for bundled in bundled_packages(c) {
+		if last_path_name(bundled.path) == name {
+			return bundled.path
+		}
+	}
+	return ""
+}
+
+// A package in `core:`, by its import path, and the text of its interface file.
+Bundled_Package :: struct {
+	path, api: string,
+}
+
+// Those directly in the collection, and then those one level below. Read once, and
+// only for a program that has something to report.
+@(private = "file")
+bundled_packages :: proc(c: ^Compiler) -> []Bundled_Package {
+	if c.bundled_packages != nil {
+		return c.bundled_packages
+	}
+	packages := make([dynamic]Bundled_Package, c.semantic_allocator)
+	add_directories :: proc(c: ^Compiler, packages: ^[dynamic]Bundled_Package, dir, prefix: string) {
+		entries, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+		slice.sort_by(entries, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
+		for entry in entries {
+			if entry.type == .Directory {
+				api, _ := os.read_entire_file(join_path({dir, entry.name, INTERFACE_FILE}, context.temp_allocator), c.semantic_allocator)
+				append(packages, Bundled_Package{strings.concatenate({prefix, entry.name}, c.semantic_allocator), string(api)})
+			}
+		}
+	}
+	if root, found := c.collections["core"]; found {
+		add_directories(c, &packages, root, "core:")
+		direct := len(packages)
+		for index in 0 ..< direct {
+			path := packages[index].path
+			dir := join_path({root, last_path_name(path)}, context.temp_allocator)
+			add_directories(c, &packages, dir, strings.concatenate({path, "/"}, context.temp_allocator))
+		}
+	}
+	c.bundled_packages = packages[:]
+	return c.bundled_packages
+}

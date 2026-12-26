@@ -1,0 +1,43 @@
+package main;
+
+import "core:unsafe";
+
+// design.md "Indexing and slicing": built-in indexing takes one index, one `^` is implied,
+// and position selects between the overloads that return a value and a location.
+
+Table :: struct { n: int }
+
+impl Table {
+	at :: operator([]) proc(self: Table, i: int) -> int { return i; }
+	slot :: operator([]) proc(self: inout Table, name: string_view) -> inout int { return inout self.n; }
+}
+
+Cell :: struct { n: int }
+
+impl Cell {
+	slot :: operator([]) proc(self: inout Cell, i: int) -> inout int { return inout self.n; }
+	store :: operator([]=) proc(self: inout Cell, name: string_view, value: int) {}
+}
+
+several :: proc(list: [dynamic]int, table: map[int]int, lanes: Simd(i32, 4), address: [^]int) {
+	_ = list[0, 1];
+	_ = table[0, 1];
+	_ = lanes[0, 1];
+	_ = address[0, 1];
+}
+
+behind :: proc(pair: ^[2]int, boxed: ^Box([2]int)) {
+	_ = boxed[1];
+	_ = pair[:];
+}
+
+main :: proc() {
+	t := Table{1};
+	t["name"] = 9;
+	t[1] = 2;
+	_ = t["name"];
+	c := Cell{1};
+	c["name"] = 1;
+	bound := true;
+	_ = [2]int{1, 2}[bound:];
+}

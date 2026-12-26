@@ -36,4 +36,4 @@ L0728
 a task cannot hand back an `inout` result, which is a place of the worker's call
 L0612
 @67:9
-this call produces `Result(int, string)`, which must be used or discarded with `_ = ...`
+this call produces `Result(int, string)`, which must be used: write `spawn result = ...` with a local declared before the block

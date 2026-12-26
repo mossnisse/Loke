@@ -245,11 +245,18 @@ note_overload_selection :: proc(k: ^Checker, e: Expr, target: Type_Id) {
 // `check_value_expr` for an expression already checked, as overload selection
 // needs; checking it twice would repeat diagnostics.
 materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: string) -> bool {
+	given, mark := expr_base(e).type, len(k.c.diagnostics)
 	if !materialize(k, e, target) {
+		if errors_since(k.c, mark) {
+			note_wrapped_value(k, given, target)
+		}
 		return false
 	}
 	final := expr_base(e).type
 	if !expr_assignable(k.c, e, target) {
+		if type_mentions_invalid(k.c, target) || type_mentions_invalid(k.c, final) {
+			return false // the part that did not resolve is reported where it is written
+		}
 		errorf(
 			k.c,
 			expr_span(e),
@@ -259,6 +266,8 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 			type_name(k.c, target),
 			type_name(k.c, final),
 		)
+		note_wrapped_value(k, final, target)
+		note_types_named_alike(k.c, final, target)
 		note_overload_selection(k, e, target)
 		note_union_widening(k, expr_span(e), final, target)
 		note_mutable_slicing(k, e, final, target)
@@ -398,8 +407,9 @@ check_ident :: proc(k: ^Checker, v: ^Expr_Ident, callee: bool) {
 		if v.resolution.kind != .Error {
 			if v.name == "_" {
 				errorf(k.c, v.span, "L0314", "`_` cannot be read")
-			} else {
+			} else if !names_unbound_import(k.c, v.name, v.span) {
 				errorf(k.c, v.span, "L0315", "unknown name `%s`", v.name)
+				note_unknown_name(k, v.name, v.span)
 			}
 		}
 		return
@@ -633,7 +643,7 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 	if !type_is_enum(k.c, enum_type) {
 		wanted := underlying_info(k.c, expected)
 		if type_is_union(k.c, expected) {
-			errorf(k.c, v.span, "L0425", "`%s` has no variant `%s`", type_name(k.c, expected), v.name.text)
+			report_no_variant(k, v.span, "L0425", expected, v.name.text)
 		} else if wanted != nil && wanted.kind == .Proc && type_is_union(k.c, wanted.result) &&
 		          union_variant_index(k.c, wanted.result, v.name.id) >= 0 {
 			// A constructor value names its union: the destination never picks one.
@@ -649,6 +659,7 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 	member := field_named(k.c, enum_type, v.name.id)
 	if member == INVALID_SYMBOL {
 		errorf(k.c, v.span, "L0363", "`%s` has no member `%s`", type_name(k.c, expected), v.name.text)
+		note_near_field(k, expected, v.name.text)
 		return
 	}
 	select_enum_member(k, v, member, expected)
@@ -693,8 +704,12 @@ check_type_selector :: proc(k: ^Checker, v: ^Expr_Selector, subject: Type_Id, ca
 	if report_conflicting_constants(k, subject, name_identifier(k.c, v.name), v.span) {
 		return
 	}
+	if info := underlying_info(k.c, subject); info != nil && info.variant_rejected && any_error_reported(k.c) {
+		return // it may be the variant whose declaration was reported
+	}
 	errorf(k.c, v.span, "L0408", "`%s` has no member `%s`", type_name(k.c, subject), v.name.text)
 	note_excluded_member(k, subject, v.name.text)
+	note_near_member(k, subject, v.name.text)
 	note_missing_callable_result(k, subject, v.name.text)
 }
 
@@ -774,6 +789,7 @@ check_value_selector :: proc(k: ^Checker, v: ^Expr_Selector, checked: Type_Id, c
 	}
 	errorf(k.c, v.span, "L0363", "`%s` has no field or member `%s`", type_name(k.c, operand), v.name.text)
 	note_excluded_member(k, operand, v.name.text)
+	note_near_member(k, operand, v.name.text)
 }
 
 // design.md "Calling a value": the `call` method `x(args)` calls, found as
@@ -1102,6 +1118,7 @@ check_package_selector :: proc(k: ^Checker, v: ^Expr_Selector, ident: ^Expr_Iden
 	symbol_id, found := target.scope.names[v.name.id]
 	if !found {
 		errorf(k.c, v.span, "L0335", "package `%s` has no declaration `%s`", ident.name, v.name.text)
+		note_near_export(k, target, v.name.text)
 		return
 	}
 	symbol := symbol_of(k.c, symbol_id)
@@ -1161,11 +1178,7 @@ check_unary :: proc(k: ^Checker, v: ^Expr_Unary, expected: Type_Id) {
 			return
 		}
 		// A packed field may be misaligned (design.md "@(packed)").
-		if field, packed := packed_field_reached(k, v.operand); packed {
-			errorf(
-				k.c, v.op_span, "L0614",
-				"cannot take the address of `%s`: it is reached through a packed struct", field,
-			)
+		if reject_packed_place(k, v.operand, v.op_span, "take the address of") {
 			return
 		}
 		v.type = pointer_to(k.c, operand, v.mutable)
@@ -1315,7 +1328,6 @@ check_user_binary :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) -> bo
 	return true
 }
 
-@(private = "file")
 has_default_comparison :: proc(c: ^Compiler, op: Token_Kind, type: Type_Id) -> bool {
 	#partial switch op {
 	case .Eq_Eq, .Not_Eq:
@@ -1452,7 +1464,7 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 		v.type = TYPE_STRING
 	}
 
-	if constant_zero_divisor(k, v.op, v.op_span, v.rhs) {
+	if reject_constant_right(k, v.op, v.op_span, v.rhs, operand_type) {
 		v.type = INVALID_TYPE
 		return
 	}
@@ -1468,15 +1480,35 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 	v.const_value = folded
 }
 
-// design.md "Integer operators": a constant zero divisor is an error even when
-// the dividend is only known at run time. A vector's lanes are
-// `reject_constant_lanes`'.
-constant_zero_divisor :: proc(k: ^Checker, op: Token_Kind, op_span: Span, divisor: Expr) -> bool {
-	value := expr_base(divisor).const_value
-	if (op != .Slash && op != .Percent) || (value.kind != .Integer && value.kind != .Rune) || !bi_is_zero(value.integer) {
+// Reports a constant right operand the built-in `op` over `type` cannot take, even
+// where the left one is only known at run time: a zero divisor (design.md
+// "Integer operators") or a negative shift count.
+reject_constant_right :: proc(k: ^Checker, op: Token_Kind, op_span: Span, right: Expr, type: Type_Id) -> bool {
+	if type_is_simd(k.c, type) {
+		return reject_constant_lanes(k, op, op_span, right, type)
+	}
+	value := expr_base(right).const_value
+	#partial switch op {
+	case .Shl, .Shr:
+		return reject_negative_count(k, right)
+	case .Slash, .Percent:
+		if (value.kind == .Integer || value.kind == .Rune) && bi_is_zero(value.integer) {
+			errorf(k.c, op_span, "L0319", "division by zero")
+			return true
+		}
+	}
+	return false
+}
+
+// design.md "Arithmetic operators": a constant negative count is an error whatever
+// the left operand is, so it never reaches run time.
+@(private = "file")
+reject_negative_count :: proc(k: ^Checker, count: Expr) -> bool {
+	value := expr_base(count).const_value
+	if (value.kind != .Integer && value.kind != .Rune) || bi_sign(value.integer) >= 0 {
 		return false
 	}
-	errorf(k.c, op_span, "L0319", "division by zero")
+	errorf(k.c, expr_span(count), "L0356", "a shift count cannot be negative, found %s", bi_text(k.c, value.integer))
 	return true
 }
 
@@ -1575,23 +1607,10 @@ validate_shift_count :: proc(k: ^Checker, e: Expr, checked: Type_Id) -> bool {
 	type := base.type
 	if type_is_untyped(k.c, type) {
 		if base.const_value.kind == .Integer || base.const_value.kind == .Rune {
-			if bi_sign(base.const_value.integer) < 0 {
-				errorf(k.c, expr_span(e), "L0356", "a shift count cannot be negative")
-				return false
-			}
-			return materialize(k, e, TYPE_UINT)
+			return !reject_negative_count(k, e) && materialize(k, e, TYPE_UINT)
 		}
 	} else if type_is_integer(k.c, type) {
-		// design.md "Arithmetic operators": a constant negative count is an
-		// error whatever the left operand is, so it never reaches run time.
-		if base.const_value.kind == .Integer && bi_sign(base.const_value.integer) < 0 {
-			errorf(
-				k.c, expr_span(e), "L0356", "a shift count cannot be negative, found %s",
-				bi_text(k.c, base.const_value.integer),
-			)
-			return false
-		}
-		return true
+		return !reject_negative_count(k, e)
 	}
 	errorf(
 		k.c,
@@ -2081,12 +2100,8 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 			return
 		}
 		errorf(
-			k.c,
-			base.span,
-			"L0352",
-			"%s is not representable by `%s`",
-			bi_text(k.c, base.const_value.integer),
-			type_name(k.c, target),
+			k.c, base.span, "L0352",
+			"%s is not representable by `%s`", bi_text(k.c, base.const_value.integer), type_name(k.c, target),
 		)
 	case .Float:
 		if type_is_integer(k.c, target) || type_is_rune(k.c, target) {
@@ -2119,7 +2134,7 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 			return
 		}
 		fallthrough
-	case .Boolean, .Type, .Aggregate, .Invalid:
+	case .Boolean, .Type, .Procedure, .Aggregate, .Invalid:
 		errorf(k.c, base.span, "L0310", "this constant is not a value of `%s`", type_name(k.c, target))
 	}
 }
@@ -2249,6 +2264,7 @@ operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id) {
 		type_name(k.c, lhs),
 		type_name(k.c, rhs),
 	)
+	note_types_named_alike(k.c, lhs, rhs)
 }
 
 // ------------------------------------------------------------------ helpers --

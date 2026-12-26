@@ -1158,8 +1158,9 @@ therefore spells its borrow explicitly: `fill(buffer[mut :])`. The `mut` is part
 of the slice expression, whose result takes members as any value does:
 `values[mut :].indexed()`.
 
-`a[low:high]` includes `low` and excludes `high`. Omitted bounds default to zero
-and length, so `a[:]` views the whole sequence. `x.len()` returns a slice's
+`a[low:high]` includes `low` and excludes `high`. A bound is an integer or a rune,
+as an [index](#fixed-arrays) is. Omitted bounds default to zero and length, so
+`a[:]` views the whole sequence. `x.len()` returns a slice's
 length.
 
 ```loke
@@ -1375,25 +1376,30 @@ element reserves ahead, as
 
 #### Dynamic array container operations
 
-Along with `len` and `cap`, a dynamic array supports:
+Along with `len` and `cap`, a dynamic array supports these, whose parameters have
+the names written here, for a [named argument](#named-arguments) such as
+`x.insert(index = 0, elem = v)`:
 
+- `x.append(..elems)` adds elements at the end, and `x.insert(index, elem)` adds one
+  before the element at `index`, or at the end when `index` is `x.len()`. Both
+  follow [Container insertion](#container-insertion).
 - `x[low:high]` slices it, producing a borrowed view under the ordinary [slice
   rules](#slices).
 - `x.sort()` sorts in place, as [`slice.sort`](standard-library.md#sorting-slices) does for a
   `[]mut T`.
 - `x.swap(left, right)` makes two elements [trade contents](standard-library.md#swapping-elements).
 - `x.clear()` sets `len` to 0 and leaves `cap` unchanged.
-- `x.resize(n)` sets the length to `n`, zero-filling new elements and growing
-  the capacity if needed.
-- `x.reserve(n)` makes the capacity at least `n` without changing the length.
-  An array that has to grow gets a capacity of exactly `n`.
-- `x.shrink()` reduces the capacity to the current length, or to a specified
-  minimum.
+- `x.resize(count)` sets the length to `count`, zero-filling new elements and
+  growing the capacity if needed.
+- `x.reserve(capacity)` makes the capacity at least `capacity` without changing the
+  length. An array that has to grow gets a capacity of exactly that.
+- `x.shrink(min_capacity = 0)` reduces the capacity to the current length, or to
+  `min_capacity` when that is more.
 - `x.pop()` removes and returns the last element as `Option(T)`; an empty array
   has nothing to pop and returns `.none`.
-- `x.remove_unordered(i)` removes and returns an element in O(1) by moving the
+- `x.remove_unordered(index)` removes and returns an element in O(1) by moving the
   last element into its location.
-- `x.remove(i)` removes and returns an element while preserving order.
+- `x.remove(index)` removes and returns an element while preserving order.
 - `x.allocator()` returns the allocator the array allocates from (see [Dynamic
   arrays](#dynamic-arrays)).
 
@@ -1735,7 +1741,8 @@ still take the owned `string`.
 
 #### Map container operations
 
-The built-in map supports these container operations:
+The built-in map supports these container operations, whose parameters have the
+names written here:
 
 - `some_map.len()` returns the number of entries.
 - `some_map.cap()` returns the current capacity. An insertion can reallocate
@@ -1743,7 +1750,8 @@ The built-in map supports these container operations:
 - `some_map.clear()` removes all entries and retains the capacity.
 - `some_map.reserve(capacity)` reserves capacity for at least the requested
   number of entries.
-- `some_map.shrink()` removes excess capacity.
+- `some_map.shrink(min_capacity = 0)` removes excess capacity, keeping room for at
+  least `min_capacity` entries.
 - `some_map.allocator()` returns the map's allocator, as for a [dynamic
   array](#dynamic-arrays).
 - `some_map.try_insert(key, elem)` inserts or updates the entry, returning the
@@ -3323,7 +3331,10 @@ There are four receiver modes:
 
 Each form may also spell the type, as in `self: Type`, `self: ^Type`, or
 `self: inout Type`; left out, it is the `impl` type, and when written it must be
-the `impl` type for the parameter to be a receiver.
+the `impl` type for the parameter to be a receiver. In `proc(self, x, y: int)` the
+type written is that of `x` and `y`, and so are any
+[attributes](#procedure-parameter-attributes) before the group; a receiver that takes
+its own is written with its form or its type, as in `@(escape=none) self: Type`.
 
 A plain `self` is a value: nothing borrowed from it outlives the call. A method
 that hands out a view of its receiver says so with `self: ^`. In the body `self`
@@ -3778,7 +3789,7 @@ value := grid[3, 2];     // calls `index`
 ```
 
 When both a value and an `inout` overload are visible, position selects between
-them before ranking:
+them before ranking, whatever indices each takes:
 
 1. In a **place position** (the target of an assignment or compound assignment,
    the operand of `&`, or an `inout` argument) the `inout` overload is required;
@@ -5634,7 +5645,9 @@ every scope, exactly like [a slice over a string literal](#slices). It may be
 returned, stored in a global, or sent to another thread.
 
 A constant cannot contain a managed owner, a pointer to non-static storage, a
-`[]mut T` that has elements, or another value that needs lifecycle operations.
+`[]mut T` that has elements, or another value that needs lifecycle operations. It
+may contain a [procedure value](#procedure-type), whose code pointer is known when
+the program is built, so a table of procedures is a constant.
 
 ### Compile-time phases
 
@@ -5705,15 +5718,18 @@ managed containers. It may not:
   process operations;
 - observe a runtime address, convert a pointer to an integer, or retain a
   pointer to evaluator-owned storage;
-- use a runtime allocator or transfer an evaluator-owned managed value into the
-  generated program;
+- use a runtime allocator other than the default one, or transfer an
+  evaluator-owned managed value into the generated program;
 - make a value whose drop or copy would run a hand-written `hook(drop)` or
   `hook(copy)`: a record that declares one, or a record, fixed array, or union
   holding such a record. A container or `Option` that holds no such value, such
   as an empty `[dynamic]T` or `.none`, may still be used.
 
-Temporary managed values may be used while evaluation runs, but the final result
-must satisfy the [materialization](#materialization) rules. In particular, a
+The evaluator's own storage stands for the default allocator's: `make`, `box`, and a
+container's growth and copy take from it, their `try_` forms never fail for want of
+memory, and `mem.default_allocator()` and a container's `allocator()` are the zero
+`Allocator`. Temporary managed values may be used while evaluation runs, but the final
+result must satisfy the [materialization](#materialization) rules. In particular, a
 runtime-owning dynamic array or map must first be converted to a fixed array,
 immutable string, or ordinary record.
 
@@ -7566,7 +7582,8 @@ even when a later parameter is supplied by name at a particular call. This makes
 every referenced parameter initialized before the default is evaluated and keeps
 the meaning independent of the caller's argument ordering. `$` parameters are
 compile-time values and may be referenced when they are declared to the left
-under the same rule.
+under the same rule. A default reads or borrows such a parameter; it may not
+`move` or `drop` one, which the call still gives to the body.
 
 Only ordinary value parameters and `$` parameters may have defaults. An `inout`
 parameter needs a caller-owned place, a `move` parameter must show the ownership
@@ -7656,7 +7673,9 @@ A floating argument uses its exact IEEE-754 encoding at the converted width.
 `0.0` and `-0.0` therefore identify different specializations; two NaNs with
 the same encoding identify the same specialization, while different signs,
 payloads, or quiet/signalling bits distinguish them. Aggregate arguments apply
-this rule recursively to their elements and include the active union variant.
+this rule recursively to their elements and include the active union variant. A
+[procedure](#procedure-type) argument, `call(add, 1)` for `call :: proc($F: Op, x: int)`,
+is the declaration or procedure literal it names.
 
 The same identity rule compares repeated pattern bindings and concrete
 arguments in a generic `impl` subject, and identifies interface applications,
@@ -7728,7 +7747,9 @@ r = .failed(Parse_Error.Empty);
 ```
 
 Record and union generic parameters always require `$`, like compile-time
-procedure parameters, keeping every binding site explicit.
+procedure parameters, keeping every binding site explicit. They are bound from
+left to right, so the type of one may name only those before it, as in
+`struct($T: type, $fill: T)`.
 
 ### Inferred generic parameters
 
@@ -10853,7 +10874,9 @@ thread, or on a worker of the block's pool.
 - A built-in procedure, a conversion, and a foreign procedure or a procedure
   value with a foreign [calling convention](#calling-conventions) are not
   spawned: wrap any of those in a procedure the task calls. Calls the task makes
-  in turn may be indirect too.
+  in turn may be indirect too. A [union argument
+  expansion](#union-argument-expansion) is a call for each variant rather than
+  one, so it is not spawned either.
 - The whole statement is one call. `spawn call or_return;` is not supported, and
   a task cannot hand back an [`inout` result](#inout-results), which is a place
   of the worker's own call. `spawn` is a statement, not an expression.
@@ -11975,8 +11998,9 @@ outcome = save();       // ERROR: overwritten or out of scope before a read
 The requirement can originate in either a declaration or a result type:
 
 - On a procedure declaration, it applies to that procedure's results regardless
-  of their types. On a procedure group or foreign block, it applies to the
-  procedures in that group or block.
+  of their types. An [operator overload](#operator-declarations)'s is asked for
+  where the operator is used: `a + b` is a call of it. On a procedure group or
+  foreign block, it applies to the procedures in that group or block.
 - On a type declaration (a union, struct, enum, or distinct type), it is a
   property of the type. It also applies when an aggregate contains that type,
   and is preserved through overloads, generic instances, imports, and calls

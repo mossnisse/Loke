@@ -1,0 +1,22 @@
+package recursive_value_constant;
+
+// A type that contains itself by value has no value to fold, wherever a constant
+// of it is asked for before its declaration is measured.
+List :: struct { value: int, next: List }
+EMPTY :: List{};
+SAME :: List{value = 1} == List{};
+root := List{};
+Copies :: struct { cells: [4]Copies, name: string }
+Named :: distinct Copies;
+NONE : Named : {};
+
+count :: proc(items: Copies = {}) -> int {
+	local: Copies;
+	return 1;
+}
+COUNT :: count();
+
+main :: proc() {
+	Local :: struct { inner: Local }
+	LOCAL :: Local{};
+}

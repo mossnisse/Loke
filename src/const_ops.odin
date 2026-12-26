@@ -20,6 +20,7 @@ Const_Kind :: enum u8 {
 	Rune,
 	Nil,
 	Type,
+	Procedure,
 	Aggregate,
 }
 
@@ -52,6 +53,18 @@ Const_Value :: struct {
 	exact:      ^Rational,
 	text:       string, // a String's
 	aggregate:  ^Const_Aggregate,
+	procedure:  Symbol_Id, // a Procedure's
+}
+
+procedure_const :: proc(procedure: Symbol_Id) -> Const_Value {
+	return Const_Value{kind = .Procedure, procedure = procedure}
+}
+
+// A `procedure_const` that outlives the check: a call through any value of its type
+// may then reach the procedure (design.md "Global write effects").
+keep_procedure_const :: proc(c: ^Compiler, procedure: Symbol_Id) -> Const_Value {
+	c.constant_procedures[procedure] = true
+	return procedure_const(procedure)
 }
 
 integer_const :: proc(value: Big_Int) -> Const_Value {
@@ -530,6 +543,11 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 		// design.md "Allocation failure": no failure is the zero error, `.Nil`
 		// here, and a refused size is never zero (`const_from_storage`).
 		order = a.kind == .Nil ? -1 : 1
+	case a.kind == .Procedure && b.kind == .Procedure:
+		if op != .Eq_Eq && op != .Not_Eq {
+			return false, false
+		}
+		return (a.procedure == b.procedure) == (op == .Eq_Eq), true
 	case a.kind == .Type && b.kind == .Type:
 		if op != .Eq_Eq && op != .Not_Eq {
 			return false, false
@@ -859,6 +877,9 @@ convert_const :: proc(
 			converted, status := exact_const(storage, value.integer, bi_from_i64(storage, 1))
 			return status == .Exact ? converted : value, status == .Exact
 		}
+	// Whether one procedure type converts to another is the caller's to check.
+	case .Proc:
+		return value, value.kind == .Procedure
 	case .Untyped_Bool, .Bool:
 		if value.kind == .Boolean {
 			return value, true
@@ -1046,6 +1067,8 @@ const_display_text :: proc(c: ^Compiler, value: Const_Value) -> string {
 		return value.text
 	case .Type:
 		return type_name(c, value.type_value)
+	case .Procedure:
+		return identifier_text(c, symbol_of(c, value.procedure).name)
 	case .Float:
 		return fmt.aprintf("%v", value.float, allocator = c.semantic_allocator)
 	}

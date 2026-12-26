@@ -1,0 +1,11 @@
+package bare_in_binds;
+
+import "core:fmt";
+
+// `for (x in xs)` is reported once: it is kept as the `foreach` it was meant as.
+main :: proc() {
+	for (x in 0 ..< 3) {
+		fmt.println(x);
+		continue;
+	}
+}

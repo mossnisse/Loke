@@ -35,7 +35,7 @@ declare_foreign_block :: proc(k: ^Checker, block: ^Item_Foreign_Block) {
 	}
 	block.declared = true
 	convention := foreign_default_convention(k, block)
-	block_default := attributes_are_public(k, block.attributes, block.span, "foreign block")
+	block_default := attributes_are_public(k, block.attributes)
 
 	for d in block.members {
 		declare_all(k, d, top_level = true)
@@ -214,7 +214,8 @@ check_c_vararg_param :: proc(k: ^Checker, is_foreign: bool, literal: ^Expr_Proc,
 check_exports :: proc(c: ^Compiler) -> (entry: Symbol_Id) {
 	claimed := make(map[string]Symbol_Id, 16, context.temp_allocator)
 	linked := make(map[string]Symbol_Id, 16, context.temp_allocator)
-	for id in package_order(c) {
+	order := package_order(c)
+	for id in order {
 		for file in package_of(c, id).files {
 			for item in file.active_items {
 				check_item_exports(c, item, &claimed, &linked)

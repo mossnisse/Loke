@@ -1,0 +1,22 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Default values": a default may select from `self`, in an operator too, whose
+// signature resolves ahead of the record's.
+S :: struct { n: int, xs: [N]int }
+impl S {
+	at :: operator([]) proc(self: ^, i: int, step: int = self.n) -> int { return i + step; }
+}
+G :: struct($T: type) { v: T }
+impl G($T) {
+	at :: operator([]) proc(self: ^, i: int, step := self.v) -> T { return step; }
+}
+K :: distinct int;
+impl K { at :: operator([]) proc(self, i: int, step := int(self)) -> int { return i + step; } }
+N :: K(1)[2];
+
+main :: proc() {
+	s := S{3, {}};
+	fmt.println(s[1], s[1, 5], s.xs.len(), G(u8){7}[0]);
+}

@@ -1,0 +1,12 @@
+L0698
+@20:2
+`sum` holds the result of `plus`, which is never used
+L0698
+@21:2
+`differs` holds the result of `equal`, which is never used
+L0698
+@22:2
+`element` holds a `Checked` that is never used
+L0698
+@26:2
+the result of `plus` stored in `kept` is never read before

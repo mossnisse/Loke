@@ -1,6 +1,6 @@
 L0332
-@6:2
-this field is both `@(public)` and `@(private)`
+@6:12
+a struct field cannot be both `@(public)` and `@(private)`
 L0332
-@10:2
-this field is both `@(public)` and `@(private)`
+@10:12
+a struct field cannot be both `@(public)` and `@(private)`

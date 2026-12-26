@@ -1,0 +1,66 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Materialization": a constant may contain a procedure value, and a file-scope
+// variable may start with one.
+
+Op :: proc(value: int) -> int;
+Pair :: proc(a: int, b: int) -> int;
+
+add :: proc(value: int) -> int { return value + 1; }
+twice :: proc(value: int) -> int { return value * 2; }
+
+ADD : Op : add;
+TABLE : [3]Op : {add, twice, proc(value: int) -> int { return value * 10; }};
+
+operation: Op = add;
+view: []Op = []Op{twice, TABLE[2]};
+local: thread_local Op = twice;
+
+pick :: proc(up: bool) -> Op { return add if up else twice; }
+PICKED :: pick(false);
+
+scaled :: proc($T: type) -> Op { return proc(value: int) -> int { return value * size_of(T); }; }
+BY_FOUR :: scaled(i32);
+
+// In a union's payload and in a packed record, the pointer is a relocation in an image.
+Action :: union { none, one: Op, name: string_view, two: Pair }
+@(packed) Entry :: struct { tag: u8, run: Op }
+Row :: struct { found: Option(Op), action: Action, n: int }
+rows: [3]Row = {
+	{.some(add), .one(add), 1},
+	{.none, .name("x"), 2},
+	{.none, .two(proc(a: int, b: int) -> int { return a * b; }), 3},
+};
+entry: Entry = {1, twice};
+
+// design.md "Generic argument identity": a procedure is a value argument.
+call :: proc($F: Op, x: int) -> int { return F(x); }
+Applied :: struct($F: Op) { x: int }
+apply :: proc(a: Applied($F)) -> int { return F(a.x); }
+
+main :: proc() {
+	fmt.println(ADD(1), PICKED(5), BY_FOUR(2), operation(3), local(4));
+	index := 1;
+	fmt.println(TABLE[0](7), TABLE[index](7), view[index](7), entry.run(7));
+	foreach (op in TABLE) { fmt.println(op(3)); }
+	foreach (row in rows) {
+		switch (row.found) {
+		case .some(f): fmt.println(row.n, f(1));
+		case .none: fmt.println(row.n, "none");
+		}
+		switch (row.action) {
+		case .one(f): fmt.println(f(5));
+		case .two(f): fmt.println(f(5, 6));
+		case .name(name): fmt.println(name);
+		case .none:
+		}
+	}
+	fmt.println(ADD == add, TABLE[0] == TABLE[1], operation == ADD);
+	when (TABLE[0] == ADD) { fmt.println("folded"); }
+	fmt.println(call(add, 1), call(TABLE[1], 5), apply(Applied(add){4}), apply(Applied(PICKED){4}));
+	fmt.println(typeid_of(Applied(add)) == typeid_of(Applied(twice)));
+	operation = twice;
+	fmt.println(operation(3));
+}

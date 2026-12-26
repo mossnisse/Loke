@@ -4,7 +4,10 @@ expected `;` after the declaration
 L0209
 @10:1
 L0209
-@12:2
+@11:1
+expected `;` after the declaration
+L0209
+@15:2
 L0215
-@14:1
+@17:1
 expected `;` after `return`

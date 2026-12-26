@@ -1,0 +1,21 @@
+package switch_arm_syntax;
+
+// A switch whose arms did not all parse reports what is wrong with them, and not
+// which value or variant they leave out.
+Choice :: union { one: int, two }
+Side :: enum { left, right }
+
+main :: proc() {
+	v: Choice = .two;
+	side := Side.left;
+	switch (v) { case .: case .two: }
+	switch (v) { case .1(n): case .two: }
+	switch (v) {
+		if (true) { missing(); }
+	case .two:
+	}
+	switch (side) { .left: ; case .right: }
+	switch (side) { case .: case .right: }
+	switch (3) { x; }
+	switch (v) { case .two: }
+}

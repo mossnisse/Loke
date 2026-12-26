@@ -605,6 +605,7 @@ check_layout_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kin
 		}
 		if field == INVALID_SYMBOL {
 			errorf(k.c, name.span, "L0363", "`%s` has no field `%s`", type_name(k.c, operand), name.name)
+			note_near_field(k, operand, name.name)
 			return
 		}
 		if !require_visible_field(k, name.span, operand, field, "L0472", "measured with `offset_of`") {
@@ -1202,6 +1203,7 @@ default_for_call :: proc(k: ^Checker, callee: ^Symbol, index: int, bound: []Expr
 	defer k.location = saved
 	enter_symbol_location(k, declared)
 	enter_procedure_body(k, literal, declared)
+	k.in_default = true
 	pointed := make([dynamic]Identifier_Id, context.temp_allocator)
 	reads := default_parameters_read(k.c, declared, index, written, bound, &pointed)
 	for read in reads {

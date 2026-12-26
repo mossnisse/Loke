@@ -130,7 +130,9 @@ const_is_zero :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> bool {
 		return value.kind == .Nil || ((value.kind == .Integer || value.kind == .Rune) && bi_is_zero(value.integer))
 	case .Float:
 		return const_float_pattern(value, info.bits) == 0
-	case .Pointer, .C_Pointer, .Raw_Pointer, .Proc, .Allocator, .Dyn, .Dynamic_Array, .Map:
+	case .Proc:
+		return value.kind != .Procedure
+	case .Pointer, .C_Pointer, .Raw_Pointer, .Allocator, .Dyn, .Dynamic_Array, .Map:
 		return true
 	case .CString_View, .String, .String_View, .Slice:
 		return carrier_is_zero(value, info)
@@ -208,7 +210,9 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 		return bi_text(e.c, bi_wrap(e.c, value.integer, type_bits(e.c, under), type_signed(e.c, under)))
 	case .Float:
 		return llvm_float(const_float_pattern(value, info.bits), info.bits)
-	case .Pointer, .C_Pointer, .Raw_Pointer, .Proc, .Allocator:
+	case .Proc:
+		return value.kind == .Procedure ? symbol_name(e, value.procedure) : "null"
+	case .Pointer, .C_Pointer, .Raw_Pointer, .Allocator:
 		if value.kind != .Nil {
 			backend_fail(e, fmt.aprintf("a constant pointer that is not null: %v of %s", value.kind, type_name(e.c, type)))
 		}
@@ -334,7 +338,7 @@ write_field_bytes :: proc(e: ^Emitter, b: ^strings.Builder, value: Const_Value, 
 	write_byte_array_constant(b, bytes)
 }
 
-// A pointer inside a constant's byte image, at `offset` from its start.
+// A pointer or procedure inside a constant's byte image, at `offset` from its start.
 @(private = "file")
 Const_Relocation :: struct {
 	offset: int,
@@ -398,6 +402,12 @@ write_const_bytes :: proc(
 	case .Dynamic_Array, .Map, .Dyn:
 		// A constant of these is only the empty one, which is all-zero.
 		return true
+	case .Proc:
+		if relocations == nil {
+			return false
+		}
+		append(relocations, Const_Relocation{at, symbol_name(e, value.procedure)})
+		return true
 	case .String, .String_View, .CString_View, .Slice:
 		target, count, flags := carrier_constant(e, value, info) or_return
 		if target == "" {
@@ -422,7 +432,7 @@ write_const_bytes :: proc(
 
 // design.md "Unions": a union payload, and a field of a combined packed/aligned
 // record, is a byte image, which in its declared LLVM type cannot hold a pointer
-// to module storage. A constant containing one is emitted whole as an image.
+// to module storage or a procedure. A constant containing one is emitted whole as an image.
 // `in_image` says the walk has entered such a byte image. A `thread_local`'s
 // initializer is an image wherever it holds a slice literal, whose pointer may
 // be one a thread installs (`Thread_Local_Pointer`).
@@ -437,6 +447,8 @@ const_needs_image :: proc(e: ^Emitter, value: Const_Value, type: Type_Id, in_ima
 		return in_image && value.kind == .String && value.text != ""
 	case .CString_View:
 		return in_image && value.kind == .String
+	case .Proc:
+		return in_image && value.kind == .Procedure
 	}
 	if value.kind != .Aggregate || value.aggregate == nil {
 		return false

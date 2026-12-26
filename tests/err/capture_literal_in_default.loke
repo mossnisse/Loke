@@ -1,0 +1,13 @@
+package main;
+
+// design.md "Capture literals": a capture literal appears only in a procedure body, which a
+// parameter's default is not. A body a default runs may hold one.
+written :: proc(k: int, g: int = (proc() -> int capture(n = 5) { return n; })()) -> int { return k + g; }
+inferred :: proc(k: int, g := (proc() -> int capture(n = 5) { return n; })()) -> int { return k + g; }
+nested :: proc(k: int, g: int = (proc() -> int {
+	n := 5;
+	five := proc() -> int capture(n) { return n; };
+	return five();
+})()) -> int { return k + g; }
+
+main :: proc() { _ = nested(1); }

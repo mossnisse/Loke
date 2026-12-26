@@ -311,7 +311,7 @@ Anon_Union_Type = "(" Alternative ("|" Alternative)+ "|"? ")"
 Alternative     = Member_Name ":" Type?                  // `name:` carries nothing
 
 Type_Name      = Identifier ("." Member_Name)*           // qualified or associated
-Type_Arguments = "(" Generic_Argument ("," Generic_Argument)* ","? ")"
+Type_Arguments = "(" (Generic_Argument ("," Generic_Argument)* ","?)? ")"
 Generic_Argument = Type | Expression                     // type or compile-time value
 
 Type_Definition = Struct_Type | Enum_Type | Union_Type
@@ -324,10 +324,11 @@ Calling_Convention = String_Literal                      // "c" or "stdcall"
 capability modifier, written on a slice, a pointer, a `dyn` view, a unary `&`,
 or a slice expression; see [design.md](design.md#capabilities-and-the-one-rule). `Type_Arguments`
 also carries specialization patterns such as `^Table($Key, $Value)`, since
-`$Name` is itself a `Type`. A generic argument is positional: it takes no
-`name =`, `inout`, or `..`. A constant declaration whose type binds `$Name`,
-`Io_Result :: Result($T, Io_Error);`, is a parametric alias; see
-[design.md](design.md#parametric-aliases).
+`$Name` is itself a `Type`. An empty list only calls a procedure that computes a
+type (see [design.md](design.md#type-and-typeid)): a generic type takes at least
+one argument. A generic argument is positional: it takes no `name =`, `inout`, or
+`..`. A constant declaration whose type binds `$Name`, `Io_Result :: Result($T,
+Io_Error);`, is a parametric alias; see [design.md](design.md#parametric-aliases).
 
 An inferred `$Name` has no colon annotation. Structural shapes are written
 around the binding, as in `[]$Element`, and Boolean constraints use a

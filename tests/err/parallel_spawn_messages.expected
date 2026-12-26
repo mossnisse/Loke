@@ -1,0 +1,19 @@
+L0728
+@15:19
+a task's result goes to a local variable declared before the `parallel` block, and `items` is not one
+L0728
+@21:9
+a task's result goes to a local variable declared before the `parallel` block; to drop it, write the call alone
+L0728
+@22:9
+a union argument expansion is a call for each variant, and `spawn` starts one; spawn a procedure that makes it
+L0612
+@23:9
+the result of `checked` must be used: write `spawn result = ...` with a local declared before the block
+L0315
+@25:12
+unknown name `missing`
+L0310
+@26:12
+cannot initialise `^Pool` with `Either`
+a `parallel` block's executor is a `^thread.Pool`, such as `&pool`

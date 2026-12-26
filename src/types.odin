@@ -422,6 +422,13 @@ type_contains_invalid :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> bo
 			return true
 		}
 	}
+	// The signature of a `dyn proc`, or what an interface is applied to: no part of
+	// the view's layout.
+	for arg in info.dyn_args {
+		if arg.type != INVALID_TYPE && type_contains_invalid(c, arg.type, seen) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -565,6 +572,42 @@ type_name :: proc(c: ^Compiler, id: Type_Id) -> string {
 // its text at each step. A name past this length stops at `...`, so that printing one
 // costs no more than this, whatever its depth. Identity never reads this text.
 TYPE_NAME_LIMIT :: 4096
+
+// Whether `word` is a type every file can name.
+is_predeclared_type_name :: proc(word: string) -> bool {
+	for entry in PREDECLARED_NAMES {
+		if entry.universe && entry.text == word {
+			return true
+		}
+	}
+	return word == "byte"
+}
+
+// Says where each of two types that print alike is declared, after a report that names
+// them both: a local type and the package's, or one of two packages.
+note_types_named_alike :: proc(c: ^Compiler, x, y: Type_Id) {
+	a, b := type_of(c, x), type_of(c, y)
+	if x == y || a == nil || b == nil || a.kind != b.kind ||
+	   type_name_alloc(c, x, context.temp_allocator) != type_name_alloc(c, y, context.temp_allocator) {
+		return
+	}
+	if one, other := symbol_of(c, a.symbol), symbol_of(c, b.symbol); one != nil && other != nil {
+		if one != other {
+			name := type_name(c, x)
+			add_notef(c, one.span, "one `%s` is declared here", name)
+			add_notef(c, other.span, "the other `%s` is declared here", name)
+		}
+		return
+	}
+	// A structural type is made of the two.
+	parts, others := type_parts(c, a), type_parts(c, b)
+	for part, index in parts {
+		if index < len(others) && part != others[index] {
+			note_types_named_alike(c, part, others[index])
+			return
+		}
+	}
+}
 
 // Queries format names in their own arena without allocating semantic state.
 type_name_alloc :: proc(c: ^Compiler, id: Type_Id, allocator: mem.Allocator) -> string {

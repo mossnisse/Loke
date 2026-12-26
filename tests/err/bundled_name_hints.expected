@@ -1,0 +1,24 @@
+L0315
+@8:7
+unknown name `min`
+did you mean `math.min`?
+L0315
+@9:7
+unknown name `sleep`
+`core:time` declares it: `import "core:time";` and then `time.sleep`
+L0306
+@10:8
+unknown type `Mutex`
+`core:thread` declares it: `import "core:thread";` and then `thread.Mutex`
+L0315
+@11:7
+unknown name `reverse`
+`core:slice` declares it: `import "core:slice";` and then `slice.reverse`
+L0315
+@13:7
+unknown name `split`
+did you mean `splits`?
+L0315
+@14:7
+unknown name `to_upper`
+`core:strings` declares it: `import "core:strings";` and then `strings.to_upper`

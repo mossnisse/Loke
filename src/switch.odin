@@ -85,7 +85,7 @@ check_switch_subject :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 		flow_either(&flow, check_scoped_stmts(k, entry.stmts))
 	}
 
-	s.exhaustive = has_default || check_exhaustive(k, s, subject, cases.covered)
+	s.exhaustive = has_default || !s.has_error && check_exhaustive(k, s, subject, cases.covered)
 	flow.can_fall_through ||= !s.exhaustive
 	return flow
 }
@@ -349,7 +349,7 @@ check_variant_cases :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id) -> F
 	}
 
 	s.exhaustive = has_default || covered_count == len(covered)
-	if !s.exhaustive {
+	if !s.exhaustive && !s.has_error {
 		report_uncovered_variants(k, s, subject, covered)
 	}
 	flow.can_fall_through ||= !s.exhaustive
@@ -496,7 +496,7 @@ resolve_case_fields :: proc(k: ^Checker, entry: ^Switch_Case, payload: Type_Id, 
 @(private = "file")
 case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 	// A case the parser rejected has reported itself.
-	if _, rejected := value.(^Expr_Error); rejected {
+	if expr_has_error(value) {
 		return -1
 	}
 	sel, is_selector := value.(^Expr_Selector)
@@ -506,10 +506,7 @@ case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 	}
 	index := union_variant_index(k.c, subject, intern_identifier(k.c, sel.name.text))
 	if index < 0 {
-		errorf(
-			k.c, expr_span(value), "L0426",
-			"`%s` has no variant `%s`", type_name(k.c, subject), sel.name.text,
-		)
+		report_no_variant(k, expr_span(value), "L0426", subject, sel.name.text)
 		return -1
 	}
 	sel.type = subject

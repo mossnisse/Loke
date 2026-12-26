@@ -210,10 +210,16 @@ reject_uninstantiated_generic :: proc(k: ^Checker, d: ^Decl) {
 	if literal != nil && literal.signature != nil {
 		stand_ins := signature_stand_ins(k, literal.signature.params)
 		check_independent_poly_defaults(k, literal.signature.params, stand_ins)
+		rejected |= reject_independent_attributes(k, literal.signature.params, stand_ins)
 		for parameter in literal.signature.params {
 			for entry in parameter.names {
 				if entry.is_poly {
+					// Its own name is not what its type can mean.
+					id := name_identifier(k.c, entry.name)
+					own := stand_ins.names[id]
+					delete_key(&stand_ins.names, id)
 					rejected |= reject_generic_parameter_type(k, stand_ins, entry.name, parameter.type)
+					stand_ins.names[id] = own
 				}
 			}
 		}
@@ -224,15 +230,15 @@ reject_uninstantiated_generic :: proc(k: ^Checker, d: ^Decl) {
 	}
 	if record := decl_record(d); record != nil {
 		stand_ins := new_scope(k.c, k.scope, .Local)
-		for group in record.generic_params {
-			for name in group.names {
-				declare_stand_in(k, stand_ins, name.text, name.span)
-			}
-		}
+		// design.md "Generic data types": bound from left to right, so a type names
+		// only the parameters before it.
 		for group in record.generic_params {
 			for name in group.names {
 				rejected |= reject_generic_parameter_type(k, stand_ins, name, group.type)
 				rejected |= reject_reserved_name(k, name.id, name.span)
+			}
+			for name in group.names {
+				declare_stand_in(k, stand_ins, name.text, name.span)
 			}
 		}
 	}
@@ -273,6 +279,7 @@ reject_unknown_signature_names :: proc(k: ^Checker, signature: ^Type_Proc) -> bo
 			return false
 		}
 		errorf(search.k.c, ident.span, "L0306", "unknown type `%s`", ident.name)
+		note_unknown_name(search.k, ident.name, ident.span, types_only = true)
 		search.found = true
 		return false
 	}
@@ -286,10 +293,14 @@ reject_unknown_signature_names :: proc(k: ^Checker, signature: ^Type_Proc) -> bo
 }
 
 // What a `$` parameter's type may name that only an instance binds, as a type
-// naming an earlier `$T` does. Each stand-in resolves to nothing, and marks the scope.
+// naming an earlier `$T` does, and in a block's member what the block's `subject`
+// binds. Each stand-in resolves to nothing, and marks the scope.
 @(private = "file")
-signature_stand_ins :: proc(k: ^Checker, params: []Parameter) -> ^Scope {
+signature_stand_ins :: proc(k: ^Checker, params: []Parameter, subject: Expr = nil) -> ^Scope {
 	stand_ins := new_scope(k.c, k.scope, .Local)
+	for name in pattern_names(subject) {
+		declare_stand_in(k, stand_ins, name.text, name.span)
+	}
 	for parameter in params {
 		for entry in parameter.names {
 			declare_stand_in(k, stand_ins, entry.name.text, entry.name.span)
@@ -355,6 +366,39 @@ check_independent_poly_defaults :: proc(k: ^Checker, params: []Parameter, stand_
 		if !stand_ins.reached {
 			check_poly_default(k, parameter.default, wanted)
 		}
+	}
+}
+
+// What a parameter's attributes ask is the same in every instance where its type
+// names no `$` parameter, so it is asked here; of another, only what holds for any
+// type is.
+@(private = "file")
+reject_independent_attributes :: proc(k: ^Checker, params: []Parameter, stand_ins: ^Scope) -> bool {
+	reported := k.c.error_count
+	for parameter, position in params {
+		if len(parameter.attributes) == 0 || parameter_is_poly(parameter) {
+			continue
+		}
+		type := INVALID_TYPE
+		if parameter.type != nil && !type_syntax_has_poly(parameter.type) {
+			if independent, reached := check_against_stand_ins(k, stand_ins, parameter.type, as_type = true); !reached {
+				type = independent
+			}
+		}
+		for _, name_index in parameter.names {
+			check_signature_parameter(
+				k, params, position, name_index, type,
+				generic = type == INVALID_TYPE || in_generic_signature(k), in_foreign = false, receiver = k.impl_type,
+			)
+		}
+	}
+	return k.c.error_count > reported
+}
+
+// The same for a member of a generic `impl` block on `subject`.
+reject_member_attributes :: proc(k: ^Checker, member: ^Decl, subject: Expr) {
+	if literal := decl_proc_literal(member); literal != nil && literal.signature != nil {
+		reject_independent_attributes(k, literal.signature.params, signature_stand_ins(k, literal.signature.params, subject))
 	}
 }
 
@@ -1128,6 +1172,8 @@ const_key_text :: proc(c: ^Compiler, value: Const_Value) -> string {
 		return fmt.aprintf("t%d", u32(value.type_value), allocator = context.temp_allocator)
 	case .Nil:
 		return "nil"
+	case .Procedure:
+		return fmt.aprintf("p%d", u32(value.procedure), allocator = context.temp_allocator)
 	case .Aggregate:
 		if value.aggregate == nil {
 			return "{}"
@@ -1248,7 +1294,7 @@ generic_value_text :: proc(c: ^Compiler, value: Const_Value, depth := 0) -> stri
 		return strings.to_string(b)
 	case .Invalid:
 		return "<invalid value>"
-	case .Integer, .Boolean, .Type:
+	case .Integer, .Boolean, .Type, .Procedure:
 		return const_display_text(c, value)
 	}
 	return "<value>"
@@ -2277,10 +2323,15 @@ bind_compile_time_argument :: proc(
 		}
 		return ""
 	}
-	if arg.const_value.kind == .Invalid {
-		return "a `$` parameter needs a compile-time constant argument"
-	}
 	value := arg.const_value
+	if value.kind == .Invalid {
+		// A procedure's name is a constant that no fold has made one.
+		id := named_value_symbol(arg.expr)
+		if sym := symbol_of(k.c, id); sym == nil || sym.kind != .Proc {
+			return "a `$` parameter needs a compile-time constant argument"
+		}
+		value = keep_procedure_const(k.c, id)
+	}
 	value_type := default_type(k.c, arg.type)
 	if wanted != INVALID_TYPE {
 		converted, problem := convert_generic_value(k, value, arg.type, wanted)
@@ -2419,6 +2470,10 @@ report_rejected_instance :: proc(k: ^Checker, template: ^Generic_Template, insta
 		note_instantiation_stack(k)
 		return
 	}
+	// A bound that asks for this instance again, through another it rejected, is a
+	// cycle, as it was when the instance was first made.
+	instance.provisional = true
+	defer instance.provisional = false
 	#partial switch template.kind {
 	case .Record:
 		check_where_clauses(k, instance.decl.values[0].(^Type_Record).where_clauses, span, name, report = true)
@@ -2612,8 +2667,7 @@ instantiate_record_body :: proc(
 	apply_type_metadata(k, clone, type)
 	clone.sig_state = .Checked
 	// A record containing itself by value is one of those errors.
-	path := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
-	check_finite_size(k, type, template.decl.span, &path)
+	check_finite_size(k, type)
 	k.c.instances_resolving -= 1
 	if report && len(k.c.diagnostics) > before {
 		note_instantiation_stack(k, before)
@@ -2876,7 +2930,7 @@ bind_record_argument :: proc(
 convert_generic_value :: proc(k: ^Checker, value: Const_Value, value_type, wanted: Type_Id) -> (Const_Value, string) {
 	// An untyped constant is no enum's variant.
 	is_enum := type_is_enum(k.c, wanted)
-	nominal := is_enum || type_kind(k.c, wanted) == .Distinct || type_kind(k.c, value_type) == .Distinct
+	nominal := is_enum || value.kind == .Procedure || type_kind(k.c, wanted) == .Distinct || type_kind(k.c, value_type) == .Distinct
 	untyped := type_is_untyped(k.c, value_type) && !is_enum
 	if nominal && !untyped && !assignable(k.c, value_type, wanted) {
 		if is_enum {
@@ -3105,8 +3159,15 @@ keep_unknown_name :: proc(c: ^Compiler, clause: Expr, mark: int) {
 	for d in diagnostics_since(c, mark) {
 		if is_unknown_name_in(d, clause) {
 			span, message := d.span, strings.clone(d.message, context.temp_allocator)
+			notes := slice.clone(d.notes[:], context.temp_allocator)
+			for &note in notes {
+				note.message = strings.clone(note.message, context.temp_allocator)
+			}
 			settling := begin_settling_file_scope(c)
 			errorf(c, span, "L0315", "%s", message)
+			for note in notes {
+				add_notef(c, note.span, "%s", note.message)
+			}
 			end_settling(c, settling)
 			return
 		}

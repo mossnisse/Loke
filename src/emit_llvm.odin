@@ -115,7 +115,6 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	reserve_link_names(&e)
 	emit_preamble(&e)
 	emit_struct_definitions(&e)
-	emit_materialized_constants(&e)
 
 	// Every procedure is named before any body refers to it, and listed before
 	// anything that may name it is written.
@@ -126,6 +125,7 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	name_synth_procs(&e)
 	name_witnesses(&e)
 	begin_demand(&e)
+	emit_materialized_constants(&e)
 	emit_foreign_declarations(&e)
 	emit_static_locals(&e)
 	for id in order {

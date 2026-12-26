@@ -1,0 +1,31 @@
+package main;
+
+import "core:mem";
+
+// design.md "Attributes": what an attribute asks of a parameter whose type names no `$`
+// parameter is the same in every instance, so it is said once, at the declaration, made or
+// not. A type that does name one is asked in each instance.
+scale :: proc(x: $T, @(allocator_reset) y: int, @(allocator_reset) z: []T) {}
+level :: proc(x: $T, @(escape=bogus) y: ^int, @(escape=stored) z: int) {}
+crossed :: proc(x: $T, @(cross_thread) y: move Allocator) {}
+unknown :: proc(x: $T, @(alocator_reset) y: Allocator) {}
+
+G :: struct($T: type) { value: T }
+impl G($T) {
+	@(public, private) limit :: 1;
+	reset :: proc(self, @(allocator_reset) y: int, @(allocator_reset) z: T) {}
+	keep :: proc(self: ^, @(escape=stored) x: T, @(allocator_reset) a: Allocator) {}
+}
+
+// design.md "Receiver forms": the attributes before a `self` that shares a type are those
+// of the names after it.
+S :: struct { x: int }
+impl S {
+	shared :: proc(@(escape=none) self, x: ^int) {}
+	own :: proc(@(escape=none) self: S, x: ^int) {}
+}
+
+main :: proc() {
+	unknown(1, mem.default_allocator());
+	_ = G(int).limit;
+}

@@ -1,0 +1,27 @@
+package main;
+
+// design.md "Spawn statements": a result goes to a local and never to `_`, and an expansion
+// is several calls. A refused spawn is reported once.
+
+Either :: union { count: int, share: f64 }
+show :: proc { show_count, show_share }
+show_count :: proc(count: int) {}
+show_share :: proc(share: f64) {}
+one :: proc() -> int { return 1; }
+list :: proc() -> [dynamic]int { return {1}; }
+@(require_results) checked :: proc() -> int { return 1; }
+
+replaces :: proc(items: move [dynamic]int) {
+	parallel { spawn items = list(); }
+}
+
+main :: proc() {
+	either: Either = .count(1);
+	parallel {
+		spawn _ = one();
+		spawn show(..either);
+		spawn checked();
+	}
+	parallel (missing) { spawn one(); }
+	parallel (either) { spawn one(); }
+}

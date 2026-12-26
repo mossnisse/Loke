@@ -6374,11 +6374,9 @@ is worth its change:
   unsaved directory scans the documents only after a failed `os.is_dir`, 48 µs,
   and stops at the first one below the path. Timed in a loop of its own, at
   `-o:speed`.
-- **One post-order for cycle validation and dependency ordering**
-  (`check_import_cycles`, `package_order`). Each is one walk of the import
-  graph, a few edges a package. The cycle walk keeps the path of import
-  statements it reports and stops at the first cycle; the order walk runs
-  again whenever discovery has added packages.
+- **One post-order for cycle validation and dependency ordering**. Each was one
+  walk of the import graph, a few edges a package. They are one walk now
+  (`package_order`), which is shorter, not faster.
 
 Two costs the measurements did find. The first was a hypothesis. A file's
 uses of `core:slice` and `core:thread` are recorded by offset, and discovery
@@ -6624,6 +6622,48 @@ lets such storage stay counted, so the limit holds either way. The remaining
 cost is temporaries the program creates and drops. An `append` in evaluated code
 copies the whole array into new storage, so building a long array by appending
 keeps every earlier copy charged.
+
+### `make` runs at compile time
+
+design.md allowed evaluation temporary containers but no runtime allocator, which left
+`make` with the default allocator undecided. The other two ways to ask the default
+allocator for storage, `box(value)` and a container that grows, already ran there, on the
+evaluator's own storage, and so did a container's `allocator()`, as the zero handle. Refusing
+`make` alone meant that an ordinary procedure could not be evaluated for how it wrote an
+empty container. An allocator that evaluation can name is therefore always the default one,
+since every other needs a provider in runtime storage.
+
+### A constant may hold a procedure
+
+A procedure's address is known when the program is linked, like that of a string's bytes, so
+nothing in the rules for [materialization](design.md#materialization) kept a table of
+procedures from being a constant, and a file-scope variable of a procedure type, which has no
+zero value, could not be declared at all. As a value argument, a procedure is identified by
+its declaration rather than by its address, so an instance does not depend on what the
+linker folds together. The [global write effects](design.md#global-write-effects) count a
+procedure in a constant as used as a value wherever the constant is.
+
+### Smaller decisions from the December 2026 reviews
+
+- **An attribute before a `self` that shares its type.** In `@(escape) self, other: ^T` the
+  receiver's own type is written by the first name alone, so an attribute there could only be
+  meant for the names after it, and [Receiver forms](design.md#receiver-forms) says so.
+- **A type application with no arguments.** `x: pick();` parses, since a
+  [call that computes a type](design.md#type-and-typeid) may take none. A type that is not
+  generic is refused by the checker, which can name it.
+- **A rune as a slice bound.** An index may be a rune, so that a table can be indexed by a
+  character, and a constant rune was already accepted as a bound. A bound counts the same
+  positions as an index, so it takes the same types.
+- **Indexing overloads that take different types.** Where the form that position selects has no
+  overload for the indices, the other form is not tried, and the message names its overload.
+  Otherwise whether `t[key]` reads a value or finds a location would depend on the type of
+  `key` as well as on where it is written, and adding an overload could change which it is.
+- **The names of a container operation's parameters.** Only `key` could be named, though
+  design.md already wrote `try_insert(key, elem)`. Each now has the name its description uses,
+  so that `xs.insert(index = 0, elem = v)` can say which of two `int`s is which.
+- **`@(require_results)` on an operator.** An operator overload is a procedure with a name, and
+  `a.plus(b)` already required its result. That `a + b` did not made the attribute depend on
+  the spelling of the call.
 
 ### Compiler architecture audit (2026-09-28)
 

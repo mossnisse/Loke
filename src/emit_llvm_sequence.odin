@@ -29,7 +29,7 @@ synth_sequence_storage :: proc(e: ^Emitter, symbol: ^Symbol) -> (data: string, c
 emit_synth_sort :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	function := begin_function_emission(e)
 	defer finish_function_emission(e, function)
-	element := sequence_element(e.c, symbol.params[0])
+	element := container_element(e.c, symbol.params[0])
 
 	open_synth_function(e, symbol, name)
 
@@ -54,7 +54,7 @@ emit_synth_sort :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 emit_synth_swap :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	function := begin_function_emission(e)
 	defer finish_function_emission(e, function)
-	element := sequence_element(e.c, symbol.params[0])
+	element := container_element(e.c, symbol.params[0])
 	element_llvm := llvm_type(e, element)
 
 	open_synth_function(e, symbol, name)

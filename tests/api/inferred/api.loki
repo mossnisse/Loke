@@ -130,3 +130,7 @@ mixed :: proc(text: string_view) -> string_view ---;
 // A `when` statement that asks for something else is the same on every target.
 // inferred: writes package state
 sized :: proc() ---;
+
+// The write is one of a procedure that only a constant holds.
+// inferred: writes package state
+stepped :: proc(index: int) ---;

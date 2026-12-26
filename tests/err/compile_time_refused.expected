@@ -13,15 +13,15 @@ compile-time evaluation exceeded 1000000 steps
 L0342
 @42:13
 compile-time evaluation exceeded 67108864 bytes of scratch memory
-L0341
+L0343
 @45:9
-`make` asks an allocator for storage, and compile-time evaluation has none; start from an empty literal, and `resize` or `append`
+a container's length cannot exceed its capacity
 L0341
-@49:17
-the procedure value `add` cannot be the result of compile-time evaluation yet
+@48:7
+a pointer cannot escape compile-time evaluation
 L0705
-@52:13
+@51:13
 a constant's storage is read-only, so its value cannot hold the `[]mut int` that would write it; use a read-only slice, or a variable
 L0705
-@54:11
+@53:11
 a constant's storage is read-only, so its value cannot hold the `[]mut int` that would write it; use a read-only slice, or a variable

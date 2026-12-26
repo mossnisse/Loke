@@ -1,0 +1,30 @@
+package main;
+
+import "core:fmt";
+
+// design.md "when statement": a condition waits for a `hook(convert)` a branch may declare
+// where a body it runs converts to a type only an instance knows.
+A :: struct { n: int }
+B :: struct { n: int }
+G :: struct($T: type) { n: T }
+
+to :: proc($T: type, a: A) -> int { return T(a).n; }
+wrap :: proc(like: $T, a: A) -> T { return G(T)(a).n; }
+
+when (to(B, A{1}) == 1) { DIRECT :: "to"; } else { DIRECT :: "no"; }
+when (wrap(3, A{2}) == 2) { WRAPPED :: "wrap"; } else { WRAPPED :: "no"; }
+
+when (true) {
+	impl B { from :: hook(convert) proc(a: A) -> B { return B{a.n}; } }
+	impl G($T) { from :: hook(convert) proc(a: A) -> G(T) { return G(T){T(a.n)}; } }
+}
+
+// Calling a procedure it is given, or converting a number, waits for no hook.
+sum :: proc(x: $T, f: proc(x: int) -> int) -> int { return f(x) + int(T(0)); }
+same :: proc(x: int) -> int { return x; }
+when (sum(3, same) == 3) {
+	Later :: struct { n: int }
+	impl Later { from :: hook(convert) proc(a: A) -> Later { return Later{a.n}; } }
+}
+
+main :: proc() { fmt.println(DIRECT, WRAPPED, Later(A{4}).n); }

@@ -3,6 +3,8 @@
 // expressions are in `check_expr.odin`.
 package lokec
 
+import "core:slice"
+
 // ---------------------------------------------------------------- indexing --
 
 check_index :: proc(k: ^Checker, v: ^Expr_Index, position: Expr_Position) {
@@ -100,7 +102,7 @@ report_not_indexable :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, info
 			type_name(k.c, operand),
 		)
 		add_notef(k.c, v.span, "use `text.bytes()[index]`, a subrange `text[low:high]`, or rune iteration")
-	case .Array, .Slice:
+	case .Array, .Slice, .Dynamic_Array, .Map, .Simd, .C_Pointer:
 		// Permanently reserved for a user `operator([])` (design.md "Indexing
 		// and slicing").
 		errorf(
@@ -110,6 +112,20 @@ report_not_indexable :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, info
 		)
 	case:
 		errorf(k.c, v.span, "L0362", "`%s` cannot be indexed", type_name(k.c, operand))
+		// One hop is implicit, and a box behind a pointer is the second.
+		note_sequence_behind(k, v.span, info, "index")
+	}
+}
+
+// Names the `^` that reaches a sequence behind the pointer or box `info`.
+@(private = "file")
+note_sequence_behind :: proc(k: ^Checker, span: Span, info: ^Type_Info, action: string) {
+	if info == nil || (info.kind != .Pointer && info.kind != .Box) {
+		return
+	}
+	#partial switch type_kind(k.c, info.element) {
+	case .Array, .Slice, .Dynamic_Array, .Map, .Simd:
+		add_notef(k.c, span, "write `p^[...]` to %s the `%s` it leads to", action, type_name(k.c, info.element))
 	}
 }
 
@@ -196,15 +212,19 @@ fold_constant_element :: proc(v: ^Expr_Index, operand: ^Expr_Base, index: i64) {
 	}
 }
 
-// An index into a built-in sequence: an integer, `int` when unfixed.
-check_integer_index :: proc(k: ^Checker, e: Expr) -> bool {
+// An index into a built-in sequence, or a slice's `bound`: an integer or a rune,
+// `int` when unfixed (design.md "Fixed arrays", "Slices").
+check_integer_index :: proc(k: ^Checker, e: Expr, bound := false) -> bool {
 	type := check_single_expr(k, e, TYPE_INT)
 	if type == INVALID_TYPE || !materialize(k, e, TYPE_INT) {
 		return false
 	}
-	// design.md "Fixed arrays": an index has an integer or rune type.
 	if index_type := expr_base(e).type; !type_is_integer(k.c, index_type) && !type_is_rune(k.c, index_type) {
-		errorf(k.c, expr_span(e), "L0362", "an index must be an integer or rune, found `%s`", type_name(k.c, type))
+		if bound {
+			errorf(k.c, expr_span(e), "L0477", "a slice bound must be an integer or rune, found `%s`", type_name(k.c, type))
+		} else {
+			errorf(k.c, expr_span(e), "L0362", "an index must be an integer or rune, found `%s`", type_name(k.c, type))
+		}
 		return false
 	}
 	return true
@@ -378,6 +398,7 @@ check_user_index :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, position
 	}
 	chosen, bound := resolve_operator(k, v.span, "[]", candidates, args)
 	if chosen == INVALID_SYMBOL {
+		note_other_index_form(k, all, candidates, args, operand)
 		return true
 	}
 	v.bound = bound
@@ -386,6 +407,30 @@ check_user_index :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, position
 		mark_writable_place(&v.base)
 	}
 	return true
+}
+
+// design.md "Indexing and slicing": position has selected `candidates`, none of
+// which takes `args`, so an overload of the other form that does is named.
+@(private = "file")
+note_other_index_form :: proc(k: ^Checker, all, candidates: []Symbol_Id, args: []Arg_Info, operand: Type_Id) {
+	for id in all {
+		if slice.contains(candidates, id) || !candidates_viable(form_candidates(k, {id}, args, NO_SPAN)) {
+			continue
+		}
+		sym := symbol_of(k.c, id)
+		if operator_result_is_place(k, id) {
+			add_notef(k.c, sym.span, "`%s` takes this index, but is for a location, and a value is read here", identifier_text(k.c, sym.name))
+		} else {
+			add_notef(k.c, sym.span, "`%s` takes this index, but returns a value, and a location is needed here", identifier_text(k.c, sym.name))
+		}
+	}
+	if len(candidates) > 0 && operator_result_is_place(k, candidates[0]) {
+		setters, _ := index_operators(k, "[]=", operand)
+		for id in setters {
+			sym := symbol_of(k.c, id)
+			add_notef(k.c, sym.span, "`%s` is for a type with no `operator([])` returning `inout`", identifier_text(k.c, sym.name))
+		}
+	}
 }
 
 // The value overloads when each returns a pointer or a slice, which reaches a
@@ -423,6 +468,7 @@ check_slice :: proc(k: ^Checker, v: ^Expr_Slice, expected: Type_Id) {
 			"`%s` cannot be sliced; a user type needs an `operator([:])` overload",
 			type_name(k.c, operand),
 		)
+		note_sequence_behind(k, v.span, type_of(k.c, operand), "slice")
 		return
 	}
 	slicers := select_slicers(k, all, v.mutable)
@@ -540,8 +586,8 @@ check_builtin_slice :: proc(k: ^Checker, v: ^Expr_Slice, operand: Type_Id) -> bo
 	// A constant array slices its materialised storage, which is static and
 	// read-only.
 	materialized := info.kind == .Array && request_materialization(k, v.operand)
-	lo := v.lo == nil || check_slice_endpoint(k, v.lo)
-	hi := v.hi == nil || check_slice_endpoint(k, v.hi)
+	lo := v.lo == nil || check_integer_index(k, v.lo, bound = true)
+	hi := v.hi == nil || check_integer_index(k, v.hi, bound = true)
 	ok := lo && hi
 	// The slice keeps its root's address, which a temporary would not outlive.
 	if info.kind == .Array && !materialized && !base.addressable {
@@ -587,22 +633,6 @@ check_builtin_slice :: proc(k: ^Checker, v: ^Expr_Slice, operand: Type_Id) -> bo
 		// Without a high bound there is no length, so the result stays a C
 		// pointer (design.md "C pointers").
 		v.type = v.hi == nil ? c_pointer_to(k.c, info.element) : slice_of(k.c, info.element, mutable = true)
-	}
-	return true
-}
-
-@(private = "file")
-check_slice_endpoint :: proc(k: ^Checker, e: Expr) -> bool {
-	type := check_single_expr(k, e, TYPE_INT)
-	if type == INVALID_TYPE {
-		return false
-	}
-	if type_is_untyped(k.c, type) {
-		return materialize(k, e, TYPE_INT)
-	}
-	if !type_is_integer(k.c, type) {
-		errorf(k.c, expr_span(e), "L0477", "a slice bound must be an integer, found `%s`", type_name(k.c, type))
-		return false
 	}
 	return true
 }

@@ -299,7 +299,8 @@ assembler_for :: proc(path: string, target: Target_Info) -> string {
 @(private = "file")
 foreign_imports :: proc(c: ^Compiler) -> []^Item_Foreign_Import {
 	out := make([dynamic]^Item_Foreign_Import)
-	for id in package_order(c) {
+	order := package_order(c)
+	for id in order {
 		for file in package_of(c, id).files {
 			for item in file.active_items {
 				if imp, is_imp := item.(^Item_Foreign_Import); is_imp {

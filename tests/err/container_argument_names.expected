@@ -1,0 +1,8 @@
+L0392
+@7:2
+no overload of method `insert` applies to these arguments
+`insert` does not apply: it has no parameter named `at`
+L0392
+@8:2
+no overload of method `append` applies to these arguments
+`append` does not apply: a variadic argument cannot be named

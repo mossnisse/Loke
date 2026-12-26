@@ -1,0 +1,40 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Dynamic array container operations", "Map container operations": the
+// parameters have names, and named arguments run in written order, at compile time too.
+
+push :: proc(log: inout [dynamic]int, value: int) -> int { log.append(value); return value; }
+
+run :: proc() -> int {
+	log := [dynamic]int{};
+	xs := [dynamic]int{1, 2, 3};
+	m := map[int]int{};
+	xs.insert(elem = push(inout log, 9), index = push(inout log, 1));
+	xs.swap(right = push(inout log, 2), left = push(inout log, 0));
+	m.find_or_insert(elem = push(inout log, 5), key = push(inout log, 7))^ += 1;
+	order := 0;
+	foreach (value in log) { order = order * 10 + value; }
+	return order * 1000 + xs[0] * 100 + xs[1] * 10 + m[7];
+}
+
+RUN :: run();
+
+main :: proc() {
+	fmt.println(RUN, run());
+	xs := [dynamic]int{1, 2, 3, 4};
+	fmt.println(xs.remove(index = 0), xs.remove_unordered(index = 0));
+	xs.resize(count = 5);
+	xs.reserve(capacity = 100);
+	xs.shrink(min_capacity = 50);
+	foreach (chunk in xs[mut :].chunks_mut(size = 2)) { chunk[0] += 1; }
+	left, right := xs[mut :].split_at_mut(mid = 2);
+	left.swap(left = 0, right = 1);
+	fmt.println(left.len(), right.len(), xs);
+	m := map[string]int{};
+	switch (m.try_insert(elem = 1, key = "a")) {
+	case .ok: fmt.println(m.lookup_value(key = "a"), m.remove(key = "a"), m.len());
+	case .err: fmt.println("no memory");
+	}
+}

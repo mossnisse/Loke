@@ -1,15 +1,15 @@
 L0364
 @4:1
-contains itself by value: A -> B -> A
+`A` contains itself by value: A -> B -> A
 L0364
-@11:1
-contains itself by value: Root -> X -> X
+@12:1
+`X` contains itself by value: X -> X
 L0364
-@11:1
-contains itself by value: Root -> Y -> Y
+@13:1
+`Y` contains itself by value: Y -> Y
 L0364
 @17:1
-contains itself by value: GA(int) -> GB(int) -> GA(int)
+`GA(int)` contains itself by value: GA(int) -> GB(int) -> GA(int)
 L0364
 @19:1
-contains itself by value: GS(int) -> GS(int)
+`GS(int)` contains itself by value: GS(int) -> GS(int)

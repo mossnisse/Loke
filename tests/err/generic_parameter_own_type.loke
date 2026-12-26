@@ -1,0 +1,21 @@
+package generic_parameter_own_type;
+
+// The type of a `$` parameter names no parameter that is bound with it or after it.
+// Nothing said so, and an instance reached the backend without a type.
+Own :: struct($T: T) { value: int }
+Later :: struct($N: U, $U: type) { value: int }
+Grouped :: struct($A, $B: A) { value: int }
+called :: proc($V: V) -> int { return 1; }
+
+// Another declaration of that name is what it means.
+Mode :: enum { on, off }
+Named :: struct($Mode: Mode) { value: int }
+Earlier :: struct($U: type, $N: U) { value: [N]int }
+
+main :: proc() {
+	own: Own(int);
+	later: Later(3, int);
+	n := called(int);
+	named: Named(.on);
+	earlier: Earlier(int, 3);
+}

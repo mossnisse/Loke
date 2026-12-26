@@ -1,0 +1,33 @@
+package type_first;
+
+// The order of C is one error, and what it declares is read.
+int total = 1;
+Point :: struct { int x; int y; string name }
+
+add :: proc(int a, b int, c: int) -> int { return a + b + c; }
+
+main :: proc() {
+	int count = 1;
+	limit int := 3;
+	Point origin = {};
+	string text;
+	for (int i = 0; i < limit; i += 1) { count += i; }
+}
+
+// Two names on lines of their own are two statements.
+lines :: proc() {
+	first
+	int = 3;
+}
+
+// What follows a statement on its line, with no `;` between, is read as nothing.
+rest :: proc() {
+	a := 1 2 {3; };
+	b := a a; c := 1;
+	b = c c(1, 2);
+	add(1, 2, 3)) ;
+	if (b == c) { b = 1 } else { c = 2 }
+	return
+}
+
+sentinel :: proc() { }

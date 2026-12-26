@@ -41,12 +41,11 @@ repeated :: proc() -> [2000][]int {
 }
 REPEATED :: repeated();
 
-made :: proc() -> int { xs := make([dynamic]int, 3); return xs.len(); }
+made :: proc() -> int { xs := make([dynamic]int, 3, 2); return xs.len(); }
 MADE :: made();
 
-Op :: proc(value: int) -> int;
-add :: proc(value: int) -> int { return value + 1; }
-operation: Op = add;
+FOUR :: 4;
+AT :: &FOUR;
 
 // design.md "Materialization": nothing writes a constant's storage.
 WRITABLE :: []mut int{1, 2, 3};

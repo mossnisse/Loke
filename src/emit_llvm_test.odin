@@ -22,7 +22,8 @@ check_for_emission :: proc(p: ^Checked, source: string, key := "", mode := Build
 	ensure_runtime_bootstrap(&k)
 	rebuild_active_items(&p.c, package_of(&p.c, p.pkg))
 	prepare_package(&k, p.pkg)
-	for id in package_order(&p.c) {
+	order := package_order(&p.c)
+	for id in order {
 		if id == p.pkg { continue }
 		check_package_bodies(&k, id)
 		check_pending_impl_instances(&k)
@@ -1104,7 +1105,7 @@ rename_directory_waits_for_a_held_file :: proc(t: ^testing.T) {
 		return
 	}
 	root := fmt.tprintf("loke-rename-held-%d", os.get_pid())
-	defer os.remove_all(root)
+	defer remove_tree(root)
 	from, to := fmt.tprintf("%s/staging", root), fmt.tprintf("%s/installed", root)
 	if !testing.expect(t, os.make_directory_all(from) == nil, "cannot create the staging directory") {
 		return
@@ -1133,7 +1134,7 @@ rename_directory_waits_for_a_held_file :: proc(t: ^testing.T) {
 @(test)
 rename_directory_does_not_wait_on_an_existing_target :: proc(t: ^testing.T) {
 	root := fmt.tprintf("loke-rename-exists-%d", os.get_pid())
-	defer os.remove_all(root)
+	defer remove_tree(root)
 	from, to := fmt.tprintf("%s/staging", root), fmt.tprintf("%s/installed", root)
 	if !testing.expect(t, os.make_directory_all(from) == nil && os.make_directory_all(to) == nil, "cannot create the directories") {
 		return

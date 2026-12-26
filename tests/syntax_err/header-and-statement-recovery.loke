@@ -22,3 +22,12 @@ returns :: proc() -> int {
 }
 
 sentinel :: proc() { }
+
+// What stands between a header's expression and its `)` is skipped with it, and
+// `=` is told from `==`.
+headers :: proc(limit: int) {
+	if (limit <> 1) { }
+	if (limit > (1 + 2) more) { }
+	switch (limit more) { case 1: case: }
+	if (limit = 1) { }
+}

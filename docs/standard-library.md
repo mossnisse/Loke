@@ -2703,8 +2703,8 @@ member, since two read-only reslices may be live together.
 
 ### Chunks of a mutable slice
 
-`xs.chunks_mut(n)` on a `[]mut T` is a view that yields `xs` in consecutive
-mutable chunks of `n` elements, the last one shorter when `n` does not divide
+`xs.chunks_mut(size)` on a `[]mut T` is a view that yields `xs` in consecutive
+mutable chunks of `size` elements, the last one shorter when `size` does not divide
 `xs.len()`. A chunk length below one panics. The view is its own iterator,
 `Chunks_Mut([]mut T)`, whose `Element` is `[]mut T`.
 

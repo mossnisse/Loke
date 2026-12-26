@@ -1,9 +1,6 @@
 L0364
 @6:11
 `fields_of` asks about `S` inside the definition of `S`
-L0422
-@8:17
-this union variant payload is not a type
 L0364
 @9:13
 `variants_of` asks about `U` inside the definition of `U`

@@ -1,0 +1,16 @@
+L0327
+@8:1
+package `notes` holds no `.loke` files
+L0327
+@9:1
+cannot find package `nowhere`
+L0329
+@10:1
+no collection is registered for `vendor:widgets`; add `require vendor <path>` to loke.project, or pass `-collection vendor=<path>`
+L0315
+@13:10
+unknown name `my_ext`
+"my-ext" gives this import no name; write one, as in `import my_ext "my-ext";`
+L0315
+@19:13
+unknown name `elsewhere`

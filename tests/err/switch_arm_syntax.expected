@@ -1,0 +1,21 @@
+L0225
+@11:21
+expected a name after `.`
+L0225
+@12:21
+expected a name after `.`
+L0248
+@14:3
+expected `case` or `default` to begin an arm
+L0248
+@17:18
+expected `case` or `default` to begin an arm
+L0225
+@18:24
+expected a name after `.`
+L0248
+@19:15
+expected `case` or `default` to begin an arm
+L0427
+@20:2
+this switch over `Choice` does not cover .one

@@ -1,0 +1,37 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Indexing and slicing": `t[k()] op= v` evaluates one index, reads with it, and
+// gives it to an `operator([]=)` that takes it as a `move` parameter.
+Log :: struct { total: int, last: string }
+impl Log {
+	at :: operator([]) proc(self: ^, key: string_view) -> int { return self.total; }
+	set :: operator([]=) proc(self: inout, @(escape=stored) key: move string, value: int) {
+		self.total = value;
+		self.last = move(key);
+	}
+}
+
+Text :: struct { text: string }
+impl Text {
+	at :: operator([]) proc(self: ^, key: string_view, n: int) -> string { return self.text + key; }
+	set :: operator([]=) proc(self: inout, key: move string, n: int, value: move string) {
+		self.text = move(value) + key;
+	}
+}
+
+name :: proc(text: string_view) -> string { fmt.println("name", text); return text + "!"; }
+amount :: proc() -> int { fmt.println("amount"); return 3; }
+
+main :: proc() {
+	log := Log{1, ""};
+	log[name("a")] += amount();
+	fmt.println(log.total, log.last);
+	key := name("b");
+	log[move(key)] *= 2;
+	fmt.println(log.total, log.last);
+	text := Text{"q"};
+	text[name("c"), 1] += "-";
+	fmt.println(text.text);
+}

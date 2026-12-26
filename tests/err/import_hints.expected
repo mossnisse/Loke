@@ -1,0 +1,18 @@
+L0327
+@4:1
+cannot find package `strings`
+did you mean `import "core:strings";`?
+L0327
+@5:1
+cannot find package `core:json`
+did you mean `import "core:encoding/json";`?
+L0327
+@6:1
+cannot find package `core:thred`
+did you mean `import "core:thread";`?
+L0327
+@7:1
+cannot find package `core:nothing_like_it`
+L0327
+@8:1
+cannot find package `./string`
