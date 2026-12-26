@@ -156,15 +156,22 @@ query_type :: proc(s: ^Compilation_Session, handle: Type_Handle) -> (Query_Type,
 }
 
 query_definition :: proc(s: ^Compilation_Session, handle: Symbol_Handle) -> (Query_Location, bool) {
-	if _, found := query_symbol(s, handle); !found { return {}, false }
+	if !valid_symbol(s, handle) { return {}, false }
 	id := s.queries.canonical[handle.id]
 	location := s.queries.symbols[id].definition
 	return location, location.span.file != NO_FILE
 }
 
+// The import that binds a package's name, for a name written only as the last
+// element of its path, which has no definition of its own.
+query_import :: proc(s: ^Compilation_Session, handle: Symbol_Handle) -> (Query_Location, bool) {
+	if !valid_symbol(s, handle) || s.queries.symbols[handle.id].kind != .Package_Alias { return {}, false }
+	return Query_Location{s.snapshot, s.compiler.symbols[handle.id].span}, true
+}
+
 // Exact binding identity, not matching spelling. The caller owns the array.
 query_references :: proc(s: ^Compilation_Session, handle: Symbol_Handle, include_definition := false) -> ([]Query_Location, bool) {
-	if _, found := query_symbol(s, handle); !found { return nil, false }
+	if !valid_symbol(s, handle) { return nil, false }
 	id := s.queries.canonical[handle.id]
 	out := make([dynamic]Query_Location)
 	seen := make(map[Span]bool)
@@ -191,7 +198,7 @@ query_references :: proc(s: ^Compilation_Session, handle: Symbol_Handle, include
 // to. Each written type once, in no order; an undeclared one, such as `int`, is
 // left out. The caller owns the array.
 query_implementations :: proc(s: ^Compilation_Session, handle: Symbol_Handle, allocator := context.allocator) -> []Symbol_Handle {
-	if _, found := query_symbol(s, handle); !found { return nil }
+	if !valid_symbol(s, handle) { return nil }
 	canonical := s.queries.canonical
 	out := make([dynamic]Symbol_Handle, allocator)
 	seen := make(map[Symbol_Id]bool)
@@ -219,14 +226,14 @@ query_documentation :: proc(s: ^Compilation_Session, handle: Symbol_Handle, allo
 // What the compiler inferred of a procedure, one phrase each, as its interface
 // file shows them (`inferred_facts`). The caller owns the phrases.
 query_inferred :: proc(s: ^Compilation_Session, handle: Symbol_Handle, allocator := context.allocator) -> []string {
-	if _, found := query_symbol(s, handle); !found { return nil }
+	if !valid_symbol(s, handle) { return nil }
 	return inferred_facts(&s.compiler, handle.id, allocator)
 }
 
 // A procedure group returns its available members. A generic template supplies
 // written syntax; erroneous/unresolved signatures are absent.
 query_signatures :: proc(s: ^Compilation_Session, handle: Symbol_Handle) -> ([]Query_Signature, bool) {
-	if _, found := query_symbol(s, handle); !found { return nil, false }
+	if !valid_symbol(s, handle) { return nil, false }
 	signatures := s.queries.signatures[handle.id]
 	return signatures[:], len(signatures) > 0
 }

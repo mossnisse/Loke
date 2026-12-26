@@ -1,0 +1,2 @@
+1 ["one"] 2 ["two", "three"] 1 [(name = "a", text = "three")]
+[["one", "two", "three"]]

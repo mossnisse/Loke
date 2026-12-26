@@ -25,6 +25,15 @@ WITNESS_MARKER :: ";dbg.witness "
 @(private = "file")
 GLOBAL_MARKER :: ";dbg.global "
 
+// Writes a line that `attach_debug_info` takes out again, so that marking code
+// does not change it: the newest `load` stays the newest.
+@(private = "file")
+debug_mark :: proc(e: ^Emitter, format: string, args: ..any) {
+	held := loaded_is_newest(e)
+	fmt.sbprintfln(&e.b, format, ..args)
+	keep_loaded(e, held)
+}
+
 @(private)
 debug_mark_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id) {
 	if e.c.debug_info {
@@ -35,7 +44,7 @@ debug_mark_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id) {
 @(private)
 debug_mark_location :: proc(e: ^Emitter, span: Span) {
 	if e.c.debug_info && span.file != NO_FILE {
-		fmt.sbprintfln(&e.b, "%s%d %d", LOCATION_MARKER, span.file, span.lo)
+		debug_mark(e, "%s%d %d", LOCATION_MARKER, span.file, span.lo)
 		e.debug_span = span
 	}
 }
@@ -52,7 +61,7 @@ debug_mark_end :: proc(e: ^Emitter, span: Span) {
 @(private)
 debug_mark_scope :: proc(e: ^Emitter, open: bool) {
 	if e.c.debug_info {
-		fmt.sbprintln(&e.b, open ? OPEN_MARKER : CLOSE_MARKER)
+		debug_mark(e, "%s", open ? OPEN_MARKER : CLOSE_MARKER)
 	}
 }
 
@@ -83,13 +92,15 @@ debug_mark_variable :: proc(e: ^Emitter, symbol_id: Symbol_Id, address: string, 
 	if !e.c.debug_info || symbol_id == INVALID_SYMBOL {
 		return
 	}
+	held := loaded_is_newest(e)
 	named := address
 	if computed {
 		slot := alloca(e, "ptr")
 		store_scalar(e, "ptr", address, slot)
 		named = fmt.tprintf("*%s", slot)
 	}
-	fmt.sbprintfln(&e.b, "%s%d %s", VARIABLE_MARKER, u32(symbol_id), named)
+	keep_loaded(e, held) // a slot of the debugger's own
+	debug_mark(e, "%s%d %s", VARIABLE_MARKER, u32(symbol_id), named)
 }
 
 @(private = "file")
@@ -494,6 +505,14 @@ debug_type :: proc(d: ^Debug_Info, type: Type_Id) -> int {
 		debug_node_at(d, id, `!DIBasicType(name: "%s", size: %d, encoding: DW_ATE_unsigned)`, name, size)
 	case .Pointer, .C_Pointer:
 		debug_node_at(d, id, "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", debug_type(d, info.element))
+	case .Box:
+		// The allocation behind it, a record that names the payload.
+		block := d.count
+		d.count += 1
+		debug_node_at(d, id, `!DIDerivedType(tag: DW_TAG_pointer_type, name: "%s", baseType: !%d, size: 64)`, name, block)
+		members: strings.Builder
+		debug_member(d, &members, "value", info.element, box_payload_offset(c, info.element))
+		debug_composite(d, block, fmt.aprintf("%s$block", name), box_block_size(c, info.element) * 8, strings.to_string(members))
 	case .Raw_Pointer, .CString_View:
 		debug_node_at(d, id, `!DIDerivedType(tag: DW_TAG_pointer_type, name: "%s", baseType: null, size: 64)`, name)
 	case .Proc:
@@ -503,7 +522,7 @@ debug_type :: proc(d: ^Debug_Info, type: Type_Id) -> int {
 			d, id, `!DIDerivedType(tag: DW_TAG_typedef, name: "%s", baseType: !%d)`,
 			name, debug_type(d, info.element),
 		)
-	case .Array:
+	case .Array, .Simd:
 		debug_node_at(
 			d, id, "!DICompositeType(tag: DW_TAG_array_type, baseType: !%d, size: %d, elements: !{{!DISubrange(count: %d)}})",
 			debug_type(d, info.element), size, info.count,
@@ -720,7 +739,8 @@ debug_map :: proc(d: ^Debug_Info, id: int, type: Type_Id) {
 		for field, index in ([]string{"seed", "keys_offset", "values_offset", "block_size", "block_align"}) {
 			debug_member(d, &header, field, TYPE_U64, u64(index + 2) * 8)
 		}
-		debug_composite(d, d.map_table, "loke_rt_map_table_v1", 7 * 64, strings.to_string(header))
+		// No declared type can take the name from the natvis rules, which cast to it.
+		debug_composite(d, d.map_table, "map$table", 7 * 64, strings.to_string(header))
 	}
 	name := fmt.aprintf("map$%d", u32(type))
 	members: strings.Builder
@@ -769,7 +789,8 @@ debug_dyn_natvis :: proc(d: ^Debug_Info) {
 		info := type_of(d.c, type)
 		shown, expanded: strings.Builder
 		for index in d.witnesses {
-			if d.c.witness_order[index].interface_symbol != info.dyn_interface {
+			witness := d.c.witness_order[index]
+			if witness.interface_symbol != info.dyn_interface || !generic_args_equal(d.c, witness.args, info.dyn_args) {
 				continue
 			}
 			fmt.sbprintfln(&shown, `    <DisplayString Condition="witness == &amp;witness$%d">{{*(witness$%d$type*)data}}</DisplayString>`, index, index)

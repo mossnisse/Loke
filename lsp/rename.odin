@@ -154,7 +154,6 @@ renameable :: proc(s: ^Server, target: Target) -> string {
 	return ""
 }
 
-
 // One rename request: what each root's program is checked against, and the
 // edits found so far.
 @(private = "file")
@@ -328,9 +327,10 @@ rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot:
 		qualified := index > 0 && tokens[index - 1].kind == .Period
 		// A member's new name matters where a selector could reach it.
 		if word != old && (word != new_name || (member && !qualified)) { continue }
-		// A package clause and an import alias name packages, never a binding
-		// the snapshot records.
-		if index > 0 && (tokens[index - 1].kind == .Package || tokens[index - 1].kind == .Import) { continue }
+		// A package clause names no binding, nor does an import's alias another
+		// name's use.
+		if index > 0 && tokens[index - 1].kind == .Package { continue }
+		if index > 0 && tokens[index - 1].kind == .Import && target.symbol.kind != .Package_Alias { continue }
 		at, recorded := lokec.query_at(rs, snapshot, source_file, token.lo)
 		resolved := recorded && at.symbol.id != lokec.INVALID_SYMBOL
 		where_written := written_at(source, token.lo)
@@ -507,6 +507,7 @@ member_conflict :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Com
 @(private = "file")
 describe :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Symbol) -> string {
 	definition := symbol.definition.span
+	if definition.file == lokec.NO_FILE && symbol.kind == .Package_Alias { return fmt.tprintf("the imported package `%s`", symbol.name) }
 	if definition.file == lokec.NO_FILE { return fmt.tprintf("the predeclared `%s`", symbol.name) }
 	source, found := lokec.query_source(session, lokec.Compilation_Snapshot{symbol.definition.snapshot}, definition.file)
 	if !found { return fmt.tprintf("`%s`", symbol.name) }

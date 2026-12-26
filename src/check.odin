@@ -292,7 +292,7 @@ bind_import_aliases :: proc(k: ^Checker, pkg: ^Package) {
 		}
 		pkg.scope.names[name] = new_symbol(k.c, Symbol {
 			name = name,
-			span = edge.span,
+			span = edge.alias_span,
 			kind = .Package_Alias,
 			type = TYPE_VOID,
 			pkg  = edge.target,

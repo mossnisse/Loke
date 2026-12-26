@@ -1,0 +1,32 @@
+// standard-library.md "Conventions of the growable containers": an element may carry
+// a borrow, as a field of a record of more than one too. Each of these containers
+// refused such a record in its own copy hook, whether or not it was copied.
+package main;
+import "core:container";
+import "core:fmt";
+
+Line :: struct { number: int, words: []string_view }
+Named :: (name: string, text: string_view);
+
+main :: proc() {
+	words := [3]string_view{"one", "two", "three"};
+	deque: container.Deque(Line) = {};
+	small: container.Small_Array(Line, 12) = {};
+	names: container.Small_Array(Named, 3) = {};
+	kept := [dynamic][]string_view{};
+	{
+		deque.append(Line{1, words[0:1]}, Line{2, words[1:3]});
+		small.append(Line{3, words[0:2]});
+		names.append(Named{"a", words[2]});
+		copy := deque.clone();
+		other := small.clone();
+		foreach (line in copy) { fmt.print(line.number, line.words, ""); }
+		fmt.println(other.len(), names.clone());
+		// What a removed element borrows outlives the container it was in.
+		short: container.Deque(Line) = {};
+		short.append(Line{4, words[:]});
+		line := short.pop() or_else panic("empty");
+		kept.append(line.words);
+	}
+	fmt.println(kept);
+}

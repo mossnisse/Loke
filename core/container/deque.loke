@@ -416,11 +416,13 @@ impl Deque($T) {
 	release :: hook(drop) proc(self: inout) { self.clear(); }
 
 	// Clones in order into a new ring from the destination's allocator. What it has
-	// cloned so far is dropped with `out` if a later element fails.
+	// cloned so far is dropped with `out` if a later element fails. An element that is
+	// a record is held to borrow `self` where its index reads `self` in place.
 	duplicate :: hook(copy) proc(self, allocator: Allocator) -> Result(Deque(T), Allocator_Error) where is_copyable(T) {
 		out := Deque(T).try_init(self.count, allocator) or_return;
 		foreach (i in 0 ..< self.count) {
-			out.put_back(self.slots()[self.wrap(i)].try_clone(allocator) or_return);
+			at := self.wrap(i);
+			out.put_back(self.slots()[at].try_clone(allocator) or_return);
 		}
 		return .ok(move(out));
 	}

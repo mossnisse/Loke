@@ -1,0 +1,9 @@
+package main;
+
+// design.md "@(link_name=<string>)": the attribute gives the symbol's name byte
+// for byte. LLVM drops one leading byte 1 from a name, so a name that starts
+// with one is spelled with another, and these are two symbols.
+@(export, link_name="dup") first :: proc "c" () -> i32 { return 1; }
+@(export, link_name="\x01dup") second :: proc "c" () -> i32 { return 2; }
+
+main :: proc() { assert(first() == 1 && second() == 2); }

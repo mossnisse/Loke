@@ -707,6 +707,19 @@ checklist.
 - `s += t` joins a `string` with text in place of `s = s + t`
   ([Compound binary operator and assign](docs/design.md#compound-binary-operator-and-assign)), with
   its destination evaluated once, and `v += t` does for a whole local `string_view`. Both were `L0318`.
+- Under `-g`, a debugger shows a `Box(T)` as a pointer to its allocation, whose `value` is the
+  payload, so a list linked by boxes can be followed, and a `Simd(T, N)` as the array of its lanes.
+  Both were blocks of bytes.
+- `core:container` has `Set(T)`, a hash set of anything a map takes as a key: `insert` and `remove`
+  say whether they changed it, `in` tests, and `insert_all`, `retain_all`, `remove_all`, and
+  `toggle_all` are the set algebra, in place ([Sets](docs/standard-library.md#sets)).
+- `core:container` has `Ordered_Map(K, V)` and `Ordered_Set(T)`, which keep their keys in order:
+  `first`, `last`, `at_or_after` and its three relatives, `range`, `pop_first`, and iteration from
+  either end, beside the operations of a `map` and a `Set`. `Ordered_Map_By` and `Ordered_Set_By`
+  take a comparator ([Ordered maps and sets](docs/standard-library.md#ordered-maps-and-sets)).
+- `core:container` has `Slot_Map(T)`, whose `insert` returns a `Handle(T)` that names the value
+  until it is removed and then nothing, for graphs and tables of entities whose parts refer to
+  each other ([Slot maps](docs/standard-library.md#slot-maps)). `examples/entities.loke` uses it.
 
 ### Changed
 
@@ -883,6 +896,9 @@ checklist.
   seconds in a program of 130,000 lines. It also stops analyzing a program once its last document
   is closed.
 - `-dump-ast` writes a `switch` as `(switch ...)`, without the word `value`, which every one had.
+- Exits from one procedure or loop share the code that cleans up what they all owe, so a procedure
+  with many managed locals and an exit after each compiles far faster: with 500 of them, 7 seconds
+  rather than 426 at `-opt=speed`, and an executable a fourteenth of the size.
 
 ### Fixed
 
@@ -1481,6 +1497,26 @@ checklist.
   takes two fields behind one pointer ([Places and overlap](docs/design.md#places-and-overlap)).
 - `lokec` no longer hangs on some loops that swap pointers and read through them, and a large slice
   constant used in many places compiles in time that does not grow with each use.
+- A record holding an array of many elements of no size, as `[4000000000][0]u8`, crosses a C
+  boundary for Linux. Classifying it did not end.
+- A [`@(link_name)`](docs/design.md#link_namestring) that starts with the byte 1 keeps it in the
+  symbol. LLVM dropped it, so `"\x01dup"` was exported as `dup`, past the checks for duplicate and
+  reserved names.
+- Under `-g` on Windows, a program that declares a type named `loke_rt_map_table_v1` no longer hides
+  the entries of every map in the debugger.
+- The natvis file of a build on Windows no longer grows with the square of how many instances of one
+  generic interface the program views. Each instance listed the types of every other.
+- The language server's go to definition finds a package's name in its import, and a generic
+  record's parameters, `T` in `Holder :: struct($T: type) { value: T }`, in its declaration.
+  References and rename follow both, as an import's alias. The document outline no longer lists the
+  parameters of a generic `impl` block.
+- `Deque`, `Small_Array`, and what is built on them take a record of two or more fields that carries
+  a borrow, as `Deque((id: int, text: string_view))`. Naming the type was `L0526` inside the
+  library.
+- A shift of a scalar that is splatted to a vector gives the same constant as it does at run time
+  ([SIMD vectors](docs/design.md#simd-vectors)). With `x: u8 = 134` and `k := 1`, `y: Simd(u8, 4) =
+  x << k` gave 134 in each lane at compile time and 12 at run time. An overflow in such an
+  expression at compile time is reported; it was not.
 
 ## [0.11.0] - 2026-12-06
 

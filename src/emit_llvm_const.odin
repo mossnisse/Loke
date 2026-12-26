@@ -178,11 +178,7 @@ write_byte_array_value :: proc(b: ^strings.Builder, bytes: []u8) {
 		strings.write_string(b, "zeroinitializer")
 		return
 	}
-	strings.write_string(b, "c\"")
-	for byte in bytes {
-		fmt.sbprintf(b, "\\%02X", byte)
-	}
-	strings.write_string(b, "\"")
+	fmt.sbprintf(b, "c\"%s\"", llvm_escape(string(bytes)))
 }
 
 // `value` as storage holds it: an aggregate's member, or a global's initializer.
@@ -213,6 +209,9 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 	case .Float:
 		return llvm_float(const_float_pattern(value, info.bits), info.bits)
 	case .Pointer, .C_Pointer, .Raw_Pointer, .Proc, .Allocator:
+		if value.kind != .Nil {
+			backend_fail(e, fmt.aprintf("a constant pointer that is not null: %v of %s", value.kind, type_name(e.c, type)))
+		}
 		return "null"
 	case .CString_View, .String, .String_View, .Slice:
 		target, count, flags, _ := carrier_constant(e, value, info)
@@ -261,6 +260,7 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 		strings.write_string(&b, angled ? " }>" : " }")
 		return strings.to_string(b)
 	}
+	backend_fail(e, fmt.aprintf("a constant has no LLVM form: %s", type_name(e.c, type)))
 	return "0"
 }
 
@@ -703,26 +703,25 @@ slice_literal_storage :: proc(e: ^Emitter, value: Const_Value, info: ^Type_Info)
 		imaged ||= const_needs_image(e, slot, info.element)
 	}
 	unclaimed := len(e.thread_local_pointers)
-	contents, align := "", ""
+	contents: string
 	if imaged {
 		image_type, image := const_image(e, value.aggregate.elements, info.element)
-		contents = fmt.aprintf("%s %s", image_type, image)
-		align = fmt.aprintf(", align %d", type_align(e.c, info.element))
+		contents = fmt.aprintf("%s %s, align %d", image_type, image, type_align(e.c, info.element))
 	} else {
 		contents = fmt.aprintf("[%d x %s] %s", count, llvm_stored_type(e, info.element), sequence_constant(e, value, count, info.element))
 	}
 	if e.thread_local_initializer && (info.mutable || len(e.thread_local_pointers) > unclaimed) {
-		name := private_global(e, THREAD_LOCAL_SLICE_PREFIX, fmt.aprintf("private thread_local global %s%s", contents, align))
+		name := private_global(e, THREAD_LOCAL_SLICE_PREFIX, fmt.aprintf("private thread_local global %s", contents))
 		claim_thread_local_pointers(e, name)
 		return name
 	}
 	// Only a mutable literal's elements need storage of their own.
 	if !info.mutable {
-		name := private_constant(e, "@.slice.", fmt.aprintf("%s%s", contents, align))
+		name := private_constant(e, "@.slice.", contents)
 		remember_spelled(e, key, name, mutable)
 		return name
 	}
-	return private_global(e, "@.slice.", fmt.aprintf("private global %s%s", contents, align))
+	return private_global(e, "@.slice.", fmt.aprintf("private global %s", contents))
 }
 
 // design.md "Storage modifiers": each thread has its own instance of a

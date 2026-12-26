@@ -500,6 +500,14 @@ one, at each repeat of a loop's header, and at each `drop` hook a scope's end
 runs, and walks the applicable cleanups. Unwind blocks record liveness for provenance but
 do not report lifecycle errors or add normal-path cleanup points.
 
+A `return`, `or_return`, `break`, or `continue` writes the cleanup it owes in place, up to eight
+registrations. One that owes more starts a block at each, and a later exit to the same destination
+branches into the block of the first registration that owes the same rest (`leave_scopes`,
+`Exit_Chain`), so n managed locals with an exit after each cost n drops rather than n * n / 2. A
+debugger and a panic's trace show shared cleanup at the end of the procedure or the loop. The
+returned value is registered for the unwind by each exit, and handed over to the registration that
+the shared block ends (`unwind_hand_over`), which keeps a replay newest first.
+
 `borrow.odin` and the `borrow_*` files beside it track two related facts:
 
 - **Root provenance:** which storage a view, pointer-like result, or aggregate
@@ -1953,7 +1961,12 @@ API:
   whose drop hook counts is dropped exactly once on each path, including a panicking
   comparator or drop under `unwind` on wrapped and unwrapped rings (`tests/trap/lib_deque_*`).
   `tests/err/lib_deque_borrows` and `lib_priority_queue_borrows` keep a compiler or
-  library change from quietly unhooking a borrow or a region.
+  library change from quietly unhooking a borrow or a region. `Set` is checked against an
+  array of flags, with sets of random members as the other operand, and `Ordered_Set`
+  against `Set`. `Ordered_Map` is checked against a sorted array, and the package's own
+  `ordered_map_test.loke` checks the shape of the tree at every size up to three levels.
+  `Slot_Map` is checked against an array of its entries and of every handle that was removed,
+  and its own `slot_map_test.loke` runs slots through their last generations.
 - For `core:time`: known answers checked against another calendar
   implementation, at both ends of every range and around 1970; a walk over
   every day from 0000-01-01 to 9999-12-31; every parse error; and a

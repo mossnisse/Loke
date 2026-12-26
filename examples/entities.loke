@@ -1,0 +1,104 @@
+package main;
+
+// Entities that refer to each other. Ships chase ships in a `Slot_Map`: a ship names
+// its target by a handle, which is stored like any value and borrows nothing, so ships
+// are added, changed, and removed while others still name them. A target that is gone
+// shows as a handle that finds nothing, never as whichever ship took its place.
+
+import "core:container";
+import "core:fmt";
+import "core:math";
+
+Ship :: struct {
+	name: string,
+	position, speed: int,
+	target: container.Handle(Ship), // the zero handle for a ship that drifts
+}
+
+World :: struct {
+	ships: container.Slot_Map(Ship),
+	// Who arrives when, the soonest first. A tick may bring several.
+	arrivals: container.Ordered_Map(int, [dynamic]Ship),
+}
+
+impl World {
+	expect :: proc(self: inout, tick: int, @(escape=stored) ship: move Ship) {
+		self.arrivals.find_or_insert(tick, {})^.append(move(ship));
+	}
+
+	// Brings in what is due by `tick`, each to chase the ship nearest to it.
+	arrive :: proc(self: inout, tick: int) {
+		for (;;) {
+			next := self.arrivals.first() or_else return;
+			if (next.key^ > tick) { return; }
+			due := self.arrivals.pop_first() or_else return;
+			foreach (ship in due.value) {
+				target := self.nearest(ship.position);
+				added := self.ships.insert(ship);
+				self.ships[added].target = target;
+				fmt.println("  ", ship.name, "arrives, chasing", self.name(target));
+			}
+		}
+	}
+
+	nearest :: proc(self: ^, position: int) -> container.Handle(Ship) {
+		best: container.Handle(Ship) = {};
+		least := 0;
+		foreach (handle, ship in self.ships) {
+			away := position - ship.position if ship.position < position else ship.position - position;
+			if (!(best in self.ships) || away < least) { best, least = handle, away; }
+		}
+		return best;
+	}
+
+	name :: proc(self: ^, handle: container.Handle(Ship)) -> string {
+		ship := self.ships.find(handle) or_else return "nobody";
+		return ship.name;
+	}
+
+	// Moves every ship towards its target, and returns those that reached theirs.
+	advance :: proc(self: inout) -> [dynamic]container.Handle(Ship) {
+		// The positions of one tick, so that the order of the ships does not matter.
+		aims := map[container.Handle(Ship)]int{};
+		foreach (handle, ship in self.ships) {
+			target := self.ships.find(ship.target) or_else continue;
+			aims[handle] = target.position;
+		}
+		caught: [dynamic]container.Handle(Ship) = {};
+		foreach (handle, &mut ship in self.ships) {
+			aim := aims.lookup_value(handle) or_else continue;
+			ship.position += math.clamp(aim - ship.position, -ship.speed, ship.speed);
+			if (ship.position == aim) { caught.append(handle); }
+		}
+		return caught;
+	}
+
+	// The hunters take what they reached. One may have been taken itself by then, and two
+	// may have reached the same ship: asking the map settles both.
+	settle :: proc(self: inout, caught: []container.Handle(Ship)) {
+		foreach (hunter in caught) {
+			target := (self.ships.find(hunter) or_else continue).target;
+			taken := self.ships.remove(target) or_else continue;
+			fmt.println("  ", self.name(hunter), "takes", taken.name);
+			self.ships[hunter].target = {};
+		}
+	}
+}
+
+main :: proc() {
+	world: World = {};
+	world.expect(0, Ship{name = "Argo", position = 0, speed = 0});
+	world.expect(0, Ship{name = "Bounty", position = 12, speed = 3});
+	world.expect(2, Ship{name = "Cutty Sark", position = 20, speed = 5});
+	world.expect(4, Ship{name = "Discovery", position = -10, speed = 2});
+
+	foreach (tick in 0 ..< 6) {
+		fmt.println("tick", tick);
+		world.arrive(tick);
+		caught := world.advance();
+		world.settle(caught);
+		foreach (_, ship in world.ships) {
+			fmt.println("  ", ship.name, "at", ship.position, "chasing", world.name(ship.target));
+		}
+	}
+}

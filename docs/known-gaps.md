@@ -223,39 +223,6 @@ impl S {
 }
 ```
 
-### The wrapper of a `@(cold)` procedure with a foreign convention is not cold
-
-design.md "`@(cold)`" keeps a cold procedure out of its callers and takes a call to it to be
-unlikely, with any calling convention. The emitted body has `noinline cold`, but the
-wrapper around it, which Loke callers call, has neither:
-
-```loke
-@(cold) failed :: proc "c" (code: i32) -> i32 { return code * code; }
-```
-
-### A container's header in a packed field is loaded as if it were aligned
-
-design.md "`@(packed)`" removes the padding before a field. Indexing or slicing a dynamic
-array there, and slicing a `string`, loads its data pointer and length without `align 1`
-in the emitted IR, which claims an alignment they do not have. No wrong output has been
-seen on x86-64:
-
-```loke
-@(packed) P :: struct { tag: u8, xs: [dynamic]int }
-at :: proc(p: ^P, i: int) -> int { return p.xs[i]; }
-```
-
-### An array of zero-sized arrays passed to C hangs the compiler for Linux
-
-The System V classification visits every element of an array, also where the elements take
-no storage, so the 16-byte limit does not end it. This does not finish for `linux-amd64`,
-and compiles at once for `windows-amd64`:
-
-```loke
-T :: struct { x: i32, y: [4000000000][0]u8 }
-@(export) f :: proc "c" (t: T) -> T { return t; }
-```
-
 ### A borrow conflict in a default is reported at the declaration
 
 With an argument that a default conflicts with, the call is what to change. The error is at
@@ -304,17 +271,6 @@ S :: struct { x: int }
 impl S { @(require_results) D :: distinct int; }
 ```
 
-### An export whose name starts with the byte 1 escapes the duplicate check
-
-LLVM drops a leading `\x01` from a symbol's name, so these two export one symbol. design.md
-"`@(export)`" makes that a compile-time error naming both declarations, and what is reported
-is clang's failure to assemble the output:
-
-```loke
-@(export, link_name="dup") a :: proc "c" () -> i32 { return 1; }
-@(export, link_name="\x01dup") b :: proc "c" () -> i32 { return 2; }
-```
-
 ### A helper cannot swap two borrow variables
 
 design.md "Retaining a borrow" lets a `stored` argument's borrows reach any compatible
@@ -349,27 +305,6 @@ Item :: struct { items: [4]int, view: []int }
 link :: proc(@(escape=stored) p: inout [dynamic]Item) {
 	foreach (&mut x in p) { x.view = x.items[:]; }
 }
-```
-
-### Go to definition misses import aliases and a generic record's parameters
-
-The language server of compiler-guide.md jumps to where a name is declared. On the alias `m` in
-`m.PI`, and on `T` in the field below, it finds nothing:
-
-```loke
-import m "core:math";
-Holder :: struct($T: type) { value: T }
-```
-
-### A type named as the map formatter's own hides map entries in the debugger
-
-Under `-g` on Windows, the natvis rule for maps casts to a helper type,
-`loke_rt_map_table_v1`. A program that declares a type of that name replaces it, and no map
-shows its entries. A helper name no Loke identifier can spell, such as `map$table`, would
-avoid it:
-
-```loke
-loke_rt_map_table_v1 :: struct { bogus: int }
 ```
 
 ### An index may write through the carrier whose element is borrowed or read by field
@@ -468,3 +403,98 @@ f :: proc(root: ^mut N, c: bool) {
 With `p` a pointer lent throughout, 2000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 22
 seconds. Pointers that may each name two storages are slow too: 2000 of
 `p := &h^.a; if (c) { p = &g^.a; }` take 13.
+
+### What an element borrows is lost through an iterator that lends it
+
+design.md "Values that contain borrows" lets a view that was stored in a container outlive it, and a
+`foreach` over a dynamic array or a slice does so. Over an iterator whose `next` returns a pointer,
+`Deque`'s and `Set`'s included, the element is held to borrow the container too:
+
+```loke
+lent :: proc(xs: [dynamic]string_view) -> string_view {
+	foreach (x in xs) { return x; }
+	return "";
+}
+walked :: proc(xs: container.Deque(string_view)) -> string_view {
+	foreach (x in xs) { return x; }          // error[L0526]
+	return "";
+}
+```
+
+`map.keys()` does the same. Destructuring the map's entries, or indexing the deque, avoids it.
+
+### A record copied out of a slice in a loop is held to borrow what lent the slice
+
+The same section lets a field's borrow outlive the record it was read from. Here the copy of `item` is
+held to borrow `self` as well. A `foreach` over `self.items[0:self.count]`, an indexed loop, or an `R`
+of one field is accepted:
+
+```loke
+R :: struct { k: int, v: []int }
+S :: struct { items: [2]R, count: int }
+impl S {
+	view :: proc(self: ^) -> []R { return self.items[0:self.count]; }
+	put :: proc(self: inout, @(escape=stored) value: R) { self.items[self.count] = value; }
+	copied :: proc(self) -> S {
+		out: S = {};
+		foreach (item in self.view()) { out.put(item); }
+		return out;                                   // error[L0526]
+	}
+}
+```
+
+### `exchange` refuses a place reached through a pointer a call returned
+
+`exchange(place, value)` is refused where any other call with the same `inout` argument, or an
+assignment, is accepted:
+
+```loke
+S :: struct { xs: [dynamic]int }
+impl S { at :: proc(self: inout, i: int) -> ^mut int { return &mut self.xs[i]; } }
+put :: proc(p: inout int) {}
+f :: proc(s: inout S) -> int {
+	put(inout s.at(0)^);
+	return exchange(inout s.at(0)^, 3);          // error[L0512]
+}
+```
+
+Binding the pointer first avoids it.
+
+### A method that changes its receiver is refused on an element an index operator gives
+
+Where a type has both forms of `operator([])`, the element is a place in an assignment and as a
+written `inout` argument, but not as the receiver of a `self: inout` method, whose `inout` is
+implicit ([Receiver forms](design.md#receiver-forms)):
+
+```loke
+Item :: struct { n: int }
+impl Item { bump :: proc(self: inout) { self.n += 1; } }
+f :: proc(q: inout container.Deque(Item)) {
+	q[0].n += 1;
+	Item.bump(inout q[0]);
+	q[0].bump();                                 // error[L0359]
+}
+```
+
+The receiver is checked as a value, which selects the overload that returns one, before the
+method is known to need a place. `(&mut q[0]).bump()` works. The same call on an element of a
+dynamic array is accepted.
+
+### A copy of a mutable pointer is held to borrow the place its allocator was read from
+
+`clone` with a given allocator answers a value that is held to borrow what lent the allocator,
+where the value is or holds a mutable pointer or view:
+
+```loke
+put :: proc(items: inout [dynamic]^mut int, @(escape=stored) value: ^mut int) { items.append(value); }
+push :: proc(items: inout [dynamic]^mut int, @(escape=stored) value: ^mut int) {
+	put(inout items, value.clone(items.allocator()));     // error[L0641]
+}
+```
+
+The copy keeps only what `value` borrows, so the call is safe, and with `^int` it is accepted. The
+containers of `core:container` copy in this way, so `Deque`, `Small_Array`, `Slot_Map`, and the
+ordered ones report errors in the library's own source for an element that holds a mutable pointer or
+view. They have other refusals of the same kind, which are not reduced: in `Deque.append_moved`, a
+call of `self.grow` is held to leave a borrow of `self` for the next call. A dynamic array and a map
+take such elements.

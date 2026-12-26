@@ -399,10 +399,12 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 		add_notef(c, NO_SPAN, "move what both programs share into a package of its own")
 		return
 	}
+	written := imported.alias.text != ""
 	append(&package_of(c, id).imports, Package_Import {
-		target = target,
-		span   = imported.span,
-		alias  = imported.alias.text != "" ? imported.alias.text : default_import_name(path),
+		target     = target,
+		span       = imported.span,
+		alias      = written ? imported.alias.text : default_import_name(path),
+		alias_span = written ? imported.alias.span : imported.span,
 	})
 }
 

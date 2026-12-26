@@ -1,0 +1,9 @@
+// A scalar that overflows before it is splatted is reported at compile time, as one
+// that is not splatted is.
+package main;
+
+added :: proc() -> Simd(u8, 4) { x: u8 = 134; y: Simd(u8, 4) = x + 200; return y; }
+
+ADDED :: added();
+
+main :: proc() { _ = ADDED; }

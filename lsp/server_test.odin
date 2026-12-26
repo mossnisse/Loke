@@ -777,6 +777,26 @@ definitions_follow_unsaved_text_across_packages :: proc(t: ^testing.T) {
 	expect_definition(t, reply, uri_of(&h, "app/shapes/shapes.loke"), position_of(t, moved, "side: int"))
 }
 
+// A package's name is defined where its import writes it, or by the whole import
+// when it is the path's last element, and a generic parameter in its declaration.
+@(test)
+definitions_reach_imports_and_generic_parameters :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "definition-aliases") { finish(&h); return }
+	defer finish(&h)
+	text := "package main;\nimport m \"core:math\";\nimport \"core:mem\";\nHolder :: struct($T: type, $N: int) { value: T, rest: [N]T }\nmain :: proc() {\n\th := Holder(f64, 2){m.PI, {1, 2}};\n\t_ = h.value;\n\tother: mem.Allocator_Error;\n}\n"
+	open(&h, "main.loke", text)
+	for use in ([][2]string{
+		{"m.PI", "m \"core:math"}, {"mem.Alloc", "import \"core:mem"}, {"T, rest", "T: type"}, {"T }", "T: type"}, {"N]T", "N: int"},
+	}) {
+		reply := ask(&h, "textDocument/definition", "main.loke", position_of(t, text, use[0]))
+		expect_definition(t, reply, uri_of(&h, "main.loke"), position_of(t, text, use[1]))
+	}
+	testing.expect_value(t, hover_value(ask(&h, "textDocument/hover", "main.loke", position_of(t, text, "N]T"))), "N: int")
+	refused := rename_to(&h, "main.loke", text, "h := Holder", "mem")
+	testing.expectf(t, strings.contains(refused, "`mem` already names the imported package `mem`"), "%s", refused)
+}
+
 @(test)
 unresolved_names_have_no_semantic_result :: proc(t: ^testing.T) {
 	h: Harness
@@ -921,6 +941,7 @@ outline_parents_follow_where_bindings_are_written :: proc(t: ^testing.T) {
 	take(&h)
 	testing.expect_value(t, outline(&h, "package main;\nBox :: struct($T: type) { value: T }\nmain :: proc() { _ = Box(int){}; }\n"), "Box/5(value/8) main/12")
 	testing.expect_value(t, outline(&h, "package main;\nBox :: struct($T: type) { value: T, count: int }\nmain :: proc() { _ = Box(int){}; _ = Box(f64){}; }\n"), "Box/5(value/8 count/8) main/12")
+	testing.expect_value(t, outline(&h, "package main;\nBox :: struct($T: type) { value: T }\nimpl Box($T) { get :: proc(self) -> T { return self.value; } }\nmain :: proc() { _ = Box(int){}.get(); }\n"), "Box/5(value/8) get/12 main/12")
 }
 
 // `name/kind`, children in parentheses and a container in angle brackets.
@@ -1262,6 +1283,8 @@ rename_changes_every_use_or_refuses :: proc(t: ^testing.T) {
 	testing.expect_value(t, rename_to(&h, "app1/main.loke", app, "Point ::", "Spot"), "app1/main.loke:5")
 	// The package clause and the import alias spelled `lib` name packages.
 	testing.expect_value(t, rename_to(&h, "lib/lib.loke", lib_text, "lib := n", "tripled"), "lib/lib.loke:2")
+	// An alias is its package's own name: another program's stays.
+	testing.expect_value(t, rename_to(&h, "app1/main.loke", app, "lib.twice(1)", "maths"), "app1/main.loke:3")
 
 	refusals := []struct { needle, name, message: string } {
 		{"other := 2", "value", "`value` already names"},
@@ -1272,6 +1295,7 @@ rename_changes_every_use_or_refuses :: proc(t: ^testing.T) {
 		{"value := lib", "int", "the predeclared `int`"},
 		{"scaled ::", "main", "`main` already names"},
 		{"twice(1)", "thrice", "`thrice` already names"},
+		{"lib \"lib:", "scaled", "`scaled` already names"},
 		{"x, y", "y", "`Point` already has a member `y`."},
 		{"value := lib", "1x", "`1x` is not a name."},
 		{"value := lib", "proc", "`proc` is not a name."},

@@ -1058,11 +1058,14 @@ eval_binary :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, succes
 	eval_operands(ev, {written[first], written[second]}, operands[:]) or_return
 	left, right := operands[first], operands[second]
 
+	// A scalar that `eval_expr` then splats has the vector's type already, and folds
+	// in its own.
+	type := v.splat_from != INVALID_TYPE ? v.splat_from : v.type
 	// design.md "SIMD vectors": lane-wise, since `constant` carries no lanes.
-	if type_is_simd(ev.k.c, v.type) {
-		return eval_simd_binary_values(ev, v.op, v.op_span, v.type, left, right)
+	if type_is_simd(ev.k.c, type) {
+		return eval_simd_binary_values(ev, v.op, v.op_span, type, left, right)
 	}
-	return eval_scalar_binary(ev, v.op, v.op_span, left, right, v.type, v.type)
+	return eval_scalar_binary(ev, v.op, v.op_span, left, right, type, type)
 }
 
 // A built-in binary operation on scalars: a comparison answers a `result`

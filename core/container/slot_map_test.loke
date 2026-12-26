@@ -1,0 +1,70 @@
+// standard-library.md "Slot maps": the slots under a slot map, which
+// tests/run/lib_slot_map.loke cannot see. Run it with `lokec core/container -test`.
+@(public)
+package container;
+
+import "core:slice";
+
+// Each slot is the owner of one position: first those with a value, which know theirs,
+// then the vacant ones, and then the retired.
+@(private)
+check_slots :: proc(entries: Slot_Map(int)) {
+	seen := make([dynamic]bool, entries.slots.len());
+	foreach (position in 0 ..< entries.slots.len()) {
+		owner := int(entries.slots[position].owner);
+		assert(!seen[owner]);
+		seen[owner] = true;
+		slot := entries.slots[owner];
+		assert(slot.generation != 0);
+		assert((slot.generation % 2 == 0) == (position < entries.len()));
+		assert((slot.generation == LAST_GENERATION) == (position >= entries.slots.len() - entries.retired));
+		if (position < entries.len()) { assert(int(slot.position) == position); }
+	}
+}
+
+// Slots that start near their last generation, so that many are used up on the way. No
+// handle is given out twice, and what a removal, `retain`, or `clear` leaves is in order.
+@(test)
+slot_map_retires_its_slots :: proc() {
+	state: u64 = 0x9E3779B97F4A7C15;
+	foreach (round in 0 ..< 200) {
+		entries: Slot_Map(int) = {};
+		live: [dynamic]Handle(int) = {};
+		given: Set(Handle(int)) = {};
+		foreach (step in 0 ..< 200) {
+			if (live.len() == 0 || next_test_word(inout state, 100) < 52) {
+				slots := entries.slots.len();
+				handle := entries.insert(step);
+				if (entries.slots.len() > slots) {
+					entries.slots[int(handle.slot)].generation = LAST_GENERATION - 1 - 2 * u32(round % 4);
+					handle.generation = entries.slots[int(handle.slot)].generation;
+				}
+				assert(given.insert(handle));
+				live.append(handle);
+			} else {
+				handle := live.remove_unordered(next_test_word(inout state, live.len()));
+				assert(entries.remove(handle) != .none);
+			}
+			if (step % 50 == 49) {
+				if (round % 2 == 0) {
+					entries.clear();
+					live.clear();
+				} else {
+					entries.retain(proc(handle: Handle(int), value: int) -> bool { return value % 3 == 0; });
+					for (i := live.len() - 1; i >= 0; i -= 1) {
+						if (!(live[i] in entries)) { live.remove_unordered(i); }
+					}
+				}
+			}
+			check_slots(entries);
+			assert(entries.len() == live.len());
+			foreach (handle in live) { assert(handle in entries); }
+			foreach (handle in given) { assert((handle in entries) == slice.contains(live[:], handle)); }
+		}
+		assert(entries.retired > 0);
+		room := entries.cap();
+		assert(room >= entries.len());
+		entries.reserve(room + 10);
+		assert(entries.cap() >= room + 10);
+	}
+}

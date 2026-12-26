@@ -1,0 +1,17 @@
+package main;
+
+import "core:fmt";
+
+// design.md "@(packed)": indexing and slicing a packed `[dynamic]T`, and
+// slicing a packed `string`, read the header with `align 1`, since the field
+// may start at any byte.
+@(packed) Packed :: struct { tag: u8, xs: [dynamic]int, text: string }
+
+at :: proc(p: ^Packed, i: int) -> int { return p.xs[i]; }
+rest :: proc(p: ^Packed, i: int) -> []int { return p.xs[i:]; }
+tail :: proc(p: ^Packed, i: int) -> string_view { return p.text[i:]; }
+
+main :: proc() {
+	p := Packed{1, {3, 4}, "hello"};
+	fmt.println(at(&p, 1), rest(&p, 1), tail(&p, 2));
+}

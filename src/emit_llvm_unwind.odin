@@ -315,6 +315,18 @@ unwind_clear :: proc(e: ^Emitter, slot: int) {
 	store_scalar(e, "i1", "false", unwind_live_address(e, slot - 1))
 }
 
+// The code this path branches to expects the value `from` registers under `to`, whose
+// place it shares and whose turn in the replay is right among that code's own actions.
+@(private)
+unwind_hand_over :: proc(e: ^Emitter, from, to: Deferred) {
+	if from.slot == to.slot {
+		return
+	}
+	unwind_publish_env(e, to.place_env, to.place)
+	store_scalar(e, "i1", "true", unwind_live_address(e, to.slot - 1))
+	unwind_clear(e, from.slot)
+}
+
 // The frame prologue, written once the body and the thunk are emitted and the
 // array lengths and the locals the thunk reads are known.
 @(private)

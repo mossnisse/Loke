@@ -152,6 +152,53 @@ main :: proc() { _ = answer(); _ = prefixed(); }
 	}
 }
 
+// `-g` describes the code and does not change it: a marker between a `load` and
+// the `store` of what it read leaves that a copy (`Loaded_Value`).
+@(test)
+debug_info_leaves_the_code_alone :: proc(t: ^testing.T) {
+	source :: `package main;
+Failure :: struct { line: int, column: int, text: string_view }
+Outcome :: union { ok: int, failed: Failure }
+read :: proc(n: int) -> Result(int, Failure) {
+    if (n > 0) { return .err(Failure{n, 1, "late"}); }
+    return .ok(n);
+}
+twice :: proc(n: int) -> Result(int, Failure) { return .ok(read(n) or_return * 2); }
+main :: proc() { _ = twice(1); }
+`
+	count :: proc(module: string) -> [2]int { return {strings.count(module, " = load "), strings.count(module, "llvm.memcpy")} }
+	plain, plain_ok := emitted_module(t, source)
+	described, described_ok := emitted_module(t, source, debug_info = true)
+	if !plain_ok || !described_ok { return }
+	testing.expect_value(t, count(described), count(plain))
+}
+
+// A box is a pointer to a record of its payload, so a list linked by boxes can
+// be followed, and a vector is an array of its lanes.
+@(test)
+debug_boxes_and_vectors_show_what_they_hold :: proc(t: ^testing.T) {
+	module, ok := emitted_module(t, `package main;
+@(align=16) Wide :: struct { first: int }
+Node :: struct { value: int, next: Option(Box(Node)) }
+main :: proc() {
+    list := Node{1, .some(box(Node{2, .none}))};
+    wide := box(Wide{3});
+    lanes := Simd(f32, 4){1, 2, 3, 4};
+    _ = lanes[0];
+}
+`, debug_info = true)
+	if !ok { return }
+	for shape in ([]string{
+		`!DIDerivedType(tag: DW_TAG_pointer_type, name: "Box(Node)", baseType: !`,
+		`!DICompositeType(tag: DW_TAG_structure_type, name: "Box(Node)$block", size: 192, elements: !{!`,
+		`!DICompositeType(tag: DW_TAG_structure_type, name: "Box(Wide)$block", size: 256, elements: !{!`,
+		`size: 128, offset: 128)`,
+		`size: 128, elements: !{!DISubrange(count: 4)})`,
+	}) {
+		testing.expectf(t, strings.contains(module, shape), "missing `%s`", shape)
+	}
+}
+
 @(test)
 debug_wide_enums_expose_exact_storage :: proc(t: ^testing.T) {
 	module, ok := emitted_module(t, `package main;
@@ -696,6 +743,29 @@ main :: proc() { assert(lookup() == 7); }
 	finalize_semantics(c)
 	_, emitted := emit_llvm_module(c)
 	if !testing.expect(t, emitted && c.error_count == 0, "LLVM repeated member lookup") { report(c) }
+}
+
+// Exits share the cleanup they both owe rather than each writing all of it.
+@(test)
+exit_cleanup_ir_grows_linearly :: proc(t: ^testing.T) {
+	sizes: [2]int
+	counts := [2]int{64, 128}
+	for count, index in counts {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `package main;
+@(move_only) R :: struct { n: int }
+impl R { release :: hook(drop) proc(self: inout R) { self.n = 0; } }
+work :: proc(n: int) -> R {
+`)
+		for i in 0 ..< count {
+			fmt.sbprintfln(&b, "    r%d := R{{%d}}; if (n == %d) {{ return R{{n}}; }}", i, i, i)
+		}
+		strings.write_string(&b, "    return R{n};\n}\nmain :: proc() { _ = work(1); }\n")
+		module, emitted := emitted_module(t, strings.to_string(b), panic_unwind = true)
+		if !emitted { return }
+		sizes[index] = len(module)
+	}
+	testing.expectf(t, sizes[1] < 3 * sizes[0], "doubling the exits grew the IR from %d to %d bytes", sizes[0], sizes[1])
 }
 
 // Failure cleanup must not emit a separate copy of every earlier array part.
@@ -1412,6 +1482,60 @@ main :: proc() { c := Circle{3}; assert(through_view((dyn Drawable)(&c)) == 3); 
 	// A dropped table has no variable for a natvis rule to compare with.
 	testing.expect(t, strings.count(module, `!DIGlobalVariable(name: "witness$`) == 1, "the module does not describe one witness table")
 	testing.expectf(t, strings.count(c.natvis, `Condition="witness == &amp;witness$`) == 2, "natvis names a dropped witness table:\n%s", c.natvis)
+}
+
+// A view of one instance of a generic interface never holds another instance's
+// witness, so no natvis rule compares it with one.
+@(test)
+natvis_compares_a_view_with_its_own_instances_witnesses :: proc(t: ^testing.T) {
+	p: Checked
+	check_for_emission(&p, `package main;
+Holds :: interface($Self: type, $T: type) { slot take: proc(self) -> T; }
+Number :: struct { n: int }
+impl Number {
+    take :: proc(self) -> int { return self.n; }
+}
+Flag :: struct { set: bool }
+impl Flag {
+    take :: proc(self) -> bool { return self.set; }
+}
+main :: proc() {
+    number, flag := Number{3}, Flag{true};
+    n := (dyn Holds(int))(&number);
+    f := (dyn Holds(bool))(&flag);
+    assert(f.take() && n.take() == 3);
+}
+`)
+	defer destroy_checked(&p)
+	c := &p.c
+	if !testing.expect(t, c.error_count == 0) { report(c); return }
+	c.debug_info = true
+	finalize_semantics(c)
+	_, emitted := emit_llvm_module(c)
+	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+	// Each view names its one witness in a display string and in an expansion.
+	testing.expectf(t, strings.count(c.natvis, `Condition="witness == &amp;witness$`) == 4, "natvis compares a view with another instance's witness:\n%s", c.natvis)
+}
+
+// The System V classification of an array ends however many elements of no size
+// it has.
+@(test)
+sysv_classifies_many_elements_of_no_size :: proc(t: ^testing.T) {
+	p: Checked
+	check_for_emission(&p, `package main;
+T :: struct { x: i32, y: [4000000000][0]u8 }
+@(export) f :: proc "c" (t: T) -> T { return t; }
+main :: proc() {}
+`)
+	defer destroy_checked(&p)
+	c := &p.c
+	reject_entry_export(c, check_exports(c))
+	if !testing.expect(t, c.error_count == 0) { report(c); return }
+	c.target = target_info(.Linux_Amd64, .X86_64)
+	finalize_semantics(c)
+	module, emitted := emit_llvm_module(c)
+	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+	testing.expect(t, strings.contains(module, "define i32 @f(i32 %arg0) {"), "the record does not cross in an integer register")
 }
 
 // compiler-architecture.md "Union layout": a union's payload is spelled in
