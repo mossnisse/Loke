@@ -1,0 +1,65 @@
+package main;
+
+// design.md "Borrowing iteration": each step of a loop is lent another element, so a borrow
+// out of a record may be kept from every step, but from each element once.
+
+Cell :: struct { n: int }
+Holder :: struct { cell: ^mut Cell, weight: int }
+
+loop_in_a_loop :: proc(@(escape=stored) holders: []Holder, out: inout [dynamic]Holder) {
+	foreach (_ in 0 ..< 2) { foreach (holder in holders) { out.append(holder); } }
+}
+
+loop_after_a_loop :: proc(@(escape=stored) holders: []Holder, out: inout [dynamic]^mut Cell) {
+	foreach (holder in holders) { out.append(holder.cell); }
+	foreach (holder in holders) { out.append(holder.cell); }
+}
+
+kept_twice :: proc(@(escape=stored) holders: []Holder, out: inout [dynamic]^mut Cell) {
+	foreach (holder in holders) {
+		out.append(holder.cell);
+		out.append(holder.cell);
+	}
+}
+
+kept_whole_and_in_part :: proc(@(escape=stored) holders: []Holder, all: inout [dynamic]Holder, out: inout [dynamic]^mut Cell) {
+	foreach (holder in holders) {
+		all.append(holder);
+		out.append(holder.cell);
+	}
+}
+
+element_used_in_the_loop :: proc(@(escape=stored) holders: []Holder, out: inout [dynamic]Holder) {
+	foreach (holder in holders) {
+		out.append(holder);
+		holders[0].cell^.n = 1;
+	}
+}
+
+element_used_after :: proc(@(escape=stored) holders: []Holder, out: inout [dynamic]Holder) {
+	foreach (holder in holders) { out.append(holder); }
+	holders[0].cell^.n = 1;
+	out[0].cell^.n = 2;
+}
+
+inner_loop :: proc(@(escape=stored) rows: [][]Holder, out: inout [dynamic]Holder) {
+	foreach (_ in rows) { foreach (holder in rows[0]) { out.append(holder); } }
+}
+
+used_in_the_next_step :: proc(holders: []Holder) {
+	last: Option(^mut Cell) = .none;
+	foreach (holder in holders) {
+		switch (last) {
+		case .some(cell): cell^.n = 1;
+		case .none:
+		}
+		last = .some(holder.cell);
+		holders[0].cell^.n = 2;
+	}
+}
+
+row_in_a_loop :: proc(@(escape=stored) rows: [][]Holder, out: inout [dynamic]Holder) {
+	foreach (row in rows) { foreach (_ in 0 ..< 2) { foreach (holder in row) { out.append(holder); } } }
+}
+
+main :: proc() {}

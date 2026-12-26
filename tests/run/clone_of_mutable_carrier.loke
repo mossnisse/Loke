@@ -1,0 +1,60 @@
+// design.md "Standard customization procedures", "Weakening and reborrows": a clone that runs no
+// `hook(copy)` holds what its receiver does and nothing of the allocator it was given.
+// tests/err/clone_of_mutable_carrier.loke holds the programs that are refused.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+View :: struct { to: ^mut int, seen: []int, owned: [dynamic]int }
+
+put :: proc(items: inout [dynamic]^mut int, @(escape=stored) value: ^mut int) { items.append(value); }
+push :: proc(items: inout [dynamic]^mut int, @(escape=stored) value: ^mut int) {
+	put(inout items, value.clone(items.allocator()));
+}
+put_view :: proc(items: inout [dynamic]View, @(escape=stored) value: move View) { items.append(move(value)); }
+push_view :: proc(items: inout [dynamic]View, @(escape=stored) value: View) {
+	put_view(inout items, value.clone(items.allocator()));
+}
+try_push_view :: proc(items: inout [dynamic]View, @(escape=stored) value: View) {
+	switch (value.try_clone(items.allocator())) {
+	case .ok(copied): put_view(inout items, copied.clone());
+	case .err:        fmt.println("out of memory");
+	}
+}
+// A clone writes nothing where its receiver points, so what it owns may end here.
+total :: proc(view: View) -> int {
+	arena := mem.Arena.init();
+	copied := view.clone(arena.allocator());
+	copied.owned.append(1);
+	return copied.owned.len();
+}
+
+main :: proc() {
+	a, b := 1, 2;
+	items := [dynamic]^mut int{};
+	push(inout items, &mut a);
+	push(inout items, &mut b);
+	items[0]^ += 10;
+	items[1]^ += 20;
+	fmt.println(items[0]^, items[1]^);
+
+	xs := [2]int{5, 6};
+	views := [dynamic]View{};
+	push_view(inout views, View{&mut a, xs[:], {7}});
+	try_push_view(inout views, View{&mut b, xs[1:], {8, 9}});
+	views[0].to^ += 1;
+	views[1].owned.append(10);
+	fmt.println(views[0].to^, views[0].seen, views[0].owned, views[1].to^, views[1].seen, views[1].owned);
+
+	fmt.println(total(views[1]));
+
+	// The copy outlives the value it was read from.
+	kept := View{&mut a, {}, {}};
+	{
+		view := View{&mut b, xs[:], {}};
+		kept = view.clone();
+	}
+	kept.to^ = 0;
+	fmt.println(b, kept.seen);
+}

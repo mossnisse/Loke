@@ -1,0 +1,30 @@
+L0641
+@15:24
+`t` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@21:2
+`in_` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@26:24
+`t` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@27:2
+`t` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@34:2
+`old` cannot be used here: a mutable reborrow of it is still in use
+L0512
+@41:2
+`a` cannot be assigned here: a mutable pointer of it is still in use
+L0512
+@46:21
+`t` cannot be modified here: a read-only pointer of it is still in use
+L0511
+@49:80
+this read of `t` is not compatible with the mutable borrow of it that is still in use
+L0512
+@50:87
+`t` cannot be modified here: a mutable borrow of it is still in use
+L0526
+@54:9
+this pointer cannot be returned: `a` ends when this procedure returns

@@ -124,6 +124,7 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 		return
 	}
 	destinations: []int
+	into_mutable := false // whether a place the call may store in holds a mutable carrier
 	for held, index in actuals {
 		level := proc_param_escape(graph.k.c, proc_type, index)
 		if level >= .Stored && param_mode_at(info, index) == .Move {
@@ -132,9 +133,18 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 		if len(held) == 0 || level < .Stored {
 			continue
 		}
+		if destinations == nil {
+			destinations = prov_writable_arguments(graph, v, proc_type)
+			for target in destinations {
+				into_mutable ||= prov_leads_to_mutable(graph, v, target)
+			}
+		}
 		// The callee may keep what the argument reaches as well as the argument, or
-		// of a pack what lies below what it lends.
-		slots := prov_argument_kept(graph, v, proc_type, index, held)
+		// of a pack what lies below what it lends: of a mutable carrier, a copy where what the
+		// call may run says so (design.md "Weakening and reborrows").
+		reaches_mutable := prov_leads_to_mutable(graph, v, index) && prov_call_hands_on(graph, v, index, len(actuals))
+		copied := Prov_Held{carrier = reaches_mutable, mutable = into_mutable}
+		slots := prov_argument_kept(graph, v, proc_type, index, held, copied)
 		if len(slots) == 0 {
 			continue
 		}
@@ -148,14 +158,11 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 				verb    = prov_parameter_label(graph, v, index),
 			})
 		}
-		if destinations == nil {
-			destinations = prov_writable_arguments(graph, v, proc_type)
-		}
 		type := prov_parameter_type(graph, v, index)
-		mutable := type_carries_borrow(graph.k.c, type).mutable
+		mutable := type_carries_borrow(graph.k.c, type).mutable || reaches_mutable && into_mutable
 		stored, is_stored := prov_inout_stored(graph, v, index)
 		if is_stored {
-			stored = prov_argument_kept(graph, v, proc_type, index, stored)
+			stored = prov_argument_kept(graph, v, proc_type, index, stored, copied)
 		}
 		for target in destinations {
 			left, names_place := slots, true
@@ -169,6 +176,27 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 			}
 		}
 	}
+}
+
+// `Carrier_Move.handed_on` of argument `index` of `count`.
+@(private = "file")
+prov_call_hands_on :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index, count: int) -> bool {
+	consulted := make([dynamic]Symbol_Id, 0, 4, graph.alloc)
+	moves := call_carrier_moves(graph.k.c, v, graph.literal.symbol, count, &consulted, graph.alloc)
+	prov_note_summary_dependencies(graph, consulted[:])
+	return moves != nil && moves[index].handed_on
+}
+
+// Whether argument `index` leads to a value holding a mutable carrier, any number of loads
+// down.
+@(private = "file")
+prov_leads_to_mutable :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int) -> bool {
+	for type in prov_types_reached(graph, v, index) {
+		if type_carries_borrow(graph.k.c, type).mutable {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether a carrier in a value of type `destination` could point at a variable of the
@@ -768,7 +796,7 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 	c := graph.k.c
 	proc_type := call_proc_type(c, v)
 	info := underlying_info(c, proc_type)
-	if info == nil {
+	if info == nil || call_plain_clone(c, v) != nil {
 		return
 	}
 	callee := call_contract_declaration(c, v)

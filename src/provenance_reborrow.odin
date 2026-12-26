@@ -128,16 +128,24 @@ prov_held_in :: proc(graph: ^Flow_Graph, slot: int) -> Prov_Held {
 	return prov_held_as(graph.k.c, slot_carrier_type(graph, slot))
 }
 
-// Makes the temporary `slot` hold what a value of `type` does: that carrier, or
-// every carrier in a value that holds some.
+// What a value of `type` holds, taken as one: that carrier, or every carrier in a value
+// that holds some.
 @(private)
-prov_slot_takes :: proc(graph: ^Flow_Graph, slot: int, type: Type_Id) {
-	c := graph.k.c
+prov_held_by_value :: proc(c: ^Compiler, type: Type_Id) -> Prov_Held {
+	if type == INVALID_TYPE || type_is_carrier(c, type) {
+		return prov_held_as(c, type)
+	}
+	return {INVALID_TYPE, true, type_carries_borrow(c, type).mutable}
+}
+
+// Makes the temporary `slot` hold what `held` says.
+@(private)
+prov_slot_takes :: proc(graph: ^Flow_Graph, slot: int, held: Prov_Held) {
 	entry := &graph.prov_slots[slot]
-	if type_is_carrier(c, type) {
-		entry.content_type = type
+	if held.type != INVALID_TYPE {
+		entry.content_type = held.type
 	} else {
-		entry.content_truncated, entry.content_mutable = true, type_carries_borrow(c, type).mutable
+		entry.content_truncated, entry.content_mutable = true, held.mutable
 	}
 }
 
@@ -156,8 +164,44 @@ prov_reborrow_as :: proc(graph: ^Flow_Graph, slots: []int, destination: Type_Id,
 	prov_reborrow_held(graph, slots, prov_held_as(graph.k.c, destination), into, span, copies)
 }
 
+// Of the `sources` stored into parts of one value, each part holding as `held` says, those
+// a mutable part takes where another part is read-only: what the read-only one takes them
+// for settles nothing of them (`prov_reborrow`).
 @(private)
-prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_Held, into := -1, span := Span{}, copies := false) {
+prov_kept_mutable :: proc(graph: ^Flow_Graph, held: []Prov_Held, sources: [][]int) -> (kept: []int) {
+	read_only := false
+	for part in held {
+		read_only ||= part.carrier && !part.mutable
+	}
+	if !read_only {
+		return nil
+	}
+	for part, index in held {
+		if part.mutable {
+			kept = prov_join(graph, kept, sources[index])
+		}
+	}
+	return
+}
+
+// Whether `slot` is one of `kept`, or stands for the same borrow (`prov_stand_in`).
+@(private = "file")
+prov_slot_is_kept :: proc(graph: ^Flow_Graph, slot: int, kept: []int) -> bool {
+	loan := prov_slot_fresh_loan(graph, slot)
+	place, is_place := graph.place_loan_of[slot]
+	for other in kept {
+		if other == slot || loan != NO_LOAN && prov_slot_fresh_loan(graph, other) == loan {
+			return true
+		}
+		if at, found := graph.place_loan_of[other]; found && is_place && at == place {
+			return true
+		}
+	}
+	return false
+}
+
+@(private)
+prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_Held, into := -1, span := Span{}, copies := false, kept: []int = nil) {
 	if !destination.carrier {
 		return
 	}
@@ -167,15 +211,17 @@ prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_H
 	}
 	for slot in slots {
 		entry := graph.prov_slots[slot]
-		// A borrow weakened to a read-only destination is taken read-only.
-		if weakens {
+		// A borrow weakened to a read-only destination is taken read-only, where that is
+		// its only one.
+		settles := weakens && !prov_slot_is_kept(graph, slot, kept)
+		if settles {
 			if at, is_snapshot := graph.place_loan_of[slot]; is_snapshot && graph.place_loans[at].borrows {
 				graph.place_loans[at].mutable = false
 			}
 		}
 		switch borrow in entry.borrow {
 		case Prov_Through_Borrow:
-			if weakens {
+			if settles {
 				// It still reads what it borrows.
 				if borrow.writes.event >= 0 {
 					for index in borrow.writes.event ..< borrow.writes_end {
@@ -188,7 +234,7 @@ prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_H
 			}
 			continue
 		case Prov_Fresh_Borrow:
-			if weakens && !path_is_synchronized(graph.loans[int(borrow.loan)].path) {
+			if settles && !path_is_synchronized(graph.loans[int(borrow.loan)].path) {
 				graph.loans[int(borrow.loan)].mutable = false
 				if borrow.access.event >= 0 {
 					graph.blocks[borrow.access.block].prov[borrow.access.event].access = .Read
@@ -203,7 +249,7 @@ prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_H
 		}
 		// A copy of a lent element reborrows the stored carrier it names.
 		if aliased, lent := graph.lent_aliases[slot]; lent {
-			prov_reborrow(graph, aliased, destination, into, span, copies)
+			prov_reborrow(graph, aliased, destination, into, span, copies, kept)
 		}
 		mutable_source := prov_slot_is_mutable_carrier(graph, slot) || prov_slot_is_loaded_mutable(graph, slot)
 		reborrowed := prov_slot_is_reborrow(graph, slot)
@@ -217,7 +263,7 @@ prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_H
 		// An unnamed value read out of a mutable carrier, as `held.items`, has
 		// only this destination, so it takes the destination's capability as a
 		// fresh loan does.
-		if weakens && !prov_slot_is_stored(graph.prov_slots[slot]) {
+		if settles && !prov_slot_is_stored(graph.prov_slots[slot]) {
 			earlier := prov_reborrows_deriving(graph, slot)
 			for reborrow in prov_next_reborrow(graph, &earlier) {
 				reborrow.mutable = false
@@ -247,11 +293,22 @@ prov_use_stored :: proc(graph: ^Flow_Graph, sources: []int, stored: Type_Id, spa
 		prov_reborrow(graph, sources, stored, span = span, copies = true)
 		return
 	}
-	for path in carrier_shape(c, stored) {
-		if selected := prov_select_content(graph, sources, stored, path.steps); len(selected) > 0 {
-			prov_reborrow(graph, selected, prov_held_below(c, path), span = span, copies = true)
-		}
+	held, selected, kept := prov_stored_parts(graph, sources, stored)
+	for part, index in held {
+		prov_reborrow(graph, selected[index], part, span = span, copies = true, kept = kept)
 	}
+}
+
+// What each part of a value of type `stored` holds, what it takes of `sources`, and what
+// of those a mutable part does (`prov_kept_mutable`).
+@(private = "file")
+prov_stored_parts :: proc(graph: ^Flow_Graph, sources: []int, stored: Type_Id) -> (held: []Prov_Held, selected: [][]int, kept: []int) {
+	shape := carrier_shape(graph.k.c, stored)
+	held, selected = make([]Prov_Held, len(shape), graph.alloc), make([][]int, len(shape), graph.alloc)
+	for path, index in shape {
+		held[index], selected[index] = prov_held_below(graph.k.c, path), prov_select_content(graph, sources, stored, path.steps)
+	}
+	return held, selected, prov_kept_mutable(graph, held, selected)
 }
 
 // design.md "Weakening and reborrows": each carrier a store through carriers copies
@@ -263,6 +320,7 @@ prov_use_stored :: proc(graph: ^Flow_Graph, sources: []int, stored: Type_Id, spa
 prov_link_landed :: proc(graph: ^Flow_Graph, event: Prov_Event, landed: []int) {
 	c := graph.k.c
 	stored := event.carried
+	held, selected, kept := prov_stored_parts(graph, event.sources, stored)
 	for into in landed {
 		entry := graph.prov_slots[into]
 		type := slot_carrier_type(graph, into)
@@ -273,13 +331,11 @@ prov_link_landed :: proc(graph: ^Flow_Graph, event: Prov_Event, landed: []int) {
 			}
 			continue
 		}
-		for path in carrier_shape(c, stored) {
+		for path, index in carrier_shape(c, stored) {
 			if !below && (path.truncated || type != path.type || !prov_path_may_end_in(entry.path, path.steps)) {
 				continue
 			}
-			if selected := prov_select_content(graph, event.sources, stored, path.steps); len(selected) > 0 {
-				prov_reborrow(graph, selected, prov_held_below(c, path), into, event.span)
-			}
+			prov_reborrow(graph, selected[index], held[index], into, event.span, kept = kept)
 		}
 	}
 }
@@ -358,7 +414,12 @@ prov_reborrow_loaded :: proc(graph: ^Flow_Graph, event: Prov_Event) {
 		}
 	}
 	entry := graph.prov_slots[event.slot]
+	// A call hands back a carrier it read, or one that points into what that one leads to.
+	pointee := event.load == .Deep ? prov_pointee_type(graph.k.c, entry.content_type) : INVALID_TYPE
 	for source in event.sources {
+		if pointee != INVALID_TYPE && !prov_slot_leads_to(graph, source, pointee) {
+			continue
+		}
 		mutable_source := prov_slot_is_mutable_carrier(graph, source) || graph.prov_slots[source].caller_mutable
 		switch {
 		case mutable_source && (!read_only || weakened):

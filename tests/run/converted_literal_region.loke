@@ -1,0 +1,21 @@
+// design.md "Allocator regions and region provenance": a literal converted to an owning
+// `string` is static storage, in no region, so an arena that ends while it is alive ends
+// nothing of it. A `clone` shares that storage, whichever allocator it names.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+Name :: distinct string;
+
+main :: proc() {
+	first := string("one");
+	named := Name("two");
+	copied := string("three").clone();
+	{
+		arena := mem.Arena{};
+		first = string("four").clone(arena.allocator());
+		free_all(arena.allocator());
+	}
+	fmt.println(first, string(named), copied);
+}

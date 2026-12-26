@@ -1,0 +1,37 @@
+// design.md "Procedure result contracts": what a call hands back may be at any place of its
+// type in what it was given, below a type that leads back to one met earlier too. `Tree` is
+// found through `Forest` in either order of `Pair`'s fields.
+package main;
+
+Item :: struct { view: []int }
+Tree :: struct { forests: [dynamic]Forest, item: Item }
+Forest :: struct { trees: [dynamic]Tree }
+Pair :: struct { tree: Tree, forest: Forest }
+Riap :: struct { forest: Forest, tree: Tree }
+
+of_pair :: proc(p: ^mut Pair) -> ^mut Item { return &mut p.forest.trees[0].item; }
+of_riap :: proc(p: ^mut Riap) -> ^mut Item { return &mut p.forest.trees[0].item; }
+
+through_pair :: proc() -> int {
+	p := Pair{};
+	view: []int;
+	{
+		xs := [dynamic]int{1};
+		p.forest.trees.append(Tree{item = Item{xs[:]}});
+		view = of_pair(&mut p).view;
+	}
+	return view[0];
+}
+
+through_riap :: proc() -> int {
+	p := Riap{};
+	view: []int;
+	{
+		xs := [dynamic]int{1};
+		p.forest.trees.append(Tree{item = Item{xs[:]}});
+		view = of_riap(&mut p).view;
+	}
+	return view[0];
+}
+
+main :: proc() {}

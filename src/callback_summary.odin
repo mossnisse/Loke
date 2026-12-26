@@ -528,7 +528,7 @@ call_carrier_moves :: proc(
 		}
 		append(consulted, target)
 		if sym.is_foreign {
-			for &move in out { move.any, move.through_held = true, true }
+			for &move in out { move.any, move.through_held, move.handed_on = true, true, true }
 			continue
 		}
 		shift := count - len(sym.param_symbols)

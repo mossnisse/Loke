@@ -1,0 +1,57 @@
+// design.md "Exchange", "Weakening and reborrows": the carrier `exchange` answers is moved out
+// of the place, and what goes in is copied from its source. The place is evaluated once, and
+// is held while the value is evaluated.
+// tests/run/moved_out_carrier.loke holds what stays legal.
+package main;
+
+Table :: struct { to: [dynamic]^mut int, counts: [dynamic]int }
+impl Table {
+	at :: proc(self: inout, index: int) -> ^mut ^mut int { return &mut self.to[index]; }
+	count :: proc(self: inout, index: int) -> ^mut int { return &mut self.counts[index]; }
+}
+
+copied_before :: proc(t: inout Table, @(escape=stored) in_: ^mut int) -> ^mut int {
+	copied := t.to[0];
+	old := exchange(inout t.to[0], in_);
+	copied^ = 1;
+	return old;
+}
+put_in :: proc(t: inout Table, @(escape=stored) in_: ^mut int) {
+	_ = exchange(inout t.at(0)^, in_);
+	in_^ = 1;
+	t.to[0]^ = 2;
+}
+in_two_places :: proc(t: inout Table) {
+	other := t.to[1];
+	old := exchange(inout t.at(0)^, other);
+	t.to[1]^ = 2;
+	old^ = 1;
+	t.to[0]^ = 1;
+}
+put_back :: proc(t: inout Table, @(escape=stored) in_: ^mut int) {
+	old := exchange(inout t.to[0], in_);
+	_ = exchange(inout t.to[0], old);
+	old^ = 1;
+	t.to[0]^ = 1;
+}
+still_borrowed :: proc() {
+	a, b := 1, 2;
+	t := Table{to = {&mut a}};
+	old := exchange(inout t.to[0], &mut b);
+	a = 3;
+	old^ = 1;
+}
+element_lent :: proc(t: inout Table) -> int {
+	lent := &t.counts[0];
+	_ = exchange(inout t.count(0)^, 3);
+	return lent^;
+}
+place_read :: proc(t: inout Table) -> int { return exchange(inout t.count(0)^, t.counts[1]); }
+place_found_twice :: proc(t: inout Table) -> int { return exchange(inout t.count(0)^, t.count(1)^); }
+outlived :: proc() -> ^mut int {
+	a, b := 1, 2;
+	t := Table{to = {&mut a}};
+	return exchange(inout t.at(0)^, &mut b);
+}
+
+main :: proc() {}

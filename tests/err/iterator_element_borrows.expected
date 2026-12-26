@@ -1,0 +1,30 @@
+L0526
+@86:29
+this iterator cannot be returned: `xs` ends when this procedure returns
+L0526
+@90:36
+this view cannot be returned: `xs` ends when this procedure returns
+L0512
+@95:22
+`xs` cannot be modified here: a read-only iterator of it is still in use
+L0526
+@99:31
+this iterator cannot be returned: `made` ends when this procedure returns
+L0526
+@103:31
+this iterator cannot be returned: `held` ends when this procedure returns
+L0526
+@107:33
+this iterator cannot be returned: `viewed` ends when this procedure returns
+L0513
+@118:9
+this slice is used after `numbers`, the local it borrows, has ended
+L0513
+@128:9
+this pointer is used after `point`, the local it borrows, has ended
+L0511
+@135:2
+this write of `numbers` is not compatible with the read-only slice of it that is still in use
+L0641
+@144:16
+`list` cannot be used here: a mutable reborrow of it is still in use

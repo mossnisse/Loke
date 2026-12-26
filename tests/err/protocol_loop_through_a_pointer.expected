@@ -1,0 +1,27 @@
+L0641
+@14:35
+`shelf` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@18:40
+`shelf` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@22:37
+`shelves` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@27:36
+`shelf` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@32:36
+`shelf` cannot be used here: a read-only reborrow of it is still in use
+L0512
+@39:31
+`own` cannot be modified here: a mutable pointer of it is still in use
+L0641
+@46:2
+`shelf` cannot be used here: a read-only reborrow of it is still in use
+L0526
+@52:32
+this pointer cannot be returned: `lists` ends when this procedure returns
+L0641
+@58:41
+`shelf` cannot be used here: a read-only reborrow of it is still in use

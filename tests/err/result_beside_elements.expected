@@ -1,0 +1,30 @@
+L0641
+@27:2
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0511
+@36:2
+this write of `cell` is not compatible with the mutable pointer of it that is still in use
+L0511
+@42:2
+this read of `row` is not compatible with the mutable borrow of it that is still in use
+L0641
+@49:7
+`row` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@56:2
+`row` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@62:2
+`row` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@72:2
+`q` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@86:2
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0646
+@93:2
+this pointer borrows `value`, which is not written `@(escape=stored)`, so it cannot reach `row`
+L0647
+@99:2
+this pointer borrows `cell`, which does not outlive `row`: storage the caller owns

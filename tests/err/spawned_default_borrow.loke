@@ -1,0 +1,28 @@
+// design.md "Spawn statements", "Task borrows and the join": the task's copy of an argument
+// ends with the task, so what a default borrowed of it may be neither returned nor stored,
+// and a parent's place it borrows is held until the join.
+package main;
+
+P :: struct { x: int }
+M :: struct { xs: [dynamic]int }
+V :: struct { v: []int }
+H :: struct { p: ^P }
+
+back :: proc(p: P, q: ^P = &p) -> ^P { return q; }
+back_view :: proc(m: M, q: []int = m.xs[:]) -> []int { return q; }
+keep :: proc(h: ^mut H, p: P, @(escape=stored) q: ^P = &p) { h.p = q; }
+first :: proc(m: M, q: []int = m.xs[:]) -> int { return q[0]; }
+held :: proc(v: V, q: ^V = &v) -> int { return q.v[0]; }
+read :: proc(q: ^int) -> int { return q^; }
+nested :: proc(n: int, q: ^int = &n) -> ^int { return q; }
+
+returned :: proc() -> int { r: ^P; parallel { spawn r = back(P{3}); } return r.x; }
+returned_view :: proc() -> int { r: []int; parallel { spawn r = back_view(M{}); } return r.len(); }
+stored :: proc() -> int { d := P{1}; h := H{&d}; parallel { spawn keep(&mut h, P{3}); } return h.p.x; }
+place_ends :: proc() { s: int; parallel { { m := M{[dynamic]int{1}}; spawn s = first(m); } } }
+place_written :: proc() { s: int; m := M{[dynamic]int{1}}; parallel { spawn s = first(m); m.xs.clear(); } }
+content_ends :: proc() { s: int; parallel { { x := [1]int{1}; spawn s = held(V{x[:]}); } } }
+// The parent makes this call, so its copy is the parent's.
+parents_copy :: proc() { s: int; parallel { spawn s = read(nested(3)); } }
+
+main :: proc() {}

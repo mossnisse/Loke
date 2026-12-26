@@ -218,6 +218,8 @@ prov_call_transfer :: proc(graph: ^Flow_Graph, v: ^Expr_Call, type: Type_Id) -> 
 		if type_underlying(c, from) == type_underlying(c, type) {
 			return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.bound[0]), copy_type = operation.clones ? from : INVALID_TYPE))
 		}
+		// A converted literal is static storage, in no allocator's region.
+		if is_const_expr(v) { return Prov_Transfer_Parts{} }
 	}
 	if contract := symbol_of(c, call_contract_declaration(c, v)); contract != nil && (contract.synth == .Clone || contract.synth == .Try_Clone) {
 		prefix := contract.synth == .Try_Clone ? prov_success_path(graph, type) : nil

@@ -698,21 +698,28 @@ consuming_op_name :: proc(e: ^Emitter, symbol_id: Symbol_Id) -> string {
 }
 
 // Binds what the default `argument` reads of the parameters to its left, whose operands
-// are evaluated (`Default_Parameter`). A written argument reads none. `places` holds the
-// storage of a by-value operand that has some of its own, which outlives this call: what
-// a default borrows of it may be returned, or kept by a task.
+// are evaluated (`Default_Parameter`), to storage of its own. A written argument reads
+// none. `places` holds the storage of a by-value operand that has some of its own, which
+// outlives this call: what a default borrows of it may be returned, or kept by a task.
+// Every operand of a `spawned` call has some, a plain value's being the task's copy.
 @(private)
-bind_default_parameters :: proc(e: ^Emitter, argument: Expr, callee_type: ^Type_Info, operands, places: []string) {
+bind_default_parameters :: proc(e: ^Emitter, argument: Expr, callee_type: ^Type_Info, operands, places: []string, spawned := false) {
 	if argument == nil {
 		return
 	}
 	for read in e.c.default_parameters[expr_base(argument)] {
-		operand := operands[read.index]
-		if read.pointed && !param_mode_is_pointer(param_mode_at(callee_type, read.index)) {
-			place := places[read.index]
-			operand = place != "" ? place : value_address(e, callee_type.parameters[read.index], operand)
+		type, mode := callee_type.parameters[read.index], param_mode_at(callee_type, read.index)
+		operand, place := operands[read.index], places[read.index]
+		if !read.pointed && mode != .Borrow {
+			// Never a slot another expression shares: the copy lasts as a local declared
+			// at the call would.
+			e.names[read.symbol] = spawned ? place : spill(e, type, operand)
+			continue
 		}
-		e.param_values[read.symbol] = operand
+		if spawned || !param_mode_is_pointer(mode) {
+			operand = place != "" ? place : value_address(e, type, operand)
+		}
+		e.names[read.symbol] = spill(e, symbol_of(e.c, read.symbol).type, operand)
 	}
 }
 

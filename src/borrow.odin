@@ -148,6 +148,10 @@ Prov_Root :: struct {
 	slots:    []int,
 	// The managed temporary lending this root, before a view or erasure.
 	owner:    Expr,
+	// A spawned call's temporary, or its copy of a plain argument that a default
+	// borrows. The task's frame holds it, so the task may use it until the join
+	// (design.md "Spawn statements"), though nothing the parent keeps may.
+	task_owned: bool,
 }
 
 // The slots holding what a root's own storage holds, a local's or a slice
@@ -208,6 +212,10 @@ Prov_Loan :: struct {
 	// storage's `last_load_shape`, plus one; zero when they share a loan, or the
 	// loan stands for every depth below it.
 	last: int,
+	// For a content loan of storage whose type is known, `typed` and the carriers it holds
+	// (`prov_caller_slots`): no store of another lands there (`loan_may_hold`).
+	typed: bool,
+	holds: []Carrier_Path,
 	// A `thread_local` borrow a spawned call leaves in an argument, which the
 	// spawn reports from the summary. One left by any other call crosses no
 	// further than a borrow taken directly.
@@ -244,6 +252,8 @@ Prov_Slot :: struct {
 	// Holds a read-only view of what its loans lend, which may be mutable, so a read
 	// of the same storage conflicts with none of them (`prov_view_through_carrier`).
 	read_only_hold: bool,
+	// What a `parallel` block's tasks are lent, which the join uses (`prov_spawn`).
+	task_hold: bool,
 	symbol:    Symbol_Id,
 	name:      string,
 	span:      Span,
@@ -268,6 +278,9 @@ Prov_Slot :: struct {
 	// Read out through a carrier, so what it copies is known only once the
 	// `Load` is resolved.
 	loaded: bool,
+	// What a call may only read of what an argument leads to (`prov_load_deep`): a store of
+	// it copies no carrier from there.
+	only_reached: bool,
 	// Stands for what caller storage a parameter reaches holds at `path`
 	// (`prov_caller_slots`), and that is a mutable carrier; `caller_one` when
 	// that storage is one place, so a store lands here (`publish_into_caller`).
@@ -2167,6 +2180,43 @@ held_destinations :: proc(state: ^Prov_Solve, event: Prov_Event) -> ([]int, Prec
 	return out[:], loss
 }
 
+// Whether the storage `loan` names may hold a carrier of `type`: one its declared
+// type shows, or any where that does not say what the loan names.
+@(private)
+loan_may_hold :: proc(c: ^Compiler, loan: Prov_Loan, root: Prov_Root, type: Type_Id) -> bool {
+	sym := symbol_of(c, root.symbol)
+	if sym == nil || type == INVALID_TYPE {
+		return true
+	}
+	if loan.content {
+		for path in loan.holds {
+			if path.truncated || carrier_may_land_in(c, path.type, type) {
+				return true
+			}
+		}
+		return !loan.typed
+	}
+	holder := sym.type
+	if info := underlying_info(c, holder); root.kind == .Param && info != nil && type_is_carrier(c, holder) {
+		holder = info.element
+	}
+	types, any := carried_types(c, holder, context.temp_allocator)
+	return any || slice.contains(types, type)
+}
+
+// Whether a value holding carriers of `types`, or with `any` others too, may be stored in
+// the storage a content `loan` names.
+@(private)
+content_loan_may_take :: proc(c: ^Compiler, graph: ^Flow_Graph, loan: Prov_Loan, types: []Type_Id, any: bool) -> bool {
+	if !loan.content || any {
+		return true
+	}
+	for type in types {
+		if loan_may_hold(c, loan, graph.roots[int(loan.root)], type) { return true }
+	}
+	return false
+}
+
 // Whether a borrow may be stored in what a loan names through the loan: it is mutable, or
 // an atomic or a lock there stores one through a read-only carrier (design.md "Retaining
 // a borrow").
@@ -2385,6 +2435,8 @@ load_pointee_paths :: proc(state: ^Prov_Solve, root: Prov_Root, path: []Proj_Ste
 // mutation before `p^.view` conflicts with the borrow held in the pointee.
 @(private = "file")
 resolve_content_reads :: proc(state: ^Prov_Solve) {
+	// By the slot a load reads into, the mutable carriers it read (`Prov_Event.reached`).
+	mutable_reads := make(map[int][]int, 0, state.graph.alloc)
 	content_loans := make([dynamic]int, 0, 2, state.graph.alloc)
 	for loan, index in state.graph.loans {
 		if len(loan_own_slots(state.graph, loan, state.graph.roots[int(loan.root)])) > 0 {
@@ -2410,12 +2462,20 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 				}
 				event.several_places = state.carried_read
 				event.sources = reads[:]
+				// Where it read no other, the slot itself names their places as well, and tells
+				// a parameter's apart better.
+				if mutable := mutable_carriers(state.graph, reads[:]); len(mutable) < len(reads) {
+					mutable_reads[event.slot] = mutable
+				}
 				event.reads_parameter = reads_only_parameters(state, event.into)
 				prov_reborrow_loaded(state.graph, event)
 			} else {
 				if event.kind == .Publish {
 					event.replaces = publish_replaced_slots(state, event, state.reach, state.ended)
 					event.several_places = len(state.landings) > 0
+				}
+				if mutable, narrowed := mutable_reads[event.reached - 1]; narrowed {
+					event.into = mutable
 				}
 				if event.kind == .Live {
 					event.keeps_live = with_held_content(state, event.hands_on ? event.sources : event.keeps_live, content_loans[:])
@@ -2424,6 +2484,18 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 			}
 		}
 	}
+}
+
+// Those of `slots` that hold a mutable carrier.
+@(private = "file")
+mutable_carriers :: proc(graph: ^Flow_Graph, slots: []int) -> []int {
+	out := make([dynamic]int, 0, len(slots), graph.alloc)
+	for slot in slots {
+		if graph.prov_slots[slot].caller_mutable || prov_slot_is_mutable_carrier(graph, slot) || prov_slot_is_loaded_mutable(graph, slot) {
+			append(&out, slot)
+		}
+	}
+	return out[:]
 }
 
 // Whether `carriers` hold loans, each of storage a parameter reaches (`Positions`).

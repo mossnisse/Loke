@@ -1,0 +1,61 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Weakening and reborrows": a call given a record writes through the mutable
+// carriers it leads to, and only reads through the others, so what was taken from those
+// stays in use.
+
+Items :: [dynamic]int;
+Scanner :: struct { found: ^mut Items, source: []int, limits: ^Items, name: string_view }
+
+@(move_only) Batch :: struct { items: ^mut Items, title: string_view }
+impl Batch { finish :: hook(drop) proc(self: inout) { self.items^.append(self.title.len()); } }
+
+impl Scanner {
+	step :: proc(self: inout) { self.found^.append(self.source[0]); self.source = self.source[1:]; }
+	note :: proc(self: ^) { self^.found^.append(0); }
+}
+note_all :: proc(scanner: ^Scanner) { scanner^.note(); }
+
+scan :: proc(scanner: inout Scanner) -> int {
+	first := &scanner.source[0];
+	rest := scanner.source[1:];
+	limits := scanner.limits^[:];
+	name := scanner.name[1:];
+	scanner.step();
+	scanner.note();
+	note_all(&scanner);
+	again := proc() capture(&mut scanner) { scanner.step(); };
+	again();
+	fmt.println(first^, rest[0], limits[0], name);
+	return scanner.found^.len();
+}
+
+title_of :: proc(items: ^mut Items) -> string_view {
+	batch := Batch{items, "batch"};
+	return batch.title;
+}
+
+two_of :: proc(scanners: inout [2]Scanner) -> int {
+	kept := scanners[0].found^[:];
+	scanners[1].step();
+	return kept.len();
+}
+
+main :: proc() {
+	found := Items{};
+	others := Items{};
+	limits := Items{99};
+	numbers := [4]int{1, 2, 3, 4};
+	{
+		scanner := Scanner{&mut found, numbers[:], &limits, "scan"};
+		fmt.println(scan(inout scanner));
+	}
+	{
+		scanners := [2]Scanner{Scanner{&mut found, numbers[:], &limits, "a"}, Scanner{&mut others, numbers[:], &limits, "b"}};
+		fmt.println(two_of(inout scanners));
+	}
+	fmt.println(title_of(&mut found));
+	fmt.println(found, others);
+}

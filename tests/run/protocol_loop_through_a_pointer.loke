@@ -1,0 +1,40 @@
+// design.md "Borrowing iteration": a loop over a program's own container that is reached through a
+// pointer borrows that container only, and only until the loop ends.
+// tests/err/protocol_loop_through_a_pointer.loke holds the programs that are refused.
+package main;
+
+import "core:container";
+import "core:fmt";
+
+Lists :: container.Deque([dynamic]int);
+Shelf :: struct { lists: Lists, few: container.Small_Array([dynamic]int, 4) }
+
+fill :: proc(shelf: ^mut Shelf) {
+	foreach (list in shelf^.lists) {
+		shelf^.few.append(list.clone());                     // a field beside it
+		foreach (other in shelf^.lists) { fmt.print(list.len() + other.len(), ""); }
+	}
+	foreach (&mut list in shelf^.lists) {
+		list.append(shelf^.few.len());
+		shelf^.few.clear();
+	}
+	fmt.println();
+	shelf^.lists.append([dynamic]int{9});                    // after the loops
+}
+first :: proc(shelf: ^Shelf) -> ^[dynamic]int {
+	foreach (list in shelf^.lists) { return &list; }
+	panic("no lists");
+}
+other_shelf :: proc(shelves: []mut Shelf) {
+	foreach (list in shelves[0].lists) { shelves[1].lists.append(list.clone()); }
+}
+
+main :: proc() {
+	shelves: [2]Shelf = {};
+	shelves[0].lists.append([dynamic]int{1}, [dynamic]int{2, 3});
+	fill(&mut shelves[0]);
+	fmt.println(first(&shelves[0])^);
+	other_shelf(shelves[mut :]);
+	foreach (list in shelves[1].lists) { fmt.print(list, ""); }
+	fmt.println();
+}

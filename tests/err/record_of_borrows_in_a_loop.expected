@@ -1,0 +1,27 @@
+L0641
+@10:46
+`holders` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@15:21
+`holders` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@21:14
+`holder` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@28:14
+`holder` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@35:3
+`holders` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@41:2
+`holders` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@46:43
+`rows` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@57:3
+`holders` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@62:70
+`rows` cannot be used here: a mutable reborrow of it is still in use

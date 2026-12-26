@@ -1,0 +1,51 @@
+L0512
+@14:11
+`row` cannot be moved here: a read-only slice of it is still in use
+L0512
+@21:15
+`row` cannot be moved here: a read-only slice of it is still in use
+L0512
+@29:10
+`row` cannot be moved here: a read-only slice of it is still in use
+L0512
+@35:2
+`row` cannot be assigned here: a read-only slice of it is still in use
+L0512
+@42:2
+`row` cannot be assigned here: a read-only slice of it is still in use
+L0512
+@49:2
+`row` cannot be assigned here: a read-only slice of it is still in use
+L0646
+@54:2
+this slice borrows `shelf`, which is not written `@(escape=stored)`, so it cannot reach `shelf`
+L0511
+@60:2
+this write of `rows` is not compatible with the read-only slice of it that is still in use
+L0511
+@66:2
+this write of `rows` is not compatible with the read-only slice of it that is still in use
+L0641
+@75:2
+`p` cannot be used here: a read-only reborrow of it is still in use
+L0512
+@81:6
+`row` cannot be exchanged here: a read-only slice of it is still in use
+L0512
+@89:9
+`second` cannot be assigned here: a read-only slice of it is still in use
+warning[L0507]
+@89:18
+this assignment clones `second`, which may allocate
+L0511
+@97:11
+this write of `rows` is not compatible with the read-only slice of it that is still in use
+warning[L0507]
+@97:21
+this assignment clones part of `rows`, which may allocate
+warning[L0507]
+@97:30
+this assignment clones part of `rows`, which may allocate
+L0646
+@105:3
+this payload borrows `maybe`, which is not written `@(escape=stored)`, so it cannot reach `maybe`

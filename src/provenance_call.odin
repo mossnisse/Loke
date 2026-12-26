@@ -48,6 +48,9 @@ prov_receiver_contract :: proc(c: ^Compiler, callee: ^Symbol) -> Prov_Receiver_C
 	#partial switch callee.synth {
 	case .Slice_Ref_Next:
 		return .Lends_Held
+	case .Map_Next, .Map_Keys_Next, .Map_Values_Next:
+		// As for `Indexed_Next`, a mutable part ends before the iterator advances.
+		return .Lends_Held if !type_carries_borrow(c, callee.result).mutable else .Unwritten
 	case .Indexed_Next:
 		// `indexed()` lends only while it wraps a lending source.
 		return .Lends_Held if indexed_next_lends(c, callee) else .Unwritten
@@ -71,6 +74,18 @@ prov_receiver_contract :: proc(c: ^Compiler, callee: ^Symbol) -> Prov_Receiver_C
 		return .Copies
 	}
 	return .Unwritten
+}
+
+// design.md "Standard customization procedures": the contract of a generated `clone` or
+// `try_clone` that runs no `hook(copy)`, or nil. It copies its receiver part by part, so it
+// writes nothing it is given, and its result holds nothing of the allocator.
+@(private)
+call_plain_clone :: proc(c: ^Compiler, call: ^Expr_Call) -> ^Symbol {
+	callee := symbol_of(c, call_contract_declaration(c, call))
+	if callee == nil || callee.synth != .Clone && callee.synth != .Try_Clone || len(type_copy_hooks(c, callee.owner_type)) > 0 {
+		return nil
+	}
+	return callee
 }
 
 // What an argument is to its call, which decides what it lends (`prov_call_argument`).

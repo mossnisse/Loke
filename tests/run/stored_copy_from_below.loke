@@ -1,0 +1,59 @@
+// design.md "Weakening and reborrows", "Retaining a borrow": what a call keeps of a `stored`
+// argument suspends the carriers below it only where the call copies one of them.
+// tests/err/stored_copy_from_below.loke holds the calls that are refused.
+package main;
+
+import "core:fmt";
+
+Node :: struct { value: int, next: Option(^mut Node), prev: Option(^mut Node) }
+List :: struct { head: ^mut Node, tail: ^mut Node, count: int }
+Items :: [dynamic]int;
+
+set_head :: proc(list: ^mut List, @(escape=stored) node: ^mut Node) { list^.head = node; }
+set_through :: proc(list: ^mut List, @(escape=stored) node: ^mut Node) { set_head(list, node); }
+link :: proc(from: ^mut Node, @(escape=stored) to: ^mut Node) { from^.next = .some(to); }
+keep :: proc(out: inout [dynamic]^mut Items, @(escape=stored) from: ^ ^mut Items) { out.append(from^); }
+keep_reading :: proc(out: inout [dynamic]^Items, @(escape=stored) from: ^ ^mut Items) { out.append(from^); }
+
+// The node is stored itself, and nothing below it.
+replace :: proc(list: ^mut List, @(escape=stored) a: ^mut Node, @(escape=stored) b: ^mut Node, @(escape=stored) c: ^mut Node) {
+	set_head(list, a);
+	set_head(list, b);
+	set_through(list, c);
+	list^.count += 1;
+}
+
+chain :: proc(@(escape=stored) a: ^mut Node, @(escape=stored) b: ^mut Node, @(escape=stored) c: ^mut Node) {
+	link(b, c);
+	link(a, b);
+	a^.value += 1;
+	if (case .some(next) = a^.next) { fmt.println(a^.value, next^.value); }
+}
+
+main :: proc() {
+	third, second, first := Node{value = 3}, Node{value = 2}, Node{value = 1};
+	chain(&mut first, &mut second, &mut third);
+	head, tail := Node{value = 4}, Node{value = 5};
+	other, another, last := Node{value = 6}, Node{value = 7}, Node{value = 8};
+	list := List{&mut head, &mut tail, 0};
+	replace(&mut list, &mut other, &mut another, &mut last);
+	fmt.println(list.count, list.head^.value);
+
+	items := Items{1};
+	more := Items{5, 6};
+	p := &mut items;
+	q := &mut more;
+	kept := [dynamic]^mut Items{};
+	keep(inout kept, &p);
+	keep(inout kept, &q);
+	kept[0]^.append(2);
+	kept[1]^.clear();
+	p^.append(3);         // after the last use of what was kept
+	fmt.println(p^.len(), q^.len());
+
+	reads := [dynamic]^Items{};
+	keep_reading(inout reads, &p);
+	fmt.println(p^.len(), reads[0]^.len()); // a copy to read suspends no read
+	p^.clear();
+	fmt.println(p^.len());
+}

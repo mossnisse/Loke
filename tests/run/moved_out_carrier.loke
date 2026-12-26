@@ -1,0 +1,50 @@
+// design.md "Exchange", "Weakening and reborrows": the carrier `exchange` answers, or
+// `unsafe.take` reads out, is moved out of its place, also where a call's pointer names it.
+// tests/err/moved_out_carrier.loke holds the programs that are refused.
+package main;
+
+import "core:fmt";
+import "core:unsafe";
+
+Table :: struct { to: [dynamic]^mut int, counts: [dynamic]int, found: int }
+impl Table {
+	at :: proc(self: inout, index: int) -> ^mut ^mut int { self.found += 1; return &mut self.to[index]; }
+	count :: proc(self: inout, index: int) -> ^mut int { self.found += 1; return &mut self.counts[index]; }
+}
+
+replace :: proc(t: inout Table, index: int, @(escape=stored) in_: ^mut int) -> ^mut int {
+	return exchange(inout t.at(index)^, in_);
+}
+use_both :: proc(t: inout Table, @(escape=stored) in_: ^mut int) {
+	old := exchange(inout t.to[0], in_);
+	t.to[0]^ += 1;
+	old^ += 1;
+	t.to[0]^ += 1;
+}
+count_up :: proc(t: inout Table) -> int { return exchange(inout t.count(0)^, 3) + 1; }
+
+// `items` rotated by one, each carrier moved and none copied.
+rotate :: proc(items: ^mut [4]^mut int) {
+	first := unsafe.take(items^[0]);
+	for (at := 0; at < 3; at += 1) { unsafe.write(items^[at], unsafe.take(items^[at + 1])); }
+	unsafe.write(items^[3], move(first));
+}
+
+main :: proc() {
+	a, b, c, d := 1, 2, 3, 4;
+	t := Table{to = {&mut a, &mut b}, counts = {5}};
+	old := replace(inout t, 1, &mut c);
+	old^ = 20;
+	t.to[1]^ = 30;
+	use_both(inout t, &mut d);
+	fmt.println(count_up(inout t), t.counts[0], t.found); // each place is found once
+	fmt.println(a, b, c, d);
+
+	n := [4]int{1, 2, 3, 4};
+	m := n[mut :];
+	items: [4]^mut int = {&mut m[0], &mut m[1], &mut m[2], &mut m[3]};
+	rotate(&mut items);
+	items[3]^ += 10;
+	items[0]^ += 20;
+	fmt.println(n);
+}

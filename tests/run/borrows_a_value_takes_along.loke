@@ -1,0 +1,34 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Values that contain borrows": a value that borrows another place keeps that
+// borrow when it moves, or replaces the value it was made from.
+
+Items :: [dynamic]int;
+Row :: struct { items: Items, view: []int }
+
+main :: proc() {
+	numbers := [4]int{1, 2, 3, 4};
+	row := Row{Items{10}, numbers[:]};
+	row = Row{Items{20}, row.view[1:]};
+	fmt.println(row.items[0], row.view[0]);
+
+	p := &mut row;
+	p^ = Row{Items{30}, p^.view[1:]};
+	fmt.println(p^.items[0], p^.view[0]);
+
+	other := Row{Items{40}, numbers[:]};
+	row, other = other, row;
+	fmt.println(row.view.len(), other.view.len());
+
+	moved := move(row);
+	row = Row{Items{50}, moved.items[:]};
+	fmt.println(row.items[0], row.view[0], moved.view.len());
+
+	other.view = other.items[:];
+	fmt.println(other.view[0]);
+	other.view = {};
+	last := move(other);
+	fmt.println(last.items[0]);
+}

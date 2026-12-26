@@ -1,0 +1,12 @@
+L0641
+@14:8
+`items` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@19:8
+`items` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@24:8
+`items` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@30:8
+`items` cannot be used here: a read-only reborrow of it is still in use

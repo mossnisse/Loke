@@ -1,0 +1,125 @@
+// design.md "Weakening and reborrows", "Retaining a borrow": a call that keeps a mutable carrier
+// it read from below a `stored` argument leaves a copy of it, which suspends the carrier
+// it was read from as a copy written here would.
+// tests/run/stored_copy_from_below.loke holds what stays legal.
+package main;
+
+Items :: [dynamic]int;
+Held :: struct { to: ^mut Items, count: int }
+
+keep :: proc(out: inout [dynamic]^mut Items, @(escape=stored) from: ^ ^mut Items) { out.append(from^); }
+keep_two :: proc(out: inout [dynamic]^mut Items, @(escape=stored) a: ^ ^mut Items, @(escape=stored) b: ^ ^mut Items) {
+	out.append(a^);
+	out.append(b^);
+}
+keep_field :: proc(out: inout [dynamic]^mut Items, @(escape=stored) from: ^mut Held) { out.append(from^.to); }
+keep_element :: proc(out: []mut ^mut Items, @(escape=stored) from: []^mut Items) { out[0] = from[0]; }
+keep_reading :: proc(out: inout [dynamic]^Items, @(escape=stored) from: ^ ^mut Items) { out.append(from^); }
+hand_on :: proc(out: inout [dynamic]^mut Items, @(escape=stored) from: ^ ^mut Items) { keep(inout out, from); }
+
+Keeper :: interface($Self: type) { slot take: proc(self: inout Self, @(escape=stored) from: ^ ^mut Items); }
+Shelf :: struct { items: [dynamic]^mut Items }
+impl Shelf {
+	take :: proc(self: inout, @(escape=stored) from: ^ ^mut Items) { self.items.append(from^); }
+}
+
+used_after :: proc() {
+	items := Items{1};
+	p := &mut items;
+	out := [dynamic]^mut Items{};
+	keep(inout out, &p);
+	p^.clear();
+	out[0]^.append(1);
+}
+
+kept_twice :: proc() {
+	items := Items{1};
+	p := &mut items;
+	out := [dynamic]^mut Items{};
+	keep(inout out, &p);
+	keep(inout out, &p);
+	view := out[0];
+	out[1]^.clear();
+	view^.append(1);
+}
+
+kept_twice_by_one_call :: proc() {
+	items := Items{1};
+	p := &mut items;
+	out := [dynamic]^mut Items{};
+	keep_two(inout out, &p, &p);
+	view := out[0];
+	out[1]^.clear();
+	view^.append(1);
+}
+
+in_two_lists :: proc() {
+	items := Items{1};
+	p := &mut items;
+	first := [dynamic]^mut Items{};
+	second := [dynamic]^mut Items{};
+	keep(inout first, &p);
+	keep(inout second, &p);
+	first[0]^.append(1);
+	second[0]^.append(1);
+}
+
+below_a_record :: proc() {
+	items := Items{1};
+	p := &mut items;
+	held := Held{p, 1};
+	out := [dynamic]^mut Items{};
+	keep_field(inout out, &mut held);
+	p^.clear();
+	out[0]^.append(1);
+}
+
+out_of_a_view :: proc() {
+	items := Items{1};
+	other := Items{2};
+	from := [1]^mut Items{&mut items};
+	out := [1]^mut Items{&mut other};
+	keep_element(out[mut :], from[:]);
+	from[0]^.clear();
+	out[0]^.append(1);
+}
+
+kept_to_read :: proc() -> int {
+	items := Items{1};
+	p := &mut items;
+	out := [dynamic]^Items{};
+	keep_reading(inout out, &p);
+	p^.clear();
+	return out[0]^.len();
+}
+
+by_an_inner_call :: proc() {
+	items := Items{1};
+	p := &mut items;
+	out := [dynamic]^mut Items{};
+	hand_on(inout out, &p);
+	p^.clear();
+	out[0]^.append(1);
+}
+
+by_a_procedure_value :: proc() {
+	items := Items{1};
+	p := &mut items;
+	out := [dynamic]^mut Items{};
+	run := keep;
+	run(inout out, &p);
+	p^.clear();
+	out[0]^.append(1);
+}
+
+by_a_view :: proc() {
+	items := Items{1};
+	p := &mut items;
+	shelf := Shelf{};
+	keeper := (dyn mut Keeper)(&mut shelf);
+	keeper.take(&p);
+	p^.clear();
+	shelf.items[0]^.append(1);
+}
+
+main :: proc() {}

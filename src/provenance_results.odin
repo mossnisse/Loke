@@ -202,7 +202,7 @@ prov_call_result :: proc(
 	// design.md "Shared ownership": the payload's borrows land below the handle's
 	// one step, as for a box; the library body hides them in a `rawptr`.
 	if payload, fallible := shared_constructor_payload(c, v); payload != nil {
-		return prov_boxed_content(graph, v, actuals[0], prov_type(graph, payload), fallible)
+		return prov_wrapped_content(graph, v, actuals[0], prov_type(graph, payload), fallible ? 2 : 1)
 	}
 	// A conversion's result is its operand, carrier by carrier: a distinct
 	// type and its underlying type share one carrier shape.
@@ -213,6 +213,12 @@ prov_call_result :: proc(
 		return prov_project_content(graph, actuals[0], expr_base(v.bound[0]).type, nil, result_type, v.span)
 	}
 	callee := call_contract_declaration(c, v)
+	if clone := call_plain_clone(c, v); clone != nil && prov_type(graph, v.bound[0]) == clone.owner_type {
+		if type_is_carrier(c, result_type) {
+			return actuals[0]
+		}
+		return prov_wrapped_content(graph, v, actuals[0], clone.owner_type, clone.synth == .Try_Clone ? 1 : 0)
+	}
 	direct := prov_has_direct_body(c, callee)
 	prov_note_summary_dependency(graph, callee)
 	out: []int
@@ -222,16 +228,17 @@ prov_call_result :: proc(
 		read := prov_callback_result(graph, v, callee, result_type)
 		if summary.content_type == result_type && len(summary.content) > 0 {
 			content := prov_temp_content(graph, result_type)
-			for slot in content {
-				sources := read
+			sources := make([][]int, len(content), graph.alloc)
+			for slot, index in content {
+				sources[index] = read
 				for path in summary.content {
 					if paths_overlap(graph.prov_slots[slot].path, path.path.steps) {
 						leaf_type := path.path.truncated ? result_type : path.path.type
-						sources = prov_join(graph, sources, prov_substitute_result(graph, v, actuals, path.dependencies, leaf_type, &synthetic))
+						sources[index] = prov_join(graph, sources[index], prov_substitute_result(graph, v, actuals, path.dependencies, leaf_type, &synthetic))
 					}
 				}
-				prov_define_one_content(graph, slot, sources, v.span)
 			}
+			prov_define_parts(graph, content, sources, v.span)
 			return content
 		}
 		out = prov_join(graph, read, prov_substitute_result(graph, v, actuals, summary.dependencies, result_type, &synthetic))
@@ -266,11 +273,12 @@ prov_call_result :: proc(
 			return prov_join(graph, prov_escaping_as(graph, escaping, result_type, v.span), out)
 		}
 		content := prov_temp_content(graph, result_type)
-		for slot in content {
-			sources := prov_join(graph, prov_escaping_as(graph, escaping, graph.prov_slots[slot].content_type, v.span), out)
-			prov_emit(graph, Prov_Event{kind = .Live, sources = sources, span = v.span})
-			prov_define_one_content(graph, slot, sources, v.span)
+		sources := make([][]int, len(content), graph.alloc)
+		for slot, index in content {
+			sources[index] = prov_join(graph, prov_escaping_as(graph, escaping, graph.prov_slots[slot].content_type, v.span), out)
+			prov_emit(graph, Prov_Event{kind = .Live, sources = sources[index], span = v.span})
 		}
+		prov_define_parts(graph, content, sources, v.span)
 		return content
 	}
 	return type_is_carrier(c, result_type) ? out : prov_value_content(graph, out, result_type, v.span)
@@ -493,7 +501,7 @@ prov_substitute_result :: proc(
 			loaded: []int
 			for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, graph.alloc) {
 				loaded = prov_join(graph, loaded, prov_load_held(graph, held, held_type, depth, route, type, v.span))
-				loaded = prov_join(graph, loaded, prov_load_deep(graph, through, v.span, depth, route, type))
+				loaded = prov_join(graph, loaded, prov_load_deep(graph, through, v.span, depth, route, prov_held_by_value(graph.k.c, type)))
 			}
 			named := prov_types_named(graph, v, index, depth)
 			out = prov_join(graph, out, prov_point_within(graph, loaded, named, pointee, v.span))
@@ -537,7 +545,7 @@ prov_substitute_result :: proc(
 		// (design.md "Weakening and reborrows").
 		slot := prov_temp_slot(graph)
 		graph.prov_slots[slot].precision = dependencies.precision
-		prov_slot_takes(graph, slot, type)
+		prov_slot_takes(graph, slot, prov_held_by_value(graph.k.c, type))
 		prov_define_one_content(graph, slot, out, v.span)
 		return prov_one(graph, slot)
 	}
@@ -614,7 +622,7 @@ prov_load_held :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, depth: in
 	if depth == 1 {
 		return selected
 	}
-	return prov_load_deep(graph, selected, span, depth - 1, Load_Route{last = route.last}, copied)
+	return prov_load_deep(graph, selected, span, depth - 1, Load_Route{last = route.last}, prov_held_by_value(graph.k.c, copied))
 }
 
 // The carrier paths of what one load through parameter `index` reads. A

@@ -1,0 +1,25 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Weakening and reborrows": a moved value holds its mutable carriers alone once
+// what was taken from them before is done with.
+
+Items :: [dynamic]int;
+Handle :: struct { items: ^mut Items, spare: Items }
+
+fill :: proc(@(escape=stored) items: ^mut Items) {
+	from := Handle{items, {}};
+	first := from.items;
+	first^.append(1);
+	to := move(from);
+	to.items^.append(2);
+	add := proc() capture(move(to)) { to.items^.append(3); };
+	add();
+}
+
+main :: proc() {
+	items := Items{};
+	fill(&mut items);
+	fmt.println(items);
+}

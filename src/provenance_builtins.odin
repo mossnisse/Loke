@@ -2,25 +2,25 @@
 // procedures").
 package lokec
 
-// What a handle or box to a `payload` holding `loans` holds: its paths, below the
-// handle's one step and the `Result`'s if `fallible`, select from them.
+// What the result of `v` holds with a `payload` holding `loans` below `depth` steps: a
+// box's or a handle's one, and a `Result`'s.
 @(private)
-prov_boxed_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, loans: []int, payload: Type_Id, fallible: bool) -> []int {
-	depth := fallible ? 2 : 1
+prov_wrapped_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, loans: []int, payload: Type_Id, depth: int) -> []int {
 	content := prov_temp_content(graph, prov_type(graph, v))
-	for slot in content {
+	sources := make([][]int, len(content), graph.alloc)
+	for slot, index in content {
 		path := graph.prov_slots[slot].path
 		suffix := path[min(depth, len(path)):]
-		prov_define_one_content(graph, slot, prov_select_content(graph, loans, payload, suffix), v.span)
+		sources[index] = prov_select_content(graph, loans, payload, suffix)
 	}
+	prov_define_parts(graph, content, sources, v.span)
 	return content
 }
 
 // The value `place` holds, read out with what it borrows, leaving the place `verb`.
 @(private = "file")
 prov_read_out :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) -> []int {
-	type := prov_type(graph, place)
-	out := prov_project_content(graph, walk_flow_expr(graph, place), type, nil, type, span)
+	out := prov_moved_content(graph, place, span)
 	// That walk evaluated the place, which the write only finds again.
 	outer := graph.prepared
 	defer graph.prepared = outer
@@ -58,7 +58,7 @@ prov_atomic :: proc(graph: ^Flow_Graph, v: ^Expr_Call, kind: Builtin_Kind) -> []
 		return nil
 	case .Atomic_Compare_Exchange:
 		// `.some(observed)`: one step below the `Option`.
-		return prov_boxed_content(graph, v, held, atomic.type, false)
+		return prov_wrapped_content(graph, v, held, atomic.type, 1)
 	}
 	return held
 }
@@ -94,7 +94,7 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 			}
 			// What holds a value only for the report goes with the unwind.
 			for argument in reports {
-				prov_discarded_drop_effects(graph, argument)
+				prov_discarded_drop_effects(graph, argument, nil)
 			}
 			return nil, true
 		case .Box_New, .Try_Box:
@@ -117,7 +117,7 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 				// Out of memory, it drops the payload it was handed or had copied.
 				prov_drop_effects(graph, prov_type(graph, v.bound[0]), v.span, region = prov_drop_region(graph, v.bound[0]))
 			}
-			return prov_boxed_content(graph, v, loans, allocation.type, allocation.fallible), true
+			return prov_wrapped_content(graph, v, loans, allocation.type, allocation.fallible ? 2 : 1), true
 		case .Default_Allocator:
 			return prov_synthetic_borrow(graph, v, .Static, TYPE_ALLOCATOR), true
 		case .Unsafe_Free:

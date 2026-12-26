@@ -747,12 +747,13 @@ prov_drop_effects :: proc(
 
 // A value nothing binds, an expression statement's or `_ = value`'s, is
 // dropped where it is discarded.
-prov_discarded_drop_effects :: proc(graph: ^Flow_Graph, expr: Expr) {
+prov_discarded_drop_effects :: proc(graph: ^Flow_Graph, expr: Expr, held: []int) {
 	if graph.mode == .Lifecycle || expr == nil || expression_is_borrowed_place(expr) {
 		return
 	}
 	if base := expr_base(expr); base != nil && base.type != INVALID_TYPE && base.type != TYPE_VOID {
 		prov_drop_effects(graph, base.type, expr_span(expr), region = prov_drop_region(graph, expr))
+		prov_hook_writes(graph, held, base.type, INVALID_SYMBOL, expr_span(expr))
 	}
 }
 

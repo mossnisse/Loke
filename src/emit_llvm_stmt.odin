@@ -207,7 +207,7 @@ emit_spawn_arguments :: proc(
 		index := call_slot_at(call, step)
 		argument := call.bound[index]
 		type := callee_type.parameters[index]
-		bind_default_parameters(e, argument, callee_type, operands, places)
+		bind_default_parameters(e, argument, callee_type, operands, places, spawned = true)
 		field := spawn_field_address(e, task.frame, frame, spawn_argument_field(task, index))
 		if call_packs(call, index) {
 			pack := symbol_of(e.c, type_of(e.c, task.frame).fields[spawn_argument_field(task, index)]).type

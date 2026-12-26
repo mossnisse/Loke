@@ -1,0 +1,102 @@
+package main;
+
+// design.md "Procedure result contracts": a result that points into a value may hold the
+// mutable borrows stored there beside it, so those stay borrowed while it is used. What
+// it points at is not one of them, but its elements may be.
+
+Cell :: struct { n: int }
+Row :: struct { cells: [dynamic]^mut Cell, tally: int }
+Outer :: struct { row: ^mut Row }
+
+cells_of :: proc(row: ^mut Row) -> []mut ^mut Cell { return row^.cells[mut :]; }
+cells_read :: proc(row: ^Row) -> []^mut Cell { return row^.cells[:]; }
+cells_below :: proc(outer: ^mut Outer) -> []mut ^mut Cell { return outer^.row^.cells[mut :]; }
+
+// A value of procedure type tells only the contract, and not what the body does.
+cells :: proc(row: inout Row) -> []mut ^mut Cell {
+	of: proc(row: ^mut Row) -> []mut ^mut Cell = cells_of;
+	return of(&mut row);
+}
+
+stored_pointer_used :: proc() {
+	cell := Cell{};
+	p := &mut cell;
+	row := Row{};
+	row.cells.append(p);
+	all := cells(inout row);
+	p^.n = 1;
+	all[0]^.n = 2;
+}
+
+stored_place_used :: proc() {
+	cell := Cell{};
+	row := Row{};
+	row.cells.append(&mut cell);
+	all := cells(inout row);
+	cell.n = 1;
+	all[0]^.n = 2;
+}
+
+source_used :: proc(row: inout Row) {
+	all := cells(inout row);
+	row.cells[0]^.n = 1;
+	all[0]^.n = 2;
+}
+
+element_taken_twice :: proc(row: inout Row) {
+	all := cells(inout row);
+	a := all[0];
+	b := all[0];
+	a^.n = 1;
+	b^.n = 2;
+}
+
+element_kept :: proc(row: inout Row) {
+	a := cells(inout row)[0];
+	row.cells[0]^.n = 1;
+	a^.n = 2;
+}
+
+element_kept_read_only :: proc(row: ^Row) {
+	a := cells_read(row)[0];
+	row^.cells[0]^.n = 1;
+	a^.n = 2;
+}
+
+reached_through_two :: proc() {
+	row := Row{};
+	q := &mut row;
+	outer := Outer{q};
+	below: proc(outer: ^mut Outer) -> []mut ^mut Cell = cells_below;
+	all := below(&mut outer);
+	q^.cells.clear();
+	all[0]^.n = 1;
+}
+
+// The bytes of a cell may be what a call hands back out of a value that leads to one.
+Holder :: struct { cell: ^mut Cell, tally: int }
+no_bytes :: proc(_: ^mut Holder) -> []mut u8 { return {}; }
+
+bytes_of :: proc() {
+	cell := Cell{};
+	p := &mut cell;
+	holder := Holder{p, 0};
+	of: proc(holder: ^mut Holder) -> []mut u8 = no_bytes;
+	bytes := of(&mut holder);
+	p^.n = 1;
+	bytes[0] = 2;
+}
+
+// A store of an element through the result is a store in what the caller holds.
+put_unmarked :: proc(row: inout Row, value: ^mut Cell) {
+	all := cells(inout row);
+	all[0] = value;
+}
+
+put_local :: proc(row: inout Row) {
+	cell := Cell{};
+	all := cells(inout row);
+	all[0] = &mut cell;
+}
+
+main :: proc() {}

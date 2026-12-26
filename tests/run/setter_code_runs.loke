@@ -12,11 +12,12 @@ impl Named {
 Hold :: struct { inner: Named, p: ^mut Named, n: int }
 f :: proc() -> int { return 5; }
 up :: proc(h: inout Hold) -> int { h.n += 1; return h.n; }
+step :: proc(n: inout int) -> int { n += 1; return n; }
 use :: proc(h: inout Hold, q: ^mut Hold, key: string, self: ^mut Named) {
 	h.inner[key] = f();
 	h.inner[key] += f();
 	h.inner[key] += h.inner.total();
-	h.p^[key] += up(inout h);
+	h.p^[key] += step(inout h.n);
 	h.p^[key] = up(inout h);
 	q.inner[key] += q.inner.total();
 	q.inner[key] = q.inner.total();

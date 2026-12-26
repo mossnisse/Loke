@@ -80,6 +80,9 @@ Prov_State :: struct {
 	// the call's actual joins with its borrow of that place: a load through the
 	// receiver reads these at its path rather than through them.
 	receiver_content: map[^Expr_Call][]int,
+	// What each computed carrier a place is reached through, as `f(p)` in `f(p)^.x`,
+	// held where it was last evaluated: a place found again does not evaluate it.
+	computed_carriers: map[^Expr_Base][]int,
 	// Per call whose built pack copies in a spread, its operands' loans apart,
 	// which the call's actual for the pack joins (`prov_argument_kept`).
 	pack_operands: map[^Expr_Call]Prov_Pack_Operands,
@@ -100,9 +103,6 @@ Prov_State :: struct {
 	spawn_holds:    map[^Stmt_Spawn]int,
 	spawning:       ^Expr_Call,
 	spawn_held:     []int,
-	// Loans of the spawned call's temporaries, which its frame holds, so the
-	// task's use of them ends with the task (design.md "Spawn statements").
-	spawn_owned:    []int,
 	// The call being spawned belongs to a pooled block.
 	spawning_pooled: bool,
 	// design.md "Globals while tasks run": how many `parallel` blocks enclose
@@ -461,7 +461,7 @@ Prov_Event :: struct {
 	division_mark: int,
 	// `Publish`: see `Prov_Store_Target`.
 	store:         Prov_Store_Target,
-	// `Publish`: the type stored, or INVALID_TYPE when not known
+	// `Publish`, `Retain`: the type stored, or INVALID_TYPE when not known
 	// (`Carrier_Move`).
 	carried:       Type_Id,
 	// `Task_Start`, `Shared_Effect`: see `Prov_Kind`. `Live`: the view binding used.
@@ -502,6 +502,9 @@ Prov_Event :: struct {
 	// `Load`, `Publish`: its carriers may point at more places than the walk knew, as the
 	// solve settles (`gather_carried_places`).
 	several_places: bool,
+	// `Through`: one more than the slot of a load, or 0. The access is through the mutable
+	// carriers the load read, which the solve finds (`resolve_content_reads`).
+	reached:       int,
 	// `Publish`: tells its links from another store's (`Prov_Reborrow.from_store`).
 	store_id:      int,
 	// `Rearrange`: see `Prov_Kind`.

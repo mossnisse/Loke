@@ -324,8 +324,11 @@ prov_reach_hop :: proc(
 			if !prov_indices_may_write(graph.k.c, own[:]) {
 				prov_note_walk_reads(graph, walk, from)
 			}
+		} else if read, found := graph.computed_carriers[expr_base(carrier)]; again && found {
+			slots = read
 		} else {
 			slots = walk_flow_expr(graph, carrier)
+			graph.computed_carriers[expr_base(carrier)] = slots
 		}
 	} else {
 		loads := reads_only || prov_read_is_reads_only(graph.k.c, prov_type(graph, carrier))

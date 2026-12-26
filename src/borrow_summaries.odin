@@ -22,6 +22,9 @@ Carrier_Move :: struct {
 	// pack^.src`, so in storage the argument does not name and that may outlive what
 	// it held (`held_destinations`).
 	through_held: bool,
+	// A mutable carrier the argument leads to may be stored where another argument leads
+	// (`prov_call_retention`).
+	handed_on: bool,
 }
 
 // A carrier of type `into` stored, and the type of the one that held what it holds:
@@ -287,9 +290,14 @@ note_published_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyna
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
 		loan := graph.loans[index]
+		if !content_loan_may_take(graph.k.c, graph, loan, types, any) {
+			continue
+		}
 		// Reordering copies nothing: no place is deep enough to count.
 		level := event.permutes ? -1 : loan.depth + 1
-		note_carrier_move(state, moves, loan_caller_root(graph, loan), level, event.sources, types, any, through_held = loan.content)
+		root := loan_caller_root(graph, loan)
+		note_handed_on(state, moves, root, event.sources)
+		note_carrier_move(state, moves, root, level, event.sources, types, any, through_held = loan.content)
 	}
 }
 
@@ -304,6 +312,7 @@ note_inout_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]
 	symbol := graph.prov_slots[event.slot].symbol
 	for root, at in graph.roots {
 		if root.kind == .Param && root.symbol == symbol {
+			note_handed_on(state, moves, Root_Id(at), event.sources)
 			note_carrier_move(state, moves, Root_Id(at), 0, event.sources, types, any, except = event.slot)
 		}
 	}
@@ -315,9 +324,14 @@ note_inout_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]
 @(private = "file")
 note_rearranged_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]Noted_Move) {
 	graph := state.graph
+	types := make([dynamic]Type_Id, 0, len(event.rearranged.types), context.temp_allocator)
+	for moved in event.rearranged.types { append(&types, moved.into) }
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
 		loan := graph.loans[index]
+		if !content_loan_may_take(graph.k.c, graph, loan, types[:], event.rearranged.any) {
+			continue
+		}
 		if root := loan_caller_root(graph, loan); graph.roots[int(root)].kind == .Param {
 			move := event.rearranged
 			move.through_held ||= loan.content
@@ -343,6 +357,41 @@ note_rearranged_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyn
 	}
 }
 
+// A store of `sources` into the storage `into` names: of each other parameter whose mutable
+// carriers they hold, `Carrier_Move.handed_on`.
+@(private = "file")
+note_handed_on :: proc(state: ^Prov_Solve, moves: ^[dynamic]Noted_Move, into: Root_Id, sources: []int) {
+	graph := state.graph
+	for source in sources {
+		if graph.prov_slots[source].only_reached {
+			continue
+		}
+		held := slots_loans(state, {source})
+		for _, index in next_live_loan(&held) {
+			loan := graph.loans[index]
+			if loan.content && loan.root != into && graph.roots[int(loan.root)].kind == .Param && content_loan_is_mutable(graph, loan) {
+				append(moves, Noted_Move{loan.root, Carrier_Move{handed_on = true}})
+			}
+		}
+	}
+}
+
+// Whether what a parameter's content `loan` stands for may be a mutable carrier. One
+// pointee path's loan says whether that path holds one; otherwise the path it is on is not
+// known.
+@(private = "file")
+content_loan_is_mutable :: proc(graph: ^Flow_Graph, loan: Prov_Loan) -> bool {
+	if loan.pointee != 0 {
+		return loan.mutable
+	}
+	c := graph.k.c
+	pointee := carrier_pointee_shape(c, symbol_of(c, graph.roots[int(loan.root)].symbol).type)
+	for path in pointee {
+		if path.mutable { return true }
+	}
+	return len(pointee) == 0 && loan.mutable
+}
+
 // A store of `types` into parameter storage at `root`, at `level` loads below
 // the parameter, of what each of `sources` holds: a move when that is what the
 // same parameter held, and a copy when it came from no deeper than it lands.
@@ -352,13 +401,9 @@ note_carrier_move :: proc(
 	except := -1, through_held := false,
 ) {
 	graph := state.graph
-	c := graph.k.c
-	descriptor := graph.roots[int(root)]
-	if descriptor.kind != .Param {
+	if graph.roots[int(root)].kind != .Param {
 		return
 	}
-	type := symbol_of(c, descriptor.symbol).type
-	pointee := carrier_pointee_shape(c, type)
 	for source in sources {
 		if source == except {
 			continue
@@ -372,17 +417,10 @@ note_carrier_move :: proc(
 			}
 			add_loan_holders(graph, Loan_Id(index), &held)
 			// A mutable carrier stored as a read-only one is a reborrow all the same.
-			// One pointee path's loan says whether that path holds one; otherwise
-			// the path it is on is not known.
-			mutable := loan.mutable
-			if loan.pointee == 0 && len(pointee) > 0 {
-				mutable = false
-				for path in pointee { mutable ||= path.mutable }
-			}
-			copied ||= mutable && loan.depth <= level
+			copied ||= loan.depth <= level && content_loan_is_mutable(graph, loan)
 		}
 		if len(held) > 0 {
-			append(moves, Noted_Move{root, Carrier_Move{moved_carriers(state, source, types, held[:]), any, copied, through_held}})
+			append(moves, Noted_Move{root, Carrier_Move{moved_carriers(state, source, types, held[:]), any, copied, through_held, false}})
 		}
 	}
 }
@@ -521,7 +559,7 @@ carried_types :: proc(c: ^Compiler, type: Type_Id, allocator: mem.Allocator) -> 
 
 @(private = "file")
 merge_carrier_move :: proc(c: ^Compiler, declaration: Symbol_Id, index: int, move: Carrier_Move) -> bool {
-	if !move.any && len(move.types) == 0 {
+	if !move.any && !move.handed_on && len(move.types) == 0 {
 		return false
 	}
 	rows, found := c.carrier_moves[declaration]
@@ -536,10 +574,11 @@ merge_carrier_move :: proc(c: ^Compiler, declaration: Symbol_Id, index: int, mov
 // Adds what `move` says to `row`; returns whether that says more now.
 @(private)
 join_carrier_move :: proc(row: ^Carrier_Move, move: Carrier_Move, allocator: mem.Allocator) -> bool {
-	changed := move.any && !row.any || move.copied && !row.copied || move.through_held && !row.through_held
+	changed := move.any && !row.any || move.copied && !row.copied || move.through_held && !row.through_held || move.handed_on && !row.handed_on
 	row.any ||= move.any
 	row.copied ||= move.copied
 	row.through_held ||= move.through_held
+	row.handed_on ||= move.handed_on
 	return set_join(&row.types, move.types, allocator) || changed
 }
 

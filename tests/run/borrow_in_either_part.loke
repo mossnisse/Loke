@@ -1,0 +1,34 @@
+// design.md "Weakening and reborrows": a borrow taken read-only stays one in a value that could
+// also hold a mutable one, and a mutable one ends with its last use.
+// tests/err/borrow_in_either_part.loke holds the refused uses.
+package main;
+
+import "core:fmt";
+
+Item :: struct { n: int }
+Either :: union { read: ^Item, write: ^mut Item }
+Both :: struct { read: ^Item, write: Option(^mut Item) }
+Views :: struct { a, b: ^Item }
+
+views :: proc(item: ^mut Item) -> Views { item^.n += 1; return {a = item, b = item}; }
+
+main :: proc() {
+	x, y := Item{n = 1}, Item{n = 2};
+
+	read: Either = .read(&x);
+	fmt.println(x.n);
+	switch (read) { case .read(p): fmt.println(p^.n); case .write(p): p^.n = 9; }
+
+	write: Either = .write(&mut x);
+	switch (write) { case .read(_): case .write(p): p^.n = 3; }
+	fmt.println(x.n);
+
+	both := Both{read = &y, write = .some(&mut x)};
+	fmt.println(y.n, both.read^.n);
+	(both.write or_else panic(""))^.n = 4;
+	fmt.println(x.n);
+
+	// Every part of the result is read-only, so the borrow is.
+	seen := views(&mut y);
+	fmt.println(y.n, seen.a^.n, seen.b^.n);
+}

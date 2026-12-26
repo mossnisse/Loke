@@ -41,24 +41,50 @@ f :: proc(p: []mut int) -> int {
 Refusing every such call would refuse one that uses the view only before the block, so it needs a
 summary of which parameters a procedure reaches through while its tasks run.
 
-### A spawned call's default cannot borrow an argument the task holds
+### Two arguments may lead to one mutable carrier through read-only pointers
 
-design.md "Spawn statements" gives a task its temporary arguments, and a copy of a plain value, so a
-default that borrows one is good for as long as the task runs. It is refused, as if the storage
-ended in the parent, and for a plain value the message names the callee's parameter:
+design.md "Weakening and reborrows" has a call use every mutable carrier it reaches through its
+arguments, and the callee is checked as if no two arguments led to one. A caller that gives it one twice
+behind read-only pointers or views, where nothing copies the carrier, is accepted:
 
 ```loke
-P :: struct { x: int }
-at :: proc(p: P, q: ^P = &p) -> int { return p.x + q.x; }
-main :: proc() {
-	s: int;
-	parallel { spawn s = at(P{3}); }   // error[L0513]: ... after `p`, the local it borrows, has ended
+Items :: [dynamic]int;
+both :: proc(a: ^ ^mut Items, b: ^ ^mut Items) {
+	view := a^^[:];
+	b^^.clear();
+	print(view[0]);                              // reads freed memory
+}
+f :: proc() { items := Items{1}; p := &mut items; both(&p, &p); }
+```
+
+`p[:]` twice, `&r` twice for a record holding the pointer, and a variadic pack `(&p, &p)` do the same;
+`both` with `^mut Items` parameters is refused at the call. A refusal by what each argument reaches
+would also refuse `compare(&r, &r)`, which writes nothing, and calls with two nodes of one linked
+structure, whose carriers the checker does not tell apart.
+
+### A written copy hook may write through a mutable borrow while a view of it is in use
+
+design.md "Weakening and reborrows" has a call use the mutable carriers it reaches. A copy that runs a
+written `hook(copy)` is such a call, but the checker does not use what the copied value holds:
+
+```loke
+Items :: [dynamic]int;
+Row :: struct { items: ^mut Items }
+impl Row {
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Row, Allocator_Error) {
+		self.items^.clear();
+		return .ok(Row{self.items});
+	}
+}
+f :: proc(row: inout Row) {
+	view := row.items^[:];
+	other := row.clone();
+	print(view[0]);                              // reads freed memory
 }
 ```
 
-`at(P{3})` outside a `spawn` is accepted. Holding the argument in a local declared before the block
-and writing the default out, as `spawn s = at(p, &p)`, avoids it. A managed argument needs only the
-local.
+A `clone()` of an array of such values does the same. An implicit copy, `other := row`, is refused,
+since `other` then holds a reborrow of the pointer. `prov_hook_writes` does this for `drop` hooks.
 
 ### Nested union argument expansions take exponential time to compile
 
@@ -105,81 +131,6 @@ f :: proc(root: ^mut N, c: bool) {
 With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 3.5
 seconds. Pointers that may each name two storages are slow too: 1000 of
 `{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
-
-### What an element borrows is lost through an iterator that lends it
-
-design.md "Values that contain borrows" lets a view that was stored in a container outlive it, and a
-`foreach` over a dynamic array or a slice does so. Over an iterator whose `next` returns a pointer,
-`Deque`'s and `Set`'s included, the element is held to borrow the container too:
-
-```loke
-lent :: proc(xs: [dynamic]string_view) -> string_view {
-	foreach (x in xs) { return x; }
-	return "";
-}
-walked :: proc(xs: container.Deque(string_view)) -> string_view {
-	foreach (x in xs) { return x; }          // error[L0526]
-	return "";
-}
-```
-
-`map.keys()` does the same. Destructuring the map's entries, or indexing the deque, avoids it.
-
-### A record copied out of a slice in a loop is held to borrow what lent the slice
-
-The same section lets a field's borrow outlive the record it was read from. Here the copy of `item` is
-held to borrow `self` as well. A `foreach` over `self.items[0:self.count]`, an indexed loop, or an `R`
-of one field is accepted:
-
-```loke
-R :: struct { k: int, v: []int }
-S :: struct { items: [2]R, count: int }
-impl S {
-	view :: proc(self: ^) -> []R { return self.items[0:self.count]; }
-	put :: proc(self: inout, @(escape=stored) value: R) { self.items[self.count] = value; }
-	copied :: proc(self) -> S {
-		out: S = {};
-		foreach (item in self.view()) { out.put(item); }
-		return out;                                   // error[L0526]
-	}
-}
-```
-
-### `exchange` refuses a place reached through a pointer a call returned
-
-`exchange(place, value)` is refused where any other call with the same `inout` argument, or an
-assignment, is accepted:
-
-```loke
-S :: struct { xs: [dynamic]int }
-impl S { at :: proc(self: inout, i: int) -> ^mut int { return &mut self.xs[i]; } }
-put :: proc(p: inout int) {}
-f :: proc(s: inout S) -> int {
-	put(inout s.at(0)^);
-	return exchange(inout s.at(0)^, 3);          // error[L0512]
-}
-```
-
-Binding the pointer first avoids it.
-
-### A copy of a mutable pointer is held to borrow the place its allocator was read from
-
-`clone` with a given allocator answers a value that is held to borrow what lent the allocator,
-where the value is or holds a mutable pointer or view:
-
-```loke
-put :: proc(items: inout [dynamic]^mut int, @(escape=stored) value: ^mut int) { items.append(value); }
-push :: proc(items: inout [dynamic]^mut int, @(escape=stored) value: ^mut int) {
-	put(inout items, value.clone(items.allocator()));     // error[L0641]
-}
-```
-
-The copy keeps only what `value` borrows, so the call is safe, and with `^int` it is accepted. The
-containers of `core:container` copy in this way, so `Deque`, `Small_Array`, `Slot_Map`, and the
-ordered ones report errors in the library's own source for an element that holds a mutable pointer or
-view. They have other refusals of the same kind, which are not reduced: in `Deque.append_moved`, a
-call of `self.grow` is held to leave a borrow of `self` for the next call. A dynamic array and a map
-take such elements.
 
 ### A failure is held to borrow what only the success does
 
@@ -251,3 +202,31 @@ foreach ($field in fields_of(Record)) {
 
 A constant avoids it: `Value :: field.type;`, then `Value.from_int(1)`. `receiver_denoted_type` in
 `src/check_calls.odin` asks only whether the receiver is written as a type.
+
+### Most `core:container` types take no element that holds a mutable borrow
+
+`[dynamic]^mut T`, `Slot_Map(^mut T)`, and `Enum_Array(E, ^mut T)` hold mutable pointers, and a
+`Deque`, a `Small_Array`, a `Priority_Queue`, or an `Ordered_Map` should too, of `^mut T`, `[]mut T`,
+or a record holding one. The borrow checker refuses the container's own code for such an element,
+also where the program uses none of the members that are refused:
+
+```loke
+import "core:container";
+E :: struct { n: int }
+f :: proc() { x := E{}; q := container.Small_Array(^mut E, 2){}; q.append(&mut x); }   // error[L0641], in small_array.loke
+```
+
+- `Small_Array` and `Deque` are refused where they append copies of a pack `..^T`. Two pointers of a
+  pack may be equal, as in `q.append(p, p)`, and the container would then hold one mutable borrow
+  twice. Nothing refuses that at the call.
+- `Deque` is also refused where it clones itself with its own iterator. The checker does not know
+  that a program's iterator lends each element once.
+- `Priority_Queue` gives its order two elements by value, `less(values[at], values[parent])`, and
+  nothing tells the checker that `at` and `parent` differ.
+- `Ordered_Map` gets about 60 errors. Its nodes are deeper than the checker tells places apart, so
+  moving one entry is held to touch the others.
+
+Leaving the copying members out for such an element, as `where is_copyable(T)` leaves them out of a
+move-only one, would take a predicate that tells whether a type holds a mutable borrow.
+
+An element that is a `dyn` view is refused in a `Deque`: `Deque(dyn I)` is `L0646` in `adopt`.

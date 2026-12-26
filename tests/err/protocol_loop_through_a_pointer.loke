@@ -1,0 +1,62 @@
+// design.md "Borrowing iteration": a loop over a program's own container borrows it until the
+// loop ends, and its elements borrow it for as long as they are used, also where the
+// container is reached through a pointer or a view.
+// tests/run/protocol_loop_through_a_pointer.loke holds what stays legal.
+package main;
+
+import "core:container";
+
+Lists :: container.Deque([dynamic]int);
+Shelf :: struct { lists: Lists, boxed: Box(Lists), few: container.Small_Array([dynamic]int, 4) }
+
+through_a_pointer :: proc(shelf: ^mut Shelf) -> int {
+	sum := 0;
+	foreach (list in shelf^.lists) { shelf^.lists.clear(); sum += list.len(); }
+	return sum;
+}
+by_reference :: proc(shelf: ^mut Shelf) {
+	foreach (&mut list in shelf^.lists) { shelf^.lists.clear(); list.append(1); }
+}
+in_a_view :: proc(shelves: []mut Shelf) -> int {
+	sum := 0;
+	foreach (list in shelves[0].few) { shelves[0].few.clear(); sum += list.len(); }
+	return sum;
+}
+in_a_box :: proc(shelf: ^mut Shelf) -> int {
+	sum := 0;
+	foreach (list in shelf^.boxed^) { shelf^.boxed^.clear(); sum += list.len(); }
+	return sum;
+}
+behind_two_pointers :: proc(shelf: ^mut ^mut Shelf) -> int {
+	sum := 0;
+	foreach (list in shelf^^.lists) { shelf^^.lists.clear(); sum += list.len(); }
+	return sum;
+}
+by_the_owner :: proc(shelf: Shelf) -> int {
+	own := shelf.clone();
+	p := &mut own;
+	sum := 0;
+	foreach (list in p^.lists) { own.lists.clear(); sum += list.len(); }
+	return sum;
+}
+element_kept :: proc(shelf: ^mut Shelf) -> int {
+	empty := [dynamic]int{};
+	kept := &empty;
+	foreach (list in shelf^.lists) { kept = &list; }
+	shelf^.lists.clear();
+	return kept^.len();
+}
+element_outlives :: proc() -> ^[dynamic]int {
+	lists := Lists{};
+	p := &lists;
+	foreach (list in p^) { return &list; }
+	panic("");
+}
+pointer_from_a_call :: proc(shelf: ^mut Shelf) -> int {
+	same :: proc(shelf: ^mut Shelf) -> ^mut Shelf { return shelf; }
+	sum := 0;
+	foreach (list in same(shelf)^.lists) { shelf^.lists.clear(); sum += list.len(); }
+	return sum;
+}
+
+main :: proc() {}

@@ -11,6 +11,38 @@ checklist.
 
 ### Breaking changes
 
+- A call uses the mutable pointers and views in a value it is given `inout`, as a receiver, by a
+  read-only pointer, as a `dyn` view, or in what a closure captured, and those any number of loads
+  below an argument ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With
+  `row.items` a `^mut [dynamic]int`, `view := row.items^[:]; empty(inout row);` left `view` in use,
+  though `empty` could free what it reads, and `row.items^[0] += empty(inout row)` wrote to what it
+  freed. It is `L0641`. Upgrade by ending the use of `view` before the call or taking it again after,
+  and by storing the result of the call before it is added.
+- Dropping a value whose `drop` hook runs uses the mutable pointers and views the value holds
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). `return batch.items^[:]` was
+  accepted where the hook of `batch` clears those items. It is `L0641`. Upgrade by dropping the value
+  before the view is taken, or by returning a copy.
+- A deferred statement may not end what a returned `Option`, `Result`, or record borrows ([defer
+  statement](docs/design.md#defer-statement)). After `defer items^.clear();`, `return view_of(items)`
+  was accepted where `view_of` returns an `Option([]int)`, though not where it returns a `[]int`. It is
+  `L0641`. Upgrade by returning a copy, or by leaving the write to the caller.
+- `move(x)` uses the mutable pointers and views that `x` holds, as a copy of `x` does ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). After `kept := x.items`, a closure given
+  `move(x)` could clear the array while a view taken through `kept` was read. It is `L0641`. Upgrade by
+  ending the use of `kept` before the move.
+- A value that borrows the place it is moved out of, or the place it is stored in, holds that borrow
+  when the place's storage goes ([Values that contain
+  borrows](docs/design.md#values-that-contain-borrows)). With `row` holding an array and a view,
+  `row = Row{Items{}, row.items[:]}` was accepted, and `row.view` then read freed memory; so was
+  `other := move(row)` with `row.view` a view of `row.items`, and `a, b = b, a` with `a` holding a view
+  of `b`. It is `L0511`, `L0512`, or `L0641`. Upgrade by moving the storage into a local of its own
+  first, or by taking the view again from the new place.
+- What a call hands back a pointer to is found at every place of its type in the argument, also in a
+  type that leads back to one the argument holds beside it ([Procedure result
+  contracts](docs/design.md#procedure-result-contracts)). With `Pair` holding a `Tree` and a `Forest`,
+  which are made of each other, a view read through a returned pointer into the forest outlived what
+  it borrowed. It is `L0511` or `L0513`. Upgrade by keeping the storage longer, or by copying what is
+  read.
 - What a call through a `dyn` view returns is backed by the allocator handles that the view's value
   holds or leads to, also where a capture literal captured the handle, the view was a procedure's
   parameter, or the handle is behind a second pointer ([Allocator regions and region
@@ -62,6 +94,23 @@ checklist.
   `p^.list.clear()` through the `p` it was kept in, could free what `first` reads. It is `L0511`,
   `L0512`, or `L0641`. Upgrade by ending the other use first, or by leaving `@(escape=stored)` off a
   parameter that nothing keeps.
+- A mutable borrow stays one in a value where either a mutable or a read-only part may hold it
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With `U` a union of a `^T` and a
+  `^mut T`, `v := U.write(&mut x)` borrowed `x` read-only, and so did a call whose result is a record
+  of both, so `first := &x.list[0]` was accepted while `v` cleared the list. It is `L0511` or `L0512`.
+  Upgrade by ending the use of `v` first.
+- A mutable pointer or view that a call reads from below a `@(escape=stored)` argument and keeps is a
+  reborrow of the one it read ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). With `keep(out, &p)` appending `from^` to
+  `out`, `p` stayed free, so `keep` could be called twice and `out[1]^.clear()` could free what
+  `out[0]` was used for. It is `L0641`. Upgrade by ending the use of what was kept before using the
+  carrier it was read from.
+- A `foreach` over a type with its own iterator, as `container.Deque`, borrows what it loops over
+  also where that is reached through a pointer, a view, or a box ([Borrowing
+  iteration](docs/design.md#borrowing-iteration)). `foreach (list in shelf^.lists)` left
+  `shelf^.lists` free, so `shelf^.lists.clear()` in the loop, or after it with a borrow of an
+  element in use, was accepted, and the program read freed memory. It is `L0641`, `L0511`, `L0512`,
+  or `L0526`. Upgrade by changing the container after the loop, or by looping over a copy.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
@@ -1062,6 +1111,45 @@ checklist.
 
 ### Fixed
 
+- `container.Slot_Map` and `container.Enum_Array` take elements that are, or hold, mutable pointers and
+  views ([Slot maps](docs/standard-library.md#slot-maps)). Their own code was refused with `L0641`.
+- What a call returns no longer suspends the mutable borrows held beside it where it points at none
+  ([Procedure result contracts](docs/design.md#procedure-result-contracts)). With `all` a
+  `[]mut ^mut T` out of a call given `&mut d`, both halves of `all.split_at_mut(1)` can be used, and
+  `all[0] = value` is a store in `d` and not in what `d`'s elements point at. These were `L0641` and
+  `L0646`.
+- A record holding mutable pointers may be kept from every step of a loop over a slice, and so may a
+  pointer out of it, as a bare pointer could ([Borrowing
+  iteration](docs/design.md#borrowing-iteration)). `foreach (h in holders) { out.append(h); }` was
+  `L0641`.
+- What a `foreach` copies out of an element that an iterator lends or copies holds the element's own
+  borrows only, as over a dynamic array ([Values that contain
+  borrows](docs/design.md#values-that-contain-borrows)). Over a `container.Deque(string_view)`, a
+  `container.Set`, `map.keys()`, or a program's iterator, `return x` or a use of `x` after the
+  container had changed was `L0511`, `L0512`, `L0513`, or `L0526`.
+- A record of several fields that a `foreach` copies out of a slice a method returned, as
+  `foreach (item in self.view()) { out.put(item); }`, no longer borrows `self` ([Values that contain
+  borrows](docs/design.md#values-that-contain-borrows)). Returning `out` was `L0526`.
+- `value.clone(allocator)` holds what `value` borrows and nothing of the allocator, and writes nothing
+  where `value` points, also where `value` is or holds a mutable pointer or view ([Standard
+  customization procedures](docs/design.md#standard-customization-procedures)). With `items` a
+  `[dynamic]^mut T`, `put(inout items, p.clone(items.allocator()))` was `L0641`, and a clone in a local
+  arena `L0536`.
+- `exchange` takes a place reached through a pointer that a call returned, as
+  `exchange(inout s.at(0)^, 3)`, and evaluates the call once
+  ([Exchange](docs/design.md#exchange)). The mutable pointer or view that `exchange` answers, or
+  `unsafe.take` reads out, no longer suspends the place it left. These were `L0512` and `L0641`.
+- A default that borrows a parameter to its left borrows the task's own copy of that argument in a
+  `spawn`, so `spawn s = at(P{3})` with `at :: proc(p: P, q: ^P = &p)` is accepted, in a loop too
+  ([Spawn statements](docs/design.md#spawn-statements)). It was `L0513`.
+- What a default borrows of a large argument passed by value stays as the call left it. The next such
+  call wrote over it, though the borrow was accepted.
+- A literal converted to `string`, as in `name := string("none")`, is in no allocator's region
+  ([Allocator regions and region provenance](docs/design.md#allocator-regions-and-region-provenance)).
+  An arena that ended while such a variable was alive was `L0537`, with nothing of the variable's in it.
+- What a loop over `copied()` binds borrows nothing of a slice, an array, or a dynamic array it was
+  copied out of ([Iteration adapters](docs/design.md#iteration-adapters)), so a copied pointer may
+  outlive the array it was in.
 - A method that changes its receiver can be called on what an index operator gives, or on a part of
   it: `queue[0].bump()` and `queue[0].items.append(1)` were L0359 where the type also has an
   `operator([])` that returns a value ([Indexing and slicing](docs/design.md#indexing-and-slicing)).

@@ -1,0 +1,54 @@
+// design.md "Values that contain borrows", "Borrowing iteration": a record copied out of a slice
+// that a method lent borrows what its own fields do, and the element itself is still the
+// storage that was lent.
+// tests/run/record_copied_in_a_loop.loke holds what stays legal.
+package main;
+
+Item :: struct { key: int, seen: []int }
+Table :: struct { items: [dynamic]Item }
+impl Table { all :: proc(self: ^) -> []Item { return self.items[:]; } }
+
+changed_in_loop :: proc(t: inout Table) -> int {
+	sum := 0;
+	foreach (item in t.all()) {
+		t.items.clear();
+		sum += item.key;
+	}
+	return sum;
+}
+element_lent :: proc(t: Table) -> ^Item {
+	fallback: static Item = {};
+	found := &fallback;
+	foreach (item in t.all()) { found = &item; }
+	return found;
+}
+view_kept :: proc(t: Table) -> []Item {
+	kept: []Item = {};
+	foreach (item in t.all()) { kept = t.all(); }
+	return kept;
+}
+field_outlived :: proc() -> []int {
+	numbers := [2]int{1, 2};
+	t := Table{};
+	t.items.append(Item{1, numbers[:]});
+	kept: []int = {};
+	foreach (item in t.all()) { kept = item.seen; }
+	return kept;
+}
+copy_outlived :: proc() -> [dynamic]Item {
+	numbers := [2]int{1, 2};
+	t := Table{};
+	t.items.append(Item{1, numbers[:]});
+	kept := [dynamic]Item{};
+	foreach (item in t.all()) { kept.append(item); }
+	return kept;
+}
+cleared_under_element :: proc(t: inout Table) -> int {
+	fallback: static Item = {};
+	found := &fallback;
+	foreach (item in t.all()) { found = &item; }
+	t.items.clear();
+	return found^.key;
+}
+
+main :: proc() {}

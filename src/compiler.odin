@@ -276,6 +276,7 @@ Compiler :: struct {
 	carrier_reach:      map[Type_Id]Carrier_Reach,
 	reaches_destination: map[Type_Id]bool,
 	reaches_mutable:    map[Type_Id]bool,
+	leads_to_mutable:   map[Type_Id]bool,
 	provider_carriers:  map[Type_Id]bool,
 	// The recursive region predicates of `src/provenance_regions.odin`.
 	has_region:         map[Type_Id]bool,
