@@ -256,7 +256,7 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 	}
 	final := expr_base(e).type
 	if !expr_assignable(k.c, e, target) {
-		if type_mentions_invalid(k.c, target) || type_mentions_invalid(k.c, final) {
+		if part_was_rejected(k.c, target) || part_was_rejected(k.c, final) {
 			return false // the part that did not resolve is reported where it is written
 		}
 		errorf(
@@ -2259,7 +2259,7 @@ operator_mismatch :: proc(k: ^Checker, span: Span, op: Token_Kind, type: Type_Id
 
 @(private = "file")
 operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Type_Id) {
-	if type_mentions_invalid(k.c, lhs) || type_mentions_invalid(k.c, rhs) {
+	if part_was_rejected(k.c, lhs) || part_was_rejected(k.c, rhs) {
 		return
 	}
 	errorf(
@@ -2275,7 +2275,7 @@ operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Ty
 
 @(private = "file")
 operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id) {
-	if type_mentions_invalid(k.c, lhs) || type_mentions_invalid(k.c, rhs) {
+	if part_was_rejected(k.c, lhs) || part_was_rejected(k.c, rhs) {
 		return
 	}
 	errorf(

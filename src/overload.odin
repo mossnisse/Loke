@@ -994,7 +994,7 @@ report_no_match :: proc(
 	// An argument or a candidate that was rejected already explains the call.
 	// An argument still to be typed has no type at all.
 	for arg in args {
-		if arg.type != INVALID_TYPE && type_mentions_invalid(k.c, arg.type) {
+		if arg.type != INVALID_TYPE && part_was_rejected(k.c, arg.type) {
 			return
 		}
 	}
@@ -1002,7 +1002,7 @@ report_no_match :: proc(
 		if cand.template != nil && cand.template.rejected {
 			return
 		}
-		if why, rejected := cand.reason.(Rejected_Argument); rejected && type_mentions_invalid(k.c, why.want) {
+		if why, rejected := cand.reason.(Rejected_Argument); rejected && part_was_rejected(k.c, why.want) {
 			return
 		}
 	}
