@@ -1,0 +1,56 @@
+package main;
+import "core:fmt";
+Items :: [dynamic]int;
+Holder :: struct { view: []int }
+
+// What a loop over `copied()` binds borrows what the element does, though nothing of
+// the storage it was copied out of (tests/run/iterator_copies_borrow.loke).
+
+pointee_ends :: proc() -> int {
+	keep: []int = {};
+	{
+		xs := Items{1};
+		views := [1][]int{xs[:]};
+		foreach (view in views[:].copied()) { keep = view; }
+	}
+	return keep[0];
+}
+
+pointee_grows :: proc() {
+	xs := Items{1};
+	views := [dynamic][]int{xs[:]};
+	keep: []int = {};
+	foreach (view in views.copied()) { keep = view; }
+	xs.append(2);
+	fmt.println(keep[0]);
+}
+
+pointee_grows_in_a_record :: proc() {
+	xs := Items{1};
+	holders := [1]Holder{{xs[:]}};
+	foreach (holder in holders.copied()) {
+		xs.append(2);
+		fmt.println(holder.view[0]);
+	}
+}
+
+returned :: proc() -> []int {
+	xs := Items{1};
+	views := [1][]int{xs[:]};
+	foreach (view in views.copied()) { return view; }
+	return {};
+}
+
+pushed_through_twice :: proc(xs: inout Items) {
+	pointers := [1]^mut Items{&mut xs};
+	kept: Option(^mut Items) = .none;
+	foreach (pointer in pointers[:].copied()) { kept = .some(pointer); }
+	view := pointers[0]^[:];
+	if (case .some(pointer) = kept) { pointer^.append(2); }
+	fmt.println(view[0]);
+}
+
+main :: proc() {
+	pointee_ends(); pointee_grows(); pointee_grows_in_a_record(); returned();
+	xs := Items{1}; pushed_through_twice(inout xs);
+}

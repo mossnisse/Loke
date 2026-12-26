@@ -1,0 +1,15 @@
+L0513
+@16:9
+this slice is used after `xs`, the local it borrows, has ended
+L0512
+@24:2
+`xs` cannot be modified here: a read-only slice of it is still in use
+L0512
+@32:3
+`xs` cannot be modified here: a read-only slice of it is still in use
+L0526
+@40:44
+this slice cannot be returned: `xs` ends when this procedure returns
+L0641
+@49:36
+`pointer` cannot be used here: a read-only reborrow of it is still in use
