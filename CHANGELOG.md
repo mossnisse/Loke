@@ -773,8 +773,12 @@ checklist.
   it holds is wanted, says how to write it, `.some(value)` or `or_else`. A member another language
   gives a container, such as `push`, `size`, `put`, or `contains`, is reported with Loke's own.
 - More errors say what to write instead: `x := 6;` for a declared `x`, `total = 1;` for one that is
-  not, a condition that is a number or a pointer, a number or text that needs a written conversion,
-  an assignment to a value parameter, `'ab'`, `0..10`, and `[1, 2, 3]`.
+  not, a condition that is a number or a pointer, a conversion between numbers or from or to text,
+  an assignment to a value parameter, `'ab'`, `0..10`, `[1, 2, 3]`, `{"a": 1}`, `Red` for
+  `Color.Red`, `name` for `self.name`, `text.to_upper()` for `strings.to_upper(text)`, `fmt.printf`,
+  and a member of an `Option` that it has not.
+- A local that has no value yet is reported at its first use and not at every one, and a `switch`
+  with a case that names nothing is not also said to leave a value out.
 - A name that means nothing is reported with a guess at what was meant: the declared name, field,
   member, variant, or parameter spelled nearly alike (``did you mean `count`?``); the bundled
   package that is not imported (`import "core:encoding/json";`), that declares the name
@@ -862,6 +866,8 @@ checklist.
 
 ### Changed
 
+- A declaration whose type did not parse still declares its names, and a record or union with a field
+  or variant that did not parse is not said to lack one, so neither adds an error at each use.
 - The index of an element read through a mutable pointer or view may write through it also where the
   element is not copyable and is passed to a call
   ([Evaluation order](docs/design.md#evaluation-order)): `one(values[bump(values)])` was `L0641`,
@@ -1130,6 +1136,9 @@ checklist.
 - What a loop over `copied()` binds borrows nothing of a slice, an array, or a dynamic array it was
   copied out of ([Iteration adapters](docs/design.md#iteration-adapters)), so a copied pointer may
   outlive the array it was in.
+- A method that changes its receiver can be called on what an index operator gives, or on a part of
+  it: `queue[0].bump()` and `queue[0].items.append(1)` were L0359 where the type also has an
+  `operator([])` that returns a value ([Indexing and slicing](docs/design.md#indexing-and-slicing)).
 - A container that `make` or `try_make` returns holds no borrow, so one of pointers or views may be
   stored behind a parameter, and so may what is read out of it ([Values that contain
   borrows](docs/design.md#values-that-contain-borrows)). It was `L0647` for "unknown storage".
@@ -1137,7 +1146,8 @@ checklist.
   pairs[:])`, borrows what that field does and not what the fields beside it do
   ([Element bindings](docs/design.md#element-bindings)).
 - A type with a part that does not resolve, such as `[]Missing`, adds no errors about `<invalid>`
-  where a value, an overload's argument, or a `delegate` meets it.
+  where a value, an overload's argument, or a `delegate` meets it. Nor does `.Red` or `{ ... }`
+  where a parameter, or what it is compared with, has no type.
 - A generic parameter whose type names itself or, in a record, a later parameter
   (`struct($T: T)`) is an error, where an instance made the backend fail ([Generic data
   types](docs/design.md#generic-data-types)).

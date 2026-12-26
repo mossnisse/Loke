@@ -943,6 +943,7 @@ resolve_struct_fields :: proc(k: ^Checker, type: Type_Id, value: ^Type_Record) {
 	}
 	if info := type_of(k.c, type); info != nil {
 		info.fields = members[:]
+		info.member_rejected = value.has_error
 		// design.md "Record layout attributes".
 		info.packed = has_attribute(value.attributes, "packed")
 		// design.md "@(positional)".
@@ -1794,7 +1795,7 @@ check_definition_type :: proc(k: ^Checker, d: ^Decl, id: Symbol_Id) {
 		return
 	}
 	declared := resolve_type_reporting(k, d.declared_type)
-	if declared == INVALID_TYPE || (defines_type && declared == TYPE_TYPE) {
+	if declared == INVALID_TYPE || own != INVALID_TYPE && part_was_rejected(k.c, own) || (defines_type && declared == TYPE_TYPE) {
 		return
 	}
 	generic := symbol_is_generic(k, id)

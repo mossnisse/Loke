@@ -3792,7 +3792,8 @@ When both a value and an `inout` overload are visible, position selects between
 them before ranking, whatever indices each takes:
 
 1. In a **place position** (the target of an assignment or compound assignment,
-   the operand of `&`, or an `inout` argument) the `inout` overload is required;
+   the operand of `&`, or an `inout` argument, the receiver of a `self: inout`
+   method included) the `inout` overload is required;
    if none exists, `operator([]=)` is used; if neither, the expression is not
    assignable.
 2. Everywhere else the value overload is preferred, even for a mutable receiver.

@@ -1,0 +1,18 @@
+package mutating_method_on_indexed_borrowed;
+
+// A method called on an element an index operator gives changes the container the
+// element is in, which a pointer to it may still read.
+Item :: struct { n: int }
+impl Item { bump :: proc(self: inout) { self.n += 1; } }
+Held :: struct { item: Item }
+impl Held {
+	at :: operator([]) proc(self: Held, i: int) -> Item { return self.item; }
+	at_mut :: operator([]) proc(self: inout Held, i: int) -> inout Item { return inout self.item; }
+}
+
+main :: proc() {
+	held := Held{};
+	kept := &held.item;
+	held[0].bump();
+	n := kept.n;
+}

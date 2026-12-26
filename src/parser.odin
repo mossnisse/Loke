@@ -795,13 +795,10 @@ parse_top_level_item :: proc(p: ^Parser) -> (Item, bool) {
 		sync_to_item(p)
 		return error_item(p, span_of(p, t)), true
 	}
-	p.stray_item = false
-	decl := parse_declaration(p, attributes, start)
-	if decl == nil {
-		sync_to_item(p)
-		return error_item(p, span_of(p, t)), true
-	}
-	return decl, true
+	d := parse_declaration(p, attributes, start)
+	// A variable may be the body's too; a constant is what a file is made of.
+	p.stray_item &&= d.kind != .Const
+	return d, true
 }
 
 @(private = "file")
@@ -945,12 +942,7 @@ parse_member_list :: proc(p: ^Parser, kind: Member_Context) -> []Item {
 		case kind == .Impl && is_contextual(p, "delegate") && peek_token(p, 1).kind == .Lparen:
 			append(&members, parse_delegate(p, attributes, start))
 		case starts_declaration(p):
-			if d := parse_declaration(p, attributes, start); d != nil {
-				append(&members, d)
-			} else {
-				sync_to_item(p)
-				append(&members, error_item(p, span_to_here(p, start)))
-			}
+			append(&members, parse_declaration(p, attributes, start))
 		case:
 			t := current(p)
 			parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a declaration")
@@ -1213,9 +1205,9 @@ starts_anon_record_type :: proc(p: ^Parser) -> bool {
 	}
 }
 
-// Entered through `starts_declaration`. Nil is a declared type that failed, from
-// which the caller recovers; a malformed value recovers here, within the header
-// when `in_header`, and marks the declaration.
+// Entered through `starts_declaration`. A malformed type or value recovers here, within
+// the header when `in_header`, and marks the declaration, which still names what it
+// declares.
 @(private = "file")
 parse_declaration :: proc(p: ^Parser, attributes: []Attribute, start: Token, in_header := false) -> ^Decl {
 	d := ast_new(p, Decl)
@@ -1238,7 +1230,15 @@ parse_declaration :: proc(p: ^Parser, attributes: []Attribute, start: Token, in_
 		if !at(p, .Assign) {
 			d.declared_type = parse_type(p)
 			if expr_has_error(d.declared_type) {
-				return nil
+				d.kind = .Var
+				d.has_error = true
+				if in_header {
+					sync_to_boundary(p, .Header, false)
+				} else {
+					sync_to_item(p)
+				}
+				d.span = span_to_here(p, start)
+				return d
 			}
 			// grammar.md "Resolved ambiguities": no name can follow a declared type.
 			if contextual_at(p, 0, .Via, "via") {
@@ -1648,11 +1648,7 @@ parse_statement :: proc(p: ^Parser) -> (Stmt, bool) {
 	}
 
 	if starts_declaration(p) {
-		if d := parse_declaration(p, attributes, start); d != nil {
-			return d, true
-		}
-		sync_to_item(p)
-		return error_stmt(p, span_of(p, t)), true
+		return parse_declaration(p, attributes, start), true
 	}
 
 	if starts_foreign_statement(p) {
@@ -1796,10 +1792,6 @@ parse_header_statement :: proc(p: ^Parser) -> (s: Stmt, is_init: bool) {
 @(private = "file")
 parse_init_declaration :: proc(p: ^Parser, attributes: []Attribute, start: Token) -> Stmt {
 	d := parse_declaration(p, attributes, start, in_header = true)
-	if d == nil {
-		sync_to_boundary(p, .Header, false)
-		return error_stmt(p, span_to_here(p, start))
-	}
 	if d.kind == .Const && !d.has_error {
 		parse_error(
 			p, d.span, "L0245", "a constant",
@@ -2981,7 +2973,7 @@ parse_composite_body :: proc(p: ^Parser, type_expr: Expr, lo: u32) -> Expr {
 	advance(p) // `{`
 
 	elements := make([dynamic]Element, 0, 0, p.allocator)
-	malformed := false
+	malformed, colon_reported := false, false
 	for !at(p, .Rbrace) && !at(p, .EOF) {
 		start := current(p)
 		el: Element
@@ -2992,6 +2984,13 @@ parse_composite_body :: proc(p: ^Parser, type_expr: Expr, lo: u32) -> Expr {
 			first = ident_expr(p, take_as(p, .Ident))
 		} else {
 			first = parse_expr(p)
+		}
+		if at(p, .Colon) && !expr_has_error(first) {
+			if !colon_reported {
+				parse_error(p, span_of(p, current(p)), "L0227", "written `=`", "an element's key is followed by `=`: `key = value`")
+			}
+			colon_reported = true
+			p.tokens[p.index].kind = .Assign
 		}
 		if allow(p, .Assign) {
 			el.key = first

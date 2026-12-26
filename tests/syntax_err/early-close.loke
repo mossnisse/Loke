@@ -1,11 +1,12 @@
 // A `}` too many ends the procedure. What is left of its body is one error, up to
-// the next declaration.
+// the next constant, as a variable may be the body's too.
 package main;
 
 early :: proc(values: []int) {
 	if (values.len() > 0) { return; } }
 	report(values);
 	values[0] = 1;
+	first := values[0];
 	report(values);
 }
 

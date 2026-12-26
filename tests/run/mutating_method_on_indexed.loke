@@ -1,0 +1,61 @@
+package main;
+import "core:fmt";
+
+// design.md "Indexing and slicing": the receiver of a `self: inout` method is a place
+// position, however far below the index it is, so the `inout` overload gives it.
+Item :: struct { n: int, xs: [dynamic]int, sub: Sub }
+Sub :: struct { v: int }
+impl Sub { up :: proc(self: inout, by: int) { self.v += by; } }
+impl Item {
+	bump :: proc(self: inout) { self.n += 1; }
+	get :: proc(self) -> int { return self.n; }
+	call :: proc(self: inout, x: int) -> int { self.n += x; return self.n; }
+	reset :: proc(self: inout) { self.n = 0; }
+	above :: proc(self, x: int) -> int { return self.n + x; }
+	either :: proc{reset, above};
+}
+
+reads := 0;
+Pair :: struct { first, second: Item }
+impl Pair {
+	at :: operator([]) proc(self: Pair, i: int) -> Item {
+		reads += 1;
+		return self.first.clone() if i == 0 else self.second.clone();
+	}
+	at_mut :: operator([]) proc(self: inout Pair, i: int) -> inout Item {
+		if (i == 0) { return inout self.first; }
+		return inout self.second;
+	}
+}
+
+Counts :: struct { a: [2]Cell }
+Cell :: struct { n: int }
+impl Cell { add :: proc(self: inout, by: int) { self.n += by; } }
+impl Counts {
+	at :: operator([]) proc(self: Counts, i: int) -> Cell { return self.a[i]; }
+	at_mut :: operator([]) proc(self: inout Counts, i: int) -> inout Cell { return inout self.a[i]; }
+}
+total :: proc() -> int {
+	c := Counts{};
+	c[0].add(3);
+	c[1].add(4);
+	return c[0].n * 10 + c[1].n;
+}
+AT_COMPILE_TIME :: total();
+
+main :: proc() {
+	p := Pair{first = {n = 1}};
+	p[0].bump();
+	p[0].xs.append(5);
+	p[0].xs.append(6);
+	p[0].sub.up(3);
+	p[1](10);
+	fmt.println(p.first.n, p.first.xs.len(), p.first.sub.v, p.second.n, reads);
+
+	// A method that reads takes the value, and a group has both.
+	fmt.println(p[0].get(), p[0].either(1), reads);
+	p[0].either();
+	fmt.println(p.first.n, reads);
+
+	fmt.println(AT_COMPILE_TIME, total());
+}

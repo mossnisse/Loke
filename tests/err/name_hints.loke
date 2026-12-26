@@ -45,6 +45,7 @@ elsewhere :: proc() {
 	f: List(int);
 	g: [string]int;
 	not(true);
+	h: Self;
 }
 
 main :: proc() {}

@@ -132,26 +132,6 @@ With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in
 seconds. Pointers that may each name two storages are slow too: 1000 of
 `{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
 
-### A method that changes its receiver is refused on an element an index operator gives
-
-Where a type has both forms of `operator([])`, the element is a place in an assignment and as a
-written `inout` argument, but not as the receiver of a `self: inout` method, whose `inout` is
-implicit ([Receiver forms](design.md#receiver-forms)):
-
-```loke
-Item :: struct { n: int }
-impl Item { bump :: proc(self: inout) { self.n += 1; } }
-f :: proc(q: inout container.Deque(Item)) {
-	q[0].n += 1;
-	Item.bump(inout q[0]);
-	q[0].bump();                                 // error[L0359]
-}
-```
-
-The receiver is checked as a value, which selects the overload that returns one, before the
-method is known to need a place. `(&mut q[0]).bump()` works. The same call on an element of a
-dynamic array is accepted.
-
 ### Most `core:container` types take no element that holds a mutable borrow
 
 `[dynamic]^mut T`, `Slot_Map(^mut T)`, and `Enum_Array(E, ^mut T)` hold mutable pointers, and a

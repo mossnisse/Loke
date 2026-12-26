@@ -215,6 +215,7 @@ struct_literal_field :: proc(
 		named^ = true
 		field := field_named(k.c, target, identifier_of(k.c, key))
 		switch {
+		case field == INVALID_SYMBOL && member_may_be_rejected(k.c, target):
 		case field == INVALID_SYMBOL:
 			errorf(k.c, element.span, "L0363", "`%s` has no field `%s`", type_name(k.c, target), key.name)
 			note_near_field(k, target, key.name)
@@ -228,6 +229,9 @@ struct_literal_field :: proc(
 	}
 	if named^ {
 		errorf(k.c, element.span, "L0372", "a positional element cannot follow a named one")
+		return INVALID_SYMBOL
+	}
+	if index >= len(positional) && member_may_be_rejected(k.c, target) {
 		return INVALID_SYMBOL
 	}
 	if index >= len(positional) {

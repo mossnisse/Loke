@@ -2,5 +2,8 @@ L0408
 @4:14
 a parameter needs a type or a default; only the receiver `self` may omit both
 L0408
-@8:25
+@7:12
+a parameter needs a type or a default; only the receiver `self` may omit both
+L0408
+@11:25
 a parameter needs a type or a default; only the receiver `self` may omit both

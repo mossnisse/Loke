@@ -604,6 +604,9 @@ check_layout_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kin
 			field = INVALID_SYMBOL
 		}
 		if field == INVALID_SYMBOL {
+			if member_may_be_rejected(k.c, operand) {
+				return
+			}
 			errorf(k.c, name.span, "L0363", "`%s` has no field `%s`", type_name(k.c, operand), name.name)
 			note_near_field(k, operand, name.name)
 			return

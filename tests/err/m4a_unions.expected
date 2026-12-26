@@ -46,23 +46,15 @@ L0352
 L0425
 @47:17
 `Three_Way.c` carries no payload: write it without a call
-L0366
-@51:2
 L0426
 @52:7
-a switch matches values of its subject `int`, not types
-L0427
-@57:2
-this switch over `Value` does not cover .flag, .number
+`int` is a type, and a switch matches values of its subject `int`, not types; hold the alternatives in a union to match them
 L0426
 @58:7
 a union case names a variant: `case .name:`
 L0427
 @63:2
 this switch over `Value` does not cover .flag
-L0427
-@69:2
-this switch over `Value` does not cover .number
 L0426
 @71:7
 `Value` has no variant `missing`
