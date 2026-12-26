@@ -41,6 +41,11 @@ checklist.
   `p := &m[1]`, `m[2] = Item{view = xs}` was accepted, and `p` read freed memory where the insertion
   moved the entries. It is `L0511`, `L0512`, or `L0641`. Upgrade by ending the use of `p` first, or by
   copying the entry.
+- A dynamic array that a spread was appended to borrows what the spread's elements do
+  ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). With `b` a `[1]^T`
+  holding `&x`, `a.append(..b[:])` left `x` free, so `a[0]` could read a value that had been dropped.
+  It is `L0511`, `L0512`, `L0513`, `L0526`, or `L0641`. Upgrade by keeping `x` as it is while `a` is
+  used. `b` itself is free again after the append, and may end.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`

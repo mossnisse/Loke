@@ -96,6 +96,9 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 		add(&parts, &count, actuals, first + 1, info.element, proj_field(PROJ_MAP_VALUE))
 	} else if first > 0 {
 		add(&parts, &count, actuals, first, info.element, proj_wild())
+		if op == .Append && count > 0 && type_carries_borrow(c, info.element).any {
+			parts[0].actual = prov_appended_elements(graph, v, first, parts[0].actual, info.element)
+		}
 	}
 	stored: []int
 	for part in parts[:count] {
@@ -130,6 +133,22 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 			prov_define_content(graph, content, part.actual, v.span, written, part.type, map_op)
 		}
 	}
+}
+
+// What the elements that `append` copies in hold, of an argument whose loans are `actual`:
+// a spread lends a slice, and it is what the slice's elements hold that is copied.
+@(private = "file")
+prov_appended_elements :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, actual: []int, element: Type_Id) -> []int {
+	elements, spreads := actual, []int{}
+	if operands, split := graph.pack_operands[v]; split {
+		elements, spreads = operands.elements, operands.spreads
+	} else if !call_packs(v, index) {
+		elements, spreads = nil, actual
+	}
+	if len(spreads) == 0 {
+		return elements
+	}
+	return prov_join(graph, elements, prov_load_content(graph, spreads, nil, element, v.span))
 }
 
 // design.md "Weakening and reborrows": a container operation on a receiver behind a
