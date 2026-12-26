@@ -1,0 +1,22 @@
+package rejected_declaration_uses;
+
+import "core:fmt";
+
+// A local, or a variant, whose type was rejected is reported there, and what
+// uses it adds nothing.
+Shape :: union { side: Missing, radius: int }
+
+main :: proc() {
+	counts: [Size]int;
+	counts[0] = 1;
+	other: Absent;
+	other.x = 1;
+	fmt.println(other, counts.len());
+
+	shape: Shape = .side(3);
+	shape = Shape.side(3);
+	switch (shape) {
+	case .side(v): fmt.println(v);
+	case .radius:
+	}
+}

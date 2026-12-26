@@ -934,6 +934,9 @@ checklist.
 
 ### Fixed
 
+- A local or a union variant whose type is rejected is reported once, at its declaration. Each use of
+  the local was also "has no value yet", and each use of the variant "has no variant". The variant's
+  own report names the unknown type rather than "this union variant payload is not a type".
 - A procedure whose body holds a syntax error is no longer run at compile time without the statement
   that did not parse, which reported a second error about what the rest of the body computed.
 

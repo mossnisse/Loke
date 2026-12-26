@@ -506,11 +506,7 @@ case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 	}
 	index := union_variant_index(k.c, subject, intern_identifier(k.c, sel.name.text))
 	if index < 0 {
-		errorf(
-			k.c, expr_span(value), "L0426",
-			"`%s` has no variant `%s`", type_name(k.c, subject), sel.name.text,
-		)
-		note_near_field(k, subject, sel.name.text)
+		report_no_variant(k, expr_span(value), "L0426", subject, sel.name.text)
 		return -1
 	}
 	sel.type = subject

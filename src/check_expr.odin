@@ -635,8 +635,7 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 	if !type_is_enum(k.c, enum_type) {
 		wanted := underlying_info(k.c, expected)
 		if type_is_union(k.c, expected) {
-			errorf(k.c, v.span, "L0425", "`%s` has no variant `%s`", type_name(k.c, expected), v.name.text)
-			note_near_field(k, expected, v.name.text)
+			report_no_variant(k, v.span, "L0425", expected, v.name.text)
 		} else if wanted != nil && wanted.kind == .Proc && type_is_union(k.c, wanted.result) &&
 		          union_variant_index(k.c, wanted.result, v.name.id) >= 0 {
 			// A constructor value names its union: the destination never picks one.
@@ -696,6 +695,9 @@ check_type_selector :: proc(k: ^Checker, v: ^Expr_Selector, subject: Type_Id, ca
 	}
 	if report_conflicting_constants(k, subject, name_identifier(k.c, v.name), v.span) {
 		return
+	}
+	if info := underlying_info(k.c, subject); info != nil && info.variant_rejected && any_error_reported(k.c) {
+		return // it may be the variant whose declaration was reported
 	}
 	errorf(k.c, v.span, "L0408", "`%s` has no member `%s`", type_name(k.c, subject), v.name.text)
 	note_excluded_member(k, subject, v.name.text)

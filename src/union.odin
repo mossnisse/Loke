@@ -18,6 +18,7 @@ resolve_union_variants :: proc(k: ^Checker, type: Type_Id, value: ^Type_Record) 
 	}
 	info.variants = payloads
 	info.variant_names = names
+	info.variant_rejected = !ok
 	info.written_align = record_written_alignment(k, value)
 	info.thread_affine = has_attribute(value.attributes, "thread_affine")
 	info.wakes_on_drop = has_attribute(value.attributes, "wakes_on_drop")
@@ -89,12 +90,7 @@ resolve_variant_payload :: proc(k: ^Checker, variant: Variant, name: Identifier_
 	}
 	payload := resolve_type_syntax(k, variant.type)
 	if payload == INVALID_TYPE {
-		// An anonymous union's `$` that no argument bound names itself.
-		if type_syntax_has_poly(variant.type) {
-			report_unresolved_type(k, variant.type)
-			return INVALID_TYPE, false
-		}
-		errorf(k.c, expr_span(variant.type), "L0422", "this union variant payload is not a type")
+		report_unresolved_type(k, variant.type)
 		return INVALID_TYPE, false
 	}
 	if payload == TYPE_VOID || payload == TYPE_UNTYPED_NIL {
@@ -102,6 +98,16 @@ resolve_variant_payload :: proc(k: ^Checker, variant: Variant, name: Identifier_
 		return INVALID_TYPE, false
 	}
 	return payload, true
+}
+
+// `subject` has no variant `name`. The declaration's own error is enough where a
+// rejected variant may be the one meant.
+report_no_variant :: proc(k: ^Checker, span: Span, code: string, subject: Type_Id, name: string) {
+	if underlying_info(k.c, subject).variant_rejected && any_error_reported(k.c) {
+		return
+	}
+	errorf(k.c, span, code, "`%s` has no variant `%s`", type_name(k.c, subject), name)
+	note_near_field(k, subject, name)
 }
 
 // The first variant only, so that tag 0 plus a zero payload stays all-zero.
@@ -632,8 +638,7 @@ check_union_as :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, subject:
 		return
 	}
 	if !check_union_variant_selector(k, variant, subject, false) {
-		errorf(k.c, variant.span, "L0425", "`%s` has no variant `%s`", type_name(k.c, subject), variant.name.text)
-		note_near_field(k, subject, variant.name.text)
+		report_no_variant(k, variant.span, "L0425", subject, variant.name.text)
 		return
 	}
 	index := variant.variant_index

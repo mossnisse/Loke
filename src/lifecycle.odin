@@ -292,6 +292,11 @@ record_reset_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, event: Flow_Event
 
 @(private = "file")
 report_not_live :: proc(k: ^Checker, block: ^Flow_Block, event: Flow_Event, paths: Path_States, local: Tracked_Local) {
+	sym := symbol_of(k.c, local.symbol)
+	// One whose type was rejected has been reported at its declaration.
+	if sym != nil && sym.type == INVALID_TYPE && any_error_reported(k.c) {
+		return
+	}
 	action := event.verb == "" ? "used" : event.verb
 	// design.md "Variable declarations": a local starts dead, so one no path
 	// assigns holds no value rather than having lost one.
@@ -312,7 +317,7 @@ report_not_live :: proc(k: ^Checker, block: ^Flow_Block, event: Flow_Event, path
 	}
 	// design.md "Returned constructions": a move the program did not write needs
 	// saying where it came from.
-	if sym := symbol_of(k.c, local.symbol); sym != nil && sym.returned_at != NO_SPAN && .Live not_in paths && .Ended in paths {
+	if sym != nil && sym.returned_at != NO_SPAN && .Live not_in paths && .Ended in paths {
 		add_notef(
 			k.c, sym.returned_at,
 			"this `return` transfers `%s` into its result before deferred statements run; write `%s.clone()` to return a copy",

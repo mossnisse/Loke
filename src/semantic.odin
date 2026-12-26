@@ -184,6 +184,8 @@ Type_Info :: struct {
 	// type (`TYPE_VOID` if payloadless).
 	variants:   []Type_Id,
 	variant_names: []Identifier_Id,
+	// A written variant was reported and is not in the list.
+	variant_rejected: bool,
 	// design.md "Unions": `@(zero=name)` must be the first variant so the
 	// all-zero representation stays the zero value; `@(failure=name)` is what
 	// `or_else`/`or_return` recognise structurally.
