@@ -934,6 +934,8 @@ checklist.
 
 ### Fixed
 
+- A `}` too many is one error up to the next declaration, rather than one for each statement it
+  leaves outside its procedure.
 - A syntax error is reported once at a place. A second error at the same character, such as
   "expected a declaration" where "expected `;`" already stands, only described how parsing went on.
   What stands between a header's expression and its missing `)` is skipped, so `if (x <> 1) { }` no

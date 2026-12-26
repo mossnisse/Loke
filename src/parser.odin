@@ -54,6 +54,8 @@ Parser :: struct {
 	suppress:       bool,
 	// The last `parse_error` reported nothing, so it takes no note.
 	unreported:     bool,
+	// The last item was none, so the next one that is none is not reported.
+	stray_item:     bool,
 	// Inside a result type, where a `proc` is a type: what follows its
 	// signature belongs to the procedure being declared, and an expression
 	// nested in the type is an expression again (grammar.md "Procedures").
@@ -387,7 +389,13 @@ expect :: proc(p: ^Parser, kind: Token_Kind, code: string, what: string) -> (Tok
 // What Loke writes for the word or operator `t`, on the error just reported there.
 @(private = "file")
 note_other_spelling :: proc(p: ^Parser, t: Token) {
-	hint: string
+	if hint := token_spelling(p, t); hint != "" {
+		parse_note(p, NO_SPAN, "%s", hint)
+	}
+}
+
+@(private = "file")
+token_spelling :: proc(p: ^Parser, t: Token) -> (hint: string) {
 	#partial switch t.kind {
 	case .Ident:
 		hint = other_spelling(text_of(p, t))
@@ -407,9 +415,7 @@ note_other_spelling :: proc(p: ^Parser, t: Token) {
 			hint = first.kind == .Plus ? "one is added by `x += 1`" : "one is subtracted by `x -= 1`"
 		}
 	}
-	if hint != "" {
-		parse_note(p, NO_SPAN, "%s", hint)
-	}
+	return
 }
 
 @(private = "file")
@@ -774,11 +780,17 @@ parse_top_level_item :: proc(p: ^Parser) -> (Item, bool) {
 	}
 
 	if !starts_declaration(p) {
-		parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a declaration")
-		note_other_spelling(p, t)
+		// A `}` too many leaves the rest of a body here, where the first statement
+		// is error enough. Another language's declaration is a mistake of its own.
+		if !p.stray_item || token_spelling(p, t) != "" {
+			parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a declaration")
+			note_other_spelling(p, t)
+		}
+		p.stray_item = true
 		sync_to_item(p)
 		return error_item(p, span_of(p, t)), true
 	}
+	p.stray_item = false
 	decl := parse_declaration(p, attributes, start)
 	if decl == nil {
 		sync_to_item(p)
