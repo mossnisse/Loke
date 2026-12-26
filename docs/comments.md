@@ -4595,7 +4595,7 @@ boundaries and API shapes follow a few common choices:
   allocating or borrowing diagnostic text. Public constructors let callers
   implement streams without exposing the error's fields.
 - **Formatting avoids a builder dependency.**
-  `builder.append(fmt.to_string(allocator, ...))` provides formatted append
+  `builder.append(fmt.concat(allocator, ...))` provides formatted append
   without making every `fmt` importer also depend on `core:strings`.
 - **Directory iteration streams borrowed names.** Walkers avoid allocating a
   name at every step; callers retaining entries copy them. An explicit loop

@@ -452,12 +452,16 @@ write_formatted_line(writer, args: ..dyn fmt.Formattable) -> Status(Error)
 
 ```loke
 to_string(allocator: Allocator, args: ..dyn Formattable) -> string
+concat(allocator: Allocator, args: ..dyn Formattable) -> string
 ```
+
+`to_string` puts a space between the arguments, as `print` does, and `concat`
+nothing: `fmt.concat(allocator, "track", 7, ".wav")` is `track7.wav`.
 
 The allocator is a required leading parameter because the variadic consumes
 the remaining arguments. For another sink, format in memory and call
 `io.write_string`. To append formatted text to a builder, use
-`builder.append(fmt.to_string(allocator, ...))`.
+`builder.append(fmt.concat(allocator, ...))`.
 
 ## Standard interface catalogue
 
@@ -1498,6 +1502,7 @@ concat_to(w: Writer, args: ..dyn Formattable)
 format_to_with(w: Writer, options: Options, args: ..dyn Formattable)
 element_to(w: Writer, options: Options, value: ^$T)
 to_string(allocator: Allocator, args: ..dyn Formattable) -> string
+concat(allocator: Allocator, args: ..dyn Formattable) -> string
 
 Fixed :: struct { /* private */ }
 Padded :: struct($T: type) { /* private */ }
@@ -1530,8 +1535,9 @@ through its slot, and a `dyn Formattable` argument is passed as itself.
 Extensions in other packages do not change a type's printed representation.
 
 `println` and `eprintln` append a newline; `print` and `eprint` do not.
-Arguments are separated by one space, except by `concat_to`, which writes them
-back to back for a `format` method or a line whose punctuation is its own.
+Arguments are separated by one space, except by `concat_to` and `concat`, which
+write them back to back for a `format` method or a text whose punctuation is its
+own.
 `Options.base` is 2 to 36 and any other
 value reads as 10; it and `uppercase` reach integers and whatever a type's
 `format` passes them to. A float prints the shortest spelling that reads back

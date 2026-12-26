@@ -3231,7 +3231,7 @@ The same block form adds methods or operators to a type from another package:
 ```loke
 impl vendor.Vector2 {
 	to_string :: proc(self, allocator: mem.Allocator = mem.default_allocator()) -> string {
-		return fmt.to_string(allocator, "(", self.x, ", ", self.y, ")");
+		return fmt.concat(allocator, "(", self.x, ", ", self.y, ")");
 	}
 }
 ```

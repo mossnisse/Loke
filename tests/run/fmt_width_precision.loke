@@ -4,6 +4,7 @@ package main;
 // standard-library.md "`core:fmt`": `fixed`, `pad_left`, `pad_right`, and
 // `zero_pad`.
 import "core:fmt";
+import "core:mem";
 import "core:time";
 
 Shout :: struct { @(public) text: string }
@@ -27,6 +28,10 @@ impl Shout {
 }
 
 main :: proc() {
+	// standard-library.md "Formatting bridge": `to_string` separates, `concat` does not.
+	allocator := mem.default_allocator();
+	fmt.println(fmt.to_string(allocator, "track", 7, ".wav"));
+	fmt.println(fmt.concat(allocator, "track", 7, ".wav"), fmt.concat(allocator).len());
 	// A fixed number of fractional digits, rounded to nearest.
 	fmt.println(fmt.fixed(3.14159, 2), fmt.fixed(2.5, 0), fmt.fixed(-0.004, 2), fmt.fixed(1.0, 3));
 	fmt.println(fmt.fixed(1e20, 1), fmt.fixed(0.1, 20));

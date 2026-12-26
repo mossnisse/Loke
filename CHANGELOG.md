@@ -807,6 +807,9 @@ checklist.
 - `core:container` has `Slot_Map(T)`, whose `insert` returns a `Handle(T)` that names the value
   until it is removed and then nothing, for graphs and tables of entities whose parts refer to
   each other ([Slot maps](docs/standard-library.md#slot-maps)). `examples/entities.loke` uses it.
+- `fmt.concat(allocator, ..)` gives its arguments as one string with nothing between them, as
+  `fmt.concat_to` writes them: `fmt.concat(allocator, "track", 7, ".wav")` is `track7.wav`, where
+  `fmt.to_string` separates them by a space.
 
 ### Changed
 
