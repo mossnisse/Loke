@@ -30,6 +30,12 @@ checklist.
   `p := table.first()`, where `first` returns `&self.entries[0]` and an entry holds a `[]int`,
   `table.entries.clear()` was accepted, and `p` read freed memory. It is `L0511`, `L0512`, or `L0641`.
   Upgrade by ending the use of `p` first, or by copying the entry.
+- A result holding what an element of a variadic pack does borrows what that element was given, also
+  where records holding views are stored there ([Variadic
+  parameters](docs/design.md#variadic-parameters)). With `last(lists: ..[]Item)` returning
+  `lists[0]` and an `Item` holding a `[]int`, a procedure could return `last(items[:])` with `items` a
+  local. It is `L0526`, or `L0511`, `L0512`, or `L0641` at a write. Upgrade by keeping the storage
+  longer, or by copying the records.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`

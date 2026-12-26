@@ -475,14 +475,15 @@ prov_substitute_result :: proc(
 		// the temporary itself.
 		through := actuals[index]
 		held: []int
+		held_type := prov_parameter_type(graph, v, index)
 		if content, found := graph.receiver_content[v]; found && index == 0 {
 			through, held = nil, content
-		}
-		load_through := proc(graph: ^Flow_Graph, v: ^Expr_Call, through, held: []int, depth: int, route: Load_Route, copied: Type_Id) -> []int {
-			if len(held) > 0 {
-				return prov_load_held(graph, v, held, depth, route, copied)
-			}
-			return prov_load_deep(graph, through, v.span, depth, route, copied)
+		} else if call_packs(v, index) {
+			// design.md "Variadic parameters": the operands are what one load through the
+			// pack reads, but for a spread copied into it, which stands as the pack does.
+			operands, split := graph.pack_operands[v]
+			through, held = operands.spreads, split ? operands.elements : through
+			held_type = slice_element(graph.k.c, held_type)
 		}
 		shape := prov_parameter_pointee_shape(graph, v, index)
 		remaining := depths
@@ -491,7 +492,8 @@ prov_substitute_result :: proc(
 			// those, and so do the loads below it, the last along its own.
 			loaded: []int
 			for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, graph.alloc) {
-				loaded = prov_join(graph, loaded, load_through(graph, v, through, held, depth, route, type))
+				loaded = prov_join(graph, loaded, prov_load_held(graph, held, held_type, depth, route, type, v.span))
+				loaded = prov_join(graph, loaded, prov_load_deep(graph, through, v.span, depth, route, type))
 			}
 			named := prov_types_named(graph, v, index, depth)
 			out = prov_join(graph, out, prov_point_within(graph, loaded, named, pointee, v.span))
@@ -600,19 +602,19 @@ prov_summary_roots :: proc(
 	return out
 }
 
-// What `depth` loads through a `self: ^` receiver read of what its place holds,
-// `held`, along `route`, into a result of type `copied`: the first load is `held`
-// itself.
+// What `depth` loads read, along `route`, into a result of type `copied`, where the first
+// is of a value of type `type` whose carriers are `held`: what the place of a `self: ^`
+// receiver holds, or an element of a pack.
 @(private = "file")
-prov_load_held :: proc(graph: ^Flow_Graph, v: ^Expr_Call, held: []int, depth: int, route: Load_Route, copied: Type_Id) -> []int {
+prov_load_held :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, depth: int, route: Load_Route, copied: Type_Id, span: Span) -> []int {
 	if len(held) == 0 {
 		return nil
 	}
-	selected := prov_select_content(graph, held, prov_parameter_type(graph, v, 0), route.first)
+	selected := prov_select_content(graph, held, type, route.first)
 	if depth == 1 {
 		return selected
 	}
-	return prov_load_deep(graph, selected, v.span, depth - 1, Load_Route{last = route.last}, copied)
+	return prov_load_deep(graph, selected, span, depth - 1, Load_Route{last = route.last}, copied)
 }
 
 // The carrier paths of what one load through parameter `index` reads. A
