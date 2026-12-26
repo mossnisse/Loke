@@ -690,7 +690,12 @@ type_leads_to_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 		leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
 		walking := make(map[Type_Id]bool, context.temp_allocator)
 		carrier_leaves(c, reached[index], &leaves, &walking)
-		for leaf in leaves { leads ||= underlying_kind(c, leaf) == .Dyn }
+		for leaf in leaves {
+			info := underlying_info(c, leaf)
+			leads ||= info.kind == .Dyn
+			// A container's view leads to what the container does.
+			if info.is_view && info.key != INVALID_TYPE { append_unique(&reached, info.key) }
+		}
 		for below in types_pointed_at(c, {reached[index]}, context.temp_allocator) { append_unique(&reached, below) }
 	}
 	c.leads_to_mutable[type] = leads

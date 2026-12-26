@@ -1,0 +1,62 @@
+package main;
+
+// design.md "Weakening and reborrows": a call given a closure writes through every mutable
+// borrow it captured, and through each mutable pointer that a read-only one leads to, also
+// beside others that reach nothing in use (tests/run/closure_beside_what_it_only_reads.loke).
+
+Items :: [dynamic]int;
+List :: struct { items: Items, bias: int }
+Row :: struct { items: ^mut Items, bias: int }
+show :: proc(view: []int) {}
+run :: proc(action: $F) where Callable(F, proc()) { action(); }
+
+impl List {
+	do :: proc(self: ^, action: $F) where Callable(F, proc()) { action(); }
+	clears_its_own :: proc(self: inout) {
+		best := 0;
+		self.do(proc() capture(&bias = self.bias, &mut items = self.items, &mut best) { items.clear(); best = bias; });
+	}
+}
+
+through_a_pointer :: proc(list: ^mut List) {
+	best := 0;
+	list^.do(proc() capture(&bias = list^.bias, &mut items = list^.items, &mut best) { items.clear(); best = bias; });
+}
+
+a_view_in_use :: proc(list: ^mut List) {
+	view := list^.items[:];
+	run(proc() capture(&bias = list^.bias, &mut items = list^.items) { items.clear(); _ = bias; });
+	show(view);
+}
+
+the_local_in_use :: proc(list: ^List) {
+	best := 0;
+	kept := &best;
+	run(proc() capture(&items = list^.items, &mut best) { best = items[0]; });
+	_ = kept^;
+}
+
+below_a_captured_pointer :: proc(row: ^Row) {
+	best := 0;
+	view := row^.items^[:];
+	run(proc() capture(row, &mut best) { row^.items^.clear(); best = 1; });
+	show(view);
+}
+
+below_a_record :: proc(row: ^Row) {
+	Pair :: struct { row: ^Row, into: ^mut int }
+	empty :: proc(pair: Pair) { pair.row^.items^.clear(); }
+	best := 0;
+	view := row^.items^[:];
+	empty(Pair{row, &mut best});
+	show(view);
+}
+
+below_a_map_view :: proc(rows: map[int]Row) {
+	rows_seen := rows.values();
+	view := rows[1].items^[:];
+	run(proc() capture(rows_seen) { foreach (row in rows_seen) { row.items^.clear(); } });
+	show(view);
+}
+
+main :: proc() {}

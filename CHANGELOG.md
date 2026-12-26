@@ -1111,6 +1111,10 @@ checklist.
 
 ### Fixed
 
+- A call given a record or a closure that holds a read-only borrow beside a mutable one only reads
+  through the read-only one ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). `each(&list^.items, f)`, with `f` a closure
+  that captured `&items = list^.items` and `&mut best`, was `L0641`.
 - `container.Slot_Map` and `container.Enum_Array` take elements that are, or hold, mutable pointers and
   views ([Slot maps](docs/standard-library.md#slot-maps)). Their own code was refused with `L0641`.
 - What a call returns no longer suspends the mutable borrows held beside it where it points at none
