@@ -156,6 +156,21 @@ index_query_decl :: proc(index: ^Query_Index, decl: ^Decl) {
 	}
 }
 
+// An import's written alias. Every file's import of one package under one name
+// binds the same symbol; one that conflicts, which is reported, binds none.
+@(private = "file")
+index_query_import :: proc(index: ^Query_Index, item: ^Item_Import) {
+	c := index.c
+	pkg := package_of(c, index.q.packages[item.span.file])
+	if item.alias.text == "" || pkg == nil || pkg.scope == nil { return }
+	id := pkg.scope.names[c.identifier_by_name[item.alias.text]]
+	alias := symbol_of(c, id)
+	if alias == nil || alias.kind != .Package_Alias { return }
+	for edge in pkg.imports {
+		if edge.span == item.span && edge.target == alias.pkg { index_query_name(index, item.alias.span, item.alias.text, id, INVALID_TYPE) }
+	}
+}
+
 @(private = "file")
 index_query_item :: proc(index: ^Query_Index, item: Item) {
 	if decl, found := item.(^Decl); found { index_query_decl(index, decl); return }
@@ -163,7 +178,8 @@ index_query_item :: proc(index: ^Query_Index, item: Item) {
 	if !query_index_enter(index, base) { return }
 	index_query_attributes(index, base.attributes)
 	switch v in item {
-	case ^Decl, ^Item_Error, ^Item_Import, ^Item_Foreign_Import, ^Item_Delegate:
+	case ^Decl, ^Item_Error, ^Item_Foreign_Import, ^Item_Delegate:
+	case ^Item_Import: index_query_import(index, v)
 	case ^Item_Foreign_Block: for member in v.members { index_query_decl(index, member) }
 	case ^Item_Impl:
 		if subject, applied := v.type.(^Expr_Call); applied {

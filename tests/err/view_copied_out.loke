@@ -1,0 +1,44 @@
+// design.md "Weakening and reborrows": a view copied out of the place a borrow names is no
+// use of that place (tests/run/view_copied_out.loke), and each of these is a borrow of the
+// place, or a mutable pointer stored there, however it was read out, so it keeps it lent.
+package main;
+
+Item :: struct {
+	at: int, view: []int, items: [4]int, name: string, list: [dynamic]int, boxed: Box(int),
+	table: map[int]int, next: ^mut Item, views: [dynamic][]int,
+}
+Holder :: struct { item: Item }
+Pointer :: struct { to: ^Item }
+
+sliced :: proc(h: ^mut Holder) -> int { q := &h^.item; p := q^.list[:]; h^.item.list.clear(); return p.len(); }
+text :: proc(h: ^mut Holder) -> int { q := &h^.item; p: string_view = q^.name; h^.item.name = "x".clone(); return p.len(); }
+payload :: proc(h: ^mut Holder) -> int { q := &h^.item; p := &q^.boxed^; h^.item.boxed = box(1); return p^; }
+keys :: proc(h: ^mut Holder) -> int { q := &h^.item; p := q^.table.keys(); h^.item.table.clear(); return p.len(); }
+array :: proc(h: ^mut Holder) -> int { q := &h^.item; p := q^.items[1:]; h^.item.items[2] = 1; return p[0]; }
+field :: proc(h: ^mut Holder) -> int { q := &h^.item; p := &q^.at; h^.item.at = 1; return p^; }
+row :: proc(h: ^mut Holder) -> int { q := &h^.item; p := &q^.views[0]; h^.item.views.clear(); return p^.len(); }
+stored_mutable :: proc(h: ^mut Holder) -> int { q := &mut h^.item; p := q^.next; h^.item.next^.at = 1; return p^.at; }
+through_another :: proc(h: ^mut Holder) -> int { q := &h^.item; w := &q; p := w^; h^.item.at = 1; return p^.at; }
+in_an_array :: proc(h: ^mut Holder) -> int { w := [1]^Item{&h^.item}; z := &w; p := z^[0]; h^.item.at = 1; return p^.at; }
+in_a_record :: proc(h: ^mut Holder) -> int { w := Pointer{&h^.item}; z := &w; p := z^.to; h^.item.at = 1; return p^.at; }
+in_a_box :: proc(h: ^mut Holder) -> int { w := box(Pointer{&h^.item}); p := w^.to; h^.item.at = 1; return p^.at; }
+in_a_list :: proc(h: ^mut Holder) -> int { w := [dynamic]^Item{&h^.item}; z := &w; p := z^[0]; h^.item.at = 1; return p^.at; }
+
+// The place holds a view of itself.
+of_itself :: proc(@(escape=stored) h: ^mut Holder) -> int {
+	h^.item.view = h^.item.items[:];
+	q := &h^.item;
+	p := q^.view;
+	h^.item.items[0] = 1;
+	return p[0];
+}
+
+// A mutable view weakened on the way out suspends the one stored there.
+Writer :: struct { out: []mut int }
+weaken :: proc(w: inout Writer) -> []int { return w.out; }
+weaken_through :: proc(w: ^mut Writer) -> []int { return w^.out; }
+by_place :: proc(xs: []mut int) -> int { w := Writer{xs}; p := weaken(inout w); w.out[0] = 1; return p[0]; }
+by_pointer :: proc(w: ^mut Writer) -> int { p := weaken_through(w); w^.out[0] = 1; return p[0]; }
+by_name :: proc(w: ^mut Writer) -> int { q := &w^.out; p: []int = q^; w^.out[0] = 1; return p[0]; }
+
+main :: proc() {}

@@ -1,0 +1,26 @@
+tick 0
+   Argo arrives, chasing nobody
+   Bounty arrives, chasing Argo
+   Argo at 0 chasing nobody
+   Bounty at 9 chasing Argo
+tick 1
+   Argo at 0 chasing nobody
+   Bounty at 6 chasing Argo
+tick 2
+   Cutty Sark arrives, chasing Bounty
+   Argo at 0 chasing nobody
+   Bounty at 3 chasing Argo
+   Cutty Sark at 15 chasing Bounty
+tick 3
+   Bounty takes Argo
+   Cutty Sark at 10 chasing Bounty
+   Bounty at 0 chasing nobody
+tick 4
+   Discovery arrives, chasing Bounty
+   Cutty Sark at 5 chasing Bounty
+   Bounty at 0 chasing nobody
+   Discovery at -8 chasing Bounty
+tick 5
+   Cutty Sark takes Bounty
+   Cutty Sark at 0 chasing nobody
+   Discovery at -6 chasing nobody

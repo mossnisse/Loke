@@ -1,0 +1,22 @@
+returns 1 : undo 8 7 6 5 4 3 2 1
+returns 2 : eat 3 15 14 13 12 11 defer 10 9 8 7 6 5 4 2 1 103
+returns 3 : 9 8 7 6 5 4 3 2 1 100
+returns 4 : defer 10 9 undo 8 7 6 5 4 3 2 1
+returns 5 : 12 11 defer 10 9 8 7 6 5 4 3 2 1 101
+returns 6 : 14 13 12 11 defer 10 9 8 7 6 5 4 3 2 1 102
+returns 7 : 15 14 13 12 11 defer 10 9 undo 8 7 6 5 4 3 2 1
+returns 8 : 15 14 13 12 11 defer 10 9 8 7 6 5 4 3 2 1 103
+loops 1 : 9 8 7 6 5 4 3 2 1 defer 9 8 7 6 5 4 3 2 1 after 0
+loops 2 : 9 8 7 6 5 4 3 2 1 after 0
+loops 3 : 10 defer 9 8 7 6 5 4 3 2 1 defer 9 8 7 6 5 4 3 2 1 after 0
+loops 4 : 11 defer 9 8 7 6 5 4 3 2 1 after 0
+loops 5 : defer 9 undo 8 7 6 5 4 3 2 1 0
+loops 6 : defer 9 8 7 6 5 4 3 2 1 9 8 7 6 5 4 3 2 1 after 0
+loops 7 : defer 9 8 7 6 5 4 3 2 1 9 8 7 6 5 4 3 2 1 after 0
+loops 8 : defer 9 8 7 6 5 4 3 2 1 10 defer 9 8 7 6 5 4 3 2 1 after 0
+loops 9 : defer 9 8 7 6 5 4 3 2 1 11 defer 9 8 7 6 5 4 3 2 1 after 0
+loops 10 : defer 9 8 7 6 5 4 3 2 1 defer 9 undo 8 7 6 5 4 3 2 1 0
+loops 11 : defer 9 8 7 6 5 4 3 2 1 defer 9 8 7 6 5 4 3 2 1 after 0
+arguments 1 : 9 8 7 6 5 4 3 2 1
+arguments 2 : 9 11 10 8 7 6 5 4 3 2 1
+arguments 3 : key 9 11 10 8 7 6 5 4 3 2 1

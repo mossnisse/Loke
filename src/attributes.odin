@@ -234,9 +234,6 @@ validate_attribute_list :: proc(
 					errorf(k.c, attribute.span, "L0608", "`@(link_name)` needs a symbol name, not an empty string")
 				} else if strings.index_byte(text, 0) >= 0 {
 					errorf(k.c, attribute.span, "L0608", "`@(link_name)` needs a symbol name, which holds no NUL character")
-				} else if text[0] == 1 {
-					// LLVM drops it, so the symbol would have another name than the checks read.
-					errorf(k.c, attribute.span, "L0608", "`@(link_name)` needs a symbol name, which does not begin with the byte 1")
 				}
 			}
 		case .Deferred:

@@ -1,0 +1,37 @@
+package main;
+
+import "core:container";
+import "core:fmt";
+
+// standard-library.md "Ordered maps and sets": a comparator that panics while an entry
+// is being inserted, with the map several levels deep. Each value is still dropped
+// once, the one being inserted first.
+dropped: static [40]int = {};
+
+@(move_only) Tracked :: struct { id: int }
+impl Tracked {
+	gone :: hook(drop) proc(self: inout) { dropped[self.id] += 1; }
+}
+
+Refuses :: struct { key: int }
+impl Refuses {
+	call :: proc(self, left, right: int) -> bool {
+		if (left == self.key || right == self.key) { panic("comparator failed"); }
+		return left < right;
+	}
+}
+
+fill :: proc() {
+	m := container.ordered_map(int, Tracked, Refuses{39});
+	foreach (i in 0 ..< 40) { m.insert(i, Tracked{i}); }
+}
+
+main :: proc() {
+	defer {
+		once := true;
+		foreach (count in dropped) { once = once && count == 1; }
+		fmt.println("each dropped once:", once);
+	}
+	fill();
+	fmt.println("unreachable");
+}

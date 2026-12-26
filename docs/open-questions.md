@@ -140,68 +140,37 @@ a demonstrably smaller set of semantic rules.
   live. Passing `x` as the callee's result needs the unwind never to read `x`
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
-
 - **An over-aligned record in a packed one, on Windows.** With `A` marked
   `@(align=16)`, `@(packed) struct { t: u8, a: A }` has size 17 and alignment 1. Clang
   gives the same on Linux, but size 32 and alignment 16 for `windows-msvc`, so passing one
   to C by value there misreads it. [`@(packed)`](design.md#packed) records are safe only
   where the C side packs the same way, so this breaks no rule. Open is whether to say
   so for this case, or to reject the type at a Win64 C boundary.
-- **Simplifications found in review (2026-12-25), not made.** `emit_foreign_signature`
-  classifies a signature twice; the `.Memory` case of `foreign_value_operand` repeats
-  `foreign_spill_operand`; `emit_address_at` spells out what `element_address` and
-  `gep_at` do for a field and a fixed array's element; and `prov_declare` and
-  `prov_declare_region` build one field path twice.
-- **What a debugger shows under `-g`.** `Box(T)` and `Simd(T, N)` are opaque blocks, so a
-  list linked by boxes cannot be followed. cdb cannot read an `f16` ("Type information
+- **What a debugger shows under `-g`.** cdb cannot read an `f16` ("Type information
   missing"), which may be its own limit. The `static` locals of sibling blocks all belong to the
   procedure's scope, so two named `n` cannot be told apart. A closure's captured `n` is
-  reachable only as `self$capture.capture$n`. `Box` could be a pointer to a record with the
-  value at `box_payload_offset`, and `Simd` an array.
-- **`-g` changes the emitted code slightly.** A location marker between a load and the store
-  that follows it hides the load from `loaded_is_newest`, so `lib_json` has 1543 aggregate
-  loads with `-g` and 1536 without. Both marker procedures should keep that state.
-- **Natvis rules for a generic interface grow quadratically.** The witnesses are compared by
-  `interface_symbol` alone, so each instance lists those of every other: 250 instances make a
-  12.5 MB `.natvis`. Comparing the generic arguments as well would end it.
+  reachable only as `self$capture.capture$n`.
 - **Rename's refusal is vague.** "has no binding the compiler recorded, as in ..." lists
   causes that may not apply to the name under the cursor.
-- **Further simplifications found in review (2026-12-25), not made.**
-  `prov_call_moved_owner` looks redundant with `prov_call_written_regions`, apart from its
-  `.Static` event; `prov_link_retained` runs two identical loops through an inner procedure,
-  where one over both lists would do; six queries copy a whole
-  `Query_Symbol` where `valid_symbol` would answer; and `debug_type` copies and restores
-  `chain` where an append and a pop would do.
-- **A large constant that is mostly zero is stored whole at `-opt=none`.** Each call that passes
-  `U.number(1)`, with `U` also holding a `[65536]u8`, adds 64 KB to the executable: 40 of them make
-  it 2.8 MB, against 0.2 for one. A `memset` and a store of the prefix that is not zero would
-  avoid it.
-- **Many managed locals with a `defer` are slow to check.** n blocks
-  `{ defer t += 1; s := string("a"); t += s.len(); }` take 1.5 seconds at 2000 and 5 at 4000 with
-  `-doc`, from a static `foreach` or written out. The cause is not known.
-- **`llvm_const` hides an unexpected kind of value.** It ends in `return "0"`, and writes
-  `null` for a pointer-like type whatever the value, where `llvm_type` calls `backend_fail`. No
-  program is known to reach either.
-- **More simplifications found in review (2026-12-25), not made.** In `emit_llvm_const.odin`,
-  `write_byte_array_value` could use `llvm_escape`, one `const_is_zero` test in `llvm_const`
-  could serve arrays, vectors, and records, `slice_literal_storage` builds one definition in
-  several places, and `const_operand` names every large constant `@.image.`. The `pointing`
+- **Simplifications found in review (2026-12-25), not made.** `prov_declare` and
+  `prov_declare_region` build one field path twice; `prov_call_moved_owner` looks redundant with
+  `prov_call_written_regions`, apart from its `.Static` event; `prov_link_retained` runs two
+  identical loops through an inner procedure, where one over both lists would do; and the `pointing`
   loop in `prov_load_places` looks redundant.
+- **Many managed locals in one procedure are slow to check.** n blocks
+  `{ defer t += 1; s := string("a"); t += s.len(); }` take 0.9 seconds at 2000 and 2.8 at 4000 with
+  `-doc`. Each block makes a slot and four blocks of the flow graph, and the provenance solver
+  copies its tables of all slots in and out of every one. A table that knows which of its pages
+  still hold what a block keeps would copy only the rest.
 - **A package directory whose path is over 260 characters.** On Windows it is L0327, "cannot find
   package". An extended-length path (`\\?\`) would reach it.
 - **A junction to a package directory is a second package.** Importing `real` and a junction
   `link` to it gives two types `T` that do not convert. [Import
   statement](design.md#import-statement) says that two names for one package refer to the same
   declarations, and does not say whether a link is such a name.
-- **Many managed locals with an exit after each make large IR.** Each exit writes the drop of every
-  local before it: n pairs of `r := R{i}; if (c()) { return; }` with a `hook(drop)` make 4 MB of IR
-  at 250, 15 at 500, and 61 at 1000. Exits could share a chain of cleanup blocks.
 - **The frame a `spawn` frees on an early exit has no regression test.** A program cannot see the
   default provider's live memory, and `tests/ll` cannot count a shape. Two spellings of one
   directory by an 8.3 name have none either, as a volume may make no such names.
-- **Simplifications found in the latest review (2026-12-25), not made.** In
-  `emit_llvm_cleanup.odin`, `drain_temporaries` and `register_array_cleanup` could be shorter, and
-  one procedure could emit a cleanup entry for both a scope's end and the unwind.
 - **An element of a container inserted into it.** `xs.append(xs[0])` and `m[3] = m[1]` copy a
   managed element, and `xs.insert(0, xs[1])` and `m.try_insert(2, m[1])` are L0512, as any call that
   borrows an argument from what it changes. [Container
@@ -215,6 +184,13 @@ a demonstrably smaller set of semantic rules.
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
   `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since
   `prov_argument_kind` answers `.Inout_Result` first.
+- **A map copies a key it is given.** [Maps](design.md#maps) says that a key is copied on insertion,
+  so `m[build()] = 1` and `m.find_or_insert(move(k), 1)` clone the key and drop the original, where
+  an element is moved in ([Container insertion](design.md#container-insertion)). For a key that owns
+  storage this is an allocation too many. Decide whether a temporary or a `move(k)` transfers.
+- **Where a type that is no key is reported.** `b: container.Set(f64) = {};` is L0586 at a line of
+  `core/container/set.loke`, with no note that names the use, as the first mention of the map is in
+  a member's signature.
 
 ## Package and import versioning
 

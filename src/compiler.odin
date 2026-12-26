@@ -283,6 +283,7 @@ Compiler :: struct {
 	lends_synchronized: map[Type_Id]bool, // `value_lends_synchronized`
 	lends_owning_synchronized: map[Type_Id]bool,
 	owns_allocator:     map[Type_Id]bool,
+	leads_to_allocator: map[Type_Id]bool,
 	view_reaches_provider: map[Type_Id]bool,
 	carrier_shapes:     map[Type_Id][]Carrier_Path,
 	// `type_places_within`, by the outer and the inner underlying type.

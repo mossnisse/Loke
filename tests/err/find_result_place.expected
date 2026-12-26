@@ -1,0 +1,15 @@
+L0512
+@8:106
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@9:113
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@10:114
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@11:121
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@13:90
+`x` cannot be assigned here: a read-only pointer of it is still in use

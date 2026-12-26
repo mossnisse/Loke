@@ -227,7 +227,7 @@ prov_fact_weight :: proc(facts: ^Prov_Facts) -> int {
 
 @(private = "file")
 param_reads_weight :: proc(reads: Param_Reads) -> int {
-	return int(bits.count_ones(reads.handles)) + int(bits.count_ones(reads.viewed))
+	return int(bits.count_ones(reads.handles)) + int(bits.count_ones(reads.owners)) + int(bits.count_ones(reads.viewed))
 }
 
 @(private = "file")

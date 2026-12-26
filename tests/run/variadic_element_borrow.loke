@@ -1,0 +1,38 @@
+// design.md "Variadic parameters": what a result takes of a pack's elements is what it
+// borrows, and no more of them: one field, or what lies below storage that ends.
+// tests/err/variadic_element_borrow.loke holds the results that are refused.
+package main;
+
+import "core:fmt";
+
+Item :: struct { view: []int, n: int }
+Record :: struct { items: []Item, view: []int }
+
+last :: proc(lists: ..[]Item) -> []Item { return lists[lists.len() - 1]; }
+items_of :: proc(records: ..Record) -> []Item { return records[0].items; }
+view_of :: proc(records: ..Record) -> []int { return records[0].view; }
+view_below :: proc(lists: ..[]Item) -> []int { return lists[0][0].view; }
+
+given :: proc(items: []Item) -> []Item { return last(items, items); }
+other_field :: proc(view: []int) -> []int {
+	items := [1]Item{Item{n = 1}};
+	return view_of(Record{items = items[:], view = view});
+}
+first_field :: proc(items: []Item) -> []Item {
+	numbers := [1]int{1};
+	return items_of(Record{items = items, view = numbers[:]});
+}
+below :: proc(view: []int) -> []int {
+	items := [1]Item{Item{view = view}};
+	return view_below(items[:]);
+}
+
+main :: proc() {
+	numbers := [3]int{7, 8, 9};
+	items := [2]Item{Item{view = numbers[:], n = 1}, Item{n = 2}};
+	fmt.println(given(items[:])[1].n, first_field(items[:])[0].n);
+	fmt.println(other_field(numbers[:])[1], below(numbers[:])[2]);
+	kept := view_below(items[:]);
+	items[0] = Item{n = 3};
+	fmt.println(kept[0], items[0].n);
+}

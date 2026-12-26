@@ -23,6 +23,13 @@ two_borrows :: proc() { x := 1; p, q := &mut x, &mut x; q^ = 2; p^ = 1; }
 two_reborrows :: proc(xs: []mut int) { p, q := xs, xs; q[0] = 2; p[0] = 1; }
 two_loaded :: proc(list: ^mut List) { p, q := list^.head, list^.head; q^ = 2; p^ = 1; }
 
+// A value copied from a mutable carrier uses all it points to while the values before it
+// are held, so none of those may be a reborrow of it, whatever its borrow was written as.
+swapped_reborrow :: proc(r: ^mut int) { p := &mut r^; q := &mut p^; p, q = q, p; }
+swapped_view :: proc(xs: []mut int) { p := xs; q := p[mut 1:]; p, q = q, p; }
+declared_reborrow :: proc(r: ^mut int) { p := &mut r^; q := &mut p^; a, b := q, p; }
+read_only_places :: proc(r: ^mut int) { p := &mut r^; q := &mut p^; a: ^int; b: ^int; a, b = q, p; }
+
 accepted :: proc(xs: []mut int) {
 	ys := [4]int{};
 	a, b := ys[mut :1], ys[mut 1:];
@@ -33,8 +40,11 @@ accepted :: proc(xs: []mut int) {
 	p, x = &mut y, 3;
 	p^ = 4;
 	xs[0], xs[1] = xs[1], xs[0];
+	p, a, b = a_reborrow(p), b, a;
 	first, count := xs[:], xs.len();
 	_ = first[0] + count;
 }
+
+a_reborrow :: proc(p: ^mut int) -> ^mut int { return p; }
 
 main :: proc() {}

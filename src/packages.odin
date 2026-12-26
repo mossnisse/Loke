@@ -385,11 +385,17 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 		note_unbound_import(c, file, imported, INVALID_PACKAGE)
 		return
 	}
-	alias := imported.alias.text != "" ? imported.alias.text : default_import_name(path)
+	written := imported.alias.text != ""
+	alias := written ? imported.alias.text : default_import_name(path)
 	if alias == "" {
 		note_unbound_import(c, file, imported, target)
 	}
-	append(&package_of(c, id).imports, Package_Import{target = target, span = imported.span, alias = alias})
+	append(&package_of(c, id).imports, Package_Import {
+		target     = target,
+		span       = imported.span,
+		alias      = alias,
+		alias_span = written ? imported.alias.span : imported.span,
+	})
 }
 
 // An import that binds no name in its file: one that failed, one whose path ends in

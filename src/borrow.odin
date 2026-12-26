@@ -9,6 +9,7 @@
 // `tests/run/m5b_trust_boundary.loke` keeps that list executable.
 package lokec
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "core:slice"
@@ -54,8 +55,7 @@ root_names_source :: proc(graph: ^Flow_Graph, root: Prov_Root) -> bool {
 	if root.kind != .Local || root.symbol == INVALID_SYMBOL {
 		return false
 	}
-	loans, viewed := graph.view_loans[root.symbol]
-	return viewed && len(loans) > 0 && !graph.step_views[root.symbol]
+	return len(graph.view_loans[root.symbol]) > 0 && !graph.step_views[root.symbol]
 }
 
 // How a diagnostic names a root: quoted source text, or the root's own
@@ -79,6 +79,15 @@ root_phrase :: proc(root: Prov_Root) -> string {
 		}
 	}
 	return fmt.tprintf("the %s it borrows", root_kind_text(root.kind))
+}
+
+// Whether a root is the element an `&mut` traversal lends for a step.
+root_is_step :: proc(graph: ^Flow_Graph, root: Prov_Root) -> bool {
+	return root.kind == .Local && root.symbol != INVALID_SYMBOL && graph.step_views[root.symbol]
+}
+
+root_noun :: proc(graph: ^Flow_Graph, root: Prov_Root) -> string {
+	return root_is_step(graph, root) ? "loop element" : root_kind_text(root.kind)
 }
 
 root_kind_text :: proc(kind: Root_Kind) -> string {
@@ -636,6 +645,8 @@ Prov_Solve :: struct {
 	// Scratch: the slots `live_place_bits` gathered, and the live slots holding a
 	// link (`live_reborrow_of`).
 	live_slots:   [dynamic]int,
+	// Scratch: a mask of loans of one root (`event_root_loans`).
+	met_loans:    []u8,
 	link_holders: [dynamic]int,
 	// Scratch: the loans a load has gone on through, and those it has yet to.
 	load_expanded: []bool,
@@ -684,6 +695,10 @@ Row_Bits :: struct {
 	at:       int,
 	// The value may point at the whole of what its loans name.
 	whole:    int,
+	// Per place loan: the value may be a borrow of its place, and so keeps the place lent
+	// (`place_loan_use`), where a view read out of the place may have come through the
+	// loan but is a copy of what is stored there.
+	lent:     int,
 	count:    int,
 	// Rows of every `apart` bit; of those and `whole`, as a borrow taken directly has;
 	// and of the `at` bits and `whole`.
@@ -700,7 +715,8 @@ make_row_bits :: proc(graph: ^Flow_Graph, loans: int) -> (bits: Row_Bits) {
 		bits.apart = bits.count
 		bits.at = bits.apart + places
 		bits.whole = bits.at + len(graph.pointings)
-		bits.count = bits.whole + 1
+		bits.lent = bits.whole + 1
+		bits.count = bits.lent + places
 	}
 	return
 }
@@ -725,6 +741,12 @@ make_bit_masks :: proc(state: ^Prov_Solve) {
 @(private)
 place_bit :: proc(state: ^Prov_Solve, place_loan: int) -> int {
 	return state.bits.place + place_loan
+}
+
+// The bit of a value that keeps the place lent (`Row_Bits.lent`).
+@(private)
+lent_bit :: proc(state: ^Prov_Solve, place_loan: int) -> int {
+	return state.bits.lent + place_loan
 }
 
 @(private)
@@ -756,7 +778,7 @@ place_loan_use :: proc(state: ^Prov_Solve, place_loan: int, live: []Slot_Use, us
 	if live[snapshot] != .None {
 		return uses[snapshot], true
 	}
-	bit := place_bit(state, place_loan)
+	bit := lent_bit(state, place_loan)
 	if !bit_get(carrying.row, bit) {
 		return {}, false
 	}
@@ -792,7 +814,7 @@ live_place_bits :: proc(state: ^Prov_Solve, live: []Slot_Use, read: bool) -> Liv
 
 // Iterates every still-valid loan held by some slots, as (slot, loan index):
 // each slot with a later use (`live_loans`), or each of a list (`slots_loans`).
-@(private = "file")
+@(private)
 Live_Loans :: struct {
 	state: ^Prov_Solve,
 	slots: []int,
@@ -831,6 +853,25 @@ next_live_loan :: proc(it: ^Live_Loans) -> (slot: int, index: int, ok: bool) {
 			it.loans = set_bits(reach_row(it.state, it.state.reach, it.slot), it.state.loans)
 		}
 	}
+}
+
+// A few loans, as the bytes of a row from `first` on that name them.
+@(private)
+Loan_Mask :: struct {
+	bytes: []u8,
+	first: int,
+}
+
+// The first loan of `loans` that `slot` holds.
+@(private)
+held_loan :: proc(state: ^Prov_Solve, slot: int, loans: Loan_Mask) -> (index: int, held: bool) {
+	row := reach_row(state, state.reach, slot)[loans.first:]
+	for mask, at in loans.bytes {
+		if both := mask & row[at]; both != 0 {
+			return (loans.first + at) * 8 + int(intrinsics.count_trailing_zeros(both)), true
+		}
+	}
+	return
 }
 
 // Sets up `state` as a walk reaches `block`; false for a block no path reaches.
@@ -894,6 +935,7 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	state.released = make([]bool, state.loans, graph.alloc)
 	state.released_indices = make([dynamic]int, graph.alloc)
 	state.live_slots = make([dynamic]int, graph.alloc)
+	state.met_loans = make([]u8, state.row_bytes, graph.alloc)
 	state.link_holders = make([dynamic]int, graph.alloc)
 	state.load_expanded = make([]bool, state.loans, graph.alloc)
 	state.load_pending = make([]u8, state.row_bytes, graph.alloc)
@@ -1367,6 +1409,7 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 		}
 		if at := event.place_loan - 1; at >= 0 {
 			bit_mark(state.merged, place_bit(state, at))
+			bit_mark(state.merged, lent_bit(state, at))
 			bit_clear(state.merged, state.bits.apart + at)
 		}
 		// A switch's payload is only viewed there, so its carriers point where they did.
@@ -1632,36 +1675,43 @@ settle_pointed_path :: proc(
 ) {
 	graph := state.graph
 	for below in pointing.below {
-		at := prov_concat_path(graph, path, merged ? nil : below)
-		found := false
-		for known in pointing.paths {
-			found ||= prov_same_path(known, at) || repeats && path_has_prefix(at, known)
-		}
-		if !found {
-			prov_add_pointed_path(graph, pointing, at)
+		at := Carried_Place{path, merged ? nil : below}
+		known := narrow_through(state, pointing, at, repeats, own, through)
+		if !known {
+			prov_add_pointed_path(graph, pointing, prov_concat_path(graph, at.path, at.below))
 			state.pointings_grew = true
 			note_pointing_changed(state, pointing)
+			narrow_through(state, pointing, at, repeats, own, through)
 		}
-		for len(pointing.through) < len(pointing.paths) {
-			all := make([]u8, (len(graph.place_loans) + 7) / 8, graph.alloc)
-			slice.fill(all, 0xff)
-			append(&pointing.through, all)
+	}
+}
+
+// Leaves the paths of `pointing` that `at` is in what a borrow there came through as well.
+// Whether one of them stands for `at`: the same place, or any it is in when `repeats`.
+@(private = "file")
+narrow_through :: proc(state: ^Prov_Solve, pointing: ^Prov_Pointing, at: Carried_Place, repeats: bool, own: int, through: []u8) -> (known: bool) {
+	graph := state.graph
+	for len(pointing.through) < len(pointing.paths) {
+		all := make([]u8, (len(graph.place_loans) + 7) / 8, graph.alloc)
+		slice.fill(all, 0xff)
+		append(&pointing.through, all)
+	}
+	for path, position in pointing.paths {
+		if !joined_has_prefix(at.path, at.below, path) {
+			continue
 		}
-		for known, position in pointing.paths {
-			if !path_has_prefix(at, known) {
-				continue
-			}
-			for &byte, index in pointing.through[position] {
-				kept := state.came_through[index]
-				if through != nil { kept |= through[index] }
-				if own >= 0 && own >> 3 == index { kept |= 1 << u8(own & 7) }
-				if byte &~ kept != 0 {
-					byte &= kept
-					note_pointing_changed(state, pointing)
-				}
+		known ||= repeats || len(path) == len(at.path) + len(at.below)
+		for &byte, index in pointing.through[position] {
+			kept := state.came_through[index]
+			if through != nil { kept |= through[index] }
+			if own >= 0 && own >> 3 == index { kept |= 1 << u8(own & 7) }
+			if byte &~ kept != 0 {
+				byte &= kept
+				note_pointing_changed(state, pointing)
 			}
 		}
 	}
+	return
 }
 
 @(private = "file")
@@ -1829,7 +1879,10 @@ mark_released :: proc(state: ^Prov_Solve, loans: []int, revived: bool, reach: []
 	if len(loans) == 0 {
 		return
 	}
-	for slot in 0 ..< state.slots {
+	for handle, slot in state.reach_handles {
+		if handle == 0 {
+			continue // an empty row, as most are where a block's own temporaries end
+		}
 		row := reach_row(state, reach, slot)
 		for index in loans {
 			stale := state.loans + index
@@ -1843,7 +1896,7 @@ mark_released :: proc(state: ^Prov_Solve, loans: []int, revived: bool, reach: []
 }
 
 // The loans of `root`, by index in `graph.loans`.
-@(private = "file")
+@(private)
 root_loans :: proc(state: ^Prov_Solve, root: Root_Id) -> []int {
 	if root == NO_ROOT || int(root) >= len(state.loans_of_root) {
 		return nil
@@ -1940,14 +1993,19 @@ land_load :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, loss: Prec
 // What is loaded through a carrier holding a place loan's bit is read out
 // through that loan, so it carries the bit on (`place_loan_use`), and an
 // access through it is the loan's own: `&mut left^` for a `&mut left`
-// binding, or what a call given it reaches.
+// binding, or what a call given it reaches. A read-only view read out is a copy of the
+// one stored there, and keeps no place lent (design.md "Weakening and reborrows").
 @(private = "file")
 carry_place_bits :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
+	copies := prov_slot_is_loaded_read_only(state.graph, event.slot)
 	for carrier in event.into {
 		row := reach_row(state, reach, carrier)
 		for index in 0 ..< len(state.graph.place_loans) {
 			if bit := place_bit(state, index); bit_get(row, bit) {
 				bit_mark(state.merged, bit)
+				if !copies && bit_get(row, lent_bit(state, index)) {
+					bit_mark(state.merged, lent_bit(state, index))
+				}
 			}
 		}
 	}
@@ -2039,10 +2097,15 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 				}
 			}
 		}
-		for index in reads {
-			if every || slot_carrier_type(graph, index) == moved.into || slot_carrier_type(graph, index) == INVALID_TYPE {
-				bytes_or(reach_row_written(state, reach, index), state.merged)
-				state.precision[index] |= loss
+		for part, at in ([2][]int{reads, event.into}) {
+			for index in part {
+				if at == 1 && !(names_own_carrier(graph, index) && slot_is_shared_by_value(graph, index)) {
+					continue
+				}
+				if every || slot_carrier_type(graph, index) == moved.into || slot_carrier_type(graph, index) == INVALID_TYPE {
+					bytes_or(reach_row_written(state, reach, index), state.merged)
+					state.precision[index] |= loss
+				}
 			}
 		}
 	}
@@ -2057,10 +2120,27 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 
 // Whether `slot`, of a call's argument, is a carrier in a record passed by value, which
 // is storage of the call's own: the call may move what it holds, and write through it,
-// but stores nothing there its caller sees.
+// but what it stores there its caller sees only where the two share it
+// (`slot_is_shared_by_value`).
 @(private)
 names_own_carrier :: proc(graph: ^Flow_Graph, slot: int) -> bool {
 	return len(graph.prov_slots[slot].path) > 0
+}
+
+// Whether `slot` is held in a parameter's own binding, which nothing in its body
+// writes.
+@(private)
+slot_is_read_only_binding :: proc(graph: ^Flow_Graph, slot: int) -> bool {
+	sym := symbol_of(graph.k.c, graph.prov_slots[slot].symbol)
+	return sym != nil && sym.kind == .Parameter && sym.immutable && !slot_is_shared_by_value(graph, slot)
+}
+
+// design.md "Retaining a borrow": whether `slot` is an atomic's or a lock's in storage
+// its value owns, which a copy of the value passed to a call shares.
+@(private)
+slot_is_shared_by_value :: proc(graph: ^Flow_Graph, slot: int) -> bool {
+	entry := graph.prov_slots[slot]
+	return value_shares_synchronized_at(graph.k.c, entry.content_shape, entry.path)
 }
 
 // The loans of storage a `Rearrange` may store in through a carrier its argument held
@@ -2467,17 +2547,20 @@ publish_replaced_slots :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u
 solve_loan_liveness :: proc(state: ^Prov_Solve) {
 	graph := state.graph
 	queue := block_queue_last_first(graph)
+	// What the many blocks nothing follows leave with, as each unwind's last.
+	none := block_table_uniform(Slot_Use.None, state.slots, graph.alloc)
+	nowhere := block_table_uniform(NO_SPAN, state.slots, graph.alloc)
 	for id in worklist_pop(&queue) {
 		block := graph.blocks[id]
+		live_like, use_like := none, nowhere
 		mem.zero_slice(state.live)
 		slice.fill(state.uses, NO_SPAN)
-		first: ^Flow_Block
 		for successor in block.succs {
 			target := graph.blocks[successor]
 			if target.live_entry == nil {
 				continue
 			}
-			if first == nil { first = target }
+			if raw_data(live_like) == raw_data(none) { live_like, use_like = target.live_entry, target.use_entry }
 			for page, at in target.live_entry {
 				for value, offset in page {
 					index := at * BLOCK_TABLE_PAGE + offset
@@ -2488,8 +2571,8 @@ solve_loan_liveness :: proc(state: ^Prov_Solve) {
 				}
 			}
 		}
-		block_table_take(&block.live_exit, state.live, first == nil ? nil : first.live_entry, graph.alloc)
-		block_table_take(&block.use_exit, state.uses, first == nil ? nil : first.use_entry, graph.alloc)
+		block_table_take(&block.live_exit, state.live, live_like, graph.alloc)
+		block_table_take(&block.use_exit, state.uses, use_like, graph.alloc)
 		for index := len(block.prov) - 1; index >= 0; index -= 1 {
 			run_live_event(block.prov[index], state.live, state.uses)
 		}

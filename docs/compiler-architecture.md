@@ -500,6 +500,14 @@ one, at each repeat of a loop's header, and at each `drop` hook a scope's end
 runs, and walks the applicable cleanups. Unwind blocks record liveness for provenance but
 do not report lifecycle errors or add normal-path cleanup points.
 
+A `return`, `or_return`, `break`, or `continue` writes the cleanup it owes in place, up to eight
+registrations. One that owes more starts a block at each, and a later exit to the same destination
+branches into the block of the first registration that owes the same rest (`leave_scopes`,
+`Exit_Chain`), so n managed locals with an exit after each cost n drops rather than n * n / 2. A
+debugger and a panic's trace show shared cleanup at the end of the procedure or the loop. The
+returned value is registered for the unwind by each exit, and handed over to the registration that
+the shared block ends (`unwind_hand_over`), which keeps a replay newest first.
+
 `borrow.odin` and the `borrow_*` files beside it track two related facts:
 
 - **Root provenance:** which storage a view, pointer-like result, or aggregate
@@ -885,7 +893,8 @@ Keep these contracts:
   read of each parameter (`Region_Read`), apart for what the argument names
   (`Region_Set.named`) and what its carriers lead to (`Region_Set.below`): a value
   holding owners alone takes only what the owners there are in, not what the handles
-  beside them name. A read of a carrier leaves that open, as does a carrier parameter's
+  beside them name, and what a call through a `dyn` slot may build takes the handles alone
+  (`prov_argument_handles`). A read of a carrier leaves that open, as does a carrier parameter's
   own region, seeded as what it views (`prov_parameter_read`), a record parameter read
   whole (`prov_region_for_symbol`), and a value holding carriers read through a pointer
   parameter (`prov_merge_read_through`); a read through the carrier, or through a local
@@ -1092,7 +1101,10 @@ The checks run on the `Prov_Diagnose` graph:
   `Compiler.lent_globals`, the globals a borrow of which some body returns,
   retains, or stores through a carrier, which the thread summaries collect
   from each body's `Escape`, `Retain`, and `Publish` events
-  (`note_lent_global`). The emission contract validates each recorded spawn.
+  (`note_lent_global`). A call that may run a block (`Body_Summary.spawns`,
+  settled with the write effects) emits `Task_Call` with what its arguments
+  hold, which `check_lent_writers` checks as it does what is live at a
+  `Task_Start`. The emission contract validates each recorded spawn.
 - **`thread_local` effects depend on the executor.** A spawned call's effects
   are recorded with `task_effects` set, and none of its `thread_local` writes
   become accesses at the spawn (`prov_effect_call`). A bare block's call is
@@ -1701,7 +1713,8 @@ From the repository root:
 .\test-all.ps1 -Exhaustive          # quick gate and the exhaustive f32 sweep
 ```
 
-The quick gate checks heading citations, that every bundled document's links to
+The quick gate checks heading citations and the documents' links and anchors
+(`check-citations.ps1`), that every bundled document's links to
 other documents resolve inside the release zip (`bundle.ps1`, which also stages
 that zip for release.yml), and layering, runs unit tests, rebuilds
 `lokec.exe`, and runs baseline integration tests. `-Full` adds the checker
@@ -1826,8 +1839,7 @@ as a `Segmentation_Fault`, intermittently and in whichever test was deleting. A
 delete the shell cannot do may also raise a message box, which the suite then
 waits on forever. `test-all.ps1` rejects the call.
 
-For documentation-only changes, check local links, and run `check-citations.ps1`
-and `bundle.ps1`;
+For documentation-only changes, run `check-citations.ps1` and `bundle.ps1`;
 compile affected examples or run the tutorial suite when needed. A full compiler
 gate is unnecessary. Preserve cited headings when reorganizing this guide.
 
@@ -1956,7 +1968,12 @@ API:
   whose drop hook counts is dropped exactly once on each path, including a panicking
   comparator or drop under `unwind` on wrapped and unwrapped rings (`tests/trap/lib_deque_*`).
   `tests/err/lib_deque_borrows` and `lib_priority_queue_borrows` keep a compiler or
-  library change from quietly unhooking a borrow or a region.
+  library change from quietly unhooking a borrow or a region. `Set` is checked against an
+  array of flags, with sets of random members as the other operand, and `Ordered_Set`
+  against `Set`. `Ordered_Map` is checked against a sorted array, and the package's own
+  `ordered_map_test.loke` checks the shape of the tree at every size up to three levels.
+  `Slot_Map` is checked against an array of its entries and of every handle that was removed,
+  and its own `slot_map_test.loke` runs slots through their last generations.
 - For `core:time`: known answers checked against another calendar
   implementation, at both ends of every range and around 1970; a walk over
   every day from 0000-01-01 to 9999-12-31; every parse error; and a

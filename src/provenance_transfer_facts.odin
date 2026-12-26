@@ -55,7 +55,7 @@ prov_value_aliases :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_Alias 
 }
 
 // design.md "Temporaries and procedure boundaries": a view of a materialized
-// owner names the hidden storage holding that owner's carriers. Queries can
+// owner names the hidden storage holding that owner's carriers and handles. Queries can
 // discover the view first, so record that fact once for every replay round.
 prov_note_borrowed_owner :: proc(graph: ^Flow_Graph, id: Value_Id) {
 	borrow, ok := prov_value_transfer(graph, id).(Prov_Transfer_Borrow)
@@ -64,6 +64,11 @@ prov_note_borrowed_owner :: proc(graph: ^Flow_Graph, id: Value_Id) {
 	if recorded { graph.effect_program.borrowed_owners[id] = true }
 	prov_effect_scope(graph, recorded, Prov_Effect_Borrow_Owner{id})
 	for alias in prov_value_aliases(graph, borrow.owner) { prov_add_written_alias(graph, borrow.storage, alias) }
+	// A store being recorded copies nothing by what this reads (`Prov_Self_Reads`).
+	reads := graph.self_reads
+	graph.self_reads = nil
+	prov_define_value_regions(graph, prov_root_for_storage(graph, borrow.storage), nil, borrow.owner)
+	graph.self_reads = reads
 }
 
 // The region of an allocator operand; a zero one selects the default.

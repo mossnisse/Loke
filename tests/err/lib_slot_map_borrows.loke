@@ -1,0 +1,57 @@
+package main;
+
+import "core:container";
+
+// standard-library.md "Slot maps": a slot map cannot change while a value is lent or the
+// map is read, a handle belongs to one type of value, and a value's own borrow is carried.
+// A handle itself borrows nothing.
+
+use :: proc(value: $T) {}
+
+value_then_remove :: proc(m: inout container.Slot_Map(int), handle: container.Handle(int)) {
+	value := m.find(handle);
+	m.remove(handle);
+	use(value);
+}
+
+place_then_insert :: proc(m: inout container.Slot_Map(int), handle: container.Handle(int)) {
+	place := &mut m[handle];
+	m.insert(1);
+	place^ = 2;
+}
+
+iterate_and_remove :: proc(m: inout container.Slot_Map(int)) {
+	foreach (handle, _ in m) { m.remove(handle); }
+}
+
+values_then_clear :: proc(m: inout container.Slot_Map(int)) {
+	values := m.as_slice();
+	m.clear();
+	use(values);
+}
+
+handles_only :: proc(m: inout container.Slot_Map(int)) -> container.Handle(int) {
+	handle := m.insert(1);
+	m.insert(2);
+	m.clear();
+	return handle;
+}
+
+other_type :: proc(m: container.Slot_Map(int), handle: container.Handle(string)) -> bool {
+	return handle in m;
+}
+
+forged :: proc() -> container.Handle(int) {
+	return {slot = 1, generation = 2};
+}
+
+kept_past_its_source :: proc() {
+	m: container.Slot_Map(string_view) = {};
+	{
+		local := string("text");
+		m.insert(local);
+	}
+	use(m.len());
+}
+
+main :: proc() {}

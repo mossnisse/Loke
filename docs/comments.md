@@ -5687,7 +5687,49 @@ boundaries and API shapes follow a few common choices:
   `remove(0)` then changes one type and one call. The queue is not a `Sequence`, because
   an index into a heap means nothing a caller could use, and has no `==`, because two
   equal queues can have different layouts.
-- **Neither queue is a language built-in.** Nothing here needs the compiler, and the
+- **A `Set` is a map with nothing in it, and changes in place.** A map whose values
+  take no space already has the storage, the seeds, the clone and drop, and the
+  failure behavior a set needs, so the set adds names. It has the verbs of the index
+  sets and not their `|` and `&`: an operator would allocate from an allocator the
+  expression does not name, and a union written as a clone and `insert_all` shows both.
+  `insert` answers whether the value was absent, which is the question a search asks
+  of its visited set, in one probe. `retain` removes as it walks, which a program
+  cannot write over a map without collecting the keys first: a removal leaves its slot
+  in place. The type asks for no `Hashable(T)`, since that bound is an expression
+  requirement and does not see the private `hash` of a type in `package main`, while a
+  map's key policy does.
+- **An `Ordered_Map` is a B-tree in one dynamic array.** Its nodes hold up to eleven
+  entries and name each other by index, so the array's clone, drop, allocator, and
+  growth are the map's, and the tree needs no unchecked code. A node that a removal
+  frees gives its place to the last one, so there is no list of unused nodes, and
+  `shrink` is the array's. A node knows its parent, which costs a write to each child
+  that moves and lets an iterator be two positions rather than two paths. Within a node
+  the keys are scanned and not bisected: among 1000 `int`s a lookup took 38 ns rather
+  than 64 (`-opt=speed`, 2026-12-26), as long as bisecting one sorted array.
+- **The nearest entries are named by what they are next to.** `at_or_after`, `after`,
+  `at_or_before`, and `before` say which of the four a call wants, where `ceiling`,
+  `higher`, `floor`, and `lower`, or a lower and an upper bound, have to be learned.
+- **`m[key] = v` does not add an entry to an ordered map.** An index a program declares
+  gives a place that exists, and only the built-in map's form creates one
+  ([Indexing and slicing](design.md#indexing-and-slicing)). `insert` adds, and `m[key]`
+  can then be read, written, and changed in place.
+- **A `Slot_Map` keeps its values side by side, and its slots apart.** With the values in
+  the slots, finding one would take one step instead of two, and iterating would pass
+  over the holes that removals leave, for the rest of the map's life. A table of entities
+  is walked every frame. The values are then an ordinary dynamic array, so its hooks and
+  a slice of it are free, and no unchecked code is needed. A slot records which slot each
+  position belongs to as well, so the vacant ones are simply those past the values: there
+  is no free list whose end needs a mark, and one array fewer to grow.
+- **A stale handle never names a later value, whatever the count.** A slot counts its
+  values in 32 bits, which a program that spawns and removes a million a second in one
+  slot uses up within an hour. Wrapping would let an old handle match again, silently. The
+  slot is given up instead, at a cost of twelve bytes. For the same reason `shrink` and
+  `clear` keep the slots.
+- **A `Handle(T)` carries the type it finds and not the map.** The type costs nothing and
+  refuses a handle to another table. Telling two maps of one type apart would take a
+  number for each map, in every handle, and a copy of a map answers to the handles of the
+  original, which is what a snapshot wants.
+- **None of these is a language built-in.** Nothing here needs the compiler, and the
   [package rule](standard-library.md#small-packages-and-explicit-imports) keeps what
   needs no compiler out of `base:`.
 
@@ -6516,6 +6558,12 @@ Measured on 2026-11-22, one such global beside a 64 KiB variant adds about
 falls with the variant's size: 6 characters a byte. The executable holds the
 same bytes either way. That is too little to carry a second spelling of
 union globals, until a program has many of them.
+
+Such a constant is also stored whole, 64 KiB in the executable for each value
+that differs. 40 of them came to 2.8 MB at `-opt=none` and 0.2 at `-opt=speed`,
+where LLVM drops those a call does not read (2026-12-25). Clearing a slot and
+storing only the part that is not zero would save the bytes, but a use now
+costs an address and no copy, and would then clear 64 KiB each time it runs.
 
 ### A long anonymous type is named by a digest
 

@@ -153,6 +153,8 @@ Body_Summary :: struct {
 	reads:  []Symbol_Id,
 	reach:  []Global_Effect,
 	use:    Region_Set,
+	// It may run a `parallel` block.
+	spawns: bool,
 }
 
 // The whole summary of `body`, or an empty one for a body the effects did not
@@ -218,6 +220,9 @@ Body_Effects :: struct {
 	own_reads: Global_Set,
 	reads:     Global_Set,
 	calls:     []Effect_Call,
+	// Whether its own part, then all of it, may run a `parallel` block.
+	own_spawns: bool,
+	spawns:     bool,
 	// For `thread_fact_bodies`: it has a `parallel` statement, and it names a
 	// global whose own storage it could lend.
 	has_parallel:   bool,
@@ -599,6 +604,17 @@ effect_call_reach :: proc(c: ^Compiler, body: Symbol_Id, target: Effect_Call) ->
 	return out.list[:]
 }
 
+// Whether one call may run a `parallel` block, itself or in what it calls.
+@(private)
+effect_call_spawns :: proc(c: ^Compiler, body: Symbol_Id, target: Effect_Call) -> bool {
+	for part in call_parts(c, body, target, open = true) {
+		if part_summary(c, part).spawns {
+			return true
+		}
+	}
+	return false
+}
+
 // The settled writes of one call. A union is settled once per key.
 @(private)
 effect_call_writes :: proc(c: ^Compiler, body: Symbol_Id, target: Effect_Call) -> []Symbol_Id {
@@ -719,7 +735,9 @@ compute_global_writes :: proc(k: ^Checker) -> bool {
 		whole := &program.whole[index]
 		whole.writes = slice.clone(body.writes.list[:], c.semantic_allocator)
 		whole.reads = slice.clone(body.reads.list[:], c.semantic_allocator)
+		whole.spawns = body.spawns
 		program.own[index] = whole^
+		program.own[index].spawns = body.own_spawns
 		if c.callback_summaries[body.symbol] != nil {
 			program.own[index].writes = slice.clone(body.own.list[:], c.semantic_allocator)
 			program.own[index].reads = slice.clone(body.own_reads.list[:], c.semantic_allocator)
@@ -760,6 +778,7 @@ collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool)
 			own_reads  = {list = slice.clone_to_dynamic(graph.effect_reads[:], context.temp_allocator)},
 			reads      = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
 			calls      = slice.clone(graph.effect_calls[:], context.temp_allocator),
+			own_spawns     = graph.has_parallel,
 			has_parallel   = graph.has_parallel,
 			names_lendable = c.thread_summaries_wanted && graph_names_lendable_global(graph),
 		}
@@ -958,7 +977,6 @@ settle_body_effects :: proc(c: ^Compiler, bodies: []Body_Effects) {
 		for call in body.calls {
 			append(&list, ..call_parts(c, body.symbol, call, open = false))
 		}
-
 		parts[index] = list[:]
 	}
 	numbers := number_body_globals(c, bodies)
@@ -970,17 +988,30 @@ settle_body_effects :: proc(c: ^Compiler, bodies: []Body_Effects) {
 			reached := &bodies[part.body]
 			grew |= add_part_to_set(c, numbers, &body.own, reached.writes if part.whole else reached.own, part)
 			grew |= add_part_to_set(c, numbers, &body.own_reads, reached.reads if part.whole else reached.own_reads, part)
+			grew |= set_flag(&body.own_spawns, reached.spawns if part.whole else reached.own_spawns)
 		}
 		grew |= add_part_to_set(c, numbers, &body.writes, body.own, {})
 		grew |= add_part_to_set(c, numbers, &body.reads, body.own_reads, {})
+		grew |= set_flag(&body.spawns, body.own_spawns)
 		for part in settle.closing[index] {
 			grew |= add_part_to_set(c, numbers, &body.writes, bodies[part.body].writes, part)
 			grew |= add_part_to_set(c, numbers, &body.reads, bodies[part.body].reads, part)
+			grew |= set_flag(&body.spawns, bodies[part.body].spawns)
 		}
 		if grew {
 			part_fixpoint_grew(&settle, index)
 		}
 	}
+}
+
+// Whether setting `flag` where `value` is set changed it.
+@(private = "file")
+set_flag :: proc(flag: ^bool, value: bool) -> bool {
+	if flag^ || !value {
+		return false
+	}
+	flag^ = true
+	return true
 }
 
 // Numbers, by symbol, every global a body names itself, the only ones its sets can

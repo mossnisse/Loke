@@ -6,6 +6,8 @@ import "core:mem"
 
 // The state only the provenance modes build.
 Prov_State :: struct {
+	// Past the alias `prov_add_written_alias` found last, where it looks first.
+	next_alias:      int,
 	input: ^Prov_Input,
 	// The conversions the walk is evaluating the sources of (`prov_repr`).
 	converting: [dynamic]Prov_Converting,
@@ -297,6 +299,8 @@ Prov_Kind :: enum u8 {
 	// is `slot`, and every task started in it.
 	Task_Start,
 	Task_Join,
+	// A call that may start tasks and join them is given what `sources` hold.
+	Task_Call,
 	// The body's own write of the global `symbol`, or with `access` `Read` its
 	// reach through what the global stores, made by a call `name` describes
 	// when it is not empty. Emitted only inside a `parallel` block.
@@ -429,6 +433,8 @@ Prov_Event :: struct {
 	// Checks nothing when a diagnostic was reported inside its span: it uses again
 	// what an expression there used, and one report of that is enough.
 	repeats_inner: bool,
+	// Nil, or the call whose default this is an event of, which is where it is reported.
+	default_of:    ^Default_Use,
 	// The span of the call whose start runs this event of a reserved loan
 	// (`prov_start_reserved`), or zero, which no call's span is. Checks nothing
 	// when a diagnostic was reported inside the call, as for a later argument

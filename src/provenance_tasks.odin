@@ -86,6 +86,30 @@ prov_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 	}
 }
 
+// design.md "Globals while tasks run": a call that may start a task holds what its
+// arguments and its captures lend it while the task runs, so a mutable borrow of a global
+// among that is checked as one in use at a `spawn` is.
+@(private)
+prov_lend_to_tasks :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, actuals: [][]int) {
+	c := graph.k.c
+	if !c.global_writes_ready || c.thread_facts_pending || len(c.lent_globals) == 0 && len(c.thread_exit_drops) == 0 {
+		return
+	}
+	input := prov_input_call(graph, v)
+	lent := callee
+	for actual, index in actuals {
+		if input.arguments[index].mode == .Inout || prov_type_reaches_mutable(c, input.arguments[index].type) {
+			lent = prov_join(graph, lent, actual)
+		}
+	}
+	if len(lent) == 0 {
+		return
+	}
+	if target, known := call_effect(c, v); known && effect_call_spawns(c, graph.literal.symbol, target) {
+		prov_emit(graph, Prov_Event{kind = .Task_Call, sources = prov_join(graph, lent, prov_load_deep(graph, lent, v.span)), span = v.span})
+	}
+}
+
 // The procedure a spawn's task runs: its `run` wrapper, or the declared
 // callee when the effect analysis has no body for the wrapper.
 @(private = "file")

@@ -1,0 +1,24 @@
+// design.md "Values that contain borrows": `append` copies a spread's elements in, so the
+// array borrows what each of them does, and not the slice they were spread from.
+// tests/run/append_spread_borrow.loke holds the appends that are fine.
+package main;
+
+Item :: struct { n: int }
+Record :: struct { item: ^Item, list: [dynamic]int }
+Store :: struct { kept: [dynamic]^Item }
+
+pointer :: proc() { x := Item{n = 1}; b := [1]^Item{&x}; a := [dynamic]^Item{}; a.append(..b[:]); x = Item{}; _ = (a[0]^.n); }
+element :: proc() { x := [dynamic]Item{Item{n = 1}}; b := [1]^Item{&x[0]}; a := [dynamic]^Item{}; a.append(..b[:]); x.clear(); _ = (a[0]^.n); }
+after_another :: proc() { x, y := Item{n = 1}, Item{n = 2}; b := [1]^Item{&x}; a := [dynamic]^Item{}; a.append(&y, ..b[:]); x = Item{}; _ = (a[1]^.n); }
+fallible :: proc() { x := Item{n = 1}; b := [1]^Item{&x}; a := [dynamic]^Item{}; _ = a.try_append(..b[:]); x = Item{}; _ = (a[0]^.n); }
+mutable :: proc() { x := Item{n = 1}; b := [1]^mut Item{&mut x}; a := [dynamic]^mut Item{}; a.append(..b[:]); x = Item{}; a[0]^.n = 2; }
+managed :: proc() { x := Item{n = 1}; b := [1]Record{Record{item = &x}}; a := [dynamic]Record{}; a.append(..b[:]); x = Item{}; _ = (a[0].item^.n); }
+in_field :: proc() { s := Store{}; x := Item{n = 1}; b := [1]^Item{&x}; s.kept.append(..b[:]); x = Item{}; _ = (s.kept[0]^.n); }
+through :: proc(s: ^mut Store) { x := Item{n = 1}; b := [1]^Item{&x}; s^.kept.append(..b[:]); }
+unmarked :: proc(s: ^mut Store, items: []^Item) { s^.kept.append(..items); }
+returned :: proc() -> [dynamic]^Item { x := Item{n = 1}; b := [1]^Item{&x}; a := [dynamic]^Item{}; a.append(..b[:]); return a; }
+
+collected :: proc(items: []^Item) -> [dynamic]^Item { a := [dynamic]^Item{}; a.append(..items); return a; }
+by_callee :: proc() { x := Item{n = 1}; b := [1]^Item{&x}; a := collected(b[:]); x = Item{}; _ = (a[0]^.n); }
+
+main :: proc() {}

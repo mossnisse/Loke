@@ -1,0 +1,29 @@
+// design.md "Values that contain borrows", "Creating and releasing slices and dynamic arrays":
+// a container that `make` returns holds no borrow until one is stored in it, so it may be
+// stored where its elements may.
+// tests/err/make_holds_no_borrow.loke holds the refused uses.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+Item :: struct { n: int }
+Store :: struct { items: [dynamic]^Item, first: ^Item }
+
+reset :: proc(s: ^mut Store) { s^.items = make([dynamic]^Item, 0, 4); }
+keep :: proc(s: ^mut Store, @(escape=stored) item: ^Item) {
+	items := make([dynamic]^Item, 0);
+	items.append(item);
+	s^.first = items[0];
+	named := try_make(map[int]^Item, 4, mem.default_allocator()) or_else panic("out of memory");
+	named[1] = item;
+	s^.items.append(named[1]);
+}
+
+main :: proc() {
+	one, two := Item{n = 1}, Item{n = 2};
+	s := Store{first = &one};
+	reset(&mut s);
+	keep(&mut s, &two);
+	fmt.println(s.first^.n, s.items[0]^.n, s.items.len());
+}

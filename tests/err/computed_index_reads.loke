@@ -1,21 +1,31 @@
-// design.md "Weakening and reborrows": an element read through a mutable carrier
-// reborrows it read-only, from where the carrier is read, which is before the
-// index is evaluated (design.md "Evaluation order"). So an index that runs the
-// program's code may read through the carrier, and may not write through it.
+// design.md "Evaluation order": an element is found after its index, so an index that
+// runs the program's code may write through the carrier the element is read through
+// (tests/run/index_writes_through_carrier.loke). It may not free or replace the storage the
+// operand views or was found in, nor write what an earlier argument borrows.
 package main;
 
 @(move_only) Job :: struct { d: int }
-Holder :: struct { jobs: [dynamic]Job }
+Holder :: struct { pair: Box([2]Job), rows: [dynamic][dynamic]Job, inner: ^mut Holder }
 
+one :: proc(job: Job) -> int { return job.d; }
+at :: proc(job: ^Job) -> int { return job^.d; }
 less :: proc(left, right: Job) -> bool { return left.d < right.d; }
-last :: proc(values: []Job) -> int { return values.len() - 1; }
-grab :: proc(values: []mut Job) -> int { values[1].d = 0; return 0; }
 grow :: proc(jobs: ^mut [dynamic]Job) -> int { jobs^.append(Job{d = 1}); return 0; }
-clear :: proc(holder: ^mut Holder) -> int { holder^.jobs = [dynamic]Job{}; return 0; }
+add :: proc(holder: ^mut Holder) -> int { holder^.rows.append([dynamic]Job{}); return 0; }
+fresh :: proc(holder: ^mut Holder) -> int { holder^.pair = box([2]Job{Job{1}, Job{2}}); return 0; }
 
-read :: proc(values: []mut Job) -> bool { return less(values[last(values)], values[0]); }
-written :: proc(values: []mut Job) -> bool { return less(values[grab(values)], values[1]); }
-grown :: proc(jobs: ^mut [dynamic]Job) -> bool { return less(jobs^[grow(jobs)], jobs^[1]); }
-replaced :: proc(holder: ^mut Holder) -> bool { return less(holder^.jobs[clear(holder)], holder^.jobs[1]); }
+earlier :: proc(jobs: ^mut [dynamic]Job) -> bool { return less(jobs^[0], jobs^[grow(jobs)]); }
+whole :: proc(jobs: ^mut [dynamic]Job) -> int { view := jobs^[mut :]; return one(view[grow(jobs)]); }
+address :: proc(jobs: ^mut [dynamic]Job) -> int { view := jobs^[mut :]; return at(&view[grow(jobs)]); }
+field :: proc(jobs: ^mut [dynamic]Job) -> int { view := jobs^[mut :]; return view[grow(jobs)].d; }
+in_a_row :: proc(holder: ^mut Holder) -> int { return one(holder^.rows[0][add(holder)]); }
+in_a_box :: proc(holder: ^mut Holder) -> int { return one(holder^.pair^[fresh(holder)]); }
+// What `inner` points at may be `holder`, and has no name to report it by.
+in_an_inner_box :: proc(holder: ^mut Holder) -> int { return one(holder^.inner^.pair^[fresh(holder)]); }
+of_a_local :: proc() -> int {
+	jobs := [dynamic]Job{Job{1}};
+	view := jobs[mut :];
+	return one(view[grow(&mut jobs)]);
+}
 
 main :: proc() {}

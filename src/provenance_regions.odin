@@ -718,14 +718,34 @@ value_lends_synchronized :: proc(c: ^Compiler, type: Type_Id, owners := false) -
 	})
 }
 
-// Whether `type` is a box or container, whose value owns the storage its elements are in.
+// Whether the place at `path` in a value of `type` is one a borrow can be stored in
+// though the value was passed by value: an atomic's or a lock's, in storage the value
+// owns (`value_lends_synchronized`).
+@(private)
+value_shares_synchronized_at :: proc(c: ^Compiler, type: Type_Id, path: []Proj_Step) -> bool {
+	owned := false
+	for step, length in path {
+		holder := prov_type_at(c, type, path[:length])
+		owned ||= type_owns_elements(c, holder)
+		if info := underlying_info(c, holder); owned && step.kind == .Field && info != nil && info.kind == .Struct {
+			if field := symbol_of(c, info.fields[int(step.lo)]); field != nil && field.synchronized {
+				return true
+			}
+		}
+	}
+	held := prov_type_at(c, type, path)
+	return owned ? synchronized_field_within(c, held, borrowing = true) != nil : value_lends_synchronized(c, held)
+}
+
+// Whether `type` is a box, a container, or a shared handle, whose value owns the storage
+// its elements or its payload are in.
 @(private)
 type_owns_elements :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	#partial switch underlying_kind(c, type) {
 	case .Box, .Dynamic_Array, .Map:
 		return true
 	}
-	return false
+	return type_is_shared_handle(c, type)
 }
 
 // Whether a value of `type` can depend on an allocator region: somewhere in it
@@ -1050,21 +1070,18 @@ prov_add_loaded_parameter :: proc(set: ^Region_Set, direct: Region_Set, read: Re
 // carriers point at holds and, when `loaded`, what their carriers lead to at every load
 // below, for a parameter's region read at a load below what it names, or read through
 // the carrier parameter itself. A parameter of this body reached here with carriers in
-// it is one more load below for this body's callers (`prov_region_content_at`). Unless
-// the read may have been of `handles`, the allocator handles there are left out: what
-// was read holds owners alone, and a handle beside them backs none of them
-// (`Region_Read`). With `handles_only`, for a call that may build its result with one,
-// only those are found. `known` says whether every target the argument may have was found,
+// it is one more load below for this body's callers (`prov_region_content_at`). A `read`
+// of owners leaves the allocator handles there out: a handle beside them backs none of
+// them (`Region_Read`); one of handles alone finds only those. `known` says whether every target the argument may have was found,
 // so the walk left none of what it views out.
 @(private)
-prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, loaded: bool, handles_only := false) -> (out: Region_Set, known: bool) {
+prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, read: Region_Read, loaded: bool) -> (out: Region_Set, known: bool) {
 	Walk :: struct {
 		graph:   ^Flow_Graph,
 		seen:    Written_Alias_Visits,
 		out:     Region_Set,
-		handles: bool,
+		read:    Region_Read,
 		loaded:  bool,
-		only:    bool,
 	}
 	walk :: proc(w: ^Walk, target: Storage_Id, at: []Proj_Step) {
 		if target == 0 {
@@ -1078,12 +1095,18 @@ prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, lo
 		}
 		root := prov_root_for_storage(graph, target)
 		type := prov_type_at(c, prov_storage(graph, target).type, bounded)
-		if w.handles && !w.only {
+		alone := w.read == .Handles_Alone
+		if w.read == .Handles || w.read == .Viewed {
 			region_merge(&w.out, prov_region_content_at(graph, root, bounded, .All))
 		} else {
 			for field in region_field_shape(c, type, graph.alloc) {
-				if region_field_is_allocator(c, type, field) != w.only { continue }
+				if region_field_is_allocator(c, type, field) != alone { continue }
 				region_merge(&w.out, prov_region_content_at(graph, root, prov_concat_path(graph, bounded, field.path), field.own ? .Own : .All))
+			}
+			// The handles this body's parameter leads to are its caller's to find.
+			if index, own := prov_param_index(graph, graph.roots[int(root)].symbol); alone && own && prov_type_leads_to_allocator(c, type) {
+				region_remove_param(&w.out, index)
+				region_add_loaded_param(&w.out, index, .Handles_Alone)
 			}
 		}
 		if !w.loaded { return }
@@ -1093,7 +1116,7 @@ prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, lo
 			}
 		}
 	}
-	w := Walk{graph = graph, seen = make(Written_Alias_Visits, graph.alloc), handles = handles, loaded = loaded, only = handles_only}
+	w := Walk{graph = graph, seen = make(Written_Alias_Visits, graph.alloc), read = read, loaded = loaded}
 	aliases := prov_value_aliases(graph, argument)
 	// A target standing for what a parameter's carriers lead to says nothing of where.
 	known = len(aliases) > 0
@@ -1102,6 +1125,37 @@ prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, handles, lo
 		walk(&w, alias.target, alias.at)
 	}
 	return w.out, known
+}
+
+// design.md "Allocator regions and region provenance": the regions of the allocator
+// handles and providers that `argument` holds or leads to at any load, one of which a
+// call the checker cannot follow may build an owner with. Where what the argument
+// points at is not known, all that it views.
+@(private)
+prov_argument_handles :: proc(graph: ^Flow_Graph, argument: Value_Id) -> Region_Set {
+	out: Region_Set
+	if argument == 0 || !prov_type_leads_to_allocator(graph.k.c, prov_value(graph, argument).type) { return out }
+	c := graph.k.c
+	type := prov_value(graph, argument).type
+	if type_is_carrier(c, type) || type_carries_borrow(c, type).any {
+		out, _ = prov_reached_regions(graph, argument, .Handles_Alone, loaded = true)
+		for alias in prov_value_aliases(graph, argument) {
+			if alias.target == 0 {
+				region_merge(&out, prov_storage_region(graph, argument))
+				break
+			}
+		}
+	}
+	for field in region_field_shape(c, type, graph.alloc) {
+		if region_field_is_allocator(c, type, field) {
+			region_merge(&out, prov_result_region_at(graph, argument, field.path, .All))
+		}
+	}
+	if type_carries_provider(c, type) {
+		region_merge(&out, prov_provided_region(graph, argument))
+	}
+	region_merge(&out, prov_provider_viewed_by(graph, argument))
+	return out
 }
 
 // design.md "@(concurrent_regions)": every region the promise for `argument`
@@ -1114,7 +1168,7 @@ prov_promised_regions :: proc(graph: ^Flow_Graph, argument: Value_Id) -> Region_
 		region_merge(&out, prov_provided_region(graph, argument))
 	}
 	region_merge(&out, prov_provider_viewed_by(graph, argument))
-	reached, _ := prov_reached_regions(graph, argument, handles = true, loaded = true)
+	reached, _ := prov_reached_regions(graph, argument, .Handles, loaded = true)
 	region_merge(&out, reached)
 	return out
 }
@@ -1225,7 +1279,7 @@ prov_bind_element_region :: proc(
 	case .Iterator:
 		// The iterator was made from what the loop iterates, so what it leads to is
 		// what that names, there above, or its carriers lead to, handles included.
-		reached, _ := prov_reached_regions(graph, iterable, handles = true, loaded = true)
+		reached, _ := prov_reached_regions(graph, iterable, .Handles, loaded = true)
 		region_merge(&set, reached)
 	case .Storage:
 		// An iterator that hands out views, as `chunks_mut`'s does, is a record and
@@ -1461,12 +1515,9 @@ prov_call_region :: proc(graph: ^Flow_Graph, id: Value_Id, result_type: Type_Id)
 	}
 	// One that may be any procedure may build its result with a handle its arguments
 	// lead to, a `dyn` call's subject included.
-	if !known && type_is_managed(c, result_type) {
+	if !known && (type_is_managed(c, result_type) || prov_holds_allocator(c, result_type)) {
 		for argument in bound {
-			if argument != 0 && type_carries_borrow(c, prov_value(graph, argument).type).any {
-				reached, _ := prov_reached_regions(graph, argument, handles = true, loaded = true, handles_only = true)
-				region_merge(&out, reached)
-			}
+			region_merge(&out, prov_argument_handles(graph, argument))
 		}
 	}
 	// A record of views alone is in what they view, which is no allocation of the call's.
@@ -1632,10 +1683,14 @@ prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary
 	// carrier this body was handed, and the handles beside them back none of it.
 	merge_argument :: proc(graph: ^Flow_Graph, out: ^Region_Set, argument: Value_Id, named: Region_Read, below: Maybe(Region_Read)) {
 		if argument == 0 { return }
+		if named == .Handles_Alone {
+			region_merge(out, prov_argument_handles(graph, argument))
+			return
+		}
 		part: Region_Set
 		known := false
 		if named == .Owners && prov_type_is_view_carrier(graph.k.c, prov_value(graph, argument).type) {
-			part, known = prov_reached_regions(graph, argument, handles = false, loaded = false)
+			part, known = prov_reached_regions(graph, argument, .Owners, loaded = false)
 		}
 		if !known {
 			part = prov_storage_region(graph, argument)
@@ -1649,7 +1704,7 @@ prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary
 		region_read_through(&part, named)
 		region_merge(out, part)
 		if read, loaded := below.?; loaded {
-			reached, _ := prov_reached_regions(graph, argument, handles = read != .Owners, loaded = true)
+			reached, _ := prov_reached_regions(graph, argument, read, loaded = true)
 			region_read_through(&reached, read)
 			region_merge(out, reached)
 		}

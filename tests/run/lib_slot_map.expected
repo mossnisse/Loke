@@ -1,0 +1,22 @@
+[#0.1 = "Ann", #1.1 = "Bo"] Bo 2 false #0.1
+.some("Anna") .none false .none .some("Bo")
+[#1.1 = "Bo", #0.2 = "Cy"] false false
+#0.0 false true false
+[] 0 0 true true false
+one
+a b c d | d c b a 
+a c e | e c a 
+model ok true
+model ok true
+inserted 100 100 7
+taken 0 99 100 99
+dropped 99
+retained 49 49
+replaced 49 49 1000
+cleared 0 0 false
+ended 0
+try_init out of memory
+unchanged true true
+reserve true true
+reused true false true
+made room true 40 true

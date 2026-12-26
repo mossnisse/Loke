@@ -180,6 +180,7 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 @(private)
 Loop_Targets :: struct {
 	break_label, continue_label: string,
+	breaks, continues: Exit_Chain,
 	cleanup_depth: int,
 	outer: Temporary_Depth,
 }
@@ -223,6 +224,7 @@ Function_State :: struct {
 	// By `Symbol.cleanup_slot`, the hidden `i1` of each conditionally live local.
 	drop_flags:  []string,
 	cleanups:    [dynamic]Cleanup_Scope,
+	returns:     Exit_Chain,
 	// design.md "Borrows and lifetimes": one frame per full expression, since a
 	// value temporary dies at its end.
 	temporaries: [dynamic][dynamic]Deferred,
@@ -474,6 +476,7 @@ emit_proc_definition :: proc(
 		register_implicit_drop(e, binding)
 	}
 
+	e.returns.span = literal.body.span
 	emit_scoped_block(e, literal.body)
 	if !e.terminated {
 		emit_epilogue(e)

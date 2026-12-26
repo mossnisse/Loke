@@ -181,6 +181,12 @@ Tracked_Local :: struct {
 	live_at_panic:      bool,
 }
 
+// A call that leaves an argument to `parameter`'s default.
+Default_Use :: struct {
+	call:      Span,
+	parameter: Symbol_Id,
+}
+
 Flow_Graph :: struct {
 	blocks:    [dynamic]^Flow_Block,
 	tracked:   [dynamic]Tracked_Local,
@@ -217,6 +223,11 @@ Flow_Graph :: struct {
 	// The call the `spawn` being walked starts. It runs on the worker, so one that
 	// diverges does not end this path.
 	spawned:        ^Expr_Call,
+	// The innermost union argument expansion being walked (design.md "Union argument
+	// expansion").
+	dispatch:       ^Stmt_Switch,
+	// The call whose argument the default being walked is, the outermost of them.
+	default_of:     ^Default_Use,
 	// Lifecycle counts temporary providers until their statement boundary;
 	// provenance keeps their region tokens in `temp_providers` instead.
 	temp_provider_count: int,
@@ -987,7 +998,7 @@ emit_cleanups :: proc(
 				kind = .Cleanup,
 				slot = action.slot,
 				span = sym.span,
-				name = identifier_text(graph.k.c, sym.name),
+				name = flow_symbol_name(graph, sym),
 				unwinding = unwinding,
 			})
 		}
@@ -1011,7 +1022,7 @@ unwind_drop_effects :: proc(graph: ^Flow_Graph, id: Symbol_Id, span: Span, exit:
 	if !provenance || !live.reached || live.dead {
 		return
 	}
-	prov_drop_effects(graph, sym.type, span, identifier_text(graph.k.c, sym.name), region = prov_symbol_drop_region(graph, id))
+	prov_drop_effects(graph, sym.type, span, flow_symbol_name(graph, sym), region = prov_symbol_drop_region(graph, id))
 }
 
 // A cleanup that may end a region, as one reset point of both walks. The lifecycle
@@ -1310,21 +1321,21 @@ walk_declared_vias :: proc(graph: ^Flow_Graph, d: ^Decl) {
 walk_flow_decl_provenance :: proc(graph: ^Flow_Graph, d: ^Decl) {
 	held := len(graph.held_owners)
 	defer resize(&graph.held_owners, held)
-	value_loans := make([][]int, len(d.values), graph.alloc)
+	value_loans, stored := make([][]int, len(d.values), graph.alloc), make([]Type_Id, len(d.values), graph.alloc)
 	for value, index in d.values {
-		stored := prov_type(graph, value)
+		stored[index] = prov_type(graph, value)
 		if sym := symbol_of(graph.k.c, decl_value_symbol(d, index)); sym != nil {
-			stored = sym.type
-			value_loans[index] = prov_walk_stored(graph, value, stored)
+			stored[index] = sym.type
+			value_loans[index] = prov_walk_stored(graph, value, sym.type)
 		} else {
 			value_loans[index] = walk_flow_expr(graph, value)
 		}
 		value_loans[index] = prov_capture_before(
-			graph, value_loans[index], d.values[index + 1:], expr_span(value), type_carries_borrow(graph.k.c, stored).mutable,
+			graph, value_loans[index], d.values[index + 1:], expr_span(value), type_carries_borrow(graph.k.c, stored[index]).mutable,
 		)
 		prov_hold_owner(graph, value)
 	}
-	prov_use_earlier_values(graph, d.values, value_loans)
+	prov_use_earlier_values(graph, d.values, value_loans, stored)
 	walk_declared_vias(graph, d)
 	prov_note_declared_procs(graph, d)
 	if d.destructure.active {
@@ -1360,7 +1371,7 @@ walk_flow_decl_lifecycle :: proc(graph: ^Flow_Graph, d: ^Decl) {
 			kind = .Init,
 			slot = slot,
 			span = sym.span,
-			name = identifier_text(graph.k.c, sym.name),
+			name = flow_symbol_name(graph, sym),
 		})
 		note_required_write(graph, id, symbol_index < len(d.values) ? initializer : nil)
 	}
@@ -1448,7 +1459,7 @@ walk_flow_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 @(private = "file")
 walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 	prov_note_assigned_procs(graph, s)
-	value_loans := make([][]int, len(s.rhs), graph.alloc)
+	value_loans, stored := make([][]int, len(s.rhs), graph.alloc), make([]Type_Id, len(s.rhs), graph.alloc)
 	// design.md "Operator declarations": a direct compound overload is the
 	// whole statement, a call like any other.
 	if s.operator_direct {
@@ -1512,16 +1523,16 @@ walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 		if assign_setter(s, index) != nil {
 			continue
 		}
-		stored := s.destructure.active || index >= len(s.lhs) || is_discard(s.lhs[index]) ? value : s.lhs[index]
+		stored[index] = prov_type(graph, s.destructure.active || index >= len(s.lhs) || is_discard(s.lhs[index]) ? value : s.lhs[index])
 		value_loans[index] = prov_capture_before(
 			graph, walk_flow_assigned(graph, s, value, index), later[index + 1:], expr_span(value),
-			type_carries_borrow(graph.k.c, prov_type(graph, stored)).mutable,
+			type_carries_borrow(graph.k.c, stored[index]).mutable,
 		)
 		prov_hold_owner(graph, value)
 		walk_clone_via(graph, s, index)
 	}
 	prov_end_hold(graph, hold, s.rhs)
-	prov_use_earlier_values(graph, s.rhs, value_loans)
+	prov_use_earlier_values(graph, s.rhs, value_loans, stored)
 	if s.destructure.active {
 		prov_destructure_copy_effects(graph, &s.destructure, s.rhs[0])
 	}
@@ -2002,6 +2013,17 @@ note_discarded_leaves :: proc(graph: ^Flow_Graph, bindings: []Foreach_Binding, e
 	}
 }
 
+// What a message calls `sym`: a union argument expansion's payload has no written name,
+// and is what the program names the union for.
+@(private)
+flow_symbol_name :: proc(graph: ^Flow_Graph, sym: ^Symbol) -> string {
+	name := identifier_text(graph.k.c, sym.name)
+	if graph.dispatch != nil && name == DISPATCH_PAYLOAD {
+		return source_text(graph.k.c, graph.dispatch.subject)
+	}
+	return name
+}
+
 // An owned binding starts live (design.md "Variable declarations"; see
 // `track_local`).
 @(private = "file")
@@ -2011,7 +2033,7 @@ track_owned_binding :: proc(graph: ^Flow_Graph, symbol: Symbol_Id, sym: ^Symbol)
 		kind = .Init,
 		slot = slot,
 		span = sym.span,
-		name = identifier_text(graph.k.c, sym.name),
+		name = flow_symbol_name(graph, sym),
 	})
 }
 
@@ -2260,6 +2282,9 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 
 	case ^Expr_Call:
 		if v.dispatch != nil {
+			outer := graph.dispatch
+			graph.dispatch = v.dispatch
+			defer graph.dispatch = outer
 			return walk_flow_switch(graph, v.dispatch)
 		}
 		loans := walk_flow_call(graph, v)

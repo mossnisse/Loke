@@ -1,0 +1,33 @@
+L0512
+@10:99
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@11:117
+`x` cannot be modified here: a read-only pointer of it is still in use
+L0512
+@12:125
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@13:108
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@14:111
+`x` cannot be assigned here: a mutable pointer of it is still in use
+L0512
+@15:116
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@16:96
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0647
+@17:71
+this pointer borrows `x`, which does not outlive `s`: storage the caller owns
+L0646
+@18:51
+this slice borrows `items`, which is not written `@(escape=stored)`, so it cannot reach `s`
+L0526
+@19:125
+this pointer cannot be returned: `x` ends when this procedure returns
+L0512
+@22:82
+`x` cannot be assigned here: a read-only pointer of it is still in use

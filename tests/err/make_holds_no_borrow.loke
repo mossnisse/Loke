@@ -1,0 +1,25 @@
+// design.md "Values that contain borrows": a container that `make` returns borrows what is
+// stored in it afterwards, and is in the region it allocates from.
+// tests/run/make_holds_no_borrow.loke holds the uses that are fine.
+package main;
+
+import "core:mem";
+
+Item :: struct { n: int }
+
+read :: proc() { x := Item{}; a := make([dynamic]^Item, 0); a.append(&x); v := a[0]; x = Item{}; _ = v^.n; }
+returned :: proc() -> [dynamic]^Item { x := Item{}; a := make([dynamic]^Item, 0); a.append(&x); return a; }
+in_region :: proc() -> [dynamic]^Item {
+	buffer: [64]u8 = {};
+	arena := mem.Arena.from_buffer(buffer[mut :]);
+	return make([dynamic]^Item, 0, 4, arena.allocator());
+}
+under_it :: proc() {
+	buffer: [64]u8 = {};
+	arena := mem.Arena.from_buffer(buffer[mut :]);
+	a := try_make([dynamic]^Item, 0, 4, arena.allocator()) or_else panic("full");
+	buffer[0] = 1;
+	_ = a.len();
+}
+
+main :: proc() {}

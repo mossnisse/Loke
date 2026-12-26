@@ -1,0 +1,28 @@
+// design.md "What the unwind runs, and what it does not": a hook panics in cleanup
+// code that two returns share. Reached by the second, it drops that one's result
+// once, and what the shared code had not come to, and nothing the second return
+// had dropped before it.
+package main;
+import "core:fmt";
+
+@(move_only) R :: struct { n: int }
+impl R {
+	release :: hook(drop) proc(self: inout R) {
+		fmt.println("drop", self.n);
+		if (self.n == 8) { panic("in a hook"); }
+	}
+}
+
+work :: proc(early: bool) -> R {
+	r1, r2, r3, r4 := R{1}, R{2}, R{3}, R{4};
+	r5, r6, r7, r8 := R{5}, R{6}, R{7}, R{8};
+	r9 := R{9};
+	if (early) { return R{100}; }
+	defer { t := R{10}; fmt.println("defer"); }
+	r11 := R{11};
+	return R{101};
+}
+
+main :: proc() {
+	_ = work(false);
+}

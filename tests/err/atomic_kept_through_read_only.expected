@@ -1,0 +1,69 @@
+L0512
+@43:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@50:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@57:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@64:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@71:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@79:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@86:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@93:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@100:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0641
+@107:7
+`w` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0641
+@108:10
+`w` cannot be used here: a mutable reborrow of it that may cover this place is still in use
+L0512
+@117:2
+`first` cannot be dropped here: a read-only pointer of it may still be in use
+L0646
+@120:48
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `o`
+L0512
+@126:2
+`x` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@134:2
+`x` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@143:2
+`x` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@150:2
+`x` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@158:2
+`x` cannot be dropped here: a read-only pointer of it is still in use
+L0512
+@165:2
+`x` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@172:2
+`x` cannot be dropped here: a read-only pointer of it may still be in use
+L0513
+@178:6
+this pointer is used after `x`, the local it borrows, has ended
+L0512
+@185:2
+`x` cannot be dropped here: a read-only pointer of it may still be in use
+L0512
+@193:2
+`x` cannot be dropped here: a read-only pointer of it may still be in use

@@ -494,10 +494,12 @@ call_writes_caller :: proc(c: ^Compiler, call: ^Expr_Call) -> bool {
 }
 
 // design.md "Borrows crossing between tasks": a read-only carrier that reaches a mutable
-// one counts too, such as `outs: []^mut ^int` or a variadic `..^mut ^int`.
+// one counts too, such as `outs: []^mut ^int` or a variadic `..^mut ^int`, and so does a
+// value owning an atomic, which it shares with the caller.
 @(private = "file")
 parameter_may_hold_written_borrow :: proc(c: ^Compiler, info: ^Type_Info, index: int) -> bool {
-	return param_mode_at(info, index) == .Inout || prov_type_is_written_through(c, info.parameters[index])
+	mode, type := param_mode_at(info, index), info.parameters[index]
+	return mode == .Inout || prov_type_is_written_through(c, type) || mode == .Value && value_lends_synchronized(c, type)
 }
 
 // What a call may do to each of its `count` arguments' carriers, by argument,

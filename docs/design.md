@@ -6096,7 +6096,10 @@ conditional expressions, expression evaluation is deterministic:
   element: the bounds check, a map's lookup, and the read of a dynamic array's
   storage and length come after the index. An index that grows the dynamic
   array it indexes therefore indexes the array as grown, so
-  `xs[add(inout xs)] = 1` writes the element `add` appended. A slice expression
+  `xs[add(inout xs)] = 1` writes the element `add` appended. The
+  [reborrow](#weakening-and-reborrows) an element takes of a pointer or view it is
+  reached through starts where the element is found too, so with `xs: []mut int`
+  the index in `xs[bump(xs)]` may write through `xs`. A slice expression
   evaluates its operand and then its bounds in the same way, and reads a `string`
   it slices after them as it does a dynamic array. An operand that
   lies in storage a dynamic array, a map, or a box owns, as `rows[0].cells` does,
@@ -8850,10 +8853,10 @@ every root that carrier may name.
 An [atomic operation](#concurrency-and-the-memory-model) writes through a
 read-only borrow, so an `Atomic(T)` whose `T` can hold a borrow is a
 destination wherever it is reached: as a borrowed receiver or through a `^T` as
-through a `^mut T`, and in what a box, dynamic array, or map there owns. An
-ordinary parameter shares what it owns with the caller, so an atomic that a
-`Box(T)` parameter owns is in storage the caller owns, and one that a parameter
-holds inline is not. `store`, `exchange`, and `compare_exchange` retain the value
+through a `^mut T`, in the element a `foreach` lends, and in what a box, dynamic
+array, map, or shared handle there owns. An ordinary parameter shares what it owns
+with the caller, so an atomic that a `Box(T)` parameter owns is in storage the
+caller owns, and one that a parameter holds inline is not. `store`, `exchange`, and `compare_exchange` retain the value
 they write as an assignment to the atomic would, and what `load`, `exchange`,
 and `compare_exchange` return borrows what the atomic held:
 
@@ -11206,7 +11209,8 @@ given it holds until the join ([Task borrows and the
 join](#task-borrows-and-the-join)). Such a loan is itself a write of the variable while
 it is mutable and in use at a spawn, whether the parent or a task holds it, so the
 variable may not be one a task reserves for a borrow left elsewhere, or for its thread's
-exit.
+exit. The same holds of a loan that a call is given, in an argument or a capture, when
+the call may run a `parallel` block: the block may write through it while its tasks run.
 
 ```loke
 table: [2]int;                             // file scope
@@ -11898,8 +11902,8 @@ declarations](compiler-architecture.md#intrinsic-declarations) has the rules.
 #### `@(link_name=<string>)`
 
 This attribute specifies the symbol name of a variable or procedure, which
-cannot be empty, hold a NUL character, or begin with the byte 1. It can occur
-on an exported declaration or on a declaration in a foreign block:
+cannot be empty or hold a NUL character. It can occur on an exported
+declaration or on a declaration in a foreign block:
 
 ```loke
 foreign libc {

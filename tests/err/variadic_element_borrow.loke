@@ -1,0 +1,38 @@
+// design.md "Variadic parameters": a result may hold what a pack's element does, so it
+// borrows what the element was given, also where that storage holds views of its own.
+// tests/run/variadic_element_borrow.loke holds the results that are fine.
+package main;
+
+Item :: struct { view: []int, n: int }
+Record :: struct { items: []Item, view: []int }
+
+last :: proc(lists: ..[]Item) -> []Item { return lists[lists.len() - 1]; }
+target :: proc(pointers: ..^^Item) -> ^Item { return pointers[0]^; }
+items_of :: proc(records: ..Record) -> []Item { return records[0].items; }
+lent_items_of :: proc(records: ..^Record) -> []Item { return records[0]^.items; }
+view_below :: proc(records: ..Record) -> []int { return records[0].items[0].view; }
+
+list :: proc() -> []Item { items := [1]Item{Item{n = 1}}; return last(items[:]); }
+one_of_several :: proc() -> []Item { items := [1]Item{Item{n = 1}}; none: []Item = {}; return last(none, items[:], none); }
+pointed_at :: proc() -> ^Item { item := Item{n = 1}; p := &item; return target(&p); }
+field :: proc() -> []Item { items := [1]Item{Item{n = 1}}; return items_of(Record{items = items[:]}); }
+lent_field :: proc() -> []Item { items := [1]Item{Item{n = 1}}; return lent_items_of(Record{items = items[:]}); }
+below :: proc() -> []int {
+	numbers := [1]int{1};
+	items := [1]Item{Item{view = numbers[:]}};
+	return view_below(Record{items = items[:]});
+}
+written :: proc() -> int {
+	items := [dynamic]Item{Item{n = 1}};
+	kept := last(items[:]);
+	items.clear();
+	return kept.len();
+}
+spread :: proc() -> []Item {
+	items := [1]Item{Item{n = 1}};
+	lists := [1][]Item{items[:]};
+	none: []Item = {};
+	return last(none, ..lists[:]);
+}
+
+main :: proc() {}

@@ -129,8 +129,10 @@ Shared_Reports :: struct {
 @(private)
 check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, shared: ^Shared_Reports, live: []Slot_Use) {
 	#partial switch event.kind {
+	case .Task_Call:
+		check_lent_writers(state, event, shared, slots_loans(state, event.sources), "a task this call starts")
 	case .Task_Start:
-		check_lent_writers(state, event, shared, live)
+		check_lent_writers(state, event, shared, live_loans(state, live), "this task")
 		check_task_globals(state, event, shared)
 		check_thread_exit_drops(state, event, shared)
 		check_task_reservation(state, event, window)
@@ -671,12 +673,13 @@ check_parent_write :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, 
 // design.md "Globals while tasks run": a mutable borrow of a global that is in use while a
 // task runs may write it through no name of it, whether the parent or a task holds the
 // borrow. The loans conflict with a task that names the global, but not with one that may
-// read it through a borrow the program keeps, or in its thread-exit drops.
+// read it through a borrow the program keeps, or in its thread-exit drops. `held` are the
+// loans in use while `task` runs.
 @(private = "file")
-check_lent_writers :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^Shared_Reports, live: []Slot_Use) {
+check_lent_writers :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^Shared_Reports, held: Live_Loans, task: string) {
 	c := state.k.c
 	graph := state.graph
-	it := live_loans(state, live)
+	it := held
 	for _, index in next_live_loan(&it) {
 		loan := graph.loans[index]
 		root := graph.roots[int(loan.root)]
@@ -691,18 +694,18 @@ check_lent_writers :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^Share
 		if reserver.drop != nil {
 			errorf(
 				c, event.span, "L0731",
-				"`%s` is borrowed mutably while this task may be running, and each task drops `%s` when its thread exits, whose hook `%s` may %s it",
-				name, identifier_text(c, symbol_of(c, reserver.drop.variable).name), identifier_text(c, symbol_of(c, reserver.drop.hook).name),
+				"`%s` is borrowed mutably while %s may be running, and each task drops `%s` when its thread exits, whose hook `%s` may %s it",
+				name, task, identifier_text(c, symbol_of(c, reserver.drop.variable).name), identifier_text(c, symbol_of(c, reserver.drop.hook).name),
 				reserver.writes ? "write" : "read",
 			)
 		} else {
 			errorf(
 				c, event.span, "L0731",
-				"`%s` is borrowed mutably while this task may be running, and a task may read it through a borrow the program keeps", name,
+				"`%s` is borrowed mutably while %s may be running, and a task may read it through a borrow the program keeps", name, task,
 			)
 			add_notef(c, reserver.lent, "a borrow of `%s` outlasts its statement here, so a task may reach it without naming `%s`", name, name)
 		}
-		add_notef(c, loan.span, "the mutable borrow is taken here, and is still in use")
+		add_notef(c, loan.span, event.kind == .Task_Call ? "the mutable borrow the call holds is taken here" : "the mutable borrow is taken here, and is still in use")
 	}
 }
 

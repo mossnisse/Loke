@@ -1,0 +1,80 @@
+// design.md "Retaining a borrow": what stays allowed beside
+// tests/err/atomic_kept_through_read_only.loke.
+package main;
+
+import "core:fmt";
+import "core:sync";
+
+Cell :: struct { slot: sync.Atomic(Option(^int)), n: int }
+Held :: struct { owned: Box(Cell), p: ^int }
+Handle :: struct { owned: Shared(Cell), p: ^int }
+Mutable :: struct { owned: Box(Slot), p: ^mut int }
+Slot :: struct { slot: sync.Atomic(Option(^mut int)) }
+
+show :: proc(o: Option(^int)) {
+	switch (o) { case .some(p): fmt.println(p^); case .none: fmt.println("none"); }
+}
+keep :: proc(w: Held) { w.owned^.slot.store(.some(w.p)); }
+keep_shared :: proc(w: Handle) { w.owned.get()^.slot.store(.some(w.p)); }
+read :: proc(w: Held) { show(w.owned^.slot.load()); }
+look :: proc(w: Mutable) { if (w.p^ > 3) { fmt.println("large"); } }
+count :: proc(o: Shared(Cell), p: ^int) -> int { return o.get()^.n + p^; }
+
+main :: proc() {
+	{   // The callee only reads, so the borrow stays where it was.
+		first := box(1); second := box(2);
+		w := Held{box(Cell{}), &first^};
+		read(w); w.p = &second^;
+		drop(first);
+		read(w);
+	}
+	{   // What it keeps goes before what it borrows.
+		first := box(3);
+		w := Held{box(Cell{}), &first^};
+		keep(w);
+		read(w);
+		drop(w);
+		drop(first);
+	}
+	{
+		x := 4;
+		w := Mutable{box(Slot{}), &mut x};
+		look(w);
+		q := w.p;
+		switch (w.owned^.slot.load()) { case .some(p): p^ = 3; case .none: }
+		q^ = 5;
+		fmt.println(x);
+	}
+	{
+		first := box(6);
+		w := Handle{shared(Cell{}), &first^};
+		keep_shared(w);
+		show(w.owned.get()^.slot.load());
+		drop(w);
+		drop(first);
+	}
+	{
+		x := box(7);
+		s := shared(Cell{});
+		fmt.println(count(s, &x^));
+		drop(x);
+		show(s.get()^.slot.load());
+	}
+	{   // A loop that stores what outlives its source, and one that only reads.
+		x := 8;
+		cells := [dynamic]Cell{Cell{}, Cell{}};
+		foreach (c in cells) { c.slot.store(.some(&x)); }
+		show(cells[1].slot.load());
+		foreach (c in cells) { if (c.n == 0) { c.slot.store(.none); } }
+		show(cells[1].slot.load());
+	}
+	{
+		x := box(9);
+		cells := [dynamic]Cell{Cell{}};
+		total := 0;
+		foreach (c in cells) { total += c.n + x^; }
+		drop(x);
+		show(cells[0].slot.load());
+		fmt.println(total);
+	}
+}

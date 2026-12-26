@@ -51,13 +51,15 @@ report_provenance :: proc(state: ^Prov_Solve) {
 			#reverse for change in undo {
 				state.live[change.slot], state.uses[change.slot] = change.live, change.use
 			}
+			// What a default does is of the call that uses it.
+			span := event.default_of == nil ? event.span : event.default_of.call
 			// A temporary's end has no span of its own and is never merged.
-			at := [2]u32{event.span.file, event.span.lo}
+			at := [2]u32{span.file, span.lo}
 			placed := event.span != Span{}
+			before := len(state.k.c.diagnostics)
 			if !placed || !reported^[at] {
-				before := len(state.k.c.diagnostics)
 				starts_call := event.reserved_call != Span{}
-				already := event.repeats_inner && reported_within(reported^, event.span) ||
+				already := event.repeats_inner && reported_within(reported^, span) ||
 				           starts_call && reported_within(reported^, event.reserved_call)
 				if !already {
 					check_prov_event(state, event, state.live, state.uses)
@@ -72,9 +74,27 @@ report_provenance :: proc(state: ^Prov_Solve) {
 				}
 			}
 			check_shared_event(state, event, window, &shared, state.live)
+			report_at_call(state.k.c, before, event)
 			window_step(graph, window, event)
 			run_prov_event(state, event, state.reach, state.ended)
 			run_links_held_event(state, event, state.links_held)
+		}
+	}
+}
+
+// The diagnostics since `mark` at an `event` of a default are of the call that uses it,
+// which is what there is to change.
+@(private = "file")
+report_at_call :: proc(c: ^Compiler, mark: int, event: Prov_Event) {
+	if event.default_of == nil {
+		return
+	}
+	for &d in c.diagnostics[mark:] {
+		if d.span == event.span {
+			d.span = event.default_of.call
+			parameter := identifier_text(c, symbol_of(c, event.default_of.parameter).name)
+			context.allocator = diagnostic_allocator(c)
+			inject_at(&d.notes, 0, Note{span = event.span, message = fmt.aprintf("in the default of `%s`, which this call uses", parameter)})
 		}
 	}
 }
@@ -142,6 +162,28 @@ access_conflicts :: proc(graph: ^Flow_Graph, loan: Prov_Loan, event: Prov_Event)
 	return access_reaches(graph, loan, event) && (event.access != .Read || loan.mutable)
 }
 
+// The still-valid loans of `event`'s root that the event ends or, as an access, conflicts
+// with, few beside all the loans that every live slot holds.
+@(private = "file")
+event_root_loans :: proc(state: ^Prov_Solve, event: Prov_Event) -> Loan_Mask {
+	low, high := 0, 0
+	for index in root_loans(state, event.root) {
+		if state.ended[index] || event.kind == .Access && !access_conflicts(state.graph, state.graph.loans[index], event) {
+			continue
+		}
+		if high == 0 {
+			low = index >> 3
+			high = low
+		}
+		// The loans are in order, so a byte is cleared when it is first met.
+		for ; high <= index >> 3; high += 1 {
+			state.met_loans[high] = 0
+		}
+		bit_mark(state.met_loans, index)
+	}
+	return {state.met_loans[low:high], low}
+}
+
 @(private = "file")
 check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use, uses: []Span) {
 	graph := state.graph
@@ -157,14 +199,17 @@ check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use
 	case .Cross:
 		check_crossing(state, event)
 	case .Access:
-		it := live_loans(state, live)
-		for slot, index in next_live_loan(&it) {
-			loan := graph.loans[index]
-			if !access_conflicts(graph, loan, event) || event.access == .Read && graph.prov_slots[slot].read_only_hold {
+		conflicts := event_root_loans(state, event)
+		if len(conflicts.bytes) == 0 {
+			return
+		}
+		for use, slot in live {
+			if use == .None || event.access == .Read && graph.prov_slots[slot].read_only_hold {
 				continue
 			}
+			index := held_loan(state, slot, conflicts) or_continue
 			state.diagnostic_precision |= state.precision[slot]
-			report_borrow_conflict(state, event, loan, uses[slot])
+			report_borrow_conflict(state, event, graph.loans[index], uses[slot])
 			return
 		}
 	case .Task_Join:
@@ -183,15 +228,18 @@ check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use
 			}
 		}
 	case .Root_End:
-		it := live_loans(state, live)
-		for slot, index in next_live_loan(&it) {
-			loan := graph.loans[index]
+		outlived := event_root_loans(state, event)
+		if len(outlived.bytes) == 0 {
+			return
+		}
+		for use, slot in live {
 			// A result borrowing frame storage is the `Escape` event's error.
-			if loan.root != event.root || graph.prov_slots[slot].returned {
+			if use == .None || graph.prov_slots[slot].returned {
 				continue
 			}
+			index := held_loan(state, slot, outlived) or_continue
 			state.diagnostic_precision |= state.precision[slot]
-			report_root_outlived(state, event, loan, uses[slot])
+			report_root_outlived(state, event, graph.loans[index], uses[slot])
 			return
 		}
 	case .Escape:
@@ -233,11 +281,12 @@ check_escape :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		}
 		state.diagnostic_precision |= state.precision[slot]
 		// As in `report_borrow_conflict`.
-		escaping := "this %s cannot be returned: %s ends when this procedure returns"
+		escaping := "this %s cannot be returned: %s ends %s"
 		if state.diagnostic_precision != {} {
-			escaping = "this %s may depend on %s, which ends when this procedure returns"
+			escaping = "this %s may depend on %s, which ends %s"
 		}
-		errorf(c, event.span, "L0526", escaping, loan.what, root_phrase(root))
+		ends := root_is_step(graph, root) ? "with its step of the loop" : "when this procedure returns"
+		errorf(c, event.span, "L0526", escaping, loan.what, root_phrase(root), ends)
 		add_root_notes(state, root, loan)
 		add_plain_call_note(state, loan)
 		return
@@ -472,14 +521,15 @@ check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Us
 		}
 	}
 	for loan, index in state.graph.place_loans {
-		if (event.access == .Read && !loan.mutable) || !place_loan_accessed(state, loan, event.path) {
+		if event.access == .Read && !loan.mutable {
 			continue
 		}
 		if !gathered {
 			carrying, gathered = live_place_bits(state, live, event.access == .Read), true
 		}
+		// Few of a body's place loans are still in use at one access.
 		later, lent := place_loan_use(state, index, live, uses, carrying)
-		if !lent {
+		if !lent || !place_loan_accessed(state, loan, event.path) {
 			continue
 		}
 		for carrier in event.into {
@@ -523,7 +573,7 @@ lent_to_a_holder :: proc(state: ^Prov_Solve, place_loan, carrier: int, live: []S
 	if live[snapshot] != .None {
 		out = lent_where_accessed(state, place_loan, carrier, snapshot)
 	}
-	bit := place_bit(state, place_loan)
+	bit := lent_bit(state, place_loan)
 	for slot in carrying.slots {
 		if (itself || slot != carrier) && bit_get(reach_row(state, state.reach, slot), bit) {
 			out = max(out, lent_where_accessed(state, place_loan, carrier, slot))
@@ -899,7 +949,7 @@ report_suspended_reborrow :: proc(
 	capability := capability_text(reborrow.mutable, reborrow.reserved)
 	// A place, or a temporary, used through a binding that views it. A slice
 	// literal's element has a description rather than a name.
-	name := fmt.tprintf("`%s`", event.name if event.name != "" else source.name)
+	name := used_name(event.name if event.name != "" else source.name)
 	if event.name == "" && source.kind == .Literal {
 		name = source.name
 	}
@@ -918,13 +968,20 @@ report_suspended_reborrow :: proc(
 @(private = "file")
 report_place_borrowed :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov_Place_Loan, carrier: int, later: Span) {
 	k := state.k
-	name := event.name if event.name != "" else carrier_name(state, carrier)
+	name := used_name(event.name if event.name != "" else carrier_name(state, carrier))
 	capability := capability_text(loan.mutable, loan.reserved)
 	// As in `report_borrow_conflict`.
 	covers := state.diagnostic_precision != {} ? " that may cover this place" : ""
-	errorf(k.c, event.span, "L0641", "`%s` cannot be used here: a %s reborrow of it%s is still in use", name, capability, covers)
+	errorf(k.c, event.span, "L0641", "%s cannot be used here: a %s reborrow of it%s is still in use", name, capability, covers)
 	add_notef(k.c, loan.span, "the %s reborrow of `%s` is taken here", capability, loan.place)
 	add_use_note(state, later, loan.reserved)
+}
+
+// How a message starts that says a carrier called `name` cannot be used: one read out of
+// a place has none.
+@(private = "file")
+used_name :: proc(name: string) -> string {
+	return name == "" ? "this value" : fmt.tprintf("`%s`", name)
 }
 
 // A carrier's name, or for a temporary reborrowed from one, as the read-only
@@ -963,13 +1020,15 @@ report_root_outlived :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov_L
 	if root.symbol == INVALID_SYMBOL {
 		errorf(k.c, span, "L0513", "this %s %s after %s has ended", loan.what, used, label)
 	} else {
-		errorf(k.c, span, "L0513", "this %s %s after %s, the %s it borrows, has ended", loan.what, used, label, root_kind_text(root.kind))
+		errorf(k.c, span, "L0513", "this %s %s after %s, the %s it borrows, has ended", loan.what, used, label, root_noun(state.graph, root))
 	}
 	if root.span.file != NO_FILE {
 		if root.kind == .Temporary && root.extended {
 			add_notef(k.c, root.span, "%s is kept until the end of the block that created it", label)
 		} else if root.kind == .Temporary {
 			add_notef(k.c, root.span, "%s ends with the statement that created it", label)
+		} else if root_is_step(state.graph, root) {
+			add_step_note(state, root)
 		} else {
 			add_notef(k.c, root.span, "%s is declared here and ends with its scope", label)
 		}
@@ -999,10 +1058,22 @@ later_is_task_hold :: proc(state: ^Prov_Solve, later: Span) -> bool {
 
 @(private = "file")
 add_root_notes :: proc(state: ^Prov_Solve, root: Prov_Root, loan: Prov_Loan) {
-	if root.symbol != INVALID_SYMBOL && root.span.file != NO_FILE {
+	if root_is_step(state.graph, root) {
+		add_step_note(state, root)
+	} else if root.symbol != INVALID_SYMBOL && root.span.file != NO_FILE {
 		add_notef(state.k.c, root.span, "%s is declared here", root_label(root))
 	}
 	add_notef(state.k.c, loan.span, "the %s is created here", loan.what)
+}
+
+// design.md "By-reference iteration": what an `&mut` element lends ends with its step.
+@(private = "file")
+add_step_note :: proc(state: ^Prov_Solve, root: Prov_Root) {
+	add_notef(
+		state.k.c, root.span,
+		"%s names an element for one step of this loop, and what is borrowed from it ends with the step; borrow the element by its index to keep the borrow",
+		root_label(root),
+	)
 }
 
 // design.md "Procedure result contracts": a loan created in the arguments of a
@@ -1035,7 +1106,7 @@ add_borrow_notes :: proc(state: ^Prov_Solve, root: Prov_Root, loan: Prov_Loan, l
 			root.span,
 			"%s is the %s this %s borrows",
 			root_label(root),
-			root_kind_text(root.kind),
+			root_noun(state.graph, root),
 			loan.what,
 		)
 	}

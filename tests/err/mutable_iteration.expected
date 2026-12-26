@@ -6,16 +6,16 @@ L0512
 `iterator` cannot be modified here: a mutable borrow of it is still in use
 L0513
 @21:14
-this pointer is used after `value`, the local it borrows, has ended
+this pointer is used after `value`, the loop element it borrows, has ended
 L0513
 @31:14
-this pointer is used after `owner`, the local it borrows, has ended
+this pointer is used after `owner`, the loop element it borrows, has ended
 L0512
 @37:2
 `y` cannot be dropped here: a mutable borrow of it is still in use
 L0690
 @47:8
-views an element a `foreach` source still owns
+`drop` views an element a `foreach` source still owns; take the element out of the source instead
 L0690
 @56:17
-`move` views an element a `foreach` source still owns
+`move` views an element a `foreach` source still owns; take the element out of the source instead

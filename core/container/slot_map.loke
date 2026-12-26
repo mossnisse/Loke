@@ -1,0 +1,377 @@
+/**
+	`Slot_Map(T)`: values that keep a name of their own, for a graph, a table of
+	entities, or anything else whose parts refer to each other.
+
+	`insert` answers with a `Handle(T)`, eight bytes to copy and store freely, in the
+	values themselves too. A handle borrows nothing, so holding one leaves the map free
+	to change. Once its value is removed it names nothing, and never comes to name a
+	later one.
+
+	Inserting, removing, and finding a value take O(1), and the values lie side by side,
+	so iteration reads an array. A removal moves the last value into the gap, so the
+	order of iteration is that of insertion only until the first one.
+
+	The zero value is an empty, usable map on the default allocator. Values may be
+	move-only, and those that carry a borrow make the map carry it too.
+*/
+// standard-library.md "Slot maps".
+//
+// The values are an ordinary dynamic array, which owns, copies, and drops them, so this
+// file needs no hooks and no unchecked access. `slots` finds a value from its handle and
+// a handle from its value.
+//
+// An update that can fail or run the program's code does so while every slot is in
+// order, so a failure or a panic leaves a map that works.
+@(public)
+package container;
+
+import "core:fmt";
+import "core:mem";
+
+/**
+	Names a value of a `Slot_Map(T)`. It belongs to the map that gave it, and to the
+	copies made of that map since: in another map it may name nothing or any value. The
+	zero handle names nothing in any map, for a link that may lead nowhere.
+*/
+Handle :: struct($T: type) {
+	@(private) slot, generation: u32,
+}
+
+impl Handle($T) {
+	/// Prints as `#3.2` for the second value that slot 3 held, and as `#0.0` for the zero handle.
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
+		fmt.format_to(writer, "#");
+		fmt.format_to(writer, self.slot);
+		fmt.format_to(writer, ".");
+		fmt.format_to(writer, self.generation / 2);
+	}
+}
+
+/// Values of type `T`, each found by the handle that inserting it gave.
+Slot_Map :: struct($T: type) {
+	@(private) values: [dynamic]T,
+	@(private) slots: [dynamic]Slot,
+	// How many slots are used up: see `Slot.generation`.
+	@(private) retired: int,
+}
+
+@(private)
+Slot :: struct {
+	// Even while the slot holds a value and odd while it holds none, one more each time
+	// that changes. Never 0, and at `LAST_GENERATION` the slot is retired.
+	generation: u32,
+	// Where in `values` the slot's value is, while it holds one.
+	position: u32,
+	// Not of this slot but of the position with its index: `slots[i].owner` is the slot
+	// that holds `values[i]`. Past the values come the vacant slots, and then the retired
+	// ones, so every slot is the owner of one position.
+	owner: u32,
+}
+
+@(private)
+LAST_GENERATION: u32 : 0xFFFF_FFFF;
+
+impl Slot_Map($T) {
+	Element :: (handle: Handle(T), value: T);
+	Iterator :: Slot_Map_Iterator(T);
+	Mut_Iterator :: Slot_Map_Mut_Iterator(T);
+
+	/// An empty map with room for `capacity` values, drawing on `allocator`. A negative `capacity` panics.
+	init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Slot_Map(T) {
+		return {make([dynamic]T, 0, capacity, allocator), make([dynamic]Slot, 0, capacity, allocator), 0};
+	}
+
+	/// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Result(Slot_Map(T), Allocator_Error) {
+		values := try_make([dynamic]T, 0, capacity, allocator) or_return;
+		slots := try_make([dynamic]Slot, 0, capacity, allocator) or_return;
+		return .ok(Slot_Map(T){move(values), move(slots), 0});
+	}
+
+	// ------------------------------------------------------------- queries --
+
+	len :: proc(self: ^) -> int { return self.values.len(); }
+	is_empty :: proc(self: ^) -> bool { return self.values.len() == 0; }
+
+	/// How many values fit before an insertion has to allocate.
+	cap :: proc(self: ^) -> int {
+		slots := self.slots.cap() - self.retired;
+		return slots if slots < self.values.cap() else self.values.cap();
+	}
+
+	/// Whether `handle` names a value.
+	contains :: proc(self: ^, handle: Handle(T)) -> bool { return self.locate(handle) != .none; }
+
+	/// `handle in map`, as `contains`.
+	has_handle :: operator(in) proc(handle: Handle(T), entries: Slot_Map(T)) -> bool { return entries.contains(handle); }
+
+	/// The value `handle` names, lent until the map next changes, or `.none` when it was removed.
+	find :: proc(self: ^, handle: Handle(T)) -> Option(^T) {
+		position := self.locate(handle) or_else return .none;
+		return .some(&self.values[position]);
+	}
+
+	/// As `find`, for writing.
+	find_mut :: proc(self: inout, handle: Handle(T)) -> Option(^mut T) {
+		position := self.locate(handle) or_else return .none;
+		return .some(&mut self.values[position]);
+	}
+
+	/**
+		The value `handle` names. Reading it out is a copy, so a move-only value reads
+		through `at`. A handle that names nothing panics.
+	*/
+	get :: operator([]) proc(self: ^, handle: Handle(T)) -> T where is_copyable(T) { return self.at(handle)^.clone(); }
+
+	get_mut :: operator([]) proc(self: inout, handle: Handle(T)) -> inout T {
+		position := self.locate(handle) or_else panic("Slot_Map has no value for the handle");
+		return inout self.values[position];
+	}
+
+	/// The value `handle` names, lent until the map next changes. A handle that names nothing panics.
+	at :: proc(self: ^, handle: Handle(T)) -> ^T {
+		return &self.values[self.locate(handle) or_else panic("Slot_Map has no value for the handle")];
+	}
+
+	/**
+		The values, side by side, lent until the map next changes. `iter` goes through them
+		in the same order, with their handles.
+	*/
+	as_slice :: proc(self: ^) -> []T { return self.values[:]; }
+
+	/// As `as_slice`, writable.
+	as_slice_mut :: proc(self: inout) -> []mut T { return self.values[mut :]; }
+
+	/// Whether the same handles name equal values in both, as in a map and its copy.
+	equal :: operator(==) proc(left, right: Slot_Map(T)) -> bool where Equatable(T) {
+		if (left.len() != right.len()) { return false; }
+		foreach (handle, value in left) {
+			other := right.find(handle) or_else return false;
+			if (value != other^) { return false; }
+		}
+		return true;
+	}
+
+	/// Reads every value with its handle, as `(handle: Handle(T), value: ^T)`.
+	iter :: proc(self: ^) -> Slot_Map_Iterator(T) { return {self.values[:], self.slots[:], 0}; }
+
+	/// As `iter`, with the values lent for writing.
+	iter_mut :: proc(self: inout) -> Slot_Map_Mut_Iterator(T) { return {self.values[mut :], self.slots[:], 0}; }
+
+	// ------------------------------------------------------------ mutation --
+
+	insert_copied :: proc(self: inout, @(escape=stored) value: T) -> Handle(T) where is_copyable(T) {
+		return self.insert_moved(value.clone(self.values.allocator()));
+	}
+
+	insert_moved :: proc(self: inout, @(escape=stored) value: move T) -> Handle(T) {
+		if (!self.has_vacancy()) {
+			self.slots.append(self.new_slot());
+			self.adopt_slot();
+		}
+		self.values.append(move(value));
+		return self.occupy();
+	}
+
+	try_insert_copied :: proc(self: inout, @(escape=stored) value: T) -> Result(Handle(T), Allocator_Error) where is_copyable(T) {
+		return self.try_insert_moved(value.try_clone(self.values.allocator()) or_return);
+	}
+
+	try_insert_moved :: proc(self: inout, @(escape=stored) value: move T) -> Result(Handle(T), Allocator_Error) {
+		if (!self.has_vacancy()) {
+			self.slots.try_append(self.new_slot()) or_return;
+			self.adopt_slot();
+		}
+		self.values.try_append(move(value)) or_return;
+		return .ok(self.occupy());
+	}
+
+	/**
+		Adds a value, in amortized O(1), and returns the handle that names it. A borrowed
+		place is copied, and a temporary or `move(x)` transfers.
+	*/
+	insert :: proc{insert_copied, insert_moved};
+
+	/**
+		As `insert`, but a failure to allocate is returned, and the values and their
+		handles are as they were. A value that was moved in is dropped then, so a caller
+		who must keep it calls `try_reserve` first.
+	*/
+	try_insert :: proc{try_insert_copied, try_insert_moved};
+
+	/**
+		Removes the value `handle` names, in O(1), or is `.none` when it was removed
+		already. The last value takes its place in the order. Never allocates.
+	*/
+	remove :: proc(self: inout, handle: Handle(T)) -> Option(T) {
+		position := self.locate(handle) or_else return .none;
+		return self.take(position);
+	}
+
+	/**
+		Drops each value for which `keep(handle, value)` is false, in O(n). They are asked
+		about in no particular order. Never allocates.
+	*/
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(handle: Handle(T), value: T) -> bool) {
+		// From the end, so what a removal moves has been asked about.
+		for (i := self.values.len() - 1; i >= 0; i -= 1) {
+			if (!keep(self.handle_at(i), self.values[i])) { _ = self.take(i); }
+		}
+	}
+
+	/// Drops every value and keeps the capacity. Their handles name nothing from then on.
+	clear :: proc(self: inout) {
+		for (self.values.len() > 0) { _ = self.take(self.values.len() - 1); }
+	}
+
+	// ------------------------------------------------------------ capacity --
+
+	/**
+		Makes room for at least `capacity` values in all, following the allocator's failure
+		policy. A negative `capacity` panics.
+	*/
+	reserve :: proc(self: inout, capacity: int) {
+		self.values.reserve(capacity);
+		self.slots.reserve(capacity + self.retired);
+	}
+
+	/// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) {
+		self.values.try_reserve(capacity) or_return;
+		return self.slots.try_reserve(capacity + self.retired);
+	}
+
+	/**
+		Gives back capacity beyond `minimum` and the values. Twelve bytes stay for each
+		slot that was ever in use, which is what keeps an old handle from naming a new value.
+	*/
+	shrink :: proc(self: inout, minimum: int = 0) {
+		self.values.shrink(minimum);
+		self.slots.shrink(minimum + self.retired);
+	}
+
+	/// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) {
+		self.values.try_shrink(minimum) or_return;
+		return self.slots.try_shrink(minimum + self.retired);
+	}
+
+	/// Prints as a map does, in the order of iteration: `[#0.1 = "a", #1.1 = "b"]`.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_entries(self.iter(), writer, options); }
+
+	// --------------------------------------------------------------- slots --
+
+	// Where in `values` the value of `handle` is. A slot is found only by the handle of
+	// its present value: every generation given out is even, and a slot's is odd while it
+	// is vacant.
+	@(private)
+	locate :: proc(self: ^, handle: Handle(T)) -> Option(int) {
+		slot := int(handle.slot);
+		if (slot >= self.slots.len() || self.slots[slot].generation != handle.generation) { return .none; }
+		return int(self.slots[slot].position);
+	}
+
+	@(private)
+	handle_at :: proc(self: ^, position: int) -> Handle(T) {
+		owner := self.slots[position].owner;
+		return {owner, self.slots[int(owner)].generation};
+	}
+
+	// Whether a slot is ready for one more value.
+	@(private)
+	has_vacancy :: proc(self: ^) -> bool { return self.values.len() < self.slots.len() - self.retired; }
+
+	// A vacant slot to append, which is the owner of its own position.
+	@(private)
+	new_slot :: proc(self: ^) -> Slot {
+		if (self.slots.len() > int(LAST_GENERATION)) { panic("Slot_Map has no more handles"); }
+		return {generation = 1, position = 0, owner = u32(self.slots.len())};
+	}
+
+	// Puts the slot just appended before the retired ones.
+	@(private)
+	adopt_slot :: proc(self: inout) {
+		last := self.slots.len() - 1;
+		self.swap_owners(last - self.retired, last);
+	}
+
+	@(private)
+	swap_owners :: proc(self: inout, a, b: int) {
+		held := self.slots[a].owner;
+		self.slots[a].owner = self.slots[b].owner;
+		self.slots[b].owner = held;
+	}
+
+	// Gives the value just appended the first vacant slot.
+	@(private)
+	occupy :: proc(self: inout) -> Handle(T) {
+		position := self.values.len() - 1;
+		slot := int(self.slots[position].owner);
+		self.slots[slot].generation += 1;
+		self.slots[slot].position = u32(position);
+		return self.handle_at(position);
+	}
+
+	// Takes the value at `position` out, puts the last one there, and makes its slot vacant
+	// or retires it. A slot changes hands before the caller drops the value, whose hook may
+	// panic.
+	@(private)
+	take :: proc(self: inout, position: int) -> T {
+		last := self.values.len() - 1;
+		self.swap_owners(position, last);
+		self.slots[int(self.slots[position].owner)].position = u32(position);
+		slot := int(self.slots[last].owner);
+		self.slots[slot].generation += 1;
+		if (self.slots[slot].generation == LAST_GENERATION) {
+			self.retired += 1;
+			self.swap_owners(last, self.slots.len() - self.retired);
+		}
+		return self.values.remove_unordered(position);
+	}
+}
+
+// ================================================================ iterators ==
+
+/// A borrow of a slot map's values, each with its handle. The map cannot change while this is live.
+Slot_Map_Iterator :: struct($T: type) {
+	@(private) values: []T,
+	@(private) slots: []Slot,
+	@(private) position: int,
+}
+
+impl Slot_Map_Iterator($T) {
+	Element :: (handle: Handle(T), value: T);
+	Iterator :: Slot_Map_Iterator(T);
+
+	iter :: proc(self) -> Slot_Map_Iterator(T) { return self; }
+
+	next :: proc(self: inout) -> Option((handle: Handle(T), value: ^T)) {
+		i := self.position;
+		if (i == self.values.len()) { return .none; }
+		self.position += 1;
+		owner := self.slots[i].owner;
+		return .some({{owner, self.slots[int(owner)].generation}, &self.values[i]});
+	}
+}
+
+/// As `Slot_Map_Iterator`, with each value lent for writing. What `next` returns must end before it is called again.
+Slot_Map_Mut_Iterator :: struct($T: type) {
+	@(private) values: []mut T,
+	@(private) slots: []Slot,
+	@(private) position: int,
+}
+
+impl Slot_Map_Mut_Iterator($T) {
+	Element :: (handle: Handle(T), value: T);
+	Mut_Iterator :: Slot_Map_Mut_Iterator(T);
+
+	iter_mut :: proc(self) -> Slot_Map_Mut_Iterator(T) { return self; }
+
+	next :: proc(self: inout) -> Option((handle: Handle(T), value: ^mut T)) {
+		i := self.position;
+		if (i == self.values.len()) { return .none; }
+		self.position += 1;
+		owner := self.slots[i].owner;
+		return .some({{owner, self.slots[int(owner)].generation}, &mut self.values[i]});
+	}
+}

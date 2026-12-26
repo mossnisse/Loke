@@ -2831,7 +2831,7 @@ instantiate_record_types :: proc(k: ^Checker, symbol: Symbol_Id, args: []Type_Id
 	}
 	bindings := make([dynamic]Generic_Binding, 0, len(args), context.temp_allocator)
 	for parameter, index in template.params {
-		append(&bindings, Generic_Binding{name = parameter.name, span = span, arg = Generic_Arg{is_type = true, type = args[index]}})
+		append(&bindings, Generic_Binding{name = parameter.name, span = parameter.span, arg = Generic_Arg{is_type = true, type = args[index]}})
 	}
 	instance, made := instantiate_generic(k, template, bindings[:], nil, span, report = true)
 	if !made {
@@ -2917,7 +2917,7 @@ bind_record_argument :: proc(
 		}
 		bound = Generic_Arg{value = converted, value_type = wanted}
 	}
-	name := Name{text = identifier_text(k.c, parameter.name), span = arg.span, id = parameter.name}
+	name := Name{text = identifier_text(k.c, parameter.name), span = parameter.span, id = parameter.name}
 	if !bind_pattern_name(k, name, bound, scope, out) {
 		return reject(k, arg, "this generic argument disagrees with an earlier one", report)
 	}

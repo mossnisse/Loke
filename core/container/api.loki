@@ -61,6 +61,28 @@
 	`bytes_for_bits(cap)` bytes, and the bits of the final byte at or above
 	`cap` are zero.
 
+	`Ordered_Map(K, V)`: a map that keeps its entries in the order of their keys.
+
+	It answers what `map[K]V` cannot: the first and the last entry, the one nearest a
+	key on either side, every entry of a range, and the same order each time. A `map`
+	is faster where only an exact key is looked up. Looking up, inserting, and
+	removing are O(log n), and iterating is O(1) for each entry.
+
+	The order is the keys' own `<`. `Ordered_Map_By(K, V, C)` takes a comparator
+	instead, the one `slice.sort_by` takes, which must define a strict weak ordering.
+	Two keys neither of which comes before the other are one key. A comparator that is
+	not such an ordering, or one that panics, leaves the order unspecified and nothing
+	worse: every entry is in the map once, and each operation still ends.
+
+	Keys are copyable, as a `map`'s are, and cannot be changed in place. Values may be
+	move-only. A `^V` the map lends, or an iterator over it, borrows the map, which
+	cannot change while that is live.
+
+	`Ordered_Set(T)`: which values are present, kept in order.
+
+	It is an `Ordered_Map` with no values, and has the same order, costs, and rules.
+	Its verbs are `Set`'s, which is faster where the order is not needed.
+
 	`Priority_Queue(T, C)`: always hands back the most urgent element.
 
 	The comparator is the one `slice.sort_by` takes, called `less`, and it must
@@ -79,6 +101,33 @@
 	a queued element. A queue whose comparator has no zero value has no zero value
 	either, and needs `init`. Elements may be move-only: the members that copy one
 	are absent from such an instance.
+
+	`Set(T)`: which values are present, found by hash.
+
+	Anything a map takes as a key can be a member, and is hashed and compared as a
+	key is. A `Set(string)` also answers for a `string_view`, without building a
+	`string`.
+
+	The order of iteration and of printing is unspecified, and may differ between
+	runs. For small whole numbers, `Dynamic_Index_Set` is smaller and faster, and for
+	an enum's members `Bit_Set` is.
+
+	The zero value is the empty set. Copying one clones its members.
+
+	`Slot_Map(T)`: values that keep a name of their own, for a graph, a table of
+	entities, or anything else whose parts refer to each other.
+
+	`insert` answers with a `Handle(T)`, eight bytes to copy and store freely, in the
+	values themselves too. A handle borrows nothing, so holding one leaves the map free
+	to change. Once its value is removed it names nothing, and never comes to name a
+	later one.
+
+	Inserting, removing, and finding a value take O(1), and the values lie side by side,
+	so iteration reads an array. A removal moves the last value into the gap, so the
+	order of iteration is that of insertion only until the first one.
+
+	The zero value is an empty, usable map on the default allocator. Values may be
+	move-only, and those that carry a borrow make the map carry it too.
 
 	`Small_Array(T, N)`: a growable sequence with inline fixed capacity.
 
@@ -817,6 +866,440 @@ impl Index_Iterator {
 	next :: proc(self: inout) -> Option(int) ---;
 }
 
+// A map from `K` to `V`, ordered by the keys' own `<`. The zero value is an empty map.
+Ordered_Map :: Ordered_Map_By($K, $V, slice.Ascending(K));
+
+/*
+	A map from `K` to `V` in the order `C` defines. Use `Ordered_Map` for the keys' own
+	order. Its zero value is an empty map where the comparator has a zero value.
+*/
+Ordered_Map_By :: struct($K, $V, $C: type) where is_copyable(K), Callable(C, proc(left, right: K) -> bool) {
+	// and fields private to the package
+}
+
+/*
+	`Ordered_Map_By(K, V, C).init` with `C` inferred, which spares naming the type of a
+	capture literal: `ordered_map(int, string, move(less))`.
+*/
+ordered_map :: proc(
+	$K, $V: type, less: move $C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+) -> Ordered_Map_By(K, V, C) where is_copyable(K), Callable(C, proc(left, right: K) -> bool) ---;
+
+impl Ordered_Map_By($K, $V, $C) {
+	Element :: (key: K, value: V);
+
+	Iterator :: Ordered_Map_Iterator(K, V);
+
+	Mut_Iterator :: Ordered_Map_Mut_Iterator(K, V);
+
+	/*
+		An empty map with room for `capacity` entries, drawing on `allocator`. A negative
+		`capacity` panics. A stateless comparator is spelled `{}`.
+	*/
+	init :: proc(
+		less: move C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+	) -> Ordered_Map_By(K, V, C) ---;
+
+	// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(
+		less: move C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+	) -> Result(Ordered_Map_By(K, V, C), Allocator_Error) ---;
+
+	len :: proc(self: ^) -> int ---;
+
+	is_empty :: proc(self: ^) -> bool ---;
+
+	contains_key :: proc(self: ^, key: K) -> bool ---;
+
+	contains_text :: proc(self: ^, key: string_view) -> bool where K == string, C == slice.Ascending(string) ---;
+
+	// Whether the map has an entry for `key`.
+	contains :: proc{contains_key, contains_text};
+
+	// `key in map`, as `contains`.
+	has_key :: operator(in) proc(key: K, entries: Ordered_Map_By(K, V, C)) -> bool ---;
+
+	has_text :: operator(in) proc(key: string_view, entries: Ordered_Map_By(K, V, C)) -> bool
+		where K == string, C == slice.Ascending(string) ---;
+
+	find_key :: proc(self: ^, key: K) -> Option(^V) ---;
+
+	find_text :: proc(self: ^, key: string_view) -> Option(^V) where K == string, C == slice.Ascending(string) ---;
+
+	find_mut_key :: proc(self: inout, key: K) -> Option(^mut V) ---;
+
+	find_mut_text :: proc(self: inout, key: string_view) -> Option(^mut V) where K == string, C == slice.Ascending(string) ---;
+
+	// The value stored for `key`, lent until the map next changes.
+	find :: proc{find_key, find_text};
+
+	// As `find`, for writing.
+	find_mut :: proc{find_mut_key, find_mut_text};
+
+	// An independent copy of the value stored for `key`.
+	lookup_value :: proc(self: ^, key: K) -> Option(V) where is_copyable(V) ---;
+
+	// The value stored for `key`, which must be there: a missing key panics. `insert` adds one.
+	get :: operator([]) proc(self: ^, key: K) -> V where is_copyable(V) ---;
+
+	get_mut :: operator([]) proc(self: inout, key: K) -> inout V ---;
+
+	// The entry with the least key.
+	first :: proc(self: ^) -> Option((key: ^K, value: ^V)) ---;
+
+	// The entry with the greatest key.
+	last :: proc(self: ^) -> Option((key: ^K, value: ^V)) ---;
+
+	// The entry for `key`, or else the first after it.
+	at_or_after :: proc(self: ^, key: K) -> Option((key: ^K, value: ^V)) ---;
+
+	// The first entry after `key`, whether or not `key` has one.
+	after :: proc(self: ^, key: K) -> Option((key: ^K, value: ^V)) ---;
+
+	// The entry for `key`, or else the last before it.
+	at_or_before :: proc(self: ^, key: K) -> Option((key: ^K, value: ^V)) ---;
+
+	// The last entry before `key`, whether or not `key` has one.
+	before :: proc(self: ^, key: K) -> Option((key: ^K, value: ^V)) ---;
+
+	// Every entry, in order. The keys are lent read-only by every iterator.
+	iter :: proc(self: ^) -> Ordered_Map_Iterator(K, V) ---;
+
+	iter_reverse :: proc(self: ^) -> Ordered_Map_Iterator(K, V) ---;
+
+	iter_mut :: proc(self: inout) -> Ordered_Map_Mut_Iterator(K, V) ---;
+
+	iter_mut_reverse :: proc(self: inout) -> Ordered_Map_Mut_Iterator(K, V) ---;
+
+	/*
+		The entries with `low <= key < high`, in order. A `high` before `low` panics, as
+		for a slice. `reversed()` reads them from the end.
+	*/
+	range :: proc(self: ^, low, high: K) -> Ordered_Map_Iterator(K, V) ---;
+
+	// The entries from `low` on.
+	range_from :: proc(self: ^, low: K) -> Ordered_Map_Iterator(K, V) ---;
+
+	// The entries before `high`.
+	range_to :: proc(self: ^, high: K) -> Ordered_Map_Iterator(K, V) ---;
+
+	// As `range`, for writing the values.
+	range_mut :: proc(self: inout, low, high: K) -> Ordered_Map_Mut_Iterator(K, V) ---;
+
+	insert_copied :: proc(self: inout, @(escape=stored) key: K, @(escape=stored) value: V) where is_copyable(V) ---;
+
+	insert_moved :: proc(self: inout, @(escape=stored) key: K, @(escape=stored) value: move V) ---;
+
+	try_insert_copied :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: V,
+	) -> Status(Allocator_Error) where is_copyable(V) ---;
+
+	try_insert_moved :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: move V,
+	) -> Status(Allocator_Error) ---;
+
+	/*
+		Stores `value` for `key`, in place of the value there may be, in O(log n). The key
+		is copied when it is new. A borrowed value is copied, and a temporary or `move(x)`
+		transfers.
+	*/
+	insert :: proc{insert_copied, insert_moved};
+
+	/*
+		As `insert`, but a failure to allocate is returned and leaves the map unchanged. A
+		value that was moved in is dropped then, so a caller who must keep it calls
+		`try_reserve` first.
+	*/
+	try_insert :: proc{try_insert_copied, try_insert_moved};
+
+	find_or_insert_copied :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: V,
+	) -> ^mut V where is_copyable(V) ---;
+
+	find_or_insert_moved :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: move V,
+	) -> ^mut V ---;
+
+	/*
+		The value stored for `key`, after inserting `value` where there is none:
+		`counts.find_or_insert(word, 0)^ += 1`. A `value` moved in for a key that is there
+		is dropped.
+	*/
+	find_or_insert :: proc{find_or_insert_copied, find_or_insert_moved};
+
+	try_find_or_insert_copied :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: V,
+	) -> Result(^mut V, Allocator_Error) where is_copyable(V) ---;
+
+	try_find_or_insert_moved :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: move V,
+	) -> Result(^mut V, Allocator_Error) ---;
+
+	// As `find_or_insert`, but a failure to allocate is returned, as for `try_insert`.
+	try_find_or_insert :: proc{try_find_or_insert_copied, try_find_or_insert_moved};
+
+	remove_key :: proc(self: inout, key: K) -> Option(V) ---;
+
+	remove_text :: proc(self: inout, key: string_view) -> Option(V) where K == string, C == slice.Ascending(string) ---;
+
+	// Removes the entry for `key` and returns its value, in O(log n). Never allocates.
+	remove :: proc{remove_key, remove_text};
+
+	// Removes and returns the entry with the least key, in O(log n). Never allocates.
+	pop_first :: proc(self: inout) -> Option((key: K, value: V)) ---;
+
+	// Removes and returns the entry with the greatest key, in O(log n). Never allocates.
+	pop_last :: proc(self: inout) -> Option((key: K, value: V)) ---;
+
+	/*
+		Drops each entry for which `keep(key, value)` is false, in O(n), first to last.
+		Never allocates.
+	*/
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(key: K, value: V) -> bool) ---;
+
+	/*
+		Makes room for `capacity` entries in all, however the keys arrive, so inserting
+		that many cannot fail for want of space. A negative `capacity` panics.
+	*/
+	reserve :: proc(self: inout, capacity: int) ---;
+
+	// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) ---;
+
+	// Gives back the storage that neither the entries nor room for `minimum` of them needs.
+	shrink :: proc(self: inout, minimum: int = 0) ---;
+
+	// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) ---;
+
+	// Drops every entry, in no particular order, and keeps the storage.
+	clear :: proc(self: inout) ---;
+
+	// Equal keys with equal values, in the same order.
+	equal :: operator(==) proc(left, right: Ordered_Map_By(K, V, C)) -> bool where Equatable(K), Equatable(V) ---;
+
+	// Prints as a `map` does, `["a" = 1, "b" = 2]`, in order.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
+/*
+	The entries of an ordered map from one key to another, in order, each lent as
+	`(key: ^K, value: ^V)`. The map cannot change while this is live. `reversed()`
+	reads them from the end.
+*/
+Ordered_Map_Iterator :: struct($K, $V: type) {
+	// and fields private to the package
+}
+
+impl Ordered_Map_Iterator($K, $V) {
+	Element :: (key: K, value: V);
+
+	Iterator :: Ordered_Map_Iterator(K, V);
+
+	iter :: proc(self) -> Ordered_Map_Iterator(K, V) ---;
+
+	iter_reverse :: proc(self) -> Ordered_Map_Iterator(K, V) ---;
+
+	next :: proc(self: inout) -> Option((key: ^K, value: ^V)) ---;
+}
+
+/*
+	As `Ordered_Map_Iterator`, with each value lent for writing: `(key: ^K, value: ^mut V)`.
+	What `next` returns must end before it is called again.
+*/
+Ordered_Map_Mut_Iterator :: struct($K, $V: type) {
+	// and fields private to the package
+}
+
+impl Ordered_Map_Mut_Iterator($K, $V) {
+	Element :: (key: K, value: V);
+
+	Mut_Iterator :: Ordered_Map_Mut_Iterator(K, V);
+
+	iter_mut :: proc(self) -> Ordered_Map_Mut_Iterator(K, V) ---;
+
+	iter_mut_reverse :: proc(self) -> Ordered_Map_Mut_Iterator(K, V) ---;
+
+	next :: proc(self: inout) -> Option((key: ^K, value: ^mut V)) ---;
+}
+
+// A set of `T`, ordered by the members' own `<`. The zero value is the empty set.
+Ordered_Set :: Ordered_Set_By($T, slice.Ascending(T));
+
+/*
+	A set of `T` in the order `C` defines. Use `Ordered_Set` for the members' own order.
+	Two values neither of which comes before the other are one member.
+*/
+Ordered_Set_By :: struct($T, $C: type) where is_copyable(T), Callable(C, proc(left, right: T) -> bool) {
+	// and fields private to the package
+}
+
+/*
+	`Ordered_Set_By(T, C).init` with `C` inferred, which spares naming the type of a
+	capture literal: `ordered_set(int, move(less))`.
+*/
+ordered_set :: proc(
+	$T: type, less: move $C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+) -> Ordered_Set_By(T, C) where is_copyable(T), Callable(C, proc(left, right: T) -> bool) ---;
+
+impl Ordered_Set_By($T, $C) {
+	Element :: T;
+
+	Iterator :: Ordered_Set_Iterator(T);
+
+	/*
+		An empty set with room for `capacity` members, drawing on `allocator`. A negative
+		`capacity` panics. A stateless comparator is spelled `{}`.
+	*/
+	init :: proc(
+		less: move C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+	) -> Ordered_Set_By(T, C) ---;
+
+	// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(
+		less: move C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+	) -> Result(Ordered_Set_By(T, C), Allocator_Error) ---;
+
+	len :: proc(self: ^) -> int ---;
+
+	is_empty :: proc(self: ^) -> bool ---;
+
+	contains_item :: proc(self: ^, item: T) -> bool ---;
+
+	contains_text :: proc(self: ^, item: string_view) -> bool where T == string, C == slice.Ascending(string) ---;
+
+	// Whether `item` is present.
+	contains :: proc{contains_item, contains_text};
+
+	// `item in set`, as `contains`.
+	is_member :: operator(in) proc(item: T, set: Ordered_Set_By(T, C)) -> bool ---;
+
+	is_text_member :: operator(in) proc(item: string_view, set: Ordered_Set_By(T, C)) -> bool
+		where T == string, C == slice.Ascending(string) ---;
+
+	// The least member.
+	first :: proc(self: ^) -> Option(^T) ---;
+
+	// The greatest member.
+	last :: proc(self: ^) -> Option(^T) ---;
+
+	// `item` itself, or else the first member after it.
+	at_or_after :: proc(self: ^, item: T) -> Option(^T) ---;
+
+	// The first member after `item`, whether or not `item` is one.
+	after :: proc(self: ^, item: T) -> Option(^T) ---;
+
+	// `item` itself, or else the last member before it.
+	at_or_before :: proc(self: ^, item: T) -> Option(^T) ---;
+
+	// The last member before `item`, whether or not `item` is one.
+	before :: proc(self: ^, item: T) -> Option(^T) ---;
+
+	// Whether every member is in `other`.
+	is_subset_of :: proc(self: ^, other: Ordered_Set_By(T, C)) -> bool ---;
+
+	// Whether any member is in `other`.
+	intersects :: proc(self: ^, other: Ordered_Set_By(T, C)) -> bool ---;
+
+	// Equal members, in the same order.
+	equal :: operator(==) proc(left, right: Ordered_Set_By(T, C)) -> bool where Equatable(T) ---;
+
+	// Every member, in order.
+	iter :: proc(self: ^) -> Ordered_Set_Iterator(T) ---;
+
+	iter_reverse :: proc(self: ^) -> Ordered_Set_Iterator(T) ---;
+
+	/*
+		The members with `low <= item < high`, in order. A `high` before `low` panics, as
+		for a slice. `reversed()` reads them from the end.
+	*/
+	range :: proc(self: ^, low, high: T) -> Ordered_Set_Iterator(T) ---;
+
+	// The members from `low` on.
+	range_from :: proc(self: ^, low: T) -> Ordered_Set_Iterator(T) ---;
+
+	// The members before `high`.
+	range_to :: proc(self: ^, high: T) -> Ordered_Set_Iterator(T) ---;
+
+	/*
+		Adds a copy of a value, in O(log n), and returns whether it was absent. The set
+		keeps the member it has when there is one.
+	*/
+	insert :: proc(self: inout, @(escape=stored) item: T) -> bool ---;
+
+	// As `insert`, but a failure to allocate is returned and leaves the set unchanged.
+	try_insert :: proc(self: inout, @(escape=stored) item: T) -> Result(bool, Allocator_Error) ---;
+
+	remove_item :: proc(self: inout, item: T) -> bool ---;
+
+	remove_text :: proc(self: inout, item: string_view) -> bool where T == string, C == slice.Ascending(string) ---;
+
+	// Removes a value, in O(log n), and returns whether it was present. Never allocates.
+	remove :: proc{remove_item, remove_text};
+
+	// Removes and returns the least member, in O(log n). Never allocates.
+	pop_first :: proc(self: inout) -> Option(T) ---;
+
+	// Removes and returns the greatest member, in O(log n). Never allocates.
+	pop_last :: proc(self: inout) -> Option(T) ---;
+
+	// Drops each member for which `keep(item)` is false, in O(n), first to last. Never allocates.
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(item: T) -> bool) ---;
+
+	// Adds every member of `other`: the union, in place.
+	insert_all :: proc(self: inout, @(escape=stored) other: Ordered_Set_By(T, C)) ---;
+
+	// Drops every member not in `other`: the intersection, in place. Never allocates.
+	retain_all :: proc(self: inout, other: Ordered_Set_By(T, C)) ---;
+
+	// Drops every member of `other`: the difference, in place. Never allocates.
+	remove_all :: proc(self: inout, other: Ordered_Set_By(T, C)) ---;
+
+	// Drops the members of `other` that are present and adds the rest: the symmetric difference, in place.
+	toggle_all :: proc(self: inout, @(escape=stored) other: Ordered_Set_By(T, C)) ---;
+
+	/*
+		Makes room for `capacity` members in all, so inserting that many cannot fail for
+		want of space. A negative `capacity` panics.
+	*/
+	reserve :: proc(self: inout, capacity: int) ---;
+
+	// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) ---;
+
+	// Gives back the storage that neither the members nor room for `minimum` of them needs.
+	shrink :: proc(self: inout, minimum: int = 0) ---;
+
+	// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) ---;
+
+	// Drops every member, in no particular order, and keeps the storage.
+	clear :: proc(self: inout) ---;
+
+	// Prints as `{1, 2, 3}`, in order.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
+/*
+	The members of an ordered set from one value to another, in order. The set cannot
+	change while this is live. `reversed()` reads them from the end.
+*/
+Ordered_Set_Iterator :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Ordered_Set_Iterator($T) {
+	Element :: T;
+
+	Iterator :: Ordered_Set_Iterator(T);
+
+	iter :: proc(self) -> Ordered_Set_Iterator(T) ---;
+
+	iter_reverse :: proc(self) -> Ordered_Set_Iterator(T) ---;
+
+	next :: proc(self: inout) -> Option(^T) ---;
+}
+
 /*
 	A queue of `T` in the order `C` defines. Use `Min_Queue` or `Max_Queue` for an
 	element's own order.
@@ -948,6 +1431,288 @@ impl Priority_Queue($T, $C) {
 	Elements are lent where the queue stores them, so a move-only `T` is read too.
 */
 Priority_Queue_Iterator :: Slice_Iterator($T);
+
+// A set of `T`, with the members found by hash.
+Set :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Set($T) {
+	Element :: T;
+
+	Iterator :: Set_Iterator(T);
+
+	// An empty set with room for `capacity` members, drawing on `allocator`. A negative `capacity` panics.
+	init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Set(T) ---;
+
+	// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Result(Set(T), Allocator_Error) ---;
+
+	// The listed values, each once. `Set(int).of(..values)` takes a slice's.
+	of :: proc(@(escape=stored) items: ..^T) -> Set(T) ---;
+
+	len :: proc(self: ^) -> int ---;
+
+	cap :: proc(self: ^) -> int ---;
+
+	is_empty :: proc(self: ^) -> bool ---;
+
+	contains_item :: proc(self: ^, item: T) -> bool ---;
+
+	contains_text :: proc(self: ^, item: string_view) -> bool where T == string ---;
+
+	// Whether `item` is present.
+	contains :: proc{contains_item, contains_text};
+
+	// `item in set`, as `contains`.
+	is_member :: operator(in) proc(item: T, set: Set(T)) -> bool ---;
+
+	is_text_member :: operator(in) proc(item: string_view, set: Set(T)) -> bool where T == string ---;
+
+	// Whether every member is in `other`.
+	is_subset_of :: proc(self: ^, other: Set(T)) -> bool ---;
+
+	// Whether any member is in `other`.
+	intersects :: proc(self: ^, other: Set(T)) -> bool ---;
+
+	// Equal members, whatever the order.
+	equal :: operator(==) proc(left, right: Set(T)) -> bool ---;
+
+	// Reads every member, in unspecified order.
+	iter :: proc(self: ^) -> Set_Iterator(T) ---;
+
+	/*
+		Adds a copy of a value, in amortized O(1), and returns whether it was absent. The
+		set keeps the member it has when the two are equal.
+	*/
+	insert :: proc(self: inout, @(escape=stored) item: T) -> bool ---;
+
+	// As `insert`, but a failure to allocate is returned and leaves the set unchanged.
+	try_insert :: proc(self: inout, @(escape=stored) item: T) -> Result(bool, Allocator_Error) ---;
+
+	remove_item :: proc(self: inout, item: T) -> bool ---;
+
+	remove_text :: proc(self: inout, item: string_view) -> bool where T == string ---;
+
+	// Removes a value, in O(1), and returns whether it was present. Never allocates.
+	remove :: proc{remove_item, remove_text};
+
+	// Drops each member for which `keep(item)` is false, in O(n). Never allocates.
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(item: T) -> bool) ---;
+
+	// Adds every member of `other`: the union, in place.
+	insert_all :: proc(self: inout, @(escape=stored) other: Set(T)) ---;
+
+	// Drops every member not in `other`: the intersection, in place. Never allocates.
+	retain_all :: proc(self: inout, other: Set(T)) ---;
+
+	// Drops every member of `other`: the difference, in place. Never allocates.
+	remove_all :: proc(self: inout, other: Set(T)) ---;
+
+	// Drops the members of `other` that are present and adds the rest: the symmetric difference, in place.
+	toggle_all :: proc(self: inout, @(escape=stored) other: Set(T)) ---;
+
+	reserve :: proc(self: inout, capacity: int) ---;
+
+	// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) ---;
+
+	shrink :: proc(self: inout, minimum: int = 0) ---;
+
+	// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) ---;
+
+	// Drops every member and keeps the capacity.
+	clear :: proc(self: inout) ---;
+
+	// Prints as `{1, 2, 3}`, in unspecified order.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
+// A borrow of the set's members. The set cannot change while this is live.
+Set_Iterator :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Set_Iterator($T) {
+	Element :: T;
+
+	Item :: ^T;
+
+	Iterator :: Set_Iterator(T);
+
+	iter :: proc(self) -> Set_Iterator(T) ---;
+
+	next :: proc(self: inout) -> Option(^T) ---;
+}
+
+/*
+	Names a value of a `Slot_Map(T)`. It belongs to the map that gave it, and to the
+	copies made of that map since: in another map it may name nothing or any value. The
+	zero handle names nothing in any map, for a link that may lead nowhere.
+*/
+Handle :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Handle($T) {
+	// Prints as `#3.2` for the second value that slot 3 held, and as `#0.0` for the zero handle.
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
+// Values of type `T`, each found by the handle that inserting it gave.
+Slot_Map :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Slot_Map($T) {
+	Element :: (handle: Handle(T), value: T);
+
+	Iterator :: Slot_Map_Iterator(T);
+
+	Mut_Iterator :: Slot_Map_Mut_Iterator(T);
+
+	// An empty map with room for `capacity` values, drawing on `allocator`. A negative `capacity` panics.
+	init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Slot_Map(T) ---;
+
+	// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Result(Slot_Map(T), Allocator_Error) ---;
+
+	len :: proc(self: ^) -> int ---;
+
+	is_empty :: proc(self: ^) -> bool ---;
+
+	// How many values fit before an insertion has to allocate.
+	cap :: proc(self: ^) -> int ---;
+
+	// Whether `handle` names a value.
+	contains :: proc(self: ^, handle: Handle(T)) -> bool ---;
+
+	// `handle in map`, as `contains`.
+	has_handle :: operator(in) proc(handle: Handle(T), entries: Slot_Map(T)) -> bool ---;
+
+	// The value `handle` names, lent until the map next changes, or `.none` when it was removed.
+	find :: proc(self: ^, handle: Handle(T)) -> Option(^T) ---;
+
+	// As `find`, for writing.
+	find_mut :: proc(self: inout, handle: Handle(T)) -> Option(^mut T) ---;
+
+	/*
+		The value `handle` names. Reading it out is a copy, so a move-only value reads
+		through `at`. A handle that names nothing panics.
+	*/
+	get :: operator([]) proc(self: ^, handle: Handle(T)) -> T where is_copyable(T) ---;
+
+	get_mut :: operator([]) proc(self: inout, handle: Handle(T)) -> inout T ---;
+
+	// The value `handle` names, lent until the map next changes. A handle that names nothing panics.
+	at :: proc(self: ^, handle: Handle(T)) -> ^T ---;
+
+	/*
+		The values, side by side, lent until the map next changes. `iter` goes through them
+		in the same order, with their handles.
+	*/
+	as_slice :: proc(self: ^) -> []T ---;
+
+	// As `as_slice`, writable.
+	as_slice_mut :: proc(self: inout) -> []mut T ---;
+
+	// Whether the same handles name equal values in both, as in a map and its copy.
+	equal :: operator(==) proc(left, right: Slot_Map(T)) -> bool where Equatable(T) ---;
+
+	// Reads every value with its handle, as `(handle: Handle(T), value: ^T)`.
+	iter :: proc(self: ^) -> Slot_Map_Iterator(T) ---;
+
+	// As `iter`, with the values lent for writing.
+	iter_mut :: proc(self: inout) -> Slot_Map_Mut_Iterator(T) ---;
+
+	insert_copied :: proc(self: inout, @(escape=stored) value: T) -> Handle(T) where is_copyable(T) ---;
+
+	insert_moved :: proc(self: inout, @(escape=stored) value: move T) -> Handle(T) ---;
+
+	try_insert_copied :: proc(self: inout, @(escape=stored) value: T) -> Result(Handle(T), Allocator_Error) where is_copyable(T) ---;
+
+	try_insert_moved :: proc(self: inout, @(escape=stored) value: move T) -> Result(Handle(T), Allocator_Error) ---;
+
+	/*
+		Adds a value, in amortized O(1), and returns the handle that names it. A borrowed
+		place is copied, and a temporary or `move(x)` transfers.
+	*/
+	insert :: proc{insert_copied, insert_moved};
+
+	/*
+		As `insert`, but a failure to allocate is returned, and the values and their
+		handles are as they were. A value that was moved in is dropped then, so a caller
+		who must keep it calls `try_reserve` first.
+	*/
+	try_insert :: proc{try_insert_copied, try_insert_moved};
+
+	/*
+		Removes the value `handle` names, in O(1), or is `.none` when it was removed
+		already. The last value takes its place in the order. Never allocates.
+	*/
+	remove :: proc(self: inout, handle: Handle(T)) -> Option(T) ---;
+
+	/*
+		Drops each value for which `keep(handle, value)` is false, in O(n). They are asked
+		about in no particular order. Never allocates.
+	*/
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(handle: Handle(T), value: T) -> bool) ---;
+
+	// Drops every value and keeps the capacity. Their handles name nothing from then on.
+	clear :: proc(self: inout) ---;
+
+	/*
+		Makes room for at least `capacity` values in all, following the allocator's failure
+		policy. A negative `capacity` panics.
+	*/
+	reserve :: proc(self: inout, capacity: int) ---;
+
+	// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) ---;
+
+	/*
+		Gives back capacity beyond `minimum` and the values. Twelve bytes stay for each
+		slot that was ever in use, which is what keeps an old handle from naming a new value.
+	*/
+	shrink :: proc(self: inout, minimum: int = 0) ---;
+
+	// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) ---;
+
+	// Prints as a map does, in the order of iteration: `[#0.1 = "a", #1.1 = "b"]`.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
+// A borrow of a slot map's values, each with its handle. The map cannot change while this is live.
+Slot_Map_Iterator :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Slot_Map_Iterator($T) {
+	Element :: (handle: Handle(T), value: T);
+
+	Iterator :: Slot_Map_Iterator(T);
+
+	iter :: proc(self) -> Slot_Map_Iterator(T) ---;
+
+	next :: proc(self: inout) -> Option((handle: Handle(T), value: ^T)) ---;
+}
+
+// As `Slot_Map_Iterator`, with each value lent for writing. What `next` returns must end before it is called again.
+Slot_Map_Mut_Iterator :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Slot_Map_Mut_Iterator($T) {
+	Element :: (handle: Handle(T), value: T);
+
+	Mut_Iterator :: Slot_Map_Mut_Iterator(T);
+
+	iter_mut :: proc(self) -> Slot_Map_Mut_Iterator(T) ---;
+
+	next :: proc(self: inout) -> Option((handle: Handle(T), value: ^mut T)) ---;
+}
 
 // What a `try_` operation reports when the array is full.
 Capacity_Error :: struct {

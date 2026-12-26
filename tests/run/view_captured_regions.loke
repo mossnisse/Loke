@@ -1,0 +1,44 @@
+// design.md "Allocator regions and region provenance": what a `dyn proc` view's value holds
+// backs what a call through it returns only by its allocator handles. An owner it captured
+// beside none, and one in the record holding the view, back nothing, so a result the call
+// built with the default provider may leave the arena those are in. A procedure's view holds
+// nothing. tests/err/view_captured_regions.loke holds the rejected forms.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+Make :: dyn proc() -> [dynamic]int;
+Held :: struct { make: Make, kept: [dynamic]int }
+
+three :: proc() -> [dynamic]int { return [dynamic]int{1, 2, 3}; }
+run :: proc(f: Make) -> [dynamic]int { return f(); }
+run_twice :: proc(f: Make) -> [dynamic]int { return run(f); }
+run_held :: proc(held: ^Held) -> [dynamic]int { return held^.make(); }
+
+captured_owner :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	xs := make([dynamic]int, 3, arena.allocator());
+	xs[0] = 7;
+	first := proc() -> [dynamic]int capture(&xs) { return [dynamic]int{xs[0]}; };
+	v: Make = first;
+	direct := v();
+	direct.append(..run_twice(first)[:]);
+	held := Held{first, make([dynamic]int, 2, arena.allocator())};
+	direct.append(..run_held(&held)[:]);
+	return direct;
+}
+
+inside_the_arena :: proc() -> int {
+	arena := mem.Arena.init();
+	a := arena.allocator();
+	xs := run(proc() -> [dynamic]int capture(a) { return make([dynamic]int, 5, a); });
+	return xs.len();
+}
+
+main :: proc() {
+	fmt.println(run_twice(three).len(), inside_the_arena());
+	n := 4;
+	fmt.println(run(proc() -> [dynamic]int capture(n) { return make([dynamic]int, n); }).len());
+	foreach (x in captured_owner()) { fmt.println(x); }
+}
