@@ -1,0 +1,27 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// design.md "Evaluation order": a boxed value is complete before the allocator
+// operand is evaluated, so an operand that panics drops it whole, its own hook
+// first, whether it is a constant or was built at run time.
+@(move_only) Tracked :: struct { id: int }
+impl Tracked {
+	release :: hook(drop) proc(self: inout) { fmt.println("drop", self.id); }
+}
+@(move_only) Big :: struct { cells: [4096]int, part: Tracked }
+impl Big {
+	release :: hook(drop) proc(self: inout) { fmt.println("big", self.cells[1]); }
+}
+
+fail :: proc(n: int) -> mem.Allocator {
+	if (n == 3) { panic("no allocator"); }
+	return mem.default_allocator();
+}
+
+main :: proc() {
+	n := 3;
+	constant := box(Big{}, fail(n - 1));
+	incomplete := box(Big{cells = {1 = n}, part = Tracked{5}}, fail(n));
+}

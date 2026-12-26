@@ -207,9 +207,24 @@ guard_built_element :: proc(e: ^Emitter, element: Type_Id, place: string) -> Def
 @(private)
 hold_temporary_value :: proc(e: ^Emitter, type: Type_Id, value: string, storage := "") -> Deferred {
 	if !emit_lifecycle(e, type).managed { return Deferred{} }
-	place := storage != "" ? storage : alloca(e, llvm_type(e, type))
-	store(e, type, value, place)
+	place := storage
+	if place == "" {
+		place = owned_place(e, type, value)
+	} else {
+		store(e, type, value, place)
+	}
 	return hold_built_part(e, type, place)
+}
+
+// Where an owned `value` is dropped from. A large one is already in storage only
+// its producer wrote, and no one else owns it, so that storage serves; but a drop
+// writes to its place, which a constant's global does not allow.
+@(private)
+owned_place :: proc(e: ^Emitter, type: Type_Id, value: string) -> string {
+	if is_large_value(e, type) && value[0] == '%' {
+		return value
+	}
+	return spill(e, type, value)
 }
 
 // A completed part, at `place`, of a value an expression is still building, as an
@@ -867,6 +882,5 @@ emit_discarded_temporary :: proc(e: ^Emitter, expr: Expr, value: string) {
 	if expression_is_borrowed_place(expr) {
 		return
 	}
-	slot := spill(e, base.type, value)
-	emit_drop_place(e, base.type, slot)
+	emit_drop_place(e, base.type, owned_place(e, base.type, value))
 }

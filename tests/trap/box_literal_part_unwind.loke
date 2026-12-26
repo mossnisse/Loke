@@ -1,0 +1,24 @@
+package main;
+
+import "core:fmt";
+
+// design.md "What the unwind runs, and what it does not": a boxed large literal
+// whose later element panics releases the parts already built, newest first, and
+// then the older local.
+@(move_only) Tracked :: struct { id: int }
+impl Tracked {
+	release :: hook(drop) proc(self: inout) { fmt.println("drop", self.id); }
+}
+Big :: struct { cells: [4096]int, first, second: Tracked, list: [dynamic]int, number: int }
+
+fail :: proc() -> int {
+	panic("later element failed");
+	return 0;
+}
+
+main :: proc() {
+	older := box(Tracked{9});
+	list: [dynamic]int = {};
+	list.append(1);
+	incomplete := box(Big{first = Tracked{1}, list = move(list), second = Tracked{2}, number = fail()});
+}

@@ -880,6 +880,8 @@ checklist.
 
 ### Changed
 
+- `box(T{})` of a large `T` takes no stack for the literal, also where `T` owns something, such as a
+  `[dynamic]int`, nor does one whose elements only read and compute.
 - Each test runs in a frame of its own, where a test build could hold the locals of every test on the
   stack while each ran.
 - A declaration whose type did not parse still declares its names, and a record or union with a field

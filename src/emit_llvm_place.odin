@@ -571,7 +571,7 @@ hold_addressed_temporary :: proc(e: ^Emitter, expr: Expr, type: Type_Id, place: 
 // one, whatever its fields hold.
 @(private)
 constant_needs_no_drop :: proc(e: ^Emitter, base: ^Expr_Base, type: Type_Id) -> bool {
-	return base_is_const(base) && !emit_lifecycle(e, type).drop_may_panic
+	return base_is_const(base) && !type_drop_runs_hook(e.c, type)
 }
 
 // An operand read by value that its operation never owns, such as a comparison
