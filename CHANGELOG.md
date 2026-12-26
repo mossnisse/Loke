@@ -745,6 +745,8 @@ checklist.
 
 ### Changed
 
+- A compile-time evaluation that fails deep in a recursion names its innermost calls and the
+  outermost, and counts the rest, rather than listing up to 256.
 - A name used as a type that is declared as something else is reported as what it is, "`SIZE` is a
   constant, not a type", rather than as unknown, and a type whose own declaration was rejected is no
   longer reported as unknown by each use of its name.

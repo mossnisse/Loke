@@ -220,10 +220,18 @@ eval_note_required :: proc(ev: ^Evaluator) {
 	}
 }
 
+// The innermost calls and the outermost, as `note_instantiation_stack` names
+// instantiations: a recursion that ran too deep has hundreds between.
 @(private = "file")
 eval_note_calls :: proc(ev: ^Evaluator) {
-	for index := len(ev.frames) - 1; index >= 0; index -= 1 {
-		frame := ev.frames[index]
+	skipped := max(len(ev.frames) - NOTED_INSTANTIATION_FRAMES, 0)
+	#reverse for frame, depth in ev.frames {
+		if depth >= 1 && depth <= skipped {
+			if depth == skipped {
+				add_notef(ev.k.c, NO_SPAN, "and %d more call%s", skipped, skipped == 1 ? "" : "s")
+			}
+			continue
+		}
 		add_notef(ev.k.c, frame.site, "in `%s`, called here", eval_proc_name(ev.k.c, frame.symbol))
 	}
 }
