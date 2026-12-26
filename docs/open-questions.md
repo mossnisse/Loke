@@ -60,7 +60,7 @@ Provenance analysis reads a
 rebuilds once per analysis invocation, consuming settled lifecycle
 annotations. Bodies are not retained across visits; a visit whose summaries
 are unchanged is skipped instead
-([rationale](comments.md#provenance-replay-and-precise-publication)). Two
+([rationale](comments.md#provenance-replay-and-precise-publication)). Three
 decisions remain open:
 
 - **Lifecycle analysis on the same input.** Lifecycle analysis still walks the
@@ -77,10 +77,17 @@ decisions remain open:
   (`prov_intern_value`, `prov_input_call`, about 7% of build time). The keys
   have since shrunk, to `Prov_Value_Key` and, for a call, `Prov_Call_Key`, and
   the share has not been measured again.
-  The three remaining builds per body differ in callee summaries, in whether
+  The remaining builds per body, mostly two, differ in callee summaries, in whether
   global writes have settled, or in reporting diagnostics; sharing one would
   need the walk's output to stop depending on them. Whether either reduction
   pays for its complexity is open.
+- **Region facts are searched one by one.** Storing a region at a path compares
+  it with every path its storage already has (`prov_add_region_content`), so the
+  work is quadratic in the paths a call leaves. In a game that passes its whole
+  state to most calls this is 4% of the check; in a generated program whose calls
+  leave 1500 paths in one parameter, it is 80% of 3 seconds (2026-12-26). An
+  index by path would fix it, and must keep the entries' order and that an entry
+  copied from deeper is covered (`prov_region_content_covers`).
 
 ## Compositional loan construction
 

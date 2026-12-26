@@ -7107,19 +7107,26 @@ its diagnosing build, since the worklist returns to a body whenever a summary
 it read grew. That round therefore runs the diagnostic checks as well, on the
 solve its summaries were read off, and each round's report replaces the one
 before. The bodies visited more than once are solved for diagnostics more than
-once, which is 2–13% of the visits on the examples and benchmarks, and every
-body reported this way saves a build and a solve. It holds only where the two modes
-build one graph and where the round read no summary that was still to be made;
+once, and every body reported this way saves a build and a solve. It holds only
+where the two modes build one graph and where the round read no summary that was
+still to be made;
 [Disposable control-flow graphs](compiler-architecture.md#disposable-control-flow-graphs)
 lists the bodies still built for their diagnostics. That leaves about two
 builds per body: one collecting global writes, and one discovering summaries
 and reporting diagnostics. Counting the making of a summary as growth, so that
 its callers were visited again and none was left out, was tried first. It
-added a visit for each caller declared before its callee, also in a program
-with a `parallel` statement, which is not reported this way and so only lost
-time. The profiling records in the repository's `bench/baselines/README.md`,
-under "Provenance normalization", distinguish normalization, fact replay, and
-event materialization cost.
+added a visit for each caller then visited before its callee.
+
+Visits go callees first. In the order the bodies were checked, procedures that
+each run a game's whole frame were visited before the frame, and about thirteen
+times each as the frame's summary grew. The order needs only the direct calls,
+which the write effects have collected by then: a call through a value, like
+recursion, is left to the worklist. Within one visit, the regions a call's
+arguments give are found once for all the paths the callee's summary keeps
+(`Prov_Argument_Regions`), since a summary of a whole program's state names the
+same few parameters at thousands of paths. The profiling records in the
+repository's `bench/baselines/README.md`, under "Provenance normalization",
+distinguish normalization, fact replay, and event materialization cost.
 
 ### A store's links come from where it lands
 

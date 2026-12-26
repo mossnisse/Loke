@@ -171,7 +171,9 @@ A summary round's graph is also the body's diagnosing graph wherever the two
 modes build alike. `summarize_body` solves it once, reads the summaries off the
 solve, and runs the diagnostic checks on it; the driver keeps what a body's
 last round reported until every summary has settled (`Body_Report` in
-[borrow_program.odin](../src/borrow_program.odin)). The worklist visits a body
+[borrow_program.odin](../src/borrow_program.odin)). Bodies are first visited
+callees first (`bodies_callees_first`), over the direct calls the pass
+collecting global effects found, and the worklist visits a body
 again whenever a summary it read grew, so its last round read the summaries its
 diagnostics would. A body is built again in `Prov_Diagnose` when:
 
@@ -179,14 +181,15 @@ diagnostics would. A body is built again in `Prov_Diagnose` when:
   diagnosis takes to be any procedure of its type;
 - it passes an argument to a `@(cross_thread)` or `@(concurrent_regions)`
   parameter or spawns a task, which only a diagnosing walk checks;
+- it has a `parallel` statement, or a call that may run one is lent something
+  mutable, whose checks read the thread summaries, and those settle after the
+  result summaries;
 - a round read a summary that was still to be made, which a caller reads
-  otherwise than an empty one, and no growth brought the body back;
+  otherwise than an empty one, and no growth brought the body back; or
 - it has no summary to settle, having neither a result nor a parameter it may
-  write through; or
-- the program has a `parallel` statement, whose checks read the thread
-  summaries, and those settle after the result summaries.
+  write through.
 
-A summary walk marks the first two (`Prov_State.summary_only`). The
+A summary walk marks the first three (`Prov_State.summary_only`). The
 diagnostics therefore rest on the worklist's dependency record as the summaries
 do: every read of a settling summary records its callee
 (`prov_note_summary_dependency`). A compiler built with

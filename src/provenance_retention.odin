@@ -837,6 +837,7 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 	// Where the summary keeps paths, what it leaves lands at them, so a field
 	// the callee never wrote keeps its own regions.
 	rows, has_rows := written_content_summary(c, callee)
+	taken := make(Prov_Argument_Regions, graph.alloc)
 	for destination, index in bound {
 		packed := call_packs(v, index)
 		if (destination == 0 && !packed) || index >= len(info.parameters) {
@@ -850,16 +851,17 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 			if index >= len(written) {
 				continue
 			}
-			region = prov_substitute_region(graph, form, written[index])
+			clear(&taken) // an earlier destination's regions may be stored since
+			region = prov_substitute_region(graph, form, written[index], &taken)
 			owned = Region_Set{}
 			if index < len(owners) {
-				owned = prov_substitute_region(graph, form, owners[index])
+				owned = prov_substitute_region(graph, form, owners[index], &taken)
 			}
 			if has_rows && !packed && index < len(rows) {
 				contents = make([]Prov_Region_Content, len(rows[index]), graph.alloc)
 				for entry, position in rows[index] {
 					contents[position] = entry
-					contents[position].region = prov_substitute_region(graph, form, entry.region)
+					contents[position].region = prov_substitute_region(graph, form, entry.region, &taken)
 				}
 			}
 		} else if packed || !prov_argument_is_place(graph, v, index) {

@@ -1671,8 +1671,23 @@ prov_copied_type_region :: proc(graph: ^Flow_Graph, source: Prov_Region_Copy, ty
 	return out
 }
 
+// What a parameter's argument gives a region that read it so (`prov_substitute_region`).
+Prov_Argument_Read :: struct {
+	parameter: int,
+	named:     Region_Read,
+	below:     Maybe(Region_Read),
+}
+
+// What a call's arguments gave the regions already substituted. A callee's rows
+// read the same few arguments the same way, thousands of times where it takes a
+// whole program's state, and each answer walks all the argument leads to. Shared
+// only by substitutions that no store of the call comes between.
+Prov_Argument_Regions :: map[Prov_Argument_Read]Region_Set
+
+// `summary`, a region in the callee's terms, in this body's. Substitutions of one
+// call may share `taken`.
 @(private)
-prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary: Region_Set) -> Region_Set {
+prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary: Region_Set, taken: ^Prov_Argument_Regions = nil) -> Region_Set {
 	out := Region_Set{}
 	bound := prov_bound_values(form)
 	// A parameter's region takes what the argument names and, when the callee read
@@ -1711,27 +1726,40 @@ prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary
 	}
 	// A pack built from separate arguments has no bound value: the parameter's
 	// region is its elements'.
-	merge_parameter :: proc(graph: ^Flow_Graph, out: ^Region_Set, form: Prov_Form_Call, bound: []Value_Id, index: int, named: Region_Read, below: Maybe(Region_Read)) {
+	merge_parameter :: proc(
+		graph: ^Flow_Graph, out: ^Region_Set, form: Prov_Form_Call, bound: []Value_Id,
+		index: int, named: Region_Read, below: Maybe(Region_Read), taken: ^Prov_Argument_Regions,
+	) {
+		read := Prov_Argument_Read{index, named, below}
+		if taken != nil {
+			if known, found := taken[read]; found {
+				region_merge(out, known)
+				return
+			}
+		}
+		region: Region_Set
 		if call_packs(form.call, index) {
 			for element in form.pack {
-				merge_argument(graph, out, element, named, below)
+				merge_argument(graph, &region, element, named, below)
 			}
 		} else if index < len(bound) {
-			merge_argument(graph, out, bound[index], named, below)
+			merge_argument(graph, &region, bound[index], named, below)
 		}
+		if taken != nil { taken[read] = region }
+		region_merge(out, region)
 	}
 	params := summary.params
 	for index in next_region_param(&params) {
 		below: Maybe(Region_Read)
 		if region_has_loaded_param(summary, index) { below = param_read(summary.below, index) }
-		merge_parameter(graph, &out, form, bound, index, param_read(summary.named, index), below)
+		merge_parameter(graph, &out, form, bound, index, param_read(summary.named, index), below, taken)
 	}
 	// design.md "Minimum provenance precision": a summary says neither which
 	// parameter past the limit it names nor how it read it, so it names what every
 	// argument past the limit names or leads to, and a report says the limit did.
 	if summary.crowded_params && len(bound) > REGION_PARAM_LIMIT {
 		for index in REGION_PARAM_LIMIT ..< len(bound) {
-			merge_parameter(graph, &out, form, bound, index, .Handles, Region_Read.Handles)
+			merge_parameter(graph, &out, form, bound, index, .Handles, Region_Read.Handles, taken)
 		}
 		out.crowded_params = true
 	}
@@ -1760,10 +1788,11 @@ prov_call_region_content :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Prov_Reg
 		return nil
 	}
 	out := make([]Prov_Region_Content, len(summary.region_content), graph.alloc)
+	taken := make(Prov_Argument_Regions, graph.alloc)
 	for content, index in summary.region_content {
 		out[index] = Prov_Region_Content {
 			path = slice.clone(content.path, graph.alloc),
-			region = prov_substitute_region(graph, form, content.region),
+			region = prov_substitute_region(graph, form, content.region, &taken),
 			handle = content.handle,
 			own = content.own,
 		}

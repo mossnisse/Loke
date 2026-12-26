@@ -38,7 +38,7 @@ Body_Report :: struct {
 // diagnostics partial: only another check of the program can follow.
 analyze_program_provenance :: proc(k: ^Checker) -> bool {
 	if !compute_global_writes(k) { return false }
-	reports, settled := settle_result_summaries(k, diagnose = !k.c.thread_summaries_wanted)
+	reports, settled := settle_result_summaries(k, diagnose = true)
 	if !settled {
 		for &report in reports { drop_body_report(k.c, &report) }
 		return false
@@ -81,18 +81,18 @@ analysis_abandoned :: proc(c: ^Compiler) -> bool {
 	return c.analysis_poll != nil && c.analysis_poll(c.analysis_poll_data)
 }
 
-// A caller may precede its callee, so a body is queued again, and revisited, only
-// if a summary it read grew since its last visit (`clock` stamps `grew_at` and
-// `visited_at`). A body's last visit therefore read every summary as settled as
-// its diagnostics would, so it solves for them too, and its report is by its
-// index in `checked_bodies`. Two things leave a body to `analyze_provenance`
-// instead:
-//
-// - A summary the visit read was still to be made (`made_at`). A caller reads
-//   one that is there, even an empty one, otherwise than one that is not, and
-//   making an empty one is no growth to visit the caller again for.
-// - The program has a `parallel` statement. Its diagnostics also read the
-//   thread summaries, which settle after these.
+// Bodies are visited callees first, so that most read only settled summaries: a
+// body that takes a whole program's state costs much of the analysis to visit once,
+// and one visited early is visited again for each growth of what it calls.
+// Recursion and calls through values still read a summary too soon, so a body is
+// queued again, and revisited, only if one it read grew since its last visit
+// (`clock` stamps `grew_at` and `visited_at`). A body's last visit therefore read
+// every summary as settled as its diagnostics would, so it solves for them too, and
+// its report is by its index in `checked_bodies`. A body whose diagnosing graph
+// would be another (`Prov_State.summary_only`), or that read a summary still to be
+// made (`made_at`), is left to `analyze_provenance` instead: a caller reads a
+// summary that is there, even an empty one, otherwise than one that is not, and
+// making an empty one is no growth to visit the caller again for.
 @(private)
 settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> (reports: []Body_Report, settled: bool) {
 	reports = make([]Body_Report, len(k.c.checked_bodies), context.temp_allocator)
@@ -127,11 +127,9 @@ settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> (reports: []Body
 		}
 		return false
 	}
-	for body, index in k.c.checked_bodies {
+	for index in k.c.effect_program.callees_first {
 		if analysis_abandoned(k.c) { return reports, false }
-		if body.clean {
-			_ = visit(k, &clock, grew_at, made_at, visited_at, body.literal, diagnose ? &reports[index] : nil)
-		}
+		_ = visit(k, &clock, grew_at, made_at, visited_at, k.c.checked_bodies[index].literal, diagnose ? &reports[index] : nil)
 	}
 	// Bodies by their index in `checked_bodies`.
 	queue := worklist_make(len(k.c.checked_bodies), context.temp_allocator)
@@ -149,12 +147,11 @@ settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> (reports: []Body
 		}
 		registered[int(literal.symbol)] = len(dependencies)
 	}
-	for body, index in k.c.checked_bodies {
-		if body.clean {
-			register(k.c, &callers, registered, body.literal, index)
-			if stale(k.c, grew_at, visited_at, body.literal) {
-				worklist_wake(&queue, index)
-			}
+	for index in k.c.effect_program.callees_first {
+		literal := k.c.checked_bodies[index].literal
+		register(k.c, &callers, registered, literal, index)
+		if stale(k.c, grew_at, visited_at, literal) {
+			worklist_wake(&queue, index)
 		}
 	}
 	for index in worklist_pop(&queue) {

@@ -14,8 +14,8 @@ Block_Id :: distinct int
 // same topology without repeating its diagnostics or annotations. The two
 // provenance modes build one graph, but for a body that receives a callback,
 // which a summary leaves to its callers to name (`call_summary_targets`), and
-// for what crosses to another thread, which only a diagnosing walk checks. A
-// summary walk marks either (`Prov_State.summary_only`).
+// for what crosses to another thread or runs beside a task, which only a
+// diagnosing walk checks. A summary walk marks each (`Prov_State.summary_only`).
 Flow_Mode :: enum u8 {
 	Lifecycle,
 	Prov_Summary,
@@ -1185,6 +1185,7 @@ walk_flow_stmt :: proc(graph: ^Flow_Graph, stmt: Stmt, extend := false, lends :=
 		if graph.mode != .Lifecycle {
 			graph.parallel_depth += 1
 			graph.has_parallel = true
+			graph.summary_only = true // its window checks read the thread summaries
 			prov_enter_parallel(graph, s)
 		}
 		walk_flow_block(graph, s.lowered != nil ? s.lowered : s.body)
