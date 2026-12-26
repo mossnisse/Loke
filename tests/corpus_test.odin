@@ -31,6 +31,8 @@
 //                                  each with the kind of error it must name; it
 //                                  also runs the run/trap corpora
 //                                  (tests/sanitizer_test.odin)
+//   tests/frames/large_values.loke  optimized, and its frames' sizes checked
+//                                  (tests/frame_size_test.odin)
 //
 // Two cases are one-off rather than a corpus, because each needs something the
 // glob-and-compare shape cannot express:

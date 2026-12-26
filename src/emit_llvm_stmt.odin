@@ -105,6 +105,7 @@ emit_stmt :: proc(e: ^Emitter, stmt: Stmt) {
 		// loop owes the rest, since the loop's exit still falls through to its end.
 		breaks := s.kind == .Break
 		leave_scopes(e, breaks ? &e.loop.breaks : &e.loop.continues, e.loop.cleanup_depth, e.loop.outer)
+		end_loop_lifetimes(e)
 		branch(e, breaks ? e.loop.break_label : e.loop.continue_label)
 
 	case ^Block:
@@ -428,6 +429,12 @@ declare_local :: proc(e: ^Emitter, symbol_id: Symbol_Id) -> string {
 	}
 	name := fmt.aprintf("%%%s.%d", identifier_text(e.c, sym.name), next_id(e))
 	alloca_named(e, name, llvm_type(e, sym.type))
+	if is_large_value(e, sym.type) {
+		slot := Large_Slot{name = name, size = type_size(e.c, sym.type)}
+		append(&e.large_slots, slot)
+		append(&e.large_locals, slot)
+		begin_lifetime(e, slot)
+	}
 	bind_local(e, symbol_id, name)
 	return name
 }

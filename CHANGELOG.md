@@ -880,6 +880,9 @@ checklist.
 
 ### Changed
 
+- Large locals and temporaries, those over 128 bytes, share their place in the frame at
+  `-opt=minimal` and above where their blocks or statements never run at once. With the changes
+  below, a game's largest frame went from 654 KB to 317.
 - `x := f();` with a large result, and `x := T{...}`, copy nothing and take the stack of one `T`
   rather than two. `or_return`, `or_else`, an assignment, and a `switch` over a temporary each make
   a copy fewer of a large value.

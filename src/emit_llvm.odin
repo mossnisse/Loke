@@ -248,6 +248,11 @@ Function_State :: struct {
 	large_taken: [dynamic]Large_Slot,
 	large_marks: [dynamic]int,
 	large_free:  [dynamic]Large_Slot,
+	// The large locals of the open scopes, in the order they were declared.
+	large_locals: [dynamic]Large_Slot,
+	// Every large local and temporary slot so far, whose lifetimes are marked
+	// (emit_llvm_lifetime.odin).
+	large_slots: [dynamic]Large_Slot,
 	// How many calls so far were handed an address, which they may keep past
 	// their return (`note_lent_arguments`).
 	lent_to_calls: int,
@@ -275,6 +280,7 @@ Loaded_Value :: struct {
 @(private)
 Large_Slot :: struct {
 	type, name: string,
+	size:       u64,
 	// Whether an earlier full expression, or operand of this one, used it too.
 	reused:     bool,
 }
@@ -342,7 +348,7 @@ begin_function_emission :: proc(e: ^Emitter) -> Function_Emission {
 // Writes the finished function into the enclosing one's buffer.
 @(private)
 finish_function_emission :: proc(e: ^Emitter, state: Function_Emission) {
-	text, entry, prologue, copied := strings.to_string(e.b), e.entry, e.prologue[:], e.copied[:]
+	text, entry, prologue, copied := end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:]
 	use_builder(e, state.parent)
 	e.fn = state.saved
 	write_function(e, &e.b, text, entry, prologue, copied)
@@ -352,7 +358,7 @@ finish_function_emission :: proc(e: ^Emitter, state: Function_Emission) {
 @(private)
 finish_pending_thunk :: proc(e: ^Emitter, state: Function_Emission) {
 	out := strings.builder_make()
-	write_function(e, &out, strings.to_string(e.b), e.entry, e.prologue[:], e.copied[:])
+	write_function(e, &out, end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:])
 	use_builder(e, state.parent)
 	e.fn = state.saved
 	append(&e.pending_thunks, strings.to_string(out))

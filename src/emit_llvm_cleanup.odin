@@ -318,6 +318,7 @@ pop_temporaries :: proc(e: ^Emitter) {
 	delete(pop(&e.temporaries))
 	// Nothing reads a value temporary after its full expression.
 	mark := pop(&e.large_marks)
+	end_lifetimes(e, e.large_taken[mark:])
 	append(&e.large_free, ..e.large_taken[mark:])
 	resize(&e.large_taken, mark)
 	if saved := pop(&e.stack_saves); !e.terminated {
@@ -394,6 +395,7 @@ end_operand_temporaries :: proc(e: ^Emitter, mark: Operand_Temporaries, types: .
 			return
 		}
 	}
+	end_lifetimes(e, e.large_taken[mark.large:])
 	append(&e.large_free, ..e.large_taken[mark.large:])
 	resize(&e.large_taken, mark.large)
 }
@@ -545,11 +547,13 @@ Cleanup_Scope :: struct {
 	kind:    Cleanup_Scope_Kind,
 	entries: [dynamic]Deferred,
 	outer:   Temporary_Depth,
+	// How many large locals are older than the scope.
+	large_locals: int,
 }
 
 @(private)
 push_scope :: proc(e: ^Emitter, kind := Cleanup_Scope_Kind.Block) {
-	append(&e.cleanups, Cleanup_Scope{kind = kind, outer = open_temporaries(e)})
+	append(&e.cleanups, Cleanup_Scope{kind = kind, outer = open_temporaries(e), large_locals = len(e.large_locals)})
 	debug_mark_scope(e, true)
 }
 
@@ -580,7 +584,9 @@ pop_scope :: proc(e: ^Emitter) {
 	if !e.terminated {
 		run_cleanups(e, innermost_scope(e).entries[:])
 	}
-	pop(&e.cleanups)
+	older := pop(&e.cleanups).large_locals
+	end_lifetimes(e, e.large_locals[older:])
+	resize(&e.large_locals, older)
 	debug_mark_scope(e, false)
 }
 

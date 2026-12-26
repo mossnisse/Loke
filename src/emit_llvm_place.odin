@@ -103,7 +103,7 @@ temporary_storage :: proc(e: ^Emitter, llvm: string, size: u64, align: u64 = 0) 
 	if size <= LARGE_VALUE_BYTES {
 		return alloca(e, spelled)
 	}
-	slot := Large_Slot{type = spelled}
+	slot := Large_Slot{type = spelled, size = size}
 	for free, index in e.large_free {
 		if free.type == spelled {
 			slot = free
@@ -114,8 +114,10 @@ temporary_storage :: proc(e: ^Emitter, llvm: string, size: u64, align: u64 = 0) 
 	}
 	if slot.name == "" {
 		slot.name = alloca(e, spelled)
+		append(&e.large_slots, slot)
 	}
 	append(&e.large_taken, slot)
+	begin_lifetime(e, slot)
 	return slot.name
 }
 
@@ -133,6 +135,7 @@ keep_temporary :: proc(e: ^Emitter, value: string) -> bool {
 				return false
 			}
 			ordered_remove(&e.large_taken, from + index)
+			append(&e.large_locals, slot)
 			return true
 		}
 	}

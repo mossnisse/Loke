@@ -133,6 +133,8 @@ RUNTIME_DECLARATIONS := [?]Runtime_Declaration {
 	{"void", "llvm.memcpy.p0.p0.i64", "ptr, ptr, i64, i1", ""},
 	{"ptr", "llvm.stacksave.p0", "", ""},
 	{"void", "llvm.stackrestore.p0", "ptr", ""},
+	{"void", "llvm.lifetime.start.p0", "i64, ptr", ""},
+	{"void", "llvm.lifetime.end.p0", "i64, ptr", ""},
 	// A foreign entry's guard and `-debug`'s check after a foreign call
 	// (design.md "Floating-point operators").
 	{"void", "llvm.x86.sse.stmxcsr", "ptr", ""},

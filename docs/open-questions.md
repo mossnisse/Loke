@@ -126,20 +126,21 @@ a demonstrably smaller set of semantic rules.
 ## LLVM source review follow-ups
 
 - **Returning a large value.** A result over 128 bytes is written through a
-  hidden pointer, and three passes over it remain at `-opt=speed` (read in the
-  IR on 2026-11-22, Clang 22): the result slot is zeroed on entry, `return out;`
-  copies the local into it, and the caller's `x := f();` copies the call's
-  temporary into `x`. LLVM folds the second temporary of `return out;`, and
-  leaves `return Large{...}` no copy. It cannot remove the rest: each local's
-  address is published for the unwind, so none is provably unaliased. A
-  procedure returning a 5000-byte local through 100 levels of recursion takes
-  210 ns a call, 42 ms for 200,000, and the same procedure through an `inout`
-  parameter makes none of the three passes. Building the local in the
-  result's storage needs a rule for which local that is: every `return` names
-  it, and no `or_return` or other exit publishes into the slot while it is
-  live. Passing `x` as the callee's result needs the unwind never to read `x`
-  before the call returns. The two rules are what is open; until they are
+  hidden pointer, and two passes over it remain at `-opt=speed` (read in the
+  IR on 2026-11-22, Clang 22): the result slot is zeroed on entry, and `return
+  out;` copies the local into it. LLVM folds the second temporary of `return
+  out;`, and leaves `return Large{...}` no copy. It cannot remove the rest: each
+  local's address is published for the unwind, so none is provably unaliased. A
+  procedure returning a 5000-byte local through 100 levels of recursion took
+  210 ns a call, 42 ms for 200,000, when `x := f();` copied the call's temporary
+  too, and the same procedure through an `inout` parameter makes none of the
+  passes. Building the local in the result's storage needs a rule for which
+  local that is: every `return` names it, and no `or_return` or other exit
+  publishes into the slot while it is live. The rule is what is open; until it is
   settled a program has the fast form with an `inout` parameter.
+  It costs frame too, as the two live at once and lifetime markers cannot join
+  them. Once a callee is inlined, both are in its caller's frame: 78 KB each in
+  one of DerpMiner's (2026-12-26).
 - **Which block owns a static local under `-g`?** Give two sibling blocks
   their own `n: static int`, initialized to 11 and 22. Stop in each as in
   [the debugger test](../tests/debugger/values.loke). On Windows, CDB's

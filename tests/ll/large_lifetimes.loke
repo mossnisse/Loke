@@ -1,0 +1,39 @@
+package main;
+
+import "core:fmt";
+import "core:os";
+
+// A large local begins where it is declared and ends with its block, a large
+// temporary with its full expression, and every return ends them all, so LLVM
+// gives those that never live at once one place in the frame. An initial value's
+// temporary becomes the local rather than being copied into it.
+Big :: struct { cells: [1024]int, list: [dynamic]int }
+Wide :: struct { cells: [1100]int }
+
+fill :: proc(b: inout Big, n: int) { b.cells[n & 1023] = n; b.list.append(n); }
+total :: proc(b: ^Big) -> int { return b.cells[1] + b.list.len(); }
+made :: proc(n: int) -> Big { out := Big{}; fill(inout out, n); return out; }
+wide :: proc(n: int) -> Wide { return Wide{cells = {3 = n}}; }
+
+@(cold)
+siblings :: proc(n: int) -> int {
+	sum := 0;
+	{ first := made(n); sum += total(&first); }
+	{ second := Big{}; fill(inout second, n); sum += total(&second); }
+	if (sum == 0) { return wide(n).cells[3]; }
+	foreach (i in 0 ..< n) {
+		third := made(i);
+		if (third.list.len() == 2) { break; }
+		sum += total(&third) + wide(i).cells[3];
+	}
+	return sum;
+}
+
+@(cold)
+replaced :: proc(b: inout Big, n: int) { b = made(n); }
+
+main :: proc() {
+	b := Big{};
+	replaced(inout b, os.args.len());
+	fmt.println(siblings(os.args.len()), total(&b));
+}
