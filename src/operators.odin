@@ -962,6 +962,9 @@ check_delegate :: proc(k: ^Checker, item: ^Item_Delegate, subject: Type_Id, kind
 		)
 		return
 	}
+	if info.element == INVALID_TYPE {
+		return // the type it is made from does not resolve, and that is reported
+	}
 	for symbol in item.symbols {
 		delegate_one(Delegation{k, item, kind, in_pkg, subject, info.element, symbol})
 	}

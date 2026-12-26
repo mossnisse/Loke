@@ -371,6 +371,9 @@ check_descriptor_operation :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Select
 		return true
 	}
 	operand_type := check_single_expr(k, v.args[0].value)
+	if operand_type == INVALID_TYPE {
+		return true
+	}
 	pointee := underlying_info(k.c, operand_type)
 	if pointee == nil || pointee.kind != .Pointer {
 		errorf(

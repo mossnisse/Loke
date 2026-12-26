@@ -945,6 +945,8 @@ checklist.
 
 ### Fixed
 
+- `delegate` for a `distinct` of a type that does not resolve, and `field.get` with an argument that
+  has an error, no longer add errors about `<invalid>`.
 - A type that contains itself by value no longer crashes the compiler when a constant, a static, or
   compile-time code needs a value of it. The error is reported at the type that is on the cycle, not
   at one that led to it, and says how to hold such a value: `Option(Box(T))`.

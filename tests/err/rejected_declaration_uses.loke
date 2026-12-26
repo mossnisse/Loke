@@ -21,6 +21,10 @@ main :: proc() {
 	}
 }
 
+// Nothing is delegated to a type that does not resolve.
+Word :: distinct Unwritten;
+impl Word { delegate(+, -, ==); }
+
 // A member written twice is reported once: a `switch` covers the first.
 Color :: enum { Red, Green, Red }
 twice :: proc(color: Color) {
