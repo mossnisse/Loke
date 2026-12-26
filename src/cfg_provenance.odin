@@ -1733,9 +1733,7 @@ walk_foreach_binding_provenance :: proc(
 			if path, copies := foreach_copied_element(graph, s); copies {
 				loans = prov_load_content(graph, iterated, prov_concat_path(graph, path, at), sym.type, expr_span(s.iterable), reads_only = true)
 			} else {
-				// An iterator may hand back a copy of what is stored behind what it
-				// holds, as one over a `[]^T` does.
-				loans = prov_join(graph, loans, prov_load_deep(graph, iterated, expr_span(s.iterable), copied = prov_held_by_value(graph.k.c, sym.type)))
+				loans = prov_foreach_yielded(graph, s, iterated, elements, sym.type)
 			}
 		}
 		// The leaf starts as what the element holds, which only a store through
@@ -1800,6 +1798,52 @@ foreach_copied_element :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) -> (path: [
 		return prov_extend(graph, nil, proj_wild()), true
 	}
 	return nil, false
+}
+
+// What the elements a protocol loop's iterator hands back may hold, of type `held`, where
+// the loop iterates what holds `elements`, and `iterated` with the borrow of the place it is:
+// what is stored behind what the iterator holds, as one over a `[]^T` hands back or lends
+// the place of, and what the iterator itself holds where `next` may read that.
+@(private = "file")
+prov_foreach_yielded :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, iterated, elements: []int, held: Type_Id) -> []int {
+	c := graph.k.c
+	prov_note_summary_dependency(graph, s.iter_symbol)
+	from := elements
+	// An iterator that borrows the place it was made from leads to all the place holds.
+	if made, found := result_summary(c, s.iter_symbol); !found || made.unknown || summary_names_parameter(made) {
+		from = iterated
+	}
+	stored := prov_load_deep(graph, from, expr_span(s.iterable), copied = prov_held_by_value(c, held))
+	return next_reads_iterator(graph, s.next_symbol, s.borrows) ? prov_join(graph, iterated, stored) : stored
+}
+
+// Whether what `next` hands back, or with `lends` the place it lends, may hold what the
+// iterator itself holds: a copy of one of its own carriers, or a place in the iterator.
+@(private = "file")
+next_reads_iterator :: proc(graph: ^Flow_Graph, next: Symbol_Id, lends: bool) -> bool {
+	c := graph.k.c
+	sym := symbol_of(c, next)
+	#partial switch sym.synth {
+	case .Slice_Ref_Next, .Slice_Mut_Next, .Map_Next, .Map_Keys_Next, .Map_Values_Next:
+		return false
+	case .Indexed_Next:
+		return next_reads_iterator(graph, sym.iteration_target, indexed_next_lends(c, sym))
+	case .Copied_Next:
+		return next_reads_iterator(graph, sym.iteration_target, true)
+	}
+	prov_note_summary_dependency(graph, next)
+	summary, found := result_summary(c, next)
+	if !found || summary.unknown {
+		return true
+	}
+	return lends ? summary_names_parameter(summary) : len(summary.params) == 0 || summary.params[0]
+}
+
+// Whether a result may borrow the place its first parameter is, and not only what the place
+// holds: no path says which of that it is (`merge_param_paths`).
+@(private = "file")
+summary_names_parameter :: proc(summary: Result_Provenance) -> bool {
+	return len(summary.params) == 0 || summary.params[0] && summary.param_paths[0] == nil
 }
 
 @(private = "file")

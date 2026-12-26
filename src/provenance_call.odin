@@ -48,6 +48,9 @@ prov_receiver_contract :: proc(c: ^Compiler, callee: ^Symbol) -> Prov_Receiver_C
 	#partial switch callee.synth {
 	case .Slice_Ref_Next:
 		return .Lends_Held
+	case .Map_Next, .Map_Keys_Next, .Map_Values_Next:
+		// As for `Indexed_Next`, a mutable part ends before the iterator advances.
+		return .Lends_Held if !type_carries_borrow(c, callee.result).mutable else .Unwritten
 	case .Indexed_Next:
 		// `indexed()` lends only while it wraps a lending source.
 		return .Lends_Held if indexed_next_lends(c, callee) else .Unwritten

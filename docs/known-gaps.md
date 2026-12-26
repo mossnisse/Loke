@@ -108,25 +108,6 @@ With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in
 seconds. Pointers that may each name two storages are slow too: 1000 of
 `{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
 
-### What an element borrows is lost through an iterator that lends it
-
-design.md "Values that contain borrows" lets a view that was stored in a container outlive it, and a
-`foreach` over a dynamic array or a slice does so. Over an iterator whose `next` returns a pointer,
-`Deque`'s and `Set`'s included, the element is held to borrow the container too:
-
-```loke
-lent :: proc(xs: [dynamic]string_view) -> string_view {
-	foreach (x in xs) { return x; }
-	return "";
-}
-walked :: proc(xs: container.Deque(string_view)) -> string_view {
-	foreach (x in xs) { return x; }          // error[L0526]
-	return "";
-}
-```
-
-`map.keys()` does the same. Destructuring the map's entries, or indexing the deque, avoids it.
-
 ### A method that changes its receiver is refused on an element an index operator gives
 
 Where a type has both forms of `operator([])`, the element is a place in an assignment and as a
@@ -163,29 +144,3 @@ f :: proc() { x := E{}; q := container.Deque(^mut E){}; q.append(&mut x); }   //
 whose element is a record with a pointer in it is `L0526`. A copy of a mutable borrow suspends what it
 was read from, which these bodies do in every move of an element, and the slots a `Deque` works on come
 from a procedure value, whose result the checker takes to borrow all its argument holds.
-
-### A `foreach` binding borrows a program's iterable though its iterator copies the element
-
-An iterator whose `next` returns `Option(^S)` out of a `[]^S` hands back a copy, and calling `next`
-says so. In a `foreach` the binding is held to borrow the iterable and the iterator too, so what it
-points at may not outlive them:
-
-```loke
-S :: struct { k: int }
-Walk :: struct { items: []^S, at: int }
-impl Walk {
-	next :: proc(self: inout) -> Option(^S) {
-		if (self.at >= self.items.len()) { return .none; }
-		self.at += 1;
-		return .some(self.items[self.at - 1]);
-	}
-}
-W :: struct { items: []^S }
-impl W { Element :: ^S; Iterator :: Walk; iter :: proc(self: ^) -> Walk { return {items = self.items}; } }
-last :: proc() -> int {
-	x := S{};
-	v := &x;
-	{ list := [1]^S{&x}; w := W{items = list[:]}; foreach (s in w) { v = s; } }   // error[L0513]
-	return v^.k;
-}
-```

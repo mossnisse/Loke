@@ -1,0 +1,99 @@
+// design.md "Values that contain borrows", "Iteration protocol": what an iterator hands back out of
+// a container holds what is stored there, and outlives the container and the iterator.
+// tests/err/iterator_element_borrows.loke holds the programs that are refused.
+package main;
+
+import "core:container";
+import "core:fmt";
+
+Span :: struct { seen: []int, key: int }
+Point :: struct { x: int }
+
+// Lends the elements of a view.
+Lending :: struct { items: []Span, at: int }
+impl Lending {
+	next :: proc(self: inout) -> Option(^Span) {
+		if (self.at >= self.items.len()) { return .none; }
+		self.at += 1;
+		return .some(&self.items[self.at - 1]);
+	}
+}
+Lent :: struct { items: []Span }
+impl Lent { Element :: Span; Iterator :: Lending; iter :: proc(self: ^) -> Lending { return {self.items, 0}; } }
+
+// Copies pointers out of a view.
+Copying :: struct { items: []^Point, at: int }
+impl Copying {
+	next :: proc(self: inout) -> Option(^Point) {
+		if (self.at >= self.items.len()) { return .none; }
+		self.at += 1;
+		return .some(self.items[self.at - 1]);
+	}
+}
+Copied :: struct { items: []^Point }
+impl Copied { Element :: ^Point; Iterator :: Copying; iter :: proc(self: ^) -> Copying { return {self.items, 0}; } }
+
+first :: proc(xs: container.Deque(string_view)) -> string_view {
+	foreach (x in xs) { return x; }
+	return "";
+}
+first_key :: proc(xs: map[string_view]int) -> string_view {
+	foreach (x in xs.keys()) { return x; }
+	return "";
+}
+first_member :: proc(xs: container.Set(string_view)) -> string_view {
+	foreach (x in xs) { return x; }
+	return "";
+}
+// What a map's iterator lends lies in the map, so it outlives the iterator.
+largest :: proc(xs: map[string_view]int, least: ^int) -> int {
+	found := least;
+	view := xs.values();
+	{
+		it := view.iter();
+		for (true) {
+			value := it.next() or_else break;
+			if (value^ > found^) { found = value; }
+		}
+	}
+	return found^;
+}
+take_last :: proc(xs: inout container.Deque(Span)) -> []int {
+	out: []int = {};
+	foreach (x in xs) { out = x.seen; }
+	xs.clear();
+	return out;
+}
+last_lent :: proc(lent: Lent) -> []int {
+	out: []int = {};
+	foreach (x in lent) { out = x.seen; }
+	return out;
+}
+
+main :: proc() {
+	words := container.Deque(string_view){};
+	words.append("one", "two");
+	keys := map[string_view]int{"three" = 3};
+	members := container.Set(string_view){};
+	members.insert("four");
+	fmt.println(first(words), first_key(keys), first_member(members));
+	least := 1;
+	fmt.println(largest(keys, &least));
+
+	numbers := [3]int{1, 2, 3};
+	spans := container.Deque(Span){};
+	spans.append(Span{numbers[:1], 1}, Span{numbers[1:], 2});
+	fmt.println(take_last(inout spans), spans.len());
+
+	seen: []int = {};
+	point := Point{7};
+	last := &point;
+	{
+		list := [1]Span{Span{numbers[2:], 3}};
+		seen = last_lent(Lent{list[:]});
+		points := [1]^Point{&point};
+		copied := Copied{points[:]};
+		foreach (p in copied) { last = p; }
+	}
+	fmt.println(seen, last^.x);
+}

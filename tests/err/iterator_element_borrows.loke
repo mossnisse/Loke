@@ -1,0 +1,148 @@
+// design.md "Values that contain borrows", "Iteration protocol": what an iterator hands back holds
+// what is stored behind what the iterator holds, and what the iterator itself holds where `next` may
+// read that. A borrow of a lent element is one of what lent it.
+// tests/run/iterator_element_borrows.loke holds what stays legal.
+package main;
+
+import "core:container";
+
+Span :: struct { seen: []int, key: int }
+Point :: struct { x: int }
+
+// Lends the elements of a view.
+Lending :: struct { items: []Span, at: int }
+impl Lending {
+	next :: proc(self: inout) -> Option(^Span) {
+		if (self.at >= self.items.len()) { return .none; }
+		self.at += 1;
+		return .some(&self.items[self.at - 1]);
+	}
+}
+Lent :: struct { items: []Span }
+impl Lent { Element :: Span; Iterator :: Lending; iter :: proc(self: ^) -> Lending { return {self.items, 0}; } }
+
+// Copies pointers out of a view.
+Copying :: struct { items: []^Point, at: int }
+impl Copying {
+	next :: proc(self: inout) -> Option(^Point) {
+		if (self.at >= self.items.len()) { return .none; }
+		self.at += 1;
+		return .some(self.items[self.at - 1]);
+	}
+}
+Copied :: struct { items: []^Point }
+impl Copied { Element :: ^Point; Iterator :: Copying; iter :: proc(self: ^) -> Copying { return {self.items, 0}; } }
+
+// Lends a record it makes, which lies in the iterator.
+Making :: struct { numbers: []int, made: Span, done: bool }
+impl Making {
+	next :: proc(self: inout) -> Option(^Span) {
+		if (self.done) { return .none; }
+		self.done = true;
+		self.made = Span{self.numbers, 1};
+		return .some(&self.made);
+	}
+}
+Made :: struct { numbers: [4]int }
+impl Made { Element :: Span; Iterator :: Making; iter :: proc(self: ^) -> Making { return {self.numbers[:], {}, false}; } }
+
+// Copies out a view it holds.
+Holding :: struct { numbers: []int, done: bool }
+impl Holding {
+	next :: proc(self: inout) -> Option([]int) {
+		if (self.done) { return .none; }
+		self.done = true;
+		return .some(self.numbers);
+	}
+}
+Held :: struct { numbers: [4]int }
+impl Held { Element :: []int; Iterator :: Holding; iter :: proc(self: ^) -> Holding { return {self.numbers[:], false}; } }
+
+// Views what the place it was made from holds.
+Viewing :: struct { from: ^Held, done: bool }
+impl Viewing {
+	next :: proc(self: inout) -> Option([]int) {
+		if (self.done) { return .none; }
+		self.done = true;
+		return .some(self.from^.numbers[:]);
+	}
+}
+Viewed :: struct { held: Held }
+impl Viewed { Element :: []int; Iterator :: Viewing; iter :: proc(self: ^) -> Viewing { return {&self.held, false}; } }
+
+// Lends mutable pointers.
+Linking :: struct { items: []^mut int, at: int }
+impl Linking {
+	next :: proc(self: inout) -> Option(^ ^mut int) {
+		if (self.at >= self.items.len()) { return .none; }
+		self.at += 1;
+		return .some(&self.items[self.at - 1]);
+	}
+}
+Links :: struct { items: []^mut int }
+impl Links { Element :: ^mut int; Iterator :: Linking; iter :: proc(self: ^) -> Linking { return {self.items, 0}; } }
+
+element_outlives :: proc(xs: container.Deque(string_view)) -> ^string_view {
+	foreach (x in xs) { return &x; }
+	panic("");
+}
+key_outlives :: proc(xs: map[string_view]int) -> ^string_view {
+	foreach (x in xs.keys()) { return &x; }
+	panic("");
+}
+container_changed :: proc(xs: inout container.Deque(Span)) -> int {
+	sum := 0;
+	foreach (x in xs) { xs.clear(); sum += x.key; }
+	return sum;
+}
+made_by_the_iterator :: proc(made: Made) -> []int {
+	foreach (x in made) { return x.seen; }
+	return {};
+}
+held_by_the_iterator :: proc(held: Held) -> []int {
+	foreach (x in held) { return x; }
+	return {};
+}
+viewed_by_the_iterator :: proc(viewed: Viewed) -> []int {
+	foreach (x in viewed) { return x; }
+	return {};
+}
+numbers_end :: proc() -> int {
+	kept: []int = {};
+	{
+		numbers := [2]int{1, 2};
+		xs := container.Deque(Span){};
+		xs.append(Span{numbers[:], 1});
+		foreach (x in xs) { kept = x.seen; }
+	}
+	return kept[0];
+}
+point_ends :: proc() -> int {
+	other := Point{};
+	kept := &other;
+	{
+		point := Point{1};
+		list := [1]^Point{&point};
+		foreach (p in Copied{list[:]}) { kept = p; }
+	}
+	return kept^.x;
+}
+lent_numbers_change :: proc() -> int {
+	numbers := [2]int{1, 2};
+	spans := [1]Span{Span{numbers[:], 1}};
+	kept: []int = {};
+	foreach (x in Lent{spans[:]}) { kept = x.seen; }
+	numbers[0] = 3;
+	return kept[0];
+}
+mutable_twice :: proc() {
+	a, b := 1, 2;
+	list := [1]^mut int{&mut a};
+	links := Links{list[:]};
+	first := &mut b;
+	foreach (x in links) { first = x; }
+	foreach (x in links) { x^ = 1; }
+	first^ = 2;
+}
+
+main :: proc() {}

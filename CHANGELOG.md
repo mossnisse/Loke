@@ -1062,6 +1062,11 @@ checklist.
 
 ### Fixed
 
+- What a `foreach` copies out of an element that an iterator lends or copies holds the element's own
+  borrows only, as over a dynamic array ([Values that contain
+  borrows](docs/design.md#values-that-contain-borrows)). Over a `container.Deque(string_view)`, a
+  `container.Set`, `map.keys()`, or a program's iterator, `return x` or a use of `x` after the
+  container had changed was `L0511`, `L0512`, `L0513`, or `L0526`.
 - A record of several fields that a `foreach` copies out of a slice a method returned, as
   `foreach (item in self.view()) { out.put(item); }`, no longer borrows `self` ([Values that contain
   borrows](docs/design.md#values-that-contain-borrows)). Returning `out` was `L0526`.
