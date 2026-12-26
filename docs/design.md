@@ -11896,8 +11896,8 @@ declarations](compiler-architecture.md#intrinsic-declarations) has the rules.
 #### `@(link_name=<string>)`
 
 This attribute specifies the symbol name of a variable or procedure, which
-cannot be empty or hold a NUL character. It can occur on an exported
-declaration or on a declaration in a foreign block:
+cannot be empty, hold a NUL character, or begin with the byte 1. It can occur
+on an exported declaration or on a declaration in a foreign block:
 
 ```loke
 foreign libc {

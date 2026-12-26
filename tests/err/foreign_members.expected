@@ -50,6 +50,10 @@ L0608
 `@(link_name)` needs a symbol name, which holds no NUL character
 @38:11
 
+L0608
+`@(link_name)` needs a symbol name, which does not begin with the byte 1
+@38:73
+
 L0618
 unknown calling convention `bogus`
 @41:3

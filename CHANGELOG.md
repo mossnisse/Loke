@@ -664,6 +664,8 @@ checklist.
 - [`@(require_results)`](docs/design.md#require_results) on an operator overload, or on the type of its
   result, holds where the operator is used: `sum := a + a;` with `sum` never read is L0698, as
   `sum := a.plus(a);` was. To upgrade, use the result or write `_ = a + a;`.
+- An `@(link_name)` may not begin with the byte 1, which LLVM drops: two exports of one symbol
+  escaped the check for that. Leave the byte out; the symbol has the same name.
 
 ### Added
 
