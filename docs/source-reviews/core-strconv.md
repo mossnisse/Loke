@@ -17,7 +17,7 @@ A copy of the package with both changes was compared with the bundled one: 200,0
 
 ### P3. Twenty `@(private)` marks in a file that could simply not be public
 
-[`strconv.loke`](../../core/strconv/strconv.loke#L13) is `@(public)` file-wide, so everything from the [private rule](../../core/strconv/strconv.loke#L196) down, which is 300 of its 490 lines, carries an `@(private)` on each constant, type, procedure, and method. [`powers_of_five.loke`](../../core/strconv/powers_of_five.loke#L22) shows the other way: a file of the same package without the file attribute, whose names are private with no marks, as `core/math/repro` does throughout. Move the private half (the constants, `round_decimal`, `Big`, `above_halfway`, and the lexical helpers) to such a file, for example `decimal.loke`. The public file is then the 195 lines a reader of the API wants, and a helper added later cannot become public by a forgotten attribute.
+[`strconv.loke`](../../core/strconv/strconv.loke#L13) is `@(public)` file-wide, so everything from the [private rule](../../core/strconv/strconv.loke#L196) down, which is 300 of its 490 lines, carries an `@(private)` on each constant, type, procedure, and method. `powers_of_five.loke` shows the other way: a file of the same package without the file attribute, whose names are private with no marks, as `core/math/repro` does throughout. Move the private half (the constants, `round_decimal`, `Big`, `above_halfway`, and the lexical helpers) to such a file, for example `decimal.loke`. The public file is then the 195 lines a reader of the API wants, and a helper added later cannot become public by a forgotten attribute.
 
 ## Structure and cost
 

@@ -174,6 +174,9 @@ Compiler :: struct {
 	installing:            [dynamic][]Impl_Install,
 	// While positive, applying a generic record finds its instance and makes none.
 	finding_instances:     int,
+	// The procedures a constant holds, which a call through any value of their
+	// type may reach. The checker's, so an analysis that starts over keeps them.
+	constant_procedures:   map[Symbol_Id]bool,
 	// The blocks of each subject whose `delegate` items have yet to run
 	// (`settle_delegates`).
 	pending_delegates:     map[Type_Id][dynamic]Pending_Block,
@@ -208,6 +211,8 @@ Compiler :: struct {
 	written_defaults: map[^Expr_Base]Expr,
 	// What each such copy reads of the parameters to its left.
 	default_parameters: map[^Expr_Base][]Default_Parameter,
+	// The parameters the container operations share (`container_parameter`).
+	container_parameters: map[Named_Type]Symbol_Id,
 	// The parameter defaults being checked, outermost first, each of which a call
 	// in it may not evaluate again (`default_reaches_pending`).
 	pending_defaults: [dynamic]Expr,
@@ -216,6 +221,8 @@ Compiler :: struct {
 	interfaces:            map[Symbol_Id]^Interface_Info,
 	// Applications a committed check found satisfied (`interface_check`).
 	satisfied_interfaces:  map[Satisfaction_Key]struct{},
+	// Those the check going on has found, which a probe's end takes back.
+	interfaces_found:      map[Satisfaction_Key]struct{},
 	// The types those applications were asked of, for `query_implementations`.
 	interface_subjects:    map[Interface_Subject]struct{},
 	// Checked map key operations, keyed by the underlying key type. Consumers
@@ -358,6 +365,10 @@ Compiler :: struct {
 	// Directories an import named that hold no package, so that a tool can tell
 	// when one appears.
 	missing_packages: [dynamic]string,
+	// The imports that bind no name, which an unknown name is looked for among.
+	unbound_imports:  [dynamic]Unbound_Import,
+	// What `core:` holds, for the notes that name a package (hints.odin).
+	bundled_packages: []Bundled_Package,
 	// Asked between bodies while the program is analyzed: true abandons the
 	// analysis (`analyze_session`).
 	analysis_poll: proc(data: rawptr) -> bool,

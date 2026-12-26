@@ -1,0 +1,20 @@
+package unparsed_body_evaluated;
+
+// A body with a syntax error is not run at compile time: the statement that did
+// not parse would be left out, and what the rest computes blamed on the program.
+first :: proc() -> int {
+	values := [dynamic]int{};
+	values.append(1 +);
+	return values[0];
+}
+
+zeroed :: proc($T: type) -> T {
+	value: T = ;
+	return value;
+}
+
+FIRST :: first();
+Buffer :: [first()]u8;
+ZEROED :: zeroed(int);
+
+main :: proc() {}

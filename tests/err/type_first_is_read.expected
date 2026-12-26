@@ -1,0 +1,12 @@
+L0207
+@5:14
+a name comes before its type: `value: int`
+L0207
+@8:2
+a name comes before its type: `count: int`
+L0310
+@9:17
+cannot initialise `string` with `int`
+L0220
+@10:10
+expected an expression

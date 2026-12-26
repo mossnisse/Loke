@@ -140,120 +140,37 @@ a demonstrably smaller set of semantic rules.
   live. Passing `x` as the callee's result needs the unwind never to read `x`
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
-
 - **An over-aligned record in a packed one, on Windows.** With `A` marked
   `@(align=16)`, `@(packed) struct { t: u8, a: A }` has size 17 and alignment 1. Clang
   gives the same on Linux, but size 32 and alignment 16 for `windows-msvc`, so passing one
   to C by value there misreads it. [`@(packed)`](design.md#packed) records are safe only
   where the C side packs the same way, so this breaks no rule. Open is whether to say
   so for this case, or to reject the type at a Win64 C boundary.
-- **Simplifications found in review (2026-12-25), not made.** `emit_foreign_signature`
-  classifies a signature twice; the `.Memory` case of `foreign_value_operand` repeats
-  `foreign_spill_operand`; `emit_address_at` spells out what `element_address` and
-  `gep_at` do for a field and a fixed array's element; and `prov_declare` and
-  `prov_declare_region` build one field path twice.
-- **`@(require_results)` on an operator.** The attribute is accepted on an `operator`
-  member and does nothing: `u := a + a;` with `u` never read is not reported, and neither is
-  an operator whose result type is marked, while a method or a `hook(convert)` is.
-  [`@(require_results)`](design.md#require_results) speaks of a call's results and of a
-  procedure declaration. Decide whether an operator's use is such a call, or reject the
-  attribute there.
-- **An attribute before a receiver that shares its type.** In
-  `proc(@(escape=none) self, x: ^int)` the leading `self` is split off as the
-  [receiver](design.md#receiver-forms), and the attribute is checked against its type, so this is
-  L0648. `@(allocator_reset) self, al: Allocator` is accepted, so the two attributes do not
-  agree on whether it belongs to `self`, to the parameters after it, or to both.
-- **What a debugger shows under `-g`.** `Box(T)` and `Simd(T, N)` are opaque blocks, so a
-  list linked by boxes cannot be followed. cdb cannot read an `f16` ("Type information
+- **What a debugger shows under `-g`.** cdb cannot read an `f16` ("Type information
   missing"), which may be its own limit. The `static` locals of sibling blocks all belong to the
   procedure's scope, so two named `n` cannot be told apart. A closure's captured `n` is
-  reachable only as `self$capture.capture$n`. `Box` could be a pointer to a record with the
-  value at `box_payload_offset`, and `Simd` an array.
-- **`-g` changes the emitted code slightly.** A location marker between a load and the store
-  that follows it hides the load from `loaded_is_newest`, so `lib_json` has 1543 aggregate
-  loads with `-g` and 1536 without. Both marker procedures should keep that state.
-- **Natvis rules for a generic interface grow quadratically.** The witnesses are compared by
-  `interface_symbol` alone, so each instance lists those of every other: 250 instances make a
-  12.5 MB `.natvis`. Comparing the generic arguments as well would end it.
+  reachable only as `self$capture.capture$n`.
 - **Rename's refusal is vague.** "has no binding the compiler recorded, as in ..." lists
   causes that may not apply to the name under the cursor.
-- **Further simplifications found in review (2026-12-25), not made.**
-  `prov_call_moved_owner` looks redundant with `prov_call_written_regions`, apart from its
-  `.Static` event; `prov_link_retained` runs two identical loops through an inner procedure,
-  where one over both lists would do; `validate_instance_member_position` could go if a generic
-  member's position were decided once, from `decl_proc_group`; six queries copy a whole
-  `Query_Symbol` where `valid_symbol` would answer; and `debug_type` copies and restores
-  `chain` where an append and a pop would do.
-- **`spawn` of a union argument expansion.** `spawn show(..u);` is L0728, whose message says
-  "a built-in or a conversion cannot be spawned yet", though `show` is an ordinary procedure.
-  [Spawn statements](design.md#spawn-statements) does not mention an
-  [expansion](design.md#union-argument-expansion). Decide whether the task runs the chosen
-  call, or state that it may not and say so in the message.
-- **`move` of a parameter in a later one's default.** `b: [dynamic]int = move(a)`, with `a` a
-  `move` parameter, is rightly refused, and the message says to "move the owner out of the
-  aggregate first", as the default's copy names `a` through a pointer.
-- **A large constant that is mostly zero is stored whole at `-opt=none`.** Each call that passes
-  `U.number(1)`, with `U` also holding a `[65536]u8`, adds 64 KB to the executable: 40 of them make
-  it 2.8 MB, against 0.2 for one. A `memset` and a store of the prefix that is not zero would
-  avoid it.
+- **Simplifications found in review (2026-12-25), not made.** `prov_declare` and
+  `prov_declare_region` build one field path twice; `prov_call_moved_owner` looks redundant with
+  `prov_call_written_regions`, apart from its `.Static` event; `prov_link_retained` runs two
+  identical loops through an inner procedure, where one over both lists would do; and the `pointing`
+  loop in `prov_load_places` looks redundant.
 - **Many managed locals in one procedure are slow to check.** n blocks
   `{ defer t += 1; s := string("a"); t += s.len(); }` take 0.9 seconds at 2000 and 2.8 at 4000 with
   `-doc`. Each block makes a slot and four blocks of the flow graph, and the provenance solver
   copies its tables of all slots in and out of every one. A table that knows which of its pages
   still hold what a block keeps would copy only the rest.
-- **`llvm_const` hides an unexpected kind of value.** It ends in `return "0"`, and writes
-  `null` for a pointer-like type whatever the value, where `llvm_type` calls `backend_fail`. No
-  program is known to reach either.
-- **More simplifications found in review (2026-12-25), not made.** In `expand.odin`,
-  `fold_static_slice` and `static_slice_endpoint` could go, as the compile-time evaluator folds
-  the same slices and words the bounds error better, and `static_name_is_free` and
-  `bind_static` repeat a test `check_new_local` makes. In `emit_llvm_const.odin`,
-  `write_byte_array_value` could use `llvm_escape`, one `const_is_zero` test in `llvm_const`
-  could serve arrays, vectors, and records, `slice_literal_storage` builds one definition in
-  several places, and `const_operand` names every large constant `@.image.`. The `pointing`
-  loop in `prov_load_places` looks redundant.
-- **Indexing overloads split by key type between forms.** Position selects a form before ranking
-  ([Indexing and slicing](design.md#indexing-and-slicing)). With a value `operator([])` taking an
-  `int` and an `inout` one taking a `string_view`, `t["ab"]` read as a value is L0392, though
-  `t["ab"] = 9` works. Likewise an `inout` `operator([])` for `int` hides an `operator([]=)` for
-  `string_view`. Decide whether a form with no overload for the indices gives way to the other,
-  or have the message name the other form's overload.
-- **A rune as a slice bound.** `xs['\x01']` is accepted, as [Fixed
-  arrays](design.md#fixed-arrays) says, and `xs[r:]` with `r` a `rune` is L0477, on which
-  [Slices](design.md#slices) is silent. Decide which it is, and state it.
-- **What messages about indexing say.** `d[0, 1]` on a dynamic array, a map, or a vector is
-  "`[dynamic]int` cannot be indexed", where an array is said to take one index. `p[1]` on a
-  `^Box([2]int)` says no more than that it cannot be indexed, though `p^[1]` can. `q[:]` on a
-  `^[2]int` asks for an `operator([:])`, and not for `q^[:]`.
-- **Two types with one printed name.** "cannot pass `T` with `T`" is reported for a local `T` and
-  the package's, and for one name in two packages. A note could say where each is declared.
-- **What messages about imports say.** An import that fails is L0327, and each use of its name
-  then L0315 or L0306, which adds nothing. `my_ext.A` after `import "my-ext";` is L0315, with no
-  hint that the import gave no name and needs an alias. A directory with no `.loke` files is named
-  by its absolute path, and a missing one as written.
-- **A package none of whose files can be read.** `load_package_dir` remembers no failure, so each
-  import reports it again, and does not call `note_missing_package`, so the language server may
-  keep the result after the files can be read.
 - **A package directory whose path is over 260 characters.** On Windows it is L0327, "cannot find
   package". An extended-length path (`\\?\`) would reach it.
 - **A junction to a package directory is a second package.** Importing `real` and a junction
   `link` to it gives two types `T` that do not convert. [Import
   statement](design.md#import-statement) says that two names for one package refer to the same
   declarations, and does not say whether a link is such a name.
-- **Many managed locals with an exit after each make large IR.** Each exit writes the drop of every
-  local before it: n pairs of `r := R{i}; if (c()) { return; }` with a `hook(drop)` make 4 MB of IR
-  at 250, 15 at 500, and 61 at 1000. Exits could share a chain of cleanup blocks.
 - **The frame a `spawn` frees on an early exit has no regression test.** A program cannot see the
   default provider's live memory, and `tests/ll` cannot count a shape. Two spellings of one
   directory by an 8.3 name have none either, as a volume may make no such names.
-- **Simplifications found in the latest review (2026-12-25), not made.** In
-  `emit_llvm_cleanup.odin`, `drain_temporaries` and `register_array_cleanup` could be shorter, and
-  one procedure could emit a cleanup entry for both a scope's end and the unwind. In
-  `packages.odin`, `visit_for_cycle` and `visit_for_order` walk the same graph and could be one,
-  and the import resolution messages could share a helper. `check_unary` could call
-  `reject_packed_place` in place of its own copy. `type_resolving` and `record_finished` read one
-  state in nearly opposite senses, in two files. `typed_operand` in `select.odin` tests
-  `type_is_rune` beside `type_is_numeric`, which includes it.
 - **An element of a container inserted into it.** `xs.append(xs[0])` and `m[3] = m[1]` copy a
   managed element, and `xs.insert(0, xs[1])` and `m.try_insert(2, m[1])` are L0512, as any call that
   borrows an argument from what it changes. [Container
@@ -263,21 +180,17 @@ a demonstrably smaller set of semantic rules.
   is only read until the call starts. `same(inout r).xs.append(same(inout r).xs.len())` is L0511, and
   the same through a call that names a global is L0512. The second call may change what the first
   found, so it is no error to refuse it; a call that is shown to write nothing could be let by.
-- **What a container calls its parameters.** Only the `key` of a map operation can be named:
-  `m.try_insert(key = "a", elem = 1)` and `xs.insert(index = 0, value = 1)` are L0392. Give each a
-  name, and state them with the operations.
-- **What messages about `spawn` say.** `spawn _ = f();` is L0314, "`_` cannot be read", and could say
-  to leave the result out. A `move` parameter as a task's result gets two L0728, that it already holds
-  a value and that it is no local. An unknown name as a block's executor gets the note that an
-  executor is a `^thread.Pool`.
-- **Simplifications found in the review of `provenance_call_walk`, `container`, `hooks`, and
-  `parallel` (2026-12-25), not made.** One helper could borrow the place an expression names, for
+- **Simplifications found in the review of `provenance_call_walk` (2026-12-25), not made.** One helper could borrow the place an expression names, for
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
   `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since
-  `prov_argument_kind` answers `.Inout_Result` first. `collect_hooks` and `copy_hook_state` look
-  through the same members. `Spawn_Task.pack` says what the operand's spread and the element's type
-  already do. `container_element` is `sequence_element` without slices, and `.Append` lacks
-  `.Inserts_Element`, which its readers then test for apart.
+  `prov_argument_kind` answers `.Inout_Result` first.
+- **A map copies a key it is given.** [Maps](design.md#maps) says that a key is copied on insertion,
+  so `m[build()] = 1` and `m.find_or_insert(move(k), 1)` clone the key and drop the original, where
+  an element is moved in ([Container insertion](design.md#container-insertion)). For a key that owns
+  storage this is an allocation too many. Decide whether a temporary or a `move(k)` transfers.
+- **Where a type that is no key is reported.** `b: container.Set(f64) = {};` is L0586 at a line of
+  `core/container/set.loke`, with no note that names the use, as the first mention of the map is in
+  a member's signature.
 
 ## Package and import versioning
 

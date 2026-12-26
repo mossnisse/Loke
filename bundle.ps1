@@ -47,9 +47,12 @@ function Test-Links([string]$Root) {
     $Root = (Resolve-Path -LiteralPath $Root).Path.TrimEnd([char[]]'\/')
     $missing = @()
     foreach ($doc in Get-ChildItem -LiteralPath $Root -Recurse -Filter *.md -File) {
-        $links = [regex]::Matches((Get-Content -LiteralPath $doc.FullName -Raw), '\]\(([^)#]+\.md)(?:#[^)]*)?\)')
-        foreach ($link in $links) {
-            $target = $link.Groups[1].Value
+        # A document names the same few others many times, so each is looked up once.
+        $targets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($link in [regex]::Matches([System.IO.File]::ReadAllText($doc.FullName), '\]\(([^)#]+\.md)(?:#[^)]*)?\)')) {
+            [void]$targets.Add($link.Groups[1].Value)
+        }
+        foreach ($target in $targets) {
             if ($target -match '^[a-zA-Z][a-zA-Z0-9+.-]*:') { continue }
             if (-not (Test-Path -LiteralPath (Join-Path $doc.DirectoryName $target) -PathType Leaf)) {
                 $missing += "$($doc.FullName.Substring($Root.Length + 1)) links to $target"

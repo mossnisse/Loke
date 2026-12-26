@@ -1,0 +1,57 @@
+L0207
+@4:1
+a name comes before its type: `total: int`
+L0207
+@5:19
+a name comes before its type: `x: int`
+L0207
+@5:26
+a name comes before its type: `y: int`
+L0207
+@5:33
+a name comes before its type: `name: string`
+L0207
+@7:13
+a name comes before its type: `a: int`
+L0207
+@7:20
+a name comes before its type: `b: int`
+L0207
+@10:2
+a name comes before its type: `count: int`
+L0207
+@11:2
+a name comes before its type: `limit: int`
+L0207
+@12:2
+a name comes before its type: `origin: Point`
+L0207
+@13:2
+a name comes before its type: `text: string`
+L0207
+@14:7
+a name comes before its type: `i: int`
+L0216
+@20:2
+expected `;` after the statement
+L0209
+@25:9
+expected `;` after the declaration
+L0209
+@26:9
+expected `;` after the declaration
+L0216
+@27:8
+expected `;` after the statement
+L0216
+@28:14
+expected `;` after the statement
+L0216
+@29:22
+expected `;` after the statement
+L0216
+@29:37
+expected `;` after the statement
+L0215
+@31:1
+expected `;` after `return`

@@ -37,9 +37,6 @@ Spawn_Task :: struct {
 	start:  Symbol_Id,
 	kinds:  []Spawn_Field_Kind,
 	result: Symbol_Id, // INVALID_SYMBOL for a bare spawn
-	// A call with a variadic pack: its slot's field is a record holding each
-	// element and spread in `variadic_pack`, with how each reaches the task.
-	pack:   []Spawn_Field_Kind,
 	// The block runs on a pool, so a worker of it joining the block may run
 	// the task on the joining thread (design.md "Parallel blocks").
 	pooled: bool,
@@ -126,7 +123,7 @@ check_parallel :: proc(k: ^Checker, s: ^Stmt_Parallel) -> Flow_Info {
 		pool = hidden_pool_declaration(k, s, pool_type)
 		errors := k.c.error_count
 		check_local_declaration(k, pool)
-		if k.c.error_count != errors {
+		if k.c.error_count != errors && expr_base(s.executor).type != INVALID_TYPE {
 			add_notef(k.c, expr_span(s.executor), "a `parallel` block's executor is a `^thread.Pool`, such as `&pool`")
 		}
 		append(&hidden, pool)
@@ -213,7 +210,12 @@ check_spawn :: proc(k: ^Checker, s: ^Stmt_Spawn) -> Flow_Info {
 	}
 	result_type := INVALID_TYPE
 	if s.result != nil {
-		if names_capture(k, s.result) {
+		if s.result.name == "_" {
+			errorf(
+				k.c, s.result.span, "L0728",
+				"a task's result goes to a local variable declared before the `parallel` block; to drop it, write the call alone",
+			)
+		} else if names_capture(k, s.result) {
 			errorf(
 				k.c, s.result.span, "L0728",
 				"a task's result goes to a local variable declared before the `parallel` block, and `%s` is a capture",
@@ -224,8 +226,8 @@ check_spawn :: proc(k: ^Checker, s: ^Stmt_Spawn) -> Flow_Info {
 		}
 	}
 	type := check_expr(k, call)
-	if s.result == nil {
-		report_discarded_required_results(k, call)
+	if s.result == nil && report_discarded_required_results(k, call, spawned = true) {
+		return FLOWS // `run` would discard it again
 	}
 	if block == nil || k.in_defer || block.scope == INVALID_SYMBOL ||
 	   type == INVALID_TYPE || (s.result != nil && result_type == INVALID_TYPE) {
@@ -251,7 +253,14 @@ spawned_callee :: proc(k: ^Checker, call: ^Expr_Call) -> (Type_Id, bool) {
 	if !call_through_value(c, call) && !slot {
 		_, procedure := call.operation.(Call_Procedure)
 		sym := symbol_of(c, call.resolution.symbol)
-		if !procedure || call.dispatch != nil || sym == nil || sym.kind != .Proc ||
+		if call.dispatch != nil {
+			errorf(
+				c, call.span, "L0728",
+				"a union argument expansion is a call for each variant, and `spawn` starts one; spawn a procedure that makes it",
+			)
+			return INVALID_TYPE, false
+		}
+		if !procedure || sym == nil || sym.kind != .Proc ||
 		   (sym.synth != .None && sym.synth != .Dyn_Forward) || sym.delegated {
 			errorf(
 				c, expr_span(call.callee), "L0728",
@@ -561,6 +570,7 @@ spawn_run_literal :: proc(k: ^Checker, task: ^Spawn_Task, stmts: []Stmt) -> ^Exp
 
 // design.md "Spawn statements": the record holding a pack's operands until the
 // worker packs them again, and the worker's arguments for them, in written order.
+// The task owns each element of a managed type (`emit_spawn_pack`).
 @(private = "file")
 spawn_lay_out_pack :: proc(k: ^Checker, task: ^Spawn_Task, pack: Type_Id, field: Expr, layout: ^Spawn_Layout) -> Type_Id {
 	c := k.c
@@ -568,7 +578,6 @@ spawn_lay_out_pack :: proc(k: ^Checker, task: ^Spawn_Task, pack: Type_Id, field:
 	span := task.call.span
 	element := slice_element(c, pack)
 	owned := type_is_managed(c, element)
-	task.pack = make([]Spawn_Field_Kind, len(operands), c.semantic_allocator)
 	types := make([]Type_Id, len(operands), c.semantic_allocator)
 	names := make([]string, len(operands), c.semantic_allocator)
 	for operand, index in operands {
@@ -581,7 +590,6 @@ spawn_lay_out_pack :: proc(k: ^Checker, task: ^Spawn_Task, pack: Type_Id, field:
 			types[index] = spawn_spread_type(c, operand.value, pack)
 			argument.mode = .Spread
 		case owned:
-			task.pack[index] = .Owned
 			local := fmt.aprintf("spawn$pack$owned$%d", index, allocator = c.semantic_allocator)
 			argument.value = synth_move(c, spawn_take_local(c, &layout.stmts, local, held, span), span)
 		}

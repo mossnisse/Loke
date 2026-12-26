@@ -1,0 +1,10 @@
+L0342
+@6:11
+compile-time evaluation exceeded a call depth of 256
+a constant initialiser is required at compile time
+evaluation stopped here
+in `down`, called here
+in `down`, called here
+in `down`, called here
+and 252 more calls
+in `start`, called here

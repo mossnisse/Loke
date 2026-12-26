@@ -1,0 +1,15 @@
+package bundled_name_hints;
+
+import "core:math";
+
+// A type or a procedure that names nothing here, and that a bundled package
+// declares. A name that is no call may also be a slip.
+main :: proc() {
+	a := min(1, 2);
+	b := sleep(1);
+	lock: Mutex;
+	c := reverse(b);
+	splits := 1;
+	d := split;
+	e := to_upper;
+}

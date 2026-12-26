@@ -1,0 +1,14 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Static `foreach` expansion": a slice in the header is evaluated as anywhere
+// else at compile time, bounds check included.
+
+LIST :: [4]int{1, 2, 3, 4};
+
+main :: proc() {
+	foreach ($x in LIST[1:7]) { fmt.println(x); }
+	low := 1;
+	foreach ($x in LIST[low:]) { fmt.println(x); }
+}

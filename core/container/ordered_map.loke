@@ -1,0 +1,889 @@
+/**
+	`Ordered_Map(K, V)`: a map that keeps its entries in the order of their keys.
+
+	It answers what `map[K]V` cannot: the first and the last entry, the one nearest a
+	key on either side, every entry of a range, and the same order each time. A `map`
+	is faster where only an exact key is looked up. Looking up, inserting, and
+	removing are O(log n), and iterating is O(1) for each entry.
+
+	The order is the keys' own `<`. `Ordered_Map_By(K, V, C)` takes a comparator
+	instead, the one `slice.sort_by` takes, which must define a strict weak ordering.
+	Two keys neither of which comes before the other are one key. A comparator that is
+	not such an ordering, or one that panics, leaves the order unspecified and nothing
+	worse: every entry is in the map once, and each operation still ends.
+
+	Keys are copyable, as a `map`'s are, and cannot be changed in place. Values may be
+	move-only. A `^V` the map lends, or an iterator over it, borrows the map, which
+	cannot change while that is live.
+*/
+// standard-library.md "Ordered maps and sets".
+//
+// The map is a B-tree. Its nodes are elements of one dynamic array and name each
+// other by index, so the array's own copy, drop, and allocator are the map's, and
+// this file needs no `core:unsafe` and no hooks. The array holds no unused node:
+// one that a removal frees gives its place to the last.
+//
+// The only code of the program's that runs while the map changes is a comparator, a
+// copy hook, or a drop hook, and none of them runs between two states of the tree:
+// an insertion finds its place, copies, and makes room before it changes anything,
+// and what a removal takes out is dropped after.
+@(public)
+package container;
+
+import "core:fmt";
+import "core:mem";
+import "core:slice";
+
+/// A map from `K` to `V`, ordered by the keys' own `<`. The zero value is an empty map.
+Ordered_Map :: Ordered_Map_By($K, $V, slice.Ascending(K));
+
+/**
+	A map from `K` to `V` in the order `C` defines. Use `Ordered_Map` for the keys' own
+	order. Its zero value is an empty map where the comparator has a zero value.
+*/
+Ordered_Map_By :: struct($K, $V, $C: type) where is_copyable(K), Callable(C, proc(left, right: K) -> bool) {
+	@(private) nodes: [dynamic]Tree_Node(K, V),
+	@(private) root: int,
+	@(private) count: int,
+	@(private) less: C,
+}
+
+/**
+	`Ordered_Map_By(K, V, C).init` with `C` inferred, which spares naming the type of a
+	capture literal: `ordered_map(int, string, move(less))`.
+*/
+ordered_map :: proc(
+	$K, $V: type, less: move $C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+) -> Ordered_Map_By(K, V, C) where is_copyable(K), Callable(C, proc(left, right: K) -> bool) {
+	return Ordered_Map_By(K, V, C).init(move(less), capacity, allocator);
+}
+
+impl Ordered_Map_By($K, $V, $C) {
+	Element :: (key: K, value: V);
+	Iterator :: Ordered_Map_Iterator(K, V);
+	Mut_Iterator :: Ordered_Map_Mut_Iterator(K, V);
+
+	/**
+		An empty map with room for `capacity` entries, drawing on `allocator`. A negative
+		`capacity` panics. A stateless comparator is spelled `{}`.
+	*/
+	init :: proc(
+		less: move C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+	) -> Ordered_Map_By(K, V, C) {
+		return {nodes = make([dynamic]Tree_Node(K, V), 0, nodes_for(capacity), allocator), less = move(less)};
+	}
+
+	/// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(
+		less: move C, capacity: int = 0, allocator: Allocator = mem.default_allocator(),
+	) -> Result(Ordered_Map_By(K, V, C), Allocator_Error) {
+		nodes := try_make([dynamic]Tree_Node(K, V), 0, nodes_for(capacity), allocator) or_return;
+		return .ok(Ordered_Map_By(K, V, C){nodes = move(nodes), less = move(less)});
+	}
+
+	// ------------------------------------------------------------- queries --
+
+	len :: proc(self: ^) -> int { return self.count; }
+	is_empty :: proc(self: ^) -> bool { return self.count == 0; }
+
+	contains_key :: proc(self: ^, key: K) -> bool { return self.find_key(key) != .none; }
+	contains_text :: proc(self: ^, key: string_view) -> bool where K == string, C == slice.Ascending(string) {
+		return self.find_text(key) != .none;
+	}
+
+	/// Whether the map has an entry for `key`.
+	contains :: proc{contains_key, contains_text};
+
+	/// `key in map`, as `contains`.
+	has_key :: operator(in) proc(key: K, entries: Ordered_Map_By(K, V, C)) -> bool { return entries.contains_key(key); }
+	has_text :: operator(in) proc(key: string_view, entries: Ordered_Map_By(K, V, C)) -> bool
+		where K == string, C == slice.Ascending(string)
+	{
+		return entries.contains_text(key);
+	}
+
+	find_key :: proc(self: ^, key: K) -> Option(^V) {
+		at := self.locate(key) or_else return .none;
+		return &self.nodes[at.node].entries.view()[at.slot].value;
+	}
+
+	find_text :: proc(self: ^, key: string_view) -> Option(^V) where K == string, C == slice.Ascending(string) {
+		at := self.locate_text(key) or_else return .none;
+		return &self.nodes[at.node].entries.view()[at.slot].value;
+	}
+
+	find_mut_key :: proc(self: inout, key: K) -> Option(^mut V) {
+		at := self.locate(key) or_else return .none;
+		return self.value_at(at);
+	}
+
+	find_mut_text :: proc(self: inout, key: string_view) -> Option(^mut V) where K == string, C == slice.Ascending(string) {
+		at := self.locate_text(key) or_else return .none;
+		return self.value_at(at);
+	}
+
+	/// The value stored for `key`, lent until the map next changes.
+	find :: proc{find_key, find_text};
+
+	/// As `find`, for writing.
+	find_mut :: proc{find_mut_key, find_mut_text};
+
+	/// An independent copy of the value stored for `key`.
+	lookup_value :: proc(self: ^, key: K) -> Option(V) where is_copyable(V) {
+		found := self.find_key(key) or_else return .none;
+		return found^.clone();
+	}
+
+	/// The value stored for `key`, which must be there: a missing key panics. `insert` adds one.
+	get :: operator([]) proc(self: ^, key: K) -> V where is_copyable(V) {
+		return (self.find_key(key) or_else panic("Ordered_Map has no such key"))^.clone();
+	}
+
+	get_mut :: operator([]) proc(self: inout, key: K) -> inout V {
+		at := self.locate(key) or_else panic("Ordered_Map has no such key");
+		return inout self.nodes[at.node].entries[at.slot].value;
+	}
+
+	// ------------------------------------------------------------- nearest --
+
+	/// The entry with the least key.
+	first :: proc(self: ^) -> Option((key: ^K, value: ^V)) { return lent_entry(self.nodes[:], self.first_spot()); }
+
+	/// The entry with the greatest key.
+	last :: proc(self: ^) -> Option((key: ^K, value: ^V)) { return lent_entry(self.nodes[:], self.last_spot()); }
+
+	/// The entry for `key`, or else the first after it.
+	at_or_after :: proc(self: ^, key: K) -> Option((key: ^K, value: ^V)) {
+		return lent_entry(self.nodes[:], self.not_before(key));
+	}
+
+	/// The first entry after `key`, whether or not `key` has one.
+	after :: proc(self: ^, key: K) -> Option((key: ^K, value: ^V)) {
+		return lent_entry(self.nodes[:], self.past(key));
+	}
+
+	/// The entry for `key`, or else the last before it.
+	at_or_before :: proc(self: ^, key: K) -> Option((key: ^K, value: ^V)) {
+		return lent_entry(self.nodes[:], tree_before(self.nodes[:], self.root, self.past(key)));
+	}
+
+	/// The last entry before `key`, whether or not `key` has one.
+	before :: proc(self: ^, key: K) -> Option((key: ^K, value: ^V)) {
+		return lent_entry(self.nodes[:], tree_before(self.nodes[:], self.root, self.not_before(key)));
+	}
+
+	// ----------------------------------------------------------- iteration --
+
+	/// Every entry, in order. The keys are lent read-only by every iterator.
+	iter :: proc(self: ^) -> Ordered_Map_Iterator(K, V) {
+		return {self.nodes[:], self.root, self.first_spot(), NO_SPOT, false};
+	}
+
+	iter_reverse :: proc(self: ^) -> Ordered_Map_Iterator(K, V) {
+		return {self.nodes[:], self.root, self.first_spot(), NO_SPOT, true};
+	}
+
+	iter_mut :: proc(self: inout) -> Ordered_Map_Mut_Iterator(K, V) {
+		first := self.first_spot();
+		return {self.nodes[mut :], self.root, first, NO_SPOT, false};
+	}
+
+	iter_mut_reverse :: proc(self: inout) -> Ordered_Map_Mut_Iterator(K, V) {
+		first := self.first_spot();
+		return {self.nodes[mut :], self.root, first, NO_SPOT, true};
+	}
+
+	/**
+		The entries with `low <= key < high`, in order. A `high` before `low` panics, as
+		for a slice. `reversed()` reads them from the end.
+	*/
+	range :: proc(self: ^, low, high: K) -> Ordered_Map_Iterator(K, V) {
+		if (is_less(high, low, self.less)) { panic("Ordered_Map range ends before it starts"); }
+		return {self.nodes[:], self.root, self.not_before(low), self.not_before(high), false};
+	}
+
+	/// The entries from `low` on.
+	range_from :: proc(self: ^, low: K) -> Ordered_Map_Iterator(K, V) {
+		return {self.nodes[:], self.root, self.not_before(low), NO_SPOT, false};
+	}
+
+	/// The entries before `high`.
+	range_to :: proc(self: ^, high: K) -> Ordered_Map_Iterator(K, V) {
+		return {self.nodes[:], self.root, self.first_spot(), self.not_before(high), false};
+	}
+
+	/// As `range`, for writing the values.
+	range_mut :: proc(self: inout, low, high: K) -> Ordered_Map_Mut_Iterator(K, V) {
+		if (is_less(high, low, self.less)) { panic("Ordered_Map range ends before it starts"); }
+		front, back := self.not_before(low), self.not_before(high);
+		return {self.nodes[mut :], self.root, front, back, false};
+	}
+
+	// ------------------------------------------------------------ mutation --
+
+	insert_copied :: proc(self: inout, @(escape=stored) key: K, @(escape=stored) value: V) where is_copyable(V) {
+		self.insert_moved(key, value.clone(self.nodes.allocator()));
+	}
+
+	insert_moved :: proc(self: inout, @(escape=stored) key: K, @(escape=stored) value: move V) {
+		gap := self.gap(key);
+		switch (self.entry_for(gap, key)) {
+		case .some(at): _ = exchange(inout self.nodes[at.node].entries[at.slot].value, move(value));
+		case .none: _ = self.add(gap, key, move(value));
+		}
+	}
+
+	try_insert_copied :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: V,
+	) -> Status(Allocator_Error) where is_copyable(V) {
+		return self.try_insert_moved(key, value.try_clone(self.nodes.allocator()) or_return);
+	}
+
+	try_insert_moved :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: move V,
+	) -> Status(Allocator_Error) {
+		gap := self.gap(key);
+		switch (self.entry_for(gap, key)) {
+		case .some(at): _ = exchange(inout self.nodes[at.node].entries[at.slot].value, move(value));
+		case .none: _ = self.try_add(gap, key, move(value)) or_return;
+		}
+		return .ok;
+	}
+
+	/**
+		Stores `value` for `key`, in place of the value there may be, in O(log n). The key
+		is copied when it is new. A borrowed value is copied, and a temporary or `move(x)`
+		transfers.
+	*/
+	insert :: proc{insert_copied, insert_moved};
+
+	/**
+		As `insert`, but a failure to allocate is returned and leaves the map unchanged. A
+		value that was moved in is dropped then, so a caller who must keep it calls
+		`try_reserve` first.
+	*/
+	try_insert :: proc{try_insert_copied, try_insert_moved};
+
+	find_or_insert_copied :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: V,
+	) -> ^mut V where is_copyable(V) {
+		gap := self.gap(key);
+		at := self.entry_for(gap, key) or_else self.add(gap, key, value.clone(self.nodes.allocator()));
+		return self.value_at(at);
+	}
+
+	find_or_insert_moved :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: move V,
+	) -> ^mut V {
+		gap := self.gap(key);
+		at := self.entry_for(gap, key) or_else self.add(gap, key, move(value));
+		return self.value_at(at);
+	}
+
+	/**
+		The value stored for `key`, after inserting `value` where there is none:
+		`counts.find_or_insert(word, 0)^ += 1`. A `value` moved in for a key that is there
+		is dropped.
+	*/
+	find_or_insert :: proc{find_or_insert_copied, find_or_insert_moved};
+
+	try_find_or_insert_copied :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: V,
+	) -> Result(^mut V, Allocator_Error) where is_copyable(V) {
+		gap := self.gap(key);
+		at := self.entry_for(gap, key) or_else self.try_add(gap, key, value.try_clone(self.nodes.allocator()) or_return) or_return;
+		return .ok(self.value_at(at));
+	}
+
+	try_find_or_insert_moved :: proc(
+		self: inout, @(escape=stored) key: K, @(escape=stored) value: move V,
+	) -> Result(^mut V, Allocator_Error) {
+		gap := self.gap(key);
+		at := self.entry_for(gap, key) or_else self.try_add(gap, key, move(value)) or_return;
+		return .ok(self.value_at(at));
+	}
+
+	/// As `find_or_insert`, but a failure to allocate is returned, as for `try_insert`.
+	try_find_or_insert :: proc{try_find_or_insert_copied, try_find_or_insert_moved};
+
+	remove_key :: proc(self: inout, key: K) -> Option(V) {
+		_, value := self.take(self.locate(key) or_else return .none);
+		return value;
+	}
+
+	remove_text :: proc(self: inout, key: string_view) -> Option(V) where K == string, C == slice.Ascending(string) {
+		_, value := self.take(self.locate_text(key) or_else return .none);
+		return value;
+	}
+
+	/// Removes the entry for `key` and returns its value, in O(log n). Never allocates.
+	remove :: proc{remove_key, remove_text};
+
+	/// Removes and returns the entry with the least key, in O(log n). Never allocates.
+	pop_first :: proc(self: inout) -> Option((key: K, value: V)) {
+		if (self.count == 0) { return .none; }
+		return self.take(self.first_spot());
+	}
+
+	/// Removes and returns the entry with the greatest key, in O(log n). Never allocates.
+	pop_last :: proc(self: inout) -> Option((key: K, value: V)) {
+		if (self.count == 0) { return .none; }
+		return self.take(self.last_spot());
+	}
+
+	/**
+		Drops each entry for which `keep(key, value)` is false, in O(n), first to last.
+		Never allocates.
+	*/
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(key: K, value: V) -> bool) {
+		at := self.first_spot();
+		for (at.node != NO_NODE) {
+			entry := &self.nodes[at.node].entries.view()[at.slot];
+			if (keep(entry^.key, entry^.value)) {
+				at = tree_after(self.nodes[:], at);
+			} else {
+				next := at;
+				_ = self.take_and_find_next(at, inout next);
+				at = next;
+			}
+		}
+	}
+
+	// ------------------------------------------------------------ capacity --
+
+	/**
+		Makes room for `capacity` entries in all, however the keys arrive, so inserting
+		that many cannot fail for want of space. A negative `capacity` panics.
+	*/
+	reserve :: proc(self: inout, capacity: int) { self.nodes.reserve(nodes_for(capacity)); }
+
+	/// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) {
+		return self.nodes.try_reserve(nodes_for(capacity));
+	}
+
+	/// Gives back the storage that neither the entries nor room for `minimum` of them needs.
+	shrink :: proc(self: inout, minimum: int = 0) { self.nodes.shrink(nodes_for(minimum)); }
+
+	/// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) {
+		return self.nodes.try_shrink(nodes_for(minimum));
+	}
+
+	/// Drops every entry, in no particular order, and keeps the storage.
+	// The second clear drops what is left when a drop hook panics in the first, as nodes
+	// that remained would be parts of a tree.
+	clear :: proc(self: inout) {
+		self.count, self.root = 0, 0;
+		defer self.nodes.clear();
+		self.nodes.clear();
+	}
+
+	// -------------------------------------------------------- whole values --
+
+	/// Equal keys with equal values, in the same order.
+	equal :: operator(==) proc(left, right: Ordered_Map_By(K, V, C)) -> bool where Equatable(K), Equatable(V) {
+		if (left.count != right.count) { return false; }
+		others := right.iter();
+		foreach (entry in left.iter()) {
+			other := others.next() or_else return false;
+			if (entry.key^ != other.key^ || entry.value^ != other.value^) { return false; }
+		}
+		return true;
+	}
+
+	/// Prints as a `map` does, `["a" = 1, "b" = 2]`, in order.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { format_entries(self.iter(), writer, options); }
+
+	// ------------------------------------------------------------- finding --
+
+	// The gap in a leaf before the first entry that `key` does not come after, which
+	// is where an entry for `key` belongs.
+	@(private)
+	gap :: proc(self: ^, key: K) -> Tree_Spot { return tree_gap(self.nodes[:], self.root, key, self.less); }
+
+	// The entry a gap found for `key` stands before, where it is `key`'s own.
+	@(private)
+	entry_for :: proc(self: ^, gap: Tree_Spot, key: K) -> Option(Tree_Spot) {
+		at := tree_entry_at(self.nodes[:], gap);
+		if (at.node == NO_NODE || is_less(key, self.nodes[at.node].entries.view()[at.slot].key, self.less)) { return .none; }
+		return at;
+	}
+
+	@(private)
+	locate :: proc(self: ^, key: K) -> Option(Tree_Spot) { return self.entry_for(self.gap(key), key); }
+
+	// As `locate`, for the bytes of a key that is not a `string`.
+	@(private)
+	locate_text :: proc(self: ^, key: string_view) -> Option(Tree_Spot) where K == string, C == slice.Ascending(string) {
+		at := tree_entry_at(self.nodes[:], tree_gap(self.nodes[:], self.root, key, Text_Order{}));
+		if (at.node == NO_NODE || self.nodes[at.node].entries.view()[at.slot].key != key) { return .none; }
+		return at;
+	}
+
+	@(private)
+	not_before :: proc(self: ^, key: K) -> Tree_Spot { return tree_entry_at(self.nodes[:], self.gap(key)); }
+
+	@(private)
+	past :: proc(self: ^, key: K) -> Tree_Spot {
+		gap := self.gap(key);
+		return tree_after(self.nodes[:], self.entry_for(gap, key) or_else return tree_entry_at(self.nodes[:], gap));
+	}
+
+	@(private)
+	first_spot :: proc(self: ^) -> Tree_Spot {
+		if (self.count == 0) { return NO_SPOT; }
+		return tree_entry_at(self.nodes[:], {tree_first_leaf(self.nodes[:], self.root), 0});
+	}
+
+	@(private)
+	last_spot :: proc(self: ^) -> Tree_Spot { return tree_before(self.nodes[:], self.root, NO_SPOT); }
+
+	@(private)
+	key_at :: proc(self: ^, at: Tree_Spot) -> ^K { return &self.nodes[at.node].entries.view()[at.slot].key; }
+
+	@(private)
+	value_at :: proc(self: inout, at: Tree_Spot) -> ^mut V {
+		return &mut self.nodes[at.node].entries[at.slot].value;
+	}
+
+	// -------------------------------------------------------------- adding --
+
+	// Adds an entry in `gap`, which `gap` found for `key`.
+	@(private)
+	add :: proc(self: inout, gap: Tree_Spot, @(escape=stored) key: K, @(escape=stored) value: move V) -> Tree_Spot {
+		copied := key.clone(self.nodes.allocator());
+		nodes := self.nodes_with(gap);
+		if (nodes > self.nodes.cap()) { self.nodes.reserve(self.grown_capacity(nodes)); }
+		return self.place(gap, {move(copied), move(value)});
+	}
+
+	@(private)
+	try_add :: proc(
+		self: inout, gap: Tree_Spot, @(escape=stored) key: K, @(escape=stored) value: move V,
+	) -> Result(Tree_Spot, Allocator_Error) {
+		copied := key.try_clone(self.nodes.allocator()) or_return;
+		nodes := self.nodes_with(gap);
+		if (nodes > self.nodes.cap()) { self.nodes.try_reserve(self.grown_capacity(nodes)) or_return; }
+		return .ok(self.place(gap, {move(copied), move(value)}));
+	}
+
+	// How many nodes there are once an entry is added in `gap`: each full one from there
+	// up is split, and splitting the root makes another above it.
+	@(private)
+	nodes_with :: proc(self: ^, gap: Tree_Spot) -> int {
+		count := self.nodes.len();
+		if (count == 0) { return 1; }
+		for (at := gap.node; self.nodes[at].entries.is_full(); at = int(self.nodes[at].parent)) {
+			count += 1;
+			if (at == self.root) { return count + 1; }
+		}
+		return count;
+	}
+
+	// Geometric, so that adding one entry at a time is amortized. `reserve` is exact.
+	@(private)
+	grown_capacity :: proc(self: ^, nodes: int) -> int {
+		doubled := self.nodes.cap() * 2;
+		return doubled if doubled > nodes else nodes;
+	}
+
+	// Puts `entry` in `gap`, for which `nodes` has room, and returns where it is.
+	// Nothing here runs the program's code or can fail.
+	@(private)
+	place :: proc(self: inout, gap: Tree_Spot, @(escape=stored) entry: move(key: K, value: V)) -> Tree_Spot {
+		self.count += 1;
+		if (self.nodes.len() == 0) { self.root = self.add_node(); }
+		at := gap if gap.node != NO_NODE else Tree_Spot{self.root, 0};
+		if (!self.nodes[at.node].entries.is_full()) {
+			self.nodes[at.node].entries.insert(at.slot, move(entry));
+			return at;
+		}
+		placed := self.split(at);
+		self.nodes[placed.node].entries.insert(placed.slot, move(entry));
+		return placed;
+	}
+
+	// Splits the full node of `at`, and returns the gap that `at` has become, whose node
+	// now has room. The entry the halves are parted by goes up with the new node, into a
+	// parent that is split first where it is full. It is the entry that leaves both halves
+	// their least once the one waiting for the gap is in.
+	@(private)
+	split :: proc(self: inout, at: Tree_Spot) -> Tree_Spot {
+		left := at.node;
+		if (left == self.root) {
+			self.root = self.add_node();
+			self.nodes[self.root].children.append(i32(left));
+			self.number_children(self.root, 0);
+		}
+		above := Tree_Spot{int(self.nodes[left].parent), int(self.nodes[left].slot)};
+		if (self.nodes[above.node].entries.is_full()) { above = self.split(above); }
+
+		middle := MIN_ENTRIES - 1 if at.slot < MIN_ENTRIES else (MIN_ENTRIES if at.slot <= MIN_ENTRIES + 1 else MIN_ENTRIES + 1);
+		right := self.add_node();
+		self.move_tail(left, middle + 1, right);
+		parting := self.nodes[left].entries.remove(self.nodes[left].entries.len() - 1);
+		self.nodes[above.node].entries.insert(above.slot, move(parting));
+		self.nodes[above.node].children.insert(above.slot + 1, i32(right));
+		self.number_children(above.node, above.slot + 1);
+		return at if at.slot <= middle else Tree_Spot{right, at.slot - (middle + 1)};
+	}
+
+	// Moves the entries of node `from` from slot `first` on, and its children from that
+	// slot on, to the end of node `to`.
+	@(private)
+	move_tail :: proc(self: inout, from, first, to: int) {
+		entries, children := self.nodes[to].entries.len(), self.nodes[to].children.len();
+		for (self.nodes[from].entries.len() > first) {
+			entry := self.nodes[from].entries.remove(self.nodes[from].entries.len() - 1);
+			self.nodes[to].entries.append(move(entry));
+		}
+		slice.reverse(self.nodes[to].entries.slice()[mut entries:]);
+		for (self.nodes[from].children.len() > first) {
+			child := self.nodes[from].children.remove(self.nodes[from].children.len() - 1);
+			self.nodes[to].children.append(child);
+		}
+		slice.reverse(self.nodes[to].children.slice()[mut children:]);
+		self.number_children(to, children);
+	}
+
+	// A new node, with no entries, no children, and no parent.
+	@(private)
+	add_node :: proc(self: inout) -> int {
+		self.nodes.append({parent = i32(NO_NODE)});
+		return self.nodes.len() - 1;
+	}
+
+	// Tells the children of `node`, from slot `from` on, where they are.
+	@(private)
+	number_children :: proc(self: inout, node, from: int) {
+		foreach (slot in from ..< self.nodes[node].children.len()) {
+			child := int(self.nodes[node].children[slot]);
+			self.nodes[child].parent, self.nodes[child].slot = i32(node), i32(slot);
+		}
+	}
+
+	// ------------------------------------------------------------ removing --
+
+	// Takes out the entry at `at`.
+	@(private)
+	take :: proc(self: inout, at: Tree_Spot) -> (key: K, value: V) {
+		next := at;
+		return self.take_and_find_next(at, inout next);
+	}
+
+	// Takes out the entry at `at`, and sets `next` to the one after it.
+	@(private)
+	take_and_find_next :: proc(self: inout, at: Tree_Spot, next: inout Tree_Spot) -> (key: K, value: V) {
+		self.count -= 1;
+		if (self.nodes[at.node].children.is_empty()) {
+			taken := self.nodes[at.node].entries.remove(at.slot);
+			gap := at;
+			self.refill(at.node, inout gap);
+			next = tree_entry_at(self.nodes[:], gap);
+			return taken;
+		}
+		// The entry before it, which is the last of a leaf, takes its place. So the gap
+		// that one leaves is followed by it, and then by the next.
+		leaf := tree_last_leaf(self.nodes[:], int(self.nodes[at.node].children[at.slot]));
+		stand_in := self.nodes[leaf].entries.remove(self.nodes[leaf].entries.len() - 1);
+		taken := exchange(inout self.nodes[at.node].entries[at.slot], move(stand_in));
+		gap := Tree_Spot{leaf, self.nodes[leaf].entries.len()};
+		self.refill(leaf, inout gap);
+		next = tree_after(self.nodes[:], tree_entry_at(self.nodes[:], gap));
+		return taken;
+	}
+
+	// Gives `node`, which lost an entry, its least number of them again: one from a node
+	// beside it by way of their parent, or else all of that node's, which takes one from
+	// the parent. `gap`, in `node`, follows the entries it is between.
+	@(private)
+	refill :: proc(self: inout, node: int, gap: inout Tree_Spot) {
+		at := node;
+		for (at != self.root && self.nodes[at].entries.len() < MIN_ENTRIES) {
+			up, slot := int(self.nodes[at].parent), int(self.nodes[at].slot);
+			if (slot > 0) {
+				left := int(self.nodes[up].children[slot - 1]);
+				if (self.nodes[left].entries.len() > MIN_ENTRIES) {
+					lent := self.nodes[left].entries.remove(self.nodes[left].entries.len() - 1);
+					down := exchange(inout self.nodes[up].entries[slot - 1], move(lent));
+					self.nodes[at].entries.insert(0, move(down));
+					switch (self.nodes[left].children.pop()) {
+					case .some(child): self.nodes[at].children.insert(0, child);
+					case .none:
+					}
+					self.number_children(at, 0);
+					if (gap.node == at) { gap.slot += 1; }
+					return;
+				}
+			}
+			if (slot < self.nodes[up].entries.len()) {
+				right := int(self.nodes[up].children[slot + 1]);
+				if (self.nodes[right].entries.len() > MIN_ENTRIES) {
+					lent := self.nodes[right].entries.remove(0);
+					down := exchange(inout self.nodes[up].entries[slot], move(lent));
+					self.nodes[at].entries.append(move(down));
+					if (!self.nodes[right].children.is_empty()) {
+						child := self.nodes[right].children.remove(0);
+						self.nodes[at].children.append(child);
+						self.number_children(at, self.nodes[at].children.len() - 1);
+						self.number_children(right, 0);
+					}
+					return;
+				}
+			}
+			at = self.join(up, slot - 1 if slot > 0 else slot, inout gap);
+		}
+		if (self.nodes[self.root].entries.is_empty() && !self.nodes[self.root].children.is_empty()) {
+			old := self.root;
+			self.root = int(self.nodes[old].children[0]);
+			self.nodes[self.root].parent = i32(NO_NODE);
+			_ = self.release(old, old, inout gap);
+		}
+	}
+
+	// Moves child `slot + 1` of `up`, and the entry between the two, into child `slot`,
+	// and returns where `up` then is.
+	@(private)
+	join :: proc(self: inout, up, slot: int, gap: inout Tree_Spot) -> int {
+		left := int(self.nodes[up].children[slot]);
+		right := int(self.nodes[up].children.remove(slot + 1));
+		self.number_children(up, slot + 1);
+		between := self.nodes[up].entries.remove(slot);
+		self.nodes[left].entries.append(move(between));
+		if (gap.node == right) { gap = {left, self.nodes[left].entries.len() + gap.slot}; }
+
+		self.move_tail(right, 0, left);
+		return self.release(right, up, inout gap);
+	}
+
+	// Takes the empty node `gone`, which nothing names any more, out of the array. The
+	// last node takes its place, so `gap` follows it there, and so does the result, which
+	// is where `kept` then is.
+	@(private)
+	release :: proc(self: inout, gone, kept: int, gap: inout Tree_Spot) -> int {
+		last := self.nodes.len() - 1;
+		moved := self.nodes.remove(last);
+		if (gone == last) { return kept; }
+		if (last == self.root) {
+			self.root = gone;
+		} else {
+			self.nodes[int(moved.parent)].children[int(moved.slot)] = i32(gone);
+		}
+		self.nodes[gone] = move(moved);
+		self.number_children(gone, 0);
+		if (gap.node == last) { gap.node = gone; }
+		return gone if kept == last else kept;
+	}
+}
+
+// How entries print, as those of a map do.
+@(private)
+format_entries :: proc(entries: $I, writer: fmt.Writer, options: fmt.Options) where Iterable(I) {
+	fmt.format_to(writer, "[");
+	first := true;
+	foreach (key, value in entries) {
+		if (!first) { fmt.format_to(writer, ", "); }
+		first = false;
+		fmt.element_to(writer, options, &key);
+		fmt.format_to(writer, " = ");
+		fmt.element_to(writer, options, &value);
+	}
+	fmt.format_to(writer, "]");
+}
+
+// ================================================================ the tree ==
+
+// A node holds at most `NODE_ENTRIES`, and every one but the root at least
+// `MIN_ENTRIES`, which two that are joined and the entry between them never exceed.
+@(private)
+NODE_ENTRIES :: 11;
+@(private)
+MIN_ENTRIES :: NODE_ENTRIES / 2;
+
+@(private)
+NO_NODE :: -1;
+
+@(private)
+Tree_Node :: struct($K, $V: type) {
+	entries: Small_Array((key: K, value: V), NODE_ENTRIES),
+	// None in a leaf, and otherwise one more than the entries: child `i` holds what
+	// comes before entry `i`, and the last what comes after them all.
+	children: Small_Array(i32, NODE_ENTRIES + 1),
+	// The node that has this one as child `slot`, or `NO_NODE`.
+	parent, slot: i32,
+}
+
+// An entry, or the gap before it. A gap may also follow a node's last entry.
+@(private)
+Tree_Spot :: struct { node, slot: int }
+
+// What follows the last entry.
+@(private)
+NO_SPOT :: Tree_Spot{NO_NODE, 0};
+
+// The most nodes that `capacity` entries can take.
+@(private)
+nodes_for :: proc(capacity: int) -> int {
+	if (capacity < 0) { panic("Ordered_Map capacity is negative"); }
+	return 0 if capacity == 0 else 1 + (capacity - 1) / MIN_ENTRIES;
+}
+
+// The gap in a leaf that follows each entry whose key is `less` than `key`.
+@(private)
+tree_gap :: proc(nodes: []Tree_Node($K, $V), root: int, key: $P, less: $D) -> Tree_Spot
+	where Callable(D, proc(stored: K, key: P) -> bool)
+{
+	if (nodes.len() == 0) { return NO_SPOT; }
+	node := root;
+	for (;;) {
+		entries := nodes[node].entries.view();
+		// Scanning so few is faster than halving them, as its branches are predicted.
+		slot := 0;
+		for (slot < entries.len() && less(entries[slot].key, key)) { slot += 1; }
+		if (nodes[node].children.is_empty()) { return {node, slot}; }
+		node = int(nodes[node].children[slot]);
+	}
+}
+
+@(private)
+tree_first_leaf :: proc(nodes: []Tree_Node($K, $V), node: int) -> int {
+	at := node;
+	for (!nodes[at].children.is_empty()) { at = int(nodes[at].children[0]); }
+	return at;
+}
+
+@(private)
+tree_last_leaf :: proc(nodes: []Tree_Node($K, $V), node: int) -> int {
+	at := node;
+	for (!nodes[at].children.is_empty()) { at = int(nodes[at].children[nodes[at].entries.len()]); }
+	return at;
+}
+
+// The entry that follows a gap in a leaf, or `NO_SPOT`.
+@(private)
+tree_entry_at :: proc(nodes: []Tree_Node($K, $V), gap: Tree_Spot) -> Tree_Spot {
+	at := gap;
+	for (at.node != NO_NODE && at.slot == nodes[at.node].entries.len()) {
+		at = {int(nodes[at.node].parent), int(nodes[at.node].slot)};
+	}
+	return at if at.node != NO_NODE else NO_SPOT;
+}
+
+// The entry after the one at `at`, or `NO_SPOT`.
+@(private)
+tree_after :: proc(nodes: []Tree_Node($K, $V), at: Tree_Spot) -> Tree_Spot {
+	if (nodes[at.node].children.is_empty()) { return tree_entry_at(nodes, {at.node, at.slot + 1}); }
+	return {tree_first_leaf(nodes, int(nodes[at.node].children[at.slot + 1])), 0};
+}
+
+// The entry before the one at `end`, which is the last of all for `NO_SPOT`, or
+// `NO_SPOT`.
+@(private)
+tree_before :: proc(nodes: []Tree_Node($K, $V), root: int, end: Tree_Spot) -> Tree_Spot {
+	if (nodes.len() == 0) { return NO_SPOT; }
+	at := end if end.node != NO_NODE else Tree_Spot{root, nodes[root].entries.len()};
+	if (!nodes[at.node].children.is_empty()) {
+		leaf := tree_last_leaf(nodes, int(nodes[at.node].children[at.slot]));
+		return {leaf, nodes[leaf].entries.len() - 1};
+	}
+	for (at.slot == 0) {
+		if (at.node == root) { return NO_SPOT; }
+		at = {int(nodes[at.node].parent), int(nodes[at.node].slot)};
+	}
+	return {at.node, at.slot - 1};
+}
+
+@(private)
+lent_entry :: proc(nodes: []Tree_Node($K, $V), at: Tree_Spot) -> Option((key: ^K, value: ^V)) {
+	if (at.node == NO_NODE) { return .none; }
+	entry := &nodes[at.node].entries.view()[at.slot];
+	return .some({&entry^.key, &entry^.value});
+}
+
+@(private)
+lend_mutably :: proc(entry: ^mut (key: $K, value: $V)) -> (key: ^K, value: ^mut V) {
+	return {&entry^.key, &mut entry^.value};
+}
+
+// The keys' own order between a stored `string` and the bytes of one.
+@(private)
+Text_Order :: struct {}
+
+impl Text_Order {
+	call :: proc(self, stored: string, key: string_view) -> bool { return stored < key; }
+}
+
+// ================================================================ iterators ==
+
+/**
+	The entries of an ordered map from one key to another, in order, each lent as
+	`(key: ^K, value: ^V)`. The map cannot change while this is live. `reversed()`
+	reads them from the end.
+*/
+// `front` is the next entry and `back` the one after the last.
+Ordered_Map_Iterator :: struct($K, $V: type) {
+	@(private) nodes: []Tree_Node(K, V),
+	@(private) root: int,
+	@(private) front, back: Tree_Spot,
+	@(private) reverse: bool,
+}
+
+impl Ordered_Map_Iterator($K, $V) {
+	Element :: (key: K, value: V);
+	Iterator :: Ordered_Map_Iterator(K, V);
+
+	iter :: proc(self) -> Ordered_Map_Iterator(K, V) { return self; }
+
+	iter_reverse :: proc(self) -> Ordered_Map_Iterator(K, V) {
+		return {self.nodes, self.root, self.front, self.back, !self.reverse};
+	}
+
+	next :: proc(self: inout) -> Option((key: ^K, value: ^V)) {
+		return lent_entry(self.nodes, next_spot(self.nodes, self.root, inout self.front, inout self.back, self.reverse));
+	}
+}
+
+/**
+	As `Ordered_Map_Iterator`, with each value lent for writing: `(key: ^K, value: ^mut V)`.
+	What `next` returns must end before it is called again.
+*/
+Ordered_Map_Mut_Iterator :: struct($K, $V: type) {
+	@(private) nodes: []mut Tree_Node(K, V),
+	@(private) root: int,
+	@(private) front, back: Tree_Spot,
+	@(private) reverse: bool,
+}
+
+impl Ordered_Map_Mut_Iterator($K, $V) {
+	Element :: (key: K, value: V);
+	Mut_Iterator :: Ordered_Map_Mut_Iterator(K, V);
+
+	iter_mut :: proc(self) -> Ordered_Map_Mut_Iterator(K, V) { return self; }
+
+	iter_mut_reverse :: proc(self) -> Ordered_Map_Mut_Iterator(K, V) {
+		return {self.nodes, self.root, self.front, self.back, !self.reverse};
+	}
+
+	next :: proc(self: inout) -> Option((key: ^K, value: ^mut V)) {
+		at := next_spot(self.nodes, self.root, inout self.front, inout self.back, self.reverse);
+		if (at.node == NO_NODE) { return .none; }
+		return .some(lend_mutably(&mut self.nodes[at.node].entries.slice()[at.slot]));
+	}
+}
+
+// The next entry of a walk from `front` up to `back`, or from the other end. A
+// comparator that is no order may give a `back` that is not reached, so the ends of the
+// map stop the walk too.
+@(private)
+next_spot :: proc(nodes: []Tree_Node($K, $V), root: int, front, back: inout Tree_Spot, reverse: bool) -> Tree_Spot {
+	if (front == back) { return NO_SPOT; }
+	if (reverse) {
+		back = tree_before(nodes, root, back);
+		if (back.node == NO_NODE) { front = NO_SPOT; }
+		return back;
+	}
+	at := front;
+	if (at.node == NO_NODE) { back = NO_SPOT; } else { front = tree_after(nodes, at); }
+	return at;
+}

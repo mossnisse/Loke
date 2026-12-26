@@ -532,10 +532,10 @@ interface_application_text :: proc(c: ^Compiler, info: ^Interface_Info, args: []
 	return strings.to_string(b)
 }
 
-// What stops an interface whose composition names itself, however it does: how
-// deep composition goes, and how much one outermost application may ask of it,
-// since each level can apply several more.
-MAX_INTERFACE_DEPTH :: 32
+// What stops a composition that goes on with ever larger arguments: how deep it
+// goes, and how much one outermost application may ask of it, since each level
+// can apply several more.
+MAX_INTERFACE_DEPTH :: MAX_INSTANTIATION_DEPTH
 MAX_INTERFACE_STEPS :: 1 << 14
 
 // Counts one application entered, or says the limits are reached. When it
@@ -543,6 +543,7 @@ MAX_INTERFACE_STEPS :: 1 << 14
 step_into_interface :: proc(k: ^Checker) -> bool {
 	if k.interface_depth == 0 {
 		k.interface_steps = 0
+		clear(&k.c.interfaces_found)
 	}
 	if k.interface_depth >= MAX_INTERFACE_DEPTH || k.interface_steps >= MAX_INTERFACE_STEPS {
 		return false
@@ -550,6 +551,14 @@ step_into_interface :: proc(k: ^Checker) -> bool {
 	k.interface_depth += 1
 	k.interface_steps += 1
 	return true
+}
+
+// An application being checked, in the frame that checks it, and the one whose
+// requirements or predicates led to it.
+Open_Interface :: struct {
+	outer: ^Open_Interface,
+	info:  ^Interface_Info,
+	args:  []Generic_Arg,
 }
 
 // An application of an interface to at most four types, and the package whose
@@ -582,35 +591,63 @@ satisfaction_key :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg
 // One interface is applied to the same types many times, and checking its
 // requirements clones and checks each again. An application a committed check
 // found satisfied is answered from `satisfied_interfaces`, since that check kept
-// the witnesses and typeids it registered, which a probe's check rolls back. A
+// the witnesses and typeids it registered, which a probe's check rolls back. One
+// a probe found is kept until the outermost check ends (`interfaces_found`). A
 // failure is checked again, to report its reason where it fails. Nothing is
 // kept while file-scope selection runs (`impls_declaring`): an operator or an
 // `impl` block not declared yet can still make a `!` requirement false.
 @(private = "file")
 interface_check :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg) -> (failure: Requirement_Failure, ok: bool) {
 	key, keyed := satisfaction_key(k, info, args)
-	if keyed && key in k.c.satisfied_interfaces {
+	if keyed && (key in k.c.satisfied_interfaces || k.interface_depth > 0 && key in k.c.interfaces_found) {
 		return {}, true
 	}
-	defer if ok && committing(k.c) && k.c.impls_declaring == 0 {
-		if keyed { k.c.satisfied_interfaces[key] = {} }
-		if len(args) > 0 && args[0].is_type { k.c.interface_subjects[Interface_Subject{info.symbol, args[0].type}] = {} }
+	defer if ok && k.c.impls_declaring == 0 {
+		if !committing(k.c) {
+			if keyed { k.c.interfaces_found[key] = {} }
+		} else {
+			if keyed { k.c.satisfied_interfaces[key] = {} }
+			if len(args) > 0 && args[0].is_type { k.c.interface_subjects[Interface_Subject{info.symbol, args[0].type}] = {} }
+		}
 	}
 	return interface_check_requirements(k, info, args)
 }
 
 @(private = "file")
 interface_check_requirements :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg) -> (Requirement_Failure, bool) {
+	applied := false
+	for open := k.open_interface; open != nil; open = open.outer {
+		if open.info != info {
+			continue
+		}
+		if generic_args_equal(k.c, open.args, args) {
+			return requirement_failuref(k, info.node.span, "this interface composes itself")
+		}
+		applied = true
+	}
+	if !step_into_interface(k) {
+		// The declarations of a composition of distinct interfaces end somewhere, so
+		// to call it false would be a guess.
+		if !applied {
+			report_instantiation_limit(
+				k, info.node.span, "checking `%s` exceeds the compiler's limit of %d interfaces that compose one another",
+				interface_application_text(k.c, info, args), MAX_INTERFACE_DEPTH,
+			)
+			return {span = info.node.span}, false
+		}
+		return requirement_failuref(k, info.node.span, "this interface composes itself on ever larger arguments")
+	}
+	defer k.interface_depth -= 1
+	open := Open_Interface{k.open_interface, info, args}
+	k.open_interface = &open
+	defer k.open_interface = open.outer
+
 	if failure, ok := interface_predicates_check(k, info, args); !ok {
 		return failure, false
 	}
 	if interface_is_callable(k.c, info) {
 		return callable_check(k, info, args)
 	}
-	if !step_into_interface(k) {
-		return requirement_failuref(k, info.node.span, "this interface composes itself")
-	}
-	defer k.interface_depth -= 1
 	// Speculation keeps a rejected probe from registering typeids or witnesses.
 	// Each requirement rolls back its own diagnostics.
 	probe := begin_probe(k.c)
@@ -677,10 +714,6 @@ interface_predicates_check :: proc(
 	if len(info.node.where_clauses) == 0 {
 		return {}, true
 	}
-	if !step_into_interface(k) {
-		return requirement_failuref(k, info.node.span, "this interface predicate is recursive")
-	}
-	defer k.interface_depth -= 1
 	probe := begin_probe(k.c)
 	defer end_probe(k.c, probe, keep = true)
 	saved := k.location
@@ -826,7 +859,7 @@ requirement_result_holds :: proc(k: ^Checker, requirement: Requirement) -> (Requ
 		}
 		return {}, true
 	}
-	if !assignable(k.c, base.type, wanted) {
+	if !expr_assignable(k.c, requirement.expr, wanted) {
 		return requirement_failuref(k, requirement.span, "it produces `%s`, not `%s`", type_name(k.c, base.type), type_name(k.c, wanted))
 	}
 	// A value result from a place is a copy of it, which a move-only type
@@ -838,6 +871,12 @@ requirement_result_holds :: proc(k: ^Checker, requirement: Requirement) -> (Requ
 			"it lends a move-only `%s`, which cannot be copied out as a value",
 			type_name(k.c, base.type),
 		)
+	}
+	// A constant converts by its value, as `300` does not to a `u8`.
+	mark := len(k.c.diagnostics)
+	fits := materialize(k, requirement.expr, wanted)
+	if reason, _ := captured_reason(k, mark, "its result does not convert"); !fits {
+		return Requirement_Failure{span = requirement.span, reason = reason}, false
 	}
 	return {}, true
 }
@@ -1172,8 +1211,9 @@ Interface_Application :: struct {
 }
 
 // The flattened slots of an interface application, composition included, and in
-// `bases`, if asked for, each application it composes. The composition whose
-// arguments do not resolve, whose slots are then missing, or NO_SPAN.
+// `bases`, if asked for, each application it composes, once however often it is
+// reached. The composition whose arguments do not resolve, whose slots are then
+// missing, or NO_SPAN.
 interface_slots :: proc(
 	k: ^Checker, info: ^Interface_Info, args: []Generic_Arg, out: ^[dynamic]Interface_Slot,
 	bases: ^[dynamic]Interface_Application = nil,
@@ -1187,7 +1227,9 @@ interface_slots :: proc(
 	defer k.location = saved
 	enter_interface(k, info, args)
 
-	for requirement in info.node.requirements {
+	own_bases := make([dynamic]Interface_Application, 0, 4, context.temp_allocator)
+	bases := bases == nil ? &own_bases : bases
+	reached: for requirement in info.node.requirements {
 		if requirement.kind == .Slot {
 			signature, is_proc := requirement.slot_type.(^Type_Proc)
 			if !is_proc {
@@ -1204,9 +1246,12 @@ interface_slots :: proc(
 		}
 		composed, composed_args, valid := composed_application(k, requirement)
 		if valid {
-			if bases != nil {
-				append(bases, Interface_Application{composed.symbol, composed_args})
+			for base in bases {
+				if base.interface == composed.symbol && generic_args_equal(k.c, base.args, composed_args) {
+					continue reached
+				}
 			}
+			append(bases, Interface_Application{composed.symbol, composed_args})
 			if inner := interface_slots(k, composed, composed_args, out, bases); inner != NO_SPAN {
 				unresolved = inner
 			}

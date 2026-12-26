@@ -115,7 +115,6 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	reserve_link_names(&e)
 	emit_preamble(&e)
 	emit_struct_definitions(&e)
-	emit_materialized_constants(&e)
 
 	// Every procedure is named before any body refers to it, and listed before
 	// anything that may name it is written.
@@ -126,6 +125,7 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	name_synth_procs(&e)
 	name_witnesses(&e)
 	begin_demand(&e)
+	emit_materialized_constants(&e)
 	emit_foreign_declarations(&e)
 	emit_static_locals(&e)
 	for id in order {
@@ -180,6 +180,7 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 @(private)
 Loop_Targets :: struct {
 	break_label, continue_label: string,
+	breaks, continues: Exit_Chain,
 	cleanup_depth: int,
 	outer: Temporary_Depth,
 }
@@ -223,6 +224,7 @@ Function_State :: struct {
 	// By `Symbol.cleanup_slot`, the hidden `i1` of each conditionally live local.
 	drop_flags:  []string,
 	cleanups:    [dynamic]Cleanup_Scope,
+	returns:     Exit_Chain,
 	// design.md "Borrows and lifetimes": one frame per full expression, since a
 	// value temporary dies at its end.
 	temporaries: [dynamic][dynamic]Deferred,
@@ -472,6 +474,7 @@ emit_proc_definition :: proc(
 		register_implicit_drop(e, binding)
 	}
 
+	e.returns.span = literal.body.span
 	emit_scoped_block(e, literal.body)
 	if !e.terminated {
 		emit_epilogue(e)

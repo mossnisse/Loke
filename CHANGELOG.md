@@ -716,9 +716,43 @@ checklist.
   ([Diverging procedures](docs/design.md#diverging-procedures)): what follows it in the block is
   checked, and what it was lent stays borrowed until the join. A local could be changed or moved while
   the task read it. It is `L0500`, `L0511`, or `L0512`. Upgrade by ending the uses before the `spawn`.
+- A constant whose value is a parenthesized procedure or type ends with a `;`, as `F :: (proc() { });`, as
+  every expression constant does ([Declarations](docs/grammar.md#declarations)). Leaving it out was
+  accepted, and is `L0209`. Upgrade by adding the `;`.
+- An interface requirement `T.LIMIT -> u8` does not hold where the constant does not fit the type
+  ([Interface bodies](docs/design.md#interface-bodies)). A body that used `T.LIMIT` as a `u8` was
+  `L0352`. Upgrade by requiring a type that holds the constant.
+- A capture literal in a parameter's default is `L0716`, as anywhere outside a procedure body
+  ([Capture literals](docs/design.md#capture-literals)). It was accepted. Upgrade by moving it into a
+  procedure the default calls.
+- [`@(require_results)`](docs/design.md#require_results) on an operator overload, or on the type of its
+  result, holds where the operator is used: `sum := a + a;` with `sum` never read is L0698, as
+  `sum := a.plus(a);` was. To upgrade, use the result or write `_ = a + a;`.
 
 ### Added
 
+- A report about a value that an `Option` or a `Result` would hold, or about one of those where what
+  it holds is wanted, says how to write it, `.some(value)` or `or_else`. A member another language
+  gives a container, such as `push`, `size`, `put`, or `contains`, is reported with Loke's own.
+- A name that means nothing is reported with a guess at what was meant: the declared name, field,
+  member, variant, or parameter spelled nearly alike (``did you mean `count`?``); the bundled
+  package that is not imported (`import "core:encoding/json";`), that declares the name
+  (`core:slice` for `sort`), or that a missing import path nearly names; or what Loke writes for
+  another language's word, such as `let`, `null`, `float`, or `len(x)`. A statement or declaration
+  of another language, such as `while (x) { }`, `var x = 1;`, `x++;`, `a ? b : c`, or `fn f() { }`,
+  is one error that says what Loke writes rather than several about its parts.
+- The parameters of a container's operations have names, so `xs.insert(index = 0, elem = v)` and
+  `m.try_insert(key = "a", elem = 1)` compile ([Dynamic array container
+  operations](docs/design.md#dynamic-array-container-operations), [Map container
+  operations](docs/design.md#map-container-operations)). Compile-time evaluation runs them in
+  written order, as it did not for a named `key`.
+- A constant may hold a procedure, so `TABLE : [2]Op : {add, twice};` and a file-scope
+  `operation: Op = add;` compile, and a procedure's name is a generic value argument, as in
+  `call(add, 1)` for `$F: Op` ([Materialization](docs/design.md#materialization), [Generic argument
+  identity](docs/design.md#generic-argument-identity)).
+- `make`, `try_make`, `try_clone`, `mem.default_allocator()`, and a container's operation called
+  through a procedure value run during [compile-time
+  evaluation](docs/design.md#compile-time-procedure-evaluation).
 - `core:image/png` reads every still PNG into the image types of `core:image`, and writes
   them as compressed PNG files ([`core:image/png`](docs/standard-library.md#coreimagepng),
   [`core:image`](docs/standard-library.md#coreimage)).
@@ -771,6 +805,19 @@ checklist.
 - `s += t` joins a `string` with text in place of `s = s + t`
   ([Compound binary operator and assign](docs/design.md#compound-binary-operator-and-assign)), with
   its destination evaluated once, and `v += t` does for a whole local `string_view`. Both were `L0318`.
+- Under `-g`, a debugger shows a `Box(T)` as a pointer to its allocation, whose `value` is the
+  payload, so a list linked by boxes can be followed, and a `Simd(T, N)` as the array of its lanes.
+  Both were blocks of bytes.
+- `core:container` has `Set(T)`, a hash set of anything a map takes as a key: `insert` and `remove`
+  say whether they changed it, `in` tests, and `insert_all`, `retain_all`, `remove_all`, and
+  `toggle_all` are the set algebra, in place ([Sets](docs/standard-library.md#sets)).
+- `core:container` has `Ordered_Map(K, V)` and `Ordered_Set(T)`, which keep their keys in order:
+  `first`, `last`, `at_or_after` and its three relatives, `range`, `pop_first`, and iteration from
+  either end, beside the operations of a `map` and a `Set`. `Ordered_Map_By` and `Ordered_Set_By`
+  take a comparator ([Ordered maps and sets](docs/standard-library.md#ordered-maps-and-sets)).
+- `core:container` has `Slot_Map(T)`, whose `insert` returns a `Handle(T)` that names the value
+  until it is removed and then nothing, for graphs and tables of entities whose parts refer to
+  each other ([Slot maps](docs/standard-library.md#slot-maps)). `examples/entities.loke` uses it.
 
 ### Changed
 
@@ -798,6 +845,32 @@ checklist.
   of a procedure.
 - Checking borrows is faster in a procedure with many of them: `bench/json.loke` checks in 0.3
   seconds rather than 0.7, and a call lending 2000 mutable borrows in 0.9 rather than 11.
+- `int count = 1;`, `proc(int count)`, and `struct { int count; }` are one error, "a name comes
+  before its type: `count: int`", and declare what they mean, so that uses of the name add none.
+  Where a `;` is missing and more follows on the line, the rest of the line is read as nothing.
+- A statement before the first `case` of a `switch` is one error, and the arms after it are still
+  read. A `switch` with an arm that did not parse is no longer also said to leave a value out.
+- A name that only an import could bind is reported at its first use in a file, not at every one.
+- A compile-time evaluation that fails deep in a recursion names its innermost calls and the
+  outermost, and counts the rest, rather than listing up to 256.
+- A name used as a type that is declared as something else is reported as what it is, "`SIZE` is a
+  constant, not a type", rather than as unknown, and a type whose own declaration was rejected is no
+  longer reported as unknown by each use of its name.
+- A default that moves or drops a parameter to its left is reported where it is declared, called or
+  not, and a call no longer says to move the owner "out of the aggregate" ([Default
+  values](docs/design.md#default-values)).
+- An error that names two types which print alike says where each is declared.
+- An import that fails is reported once, without an error for each use of its name, and an unknown name
+  that is the name of a package imported as `import "my-ext";` is told to write an alias
+  ([Import statement](docs/design.md#import-statement)).
+- The messages about `spawn` say what to write instead: `spawn _ = f();`, a required result, a
+  union argument expansion, which [Spawn statements](docs/design.md#spawn-statements) now names as not
+  spawned, and a parameter as a result's destination, which was reported twice.
+- A slice bound may be a rune, as an index may: `table[r:]` with `r` a `rune` compiles
+  ([Slices](docs/design.md#slices)).
+- The messages about indexing say more: a dynamic array, a map, and a vector take one index, a sequence
+  behind a pointer is reached with `p^[...]`, and an overload of `operator([])` that takes the index but
+  is for the other position is named.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.
@@ -971,6 +1044,9 @@ checklist.
   seconds in a program of 130,000 lines. It also stops analyzing a program once its last document
   is closed.
 - `-dump-ast` writes a `switch` as `(switch ...)`, without the word `value`, which every one had.
+- Exits from one procedure or loop share the code that cleans up what they all owe, so a procedure
+  with many managed locals and an exit after each compiles far faster: with 500 of them, 7 seconds
+  rather than 426 at `-opt=speed`, and an executable a fourteenth of the size.
 
 ### Fixed
 
@@ -991,6 +1067,57 @@ checklist.
 - A field that a `foreach` over a view takes out of its elements, as `a` in `foreach ((a, _) in
   pairs[:])`, borrows what that field does and not what the fields beside it do
   ([Element bindings](docs/design.md#element-bindings)).
+- A type with a part that does not resolve, such as `[]Missing`, adds no errors about `<invalid>`
+  where a value, an overload's argument, or a `delegate` meets it.
+- A generic parameter whose type names itself or, in a record, a later parameter
+  (`struct($T: T)`) is an error, where an instance made the backend fail ([Generic data
+  types](docs/design.md#generic-data-types)).
+- A type that contains itself by value no longer crashes the compiler when a constant, a static, or
+  compile-time code needs a value of it. The error is reported at the type that is on the cycle, not
+  at one that led to it, and says how to hold such a value: `Option(Box(T))`.
+- A procedure literal with attributes and no body, `f :: proc() @(cold);`, no longer crashes the
+  compiler, and a body with a syntax error is no longer also said to end without returning a value.
+- Two `where` bounds that ask for each other crashed the compiler at the second call that needed
+  them. Every such call is the cycle error the first was.
+- A `}` too many is one error up to the next declaration, rather than one for each statement it
+  leaves outside its procedure.
+- A syntax error is reported once at a place. A second error at the same character, such as
+  "expected a declaration" where "expected `;`" already stands, only described how parsing went on.
+  What stands between a header's expression and its missing `)` is skipped, so `if (x <> 1) { }` no
+  longer reports the `)` and the body too, and the body of `for (x in xs)` finds `x`.
+- Entries of a `struct`, `union`, or `enum` body separated by `;`, or by nothing but a line's end, are
+  one error each and are all kept. The body ended at the first, so its `}` and every use of a later
+  field were reported too. A member an `enum` declares twice is no longer also missing from each
+  `switch`.
+- A local or a union variant whose type is rejected is reported once, at its declaration. Each use of
+  the local was also "has no value yet", and each use of the variant "has no variant". The variant's
+  own report names the unknown type rather than "this union variant payload is not a type".
+- A procedure whose body holds a syntax error is no longer run at compile time without the statement
+  that did not parse, which reported a second error about what the rest of the body computed.
+- A `when` condition waits for a `hook(convert)` that another branch declares where a generic body it
+  runs converts to its type parameter, as `T(a)` ([when statement](docs/design.md#when-statement)). It
+  was `L0373`.
+- What is wrong with an attribute in a generic declaration is reported once, where it is written, whether
+  or not anything instantiates it ([Attributes](docs/design.md#attributes)): both visibilities, an
+  unknown `@(escape=...)` level, and what one asks of a parameter whose type names no `$` parameter.
+- `@(require_results)` applies to a distinct type declared in an `impl` block
+  ([`@(require_results)`](docs/design.md#require_results)). It was `L0607`, "a constant declaration". On
+  a name for another type it is `L0607` in a generic block too, where it had no effect.
+- The attributes in `proc(@(escape=none) self, x: ^int)` are those of `x`, whose type they stand before
+  ([Receiver forms](docs/design.md#receiver-forms)). `@(escape)` was asked of `self` too, as `L0648`.
+- A default in an operator declaration may select from a `self` written without its type, as in
+  `step: int = self.n` ([Default values](docs/design.md#default-values)). It was `L0363`.
+- `t[name()] += 3` compiles where `operator([]=)` takes the index as a `move` parameter, as
+  `t[name()] = 3` does ([Indexing and slicing](docs/design.md#indexing-and-slicing)). It was `L0392`.
+- Whether an interface holds no longer depends on how many others it is composed of, or on which was
+  checked first ([Interface bodies](docs/design.md#interface-bodies)). One composing more than 32 levels
+  was false. The limit is 64, past which it is `L0436`.
+- Applying a type that is not generic, as in `x: Foo();`, says so. It named an unknown type.
+- `delegate` takes a comparison its underlying type has by default, as a distinct type, an enum, or a
+  record does ([Delegating operators](docs/design.md#delegating-operators)). It was `L0420`.
+- A constant zero divisor or a constant negative shift count of a delegated `/`, `%`, `<<`, or `>>` is
+  an error, as it is for the underlying type ([Integer operators](docs/design.md#integer-operators)).
+  It panicked when it ran.
 - A default that borrows a parameter, as `view: []int = r.cells[:]`, borrows this call's argument in a
   loop and in a `spawn` ([Evaluation order](docs/design.md#evaluation-order)). Every turn's borrowed one
   copy of it, which the last turn had written.
@@ -1586,6 +1713,26 @@ checklist.
   takes two fields behind one pointer ([Places and overlap](docs/design.md#places-and-overlap)).
 - `lokec` no longer hangs on some loops that swap pointers and read through them, and a large slice
   constant used in many places compiles in time that does not grow with each use.
+- A record holding an array of many elements of no size, as `[4000000000][0]u8`, crosses a C
+  boundary for Linux. Classifying it did not end.
+- A [`@(link_name)`](docs/design.md#link_namestring) that starts with the byte 1 keeps it in the
+  symbol. LLVM dropped it, so `"\x01dup"` was exported as `dup`, past the checks for duplicate and
+  reserved names.
+- Under `-g` on Windows, a program that declares a type named `loke_rt_map_table_v1` no longer hides
+  the entries of every map in the debugger.
+- The natvis file of a build on Windows no longer grows with the square of how many instances of one
+  generic interface the program views. Each instance listed the types of every other.
+- The language server's go to definition finds a package's name in its import, and a generic
+  record's parameters, `T` in `Holder :: struct($T: type) { value: T }`, in its declaration.
+  References and rename follow both, as an import's alias. The document outline no longer lists the
+  parameters of a generic `impl` block.
+- `Deque`, `Small_Array`, and what is built on them take a record of two or more fields that carries
+  a borrow, as `Deque((id: int, text: string_view))`. Naming the type was `L0526` inside the
+  library.
+- A shift of a scalar that is splatted to a vector gives the same constant as it does at run time
+  ([SIMD vectors](docs/design.md#simd-vectors)). With `x: u8 = 134` and `k := 1`, `y: Simd(u8, 4) =
+  x << k` gave 134 in each lane at compile time and 12 at run time. An overflow in such an
+  expression at compile time is reported; it was not.
 
 ## [0.11.0] - 2026-12-06
 
@@ -2464,8 +2611,7 @@ checklist.
   `-opt=speed` a million numbers of a few digits parse in 36 ms, from 152, a million of 17
   digits in 62 ms, from 264, and 20,000 of 4,095 digits in 139 ms, from 353; a default build
   takes 220 ms, from 309, for the first. A program that parses a float carries a 10 KB table of
-  those powers, and the front end takes about 11 ms longer for one that imports the package
-  ([Constant tables in the front end](docs/open-questions.md#constant-tables-in-the-front-end)).
+  those powers, and the front end takes about 11 ms longer for one that imports the package.
 - [`core:strings`](docs/standard-library.md#corestrings) searches a one-byte needle or an ASCII
   rune with `memchr`, converts ASCII case in place in one copy of the text, builds `repeat` by
   doubling the written prefix, and trims trailing whitespace from the end instead of scanning the
@@ -4899,7 +5045,7 @@ checklist.
   over slices, written `out[i + j*n]`, take 38 ms at `-opt=aggressive`, from 115, and at
   `-opt=speed` 102 ms, from 134, or 38 ms, from 118, with `j*n` computed before the inner
   loop: the multiplication keeps its own check, and `-opt=speed` leaves that in the loop
-  ([Overflow checks in index arithmetic](docs/open-questions.md#overflow-checks-in-index-arithmetic)).
+  ([Overflow checks in index arithmetic](docs/comments.md#overflow-checks-in-index-arithmetic)).
 - The fourteen interfaces of the [standard interface catalogue](docs/standard-library.md#standard-interface-catalogue)
   are [predeclared names](docs/design.md#predeclared-names), rationale under
   ["The interface catalogue is predeclared"](docs/comments.md#the-interface-catalogue-is-predeclared).
@@ -9322,7 +9468,7 @@ checklist.
 - [comments.md](docs/comments.md) separates current rationale from design history and
   compiler notes, explains borrow-checking terms, and corrects stale pointer,
   map, and `Option` descriptions. Callable proposals are in
-  [open-questions.md](docs/open-questions.md#callable-records-procedures-and-closures).
+  [open-questions.md](docs/open-questions.md).
 - Stale open questions are removed or corrected against the current compiler
   and tutorials. The completed compiler audit is recorded in
   [comments.md](docs/comments.md#compiler-architecture-audit-2026-09-28), with its

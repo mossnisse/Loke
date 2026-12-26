@@ -14,5 +14,5 @@ L0648
 @31:16
 `@(escape=...)` describes what a call may keep of a borrow, and `int` carries none
 L0648
-@34:20
+@34:22
 `@(escape=...)` takes one of `none`, `result`, `stored`, or `static`

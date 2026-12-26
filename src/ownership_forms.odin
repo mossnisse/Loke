@@ -64,6 +64,12 @@ check_forget_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
 require_lexical_owner :: proc(k: ^Checker, e: Expr, form: string) -> bool {
 	ident, is_ident := e.(^Expr_Ident)
 	sym := is_ident ? symbol_of(k.c, ident.symbol) : nil
+	// design.md "Default values": at the declaration the parameter is named, and a
+	// call's copy of the default reads it through a pointer.
+	if _, copied := e.(^Expr_Postfix); k.in_default && (copied || sym != nil && sym.kind == .Parameter) {
+		errorf(k.c, expr_span(e), "L0497", "a default cannot %s a parameter, which the procedure's body is given", form)
+		return false
+	}
 	if sym == nil || (sym.kind != .Var && sym.kind != .Parameter) {
 		errorf(
 			k.c,

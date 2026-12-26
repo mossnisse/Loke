@@ -1,0 +1,8 @@
+package eval_deep_call_notes;
+
+// The calls of a recursion that ran too deep are counted, not listed.
+down :: proc(n: int) -> int { return down(n + 1); }
+start :: proc() -> int { return down(0); }
+RESULT :: start();
+
+main :: proc() {}

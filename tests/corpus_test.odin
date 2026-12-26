@@ -3752,6 +3752,7 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 		{"config_parser",  .Output},
 		{"corpus_runner",  .Driven},
 		{"dice",           .Driven},
+		{"entities",       .Output},
 		{"game_of_life",   .Output},
 		{"greeting",       .Driven},
 		{"hello",          .Output},

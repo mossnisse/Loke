@@ -1,0 +1,20 @@
+package main;
+
+// design.md "Interface bodies": an associated constant's value converts to the
+// required result, so one it cannot hold does not meet the requirement.
+Limited :: interface($T: type) { T.LIMIT -> u8; }
+Wide :: struct {}
+impl Wide { LIMIT :: 300; }
+Narrow :: struct {}
+impl Narrow { LIMIT :: 200; }
+
+limit :: proc(x: $T) -> u8 where Limited(T) { return T.LIMIT; }
+
+static_assert(Limited(Narrow));
+static_assert(!Limited(Wide));
+static_assert(Limited(Wide));
+
+main :: proc() {
+	_ = limit(Narrow{});
+	_ = limit(Wide{});
+}

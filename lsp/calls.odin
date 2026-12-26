@@ -148,7 +148,7 @@ file_declarations :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.C
 	handles, _ := lokec.query_symbols(session, snapshot, file)
 	for handle in handles {
 		symbol := lokec.query_symbol(session, handle) or_continue
-		if symbol.kind == .Field || symbol.kind == .Enum_Member || inside_procedure(session, symbol) { continue }
+		if symbol.kind == .Field || symbol.kind == .Enum_Member || is_local(session, symbol) { continue }
 		if _, listed := outline_kind(session, symbol); listed { append(&out, symbol) }
 	}
 	return out[:]

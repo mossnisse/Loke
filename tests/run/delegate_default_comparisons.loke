@@ -1,0 +1,33 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Delegating operators": only a symbol the underlying type does not define is
+// an error, and these have their comparisons by default. A `<` declared for the underlying
+// type is forwarded.
+
+A :: distinct f64;
+B :: distinct A;
+impl B { delegate(==, !=, <, <=, >); }
+
+Side :: enum { left, right }
+Hand :: distinct Side;
+impl Hand { delegate(==, <); }
+
+R :: struct { name: string, n: int }
+Q :: distinct R;
+impl Q { delegate(==); }
+
+Down :: distinct int;
+impl Down { before :: operator(<) proc(a, b: Down) -> bool { return int(b) < int(a); } }
+Under :: distinct Down;
+impl Under { delegate(<, ==); }
+
+main :: proc() {
+	a := B(A(1));
+	b := B(A(2));
+	fmt.println(a < b, a <= a, a > b, a == b, a != b);
+	fmt.println(Hand(Side.left) < Hand(Side.right), Hand(Side.left) == Hand(Side.right));
+	fmt.println(Q(R{"x", 1}) == Q(R{"x", 1}), Q(R{"x", 1}) == Q(R{"x", 2}));
+	fmt.println(Under(Down(1)) < Under(Down(2)), Under(Down(1)) > Under(Down(2)), Under(Down(1)) == Under(Down(1)));
+}

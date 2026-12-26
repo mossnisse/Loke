@@ -130,7 +130,9 @@ const_is_zero :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> bool {
 		return value.kind == .Nil || ((value.kind == .Integer || value.kind == .Rune) && bi_is_zero(value.integer))
 	case .Float:
 		return const_float_pattern(value, info.bits) == 0
-	case .Pointer, .C_Pointer, .Raw_Pointer, .Proc, .Allocator, .Dyn, .Dynamic_Array, .Map:
+	case .Proc:
+		return value.kind != .Procedure
+	case .Pointer, .C_Pointer, .Raw_Pointer, .Allocator, .Dyn, .Dynamic_Array, .Map:
 		return true
 	case .CString_View, .String, .String_View, .Slice:
 		return carrier_is_zero(value, info)
@@ -178,11 +180,7 @@ write_byte_array_value :: proc(b: ^strings.Builder, bytes: []u8) {
 		strings.write_string(b, "zeroinitializer")
 		return
 	}
-	strings.write_string(b, "c\"")
-	for byte in bytes {
-		fmt.sbprintf(b, "\\%02X", byte)
-	}
-	strings.write_string(b, "\"")
+	fmt.sbprintf(b, "c\"%s\"", llvm_escape(string(bytes)))
 }
 
 // `value` as storage holds it: an aggregate's member, or a global's initializer.
@@ -212,7 +210,12 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 		return bi_text(e.c, bi_wrap(e.c, value.integer, type_bits(e.c, under), type_signed(e.c, under)))
 	case .Float:
 		return llvm_float(const_float_pattern(value, info.bits), info.bits)
-	case .Pointer, .C_Pointer, .Raw_Pointer, .Proc, .Allocator:
+	case .Proc:
+		return value.kind == .Procedure ? symbol_name(e, value.procedure) : "null"
+	case .Pointer, .C_Pointer, .Raw_Pointer, .Allocator:
+		if value.kind != .Nil {
+			backend_fail(e, fmt.aprintf("a constant pointer that is not null: %v of %s", value.kind, type_name(e.c, type)))
+		}
 		return "null"
 	case .CString_View, .String, .String_View, .Slice:
 		target, count, flags, _ := carrier_constant(e, value, info)
@@ -261,6 +264,7 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 		strings.write_string(&b, angled ? " }>" : " }")
 		return strings.to_string(b)
 	}
+	backend_fail(e, fmt.aprintf("a constant has no LLVM form: %s", type_name(e.c, type)))
 	return "0"
 }
 
@@ -334,7 +338,7 @@ write_field_bytes :: proc(e: ^Emitter, b: ^strings.Builder, value: Const_Value, 
 	write_byte_array_constant(b, bytes)
 }
 
-// A pointer inside a constant's byte image, at `offset` from its start.
+// A pointer or procedure inside a constant's byte image, at `offset` from its start.
 @(private = "file")
 Const_Relocation :: struct {
 	offset: int,
@@ -398,6 +402,12 @@ write_const_bytes :: proc(
 	case .Dynamic_Array, .Map, .Dyn:
 		// A constant of these is only the empty one, which is all-zero.
 		return true
+	case .Proc:
+		if relocations == nil {
+			return false
+		}
+		append(relocations, Const_Relocation{at, symbol_name(e, value.procedure)})
+		return true
 	case .String, .String_View, .CString_View, .Slice:
 		target, count, flags := carrier_constant(e, value, info) or_return
 		if target == "" {
@@ -422,7 +432,7 @@ write_const_bytes :: proc(
 
 // design.md "Unions": a union payload, and a field of a combined packed/aligned
 // record, is a byte image, which in its declared LLVM type cannot hold a pointer
-// to module storage. A constant containing one is emitted whole as an image.
+// to module storage or a procedure. A constant containing one is emitted whole as an image.
 // `in_image` says the walk has entered such a byte image. A `thread_local`'s
 // initializer is an image wherever it holds a slice literal, whose pointer may
 // be one a thread installs (`Thread_Local_Pointer`).
@@ -437,6 +447,8 @@ const_needs_image :: proc(e: ^Emitter, value: Const_Value, type: Type_Id, in_ima
 		return in_image && value.kind == .String && value.text != ""
 	case .CString_View:
 		return in_image && value.kind == .String
+	case .Proc:
+		return in_image && value.kind == .Procedure
 	}
 	if value.kind != .Aggregate || value.aggregate == nil {
 		return false
@@ -703,26 +715,25 @@ slice_literal_storage :: proc(e: ^Emitter, value: Const_Value, info: ^Type_Info)
 		imaged ||= const_needs_image(e, slot, info.element)
 	}
 	unclaimed := len(e.thread_local_pointers)
-	contents, align := "", ""
+	contents: string
 	if imaged {
 		image_type, image := const_image(e, value.aggregate.elements, info.element)
-		contents = fmt.aprintf("%s %s", image_type, image)
-		align = fmt.aprintf(", align %d", type_align(e.c, info.element))
+		contents = fmt.aprintf("%s %s, align %d", image_type, image, type_align(e.c, info.element))
 	} else {
 		contents = fmt.aprintf("[%d x %s] %s", count, llvm_stored_type(e, info.element), sequence_constant(e, value, count, info.element))
 	}
 	if e.thread_local_initializer && (info.mutable || len(e.thread_local_pointers) > unclaimed) {
-		name := private_global(e, THREAD_LOCAL_SLICE_PREFIX, fmt.aprintf("private thread_local global %s%s", contents, align))
+		name := private_global(e, THREAD_LOCAL_SLICE_PREFIX, fmt.aprintf("private thread_local global %s", contents))
 		claim_thread_local_pointers(e, name)
 		return name
 	}
 	// Only a mutable literal's elements need storage of their own.
 	if !info.mutable {
-		name := private_constant(e, "@.slice.", fmt.aprintf("%s%s", contents, align))
+		name := private_constant(e, "@.slice.", contents)
 		remember_spelled(e, key, name, mutable)
 		return name
 	}
-	return private_global(e, "@.slice.", fmt.aprintf("private global %s%s", contents, align))
+	return private_global(e, "@.slice.", fmt.aprintf("private global %s", contents))
 }
 
 // design.md "Storage modifiers": each thread has its own instance of a

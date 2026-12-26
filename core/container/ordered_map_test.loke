@@ -1,0 +1,118 @@
+// standard-library.md "Ordered maps and sets": the tree under an ordered map, which
+// tests/run/lib_ordered_map.loke cannot see. Run it with `lokec core/container -test`.
+@(public)
+package container;
+
+// xorshift64: a fixed sequence, so a failure reproduces.
+@(private)
+next_test_word :: proc(state: inout u64, below: int) -> int {
+	state ~= state << 13;
+	state ~= state >> 7;
+	state ~= state << 17;
+	return int(state % u64(below));
+}
+
+@(private)
+Tree_Tally :: struct { nodes, entries: int, last: Option(int) }
+
+// Checks the nodes from `at` down, in the order of their keys, and returns the height.
+@(private)
+check_nodes :: proc(tree: Ordered_Map(int, int), at: int, tally: inout Tree_Tally) -> int {
+	node := &tree.nodes[at];
+	tally.nodes += 1;
+	tally.entries += node^.entries.len();
+	assert(at == tree.root || node^.entries.len() >= MIN_ENTRIES);
+	leaf := node^.children.is_empty();
+	assert(leaf || node^.children.len() == node^.entries.len() + 1);
+	height := 0;
+	foreach (slot in 0 ..= node^.entries.len()) {
+		if (!leaf) {
+			child := int(node^.children[slot]);
+			assert(int(tree.nodes[child].parent) == at && int(tree.nodes[child].slot) == slot);
+			below := check_nodes(tree, child, inout tally);
+			assert(slot == 0 || below == height);
+			height = below;
+		}
+		if (slot < node^.entries.len()) {
+			key := node^.entries[slot].key;
+			switch (tally.last) {
+			case .some(before): assert(before < key);
+			case .none:
+			}
+			tally.last = .some(key);
+		}
+	}
+	return height + 1;
+}
+
+@(private)
+check_tree :: proc(tree: Ordered_Map(int, int)) {
+	if (tree.nodes.len() == 0) {
+		assert(tree.count == 0);
+		return;
+	}
+	tally: Tree_Tally = {};
+	_ = check_nodes(tree, tree.root, inout tally);
+	assert(tree.nodes[tree.root].parent == i32(NO_NODE));
+	assert(tally.nodes == tree.nodes.len() && tally.entries == tree.count);
+	assert(tally.nodes <= nodes_for(tree.count) || tree.count == 0);
+}
+
+// Every size up to three levels, filled from either end and in no order, and then
+// emptied from either end and in no order. What room is made for is enough.
+@(test)
+ordered_map_keeps_its_tree :: proc() {
+	state: u64 = 0x9E3779B97F4A7C15;
+	foreach (size in 0 ..< 180) {
+		foreach (fill in 0 ..< 3) {
+			foreach (empty in 0 ..< 3) {
+				tree := Ordered_Map(int, int).init({}, size);
+				room := tree.nodes.cap();
+				foreach (i in 0 ..< size) {
+					// 181 is prime, so the third fill meets each key once.
+					key := i if fill == 0 else (size - i if fill == 1 else (i + 1) * 67 % 181);
+					tree.insert(key, -key);
+				}
+				check_tree(tree);
+				assert(tree.len() == size && tree.nodes.cap() == room);
+				foreach (left in 1 ..= size) {
+					switch (empty) {
+					case 0: assert(tree.pop_first() != .none);
+					case 1: assert(tree.pop_last() != .none);
+					case:
+						word := next_test_word(inout state, 181);
+						near := tree.at_or_after(word) or_else (tree.first() or_else panic("empty"));
+						key := near.key^;
+						assert((tree.remove(key) or_else 0) == -key);
+					}
+					if (size < 40 || left % 7 == 0) { check_tree(tree); }
+					assert(tree.len() == size - left);
+				}
+			}
+		}
+	}
+}
+
+@(test)
+ordered_map_retain_keeps_its_tree :: proc() {
+	state: u64 = 0xD1B54A32D192ED03;
+	foreach (round in 0 ..< 400) {
+		tree: Ordered_Map(int, int) = {};
+		size := next_test_word(inout state, 600);
+		foreach (_ in 0 ..< size) { tree.insert(next_test_word(inout state, 1000), 0); }
+		// Runs that are kept and dropped, of a length of their own each round.
+		run := 1 + next_test_word(inout state, 60);
+		kept, seen, last := 0, 0, -1;
+		tree.retain(proc(key: int, value: int) -> bool capture(run, &mut kept, &mut seen, &mut last) {
+			assert(key > last);
+			last = key;
+			seen += 1;
+			keep := key / run % 2 == 0;
+			if (keep) { kept += 1; }
+			return keep;
+		});
+		check_tree(tree);
+		assert(tree.len() == kept && seen >= kept);
+		foreach (key, _ in tree) { assert(key / run % 2 == 0); }
+	}
+}

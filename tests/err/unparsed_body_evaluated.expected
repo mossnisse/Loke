@@ -1,0 +1,18 @@
+L0220
+@7:19
+expected an expression
+L0220
+@12:13
+expected an expression
+L0344
+@16:10
+`first` cannot be called at compile time: its body has errors
+a constant initialiser is required at compile time
+L0344
+@17:12
+`first` cannot be called at compile time: its body has errors
+an array length is required at compile time
+L0344
+@18:11
+`zeroed(int)` cannot be called at compile time: its body has errors
+a constant initialiser is required at compile time

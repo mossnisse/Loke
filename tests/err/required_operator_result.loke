@@ -1,0 +1,29 @@
+package main;
+
+import "core:fmt";
+
+// design.md "@(require_results)": an operator's use is a call of its overload, whose
+// attribute or result type requires the result.
+
+@(require_results) Checked :: struct { ok: bool }
+Vec :: struct { x: int }
+
+impl Vec {
+	@(require_results) plus :: operator(+) proc(self: Vec, other: Vec) -> Vec { return {self.x + other.x}; }
+	@(require_results) equal :: operator(==) proc(self: Vec, other: Vec) -> bool { return self.x == other.x; }
+	minus :: operator(-) proc(self: Vec, other: Vec) -> Vec { return {self.x - other.x}; }
+	at :: operator([]) proc(self: Vec, index: int) -> Checked { return {index == self.x}; }
+}
+
+main :: proc() {
+	a := Vec{1};
+	sum := a + a;
+	differs := a != a;
+	element := a[1];
+	unmarked := a - a;
+	kept := a + a;
+	fmt.println(kept.x);
+	kept = a + a;
+	_ = a + a;
+	built := Checked{true};
+}

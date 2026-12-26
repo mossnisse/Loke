@@ -1,0 +1,251 @@
+package main;
+
+import "base:interfaces";
+import "core:container";
+import "core:fmt";
+import "core:mem";
+import "core:slice";
+import "core:sync";
+
+// standard-library.md "Sets": membership, the algebra, ownership, and a failure
+// that leaves the set unchanged.
+
+static_assert(interfaces.Iterable(container.Set(int)));
+static_assert(!interfaces.Sequence(container.Set(int)));
+static_assert(interfaces.Equatable(container.Set(int)));
+static_assert(!interfaces.Hashable(container.Set(int)));
+static_assert(size_of(container.Set(string)) == size_of(map[string]Unit));
+
+next_random :: proc(state: inout u64) -> u64 {
+	state ~= state << 13;
+	state ~= state >> 7;
+	state ~= state << 17;
+	return state;
+}
+
+// ------------------------------------------------------------------- the model --
+
+RANGE :: 100;
+Model :: [RANGE]bool;
+
+same :: proc(set: container.Set(int), model: Model) -> bool {
+	count := 0;
+	foreach (present, i in model.indexed()) {
+		if (present) { count += 1; }
+		if (set.contains(i) != present || (i in set) != present) { return false; }
+	}
+	seen: Model = {};
+	foreach (item in set) {
+		if (seen[item] || !model[item]) { return false; }
+		seen[item] = true;
+	}
+	return set.len() == count && set.is_empty() == (count == 0) && seen == model;
+}
+
+random_set :: proc(state: inout u64) -> (container.Set(int), Model) {
+	set: container.Set(int) = {};
+	model: Model = {};
+	foreach (_ in 0 ..< int(next_random(inout state) % 60)) {
+		item := int(next_random(inout state) % RANGE);
+		set.insert(item);
+		model[item] = true;
+	}
+	return {move(set), model};
+}
+
+// Random operations against an array of bools, the set's meaning.
+model_check :: proc() {
+	state: u64 = 0x2545F4914F6CDD1D;
+	set: container.Set(int) = {};
+	model: Model = {};
+	foreach (step in 0 ..< 20000) {
+		item := int(next_random(inout state) % RANGE);
+		switch (next_random(inout state) % 16) {
+		case 0 ..< 6:
+			if (set.insert(item) == model[item]) { panic("insert"); }
+			model[item] = true;
+		case 6 ..< 12:
+			if (set.remove(item) != model[item]) { panic("remove"); }
+			model[item] = false;
+		case 12:
+			set.retain(proc(kept: int) -> bool capture(item) { return kept % 7 != item % 7; });
+			foreach (&mut present, i in model[mut :].indexed()) { present = present && (i % 7 != item % 7); }
+		case 13:
+			other, others := random_set(inout state);
+			switch (item % 4) {
+			case 0:
+				set.insert_all(other);
+				foreach (&mut present, i in model[mut :].indexed()) { present = present || others[i]; }
+			case 1:
+				set.retain_all(other);
+				foreach (&mut present, i in model[mut :].indexed()) { present = present && others[i]; }
+			case 2:
+				set.remove_all(other);
+				foreach (&mut present, i in model[mut :].indexed()) { present = present && !others[i]; }
+			case:
+				set.toggle_all(other);
+				foreach (&mut present, i in model[mut :].indexed()) { present = present != others[i]; }
+			}
+		case 14:
+			other, others := random_set(inout state);
+			subset, shared := true, false;
+			foreach (present, i in model.indexed()) {
+				subset = subset && (!present || others[i]);
+				shared = shared || present && others[i];
+			}
+			if (set.is_subset_of(other) != subset) { panic("is_subset_of"); }
+			if (set.intersects(other) != shared) { panic("intersects"); }
+			if ((set == other) != (model == others)) { panic("equal"); }
+		case:
+			if (item < 5) {
+				set.clear();
+				model = {};
+			} else if (item < 50) {
+				set.shrink();
+			} else {
+				set = set.clone();
+			}
+		}
+		if (step % 16 == 0 && !same(set, model)) { panic("contents"); }
+	}
+	fmt.println("model ok", same(set, model));
+}
+
+// --------------------------------------------------------------------- ownership --
+
+live: sync.Atomic(int);
+
+// Equal by `id` alone, so the member kept is told from the one refused.
+Token :: struct { id: int, tag: int }
+token :: proc(id, tag: int) -> Token {
+	live.add(1);
+	return Token{id, tag};
+}
+impl Token {
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Token, Allocator_Error) {
+		return .ok(token(self.id, self.tag));
+	}
+	gone :: hook(drop) proc(self: inout) { live.sub(1); }
+	equal :: operator(==) proc(left, right: Token) -> bool { return left.id == right.id; }
+	hash :: proc(self, seed: uint) -> uint { return self.id.hash(seed); }
+}
+
+say :: proc(what: string_view, set: container.Set(Token)) { fmt.println(what, set.len(), live.load()); }
+
+ownership :: proc() {
+	{
+		s: container.Set(Token) = {};
+		{
+			kept := token(1, 10);
+			fmt.println("inserted", s.insert(kept), s.insert(token(2, 20)), s.insert(kept));
+		}
+		say("members, live", s);
+		fmt.println("again", s.insert(token(2, 99)));
+		say("members, live", s);
+		foreach (item in s) { if (item.id == 2) { fmt.println("kept", item.tag); } }
+
+		copy := s.clone();
+		say("cloned", copy);
+		fmt.println("equal", copy == s);
+		drop(copy);
+		say("clone dropped", s);
+
+		s.retain(proc(item: Token) -> bool { return item.id != 1; });
+		say("retained", s);
+		s.insert(token(3, 30));
+		s.clear();
+		say("cleared", s);
+		s.insert(token(4, 40));
+	}
+	fmt.println("ended", live.load());
+}
+
+// ----------------------------------------------------------------------- failure --
+
+failure :: proc() {
+	room: [1024]u8 = {};
+	arena := mem.Arena.from_buffer(room[mut :]);
+	switch (container.Set(int).try_init(100000, arena.allocator())) {
+	case .ok(set): fmt.println("unexpected", set.cap());
+	case .err: fmt.println("try_init out of memory");
+	}
+
+	s := container.Set(int).try_init(4, arena.allocator()) or_else panic("small");
+	fmt.println("first", s.try_insert(0) or_else false, s.try_insert(0) or_else true);
+	refused := 0;
+	foreach (i in 1 ..< 10000) {
+		switch (s.try_insert(i)) {
+		case .ok(added): if (!added) { panic("added"); } continue;
+		case .err: refused = i;
+		}
+		break;
+	}
+	whole := s.len() == refused;
+	foreach (i in 0 ..< refused) { whole = whole && i in s; }
+	fmt.println("unchanged", refused > 4, whole, refused in s);
+	fmt.println("reserve", s.try_reserve(100000) != .ok, s.len() == refused);
+	// Without storage of its own, a member already there is still found.
+	fmt.println("present", s.try_insert(1) or_else true, s.remove(1), s.len() == refused - 1);
+}
+
+// -------------------------------------------------------------------------- main --
+
+// Every node reachable from `start`, each visited once.
+reachable :: proc(edges: map[string][]string, start: string) -> container.Set(string) {
+	seen := container.Set(string).of(start);
+	open := [dynamic]string{start};
+	for (;;) {
+		at := open.pop() or_else break;
+		switch (edges.find(at)) {
+		case .none:
+		case .some(next):
+			foreach (node in next^) {
+				if (seen.insert(node)) { open.append(node); }
+			}
+		}
+	}
+	return seen;
+}
+
+sorted :: proc(set: container.Set($T)) -> [dynamic]T {
+	out: [dynamic]T = {};
+	foreach (item in set) { out.append(item); }
+	slice.sort(out[mut :]);
+	return out;
+}
+
+main :: proc() {
+	words := container.Set(string).of("a", "b", "a");
+	view: string_view = "a";
+	fmt.println(words.len(), "a" in words, view in words, words.contains(view), "c" in words);
+	fmt.println(words.remove(view), words.remove("a"), words);
+	empty: container.Set(int) = {};
+	fmt.println(empty.remove(1), empty, empty.len(), empty.cap(), empty == container.Set(int).init(8));
+
+	// What a member borrows is the member's own, and may outlive the set it came through.
+	text := string("one two one");
+	views: container.Set(string_view) = {};
+	{
+		split := container.Set(string_view).of(text[0:3], text[4:7], text[8:11]);
+		views.insert_all(split);
+		views.toggle_all(container.Set(string_view).of("two", "three"));
+	}
+	fmt.println(views.len(), "one" in views, "two" in views, "three" in views);
+
+	numbers := [4]int{3, 1, 3, 2};
+	s := container.Set(int).of(..numbers[:]);
+	fmt.println(sorted(s), s == container.Set(int).of(1, 2, 3), s != container.Set(int).of(1, 2));
+
+	room := s.cap();
+	s.clear();
+	fmt.println(s.is_empty(), s.cap() == room);
+	s.shrink();
+	fmt.println(s.cap() <= 8, s.try_shrink() == .ok, s.try_reserve(10) == .ok, s.cap() >= 10);
+
+	edges := map[string][]string{"a" = []string{"b", "c"}, "b" = []string{"a", "d"}, "e" = []string{"a"}};
+	fmt.println(sorted(reachable(edges, "a")));
+
+	model_check();
+	ownership();
+	failure();
+}

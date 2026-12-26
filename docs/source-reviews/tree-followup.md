@@ -1,6 +1,6 @@
 # Follow-up review of `src/tree.odin`
 
-Reviewed all 130 lines at `b498cd6f` against [Trees](../compiler-guide.md#trees). I found no new correctness defect. The previous commit changed test output handling but left this file unchanged. The [measured interface allocations](tree.md#interface-generation-retains-memory-across-packages) remain [open](../open-questions.md#text-thread-analysis-and-package-trees).
+Reviewed all 130 lines at `b498cd6f` against [Trees](../compiler-guide.md#trees). I found no new correctness defect. The previous commit changed test output handling but left this file unchanged. The [measured interface allocations](tree.md#interface-generation-retains-memory-across-packages) remain open.
 
 ## Simplify the three callers
 

@@ -1,0 +1,10 @@
+package import_hints;
+
+// A missing package names the bundled one that was probably meant.
+import "strings";
+import "core:json";
+import "core:thred";
+import "core:nothing_like_it";
+import "./string";
+
+main :: proc() {}

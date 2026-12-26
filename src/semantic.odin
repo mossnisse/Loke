@@ -184,6 +184,8 @@ Type_Info :: struct {
 	// type (`TYPE_VOID` if payloadless).
 	variants:   []Type_Id,
 	variant_names: []Identifier_Id,
+	// A written variant was reported and is not in the list.
+	variant_rejected: bool,
 	// design.md "Unions": `@(zero=name)` must be the first variant so the
 	// all-zero representation stays the zero value; `@(failure=name)` is what
 	// `or_else`/`or_return` recognise structurally.
@@ -808,8 +810,10 @@ Scope :: struct {
 Package_Import :: struct {
 	target:  Package_Id,
 	span:    Span,
-	// The name it binds, or "".
-	alias:   string,
+	// The name it binds, or "", and where that is written: the whole import when
+	// it is the path's last element.
+	alias:      string,
+	alias_span: Span,
 	implied: bool,
 }
 
@@ -920,6 +924,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.installing = make([dynamic][]Impl_Install, c.semantic_allocator)
 	c.pending_delegates = make(map[Type_Id][dynamic]Pending_Block, c.semantic_allocator)
 	c.pending_operator_blocks = make([dynamic]Pending_Block, 0, 8, c.semantic_allocator)
+	c.constant_procedures = make(map[Symbol_Id]bool, c.semantic_allocator)
 	c.pending_operators = make([dynamic]Pending_Operator, 0, 8, c.semantic_allocator)
 	c.pending_private_reads = make([dynamic]Pending_Private_Read, 0, 4, c.semantic_allocator)
 	c.private_reads_settled = make(map[Span]bool, c.semantic_allocator)
@@ -927,9 +932,11 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.generic_impl_types = make(map[Span]bool, c.semantic_allocator)
 	c.written_defaults = make(map[^Expr_Base]Expr, c.semantic_allocator)
 	c.default_parameters = make(map[^Expr_Base][]Default_Parameter, c.semantic_allocator)
+	c.container_parameters = make(map[Named_Type]Symbol_Id, c.semantic_allocator)
 	c.pending_defaults = make([dynamic]Expr, c.semantic_allocator)
 	c.interfaces = make(map[Symbol_Id]^Interface_Info, c.semantic_allocator)
 	c.satisfied_interfaces = make(map[Satisfaction_Key]struct{}, c.semantic_allocator)
+	c.interfaces_found = make(map[Satisfaction_Key]struct{}, c.semantic_allocator)
 	c.interface_subjects = make(map[Interface_Subject]struct{}, c.semantic_allocator)
 	c.map_key_policies = make(map[Type_Id]Key_Policy, c.semantic_allocator)
 	c.sortable_elements = make(map[Type_Id]bool, c.semantic_allocator)

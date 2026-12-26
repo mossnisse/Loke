@@ -1,0 +1,19 @@
+package switch_arms;
+
+// Statements outside every arm are skipped to the next one, and a switch whose
+// arms did not parse is not said to leave a value out.
+f :: proc(v: Choice, n: int) {
+	switch (v) {
+		g();
+		if (n == 1) { g(); }
+	case .one: g();
+	}
+	switch (v) {
+		.one: g();
+	}
+	switch (v) { case .: g(); }
+	switch (n) { case .2: g(); }
+	g();
+}
+
+sentinel :: proc() { }

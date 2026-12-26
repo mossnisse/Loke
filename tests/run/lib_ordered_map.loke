@@ -1,0 +1,311 @@
+package main;
+
+import "base:interfaces";
+import "core:container";
+import "core:fmt";
+import "core:mem";
+import "core:slice";
+import "core:sync";
+
+// standard-library.md "Ordered maps and sets": the order, the nearest entries and the
+// ranges, each kind of comparator, ownership, and a failure that changes nothing.
+
+static_assert(interfaces.Iterable(container.Ordered_Map(int, int)));
+static_assert(interfaces.Reverse_Iterable(container.Ordered_Map(int, int)));
+static_assert(interfaces.Mutable_Iterable(container.Ordered_Map(int, int)));
+static_assert(interfaces.Equatable(container.Ordered_Map(int, int)));
+static_assert(interfaces.Reverse_Iterable(container.Ordered_Set(int)));
+static_assert(!interfaces.Mutable_Iterable(container.Ordered_Set(int)));
+
+Map :: container.Ordered_Map(int, int);
+Set :: container.Ordered_Set(int);
+
+next_random :: proc(state: inout u64, below: int) -> int {
+	state ~= state << 13;
+	state ~= state >> 7;
+	state ~= state << 17;
+	return int(state % u64(below));
+}
+
+// ------------------------------------------------------------------- the model --
+
+Pair :: (key: int, value: int);
+
+// The position of the first entry of `model` whose key is at least `key`.
+from :: proc(model: []Pair, key: int) -> int {
+	at := 0;
+	for (at < model.len() && model[at].key < key) { at += 1; }
+	return at;
+}
+
+at :: proc(model: []Pair, position: int) -> Option(Pair) {
+	if (position < 0 || position >= model.len()) { return .none; }
+	return model[position];
+}
+
+is_entry :: proc(entry: Option((key: ^int, value: ^int)), expected: Option(Pair)) -> bool {
+	switch (entry) {
+	case .some(found): return expected == Option(Pair).some(Pair{found.key^, found.value^});
+	case .none: return expected == .none;
+	}
+}
+
+walks :: proc(entries: container.Ordered_Map_Iterator(int, int), expected: []Pair) -> bool {
+	count := 0;
+	foreach (key, value in entries) {
+		if (count == expected.len() || expected[count] != Pair{key, value}) { return false; }
+		count += 1;
+	}
+	if (count != expected.len()) { return false; }
+	foreach (key, value in entries.reversed()) {
+		count -= 1;
+		if (count < 0 || expected[count] != Pair{key, value}) { return false; }
+	}
+	return count == 0;
+}
+
+// Random operations against a sorted array, the map's meaning.
+model_check :: proc(range, steps: int, seed: u64) {
+	state := seed;
+	tree: Map = {};
+	model: [dynamic]Pair = {};
+	foreach (step in 0 ..< steps) {
+		key := next_random(inout state, range);
+		place := from(model[:], key);
+		present := place < model.len() && model[place].key == key;
+		held: Option(int) = .none;
+		if (present) { held = .some(model[place].value); }
+		// Grows for a while, and then shrinks for as long.
+		growing := step / (range * 2) % 2 == 0;
+		switch (next_random(inout state, 20)) {
+		case 0 ..< 8:
+			if (growing) {
+				if (step % 2 == 0) { tree.insert(key, step); } else { assert(tree.try_insert(key, step) == .ok); }
+				if (present) { model[place].value = step; } else { model.insert(place, {key, step}); }
+			} else {
+				if (tree.remove(key) != held) { panic("remove"); }
+				if (present) { model.remove(place); }
+			}
+		case 8:
+			tree.find_or_insert(key, step)^ += 1;
+			if (present) { model[place].value += 1; } else { model.insert(place, {key, step + 1}); }
+		case 9 ..< 12:
+			if (tree.lookup_value(key) != held || (key in tree) != present) { panic("lookup"); }
+			if (present && tree[key] != model[place].value) { panic("index"); }
+		case 12, 13:
+			if (!is_entry(tree.at_or_after(key), at(model[:], place))) { panic("at_or_after"); }
+			if (!is_entry(tree.before(key), at(model[:], place - 1))) { panic("before"); }
+			past := place + 1 if present else place;
+			if (!is_entry(tree.after(key), at(model[:], past))) { panic("after"); }
+			if (!is_entry(tree.at_or_before(key), at(model[:], past - 1))) { panic("at_or_before"); }
+		case 14, 15:
+			high := key + next_random(inout state, range);
+			end := from(model[:], high);
+			if (!walks(tree.range(key, high), model[place:end])) { panic("range"); }
+			if (!walks(tree.range_from(key), model[place:])) { panic("range_from"); }
+			if (!walks(tree.range_to(key), model[0:place])) { panic("range_to"); }
+			foreach (_, &mut value in tree.range_mut(key, high)) { value += 3; }
+			foreach (&mut entry in model[mut place:end]) { entry.value += 3; }
+		case 16:
+			expected := at(model[:], 0) if growing else at(model[:], model.len() - 1);
+			entry := tree.pop_first() if growing else tree.pop_last();
+			if (entry != expected) { panic("pop"); }
+			if (expected != .none) { model.remove(0 if growing else model.len() - 1); }
+		case 17:
+			if (step % 5 == 0) {
+				tree.retain(proc(kept: int, value: int) -> bool capture(key) { return kept % 9 != key % 9; });
+				for (i := model.len() - 1; i >= 0; i -= 1) { if (model[i].key % 9 == key % 9) { model.remove(i); } }
+			}
+		case 18:
+			copy := tree.clone();
+			if (copy != tree) { panic("clone"); }
+			copy.insert(key, -1);
+			if (copy == tree) { panic("unequal"); }
+			if (step % 3 == 0) { tree.shrink(); }
+		case:
+			if (!is_entry(tree.first(), at(model[:], 0))) { panic("first"); }
+			if (!is_entry(tree.last(), at(model[:], model.len() - 1))) { panic("last"); }
+			if (step % 500 == 0) { tree.clear(); model.clear(); }
+		}
+		if (tree.len() != model.len() || tree.is_empty() != (model.len() == 0)) { panic("len"); }
+		if (step % 32 == 0 && !walks(tree.iter(), model[:])) { panic("contents"); }
+	}
+	fmt.println("model ok", walks(tree.iter(), model[:]));
+}
+
+// The set's algebra against `Set`'s, which has its own model.
+set_check :: proc() {
+	state: u64 = 0x9E3779B97F4A7C15;
+	set: Set = {};
+	plain: container.Set(int) = {};
+	foreach (step in 0 ..< 600) {
+		other: Set = {};
+		others: container.Set(int) = {};
+		foreach (_ in 0 ..< next_random(inout state, 60)) {
+			item := next_random(inout state, 80);
+			if (other.insert(item) != others.insert(item)) { panic("insert"); }
+		}
+		if (set.is_subset_of(other) != plain.is_subset_of(others)) { panic("is_subset_of"); }
+		if (set.intersects(other) != plain.intersects(others)) { panic("intersects"); }
+		switch (step % 4) {
+		case 0: set.insert_all(other); plain.insert_all(others);
+		case 1: set.toggle_all(other); plain.toggle_all(others);
+		case 2: set.retain_all(other); plain.retain_all(others);
+		case: set.remove_all(other); plain.remove_all(others);
+		}
+		if (set.len() != plain.len()) { panic("len"); }
+		last := -1;
+		foreach (item in set) {
+			if (!(item in plain) || item <= last) { panic("contents"); }
+			last = item;
+		}
+	}
+	fmt.println("set ok");
+}
+
+// ------------------------------------------------------------------- ownership --
+
+live: sync.Atomic(int);
+
+@(move_only) Token :: struct { id: int }
+token :: proc(id: int) -> Token {
+	live.add(1);
+	return Token{id};
+}
+impl Token {
+	gone :: hook(drop) proc(self: inout) { live.sub(1); }
+}
+
+ownership :: proc() {
+	{
+		tokens: container.Ordered_Map(int, Token) = {};
+		foreach (i in 0 ..< 100) { tokens.insert(i * 37 % 100, token(i)); }
+		fmt.println("inserted", tokens.len(), live.load());
+		kept := token(1000);
+		tokens.insert(5, move(kept));
+		fmt.println("replaced", tokens.len(), live.load(), (tokens.find(5) or_else panic("find"))^.id);
+		tokens.find_or_insert(5, token(7))^.id += 1;
+		fmt.println("found", tokens.len(), live.load(), (tokens.find(5) or_else panic("find"))^.id);
+		{
+			taken := tokens.remove(5) or_else panic("remove");
+			first := tokens.pop_first() or_else panic("pop_first");
+			fmt.println("taken", taken.id, first.key, first.value.id, live.load());
+		}
+		fmt.println("dropped", tokens.len(), live.load());
+		tokens.retain(proc(key: int, value: Token) -> bool { return key < 50; });
+		fmt.println("retained", tokens.len(), live.load());
+		total := 0;
+		foreach (_, &mut value in tokens) { value.id = 2; }
+		foreach (_, value in tokens) { total += value.id; }
+		fmt.println("total", total);
+		tokens.clear();
+		fmt.println("cleared", tokens.len(), live.load());
+		tokens.insert(1, token(1));
+	}
+	fmt.println("ended", live.load());
+}
+
+// --------------------------------------------------------------------- failure --
+
+failure :: proc() {
+	room: [4096]u8 = {};
+	arena := mem.Arena.from_buffer(room[mut :]);
+	switch (Map.try_init({}, 100000, arena.allocator())) {
+	case .ok(m): fmt.println("unexpected", m.len());
+	case .err: fmt.println("try_init out of memory");
+	}
+
+	m := container.Ordered_Map(int, Token).try_init({}, 0, arena.allocator()) or_else panic("small");
+	refused := 0;
+	foreach (i in 0 ..< 10000) {
+		if (m.try_insert(i, token(i)) != .ok) { refused = i; break; }
+	}
+	whole := m.len() == refused && live.load() == refused;
+	foreach (key, value in m) { whole = whole && key == value.id; }
+	fmt.println("unchanged", refused > 11, whole, refused in m);
+	fmt.println("replaced", m.try_insert(3, token(33)) == .ok, live.load() == refused);
+	fmt.println("reserve", m.try_reserve(100000) != .ok, m.len() == refused);
+
+	// Room that was made is enough, whatever the order.
+	spare: [16384]u8 = {};
+	tight := mem.Arena.from_buffer(spare[mut :]);
+	n := Map.try_init({}, 200, tight.allocator()) or_else panic("room");
+	made := true;
+	foreach (i in 0 ..< 200) { made = made && n.try_insert(i * 87 % 200, i) == .ok; }
+	fmt.println("made room", made, n.len());
+}
+
+// ----------------------------------------------------------------- comparators --
+
+By_Size :: struct {}
+impl By_Size {
+	call :: proc(self, left, right: string) -> bool { return left.len() < right.len(); }
+}
+
+Rank :: struct { suit, number: int }
+impl Rank {
+	before :: operator(<) proc(left, right: Rank) -> bool {
+		return left.suit < right.suit || left.suit == right.suit && left.number < right.number;
+	}
+}
+
+comparators :: proc() {
+	sizes: container.Ordered_Map_By(string, int, By_Size) = {};
+	sizes.insert("three", 5);
+	sizes.insert("a", 1);
+	sizes.insert("seven", 7);   // as long as "three", so the same key
+	fmt.println(sizes);
+
+	down: container.Ordered_Set_By(int, slice.Descending(int)) = {};
+	foreach (i in [5]int{3, 1, 4, 1, 5}) { down.insert(i); }
+	fmt.println(down, down.first(), down.after(4));
+
+	cost := [4]int{9, 1, 5, 3};
+	less := proc(left, right: int) -> bool capture(&cost) { return cost[left] < cost[right]; };
+	nodes := container.ordered_map(int, string, move(less));
+	foreach (name, i in [4]string{"a", "b", "c", "d"}.indexed()) { nodes.insert(i, name); }
+	fmt.println(nodes);
+
+	ranks := container.Ordered_Set(Rank).init({}, 8);
+	ranks.insert(Rank{2, 1});
+	ranks.insert(Rank{1, 9});
+	fmt.println(ranks.first());
+
+	by_value := container.ordered_set(int, proc(left, right: int) -> bool { return left % 10 < right % 10; });
+	foreach (i in 0 ..< 40) { by_value.insert(i); }
+	fmt.println(by_value.len());
+}
+
+// ------------------------------------------------------------------------ main --
+
+main :: proc() {
+	ages: container.Ordered_Map(string, int) = {};
+	ages.insert("Bo", 41);
+	ages.insert("Ann", 27);
+	ages.insert("Cy", 63);
+	ages["Bo"] += 1;
+	view: string_view = "Bo";
+	fmt.println(ages, ages["Bo"], view in ages, ages.find(view), ages.contains("Di"));
+	(ages.find_mut(view) or_else panic("Bo"))^ = 50;
+	fmt.println(ages.remove(view), ages.remove("Bo"), ages);
+	empty: Map = {};
+	fmt.println(empty, empty.first(), empty.last(), empty.before(1), empty.at_or_after(1), empty == Map.init({}));
+	fmt.println(empty.pop_first(), empty.remove(1), empty.len());
+
+	// What is due by a time, without looking at the rest.
+	due: container.Ordered_Map(int, string) = {};
+	due.insert(30, "tea");
+	due.insert(10, "bread");
+	due.insert(20, "eggs");
+	foreach (time, what in due.range_to(25)) { fmt.print(time, what, ""); }
+	foreach (time, what in due.reversed()) { fmt.print(time, what, ""); }
+	fmt.println();
+
+	model_check(40, 20000, 0x2545F4914F6CDD1D);
+	model_check(400, 20000, 0x853C49E6748FEA9B);
+	model_check(3000, 30000, 0xD1B54A32D192ED03);
+	set_check();
+	ownership();
+	failure();
+	comparators();
+}

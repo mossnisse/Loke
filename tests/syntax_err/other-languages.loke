@@ -1,0 +1,43 @@
+// What another language writes is one error that says what Loke writes, and the
+// rest of the body still parses.
+package main;
+
+struct Point { x: int }
+
+fn add(a: int, b: int) -> int { return a + b; }
+
+impl Named {
+	func name(self) { }
+	kept :: proc(self) { }
+}
+
+statements :: proc() {
+	var a = 1;
+	let b: int = 2;
+	const c = 3;
+	while (a < 3) { a += 1; }
+	while a < 3 { a += 1; }
+	loop { break; }
+	do { a += 1; } while (a < 3);
+	match (a) { case 1 => b; }
+	if (a == 1) { } elif (a == 2) { } else { }
+	a++;
+	kept := a == 1 ? b : c;
+	d := *p;
+	f := load(a)?;
+	e := b as f64;
+}
+
+pointer :: proc(p: *int) { }
+
+// Each word is an ordinary name where Loke's own grammar reads one.
+names :: proc() {
+	let := 1;
+	match: int = 2;
+	let = match;
+	loop(let);
+	List(int){1}.sort();
+	vector{1}[0] = 2;
+}
+
+sentinel :: proc() { }

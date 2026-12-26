@@ -2,7 +2,7 @@ package main;
 
 // design.md "@(cold)": every function a cold procedure is emitted as is
 // `cold noinline`: a plain one, a generic instance, an `impl` member, a local
-// procedure, a foreign-convention body, whose guard is left as is, and both
+// procedure, a foreign-convention body and its guard, and both
 // copies of a dispatched one with the check between them. A callee a copy
 // takes with it is cold only if it is marked itself.
 

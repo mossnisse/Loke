@@ -170,7 +170,8 @@ capture_literal_shape_ok :: proc(k: ^Checker, v: ^Expr_Composite) -> bool {
 	capture := v.capture
 	literal := capture.procedure
 	ok := true
-	if k.scope == nil || k.scope.owner_proc == nil {
+	// A parameter's default is checked in its procedure's context, and is not in the body.
+	if k.scope == nil || k.scope.owner_proc == nil || k.in_default {
 		errorf(
 			k.c, capture.clause_span, "L0716",
 			"a capture literal belongs in a procedure body, whose locals it captures",

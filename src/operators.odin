@@ -639,9 +639,12 @@ resolve_operator_set :: proc(k: ^Checker, span: Span, set: Operator_Set, args: [
 	}
 	warn_deprecated_choice(k, cand.symbol, span)
 	promote_operator_instance(k, cand.symbol, span)
-	// An operator `delegate` takes from the built-ins reads its operands in place.
+	// An operator `delegate` takes from the built-ins reads its operands in place,
+	// and takes the constants they do.
 	if _, builtin := operator_delegate_end(k.c, cand.symbol); !builtin {
 		record_argument_copies(k, sym.proc_type, bound, .Operand)
+	} else if len(bound) == 2 && reject_constant_right(k, operator_token(set.symbol), span, bound[1], sym.params[1]) {
+		return INVALID_SYMBOL, nil
 	}
 	return cand.symbol, bound
 }
@@ -959,6 +962,9 @@ check_delegate :: proc(k: ^Checker, item: ^Item_Delegate, subject: Type_Id, kind
 		)
 		return
 	}
+	if info.element == INVALID_TYPE {
+		return // the type it is made from does not resolve, and that is reported
+	}
 	for symbol in item.symbols {
 		delegate_one(Delegation{k, item, kind, in_pkg, subject, info.element, symbol})
 	}
@@ -1098,11 +1104,15 @@ delegate_overload :: proc(d: Delegation, target: Symbol_Id, written: []Symbol_Id
 
 // The built-in operation has no symbol to forward to: homogeneous overloads over
 // the distinct type, one for each arity the underlying type defines the operator
-// at. Reports whether it defines any.
+// at. Reports whether it defines any. A comparison the underlying type has by
+// default is one the distinct type has too, so it needs no overload.
 @(private = "file")
 delegate_builtin :: proc(d: Delegation) -> bool {
 	k := d.k
 	op := operator_token(d.symbol)
+	if compares_by_default(k, op, d.underlying) {
+		return true
+	}
 	unary := builtin_unary_defined(k, op, d.underlying)
 	binary := builtin_binary_defined(k, op, d.underlying, d.underlying)
 	if unary {
@@ -1114,18 +1124,40 @@ delegate_builtin :: proc(d: Delegation) -> bool {
 	return unary || binary
 }
 
+// Whether `op` compares two values of `type` by the default comparison: no overload
+// of it, or of what it falls back to, is declared over them.
+@(private = "file")
+compares_by_default :: proc(k: ^Checker, op: Token_Kind, type: Type_Id) -> bool {
+	if !has_default_comparison(k.c, op, type) {
+		return false
+	}
+	pair := [2]Type_Id{type, type}
+	fallback, _ := operator_fallback(op)
+	for symbol in ([2]string{operator_text(op), fallback.symbol}) {
+		if symbol == "" {
+			continue
+		}
+		for candidate in operator_candidates(k, symbol, pair[:1]) {
+			if overload_is_exactly(k.c, candidate, pair[:]) {
+				return false
+			}
+		}
+		if hidden_inherent_operator(k, symbol, pair[:]) {
+			return false
+		}
+	}
+	return true
+}
+
 // What the built-in binary operation produces, with the distinct type for the
-// underlying one: a comparison's mask or `bool`, and a `string_view`
-// concatenation's `string`, are of another type and pass through.
+// underlying one: a vector comparison's mask, and a `string_view` concatenation's
+// `string`, are of another type and pass through.
 @(private = "file")
 builtin_delegation_result :: proc(d: Delegation, op: Token_Kind) -> Type_Id {
 	c := d.k.c
 	#partial switch op {
 	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq:
-		if simd_operand(c, d.underlying) {
-			return simd_of(c, TYPE_BOOL, type_of(c, d.underlying).count)
-		}
-		return TYPE_BOOL
+		return simd_of(c, TYPE_BOOL, type_of(c, d.underlying).count)
 	case .Plus:
 		if underlying_kind(c, d.underlying) == .String_View {
 			return TYPE_STRING

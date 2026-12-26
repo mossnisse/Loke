@@ -1,0 +1,32 @@
+package main;
+
+import "core:simd";
+
+// design.md "Integer operators": a constant zero divisor or negative count of a delegated
+// built-in operator is an error, as it is for the underlying type.
+D :: distinct int;
+impl D { delegate(/, %, <<, >>); }
+
+Lanes :: Simd(i32, 2);
+V :: distinct Lanes;
+impl V { delegate(/, <<); }
+
+R :: struct { n: int }
+Q :: distinct R;
+impl Q { delegate(<); }
+
+ints :: proc(d: D) {
+	_ = d / 0;
+	_ = d % D(0);
+	_ = d << D(-1);
+	e := d;
+	e /= 0;
+	e >>= -1;
+	_ = d / 2;
+}
+lanes :: proc(v: V) {
+	_ = v / V(Lanes{1, 0});
+	_ = v << V(Lanes{0, -1});
+}
+
+main :: proc() {}

@@ -1,0 +1,19 @@
+package main;
+
+// Two types may print alike: a local one and the package's. A report that names both
+// says where each is declared.
+
+T :: struct { x: int }
+make_t :: proc() -> T { return {1}; }
+take :: proc(value: [2]T) {}
+
+main :: proc() {
+	outer := make_t();
+	T :: struct { x: int };
+	inner := T{1};
+	take([2]T{});
+	_ = inner == outer;
+	_ = T(outer);
+	list: [dynamic]T = {};
+	list.append(outer);
+}

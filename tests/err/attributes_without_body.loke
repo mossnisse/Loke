@@ -1,0 +1,12 @@
+package attributes_without_body;
+
+// Attributes after a signature begin a body. Without one the procedure still
+// declares its name.
+f :: proc() @(cold);
+g :: proc() -> int @(cold) ---;
+
+main :: proc() {
+	f();
+	n: string = g();
+	h := proc() @(cold);
+}

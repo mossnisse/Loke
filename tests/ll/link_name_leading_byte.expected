@@ -1,0 +1,4 @@
+define i32 @dup() {
+define i32 @"\01\01dup"() {
+call i32 @dup()
+call i32 @"\01\01dup"()

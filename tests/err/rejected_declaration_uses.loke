@@ -1,0 +1,35 @@
+package rejected_declaration_uses;
+
+import "core:fmt";
+
+// A local, or a variant, whose type was rejected is reported there, and what
+// uses it adds nothing.
+Shape :: union { side: Missing, radius: int }
+
+main :: proc() {
+	counts: [Size]int;
+	counts[0] = 1;
+	other: Absent;
+	other.x = 1;
+	fmt.println(other, counts.len());
+
+	shape: Shape = .side(3);
+	shape = Shape.side(3);
+	switch (shape) {
+	case .side(v): fmt.println(v);
+	case .radius:
+	}
+}
+
+// Nothing is delegated to a type that does not resolve.
+Word :: distinct Unwritten;
+impl Word { delegate(+, -, ==); }
+
+// A member written twice is reported once: a `switch` covers the first.
+Color :: enum { Red, Green, Red }
+twice :: proc(color: Color) {
+	switch (color) {
+	case .Red:
+	case .Green:
+	}
+}

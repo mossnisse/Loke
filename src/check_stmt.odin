@@ -4,6 +4,7 @@ package lokec
 
 import "core:slice"
 import "core:strconv"
+import "core:strings"
 
 check_block :: proc(k: ^Checker, b: ^Block) -> Flow_Info {
 	if b == nil {
@@ -94,14 +95,13 @@ report_unread_required_bindings :: proc(k: ^Checker, d: ^Decl) {
 		}
 		// Only a call's result is asked about, as `note_required_write` asks it.
 		initializer, _ := declared_initializer(d, index)
-		call := producing_call(initializer)
-		if call == nil || call.type == INVALID_TYPE {
+		if !is_call_result(initializer) {
 			continue
 		}
 		required := type_requires_results(k.c, sym.type)
 		source := ""
 		if !required && index < len(d.values) {
-			source, required = required_result_of_call(k, call)
+			source, required = required_result_of_call(k, initializer)
 		}
 		if !required {
 			continue
@@ -668,6 +668,9 @@ setter_argument :: proc(k: ^Checker, setter: ^Symbol, position: int, name: strin
 // (design.md "Evaluation order"). A temporary is left out where evaluating the
 // expression twice is the same (`bind_index_place`).
 // Each has the type the expression would take written in place (`lowered_type`).
+// Where the setter takes an index as a `move` parameter, the read comes first:
+//
+//     { ...; c: T = r^[i0] + v0; r^[move(i0)] = move(c); }
 @(private = "file")
 lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index) -> bool {
 	op := compound_operator(s.op)
@@ -686,12 +689,33 @@ lower_compound_setter :: proc(k: ^Checker, s: ^Stmt_Assign, target: ^Expr_Index)
 		value = synth_ident(k.c, "compound$value", span)
 	}
 
-	combined := synth_compound_binary(k.c, s, op, clone_expr(k.c, place), value)
+	combined: Expr = synth_compound_binary(k.c, s, op, clone_expr(k.c, place), value)
+	written := synth_compound_binary(k.c, s, op, clone_expr(k.c, target), clone_expr(k.c, s.rhs[0]))
+	stored, setter := assigned_value_type(k, s.op_span, target, written)
+	if setter != nil && give_up_indices(k, place, target, setter) {
+		type := synth_type_name(k.c, scope, "compound$result", "compound$result$type", stored, span)
+		append(&stmts, synth_decl(k.c, .Var, "compound$result", combined, span, type))
+		combined = setter_argument(k, setter, len(setter.params) - 1, "compound$result", written, span)
+	}
 	write := synth_assign(k.c, {place}, {combined}, s.op_span, span)
 	write.prepared = true
 	append(&stmts, write)
 	check_lowered_block(k, s, stmts[:], scope)
 	return true
+}
+
+// Has `place`, a compound assignment's `target` written with its temporaries, give
+// up those the setter takes as `move` parameters. Whether there is one.
+@(private = "file")
+give_up_indices :: proc(k: ^Checker, place, target: ^Expr_Index, setter: ^Symbol) -> (moved: bool) {
+	for &index, position in place.indices {
+		if held, is_name := index.(^Expr_Ident); is_name && strings.has_prefix(held.name, "compound$index") {
+			index = setter_argument(k, setter, position + 1, held.name, target.indices[position], held.span)
+			_, is_move := index.(^Expr_Move)
+			moved ||= is_move
+		}
+	}
+	return
 }
 
 // design.md "Temporaries and procedure boundaries": `x op= y` on a whole local
@@ -1365,7 +1389,7 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 			return
 		}
 		if materialize_value_expr(k, s.rhs[0], type, "assign") {
-			reject_constant_lanes(k, op, s.op_span, s.rhs[0], type)
+			reject_constant_right(k, op, s.op_span, s.rhs[0], type)
 		}
 		return
 	}
@@ -1376,7 +1400,7 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 	} else if !check_value_expr(k, s.rhs[0], type, "assign") {
 		return
 	}
-	constant_zero_divisor(k, op, s.op_span, s.rhs[0])
+	reject_constant_right(k, op, s.op_span, s.rhs[0], type)
 }
 
 // What `check_user_compound` found: no operator, one it checked, or a binary

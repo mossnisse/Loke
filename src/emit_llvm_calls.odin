@@ -227,10 +227,6 @@ emit_delegated :: proc(e: ^Emitter, symbol: ^Symbol, bound: []Expr, left_place: 
 	if op == .Plus && type_is_utf8_text(e.c, underlying) {
 		return emit_text_concat_values(e, underlying, lhs, rhs)
 	}
-	#partial switch op {
-	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq:
-		return emit_compare(e, op, underlying, lhs, rhs)
-	}
 	return emit_binary_op(e, op, underlying, underlying, lhs, rhs)
 }
 

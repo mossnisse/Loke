@@ -31,8 +31,8 @@ Eval_Flow :: enum {
 	Fail,
 }
 
-// A value being computed. Aggregates keep mutable elements; a pointer is
-// `target` and a procedure value `proc_value`.
+// A value being computed. Aggregates keep mutable elements, and a pointer is
+// `target`.
 Eval_Value :: struct {
 	// Its `aggregate` stays nil: `elements` are the parts.
 	using constant: Const_Value,
@@ -43,7 +43,6 @@ Eval_Value :: struct {
 	// What `elements`' block holds, when a container grew it (`eval_splice`).
 	capacity:   int,
 	target:     ^Eval_Value,
-	proc_value: Symbol_Id,
 }
 
 Eval_Frame :: struct {
@@ -221,10 +220,18 @@ eval_note_required :: proc(ev: ^Evaluator) {
 	}
 }
 
+// The innermost calls and the outermost, as `note_instantiation_stack` names
+// instantiations: a recursion that ran too deep has hundreds between.
 @(private = "file")
 eval_note_calls :: proc(ev: ^Evaluator) {
-	for index := len(ev.frames) - 1; index >= 0; index -= 1 {
-		frame := ev.frames[index]
+	skipped := max(len(ev.frames) - NOTED_INSTANTIATION_FRAMES, 0)
+	#reverse for frame, depth in ev.frames {
+		if depth >= 1 && depth <= skipped {
+			if depth == skipped {
+				add_notef(ev.k.c, NO_SPAN, "and %d more call%s", skipped, skipped == 1 ? "" : "s")
+			}
+			continue
+		}
 		add_notef(ev.k.c, frame.site, "in `%s`, called here", eval_proc_name(ev.k.c, frame.symbol))
 	}
 }
@@ -484,16 +491,13 @@ eval_charge_frozen :: proc(ev: ^Evaluator, bytes: int) -> bool {
 }
 
 // Into immutable compilation storage, or `allocator`'s; a pointer cannot make the
-// trip, nor yet can a procedure (known-gaps.md).
+// trip.
 @(private = "file")
 freeze :: proc(ev: ^Evaluator, v: Eval_Value, allocator: mem.Allocator = {}) -> (out: Const_Value, success: bool) {
 	storage := value_allocator(ev.k.c, allocator)
 	kept := allocator.procedure == nil
-	if v.proc_value != INVALID_SYMBOL {
-		return {}, eval_fail(
-			ev, ev.origin, "L0341", "the procedure value `%s` cannot be the result of compile-time evaluation yet",
-			eval_proc_name(ev.k.c, v.proc_value),
-		)
+	if v.kind == .Procedure && kept {
+		return keep_procedure_const(ev.k.c, v.procedure), true
 	}
 	if v.target != nil {
 		return {}, eval_fail(ev, ev.origin, "L0341", "a pointer cannot escape compile-time evaluation")
@@ -670,6 +674,11 @@ eval_constant_hooks_supported :: proc(ev: ^Evaluator, cv: Const_Value, type: Typ
 
 @(private = "file")
 eval_record_hooks_supported :: proc(ev: ^Evaluator, type: Type_Id, site: Span) -> bool {
+	// One that contains itself by value has no value. Its declaration reports it.
+	if !size_is_finite(ev.k.c, type_underlying(ev.k.c, type)) {
+		ev.failed = true
+		return false
+	}
 	lifecycle := lifecycle_of(ev.k.c, type)
 	if lifecycle.custom_drop == INVALID_SYMBOL && lifecycle.custom_try_clone == INVALID_SYMBOL {
 		return true
@@ -803,7 +812,7 @@ eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, succes
 		return eval_range(ev, v)
 
 	case ^Expr_Proc:
-		return Eval_Value{kind = .Nil, type = v.type, proc_value = v.symbol}, true
+		return Eval_Value{constant = procedure_const(v.symbol), type = v.type}, true
 
 	case ^Expr_Or_Else:
 		return eval_or_else(ev, v)
@@ -827,7 +836,7 @@ eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, succes
 eval_selector :: proc(ev: ^Evaluator, v: ^Expr_Selector) -> (out: Eval_Value, success: bool) {
 	// `Type.method` or `U.name` naming a procedure, as a value.
 	if sym := symbol_of(ev.k.c, v.resolution.symbol); v.resolution.kind == .Value && sym != nil && sym.kind == .Proc {
-		return Eval_Value{kind = .Nil, type = v.type, proc_value = v.resolution.symbol}, true
+		return Eval_Value{constant = procedure_const(v.resolution.symbol), type = v.type}, true
 	}
 	if table := eval_folded_table(ev, v.operand); table != nil {
 		at := eval_field_index(ev, v, len(table.elements)) or_return
@@ -988,7 +997,7 @@ eval_ident :: proc(ev: ^Evaluator, v: ^Expr_Ident) -> (Eval_Value, bool) {
 		if !ensure_proc_typed_for_eval(ev.k, v.symbol) {
 			return {}, eval_fail(ev, v.span, "L0344", "`%s` cannot be evaluated: its declaration is still being checked", v.name)
 		}
-		return Eval_Value{kind = .Nil, type = v.type, proc_value = v.symbol}, true
+		return Eval_Value{constant = procedure_const(v.symbol), type = v.type}, true
 	case .Var:
 		return {}, eval_fail(ev, v.span, "L0341", "`%s` is a mutable variable and cannot be read at compile time", v.name)
 	}
@@ -1058,11 +1067,14 @@ eval_binary :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, succes
 	eval_operands(ev, {written[first], written[second]}, operands[:]) or_return
 	left, right := operands[first], operands[second]
 
+	// A scalar that `eval_expr` then splats has the vector's type already, and folds
+	// in its own.
+	type := v.splat_from != INVALID_TYPE ? v.splat_from : v.type
 	// design.md "SIMD vectors": lane-wise, since `constant` carries no lanes.
-	if type_is_simd(ev.k.c, v.type) {
-		return eval_simd_binary_values(ev, v.op, v.op_span, v.type, left, right)
+	if type_is_simd(ev.k.c, type) {
+		return eval_simd_binary_values(ev, v.op, v.op_span, type, left, right)
 	}
-	return eval_scalar_binary(ev, v.op, v.op_span, left, right, v.type, v.type)
+	return eval_scalar_binary(ev, v.op, v.op_span, left, right, type, type)
 }
 
 // A built-in binary operation on scalars: a comparison answers a `result`
@@ -1236,7 +1248,6 @@ eval_payload_holds :: proc(c: ^Compiler, slot, part: ^Eval_Value) -> bool {
 	       (eval_first_part(c, &slot.elements[0]) == part || eval_payload_holds(c, eval_first_part(c, &slot.elements[0]), part))
 }
 
-// Procedure identity is the evaluator's own.
 @(private)
 eval_compare :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value) -> (out: bool, success: bool) {
 	// design.md "Comparison operators": a part with its own `==` runs it, a
@@ -1250,12 +1261,11 @@ eval_compare :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value) -> (out: 
 			return result.boolean == (op == .Eq_Eq), true
 		}
 	}
-	if a.target != nil || b.target != nil || a.proc_value != INVALID_SYMBOL || b.proc_value != INVALID_SYMBOL {
+	if a.target != nil || b.target != nil {
 		if op != .Eq_Eq && op != .Not_Eq {
 			return false, false
 		}
-		same := eval_same_address(ev, a.target, b.target) or_return
-		equal := same && a.proc_value == b.proc_value
+		equal := eval_same_address(ev, a.target, b.target) or_return
 		return equal == (op == .Eq_Eq), true
 	}
 	if a.kind == .Aggregate && b.kind == .Aggregate {
@@ -1823,24 +1833,32 @@ eval_call :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: b
 	case nil:
 		return {}, eval_fail(ev, v.span, "L0341", "an unchecked call has no compile-time meaning")
 	}
-	// Compiler-written members run directly.
-	if chosen := symbol_of(ev.k.c, v.resolution.chosen_overload); chosen != nil {
-		#partial switch chosen.synth {
-		case .Standard_Len, .Standard_Cap, .Standard_Hash:
-			return eval_standard_customization(ev, v, chosen)
-		case .Container_Op:
-			return eval_container_op(ev, v, chosen)
-		}
-	}
 
-	target := eval_call_target(ev, v) or_return
+	target := v.resolution.chosen_overload
+	if target == INVALID_SYMBOL {
+		target = eval_call_target(ev, v) or_return
+	}
+	// Compiler-written members have no body to run.
 	if sym := symbol_of(ev.k.c, target); sym != nil {
 		#partial switch sym.synth {
-		// A generated `clone` is the evaluator's own deep copy.
-		case .Clone:
-			if len(v.bound) >= 1 {
-				return eval_copied(ev, v.bound[0])
+		case .Standard_Len, .Standard_Cap, .Standard_Hash:
+			return eval_standard_customization(ev, v, sym)
+		case .Container_Op:
+			return eval_container_op(ev, v, sym)
+		// A generated `clone` is the evaluator's own deep copy, which no
+		// allocator refuses.
+		case .Clone, .Try_Clone:
+			receiver: Eval_Value
+			self := eval_receiver(ev, v, sym, &receiver) or_return
+			copied := copy_value(ev, self^) or_return
+			// The allocator argument runs for its effects.
+			if len(v.bound) > 1 && v.bound[1] != nil {
+				eval_expr(ev, v.bound[1]) or_return
 			}
+			if sym.synth == .Try_Clone {
+				return eval_named_union(ev, sym.result, "ok", copied)
+			}
+			return copied, true
 		// A variant constructor has no body: its payload becomes the variant.
 		case .Variant_Construct:
 			if len(v.bound) == 1 {
@@ -1993,6 +2011,21 @@ eval_hash :: proc(ev: ^Evaluator, value: Eval_Value, type: Type_Id, seed: u64, s
 	return hash_const(c, frozen, type, seed), true
 }
 
+// The receiver of a compiler-written member: the place it may change, or else its
+// value, which `held` keeps. A call through the member's value passes a pointer to
+// it (design.md "Receiver forms").
+@(private)
+eval_receiver :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol, held: ^Eval_Value) -> (out: ^Eval_Value, success: bool) {
+	if symbol.receiver == .Inout {
+		return eval_place(ev, v.bound[0])
+	}
+	held^ = eval_expr(ev, v.bound[0]) or_return
+	if held.target != nil && pointer_to_element(ev.k.c, held.type) == symbol.params[0] {
+		return held.target, true
+	}
+	return held, true
+}
+
 // Direct and indirect calls alike.
 @(private = "file")
 eval_call_target :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Symbol_Id, success: bool) {
@@ -2000,10 +2033,10 @@ eval_call_target :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Symbol_Id, succ
 		return v.resolution.symbol, true
 	}
 	value := eval_expr(ev, v.callee) or_return
-	if value.proc_value == INVALID_SYMBOL {
-		return INVALID_SYMBOL, eval_fail(ev, expr_span(v.callee), "L0343", "this calls a nil procedure value")
+	if value.kind != .Procedure {
+		return INVALID_SYMBOL, eval_fail(ev, expr_span(v.callee), "L0343", "this calls a procedure value that was moved or never written")
 	}
-	return value.proc_value, true
+	return value.procedure, true
 }
 
 // Hands back the one declared result, or an invalid value when the procedure has
@@ -2040,7 +2073,7 @@ eval_invoke :: proc(
 	}
 	// Its errors are already reported; running it would trip over nodes the
 	// checker gave up on.
-	if symbol.decl != nil && symbol.decl.check_failed {
+	if literal.body_failed || symbol.decl != nil && symbol.decl.check_failed {
 		return {}, eval_fail(ev, site, "L0344", "`%s` cannot be called at compile time: its body has errors", eval_proc_name(ev.k.c, symbol_id))
 	}
 
@@ -2268,7 +2301,7 @@ eval_conversion :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, succ
 	if from := expr_base(v.bound[0]).type; union_widens_to(c, from, v.type) {
 		return widen_eval_value(c, source, from, v.type), true
 	}
-	if source.target != nil || source.proc_value != INVALID_SYMBOL {
+	if source.target != nil || source.kind == .Procedure {
 		if type_is_pointer(c, v.type) {
 
 			retyped := source
@@ -2330,10 +2363,11 @@ eval_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (out: Ev
 		return eval_void(), true
 
 	case .Make, .Try_Make:
-		return {}, eval_fail(
-			ev, v.span, "L0341", "`%s` asks an allocator for storage, and compile-time evaluation has none; start from an empty literal, and `resize` or `append`",
-			identifier_text(ev.k.c, symbol.name),
-		)
+		return eval_make(ev, v)
+
+	case .Default_Allocator:
+		// As a container's `allocator` member answers.
+		return zero_value(ev, TYPE_ALLOCATOR)
 
 	case .Exchange:
 		place := eval_place(ev, v.bound[0]) or_return

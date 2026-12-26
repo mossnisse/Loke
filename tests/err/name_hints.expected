@@ -1,0 +1,96 @@
+L0315
+@17:7
+unknown name `coutn`
+did you mean `count`?
+L0335
+@18:2
+package `fmt` has no declaration `printnl`
+did you mean `println`?
+L0363
+@19:13
+`Point` has no field `widht`
+did you mean `width`?
+L0363
+@21:7
+`Point` has no field or member `heigth`
+did you mean `height`?
+L0363
+@21:18
+`Point` has no field or member `aera`
+did you mean `area`?
+L0363
+@21:29
+`Point` has no field or member `Width`
+did you mean `width`?
+L0363
+@22:13
+`Color` has no member `Gren`
+did you mean `Green`?
+L0408
+@23:7
+`Color` has no member `red`
+did you mean `Red`?
+L0425
+@24:13
+`Shape` has no variant `circel`
+did you mean `circle`?
+L0371
+@25:13
+no parameter named `secnd`
+did you mean `second`?
+L0306
+@26:5
+unknown type `strnig`
+did you mean `string`?
+L0306
+@27:5
+unknown type `Pint`
+did you mean `Point`?
+L0306
+@28:5
+unknown type `Reslut`
+did you mean `Result`?
+L0363
+@30:2
+`[dynamic]int` has no field or member `apend`
+did you mean `append`?
+L0363
+@31:24
+`Point` has no field `heigt`
+did you mean `height`?
+L0315
+@35:26
+unknown name `Iterabel`
+did you mean `Iterable`?
+L0315
+@39:7
+unknown name `null`
+a value that may be absent is an `Option(T)`, and `.none` when it is
+L0315
+@40:7
+unknown name `len`
+the element count is a member, `values.len()`
+L0306
+@41:5
+unknown type `float`
+the floating-point types are `f16`, `f32`, and `f64`
+L0315
+@42:7
+unknown name `json`
+a bundled package has that name: `import "core:encoding/json";`
+L0306
+@44:5
+unknown type `time.Instant`: `time` is not an imported package
+a bundled package has that name: `import "core:time";`
+L0306
+@45:5
+unknown type `List`
+a growable array is a `[dynamic]T`
+L0384
+@46:6
+an array length must be a constant integer
+a map is written `map[Key]Value`
+L0315
+@47:2
+unknown name `not`
+a condition is negated by `!`

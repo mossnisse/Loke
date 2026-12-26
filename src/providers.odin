@@ -130,29 +130,9 @@ load_provider_packages :: proc(c: ^Compiler) {
 		}
 		// Match the resolution base of an import in the package-clause file.
 		dir, why := resolve_import_path(c, selection.from_file, selection.path)
-		switch why {
-		case .Backslash:
-			errorf(
-				c, selection.span, "L0658",
-				"the %s provider's package `%s` holds a `\\`, and a package path separates its elements with `/`",
-				PROVIDER_SLOT_NAMES[slot], selection.path,
-			)
+		if why != .Ok {
+			errorf(c, selection.span, "L0658", "the %s provider names no package: %s", PROVIDER_SLOT_NAMES[slot], import_path_problem(selection.path, why))
 			continue
-		case .No_Collection:
-			errorf(
-				c, selection.span, "L0658",
-				"the %s provider's package `%s` does not name a registered collection",
-				PROVIDER_SLOT_NAMES[slot], selection.path,
-			)
-			continue
-		case .Outside_Collection:
-			errorf(
-				c, selection.span, "L0658",
-				"the %s provider's package `%s` leaves the `%s` collection",
-				PROVIDER_SLOT_NAMES[slot], selection.path, collection_prefix(selection.path),
-			)
-			continue
-		case .Ok:
 		}
 		selection.pkg, _ = load_package_dir(c, dir, selection.path, selection.span)
 	}

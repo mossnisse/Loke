@@ -1,0 +1,12 @@
+L0213
+@5:20
+expected `{` to open a block
+L0213
+@6:28
+expected `{` to open a block
+L0310
+@10:14
+cannot initialise `string` with `int`
+L0213
+@11:21
+expected `{` to open a block

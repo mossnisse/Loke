@@ -14,7 +14,6 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 
-@(private = "file")
 INTERFACE_FILE :: "api.loki"
 
 // The root package, then each project package, in the order they were loaded.

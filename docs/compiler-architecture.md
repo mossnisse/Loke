@@ -500,6 +500,14 @@ one, at each repeat of a loop's header, and at each `drop` hook a scope's end
 runs, and walks the applicable cleanups. Unwind blocks record liveness for provenance but
 do not report lifecycle errors or add normal-path cleanup points.
 
+A `return`, `or_return`, `break`, or `continue` writes the cleanup it owes in place, up to eight
+registrations. One that owes more starts a block at each, and a later exit to the same destination
+branches into the block of the first registration that owes the same rest (`leave_scopes`,
+`Exit_Chain`), so n managed locals with an exit after each cost n drops rather than n * n / 2. A
+debugger and a panic's trace show shared cleanup at the end of the procedure or the loop. The
+returned value is registered for the unwind by each exit, and handed over to the registration that
+the shared block ends (`unwind_hand_over`), which keeps a replay newest first.
+
 `borrow.odin` and the `borrow_*` files beside it track two related facts:
 
 - **Root provenance:** which storage a view, pointer-like result, or aggregate
@@ -1446,6 +1454,7 @@ be file-private. Paths below are relative to `src/`.
 | `formatter.odin` | Token-preserving `-fmt` and `-fmt-check` for parseable source. |
 | `migrate.odin` | `-migrate` and `-migrate-check`: rewrites earlier spellings, proving each result parses to the same tree. |
 | `doc.odin` | `-doc` Markdown and `-api` interface files for the checked root and imported project packages, from one model of each package's API. |
+| `hints.odin` | The notes of an unknown name: the declared name spelled nearly alike, the bundled package not imported, or what Loke writes for another language's word. |
 | `inferred.odin` | The `// inferred:` phrases of an interface file and a hover, read off a procedure's result contract and write effect. |
 | `interface_summaries.odin` | The result contracts and write effects an interface file shows, settled again without what a `when` selected for this target. |
 | `doc_comments.odin` | The doc-comment reader and the `L0260` check. |
@@ -1704,7 +1713,8 @@ From the repository root:
 .\test-all.ps1 -Exhaustive          # quick gate and the exhaustive f32 sweep
 ```
 
-The quick gate checks heading citations, that every bundled document's links to
+The quick gate checks heading citations and the documents' links and anchors
+(`check-citations.ps1`), that every bundled document's links to
 other documents resolve inside the release zip (`bundle.ps1`, which also stages
 that zip for release.yml), and layering, runs unit tests, rebuilds
 `lokec.exe`, and runs baseline integration tests. `-Full` adds the checker
@@ -1825,10 +1835,11 @@ language server's tests, and its copy in `tests/corpus_test.odin`), never
 `os.remove_all`. On Windows that call goes through the shell, which raises and
 then handles an access violation of its own; Odin's test runner catches every
 access violation with a vectored exception handler and stops the running test
-as a `Segmentation_Fault`, intermittently and in whichever test was deleting.
+as a `Segmentation_Fault`, intermittently and in whichever test was deleting. A
+delete the shell cannot do may also raise a message box, which the suite then
+waits on forever. `test-all.ps1` rejects the call.
 
-For documentation-only changes, check local links, and run `check-citations.ps1`
-and `bundle.ps1`;
+For documentation-only changes, run `check-citations.ps1` and `bundle.ps1`;
 compile affected examples or run the tutorial suite when needed. A full compiler
 gate is unnecessary. Preserve cited headings when reorganizing this guide.
 
@@ -1957,7 +1968,12 @@ API:
   whose drop hook counts is dropped exactly once on each path, including a panicking
   comparator or drop under `unwind` on wrapped and unwrapped rings (`tests/trap/lib_deque_*`).
   `tests/err/lib_deque_borrows` and `lib_priority_queue_borrows` keep a compiler or
-  library change from quietly unhooking a borrow or a region.
+  library change from quietly unhooking a borrow or a region. `Set` is checked against an
+  array of flags, with sets of random members as the other operand, and `Ordered_Set`
+  against `Set`. `Ordered_Map` is checked against a sorted array, and the package's own
+  `ordered_map_test.loke` checks the shape of the tree at every size up to three levels.
+  `Slot_Map` is checked against an array of its entries and of every handle that was removed,
+  and its own `slot_map_test.loke` runs slots through their last generations.
 - For `core:time`: known answers checked against another calendar
   implementation, at both ends of every range and around 1970; a walk over
   every day from 0000-01-01 to 9999-12-31; every parse error; and a

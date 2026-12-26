@@ -1,0 +1,21 @@
+L0512
+@11:24
+`s` cannot be modified here: a read-only iterator of it is still in use
+L0512
+@16:2
+`s` cannot be modified here: a read-only borrow of it is still in use
+L0512
+@21:2
+`s` cannot be modified here: a read-only borrow of it is still in use
+L0511
+@25:43
+this write of `s` is not compatible with the reserved borrow of it that is still in use
+L0513
+@34:6
+this string view is used after `local`, the local it borrows, has ended
+L0526
+@40:9
+this string view may depend on `local`, which ends when this procedure returns
+L0647
+@47:2
+this string view borrows `local`, which does not outlive `s`: storage the caller owns

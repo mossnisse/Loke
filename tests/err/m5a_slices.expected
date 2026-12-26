@@ -18,7 +18,7 @@ L0477
 has no storage to slice; bind it to a variable first
 L0477
 @33:14
-a slice bound must be an integer, found `bool`
+a slice bound must be an integer or rune, found `bool`
 L0478
 @37:15
 this is read-only storage and cannot be borrowed with `&mut`

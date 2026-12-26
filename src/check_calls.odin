@@ -298,49 +298,53 @@ set_call_result :: proc(v: ^Expr_Call, result: Type_Id, result_inout: bool, resu
 }
 
 // design.md "@(require_results)": a bare call statement discards its results;
-// `_ = call()` is an assignment and never reaches this.
-report_discarded_required_results :: proc(k: ^Checker, expr: Expr) {
+// `_ = call()` is an assignment and never reaches this. A `spawned` call has no
+// such form (design.md "Spawn statements").
+report_discarded_required_results :: proc(k: ^Checker, expr: Expr, spawned := false) -> (reported: bool) {
 	call, is_call := expr.(^Expr_Call)
 	if !is_call || call.type == TYPE_VOID || call.type == INVALID_TYPE {
-		return // not a call, a call with no results, or one that did not resolve
+		return false // not a call, a call with no results, or one that did not resolve
 	}
-	if name, required := required_result_of_call(k, call); required {
-		if name != "" {
-			errorf(
-				k.c, call.span, "L0612",
-				"the result of `%s` must be used or discarded with `_ = ...`", name,
-			)
-			return
-		}
-		errorf(
-			k.c, call.span, "L0612",
-			"this call produces `%s`, which must be used or discarded with `_ = ...`",
-			type_name(k.c, call.type),
-		)
+	name, required := required_result_of_call(k, call)
+	if !required {
+		return false
 	}
+	remedy := "used or discarded with `_ = ...`"
+	if spawned {
+		remedy = "used: write `spawn result = ...` with a local declared before the block"
+	}
+	if name != "" {
+		errorf(k.c, call.span, "L0612", "the result of `%s` must be %s", name, remedy)
+	} else {
+		errorf(k.c, call.span, "L0612", "this call produces `%s`, which must be %s", type_name(k.c, call.type), remedy)
+	}
+	return true
 }
 
-// design.md "@(require_results)": the call whose result `value` is, or nil. A
-// value built in place, such as `.err(code)`, was produced by no call.
-producing_call :: proc(value: Expr) -> ^Expr_Call {
-	call, is_call := value.(^Expr_Call)
-	if !is_call {
-		return nil
+// design.md "@(require_results)": whether `value` is what a call returned, that of
+// an operator overload included. A value built in place, such as `.err(code)`, was
+// produced by none.
+is_call_result :: proc(value: Expr) -> bool {
+	base := expr_base(value)
+	if base == nil || base.type == INVALID_TYPE {
+		return false
 	}
-	if _, built := call.operation.(Call_Union_Construct); built {
-		return nil
+	if call, is_call := value.(^Expr_Call); is_call {
+		_, built := call.operation.(Call_Union_Construct)
+		return !built
 	}
-	return call
+	return base.resolution.kind == .User_Operator
 }
 
 // Whether a call's result must be handled, and the declaration or group that
 // says so; an empty name means the result type requires it.
-required_result_of_call :: proc(k: ^Checker, call: ^Expr_Call) -> (name: string, required: bool) {
+required_result_of_call :: proc(k: ^Checker, value: Expr) -> (name: string, required: bool) {
+	call, is_call := value.(^Expr_Call)
 	// design.md "Union argument expansion": the value is one of its calls'.
-	if call.dispatch != nil {
+	if is_call && call.dispatch != nil {
 		for entry in call.dispatch.cases {
-			if arm, is_call := entry.arm.(^Expr_Call); is_call {
-				if name, required = required_result_of_call(k, arm); required {
+			if is_call_result(entry.arm) {
+				if name, required = required_result_of_call(k, entry.arm); required {
 					return
 				}
 			}
@@ -348,13 +352,16 @@ required_result_of_call :: proc(k: ^Checker, call: ^Expr_Call) -> (name: string,
 		return "", false
 	}
 	// A generic call chose an instance; the attribute is on its template.
-	if declared := declaration_of_choice(k, call.resolution.chosen_overload); declared != nil && declared.require_results {
+	base := expr_base(value)
+	if declared := declaration_of_choice(k, base.resolution.chosen_overload); declared != nil && declared.require_results {
 		return identifier_text(k.c, declared.name), true
 	}
-	if group := symbol_of(k.c, call.group); group != nil && group.require_results {
-		return identifier_text(k.c, group.name), true
+	if is_call {
+		if group := symbol_of(k.c, call.group); group != nil && group.require_results {
+			return identifier_text(k.c, group.name), true
+		}
 	}
-	return "", type_requires_results(k.c, call.type)
+	return "", type_requires_results(k.c, base.type)
 }
 
 // Rewrites `pkg.builtin(...)` to the identifier form, keeping the written span.
@@ -731,21 +738,6 @@ parameter_slot_named :: proc(c: ^Compiler, declared: ^Symbol, name: Identifier_I
 	return -1
 }
 
-// Whether a written name reached a slot the call has not filled yet; reports why
-// not. `bound` holds the arguments placed so far.
-@(private = "file")
-named_slot_is_open :: proc(k: ^Checker, arg: Argument, slot: int, bound: []Expr) -> bool {
-	if slot < 0 {
-		errorf(k.c, arg.span, "L0371", "no parameter named `%s`", arg.name.text)
-		return false
-	}
-	if bound[slot] != nil {
-		errorf(k.c, arg.span, "L0371", "`%s` is given twice", arg.name.text)
-		return false
-	}
-	return true
-}
-
 // The slot of a named argument on a call without candidates, a `dyn` slot call
 // among them, or -1 once reported.
 named_argument_slot :: proc(k: ^Checker, arg: Argument, declared: ^Symbol, bound: []Expr, limit := -1) -> int {
@@ -754,7 +746,16 @@ named_argument_slot :: proc(k: ^Checker, arg: Argument, declared: ^Symbol, bound
 		return -1
 	}
 	slot := parameter_slot_named(k.c, declared, name_identifier(k.c, arg.name), limit)
-	return named_slot_is_open(k, arg, slot, bound) ? slot : -1
+	if slot < 0 {
+		errorf(k.c, arg.span, "L0371", "no parameter named `%s`", arg.name.text)
+		note_near_parameter(k, declared.param_symbols, arg.name.text)
+		return -1
+	}
+	if bound[slot] != nil {
+		errorf(k.c, arg.span, "L0371", "`%s` is given twice", arg.name.text)
+		return -1
+	}
+	return slot
 }
 
 @(private = "file")
@@ -1239,6 +1240,7 @@ check_conversion_hook_call :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) 
 	if len(usable) == 0 {
 		attempted := expr_base(v.args[0].value).type
 		errorf(k.c, expr_span(v.args[0].value), "L0373", "`%s` cannot be converted to `%s`", type_name(k.c, attempted), type_name(k.c, target))
+		note_types_named_alike(k.c, attempted, target)
 		note_mutable_slicing(k, v.args[0].value, attempted, type_underlying(k.c, target))
 		if (target == TYPE_STRING || target == TYPE_STRING_VIEW) &&
 		   (slice_element(k.c, attempted) == TYPE_U8 || (target == TYPE_STRING && underlying_kind(k.c, attempted) == .CString_View)) {

@@ -1,0 +1,38 @@
+L0362
+@23:6
+`[dynamic]int` takes one index; `a[i, j]` is reserved for a user `operator([])` taking that many
+L0362
+@24:6
+`map[int]int` takes one index; `a[i, j]` is reserved for a user `operator([])` taking that many
+L0362
+@25:6
+`Simd(i32, 4)` takes one index; `a[i, j]` is reserved for a user `operator([])` taking that many
+L0362
+@26:6
+`[^]int` takes one index; `a[i, j]` is reserved for a user `operator([])` taking that many
+L0362
+@30:6
+`^Box([2]int)` cannot be indexed
+write `p^[...]` to index the `[2]int` it leads to
+L0362
+@31:6
+`^[2]int` cannot be sliced; a user type needs an `operator([:])` overload
+write `p^[...]` to slice the `[2]int` it leads to
+L0392
+@37:2
+no overload of operator `[]` applies to these arguments
+`slot` does not apply: argument 2 is `untyped int` where `string_view` is wanted
+`at` takes this index, but returns a value, and a location is needed here
+L0392
+@38:6
+no overload of operator `[]` applies to these arguments
+`at` does not apply: argument 2 is `untyped string` where `int` is wanted
+`slot` takes this index, but is for a location, and a value is read here
+L0392
+@40:2
+no overload of operator `[]` applies to these arguments
+`slot` does not apply: argument 2 is `untyped string` where `int` is wanted
+`store` is for a type with no `operator([])` returning `inout`
+L0477
+@42:19
+a slice bound must be an integer or rune, found `bool`

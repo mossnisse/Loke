@@ -635,6 +635,8 @@ Expr_Proc :: struct {
 	where_clauses: []Expr,
 	body:          ^Block,
 	bodiless:      bool,
+	// The body holds a syntax error, so what was parsed of it is not run.
+	body_failed:   bool,
 	// Enrolled for emission, its body checked for the program: a literal is not
 	// checked twice, and a second copy of it would be a redefinition.
 	hoisted:       bool,

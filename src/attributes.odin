@@ -163,12 +163,12 @@ validate_attribute_list :: proc(
 	if len(attributes) == 0 {
 		return
 	}
+	key := span_key(attributes[0].span)
+	if k.c.validated_attributes[key] {
+		return
+	}
 	// A speculative check discards its diagnostics, so it must not claim the list.
 	if committing(k.c) {
-		key := span_key(attributes[0].span)
-		if k.c.validated_attributes[key] {
-			return
-		}
 		k.c.validated_attributes[key] = true
 	}
 	for attribute, index in attributes {
@@ -237,10 +237,17 @@ validate_attribute_list :: proc(
 				}
 			}
 		case .Deferred:
+			if _, _, valid := attribute_escape_level(attributes[index:index + 1]); !valid {
+				errorf(k.c, attribute.span, "L0648", "`@(escape=...)` takes one of `none`, `result`, `stored`, or `static`")
+			}
 		}
 		if name == "synchronized" && pos == .Var_Decl {
 			validate_synchronized_variable(k, attribute, scope, duration)
 		}
+	}
+	// design.md "Exported names".
+	if private, both := find_attribute(attributes, "private"); both && has_attribute(attributes, "public") {
+		errorf(k.c, private.span, "L0332", "%s cannot be both `@(public)` and `@(private)`", ATTR_POS_NAMES[pos])
 	}
 	// design.md "@(link_name=<string>)": it names an exported or foreign symbol.
 	if (scope == .Global || scope == .Member) && (pos == .Proc_Decl || pos == .Var_Decl) && !has_attribute(attributes, "export") {
@@ -321,7 +328,7 @@ validate_decl_attributes :: proc(k: ^Checker, d: ^Decl, scope := Attr_Scope.Glob
 	if len(d.symbols) == 0 && decl_is_intrinsic(d) {
 		return
 	}
-	validate_attribute_list(k, d.attributes, decl_attr_position(k, d), scope, d.duration)
+	validate_attribute_list(k, d.attributes, decl_attr_position(d), scope, d.duration)
 	if scope == .Global {
 		validate_cpu_dispatch(k, d)
 	}
@@ -389,7 +396,7 @@ validate_record_attributes :: proc(k: ^Checker, record: ^Type_Record) {
 validate_cpu_dispatch :: proc(k: ^Checker, d: ^Decl) {
 	attribute, written := find_attribute(d.attributes, "cpu_dispatch")
 	literal := decl_proc_literal(d)
-	if !written || literal == nil || decl_attr_position(k, d) != .Proc_Decl {
+	if !written || literal == nil || decl_attr_position(d) != .Proc_Decl {
 		return
 	}
 	reason := ""
@@ -423,52 +430,29 @@ record_attr_position :: proc(record: ^Type_Record) -> Attr_Pos {
 	return record.kind == .Struct ? .Struct_Decl : .Union_Decl
 }
 
+// Read off the syntax, so a generic `impl`'s member, which has symbols only in its
+// instances, has the position of any other. A bare name is a constant's value,
+// whatever it names.
 @(private = "file")
-decl_attr_position :: proc(k: ^Checker, d: ^Decl) -> Attr_Pos {
+decl_attr_position :: proc(d: ^Decl) -> Attr_Pos {
 	if record := decl_record(d); record != nil {
 		return record_attr_position(record)
 	}
-	// A generic `impl`'s member has symbols only in its instances. Whether a bare
-	// name there is a type or a constant is unknown, and a type allows more: its
-	// instances say (`validate_instance_member_position`).
-	if len(d.symbols) == 0 {
-		if decl_proc_literal(d) != nil {
-			return .Proc_Decl
-		}
-		if len(d.values) == 1 {
-			#partial switch _ in d.values[0] {
-			case ^Expr_Proc_Group:
-				return .Proc_Group
-			case ^Expr_Literal, ^Expr_Binary, ^Expr_Unary:
-				return .Const_Decl
-			}
-			return d.declared_type != nil ? .Const_Decl : .Type_Decl
-		}
+	if decl_proc_literal(d) != nil {
+		return .Proc_Decl
+	}
+	if decl_proc_group(d) != nil {
+		return .Proc_Group
+	}
+	if d.kind != .Const {
 		return .Var_Decl
 	}
-	if sym := symbol_of(k.c, d.symbols[0]); sym != nil {
-		#partial switch sym.kind {
-		case .Proc:       return .Proc_Decl
-		case .Proc_Group: return .Proc_Group
-		case .Type:       return .Type_Decl
-		}
+	#partial switch _ in decl_value(d) {
+	// No value is `Name :: ---;`, a type the compiler supplies.
+	case nil, ^Type_Enum, ^Type_Distinct, ^Type_Interface:
+		return .Type_Decl
 	}
-	return d.kind == .Const ? .Const_Decl : .Var_Decl
-}
-
-// A generic `impl`'s member reads as what its template's syntax allows, which is
-// more than what an instance finds a bare name to be (`decl_attr_position`). Every
-// instance sees the same, and a repeated report is shown once.
-validate_instance_member_position :: proc(k: ^Checker, d: ^Decl) {
-	position := decl_attr_position(k, d)
-	for attribute in d.attributes {
-		if len(attribute.path) != 1 {
-			continue
-		}
-		if spec, known := attribute_spec(attribute.path[0].text); known && position not_in spec.positions {
-			errorf(k.c, attribute.span, "L0607", "`@(%s)` cannot appear on %s", attribute.path[0].text, ATTR_POS_NAMES[position])
-		}
-	}
+	return .Const_Decl
 }
 
 // Runs while the signature resolves, so a use in another package already sees
@@ -534,10 +518,10 @@ report_misplaced_intrinsic :: proc(k: ^Checker, span: Span) {
 	)
 }
 
-// design.md "Exported names", "`@(public)`": L0338 unless L0332 already rejected
-// it; a public default leaves a variable package-private silently.
+// design.md "Exported names", "`@(public)`": L0338 unless L0332 rejects it; a
+// public default leaves a variable package-private silently.
 declaration_is_public :: proc(k: ^Checker, d: ^Decl) -> bool {
-	public := attributes_are_public(k, d.attributes, d.span, "declaration")
+	public := attributes_are_public(k, d.attributes)
 	if d.kind != .Var {
 		return public
 	}
@@ -567,20 +551,14 @@ delegation_is_public :: proc(k: ^Checker) -> bool {
 // package default: a public extension would export a name.
 field_is_public :: proc(k: ^Checker, field: ^Field) -> bool {
 	in_main := k.file_node != nil && k.file_node.package_name == "main"
-	return attributes_are_public(k, field.attributes, field.span, "field", in_main)
+	return attributes_are_public(k, field.attributes, in_main)
 }
 
-attributes_are_public :: proc(k: ^Checker, attributes: []Attribute, span: Span, what: string, by_default := false) -> bool {
-	own_public := has_attribute(attributes, "public")
-	own_private := has_attribute(attributes, "private")
-	if own_public && own_private {
-		errorf(k.c, span, "L0332", "this %s is both `@(public)` and `@(private)`", what)
-		return false
-	}
+attributes_are_public :: proc(k: ^Checker, attributes: []Attribute, by_default := false) -> bool {
 	return written_is_public(attributes, k.file_node.attributes if k.file_node != nil else nil, by_default)
 }
 
-// The same rule without its diagnostic, for syntax no symbol records: a
+// The same rule for syntax no symbol records, in the file it is written in: a
 // generic record's fields and a generic `impl`'s members are checked per
 // instance, so `-doc` reads the template's attributes.
 written_is_public :: proc(attributes, file_attributes: []Attribute, by_default := false) -> bool {
@@ -634,15 +612,8 @@ check_escape_attribute :: proc(
 	mode: Param_Mode,
 	generic_instance: bool,
 ) -> Escape_Level {
-	level, written, ok := attribute_escape_level(attributes)
-	if !written {
-		return .Result
-	}
-	if !ok {
-		errorf(
-			k.c, span, "L0648",
-			"`@(escape=...)` takes one of `none`, `result`, `stored`, or `static`",
-		)
+	level, written, valid := attribute_escape_level(attributes)
+	if !written || !valid {
 		return .Result
 	}
 	if mode == .Borrow || mode == .Inout || mode == .Move || type == INVALID_TYPE {
@@ -683,7 +654,7 @@ check_deferred_escape_parts :: proc(k: ^Checker) {
 }
 
 // The written `@(escape=<level>)`, a bare identifier. `valid` is false for any
-// other value, which the caller reports.
+// other value, which `validate_attribute_list` reports.
 @(private = "file")
 attribute_escape_level :: proc(attributes: []Attribute) -> (level: Escape_Level, written: bool, valid: bool) {
 	attribute, found := find_attribute(attributes, "escape")

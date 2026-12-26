@@ -2703,8 +2703,8 @@ member, since two read-only reslices may be live together.
 
 ### Chunks of a mutable slice
 
-`xs.chunks_mut(n)` on a `[]mut T` is a view that yields `xs` in consecutive
-mutable chunks of `n` elements, the last one shorter when `n` does not divide
+`xs.chunks_mut(size)` on a `[]mut T` is a view that yields `xs` in consecutive
+mutable chunks of `size` elements, the last one shorter when `size` does not divide
 `xs.len()`. A chunk length below one panics. The view is its own iterator,
 `Chunks_Mut([]mut T)`, whose `Element` is `[]mut T`.
 
@@ -2927,8 +2927,9 @@ Nothing is copied and no element is read.
 
 ## `core:container`
 
-`Small_Array`, `Bit_Set`, `Enum_Array`, `Priority_Queue`, and `Deque`, with the
-index sets below. The exact declarations are in the package's `api.loki`.
+`Small_Array`, `Bit_Set`, `Enum_Array`, `Priority_Queue`, `Deque`, `Set`, `Ordered_Map`,
+`Ordered_Set`, and `Slot_Map`, with the index sets below. The exact declarations are in the
+package's `api.loki`.
 
 ### Choosing a container
 
@@ -2941,6 +2942,9 @@ index sets below. The exact declarations are in the package's `api.loki`.
 | The same, with no allocation or in a caller's buffer | [`core:slice` heap algorithms](#heaps) over a `[]mut T` |
 | Pass items between threads | [`thread.Channel`](#channels), [`thread.Ring`](#rings) |
 | Look up by key | `map[K]V` |
+| Which values are present | [`Set(T)`](#sets) |
+| Either of those in order, the nearest key, or a range of keys | [`Ordered_Map(K, V)`, `Ordered_Set(T)`](#ordered-maps-and-sets) |
+| Values that refer to each other: a graph, a table of entities | [`Slot_Map(T)`](#slot-maps) |
 | Sets of enum members or small indices | `Bit_Set(E)`, [index sets](#corecontainer-index-sets) |
 
 `Bit_Set(E)` holds one bit for each declared member of `E`. `set.contains(member)`
@@ -2999,8 +3003,11 @@ fmt.println(x.len(), x.cap()); // 3 8
 
 ### Conventions of the growable containers
 
-`Priority_Queue` and `Deque` do what a dynamic array does wherever the two can be
-compared, so that a call reads the same.
+`Priority_Queue`, `Deque`, and [`Slot_Map`](#slot-maps) do what a dynamic array does wherever
+the two can be compared, so that a call reads the same. [`Set`](#sets), [`Ordered_Map`, and
+`Ordered_Set`](#ordered-maps-and-sets) follow the same rules, except that a key or a member is
+copyable and an insertion stores a copy of it, as in a `map`. A set prints in braces, and an
+ordered map as a `map` does.
 
 - **Fallible forms.** `push`, `append`, `reserve`, and the rest follow the
   allocator's [failure policy](design.md#allocation-failure). Each `try_` form
@@ -3243,6 +3250,208 @@ first to last. If an element's drop raises the first panic under `unwind`, the
 remaining elements still drop once, in the same order, before the storage is
 released. A [second panic during unwinding](design.md#panic-during-unwinding) aborts
 immediately; neither that case nor the `abort` strategy promises the rest.
+
+### Sets
+
+```loke
+Set :: struct($T: type) { /* private */ }
+```
+
+```loke
+seen: container.Set(string) = {};
+foreach (word in words) {
+	if (!seen.insert(word)) { fmt.println("again:", word); }
+}
+```
+
+A member is anything a [map](design.md#maps) takes as a key, and is hashed and compared as a
+key is, so the order of iteration and of printing is unspecified. As with a map, a
+`Set(string)` answers `in`, `contains`, and `remove` for a `string_view` too, and builds no
+`string` for it. For small whole numbers an [index set](#corecontainer-index-sets) is
+smaller and faster, and for an enum's members `Bit_Set(E)` is.
+
+```loke
+Set(T).init(capacity := 0, allocator := mem.default_allocator()) -> Set(T)
+Set(T).try_init(capacity := 0, allocator := mem.default_allocator()) -> Result(Set(T), Allocator_Error)
+Set(T).of(items: ..^T) -> Set(T)   // `of("a", "b")`, or `of(..slice)`
+```
+
+The zero value is an empty, usable set. `other` is a `Set(T)`, which is only read.
+
+| Member | Cost | Meaning |
+| --- | --- | --- |
+| `len()`, `cap()`, `is_empty()` | O(1) | As on a map. |
+| `contains(item)`, `item in set` | O(1) | Whether `item` is present. |
+| `insert(item) -> bool` | O(1) amortized | Adds a copy, and is false when an equal member is there already, which stays. |
+| `try_insert(item) -> Result(bool, Allocator_Error)` | O(1) amortized | The same, with a failure to allocate returned. |
+| `remove(item) -> bool` | O(1) | Removes a member, and is false when there is none. |
+| `retain(keep)` | O(n) | Drops each member for which `keep(item)` is false. |
+| `insert_all(other)` | O(m) | The union, in place. |
+| `retain_all(other)` | O(n) | The intersection, in place. |
+| `remove_all(other)` | O(min(n, m)) | The difference, in place. |
+| `toggle_all(other)` | O(m) | The symmetric difference, in place. |
+| `is_subset_of(other)`, `==` | O(n) | Whether every member is in `other`, and whether that holds both ways. |
+| `intersects(other)` | O(min(n, m)) | Whether any member is in `other`. |
+| `reserve(n)`, `try_reserve(n)`, `shrink(min)`, `try_shrink(min)`, `clear()` | as on a map | Capacity, as on a map. |
+| `iter()` | O(1) | Reads every member. `foreach` borrows, as for a map. |
+| `format` | O(n) | Prints as `{1, 2, 3}`. |
+
+Costs count hashes and comparisons, for a set of n members and an `other` of m. Testing and
+removing never allocate. The set algebra works in place, so a program sees where a set is
+built: `a.clone()`, and then `insert_all(b)`, is the union as a set of its own. A copy clones
+the members.
+
+A `keep`, a hash, or an `==` that [panics](design.md#panics-and-unwinding) leaves the set
+as it was before that member, and every member is dropped once.
+
+### Ordered maps and sets
+
+```loke
+Ordered_Map_By :: struct($K, $V, $C: type)
+	where is_copyable(K), Callable(C, proc(left, right: K) -> bool) { /* private */ }
+Ordered_Map :: Ordered_Map_By($K, $V, slice.Ascending(K));
+
+Ordered_Set_By :: struct($T, $C: type)
+	where is_copyable(T), Callable(C, proc(left, right: T) -> bool) { /* private */ }
+Ordered_Set :: Ordered_Set_By($T, slice.Ascending(T));
+```
+
+```loke
+due: container.Ordered_Map(i64, string) = {};
+due.insert(30, "tea");
+due.insert(10, "bread");
+due.insert(20, "eggs");
+foreach (time, what in due.range_to(25)) { fmt.println(time, what); }   // 10 bread, 20 eggs
+fmt.println(due.first());                                               // .some((key = 10, value = "bread"))
+```
+
+An `Ordered_Map` keeps its entries in the order of their keys, so it answers what a `map`
+cannot: the first and the last entry, the one nearest a key, and every entry of a range. Its
+order of iteration and of printing is that order too. A `map` finds one key several times
+faster, so it is the one to use where only that is asked.
+
+The order is the key's own `<`. `Ordered_Map_By` and `Ordered_Set_By` store a comparator, as a
+[priority queue](#priority-queues) does and with the same kinds of one: it must define a
+strict weak ordering, what it reads stays borrowed while the map is live, and a map whose
+comparator has no zero value needs `init`. **Two keys neither of which comes before the other
+are one key**, whatever their `==` says. A comparator that is no such ordering, or that
+panics, gives an unspecified order and nothing worse: every entry is in the map once, and each
+operation still ends.
+
+```loke
+Ordered_Map_By(K, V, C).init(less: move C, capacity := 0, allocator := mem.default_allocator()) -> Ordered_Map_By(K, V, C)
+Ordered_Map_By(K, V, C).try_init(less: move C, capacity := 0, allocator := mem.default_allocator())
+	-> Result(Ordered_Map_By(K, V, C), Allocator_Error)
+
+container.ordered_map($K, $V: type, less: move $C, capacity := 0, allocator := mem.default_allocator())
+	-> Ordered_Map_By(K, V, C)
+container.ordered_set($T: type, less: move $C, capacity := 0, allocator := mem.default_allocator())
+	-> Ordered_Set_By(T, C)
+```
+
+`Ordered_Set_By` has the same two. A stateless comparator is spelled `{}`, as in
+`container.Ordered_Map(int, string).init({}, 64)`.
+
+| Member of an ordered map | Cost | Meaning |
+| --- | --- | --- |
+| `len()`, `is_empty()` | O(1) | As on a map. |
+| `key in m`, `contains(key)`, `find(key)`, `find_mut(key)`, `lookup_value(key)` | O(log n) | As on a map. |
+| `m[key]`, `m[key] = v`, `m[key] += 1` | O(log n) | The value of a key that is there. A missing one panics, in an assignment too: `insert` adds one. |
+| `insert(key, value)`, `try_insert(key, value)` | O(log n) | Stores the value, in place of the one there may be. |
+| `find_or_insert(key, value) -> ^mut V`, `try_find_or_insert` | O(log n) | As on a map. |
+| `remove(key) -> Option(V)` | O(log n) | As on a map. Never allocates. |
+| `first()`, `last()` | O(log n) | The entry with the least or the greatest key. |
+| `at_or_after(key)`, `after(key)` | O(log n) | The first entry from `key` on, or past it. |
+| `at_or_before(key)`, `before(key)` | O(log n) | The last entry up to `key`, or short of it. |
+| `pop_first()`, `pop_last() -> Option((key: K, value: V))` | O(log n) | Remove and return an end. Never allocate. |
+| `retain(keep)` | O(n) | Drops each entry for which `keep(key, value)` is false, first to last. Never allocates. |
+| `iter()`, `iter_reverse()`, `iter_mut()`, `iter_mut_reverse()` | O(log n) | Traverse from either end, O(1) a step. `foreach` borrows, as for a map. |
+| `range(low, high)`, `range_from(low)`, `range_to(high)` | O(log n) | The entries with `low <= key < high`, those from `low` on, and those before `high`, each to iterate or to take `reversed()`. A `high` before `low` panics, as for a slice. |
+| `range_mut(low, high)` | O(log n) | As `range`, for writing the values. |
+| `reserve(n)`, `try_reserve(n)` | O(n) | Makes room for `n` entries in all, whatever their order. |
+| `shrink(min)`, `try_shrink(min)`, `clear()` | O(n) | Capacity, as on a map. There is no `cap()`, as how many entries fit depends on how they came. |
+| `==` | O(n) | Equal keys with equal values, in the same order. |
+| `format` | O(n) | Prints as a map does, in order: `["a" = 1, "b" = 2]`. |
+
+The six members that return an entry lend it, as `Option((key: ^K, value: ^V))`, until the map
+next changes. A key is never lent for writing, so the order stays right. An
+`Ordered_Map(string, V)` is queried with a `string_view` where a `map[string]V` is, except by
+`m[key]`.
+
+An `Ordered_Set` has the members of a [`Set`](#sets), with the same meanings, and those of an
+ordered map that concern keys: `first`, `last`, the four nearest, the ranges, `pop_first`,
+`pop_last`, `iter_reverse`, and the capacity members. An operation with an `other` costs
+O(log n) for each member it asks about, `==` costs O(n), and both sets have one comparator
+type; that they order alike is the caller's to ensure where it holds state.
+
+An insertion copies the key, and a borrowed value, and makes room, before it changes anything.
+So a failure to allocate, a copy that fails, or a comparator or copy hook that panics leaves
+the map as it was. A copy clones every entry, and a `clear` or a drop drops them in no
+particular order.
+
+### Slot maps
+
+```loke
+Slot_Map :: struct($T: type) { /* private */ }
+Handle   :: struct($T: type) { /* private */ }   // eight bytes
+```
+
+```loke
+Node :: struct { name: string, next: container.Handle(Node) }
+
+nodes: container.Slot_Map(Node) = {};
+a := nodes.insert(Node{name = "a"});
+b := nodes.insert(Node{name = "b", next = a});
+nodes[a].next = b;                          // each names the other, and nothing is borrowed
+nodes.remove(a);
+fmt.println(a in nodes, nodes.at(b).name);  // false b
+```
+
+`insert` returns a handle, which names the value until it is removed. A handle is a plain
+value: it is copied, compared, hashed, and stored in other values, and since it borrows
+nothing, holding one leaves the map free to change. So values that refer to each other,
+which references in both directions could not under the borrow rules, name each other by
+handle and look each other up. [`examples/entities.loke`](../examples/entities.loke) is a small
+program of that kind.
+
+**A handle whose value was removed names nothing from then on.** It never comes to name a
+value that was inserted later. This holds within one map: a handle belongs to the map that
+returned it, and to the copies made of that map since, and in any other it may name nothing or
+any value. A `Handle(T)` fits only a `Slot_Map(T)`. The zero handle names nothing in every map,
+so a link that may lead nowhere needs no `Option`.
+
+```loke
+Slot_Map(T).init(capacity := 0, allocator := mem.default_allocator()) -> Slot_Map(T)
+Slot_Map(T).try_init(capacity := 0, allocator := mem.default_allocator()) -> Result(Slot_Map(T), Allocator_Error)
+```
+
+| Member | Cost | Meaning |
+| --- | --- | --- |
+| `len()`, `cap()`, `is_empty()` | O(1) | As on a dynamic array. |
+| `insert(value) -> Handle(T)`, `try_insert(value)` | O(1) amortized | Adds a value and names it. |
+| `handle in m`, `contains(handle)` | O(1) | Whether the handle names a value. |
+| `find(handle) -> Option(^T)`, `find_mut(handle) -> Option(^mut T)` | O(1) | Lend the value, or are `.none`. |
+| `m[handle]`, `m[handle] = v`, `at(handle) -> ^T` | O(1) | The value of a handle that names one. Any other panics. `m[handle]` reading copies, so a move-only value reads through `at`. |
+| `remove(handle) -> Option(T)` | O(1) | Removes the value, and is `.none` when it was removed already. Never allocates. |
+| `retain(keep)` | O(n) | Drops each value for which `keep(handle, value)` is false. Never allocates. |
+| `iter()`, `iter_mut()` | O(1) | Traverse as `(handle, value)`. `foreach` borrows, as for an array. |
+| `as_slice() -> []T`, `as_slice_mut() -> []mut T` | O(1) | The values alone, in the order of iteration. |
+| `reserve(n)`, `try_reserve(n)`, `shrink(min)`, `try_shrink(min)`, `clear()` | as on a dynamic array | Capacity, as on a dynamic array. |
+| `==` | O(n) | Whether the same handles name equal values, as in a map and its copy. |
+| `format` | O(n) | Prints as a map does: `[#0.1 = "a", #1.1 = "b"]`. A handle prints as its slot and which of the slot's values it names. |
+
+The values lie side by side in an array, so iteration costs what an array's does. A removal
+moves the last value into the gap. The order of iteration is therefore that of insertion until
+the first removal and no particular one after it, though the same operations always give the
+same order.
+
+Twelve bytes stay for every slot that was ever in use, through `clear` and `shrink` too: they
+are what an old handle is checked against. A map holds at most some four billion values, and a
+slot is given up after some two billion of them; an insertion with no slot left panics.
+
+An insertion makes room before it changes anything, so a failure to allocate, or a copy that
+fails or panics, leaves the values and their handles as they were. If a drop panics during a
+`clear`, the values not reached yet stay in the map under their handles, as in an array.
 
 ## `core:container` index sets
 

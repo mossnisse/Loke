@@ -537,7 +537,7 @@ prov_supplied_call_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
 		}
 		// A sort is a call of `core:slice`'s, which compares with the element's `<`.
 		if .Compares_Elements in effects {
-			if sorter := sort_instance(c, sequence_element(c, subject), sym.container_op); sorter != INVALID_SYMBOL {
+			if sorter := sort_instance(c, container_element(c, subject), sym.container_op); sorter != INVALID_SYMBOL {
 				prov_effect_call(graph, Effect_Call{callee = sorter}, span)
 			}
 		}

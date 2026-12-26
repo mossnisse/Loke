@@ -1,0 +1,30 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Global write effects": a call through a procedure value may run any
+// procedure of its type that is used as a value, one held in a constant included.
+
+Op :: proc(value: int) -> int;
+total: int;
+
+count :: proc(value: int) -> int {
+	total += value;
+	return total;
+}
+
+TABLE : [1]Op : {count};
+operation: Op = count;
+call :: proc($F: Op) -> int { return F(1); }
+
+// A procedure of another type is no argument for `F`.
+narrow :: proc(value: int) -> u8 { return u8(value); }
+NARROW :: call(narrow);
+
+main :: proc() {
+	at := &total;
+	a := TABLE[0](1);
+	b := operation(1);
+	c := call(count);
+	fmt.println(at^, a, b, c);
+}

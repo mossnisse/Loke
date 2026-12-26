@@ -60,8 +60,8 @@ Deferred :: struct {
 	// Index + 1 in the procedure's registration state; 0 when not registered,
 	// as under `-panic=abort`.
 	slot: int,
-	// When a compiler-owned value was registered, so an exit that owes several
-	// drops them newest first (design.md "Evaluation order").
+	// When it was registered, which no other entry shares: an exit that owes several
+	// compiler-owned values drops them newest first (design.md "Evaluation order").
 	order: int,
 }
 
@@ -569,19 +569,111 @@ pop_scope :: proc(e: ^Emitter) {
 	debug_mark_scope(e, false)
 }
 
+// The cleanup that exits to one place share: a procedure's returns, or a loop's
+// `break`s or `continue`s. An exit runs what it owes newest first, so one that
+// comes to an entry owing no more than an earlier exit did there can branch into
+// the code that one wrote. Otherwise n locals with an exit after each cost
+// n * n / 2 drops.
+@(private)
+Exit_Chain :: struct {
+	// The code that starts with an entry's cleanup and goes on to the end.
+	steps: map[Exit_Step]Exit_Code,
+	// The slot an `errdefer` of that code reads `run_cleanups`' `failed` from.
+	failed: string,
+	// The procedure's body or the loop, at whose end a debugger shows the cleanup,
+	// as no one exit's line is right for it.
+	span: Span,
+}
+
+// The entry numbered `order`, with `older` registrations to clean up after it. A
+// later exit may owe more of those: a slice literal among the arguments of a union
+// argument expansion registers with the block around the arm that holds the payload.
+@(private)
+Exit_Step :: struct {
+	order, older: int,
+}
+
+@(private)
+Exit_Code :: struct {
+	block:  string,
+	// How the exit that wrote it registered the result for the unwind.
+	result: Deferred,
+}
+
+// An exit that owes no more than this writes it all itself: that costs at most so
+// much each, and spares the code of most procedures a branch.
+@(private = "file")
+OWN_EXIT_CLEANUPS :: 8
+
+@(private)
+exit_shares_cleanups :: proc(e: ^Emitter, down_to: int, outer: Temporary_Depth) -> bool {
+	return exit_registrations(e, down_to, len(e.cleanups), outer, open_temporaries(e)) > OWN_EXIT_CLEANUPS
+}
+
+// How many registrations the scopes `down_to ..< scopes`, and the temporaries
+// between `outer` and `open`, hold.
+@(private = "file")
+exit_registrations :: proc(e: ^Emitter, down_to, scopes: int, outer, open: Temporary_Depth) -> int {
+	count := open.held - outer.held
+	for scope in e.cleanups[down_to:scopes] {
+		count += len(scope.entries)
+	}
+	for frame in outer.frames ..< open.frames {
+		count += len(e.temporaries[frame]) + int(e.stack_saves[frame] != "")
+	}
+	return count
+}
+
 // What an exit owes on its way out of every scope above `down_to`, with the
 // temporaries above `outer`: each scope's registrations, after the temporaries
 // made inside it and before those of the header it is under (design.md
-// "Temporaries and procedure boundaries"). `failed` is `run_cleanups`'.
+// "Temporaries and procedure boundaries"). `failed` is `run_cleanups`', and
+// `result` a returned value's registration for the unwind, which ends after all
+// of them. The code ends in a branch when another exit to `exits` wrote the rest.
 @(private)
-leave_scopes :: proc(e: ^Emitter, down_to: int, outer: Temporary_Depth, failed := "") {
-	open := open_temporaries(e)
-	#reverse for scope in e.cleanups[down_to:] {
-		drain_temporaries(e, scope.outer, open)
-		run_cleanups(e, scope.entries[:], failed)
-		open = scope.outer
+leave_scopes :: proc(
+	e: ^Emitter, exits: ^Exit_Chain, down_to: int, outer: Temporary_Depth, failed := "", result := Deferred{},
+) {
+	shares := exit_shares_cleanups(e, down_to, outer)
+	if shares && failed != "" {
+		exits.failed = exits.failed != "" ? exits.failed : alloca(e, "i1")
+		store_scalar(e, "i1", failed, exits.failed)
 	}
-	drain_temporaries(e, outer, open)
+	open := open_temporaries(e)
+	#reverse for scope, depth in e.cleanups[down_to:] {
+		leave_temporaries(e, scope.outer, open)
+		open = scope.outer
+		if !shares {
+			run_cleanups(e, scope.entries[:], failed)
+			continue
+		}
+		older := exit_registrations(e, down_to, down_to + depth, outer, open)
+		#reverse for entry, index in scope.entries {
+			step := Exit_Step{entry.order, older + index}
+			if code, written := exits.steps[step]; written {
+				unwind_hand_over(e, result, code.result)
+				branch(e, code.block)
+				return
+			}
+			block := new_label(e, "leave")
+			exits.steps[step] = {block, result}
+			place_label(e, block)
+			debug_mark_end(e, exits.span)
+			run_cleanups(e, scope.entries[index:][:1], entry.on_failure && failed != "" ? load(e, "i1", exits.failed) : "")
+		}
+	}
+	leave_temporaries(e, outer, open)
+	finish_temporary_drop(e, result)
+}
+
+// Drops the temporaries between `from` and `to`, and ends their stack storage,
+// which a loop would otherwise keep from every iteration.
+@(private = "file")
+leave_temporaries :: proc(e: ^Emitter, from, to: Temporary_Depth) {
+	drain_temporaries(e, from, to)
+	#reverse for saved in e.stack_saves[from.frames:to.frames] {
+		restore_stack(e, saved)
+	}
 }
 
 // Whether a cleanup an exit from the procedure runs may panic, after which the
@@ -676,7 +768,7 @@ register_implicit_drop :: proc(e: ^Emitter, symbol_id: Symbol_Id, live := true) 
 	if !sym.drop_at_exit && !sym.drop_on_unwind || len(e.cleanups) == 0 {
 		return
 	}
-	entry := Deferred{flag = flag, place = symbol_name(e, symbol_id), place_symbol = symbol_id, type = sym.type}
+	entry := Deferred{flag = flag, place = symbol_name(e, symbol_id), place_symbol = symbol_id, type = sym.type, order = next_id(e)}
 	unwind_reserve(e, &entry)
 	e.unwind.slot_by_symbol[symbol_id] = entry.slot
 	if live {

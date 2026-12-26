@@ -1,0 +1,7 @@
+L0206
+@7:2
+expected a declaration
+L0206
+@12:1
+expected a declaration
+a procedure is declared `name :: proc(...) -> Result { ... }`

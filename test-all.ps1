@@ -111,6 +111,15 @@ try {
         throw "speculation_depth is read outside speculation.odin; ask committing(c)"
     }
 
+    # The Windows shell, which deletes for `os.remove_all`, may stop a suite with a
+    # message box (compiler-architecture.md "Testing and verification").
+    $shell = Get-ChildItem src/*.odin, lsp/*.odin, tests/*.odin |
+        Select-String -Pattern '^[^/]*\bos\.remove_all\(' -CaseSensitive
+    if ($shell) {
+        $shell | ForEach-Object { Write-Host "$($_.Filename):$($_.LineNumber): $($_.Line.Trim())" }
+        throw "os.remove_all deletes through the Windows shell; use remove_tree"
+    }
+
     # Memory tracking stays on here: the unit tests are where a leak in the
     # compiler shows up, and it costs a fraction of a second. Vet covers the test
     # code too; `-vet-packages` keeps it out of Odin's own `core:testing`.

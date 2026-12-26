@@ -1,0 +1,25 @@
+2 true true true false
+true false {"b"}
+false {} 0 0 true
+2 true false true
+[1, 2, 3] true true
+true true
+true true true true
+["a", "b", "c", "d"]
+model ok true
+inserted true true false
+members, live 2 2
+again false
+members, live 2 2
+kept 20
+cloned 2 4
+equal true
+clone dropped 2 2
+retained 1 1
+cleared 0 0
+ended 0
+try_init out of memory
+first true false
+unchanged true true false
+reserve true true
+present false true true

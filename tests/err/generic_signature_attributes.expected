@@ -1,0 +1,26 @@
+L0539
+@8:22
+`@(allocator_reset)` marks an `Allocator` parameter whose region a call may end, found `int`
+L0648
+@9:24
+takes one of `none`, `result`, `stored`, or `static`
+L0648
+@9:47
+`int` carries none
+L0723
+@10:24
+L0606
+@11:26
+unknown attribute `@(alocator_reset)`
+L0332
+@15:12
+a constant declaration cannot be both `@(public)` and `@(private)`
+L0539
+@16:22
+found `int`
+L0539
+@16:49
+found `int`
+L0648
+@25:14
+`S` carries none

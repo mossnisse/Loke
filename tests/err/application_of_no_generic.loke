@@ -1,0 +1,12 @@
+package main;
+
+// Only a generic type takes arguments (design.md "Generic data types").
+Plain :: struct { x: int }
+
+main :: proc() {
+	a: Plain(int);
+	b := Plain(int){1};
+	c: int(3);
+	d: Missing(3);
+	e: Plain();
+}

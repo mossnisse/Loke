@@ -17,16 +17,12 @@ Checker :: struct {
 	// Likewise, a generic union's designated payload (`check_deferred_union_zeros`).
 	deferred_union_zeros: [dynamic]Deferred_Union_Zero,
 	using location: Checker_Location,
-	// How deep interface composition is, and how many applications the outermost
-	// one has entered, so one that composes itself is a failure, not a spin
-	// (`step_into_interface`).
+	// The interface application being checked, how deep composition is, and how many
+	// applications the outermost one has entered, so one that composes itself is a
+	// failure, not a spin (`step_into_interface`).
+	open_interface:  ^Open_Interface,
 	interface_depth: int,
 	interface_steps: int,
-	// Set by `check_finite_size` when its walk reached a record still resolving
-	// its fields, so the answer is not cached.
-	size_incomplete: bool,
-	// The types that walk has been through without an answer to cache.
-	size_open: map[Type_Id]bool,
 }
 
 // Where the code being checked sits. An on-demand check saves and restores the
@@ -292,7 +288,7 @@ bind_import_aliases :: proc(k: ^Checker, pkg: ^Package) {
 		}
 		pkg.scope.names[name] = new_symbol(k.c, Symbol {
 			name = name,
-			span = edge.span,
+			span = edge.alias_span,
 			kind = .Package_Alias,
 			type = TYPE_VOID,
 			pkg  = edge.target,
@@ -1172,13 +1168,14 @@ check_signature_parameter :: proc(
 	result.type, result.mode, result.split_receiver = normalize_signature_parameter(
 		k.c, parameter^, position, name_index, written, receiver,
 	)
-	// A split receiver's group type belongs to the names after it.
+	// A split receiver's group type belongs to the names after it,
+	// and so do its attributes (design.md "Receiver forms").
 	written_type := result.split_receiver ? receiver : written
-	result.escape = check_escape_attribute(k, parameter.attributes, written_type, parameter.span, result.mode, generic)
-	marked := has_attribute(parameter.attributes, "allocator_reset") && !result.split_receiver
-	result.resets = allocator_reset_ok(k, marked, written_type, parameter.span)
+	attributes := result.split_receiver ? nil : parameter.attributes
+	result.escape = check_escape_attribute(k, attributes, written_type, parameter.span, result.mode, generic)
+	result.resets = allocator_reset_ok(k, has_attribute(attributes, "allocator_reset"), written_type, parameter.span)
 	result.thread_check = check_thread_attributes(
-		k, parameter.attributes, written_type, result.mode, result.escape, in_foreign, result.resets, parameter.span,
+		k, attributes, written_type, result.mode, result.escape, in_foreign, result.resets, parameter.span,
 	)
 	if result.mode == .Variadic && result.type != INVALID_TYPE &&
 	   !variadic_position_ok(k, params, position, name_index, parameter.span) {
@@ -1217,7 +1214,7 @@ mark_template_receiver :: proc(k: ^Checker, d: ^Decl) {
 
 @(private = "file")
 allocator_reset_ok :: proc(k: ^Checker, marked: bool, type: Type_Id, span: Span) -> bool {
-	if !marked || type_is_allocator(k.c, type) {
+	if !marked || type == INVALID_TYPE || type_is_allocator(k.c, type) {
 		return marked
 	}
 	errorf(
@@ -1446,6 +1443,7 @@ check_param_defaults :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symbol
 	if !written {
 		return
 	}
+	settle_receiver_declaration(k)
 	outer_scope, outer_body := k.scope, k.body
 	defer k.scope, k.body = outer_scope, outer_body
 	// The body's context, so `source_location()` reports this procedure.
@@ -1465,6 +1463,15 @@ check_param_defaults :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symbol
 			pop(&k.c.pending_defaults)
 		}
 		install_symbols(k.scope, k.c, parameter.symbols)
+	}
+}
+
+// An operator's signature resolves ahead of the package's records, and its bare
+// `self` names none, so a default that selects from it needs the fields first.
+@(private = "file")
+settle_receiver_declaration :: proc(k: ^Checker) {
+	if info := type_of(k.c, k.impl_type); info != nil {
+		resolve_symbol_signature_in_place(k, info.symbol)
 	}
 }
 
@@ -1516,6 +1523,7 @@ parameter_is_poly :: proc(parameter: Parameter) -> bool {
 @(private = "file")
 infer_param_default_type :: proc(k: ^Checker, literal: ^Expr_Proc, position: int) -> Type_Id {
 	parameter := literal.signature.params[position]
+	settle_receiver_declaration(k)
 	outer_scope, outer_body := k.scope, k.body
 	defer k.scope, k.body = outer_scope, outer_body
 	enter_procedure_body(k, literal)
@@ -1747,6 +1755,10 @@ check_decl_inner :: proc(k: ^Checker, d: ^Decl) {
 			check_decl_value(k, d, value, declared, symbol_id)
 		}
 	}
+	// One at file scope or in a body has a symbol of its own, and is done above.
+	if distinct_type, is_distinct := decl_value(d).(^Type_Distinct); is_distinct {
+		apply_type_metadata(k, d, distinct_type.denoted_type)
+	}
 }
 
 // design.md "Constant declarations": a constant's written type, where its value is
@@ -1794,6 +1806,9 @@ check_definition_type :: proc(k: ^Checker, d: ^Decl, id: Symbol_Id) {
 
 @(private = "file")
 report_decl_arity :: proc(k: ^Checker, d: ^Decl) {
+	if d.has_error {
+		return // an initialiser did not parse
+	}
 	errorf(
 		k.c, d.span, "L0308", "%d name%s but %d initialiser%s",
 		len(d.names), len(d.names) == 1 ? "" : "s",
@@ -2213,6 +2228,9 @@ check_proc_body :: proc(k: ^Checker, literal: ^Expr_Proc) {
 		k.c.checked_body_symbols[literal.symbol] = true
 	}
 	literal.drop_flag_count = k.drop_flag_count
+	if literal.body_failed {
+		return // what is missing from it may be the `return`
+	}
 	if symbol.result != INVALID_TYPE && flow.can_fall_through {
 		errorf(k.c, literal.span, "L0365", "this procedure can end without returning a value")
 	}

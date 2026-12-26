@@ -8,5 +8,23 @@ L0607
 @10:4
 `@(require_results)` cannot appear on a constant declaration
 L0607
+@16:4
+`@(require_results)` cannot appear on a constant declaration
+L0607
 @17:4
 `@(require_results)` cannot appear on a constant declaration
+L0607
+@18:4
+`@(require_results)` cannot appear on a constant declaration
+L0607
+@20:4
+`@(cold)` cannot appear on a type declaration
+L0607
+@26:4
+`@(cold)` cannot appear on a type declaration
+L0607
+@27:4
+`@(require_results)` cannot appear on a constant declaration
+L0612
+@31:35
+which must be used or discarded
