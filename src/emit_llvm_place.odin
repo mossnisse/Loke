@@ -107,6 +107,7 @@ temporary_storage :: proc(e: ^Emitter, llvm: string, size: u64, align: u64 = 0) 
 	for free, index in e.large_free {
 		if free.type == spelled {
 			slot = free
+			slot.reused = true
 			unordered_remove(&e.large_free, index)
 			break
 		}
@@ -116,6 +117,26 @@ temporary_storage :: proc(e: ^Emitter, llvm: string, size: u64, align: u64 = 0) 
 	}
 	append(&e.large_taken, slot)
 	return slot.name
+}
+
+// Takes the temporary slot a large `value` of the current full expression starts
+// out of the shared ones, for a local to keep past the expression, and says
+// whether it could: one that code already written uses may be written by a cleanup
+// a later exit shares with an earlier one. The slot may be a union's, whose payload
+// the value is.
+@(private)
+keep_temporary :: proc(e: ^Emitter, value: string) -> bool {
+	from := len(e.large_marks) > 0 ? e.large_marks[len(e.large_marks) - 1] : 0
+	#reverse for slot, index in e.large_taken[from:] {
+		if slot.name == value {
+			if slot.reused {
+				return false
+			}
+			ordered_remove(&e.large_taken, from + index)
+			return true
+		}
+	}
+	return false
 }
 
 // New storage for one value of `type` within the current full expression,

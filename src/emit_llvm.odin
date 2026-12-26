@@ -275,6 +275,8 @@ Loaded_Value :: struct {
 @(private)
 Large_Slot :: struct {
 	type, name: string,
+	// Whether an earlier full expression, or operand of this one, used it too.
+	reused:     bool,
 }
 
 // `define <signature> {` and the entry label.

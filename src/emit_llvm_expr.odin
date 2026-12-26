@@ -905,7 +905,7 @@ emit_or_else :: proc(e: ^Emitter, v: ^Expr_Or_Else) -> string {
 	place_label(e, success_label)
 	taken := "zeroinitializer"
 	if !unit {
-		taken = load_place(e, payload_type, slot)
+		taken = load_temporary(e, payload_type, slot)
 	}
 	if v.borrows && emit_lifecycle(e, payload_type).managed {
 		taken = emit_clone_value(e, payload_type, taken)
@@ -997,7 +997,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 	if shape.success_type == TYPE_VOID {
 		return "zeroinitializer"
 	}
-	out := load_place(e, shape.success_type, slot)
+	out := load_temporary(e, shape.success_type, slot)
 	if v.borrows && emit_lifecycle(e, shape.success_type).managed {
 		out = emit_clone_value(e, shape.success_type, out)
 	}

@@ -282,28 +282,47 @@ emit_local_decl :: proc(e: ^Emitter, d: ^Decl) {
 			}
 			continue
 		}
-		slot := declare_local(e, symbol_id)
 		// No initializer, or `= ---`: the local starts dead, but a written `via`
 		// still binds.
 		if i >= len(d.values) || d.values[i] == nil {
-			emit_eager_via_binding(e, symbol_id, slot)
+			emit_eager_via_binding(e, symbol_id, declare_local(e, symbol_id))
 			register_implicit_drop(e, symbol_id, live = false)
 			continue
 		}
 		clones := i < len(d.value_clones) && d.value_clones[i]
-		if place := large_copy_place(e, d.values[i], sym.type, clones); place != nil {
-			// Nothing runs between reading the place and writing the new local.
-			copy_bytes(e, slot, emit_address(e, place), type_size(e.c, sym.type))
-		} else {
-			value := emit_copied_expr(e, d.values[i], sym.type, clones, destination = symbol_id)
-			store(e, sym.type, value, slot)
-		}
+		slot := emit_initialized_local(e, symbol_id, sym.type, d.values[i], clones)
 		// An empty literal has no allocator of its own, so a written `via` binds.
 		if composite, empty_literal := d.values[i].(^Expr_Composite); empty_literal && len(composite.elements) == 0 {
 			emit_eager_via_binding(e, symbol_id, slot)
 		}
 		register_implicit_drop(e, symbol_id)
 	}
+}
+
+// Declares a local and stores its initial value. A large value's temporary
+// becomes the local's storage where it can, so nothing is copied and the frame
+// holds one of the two.
+@(private = "file")
+emit_initialized_local :: proc(e: ^Emitter, symbol_id: Symbol_Id, type: Type_Id, initial: Expr, clones: bool) -> string {
+	if place := large_copy_place(e, initial, type, clones); place != nil {
+		// Nothing runs between reading the place and writing the new local.
+		slot := declare_local(e, symbol_id)
+		copy_bytes(e, slot, emit_address(e, place), type_size(e.c, type))
+		return slot
+	}
+	if is_large_value(e, type) {
+		value := emit_copied_expr(e, initial, type, clones, destination = symbol_id)
+		if keep_temporary(e, value) {
+			bind_local(e, symbol_id, value)
+			return value
+		}
+		slot := declare_local(e, symbol_id)
+		store(e, type, value, slot)
+		return slot
+	}
+	slot := declare_local(e, symbol_id)
+	store(e, type, emit_copied_expr(e, initial, type, clones, destination = symbol_id), slot)
+	return slot
 }
 
 // design.md "Destructuring": the operand is evaluated once. From a place,
@@ -509,8 +528,9 @@ emit_destination_write :: proc(
 	emit_replacing_store(e, s, index, type, value, destinations.addresses[index], guard)
 }
 
-// A destination's old value, moved aside by a write; `live` is the `i1` saying
-// whether there was one, or "" when the checker knows there was.
+// A destination's old value: `aside` is where a write moved it, or the destination
+// itself when it stays there, and `live` the `i1` saying whether there was one, or
+// "" when the checker knows there was.
 @(private = "file")
 Displaced :: struct {
 	type:  Type_Id,
@@ -522,16 +542,22 @@ Displaced :: struct {
 // moved aside, the replacement stored, and only then the old value dropped.
 // The destination's cleanup owns the replacement before the drop hook runs, so
 // a panicking hook unwinds through the replacement once and never replays the
-// old value.
+// old value. Only a hook can tell, so an old value with none is dropped where it
+// is, before the store.
 @(private = "file")
 emit_replacing_store :: proc(
 	e: ^Emitter, s: ^Stmt_Assign, index: int, type: Type_Id, value, address: string, guard := Deferred{},
 ) {
 	displaced := displace_place(e, s, index, address)
+	if displaced.aside == address {
+		drop_displaced(e, displaced)
+	}
 	store(e, type, value, address)
 	revive_place(e, s.lhs[index])
 	finish_temporary_drop(e, guard)
-	drop_displaced(e, displaced)
+	if displaced.aside != address {
+		drop_displaced(e, displaced)
+	}
 }
 
 @(private = "file")
@@ -551,8 +577,11 @@ displace_place :: proc(e: ^Emitter, s: ^Stmt_Assign, index: int, address: string
 		if state != .Live && drop_flag_of(e, symbol) != "" {
 			out.live = load(e, "i1", unwind_flag_address(e, symbol))
 		}
-		out.aside = alloca(e, llvm_type(e, type))
-		copy_bytes(e, out.aside, address, type_size(e.c, type))
+		out.aside = address
+		if type_drop_runs_hook(e.c, type) {
+			out.aside = temporary_slot(e, type)
+			copy_bytes(e, out.aside, address, type_size(e.c, type))
+		}
 	}
 	return out
 }
@@ -818,7 +847,9 @@ emit_type_switch :: proc(e: ^Emitter, s: ^Stmt_Switch, result := TYPE_VOID) -> s
 	case:
 		value = emit_expr(e, s.subject)
 	}
-	slot := value_address(e, union_type, value)
+	// A consumed subject's storage becomes the binding's, which a program may write
+	// and which drops from it.
+	slot := consumes ? owned_place(e, union_type, value) : value_address(e, union_type, value)
 	tag := emit_union_tag(e, union_type, value)
 	joined := result != TYPE_VOID && result != INVALID_TYPE ? temporary_slot(e, result) : ""
 	done := new_label(e, "typeswitch.done")
@@ -846,7 +877,7 @@ emit_type_switch :: proc(e: ^Emitter, s: ^Stmt_Switch, result := TYPE_VOID) -> s
 		} else if place != "" && names_storage(e, entry.binding_symbol) {
 			bind_local(e, entry.binding_symbol, place, computed = true)
 		} else {
-			emit_type_case_binding(e, entry, union_type, value, slot)
+			emit_type_case_binding(e, entry, union_type, value, slot, consumes)
 		}
 		// A consumed payload drops with the binding, or with the case if unbound.
 		if consumes && len(entry.fields) == 0 {
@@ -889,8 +920,12 @@ declare_case_binding :: proc(e: ^Emitter, symbol: Symbol_Id, type: Type_Id) -> s
 }
 
 @(private = "file")
-emit_type_case_binding :: proc(e: ^Emitter, entry: Switch_Case, union_type: Type_Id, value, slot: string) {
+emit_type_case_binding :: proc(e: ^Emitter, entry: Switch_Case, union_type: Type_Id, value, slot: string, consumes: bool) {
 	if entry.binding_symbol == INVALID_SYMBOL {
+		return
+	}
+	if consumes && is_large_value(e, entry.binding_type) {
+		bind_local(e, entry.binding_symbol, slot)
 		return
 	}
 	binding := declare_case_binding(e, entry.binding_symbol, entry.binding_type)

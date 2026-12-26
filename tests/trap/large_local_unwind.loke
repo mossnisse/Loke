@@ -1,0 +1,36 @@
+package main;
+
+import "core:fmt";
+
+// design.md "What the unwind runs, and what it does not": a panic drops the large
+// locals and temporaries that hold a value, and none whose block or expression has
+// ended, though their storage may be shared with those that do.
+
+@(move_only) Tracked :: struct { cells: [200]int, id: int }
+impl Tracked {
+	release :: hook(drop) proc(self: inout) { fmt.println("drop", self.id, self.cells[199]); }
+}
+Pair :: struct { first, second: Tracked, n: int }
+
+tracked :: proc(n: int) -> Tracked { return Tracked{cells = {199 = n * 10}, id = n}; }
+checked :: proc(n: int) -> int { if (n == 3) { panic("three"); } return n; }
+weigh :: proc(t: ^Tracked, n: int) -> int { return t.id + checked(n); }
+weighed :: proc(t: Tracked, n: int) -> int { return t.id + checked(n); }
+
+run :: proc(n: int) {
+	defer fmt.println("run ends");
+	{ gone := tracked(1); fmt.println(gone.id); }
+	older := tracked(2);
+	foreach (i in 1 ..< n) {
+		inner := tracked(10 + i);
+		if (i == 1) { continue; }
+		{ ended := tracked(20 + i); fmt.println(weigh(&ended, i)); }
+		pair := Pair{tracked(30 + i), tracked(40 + i), weighed(tracked(50 + i), i + 1)};
+		fmt.println(pair.n);
+	}
+}
+
+main :: proc() {
+	outer := tracked(9);
+	run(5);
+}

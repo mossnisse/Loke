@@ -1,0 +1,50 @@
+left 1
+left 2
+left 3
+5 10 16
+drop 1 10
+drop 2 20
+drop 1 10
+drop 2 20
+drop 4 40
+drop 5 50
+6 38
+drop 91 910
+505
+drop 92 920
+808
+drop 93 930
+none
+deferred 2
+drop 5 50
+drop 4 40
+drop 3 30
+drop 2 20
+drop 1 10
+12
+drop 8 80
+drop 7 70
+drop 6 60
+deferred 3
+drop 5 50
+drop 4 40
+drop 3 30
+drop 2 20
+drop 1 10
+37
+drop 6 60
+drop 8 80
+drop 7 70
+deferred 4
+drop 5 50
+drop 4 40
+drop 3 30
+drop 2 20
+drop 1 10
+49
+15 2
+26 8 big
+drop 50 500
+60 51
+drop 51 510
+drop 60 600

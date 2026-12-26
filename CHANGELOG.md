@@ -880,6 +880,9 @@ checklist.
 
 ### Changed
 
+- `x := f();` with a large result, and `x := T{...}`, copy nothing and take the stack of one `T`
+  rather than two. `or_return`, `or_else`, an assignment, and a `switch` over a temporary each make
+  a copy fewer of a large value.
 - The clone members of a large type hold at most one copy of it on the stack, where they held three.
 - `box(T{})` of a large `T` takes no stack for the literal, also where `T` owns something, such as a
   `[dynamic]int`, nor does one whose elements only read and compute.
