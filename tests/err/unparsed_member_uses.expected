@@ -1,0 +1,21 @@
+L0231
+@5:11
+expected `]` after the array length
+L0241
+@6:27
+expected a field name
+L0239
+@7:24
+expected a variant name
+L0220
+@12:11
+expected an expression
+L0220
+@13:10
+expected an expression
+L0210
+@15:13
+expected a type
+L0352
+@21:17
+1 is not representable by `string`

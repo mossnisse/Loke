@@ -943,6 +943,7 @@ resolve_struct_fields :: proc(k: ^Checker, type: Type_Id, value: ^Type_Record) {
 	}
 	if info := type_of(k.c, type); info != nil {
 		info.fields = members[:]
+		info.member_rejected = value.has_error
 		// design.md "Record layout attributes".
 		info.packed = has_attribute(value.attributes, "packed")
 		// design.md "@(positional)".

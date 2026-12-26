@@ -817,6 +817,8 @@ checklist.
 
 ### Changed
 
+- A declaration whose type did not parse still declares its names, and a record or union with a field
+  or variant that did not parse is not said to lack one, so neither adds an error at each use.
 - The index of an element read through a mutable pointer or view may write through it also where the
   element is not copyable and is passed to a call
   ([Evaluation order](docs/design.md#evaluation-order)): `one(values[bump(values)])` was `L0641`,

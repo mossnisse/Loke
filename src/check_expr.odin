@@ -718,8 +718,8 @@ check_type_selector :: proc(k: ^Checker, v: ^Expr_Selector, subject: Type_Id, ca
 	if report_conflicting_constants(k, subject, name_identifier(k.c, v.name), v.span) {
 		return
 	}
-	if info := underlying_info(k.c, subject); info != nil && info.variant_rejected && any_error_reported(k.c) {
-		return // it may be the variant whose declaration was reported
+	if member_may_be_rejected(k.c, subject) {
+		return
 	}
 	errorf(k.c, v.span, "L0408", "`%s` has no member `%s`", type_name(k.c, subject), v.name.text)
 	note_excluded_member(k, subject, v.name.text)
@@ -799,6 +799,9 @@ check_value_selector :: proc(k: ^Checker, v: ^Expr_Selector, checked: Type_Id, c
 	}
 	if member := symbol_of(k.c, find_member(k, operand, name_identifier(k.c, v.name))); signature_pending(member) {
 		errorf(k.c, v.span, "L0324", "the signature of `%s` depends on itself", v.name.text)
+		return
+	}
+	if member_may_be_rejected(k.c, operand) {
 		return
 	}
 	errorf(k.c, v.span, "L0363", "`%s` has no field or member `%s`", type_name(k.c, operand), v.name.text)

@@ -18,7 +18,7 @@ resolve_union_variants :: proc(k: ^Checker, type: Type_Id, value: ^Type_Record) 
 	}
 	info.variants = payloads
 	info.variant_names = names
-	info.variant_rejected = !ok
+	info.member_rejected = !ok || value.has_error
 	info.written_align = record_written_alignment(k, value)
 	info.thread_affine = has_attribute(value.attributes, "thread_affine")
 	info.wakes_on_drop = has_attribute(value.attributes, "wakes_on_drop")
@@ -100,10 +100,19 @@ resolve_variant_payload :: proc(k: ^Checker, variant: Variant, name: Identifier_
 	return payload, true
 }
 
+// Whether the member not found in `type` may be one whose declaration was reported.
+member_may_be_rejected :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	info := underlying_info(c, type)
+	if info != nil && info.kind == .Pointer {
+		info = underlying_info(c, info.element)
+	}
+	return info != nil && info.member_rejected && any_error_reported(c)
+}
+
 // `subject` has no variant `name`. The declaration's own error is enough where a
 // rejected variant may be the one meant.
 report_no_variant :: proc(k: ^Checker, span: Span, code: string, subject: Type_Id, name: string) {
-	if underlying_info(k.c, subject).variant_rejected && any_error_reported(k.c) {
+	if member_may_be_rejected(k.c, subject) {
 		return
 	}
 	errorf(k.c, span, code, "`%s` has no variant `%s`", type_name(k.c, subject), name)
