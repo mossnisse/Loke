@@ -345,6 +345,136 @@ The question is whether it should be public, in `core:mem` or as a method of
 its own the means. Against it: a call can apply the policy to an error that this
 allocator never gave, and one that is `.Trap` ends the program without unwinding.
 
+## A reporter for panics
+
+Should a program be able to keep a copy of its panic report? The report goes to
+standard error alone. A [windowed program](compiler-guide.md#windowed-programs)
+started from Explorer has none, so the report of a crash on a user's machine is
+lost unless a debugger is attached. A `defer` in `main` cannot stand in: it does
+not know that a panic is under way or what it said, and it does not run when
+another thread panics or under `-panic=abort`.
+
+**Recommendation:** let the root package name a reporter, as it names its
+[providers](design.md#selecting-a-provider):
+
+```loke
+@(panic_reporter = "./diagnostics:on_panic")
+package main;
+```
+
+```loke
+package diagnostics;
+
+import "core:fs";
+import "core:io";
+
+@(public)
+on_panic :: proc(report: string_view) {
+	switch (fs.append("crash.log")) {
+	case .ok(file):
+		out := move(file);
+		_ = io.write_all(inout out, report.bytes());
+	case .err:
+	}
+}
+```
+
+- **Selection.** The attribute takes a public, non-generic
+  `proc(report: string_view)`, at most once, on the root package clause only, so
+  an import cannot install one. It is not called a hook, since `hook(...)`
+  already declares lifecycle and conversion hooks.
+- **When it runs.** On the panicking thread, after the report has reached
+  standard error and before anything unwinds, under both
+  [strategies](design.md#panic-strategy). A reporter that fails has then lost
+  nothing that is written today. After the unwind would be too late: `abort` has
+  none, and a cleanup that panics or never returns would take the report with it.
+- **What it cannot do.** Resume. When it returns, the panic goes on as it does
+  now, so the reasons against [recoverable
+  panics](comments.md#recoverable-panics) stand. A panic inside it aborts, as
+  one [during unwinding](design.md#panic-during-unwinding) does.
+- **What it is given.** The text standard error got: the message, the values
+  after it, and the stack trace of a `-g` build. The runtime collects it in a
+  static buffer of fixed size, since the panic may be a failed allocation. A long
+  message is cut before the trace is, and the cut is marked.
+- **Once.** The first thread to panic runs it. Another thread that panics
+  meanwhile writes its own report to standard error and waits for the reporter
+  to return before it unwinds, or its exit would cut the reporter off. `main`
+  returning on another thread still ends the process, as it now ends an unwind.
+
+### What a reporter may touch
+
+A panic may stop a write half-way, and a mutable borrow of a global may be in use
+where it strikes. A reporter that read the global would see what the checker
+promises no one sees, and counting the reporter's effects at every operation that
+can panic would reject ordinary programs. So the reporter gives them up instead:
+
+- neither its [write effect nor its read
+  effect](design.md#global-write-effects) may name a file-scope, `static`, or
+  `thread_local` variable;
+- it may not reach through a carrier stored in one, as a
+  [task](design.md#globals-while-tasks-run) may not where the carrier reaches
+  mutable state.
+
+The first rule is stricter than a task's, which may read a global that nothing
+writes meanwhile. `core:fs` has no variables of its own, so the example passes.
+Both effects leave out [`@(synchronized)`](design.md#synchronized) variables,
+which is how a reporter gets at a path or a session number chosen at startup.
+
+That exemption also admits `log.error`, whose variables are synchronized, and no
+rule here makes it safe. A panic raised inside a sink leaves the sink's lock held
+by the panicking thread, and [locking a mutex the thread already
+holds](standard-library.md#corethread) never returns: the program would hang
+where it now ends. A selected allocator that locks has the same trap. The checker
+cannot see which locks are held, so this would be an obligation the reporter's
+documentation states: take no lock the program's other code may hold. For the
+same reason a panic should not go to the selected logger by itself.
+
+### What it would not report
+
+- **A crash that is no panic**: an access violation in foreign or unchecked code,
+  a stack overflow, or an allocator whose policy is
+  [`.Trap`](design.md#allocation-failure), which ends the program at once by
+  design. A parent that runs the program through
+  [`core:process`](standard-library.md#coreprocess) sees the exit status of all of
+  these, and standard error if it pipes it.
+- **A failure `main` returns.** It is a value, which `main` can log before it
+  returns it.
+- **Where the panic was, without `-g`.** The report of an index out of range is
+  then `loke: panic: index out of range` and nothing else. `-g` adds the trace at
+  every `-opt` level, but on Windows the names come from the PDB, which must be
+  shipped beside the program. Whether a build without `-g` should name the source
+  line is a question of its own, which a reporter would make more pressing.
+
+### Alternatives
+
+- **A procedure installed at run time.** Any import could replace the program's,
+  the last one to run would win, and a panic before the call would be missed. The
+  [providers](design.md#build-selected-providers) are fixed for the build for the
+  same reasons.
+- **An attribute naming a file.** `@(panic_log = "crash.log")` would need no
+  Loke code to run in a panic, and so none of the rules above. It cannot choose a
+  folder the user may write to, add the program's version, or show a dialog. It
+  is the fallback if the restriction on globals proves too costly.
+- **Nothing.** A parent process already covers more kinds of crash, at the price
+  of a second process and of code in every program that wants a report.
+
+### Still to settle
+
+- **Test builds.** Recommended: ignore the attribute, as
+  [`@(subsystem)`](design.md#subsystemstring) is ignored. The
+  [runner](compiler-guide.md#running-tests) reports a failed test, and a test of the
+  reporter can call it.
+- **A formatter that panics while the report is written.** It aborts today.
+  Recommended: still abort, without calling the reporter, which would otherwise
+  run while a value is half printed.
+- **The buffer's size.** 16 KiB holds a trace of roughly 300 frames.
+
+Taking it up changes [Panics and unwinding](design.md#panics-and-unwinding),
+which says that Loke code cannot observe a panic, and adds the attribute beside
+the provider selections. In the compiler it is a third name read by
+`src/providers.odin`, an effect check on one procedure, and a copy of the report
+kept by [runtime/panic.c](../runtime/panic.c).
+
 ## Alias facts for the optimizer
 
 The emitter writes `nonnull` on pointer parameters and nothing else, and a
