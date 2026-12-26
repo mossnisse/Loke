@@ -1513,6 +1513,10 @@ checklist.
 - `Deque`, `Small_Array`, and what is built on them take a record of two or more fields that carries
   a borrow, as `Deque((id: int, text: string_view))`. Naming the type was `L0526` inside the
   library.
+- A shift of a scalar that is splatted to a vector gives the same constant as it does at run time
+  ([SIMD vectors](docs/design.md#simd-vectors)). With `x: u8 = 134` and `k := 1`, `y: Simd(u8, 4) =
+  x << k` gave 134 in each lane at compile time and 12 at run time. An overflow in such an
+  expression at compile time is reported; it was not.
 
 ## [0.11.0] - 2026-12-06
 

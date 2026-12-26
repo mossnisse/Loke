@@ -1,0 +1,32 @@
+// A scalar expression splatted to a vector folds in its own type: a constant is
+// what the same code gives at run time.
+package main;
+
+import "core:fmt";
+import "core:simd";
+
+V :: Simd(u8, 4);
+W :: Simd(i16, 4);
+
+shifted :: proc() -> V { x: u8 = 134; k := 1; y: V = x << k; return y; }
+shifted_right :: proc() -> V { x: u8 = 134; k := 1; y: V = x >> k; return y; }
+added :: proc() -> V { x: u8 = 134; k := 1; return V{1, 2, 3, 4} +% (x << k); }
+updated :: proc() -> W { x: i16 = -7; y: W = 1; y +%= (x << 14); return y; }
+divided :: proc() -> W { x: i16 = -7; y: W = x / 2; return y; }
+vectors :: proc() -> V { x: V = {1, 2, 3, 4}; return x << 1; }
+
+SHIFTED :: shifted();
+SHIFTED_RIGHT :: shifted_right();
+ADDED :: added();
+UPDATED :: updated();
+DIVIDED :: divided();
+VECTORS :: vectors();
+
+main :: proc() {
+	fmt.println(SHIFTED, simd.to_array(SHIFTED) == simd.to_array(shifted()));
+	fmt.println(SHIFTED_RIGHT, simd.to_array(SHIFTED_RIGHT) == simd.to_array(shifted_right()));
+	fmt.println(ADDED, simd.to_array(ADDED) == simd.to_array(added()));
+	fmt.println(UPDATED, simd.to_array(UPDATED) == simd.to_array(updated()));
+	fmt.println(DIVIDED, simd.to_array(DIVIDED) == simd.to_array(divided()));
+	fmt.println(VECTORS, simd.to_array(VECTORS) == simd.to_array(vectors()));
+}
