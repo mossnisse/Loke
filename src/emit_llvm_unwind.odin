@@ -468,7 +468,7 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 	}
 	text := strings.builder_make()
 	replay = strings.concatenate({replay[:loads_at], strings.to_string(loads), replay[loads_at:]})
-	write_function(e, &text, replay, e.entry, e.prologue[:], e.copied[:])
+	write_function(e, &text, end_lifetimes_at_returns(e, replay), e.entry, e.prologue[:], e.copied[:])
 	append(&e.pending_thunks, strings.to_string(text))
 
 	#reverse for shadowed in u.shadowed {

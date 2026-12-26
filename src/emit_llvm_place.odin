@@ -103,19 +103,43 @@ temporary_storage :: proc(e: ^Emitter, llvm: string, size: u64, align: u64 = 0) 
 	if size <= LARGE_VALUE_BYTES {
 		return alloca(e, spelled)
 	}
-	slot := Large_Slot{type = spelled}
+	slot := Large_Slot{type = spelled, size = size}
 	for free, index in e.large_free {
 		if free.type == spelled {
 			slot = free
+			slot.reused = true
 			unordered_remove(&e.large_free, index)
 			break
 		}
 	}
 	if slot.name == "" {
 		slot.name = alloca(e, spelled)
+		append(&e.large_slots, slot)
 	}
 	append(&e.large_taken, slot)
+	begin_lifetime(e, slot)
 	return slot.name
+}
+
+// Takes the temporary slot a large `value` of the current full expression starts
+// out of the shared ones, for a local to keep past the expression, and says
+// whether it could: one that code already written uses may be written by a cleanup
+// a later exit shares with an earlier one. The slot may be a union's, whose payload
+// the value is.
+@(private)
+keep_temporary :: proc(e: ^Emitter, value: string) -> bool {
+	from := len(e.large_marks) > 0 ? e.large_marks[len(e.large_marks) - 1] : 0
+	#reverse for slot, index in e.large_taken[from:] {
+		if slot.name == value {
+			if slot.reused {
+				return false
+			}
+			ordered_remove(&e.large_taken, from + index)
+			append(&e.large_locals, slot)
+			return true
+		}
+	}
+	return false
 }
 
 // New storage for one value of `type` within the current full expression,
@@ -571,7 +595,7 @@ hold_addressed_temporary :: proc(e: ^Emitter, expr: Expr, type: Type_Id, place: 
 // one, whatever its fields hold.
 @(private)
 constant_needs_no_drop :: proc(e: ^Emitter, base: ^Expr_Base, type: Type_Id) -> bool {
-	return base_is_const(base) && !emit_lifecycle(e, type).drop_may_panic
+	return base_is_const(base) && !type_drop_runs_hook(e.c, type)
 }
 
 // An operand read by value that its operation never owns, such as a comparison

@@ -1107,6 +1107,14 @@ emit_ret :: proc(e: ^Emitter, result: Type_Id, value: string) {
 	fmt.sbprintfln(&e.b, "  ret %s %s", llvm_type(e, result), value)
 }
 
+// `emit_ret` of a large result the body has already written to `%sret`.
+@(private)
+emit_ret_sret :: proc(e: ^Emitter) {
+	emit_unwind_pop(e)
+	e.terminated = true
+	fmt.sbprintln(&e.b, "  ret void")
+}
+
 // Calls `callee` with the written `arguments` and returns its result, which a
 // large result receives through storage passed ahead of them.
 @(private)
@@ -1155,13 +1163,14 @@ synth_param_llvm :: proc(e: ^Emitter, symbol: ^Symbol, index: int) -> string {
 
 // The receiver of a synthesized member as a *value*. The bodies below read
 // their receiver's words with `extractvalue`, so one that arrived as a pointer
-// is loaded once here rather than every body learning both spellings.
+// is loaded once here rather than every body learning both spellings. A large one
+// is read where it is, borrowed for the call.
 @(private)
 synth_receiver_value :: proc(e: ^Emitter, symbol: ^Symbol) -> string {
 	if !param_mode_is_pointer(symbol_param_mode(e.c, symbol, 0)) {
 		return "%arg0"
 	}
-	return load_place(e, symbol.params[0], "%arg0")
+	return load_temporary(e, symbol.params[0], "%arg0")
 }
 
 // One typed operand, parameter `index`, of a direct call to `hook` when the
@@ -1180,7 +1189,8 @@ hook_argument :: proc(e: ^Emitter, hook: Symbol_Id, index: int, type: Type_Id, a
 // The receiver operand for a direct call to `hook` when the caller holds the
 // receiver as a value. design.md "Receiver forms": a `self: ^` receiver wants
 // the address of the value, so a held one is spilled here — once, and LLVM folds
-// the round trip away. A caller that already has the address passes it straight.
+// the round trip away. A large one is an address already, as is one a caller has
+// the address of.
 @(private)
 call_receiver_operand :: proc(
 	e: ^Emitter, hook: Symbol_Id, type: Type_Id, value: string,
@@ -1189,9 +1199,7 @@ call_receiver_operand :: proc(
 	if sym == nil || !param_mode_is_pointer(symbol_param_mode(e.c, sym, 0)) {
 		return param_llvm(e, type, .Value), passed_operand(e, type, value)
 	}
-	slot := temporary_slot(e, type)
-	store(e, type, value, slot)
-	return "ptr", slot
+	return "ptr", value_address(e, type, value)
 }
 
 @(private)

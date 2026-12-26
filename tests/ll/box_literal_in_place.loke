@@ -1,0 +1,24 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// A boxed large literal takes no storage in the frame: a constant has nothing to
+// drop while it waits for the allocation, whatever its type owns, and one whose
+// elements only read and compute is built in the allocation.
+
+Spot :: struct { x, y: int }
+Big :: struct { cells: [4096]int, spot: Spot, name: string, list: [dynamic]string }
+
+@(cold) zero :: proc() -> Box(Big) { return box(Big{}); }
+@(cold) expected :: proc() -> Box(Big) { return box({}); }
+@(cold) filled :: proc(x: int, from: ^Spot, allocator: mem.Allocator) -> Box(Big) {
+	spare := box(Big{spot = from^, name = "spare"}, allocator);
+	if (spare.spot.y == x) { return spare; }
+	return box(Big{spot = Spot{x = x, y = from.y}, name = "filled"});
+}
+
+main :: proc() {
+	from := Spot{1, 2};
+	fmt.println(zero().spot.x, expected().spot.y, filled(3, &from, mem.default_allocator()).name);
+}

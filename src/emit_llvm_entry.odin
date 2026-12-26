@@ -63,6 +63,11 @@ entry_call_attributes :: proc(e: ^Emitter) -> string {
 	return e.c.debug_info ? " noinline" : ""
 }
 
+// Neither is a test inlined into the entry that runs them all, whose frame would
+// hold the locals of every one of them while each runs.
+@(private = "file")
+TEST_CALL_ATTRIBUTES :: " noinline"
+
 // compiler-guide.md "CPU levels": an object build has no entry to check from,
 // so above baseline it carries a baseline static constructor that does, which
 // the host's C runtime runs before the host's `main`.
@@ -152,13 +157,13 @@ emit_test_entry :: proc(e: ^Emitter) {
 		branch_if(e, run, body, next)
 		place_label(e, body)
 		if !runner.fallible {
-			fmt.sbprintfln(&e.b, "  call void %s()%s", runner.name, entry_call_attributes(e))
+			fmt.sbprintfln(&e.b, "  call void %s()%s", runner.name, TEST_CALL_ATTRIBUTES)
 			branch(e, next)
 		} else {
 			if failed == "" {
 				failed = new_label(e, "test.failed")
 			}
-			status := emit_value(e, "call i32 %s()", runner.name)
+			status := emit_value(e, "call i32 %s()%s", runner.name, TEST_CALL_ATTRIBUTES)
 			branch_if(e, icmp_zero(e, "i32", status, equal = false), failed, next)
 		}
 		place_label(e, next)

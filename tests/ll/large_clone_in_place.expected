@@ -1,0 +1,8 @@
+define internal void @loke.i.Big.try_clone(ptr noalias %sret, ptr %arg0, ptr %arg1)
+define private i32 @loke.cclone.*(ptr %out, ptr %src, ptr %a)
+call void @llvm.memset.p0.i64(ptr %sret, i8 0, i64 32832, i1 false)
+getelementptr inbounds %struct.Big.*, ptr %sret, i32 0, i32 2
+call void @loke.i.Big.try_clone(ptr %t*, ptr %src, ptr %a)
+call void @llvm.memcpy.p0.p0.i64(ptr %out, ptr %t*, i64 32824, i1 false)
+define private i1 @loke.boxclone.*(ptr %out, ptr %src, ptr %a)
+not = alloca %struct.Big.

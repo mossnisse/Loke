@@ -1,0 +1,73 @@
+package main;
+
+import "core:fmt";
+import "core:os";
+
+// What the optimizer leaves of large values in frames. A comment before each
+// procedure says how many `Big`s, of 16 KB, `frames_hold_what_lives_at_once` lets
+// its frame hold.
+Big :: struct { cells: [2048]int, list: [dynamic]int }
+Wide :: struct { cells: [2050]int }
+
+@(cold)
+fill :: proc(b: inout Big, n: int) { b.cells[n & 2047] = n; b.list.append(n); }
+@(cold)
+fill_wide :: proc(w: inout Wide, n: int) { w.cells[n & 2047] = n; }
+@(cold)
+total :: proc(b: ^Big) -> int { return b.cells[1] + b.list.len(); }
+
+// holds 0: the literal has nothing to drop, so it waits for the allocation
+@(cold)
+boxed_literal :: proc() -> Box(Big) { return box(Big{}); }
+
+// holds 0: its elements only read
+@(cold)
+boxed_wide :: proc(n: int) -> Box(Wide) { return box(Wide{cells = {1 = n}}); }
+
+// holds 1: a literal that owns something is held until there is an allocation
+@(cold)
+boxed_owner :: proc(list: move [dynamic]int) -> Box(Big) { return box(Big{list = move(list)}); }
+
+// holds 1: the initial value is the local
+@(cold)
+one_local :: proc(n: int) -> int { b := Big{cells = {2 = n}}; fill(inout b, n); return total(&b); }
+
+// holds 1: no two of them live at once
+@(cold)
+siblings :: proc(n: int) -> int {
+	sum := 0;
+	{ a := Big{}; fill(inout a, n); sum += total(&a); }
+	{ b := Big{}; fill(inout b, n + 1); sum += total(&b); }
+	{ w := Wide{}; fill_wide(inout w, n); if (w.cells[3] == 7) { return 7; } sum += w.cells[4]; }
+	foreach (i in 0 ..< n) {
+		c := Big{};
+		fill(inout c, i);
+		if (total(&c) == 9) { break; }
+		sum += total(&c);
+	}
+	if (sum == 3) {
+		d := Wide{};
+		fill_wide(inout d, sum);
+		sum += d.cells[3];
+	}
+	return sum;
+}
+
+// holds 1: the old value drops where it is, and only the new one is held
+@(cold)
+replaced :: proc(b: inout Big, n: int) { b = Big{cells = {5 = n}}; }
+
+// holds 1: `clone` holds what `try_clone` hands it, which builds that in place
+@(cold)
+cloned :: proc(all: ^[dynamic]Big) -> [dynamic]Big { return all^.clone(); }
+
+main :: proc() {
+	n := os.args.len();
+	b := box(Big{});
+	replaced(inout b^, n);
+	list: [dynamic]int = {};
+	all: [dynamic]Big = {};
+	all.resize(1);
+	fmt.println(total(&boxed_literal()^), boxed_wide(n).cells[1], total(&boxed_owner(move(list))^));
+	fmt.println(one_local(n), siblings(n), total(&b^), cloned(&all).len());
+}

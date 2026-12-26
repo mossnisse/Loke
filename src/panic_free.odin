@@ -162,6 +162,36 @@ expr_may_panic_itself :: proc(c: ^Compiler, e: Expr) -> bool {
 	return true
 }
 
+// Whether evaluating `e` only reads and computes: it calls nothing, cannot panic
+// or leave its expression, and takes nothing owned. The compiler may then evaluate
+// it later than written, when nothing in between writes what it reads.
+@(private)
+expr_is_inert :: proc(c: ^Compiler, e: Expr) -> bool {
+	if expr_cannot_panic(c, e) {
+		return true
+	}
+	base := expr_base(e)
+	if base == nil || base.has_error || expression_converts_storage(e) {
+		return false
+	}
+	#partial switch v in e {
+	case ^Expr_Composite:
+		kind := underlying_kind(c, base.type)
+		if v.capture != nil || kind != .Struct && kind != .Array {
+			return false
+		}
+		for element in v.elements {
+			if !expr_is_inert(c, element.value) {
+				return false
+			}
+		}
+		return true
+	case ^Expr_Ident, ^Expr_Selector, ^Expr_Postfix:
+		return !type_is_managed(c, base.type) && expr_cannot_panic_operand(c, e)
+	}
+	return false
+}
+
 @(private)
 expr_cannot_panic :: proc(c: ^Compiler, e: Expr) -> bool {
 	base := expr_base(e)

@@ -1560,6 +1560,7 @@ be file-private. Paths below are relative to `src/`.
 | `emit_llvm_erased.odin` | Erased views: `dyn` values and slot calls, witness tables and their thunks, and the forwarding bodies of `dyn I` and `dyn proc`. |
 | `emit_llvm_math.odin` | The `core:math` bit and floating-point instruction built-ins, dispatched from `emit_math_builtin`. |
 | `emit_llvm_cleanup.odin` | Cleanup registration: scopes, full-expression frames, and held values. |
+| `emit_llvm_lifetime.odin` | Lifetime markers of large locals and temporaries, by which LLVM shares their storage. |
 | `emit_llvm_unwind.odin` | Panic replay: a procedure's registration state and its generated thunk. |
 | `emit_llvm_lifecycle.odin` | Value clones and drops, and the generated `try_clone` and `clone` members. |
 | `emit_llvm_containers.odin` | Container operation tables, construction, synthesized element/key bodies, and map access. |
@@ -1647,6 +1648,18 @@ Preserve these lowering rules:
   map entry's address and value wait in slots its literal's entries share
   (`park_map_entry`), as a value used past the block defining it takes a stack
   slot of its own at `-opt=none`; `long_literal_frames_do_not_grow` guards this.
+- A large value is not copied to be owned. One an operation holds, or a `switch`
+  consumes, drops from the temporary it is in (`owned_place`), and a local's
+  initial value leaves its temporary to the local (`keep_temporary`). A clone reads
+  its source in place and builds its copy in the result (`clone_operand`,
+  `emit_fieldwise_try_clone_body`).
+- A large local or temporary is marked with where its lifetime begins and ends,
+  so that LLVM gives those that never live at once one place in the frame
+  (`emit_llvm_lifetime.odin`). Storage taken by any other name than
+  `declare_local` or `temporary_slot` keeps a place of its own. Nothing may read a
+  marked slot outside its lifetime, the panic replay included: clear its action
+  before the slot ends. The [AddressSanitizer](#addresssanitizer) run reports a read
+  that does.
 - A smaller struct, array, or union is a first-class value, but `store` writes
   one that only moves between two places with `llvm.memcpy` and a zero one with
   `llvm.memset`, as clang does for C. Clang's fast instruction selector
@@ -1768,6 +1781,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `doc/`, `examples/` | Generated documentation and classified real example programs with expected output. |
 | `test/` | Test builds: the `-test` runner's report against `.expected`, exiting 1 when it lists a failure. `test_tree/` is a tree input's report. `core/...` and `base/...` are also tested as trees, and must pass. |
 | `api/` | Interface files: `-api-check` against each case's checked-in `api.loki`, with and without `-debug`, and `-api` restoring them to a copy. |
+| `frames/` | Stack that clang gives procedures with large values in an optimized build, against the number of them each may hold. |
 | `asan/` | Broken programs, each of which AddressSanitizer must report as the kind of error in its `.expected`. |
 | `debugger/` | Debug information: a debugger runs a `-g` build, stops in it, and shows the caller's locals: cdb through the Natvis rules on Windows, lldb through `editors/lldb/loke.py` on Linux. |
 | `tutorial_test.odin` | Programs, auxiliary files, outputs, panics, and diagnostics extracted from tutorial fences. |
@@ -1874,8 +1888,8 @@ builds each `run/` and `trap/` case, and `runtime/*.c`, with Clang's
 AddressSanitizer. Each case must behave as its expectations say, and neither it
 nor a process it starts may be reported. It finds a read or write outside an
 object on the heap, on the stack, or in a global, and a use of memory after it
-was freed or of a frame after its procedure returned, whether or not the output
-shows it. Before the corpora it runs the broken programs in `tests/asan/`, which
+was freed, of a large local after its block ended, or of a frame after its
+procedure returned, whether or not the output shows it. Before the corpora it runs the broken programs in `tests/asan/`, which
 must be reported, so that a sanitizer that sees nothing cannot pass. Only
 `-Full` runs it: it takes about six minutes on six cores on Windows, much of it
 the sanitizer's own start in each process, and two on Linux. To run it alone:

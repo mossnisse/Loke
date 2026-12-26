@@ -31,7 +31,9 @@ box_block_align :: proc(c: ^Compiler, element: Type_Id) -> u64 {
 // `box(value[, allocator])` and `try_box(...)`, and the headerless allocation
 // `unsafe.new` and `unsafe.try_new` hand out as a `[^]T`. The payload is held as
 // a temporary until the allocation publishes it, so a failure or a panic on the
-// way drops it exactly once.
+// way drops it exactly once. A constant with nothing to drop is not held, and a
+// literal that can wait for the allocation is built in it, so neither takes
+// storage in the frame.
 @(private)
 emit_box_new :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 	checked := v.operation.(Call_Allocation)
@@ -48,9 +50,26 @@ emit_box_new :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 	widened := copied != payload
 	operations := emit_lifecycle(e, copied)
 	copies := operations.managed && expression_is_borrowed_place(v.bound[0])
-	value := copies && widened ? emit_expr_at(e, v.bound[0], copied) : emit_expr(e, v.bound[0])
+	// design.md "Evaluation order" has the value evaluated before the allocator
+	// operand and the allocation. Where neither can tell, a literal waits for its
+	// storage, and a large place is read where it is.
+	waits := len(v.bound) < 2 || v.bound[1] == nil || expr_is_inert(e.c, v.bound[1])
+	literal := waits ? literal_built_in_box(e, v.bound[0], payload) : nil
+	place := waits ? large_copy_place(e, v.bound[0], payload, copies) : nil
+	value := ""
+	switch {
+	case literal != nil:
+	case place != nil:
+		value = emit_address(e, place)
+	case copies && waits:
+		value, _ = emit_copy_source(e, v.bound[0], payload)
+	case copies && widened:
+		value = emit_expr_at(e, v.bound[0], copied)
+	case:
+		value = emit_expr(e, v.bound[0])
+	}
 	guard := Deferred{}
-	if !copies {
+	if literal == nil && !copies && !constant_needs_no_drop(e, expr_base(v.bound[0]), payload) {
 		guard = hold_temporary_value(e, payload, value)
 	}
 	allocator := emit_allocator_operand(e, v, 1)
@@ -96,11 +115,15 @@ emit_box_new :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 	branch(e, done_label)
 
 	place_label(e, publish_label)
+	destination := block
 	if header {
 		store_scalar(e, "ptr", allocator, block)
-		store(e, payload, value, box_payload_at(e, payload, block))
+		destination = box_payload_at(e, payload, block)
+	}
+	if literal != nil {
+		emit_composite_into(e, literal, destination, payload)
 	} else {
-		store(e, payload, value, block)
+		store(e, payload, value, destination)
 	}
 	finish_temporary_drop(e, guard)
 	store_scalar(e, "ptr", block, block_slot)
@@ -109,6 +132,19 @@ emit_box_new :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 	place_label(e, done_label)
 	published := load(e, "ptr", block_slot)
 	return emit_alloc_outcome(e, v, as_type, is_null(e, published), published, allocator)
+}
+
+// A boxed large literal that can be built in the allocation once there is one, or
+// nil: evaluating its elements runs no code, and cannot panic or leave. They own
+// nothing either, so a refused allocation has nothing to drop.
+@(private = "file")
+literal_built_in_box :: proc(e: ^Emitter, expr: Expr, payload: Type_Id) -> ^Expr_Composite {
+	literal, is_literal := expr.(^Expr_Composite)
+	if !is_literal || base_is_const(&literal.base) || literal.backing != INVALID_TYPE || !is_large_value(e, payload) ||
+	   expression_converts_storage(expr) || type_drop_runs_hook(e.c, payload) || !expr_is_inert(e.c, expr) {
+		return nil
+	}
+	return literal
 }
 
 @(private = "file")
@@ -186,10 +222,10 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 			origin := box_payload_at(e, payload, emit_value(e, "load ptr, ptr %%src, align %d", HANDLE_SLOT_ALIGN))
 			managed := emit_lifecycle(e, payload).managed
 			// Plain data is its own clone, read before the allocation is made.
-			source, value := "", ""
+			value := ""
 			if managed {
-				source = alloca(e, llvm_type(e, payload))
-				ok := emit_try_clone_into(e, payload, source, origin, allocator)
+				ok: string
+				value, ok = try_clone_value(e, payload, origin, allocator)
 				cloned_label, refused_label := new_label(e, "boxclone.cloned"), new_label(e, "boxclone.refused")
 				branch_if(e, ok, cloned_label, refused_label)
 				place_label(e, refused_label)
@@ -197,8 +233,6 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 				fmt.sbprintln(&e.b, "  ret i1 false")
 				e.terminated = true
 				place_label(e, cloned_label)
-				// Storage only this thunk writes, so a large clone is not copied again.
-				value = load_temporary(e, payload, source)
 			} else {
 				value = load_place(e, payload, origin)
 			}
@@ -209,7 +243,7 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 			if managed {
 				// The drop may allocate, which would replace the refusal just noted.
 				refused := emit_take_refusal(e)
-				emit_drop_place(e, payload, source)
+				emit_drop_place(e, payload, owned_place(e, payload, value))
 				emit_restore_refusal(e, allocator, refused)
 			}
 			emit_unwind_pop(e)

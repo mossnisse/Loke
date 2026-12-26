@@ -1,0 +1,93 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// design.md "Lifecycle hooks and resource types": copying a large value copies
+// each part once, a refused part drops the ones before it, and the source keeps
+// what it held.
+
+Part :: struct { id: int }
+impl Part {
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Part, Allocator_Error) {
+		if (self.id == 7) { return .err(Allocator_Error{}); }
+		return .ok(Part{self.id + 100});
+	}
+	release :: hook(drop) proc(self: inout) { if (self.id != 0) { fmt.println("drop", self.id); } }
+}
+Row :: struct { cells: [100]int, list: [dynamic]int, name: string, tail: int }
+Hooked :: struct { cells: [100]int, first: Part, list: [dynamic]int, parts: [2]Part, tail: int }
+Either :: union { row: Row, plain: [120]int, empty }
+@(packed) Packed :: struct { tag: u8, row: Row }
+
+row_of :: proc(n: int) -> Row {
+	out := Row{cells = {99 = n}, name = "row" + "s", tail = n + 1};
+	out.list.append(n);
+	return out;
+}
+
+show :: proc(r: ^Row) { fmt.println(r.cells[99], r.list[0], r.name, r.tail); }
+
+main :: proc() {
+	source := row_of(3);
+	other := source.clone();
+	other.list[0] = 4;
+	other.cells[99] = 5;
+	show(&source);
+	show(&other);
+
+	boxed := box(source);
+	boxed.list[0] = 6;
+	again := boxed.clone();
+	show(&source);
+	show(&again^);
+
+	rows: [2]Row = {row_of(1), row_of(2)};
+	copies := rows.clone();
+	copies[1].list[0] = 20;
+	show(&rows[1]);
+	show(&copies[1]);
+
+	either := Either.row(row_of(8));
+	switch (either.clone()) {
+	case .row(r): show(&r);
+	case .plain, .empty: fmt.println("wrong");
+	}
+	plain := Either.plain({119 = 9});
+	switch (plain.clone()) {
+	case .plain(cells): fmt.println(cells[119]);
+	case .row, .empty: fmt.println("wrong");
+	}
+
+	packed := Packed{tag = 1, row = row_of(11)};
+	unpacked := packed.clone();
+	unpacked.row.list[0] = 12;
+	fmt.println(packed.row.list[0], unpacked.row.list[0], unpacked.row.tail);
+
+	// The second row does not fit, so the copy of the first is dropped.
+	room: [512]u8 = {};
+	arena := mem.Arena.from_buffer(room[mut :]);
+	switch (rows.try_clone(arena.allocator())) {
+	case .ok: fmt.println("copied");
+	case .err: fmt.println("refused");
+	}
+	big := row_of(1);
+	big.list.resize(200);
+	switch (big.try_clone(arena.allocator())) {
+	case .ok: fmt.println("copied");
+	case .err: fmt.println("refused");
+	}
+
+	refuses := Hooked{first = Part{1}, parts = {Part{2}, Part{7}}, tail = 1};
+	refuses.list.append(1);
+	switch (refuses.try_clone(mem.default_allocator())) {
+	case .ok: fmt.println("copied");
+	case .err: fmt.println("refused");
+	}
+
+	shared := Hooked{first = Part{5}, parts = {Part{3}, Part{4}}, tail = 6};
+	shared.list.append(42);
+	kept := shared.clone();
+	fmt.println(kept.first.id, kept.parts[1].id, shared.tail, shared.list.len());
+	fmt.println("end");
+}

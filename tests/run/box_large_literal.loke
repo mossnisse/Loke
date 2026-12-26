@@ -1,0 +1,77 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// design.md "Owned values" and "Evaluation order": a boxed large literal holds
+// what it was given and drops it once, wherever the compiler builds it: its
+// elements are evaluated before the allocator operand and the allocation, a
+// refused allocation drops the value, and an element that leaves drops the parts
+// before it.
+
+@(move_only) Tracked :: struct { id: int }
+impl Tracked {
+	release :: hook(drop) proc(self: inout) { if (self.id != 0) { fmt.println("drop", self.id); } }
+}
+Spot :: struct { x, y: int }
+Plain :: struct { cells: [100]int, spot: Spot }
+Big :: struct { cells: [100]int, spot: Spot, name: string, list: [dynamic]int }
+Held :: struct { cells: [100]int, first, second: Tracked, n: int }
+@(move_only) Loud :: struct { cells: [100]int }
+impl Loud {
+	release :: hook(drop) proc(self: inout) { fmt.println("loud", self.cells[0]); }
+}
+
+pick :: proc(n: inout int, allocator: mem.Allocator) -> mem.Allocator { n = 50; return allocator; }
+
+halted :: proc(n: Option(int)) -> Option(Box(Held)) {
+	return .some(box(Held{first = Tracked{1}, second = Tracked{2}, n = n or_return}));
+}
+
+listed :: proc(n: int) -> [dynamic]int { out: [dynamic]int = {}; out.append(n); return out; }
+
+main :: proc() {
+	zero: Box(Big) = box({});
+	zero.list.append(3);
+	fmt.println(zero.cells[99], zero.spot.x, zero.name.len(), zero.list[0]);
+
+	from := Spot{4, 5};
+	filled := box(Big{cells = {1 = from.x, 5 ..= 98 = 7}, spot = from, name = "filled"});
+	fmt.println(filled.cells[0], filled.cells[1], filled.cells[98], filled.cells[99], filled.spot.y, filled.name);
+
+	list := listed(8);
+	moved := box(Big{list = move(list), spot = Spot{x = from.y}});
+	fmt.println(moved.list[0], moved.spot.x, moved.spot.y);
+
+	// The element reads `n` before the allocator operand writes it.
+	n := 1;
+	ordered := box(Plain{spot = Spot{x = n}}, pick(inout n, mem.default_allocator()));
+	fmt.println(ordered.spot.x, n);
+
+	room: [256]u8 = {};
+	arena := mem.Arena.from_buffer(room[mut :]);
+	small := arena.allocator();
+	switch (try_box(Plain{spot = Spot{x = n}}, small)) {
+	case .ok: fmt.println("ok");
+	case .err: fmt.println("refused");
+	}
+	switch (try_box(Big{list = listed(9)}, small)) {
+	case .ok: fmt.println("ok");
+	case .err: fmt.println("refused");
+	}
+	switch (try_box(Held{first = Tracked{3}, second = Tracked{4}}, small)) {
+	case .ok: fmt.println("ok");
+	case .err: fmt.println("refused");
+	}
+	switch (try_box(Loud{}, small)) {
+	case .ok: fmt.println("ok");
+	case .err: fmt.println("refused");
+	}
+
+	switch (halted(.none)) {
+	case .some: fmt.println("some");
+	case .none: fmt.println("none");
+	}
+	held := halted(.some(6));
+	fmt.println("end");
+}

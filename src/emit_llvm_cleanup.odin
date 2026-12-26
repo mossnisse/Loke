@@ -207,9 +207,24 @@ guard_built_element :: proc(e: ^Emitter, element: Type_Id, place: string) -> Def
 @(private)
 hold_temporary_value :: proc(e: ^Emitter, type: Type_Id, value: string, storage := "") -> Deferred {
 	if !emit_lifecycle(e, type).managed { return Deferred{} }
-	place := storage != "" ? storage : alloca(e, llvm_type(e, type))
-	store(e, type, value, place)
+	place := storage
+	if place == "" {
+		place = owned_place(e, type, value)
+	} else {
+		store(e, type, value, place)
+	}
 	return hold_built_part(e, type, place)
+}
+
+// Where an owned `value` is dropped from. A large one is already in storage only
+// its producer wrote, and no one else owns it, so that storage serves; but a drop
+// writes to its place, which a constant's global does not allow.
+@(private)
+owned_place :: proc(e: ^Emitter, type: Type_Id, value: string) -> string {
+	if is_large_value(e, type) && value[0] == '%' {
+		return value
+	}
+	return spill(e, type, value)
 }
 
 // A completed part, at `place`, of a value an expression is still building, as an
@@ -303,6 +318,7 @@ pop_temporaries :: proc(e: ^Emitter) {
 	delete(pop(&e.temporaries))
 	// Nothing reads a value temporary after its full expression.
 	mark := pop(&e.large_marks)
+	end_lifetimes(e, e.large_taken[mark:])
 	append(&e.large_free, ..e.large_taken[mark:])
 	resize(&e.large_taken, mark)
 	if saved := pop(&e.stack_saves); !e.terminated {
@@ -379,6 +395,7 @@ end_operand_temporaries :: proc(e: ^Emitter, mark: Operand_Temporaries, types: .
 			return
 		}
 	}
+	end_lifetimes(e, e.large_taken[mark.large:])
 	append(&e.large_free, ..e.large_taken[mark.large:])
 	resize(&e.large_taken, mark.large)
 }
@@ -530,11 +547,13 @@ Cleanup_Scope :: struct {
 	kind:    Cleanup_Scope_Kind,
 	entries: [dynamic]Deferred,
 	outer:   Temporary_Depth,
+	// How many large locals are older than the scope.
+	large_locals: int,
 }
 
 @(private)
 push_scope :: proc(e: ^Emitter, kind := Cleanup_Scope_Kind.Block) {
-	append(&e.cleanups, Cleanup_Scope{kind = kind, outer = open_temporaries(e)})
+	append(&e.cleanups, Cleanup_Scope{kind = kind, outer = open_temporaries(e), large_locals = len(e.large_locals)})
 	debug_mark_scope(e, true)
 }
 
@@ -565,7 +584,9 @@ pop_scope :: proc(e: ^Emitter) {
 	if !e.terminated {
 		run_cleanups(e, innermost_scope(e).entries[:])
 	}
-	pop(&e.cleanups)
+	older := pop(&e.cleanups).large_locals
+	end_lifetimes(e, e.large_locals[older:])
+	resize(&e.large_locals, older)
 	debug_mark_scope(e, false)
 }
 
@@ -867,6 +888,5 @@ emit_discarded_temporary :: proc(e: ^Emitter, expr: Expr, value: string) {
 	if expression_is_borrowed_place(expr) {
 		return
 	}
-	slot := spill(e, base.type, value)
-	emit_drop_place(e, base.type, slot)
+	emit_drop_place(e, base.type, owned_place(e, base.type, value))
 }

@@ -890,6 +890,17 @@ checklist.
 
 ### Changed
 
+- Large locals and temporaries, those over 128 bytes, share their place in the frame at
+  `-opt=minimal` and above where their blocks or statements never run at once. With the changes
+  below, a game's largest frame went from 654 KB to 317.
+- `x := f();` with a large result, and `x := T{...}`, copy nothing and take the stack of one `T`
+  rather than two. `or_return`, `or_else`, an assignment, and a `switch` over a temporary each make
+  a copy fewer of a large value.
+- The clone members of a large type hold at most one copy of it on the stack, where they held three.
+- `box(T{})` of a large `T` takes no stack for the literal, also where `T` owns something, such as a
+  `[dynamic]int`, nor does one whose elements only read and compute.
+- Each test runs in a frame of its own, where a test build could hold the locals of every test on the
+  stack while each ran.
 - A declaration whose type did not parse still declares its names, and a record or union with a field
   or variant that did not parse is not said to lack one, so neither adds an error at each use.
 - The index of an element read through a mutable pointer or view may write through it also where the

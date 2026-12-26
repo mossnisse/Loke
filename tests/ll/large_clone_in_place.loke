@@ -1,0 +1,21 @@
+package main;
+
+import "core:fmt";
+
+// The copy of a large value is built in its result and reads its source where it
+// is, so the frames of its clone members hold at most the one result a member is
+// handed by the next.
+Big :: struct { cells: [4096]int, name: string, list: [dynamic]int }
+
+@(cold)
+copied :: proc(from: ^[dynamic]Big) -> [dynamic]Big { return from^.clone(); }
+
+main :: proc() {
+	all: [dynamic]Big = {};
+	all.resize(2);
+	all[1].list.append(4);
+	other := copied(&all);
+	boxed := box(Big{name = "boxed"});
+	again := boxed.clone();
+	fmt.println(other[1].list[0], other.len(), again.name);
+}

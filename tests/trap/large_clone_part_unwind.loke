@@ -1,0 +1,27 @@
+package main;
+
+import "core:fmt";
+
+// design.md "What the unwind runs, and what it does not": the copy of a large
+// record is built in its caller's storage, and a part's `hook(copy)` that panics
+// releases the parts copied before it, once, and not the incomplete record.
+Part :: struct { id: int }
+impl Part {
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Part, Allocator_Error) {
+		if (self.id == 3) { panic("copy failed"); }
+		return .ok(Part{self.id + 100});
+	}
+	release :: hook(drop) proc(self: inout) { fmt.println("drop", self.id); }
+}
+@(fieldwise_copy) Big :: struct { cells: [4096]int, first: Part, list: [dynamic]int, parts: [2]Part }
+impl Big {
+	release :: hook(drop) proc(self: inout) { fmt.println("big", self.cells[1]); }
+}
+
+main :: proc() {
+	source := Big{cells = {1 = 8}, first = Part{1}, parts = {Part{2}, Part{3}}};
+	source.list.append(1);
+	copies: [dynamic]Big = {};
+	copies.append(source);
+	fmt.println("unreached");
+}
