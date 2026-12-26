@@ -717,6 +717,9 @@ checklist.
   `first`, `last`, `at_or_after` and its three relatives, `range`, `pop_first`, and iteration from
   either end, beside the operations of a `map` and a `Set`. `Ordered_Map_By` and `Ordered_Set_By`
   take a comparator ([Ordered maps and sets](docs/standard-library.md#ordered-maps-and-sets)).
+- `core:container` has `Slot_Map(T)`, whose `insert` returns a `Handle(T)` that names the value
+  until it is removed and then nothing, for graphs and tables of entities whose parts refer to
+  each other ([Slot maps](docs/standard-library.md#slot-maps)). `examples/entities.loke` uses it.
 
 ### Changed
 

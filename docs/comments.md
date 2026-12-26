@@ -5713,6 +5713,22 @@ boundaries and API shapes follow a few common choices:
   gives a place that exists, and only the built-in map's form creates one
   ([Indexing and slicing](design.md#indexing-and-slicing)). `insert` adds, and `m[key]`
   can then be read, written, and changed in place.
+- **A `Slot_Map` keeps its values side by side, and its slots apart.** With the values in
+  the slots, finding one would take one step instead of two, and iterating would pass
+  over the holes that removals leave, for the rest of the map's life. A table of entities
+  is walked every frame. The values are then an ordinary dynamic array, so its hooks and
+  a slice of it are free, and no unchecked code is needed. A slot records which slot each
+  position belongs to as well, so the vacant ones are simply those past the values: there
+  is no free list whose end needs a mark, and one array fewer to grow.
+- **A stale handle never names a later value, whatever the count.** A slot counts its
+  values in 32 bits, which a program that spawns and removes a million a second in one
+  slot uses up within an hour. Wrapping would let an old handle match again, silently. The
+  slot is given up instead, at a cost of twelve bytes. For the same reason `shrink` and
+  `clear` keep the slots.
+- **A `Handle(T)` carries the type it finds and not the map.** The type costs nothing and
+  refuses a handle to another table. Telling two maps of one type apart would take a
+  number for each map, in every handle, and a copy of a map answers to the handles of the
+  original, which is what a snapshot wants.
 - **None of these is a language built-in.** Nothing here needs the compiler, and the
   [package rule](standard-library.md#small-packages-and-explicit-imports) keeps what
   needs no compiler out of `base:`.

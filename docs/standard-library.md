@@ -2928,7 +2928,8 @@ Nothing is copied and no element is read.
 ## `core:container`
 
 `Small_Array`, `Bit_Set`, `Enum_Array`, `Priority_Queue`, `Deque`, `Set`, `Ordered_Map`,
-and `Ordered_Set`, with the index sets below. The exact declarations are in the package's `api.loki`.
+`Ordered_Set`, and `Slot_Map`, with the index sets below. The exact declarations are in the
+package's `api.loki`.
 
 ### Choosing a container
 
@@ -2943,6 +2944,7 @@ and `Ordered_Set`, with the index sets below. The exact declarations are in the 
 | Look up by key | `map[K]V` |
 | Which values are present | [`Set(T)`](#sets) |
 | Either of those in order, the nearest key, or a range of keys | [`Ordered_Map(K, V)`, `Ordered_Set(T)`](#ordered-maps-and-sets) |
+| Values that refer to each other: a graph, a table of entities | [`Slot_Map(T)`](#slot-maps) |
 | Sets of enum members or small indices | `Bit_Set(E)`, [index sets](#corecontainer-index-sets) |
 
 `Bit_Set(E)` holds one bit for each declared member of `E`. `set.contains(member)`
@@ -3001,8 +3003,8 @@ fmt.println(x.len(), x.cap()); // 3 8
 
 ### Conventions of the growable containers
 
-`Priority_Queue` and `Deque` do what a dynamic array does wherever the two can be
-compared, so that a call reads the same. [`Set`](#sets), [`Ordered_Map`, and
+`Priority_Queue`, `Deque`, and [`Slot_Map`](#slot-maps) do what a dynamic array does wherever
+the two can be compared, so that a call reads the same. [`Set`](#sets), [`Ordered_Map`, and
 `Ordered_Set`](#ordered-maps-and-sets) follow the same rules, except that a key or a member is
 copyable and an insertion stores a copy of it, as in a `map`. A set prints in braces, and an
 ordered map as a `map` does.
@@ -3386,6 +3388,70 @@ An insertion copies the key, and a borrowed value, and makes room, before it cha
 So a failure to allocate, a copy that fails, or a comparator or copy hook that panics leaves
 the map as it was. A copy clones every entry, and a `clear` or a drop drops them in no
 particular order.
+
+### Slot maps
+
+```loke
+Slot_Map :: struct($T: type) { /* private */ }
+Handle   :: struct($T: type) { /* private */ }   // eight bytes
+```
+
+```loke
+Node :: struct { name: string, next: container.Handle(Node) }
+
+nodes: container.Slot_Map(Node) = {};
+a := nodes.insert(Node{name = "a"});
+b := nodes.insert(Node{name = "b", next = a});
+nodes[a].next = b;                          // each names the other, and nothing is borrowed
+nodes.remove(a);
+fmt.println(a in nodes, nodes.at(b).name);  // false b
+```
+
+`insert` returns a handle, which names the value until it is removed. A handle is a plain
+value: it is copied, compared, hashed, and stored in other values, and since it borrows
+nothing, holding one leaves the map free to change. So values that refer to each other,
+which references in both directions could not under the borrow rules, name each other by
+handle and look each other up. [`examples/entities.loke`](../examples/entities.loke) is a small
+program of that kind.
+
+**A handle whose value was removed names nothing from then on.** It never comes to name a
+value that was inserted later. This holds within one map: a handle belongs to the map that
+returned it, and to the copies made of that map since, and in any other it may name nothing or
+any value. A `Handle(T)` fits only a `Slot_Map(T)`. The zero handle names nothing in every map,
+so a link that may lead nowhere needs no `Option`.
+
+```loke
+Slot_Map(T).init(capacity := 0, allocator := mem.default_allocator()) -> Slot_Map(T)
+Slot_Map(T).try_init(capacity := 0, allocator := mem.default_allocator()) -> Result(Slot_Map(T), Allocator_Error)
+```
+
+| Member | Cost | Meaning |
+| --- | --- | --- |
+| `len()`, `cap()`, `is_empty()` | O(1) | As on a dynamic array. |
+| `insert(value) -> Handle(T)`, `try_insert(value)` | O(1) amortized | Adds a value and names it. |
+| `handle in m`, `contains(handle)` | O(1) | Whether the handle names a value. |
+| `find(handle) -> Option(^T)`, `find_mut(handle) -> Option(^mut T)` | O(1) | Lend the value, or are `.none`. |
+| `m[handle]`, `m[handle] = v`, `at(handle) -> ^T` | O(1) | The value of a handle that names one. Any other panics. `m[handle]` reading copies, so a move-only value reads through `at`. |
+| `remove(handle) -> Option(T)` | O(1) | Removes the value, and is `.none` when it was removed already. Never allocates. |
+| `retain(keep)` | O(n) | Drops each value for which `keep(handle, value)` is false. Never allocates. |
+| `iter()`, `iter_mut()` | O(1) | Traverse as `(handle, value)`. `foreach` borrows, as for an array. |
+| `as_slice() -> []T`, `as_slice_mut() -> []mut T` | O(1) | The values alone, in the order of iteration. |
+| `reserve(n)`, `try_reserve(n)`, `shrink(min)`, `try_shrink(min)`, `clear()` | as on a dynamic array | Capacity, as on a dynamic array. |
+| `==` | O(n) | Whether the same handles name equal values, as in a map and its copy. |
+| `format` | O(n) | Prints as a map does: `[#0.1 = "a", #1.1 = "b"]`. A handle prints as its slot and which of the slot's values it names. |
+
+The values lie side by side in an array, so iteration costs what an array's does. A removal
+moves the last value into the gap. The order of iteration is therefore that of insertion until
+the first removal and no particular one after it, though the same operations always give the
+same order.
+
+Twelve bytes stay for every slot that was ever in use, through `clear` and `shrink` too: they
+are what an old handle is checked against. A map holds at most some four billion values, and a
+slot is given up after some two billion of them; an insertion with no slot left panics.
+
+An insertion makes room before it changes anything, so a failure to allocate, or a copy that
+fails or panics, leaves the values and their handles as they were. If a drop panics during a
+`clear`, the values not reached yet stay in the map under their handles, as in an array.
 
 ## `core:container` index sets
 

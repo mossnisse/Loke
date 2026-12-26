@@ -1,0 +1,255 @@
+package main;
+
+import "base:interfaces";
+import "core:container";
+import "core:fmt";
+import "core:mem";
+import "core:sync";
+
+// standard-library.md "Slot maps": handles that name one value and then nothing, the
+// order of iteration, ownership, and a failure that changes nothing.
+
+Map :: container.Slot_Map(int);
+Name :: container.Handle(int);
+
+static_assert(interfaces.Iterable(Map));
+static_assert(interfaces.Mutable_Iterable(Map));
+static_assert(interfaces.Equatable(Map));
+static_assert(!interfaces.Hashable(Map));
+static_assert(interfaces.Hashable(Name));
+static_assert(size_of(Name) == 8);
+
+next_random :: proc(state: inout u64, below: int) -> int {
+	state ~= state << 13;
+	state ~= state >> 7;
+	state ~= state << 17;
+	return int(state % u64(below));
+}
+
+// ------------------------------------------------------------------- the model --
+
+Pair :: (handle: Name, value: int);
+
+same :: proc(entries: Map, model: []Pair, gone: []Name) -> bool {
+	if (entries.len() != model.len() || entries.is_empty() != (model.len() == 0)) { return false; }
+	foreach (pair, i in model.indexed()) {
+		if (!(pair.handle in entries) || entries[pair.handle] != pair.value) { return false; }
+		if (entries.as_slice()[i] != pair.value) { return false; }
+	}
+	foreach (handle in gone) {
+		if (handle in entries || entries.find(handle) != .none) { return false; }
+	}
+	count := 0;
+	foreach (handle, value in entries) {
+		if (count == model.len() || model[count] != Pair{handle, value}) { return false; }
+		count += 1;
+	}
+	return count == model.len();
+}
+
+// Random operations against an array of the entries in order, and of every handle that
+// was removed, none of which may ever name a value again.
+model_check :: proc(limit, steps: int, seed: u64) {
+	state := seed;
+	entries: Map = {};
+	model: [dynamic]Pair = {};
+	gone: [dynamic]Name = {};
+	foreach (step in 0 ..< steps) {
+		at := next_random(inout state, model.len()) if model.len() > 0 else -1;
+		switch (next_random(inout state, 16)) {
+		case 0 ..< 7:
+			if (model.len() == limit) { break; }
+			handle := entries.insert(step) if step % 2 == 0 else (entries.try_insert(step) or_else panic("try_insert"));
+			model.append({handle, step});
+		case 7 ..< 11:
+			if (at < 0) { break; }
+			handle := model[at].handle;
+			if ((entries.remove(handle) or_else panic("remove")) != model[at].value) { panic("removed"); }
+			if (entries.remove(handle) != .none) { panic("remove twice"); }
+			model.remove_unordered(at);
+			gone.append(handle);
+		case 11:
+			if (at < 0) { break; }
+			entries[model[at].handle] += 1;
+			(entries.find_mut(model[at].handle) or_else panic("find_mut"))^ += 1;
+			model[at].value += 2;
+		case 12:
+			foreach (_, &mut value in entries) { value += 1; }
+			foreach (&mut value in entries.as_slice_mut()) { value += 1; }
+			foreach (&mut pair in model[mut :]) { pair.value += 2; }
+		case 13:
+			if (step % 4 != 0) { break; }
+			entries.retain(proc(handle: Name, value: int) -> bool capture(step) { return value % 5 != step % 5; });
+			for (i := model.len() - 1; i >= 0; i -= 1) {
+				if (model[i].value % 5 == step % 5) { gone.append(model.remove_unordered(i).handle); }
+			}
+		case 14:
+			copy := entries.clone();
+			if (copy != entries) { panic("clone"); }
+			handle := copy.insert(-1);
+			if (copy == entries || handle in entries) { panic("unequal"); }
+			copy.remove(handle);
+			if (copy != entries) { panic("equal again"); }
+			if (at >= 0) {
+				copy[model[at].handle] = -1;
+				if (copy == entries) { panic("unequal value"); }
+			}
+			if (step % 3 == 0) { entries.shrink(); } else { entries = move(copy); if (at >= 0) { entries[model[at].handle] = model[at].value; } }
+		case:
+			if (step % 9 != 0) { break; }
+			entries.clear();
+			foreach (pair in model) { gone.append(pair.handle); }
+			model.clear();
+		}
+		if (step % 64 == 0) {
+			if (!same(entries, model[:], gone[:])) { panic("contents"); }
+			if (gone.len() > 4000) { gone.clear(); }
+		}
+	}
+	fmt.println("model ok", same(entries, model[:], gone[:]));
+}
+
+// ------------------------------------------------------------------- ownership --
+
+live: sync.Atomic(int);
+
+@(move_only) Token :: struct { id: int }
+token :: proc(id: int) -> Token {
+	live.add(1);
+	return Token{id};
+}
+impl Token {
+	gone :: hook(drop) proc(self: inout) { live.sub(1); }
+}
+
+ownership :: proc() {
+	{
+		tokens: container.Slot_Map(Token) = {};
+		names: [dynamic]container.Handle(Token) = {};
+		foreach (i in 0 ..< 100) { names.append(tokens.insert(token(i))); }
+		fmt.println("inserted", tokens.len(), live.load(), tokens.at(names[7])^.id);
+		{
+			taken := tokens.remove(names[0]) or_else panic("remove");
+			fmt.println("taken", taken.id, tokens.len(), live.load(), tokens.as_slice()[0].id);
+		}
+		fmt.println("dropped", live.load());
+		tokens.retain(proc(handle: container.Handle(Token), value: Token) -> bool { return value.id < 50; });
+		fmt.println("retained", tokens.len(), live.load());
+		tokens[names[1]] = token(1000);
+		fmt.println("replaced", tokens.len(), live.load(), tokens.at(names[1])^.id);
+		tokens.clear();
+		fmt.println("cleared", tokens.len(), live.load(), names[1] in tokens);
+		tokens.insert(token(1));
+	}
+	fmt.println("ended", live.load());
+}
+
+// --------------------------------------------------------------------- failure --
+
+failure :: proc() {
+	room: [2048]u8 = {};
+	arena := mem.Arena.from_buffer(room[mut :]);
+	switch (Map.try_init(100000, arena.allocator())) {
+	case .ok(m): fmt.println("unexpected", m.cap());
+	case .err: fmt.println("try_init out of memory");
+	}
+
+	m := container.Slot_Map(Token).try_init(0, arena.allocator()) or_else panic("small");
+	names: [dynamic]container.Handle(Token) = {};
+	foreach (i in 0 ..< 10000) {
+		switch (m.try_insert(token(i))) {
+		case .ok(handle): names.append(handle); continue;
+		case .err:
+		}
+		break;
+	}
+	whole := m.len() == names.len() && live.load() == names.len();
+	foreach (handle, i in names.indexed()) { whole = whole && m.at(handle)^.id == i; }
+	fmt.println("unchanged", names.len() > 4, whole);
+	fmt.println("reserve", m.try_reserve(100000) != .ok, m.len() == names.len());
+	// A slot that a removal freed is room again.
+	m.remove(names[2]);
+	fmt.println("reused", (m.try_insert(token(-1)) or_else {}) in m, names[2] in m, m.len() == names.len());
+
+	// Room that was made is enough.
+	spare: [1024]u8 = {};
+	tight := mem.Arena.from_buffer(spare[mut :]);
+	n := Map.try_init(40, tight.allocator()) or_else panic("room");
+	left := n.cap();
+	made := true;
+	foreach (i in 0 ..< 40) { made = made && (n.try_insert(i) or_else {}) in n; }
+	fmt.println("made room", made, n.len(), n.cap() == left);
+}
+
+// ----------------------------------------------------------------------- a list --
+
+// A list linked both ways, whose links are handles: any item unlinks in O(1).
+Item :: struct { text: string, before, after: container.Handle(Item) }
+List :: struct {
+	items: container.Slot_Map(Item),
+	first, last: container.Handle(Item),
+}
+
+impl List {
+	append :: proc(self: inout, text: string) -> container.Handle(Item) {
+		added := self.items.insert(Item{text = text, before = self.last});
+		if (self.last in self.items) { self.items[self.last].after = added; } else { self.first = added; }
+		self.last = added;
+		return added;
+	}
+
+	remove :: proc(self: inout, handle: container.Handle(Item)) {
+		item := self.items.remove(handle) or_else return;
+		if (item.before in self.items) { self.items[item.before].after = item.after; } else { self.first = item.after; }
+		if (item.after in self.items) { self.items[item.after].before = item.before; } else { self.last = item.before; }
+	}
+
+	print :: proc(self: ^) {
+		for (at := self.first; at in self.items; at = self.items.at(at)^.after) { fmt.print(self.items.at(at)^.text, ""); }
+		fmt.print("|", "");
+		for (at := self.last; at in self.items; at = self.items.at(at)^.before) { fmt.print(self.items.at(at)^.text, ""); }
+		fmt.println();
+	}
+}
+
+main :: proc() {
+	names: container.Slot_Map(string) = {};
+	ann, bo := names.insert("Ann"), names.insert("Bo");
+	fmt.println(names, names[bo], names.len(), ann == bo, ann);
+	names[ann] = "Anna";
+	fmt.println(names.remove(ann), names.remove(ann), ann in names, names.find(ann), names.find(bo));
+	cy := names.insert("Cy");
+	fmt.println(names, cy == ann, ann in names);
+	nobody: container.Handle(string) = {};
+	fmt.println(nobody, nobody in names, nobody == container.Handle(string){}, names.contains(nobody));
+	empty: Map = {};
+	fmt.println(empty, empty.len(), empty.cap(), empty == Map.init(8), Map.init(8).cap() >= 8, Name{} in empty);
+
+	// What a value borrows is the value's own, and may outlive the map it came through.
+	text := string("one two");
+	kept: string_view = "";
+	{
+		views: container.Slot_Map(string_view) = {};
+		word := views.insert(text[0:3]);
+		views.insert(text[4:7]);
+		kept = views.remove(word) or_else "";
+	}
+	fmt.println(kept);
+
+	list: List = {};
+	list.append("a");
+	b := list.append("b");
+	list.append("c");
+	d := list.append("d");
+	list.print();
+	list.remove(b);
+	list.remove(d);
+	list.remove(b);
+	list.append("e");
+	list.print();
+
+	model_check(10, 20000, 0x2545F4914F6CDD1D);
+	model_check(300, 20000, 0x853C49E6748FEA9B);
+	ownership();
+	failure();
+}

@@ -114,6 +114,21 @@
 
 	The zero value is the empty set. Copying one clones its members.
 
+	`Slot_Map(T)`: values that keep a name of their own, for a graph, a table of
+	entities, or anything else whose parts refer to each other.
+
+	`insert` answers with a `Handle(T)`, eight bytes to copy and store freely, in the
+	values themselves too. A handle borrows nothing, so holding one leaves the map free
+	to change. Once its value is removed it names nothing, and never comes to name a
+	later one.
+
+	Inserting, removing, and finding a value take O(1), and the values lie side by side,
+	so iteration reads an array. A removal moves the last value into the gap, so the
+	order of iteration is that of insertion only until the first one.
+
+	The zero value is an empty, usable map on the default allocator. Values may be
+	move-only, and those that carry a borrow make the map carry it too.
+
 	`Small_Array(T, N)`: a growable sequence with inline fixed capacity.
 
 	Its backing storage never allocates. Operations that would exceed `N` panic;
@@ -1529,6 +1544,174 @@ impl Set_Iterator($T) {
 	iter :: proc(self) -> Set_Iterator(T) ---;
 
 	next :: proc(self: inout) -> Option(^T) ---;
+}
+
+/*
+	Names a value of a `Slot_Map(T)`. It belongs to the map that gave it, and to the
+	copies made of that map since: in another map it may name nothing or any value. The
+	zero handle names nothing in any map, for a link that may lead nowhere.
+*/
+Handle :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Handle($T) {
+	// Prints as `#3.2` for the second value that slot 3 held, and as `#0.0` for the zero handle.
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
+// Values of type `T`, each found by the handle that inserting it gave.
+Slot_Map :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Slot_Map($T) {
+	Element :: (handle: Handle(T), value: T);
+
+	Iterator :: Slot_Map_Iterator(T);
+
+	Mut_Iterator :: Slot_Map_Mut_Iterator(T);
+
+	// An empty map with room for `capacity` values, drawing on `allocator`. A negative `capacity` panics.
+	init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Slot_Map(T) ---;
+
+	// As `init`, but a failure to allocate is returned rather than handled by the allocator's failure policy.
+	try_init :: proc(capacity: int = 0, allocator: Allocator = mem.default_allocator()) -> Result(Slot_Map(T), Allocator_Error) ---;
+
+	len :: proc(self: ^) -> int ---;
+
+	is_empty :: proc(self: ^) -> bool ---;
+
+	// How many values fit before an insertion has to allocate.
+	cap :: proc(self: ^) -> int ---;
+
+	// Whether `handle` names a value.
+	contains :: proc(self: ^, handle: Handle(T)) -> bool ---;
+
+	// `handle in map`, as `contains`.
+	has_handle :: operator(in) proc(handle: Handle(T), entries: Slot_Map(T)) -> bool ---;
+
+	// The value `handle` names, lent until the map next changes, or `.none` when it was removed.
+	find :: proc(self: ^, handle: Handle(T)) -> Option(^T) ---;
+
+	// As `find`, for writing.
+	find_mut :: proc(self: inout, handle: Handle(T)) -> Option(^mut T) ---;
+
+	/*
+		The value `handle` names. Reading it out is a copy, so a move-only value reads
+		through `at`. A handle that names nothing panics.
+	*/
+	get :: operator([]) proc(self: ^, handle: Handle(T)) -> T where is_copyable(T) ---;
+
+	get_mut :: operator([]) proc(self: inout, handle: Handle(T)) -> inout T ---;
+
+	// The value `handle` names, lent until the map next changes. A handle that names nothing panics.
+	at :: proc(self: ^, handle: Handle(T)) -> ^T ---;
+
+	/*
+		The values, side by side, lent until the map next changes. `iter` goes through them
+		in the same order, with their handles.
+	*/
+	as_slice :: proc(self: ^) -> []T ---;
+
+	// As `as_slice`, writable.
+	as_slice_mut :: proc(self: inout) -> []mut T ---;
+
+	// Whether the same handles name equal values in both, as in a map and its copy.
+	equal :: operator(==) proc(left, right: Slot_Map(T)) -> bool where Equatable(T) ---;
+
+	// Reads every value with its handle, as `(handle: Handle(T), value: ^T)`.
+	iter :: proc(self: ^) -> Slot_Map_Iterator(T) ---;
+
+	// As `iter`, with the values lent for writing.
+	iter_mut :: proc(self: inout) -> Slot_Map_Mut_Iterator(T) ---;
+
+	insert_copied :: proc(self: inout, @(escape=stored) value: T) -> Handle(T) where is_copyable(T) ---;
+
+	insert_moved :: proc(self: inout, @(escape=stored) value: move T) -> Handle(T) ---;
+
+	try_insert_copied :: proc(self: inout, @(escape=stored) value: T) -> Result(Handle(T), Allocator_Error) where is_copyable(T) ---;
+
+	try_insert_moved :: proc(self: inout, @(escape=stored) value: move T) -> Result(Handle(T), Allocator_Error) ---;
+
+	/*
+		Adds a value, in amortized O(1), and returns the handle that names it. A borrowed
+		place is copied, and a temporary or `move(x)` transfers.
+	*/
+	insert :: proc{insert_copied, insert_moved};
+
+	/*
+		As `insert`, but a failure to allocate is returned, and the values and their
+		handles are as they were. A value that was moved in is dropped then, so a caller
+		who must keep it calls `try_reserve` first.
+	*/
+	try_insert :: proc{try_insert_copied, try_insert_moved};
+
+	/*
+		Removes the value `handle` names, in O(1), or is `.none` when it was removed
+		already. The last value takes its place in the order. Never allocates.
+	*/
+	remove :: proc(self: inout, handle: Handle(T)) -> Option(T) ---;
+
+	/*
+		Drops each value for which `keep(handle, value)` is false, in O(n). They are asked
+		about in no particular order. Never allocates.
+	*/
+	retain :: proc(self: inout, keep: $F) where Callable(F, proc(handle: Handle(T), value: T) -> bool) ---;
+
+	// Drops every value and keeps the capacity. Their handles name nothing from then on.
+	clear :: proc(self: inout) ---;
+
+	/*
+		Makes room for at least `capacity` values in all, following the allocator's failure
+		policy. A negative `capacity` panics.
+	*/
+	reserve :: proc(self: inout, capacity: int) ---;
+
+	// As `reserve`, but a failure to allocate is returned.
+	try_reserve :: proc(self: inout, capacity: int) -> Status(Allocator_Error) ---;
+
+	/*
+		Gives back capacity beyond `minimum` and the values. Twelve bytes stay for each
+		slot that was ever in use, which is what keeps an old handle from naming a new value.
+	*/
+	shrink :: proc(self: inout, minimum: int = 0) ---;
+
+	// As `shrink`, but a failure to allocate is returned.
+	try_shrink :: proc(self: inout, minimum: int = 0) -> Status(Allocator_Error) ---;
+
+	// Prints as a map does, in the order of iteration: `[#0.1 = "a", #1.1 = "b"]`.
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
+// A borrow of a slot map's values, each with its handle. The map cannot change while this is live.
+Slot_Map_Iterator :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Slot_Map_Iterator($T) {
+	Element :: (handle: Handle(T), value: T);
+
+	Iterator :: Slot_Map_Iterator(T);
+
+	iter :: proc(self) -> Slot_Map_Iterator(T) ---;
+
+	next :: proc(self: inout) -> Option((handle: Handle(T), value: ^T)) ---;
+}
+
+// As `Slot_Map_Iterator`, with each value lent for writing. What `next` returns must end before it is called again.
+Slot_Map_Mut_Iterator :: struct($T: type) {
+	// and fields private to the package
+}
+
+impl Slot_Map_Mut_Iterator($T) {
+	Element :: (handle: Handle(T), value: T);
+
+	Mut_Iterator :: Slot_Map_Mut_Iterator(T);
+
+	iter_mut :: proc(self) -> Slot_Map_Mut_Iterator(T) ---;
+
+	next :: proc(self: inout) -> Option((handle: Handle(T), value: ^mut T)) ---;
 }
 
 // What a `try_` operation reports when the array is full.

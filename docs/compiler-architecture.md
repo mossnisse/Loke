@@ -1965,6 +1965,8 @@ API:
   array of flags, with sets of random members as the other operand, and `Ordered_Set`
   against `Set`. `Ordered_Map` is checked against a sorted array, and the package's own
   `ordered_map_test.loke` checks the shape of the tree at every size up to three levels.
+  `Slot_Map` is checked against an array of its entries and of every handle that was removed,
+  and its own `slot_map_test.loke` runs slots through their last generations.
 - For `core:time`: known answers checked against another calendar
   implementation, at both ends of every range and around 1970; a walk over
   every day from 0000-01-01 to 9999-12-31; every parse error; and a

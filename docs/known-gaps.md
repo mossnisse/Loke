@@ -459,3 +459,23 @@ f :: proc(s: inout S) -> int {
 ```
 
 Binding the pointer first avoids it.
+
+### A method that changes its receiver is refused on an element an index operator gives
+
+Where a type has both forms of `operator([])`, the element is a place in an assignment and as a
+written `inout` argument, but not as the receiver of a `self: inout` method, whose `inout` is
+implicit ([Receiver forms](design.md#receiver-forms)):
+
+```loke
+Item :: struct { n: int }
+impl Item { bump :: proc(self: inout) { self.n += 1; } }
+f :: proc(q: inout container.Deque(Item)) {
+	q[0].n += 1;
+	Item.bump(inout q[0]);
+	q[0].bump();                                 // error[L0359]
+}
+```
+
+The receiver is checked as a value, which selects the overload that returns one, before the
+method is known to need a place. `(&mut q[0]).bump()` works. The same call on an element of a
+dynamic array is accepted.

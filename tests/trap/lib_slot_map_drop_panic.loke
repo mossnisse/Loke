@@ -1,0 +1,33 @@
+package main;
+
+import "core:container";
+import "core:fmt";
+
+// standard-library.md "Slot maps": a drop that panics while the map is cleared. The values
+// not reached yet are still in the map, under their handles, and it works. Every value is
+// dropped once.
+dropped: static [8]int = {};
+
+@(move_only) Tracked :: struct { id: int }
+impl Tracked {
+	gone :: hook(drop) proc(self: inout) {
+		dropped[self.id] += 1;
+		if (self.id == 3) { panic("drop failed"); }
+	}
+}
+
+main :: proc() {
+	defer fmt.println("dropped", dropped);
+	m: container.Slot_Map(Tracked) = {};
+	defer {
+		added := m.insert(Tracked{7});
+		foreach (handle, value in m) { fmt.println(value.id, handle in m, handle == added); }
+	}
+	first := m.insert(Tracked{0});
+	foreach (i in 1 ..< 6) { m.insert(Tracked{i}); }
+	m.remove(first);
+	m.retain(proc(handle: container.Handle(Tracked), value: Tracked) -> bool { return value.id != 2; });
+	fmt.println("retained", m.len(), dropped);
+	m.clear();
+	fmt.println("unreachable");
+}
