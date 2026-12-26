@@ -1,0 +1,10 @@
+// standard-library.md "Slice queries and copies": two lengths that differ panic
+// before anything is written.
+package main;
+
+import "core:slice";
+
+main :: proc() {
+	into := [2]int{};
+	slice.copy(into[mut :], []int{1, 2, 3});
+}

@@ -2891,8 +2891,8 @@ is still a permutation of what it held, and each call terminates.
 
 ### Slice queries and copies
 
-`core:slice` also has these procedures. Only `fill` writes, and it takes
-`[]mut T`; the rest read a `[]T`. The ordering queries require
+`core:slice` also has these procedures. Only `fill` and `copy` write, and they take
+a `[]mut T`; the rest read a `[]T`. The ordering queries require
 `Ordered(T)` and the searches `Equatable(T)`.
 
 | Procedure | Result |
@@ -2904,13 +2904,16 @@ is still a permutation of what it held, and each call terminates.
 | `equal(left, right)` | whether the lengths match and every pair of elements is `==` |
 | `min(values)`, `max(values)` | `Option(T)`: `.none` for an empty slice |
 | `fill(values, value)` | assigns a copy of `value` to every element |
+| `copy(destination, source)` | assigns a copy of each element of `source` to the one at the same index; lengths that differ panic |
 | `try_clone(values, allocator)` | `Result([dynamic]T, Allocator_Error)`: `clone` that returns an allocation failure rather than panicking |
 
 `binary_search` requires an ascending slice; an unsorted one yields an
 unspecified index, not a panic. `min` and `max` scan left to right and replace
 their candidate only with an element strictly before or after it under `<`, so
 equal elements keep the earliest, and a NaN is the answer only when it is first.
-`clone` and `try_clone` take `allocator := mem.default_allocator()`.
+`clone` and `try_clone` take `allocator := mem.default_allocator()`. `copy` never
+shortens either side, so a caller says which part it means:
+`slice.copy(buffer[mut :part.len()], part)`.
 
 ### Flat views of nested arrays
 

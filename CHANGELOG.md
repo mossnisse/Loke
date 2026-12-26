@@ -814,6 +814,8 @@ checklist.
   `.none`.
 - `strings.join` also takes a slice of `string`, so a `[dynamic]string` that a program collected can be
   joined as it is. It took only `[]string_view`.
+- `slice.copy(destination, source)` assigns a copy of each element of one slice to another of the same
+  length.
 
 ### Changed
 
