@@ -3,6 +3,7 @@
 // Declarations and signatures are in `check.odin`.
 package lokec
 
+import "core:slice"
 import "core:strings"
 
 // ------------------------------------------------------- finite size --
@@ -36,8 +37,7 @@ check_declaration_size :: proc(k: ^Checker, d: ^Decl) {
 	if symbol.kind != .Type {
 		return
 	}
-	path := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
-	if check_finite_size(k, symbol.type, d.span, &path) {
+	if check_finite_size(k, symbol.type) {
 		// A field past the maximum is reported at its own span, and then the
 		// whole type, which also measures a union or a distinct type nothing
 		// else asks the size of.
@@ -53,9 +53,35 @@ check_declaration_size :: proc(k: ^Checker, d: ^Decl) {
 	check_union_zero_payload(k, symbol.type, d.attributes)
 }
 
+// Reports a type that contains itself by value.
+check_finite_size :: proc(k: ^Checker, type: Type_Id) -> bool {
+	walk := Size_Walk{reports = true}
+	return walk_finite_size(k.c, &walk, type)
+}
+
+// Whether `type` holds no value of itself. Its declaration is what reports one that
+// does, and may not have been checked yet: a constant is folded where it is needed.
+size_is_finite :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	walk: Size_Walk
+	return walk_finite_size(c, &walk, type)
+}
+
+@(private = "file")
+Size_Walk :: struct {
+	// Off, a cycle is only answered, and left for the walk that reports it.
+	reports:    bool,
+	path:       [dynamic]Type_Id,
+	// The walk reached a record still resolving its fields, so the answer is not
+	// cached.
+	incomplete: bool,
+	// The types it has been through without an answer to cache.
+	open:       map[Type_Id]bool,
+}
+
 // Walks value edges only, since a pointer breaks a containment cycle.
-check_finite_size :: proc(k: ^Checker, type: Type_Id, span: Span, path: ^[dynamic]Type_Id) -> bool {
-	info := type_of(k.c, type)
+@(private = "file")
+walk_finite_size :: proc(c: ^Compiler, walk: ^Size_Walk, type: Type_Id) -> bool {
+	info := type_of(c, type)
 	if info == nil {
 		return true
 	}
@@ -65,11 +91,10 @@ check_finite_size :: proc(k: ^Checker, type: Type_Id, span: Span, path: ^[dynami
 	case .Cyclic:
 		return false
 	case .Checking:
-		errorf(
-			k.c, span, "L0364", "`%s` contains itself by value: %s",
-			type_name(k.c, type), size_cycle_path(k, path[:], type),
-		)
-		info.size_state = .Cyclic
+		if walk.reports {
+			report_size_cycle(c, walk.path[:], type)
+			info.size_state = .Cyclic
+		}
 		return false
 	case .Unchecked:
 	}
@@ -82,43 +107,45 @@ check_finite_size :: proc(k: ^Checker, type: Type_Id, span: Span, path: ^[dynami
 	}
 	// A generic instance whose fields are still resolving is walked again once
 	// they have; an answer through it now would be cached from a partial record.
-	if record_resolving(k.c, info) {
-		k.size_incomplete = true
+	if record_resolving(c, info) {
+		walk.incomplete = true
 		return true
 	}
 	// This walk went through it already and found no cycle; going again at each
 	// place that holds it would take time exponential in the nesting.
-	if len(path) == 0 {
-		k.size_open = make(map[Type_Id]bool, context.temp_allocator)
-	} else if k.size_open[type] {
-		k.size_incomplete = true
+	if walk.open[type] {
+		walk.incomplete = true
 		return true
 	}
-	outer_incomplete := k.size_incomplete
-	k.size_incomplete = false
+	outer_incomplete := walk.incomplete
+	walk.incomplete = false
 
 	info.size_state = .Checking
-	append(path, type)
-	defer pop(path)
+	walk.path.allocator, walk.open.allocator = context.temp_allocator, context.temp_allocator
+	append(&walk.path, type)
+	defer pop(&walk.path)
 
 	ok := true
-	for part in type_parts(k.c, info) {
-		if part != INVALID_TYPE && !check_finite_size(k, part, span, path) {
+	for part in type_parts(c, info) {
+		if part != INVALID_TYPE && !walk_finite_size(c, walk, part) {
 			ok = false
+			if !walk.reports {
+				break
+			}
 		}
 	}
 	// Reacquired: the walk may have grown the type store.
-	info = type_of(k.c, type)
+	info = type_of(c, type)
 	switch {
 	case !ok:
-		info.size_state = .Cyclic
-	case k.size_incomplete:
+		info.size_state = walk.reports ? .Cyclic : .Unchecked
+	case walk.incomplete:
 		info.size_state = .Unchecked
-		k.size_open[type] = true
+		walk.open[type] = true
 	case:
 		info.size_state = .Finite
 	}
-	k.size_incomplete ||= outer_incomplete
+	walk.incomplete ||= outer_incomplete
 	return ok
 }
 
@@ -141,14 +168,29 @@ report_own_definition :: proc(k: ^Checker, span: Span, type: Type_Id, what: stri
 	errorf(k.c, span, "L0364", "`%s` asks about `%s` inside the definition of `%s`", what, type_name(k.c, type), type_name(k.c, type))
 }
 
+// `path` led to `closing`, which is on it. The cycle is told from a type the program
+// declares, and reported there: `Option` is no place to break one.
 @(private = "file")
-size_cycle_path :: proc(k: ^Checker, path: []Type_Id, closing: Type_Id) -> string {
-	names := make([dynamic]string, 0, len(path) + 1, context.temp_allocator)
-	for type in path {
-		append(&names, type_name(k.c, type))
+report_size_cycle :: proc(c: ^Compiler, path: []Type_Id, closing: Type_Id) {
+	first, _ := slice.linear_search(path, closing)
+	cycle := path[first:]
+	head := 0
+	for type, index in cycle {
+		sym := symbol_of(c, type_of(c, type).symbol)
+		if sym != nil && sym.decl != nil && !is_bundled_key(package_of(c, sym.pkg).key) {
+			head = index
+			break
+		}
 	}
-	append(&names, type_name(k.c, closing))
-	return strings.join(names[:], " -> ", k.c.semantic_allocator)
+	names := make([dynamic]string, 0, len(cycle) + 1, context.temp_allocator)
+	for offset in 0 ..= len(cycle) {
+		append(&names, type_name(c, cycle[(head + offset) % len(cycle)]))
+	}
+	errorf(
+		c, symbol_of(c, type_of(c, cycle[head]).symbol).decl.span, "L0364", "`%s` contains itself by value: %s",
+		names[0], strings.join(names[:], " -> ", context.temp_allocator),
+	)
+	add_notef(c, NO_SPAN, "an owned value of its own type is held through a box, as in `Option(Box(%s))`", names[0])
 }
 
 concat :: proc(c: ^Compiler, parts: ..string) -> string {

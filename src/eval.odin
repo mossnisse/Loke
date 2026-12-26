@@ -674,6 +674,11 @@ eval_constant_hooks_supported :: proc(ev: ^Evaluator, cv: Const_Value, type: Typ
 
 @(private = "file")
 eval_record_hooks_supported :: proc(ev: ^Evaluator, type: Type_Id, site: Span) -> bool {
+	// One that contains itself by value has no value. Its declaration reports it.
+	if !size_is_finite(ev.k.c, type_underlying(ev.k.c, type)) {
+		ev.failed = true
+		return false
+	}
 	lifecycle := lifecycle_of(ev.k.c, type)
 	if lifecycle.custom_drop == INVALID_SYMBOL && lifecycle.custom_try_clone == INVALID_SYMBOL {
 		return true

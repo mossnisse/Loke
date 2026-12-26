@@ -140,11 +140,11 @@ const_element_count :: proc(c: ^Compiler, type: Type_Id, limit: u64) -> u64 {
 			total = info.count > limit / element ? limit + 1 : info.count * element
 		}
 	case .Union:
-		if info.zero_designated && info.size_state != .Cyclic {
+		if info.zero_designated && size_is_finite(c, type_underlying(c, type)) {
 			total += const_element_count(c, info.variants[0], limit - 1)
 		}
 	case .Struct:
-		if info.size_state == .Cyclic {
+		if !size_is_finite(c, type_underlying(c, type)) {
 			break
 		}
 		for field in info.fields {
@@ -218,7 +218,7 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, answered: ^Type_Walk) -> (Const_
 		if !info.zero_designated {
 			return nil_const(), true
 		}
-		if info.size_state == .Cyclic {
+		if !size_is_finite(c, under) {
 			return Const_Value{}, false
 		}
 		payload := Const_Value{}
@@ -255,7 +255,7 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, answered: ^Type_Walk) -> (Const_
 	case .Struct, .Dyn, .Dynamic_Array, .Map:
 		// A record containing itself by value was already reported and has no
 		// zero value to build.
-		if info.size_state == .Cyclic {
+		if !size_is_finite(c, under) {
 			return Const_Value{}, false
 		}
 		if type_info_is_uninit(c, info) {

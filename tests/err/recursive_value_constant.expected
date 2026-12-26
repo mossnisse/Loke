@@ -1,0 +1,13 @@
+L0364
+@5:1
+`List` contains itself by value: List -> List
+an owned value of its own type is held through a box, as in `Option(Box(List))`
+L0364
+@9:1
+`Copies` contains itself by value: Copies -> [4]Copies -> Copies
+an owned value of its own type is held through a box, as in `Option(Box(Copies))`
+while instantiating `Result(Copies, Allocator_Error)`
+L0364
+@20:2
+`Local` contains itself by value: Local -> Local
+an owned value of its own type is held through a box, as in `Option(Box(Local))`

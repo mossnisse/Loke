@@ -2662,8 +2662,7 @@ instantiate_record_body :: proc(
 	apply_type_metadata(k, clone, type)
 	clone.sig_state = .Checked
 	// A record containing itself by value is one of those errors.
-	path := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
-	check_finite_size(k, type, template.decl.span, &path)
+	check_finite_size(k, type)
 	k.c.instances_resolving -= 1
 	if report && len(k.c.diagnostics) > before {
 		note_instantiation_stack(k, before)
