@@ -1720,6 +1720,8 @@ checklist.
   ([SIMD vectors](docs/design.md#simd-vectors)). With `x: u8 = 134` and `k := 1`, `y: Simd(u8, 4) =
   x << k` gave 134 in each lane at compile time and 12 at run time. An overflow in such an
   expression at compile time is reported; it was not.
+- `lokec -fmt` puts a space after a comma that a `.Name` or a `{` follows, and after an operator that a
+  `{` follows: `f(a,.B)` and `f(a,{1, 2})` stayed as they were.
 
 ## [0.11.0] - 2026-12-06
 
