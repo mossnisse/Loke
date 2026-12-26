@@ -1,0 +1,12 @@
+L0512
+@10:86
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0526
+@11:104
+this pointer cannot be returned: `x` ends when this procedure returns
+L0592
+@15:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0511
+@21:2
+this write of `buffer` is not compatible with the mutable slice of it that is still in use

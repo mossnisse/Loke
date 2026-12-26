@@ -196,7 +196,7 @@ prov_call_result :: proc(
 		return prov_point_within(graph, actuals[0], {prov_parameter_type(graph, v, 0)}, prov_pointee_type(c, result_type), v.span)
 	}
 	// A result that is not itself a borrow can still hold one.
-	if !type_carries_borrow(c, result_type).any {
+	if !type_carries_borrow(c, result_type).any || call_makes_container(c, v) {
 		return nil
 	}
 	// design.md "Shared ownership": the payload's borrows land below the handle's

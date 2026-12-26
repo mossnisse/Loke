@@ -201,7 +201,7 @@ prov_call_transfer :: proc(graph: ^Flow_Graph, v: ^Expr_Call, type: Type_Id) -> 
 			copies := expression_is_borrowed_place(v.bound[0])
 			parts = slice.clone([]Prov_Component{prov_component(graph, prov_operand_value(graph, v.bound[0]), nil, prov_extend(graph, prefix, proj_wild()),
 			                    copy_type = copies ? operation.type : INVALID_TYPE, allocator = allocator)}, graph.alloc)
-		} else if builtin != nil && (builtin.builtin == .Make || builtin.builtin == .Try_Make) {
+		} else if call_makes_container(c, v) {
 			allocator = v.bound[len(v.bound) - 1]
 		}
 		backing := Prov_Backing{path = prefix}

@@ -957,6 +957,9 @@ checklist.
 
 ### Fixed
 
+- A container that `make` or `try_make` returns holds no borrow, so one of pointers or views may be
+  stored behind a parameter, and so may what is read out of it ([Values that contain
+  borrows](docs/design.md#values-that-contain-borrows)). It was `L0647` for "unknown storage".
 - A field that a `foreach` over a view takes out of its elements, as `a` in `foreach ((a, _) in
   pairs[:])`, borrows what that field does and not what the fields beside it do
   ([Element bindings](docs/design.md#element-bindings)).
