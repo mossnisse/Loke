@@ -1,0 +1,52 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Borrowing iteration": each step of a loop is lent another element, so a record
+// of mutable borrows, or a borrow out of it, may be kept from every step.
+
+Cell :: struct { n: int }
+Holder :: struct { cell: ^mut Cell, weight: int }
+Pair :: struct { left: ^mut Cell, right: ^mut Cell }
+
+keep_whole :: proc(@(escape=stored) holders: []Holder, out: inout [dynamic]Holder) {
+	foreach (holder in holders) { out.append(holder); }
+}
+
+keep_cell :: proc(@(escape=stored) holders: []Holder, out: inout [dynamic]^mut Cell) {
+	foreach (holder, i in holders.indexed()) {
+		if (i > 0) { out.append(holder.cell); }
+	}
+}
+
+keep_both :: proc(@(escape=stored) pairs: []Pair, out: inout [dynamic]^mut Cell) {
+	foreach (pair in pairs) {
+		out.append(pair.left);
+		out.append(pair.right);
+	}
+}
+
+main :: proc() {
+	a, b := Cell{1}, Cell{2};
+	{
+		holders := [2]Holder{Holder{&mut a, 3}, Holder{&mut b, 4}};
+		kept := [dynamic]Holder{};
+		keep_whole(holders[:], inout kept);
+		foreach (holder in kept) { holder.cell^.n += holder.weight; }
+	}
+	fmt.println(a.n, b.n);
+	{
+		holders := [2]Holder{Holder{&mut a, 3}, Holder{&mut b, 4}};
+		kept := [dynamic]^mut Cell{};
+		keep_cell(holders[:], inout kept);
+		foreach (cell in kept) { cell^.n *= 2; }
+	}
+	fmt.println(a.n, b.n);
+	{
+		pairs := [1]Pair{Pair{&mut a, &mut b}};
+		kept := [dynamic]^mut Cell{};
+		keep_both(pairs[:], inout kept);
+		foreach (cell in kept) { cell^.n += 1; }
+	}
+	fmt.println(a.n, b.n);
+}

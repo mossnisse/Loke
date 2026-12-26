@@ -414,7 +414,12 @@ prov_reborrow_loaded :: proc(graph: ^Flow_Graph, event: Prov_Event) {
 		}
 	}
 	entry := graph.prov_slots[event.slot]
+	// A call hands back a carrier it read, or one that points into what that one leads to.
+	pointee := event.load == .Deep ? prov_pointee_type(graph.k.c, entry.content_type) : INVALID_TYPE
 	for source in event.sources {
+		if pointee != INVALID_TYPE && !prov_slot_leads_to(graph, source, pointee) {
+			continue
+		}
 		mutable_source := prov_slot_is_mutable_carrier(graph, source) || graph.prov_slots[source].caller_mutable
 		switch {
 		case mutable_source && (!read_only || weakened):

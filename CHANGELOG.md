@@ -1062,6 +1062,17 @@ checklist.
 
 ### Fixed
 
+- `container.Slot_Map` and `container.Enum_Array` take elements that are, or hold, mutable pointers and
+  views ([Slot maps](docs/standard-library.md#slot-maps)). Their own code was refused with `L0641`.
+- What a call returns no longer suspends the mutable borrows held beside it where it points at none
+  ([Procedure result contracts](docs/design.md#procedure-result-contracts)). With `all` a
+  `[]mut ^mut T` out of a call given `&mut d`, both halves of `all.split_at_mut(1)` can be used, and
+  `all[0] = value` is a store in `d` and not in what `d`'s elements point at. These were `L0641` and
+  `L0646`.
+- A record holding mutable pointers may be kept from every step of a loop over a slice, and so may a
+  pointer out of it, as a bare pointer could ([Borrowing
+  iteration](docs/design.md#borrowing-iteration)). `foreach (h in holders) { out.append(h); }` was
+  `L0641`.
 - What a `foreach` copies out of an element that an iterator lends or copies holds the element's own
   borrows only, as over a dynamic array ([Values that contain
   borrows](docs/design.md#values-that-contain-borrows)). Over a `container.Deque(string_view)`, a

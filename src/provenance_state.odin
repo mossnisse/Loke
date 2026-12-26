@@ -461,7 +461,7 @@ Prov_Event :: struct {
 	division_mark: int,
 	// `Publish`: see `Prov_Store_Target`.
 	store:         Prov_Store_Target,
-	// `Publish`: the type stored, or INVALID_TYPE when not known
+	// `Publish`, `Retain`: the type stored, or INVALID_TYPE when not known
 	// (`Carrier_Move`).
 	carried:       Type_Id,
 	// `Task_Start`, `Shared_Effect`: see `Prov_Kind`. `Live`: the view binding used.

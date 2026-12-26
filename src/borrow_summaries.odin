@@ -290,6 +290,9 @@ note_published_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dyna
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
 		loan := graph.loans[index]
+		if !content_loan_may_take(graph.k.c, graph, loan, types, any) {
+			continue
+		}
 		// Reordering copies nothing: no place is deep enough to count.
 		level := event.permutes ? -1 : loan.depth + 1
 		root := loan_caller_root(graph, loan)
@@ -321,9 +324,14 @@ note_inout_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]
 @(private = "file")
 note_rearranged_move :: proc(state: ^Prov_Solve, event: Prov_Event, moves: ^[dynamic]Noted_Move) {
 	graph := state.graph
+	types := make([dynamic]Type_Id, 0, len(event.rearranged.types), context.temp_allocator)
+	for moved in event.rearranged.types { append(&types, moved.into) }
 	it := slots_loans(state, event.into)
 	for _, index in next_live_loan(&it) {
 		loan := graph.loans[index]
+		if !content_loan_may_take(graph.k.c, graph, loan, types[:], event.rearranged.any) {
+			continue
+		}
 		if root := loan_caller_root(graph, loan); graph.roots[int(root)].kind == .Param {
 			move := event.rearranged
 			move.through_held ||= loan.content

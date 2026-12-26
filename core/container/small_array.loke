@@ -300,14 +300,10 @@ impl Small_Array($T, $N) {
 	release :: hook(drop) proc(self: inout) { self.clear(); }
 
 	// Clones in order. What it has cloned so far is dropped with `out` if a later
-	// element fails. Indexed, as a `foreach` over the view would hold an element that
-	// is a record to borrow `self`.
+	// element fails.
 	duplicate :: hook(copy) proc(self, allocator: Allocator) -> Result(Small_Array(T, N), Allocator_Error) where is_copyable(T) {
 		out: Small_Array(T, N) = {};
-		foreach (i in 0 ..< self.count) {
-			copied := self.view()[i].try_clone(allocator) or_return;
-			out.put(move(copied));
-		}
+		foreach (item in self.view()) { out.put(item.try_clone(allocator) or_return); }
 		return .ok(move(out));
 	}
 

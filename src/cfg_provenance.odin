@@ -1174,6 +1174,26 @@ prov_hold_reborrow :: proc(graph: ^Flow_Graph, slot: int, span: Span) -> int {
 	return held
 }
 
+// What `slot` holds, held beside a carrier that points at a `pointee`
+// (`Prov_Slot.beside`). Where `slot` leads to none, that carrier is no copy of it nor
+// taken through it, so it suspends nothing.
+@(private)
+prov_hold_beside :: proc(graph: ^Flow_Graph, slot: int, pointee: Type_Id, span: Span) -> int {
+	held := prov_slot_leads_to(graph, slot, pointee) ? prov_stand_in(graph, slot, span) : prov_hold_slot(graph, slot, span)
+	graph.prov_slots[held].beside = true
+	return held
+}
+
+// Whether what `slot` holds may lead to a `pointee`, as far as its type tells.
+@(private)
+prov_slot_leads_to :: proc(graph: ^Flow_Graph, slot: int, pointee: Type_Id) -> bool {
+	entry := graph.prov_slots[slot]
+	if entry.content_shape == INVALID_TYPE || entry.content_truncated || !type_is_carrier(graph.k.c, entry.content_type) {
+		return true
+	}
+	return type_may_lead_to(graph.k.c, prov_pointee_type(graph.k.c, entry.content_type), pointee)
+}
+
 // A temporary standing for `slot`, which its consumer stores or weakens as it would
 // `slot` itself (`prov_reborrow`), so that it may point somewhere else in what `slot`
 // names.
@@ -1749,10 +1769,14 @@ walk_foreach_binding_provenance :: proc(
 			source = INVALID_TYPE
 		}
 		prov_bind_value(graph, binding.symbol, loans, expr_span(s.iterable), copies = !lent, source_type = source, at = element)
-		if slot, bound := prov_slot_for_symbol(graph, binding.symbol); lent && bound {
-			graph.lent_steps[slot] = expr_span(s.iterable)
-			if carrier {
-				for loaded in loans { graph.lent_loads[loaded] = slot + 1 }
+		if lent {
+			slots := prov_content_slots(graph, binding.symbol)
+			if slot, bare := prov_slot_for_symbol(graph, binding.symbol); bare {
+				slots = prov_one(graph, slot)
+			}
+			for slot in slots { graph.lent_steps[slot] = expr_span(s.iterable) }
+			if carrier && len(slots) > 0 {
+				for loaded in loans { graph.lent_loads[loaded] = slots[0] + 1 }
 			}
 		}
 		prov_bind_element_region(

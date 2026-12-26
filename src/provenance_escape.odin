@@ -47,11 +47,12 @@ prov_retain_root :: proc(graph: ^Flow_Graph, root: Root_Id, sources: []int, span
 // design.md "Retaining a borrow": a borrow stored into what the carriers
 // `through` may name. A store through carriers passes the ones it read
 // (`prov_read_through_carrier`): the carrier whose pointee holds the place, as
-// `b` in `p^.b^.value`, or a call's result, not the outermost.
+// `b` in `p^.b^.value`, or a call's result, not the outermost. `carried` is the type of
+// what is stored, where it is known.
 @(private)
-prov_retain_into :: proc(graph: ^Flow_Graph, through, sources: []int, span: Span) {
+prov_retain_into :: proc(graph: ^Flow_Graph, through, sources: []int, span: Span, carried := INVALID_TYPE) {
 	if len(through) > 0 && len(sources) > 0 {
-		prov_emit(graph, Prov_Event{kind = .Retain, span = span, sources = sources, root = NO_ROOT, into = through})
+		prov_emit(graph, Prov_Event{kind = .Retain, span = span, sources = sources, root = NO_ROOT, into = through, carried = carried})
 	}
 }
 

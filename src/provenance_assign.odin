@@ -737,7 +737,7 @@ prov_assign_through_carrier :: proc(
 	if drops {
 		prov_overwritten_drop_use(graph, target_type, NO_ROOT, through, below, expr_span(target))
 	}
-	prov_retain_into(graph, through, sources, expr_span(target))
+	prov_retain_into(graph, through, sources, expr_span(target), target_type)
 	if !walked {
 		prov_write_through(graph, through, prov_assigned_path(target, below), expr_span(target), "write", target)
 	}

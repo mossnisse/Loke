@@ -1,0 +1,75 @@
+package main;
+
+import "core:container";
+import "core:fmt";
+
+// standard-library.md "Conventions of the growable containers": a slot map and an enum array take elements that
+// are mutable borrows, or records that hold one.
+
+Cell :: struct { n: int }
+Holder :: struct { cell: ^mut Cell, weight: int }
+
+pointers :: proc() {
+	a, b, c := Cell{1}, Cell{2}, Cell{3};
+	cells := container.Slot_Map(^mut Cell){};
+	first := cells.insert(&mut a);
+	second := cells.insert(&mut b);
+	third := cells.insert(&mut c);
+	cells[first]^.n += 10;
+	switch (cells.find_mut(second)) {
+	case .some(cell): cell^^.n += 20;
+	case .none:
+	}
+	foreach (cell in cells.as_slice_mut()) { cell^.n *= 2; }
+	_ = cells.remove(first);
+	fmt.println(first in cells, cells.len(), cells[third]^.n);
+	cells.clear();
+	fmt.println(a.n, b.n, c.n);
+}
+
+slices :: proc() {
+	left, right := [2]int{1, 2}, [2]int{3, 4};
+	parts := container.Slot_Map([]mut int){};
+	first := parts.insert(left[mut :]);
+	second := parts.insert(right[mut :]);
+	parts[first][0] = 9;
+	parts[second][1] = 8;
+	parts.clear();
+	fmt.println(left, right);
+}
+
+records :: proc() {
+	a, b := Cell{1}, Cell{2};
+	held := container.Slot_Map(Holder){};
+	first := held.insert(Holder{&mut a, 5});
+	_ = held.insert(Holder{&mut b, 6});
+	total := 0;
+	foreach (holder in held.as_slice()) { total += holder.weight * holder.cell^.n; }
+	held[first].cell^.n = 7;
+	fmt.println(total, held.len());
+	held.clear();
+	fmt.println(a.n, b.n);
+}
+
+Side :: enum { left, right }
+
+by_side :: proc() {
+	a, b := Cell{1}, Cell{2};
+	sides := container.Enum_Array(Side, Option(^mut Cell)){};
+	sides[.left] = .some(&mut a);
+	sides[.right] = .some(&mut b);
+	foreach (side in Side.values()) {
+		switch (sides[side]) {
+		case .some(cell): cell^.n += 5;
+		case .none:
+		}
+	}
+	fmt.println(a.n, b.n);
+}
+
+main :: proc() {
+	by_side();
+	pointers();
+	slices();
+	records();
+}

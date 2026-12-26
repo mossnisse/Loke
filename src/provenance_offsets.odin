@@ -394,12 +394,15 @@ prov_offsets_below :: proc(graph: ^Flow_Graph, offsets: []Prov_Offset, merged: b
 @(private)
 prov_point_within :: proc(graph: ^Flow_Graph, sources: []int, named: []Type_Id, pointee: Type_Id, span: Span) -> []int {
 	c := graph.k.c
+	out := make([]int, len(sources), graph.alloc)
 	#partial switch underlying_kind(c, pointee) {
 	case .Struct, .Union, .Array, .Dynamic_Array, .Box, .Map:
 	case:
-		return sources
+		for slot, index in sources {
+			out[index] = prov_slot_leads_to(graph, slot, pointee) ? slot : prov_hold_beside(graph, slot, pointee, span)
+		}
+		return out
 	}
-	out := make([]int, len(sources), graph.alloc)
 	for slot, index in sources {
 		out[index] = slot
 		entry := graph.prov_slots[slot]
@@ -422,8 +425,7 @@ prov_point_within :: proc(graph: ^Flow_Graph, sources: []int, named: []Type_Id, 
 		}
 		if len(paths) == 0 {
 			if held {
-				out[index] = prov_stand_in(graph, slot, span)
-				graph.prov_slots[out[index]].beside = true
+				out[index] = prov_hold_beside(graph, slot, pointee, span)
 				continue
 			}
 			// In no value named, as when a `rawptr` leads to it: anywhere.

@@ -1,0 +1,61 @@
+package main;
+
+import "core:container";
+
+// design.md "Weakening and reborrows": what a slot map of mutable borrows holds stays borrowed while the
+// map is used, and an element it lends suspends the map.
+
+Cell :: struct { n: int }
+Cells :: container.Slot_Map(^mut Cell);
+
+stored_pointer_used :: proc() {
+	a := Cell{1};
+	p := &mut a;
+	cells := Cells{};
+	h := cells.insert(p);
+	p^.n = 2;
+	cells[h]^.n = 3;
+}
+
+stored_place_used :: proc() {
+	a := Cell{1};
+	cells := Cells{};
+	h := cells.insert(&mut a);
+	a.n = 2;
+	cells[h]^.n = 3;
+}
+
+inserted_twice :: proc() {
+	a := Cell{1};
+	p := &mut a;
+	cells := Cells{};
+	h := cells.insert(p);
+	_ = cells.insert(p);
+	cells[h]^.n = 3;
+}
+
+lent_across_a_change :: proc(cells: inout Cells, h: container.Handle(^mut Cell)) {
+	lent := cells.as_slice_mut();
+	cells.clear();
+	lent[0]^.n = 1;
+}
+
+lent_twice :: proc(cells: inout Cells) {
+	first := cells.as_slice_mut()[0];
+	second := cells.as_slice_mut()[0];
+	first^.n = 1;
+	second^.n = 2;
+}
+
+outlives :: proc(cells: inout Cells) {
+	a := Cell{1};
+	_ = cells.insert(&mut a);
+}
+
+copied :: proc(cells: Cells) {
+	other := cells.clone();
+	cells.as_slice()[0]^.n = 1;
+	other.as_slice()[0]^.n = 2;
+}
+
+main :: proc() {}

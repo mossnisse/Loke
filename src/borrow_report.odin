@@ -1168,6 +1168,7 @@ check_retention :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	if len(event.into) > 0 {
 		// A destination a symbol names is reported before what it already holds.
 		seen := make(map[Root_Id]bool, context.temp_allocator)
+		types, any := carried_types(state.k.c, event.carried, context.temp_allocator)
 		for named in ([2]bool{true, false}) {
 			it := slots_loans(state, event.into)
 			for slot, index in next_live_loan(&it) {
@@ -1176,6 +1177,9 @@ check_retention :: proc(state: ^Prov_Solve, event: Prov_Event) {
 				// A view leads to what its subject only reads as well, and a parameter's
 				// content to what it holds, which is written only where its type can be.
 				if destination.kind != .Param ? !loan_may_be_stored_in(state.k.c, graph, index) : graph.loans[index].content && only_reads_content(state.k.c, destination) {
+					continue
+				}
+				if !content_loan_may_take(state.k.c, graph, graph.loans[index], types, any) {
 					continue
 				}
 				if seen[target] || (destination.symbol != INVALID_SYMBOL) != named {
@@ -1243,22 +1247,6 @@ check_rearranged :: proc(state: ^Prov_Solve, event: Prov_Event) {
 			return
 		}
 	}
-}
-
-// Whether the storage `loan` names may hold a carrier of `type`: one its declared
-// type shows, or any where that does not say what the loan names.
-@(private = "file")
-loan_may_hold :: proc(c: ^Compiler, loan: Prov_Loan, root: Prov_Root, type: Type_Id) -> bool {
-	sym := symbol_of(c, root.symbol)
-	if sym == nil || loan.content || type == INVALID_TYPE {
-		return true
-	}
-	holder := sym.type
-	if info := underlying_info(c, holder); root.kind == .Param && info != nil && type_is_carrier(c, holder) {
-		holder = info.element
-	}
-	types, any := carried_types(c, holder, context.temp_allocator)
-	return any || slice.contains(types, type)
 }
 
 // Reports the first loan of the stored value that does not reach the

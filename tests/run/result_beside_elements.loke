@@ -1,0 +1,47 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Procedure result contracts": the elements a result points at are not the
+// mutable borrows held beside it, so parts of it are used in turn, and a store of an
+// element through it is no store in what an element points at.
+
+Cell :: struct { n: int }
+Row :: struct { cells: [dynamic]^mut Cell, tally: int }
+
+cells_of :: proc(row: ^mut Row) -> []mut ^mut Cell { return row^.cells[mut :]; }
+
+cells :: proc(row: inout Row) -> []mut ^mut Cell {
+	of: proc(row: ^mut Row) -> []mut ^mut Cell = cells_of;
+	return of(&mut row);
+}
+
+halves :: proc(row: inout Row) -> (front: []mut ^mut Cell, back: []mut ^mut Cell) {
+	all := cells(inout row);
+	front, back := all.split_at_mut(1);
+	return {front, back};
+}
+
+put :: proc(row: inout Row, @(escape=stored) value: move ^mut Cell) {
+	all := cells(inout row);
+	all.swap(0, 1);
+	all[0] = value;
+}
+
+put_copied :: proc(row: inout Row, @(escape=stored) value: ^mut Cell) { put(inout row, value.clone()); }
+
+main :: proc() {
+	a, b, c := Cell{1}, Cell{2}, Cell{3};
+	row := Row{};
+	row.cells.append(&mut a);
+	row.cells.append(&mut b);
+	front, back := halves(inout row);
+	front[0]^.n = 10;
+	back[0]^.n = 20;
+	front[0]^.n += 1;
+	put_copied(inout row, &mut c);
+	row.cells[0]^.n = 30;
+	row.cells[1]^.n += 100;
+	row.cells.clear();
+	fmt.println(a.n, b.n, c.n);
+}

@@ -175,12 +175,14 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 			one = pointers
 		}
 		paths: []Carrier_Path
+		known := false // whether `paths` are all the carriers the storage may hold
 		if element := prov_pointee_type(c, holder); element != INVALID_TYPE {
-			paths = carrier_shape(c, element)
+			paths, known = carrier_shape(c, element), true
 		} else if held == Loan_Id(index) {
 			from := loan.pointee > 0 ? pointee[loan.pointee - 1:][:1] : loan.depth > 0 && type_is_carrier(c, type) ? carrier_pointee_shape(c, type) : shape
-			paths = prov_paths_below(graph, from, max(loan.depth, 1) - 1)
+			paths, known = prov_paths_below(graph, from, max(loan.depth, 1) - 1)
 		}
+		graph.loans[index].typed, graph.loans[index].holds = known, paths
 		if len(paths) < 2 {
 			// One carrier path in the storage is the slot's content, kept with
 			// its place and type so a store of exactly that carrier replaces it
@@ -190,7 +192,10 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 			if len(paths) == 1 {
 				whole = paths[0]
 			}
-			mutable := len(paths) == 1 ? paths[0].mutable : graph.loans[int(held)].mutable || reaches_mutable
+			mutable := !known && (graph.loans[int(held)].mutable || reaches_mutable)
+			if len(paths) == 1 {
+				mutable = paths[0].mutable
+			}
 			prov_caller_slot(graph, Loan_Id(index), whole, held, name, mutable, one)
 			continue
 		}
@@ -221,10 +226,10 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 // The carrier paths of every storage `skipped` loads or more below the carriers at
 // `from`, which one loan stands for (design.md "Places and overlap"): a slot for each
 // tells `n^.next` from `n^.side` however far down `n` was read. Two storages with a
-// carrier at one path share it, untyped where the carriers differ. Nil when some carrier
+// carrier at one path share it, untyped where the carriers differ. False when some carrier
 // there hides what it reaches, or the paths pass the limit of one value's.
 @(private = "file")
-prov_paths_below :: proc(graph: ^Flow_Graph, from: []Carrier_Path, skipped: int) -> []Carrier_Path {
+prov_paths_below :: proc(graph: ^Flow_Graph, from: []Carrier_Path, skipped: int) -> (paths: []Carrier_Path, known: bool) {
 	c := graph.k.c
 	below :: proc(c: ^Compiler, paths: []Carrier_Path, into: ^[dynamic]Type_Id) -> bool {
 		for path in paths {
@@ -240,40 +245,40 @@ prov_paths_below :: proc(graph: ^Flow_Graph, from: []Carrier_Path, skipped: int)
 	}
 	storages := make([dynamic]Type_Id, graph.alloc)
 	if !below(c, from, &storages) {
-		return nil
+		return nil, false
 	}
 	for _ in 0 ..< skipped {
 		deeper := make([dynamic]Type_Id, graph.alloc)
 		for type in storages {
 			if !below(c, carrier_shape(c, type), &deeper) {
-				return nil
+				return nil, false
 			}
 		}
 		storages = deeper
 	}
-	paths := make([dynamic]Carrier_Path, graph.alloc)
+	found := make([dynamic]Carrier_Path, graph.alloc)
 	for at := 0; at < len(storages); at += 1 {
 		shape := carrier_shape(c, storages[at])
 		if !below(c, shape, &storages) {
-			return nil
+			return nil, false
 		}
 		next: for path in shape {
-			for &known in paths {
-				if prov_same_path(known.steps, path.steps) {
-					known.mutable ||= path.mutable
-					if known.type != path.type {
-						known.type = INVALID_TYPE
+			for &same in found {
+				if prov_same_path(same.steps, path.steps) {
+					same.mutable ||= path.mutable
+					if same.type != path.type {
+						same.type = INVALID_TYPE
 					}
 					continue next
 				}
 			}
-			append(&paths, path)
+			append(&found, path)
 		}
-		if len(paths) > CARRIER_WIDTH {
-			return nil
+		if len(found) > CARRIER_WIDTH {
+			return nil, false
 		}
 	}
-	return paths[:]
+	return found[:], true
 }
 
 // What a pointer or slice of `type` points at, or INVALID_TYPE.

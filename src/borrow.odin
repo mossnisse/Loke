@@ -212,6 +212,10 @@ Prov_Loan :: struct {
 	// storage's `last_load_shape`, plus one; zero when they share a loan, or the
 	// loan stands for every depth below it.
 	last: int,
+	// For a content loan of storage whose type is known, `typed` and the carriers it holds
+	// (`prov_caller_slots`): no store of another lands there (`loan_may_hold`).
+	typed: bool,
+	holds: []Carrier_Path,
 	// A `thread_local` borrow a spawned call leaves in an argument, which the
 	// spawn reports from the summary. One left by any other call crosses no
 	// further than a borrow taken directly.
@@ -2174,6 +2178,43 @@ held_destinations :: proc(state: ^Prov_Solve, event: Prov_Event) -> ([]int, Prec
 		}
 	}
 	return out[:], loss
+}
+
+// Whether the storage `loan` names may hold a carrier of `type`: one its declared
+// type shows, or any where that does not say what the loan names.
+@(private)
+loan_may_hold :: proc(c: ^Compiler, loan: Prov_Loan, root: Prov_Root, type: Type_Id) -> bool {
+	sym := symbol_of(c, root.symbol)
+	if sym == nil || type == INVALID_TYPE {
+		return true
+	}
+	if loan.content {
+		for path in loan.holds {
+			if path.truncated || carrier_may_land_in(c, path.type, type) {
+				return true
+			}
+		}
+		return !loan.typed
+	}
+	holder := sym.type
+	if info := underlying_info(c, holder); root.kind == .Param && info != nil && type_is_carrier(c, holder) {
+		holder = info.element
+	}
+	types, any := carried_types(c, holder, context.temp_allocator)
+	return any || slice.contains(types, type)
+}
+
+// Whether a value holding carriers of `types`, or with `any` others too, may be stored in
+// the storage a content `loan` names.
+@(private)
+content_loan_may_take :: proc(c: ^Compiler, graph: ^Flow_Graph, loan: Prov_Loan, types: []Type_Id, any: bool) -> bool {
+	if !loan.content || any {
+		return true
+	}
+	for type in types {
+		if loan_may_hold(c, loan, graph.roots[int(loan.root)], type) { return true }
+	}
+	return false
 }
 
 // Whether a borrow may be stored in what a loan names through the loan: it is mutable, or

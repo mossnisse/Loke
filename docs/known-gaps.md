@@ -128,19 +128,30 @@ The receiver is checked as a value, which selects the overload that returns one,
 method is known to need a place. `(&mut q[0]).bump()` works. The same call on an element of a
 dynamic array is accepted.
 
-### A `core:container` type takes no element that is a mutable borrow or a `dyn` view
+### Most `core:container` types take no element that holds a mutable borrow
 
-`[dynamic]^mut T` holds mutable pointers, and a container written in Loke should too. The borrow
-checker refuses the generic bodies of `Deque`, `Small_Array`, and `Enum_Array` for such an element
-instead, with up to 46 errors inside the package:
+`[dynamic]^mut T`, `Slot_Map(^mut T)`, and `Enum_Array(E, ^mut T)` hold mutable pointers, and a
+`Deque`, a `Small_Array`, a `Priority_Queue`, or an `Ordered_Map` should too, of `^mut T`, `[]mut T`,
+or a record holding one. The borrow checker refuses the container's own code for such an element,
+also where the program uses none of the members that are refused:
 
 ```loke
 import "core:container";
 E :: struct { n: int }
-f :: proc() { x := E{}; q := container.Deque(^mut E){}; q.append(&mut x); }   // error[L0641], in deque.loke
+f :: proc() { x := E{}; q := container.Small_Array(^mut E, 2){}; q.append(&mut x); }   // error[L0641], in small_array.loke
 ```
 
-`Deque(dyn I)` and `Deque(dyn proc() -> int)` are `L0646` in `adopt`, and `clone` of a `Small_Array`
-whose element is a record with a pointer in it is `L0526`. A copy of a mutable borrow suspends what it
-was read from, which these bodies do in every move of an element, and the slots a `Deque` works on come
-from a procedure value, whose result the checker takes to borrow all its argument holds.
+- `Small_Array` and `Deque` are refused where they append copies of a pack `..^T`. Two pointers of a
+  pack may be equal, as in `q.append(p, p)`, and the container would then hold one mutable borrow
+  twice. Nothing refuses that at the call.
+- `Deque` is also refused where it clones itself with its own iterator. The checker does not know
+  that a program's iterator lends each element once.
+- `Priority_Queue` gives its order two elements by value, `less(values[at], values[parent])`, and
+  nothing tells the checker that `at` and `parent` differ.
+- `Ordered_Map` gets about 60 errors. Its nodes are deeper than the checker tells places apart, so
+  moving one entry is held to touch the others.
+
+Leaving the copying members out for such an element, as `where is_copyable(T)` leaves them out of a
+move-only one, would take a predicate that tells whether a type holds a mutable borrow.
+
+An element that is a `dyn` view is refused in a `Deque`: `Deque(dyn I)` is `L0646` in `adopt`.

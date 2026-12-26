@@ -641,6 +641,40 @@ type_holds :: proc(c: ^Compiler, type, inner: Type_Id, holds: ^map[[2]Type_Id]bo
 	return found
 }
 
+// Whether a value of `type` may lead to one of `inner`, through any number of carriers, or
+// to storage its type does not tell, as through a `rawptr`. Everything may lead to an
+// `inner` that is not known, and to bytes, as which trusted code may view any storage.
+@(private)
+type_may_lead_to :: proc(c: ^Compiler, type, inner: Type_Id) -> bool {
+	wanted := type_underlying(c, inner)
+	if inner == INVALID_TYPE || wanted == TYPE_U8 {
+		return true
+	}
+	reached := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
+	append(&reached, type_underlying(c, type))
+	for index := 0; index < len(reached); index += 1 {
+		if reached[index] == wanted {
+			return true
+		}
+		info := type_of(c, reached[index])
+		if info == nil {
+			return true
+		}
+		parts := type_owned_parts(c, info)
+		if payload := shared_payload_type(c, reached[index]); payload != INVALID_TYPE {
+			parts = slice.clone([]Type_Id{payload}, context.temp_allocator)
+		}
+		#partial switch info.kind {
+		case .Raw_Pointer, .C_Pointer, .Proc, .Dyn, .Allocator:
+			return true
+		case .Pointer, .Slice:
+			parts = slice.clone([]Type_Id{info.element}, context.temp_allocator)
+		}
+		for part in parts { append_unique(&reached, type_underlying(c, part)) }
+	}
+	return false
+}
+
 // The types one load through `types` reads: what every pointer and slice in a value
 // of one of them points at. Any other carrier says nothing of what it views.
 @(private)

@@ -1,0 +1,21 @@
+L0641
+@16:2
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0511
+@24:2
+this write of `a` is not compatible with the mutable pointer of it that is still in use
+L0641
+@33:19
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0512
+@39:2
+`cells` cannot be modified here: a mutable borrow of it is still in use
+L0641
+@45:12
+`cells` cannot be used here: a mutable reborrow of it is still in use
+L0647
+@52:6
+this pointer borrows `a`, which does not outlive `cells`: storage the caller owns
+L0641
+@57:2
+`cells` cannot be used here: a mutable reborrow of it is still in use
