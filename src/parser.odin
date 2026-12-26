@@ -795,8 +795,10 @@ parse_top_level_item :: proc(p: ^Parser) -> (Item, bool) {
 		sync_to_item(p)
 		return error_item(p, span_of(p, t)), true
 	}
-	p.stray_item = false
-	return parse_declaration(p, attributes, start), true
+	d := parse_declaration(p, attributes, start)
+	// A variable may be the body's too; a constant is what a file is made of.
+	p.stray_item &&= d.kind != .Const
+	return d, true
 }
 
 @(private = "file")
