@@ -165,3 +165,9 @@ NOT_WINDOWS :: !ON_WINDOWS;
 
 /// A `when` statement that asks for something else is the same on every target.
 @(public) sized :: proc() { when (size_of(u8) == 1) { ticks += 1; } }
+
+Step :: proc();
+STEPS :: [1]Step{proc() { total += 1; }};
+
+/// The write is one of a procedure that only a constant holds.
+@(public) stepped :: proc(index: int) { STEPS[index](); }

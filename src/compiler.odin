@@ -78,9 +78,6 @@ Program_Summaries :: struct {
 	effect_unions:       map[Effect_Key][]int,
 	global_writes_ready: bool,
 	thread_spawns:       [dynamic]Thread_Spawn,
-	// The procedures a constant holds, which a call through any value of their
-	// type may reach.
-	constant_procedures: [dynamic]Symbol_Id,
 	// The bodies the write effects settled over, with each one's summaries, for
 	// the summaries after them.
 	effect_program:      Effect_Program,
@@ -177,6 +174,9 @@ Compiler :: struct {
 	installing:            [dynamic][]Impl_Install,
 	// While positive, applying a generic record finds its instance and makes none.
 	finding_instances:     int,
+	// The procedures a constant holds, which a call through any value of their
+	// type may reach. The checker's, so an analysis that starts over keeps them.
+	constant_procedures:   map[Symbol_Id]bool,
 	// The blocks of each subject whose `delegate` items have yet to run
 	// (`settle_delegates`).
 	pending_delegates:     map[Type_Id][dynamic]Pending_Block,

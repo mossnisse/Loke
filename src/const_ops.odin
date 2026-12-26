@@ -63,7 +63,7 @@ procedure_const :: proc(procedure: Symbol_Id) -> Const_Value {
 // A `procedure_const` that outlives the check: a call through any value of its type
 // may then reach the procedure (design.md "Global write effects").
 keep_procedure_const :: proc(c: ^Compiler, procedure: Symbol_Id) -> Const_Value {
-	append_unique(&c.constant_procedures, procedure)
+	c.constant_procedures[procedure] = true
 	return procedure_const(procedure)
 }
 
