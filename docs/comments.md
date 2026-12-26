@@ -1366,6 +1366,38 @@ the attribute, a program set the linker's own `LINK` environment variable to
 - **A range, not any integer.** 64 KiB is the unit Windows reserves in, and a
   size over 1 GiB is more likely a slip than a need.
 
+### A stack overflow is reported, not handled
+
+A stack overflow used to end a Windows program with nothing but the status
+`0xC00000FD`, and a failing test with no message at all. The runtime of an
+executable or a test build now writes [one
+line](compiler-guide.md#stack-size) from a vectored exception handler
+([stack.c](../runtime/stack.c)) and lets the exception go on, so the status, a
+debugger, a crash dump, and a foreign handler are as before.
+
+- **Not a panic.** An unwind runs drop hooks and `defer`s on the stack that has
+  just run out, and the overflow may have struck inside the allocator or a C
+  stream, with a lock held and records half written. In a trial that caught the
+  exception, the same process then hung or found its heap corrupt. For the same
+  reason the report takes no memory and does not use C's `stderr`, only its
+  handle.
+- **A vectored handler** runs before the system walks the stack, and needs
+  neither the stack that walk takes nor an unwind table in each foreign frame.
+  The process's last-chance filter, the alternative, is a single slot that a
+  crash reporter also wants. The price is that an overflow which a foreign
+  library catches itself is reported too.
+- **16 KiB kept back** on each thread that enters Loke code, with
+  `SetThreadStackGuarantee`, for the report to run on. The call added about 3%
+  to starting and joining a thread.
+- **No stack trace.** DbgHelp needs far more stack than is left. A second thread
+  could walk the first, but would wait on whatever locks the overflow struck
+  under.
+- **Not in an object build**, whose process is the host's.
+- **Not on Linux.** A handler there needs an alternate signal stack allocated
+  and registered on every thread, those of foreign code included, and has to
+  tell an overflow from any other fault by its address. A shell already names
+  the signal.
+
 ### Capture literals
 
 A [capture literal](design.md#capture-literals) abbreviates an ordinary record,

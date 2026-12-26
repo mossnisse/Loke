@@ -629,6 +629,20 @@ limit the program was started with, which `ulimit -s` shows and sets, commonly
 8 MiB, and `core:thread`'s threads each reserve that much. An object build's
 host sizes its own threads.
 
+A thread that runs out of stack ends the process without unwinding. On Windows
+an executable first says so on standard error:
+
+```text
+loke: stack overflow: the thread used its whole stack of 1024 KiB
+```
+
+The exit status is still the system's own, `0xC00000FD`, and an attached
+debugger or a crash handler sees the exception as before. No call stack is
+printed, under `-g` either; a debugger shows it. An object build leaves
+reporting to its host. On Linux nothing is written, and the shell that ran the
+program says `Segmentation fault`. Either way, what the program printed and the
+C runtime still held is lost, as in any crash.
+
 ## Inspecting a compilation
 
 A run takes at most one of these but `-keep-temps`, or of `-fmt`, `-migrate`,

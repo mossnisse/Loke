@@ -495,6 +495,8 @@ entry_emission_requires_validated_symbol :: proc(t: ^testing.T) {
 		if object {
 			testing.expect(t, c.entry_point == INVALID_SYMBOL && !strings.contains(before, "define i32 @wmain"),
 			               "an object build required or emitted an entry point")
+			testing.expect(t, !strings.contains(before, "call void @loke_rt_v1_enable_stack_report"),
+			               "an object build installs a handler in its host's process")
 			continue
 		}
 		testing.expect(t, c.entry_point == p.f.items[0].(^Decl).symbols[0], "validation lost the entry symbol")

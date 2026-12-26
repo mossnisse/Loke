@@ -37,6 +37,8 @@ open_program_entry :: proc(e: ^Emitter) {
 		fmt.sbprintfln(&e.b, "  call void @loke_rt_v1_require_cpu(i32 %d)", int(e.c.target.cpu))
 	}
 	fmt.sbprintln(&e.b, "  call void @loke_rt_v1_args_init(i32 %argc, ptr %argv)")
+	// Before the attach, which reserves what the report needs of the stack.
+	fmt.sbprintln(&e.b, "  call void @loke_rt_v1_enable_stack_report()")
 	fmt.sbprintln(&e.b, "  call void @loke_rt_v1_thread_attach()")
 	if e.c.debug_info {
 		fmt.sbprintln(&e.b, "  call void @loke_rt_v1_enable_panic_trace()")

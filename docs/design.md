@@ -12354,6 +12354,10 @@ that run an object build's code are its host's. Without it, a Windows
 executable reserves 1 MiB. On Linux the limits a program is started with decide
 its threads' stacks, and the attribute is ignored.
 
+Running out of stack is not a [panic](#panics-and-unwinding): the program ends
+abnormally, with no cleanup, under either [panic strategy](#panic-strategy).
+[Stack size](compiler-guide.md#stack-size) describes what is reported.
+
 ### Extension attributes
 
 Qualified attribute names, such as `@(tool.name)`, are reserved for explicitly

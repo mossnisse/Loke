@@ -120,6 +120,7 @@ RUNTIME_DECLARATIONS := [?]Runtime_Declaration {
 	{"void", "loke_rt_v1_panic_begin", "ptr", "cold"},
 	{"void", "loke_rt_v1_panic_end", "", FAILURE_ATTRIBUTES},
 	{"void", "loke_rt_v1_enable_panic_trace", "", ""},
+	{"void", "loke_rt_v1_enable_stack_report", "", ""},
 	{"void", "loke_rt_v1_abort", "ptr", FAILURE_ATTRIBUTES},
 	{"void", "loke_rt_v1_thread_attach", "", ""},
 	{"void", "loke_rt_v1_thread_detach", "", ""},

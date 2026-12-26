@@ -562,6 +562,15 @@ LOKE_RT_FAILURE void loke_rt_v1_panic_end(void);
 void loke_rt_v1_enable_panic_trace(void);
 void loke_rt_v1_panic_trace(void);
 
+/* An executable's entry has a stack overflow name itself on standard error
+ * before the system ends the process, on Windows; elsewhere this does nothing
+ * (compiler-guide.md "Stack size"). It is process-wide, so an object build does
+ * not call it. */
+void loke_rt_v1_enable_stack_report(void);
+/* Internal: once enabled, keeps the part of the calling thread's stack that the
+ * report needs. A thread's first attach calls it. */
+void loke_rt_reserve_stack_report(void);
+
 /* Immediate abort, bypassing every strategy: an allocator whose failure policy
  * is `.Trap`, a panic raised while one is already unwinding, a fault in the
  * runtime's own records, and the end of every panic once its cleanup has run. */

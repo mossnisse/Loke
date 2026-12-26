@@ -107,7 +107,8 @@ calls are declared by hand in four of them.
 | `cpu.c` | Only its no-standard-error fallback; detection is compiler-rt's |
 | `atomic.c`, `container.c`, `arena.c`, `format.c`, `text.c` | Nothing |
 
-The runtime creates no threads, installs no signal or exception handler, and
+The runtime creates no threads, installs no signal or exception handler (since
+then [stack.c](../runtime/stack.c) installs one on Windows alone), and
 sets up no floating-point environment: it relies on the default the process is
 given ([The floating-point environment is fixed](comments.md#the-floating-point-environment-is-fixed)).
 

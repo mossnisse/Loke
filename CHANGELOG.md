@@ -778,6 +778,10 @@ checklist.
   root package (`L0753`) and never on an imported one (`L0613`). A test build has it too. Linux takes
   a program's stack from its limits and ignores the attribute. It replaces a `/STACK` in the `LINK`
   environment variable.
+- A stack overflow in a Windows executable is named on standard error, `loke: stack overflow: the
+  thread used its whole stack of 1024 KiB`, and so in the report of a test that has one ([Stack
+  size](docs/compiler-guide.md#stack-size)). It used to end the program with the status `0xC00000FD`
+  alone, which it still has.
 - A report about a value that an `Option` or a `Result` would hold, or about one of those where what
   it holds is wanted, says how to write it, `.some(value)` or `or_else`. A member another language
   gives a container, such as `push`, `size`, `put`, or `contains`, is reported with Loke's own.
