@@ -124,6 +124,8 @@ Effect_Program :: struct {
 	supplied_of:   map[Symbol_Id]int,
 	// What every thread's exit runs (`thread_exit_hooks`), found with them.
 	exit_hooks:    []Thread_Exit_Hook,
+	// The clean bodies by their index in `checked_bodies` (`bodies_callees_first`).
+	callees_first: []int,
 }
 
 // What a member the compiler supplies runs, and the allocator regions it uses
@@ -212,8 +214,9 @@ Global_Set :: struct {
 // One body's own writes and calls, before the fixed point.
 @(private = "file")
 Body_Effects :: struct {
-	symbol: Symbol_Id,
-	type:   Type_Id,
+	symbol:  Symbol_Id,
+	type:    Type_Id,
+	checked: int, // its index in `checked_bodies`; -1 for a supplied body
 	// Its own part, apart from the callbacks it calls, then all of it.
 	own:       Global_Set,
 	writes:    Global_Set,
@@ -720,6 +723,7 @@ compute_global_writes :: proc(k: ^Checker) -> bool {
 			program.supplied_of[body.symbol] = index
 		}
 	}
+	program.callees_first = bodies_callees_first(c, bodies)
 	c.effect_unions = make(map[Effect_Key][]int, 16, c.semantic_allocator)
 	for called, index in settle_called_parameters(c, bodies) {
 		if len(called) > 0 {
@@ -754,13 +758,45 @@ compute_global_writes :: proc(k: ^Checker) -> bool {
 	return true
 }
 
+// Each clean body after the bodies it calls directly, but for the calls that close a
+// recursion: the order in which a summary is most often settled before a caller
+// reads it.
+@(private = "file")
+bodies_callees_first :: proc(c: ^Compiler, bodies: []Body_Effects) -> []int {
+	Visit :: struct { body, next: int }
+	order := make([dynamic]int, 0, len(bodies), c.semantic_allocator)
+	seen := make([]bool, len(bodies), context.temp_allocator)
+	path := make([dynamic]Visit, context.temp_allocator)
+	for body, root in bodies {
+		if seen[root] || body.checked < 0 { continue }
+		seen[root] = true
+		append(&path, Visit{body = root})
+		for len(path) > 0 {
+			at := &path[len(path) - 1]
+			calls := bodies[at.body].calls
+			if at.next == len(calls) {
+				append(&order, bodies[at.body].checked)
+				pop(&path)
+				continue
+			}
+			callee, found := c.effect_program.index_of[calls[at.next].callee]
+			at.next += 1
+			if found && !seen[callee] {
+				seen[callee] = true
+				append(&path, Visit{body = callee})
+			}
+		}
+	}
+	return order[:]
+}
+
 // Builds each clean body's graph and keeps what it writes, reads, and calls.
 @(private = "file")
 collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool) {
 	c := k.c
 	used_as_value := make(map[Symbol_Id]bool, 16, c.semantic_allocator)
 	bodies := make([dynamic]Body_Effects, 0, len(c.checked_bodies), context.temp_allocator)
-	for body in c.checked_bodies {
+	for body, index in c.checked_bodies {
 		if analysis_abandoned(c) {
 			return nil, false
 		}
@@ -772,6 +808,7 @@ collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool)
 		graph, _ := build_provenance_replay(k, body.literal, .Prov_Summary, walk_only = true)
 		effects := Body_Effects {
 			symbol     = body.literal.symbol,
+			checked    = index,
 			type       = symbol_of(c, body.literal.symbol).proc_type,
 			own        = {list = slice.clone_to_dynamic(graph.effect_writes[:], context.temp_allocator)},
 			writes     = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
@@ -875,6 +912,7 @@ collect_supplied_bodies :: proc(k: ^Checker, bodies: ^[dynamic]Body_Effects) {
 		supplied[index] = {calls, graph.allocator_use}
 		append(bodies, Body_Effects {
 			symbol     = id,
+			checked    = -1,
 			type       = symbol_of(c, id).proc_type,
 			own        = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
 			writes     = {list = make([dynamic]Symbol_Id, context.temp_allocator)},

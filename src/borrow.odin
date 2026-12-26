@@ -616,7 +616,7 @@ Prov_Solve :: struct {
 	// invalidation that reaches its own loop head still meets the loan it ends.
 	ended:   []bool,
 	// The loans of each root, by index in `graph.loans`, and scratch for a row
-	// of their bits (`Rebind`).
+	// of their bits (`Rebind`, `mark_released`).
 	loans_of_root: [][dynamic]int,
 	root_mask:     []u8,
 	// What a stored slot's value is a copy of (`find_copied_types`).
@@ -1886,23 +1886,40 @@ event_loans :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) -> []int
 
 // Marks the loans an event ends as released in every slot that may hold them,
 // and clears the mark where a loop head re-establishes them. Rows change only
-// at those loans; this beat looping loans outside slots on bench/dense.loke.
+// at those loans; this beat looping loans outside slots on bench/dense.loke. An
+// event may end a root's hundreds of loans, of which a slot holds few, so what
+// it holds of them is found a byte of its row at a time.
 @(private = "file")
 mark_released :: proc(state: ^Prov_Solve, loans: []int, revived: bool, reach: []u8) {
 	if len(loans) == 0 {
 		return
 	}
+	first, last := loans[0], loans[0]
+	mem.zero_slice(state.root_mask)
+	for index in loans {
+		bit_mark(state.root_mask, index)
+		first, last = min(first, index), max(last, index)
+	}
+	first /= 8
+	ended := state.root_mask[first:last / 8 + 1]
 	for handle, slot in state.reach_handles {
 		if handle == 0 {
 			continue // an empty row, as most are where a block's own temporaries end
 		}
 		row := reach_row(state, reach, slot)
-		for index in loans {
-			stale := state.loans + index
-			if revived {
+		if revived {
+			for index in loans {
+				stale := state.loans + index
 				if bit_get(row, stale) { bit_clear(reach_row_written(state, reach, slot), stale) }
-			} else if bit_get(row, index) && !bit_get(row, stale) {
-				bit_mark(reach_row_written(state, reach, slot), stale)
+			}
+			continue
+		}
+		for byte, at in row[first:][:len(ended)] {
+			held := byte & ended[at]
+			for held != 0 {
+				stale := state.loans + (first + at) * 8 + int(intrinsics.count_trailing_zeros(held))
+				held &= held - 1
+				if !bit_get(row, stale) { bit_mark(reach_row_written(state, reach, slot), stale) }
 			}
 		}
 	}

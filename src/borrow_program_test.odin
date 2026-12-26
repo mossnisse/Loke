@@ -48,19 +48,33 @@ main :: proc() {
 	testing.expect_value(t, p.c.error_count, 1)
 }
 
-// A caller that read a summary still to be made is built again for its
-// diagnostics, which read the summary that is there by then; one that follows
-// its callee is not.
+// A body that read a summary still to be made, as a recursion's first does, is built
+// again for its diagnostics, which read the summary that is there by then.
 @(test)
 a_summary_read_before_it_was_made_is_not_diagnosed_from :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	CALLER :: "caller :: proc(values: []int) -> []int { return callee(values); }\n"
-	CALLEE :: "callee :: proc(values: []int) -> []int { empty: []int = {}; return empty; }\n"
-	CALLER_FIRST :: "package main;\n" + CALLER + CALLEE
-	for source in ([2]string{CALLER_FIRST, "package main;\n" + CALLEE + CALLER}) {
+	p: Checked
+	defer destroy_checked(&p)
+	builds := provenance_builds(t, &p, `package main;
+caller :: proc(values: []int) -> []int { return callee(values); }
+callee :: proc(values: []int) -> []int { if (values.len() > 3) { _ = caller(values); } empty: []int = {}; return empty; }
+`)
+	expect_builds(t, builds, 5)
+	testing.expect_value(t, len(p.c.diagnostics), 0)
+}
+
+// Summaries settle callees first, whatever order the bodies are declared in, so a
+// chain of callers is built once each for its effects and for its summary.
+@(test)
+callers_are_summarized_after_what_they_call :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	OUTER :: "outer :: proc(values: []int) -> []int { return middle(values); }\n"
+	MIDDLE :: "middle :: proc(values: []int) -> []int { return inner(values); }\n"
+	INNER :: "inner :: proc(values: []int) -> []int { return values; }\n"
+	for source in ([2]string{"package main;\n" + OUTER + MIDDLE + INNER, "package main;\n" + INNER + MIDDLE + OUTER}) {
 		p: Checked
 		builds := provenance_builds(t, &p, source)
-		expect_builds(t, builds, source == CALLER_FIRST ? 5 : 4)
+		expect_builds(t, builds, 6)
 		testing.expect_value(t, len(p.c.diagnostics), 0)
 		destroy_checked(&p)
 	}

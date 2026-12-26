@@ -80,11 +80,15 @@ prov_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 
 // design.md "Globals while tasks run": a call that may start a task holds what its
 // arguments and its captures lend it while the task runs, so a mutable borrow of a global
-// among that is checked as one in use at a `spawn` is.
+// among that is checked as one in use at a `spawn` is. Only a diagnosing walk does,
+// as the check reads the thread summaries: a summary walk marks that there was a call.
 @(private)
 prov_lend_to_tasks :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, actuals: [][]int) {
 	c := graph.k.c
-	if !c.global_writes_ready || c.thread_facts_pending || len(c.lent_globals) == 0 && len(c.thread_exit_drops) == 0 {
+	if !c.global_writes_ready || c.thread_facts_pending || !c.thread_summaries_wanted {
+		return
+	}
+	if graph.mode == .Prov_Diagnose && len(c.lent_globals) == 0 && len(c.thread_exit_drops) == 0 {
 		return
 	}
 	input := prov_input_call(graph, v)
@@ -97,7 +101,13 @@ prov_lend_to_tasks :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, act
 	if len(lent) == 0 {
 		return
 	}
-	if target, known := call_effect(c, v); known && effect_call_spawns(c, graph.literal.symbol, target) {
+	target, known := call_effect(c, v)
+	if !known || !effect_call_spawns(c, graph.literal.symbol, target) {
+		return
+	}
+	if graph.mode != .Prov_Diagnose {
+		graph.summary_only = true
+	} else {
 		prov_emit(graph, Prov_Event{kind = .Task_Call, sources = prov_join(graph, lent, prov_load_deep(graph, lent, v.span)), span = v.span})
 	}
 }
