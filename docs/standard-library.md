@@ -1706,6 +1706,8 @@ trim_right_space(text) -> string_view
 trim(text, cutset: string_view) -> string_view
 Cut :: struct { before: string_view, after: string_view }
 cut(text, separator: string_view) -> Option(Cut)
+cut_prefix(text, prefix: string_view) -> Option(string_view)
+cut_suffix(text, suffix: string_view) -> Option(string_view)
 split(text, separator: string_view) -> Split_Iterator
 fields(text) -> Fields_Iterator
 lines(text) -> Lines_Iterator
@@ -1716,6 +1718,14 @@ Matching a non-empty valid UTF-8 needle or a rune gives a code-point boundary.
 `index_byte` matches an arbitrary byte and can point inside a code point; use
 the [boundary helpers](#boundaries) before slicing at its result. An empty
 needle also requires care: `count` counts every byte position, not runes.
+
+`cut_prefix` and `cut_suffix` return the rest of a text that starts or ends with
+another, and `.none` for one that does not, so a test and the removal are one
+step, and `cut_suffix(name, ".loke") or_else name` removes what may be missing:
+
+```loke
+if (case .some(title) = strings.cut_prefix(line, "# ")) { heading(title); }
+```
 
 `split` yields every part between separators, so a trailing separator yields a
 final empty part; an empty separator yields the whole text once.
@@ -1753,8 +1763,8 @@ encoding of `é`.
 copy(text: string_view, allocator: Allocator = ...) -> string
 try_copy(text: string_view, allocator: Allocator = ...)
 	-> Result(string, Allocator_Error)
-join(parts: []string_view, separator: string_view = "",
-	allocator: Allocator = ...) -> string
+join(parts: []$T, separator: string_view = "",
+	allocator: Allocator = ...) -> string where T == string || T == string_view
 repeat(text: string_view, times: int, allocator: Allocator = ...) -> string
 replace(text, old, new: string_view, limit: int = -1,
 	allocator: Allocator = ...) -> string
@@ -1764,7 +1774,8 @@ to_lower(text: string_view, allocator: Allocator = ...) -> string
 
 `copy` creates owning text with the selected allocator; `try_copy` returns
 allocation failure as a value. The other transformations also return owning
-storage with the selected allocator. `join` takes a slice of parts.
+storage with the selected allocator. `join` takes a slice of parts, which are
+strings or views: `join(names, ", ")` with a `names: [dynamic]string`.
 
 Case conversion is ASCII-only and leaves other code points unchanged.
 

@@ -810,6 +810,10 @@ checklist.
 - `fmt.concat(allocator, ..)` gives its arguments as one string with nothing between them, as
   `fmt.concat_to` writes them: `fmt.concat(allocator, "track", 7, ".wav")` is `track7.wav`, where
   `fmt.to_string` separates them by a space.
+- `strings.cut_prefix` and `strings.cut_suffix` give what follows a prefix or comes before a suffix, or
+  `.none`.
+- `strings.join` also takes a slice of `string`, so a `[dynamic]string` that a program collected can be
+  joined as it is. It took only `[]string_view`.
 
 ### Changed
 
