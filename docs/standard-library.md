@@ -2965,12 +2965,38 @@ package's `api.loki`.
 | Which values are present | [`Set(T)`](#sets) |
 | Either of those in order, the nearest key, or a range of keys | [`Ordered_Map(K, V)`, `Ordered_Set(T)`](#ordered-maps-and-sets) |
 | Values that refer to each other: a graph, a table of entities | [`Slot_Map(T)`](#slot-maps) |
-| Sets of enum members or small indices | `Bit_Set(E)`, [index sets](#corecontainer-index-sets) |
+| Sets of enum members or small indices | [`Bit_Set(E)`](#sets-and-arrays-by-enum-member), [index sets](#corecontainer-index-sets) |
+| One value for each enum member | [`Enum_Array(E, T)`](#sets-and-arrays-by-enum-member) |
 
-`Bit_Set(E)` holds one bit for each declared member of `E`. `set.contains(member)`
-tests one, and so does `member in set`, whose left operand names its type, as a
-variable or `Direction.North` does. Its other operators are an
-[index set's](#corecontainer-index-sets).
+### Sets and arrays by enum member
+
+`Bit_Set(E)` holds one bit for each declared member of `E`, and `Enum_Array(E, T)`
+one `T`. Neither allocates.
+
+```loke
+Direction :: enum { North, East, South, West }
+Exits :: container.Bit_Set(Direction);
+
+exits := Exits.of(.North, .West);
+exits.set(.South);
+exits.unset(.North);
+here := Direction.West;
+if (here in exits) { fmt.println(exits.len()); }        // 2
+foreach (direction in exits) { fmt.println(direction); } // South, West
+
+steps: container.Enum_Array(Direction, int) = {};
+steps[.North] += 3;
+foreach (entry in steps) { fmt.println(entry.key, entry.value^); }
+```
+
+`set.contains(member)` tests one member, and so does `member in set`, whose left
+operand names its type, as a variable or `Direction.North` does. `toggle`,
+`clear`, `is_empty`, and `is_subset_of` do what they say, `Bit_Set(E).all()` holds
+every member, and the other operators are an
+[index set's](#corecontainer-index-sets). An `Enum_Array` has every slot from the
+start: the zero value of `T`, or a copy of `value` from `filled(value)`.
+`array[member]` reads a copy of a slot or writes it, and `at(member)` lends it.
+Both iterate in the order the members are declared.
 
 ### Fixed-capacity arrays
 

@@ -10106,7 +10106,8 @@ load :: proc(path: string_view) -> Result(int, App_Error) {
   type must accept `E`.
 
 A result whose failure carries nothing, such as `Option(T)`, takes no failure
-operand. The failure operand runs after the error is taken and before the
+operand, and a bare `or_return` cannot drop an error on its way into one: write
+`n := strconv.parse_int(text) or_else return .none;`. The failure operand runs after the error is taken and before the
 operand's temporaries are destroyed and the ordinary cleanups run; it may read
 locals like any expression, and an `or_return` inside it propagates from the
 same procedure. An error that is costly to build therefore costs nothing on

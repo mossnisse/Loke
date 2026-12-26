@@ -190,6 +190,11 @@ program serves both:
 clang -c square.c -o square.obj
 ```
 
+A C file that includes a header, such as `<stdint.h>` or `<stdio.h>`, may need more
+on Windows: outside a developer prompt, Clang finds the headers by the flags that
+`lokec -print-toolchain` prints after `flag=`. Add each of them to the command, in
+order.
+
 A `foreign import` of a path without a prefix names a file relative to the
 source file that imports it:
 
