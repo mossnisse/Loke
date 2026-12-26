@@ -42,6 +42,10 @@ emit_copied_expr :: proc(
 @(private)
 emit_copy_source :: proc(e: ^Emitter, expr: Expr, type: Type_Id) -> (value: string, from: Type_Id) {
 	from = copied_type(expr, type)
+	converts := from == type && expression_converts_storage(expr)
+	if !converts && is_large_value(e, from) && emit_lifecycle(e, from).managed && expression_is_borrowed_place(expr) {
+		return clone_operand(e, from, emit_address_at(e, expr, from)), from
+	}
 	return from == type ? emit_expr(e, expr) : emit_expr_at(e, expr, from), from
 }
 

@@ -200,7 +200,7 @@ emit_union_as :: proc(e: ^Emitter, v: ^Expr_Call, index: int, as_type: Type_Id) 
 // nothing to write: the variant is payloadless, or its payload is zero-sized
 // and the zeroed slot is already the whole value. The payload starts at the
 // union's own address.
-@(private = "file")
+@(private)
 emit_union_write_variant :: proc(e: ^Emitter, union_type: Type_Id, slot: string, index: int, payload: string) {
 	if payload_type := union_variant_payload(e.c, union_type, index);
 	   payload != "" && payload_type != TYPE_VOID {
@@ -211,7 +211,7 @@ emit_union_write_variant :: proc(e: ^Emitter, union_type: Type_Id, slot: string,
 
 // A niche union's tag is its payload: the zeroed slot is already the
 // payloadless variant, and a written reference is never null.
-@(private = "file")
+@(private)
 emit_union_store_tag :: proc(e: ^Emitter, union_type: Type_Id, slot: string, tag: int) {
 	shape := union_layout(e.c, union_type)
 	if shape.niche {

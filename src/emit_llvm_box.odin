@@ -222,10 +222,10 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 			origin := box_payload_at(e, payload, emit_value(e, "load ptr, ptr %%src, align %d", HANDLE_SLOT_ALIGN))
 			managed := emit_lifecycle(e, payload).managed
 			// Plain data is its own clone, read before the allocation is made.
-			source, value := "", ""
+			value := ""
 			if managed {
-				source = alloca(e, llvm_type(e, payload))
-				ok := emit_try_clone_into(e, payload, source, origin, allocator)
+				ok: string
+				value, ok = try_clone_value(e, payload, origin, allocator)
 				cloned_label, refused_label := new_label(e, "boxclone.cloned"), new_label(e, "boxclone.refused")
 				branch_if(e, ok, cloned_label, refused_label)
 				place_label(e, refused_label)
@@ -233,8 +233,6 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 				fmt.sbprintln(&e.b, "  ret i1 false")
 				e.terminated = true
 				place_label(e, cloned_label)
-				// Storage only this thunk writes, so a large clone is not copied again.
-				value = load_temporary(e, payload, source)
 			} else {
 				value = load_place(e, payload, origin)
 			}
@@ -245,7 +243,7 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 			if managed {
 				// The drop may allocate, which would replace the refusal just noted.
 				refused := emit_take_refusal(e)
-				emit_drop_place(e, payload, source)
+				emit_drop_place(e, payload, owned_place(e, payload, value))
 				emit_restore_refusal(e, allocator, refused)
 			}
 			emit_unwind_pop(e)
