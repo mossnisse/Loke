@@ -99,8 +99,10 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 		add_notef(k.c, NO_SPAN, "%s", hint)
 		return
 	}
+	text := k.c.sources[span.file].text
+	next := int(span.hi) < len(text) ? text[span.hi] : 0
 	// Only what is selected from can be a package.
-	if text := k.c.sources[span.file].text; int(span.hi) < len(text) && text[span.hi] == '.' {
+	if next == '.' {
 		if path := bundled_package_named(k.c, name); path != "" {
 			add_notef(k.c, NO_SPAN, "a bundled package has that name: `import \"%s\";`", path)
 			if committing(k.c) {
@@ -117,7 +119,39 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 			}
 		}
 	}
-	note_near_name(k.c, near)
+	// A type or a procedure is likelier to be a bundled package's than a slip.
+	slip := near.best != "" && !types_only && next != '('
+	if slip || !note_bundled_declaration(k, name) {
+		note_near_name(k.c, near)
+	}
+}
+
+// The bundled packages that declare `name`, which another package reaches only
+// through an import.
+@(private = "file")
+note_bundled_declaration :: proc(k: ^Checker, name: string) -> bool {
+	declared := strings.concatenate({"\n", name, " :: "}, context.temp_allocator)
+	named := make([dynamic]string, context.temp_allocator)
+	for bundled in bundled_packages(k.c) {
+		if !strings.contains(bundled.api, declared) {
+			continue
+		}
+		binding := last_path_name(bundled.path)
+		if sym := symbol_of(k.c, lookup_symbol(k.scope, intern_identifier(k.c, binding))); sym != nil && sym.kind == .Package_Alias {
+			add_notef(k.c, NO_SPAN, "did you mean `%s.%s`?", binding, name)
+			return true
+		}
+		append(&named, bundled.path)
+	}
+	if len(named) == 0 {
+		return false
+	}
+	add_notef(
+		k.c, NO_SPAN, "`%s`%s: `import \"%s\";` and then `%s.%s`",
+		named[0], len(named) == 1 ? " declares it" : strings.concatenate({" and `", named[1], "` declare it"}, context.temp_allocator),
+		named[0], last_path_name(named[0]), name,
+	)
+	return true
 }
 
 @(private = "file")
@@ -365,11 +399,11 @@ note_missing_import :: proc(c: ^Compiler, path: string) {
 	meant := bundled_package_named(c, name)
 	if meant == "" {
 		near := near_name(name)
-		for package_path in bundled_packages(c) {
+		for bundled in bundled_packages(c) {
 			best := near.best
-			consider_name(&near, last_path_name(package_path))
+			consider_name(&near, last_path_name(bundled.path))
 			if near.best != best {
-				meant = package_path
+				meant = bundled.path
 			}
 		}
 	}
@@ -386,38 +420,46 @@ last_path_name :: proc(path: string) -> string {
 // The import path of the bundled package named `name`, or "".
 @(private = "file")
 bundled_package_named :: proc(c: ^Compiler, name: string) -> string {
-	for path in bundled_packages(c) {
-		if last_path_name(path) == name {
-			return path
+	for bundled in bundled_packages(c) {
+		if last_path_name(bundled.path) == name {
+			return bundled.path
 		}
 	}
 	return ""
 }
 
-// The import paths of the directories in `core:` and of those one level below
-// them, which follow.
+// A package in `core:`, by its import path, and the text of its interface file.
+Bundled_Package :: struct {
+	path, api: string,
+}
+
+// Those directly in the collection, and then those one level below. Read once, and
+// only for a program that has something to report.
 @(private = "file")
-bundled_packages :: proc(c: ^Compiler) -> []string {
-	paths := make([dynamic]string, context.temp_allocator)
-	add_directories :: proc(paths: ^[dynamic]string, dir, prefix: string) {
-		first := len(paths)
+bundled_packages :: proc(c: ^Compiler) -> []Bundled_Package {
+	if c.bundled_packages != nil {
+		return c.bundled_packages
+	}
+	packages := make([dynamic]Bundled_Package, c.semantic_allocator)
+	add_directories :: proc(c: ^Compiler, packages: ^[dynamic]Bundled_Package, dir, prefix: string) {
 		entries, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+		slice.sort_by(entries, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
 		for entry in entries {
 			if entry.type == .Directory {
-				append(paths, strings.concatenate({prefix, entry.name}, context.temp_allocator))
+				api, _ := os.read_entire_file(join_path({dir, entry.name, INTERFACE_FILE}, context.temp_allocator), c.semantic_allocator)
+				append(packages, Bundled_Package{strings.concatenate({prefix, entry.name}, c.semantic_allocator), string(api)})
 			}
 		}
-		slice.sort(paths[first:])
 	}
-	root, found := c.collections["core"]
-	if !found {
-		return nil
+	if root, found := c.collections["core"]; found {
+		add_directories(c, &packages, root, "core:")
+		direct := len(packages)
+		for index in 0 ..< direct {
+			path := packages[index].path
+			dir := join_path({root, last_path_name(path)}, context.temp_allocator)
+			add_directories(c, &packages, dir, strings.concatenate({path, "/"}, context.temp_allocator))
+		}
 	}
-	add_directories(&paths, root, "core:")
-	direct := len(paths)
-	for index in 0 ..< direct {
-		dir := join_path({root, last_path_name(paths[index])}, context.temp_allocator)
-		add_directories(&paths, dir, strings.concatenate({paths[index], "/"}, context.temp_allocator))
-	}
-	return paths[:]
+	c.bundled_packages = packages[:]
+	return c.bundled_packages
 }

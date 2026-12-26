@@ -366,6 +366,8 @@ Compiler :: struct {
 	missing_packages: [dynamic]string,
 	// The imports that bind no name, which an unknown name is looked for among.
 	unbound_imports:  [dynamic]Unbound_Import,
+	// What `core:` holds, for the notes that name a package (hints.odin).
+	bundled_packages: []Bundled_Package,
 	// Asked between bodies while the program is analyzed: true abandons the
 	// analysis (`analyze_session`).
 	analysis_poll: proc(data: rawptr) -> bool,
