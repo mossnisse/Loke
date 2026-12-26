@@ -717,6 +717,9 @@ checklist.
 - [`@(require_results)`](docs/design.md#require_results) on an operator overload, or on the type of its
   result, holds where the operator is used: `sum := a + a;` with `sum` never read is L0698, as
   `sum := a.plus(a);` was. To upgrade, use the result or write `_ = a + a;`.
+- `strings.join` is generic over what its slice holds, so it is no longer a procedure value: `f: Joiner =
+  strings.join;` is `L0431`. Calls are as before. Upgrade by writing the call in a literal,
+  `proc(parts: []string_view, separator: string_view) -> string { return strings.join(parts, separator); }`.
 
 ### Added
 
