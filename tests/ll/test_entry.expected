@@ -1,0 +1,2 @@
+call void @loke.p.plain() noinline
+call i32 @loke.test.1() noinline

@@ -1,0 +1,11 @@
+package main;
+
+import "core:fmt";
+
+// A test runs in a frame of its own: inlined, each would keep its locals in the
+// frame of the entry that runs them all.
+@(test)
+plain :: proc() { fmt.println("plain"); }
+
+@(test)
+fallible :: proc() -> Result(Unit, string) { return .ok(Unit{}); }
