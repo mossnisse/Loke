@@ -1,0 +1,24 @@
+L0511
+@19:69
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@23:11
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@27:87
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@28:74
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@29:99
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@30:71
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@31:70
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@32:73
+this read of `x` is not compatible with the mutable pointer of it that is still in use

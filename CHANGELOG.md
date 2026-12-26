@@ -62,6 +62,11 @@ checklist.
   `p^.list.clear()` through the `p` it was kept in, could free what `first` reads. It is `L0511`,
   `L0512`, or `L0641`. Upgrade by ending the other use first, or by leaving `@(escape=stored)` off a
   parameter that nothing keeps.
+- A mutable borrow stays one in a value where either a mutable or a read-only part may hold it
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With `U` a union of a `^T` and a
+  `^mut T`, `v := U.write(&mut x)` borrowed `x` read-only, and so did a call whose result is a record
+  of both, so `first := &x.list[0]` was accepted while `v` cleared the list. It is `L0511` or `L0512`.
+  Upgrade by ending the use of `v` first.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`

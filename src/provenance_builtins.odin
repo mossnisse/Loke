@@ -8,11 +8,13 @@ package lokec
 prov_boxed_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, loans: []int, payload: Type_Id, fallible: bool) -> []int {
 	depth := fallible ? 2 : 1
 	content := prov_temp_content(graph, prov_type(graph, v))
-	for slot in content {
+	sources := make([][]int, len(content), graph.alloc)
+	for slot, index in content {
 		path := graph.prov_slots[slot].path
 		suffix := path[min(depth, len(path)):]
-		prov_define_one_content(graph, slot, prov_select_content(graph, loans, payload, suffix), v.span)
+		sources[index] = prov_select_content(graph, loans, payload, suffix)
 	}
+	prov_define_parts(graph, content, sources, v.span)
 	return content
 }
 

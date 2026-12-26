@@ -222,16 +222,17 @@ prov_call_result :: proc(
 		read := prov_callback_result(graph, v, callee, result_type)
 		if summary.content_type == result_type && len(summary.content) > 0 {
 			content := prov_temp_content(graph, result_type)
-			for slot in content {
-				sources := read
+			sources := make([][]int, len(content), graph.alloc)
+			for slot, index in content {
+				sources[index] = read
 				for path in summary.content {
 					if paths_overlap(graph.prov_slots[slot].path, path.path.steps) {
 						leaf_type := path.path.truncated ? result_type : path.path.type
-						sources = prov_join(graph, sources, prov_substitute_result(graph, v, actuals, path.dependencies, leaf_type, &synthetic))
+						sources[index] = prov_join(graph, sources[index], prov_substitute_result(graph, v, actuals, path.dependencies, leaf_type, &synthetic))
 					}
 				}
-				prov_define_one_content(graph, slot, sources, v.span)
 			}
+			prov_define_parts(graph, content, sources, v.span)
 			return content
 		}
 		out = prov_join(graph, read, prov_substitute_result(graph, v, actuals, summary.dependencies, result_type, &synthetic))
@@ -266,11 +267,12 @@ prov_call_result :: proc(
 			return prov_join(graph, prov_escaping_as(graph, escaping, result_type, v.span), out)
 		}
 		content := prov_temp_content(graph, result_type)
-		for slot in content {
-			sources := prov_join(graph, prov_escaping_as(graph, escaping, graph.prov_slots[slot].content_type, v.span), out)
-			prov_emit(graph, Prov_Event{kind = .Live, sources = sources, span = v.span})
-			prov_define_one_content(graph, slot, sources, v.span)
+		sources := make([][]int, len(content), graph.alloc)
+		for slot, index in content {
+			sources[index] = prov_join(graph, prov_escaping_as(graph, escaping, graph.prov_slots[slot].content_type, v.span), out)
+			prov_emit(graph, Prov_Event{kind = .Live, sources = sources[index], span = v.span})
 		}
+		prov_define_parts(graph, content, sources, v.span)
 		return content
 	}
 	return type_is_carrier(c, result_type) ? out : prov_value_content(graph, out, result_type, v.span)

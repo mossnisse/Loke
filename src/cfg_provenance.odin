@@ -251,17 +251,19 @@ prov_composite_content :: proc(graph: ^Flow_Graph, v: ^Expr_Composite, content: 
 	if len(borrows) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = borrows[:], span = v.span})
 	}
-	for slot in content {
-		sources := make([dynamic]int, 0, len(parts), graph.alloc)
+	sources := make([][]int, len(content), graph.alloc)
+	for slot, index in content {
+		taken := make([dynamic]int, 0, len(parts), graph.alloc)
 		for part in parts {
 			if part.known {
-				append(&sources, ..prov_part_sources(graph, slot, part.prefix, part.loans, part.type))
+				append(&taken, ..prov_part_sources(graph, slot, part.prefix, part.loans, part.type))
 			} else {
-				append(&sources, ..part.loans)
+				append(&taken, ..part.loans)
 			}
 		}
-		prov_define_one_content(graph, slot, sources[:], v.span)
+		sources[index] = taken[:]
 	}
+	prov_define_parts(graph, content, sources, v.span)
 	return content
 }
 
@@ -378,9 +380,11 @@ prov_variant_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, loans: []int) ->
 	if len(v.bound) == 1 && v.bound[0] != nil {
 		payload_type = prov_type(graph, v.bound[0])
 	}
-	for slot in content {
-		prov_define_one_content(graph, slot, prov_part_sources(graph, slot, prefix, loans, payload_type), v.span)
+	sources := make([][]int, len(content), graph.alloc)
+	for slot, index in content {
+		sources[index] = prov_part_sources(graph, slot, prefix, loans, payload_type)
 	}
+	prov_define_parts(graph, content, sources, v.span)
 	return content
 }
 
@@ -517,19 +521,20 @@ prov_project_content :: proc(
 		return nil
 	}
 	content := prov_temp_content(graph, result_type)
-	for slot in content {
+	selected := make([][]int, len(content), graph.alloc)
+	for slot, index in content {
 		full := prov_concat_path(graph, path, graph.prov_slots[slot].path)
 		graph.prov_slots[slot].precision |= path_precision(full)
-		selected := prov_select_content(graph, sources, source_type, full)
-		prov_emit(graph, Prov_Event{kind = .Live, sources = selected, span = span, reads_only = reads_only})
-		taken := len(graph.reborrows)
-		prov_define_one_content(graph, slot, selected, span)
-		// design.md "Weakening and reborrows": what is only read reborrows
-		// read-only, whatever the carrier's capability.
-		if reads_only {
-			for &reborrow in graph.reborrows[taken:] {
-				reborrow.mutable = false
-			}
+		selected[index] = prov_select_content(graph, sources, source_type, full)
+		prov_emit(graph, Prov_Event{kind = .Live, sources = selected[index], span = span, reads_only = reads_only})
+	}
+	taken := len(graph.reborrows)
+	prov_define_parts(graph, content, selected, span)
+	// design.md "Weakening and reborrows": what is only read reborrows read-only,
+	// whatever the carrier's capability.
+	if reads_only {
+		for &reborrow in graph.reborrows[taken:] {
+			reborrow.mutable = false
 		}
 	}
 	return content
@@ -803,10 +808,11 @@ prov_bind_value :: proc(
 		prov_define_content(graph, content, sources, span, copies = copies)
 		return
 	}
-	for slot in content {
-		held := prov_select_content(graph, sources, source_type, prov_concat_path(graph, at, graph.prov_slots[slot].path))
-		prov_define_one_content(graph, slot, held, span, copies = copies)
+	held := make([][]int, len(content), graph.alloc)
+	for slot, index in content {
+		held[index] = prov_select_content(graph, sources, source_type, prov_concat_path(graph, at, graph.prov_slots[slot].path))
 	}
+	prov_define_parts(graph, content, held, span, copies = copies)
 }
 
 // standard-library.md "Chunks of a mutable slice": a chunk is a reborrow of the view that
@@ -854,7 +860,8 @@ prov_define_content :: proc(
 	replaces_read := false,
 ) {
 	indistinct := path_is_indistinct(written)
-	for slot in into {
+	taken := make([][]int, len(into), graph.alloc)
+	for slot, index in into {
 		entry := graph.prov_slots[slot]
 		type := value_type
 		if type == INVALID_TYPE && len(written) == 0 {
@@ -871,7 +878,26 @@ prov_define_content :: proc(
 		   (indistinct || path_is_indistinct(entry.path) || partial_truncated_write)) {
 			sources = prov_join(graph, prov_one(graph, slot), sources)
 		}
-		prov_define_one_content(graph, slot, sources, span, path_precision(written), copies, reborrows, replaces_read)
+		taken[index] = sources
+	}
+	prov_define_parts(graph, into, taken, span, path_precision(written), copies, reborrows, replaces_read)
+}
+
+// Defines each of `slots`, parts of one value, as holding its entry of `sources`. A
+// borrow that may be in several, as in either of two variants of a union, is weakened
+// only where each is read-only.
+@(private)
+prov_define_parts :: proc(
+	graph: ^Flow_Graph, slots: []int, sources: [][]int, span: Span, precision: Precision_Loss = {}, copies := true,
+	reborrows := true, replaces_read := false,
+) {
+	held := make([]Prov_Held, len(slots), graph.alloc)
+	for slot, index in slots {
+		held[index] = prov_held_in(graph, slot)
+	}
+	kept := prov_kept_mutable(graph, held, sources)
+	for slot, index in slots {
+		prov_define_one_content(graph, slot, sources[index], span, precision, copies, reborrows, replaces_read, kept)
 	}
 }
 
@@ -879,7 +905,7 @@ prov_define_content :: proc(
 @(private)
 prov_define_one_content :: proc(
 	graph: ^Flow_Graph, slot: int, sources: []int, span: Span, precision: Precision_Loss = {}, copies := true,
-	reborrows := true, replaces_read := false,
+	reborrows := true, replaces_read := false, kept: []int = nil,
 ) {
 	entry := graph.prov_slots[slot]
 	type := slot_carrier_type(graph, slot)
@@ -888,7 +914,7 @@ prov_define_one_content :: proc(
 	} else if reborrows {
 		// A value read below the place it replaces was used by that read
 		// (`prov_publish_store`).
-		prov_reborrow(graph, sources, prov_held_in(graph, slot), slot, span, copies = !replaces_read)
+		prov_reborrow(graph, sources, prov_held_in(graph, slot), slot, span, copies = !replaces_read, kept = kept)
 	}
 	prov_emit(graph, Prov_Event{kind = .Def, slot = slot, loan = NO_LOAN, sources = sources, span = span, precision = precision, replaces_read = replaces_read})
 	if traversal, traversed := graph.traversals[entry.symbol]; traversed {
