@@ -1,0 +1,9 @@
+L0537
+@11:3
+cleaning up `arena` would end the region backing `first`, which is still live here
+L0537
+@15:2
+cleaning up `arena` would end the region backing `second`, which is still live here
+L0537
+@17:2
+this reset would end the region backing `second`, which is still live here

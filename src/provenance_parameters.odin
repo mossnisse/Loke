@@ -5,8 +5,6 @@ package lokec
 
 import "core:slice"
 
-// design.md "Procedure result contracts": a borrowed parameter starts with one
-// loan of the caller's root.
 // A parameter that keeps its argument's region names it by its position. One that is or
 // holds view carriers and no allocator handle stands for what those carriers view, which
 // only a read through them says the read of (`Region_Read`).
@@ -52,6 +50,8 @@ prov_bind_pointee_loans :: proc(graph: ^Flow_Graph, root: Root_Id, sym: ^Symbol,
 	graph.roots[int(root)].pointee_loans = paths
 }
 
+// design.md "Procedure result contracts": a borrowed parameter starts with one
+// loan of the caller's root.
 @(private)
 prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 	if literal.signature == nil {

@@ -968,6 +968,9 @@ checklist.
 
 ### Fixed
 
+- A literal converted to `string`, as in `name := string("none")`, is in no allocator's region
+  ([Allocator regions and region provenance](docs/design.md#allocator-regions-and-region-provenance)).
+  An arena that ended while such a variable was alive was `L0537`, with nothing of the variable's in it.
 - What a loop over `copied()` binds borrows nothing of a slice, an array, or a dynamic array it was
   copied out of ([Iteration adapters](docs/design.md#iteration-adapters)), so a copied pointer may
   outlive the array it was in.
