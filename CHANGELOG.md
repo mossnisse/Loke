@@ -746,6 +746,8 @@ checklist.
 
 ### Changed
 
+- A statement before the first `case` of a `switch` is one error, and the arms after it are still
+  read. A `switch` with an arm that did not parse is no longer also said to leave a value out.
 - A name that only an import could bind is reported at its first use in a file, not at every one.
 - A compile-time evaluation that fails deep in a recursion names its innermost calls and the
   outermost, and counts the rest, rather than listing up to 256.

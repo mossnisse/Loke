@@ -581,11 +581,16 @@ next_body_entry :: proc(p: ^Parser, malformed: bool, what: string, bad: ^bool) -
 	return true
 }
 
-// Skips to the next of `kinds`, or to the end of the file.
+// Skips to the next of `kinds` outside braces opened on the way, or to the end of
+// the file.
 @(private = "file")
 skip_to :: proc(p: ^Parser, kinds: ..Token_Kind) {
-	for !at(p, .EOF) && !slice.contains(kinds, current(p).kind) {
-		advance(p)
+	braces := 0
+	for !at(p, .EOF) && (braces > 0 || !slice.contains(kinds, current(p).kind)) {
+		#partial switch advance(p).kind {
+		case .Lbrace: braces += 1
+		case .Rbrace: braces = max(braces - 1, 0)
+		}
 	}
 }
 
@@ -2319,12 +2324,25 @@ parse_switch :: proc(p: ^Parser) -> Stmt {
 
 	_, body_opened := expect(p, .Lbrace, "L0248", "`{` to open the switch body")
 	cases := make([dynamic]Switch_Case, 0, 0, p.allocator)
-	for at(p, .Case) || at(p, .Default) {
-		append(&cases, parse_switch_case(p))
+	bad := !body_opened
+	for {
+		if at(p, .Case) || at(p, .Default) {
+			entry, bad_label := parse_switch_case(p)
+			append(&cases, entry)
+			bad ||= bad_label
+			continue
+		}
+		if !body_opened || at(p, .Rbrace) || at(p, .EOF) {
+			break
+		}
+		expect(p, .Case, "L0248", "`case` or `default` to begin an arm")
+		skip_to(p, .Case, .Default, .Rbrace)
+		bad = true
 	}
 	close_body(p, body_opened, "L0248", "`}` to close the switch body")
 
 	s := new_stmt(p, Stmt_Switch, start)
+	s.has_error = bad
 	s.init = init
 	s.subject = subject
 	s.cases = cases[:]
@@ -2334,12 +2352,10 @@ parse_switch :: proc(p: ^Parser) -> Stmt {
 // A case runs until the next `case`, `default`, or the switch body's `}`.
 // `default:` is the same arm as `case:` (grammar.md "Switch").
 @(private = "file")
-parse_switch_case :: proc(p: ^Parser) -> Switch_Case {
+parse_switch_case :: proc(p: ^Parser) -> (entry: Switch_Case, bad_label: bool) {
 	start := advance(p) // `case` or `default`
 
-	entry: Switch_Case
 	values := make([dynamic]Expr, 0, 0, p.allocator)
-	bad_label := false
 	if start.kind == .Default && !at(p, .Colon) {
 		errorf(p.c, span_of(p, current(p)), "L0248", "`default` takes no values; an arm with values is written `case`")
 		bad_label = true
@@ -2379,7 +2395,7 @@ parse_switch_case :: proc(p: ^Parser) -> Switch_Case {
 
 	entry.stmts = parse_statement_list(p, true)
 	entry.span = span_to_here(p, start)
-	return entry
+	return
 }
 
 // -------------------------------------------------------------- expressions --
