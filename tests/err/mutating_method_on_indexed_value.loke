@@ -1,0 +1,26 @@
+package mutating_method_on_indexed_value;
+
+// An index that gives only a value, or reaches one that cannot be written, is no
+// receiver for a method that changes it.
+Item :: struct { n: int }
+impl Item { bump :: proc(self: inout) { self.n += 1; } get :: proc(self) -> int { return self.n; } }
+
+Made :: struct { base: int }
+impl Made { at :: operator([]) proc(self: Made, i: int) -> Item { return Item{n = self.base + i}; } }
+
+Held :: struct { item: Item }
+impl Held {
+	at :: operator([]) proc(self: Held, i: int) -> Item { return self.item; }
+	at_mut :: operator([]) proc(self: inout Held, i: int) -> inout Item { return inout self.item; }
+}
+
+read_only :: proc(held: Held) { held[0].bump(); }
+
+main :: proc() {
+	made := Made{};
+	made[1].bump();
+	made[1].get();
+	held := Held{};
+	held[missing].bump();
+	held[0].bump(2);
+}

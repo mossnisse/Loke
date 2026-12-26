@@ -168,7 +168,7 @@ report_events :: proc(
 			}
 		case .Kill:
 			if liveness(state[event.slot]) != .Live {
-				report_not_live(k, block, event, state[event.slot], graph.tracked[event.slot])
+				report_not_live(k, block, event, state[event.slot], &graph.tracked[event.slot])
 			}
 		case .Use:
 			// `x: T = ---` asserts that something else fills the storage, so an
@@ -177,7 +177,7 @@ report_events :: proc(
 			// holds. Those are `.Kill`, which needs it live.
 			local := graph.tracked[event.slot]
 			if liveness(state[event.slot]) != .Live && (!local.unchecked || .Ended in state[event.slot]) {
-				report_not_live(k, block, event, state[event.slot], local)
+				report_not_live(k, block, event, state[event.slot], &graph.tracked[event.slot])
 			}
 		case .Assign:
 			record_destination_state(graph, event, liveness(state[event.slot]), assigned)
@@ -291,12 +291,17 @@ record_reset_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, event: Flow_Event
 }
 
 @(private = "file")
-report_not_live :: proc(k: ^Checker, block: ^Flow_Block, event: Flow_Event, paths: Path_States, local: Tracked_Local) {
+report_not_live :: proc(k: ^Checker, block: ^Flow_Block, event: Flow_Event, paths: Path_States, local: ^Tracked_Local) {
 	sym := symbol_of(k.c, local.symbol)
 	// One whose type was rejected has been reported at its declaration.
 	if sym != nil && sym.type == INVALID_TYPE && any_error_reported(k.c) {
 		return
 	}
+	never_written := paths == {.Unwritten}
+	if never_written && local.unwritten_reported {
+		return
+	}
+	local.unwritten_reported ||= never_written
 	action := event.verb == "" ? "used" : event.verb
 	// design.md "Variable declarations": a local starts dead, so one no path
 	// assigns holds no value rather than having lost one.
@@ -312,6 +317,9 @@ report_not_live :: proc(k: ^Checker, block: ^Flow_Block, event: Flow_Event, path
 		reason = "it has no value yet"
 	}
 	errorf(k.c, event.span, "L0500", "`%s` cannot be %s here: %s", event.name, action, reason)
+	if never_written && sym != nil && sym.type != INVALID_TYPE && type_has_zero(k.c, sym.type) {
+		add_notef(k.c, sym.span, "`%s` is declared here without one; %s starts it as the zero value", event.name, "`= {}`")
+	}
 	if block.unwind {
 		add_notef(k.c, block.unwind_at, "a panic in this statement runs the deferred statement")
 	}

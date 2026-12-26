@@ -1,0 +1,25 @@
+// Each case of a switch is checked, also past one that names nothing. Such a case may
+// be the one that seems missing, so the switch is not said to leave a value out, nor
+// the procedure to end without a result (design.md "switch statement").
+package main;
+
+Color :: enum { Red, Green, Blue }
+
+code :: proc(color: Color) -> int {
+	switch (color) {
+	case .Rde: return 1;
+	case .Green, .Bleu: return missing;
+	case .Green: return 3;
+	}
+}
+
+Shape :: union { circle: int, square: int }
+
+size :: proc(shape: Shape) -> int {
+	switch (shape) {
+	case .cirlce(r): return 1;
+	case .square(s): return s;
+	}
+}
+
+main :: proc() { _ = code(.Red); _ = size(.square(1)); }

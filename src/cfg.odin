@@ -179,6 +179,8 @@ Tracked_Local :: struct {
 	conditional_assign: bool,
 	// Whether a statement that may panic finds it live, or an unwind leaves it so.
 	live_at_panic:      bool,
+	// A use before any value was given has been reported, which stands for the rest.
+	unwritten_reported: bool,
 }
 
 // A call that leaves an argument to `parameter`'s default.

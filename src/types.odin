@@ -432,6 +432,12 @@ type_contains_invalid :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> bo
 	return false
 }
 
+// Whether `type` has a part that did not resolve, which is reported where the part is
+// written, so that a report of what does not fit the type would add nothing.
+part_was_rejected :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return type_mentions_invalid(c, type) && any_error_reported(c)
+}
+
 type_is_supported :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	walk := Support_Walk{finished = true}
 	defer delete(walk.seen)

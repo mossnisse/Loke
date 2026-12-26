@@ -1,0 +1,12 @@
+L0358
+@17:33
+a value parameter is immutable and cannot be an `inout` argument
+L0419
+@21:2
+`Made` has no `operator([])` returning `inout`, so this is not a place
+L0315
+@24:7
+unknown name `missing`
+L0392
+@25:2
+no overload of method `bump` applies to these arguments

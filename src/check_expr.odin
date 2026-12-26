@@ -21,6 +21,8 @@ Expr_Position :: enum u8 {
 	// The callee of a call: a method selector or a payload variant is about to
 	// be called rather than used as a value.
 	Callee,
+	// The callee of a method call whose receiver has to be a place.
+	Mutating_Callee,
 	// design.md "Indexing and slicing": a place position requires an `inout`
 	// `operator([])`.
 	Place,
@@ -39,7 +41,7 @@ Expr_Position :: enum u8 {
 // and never inserts.
 operand_position :: proc(position: Expr_Position) -> Expr_Position {
 	switch position {
-	case .Place, .Projected, .Insert:
+	case .Place, .Projected, .Insert, .Mutating_Callee:
 		return .Projected
 	case .Sliced_Mutably:
 		return .Sliced_Mutably
@@ -254,7 +256,7 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 	}
 	final := expr_base(e).type
 	if !expr_assignable(k.c, e, target) {
-		if type_mentions_invalid(k.c, target) || type_mentions_invalid(k.c, final) {
+		if part_was_rejected(k.c, target) || part_was_rejected(k.c, final) {
 			return false // the part that did not resolve is reported where it is written
 		}
 		errorf(
@@ -273,9 +275,21 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 		note_mutable_slicing(k, e, final, target)
 		note_named_callable(k, e, final, target)
 		note_written_procedure_conversion(k, e, final, target)
+		note_written_conversion(k, final, target)
 		return false
 	}
 	return true
+}
+
+// A value of one number type, or text, that another takes only through a conversion.
+@(private = "file")
+note_written_conversion :: proc(k: ^Checker, found, target: Type_Id) {
+	#partial switch underlying_kind(k.c, target) {
+	case .Int, .Float, .Rune, .String:
+		if convertible(k.c, found, target) {
+			add_notef(k.c, NO_SPAN, "a conversion is written: `%s(value)`", type_name(k.c, target))
+		}
+	}
 }
 
 // design.md "Distinct types": a procedure value that already has a type crosses
@@ -585,7 +599,7 @@ annotate_symbol_use :: proc(k: ^Checker, v: ^Expr_Base, symbol_id: Symbol_Id, na
 
 @(private = "file")
 check_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_Id, position: Expr_Position) {
-	callee := position == .Callee
+	callee := position == .Callee || position == .Mutating_Callee
 
 	// The parser reported the missing name. The operand is still checked, so
 	// an editor sees its type, and no lookup reports a second time.
@@ -706,8 +720,8 @@ check_type_selector :: proc(k: ^Checker, v: ^Expr_Selector, subject: Type_Id, ca
 	if report_conflicting_constants(k, subject, name_identifier(k.c, v.name), v.span) {
 		return
 	}
-	if info := underlying_info(k.c, subject); info != nil && info.variant_rejected && any_error_reported(k.c) {
-		return // it may be the variant whose declaration was reported
+	if member_may_be_rejected(k.c, subject) {
+		return
 	}
 	errorf(k.c, v.span, "L0408", "`%s` has no member `%s`", type_name(k.c, subject), v.name.text)
 	note_excluded_member(k, subject, v.name.text)
@@ -787,6 +801,9 @@ check_value_selector :: proc(k: ^Checker, v: ^Expr_Selector, checked: Type_Id, c
 	}
 	if member := symbol_of(k.c, find_member(k, operand, name_identifier(k.c, v.name))); signature_pending(member) {
 		errorf(k.c, v.span, "L0324", "the signature of `%s` depends on itself", v.name.text)
+		return
+	}
+	if member_may_be_rejected(k.c, operand) {
 		return
 	}
 	errorf(k.c, v.span, "L0363", "`%s` has no field or member `%s`", type_name(k.c, operand), v.name.text)
@@ -1398,13 +1415,14 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 
 	hint := is_comparison ? INVALID_TYPE : expected
 	lhs, rhs: Type_Id
-	// `LOKE_OS == .Windows`: a bare `.Member` takes the other operand's type.
+	// `LOKE_OS == .Windows`: a bare `.Member` takes the other operand's type, and
+	// is no error of its own where that has none.
 	if is_comparison && is_implicit_selector(v.rhs) && !is_implicit_selector(v.lhs) {
-		lhs = check_single_expr(k, v.lhs, INVALID_TYPE)
-		rhs = check_single_expr(k, v.rhs, lhs)
+		lhs = check_single_expr(k, v.lhs)
+		rhs = lhs == INVALID_TYPE ? INVALID_TYPE : check_single_expr(k, v.rhs, lhs)
 	} else if is_comparison && is_implicit_selector(v.lhs) && !is_implicit_selector(v.rhs) {
-		rhs = check_single_expr(k, v.rhs, INVALID_TYPE)
-		lhs = check_single_expr(k, v.lhs, rhs)
+		rhs = check_single_expr(k, v.rhs)
+		lhs = rhs == INVALID_TYPE ? INVALID_TYPE : check_single_expr(k, v.lhs, rhs)
 	} else {
 		lhs = check_single_expr(k, v.lhs, hint)
 		rhs = check_single_expr(k, v.rhs, shift ? INVALID_TYPE : hint)
@@ -2124,6 +2142,8 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 		// The braces are not in the format string, where `{` is a directive.
 		if type_is_slice(k.c, target) || underlying_kind(k.c, target) == .String_View {
 			add_notef(k.c, base.span, "the empty `%s` is written %s, and emptiness is `.len() == 0`", type_name(k.c, target), "`{}`")
+		} else if union_variant_index(k.c, target, intern_identifier(k.c, "none")) >= 0 {
+			add_notef(k.c, base.span, "an absent value is `.none`")
 		} else if type_has_zero(k.c, target) {
 			add_notef(k.c, base.span, "the zero value of `%s` is written %s", type_name(k.c, target), "`{}`")
 		} else {
@@ -2245,6 +2265,9 @@ operator_mismatch :: proc(k: ^Checker, span: Span, op: Token_Kind, type: Type_Id
 
 @(private = "file")
 operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Type_Id) {
+	if part_was_rejected(k.c, lhs) || part_was_rejected(k.c, rhs) {
+		return
+	}
 	errorf(
 		k.c,
 		span,
@@ -2258,6 +2281,9 @@ operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Ty
 
 @(private = "file")
 operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id) {
+	if part_was_rejected(k.c, lhs) || part_was_rejected(k.c, rhs) {
+		return
+	}
 	errorf(
 		k.c,
 		span,

@@ -1,0 +1,22 @@
+package unparsed_member_uses;
+
+// What did not parse is one error. A declaration whose type is wrong still names what
+// it declares, and a record that lost a field or a variant is not said to have none.
+total: [3 = 1;
+Point :: struct { x: int, 2: int, y: int }
+Event :: union { quit, 3: int }
+
+twice :: proc(n: int) -> int { return n * total; }
+
+main :: proc() {
+	count: = ;
+	other: [;
+	other += count;
+	for (step: ] = 1; step < 3; step += 1) { }
+	p := Point{1, 2, 3};
+	p.z = 1;
+	q := Point{w = 1};
+	event: Event = .extra(1);
+	switch (event) { case .quit: case .extra: }
+	real: string = 1;
+}

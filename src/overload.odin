@@ -194,6 +194,12 @@ argument_context :: proc(e: Expr) -> Argument_Context {
 	return .None
 }
 
+// Whether `e` takes a type that did not resolve. That type's own report says all
+// there is to say of such an argument.
+waits_for_rejected_type :: proc(k: ^Checker, e: Expr, target: Type_Id) -> bool {
+	return argument_context(e) == .Waits && part_was_rejected(k.c, target)
+}
+
 // The candidates the call's argument count and names fit, since no other gives
 // an argument its type; all of them when none fits, which the call then reports.
 @(private = "file")
@@ -290,11 +296,18 @@ candidate_takes_shape :: proc(k: ^Checker, candidate: Symbol_Id, args: []Argumen
 }
 
 // Whether a generic candidate's parameter for this argument names the
-// candidate's `$` parameters, so the argument waits for inference.
+// candidate's `$` parameters, so the argument waits for inference. One whose type
+// did not resolve is waited for as well: the call then says nothing of it.
 argument_waits :: proc(k: ^Checker, candidates: []Symbol_Id, name: Identifier_Id, position: int) -> bool {
 	for candidate in candidates {
 		sym := symbol_of(k.c, candidate)
-		if sym == nil || !sym.generic {
+		if sym == nil {
+			continue
+		}
+		if !sym.generic {
+			if type, has_parameter := parameter_context_type(k, sym, name, position); has_parameter && type == INVALID_TYPE {
+				return true
+			}
 			continue
 		}
 		template := generic_template_for(k, candidate)
@@ -320,18 +333,25 @@ common_argument_type :: proc(k: ^Checker, candidates: []Symbol_Id, name: Identif
 			common = type
 			continue
 		}
-		slot := name != INVALID_IDENTIFIER ? parameter_slot_named(k.c, sym, name) : position
-		if slot < 0 { continue }
-		// A written variadic element wants `T`, not the pack's `[]T`, and a
-		// `..^T` element the `T` it lends.
-		pack := variadic_parameter_index(underlying_info(k.c, sym.proc_type))
-		if pack >= 0 { slot = min(slot, pack) }
-		if slot >= len(sym.params) { continue }
-		type := slot == pack ? pack_element_context(k.c, slice_element(k.c, sym.params[slot])) : sym.params[slot]
+		type, has_parameter := parameter_context_type(k, sym, name, position)
+		if !has_parameter { continue }
 		if common != INVALID_TYPE && common != type { return INVALID_TYPE }
 		common = type
 	}
 	return common
+}
+
+// What the parameter of `sym`, no generic, wants of an argument: of a written
+// variadic element `T`, not the pack's `[]T`, and the `T` that a `..^T` one lends.
+@(private = "file")
+parameter_context_type :: proc(k: ^Checker, sym: ^Symbol, name: Identifier_Id, position: int) -> (type: Type_Id, has_parameter: bool) {
+	slot := name != INVALID_IDENTIFIER ? parameter_slot_named(k.c, sym, name) : position
+	pack := variadic_parameter_index(underlying_info(k.c, sym.proc_type))
+	if pack >= 0 { slot = min(slot, pack) }
+	if slot < 0 || slot >= len(sym.params) {
+		return INVALID_TYPE, false
+	}
+	return slot == pack ? pack_element_context(k.c, slice_element(k.c, sym.params[slot])) : sym.params[slot], true
 }
 
 // Wraps an expression already checked by an operator or method path.
@@ -597,7 +617,6 @@ rejection_text :: proc(k: ^Checker, cand: Candidate) -> string {
 }
 
 // Places, ranks, and records why a rejected candidate is rejected.
-@(private = "file")
 build_candidate :: proc(k: ^Checker, symbol_id: Symbol_Id, args: []Arg_Info, site: Span) -> Candidate {
 	if template := generic_template_for(k, symbol_id); template != nil && template.kind == .Procedure {
 		return build_generic_candidate(k, template, args, site)
@@ -995,7 +1014,7 @@ report_no_match :: proc(
 	// An argument or a candidate that was rejected already explains the call.
 	// An argument still to be typed has no type at all.
 	for arg in args {
-		if arg.type != INVALID_TYPE && type_mentions_invalid(k.c, arg.type) {
+		if arg.type != INVALID_TYPE && part_was_rejected(k.c, arg.type) {
 			return
 		}
 	}
@@ -1003,7 +1022,7 @@ report_no_match :: proc(
 		if cand.template != nil && cand.template.rejected {
 			return
 		}
-		if why, rejected := cand.reason.(Rejected_Argument); rejected && type_mentions_invalid(k.c, why.want) {
+		if why, rejected := cand.reason.(Rejected_Argument); rejected && part_was_rejected(k.c, why.want) {
 			return
 		}
 	}

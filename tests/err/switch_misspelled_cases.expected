@@ -1,0 +1,18 @@
+L0363
+@10:7
+`Color` has no member `Rde`
+did you mean `Red`?
+L0363
+@11:15
+`Color` has no member `Bleu`
+did you mean `Blue`?
+L0315
+@11:29
+unknown name `missing`
+L0367
+@12:7
+this value is already covered by an earlier case
+L0426
+@20:7
+`Shape` has no variant `cirlce`
+did you mean `circle`?

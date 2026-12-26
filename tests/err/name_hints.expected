@@ -94,3 +94,7 @@ L0315
 @47:2
 unknown name `not`
 a condition is negated by `!`
+L0306
+@48:5
+unknown type `Self`
+an `impl` writes the type it adds to by its name

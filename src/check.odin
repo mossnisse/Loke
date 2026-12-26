@@ -547,8 +547,12 @@ check_new_local :: proc(k: ^Checker, name: Name, scope: ^Scope) -> bool {
 		return false
 	}
 	id := name_identifier(k.c, name)
-	if _, declared := scope.names[id]; declared {
+	if existing, declared := scope.names[id]; declared {
 		errorf(k.c, name.span, "L0304", "`%s` is already declared in this scope", name.text)
+		note_declared_here(k, existing, name.text)
+		if sym := symbol_of(k.c, existing); sym != nil && sym.kind == .Var && !sym.immutable {
+			add_notef(k.c, NO_SPAN, "a new value is given by `%s = value;`", name.text)
+		}
 		return false
 	}
 	if reject_reserved_name(k, id, name.span) {
@@ -561,9 +565,17 @@ check_new_local :: proc(k: ^Checker, name: Name, scope: ^Scope) -> bool {
 	synthesized := strings.index_any(name.text, "$(") >= 0
 	if outer != INVALID_SYMBOL && (owner.kind == .Local || owner.kind == .Procedure) && !synthesized {
 		errorf(k.c, name.span, "L0305", "`%s` shadows an outer declaration", name.text)
+		note_declared_here(k, outer, name.text)
 		note_shadowed_capture(k, outer)
 	}
 	return true
+}
+
+@(private = "file")
+note_declared_here :: proc(k: ^Checker, id: Symbol_Id, name: string) {
+	if sym := symbol_of(k.c, id); sym != nil && sym.span.file != NO_FILE {
+		add_notef(k.c, sym.span, "`%s` is declared here", name)
+	}
 }
 
 // Creates the symbols for one declaration, rejecting a shadowed local. Also
@@ -931,6 +943,7 @@ resolve_struct_fields :: proc(k: ^Checker, type: Type_Id, value: ^Type_Record) {
 	}
 	if info := type_of(k.c, type); info != nil {
 		info.fields = members[:]
+		info.member_rejected = value.has_error
 		// design.md "Record layout attributes".
 		info.packed = has_attribute(value.attributes, "packed")
 		// design.md "@(positional)".
@@ -1782,7 +1795,7 @@ check_definition_type :: proc(k: ^Checker, d: ^Decl, id: Symbol_Id) {
 		return
 	}
 	declared := resolve_type_reporting(k, d.declared_type)
-	if declared == INVALID_TYPE || (defines_type && declared == TYPE_TYPE) {
+	if declared == INVALID_TYPE || own != INVALID_TYPE && part_was_rejected(k.c, own) || (defines_type && declared == TYPE_TYPE) {
 		return
 	}
 	generic := symbol_is_generic(k, id)
