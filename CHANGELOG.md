@@ -11,6 +11,13 @@ checklist.
 
 ### Breaking changes
 
+- A value that borrows the place it is moved out of, or the place it is stored in, holds that borrow
+  when the place's storage goes ([Values that contain
+  borrows](docs/design.md#values-that-contain-borrows)). With `row` holding an array and a view,
+  `row = Row{Items{}, row.items[:]}` was accepted, and `row.view` then read freed memory; so was
+  `other := move(row)` with `row.view` a view of `row.items`, and `a, b = b, a` with `a` holding a view
+  of `b`. It is `L0511`, `L0512`, or `L0641`. Upgrade by moving the storage into a local of its own
+  first, or by taking the view again from the new place.
 - What a call hands back a pointer to is found at every place of its type in the argument, also in a
   type that leads back to one the argument holds beside it ([Procedure result
   contracts](docs/design.md#procedure-result-contracts)). With `Pair` holding a `Tree` and a `Forest`,

@@ -1,0 +1,111 @@
+package main;
+
+// design.md "Values that contain borrows": a value that borrows the place it is moved out
+// of, or the place it replaces, holds that borrow when the place's storage goes.
+
+Items :: [dynamic]int;
+Row :: struct { items: Items, view: []int }
+Shelf :: struct { row: Row, tally: int }
+show :: proc(view: []int) {}
+
+moved :: proc() {
+	row := Row{Items{1}, {}};
+	row.view = row.items[:];
+	other := move(row);
+	show(other.view);
+}
+
+moved_into_a_box :: proc() {
+	row := Row{Items{1}, {}};
+	row.view = row.items[:];
+	other := box(move(row));
+	show(other^.view);
+}
+
+moved_into_an_assignment :: proc() {
+	row := Row{Items{1}, {}};
+	row.view = row.items[:];
+	other := Row{};
+	other = move(row);
+	show(other.view);
+}
+
+replaced :: proc() {
+	row := Row{Items{1}, {}};
+	row = Row{Items{}, row.items[:]};
+	show(row.view);
+}
+
+replaced_by_a_moved_value :: proc() {
+	row := Row{Items{1}, {}};
+	other := Row{Items{}, row.items[:]};
+	row = move(other);
+	show(row.view);
+}
+
+replaced_by_a_copy :: proc() {
+	row := Row{Items{1}, {}};
+	other := Row{Items{}, row.items[:]};
+	row = other;
+	show(row.view);
+}
+
+replaced_in_a_field :: proc(shelf: inout Shelf) {
+	shelf.row = Row{Items{}, shelf.row.items[:]};
+	show(shelf.row.view);
+}
+
+replaced_in_an_array :: proc() {
+	rows := [dynamic]Row{Row{Items{1}, {}}};
+	rows[0] = Row{Items{}, rows[0].items[:]};
+	show(rows[0].view);
+}
+
+replaced_in_a_map :: proc() {
+	rows := map[int]Row{1 = Row{Items{1}, {}}};
+	rows[1] = Row{Items{}, rows[1].items[:]};
+	show(rows[1].view);
+}
+
+replaced_through_a_pointer :: proc() {
+	row := Row{Items{1}, {}};
+	other := Row{};
+	p := &mut row;
+	other.view = p^.items[:];
+	p^ = move(other);
+	show(p^.view);
+}
+
+exchanged :: proc() {
+	row := Row{Items{1}, {}};
+	_ = exchange(inout row, Row{Items{}, row.items[:]});
+	show(row.view);
+}
+
+swapped :: proc() {
+	first := Row{Items{1}, {}};
+	second := Row{Items{2}, {}};
+	first.view = second.items[:];
+	first, second = second, first;
+	first.items.append(3);
+	show(second.view);
+}
+
+swapped_in_an_array :: proc() {
+	rows := [2]Row{};
+	rows[0].view = rows[1].items[:];
+	rows[0], rows[1] = rows[1], rows[0];
+	rows[0].items.append(3);
+	show(rows[1].view);
+}
+
+in_a_payload :: proc(maybe: inout Option(Row)) {
+	switch (maybe) {
+	case .some(&mut row):
+		row = Row{Items{}, row.items[:]};
+		show(row.view);
+	case .none:
+	}
+}
+
+main :: proc() {}

@@ -47,23 +47,28 @@ prov_stored_slots :: proc(graph: ^Flow_Graph, slots: []int) -> []int {
 	return out[:]
 }
 
-// `value`, which `sources` describe, is written into a place of `type` at `span`. What a
-// temporary borrowed is only held on to, as an earlier write may have gone through the
-// carrier it was taken from. One of `several` values uses the carrier it is read from
-// too, which an earlier write may have taken a reborrow of.
-@(private = "file")
+// `value`, which `sources` describe, is written into a place of `type` at `span`, whose
+// old value is gone. What it borrows is only held on to: neither that write nor an earlier
+// one may end it. One of `several` values uses the carrier it is read from too, which an
+// earlier write may have taken a reborrow of.
+@(private)
 prov_use_written :: proc(graph: ^Flow_Graph, sources: []int, value: Expr, several: bool, type: Type_Id, span: Span) {
-	stored := make([dynamic]int, 0, len(sources), graph.alloc)
-	held := make([dynamic]int, 0, len(sources), graph.alloc)
-	for slot in sources {
-		append(prov_slot_is_stored(graph.prov_slots[slot]) ? &stored : &held, slot)
+	if several {
+		if stored := prov_stored_slots(graph, sources); len(stored) > 0 {
+			reads_only := !type_carries_borrow(graph.k.c, type).mutable
+			prov_emit(graph, Prov_Event{kind = .Live, sources = stored, span = expr_span(value), reads_only = reads_only})
+		}
 	}
-	if several && len(stored) > 0 {
-		reads_only := !type_carries_borrow(graph.k.c, type).mutable
-		prov_emit(graph, Prov_Event{kind = .Live, sources = stored[:], span = expr_span(value), reads_only = reads_only})
-	}
-	if len(held) > 0 {
-		prov_emit(graph, Prov_Event{kind = .Live, holds = held[:], span = span})
+	prov_hold_moved(graph, sources, span)
+}
+
+// What a value holds stays borrowed while it goes from one place to another: an end of
+// what it borrows on the way, as of the place it left or of the value it replaces,
+// conflicts.
+@(private)
+prov_hold_moved :: proc(graph: ^Flow_Graph, sources: []int, span: Span) {
+	if len(sources) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, holds = sources, span = span})
 	}
 }
 
@@ -453,6 +458,7 @@ prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: s
 	}
 	if named {
 		prov_access(graph, root, path, .Invalidate, span, verb)
+		prov_hold_moved(graph, sources, span)
 		prov_store_value(graph, place, value, root, path, sources, span)
 		return old
 	}
@@ -486,9 +492,9 @@ prov_assign_local :: proc(
 	}
 	prov_note_written_alias(graph, ident.symbol, value, source = source)
 	prov_retain_escape(graph, target, sources, expr_span(target))
-	prov_use_written(graph, sources, value, len(s.lhs) > 1, is_discard(target) && value != nil ? prov_type(graph, value) : target_type, expr_span(target))
 	prov_drop_use(graph, ident.symbol, expr_span(target))
 	prov_invalidate(graph, target, expr_span(target), "assigned")
+	prov_use_written(graph, sources, value, len(s.lhs) > 1, is_discard(target) && value != nil ? prov_type(graph, value) : target_type, expr_span(target))
 	if slot, is_carrier := prov_slot_for_symbol(graph, ident.symbol); is_carrier {
 		if !s.destructure.active && value != nil {
 			prov_note_reslice(graph, slot, value)
@@ -526,13 +532,13 @@ prov_assign_place :: proc(
 			prov_define_value_regions(graph, root, path, prov_input_value(graph, value), source, copies, place_root_symbol(target))
 		}
 		prov_walk_subscripts(graph, target, s.op == .Assign)
-		if s.op == .Assign {
-			prov_use_written(graph, sources, value, len(s.lhs) > 1, target_type, expr_span(target))
-		}
 		if drops {
 			prov_overwritten_drop_use(graph, target_type, root, nil, path, expr_span(target))
 		}
 		prov_access(graph, root, prov_assigned_path(target, path), .Write, expr_span(target))
+		if s.op == .Assign {
+			prov_use_written(graph, sources, value, len(s.lhs) > 1, target_type, expr_span(target))
+		}
 		// design.md "Weakening and reborrows": storing a carrier into itself
 		// suspends nothing, and leaves what the place holds as it is.
 		stored_back := value != nil && len(s.lhs) == 1 && prov_names_same_place(graph.k.c, value, target)

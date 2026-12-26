@@ -660,7 +660,7 @@ prov_read_carrier :: proc(graph: ^Flow_Graph, operand: Expr, reads_only: bool) -
 }
 
 // Consuming a value: read what it held, then end the source's own storage. The
-// borrows inside it are of other roots and survive (design.md).
+// borrows inside it survive, which one of the source itself cannot.
 @(private)
 prov_consume :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) -> []int {
 	source := place
@@ -687,6 +687,7 @@ prov_consume :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) 
 		prov_clear_content(graph, ident.symbol, span)
 	}
 	prov_invalidate(graph, source, span, verb)
+	prov_hold_moved(graph, consumed, span)
 	return consumed
 }
 
