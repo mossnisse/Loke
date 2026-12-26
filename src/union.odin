@@ -100,13 +100,14 @@ resolve_variant_payload :: proc(k: ^Checker, variant: Variant, name: Identifier_
 	return payload, true
 }
 
-// Whether the member not found in `type` may be one whose declaration was reported.
+// Whether the member not found in `type` may be one whose declaration was reported,
+// or `type` is a pointer to a type that did not resolve.
 member_may_be_rejected :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	info := underlying_info(c, type)
 	if info != nil && info.kind == .Pointer {
 		info = underlying_info(c, info.element)
 	}
-	return info != nil && info.member_rejected && any_error_reported(c)
+	return info != nil && (info.member_rejected || info.kind == .Invalid) && any_error_reported(c)
 }
 
 // `subject` has no variant `name`. The declaration's own error is enough where a

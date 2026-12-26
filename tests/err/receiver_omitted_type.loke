@@ -3,6 +3,9 @@ package main;
 // Only the receiver may leave its type to the block; any other parameter needs one.
 free :: proc(x: inout) {}
 
+// Its type is unknown, so what is selected from it adds nothing.
+at :: proc(self: ^, step: int = self.n) -> int { return self.n + step; }
+
 Counter :: struct { n: int }
 impl Counter {
 	second :: proc(n: int, self: move) {}
