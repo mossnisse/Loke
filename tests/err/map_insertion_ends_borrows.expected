@@ -1,0 +1,33 @@
+L0511
+@13:74
+this write of `m` is not compatible with the read-only pointer of it that is still in use
+L0511
+@14:81
+this write of `m` is not compatible with the read-only pointer of it that is still in use
+L0511
+@15:73
+this write of `m` is not compatible with the mutable pointer of it that is still in use
+L0511
+@16:69
+this write of `m` is not compatible with the read-only pointer of it that is still in use
+L0641
+@17:71
+`h` cannot be used here: a read-only reborrow of it is still in use
+L0511
+@18:62
+this write of `h` is not compatible with the read-only pointer of it that is still in use
+L0511
+@19:49
+this write of `global` is not compatible with the read-only pointer of it that is still in use
+L0512
+@20:47
+`global` cannot be modified by `fill` here: a read-only pointer of it is still in use
+L0511
+@21:93
+this write of `m` is not compatible with the read-only pointer of it that is still in use
+L0511
+@22:71
+this write of `m` is not compatible with the read-only pointer of it that is still in use
+L0511
+@25:20
+this write is not compatible with the read-only payload of `h^.choices[1]` that is still in use

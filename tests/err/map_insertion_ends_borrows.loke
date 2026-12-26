@@ -1,0 +1,30 @@
+// design.md "Maps": `m[key] = elem` may insert, which moves every entry, so it conflicts with
+// a borrow of any of them, also where two constant keys name entries told apart.
+// tests/run/map_entries_apart.loke holds what leaves the other entries where they are.
+package main;
+
+Item :: struct { view: []int, n: int }
+Choice :: union { item: Item, n: int }
+Holder :: struct { items: map[int]Item, choices: map[int]Choice }
+
+global: map[int]Item;
+fill :: proc() { global[2] = Item{n = 2}; }
+
+named :: proc() -> int { m := map[int]Item{1 = Item{n = 1}}; p := &m[1]; m[2] = Item{n = 2}; return p^.n; }
+of_a_field :: proc() -> int { m := map[int]Item{1 = Item{n = 1}}; p := &m[1].n; m[2] = Item{n = 2}; return p^; }
+mutable :: proc() { m := map[int]Item{1 = Item{n = 1}}; p := &mut m[1]; m[2] = Item{n = 2}; p^.n = 3; }
+of_views :: proc() -> int { m := map[int][]int{1 = {}}; p := &m[1]; m[2] = {}; return p^.len(); }
+through_a_pointer :: proc(h: ^mut Holder) -> int { p := &h^.items[1]; h^.items[2] = Item{n = 2}; return p^.n; }
+by_inout :: proc(h: inout Holder) -> int { p := &h.items[1]; h.items[2] = Item{n = 2}; return p^.n; }
+of_a_global :: proc() -> int { p := &global[1]; global[2] = Item{n = 2}; return p^.n; }
+in_a_call :: proc() -> int { p := &global[1]; fill(); return p^.n; }
+in_a_multiple :: proc() -> int { m := map[int]Item{1 = Item{n = 1}}; n := 0; p := &m[1]; n, m[2] = 1, Item{n = 2}; return p^.n + n; }
+nested :: proc() -> int { m := map[int]map[int]Item{}; p := &m[1][1]; m[1][2] = Item{n = 2}; return p^.n; }
+switched :: proc(h: ^mut Holder) -> int {
+	switch (h^.choices[1]) {
+	case .item(item): h^.choices[2] = Choice.n(1); return item.n;
+	case .n(n): return n;
+	}
+}
+
+main :: proc() {}

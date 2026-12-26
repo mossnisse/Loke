@@ -36,6 +36,11 @@ checklist.
   `lists[0]` and an `Item` holding a `[]int`, a procedure could return `last(items[:])` with `items` a
   local. It is `L0526`, or `L0511`, `L0512`, or `L0641` at a write. Upgrade by keeping the storage
   longer, or by copying the records.
+- Assigning through a map index ends every borrow of the map's entries, also where the keys are
+  constants that differ and the elements hold borrows ([Maps](docs/design.md#maps)). After
+  `p := &m[1]`, `m[2] = Item{view = xs}` was accepted, and `p` read freed memory where the insertion
+  moved the entries. It is `L0511`, `L0512`, or `L0641`. Upgrade by ending the use of `p` first, or by
+  copying the entry.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
