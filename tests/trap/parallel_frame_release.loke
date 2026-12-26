@@ -1,8 +1,6 @@
-// design.md "Failure to start a task": a spawn's frame is the
-// parent's until a task claims it, so a panic before then, here in preparing
-// an argument, releases it. The default allocator is an arena, which takes
-// back its newest block when that is freed: the probe after the unwind finds
-// the frame's address free again.
+// design.md "Failure to start a task": the parent releases the frame if
+// evaluating an argument returns early or panics. The arena takes back its
+// newest block on free, so the next probe must get the same address.
 @(default_allocator = "frame_provider:allocator_factory")
 package main;
 
@@ -15,6 +13,22 @@ explode :: proc() -> int {
 
 work :: proc(n: int) {}
 
+missing :: proc() -> Option(int) { return .none; }
+
+propagate :: proc() -> Option(int) {
+	parallel {
+		spawn work(missing() or_return);
+	}
+	return .some(1);
+}
+
+leave :: proc() {
+	parallel {
+		spawn work(missing() or_else return);
+	}
+	panic("expected an early return");
+}
+
 probe :: proc() -> rawptr {
 	block := unsafe.new(0);
 	address := rawptr(block);
@@ -24,6 +38,11 @@ probe :: proc() -> rawptr {
 
 main :: proc() {
 	before := probe();
+	assert(propagate() == .none);
+	assert(probe() == before);
+	leave();
+	assert(probe() == before);
+
 	defer fmt.println("frame released", probe() == before);
 	parallel {
 		spawn work(explode());

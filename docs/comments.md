@@ -614,13 +614,17 @@ each call would repeat the type checks `send` already makes where the item
 crosses. It would not cover the allocator or the slice of slots, where nothing
 is handed to another thread by the marked procedure itself.
 
-**On the parameter, not a field.** A record field declared to hold only such
-storage would let the record be lent with no mark on each helper. Every write
-to the field would then have to be checked, an invariant on storage where
-region provenance has only facts about values. The parameter attribute spreads
-up the call chain instead, as `@(cross_thread)` does: every caller either owns
-the storage or marks its own parameter. A field promise can be added over it;
-see [open-questions.md](open-questions.md#lent-storage-whose-owners-cross-threads).
+**Lend just the queue.** A caller that builds `State` with a queue on the
+default provider and scratch space in an arena can pass
+`drain(inout state.queue)` to a helper that marks its queue parameter
+[`@(concurrent_regions)`](design.md#concurrent_regions). Marking the whole
+`State` would also promise the scratch space and fails with `L0758`.
+
+A permanent promise on the queue field would have to hold on every write,
+even through a mutable pointer to the queue. It would also forbid using
+the same record with a local queue in a program that never sends anything.
+Keep the promise at the call. A helper that itself receives the whole record
+has [a narrower problem](open-questions.md#lent-storage-whose-owners-cross-threads).
 
 **Not taken on trust.** `send` could have accepted an item out of a lent queue
 unchecked. An owner backed by a caller's arena would then be freed on another
@@ -1663,6 +1667,29 @@ region backing the local, since the moved value keeps its allocator where the
 clone took the destination's. Both were already errors for `copy := list;`.
 A borrow the procedure itself stores keeps the copy instead, by the exclusion.
 
+### Taking one field from a temporary
+
+Each big-integer division operator needed only one half of a result. Writing
+`return divide(a, b).quotient;` clones the field. Use
+[destructuring](design.md#destructuring) to transfer it.
+
+```loke
+quotient, _ := divide(a, b);
+return quotient;
+```
+
+Keep the choice explicit. [Last-use transfer](design.md#last-use-transfer)
+hands over a whole local. Taking a record apart also decides who drops the
+other fields. Destructuring drops the remainder once and requires a record whose
+field order the caller may use and whose lifecycle belongs to its fields.
+Selection by name works even on a record with a custom copy or drop hook.
+
+The difference matters even for a pair of plain dynamic arrays. A clone can
+return an array built in a local arena by copying its elements into the
+result allocator. Transferring that field would let the array outlive its
+[region](design.md#allocator-regions-and-region-provenance) and must be
+rejected. The [checker currently needs an explicit clone in this case](known-gaps.md#returning-a-cloned-field-keeps-the-temporarys-region).
+
 ### A range's slots copy what was written
 
 `[3]Tag{0..<3 = tag}` copies `tag` into each slot
@@ -1894,6 +1921,37 @@ it does not have. An argument to a value parameter is lent, as any argument
 is, so it is widened without a copy. The conversion does not reach through
 containers, since a `[dynamic]` of the wider union has a different element
 size; that rebuilds the container, which is a loop the program writes.
+
+### Combining error sets
+
+Keep the caller's choice of error labels explicit. In
+[`orders.loke`](../examples/orders.loke), `place` repeats five labels from
+two helpers. The proposed `(..Line_Error | ..Stock_Error | limit: Limit_Error)`
+would save those repetitions, but would also let a helper change the
+caller's result type by reordering its labels. Order is part of an
+[anonymous union's identity](design.md#anonymous-unions) and is visible
+to reflection. Widening already tolerates that edit inside the helper.
+
+Merging duplicate labels would lose information. If both helpers add
+`missing: string`, one might name a missing field and the other a missing
+stock item. A shared spelling and payload type cannot decide whether to
+report them together. Rejecting duplicates would force the decision only
+when the second label arrived, possibly several callers away.
+
+When callers want the helper's entire set to follow its changes, give the
+set an alias and [wrap it](design.md#the-failure-operand).
+
+```loke
+Order_Error :: (line: Line_Error | stock: Stock_Error | limit: Limit_Error);
+
+order := parse_order(line) or_return .line;
+cost := quote(stock, order) or_return .stock;
+```
+
+This keeps the source of each failure and costs a nested switch to
+inspect it. A flat API can keep its own list and choose which changes to
+pass on. Neither form needs a new `error_of` query or a way to bind the
+remaining alternatives of a generic union.
 
 ### Structural patterns
 
@@ -2477,6 +2535,28 @@ parameters, requirements, and attributes would need more descriptors and lookup
 rules without a demonstrated consumer.
 Additional reflection can be introduced when an actual tool needs it.
 
+### Testing for an enum
+
+A binary reader needs to know at compile time whether to decode a field
+with `F.from_int(n)`. It can ask whether
+[`enum_values_of`](design.md#compile-time-reflection) accepts the field type
+with a [validity requirement](design.md#interface-bodies).
+
+```loke
+Is_Enum :: interface($T: type) {
+	enum_values_of(T) -> _;
+}
+```
+
+Inside `foreach ($field in fields_of(T))`, bind `F :: field.type;` and
+branch on `when (Is_Enum(F))`. The requirement holds even for an empty enum
+and for a `distinct` type over an enum. It fails for a payloadless union.
+Testing `variants_of(T)` would accept that union too.
+
+This answers the reader's question without a new `is_enum` built-in. A
+reader that also admits application-defined decoders can instead require
+`(n: u8) T.from_int(n) -> Option(T);` for a byte input.
+
 ### Runtime reflection describes shape
 
 `runtime.Type_Info` once carried a `members` table of `Member_Info` records: a
@@ -2690,11 +2770,28 @@ include target vector operations that a record cannot promise.
 
 ### Owning type erasure
 
-A `dyn` view borrows its payload. An owning erased value would also
-need allocation, alignment, clone/drop dispatch, region tracking, and rules for
-borrows across moves. Keeping those out makes dynamic dispatch usable without
-silently allocating. Closed owning sets use unions; an open owning abstraction
-needs an explicit storage and lifecycle contract.
+[`Box(T)`](design.md#owned-values) already has a meaning for
+[`dyn Job`](design.md#borrowed-dynamic-interface-values). It owns the view.
+For a local `job` that implements `Job`, the following allocates a box and
+copies the view into a second box. Both views borrow the same `job`.
+
+```loke
+saved: Box(dyn Job) = box((dyn Job)(&job));
+copy := saved.clone();
+```
+
+Returning either box would let the borrow escape (`L0526`). Giving
+`Box(dyn Job)` ownership of the job itself would change what existing code
+copies and drops. It would also lose the uniform rule that a box carries
+the borrows of its payload.
+
+An [owner for an erased job](open-questions.md#owning-runtime-polymorphism)
+would need a separate construction that takes the concrete value while
+its type is known. The compiler can generate the operations that use that
+type just as it generates slot calls. The earlier `witness_of` proposal
+also specified a layout, slot order, a zero value and a panic on an invalid
+witness. Keep those details private until a library needs to handle a
+witness independently.
 
 ### A `..dyn I` pack views its arguments
 
@@ -2965,6 +3062,13 @@ method's receiver.
   belongs to the result of `pick`, which exists from that call on, whatever the
   outer call does with it. Deferring it would need the result of a call that has
   already run to be read-only for a while, which no signature says.
+  The same applies to a receiver reached through an
+  [`inout` result](design.md#inout-results). In
+  `same(inout r).xs.append(same(inout r).xs.len())` the second call asks
+  for another mutable borrow of `r` while the first is live. Even an
+  accessor that writes nothing returns exclusive access. To use the same
+  array twice, find it once with `p := &mut same(inout r).xs;` and write
+  `p^.append(p^.len());`. The latter reserves the receiver in the ordinary way.
 - **A transfer is not deferred.** `move(c).consume(c.n)` stays a use after the
   move. A move is written where it happens and ends the place for every later
   read. Deferring it would make `move(c)` mean "moved at the end of this call's
@@ -3626,6 +3730,25 @@ to spare a costly later `==`. Only a part whose comparison can run user code
 needs a branch; scalar parts still fold into one branch-free `and`, since
 skipping them is unobservable.
 
+### Testing a union tag
+
+Keep [equality](design.md#comparison-operators) a property of the operand
+types. If `queue.pop()` returns `Option([dynamic]int)`, permitting
+`queue.pop() == .none` just because the right operand visibly carries no
+payload would make extracting it into `empty := Option([dynamic]int).none;`
+break the comparison. A user-defined equality can also give two different
+tags the same meaning.
+
+For a tag test, [match the variant](design.md#conditional-patterns). This
+pops once and needs no comparison or copy of the array.
+
+```loke
+if (case .some = queue.pop()) { panic("expected an empty queue"); }
+```
+
+Where a Boolean is needed, `queue.pop().as(.none) != .none` compares an
+[`Option(Unit)`](design.md#inspecting-a-union).
+
 ### `in` is a comparison, not an additive operator
 
 `in` produces a Boolean, so it shares comparison precedence. Giving it additive
@@ -3826,6 +3949,19 @@ second way to write the endpoints. The cost is the leading marker: a mutable
 borrow passed to a call began with `&mut` or `inout`, and a slice now carries
 its `mut` inside the brackets.
 
+### Reversing and numbering a traversal
+
+Swapping the calls in `items.indexed().reversed()` would guess what the
+index means. In `[3]int{10, 20, 30}`, the original position of 30 is 2, but
+`items.reversed().indexed()` pairs it with 0. For an array, recover the
+original position as `items.len() - 1 - i` inside that loop. A general
+iterable may have no length and a map cannot reverse at all.
+
+An [indexed view](design.md#iteration-adapters) is forward-only. A
+diagnostic can offer the other order when the source reverses and the
+caller wants traversal indices. An automatic rewrite could silently
+change which element the caller updates.
+
 ### A mutable `reversed()` view needs a non-`inout` `iter_mut_reverse`
 
 A mutable view's `iter_mut` takes `self` or `self: ^` because what it lends is in
@@ -3842,6 +3978,22 @@ A literal's storage is static and needs no owner. Member lookup treats it as
 a `string_view`, so `"hello".bytes()` can lend static bytes without creating
 a temporary owning string. Extensions declared only on `string` do not change
 that receiver type.
+
+### Copying a new map key
+
+Keep the [key copy](design.md#maps) even for a temporary or `move(k)`.
+Moving `k` ends the local's lifetime. Inserting a new entry copies the
+key into the map using the map's allocator. These are separate decisions.
+Transferring the key would keep its original allocator and skip its copy
+hook. The difference is observable even when the map has room.
+
+In the [map failure test](../tests/run/m6b_map_failure_atomic.loke),
+`m.try_insert(Key{99}, Value{80})` fails because the temporary key's
+copy hook refuses the copy. Transferring that key would make the insertion
+succeed. An existing entry keeps its key, so a hit needs no new stored
+key. The cost worth measuring is the extra allocation on a miss with a
+key that owns storage. A [`string` copy](design.md#allocation-failure)
+already shares its bytes.
 
 ### Map element mutation
 
@@ -4180,6 +4332,24 @@ Switch has no competing traversal or header-binding form, so
 `switch (key in counts)` needs no extra parentheses. Payload bindings belong
 in its cases.
 
+### Which static expansions failed
+
+One unknown name in nested static loops produced 28 context notes in
+one of the [example programs](open-questions.md#what-ordinary-programs-asked-for-2026-12-26).
+Showing only the first element and a count would lose information
+[required for a static `foreach`](design.md#static-foreach-expansion).
+With two loops over `0 ..< 2`, a bad name under `when (i == j)` fails
+for (0, 0) and (1, 1). Under `when (i != j)` it fails for (0, 1) and
+(1, 0). Even listing every value of each binding separately gives the
+same two sets in both cases.
+
+The [diagnostic renderer](../src/source.odin) already prints a repeated
+error at one location once. If the notes need shortening, group complete
+paths through the generic calls and loops. Share a common prefix only
+when the reader can still recover every failing combination. The
+[missing element notes](known-gaps.md#only-the-last-error-in-a-static-foreach-body-gets-the-element-notes)
+need fixing before trying a shorter rendering.
+
 ### Keywords as member names, and contextual keywords
 
 Loke is meant for general programs, whose data models and C bindings bring
@@ -4288,6 +4458,34 @@ Positional arguments come first, so a name could appear only on a call that
 passes nothing past the fixed parameters, and a C prototype's parameter names
 are not part of its interface. One rule for every such call is simpler than a
 name that works until the first variadic argument is added.
+
+### A packed C record with an over-aligned field
+
+The [binding author](design.md#foreign-abi-safe-types) can compare both
+declarations. The compiler sees only the Loke one. Rejecting every such
+record on Win64 would reject working bindings, and checking only by-value
+parameters would miss a C function that reads the fields through a pointer.
+
+```loke
+@(align=16) A :: struct { x: i32 }
+@(packed) P :: struct { t: u8, a: A }
+```
+
+In C, give the inner struct 16-byte alignment and put the outer one under
+`#pragma pack(push, 1)`. The same declarations produced these layouts
+with Clang 22.1.8. All measurements are in bytes.
+
+| Declaration | Size | Alignment | Offset of `a` |
+| --- | ---: | ---: | ---: |
+| Loke `P` on Windows x64 | 17 | 1 | 1 |
+| C on `x86_64-pc-windows-msvc` | 32 | 16 | 16 |
+| C on `x86_64-pc-linux-gnu` | 17 | 1 | 1 |
+| C with `unsigned char a[16]` on either target | 17 | 1 | 1 |
+
+The last row is useful for a C wrapper that reads bytes. A Win64 call
+passing `P{4, A{38}}` by value to that wrapper returned 42 for
+`t + a[0]`. This reads the tag and the low byte of `x` without touching
+the padding in `A`.
 
 ### `stdcall` is an error where it means nothing
 
@@ -5816,29 +6014,39 @@ and the default import name, the path's last element, would differ with it.
 Rejecting the second spelling keeps a program that compiles on one host
 compiling on the other.
 
+### Relative imports through a junction
+
+Suppose `alias/types` is a Windows junction to `real/types`. The same source
+file imports `"../peer"` in both places. From `alias/types` it finds
+`alias/peer`, and from `real/types` it finds `real/peer`. Those can be
+different packages. If the compiler cached the first copy by file ID,
+import order would decide which `peer` both use. Resolving every junction
+to its target first would silently redirect `alias/types` to `real/peer`.
+
+Keep the two directories distinct, including their types and state. To
+share one instance, point both [collections](compiler-guide.md#import-collections)
+at the same directory or use two [import names](design.md#import-statement).
+An 8.3 short name for a directory preserves its parent, so the same argument
+does not apply to [short names](known-gaps.md#an-83-name-can-load-a-windows-package-twice).
+
 ### Projects name dependencies, not versions
 
-Imports carry no version and no location. A project gives each dependency a
-name, and the name is a collection prefix, `import "json:parse";`, so moving or
-vendoring `json` changes one manifest line and no source
-([Projects](compiler-guide.md#projects)). One name names one directory in the
-whole program, across every dependency's manifest: a conflict is an error
-rather than two copies of a package, because two copies would give one type two
-identities, and a `-collection` override chooses the directory for the whole
-program. The names are one flat space, so a program can import a dependency of
-a dependency without requiring it. The manifest is plain `require <name>
-<path>` lines, trivial to parse now and in a self-hosted compiler.
+In `import "json:parse";`, the [project](compiler-guide.md#projects) supplies
+the location of `json`. A project can move or vendor a direct dependency by
+changing its manifest, leaving the source alone. A version in the import
+path would make an upgrade edit every importing file.
 
-When versioned sources arrive, the version chosen is the highest minimum any
-manifest asks for, as Go's minimal version selection does: deterministic
-without a solver. Selection alone does not pin content, so the lock records
-each dependency's source, version, immutable commit, and checksum
-([Packages and dependencies](future-plans.md#packages-and-dependencies)). What
-identity and compatibility boundary that selection works within is open
-([Package and import versioning](open-questions.md#package-and-import-versioning)).
-Writing the version in the import path instead, as Go does for a major version,
-was declined: an upgrade would edit every importing file, and two majors of one
-package in a program are what one name for one directory rules out.
+Today's local manifests give a prefix one meaning throughout a build.
+That makes a single `-collection` override enough to patch every use and
+lets a program import a transitive dependency directly. It also makes two
+unrelated libraries that both require `json` from different directories
+conflict (L0399). An import alias binds a name only after lookup, and an
+override redirects both libraries. Neither can keep both choices.
+
+Conversely, two prefixes can point at two checkouts of the same dependency.
+The global prefix rule alone cannot select one version or preserve shared
+types. [Package and import versioning](open-questions.md#package-and-import-versioning)
+considers how to identify a dependency across manifests.
 Why each file still names its package is under
 [Every file names its package](#every-file-names-its-package).
 
@@ -6022,6 +6230,16 @@ The frames come from glibc's `backtrace`, which walks the `.eh_frame` tables
 every Loke function has. Its first call loads the unwinder, which allocates,
 so a `-g` program makes that call at startup rather than when a panic may be
 out of memory.
+
+### Keeping the debug type of `f16`
+
+Keep the 16-bit floating-point type in the [debug information](../src/emit_llvm_debug.odin).
+On Windows x64, CDB 10.0.29617.1000 reported missing type information for
+`half: f16 = 1.5` and showed `full: f32 = 1.5` correctly. Clang 22.1.8
+compiling the same pair in C as `_Float16` and `float` gave the same
+result. In both PDBs, `llvm-pdbutil dump -symbols` showed
+`0x0046 (__half)` and `0x0040 (float)`. Describing the first as an
+integer would lose its meaning for readers that understand the type.
 
 ### lldb's formatters are one script for every build
 

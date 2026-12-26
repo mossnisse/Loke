@@ -1,7 +1,7 @@
 package main; import "core:fmt";
 
-// A collection prefix resolves only through `-collection`; there is no
-// built-in `core:` root.
+// The command line supplies lib: and the bundled library supplies core:.
+// Both names below refer to the same package.
 import "lib:strings";
 import alias "lib:strings";
 

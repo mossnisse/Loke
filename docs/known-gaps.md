@@ -7,6 +7,216 @@ to match a bug, unless the rewording is the intended fix.
 
 ## Gaps
 
+### Only the last error in a static foreach body gets the element notes
+
+[Static expansion](design.md#static-foreach-expansion) requires each
+diagnostic to identify the element and its source descriptor or index.
+Run `lokec main.loke -doc` on this file.
+
+```loke
+package main;
+main :: proc() {
+	foreach ($i in 1 ..= 2) {
+		_ = first_missing;
+		_ = second_missing;
+	}
+}
+```
+
+Both names get L0315. Only `second_missing` gets the notes for index 0
+(value 1) and index 1 (value 2). Swapping the statements changes which
+name gets the notes.
+
+[`expand_one_element`](../src/expand.odin) remembers the diagnostic count
+before checking the body, but [`add_notef`](../src/source.odin) appends
+only to the latest report. Attach the element to each diagnostic since
+that mark. For a nested test, put the first error under `when (i == j)`
+in a second static loop over the same range. Only the second error
+should occur for all four pairs. Keep the
+[expansion contexts](comments.md#which-static-expansions-failed) together.
+
+### A Windows package can silently lose a source file
+
+A [directory input](compiler-guide.md#inputs-and-output-paths) includes
+every `.loke` file directly inside it. On Windows, create these two files
+in a directory named `dep` whose absolute path is 245 ASCII characters
+long, excluding the trailing separator.
+
+```loke
+// d.loke
+package dep;
+@(public) answer :: 42;
+```
+
+```loke
+// longer_source_name.loke
+package dep;
+@(public) extra :: 7;
+```
+
+From the parent directory, `lokec dep -doc` succeeds and lists only `answer`.
+The full paths have lengths 252 and 269. Passing the longer file directly
+gives L0001. A sibling package using `import "../dep";` gets L0335 on `dep.extra`.
+Shortening the directory to 228 characters restores both declarations.
+With a 255-character directory `lokec dep -doc` reports no source files
+(L0327). At 262 it treats `dep` as an unreadable file (L0001). Importing
+that directory from a shorter path reports a missing package (L0327).
+
+Check both directory input and imports with a mix of path lengths.
+[Source discovery](../src/packages.odin) must either include both files or
+report the read failure. A successful build of part of a package can also
+omit initialization code.
+
+### An 8.3 name can load a Windows package twice
+
+[Import statement](design.md#import-statement) gives two names for one
+package the same declarations and state. This fails when both spellings
+are readable but Windows denies `GetLongPathNameW` access to expand the
+short path. On a volume that assigns short names, substitute the directory's
+actual short name for `PACKAG~1` below and build `app`.
+
+```loke
+// package_with_a_long_directory_name/counter.loke
+package counter;
+count: int;
+@(public) next :: proc() -> int { count += 1; return count; }
+```
+
+```loke
+// app/main.loke
+package main;
+import a "../package_with_a_long_directory_name";
+import b "../PACKAG~1";
+main :: proc() {
+	assert(a.next() == 1);
+	assert(b.next() == 2);
+}
+```
+
+Both paths opened the same directory (matching Windows file IDs), yet
+the second call returned 1. When expansion succeeded, the same test
+passed. A public struct declared there also splits into two types in the
+failing case (L0310 on assignment).
+
+[`expand_short_names`](../src/paths_windows.odin) preserves the last component
+on failure, as needed for an unsaved file. Test failed expansion of a readable
+directory separately from a missing file and a
+[junction](comments.md#relative-imports-through-a-junction).
+
+### Fallible insertion copies an owned element
+
+[Container insertion](design.md#container-insertion) transfers a temporary
+or `move(x)` in both forms. Here the array has spare capacity. The first
+insertion succeeds, but the second tries to copy `x` and returns `.err`,
+so the program panics.
+
+```loke
+package main;
+
+Item :: struct { n: int }
+impl Item {
+	copy_item :: hook(copy) proc(self, allocator: Allocator) -> Result(Item, Allocator_Error) {
+		return .err({});
+	}
+}
+
+main :: proc() {
+	xs := [dynamic]Item{};
+	xs.reserve(2);
+	xs.insert(0, Item{1});
+	x := Item{2};
+	xs.try_insert(0, move(x)) or_else panic("unexpected copy");
+	assert(xs.len() == 2);
+}
+```
+
+The same hook makes `xs.try_append(Item{3})` fail. On an empty
+`map[int]Item`, both `m.try_insert(1, Item{4})` and
+`m.try_find_or_insert(2, Item{5})` fail too.
+[`consumed_element_slot`](../src/emit_llvm_calls.odin) treats copyable
+elements specially for fallible calls. The [ownership test](../tests/run/container_insert_ownership.loke)
+currently [expects a copy](../tests/run/container_insert_ownership.expected)
+for a temporary passed to the map's `try_insert`. Test with a refusing
+hook as well, since here the extra copy changes the result of the call.
+
+### A container keeps the source region of an element it cloned
+
+[Region tracking](design.md#region-tracking) checks what the copy keeps.
+The inner array below holds only integers. Its copy gets new backing
+storage from the outer array's allocator, yet `L0592` says the result depends on
+`arena`.
+
+```loke
+package main;
+import "core:mem";
+
+rows :: proc() -> [dynamic][dynamic]int {
+	arena := mem.Arena.init();
+	xs := [dynamic][dynamic]int{};
+	row := make([dynamic]int, 1, arena.allocator());
+	xs.append(row);
+	return xs;
+}
+
+main :: proc() { assert(rows()[0].len() == 1); }
+```
+
+`xs.append(row.clone(xs.allocator()))` works. Transferring `move(row)`
+would keep the original backing storage and should still fail.
+
+The same happens with a [map key](design.md#maps) whose only field is a
+[box](design.md#owned-values). The map copies the box into a new allocation.
+Using the same imports, the following also gets `L0592`.
+
+```loke
+Key :: struct { id: Box(int) }
+impl Key {
+	hash :: proc(self, seed: uint) -> uint { return self.id^.hash(seed); }
+	equal :: operator(==) proc(a, b: Key) -> bool { return a.id^ == b.id^; }
+}
+
+table :: proc() -> map[Key]int {
+	arena := mem.Arena.init();
+	m := map[Key]int{};
+	k := Key{box(1, arena.allocator())};
+	m[k] = 7;
+	return m;
+}
+
+main :: proc() { assert(table()[Key{box(1)}] == 7); }
+```
+
+Indexing, a map literal, `try_insert` and `find_or_insert` all retain the
+source region in this example. `m[k.clone(m.allocator())] = 7;` works but
+copies twice. Preserve the [string key check](../tests/err/region_payload_transfers.loke)
+when fixing this, since copying a string shares the original allocation.
+
+### Returning a cloned field keeps the temporary's region
+
+[Region tracking](design.md#region-tracking) replaces a dynamic array's
+backing allocation on a generated copy. Here the elements are integers, so
+nothing in the copy depends on the arena. `L0507` reports the clone, yet
+`L0592` rejects the return as if the array had moved.
+
+```loke
+package main;
+import "core:mem";
+
+parts :: proc(a: Allocator) -> (items: [dynamic]int, count: int) {
+	return {make([dynamic]int, 1, a), 1};
+}
+
+read :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	return parts(arena.allocator()).items;
+}
+
+main :: proc() { assert(read().len() == 1); }
+```
+
+Writing `.items.clone()` works. Writing `items, _ := parts(arena.allocator());`
+followed by `return items;` transfers the array, so `L0592` is correct there.
+
 ### A borrow of a constant is no evaluated result
 
 design.md "Materialization" lets a borrow of a materialized constant be stored in

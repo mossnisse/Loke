@@ -282,20 +282,20 @@ their manifests, and permits explicit `-collection` overrides.
 
 Implementation order:
 
-1. Define dependency identity and version syntax before extending the manifest:
-   how a collection name identifies its source, which Git tags are versions,
-   how versions are ordered, and how incompatible major versions and conflicting
-   sources are diagnosed. Use the minimal-version-selection direction recorded
-   in [Package and import versioning](open-questions.md#package-and-import-versioning).
+1. Define how an importing manifest binds a prefix to a dependency and which
+   releases of that dependency are compatible. Test the cases in
+   [Package and import versioning](open-questions.md#package-and-import-versioning)
+   before fixing the syntax. Specify which Git tags count as versions, their
+   order, and how to diagnose conflicting sources and incompatible requirements.
    Retain local directories and explicit overrides. Record the required Loke
    release without splitting the compiler, runtime, and library bundle that
    [Version policy](releasing.md#version-policy) already defines.
 2. Implement resolution and fetching as an explicit tool step outside front-end
    compilation. Resolve direct and transitive requirements to one graph, then
-   write a lock containing every selected dependency's collection name, source
-   URL, version, immutable Git commit ID, and content checksum. Define exactly
-   which files the checksum covers. A version tag is an input to resolution;
-   locked fetching uses the commit ID and verifies content.
+   record each importing manifest's prefix bindings in the lock. Record each
+   selected dependency once with its identity, source URL, version, immutable
+   Git commit ID, and content checksum. Define exactly which files the checksum
+   covers. Locked fetching uses the commit ID and verifies content.
 3. Define locked-build and update behavior separately. A locked build must use
    the recorded graph and reject inconsistent manifests or missing lock entries.
    Only an explicit resolve/update operation may select new revisions or rewrite

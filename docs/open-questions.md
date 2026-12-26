@@ -140,18 +140,34 @@ a demonstrably smaller set of semantic rules.
   live. Passing `x` as the callee's result needs the unwind never to read `x`
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
-- **An over-aligned record in a packed one, on Windows.** With `A` marked
-  `@(align=16)`, `@(packed) struct { t: u8, a: A }` has size 17 and alignment 1. Clang
-  gives the same on Linux, but size 32 and alignment 16 for `windows-msvc`, so passing one
-  to C by value there misreads it. [`@(packed)`](design.md#packed) records are safe only
-  where the C side packs the same way, so this breaks no rule. Open is whether to say
-  so for this case, or to reject the type at a Win64 C boundary.
-- **What a debugger shows under `-g`.** cdb cannot read an `f16` ("Type information
-  missing"), which may be its own limit. The `static` locals of sibling blocks all belong to the
-  procedure's scope, so two named `n` cannot be told apart. A closure's captured `n` is
-  reachable only as `self$capture.capture$n`.
-- **Rename's refusal is vague.** "has no binding the compiler recorded, as in ..." lists
-  causes that may not apply to the name under the cursor.
+- **Which block owns a static local under `-g`?** Give two sibling blocks
+  their own `n: static int`, initialized to 11 and 22. Stop in each as in
+  [the debugger test](../tests/debugger/values.loke). On Windows, CDB's
+  `dv /t` lists both values at both stops and `dx n` fails. The PDB has
+  distinct addresses. [`debug_variable_global`](../src/emit_llvm_debug.odin)
+  gives both declarations the procedure's scope. Try retaining the lexical
+  block for each. Check that the active `n` alone resolves, neither resolves
+  outside the blocks, and a second call sees the same storage. Preserve the
+  [existing coverage](../tests/ll/debug_static_locals.loke) for procedure
+  scope, generic instances and `thread_local`.
+- **A capture under its source name.** Inside `capture(limit)`, CDB reads
+  33 from `self$capture.capture$limit` but cannot bind `limit`. Try exposing
+  the name at the captured field's location. With `capture(&limit)`, the
+  debugger should show the borrowed value. With `capture(cap = limit)`
+  it should find `cap`. Check [nested captures](design.md#capture-literals)
+  before hiding the generated receiver.
+- **Which occurrence stopped rename?** The [server](../lsp/rename.odin)
+  can resolve the selected declaration yet find the same spelling with
+  no binding elsewhere. Keep the refusal. Report the blocking file, line
+  and column, for example “Cannot rename `twice`. The compiler could not
+  resolve `twice` at `lib.loke:4:48`.” Name a cause only if the compiler
+  recorded it. For a confirmed shorthand capture, suggest
+  `capture(limit = limit)` so the two names can change independently.
+  The [rename tests](../lsp/server_test.odin) accept the phrase “a capture
+  named after its local” even when it comes from the generic list. Check
+  that an inactive `when` and an unused generic get no capture advice.
+  Put two occurrences on one line and check that the location picks the
+  unresolved one. A refusal in any root must leave every file untouched.
 - **Simplifications found in review (2026-12-25), not made.** `prov_declare` and
   `prov_declare_region` build one field path twice; `prov_call_moved_owner` looks redundant with
   `prov_call_written_regions`, apart from its `.Static` event; `prov_link_retained` runs two
@@ -162,188 +178,290 @@ a demonstrably smaller set of semantic rules.
   `-doc`. Each block makes a slot and four blocks of the flow graph, and the provenance solver
   copies its tables of all slots in and out of every one. A table that knows which of its pages
   still hold what a block keeps would copy only the rest.
-- **A package directory whose path is over 260 characters.** On Windows it is L0327, "cannot find
-  package". An extended-length path (`\\?\`) would reach it.
-- **A junction to a package directory is a second package.** Importing `real` and a junction
-  `link` to it gives two types `T` that do not convert. [Import
-  statement](design.md#import-statement) says that two names for one package refer to the same
-  declarations, and does not say whether a link is such a name.
-- **The frame a `spawn` frees on an early exit has no regression test.** A program cannot see the
-  default provider's live memory, and `tests/ll` cannot count a shape. Two spellings of one
-  directory by an 8.3 name have none either, as a volume may make no such names.
-- **An element of a container inserted into it.** `xs.append(xs[0])` and `m[3] = m[1]` copy a
-  managed element, and `xs.insert(0, xs[1])` and `m.try_insert(2, m[1])` are L0512, as any call that
-  borrows an argument from what it changes. [Container
-  insertion](design.md#container-insertion) says that all of them copy a borrowed place. Decide
-  whether the others copy it before they move anything too.
-- **A receiver found by a call is not reserved.** `r.xs.append(r.xs.len())` is accepted, since `r.xs`
-  is only read until the call starts. `same(inout r).xs.append(same(inout r).xs.len())` is L0511, and
-  the same through a call that names a global is L0512. The second call may change what the first
-  found, so it is no error to refuse it; a call that is shown to write nothing could be let by.
 - **Simplifications found in the review of `provenance_call_walk` (2026-12-25), not made.** One helper could borrow the place an expression names, for
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
   `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since
   `prov_argument_kind` answers `.Inout_Result` first.
-- **A map copies a key it is given.** [Maps](design.md#maps) says that a key is copied on insertion,
-  so `m[build()] = 1` and `m.find_or_insert(move(k), 1)` clone the key and drop the original, where
-  an element is moved in ([Container insertion](design.md#container-insertion)). For a key that owns
-  storage this is an allocation too many. Decide whether a temporary or a `move(k)` transfers.
-- **Where a type that is no key is reported.** `b: container.Set(f64) = {};` is L0586 at a line of
-  `core/container/set.loke`, with no note that names the use, as the first mention of the map is in
-  a member's signature.
+- **Where an invalid map key is reported.** `b: container.Set(f64) = {};`
+  reports `L0586` in the signature of `Set.try_init`, even when the program
+  never calls it. The explanation about NaN is useful. The missing part
+  is the location of `Set(f64)` in the caller. Reuse the
+  [instantiation notes](../src/generic.odin) when checking member signatures.
+  Keep the original error at the map and point back to the first use that
+  required that instance. Check a nested generic as well as a direct use.
+  [Key checking](../src/hash.odin) reports a bad key type once, so a later
+  use cannot supply a missing note. A direct `map[f64]int` needs no extra note.
+
+### Inserting an element back into its container
+
+With `[dynamic]int` elements, these operations all ask for a
+[copy](design.md#container-insertion). With `int` elements all are accepted.
+
+| Operation | With a managed array as the element |
+| --- | --- |
+| `xs.append(xs[0])`, `xs.try_append(xs[0])` | Accepted |
+| `xs.insert(0, xs[1])`, `xs.try_insert(0, xs[1])` | `L0512` |
+| `m[3] = m[1]` | Accepted |
+| `m.try_insert(2, m[1])`, `m.find_or_insert(2, m[1])`, `m.try_find_or_insert(2, m[1])` | `L0512` |
+
+The rejected calls keep a [borrow](design.md#weakening-and-reborrows)
+of the source slot while the receiver needs exclusive access. An explicit
+copy ends that borrow. Use the container's allocator and keep allocation
+failure recoverable in the fallible form.
+
+```loke
+xs.insert(0, xs[1].clone(xs.allocator()));
+
+value := m[1].try_clone(m.allocator()) or_return;
+m.try_insert(2, move(value)) or_return;
+```
+
+The second form can currently [copy the moved value again](known-gaps.md#fallible-insertion-copies-an-owned-element).
+Fix that before comparing costs. Also check that an independent copy
+[loses the old backing region](known-gaps.md#a-container-keeps-the-source-region-of-an-element-it-cloned).
+
+**Recommendation.** Investigate direct built-in insertions first. The
+[array runtime](../runtime/container.c) already fills the last slot
+before shifting elements, and [`try_insert`](../src/emit_llvm_containers.odin)
+prepares the value before changing the map. Can the checker end just the
+source slot's borrow at that copy? Keep checking any borrows *inside* the
+copy, and keep rejecting [a spread of the receiver](../tests/err/reserved_call_loans.loke).
+Test growth, overwriting the source entry, a failing copy hook and a
+failed allocation. Failure must leave the container unchanged.
+
+Treat `find_or_insert` separately. Counting hooks on a borrowed value
+showed one clone on a miss and none on a hit. A moved value on a hit
+dropped once. Eagerly cloning the borrowed value could make a hit fail
+for lack of memory. Preserve that distinction.
 
 ## Package and import versioning
 
-Import paths carry no version, and that is decided
-([Projects name dependencies, not versions](comments.md#projects-name-dependencies-not-versions)).
-The local-directory workflow is implemented; versioned resolution is still a
-direction, planned in
-[Packages and dependencies](future-plans.md#packages-and-dependencies). Two
-choices are needed before extending it:
+Keep versions out of [imports](design.md#import-statement). The
+[global prefix rule](comments.md#projects-name-dependencies-not-versions)
+works for local overrides but cannot tell whether two requirements refer
+to the same dependency. For [versioned projects](future-plans.md#packages-and-dependencies),
+try resolving each prefix in the importing project's manifest, then
+selecting one revision per dependency across the build. Keep today's
+[local projects](compiler-guide.md#projects) working as they do now.
 
-- **Separate a collection prefix from dependency identity.** Two independent
-  libraries can both use `json` for unrelated sources. The flat namespace
-  rejects their combination even though those packages share no types; an
-  import alias cannot repair it, since it renames the binding after the
-  collection prefix has resolved. Conversely, one name naming one directory
-  does not prevent the same versioned source being required under two names
-  and resolved to two different versions. Choose whether published prefixes
-  must be globally canonical, or whether each manifest's aliases map to a
-  separate dependency identity used for version selection and deduplication.
-  The identity must survive a change of fetch location or a local replacement.
-  The current global conflict rule is deliberate, but preserving type identity
-  alone does not require unrelated sources to share a global alias namespace.
-- **Bound minimum-version selection by compatibility.** If one dependency
-  requires `json` 1.4 and another requires 2.0, taking the highest minimum
-  chooses 2.0 without establishing that the first dependency can use it.
-  [Go's major-version rule](https://go.dev/ref/mod#major-version-suffixes)
-  gives incompatible majors distinct module identities; its minimum-only
-  requirements assume compatibility within an identity. Decide whether Loke
-  rejects mixed incompatible majors or gives them separate identities, and
-  define the compatibility boundary for `0.x` and prereleases too. Merely
-  staying within one major is insufficient before 1.0: Loke's own
-  [Version policy](releasing.md#version-policy) permits breaking minor
-  releases. This decision belongs with dependency identity, before the
-  versioned manifest syntax is fixed.
+**Who assigns the dependency identity?** Compare a name declared by the
+publisher with a canonical source location plus explicit mirror mappings.
+Either scheme needs a way to reject competing sources claiming one identity.
+A local replacement should retain the identity it replaces. Test both
+schemes on an application that depends on `left` and `right`.
+
+| Application and dependency requirements | Proposed result |
+| --- | --- |
+| `left` and `right` use `json:parse` for unrelated dependencies | Each finds its own package. Reject an ambiguous global `-collection json=…`. |
+| `json:parse` and `codec:parse` select the same dependency and package | A value of an exported type from one is assignable to the other. Calls through both names share one counter. |
+| The application imports `json:parse` but only `left` requires `json` | Require an explicit binding in the application's versioned manifest. |
+| `left` requires at least 1.4.0 and `right` at least 1.7.0 of the same library | On fresh resolution select 1.7.0 if the library promises compatibility across 1.x. |
+
+**Which releases can share an instance?** Take the highest minimum only
+within a compatible series. As a starting point, reject 1.x with 2.x and
+0.4.x with 0.5.x, showing both requirement chains. Silently loading both
+would split types and state. Should a versioned manifest require publishers
+to follow [Loke's version policy](releasing.md#version-policy) or declare
+their own series? Until prerelease compatibility is defined, consider
+allowing a prerelease only when all requirements pin that exact release.
+
+**Which name belongs in a published interface?** With `require store ../db`,
+a public procedure that changes state in `store:state` gets the
+[inferred line](compiler-guide.md#inferred-lines) ``writes state of `store:state` ``.
+Adding `-collection alt=../db` from the project directory makes `-api-check`
+fail because the compiler now prints `alt:state`. In a versioned project,
+adding a consumer's alias should leave the dependency's interface unchanged.
+Its own manifest supplies names for direct dependencies. How should it name
+a transitive package whose state it changes through a call?
 
 ## Package documentation
 
-The plan for [what a package tells its users](future-plans.md#package-documentation)
-generates it from source, checks it, or runs it. It leaves this open:
+Should [inferred lines](compiler-guide.md#inferred-lines) tell a caller
+whether a procedure may allocate? The [documentation plan](future-plans.md#package-documentation)
+leaves this open. Three small procedures show why the existing facts cannot
+answer it.
 
-- **Allocation.** Whether a call allocates at all is what a caller with an
-  arena or a hot loop most wants to know, and the result contract does not
-  answer it. It needs its own inferred effect, and then an `inferred:`
-  phrasing.
+| Body | What `-api` says today | Allocation |
+| --- | --- | --- |
+| Return a `move` parameter of type `[dynamic]int` unchanged | The result is backed by the argument's allocator | The transfer allocates nothing |
+| Make a local `[dynamic]int` of length `n` and return its length | No inferred line | A positive length requests storage |
+| Append to an `inout [dynamic]int` | No inferred line | Growth may request storage |
+
+The [allocator-use effect](design.md#allocators-and-tasks) counts freeing and
+resetting too. Using it as the answer would label a procedure that only
+drops a buffer as allocating.
+
+**Recommendation.** Try `// inferred: makes no allocation requests` where
+the compiler can prove it. Count requests through Loke allocators, including
+failed attempts and growth within an arena. Include callees, implicit copies
+and cleanup. Exclude evaluation of arguments by the caller.
+
+Silence would still mean unknown. The [existing lines](comments.md#inferred-facts-are-shown-not-promised)
+can omit the effects of a callback or a target-specific branch. A claim
+that a call makes no requests needs proof for every possible callback it
+invokes and every target. Compare the results with the documented
+[non-allocating string queries](standard-library.md#non-allocating-queries)
+and with the three cases above. If useful answers depend on the target or
+a particular instantiation, show them in hover for that call and keep them
+out of the shared interface file.
 
 ## Owning runtime polymorphism
 
-Borrowed `dyn Interface` views are now defined. Should a later version add an
-owning erased value, and if so should it be a language type such as `Box(dyn I)`
-or a library owner built over an exposed witness primitive?
+Can a queue keep jobs of unrelated types after the procedure that submitted
+them returns? A closed set uses a union. Each new job then needs a variant
+and a dispatch arm. The case for erasure is a queue that accepts a new job
+from another package without editing the queue.
 
-A closure that is returned or kept past its frame is a concrete use: a
-[capture literal](design.md#capture-literals) and its borrowed
-[`dyn proc` view](design.md#borrowed-callable-views) cannot leave the body
-that wrote it, so a stored generator, a deferred job, or a thread worker is a
-file-scope record written by hand. A scheduler that keeps its jobs in a
-queue meets it in its first lines: with one record type for all jobs, each new
-kind of job is a variant of a union and an arm of the `switch` that runs it. An
-answer for closures also settles how a callable keeps mutable state inside
-itself or gives a capture away when called, an `inout` or `move` `call` with a
-`dyn mut proc` view beside it, which matter only to one that outlives its scope
-([why the literal has neither, and no opaque result type](comments.md#capture-literals)).
-Handing one to a thread also waits on [Thread transfer needs a visible
-contract](design-review-2026-10-31.md#thread-transfer-needs-a-visible-contract).
-`fmt.Writer` and `log.Logger` are not such uses: both lend their sink through
-[`dyn mut` views](comments.md#formatting-and-logging-sinks-are-dyn-views).
+A [capture literal](design.md#capture-literals) has no type a signature can
+name. A [callable view](design.md#borrowed-callable-views) of that literal
+borrows it, and [boxing a view](comments.md#owning-type-erasure) keeps the
+borrow. A named record works today for a single job type. `fmt.Writer` and
+`log.Logger` only [lend their sinks](comments.md#formatting-and-logging-sinks-are-dyn-views).
 
-The proposal must specify allocator identity, alignment, fallible construction,
-move, clone, drop, thread-affine destruction, and whether inline small-object
-storage changes representation. Borrowed `dyn` intentionally settles none of
-those questions and never allocates. The decided
-[`Box(T)`](design.md#owned-values) settles them
-for a payload whose type is known; `Box(dyn I)` would still need erased clone
-and drop, and the payload's size and alignment from the witness.
+**Recommendation.** Test a separate move-only owner with a queue on one
+thread. Take the concrete job by value before erasure. Keep the witness
+private. Require these cases before choosing syntax.
 
-Note that the witness is currently a mechanism with no user-visible spelling:
-the compiler builds one for each `(Interface, Concrete, arguments...)` tuple
-reached by a `dyn` conversion, and nothing materializes it as a value. An
-earlier draft exposed `witness_of` and a compiler-defined `Witness(...)` type
-for exactly this future owner, which meant fixing a layout, a zero value, an
-invalid-witness panic rule, and a normative slot-flattening order for a consumer
-that did not exist. Whichever way the question above is answered, the primitive
-comes back with the owner that needs it.
+- Enqueue two different jobs, one carrying a move-only resource. Run one
+  and cancel the other. Each payload drops exactly once, including on an
+  unwinding panic. No erased clone is needed.
+- Allocate storage at the concrete type's alignment and keep its allocator
+  across moves. Follow [`try_box` and `box`](design.md#owned-values).
+  On allocation failure, drop the moved input once in the fallible form.
+  The ordinary form follows the allocator's policy.
+- A job that owns its captures can leave their defining scope only if its
+  [regions](design.md#allocator-regions-and-region-provenance) outlive the
+  job. Reject a capture of `&local` that would escape. A view lent by
+  the owner must end before a move or drop.
+
+Which jobs need a different receiver mode? A queue can remove a job, call
+it through a borrow and drop it. A generator that updates its own state
+needs mutable access. A job that gives a capture away needs to consume it.
+Compare those cases before extending [callable views](design.md#borrowed-callable-views).
+[Thread transfer](design.md#cross_thread) is a separate test. Erasure must
+preserve the checks on thread affinity, borrows and allocator regions even
+when the concrete type is hidden at the send.
 
 ## Concurrency refinements
 
-The current [memory model](design.md#concurrency-and-the-memory-model) defines
-data races, atomics, transfer between threads, and `Shared(T)`. Experience with
-a real concurrent runtime should determine whether later versions need
-compiler-checked `Send` or `Sync` interfaces, additional atomic orderings, or a
-thread-affine owning type for code that wants non-atomic reference counts.
+Keep the [inferred task checks](comments.md#tasks-that-borrow-joined-by-their-block).
+`Send` and `Sync` bounds alone could not tell two arrays of the same type
+backed by different allocators apart. A resource tied to its creating thread can declare
+[`@(thread_affine)`](design.md#thread_affine). The cost of atomic reference
+counts is tracked under [Thread-affine strings](future-plans.md#thread-affine-strings).
 
-The cost of keeping immutable `string` safe to copy and drop across threads is
-treated separately under [Thread-affine strings](future-plans.md#thread-affine-strings).
+Of the two proposed changes to [Globals while tasks run](design.md#globals-while-tasks-run),
+try narrowing the reservation for returned borrows first.
 
-Two refinements of [Globals while tasks run](design.md#globals-while-tasks-run)
-are open, each a relaxation that would reject nothing accepted now:
+**A returned borrow that dies before a spawn.** A direct accessor makes
+`input` reserved by every task. Even with an empty `idle`, the write gets
+`L0731`.
 
-- **A task's own write of a global.** A task may not write file-scope or
-  `static` storage even when no other task and not the parent touches it. The
-  parent's side became a reservation; the task's would need the parent's reads
-  across the window as well as its writes, each other task's effects, and the
-  same spawn's earlier iterations, as an allocator reservation has.
-- **Which borrows reserve a global for every task.** A global whose borrow is
-  returned, retained, sent, or stored through a carrier is reserved by every
-  task, wherever that happens and whether or not a task can find the borrow.
-  So a global behind an accessor such as `input :: proc() -> ^Input` stays
-  unwritable by the parent in a window. A returned borrow could stop counting
-  where every call of the procedure is direct, since its callers then hold a
-  loan that names the global; a stored one would need the destinations
-  followed.
+```loke
+input: int;
+get :: proc() -> ^int { return &input; }
+idle :: proc() {}
 
-Higher-level constructs are a separate question: futures or a similar composable
-asynchronous result, and language help for reactivity, such as a procedure rerun
-when a variable it reads changes. Each needs a use of its own: borrowing across
-a join is not one, since [structured
-concurrency](design.md#structured-concurrency) already answers it
-([reasons](comments.md#tasks-that-borrow-joined-by-their-block)).
+main :: proc() {
+	assert(get()^ == 0);
+	parallel {
+		spawn idle();
+		input = 1;
+	}
+}
+```
+
+Try dropping that reservation only when every use of the accessor is a
+direct call and every result is consumed locally before any task can
+overlap its use. Keep the ordinary loan checks. A direct call alone proves
+too little. With `input: [1]int` and an accessor returning `input[:]`,
+`saved = get();` can leave a slice in a global. A worker reading `saved[0]`
+never names `input`. A parent write to `input[0]` must still fail, as must one racing a
+borrow handed to a task. Keep the reservation for indirect calls, further
+returns and any destination the checker loses track of.
+
+**A task writing a global.** Keep the restriction for now. A task producing
+a value can return it to the parent, which publishes it after the join.
+Allowing the write inside the task would require checking the parent's
+reads as well as writes, other tasks, earlier loop iterations and exit
+cleanup. First find a use where publication after the join is too late and
+[explicit synchronization](design.md#synchronized) is unsuitable.
+
+Revisit additional [atomic orderings](design.md#concurrency-and-the-memory-model)
+with an algorithm the existing orders cannot express efficiently. Futures
+and procedures rerun when their inputs change each need a workload beyond
+[borrowing until a join](design.md#task-borrows-and-the-join).
 
 ## Lent storage whose owners cross threads
 
-A helper lent a queue marks the parameter
-[`@(concurrent_regions)`](design.md#concurrent_regions) to send what the queue
-holds, and so does one that shares an allocator or a slice of slots among
-tasks ([reasons](comments.md#a-parameter-promises-its-regions)). Two questions
-about the attribute are open:
+[`@(concurrent_regions)`](design.md#concurrent_regions) lets a helper send
+items from a queue it borrows. Two limits are worth distinguishing.
 
-- **A provider that declares it accepts concurrent use.** Only the default
-  provider does, so the promise is that the default provider backs the
-  argument, and a program with a thread-safe provider of its own cannot say so.
-  Declaring one would also reopen the rule against `@(allocator_reset)` on the
-  same parameter, which costs nothing while no region is both.
-- **A large record.** Marking a receiver promises all of its storage, though a
-  helper may send from one queue in it. A promise on a field, a record field
-  declared to hold only such storage, would narrow that, at the price of
-  checking every write to the field. A program whose record holds both a queue
-  it sends from and an arena's owners should decide it.
+**A helper that needs the rest of the record.** Suppose `state.queue`
+uses the default provider and `state.scratch` uses a local arena.
+[Lending just the queue](comments.md#a-parameter-promises-its-regions)
+works where the caller built `state`. In a wrapper taking `state: inout State`,
+`drain(inout state.queue)` fails with `L0758` because the wrapper has no
+promise about the queue. Marking `state` rejects the original caller.
+
+Passing `inout state.queue, inout state.scratch` separately works when
+only the queue parameter is marked. If real wrappers need the whole record,
+consider a promise on one field **at the call**.
+Check the incoming queue and its elements, reject an arena-backed item,
+and keep tracking later writes. Replacing the queue inside the helper
+must never give its new contents the incoming promise.
+
+**Another concurrent provider.** A process-wide provider can already be
+[selected as the default](design.md#selecting-a-provider) and must accept
+concurrent use. What program needs two such providers at once? Before
+adding a declaration, show how the compiler would recognize a second
+provider through copied handles and owners. Keep reset separate. Concurrent
+allocation and freeing say nothing about whether [`free_all`](design.md#allocator-regions-and-region-provenance)
+can invalidate every outstanding allocation while a worker is running.
 
 ## Following an allocator's failure policy from a library
 
-A procedure that allocates comes in two forms: `try_encode` returns the
-`Allocator_Error`, and `encode` follows the allocator's
-[failure policy](design.md#allocation-failure). Written over the first, the second
-needs a way to hand an error to that policy, and `allocation_failed` is one that
-`src/stdlib.odin` gives to five packages by name: `core:fmt`, `core:slice`,
-`core:strings`, `core:compress/deflate`, and `core:image/png`. Any other library
-writes its allocating steps twice, as `core:compress/zlib` does, and each bundled
-package that wants the shorter way is a compiler change.
+A library with [paired operations](standard-library.md#errors-are-values)
+can write `try_encode` once if `encode` can hand the error to the allocator's
+[failure policy](design.md#allocation-failure). Today [the compiler](../src/stdlib.odin)
+gives a private `allocation_failed` to `base:runtime` and five core packages.
+A third-party library cannot do the same. A plain `panic` loses both the
+requested size in the standard report and the distinction between `.Panic`
+and `.Trap`.
 
-The question is whether it should be public, in `core:mem` or as a method of
-`Allocator`. For it: the language asks every library for the pair, and gives only
-its own the means. Against it: a call can apply the policy to an error that this
-allocator never gave, and one that is `.Trap` ends the program without unwinding.
+**Recommendation.** Expose `mem.allocation_failed(error, allocator)` as a
+[diverging](design.md#diverging-procedures) operation in
+[`core:mem`](standard-library.md#coremem). Keep the existing argument
+order. Require the allocator even when it is the default.
+
+```text
+encode :: proc(input: []u8, a: Allocator) -> [dynamic]u8 {
+	switch (try_encode(input, a)) {
+	case .ok(bytes): return bytes;
+	case .err(e):    mem.allocation_failed(e, a);
+	}
+}
+```
+
+The [switch consumes the result](design.md#switch-ownership), so success
+transfers the buffer. On failure the error supplies the request size and
+`a` supplies the policy. An [`_into` wrapper](../core/compress/zlib/api.loki)
+can get the destination's allocator from [`out.allocator()`](design.md#dynamic-arrays).
+
+The unresolved risk is blaming the wrong allocator. An `Allocator_Error`
+has no provider identity. A wrapper with separate scratch and output
+allocators must keep the failing handle alongside the error or handle it
+at the failing step. Once both paths have returned the same error type,
+the wrapper cannot recover the handle. A generic `must(result)` has the
+[same limitation](comments.md#a-container-keeps-its-optry_op-pair).
+
+Before adoption, try converting the compression wrappers and a package
+outside `core`. Check the [reported size and unwind](../tests/trap/strings_copy_panic_policy.loke),
+[immediate termination under `.Trap`](../tests/trap/shared_trap_policy.loke)
+and [a failure with no request](../tests/trap/allocation_report_unrequested.loke).
+Decide explicitly whether a zero error, which ordinarily means no failure,
+should follow the [runtime's existing unsized path](../runtime/alloc.c).
+The call must diverge in either case.
 
 ## A reporter for panics
 
@@ -540,8 +658,12 @@ as one that may alias anything. Only with a further fact, that storage `self`
 owns does not overlap `self`, do the loads leave the loop, and then it
 vectorizes.
 
-A program already has the fast form with every check kept: copy the scalar
-into a local before the loop and write it back after.
+Copying the scalar into a local and writing it back after the loop is an
+option only when no one needs the intermediate stores. For example, start
+an `inout` total at zero and sum three elements of a two-element slice
+holding 1 and 2. The third access panics. During [unwinding](design.md#panic-strategy)
+the caller's `defer` prints 3 with direct updates and 0 with a local.
+Use the direct version as a regression test for any optimization.
 
 Open:
 
@@ -560,164 +682,179 @@ Open:
   provenance, as `Channel`'s `queue_of` does, needs no audit, and an access
   through a `rawptr`, a C pointer, or a pointer of unknown provenance gets no
   metadata.
-- The metadata turns a borrow the checker wrongly accepts into undefined
-  behavior that the optimizer exploits. [known-gaps.md](known-gaps.md#gaps)
-  lists none, but three borrow-checker gaps were found and closed on
-  2026-12-11, as several were in early November, so it would be emitted behind
-  an option until "none known" has held for a while.
+- Keep any experiment opt-in. The checker still accepts
+  [two paths to the same mutable carrier](known-gaps.md#two-arguments-may-lead-to-one-mutable-carrier-through-read-only-pointers)
+  and [a copy hook that invalidates a live view](known-gaps.md#a-written-copy-hook-may-write-through-a-mutable-borrow-while-a-view-of-it-is-in-use).
+  For each proposed fact, show which accesses it covers and why neither
+  case can receive a false alias guarantee. Leave accesses without that
+  proof unannotated.
 
 ## Anonymous unions and their follow-ups (2026-10-18)
 
-What the adopted proposal left open; [comments.md](comments.md#anonymous-unions)
-records why it was adopted.
-
-### Combining error sets
-
-A caller that flattens its helpers' errors restates each of their labels and
-payload types. In [examples/orders.loke](../examples/orders.loke), `Order_Error`
-repeats `parse_order`'s three alternatives and `quote`'s two. Changing a payload
-in a helper is a diagnostic at the caller's `or_return`, naming the
-alternative, but the fix is a second edit by hand. A spread inside an anonymous
-union could splice in another set's alternatives instead:
-
-```text
-Line_Error :: (blank: | no_quantity: | quantity: strconv.Parse_Error);
-Stock_Error :: (unknown: | short: (wanted: int, have: int));
-
-Order_Error :: (..Line_Error | ..Stock_Error | limit: Limit_Error);
-```
-
-The result would be an ordinary anonymous union, spelled out in place, so both
-parts widen into it by the existing rule and nothing about widening changes.
-Open points:
-
-- **What a spread names.** Only an anonymous union, since a named union's
-  variants belong to its declaration, as with widening. Whether a procedure's
-  error set can be named without an alias, by something like `error_of(proc)`,
-  is a further question.
-- **Repeated labels.** Two parts that share a label with the same payload type
-  could merge into one alternative, as flattening by hand does. The same label
-  with different payload types must be an error.
-- **Order.** Spliced alternatives would take their place in the written order,
-  which is also the order reflection reports.
-- **Generic sets.** `(..$E | limit: Limit_Error)` over a set bound by a
-  generic would need a `$` that binds a set of alternatives. A
-  [structural pattern](design.md#specialization) binds one payload per label,
-  not the rest of a union.
-- **Syntax.** `..` in a type is new. It is the variadic spread's punctuation,
-  which [union argument expansion](design.md#union-argument-expansion) also
-  uses.
-
-The cost is visibility. The caller's full set no longer shows in its signature,
-only in hover and documentation, and a helper that adds an alternative grows
-every set that spreads it. Each caller's `switch` then fails to compile until it
-handles the new label, which is the intended signal. Compare it with restating
-the labels in the [representative
-programs](#evaluating-on-representative-programs) before deciding.
+The rationale for [anonymous unions](comments.md#anonymous-unions) and
+the decision to keep [error sets explicit](comments.md#combining-error-sets)
+are in the design notes.
 
 ### Evaluating on representative programs
 
-The code in this repository is mostly the standard library and its tests, so it
-cannot show how often a general-purpose program needs these forms. Evaluate each
-on programs written for the purpose, with and without each form:
+[The orders example](../examples/orders.loke) compares two ways of
+propagating errors. `place` widens the errors from `parse_order` and
+`quote` into a flat set. `total_or_first_error` wraps that set under
+`.order`. Changing a copy of the example gave these results.
 
-- an application that loads, parses, and serves, with helpers over several
-  error domains, for success returns, anonymous unions, and widening;
-- an expression interpreter with several tree walks (evaluation, printing, type
-  checking) over one node union, for expanded cases;
-- an event loop or message handler with one handler set dispatched from
-  several sites, for union argument expansion.
+| Change | Result |
+| --- | --- |
+| Add `too_long:` to the parser's result | `L0429` at the first `or_return` in `place` names the missing label |
+| Swap `blank:` and `no_quantity:` in that result | The same output. `Order_Error` keeps its own order |
+| Remove `blank:` and the branch that returns it | Still compiles. The caller can keep a wider set. The blank line now reports a missing quantity |
+| Wrap both helper sets under `.line` and `.stock` | Two wrapping labels replace five repeated alternatives. The reporter needs two inner switches. All nine order messages and the total of 24 stay the same. The printed batch error now includes `.order(.stock(.short(...)))` |
 
-Count declarations, propagation and dispatch sites, and lines; check that
-error context survives; and compare the diagnostics after adding, renaming,
-and removing a variant or a label. Document an idiom in a tutorial only after
-it has been compared this way.
+The example has one caller combining the sets. Try the same comparison
+with several callers in an application that loads, parses and serves
+data. Count the call sites and handlers that change when one helper
+gains an error. Check which reports still identify the failing operation.
+
+Two dispatch comparisons remain.
+
+- In an interpreter, compare explicit cases with [expanded cases](design.md#per-variant-switch-cases)
+  across evaluation, printing and type checking. Add a node and check
+  which walks need new behavior and which accept it silently.
+- In an event loop with several dispatch sites, compare a shared `switch`
+  with [union argument expansion](design.md#union-argument-expansion).
+  Rename a variant and count the handlers and sites that need edits.
+
+Compare declarations, propagation and dispatch sites, lines and diagnostics
+before choosing which idioms to teach.
 
 ## What ordinary programs asked for (2026-12-26)
 
-Fourteen programs of 150 to 500 lines, written from the documentation alone, each met one or more of
-these. The entries say which.
+Fourteen programs of 150 to 500 lines, written from the documentation alone,
+turned up these questions. The binary reader's question about
+[testing for an enum](comments.md#testing-for-an-enum) has an answer using
+an interface.
 
 ### A block as the fallback of `or_else`
 
-[`or_else`](design.md#or_else-expression) takes a value or one exit. A failure that is reported before
-it leaves needs both, and the way to write that today inverts the code: the rest of the procedure goes
-inside `if (case .some(x) = ...)`, or a `switch` binds the value for the branch after it. A diff tool
-(for `cannot read the file`) and a text adventure (for `you see no such thing`) wanted it three times
-and moved the message into the helper that failed instead, which is the wrong place for it:
+A diff tool and a text adventure needed to print a message and leave on
+failure at three sites. Both pushed the message down into the operation
+that failed. For a return, the caller can already own the diagnostic and
+keep the success path flat with [`or_else return`](design.md#or_else-expression).
 
-```text
-old := read(path) or_else {
+```loke
+cannot_read :: proc(path: string_view) -> int {
 	fmt.eprintln("cannot read", path);
 	return 2;
-};
+}
+
+// In the command that chooses the exit status
+old := read(path) or_else return cannot_read(path);
 ```
 
-- **For.** The exits are statements in the fallback's position already, so a block that must leave is
-  the same rule with more statements in it: it diverges on every path, its cleanups are a block's, and
-  it yields no value.
-- **Against.** `{` after `or_else` begins a composite literal that takes its type from the payload,
-  `count or_else {}`, and that reading must stay. The parser would have to tell the two apart by what
-  follows the brace, or the block needs a word before it, as `or_else do { ... }`.
-- **Recommendation.** Add it with a word. A brace that means a value or a block depending on its
-  contents makes each mistake in one report as the other, which is what the form does now: the block
-  above is reported as a literal that cannot be built.
+A helper cannot `continue` or `break` its caller's loop. Does reporting
+before a loop exit recur often enough to justify a block? Compare those
+sites with [`if (case ...)`](design.md#conditional-patterns) first. Where the
+message needs the failure payload, a `switch` already binds it. A temporary's
+error is [dropped before the fallback](design.md#operator-ownership).
+
+**Recommendation.** Keep the single exit for now. Both proposed spellings
+already have a meaning. `x or_else {}` supplies a composite literal, and
+`x or_else do {}` does too when `do` names a struct. [`do` is a legal
+identifier](grammar.md#keywords). Reconsider a block with a loop example
+and a spelling that preserves both expressions. Every path through the
+block would have to leave the expression, with ordinary scope cleanup.
 
 ### Comparing with one variant
 
-`found == .none` asks which variant a value holds, and `found == .some(3)` which variant and what is
-in it. Neither works everywhere.
+An interpreter wanted `found == .some(3)` for a number test. With
+`found: Option(int)`, `found == .none` works, but `.some(3)` gets `L0385`
+asking for an enum type. Writing `found == Option(int).some(3)` works.
+The question is where the [variant construction](design.md#constructing-a-variant)
+gets its type. [Testing a tag alone](comments.md#testing-a-union-tag) is a
+separate operation.
 
-- `==` needs [comparable operands](design.md#comparison-operators), so `take() == .none` is `L0355`
-  where the payload holds a dynamic array, although no payload would be compared. A test's
-  `assert(queue.pop() == .none)` met it. `queue.pop().as(.none) != .none` works and says it badly.
-  **Recommendation:** let `==` and `!=` with a bare name of a payloadless variant as one operand need
-  no comparable payload. It compares the tags. Nothing accepted now changes, save that a visible
-  user-written `==` of the union keeps deciding.
-- `found == .some(3)` is `L0385`, since a variant's constructor takes its type from what expects one
-  and the operand of `==` is not that, while `.none` there resolves. An interpreter's number test met it.
-  **Recommendation:** resolve both by the other operand's type, as an enum member is.
+**Recommendation.** For `==` and `!=`, let a direct `.name(payload)` on
+either side take its union type from the independently typed operand, as
+a bare `.name` does. Check the payload against the selected variant. Then
+apply ordinary [comparison](design.md#comparison-operators) and
+[overload](design.md#operator-declarations) rules. Try these cases before
+adopting the change.
 
-### Asking whether a type is an enum
-
-[`is_union(T)`](design.md#built-in-procedures) says whether a type is a union, and nothing says whether
-it is an enum. A reader that fills a record from bytes by reflection wants `when (is_enum(F))` to choose
-`F.from_int(n)` for a field. It took whatever was no integer to be an enum instead, so another field is
-an error inside the reader and not one that names the field. `type_info_of(F).kind` has the answer, but
-only at run time. **Recommendation:** add `is_enum(T)`, true for the types that have
-`values` and `from_int` from the compiler.
+- `found == .some(3)` and `.some(3) != found` behave like the qualified
+  constructions, including left-to-right evaluation when both sides call
+  procedures. Inferring from the right must never run it first.
+- `.some(3) == .none` has no source for the union type. Ask for a qualified
+  variant on one side. For `Option(int)`, a bare `.some` still needs its payload.
+- With `found: Option(u8)`, reject `.some(256)` at the argument. With
+  `found: Option([dynamic]int)`, constructing the right type still leaves
+  the operands incomparable.
 
 ### A field taken out of a temporary
 
-`return divide(a, b).quotient;` clones the field and then drops the record it came from, and with it the
-original. So does a binding or an assignment. `L0507` says so, and offers `.clone()`, which keeps the
-cost and silences the warning. What the program wants is a destructuring, `quotient, _ := divide(a, b);`,
-which moves. Big integers met it in both of their division operators.
+Both big-integer division operators drew [`L0507`](compiler-guide.md#copy-cost-diagnostics)
+on a return like `return divide(a, b).quotient;`. The note suggests
+`.clone()`, which keeps the cost. Keep [field selection and transfer
+distinct](comments.md#taking-one-field-from-a-temporary). Can the warning
+show the cheaper spelling when it is legal?
 
-- **For moving it.** Nobody can read the temporary again, a copy hook
-  [must preserve the value](comments.md#value-semantic-assignment), and the destructuring already does
-  this. It is [last-use transfer](design.md#last-use-transfer) for a place without a name.
-- **Against.** A record with a drop hook must stay whole, so it would go on being cloned, and whether
-  `f().field` allocates would depend on a declaration elsewhere, as it does for a local now.
-- **Recommendation.** Move it, under the exclusions of last-use transfer. Until then the note should
-  name the destructuring.
+**Recommendation.** Start with a direct return of one field of a temporary
+record. Show `quotient, _ := divide(a, b);` followed by `return quotient;`
+only when [consuming destructuring](design.md#destructuring) is available
+and the transferred field can escape. Use the actual field position and
+a fresh binding. A single binding takes the whole record, a private sibling
+can rule out destructuring, and either a custom copy or a custom drop hook
+on the record rules out taking it apart. Keep the clone advice when a move
+would return storage from a [local arena](known-gaps.md#returning-a-cloned-field-keeps-the-temporarys-region).
 
 ### Messages that name the wrong thing or no way out
 
-None accepts or refuses the wrong program. Each stopped someone who had only the documentation.
+#### Propagating a failure
+
+For a bare `or_return`, `L0429` describes a missing payload as a conversion
+to or from `()`. With an explicit operand it says the result takes none.
+Use the two [failure variants](design.md#the-failure-operand) to suggest
+a valid way to return.
+
+| Source and enclosing result | Suggested note |
+| --- | --- |
+| `parse() or_return` or `parse() or_return .none` from `Result(int, E)` into `Option(int)` | `.none` carries no error. To discard the error, write `parse() or_else return .none`. |
+| `found() or_return .none` from one `Option` into another | Both failures carry nothing. Write `found() or_return`. |
+| `found() or_return` from `Option(int)` into `Result(int, E)` | `.none` supplies no error. Give `or_return` a replacement of type `E`. |
+
+Use the declared failure name, such as `.missing` in a user union.
+`Result(int, Unit)` still carries an error. When both sides carry errors,
+keep the existing type and missing-label notes. For a larger expression,
+show `(parse() or_else return .none) + 1`. Without the parentheses
+[`return` takes the addition](design.md#or_else-expression).
+
+#### Recognizing a likely spelling
+
+These inputs were rejected correctly. Try the hints below alongside the
+cases where the same advice would mislead.
+
+| Input | Suggested diagnostic and cases to check |
+| --- | --- |
+| `if (key not in m)` | At `not`, give `L0245` with `if (!(key in m))`. Suppress the `L0355` from checking an integer `key` alone. Keep `if (not in m)` valid when `not` names a key. |
+| `case .some(.Put):` | Have `L0426` explain that [union cases](design.md#inspecting-a-union) cannot nest. For an enum payload, show `case .some(op):` and test `op == .Put` inside. Keep valid record bindings such as `.pair(x, y)`. |
+| `x or_else (op = 1, power = 2)` | Give one `L0254` pointing to `{op = 1, power = 2}` in this value position. Keep the existing default-value error in an [anonymous record type](design.md#anonymous-records) such as `(op: int = 1, power: int = 2)`. |
+| `x: field.type = 1;` | If `field` is a [`meta.Field`](design.md#compile-time-reflection), suggest `F :: field.type;` then `x: F = 1;` where the initializer fits. Keep the `L0306` import hint for an unresolved package. |
+| `s.as_bytes()` | For text, have `L0363` suggest [`s.bytes()`](design.md#string-type) and say it borrows read-only bytes. Include string literals. |
+| `items.indexed().reversed()` | Have `L0363` explain why the indexed view is forward-only. Offer [numbering from the other end](comments.md#reversing-and-numbering-a-traversal) only if the underlying source can reverse. |
+
+Test the membership hint with a map containing both Boolean keys.
+`!(key in m)` is false for either key, while `!key in m`
+[tests the opposite key](design.md#operator-precedence) and is true for both.
+
+For `a % 2.0`, `L0318` can name [`core:math`](standard-library.md#coremath)
+when the operand types select a procedure. Use `mod` for `f64` and
+`mod_f32` for `f32`, respecting any import alias. Neither signature takes
+`f16`. Avoid guessing a precision for two untyped constants. Mixed
+`f32` and `f64` already get the more specific `L0354`.
+
+#### Other messages
 
 | Written | Reported | It should say |
 | --- | --- | --- |
-| `n := parse(s) or_return;`, a `Result`, in a procedure returning an `Option` | `L0429`: the failure payload cannot be returned as `()` | `or_else return .none` drops the error |
-| `found() or_return .none` in the same | `L0429`: takes no failure operand | write `or_return` alone |
 | `send.send(names_of(files))`, whose result shares strings of the parameter `files` | `L0726`: backed by a region this procedure received, build it with the default allocator | the parameter's name, and that `@(concurrent_regions)` on it or a copy of the strings answers it; the result is built with the default allocator already |
-| `f(x)` with an `f64` for an `f32`; `text = view` | `L0310`: cannot pass `f32` with `f64`; cannot assign `string` with `string_view` | cannot pass an `f64` as `f32`: the sentence reads backwards |
-| `a % 2.0` | `L0318`: `%` does not apply | `math.mod` |
-| `case .some(.Put):` | `L0426`: a union case names a variant | patterns do not nest; bind the payload and switch on it |
-| `x or_else (op = 1, power = 2)` | `L0254`: a record type field has no default value | a record's value is written `{op = 1, power = 2}` |
-| `if (key not in m)` | `L0310`, then `L0245` with the right note | only the second |
-| `return box(n);` with a local `n` | `L0507`: write `n.clone()` if the copy is intended | also `move(n)`, which is what is nearly always meant |
-| `s.as_bytes()`, `items.indexed().reversed()` | `L0363` | `s.bytes()`, `items.reversed().indexed()` |
-| `x: field.type = 1;` | `L0306`: `field` is not an imported package | a type position takes a name; bind `F :: field.type;` |
+| `f(x)` with an `f64` for an `f32`, or `text = view` | `L0310` names the destination first in “cannot pass `f32` with `f64`” | “cannot pass `f64` as `f32`” and “cannot assign `string_view` to `string`”. Check parallel assignment too. Preserve conversion and overload notes. |
+| `return box(n);` with an owned local `n` | `L0507` suggests `n.clone()` | Also suggest `return box(move(n));` when transfer is legal. Check for a deferred read, a live borrow or a region that ends on return |
 | `x: Place` in `impl Cache($K, $V)`, which declares `Place :: Handle(Link(K, V));` | `L0306`: unknown type `Place` | a type's own members are reached through it; a [parametric alias](design.md#parametric-aliases) beside the `impl`, `Place :: Handle(Link($K, $V));`, is written `Place(K, V)` |
-| an unknown name in nested static `foreach` bodies of a generic procedure | one note for each expansion and each instantiation, 28 in one case | the first of each, and how many more |

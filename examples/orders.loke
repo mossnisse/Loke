@@ -89,8 +89,8 @@ place :: proc(line: string_view, stock: []Item) -> Result(int, Order_Error) {
 	return cost;
 }
 
-// Renaming or removing a label in a helper's set is a compile error here,
-// naming the label, as it is at every `or_return` that widens it.
+// The switch covers Order_Error. Adding a new label to a helper first
+// fails at place's or_return. Removing one still widens into Order_Error.
 report :: proc(number: int, error: Order_Error) {
 	switch (error) {
 	case .blank: fmt.println("order", number, "skipped: blank line");

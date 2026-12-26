@@ -130,6 +130,9 @@ Under `-g`, 128-bit integers and enums are shown as two unsigned 64-bit fields,
 64-bit enumerator limit. A procedure the program never reaches is not compiled,
 so a debugger can neither break in it nor call it.
 
+On Windows, CDB can report missing type information for an `f16` even
+when the [PDB records its type](comments.md#keeping-the-debug-type-of-f16).
+
 For an optimized executable:
 
 ```powershell
@@ -703,6 +706,12 @@ Clang's default support library, libgcc, which has the `f16` conversions and
 the CPU detection the runtime calls. No foreign input is read for its runtime.
 
 ## Building an object for a C host
+
+For a [packed record](design.md#packed), check the size, alignment and
+field offsets on both sides. On Windows x64, an [explicitly aligned
+field](comments.md#a-packed-c-record-with-an-over-aligned-field) can still
+have padding before it in C under `#pragma pack(1)`. If the layouts
+differ, copy through an [ordinary ABI record](design.md#foreign-abi-safe-types).
 
 ```powershell
 .\lokec.exe tests\obj\lib.loke -build-mode=obj -o widget.obj
