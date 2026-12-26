@@ -1,0 +1,31 @@
+self [1, 2] 1 nodd
+id [1, 2] 1 nodd
+bump [1, 2, 99] 1 nodd
+clone [1, 2, 99] 1 nodd
+ab.a [3, 4] 3 nodd
+ab.b [3, 4] 3 nodd
+sw.a [3, 4] 3 nodd
+sw.b [4, 5] 4 neven
+sx.a [4, 5] 4 neven
+sx.b [3, 4] 3 nodd
+mv.x [5, 6] 5 nodd
+mv.y [1, 2, 99] 1 nodd
+if [1, 2, 99] 1 nodd
+if2 [1, 2, 99] 1 nodd
+first [1, 2, 99] 1 nodd
+xs0 [7, 8] 7 nodd
+xs1 [7, 8] 7 nodd
+xs0 [8, 9] 8 neven
+xs1 [7, 8] 7 nodd
+else [1, 2, 99] 1 nodd
+else2 [1, 2, 99] 1 nodd
+leaf [11, 12] 11 nodd
+pa [11, 12] 12 nodd
+pb [12, 13] 12 neven
+leaf [12, 13] 12 neven
+pa [12, 13] 13 neven
+pb [12, 13] 12 neven
+box [] 1 
+box [1, 2, 99] 1 nodd
+box [1, 2, 99] 1 nodd
+box [1, 2, 99] 0 nodd

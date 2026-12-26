@@ -1,0 +1,70 @@
+package main;
+
+import "core:fmt";
+
+// An assignment drops a large old value that runs no hook where it is, before the
+// store, and a large value travels by its address. What replaces it may come out of the
+// destination itself: a self-assignment, a swap, a move through a call, an element of
+// the same array, or the payload of a consumed union.
+
+Big :: struct { list: [dynamic]int, pad: [40]int, name: string }
+Two :: struct { a: Big, b: Big }
+Node :: union { leaf: Big, pair: Two, none }
+
+mk :: proc(n: int) -> Big {
+	b := Big{};
+	b.list.append(n, n + 1); b.pad[3] = n; b.name = "n" + ("odd" if n % 2 == 1 else "even");
+	return b;
+}
+id :: proc(b: move Big) -> Big { return move(b); }
+bump :: proc(b: move Big) -> Big { c := move(b); c.list.append(99); return c; }
+first :: proc(t: move Two) -> Big { u := move(t); return u.a; }
+show :: proc(s: string_view, b: Big) { fmt.println(s, b.list, b.pad[3], b.name); }
+
+main :: proc() {
+	x := mk(1);
+	x = x; show("self", x);
+	x = id(move(x)); show("id", x);
+	x = bump(move(x)); show("bump", x);
+	x = x.clone(); show("clone", x);
+	t := Two{mk(2), mk(3)};
+	t.a = t.b; show("ab.a", t.a); show("ab.b", t.b);
+	t.a, t.b = t.b, mk(4); show("sw.a", t.a); show("sw.b", t.b);
+	t.a, t.b = t.b, t.a; show("sx.a", t.a); show("sx.b", t.b);
+	y := mk(5);
+	x, y = move(y), move(x); show("mv.x", x); show("mv.y", y);
+	x = y if x.pad[3] == 5 else mk(6); show("if", x);
+	x = t.a if x.pad[3] == 5 else x; show("if2", x);
+	x = first(Two{x, y}); show("first", x);
+	xs: [dynamic]Big = {};
+	xs.append(mk(7)); xs.append(xs[0]);
+	xs[0] = xs[1]; show("xs0", xs[0]);
+	xs[1] = xs[1]; show("xs1", xs[1]);
+	xs[0], xs[1] = mk(8), xs[0]; show("xs0", xs[0]); show("xs1", xs[1]);
+	o: Option(Big) = .some(x);
+	x = o or_else mk(9); show("else", x);
+	o = .none;
+	x = o or_else x; show("else2", x);
+	n: Node = .pair(Two{mk(10), mk(11)});
+	foreach (i in 0 ..< 4) {
+		n = turn(move(n));
+		switch (n) {
+		case .leaf(b): show("leaf", b);
+		case .pair(p): show("pa", p.a); show("pb", p.b);
+		case .none: fmt.println("none");
+		}
+	}
+	bx := box(Big{pad = {3 = x.pad[3]}});
+	show("box", bx^);
+	bx^ = x; show("box", bx^);
+	bx = box(bx^); show("box", bx^);
+	bx = box(Big{list = x.list, name = bx^.name}); show("box", bx^);
+}
+
+turn :: proc(n: move Node) -> Node {
+	switch (move(n)) {
+	case .leaf(b): c := move(b); c.pad[3] += 1; return .pair(Two{c, mk(12)});
+	case .pair(p): q := move(p); q.a = q.b; q.b = mk(13); return .leaf(q.a);
+	case .none: return .none;
+	}
+}
