@@ -1,0 +1,12 @@
+// design.md "@(stack_size=N)": the value is any constant integer expression, and
+// may name a constant of the package. Linux ignores it, which changes nothing
+// for a program that fits; tests/stack_test.odin tests what Windows does.
+@(stack_size = STACK_MIB * MIB)
+package main;
+
+import "core:fmt";
+
+MIB :: 1024 * 1024;
+STACK_MIB :: 4;
+
+main :: proc() { fmt.println(STACK_MIB, "MiB"); }

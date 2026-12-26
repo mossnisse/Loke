@@ -1,0 +1,7 @@
+package main;
+
+import "./lib";
+
+// design.md "@(stack_size=N)": only the root package chooses, so an import does
+// not decide how much every thread of the program reserves.
+main :: proc() { assert(lib.value() == 1); }

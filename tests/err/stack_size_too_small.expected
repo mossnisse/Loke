@@ -1,0 +1,3 @@
+L0759
+@2:3
+`@(stack_size=65535)` must be from 65536 (64 KiB) to 1073741824 (1 GiB) bytes

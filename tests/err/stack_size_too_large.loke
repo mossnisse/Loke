@@ -1,0 +1,8 @@
+// design.md "@(stack_size=N)": the largest stack is 1 GiB, and the value may be
+// any constant expression.
+@(stack_size = GIB + 1)
+package main;
+
+GIB :: 1 << 30;
+
+main :: proc() {}

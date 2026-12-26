@@ -72,7 +72,8 @@ foreign kernel32 {
 @(private) INFINITE :: u32(0xFFFFFFFF);
 @(private) ALL_PROCESSOR_GROUPS :: u16(0xFFFF);
 
-// Default attributes and stack, running at once.
+// Default attributes, and the stack the executable's header reserves (design.md
+// "@(stack_size=N)"), running at once.
 @(private)
 start_thread :: proc(entry: Thread_Entry, parameter: rawptr) -> int {
 	return rt_create_thread(nil, 0, entry, parameter, 0, nil);

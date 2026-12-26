@@ -772,6 +772,16 @@ checklist.
 
 ### Added
 
+- [`@(stack_size = N)`](docs/design.md#stack_sizen) on the root package clause sets the bytes of stack
+  that a Windows executable's threads get, the main one and those of `core:thread`, instead of the
+  linker's 1 MiB. `N` is a constant integer from 64 KiB to 1 GiB (`L0759`), written once across the
+  root package (`L0753`) and never on an imported one (`L0613`). A test build has it too. Linux takes
+  a program's stack from its limits and ignores the attribute. It replaces a `/STACK` in the `LINK`
+  environment variable.
+- A stack overflow in a Windows executable is named on standard error, `loke: stack overflow: the
+  thread used its whole stack of 1024 KiB`, and so in the report of a test that has one ([Stack
+  size](docs/compiler-guide.md#stack-size)). It used to end the program with the status `0xC00000FD`
+  alone, which it still has.
 - A report about a value that an `Option` or a `Result` would hold, or about one of those where what
   it holds is wanted, says how to write it, `.some(value)` or `or_else`. A member another language
   gives a container, such as `push`, `size`, `put`, or `contains`, is reported with Loke's own.
@@ -1115,6 +1125,9 @@ checklist.
   through the read-only one ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). `each(&list^.items, f)`, with `f` a closure
   that captured `&items = list^.items` and `&mut best`, was `L0641`.
+- Every procedure of a Windows executable has the unwind table that x64 Windows expects. An
+  optimized build left out those of procedures it found could not fail, so a crash dump, a profiler,
+  or a foreign exception handler lost the stack at such a frame. Executables grow by under 1%.
 - `container.Slot_Map` and `container.Enum_Array` take elements that are, or hold, mutable pointers and
   views ([Slot maps](docs/standard-library.md#slot-maps)). Their own code was refused with `L0641`.
 - What a call returns no longer suspends the mutable borrows held beside it where it points at none

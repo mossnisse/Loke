@@ -1338,6 +1338,66 @@ the panic ends. Sending standard error to the debugger costs nothing when none
 is attached, and is where a developer already looks. Standard output is
 the program's own and is not sent anywhere.
 
+### The stack size is chosen in source
+
+How much stack a program needs follows from its procedures, their frames and how
+deep they call, so [`@(stack_size=N)`](design.md#stack_sizen) stands beside the
+[subsystem](#the-subsystem-is-chosen-in-source), for the same reason: with an
+option, a build that forgot it would run until it reached the deep call. Until
+the attribute, a program set the linker's own `LINK` environment variable to
+`/STACK`, which every build script then had to repeat.
+
+- **One size for every thread.** A Windows executable's header holds one
+  reservation, which `CreateThread` also uses for a thread given no size.
+  `core:thread` gives none. A size for the main thread alone would need
+  `core:thread` to pass another, and a program that moves work to a task would
+  find less stack there.
+- **Test builds have it.** A test runs the program's code, and needs the stack
+  that code does. The subsystem differs, since it is about the terminal.
+- **Only the root package writes it.** An import that could would change what
+  every thread of the program reserves. The cost is that a package which others
+  import cannot ask for more in its own test build. Taking the largest size any
+  package of the program asks for would serve that. It can be added without
+  breaking a program, and could not be taken back.
+- **Linux ignores it.** The kernel sizes the main stack by `RLIMIT_STACK` and
+  not by the executable. A program could raise the limit and start itself again,
+  or run `main` on a thread of its own, but either changes the process that a
+  parent or a foreign library sees, for a default that is 8 MiB already.
+- **A range, not any integer.** 64 KiB is the unit Windows reserves in, and a
+  size over 1 GiB is more likely a slip than a need.
+
+### A stack overflow is reported, not handled
+
+A stack overflow used to end a Windows program with nothing but the status
+`0xC00000FD`, and a failing test with no message at all. The runtime of an
+executable or a test build now writes [one
+line](compiler-guide.md#stack-size) from a vectored exception handler
+([stack.c](../runtime/stack.c)) and lets the exception go on, so the status, a
+debugger, a crash dump, and a foreign handler are as before.
+
+- **Not a panic.** An unwind runs drop hooks and `defer`s on the stack that has
+  just run out, and the overflow may have struck inside the allocator or a C
+  stream, with a lock held and records half written. In a trial that caught the
+  exception, the same process then hung or found its heap corrupt. For the same
+  reason the report takes no memory and does not use C's `stderr`, only its
+  handle.
+- **A vectored handler** runs before the system walks the stack, and needs
+  neither the stack that walk takes nor an unwind table in each foreign frame.
+  The process's last-chance filter, the alternative, is a single slot that a
+  crash reporter also wants. The price is that an overflow which a foreign
+  library catches itself is reported too.
+- **16 KiB kept back** on each thread that enters Loke code, with
+  `SetThreadStackGuarantee`, for the report to run on. The call added about 3%
+  to starting and joining a thread.
+- **No stack trace.** DbgHelp needs far more stack than is left. A second thread
+  could walk the first, but would wait on whatever locks the overflow struck
+  under.
+- **Not in an object build**, whose process is the host's.
+- **Not on Linux.** A handler there needs an alternate signal stack allocated
+  and registered on every thread, those of foreign code included, and has to
+  tell an overflow from any other fault by its address. A shell already names
+  the signal.
+
 ### Capture literals
 
 A [capture literal](design.md#capture-literals) abbreviates an ordinary record,
@@ -6350,8 +6410,8 @@ day or the next, but for the parts of the last that were made.
   would keep the receiver first, forward a sole spread, and evaluate omitted
   defaults after the pack's written operands.
 - **`nounwind` functions and `cold` unwind thunks.** A panic never unwinds the
-  native stack, so every Loke function could be `nounwind`, with `uwtable` to
-  keep the tables the panic trace walks, and the unwind thunks, which only a
+  native stack, so every Loke function could be `nounwind`, its `uwtable`
+  keeping the tables the panic trace walks, and the unwind thunks, which only a
   panic calls, `cold`. Built so, the eight `bench/` programs at `-opt=speed`
   ran no faster, the fastest of five runs each, and three came out 512 to
   1536 bytes larger: no call in generated code is an `invoke`, so LLVM had

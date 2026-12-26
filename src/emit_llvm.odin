@@ -277,11 +277,19 @@ Large_Slot :: struct {
 	type, name: string,
 }
 
+// What ends the line of every `define`. Unless told to, LLVM drops the unwind
+// table of a function it finds cannot throw, though the Windows x64 ABI wants
+// one for every frame but a leaf's. A foreign handler, the system after a crash,
+// or a crash dump walking the stack would take the frame for a leaf's and read
+// its return address from the wrong place.
+@(private)
+HEADER_END :: " uwtable {"
+
 // `define <signature> {` and the entry label.
 @(private)
 open_function :: proc(e: ^Emitter, format: string, args: ..any) {
 	fmt.sbprintf(&e.b, format, ..args)
-	fmt.sbprintln(&e.b, " {")
+	fmt.sbprintln(&e.b, HEADER_END)
 	open_entry_block(e)
 }
 
@@ -489,11 +497,12 @@ emit_loke_signature :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name: string) {
 	if returns_sret(e, symbol.result, e.result_inout) {
 		e.abi_sret = "%sret"
 	}
-	fmt.sbprintfln(
-		&e.b, "define %s%s %s(%s)%s%s {{",
+	fmt.sbprintf(
+		&e.b, "define %s%s %s(%s)%s%s",
 		llvm_linkage(llvm_name), llvm_result_type(e, symbol.result, e.result_inout), llvm_name,
 		loke_param_list(e, symbol, e.result_inout), cold_attributes(symbol), copy_attributes(e),
 	)
+	fmt.sbprintln(&e.b, HEADER_END)
 }
 
 // A value parameter gets its own storage; a pointer-mode one is already an

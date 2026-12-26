@@ -76,20 +76,19 @@ source_provider_slot :: proc(attribute: Attribute) -> (Provider_Slot, bool) {
 	return .Allocator, false
 }
 
-// design.md "Selecting a provider", "@(subsystem=<string>)": only the root
-// package picks a provider or the subsystem, so an import cannot change either.
+// design.md "Selecting a provider", "@(subsystem=<string>)", "@(stack_size=N)":
+// only the root package picks these, so an import cannot change any of them.
 validate_root_only_attributes :: proc(k: ^Checker, pkg: ^Package, file: ^File) {
 	if pkg.id == k.c.root_package {
 		return
 	}
 	for attribute in file.attributes {
-		_, is_provider := source_provider_slot(attribute)
-		if is_provider || (len(attribute.path) == 1 && attribute.path[0].text == "subsystem") {
-			errorf(
-				k.c, attribute.span, "L0613",
-				"`@(%s=...)` is only allowed on the root package clause",
-				attribute.path[0].text,
-			)
+		if len(attribute.path) != 1 {
+			continue
+		}
+		switch name := attribute.path[0].text; name {
+		case "default_allocator", "default_logger", "subsystem", "stack_size":
+			errorf(k.c, attribute.span, "L0613", "`@(%s=...)` is only allowed on the root package clause", name)
 		}
 	}
 }

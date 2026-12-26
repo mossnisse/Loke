@@ -1,5 +1,6 @@
 package lokec
 
+import "core:fmt"
 import "core:os"
 import "core:mem/virtual"
 import "core:slice"
@@ -347,6 +348,28 @@ else { size :: proc() -> int { return 0; } }`
 	if !write_session_source(t, path, main_text) { return }
 	expect_session_matches_fresh(t, &s, path, config, true, documentation = true)
 	testing.expect(t, slice.contains(session_check_stats(&s).reused_packages, lib_id))
+}
+
+// A package clause's value is folded again when the constant it names changes
+// in another file.
+@(test)
+session_incremental_folds_a_stack_size_again :: proc(t: ^testing.T) {
+	root := session_fixture(t, "incremental-stack-size")
+	if root == "" { return }
+	defer remove_tree(root)
+	size := join_path({root, "size.loke"}, context.temp_allocator)
+	if !write_session_source(t, join_path({root, "main.loke"}, context.temp_allocator), "@(stack_size = SIZE) package main; main :: proc() {}") { return }
+	config := session_test_config()
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, config)) { return }
+	for bytes in ([]i64{1 << 20, 1, 1 << 21}) {
+		if !write_session_source(t, size, fmt.tprintf("package main; SIZE :: %d;", bytes)) { return }
+		expect_session_matches_fresh(t, &s, root, config, bytes != 1)
+		if bytes == 1 { continue }
+		reserved, written := root_stack_size(&s.compiler)
+		testing.expectf(t, written && reserved == bytes, "the stack is %d bytes, not %d", reserved, bytes)
+	}
 }
 
 // Syntax errors in several edited packages keep a fresh check's order: the

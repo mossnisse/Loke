@@ -33,6 +33,7 @@ void loke_rt_v1_thread_attach(void) {
 		attached = ATTACHED;
 		if (!storage_ready) {
 			storage_ready = 1;
+			loke_rt_reserve_stack_report();
 			loke_rt_v1_program_tls_init();
 		}
 	}

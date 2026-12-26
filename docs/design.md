@@ -11761,6 +11761,7 @@ written to its right.
 | `@(default_calling_convention=<string>)` | foreign blocks | [the block's default calling convention](#default_calling_conventionstring) |
 | `@(default_allocator=<string>)`, `@(default_logger=<string>)` | the root package clause | [select the program's providers](#default_allocatorstring-and-default_loggerstring) |
 | `@(subsystem=<string>)` | the root package clause | [links a console or windowed executable](#subsystemstring) |
+| `@(stack_size=N)` | the root package clause | [the stack each thread of the executable gets](#stack_sizen) |
 | `@(zero=<variant>)`, `@(failure=<variant>)` | union types | [designate the zero and failure variants](#zerovariant-and-failurevariant) |
 | `@(synchronized)` | struct fields, and file-scope and `static` variables | [its package synchronizes every access](#synchronized) |
 | `@(move_only)` | struct and union types | [removes the generated copy operations](#move_only) |
@@ -12330,6 +12331,32 @@ changes only an [executable build](#build-modes); a test build is always a
 console program. Other targets have no subsystem and ignore the attribute.
 [Windowed programs](compiler-guide.md#windowed-programs) describes what such a
 program's standard handles are.
+
+#### `@(stack_size=N)`
+
+On the root package clause, the bytes of stack to reserve for the main thread,
+and for each other thread that is started without a size of its own, as those
+of [`core:thread`](standard-library.md#corethread) are. `N` is a constant
+integer from 65536 (64 KiB) to 1073741824 (1 GiB), which the system may round
+up.
+
+```loke
+@(stack_size = 8 * MIB)
+package main;
+
+MIB :: 1024 * 1024;
+```
+
+The attribute may occur at most once across the root package, and is rejected
+on an imported package, as a [provider selection](#selecting-a-provider) is. It
+applies to an [executable build and a test build](#build-modes); the threads
+that run an object build's code are its host's. Without it, a Windows
+executable reserves 1 MiB. On Linux the limits a program is started with decide
+its threads' stacks, and the attribute is ignored.
+
+Running out of stack is not a [panic](#panics-and-unwinding): the program ends
+abnormally, with no cleanup, under either [panic strategy](#panic-strategy).
+[Stack size](compiler-guide.md#stack-size) describes what is reported.
 
 ### Extension attributes
 

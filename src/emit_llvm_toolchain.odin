@@ -187,6 +187,14 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 	if program && c.target.os == .Windows && c.build_mode == .Exe && root_subsystem(c) == .Windows {
 		append(&command, "-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", fmt.aprintf("/ENTRY:%sCRTStartup", c.target.entry_symbol))
 	}
+	// design.md "@(stack_size=N)": the reservation in the executable's header, a
+	// test build's too, since its tests run the same code. Linux gives a program
+	// the stack its limits say.
+	if program && c.target.os == .Windows {
+		if size, written := root_stack_size(c); written {
+			append(&command, "-Xlinker", fmt.aprintf("/STACK:%d", size))
+		}
+	}
 	append(&command, ..runtime_inputs)
 	append(&command, ..foreign_inputs)
 	// On Windows, clang adds the MSVC version it finds to the triple it is
