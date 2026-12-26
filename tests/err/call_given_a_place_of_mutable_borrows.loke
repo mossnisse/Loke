@@ -1,0 +1,172 @@
+package main;
+import "core:fmt";
+
+// design.md "Weakening and reborrows": a call may write through each mutable carrier it can
+// reach, and so ends what was taken from one, however it was given the value that leads to
+// it: `inout`, as a receiver, by a read-only pointer, through several loads, in what a
+// closure captured, as a `dyn` view, or in a variadic pack.
+
+Items :: [dynamic]int;
+Row :: struct { items: ^mut Items, tally: int }
+Shelf :: struct { row: ^Row, tally: int }
+show :: proc(view: []int) {}
+
+empty :: proc(row: inout Row) { row.items^.clear(); }
+empty_read_only :: proc(row: ^Row) { row^.items^.clear(); }
+empty_twice_removed :: proc(row: ^ ^Row) { row^^.items^.clear(); }
+empty_shelf :: proc(shelf: ^Shelf) { shelf^.row^.items^.clear(); }
+empty_shelves :: proc(shelves: []Shelf) { shelves[0].row^.items^.clear(); }
+empty_first :: proc(rows: ..^Row) { rows[0]^.items^.clear(); }
+run :: proc(action: $F) where Callable(F, proc()) { action(); }
+
+Emptied :: interface($Self: type) { slot empty_seen: proc(self); }
+empty_dyn :: proc(row: dyn Emptied) { row.empty_seen(); }
+run_dyn :: proc(action: dyn proc()) { action(); }
+
+impl Row {
+	empty_seen :: proc(self) { self.items^.clear(); }
+	empty_all :: proc(self: inout) { self.items^.clear(); }
+	empty_lent :: proc(self: ^) { self^.items^.clear(); }
+}
+
+given_inout :: proc(row: inout Row) {
+	view := row.items^[:];
+	empty(inout row);
+	show(view);
+}
+
+given_a_receiver :: proc(row: inout Row) {
+	view := row.items^[:];
+	row.empty_all();
+	show(view);
+}
+
+given_a_lent_receiver :: proc(row: ^Row) {
+	view := row^.items^[:];
+	row^.empty_lent();
+	show(view);
+}
+
+given_a_pointer :: proc(row: inout Row) {
+	view := row.items^[:];
+	empty_read_only(&row);
+	show(view);
+}
+
+given_an_element :: proc(rows: inout [dynamic]Row) {
+	view := rows[0].items^[:];
+	rows[0].empty_all();
+	show(view);
+}
+
+an_element_lent :: proc(row: inout Row) {
+	first := &row.items^[0];
+	empty(inout row);
+	_ = first^;
+}
+
+in_a_loop :: proc(row: inout Row) {
+	total := 0;
+	foreach (item in row.items^) {
+		empty(inout row);
+		total += item;
+	}
+}
+
+two_loads_down :: proc(row: ^Row) {
+	view := row^.items^[:];
+	empty_twice_removed(&row);
+	show(view);
+}
+
+below_a_record :: proc(row: ^Row) {
+	view := row^.items^[:];
+	shelf := Shelf{row, 1};
+	empty_shelf(&shelf);
+	show(view);
+}
+
+below_a_view :: proc(shelves: []Shelf) {
+	view := shelves[0].row^.items^[:];
+	empty_shelves(shelves);
+	show(view);
+}
+
+captured_mutably :: proc(row: inout Row) {
+	view := row.items^[:];
+	action := proc() capture(&mut row) { row.items^.clear(); };
+	action();
+	show(view);
+}
+
+captured_read_only :: proc(row: inout Row) {
+	view := row.items^[:];
+	action := proc() capture(&row) { row.items^.clear(); };
+	action();
+	show(view);
+}
+
+captured_and_passed :: proc(row: inout Row) {
+	view := row.items^[:];
+	run(proc() capture(&mut row) { row.items^.clear(); });
+	show(view);
+}
+
+as_a_dyn_view :: proc(row: inout Row) {
+	view := row.items^[:];
+	empty_dyn((dyn Emptied)(&row));
+	show(view);
+}
+
+through_a_dyn_slot :: proc(row: inout Row) {
+	view := row.items^[:];
+	erased: dyn Emptied = (dyn Emptied)(&row);
+	erased.empty_seen();
+	show(view);
+}
+
+through_a_dyn_procedure :: proc(row: inout Row) {
+	view := row.items^[:];
+	action := proc() capture(&row) { row.items^.clear(); };
+	run_dyn(action);
+	show(view);
+}
+
+in_a_pack :: proc(row: inout Row) {
+	view := row.items^[:];
+	empty_first(&row);
+	show(view);
+}
+
+// A written `format` may do anything, and a generated one only reads.
+Printed :: struct { items: ^mut Items, tally: int }
+impl Printed {
+	format :: proc(self: ^, writer: fmt.Writer, options: fmt.Options) { self^.items^.clear(); }
+}
+printed :: proc(row: inout Printed, plain: inout Row) {
+	other := plain.items^[:];
+	fmt.println(plain);
+	show(other);
+	view := row.items^[:];
+	fmt.println(row);
+	show(view);
+}
+
+// What a compound assignment reads it also writes, after its right side has run.
+Counter :: struct { tally: int }
+impl Counter {
+	at :: operator([]) proc(self: Counter, index: int) -> int { return index; }
+	set :: operator([]=) proc(self: inout Counter, index, value: int) { self.tally += value; }
+}
+Board :: struct { items: ^mut Items, counters: ^mut [dynamic]Counter }
+wipe :: proc(board: inout Board) -> int {
+	board.items^.clear();
+	board.counters^.clear();
+	return 1;
+}
+the_right_side_of_an_assignment :: proc(board: inout Board) {
+	board.items^[0] += wipe(inout board);
+	board.counters^[0][1] += wipe(inout board);
+}
+
+main :: proc() {}

@@ -94,7 +94,7 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 			}
 			// What holds a value only for the report goes with the unwind.
 			for argument in reports {
-				prov_discarded_drop_effects(graph, argument)
+				prov_discarded_drop_effects(graph, argument, nil)
 			}
 			return nil, true
 		case .Box_New, .Try_Box:

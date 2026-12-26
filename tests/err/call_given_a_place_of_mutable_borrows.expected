@@ -1,0 +1,60 @@
+L0641
+@34:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@40:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@46:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@52:18
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@58:2
+`rows` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@64:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@71:3
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@78:22
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@85:14
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@91:16
+this value cannot be used here: a read-only reborrow of it is still in use
+L0641
+@98:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@105:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@111:6
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@117:12
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@124:2
+this value cannot be used here: a read-only reborrow of it is still in use
+L0641
+@131:10
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@137:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@151:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@168:21
+`board` cannot be used here: a reserved reborrow of it is still in use
+L0641
+@169:27
+`board` cannot be used here: a mutable reborrow of it is still in use

@@ -11,6 +11,17 @@ checklist.
 
 ### Breaking changes
 
+- A call uses the mutable pointers and views in a value it is given `inout`, as a receiver, by a
+  read-only pointer, as a `dyn` view, or in what a closure captured, and those any number of loads
+  below an argument ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With
+  `row.items` a `^mut [dynamic]int`, `view := row.items^[:]; empty(inout row);` left `view` in use,
+  though `empty` could free what it reads, and `row.items^[0] += empty(inout row)` wrote to what it
+  freed. It is `L0641`. Upgrade by ending the use of `view` before the call or taking it again after,
+  and by storing the result of the call before it is added.
+- Dropping a value whose `drop` hook runs uses the mutable pointers and views the value holds
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). `return batch.items^[:]` was
+  accepted where the hook of `batch` clears those items. It is `L0641`. Upgrade by dropping the value
+  before the view is taken, or by returning a copy.
 - A deferred statement may not end what a returned `Option`, `Result`, or record borrows ([defer
   statement](docs/design.md#defer-statement)). After `defer items^.clear();`, `return view_of(items)`
   was accepted where `view_of` returns an `Option([]int)`, though not where it returns a `[]int`. It is

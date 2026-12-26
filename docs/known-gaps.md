@@ -62,6 +62,30 @@ f :: proc() { items := Items{1}; p := &mut items; both(&p, &p); }
 would also refuse `compare(&r, &r)`, which writes nothing, and calls with two nodes of one linked
 structure, whose carriers the checker does not tell apart.
 
+### A written copy hook may write through a mutable borrow while a view of it is in use
+
+design.md "Weakening and reborrows" has a call use the mutable carriers it reaches. A copy that runs a
+written `hook(copy)` is such a call, but the checker does not use what the copied value holds:
+
+```loke
+Items :: [dynamic]int;
+Row :: struct { items: ^mut Items }
+impl Row {
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Row, Allocator_Error) {
+		self.items^.clear();
+		return .ok(Row{self.items});
+	}
+}
+f :: proc(row: inout Row) {
+	view := row.items^[:];
+	other := row.clone();
+	print(view[0]);                              // reads freed memory
+}
+```
+
+A `clone()` of an array of such values does the same. An implicit copy, `other := row`, is refused,
+since `other` then holds a reborrow of the pointer. `prov_hook_writes` does this for `drop` hooks.
+
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union

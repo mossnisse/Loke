@@ -953,6 +953,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.carrier_reach = make(map[Type_Id]Carrier_Reach, c.semantic_allocator)
 	c.reaches_destination = make(map[Type_Id]bool, c.semantic_allocator)
 	c.reaches_mutable = make(map[Type_Id]bool, c.semantic_allocator)
+	c.leads_to_mutable = make(map[Type_Id]bool, c.semantic_allocator)
 	c.provider_carriers = make(map[Type_Id]bool, c.semantic_allocator)
 	c.has_region = make(map[Type_Id]bool, c.semantic_allocator)
 	c.holds_allocator = make(map[Type_Id]bool, c.semantic_allocator)

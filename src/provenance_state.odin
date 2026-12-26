@@ -502,6 +502,9 @@ Prov_Event :: struct {
 	// `Load`, `Publish`: its carriers may point at more places than the walk knew, as the
 	// solve settles (`gather_carried_places`).
 	several_places: bool,
+	// `Through`: one more than the slot of a load, or 0. The access is through the mutable
+	// carriers the load read, which the solve finds (`resolve_content_reads`).
+	reached:       int,
 	// `Publish`: tells its links from another store's (`Prov_Reborrow.from_store`).
 	store_id:      int,
 	// `Rearrange`: see `Prov_Kind`.

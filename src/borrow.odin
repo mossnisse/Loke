@@ -2435,6 +2435,8 @@ load_pointee_paths :: proc(state: ^Prov_Solve, root: Prov_Root, path: []Proj_Ste
 // mutation before `p^.view` conflicts with the borrow held in the pointee.
 @(private = "file")
 resolve_content_reads :: proc(state: ^Prov_Solve) {
+	// By the slot a load reads into, the mutable carriers it read (`Prov_Event.reached`).
+	mutable_reads := make(map[int][]int, 0, state.graph.alloc)
 	content_loans := make([dynamic]int, 0, 2, state.graph.alloc)
 	for loan, index in state.graph.loans {
 		if len(loan_own_slots(state.graph, loan, state.graph.roots[int(loan.root)])) > 0 {
@@ -2460,12 +2462,20 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 				}
 				event.several_places = state.carried_read
 				event.sources = reads[:]
+				// Where it read no other, the slot itself names their places as well, and tells
+				// a parameter's apart better.
+				if mutable := mutable_carriers(state.graph, reads[:]); len(mutable) < len(reads) {
+					mutable_reads[event.slot] = mutable
+				}
 				event.reads_parameter = reads_only_parameters(state, event.into)
 				prov_reborrow_loaded(state.graph, event)
 			} else {
 				if event.kind == .Publish {
 					event.replaces = publish_replaced_slots(state, event, state.reach, state.ended)
 					event.several_places = len(state.landings) > 0
+				}
+				if mutable, narrowed := mutable_reads[event.reached - 1]; narrowed {
+					event.into = mutable
 				}
 				if event.kind == .Live {
 					event.keeps_live = with_held_content(state, event.hands_on ? event.sources : event.keeps_live, content_loans[:])
@@ -2474,6 +2484,18 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 			}
 		}
 	}
+}
+
+// Those of `slots` that hold a mutable carrier.
+@(private = "file")
+mutable_carriers :: proc(graph: ^Flow_Graph, slots: []int) -> []int {
+	out := make([dynamic]int, 0, len(slots), graph.alloc)
+	for slot in slots {
+		if graph.prov_slots[slot].caller_mutable || prov_slot_is_mutable_carrier(graph, slot) || prov_slot_is_loaded_mutable(graph, slot) {
+			append(&out, slot)
+		}
+	}
+	return out[:]
 }
 
 // Whether `carriers` hold loans, each of storage a parameter reaches (`Positions`).

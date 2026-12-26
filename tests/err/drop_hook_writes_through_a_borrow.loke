@@ -1,0 +1,79 @@
+package main;
+
+// design.md "Weakening and reborrows": a `drop` hook is given the value it drops, so it may
+// write through a mutable carrier the value holds.
+
+Items :: [dynamic]int;
+@(move_only) Batch :: struct { items: ^mut Items }
+impl Batch { finish :: hook(drop) proc(self: inout) { self.items^.clear(); } }
+Job :: struct { batch: Batch, tally: int }
+
+batch_of :: proc(@(escape=stored) items: ^mut Items) -> Batch { return Batch{items}; }
+show :: proc(view: []int) {}
+
+at_the_end_of_a_block :: proc(items: ^mut Items) {
+	view: []int = {};
+	{
+		batch := Batch{items};
+		view = batch.items^[:];
+	}
+	show(view);
+}
+
+before_a_result_is_read :: proc(items: ^mut Items) -> []int {
+	batch := Batch{items};
+	return batch.items^[:];
+}
+
+dropped :: proc(items: ^mut Items) {
+	job := Job{Batch{items}, 1};
+	view := job.batch.items^[:];
+	drop(job);
+	show(view);
+}
+
+dropped_in_a_box :: proc(items: ^mut Items) {
+	batch := box(Batch{items});
+	view := batch^.items^[:];
+	drop(batch);
+	show(view);
+}
+
+replaced :: proc(items: ^mut Items, others: ^mut Items) {
+	batch := Batch{items};
+	view := batch.items^[:];
+	batch = Batch{others};
+	show(view);
+}
+
+replaced_through_a_pointer :: proc(batch: ^mut Batch, @(escape=stored) items: ^mut Items) {
+	view := batch^.items^[:];
+	batch^ = Batch{items};
+	show(view);
+}
+
+cleared :: proc(batches: inout [dynamic]Batch) {
+	view := batches[0].items^[:];
+	batches.clear();
+	show(view);
+}
+
+popped :: proc(batches: inout [dynamic]Batch) {
+	view := batches[0].items^[:];
+	_ = batches.pop();
+	show(view);
+}
+
+discarded :: proc(items: ^mut Items) {
+	view := items^[:];
+	batch_of(items);
+	show(view);
+}
+
+exchanged :: proc(batch: inout Batch, @(escape=stored) items: ^mut Items) {
+	view := batch.items^[:];
+	_ = exchange(inout batch, Batch{items});
+	show(view);
+}
+
+main :: proc() {}

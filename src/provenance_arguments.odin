@@ -317,14 +317,20 @@ prov_call_argument :: proc(
 		}
 		// A callee given a mutable carrier may write what it names, below where
 		// the argument points, as `[count]` for `&mut h^.count` or a record
-		// holding it, and through what that holds; a read-only one reads it.
+		// holding it; a read-only one reads it. Either way it may write through a
+		// mutable carrier stored there.
 		if type_carries_borrow(c, param_type).mutable {
 			prov_write_through(graph, actual, nil, expr_span(argument), "mutable argument")
 			if reached >= 0 {
 				prov_write_through(graph, prov_one(graph, reached), nil, expr_span(argument), "mutable argument")
 			}
-		} else if type_is_carrier(c, param_type) {
-			prov_read_through(graph, actual, nil, expr_span(argument))
+		} else {
+			if type_is_carrier(c, param_type) {
+				prov_read_through(graph, actual, nil, expr_span(argument))
+			}
+			if reached >= 0 {
+				prov_write_reached(graph, reached, expr_span(argument), "mutable argument")
+			}
 		}
 		if reserving.form != .None {
 			prov_use_reached_in_record(graph, v, index, argument, actual, param_type)
@@ -553,11 +559,20 @@ prov_use_reached :: proc(graph: ^Flow_Graph, slots: []int, parameter: Type_Id, s
 	return prov_load_reached(graph, slots, span, reads_only = copy && !carrier_is_mutable(c, parameter))
 }
 
-// Whether a mutable carrier may be stored where a carrier of `type` points.
+// A write through each mutable carrier that the load into `reached` read, and through no
+// read-only one (`Prov_Event.reached`).
+@(private)
+prov_write_reached :: proc(graph: ^Flow_Graph, reached: int, span: Span, verb: string) {
+	if first := prov_write_through(graph, prov_one(graph, reached), nil, span, verb); first >= 0 {
+		for &event in graph.blocks[graph.current].prov[first:] { event.reached = reached + 1 }
+	}
+}
+
+// Whether a mutable carrier may be stored where a carrier of `type` points, or any number
+// of loads below that.
 @(private = "file")
 prov_carrier_reaches_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
-	info := underlying_info(c, type)
-	return info != nil && type_is_carrier(c, type) && !type_is_region_provider(c, type) && type_carries_borrow(c, info.element).mutable
+	return type_is_carrier(c, type) && !type_is_region_provider(c, type) && type_leads_to_mutable(c, type)
 }
 
 // One load of all that the carriers in `slots` reach, into a slot of its own.
@@ -597,9 +612,7 @@ prov_use_reached_in_record :: proc(
 	for slot in held {
 		// One standing for every carrier below its path may point at anything.
 		holds := prov_held_in(graph, slot)
-		info := underlying_info(c, holds.type)
-		if graph.prov_slots[slot].borrow != nil || !holds.carrier ||
-		   holds.type != INVALID_TYPE && (info == nil || !type_carries_borrow(c, info.element).mutable) {
+		if graph.prov_slots[slot].borrow != nil || !holds.carrier || holds.type != INVALID_TYPE && !prov_carrier_reaches_mutable(c, holds.type) {
 			continue
 		}
 		append(&carriers, slot)
@@ -608,7 +621,7 @@ prov_use_reached_in_record :: proc(
 		graph.has_content_load = true
 		reached := prov_temp_slot(graph)
 		prov_emit(graph, Prov_Event{kind = .Load, slot = reached, into = carriers[:], load = .Deep, span = span, repeats_inner = true})
-		prov_write_through(graph, prov_one(graph, reached), nil, span, "mutable argument")
+		prov_write_reached(graph, reached, span, "mutable argument")
 	}
 }
 
@@ -662,14 +675,74 @@ prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][
 			// A record passed by value hands over the carriers its place holds.
 			into = prov_join(graph, into, prov_carrier_slots(graph, argument))
 		}
-		reaches ||= type_carries_borrow(c, held).mutable
+		reaches ||= type_carries_borrow(c, held).mutable ||
+		            type_leads_to_mutable(c, held) && !(call_packs(v, index) && !prov_pack_may_write(graph, v))
 	}
 	if !reaches {
 		return
 	}
 	prov_use_reached_beside(graph, v, actuals)
+	prov_use_reached_in_place(graph, v, actuals)
 	graph.has_content_load = true
 	prov_emit(graph, Prov_Event{kind = .Load, slot = prov_temp_slot(graph), into = into, load = .At_Once, span = v.span, repeats_inner = true})
+}
+
+// design.md "Weakening and reborrows": an argument given by its place, as an `inout` one
+// or a receiver is, lets the callee write through each mutable carrier stored there, as
+// `&mut place` does. So does a capturing procedure value, through what it borrowed, a
+// `dyn` view a slot is called on, and each operand of a variadic pack.
+@(private = "file")
+prov_use_reached_in_place :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) {
+	c := graph.k.c
+	for argument, index in v.bound {
+		type := prov_parameter_type(graph, v, index)
+		by_place := param_mode_is_pointer(prov_input_call(graph, v).arguments[index].mode) || type_is_capture_record(c, type) ||
+		            index == 0 && prov_dispatches_on_view(c, v) || call_packs(v, index) && prov_pack_may_write(graph, v)
+		mutable := type_carries_borrow(c, type).mutable || type_leads_to_mutable(c, type)
+		if by_place && mutable {
+			prov_write_held(graph, actuals[index], place_root_symbol(argument), v.span, "mutable argument")
+		}
+	}
+}
+
+// Whether a callee may write through what the variadic pack of `v` holds: not where it only
+// prints, and each operand's `format` is a generated one.
+@(private = "file")
+prov_pack_may_write :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> bool {
+	c := graph.k.c
+	if !dyn_views_printing(c, slice_element(c, prov_parameter_type(graph, v, v.variadic_slot))) {
+		return true
+	}
+	for packed in v.variadic_pack {
+		if from := prov_repr(graph, packed.value).erased_from; from == INVALID_TYPE || type_prints_through_method(c, from) {
+			return true
+		}
+	}
+	return false
+}
+
+// Code given the value of `id`, which holds `held` or is the place `held` lends, may write
+// through each mutable carrier there and below.
+@(private)
+prov_write_held :: proc(graph: ^Flow_Graph, held: []int, id: Symbol_Id, span: Span, verb: string) {
+	if len(held) == 0 {
+		return
+	}
+	graph.has_content_load = true
+	reached := prov_temp_slot(graph)
+	if sym := symbol_of(graph.k.c, id); sym != nil {
+		graph.prov_slots[reached].name = identifier_text(graph.k.c, sym.name)
+	}
+	prov_emit(graph, Prov_Event{kind = .Load, slot = reached, into = held, load = .At_Once, span = span, repeats_inner = true})
+	prov_write_reached(graph, reached, span, verb)
+	// The load reads the carriers of a named place, and not those of a value.
+	for slot in held {
+		as := prov_held_in(graph, slot)
+		mutable := as.carrier && as.mutable || prov_slot_is_reborrow(graph, slot, mutable_only = true)
+		if mutable && !prov_slot_is_stored(graph.prov_slots[slot]) {
+			prov_write_through(graph, prov_one(graph, slot), nil, span, verb)
+		}
+	}
 }
 
 // A place an argument lends was used with all it reaches where the argument was

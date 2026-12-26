@@ -657,6 +657,9 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		prov_lend_to_tasks(graph, v, callee, actuals)
 	}
 	prov_use_reached_at_once(graph, v, actuals, borrowed)
+	if CONTAINER_OP_EFFECTS[input.container] & {.Drops_Contents, .Drops_Element} != {} {
+		prov_hook_writes(graph, actuals[0], input.arguments[0].type, place_root_symbol(v.bound[0]), v.span)
+	}
 	if len(borrowed) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = borrowed, span = v.span, hands_on = true})
 	}

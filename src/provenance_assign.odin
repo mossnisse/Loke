@@ -79,7 +79,7 @@ prov_declare :: proc(graph: ^Flow_Graph, d: ^Decl, value_loans: [][]int) {
 		if sym == nil || sym.kind != .Var {
 			// `_ := value` drops it where it is, as `_ = value` does.
 			if sym == nil && !d.destructure.active && symbol_index < len(d.values) {
-				prov_discarded_drop_effects(graph, d.values[symbol_index])
+				prov_discarded_drop_effects(graph, d.values[symbol_index], symbol_index < len(value_loans) ? value_loans[symbol_index] : nil)
 			}
 			continue
 		}
@@ -354,7 +354,7 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 			}
 			// `_ = value` drops the value in its turn.
 			if is_discard(target) && !s.destructure.active {
-				prov_discarded_drop_effects(graph, value)
+				prov_discarded_drop_effects(graph, value, sources)
 			}
 			prov_release_hold(graph, unwritten, expr_span(target))
 			provider_assign_end(graph, target)

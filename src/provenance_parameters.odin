@@ -178,6 +178,8 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 		known := false // whether `paths` are all the carriers the storage may hold
 		if element := prov_pointee_type(c, holder); element != INVALID_TYPE {
 			paths, known = carrier_shape(c, element), true
+		} else if kind := underlying_kind(c, holder); kind == .String_View || kind == .CString_View {
+			known = true // text holds none
 		} else if held == Loan_Id(index) {
 			from := loan.pointee > 0 ? pointee[loan.pointee - 1:][:1] : loan.depth > 0 && type_is_carrier(c, type) ? carrier_pointee_shape(c, type) : shape
 			paths, known = prov_paths_below(graph, from, max(loan.depth, 1) - 1)

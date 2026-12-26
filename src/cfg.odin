@@ -1141,8 +1141,7 @@ walk_flow_stmt :: proc(graph: ^Flow_Graph, stmt: Stmt, extend := false, lends :=
 
 	case ^Stmt_Expr:
 		for expr in s.exprs {
-			walk_flow_expr(graph, expr)
-			prov_discarded_drop_effects(graph, expr)
+			prov_discarded_drop_effects(graph, expr, walk_flow_expr(graph, expr))
 		}
 
 	case ^Stmt_Assign:

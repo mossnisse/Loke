@@ -1,0 +1,30 @@
+L0641
+@17:3
+`batch` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@24:2
+`batch` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@31:2
+`job` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@38:2
+`batch` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@45:2
+`batch` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@51:2
+`batch` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@57:2
+`batches` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@63:6
+`batches` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@69:11
+`items` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@75:6
+`batch` cannot be used here: a read-only reborrow of it is still in use

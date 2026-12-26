@@ -721,7 +721,18 @@ prov_overwritten_drop_use :: proc(graph: ^Flow_Graph, type: Type_Id, root: Root_
 	held := root != NO_ROOT ? prov_content_at(graph, root, path) : prov_load_content(graph, through, path, type, span)
 	if len(held) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span})
+		prov_hook_writes(graph, held, type, root != NO_ROOT ? graph.roots[int(root)].symbol : INVALID_SYMBOL, span)
 		prov_reach(graph, held, span)
+	}
+}
+
+// design.md "Weakening and reborrows": a `drop` hook is a call given the value, which holds
+// `held`, so it may write through each mutable carrier there.
+@(private)
+prov_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
+	c := graph.k.c
+	if type_drop_runs_hook(c, type) && (type_carries_borrow(c, type).mutable || type_leads_to_mutable(c, type)) {
+		prov_write_held(graph, held, id, span, "drop")
 	}
 }
 
@@ -757,9 +768,11 @@ prov_drop_use :: proc(graph: ^Flow_Graph, id: Symbol_Id, span: Span, at_scope_ex
 	if !prov_drop_reads(graph, id) {
 		return
 	}
-	prov_emit(graph, Prov_Event{kind = .Live, sources = prov_content_slots(graph, id), span = span})
+	held := prov_content_slots(graph, id)
+	prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span})
 	// The hook may read or write through what the value holds.
-	prov_reach(graph, prov_content_slots(graph, id), span)
+	prov_hook_writes(graph, held, symbol_of(graph.k.c, id).type, id, span)
+	prov_reach(graph, held, span)
 	if at_scope_exit {
 		graph.scope_drops[span] = true
 	}
@@ -776,6 +789,7 @@ prov_extended_drop :: proc(graph: ^Flow_Graph, root: Prov_Root, effects_at, span
 		return
 	}
 	prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span})
+	prov_hook_writes(graph, held, root.dropped, INVALID_SYMBOL, span)
 	graph.scope_drops[span] = true
 }
 

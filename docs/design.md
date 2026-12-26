@@ -8404,6 +8404,10 @@ relink :: proc(list: ^mut List) {
 }
 ```
 
+A value given by its place, `inout` or as a receiver, hands over the carriers it holds in the same
+way, as does a procedure value what it captured. Dropping a value whose `drop` hook runs is a call
+given that value.
+
 A call may also store what an argument holds elsewhere in the storage that
 argument reaches, which its signature does not say. What the call may run
 decides, as a call through a procedure value may run any body of its type. After

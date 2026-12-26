@@ -675,6 +675,28 @@ type_may_lead_to :: proc(c: ^Compiler, type, inner: Type_Id) -> bool {
 	return false
 }
 
+// Whether some load through the carriers in a value of `type` may read a mutable carrier,
+// however many loads down. What a `dyn` view points at may hold one.
+@(private)
+type_leads_to_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	if cached, found := c.leads_to_mutable[type]; found {
+		return cached
+	}
+	leads := false
+	reached := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
+	append(&reached, type)
+	for index := 0; index < len(reached) && !leads; index += 1 {
+		leads = index > 0 && type_carries_borrow(c, reached[index]).mutable
+		leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
+		walking := make(map[Type_Id]bool, context.temp_allocator)
+		carrier_leaves(c, reached[index], &leaves, &walking)
+		for leaf in leaves { leads ||= underlying_kind(c, leaf) == .Dyn }
+		for below in types_pointed_at(c, {reached[index]}, context.temp_allocator) { append_unique(&reached, below) }
+	}
+	c.leads_to_mutable[type] = leads
+	return leads
+}
+
 // The types one load through `types` reads: what every pointer and slice in a value
 // of one of them points at. Any other carrier says nothing of what it views.
 @(private)
