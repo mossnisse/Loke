@@ -479,3 +479,22 @@ f :: proc(q: inout container.Deque(Item)) {
 The receiver is checked as a value, which selects the overload that returns one, before the
 method is known to need a place. `(&mut q[0]).bump()` works. The same call on an element of a
 dynamic array is accepted.
+
+### A copy of a mutable pointer is held to borrow the place its allocator was read from
+
+`clone` with a given allocator answers a value that is held to borrow what lent the allocator,
+where the value is or holds a mutable pointer or view:
+
+```loke
+put :: proc(items: inout [dynamic]^mut int, @(escape=stored) value: ^mut int) { items.append(value); }
+push :: proc(items: inout [dynamic]^mut int, @(escape=stored) value: ^mut int) {
+	put(inout items, value.clone(items.allocator()));     // error[L0641]
+}
+```
+
+The copy keeps only what `value` borrows, so the call is safe, and with `^int` it is accepted. The
+containers of `core:container` copy in this way, so `Deque`, `Small_Array`, `Slot_Map`, and the
+ordered ones report errors in the library's own source for an element that holds a mutable pointer or
+view. They have other refusals of the same kind, which are not reduced: in `Deque.append_moved`, a
+call of `self.grow` is held to leave a borrow of `self` for the next call. A dynamic array and a map
+take such elements.
