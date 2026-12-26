@@ -659,8 +659,9 @@ prov_read_carrier :: proc(graph: ^Flow_Graph, operand: Expr, reads_only: bool) -
 	return walk_flow_expr(graph, operand)
 }
 
-// Consuming a value: read what it held, then end the source's own storage. The
-// borrows inside it survive, which one of the source itself cannot.
+// Consuming a value: read what it held, which uses it as a copy would, then end the
+// source's own storage. The borrows inside it survive, which one of the source itself
+// cannot.
 @(private)
 prov_consume :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) -> []int {
 	source := place
@@ -671,6 +672,9 @@ prov_consume :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) 
 	consumed: []int
 	if root, path, ok := prov_place_of(graph, source); ok {
 		consumed = prov_content_at(graph, root, path)
+		if len(consumed) > 0 {
+			prov_emit(graph, Prov_Event{kind = .Live, sources = consumed, span = span})
+		}
 	}
 	// A bare carrier holds its loans in its own slot rather than as content, and
 	// they move with it.

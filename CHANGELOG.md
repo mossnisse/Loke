@@ -11,6 +11,10 @@ checklist.
 
 ### Breaking changes
 
+- `move(x)` uses the mutable pointers and views that `x` holds, as a copy of `x` does ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). After `kept := x.items`, a closure given
+  `move(x)` could clear the array while a view taken through `kept` was read. It is `L0641`. Upgrade by
+  ending the use of `kept` before the move.
 - A value that borrows the place it is moved out of, or the place it is stored in, holds that borrow
   when the place's storage goes ([Values that contain
   borrows](docs/design.md#values-that-contain-borrows)). With `row` holding an array and a view,

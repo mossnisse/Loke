@@ -1,0 +1,44 @@
+package main;
+
+// design.md "Weakening and reborrows": moving a value uses the mutable carriers in it, as a
+// copy would, so what was taken from one before is not used beside the moved value.
+
+Items :: [dynamic]int;
+Handle :: struct { items: ^mut Items, spare: Items }
+Plain :: struct { items: ^mut Items, tally: int }
+show :: proc(n: int) {}
+
+into_a_local :: proc(@(escape=stored) items: ^mut Items) {
+	from := Handle{items, {}};
+	kept := from.items;
+	to := move(from);
+	to.items^.clear();
+	kept^.append(1);
+}
+
+of_plain_parts :: proc(@(escape=stored) items: ^mut Items) {
+	from := Plain{items, 0};
+	kept := from.items;
+	to := move(from);
+	to.items^.clear();
+	kept^.append(1);
+}
+
+into_a_capture :: proc(@(escape=stored) items: ^mut Items) {
+	from := Handle{items, {}};
+	kept := from.items;
+	empty := proc() capture(move(from)) { from.items^.clear(); };
+	view := kept^[:];
+	empty();
+	show(view[0]);
+}
+
+out_of_an_array :: proc(@(escape=stored) items: ^mut Items) {
+	from := [dynamic]^mut Items{items};
+	kept := from[0];
+	to := move(from);
+	to[0]^.clear();
+	kept^.append(1);
+}
+
+main :: proc() {}
