@@ -1042,6 +1042,9 @@ checklist.
 
 ### Fixed
 
+- A method that changes its receiver can be called on what an index operator gives, or on a part of
+  it: `queue[0].bump()` and `queue[0].items.append(1)` were L0359 where the type also has an
+  `operator([])` that returns a value ([Indexing and slicing](docs/design.md#indexing-and-slicing)).
 - A container that `make` or `try_make` returns holds no borrow, so one of pointers or views may be
   stored behind a parameter, and so may what is read out of it ([Values that contain
   borrows](docs/design.md#values-that-contain-borrows)). It was `L0647` for "unknown storage".

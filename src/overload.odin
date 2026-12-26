@@ -597,7 +597,6 @@ rejection_text :: proc(k: ^Checker, cand: Candidate) -> string {
 }
 
 // Places, ranks, and records why a rejected candidate is rejected.
-@(private = "file")
 build_candidate :: proc(k: ^Checker, symbol_id: Symbol_Id, args: []Arg_Info, site: Span) -> Candidate {
 	if template := generic_template_for(k, symbol_id); template != nil && template.kind == .Procedure {
 		return build_generic_candidate(k, template, args, site)

@@ -21,6 +21,8 @@ Expr_Position :: enum u8 {
 	// The callee of a call: a method selector or a payload variant is about to
 	// be called rather than used as a value.
 	Callee,
+	// The callee of a method call whose receiver has to be a place.
+	Mutating_Callee,
 	// design.md "Indexing and slicing": a place position requires an `inout`
 	// `operator([])`.
 	Place,
@@ -39,7 +41,7 @@ Expr_Position :: enum u8 {
 // and never inserts.
 operand_position :: proc(position: Expr_Position) -> Expr_Position {
 	switch position {
-	case .Place, .Projected, .Insert:
+	case .Place, .Projected, .Insert, .Mutating_Callee:
 		return .Projected
 	case .Sliced_Mutably:
 		return .Sliced_Mutably
@@ -597,7 +599,7 @@ annotate_symbol_use :: proc(k: ^Checker, v: ^Expr_Base, symbol_id: Symbol_Id, na
 
 @(private = "file")
 check_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_Id, position: Expr_Position) {
-	callee := position == .Callee
+	callee := position == .Callee || position == .Mutating_Callee
 
 	// The parser reported the missing name. The operand is still checked, so
 	// an editor sees its type, and no lookup reports a second time.

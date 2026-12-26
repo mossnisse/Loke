@@ -39,6 +39,7 @@ check_call :: proc(k: ^Checker, v: ^Expr_Call, expected: Type_Id) {
 	if selector != nil {
 		selector.receiver_checked = false
 	}
+	written := reaches_through_index(v.callee) ? clone_expr(k.c, v.callee) : nil
 	if check_compile_time_callee(k, v, expected) {
 		if selector != nil {
 			selector.receiver_checked = false
@@ -57,7 +58,7 @@ check_call :: proc(k: ^Checker, v: ^Expr_Call, expected: Type_Id) {
 		return
 	}
 	if callee_base.resolution.kind == .Method {
-		check_method_call(k, v, v.callee.(^Expr_Selector))
+		check_method_call(k, v, v.callee.(^Expr_Selector), written)
 		return
 	}
 	if callee_base.resolution.kind == .Union_Variant {
@@ -80,7 +81,7 @@ check_call :: proc(k: ^Checker, v: ^Expr_Call, expected: Type_Id) {
 
 	info := underlying_info(k.c, callee_type)
 	if info == nil || info.kind != .Proc {
-		if !check_callable_value_call(k, v, callee_type) {
+		if !check_callable_value_call(k, v, callee_type, written) {
 			report_not_callable(k, v, callee_type)
 		}
 		return
@@ -245,15 +246,71 @@ settle_call :: proc(k: ^Checker, v: ^Expr_Call, result: Type_Id, result_inout: b
 // but never a field named `call`. The callee was checked already and becomes
 // the receiver.
 @(private = "file")
-check_callable_value_call :: proc(k: ^Checker, v: ^Expr_Call, callee_type: Type_Id) -> bool {
+check_callable_value_call :: proc(k: ^Checker, v: ^Expr_Call, callee_type: Type_Id, written: Expr) -> bool {
 	span := expr_span(v.callee)
 	sel := synth_selector(k.c, v.callee, "call", span)
 	if !select_call_method(k, sel, callee_type) {
 		return false
 	}
 	v.callee = sel
-	check_method_call(k, v, sel)
+	check_method_call(k, v, sel, written)
 	return true
+}
+
+// design.md "Indexing and slicing": an index in a receiver is checked as a value,
+// before the method that may need a place is known.
+@(private = "file")
+reaches_through_index :: proc(callee: Expr) -> bool {
+	e := callee
+	for e != nil {
+		#partial switch v in e {
+		case ^Expr_Selector:
+			e = v.operand
+		case ^Expr_Index:
+			return true
+		case:
+			return false
+		}
+	}
+	return false
+}
+
+// Whether a candidate would take the receiver of `args` were it a place, and none
+// takes it as the value it is.
+@(private = "file")
+receiver_must_be_place :: proc(k: ^Checker, candidates: []Symbol_Id, args: []Arg_Info, site: Span) -> bool {
+	if is_inout_place(k, args[0].expr) {
+		return false
+	}
+	mutating := false
+	for candidate in candidates {
+		if sym := symbol_of(k.c, candidate); sym != nil && sym.receiver == .Inout {
+			mutating = true
+		} else if build_candidate(k, candidate, args, site).viable {
+			return false
+		}
+	}
+	return mutating
+}
+
+// Checks the callee of `v` again, from `written`, with its receiver as a place. Nil
+// when that has none, which is reported.
+@(private = "file")
+select_method_of_place :: proc(k: ^Checker, v: ^Expr_Call, written: Expr) -> ^Expr_Selector {
+	sel, is_selector := written.(^Expr_Selector)
+	selected: bool
+	if is_selector && expr_base(v.callee).resolution.kind == .Method && sel.name.text == v.callee.(^Expr_Selector).name.text {
+		selected = check_expr(k, sel, position = .Mutating_Callee) != INVALID_TYPE || sel.resolution.kind == .Method
+	} else {
+		type := check_single_expr(k, written, position = .Projected)
+		sel = synth_selector(k.c, written, "call", expr_span(written))
+		selected = type != INVALID_TYPE && select_call_method(k, sel, type)
+	}
+	if !selected {
+		return nil
+	}
+	v.callee = sel
+	return sel
 }
 
 // Whether a procedure wrote a result that did not resolve. `Symbol.result` is
@@ -420,7 +477,8 @@ all_procedures :: proc(k: ^Checker, candidates: []Symbol_Id) -> bool {
 // is implicit; a consuming one is written `move(value).method()` (design.md
 // "Receiver forms").
 @(private = "file")
-check_method_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
+check_method_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, written_callee: Expr) {
+	sel := sel
 	receiver := sel.operand
 	receiver_base := expr_base(receiver)
 	// design.md "Borrowed dynamic interface values": a `dyn` slot call
@@ -435,6 +493,20 @@ check_method_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
 	written, args_ok := collect_call_arguments(k, v.args, candidates, 1)
 	if !args_ok {
 		return
+	}
+	args := make([]Arg_Info, len(written) + 1, context.temp_allocator)
+	args[0] = arg_from_expr(receiver)
+	args[0].is_receiver = true
+	copy(args[1:], written)
+	if written_callee != nil && receiver_must_be_place(k, candidates, args, v.span) {
+		sel = select_method_of_place(k, v, written_callee)
+		if sel == nil {
+			return
+		}
+		receiver = sel.operand
+		candidates = method_candidates(k, expr_base(receiver).type, method_name)
+		args[0] = arg_from_expr(receiver)
+		args[0].is_receiver = true
 	}
 	// A place receiver that every candidate consumes needs `move`; say so directly
 	// rather than as a failed overload match.
@@ -455,10 +527,6 @@ check_method_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) {
 	   !check_inout_place(k, receiver, sel.name.span, "the receiver of a mutating method") {
 		return
 	}
-	args := make([]Arg_Info, len(written) + 1, context.temp_allocator)
-	args[0] = arg_from_expr(receiver)
-	args[0].is_receiver = true
-	copy(args[1:], written)
 
 	description := fmt.tprintf("method `%s`", sel.name.text)
 	cand, resolved := resolve_overload(k, v.span, description, candidates, args)
