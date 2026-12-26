@@ -757,6 +757,9 @@ checklist.
 - A report about a value that an `Option` or a `Result` would hold, or about one of those where what
   it holds is wanted, says how to write it, `.some(value)` or `or_else`. A member another language
   gives a container, such as `push`, `size`, `put`, or `contains`, is reported with Loke's own.
+- More errors say what to write instead: `x := 6;` for a declared `x`, `total = 1;` for one that is
+  not, a condition that is a number or a pointer, a number or text that needs a written conversion,
+  an assignment to a value parameter, `'ab'`, `0..10`, and `[1, 2, 3]`.
 - A name that means nothing is reported with a guess at what was meant: the declared name, field,
   member, variant, or parameter spelled nearly alike (``did you mean `count`?``); the bundled
   package that is not imported (`import "core:encoding/json";`), that declares the name

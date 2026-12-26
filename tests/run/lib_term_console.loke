@@ -5,7 +5,9 @@ package main; import "core:fmt"; import "core:io"; import "core:term"; import "c
 //
 // The program reads `CONIN$`, so it needs a console but not a console stdin; one
 // started without a console allocates its own. Every mode it changes it puts
-// back, because the console is usually the one the test run is using.
+// back, because the console is usually the one the test run is using. A full run
+// has two of these at once, plain and under AddressSanitizer, so each waits for its
+// turn: it would read the other's keys.
 
 foreign import kernel32 "system:kernel32.lib";
 
@@ -17,6 +19,10 @@ foreign kernel32 {
 	) -> int ---;
 	@(link_name="CloseHandle")
 	close_handle :: proc "stdcall" (handle: int) -> i32 ---;
+	@(link_name="CreateMutexA")
+	create_mutex :: proc "stdcall" (security: rawptr, owned: i32, name: cstring_view) -> int ---;
+	@(link_name="WaitForSingleObject")
+	wait_for_single_object :: proc "stdcall" (handle: int, milliseconds: u32) -> u32 ---;
 	@(link_name="AllocConsole")
 	alloc_console :: proc "stdcall" () -> i32 ---;
 	@(link_name="SetStdHandle")
@@ -75,6 +81,9 @@ invalid :: proc(event: Result(term.Key_Event, io.Error)) {
 }
 
 main :: proc() {
+	// Never released: the next one's wait ends when this process does.
+	turn := create_mutex(nil, 0, "loke-lib-term-console");
+	wait_for_single_object(turn, 60_000);
 	console := open_input();
 	if (console == -1) {
 		alloc_console();
@@ -94,8 +103,12 @@ main :: proc() {
 	press(console, 13, 13);
 	fmt.println(term.read_line());
 	// Windows 10's console drops what passes the first read's buffer, which once
-	// cut this line to its first 510 characters.
-	for (i := 0; i < 1000; i += 1) { press(console, 65, 'a'); }
+	// cut this line to its first 510 characters. It is written in one call, as each
+	// waits for the console's own process, which a busy machine is slow to run.
+	line: [2000]Record = {};
+	for (i := 0; i < line.len(); i += 1) { line[i] = Record{1, 0, i32(1 - i % 2), 1, 65, 0, 97, 0}; }
+	written: u32 = 0;
+	write_console_input(console, &line, u32(line.len()), &mut written);
 	press(console, 0, 0xD83D);
 	press(console, 0, 0xDE00);
 	press(console, 13, 13);

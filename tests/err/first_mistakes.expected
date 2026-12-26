@@ -1,0 +1,42 @@
+L0358
+@5:2
+a value parameter is immutable and cannot be an assignment destination
+copy it into a variable to change the copy, or declare it `inout` to change the caller's
+L0304
+@11:2
+`count` is already declared in this scope
+`count` is declared here
+a new value is given by `count = value;`
+L0315
+@12:2
+unknown name `total`
+a variable is declared by `total := value;`
+L0355
+@13:6
+a condition must be `bool`, found `int`
+a number is compared, as in `value != 0`
+L0355
+@15:6
+a condition must be `bool`, found `^int`
+a pointer is compared, as in `value != nil`
+L0310
+@17:15
+cannot initialise `int` with `f64`
+a conversion is written: `int(value)`
+L0310
+@18:15
+cannot initialise `f32` with `f64`
+a conversion is written: `f32(value)`
+L0231
+@20:12
+an array type has one length, and its elements are written in braces: `[3]int{1, 2, 3}`
+L0231
+@21:23
+an array type has one length, and its elements are written in braces: `[3]int{1, 2, 3}`
+L0223
+@22:17
+a range leaves out its end, `lo..<hi`, or includes it, `lo..=hi`
+L0305
+@23:11
+`count` shadows an outer declaration
+`count` is declared here

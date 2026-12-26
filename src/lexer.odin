@@ -747,7 +747,7 @@ rune_literal :: proc(l: ^Lexer) -> Token {
 					l,
 					span_from(l, lo),
 					"L0107",
-					"a character literal holds exactly one character",
+					"a character literal holds exactly one character; text is written in double quotes",
 				)
 			}
 		} else if valid {

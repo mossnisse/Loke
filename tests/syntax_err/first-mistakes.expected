@@ -1,0 +1,12 @@
+L0107
+@4:13
+a character literal holds exactly one character; text is written in double quotes
+L0231
+@5:12
+an array type has one length, and its elements are written in braces: `[3]int{1, 2, 3}`
+L0231
+@6:13
+an array type has one length, and its elements are written in braces: `[3]int{1, 2, 3}`
+L0223
+@7:17
+a range leaves out its end, `lo..<hi`, or includes it, `lo..=hi`

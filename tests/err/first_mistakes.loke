@@ -1,0 +1,24 @@
+package first_mistakes;
+
+// What a program's first mistakes are told besides what is wrong.
+double :: proc(x: int) -> int {
+	x = x * 2;
+	return x;
+}
+
+main :: proc() {
+	count := 5;
+	count := 6;
+	total = count;
+	if (count) { }
+	p := &count;
+	if (p) { }
+	ratio := 1.5;
+	whole: int = ratio;
+	small: f32 = ratio;
+	name: string = "Ada";
+	list := [1, 2, 3];
+	grid: [2][2]int = [[1, 2], [3, 4]];
+	foreach (i in 0..10) { count += i; }
+	foreach (count in 0..<2) { }
+}

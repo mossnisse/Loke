@@ -1571,6 +1571,7 @@ report_not_assignable :: proc(k: ^Checker, base: ^Expr_Base, what: string) {
 		errorf(k.c, base.span, "L0358", "a constant cannot be %s", what)
 	case .Value_Parameter:
 		errorf(k.c, base.span, "L0358", "a value parameter is immutable and cannot be %s", what)
+		add_notef(k.c, NO_SPAN, "copy it into a variable to change the copy, or declare it `inout` to change the caller's")
 	case .Loop_Binding:
 		errorf(
 			k.c, base.span, "L0358",
@@ -1658,6 +1659,12 @@ check_condition :: proc(k: ^Checker, cond: Expr) -> bool {
 	}
 	if materialize(k, cond, TYPE_BOOL) && !type_is_boolean(k.c, expr_base(cond).type) {
 		errorf(k.c, expr_span(cond), "L0355", "a condition must be `bool`, found `%s`", type_name(k.c, type))
+		#partial switch underlying_kind(k.c, type) {
+		case .Int, .Float:
+			add_notef(k.c, NO_SPAN, "a number is compared, as in `value != 0`")
+		case .Pointer, .C_Pointer, .Raw_Pointer:
+			add_notef(k.c, NO_SPAN, "a pointer is compared, as in `value != nil`")
+		}
 	}
 	return true
 }
