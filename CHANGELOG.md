@@ -968,6 +968,9 @@ checklist.
 
 ### Fixed
 
+- What a loop over `copied()` binds borrows nothing of a slice, an array, or a dynamic array it was
+  copied out of ([Iteration adapters](docs/design.md#iteration-adapters)), so a copied pointer may
+  outlive the array it was in.
 - A container that `make` or `try_make` returns holds no borrow, so one of pointers or views may be
   stored behind a parameter, and so may what is read out of it ([Values that contain
   borrows](docs/design.md#values-that-contain-borrows)). It was `L0647` for "unknown storage".

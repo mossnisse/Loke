@@ -1728,10 +1728,14 @@ walk_foreach_binding_provenance :: proc(
 				}
 			}
 		}
-		// An iterator may hand back a copy of what is stored behind what it holds, as one
-		// over a `[]^T` does and `copied()` over any view.
 		if s.kind == .Protocol && sym != nil && type_carries_borrow(graph.k.c, sym.type).any {
-			loans = prov_join(graph, loans, prov_load_deep(graph, iterated, expr_span(s.iterable), copied = sym.type))
+			if path, copies := foreach_copied_element(graph, s); copies {
+				loans = prov_load_content(graph, iterated, prov_concat_path(graph, path, at), sym.type, expr_span(s.iterable), reads_only = true)
+			} else {
+				// An iterator may hand back a copy of what is stored behind what it
+				// holds, as one over a `[]^T` does.
+				loans = prov_join(graph, loans, prov_load_deep(graph, iterated, expr_span(s.iterable), copied = sym.type))
+			}
 		}
 		// The leaf starts as what the element holds, which only a store through
 		// it afterwards adds to.
@@ -1777,6 +1781,24 @@ walk_foreach_binding_provenance :: proc(
 			prov_note_traversal(graph, s, binding.symbol, at, element, iterated, elements, through)
 		}
 	}
+}
+
+// Where the elements that `copied()` copies are, below what its view borrows, for one over
+// a slice or a place that stores them in order: each copy holds what its element does, and
+// borrows nothing of the source.
+@(private = "file")
+foreach_copied_element :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) -> (path: []Proj_Step, copies: bool) {
+	view := underlying_info(graph.k.c, prov_type(graph, s.iterable))
+	if view == nil || view.adapter_kind != .Copied {
+		return nil, false
+	}
+	#partial switch underlying_kind(graph.k.c, view.key) {
+	case .Slice:
+		return nil, true
+	case .Array, .Dynamic_Array:
+		return prov_extend(graph, nil, proj_wild()), true
+	}
+	return nil, false
 }
 
 @(private = "file")

@@ -28,4 +28,14 @@ main :: proc() {
 	taken := [dynamic]Record{};
 	foreach (record in records[:].copied()) { taken.append(move(record)); }
 	fmt.println(taken[0].item^.n, taken[0].list.len());
+
+	// A copy borrows nothing of the storage it was copied out of.
+	last := &y;
+	{
+		items := [1]^Item{&x};
+		foreach (item in items[:].copied()) { last = item; }
+		owned := [dynamic]^Item{&x};
+		foreach (item in owned.copied()) { last = item; }
+	}
+	fmt.println(last^.n);
 }
