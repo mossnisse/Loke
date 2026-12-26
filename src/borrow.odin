@@ -9,6 +9,7 @@
 // `tests/run/m5b_trust_boundary.loke` keeps that list executable.
 package lokec
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "core:slice"
@@ -644,6 +645,8 @@ Prov_Solve :: struct {
 	// Scratch: the slots `live_place_bits` gathered, and the live slots holding a
 	// link (`live_reborrow_of`).
 	live_slots:   [dynamic]int,
+	// Scratch: a mask of loans of one root (`event_root_loans`).
+	met_loans:    []u8,
 	link_holders: [dynamic]int,
 	// Scratch: the loans a load has gone on through, and those it has yet to.
 	load_expanded: []bool,
@@ -852,6 +855,25 @@ next_live_loan :: proc(it: ^Live_Loans) -> (slot: int, index: int, ok: bool) {
 	}
 }
 
+// A few loans, as the bytes of a row from `first` on that name them.
+@(private)
+Loan_Mask :: struct {
+	bytes: []u8,
+	first: int,
+}
+
+// The first loan of `loans` that `slot` holds.
+@(private)
+held_loan :: proc(state: ^Prov_Solve, slot: int, loans: Loan_Mask) -> (index: int, held: bool) {
+	row := reach_row(state, state.reach, slot)[loans.first:]
+	for mask, at in loans.bytes {
+		if both := mask & row[at]; both != 0 {
+			return (loans.first + at) * 8 + int(intrinsics.count_trailing_zeros(both)), true
+		}
+	}
+	return
+}
+
 // Sets up `state` as a walk reaches `block`; false for a block no path reaches.
 @(private)
 solve_enter_block :: proc(state: ^Prov_Solve, block: ^Flow_Block) -> bool {
@@ -913,6 +935,7 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	state.released = make([]bool, state.loans, graph.alloc)
 	state.released_indices = make([dynamic]int, graph.alloc)
 	state.live_slots = make([dynamic]int, graph.alloc)
+	state.met_loans = make([]u8, state.row_bytes, graph.alloc)
 	state.link_holders = make([dynamic]int, graph.alloc)
 	state.load_expanded = make([]bool, state.loans, graph.alloc)
 	state.load_pending = make([]u8, state.row_bytes, graph.alloc)
@@ -1652,36 +1675,43 @@ settle_pointed_path :: proc(
 ) {
 	graph := state.graph
 	for below in pointing.below {
-		at := prov_concat_path(graph, path, merged ? nil : below)
-		found := false
-		for known in pointing.paths {
-			found ||= prov_same_path(known, at) || repeats && path_has_prefix(at, known)
-		}
-		if !found {
-			prov_add_pointed_path(graph, pointing, at)
+		at := Carried_Place{path, merged ? nil : below}
+		known := narrow_through(state, pointing, at, repeats, own, through)
+		if !known {
+			prov_add_pointed_path(graph, pointing, prov_concat_path(graph, at.path, at.below))
 			state.pointings_grew = true
 			note_pointing_changed(state, pointing)
+			narrow_through(state, pointing, at, repeats, own, through)
 		}
-		for len(pointing.through) < len(pointing.paths) {
-			all := make([]u8, (len(graph.place_loans) + 7) / 8, graph.alloc)
-			slice.fill(all, 0xff)
-			append(&pointing.through, all)
+	}
+}
+
+// Leaves the paths of `pointing` that `at` is in what a borrow there came through as well.
+// Whether one of them stands for `at`: the same place, or any it is in when `repeats`.
+@(private = "file")
+narrow_through :: proc(state: ^Prov_Solve, pointing: ^Prov_Pointing, at: Carried_Place, repeats: bool, own: int, through: []u8) -> (known: bool) {
+	graph := state.graph
+	for len(pointing.through) < len(pointing.paths) {
+		all := make([]u8, (len(graph.place_loans) + 7) / 8, graph.alloc)
+		slice.fill(all, 0xff)
+		append(&pointing.through, all)
+	}
+	for path, position in pointing.paths {
+		if !joined_has_prefix(at.path, at.below, path) {
+			continue
 		}
-		for known, position in pointing.paths {
-			if !path_has_prefix(at, known) {
-				continue
-			}
-			for &byte, index in pointing.through[position] {
-				kept := state.came_through[index]
-				if through != nil { kept |= through[index] }
-				if own >= 0 && own >> 3 == index { kept |= 1 << u8(own & 7) }
-				if byte &~ kept != 0 {
-					byte &= kept
-					note_pointing_changed(state, pointing)
-				}
+		known ||= repeats || len(path) == len(at.path) + len(at.below)
+		for &byte, index in pointing.through[position] {
+			kept := state.came_through[index]
+			if through != nil { kept |= through[index] }
+			if own >= 0 && own >> 3 == index { kept |= 1 << u8(own & 7) }
+			if byte &~ kept != 0 {
+				byte &= kept
+				note_pointing_changed(state, pointing)
 			}
 		}
 	}
+	return
 }
 
 @(private = "file")
@@ -1849,7 +1879,10 @@ mark_released :: proc(state: ^Prov_Solve, loans: []int, revived: bool, reach: []
 	if len(loans) == 0 {
 		return
 	}
-	for slot in 0 ..< state.slots {
+	for handle, slot in state.reach_handles {
+		if handle == 0 {
+			continue // an empty row, as most are where a block's own temporaries end
+		}
 		row := reach_row(state, reach, slot)
 		for index in loans {
 			stale := state.loans + index
@@ -1863,7 +1896,7 @@ mark_released :: proc(state: ^Prov_Solve, loans: []int, revived: bool, reach: []
 }
 
 // The loans of `root`, by index in `graph.loans`.
-@(private = "file")
+@(private)
 root_loans :: proc(state: ^Prov_Solve, root: Root_Id) -> []int {
 	if root == NO_ROOT || int(root) >= len(state.loans_of_root) {
 		return nil
@@ -2514,17 +2547,20 @@ publish_replaced_slots :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u
 solve_loan_liveness :: proc(state: ^Prov_Solve) {
 	graph := state.graph
 	queue := block_queue_last_first(graph)
+	// What the many blocks nothing follows leave with, as each unwind's last.
+	none := block_table_uniform(Slot_Use.None, state.slots, graph.alloc)
+	nowhere := block_table_uniform(NO_SPAN, state.slots, graph.alloc)
 	for id in worklist_pop(&queue) {
 		block := graph.blocks[id]
+		live_like, use_like := none, nowhere
 		mem.zero_slice(state.live)
 		slice.fill(state.uses, NO_SPAN)
-		first: ^Flow_Block
 		for successor in block.succs {
 			target := graph.blocks[successor]
 			if target.live_entry == nil {
 				continue
 			}
-			if first == nil { first = target }
+			if raw_data(live_like) == raw_data(none) { live_like, use_like = target.live_entry, target.use_entry }
 			for page, at in target.live_entry {
 				for value, offset in page {
 					index := at * BLOCK_TABLE_PAGE + offset
@@ -2535,8 +2571,8 @@ solve_loan_liveness :: proc(state: ^Prov_Solve) {
 				}
 			}
 		}
-		block_table_take(&block.live_exit, state.live, first == nil ? nil : first.live_entry, graph.alloc)
-		block_table_take(&block.use_exit, state.uses, first == nil ? nil : first.use_entry, graph.alloc)
+		block_table_take(&block.live_exit, state.live, live_like, graph.alloc)
+		block_table_take(&block.use_exit, state.uses, use_like, graph.alloc)
 		for index := len(block.prov) - 1; index >= 0; index -= 1 {
 			run_live_event(block.prov[index], state.live, state.uses)
 		}

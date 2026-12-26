@@ -574,8 +574,11 @@ prov_add_written_alias :: proc(graph: ^Flow_Graph, local: Storage_Id, alias: Wri
 	if inserted {
 		existing^ = make([dynamic]Written_Alias, 0, 2, graph.alloc)
 	}
-	for &known in existing {
-		if prov_merge_written_alias(&known, alias) {
+	// What one storage holds is often added to another in turn, and found there in turn.
+	for offset in 0 ..< len(existing) {
+		at := (graph.next_alias + offset) % len(existing)
+		if prov_merge_written_alias(&existing[at], alias) {
+			graph.next_alias = at + 1
 			return
 		}
 	}

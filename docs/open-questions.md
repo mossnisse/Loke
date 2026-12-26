@@ -196,9 +196,11 @@ a demonstrably smaller set of semantic rules.
   `U.number(1)`, with `U` also holding a `[65536]u8`, adds 64 KB to the executable: 40 of them make
   it 2.8 MB, against 0.2 for one. A `memset` and a store of the prefix that is not zero would
   avoid it.
-- **Many managed locals with a `defer` are slow to check.** n blocks
-  `{ defer t += 1; s := string("a"); t += s.len(); }` take 1.5 seconds at 2000 and 5 at 4000 with
-  `-doc`, from a static `foreach` or written out. The cause is not known.
+- **Many managed locals in one procedure are slow to check.** n blocks
+  `{ defer t += 1; s := string("a"); t += s.len(); }` take 0.9 seconds at 2000 and 2.8 at 4000 with
+  `-doc`. Each block makes a slot and four blocks of the flow graph, and the provenance solver
+  copies its tables of all slots in and out of every one. A table that knows which of its pages
+  still hold what a block keeps would copy only the rest.
 - **`llvm_const` hides an unexpected kind of value.** It ends in `return "0"`, and writes
   `null` for a pointer-like type whatever the value, where `llvm_type` calls `backend_fail`. No
   program is known to reach either.

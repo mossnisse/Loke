@@ -162,6 +162,28 @@ access_conflicts :: proc(graph: ^Flow_Graph, loan: Prov_Loan, event: Prov_Event)
 	return access_reaches(graph, loan, event) && (event.access != .Read || loan.mutable)
 }
 
+// The still-valid loans of `event`'s root that the event ends or, as an access, conflicts
+// with, few beside all the loans that every live slot holds.
+@(private = "file")
+event_root_loans :: proc(state: ^Prov_Solve, event: Prov_Event) -> Loan_Mask {
+	low, high := 0, 0
+	for index in root_loans(state, event.root) {
+		if state.ended[index] || event.kind == .Access && !access_conflicts(state.graph, state.graph.loans[index], event) {
+			continue
+		}
+		if high == 0 {
+			low = index >> 3
+			high = low
+		}
+		// The loans are in order, so a byte is cleared when it is first met.
+		for ; high <= index >> 3; high += 1 {
+			state.met_loans[high] = 0
+		}
+		bit_mark(state.met_loans, index)
+	}
+	return {state.met_loans[low:high], low}
+}
+
 @(private = "file")
 check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use, uses: []Span) {
 	graph := state.graph
@@ -177,14 +199,17 @@ check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use
 	case .Cross:
 		check_crossing(state, event)
 	case .Access:
-		it := live_loans(state, live)
-		for slot, index in next_live_loan(&it) {
-			loan := graph.loans[index]
-			if !access_conflicts(graph, loan, event) || event.access == .Read && graph.prov_slots[slot].read_only_hold {
+		conflicts := event_root_loans(state, event)
+		if len(conflicts.bytes) == 0 {
+			return
+		}
+		for use, slot in live {
+			if use == .None || event.access == .Read && graph.prov_slots[slot].read_only_hold {
 				continue
 			}
+			index := held_loan(state, slot, conflicts) or_continue
 			state.diagnostic_precision |= state.precision[slot]
-			report_borrow_conflict(state, event, loan, uses[slot])
+			report_borrow_conflict(state, event, graph.loans[index], uses[slot])
 			return
 		}
 	case .Task_Join:
@@ -203,15 +228,18 @@ check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use
 			}
 		}
 	case .Root_End:
-		it := live_loans(state, live)
-		for slot, index in next_live_loan(&it) {
-			loan := graph.loans[index]
+		outlived := event_root_loans(state, event)
+		if len(outlived.bytes) == 0 {
+			return
+		}
+		for use, slot in live {
 			// A result borrowing frame storage is the `Escape` event's error.
-			if loan.root != event.root || graph.prov_slots[slot].returned {
+			if use == .None || graph.prov_slots[slot].returned {
 				continue
 			}
+			index := held_loan(state, slot, outlived) or_continue
 			state.diagnostic_precision |= state.precision[slot]
-			report_root_outlived(state, event, loan, uses[slot])
+			report_root_outlived(state, event, graph.loans[index], uses[slot])
 			return
 		}
 	case .Escape:
@@ -493,14 +521,15 @@ check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Us
 		}
 	}
 	for loan, index in state.graph.place_loans {
-		if (event.access == .Read && !loan.mutable) || !place_loan_accessed(state, loan, event.path) {
+		if event.access == .Read && !loan.mutable {
 			continue
 		}
 		if !gathered {
 			carrying, gathered = live_place_bits(state, live, event.access == .Read), true
 		}
+		// Few of a body's place loans are still in use at one access.
 		later, lent := place_loan_use(state, index, live, uses, carrying)
-		if !lent {
+		if !lent || !place_loan_accessed(state, loan, event.path) {
 			continue
 		}
 		for carrier in event.into {

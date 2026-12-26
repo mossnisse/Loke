@@ -753,6 +753,8 @@ checklist.
 - A borrow conflict with what a parameter's default does is reported at each call that leaves the
   argument out, with a note at the default. It was reported at the default, once for all the calls
   of a procedure.
+- Checking borrows is faster in a procedure with many of them: `bench/json.loke` checks in 0.3
+  seconds rather than 0.7, and a call lending 2000 mutable borrows in 0.9 rather than 11.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.

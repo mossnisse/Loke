@@ -6,6 +6,8 @@ import "core:mem"
 
 // The state only the provenance modes build.
 Prov_State :: struct {
+	// Past the alias `prov_add_written_alias` found last, where it looks first.
+	next_alias:      int,
 	input: ^Prov_Input,
 	// The conversions the walk is evaluating the sources of (`prov_repr`).
 	converting: [dynamic]Prov_Converting,

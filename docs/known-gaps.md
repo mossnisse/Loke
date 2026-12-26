@@ -218,13 +218,13 @@ T :: struct { x: i32, y: [4000000000][0]u8 }
 @(export) f :: proc "c" (t: T) -> T { return t; }
 ```
 
-### Many mutable borrows in one statement take superlinear time to check
+### Rotating many pointers in one assignment takes superlinear time to check
 
-A call lending n mutable borrows, `reset(&mut x0, &mut x1, ...)`, takes 0.25 seconds at 500,
-1.7 at 1000, and about 17 at 2000. Each one copies the list of those before it, and emits
-a use of them all. Rotating n mutable pointers in one assignment, `p0, p1, ... = p1, p2, ...`,
-takes 0.1 seconds at 60, 0.7 at 120, and 6.5 at 240; its cause is not known. Splitting the
-statement avoids both.
+`p0, p1, ... = p1, p2, ...` over n mutable pointers takes 0.1 seconds at 60, 0.7 at 120, and 5 at
+240. Which storage a pointer may reach is one fact for the whole body, and each pass over the
+statement brings what one pointer reaches to the next one only, so n passes go over n sets of n
+places. Splitting the statement does not help. With the pointers in an array, `p[0], p[1], ... =
+p[1], p[2], ...`, 120 take 6 seconds.
 
 ### An attribute error in a generic is found only where it is instantiated
 
@@ -298,8 +298,8 @@ f :: proc(k: int, g: int = (proc() -> int capture(n = 5) { return n; })()) -> in
 
 ### Many reborrows kept lent in one loop take superlinear time to check
 
-Repeating the loop's line n times takes 1.5 seconds at 50 and 7.5 at 100, as each `u` may point
-at all the places those before it do:
+Repeating the loop's line n times takes 0.8 seconds at 50 and 4 at 100, as each `u` may point
+at all the places those before it do, each two steps longer than the last:
 
 ```loke
 N :: struct { n: int, kids: [dynamic]N }
@@ -311,6 +311,6 @@ f :: proc(root: ^mut N, c: bool) {
 }
 ```
 
-With `p` a pointer lent throughout, 2000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 22
-seconds. Pointers that may each name two storages are slow too: 2000 of
-`p := &h^.a; if (c) { p = &g^.a; }` take 13.
+With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 3.5
+seconds. Pointers that may each name two storages are slow too: 1000 of
+`{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
