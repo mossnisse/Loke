@@ -643,10 +643,10 @@ prov_link_retained :: proc(graph: ^Flow_Graph, event: Prov_Event, retained: Prov
 // one the place itself holds among them, publishes its loans as they are.
 @(private = "file")
 prov_retain_into_self :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, carrier: []int, mutable: bool) {
-	place := v.bound[index]
+	place, what := v.bound[index], "borrow"
 	named := prov_argument_is_place(graph, v, index)
 	if unary, is_unary := place.(^Expr_Unary); !named && is_unary && unary.op == .Amp {
-		place, named = unary.operand, true
+		place, what, named = unary.operand, "pointer", true
 	}
 	root, path, ok := prov_place_of(graph, place)
 	if !named || !ok {
@@ -662,11 +662,18 @@ prov_retain_into_self :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, car
 	prov_retain_root(graph, root, prov_borrow(graph, root, path, true, v.span, "pointer"), v.span, path)
 	// design.md "Escape levels": the callee may store any of the argument's
 	// content into any compatible part of it, so each part keeps its own
-	// sources, gains every other part's, and borrows the argument's own root.
+	// sources, gains every other part's, and borrows the argument's own root. That
+	// borrow stands for the argument's own loan, which another argument may keep whole.
+	parts := make([dynamic]int, 0, len(carrier), graph.alloc)
+	for part in carrier {
+		if prov_slot_fresh_loan(graph, part) == NO_LOAN {
+			append(&parts, part)
+		}
+	}
 	slots := prov_content_at(graph, root, path)
 	for slot in slots {
-		own := prov_borrow(graph, root, path, true, v.span, "borrow")
-		kept := prov_join(graph, prov_one(graph, slot), carrier)
+		own := prov_borrow(graph, root, path, true, expr_span(v.bound[index]), what)
+		kept := prov_join(graph, prov_one(graph, slot), parts[:])
 		prov_define_one_content(graph, slot, prov_join(graph, kept, own), v.span)
 	}
 	prov_link_retained_places(graph, carrier, slots, mutable, v.span)

@@ -1,0 +1,27 @@
+// design.md "Escape levels": the callee may keep a `@(escape=stored)` argument, in another
+// argument or in what it points at itself, and a `^mut T` it is given stays mutable.
+// tests/run/stored_argument_stays_mutable.loke holds the calls that are fine.
+package main;
+
+Item :: struct { view: []int, n: int, list: [dynamic]int }
+Store :: struct { kept: [dynamic]^mut Item }
+
+keep :: proc(s: ^mut Store, @(escape=stored) item: ^mut Item) { s^.kept.append(item); }
+swap_in :: proc(p: inout ^mut Item, @(escape=stored) item: ^mut Item) { p = item; }
+view_self :: proc(@(escape=stored) item: ^mut Item) { item^.view = item^.list[:]; }
+clear_list :: proc(@(escape=stored) item: ^mut Item) { item^.list.clear(); }
+
+read_while_kept :: proc() { x := Item{}; s := Store{}; keep(&mut s, &mut x); _ = x.n; s.kept[0]^.n = 1; }
+element_while_kept :: proc() {
+	x := Item{list = {1}};
+	s := Store{};
+	keep(&mut s, &mut x);
+	first := &x.list[0];
+	s.kept[0]^.list.clear();
+	_ = first^;
+}
+into_a_variable :: proc() { x, y := Item{}, Item{}; p := &mut y; swap_in(inout p, &mut x); _ = x.n; p^.n = 1; }
+cleared_under_a_view :: proc() { x := Item{list = {1}}; view := x.list[:]; clear_list(&mut x); _ = view[0]; }
+cleared_under_its_own_view :: proc() { x := Item{list = {1}}; view_self(&mut x); clear_list(&mut x); _ = x.view[0]; }
+
+main :: proc() {}

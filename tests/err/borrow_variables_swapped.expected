@@ -15,4 +15,4 @@ L0512
 `a` cannot be assigned here: a mutable borrow of it is still in use
 L0511
 @48:2
-this write of `a` is not compatible with the read-only borrow of it that is still in use
+this write of `a` is not compatible with the mutable borrow of it that is still in use

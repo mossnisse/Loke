@@ -56,6 +56,12 @@ checklist.
   With `m` a `map[int][2]^T`, `p := (m.find(1) or_else panic(""))^[1]` could leave `x` free where
   `p` is `&x`, so `p` was used after `x` had been dropped. It is `L0511`, `L0512`, `L0513`, `L0526`, or
   `L0641`. Upgrade by ending the use first, or by keeping `x` longer.
+- A `&mut x` given to a `@(escape=stored)` parameter is a mutable borrow, also where `x` holds
+  read-only views ([Escape levels](docs/design.md#escape-levels)). The call counted as a read of `x`
+  and what kept the pointer as a read-only borrow, so after `first := &x.list[0]`, a callee, or
+  `p^.list.clear()` through the `p` it was kept in, could free what `first` reads. It is `L0511`,
+  `L0512`, or `L0641`. Upgrade by ending the other use first, or by leaving `@(escape=stored)` off a
+  parameter that nothing keeps.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
