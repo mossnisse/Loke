@@ -1,0 +1,49 @@
+// design.md "@(stack_size=N)" and compiler-guide.md "Stack size": the argument
+// picks what uses the stack, and how much. Windowed, so that a process started
+// without standard handles has none; one given handles uses them.
+@(stack_size = 8 * MIB, subsystem = "windows")
+package main;
+
+import "core:os";
+import "core:thread";
+
+MIB :: 1024 * 1024;
+
+FRAME :: 4096;
+
+// Uses at least `frames` times `FRAME` bytes of stack.
+descend :: proc(frames: int) -> int {
+	local: [FRAME / size_of(int)]int = {};
+	local[frames % local.len()] = frames;
+	if (frames == 0) { return 0; }
+	return descend(frames - 1) + local[(frames * 7) % local.len()] % 2;
+}
+
+// Overflows inside the allocator, which runs on the same stack, as often as not.
+descend_allocating :: proc(depth: int) -> int {
+	numbers: [dynamic]int = {};
+	numbers.resize(300);
+	numbers[depth % 300] = depth;
+	if (depth < 0) { return 0; }
+	return descend_allocating(depth + 1) + numbers[(depth * 7) % 300];
+}
+
+// Past the 1 MiB an executable has without the attribute.
+fits :: proc() { assert(descend(3 * MIB / FRAME) >= 0); }
+overflows :: proc() { assert(descend(64 * MIB / FRAME) >= 0); }
+
+main :: proc() -> i32 {
+	switch (os.args[1]) {
+	case "fits": fits();
+	case "thread fits": _ = thread.spawn(fits); // dropping it joins
+	case "overflows": overflows();
+	case "thread overflows": _ = thread.spawn(overflows); // dropping it joins
+	case "allocator overflows": assert(descend_allocating(1) >= 0);
+	case: return 2;
+	}
+	return 5;
+}
+
+@(test) deep :: proc() { fits(); }
+@(test) too_deep :: proc() { overflows(); }
+@(test) after :: proc() {}

@@ -1,0 +1,5 @@
+// design.md "@(stack_size=N)": the value is an integer, a count of bytes.
+@(stack_size = "8M")
+package main;
+
+main :: proc() {}

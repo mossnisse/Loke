@@ -603,6 +603,32 @@ writes the handles directly, so its writes report an error instead. To keep the
 output, redirect it: `.\demo.exe > out.txt 2> err.txt`; a program started with
 redirected handles writes to them as any program does.
 
+## Stack size
+
+Without a say in it, a Windows executable reserves 1 MiB of stack for the main
+thread and for each thread it starts. A program that needs more asks for it in
+source, in bytes:
+
+```loke
+@(stack_size = 8 * 1024 * 1024)
+package main;
+```
+
+`lokec` writes the size into the executable, or into a `-test` build of the
+package. The main thread gets it, and so does every thread started with the
+default size: those of `core:thread`, whose pool workers run the program's
+tasks, and those of a foreign library that names no size. Only address space is
+reserved, and a thread takes up memory as its calls reach further down, so a
+large size costs a thread little. The attribute's rules are in
+[`@(stack_size)`](design.md#stack_sizen). Only the root package may write it: a
+package that others import has the default in its own test build, so tests that
+need more go in a package of their own that imports it.
+
+On Linux the attribute has no effect. The main thread's stack grows up to the
+limit the program was started with, which `ulimit -s` shows and sets, commonly
+8 MiB, and `core:thread`'s threads each reserve that much. An object build's
+host sizes its own threads.
+
 ## Inspecting a compilation
 
 A run takes at most one of these but `-keep-temps`, or of `-fmt`, `-migrate`,

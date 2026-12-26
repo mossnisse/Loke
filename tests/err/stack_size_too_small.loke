@@ -1,0 +1,5 @@
+// design.md "@(stack_size=N)": the smallest stack is 64 KiB.
+@(stack_size = 65535)
+package main;
+
+main :: proc() {}

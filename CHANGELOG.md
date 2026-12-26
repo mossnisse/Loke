@@ -772,6 +772,12 @@ checklist.
 
 ### Added
 
+- [`@(stack_size = N)`](docs/design.md#stack_sizen) on the root package clause sets the bytes of stack
+  that a Windows executable's threads get, the main one and those of `core:thread`, instead of the
+  linker's 1 MiB. `N` is a constant integer from 64 KiB to 1 GiB (`L0759`), written once across the
+  root package (`L0753`) and never on an imported one (`L0613`). A test build has it too. Linux takes
+  a program's stack from its limits and ignores the attribute. It replaces a `/STACK` in the `LINK`
+  environment variable.
 - A report about a value that an `Option` or a `Result` would hold, or about one of those where what
   it holds is wanted, says how to write it, `.some(value)` or `or_else`. A member another language
   gives a container, such as `push`, `size`, `put`, or `contains`, is reported with Loke's own.

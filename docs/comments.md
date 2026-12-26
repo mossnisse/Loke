@@ -1338,6 +1338,34 @@ the panic ends. Sending standard error to the debugger costs nothing when none
 is attached, and is where a developer already looks. Standard output is
 the program's own and is not sent anywhere.
 
+### The stack size is chosen in source
+
+How much stack a program needs follows from its procedures, their frames and how
+deep they call, so [`@(stack_size=N)`](design.md#stack_sizen) stands beside the
+[subsystem](#the-subsystem-is-chosen-in-source), for the same reason: with an
+option, a build that forgot it would run until it reached the deep call. Until
+the attribute, a program set the linker's own `LINK` environment variable to
+`/STACK`, which every build script then had to repeat.
+
+- **One size for every thread.** A Windows executable's header holds one
+  reservation, which `CreateThread` also uses for a thread given no size.
+  `core:thread` gives none. A size for the main thread alone would need
+  `core:thread` to pass another, and a program that moves work to a task would
+  find less stack there.
+- **Test builds have it.** A test runs the program's code, and needs the stack
+  that code does. The subsystem differs, since it is about the terminal.
+- **Only the root package writes it.** An import that could would change what
+  every thread of the program reserves. The cost is that a package which others
+  import cannot ask for more in its own test build. Taking the largest size any
+  package of the program asks for would serve that. It can be added without
+  breaking a program, and could not be taken back.
+- **Linux ignores it.** The kernel sizes the main stack by `RLIMIT_STACK` and
+  not by the executable. A program could raise the limit and start itself again,
+  or run `main` on a thread of its own, but either changes the process that a
+  parent or a foreign library sees, for a default that is 8 MiB already.
+- **A range, not any integer.** 64 KiB is the unit Windows reserves in, and a
+  size over 1 GiB is more likely a slip than a need.
+
 ### Capture literals
 
 A [capture literal](design.md#capture-literals) abbreviates an ordinary record,

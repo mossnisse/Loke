@@ -61,8 +61,11 @@ attribute_spec :: proc(name: string) -> (Attr_Spec, bool) {
 		return {{.Package_Clause}, .Value_Required, {}}, true
 	case "subsystem":
 		// Where is `validate_root_only_attributes`', how often
-		// `validate_subsystem_attributes`'.
+		// `validate_link_attributes`'.
 		return {{.Package_Clause}, .Value_Required, {}}, true
+	case "stack_size":
+		// As for `subsystem`.
+		return {{.Package_Clause}, .Deferred, {}}, true
 	case "require_results":
 		return {{.Proc_Decl, .Proc_Group, .Foreign_Block, .Type_Decl, .Struct_Decl, .Union_Decl}, .None, {}}, true
 	case "deprecated":
@@ -284,7 +287,7 @@ validate_attributes :: proc(k: ^Checker, pkg: ^Package) {
 			}
 		}
 	}
-	validate_subsystem_attributes(k, pkg)
+	validate_link_attributes(k, pkg)
 }
 
 // Imports and `when` blocks, in every branch: neither takes an attribute.
@@ -734,22 +737,11 @@ record_written_alignment :: proc(k: ^Checker, value: ^Type_Record) -> u64 {
 	if !written {
 		return 0
 	}
-	if attribute.value == nil {
-		errorf(k.c, attribute.span, "L0423", "`@(align=N)` needs a value")
+	integer, valid := attribute_integer(k, attribute, "an alignment", "L0423")
+	if !valid {
 		return 0
 	}
-	if check_single_expr(k, attribute.value, TYPE_INT) == INVALID_TYPE {
-		return 0
-	}
-	folded, evaluated := require_const(k, attribute.value, "an alignment", "L0423")
-	if !evaluated {
-		return 0
-	}
-	if folded.kind != .Integer {
-		errorf(k.c, attribute.span, "L0423", "`@(align=N)` needs a constant integer")
-		return 0
-	}
-	written_align, fits := bi_to_i64(k.c, folded.integer)
+	written_align, fits := bi_to_i64(k.c, integer)
 	if !fits || written_align <= 0 || written_align > i64(k.c.target.max_align) ||
 	   (written_align & (written_align - 1)) != 0 {
 		errorf(
@@ -757,10 +749,28 @@ record_written_alignment :: proc(k: ^Checker, value: ^Type_Record) -> u64 {
 			attribute.span,
 			"L0423",
 			"`@(align=%s)` must be a power of two between 1 and %d",
-			bi_text(k.c, folded.integer),
+			bi_text(k.c, integer),
 			k.c.target.max_align,
 		)
 		return 0
 	}
 	return u64(written_align)
+}
+
+// The constant integer an attribute's value must be. `what` names it in a report.
+attribute_integer :: proc(k: ^Checker, attribute: Attribute, what, code: string) -> (integer: Big_Int, valid: bool) {
+	name := attribute.path[0].text
+	if attribute.value == nil {
+		errorf(k.c, attribute.span, code, "`@(%s=N)` needs a value", name)
+		return
+	}
+	if check_single_expr(k, attribute.value, TYPE_INT) == INVALID_TYPE {
+		return
+	}
+	folded := require_const(k, attribute.value, what, code) or_return
+	if folded.kind != .Integer {
+		errorf(k.c, attribute.span, code, "`@(%s=N)` needs a constant integer", name)
+		return
+	}
+	return folded.integer, true
 }

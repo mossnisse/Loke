@@ -11,23 +11,26 @@ import win "core:sys/windows"
 import "core:testing"
 import "core:time"
 
-// The PE optional header's `Subsystem`: 2 is a windowed program, 3 a console one.
-@(private = "file")
-pe_subsystem :: proc(path: string) -> (subsystem: u16, ok: bool) {
+// An executable's PE32+ optional header, from its magic number on.
+pe_optional_header :: proc(path: string) -> (header: []u8, ok: bool) {
 	image, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil || len(image) < 0x40 {
-		return 0, false
+		return nil, false
 	}
-	header := int(endian.get_u32(image[0x3C:], .Little) or_return)
-	// Four signature bytes, the 20-byte file header, then 68 bytes in.
-	at := header + 4 + 20 + 68
-	if at + 2 > len(image) {
-		return 0, false
+	// After four signature bytes and the 20-byte file header.
+	at := int(endian.get_u32(image[0x3C:], .Little) or_return) + 4 + 20
+	if at + 112 > len(image) {
+		return nil, false
 	}
-	return endian.get_u16(image[at:], .Little)
+	return image[at:], true
 }
 
+// `Subsystem`: 2 is a windowed program, 3 a console one.
 @(private = "file")
+pe_subsystem :: proc(path: string) -> (subsystem: u16, ok: bool) {
+	return endian.get_u16((pe_optional_header(path) or_return)[68:], .Little)
+}
+
 build_windowed :: proc(t: ^testing.T, source, out: string, flags: ..string) -> bool {
 	command := make([dynamic]string, context.temp_allocator)
 	append(&command, compiler_path(), source, "-o", out)
@@ -125,7 +128,6 @@ foreign kernel32_debug {
 // Runs `path` with `argument` as a debuggee, as Explorer would start it: no
 // inherited handles, and null standard ones. Each string it sends the debugger,
 // followed by `|`.
-@(private = "file")
 run_debugged :: proc(path, argument: string, deadline := time.Minute) -> (exit_code: u32, received: string, err: os.Error) {
 	started_at := time.tick_now()
 	command_line := win.utf8_to_wstring(fmt.tprintf(`"%s" %s`, path, argument), context.temp_allocator)

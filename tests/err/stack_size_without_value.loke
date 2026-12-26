@@ -1,0 +1,5 @@
+// design.md "@(stack_size=N)": there is no size to take without one.
+@(stack_size)
+package main;
+
+main :: proc() {}
