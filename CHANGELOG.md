@@ -939,6 +939,8 @@ checklist.
 
 ### Fixed
 
+- Two `where` bounds that ask for each other crashed the compiler at the second call that needed
+  them. Every such call is the cycle error the first was.
 - A `}` too many is one error up to the next declaration, rather than one for each statement it
   leaves outside its procedure.
 - A syntax error is reported once at a place. A second error at the same character, such as

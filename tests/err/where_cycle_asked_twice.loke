@@ -1,0 +1,19 @@
+package where_cycle_asked_twice;
+
+import "core:fmt";
+
+// Two bounds that ask for each other are a cycle at every call, the second of
+// which asks an instance the first rejected.
+first :: proc($T: type) -> int where second(T) > 0 { return 1; }
+second :: proc($T: type) -> int where first(T) > 0 { return 3; }
+
+Left :: struct($T: type) where size_of(Right(T)) > 0 { x: T }
+Right :: struct($T: type) where size_of(Left(T)) > 0 { x: T }
+
+main :: proc() {
+	fmt.println(second(int), first(int));
+	fmt.println(second(int));
+	a: Left(int);
+	b: Right(int);
+	c: Left(int);
+}

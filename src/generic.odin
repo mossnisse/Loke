@@ -2465,6 +2465,10 @@ report_rejected_instance :: proc(k: ^Checker, template: ^Generic_Template, insta
 		note_instantiation_stack(k)
 		return
 	}
+	// A bound that asks for this instance again, through another it rejected, is a
+	// cycle, as it was when the instance was first made.
+	instance.provisional = true
+	defer instance.provisional = false
 	#partial switch template.kind {
 	case .Record:
 		check_where_clauses(k, instance.decl.values[0].(^Type_Record).where_clauses, span, name, report = true)

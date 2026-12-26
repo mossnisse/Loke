@@ -1,0 +1,12 @@
+L0436
+@7:38
+`second(int)` is being instantiated in terms of itself
+L0436
+@8:39
+`first(int)` is being instantiated in terms of itself
+L0436
+@10:40
+`Right(int)` is being instantiated in terms of itself
+L0436
+@11:41
+`Left(int)` is being instantiated in terms of itself
