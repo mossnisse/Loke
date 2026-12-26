@@ -103,6 +103,9 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 	if text := k.c.sources[span.file].text; int(span.hi) < len(text) && text[span.hi] == '.' {
 		if path := bundled_package_named(k.c, name); path != "" {
 			add_notef(k.c, NO_SPAN, "a bundled package has that name: `import \"%s\";`", path)
+			if committing(k.c) {
+				add_unbound_import(k.c, Unbound_Import{file = span.file, name = name, reported = true})
+			}
 			return
 		}
 	}

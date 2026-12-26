@@ -39,7 +39,8 @@ elsewhere :: proc() {
 	a := null;
 	b := len("text");
 	c: float;
-	d := json.parse("1");
+	d := json.parse("1"); // one import would answer every use of the name in the file
+	d = json.parse(json.X);
 	e: time.Instant;
 	f: List(int);
 	g: [string]int;

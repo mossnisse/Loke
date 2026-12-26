@@ -2,7 +2,7 @@ package main;
 
 // An import that fails is one error, whatever uses its name. One whose path ends in no
 // identifier binds none (design.md "Import statement"), and a use of the package's name is
-// told so.
+// told so, once.
 
 import "my-ext";
 import "notes";

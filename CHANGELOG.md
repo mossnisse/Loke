@@ -746,6 +746,7 @@ checklist.
 
 ### Changed
 
+- A name that only an import could bind is reported at its first use in a file, not at every one.
 - A compile-time evaluation that fails deep in a recursion names its innermost calls and the
   outermost, and counts the rest, rather than listing up to 256.
 - A name used as a type that is declared as something else is reported as what it is, "`SIZE` is a

@@ -885,7 +885,7 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 		// `x.Name` where `x` is not an imported package; a package reports its own.
 		operand, operand_is_ident := value.operand.(^Expr_Ident)
 		if operand_is_ident && resolve_type_syntax(k, operand) == INVALID_TYPE {
-			if names_failed_import(k.c, operand.name, value.span) {
+			if names_unbound_import(k.c, operand.name, value.span) {
 				return
 			}
 			errorf(
@@ -1022,7 +1022,7 @@ report_unresolved_call :: proc(k: ^Checker, call: ^Expr_Call) {
 		return
 	}
 	if selector, is_selector := call.callee.(^Expr_Selector); is_selector {
-		if operand, is_ident := selector.operand.(^Expr_Ident); is_ident && names_failed_import(k.c, operand.name, operand.span) {
+		if operand, is_ident := selector.operand.(^Expr_Ident); is_ident && names_unbound_import(k.c, operand.name, operand.span) {
 			return
 		}
 	}

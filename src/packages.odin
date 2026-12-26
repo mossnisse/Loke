@@ -392,29 +392,34 @@ bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^I
 	append(&package_of(c, id).imports, Package_Import{target = target, span = imported.span, alias = alias})
 }
 
-// An import that binds no name in its file: one that failed, whose uses need no
-// report of their own, or one whose path ends in no identifier.
+// An import that binds no name in its file: one that failed, one whose path ends in
+// no identifier, or one the file leaves out (`note_unknown_name`).
 Unbound_Import :: struct {
-	file:   u32,
-	name:   string, // what a use would write: the alias, the default name, or the package's
-	path:   string, // as written
-	span:   Span,
-	failed: bool,
+	file:     u32,
+	name:     string, // what a use would write: the alias, the default name, or the package's
+	path:     string, // as written
+	span:     Span,
+	// An error has said so, and the uses need none of their own.
+	reported: bool,
 }
 
 @(private = "file")
 note_unbound_import :: proc(c: ^Compiler, file: ^File, imported: ^Item_Import, target: Package_Id) {
-	if c.unbound_imports == nil { c.unbound_imports = make([dynamic]Unbound_Import, c.semantic_allocator) }
 	failed := target == INVALID_PACKAGE
 	name := failed ? import_binding_name(imported, c.semantic_allocator) : identifier_text(c, package_of(c, target).name)
-	append(&c.unbound_imports, Unbound_Import{file.file, name, imported.path, imported.span, failed})
+	add_unbound_import(c, Unbound_Import{file.file, name, imported.path, imported.span, failed})
 }
 
-// Whether `name`, unknown at `span`, is what an import of that file failed to bind,
-// so that its own report is enough.
-names_failed_import :: proc(c: ^Compiler, name: string, span: Span) -> bool {
+add_unbound_import :: proc(c: ^Compiler, entry: Unbound_Import) {
+	if c.unbound_imports == nil { c.unbound_imports = make([dynamic]Unbound_Import, c.semantic_allocator) }
+	append(&c.unbound_imports, entry)
+}
+
+// Whether `name`, unknown at `span`, is what an import of that file did not bind,
+// and that has been reported.
+names_unbound_import :: proc(c: ^Compiler, name: string, span: Span) -> bool {
 	for entry in c.unbound_imports {
-		if entry.failed && entry.file == span.file && entry.name == name {
+		if entry.reported && entry.file == span.file && entry.name == name {
 			return true
 		}
 	}
@@ -424,8 +429,9 @@ names_failed_import :: proc(c: ^Compiler, name: string, span: Span) -> bool {
 // Tells the unknown `name` just reported at `span` from a package that file
 // imports without naming it, when it is one.
 note_unnamed_import :: proc(c: ^Compiler, name: string, span: Span) -> bool {
-	for entry in c.unbound_imports {
-		if !entry.failed && entry.file == span.file && entry.name == name {
+	for &entry in c.unbound_imports {
+		if !entry.reported && entry.file == span.file && entry.name == name {
+			entry.reported = committing(c)
 			add_notef(c, entry.span, "%s gives this import no name; write one, as in `import %s %s;`", entry.path, name, entry.path)
 			return true
 		}

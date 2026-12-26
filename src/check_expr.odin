@@ -404,7 +404,7 @@ check_ident :: proc(k: ^Checker, v: ^Expr_Ident, callee: bool) {
 		if v.resolution.kind != .Error {
 			if v.name == "_" {
 				errorf(k.c, v.span, "L0314", "`_` cannot be read")
-			} else if !names_failed_import(k.c, v.name, v.span) {
+			} else if !names_unbound_import(k.c, v.name, v.span) {
 				errorf(k.c, v.span, "L0315", "unknown name `%s`", v.name)
 				note_unknown_name(k, v.name, v.span)
 			}

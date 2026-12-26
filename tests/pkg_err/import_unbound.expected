@@ -11,10 +11,6 @@ L0315
 @13:10
 unknown name `my_ext`
 "my-ext" gives this import no name; write one, as in `import my_ext "my-ext";`
-L0306
-@14:8
-unknown type `my_ext.Item`: `my_ext` is not an imported package
-"my-ext" gives this import no name; write one, as in `import my_ext "my-ext";`
 L0315
 @19:13
 unknown name `elsewhere`

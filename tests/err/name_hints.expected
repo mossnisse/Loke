@@ -79,18 +79,18 @@ L0315
 unknown name `json`
 a bundled package has that name: `import "core:encoding/json";`
 L0306
-@43:5
+@44:5
 unknown type `time.Instant`: `time` is not an imported package
 a bundled package has that name: `import "core:time";`
 L0306
-@44:5
+@45:5
 unknown type `List`
 a growable array is a `[dynamic]T`
 L0384
-@45:6
+@46:6
 an array length must be a constant integer
 a map is written `map[Key]Value`
 L0315
-@46:2
+@47:2
 unknown name `not`
 a condition is negated by `!`
