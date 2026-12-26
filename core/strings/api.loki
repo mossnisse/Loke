@@ -293,6 +293,18 @@ Cut :: struct {
 cut :: proc(text: string_view, separator: string_view) -> Option(Cut) ---;
 
 /*
+	What follows `prefix` at the start of `text`, or `.none` when `text` does not
+	start with it. `cut_prefix(text, prefix) or_else text` removes one that may
+	be missing.
+*/
+// inferred: result borrows `text`
+cut_prefix :: proc(text: string_view, prefix: string_view) -> Option(string_view) ---;
+
+// What comes before `suffix` at the end of `text`, or `.none`, as `cut_prefix`.
+// inferred: result borrows `text`
+cut_suffix :: proc(text: string_view, suffix: string_view) -> Option(string_view) ---;
+
+/*
 	`text[low:high]`, or `.none` where that slice would panic: a bound out of
 	range, `low` after `high`, or a bound inside a code point.
 */
@@ -319,13 +331,15 @@ ceil_boundary :: proc(text: string_view, offset: int) -> int ---;
 // inferred: result borrows `text`
 prefix_runes :: proc(text: string_view, limit: int) -> string_view ---;
 
-// The `parts` in order as one string, with `separator` between each two.
-// inferred: result is backed by `allocator`
+/*
+	The `parts` in order as one string, with `separator` between each two. They
+	are strings or views: `join(names, ", ")` takes a `[dynamic]string` as well.
+*/
 join :: proc(
-	parts: []string_view,
+	parts: []$T,
 	separator: string_view = "",
 	allocator: Allocator = mem.default_allocator(),
-) -> string ---;
+) -> string where T == string || T == string_view ---;
 
 /*
 	`text` written `times` times over. A negative `times` panics, and a result

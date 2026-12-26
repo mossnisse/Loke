@@ -3231,7 +3231,7 @@ The same block form adds methods or operators to a type from another package:
 ```loke
 impl vendor.Vector2 {
 	to_string :: proc(self, allocator: mem.Allocator = mem.default_allocator()) -> string {
-		return fmt.to_string(allocator, "(", self.x, ", ", self.y, ")");
+		return fmt.concat(allocator, "(", self.x, ", ", self.y, ")");
 	}
 }
 ```
@@ -10111,7 +10111,8 @@ load :: proc(path: string_view) -> Result(int, App_Error) {
   type must accept `E`.
 
 A result whose failure carries nothing, such as `Option(T)`, takes no failure
-operand. The failure operand runs after the error is taken and before the
+operand, and a bare `or_return` cannot drop an error on its way into one: write
+`n := strconv.parse_int(text) or_else return .none;`. The failure operand runs after the error is taken and before the
 operand's temporaries are destroyed and the ordinary cleanups run; it may read
 locals like any expression, and an `or_return` inside it propagates from the
 same procedure. An error that is costly to build therefore costs nothing on

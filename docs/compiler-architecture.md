@@ -2073,7 +2073,7 @@ including after destroying and reinitializing a session.
 | `query_selector_operand` | The written operand of the selector whose name holds an offset, described as `query_at` describes a node. Parentheses are not part of an operand's span, so `(outer).x` gives `outer`. An implicit dereference is skipped: `p.m()` through a pointer gives `p`, whose own members come first. Instances merge as in `query_at`: an unchecked generic template adds nothing, and only instances that disagree hide a part. |
 | `query_visible` | Bindings an unqualified name can reach at an offset, innermost first: locals whose `scope` holds the offset and whose name ends before it, then the file's package scope with its imports, then the predeclared names. Shadowed names are omitted. With `named`, only what that name reaches. Caller-owned. |
 | `query_implicit_names` | Member names reached by name where no use spells them: those the compiler looks up itself (`call`, iteration and its associated types, `format`, `hash`, `len`) and the slot names and selected members of every interface the program uses, wherever a requirement spells them. |
-| `query_members` | What may follow `operand.` for a `query_at` result: a package alias's public declarations; a type's enum members or union variants and members; a value's fields and methods, through a pointer or box. Members are those recorded and visible from the file's package, so one contributed on demand appears once a lookup created it. The operand may lack a symbol or a type; a handle it has is checked as every other is. Sorted by name; caller-owned. |
+| `query_members` | What may follow `operand.` for a `query_at` result: a package alias's public declarations; a type's enum members or union variants and members; a value's fields and methods, through a pointer or box. Members are those recorded and visible from the file's package, so one contributed on demand appears once a lookup created it; checking an unfinished `value.` creates what an editor lists. An operation the compiler checks itself, such as `text.copy()` or `Color.values()`, has no symbol and gives its `signature` instead. The operand may lack a symbol or a type; a handle it has is checked as every other is. Sorted by name; caller-owned. |
 | `query_type` | Recorded name, kind, element type, and fields. Zero IDs mean unavailable. |
 | `query_definition` | Snapshot-scoped written location; false for builtins/synthetic bindings without definitions. |
 | `query_references` | Exact-binding named uses, deduplicated across generic/static-loop clones; excludes implicit operations. A captured name read in its capture literal's body is a use of the capture, not of the record field lowering reads. `include_definition` defaults to false. Caller owns the array and must `delete` it with the query allocator. |
@@ -2327,14 +2327,15 @@ Completion and signature help lex the document with the compiler's lexer to find
 the cursor's context, then ask the snapshot. Neither answers inside a comment or
 a literal, including one the lexer rejected, which an unclosed literal holds to
 its end. After `operand.`, the operand's last byte goes to `query_at` and then
-`query_members`; elsewhere `query_visible` lists the names in scope, followed by
-the keywords. Signature help takes the innermost bracket open before the cursor,
-which must be a `(` after a name, and the procedure or group `query_at` records
-there; commas at that depth, a named argument, and a method call's implicit
-`self` choose the active parameter. A parameter's label offsets point at its
-name, never at a type spelled the same, and count UTF-16 units under either
-position encoding, as the protocol defines them. Completion kinds after
-`Reference` are negotiated like symbol kinds.
+`query_members`; a `.` with no operand is recorded with the type its place
+expects, whose alternatives are offered; elsewhere `query_visible` lists the
+names in scope, followed by the keywords. Signature help takes the innermost
+bracket open before the cursor, which must be a `(` after a name, and the
+procedure or group `query_at` records there; commas at that depth, a named
+argument, and a method call's implicit `self` choose the active parameter. A
+parameter's label offsets point at its name, never at a type spelled the same,
+and count UTF-16 units under either position encoding, as the protocol defines
+them. Completion kinds after `Reference` are negotiated like symbol kinds.
 
 References and rename identify a binding by its written definition, so every
 root whose snapshot has the same binding at that place contributes its recorded

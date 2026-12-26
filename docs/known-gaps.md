@@ -132,6 +132,77 @@ With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in
 seconds. Pointers that may each name two storages are slow too: 1000 of
 `{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
 
+### A failure is held to borrow what only the success does
+
+design.md "Values that contain borrows" gives a union's alternatives carrier paths of their own. A
+call's `Result` is held to borrow, in both alternatives, what either one does, so an error that can hold
+a borrow cannot leave a procedure once the success borrows a local, though the error here is a literal:
+
+```loke
+View :: struct { bytes: []u8 }
+open :: proc(bytes: []u8) -> Result(View, string_view) {
+	if (bytes.len() == 0) { return .err("empty"); }
+	return .ok(View{bytes});
+}
+size :: proc() -> Result(int, string_view) {
+	local: [dynamic]u8 = {};
+	view := open(local[:]) or_return;         // error[L0526]: ... `local` ends when this procedure returns
+	return .ok(view.bytes.len());
+}
+```
+
+`return .err(error)` from a `case .err(error)` is refused in the same way. An error that owns its text,
+or a failure operand that borrows nothing, as in `or_return "empty"`, avoids it. A parser that hands
+out views and errors with a `string_view` in them meets this at every caller that owns the input.
+
+### A pointer into a box bound by a pattern is unknown storage at a call
+
+A procedure may return a pointer into its parameter, and `@(escape=stored)` lets the caller store it.
+Where the callee found it by binding a `Box` in a pattern, the store is refused, as if its origin were
+not known. Storing `at` in the procedure that has the pattern is accepted, and so is a callee that
+returns `p.box` of a field that is a plain `Box(Leaf)`:
+
+```loke
+Leaf :: struct { n: int }
+Pair :: struct { own: Leaf, held: Option(Box(Leaf)) }
+Tree :: struct { last: Option(^Leaf) }
+leaf :: proc(p: ^Pair) -> ^Leaf {
+	if (case .some(at) = p.held) { return at; }
+	return &p.own;
+}
+keep :: proc(tree: inout Tree, @(escape=stored) p: ^Pair) {
+	tree.last = .some(leaf(p));               // error[L0647]: this pointer borrows unknown storage
+}
+```
+
+A walk along a list linked by boxes that keeps its last node meets it.
+
+### A type that an expression computes has only some members
+
+design.md "`type` and `typeid`" lets a constant expression of type `type` be the operand of a member
+selection. An enum's `from_int` and `values`, a procedure group, and a generic procedure are not found
+through one:
+
+```loke
+Kind :: enum { A, B }
+S :: struct {}
+impl S {
+	one :: proc(a: int) {}
+	two :: proc(a: string) {}
+	make :: proc{one, two};
+	size :: proc(a: $T) -> int { return size_of(T); }
+}
+_ = (Kind if WIDE else Kind).from_int(1);     // error[L0408]
+(S if WIDE else S).make(1);                   // error[L0396]
+_ = (S if WIDE else S).size(1);               // error[L0431]
+foreach ($field in fields_of(Record)) {
+	_ = field.type.from_int(1);               // error[L0408]
+}
+```
+
+A constant avoids it: `Value :: field.type;`, then `Value.from_int(1)`. `receiver_denoted_type` in
+`src/check_calls.odin` asks only whether the receiver is written as a type.
+
 ### Most `core:container` types take no element that holds a mutable borrow
 
 `[dynamic]^mut T`, `Slot_Map(^mut T)`, and `Enum_Array(E, ^mut T)` hold mutable pointers, and a

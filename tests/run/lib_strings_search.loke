@@ -77,6 +77,12 @@ main :: proc() {
 	halves := strings.cut("key==value", "==") or_else strings.Cut{before = "", after = ""};
 	fmt.println(halves.before, halves.after);
 	foreach (part in strings.split("a--b--", "--")) { show(part); }
+	// A prefix and a suffix: absent, empty, the whole text, longer than it, and
+	// of runes.
+	foreach (affix in []string_view{"--", "", "--é--", "--é---", "é--", "é"}) {
+		show(strings.cut_prefix("--é--", affix) or_else "none");
+		show(strings.cut_suffix("--é--", affix) or_else "none");
+	}
 
 	// Multi-byte runes at both ends, and a cutset rune that shares a lead byte
 	// with a kept one.

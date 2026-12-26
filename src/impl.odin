@@ -939,6 +939,23 @@ ensure_contributed_members :: proc(k: ^Checker, type: Type_Id, name: Identifier_
 	ensure_container_members(k, type)
 }
 
+// What the compiler contributes to a built-in type on demand, for the list an
+// editor shows after an unfinished `value.`, where no name asks for one.
+contribute_listed_members :: proc(k: ^Checker, operand: ^Expr_Base) {
+	if operand.value_category == .Type {
+		return
+	}
+	type := operand.type
+	if info := underlying_info(k.c, type); info.kind == .Pointer || info.kind == .Box {
+		type = info.element
+	}
+	ensure_container_members(k, type)
+	ensure_iteration_members(k, type)
+	for name in ITERATION_ADAPTER_NAMES {
+		_ = iteration_adapter_member(k, type, intern_identifier(k.c, name))
+	}
+}
+
 // Every visible member of `type` named `name`, with groups expanded for the
 // overload engine, in temporary memory: a caller that keeps the list copies it.
 member_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> []Symbol_Id {

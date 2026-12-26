@@ -246,10 +246,12 @@ A closure that is returned or kept past its frame is a concrete use: a
 [capture literal](design.md#capture-literals) and its borrowed
 [`dyn proc` view](design.md#borrowed-callable-views) cannot leave the body
 that wrote it, so a stored generator, a deferred job, or a thread worker is a
-file-scope record written by hand. An answer for closures also settles how a
-callable keeps mutable state inside itself or gives a capture away when called,
-an `inout` or `move` `call` with a `dyn mut proc` view beside it, which matter
-only to one that outlives its scope
+file-scope record written by hand. A scheduler that keeps its jobs in a
+queue meets it in its first lines: with one record type for all jobs, each new
+kind of job is a variant of a union and an arm of the `switch` that runs it. An
+answer for closures also settles how a callable keeps mutable state inside
+itself or gives a capture away when called, an `inout` or `move` `call` with a
+`dyn mut proc` view beside it, which matter only to one that outlives its scope
 ([why the literal has neither, and no opaque result type](comments.md#capture-literals)).
 Handing one to a thread also waits on [Thread transfer needs a visible
 contract](design-review-2026-10-31.md#thread-transfer-needs-a-visible-contract).
@@ -500,3 +502,92 @@ Count declarations, propagation and dispatch sites, and lines; check that
 error context survives; and compare the diagnostics after adding, renaming,
 and removing a variant or a label. Document an idiom in a tutorial only after
 it has been compared this way.
+
+## What ordinary programs asked for (2026-12-26)
+
+Fourteen programs of 150 to 500 lines, written from the documentation alone, each met one or more of
+these. The entries say which.
+
+### A block as the fallback of `or_else`
+
+[`or_else`](design.md#or_else-expression) takes a value or one exit. A failure that is reported before
+it leaves needs both, and the way to write that today inverts the code: the rest of the procedure goes
+inside `if (case .some(x) = ...)`, or a `switch` binds the value for the branch after it. A diff tool
+(for `cannot read the file`) and a text adventure (for `you see no such thing`) wanted it three times
+and moved the message into the helper that failed instead, which is the wrong place for it:
+
+```text
+old := read(path) or_else {
+	fmt.eprintln("cannot read", path);
+	return 2;
+};
+```
+
+- **For.** The exits are statements in the fallback's position already, so a block that must leave is
+  the same rule with more statements in it: it diverges on every path, its cleanups are a block's, and
+  it yields no value.
+- **Against.** `{` after `or_else` begins a composite literal that takes its type from the payload,
+  `count or_else {}`, and that reading must stay. The parser would have to tell the two apart by what
+  follows the brace, or the block needs a word before it, as `or_else do { ... }`.
+- **Recommendation.** Add it with a word. A brace that means a value or a block depending on its
+  contents makes each mistake in one report as the other, which is what the form does now: the block
+  above is reported as a literal that cannot be built.
+
+### Comparing with one variant
+
+`found == .none` asks which variant a value holds, and `found == .some(3)` which variant and what is
+in it. Neither works everywhere.
+
+- `==` needs [comparable operands](design.md#comparison-operators), so `take() == .none` is `L0355`
+  where the payload holds a dynamic array, although no payload would be compared. A test's
+  `assert(queue.pop() == .none)` met it. `queue.pop().as(.none) != .none` works and says it badly.
+  **Recommendation:** let `==` and `!=` with a bare name of a payloadless variant as one operand need
+  no comparable payload. It compares the tags. Nothing accepted now changes, save that a visible
+  user-written `==` of the union keeps deciding.
+- `found == .some(3)` is `L0385`, since a variant's constructor takes its type from what expects one
+  and the operand of `==` is not that, while `.none` there resolves. An interpreter's number test met it.
+  **Recommendation:** resolve both by the other operand's type, as an enum member is.
+
+### Asking whether a type is an enum
+
+[`is_union(T)`](design.md#built-in-procedures) says whether a type is a union, and nothing says whether
+it is an enum. A reader that fills a record from bytes by reflection wants `when (is_enum(F))` to choose
+`F.from_int(n)` for a field. It took whatever was no integer to be an enum instead, so another field is
+an error inside the reader and not one that names the field. `type_info_of(F).kind` has the answer, but
+only at run time. **Recommendation:** add `is_enum(T)`, true for the types that have
+`values` and `from_int` from the compiler.
+
+### A field taken out of a temporary
+
+`return divide(a, b).quotient;` clones the field and then drops the record it came from, and with it the
+original. So does a binding or an assignment. `L0507` says so, and offers `.clone()`, which keeps the
+cost and silences the warning. What the program wants is a destructuring, `quotient, _ := divide(a, b);`,
+which moves. Big integers met it in both of their division operators.
+
+- **For moving it.** Nobody can read the temporary again, a copy hook
+  [must preserve the value](comments.md#value-semantic-assignment), and the destructuring already does
+  this. It is [last-use transfer](design.md#last-use-transfer) for a place without a name.
+- **Against.** A record with a drop hook must stay whole, so it would go on being cloned, and whether
+  `f().field` allocates would depend on a declaration elsewhere, as it does for a local now.
+- **Recommendation.** Move it, under the exclusions of last-use transfer. Until then the note should
+  name the destructuring.
+
+### Messages that name the wrong thing or no way out
+
+None accepts or refuses the wrong program. Each stopped someone who had only the documentation.
+
+| Written | Reported | It should say |
+| --- | --- | --- |
+| `n := parse(s) or_return;`, a `Result`, in a procedure returning an `Option` | `L0429`: the failure payload cannot be returned as `()` | `or_else return .none` drops the error |
+| `found() or_return .none` in the same | `L0429`: takes no failure operand | write `or_return` alone |
+| `send.send(names_of(files))`, whose result shares strings of the parameter `files` | `L0726`: backed by a region this procedure received, build it with the default allocator | the parameter's name, and that `@(concurrent_regions)` on it or a copy of the strings answers it; the result is built with the default allocator already |
+| `f(x)` with an `f64` for an `f32`; `text = view` | `L0310`: cannot pass `f32` with `f64`; cannot assign `string` with `string_view` | cannot pass an `f64` as `f32`: the sentence reads backwards |
+| `a % 2.0` | `L0318`: `%` does not apply | `math.mod` |
+| `case .some(.Put):` | `L0426`: a union case names a variant | patterns do not nest; bind the payload and switch on it |
+| `x or_else (op = 1, power = 2)` | `L0254`: a record type field has no default value | a record's value is written `{op = 1, power = 2}` |
+| `if (key not in m)` | `L0310`, then `L0245` with the right note | only the second |
+| `return box(n);` with a local `n` | `L0507`: write `n.clone()` if the copy is intended | also `move(n)`, which is what is nearly always meant |
+| `s.as_bytes()`, `items.indexed().reversed()` | `L0363` | `s.bytes()`, `items.reversed().indexed()` |
+| `x: field.type = 1;` | `L0306`: `field` is not an imported package | a type position takes a name; bind `F :: field.type;` |
+| `x: Place` in `impl Cache($K, $V)`, which declares `Place :: Handle(Link(K, V));` | `L0306`: unknown type `Place` | a type's own members are reached through it; a [parametric alias](design.md#parametric-aliases) beside the `impl`, `Place :: Handle(Link($K, $V));`, is written `Place(K, V)` |
+| an unknown name in nested static `foreach` bodies of a generic procedure | one note for each expansion and each instantiation, 28 in one case | the first of each, and how many more |

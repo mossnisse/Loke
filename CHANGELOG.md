@@ -863,6 +863,17 @@ checklist.
 - `core:container` has `Slot_Map(T)`, whose `insert` returns a `Handle(T)` that names the value
   until it is removed and then nothing, for graphs and tables of entities whose parts refer to
   each other ([Slot maps](docs/standard-library.md#slot-maps)). `examples/entities.loke` uses it.
+- `examples/interpreter.loke` and `examples/zip_archive.loke`: a small language with closures, and a ZIP
+  archive whose headers are read and written by reflection.
+- `fmt.concat(allocator, ..)` gives its arguments as one string with nothing between them, as
+  `fmt.concat_to` writes them: `fmt.concat(allocator, "track", 7, ".wav")` is `track7.wav`, where
+  `fmt.to_string` separates them by a space.
+- `strings.cut_prefix` and `strings.cut_suffix` give what follows a prefix or comes before a suffix, or
+  `.none`.
+- `strings.join` also takes a slice of `string`, so a `[dynamic]string` that a program collected can be
+  joined as it is. It took only `[]string_view`.
+- `slice.copy(destination, source)` assigns a copy of each element of one slice to another of the same
+  length.
 
 ### Changed
 
@@ -1812,6 +1823,13 @@ checklist.
   ([SIMD vectors](docs/design.md#simd-vectors)). With `x: u8 = 134` and `k := 1`, `y: Simd(u8, 4) =
   x << k` gave 134 in each lane at compile time and 12 at run time. An overflow in such an
   expression at compile time is reported; it was not.
+- Editor completion after `value.` lists what the compiler supplies: a text's operations, a
+  container's members, `indexed`, `reversed`, and `copied`, a union's `as`, a box's `unbox`, an
+  enum's `from_int` and `values`, and procedure groups, which it left out. It answers after a package
+  in an unfinished type too, as in `log: strings.`, and after a bare `.`, as in `case .`, where it
+  offers the enum members or variants of the type expected there.
+- `lokec -fmt` puts a space after a comma that a `.Name` or a `{` follows, and after an operator that a
+  `{` follows: `f(a,.B)` and `f(a,{1, 2})` stayed as they were.
 
 ## [0.11.0] - 2026-12-06
 

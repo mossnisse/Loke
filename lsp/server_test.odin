@@ -1001,7 +1001,7 @@ completion_offers_members_and_names_in_scope :: proc(t: ^testing.T) {
 		reply = ask(&h, "textDocument/completion", "main.loke", position_of(t, main_text, "lib.twice", 4))
 		testing.expect_value(t, completion_labels(reply), "twice")
 		reply = ask(&h, "textDocument/completion", "main.loke", position_of(t, main_text, "Color.Red;", 6))
-		testing.expect_value(t, completion_labels(reply, kinds = true), listed ? "Green/20 Red/20" : "Green/12 Red/12")
+		testing.expect_value(t, completion_labels(reply, kinds = true), listed ? "Green/20 Red/20 from_int/2 values/2" : "Green/12 Red/12 from_int/2 values/2")
 
 		// Names in scope, innermost first; not a later local, nor a field.
 		reply = ask(&h, "textDocument/completion", "main.loke", position_of(t, main_text, "_ = inner", 4))
@@ -1046,9 +1046,92 @@ completion_follows_selector_lookup :: proc(t: ^testing.T) {
 	reply := ask(&h, "textDocument/completion", "main.loke", position_of(t, main_text, "loop.v", 5))
 	testing.expect_value(t, completion_labels(reply), "l r v")
 	reply = ask(&h, "textDocument/completion", "main.loke", position_of(t, main_text, "lib.Tint.red", 9))
-	testing.expect_value(t, completion_labels(reply), "blue red")
+	testing.expect_value(t, completion_labels(reply), "blue from_int red values")
 	reply = ask(&h, "textDocument/completion", "main.loke", position_of(t, main_text, "Tint.blue", 5))
-	testing.expect_value(t, completion_labels(reply), "blue red")
+	testing.expect_value(t, completion_labels(reply), "blue from_int red values")
+}
+
+// An unfinished `value.` offers what the compiler supplies as well as what is
+// declared: a procedure group, the members of a container, a text's operations, and
+// the adapters. An unfinished type offers its package's names.
+@(test)
+completion_offers_what_the_compiler_supplies :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "completion-supplied") { finish(&h); return }
+	defer finish(&h)
+	write_file(&h, "lib/lib.loke", "package lib;\n@(public) Log :: struct { @(public) lines: [dynamic]int }\nimpl Log {\n\tone :: proc(self: inout, n: int) {}\n\ttwo :: proc(self: inout, s: string) {}\n\t@(public) add :: proc{one, two};\n\t@(public) open :: proc{first, second};\n\tfirst :: proc() -> Log { return {}; }\n\tsecond :: proc(n: int) -> Log { return {}; }\n}\n")
+	Case :: struct { body, before: string, offered, absent: []string }
+	for example in ([]Case{
+		{"log := lib.Log{};\n\tlog.\n", "log.\n", {"add", "lines"}, {"open", "one"}},
+		{"log := lib.Log{};\n\tlog.lines.\n", "lines.\n", {"append", "pop", "sort", "indexed", "reversed", "len"}, {"bytes"}},
+		{"pointer := &lib.Log{};\n\tpointer.lines[:].\n", "[:].\n", {"indexed", "copied"}, {"append", "sort"}},
+		{"text := \"a\";\n\ttext.\n", "text.\n", {"bytes", "copy", "rune_count", "to_c_view", "len"}, {"from_utf8", "append"}},
+		{"text := \"abc\"[1:];\n\ttext.\n", "text.\n", {"copy", "rune_offsets"}, {"to_c_view"}},
+		{"counts: map[string]int = {};\n\tcounts.\n", "counts.\n", {"find_or_insert", "keys", "remove"}, {"append"}},
+		{"Color :: enum { Red }\n\tColor.\n", "Color.\n", {"Red", "from_int", "values"}, {"as"}},
+		{"found: Option(int) = .none;\n\tfound.\n", "found.\n", {"as"}, {"from_int"}},
+		{"string.\n", "string.\n", {"from_utf8", "from_runes"}, {"copy"}},
+		{"log: lib. = {};\n", "lib. =", {"Log"}, {"log"}},
+		{"logs: [dynamic]lib.;\n", "lib.;", {"Log"}, {}},
+	}) {
+		text := strings.concatenate({"package main;\nimport \"lib\";\nmain :: proc() {\n\t", example.body, "}\n"}, context.temp_allocator)
+		open(&h, "main.loke", text)
+		at := strings.index_byte(example.before, '.') + 1
+		reply := ask(&h, "textDocument/completion", "main.loke", position_of(t, text, example.before, at))
+		labels := strings.split(completion_labels(reply), " ", context.temp_allocator)
+		for name in example.offered { testing.expectf(t, slice.contains(labels, name), "%q lacks `%s`: %v", example.body, name, labels) }
+		for name in example.absent { testing.expectf(t, !slice.contains(labels, name), "%q offers `%s`", example.body, name) }
+		for item in member_array(member(reply, "result"), "items") {
+			label, _ := member_string(item, "label")
+			detail, _ := member_string(item, "detail")
+			testing.expectf(t, label != "copy" || detail == "proc(self) -> string", "`copy` shows as %q", detail)
+		}
+	}
+}
+
+// A `.` with no operand offers the alternatives of the type its place expects.
+@(test)
+completion_after_a_bare_selector_offers_the_expected_types_alternatives :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "completion-bare-selector") { finish(&h); return }
+	defer finish(&h)
+	text := `package main;
+Color :: enum { Red, Green }
+impl Color { mix :: proc(self) -> Color { return self; } }
+Shape :: union { circle: f64, none }
+Pair :: struct { color: Color, shape: Shape }
+paint :: proc(color: Color, n: int) {}
+colored :: proc() -> Result(Color, Shape) { return .err(.); }
+main :: proc() {
+	color: Color = .;
+	color = .;
+	if (color == .) {}
+	paint(., 1);
+	pair := Pair{.Red, shape = .};
+	list := []Color{.Red, .};
+	switch (color) {
+	case .:
+	}
+	switch (pair.shape) {
+	case .circle(radius):
+	case .
+	}
+	_ = colored() or_return .;
+	unknown := .;
+}
+`
+	open(&h, "main.loke", text)
+	COLORS, SHAPES :: "Green Red", "circle none"
+	for expected in ([][3]string{
+		{"Color = .;", ".;", COLORS}, {"	color = .;", ".;", COLORS}, {"== .)", ".)", COLORS}, {"paint(.", ".", COLORS},
+		{"shape = .}", ".}", SHAPES}, {"{.Red, .}", ".}", COLORS}, {"case .:", ".:", COLORS}, {"case .\n", ".\n", SHAPES},
+		{"return .err(.)", ".)", SHAPES}, {"unknown := .", ".", ""},
+	}) {
+		at := strings.last_index(expected[0], expected[1]) + 1
+		reply := ask(&h, "textDocument/completion", "main.loke", position_of(t, text, expected[0], at))
+		labels := completion_labels(reply)
+		testing.expectf(t, labels == expected[2], "after %q: %q", expected[0], labels)
+	}
 }
 
 // "label;label @signature/parameter", or "null".
@@ -1117,7 +1200,7 @@ completion_follows_a_pointer_whose_method_is_called :: proc(t: ^testing.T) {
 	text := "package main;\nP :: struct { x: int }\nimpl P {\n\tsize :: proc(self) -> int { return 0; }\n\tgrow :: proc(self: inout) { self.x += 1; }\n}\nkeep :: proc(p: ^P) -> ^P { return p; }\nmain :: proc() {\n\tp := P{1};\n\tr := &p;\n\t_ = r.x;\n\t_ = r.size();\n\t_ = keep(r).size();\n\t_ = r^.size();\n\t_ = p.size();\n\tq := &mut p;\n\tq.grow();\n\tb := box(P{2});\n\t_ = b.size();\n}\n"
 	open(&h, "main.loke", text)
 
-	// A pointer offers what `r.x` does: its pointee's members.
+	// A pointer offers what `r.x` does: its pointee's members. A box adds its own.
 	Case :: struct { needle: string, column: int }
 	for c in ([]Case{
 		{"r.x", 2}, {"r.size", 2}, {"keep(r).size", 8}, {"q.grow", 2},
@@ -1125,7 +1208,8 @@ completion_follows_a_pointer_whose_method_is_called :: proc(t: ^testing.T) {
 	}) {
 		reply := ask(&h, "textDocument/completion", "main.loke", position_of(t, text, c.needle, c.column))
 		labels := completion_labels(reply)
-		testing.expectf(t, labels == "clone grow size try_clone x", "at %q: %q", c.needle, labels)
+		wanted := c.needle == "b.size" ? "clone grow size try_clone unbox x" : "clone grow size try_clone x"
+		testing.expectf(t, labels == wanted, "at %q: %q", c.needle, labels)
 	}
 }
 

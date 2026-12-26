@@ -24,9 +24,11 @@ different part of the language:
 - `orders.loke` — anonymous unions: a union written in a signature with no declaration, labels that keep equal payload types apart, an error set per helper that a bare `or_return` widens by label into the caller's, a wrapping label that keeps a layer, and success returns.
 - `corpus_runner.loke` — a test harness: child processes, captured output, directory listing, sorting, and a pool of threads sharing a `Mutex`. It compiles and runs each case in a corpus directory, a file or a package directory, as the compiler's own run, trap, and package suites do, or checks each case's errors (`-diagnostics`, `-syntax`) or generated IR (`-ir`, assembled with the clang `lokec -print-toolchain` finds), as the diagnostic, syntax-error, and IR suites do.
 - `lexer.loke` — the compiler's lexer in Loke: byte scanning, enums, a constant table, `inout` parameters, and a recursive directory walk. It agrees with `lokec -dump-tokens` on every token's kind and span.
+- `interpreter.loke` — an interpreter for a small language with closures: tokens that view the source, a syntax tree whose nodes own their children through `Box` and arrays, an evaluator that is one `switch` over the tree, and functions as `Shared` values. It runs the program in its source, or a file.
 - `dice.loke` — `core:random`: dice, a shuffled deck, a Monte Carlo estimate of pi, a loaded die from a weighted table, and a lottery draw without replacement, replayable from the seed it prints.
 - `lockstep.loke` — a lockstep simulation with `core:math/repro` and `core:random`: a fixed timestep, an input log, a hash of a canonical serialization each simulated second, a replay from the seed and from a snapshot that reach the same state, and the versions a recording carries so that a build computing other values refuses it. It prints the same hashes on every CPU level and optimization level.
 - `binary_records.loke` — `core:encoding/binary` and `core:checksum`: a record of big-endian fields written and read back through memory and a file, a length patched in once it is known, a CRC checked before anything in the body is believed, and every truncation and flipped bit refused.
+- `zip_archive.loke` — reflection over records: the three headers of a ZIP archive read and written by one procedure in each direction, an enum field checked as it is read, `core:compress/deflate`, and damaged archives refused. It packs and reads an archive in memory, or lists a file.
 - `entities.loke` — `core:container`: ships in a `Slot_Map` that name the ships they chase by handle, are removed while others still name them, and arrive in the order an `Ordered_Map` keeps.
 - `png_image.loke` — `core:image` and `core:image/png`: a picture with alpha drawn in memory, written as a PNG file, and read back, its size first. The file is its argument, or `png_image.png`, and stays.
 - `timestamps.loke` — `core:time`: ISO 8601 and RFC 3339 timestamps and durations read back and printed in UTC, at an offset, and in the basic format, with weekdays and ISO weeks; without arguments, a stamp from the clock and a sleep timed with the monotonic clock.
@@ -54,7 +56,7 @@ automatically, so no collection flags are needed.
 
 ## How these are checked
 
-`odin test tests` compiles all twenty-five from these sources — not from copies — and
+`odin test tests` compiles all twenty-seven from these sources — not from copies — and
 compares the output of the ones that produce a fixed result. `greeting` is run
 twice in a scratch directory with supplied input, so the second run has to find
 what the first wrote; `streaming` is run against a real file, a missing one, and

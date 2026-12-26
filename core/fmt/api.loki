@@ -92,10 +92,18 @@ format_to_with :: proc(w: Writer, options: Options, args: ..dyn Formattable) ---
 
 	Together with `io.write_string` this is the simple fallback for any sink:
 	format in memory, then write the result and handle that write's error. To
-	append to a `strings.String_Builder`, pass the result to its own `append`.
+	append to a `strings.String_Builder`, pass the result to its own `append`, as
+	well as that of `concat`.
 */
 // inferred: result is backed by `allocator`
 to_string :: proc(allocator: Allocator, args: ..dyn Formattable) -> string ---;
+
+/*
+	As `to_string`, with nothing between the arguments: `concat(allocator, "(",
+	x, ", ", y, ")")` is `(3, 4)`.
+*/
+// inferred: result is backed by `allocator`
+concat :: proc(allocator: Allocator, args: ..dyn Formattable) -> string ---;
 
 /*
 	One value as it prints inside an array: a string or rune quoted and escaped,

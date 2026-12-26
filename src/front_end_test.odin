@@ -1377,6 +1377,9 @@ main :: proc() {
   total := x +
   y;
   foreach (i in 0..<3) { f(i ,x); }
+  f(i,.a,{1,2,});
+  q={};
+  if (x==.a) { return {x}; }
   w := f() or_return +1;
   v := f() or_return .io;
   u := f() or_return ^;
@@ -1518,6 +1521,9 @@ main :: proc() {
 	total := x +
 		y;
 	foreach (i in 0 ..< 3) { f(i, x); }
+	f(i, .a, {1, 2,});
+	q = {};
+	if (x == .a) { return {x}; }
 	w := f() or_return + 1;
 	v := f() or_return .io;
 	u := f() or_return^;

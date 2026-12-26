@@ -452,12 +452,16 @@ write_formatted_line(writer, args: ..dyn fmt.Formattable) -> Status(Error)
 
 ```loke
 to_string(allocator: Allocator, args: ..dyn Formattable) -> string
+concat(allocator: Allocator, args: ..dyn Formattable) -> string
 ```
+
+`to_string` puts a space between the arguments, as `print` does, and `concat`
+nothing: `fmt.concat(allocator, "track", 7, ".wav")` is `track7.wav`.
 
 The allocator is a required leading parameter because the variadic consumes
 the remaining arguments. For another sink, format in memory and call
 `io.write_string`. To append formatted text to a builder, use
-`builder.append(fmt.to_string(allocator, ...))`.
+`builder.append(fmt.concat(allocator, ...))`.
 
 ## Standard interface catalogue
 
@@ -1498,6 +1502,7 @@ concat_to(w: Writer, args: ..dyn Formattable)
 format_to_with(w: Writer, options: Options, args: ..dyn Formattable)
 element_to(w: Writer, options: Options, value: ^$T)
 to_string(allocator: Allocator, args: ..dyn Formattable) -> string
+concat(allocator: Allocator, args: ..dyn Formattable) -> string
 
 Fixed :: struct { /* private */ }
 Padded :: struct($T: type) { /* private */ }
@@ -1530,8 +1535,9 @@ through its slot, and a `dyn Formattable` argument is passed as itself.
 Extensions in other packages do not change a type's printed representation.
 
 `println` and `eprintln` append a newline; `print` and `eprint` do not.
-Arguments are separated by one space, except by `concat_to`, which writes them
-back to back for a `format` method or a line whose punctuation is its own.
+Arguments are separated by one space, except by `concat_to` and `concat`, which
+write them back to back for a `format` method or a text whose punctuation is its
+own.
 `Options.base` is 2 to 36 and any other
 value reads as 10; it and `uppercase` reach integers and whatever a type's
 `format` passes them to. A float prints the shortest spelling that reads back
@@ -1700,6 +1706,8 @@ trim_right_space(text) -> string_view
 trim(text, cutset: string_view) -> string_view
 Cut :: struct { before: string_view, after: string_view }
 cut(text, separator: string_view) -> Option(Cut)
+cut_prefix(text, prefix: string_view) -> Option(string_view)
+cut_suffix(text, suffix: string_view) -> Option(string_view)
 split(text, separator: string_view) -> Split_Iterator
 fields(text) -> Fields_Iterator
 lines(text) -> Lines_Iterator
@@ -1710,6 +1718,14 @@ Matching a non-empty valid UTF-8 needle or a rune gives a code-point boundary.
 `index_byte` matches an arbitrary byte and can point inside a code point; use
 the [boundary helpers](#boundaries) before slicing at its result. An empty
 needle also requires care: `count` counts every byte position, not runes.
+
+`cut_prefix` and `cut_suffix` return the rest of a text that starts or ends with
+another, and `.none` for one that does not, so a test and the removal are one
+step, and `cut_suffix(name, ".loke") or_else name` removes what may be missing:
+
+```loke
+if (case .some(title) = strings.cut_prefix(line, "# ")) { heading(title); }
+```
 
 `split` yields every part between separators, so a trailing separator yields a
 final empty part; an empty separator yields the whole text once.
@@ -1747,8 +1763,8 @@ encoding of `é`.
 copy(text: string_view, allocator: Allocator = ...) -> string
 try_copy(text: string_view, allocator: Allocator = ...)
 	-> Result(string, Allocator_Error)
-join(parts: []string_view, separator: string_view = "",
-	allocator: Allocator = ...) -> string
+join(parts: []$T, separator: string_view = "",
+	allocator: Allocator = ...) -> string where T == string || T == string_view
 repeat(text: string_view, times: int, allocator: Allocator = ...) -> string
 replace(text, old, new: string_view, limit: int = -1,
 	allocator: Allocator = ...) -> string
@@ -1758,7 +1774,8 @@ to_lower(text: string_view, allocator: Allocator = ...) -> string
 
 `copy` creates owning text with the selected allocator; `try_copy` returns
 allocation failure as a value. The other transformations also return owning
-storage with the selected allocator. `join` takes a slice of parts.
+storage with the selected allocator. `join` takes a slice of parts, which are
+strings or views: `join(names, ", ")` with a `names: [dynamic]string`.
 
 Case conversion is ASCII-only and leaves other code points unchanged.
 
@@ -2874,8 +2891,8 @@ is still a permutation of what it held, and each call terminates.
 
 ### Slice queries and copies
 
-`core:slice` also has these procedures. Only `fill` writes, and it takes
-`[]mut T`; the rest read a `[]T`. The ordering queries require
+`core:slice` also has these procedures. Only `fill` and `copy` write, and they take
+a `[]mut T`; the rest read a `[]T`. The ordering queries require
 `Ordered(T)` and the searches `Equatable(T)`.
 
 | Procedure | Result |
@@ -2887,13 +2904,16 @@ is still a permutation of what it held, and each call terminates.
 | `equal(left, right)` | whether the lengths match and every pair of elements is `==` |
 | `min(values)`, `max(values)` | `Option(T)`: `.none` for an empty slice |
 | `fill(values, value)` | assigns a copy of `value` to every element |
+| `copy(destination, source)` | assigns a copy of each element of `source` to the one at the same index; lengths that differ panic |
 | `try_clone(values, allocator)` | `Result([dynamic]T, Allocator_Error)`: `clone` that returns an allocation failure rather than panicking |
 
 `binary_search` requires an ascending slice; an unsorted one yields an
 unspecified index, not a panic. `min` and `max` scan left to right and replace
 their candidate only with an element strictly before or after it under `<`, so
 equal elements keep the earliest, and a NaN is the answer only when it is first.
-`clone` and `try_clone` take `allocator := mem.default_allocator()`.
+`clone` and `try_clone` take `allocator := mem.default_allocator()`. `copy` never
+shortens either side, so a caller says which part it means:
+`slice.copy(buffer[mut :part.len()], part)`.
 
 ### Flat views of nested arrays
 
@@ -2945,12 +2965,38 @@ package's `api.loki`.
 | Which values are present | [`Set(T)`](#sets) |
 | Either of those in order, the nearest key, or a range of keys | [`Ordered_Map(K, V)`, `Ordered_Set(T)`](#ordered-maps-and-sets) |
 | Values that refer to each other: a graph, a table of entities | [`Slot_Map(T)`](#slot-maps) |
-| Sets of enum members or small indices | `Bit_Set(E)`, [index sets](#corecontainer-index-sets) |
+| Sets of enum members or small indices | [`Bit_Set(E)`](#sets-and-arrays-by-enum-member), [index sets](#corecontainer-index-sets) |
+| One value for each enum member | [`Enum_Array(E, T)`](#sets-and-arrays-by-enum-member) |
 
-`Bit_Set(E)` holds one bit for each declared member of `E`. `set.contains(member)`
-tests one, and so does `member in set`, whose left operand names its type, as a
-variable or `Direction.North` does. Its other operators are an
-[index set's](#corecontainer-index-sets).
+### Sets and arrays by enum member
+
+`Bit_Set(E)` holds one bit for each declared member of `E`, and `Enum_Array(E, T)`
+one `T`. Neither allocates.
+
+```loke
+Direction :: enum { North, East, South, West }
+Exits :: container.Bit_Set(Direction);
+
+exits := Exits.of(.North, .West);
+exits.set(.South);
+exits.unset(.North);
+here := Direction.West;
+if (here in exits) { fmt.println(exits.len()); }        // 2
+foreach (direction in exits) { fmt.println(direction); } // South, West
+
+steps: container.Enum_Array(Direction, int) = {};
+steps[.North] += 3;
+foreach (entry in steps) { fmt.println(entry.key, entry.value^); }
+```
+
+`set.contains(member)` tests one member, and so does `member in set`, whose left
+operand names its type, as a variable or `Direction.North` does. `toggle`,
+`clear`, `is_empty`, and `is_subset_of` do what they say, `Bit_Set(E).all()` holds
+every member, and the other operators are an
+[index set's](#corecontainer-index-sets). An `Enum_Array` has every slot from the
+start: the zero value of `T`, or a copy of `value` from `filled(value)`.
+`array[member]` reads a copy of a slot or writes it, and `at(member)` lends it.
+Both iterate in the order the members are declared.
 
 ### Fixed-capacity arrays
 

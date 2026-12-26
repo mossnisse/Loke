@@ -3756,6 +3756,7 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 		{"game_of_life",   .Output},
 		{"greeting",       .Driven},
 		{"hello",          .Output},
+		{"interpreter",    .Output},
 		{"keys",           .Interactive},
 		{"lexer",          .Driven},
 		{"lockstep",       .Output},
@@ -3769,6 +3770,7 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 		{"tokens",         .Output},
 		{"tour",           .Output},
 		{"word_frequency", .Output},
+		{"zip_archive",    .Output},
 	}
 
 	sources, _ := filepath.glob("examples/*.loke")

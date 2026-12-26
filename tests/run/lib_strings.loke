@@ -13,6 +13,9 @@ succeeded :: proc(outcome: Status(Allocator_Error)) -> bool {
 }
 
 main :: proc() {
+	// The parts are strings or views, in any array.
+	owned := [dynamic]string{"a", "b"};
+	fmt.println(strings.join(owned, ", "), strings.join(owned[:1], ", "), strings.join([2]string_view{"c", "d"}));
 	text: string_view = "Hej, världen";
 
 	// Queries. Every index is a byte offset, so `värld` starts at 5.

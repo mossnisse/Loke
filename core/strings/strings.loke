@@ -283,6 +283,22 @@ cut :: proc(text: string_view, separator: string_view) -> Option(Cut) {
 	return Cut{text[0:at], text[at + separator.len():]};
 }
 
+/**
+	What follows `prefix` at the start of `text`, or `.none` when `text` does not
+	start with it. `cut_prefix(text, prefix) or_else text` removes one that may
+	be missing.
+*/
+cut_prefix :: proc(text: string_view, prefix: string_view) -> Option(string_view) {
+	if (!starts_with(text, prefix)) { return .none; }
+	return text[prefix.len():];
+}
+
+/// What comes before `suffix` at the end of `text`, or `.none`, as `cut_prefix`.
+cut_suffix :: proc(text: string_view, suffix: string_view) -> Option(string_view) {
+	if (!ends_with(text, suffix)) { return .none; }
+	return text[:text.len() - suffix.len()];
+}
+
 // ------------------------------------------------------------ boundaries --
 
 // A slice bound must fall where a code point begins or at the end (design.md
@@ -350,12 +366,15 @@ is_boundary :: proc(text: string_view, offset: int) -> bool {
 // with the supplied allocator, so one buffer becomes one string. The package's
 // doc comment gives their failure policy.
 
-/// The `parts` in order as one string, with `separator` between each two.
+/**
+	The `parts` in order as one string, with `separator` between each two. They
+	are strings or views: `join(names, ", ")` takes a `[dynamic]string` as well.
+*/
 join :: proc(
-	parts: []string_view,
+	parts: []$T,
 	separator: string_view = "",
 	allocator: Allocator = mem.default_allocator(),
-) -> string {
+) -> string where T == string || T == string_view {
 	// One separator more than is written, which keeps the sum a single pass.
 	total := 0;
 	foreach (part in parts) { total += part.len() + separator.len(); }

@@ -163,6 +163,14 @@ reverse :: proc(values: []mut $T) ---;
 // Assigns a copy of `value` to every element, so a copy hook runs once for each.
 fill :: proc(values: []mut $T, @(escape=stored) value: T) ---;
 
+/*
+	Assigns a copy of each element of `source` to the element of `destination` at
+	the same index, so a copy hook runs once for each. Two lengths that differ
+	panic before anything is written: slice the longer one, as in
+	`copy(buffer[mut :part.len()], part)`.
+*/
+copy :: proc(destination: []mut $T, @(escape=stored) source: []T) ---;
+
 // The first index whose element `==` `wanted`, or `.none`.
 index_of :: proc(values: []$T, wanted: T) -> Option(int) where Equatable(T) ---;
 

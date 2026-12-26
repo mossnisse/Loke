@@ -1,0 +1,48 @@
+// standard-library.md "Slice queries and copies": `slice.copy` assigns element by
+// element, so each copy hook runs once and each old element is dropped.
+package main;
+
+import "core:fmt";
+import "core:slice";
+import "core:sync";
+
+copies: sync.Atomic(int);
+drops: int;
+
+Counted :: struct { id: int }
+impl Counted {
+	duplicate :: hook(copy) proc(self, allocator: Allocator) -> Result(Counted, Allocator_Error) {
+		_ = copies.add(1);
+		return .ok(Counted{self.id});
+	}
+	discard :: hook(drop) proc(self: inout) { drops += 1; }
+}
+
+main :: proc() {
+	buffer := [6]u8{};
+	part := []u8{7, 8, 9};
+	slice.copy(buffer[mut 1:4], part);
+	slice.copy(buffer[mut 4:4], part[3:]);
+	fmt.println(buffer);
+
+	names := [dynamic]string{"one", "two"};
+	kept := [2]string{"x", "y"};
+	slice.copy(names[mut :], kept[:]);
+	names[0] = "changed";
+	fmt.println(names, kept);
+
+	{
+		old := [2]Counted{{1}, {2}};
+		new := [2]Counted{{3}, {4}};
+		copies.store(0);
+		drops = 0;
+		slice.copy(old[mut :], new[:]);
+		fmt.println(old[0].id, old[1].id, copies.load(), drops);
+	}
+
+	// The views the elements hold are held by the destination afterwards.
+	text := "borrowed";
+	views := [2]string_view{"", ""};
+	slice.copy(views[mut :1], []string_view{text});
+	fmt.println(views[0]);
+}

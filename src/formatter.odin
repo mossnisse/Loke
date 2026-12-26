@@ -481,11 +481,18 @@ spacing :: proc(l: ^Layout, next: Token, written: string) -> string {
 		return last == .Semicolon ? written : "" // `for (; ok; )`, `for (i := 0; ; i += 1)`
 	case .Comma, .Rbracket:
 		return ""
-	case .Rbrace, .Lbrace:
-		return written // `Point{1, 2}`, `proc{a, b}`, and `if (x) {` alike
+	case .Rbrace:
+		return written
+	case .Lbrace:
+		// `Point{1, 2}`, `proc{a, b}`, and `if (x) {` alike, but `f(a, {1, 2})`.
+		if last != .Comma && !l.last_binary {
+			return written
+		}
 	case .Period:
 		// `f() or_return .io`: a `.` after `or_return` begins its operand.
-		return operand && last != .Or_Return ? "" : written
+		if operand && last != .Or_Return {
+			return ""
+		}
 	case .Colon:
 		after := l.text[next.hi:min(next.hi + 1, u32(len(l.text)))]
 		if after == ":" || after == "=" {

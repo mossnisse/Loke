@@ -62,8 +62,9 @@ Query_Diagnostic :: struct {
 // `Color.Red`, rather than a value of it.
 Query_Position :: struct { location: Query_Location, symbol: Symbol_Handle, type: Type_Handle, type_value: bool }
 // One name that may follow `operand.`. A union variant has no symbol; its type
-// is its payload's, or zero when it has none.
-Query_Member :: struct { name: string, symbol: Symbol_Handle, type: Type_Handle, variant: bool }
+// is its payload's, or zero when it has none. Nor has an operation the compiler
+// checks itself, such as `text.copy()`: `signature` says what it is.
+Query_Member :: struct { name: string, symbol: Symbol_Handle, type: Type_Handle, variant: bool, signature: string }
 
 @(private = "file")
 snapshot_counter: u64
@@ -387,6 +388,7 @@ query_members :: proc(s: ^Compilation_Session, operand: Query_Position, file: u3
 			}
 		}
 		list_type_members(&m, subject, false)
+		list_operations(&m, subject, true)
 	case:
 		subjects := [2]Type_Id{operand.type.id, INVALID_TYPE}
 		if info := underlying_info(c, operand.type.id); info != nil && (info.kind == .Pointer || info.kind == .Box) {
@@ -396,6 +398,8 @@ query_members :: proc(s: ^Compilation_Session, operand: Query_Position, file: u3
 			if subject == INVALID_TYPE { continue }
 			list_fields(&m, subject)
 			list_type_members(&m, subject, true)
+			for kind in Adapter_Kind { list_member(&m, c.adapter_members[Adapter_Key{subject, kind, m.observer}], true) }
+			list_operations(&m, subject, false)
 		}
 	}
 	slice.sort_by(m.out[:], proc(a, b: Query_Member) -> bool { return a.name < b.name })
@@ -411,10 +415,52 @@ Member_List :: struct { s: ^Compilation_Session, observer: Package_Id, out: [dyn
 list_member :: proc(m: ^Member_List, id: Symbol_Id, methods: bool) {
 	c := &m.s.compiler
 	symbol := symbol_of(c, id)
-	if symbol == nil || symbol.bound_excluded || symbol.superseded || (methods && !symbol.has_receiver) { return }
+	if symbol == nil || symbol.bound_excluded || symbol.superseded || (methods && !callable_on_value(c, symbol)) { return }
 	if symbol.kind != .Enum_Member && symbol.pkg != m.observer && !symbol.public { return }
 	if standard_format_hidden(c, symbol, m.observer) { return }
 	add_member(m, identifier_text(c, symbol.name), id, symbol_value_type(symbol))
+}
+
+// A group is called on a value when one of its procedures is.
+@(private = "file")
+callable_on_value :: proc(c: ^Compiler, symbol: ^Symbol) -> bool {
+	if symbol.kind != .Proc_Group { return symbol.has_receiver }
+	for member in symbol.members {
+		if candidate := symbol_of(c, member); candidate != nil && callable_on_value(c, candidate) { return true }
+	}
+	return false
+}
+
+// The operations the compiler checks itself, which no symbol stands for: those
+// written on a value of the type, or on the type.
+@(private = "file")
+list_operations :: proc(m: ^Member_List, type: Type_Id, on_type: bool) {
+	c := &m.s.compiler
+	// Nominal, as their lookup is; an enum's and a union's are its `distinct` type's too.
+	info, under := type_of(c, type), underlying_info(c, type)
+	if info == nil || under == nil { return }
+	if !on_type {
+		for spelling, op in TEXT_OPS {
+			if text_op_available(info.kind, op) { add_operation(m, spelling.name, spelling.signature) }
+		}
+		if under.kind == .Union { add_operation(m, "as", "proc(self, variant) -> Option(P)") }
+		if under.kind == .Box { add_operation(m, "unbox", "proc(self: move) -> T") }
+		return
+	}
+	for constructor in TEXT_CONSTRUCTORS {
+		if constructor.target == type { add_operation(m, constructor.name, constructor.signature) }
+	}
+	if under.kind == .Enum {
+		add_operation(m, "from_int", "proc(value: int) -> Option(Enum)")
+		add_operation(m, "values", "proc() -> [N]Enum")
+	}
+}
+
+@(private = "file")
+add_operation :: proc(m: ^Member_List, name, signature: string) {
+	if m.seen[name] { return }
+	m.seen[name] = true
+	append(&m.out, Query_Member{name = name, signature = signature})
 }
 
 @(private = "file")
@@ -430,7 +476,7 @@ list_variants :: proc(m: ^Member_List, info: ^Type_Info) {
 add_member :: proc(m: ^Member_List, name: string, symbol: Symbol_Id, type: Type_Id, variant := false) {
 	if m.seen[name] || !identifier_spelling(name) { return }
 	m.seen[name] = true
-	append(&m.out, Query_Member{name, Symbol_Handle{m.s.snapshot, symbol}, Type_Handle{m.s.snapshot, type}, variant})
+	append(&m.out, Query_Member{name, Symbol_Handle{m.s.snapshot, symbol}, Type_Handle{m.s.snapshot, type}, variant, ""})
 }
 
 @(private = "file")

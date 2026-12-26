@@ -192,6 +192,21 @@ fill :: proc(values: []mut $T, @(escape=stored) value: T) {
 	foreach (&mut element in values) { element = value; }
 }
 
+/**
+	Assigns a copy of each element of `source` to the element of `destination` at
+	the same index, so a copy hook runs once for each. Two lengths that differ
+	panic before anything is written: slice the longer one, as in
+	`copy(buffer[mut :part.len()], part)`.
+*/
+// Not a count of what fitted: the caller that drops it has lost data unseen.
+// The two cannot overlap, since one is a mutable borrow.
+copy :: proc(destination: []mut $T, @(escape=stored) source: []T) {
+	if (destination.len() != source.len()) {
+		panic("slice.copy: the destination has", destination.len(), "elements, the source", source.len());
+	}
+	foreach (i in 0 ..< source.len()) { destination[i] = source[i].clone(); }
+}
+
 // ----------------------------------------------------------------- queries --
 
 /// The first index whose element `==` `wanted`, or `.none`.
