@@ -6350,8 +6350,8 @@ day or the next, but for the parts of the last that were made.
   would keep the receiver first, forward a sole spread, and evaluate omitted
   defaults after the pack's written operands.
 - **`nounwind` functions and `cold` unwind thunks.** A panic never unwinds the
-  native stack, so every Loke function could be `nounwind`, with `uwtable` to
-  keep the tables the panic trace walks, and the unwind thunks, which only a
+  native stack, so every Loke function could be `nounwind`, its `uwtable`
+  keeping the tables the panic trace walks, and the unwind thunks, which only a
   panic calls, `cold`. Built so, the eight `bench/` programs at `-opt=speed`
   ran no faster, the fastest of five runs each, and three came out 512 to
   1536 bytes larger: no call in generated code is an `invoke`, so LLVM had

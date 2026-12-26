@@ -1111,6 +1111,9 @@ checklist.
 
 ### Fixed
 
+- Every procedure of a Windows executable has the unwind table that x64 Windows expects. An
+  optimized build left out those of procedures it found could not fail, so a crash dump, a profiler,
+  or a foreign exception handler lost the stack at such a frame. Executables grow by under 1%.
 - `container.Slot_Map` and `container.Enum_Array` take elements that are, or hold, mutable pointers and
   views ([Slot maps](docs/standard-library.md#slot-maps)). Their own code was refused with `L0641`.
 - What a call returns no longer suspends the mutable borrows held beside it where it points at none

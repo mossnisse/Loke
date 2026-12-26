@@ -1,4 +1,4 @@
-define private void @loke.fmt.write_bytes(ptr %w, ptr %bytes, i64 %count) {
+define private void @loke.fmt.write_bytes(ptr %w, ptr %bytes, i64 %count) uwtable {
 call void @loke_rt_v1_fmt_bytes(ptr %w, ptr %bytes, i64 %count)
 call void @loke_rt_v1_sink_write(ptr %w, ptr %bytes, i64 %count)
 call void @loke.fmt.write_bytes(ptr %w, ptr @.str.*, i64 *)

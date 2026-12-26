@@ -1,4 +1,4 @@
-define i32 @dup() {
-define i32 @"\01\01dup"() {
+define i32 @dup() uwtable {
+define i32 @"\01\01dup"() uwtable {
 call i32 @dup()
 call i32 @"\01\01dup"()

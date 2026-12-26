@@ -277,7 +277,7 @@ main :: proc() {
 		for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' { end += 1 }
 		return rest[:end]
 	}
-	main_scope := number_after(module, " @loke.p.main() !dbg !")
+	main_scope := number_after(module, " @loke.p.main() uwtable !dbg !")
 	if !testing.expect(t, main_scope != "", "main has no subprogram") { return }
 	for local in ([2][2]string{{"visits", " = internal global i64 5, !dbg !"}, {"local_tls", " = internal thread_local global i64 6, !dbg !"}}) {
 		attached := number_after(module, local[1])
@@ -419,6 +419,39 @@ main :: proc() { assert(value() == 78); }
 	module, missing := emit_llvm_module(c)
 	testing.expect(t, !missing && module == "", "missing field indices did not reject the module")
 	expect_rejection(t, c, "a struct literal element has no resolved field index")
+}
+
+// A frame without an unwind table ends or misleads every walk of the stack, so
+// each function asks for one, whichever part of the emitter writes it.
+@(test)
+every_function_keeps_an_unwind_table :: proc(t: ^testing.T) {
+	module, ok := emitted_module(t, `package main;
+Shape :: interface($Self: type) { slot area: proc(self: ^) -> int; }
+Square :: struct { side: int, notes: [dynamic]string }
+impl Square { area :: proc(self: ^) -> int { return self.side * self.side; } }
+thread_owner: thread_local [dynamic]int;
+@(export) from_c :: proc "c" (n: i32) -> i32 { return n; }
+@(cpu_dispatch="x86-64-v3") wide :: proc(n: int) -> int { return n; }
+main :: proc() {
+	square := Square{2, {}};
+	copied := square.clone();
+	total := 0;
+	foreach (n in 0..<3) { total += n; }
+	thread_owner.append(wide(total));
+	assert((dyn Shape)(&copied).area() == 4, "area", copied.side);
+}
+`, debug_info = true, panic_unwind = true)
+	if !ok {
+		return
+	}
+	defined := 0
+	for line in strings.split_lines_iterator(&module) {
+		if strings.has_prefix(line, "define ") {
+			defined += 1
+			testing.expectf(t, strings.contains(line, " uwtable"), "no unwind table: %s", line)
+		}
+	}
+	testing.expect(t, defined > 10, "the program defines too little to test")
 }
 
 // A foreign binding of the target's startup entry refers to the entry the build
@@ -1536,7 +1569,7 @@ main :: proc() {}
 	finalize_semantics(c)
 	module, emitted := emit_llvm_module(c)
 	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
-	testing.expect(t, strings.contains(module, "define i32 @f(i32 %arg0) {"), "the record does not cross in an integer register")
+	testing.expect(t, strings.contains(module, "define i32 @f(i32 %arg0) uwtable {"), "the record does not cross in an integer register")
 }
 
 // compiler-architecture.md "Union layout": a union's payload is spelled in

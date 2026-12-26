@@ -1,7 +1,7 @@
 !llvm.dbg.cu = !{!0}
 !"CodeView", i32 1}
-@loke.p.add(i64 %arg0, i64 %arg1) !dbg !
-@loke.p.main() !dbg !
+@loke.p.add(i64 %arg0, i64 %arg1) uwtable !dbg !
+@loke.p.main() uwtable !dbg !
 !DISubprogram(name: "add", scope: !*, line: 20,
 !DISubprogram(name: "main", scope: !*, line: 24,
 !DISubprogram(name: "core:fmt.println",

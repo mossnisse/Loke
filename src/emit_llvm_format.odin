@@ -551,9 +551,8 @@ WRITE_STD_DECLARATION :: Runtime_Declaration{"void", "loke_rt_v1_write_std", "pt
 
 @(private)
 emit_sink_bridge :: proc(e: ^Emitter) {
-	fmt.sbprintln(&e.b, `define void @loke_rt_v1_sink_write(ptr %w, ptr %bytes, i64 %count) {
-entry:
-  %data = load ptr, ptr %w
+	open_function(e, "define void @loke_rt_v1_sink_write(ptr %%w, ptr %%bytes, i64 %%count)")
+	fmt.sbprintln(&e.b, `  %data = load ptr, ptr %w
   %witness.at = getelementptr inbounds { ptr, ptr }, ptr %w, i32 0, i32 1
   %witness = load ptr, ptr %witness.at
   %write = load ptr, ptr %witness
@@ -565,9 +564,8 @@ entry:
 
 `)
 	std_write := generated_name(e, "@loke.fmt.std_write")
-	fmt.sbprintfln(&e.b, "define private void %s(ptr %%stream, {{ ptr, i64 }} %%s) {{", std_write)
-	fmt.sbprintln(&e.b, `entry:
-  %bytes = extractvalue { ptr, i64 } %s, 0
+	open_function(e, "define private void %s(ptr %%stream, {{ ptr, i64 }} %%s)", std_write)
+	fmt.sbprintln(&e.b, `  %bytes = extractvalue { ptr, i64 } %s, 0
   %count = extractvalue { ptr, i64 } %s, 1
   call void @loke_rt_v1_write_std(ptr %stream, ptr %bytes, i64 %count)
   ret void
@@ -586,9 +584,8 @@ SINK_WRITE_BYTES :: "@loke.fmt.write_bytes"
 
 @(private)
 emit_sink_write_bytes :: proc(e: ^Emitter) {
-	fmt.sbprintfln(&e.b, "define private void %s(ptr %%w, ptr %%bytes, i64 %%count) {{", generated_name(e, SINK_WRITE_BYTES))
-	fmt.sbprintln(&e.b, `entry:
-  %witness.at = getelementptr inbounds { ptr, ptr }, ptr %w, i32 0, i32 1
+	open_function(e, "define private void %s(ptr %%w, ptr %%bytes, i64 %%count)", generated_name(e, SINK_WRITE_BYTES))
+	fmt.sbprintln(&e.b, `  %witness.at = getelementptr inbounds { ptr, ptr }, ptr %w, i32 0, i32 1
   %witness = load ptr, ptr %witness.at
   %nil = icmp eq ptr %witness, null
   br i1 %nil, label %report, label %live

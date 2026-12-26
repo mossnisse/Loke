@@ -1,5 +1,5 @@
-define internal double @loke.entry.scaled(double %arg0) noinline {
-define double @scaled(double %arg0) {
+define internal double @loke.entry.scaled(double %arg0) noinline uwtable {
+define double @scaled(double %arg0) uwtable {
 call void @llvm.x86.sse.stmxcsr(ptr %mxcsr)
 %mxcsr.control = and i32 %mxcsr.caller, 65472
 %mxcsr.ours = icmp eq i32 %mxcsr.control, 8064
