@@ -77,17 +77,18 @@ check_switch_subject :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 		covered  = make(map[Symbol_Id]bool, 0, context.temp_allocator),
 	}
 	has_default := check_default_cases(k, s)
-	// A case that names nothing may be the one that seems left out.
+	// A case that names nothing may be the one that seems left out, so nothing is said
+	// to be, here or of where the switch ends.
 	unnamed := s.has_error
 	flow := Flow_Info{}
 	for &entry in s.cases {
 		for value in entry.values {
-			unnamed ||= !check_case_value(k, value, subject, &cases)
+			unnamed |= !check_case_value(k, value, subject, &cases)
 		}
 		flow_either(&flow, check_scoped_stmts(k, entry.stmts))
 	}
 
-	s.exhaustive = has_default || !unnamed && check_exhaustive(k, s, subject, cases.covered)
+	s.exhaustive = has_default || unnamed || check_exhaustive(k, s, subject, cases.covered)
 	flow.can_fall_through ||= !s.exhaustive
 	return flow
 }
@@ -353,8 +354,8 @@ check_variant_cases :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id) -> F
 		k.scope = outer
 	}
 
-	s.exhaustive = has_default || covered_count == len(covered)
-	if !s.exhaustive && !unnamed {
+	s.exhaustive = has_default || unnamed || covered_count == len(covered)
+	if !s.exhaustive {
 		report_uncovered_variants(k, s, subject, covered)
 	}
 	flow.can_fall_through ||= !s.exhaustive
