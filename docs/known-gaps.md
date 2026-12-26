@@ -132,6 +132,28 @@ With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in
 seconds. Pointers that may each name two storages are slow too: 1000 of
 `{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
 
+### A value read two loads below a parameter is held to borrow the fields beside it
+
+design.md "Procedure result contracts" has a result keep which path the last load goes along. It is
+lost where the pointer it goes through is held in a parameter passed by value, by `^T`, or `inout`: the
+result is held to be any borrow stored beside the one read, and where that is a mutable one, the
+parameter stays in use as long as the result:
+
+```loke
+Lexer :: struct { source: string_view, log: ^mut [dynamic]int }
+Parser :: struct { lexer: ^mut Lexer }
+word :: proc(parser: Parser) -> string_view { return parser.lexer.source; }
+twice :: proc(parser: Parser) {
+	a := word(parser);
+	b := word(parser);                           // error[L0641]: `parser` cannot be used here
+	fmt.println(a, b);
+}
+```
+
+Without `log` it is accepted, and so it is with `parser: ^mut Parser`, or where `word` takes the lexer
+itself. A parser that hands out text of its source through a lexer that also keeps an error list meets
+it at its second token.
+
 ### A failure is held to borrow what only the success does
 
 design.md "Values that contain borrows" gives a union's alternatives carrier paths of their own. A
