@@ -1075,7 +1075,8 @@ names_type_first :: proc(p: ^Parser) -> bool {
 
 @(private = "file")
 line_ends_between :: proc(p: ^Parser, a, b: Token) -> bool {
-	return strings.index_byte(p.c.sources[p.file].text[a.hi:b.lo], '\n') >= 0
+	// A repeated token, as the recovery tests make, stands where the first does.
+	return a.hi < b.lo && strings.index_byte(p.c.sources[p.file].text[a.hi:b.lo], '\n') >= 0
 }
 
 // Reports `int count` and reads it as the `count: int` it means.
