@@ -31,6 +31,7 @@ main :: proc() {
 	// `.Red` and `{ ... }` take the type that is missing.
 	paint(.Red, 1, .Green);
 	paint(n = 1, c = {.Red});
+	paint(.Red, 1, ..[2]int{1, 2});
 	both(.Red, 1);
 	both(.Red, w);
 	shade: Shade = .Red;

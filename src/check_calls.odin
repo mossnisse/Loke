@@ -1544,7 +1544,9 @@ check_spread_argument :: proc(k: ^Checker, arg: Argument, pack: Type_Id, prechec
 	// design.md "Variadic parameters": a `..^T` pack lends the elements of a `[]T`.
 	spread_as, _ := variadic_spread_type(k.c, type, pack)
 	if !assignable(k.c, type, spread_as) {
-		if pointee, lends := variadic_lent_pointee(k.c, slice_element(k.c, pack)); lends {
+		if part_was_rejected(k.c, pack) || part_was_rejected(k.c, type) {
+			// Reported where the part is written.
+		} else if pointee, lends := variadic_lent_pointee(k.c, slice_element(k.c, pack)); lends {
 			errorf(
 				k.c, arg.span, "L0574", "`..` spreads a `%s`, or a `%s` whose elements it lends, found `%s`",
 				type_name(k.c, pack), type_name(k.c, slice_of(k.c, pointee, false)), type_name(k.c, type),
