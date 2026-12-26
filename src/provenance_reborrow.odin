@@ -519,7 +519,7 @@ prov_slot_is_loaded_read_only :: proc(graph: ^Flow_Graph, slot: int) -> bool {
 	return entry.content_truncated ? !entry.content_mutable : prov_type_is_read_only_carrier(graph.k.c, entry.content_type)
 }
 
-@(private = "file")
+@(private)
 prov_type_is_read_only_carrier :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	return prov_type_is_view_carrier(c, type) && !carrier_is_mutable(c, type)
 }

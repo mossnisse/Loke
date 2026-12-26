@@ -661,9 +661,11 @@ Prov_Solve :: struct {
 	// Scratch: a mask of loans of one root (`event_root_loans`).
 	met_loans:    []u8,
 	link_holders: [dynamic]int,
-	// Scratch: the loans a load has gone on through, and those it has yet to.
+	// Scratch: the loans a load has gone on through, those a `.Writable` one has yet to,
+	// and those any other may, which are the ones in what it read that lead to a carrier.
 	load_expanded: []bool,
 	load_pending:  []u8,
+	load_followed: []u8,
 	// Scratch: the places the carriers of a load or a store hold borrows of that the walk
 	// did not know, the slots there of one loan, and where a store lands at them; and
 	// whether the last load read any.
@@ -952,6 +954,7 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	state.link_holders = make([dynamic]int, graph.alloc)
 	state.load_expanded = make([]bool, state.loans, graph.alloc)
 	state.load_pending = make([]u8, state.row_bytes, graph.alloc)
+	state.load_followed = make([]u8, state.row_bytes, graph.alloc)
 	state.carried = make([dynamic]Carried_Place, graph.alloc)
 	state.carried_slots = make([dynamic]int, graph.alloc)
 	state.landings = make([dynamic]Carried_Landing, graph.alloc)
@@ -1935,6 +1938,7 @@ read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 		return read_writable_content(state, event, reach, reads)
 	}
 	mem.zero_slice(state.merged)
+	mem.zero_slice(state.load_followed)
 	loss := graph.prov_slots[event.slot].precision | path_precision(event.path)
 	named := event.load_element
 	if event.through_element {
@@ -1971,7 +1975,7 @@ read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 		mem.zero_slice(expanded)
 		for grew := true; grew; {
 			grew = false
-			loans := set_bits(state.merged, state.loans)
+			loans := set_bits(state.load_followed, state.loans)
 			for index in next_set_bit(&loans) {
 				if !expanded[index] {
 					expanded[index] = true
@@ -2358,7 +2362,9 @@ load_through_loan :: proc(
 	loss^ |= path_precision(loan.path)
 	if !read_caller_slots(state, loan_index, path, reach, loss, reads, elements) && !elsewhere &&
 	   !(root.kind == .Param && !loan.content && load_pointee_paths(state, root, path)) {
-		mark_direct_loan(state, deeper_content_loan(root, loan, loan_index))
+		deeper := deeper_content_loan(root, loan, loan_index)
+		mark_direct_loan(state, deeper)
+		bit_mark(state.load_followed, deeper)
 	}
 	return false
 }
@@ -2367,7 +2373,13 @@ load_through_loan :: proc(
 @(private = "file")
 read_slot :: proc(state: ^Prov_Solve, slot: int, reach: []u8, loss: ^Precision_Loss, reads: ^[dynamic]int) {
 	loss^ |= state.precision[slot]
-	bytes_or(state.merged, reach_row(state, reach, slot))
+	row := reach_row(state, reach, slot)
+	bytes_or(state.merged, row)
+	// What points at storage that holds no carrier leads no further.
+	pointee := prov_pointee_type(state.graph.k.c, slot_carrier_type(state.graph, slot))
+	if pointee == INVALID_TYPE || type_carries_borrow(state.graph.k.c, pointee).any {
+		bytes_or(state.load_followed, row)
+	}
 	note_read(reads, slot)
 }
 

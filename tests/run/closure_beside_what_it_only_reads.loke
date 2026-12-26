@@ -1,0 +1,127 @@
+package main;
+
+import "core:fmt";
+import "core:math";
+
+// design.md "Weakening and reborrows": a call given a closure, or a record, writes through
+// the mutable borrows in it, and only reads through the read-only ones beside them. So a
+// closure may write a local while it reads what the receiver it is given to lends.
+
+Items :: [dynamic]int;
+List :: struct { items: Items, bias: int }
+Test :: interface($F: type) { Callable(F, proc(n: int) -> bool); }
+
+impl List {
+	any :: proc(self: ^, test: $F) -> bool where Test(F) {
+		foreach (n in 0 ..< self.items.len()) {
+			if (test(n)) { return true; }
+		}
+		return false;
+	}
+	any_dyn :: proc(self: ^, test: dyn proc(n: int) -> bool) -> bool { return self.any(test); }
+
+	largest :: proc(self: ^) -> int {
+		best := 0;
+		_ = self.any(proc(n: int) -> bool capture(&items = self.items, &mut best) { best = math.max(best, items[n]); return false; });
+		return best;
+	}
+	largest_inout :: proc(self: inout) -> int {
+		best := 0;
+		_ = self.any(proc(n: int) -> bool capture(&items = self.items, &mut best) { best = math.max(best, items[n]); return false; });
+		return best;
+	}
+	largest_captured :: proc(self: ^) -> int {
+		best := 0;
+		_ = self.any(proc(n: int) -> bool capture(self, &mut best) { best = math.max(best, self.items[n]); return false; });
+		return best;
+	}
+	largest_viewed :: proc(self: ^) -> int {
+		best := 0;
+		view := self.items[:];
+		_ = self.any(proc(n: int) -> bool capture(view, &mut best) { best = math.max(best, view[n]); return false; });
+		return best + view[0];
+	}
+	// Two borrows of each kind, in a closure that is a local first and called twice.
+	sum :: proc(self: ^) -> int {
+		total, count := 0, 0;
+		add := proc(n: int) -> bool capture(&items = self.items, &bias = self.bias, &mut total, &mut count) {
+			total += items[n] + bias;
+			count += 1;
+			return false;
+		};
+		view := self.items[:];
+		_ = self.any(add);
+		_ = self.any(add);
+		return 100 * count + total + view[0];
+	}
+	nested :: proc(self: ^) -> int {
+		best := 0;
+		_ = self.any(proc(n: int) -> bool capture(&items = self.items, &mut best) {
+			raise := proc() capture(&items, &mut best, n) { best = math.max(best, items[n]); };
+			raise();
+			return false;
+		});
+		return best;
+	}
+}
+
+// The same behind a mutable pointer, and with the borrowed place itself given beside it.
+largest_of :: proc(list: ^mut List) -> int {
+	best := 0;
+	_ = list^.any(proc(n: int) -> bool capture(&items = list^.items, &mut best) { best = math.max(best, items[n]); return false; });
+	return best;
+}
+over :: proc(items: ^Items, test: $F) where Test(F) { foreach (n in 0 ..< items^.len()) { _ = test(n); } }
+largest_beside :: proc(list: ^List) -> int {
+	best := 0;
+	over(&list^.items, proc(n: int) -> bool capture(&items = list^.items, &mut best) { best = math.max(best, items[n]); return false; });
+	return best;
+}
+
+// A record holding both.
+Fold :: struct { items: ^Items, into: ^mut int }
+impl List {
+	fold :: proc(self: ^, fold: Fold) { foreach (item in fold.items^) { fold.into^ += item + self.bias; } }
+	folded :: proc(self: ^) -> int {
+		total := 0;
+		self.fold(Fold{&self.items, &mut total});
+		return total;
+	}
+}
+
+// Where the receiver leads to a mutable pointer of its own, which the closure does not.
+Log :: struct { list: List, lines: ^mut Items }
+impl Log {
+	each :: proc(self: ^, action: $F) where Callable(F, proc()) { self.lines^.append(1); action(); }
+	each_dyn :: proc(self: ^, action: dyn proc()) { self.lines^.append(2); action(); }
+	first :: proc(self: ^) -> int {
+		got := 0;
+		self.each(proc() capture(&items = self.list.items, &mut got) { got += items[0]; });
+		read := proc() capture(&items = self.list.items, &mut got) { got += items[1]; };
+		self.each_dyn(read);
+		return got;
+	}
+}
+
+// A local mutable pointer captured by its place leads to no more than what it points at.
+Slot :: struct { to: ^mut int }
+through_a_slot :: proc(list: ^List) -> int {
+	best := 0;
+	slot := Slot{&mut best};
+	view := list^.items[:];
+	_ = list^.any(proc(n: int) -> bool capture(&items = list^.items, &mut slot) { slot.to^ += items[n]; return false; });
+	return slot.to^ + view[0];
+}
+
+main :: proc() {
+	list := List{Items{3, 9, 4}, 1};
+	fmt.println(list.largest(), list.largest_inout(), list.largest_captured(), list.largest_viewed());
+	fmt.println(list.sum());
+	fmt.println(list.nested(), largest_of(&mut list), largest_beside(&list), list.folded(), through_a_slot(&list));
+	lines := Items{};
+	{
+		log := Log{List{Items{5, 6}, 0}, &mut lines};
+		fmt.println(log.first());
+	}
+	fmt.println(lines);
+}

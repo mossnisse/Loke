@@ -317,10 +317,12 @@ prov_call_argument :: proc(
 		}
 		// A callee given a mutable carrier may write what it names, below where
 		// the argument points, as `[count]` for `&mut h^.count` or a record
-		// holding it; a read-only one reads it. Either way it may write through a
-		// mutable carrier stored there.
+		// holding it; a read-only one reads it, also beside a mutable one in a record.
+		// Either way it may write through a mutable carrier stored there.
 		if type_carries_borrow(c, param_type).mutable {
-			prov_write_through(graph, actual, nil, expr_span(argument), "mutable argument")
+			written, read := prov_split_read_only(graph, actual)
+			prov_write_through(graph, written, nil, expr_span(argument), "mutable argument")
+			prov_read_through(graph, read, nil, expr_span(argument))
 			if reached >= 0 {
 				prov_write_through(graph, prov_one(graph, reached), nil, expr_span(argument), "mutable argument")
 			}
@@ -556,7 +558,7 @@ prov_use_reached :: proc(graph: ^Flow_Graph, slots: []int, parameter: Type_Id, s
 	if !prov_carrier_reaches_mutable(c, parameter) {
 		return -1
 	}
-	return prov_load_reached(graph, slots, span, reads_only = copy && !carrier_is_mutable(c, parameter))
+	return prov_load_reached(graph, prov_leading_to_mutable(graph, slots), span, reads_only = copy && !carrier_is_mutable(c, parameter))
 }
 
 // A write through each mutable carrier that the load into `reached` read, and through no
@@ -721,11 +723,38 @@ prov_pack_may_write :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> bool {
 	return false
 }
 
+// `slots` parted into those that hold a read-only carrier, which code given them only
+// reads through, and the others.
+@(private = "file")
+prov_split_read_only :: proc(graph: ^Flow_Graph, slots: []int) -> (others, read_only: []int) {
+	split := [2][dynamic]int{make([dynamic]int, 0, len(slots), graph.alloc), make([dynamic]int, graph.alloc)}
+	for slot in slots {
+		append(&split[int(prov_type_is_read_only_carrier(graph.k.c, prov_held_in(graph, slot).type))], slot)
+	}
+	return split[0][:], split[1][:]
+}
+
+// `slots` without the read-only carriers that lead to no mutable one. A load through one
+// reads no carrier, and so stands for the storage it names, which code given it does not
+// write.
+@(private = "file")
+prov_leading_to_mutable :: proc(graph: ^Flow_Graph, slots: []int) -> []int {
+	others, read_only := prov_split_read_only(graph, slots)
+	for slot in read_only {
+		if type_leads_to_mutable(graph.k.c, prov_held_in(graph, slot).type) {
+			others = prov_join(graph, others, prov_one(graph, slot))
+		}
+	}
+	return others
+}
+
 // Code given the value of `id`, which holds `held` or is the place `held` lends, may write
 // through each mutable carrier there and below.
 @(private)
 prov_write_held :: proc(graph: ^Flow_Graph, held: []int, id: Symbol_Id, span: Span, verb: string) {
-	if len(held) == 0 {
+	others, _ := prov_split_read_only(graph, held)
+	into := prov_leading_to_mutable(graph, held)
+	if len(into) == 0 {
 		return
 	}
 	graph.has_content_load = true
@@ -733,10 +762,10 @@ prov_write_held :: proc(graph: ^Flow_Graph, held: []int, id: Symbol_Id, span: Sp
 	if sym := symbol_of(graph.k.c, id); sym != nil {
 		graph.prov_slots[reached].name = identifier_text(graph.k.c, sym.name)
 	}
-	prov_emit(graph, Prov_Event{kind = .Load, slot = reached, into = held, load = .At_Once, span = span, repeats_inner = true})
+	prov_emit(graph, Prov_Event{kind = .Load, slot = reached, into = into, load = .At_Once, span = span, repeats_inner = true})
 	prov_write_reached(graph, reached, span, verb)
 	// The load reads the carriers of a named place, and not those of a value.
-	for slot in held {
+	for slot in others {
 		as := prov_held_in(graph, slot)
 		mutable := as.carrier && as.mutable || prov_slot_is_reborrow(graph, slot, mutable_only = true)
 		if mutable && !prov_slot_is_stored(graph.prov_slots[slot]) {
