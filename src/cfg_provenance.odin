@@ -1112,7 +1112,7 @@ prov_hold_result :: proc(graph: ^Flow_Graph, sources: []int, result_type: Type_I
 	}
 	held := prov_temp_slot(graph)
 	graph.prov_slots[held].returned = true
-	prov_reborrow(graph, sources, result_type, held, span)
+	prov_reborrow(graph, sources, prov_held_by_value(graph.k.c, result_type), held, span)
 	prov_emit(graph, Prov_Event{kind = .Def, slot = held, loan = NO_LOAN, sources = sources, span = span})
 	return prov_one(graph, held)
 }

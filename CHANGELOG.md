@@ -11,6 +11,10 @@ checklist.
 
 ### Breaking changes
 
+- A deferred statement may not end what a returned `Option`, `Result`, or record borrows ([defer
+  statement](docs/design.md#defer-statement)). After `defer items^.clear();`, `return view_of(items)`
+  was accepted where `view_of` returns an `Option([]int)`, though not where it returns a `[]int`. It is
+  `L0641`. Upgrade by returning a copy, or by leaving the write to the caller.
 - `move(x)` uses the mutable pointers and views that `x` holds, as a copy of `x` does ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). After `kept := x.items`, a closure given
   `move(x)` could clear the array while a view taken through `kept` was read. It is `L0641`. Upgrade by

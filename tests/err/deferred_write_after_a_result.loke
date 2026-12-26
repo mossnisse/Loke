@@ -1,0 +1,35 @@
+package main;
+
+// design.md "defer statement": a result is taken before the deferred statements run, so they
+// may not end what it borrows, also where a record or a `Result` holds the borrow.
+
+Items :: [dynamic]int;
+Fault :: enum { Empty }
+
+view_of :: proc(items: ^mut Items) -> Option([]int) { return .some(items^[:]); }
+try_view :: proc(items: ^mut Items) -> Result([]int, Fault) { return .ok(items^[:]); }
+fail_with :: proc(items: ^mut Items) -> Result(int, []int) { return .err(items^[:]); }
+
+returned_call :: proc(items: ^mut Items) -> Option([]int) {
+	defer items^.clear();
+	return view_of(items);
+}
+
+returned_result :: proc(items: ^mut Items) -> Result([]int, Fault) {
+	defer items^.clear();
+	return try_view(items);
+}
+
+returned_again :: proc(items: ^mut Items) -> Result([]int, Fault) {
+	defer items^.clear();
+	view := try_view(items) or_return;
+	return .ok(view);
+}
+
+propagated :: proc(items: ^mut Items) -> Result(int, []int) {
+	defer items^.clear();
+	count := fail_with(items) or_return;
+	return .ok(count);
+}
+
+main :: proc() {}
