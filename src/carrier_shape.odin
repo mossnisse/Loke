@@ -542,17 +542,6 @@ Type_Places :: struct {
 	merged: bool,
 }
 
-@(private = "file")
-Type_Places_Walk :: struct {
-	inner:   Type_Id,
-	paths:   [dynamic][]Proj_Step,
-	merged:  bool,
-	// The types the walk is inside, and whether it met each again there; and those it
-	// found no `inner` in.
-	open:    map[Type_Id]bool,
-	without: map[Type_Id]bool,
-}
-
 // The places in a value of `type` that hold a value of type `inner`, following no
 // carrier. An element of a container is any of them.
 @(private)
@@ -561,80 +550,95 @@ type_places_within :: proc(c: ^Compiler, type, inner: Type_Id) -> Type_Places {
 	if cached, found := c.type_places[key]; found {
 		return cached
 	}
-	walk := Type_Places_Walk {
-		inner   = key[1],
-		paths   = make([dynamic][]Proj_Step, 0, 2, c.semantic_allocator),
-		open    = make(map[Type_Id]bool, context.temp_allocator),
-		without = make(map[Type_Id]bool, context.temp_allocator),
+	paths := make([dynamic][]Proj_Step, 0, 2, c.semantic_allocator)
+	holds := make(map[[2]Type_Id]bool, context.temp_allocator)
+	merged := type_places_walk(c, type, key[1], nil, &paths, &holds)
+	if len(paths) > CARRIER_WIDTH {
+		clear(&paths)
+		append(&paths, nil)
+		merged = true
 	}
-	type_places_walk(c, &walk, type, nil)
-	if len(walk.paths) > CARRIER_WIDTH {
-		type_places_merge(&walk, 0, nil)
-	}
-	places := Type_Places{walk.paths[:], walk.merged}
+	places := Type_Places{paths[:], merged}
 	c.type_places[key] = places
 	return places
 }
 
+// Adds to `paths` the places at and below `prefix`, and says whether some path stands
+// for all below it: that of a value which may hold another of its own type. `holds` is
+// what `type_holds` answered in this walk.
 @(private = "file")
-type_places_walk :: proc(c: ^Compiler, walk: ^Type_Places_Walk, type: Type_Id, prefix: []Proj_Step) {
-	if type == INVALID_TYPE || len(walk.paths) > CARRIER_WIDTH {
-		return
+type_places_walk :: proc(
+	c: ^Compiler, type, inner: Type_Id, prefix: []Proj_Step, paths: ^[dynamic][]Proj_Step, holds: ^map[[2]Type_Id]bool,
+) -> (merged: bool) {
+	if type == INVALID_TYPE || len(paths) > CARRIER_WIDTH {
+		return false
 	}
 	under := type_underlying(c, type)
-	if under in walk.open {
-		walk.open[under] = true
+	below := type_holds(c, under, inner, holds)
+	merged = below && type_holds(c, under, under, holds)
+	if under == inner || merged {
+		append(paths, prefix)
+	}
+	if merged || !below {
 		return
 	}
-	if walk.without[under] {
-		return
-	}
-	before := len(walk.paths)
-	if under == walk.inner {
-		append(&walk.paths, prefix)
-	}
-	info := underlying_info(c, type)
-	if info == nil || type_is_carrier(c, type) {
-		return
-	}
-	walk.open[under] = false
+	info := type_of(c, under)
 	if payload := shared_payload_type(c, type); payload != INVALID_TYPE {
-		type_places_walk(c, walk, payload, carrier_extend(c, prefix, proj_wild()))
-	} else {
-		#partial switch info.kind {
-		case .Struct:
-			for field in info.fields {
-				if sym := symbol_of(c, field); sym != nil {
-					type_places_walk(c, walk, sym.type, carrier_extend(c, prefix, proj_field(int(sym.index))))
-				}
+		return type_places_walk(c, payload, inner, carrier_extend(c, prefix, proj_wild()), paths, holds)
+	}
+	#partial switch info.kind {
+	case .Struct:
+		for field in info.fields {
+			if sym := symbol_of(c, field); sym != nil {
+				merged |= type_places_walk(c, sym.type, inner, carrier_extend(c, prefix, proj_field(int(sym.index))), paths, holds)
 			}
-		case .Union, .Array, .Dynamic_Array, .Box:
-			step := proj_wild()
-			step.shifts = info.kind == .Dynamic_Array
-			for part in type_parts(c, info) {
-				type_places_walk(c, walk, part, carrier_extend(c, prefix, step))
-			}
-		case .Map:
-			entry := carrier_extend(c, prefix, proj_wild())
-			type_places_walk(c, walk, info.key, carrier_extend(c, entry, proj_field(PROJ_MAP_KEY)))
-			type_places_walk(c, walk, info.element, carrier_extend(c, entry, proj_field(PROJ_MAP_VALUE)))
 		}
+	case .Union, .Array, .Dynamic_Array, .Box:
+		step := proj_wild()
+		step.shifts = info.kind == .Dynamic_Array
+		for part in type_parts(c, info) {
+			merged |= type_places_walk(c, part, inner, carrier_extend(c, prefix, step), paths, holds)
+		}
+	case .Map:
+		entry := carrier_extend(c, prefix, proj_wild())
+		merged |= type_places_walk(c, info.key, inner, carrier_extend(c, entry, proj_field(PROJ_MAP_KEY)), paths, holds)
+		merged |= type_places_walk(c, info.element, inner, carrier_extend(c, entry, proj_field(PROJ_MAP_VALUE)), paths, holds)
 	}
-	met_again := walk.open[under]
-	delete_key(&walk.open, under)
-	if len(walk.paths) == before {
-		walk.without[under] = true
-	} else if met_again {
-		type_places_merge(walk, before, prefix)
-	}
+	return
 }
 
-// Takes the places found since there were `before` as the whole of what is at `prefix`.
+// Whether a value of the underlying type `type` may have one of `inner` inside it,
+// following no carrier.
 @(private = "file")
-type_places_merge :: proc(walk: ^Type_Places_Walk, before: int, prefix: []Proj_Step) {
-	resize(&walk.paths, before)
-	append(&walk.paths, prefix)
-	walk.merged = true
+type_holds :: proc(c: ^Compiler, type, inner: Type_Id, holds: ^map[[2]Type_Id]bool) -> bool {
+	key := [2]Type_Id{type, inner}
+	if known, found := holds[key]; found {
+		return known
+	}
+	reached := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
+	append(&reached, type)
+	found := false
+	search: for index := 0; index < len(reached); index += 1 {
+		if type_is_carrier(c, reached[index]) {
+			continue
+		}
+		parts: []Type_Id
+		if payload := shared_payload_type(c, reached[index]); payload != INVALID_TYPE {
+			parts = slice.clone([]Type_Id{payload}, context.temp_allocator)
+		} else if info := type_of(c, reached[index]); info != nil {
+			parts = type_owned_parts(c, info)
+		}
+		for part in parts {
+			under := type_underlying(c, part)
+			if under == inner {
+				found = true
+				break search
+			}
+			append_unique(&reached, under)
+		}
+	}
+	holds[key] = found
+	return found
 }
 
 // The types one load through `types` reads: what every pointer and slice in a value

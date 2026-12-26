@@ -1,0 +1,6 @@
+L0513
+@23:9
+this slice may be used after `xs`, the local it borrows, has ended
+L0513
+@34:9
+this slice may be used after `xs`, the local it borrows, has ended

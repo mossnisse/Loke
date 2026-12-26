@@ -11,6 +11,12 @@ checklist.
 
 ### Breaking changes
 
+- What a call hands back a pointer to is found at every place of its type in the argument, also in a
+  type that leads back to one the argument holds beside it ([Procedure result
+  contracts](docs/design.md#procedure-result-contracts)). With `Pair` holding a `Tree` and a `Forest`,
+  which are made of each other, a view read through a returned pointer into the forest outlived what
+  it borrowed. It is `L0511` or `L0513`. Upgrade by keeping the storage longer, or by copying what is
+  read.
 - What a call through a `dyn` view returns is backed by the allocator handles that the view's value
   holds or leads to, also where a capture literal captured the handle, the view was a procedure's
   parameter, or the handle is behind a second pointer ([Allocator regions and region
