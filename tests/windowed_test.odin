@@ -152,10 +152,11 @@ run_debugged :: proc(path, argument: string, deadline := time.Minute) -> (exit_c
 		event: DEBUG_EVENT
 		milliseconds := u32((remaining + time.Millisecond - 1) / time.Millisecond)
 		if !WaitForDebugEventEx(&event, milliseconds) {
-			if time.tick_since(started_at) >= deadline {
-				return 0, strings.to_string(sent), os.General_Error.Timeout
+			// The wait may end just before the deadline by this clock.
+			if code := win.GetLastError(); code != u32(win.System_Error.SEM_TIMEOUT) {
+				return 0, strings.to_string(sent), os.Platform_Error(code)
 			}
-			return 0, strings.to_string(sent), os.Platform_Error(win.GetLastError())
+			continue
 		}
 		status: u32 = DBG_CONTINUE
 		switch event.code {
