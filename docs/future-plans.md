@@ -151,6 +151,9 @@ and thread identity
 Math gaps include hyperbolics,
 `cbrt`/`ldexp`/`frexp`/`modf`, `erf`, `gamma`, lane-wise SIMD math, and
 [bit field extract and deposit](#bit-field-extract-and-deposit).
+An image filter written over `Simd(f32, 8)` wanted `sqrt`, `abs`, `min`, and
+`max` of each lane, and wrote its own `load` and `store` between a vector and
+eight elements of a slice; those two belong in `core:simd`.
 `core:simd`'s remaining gaps are specified in
 [What SIMD does not do](design.md#what-simd-does-not-do).
 [`core:math/linalg`](standard-library.md#coremathlinalg) has vectors,
