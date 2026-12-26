@@ -352,30 +352,69 @@ edit_distance :: proc(a, b: string, limit: int) -> int {
 	return min(rows[len(a) % 3][len(b)], limit + 1)
 }
 
-// The import path of the package in `core:` named `name`, directly in the
-// collection or one level below, or "".
+// The bundled package an import of the missing `path` may have meant: one with its
+// last name, or with a name spelled nearly alike.
+note_missing_import :: proc(c: ^Compiler, path: string) {
+	if strings.has_prefix(path, ".") || strings.contains(path, ":") && !strings.has_prefix(path, "core:") {
+		return
+	}
+	name := last_path_name(path)
+	meant := bundled_package_named(c, name)
+	if meant == "" {
+		near := near_name(name)
+		for package_path in bundled_packages(c) {
+			best := near.best
+			consider_name(&near, last_path_name(package_path))
+			if near.best != best {
+				meant = package_path
+			}
+		}
+	}
+	if meant != "" {
+		add_notef(c, NO_SPAN, "did you mean `import \"%s\";`?", meant)
+	}
+}
+
+@(private = "file")
+last_path_name :: proc(path: string) -> string {
+	return path[strings.last_index_any(path, ":/") + 1:]
+}
+
+// The import path of the bundled package named `name`, or "".
 @(private = "file")
 bundled_package_named :: proc(c: ^Compiler, name: string) -> string {
+	for path in bundled_packages(c) {
+		if last_path_name(path) == name {
+			return path
+		}
+	}
+	return ""
+}
+
+// The import paths of the directories in `core:` and of those one level below
+// them, which follow.
+@(private = "file")
+bundled_packages :: proc(c: ^Compiler) -> []string {
+	paths := make([dynamic]string, context.temp_allocator)
+	add_directories :: proc(paths: ^[dynamic]string, dir, prefix: string) {
+		first := len(paths)
+		entries, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+		for entry in entries {
+			if entry.type == .Directory {
+				append(paths, strings.concatenate({prefix, entry.name}, context.temp_allocator))
+			}
+		}
+		slice.sort(paths[first:])
+	}
 	root, found := c.collections["core"]
 	if !found {
-		return ""
+		return nil
 	}
-	entries, err := os.read_all_directory_by_path(root, context.temp_allocator)
-	if err != nil {
-		return ""
+	add_directories(&paths, root, "core:")
+	direct := len(paths)
+	for index in 0 ..< direct {
+		dir := join_path({root, last_path_name(paths[index])}, context.temp_allocator)
+		add_directories(&paths, dir, strings.concatenate({paths[index], "/"}, context.temp_allocator))
 	}
-	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
-	nested := ""
-	for entry in entries {
-		if entry.type != .Directory {
-			continue
-		}
-		if entry.name == name {
-			return strings.concatenate({"core:", name}, context.temp_allocator)
-		}
-		if nested == "" && os.is_dir(join_path({root, entry.name, name}, context.temp_allocator)) {
-			nested = strings.concatenate({"core:", entry.name, "/", name}, context.temp_allocator)
-		}
-	}
-	return nested
+	return paths[:]
 }

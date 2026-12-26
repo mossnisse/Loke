@@ -673,11 +673,12 @@ checklist.
   it holds is wanted, says how to write it, `.some(value)` or `or_else`. A member another language
   gives a container, such as `push`, `size`, `put`, or `contains`, is reported with Loke's own.
 - A name that means nothing is reported with a guess at what was meant: the declared name, field,
-  member, variant, or parameter spelled nearly alike (``did you mean `count`?``); the bundled package
-  that is not imported (`import "core:encoding/json";`); or what Loke writes for another language's
-  word, such as `let`, `null`, `float`, or `len(x)`. A statement or declaration of another language,
-  such as `while (x) { }`, `var x = 1;`, `x++;`, `a ? b : c`, or `fn f() { }`, is one error that says
-  what Loke writes rather than several about its parts.
+  member, variant, or parameter spelled nearly alike (``did you mean `count`?``); the bundled
+  package that is not imported (`import "core:encoding/json";`), or that a missing import path
+  nearly names; or what Loke writes for another language's word, such as `let`, `null`, `float`, or
+  `len(x)`. A statement or declaration of another language, such as `while (x) { }`, `var x = 1;`,
+  `x++;`, `a ? b : c`, or `fn f() { }`, is one error that says what Loke writes rather than several
+  about its parts.
 - The parameters of a container's operations have names, so `xs.insert(index = 0, elem = v)` and
   `m.try_insert(key = "a", elem = 1)` compile ([Dynamic array container
   operations](docs/design.md#dynamic-array-container-operations), [Map container

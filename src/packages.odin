@@ -183,6 +183,7 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 		if !optional {
 			note_missing_package(c, canonical)
 			errorf(c, at, "L0327", "cannot find package `%s`", written == "" ? dir : written)
+			note_missing_import(c, written)
 		}
 		return INVALID_PACKAGE, false
 	}
