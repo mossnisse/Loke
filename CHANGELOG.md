@@ -746,6 +746,9 @@ checklist.
 
 ### Changed
 
+- `int count = 1;`, `proc(int count)`, and `struct { int count; }` are one error, "a name comes
+  before its type: `count: int`", and declare what they mean, so that uses of the name add none.
+  Where a `;` is missing and more follows on the line, the rest of the line is read as nothing.
 - A statement before the first `case` of a `switch` is one error, and the arms after it are still
   read. A `switch` with an arm that did not parse is no longer also said to leave a value out.
 - A name that only an import could bind is reported at its first use in a file, not at every one.

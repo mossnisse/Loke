@@ -565,8 +565,8 @@ next_body_entry :: proc(p: ^Parser, malformed: bool, what: string, bad: ^bool) -
 			second := peek_token(p, next + 2).kind
 			entry_follows = second != .Colon && second != .Assign
 		case:
-			// A name alone on its line, as an enum's member may be.
-			entry_follows = strings.index_byte(p.c.sources[p.file].text[name.hi:after.lo], '\n') >= 0
+			// A name alone on its line, as an enum's member may be, or `int x`.
+			entry_follows = separated && after.kind == .Ident || line_ends_between(p, name, after)
 		}
 	}
 	if !entry_follows {
@@ -1046,7 +1046,49 @@ parse_top_level_block :: proc(
 // An identifier list followed by `:` begins a declaration.
 @(private = "file")
 starts_declaration :: proc(p: ^Parser) -> bool {
-	return scans_list_colon(p, 0, false)
+	return scans_list_colon(p, 0, false) || declares_type_first(p)
+}
+
+// Whether what stands here is `int count = 1;`, the order of another language.
+// Without a value one of the two must be a predeclared type.
+@(private = "file")
+declares_type_first :: proc(p: ^Parser) -> bool {
+	if !names_type_first(p) || other_spelling(text_of(p, current(p))) != "" {
+		return false
+	}
+	#partial switch peek_token(p, 2).kind {
+	case .Assign:
+		return true
+	case .Colon:
+		return peek_token(p, 3).kind == .Assign
+	case .Semicolon:
+		return is_predeclared_type_name(text_of(p, current(p))) || is_predeclared_type_name(text_of(p, peek_token(p, 1)))
+	}
+	return false
+}
+
+// Whether two names stand here on one line with nothing between them.
+@(private = "file")
+names_type_first :: proc(p: ^Parser) -> bool {
+	return at(p, .Ident) && peek_token(p, 1).kind == .Ident && !line_ends_between(p, current(p), peek_token(p, 1))
+}
+
+@(private = "file")
+line_ends_between :: proc(p: ^Parser, a, b: Token) -> bool {
+	return strings.index_byte(p.c.sources[p.file].text[a.hi:b.lo], '\n') >= 0
+}
+
+// Reports `int count` and reads it as the `count: int` it means.
+@(private = "file")
+take_type_first :: proc(p: ^Parser) -> (name: Name, type: Expr) {
+	first, second := advance(p), advance(p)
+	// `count int` leaves out only the `:`.
+	if is_predeclared_type_name(text_of(p, second)) && !is_predeclared_type_name(text_of(p, first)) {
+		first, second = second, first
+	}
+	span := Span{file = p.file, lo = min(first.lo, second.lo), hi = max(first.hi, second.hi)}
+	parse_error(p, span, "L0207", "no `:` here", "a name comes before its type: `%s: %s`", text_of(p, second), text_of(p, first))
+	return name_of(p, second), ident_expr(p, first)
 }
 
 // A record type's labels are member names, so a reserved word may be one.
@@ -1177,6 +1219,16 @@ starts_anon_record_type :: proc(p: ^Parser) -> bool {
 parse_declaration :: proc(p: ^Parser, attributes: []Attribute, start: Token, in_header := false) -> ^Decl {
 	d := ast_new(p, Decl)
 	d.attributes = attributes
+	if declares_type_first(p) {
+		name, type := take_type_first(p)
+		d.names, d.declared_type = one(p, name), type
+		allow(p, .Colon)
+		if allow(p, .Assign) {
+			return finish_variable(p, d, start, in_header)
+		}
+		d.kind = .Var
+		return end_declaration(p, d, start, in_header)
+	}
 	d.names, _ = parse_name_list(p, "L0207", "a name", false)
 	advance(p) // `:`
 
@@ -1203,15 +1255,50 @@ parse_declaration :: proc(p: ^Parser, attributes: []Attribute, start: Token, in_
 	}
 
 	d.kind = .Var
-	return end_declaration(p, d, start)
+	return end_declaration(p, d, start, in_header)
 }
 
 @(private = "file")
-end_declaration :: proc(p: ^Parser, d: ^Decl, start: Token) -> ^Decl {
+end_declaration :: proc(p: ^Parser, d: ^Decl, start: Token, in_header: bool) -> ^Decl {
 	_, terminated := expect(p, .Semicolon, "L0209", "`;` after the declaration")
 	d.span = span_to_here(p, start)
-	d.has_error ||= !terminated
+	if !terminated {
+		d.has_error = true
+		if !in_header {
+			skip_unread_line(p)
+		}
+	}
 	return d
+}
+
+// What follows a statement on its own line, where a `;` was missing, is a part of it
+// that did not parse, and no statement of its own unless a keyword begins it.
+@(private = "file")
+skip_unread_line :: proc(p: ^Parser) {
+	depth := 0
+	for !at(p, .EOF) && (depth > 0 || !line_ends_between(p, p.last, current(p))) {
+		#partial switch current(p).kind {
+		case .Lparen, .Lbracket, .Lbrace:
+			depth += 1
+		case .Rparen, .Rbracket:
+			depth = max(depth - 1, 0)
+		case .Rbrace:
+			if depth == 0 {
+				return
+			}
+			depth -= 1
+		case .Semicolon:
+			if depth == 0 {
+				advance(p)
+				return
+			}
+		case .If, .For, .Foreach, .Switch, .When, .Return, .Break, .Continue, .Defer, .Errdefer, .Case, .Default, .Else:
+			if depth == 0 {
+				return
+			}
+		}
+		advance(p)
+	}
 }
 
 // grammar.md "Declarations": `Storage_Modifier`.
@@ -1272,7 +1359,7 @@ finish_constant :: proc(p: ^Parser, d: ^Decl, start: Token, in_header: bool) -> 
 			d.has_error = true
 		}
 		d.values = one(p, Expr{})
-		return end_declaration(p, d, start)
+		return end_declaration(p, d, start, in_header)
 	}
 
 	parenthesized := at(p, .Lparen)
@@ -1303,7 +1390,7 @@ finish_constant :: proc(p: ^Parser, d: ^Decl, start: Token, in_header: bool) -> 
 		d.span = span_to_here(p, start)
 		return d
 	}
-	return end_declaration(p, d, start)
+	return end_declaration(p, d, start, in_header)
 }
 
 @(private = "file")
@@ -1342,7 +1429,7 @@ finish_variable :: proc(p: ^Parser, d: ^Decl, start: Token, in_header: bool) -> 
 		d.span = span_to_here(p, start)
 		return d
 	}
-	return end_declaration(p, d, start)
+	return end_declaration(p, d, start, in_header)
 }
 
 // design.md "Attributes": a record's attributes are its declaration's. Those
@@ -1588,8 +1675,11 @@ parse_statement :: proc(p: ^Parser) -> (Stmt, bool) {
 		recovered.(^Stmt_Error).partial = simple
 		return recovered, true
 	}
-	expect(p, .Semicolon, "L0216", "`;` after the statement")
+	_, terminated := expect(p, .Semicolon, "L0216", "`;` after the statement")
 	stmt_base(simple).span = span_to_here(p, start)
+	if !terminated {
+		skip_unread_line(p)
+	}
 	return with_attributes(simple, attributes), true
 }
 
@@ -3841,6 +3931,18 @@ parse_parameter :: proc(p: ^Parser) -> (Parameter, bool) {
 
 	param: Parameter
 	param.attributes = parse_attributes(p)
+	if names_type_first(p) {
+		#partial switch peek_token(p, 2).kind {
+		case .Comma, .Rparen, .Assign:
+			name, type := take_type_first(p)
+			param.names, param.type = one(p, Param_Name{name = name}), type
+			if allow(p, .Assign) {
+				param.default = parse_expr(p)
+			}
+			param.span = span_to_here(p, start)
+			return param, !expr_has_error(param.default)
+		}
+	}
 	named := true
 	names := make([dynamic]Param_Name, 0, 0, p.allocator)
 	for {
@@ -4100,9 +4202,15 @@ parse_field_list :: proc(p: ^Parser) -> ([]Field, bool) {
 			continue
 		}
 
-		field.names, _ = parse_name_list(p, "L0241", "a field name", true)
-		_, typed := expect(p, .Colon, "L0241", "`:` and the field's type")
-		field.type = parse_type(p)
+		typed := true
+		if names_type_first(p) {
+			name, type := take_type_first(p)
+			field.names, field.type, typed = one(p, name), type, false
+		} else {
+			field.names, _ = parse_name_list(p, "L0241", "a field name", true)
+			_, typed = expect(p, .Colon, "L0241", "`:` and the field's type")
+			field.type = parse_type(p)
+		}
 		field.span = span_to_here(p, start)
 		append(&fields, field)
 

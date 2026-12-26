@@ -1,0 +1,12 @@
+package type_first_is_read;
+
+// `int count` is reported once, and what uses the name finds the `count: int` it
+// means. A declaration whose initialiser did not parse still declares its names.
+half :: proc(int value) -> int { return value / 2; }
+
+main :: proc() {
+	int count = half(4);
+	text: string = count;
+	a, b := ;
+	c := a + b;
+}

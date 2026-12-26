@@ -573,6 +573,16 @@ type_name :: proc(c: ^Compiler, id: Type_Id) -> string {
 // costs no more than this, whatever its depth. Identity never reads this text.
 TYPE_NAME_LIMIT :: 4096
 
+// Whether `word` is a type every file can name.
+is_predeclared_type_name :: proc(word: string) -> bool {
+	for entry in PREDECLARED_NAMES {
+		if entry.universe && entry.text == word {
+			return true
+		}
+	}
+	return word == "byte"
+}
+
 // Says where each of two types that print alike is declared, after a report that names
 // them both: a local type and the package's, or one of two packages.
 note_types_named_alike :: proc(c: ^Compiler, x, y: Type_Id) {

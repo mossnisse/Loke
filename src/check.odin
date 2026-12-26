@@ -1806,6 +1806,9 @@ check_definition_type :: proc(k: ^Checker, d: ^Decl, id: Symbol_Id) {
 
 @(private = "file")
 report_decl_arity :: proc(k: ^Checker, d: ^Decl) {
+	if d.has_error {
+		return // an initialiser did not parse
+	}
 	errorf(
 		k.c, d.span, "L0308", "%d name%s but %d initialiser%s",
 		len(d.names), len(d.names) == 1 ? "" : "s",
