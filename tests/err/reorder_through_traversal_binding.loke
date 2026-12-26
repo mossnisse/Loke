@@ -64,4 +64,23 @@ copied_beside_a_read :: proc(twos: []mut Two, @(escape=stored) outer: ^mut Node)
 	return total + seen^.value;
 }
 
+// Each step visits another element, so a copy may be kept from every one, but not from a
+// walk before: the same elements are visited again.
+copied_in_an_earlier_walk :: proc(twos: []mut Two, @(escape=stored) outer: ^mut Node) {
+	kept := outer;
+	foreach (&mut two in twos) { kept = two.b; }
+	foreach (&mut two in twos) { two.b^.value = 1; }
+	kept^.value = 2;
+}
+copied_in_every_walk :: proc(twos: []mut Two, @(escape=stored) outer: ^mut Node) {
+	kept := outer;
+	foreach (_ in 0 ..< 2) {
+		foreach (&mut two in twos) {
+			two.b^.value = 1;
+			kept^.value = 2;
+			kept = two.b;
+		}
+	}
+}
+
 main :: proc() {}

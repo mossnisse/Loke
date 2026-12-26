@@ -8,5 +8,8 @@ L0641
 @30:26
 `from` cannot be used here: a mutable reborrow of it is still in use
 L0641
+@32:2
+`empty` cannot be used here: a read-only reborrow of it is still in use
+L0641
 @39:8
 `from` cannot be used here: a mutable reborrow of it is still in use

@@ -34,16 +34,16 @@ L0512
 L0512
 @89:9
 `second` cannot be assigned here: a read-only slice of it is still in use
-L0507
+warning[L0507]
 @89:18
 this assignment clones `second`, which may allocate
 L0511
 @97:11
 this write of `rows` is not compatible with the read-only slice of it that is still in use
-L0507
+warning[L0507]
 @97:21
 this assignment clones part of `rows`, which may allocate
-L0507
+warning[L0507]
 @97:30
 this assignment clones part of `rows`, which may allocate
 L0646
