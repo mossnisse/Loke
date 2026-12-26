@@ -7744,7 +7744,9 @@ r = .failed(Parse_Error.Empty);
 ```
 
 Record and union generic parameters always require `$`, like compile-time
-procedure parameters, keeping every binding site explicit.
+procedure parameters, keeping every binding site explicit. They are bound from
+left to right, so the type of one may name only those before it, as in
+`struct($T: type, $fill: T)`.
 
 ### Inferred generic parameters
 

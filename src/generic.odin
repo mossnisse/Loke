@@ -214,7 +214,12 @@ reject_uninstantiated_generic :: proc(k: ^Checker, d: ^Decl) {
 		for parameter in literal.signature.params {
 			for entry in parameter.names {
 				if entry.is_poly {
+					// Its own name is not what its type can mean.
+					id := name_identifier(k.c, entry.name)
+					own := stand_ins.names[id]
+					delete_key(&stand_ins.names, id)
 					rejected |= reject_generic_parameter_type(k, stand_ins, entry.name, parameter.type)
+					stand_ins.names[id] = own
 				}
 			}
 		}
@@ -225,15 +230,15 @@ reject_uninstantiated_generic :: proc(k: ^Checker, d: ^Decl) {
 	}
 	if record := decl_record(d); record != nil {
 		stand_ins := new_scope(k.c, k.scope, .Local)
-		for group in record.generic_params {
-			for name in group.names {
-				declare_stand_in(k, stand_ins, name.text, name.span)
-			}
-		}
+		// design.md "Generic data types": bound from left to right, so a type names
+		// only the parameters before it.
 		for group in record.generic_params {
 			for name in group.names {
 				rejected |= reject_generic_parameter_type(k, stand_ins, name, group.type)
 				rejected |= reject_reserved_name(k, name.id, name.span)
+			}
+			for name in group.names {
+				declare_stand_in(k, stand_ins, name.text, name.span)
 			}
 		}
 	}

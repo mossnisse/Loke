@@ -945,8 +945,11 @@ checklist.
 
 ### Fixed
 
-- `delegate` for a `distinct` of a type that does not resolve, and `field.get` with an argument that
-  has an error, no longer add errors about `<invalid>`.
+- A type with a part that does not resolve, such as `[]Missing`, adds no errors about `<invalid>`
+  where a value, an overload's argument, or a `delegate` meets it.
+- A generic parameter whose type names itself or, in a record, a later parameter
+  (`struct($T: T)`) is an error, where an instance made the backend fail ([Generic data
+  types](docs/design.md#generic-data-types)).
 - A type that contains itself by value no longer crashes the compiler when a constant, a static, or
   compile-time code needs a value of it. The error is reported at the type that is on the cycle, not
   at one that led to it, and says how to hold such a value: `Option(Box(T))`.
