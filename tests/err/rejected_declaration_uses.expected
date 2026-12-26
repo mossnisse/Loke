@@ -7,3 +7,6 @@ unknown name `Size`
 L0306
 @12:9
 unknown type `Absent`
+L0304
+@25:29
+`Red` is already a member of this enum

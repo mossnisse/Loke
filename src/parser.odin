@@ -532,6 +532,40 @@ next_element :: proc(p: ^Parser, malformed: bool, what: string, bad: ^bool) -> b
 	return resync_list(p)
 }
 
+// `next_element` for the body of a record or an enum, whose entries stand on
+// lines of their own: a `;` between two, or nothing, is one error that loses
+// neither.
+@(private = "file")
+next_body_entry :: proc(p: ^Parser, malformed: bool, what: string, bad: ^bool) -> bool {
+	separated := at(p, .Semicolon)
+	next := separated ? 1 : 0
+	entry_follows := separated && peek_token(p, 1).kind == .Rbrace || peek_token(p, next).kind == .At
+	if member_name_at(p, next) {
+		// A constant or a variable begins what follows a body that was not closed.
+		name, after := peek_token(p, next), peek_token(p, next + 1)
+		#partial switch after.kind {
+		case .Comma, .Semicolon, .Rbrace, .Assign:
+			entry_follows = true
+		case .Colon:
+			second := peek_token(p, next + 2).kind
+			entry_follows = second != .Colon && second != .Assign
+		case:
+			// A name alone on its line, as an enum's member may be.
+			entry_follows = strings.index_byte(p.c.sources[p.file].text[name.hi:after.lo], '\n') >= 0
+		}
+	}
+	if !entry_follows {
+		return next_element(p, malformed, what, bad)
+	}
+	if !malformed {
+		t := current(p)
+		parse_error(p, span_of(p, t), "L0253", fmt_found(p, t), "expected %s", what)
+	}
+	bad^ = true
+	allow(p, .Semicolon)
+	return true
+}
+
 // Skips to the next of `kinds`, or to the end of the file.
 @(private = "file")
 skip_to :: proc(p: ^Parser, kinds: ..Token_Kind) {
@@ -3959,7 +3993,7 @@ parse_variant_list :: proc(p: ^Parser) -> ([]Variant, bool) {
 		entry.span = span_to_here(p, start)
 		append(&variants, entry)
 
-		if !next_element(p, expr_has_error(entry.type), "`,` or `}` after the variant", &bad) {
+		if !next_body_entry(p, expr_has_error(entry.type), "`,` or `}` after the variant", &bad) {
 			break
 		}
 	}
@@ -4003,7 +4037,7 @@ parse_field_list :: proc(p: ^Parser) -> ([]Field, bool) {
 		append(&fields, field)
 
 		malformed := !typed || expr_has_error(field.type)
-		if !next_element(p, malformed, "`,` or `}` after the field", &bad) {
+		if !next_body_entry(p, malformed, "`,` or `}` after the field", &bad) {
 			break
 		}
 	}
@@ -4036,7 +4070,7 @@ parse_enum :: proc(p: ^Parser) -> Expr {
 		append(&fields, field)
 
 		malformed := !ok || expr_has_error(field.value)
-		if !next_element(p, malformed, "`,` or `}` after the enum member", &bad) {
+		if !next_body_entry(p, malformed, "`,` or `}` after the enum member", &bad) {
 			break
 		}
 	}

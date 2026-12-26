@@ -39,6 +39,7 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 			name := name_identifier(k.c, field.name)
 			if name in named {
 				errorf(k.c, field.name.span, "L0304", "`%s` is already a member of this enum", field.name.text)
+				continue // no `switch` could cover a second one
 			}
 			named[name] = true
 		}

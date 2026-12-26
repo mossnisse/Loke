@@ -1,0 +1,30 @@
+L0253
+@5:26
+expected `,` or `}` after the field
+L0253
+@8:2
+expected `,` or `}` after the field
+L0253
+@9:2
+expected `,` or `}` after the field
+L0253
+@11:28
+expected `,` or `}` after the field
+L0253
+@12:20
+expected `,` or `}` after the enum member
+L0253
+@13:2
+expected `,` or `}` after the enum member
+L0253
+@15:27
+expected `,` or `}` after the variant
+L0253
+@16:2
+expected `,` or `}` after the variant
+L0253
+@22:1
+expected `,` or `}` after the field
+L0239
+@22:10
+expected `}` to close the body

@@ -1,0 +1,22 @@
+// A `;` between two entries of a body, or nothing, is one error, and every entry
+// is kept.
+package main;
+
+Fields :: struct { a: int; b: int }
+Lines :: struct {
+	a: int
+	b, c: int
+	@(private) d: int
+}
+Trailing :: struct { a: int; }
+Members :: enum { A; B
+	C = 4
+}
+Variants :: union { a: int; b
+	c: int
+}
+
+// What follows an unclosed body is no entry of it.
+sentinel :: proc() { }
+Open :: struct { a: int
+next := 1;

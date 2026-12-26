@@ -934,6 +934,10 @@ checklist.
 
 ### Fixed
 
+- Entries of a `struct`, `union`, or `enum` body separated by `;`, or by nothing but a line's end, are
+  one error each and are all kept. The body ended at the first, so its `}` and every use of a later
+  field were reported too. A member an `enum` declares twice is no longer also missing from each
+  `switch`.
 - A local or a union variant whose type is rejected is reported once, at its declaration. Each use of
   the local was also "has no value yet", and each use of the variant "has no variant". The variant's
   own report names the unknown type rather than "this union variant payload is not a type".
