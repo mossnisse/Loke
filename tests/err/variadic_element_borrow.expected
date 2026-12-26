@@ -1,0 +1,24 @@
+L0526
+@15:66
+this slice cannot be returned: `items` ends when this procedure returns
+L0526
+@16:95
+this slice cannot be returned: `items` ends when this procedure returns
+L0526
+@17:73
+this pointer cannot be returned: `item` ends when this procedure returns
+L0526
+@18:67
+this slice cannot be returned: `items` ends when this procedure returns
+L0526
+@19:72
+this slice cannot be returned: `items` ends when this procedure returns
+L0526
+@23:9
+this slice cannot be returned: `numbers` ends when this procedure returns
+L0512
+@28:2
+`items` cannot be modified here: a read-only slice of it is still in use
+L0526
+@35:9
+this slice cannot be returned: `items` ends when this procedure returns

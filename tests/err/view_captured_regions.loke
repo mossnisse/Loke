@@ -1,0 +1,84 @@
+// design.md "Allocator regions and region provenance": a call through a `dyn proc` view or a
+// `dyn` slot is backed by every allocator handle the view's value holds or leads to: what a
+// capture literal captured, converted from a local, as a temporary, or through a pointer; what
+// a view a procedure received leads to, once its caller says what that is; a handle behind two
+// pointers; and a provider an argument lends. So is one whose result is the handle itself.
+// tests/run/view_captured_regions.loke holds what stays allowed.
+package main;
+
+import "core:mem";
+
+Make :: dyn proc() -> [dynamic]int;
+Maker :: interface($Self: type) { slot build: proc(self: ^Self, from: ^Deep) -> [dynamic]int; }
+Drawer :: interface($Self: type) { slot draw: proc(self: ^Self, from: ^mut mem.Arena) -> [dynamic]int; }
+Handle :: struct { allocator: Allocator }
+Deep :: struct { handle: ^Handle }
+Plain :: struct { n: int }
+Held :: struct { make: Make, kept: [dynamic]int }
+
+impl Plain {
+	build :: proc(self: ^, from: ^Deep) -> [dynamic]int { return make([dynamic]int, 4, from^.handle^.allocator); }
+	draw :: proc(self: ^, from: ^mut mem.Arena) -> [dynamic]int { return make([dynamic]int, 4, from^.allocator()); }
+}
+
+run :: proc(f: Make) -> [dynamic]int { return f(); }
+run_twice :: proc(f: Make) -> [dynamic]int { return run(f); }
+run_held :: proc(held: ^Held) -> [dynamic]int { return held^.make(); }
+build :: proc(maker: dyn Maker, from: ^Deep) -> [dynamic]int { return maker.build(from); }
+
+from_a_local :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	a := arena.allocator();
+	k := proc() -> [dynamic]int capture(a) { return make([dynamic]int, 4, a); };
+	v: Make = k;
+	return v();
+}
+
+from_a_literal :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	a := arena.allocator();
+	v: Make = proc() -> [dynamic]int capture(a) { return make([dynamic]int, 4, a); };
+	return v.call();
+}
+
+through_a_parameter :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	a := arena.allocator();
+	return run_twice(proc() -> [dynamic]int capture(a) { return make([dynamic]int, 4, a); });
+}
+
+through_a_field :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	a := arena.allocator();
+	k := proc() -> [dynamic]int capture(a) { return make([dynamic]int, 4, a); };
+	held := Held{k, {}};
+	return run_held(&held);
+}
+
+behind_two_pointers :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	handle := Handle{arena.allocator()};
+	return build((dyn Maker)(&Plain{1}), &Deep{&handle});
+}
+
+from_a_lent_provider :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	return (dyn Drawer)(&Plain{1}).draw(&mut arena);
+}
+
+the_handle_itself :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	a := arena.allocator();
+	k := proc() -> Allocator capture(a) { return a; };
+	v: dyn proc() -> Allocator = k;
+	return make([dynamic]int, 4, v());
+}
+
+reset_while_live :: proc() {
+	arena := mem.Arena.init();
+	a := arena.allocator();
+	xs := run(proc() -> [dynamic]int capture(a) { return make([dynamic]int, 4, a); });
+	free_all(a);
+}
+
+main :: proc() {}

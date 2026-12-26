@@ -1,0 +1,29 @@
+// design.md "Escape levels": a `@(escape=stored)` argument the callee keeps in itself or in
+// another argument leaves its storage readable once what may hold it is done.
+// tests/err/stored_argument_stays_mutable.loke holds the refused calls.
+package main;
+
+import "core:fmt";
+
+Item :: struct { view: []int, n: int, list: [dynamic]int }
+Store :: struct { kept: [dynamic]^mut Item }
+
+keep :: proc(s: ^mut Store, @(escape=stored) item: ^mut Item) { s^.kept.append(item); }
+view_self :: proc(@(escape=stored) item: ^mut Item) { item^.view = item^.list[:]; }
+view_inout :: proc(@(escape=stored) item: inout Item) { item.view = item.list[1:]; }
+
+main :: proc() {
+	x := Item{list = {1, 2}};
+	view_self(&mut x);
+	fmt.println(x.n, x.view.len(), x.list.len());
+
+	y := Item{list = {1, 2}};
+	view_inout(inout y);
+	fmt.println(y.n, y.view.len(), y.list[0]);
+
+	z := Item{};
+	s := Store{};
+	keep(&mut s, &mut z);
+	s.kept[0]^.n = 3;
+	fmt.println(z.n, z.view.len());
+}

@@ -1,0 +1,35 @@
+// design.md "Procedure result contracts": a borrow of storage a parameter owns is none of the
+// carriers that storage holds, so what a call returns out of a container of records holding
+// views keeps the container borrowed, whichever way the parameter is given.
+package main;
+
+import "core:fmt";
+
+Entry :: struct { view: []int, at: int }
+Table :: struct { entries: [dynamic]Entry, pair: [2]Entry, boxed: Box(Entry), named: map[int]Entry }
+
+impl Table {
+	all :: proc(self: inout) -> []Entry { return self.entries[:]; }
+	first :: proc(self: inout) -> ^Entry { return &self.entries[0]; }
+	found :: proc(self: inout) -> Option(^Entry) { return .some(&self.entries[0]); }
+	second :: proc(self: inout) -> ^Entry { return &self.pair[1]; }
+	held :: proc(self: inout) -> ^Entry { return &self.boxed^; }
+	shared :: proc(self: ^) -> ^Entry { return &self.entries[0]; }
+}
+all_of :: proc(entries: inout [dynamic]Entry) -> []Entry { return entries[:]; }
+first_of :: proc(entries: ^mut [dynamic]Entry) -> ^Entry { return &entries^[0]; }
+rest_of :: proc(entry: inout Entry) -> ^int { return &entry.at; }
+
+whole :: proc(t: inout Table) { p := t.all(); t.entries.clear(); fmt.println(p[0].at); }
+one :: proc(t: inout Table) { p := t.first(); t.entries = [dynamic]Entry{}; fmt.println(p^.at); }
+in_an_option :: proc(t: inout Table) { p := t.found(); t.entries.clear(); switch (p) { case .some(entry): fmt.println(entry^.at); case .none: } }
+in_an_array :: proc(t: inout Table) { p := t.second(); t.pair[1].at = 1; fmt.println(p^.at); }
+in_a_box :: proc(t: inout Table) { p := t.held(); t.boxed = box(Entry{{}, 1}); fmt.println(p^.at); }
+read_only :: proc(t: inout Table) { p := t.shared(); t.entries.clear(); fmt.println(p^.at); }
+as_a_place :: proc(t: inout Table) { p := all_of(inout t.entries); t.entries.clear(); fmt.println(p[0].at); }
+as_a_pointer :: proc(t: inout Table) { p := first_of(&mut t.entries); t.entries.clear(); fmt.println(p^.at); }
+through_a_pointer :: proc(t: ^mut Table) { p := all_of(inout t^.entries); t^.entries.clear(); fmt.println(p[0].at); }
+receiver_behind :: proc(t: ^mut Table) { p := t^.all(); t^.entries.clear(); fmt.println(p[0].at); }
+field_behind :: proc(t: ^mut Table) { p := rest_of(inout t^.pair[0]); t^.pair[0].at = 1; fmt.println(p^); }
+
+main :: proc() {}

@@ -1,0 +1,30 @@
+L0512
+@22:112
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@23:84
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@24:134
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@25:129
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@26:125
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@27:131
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@28:101
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0512
+@29:114
+`x` cannot be assigned here: a read-only pointer of it is still in use
+L0526
+@30:101
+this pointer cannot be returned: `x` ends when this procedure returns
+L0512
+@33:73
+`x` cannot be assigned here: a read-only pointer of it is still in use

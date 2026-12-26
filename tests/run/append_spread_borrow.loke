@@ -1,0 +1,52 @@
+// design.md "Values that contain borrows": an array that a spread was appended to borrows
+// what the elements do, so the storage they were spread from may end or change.
+// tests/err/append_spread_borrow.loke holds the refused appends.
+package main;
+
+import "core:fmt";
+
+Item :: struct { n: int }
+Record :: struct { view: []int, n: int }
+Store :: struct { kept: [dynamic]^Item }
+
+collected :: proc(items: []^Item) -> [dynamic]^Item { a := [dynamic]^Item{}; a.append(..items); return a; }
+keep :: proc(s: ^mut Store, @(escape=stored) items: []^Item) { s^.kept.append(..items); }
+
+main :: proc() {
+	x, y := Item{n = 1}, Item{n = 2};
+
+	a := [dynamic]^Item{};
+	{
+		b := [2]^Item{&x, &y};
+		a.append(..b[:]);
+		b[0] = &y;
+		a.append(&x, ..b[:]);
+	}
+	foreach (item in a) { fmt.println(item^.n); }
+
+	c: [dynamic]^Item = {};
+	{
+		b := [1]^Item{&y};
+		c = collected(b[:]);
+	}
+	fmt.println(c[0]^.n);
+
+	numbers := [2]int{7, 8};
+	records := [dynamic]Record{};
+	{
+		b := [1]Record{Record{view = numbers[:], n = 1}};
+		records.append(..b[:]);
+	}
+	fmt.println(records[0].view[1]);
+
+	s := Store{};
+	b := [1]^Item{&y};
+	keep(&mut s, b[:]);
+	fmt.println(s.kept[0]^.n);
+
+	owned := [dynamic]string{};
+	names := [1]string{"a"};
+	owned.append(..names[:]);
+	names[0] = "b";
+	fmt.println(owned[0]);
+}

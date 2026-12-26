@@ -31,3 +31,15 @@ L0641
 L0641
 @24:59
 `list` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@28:79
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@29:74
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@30:81
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@31:97
+`p` cannot be used here: a mutable reborrow of it is still in use

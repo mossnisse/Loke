@@ -1,0 +1,52 @@
+// design.md "Retaining a borrow": a helper given two borrow variables may leave in each what
+// the other views, and a borrow of the variable itself where a destination can hold one.
+package main;
+
+Pair :: struct { view: []int, n: int }
+
+swap_views :: proc(@(escape=stored) a: inout []int, @(escape=stored) b: inout []int) { a, b = b, a; }
+swap_mutable :: proc(@(escape=stored) a: inout []mut int, @(escape=stored) b: inout []mut int) { a, b = b, a; }
+point_at :: proc(@(escape=stored) a: inout []int, to: inout ^[]int) { to = &a; }
+point_inside :: proc(@(escape=stored) a: inout Pair, to: inout ^int) { to = &a.n; }
+
+freed :: proc() -> int {
+	x := [dynamic]int{1};
+	y := [1]int{2};
+	a, b := x[:], y[:];
+	swap_views(inout a, inout b);
+	x.clear();
+	return b[0];
+}
+returned :: proc(input: []int) -> []int {
+	x := [1]int{1};
+	a, b := x[:], input;
+	swap_views(inout a, inout b);
+	return b;
+}
+both_mutable :: proc() {
+	x, y := [1]int{1}, [1]int{2};
+	a, b := x[mut :], y[mut :];
+	swap_mutable(inout a, inout b);
+	a[0] = 1;
+	b[0] = 2;
+	a[0] = 3;
+}
+variable :: proc() -> int {
+	x := [1]int{1};
+	a := x[:];
+	other: []int = {};
+	to := &other;
+	point_at(inout a, inout to);
+	a = {};
+	return to^.len();
+}
+field :: proc() -> int {
+	n := 1;
+	a := Pair{{}, 1};
+	to := &n;
+	point_inside(inout a, inout to);
+	a.n = 2;
+	return to^;
+}
+
+main :: proc() {}

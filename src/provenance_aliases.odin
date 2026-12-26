@@ -543,11 +543,8 @@ prov_note_inserted_alias :: proc(graph: ^Flow_Graph, into, value: Value_Id, elem
 @(private)
 prov_alias_source_is_unknown :: proc(c: ^Compiler, type: Type_Id, value: Expr) -> bool {
 	if !type_carries_borrow(c, type).any { return false }
-	// make's zero elements contain no incoming carriers.
-	if call, ok := value.(^Expr_Call); ok {
-		if sym := symbol_of(c, call.resolution.symbol); sym != nil && (sym.builtin == .Make || sym.builtin == .Try_Make) { return false }
-	}
-	return true
+	call, is_call := value.(^Expr_Call)
+	return !is_call || !call_makes_container(c, call)
 }
 
 // A path at most `WRITTEN_ALIAS_DEPTH` steps long; a longer one is cut there,
@@ -574,8 +571,11 @@ prov_add_written_alias :: proc(graph: ^Flow_Graph, local: Storage_Id, alias: Wri
 	if inserted {
 		existing^ = make([dynamic]Written_Alias, 0, 2, graph.alloc)
 	}
-	for &known in existing {
-		if prov_merge_written_alias(&known, alias) {
+	// What one storage holds is often added to another in turn, and found there in turn.
+	for offset in 0 ..< len(existing) {
+		at := (graph.next_alias + offset) % len(existing)
+		if prov_merge_written_alias(&existing[at], alias) {
+			graph.next_alias = at + 1
 			return
 		}
 	}

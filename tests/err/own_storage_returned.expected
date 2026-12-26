@@ -1,0 +1,33 @@
+L0512
+@23:47
+`t` cannot be modified here: a read-only borrow of it is still in use
+L0511
+@24:47
+this write of `t` is not compatible with the read-only borrow of it that is still in use
+L0512
+@25:56
+`t` cannot be modified here: a read-only borrow of it is still in use
+L0511
+@26:56
+this write of `t` is not compatible with the read-only borrow of it that is still in use
+L0511
+@27:51
+this write of `t` is not compatible with the read-only borrow of it that is still in use
+L0512
+@28:54
+`t` cannot be modified here: a read-only borrow of it is still in use
+L0512
+@29:68
+`t` cannot be modified here: a read-only borrow of it is still in use
+L0512
+@30:71
+`t` cannot be modified here: a read-only pointer of it is still in use
+L0641
+@31:75
+`t` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@32:57
+`t` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@33:71
+`t` cannot be used here: a read-only reborrow of it is still in use

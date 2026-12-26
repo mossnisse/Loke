@@ -160,6 +160,11 @@ synchronized_field_walk :: proc(c: ^Compiler, type: Type_Id, seen: ^Type_Walk, b
 			}
 		}
 	case .Struct:
+		// design.md "Shared ownership": a handle's payload is storage it owns, as a
+		// box's is.
+		if payload := shared_payload_type(c, type); payload != INVALID_TYPE {
+			return borrowing || owning ? synchronized_field_walk(c, payload, seen, borrowing, owning) : nil
+		}
 		for field in info.fields {
 			sym := symbol_of(c, field)
 			if sym == nil {

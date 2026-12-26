@@ -180,20 +180,22 @@ REGION_PARAM_LIMIT :: 64
 
 // What a set's parameters were read as at one level (`Region_Read`), a bit per
 // parameter: those read as a value that may be or lead to an allocator handle,
-// and those whose read a read through a carrier decides. A parameter in neither
-// was read as owners alone.
+// those read as one that may be or hold an owner, and those whose read a read
+// through a carrier decides.
 Param_Reads :: struct {
 	handles: u64,
+	owners:  u64,
 	viewed:  u64,
 }
 
 // What parameter `index`'s region was read as at one level. Merged reads keep
-// the widest: `Handles` over `Viewed` over `Owners`.
+// the widest: `Handles` over `Viewed` over `Owners` and `Handles_Alone`, which
+// together are `Handles`.
 param_read :: proc(reads: Param_Reads, index: int) -> Region_Read {
 	if index >= REGION_PARAM_LIMIT { return .Handles }
 	bit := u64(1) << uint(index)
 	switch {
-	case reads.handles & bit != 0: return .Handles
+	case reads.handles & bit != 0: return (reads.owners | reads.viewed) & bit != 0 ? .Handles : .Handles_Alone
 	case reads.viewed & bit != 0:  return .Viewed
 	}
 	return .Owners
@@ -202,16 +204,39 @@ param_read :: proc(reads: Param_Reads, index: int) -> Region_Read {
 @(private = "file")
 param_reads_add :: proc(reads: ^Param_Reads, bit: u64, read: Region_Read) {
 	switch read {
-	case .Owners:
-	case .Viewed:  reads.viewed |= bit
-	case .Handles: reads.handles |= bit
+	case .Owners:        reads.owners |= bit
+	case .Viewed:        reads.viewed |= bit
+	case .Handles:       reads.handles |= bit; reads.owners |= bit
+	case .Handles_Alone: reads.handles |= bit
 	}
+}
+
+@(private = "file")
+param_reads_merge :: proc(into: ^Param_Reads, from: Param_Reads) {
+	into.handles |= from.handles
+	into.owners |= from.owners
+	into.viewed |= from.viewed
+}
+
+@(private = "file")
+param_reads_remove :: proc(reads: ^Param_Reads, bit: u64) {
+	reads.handles &~= bit
+	reads.owners &~= bit
+	reads.viewed &~= bit
 }
 
 // The parameters whose region at a call takes the handles their argument names,
 // or its carriers lead to: every read but one of owners alone.
 param_reads_take_handles :: proc(reads: Param_Reads) -> u64 {
 	return reads.handles | reads.viewed
+}
+
+// Whether a call substitutes no more where a parameter was read as in `a` than
+// as in `b`. An undecided read counts as `Handles`.
+@(private = "file")
+param_reads_within :: proc(a, b: Param_Reads) -> bool {
+	return param_reads_take_handles(a) & ~param_reads_take_handles(b) == 0 &&
+		(a.owners | a.viewed) & ~(b.owners | b.viewed) == 0
 }
 
 // A parameter's region, read of what its argument names as `read`. A parameter
@@ -234,8 +259,10 @@ region_add_param :: proc(set: ^Region_Set, index: int, read := Region_Read.Handl
 // owners the argument names, or its carriers lead to, are in, and not for what the
 // handles there name. A read of a carrier, as `reader.holder`, or a carrier
 // parameter's own region, is what the carrier views, and only a read through it
-// says what that is (`region_read_through`); until then it counts as `Handles`.
-Region_Read :: enum u8 { Owners, Viewed, Handles }
+// says what that is (`region_read_through`); until then it counts as `Handles`. A
+// call that may build its result with any handle its argument leads to, as one through
+// a `dyn` slot does, read the `Handles_Alone`: the owners there back none of it.
+Region_Read :: enum u8 { Owners, Viewed, Handles, Handles_Alone }
 
 // A parameter's region read at a load below what it names (`Region_Set.loaded`),
 // as `read` there and of what the argument names.
@@ -253,10 +280,8 @@ region_remove_param :: proc(set: ^Region_Set, index: int) {
 		bit := u64(1) << uint(index)
 		set.params &~= bit
 		set.loaded &~= bit
-		set.named.handles &~= bit
-		set.named.viewed &~= bit
-		set.below.handles &~= bit
-		set.below.viewed &~= bit
+		param_reads_remove(&set.named, bit)
+		param_reads_remove(&set.below, bit)
 	}
 }
 
@@ -269,17 +294,19 @@ region_has_loaded_param :: proc(set: Region_Set, index: int) -> bool {
 }
 
 // A read through a carrier of what `set`'s carriers view, as a value `read` says
-// holds owners alone or may lead to a handle, decides what those carriers' reads
+// holds owners, handles, or both, decides what those carriers' reads
 // were, at either level. A read that is itself of a carrier decides nothing. Reads
 // already decided stay as they were: one of a handle, stored in an owner this body
 // built with it, still stands for the handle when that owner is read.
 region_read_through :: proc(set: ^Region_Set, read: Region_Read) {
 	decide :: proc(reads: ^Param_Reads, read: Region_Read) {
 		switch read {
-		case .Viewed:
-		case .Owners:  reads.viewed = 0
-		case .Handles: reads.handles |= reads.viewed; reads.viewed = 0
+		case .Viewed:        return
+		case .Owners:        reads.owners |= reads.viewed
+		case .Handles:       reads.owners |= reads.viewed; reads.handles |= reads.viewed
+		case .Handles_Alone: reads.handles |= reads.viewed
 		}
+		reads.viewed = 0
 	}
 	decide(&set.named, read)
 	decide(&set.below, read)
@@ -288,14 +315,13 @@ region_read_through :: proc(set: ^Region_Set, read: Region_Read) {
 // Whether a call substitutes no more for `a`'s parameters than for `b`'s: each
 // parameter of `a` is in `b`, and each `a` reads through its argument's
 // carriers `b` reads through them too, and at either level `b` takes the handles
-// where `a` takes them (`prov_substitute_region`). Comparing `params` alone would
+// and the owners where `a` takes them (`prov_substitute_region`). Comparing `params` alone would
 // let a set that takes what an argument's carriers lead to pass for one that
 // takes only what the argument names, or one that takes handles for one that
 // takes owners alone.
 region_params_within :: proc(a, b: Region_Set) -> bool {
 	return a.params & ~b.params == 0 && a.loaded & ~b.loaded == 0 &&
-		param_reads_take_handles(a.named) & ~param_reads_take_handles(b.named) == 0 &&
-		param_reads_take_handles(a.below) & ~param_reads_take_handles(b.below) == 0
+		param_reads_within(a.named, b.named) && param_reads_within(a.below, b.below)
 }
 
 // Takes the lowest parameter out of `params`, to walk a set's parameters.
@@ -370,10 +396,8 @@ region_merge :: proc(into: ^Region_Set, from: Region_Set) -> bool {
 	before := into^
 	into.params |= from.params
 	into.loaded |= from.loaded
-	into.named.handles |= from.named.handles
-	into.named.viewed |= from.named.viewed
-	into.below.handles |= from.below.handles
-	into.below.viewed |= from.below.viewed
+	param_reads_merge(&into.named, from.named)
+	param_reads_merge(&into.below, from.below)
 	into.default ||= from.default
 	into.unknown ||= from.unknown
 	into.locals |= from.locals

@@ -1,0 +1,18 @@
+L0641
+@21:51
+`m` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@22:68
+`h` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@23:69
+`xs` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@23:75
+`m` cannot be used here: a mutable reborrow of it is still in use
+L0511
+@24:56
+this write of `o` is not compatible with the read-only payload of it that is still in use
+L0526
+@25:83
+this slice cannot be returned: `xs` ends when this procedure returns

@@ -11,12 +11,64 @@ checklist.
 
 ### Breaking changes
 
+- What a call through a `dyn` view returns is backed by the allocator handles that the view's value
+  holds or leads to, also where a capture literal captured the handle, the view was a procedure's
+  parameter, or the handle is behind a second pointer ([Allocator regions and region
+  provenance](docs/design.md#allocator-regions-and-region-provenance)). With `k` a literal that
+  captured `arena.allocator()`, a procedure could return `run(k)`, an array whose arena had ended. It
+  is `L0592`, or `L0537` at a reset. Upgrade by keeping the arena longer, or by copying the result
+  into the default allocator.
+- What an `Atomic` or a `Mutex` is given through a read-only element or handle is kept there
+  ([Retaining a borrow](docs/design.md#retaining-a-borrow)): one in the element a `foreach` lends, one
+  in the payload of a `Shared` parameter, and one in what a record passed by value owns, given another
+  borrow of the same record. After `foreach (c in cells) { c.slot.store(.some(&x^)); }`, `drop(x)` was
+  accepted with the pointer still in `cells`. It is `L0512`, `L0513`, `L0641`, `L0646`, or `L0647`.
+  Upgrade by ending the use first, by borrowing what lives longer, or by writing `@(escape=stored)` on
+  the parameter.
+- A borrow of a container of records holding views that a method with `self: inout` returns keeps the
+  receiver borrowed ([Procedure result contracts](docs/design.md#procedure-result-contracts)). After
+  `p := table.first()`, where `first` returns `&self.entries[0]` and an entry holds a `[]int`,
+  `table.entries.clear()` was accepted, and `p` read freed memory. It is `L0511`, `L0512`, or `L0641`.
+  Upgrade by ending the use of `p` first, or by copying the entry.
+- A result holding what an element of a variadic pack does borrows what that element was given, also
+  where records holding views are stored there ([Variadic
+  parameters](docs/design.md#variadic-parameters)). With `last(lists: ..[]Item)` returning
+  `lists[0]` and an `Item` holding a `[]int`, a procedure could return `last(items[:])` with `items` a
+  local. It is `L0526`, or `L0511`, `L0512`, or `L0641` at a write. Upgrade by keeping the storage
+  longer, or by copying the records.
+- Assigning through a map index ends every borrow of the map's entries, also where the keys are
+  constants that differ and the elements hold borrows ([Maps](docs/design.md#maps)). After
+  `p := &m[1]`, `m[2] = Item{view = xs}` was accepted, and `p` read freed memory where the insertion
+  moved the entries. It is `L0511`, `L0512`, or `L0641`. Upgrade by ending the use of `p` first, or by
+  copying the entry.
+- A dynamic array that a spread was appended to borrows what the spread's elements do
+  ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). With `b` a `[1]^T`
+  holding `&x`, `a.append(..b[:])` left `x` free, so `a[0]` could read a value that had been dropped.
+  It is `L0511`, `L0512`, `L0513`, `L0526`, or `L0641`. Upgrade by keeping `x` as it is while `a` is
+  used. `b` itself is free again after the append, and may end.
+- An element that an iterator hands back a copy of holds the borrows in that copy, in a `foreach` as in
+  a call of `next` ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). Over
+  `view.copied()` of a `[]^T`, or a type whose `next` returns `self.items[i]`, `v = e` in the loop left
+  what `v` points at free, so it could be dropped while `v` was used. It is `L0511`, `L0512`, `L0513`,
+  `L0526`, or `L0641`. Upgrade by ending the use first, or by keeping the storage longer.
+- What is read through a pointer that `find`, `find_mut`, or `try_find_or_insert` returned holds what
+  the map's value does ([Procedure result contracts](docs/design.md#procedure-result-contracts)).
+  With `m` a `map[int][2]^T`, `p := (m.find(1) or_else panic(""))^[1]` could leave `x` free where
+  `p` is `&x`, so `p` was used after `x` had been dropped. It is `L0511`, `L0512`, `L0513`, `L0526`, or
+  `L0641`. Upgrade by ending the use first, or by keeping `x` longer.
+- A `&mut x` given to a `@(escape=stored)` parameter is a mutable borrow, also where `x` holds
+  read-only views ([Escape levels](docs/design.md#escape-levels)). The call counted as a read of `x`
+  and what kept the pointer as a read-only borrow, so after `first := &x.list[0]`, a callee, or
+  `p^.list.clear()` through the `p` it was kept in, could free what `first` reads. It is `L0511`,
+  `L0512`, or `L0641`. Upgrade by ending the other use first, or by leaving `@(escape=stored)` off a
+  parameter that nothing keeps.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
   viewing freed memory, and `p, q := &mut x, &mut x` gave two mutable pointers to one place. It is
-  `L0511`, `L0512`, or `L0641`, also where the borrow is never used again. Upgrade by writing separate
-  statements, or by borrowing after the write.
+  `L0511`, `L0512`, or `L0641`, also where the borrow is never used again, and so is a mutable pointer
+  or view among the values after a live reborrow of it, as in `p, q = q, p` after `q := &mut p^`.
+  Upgrade by writing separate statements, or by borrowing after the write.
 - Overwriting a field, an element, a pointee, or a map entry uses what the old value's `hook(drop)`
   may read, as overwriting a whole local does ([Lifecycle hooks and resource
   types](docs/design.md#lifecycle-hooks-and-resource-types)). The hook could read a value already
@@ -64,8 +116,9 @@ checklist.
 - More races on globals are `L0731`
   ([Globals while tasks run](docs/design.md#globals-while-tasks-run)): a write through a mutable borrow
   taken before the first `spawn`, of a global that a kept view or a thread's exit reads; one through a
-  `[]mut T` that a helper returned, or left in an argument, out of a global; and a read of
-  `mutex.value`. Upgrade by ending the borrow before the block, or by locking.
+  `[]mut T` that a helper returned, or left in an argument, out of a global; one through a mutable
+  borrow of a global, which a kept view or a thread's exit reads, given to a call that runs a block;
+  and a read of `mutex.value`. Upgrade by ending the borrow before the block, or by locking.
 - More joins that could wait forever are `L0733`
   ([Releasing before the join](docs/design.md#releasing-before-the-join)): with a guard and its mutex
   in one parameter or capture, and with a task that locks a global mutex by name. Upgrade by dropping
@@ -723,6 +776,30 @@ checklist.
 
 ### Changed
 
+- The index of an element read through a mutable pointer or view may write through it also where the
+  element is not copyable and is passed to a call
+  ([Evaluation order](docs/design.md#evaluation-order)): `one(values[bump(values)])` was `L0641`,
+  while `&values[bump(values)]` and a field of the element were accepted.
+- A borrow of a `foreach (&mut x in xs)` element that outlasts its step is reported as one of a loop
+  element, which ends with the step ([By-reference
+  iteration](docs/design.md#by-reference-iteration)), where the message called `x` a local.
+- A read-only view copied out of a place, through a pointer to the place or as what a call given the
+  place returns, no longer keeps the place borrowed ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). `p := rest(inout h^.it); h^.it.at = 0;` with
+  `p` used later was `L0641` where `rest` returns `it.v`, while a method doing the same was accepted.
+- A helper may swap two borrow variables ([Retaining a borrow](docs/design.md#retaining-a-borrow)).
+  After `swap(inout a, inout b)` with two `@(escape=stored)` `inout []int` parameters, the call was
+  held to leave a borrow of `b` in `a`, which a `[]int` cannot hold, and reading either was `L0511`.
+- An `inout` argument reached through a pointer or slice lends its own place, as `&mut p^.a` does
+  ([Places and overlap](docs/design.md#places-and-overlap)). `swap(inout p^.a, inout p^.b)` was
+  `L0641`, because each argument lent all that `p` points at.
+- A borrow conflict over a [union argument expansion](docs/design.md#union-argument-expansion) is one
+  error that names the union, not up to three with one naming `dispatch$payload`.
+- A borrow conflict with what a parameter's default does is reported at each call that leaves the
+  argument out, with a note at the default. It was reported at the default, once for all the calls
+  of a procedure.
+- Checking borrows is faster in a procedure with many of them: `bench/json.loke` checks in 0.3
+  seconds rather than 0.7, and a call lending 2000 mutable borrows in 0.9 rather than 11.
 - A program may hold 65536 generic instances, not 4096, before `L0436`. The total counts the whole
   program, where each element type of an array, slice, or map costs several. Instantiation nested
   more than 64 deep is refused as before.
@@ -902,6 +979,12 @@ checklist.
 
 ### Fixed
 
+- A container that `make` or `try_make` returns holds no borrow, so one of pointers or views may be
+  stored behind a parameter, and so may what is read out of it ([Values that contain
+  borrows](docs/design.md#values-that-contain-borrows)). It was `L0647` for "unknown storage".
+- A field that a `foreach` over a view takes out of its elements, as `a` in `foreach ((a, _) in
+  pairs[:])`, borrows what that field does and not what the fields beside it do
+  ([Element bindings](docs/design.md#element-bindings)).
 - A default that borrows a parameter, as `view: []int = r.cells[:]`, borrows this call's argument in a
   loop and in a `spawn` ([Evaluation order](docs/design.md#evaluation-order)). Every turn's borrowed one
   copy of it, which the last turn had written.

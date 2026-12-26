@@ -454,6 +454,9 @@ prov_bound_arguments :: proc(graph: ^Flow_Graph, v: ^Expr_Call, input: Prov_Call
 	reserved := make([dynamic]Prov_Reserved, 0, 0, graph.alloc)
 	// What each argument lends besides, which a default after it may read.
 	lends := make([][]int, len(v.bound), graph.alloc)
+	callee := symbol_of(graph.k.c, call_contract_declaration(graph.k.c, v))
+	outer := graph.default_of
+	defer graph.default_of = outer
 	indexed, hold := prov_hold_indexed(graph, v)
 	for step in 0 ..< len(v.bound) {
 		index := call_slot_at(v, step)
@@ -465,12 +468,16 @@ prov_bound_arguments :: proc(graph: ^Flow_Graph, v: ^Expr_Call, input: Prov_Call
 			graph.captured_values[input.capture] = prov_snapshot(graph, split_receiver, expr_span(v.bound[0]))
 			continue
 		}
+		if graph.default_of = outer; outer == nil && callee != nil && is_default_argument(callee, index, v.bound[index]) {
+			graph.default_of = new_clone(Default_Use{v.span, callee.param_symbols[index]}, graph.alloc)
+		}
 		prov_bind_default_parameters(graph, v, index, actuals, lends, reserved[:])
 		before := len(borrowed)
 		actuals[index] = prov_call_argument(graph, v, index, input, &borrowed, &reserved)
 		lends[index] = borrowed[before:]
 		prov_hold_owner(graph, v.bound[index])
 	}
+	graph.default_of = outer
 	prov_start_reserved(graph, v, reserved[:], actuals, &borrowed)
 	if input.capture != 0 {
 		actuals[0] = prov_lend_split_receiver(graph, split_receiver, graph.captured_values[input.capture], expr_span(v.bound[0]))
@@ -640,6 +647,9 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		prov_task_effects_scope(graph, spawned)
 		prov_call_effects(graph, v)
 		prov_argument_drop_effects(graph, v)
+	}
+	if !spawned {
+		prov_lend_to_tasks(graph, v, callee, actuals)
 	}
 	prov_use_reached_at_once(graph, v, actuals, borrowed)
 	if len(borrowed) > 0 {

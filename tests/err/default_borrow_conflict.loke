@@ -1,0 +1,27 @@
+// design.md "Default values": a default runs in the call that leaves its argument
+// out, so a conflict between what it does and another argument is an error at that call, for
+// each such call.
+package main;
+
+counter: [dynamic]int;
+total: int;
+
+grow :: proc() -> int { counter.append(1); return 1; }
+count :: proc(xs: []int, n: int = grow()) -> int { return xs.len() + n; }
+count_deeper :: proc(xs: []int, n: int = count({})) -> int { return xs.len() + n; }
+add_to :: proc(xs: []int, sum: ^mut int = &mut total) -> int { sum^ += xs.len(); return xs.len(); }
+
+each_call :: proc() {
+	_ = count(counter[:]);
+	_ = count(counter[:]);
+	_ = count_deeper(counter[:]);
+	_ = count({});
+	_ = count(counter[:], 1);
+}
+held_over_the_call :: proc(xs: []int) {
+	p := &total;
+	_ = add_to(xs);
+	_ = p^;
+}
+
+main :: proc() {}

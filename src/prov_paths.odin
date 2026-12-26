@@ -161,7 +161,16 @@ path_common_prefix :: proc(a, b: []Proj_Step) -> []Proj_Step {
 // overlapping ones.
 @(private)
 path_has_prefix :: proc(path, prefix: []Proj_Step) -> bool {
-	return len(path_common_prefix(path, prefix)) == len(prefix)
+	return len(path) >= len(prefix) && len(path_common_prefix(path, prefix)) == len(prefix)
+}
+
+// `path_has_prefix` of `path` and then `below`, without joining them.
+@(private)
+joined_has_prefix :: proc(path, below, prefix: []Proj_Step) -> bool {
+	if len(prefix) <= len(path) {
+		return path_has_prefix(path, prefix)
+	}
+	return path_has_prefix(prefix, path) && path_has_prefix(below, prefix[len(path):])
 }
 
 // Whether one of two paths starts with the steps of the other.

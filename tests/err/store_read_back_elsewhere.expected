@@ -27,7 +27,7 @@ L0641
 `other` cannot be used here: a mutable reborrow of it is still in use
 L0641
 @79:7
-`links` cannot be used here: a read-only reborrow of it is still in use
+`links` cannot be used here: a mutable reborrow of it is still in use
 L0641
 @87:2
 `other` cannot be used here: a mutable reborrow of it is still in use

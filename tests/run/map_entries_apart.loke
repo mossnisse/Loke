@@ -1,0 +1,34 @@
+// design.md "Maps": only `m[key] = elem` inserts, so writing a field of one entry leaves a
+// borrow of another as it is, and what an entry's view borrows is not the map.
+// tests/err/map_insertion_ends_borrows.loke holds the borrows an insertion ends.
+package main;
+
+import "core:fmt";
+
+Item :: struct { view: []int, n: int }
+Holder :: struct { items: map[int]Item, count: int }
+
+apart :: proc(numbers: []int) -> int {
+	m := map[int]Item{1 = Item{view = numbers, n = 1}, 2 = Item{n = 2}};
+	first := &m[1];
+	m[2].n = 5;
+	second := &mut m[2];
+	second^.n += first^.n;
+	view := m[1].view;
+	m[3] = m[1];
+	m[1], m[2] = m[2], m[1];
+	return view.len() + m[1].n;
+}
+beside :: proc(h: ^mut Holder) -> int {
+	count := &h^.count;
+	h^.items[1] = Item{n = 7};
+	h^.items[2] = h^.items[1];
+	return count^ + h^.items[2].n;
+}
+
+main :: proc() {
+	numbers := [3]int{1, 2, 3};
+	fmt.println(apart(numbers[:]));
+	h := Holder{count = 2};
+	fmt.println(beside(&mut h));
+}

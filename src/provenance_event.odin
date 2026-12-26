@@ -130,6 +130,8 @@ Prov_Site :: struct {
 	sequence:       int,
 	parallel_depth: int,
 	task:           int,
+	dispatch:       ^Stmt_Switch,
+	default_of:     ^Default_Use,
 }
 
 // `diagnostics` are the operation's construction diagnostics.
@@ -147,6 +149,7 @@ prov_site_here :: proc(graph: ^Flow_Graph) -> Prov_Site {
 	return Prov_Site {
 		block = graph.current, expansion = graph.expansion, first = prov_next_event(graph),
 		parallel_depth = graph.parallel_depth, task = graph.task_effects ? len(graph.task_sites) : -1,
+		dispatch = graph.dispatch, default_of = graph.default_of,
 	}
 }
 
@@ -155,6 +158,7 @@ prov_site_here :: proc(graph: ^Flow_Graph) -> Prov_Site {
 prov_enter_site :: proc(graph: ^Flow_Graph, site: Prov_Site) -> int {
 	graph.current, graph.expansion = site.block, site.expansion
 	graph.parallel_depth, graph.task_effects, graph.task_index = site.parallel_depth, site.task >= 0, site.task
+	graph.dispatch, graph.default_of = site.dispatch, site.default_of
 	return prov_next_event(graph)
 }
 

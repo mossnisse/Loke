@@ -68,44 +68,6 @@ grammar.md "Declarations" ends an expression constant with `;`, and "Types"
 gives an application at least one argument. `F :: (proc() { })` without a `;` is
 accepted, and `a: Foo();` parses and is then an unknown type `Foo`.
 
-### A call through a `dyn proc` view loses an allocator the callable captured
-
-design.md "Allocator regions and region provenance" backs the result by every
-handle the `dyn` value holds. `return k();` is `L0592`, and this is accepted and
-returns an array whose arena has ended:
-
-```loke
-f :: proc() -> [dynamic]int {
-	arena := mem.Arena.init();
-	a := arena.allocator();
-	k := proc() -> [dynamic]int capture(a) { return make([dynamic]int, 4, a); };
-	v: dyn proc() -> [dynamic]int = k;
-	return v();
-}
-```
-
-### A record passed by value may leave one of its borrows in what it owns
-
-design.md "Retaining a borrow" has a call that moves a borrow within one argument checked
-at the call. A record passed by value counts only as read from, though the box it owns is
-shared with the caller. This prints a freed `int`; passing `&w` is `L0512`:
-
-```loke
-Cell :: struct { slot: sync.Atomic(Option(^int)) }
-Held :: struct { owned: Box(Cell), p: ^int }
-keep :: proc(w: Held) { w.owned^.slot.store(.some(w.p)); }
-
-main :: proc() {
-	first := box(1);
-	second := box(2);
-	w := Held{box(Cell{}), &first^};
-	keep(w);
-	w.p = &second^;
-	drop(first);
-	switch (w.owned^.slot.load()) { case .some(p): fmt.println(p^); case .none: }
-}
-```
-
 ### A procedure value or a borrow of a constant is no evaluated result
 
 design.md "Materialization" lets a borrow of a materialized constant be stored in
@@ -122,26 +84,26 @@ AT :: &C;
 
 Assigning the global when the program starts works for both.
 
-### A block does not see that a parameter names a global its tasks use
+### A block does not see that a parameter is a view stored in a global
 
-design.md "Globals while tasks run" keeps the parent from writing a global a running
-task reserves. A procedure that spawns the task and writes through a parameter is
-checked without its callers. Once `table_view = table[:]` has run, `f(&mut table[0])` is
-accepted, though the two race:
+design.md "Globals while tasks run" lets neither a task nor its parent reach through a `[]mut T` stored
+in a global while a task runs. A procedure that opens the block and writes through a parameter is
+checked without its callers, and only a borrow of a global itself is checked at the call. Once
+`values = table[mut :]` has run in another procedure, `f(values)` is accepted, though the two race:
 
 ```loke
 table: [2]int;
-table_view: []int;
-work :: proc() -> int { return table_view[0]; }
-f :: proc(p: ^mut int) -> int {
+values: []mut int;
+work :: proc() -> int { return table[0]; }
+f :: proc(p: []mut int) -> int {
 	r: int;
-	parallel { spawn r = work(); p^ += 1; }
+	parallel { spawn r = work(); p[0] += 1; }
 	return r;
 }
 ```
 
-So is a call that passes a `[]mut int` stored in a global to such a procedure, whose task
-reads what the view is of by name.
+Refusing every such call would refuse one that uses the view only before the block, so it needs a
+summary of which parameters a procedure reaches through while its tasks run.
 
 ### Compile-time evaluation runs no `make`
 
@@ -223,25 +185,13 @@ impl S {
 }
 ```
 
-### A borrow conflict in a default is reported at the declaration
+### Rotating many pointers in one assignment takes superlinear time to check
 
-With an argument that a default conflicts with, the call is what to change. The error is at
-the default in the signature, and only its notes name the call:
-
-```loke
-counter: [dynamic]int;
-grow :: proc() -> int { counter.append(1); return 1; }
-use :: proc(xs: []int, n: int = grow()) -> int { return xs.len() + n; }
-main :: proc() { _ = use(counter[:]); }
-```
-
-### Many mutable borrows in one statement take superlinear time to check
-
-A call lending n mutable borrows, `reset(&mut x0, &mut x1, ...)`, takes 0.25 seconds at 500,
-1.7 at 1000, and about 17 at 2000. Each one copies the list of those before it, and emits
-a use of them all. Rotating n mutable pointers in one assignment, `p0, p1, ... = p1, p2, ...`,
-takes 0.1 seconds at 60, 0.7 at 120, and 6.5 at 240; its cause is not known. Splitting the
-statement avoids both.
+`p0, p1, ... = p1, p2, ...` over n mutable pointers takes 0.1 seconds at 60, 0.7 at 120, and 5 at
+240. Which storage a pointer may reach is one fact for the whole body, and each pass over the
+statement brings what one pointer reaches to the next one only, so n passes go over n sets of n
+places. Splitting the statement does not help. With the pointers in an array, `p[0], p[1], ... =
+p[1], p[2], ...`, 120 take 6 seconds.
 
 ### An attribute error in a generic is found only where it is instantiated
 
@@ -271,92 +221,6 @@ S :: struct { x: int }
 impl S { @(require_results) D :: distinct int; }
 ```
 
-### A helper cannot swap two borrow variables
-
-design.md "Retaining a borrow" lets a `stored` argument's borrows reach any compatible
-mutable destination. A `[]int` can hold the elements the other one views, and not a borrow of
-the other variable, but the call is taken to leave that too, so reading either afterwards is
-L0511. `a, b = b, a;` is accepted in place of the call:
-
-```loke
-swap :: proc(@(escape=stored) a: inout []int, @(escape=stored) b: inout []int) {
-	t := a;
-	a = b;
-	b = t;
-}
-main :: proc() {
-	x := [2]int{1, 2};
-	y := [2]int{3, 4};
-	a := x[:];
-	b := y[:];
-	swap(inout a, inout b);
-	_ = a[0];
-}
-```
-
-### A borrow of a `foreach` element taken by reference is held to be of a local
-
-`x` below is the element in `p`, but a borrow of its field stored in the element is refused,
-L0513 and L0647, as if `x` were a local that ends with the loop body. The same store written
-`p[i].view = p[i].items[:];` in a counted loop is accepted:
-
-```loke
-Item :: struct { items: [4]int, view: []int }
-link :: proc(@(escape=stored) p: inout [dynamic]Item) {
-	foreach (&mut x in p) { x.view = x.items[:]; }
-}
-```
-
-### An index may write through the carrier whose element is borrowed or read by field
-
-design.md "Weakening and reborrows" makes an element read through a mutable carrier reborrow
-it, from before the index is evaluated. `whole` is L0641, and the other two are accepted. No
-memory error follows, as the program reads the element's address after the index:
-
-```loke
-@(move_only) Job :: struct { d: int }
-one :: proc(j: Job) -> int { return j.d; }
-at :: proc(j: ^Job) -> int { return j^.d; }
-grab :: proc(values: []mut Job) -> int { values[1].d = 0; return 0; }
-whole :: proc(values: []mut Job) -> int { return one(values[grab(values)]); }
-address :: proc(values: []mut Job) -> int { return at(&values[grab(values)]); }
-field :: proc(values: []mut Job) -> int { return values[grab(values)].d; }
-```
-
-### A view a procedure returns out of a pointer's target keeps the target borrowed
-
-design.md "Weakening and reborrows" ends a reborrow with its last use, and a view copied out of what
-it names is not one. A procedure given the record by pointer or `inout` that returns such a view keeps
-the record borrowed for as long as the view is used; a method called on the record does not:
-
-```loke
-It :: struct { v: []int, at: int }
-rest :: proc(it: inout It) -> []int { it.at += 1; return it.v; }
-impl It { left :: proc(self: inout) -> []int { self.at += 1; return self.v; } }
-Holder :: struct { it: It }
-method :: proc(h: ^mut Holder) -> int { p := h^.it.left(); h^.it.at = 0; return p.len(); }
-free :: proc(h: ^mut Holder) -> int { p := rest(inout h^.it); h^.it.at = 0; return p.len(); }   // error[L0641]
-```
-
-So does a method called on a part of a call's `inout` result, as `same(inout h).it.left()`. Writing the
-record before the call, or a method, avoids it.
-
-### A pointer may be swapped with a reborrow written `&mut p^`
-
-design.md "Evaluation order" borrows what each value of an assignment does until it is
-written, so `p` may not be read while the value of `q` is held. With `q = p` in place of
-`q := &mut p^` this is L0641, as it is when either is written with a temporary. Using both
-pointers in one call afterwards is still rejected:
-
-```loke
-S :: struct { n: int }
-swap :: proc(r: ^mut S) {
-	p := &mut r^;
-	q := &mut p^;
-	p, q = q, p;
-}
-```
-
 ### A capture literal is accepted in a parameter's default
 
 design.md "Capture literals" allows one only in a procedure body. This compiles, and works:
@@ -367,28 +231,10 @@ f :: proc(k: int, g: int = (proc() -> int capture(n = 5) { return n; })()) -> in
 }
 ```
 
-### A borrow conflict over a union argument expansion names `dispatch$payload`
-
-Rejecting `use` is right, but the one conflict is three L0641 errors, and one of them says
-"`dispatch$payload` cannot be used here", a name the program does not have:
-
-```loke
-U :: union { a: []mut int, b: int }
-view :: proc { of_a, of_b }
-of_a :: proc(a: []mut int) -> []mut int { return a; }
-of_b :: proc(b: int) -> []mut int { return {}; }
-use :: proc(m: U) {
-	x := view(..m);
-	y := view(..m);
-	y[0] = 1;
-	x[0] = 2;
-}
-```
-
 ### Many reborrows kept lent in one loop take superlinear time to check
 
-Repeating the loop's line n times takes 1.5 seconds at 50 and 7.5 at 100, as each `u` may point
-at all the places those before it do:
+Repeating the loop's line n times takes 0.8 seconds at 50 and 4 at 100, as each `u` may point
+at all the places those before it do, each two steps longer than the last:
 
 ```loke
 N :: struct { n: int, kids: [dynamic]N }
@@ -400,9 +246,9 @@ f :: proc(root: ^mut N, c: bool) {
 }
 ```
 
-With `p` a pointer lent throughout, 2000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 22
-seconds. Pointers that may each name two storages are slow too: 2000 of
-`p := &h^.a; if (c) { p = &g^.a; }` take 13.
+With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 3.5
+seconds. Pointers that may each name two storages are slow too: 1000 of
+`{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
 
 ### What an element borrows is lost through an iterator that lends it
 

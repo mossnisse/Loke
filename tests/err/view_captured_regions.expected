@@ -1,0 +1,24 @@
+L0592
+@34:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@41:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@47:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@55:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@61:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@66:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@74:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0537
+@81:2
+this reset would end the region backing `xs`, which is still live here

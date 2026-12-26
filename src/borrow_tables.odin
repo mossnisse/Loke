@@ -55,6 +55,18 @@ block_table_take :: proc(table: ^[][]$T, flat: []T, like: [][]T, allocator: mem.
 	}
 }
 
+// A table of `count` elements that are all `value`, in one page.
+@(private)
+block_table_uniform :: proc(value: $T, count: int, allocator: mem.Allocator) -> [][]T {
+	table := make([][]T, (count + BLOCK_TABLE_PAGE - 1) / BLOCK_TABLE_PAGE, allocator)
+	shared := make([]T, min(count, BLOCK_TABLE_PAGE), allocator)
+	slice.fill(shared, value)
+	for &page, index in table {
+		page = shared[:min(BLOCK_TABLE_PAGE, count - index * BLOCK_TABLE_PAGE)]
+	}
+	return table
+}
+
 // A table nothing has been kept in holds zeros.
 @(private)
 block_table_put :: proc(table: [][]$T, flat: []T) {

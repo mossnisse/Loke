@@ -140,7 +140,6 @@ a demonstrably smaller set of semantic rules.
   live. Passing `x` as the callee's result needs the unwind never to read `x`
   before the call returns. The two rules are what is open; until they are
   settled a program has the fast form with an `inout` parameter.
-
 - **An over-aligned record in a packed one, on Windows.** With `A` marked
   `@(align=16)`, `@(packed) struct { t: u8, a: A }` has size 17 and alignment 1. Clang
   gives the same on Linux, but size 32 and alignment 16 for `windows-msvc`, so passing one
@@ -179,9 +178,11 @@ a demonstrably smaller set of semantic rules.
 - **`move` of a parameter in a later one's default.** `b: [dynamic]int = move(a)`, with `a` a
   `move` parameter, is rightly refused, and the message says to "move the owner out of the
   aggregate first", as the default's copy names `a` through a pointer.
-- **Many managed locals with a `defer` are slow to check.** n blocks
-  `{ defer t += 1; s := string("a"); t += s.len(); }` take 1.5 seconds at 2000 and 5 at 4000 with
-  `-doc`, from a static `foreach` or written out. The cause is not known.
+- **Many managed locals in one procedure are slow to check.** n blocks
+  `{ defer t += 1; s := string("a"); t += s.len(); }` take 0.9 seconds at 2000 and 2.8 at 4000 with
+  `-doc`. Each block makes a slot and four blocks of the flow graph, and the provenance solver
+  copies its tables of all slots in and out of every one. A table that knows which of its pages
+  still hold what a block keeps would copy only the rest.
 - **More simplifications found in review (2026-12-25), not made.** In `expand.odin`,
   `fold_static_slice` and `static_slice_endpoint` could go, as the compile-time evaluator folds the
   same slices and words the bounds error better, and `static_name_is_free` and `bind_static` repeat

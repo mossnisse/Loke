@@ -1,0 +1,15 @@
+L0511
+@14:82
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@19:11
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@23:96
+this read of `x` is not compatible with the mutable pointer of it that is still in use
+L0511
+@24:87
+this write of `x` is not compatible with the read-only slice of it that is still in use
+L0511
+@25:93
+this write of `x` is not compatible with the read-only pointer of it that is still in use

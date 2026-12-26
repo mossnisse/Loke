@@ -1,0 +1,31 @@
+// design.md "Values that contain borrows": what an iterator hands back a copy of holds the
+// borrows in it and leaves the rest free, once the loop is done.
+// tests/err/iterator_copies_borrow.loke holds the refused loops.
+package main;
+
+import "core:fmt";
+
+Item :: struct { n: int }
+Pair :: struct { a, b: ^Item }
+Record :: struct { item: ^Item, list: [dynamic]int }
+
+main :: proc() {
+	x, y := Item{n = 1}, Item{n = 2};
+
+	// A lent field of an element holds what that field does, and not its neighbours.
+	pairs := [1]Pair{Pair{&x, &y}};
+	kept := &x;
+	foreach ((a, _) in pairs[:]) { kept = a; }
+	y = Item{n = 3};
+	fmt.println(kept^.n);
+
+	total := 0;
+	foreach (item in [2]^Item{&x, &y}[:].copied()) { total += item^.n; }
+	x = Item{n = 5};
+	fmt.println(total, x.n);
+
+	records := [dynamic]Record{Record{item = &x, list = {1, 2}}};
+	taken := [dynamic]Record{};
+	foreach (record in records[:].copied()) { taken.append(move(record)); }
+	fmt.println(taken[0].item^.n, taken[0].list.len());
+}

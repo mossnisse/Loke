@@ -535,6 +535,13 @@ allocation_builtin :: proc(kind: Builtin_Kind) -> (base: Builtin_Kind, fallible:
 	return kind, false
 }
 
+// Whether `call` is a `make` or a `try_make`, whose container holds zero values alone,
+// and so no borrow.
+call_makes_container :: proc(c: ^Compiler, call: ^Expr_Call) -> bool {
+	sym := symbol_of(c, call.resolution.symbol)
+	return sym != nil && (sym.builtin == .Make || sym.builtin == .Try_Make)
+}
+
 // What a non-owning binding views. `.None` is an ordinary owning binding.
 Borrowed_Binding :: enum u8 {
 	None,
@@ -945,6 +952,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.has_region = make(map[Type_Id]bool, c.semantic_allocator)
 	c.holds_allocator = make(map[Type_Id]bool, c.semantic_allocator)
 	c.owns_allocator = make(map[Type_Id]bool, c.semantic_allocator)
+	c.leads_to_allocator = make(map[Type_Id]bool, c.semantic_allocator)
 	c.lends_synchronized = make(map[Type_Id]bool, c.semantic_allocator)
 	c.lends_owning_synchronized = make(map[Type_Id]bool, c.semantic_allocator)
 	c.view_reaches_provider = make(map[Type_Id]bool, c.semantic_allocator)

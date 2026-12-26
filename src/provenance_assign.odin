@@ -8,14 +8,23 @@ import "core:slice"
 // design.md "Evaluation order": every value of a declaration or an assignment is
 // evaluated before the first write, so what each lends, and takes from a carrier, lasts
 // until then: through the values after it here, and until its own write
-// (`prov_use_written`).
+// (`prov_use_written`). `stored` is the type each value is stored as: a copy of a
+// carrier uses all it points to where it is read, so of a mutable carrier and a live
+// reborrow of it only one is among the values.
 @(private)
-prov_use_earlier_values :: proc(graph: ^Flow_Graph, values: []Expr, value_loans: [][]int) {
+prov_use_earlier_values :: proc(graph: ^Flow_Graph, values: []Expr, value_loans: [][]int, stored: []Type_Id) {
 	if len(values) < 2 {
 		return
 	}
+	c := graph.k.c
 	used := make([dynamic]int, graph.alloc)
-	for loans in value_loans[:len(values) - 1] {
+	for loans, index in value_loans[:len(values)] {
+		if carries := type_carries_borrow(c, stored[index]); index > 0 && carries.any {
+			prov_use_copied(graph, prov_stored_slots(graph, loans), prov_held_as(c, stored[index]), expr_span(values[index]), carries.mutable)
+		}
+		if index + 1 == len(values) {
+			break
+		}
 		for slot in loans {
 			if !prov_slot_is_stored(graph.prov_slots[slot]) {
 				append(&used, slot)
@@ -25,6 +34,17 @@ prov_use_earlier_values :: proc(graph: ^Flow_Graph, values: []Expr, value_loans:
 	if len(used) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = used[:], span = expr_span(values[len(values) - 1])})
 	}
+}
+
+@(private = "file")
+prov_stored_slots :: proc(graph: ^Flow_Graph, slots: []int) -> []int {
+	out := make([dynamic]int, 0, len(slots), graph.alloc)
+	for slot in slots {
+		if prov_slot_is_stored(graph.prov_slots[slot]) {
+			append(&out, slot)
+		}
+	}
+	return out[:]
 }
 
 // `value`, which `sources` describe, is written into a place of `type` at `span`. What a
@@ -494,7 +514,7 @@ prov_assign_place :: proc(
 		if drops {
 			prov_overwritten_drop_use(graph, target_type, root, nil, path, expr_span(target))
 		}
-		prov_access(graph, root, path, .Write, expr_span(target))
+		prov_access(graph, root, prov_assigned_path(target, path), .Write, expr_span(target))
 		// design.md "Weakening and reborrows": storing a carrier into itself
 		// suspends nothing, and leaves what the place holds as it is.
 		stored_back := value != nil && len(s.lhs) == 1 && prov_names_same_place(graph.k.c, value, target)
@@ -611,7 +631,7 @@ prov_assign_destinations :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, written: [
 	for target, index in s.lhs {
 		if graph.prepared[index] != nil && in_owned_storage(graph.k.c, target) {
 			if root, path, place_ok := prov_place_of(graph, target); place_ok {
-				prov_access(graph, root, path, .Write, expr_span(target))
+				prov_access(graph, root, prov_assigned_path(target, path), .Write, expr_span(target))
 			}
 		}
 	}
@@ -665,6 +685,17 @@ prov_prepared_after :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, index: int) -> 
 	return out[:]
 }
 
+// The place that assigning `target`, at `path`, writes. design.md "Maps": `m[key] = elem` may
+// insert, which moves every entry, so it writes the map and not that entry alone.
+@(private = "file")
+prov_assigned_path :: proc(target: Expr, path: []Proj_Step) -> []Proj_Step {
+	index, is_index := target.(^Expr_Index)
+	if !is_index || !index.map_inserts {
+		return path
+	}
+	return path[:len(path) - 2] // the entry and its value (`prov_index_path_in`)
+}
+
 // A store through a carrier, or into what an `inout` result names, as
 // `get().value` does; false when `target` is neither. design.md "Weakening and
 // reborrows": the store reads each carrier it goes through, so one read out of
@@ -690,7 +721,7 @@ prov_assign_through_carrier :: proc(
 	}
 	prov_retain_into(graph, through, sources, expr_span(target))
 	if !walked {
-		prov_write_through(graph, through, below, expr_span(target), "write", target)
+		prov_write_through(graph, through, prov_assigned_path(target, below), expr_span(target), "write", target)
 	}
 	stored := prov_input_value(graph, target)
 	graph.input.written_through[stored] = through

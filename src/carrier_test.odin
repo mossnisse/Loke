@@ -446,7 +446,7 @@ main :: proc() { }`)
 
 // design.md "Allocator regions and region provenance": a parameter's read, of what its
 // argument names and at a load below, keeps the widest of what was merged, `Handles`
-// over `Viewed` over `Owners`. A read through a carrier decides only what a carrier's
+// over `Viewed` over `Owners` and `Handles_Alone`, which together are `Handles`. A read through a carrier decides only what a carrier's
 // view left open, at either level, so one already of a handle still takes the handles
 // its argument names or its carriers lead to (`region_read_through`).
 @(test)
@@ -469,6 +469,8 @@ parameter_reads_merge_to_the_widest_and_only_views_are_decided :: proc(t: ^testi
 		testing.expect_value(t, read_of(loaded, .Owners, .Viewed), Region_Read.Viewed)
 		testing.expect_value(t, read_of(loaded, .Viewed, .Handles), Region_Read.Handles)
 		testing.expect_value(t, read_of(loaded, .Owners, .Handles), Region_Read.Handles)
+		testing.expect_value(t, read_of(loaded, .Handles_Alone, .Handles_Alone), Region_Read.Handles_Alone)
+		testing.expect_value(t, read_of(loaded, .Owners, .Handles_Alone), Region_Read.Handles)
 	}
 	unread: Region_Set
 	region_add_param(&unread, 0)
@@ -508,6 +510,9 @@ parameter_reads_merge_to_the_widest_and_only_views_are_decided :: proc(t: ^testi
 		}
 		testing.expect(t, region_params_within(narrow, wide), "a read of owners alone does not fit one that takes the handles too")
 		testing.expect(t, !region_params_within(wide, narrow), "a read that takes the handles fits one of owners alone")
+		alone: Region_Set
+		region_add_param(&alone, 0, .Handles_Alone)
+		testing.expect(t, !region_params_within(alone, narrow) && !region_params_within(narrow, alone), "a read of handles alone passes for one of owners alone, or that for it")
 		region_remove_param(&wide, 0)
 		testing.expect(t, wide == Region_Set{}, "removing a parameter leaves what it read behind")
 	}

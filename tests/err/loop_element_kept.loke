@@ -1,0 +1,19 @@
+// design.md "By-reference iteration": every loan an `&mut` element hands out ends with its
+// step, so none is stored in the source or returned, and the diagnostic says what the
+// binding is. The same borrow of the element found by its index is accepted.
+package main;
+
+Item :: struct { items: [4]int, view: []int }
+
+stored :: proc(@(escape=stored) items: inout [dynamic]Item) {
+	foreach (&mut item in items) { item.view = item.items[:]; }
+}
+returned :: proc(items: inout [dynamic]Item) -> ^mut Item {
+	foreach (&mut item in items) { return &mut item; }
+	panic("empty");
+}
+by_index :: proc(@(escape=stored) items: inout [dynamic]Item) {
+	for (i := 0; i < items.len(); i += 1) { items[i].view = items[i].items[:]; }
+}
+
+main :: proc() {}
