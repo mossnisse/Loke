@@ -51,6 +51,11 @@ checklist.
   `view.copied()` of a `[]^T`, or a type whose `next` returns `self.items[i]`, `v = e` in the loop left
   what `v` points at free, so it could be dropped while `v` was used. It is `L0511`, `L0512`, `L0513`,
   `L0526`, or `L0641`. Upgrade by ending the use first, or by keeping the storage longer.
+- What is read through a pointer that `find`, `find_mut`, or `try_find_or_insert` returned holds what
+  the map's value does ([Procedure result contracts](docs/design.md#procedure-result-contracts)).
+  With `m` a `map[int][2]^T`, `p := (m.find(1) or_else panic(""))^[1]` could leave `x` free where
+  `p` is `&x`, so `p` was used after `x` had been dropped. It is `L0511`, `L0512`, `L0513`, `L0526`, or
+  `L0641`. Upgrade by ending the use first, or by keeping `x` longer.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`

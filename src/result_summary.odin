@@ -173,13 +173,10 @@ new_parameter_rows :: proc(into: ^Result_Dependencies, param_count: int, allocat
 }
 
 @(private)
-new_result_provenance :: proc(c: ^Compiler, param_count: int, type: Type_Id, with_content: bool, allocator: mem.Allocator) -> Result_Provenance {
+new_result_provenance :: proc(c: ^Compiler, param_count: int, type: Type_Id, allocator: mem.Allocator) -> Result_Provenance {
 	out := Result_Provenance {
 		dependencies = new_result_dependencies(param_count, allocator),
 		content_type = type,
-	}
-	if !with_content {
-		return out
 	}
 	if !type_is_carrier(c, type) {
 		shape := carrier_shape(c, type)
@@ -312,17 +309,19 @@ widen_summary_map_path :: proc(c: ^Compiler, type: Type_Id, path: []Proj_Step) {
 
 // A compiler-contributed member has no body, so its summary is written directly:
 // a result holding borrows borrows through `param`, and an owned result is in
-// `param`'s regions or the default allocator's. With `per_path`, each carrier path
-// of a record result depends on `param` separately, as a body's summary would: the
-// halves of `split_at_mut` destructure into two reborrows rather than two reads of
-// one.
-set_synth_result_summary :: proc(c: ^Compiler, declaration: Symbol_Id, param: int, per_path := false, in_region := false) {
+// `param`'s regions or the default allocator's. Each carrier path of a result that is
+// no carrier itself depends on `param` separately, as a body's summary would, and so
+// points at a place of its own type there: what `find` returns points at an entry and
+// not at the map, and the halves of `split_at_mut` destructure into two reborrows
+// rather than two reads of one.
+set_synth_result_summary :: proc(c: ^Compiler, declaration: Symbol_Id, param: int, in_region := false) {
 	sym := symbol_of(c, declaration)
 	if sym == nil || sym.result == INVALID_TYPE || param >= len(sym.params) {
 		return
 	}
 	summary := new(Result_Provenance, c.semantic_allocator)
-	summary^ = new_result_provenance(c, len(sym.params), sym.result, per_path, c.semantic_allocator)
+	summary^ = new_result_provenance(c, len(sym.params), sym.result, c.semantic_allocator)
+	summary.region_content = nil // the whole result is in `summary.region`
 	summary.params[param] = type_carries_borrow(c, sym.result).any
 	for &content in summary.content {
 		content.dependencies.params[param] = true
@@ -429,7 +428,7 @@ joined_result_summary :: proc(c: ^Compiler, members: []Symbol_Id) -> (Result_Pro
 			return Result_Provenance{}, false
 		}
 		if index == 0 {
-			out = new_result_provenance(c, len(summary.params), summary.content_type, true, c.analysis_allocator)
+			out = new_result_provenance(c, len(summary.params), summary.content_type, c.analysis_allocator)
 		}
 		merge_result_dependencies(&out.dependencies, summary.dependencies, c.analysis_allocator)
 		region_merge(&out.region, summary.region)

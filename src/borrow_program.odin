@@ -304,7 +304,7 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 		found: bool
 		if summary, found = k.c.result_summaries[literal.symbol]; !found {
 			summary = new(Result_Provenance, k.c.semantic_allocator)
-			summary^ = new_result_provenance(k.c, len(sym.param_symbols), sym.result, true, k.c.semantic_allocator)
+			summary^ = new_result_provenance(k.c, len(sym.param_symbols), sym.result, k.c.semantic_allocator)
 			k.c.result_summaries[literal.symbol] = summary
 		}
 	}
