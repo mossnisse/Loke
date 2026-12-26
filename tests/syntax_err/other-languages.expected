@@ -57,11 +57,14 @@ L0220
 @26:7
 expected an expression
 a pointer type is written `^T`, and what `p` points to is `p^`
+L0221
+@27:14
+a failure is passed on by `or_return`, as in `f() or_return`
 L0209
-@27:9
+@28:9
 expected `;` after the declaration
 a conversion is written `Type(value)`
 L0210
-@30:20
+@31:20
 expected a type
 a pointer type is written `^T`, and what `p` points to is `p^`

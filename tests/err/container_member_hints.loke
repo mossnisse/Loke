@@ -1,0 +1,24 @@
+package container_member_hints;
+
+// A member another language gives a container is reported with Loke's own, and a
+// value that a union would hold, or a union that holds the value, with how one
+// becomes the other.
+lookup :: proc(key: string_view) -> Option(int) { return .none; }
+load :: proc() -> Result(string_view, int) { return .err(1); }
+
+main :: proc() {
+	values := [dynamic]int{3};
+	values.push(1);
+	_ = values.size();
+	table: map[string]int = {};
+	table.put("a", 1);
+	_ = table.contains("a");
+	text := "abc";
+	_ = text.length;
+
+	found: Option(int) = 5;
+	loaded: Result(string_view, int) = "a";
+	count: int = lookup("a");
+	other: string_view = load();
+	name: string_view = 5;
+}

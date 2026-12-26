@@ -2435,6 +2435,12 @@ parse_expr :: proc(p: ^Parser) -> Expr {
 			expr_has_error(otherwise)
 		return e
 	case .Question:
+		#partial switch peek_token(p, 1).kind {
+		case .Semicolon, .Comma, .Rparen, .Rbracket, .Rbrace, .Period:
+			parse_error(p, span_of(p, current(p)), "L0221", fmt_found(p, current(p)), "a failure is passed on by `or_return`, as in `f() or_return`")
+			advance(p)
+			return error_expr(p, span_of(p, p.last))
+		}
 		// Parsed whole, so the rest of it is not reported too.
 		parse_error(
 			p, span_of(p, current(p)), "L0221", fmt_found(p, current(p)),

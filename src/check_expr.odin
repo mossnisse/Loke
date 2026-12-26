@@ -245,7 +245,11 @@ note_overload_selection :: proc(k: ^Checker, e: Expr, target: Type_Id) {
 // `check_value_expr` for an expression already checked, as overload selection
 // needs; checking it twice would repeat diagnostics.
 materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: string) -> bool {
+	given, mark := expr_base(e).type, len(k.c.diagnostics)
 	if !materialize(k, e, target) {
+		if errors_since(k.c, mark) {
+			note_wrapped_value(k, given, target)
+		}
 		return false
 	}
 	final := expr_base(e).type
@@ -259,6 +263,7 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 			type_name(k.c, target),
 			type_name(k.c, final),
 		)
+		note_wrapped_value(k, final, target)
 		note_types_named_alike(k.c, final, target)
 		note_overload_selection(k, e, target)
 		note_union_widening(k, expr_span(e), final, target)
@@ -2092,12 +2097,8 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 			return
 		}
 		errorf(
-			k.c,
-			base.span,
-			"L0352",
-			"%s is not representable by `%s`",
-			bi_text(k.c, base.const_value.integer),
-			type_name(k.c, target),
+			k.c, base.span, "L0352",
+			"%s is not representable by `%s`", bi_text(k.c, base.const_value.integer), type_name(k.c, target),
 		)
 	case .Float:
 		if type_is_integer(k.c, target) || type_is_rune(k.c, target) {

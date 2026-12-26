@@ -24,6 +24,7 @@ statements :: proc() {
 	a++;
 	kept := a == 1 ? b : c;
 	d := *p;
+	f := load(a)?;
 	e := b as f64;
 }
 

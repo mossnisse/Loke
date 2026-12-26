@@ -131,7 +131,51 @@ note_near_member :: proc(k: ^Checker, type: Type_Id, name: string) {
 	consider_members(k, &near, impl_member_table(k, .Impl, type, pkg))
 	consider_members(k, &near, impl_member_table(k, .Extend, type, pkg))
 	consider_fields(k, &near, type)
+	if near.best == "" {
+		if hint := container_spelling(type_kind(k.c, type_underlying(k.c, type)), name); hint != "" {
+			add_notef(k.c, NO_SPAN, "%s", hint)
+		}
+		return
+	}
 	note_near_name(k.c, near)
+}
+
+// What Loke writes for the member `name` that another language gives a container
+// of this kind, or "".
+@(private = "file")
+container_spelling :: proc(kind: Type_Kind, name: string) -> string {
+	#partial switch kind {
+	case .Array, .Slice, .Dynamic_Array, .Map, .String, .String_View:
+	case:
+		return ""
+	}
+	switch name {
+	case "length", "size", "count":
+		return "the element count, or a text's length in bytes, is `len()`"
+	case "empty", "is_empty":
+		return "a container is empty when `len() == 0`"
+	}
+	#partial switch kind {
+	case .Dynamic_Array:
+		switch name {
+		case "push", "push_back", "add":
+			return "an element is added by `append(value)`"
+		case "erase", "delete", "remove_at":
+			return "an element is removed by `remove(index)`"
+		}
+	case .Map:
+		switch name {
+		case "put", "insert", "set", "add":
+			return "an entry is written by `table[key] = value`"
+		case "get", "lookup":
+			return "a value is looked up by `find(key)`, or read by `table[key]` where the key is present"
+		case "has", "has_key", "contains", "contains_key":
+			return "a key is tested by `key in table`"
+		case "delete", "erase":
+			return "an entry is removed by `remove(key)`"
+		}
+	}
+	return ""
 }
 
 // As `note_near_member`, where only a field, enum member, or variant can stand.
@@ -187,6 +231,60 @@ consider_members :: proc(k: ^Checker, near: ^Near_Name, members: []Symbol_Id) {
 			consider_name(near, identifier_text(k.c, sym.name))
 		}
 	}
+}
+
+// Where a value of type `given` cannot stand as `target`: how a union takes it, or
+// how what a failable result holds is taken out.
+note_wrapped_value :: proc(k: ^Checker, given, target: Type_Id) {
+	if type_is_union(k.c, target) {
+		info := underlying_info(k.c, target)
+		found := -1
+		for payload, index in info.variants {
+			if payload == TYPE_VOID || !value_may_be(k.c, given, payload) {
+				continue
+			}
+			if found >= 0 {
+				return
+			}
+			found = index
+		}
+		if found >= 0 {
+			name := union_variant_name(k.c, target, found)
+			add_notef(k.c, NO_SPAN, "`%s` holds it as `.%s(value)`", type_name(k.c, target), name)
+		}
+		return
+	}
+	info := underlying_info(k.c, given)
+	if !type_is_union(k.c, given) || !info.failure_designated {
+		return
+	}
+	for payload, index in info.variants {
+		if index != info.failure_variant && payload != TYPE_VOID && value_may_be(k.c, payload, target) {
+			add_notef(
+				k.c, NO_SPAN,
+				"`or_else` or `or_return` takes out what the `%s` holds, and a `switch` tells its cases apart",
+				type_name(k.c, given),
+			)
+			return
+		}
+	}
+}
+
+// Whether a value of type `given`, an unfixed constant's among them, may be a
+// `target` as written.
+@(private = "file")
+value_may_be :: proc(c: ^Compiler, given, target: Type_Id) -> bool {
+	#partial switch type_kind(c, given) {
+	case .Untyped_Int, .Untyped_Rune:
+		return type_is_numeric(c, target) || type_is_rune(c, target)
+	case .Untyped_Float:
+		return underlying_kind(c, target) == .Float
+	case .Untyped_String:
+		return underlying_kind(c, target) == .String || underlying_kind(c, target) == .String_View
+	case .Untyped_Bool:
+		return underlying_kind(c, target) == .Bool
+	}
+	return assignable(c, given, target)
 }
 
 // The declared name nearest to `written`: the fewest single letters added, left

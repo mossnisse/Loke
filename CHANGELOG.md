@@ -667,6 +667,9 @@ checklist.
 
 ### Added
 
+- A report about a value that an `Option` or a `Result` would hold, or about one of those where what
+  it holds is wanted, says how to write it, `.some(value)` or `or_else`. A member another language
+  gives a container, such as `push`, `size`, `put`, or `contains`, is reported with Loke's own.
 - A name that means nothing is reported with a guess at what was meant: the declared name, field,
   member, variant, or parameter spelled nearly alike (``did you mean `count`?``); the bundled package
   that is not imported (`import "core:encoding/json";`); or what Loke writes for another language's
