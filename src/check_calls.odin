@@ -754,7 +754,8 @@ bind_written_argument :: proc(
 		}
 		return arg.value, false
 	}
-	if !prechecked && check_single_expr(k, arg.value, target, arg.mode == .Inout ? .Place : .Value) == INVALID_TYPE {
+	if !prechecked && (waits_for_rejected_type(k, arg.value, target) ||
+	   check_single_expr(k, arg.value, target, arg.mode == .Inout ? .Place : .Value) == INVALID_TYPE) {
 		return arg.value, false
 	}
 	return bind_checked_argument(k, arg.value, target, expected)
@@ -777,8 +778,7 @@ bind_checked_argument :: proc(
 }
 
 check_argument_value :: proc(k: ^Checker, e: Expr, target: Type_Id) -> (Expr, bool) {
-	type := check_single_expr(k, e, target)
-	if type == INVALID_TYPE || target == INVALID_TYPE {
+	if waits_for_rejected_type(k, e, target) || check_single_expr(k, e, target) == INVALID_TYPE || target == INVALID_TYPE {
 		return e, false
 	}
 	return e, materialize_argument(k, e, target)
@@ -1101,6 +1101,10 @@ type_waiting_arguments :: proc(k: ^Checker, sym: ^Symbol, cand: Candidate, group
 		target := sym.params[slot]
 		if slot == pack {
 			target = pack_element_context(k.c, slice_element(k.c, target))
+		}
+		if waits_for_rejected_type(k, arg.expr, target) {
+			ok = false
+			continue
 		}
 		if check_single_expr(k, arg.expr, target) != INVALID_TYPE {
 			continue

@@ -8,14 +8,26 @@ L0306
 @11:32
 unknown type `Lost`
 L0306
-@17:20
+@14:18
+unknown type `Colour`
+L0306
+@14:42
+unknown type `Colour`
+L0306
+@17:18
+unknown type `Colour`
+L0306
+@24:20
 unknown type `Unknown`
 L0306
-@19:18
+@26:18
 unknown type `Unseen`
 L0306
-@22:8
+@29:8
 unknown type `Nowhere`
+L0306
+@36:9
+unknown type `Shade`
 L0352
-@24:17
+@39:17
 1 is not representable by `string`

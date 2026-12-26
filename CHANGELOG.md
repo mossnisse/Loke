@@ -1058,7 +1058,8 @@ checklist.
   pairs[:])`, borrows what that field does and not what the fields beside it do
   ([Element bindings](docs/design.md#element-bindings)).
 - A type with a part that does not resolve, such as `[]Missing`, adds no errors about `<invalid>`
-  where a value, an overload's argument, or a `delegate` meets it.
+  where a value, an overload's argument, or a `delegate` meets it. Nor does `.Red` or `{ ... }`
+  where a parameter, or what it is compared with, has no type.
 - A generic parameter whose type names itself or, in a record, a later parameter
   (`struct($T: T)`) is an error, where an instance made the backend fail ([Generic data
   types](docs/design.md#generic-data-types)).

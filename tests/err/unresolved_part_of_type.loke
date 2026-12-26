@@ -11,6 +11,13 @@ sub :: operator(-) proc(l: W, r: []Absent) -> W { return l; }
 typed : proc(x: int) : proc(x: Lost) { }
 plain :: proc(x: int) -> int { return x; }
 
+paint :: proc(c: Colour, n: int, rest: ..Colour) { }
+
+Tint :: enum { Red }
+first :: proc(c: Colour, n: int) { }
+second :: proc(c: Tint, n: string) { }
+both :: proc{first, second};
+
 main :: proc() {
 	n := group(1, [3]int{});
 	w := W{1} - 2;
@@ -20,6 +27,14 @@ main :: proc() {
 	group(call);
 	same := call == plain;
 	xs: []Nowhere = [2]int{1, 2};
+
+	// `.Red` and `{ ... }` take the type that is missing.
+	paint(.Red, 1, .Green);
+	paint(n = 1, c = {.Red});
+	both(.Red, 1);
+	both(.Red, w);
+	shade: Shade = .Red;
+	dark := shade == .Red || .Red != shade;
 
 	text: string = 1; // still reported
 }

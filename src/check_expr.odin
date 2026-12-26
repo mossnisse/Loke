@@ -1413,13 +1413,14 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 
 	hint := is_comparison ? INVALID_TYPE : expected
 	lhs, rhs: Type_Id
-	// `LOKE_OS == .Windows`: a bare `.Member` takes the other operand's type.
+	// `LOKE_OS == .Windows`: a bare `.Member` takes the other operand's type, and
+	// is no error of its own where that has none.
 	if is_comparison && is_implicit_selector(v.rhs) && !is_implicit_selector(v.lhs) {
-		lhs = check_single_expr(k, v.lhs, INVALID_TYPE)
-		rhs = check_single_expr(k, v.rhs, lhs)
+		lhs = check_single_expr(k, v.lhs)
+		rhs = lhs == INVALID_TYPE ? INVALID_TYPE : check_single_expr(k, v.rhs, lhs)
 	} else if is_comparison && is_implicit_selector(v.lhs) && !is_implicit_selector(v.rhs) {
-		rhs = check_single_expr(k, v.rhs, INVALID_TYPE)
-		lhs = check_single_expr(k, v.lhs, rhs)
+		rhs = check_single_expr(k, v.rhs)
+		lhs = rhs == INVALID_TYPE ? INVALID_TYPE : check_single_expr(k, v.lhs, rhs)
 	} else {
 		lhs = check_single_expr(k, v.lhs, hint)
 		rhs = check_single_expr(k, v.rhs, shift ? INVALID_TYPE : hint)

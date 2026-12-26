@@ -49,6 +49,8 @@ other_spelling :: proc(word: string) -> string {
 		return "it is written `false`"
 	case "this":
 		return "a method's receiver is `self`"
+	case "Self":
+		return "an `impl` writes the type it adds to by its name"
 	case "self":
 		return "a method declares its receiver first: `name :: proc(self: ^) { ... }`, or `self: inout` to change it"
 	case "lambda":
@@ -130,7 +132,7 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 	slip := near.best != "" && !types_only && next != '('
 	if slip || !note_bundled_declaration(k, name) {
 		note_near_name(k.c, near)
-		if after := strings.trim_left_space(text[span.hi:]); near.best == "" && len(after) > 1 && after[0] == '=' && after[1] != '=' {
+		if after := strings.trim_left_space(text[span.hi:]); near.best == "" && !types_only && len(after) > 1 && after[0] == '=' && after[1] != '=' {
 			add_notef(k.c, NO_SPAN, "a variable is declared by `%s := value;`", name)
 		}
 	}
