@@ -122,25 +122,6 @@ f :: proc() -> int { xs := [dynamic]int{1}; put := ([dynamic]int).insert; put(in
 N :: f();   // error[L0341]; `xs.insert(0, 5)` is accepted
 ```
 
-### A spawned call's default cannot borrow an argument the task holds
-
-design.md "Spawn statements" gives a task its temporary arguments, and a copy of a plain value, so a
-default that borrows one is good for as long as the task runs. It is refused, as if the storage
-ended in the parent, and for a plain value the message names the callee's parameter:
-
-```loke
-P :: struct { x: int }
-at :: proc(p: P, q: ^P = &p) -> int { return p.x + q.x; }
-main :: proc() {
-	s: int;
-	parallel { spawn s = at(P{3}); }   // error[L0513]: ... after `p`, the local it borrows, has ended
-}
-```
-
-`at(P{3})` outside a `spawn` is accepted. Holding the argument in a local declared before the block
-and writing the default out, as `spawn s = at(p, &p)`, avoids it. A managed argument needs only the
-local.
-
 ### A `when` condition does not wait for a conversion to a generic parameter
 
 design.md "when statement" has a condition wait for a branch that may declare
@@ -314,3 +295,46 @@ f :: proc(root: ^mut N, c: bool) {
 With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 3.5
 seconds. Pointers that may each name two storages are slow too: 1000 of
 `{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
+
+### A `core:container` type takes no element that is a mutable borrow or a `dyn` view
+
+`[dynamic]^mut T` holds mutable pointers, and a container written in Loke should too. The borrow
+checker refuses the generic bodies of `Deque`, `Small_Array`, and `Enum_Array` for such an element
+instead, with up to 46 errors inside the package:
+
+```loke
+import "core:container";
+E :: struct { n: int }
+f :: proc() { x := E{}; q := container.Deque(^mut E){}; q.append(&mut x); }   // error[L0641], in deque.loke
+```
+
+`Deque(dyn I)` and `Deque(dyn proc() -> int)` are `L0646` in `adopt`, and `clone` of a `Small_Array`
+whose element is a record with a pointer in it is `L0526`. A copy of a mutable borrow suspends what it
+was read from, which these bodies do in every move of an element, and the slots a `Deque` works on come
+from a procedure value, whose result the checker takes to borrow all its argument holds.
+
+### A `foreach` binding borrows a program's iterable though its iterator copies the element
+
+An iterator whose `next` returns `Option(^S)` out of a `[]^S` hands back a copy, and calling `next`
+says so. In a `foreach` the binding is held to borrow the iterable and the iterator too, so what it
+points at may not outlive them:
+
+```loke
+S :: struct { k: int }
+Walk :: struct { items: []^S, at: int }
+impl Walk {
+	next :: proc(self: inout) -> Option(^S) {
+		if (self.at >= self.items.len()) { return .none; }
+		self.at += 1;
+		return .some(self.items[self.at - 1]);
+	}
+}
+W :: struct { items: []^S }
+impl W { Element :: ^S; Iterator :: Walk; iter :: proc(self: ^) -> Walk { return {items = self.items}; } }
+last :: proc() -> int {
+	x := S{};
+	v := &x;
+	{ list := [1]^S{&x}; w := W{items = list[:]}; foreach (s in w) { v = s; } }   // error[L0513]
+	return v^.k;
+}
+```

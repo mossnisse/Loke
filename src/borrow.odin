@@ -148,6 +148,10 @@ Prov_Root :: struct {
 	slots:    []int,
 	// The managed temporary lending this root, before a view or erasure.
 	owner:    Expr,
+	// A spawned call's temporary, or its copy of a plain argument that a default
+	// borrows. The task's frame holds it, so the task may use it until the join
+	// (design.md "Spawn statements"), though nothing the parent keeps may.
+	task_owned: bool,
 }
 
 // The slots holding what a root's own storage holds, a local's or a slice
@@ -244,6 +248,8 @@ Prov_Slot :: struct {
 	// Holds a read-only view of what its loans lend, which may be mutable, so a read
 	// of the same storage conflicts with none of them (`prov_view_through_carrier`).
 	read_only_hold: bool,
+	// What a `parallel` block's tasks are lent, which the join uses (`prov_spawn`).
+	task_hold: bool,
 	symbol:    Symbol_Id,
 	name:      string,
 	span:      Span,

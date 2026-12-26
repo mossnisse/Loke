@@ -187,10 +187,6 @@ emit_expr_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> string {
 		return const_operand(e, v.const_value, as_type)
 
 	case ^Expr_Ident:
-		// A default argument reading a parameter to its left.
-		if bound, ok := e.param_values[v.symbol]; ok {
-			return bound
-		}
 		symbol := symbol_of(e.c, v.symbol)
 		if symbol != nil && symbol.kind == .Proc {
 			return symbol_name(e, v.symbol)

@@ -548,6 +548,9 @@ prov_bind_default_parameters :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: i
 		declared.symbols = slice.clone([]Symbol_Id{read.symbol}, graph.alloc)
 		declared.values = slice.clone([]Expr{read.initializer}, graph.alloc)
 		prov_declare(graph, declared, slice.clone([][]int{held}, graph.alloc))
+		if v == graph.spawning && !read.pointed {
+			graph.roots[int(prov_root_for_symbol(graph, read.symbol))].task_owned = true
+		}
 	}
 }
 

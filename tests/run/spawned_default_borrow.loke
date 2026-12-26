@@ -1,0 +1,45 @@
+// design.md "Spawn statements", "Evaluation order": a default that borrows a parameter
+// borrows what this task was given: its own copy of a plain value or a temporary, which it
+// has until it is done, or the parent's place. tests/err/spawned_default_borrow.loke has
+// what stays refused.
+package main;
+
+import "core:fmt";
+
+P :: struct { x: int }
+M :: struct { xs: [dynamic]int }
+S :: struct { v: []int }
+impl M { first :: proc(self: ^, item: ^int = &self.xs[0]) -> int { return self.xs[0] + item^; } }
+
+plain :: proc(p: P, q: ^P = &p) -> int { return p.x + q.x; }
+chained :: proc(n: int, q: ^int = &n, r: ^int = q) -> int { return n + q^ + r^; }
+managed :: proc(m: M, q: ^M = &m) -> int { return m.xs[0] + q.xs[0]; }
+viewed :: proc(m: M, q: S = S{m.xs[:]}) -> int { return m.xs[0] + q.v[0]; }
+check :: proc(n: int, m: M, q: ^int = &n, v: []int = m.xs[:]) { if (n != q^ || n != v[0]) { fmt.println("not its own", n, q^, v[0]); } }
+
+// Its copy lasts as a local declared at the call would, however large.
+Large :: struct { x: [200]int }
+large :: proc(n: int) -> Large { out := Large{}; out.x[0] = n; return out; }
+kept :: proc(p: Large, q: ^Large = &p) -> ^Large { return q; }
+
+main :: proc() {
+	m := M{[dynamic]int{9}};
+	n := 3;
+	a: int; b: int; c: int; d: int; e: int; f: int; g: int;
+	parallel {
+		spawn a = plain(P{3});
+		spawn b = chained(n);
+		n = 4;
+		spawn c = managed(M{[dynamic]int{4}});
+		spawn d = managed(m);
+		spawn e = viewed(M{[dynamic]int{5}});
+		spawn f = m.first();
+		spawn g = M{[dynamic]int{6}}.first();
+	}
+	fmt.println(a, b, c, d, e, f, g);
+	parallel { foreach (i in 0 ..< 20) { spawn check(i, M{[dynamic]int{i}}); } }
+	first := kept(large(1));
+	second := kept(large(2));
+	third := kept(large(3));
+	fmt.println(first.x[0], second.x[0], third.x[0]);
+}

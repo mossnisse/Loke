@@ -465,12 +465,6 @@ emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := fa
 	}
 	#partial switch v in expr {
 	case ^Expr_Ident:
-		// A default argument selecting from a parameter to its left.
-		if bound, ok := e.param_values[v.symbol]; ok {
-			slot := temporary_slot(e, as_type)
-			store(e, as_type, bound, slot)
-			return slot
-		}
 		return symbol_place(e, v.symbol)
 
 	case ^Expr_Postfix:

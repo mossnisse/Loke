@@ -232,9 +232,10 @@ check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use
 		if len(outlived.bytes) == 0 {
 			return
 		}
+		task_owned := graph.roots[int(event.root)].task_owned
 		for use, slot in live {
 			// A result borrowing frame storage is the `Escape` event's error.
-			if use == .None || graph.prov_slots[slot].returned {
+			if use == .None || graph.prov_slots[slot].returned || task_owned && graph.prov_slots[slot].task_hold {
 				continue
 			}
 			index := held_loan(state, slot, outlived) or_continue

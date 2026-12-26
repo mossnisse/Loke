@@ -968,6 +968,11 @@ checklist.
 
 ### Fixed
 
+- A default that borrows a parameter to its left borrows the task's own copy of that argument in a
+  `spawn`, so `spawn s = at(P{3})` with `at :: proc(p: P, q: ^P = &p)` is accepted, in a loop too
+  ([Spawn statements](docs/design.md#spawn-statements)). It was `L0513`.
+- What a default borrows of a large argument passed by value stays as the call left it. The next such
+  call wrote over it, though the borrow was accepted.
 - A literal converted to `string`, as in `name := string("none")`, is in no allocator's region
   ([Allocator regions and region provenance](docs/design.md#allocator-regions-and-region-provenance)).
   An arena that ended while such a variable was alive was `L0537`, with nothing of the variable's in it.

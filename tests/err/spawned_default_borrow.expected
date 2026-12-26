@@ -1,0 +1,21 @@
+L0513
+@19:78
+this pointer is used after `p`, the local it borrows, has ended
+L0513
+@20:90
+this borrow is used after this temporary has ended
+L0513
+@21:96
+this pointer is used after `p`, the local it borrows, has ended
+L0513
+@22:32
+this borrow is used after `m`, the local it borrows, has ended
+L0512
+@23:91
+`m` cannot be modified here: a read-only borrow of it is still in use
+L0513
+@24:34
+this slice is used after `x`, the local it borrows, has ended
+L0513
+@26:34
+this pointer is used after `n`, the local it borrows, has ended

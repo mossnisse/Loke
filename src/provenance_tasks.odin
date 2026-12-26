@@ -2,8 +2,6 @@
 // (design.md "Task borrows and the join").
 package lokec
 
-import "core:slice"
-
 // design.md "Task borrows and the join": a spawn is checked as
 // a call whose duration extends to the join. What its arguments lend and
 // carry, and the result local it reserves, are held by the block's hidden
@@ -22,19 +20,13 @@ prov_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 		walk_flow_expr(graph, call)
 		return
 	}
-	outer, outer_held, outer_owned, outer_pooled := graph.spawning, graph.spawn_held, graph.spawn_owned, graph.spawning_pooled
-	graph.spawning, graph.spawn_held, graph.spawn_owned = call, nil, nil
+	outer, outer_held, outer_pooled := graph.spawning, graph.spawn_held, graph.spawning_pooled
+	graph.spawning, graph.spawn_held = call, nil
 	graph.spawning_pooled = s.task.pooled
 	graph.task_reserve = {}
 	result := walk_flow_expr(graph, call)
-	kept := make([dynamic]int, 0, len(graph.spawn_held), graph.alloc)
-	for slot in graph.spawn_held {
-		if !slice.contains(graph.spawn_owned, slot) {
-			append(&kept, slot)
-		}
-	}
-	held := kept[:]
-	graph.spawning, graph.spawn_held, graph.spawn_owned, graph.spawning_pooled = outer, outer_held, outer_owned, outer_pooled
+	held := graph.spawn_held
+	graph.spawning, graph.spawn_held, graph.spawning_pooled = outer, outer_held, outer_pooled
 	task := s.task
 	prov_spawn_transfers(graph, s, call, held, result)
 	if s.result != nil {
@@ -133,12 +125,12 @@ prov_enter_parallel :: proc(graph: ^Flow_Graph, s: ^Stmt_Parallel) {
 		return
 	}
 	prov_window_bit(graph, s.scope)
-	graph.task_slots[s.scope] = prov_temp_slot(graph)
-	graph.task_content[s.scope] = prov_temp_slot(graph)
+	graph.task_slots[s.scope] = prov_task_hold_slot(graph)
+	graph.task_content[s.scope] = prov_task_hold_slot(graph)
 	holds := make([dynamic]int, 0, len(s.spawns), graph.alloc)
 	tasks: [dynamic]Pool_Task
 	for spawn in s.spawns {
-		hold := prov_temp_slot(graph)
+		hold := prov_task_hold_slot(graph)
 		append(&holds, hold)
 		graph.spawn_holds[spawn] = hold
 		if spawn.task.pooled {
@@ -152,6 +144,13 @@ prov_enter_parallel :: proc(graph: ^Flow_Graph, s: ^Stmt_Parallel) {
 	if tasks != nil {
 		graph.pool_tasks[s.scope] = tasks[:]
 	}
+}
+
+@(private = "file")
+prov_task_hold_slot :: proc(graph: ^Flow_Graph) -> int {
+	slot := prov_temp_slot(graph)
+	graph.prov_slots[slot].task_hold = true
+	return slot
 }
 
 // Adds what a task holds to `slot`. Earlier tasks, of another spawn or of this

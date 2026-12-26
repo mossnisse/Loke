@@ -121,12 +121,9 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 	} else if place, in_result := prov_inout_result_place(graph, argument, expr_span(argument)); in_result {
 		loan = place
 	} else {
-		loan = prov_borrow(graph, prov_temp_root(graph, expr_span(argument)), nil, false, v.span, what)
-		// design.md "Spawn statements": a spawn's temporary belongs to the
-		// task, so only a result borrowing it outlives the statement.
-		if v == graph.spawning {
-			graph.spawn_owned = prov_join(graph, graph.spawn_owned, loan)
-		}
+		temporary := prov_temp_root(graph, expr_span(argument))
+		graph.roots[int(temporary)].task_owned = v == graph.spawning
+		loan = prov_borrow(graph, temporary, nil, false, v.span, what)
 	}
 	// A `value: T` callee shares the owner's allocations only for the call
 	// (design.md "Parameter semantics and ABI lowering"): the argument stays

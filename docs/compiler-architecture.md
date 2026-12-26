@@ -1073,10 +1073,10 @@ The checks run on the `Prov_Diagnose` graph:
   earlier iterations' loans, and the join empties it for a block entered
   again. What the lent storage holds is loaded at every depth and held in a
   slot of its own per block, `task_content`, which the join uses and the join
-  check does not read. A temporary
-  the spawned call borrows is in the frame, so its loan
-  (`spawn_owned`) is left out of what the task holds; a result that borrows it
-  still carries the loan. A spawn site that reborrows a mutable carrier also
+  check does not read. A temporary the spawned call borrows, and its copy of a
+  plain value, are in the frame (`Prov_Root.task_owned`), so these slots may
+  hold them past the statement; a result or a place that borrows one may not.
+  A spawn site that reborrows a mutable carrier also
   holds a slot of its own, `task_holds`, so the carrier stays suspended until
   the join while a loop's fresh chunk binding is not.
 - **The task window.** A spawn emits a `Task_Start` event naming its site in
