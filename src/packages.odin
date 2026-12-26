@@ -421,13 +421,15 @@ names_failed_import :: proc(c: ^Compiler, name: string, span: Span) -> bool {
 }
 
 // Tells the unknown `name` just reported at `span` from a package that file
-// imports without naming it.
-note_unnamed_import :: proc(c: ^Compiler, name: string, span: Span) {
+// imports without naming it, when it is one.
+note_unnamed_import :: proc(c: ^Compiler, name: string, span: Span) -> bool {
 	for entry in c.unbound_imports {
 		if !entry.failed && entry.file == span.file && entry.name == name {
 			add_notef(c, entry.span, "%s gives this import no name; write one, as in `import %s %s;`", entry.path, name, entry.path)
+			return true
 		}
 	}
+	return false
 }
 
 // The first use of `kind`'s package a selected item holds: an unselected `when`

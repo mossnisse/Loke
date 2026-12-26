@@ -92,7 +92,9 @@ other_spelling :: proc(word: string) -> string {
 // The notes of an unknown name just reported at `span`. `types_only` says that
 // only a type could stand there.
 note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := false) {
-	note_unnamed_import(k.c, name, span)
+	if note_unnamed_import(k.c, name, span) {
+		return
+	}
 	if hint := other_spelling(name); hint != "" {
 		add_notef(k.c, NO_SPAN, "%s", hint)
 		return
