@@ -254,6 +254,9 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 	}
 	final := expr_base(e).type
 	if !expr_assignable(k.c, e, target) {
+		if type_mentions_invalid(k.c, target) || type_mentions_invalid(k.c, final) {
+			return false // the part that did not resolve is reported where it is written
+		}
 		errorf(
 			k.c,
 			expr_span(e),

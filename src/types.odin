@@ -422,6 +422,13 @@ type_contains_invalid :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> bo
 			return true
 		}
 	}
+	// The signature of a `dyn proc`, or what an interface is applied to: no part of
+	// the view's layout.
+	for arg in info.dyn_args {
+		if arg.type != INVALID_TYPE && type_contains_invalid(c, arg.type, seen) {
+			return true
+		}
+	}
 	return false
 }
 

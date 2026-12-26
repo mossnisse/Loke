@@ -992,9 +992,18 @@ candidates_broken :: proc(all: []Candidate) -> bool {
 report_no_match :: proc(
 	k: ^Checker, span: Span, description: string, all: []Candidate, args: []Arg_Info, members: []Symbol_Id,
 ) {
-	// A candidate whose declaration was rejected already explains the call.
+	// An argument or a candidate that was rejected already explains the call.
+	// An argument still to be typed has no type at all.
+	for arg in args {
+		if arg.type != INVALID_TYPE && type_mentions_invalid(k.c, arg.type) {
+			return
+		}
+	}
 	for cand in all {
 		if cand.template != nil && cand.template.rejected {
+			return
+		}
+		if why, rejected := cand.reason.(Rejected_Argument); rejected && type_mentions_invalid(k.c, why.want) {
 			return
 		}
 	}
