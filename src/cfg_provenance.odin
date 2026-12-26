@@ -1734,7 +1734,7 @@ walk_foreach_binding_provenance :: proc(
 			} else {
 				// An iterator may hand back a copy of what is stored behind what it
 				// holds, as one over a `[]^T` does.
-				loans = prov_join(graph, loans, prov_load_deep(graph, iterated, expr_span(s.iterable), copied = sym.type))
+				loans = prov_join(graph, loans, prov_load_deep(graph, iterated, expr_span(s.iterable), copied = prov_held_by_value(graph.k.c, sym.type)))
 			}
 		}
 		// The leaf starts as what the element holds, which only a store through

@@ -73,6 +73,12 @@ checklist.
   `^mut T`, `v := U.write(&mut x)` borrowed `x` read-only, and so did a call whose result is a record
   of both, so `first := &x.list[0]` was accepted while `v` cleared the list. It is `L0511` or `L0512`.
   Upgrade by ending the use of `v` first.
+- A mutable pointer or view that a call reads from below a `@(escape=stored)` argument and keeps is a
+  reborrow of the one it read ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). With `keep(out, &p)` appending `from^` to
+  `out`, `p` stayed free, so `keep` could be called twice and `out[1]^.clear()` could free what
+  `out[0]` was used for. It is `L0641`. Upgrade by ending the use of what was kept before using the
+  carrier it was read from.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`

@@ -501,7 +501,7 @@ prov_substitute_result :: proc(
 			loaded: []int
 			for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, graph.alloc) {
 				loaded = prov_join(graph, loaded, prov_load_held(graph, held, held_type, depth, route, type, v.span))
-				loaded = prov_join(graph, loaded, prov_load_deep(graph, through, v.span, depth, route, type))
+				loaded = prov_join(graph, loaded, prov_load_deep(graph, through, v.span, depth, route, prov_held_by_value(graph.k.c, type)))
 			}
 			named := prov_types_named(graph, v, index, depth)
 			out = prov_join(graph, out, prov_point_within(graph, loaded, named, pointee, v.span))
@@ -545,7 +545,7 @@ prov_substitute_result :: proc(
 		// (design.md "Weakening and reborrows").
 		slot := prov_temp_slot(graph)
 		graph.prov_slots[slot].precision = dependencies.precision
-		prov_slot_takes(graph, slot, type)
+		prov_slot_takes(graph, slot, prov_held_by_value(graph.k.c, type))
 		prov_define_one_content(graph, slot, out, v.span)
 		return prov_one(graph, slot)
 	}
@@ -622,7 +622,7 @@ prov_load_held :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, depth: in
 	if depth == 1 {
 		return selected
 	}
-	return prov_load_deep(graph, selected, span, depth - 1, Load_Route{last = route.last}, copied)
+	return prov_load_deep(graph, selected, span, depth - 1, Load_Route{last = route.last}, prov_held_by_value(graph.k.c, copied))
 }
 
 // The carrier paths of what one load through parameter `index` reads. A

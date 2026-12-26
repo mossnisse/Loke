@@ -128,16 +128,24 @@ prov_held_in :: proc(graph: ^Flow_Graph, slot: int) -> Prov_Held {
 	return prov_held_as(graph.k.c, slot_carrier_type(graph, slot))
 }
 
-// Makes the temporary `slot` hold what a value of `type` does: that carrier, or
-// every carrier in a value that holds some.
+// What a value of `type` holds, taken as one: that carrier, or every carrier in a value
+// that holds some.
 @(private)
-prov_slot_takes :: proc(graph: ^Flow_Graph, slot: int, type: Type_Id) {
-	c := graph.k.c
+prov_held_by_value :: proc(c: ^Compiler, type: Type_Id) -> Prov_Held {
+	if type == INVALID_TYPE || type_is_carrier(c, type) {
+		return prov_held_as(c, type)
+	}
+	return {INVALID_TYPE, true, type_carries_borrow(c, type).mutable}
+}
+
+// Makes the temporary `slot` hold what `held` says.
+@(private)
+prov_slot_takes :: proc(graph: ^Flow_Graph, slot: int, held: Prov_Held) {
 	entry := &graph.prov_slots[slot]
-	if type_is_carrier(c, type) {
-		entry.content_type = type
+	if held.type != INVALID_TYPE {
+		entry.content_type = held.type
 	} else {
-		entry.content_truncated, entry.content_mutable = true, type_carries_borrow(c, type).mutable
+		entry.content_truncated, entry.content_mutable = true, held.mutable
 	}
 }
 

@@ -274,6 +274,9 @@ Prov_Slot :: struct {
 	// Read out through a carrier, so what it copies is known only once the
 	// `Load` is resolved.
 	loaded: bool,
+	// What a call may only read of what an argument leads to (`prov_load_deep`): a store of
+	// it copies no carrier from there.
+	only_reached: bool,
 	// Stands for what caller storage a parameter reaches holds at `path`
 	// (`prov_caller_slots`), and that is a mutable carrier; `caller_one` when
 	// that storage is one place, so a store lands here (`publish_into_caller`).

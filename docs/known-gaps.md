@@ -41,6 +41,27 @@ f :: proc(p: []mut int) -> int {
 Refusing every such call would refuse one that uses the view only before the block, so it needs a
 summary of which parameters a procedure reaches through while its tasks run.
 
+### Two arguments may lead to one mutable carrier through read-only pointers
+
+design.md "Weakening and reborrows" has a call use every mutable carrier it reaches through its
+arguments, and the callee is checked as if no two arguments led to one. A caller that gives it one twice
+behind read-only pointers or views, where nothing copies the carrier, is accepted:
+
+```loke
+Items :: [dynamic]int;
+both :: proc(a: ^ ^mut Items, b: ^ ^mut Items) {
+	view := a^^[:];
+	b^^.clear();
+	print(view[0]);                              // reads freed memory
+}
+f :: proc() { items := Items{1}; p := &mut items; both(&p, &p); }
+```
+
+`p[:]` twice, `&r` twice for a record holding the pointer, and a variadic pack `(&p, &p)` do the same;
+`both` with `^mut Items` parameters is refused at the call. A refusal by what each argument reaches
+would also refuse `compare(&r, &r)`, which writes nothing, and calls with two nodes of one linked
+structure, whose carriers the checker does not tell apart.
+
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union
