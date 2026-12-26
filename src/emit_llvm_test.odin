@@ -1035,7 +1035,7 @@ rename_directory_waits_for_a_held_file :: proc(t: ^testing.T) {
 		return
 	}
 	root := fmt.tprintf("loke-rename-held-%d", os.get_pid())
-	defer os.remove_all(root)
+	defer remove_tree(root)
 	from, to := fmt.tprintf("%s/staging", root), fmt.tprintf("%s/installed", root)
 	if !testing.expect(t, os.make_directory_all(from) == nil, "cannot create the staging directory") {
 		return
@@ -1064,7 +1064,7 @@ rename_directory_waits_for_a_held_file :: proc(t: ^testing.T) {
 @(test)
 rename_directory_does_not_wait_on_an_existing_target :: proc(t: ^testing.T) {
 	root := fmt.tprintf("loke-rename-exists-%d", os.get_pid())
-	defer os.remove_all(root)
+	defer remove_tree(root)
 	from, to := fmt.tprintf("%s/staging", root), fmt.tprintf("%s/installed", root)
 	if !testing.expect(t, os.make_directory_all(from) == nil && os.make_directory_all(to) == nil, "cannot create the directories") {
 		return

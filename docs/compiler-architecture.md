@@ -1822,7 +1822,9 @@ language server's tests, and its copy in `tests/corpus_test.odin`), never
 `os.remove_all`. On Windows that call goes through the shell, which raises and
 then handles an access violation of its own; Odin's test runner catches every
 access violation with a vectored exception handler and stops the running test
-as a `Segmentation_Fault`, intermittently and in whichever test was deleting.
+as a `Segmentation_Fault`, intermittently and in whichever test was deleting. A
+delete the shell cannot do may also raise a message box, which the suite then
+waits on forever. `test-all.ps1` rejects the call.
 
 For documentation-only changes, check local links, and run `check-citations.ps1`
 and `bundle.ps1`;
