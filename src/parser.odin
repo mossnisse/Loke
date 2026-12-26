@@ -3625,7 +3625,11 @@ parse_proc :: proc(p: ^Parser) -> Expr {
 		mark := len(p.c.diagnostics)
 		body = parse_block(p)
 		body_failed = errors_since(p.c, mark)
-		bad = bad || body == nil
+		if body == nil { // Attributes and no `{`. Only `---` leaves out the body.
+			bad = true
+			body = ast_new(p, Block)
+			body.span = span_of(p, current(p))
+		}
 	case at(p, .Uninit):
 		advance(p)
 		bodiless = true

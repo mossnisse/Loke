@@ -2230,6 +2230,9 @@ check_proc_body :: proc(k: ^Checker, literal: ^Expr_Proc) {
 		k.c.checked_body_symbols[literal.symbol] = true
 	}
 	literal.drop_flag_count = k.drop_flag_count
+	if literal.body_failed {
+		return // what is missing from it may be the `return`
+	}
 	if symbol.result != INVALID_TYPE && flow.can_fall_through {
 		errorf(k.c, literal.span, "L0365", "this procedure can end without returning a value")
 	}

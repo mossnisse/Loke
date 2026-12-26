@@ -942,6 +942,8 @@ checklist.
 
 ### Fixed
 
+- A procedure literal with attributes and no body, `f :: proc() @(cold);`, no longer crashes the
+  compiler, and a body with a syntax error is no longer also said to end without returning a value.
 - Two `where` bounds that ask for each other crashed the compiler at the second call that needed
   them. Every such call is the cycle error the first was.
 - A `}` too many is one error up to the next declaration, rather than one for each statement it
