@@ -1,0 +1,9 @@
+    23     23 Stored    2026-12-24T12:00:00 greeting.txt
+   588     52 Deflated  2026-12-24T12:00:00 songs/rounds.txt
+     0      0 Stored    2026-12-24T12:00:00 empty
+Hello from an archive.
+the song survived: true
+missing file: .no_entry("nowhere.txt")
+one bit changed: .bad_checksum("greeting.txt")
+another method: .unknown_value((field = "method", value = 14))
+cut short: .not_a_zip

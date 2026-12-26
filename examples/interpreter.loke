@@ -1,0 +1,519 @@
+package main;
+
+// An interpreter for a small language: numbers, strings, functions that close over their scope,
+// `let`, assignment, `if`, and `while`. It has the three parts most interpreters do. The lexer cuts
+// the source into tokens that view it. The parser builds a tree in which each node owns its
+// children, a `Box` where there is one and a dynamic array where there are several, so dropping the
+// program frees it. The evaluator walks that tree with one `switch` for every form a node takes,
+// and a form without its case does not compile.
+//
+// A function value outlives the expression that made it, so the tree and the value own its code
+// together, as a `Shared(Function)`. Scopes refer to their parents by index into one array.
+//
+//   interpreter            runs the program below
+//   interpreter <file>     runs a program of yours
+
+import "core:fmt";
+import "core:fs";
+import "core:math";
+import "core:mem";
+import "core:os";
+import "core:strconv";
+
+PROGRAM :: `
+# A function that keeps its count between calls.
+let counter = fn() {
+	let count = 0;
+	fn() { count = count + 1; count }
+};
+let next = counter();
+let other = counter();
+next(); next();
+print("two counters:", next(), other());
+
+let fib = fn(n) { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } };
+print("fib(20) is " + fib(20));
+
+# Functions are values, so a pair is a function that hands both parts to another.
+let pair = fn(first, second) { fn(take) { take(first, second) } };
+let swap = fn(p) { p(fn(a, b) { pair(b, a) }) };
+swap(pair("left", "right"))(fn(a, b) { print(a, b) });
+
+let n = 27;
+let steps = 0;
+while n != 1 {
+	n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 };
+	steps = steps + 1;
+}
+print("27 reaches 1 in", steps, "steps");
+print(1 / 4 + 0.5, len("héllo"), "a" + 1 == "a1" and nil != false);
+`;
+
+// ------------------------------------------------------------------- lexer --
+
+Token_Kind :: enum { End, Number, Text, Name, Symbol }
+
+Token :: struct { kind: Token_Kind, text: string_view, line: int }
+
+Problem :: struct { line: int, message: string }
+
+is_letter :: proc(c: u8) -> bool { return c in 'a' ..= 'z' || c in 'A' ..= 'Z' || c == '_'; }
+is_digit :: proc(c: u8) -> bool { return c in '0' ..= '9'; }
+
+tokenize :: proc(source: string_view) -> Result([dynamic]Token, Problem) {
+	tokens: [dynamic]Token = {};
+	bytes := source.bytes();
+	line := 1;
+	i := 0;
+	for (i < bytes.len()) {
+		c := bytes[i];
+		start := i;
+		if (c == '\n') { line += 1; i += 1; continue; }
+		if (c == ' ' || c == '\t' || c == '\r') { i += 1; continue; }
+		if (c == '#') {
+			for (i < bytes.len() && bytes[i] != '\n') { i += 1; }
+			continue;
+		}
+		kind := Token_Kind.Symbol;
+		if (is_digit(c)) {
+			for (i < bytes.len() && (is_digit(bytes[i]) || bytes[i] == '.')) { i += 1; }
+			kind = .Number;
+		} else if (is_letter(c)) {
+			for (i < bytes.len() && (is_letter(bytes[i]) || is_digit(bytes[i]))) { i += 1; }
+			kind = .Name;
+		} else if (c == '"') {
+			i += 1;
+			for (i < bytes.len() && bytes[i] != '"') { i += 1; }
+			if (i == bytes.len()) { return .err({line, "unterminated string"}); }
+			i += 1;
+			tokens.append({.Text, source[start + 1:i - 1], line});
+			continue;
+		} else {
+			i += 1;
+			if (i < bytes.len() && bytes[i] == '=' && (c == '=' || c == '!' || c == '<' || c == '>')) { i += 1; }
+		}
+		tokens.append({kind, source[start:i], line});
+	}
+	tokens.append({.End, "", line});
+	return .ok(tokens);
+}
+
+// ------------------------------------------------------------- syntax tree --
+
+Binary_Op :: enum { Add, Sub, Mul, Div, Mod, Less, Less_Equal, Greater, Greater_Equal, Equal, Not_Equal, And, Or }
+
+Node :: struct { line: int, form: Form }
+
+Form :: union {
+	number: f64,
+	text: string,
+	boolean: bool,
+	nothing,
+	name: string,
+	binary: (op: Binary_Op, left, right: Box(Node)),
+	negate: Box(Node),
+	call: (callee: Box(Node), arguments: [dynamic]Node),
+	function: Shared(Function),
+	let: (name: string, value: Box(Node)),
+	assign: (name: string, value: Box(Node)),
+	branch: (condition, then: Box(Node), otherwise: Option(Box(Node))),
+	loop: (condition, body: Box(Node)),
+	block: [dynamic]Node,
+}
+
+Function :: struct { parameters: [dynamic]string, body: Box(Node) }
+
+// ------------------------------------------------------------------ parser --
+
+Parser :: struct { tokens: []Token, at: int }
+
+impl Parser {
+	peek :: proc(self) -> Token { return self.tokens[self.at]; }
+
+	next :: proc(self: inout) -> Token {
+		token := self.tokens[self.at];
+		if (token.kind != .End) { self.at += 1; }
+		return token;
+	}
+
+	accept :: proc(self: inout, text: string_view) -> bool {
+		token := self.peek();
+		if (token.kind == .Text || token.kind == .End || token.text != text) { return false; }
+		self.at += 1;
+		return true;
+	}
+
+	expect :: proc(self: inout, text: string_view) -> Status(Problem) {
+		if (self.accept(text)) { return .ok; }
+		token := self.peek();
+		found: string_view = "the end" if token.kind == .End else token.text;
+		return .err({token.line, "expected `" + text + "`, found `" + found + "`"});
+	}
+
+	name :: proc(self: inout) -> Result(string, Problem) {
+		token := self.next();
+		if (token.kind != .Name) { return .err({token.line, "expected a name"}); }
+		return .ok(token.text.copy());
+	}
+
+	program :: proc(self: inout) -> Result(Node, Problem) {
+		body: [dynamic]Node = {};
+		for (self.peek().kind != .End) { body.append(self.statement() or_return); }
+		return .ok({1, .block(body)});
+	}
+
+	block :: proc(self: inout) -> Result(Node, Problem) {
+		line := self.peek().line;
+		self.expect("{") or_return;
+		body: [dynamic]Node = {};
+		for (!self.accept("}")) {
+			if (self.peek().kind == .End) { return .err({self.peek().line, "expected `}`, found `the end`"}); }
+			body.append(self.statement() or_return);
+		}
+		return .ok({line, .block(body)});
+	}
+
+	statement :: proc(self: inout) -> Result(Node, Problem) {
+		line := self.peek().line;
+		if (self.accept("let")) {
+			name := self.name() or_return;
+			self.expect("=") or_return;
+			value := self.expression(0) or_return;
+			self.expect(";") or_return;
+			return .ok({line, .let({name, box(move(value))})});
+		}
+		if (self.accept("while")) {
+			condition := self.expression(0) or_return;
+			body := self.block() or_return;
+			return .ok({line, .loop({box(move(condition)), box(move(body))})});
+		}
+		value := self.expression(0) or_return;
+		if (self.accept("=")) {
+			switch (value.form) {
+			case .name(name):
+				right := self.expression(0) or_return;
+				self.expect(";") or_return;
+				return .ok({line, .assign({name, box(move(right))})});
+			case:
+				return .err({line, "only a name can be assigned"});
+			}
+		}
+		// The last expression of a block is its value and needs no `;`.
+		if (!self.accept(";") && self.peek().text != "}" && self.peek().kind != .End) {
+			switch (value.form) {
+			case .branch, .block:
+			case: self.expect(";") or_return;
+			}
+		}
+		return .ok(value);
+	}
+
+	expression :: proc(self: inout, minimum: int) -> Result(Node, Problem) {
+		left := self.unary() or_return;
+		for (;;) {
+			token := self.peek();
+			operator_ := binary_operator(token) or_else {op = .Add, power = -1};
+			if (operator_.power <= minimum) { return .ok(left); }
+			_ = self.next();
+			right := self.expression(operator_.power) or_return;
+			left = {token.line, .binary({operator_.op, box(move(left)), box(move(right))})};
+		}
+	}
+
+	unary :: proc(self: inout) -> Result(Node, Problem) {
+		line := self.peek().line;
+		if (self.accept("-")) { return .ok({line, .negate(box(self.unary() or_return))}); }
+		value := self.primary() or_return;
+		for (self.accept("(")) {
+			arguments: [dynamic]Node = {};
+			for (!self.accept(")")) {
+				if (arguments.len() > 0) { self.expect(",") or_return; }
+				arguments.append(self.expression(0) or_return);
+			}
+			value = {line, .call({box(move(value)), arguments})};
+		}
+		return .ok(value);
+	}
+
+	primary :: proc(self: inout) -> Result(Node, Problem) {
+		token := self.next();
+		line := token.line;
+		switch (token.kind) {
+		case .End: return .err({line, "expected an expression"});
+		case .Number:
+			value := strconv.parse_f64(token.text) or_return {line, "bad number"};
+			return .ok({line, .number(value)});
+		case .Text: return .ok({line, .text(token.text.copy())});
+		case .Symbol:
+			if (token.text == "(") {
+				inner := self.expression(0) or_return;
+				self.expect(")") or_return;
+				return .ok(inner);
+			}
+			if (token.text == "{") {
+				self.at -= 1;
+				return self.block();
+			}
+			return .err({line, "unexpected `" + token.text + "`"});
+		case .Name:
+		}
+		switch (token.text) {
+		case "true": return .ok({line, .boolean(true)});
+		case "false": return .ok({line, .boolean(false)});
+		case "nil": return .ok({line, .nothing});
+		case "fn":
+			self.expect("(") or_return;
+			parameters: [dynamic]string = {};
+			for (!self.accept(")")) {
+				if (parameters.len() > 0) { self.expect(",") or_return; }
+				parameters.append(self.name() or_return);
+			}
+			body := self.block() or_return;
+			return .ok({line, .function(shared(Function{move(parameters), box(move(body))}))});
+		case "if":
+			condition := self.expression(0) or_return;
+			then := self.block() or_return;
+			otherwise: Option(Box(Node)) = .none;
+			if (self.accept("else")) {
+				is_chain := self.peek().text == "if";
+				otherwise = .some(box(self.primary() or_return if is_chain else self.block() or_return));
+			}
+			return .ok({line, .branch({box(move(condition)), box(move(then)), otherwise})});
+		case: return .ok({line, .name(token.text.copy())});
+		}
+	}
+}
+
+binary_operator :: proc(token: Token) -> Option((op: Binary_Op, power: int)) {
+	if (token.kind == .Text) { return .none; }
+	switch (token.text) {
+	case "or": return .some({.Or, 1});
+	case "and": return .some({.And, 2});
+	case "==": return .some({.Equal, 3});
+	case "!=": return .some({.Not_Equal, 3});
+	case "<": return .some({.Less, 4});
+	case "<=": return .some({.Less_Equal, 4});
+	case ">": return .some({.Greater, 4});
+	case ">=": return .some({.Greater_Equal, 4});
+	case "+": return .some({.Add, 5});
+	case "-": return .some({.Sub, 5});
+	case "*": return .some({.Mul, 6});
+	case "/": return .some({.Div, 6});
+	case "%": return .some({.Mod, 6});
+	case: return .none;
+	}
+}
+
+// -------------------------------------------------------------- evaluation --
+
+Builtin :: enum { Print, Length, Text }
+
+Value :: union {
+	nothing,
+	number: f64,
+	text: string,
+	boolean: bool,
+	closure: Closure,
+	builtin: Builtin,
+}
+
+// The function as written, and the scope it was written in.
+Closure :: struct { function: Shared(Function), scope: int }
+
+Scope :: struct { parent: int, names: map[string]Value }
+
+// Scopes stay until the interpreter goes, since a closure may hold any of them.
+Interpreter :: struct { scopes: [dynamic]Scope }
+
+impl Interpreter {
+	init :: proc() -> Interpreter {
+		self: Interpreter = {};
+		self.scopes.append({parent = -1});
+		self.define(0, "print", .builtin(.Print));
+		self.define(0, "len", .builtin(.Length));
+		self.define(0, "str", .builtin(.Text));
+		return self;
+	}
+
+	define :: proc(self: inout, scope: int, name: string, value: Value) {
+		self.scopes[scope].names[name] = value;
+	}
+
+	open :: proc(self: inout, parent: int) -> int {
+		self.scopes.append({parent = parent});
+		return self.scopes.len() - 1;
+	}
+
+	// The scope at or above `scope` that declares `name`.
+	home :: proc(self, scope: int, name: string) -> Option(int) {
+		at := scope;
+		for (at >= 0) {
+			if (name in self.scopes[at].names) { return .some(at); }
+			at = self.scopes[at].parent;
+		}
+		return .none;
+	}
+
+	eval :: proc(self: inout, node: ^Node, scope: int) -> Result(Value, Problem) {
+		line := node.line;
+		switch (node.form) {
+		case .number(n): return .ok(.number(n));
+		case .text(t): return .ok(.text(t));
+		case .boolean(b): return .ok(.boolean(b));
+		case .nothing: return .ok(.nothing);
+		case .name(name):
+			home := self.home(scope, name) or_return {line, "unknown name `" + name + "`"};
+			return .ok(self.scopes[home].names[name]);
+		case .negate(inner):
+			switch (self.eval(inner, scope) or_return) {
+			case .number(n): return .ok(.number(-n));
+			case: return .err({line, "`-` needs a number"});
+			}
+		case .binary(op, left, right):
+			a := self.eval(left, scope) or_return;
+			if (op == .And || op == .Or) {
+				if (truthy(a) == (op == .Or)) { return .ok(a); }
+				return self.eval(right, scope);
+			}
+			b := self.eval(right, scope) or_return;
+			return binary(op, a, b, line);
+		case .function(function):
+			return .ok(.closure({function = function, scope = scope}));
+		case .call(callee, arguments):
+			target := self.eval(callee, scope) or_return;
+			values: [dynamic]Value = {};
+			foreach (argument in arguments) { values.append(self.eval(&argument, scope) or_return); }
+			return self.call(target, values, line);
+		case .let(name, value):
+			result := self.eval(value, scope) or_return;
+			self.define(scope, name, result);
+			return .ok(.nothing);
+		case .assign(name, value):
+			result := self.eval(value, scope) or_return;
+			home := self.home(scope, name) or_return {line, "unknown name `" + name + "`"};
+			self.define(home, name, result);
+			return .ok(.nothing);
+		case .branch(condition, then, otherwise):
+			if (truthy(self.eval(condition, scope) or_return)) { return self.eval(then, scope); }
+			switch (otherwise) {
+			case .some(other): return self.eval(other, scope);
+			case .none: return .ok(.nothing);
+			}
+		case .loop(condition, body):
+			for (truthy(self.eval(condition, scope) or_return)) { _ = self.eval(body, scope) or_return; }
+			return .ok(.nothing);
+		case .block(nodes):
+			inner := self.open(scope);
+			last: Value = .nothing;
+			foreach (child in nodes) { last = self.eval(&child, inner) or_return; }
+			return .ok(last);
+		}
+	}
+
+	call :: proc(self: inout, target: Value, arguments: []Value, line: int) -> Result(Value, Problem) {
+		switch (target) {
+		case .closure(closure):
+			function := closure.function.get();
+			if (function.parameters.len() != arguments.len()) {
+				return .err({line, fmt.to_string(mem.default_allocator(), "expected", function.parameters.len(), "arguments, found", arguments.len())});
+			}
+			scope := self.open(closure.scope);
+			foreach (name, i in function.parameters.indexed()) { self.define(scope, name, arguments[i]); }
+			return self.eval(function.body, scope);
+		case .builtin(which):
+			switch (which) {
+			case .Print:
+				foreach (value, i in arguments.indexed()) {
+					fmt.concat_to(fmt.stdout(), " " if i > 0 else "", show(value));
+				}
+				fmt.println();
+				return .ok(.nothing);
+			case .Length:
+				if (arguments.len() == 1) {
+					if (case .text(t) = arguments[0]) { return .ok(.number(f64(t.rune_count()))); }
+				}
+				return .err({line, "`len` needs a string"});
+			case .Text:
+				if (arguments.len() != 1) { return .err({line, "`str` needs one argument"}); }
+				return .ok(.text(show(arguments[0])));
+			}
+		case: return .err({line, "this is not a function"});
+		}
+	}
+}
+
+truthy :: proc(value: Value) -> bool {
+	switch (value) {
+	case .nothing: return false;
+	case .boolean(b): return b;
+	case: return true;
+	}
+}
+
+show :: proc(value: Value) -> string {
+	switch (value) {
+	case .nothing: return "nil";
+	case .number(n):
+		// A whole number prints without its fraction.
+		if (n == f64(i64(n))) { return fmt.to_string(mem.default_allocator(), i64(n)); }
+		return fmt.to_string(mem.default_allocator(), n);
+	case .text(t): return t;
+	case .boolean(b): return "true" if b else "false";
+	case .closure: return "<function>";
+	case .builtin: return "<builtin>";
+	}
+}
+
+binary :: proc(op: Binary_Op, a, b: Value, line: int) -> Result(Value, Problem) {
+	if (op == .Equal || op == .Not_Equal) {
+		same := false;
+		switch (a) {
+		case .nothing: if (case .nothing = b) { same = true; }
+		case .number(x): if (case .number(y) = b) { same = x == y; }
+		case .text(x): if (case .text(y) = b) { same = x == y; }
+		case .boolean(x): if (case .boolean(y) = b) { same = x == y; }
+		case: // two functions are never the same
+		}
+		return .ok(.boolean(same == (op == .Equal)));
+	}
+	if (case .text(x) = a) {
+		if (op == .Add) { return .ok(.text(x + show(b))); }
+	}
+	x := a.as(.number) or_return {line, "expected a number on the left"};
+	y := b.as(.number) or_return {line, "expected a number on the right"};
+	switch (op) {
+	case .Add: return .ok(.number(x + y));
+	case .Sub: return .ok(.number(x - y));
+	case .Mul: return .ok(.number(x * y));
+	case .Div: return .ok(.number(x / y));
+	case .Mod: return .ok(.number(math.mod(x, y)));
+	case .Less: return .ok(.boolean(x < y));
+	case .Less_Equal: return .ok(.boolean(x <= y));
+	case .Greater: return .ok(.boolean(x > y));
+	case .Greater_Equal: return .ok(.boolean(x >= y));
+	case .Equal, .Not_Equal, .And, .Or: panic("handled above");
+	}
+}
+
+run :: proc(source: string_view) -> Status(Problem) {
+	tokens := tokenize(source) or_return;
+	parser := Parser{tokens = tokens};
+	program := parser.program() or_return;
+	interpreter := Interpreter.init();
+	_ = interpreter.eval(&program, 0) or_return;
+}
+
+main :: proc() -> i32 {
+	source := PROGRAM.copy();
+	if (os.args.len() > 1) {
+		switch (fs.read_text(os.view_at(1))) {
+		case .ok(text): source = text;
+		case .err(error): fmt.eprintln(error); return 1;
+		}
+	}
+	if (case .err(problem) = run(source)) {
+		fmt.eprintln("line", problem.line, "-", problem.message);
+		return 1;
+	}
+	return 0;
+}

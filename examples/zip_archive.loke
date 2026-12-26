@@ -1,0 +1,294 @@
+package main;
+
+// A ZIP archive written and read. Each of the format's three headers is a record, and one
+// procedure in each direction carries any of them by reflection: its fields in order, an integer
+// as its bytes and an enum as the integer behind it. So a header is described once, a method the
+// format allows and this program does not know is an error that names the field, and nothing is
+// allocated for the description.
+//
+//   zip_archive                      packs three files in memory, lists them, and reads them back
+//   zip_archive <file>               lists an archive
+//   zip_archive <file> <name>        prints one of its files
+
+import "core:checksum";
+import "core:compress/deflate";
+import "core:encoding/binary";
+import "core:endian";
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:math";
+import "core:os";
+import "core:strings";
+import "core:time";
+
+LOCAL :: u32(0x0403_4B50);
+CENTRAL :: u32(0x0201_4B50);
+END :: u32(0x0605_4B50);
+
+Method :: enum u16 { Stored = 0, Deflated = 8 }
+
+// What stands before each file's bytes, once with them and once in the directory at the end.
+Local_Header :: struct {
+	needed, flags: u16,
+	method: Method,
+	time, date: u16,
+	crc, packed_size, size: u32,
+	name_length, extra_length: u16,
+}
+
+Central_Header :: struct {
+	made_by, needed, flags: u16,
+	method: Method,
+	time, date: u16,
+	crc, packed_size, size: u32,
+	name_length, extra_length, comment_length, disk, internal: u16,
+	external, offset: u32,
+}
+
+End_Header :: struct {
+	disk, directory_disk, disk_entries, entries: u16,
+	directory_size, directory_offset: u32,
+	comment_length: u16,
+}
+
+// A header's length in a file, which has no padding.
+encoded_size :: proc($T: type) -> int {
+	size := 0;
+	foreach ($field in fields_of(T)) { size += size_of(field.type); }
+	return size;
+}
+
+static_assert(encoded_size(Local_Header) == 26);
+static_assert(encoded_size(Central_Header) == 42);
+static_assert(encoded_size(End_Header) == 18);
+
+Zip_Error :: union {
+	io: io.Error,
+	binary: binary.Error,
+	deflate: deflate.Error,
+	not_a_zip,
+	unknown_value: (field: string, value: u64),
+	bad_checksum: string,
+	bad_name,
+	no_entry: string,
+}
+
+read_header :: proc($T: type, reader: inout binary.Reader) -> Result(T, Zip_Error) {
+	header: T = {};
+	foreach ($field in fields_of(T)) {
+		slot := field.pointer(&mut header);
+		when (endian.is_fixed_width(field.type)) {
+			slot^ = reader.get(field.type) or_return .binary;
+		} else {
+			number := reader.get(u16) or_return .binary;
+			Value :: field.type;
+			slot^ = Value.from_int(number) or_return .unknown_value({field.name.copy(), u64(number)});
+		}
+	}
+	return .ok(header);
+}
+
+// Any sink will do, so its type is inferred.
+write_header :: proc(signature: u32, header: $T, out: inout binary.Writer($W)) -> Status(io.Error) {
+	out.put(signature) or_return;
+	foreach ($field in fields_of(T)) {
+		when (endian.is_fixed_width(field.type)) {
+			out.put(field.pointer(&header)^) or_return;
+		} else {
+			out.put(u16(field.pointer(&header)^)) or_return;
+		}
+	}
+}
+
+// ----------------------------------------------------------------- writing --
+
+File :: struct { name: string_view, content: string_view, modified: time.Date_Time }
+
+pack :: proc(files: []File) -> Result([dynamic]u8, io.Error) {
+	bytes: io.Buffer_Writer = {};
+	out := binary.writer(&mut bytes, .Little);
+	directory: [dynamic]Central_Header = {};
+	foreach (file in files) {
+		content := file.content.bytes();
+		packed_ := deflate.compress(content);
+		// Compressing a short file can make it longer.
+		method := Method.Deflated if packed_.len() < content.len() else Method.Stored;
+		stored: []u8 = packed_[:] if method == .Deflated else content;
+		date, clock := file.modified.date, file.modified.time;
+		header := Central_Header{
+			made_by = 20, needed = 20, method = method,
+			date = u16((date.year() - 1980) << 9 | int(date.month()) << 5 | date.day()),
+			time = u16(clock.hour() << 11 | clock.minute() << 5 | clock.second() / 2),
+			crc = checksum.Crc32.of(content),
+			packed_size = u32(stored.len()), size = u32(content.len()),
+			name_length = u16(file.name.len()),
+			offset = u32(out.offset()),
+		};
+		write_header(LOCAL, local_of(header), inout out) or_return;
+		out.put_bytes(file.name.bytes()) or_return;
+		out.put_bytes(stored) or_return;
+		directory.append(header);
+	}
+	start := out.offset();
+	foreach (header, i in directory.indexed()) {
+		write_header(CENTRAL, header, inout out) or_return;
+		out.put_bytes(files[i].name.bytes()) or_return;
+	}
+	end := End_Header{
+		disk_entries = u16(files.len()), entries = u16(files.len()),
+		directory_size = u32(out.offset() - start), directory_offset = u32(start),
+	};
+	write_header(END, end, inout out) or_return;
+	return .ok(move(bytes).into_bytes());
+}
+
+// The fields the two headers share are the ones with the same name.
+local_of :: proc(central: Central_Header) -> Local_Header {
+	local: Local_Header = {};
+	foreach ($to in fields_of(Local_Header)) {
+		foreach ($from in fields_of(Central_Header)) {
+			when (to.name == from.name) { to.pointer(&mut local)^ = from.pointer(&central)^; }
+		}
+	}
+	return local;
+}
+
+// ----------------------------------------------------------------- reading --
+
+Entry :: struct { name: string, header: Central_Header }
+
+impl Entry {
+	// Absent where the bits are no date, as a zero month is none.
+	modified :: proc(self) -> Option(time.Date_Time) {
+		date, clock := int(self.header.date), int(self.header.time);
+		month := time.Month.from_int((date >> 5) & 15) or_return;
+		return .some({
+			date = time.Date.from_components(1980 + (date >> 9), month, date & 31) or_return,
+			time = time.Time_Of_Day.from_components(clock >> 11, (clock >> 5) & 63, (clock & 31) * 2) or_return,
+		});
+	}
+}
+
+// The archive's bytes stay the caller's; only the names are copies.
+Archive :: struct { bytes: []u8, directory: int, entries: [dynamic]Entry }
+
+impl Archive {
+	open :: proc(bytes: []u8) -> Result(Archive, Zip_Error) {
+		reader := binary.Reader.init(bytes, .Little);
+		reader.seek(end_offset(bytes) or_return .not_a_zip) or_return .binary;
+		end := read_header(End_Header, inout reader) or_return;
+		archive := Archive{bytes = bytes, directory = int(end.directory_offset)};
+		reader.seek(u64(end.directory_offset)) or_return .binary;
+		foreach (_ in 0 ..< end.entries) {
+			expect_signature(CENTRAL, inout reader) or_return;
+			header := read_header(Central_Header, inout reader) or_return;
+			name := string.from_utf8(reader.take(header.name_length) or_return .binary) or_return .bad_name;
+			reader.skip(int(header.extra_length) + int(header.comment_length)) or_return .binary;
+			archive.entries.append({name, header});
+		}
+		return .ok(archive);
+	}
+
+	read :: proc(self, name: string_view) -> Result([dynamic]u8, Zip_Error) {
+		header := (self.find(name) or_return .no_entry(name.copy())).header;
+		reader := binary.Reader.init(self.bytes, .Little);
+		reader.seek(u64(header.offset)) or_return .binary;
+		expect_signature(LOCAL, inout reader) or_return;
+		local := read_header(Local_Header, inout reader) or_return;
+		reader.skip(int(local.name_length) + int(local.extra_length)) or_return .binary;
+		stored := reader.take(header.packed_size) or_return .binary;
+		content: [dynamic]u8 = {};
+		switch (header.method) {
+		case .Stored: content.append(..stored);
+		case .Deflated: content = deflate.decompress(stored, int(header.size)) or_return .deflate;
+		}
+		if (checksum.Crc32.of(content) != header.crc) { return .err(.bad_checksum(name.copy())); }
+		return .ok(content);
+	}
+
+	find :: proc(self: ^, name: string_view) -> Option(^Entry) {
+		foreach (entry in self.entries) {
+			if (entry.name == name) { return .some(&entry); }
+		}
+		return .none;
+	}
+}
+
+expect_signature :: proc(signature: u32, reader: inout binary.Reader) -> Status(Zip_Error) {
+	if ((reader.get(u32) or_return .binary) != signature) { return .err(.not_a_zip); }
+}
+
+// Where the end header's fields begin. It is last, but for a comment of at most 64 KiB.
+end_offset :: proc(bytes: []u8) -> Option(u64) {
+	last := bytes.len() - encoded_size(End_Header) - 4;
+	foreach (at in (math.max(last - 0xFFFF, 0) ..= last).reversed()) {
+		if (endian.load(u32, bytes[at:], .Little) == END) { return u64(at) + 4; }
+	}
+	return .none;
+}
+
+// ----------------------------------------------------------------- program --
+
+list :: proc(archive: Archive) {
+	foreach (entry in archive.entries) {
+		header := entry.header;
+		fmt.print(fmt.pad_left(header.size, 6), fmt.pad_left(header.packed_size, 6), fmt.pad_right(header.method, 9));
+		if (case .some(modified) = entry.modified()) { fmt.print("", modified); }
+		fmt.println("", entry.name);
+	}
+}
+
+demonstrate :: proc() -> Status(Zip_Error) {
+	noon := time.parse_date_time("2026-12-24T12:00:00") or_else panic();
+	verse := "Row, row, row your boat,\ngently down the stream.\n";
+	song := strings.repeat(verse, 12);
+	bytes := pack([]File{
+		{"greeting.txt", "Hello from an archive.\n", noon},
+		{"songs/rounds.txt", song, noon},
+		{"empty", "", noon},
+	}) or_return .io;
+
+	archive := Archive.open(bytes) or_return;
+	list(archive);
+	fmt.print(string_view.from_utf8_prefix(archive.read("greeting.txt") or_return));
+	fmt.println("the song survived:", string_view.from_utf8_prefix(archive.read("songs/rounds.txt") or_return) == song);
+
+	// What does not hold is refused, and says what.
+	report("missing file:", archive.read("nowhere.txt"));
+	greeting := archive.find("greeting.txt") or_return .no_entry("greeting.txt");
+	at := int(greeting.header.offset) + 4 + encoded_size(Local_Header) + greeting.name.len();
+	damaged := bytes.clone();
+	damaged[at] ~= 1;
+	report("one bit changed:", (Archive.open(damaged) or_return).read("greeting.txt"));
+	unknown := bytes.clone();
+	unknown[archive.directory + 10] = 14;
+	report("another method:", Archive.open(unknown));
+	report("cut short:", Archive.open(bytes[:bytes.len() - 1]));
+}
+
+report :: proc(what: string_view, result: Result($T, Zip_Error)) {
+	switch (result) {
+	case .ok: fmt.println(what, "accepted");
+	case .err(error): fmt.println(what, error);
+	}
+}
+
+run :: proc() -> Status(Zip_Error) {
+	if (os.args.len() < 2) { return demonstrate(); }
+	bytes := fs.read_bytes(os.view_at(1)) or_return .io;
+	archive := Archive.open(bytes) or_return;
+	if (os.args.len() < 3) {
+		list(archive);
+	} else {
+		fmt.print(string_view.from_utf8_prefix(archive.read(os.view_at(2)) or_return));
+	}
+}
+
+main :: proc() -> i32 {
+	if (case .err(error) = run()) {
+		fmt.eprintln("zip_archive:", error);
+		return 1;
+	}
+	return 0;
+}
