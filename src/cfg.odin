@@ -1834,6 +1834,8 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 		iterated = prov_iterate(graph, s, iterated)
 		through = foreach_reborrow_through_carrier(graph, s, place_loop)
 		if s.kind == .Protocol {
+			// The iterator was given the place, and an element may be anything it was given.
+			iterated = prov_join(graph, iterated, through)
 			prov_iteration_call_effects(graph, s.iter_symbol, expr_span(s.iterable), prov_drop_region(graph, s.iterable))
 		}
 	}
@@ -1926,9 +1928,6 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 // `p^^`, conflicts until the loop ends.
 @(private = "file")
 foreach_reborrow_through_carrier :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, place_loop: bool) -> []int {
-	if s.kind == .Protocol {
-		return nil
-	}
 	source := s.iterable
 	// A slice of the source taken in the header, as `p^^[:]`, is a view of
 	// the same storage, which the loop keeps reading at each step.

@@ -79,6 +79,12 @@ checklist.
   `out`, `p` stayed free, so `keep` could be called twice and `out[1]^.clear()` could free what
   `out[0]` was used for. It is `L0641`. Upgrade by ending the use of what was kept before using the
   carrier it was read from.
+- A `foreach` over a type with its own iterator, as `container.Deque`, borrows what it loops over
+  also where that is reached through a pointer, a view, or a box ([Borrowing
+  iteration](docs/design.md#borrowing-iteration)). `foreach (list in shelf^.lists)` left
+  `shelf^.lists` free, so `shelf^.lists.clear()` in the loop, or after it with a borrow of an
+  element in use, was accepted, and the program read freed memory. It is `L0641`, `L0511`, `L0512`,
+  or `L0526`. Upgrade by changing the container after the loop, or by looping over a copy.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
