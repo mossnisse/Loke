@@ -1,0 +1,35 @@
+// design.md "Values that contain borrows": an iterator that hands back a copy of what a view
+// it holds leads to hands back the borrows in it, so an element of a `foreach` holds them.
+// tests/run/iterator_copies_borrow.loke holds the loops that are fine.
+package main;
+
+Item :: struct { n: int }
+Pair :: struct { a, b: ^Item }
+Steps :: struct { items: []^Item, at: int }
+Lent :: struct { items: []^Item }
+Owned :: struct { items: [dynamic]^Item }
+
+impl Steps {
+	next :: proc(self: inout) -> Option(^Item) {
+		if (self.at >= self.items.len()) { return .none; }
+		self.at += 1;
+		return .some(self.items[self.at - 1]);
+	}
+}
+impl Lent { Element :: ^Item; Iterator :: Steps; iter :: proc(self: ^) -> Steps { return {items = self.items}; } }
+impl Owned { Element :: ^Item; Iterator :: Steps; iter :: proc(self: ^) -> Steps { return {items = self.items[:]}; } }
+
+copied :: proc() { x, y := Item{}, Item{}; a := [1]^Item{&x}; v := &y; foreach (e in a[:].copied()) { v = e; } x = Item{}; _ = v^.n; }
+in_step :: proc() { x := Item{}; a := [1]^Item{&x}; foreach (e in a[:].copied()) { x = Item{}; _ = e^.n; } }
+numbered :: proc() { x, y := Item{}, Item{}; a := [1]^Item{&x}; v := &y; foreach (e, i in a[:].copied().indexed()) { v = e; _ = i; } x = Item{}; _ = v^.n; }
+field :: proc() { x, y := Item{}, Item{}; a := [1]Pair{Pair{&x, &x}}; v := &y; foreach ((one, _) in a[:].copied()) { v = one; } x = Item{}; _ = v^.n; }
+kept :: proc() { x := Item{}; a := [1]^Item{&x}; list := [dynamic]^Item{}; foreach (e in a[:].copied()) { list.append(e); } x = Item{}; _ = list[0]^.n; }
+own_iterator :: proc() { x, y := Item{}, Item{}; a := [1]^Item{&x}; l := Lent{items = a[:]}; v := &y; foreach (e in l) { v = e; } x = Item{}; _ = v^.n; }
+own_in_step :: proc() { x := Item{}; a := [1]^Item{&x}; l := Lent{items = a[:]}; foreach (e in l) { x = Item{}; _ = e^.n; } }
+over_an_owner :: proc() { x, y := Item{}, Item{}; o := Owned{items = {&x}}; v := &y; foreach (e in o) { v = e; } x = Item{}; _ = v^.n; }
+returned :: proc() -> ^Item { x := Item{}; a := [1]^Item{&x}; foreach (e in a[:].copied()) { return e; } panic("empty"); }
+
+first :: proc(items: []^Item) -> ^Item { foreach (e in items.copied()) { return e; } panic("empty"); }
+by_callee :: proc() { x := Item{}; a := [1]^Item{&x}; v := first(a[:]); x = Item{}; _ = v^.n; }
+
+main :: proc() {}

@@ -46,6 +46,11 @@ checklist.
   holding `&x`, `a.append(..b[:])` left `x` free, so `a[0]` could read a value that had been dropped.
   It is `L0511`, `L0512`, `L0513`, `L0526`, or `L0641`. Upgrade by keeping `x` as it is while `a` is
   used. `b` itself is free again after the append, and may end.
+- An element that an iterator hands back a copy of holds the borrows in that copy, in a `foreach` as in
+  a call of `next` ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). Over
+  `view.copied()` of a `[]^T`, or a type whose `next` returns `self.items[i]`, `v = e` in the loop left
+  what `v` points at free, so it could be dropped while `v` was used. It is `L0511`, `L0512`, `L0513`,
+  `L0526`, or `L0641`. Upgrade by ending the use first, or by keeping the storage longer.
 - What a value of a multiple declaration or assignment borrows is borrowed until that value is
   written: through the values after it, the destinations, and earlier writes
   ([Evaluation order](docs/design.md#evaluation-order)). `x, p = [dynamic]int{5}, x[:]` left `p`
@@ -947,6 +952,9 @@ checklist.
 
 ### Fixed
 
+- A field that a `foreach` over a view takes out of its elements, as `a` in `foreach ((a, _) in
+  pairs[:])`, borrows what that field does and not what the fields beside it do
+  ([Element bindings](docs/design.md#element-bindings)).
 - A default that borrows a parameter, as `view: []int = r.cells[:]`, borrows this call's argument in a
   loop and in a `spawn` ([Evaluation order](docs/design.md#evaluation-order)). Every turn's borrowed one
   copy of it, which the last turn had written.

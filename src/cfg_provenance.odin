@@ -1689,7 +1689,7 @@ walk_foreach_binding_provenance :: proc(
 		if lent && carrier {
 			first := prov_next_event(graph)
 			loans = prov_load_content(
-				graph, elements, binding.is_ref ? at : nil, sym.type, expr_span(s.iterable),
+				graph, elements, at, sym.type, expr_span(s.iterable),
 				reads_only = prov_read_is_reads_only(graph.k.c, sym.type),
 			)
 			for index in first ..< prov_next_event(graph) {
@@ -1701,6 +1701,11 @@ walk_foreach_binding_provenance :: proc(
 					graph.prov_slots[slot].names_element = true
 				}
 			}
+		}
+		// An iterator may hand back a copy of what is stored behind what it holds, as one
+		// over a `[]^T` does and `copied()` over any view.
+		if s.kind == .Protocol && sym != nil && type_carries_borrow(graph.k.c, sym.type).any {
+			loans = prov_join(graph, loans, prov_load_deep(graph, iterated, expr_span(s.iterable), copied = sym.type))
 		}
 		// The leaf starts as what the element holds, which only a store through
 		// it afterwards adds to.
