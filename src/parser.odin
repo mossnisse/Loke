@@ -52,6 +52,8 @@ Parser :: struct {
 	type_value:     bool,
 	// Silences diagnostics while frames unwind from the depth limit.
 	suppress:       bool,
+	// The last `parse_error` reported nothing, so it takes no note.
+	unreported:     bool,
 	// Inside a result type, where a `proc` is a type: what follows its
 	// signature belongs to the procedure being declared, and an expression
 	// nested in the type is an expression again (grammar.md "Procedures").
@@ -276,10 +278,20 @@ parse_error :: proc(
 	format: string,
 	args: ..any,
 ) {
-	if p.suppress {
-		return
+	// Where one error already stands, a second is about how parsing went on.
+	last := len(p.c.diagnostics) - 1
+	p.unreported = p.suppress || last >= 0 && p.c.diagnostics[last].span.file == span.file && p.c.diagnostics[last].span.lo == span.lo
+	if !p.unreported {
+		error_labelf(p.c, span, code, label, format, ..args)
 	}
-	error_labelf(p.c, span, code, label, format, ..args)
+}
+
+// Adds to what the `parse_error` just before reported.
+@(private = "file")
+parse_note :: proc(p: ^Parser, span: Span, format: string, args: ..any) {
+	if !p.unreported {
+		add_notef(p.c, span, format, ..args)
+	}
 }
 
 // grammar.md "Keywords": a reserved word is a member name wherever one is
@@ -375,9 +387,6 @@ expect :: proc(p: ^Parser, kind: Token_Kind, code: string, what: string) -> (Tok
 // What Loke writes for the word or operator `t`, on the error just reported there.
 @(private = "file")
 note_other_spelling :: proc(p: ^Parser, t: Token) {
-	if p.suppress {
-		return
-	}
 	hint: string
 	#partial switch t.kind {
 	case .Ident:
@@ -399,7 +408,7 @@ note_other_spelling :: proc(p: ^Parser, t: Token) {
 		}
 	}
 	if hint != "" {
-		add_notef(p.c, NO_SPAN, "%s", hint)
+		parse_note(p, NO_SPAN, "%s", hint)
 	}
 }
 
@@ -1350,7 +1359,7 @@ reject_earlier_spelling :: proc(p: ^Parser, span: Span, attributes, keyword: str
 		"a record's attributes are written on its declaration: `%s Name :: %s {{ ... }}`",
 		attributes, keyword,
 	)
-	add_notef(p.c, NO_SPAN, "`lokec -migrate` rewrites this")
+	parse_note(p, NO_SPAN, "`lokec -migrate` rewrites this")
 }
 
 // `move_only struct`, the earlier spelling of `@(move_only)`, puts it in the
@@ -1542,12 +1551,8 @@ parse_statement :: proc(p: ^Parser) -> (Stmt, bool) {
 	}
 
 	if starts_foreign_statement(p) {
-		// As in `x as T`, the word may be what a missing `;` was reported at.
-		reported := len(p.c.diagnostics)
-		if reported == 0 || p.c.diagnostics[reported - 1].span != span_of(p, t) {
-			parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a statement")
-			note_other_spelling(p, t)
-		}
+		parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a statement")
+		note_other_spelling(p, t)
 		sync_to_statement(p, true)
 		for at(p, .Else) {
 			sync_to_statement(p, true)
@@ -1652,6 +1657,9 @@ expr_of_simple :: proc(p: ^Parser, s: Stmt) -> Expr {
 		"not an expression",
 		"a control-flow header takes one expression",
 	)
+	if assign, is_assign := s.(^Stmt_Assign); is_assign && assign.op == .Assign {
+		parse_note(p, assign.op_span, "`=` assigns; two values are compared with `==`")
+	}
 	return error_expr(p, stmt_span(s))
 }
 
@@ -1738,8 +1746,31 @@ close_body :: proc(p: ^Parser, opened: bool, code: string, message: string) -> b
 @(private = "file")
 close_header :: proc(p: ^Parser, opened: bool, message: string) {
 	p.no_composite = false
-	if opened {
-		expect(p, .Rparen, "L0245", message)
+	if !opened {
+		return
+	}
+	if _, closed := expect(p, .Rparen, "L0245", message); closed {
+		return
+	}
+	// The `)` may stand after what did not parse, and the body after that.
+	depth := 0
+	for offset := 0; ; offset += 1 {
+		#partial switch peek_token(p, offset).kind {
+		case .Lparen, .Lbracket:
+			depth += 1
+		case .Rbracket:
+			depth -= 1
+		case .Rparen:
+			if depth == 0 {
+				for _ in 0 ..= offset {
+					advance(p)
+				}
+				return
+			}
+			depth -= 1
+		case .Semicolon, .Lbrace, .Rbrace, .EOF:
+			return
+		}
 	}
 }
 
@@ -1885,8 +1916,10 @@ parse_for :: proc(p: ^Parser) -> Stmt {
 		} else {
 			condition_only = true
 			cond = expr_of_simple(p, first)
-			if name_in {
-				reject_bare_in(p, cond)
+			if test, is_binary := cond.(^Expr_Binary); name_in && is_binary && test.op == .In {
+				if name, is_name := test.lhs.(^Expr_Ident); is_name {
+					return parse_bare_in(p, start, opened, test, name)
+				}
 			}
 		}
 	}
@@ -1931,28 +1964,29 @@ parse_for_case :: proc(p: ^Parser, start: Token, opened: bool) -> Stmt {
 }
 
 // `for (name in xs)` is Odin's iteration header; membership needs
-// `for ((name in xs))` (design.md "for statement").
+// `for ((name in xs))` (design.md "for statement"). The loop is kept as the
+// `foreach` it was meant as, so its body finds the name.
 @(private = "file")
-reject_bare_in :: proc(p: ^Parser, cond: Expr) {
-	b, is_binary := cond.(^Expr_Binary)
-	if !is_binary || b.op != .In {
-		return
-	}
-	lhs, named := b.lhs.(^Expr_Ident)
-	if !named {
-		return
-	}
+parse_bare_in :: proc(p: ^Parser, start: Token, opened: bool, test: ^Expr_Binary, name: ^Expr_Ident) -> Stmt {
 	parse_error(
-		p, b.op_span, "L0245", "membership test",
-		"a `for` header cannot be a bare `%s in ...`", lhs.name,
+		p, test.op_span, "L0245", "membership test",
+		"a `for` header cannot be a bare `%s in ...`", name.name,
 	)
-	if !p.suppress {
-		add_notef(
-			p.c, b.op_span,
-			"iterate with `foreach (%s in ...)`; the membership loop is `for ((%s in ...))`",
-			lhs.name, lhs.name,
-		)
-	}
+	parse_note(
+		p, test.op_span,
+		"iterate with `foreach (%s in ...)`; the membership loop is `for ((%s in ...))`",
+		name.name, name.name,
+	)
+	close_header(p, opened, "`)` to close the `for` header")
+
+	bindings := make([]Foreach_Binding, 1, p.allocator)
+	bindings[0].name = Name{text = name.name, span = name.span, id = name.name_id}
+	body := parse_block(p)
+	s := new_stmt(p, Stmt_Foreach, start)
+	s.bindings = bindings
+	s.iterable = test.rhs
+	s.body = body
+	return s
 }
 
 // A binding is a leaf or a parenthesized group; `$` and `&` apply to leaves.
@@ -2515,13 +2549,11 @@ parse_binary :: proc(p: ^Parser, min_level: int) -> Expr {
 					p, span_of(p, next), "L0256", "comparisons do not chain",
 					"`%s` cannot follow a comparison", text_of(p, next),
 				)
-				if !p.suppress {
-					add_notef(
-						p.c, span_of(p, next),
-						"write `(a %s b) %s c` to compare the result, or `a %s b && b %s c` for a chain",
-						text_of(p, op), text_of(p, next), text_of(p, op), text_of(p, next),
-					)
-				}
+				parse_note(
+					p, span_of(p, next),
+					"write `(a %s b) %s c` to compare the result, or `a %s b && b %s c` for a chain",
+					text_of(p, op), text_of(p, next), text_of(p, op), text_of(p, next),
+				)
 			}
 		}
 	}
@@ -2717,7 +2749,7 @@ earlier_mutable_slice :: proc(p: ^Parser, s: ^Expr_Slice, amp, keyword: Token) {
 			p, Span{file = p.file, lo = amp.lo, hi = keyword.hi}, "L0750", "write `mut` inside the brackets",
 			"a mutable slice is written `a[mut lo:hi]`",
 		)
-		add_notef(p.c, NO_SPAN, "`lokec -migrate` rewrites this")
+		parse_note(p, NO_SPAN, "`lokec -migrate` rewrites this")
 		return
 	}
 	// A probe the parser rolled back wrote the same slice again.

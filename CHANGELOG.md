@@ -934,6 +934,10 @@ checklist.
 
 ### Fixed
 
+- A syntax error is reported once at a place. A second error at the same character, such as
+  "expected a declaration" where "expected `;`" already stands, only described how parsing went on.
+  What stands between a header's expression and its missing `)` is skipped, so `if (x <> 1) { }` no
+  longer reports the `)` and the body too, and the body of `for (x in xs)` finds `x`.
 - Entries of a `struct`, `union`, or `enum` body separated by `;`, or by nothing but a line's end, are
   one error each and are all kept. The body ended at the first, so its `}` and every use of a later
   field were reported too. A member an `enum` declares twice is no longer also missing from each

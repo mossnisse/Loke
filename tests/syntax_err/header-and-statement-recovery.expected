@@ -1,6 +1,6 @@
 L0245
 @7:7
-a `for` header cannot be empty
+a `for` header cannot be empty; `for (;;)` loops forever
 L0210
 @8:10
 expected a type
@@ -18,7 +18,7 @@ L0209
 expected `;` after the declaration
 L0245
 @13:6
-only a declaration takes attributes
+in a control-flow header, only a declaration takes attributes
 L0206
 @14:9
 expected a statement after the attributes
@@ -31,3 +31,19 @@ expected `)` to close `move`
 L0220
 @21:9
 expected an expression
+L0220
+@29:13
+expected an expression
+L0245
+@29:15
+expected `)` to close the `if` header
+L0245
+@30:22
+expected `)` to close the `if` header
+L0245
+@31:16
+expected `)` to close the `switch` header
+L0246
+@32:6
+a control-flow header takes one expression
+`=` assigns; two values are compared with `==`
