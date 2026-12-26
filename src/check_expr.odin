@@ -273,9 +273,21 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 		note_mutable_slicing(k, e, final, target)
 		note_named_callable(k, e, final, target)
 		note_written_procedure_conversion(k, e, final, target)
+		note_written_conversion(k, final, target)
 		return false
 	}
 	return true
+}
+
+// A value of one number type, or text, that another takes only through a conversion.
+@(private = "file")
+note_written_conversion :: proc(k: ^Checker, found, target: Type_Id) {
+	#partial switch underlying_kind(k.c, target) {
+	case .Int, .Float, .Rune, .String:
+		if convertible(k.c, found, target) {
+			add_notef(k.c, NO_SPAN, "a conversion is written: `%s(value)`", type_name(k.c, target))
+		}
+	}
 }
 
 // design.md "Distinct types": a procedure value that already has a type crosses

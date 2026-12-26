@@ -2568,6 +2568,14 @@ parse_expr :: proc(p: ^Parser) -> Expr {
 parse_range :: proc(p: ^Parser) -> Expr {
 	lo := current(p).lo
 	lhs := parse_binary(p, 6)
+	if at(p, .Range) {
+		t := current(p)
+		parse_error(
+			p, span_of(p, t), "L0223", "says neither",
+			"a range leaves out its end, `lo..<hi`, or includes it, `lo..=hi`",
+		)
+		p.tokens[p.index].kind = .Range_Excl // read on, so that the rest is no error too
+	}
 	if !is_range_op(current(p).kind) {
 		return lhs
 	}
@@ -3599,6 +3607,21 @@ parse_bracket_type :: proc(p: ^Parser) -> Expr {
 
 	// `[$N]E` uses a type-level generic parameter as the length.
 	length := at(p, .Dollar) ? parse_type(p) : parse_expr(p)
+	if at(p, .Comma) {
+		if !expr_has_error(length) { // the first of nested lists says it for them all
+			parse_error(
+				p, span_of(p, current(p)), "L0231", "a second length",
+				"an array type has one length, and its elements are written in braces: `[3]int{{1, 2, 3}}`",
+			)
+		}
+		for depth := 1; depth > 0 && !at(p, .Semicolon) && !at(p, .EOF); {
+			#partial switch advance(p).kind {
+			case .Lbracket: depth += 1
+			case .Rbracket: depth -= 1
+			}
+		}
+		return error_expr(p, Span{file = p.file, lo = lo, hi = p.last.hi})
+	}
 	_, closed := expect(p, .Rbracket, "L0231", "`]` after the array length")
 	elem := parse_type(p)
 	n := new_expr(p, Type_Array, lo)
