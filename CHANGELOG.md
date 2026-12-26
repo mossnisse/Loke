@@ -1720,6 +1720,11 @@ checklist.
   ([SIMD vectors](docs/design.md#simd-vectors)). With `x: u8 = 134` and `k := 1`, `y: Simd(u8, 4) =
   x << k` gave 134 in each lane at compile time and 12 at run time. An overflow in such an
   expression at compile time is reported; it was not.
+- Editor completion after `value.` lists what the compiler supplies: a text's operations, a
+  container's members, `indexed`, `reversed`, and `copied`, a union's `as`, a box's `unbox`, an
+  enum's `from_int` and `values`, and procedure groups, which it left out. It answers after a package
+  in an unfinished type too, as in `log: strings.`, and after a bare `.`, as in `case .`, where it
+  offers the enum members or variants of the type expected there.
 - `lokec -fmt` puts a space after a comma that a `.Name` or a `{` follows, and after an operator that a
   `{` follows: `f(a,.B)` and `f(a,{1, 2})` stayed as they were.
 

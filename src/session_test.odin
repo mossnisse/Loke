@@ -1273,13 +1273,13 @@ hidden :: 2;
 	// A statement the parser could not finish is still checked.
 	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "pp.\n"), "length x y")
 	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "pp.x"), "length x y")
-	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Color.Red"), "Green Red")
+	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Color.Red"), "Green Red from_int values")
 	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Shape.empty"), "circle! empty!")
 	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "values.shared"), "Form Tint shared")
 	// A type named through its package is a type, and an enum's members have no
 	// visibility of their own (design.md "Compile-time reflection").
-	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Tint.red"), "blue red")
-	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Tint_Alias.blue"), "blue red")
+	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Tint.red"), "blue from_int red values")
+	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Tint_Alias.blue"), "blue from_int red values")
 	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Form.solid"), "hollow! solid!")
 	testing.expect_value(t, member_test_names(t, &s, snapshot, file, text, "Point{1"), "length origin")
 }

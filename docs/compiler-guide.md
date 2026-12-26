@@ -812,10 +812,12 @@ that produced the diagnostics:
 - **Document symbols** list the file's package-level declarations, with the
   fields of each record and the members of each enum inside it.
 - **Completion** after `value.` offers the fields and methods of `value`'s
-  type, the members of an enum or union named before the `.`, or the public
-  declarations of an imported package. Elsewhere it offers every name in scope
-  at the cursor, innermost first, then the keywords. It offers nothing inside a
-  comment or a literal, or after a bare `.` whose type comes from context.
+  type, also those the compiler supplies, such as `text.bytes`, `items.append`,
+  and `items.indexed`, the members of an enum or union named before the `.`, or
+  the public declarations of an imported package. A bare `.`, as in `case .` or
+  `color = .`, offers the members of the enum or the variants of the union its
+  place expects. Elsewhere it offers every name in scope at the cursor, innermost
+  first, then the keywords. It offers nothing inside a comment or a literal.
 - **Signature help** shows the parameters of the call whose argument list holds
   the cursor, and which one is being written. It follows named arguments, and a
   method call's receiver is not counted.

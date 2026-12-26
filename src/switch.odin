@@ -495,11 +495,15 @@ resolve_case_fields :: proc(k: ^Checker, entry: ^Switch_Case, payload: Type_Id, 
 
 @(private = "file")
 case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
-	// A case the parser rejected has reported itself.
+	sel, is_selector := value.(^Expr_Selector)
+	// A case the parser rejected has reported itself. An editor completes a bare `.`
+	// by its type.
 	if expr_has_error(value) {
+		if is_selector && sel.operand == nil {
+			sel.type = subject
+		}
 		return -1
 	}
-	sel, is_selector := value.(^Expr_Selector)
 	if !is_selector || sel.operand != nil {
 		errorf(k.c, expr_span(value), "L0426", "a union case names a variant: `case .name:`")
 		return -1

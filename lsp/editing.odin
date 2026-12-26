@@ -42,7 +42,7 @@ EMPTY_COMPLETION :: `{"isIncomplete":false,"items":[]}`
 // After `operand.`, what the operand's recorded type or package offers.
 // Elsewhere, every binding an unqualified name could reach there, innermost
 // first, then the keywords. Nothing inside a comment or literal, and nothing
-// after a `.` whose operand is unknown.
+// after a `.` whose operand, or the type its place expects, is unknown.
 completion :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
 	offset := u32(position_to_offset(text, position, s.utf8_positions))
 	comments := make([dynamic]lokec.Span, context.temp_allocator)
@@ -59,10 +59,11 @@ completion :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lo
 	items: []Completion_Item
 	found: bool
 	if before >= 0 && tokens[before].kind == .Period {
-		// `.Member` with no operand takes its type from context, which no
-		// query records.
-		if before == 0 || !ends_operand(tokens[before - 1].kind) { return EMPTY_COMPLETION }
-		items, found = member_items(session, snapshot, file, tokens[before - 1].hi - 1)
+		if before > 0 && ends_operand(tokens[before - 1].kind) {
+			items, found = member_items(session, snapshot, file, text, tokens[before - 1])
+		} else {
+			items, found = bare_member_items(session, snapshot, file, tokens[before])
+		}
 	} else {
 		items, found = scope_items(session, snapshot, file, start)
 	}
@@ -94,16 +95,47 @@ completion :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lo
 	return strings.to_string(b)
 }
 
-// What the operand ending at `operand_offset` offers after a `.`.
+// What the operand ending in the token `last` offers after a `.`. An unfinished
+// type, as in `x: strings.`, records nothing of the package it names, which is then
+// found by its name.
 @(private = "file")
-member_items :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file, operand_offset: u32) -> (items: []Completion_Item, found: bool) {
-	operand := lokec.query_at(session, snapshot, file, operand_offset) or_return
+member_items :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, last: lokec.Token) -> (items: []Completion_Item, found: bool) {
+	operand, recorded := lokec.query_at(session, snapshot, file, last.hi - 1)
+	if !recorded {
+		if last.kind != .Ident { return }
+		named := lokec.query_visible(session, snapshot, file, last.lo, text[last.lo:last.hi], context.temp_allocator) or_return
+		if len(named) == 0 { return }
+		symbol := lokec.query_symbol(session, named[0]) or_return
+		if symbol.kind != .Package_Alias { return }
+		operand = {location = symbol.definition, symbol = symbol.handle}
+	}
+	return listed_members(session, operand, file, false)
+}
+
+// What a `.` with no operand offers: the enum members or union variants of the type
+// its place expects.
+@(private = "file")
+bare_member_items :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, period: lokec.Token) -> (items: []Completion_Item, found: bool) {
+	expected := lokec.query_at(session, snapshot, file, period.lo) or_return
+	if expected.location.span.lo != period.lo { return }
+	expected.type_value = true
+	return listed_members(session, expected, file, true)
+}
+
+@(private = "file")
+listed_members :: proc(session: ^lokec.Compilation_Session, operand: lokec.Query_Position, file: u32, alternatives_only: bool) -> (items: []Completion_Item, found: bool) {
 	members := lokec.query_members(session, operand, file, context.temp_allocator) or_return
 	list := make([dynamic]Completion_Item, context.temp_allocator)
 	for member in members {
+		if alternatives_only && !member.variant {
+			symbol := lokec.query_symbol(session, member.symbol) or_continue
+			if symbol.kind != .Enum_Member { continue }
+		}
 		item := Completion_Item{label = member.name, kind = .Enum_Member}
 		if member.variant {
 			if type, typed := lokec.query_type(session, member.type); typed { item.detail = type.name }
+		} else if member.signature != "" {
+			item.kind, item.detail = .Method, member.signature
 		} else if symbol, known := lokec.query_symbol(session, member.symbol); known {
 			item.kind, item.detail, item.symbol = completion_kind(session, symbol, member = true), symbol_detail(session, symbol), member.symbol
 		}

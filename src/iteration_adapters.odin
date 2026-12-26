@@ -2,6 +2,9 @@
 package lokec
 
 Adapter_Kind :: enum { None, Indexed, Reversed, Copied }
+// The member each adapter is written as.
+@(rodata)
+ITERATION_ADAPTER_NAMES := [Adapter_Kind]string{.None = "", .Indexed = "indexed", .Reversed = "reversed", .Copied = "copied"}
 Adapter_Key :: struct { source: Type_Id, kind: Adapter_Kind, pkg: Package_Id }
 
 // Peel contributed adapters so foreach can use direct loop lowering. Reversals
@@ -60,12 +63,10 @@ indexed_next_lends :: proc(c: ^Compiler, callee: ^Symbol) -> bool {
 
 iteration_adapter_member :: proc(k: ^Checker, source: Type_Id, name: Identifier_Id) -> Symbol_Id {
 	kind := Adapter_Kind.None
-	switch identifier_text(k.c, name) {
-	case "indexed": kind = .Indexed
-	case "reversed": kind = .Reversed
-	case "copied": kind = .Copied
-	case: return INVALID_SYMBOL
+	for adapter_name, adapter in ITERATION_ADAPTER_NAMES {
+		if identifier_text(k.c, name) == adapter_name { kind = adapter }
 	}
+	if kind == .None { return INVALID_SYMBOL }
 	key := Adapter_Key{source, kind, lookup_package(k)}
 	if existing, found := k.c.adapter_members[key]; found { return existing }
 	protocol, found := read_protocol(k, source)

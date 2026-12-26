@@ -594,8 +594,10 @@ check_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_Id, positi
 			annotate_package_alias(ident, alias)
 			return
 		}
-		if v.operand != nil {
-			check_single_expr(k, v.operand)
+		if v.operand == nil {
+			v.type = expected
+		} else if check_single_expr(k, v.operand) != INVALID_TYPE {
+			contribute_listed_members(k, expr_base(v.operand))
 		}
 		return
 	}

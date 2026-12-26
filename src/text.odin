@@ -71,10 +71,7 @@ check_text_operation :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) ->
 		errorf(k.c, v.span, "L0561", "`%s` takes no arguments, found %d", name, len(v.args))
 		return true
 	}
-	// A `cstring_view` is terminated, not measured, so it has none of these;
-	// `to_c_view` needs a `string`'s terminator.
-	kind := type_of(k.c, operand).kind
-	if op == .To_C_View ? kind != .String : kind == .CString_View {
+	if !text_op_available(type_of(k.c, operand).kind, op) {
 		errorf(k.c, sel.span, "L0561", "`%s` is not available on `%s`", name, type_name(k.c, operand))
 		return true
 	}
@@ -105,45 +102,57 @@ check_text_operation :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector) ->
 	return true
 }
 
-// The member each operation is written as.
-@(private = "file", rodata)
-TEXT_OP_NAMES := [Text_Op]string {
-	.None         = "",
-	.Byte_Len     = "byte_len",
-	.Rune_Count   = "rune_count",
-	.Bytes        = "bytes",
-	.Runes        = "runes",
-	.Rune_Offsets = "rune_offsets",
-	.Copy         = "copy",
-	.To_C_View    = "to_c_view",
-	.To_Runes     = "to_runes",
+// The member each operation is written as, and what an editor shows of it.
+Text_Op_Spelling :: struct {
+	name:      string,
+	signature: string,
+}
+
+@(rodata)
+TEXT_OPS := [Text_Op]Text_Op_Spelling {
+	.None         = {},
+	.Byte_Len     = {"byte_len", "proc(self) -> int"},
+	.Rune_Count   = {"rune_count", "proc(self) -> int"},
+	.Bytes        = {"bytes", "proc(self: ^) -> []u8"},
+	.Runes        = {"runes", "proc(self: ^) -> string_view"},
+	.Rune_Offsets = {"rune_offsets", "proc(self: ^) -> Rune_Offsets"},
+	.Copy         = {"copy", "proc(self) -> string"},
+	.To_C_View    = {"to_c_view", "proc(self: ^) -> cstring_view"},
+	.To_Runes     = {"to_runes", "proc(self) -> [dynamic]rune"},
 }
 
 @(private = "file")
 text_op_named :: proc(name: string) -> Text_Op {
-	for op_name, op in TEXT_OP_NAMES {
-		if op_name == name {
+	for spelling, op in TEXT_OPS {
+		if spelling.name == name {
 			return op
 		}
 	}
 	return .None
 }
 
+// A `cstring_view` is terminated, not measured, so it has no operation; `to_c_view`
+// needs a `string`'s terminator.
+text_op_available :: proc(kind: Type_Kind, op: Text_Op) -> bool {
+	return op != .None && (kind == .String || kind == .String_View && op != .To_C_View)
+}
+
 // A constructor written on a text type, `target.name(...)`.
-@(private = "file")
 Text_Constructor :: struct {
 	name:   string,
 	target: Type_Id,
 	op:     Text_Conversion,
+	// What an editor shows of it.
+	signature: string,
 }
 
-@(private = "file", rodata)
+@(rodata)
 TEXT_CONSTRUCTORS := [?]Text_Constructor {
-	{"from_utf8", TYPE_STRING, .String_From_Bytes},
-	{"from_utf8", TYPE_STRING_VIEW, .View_From_Bytes},
-	{"from_utf8_prefix", TYPE_STRING_VIEW, .Prefix_From_Bytes},
-	{"from_bytes", TYPE_CSTRING_VIEW, .C_View_From_Bytes},
-	{"from_runes", TYPE_STRING, .String_From_Runes},
+	{"from_utf8", TYPE_STRING, .String_From_Bytes, "proc(bytes: []u8) -> Option(string)"},
+	{"from_utf8", TYPE_STRING_VIEW, .View_From_Bytes, "proc(bytes: []u8) -> Option(string_view)"},
+	{"from_utf8_prefix", TYPE_STRING_VIEW, .Prefix_From_Bytes, "proc(bytes: []u8) -> string_view"},
+	{"from_bytes", TYPE_CSTRING_VIEW, .C_View_From_Bytes, "proc(bytes: []u8) -> Option(cstring_view)"},
+	{"from_runes", TYPE_STRING, .String_From_Runes, "proc(runes: []rune) -> Option(string)"},
 }
 
 // Asked before the receiver is checked, so another member's name falls through.
