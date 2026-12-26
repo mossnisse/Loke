@@ -8,6 +8,7 @@ group :: proc{taken, other};
 W :: struct { a: int }
 sub :: operator(-) proc(l: W, r: []Absent) -> W { return l; }
 
+typed : proc(x: int) : proc(x: Lost) { }
 plain :: proc(x: int) -> int { return x; }
 
 main :: proc() {
@@ -17,6 +18,7 @@ main :: proc() {
 	view(1);
 	call: proc(x: []Unseen) = plain;
 	group(call);
+	same := call == plain;
 	xs: []Nowhere = [2]int{1, 2};
 
 	text: string = 1; // still reported

@@ -1794,7 +1794,7 @@ check_definition_type :: proc(k: ^Checker, d: ^Decl, id: Symbol_Id) {
 		return
 	}
 	declared := resolve_type_reporting(k, d.declared_type)
-	if declared == INVALID_TYPE || (defines_type && declared == TYPE_TYPE) {
+	if declared == INVALID_TYPE || own != INVALID_TYPE && type_mentions_invalid(k.c, own) || (defines_type && declared == TYPE_TYPE) {
 		return
 	}
 	generic := symbol_is_generic(k, id)

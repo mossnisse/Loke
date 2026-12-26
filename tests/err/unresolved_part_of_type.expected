@@ -5,14 +5,17 @@ L0306
 @9:36
 unknown type `Absent`
 L0306
-@16:20
+@11:32
+unknown type `Lost`
+L0306
+@17:20
 unknown type `Unknown`
 L0306
-@18:18
+@19:18
 unknown type `Unseen`
 L0306
-@20:8
+@22:8
 unknown type `Nowhere`
 L0352
-@22:17
+@24:17
 1 is not representable by `string`

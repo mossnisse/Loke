@@ -2257,6 +2257,9 @@ operator_mismatch :: proc(k: ^Checker, span: Span, op: Token_Kind, type: Type_Id
 
 @(private = "file")
 operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Type_Id) {
+	if type_mentions_invalid(k.c, lhs) || type_mentions_invalid(k.c, rhs) {
+		return
+	}
 	errorf(
 		k.c,
 		span,
@@ -2270,6 +2273,9 @@ operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Ty
 
 @(private = "file")
 operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id) {
+	if type_mentions_invalid(k.c, lhs) || type_mentions_invalid(k.c, rhs) {
+		return
+	}
 	errorf(
 		k.c,
 		span,
