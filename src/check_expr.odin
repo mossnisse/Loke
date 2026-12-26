@@ -2136,6 +2136,8 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 		// The braces are not in the format string, where `{` is a directive.
 		if type_is_slice(k.c, target) || underlying_kind(k.c, target) == .String_View {
 			add_notef(k.c, base.span, "the empty `%s` is written %s, and emptiness is `.len() == 0`", type_name(k.c, target), "`{}`")
+		} else if union_variant_index(k.c, target, intern_identifier(k.c, "none")) >= 0 {
+			add_notef(k.c, base.span, "an absent value is `.none`")
 		} else if type_has_zero(k.c, target) {
 			add_notef(k.c, base.span, "the zero value of `%s` is written %s", type_name(k.c, target), "`{}`")
 		} else {

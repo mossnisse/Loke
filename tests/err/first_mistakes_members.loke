@@ -1,0 +1,42 @@
+package first_mistakes_members;
+import "core:fmt";
+
+// What Loke writes instead, where a member, a conversion, or a value is not there.
+Dog :: struct { name: string, age: int }
+impl Dog {
+	bark :: proc() { fmt.println(self.name); }
+	speak :: proc(self) { fmt.println(name); again(); }
+	again :: proc(self) { }
+}
+Color :: enum { Red, Green }
+
+find :: proc(x: int) -> Option(int) { return .none; }
+
+main :: proc() {
+	color := Color.Red;
+	if (color == Red) { }
+	switch (color) {
+	case Green:
+	}
+	found := find(1);
+	if (found == nil) { }
+	a := found.unwrap();
+	b := "abc".to_upper();
+	c := "abc".length;
+	xs := [3]int{1, 2, 3};
+	xs.sort();
+	d := (4.0).sqrt();
+	e := string(3);
+	f := int("3");
+	fmt.printf("%d", 1);
+	table: map[string]int = {"a": 1, "b": 2};
+	g := lambda;
+}
+
+// A local no path gives a value is reported at its first use.
+unwritten :: proc() {
+	xs: [dynamic]int;
+	xs.append(1);
+	xs.append(2);
+	fmt.println(xs.len());
+}

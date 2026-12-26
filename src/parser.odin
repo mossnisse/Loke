@@ -2981,7 +2981,7 @@ parse_composite_body :: proc(p: ^Parser, type_expr: Expr, lo: u32) -> Expr {
 	advance(p) // `{`
 
 	elements := make([dynamic]Element, 0, 0, p.allocator)
-	malformed := false
+	malformed, colon_reported := false, false
 	for !at(p, .Rbrace) && !at(p, .EOF) {
 		start := current(p)
 		el: Element
@@ -2992,6 +2992,13 @@ parse_composite_body :: proc(p: ^Parser, type_expr: Expr, lo: u32) -> Expr {
 			first = ident_expr(p, take_as(p, .Ident))
 		} else {
 			first = parse_expr(p)
+		}
+		if at(p, .Colon) && !expr_has_error(first) {
+			if !colon_reported {
+				parse_error(p, span_of(p, current(p)), "L0227", "written `=`", "an element's key is followed by `=`: `key = value`")
+			}
+			colon_reported = true
+			p.tokens[p.index].kind = .Assign
 		}
 		if allow(p, .Assign) {
 			el.key = first

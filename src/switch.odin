@@ -77,15 +77,17 @@ check_switch_subject :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 		covered  = make(map[Symbol_Id]bool, 0, context.temp_allocator),
 	}
 	has_default := check_default_cases(k, s)
+	// A case that names nothing may be the one that seems left out.
+	unnamed := s.has_error
 	flow := Flow_Info{}
 	for &entry in s.cases {
 		for value in entry.values {
-			check_case_value(k, value, subject, &cases)
+			unnamed ||= !check_case_value(k, value, subject, &cases)
 		}
 		flow_either(&flow, check_scoped_stmts(k, entry.stmts))
 	}
 
-	s.exhaustive = has_default || !s.has_error && check_exhaustive(k, s, subject, cases.covered)
+	s.exhaustive = has_default || !unnamed && check_exhaustive(k, s, subject, cases.covered)
 	flow.can_fall_through ||= !s.exhaustive
 	return flow
 }
@@ -121,8 +123,9 @@ Case_Values :: struct {
 	covered:  map[Symbol_Id]bool,
 }
 
+// False when `value` names nothing, which is reported.
 @(private = "file")
-check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Case_Values) {
+check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Case_Values) -> (named: bool) {
 	if range, is_range := value.(^Expr_Range); is_range {
 		check_value_expr(k, range.lo, subject, "compare")
 		check_value_expr(k, range.hi, subject, "compare")
@@ -130,36 +133,37 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 		if !type_is_ordered(k.c, subject) {
 			errorf(k.c, range.op_span, "L0355", "`%s` is not ordered, so a range case is not meaningful", type_name(k.c, subject))
 		}
-		return
+		return true
 	}
 	// design.md "switch statement": a case names values, so a type is reported
 	// rather than compared, unless the subject is a `type` itself.
 	if _, is_call := value.(^Expr_Call); !is_call && subject != TYPE_TYPE {
-		if named := resolve_type_syntax(k, value); named != INVALID_TYPE {
+		if type := resolve_type_syntax(k, value); type != INVALID_TYPE {
 			errorf(
 				k.c, expr_span(value), "L0426",
 				"`%s` is a type, and a switch matches values of its subject `%s`, not types; hold the alternatives in a union to match them",
-				type_name(k.c, named), type_name(k.c, subject),
+				type_name(k.c, type), type_name(k.c, subject),
 			)
-			return
+			return false
 		}
 	}
 	if !check_value_expr(k, value, subject, "compare") {
-		return
+		return false
 	}
 	base := expr_base(value)
 	if !base_is_const(base) {
-		return // an ordered dynamic case, compared in source order
+		return true // an ordered dynamic case, compared in source order
 	}
 	if case_value_repeats(k.c, cases, base.const_value) {
 		errorf(k.c, expr_span(value), "L0367", "this value is already covered by an earlier case")
-		return
+		return true
 	}
 	if type_is_enum(k.c, subject) {
 		if member := enum_member_by_value(k.c, subject, base.const_value); member != INVALID_SYMBOL {
 			cases.covered[member] = true
 		}
 	}
+	return true
 }
 
 @(private = "file")
@@ -332,10 +336,11 @@ check_variant_cases :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id) -> F
 	covered := make([]bool, variant_count(k.c, subject), context.temp_allocator)
 	covered_count := 0
 	has_default := check_default_cases(k, s)
+	unnamed := s.has_error
 	flow := Flow_Info{}
 	outer := k.scope
 	for &entry in s.cases {
-		entry.variant_indices = case_variants(k, subject, entry.values, covered, &covered_count)
+		entry.variant_indices = case_variants(k, subject, entry.values, covered, &covered_count, &unnamed)
 		// The payload binding is in the case's scope, so the case opens it here.
 		k.scope = new_scope(k.c, outer, .Local)
 		before := len(k.c.diagnostics)
@@ -349,7 +354,7 @@ check_variant_cases :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id) -> F
 	}
 
 	s.exhaustive = has_default || covered_count == len(covered)
-	if !s.exhaustive && !s.has_error {
+	if !s.exhaustive && !unnamed {
 		report_uncovered_variants(k, s, subject, covered)
 	}
 	flow.can_fall_through ||= !s.exhaustive
@@ -357,13 +362,14 @@ check_variant_cases :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id) -> F
 }
 
 // The variants a case names that no earlier case covers, each marked in
-// `covered` and counted.
+// `covered` and counted. `unnamed` is set by one that names none, which is reported.
 @(private = "file")
-case_variants :: proc(k: ^Checker, subject: Type_Id, values: []Expr, covered: []bool, covered_count: ^int) -> []int {
+case_variants :: proc(k: ^Checker, subject: Type_Id, values: []Expr, covered: []bool, covered_count: ^int, unnamed: ^bool) -> []int {
 	indices := make([dynamic]int, 0, len(values), k.c.semantic_allocator)
 	for value in values {
 		index := case_variant_index(k, subject, value)
 		if index < 0 {
+			unnamed^ = true
 			continue
 		}
 		if covered[index] {

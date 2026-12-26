@@ -1313,6 +1313,8 @@ check_conversion_hook_call :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) 
 		if (target == TYPE_STRING || target == TYPE_STRING_VIEW) &&
 		   (slice_element(k.c, attempted) == TYPE_U8 || (target == TYPE_STRING && underlying_kind(k.c, attempted) == .CString_View)) {
 			add_notef(k.c, v.span, "use `%s.from_utf8(bytes)`, which returns `Option(%s)`", type_name(k.c, target), type_name(k.c, target))
+		} else {
+			note_text_conversion(k, attempted, target)
 		}
 		return
 	}
