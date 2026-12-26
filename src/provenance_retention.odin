@@ -768,7 +768,7 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 	c := graph.k.c
 	proc_type := call_proc_type(c, v)
 	info := underlying_info(c, proc_type)
-	if info == nil {
+	if info == nil || call_plain_clone(c, v) != nil {
 		return
 	}
 	callee := call_contract_declaration(c, v)

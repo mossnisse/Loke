@@ -110,7 +110,7 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 	// Walking the argument above already read the place.
 	if root, path, ok := prov_place_of(graph, argument); ok && !expression_converts_storage(argument) {
 		loan = prov_borrow(graph, root, path, false, expr_span(argument), what)
-	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true); through {
+	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true, again = true); through {
 		// `Type.method(&value)`, or a place behind a pointer, which is borrowed as
 		// `&p^.field` is: for that place only (design.md "Weakening and reborrows").
 		loan = prov_place_loan(graph, carriers, below, false, what, argument, borrows = true)

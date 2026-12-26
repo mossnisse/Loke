@@ -1050,6 +1050,15 @@ checklist.
 
 ### Fixed
 
+- `value.clone(allocator)` holds what `value` borrows and nothing of the allocator, and writes nothing
+  where `value` points, also where `value` is or holds a mutable pointer or view ([Standard
+  customization procedures](docs/design.md#standard-customization-procedures)). With `items` a
+  `[dynamic]^mut T`, `put(inout items, p.clone(items.allocator()))` was `L0641`, and a clone in a local
+  arena `L0536`.
+- `exchange` takes a place reached through a pointer that a call returned, as
+  `exchange(inout s.at(0)^, 3)`, and evaluates the call once
+  ([Exchange](docs/design.md#exchange)). The mutable pointer or view that `exchange` answers, or
+  `unsafe.take` reads out, no longer suspends the place it left. These were `L0512` and `L0641`.
 - A default that borrows a parameter to its left borrows the task's own copy of that argument in a
   `spawn`, so `spawn s = at(P{3})` with `at :: proc(p: P, q: ^P = &p)` is accepted, in a loop too
   ([Spawn statements](docs/design.md#spawn-statements)). It was `L0513`.

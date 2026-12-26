@@ -73,6 +73,18 @@ prov_receiver_contract :: proc(c: ^Compiler, callee: ^Symbol) -> Prov_Receiver_C
 	return .Unwritten
 }
 
+// design.md "Standard customization procedures": the contract of a generated `clone` or
+// `try_clone` that runs no `hook(copy)`, or nil. It copies its receiver part by part, so it
+// writes nothing it is given, and its result holds nothing of the allocator.
+@(private)
+call_plain_clone :: proc(c: ^Compiler, call: ^Expr_Call) -> ^Symbol {
+	callee := symbol_of(c, call_contract_declaration(c, call))
+	if callee == nil || callee.synth != .Clone && callee.synth != .Try_Clone || len(type_copy_hooks(c, callee.owner_type)) > 0 {
+		return nil
+	}
+	return callee
+}
+
 // What an argument is to its call, which decides what it lends (`prov_call_argument`).
 Prov_Argument_Kind :: enum u8 {
 	// A bound slot no argument was written for.

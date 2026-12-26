@@ -333,21 +333,7 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 		// place, so what it reads is moved out rather than copied.
 		first_reborrow := len(graph.reborrows)
 		defer if permutes {
-			for slot in sources {
-				if graph.prov_slots[slot].kind == .Temporary {
-					read := prov_reborrows_deriving(graph, slot)
-					for reborrow in prov_next_reborrow(graph, &read) {
-						reborrow.moved = true
-					}
-				}
-				taken := prov_reborrows_from(graph, slot)
-				for reborrow, at in prov_next_reborrow(graph, &taken) {
-					reborrow.moved ||= at >= first_reborrow
-				}
-			}
-			for slot in sources {
-				graph.prov_slots[slot].moved_out = true
-			}
+			prov_move_out(graph, sources, first_reborrow)
 		}
 		target_type := prov_type(graph, target)
 		drops := false
@@ -386,6 +372,38 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 	}
 }
 
+// Makes a move of what `slots` were read out of, and of what was copied from them since
+// the reborrow `first`: no copy stays behind to be suspended (`Prov_Reborrow.moved`).
+@(private)
+prov_move_out :: proc(graph: ^Flow_Graph, slots: []int, first: int) {
+	for slot in slots {
+		if graph.prov_slots[slot].kind == .Temporary {
+			read := prov_reborrows_deriving(graph, slot)
+			for reborrow in prov_next_reborrow(graph, &read) {
+				reborrow.moved = true
+			}
+			graph.prov_slots[slot].moved_out = true
+		}
+		taken := prov_reborrows_from(graph, slot)
+		for reborrow, at in prov_next_reborrow(graph, &taken) {
+			reborrow.moved ||= at >= first
+		}
+	}
+}
+
+// What the value `place` holds borrows, read out for good: no copy of it stays in the
+// place (`prov_move_out`).
+@(private)
+prov_moved_content :: proc(graph: ^Flow_Graph, place: Expr, span: Span) -> []int {
+	type := prov_type(graph, place)
+	first := len(graph.reborrows)
+	read := walk_flow_expr(graph, place)
+	out := prov_project_content(graph, read, type, nil, type, span)
+	prov_move_out(graph, read, first)
+	prov_move_out(graph, out, first)
+	return out
+}
+
 // design.md "Exchange": `old := place; place = value; return old`, for loans as
 // for regions. The place is evaluated once and before `value`, as a destination
 // of a multiple assignment is before those after it (`prov_assign_destinations`):
@@ -403,16 +421,16 @@ prov_assign :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, value_loans: [][]int) {
 prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: string, takes_old: bool, keeps_loans := true) -> (old: []int) {
 	outer := graph.prepared
 	defer graph.prepared = outer
-	type := prov_type(graph, place)
 	root, path, named := prov_place_of(graph, place)
 	destination := Prov_Destination{read = true}
 	if _, _, is_result := prov_inout_result_store(graph, place, walk = false); is_result {
 		// design.md "`inout` results": the call is made here and borrows its
 		// `inout` arguments until the place it names is written, so `value`
 		// touches neither, and what the place holds is read at once.
-		held := walk_flow_expr(graph, place)
 		if takes_old {
-			old = prov_project_content(graph, held, type, nil, type, span)
+			old = prov_moved_content(graph, place, span)
+		} else {
+			walk_flow_expr(graph, place)
 		}
 		destination.through, destination.below, destination.walked = prov_inout_result_store(graph, place, walk = false)
 	} else {
@@ -431,7 +449,7 @@ prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: s
 	}
 	prov_end_hold(graph, hold, later)
 	if takes_old && !destination.walked {
-		old = prov_project_content(graph, walk_flow_expr(graph, place), type, nil, type, span)
+		old = prov_moved_content(graph, place, span)
 	}
 	if named {
 		prov_access(graph, root, path, .Invalidate, span, verb)

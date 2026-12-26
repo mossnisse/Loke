@@ -1,0 +1,27 @@
+L0641
+@16:12
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@24:2
+`p` cannot be used here: a mutable reborrow of it is still in use
+L0526
+@27:62
+this pointer cannot be returned: `n` ends when this procedure returns
+L0511
+@32:2
+this write of `xs` is not compatible with the read-only slice of it that is still in use
+L0641
+@37:2
+`view` cannot be used here: a mutable reborrow of it is still in use
+L0537
+@43:3
+cleaning up `arena` would end an allocator control block whose handle is still in use
+L0592
+@52:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0507
+@52:9
+this return clones part of `copied`, which may allocate
+L0513
+@61:9
+this pointer is used after `n`, the local it borrows, has ended

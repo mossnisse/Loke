@@ -202,7 +202,7 @@ prov_call_result :: proc(
 	// design.md "Shared ownership": the payload's borrows land below the handle's
 	// one step, as for a box; the library body hides them in a `rawptr`.
 	if payload, fallible := shared_constructor_payload(c, v); payload != nil {
-		return prov_boxed_content(graph, v, actuals[0], prov_type(graph, payload), fallible)
+		return prov_wrapped_content(graph, v, actuals[0], prov_type(graph, payload), fallible ? 2 : 1)
 	}
 	// A conversion's result is its operand, carrier by carrier: a distinct
 	// type and its underlying type share one carrier shape.
@@ -213,6 +213,12 @@ prov_call_result :: proc(
 		return prov_project_content(graph, actuals[0], expr_base(v.bound[0]).type, nil, result_type, v.span)
 	}
 	callee := call_contract_declaration(c, v)
+	if clone := call_plain_clone(c, v); clone != nil && prov_type(graph, v.bound[0]) == clone.owner_type {
+		if type_is_carrier(c, result_type) {
+			return actuals[0]
+		}
+		return prov_wrapped_content(graph, v, actuals[0], clone.owner_type, clone.synth == .Try_Clone ? 1 : 0)
+	}
 	direct := prov_has_direct_body(c, callee)
 	prov_note_summary_dependency(graph, callee)
 	out: []int

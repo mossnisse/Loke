@@ -80,6 +80,9 @@ Prov_State :: struct {
 	// the call's actual joins with its borrow of that place: a load through the
 	// receiver reads these at its path rather than through them.
 	receiver_content: map[^Expr_Call][]int,
+	// What each computed carrier a place is reached through, as `f(p)` in `f(p)^.x`,
+	// held where it was last evaluated: a place found again does not evaluate it.
+	computed_carriers: map[^Expr_Base][]int,
 	// Per call whose built pack copies in a spread, its operands' loans apart,
 	// which the call's actual for the pack joins (`prov_argument_kept`).
 	pack_operands: map[^Expr_Call]Prov_Pack_Operands,

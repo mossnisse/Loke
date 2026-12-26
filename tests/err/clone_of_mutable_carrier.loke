@@ -1,0 +1,64 @@
+// design.md "Standard customization procedures", "Weakening and reborrows": a clone that runs no
+// `hook(copy)` holds what its receiver does, with a mutable carrier in it a reborrow of the
+// one it was copied from.
+// tests/run/clone_of_mutable_carrier.loke holds what stays legal.
+package main;
+
+import "core:mem";
+
+View :: struct { to: ^mut int, seen: []int, owned: [dynamic]int }
+Handle :: struct { from: mem.Allocator, count: int }
+
+twice :: proc() {
+	n := 1;
+	p := &mut n;
+	first := p.clone();
+	second := p.clone();
+	first^ = 1;
+	second^ = 2;
+}
+source_used :: proc() {
+	n := 1;
+	p := &mut n;
+	copied := p.clone();
+	p^ = 2;
+	copied^ = 1;
+}
+outlived :: proc() -> ^mut int { n := 1; p := &mut n; return p.clone(); }
+part_written :: proc() -> int {
+	n := 1;
+	xs := [2]int{1, 2};
+	copied := View{&mut n, xs[:], {}}.clone();
+	xs[0] = 3;
+	return copied.seen[0];
+}
+part_used :: proc(view: View) {
+	copied := view.try_clone() or_else panic("");
+	view.to^ = 1;
+	copied.to^ = 2;
+}
+handle_outlived :: proc() {
+	kept := Handle{};
+	{
+		arena := mem.Arena{};
+		handle := Handle{arena.allocator(), 1};
+		kept = handle.clone();
+	}
+	_ = kept.from;
+}
+owned_outlives_region :: proc(view: View) -> [dynamic]int {
+	arena := mem.Arena{};
+	copied := view.clone(arena.allocator());
+	return copied.owned;
+}
+element_outlived :: proc() -> int {
+	views := [dynamic]View{};
+	{
+		n := 1;
+		view := View{&mut n, {}, {}};
+		views.append(view.clone());
+	}
+	return views[0].to^;
+}
+
+main :: proc() {}
