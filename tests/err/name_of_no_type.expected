@@ -1,0 +1,25 @@
+L0306
+@11:4
+`SIZE` is a constant, not a type
+L0306
+@12:4
+`count` is a variable, not a type
+L0306
+@13:4
+`make_one` is a procedure, not a type
+L0306
+@14:4
+`fmt` is a package, not a type
+L0306
+@15:4
+`SIZE` is a constant, not a type
+L0306
+@18:5
+`given` is a parameter, not a type
+L0306
+@19:5
+`size_of` is a procedure, not a type
+L0341
+@22:12
+`count` is a mutable variable and cannot be read at compile time
+an array length is required at compile time

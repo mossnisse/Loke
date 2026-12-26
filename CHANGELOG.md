@@ -740,6 +740,9 @@ checklist.
 
 ### Changed
 
+- A name used as a type that is declared as something else is reported as what it is, "`SIZE` is a
+  constant, not a type", rather than as unknown, and a type whose own declaration was rejected is no
+  longer reported as unknown by each use of its name.
 - A default that moves or drops a parameter to its left is reported where it is declared, called or
   not, and a call no longer says to move the owner "out of the aggregate" ([Default
   values](docs/design.md#default-values)).

@@ -1,0 +1,28 @@
+package name_of_no_type;
+
+import "core:fmt";
+
+// A name that is declared, but not as a type, is reported as what it is. One
+// whose own declaration failed is not reported again by each use.
+SIZE :: 3;
+count := 1;
+make_one :: proc() {}
+
+a: SIZE;
+b: count;
+c: make_one;
+d: fmt;
+e: SIZE(int);
+
+body :: proc(given: int) {
+	f: given;
+	g: size_of;
+}
+
+Broken :: [count]int;
+Renamed :: Broken;
+h: Broken;
+i: Renamed;
+uses :: proc(x: Broken) -> Renamed { return x; }
+
+main :: proc() { fmt.println(); }

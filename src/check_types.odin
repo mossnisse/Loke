@@ -907,9 +907,37 @@ report_unresolved_name :: proc(k: ^Checker, ident: ^Expr_Ident) {
 		errorf(k.c, ident.span, "L0431", "`%s` is generic and needs its arguments, as in `%s(...)`", ident.name, ident.name)
 		return
 	}
-	// design.md "`type` and `typeid`": a typeid is not usable as a type.
-	if sym := symbol_of(k.c, named); sym != nil && sym.kind == .Const && type_underlying(k.c, sym.type) == TYPE_TYPEID {
-		errorf(k.c, ident.span, "L0306", "`%s` is a `typeid` value, not a type", ident.name)
+	report_name_of_no_type(k, ident)
+}
+
+// `ident` names a declaration that is no type, one that was rejected and has said
+// why, or nothing.
+@(private = "file")
+report_name_of_no_type :: proc(k: ^Checker, ident: ^Expr_Ident) {
+	what := ""
+	if sym := symbol_of(k.c, lookup_symbol(k.scope, identifier_of(k.c, ident))); sym != nil {
+		#partial switch sym.kind {
+		case .Var:
+			what = "a variable"
+		case .Parameter:
+			what = "a parameter"
+		case .Proc, .Proc_Group, .Builtin:
+			what = "a procedure"
+		case .Package_Alias:
+			what = "a package"
+		case .Const:
+			// Its own declaration's error, or that of one it names, is enough.
+			if sym.type == INVALID_TYPE && sym.decl != nil && sym.decl.check_state == .Checked && any_error_reported(k.c) {
+				return
+			}
+			// design.md "`type` and `typeid`": a typeid is not usable as a type.
+			if sym.type != INVALID_TYPE {
+				what = type_underlying(k.c, sym.type) == TYPE_TYPEID ? "a `typeid` value" : "a constant"
+			}
+		}
+	}
+	if what != "" {
+		errorf(k.c, ident.span, "L0306", "`%s` is %s, not a type", ident.name, what)
 		return
 	}
 	errorf(k.c, ident.span, "L0306", "unknown type `%s`", ident.name)
@@ -956,10 +984,11 @@ report_unresolved_call :: proc(k: ^Checker, call: ^Expr_Call) {
 			return
 		}
 	}
-	errorf(k.c, expr_span(call.callee), "L0306", "unknown type `%s`", name)
 	if ident, is_ident := call.callee.(^Expr_Ident); is_ident {
-		note_unknown_name(k, ident.name, ident.span, types_only = true)
+		report_name_of_no_type(k, ident)
+		return
 	}
+	errorf(k.c, expr_span(call.callee), "L0306", "unknown type `%s`", name)
 }
 
 // The component of a composed type that did not resolve, or nil.

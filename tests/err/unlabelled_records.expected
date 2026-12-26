@@ -16,9 +16,9 @@ cannot initialise `proc() -> (int, bool)` with `proc() -> (n: int, ok: bool)
 
 L0306
 @17:8
-unknown type `a`
+`a` is a variable, not a type
 parentheses around a comma list describe a record type; a record value is written `{...}`
 
 L0306
 @17:11
-unknown type `b`
+`b` is a variable, not a type
