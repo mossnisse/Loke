@@ -918,6 +918,7 @@ init_semantic_stores :: proc(c: ^Compiler) {
 	c.procedure_instances = make(map[Symbol_Id]^Instance, c.semantic_allocator)
 	c.alias_expansions = make(map[string]Type_Id, c.semantic_allocator)
 	c.instantiation_stack = make([dynamic]Instantiation_Frame, 0, 8, c.semantic_allocator)
+	c.open_signature_parts = make([dynamic]Expr, c.semantic_allocator)
 	c.pending_impl_instances = make([dynamic]Pending_Impl, 0, 4, c.semantic_allocator)
 	c.queued_instances = make([dynamic]Queued_Instance, c.semantic_allocator)
 	c.installing = make([dynamic][]Impl_Install, c.semantic_allocator)
