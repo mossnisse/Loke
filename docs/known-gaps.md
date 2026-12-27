@@ -75,6 +75,19 @@ With `shared = table[:];` written in `f`, or `publish(&table)` with an `@(escape
 `wipe()` is `L0512`. Closing this takes a summary of which globals each body leaves in which others, and
 a rule for a body that starts with one global borrowing another.
 
+### A borrow from a `self: ^` slot of a `dyn` parameter cannot be returned
+
+design.md "Borrowed dynamic interface values" gives a slot the viewed value, which outlives a procedure
+that received the view. What a `self: ^` slot returns is taken to borrow the parameter holding the view
+instead:
+
+```loke
+Source :: interface($Self: type) { slot view: proc(self: ^) -> []int; }
+of :: proc(source: dyn Source) -> []int { return source.view(); }   // error[L0526]
+```
+
+With the slot written `proc(self)` it is accepted.
+
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union
