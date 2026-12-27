@@ -368,14 +368,15 @@ prov_element_field :: proc(v: ^Expr_Composite, index: int) -> int {
 	return index < len(v.field_indices) ? v.field_indices[index] : -1
 }
 
-// design.md "Unions": a variant's payload sits under the wildcard alternative.
+// design.md "Values that contain borrows": what a construction of alternative
+// `variant` holds, which is all below that alternative's own step.
 @(private)
-prov_variant_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, loans: []int) -> []int {
+prov_variant_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, variant: int, loans: []int) -> []int {
 	content := prov_temp_content(graph, prov_type(graph, v))
 	if len(content) == 0 {
 		return nil
 	}
-	prefix := prov_extend(graph, nil, proj_wild())
+	prefix := prov_extend(graph, nil, proj_field(variant))
 	payload_type := INVALID_TYPE
 	if len(v.bound) == 1 && v.bound[0] != nil {
 		payload_type = prov_type(graph, v.bound[0])
@@ -506,7 +507,8 @@ prov_part_sources :: proc(graph: ^Flow_Graph, slot: int, prefix: []Proj_Step, lo
 }
 
 // A read's slots are relative to the value read, so a later projection can
-// select its own fields.
+// select its own fields. A union read as a wider one gives each alternative what
+// the narrower one's of that label holds (design.md "Widening by label").
 @(private)
 prov_project_content :: proc(
 	graph: ^Flow_Graph,
@@ -522,8 +524,13 @@ prov_project_content :: proc(
 	}
 	content := prov_temp_content(graph, result_type)
 	selected := make([][]int, len(content), graph.alloc)
+	read := prov_type_at(graph.k.c, source_type, path)
+	widens := union_widens_to(graph.k.c, read, result_type)
 	for slot, index in content {
-		full := prov_concat_path(graph, path, graph.prov_slots[slot].path)
+		below, possible := graph.prov_slots[slot].path, true
+		if widens { below, possible = prov_widened_path(graph, read, result_type, below) }
+		if !possible { continue }
+		full := prov_concat_path(graph, path, below)
 		graph.prov_slots[slot].precision |= path_precision(full)
 		selected[index] = prov_select_content(graph, sources, source_type, full)
 		prov_emit(graph, Prov_Event{kind = .Live, sources = selected[index], span = span, reads_only = reads_only})
@@ -900,7 +907,7 @@ prov_define_content :: proc(
 		}
 		path := entry.path[min(len(written), len(entry.path)):]
 		sources := prov_select_content(graph, from, type, path)
-		// A path standing for many places (container elements, union alternatives)
+		// A path standing for many places, as container elements are,
 		// joins, as does a fallible write; a known whole-path write replaces.
 		partial_truncated_write := entry.content_truncated && len(written) > len(entry.path)
 		whole_replacement := (!indistinct && path_has_prefix(entry.path, written)) ||
@@ -915,7 +922,7 @@ prov_define_content :: proc(
 }
 
 // Defines each of `slots`, parts of one value, as holding its entry of `sources`. A
-// borrow that may be in several, as in either of two variants of a union, is weakened
+// borrow that may be in several, as in any element of an array, is weakened
 // only where each is read-only.
 @(private)
 prov_define_parts :: proc(
@@ -1104,18 +1111,13 @@ prov_publish_view_content :: proc(
 			return
 		}
 		if sym := symbol_of(graph.k.c, id); sym != nil && !type_is_carrier(graph.k.c, sym.type) {
-			// Region paths distinguish union tags; carrier shapes use a wildcard
-			// for the payload. Convert only the alias prefix, not the leaf path.
-			borrowed := make([]Proj_Step, len(prefix), graph.alloc)
 			current := sym.type
 			exact := unique && path_precision(prefix) == {}
-			for step, index in prefix {
-				kind := underlying_kind(graph.k.c, current)
-				borrowed[index] = kind == .Union ? proj_wild() : step
-				if step.kind == .Wild && kind != .Box { exact = false }
+			for step in prefix {
+				if step.kind == .Wild && underlying_kind(graph.k.c, current) != .Box { exact = false }
 				current = prov_type_at(graph.k.c, current, {step})
 			}
-			written := prov_concat_path(graph, borrowed, path)
+			written := prov_concat_path(graph, prefix, path)
 			// This is the binding slot's complete content, including any join
 			// for a partial write. A selected tag does not make that leaf partial.
 			// design.md "Values that contain borrows": a possible target keeps
@@ -1663,7 +1665,7 @@ prov_or_return_escape :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix, operand_loan
 	}
 	from := shape.failure_type
 	into := target.failure_type
-	escaping := prov_payload_content(graph, operand_loans, prov_type(graph, v.operand), from, v.span)
+	escaping := prov_payload_content(graph, operand_loans, prov_type(graph, v.operand), {shape.failure}, from, v.span)
 	if failure_assignment_borrows(graph.k.c, from, into) {
 		if root, path, is_place := prov_place_of(graph, v.operand); is_place {
 			block, index := prov_access(graph, root, path, .Read, v.span)
@@ -1929,9 +1931,9 @@ prov_bind_case_name :: proc(
 		if is_ref {
 			prov_emit(graph, Prov_Event{kind = .Rebind, root = prov_root_for_symbol(graph, symbol), span = span})
 		}
-		prov_bind_view(graph, symbol, prov_subject_view(graph, s.subject, is_ref, slot, shared_view))
+		prov_bind_view(graph, symbol, prov_subject_view(graph, s.subject, is_ref, variants, slot, shared_view))
 		if !is_ref {
-			prov_note_view_use(graph, symbol, s.subject, slot)
+			prov_note_view_use(graph, symbol, s.subject, variants, slot)
 		}
 	} else {
 		root := prov_root_for_symbol(graph, symbol)

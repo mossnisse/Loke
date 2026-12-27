@@ -226,29 +226,6 @@ Without `log` it is accepted, and so it is with `parser: ^mut Parser`, or where 
 itself. A parser that hands out text of its source through a lexer that also keeps an error list meets
 it at its second token.
 
-### A failure is held to borrow what only the success does
-
-design.md "Values that contain borrows" gives a union's alternatives carrier paths of their own. A
-call's `Result` is held to borrow, in both alternatives, what either one does, so an error that can hold
-a borrow cannot leave a procedure once the success borrows a local, though the error here is a literal:
-
-```loke
-View :: struct { bytes: []u8 }
-open :: proc(bytes: []u8) -> Result(View, string_view) {
-	if (bytes.len() == 0) { return .err("empty"); }
-	return .ok(View{bytes});
-}
-size :: proc() -> Result(int, string_view) {
-	local: [dynamic]u8 = {};
-	view := open(local[:]) or_return;         // error[L0526]: ... `local` ends when this procedure returns
-	return .ok(view.bytes.len());
-}
-```
-
-`return .err(error)` from a `case .err(error)` is refused in the same way. An error that owns its text,
-or a failure operand that borrows nothing, as in `or_return "empty"`, avoids it. A parser that hands
-out views and errors with a `string_view` in them meets this at every caller that owns the input.
-
 ### A pointer into a box bound by a pattern is unknown storage at a call
 
 A procedure may return a pointer into its parameter, and `@(escape=stored)` lets the caller store it.

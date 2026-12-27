@@ -260,7 +260,7 @@ prov_input_stored_copy :: proc(graph: ^Flow_Graph, id: Value_Id, path, copy_from
 		defer graph.expansion = expansion
 		graph.expansion = value.expansion
 		source, type = prov_value_beneath(graph, id, .Widening), value.widened_from
-		mapped, possible := prov_widened_region_path(graph, type, value.type, path)
+		mapped, possible := prov_widened_path(graph, type, value.type, path)
 		if !possible { return Prov_Component{} }
 		selected = mapped
 	}

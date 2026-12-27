@@ -1160,6 +1160,10 @@ checklist.
   counts as handing on what the other holds, where the record has two pointer fields ([Weakening
   and reborrows](docs/design.md#weakening-and-reborrows)). Linking `b` to `c` and then `a` to `b` in
   a procedure made each call of it `L0641`.
+- An alternative of a union borrows only what was put in it, not what another alternative holds
+  ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). An error that is a
+  literal, or any that borrows nothing of a local, now leaves a procedure through `or_return` or
+  `case .err(error)` also where the success borrows a local. It was `L0526`.
 - What a `return` copies out of a field, a parameter, or a payload has storage from the default
   allocator, and so has what a conditional, an `or_else`, or an `or_return` copies out of a place
   ([Region tracking](docs/design.md#region-tracking)). `return page.items`, with `page` built in a

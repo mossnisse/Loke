@@ -2161,7 +2161,7 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 					if consumes { prov_note_scope_drop(graph, field.type, c.span, "this field") }
 					continue
 				}
-				sources := prov_case_field(graph, s, field, subject, c.span)
+				sources := prov_case_field(graph, s, c, field, subject)
 				prov_bind_case_name(graph, s, field.symbol, field.is_ref, sources, c.span, consumes, c.variant_indices, &shared_view, field.slot)
 			}
 		} else {
@@ -2215,6 +2215,17 @@ walk_flow_each :: proc(graph: ^Flow_Graph, exprs: []Expr) {
 walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 	assert(!graph.replaying_facts, "fact replay evaluated source syntax")
 	prov := graph.mode != .Lifecycle
+	// design.md "Widening by label": the smaller union is evaluated, and then each
+	// of its alternatives is one of the larger.
+	if prov && expr_base(e) != nil {
+		repr := prov_repr(graph, e)
+		if union_widens_to(graph.k.c, repr.widened_from, repr.type) {
+			prov_begin_conversion(graph, e, .Widening)
+			narrow := walk_flow_expr(graph, e)
+			prov_end_conversion(graph)
+			return prov_project_content(graph, narrow, repr.widened_from, nil, repr.type, expr_span(e))
+		}
+	}
 	if prov {
 		prov_note_proc_value(graph, e)
 	}
@@ -2509,9 +2520,9 @@ walk_flow_cond :: proc(graph: ^Flow_Graph, v: ^Expr_Cond) -> []int {
 @(private = "file")
 walk_flow_or_else :: proc(graph: ^Flow_Graph, v: ^Expr_Or_Else) -> []int {
 	value_loans := walk_flow_expr(graph, v.value)
-	drops_error :: proc(graph: ^Flow_Graph, v: ^Expr_Or_Else) {
+	shape, _ := fallible_of(graph.k.c, prov_type(graph, v.value))
+	drops_error :: proc(graph: ^Flow_Graph, v: ^Expr_Or_Else, shape: Fallible) {
 		if graph.mode != .Lifecycle && !v.borrows {
-			shape, _ := fallible_of(graph.k.c, prov_type(graph, v.value))
 			prov_drop_effects(graph, shape.failure_type, v.span, "the replaced error", unnamed = true)
 		}
 	}
@@ -2519,19 +2530,19 @@ walk_flow_or_else :: proc(graph: ^Flow_Graph, v: ^Expr_Or_Else) -> []int {
 	// which runs the cleanups the statement would, and only success resumes.
 	if v.exit != nil {
 		resume := fork_flow_branch(graph)
-		drops_error(graph, v)
+		drops_error(graph, v, shape)
 		walk_flow_stmt(graph, v.exit)
 		graph.current = resume
-		return prov_payload_content(graph, value_loans, prov_type(graph, v.value), prov_type(graph, v), v.span)
+		return prov_payload_content(graph, value_loans, prov_type(graph, v.value), {shape.success}, prov_type(graph, v), v.span)
 	}
 	arms := begin_arms(graph)
 	merge := fork_flow_branch(graph)
-	drops_error(graph, v)
+	drops_error(graph, v, shape)
 	fallback_loans := walk_flow_expr(graph, v.fallback)
 	forget_arm_values(graph, arms, fallback_loans)
 	link(graph, graph.current, merge)
 	graph.current = merge
-	payload := prov_payload_content(graph, value_loans, prov_type(graph, v.value), prov_type(graph, v), v.span)
+	payload := prov_payload_content(graph, value_loans, prov_type(graph, v.value), {shape.success}, prov_type(graph, v), v.span)
 	return prov_join(graph, payload, fallback_loans)
 }
 
@@ -2542,11 +2553,11 @@ walk_flow_or_else :: proc(graph: ^Flow_Graph, v: ^Expr_Or_Else) -> []int {
 walk_flow_or_return :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix, operand_loans: []int) -> []int {
 	prov := graph.mode != .Lifecycle
 	resume := fork_flow_branch(graph)
+	shape, _ := fallible_of(graph.k.c, prov_type(graph, v.operand))
 	if v.failure_exit != nil {
-		shape, _ := fallible_of(graph.k.c, prov_type(graph, v.operand))
 		if prov && v.failure_maps {
 			graph.propagated_errors[v] = prov_payload_content(
-				graph, operand_loans, prov_type(graph, v.operand), shape.failure_type, v.span,
+				graph, operand_loans, prov_type(graph, v.operand), {shape.failure}, shape.failure_type, v.span,
 			)
 		} else if prov && !v.borrows {
 			// A replacement drops a temporary's error before it runs.
@@ -2566,7 +2577,7 @@ walk_flow_or_return :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix, operand_loans:
 		emit_cleanups(graph, 0, v, failing = true)
 	}
 	graph.current = resume
-	return prov_payload_content(graph, operand_loans, prov_type(graph, v.operand), prov_type(graph, v), v.span)
+	return prov_payload_content(graph, operand_loans, prov_type(graph, v.operand), {shape.success}, prov_type(graph, v), v.span)
 }
 
 @(private = "file")
@@ -2608,7 +2619,6 @@ walk_flow_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		}
 		return prov_project_content(graph, loans, prov_type(graph, v.bound[0]), {proj_wild()}, prov_type(graph, v), v.span)
 	case Call_Union_As:
-		// Both unions keep their payloads below one wildcard.
 		loans := walk_flow_expr(graph, v.bound[0])
 		if graph.mode == .Lifecycle {
 			return nil
@@ -2616,14 +2626,15 @@ walk_flow_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		// It clones the payload out, of a temporary that ends with the statement.
 		prov_note_temporary(graph, v.bound[0])
 		from, payload := prov_type(graph, v.bound[0]), union_variant_payload(graph.k.c, prov_type(graph, v.bound[0]), operation.index)
-		prov_copy_of_held_effects(graph, payload, prov_project_content(graph, loans, from, {proj_wild()}, payload, v.span), v.span)
-		return prov_project_content(graph, loans, from, nil, prov_type(graph, v), v.span)
+		held := prov_project_content(graph, loans, from, {proj_field(operation.index)}, payload, v.span)
+		prov_copy_of_held_effects(graph, payload, held, v.span)
+		return prov_wrapped_content(graph, v, held, payload, 1)
 	case Call_Union_Construct:
 		loans: []int
 		if len(v.bound) == 1 {
 			loans = walk_flow_expr(graph, v.bound[0])
 		}
-		return graph.mode == .Lifecycle ? nil : prov_variant_content(graph, v, loans)
+		return graph.mode == .Lifecycle ? nil : prov_variant_content(graph, v, operation.index, loans)
 	case Call_Reflect:
 		// `field.get(value)` reads the place `field.pointer(value)^`.
 		if operation.op == .Field_Get {

@@ -1,0 +1,24 @@
+L0526
+@12:11
+this string view cannot be returned: `text` ends when this procedure returns
+L0526
+@18:27
+this string view cannot be returned: `text` ends when this procedure returns
+L0526
+@25:9
+this slice cannot be returned: `local` ends when this procedure returns
+L0526
+@37:24
+this slice cannot be returned: `local` ends when this procedure returns
+L0526
+@44:24
+this slice cannot be returned: `local` ends when this procedure returns
+L0526
+@53:24
+this slice cannot be returned: `local` ends when this procedure returns
+L0526
+@66:24
+this slice cannot be returned: `local` ends when this procedure returns
+L0526
+@75:9
+this slice cannot be returned: `local` ends when this procedure returns

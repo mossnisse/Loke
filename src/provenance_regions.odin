@@ -92,7 +92,7 @@ prov_root_is_parameter :: proc(graph: ^Flow_Graph, root: Root_Id) -> bool {
 }
 
 @(private)
-prov_widened_region_path :: proc(graph: ^Flow_Graph, from, to: Type_Id, path: []Proj_Step) -> ([]Proj_Step, bool) {
+prov_widened_path :: proc(graph: ^Flow_Graph, from, to: Type_Id, path: []Proj_Step) -> ([]Proj_Step, bool) {
 	if len(path) == 0 { return path, true }
 	if path[0].kind != .Field { return path, true }
 	for _, index in type_of(graph.k.c, from).variants {
@@ -127,7 +127,7 @@ prov_error_region_at :: proc(graph: ^Flow_Graph, error: Prov_Form_Error, path: [
 	from := shape.failure_type
 	path := path
 	if union_widens_to(graph.k.c, from, target) {
-		mapped, possible := prov_widened_region_path(graph, from, target, path)
+		mapped, possible := prov_widened_path(graph, from, target, path)
 		if !possible { return Region_Set{} }
 		path = mapped
 	}

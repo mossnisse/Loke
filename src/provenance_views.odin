@@ -3,11 +3,17 @@
 // definition of a local view takes from a fresh borrow (`Prov_View_Def`).
 package lokec
 
-// The payload under a union's wildcard alternative: unwrapping keeps every borrow
-// the wrapper carried.
+// The step to the payload an unwrapping or a case of `variants` names. A case of
+// several names whichever the value holds.
+@(private = "file")
+prov_variant_step :: proc(variants: []int) -> Proj_Step {
+	return len(variants) == 1 ? proj_field(variants[0]) : proj_wild()
+}
+
+// The payload of `variants`: unwrapping keeps every borrow the wrapper carried there.
 @(private)
 prov_payload_content :: proc(
-	graph: ^Flow_Graph, loans: []int, subject_type, payload_type: Type_Id, span: Span,
+	graph: ^Flow_Graph, loans: []int, subject_type: Type_Id, variants: []int, payload_type: Type_Id, span: Span,
 ) -> []int {
 	if len(loans) == 0 || payload_type == INVALID_TYPE || payload_type == subject_type {
 		return loans
@@ -15,7 +21,7 @@ prov_payload_content :: proc(
 	if !type_is_union(graph.k.c, subject_type) {
 		return loans
 	}
-	return prov_project_content(graph, loans, subject_type, {proj_wild()}, payload_type, span)
+	return prov_project_content(graph, loans, subject_type, {prov_variant_step(variants)}, payload_type, span)
 }
 
 @(private)
@@ -26,20 +32,20 @@ prov_case_payload :: proc(
 		return subject
 	}
 	return prov_payload_content(
-		graph, subject, prov_type(graph, s.subject), entry.binding_type, entry.span,
+		graph, subject, prov_type(graph, s.subject), entry.variant_indices, entry.binding_type, entry.span,
 	)
 }
 
 // One field of the payload a case binds (design.md "Inspecting a union").
 @(private)
 prov_case_field :: proc(
-	graph: ^Flow_Graph, s: ^Stmt_Switch, field: Case_Field, subject: []int, span: Span,
+	graph: ^Flow_Graph, s: ^Stmt_Switch, entry: Switch_Case, field: Case_Field, subject: []int,
 ) -> []int {
 	if len(subject) == 0 || s.subject == nil {
 		return subject
 	}
-	path := []Proj_Step{proj_wild(), proj_field(field.slot)}
-	return prov_project_content(graph, subject, prov_type(graph, s.subject), path, field.type, span)
+	path := prov_payload_path(graph, nil, entry.variant_indices, field.slot)
+	return prov_project_content(graph, subject, prov_type(graph, s.subject), path, field.type, entry.span)
 }
 
 // The loans a binding that views another place holds, which a borrow of it holds
@@ -91,12 +97,12 @@ prov_root_view_at :: proc(graph: ^Flow_Graph, root: Root_Id, path: []Proj_Step) 
 // carriers the subject view holds. A field binding, `slot` at or above zero,
 // uses only its field.
 @(private)
-prov_note_view_use :: proc(graph: ^Flow_Graph, id: Symbol_Id, subject: Expr, slot := -1) {
+prov_note_view_use :: proc(graph: ^Flow_Graph, id: Symbol_Id, subject: Expr, variants: []int, slot := -1) {
 	sym := symbol_of(graph.k.c, id)
 	if sym == nil || subject == nil || !type_carries_borrow(graph.k.c, sym.type).mutable {
 		return
 	}
-	payload := prov_payload_path(graph, nil, slot)
+	payload := prov_payload_path(graph, nil, variants, slot)
 	if root, path, ok := prov_place_of(graph, subject); ok {
 		if slots := prov_content_at(graph, root, prov_concat_path(graph, path, payload)); len(slots) > 0 {
 			graph.view_uses[id] = Prov_View_Use{slots = slots}
@@ -112,8 +118,8 @@ prov_note_view_use :: proc(graph: ^Flow_Graph, id: Symbol_Id, subject: Expr, slo
 // Where a case's binding is below `base`, where the subject is: the payload, or
 // with `slot` one of its fields.
 @(private = "file")
-prov_payload_path :: proc(graph: ^Flow_Graph, base: []Proj_Step, slot: int) -> []Proj_Step {
-	path := prov_extend(graph, base, proj_wild())
+prov_payload_path :: proc(graph: ^Flow_Graph, base: []Proj_Step, variants: []int, slot: int) -> []Proj_Step {
+	path := prov_extend(graph, base, prov_variant_step(variants))
 	return slot >= 0 ? prov_extend(graph, path, proj_field(slot)) : path
 }
 
@@ -138,7 +144,9 @@ Prov_Case_View :: struct {
 // carriers themselves, not a capture of them, and lends only its place, as
 // `s[k].first` does (design.md "Places and overlap").
 @(private)
-prov_subject_view :: proc(graph: ^Flow_Graph, subject: Expr, mutable: bool, slot: int, shared: ^Prov_Case_View) -> []int {
+prov_subject_view :: proc(
+	graph: ^Flow_Graph, subject: Expr, mutable: bool, variants: []int, slot: int, shared: ^Prov_Case_View,
+) -> []int {
 	if subject == nil {
 		return nil
 	}
@@ -146,7 +154,7 @@ prov_subject_view :: proc(graph: ^Flow_Graph, subject: Expr, mutable: bool, slot
 	root, path, ok := prov_place_of(graph, subject)
 	if ok && !mutable {
 		if slot >= 0 {
-			return prov_borrow(graph, root, prov_payload_path(graph, path, slot), false, span, "payload")
+			return prov_borrow(graph, root, prov_payload_path(graph, path, variants, slot), false, span, "payload")
 		}
 		if shared.sources == nil {
 			shared.slot, shared.loan = prov_new_borrow_slot(graph, root, path, false, span, "payload")
@@ -156,14 +164,14 @@ prov_subject_view :: proc(graph: ^Flow_Graph, subject: Expr, mutable: bool, slot
 		return shared.sources
 	}
 	if mutable && slot >= 0 && ok {
-		path = prov_payload_path(graph, path, slot)
+		path = prov_payload_path(graph, path, variants, slot)
 		prov_walk_subscripts(graph, subject)
 		access_block, access_index := prov_access(graph, root, path, .Write, span)
 		return prov_borrow(graph, root, path, true, span, "payload", access_block, access_index)
 	}
 	if mutable && slot >= 0 {
 		if carriers, below, through := prov_read_through_carrier(graph, subject, reads = false, again = true); through {
-			below = prov_payload_path(graph, below, slot)
+			below = prov_payload_path(graph, below, variants, slot)
 			prov_write_through(graph, carriers, below, span, "mutable borrow", subject)
 			return prov_place_loan(graph, carriers, below, true, "payload", subject, borrows = true)
 		}
@@ -185,7 +193,7 @@ prov_subject_view :: proc(graph: ^Flow_Graph, subject: Expr, mutable: bool, slot
 		graph.prov_slots[carrier].viewed = graph.prov_slots[carrier].loaded
 	}
 	if slot >= 0 {
-		below = prov_payload_path(graph, below, slot)
+		below = prov_payload_path(graph, below, variants, slot)
 	}
 	prov_read_through(graph, carriers, below, span, subject)
 	return prov_join(graph, carriers, prov_place_loan(graph, carriers, below, false, "payload", subject))
