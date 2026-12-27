@@ -197,15 +197,6 @@ a demonstrably smaller set of semantic rules.
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
   `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since
   `prov_argument_kind` answers `.Inout_Result` first.
-- **Where an invalid map key is reported.** `b: container.Set(f64) = {};`
-  reports `L0586` in the signature of `Set.try_init`, even when the program
-  never calls it. The explanation about NaN is useful. The missing part
-  is the location of `Set(f64)` in the caller. Reuse the
-  [instantiation notes](../src/generic.odin) when checking member signatures.
-  Keep the original error at the map and point back to the first use that
-  required that instance. Check a nested generic as well as a direct use.
-  [Key checking](../src/hash.odin) reports a bad key type once, so a later
-  use cannot supply a missing note. A direct `map[f64]int` needs no extra note.
 
 ## Package and import versioning
 

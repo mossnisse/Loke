@@ -836,6 +836,9 @@ checklist.
   no other test of its package may run beside ([Running tests at
   once](docs/compiler-guide.md#running-tests-at-once)). Building and running the 166 tests of
   DerpMiner's generator took 166 seconds, and takes 48 on six processors.
+- An error in a method of a generic type's `impl`, in its signature or its body, names the use that
+  asked for the instance: `container.Set(f64)` reports `L0586` in the library, with `while
+  instantiating` notes that lead back to the program's own line.
 - Ending `lokec` on Windows, as from Task Manager or a build script, ends the tests it was running and
   what they started, as it did on Linux.
 - A constant and a file-scope initializer may hold a pointer to a named constant, or to a field or

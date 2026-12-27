@@ -1,0 +1,8 @@
+L0318
+@12:47
+while instantiating `Cell(bool)`
+L0586
+`f64` cannot be a map key
+while instantiating `Set(f64)`
+while instantiating `Inner(f64)`
+while instantiating `Outer(f64)`

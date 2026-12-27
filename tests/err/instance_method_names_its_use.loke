@@ -1,0 +1,27 @@
+package main;
+
+// An error in a method of a generic type's instance is found when the instance is
+// over, and names the uses that led to it all the same.
+import "core:container";
+
+Inner :: struct($T: type) { set: container.Set(T) }
+Outer :: struct($T: type) { inner: Inner(T) }
+
+Cell :: struct($T: type) { value: T }
+impl Cell($T) {
+	twice :: proc(self) -> T { return self.value + self.value; }
+	get :: proc(self) -> T { return self.value; }
+}
+wrap :: proc(x: $T) -> T { return Cell(T){x}.get(); }
+
+// A bound that asks for an instance reports nothing by itself.
+Keyed :: interface($T: type) { (x: Cell(T)) x.get() -> T; }
+static_assert(Keyed(int));
+
+main :: proc() {
+	nested: Outer(f64) = {};
+	cell := Cell(bool){true};
+	_ = nested;
+	_ = cell.get();
+	_ = wrap('a');
+}

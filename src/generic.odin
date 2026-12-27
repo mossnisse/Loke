@@ -108,10 +108,10 @@ Instance :: struct {
 	// Deferred so an unselected overload never has its body diagnosed.
 	body_checked: bool,
 	span:         Span,
-	// The call that selected this instance for its body to be checked, which a
-	// later diagnostic in the body names (`note_instance_sites`), and the
-	// instantiations that call was itself in, outermost first: a library's
-	// instance selects another, and only the outermost call is the caller's.
+	// The call that selected this instance for its body to be checked, or the first use
+	// of a record, which a later diagnostic in the body or a method names
+	// (`note_instance`), and the instantiations it was itself in, outermost first: a
+	// library's instance selects another, and only the outermost is the caller's.
 	selected_at:    Span,
 	selected_under: []Instantiation_Frame,
 	// Why a silent probe rejected this cached instance, for a later request that
@@ -2588,6 +2588,22 @@ note_instantiation_stack :: proc(k: ^Checker, from := -1) {
 	}
 }
 
+// Names on the errors reported since `from` the use that asked for `instance`, for one
+// found when its own instantiation is over. The code may be a library's, and the
+// use the caller's.
+note_instance :: proc(k: ^Checker, instance: ^Instance, from: int) {
+	if instance == nil || instance.selected_at.file == NO_FILE || len(k.c.diagnostics) == from || diagnostics_provisional(k) {
+		return
+	}
+	stack := make([dynamic]Instantiation_Frame, 0, len(instance.selected_under) + 1, context.temp_allocator)
+	append(&stack, ..instance.selected_under)
+	append(&stack, Instantiation_Frame{symbol = instance.template, bindings = instance.bindings, span = instance.selected_at})
+	saved := k.c.instantiation_stack
+	k.c.instantiation_stack = stack
+	note_instantiation_stack(k, from)
+	k.c.instantiation_stack = saved
+}
+
 // Positions the checker at an instance's definition: its scope, package, and
 // file. Restored by assigning `k.location`.
 enter_generic_location :: proc(k: ^Checker, location: Generic_Location) -> Checker_Location {
@@ -2645,6 +2661,9 @@ instantiate_record_body :: proc(
 	}
 	instance.symbol = symbol_id
 	instance.type = type
+	// The last frame is this instance's own.
+	instance.selected_at = instance.span
+	instance.selected_under = slice.clone(k.c.instantiation_stack[:len(k.c.instantiation_stack) - 1], k.c.semantic_allocator)
 	instance.impl_candidates = make(map[Impl_Member_Key][dynamic]Impl_Candidate, k.c.semantic_allocator)
 	saved := enter_instance(k, template, instance.scope)
 	defer k.location = saved
