@@ -91,6 +91,8 @@ Emitter :: struct {
 	dispatch_checks:  [Cpu_Level]string,
 	// What is written only once something names it (`src/emit_llvm_demand.odin`).
 	demand: Demand,
+	// Buffers whose text has been copied elsewhere (`take_buffer`).
+	spare_buffers: [dynamic]strings.Builder,
 }
 
 make_emitter :: proc(c: ^Compiler) -> Emitter {
@@ -133,7 +135,7 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	}
 	// What the runtime and the host call names the first bodies, so it is written
 	// before them, and it goes after them in the module.
-	bodies := e.b
+	declarations := strings.to_string(e.b)
 	use_builder(&e, strings.builder_make())
 	// Every module, object builds included: the runtime's `thread_detach` calls it.
 	emit_thread_local_teardown(&e)
@@ -155,19 +157,16 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	emit_type_info_tables(&e)
 	emit_format_thunks(&e)
 	entries := strings.to_string(e.b)
-	use_builder(&e, bodies)
-	write_demanded(&e)
-	strings.write_string(&e.b, entries)
-	for text in e.pending_thunks {
-		strings.write_string(&e.b, text)
-	}
-	for text in e.globals {
-		strings.write_string(&e.b, text)
-	}
+	parts := make([dynamic]string)
+	append(&parts, declarations)
+	write_demanded(&e, &parts)
+	append(&parts, entries)
+	append(&parts, ..e.pending_thunks[:])
+	append(&parts, ..e.globals[:])
 	if e.failed || c.error_count != 0 {
 		return "", false
 	}
-	module = prune_unreachable(strings.to_string(e.b))
+	module = prune_unreachable(strings.concatenate(parts[:]))
 	if c.debug_info {
 		module = attach_debug_info(&e, module)
 	}
@@ -350,10 +349,28 @@ arrives_as_vector :: proc(e: ^Emitter, symbol: ^Symbol, index: int) -> bool {
 	return !param_mode_is_pointer(symbol_param_mode(e.c, symbol, index)) && passes_by_address(e, type) && !is_large_value(e, type)
 }
 
+// An empty buffer for text that is copied elsewhere once it is finished. The emission
+// arena frees nothing, so a buffer grown for one function is used again for the next.
+@(private)
+take_buffer :: proc(e: ^Emitter) -> strings.Builder {
+	if len(e.spare_buffers) == 0 {
+		return strings.builder_make()
+	}
+	buffer := pop(&e.spare_buffers)
+	strings.builder_reset(&buffer)
+	return buffer
+}
+
+// Nothing may refer to the text in `buffer` any longer.
+@(private)
+give_back_buffer :: proc(e: ^Emitter, buffer: strings.Builder) {
+	append(&e.spare_buffers, buffer)
+}
+
 @(private)
 begin_function_emission :: proc(e: ^Emitter) -> Function_Emission {
 	state := Function_Emission{parent = e.b, saved = e.fn}
-	use_builder(e, strings.builder_make())
+	use_builder(e, take_buffer(e))
 	e.fn = {}
 	return state
 }
@@ -362,9 +379,11 @@ begin_function_emission :: proc(e: ^Emitter) -> Function_Emission {
 @(private)
 finish_function_emission :: proc(e: ^Emitter, state: Function_Emission) {
 	text, entry, prologue, copied := end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:]
+	written := e.b
 	use_builder(e, state.parent)
 	e.fn = state.saved
 	write_function(e, &e.b, text, entry, prologue, copied)
+	give_back_buffer(e, written)
 }
 
 // A thunk made mid-body waits for the end of the module.
@@ -372,6 +391,7 @@ finish_function_emission :: proc(e: ^Emitter, state: Function_Emission) {
 finish_pending_thunk :: proc(e: ^Emitter, state: Function_Emission) {
 	out := strings.builder_make()
 	write_function(e, &out, end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:])
+	give_back_buffer(e, e.b)
 	use_builder(e, state.parent)
 	e.fn = state.saved
 	append(&e.pending_thunks, strings.to_string(out))

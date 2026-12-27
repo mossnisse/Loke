@@ -383,7 +383,7 @@ emit_unwind_pop :: proc(e: ^Emitter) {
 begin_generated_frame :: proc(e: ^Emitter, name: string) -> strings.Builder {
 	begin_unwind_frame(e, name)
 	header := e.b
-	use_builder(e, strings.builder_make())
+	use_builder(e, take_buffer(e))
 	return header
 }
 
@@ -392,10 +392,11 @@ begin_generated_frame :: proc(e: ^Emitter, name: string) -> strings.Builder {
 end_generated_frame :: proc(e: ^Emitter, header: strings.Builder) {
 	// The thunk first: the locals it reads are the ones the body publishes.
 	emit_unwind_thunk(e)
-	body := unwind_finished_body(e)
+	body, written := unwind_finished_body(e), e.b
 	use_builder(e, header)
 	emit_unwind_prologue(e)
 	strings.write_string(&e.b, body)
+	give_back_buffer(e, written)
 }
 
 // The generated thunk: replay every still-registered action of one frame,
@@ -410,7 +411,7 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 	// CPU copy being written, with its output empty. Runs after the parent's body
 	// and before its prologue.
 	parent, parent_body := e.fn, e.b
-	use_builder(e, strings.builder_make())
+	use_builder(e, take_buffer(e))
 	e.fn = Function_State {
 		unwind   = parent.unwind,
 		copy_cpu = parent.copy_cpu,
@@ -483,6 +484,7 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 			delete_key(&e.names, shadowed.symbol)
 		}
 	}
+	give_back_buffer(e, e.b)
 	use_builder(e, parent_body)
 	e.fn = parent
 }

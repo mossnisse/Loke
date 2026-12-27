@@ -119,31 +119,29 @@ demand_witness :: proc(e: ^Emitter, witness: ^Witness) {
 	demand_slot(e, e.demand.slot_of_witness[witness])
 }
 
-// Writes everything named, and what that names in turn, into the module in slot
+// Writes everything named, and what that names in turn, into `parts` in slot
 // order, so that the bodies' order does not follow the order things were named
 // in. The copies for a higher CPU level go last, in the order they were asked
 // for.
 @(private)
-write_demanded :: proc(e: ^Emitter) {
+write_demanded :: proc(e: ^Emitter, parts: ^[dynamic]string) {
 	d := &e.demand
-	module, copies := e.b, strings.builder_make()
+	copies := strings.builder_make()
 	for d.next < len(d.queue) || len(e.unwritten_copies) > 0 {
 		for d.next < len(d.queue) {
 			slot := d.queue[d.next]
 			d.next += 1
-			use_builder(e, strings.builder_make())
+			use_builder(e, take_buffer(e))
 			write_slot(e, slot)
-			d.text[slot] = strings.to_string(e.b)
+			d.text[slot] = strings.clone(strings.to_string(e.b))
+			give_back_buffer(e, e.b)
 		}
 		use_builder(e, copies)
 		emit_cpu_copies(e)
 		copies = e.b
 	}
-	use_builder(e, module)
-	for text in d.text {
-		strings.write_string(&e.b, text)
-	}
-	strings.write_string(&e.b, strings.to_string(copies))
+	append(parts, ..d.text)
+	append(parts, strings.to_string(copies))
 }
 
 @(private = "file")
