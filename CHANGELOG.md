@@ -2082,6 +2082,10 @@ checklist.
 - `_ = T;` with `T` a type, and a call that computes a type written as a statement, compile and leave
   nothing to run ([Statements](docs/design.md#statements)). `Option(int);`, which calls nothing, is
   `L0313`. Each was the internal error `L0405`.
+- A field descriptor's name has its length, as `field.name.len()` in a static `foreach`, and can be
+  given to a `self: ^` receiver or a `..^T` pack ([Compile-time
+  reflection](docs/design.md#compile-time-reflection)). So has an array or slice of types, as
+  `WIDTHS.len()`. Each was the internal error `L0405`.
 
 ## [0.11.0] - 2026-12-06
 

@@ -1,0 +1,32 @@
+// design.md "`type` and `typeid`" and "Compile-time reflection": what holds a `type`
+// exists only while compiling, and what is read out of it, a length or a field
+// descriptor's `name`, is a constant like any other, which a receiver, a pack and a
+// parameter may borrow.
+package main;
+
+import "core:fmt";
+
+WIDTHS :: []type{u8, u16, u32, u64};
+Row :: struct { id: int, title: string }
+Mode :: enum { Off, Fast }
+
+impl string_view { doubled :: proc(self: ^) -> int { return self.len() * 2; } }
+longest :: proc(names: ..^string_view) -> int {
+	most := 0;
+	foreach (name in names) { most = name.len() if name.len() > most else most; }
+	return most;
+}
+
+main :: proc() {
+	COUNT :: WIDTHS.len();
+	fmt.println(COUNT, WIDTHS.len(), WIDTHS[1:].len(), [2]type{int, u8}.len(), fields_of(Row).len());
+	foreach ($field in fields_of(Row)) {
+		LENGTH :: field.name.len();
+		fmt.println(LENGTH, field.name.len(), field.name.doubled(), longest("abc", field.name));
+	}
+	// A view of such a value is folded by the header that walks it.
+	foreach ($field, $index in fields_of(Row).reversed().indexed()) { fmt.println(index, field.name.len()); }
+	foreach ($width in WIDTHS.copied()) { fmt.print(size_of(width), ""); }
+	fmt.println();
+	foreach ($value in enum_values_of(Mode)) { fmt.println(value.name.len(), value.value); }
+}

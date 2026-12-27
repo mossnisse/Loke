@@ -448,7 +448,7 @@ emit_discarded :: proc(e: ^Emitter, expr: Expr) {
 
 // Whether `expr` is a `type` or holds one, which the compiler has evaluated and no
 // program has a form for (design.md "`type` and `typeid`").
-@(private = "file")
+@(private)
 exists_only_while_compiling :: proc(e: ^Emitter, expr: Expr) -> bool {
 	return compile_time_only_component(e.c, expr_base(expr).type) != INVALID_TYPE
 }

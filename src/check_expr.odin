@@ -143,10 +143,17 @@ check_expr :: proc(
 		}
 	}
 	// design.md "`type` and `typeid`": a call to a compile-time-only procedure
-	// runs in the compiler where it is checked, so its result is a constant.
+	// runs in the compiler where it is checked, so its result is a constant. So is
+	// that of a built-in member of a value holding types, as `len`, unless it is a
+	// view of that value, as `indexed()`, which the header holding it folds.
 	if call, is_call := e.(^Expr_Call); is_call && base.type != INVALID_TYPE && !base_is_const(base) {
 		callee := symbol_of(k.c, call.resolution.symbol)
-		if callee != nil && callee.kind == .Proc && compile_time_only_procedure(k.c, callee) {
+		compile_time_only := callee != nil && callee.kind == .Proc && compile_time_only_procedure(k.c, callee)
+		if callee != nil && callee.synth != .None && len(call.bound) > 0 && call.bound[0] != nil {
+			held := compile_time_only_component(k.c, expr_base(call.bound[0]).type)
+			compile_time_only ||= held != INVALID_TYPE && !type_carries_borrow(k.c, base.type).any
+		}
+		if compile_time_only {
 			if _, ok := require_const(k, e, "a call to a compile-time-only procedure", "L0453"); !ok {
 				base.type = INVALID_TYPE
 			}

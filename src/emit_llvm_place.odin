@@ -513,6 +513,11 @@ emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := fa
 		if symbol == nil || symbol.kind == .Proc {
 			break
 		}
+		// Nor is a part of what only the compiler holds, as a field descriptor's
+		// `name`: it is a constant of its own.
+		if exists_only_while_compiling(e, v.operand) {
+			break
+		}
 		// `pkg.name` is another package's global, not a field of the alias.
 		if v.resolution.kind == .Value {
 			return symbol_place(e, v.resolution.symbol)
