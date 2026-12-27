@@ -495,6 +495,8 @@ validate_executable :: proc(c: ^Compiler, package_id: Package_Id) {
 	name := identifier_text(c, pkg.name)
 	if name != "" && name != "main" {
 		errorf(c, first.package_span, "L0301", "an executable is built from a package named `main`, found `%s`", name)
+		add_notef(c, NO_SPAN, "`-check` reports a library's errors, and `-test` builds and runs its tests")
+		return
 	}
 	entry := lookup_symbol(pkg.scope, intern_identifier(c, "main"))
 	if entry == INVALID_SYMBOL {

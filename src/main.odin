@@ -37,6 +37,9 @@ options:
                   with a tree, do so for each package that declares a test
     -test-jobs=N  with -test, run up to N tests at once (default: one for
                   each logical processor)
+    -check        report the program's errors and warnings and stop, with
+                  nothing built; a package not named main is a library, which
+                  needs no main
     -emit-ll      write the LLVM IR next to the output and stop
     -keep-temps   keep the generated .ll, and any object assembled from a .asm
                   import, after linking
@@ -107,6 +110,7 @@ Action :: enum {
 	Help,
 	Version,
 	Print_Toolchain,
+	Check,
 	Emit_Ll,
 	Parse_Only,
 	Dump_Ast,
@@ -127,6 +131,7 @@ ACTION_FLAGS := [Action]string {
 	.Help            = "",
 	.Version         = "",
 	.Print_Toolchain = "-print-toolchain",
+	.Check           = "-check",
 	.Emit_Ll         = "-emit-ll",
 	.Parse_Only      = "-parse-only",
 	.Dump_Ast        = "-dump-ast",
@@ -194,7 +199,11 @@ run :: proc() -> int {
 		delete(opts.collections)
 	}
 	if !args_ok {
-		fmt.eprint(USAGE)
+		if len(arguments) == 0 {
+			fmt.eprint(USAGE)
+		} else {
+			fmt.eprintln("`lokec -help` lists the options")
+		}
 		return 2
 	}
 	#partial switch opts.action {
@@ -261,10 +270,13 @@ run_action :: proc(s: ^Compilation_Session, opts: ^Options) -> int {
 		}
 	}
 
-	if !check_session(s, opts.input, opts.action == .Doc || opts.action == .Api || opts.action == .Api_Check) {
+	s.main_is_program = opts.action == .Check
+	if !check_session(s, opts.input, opts.action in bit_set[Action]{.Check, .Doc, .Api, .Api_Check}) {
 		return 1
 	}
 	#partial switch opts.action {
+	case .Check:
+		return 0
 	case .Api, .Api_Check:
 		return write_interfaces(c, c.root_package, opts.action == .Api_Check)
 	case .Doc:
@@ -473,7 +485,11 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 		}
 		opts.tree = root
 	}
-	return opts, opts.action == .Print_Toolchain || opts.input != ""
+	if opts.input == "" && opts.action != .Print_Toolchain {
+		if len(args) > 0 { fmt.eprintln("error: no input file or directory") }
+		return opts, false
+	}
+	return opts, true
 }
 
 // Directories keep their final component; files shed their extension. `.`, `..`

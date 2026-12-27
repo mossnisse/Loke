@@ -35,6 +35,9 @@ Compilation_Session :: struct {
 	// Every body is checked, and the program waits for `analyze_session`, which
 	// finishes the check in the mode it began in.
 	analysis_owed, documentation: bool,
+	// `-check`: with `documentation`, a root `package main` is still a program, and needs
+	// its entry point.
+	main_is_program: bool,
 	// The analyzed program has no error a documentation check would report, so
 	// its interfaces can be written, though one may keep it from being built.
 	documentable: bool,
@@ -228,7 +231,9 @@ finish_session_check :: proc(s: ^Compilation_Session) -> bool {
 	if c.error_count > 0 { return false }
 	entry_export := check_exports(c)
 	s.documentable = c.error_count == 0
-	if documentation { return s.documentable }
+	if documentation && !(s.main_is_program && identifier_text(c, package_of(c, c.root_package).name) == "main") {
+		return s.documentable
+	}
 	if c.build_mode == .Exe { validate_executable(c, c.root_package) }
 	if c.build_mode == .Test { collect_tests(c, c.root_package) }
 	if c.build_mode != .Obj { reject_entry_export(c, entry_export) }

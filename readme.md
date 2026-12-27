@@ -77,7 +77,8 @@ The answer is 42
 
 `lokec` writes an executable; run that executable to start the program.
 Use `-o <path>` to choose its output path, `-opt=speed` to optimize, and `-g`
-for debug information. A file input builds that file and its imports; a
+for debug information; `-check` reports the errors without building. A file
+input builds that file and its imports; a
 [directory input](docs/compiler-guide.md#inputs-and-output-paths) builds all `.loke`
 files directly inside it as one package. `lokec -h` lists the options.
 

@@ -884,6 +884,9 @@ checklist.
 
 ### Added
 
+- `lokec -check` reports the errors and warnings of a program or a library and stops, with nothing
+  built and no Clang needed ([Common options](docs/compiler-guide.md#common-options)). Building a package
+  that is not named `main` names it, and no longer adds that `main` has no `main` procedure.
 - `-test-jobs=N` sets how many tests `lokec -test` runs at once, and `@(test=alone)` marks a test that
   no other test of its package may run beside ([Running tests at
   once](docs/compiler-guide.md#running-tests-at-once)). Building and running the 166 tests of
@@ -1042,6 +1045,8 @@ checklist.
 
 ### Changed
 
+- An option `lokec` does not know, or one given a value it does not take, is one error and a line that
+  names `-help`. The whole list of options followed it, and put the error out of sight.
 - The language server answers sooner after an edit to a large program. On 130,000 lines, a hover after an
   edit to the program's last package takes 1.2 seconds instead of 4.4, and one in a program of 30 packages
   0.5 instead of 0.9. A program that imports `core:time` reuses the packages before an edit again,

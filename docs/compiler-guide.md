@@ -113,6 +113,7 @@ These actions take a tree, and every other takes a file or one directory:
 | Option | Purpose and default |
 | --- | --- |
 | `-o <path>` | Set the executable or object output path. Defaults to the input path with the [target's](#targets) extension: `.exe`, `.obj`, or, for a test build, `.test.exe` on Windows, and none, `.o`, or `.test` on Linux, where a directory's executable, which would otherwise be the directory itself, is `<directory>.out`. With a tree input, it names a directory; see [Testing a tree](#testing-a-tree). |
+| `-check` | Report the program's errors and warnings and stop, with nothing built and no toolchain needed. A `package main` needs its `main`; any other package is checked as the library it is. With `-test`, the program is checked as its test build. |
 | `-test` | Build the root package's tests and run each in its own process, or do so for each package of a tree; see [Running tests](#running-tests). |
 | `-test-jobs=N` | With `-test`, run up to `N` tests at once. Default: one for each logical processor; see [Running tests at once](#running-tests-at-once). |
 | `-opt=<mode>` | Set optimization: `none` (default), `minimal`, `size`, `speed`, or `aggressive`. These map to Clang `-O0`, `-O1`, `-Os`, `-O2`, and `-O3`; `speed` also unswitches loops, as `-O3` does, so that a checked index whose test does not vary in a loop does not hold the loop back. Above `none`, when the LLVM linker is installed beside Clang, `lld-link.exe` as Windows' LLVM installer does or `ld.lld` from Linux's lld package, the runtime is linked as bitcode and optimized with the program; `-print-toolchain` reports this as `lto=yes`. |
@@ -1030,9 +1031,8 @@ given:
 - If two or more files in that directory declare `main` outside any brackets,
   the directory holds separate programs, as `examples/` does, so each file is
   its own root. A `main` in a comment or a string does not count.
-- A root package named `main` is checked as `lokec <root>` checks it. Any other
-  package is checked as `lokec -doc <root>` checks it, without requiring an
-  entry point.
+- The root is checked as `lokec <root> -check` checks it: only a package named
+  `main` needs an entry point.
 
 Unsaved text in any open document is used by every root, so an edit to an
 imported package updates its importers' diagnostics. After its first check, a
