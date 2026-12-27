@@ -179,7 +179,7 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 		append(&command, "-Xlinker", fmt.aprintf("/NATVIS:%s", natvis_path))
 	}
 	if bitcode {
-		append(&command, "-flto", "-fuse-ld=lld")
+		append(&command, "-flto", "-fuse-ld=lld", "-Xlinker", LTO_PARTITIONS[c.target.object_format])
 	}
 	// compiler-guide.md "Windowed programs": the CRT's own entry still starts the
 	// process and calls the generated entry, so only the subsystem changes. A
@@ -266,6 +266,15 @@ append_codegen_flags :: proc(command: ^[dynamic]string, target: Target_Info, opt
 // removes, and Clang does that at `-O3` alone.
 @(private = "file", rodata)
 SPEED_CLANG_FLAGS := []string{"-mllvm", "-enable-nontrivial-unswitch"}
+
+// The optimized module is split into this many parts for machine code, compiled at
+// once: a third of a large program's build. The number is fixed, since it decides the
+// executable's layout, which one source gives on every machine.
+@(private = "file", rodata)
+LTO_PARTITIONS := [Object_Format]string {
+	.Coff = "/opt:lldltopartitions=8",
+	.Elf  = "--lto-partitions=8",
+}
 
 // `-Ofast` is deliberately absent: it changes floating-point semantics.
 @(private = "file", rodata)

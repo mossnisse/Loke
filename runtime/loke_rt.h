@@ -547,6 +547,19 @@ void loke_rt_v1_program_tls_cleanup(void);
 void loke_rt_v1_frame_push(loke_rt_frame_v1 *frame, loke_rt_cleanup_v1 cleanup, void *context);
 void loke_rt_v1_frame_pop(loke_rt_frame_v1 *frame);
 
+/* One registered drop: what drops the value, and the index in the frame's `env`
+ * of the slot holding the value's address. */
+typedef struct {
+	void (*drop)(void *value);
+	int64_t env;
+} loke_rt_replay_v1;
+
+LOKE_RT_STATIC_ASSERT(sizeof(loke_rt_replay_v1) == 16, replay_record_size);
+
+/* Replays those of a frame's `count` consecutive drops that `live` marks as still
+ * registered, last first, clearing each mark before its drop runs. */
+void loke_rt_v1_replay_drops(uint8_t *live, void *const *env, const loke_rt_replay_v1 *drops, int64_t count);
+
 /* The program panic strategy. Under `-panic=abort` the compiler pushes no
  * frames, so this runs no cleanup and terminates at the point of the fault. */
 LOKE_RT_FAILURE void loke_rt_v1_panic(const char *message);

@@ -7,7 +7,7 @@ The proposals below were applied to a scratch copy of `core/` and run against
 
 ## Findings
 
-### P2. `sort_test.loke` checks the introsort against itself
+### P2. `sort_test.loke` checks the introsort against itself — fixed
 
 [`sorts_like_sort`](../../core/slice/sort_test.loke#L12) sorts a copy with
 `sort` and compares. The header calls that "the runtime's `sort`", but the
@@ -31,7 +31,7 @@ in runtime/container.c finishes `sort`") and
 [select.loke:247](../../core/slice/select.loke#L247) ("as `sort_partition` in
 runtime/container.c does").
 
-### P2. `min` and `max` put a warning in the caller's build when the element type has a copy hook
+### P2. `min` and `max` put a warning in the caller's build when the element type has a copy hook — fixed
 
 [`min`](../../core/slice/slice.loke#L231) and
 [`max`](../../core/slice/slice.loke#L236) return `values[...]` into an
@@ -52,7 +52,7 @@ plain element types are unaffected. `random.choose` has the same line; see
 [core-random.md](core-random.md). The integration suite compares only standard
 output, which is why this was not noticed.
 
-### P3. `Ordering` does two unrelated jobs, and one of them can go
+### P3. `Ordering` does two unrelated jobs, and one of them can go — fixed
 
 [`Ordering`](../../core/slice/slice.loke#L95) reverses a comparator when its
 `reversed` field is true. It is also built with `false` in
@@ -109,7 +109,7 @@ with no field to test. The comment at
 [priority_queue.loke:29](../../core/container/priority_queue.loke#L29) names
 `Ordering` and needs the new name.
 
-### P3. Eight public procedures have no doc comment
+### P3. Eight public procedures have no doc comment — fixed
 
 [`is_reverse_sorted`](../../core/slice/slice.loke#L145),
 [`fill`](../../core/slice/slice.loke#L190),

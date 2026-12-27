@@ -1,0 +1,35 @@
+package main;
+
+import "core:fmt";
+
+// Every exit and the unwind drop a value through its type's one drop, which keeps
+// for the unwind what a panicking hook leaves behind: here the middle one of a dynamic
+// array's elements panics, inside a record.
+
+@(move_only) Part :: struct { id: int, bad: bool }
+impl Part {
+	release :: hook(drop) proc(self: inout Part) {
+		fmt.println("part", self.id);
+		if (self.bad) { panic("while dropping"); }
+	}
+}
+part :: proc(id: int) -> Part { return Part{id, id == 5}; }
+Whole :: struct { first: Part, pair: [2]Part, more: [dynamic]Part, maybe: Option(Part), last: Part }
+whole :: proc(id: int) -> Whole {
+	more := [dynamic]Part{};
+	more.append(part(id + 3)); more.append(part(id + 4)); more.append(part(id + 5));
+	return Whole{part(id), {part(id + 1), part(id + 2)}, move(more), .some(part(id + 6)), part(id + 7)};
+}
+hold :: proc(n: int) -> int {
+	defer fmt.println("deferred");
+	outer: Option(Whole) = .some(whole(100));
+	inner := whole(n);
+	defer fmt.println("newer");
+	if (n > 5) { return 1; }
+	return 2;
+}
+main :: proc() {
+	older := whole(200);
+	fmt.println(hold(20));
+	fmt.println(hold(1));
+}

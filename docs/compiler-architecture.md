@@ -1214,7 +1214,9 @@ directly and records the reason in `runtime/prebuilt/last-failure.txt`.
 An optimized build links the runtime as bitcode when `lld-link.exe` sits
 beside the clang it uses (`links_runtime_bitcode`). The cached set is then
 compiled with `-flto`, and the link passes `-flto -fuse-ld=lld`, so the module
-and the runtime are optimized together. `cpu.c` stays machine code, compiled by
+and the runtime are optimized together. The linker writes their machine code in
+eight parts at once (`LTO_PARTITIONS`), a fixed number so that one source gives
+one executable on every machine. `cpu.c` stays machine code, compiled by
 a second command into the same set, so that nothing compiled for the level is
 inlined into the startup check. A `-runtime=<dir>` build, a build whose cache
 failed, an `-opt=none` build, and a machine without lld-link link machine code
@@ -1240,8 +1242,18 @@ loop costs what `xs[i]` does. An unsigned sum can wrap into bounds, and a
 product to any index, so each keeps its own check, as does every operation
 below the last one of a longer index expression.
 
+A drop of more than one step, as a record with several owning fields, a union, or
+an array has, is a call of the one procedure that drops its type (`drop_thunk`),
+which a container's operation table names for its elements too. A drop that is
+one call is written where it happens, and so is one of a place below its type's
+alignment.
+
 Under `-panic=unwind` a procedure that registers a cleanup pushes a frame whose
-thunk replays the registered actions. The thunk is emitted before the
+thunk replays the registered actions. A run of actions that only drop a value is
+one call of `loke_rt_v1_replay_drops` with a constant table, whose rows name a
+type's drop and the env slot that holds the value's address
+(`emit_replay_drops`); a deferred statement and the few other kinds are code
+([why](comments.md#drops-are-shared-and-exits-are-not)). The thunk is emitted before the
 procedure's prologue, and only the locals it names are published: `bind_local`
 stores every local's address through its slot's name, then
 `unwind_finished_body` deletes the stores the thunk does not read, and the

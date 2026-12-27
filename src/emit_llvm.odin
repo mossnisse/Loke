@@ -289,15 +289,20 @@ Large_Slot :: struct {
 // table of a function it finds cannot throw, though the Windows x64 ABI wants
 // one for every frame but a leaf's. A foreign handler, the system after a crash,
 // or a crash dump walking the stack would take the frame for a leaf's and read
-// its return address from the wrong place.
+// its return address from the wrong place. A frame larger than a page touches each
+// page as it opens, so that one past the end of the stack faults on the page below
+// it (design.md "@(stack_size=N)"): on Windows LLVM always does, and on Linux it has
+// to be told, as Clang's `-fstack-clash-protection` does.
 @(private)
-HEADER_END :: " uwtable {"
+header_end :: proc(e: ^Emitter) -> string {
+	return e.c.target.os == .Linux ? ` uwtable "probe-stack"="inline-asm" {` : " uwtable {"
+}
 
 // `define <signature> {` and the entry label.
 @(private)
 open_function :: proc(e: ^Emitter, format: string, args: ..any) {
 	fmt.sbprintf(&e.b, format, ..args)
-	fmt.sbprintln(&e.b, HEADER_END)
+	fmt.sbprintln(&e.b, header_end(e))
 	open_entry_block(e)
 }
 
@@ -510,7 +515,7 @@ emit_loke_signature :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name: string) {
 		llvm_linkage(llvm_name), llvm_result_type(e, symbol.result, e.result_inout), llvm_name,
 		loke_param_list(e, symbol, e.result_inout), cold_attributes(symbol), copy_attributes(e),
 	)
-	fmt.sbprintln(&e.b, HEADER_END)
+	fmt.sbprintln(&e.b, header_end(e))
 }
 
 // A value parameter gets its own storage; a pointer-mode one is already an

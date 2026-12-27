@@ -19,6 +19,7 @@ executable has no extension, and a directory's is `<directory>.out` (see
 - [Running tests](#running-tests)
 - [Default allocator and logger](#default-allocator-and-logger)
 - [Inspecting a compilation](#inspecting-a-compilation)
+- [Build times](#build-times)
 - [Building an object for a C host](#building-an-object-for-a-c-host)
 - [Language server](#language-server)
 - [Toolchain troubleshooting](#toolchain-troubleshooting)
@@ -658,7 +659,7 @@ A run takes at most one of these but `-keep-temps`, or of `-fmt`, `-migrate`,
 | `-parse-only` | Lex and parse one source file, then stop. No import discovery, type checking, or executable. |
 | `-dump-ast` | Print that file's syntax tree, then stop at the same stage. |
 | `-dump-tokens` | Print that file's tokens, one `lo hi Kind` line each with the byte span, then stop after lexing. |
-| `-emit-ll` | Check the program and write LLVM IR, without invoking Clang or linking. The `.ll` path is derived from `-o`. It is the module a build compiles, which holds what the entry point, an export, or a test reaches: a procedure nothing calls is checked and not written. With `-test` it is the test module, and no test runs. |
+| `-emit-ll` | Check the program and write LLVM IR, without invoking Clang or linking. The `.ll` path is derived from `-o`; a later build to the same `-o` writes that file again and, without `-keep-temps`, removes it. It is the module a build compiles, which holds what the entry point, an export, or a test reaches: a procedure nothing calls is checked and not written. With `-test` it is the test module, and no test runs. |
 | `-keep-temps` | Keep the build's temporaries: the generated LLVM IR, the `-g` natvis rules, `-check-layout`'s probe, and any object NASM assembled for a `.asm` foreign import. Normally they are removed after the Clang step. |
 | `-check-layout` | Build and run an LLVM layout probe and compare sizes, alignments, and field offsets with the compiler's calculations. The probe is a temporary beside the `-o` path, named `<name>.layout.exe`, and the output itself is left alone. Requires the native toolchain. |
 | `-print-toolchain` | Print the Clang the build uses, on Windows the MSVC toolset, the flags that compile for the [target](#targets) on this machine (one `flag=` line per word, starting with Clang's `--target`; on Windows, outside a developer prompt, they also name the MSVC toolset and Windows SDK, whose headers include `windows.h`), the libraries a link adds (one `link=` line per word), whether an optimized build links the runtime as bitcode (`lto=yes`), and whether a link could run at all (`ready=yes`), then stop. Takes no input. |
@@ -687,6 +688,30 @@ Compiler exit codes are `0` for success, `1` for source/configuration diagnostic
 or a failing test under `-test`, and `2` for invalid command-line usage or
 backend/toolchain failure. In PowerShell, inspect `$LASTEXITCODE` immediately
 after the command.
+
+## Build times
+
+`lokec` checks a large program and writes its LLVM IR in seconds. Nearly all the
+rest of a build is Clang's, and grows with the IR and with the
+[`-opt` level](#common-options):
+
+- **To see only the errors**, build with `-emit-ll`. It runs every check and
+  stops before Clang.
+- **While editing**, build at the default `-opt=none`, which takes a small part
+  of the time `-opt=speed` does.
+- **Test one package** with `lokec <package> -test`. A build holds only what its
+  entry point, exports, and tests reach, so it is smaller than the program's.
+- **A body written many times** is compiled as often: a static `foreach` writes
+  its body once for each element, and a generic procedure once for each set of
+  arguments. Where such a body is long, move what does not depend on the element
+  or the type into an ordinary procedure that it calls.
+
+To see what a program's IR consists of, write it with `-emit-ll` and look for its
+longest `define`s. A procedure keeps its name there, after `loke.p.`.
+
+An optimized build with `lto=yes` writes its machine code in eight parts at once,
+so it uses several processors as it ends. The number is the same on every
+machine, so the code is too.
 
 ## C runtime
 

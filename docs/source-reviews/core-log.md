@@ -2,7 +2,7 @@
 
 ## Findings
 
-### P2. The standard logger makes three writes to the error stream per record
+### P2. The standard logger makes three writes to the error stream per record — fixed
 
 [`Standard.write`](../../core/log/log.loke#L95) sends the prefix, the message and the newline as three separate `write` calls on `fmt.stderr()`. The runtime forwards each to `fwrite` on C's `stderr`, which nothing in the runtime gives a buffer, so a record is three system calls. `standard_lines` keeps other `core:log` records out of the line, but another process on the same stream, or `fmt.eprintln` on another thread, can land between the pieces. [`put_line`](../../core/log/log.loke#L167) explains why the writer sink builds its line first; the default logger, which every program without a selected provider uses, does not get the same treatment.
 
@@ -32,11 +32,11 @@ write :: proc(self: inout, level: Level, message: string_view) {
 
 The alternative is to make the lock hold the buffer, `standard_lines: thread.Mutex(io.Buffer_Writer)`, as `Writer_Sink` keeps its `line`. That handles any length in one write but allocates, and needs the three-write path anyway for when the allocation fails.
 
-### P3. The comment on `record` counts one allocation where `fmt.to_string` makes two
+### P3. The comment on `record` counts one allocation where `fmt.to_string` makes two — fixed
 
 The [note above `record`](../../core/log/log.loke#L278) says "one allocation per emitted record". `fmt.to_string` allocates a 64-byte collector, grows it for a longer text, and then copies the result into separately allocated string storage. `record` only needs a view of the text, so the second allocation could be avoided with a private collector here. Measured over a million records the difference was within noise (1.02 to 1.10 s against 1.06 to 1.32 s), because formatting dominates. Correct the comment and leave the code.
 
-### P3. `put_line` spells its loop `for (; written < bytes.len(); )`
+### P3. `put_line` spells its loop `for (; written < bytes.len(); )` — fixed
 
 The [write loop](../../core/log/log.loke#L195) uses the three-part header with two parts empty. `for (written < bytes.len())` is the condition-only form; `core/io` has the same spelling in `read_exact` and `write_all`, and the three should change together.
 

@@ -96,21 +96,7 @@ emit_ret_flag :: proc(e: ^Emitter, flag: string) {
 // NULL means the part is trivially destroyed, so the C loop is skipped.
 @(private = "file")
 container_drop_thunk :: proc(e: ^Emitter, part: Type_Id) -> string {
-	if !emit_lifecycle(e, part).managed {
-		return "null"
-	}
-	// design.md "What the unwind runs, and what it does not": the element's own
-	// drop registers what it has not dropped yet, as a procedure's would.
-	return memo_thunk(
-		e, generated_name(e, fmt.aprintf("@loke.cdrop.%d", int(type_underlying(e.c, part)))), part,
-		"void", "ptr %p",
-		proc(e: ^Emitter, part: Type_Id) {
-			emit_drop_place(e, part, "%p")
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret void")
-		},
-		framed = true,
-	)
+	return emit_lifecycle(e, part).managed ? drop_thunk(e, part) : "null"
 }
 
 // NULL means the part's clone is its bytes, so the C helper memcpys the run.

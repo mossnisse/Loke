@@ -487,14 +487,64 @@ emit_lifecycle :: proc(e: ^Emitter, type: Type_Id) -> Lifecycle_Operations {
 	return operations
 }
 
-// `drop(value)` runs the user hook, then drops fields in reverse declaration
-// order (design.md "Lifecycle hooks and resource types").
+// Drops the value at `address`. One drop per type serves every place that would
+// write out several: each exit and each unwind owes the drops of all it holds, so
+// written out at each they were half of a large program's code. A place below the
+// type's alignment has its own (design.md "@(packed)").
 @(private)
 emit_drop_place :: proc(e: ^Emitter, type: Type_Id, address: string) {
-	operations := emit_lifecycle(e, type)
-	if !operations.managed {
+	if !emit_lifecycle(e, type).managed {
 		return
 	}
+	if drop_has_steps(e, type) && place_align_of(e, address, type) >= type_align(e.c, type) {
+		fmt.sbprintfln(&e.b, "  call void %s(ptr %s)", drop_thunk(e, type), address)
+		return
+	}
+	emit_drop_steps(e, type, address)
+}
+
+// Whether a drop is more than one call: a union's tests its tag, an array's is a
+// loop, and a record's runs its hook and drops each part.
+@(private = "file")
+drop_has_steps :: proc(e: ^Emitter, type: Type_Id) -> bool {
+	operations := emit_lifecycle(e, type)
+	if operations.boxed || operations.container || operations.provider || operations.intrinsic {
+		return false
+	}
+	if info := underlying_info(e.c, type); info != nil && (info.kind == .Array || info.kind == .Union) {
+		return true
+	}
+	steps := operations.custom_drop != INVALID_SYMBOL ? 1 : 0
+	for index in 0 ..< clone_part_count(e.c, type) {
+		if emit_lifecycle(e, clone_part(e.c, type, index)).managed {
+			steps += 1
+		}
+	}
+	return steps > 1
+}
+
+// The one drop of a managed type, which is also what a container calls for each
+// element. design.md "What the unwind runs, and what it does not": it registers
+// what it has not dropped yet, as a procedure's would.
+@(private)
+drop_thunk :: proc(e: ^Emitter, type: Type_Id) -> string {
+	return memo_thunk(
+		e, generated_name(e, fmt.aprintf("@loke.cdrop.%d", int(type_underlying(e.c, type)))), type,
+		"void", "ptr %p",
+		proc(e: ^Emitter, type: Type_Id) {
+			emit_drop_steps(e, type, "%p")
+			emit_unwind_pop(e)
+			fmt.sbprintln(&e.b, "  ret void")
+		},
+		framed = true,
+	)
+}
+
+// `drop(value)` runs the user hook, then drops fields in reverse declaration
+// order (design.md "Lifecycle hooks and resource types").
+@(private = "file")
+emit_drop_steps :: proc(e: ^Emitter, type: Type_Id, address: string) {
+	operations := emit_lifecycle(e, type)
 	if operations.boxed {
 		emit_box_drop(e, type, address)
 		return

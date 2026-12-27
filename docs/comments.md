@@ -6543,21 +6543,6 @@ day or the next, but for the parts of the last that were made.
   The integer constants the semantic arena holds were the cheap part: each took
   core:math/big's default of 32 digits, 0.9 to 4.4 MB a program, and now starts
   at the 3 it allows (`bi_new`).
-- **Shared drop glue and exits.** A drop is written out where it happens, and a
-  procedure's cleanups at each `return` and `or_return`, where a container's
-  elements share one thunk per type. Counted on 2026-11-28 in the IR of
-  `-emit-ll` runs, the drops are 127 of 33,039 lines in `bench/geometry.loke`,
-  783 of 27,170 in `bench/dense.loke`, and 2,034 of 26,998 in
-  `examples/corpus_runner.loke`, 0.4 to 7.5%; every exit after a procedure's
-  first repeats 63, 570, and 1,852 lines, drops included. Most drops are
-  short, a `string`'s 3 lines and an `Option(string)`'s 10, where a call would
-  be one; the longest, `corpus_runner`'s `Job`, is 36 lines at each of 8 drops.
-  Clang compiles all of `corpus_runner`'s module in 0.23 s at `-O0` and 0.9 s
-  at `-O2`, so sharing every drop and exit would save hundredths of a second,
-  and no gain at run time is known. An exit shared between returns would also
-  need a chain of cleanup blocks, since each return leaves a different set of
-  scopes.
-
 - **A body's construction kept across the passes.** The review counted four
   or five builds of a body's flow graph: for lifecycle, global effects, result
   summaries, thread summaries, and diagnosis. Keeping one construction for
@@ -6881,6 +6866,47 @@ reuses a slot the program can still read, which is a miscompilation no checked
 program shows. What it would save is frame size, in a literal of many calls
 that each lend a temporary over `LARGE_VALUE_BYTES` (128 bytes). Revisit it if a program exhausts
 its stack that way.
+
+### Drops are shared, and exits are not
+
+A drop was written out where it happened, and the review of 2026-11-27 left it
+so: drops were 0.4 to 7.5% of the IR of the programs measured then. In a program
+of 130,000 lines they were most of it. Every exit owes the drops of all the
+procedure holds, the unwind owes them again, and a record's drop repeats those
+of every record in it. The tests of that program's `save` package were 112 MB of
+IR, 51% of it the code that only a panic runs.
+
+Since 2026-12-27 a type whose drop has several steps has one procedure for it,
+and the unwind reads its plain drops from a table
+([How the emitter does it](compiler-architecture.md#runtime-and-library-boundary)).
+Measured with Clang 22.1.8 at `-opt=speed`, compile and link, the fastest of two
+runs of each step on a busy machine:
+
+| Program | IR | Clang's processor time | Clang's elapsed time | Executable |
+| --- | --- | --- | --- | --- |
+| `save`'s tests, before | 112 MB, 2.11 million lines | 94 s | 148 s | 9.4 MB |
+| after | 29 MB, 0.57 million lines | 32 s | 42 s | 2.5 MB |
+| The whole program, before | 96 MB, 1.90 million lines | 119 s | 159 s | 8.9 MB |
+| after | 68 MB, 1.37 million lines | 99 s | 107 s | 6.6 MB |
+
+Clang's time at `-opt=none` fell from 12.3 to 4.5 s and from 13.2 to 10.2 s. The
+processor time is that of a link in one part. The elapsed time after is that of
+one in [eight parts](compiler-architecture.md#runtime-and-library-boundary),
+which took the whole program's link from 90 to 63 s in the same run for 5 s more
+processor time. No pass of Clang stands out in what is left: instruction
+selection takes 16% and `InstCombine` 10%, and no other over 7%.
+
+What did not pay:
+
+- **One panic block per message in a procedure.** Each check has its own block
+  that calls the runtime with its message. Sharing them removed 18,000 of the
+  whole program's blocks and 2% of its IR; Clang took as long, and the
+  executable grew by 0.7%, since the exits of several loops then meet in one
+  block. A panic's trace needs a line for each as well.
+- **A drop that is one call.** A `string`'s or a `[dynamic]int`'s is written where
+  it happens. A call of a shared one would be as long.
+
+An exit still writes the cleanup it owes in place, up to eight registrations.
 
 ### A partly zero union constant is spelled in full
 

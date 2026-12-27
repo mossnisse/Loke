@@ -366,7 +366,10 @@ emit_foreign_signature :: proc(e: ^Emitter, symbol: ^Symbol, llvm_name: string) 
 	ret, params, e.abi_sret, e.abi = foreign_signature(e, symbol)
 	fmt.sbprintf(&e.b, "define %s%s %s(%s) noinline", llvm_linkage(llvm_name), ret, llvm_name, strings.join(params, ", "))
 	// design.md "@(cold)": the body is `noinline` already.
-	fmt.sbprintln(&e.b, cold_attributes(symbol) != "" ? " cold" + HEADER_END : HEADER_END)
+	if cold_attributes(symbol) != "" {
+		fmt.sbprint(&e.b, " cold")
+	}
+	fmt.sbprintln(&e.b, header_end(e))
 }
 
 // The hidden result pointer with its attributes, as a declaration, a definition

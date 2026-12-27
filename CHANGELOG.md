@@ -1157,6 +1157,13 @@ checklist.
 - Exits from one procedure or loop share the code that cleans up what they all owe, so a procedure
   with many managed locals and an exit after each compiles far faster: with 500 of them, 7 seconds
   rather than 426 at `-opt=speed`, and an executable a fourteenth of the size.
+- Programs whose records and unions own several things build faster, at every `-opt` level, and are
+  smaller. A type's drop is written once rather than at every exit and again for a panic. The tests
+  of one package of a large game, which were half cleanup, take Clang a third of the processor time
+  and are a quarter of the size, and the game itself is a quarter smaller. Dropping a container of
+  strings, or of anything without a `drop` hook, registers nothing for a panic.
+- An optimized build that links the runtime as bitcode writes its machine code in eight parts at once,
+  which shortens the link of a large program by a third or more.
 - Errors say what the likely intent is written as:
   - `or_return` between a failure that carries an error and one that carries nothing (`L0429`) names
     both, and how the error is discarded or supplied. It spoke of a payload `()`.
@@ -1183,6 +1190,10 @@ checklist.
 
 ### Fixed
 
+- On Linux a procedure whose frame is larger than a page touches each page of it as it starts, as it
+  did on Windows. Near the end of the stack one with a large local could reach past the page the system
+  keeps unmapped below, into memory that belongs to something else, instead of [ending the
+  program](docs/design.md#stack_sizen).
 - A call that keeps one `@(escape=stored)` pointer in the record another points at no longer
   counts as handing on what the other holds, where the record has two pointer fields ([Weakening
   and reborrows](docs/design.md#weakening-and-reborrows)). Linking `b` to `c` and then `a` to `b` in

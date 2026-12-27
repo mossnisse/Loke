@@ -1,0 +1,20 @@
+package main;
+
+// One drop per type serves every place that would write out several steps: each
+// exit, and the replay a panic runs, whose plain drops are rows of one table. A
+// drop that is one call is written where it happens.
+
+Held :: struct { names: [dynamic]string, sizes: map[int]int, title: string }
+
+pick :: proc(n: int) -> int {
+	held := Held{title = "a"};
+	other: Option(Held) = .some(Held{title = "b"});
+	if (n > 1) { return held.names.len(); }
+	if (case .some(_) = other) { return held.sizes.len(); }
+	return held.title.len();
+}
+
+main :: proc() {
+	only := [dynamic]int{1};
+	_ = pick(only.len());
+}

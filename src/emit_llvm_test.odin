@@ -277,7 +277,7 @@ main :: proc() {
 		for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' { end += 1 }
 		return rest[:end]
 	}
-	main_scope := number_after(module, " @loke.p.main() uwtable !dbg !")
+	main_scope := number_after(module[max(strings.index(module, " @loke.p.main() uwtable"), 0):], " !dbg !")
 	if !testing.expect(t, main_scope != "", "main has no subprogram") { return }
 	for local in ([2][2]string{{"visits", " = internal global i64 5, !dbg !"}, {"local_tls", " = internal thread_local global i64 6, !dbg !"}}) {
 		attached := number_after(module, local[1])
@@ -1571,7 +1571,36 @@ main :: proc() {}
 	finalize_semantics(c)
 	module, emitted := emit_llvm_module(c)
 	if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
-	testing.expect(t, strings.contains(module, "define i32 @f(i32 %arg0) uwtable {"), "the record does not cross in an integer register")
+	testing.expect(t, strings.contains(module, "define i32 @f(i32 %arg0) uwtable"), "the record does not cross in an integer register")
+}
+
+// design.md "@(stack_size=N)": a frame larger than a page touches each page as it
+// opens, which LLVM does on Windows unasked. There the attribute would name a
+// procedure to call instead.
+@(test)
+every_linux_function_probes_its_stack :: proc(t: ^testing.T) {
+	for id in ([]Target_Id{.Linux_Amd64, .Windows_Amd64}) {
+		p: Checked
+		check_for_emission(&p, `package main;
+Held :: struct { a: [dynamic]string, b: string }
+@(export) f :: proc "c" (n: i32) -> i32 { return n; }
+main :: proc() { held := Held{b = "a"}; assert(held.b == "a"); }
+`)
+		defer destroy_checked(&p)
+		c := &p.c
+		reject_entry_export(c, check_exports(c))
+		if !testing.expect(t, c.error_count == 0) { report(c); return }
+		c.target = target_info(id, .X86_64)
+		finalize_semantics(c)
+		module, emitted := emit_llvm_module(c)
+		if !testing.expect(t, emitted && c.error_count == 0) { report(c); return }
+		for line in strings.split_lines_iterator(&module) {
+			if strings.has_prefix(line, "define ") {
+				probes := strings.contains(line, `"probe-stack"="inline-asm"`)
+				testing.expectf(t, probes == (id == .Linux_Amd64), "%v: %s", id, line)
+			}
+		}
+	}
 }
 
 // compiler-architecture.md "Union layout": a union's payload is spelled in

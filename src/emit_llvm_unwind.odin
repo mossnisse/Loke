@@ -441,6 +441,11 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 	}
 
 	for index := len(u.actions) - 1; index >= 0; index -= 1 {
+		if first := first_plain_drop(e, index); first <= index {
+			emit_replay_drops(e, first, index, env)
+			index = first
+			continue
+		}
 		address := unwind_live_address(e, index)
 		flag := load(e, "i1", address)
 		run, skip := new_label(e, "unwind.run"), new_label(e, "unwind.skip")
@@ -480,6 +485,57 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 	}
 	use_builder(e, parent_body)
 	e.fn = parent
+}
+
+// The env slot holding the address of what an action drops, where a drop is all
+// it does and that is the type's own (`drop_thunk`); -1 for any other action.
+@(private = "file")
+plain_drop_env :: proc(e: ^Emitter, entry: Deferred) -> int {
+	env := -1
+	#partial switch entry.kind {
+	case .Temporary:
+		env = entry.place_env
+	case .Local:
+		if binding, bound := e.unwind.binding_of[entry.place_symbol]; bound {
+			env = e.unwind.env_bindings[binding].index
+		}
+	}
+	return env in e.unwind.env_align ? -1 : env
+}
+
+// Where the run of plain drops ending at action `last` starts: past `last` when
+// that action is none.
+@(private = "file")
+first_plain_drop :: proc(e: ^Emitter, last: int) -> int {
+	first := last + 1
+	for first > 0 && plain_drop_env(e, e.unwind.actions[first - 1]) >= 0 {
+		first -= 1
+	}
+	return first
+}
+
+// Replays the plain drops `first ..= last` from a table. Nearly every action is
+// one, so a replay written out as code is as large as the body it serves, and
+// only a panic runs it.
+@(private = "file")
+emit_replay_drops :: proc(e: ^Emitter, first, last: int, env: string) {
+	u := &e.unwind
+	table := claim_name(e, fmt.aprintf("@.loke.drops.%d", next_id(e)))
+	rows := strings.builder_make()
+	for entry, index in u.actions[first:last + 1] {
+		fmt.sbprintf(&rows, "%s{{ ptr, i64 } {{ ptr %s, i64 %d }", index > 0 ? ", " : "", drop_thunk(e, entry.type), plain_drop_env(e, entry))
+		if entry.kind == .Local {
+			u.env_bindings[u.binding_of[entry.place_symbol]].read = true
+		}
+	}
+	count := last - first + 1
+	append(&e.globals, fmt.aprintf(
+		"%s = private unnamed_addr constant [%d x {{ ptr, i64 }] [%s]\n", table, count, strings.to_string(rows),
+	))
+	fmt.sbprintfln(
+		&e.b, "  call void @loke_rt_v1_replay_drops(ptr %s, ptr %s, ptr %s, i64 %d)",
+		unwind_live_address(e, first), env, table, count,
+	)
 }
 
 // What the thunk runs for one registered action. `env` is its view of the env.
