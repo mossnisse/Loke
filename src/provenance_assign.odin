@@ -539,10 +539,7 @@ prov_assign_place :: proc(
 		if s.op == .Assign {
 			prov_use_written(graph, sources, value, len(s.lhs) > 1, target_type, expr_span(target))
 		}
-		// design.md "Weakening and reborrows": storing a carrier into itself
-		// suspends nothing, and leaves what the place holds as it is.
-		stored_back := value != nil && len(s.lhs) == 1 && prov_names_same_place(graph.k.c, value, target)
-		if content := prov_content_at(graph, root, path); len(content) > 0 && s.op == .Assign && !stored_back {
+		if content := prov_content_at(graph, root, path); len(content) > 0 && s.op == .Assign && !prov_stores_back(graph.k.c, s.lhs, target, value) {
 			prov_define_content(graph, content, sources, expr_span(target), path, target_type, replaces_read = replaces_read)
 		}
 		return
@@ -758,7 +755,7 @@ prov_assign_through_carrier :: proc(
 	}
 	prov_walk_subscripts(graph, target, true, through)
 	prov_use_written(graph, sources, value, len(targets) > 1, target_type, expr_span(target))
-	if len(through) > 0 {
+	if len(through) > 0 && !prov_stores_back(graph.k.c, targets, target, value) {
 		prov_publish_store(graph, targets, target, sources, through, below, permutes, replaces_read)
 	}
 	if walked {
@@ -886,6 +883,13 @@ prov_reads_below :: proc(c: ^Compiler, value, place: Expr) -> bool {
 		}
 	}
 	return false
+}
+
+// design.md "Weakening and reborrows": storing a carrier into itself suspends nothing, and
+// leaves what the place holds as it is. Whether an assignment to `targets` does so.
+@(private = "file")
+prov_stores_back :: proc(c: ^Compiler, targets: []Expr, target, value: Expr) -> bool {
+	return value != nil && len(targets) == 1 && prov_names_same_place(c, value, target)
 }
 
 // Whether two expressions of one assignment name one place. Each is evaluated

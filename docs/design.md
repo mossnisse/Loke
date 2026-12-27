@@ -8422,7 +8422,7 @@ tally_first :: proc(xs: []mut Counter, i: int) {
 }
 ```
 
-Storing a carrier into itself, as `xs = xs[1:]`, suspends nothing. Storing a
+Storing a carrier into itself, as `xs = xs[1:]` or `list^.head = list^.head`, suspends nothing. Storing a
 carrier copied out through another carrier back into that one, as
 `cur = cur^.next`, makes the copy that carrier's value: reading through it again,
 as the next `cur^.next`, or through what is loaded below it on every path, is no

@@ -1303,6 +1303,9 @@ checklist.
 
 ### Fixed
 
+- Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
+  pointer or a view ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
+  `list^.head = list^.head; bump(list);` was `L0641`, though not with `list` an `inout` parameter.
 - A loop over what a pointer points at, as `foreach (&mut row in rows^)`, lets its body pass the element
   to a call where the element holds a mutable pointer or view ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). `fill(&mut row);` was `L0641` there, though not

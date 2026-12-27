@@ -1,0 +1,46 @@
+package main;
+
+// design.md "Weakening and reborrows": storing a carrier into itself suspends nothing, also
+// where its place is reached through a pointer or a view, and what follows is a call.
+import "core:fmt";
+
+Node :: struct { value: int }
+List :: struct { head: ^mut Node, all: []mut Node }
+Deep :: struct { list: ^mut List }
+
+bump :: proc(list: ^mut List) { list^.head^.value += 1; }
+bump_place :: proc(list: inout List) { list.head^.value += 1; }
+
+through_pointer :: proc(list: ^mut List) { list^.head = list^.head; bump(list); }
+through_view :: proc(lists: []mut List, i: int) {
+	lists[i].head = lists[i].head;
+	bump(&mut lists[i]);
+	bump_place(inout lists[i]);
+}
+two_down :: proc(deep: ^mut Deep) {
+	deep^.list^.head = deep^.list^.head;
+	bump(deep^.list);
+}
+a_view :: proc(list: ^mut List) { list^.all = list^.all; bump(list); list^.all[1].value = 7; }
+whole :: proc(list: ^mut List) { list^ = list^; bump(list); }
+in_a_loop :: proc(list: ^mut List) {
+	for (i := 0; i < 3; i += 1) { list^.head = list^.head; bump(list); }
+}
+
+main :: proc() {
+	first := Node{1};
+	rest := [2]Node{Node{10}, Node{20}};
+	list := List{&mut first, rest[mut :]};
+	through_pointer(&mut list);
+	whole(&mut list);
+	a_view(&mut list);
+	in_a_loop(&mut list);
+	{
+		deep := Deep{&mut list};
+		two_down(&mut deep);
+	}
+	fmt.println(list.head^.value, list.all[1].value);
+	lists := [1]List{list};
+	through_view(lists[mut :], 0);
+	fmt.println(first.value);
+}
