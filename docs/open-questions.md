@@ -193,6 +193,10 @@ a demonstrably smaller set of semantic rules.
   `-doc`. Each block makes a slot and four blocks of the flow graph, and the provenance solver
   copies its tables of all slots in and out of every one. A table that knows which of its pages
   still hold what a block keeps would copy only the rest.
+  Exits past pending `defer`s are worse, since each exit repeats every pending statement, with slots
+  for its temporaries: n of `if (x == 1) { return; } defer fmt.println(x);` take 0.9 seconds at 20,
+  6.8 at 40, and 26 at 60 with `-emit-ll`. Deferred statements shared by the exits that run them, or
+  a slot reused once its temporary has ended, would keep the slots to one set.
 - **Simplifications found in the review of `provenance_call_walk` (2026-12-25), not made.** One helper could borrow the place an expression names, for
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
   `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since
