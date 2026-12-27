@@ -758,5 +758,4 @@ block would have to leave the expression, with ordinary scope cleanup.
 
 | Written | Reported | It should say |
 | --- | --- | --- |
-| `send.send(names_of(files))`, whose result shares strings of the parameter `files` | `L0726`: backed by a region this procedure received, build it with the default allocator | the parameter's name, and that `@(concurrent_regions)` on it or a copy of the strings answers it; the result is built with the default allocator already |
 | `return box(n);` with an owned local `n` | `L0507` suggests `n.clone()` | Also suggest `return box(move(n));` when transfer is legal. Check for a deferred read, a live borrow or a region that ends on return |

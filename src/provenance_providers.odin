@@ -291,6 +291,13 @@ prov_region_name :: proc(graph: ^Flow_Graph, set: Region_Set) -> string {
 	return found
 }
 
+// The first parameter of this body `set` arrived through, or nil.
+prov_received_through :: proc(graph: ^Flow_Graph, set: Region_Set) -> ^Symbol {
+	params := set.params
+	index := next_region_param(&params) or_else len(graph.param_symbols)
+	return index < len(graph.param_symbols) ? symbol_of(graph.k.c, graph.param_symbols[index]) : nil
+}
+
 // The region an `arena.allocator()` names; unknown unless the receiver is a
 // named provider.
 @(private)

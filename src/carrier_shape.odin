@@ -655,6 +655,14 @@ type_holds :: proc(c: ^Compiler, type, inner: Type_Id, holds: ^map[[2]Type_Id]bo
 	return found
 }
 
+// Whether a value of `type` is or may have a `string` inside it.
+@(private)
+type_holds_string :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	under := type_underlying(c, type)
+	holds := make(map[[2]Type_Id]bool, context.temp_allocator)
+	return under == TYPE_STRING || type_holds(c, under, TYPE_STRING, &holds)
+}
+
 // Whether a value of `type` may lead to one of `inner`, through any number of carriers, or
 // to storage its type does not tell, as through a `rawptr`. Everything may lead to an
 // `inner` that is not known, and to bytes, as which trusted code may view any storage.

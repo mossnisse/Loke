@@ -3,6 +3,8 @@
 // recorded inputs are materialized again and replace those events.
 package lokec
 
+import "core:fmt"
+
 // Where a reset's region comes from: fixed by the walk, the region of a value,
 // or the providers of live owners that something may have been lent.
 Prov_Reset_Indirect :: struct { owners: []Symbol_Id }
@@ -245,18 +247,30 @@ prov_check_thread_regions :: proc(graph: ^Flow_Graph, op: Prov_Event_Thread_Regi
 	if op.check == .Crosses {
 		// A local region is the escape check's (`Prov_Event_Static_Escape`).
 		set := prov_unpromised_regions(graph, prov_result_region(graph, op.value))
-		received := region_is_parameter_backed(set)
-		if !received && !set.unknown {
+		if !region_is_parameter_backed(set) && !set.unknown {
 			return
+		}
+		origin, parameter := "the checker cannot name", prov_received_through(graph, set)
+		if parameter != nil {
+			origin = fmt.tprintf("this procedure received through `%s`", identifier_text(c, parameter.name))
+		} else if region_is_parameter_backed(set) {
+			origin = "this procedure received"
 		}
 		errorf(
 			c, op.span, "L0726", "%s is backed by an allocator region %s, which another thread may not be allowed to use",
-			op.owner, received ? "this procedure received" : "the checker cannot name",
+			op.owner, origin,
 		)
-		if prov_is_string_clone(c, prov_value(graph, op.value).origin) {
+		value := prov_value(graph, op.value)
+		switch {
+		case prov_is_string_clone(c, value.origin):
 			add_notef(c, op.span, "a string's `clone` shares its source's allocation; `copy()` makes one of its own")
-		} else {
+		case type_holds_string(c, value.type):
+			add_notef(c, op.span, "build it with the default allocator, and any string in it with `copy()`, since a copied string otherwise shares its source's allocation")
+		case:
 			add_notef(c, op.span, "build it with the default allocator, or in the thread that uses it")
+		}
+		if parameter != nil && parameter.mode != .Variadic {
+			add_notef(c, op.span, "or mark `%s` `@(concurrent_regions)`, so that each call checks its regions", identifier_text(c, parameter.name))
 		}
 		return
 	}
@@ -269,13 +283,14 @@ prov_check_thread_regions :: proc(graph: ^Flow_Graph, op: Prov_Event_Thread_Regi
 		"%s may be in or name an allocator region that serves one thread at a time, which a `@(concurrent_regions)` parameter rules out",
 		op.owner,
 	)
+	parameter := prov_received_through(graph, set)
 	switch local := prov_region_name(graph, Region_Set{locals = set.locals}); {
 	case local != "":
 		add_notef(c, op.span, "`%s`'s allocator is such a region", local)
 	case region_has_local(set):
 		add_notef(c, op.span, "an allocator made in this procedure is such a region")
 	case region_is_parameter_backed(set):
-		add_notef(c, op.span, "a region this procedure received may be one; mark the parameter it arrived through `@(concurrent_regions)` too")
+		add_notef(c, op.span, "a region this procedure received may be one; mark %s `@(concurrent_regions)` too", parameter != nil ? fmt.tprintf("`%s`", identifier_text(c, parameter.name)) : "the parameter it arrived through")
 	case:
 		add_notef(c, op.span, "its allocator is one the checker cannot name, as one read from a global is")
 	}

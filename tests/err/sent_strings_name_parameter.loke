@@ -1,0 +1,42 @@
+// design.md "@(cross_thread)": an owner in a region this procedure received may not
+// cross to another thread. A copied string shares its source's allocation, so a
+// list built with the default allocator may still be in a parameter's region; the
+// report names the parameter and says what answers it.
+package main;
+
+import "core:thread";
+
+File :: struct { name: string, sizes: [dynamic]int }
+
+names_of :: proc(files: []File) -> [dynamic]string {
+	names := [dynamic]string{};
+	foreach (file in files) { names.append(file.name); }
+	return names;
+}
+
+copies_of :: proc(files: []File) -> [dynamic]string {
+	names := [dynamic]string{};
+	foreach (file in files) { names.append(file.name.copy()); }
+	return names;
+}
+
+send_names :: proc(send: ^thread.Sender([dynamic]string), files: []File) {
+	_ = send.send(names_of(files));
+	_ = send.send(copies_of(files));
+}
+
+send_marked :: proc(send: ^thread.Sender([dynamic]string), @(concurrent_regions) files: []File) {
+	_ = send.send(names_of(files));
+}
+
+send_sizes :: proc(send: ^thread.Sender([dynamic]int), allocator: Allocator) {
+	sizes: [dynamic]int via allocator = {};
+	_ = send.send(move(sizes));
+}
+
+// An attribute cannot mark a `..` pack, so the report does not suggest it.
+send_packed :: proc(send: ^thread.Sender([dynamic]string), packed: ..File) {
+	_ = send.send(names_of(packed));
+}
+
+main :: proc() {}

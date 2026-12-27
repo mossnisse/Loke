@@ -1,0 +1,15 @@
+L0726
+@24:16
+this value is backed by an allocator region this procedure received through `files`, which another thread may not be allowed to use
+build it with the default allocator, and any string in it with `copy()`, since a copied string otherwise shares its source's allocation
+or mark `files` `@(concurrent_regions)`, so that each call checks its regions
+L0726
+@34:16
+`sizes` is backed by an allocator region this procedure received through `allocator`, which another thread may not be allowed to use
+build it with the default allocator, or in the thread that uses it
+or mark `allocator` `@(concurrent_regions)`, so that each call checks its regions
+L0726
+@39:16
+this value is backed by an allocator region this procedure received through `packed`, which another thread may not be allowed to use
+build it with the default allocator, and any string in it with `copy()`, since a copied string otherwise shares its source's allocation
+!mark `packed`

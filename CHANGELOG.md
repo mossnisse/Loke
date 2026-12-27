@@ -1200,6 +1200,11 @@ checklist.
 - A refused rename in the language server gives the place that the compiler could not resolve by line
   and column, and the longer form to write where it is a capture's short form ([Language
   server](docs/compiler-guide.md#language-server)).
+- `L0726` names the parameter that brought the allocator region an owner sent to another thread is in,
+  and says that [`@(concurrent_regions)`](docs/design.md#concurrent_regions) on it answers the error.
+  Where the owner holds strings it says to `copy()` them, since a copied string shares its source's
+  allocation: `send.send(names_of(files))` was told to build a list with the default allocator that
+  was built with it already. `L0758` names the parameter to mark too.
 
 ### Fixed
 

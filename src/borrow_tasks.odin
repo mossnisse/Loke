@@ -498,16 +498,9 @@ shared_region_text :: proc(state: ^Prov_Solve, a, b: Region_Set) -> string {
 	if name := prov_region_name(graph, Region_Set{locals = a.locals & b.locals}); name != "" {
 		return fmt.tprintf("`%s`'s allocator", name)
 	}
-	if region_is_parameter_backed(a) && region_is_parameter_backed(b) && graph.literal != nil {
-		if owner := symbol_of(c, graph.literal.symbol); owner != nil {
-			params := a.params
-			for index in next_region_param(&params) {
-				if index < len(owner.param_symbols) {
-					if sym := symbol_of(c, owner.param_symbols[index]); sym != nil {
-						return fmt.tprintf("the allocator `%s` was given", identifier_text(c, sym.name))
-					}
-				}
-			}
+	if region_is_parameter_backed(a) && region_is_parameter_backed(b) {
+		if parameter := prov_received_through(graph, a); parameter != nil {
+			return fmt.tprintf("the allocator `%s` was given", identifier_text(c, parameter.name))
 		}
 	}
 	return "an allocator region this procedure cannot tell apart from it"

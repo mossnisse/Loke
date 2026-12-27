@@ -1,7 +1,7 @@
 L0758
 @50:23
 `queue` may be in or name an allocator region that serves one thread at a time
-mark the parameter it arrived through `@(concurrent_regions)` too
+mark `received` `@(concurrent_regions)` too
 L0758
 @51:2
 `burst` may be in or name an allocator region
@@ -72,7 +72,7 @@ L0444
 `Handle.call` is a `proc(@(concurrent_regions) Handle)`, whose parameter attributes, its receiver's included, do not meet `proc()`
 L0758
 @151:14
-mark the parameter it arrived through `@(concurrent_regions)` too
+mark `received` `@(concurrent_regions)` too
 L0758
 @152:14
 `arena`'s allocator is such a region
