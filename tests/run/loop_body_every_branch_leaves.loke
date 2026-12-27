@@ -1,0 +1,45 @@
+// design.md "Branch statements": every branch of a loop's body may leave it, or go
+// on to its next pass, with nothing after them. The parameter written before the
+// loop stopped the compiler here.
+package main;
+
+import "core:fmt";
+
+Cursor :: struct { at: int }
+
+impl Cursor {
+	first_over :: proc(self: inout, values: []int, limit: int) -> int {
+		self.at = 0;
+		for (self.at < values.len()) {
+			if (values[self.at] <= limit) {
+				self.at += 1;
+				continue;
+			} else {
+				return values[self.at];
+			}
+		}
+		return -1;
+	}
+}
+
+skipped :: proc(count: inout int, values: []int) {
+	count = 0;
+	foreach (value in values) {
+		switch (value) {
+		case 0:  count += 1; continue;
+		case 1:  count += 10; continue;
+		default: break;
+		}
+	}
+}
+
+main :: proc() {
+	values := []int{0, 1, 0, 7, 1};
+	cursor := Cursor{};
+	found := cursor.first_over(values, 1);
+	fmt.println(found, cursor.at);
+	fmt.println(cursor.first_over(values, 9));
+	count := 5;
+	skipped(inout count, values);
+	fmt.println(count);
+}

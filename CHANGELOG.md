@@ -2055,6 +2055,10 @@ checklist.
   borrow a union's bare variant and a procedure's name, as `U.none.size()` and `call_all(first,
   second)`. The compiler crashed on the variant. A procedure's name was invalid LLVM IR, or a
   program that crashed where the procedure was used elsewhere too.
+- A loop whose body ends in branches that all leave it or go on to its next pass, as `for (...) { if
+  (found) { break; } else { at += 1; continue; } }`, compiles where the procedure wrote a parameter
+  before the loop ([Branch statements](docs/design.md#branch-statements)). The compiler stopped on
+  an internal assertion, since 0.10.0.
 
 ## [0.11.0] - 2026-12-06
 

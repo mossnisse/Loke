@@ -101,6 +101,9 @@ Flow_Block :: struct {
 	events: [dynamic]Flow_Event,
 	preds:  [dynamic]Block_Id,
 	succs:  [dynamic]Block_Id,
+	// Some path from the procedure's entry gets here. Where every branch leaves,
+	// none gets to the block their paths would meet in.
+	reached: bool,
 	// Filled by `src/lifecycle.odin`'s solver.
 	entry_state: []Path_States,
 	exit_state:  []Path_States,
@@ -344,6 +347,7 @@ new_flow_graph :: proc(k: ^Checker, literal: ^Expr_Proc, allocator: mem.Allocato
 	}
 	graph.break_block, graph.continue_block, graph.unwind_entry = NO_BLOCK, NO_BLOCK, NO_BLOCK
 	graph.current = new_flow_block(graph)
+	graph.blocks[graph.current].reached = true
 
 	return graph
 }
@@ -397,8 +401,11 @@ link :: proc(graph: ^Flow_Graph, from, to: Block_Id) {
 		return
 	}
 	append(&graph.blocks[to].preds, from)
-	if graph.prov != nil {
-		prov_link_overwrites(graph, from, to)
+	if graph.blocks[from].reached {
+		if graph.prov != nil {
+			prov_link_overwrites(graph, from, to)
+		}
+		graph.blocks[to].reached = true
 	}
 	if graph.blocks[to].reach_known {
 		// As a loop's head is linked to its back edge (`prov_reaching_offsets`).
@@ -2837,10 +2844,9 @@ note_returned_copies :: proc(graph: ^Flow_Graph) {
 @(private = "file")
 report_unread_required :: proc(graph: ^Flow_Graph) {
 	rows := solve_reads(graph, through_unwind = false)
-	reached := flow_reachable(graph)
 	reads := make([]u64, rows.words, graph.alloc)
 	for write in graph.required {
-		if !reached[write.block] {
+		if !graph.blocks[write.block].reached {
 			continue
 		}
 		event := graph.blocks[write.block].events[write.event]
@@ -2973,22 +2979,4 @@ reads_before :: proc(events: []Flow_Event, from: int, reads: []u64) {
 			reads[event.slot / 64] &~= bit
 		}
 	}
-}
-
-// The blocks some path from the procedure's entry reaches.
-@(private)
-flow_reachable :: proc(graph: ^Flow_Graph) -> []bool {
-	reached := make([]bool, len(graph.blocks), graph.alloc)
-	pending := make([dynamic]Block_Id, 0, len(graph.blocks), graph.alloc)
-	reached[0] = true
-	append(&pending, Block_Id(0))
-	for len(pending) > 0 {
-		for successor in graph.blocks[int(pop(&pending))].succs {
-			if !reached[successor] {
-				reached[successor] = true
-				append(&pending, successor)
-			}
-		}
-	}
-	return reached
 }
