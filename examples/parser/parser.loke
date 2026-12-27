@@ -1,0 +1,1369 @@
+package main;
+
+import "../lexer";
+import "core:fmt";
+import "core:math";
+import "core:mem";
+
+// Loke's parser, in Loke: grammar.md as recursive descent, one procedure for
+// each production that needs one, in the order grammar.md has them. It builds
+// the tree src/parser.odin does.
+//
+// The compiler's parser reports an error and reads on. This one stops at the
+// first, so every procedure returns a `Result`, and `or_return` is all the
+// error handling there is. A caller tries the ways a construct may start by
+// looking at tokens ahead, and never parses one twice.
+
+Syntax_Error :: struct { at: int, message: string }
+
+Parsed :: Result($T, Syntax_Error);
+
+// How deep a tree may go. What walks a tree recurses, as this parser does.
+MAX_DEPTH :: 256;
+
+parse :: proc(source: string_view, tokens: []lexer.Token) -> Parsed(File) {
+	parser := Parser{source = source, tokens = tokens};
+	return parser.file();
+}
+
+Parser :: struct {
+	source: string_view,
+	tokens: []lexer.Token,
+	index: int,
+	depth: int,
+	// The next `{` opens a body and no composite literal, as in a `where` clause.
+	brace_opens_body: bool,
+	// In a result type, where what follows a signature belongs to the procedure
+	// being declared, so that `proc` begins a type and never a literal.
+	in_result_type: bool,
+}
+
+impl Parser {
+	// ------------------------------------------------------------- tokens --
+
+	kind :: proc(self, offset := 0) -> lexer.Kind {
+		return self.tokens[math.min(self.index + offset, self.tokens.len() - 1)].kind;
+	}
+
+	at :: proc(self, kind: lexer.Kind) -> bool { return self.kind() == kind; }
+
+	// The keywords a name may still be, such as `via`, are names to the lexer.
+	at_word :: proc(self, word: string_view) -> bool {
+		return self.at(.Ident) && self.text(self.tokens[self.index]) == word;
+	}
+
+	// The byte offset of the token to read next.
+	here :: proc(self) -> int { return self.tokens[self.index].lo; }
+
+	text :: proc(self, token: lexer.Token) -> string_view { return self.source[token.lo:token.hi]; }
+
+	advance :: proc(self: inout) -> lexer.Token {
+		token := self.tokens[self.index];
+		if (token.kind != .EOF) { self.index += 1; }
+		return token;
+	}
+
+	// Past tokens a caller has looked at already.
+	skip :: proc(self: inout, count := 1) { self.index += count; }
+
+	accept :: proc(self: inout, kind: lexer.Kind) -> bool {
+		if (!self.at(kind)) { return false; }
+		self.index += 1;
+		return true;
+	}
+
+	expect :: proc(self: inout, kind: lexer.Kind) -> Parsed(lexer.Token) {
+		if (!self.at(kind)) { return .err(self.expected(fmt.to_string(mem.default_allocator(), kind))); }
+		return self.advance();
+	}
+
+	expected :: proc(self, what: string_view) -> Syntax_Error {
+		token := self.tokens[self.index];
+		return {token.lo, fmt.to_string(mem.default_allocator(), "expected", what, "but found", token.kind)};
+	}
+
+	name :: proc(self: inout) -> Parsed(string_view) {
+		return self.text(self.expect(.Ident) or_return);
+	}
+
+	// A name no lookup reaches, which a reserved word may be too.
+	member_name :: proc(self: inout) -> Parsed(string_view) {
+		if (is_keyword(self.kind())) { return self.text(self.advance()); }
+		return self.name();
+	}
+
+	names :: proc(self: inout) -> Parsed([dynamic]string_view) {
+		names: [dynamic]string_view = {};
+		for (;;) {
+			names.append(self.name() or_return);
+			if (!self.accept(.Comma)) { return names; }
+		}
+	}
+
+	member_names :: proc(self: inout) -> Parsed([dynamic]string_view) {
+		names: [dynamic]string_view = {};
+		for (;;) {
+			names.append(self.member_name() or_return);
+			if (!self.accept(.Comma)) { return names; }
+		}
+	}
+
+	// After an element of a list that `close` ends: whether another follows. The
+	// last may have a comma after it.
+	another :: proc(self: inout, close: lexer.Kind) -> Parsed(bool) {
+		if (self.accept(close)) { return false; }
+		self.expect(.Comma) or_return;
+		return !self.accept(close);
+	}
+
+	// Whether a list of names followed by `:` stands `offset` tokens ahead.
+	names_ahead :: proc(self, offset := 0, members := false) -> bool {
+		at := offset;
+		for (;;) {
+			if (self.kind(at) != .Ident && !(members && is_keyword(self.kind(at)))) { return false; }
+			if (self.kind(at + 1) != .Comma) { return self.kind(at + 1) == .Colon; }
+			at += 2;
+		}
+	}
+
+	// The offset of what closes the bracket at `offset`, or of the end.
+	closing :: proc(self, offset: int) -> int {
+		depth := 0;
+		for (at := offset; ; at += 1) {
+			switch (self.kind(at)) {
+			case .Lparen, .Lbracket, .Lbrace: depth += 1;
+			case .Rparen, .Rbracket, .Rbrace: depth -= 1;
+			case .EOF: return at;
+			case:
+			}
+			if (depth == 0) { return at; }
+		}
+	}
+
+	// One level deeper into the tree. The caller restores `depth`.
+	deepen :: proc(self: inout) -> Status(Syntax_Error) {
+		self.depth += 1;
+		if (self.depth > MAX_DEPTH) { return .err({self.here(), "this nests too deep"}); }
+	}
+
+	// --------------------------------------------------- attributes and files --
+
+	attributes :: proc(self: inout) -> Parsed([dynamic]Attribute) {
+		attributes: [dynamic]Attribute = {};
+		for (self.accept(.At)) {
+			self.expect(.Lparen) or_return;
+			for (more := true; more; more = self.another(.Rparen) or_return) {
+				path := [dynamic]string_view{self.name() or_return};
+				for (self.accept(.Period)) { path.append(self.name() or_return); }
+				value: Option(Expr) = .none;
+				if (self.accept(.Assign)) {
+					next := self.kind(1);
+					if (is_keyword(self.kind()) && (next == .Comma || next == .Rparen)) {
+						value = .some(.name(self.text(self.advance())));
+					} else {
+						value = .some(self.expression() or_return);
+					}
+				}
+				attributes.append({move(path), move(value)});
+			}
+		}
+		return attributes;
+	}
+
+	file :: proc(self: inout) -> Parsed(File) {
+		attributes := self.attributes() or_return;
+		self.expect(.Package) or_return;
+		package_name := self.name() or_return;
+		self.expect(.Semicolon) or_return;
+		return {package_name, attributes, self.items(.EOF) or_return};
+	}
+
+	// Items up to and past `close`.
+	items :: proc(self: inout, close: lexer.Kind) -> Parsed([dynamic]Item) {
+		items: [dynamic]Item = {};
+		for (!self.accept(close)) {
+			if (!self.accept(.Semicolon)) { items.append(self.item() or_return); }
+		}
+		return items;
+	}
+
+	item :: proc(self: inout) -> Parsed(Item) {
+		attributes := self.attributes() or_return;
+		form := self.item_form(attributes) or_return;
+		return {attributes, form};
+	}
+
+	item_form :: proc(self: inout, attributes: []Attribute) -> Parsed(Item_Form) {
+		switch (self.kind()) {
+		case .Import:
+			self.skip();
+			alias: Option(string_view) = .none;
+			if (self.at(.Ident)) { alias = .some(self.name() or_return); }
+			path := self.text(self.expect(.String) or_return);
+			self.expect(.Semicolon) or_return;
+			return .ok(.import({alias, path}));
+		case .Foreign:
+			self.skip();
+			if (self.accept(.Import)) {
+				name := self.name() or_return;
+				path := self.text(self.expect(.String) or_return);
+				self.expect(.Semicolon) or_return;
+				return .ok(.foreign_import({name, path}));
+			}
+			library := self.name() or_return;
+			return .ok(.foreign({library, self.members(false) or_return}));
+		case .Impl:
+			return self.impl_block();
+		case .When:
+			self.deepen() or_return;
+			defer self.depth -= 1;
+			self.skip();
+			self.expect(.Lparen) or_return;
+			condition := self.expression() or_return;
+			self.expect(.Rparen) or_return;
+			then := self.item_block() or_return;
+			otherwise: Option(Box(Item)) = .none;
+			if (self.accept(.Else)) { otherwise = .some(box(self.item_block(true) or_return)); }
+			return .ok(.when({condition, box(move(then)), otherwise}));
+		case:
+			if (self.at_word("static_assert") && self.kind(1) == .Lparen) {
+				start := self.here();
+				assertion := self.postfix() or_return;
+				if (!calls_a_name(assertion)) { return .err({start, "a file-scope assertion is one call"}); }
+				self.expect(.Semicolon) or_return;
+				return .ok(.static_assert(assertion));
+			}
+			if (!self.names_ahead()) { return .err(self.expected("a declaration")); }
+			return .ok(.declaration(self.declaration(attributes) or_return));
+		}
+	}
+
+	// `{ items }`, or, after an `else`, another `when`.
+	item_block :: proc(self: inout, chains := false) -> Parsed(Item) {
+		attributes := self.attributes() or_return;
+		if (chains && self.at(.When)) { return {attributes, self.item_form({}) or_return}; }
+		self.expect(.Lbrace) or_return;
+		return {attributes, .block(self.items(.Rbrace) or_return)};
+	}
+
+	impl_block :: proc(self: inout) -> Parsed(Item_Form) {
+		self.expect(.Impl) or_return;
+		subject := self.result_type() or_return;
+		return .ok(.impl({subject, self.members(true) or_return}));
+	}
+
+	// The body of an `impl` or a `foreign` block. An `impl`'s member is reached
+	// through its type, so a reserved word may name it.
+	members :: proc(self: inout, of_impl: bool) -> Parsed([dynamic]Item) {
+		self.expect(.Lbrace) or_return;
+		members: [dynamic]Item = {};
+		for (!self.accept(.Rbrace)) {
+			if (self.accept(.Semicolon)) { continue; }
+			attributes := self.attributes() or_return;
+			if (of_impl && self.at_word("delegate") && self.kind(1) == .Lparen) {
+				self.skip();
+				self.expect(.Lparen) or_return;
+				symbols: [dynamic]string_view = {};
+				for (more := true; more; more = self.another(.Rparen) or_return) {
+					symbols.append(self.operator_symbol() or_return);
+				}
+				self.expect(.Semicolon) or_return;
+				members.append({move(attributes), .delegate(move(symbols))});
+				continue;
+			}
+			if (!self.names_ahead() && !(of_impl && self.kind(1) == .Colon && is_keyword(self.kind()))) {
+				return .err(self.expected("a declaration"));
+			}
+			declaration := self.declaration(attributes) or_return;
+			members.append({move(attributes), .declaration(move(declaration))});
+		}
+		return members;
+	}
+
+	// ------------------------------------------------------------- declarations --
+
+	// Entered where the names and their `:` are known to stand. A constant whose
+	// value ends in its own `}` takes no `;`.
+	declaration :: proc(self: inout, attributes: []Attribute) -> Parsed(Declaration) {
+		start := self.here();
+		result := Declaration{names = self.member_names() or_return};
+		self.expect(.Colon) or_return;
+		if (!self.at(.Colon) && !self.at(.Assign)) {
+			if (self.at(.Static) || self.at(.Thread_Local)) { result.storage = .some(self.advance().kind); }
+			if (!self.at(.Assign)) {
+				result.type = .some(self.type() or_return);
+				if (self.at_word("via")) {
+					self.skip();
+					result.via = .some(self.unary() or_return);
+				}
+			}
+		}
+		if (self.accept(.Colon)) {
+			result.constant = true;
+			if (result.names.len() > 1 || result.storage != .none) { return .err({start, "a constant has one name and no storage"}); }
+			if (case .some = result.via) { return .err({start, "a constant has no allocator"}); }
+			if (self.accept(.Uninit)) {
+				if (!has_attribute(attributes, "intrinsic")) { return .err({start, "a constant needs a value"}); }
+				result.values.append(.none);
+			} else {
+				parenthesized := self.at(.Lparen);
+				value := self.constant_value() or_return;
+				braced := !parenthesized && ends_with_brace(value);
+				result.values.append(.some(move(value)));
+				if (braced) { return result; }
+			}
+		} else if (self.accept(.Assign)) {
+			for (;;) {
+				if (self.at(.Uninit)) {
+					if (case .none = result.type) { return .err(self.expected("a value, as `---` needs a written type,")); }
+					self.skip();
+					result.values.append(.none);
+				} else {
+					result.values.append(.some(self.expression() or_return));
+				}
+				if (!self.accept(.Comma)) { break; }
+			}
+		}
+		self.expect(.Semicolon) or_return;
+		return result;
+	}
+
+	constant_value :: proc(self: inout) -> Parsed(Expr) {
+		if (self.at_word("operator") && self.kind(1) == .Lparen) {
+			width := self.symbol_width(2);
+			if (width > 0 && self.kind(2 + width) == .Rparen) {
+				self.skip();
+				self.expect(.Lparen) or_return;
+				symbol := self.operator_symbol() or_return;
+				self.expect(.Rparen) or_return;
+				start := self.here();
+				if (!self.at(.Proc)) { return .err(self.expected("a procedure")); }
+				value := self.procedure() or_return;
+				if (case .signature = value) { return .err({start, "an operator needs a body or `---`"}); }
+				return .ok(.operator({symbol, box(move(value))}));
+			}
+		}
+		if (self.at_word("hook") && self.kind(1) == .Lparen && self.kind(2) == .Ident && self.kind(3) == .Rparen && self.kind(4) == .Proc) {
+			self.skip(2);
+			start := self.here();
+			role := self.name() or_return;
+			if (role != "convert" && role != "copy" && role != "drop") {
+				return .err({start, "a hook is `convert`, `copy`, or `drop`"});
+			}
+			self.expect(.Rparen) or_return;
+			value := self.procedure() or_return;
+			if (!is_procedure(value)) { return .err({start, "a hook needs a body or `---`"}); }
+			return .ok(.hook({role, box(move(value))}));
+		}
+		switch (self.kind()) {
+		case .Struct, .Union, .Enum, .Interface, .Proc: return self.type_or_procedure();
+		case: return self.expression(types_allowed = true);
+		}
+	}
+
+	// How many tokens the operator symbol `offset` tokens ahead takes, or 0.
+	symbol_width :: proc(self, offset: int) -> int {
+		switch (self.kind(offset)) {
+		case .Plus ..= .Shr, .Not ..= .Gt_Eq, .Plus_Eq ..= .Shr_Eq, .In: return 1;
+		case .Lbracket:
+			if (self.kind(offset + 1) == .Rbracket) { return 3 if self.kind(offset + 2) == .Assign else 2; }
+			return 3 if self.kind(offset + 1) == .Colon && self.kind(offset + 2) == .Rbracket else 0;
+		case: return 0;
+		}
+	}
+
+	operator_symbol :: proc(self: inout) -> Parsed(string_view) {
+		width := self.symbol_width(0);
+		if (width == 0) { return .err(self.expected("an operator")); }
+		first := self.advance();
+		self.index += width - 1;
+		if (width == 1) { return self.text(first); }
+		if (width == 2) { return .ok("[]"); }
+		return .ok("[:]" if self.tokens[self.index - 1].kind == .Rbracket else "[]=");
+	}
+
+	// ------------------------------------------------------------------- types --
+
+	// A type where nothing else may stand.
+	type :: proc(self: inout) -> Parsed(Expr) {
+		start := self.here();
+		result := self.type_or_procedure() or_return;
+		if (is_procedure(result)) { return .err({start, "a procedure is not a type"}); }
+		if (case .procedure_group = result) { return .err({start, "a procedure group is not a type"}); }
+		return result;
+	}
+
+	// One that a body may follow, as a result or an `impl`'s subject.
+	result_type :: proc(self: inout) -> Parsed(Expr) {
+		outer := self.in_result_type;
+		self.in_result_type = true;
+		defer self.in_result_type = outer;
+		return self.type();
+	}
+
+	type_or_procedure :: proc(self: inout) -> Parsed(Expr) {
+		self.deepen() or_return;
+		defer self.depth -= 1;
+		switch (self.kind()) {
+		case .Caret:
+			self.skip();
+			mutable := self.accept(.Mut);
+			return .ok(.pointer({mutable, box(self.type() or_return)}));
+		case .Lbracket: return self.bracket_type();
+		case .Map:
+			self.skip();
+			self.expect(.Lbracket) or_return;
+			key := self.type() or_return;
+			self.expect(.Rbracket) or_return;
+			return .ok(.map({box(move(key)), box(self.type() or_return)}));
+		case .Distinct:
+			self.skip();
+			return .ok(.distinct(box(self.type() or_return)));
+		case .Dyn:
+			self.skip();
+			mutable := self.accept(.Mut);
+			viewed := (self.type() if self.at(.Proc) else self.type_name()) or_return;
+			return .ok(.dyn({mutable, box(move(viewed))}));
+		case .Type:
+			self.skip();
+			return .ok(.type);
+		case .Dollar:
+			self.skip();
+			return .ok(.generic(self.name() or_return));
+		case .Proc: return self.procedure();
+		case .Struct: return self.struct_type();
+		case .Union: return self.union_type();
+		case .Enum: return self.enum_type();
+		case .Interface: return self.interface_type();
+		case .Lparen: return self.record_type();
+		case .Ident: return self.type_name();
+		case: return .err(self.expected("a type"));
+		}
+	}
+
+	bracket_type :: proc(self: inout) -> Parsed(Expr) {
+		self.expect(.Lbracket) or_return;
+		if (self.at_word("dynamic") && self.kind(1) == .Rbracket) {
+			self.skip(2);
+			return .ok(.dynamic_array(box(self.type() or_return)));
+		}
+		if (self.accept(.Rbracket)) {
+			mutable := self.accept(.Mut);
+			return .ok(.slice_type({mutable, box(self.type() or_return)}));
+		}
+		if (self.accept(.Caret)) {
+			self.expect(.Rbracket) or_return;
+			return .ok(.c_pointer(box(self.type() or_return)));
+		}
+		length: Option(Box(Expr)) = .none;
+		if (!self.accept(.Question)) {
+			length = .some(box((self.type() if self.at(.Dollar) else self.expression()) or_return));
+		}
+		self.expect(.Rbracket) or_return;
+		return .ok(.array({length, box(self.type() or_return)}));
+	}
+
+	type_name :: proc(self: inout) -> Parsed(Expr) {
+		depth := self.depth;
+		defer self.depth = depth;
+		result: Expr = .name(self.name() or_return);
+		for (self.accept(.Period)) {
+			self.deepen() or_return;
+			result = .selector({.some(box(move(result))), self.member_name() or_return});
+		}
+		if (!self.at(.Lparen)) { return result; }
+		start := self.here();
+		arguments := self.arguments() or_return;
+		foreach (argument in arguments) {
+			if (argument.name != .none || argument.mode != .none) {
+				return .err({start, "a generic argument has no name, `inout`, or `..`"});
+			}
+		}
+		return .ok(.call({box(move(result)), arguments}));
+	}
+
+	// `(name: Type, ...)`, `(Type, Type, ...)`, or `(name: Type | ...)`.
+	record_type :: proc(self: inout) -> Parsed(Expr) {
+		start := self.expect(.Lparen) or_return;
+		if (!self.names_ahead(members = true)) {
+			fields: [dynamic]Field = {};
+			for (more := true; more; more = self.another(.Rparen) or_return) {
+				fields.append({type = self.type() or_return});
+			}
+			if (fields.len() < 2) { return .err({start.lo, "a record of one type is written as that type"}); }
+			return .ok(.record(fields));
+		}
+		if (!self.is_union_ahead()) {
+			fields: [dynamic]Field = {};
+			for (more := true; more; more = self.another(.Rparen) or_return) {
+				names := self.member_names() or_return;
+				self.expect(.Colon) or_return;
+				fields.append({names = move(names), type = self.type() or_return});
+			}
+			return .ok(.record(fields));
+		}
+		variants: [dynamic]Variant = {};
+		for (!self.accept(.Rparen)) {
+			name := self.member_name() or_return;
+			self.expect(.Colon) or_return;
+			value: Option(Expr) = .none;
+			if (!self.at(.Pipe) && !self.at(.Rparen)) { value = .some(self.type() or_return); }
+			variants.append({name, move(value)});
+			if (!self.at(.Rparen)) { self.expect(.Pipe) or_return; }
+		}
+		if (variants.len() < 2) { return .err({start.lo, "a union has at least two alternatives"}); }
+		return .ok(.anonymous_union(variants));
+	}
+
+	// Whether the labeled group just opened has a `|` of its own.
+	is_union_ahead :: proc(self) -> bool {
+		for (at := 0; ; at += 1) {
+			switch (self.kind(at)) {
+			case .Pipe: return true;
+			case .Lparen, .Lbracket, .Lbrace: at = self.closing(at);
+			case .Rparen, .EOF: return false;
+			case:
+			}
+		}
+	}
+
+	struct_type :: proc(self: inout) -> Parsed(Expr) {
+		self.expect(.Struct) or_return;
+		generics := self.generics() or_return;
+		conditions := self.where_clause() or_return;
+		self.expect(.Lbrace) or_return;
+		fields: [dynamic]Field = {};
+		for (more := !self.accept(.Rbrace); more; more = self.another(.Rbrace) or_return) {
+			attributes := self.attributes() or_return;
+			names := self.member_names() or_return;
+			self.expect(.Colon) or_return;
+			fields.append({move(attributes), move(names), self.type() or_return});
+		}
+		return .ok(.struct(box({move(generics), move(conditions), move(fields)})));
+	}
+
+	union_type :: proc(self: inout) -> Parsed(Expr) {
+		self.expect(.Union) or_return;
+		generics := self.generics() or_return;
+		conditions := self.where_clause() or_return;
+		self.expect(.Lbrace) or_return;
+		variants: [dynamic]Variant = {};
+		for (more := !self.accept(.Rbrace); more; more = self.another(.Rbrace) or_return) {
+			name := self.member_name() or_return;
+			payload: Option(Expr) = .none;
+			if (self.accept(.Colon) && !self.at(.Comma) && !self.at(.Rbrace)) { payload = .some(self.type() or_return); }
+			variants.append({name, move(payload)});
+		}
+		return .ok(.union(box({move(generics), move(conditions), move(variants)})));
+	}
+
+	enum_type :: proc(self: inout) -> Parsed(Expr) {
+		self.expect(.Enum) or_return;
+		backing: Option(Box(Expr)) = .none;
+		if (!self.at(.Lbrace)) { backing = .some(box(self.type() or_return)); }
+		self.expect(.Lbrace) or_return;
+		members: [dynamic]Variant = {};
+		for (more := !self.accept(.Rbrace); more; more = self.another(.Rbrace) or_return) {
+			name := self.member_name() or_return;
+			value: Option(Expr) = .none;
+			if (self.accept(.Assign)) { value = .some(self.expression() or_return); }
+			members.append({name, move(value)});
+		}
+		return .ok(.enum({backing, members}));
+	}
+
+	// `($A, $B: type, $N: int)`, or nothing.
+	generics :: proc(self: inout) -> Parsed([dynamic]Field) {
+		generics: [dynamic]Field = {};
+		if (!self.accept(.Lparen)) { return generics; }
+		for (more := true; more; more = self.another(.Rparen) or_return) {
+			names: [dynamic]string_view = {};
+			for (;;) {
+				self.expect(.Dollar) or_return;
+				names.append(self.name() or_return);
+				if (!self.accept(.Comma)) { break; }
+			}
+			self.expect(.Colon) or_return;
+			generics.append({names = move(names), type = self.type() or_return});
+		}
+		return generics;
+	}
+
+	where_clause :: proc(self: inout) -> Parsed([dynamic]Expr) {
+		if (!self.at_word("where")) { return {}; }
+		self.skip();
+		outer := self.brace_opens_body;
+		self.brace_opens_body = true;
+		defer self.brace_opens_body = outer;
+		return self.expressions();
+	}
+
+	interface_type :: proc(self: inout) -> Parsed(Expr) {
+		self.expect(.Interface) or_return;
+		if (!self.at(.Lparen)) { return .err(self.expected("`(` and the subject")); }
+		generics := self.generics() or_return;
+		conditions := self.where_clause() or_return;
+		self.expect(.Lbrace) or_return;
+		requirements: [dynamic]Requirement = {};
+		for (!self.accept(.Rbrace)) {
+			requirements.append(self.requirement() or_return);
+			self.expect(.Semicolon) or_return;
+		}
+		return .ok(.interface(box({move(generics), move(conditions), move(requirements)})));
+	}
+
+	requirement :: proc(self: inout) -> Parsed(Requirement) {
+		if (self.at_word("slot") && self.kind(2) == .Colon && self.kind(3) == .Proc) {
+			self.skip();
+			name := self.member_name() or_return;
+			self.expect(.Colon) or_return;
+			return .ok(.slot({name, self.type() or_return}));
+		}
+		bindings: [dynamic]Interface_Binding = {};
+		if (self.at(.Lparen) && self.kind(1) == .Ident && (self.kind(2) == .Comma || self.kind(2) == .Colon)) {
+			self.skip();
+			for (more := true; more; more = self.another(.Rparen) or_return) {
+				names := self.names() or_return;
+				self.expect(.Colon) or_return;
+				is_inout := self.accept(.Inout);
+				bindings.append({move(names), is_inout, self.type() or_return});
+			}
+		}
+		expression := self.expression() or_return;
+		if (bindings.len() > 0 && !self.at(.Arrow)) { return .err(self.expected("`->` and a result")); }
+		result: Option((is_inout: bool, type: Expr)) = .none;
+		if (self.accept(.Arrow)) {
+			is_inout := self.accept(.Inout);
+			result = .some({is_inout, self.type() or_return});
+		}
+		return .ok(.expression({bindings, expression, result}));
+	}
+
+	// -------------------------------------------------------------- procedures --
+
+	// A procedure literal, group, or type, which all begin with `proc`.
+	procedure :: proc(self: inout) -> Parsed(Expr) {
+		start := self.expect(.Proc) or_return;
+		if (self.accept(.Lbrace)) {
+			names: [dynamic]string_view = {};
+			for (more := true; more; more = self.another(.Rbrace) or_return) { names.append(self.name() or_return); }
+			return .ok(.procedure_group(names));
+		}
+		signature := self.signature() or_return;
+		if (!self.in_result_type) {
+			captures := self.captures() or_return;
+			conditions := self.where_clause() or_return;
+			if (captures.len() == 0 && self.accept(.Uninit)) {
+				return .ok(.procedure(box({move(signature), move(captures), move(conditions), .none})));
+			}
+			if (captures.len() > 0 || conditions.len() > 0 || self.at(.Lbrace) || self.at(.At)) {
+				body := self.block() or_return;
+				return .ok(.procedure(box({move(signature), move(captures), move(conditions), .some(move(body))})));
+			}
+		}
+		if (case .some(result) = signature.result) {
+			if (case .diverges = result) { return .err({start.lo, "a procedure type cannot be `-> !`"}); }
+		}
+		return .ok(.signature(box(move(signature))));
+	}
+
+	signature :: proc(self: inout) -> Parsed(Signature) {
+		convention: Option(string_view) = .none;
+		if (self.at(.String)) {
+			quoted := self.text(self.advance());
+			if (quoted.len() == 2) { return .err({self.tokens[self.index - 1].lo, "an empty calling convention"}); }
+			convention = .some(quoted[1:quoted.len() - 1]);
+		}
+		self.expect(.Lparen) or_return;
+		parameters: [dynamic]Parameter = {};
+		for (more := !self.accept(.Rparen); more; more = self.another(.Rparen) or_return) {
+			parameters.append(self.parameter() or_return);
+		}
+		result: Option(Result_Type) = .none;
+		if (self.accept(.Arrow)) {
+			if (self.accept(.Not)) {
+				result = .some(.diverges);
+			} else {
+				is_inout := self.accept(.Inout);
+				result = .some(.type({is_inout, self.result_type() or_return}));
+			}
+		}
+		return {convention, parameters, result};
+	}
+
+	parameter :: proc(self: inout) -> Parsed(Parameter) {
+		result := Parameter{attributes = self.attributes() or_return};
+		for (;;) {
+			start := self.tokens[self.index];
+			_ = self.accept(.Dollar);
+			name := self.expect(.Ident) or_return;
+			result.names.append(self.source[start.lo:name.hi]);
+			// The comma may end the list, or stand before another parameter's attributes.
+			if (!self.at(.Comma) || self.kind(1) == .Rparen || self.kind(1) == .At) { break; }
+			self.skip();
+		}
+		if (!self.accept(.Colon)) { return result; }
+
+		// A receiver's mode may stand without its type: `self: ^`, `self: inout`.
+		bare := self.kind(1) == .Comma || self.kind(1) == .Rparen;
+		switch (self.kind()) {
+		case .Inout: result.mode = .Inout;
+		case .Move:  result.mode = .Move;
+		case .Range: result.mode = .Variadic;
+		case .Caret: if (bare) { result.mode = .Borrow; }
+		case:
+		}
+		if (result.mode != .Value) {
+			self.skip();
+			if (!bare) { result.type = .some(self.type() or_return); }
+			return result;
+		}
+		if (!self.at(.Assign)) { result.type = .some(self.type() or_return); }
+		if (self.accept(.Assign)) { result.default = .some(self.expression() or_return); }
+		return result;
+	}
+
+	// `capture(limit, &config = self.config, move(buffer))`, or nothing.
+	captures :: proc(self: inout) -> Parsed([dynamic]Capture) {
+		captures: [dynamic]Capture = {};
+		if (!self.at_word("capture") || self.kind(1) != .Lparen) { return captures; }
+		self.skip(2);
+		for (more := true; more; more = self.another(.Rparen) or_return) {
+			if (self.accept(.Move)) {
+				self.expect(.Lparen) or_return;
+				name := self.name() or_return;
+				self.expect(.Rparen) or_return;
+				captures.append({.Move, name, .name(name)});
+				continue;
+			}
+			mode := Capture_Mode.Copy;
+			if (self.accept(.Amp)) { mode = .Borrow_Mut if self.accept(.Mut) else .Borrow; }
+			name := self.name() or_return;
+			value: Expr = .name(name);
+			if (self.accept(.Assign)) { value = self.expression() or_return; }
+			captures.append({mode, name, move(value)});
+		}
+		return captures;
+	}
+
+	// -------------------------------------------------------------- statements --
+
+	block :: proc(self: inout) -> Parsed(Block) {
+		attributes := self.attributes() or_return;
+		self.expect(.Lbrace) or_return;
+		outer := self.brace_opens_body;
+		self.brace_opens_body = false;
+		defer self.brace_opens_body = outer;
+		statements := self.statements() or_return;
+		self.expect(.Rbrace) or_return;
+		return {attributes, statements};
+	}
+
+	// Up to the block's `}` or the next arm of a `switch`.
+	statements :: proc(self: inout) -> Parsed([dynamic]Statement) {
+		statements: [dynamic]Statement = {};
+		for (!self.at(.Rbrace) && !self.at(.Case) && !self.at(.Default)) {
+			if (!self.accept(.Semicolon)) { statements.append(self.statement() or_return); }
+		}
+		return statements;
+	}
+
+	statement :: proc(self: inout) -> Parsed(Statement) {
+		self.deepen() or_return;
+		defer self.depth -= 1;
+		attributes := self.attributes() or_return;
+		form := self.statement_form(attributes) or_return;
+		return {attributes, form};
+	}
+
+	statement_form :: proc(self: inout, attributes: []Attribute) -> Parsed(Statement_Form) {
+		switch (self.kind()) {
+		case .Lbrace:
+			_, statements := self.block() or_return;
+			return .ok(.block(statements));
+		case .If:      return self.if_statement();
+		case .For:     return self.for_statement();
+		case .Foreach: return self.foreach_statement();
+		case .Switch:  return self.switch_statement();
+		case .When:
+			self.skip();
+			self.expect(.Lparen) or_return;
+			condition := self.expression() or_return;
+			self.expect(.Rparen) or_return;
+			then := self.block() or_return;
+			return .ok(.when({condition, then, self.otherwise(.When) or_return}));
+		case .Impl:    return .ok(.item(self.impl_block() or_return));
+		case .Defer:
+			self.skip();
+			return .ok(.defer(box(self.statement() or_return)));
+		case .Errdefer:
+			self.skip();
+			return .ok(.errdefer(box(self.statement() or_return)));
+		case .Break, .Continue, .Return:
+			exit := self.exit() or_return;
+			self.expect(.Semicolon) or_return;
+			return .ok(.exit(exit));
+		case:
+		}
+		if (self.at_word("parallel") && (self.kind(1) == .Lbrace || self.kind(1) == .Lparen && self.kind(self.closing(1) + 1) == .Lbrace)) {
+			return self.parallel_statement();
+		}
+		if (self.at_word("spawn") && self.kind(1) == .Ident) {
+			self.skip();
+			result: Option(string_view) = .none;
+			if (self.kind(1) == .Assign) {
+				result = .some(self.name() or_return);
+				self.expect(.Assign) or_return;
+			}
+			start := self.here();
+			call := self.postfix() or_return;
+			if (case .call = call) {} else { return .err({start, "`spawn` starts one call"}); }
+			self.expect(.Semicolon) or_return;
+			return .ok(.spawn({result, call}));
+		}
+		if (self.names_ahead()) { return .ok(.item(.declaration(self.declaration(attributes) or_return))); }
+		simple := self.simple_statement() or_return;
+		self.expect(.Semicolon) or_return;
+		return simple;
+	}
+
+	// An assignment or a list of expressions, without the `;` a header may leave out.
+	simple_statement :: proc(self: inout) -> Parsed(Statement_Form) {
+		start := self.here();
+		left := self.expressions() or_return;
+		switch (self.kind()) {
+		case .Assign:
+			foreach (target in left) {
+				if (case .record = target) { return .err({start, "a pattern is one flat list"}); }
+			}
+			self.skip();
+			return .ok(.assign({.Assign, left, self.expressions() or_return}));
+		case .Plus_Eq ..= .Shr_Eq:
+			if (left.len() > 1) { return .err(self.expected("`=`, the one assignment to a list,")); }
+			op := self.advance().kind;
+			return .ok(.assign({op, left, {self.expression() or_return}}));
+		case: return .ok(.expressions(left));
+		}
+	}
+
+	// `Init_Statement? Expression`, the header of an `if` or a `switch`.
+	header :: proc(self: inout) -> Parsed((initial: Option(Box(Statement)), subject: Expr)) {
+		opening := self.header_opening() or_return;
+		switch (move(opening)) {
+		case .initial(statement): return {.some(box(move(statement))), self.expression() or_return};
+		case .whole(subject):     return {.none, subject};
+		}
+	}
+
+	// What opens a header: an initial statement and its `;`, or one expression.
+	header_opening :: proc(self: inout) -> Parsed((initial: Statement | whole: Expr)) {
+		start := self.here();
+		attributes := self.attributes() or_return;
+		if (self.names_ahead()) {
+			declaration := self.declaration(attributes) or_return;
+			if (declaration.constant) { return .err({start, "an initial statement declares a variable"}); }
+			return .ok(.initial({attributes, .item(.declaration(declaration))}));
+		}
+		if (attributes.len() > 0) { return .err({start, "only a declaration takes attributes here"}); }
+		form := self.simple_statement() or_return;
+		if (self.accept(.Semicolon)) { return .ok(.initial({{}, form})); }
+		switch (move(form)) {
+		case .expressions(list):
+			if (list.len() == 1) { return .ok(.whole(list.remove(0))); }
+		case:
+		}
+		return .err({start, "a header takes one expression"});
+	}
+
+	// `case Pattern = subject`, whose tree is the switch it means (design.md
+	// "Conditional patterns"). `otherwise` runs where nothing matches.
+	case_header :: proc(self: inout) -> Parsed((pattern, subject: Expr)) {
+		self.expect(.Case) or_return;
+		pattern := self.expression(types_allowed = true) or_return;
+		self.expect(.Assign) or_return;
+		return {pattern, self.expression() or_return};
+	}
+
+	otherwise :: proc(self: inout, chained: lexer.Kind) -> Parsed(Option(Box(Statement))) {
+		if (!self.accept(.Else)) { return .ok(.none); }
+		self.deepen() or_return;
+		defer self.depth -= 1;
+		attributes := self.attributes() or_return;
+		if (!self.at(chained) && !self.at(.Lbrace)) { return .err(self.expected("a block")); }
+		form := self.statement_form(attributes) or_return;
+		return .ok(.some(box(Statement{move(attributes), move(form)})));
+	}
+
+	if_statement :: proc(self: inout) -> Parsed(Statement_Form) {
+		self.expect(.If) or_return;
+		self.expect(.Lparen) or_return;
+		if (self.at(.Case)) {
+			pattern, subject := self.case_header() or_return;
+			self.expect(.Rparen) or_return;
+			matched := self.block() or_return;
+			return case_switch(move(pattern), move(subject), move(matched), self.otherwise(.If) or_return);
+		}
+		initial, condition := self.header() or_return;
+		self.expect(.Rparen) or_return;
+		then := self.block() or_return;
+		return .ok(.if({initial, condition, then, self.otherwise(.If) or_return}));
+	}
+
+	for_statement :: proc(self: inout) -> Parsed(Statement_Form) {
+		self.expect(.For) or_return;
+		self.expect(.Lparen) or_return;
+		if (self.at(.Case)) {
+			pattern, subject := self.case_header() or_return;
+			self.expect(.Rparen) or_return;
+			step := case_switch(
+				move(pattern), move(subject), self.block() or_return, .some(box(Statement{form = .exit(.break)})),
+			);
+			return .ok(.for({body = {statements = {{form = step}}}}));
+		}
+		result := For{};
+		if (!self.accept(.Semicolon)) {
+			start := self.here();
+			names_first := self.at(.Ident) && self.kind(1) == .In;
+			opening := self.header_opening() or_return;
+			switch (move(opening)) {
+			case .initial(statement): result.initial = .some(box(move(statement)));
+			case .whole(condition):
+				if (names_first && is_membership(condition)) {
+					return .err({start, "a loop over elements is a `foreach`"});
+				}
+				result.condition_only = true;
+				result.condition = .some(move(condition));
+			}
+		}
+		if (!result.condition_only) {
+			if (!self.at(.Semicolon)) { result.condition = .some(self.expression() or_return); }
+			self.expect(.Semicolon) or_return;
+			if (!self.at(.Rparen)) {
+				result.post = .some(box(Statement{form = self.simple_statement() or_return}));
+			}
+		}
+		self.expect(.Rparen) or_return;
+		result.body = self.block() or_return;
+		return .ok(.for(result));
+	}
+
+	foreach_statement :: proc(self: inout) -> Parsed(Statement_Form) {
+		self.expect(.Foreach) or_return;
+		self.expect(.Lparen) or_return;
+		bindings := self.bindings() or_return;
+		self.expect(.In) or_return;
+		iterable := self.expression() or_return;
+		self.expect(.Rparen) or_return;
+		return .ok(.foreach({bindings, iterable, self.block() or_return}));
+	}
+
+	bindings :: proc(self: inout) -> Parsed([dynamic]Binding) {
+		self.deepen() or_return;
+		defer self.depth -= 1;
+		bindings: [dynamic]Binding = {};
+		for (;;) {
+			if (self.accept(.Lparen)) {
+				bindings.append(.group(self.bindings() or_return));
+				self.expect(.Rparen) or_return;
+			} else {
+				expanded := self.accept(.Dollar);
+				mutable := self.accept(.Amp);
+				if (mutable) { self.expect(.Mut) or_return; }
+				bindings.append(.leaf({expanded, mutable, self.name() or_return}));
+			}
+			if (!self.accept(.Comma)) { return bindings; }
+		}
+	}
+
+	switch_statement :: proc(self: inout) -> Parsed(Statement_Form) {
+		self.expect(.Switch) or_return;
+		self.expect(.Lparen) or_return;
+		initial, subject := self.header() or_return;
+		self.expect(.Rparen) or_return;
+		self.expect(.Lbrace) or_return;
+		cases: [dynamic]Case = {};
+		for (!self.accept(.Rbrace)) {
+			values: [dynamic]Expr = {};
+			if (!self.accept(.Default)) {
+				self.expect(.Case) or_return;
+				if (self.at(.Dollar)) {
+					values.append(self.expanded_case() or_return);
+				} else if (!self.at(.Colon)) {
+					values = self.expressions() or_return;
+				}
+			}
+			self.expect(.Colon) or_return;
+			cases.append({move(values), self.statements() or_return});
+		}
+		return .ok(.switch({initial, subject, cases}));
+	}
+
+	// `$variant` or `$variant(payload)`.
+	expanded_case :: proc(self: inout) -> Parsed(Expr) {
+		self.expect(.Dollar) or_return;
+		variant: Expr = .generic(self.name() or_return);
+		if (!self.at(.Lparen)) { return variant; }
+		return .ok(.call({box(move(variant)), self.arguments() or_return}));
+	}
+
+	// `break`, `continue`, or `return`, as a statement or after `or_else`.
+	exit :: proc(self: inout) -> Parsed(Exit) {
+		switch (self.advance().kind) {
+		case .Break:    return .ok(.break);
+		case .Continue: return .ok(.continue);
+		case:
+		}
+		switch (self.kind()) {
+		case .Semicolon, .Comma, .Rparen, .Rbracket, .Rbrace: return .ok(.return(.none));
+		case:
+		}
+		is_inout := self.accept(.Inout);
+		return .ok(.return(.some({is_inout, box(self.expression() or_return)})));
+	}
+
+	parallel_statement :: proc(self: inout) -> Parsed(Statement_Form) {
+		start := self.advance();
+		executor: Option(Expr) = .none;
+		if (self.accept(.Lparen)) {
+			executor = .some(self.expression() or_return);
+			self.expect(.Rparen) or_return;
+		}
+		body := self.block() or_return;
+		// `parallel{...}.run();` was meant as a literal, which needs parentheses here.
+		if (self.at(.Period) || self.at(.Lparen)) { return .err({start.lo, "a `parallel` block ends at its `}`"}); }
+		return .ok(.parallel({executor, body}));
+	}
+
+	// ------------------------------------------------------------- expressions --
+
+	expressions :: proc(self: inout) -> Parsed([dynamic]Expr) {
+		expressions: [dynamic]Expr = {};
+		for (;;) {
+			expressions.append(self.expression() or_return);
+			if (!self.accept(.Comma)) { return expressions; }
+		}
+	}
+
+	// Levels 1 and up of design.md "Operator precedence". `types_allowed` where a
+	// type such as `^int`, which no other expression begins like, may be the whole
+	// of the expression: as an argument, a constant's value, or in parentheses.
+	expression :: proc(self: inout, types_allowed := false) -> Parsed(Expr) {
+		self.deepen() or_return;
+		defer self.depth -= 1;
+		outer := self.in_result_type;
+		self.in_result_type = false;
+		defer self.in_result_type = outer;
+
+		left := self.binary(2, types_allowed) or_return;
+		if (self.accept(.Or_Else)) {
+			switch (self.kind()) {
+			case .Break, .Continue, .Return: return .ok(.or_else_exit({box(move(left)), self.exit() or_return}));
+			case: return .ok(.or_else({box(move(left)), box(self.expression() or_return)}));
+			}
+		}
+		if (self.accept(.If)) {
+			condition := self.binary(2) or_return;
+			self.expect(.Else) or_return;
+			return .ok(.conditional({box(move(left)), box(move(condition)), box(self.expression() or_return)}));
+		}
+		return left;
+	}
+
+	// Operators at `minimum` and tighter levels, which associate to the left,
+	// except that a comparison does not chain.
+	binary :: proc(self: inout, minimum: int, types_allowed := false) -> Parsed(Expr) {
+		depth := self.depth;
+		defer self.depth = depth;
+		left := (self.range(types_allowed) if minimum <= 5 else self.unary(types_allowed)) or_return;
+		for (;;) {
+			level := binary_level(self.kind());
+			if (level < minimum) { return left; }
+			self.deepen() or_return;
+			op := self.advance().kind;
+			right := self.binary(level + 1) or_return;
+			left = .binary({op, box(move(left)), box(move(right))});
+			if (level == 4 && binary_level(self.kind()) == 4) { return .err(self.expected("no second comparison")); }
+		}
+	}
+
+	range :: proc(self: inout, types_allowed := false) -> Parsed(Expr) {
+		low := self.binary(6, types_allowed) or_return;
+		if (!self.at(.Range_Incl) && !self.at(.Range_Excl)) { return low; }
+		op := self.advance().kind;
+		return .ok(.range({op, box(move(low)), box(self.binary(6) or_return)}));
+	}
+
+	unary :: proc(self: inout, types_allowed := false) -> Parsed(Expr) {
+		switch (self.kind()) {
+		case .Plus, .Minus, .Not, .Tilde, .Amp:
+			self.deepen() or_return;
+			defer self.depth -= 1;
+			op := self.advance().kind;
+			mutable := op == .Amp && self.accept(.Mut);
+			return .ok(.unary({op, mutable, box(self.unary() or_return)}));
+		case: return self.postfix(types_allowed);
+		}
+	}
+
+	postfix :: proc(self: inout, types_allowed := false) -> Parsed(Expr) {
+		depth := self.depth;
+		defer self.depth = depth;
+		start := self.tokens[self.index];
+		left := self.primary() or_return;
+		if (starts_type(start.kind) && !is_procedure(left) && !(self.at(.Lbrace) && is_literal_type(left))) {
+			if (!types_allowed) { return .err({start.lo, "a type here needs parentheses"}); }
+			return left;
+		}
+		for (;;) {
+			self.deepen() or_return;
+			switch (self.kind()) {
+			case .Caret:
+				self.skip();
+				left = .dereference(box(move(left)));
+			case .Period:
+				self.skip();
+				left = .selector({.some(box(move(left))), self.member_name() or_return});
+			case .Lparen:
+				left = .call({box(move(left)), self.arguments() or_return});
+			case .Lbracket:
+				left = self.index_or_slice(move(left)) or_return;
+			case .Or_Return:
+				self.skip();
+				failure: Option(Box(Expr)) = .none;
+				if (self.starts_failure()) { failure = .some(box(self.postfix() or_return)); }
+				left = .or_return({box(move(left)), move(failure)});
+			case .Lbrace:
+				// A literal's type is written without parentheses.
+				if (self.brace_opens_body || start.kind == .Lparen || !is_literal_type(left)) { return left; }
+				left = .composite({.some(box(move(left))), self.elements() or_return});
+			case: return left;
+			}
+		}
+	}
+
+	primary :: proc(self: inout) -> Parsed(Expr) {
+		kind := self.kind();
+		if (starts_type(kind)) { return self.type_or_procedure(); }
+		switch (kind) {
+		case .Int, .Float, .String, .Raw_String, .Rune: return .ok(.literal({kind, self.text(self.advance())}));
+		case .Ident: return .ok(.name(self.text(self.advance())));
+		case .Period:
+			self.skip();
+			return .ok(.selector({.none, self.member_name() or_return}));
+		case .Move:
+			self.skip();
+			self.expect(.Lparen) or_return;
+			value := self.expression() or_return;
+			self.expect(.Rparen) or_return;
+			return .ok(.move(box(move(value))));
+		case .Lbrace:
+			if (self.brace_opens_body) { return .err(self.expected("an expression")); }
+			return .ok(.composite({.none, self.elements() or_return}));
+		case .Lparen:
+			if (self.is_record_ahead()) { return self.record_type(); }
+			self.skip();
+			outer := self.brace_opens_body;
+			self.brace_opens_body = false;
+			defer self.brace_opens_body = outer;
+			inner := self.expression(types_allowed = true) or_return;
+			self.expect(.Rparen) or_return;
+			return inner;
+		case: return .err(self.expected("an expression"));
+		}
+	}
+
+	// Whether the `(` here opens a record type rather than a group: a label or a
+	// comma follows. The one comma an expression holds is in a definition's
+	// `where` clause, which its `{` ends.
+	is_record_ahead :: proc(self) -> bool {
+		if (self.names_ahead(1, members = true)) { return true; }
+		in_where := false;
+		for (at := 1; ; at += 1) {
+			switch (self.kind(at)) {
+			case .Comma: if (!in_where) { return true; }
+			case .Ident:
+				if (self.text(self.tokens[self.index + at]) == "where") {
+					before := self.kind(at - 1);
+					in_where = before == .Rparen || before == .Ident || before == .Rbracket || before == .Type;
+				}
+			case .Lparen, .Lbracket: at = self.closing(at);
+			case .Lbrace:
+				in_where = false;
+				at = self.closing(at);
+			case .Rparen, .EOF: return false;
+			case:
+			}
+		}
+	}
+
+	// Whether the token after an `or_return` begins the failure to return.
+	starts_failure :: proc(self) -> bool {
+		switch (self.kind()) {
+		case .Ident ..= .Rune, .Period, .Lparen, .Lbracket, .Move, .Proc: return true;
+		case .Lbrace: return !self.brace_opens_body;
+		case: return false;
+		}
+	}
+
+	arguments :: proc(self: inout) -> Parsed([dynamic]Argument) {
+		self.expect(.Lparen) or_return;
+		outer := self.brace_opens_body;
+		self.brace_opens_body = false;
+		defer self.brace_opens_body = outer;
+		arguments: [dynamic]Argument = {};
+		for (more := !self.accept(.Rparen); more; more = self.another(.Rparen) or_return) {
+			name: Option(string_view) = .none;
+			if (self.at(.Ident) && self.kind(1) == .Assign) {
+				name = .some(self.name() or_return);
+				self.expect(.Assign) or_return;
+			}
+			if (self.at(.Inout) || (self.at(.Range) && name == .none)) {
+				mode := self.advance().kind;
+				arguments.append({name, .some(mode), self.expression() or_return});
+			} else {
+				arguments.append({name, .none, self.expression(types_allowed = true) or_return});
+			}
+		}
+		return arguments;
+	}
+
+	index_or_slice :: proc(self: inout, operand: move Expr) -> Parsed(Expr) {
+		self.expect(.Lbracket) or_return;
+		outer := self.brace_opens_body;
+		self.brace_opens_body = false;
+		defer self.brace_opens_body = outer;
+
+		start := self.here();
+		mutable := self.accept(.Mut);
+		first: Option(Expr) = .none;
+		if (!self.at(.Colon)) { first = .some(self.expression() or_return); }
+		if (self.accept(.Colon)) {
+			high: Option(Box(Expr)) = .none;
+			if (!self.at(.Rbracket)) { high = .some(box(self.expression() or_return)); }
+			self.expect(.Rbracket) or_return;
+			low: Option(Box(Expr)) = .none;
+			if (case .some(bound) = move(first)) { low = .some(box(move(bound))); }
+			return .ok(.slice({mutable, box(move(operand)), low, high}));
+		}
+		if (mutable) { return .err({start, "an index takes no `mut`"}); }
+		indices: [dynamic]Expr = {};
+		if (case .some(index) = move(first)) { indices.append(move(index)); }
+		for (more := self.another(.Rbracket) or_return; more; more = self.another(.Rbracket) or_return) {
+			indices.append(self.expression() or_return);
+		}
+		return .ok(.index({box(move(operand)), indices}));
+	}
+
+	// The braces of a composite literal.
+	elements :: proc(self: inout) -> Parsed([dynamic]Element) {
+		self.expect(.Lbrace) or_return;
+		elements: [dynamic]Element = {};
+		for (more := !self.accept(.Rbrace); more; more = self.another(.Rbrace) or_return) {
+			// A reserved word before `=` is a field's name.
+			keyed := is_keyword(self.kind()) && self.kind(1) == .Assign;
+			first: Expr = .name(self.text(self.advance())) if keyed else self.expression() or_return;
+			if (self.accept(.Assign)) {
+				elements.append({.some(move(first)), self.expression() or_return});
+			} else {
+				elements.append({.none, move(first)});
+			}
+		}
+		return elements;
+	}
+}
+
+// ------------------------------------------------------------------ questions --
+
+is_keyword :: proc(kind: lexer.Kind) -> bool {
+	switch (kind) {
+	case .Break ..= .When: return true;
+	case: return false;
+	}
+}
+
+starts_type :: proc(kind: lexer.Kind) -> bool {
+	switch (kind) {
+	case .Caret, .Lbracket, .Map, .Distinct, .Dyn, .Type, .Dollar, .Proc, .Struct, .Enum, .Union, .Interface: return true;
+	case: return false;
+	}
+}
+
+// The level of a binary operator, and 0 for anything else. Level 5 is a range's.
+binary_level :: proc(kind: lexer.Kind) -> int {
+	switch (kind) {
+	case .Or_Or: return 2;
+	case .And_And: return 3;
+	case .Eq_Eq, .Not_Eq, .Lt, .Gt, .Lt_Eq, .Gt_Eq, .In: return 4;
+	case .Plus, .Minus, .Plus_Wrap, .Minus_Wrap, .Pipe, .Tilde: return 6;
+	case .Star, .Star_Wrap, .Slash, .Percent, .Amp, .Amp_Tilde, .Shl, .Shr: return 7;
+	case: return 0;
+	}
+}
+
+has_attribute :: proc(attributes: []Attribute, name: string_view) -> bool {
+	foreach (attribute in attributes) {
+		if (attribute.path.len() == 1 && attribute.path[0] == name) { return true; }
+	}
+	return false;
+}
+
+is_name :: proc(value: Expr) -> bool {
+	if (case .name = value) { return true; }
+	return false;
+}
+
+is_procedure :: proc(value: Expr) -> bool {
+	if (case .procedure = value) { return true; }
+	return false;
+}
+
+// Whether a declaration of `value` ends at its `}` and takes no `;`.
+ends_with_brace :: proc(value: Expr) -> bool {
+	switch (value) {
+	case .struct, .union, .enum, .interface, .procedure_group: return true;
+	case .procedure(procedure): if (case .some = procedure.body) { return true; } return false;
+	case .operator(_, inner): return ends_with_brace(inner^);
+	case .hook(_, inner): return ends_with_brace(inner^);
+	case: return false;
+	}
+}
+
+// Whether `value` followed by `{` is a composite literal: a name with at most
+// one selector, that name applied to arguments, or a container's type.
+is_literal_type :: proc(value: Expr) -> bool {
+	switch (value) {
+	case .slice_type, .array, .dynamic_array, .map: return true;
+	case .call(callee, _): return is_type_name(callee^);
+	case: return is_type_name(value);
+	}
+}
+
+is_type_name :: proc(value: Expr) -> bool {
+	switch (value) {
+	case .name: return true;
+	case .selector(operand, _):
+		if (case .some(package_) = operand) { return is_name(package_^); }
+		return false;
+	case: return false;
+	}
+}
+
+calls_a_name :: proc(value: Expr) -> bool {
+	if (case .call(callee, _) = value) { return is_name(callee^); }
+	return false;
+}
+
+is_membership :: proc(value: Expr) -> bool {
+	if (case .binary(op, left, _) = value) { return op == .In && is_name(left^); }
+	return false;
+}
+
+// `if` or one step of a `for` over a `case` header, as the switch it means.
+case_switch :: proc(
+	pattern, subject: move Expr, matched: move Block, otherwise: move Option(Box(Statement)),
+) -> Statement_Form {
+	attributes, statements := move(matched);
+	cases := [dynamic]Case{{{move(pattern)}, {{move(attributes), .block(move(statements))}}}, {}};
+	if (case .some(statement) = move(otherwise)) { cases[1].statements.append(move(statement).unbox()); }
+	return .switch({.none, move(subject), cases});
+}

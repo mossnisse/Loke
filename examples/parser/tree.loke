@@ -1,0 +1,169 @@
+package main;
+
+import "../lexer";
+
+// The tree a file parses to: grammar.md as unions, one variant per form. A node
+// owns its children, a `Box` where there is one and a dynamic array where there
+// are several, and its names and literals are views of the source.
+
+File :: struct { package_name: string_view, attributes: [dynamic]Attribute, items: [dynamic]Item }
+
+Attribute :: struct { path: [dynamic]string_view, value: Option(Expr) }
+
+// What stands at file scope, and in an `impl` or `foreign` block.
+Item :: struct { attributes: [dynamic]Attribute, form: Item_Form }
+
+Item_Form :: union {
+	declaration: Declaration,
+	import: (alias: Option(string_view), path: string_view),
+	foreign_import: (name, path: string_view),
+	foreign: (library: string_view, members: [dynamic]Item),
+	impl: (subject: Expr, members: [dynamic]Item),
+	delegate: [dynamic]string_view,
+	when: (condition: Expr, then: Box(Item), otherwise: Option(Box(Item))),
+	block: [dynamic]Item,
+	static_assert: Expr,
+}
+
+Declaration :: struct {
+	names: [dynamic]string_view,
+	constant: bool,
+	// `static` or `thread_local`.
+	storage: Option(lexer.Kind),
+	type, via: Option(Expr),
+	// Nothing where `---` stands.
+	values: [dynamic]Option(Expr),
+}
+
+Block :: struct { attributes: [dynamic]Attribute, statements: [dynamic]Statement }
+
+Statement :: struct { attributes: [dynamic]Attribute, form: Statement_Form }
+
+Statement_Form :: union {
+	// A declaration or an `impl` block.
+	item: Item_Form,
+	block: [dynamic]Statement,
+	expressions: [dynamic]Expr,
+	assign: (op: lexer.Kind, left, right: [dynamic]Expr),
+	if: (initial: Option(Box(Statement)), condition: Expr, then: Block, otherwise: Option(Box(Statement))),
+	when: (condition: Expr, then: Block, otherwise: Option(Box(Statement))),
+	for: For,
+	foreach: (bindings: [dynamic]Binding, iterable: Expr, body: Block),
+	switch: (initial: Option(Box(Statement)), subject: Expr, cases: [dynamic]Case),
+	defer: Box(Statement),
+	errdefer: Box(Statement),
+	exit: Exit,
+	parallel: (executor: Option(Expr), body: Block),
+	spawn: (result: Option(string_view), call: Expr),
+}
+
+For :: struct {
+	// `for (condition)`, with no `;`.
+	condition_only: bool,
+	initial: Option(Box(Statement)),
+	condition: Option(Expr),
+	post: Option(Box(Statement)),
+	body: Block,
+}
+
+Binding :: union { leaf: (expanded, mutable: bool, name: string_view), group: [dynamic]Binding }
+
+Case :: struct { values: [dynamic]Expr, statements: [dynamic]Statement }
+
+Exit :: union { break, continue, return: Option(Returned) }
+
+Returned :: struct { is_inout: bool, value: Box(Expr) }
+
+// Types are expressions: where the two overlap, only name resolution tells them
+// apart (grammar.md "Primary expressions").
+Expr :: union {
+	literal: (kind: lexer.Kind, text: string_view),
+	name: string_view,
+	// No operand in `.member`.
+	selector: (operand: Option(Box(Expr)), member: string_view),
+	index: (operand: Box(Expr), indices: [dynamic]Expr),
+	slice: (mutable: bool, operand: Box(Expr), low, high: Option(Box(Expr))),
+	call: (callee: Box(Expr), arguments: [dynamic]Argument),
+	dereference: Box(Expr),
+	or_return: (operand: Box(Expr), failure: Option(Box(Expr))),
+	unary: (op: lexer.Kind, mutable: bool, operand: Box(Expr)),
+	binary: (op: lexer.Kind, left, right: Box(Expr)),
+	range: (op: lexer.Kind, low, high: Box(Expr)),
+	or_else: (value, fallback: Box(Expr)),
+	or_else_exit: (value: Box(Expr), exit: Exit),
+	conditional: (then, condition, otherwise: Box(Expr)),
+	move: Box(Expr),
+	composite: (type: Option(Box(Expr)), elements: [dynamic]Element),
+	procedure: Box(Procedure),
+	procedure_group: [dynamic]string_view,
+	operator: (symbol: string_view, value: Box(Expr)),
+	hook: (role: string_view, value: Box(Expr)),
+
+	pointer: (mutable: bool, to: Box(Expr)),
+	c_pointer: Box(Expr),
+	slice_type: (mutable: bool, element: Box(Expr)),
+	dynamic_array: Box(Expr),
+	// No length in `[?]T`.
+	array: (length: Option(Box(Expr)), element: Box(Expr)),
+	map: (key, value: Box(Expr)),
+	distinct: Box(Expr),
+	dyn: (mutable: bool, interface: Box(Expr)),
+	type,
+	generic: string_view,
+	signature: Box(Signature),
+	struct: Box((generics: [dynamic]Field, conditions: [dynamic]Expr, fields: [dynamic]Field)),
+	union: Box((generics: [dynamic]Field, conditions: [dynamic]Expr, variants: [dynamic]Variant)),
+	record: [dynamic]Field,
+	anonymous_union: [dynamic]Variant,
+	enum: (backing: Option(Box(Expr)), members: [dynamic]Variant),
+	interface: Box((generics: [dynamic]Field, conditions: [dynamic]Expr, requirements: [dynamic]Requirement)),
+}
+
+Argument :: struct {
+	name: Option(string_view),
+	// `inout` or `..`.
+	mode: Option(lexer.Kind),
+	value: Expr,
+}
+
+Element :: struct { key: Option(Expr), value: Expr }
+
+// `body` is nothing where `---` stands.
+Procedure :: struct {
+	signature: Signature,
+	captures: [dynamic]Capture,
+	conditions: [dynamic]Expr,
+	body: Option(Block),
+}
+
+Capture :: struct { mode: Capture_Mode, name: string_view, value: Expr }
+
+Capture_Mode :: enum { Copy, Borrow, Borrow_Mut, Move }
+
+Signature :: struct { convention: Option(string_view), parameters: [dynamic]Parameter, result: Option(Result_Type) }
+
+Parameter :: struct {
+	attributes: [dynamic]Attribute,
+	// A generic parameter's name keeps its `$`.
+	names: [dynamic]string_view,
+	mode: Parameter_Mode,
+	type, default: Option(Expr),
+}
+
+Parameter_Mode :: enum { Value, Borrow, Inout, Move, Variadic }
+
+Result_Type :: union { diverges, type: (is_inout: bool, type: Expr) }
+
+// Names that share a type: a struct's or record's field, or a generic parameter.
+// An unlabeled record's field has none.
+Field :: struct { attributes: [dynamic]Attribute, names: [dynamic]string_view, type: Expr }
+
+// A union's variant and its payload, or an enum's member and its value.
+Variant :: struct { name: string_view, value: Option(Expr) }
+
+Requirement :: union {
+	slot: (name: string_view, type: Expr),
+	expression: (bindings: [dynamic]Interface_Binding, expression: Expr, result: Option((is_inout: bool, type: Expr))),
+}
+
+Interface_Binding :: struct { names: [dynamic]string_view, is_inout: bool, type: Expr }

@@ -3795,6 +3795,7 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 		{"mixer",          .Output},
 		{"orders",         .Output},
 		{"parallel",       .Output},
+		{"parser",         .Driven},
 		{"png_image",      .Driven},
 		{"shapes",         .Output},
 		{"streaming",      .Driven},
@@ -3805,7 +3806,13 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 		{"zip_archive",    .Output},
 	}
 
-	sources, _ := filepath.glob("examples/*.loke")
+	files, _ := filepath.glob("examples/*.loke")
+	programs, _ := filepath.glob("examples/*/main.loke")
+	sources := make([dynamic]string, context.temp_allocator)
+	append(&sources, ..files)
+	for program in programs {
+		append(&sources, filepath.dir(program))
+	}
 	testing.expectf(
 		t,
 		len(sources) == len(checks),
@@ -3822,11 +3829,14 @@ examples_compile_and_run :: proc(t: ^testing.T) {
 				break
 			}
 		}
-		testing.expectf(t, classified, "examples/%s.loke has no test classification", name)
+		testing.expectf(t, classified, "%s has no test classification", source)
 	}
 
 	for entry in checks {
 		source := fmt.tprintf("examples/%s.loke", entry.name)
+		if !os.exists(source) {
+			source = fmt.tprintf("examples/%s", entry.name) // a program of several files
+		}
 		// Driven tests build the same sources concurrently, so keep this
 		// test's executables and intermediate files under a distinct name.
 		exe := fmt.tprintf("%s/example-aggregate-%s.exe", TMP, entry.name)
@@ -4290,6 +4300,72 @@ example_lexer_agrees_with_lokec :: proc(t: ^testing.T) {
 			t, strings.contains(string(workspace_lexer), fmt.tprintf("case \"%s\":", word)),
 			"bench/workspace/lexer/lexer.loke does not lex the keyword %q", word,
 		)
+	}
+}
+
+// `parser` is src/parser.odin ported to Loke. It must accept the files `lokec`
+// does and print the tree `lokec -dump-ast` prints, for the libraries, the
+// examples, the programs of tests/run, and the syntax corpora. It stops at a file's
+// first error, so of a refused file only the exit status is compared.
+@(test)
+example_parser_agrees_with_lokec :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	exe := fmt.tprintf("%s/example-parser-driven.exe", TMP)
+	if !compile_example(t, "examples/parser", exe, nil) {
+		return
+	}
+	files := make([dynamic]string, context.temp_allocator)
+	for dir in ([]string{"base", "core", "examples", "tests/run", "tests/syntax", "tests/syntax_err"}) {
+		append_loke_files(dir, &files)
+	}
+	// Nested deeper than either parser goes, and less deep.
+	for source in ([]struct { name, text: string }{
+		{"parentheses", fmt.tprintf("x := %s1%s;", strings.repeat("(", 100, context.temp_allocator), strings.repeat(")", 100, context.temp_allocator))},
+		{"unclosed", fmt.tprintf("x := %s", strings.repeat("(", 100_000, context.temp_allocator))},
+		{"sum", fmt.tprintf("x := 1%s;", strings.repeat(" + 1", 100_000, context.temp_allocator))},
+		{"blocks", fmt.tprintf("f :: proc() %s", strings.repeat("{", 100_000, context.temp_allocator))},
+	}) {
+		file := fmt.tprintf("%s/example-parser-%s.loke", TMP, source.name)
+		text := fmt.tprintf("package main;\n%s\n", source.text)
+		if !testing.expectf(t, os.write_entire_file(file, transmute([]u8)text) == nil, "cannot write %s", file) {
+			return
+		}
+		append(&files, file)
+	}
+	jobs := make([]Exec, 2 * len(files), context.temp_allocator)
+	for file, i in files {
+		jobs[2 * i].command = slice.clone([]string{compiler_path(), file, "-dump-ast"}, context.temp_allocator)
+		jobs[2 * i + 1].command = slice.clone([]string{launch_path(exe), file}, context.temp_allocator)
+	}
+	exec_all(jobs)
+	for file, i in files {
+		want, got := jobs[2 * i], jobs[2 * i + 1]
+		if !testing.expectf(t, want.err == nil && got.err == nil, "%s: cannot run", file) {
+			continue
+		}
+		if !testing.expectf(
+			t, want.state.exit_code == got.state.exit_code,
+			"%s: lokec exits %d, the parser %d: %s", file, want.state.exit_code, got.state.exit_code, string(got.stderr),
+		) {
+			continue
+		}
+		if want.state.exit_code == 0 {
+			testing.expectf(t, normalise(string(want.stdout)) == normalise(string(got.stdout)), "%s: the trees differ", file)
+		}
+	}
+}
+
+// Every `.loke` file at or below `dir`.
+@(private)
+append_loke_files :: proc(dir: string, files: ^[dynamic]string) {
+	entries, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+	for entry in entries {
+		path := fmt.tprintf("%s/%s", dir, entry.name)
+		if entry.type == .Directory {
+			append_loke_files(path, files)
+		} else if strings.has_suffix(entry.name, ".loke") {
+			append(files, path)
+		}
 	}
 }
 

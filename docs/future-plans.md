@@ -18,14 +18,15 @@ as milestones ship, and keep implementation details in
 | Phase | Deliverable | Prerequisite | Status |
 | --- | --- | --- | --- |
 | 0 | [Correctness and performance baseline](#ongoing-quality-engineering), maintained throughout | Existing compiler and test suites | Ongoing |
-| 1 | [Library support demonstrated by a parser and test harness in Loke](#standard-library-maturity) | Current lexer and corpus-runner examples | Lexer and corpus runner done; parser not started |
+| 1 | [Library support demonstrated by a parser and test harness in Loke](#standard-library-maturity) | Lexer, corpus-runner, and parser examples | All three done; the library work they lead to is open |
 | 2 | [Reproducible dependency resolution and locked builds](#packages-and-dependencies) | Existing local `loke.project` workflow | Not started |
 | 3 | [Reusable compiler sessions, then incremental checking](#compiler-services) | Current phase contracts and baseline comparisons | Milestones 1–4 shipped; equivalence and cost open |
 | 4 | [Language server](#language-server) and [editor integration](#debugging-and-developer-tools) | Phase 3 sessions, overlays, and semantic queries | Language server shipped; debugger workflow open |
 | 5 | [Linux, then macOS support](#more-platforms) | Target interfaces isolated while preserving Windows behavior | Linux x86-64 supported and certified, its bundle first published with the next release; macOS not started |
 | 6 | [Self-hosted compiler and reproducible bootstrap](#self-hosting) | Stable compiler contracts, required libraries, locked inputs, and release checks | Not started |
 
-Start with the highest-risk known correctness gaps and the parser example.
+Start with the highest-risk known correctness gaps and what the parser example
+asked of the library.
 Dependency work can proceed alongside library work. The first language-server
 milestone can use whole-program checking while incremental checking is built.
 Platform work can overlap editor work; it does not depend on the LSP or its
@@ -83,26 +84,27 @@ compiler workloads. The API inventory is in
 [Standard-library verification](compiler-architecture.md#standard-library-verification).
 
 Already available: [examples/lexer.loke](../examples/lexer.loke) is checked against
-`lokec -dump-tokens`. [examples/corpus_runner.loke](../examples/corpus_runner.loke)
+`lokec -dump-tokens`, and [examples/parser](../examples/parser/main.loke), built on
+the same lexer, against `lokec -dump-ast`: it accepts the same files and builds the
+same tree for the libraries, the examples, and the test programs. It stops at a
+file's first error and keeps no spans, so recovery and spans are left to compare when
+the parser of a [self-hosted compiler](#self-hosting) needs them.
+[examples/corpus_runner.loke](../examples/corpus_runner.loke)
 exercises run, trap, diagnostic, syntax-error, IR, and package corpora, using
 `process.output`, `thread.processor_count`, and the toolchain reported by
 `lokec -print-toolchain`.
 
 Implementation order:
 
-1. Build the parser as the next Loke example, reusing the lexer. Compare its
-   accepted syntax, AST structure, source spans, and recovery on malformed
-   input with the Odin parser and existing syntax corpus. Resolve library and
-   language gaps exposed by this program before growing another subsystem.
-2. Use that parser and the corpus runner to exercise source ownership,
+1. Use the parser and the corpus runner to exercise source ownership,
    collections, paths, filesystem access, diagnostics, formatting, and
    allocation at repository scale. Record missing foundational operations
    before adding APIs; keep the program that demonstrates each need.
-3. Add the testing and binary/text facilities those programs actually require.
+2. Add the testing and binary/text facilities those programs actually require.
    Introduce `core:bytes`, buffered I/O, or further encodings only when a
    caller establishes their contracts, as `core:time`, `core:random`, and
    `core:encoding/json` were.
-4. For every public API, add an example and the applicable allocator-failure,
+3. For every public API, add an example and the applicable allocator-failure,
    cleanup, Unicode, short-I/O, and platform-conformance cases from
    [Standard-library verification](compiler-architecture.md#standard-library-verification).
 

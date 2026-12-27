@@ -1,0 +1,75 @@
+@(stack_size=8 * 1024 * 1024)
+package main;
+
+import "../lexer";
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:os";
+import "core:path";
+
+// Loke's parser, in Loke, over the lexer in `examples/lexer`: a compiler's front
+// end as a program of several files. `tree.loke` declares the tree, `parser.loke`
+// builds it, and `dump.loke` prints it.
+//
+// Given a file it prints the tree as `lokec -dump-ast` does, or the first error's
+// byte offset and what was expected there on stderr, exiting 1. Given a directory
+// it parses every `.loke` file beneath it, prints the errors, and then how many
+// files there were and how many had one.
+//
+// Usage: parser <file.loke | directory>
+
+main :: proc() -> i32 {
+	if (os.args.len() != 2) {
+		fmt.eprintln("usage: parser <file.loke | directory>");
+		return 2;
+	}
+	switch (run(os.args[1])) {
+	case .ok(refused): return 1 if refused > 0 else 0;
+	case .err(error):
+		fmt.eprintln("cannot read", os.args[1], "-", error);
+		return 1;
+	}
+}
+
+// How many files were refused, of `target` or of those beneath it.
+run :: proc(target: string_view) -> Result(int, io.Error) {
+	metadata := fs.metadata(target) or_return;
+	if (metadata.kind != .Directory) { return 0 if parse_file(target, prints = true) or_return else 1; }
+	files, refused := 0, 0;
+	directories := [dynamic]string{target.copy()};
+	for (case .some(directory) = directories.pop()) {
+		reader := fs.read_directory(directory) or_return;
+		for (case .some(entry) = reader.next() or_return) {
+			child := path.join([]string_view{directory, entry.name});
+			if (entry.kind == .Directory) {
+				directories.append(child);
+			} else if (entry.kind == .File && path.extension(entry.name) == ".loke") {
+				files += 1;
+				if (!(parse_file(child, prints = false) or_return)) { refused += 1; }
+			}
+		}
+	}
+	fmt.println(files, "files,", refused, "refused");
+	return refused;
+}
+
+// Whether `file` parses. An error is reported either way.
+parse_file :: proc(file: string_view, prints: bool) -> Result(bool, io.Error) {
+	bytes := fs.read_bytes(file) or_return;
+	found: [dynamic]lexer.Diagnostic = {};
+	source := lexer.decode(bytes, inout found) or_else "";
+	tokens := lexer.lex(source, inout found);
+	if (found.len() > 0) {
+		foreach (diagnostic in found) { fmt.eprintln(file, diagnostic.at, diagnostic.code); }
+		return false;
+	}
+	switch (parse(source, tokens)) {
+	case .ok(tree):
+		if (prints) { print_tree(tree); }
+		return true;
+	case .err(error):
+		fmt.eprintln(file, error.at, error.message);
+		return false;
+	}
+}

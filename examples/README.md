@@ -23,7 +23,8 @@ different part of the language:
 - `tokens.loke` — declaring a union, variant switches, and `case` lists that match ranges.
 - `orders.loke` — anonymous unions: a union written in a signature with no declaration, labels that keep equal payload types apart, an error set per helper that a bare `or_return` widens by label into the caller's, a wrapping label that keeps a layer, and success returns.
 - `corpus_runner.loke` — a test harness: child processes, captured output, directory listing, sorting, and a pool of threads sharing a `Mutex`. It compiles and runs each case in a corpus directory, a file or a package directory, as the compiler's own run, trap, and package suites do, or checks each case's errors (`-diagnostics`, `-syntax`) or generated IR (`-ir`, assembled with the clang `lokec -print-toolchain` finds), as the diagnostic, syntax-error, and IR suites do.
-- `lexer.loke` — the compiler's lexer in Loke: byte scanning, enums, a constant table, `inout` parameters, and a recursive directory walk. It agrees with `lokec -dump-tokens` on every token's kind and span.
+- `lexer.loke` — the compiler's lexer in Loke: byte scanning, enums, a constant table, `inout` parameters, and a recursive directory walk. The lexer is a package, `lexer/`, which `parser/` imports too. It agrees with `lokec -dump-tokens` on every token's kind and span.
+- `parser/` — the compiler's parser in Loke, a program of several files and the largest here: a syntax tree of unions whose nodes own their children and whose names view the source, recursive descent in methods that pass a failure on with `or_return`, a parametric alias for their result, and a printer over a `fmt.Writer`. It accepts what `lokec` does and prints the tree `lokec -dump-ast` prints, or stops at the first error.
 - `interpreter.loke` — an interpreter for a small language with closures: tokens that view the source, a syntax tree whose nodes own their children through `Box` and arrays, an evaluator that is one `switch` over the tree, and functions as `Shared` values. It runs the program in its source, or a file.
 - `dice.loke` — `core:random`: dice, a shuffled deck, a Monte Carlo estimate of pi, a loaded die from a weighted table, and a lottery draw without replacement, replayable from the seed it prints.
 - `lockstep.loke` — a lockstep simulation with `core:math/repro` and `core:random`: a fixed timestep, an input log, a hash of a canonical serialization each simulated second, a replay from the seed and from a snapshot that reach the same state, and the versions a recording carries so that a build computing other values refuses it. It prints the same hashes on every CPU level and optimization level.
@@ -41,6 +42,13 @@ From the repository root, compile and run any example with:
 .\hello.exe
 ```
 
+`parser` is a directory, which compiles as one program:
+
+```powershell
+.\lokec.exe examples\parser -o parser.exe
+.\parser.exe examples\hello.loke
+```
+
 `compile_time.loke` takes a build value, which changes the size of the tables it
 computes during compilation:
 
@@ -56,7 +64,7 @@ automatically, so no collection flags are needed.
 
 ## How these are checked
 
-`odin test tests` compiles all twenty-seven from these sources — not from copies — and
+`odin test tests` compiles all twenty-eight from these sources — not from copies — and
 compares the output of the ones that produce a fixed result. `greeting` is run
 twice in a scratch directory with supplied input, so the second run has to find
 what the first wrote; `streaming` is run against a real file, a missing one, and
@@ -64,7 +72,8 @@ one past its own read limit; `dice` is compared in full with the seed 2026, and
 run once unseeded, when it only has to print the seed it chose; `timestamps` is
 compared in full given fixed timestamps, and run once without them, when it
 only has to read its own stamp back; `png_image` is given a file to write among the
-tests' own; `lockstep` is also compared at every
+tests' own; `lexer` and `parser` are compared with `lokec` over the libraries, the
+examples, and the test programs; `lockstep` is also compared at every
 [CPU level](../docs/compiler-guide.md#cpu-levels). Every example must be classified in
 `tests/corpus_test.odin`, so a new one cannot arrive unchecked.
 

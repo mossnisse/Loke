@@ -783,6 +783,9 @@ checklist.
 
 ### Added
 
+- [`examples/parser`](examples/README.md) is the compiler's parser written in Loke, a program of
+  several files. It accepts what `lokec` does and prints the tree `lokec -dump-ast` prints. The lexer
+  it shares with `examples/lexer.loke` is now a package, `examples/lexer`.
 - `Option.find()` and `find_mut()` lend what an `Option` holds as an `Option(^T)` or an
   `Option(^mut T)` ([Operator ownership](docs/design.md#operator-ownership)). With `h.big` an
   `Option` of a large record, `(h.big.find() or_else panic("none")).items[0]` copies nothing, where
