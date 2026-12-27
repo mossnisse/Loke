@@ -3,6 +3,7 @@ package main;
 // compiler-guide.md "Copy-cost diagnostics": the form that makes no copy is named
 // where there is one.
 Big :: struct { items: [100]int }
+Read :: distinct Result(Big, int);
 Row :: struct { big: Option(Big), list: Option([dynamic]int), inner: (names, tags: [dynamic]string) }
 
 make_row :: proc() -> Row { return {}; }
@@ -20,5 +21,11 @@ main :: proc() {
 	d := make_row().inner.names;
 	e := lent(&row).inner.tags;   // a field of a place, which the temporary pointer leads to
 	list := exchange(inout row.list, {}) or_else panic("none");
+	read: Read = .err(1);
+	f := read or_else panic("none");
+	switch (read) {               // the form the warning names
+	case .ok(big): _ = big.items[0];
+	case .err:
+	}
 	_ = row;
 }

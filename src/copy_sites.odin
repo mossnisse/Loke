@@ -785,7 +785,7 @@ report_inline_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 		name := identifier_text(k.c, root.name)
 		add_notef(k.c, NO_SPAN, "write `move(%s)` if `%s` is no longer needed", name, name)
 	}
-	if !note_option_lends(k, held) {
+	if !note_payload_lent(k, held) {
 		add_notef(k.c, NO_SPAN, "take a pointer or `Shared(T)` if the two names should share one value")
 	}
 }
@@ -824,40 +824,47 @@ report_allocating_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 	if held.in_loop {
 		add_notef(k.c, NO_SPAN, "this runs on every iteration of the enclosing loop")
 	}
-	note_option_lends(k, held)
+	note_payload_lent(k, held)
 	// comments.md "Taking one field from a temporary"
-	selected, is_field := held.source.(^Expr_Selector)
-	if is_field && field_of_temporary(k.c, selected) && type_has_zero(k.c, selected.type) {
+	if path := path_in_temporary(k.c, held.source); path != "" && type_has_zero(k.c, expr_base(held.source).type) {
 		add_notef(
 			k.c, NO_SPAN, "to take `%s` without a copy, bind the whole value to a local and write `exchange(inout local.%s, {{}})`",
-			selected.name.text, selected.name.text,
+			path, path,
 		)
 	}
 	add_notef(k.c, NO_SPAN, "%s", hint)
 }
 
-// An unwrapped `Option` can lend what the copy duplicates.
+// The form that reads what `or_else` or `or_return` copies out of a union where it is
+// stored: only an `Option` has a `find` (comments.md "Lending what an `Option` holds").
 @(private = "file")
-note_option_lends :: proc(k: ^Checker, held: Held_Copy_Report) -> bool {
+note_payload_lent :: proc(k: ^Checker, held: Held_Copy_Report) -> bool {
 	info := type_of(k.c, expr_base(held.source).type)
-	if held.site != .Or_Else && held.site != .Or_Return || info == nil || info.instance_of != k.c.option_symbol {
+	if held.site != .Or_Else && held.site != .Or_Return || info == nil {
 		return false
 	}
-	add_notef(k.c, NO_SPAN, "`find()` on the `Option` lends what it holds without a copy")
+	if info.instance_of != k.c.option_symbol {
+		add_notef(k.c, NO_SPAN, "a `switch` on the `%s` binds what it holds without a copy", type_name_alloc(k.c, expr_base(held.source).type, context.temp_allocator))
+		return true
+	}
+	limit := path_in_temporary(k.c, held.source) != "" ? ", until the statement ends" : ""
+	add_notef(k.c, NO_SPAN, "`find()` on the `Option` lends what it holds without a copy%s", limit)
 	return true
 }
 
-// Whether `e` is a field, at any depth, of a value no place holds.
+// The fields `e` selects from a value no place holds, as `inner.names`, or "".
 @(private = "file")
-field_of_temporary :: proc(c: ^Compiler, e: Expr) -> bool {
-	at := e
+path_in_temporary :: proc(c: ^Compiler, e: Expr) -> string {
+	at, path := e, ""
 	for {
-		if _, is_field := at.(^Expr_Selector); !is_field {
-			return false
+		selected, is_field := at.(^Expr_Selector)
+		if !is_field {
+			return ""
 		}
+		path = path == "" ? selected.name.text : fmt.tprintf("%s.%s", selected.name.text, path)
 		at = part_held_in(c, at)
 		if at == nil || !expression_is_borrowed_place(at) {
-			return at != nil
+			return at == nil ? "" : path
 		}
 	}
 }

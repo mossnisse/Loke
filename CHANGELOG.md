@@ -857,7 +857,7 @@ checklist.
   called it.
 - The copy-cost warning `L0507` names the form that makes no copy: `find()` for an `Option` that
   `or_else` or `or_return` copies out of, and `exchange(inout local.field, {})` for a field selected
-  from a temporary.
+  from a temporary, at any depth. For a `Result` or another union it names a `switch`.
 - [`@(stack_size = N)`](docs/design.md#stack_sizen) on the root package clause sets the bytes of stack
   that a Windows executable's threads get, the main one and those of `core:thread`, instead of the
   linker's 1 MiB. `N` is a constant integer from 64 KiB to 1 GiB (`L0759`), written once across the

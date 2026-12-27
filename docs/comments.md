@@ -1589,7 +1589,8 @@ panic("none")` could have been made free instead, but whether a copy is made
 would then depend on what surrounds the operator. An `&` that reaches through
 `or_else` would have needed a rule for the fallback, which is no part of the
 `Option`. `Result` has no `find`: a stored `Result` is rare, and a lookup that
-answers `.none` would drop the error unseen.
+answers `.none` would drop the error unseen. The copy-cost warning names a `switch`
+for one, which binds the payload in place and has the error at hand.
 
 The signature `-> Option(^T)` inside `impl Option($T)` was rejected before, since
 the methods of each instance were resolved with it and so asked for the next
