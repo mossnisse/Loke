@@ -2,6 +2,11 @@
 1 2
 255
 Red
+3 4
+true false
+9
+.some(Green) .none
+Red false Green true Dark false Green true 
 4 1
 true
 1 4 2

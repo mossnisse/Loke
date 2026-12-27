@@ -1890,6 +1890,9 @@ checklist.
 ## [0.11.0] - 2026-12-06
 
 ### Breaking changes
+- A type that an expression computes has all of its members ([`type` and
+  `typeid`](docs/design.md#type-and-typeid)): `field.type.from_int(1)`, `field.type.values()`, and a
+  procedure group or generic procedure of `(A if WIDE else B)` were `L0408`, `L0396`, and `L0431`.
 
 - An import path separates its elements with `/` on every host, and one that holds a `\` is
   `L0329` ([Import statement](docs/design.md#import-statement)). On Windows `import "sub\\dep";`

@@ -313,32 +313,6 @@ keep :: proc(tree: inout Tree, @(escape=stored) p: ^Pair) {
 
 A walk along a list linked by boxes that keeps its last node meets it.
 
-### A type that an expression computes has only some members
-
-design.md "`type` and `typeid`" lets a constant expression of type `type` be the operand of a member
-selection. An enum's `from_int` and `values`, a procedure group, and a generic procedure are not found
-through one:
-
-```loke
-Kind :: enum { A, B }
-S :: struct {}
-impl S {
-	one :: proc(a: int) {}
-	two :: proc(a: string) {}
-	make :: proc{one, two};
-	size :: proc(a: $T) -> int { return size_of(T); }
-}
-_ = (Kind if WIDE else Kind).from_int(1);     // error[L0408]
-(S if WIDE else S).make(1);                   // error[L0396]
-_ = (S if WIDE else S).size(1);               // error[L0431]
-foreach ($field in fields_of(Record)) {
-	_ = field.type.from_int(1);               // error[L0408]
-}
-```
-
-A constant avoids it: `Value :: field.type;`, then `Value.from_int(1)`. `receiver_denoted_type` in
-`src/check_calls.odin` asks only whether the receiver is written as a type.
-
 ### A large frame may step over the guard page on Linux
 
 [Running out of stack](design.md#stack_sizen) ends the program, by a fault in the page the system

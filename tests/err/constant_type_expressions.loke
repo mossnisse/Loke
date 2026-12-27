@@ -19,7 +19,12 @@ main :: proc() {
 	c := (typeid_of(Small) if WIDE else typeid_of(Large))(1);
 	// A number is not a type argument.
 	d := size_of(Holder(1 if WIDE else 2));
-	fmt.println(a, b, c, d);
+	// Each of these says so once.
+	e := (Shade if flag else Shade).from_int(1);
+	g := (Shade if WIDE else Shade).from_text("Dark");
+	fmt.println(a, b, c, d, e, g);
 }
+
+Shade :: enum { Dark }
 
 Holder :: struct($T: type) { value: T }

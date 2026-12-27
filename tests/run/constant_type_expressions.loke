@@ -10,6 +10,11 @@ Small :: struct { v: u8 }
 impl Small {
 	LIMIT :: 255;
 	make :: proc() -> Small { return {v = 1}; }
+	of_int :: proc(v: int) -> Small { return {v = u8(v)}; }
+	of_text :: proc(v: string_view) -> Small { return {v = u8(v.len())}; }
+	of :: proc{of_int, of_text};
+	fits :: proc(value: $T) -> bool { return size_of(T) <= size_of(Small); }
+	get :: proc(self) -> u8 { return self.v; }
 }
 Large :: struct { v: u64 }
 impl Large {
@@ -19,6 +24,7 @@ impl Large {
 
 Colour :: enum { Red, Green }
 Shade :: enum { Dark, Green }
+Drawn :: struct { line: Colour, fill: Shade }
 Pair :: struct { a: i16, b: f64 }
 Holder :: struct($T: type) { value: T }
 
@@ -47,6 +53,17 @@ main :: proc() {
 	fmt.println((Small if WIDE else Large).make().v, (Large if WIDE else Small).make().v);
 	fmt.println((Small if WIDE else Large).LIMIT);
 	fmt.println((Colour if WIDE else Shade).Red);
+	// What is only called: a procedure group, a generic procedure, a method, and
+	// what the compiler gives an enum.
+	Picked :: Small if WIDE else Large;
+	fmt.println((Small if WIDE else Large).of(3).v, (Small if WIDE else Large).of("four").v);
+	fmt.println((Small if WIDE else Large).fits(u8(1)), (Small if WIDE else Large).fits(1));
+	fmt.println((Small if WIDE else Large).get(Picked{v = 9}));
+	fmt.println((Colour if WIDE else Shade).from_int(1), (Colour if WIDE else Shade).from_int(5));
+	foreach ($field in fields_of(Drawn)) {
+		foreach (value in field.type.values()) { fmt.print(value, field.type.from_int(1) == Option(field.type).some(value), ""); }
+	}
+	fmt.println();
 
 	// A built-in's type operand. `size_of` also takes a value, and this is not one.
 	fmt.println(size_of(i32 if WIDE else i64), align_of(u8 if WIDE else u64));

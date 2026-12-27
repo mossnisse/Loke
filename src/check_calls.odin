@@ -105,14 +105,22 @@ check_receiver :: proc(k: ^Checker, sel: ^Expr_Selector) -> Type_Id {
 	return type
 }
 
-// What a selector's operand names, if a type. A generic procedure's call must be
-// checked to say, which makes it the receiver's one check.
+// What a selector's operand names, if a type: type syntax, or an expression that
+// computes one (design.md "`type` and `typeid`"), which must be checked to say. That is
+// then the receiver's one check. A generic procedure's call reads as no type syntax.
 receiver_denoted_type :: proc(k: ^Checker, sel: ^Expr_Selector) -> Type_Id {
-	if call, is_call := sel.operand.(^Expr_Call); is_call && generic_template_of_callee(k, call.callee, {.Procedure}) != nil {
-		check_receiver(k, sel)
-		return call.value_category == .Type ? call.denoted_type : INVALID_TYPE
+	call, is_call := sel.operand.(^Expr_Call)
+	if !is_call || generic_template_of_callee(k, call.callee, {.Procedure}) == nil {
+		before := len(k.c.diagnostics)
+		if named := resolve_type_syntax(k, sel.operand); named != INVALID_TYPE || errors_since(k.c, before) {
+			return named
+		}
 	}
-	return resolve_type_syntax(k, sel.operand)
+	if check_receiver(k, sel) == INVALID_TYPE {
+		return INVALID_TYPE
+	}
+	operand := expr_base(sel.operand)
+	return operand.value_category == .Type ? operand.denoted_type : INVALID_TYPE
 }
 
 // The forms whose callee is not a value: built-ins, groups and generic

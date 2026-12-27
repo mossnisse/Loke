@@ -10,3 +10,9 @@ L0320
 L0432
 @21:22
 a generic `type` parameter needs a type argument
+L0453
+@23:8
+`type` exists only during compilation, so this expression must be a constant
+L0408
+@24:7
+`Shade` has no member `from_text`
