@@ -100,28 +100,6 @@ With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in
 seconds. Pointers that may each name two storages are slow too: 1000 of
 `{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
 
-### A pointer into a box bound by a pattern is unknown storage at a call
-
-A procedure may return a pointer into its parameter, and `@(escape=stored)` lets the caller store it.
-Where the callee found it by binding a `Box` in a pattern, the store is refused, as if its origin were
-not known. Storing `at` in the procedure that has the pattern is accepted, and so is a callee that
-returns `p.box` of a field that is a plain `Box(Leaf)`:
-
-```loke
-Leaf :: struct { n: int }
-Pair :: struct { own: Leaf, held: Option(Box(Leaf)) }
-Tree :: struct { last: Option(^Leaf) }
-leaf :: proc(p: ^Pair) -> ^Leaf {
-	if (case .some(at) = p.held) { return at; }
-	return &p.own;
-}
-keep :: proc(tree: inout Tree, @(escape=stored) p: ^Pair) {
-	tree.last = .some(leaf(p));               // error[L0647]: this pointer borrows unknown storage
-}
-```
-
-A walk along a list linked by boxes that keeps its last node meets it.
-
 ### Most `core:container` types take no element that holds a mutable borrow
 
 `[dynamic]^mut T`, `Slot_Map(^mut T)`, and `Enum_Array(E, ^mut T)` hold mutable pointers, and a

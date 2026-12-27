@@ -1976,6 +1976,11 @@ checklist.
   contracts](docs/design.md#procedure-result-contracts)). With `Parser` holding a `^mut Lexer`, and the
   lexer its text and a mutable error list, `a := word(parser); b := word(parser);` was `L0641` where
   `word` returns `parser.lexer.source`, though not where it takes a pointer.
+- A pointer or view of a payload that a pattern bound, returned by a procedure, borrows what the pattern
+  was matched against ([Procedure result
+  contracts](docs/design.md#procedure-result-contracts)). Storing `leaf(p)` with `p` marked
+  `@(escape=stored)` was `L0647`, "borrows unknown storage", where `leaf` finds its result with
+  `if (case .some(at) = p.held)`, as a walk along a list linked by boxes does.
 
 ## [0.11.0] - 2026-12-06
 

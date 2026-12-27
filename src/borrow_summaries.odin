@@ -873,6 +873,11 @@ merge_escape_event :: proc(state: ^Prov_Solve, event: Prov_Event, declaration: S
 merge_loan_provenance :: proc(state: ^Prov_Solve, into: ^Result_Dependencies, index: int) -> bool {
 	loan := state.graph.loans[index]
 	root := state.graph.roots[int(loan.root)]
+	// The loans of what a pattern bound come with a borrow of the binding, and say where
+	// it is of.
+	if root_names_source(state.graph, root) {
+		return false
+	}
 	one := Result_Dependencies{}
 	switch root.kind {
 	case .Param:

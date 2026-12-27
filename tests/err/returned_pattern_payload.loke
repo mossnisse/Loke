@@ -1,0 +1,51 @@
+// design.md "Procedure result contracts", "Switch ownership": a payload that a pattern binds
+// is a view of its subject, so a borrow of it that a procedure returns is one of the
+// subject's storage, as a borrow of a field is.
+package main;
+
+import "core:fmt";
+
+Leaf :: struct { n: int }
+Pair :: struct { own: Leaf, held: Option(Box(Leaf)), name: Result(string, int) }
+List :: struct { value: int, next: Option(Box(List)) }
+Tree :: struct { last: Option(^Leaf), name: Option(string_view), tail: Option(^mut List) }
+
+leaf :: proc(p: ^Pair) -> ^Leaf {
+	if (case .some(at) = p.held) { return at; }
+	return &p.own;
+}
+name :: proc(p: ^Pair) -> string_view {
+	switch (p.name) {
+		case .ok(text): return text;
+		case .err(_):
+	}
+	return "";
+}
+last :: proc(list: ^mut List) -> ^mut List {
+	at := list;
+	for (true) {
+		if (case .some(&mut next) = at.next) { at = &mut next^; } else { break; }
+	}
+	return at;
+}
+
+unmarked :: proc(tree: inout Tree, p: ^Pair) { tree.last = .some(leaf(p)); }
+unmarked_list :: proc(tree: inout Tree, list: ^mut List) { tree.tail = .some(last(list)); }
+ended :: proc(tree: inout Tree) {
+	p := Pair{{}, .some(box(Leaf{1})), .ok("")};
+	tree.last = .some(leaf(&p));
+}
+replaced :: proc() {
+	p := Pair{{}, .some(box(Leaf{1})), .ok("a")};
+	at := leaf(&p);
+	p.held = .none;
+	fmt.println(at.n);
+}
+
+keep :: proc(tree: inout Tree, @(escape=stored) p: ^Pair) {
+	tree.last = .some(leaf(p));
+	tree.name = .some(name(p));
+}
+keep_last :: proc(tree: inout Tree, @(escape=stored) list: ^mut List) { tree.tail = .some(last(list)); }
+
+main :: proc() {}

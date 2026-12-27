@@ -1,0 +1,12 @@
+L0646
+@32:48
+this pointer borrows `p`, which is not written `@(escape=stored)`, so it cannot reach `tree`
+L0646
+@33:60
+this pointer borrows `list`, which is not written `@(escape=stored)`, so it cannot reach `tree`
+L0647
+@36:2
+this pointer borrows `p`, which does not outlive `tree`: storage the caller owns
+L0511
+@41:2
+this write of `p` is not compatible with the read-only pointer of it that is still in use
