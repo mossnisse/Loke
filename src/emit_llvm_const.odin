@@ -132,7 +132,9 @@ const_is_zero :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> bool {
 		return const_float_pattern(value, info.bits) == 0
 	case .Proc:
 		return value.kind != .Procedure
-	case .Pointer, .C_Pointer, .Raw_Pointer, .Allocator, .Dyn, .Dynamic_Array, .Map:
+	case .Pointer, .C_Pointer, .Raw_Pointer:
+		return value.kind != .Address
+	case .Allocator, .Dyn, .Dynamic_Array, .Map:
 		return true
 	case .CString_View, .String, .String_View, .Slice:
 		return carrier_is_zero(value, info)
@@ -213,6 +215,9 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 	case .Proc:
 		return value.kind == .Procedure ? symbol_name(e, value.procedure) : "null"
 	case .Pointer, .C_Pointer, .Raw_Pointer, .Allocator:
+		if value.kind == .Address {
+			return const_address(e, value.address^)
+		}
 		if value.kind != .Nil {
 			backend_fail(e, fmt.aprintf("a constant pointer that is not null: %v of %s", value.kind, type_name(e.c, type)))
 		}
@@ -266,6 +271,24 @@ llvm_const :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string {
 	}
 	backend_fail(e, fmt.aprintf("a constant has no LLVM form: %s", type_name(e.c, type)))
 	return "0"
+}
+
+// design.md "Materialization": every use of one constant shares one global.
+@(private = "file")
+const_address :: proc(e: ^Emitter, address: Const_Address) -> string {
+	entry := e.c.materialized[address.constant]
+	if entry == nil {
+		backend_fail(e, "a constant holds the address of one that has no storage")
+		return "null"
+	}
+	type, offset := entry.type, 0
+	for index in address.path {
+		under := type_underlying(e.c, type)
+		member, start, _, _ := storage_member(e.c, under, type_of(e.c, under), index)
+		type, offset = member, offset + start
+	}
+	name := e.materialized_names[entry]
+	return offset == 0 ? name : fmt.aprintf("getelementptr (i8, ptr %s, i64 %d)", name, offset)
 }
 
 // `count` elements of the aggregate `value` as an `[N x T]`, or as a `vector`'s
@@ -408,6 +431,12 @@ write_const_bytes :: proc(
 		}
 		append(relocations, Const_Relocation{at, symbol_name(e, value.procedure)})
 		return true
+	case .Pointer, .C_Pointer, .Raw_Pointer:
+		if relocations == nil || value.kind != .Address {
+			return false
+		}
+		append(relocations, Const_Relocation{at, const_address(e, value.address^)})
+		return true
 	case .String, .String_View, .CString_View, .Slice:
 		target, count, flags := carrier_constant(e, value, info) or_return
 		if target == "" {
@@ -449,6 +478,8 @@ const_needs_image :: proc(e: ^Emitter, value: Const_Value, type: Type_Id, in_ima
 		return in_image && value.kind == .String
 	case .Proc:
 		return in_image && value.kind == .Procedure
+	case .Pointer, .C_Pointer, .Raw_Pointer:
+		return in_image && value.kind == .Address
 	}
 	if value.kind != .Aggregate || value.aggregate == nil {
 		return false

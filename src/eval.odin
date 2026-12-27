@@ -84,6 +84,8 @@ Evaluator :: struct {
 	// design.md "Materialization": the one backing object of each named constant
 	// a place was taken in, which every such use shares. In the arena.
 	constants:  map[Materialized_Key]^Eval_Value,
+	// The reverse: which constant a slot stores.
+	constant_slots: map[^Eval_Value]Materialized_Key,
 }
 
 // Every compile-time-required context comes through here. `code` names the
@@ -361,6 +363,14 @@ element_type_at :: proc(c: ^Compiler, type: Type_Id, index, variant: int) -> Typ
 @(private = "file")
 value_from_const :: proc(ev: ^Evaluator, cv: Const_Value, type: Type_Id) -> (out: Eval_Value, success: bool) {
 	value := scalar(cv, type)
+	if cv.kind == .Address {
+		constant := cv.address.constant
+		slot := eval_constant_storage(ev, constant, materialized_type(ev.k.c, constant), ev.origin) or_return
+		for index in cv.address.path {
+			slot = &slot.elements[index]
+		}
+		return Eval_Value{kind = .Nil, type = type, target = slot}, true
+	}
 	// A container's all-zero header reads back as the empty container.
 	if type_is_container(ev.k.c, type) {
 		return Eval_Value{kind = .Aggregate, type = type}, true
@@ -490,8 +500,54 @@ eval_charge_frozen :: proc(ev: ^Evaluator, bytes: int) -> bool {
 	return eval_memory_ok(ev)
 }
 
-// Into immutable compilation storage, or `allocator`'s; a pointer cannot make the
-// trip.
+// The named constant whose storage `target` is, or is a part of.
+@(private = "file")
+eval_constant_address :: proc(ev: ^Evaluator, target: ^Eval_Value, storage: mem.Allocator) -> (out: ^Const_Address, success: bool) {
+	path := make([dynamic]int, ev.alloc)
+	defer delete(path)
+	constant, found := ev.constant_slots[target]
+	if !found {
+		for key, slot in ev.constants {
+			if eval_path_to(ev.k.c, slot, target, &path) {
+				constant, found = key, true
+				break
+			}
+		}
+	}
+	if found {
+		address, refused := new_clone(Const_Address{constant, slice.clone(path[:], storage)}, storage)
+		return address, refused == nil
+	}
+	return nil, eval_fail(ev, ev.origin, "L0341", "only a pointer to a named constant, or into one, can escape compile-time evaluation")
+}
+
+// Whether `target` is a part that `slot` holds inline, which `path` then leads to.
+@(private = "file")
+eval_path_to :: proc(c: ^Compiler, slot, target: ^Eval_Value, path: ^[dynamic]int) -> bool {
+	if !holds_parts_inline(c, slot.type) || len(slot.elements) == 0 {
+		return false
+	}
+	// One of its own is found by its address, without a walk over the others.
+	first, last := uintptr(raw_data(slot.elements)), uintptr(&slot.elements[len(slot.elements) - 1])
+	if at := uintptr(target); at >= first && at <= last {
+		append(path, int(at - first) / size_of(Eval_Value))
+		return true
+	}
+	if underlying_kind(c, slot.type) != .Struct && !holds_parts_inline(c, slot.elements[0].type) {
+		return false
+	}
+	for &part, index in slot.elements {
+		append(path, index)
+		if eval_path_to(c, &part, target, path) {
+			return true
+		}
+		pop(path)
+	}
+	return false
+}
+
+// Into immutable compilation storage, or `allocator`'s; of the pointers, one to
+// a named constant can make the trip.
 @(private = "file")
 freeze :: proc(ev: ^Evaluator, v: Eval_Value, allocator: mem.Allocator = {}) -> (out: Const_Value, success: bool) {
 	storage := value_allocator(ev.k.c, allocator)
@@ -500,7 +556,7 @@ freeze :: proc(ev: ^Evaluator, v: Eval_Value, allocator: mem.Allocator = {}) -> 
 		return keep_procedure_const(ev.k.c, v.procedure), true
 	}
 	if v.target != nil {
-		return {}, eval_fail(ev, ev.origin, "L0341", "a pointer cannot escape compile-time evaluation")
+		return Const_Value{kind = .Address, address = eval_constant_address(ev, v.target, storage) or_return}, true
 	}
 	// design.md "Compile-time procedure evaluation": a box owns an allocation the
 	// generated program would have to release.
@@ -1483,8 +1539,10 @@ eval_constant_storage :: proc(ev: ^Evaluator, key: Materialized_Key, type: Type_
 	slot := eval_slot(ev, value) or_return
 	if ev.constants == nil {
 		ev.constants = make(map[Materialized_Key]^Eval_Value, 4, ev.alloc)
+		ev.constant_slots = make(map[^Eval_Value]Materialized_Key, 4, ev.alloc)
 	}
 	ev.constants[key] = slot
+	ev.constant_slots[slot] = key
 	return slot, true
 }
 

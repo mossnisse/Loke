@@ -5649,7 +5649,17 @@ returned, stored in a global, or sent to another thread.
 A constant cannot contain a managed owner, a pointer to non-static storage, a
 `[]mut T` that has elements, or another value that needs lifecycle operations. It
 may contain a [procedure value](#procedure-type), whose code pointer is known when
-the program is built, so a table of procedures is a constant.
+the program is built, so a table of procedures is a constant. It may also contain
+a pointer to a named constant or to a field or element of one, which is where that
+constant is materialized:
+
+```loke
+Command :: struct { name: ^string_view, code: int }
+HELP: string_view : "help";
+QUIT: string_view : "quit";
+COMMANDS :: [2]Command{{&HELP, 1}, {&QUIT, 2}};
+selected: ^Command = &COMMANDS[0];
+```
 
 ### Compile-time phases
 

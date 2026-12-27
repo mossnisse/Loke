@@ -2227,7 +2227,7 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 			return
 		}
 		fallthrough
-	case .Boolean, .Type, .Procedure, .Aggregate, .Invalid:
+	case .Boolean, .Type, .Procedure, .Address, .Aggregate, .Invalid:
 		errorf(k.c, base.span, "L0310", "this constant is not a value of `%s`", type_name(k.c, target))
 		if base.const_value.kind == .String && type_is_rune(k.c, target) && utf8.rune_count_in_string(base.const_value.text) == 1 {
 			add_notef(k.c, NO_SPAN, "a rune is written in single quotes")

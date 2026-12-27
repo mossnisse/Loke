@@ -7,18 +7,21 @@ to match a bug, unless the rewording is the intended fix.
 
 ## Gaps
 
-### A borrow of a constant is no evaluated result
+### A slice of a constant in an initializer has storage of its own
 
-design.md "Materialization" lets a borrow of a materialized constant be stored in
-a global. Written as the global's own initializer it is `L0341`, since a folded
-constant has no form for an address:
+design.md "Materialization" has every use of a constant that needs storage share one object. A slice
+is written out where it is a global's initializer or a constant's value, so its elements are not those
+that `&C[0]` names, and the program holds them twice:
 
 ```loke
-C :: 4;
-at: ^int = &C;   // error[L0341]
+C :: [3]int{1, 2, 3};
+all: []int = C[:];
+main :: proc() { fmt.println(&all[0] == &C[0]); }   // false
 ```
 
-Assigning the global when the program starts works.
+A pointer in the same place is an address in the shared object, and a slice of a constant's elements
+could be one with a length. For the same reason a pointer to an element of a constant slice,
+`&L[0]` with `L :: []int{1, 2};`, is no constant (`L0341`).
 
 ### A block does not see that a parameter is a view stored in a global
 

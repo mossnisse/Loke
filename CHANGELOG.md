@@ -788,6 +788,9 @@ checklist.
 
 ### Added
 
+- A constant and a file-scope initializer may hold a pointer to a named constant, or to a field or
+  element of one ([Materialization](docs/design.md#materialization)): `at: ^int = &LIMIT;`, or a table
+  whose rows point to other tables. It was `L0341`, and had to be assigned when the program started.
 - [`mem.allocation_failed(error, allocator)`](docs/standard-library.md#coremem) applies an allocator's
   failure policy to the `Allocator_Error` a `try_` operation returned, and never returns. A package
   outside `core:` can write its other operation over the `try_` one and still report the refused size,
