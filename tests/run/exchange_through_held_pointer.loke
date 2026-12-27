@@ -1,5 +1,6 @@
-// `exchange` of, and a mutable loop over, what a pointer in a record or a capture
-// points at (design.md "Exchange", "By-reference iteration").
+// `exchange` of, a mutable loop over, and an assignment to several parts of what a
+// pointer or view in a record or a capture leads to (design.md "Exchange",
+// "By-reference iteration", "Evaluation order").
 package main;
 
 import "core:fmt";
@@ -8,12 +9,19 @@ Slot :: struct { text: ^mut Option(string), counts: ^mut [3]int }
 
 impl Slot {
 	take :: proc(self) -> Option(string) { return exchange(inout self.text^, .none); }
-	reset :: proc(self: ^, at: int) -> int { return exchange(inout self.counts^[at], 0); }
+	reset :: proc(self: ^, at: int) -> int { return exchange(inout self.counts^[at], self.counts^[0] - 2); }
 	raise :: proc(self) {
 		foreach (&mut n in self.counts^[mut 1:]) { n += 10; }
 		foreach (&mut n, i in self.counts^[mut :].indexed()) { n += i; }
 		foreach (&mut n in self.counts^[mut :].reversed()) { n *= 2; }
 	}
+}
+
+Grid :: struct { cells: []mut int, corner: ^mut (x: int, y: int) }
+
+impl Grid {
+	swap :: proc(self, i, j: int) { self.cells[i], self.cells[j] = self.cells[j], self.cells[i]; }
+	turn :: proc(self: ^) { self.corner.x, self.corner.y = self.corner.y, self.corner.x; }
 }
 
 main :: proc() {
@@ -27,8 +35,15 @@ main :: proc() {
 	total := 4;
 	swap := proc(next: int) -> int capture(&mut total, &mut counts) {
 		foreach (&mut n, i in counts[mut :].indexed()) { n += i; }
-		return exchange(inout total, next);
+		counts[0], counts[2] = counts[2], counts[0];
+		return exchange(inout total, total + next);
 	};
 	fmt.println(swap(5), swap(6));
 	fmt.println(total, counts);
+
+	corner: (x: int, y: int) = {1, 2};
+	grid := Grid{counts[mut :], &mut corner};
+	grid.swap(0, 1);
+	grid.turn();
+	fmt.println(counts, corner);
 }

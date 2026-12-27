@@ -267,8 +267,8 @@ Prov_Destination :: struct {
 // The carriers a store to `target` goes through or, where it reaches none, the
 // place an `inout` result names, as `get().value` does; that call is walked.
 @(private = "file")
-prov_destination_of :: proc(graph: ^Flow_Graph, target: Expr) -> (destination: Prov_Destination) {
-	destination.through, destination.below, destination.reached = prov_read_through_carrier(graph, target, store = true)
+prov_destination_of :: proc(graph: ^Flow_Graph, target: Expr, reads_only := false) -> (destination: Prov_Destination) {
+	destination.through, destination.below, destination.reached = prov_read_through_carrier(graph, target, reads_only, store = true)
 	if !destination.reached {
 		destination.through, destination.below, destination.walked = prov_inout_result_store(graph, target)
 	}
@@ -447,7 +447,7 @@ prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: s
 		destination.through, destination.below, destination.walked = prov_inout_result_store(graph, place, walk = false)
 	} else {
 		if !named {
-			destination.through, destination.below, destination.reached = prov_read_through_carrier(graph, place, store = true)
+			destination.through, destination.below, destination.reached = prov_read_through_carrier(graph, place, reads_only = true, store = true)
 		}
 		prov_walk_subscripts(graph, place, through = destination.through)
 	}
@@ -460,6 +460,12 @@ prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: s
 		sources = nil
 	}
 	prov_end_hold(graph, hold, later)
+	if destination.reached {
+		// `value` may read through the carriers, which it may not change, and the write
+		// then takes them as its own.
+		prov_release_hold(graph, destination.through, span)
+		destination.through, _, _ = prov_read_through_carrier(graph, place, store = true, again = true)
+	}
 	if takes_old && !destination.walked {
 		old = prov_moved_content(graph, place, span, destination)
 	}
@@ -587,6 +593,34 @@ prov_assign_redefines :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) -> []int {
 	return written[:]
 }
 
+// Whether no destination of `s` writes a carrier that `target` is reached through. Each
+// write may then read those carriers again, as `self.cells` in
+// `self.cells[i], self.cells[j] = self.cells[j], self.cells[i]`, where one reborrow for
+// each destination, held until its write, would suspend the others.
+@(private = "file")
+prov_carriers_settled :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, target: Expr) -> bool {
+	if index, is_index := target.(^Expr_Index); is_index && index.map_inserts {
+		return false
+	}
+	c := graph.k.c
+	hops := prov_place_hops(graph, target)
+	for other in s.lhs {
+		written := prov_type(graph, other)
+		if is_discard(other) || !type_carries_borrow(c, written).any {
+			continue
+		}
+		if type_is_managed(c, written) {
+			return false // its elements may hold one
+		}
+		for hop in hops {
+			if type_holds_inline(c, written, prov_value(graph, hop.carrier).type) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // The destinations are evaluated all before the first write, so a store through a
 // carrier another target of this statement redefines, as `p^.head` in
 // `p, p^.head = &mut y, p^.tail`, goes where the carrier pointed then (design.md
@@ -624,8 +658,9 @@ prov_assign_destinations :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, written: [
 		} else {
 			// An `inout` result's call is made then too, so the place it names
 			// stays borrowed until this destination is written.
-			destination = prov_destination_of(graph, target)
-			if destination.reached {
+			settled := prov_carriers_settled(graph, s, target)
+			destination = prov_destination_of(graph, target, reads_only = settled)
+			if destination.reached && !settled {
 				held := prov_capture_slots(graph, destination.through, written, expr_span(target))
 				// A diagnostic about the store names the carrier it went through.
 				for slot, at in held {
@@ -635,7 +670,7 @@ prov_assign_destinations :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, written: [
 				}
 				destination.through = held
 			}
-			destination.read = true
+			destination.read = !destination.reached || !settled
 			destinations[index] = destination
 			// A destination in a temporary is walked whole when it is written.
 			if !destination.reached && !destination.walked {
@@ -651,6 +686,11 @@ prov_assign_destinations :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign, written: [
 	}
 	for hold, index in holds {
 		prov_end_hold(graph, hold, later[index])
+	}
+	for destination in destinations {
+		if destination.reached && !destination.read {
+			prov_release_hold(graph, destination.through, s.op_span)
+		}
 	}
 	// design.md "Evaluation order": a place is prepared before the first
 	// write, so one in storage its owner may drop conflicts with a carrier

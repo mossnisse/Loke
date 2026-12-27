@@ -1334,6 +1334,11 @@ checklist.
 
 ### Fixed
 
+- An assignment to several places reached through one pointer or view of a record or a `&mut` capture is
+  accepted, as `self.cells[i], self.cells[j] = self.cells[j], self.cells[i];`
+  ([Evaluation order](docs/design.md#evaluation-order)), and so is an [`exchange`](docs/design.md#exchange)
+  whose replacement reads such a destination, as `exchange(inout count, count + 1)` in a literal that
+  captured `&mut count`. Each was `L0641`.
 - `exchange` takes, and a mutable loop walks, what a pointer held in a record or a `&mut` capture points at
   ([Exchange](docs/design.md#exchange), [By-reference iteration](docs/design.md#by-reference-iteration)):
   `exchange(inout self.slot^, .none)`, `exchange(inout count, 0)` in the body of a literal that captured
