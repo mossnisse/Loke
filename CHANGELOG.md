@@ -2079,6 +2079,9 @@ checklist.
   constants ([Interface bodies](docs/design.md#interface-bodies)). With `slot slide: proc(self: ^, by:
   [N]int);`, a program that used `Window(3)` and `Window(5)` had a `[3]int` for both, and refused what
   met the second.
+- `_ = T;` with `T` a type, and a call that computes a type written as a statement, compile and leave
+  nothing to run ([Statements](docs/design.md#statements)). `Option(int);`, which calls nothing, is
+  `L0313`. Each was the internal error `L0405`.
 
 ## [0.11.0] - 2026-12-06
 
