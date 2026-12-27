@@ -2618,14 +2618,16 @@ walk_flow_operand :: proc(graph: ^Flow_Graph, operand: Expr, kind: Flow_Event_Ki
 	walk_flow_expr(graph, operand)
 }
 
-// design.md "Evaluation order": a method or `dyn` slot receiver is evaluated
-// once, as `bound[0]`, though it is also the callee's operand. A walk takes it
-// as the argument alone, so `move(value).method()` kills its source once.
+// design.md "Evaluation order": the receiver of a method, a text operation, or a
+// `dyn` slot is evaluated once, as `bound[0]`, though it is also the callee's
+// operand. A walk takes it as the argument alone, so `move(value).method()` kills
+// its source once.
 call_receiver_is_bound :: proc(c: ^Compiler, v: ^Expr_Call) -> bool {
 	if len(v.bound) == 0 {
 		return false
 	}
-	if _, slot := v.operation.(Call_Dyn_Slot); slot {
+	#partial switch _ in v.operation {
+	case Call_Dyn_Slot, Call_Text:
 		return true
 	}
 	sym := symbol_of(c, v.resolution.chosen_overload)

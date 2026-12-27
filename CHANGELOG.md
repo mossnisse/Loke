@@ -1334,6 +1334,10 @@ checklist.
 
 ### Fixed
 
+- A method that borrows its receiver can be called on `move(value)`, as it can on any temporary
+  ([Receiver forms](docs/design.md#receiver-forms)): `move(list).len()` leaves `list` dead. It
+  was `L0392`. A text operation, as in `move(text).bytes()`, reported its own receiver as already moved,
+  `L0500`.
 - An assignment to several places reached through one pointer or view of a record or a `&mut` capture is
   accepted, as `self.cells[i], self.cells[j] = self.cells[j], self.cells[i];`
   ([Evaluation order](docs/design.md#evaluation-order)), and so is an [`exchange`](docs/design.md#exchange)

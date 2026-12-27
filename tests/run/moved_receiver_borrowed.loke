@@ -1,0 +1,37 @@
+// A borrowing method takes `move(value)` as it takes any temporary, and leaves the
+// source dead (design.md "Receiver forms").
+package main;
+
+import "core:fmt";
+
+@(move_only)
+Res :: struct { id: int, cells: [dynamic]int }
+
+impl Res {
+	release :: hook(drop) proc(self: inout Res) { if (self.id != 0) { fmt.println("drop", self.id); } }
+	peek  :: proc(self) -> int { return self.id; }
+	first :: proc(self: ^) -> ^int { return &self.cells[0]; }
+	kept  :: proc(self) -> string_view { return "kept"; }
+	spent :: proc(self: move Res) -> string_view { return "spent"; }
+	end   :: proc{kept, spent};
+}
+
+add :: proc(a: ^int, b: int) -> int { return a^ + b; }
+
+main :: proc() {
+	a := Res{1, {10}};
+	fmt.println("peek", move(a).peek());
+	b := Res{2, {20}};
+	fmt.println("first", add(move(b).first(), 1));
+	c := Res{3, {30}};
+	fmt.println(c.end(), move(c).end());
+	d := Res{4, {40}};
+	fmt.println(move(d).cells.len());
+
+	// An operation of the text types is given its receiver once, too.
+	text := "loke" + ".md";
+	copied := text;
+	fmt.println(text.byte_len(), move(text).bytes()[1], move(copied).len());
+	words := "a" + "b";
+	foreach (letter in move(words).to_runes()) { fmt.println(letter); }
+}
