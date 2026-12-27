@@ -86,6 +86,13 @@ check_interface_declaration :: proc(k: ^Checker, symbol_id: Symbol_Id) {
 			"an interface's first generic parameter is its subject and must have type `type`",
 		)
 	}
+	// A type that names no earlier parameter is every application's.
+	saved := k.location
+	enter_interface(k, info, nil)
+	for index in 1 ..< len(info.params) {
+		generic_parameter_kind(k, {params = info.params, scope = k.scope}, index)
+	}
+	k.location = saved
 
 	seen := make([dynamic]Identifier_Id, 0, 4, context.temp_allocator)
 	for requirement in info.node.requirements {
@@ -245,7 +252,7 @@ interface_arguments_for :: proc(
 
 	for arg, index in written {
 		parameter := info.params[first + index]
-		wanted := interface_parameter_type(k, bindings, parameter, code, report)
+		wanted := interface_parameter_type(k, bindings, parameter, report)
 		if wanted == INVALID_TYPE {
 			return nil, false
 		}
@@ -272,16 +279,14 @@ interface_arguments_for :: proc(
 // The type of `parameter`, resolved in `bindings`, which binds the parameters
 // before it.
 @(private = "file")
-interface_parameter_type :: proc(
-	k: ^Checker, bindings: ^Scope, parameter: Generic_Param_Decl, code: string, report: bool,
-) -> Type_Id {
+interface_parameter_type :: proc(k: ^Checker, bindings: ^Scope, parameter: Generic_Param_Decl, report: bool) -> Type_Id {
 	use_scope := k.scope
 	k.scope = bindings
 	errors := k.c.error_count
 	wanted := resolve_parameter_type(k, parameter, report)
 	k.scope = use_scope
 	if wanted == INVALID_TYPE && report && k.c.error_count == errors {
-		errorf(k.c, parameter.span, code, "this interface parameter's type does not resolve")
+		report_unresolved_type(k, parameter.type_syntax)
 	}
 	return wanted
 }
@@ -701,7 +706,7 @@ interface_predicates_check :: proc(
 	k.body = {}
 
 	for clause in info.node.where_clauses {
-		clone := clone_expr(k.c, clause)
+		clone := clone_signature_part(k.c, clause)
 		mark := len(k.c.diagnostics)
 		type := check_single_expr(k, clone, TYPE_BOOL)
 		folded, evaluated := require_const(k, clone, "an interface `where` bound", "L0444")
@@ -1064,7 +1069,7 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 		thread_checks = make([dynamic]Thread_Check, 0, len(signature.params), context.temp_allocator),
 	}
 	for parameter, position in signature.params {
-		written := parameter_is_bare_self(parameter, position) ? subject : resolve_type_syntax(k, clone_expr(k.c, parameter.type))
+		written := parameter_is_bare_self(parameter, position) ? subject : resolve_type_syntax(k, clone_signature_part(k.c, parameter.type))
 		if written == INVALID_TYPE {
 			return unresolved(k, mark, parameter.type)
 		}
@@ -1079,7 +1084,7 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 	result_inout := false
 	// `-> !` returns nothing; only an intrinsic procedure's signature has one.
 	if result := signature.result; result != nil && !result.diverges {
-		result_type = resolve_type_syntax(k, clone_expr(k.c, result.type))
+		result_type = resolve_type_syntax(k, clone_signature_part(k.c, result.type))
 		if result_type == INVALID_TYPE {
 			return unresolved(k, mark, result.type)
 		}
@@ -1180,7 +1185,7 @@ composed_application :: proc(k: ^Checker, requirement: Requirement) -> (^Interfa
 		return nil, nil, false
 	}
 	// Clone before annotating: one declaration serves many applications.
-	args, valid := bound_arguments(k, clone_expr(k.c, requirement.expr).(^Expr_Call), composed)
+	args, valid := bound_arguments(k, clone_signature_part(k.c, requirement.expr).(^Expr_Call), composed)
 	return composed, args, valid
 }
 

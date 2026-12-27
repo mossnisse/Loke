@@ -1411,6 +1411,28 @@ rename_changes_every_use_or_refuses :: proc(t: ^testing.T) {
 	testing.expect_value(t, rename_to(&h, "app1/main.loke", app, "value := lib", "total"), "app1/main.loke:2")
 }
 
+// What an interface's slots and the `$` parameters of a generic name is renamed too, and
+// can be asked about where it is written.
+@(test)
+rename_reaches_the_parts_of_signatures :: proc(t: ^testing.T) {
+	text := "package main;\nOnly :: struct { x: int }\nWindow :: interface($Self: type, $N: int, $P: Only) { slot slide: proc(self: ^, by: Only) -> [N]Only; }\nCell :: struct($T: type, $P: Only, $A: [2]T) { value: T }\nTape :: struct {}\nimpl Tape { slide :: proc(self: ^, by: Only) -> [2]Only { return {}; } }\nmain :: proc() {\n\ttape := Tape{};\n\t_ = (dyn Window(2, {1}))(&tape).slide({});\n\tcell: Cell(int, {1}, {1, 2}) = {};\n\t_ = cell;\n}\n"
+	h: Harness
+	if !start(&h, t, "rename-signatures") { finish(&h); return }
+	defer finish(&h)
+	open(&h, "app/main.loke", text)
+
+	reply := ask(&h, "textDocument/rename", "app/main.loke", position_of(t, text, "Only ::"), `,"newName":"Shift"`)
+	renamed, _ := strings.replace_all(text, "Only", "Shift", context.temp_allocator)
+	testing.expect_value(t, apply_edits(text, member_array(member(member(reply, "result"), "changes"), uri_of(&h, "app/main.loke"))), renamed)
+	testing.expect_value(t, rename_to(&h, "app/main.loke", text, "N: int", "Count"), "app/main.loke:2")
+	for needle in ([]string{"Only) { slot", "Only) -> [N]", "Only; }", "Only, $A"}) {
+		reply = ask(&h, "textDocument/definition", "app/main.loke", position_of(t, text, needle))
+		testing.expectf(t, start_of(member(reply, "result")) == position_of(t, text, "Only ::"), "no definition at %q", needle)
+		reply = ask(&h, "textDocument/hover", "app/main.loke", position_of(t, text, needle))
+		testing.expectf(t, !is_null_result(reply), "no hover at %q", needle)
+	}
+}
+
 @(test)
 rename_leaves_the_bundled_library_alone :: proc(t: ^testing.T) {
 	text := "package main;\nimport \"core:fmt\";\nmain :: proc() { fmt.println(1); }\n"

@@ -1,0 +1,15 @@
+// design.md "Interface bodies": the type of an interface's parameter that names no
+// earlier one is the same in every application, so what is wrong with it is said at the
+// declaration, which nothing need apply, and once.
+package main;
+
+Unused :: interface($Self: type, $P: Nowhere) { Self -> type; }
+Applied :: interface($Self: type, $T: type, $P: Missing, $V: [2]T) { Self -> type; }
+Later_Is_Fine :: interface($Self: type, $P: Later) { Self -> type; }
+Later :: struct { x: int }
+
+main :: proc() {
+	_ = Applied(int, u8, 1, {});
+	_ = Applied(int, u8, 2, {});
+	_ = Later_Is_Fine(int, {1});
+}

@@ -822,6 +822,10 @@ checklist.
   ([Container insertion](docs/design.md#container-insertion)). `xs.append(ys[0], replace(inout ys))`,
   where `replace` empties `ys`, was accepted and copied freed storage. It is `L0511`, or `L0512` where the
   later argument moves or drops `ys`. Upgrade by copying the element first, as `ys[0].clone()`.
+- The type of an interface's `$` parameter is checked at the declaration where it names no earlier
+  parameter, as a generic type's is ([Interface bodies](docs/design.md#interface-bodies)). `Q ::
+  interface($Self: type, $P: Nowhere)` was accepted as long as nothing applied `Q`; it is `L0306`.
+  Upgrade by declaring the type or by removing the interface, which no program could apply.
 
 ### Added
 
@@ -2086,6 +2090,11 @@ checklist.
   given to a `self: ^` receiver or a `..^T` pack ([Compile-time
   reflection](docs/design.md#compile-time-reflection)). So has an array or slice of types, as
   `WIDTHS.len()`. Each was the internal error `L0405`.
+- The language server finds, renames, and describes what a generic signature names wherever it is
+  written ([Language server](docs/compiler-guide.md#language-server)): the types and defaults of `$`
+  parameters, an interface's `where` clause and requirements, and the body of a parametric alias.
+  References left these uses out, hover and go-to-definition had nothing for them, and a rename of
+  what they name was refused.
 
 ## [0.11.0] - 2026-12-06
 
