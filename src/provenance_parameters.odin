@@ -104,8 +104,11 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 			lending, _ := param_symbol_pack_lending(graph.k.c, sym)
 			least := lending.depth + 1
 			depths := make([]Loan_Id, max(least, load_depth(graph.k.c, sym.type)), graph.alloc)
+			// What is stored behind a read-only carrier keeps its capability (design.md
+			// "Values that contain borrows"), so a loan standing for all of it may write.
+			mutable := type_holds_or_leads_to_mutable(graph.k.c, sym.type)
 			for &loan, depth in depths {
-				loan = prov_new_content_loan(graph, root, nil, type_carries_borrow(graph.k.c, sym.type).mutable, sym.span, carrier_noun(graph.k.c, sym.type), depth + 1)
+				loan = prov_new_content_loan(graph, root, nil, mutable, sym.span, carrier_noun(graph.k.c, sym.type), depth + 1)
 			}
 			graph.roots[int(root)].content_loans = depths
 			if !is_carrier {

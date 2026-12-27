@@ -736,7 +736,7 @@ prov_use_reached_in_place :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: []
 		type := prov_parameter_type(graph, v, index)
 		by_place := param_mode_is_pointer(prov_input_call(graph, v).arguments[index].mode) || type_is_capture_record(c, type) ||
 		            index == 0 && prov_dispatches_on_view(c, v) || call_packs(v, index) && prov_pack_may_write(graph, v)
-		mutable := type_carries_borrow(c, type).mutable || type_leads_to_mutable(c, type)
+		mutable := type_holds_or_leads_to_mutable(c, type)
 		if by_place && mutable {
 			prov_write_held(graph, actuals[index], place_root_symbol(argument), v.span, "mutable argument")
 		}

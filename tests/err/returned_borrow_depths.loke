@@ -1,0 +1,53 @@
+package main;
+
+// design.md "Weakening and reborrows", "Procedure result contracts": a borrow a call takes
+// from below an argument is of the place it was read from, however many loads down that is
+// and whatever way the caller reads its way there after.
+
+Items :: [dynamic]int;
+
+One :: struct { log: ^mut Items }
+Two :: struct { one: ^mut One }
+Three :: struct { two: ^mut Two }
+Four :: struct { three: ^mut Three }
+Five :: struct { four: ^mut Four }
+
+view_two :: proc(n: ^mut Two) -> []int { return n.one.log^[:]; }
+view_three :: proc(n: ^Three) -> []int { return n.two.one.log^[:]; }
+view_four :: proc(n: Four) -> []int { return n.three.two.one.log^[:]; }
+view_five :: proc(n: inout Five) -> []int { return n.four.three.two.one.log^[:]; }
+log_three :: proc(n: ^mut Three) -> ^mut Items { return n.two.one.log; }
+
+through_mutable :: proc(n: ^mut Two) { v := view_two(n); n.one.log^.clear(); _ = v[0]; }
+through_read_only :: proc(n: ^Three) { v := view_three(n); n.two.one.log^.clear(); _ = v[0]; }
+by_value :: proc(n: Four) { v := view_four(n); n.three.two.one.log^.clear(); _ = v[0]; }
+through_inout :: proc(n: inout Five) { v := view_five(inout n); n.four.three.two.one.log^.clear(); _ = v[0]; }
+a_pointer :: proc(n: ^mut Three) { l := log_three(n); n.two.one.log^.clear(); l^.append(1); }
+done_first :: proc(n: ^mut Two) { v := view_two(n); _ = v[0]; n.one.log^.clear(); }
+
+// Recursive, with more than one way down.
+Node :: struct { log: ^mut Items, left: ^mut Node, right: ^mut Node }
+
+impl Node {
+	near :: proc(self) -> []int { return self.left.log^[:]; }
+	far :: proc(self: inout) -> []int { return self.right.left.right.log^[:]; }
+	keep_far :: proc(@(escape=stored) self: ^, kept: inout []int) { kept = self.left.log^[:]; }
+}
+
+near_received :: proc(n: ^mut Node) { v := n.near(); n.left.log^.clear(); _ = v[0]; }
+near_below :: proc(n: ^mut Node) { v := n.left.near(); n.left.left.log^.clear(); _ = v[0]; }
+far_received :: proc(n: ^mut Node) { v := n.far(); n.right.left.right.log^.clear(); _ = v[0]; }
+far_by_other_name :: proc(n: ^mut Node) { v := n.far(); m := n.right.left; m.right.log^.clear(); _ = v[0]; }
+far_after_a_move_down :: proc(n: ^mut Node) { v := n.left.far(); n.left.right.left.right.log^.clear(); _ = v[0]; }
+
+// Left in an argument.
+kept_below :: proc(@(escape=stored) n: ^mut Node) { kept: []int = {}; n.keep_far(inout kept); n.left.log^.clear(); _ = kept[0]; }
+
+// An index says no more than that it may be the element named.
+Row :: struct { logs: [2]^mut One, kids: [dynamic]^mut One }
+
+index_then_first :: proc(n: ^mut Row, i: int) { l := n.logs[i].log; n.logs[0].log^.clear(); l^.append(1); }
+first_then_index :: proc(n: ^mut Row, i: int) { l := n.kids[0].log; n.kids[i].log^.clear(); l^.append(1); }
+elements_apart :: proc(n: ^mut Row) { l := n.logs[1].log; n.logs[0].log^.clear(); l^.append(1); }
+
+main :: proc() {}

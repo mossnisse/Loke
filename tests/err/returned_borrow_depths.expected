@@ -1,0 +1,42 @@
+L0641
+@21:58
+`n` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@22:60
+`n` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@23:48
+`n` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@24:65
+`n` cannot be used here: a read-only reborrow of it that may cover this place is still in use
+L0641
+@25:55
+`n` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@37:54
+`n` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@38:56
+`n` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@39:52
+`n` cannot be used here: a read-only reborrow of it that may cover this place is still in use
+L0641
+@40:62
+`n` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@40:76
+`n` cannot be used here: a read-only reborrow of it that may cover this place is still in use
+L0641
+@41:66
+`n` cannot be used here: a read-only reborrow of it that may cover this place is still in use
+L0641
+@44:95
+`n` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@49:69
+`n` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@50:69
+`n` cannot be used here: a mutable reborrow of it is still in use

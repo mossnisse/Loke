@@ -737,7 +737,7 @@ prov_overwritten_drop_use :: proc(graph: ^Flow_Graph, type: Type_Id, root: Root_
 // `held`, so it may write through each mutable carrier there.
 @(private)
 prov_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
-	if type_drop_runs_hook(graph.k.c, type) && prov_type_hands_over_mutable(graph.k.c, type) {
+	if type_drop_runs_hook(graph.k.c, type) && type_holds_or_leads_to_mutable(graph.k.c, type) {
 		prov_write_held(graph, held, id, span, "drop")
 		prov_hook_task_arguments(graph, type_drop_hooks(graph.k.c, type), held, span)
 	}
@@ -746,15 +746,10 @@ prov_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Sym
 // `prov_hook_writes` for a `hook(copy)`, given the value a copy is made of.
 @(private)
 prov_copy_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
-	if prov_type_hands_over_mutable(graph.k.c, type) && len(type_copy_hooks(graph.k.c, type)) > 0 {
+	if type_holds_or_leads_to_mutable(graph.k.c, type) && len(type_copy_hooks(graph.k.c, type)) > 0 {
 		prov_write_held(graph, held, id, span, "copy")
 		prov_hook_task_arguments(graph, type_copy_hooks(graph.k.c, type), held, span)
 	}
-}
-
-@(private = "file")
-prov_type_hands_over_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
-	return type_carries_borrow(c, type).mutable || type_leads_to_mutable(c, type)
 }
 
 @(private)
@@ -1397,13 +1392,15 @@ prov_new_loan :: proc(
 }
 
 // A loan standing for what caller storage holds, `depth` loads down, of the
-// `pointee`th pointee path when that is above zero.
+// `pointee`th pointee path when that is above zero. What is written through it lands
+// behind the parameter, so it lends no variable (`prov_new_loan`) and a callback the
+// parameter holds stays the one the caller passed.
 @(private)
 prov_new_content_loan :: proc(graph: ^Flow_Graph, root: Root_Id, path: []Proj_Step, mutable: bool, span: Span, what: string, depth: int, pointee := 0) -> Loan_Id {
-	loan := prov_new_loan(graph, root, path, mutable, span, what)
-	entry := &graph.loans[int(loan)]
-	entry.content, entry.depth, entry.pointee = true, depth, pointee
-	return loan
+	append(&graph.loans, Prov_Loan {
+		root = root, path = path, mutable = mutable, span = span, what = what, content = true, depth = depth, pointee = pointee,
+	})
+	return Loan_Id(len(graph.loans) - 1)
 }
 
 @(private)

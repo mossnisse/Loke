@@ -11,6 +11,15 @@ checklist.
 
 ### Breaking changes
 
+- A pointer or view that a call takes from two or more loads below its argument is of the place it was
+  read from, whichever way the caller then writes that place ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). With `view_of` returning `n.row.items^[:]`,
+  `view := view_of(n); n.row.items^.clear();` was accepted where `n` is a `^mut Node`, a `^Node`, a
+  `Node`, or a receiver, and `view` then read freed memory. So was `items := n.rows[i].items;
+  n.rows[0].items^.clear();`, and a write two loads below a `^Node` while a pointer read from there is
+  in use, with no call. So was `view := source.view(); source.wipe();` through a `dyn Source` parameter,
+  where the program converts to `dyn Source` a type that holds a mutable pointer. It is `L0641`. Upgrade
+  by ending the use of `view` before the write, by taking it again after, or by returning a copy.
 - A copy that runs a written `hook(copy)` uses the mutable pointers and views in the value it copies
   ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). After `view := row.items^[:];`,
   `row.clone()`, a copy of `row` given to a container, to `box`, or to an `or_else`, and

@@ -698,7 +698,9 @@ type_may_lead_to :: proc(c: ^Compiler, type, inner: Type_Id) -> bool {
 }
 
 // Whether some load through the carriers in a value of `type` may read a mutable carrier,
-// however many loads down. What a `dyn` view points at may hold one.
+// however many loads down. What a `dyn` view points at is of a type the program converts
+// to one, or of any type for a view printing makes, whose witnesses are not all known yet
+// (`transfer_facts_walk`).
 @(private)
 type_leads_to_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	if cached, found := c.leads_to_mutable[type]; found {
@@ -714,7 +716,10 @@ type_leads_to_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 		carrier_leaves(c, reached[index], &leaves, &walking)
 		for leaf in leaves {
 			info := underlying_info(c, leaf)
-			leads ||= info.kind == .Dyn
+			if info.kind == .Dyn {
+				leads ||= interface_is_printing(c, info.dyn_interface)
+				for witness in view_witness_types(c, info) { append_unique(&reached, witness) }
+			}
 			// A container's view leads to what the container does.
 			if info.is_view && info.key != INVALID_TYPE { append_unique(&reached, info.key) }
 		}
@@ -722,6 +727,12 @@ type_leads_to_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	}
 	c.leads_to_mutable[type] = leads
 	return leads
+}
+
+// Whether a value of `type` holds a mutable carrier, or leads to one.
+@(private)
+type_holds_or_leads_to_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return type_carries_borrow(c, type).mutable || type_leads_to_mutable(c, type)
 }
 
 // The types one load through `types` reads: what every pointer and slice in a value

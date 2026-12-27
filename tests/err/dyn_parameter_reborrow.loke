@@ -1,0 +1,48 @@
+package main;
+
+// design.md "Weakening and reborrows", "Borrowed dynamic interface values": a call through
+// a `dyn` view a body received uses the mutable pointers the subject holds, where the
+// program converts a type that holds one to that view.
+
+Items :: [dynamic]int;
+
+Source :: interface($Self: type) {
+	slot view: proc(self) -> []int;
+	slot wipe: proc(self);
+}
+
+Log :: struct { items: ^mut Items }
+
+impl Log {
+	view :: proc(self) -> []int { return self.items^[:]; }
+	wipe :: proc(self) { self.items^.clear(); }
+}
+
+wiped :: proc(source: dyn Source) { v := source.view(); source.wipe(); _ = v[0]; }
+wiped_after :: proc(source: dyn Source) { v := source.view(); _ = v[0]; source.wipe(); }
+
+Holder :: struct { source: dyn Source }
+wiped_in_a_record :: proc(h: Holder) { v := h.source.view(); h.source.wipe(); _ = v[0]; }
+
+// Every type viewed as a `Shape` holds no pointer.
+Shape :: interface($Self: type) {
+	slot name: proc(self) -> string_view;
+	slot area: proc(self) -> int;
+}
+
+Square :: struct { side: int }
+
+impl Square {
+	name :: proc(self) -> string_view { return "square"; }
+	area :: proc(self) -> int { return self.side * self.side; }
+}
+
+described :: proc(shape: dyn Shape) { name := shape.name(); _ = shape.area(); _ = name.len(); }
+
+main :: proc() {
+	items := Items{1};
+	log := Log{&mut items};
+	wiped((dyn Source)(&log));
+	square := Square{2};
+	described((dyn Shape)(&square));
+}

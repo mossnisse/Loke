@@ -480,8 +480,16 @@ copied_where_read :: proc(state: ^Prov_Solve, use: Prov_Event, holder: int) -> S
 		if relation == .Unknown || load_may_read_stored(state, at, use, path) {
 			return .Maybe
 		}
-		if relation == .Above && paths_overlap(path, first) && (use.load != .Place || positions.known[copied].parent == at) {
+		if relation != .Above || !paths_overlap(path, first) {
+			continue
+		}
+		// One load down from there, whether or not the two came the same way: a place read
+		// at an index, or by a call that says less of its loads, may be the one read here.
+		switch above := positions.known[copied]; {
+		case use.load != .Place, above.parent == at:
 			out = .Yes
+		case above.depth == positions.known[at].depth + 1:
+			out = max(out, Same_Storage.Maybe)
 		}
 	}
 	return out

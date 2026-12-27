@@ -705,9 +705,11 @@ Keep these contracts:
   (`prov_paths_below`); a cursor stepped in a loop holds the loans of every depth. So before
   a conflict over what one slot or loan stands for is reported, the solve asks where each
   value was loaded from (`Positions`): the loads from a parameter, or from a value nothing
-  more is known of. Two values with different ones point at different storage, as no mutable
-  path reaches one place twice when the body begins, and a load that may read what an
-  earlier store or call left starts from a value of its own. It is solved for a body only
+  more is known of. Two values whose loads cannot have been the same point at different
+  storage, as no mutable path reaches one place twice when the body begins, and a load that
+  may read what an earlier store or call left starts from a value of its own. Two positions
+  that differ may still be one place, since a call says less of the loads it made than an
+  expression does, and an index less than a constant. It is solved for a body only
   when first asked. Where it cannot say and the shared loans are the last ones, the
   diagnostic names the limit (`shared_depth_precision`).
   A deep load, as a call's use of all an argument reaches, is none either where it finds
@@ -1809,6 +1811,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `checker_fuzz_test.odin` | Deterministic source mutation; failures reduced and saved under `tests/tmp/fuzz/`. |
 | `borrow_matrix_test.odin` | Generated programs crossing place forms with mutable copies, payload bindings, borrows, slices, and traversals, and the uses beside them in straight-line code, branches, and loops, judged against `matrix_expected`, a model of the reborrow rules written apart from the compiler. |
 | `carrier_store_matrix_test.odin` | Carriers stored through carriers, copied or reordered, as fields or in records, with a temporary or in a statement, through each place form, against verdicts worked out by hand. |
+| `returned_view_matrix_test.odin` | Views, pointers, and records and options holding a view, taken one to five loads below an argument by a call and in place, over recursive, indexed, and branching types, each way to pass the argument, and results, `inout` arguments, and globals. Whatever write is refused beside the borrow taken in place is refused beside the call's. |
 | `region_matrix_test.odin` | Generated programs building an owner in a local, received, or default allocator region through an inline value, generic calls, a generic operator, a method, a delegated operator, conversions, moved or written arguments, and a copy a container makes, then resetting the region, letting the owner leave it, or handing it to a task, judged against `region_expected`, a model of the region rules written apart from the compiler. |
 | `overload_matrix_test.odin` | Generated procedure groups of two or three members in either order, crossing conversions, parameter modes, variadic and defaulted parameters, bounds, and specialization, called with each of a list of arguments. `overload_expected`, a model of the ranking rules written apart from the compiler, names the member each call selects, and each member's own result type makes any other selection a compile error. |
 | `index_sum_test.odin` | One generated program indexing a fixed array, a slice, and a dynamic array with `a + b` and `a - b` in four index types, run once for each pair of boundary operands, unoptimized and optimized. `index_sum_expected`, exact arithmetic written apart from the compiler, names the element each run prints or the panic that ends it. |

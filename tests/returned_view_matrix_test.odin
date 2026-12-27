@@ -1,0 +1,201 @@
+package tests
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+
+// A borrow a call hands back, or leaves in an `inout` argument or a global, against the
+// same borrow taken in place: wherever writing its source is refused of the one, it is
+// refused of the other. What a call says of the loads it made is less than what the
+// expression says, and saying less may refuse more programs but never fewer.
+
+// The types a borrow is read out of, and the places below a `TYPE` it is taken from and
+// written through.
+@(private = "file")
+Returned_Family :: struct {
+	name, declared: string,
+	roots:          []Returned_Root,
+}
+
+@(private = "file")
+Returned_Root :: struct {
+	type:  string,
+	below: []string,
+}
+
+@(private = "file")
+RETURNED_FAMILIES :: []Returned_Family{
+	{"recursive", "N :: struct { log: ^mut Items, l: ^mut N, r: ^mut N }", {{"N", {"", ".r", ".l", ".r.l", ".r.l.r", ".r.l.r.l"}}}},
+	{"chain", "S1 :: struct { log: ^mut Items } S2 :: struct { n: ^mut S1 } S3 :: struct { n: ^mut S2 } S4 :: struct { n: ^mut S3 } S5 :: struct { n: ^mut S4 }", {
+		{"S1", {""}}, {"S2", {".n"}}, {"S3", {".n.n"}}, {"S4", {".n.n.n"}}, {"S5", {".n.n.n.n"}},
+	}},
+	{"branching", "T1 :: struct { log: ^mut Items, other: ^mut Items } T2 :: struct { l: ^mut T1, r: ^mut T1 } T3 :: struct { l: ^mut T2, r: ^mut T2 }", {{"T3", {".l.l", ".l.r", ".r.l", ".r.r"}}}},
+	{"indexed", "K :: struct { log: ^mut Items, two: [2]^mut K, kids: []^mut K }", {{"K", {".two[0]", ".two[1]", ".two[i]", ".kids[0]", ".kids[i]", ".two[i].two[0]", ".two[0].two[0]"}}}},
+	{"rooted", "N :: struct { log: ^mut Items, l: ^mut N, r: ^mut N } M :: struct { x: ^mut N, y: ^mut N }", {{"M", {".x", ".y", ".x.r", ".y.r.l", ".y.r.l.r"}}}},
+}
+
+// How the procedure takes the value, and how a call passes it on. A method is called on
+// `self`.
+@(private = "file")
+Returned_Form :: struct {
+	name, parameter, argument: string,
+}
+
+@(private = "file")
+RETURNED_FORMS :: []Returned_Form{
+	{"mutable_pointer", "p: ^mut TYPE", "p"},
+	{"pointer", "p: ^TYPE", "p"},
+	{"value", "p: TYPE", "p"},
+	{"inout", "p: inout TYPE", "inout p"},
+	{"self", "self", ""},
+	{"self_inout", "self: inout", ""},
+	{"self_pointer", "self: ^", ""},
+}
+
+// What is borrowed of the `Items` at `LOG`, where it goes, and how it is used after.
+@(private = "file")
+Returned_Borrow :: struct {
+	name, type, taken, used: string,
+	left_in:                 string, // the place the call leaves it in, "" for its result
+	escape:                  string,
+}
+
+@(private = "file")
+RETURNED_BORROWS :: []Returned_Borrow{
+	{name = "view", type = "[]int", taken = "LOG^[:]", used = "_ = v[0];"},
+	{name = "mutable_pointer", type = "^mut Items", taken = "LOG", used = "_ = v^.len();"},
+	{name = "pointer", type = "^Items", taken = "LOG", used = "_ = v^.len();"},
+	{name = "record", type = "Kept", taken = "Kept{LOG^[:]}", used = "_ = v.view[0];"},
+	{name = "option", type = "Option([]int)", taken = ".some(LOG^[:])", used = "if (case .some(x) = v) { _ = x[0]; }"},
+	{name = "stored", taken = "LOG^[:]", used = "_ = keep.view[0];", left_in = "keep.view", escape = "@(escape=stored) "},
+}
+
+@(private = "file")
+RETURNED_PRELUDE :: "package main;\nItems :: [dynamic]int;\nKept :: struct { view: []int }\nshared: []int = {};\n"
+
+@(private = "file")
+RETURNED_DIR :: TMP + "/returned_view_matrix"
+
+@(private = "file")
+Returned_Case :: struct {
+	name:          string,
+	inlined, call: int, // the line each is on
+	// The call's with the borrow used only before the write, 0 where the call may leave it
+	// in the argument as well, which the write goes through.
+	done:          int,
+	one_place:     bool, // the borrow is of the place written
+}
+
+@(test)
+returned_view_matrix :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	os.make_directory(RETURNED_DIR)
+	jobs := make([dynamic]Exec, context.temp_allocator)
+	names := make([dynamic]string, context.temp_allocator)
+	cases := make([dynamic][]Returned_Case, context.temp_allocator)
+	for family in RETURNED_FAMILIES {
+		for form in RETURNED_FORMS {
+			name := fmt.tprintf("%s_%s", family.name, form.name)
+			source, listed := returned_program(family, form)
+			path := fmt.tprintf("%s/%s.loke", RETURNED_DIR, name)
+			if !testing.expectf(t, os.write_entire_file(path, transmute([]byte)source) == nil, "%s: cannot write", path) {
+				return
+			}
+			command := make([]string, 6, context.temp_allocator)
+			command[0], command[1], command[2], command[3] = compiler_path(), path, "-emit-ll", "-copy-cost=off"
+			command[4], command[5] = "-o", fmt.tprintf("%s/%s.ll", RETURNED_DIR, name)
+			append(&jobs, Exec{command = command})
+			append(&names, name)
+			append(&cases, listed)
+		}
+	}
+	exec_all(jobs[:])
+	for job, index in jobs {
+		errors := matrix_errors(string(job.stderr))
+		if !testing.expectf(t, job.err == nil && matrix_exit_matches_diagnostics(job.state, errors), "%s: cannot compile: %v", names[index], job.err) {
+			continue
+		}
+		refused := make(map[int]bool, context.temp_allocator)
+		for error in errors {
+			owned := error.code == "L0511" || error.code == "L0512" || error.code == "L0641"
+			testing.expectf(t, owned, "%s:%d: unexpected %s", names[index], error.line, error.code)
+			refused[error.line] = true
+		}
+		for entry in cases[index] {
+			testing.expectf(t, refused[entry.inlined] || !entry.one_place, "%s:%d: %s: accepted, taken in place", names[index], entry.inlined, entry.name)
+			testing.expectf(t, !refused[entry.done], "%s:%d: %s: refused, though done with", names[index], entry.done, entry.name)
+			testing.expectf(t, refused[entry.call] || !refused[entry.inlined], "%s:%d: %s: accepted, refused when taken in place", names[index], entry.call, entry.name)
+		}
+	}
+}
+
+// Each case and each procedure it calls is one line, so an error's line names its case.
+@(private = "file")
+returned_program :: proc(family: Returned_Family, form: Returned_Form) -> (string, []Returned_Case) {
+	b := strings.builder_make(context.temp_allocator)
+	cases := make([dynamic]Returned_Case, context.temp_allocator)
+	strings.write_string(&b, RETURNED_PRELUDE)
+	strings.write_string(&b, family.declared)
+	strings.write_string(&b, "\n")
+	line := strings.count(RETURNED_PRELUDE, "\n") + 1
+
+	is_method := form.argument == ""
+	base := is_method ? "self" : "p"
+	write :: proc(b: ^strings.Builder, line: ^int, method_of, text: string) {
+		if method_of != "" {
+			fmt.sbprintf(b, "impl %s {{ %s }}\n", method_of, text)
+		} else {
+			fmt.sbprintf(b, "%s\n", text)
+		}
+		line^ += 1
+	}
+	for root in family.roots {
+		method_of := is_method ? root.type : ""
+		parameter, _ := strings.replace(form.parameter, "TYPE", root.type, 1, context.temp_allocator)
+		for borrow in RETURNED_BORROWS {
+			// `@(escape=...) self, ...` would name a group of parameters.
+			if form.name == "self" && borrow.escape != "" {
+				continue
+			}
+			// Only a call that leaves the borrow in `keep` is given it, since any other may
+			// too, as far as its contract says.
+			keeps := borrow.name == "stored"
+			taking := fmt.tprintf("%s%s, i: int%s", borrow.escape, parameter, keeps ? ", keep: inout Kept" : "")
+			passed := keeps ? "i, inout keep" : "i"
+			for from, at in root.below {
+				callee := fmt.tprintf("take_%s_%s_%d", borrow.name, root.type, at)
+				taken, _ := strings.replace(borrow.taken, "LOG", fmt.tprintf("%s%s.log", base, from), 1, context.temp_allocator)
+				call := is_method ? fmt.tprintf("self.%s(%s)", callee, passed) : fmt.tprintf("%s(%s, %s)", callee, form.argument, passed)
+				inlined: string
+				if borrow.left_in != "" {
+					inlined = fmt.tprintf("%s = %s;", borrow.left_in, taken)
+					call = fmt.tprintf("%s;", call)
+					write(&b, &line, method_of, fmt.tprintf("%s :: proc(%s) {{ %s }}", callee, taking, inlined))
+				} else {
+					inlined = fmt.tprintf("v: %s = %s;", borrow.type, taken)
+					call = fmt.tprintf("v := %s;", call)
+					write(&b, &line, method_of, fmt.tprintf("%s :: proc(%s) -> %s {{ return %s; }}", callee, taking, borrow.type, taken))
+				}
+				for into, other in root.below {
+					entry := Returned_Case{
+						name      = fmt.tprintf("%s of `%s`, writing `%s`", borrow.name, from, into),
+						one_place = from == into,
+					}
+					cleared := fmt.tprintf("%s%s.log^.clear();", base, into)
+					bodies := [3][3]string{{inlined, cleared, borrow.used}, {call, cleared, borrow.used}, {call, borrow.used, cleared}}
+					for body, which in bodies[:borrow.left_in == "" ? 3 : 2] {
+						write(&b, &line, method_of, fmt.tprintf(
+							"case_%s_%d_%d_%d_%s :: proc(%s) {{ %s %s %s }}",
+							borrow.name, at, other, which, root.type, taking, body[0], body[1], body[2],
+						))
+						([3]^int{&entry.inlined, &entry.call, &entry.done})[which]^ = line
+					}
+					append(&cases, entry)
+				}
+			}
+		}
+	}
+	strings.write_string(&b, "main :: proc() {}\n")
+	return strings.to_string(b), cases[:]
+}
