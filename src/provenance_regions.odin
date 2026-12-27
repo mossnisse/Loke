@@ -174,10 +174,10 @@ region_field_is_allocator :: proc(c: ^Compiler, type: Type_Id, field: Prov_Regio
 }
 
 @(private)
-prov_reset_value_region :: proc(graph: ^Flow_Graph, id: Value_Id) -> Region_Set {
+prov_reset_value_region :: proc(graph: ^Flow_Graph, id: Value_Id, copies := false) -> Region_Set {
 	if id == 0 { return Region_Set{} }
 	type := prov_value(graph, id).type
-	return prov_reset_fields_region(graph, type, prov_result_region_fields(graph, id, type))
+	return prov_reset_fields_region(graph, type, prov_result_region_fields(graph, id, type, copies = copies))
 }
 
 // As `prov_reset_value_region` for a live owner named by its symbol: a plain
@@ -1364,6 +1364,7 @@ prov_bind_traversal_aliases :: proc(graph: ^Flow_Graph, id: Symbol_Id, iterable:
 // `result`; its region is read where a deferred reset needs it.
 Prov_Returning :: struct {
 	value:      Value_Id,
+	copies:     bool, // the return hands back a copy of `value`, a borrowed place
 	propagated: Maybe(Prov_Form_Error),
 	result:     Type_Id,
 	span:       Span,

@@ -1784,7 +1784,7 @@ The difference matters even for a pair of plain dynamic arrays. A clone can
 return an array built in a local arena by copying its elements into the
 result allocator. Transferring that field would let the array outlive its
 [region](design.md#allocator-regions-and-region-provenance) and must be
-rejected. The [checker currently needs an explicit clone in this case](known-gaps.md#returning-a-cloned-field-keeps-the-temporarys-region).
+rejected.
 
 ### A range's slots copy what was written
 

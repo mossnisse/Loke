@@ -1151,6 +1151,10 @@ checklist.
 
 ### Fixed
 
+- What a `return` copies out of a field, a parameter, or a payload has storage from the default
+  allocator, and so has what a conditional, an `or_else`, or an `or_return` copies out of a place
+  ([Region tracking](docs/design.md#region-tracking)). `return page.items`, with `page` built in a
+  local arena, was `L0592`, and so was returning the result of a method that returned a field.
 - An element, a spread's elements, or a key that a container copies in no longer keeps the allocator
   region its source was in, and neither does a copy stored through a pointer ([Region
   tracking](docs/design.md#region-tracking)). With `row` made in a local arena, `rows.append(row);

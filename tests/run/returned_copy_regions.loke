@@ -1,0 +1,68 @@
+package main;
+
+import "core:mem";
+import "core:fmt";
+
+// design.md "Region tracking": what a `return` copies out of a place, and what a
+// conditional, an `or_else`, or an `or_return` does, has storage from the default
+// allocator, so it depends on nothing the arena its source was in backs.
+
+Items :: [dynamic]int;
+Page :: struct { items: Items, notes: Option(Items) }
+
+page :: proc(allocator: Allocator, count: int) -> Page {
+	return Page{make(Items, count, allocator), .some(make(Items, count + 1, allocator))};
+}
+
+field_of_temporary :: proc() -> Items {
+	arena := mem.Arena.init();
+	return page(arena.allocator(), 1).items;
+}
+
+field_of_local :: proc() -> Items {
+	arena := mem.Arena.init();
+	local := page(arena.allocator(), 2);
+	return local.items;
+}
+
+items_of :: proc(page: ^Page) -> Items { return page.items; }
+notes_of :: proc(page: Page) -> Items { if (case .some(notes) = page.notes) { return notes; } return {}; }
+
+through_calls :: proc() -> [2]Items {
+	arena := mem.Arena.init();
+	local := page(arena.allocator(), 3);
+	return {items_of(&local), notes_of(local)};
+}
+
+conditional :: proc(first: bool) -> Items {
+	arena := mem.Arena.init();
+	local := page(arena.allocator(), 4);
+	return local.items if first else Items{};
+}
+
+unwrapped :: proc() -> Items {
+	arena := mem.Arena.init();
+	local := page(arena.allocator(), 5);
+	return local.notes or_else local.items;
+}
+
+propagated :: proc() -> Option(Items) {
+	arena := mem.Arena.init();
+	local := page(arena.allocator(), 6);
+	notes := local.notes or_return;
+	return .some(move(notes));
+}
+
+// The result holds nothing of the region the deferred statement resets.
+before_reset :: proc(@(allocator_reset) allocator: Allocator) -> Items {
+	local := page(allocator, 7);
+	defer { drop(local); free_all(allocator); }
+	return local.items;
+}
+
+main :: proc() {
+	arena := mem.Arena.init();
+	fmt.println(field_of_temporary().len(), field_of_local().len(), conditional(true).len(), unwrapped().len());
+	both := through_calls();
+	fmt.println(both[0].len(), both[1].len(), (propagated() or_else Items{}).len(), before_reset(arena.allocator()).len());
+}

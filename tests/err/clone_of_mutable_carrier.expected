@@ -19,9 +19,6 @@ cleaning up `arena` would end an allocator control block whose handle is still i
 L0592
 @52:9
 this result is backed by `arena`, an allocator region that ends when this procedure returns
-warning[L0507]
-@52:9
-this return clones part of `copied`, which may allocate
 L0513
 @61:9
 this pointer is used after `n`, the local it borrows, has ended

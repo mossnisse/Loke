@@ -71,6 +71,10 @@ prov_value_transfer :: proc(graph: ^Flow_Graph, id: Value_Id) -> Prov_Transfer {
 prov_describe_transfer :: proc(graph: ^Flow_Graph, id: Value_Id) -> Prov_Transfer {
 	c := graph.k.c
 	value := prov_value(graph, id)
+	// What an operand is copied out of its place as, when that `clones` it.
+	copied_as :: proc(c: ^Compiler, clones: bool, type: Type_Id) -> Type_Id {
+		return type if clones && type_is_managed(c, type) else INVALID_TYPE
+	}
 	e := value.origin
 	// The zero allocator denotes the default provider; its literal fields do
 	// not describe an aggregate with no region dependencies.
@@ -99,17 +103,24 @@ prov_describe_transfer :: proc(graph: ^Flow_Graph, id: Value_Id) -> Prov_Transfe
 	case ^Expr_Move:
 		return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.value)))
 	case ^Expr_Cond:
-		return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.then)), prov_component(graph, prov_operand_value(graph, v.otherwise)))
+		return prov_parts(
+			graph, prov_component(graph, prov_operand_value(graph, v.then), copy_type = copied_as(c, v.then_clone, value.type)),
+			prov_component(graph, prov_operand_value(graph, v.otherwise), copy_type = copied_as(c, v.else_clone, value.type)),
+		)
 	case ^Expr_Or_Else:
 		parts := make([dynamic]Prov_Component, graph.alloc)
 		if success := prov_success_path(graph, expr_base(v.value).type); success != nil {
-			append(&parts, prov_component(graph, prov_operand_value(graph, v.value), success))
+			// design.md "Operator ownership": the payload of a place is copied out.
+			append(&parts, prov_component(graph, prov_operand_value(graph, v.value), success, copy_type = copied_as(c, v.borrows, value.type)))
 		}
-		if v.fallback != nil { append(&parts, prov_component(graph, prov_operand_value(graph, v.fallback))) }
+		if v.fallback != nil {
+			append(&parts, prov_component(graph, prov_operand_value(graph, v.fallback), copy_type = copied_as(c, v.fallback_clone, value.type)))
+		}
 		return Prov_Transfer_Parts{components = parts[:]}
 	case ^Expr_Postfix:
 		if v.op == .Or_Return {
-			return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.operand), prov_success_path(graph, expr_base(v.operand).type)))
+			return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.operand), prov_success_path(graph, expr_base(v.operand).type),
+			                                        copy_type = copied_as(c, v.borrows, value.type)))
 		}
 	case ^Expr_Unary:
 		if v.op == .Amp { return Prov_Transfer_Address{prov_operand_value(graph, v.operand), true} }

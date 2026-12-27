@@ -1622,16 +1622,18 @@ prov_return_value :: proc(graph: ^Flow_Graph, value: ^Return_Value) -> []int {
 	} else {
 		sources = walk_flow_expr(graph, value.expr)
 	}
-	returned := prov_input_value(graph, value.expr)
-	if !value.is_inout {
-		graph.returning = new_clone(Prov_Returning{value = returned, span = expr_span(value.expr)}, graph.alloc)
-	}
 	result_type := prov_type(graph, value.expr)
 	if sym := symbol_of(graph.k.c, graph.literal.symbol); sym != nil {
 		result_type = sym.result
 	}
+	returning := Prov_Returning {
+		value = prov_input_value(graph, value.expr), copies = value.clone_on_return, result = result_type, span = expr_span(value.expr),
+	}
+	if !value.is_inout {
+		graph.returning = new_clone(returning, graph.alloc)
+	}
 	contents := prov_load_deep(graph, sources, expr_span(value.expr))
-	prov_event(graph, Prov_Event_Escape{sources = sources, into = contents, returning = {value = returned, result = result_type, span = expr_span(value.expr)}})
+	prov_event(graph, Prov_Event_Escape{sources = sources, into = contents, returning = returning})
 	return prov_hold_result(graph, prov_join(graph, sources, contents), result_type, expr_span(value.expr))
 }
 

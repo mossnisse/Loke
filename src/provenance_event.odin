@@ -289,8 +289,10 @@ prov_materialize_escape :: proc(graph: ^Flow_Graph, op: Prov_Event_Escape) {
 		region = prov_error_region_at(graph, propagated, nil, .All)
 		fields = prov_error_region_fields(graph, propagated, op.result)
 	} else {
-		region = prov_escape_region(graph, op.value)
-		fields = prov_result_region_fields(graph, op.value, op.result)
+		// design.md "Region tracking": a returned copy allocates from the default
+		// provider, whatever its source was in.
+		region = op.copies ? prov_stored_region_at(graph, op.value, nil, .All, true, {default = true}) : prov_escape_region(graph, op.value)
+		fields = prov_result_region_fields(graph, op.value, op.result, copies = op.copies)
 	}
 	prov_emit(graph, Prov_Event {
 		kind = .Escape, sources = op.sources, into = op.into, span = op.span,

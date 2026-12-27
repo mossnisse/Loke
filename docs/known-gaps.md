@@ -103,32 +103,6 @@ on failure, as needed for an unsaved file. Test failed expansion of a readable
 directory separately from a missing file and a
 [junction](comments.md#relative-imports-through-a-junction).
 
-### Returning a cloned field keeps the temporary's region
-
-[Region tracking](design.md#region-tracking) replaces a dynamic array's
-backing allocation on a generated copy. Here the elements are integers, so
-nothing in the copy depends on the arena. `L0507` reports the clone, yet
-`L0592` rejects the return as if the array had moved.
-
-```loke
-package main;
-import "core:mem";
-
-parts :: proc(a: Allocator) -> (items: [dynamic]int, count: int) {
-	return {make([dynamic]int, 1, a), 1};
-}
-
-read :: proc() -> [dynamic]int {
-	arena := mem.Arena.init();
-	return parts(arena.allocator()).items;
-}
-
-main :: proc() { assert(read().len() == 1); }
-```
-
-Writing `.items.clone()` works. Writing `items, _ := parts(arena.allocator());`
-followed by `return items;` transfers the array, so `L0592` is correct there.
-
 ### A borrow of a constant is no evaluated result
 
 design.md "Materialization" lets a borrow of a materialized constant be stored in

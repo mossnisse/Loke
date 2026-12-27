@@ -49,7 +49,7 @@ handle_outlived :: proc() {
 owned_outlives_region :: proc(view: View) -> [dynamic]int {
 	arena := mem.Arena{};
 	copied := view.clone(arena.allocator());
-	return copied.owned;
+	return exchange(inout copied.owned, {});
 }
 element_outlived :: proc() -> int {
 	views := [dynamic]View{};

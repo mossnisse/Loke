@@ -36,9 +36,10 @@ prov_value_aliases :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_Alias 
 	out := make([dynamic]Written_Alias, graph.alloc)
 	for part in transfer.(Prov_Transfer_Parts).components {
 		aliases := prov_value_aliases(graph, part.source)
-		// The bounded target analysis cannot prove a copied payload has only its
-		// source's targets. This is a transfer policy, not an alias set.
-		uncertain := part.copy_type != INVALID_TYPE && prov_type_reaches_mutable(graph.k.c, part.copy_type)
+		// A written `hook(copy)` may give the copy targets its source does not have.
+		// This is a transfer policy, not an alias set.
+		uncertain := part.copy_type != INVALID_TYPE && len(type_copy_hooks(graph.k.c, part.copy_type)) > 0 &&
+		             prov_type_reaches_mutable(graph.k.c, part.copy_type)
 		if len(aliases) == 0 && !uncertain { continue }
 		from := prov_alias_projection(graph, prov_value(graph, part.source).type, part.from)
 		to := prov_alias_projection(graph, value.type, part.to)
