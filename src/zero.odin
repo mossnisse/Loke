@@ -111,9 +111,10 @@ uninit_const :: proc(c: ^Compiler, type: Type_Id) -> Const_Value {
 	return aggregate_const(c, type, make([]Const_Value, 1, c.semantic_allocator))
 }
 
-// Constant construction is held to the evaluator's scratch budget, counted as
-// the elements `const_element_count` measures.
-MAX_CONST_ELEMENTS :: u64(EVAL_MAX_MEMORY / size_of(Const_Value))
+// How large a constant is built, in the elements `const_element_count` measures. A
+// number of its own, so which literals are constants does not follow the size of a
+// `Const_Value`.
+MAX_CONST_ELEMENTS :: u64(559_240)
 
 // Whether a value of `type` is built from more constants than the budget allows.
 const_exceeds_budget :: proc(c: ^Compiler, type: Type_Id) -> bool {

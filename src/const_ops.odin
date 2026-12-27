@@ -41,7 +41,21 @@ Const_Value :: struct {
 	boolean:    bool,
 	float_bits: u16,     // the semantic width a Float was last rounded to
 	type_value: Type_Id,
-	integer:    Big_Int, // Integer and Rune
+	using payload: Const_Payload,
+}
+
+// Every expression holds a `Const_Value`, so what its kinds hold shares storage: a
+// field may be read only once `kind` is one that has it, or is `.Nil` or `.Invalid`,
+// whose payload is all zero.
+Const_Payload :: struct #raw_union {
+	integer:    Big_Int, // an Integer's, a Rune's, and a Type's known only by number
+	using number: Const_Float,
+	text:       string, // a String's
+	aggregate:  ^Const_Aggregate,
+	procedure:  Symbol_Id, // a Procedure's
+}
+
+Const_Float :: struct {
 	float:      f64,
 	// The exact encoding at `float_bits`. `float` alone cannot carry it: an f32
 	// signalling NaN round-tripped through the f64 field comes back quiet, so
@@ -51,9 +65,11 @@ Const_Value :: struct {
 	// (design.md "Number literals"); `float` is its nearest `f64`. Nil for a
 	// typed Float, an infinity, or a NaN.
 	exact:      ^Rational,
-	text:       string, // a String's
-	aggregate:  ^Const_Aggregate,
-	procedure:  Symbol_Id, // a Procedure's
+}
+
+// What `value` is made of, or nil for one that is no aggregate or is all zero.
+const_aggregate :: proc(value: Const_Value) -> ^Const_Aggregate {
+	return value.kind == .Aggregate ? value.aggregate : nil
 }
 
 procedure_const :: proc(procedure: Symbol_Id) -> Const_Value {

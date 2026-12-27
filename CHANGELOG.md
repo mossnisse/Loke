@@ -958,7 +958,7 @@ checklist.
 - Checking a program uses several processors. A game of 130,000 lines, with its LLVM IR written,
   takes 6.9 seconds rather than 9.8, for 8% more processor time, and `examples/corpus_runner.loke`
   0.20 rather than 0.23. The errors do not depend on the number of processors.
-- Building a large program takes an eighth less memory: 2.1 GB rather than 2.4 for that game.
+- Building a large program takes a fifth less memory: 1.8 GB rather than 2.4 for that game.
 - Checking procedures that call each other and build a recursive type, as a parser's do, is faster: a
   parser of 2300 lines checks in 0.7 seconds rather than 1.3. So is a procedure that leaves owners at
   thousands of places in one parameter: 6000 take 0.4 seconds rather than 2.
