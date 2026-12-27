@@ -514,7 +514,7 @@ prov_take_self_sources :: proc(graph: ^Flow_Graph, reads: ^Prov_Self_Reads, regi
 
 // A stored copy allocates in its destination's allocator before widening
 // remaps the payload tag (design.md "Widening by label").
-@(private = "file")
+@(private)
 prov_stored_region_at :: proc(graph: ^Flow_Graph, value: Value_Id, path: []Proj_Step, query: Region_Query, copies: bool, allocator: Region_Set, as_type := INVALID_TYPE, copy_from: []Proj_Step = nil) -> Region_Set {
 	if !copies { return prov_result_region_at(graph, value, path, query, as_type) }
 	component := prov_input_stored_copy(graph, value, path, copy_from)

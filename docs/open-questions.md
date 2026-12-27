@@ -224,9 +224,6 @@ value := m[1].try_clone(m.allocator()) or_return;
 m.try_insert(2, move(value)) or_return;
 ```
 
-Before comparing costs, check that an independent copy
-[loses the old backing region](known-gaps.md#a-container-keeps-the-source-region-of-an-element-it-cloned).
-
 **Recommendation.** Investigate direct built-in insertions first. The
 [array runtime](../runtime/container.c) already fills the last slot
 before shifting elements, and [`try_insert`](../src/emit_llvm_containers.odin)

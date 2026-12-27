@@ -1,0 +1,60 @@
+warning[L0507]
+@15:14
+this variadic argument clones `row`, which may allocate
+L0592
+@16:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@24:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+warning[L0507]
+@31:26
+this insertion clones `row`, which may allocate
+L0592
+@32:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+warning[L0507]
+@35:64
+this variadic argument clones `row`, which may allocate
+L0592
+@41:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@47:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@53:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+warning[L0507]
+@59:38
+this aggregate literal clones `row`, which may allocate
+L0592
+@61:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+warning[L0507]
+@69:14
+this variadic argument clones `row`, which may allocate
+L0592
+@70:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@78:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0536
+@86:2
+`row` is backed by an allocator region created in this procedure, so it cannot be stored in storage reached through a pointer or slice, which outlives that region
+warning[L0507]
+@86:8
+this assignment clones `row`, which may allocate
+L0592
+@88:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0536
+@95:2
+`row` is backed by an allocator region created in this procedure, so it cannot be stored in `kept` (file-scope storage), which outlives that region
+warning[L0507]
+@95:14
+this variadic argument clones `row`, which may allocate
+L0592
+@104:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns

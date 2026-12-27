@@ -521,7 +521,7 @@ prov_assign_place :: proc(
 		prov_note_written_alias(graph, graph.roots[int(root)].symbol, value, path, target_type, source)
 	}
 	if !place_ok && s.op == .Assign {
-		if prov_assign_through_carrier(graph, s.lhs, target, value, sources, destination, permutes, replaces_read, drops) {
+		if prov_assign_through_carrier(graph, s.lhs, target, value, sources, destination, permutes, replaces_read, drops, source, copies) {
 			return
 		}
 	}
@@ -725,10 +725,12 @@ prov_assigned_path :: proc(target: Expr, path: []Proj_Step) -> []Proj_Step {
 // reborrows": the store reads each carrier it goes through, so one read out of
 // another, as `p^^.a` in `p^^.a^.value = 3`, uses what a copy of it, as
 // `node := p^^.a`, suspends. `targets` are all that the statement writes. `drops` when
-// the place holds a value the store ends.
+// the place holds a value the store ends. `copies` when it stores a copy of what
+// `value` holds at `source`.
 @(private = "file")
 prov_assign_through_carrier :: proc(
 	graph: ^Flow_Graph, targets: []Expr, target, value: Expr, sources: []int, evaluated: Prov_Destination, permutes, replaces_read, drops: bool,
+	source: []Proj_Step = nil, copies := false,
 ) -> bool {
 	destination := evaluated.read ? evaluated : prov_destination_of(graph, target)
 	through, below, reached, walked := destination.through, destination.below, destination.reached, destination.walked
@@ -749,7 +751,11 @@ prov_assign_through_carrier :: proc(
 	}
 	stored := prov_input_value(graph, target)
 	graph.input.written_through[stored] = through
-	prov_store_region(graph, stored, prov_input_value(graph, value))
+	if copies {
+		prov_store_copied_region(graph, stored, prov_input_value(graph, value), nil, source, place_root_symbol(target))
+	} else {
+		prov_store_region(graph, stored, prov_input_value(graph, value))
+	}
 	prov_walk_subscripts(graph, target, true, through)
 	prov_use_written(graph, sources, value, len(targets) > 1, target_type, expr_span(target))
 	if len(through) > 0 {

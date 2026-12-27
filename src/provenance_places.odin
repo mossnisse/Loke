@@ -653,8 +653,9 @@ prov_publish_map_key :: proc(graph: ^Flow_Graph, v: ^Expr_Index, key_sources, th
 	key_type := underlying_info(graph.k.c, map_type).key
 	prov_copy_effects(graph, key_type, v.span)
 	root, path, ok := prov_place_of(graph, v.operand)
+	key := prov_input_value(graph, v.indices[0])
 	if !ok {
-		prov_store_map_key_region(graph, prov_input_value(graph, v.operand), prov_input_value(graph, v.indices[0]))
+		prov_store_copied_region(graph, prov_input_value(graph, v.operand), key, {proj_wild(), proj_field(PROJ_MAP_KEY)})
 		// Reached through a carrier: publish to what it may name.
 		prov_retain_into(graph, through, key_sources, v.span)
 		if len(through) > 0 {
@@ -666,10 +667,9 @@ prov_publish_map_key :: proc(graph: ^Flow_Graph, v: ^Expr_Index, key_sources, th
 		return
 	}
 	prov_retain_root(graph, root, key_sources, v.span)
-	entry := prov_extend(graph, path, prov_map_entry_step(graph, map_type, v.indices[0]))
-	written := prov_extend(graph, entry, proj_field(PROJ_MAP_KEY))
-	prov_event(graph, Prov_Event_Key_Escape{prov_input_value(graph, v.indices[0]), expr_span(v.indices[0]), graph.roots[int(root)].symbol, prov_owner_name(graph, v.indices[0])})
-	prov_define_value_regions(graph, root, written, prov_input_value(graph, v.indices[0]))
+	entry := []Proj_Step{prov_map_entry_step(graph, map_type, v.indices[0]), proj_field(PROJ_MAP_KEY)}
+	written := prov_concat_path(graph, path, entry)
+	prov_store_copied_region(graph, prov_input_value(graph, v.operand), key, entry)
 	if content := prov_content_at(graph, root, written); len(content) > 0 {
 		prov_define_content(graph, content, key_sources, v.span, written, key_type, true)
 	}

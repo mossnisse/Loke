@@ -149,19 +149,28 @@ prov_composite_transfer :: proc(graph: ^Flow_Graph, id: Value_Id, v: ^Expr_Compo
 	}
 	parts := make([dynamic]Prov_Component, graph.alloc)
 	kind := underlying_kind(graph.k.c, value.type)
+	// A container literal allocates its storage, and the copies it makes of its
+	// elements, with its destination's `via`. An empty one allocates nothing.
+	backing: []Prov_Backing
+	if len(v.elements) > 0 && type_is_container(graph.k.c, value.type) {
+		allocator := v.via == nil ? 0 : prov_operand_value(graph, v.via)
+		backing = slice.clone([]Prov_Backing{{allocator = allocator}}, graph.alloc)
+	}
 	for element, index in v.elements {
 		if kind == .Map && element.key != nil {
+			// The map stores a copy of every key.
 			entry := prov_map_entry_step(graph, value.type, element.key)
-			append(&parts, prov_component(graph, prov_operand_value(graph, element.key), nil, {entry, proj_field(PROJ_MAP_KEY)}))
+			append(&parts, prov_component(graph, prov_operand_value(graph, element.key), nil, {entry, proj_field(PROJ_MAP_KEY)},
+			                              copy_type = expr_base(element.key).type, allocator = v.via))
 		}
 		if element.value == nil { continue }
 		path, known := prov_element_prefix(graph, v, value.type, index)
 		if !known { continue }
 		clones := index < len(v.element_clones) && v.element_clones[index]
 		append(&parts, prov_component(graph, prov_operand_value(graph, element.value), nil, path,
-		                              copy_type = clones ? prov_element_type(graph, v, value.type, index) : INVALID_TYPE))
+		                              copy_type = clones ? prov_element_type(graph, v, value.type, index) : INVALID_TYPE, allocator = v.via))
 	}
-	return Prov_Transfer_Parts{components = parts[:]}
+	return Prov_Transfer_Parts{parts[:], backing}
 }
 
 @(private = "file")

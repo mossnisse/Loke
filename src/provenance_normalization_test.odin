@@ -1185,15 +1185,19 @@ main :: proc() {}`) { return }
 	owners, table := normalization_symbol(t, &p, "owners"), normalization_symbol(t, &p, "table")
 	copied, keyed := false, false
 	for site in program.operations {
-		define := site.operation.(Prov_Effect_Define) or_continue
-		destination := prov_storage(graph, define.storage).key.symbol
-		if destination == owners && define.copies {
-			copied = true
-			testing.expect_value(t, define.allocated_by, owners)
-		}
-		if destination == table {
-			keyed = true
-			testing.expect_value(t, define.allocated_by, INVALID_SYMBOL)
+		#partial switch store in site.operation {
+		case Prov_Effect_Define:
+			if prov_storage(graph, store.storage).key.symbol == owners && store.copies {
+				copied = true
+				testing.expect_value(t, store.allocated_by, owners)
+			}
+		case Prov_Effect_Copy_In:
+			// A map copies its key with its own allocator.
+			storage, named := prov_value(graph, store.destination).place.base.(Storage_Id)
+			if named && prov_storage(graph, storage).key.symbol == table {
+				keyed = true
+				testing.expect(t, store.allocated_by == nil, "the map key insertion took another allocator than the map's")
+			}
 		}
 	}
 	testing.expect(t, copied && keyed, "the copy and the map key insertion must each record a store")

@@ -11,6 +11,12 @@ checklist.
 
 ### Breaking changes
 
+- What a container literal allocates is in the region of its destination's `via`, and an element a
+  container copies in is in the container's own ([Region tracking](docs/design.md#region-tracking)).
+  After `xs: [dynamic]int via arena.allocator() = {1};`, `return xs` was accepted, and so was
+  `return exchange(inout rows[0], {})` after `rows.append(row)` with `rows` made in an arena; both
+  returned freed memory. It is `L0592`, `L0536`, or `L0537`. Upgrade by returning a copy, or by
+  building the value with an allocator that lives as long.
 - A call uses the mutable pointers and views in a value it is given `inout`, as a receiver, by a
   read-only pointer, as a `dyn` view, or in what a closure captured, and those any number of loads
   below an argument ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With
@@ -1145,6 +1151,10 @@ checklist.
 
 ### Fixed
 
+- An element, a spread's elements, or a key that a container copies in no longer keeps the allocator
+  region its source was in, and neither does a copy stored through a pointer ([Region
+  tracking](docs/design.md#region-tracking)). With `row` made in a local arena, `rows.append(row);
+  return rows;` was `L0592`. What the copy shares with its source, as a `string`, is still checked.
 - `try_append`, `try_insert`, and `try_find_or_insert` take over a temporary or a `move(x)` as the forms
   that panic do, instead of copying it and dropping the original ([Container
   insertion](docs/design.md#container-insertion)). A copy hook that refuses made them fail with room to

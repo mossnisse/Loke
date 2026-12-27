@@ -103,58 +103,6 @@ on failure, as needed for an unsaved file. Test failed expansion of a readable
 directory separately from a missing file and a
 [junction](comments.md#relative-imports-through-a-junction).
 
-### A container keeps the source region of an element it cloned
-
-[Region tracking](design.md#region-tracking) checks what the copy keeps.
-The inner array below holds only integers. Its copy gets new backing
-storage from the outer array's allocator, yet `L0592` says the result depends on
-`arena`.
-
-```loke
-package main;
-import "core:mem";
-
-rows :: proc() -> [dynamic][dynamic]int {
-	arena := mem.Arena.init();
-	xs := [dynamic][dynamic]int{};
-	row := make([dynamic]int, 1, arena.allocator());
-	xs.append(row);
-	return xs;
-}
-
-main :: proc() { assert(rows()[0].len() == 1); }
-```
-
-`xs.append(row.clone(xs.allocator()))` works. Transferring `move(row)`
-would keep the original backing storage and should still fail.
-
-The same happens with a [map key](design.md#maps) whose only field is a
-[box](design.md#owned-values). The map copies the box into a new allocation.
-Using the same imports, the following also gets `L0592`.
-
-```loke
-Key :: struct { id: Box(int) }
-impl Key {
-	hash :: proc(self, seed: uint) -> uint { return self.id^.hash(seed); }
-	equal :: operator(==) proc(a, b: Key) -> bool { return a.id^ == b.id^; }
-}
-
-table :: proc() -> map[Key]int {
-	arena := mem.Arena.init();
-	m := map[Key]int{};
-	k := Key{box(1, arena.allocator())};
-	m[k] = 7;
-	return m;
-}
-
-main :: proc() { assert(table()[Key{box(1)}] == 7); }
-```
-
-Indexing, a map literal, `try_insert` and `find_or_insert` all retain the
-source region in this example. `m[k.clone(m.allocator())] = 7;` works but
-copies twice. Preserve the [string key check](../tests/err/region_payload_transfers.loke)
-when fixing this, since copying a string shares the original allocation.
-
 ### Returning a cloned field keeps the temporary's region
 
 [Region tracking](design.md#region-tracking) replaces a dynamic array's

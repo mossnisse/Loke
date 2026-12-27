@@ -250,7 +250,9 @@ prov_store_region :: proc(graph: ^Flow_Graph, destination: Value_Id, value: Valu
 	// design.md "Allocator regions and region provenance": an allocator handle
 	// is not an owner, so only the owners made from it are checked against the
 	// storage it lands in.
-	root, at, reads := prov_self_reads_into(graph, destination, element)
+	root, at: = NO_ROOT, []Proj_Step{}
+	reads: ^Prov_Self_Reads
+	if !element { root, at, reads = prov_self_reads_into(graph, destination) }
 	region := prov_result_region(graph, value)
 	copied := prov_take_self_sources(graph, reads, region, at, handle = true)
 	owned := prov_result_region_at(graph, value, nil, .Owners)
@@ -285,8 +287,7 @@ prov_take_owner_sources :: proc(graph: ^Flow_Graph, reads: ^Prov_Self_Reads, val
 // it can land in is this body's writable parameter, as `state^.field` does
 // for a `state: ^mut T` parameter; `at` is where in that parameter.
 @(private = "file")
-prov_self_reads_into :: proc(graph: ^Flow_Graph, destination: Value_Id, element: bool) -> (root: Root_Id, at: []Proj_Step, reads: ^Prov_Self_Reads) {
-	if element { return NO_ROOT, nil, nil }
+prov_self_reads_into :: proc(graph: ^Flow_Graph, destination: Value_Id) -> (root: Root_Id, at: []Proj_Step, reads: ^Prov_Self_Reads) {
 	if place_root, path, ok := prov_value_place_of(graph, destination); ok {
 		root, at = place_root, path
 	} else {
@@ -416,7 +417,7 @@ prov_targets_region_at :: proc(graph: ^Flow_Graph, targets: []Written_Alias, fro
 // An owner written through the carriers `destination` reaches, into storage
 // this body cannot name.
 @(private)
-prov_store_region_through :: proc(graph: ^Flow_Graph, destination: Value_Id, region: Region_Set, owned: Region_Set, owner: string, suffix: []Proj_Step = nil,
+prov_store_region_through :: proc(graph: ^Flow_Graph, destination: Value_Id, region: Region_Set, owned: Region_Set, owner: string,
                                    contents: []Prov_Region_Content = nil, by_carrier := false) {
 	if region_is_empty(region) && len(contents) == 0 {
 		return
@@ -429,7 +430,7 @@ prov_store_region_through :: proc(graph: ^Flow_Graph, destination: Value_Id, reg
 	escaped := false
 	seen := make(Written_Alias_Visits, graph.alloc)
 	// `dst^.alloc` lands in the `alloc` field of what `dst` points at.
-	below := prov_concat_path(graph, prov_path_below_carrier(graph, destination), suffix)
+	below := prov_path_below_carrier(graph, destination)
 	// A call's rows say which of the destination's carriers they went through.
 	targets := prov_written_targets(graph, destination, held = by_carrier)
 	placed := len(targets) > 0
@@ -488,11 +489,54 @@ prov_region_left_through :: proc(graph: ^Flow_Graph, destination: Value_Id, span
 	prov_emit(graph, Prov_Event{kind = .Region_Escape, span = span, verb = owner, region = owned, into = through})
 }
 
+// `prov_store_region` of a copy. design.md "Region tracking": it gets new storage from
+// the allocator that made it and keeps only what a logical copy shares with its source.
+// `source` is where in `value` the copied part is, and `at` where in `destination` it
+// lands. An assignment's copy is `allocated_by` its place's root, as
+// `prov_define_value_regions` says. Without one `destination` is a container copying in
+// a borrowed element, a spread's elements, or a key, with its own allocator: that ends
+// no sooner than the container does, so only what the copy shares may end too early.
 @(private)
-prov_store_spread_region :: proc(graph: ^Flow_Graph, destination, value: Value_Id) {
-	prov_effect_scope(graph, prov_effect_active(graph), Prov_Effect_Spread{destination, value})
-	region := prov_storage_region(graph, value)
-	prov_store_region_set(graph, destination, region, region, prov_owner_name(graph, prov_value(graph, value).origin), element = true)
+prov_store_copied_region :: proc(
+	graph: ^Flow_Graph, destination, value: Value_Id, at: []Proj_Step, source: []Proj_Step = nil, allocated_by: Maybe(Symbol_Id) = nil,
+) {
+	prov_effect_scope(
+		graph, prov_effect_active(graph),
+		Prov_Effect_Copy_In{destination, value, prov_effect_copy(graph, at), prov_effect_copy(graph, source), allocated_by},
+	)
+	c := graph.k.c
+	type := prov_type_at(c, prov_value(graph, value).type, source)
+	if value == 0 || !prov_type_has_region(c, type) {
+		return
+	}
+	root, base, reads := prov_self_reads_into(graph, destination)
+	by, assigned := allocated_by.?
+	whole := Region_Set{}
+	copied := make([dynamic]Prov_Region_Content, graph.alloc)
+	contents := region_field_shape(c, type, graph.alloc)
+	for &content in contents {
+		allocator := Region_Set{}
+		if clone_may_allocate(c, prov_type_at(c, type, content.path)) {
+			allocator = assigned ? prov_destination_allocator(graph, by) : prov_container_own_region(graph, destination)
+		}
+		from := prov_concat_path(graph, source, content.path)
+		content.region = prov_stored_region_at(graph, value, from, content.own ? .Own : .All, true, allocator, prov_value(graph, value).type, source)
+		content.path = prov_concat_path(graph, at, content.path)
+		region_merge(&whole, content.region)
+		append(&copied, ..prov_take_self_sources(graph, reads, content.region, prov_concat_path(graph, base, content.path), content.handle, content.own))
+	}
+	prov_self_reads_end(graph, reads)
+	checked := prov_copied_owner_region(graph, value, source, true, assigned ? prov_destination_allocator(graph, by) : {})
+	prov_store_region_set(graph, destination, whole, checked, prov_owner_name(graph, prov_value(graph, value).origin), contents = contents)
+	prov_define_copied_content(graph, root, copied[:])
+}
+
+// The region of the allocator a container allocates with: the default one, where
+// nothing gave it another.
+@(private = "file")
+prov_container_own_region :: proc(graph: ^Flow_Graph, container: Value_Id) -> Region_Set {
+	own := prov_result_region_at(graph, container, nil, .Own)
+	return region_is_empty(own) ? Region_Set{default = true} : own
 }
 
 // design.md "Allocator regions and region provenance": a swap or sort moves what a
@@ -508,14 +552,6 @@ prov_store_permuted_region :: proc(graph: ^Flow_Graph, receiver: Value_Id) {
 	contents[0] = Prov_Region_Content{path = element, region = nothing, handle = true, from = Prov_Region_Source{element, .All}}
 	contents[1] = Prov_Region_Content{path = element, region = nothing, from = Prov_Region_Source{element, .Owners}}
 	prov_store_region_through(graph, receiver, nothing, nothing, "", contents = contents)
-}
-
-@(private)
-prov_store_map_key_region :: proc(graph: ^Flow_Graph, destination, value: Value_Id) {
-	prov_effect_scope(graph, prov_effect_active(graph), Prov_Effect_Map_Key{destination, value})
-	region := prov_result_region(graph, value)
-	owned := prov_result_region_at(graph, value, nil, .Owners)
-	prov_store_region_through(graph, destination, region, owned, prov_owner_name(graph, prov_value(graph, value).origin), {proj_wild(), proj_field(PROJ_MAP_KEY)})
 }
 
 // An outer carrier, mutable or read-only, can reach writable carriers in its
