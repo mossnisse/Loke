@@ -30,9 +30,6 @@ L0310
 @21:15
 cannot initialise `int` with `Option(int)`
 `or_else` or `or_return` takes out what the `Option(int)` holds, and a `switch` tells its cases apart
-L0698
-@22:2
-`other` holds a `string_view` that is never used: inspect it, or discard it with `_ = ...`
 L0310
 @22:23
 cannot initialise `string_view` with `Result(string_view, int)`

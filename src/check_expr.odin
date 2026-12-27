@@ -1485,7 +1485,7 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 		return
 	}
 
-	operand_type, unified := unify_operands(k, v.lhs, v.rhs, v.op_span, is_comparison)
+	operand_type, unified := unify_operands(k, v.lhs, v.rhs, v.op_span, v.op)
 	if !unified {
 		return
 	}
@@ -1791,17 +1791,22 @@ require_part_equalities :: proc(k: ^Checker, compared: Type_Id, span: Span, owne
 }
 
 // Converts both operands to the type `join_operand_types` says they meet at, or
-// reports why they do not.
+// reports why they do not. A conditional's `op` is its `?`.
 @(private = "file")
-unify_operands :: proc(k: ^Checker, lhs, rhs: Expr, op_span: Span, comparing := false) -> (Type_Id, bool) {
+unify_operands :: proc(k: ^Checker, lhs, rhs: Expr, op_span: Span, op: Token_Kind) -> (Type_Id, bool) {
 	left, right := expr_base(lhs), expr_base(rhs)
 	lt, rt := left.type, right.type
 	left_untyped := type_is_untyped(k.c, lt)
 	joined, joins := join_operand_types(k, lt, rt)
 	switch {
 	case left_untyped != type_is_untyped(k.c, rt):
-		// One that does not fit the other's type says why where it is converted.
 		joined = left_untyped ? rt : lt
+		// One that does not fit the other's type says why where it is converted, but
+		// what is no value of that kind at all says that the two do not meet.
+		if constant := left_untyped ? lt : rt; !joins && !constant_kind_suits(k.c, constant, joined) {
+			operand_mismatch(k, op_span, lt, rt, op)
+			return INVALID_TYPE, false
+		}
 	// design.md "Implicit type conversions": a named procedure beside a value of
 	// a distinct procedure type takes that type, as `10` does in `a < 10`.
 	case !joins && procedure_constant_converts(k.c, rhs, lt):
@@ -1809,14 +1814,14 @@ unify_operands :: proc(k: ^Checker, lhs, rhs: Expr, op_span: Span, comparing := 
 	case !joins && procedure_constant_converts(k.c, lhs, rt):
 		return rt, true
 	case !joins:
-		operand_mismatch(k, op_span, lt, rt)
+		operand_mismatch(k, op_span, lt, rt, op)
 		return INVALID_TYPE, false
 	case type_kind(k.c, joined) == .Proc:
 		return joined, true // one signature, whatever contract each infers
 	// A comparison needs no value of the merged type: an integer constant
 	// compares with a float one exactly, whatever its size (design.md
 	// "Comparison operators").
-	case comparing && joined == TYPE_UNTYPED_FLOAT && (left.const_value.kind == .Integer || right.const_value.kind == .Integer):
+	case comparison_operator(op) && joined == TYPE_UNTYPED_FLOAT && (left.const_value.kind == .Integer || right.const_value.kind == .Integer):
 		return joined, true
 	}
 	if (lt != joined && !materialize(k, lhs, joined)) || (rt != joined && !materialize(k, rhs, joined)) {
@@ -1918,7 +1923,7 @@ check_cond :: proc(k: ^Checker, v: ^Expr_Cond, expected: Type_Id) {
 		v.type = joined
 		return
 	}
-	result, unified := unify_operands(k, v.then, v.otherwise, v.span)
+	result, unified := unify_operands(k, v.then, v.otherwise, v.span, .Question)
 	if !unified {
 		return
 	}
@@ -2151,6 +2156,11 @@ materialize_unfixed_parts :: proc(k: ^Checker, e: Expr, target: Type_Id) -> bool
 report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 	switch base.const_value.kind {
 	case .Integer, .Rune:
+		if base.const_value.kind == .Rune && type_is_utf8_text(k.c, target) {
+			errorf(k.c, base.span, "L0352", "a rune is not a `%s`", type_name(k.c, target))
+			add_notef(k.c, NO_SPAN, "text is written in double quotes")
+			return
+		}
 		// design.md "Implicit type conversions": a rune constant converts to
 		// integer types, but not to floating-point ones.
 		if base.const_value.kind == .Rune && (underlying_kind(k.c, target) == .Float || type_kind(k.c, target) == .Untyped_Float) {
@@ -2199,6 +2209,9 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 		fallthrough
 	case .Boolean, .Type, .Procedure, .Aggregate, .Invalid:
 		errorf(k.c, base.span, "L0310", "this constant is not a value of `%s`", type_name(k.c, target))
+		if base.const_value.kind == .String && type_is_rune(k.c, target) && utf8.rune_count_in_string(base.const_value.text) == 1 {
+			add_notef(k.c, NO_SPAN, "a rune is written in single quotes")
+		}
 	}
 }
 
@@ -2324,7 +2337,7 @@ operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Ty
 }
 
 @(private = "file")
-operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id) {
+operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id, op: Token_Kind) {
 	if part_was_rejected(k.c, lhs) || part_was_rejected(k.c, rhs) {
 		return
 	}
@@ -2337,6 +2350,7 @@ operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id) {
 		type_name(k.c, rhs),
 	)
 	note_types_named_alike(k.c, lhs, rhs)
+	note_operand_kinds(k, lhs, rhs, op)
 }
 
 // ------------------------------------------------------------------ helpers --

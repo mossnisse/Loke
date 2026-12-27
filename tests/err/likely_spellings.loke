@@ -77,6 +77,34 @@ impl Settings {
 	twice :: proc(self) -> int { return doubled(1); }
 }
 
+// Operands of two kinds do not meet, whichever of them is a constant.
+operands :: proc(n: Option(int), k: int, s: string, w: f64, settings: Settings) {
+	_ = n + 1;
+	_ = n == 1;
+	_ = 1 if k > 0 else n;
+	_ = "count: " + k;
+	_ = s + 1;
+	_ = k == "1";
+	_ = settings + 1;
+	// Neither is text to join, and here only the constant's value or kind is at fault.
+	_ = s - 1;
+	_ = k + 1.5;
+	_ = 'a' + w;
+	_ = Op.Put == 1;
+}
+
+found :: proc() -> Option(int) { return 1; }
+
+literals :: proc(n: Option(int)) {
+	text: string = 'a';
+	letter: rune = "a";
+	word: rune = "ab";
+	settings := Settings(1, 2);
+	if (n) {}
+	// What an error kept out of a variable is not in it to be used.
+	count: int = found();
+}
+
 main :: proc() {
 	cache := Cache(int, int){1, 2};
 	_ = cache.room();

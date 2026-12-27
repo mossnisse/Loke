@@ -92,3 +92,65 @@ L0315
 @77:38
 unknown name `doubled`
 did you mean `self.doubled`?
+L0354
+@82:8
+mismatched operand types `Option(int)` and `untyped int`
+`or_else` or `or_return` takes out what the `Option(int)` holds, and a `switch` tells its cases apart
+L0354
+@83:8
+mismatched operand types `Option(int)` and `untyped int`
+`Option(int)` holds it as `.some(value)`
+L0354
+@84:6
+mismatched operand types `untyped int` and `Option(int)`
+`Option(int)` holds it as `.some(value)`
+L0354
+@85:16
+mismatched operand types `untyped string` and `int`
+`core:fmt` joins text and other values: `fmt.concat(allocator, text, value)`
+L0354
+@86:8
+mismatched operand types `string` and `untyped int`
+`core:fmt` joins text and other values: `fmt.concat(allocator, text, value)`
+L0354
+@87:8
+mismatched operand types `int` and `untyped string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0354
+@88:15
+mismatched operand types `Settings` and `untyped int`
+L0354
+@90:8
+mismatched operand types `string` and `untyped int`
+L0353
+@91:10
+a float does not convert implicitly to `int`; an explicit `int(...)` truncates it
+L0353
+@92:6
+a rune does not convert implicitly to `f64`; write `f64(...)` to convert it
+L0310
+@93:16
+an enum requires a variant; use `Op.from_int(value)` to validate a backing integer
+L0352
+@99:17
+a rune is not a `string`
+text is written in double quotes
+L0310
+@100:17
+this constant is not a value of `rune`
+a rune is written in single quotes
+L0310
+@101:15
+this constant is not a value of `rune`
+L0410
+@102:14
+a conversion to `Settings` takes exactly one plain value argument
+a value of its fields is written `Settings{...}`
+L0355
+@103:6
+a condition must be `bool`, found `Option(int)`
+a union is tested by its variant, as in `if (case .some = value)`
+L0310
+@105:15
+cannot initialise `int` with `Option(int)`
+`or_else` or `or_return` takes out what the `Option(int)` holds, and a `switch` tells its cases apart

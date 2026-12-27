@@ -95,7 +95,8 @@ report_unread_required_bindings :: proc(k: ^Checker, d: ^Decl) {
 		}
 		// Only a call's result is asked about, as `note_required_write` asks it.
 		initializer, _ := declared_initializer(d, index)
-		if !is_call_result(initializer) {
+		// One the variable could not take is reported, and is not in it.
+		if !is_call_result(initializer) || !assignable(k.c, expr_base(initializer).type, sym.type) {
 			continue
 		}
 		required := type_requires_results(k.c, sym.type)
@@ -1660,6 +1661,10 @@ check_condition :: proc(k: ^Checker, cond: Expr) -> bool {
 			add_notef(k.c, NO_SPAN, "a number is compared, as in `value != 0`")
 		case .Pointer, .C_Pointer, .Raw_Pointer:
 			add_notef(k.c, NO_SPAN, "a pointer is compared, as in `value != nil`")
+		case .Union:
+			if shape, fallible := fallible_of(k.c, type); fallible {
+				add_notef(k.c, NO_SPAN, "a union is tested by its variant, as in `if (case .%s = value)`", union_variant_name(k.c, type, shape.success))
+			}
 		}
 	}
 	return true

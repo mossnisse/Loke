@@ -16,6 +16,18 @@ a record value is written in braces: `{op = 1, power = 2}`
 L0254
 @18:8
 a record value is written in braces: `{op = 1, power = 2}`
+L0216
+@19:7
+expected `;` after the statement
+a member is selected by `.`, through a pointer too
+L0225
+@20:6
+expected a name after `.`
+a pointer type is written `^T`, and what `p` points to is `p^`
 L0254
-@19:10
+@21:10
 a record value is written in braces: `{...}`
+L0209
+@25:20
+expected `;` after the declaration
+a procedure is written `proc(...) -> Result { ... }`

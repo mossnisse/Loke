@@ -1157,6 +1157,9 @@ check_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 	}
 	if !has_one_plain_argument(v) {
 		errorf(k.c, v.span, "L0410", "a conversion to `%s` takes exactly one plain value argument", type_name(k.c, target))
+		if underlying_kind(k.c, target) == .Struct {
+			add_notef(k.c, NO_SPAN, "a value of its fields is written `%s{{...}}`", type_name(k.c, target))
+		}
 		return
 	}
 	// Checked without the target as context: the conversion node owns it.

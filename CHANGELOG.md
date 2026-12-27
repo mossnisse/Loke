@@ -1152,6 +1152,13 @@ checklist.
   - `key not in m` is one `L0256`, which gives `!(key in m)`.
   - A case that tests a payload, as `case .some(.Put):`, is told to bind it and test the name
     (`L0426`).
+  - An operator between a constant and a value of another kind names both types, as it does
+    between two values: `n + 1` with an `Option(int)`, `"count: " + k`. It then says how the
+    held value is taken out, or that `fmt.concat` joins text and values. It spoke of a
+    constant that was not representable.
+  - `'a'` for a `string`, `"a"` for a `rune`, `Point(1, 2)` for a struct, `if (n)` on an
+    `Option`, `p->x`, `p.^`, and a procedure type with no `proc` are each told the spelling.
+  - A variable whose initial value was refused is not also reported as unused (`L0698`).
   - `(op = 1, power = 2)` where a value is expected is told to use braces (`L0254`).
   - `x: field.type` names the type to declare first (`L0306`), and a member of an `impl` written
     bare names the type it is reached through (`L0306`, `L0315`).

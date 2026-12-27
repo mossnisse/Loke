@@ -16,8 +16,12 @@ main :: proc() {
 	if (!(not in table)) {}
 	settings := read() or_else (op = 1, power = 2);
 	apply((op = 1, power = 2), 3);
+	table->length = 1;
+	key.^ = 2;
 	long := (op = 1,
 		power = 2);
 }
+
+double :: (n: int) -> int { return n; }
 
 sentinel :: 1;

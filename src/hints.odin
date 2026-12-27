@@ -483,6 +483,37 @@ value_may_be :: proc(c: ^Compiler, given, target: Type_Id) -> bool {
 	return assignable(c, given, target)
 }
 
+// Whether an unfixed constant and a value of `target` are of one kind, so that only the
+// constant's value may keep it from being a `target`. An enum's own error names what
+// makes one of a number, and `nil`'s the zero of its target.
+constant_kind_suits :: proc(c: ^Compiler, constant, target: Type_Id) -> bool {
+	kind := type_kind(c, constant)
+	if kind == .Untyped_Nil || type_is_enum(c, target) || value_may_be(c, constant, target) {
+		return true
+	}
+	return kind == .Untyped_Float && (type_is_numeric(c, target) || type_is_rune(c, target))
+}
+
+// What two operands of different kinds need: arithmetic what a union holds, any other
+// use the other side in the union's variant, and text its conversion or a call that joins.
+note_operand_kinds :: proc(k: ^Checker, lhs, rhs: Type_Id, op: Token_Kind) {
+	compares := comparison_operator(op)
+	for pair in ([2][2]Type_Id{{lhs, rhs}, {rhs, lhs}}) {
+		side, other := pair[0], pair[1]
+		switch {
+		case type_is_union(k.c, side) && (compares || op == .Question):
+			note_wrapped_value(k, other, side)
+		case type_is_union(k.c, side):
+			note_wrapped_value(k, side, default_type(k.c, other))
+		case !type_is_utf8_text(k.c, default_type(k.c, side)):
+		case compares:
+			note_text_conversion(k, side, other)
+		case op == .Plus && (type_is_numeric(k.c, other) || type_is_boolean(k.c, other)):
+			add_notef(k.c, NO_SPAN, "`core:fmt` joins text and other values: `fmt.concat(allocator, text, value)`")
+		}
+	}
+}
+
 // The declared name nearest to `written`: the fewest single letters added, left
 // out, replaced, or swapped with a neighbour, then the first in byte order, so
 // the order candidates come in decides nothing.

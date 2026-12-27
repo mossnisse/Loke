@@ -403,8 +403,15 @@ token_spelling :: proc(p: ^Parser, t: Token) -> (hint: string) {
 		hint = "a type is declared `Name :: struct { ... }`, and so with `union`, `enum`, and `interface`"
 	case .Proc:
 		hint = "a procedure is declared `name :: proc(...) { ... }`"
-	case .Star:
+	case .Star, .Caret:
 		hint = "a pointer type is written `^T`, and what `p` points to is `p^`"
+	case .Arrow:
+		// `p->x`, or a signature with no `proc` before it.
+		if last := p.tokens[max(p.index - 1, 0)]; last.kind == .Ident && last.hi == t.lo {
+			hint = "a member is selected by `.`, through a pointer too"
+		} else {
+			hint = "a procedure is written `proc(...) -> Result { ... }`"
+		}
 	case .Semicolon, .Rparen:
 		// `x++` reads as `x` plus the operand after a unary `+`.
 		if p.index < 2 {
