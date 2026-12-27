@@ -3,8 +3,6 @@
 // parameter.
 package lokec
 
-import "core:slice"
-
 // A parameter that keeps its argument's region names it by its position. One that is or
 // holds view carriers and no allocator handle stands for what those carriers view, which
 // only a read through them says the read of (`Region_Read`).
@@ -22,17 +20,19 @@ prov_seed_parameter_region :: proc(graph: ^Flow_Graph, id: Symbol_Id, sym: ^Symb
 @(private = "file")
 prov_bind_shape_loans :: proc(graph: ^Flow_Graph, root: Root_Id, sym: ^Symbol, content: []int) {
 	for path, path_index in carrier_shape(graph.k.c, sym.type) {
-		loan := prov_new_content_loan(graph, root, path.steps, path.mutable, sym.span, carrier_path_noun(graph.k.c, path), 0)
+		pointee := len(content) > 1 ? path_index + 1 : 0
+		loan := prov_new_content_loan(graph, root, path.steps, path.mutable, sym.span, carrier_path_noun(graph.k.c, path), 0, pointee)
 		append(&graph.entry_defs, Prov_Entry_Def{slot = content[path_index], loan = loan})
 	}
 }
 
-// design.md "Procedure result contracts": a load along one path of the pointee
-// reads only that path, and so do the loads below it, so a field read out of
-// `[]Pair` or `d.pair.a` names none of its siblings. One path tells nothing apart.
+// design.md "Procedure result contracts": a load along one path of the pointee, or
+// through one carrier a record holds, reads only that path, and so do the loads below it,
+// so a field read out of `[]Pair` or `d.pair.a` names none of its siblings. One path tells
+// nothing apart.
 @(private = "file")
 prov_bind_pointee_loans :: proc(graph: ^Flow_Graph, root: Root_Id, sym: ^Symbol, depths: []Loan_Id) {
-	pointee := carrier_pointee_shape(graph.k.c, sym.type)
+	pointee, held := param_load_shape(graph.k.c, sym.type)
 	if len(pointee) <= 1 {
 		return
 	}
@@ -40,7 +40,7 @@ prov_bind_pointee_loans :: proc(graph: ^Flow_Graph, root: Root_Id, sym: ^Symbol,
 	for path, at in pointee {
 		paths[at] = make([]Loan_Id, len(depths), graph.alloc)
 		for &deeper, depth in paths[at] {
-			first := depth == 0
+			first := depth + held == 0
 			deeper = prov_new_content_loan(
 				graph, root, nil, first ? path.mutable : graph.loans[int(depths[depth])].mutable, sym.span,
 				first ? carrier_path_noun(graph.k.c, path) : carrier_noun(graph.k.c, sym.type), depth + 1, at + 1,
@@ -110,6 +110,7 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 			graph.roots[int(root)].content_loans = depths
 			if !is_carrier {
 				prov_bind_shape_loans(graph, root, sym, content)
+				prov_bind_pointee_loans(graph, root, sym, depths)
 				prov_caller_slots(graph, root, first_loan, name)
 				continue
 			}
@@ -131,21 +132,18 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 	c := graph.k.c
 	descriptor := graph.roots[int(root)]
 	type := symbol_of(c, descriptor.symbol).type
-	pointee: []Carrier_Path
-	if len(descriptor.pointee_loans) > 0 {
-		pointee = carrier_pointee_shape(c, type)
-	}
-	shape := carrier_shape(c, type)
+	starts, below := param_load_shape(c, type)
+	apart := len(descriptor.pointee_loans) > 0
 	reaches_mutable := type_carries_borrow(c, type).mutable
 	last := len(graph.loans)
 	// The loans made here for one carrier in a storage, by the loan each stands beside.
 	beside := make([dynamic][2]Loan_Id, graph.alloc)
 	for index in first ..< last {
 		loan := graph.loans[index]
-		if !loan.content && len(pointee) > 0 {
+		if !loan.content && apart {
 			one := underlying_kind(c, type) == .Pointer
 			for loans, position in descriptor.pointee_loans {
-				prov_caller_slot(graph, Loan_Id(index), pointee[position], loans[0], name, pointee[position].mutable, one)
+				prov_caller_slot(graph, Loan_Id(index), starts[position], loans[0], name, starts[position].mutable, one)
 			}
 			continue
 		}
@@ -155,26 +153,16 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 		// for every depth below it, so its storage is not one type.
 		holder := INVALID_TYPE
 		one := false
+		// Which of `starts` its loads start along, all of them where nothing says.
+		along := starts[loan.pointee - 1:][:1] if loan.pointee > 0 else starts
 		switch {
-		case loan.pointee > 0:
-			at := pointee[loan.pointee - 1]
-			below, pointers := carrier_below(c, at.type, loan.depth - 1)
-			holder = below
-			one = underlying_kind(c, type) == .Pointer && path_is_exact(at.steps) && pointers
 		case !loan.content:
 			holder = type
 			one = underlying_kind(c, type) == .Pointer
-		case loan.depth == 0:
-			for path in shape {
-				if slice.equal(path.steps, loan.path) && !path.truncated {
-					holder = path.type
-				}
-			}
-			one = holder != INVALID_TYPE && path_is_exact(loan.path) && underlying_kind(c, holder) == .Pointer
-		case loan.depth < len(descriptor.content_loans):
-			below, pointers := carrier_below(c, type, loan.depth)
-			holder = below
-			one = pointers
+		case held != Loan_Id(index) && len(along) == 1 && !along[0].truncated:
+			pointers: bool
+			holder, pointers = carrier_below(c, along[0].type, loan.depth - 1 + below)
+			one = pointers && path_is_exact(along[0].steps) && (below > 0 || underlying_kind(c, type) == .Pointer)
 		}
 		paths: []Carrier_Path
 		known := false // whether `paths` are all the carriers the storage may hold
@@ -183,8 +171,7 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 		} else if kind := underlying_kind(c, holder); kind == .String_View || kind == .CString_View {
 			known = true // text holds none
 		} else if held == Loan_Id(index) {
-			from := loan.pointee > 0 ? pointee[loan.pointee - 1:][:1] : loan.depth > 0 && type_is_carrier(c, type) ? carrier_pointee_shape(c, type) : shape
-			paths, known = prov_paths_below(graph, from, max(loan.depth, 1) - 1)
+			paths, known = prov_paths_below(graph, along, loan.depth - 1 + below)
 		}
 		graph.loans[index].typed, graph.loans[index].holds = known, paths
 		if len(paths) < 2 {

@@ -8755,7 +8755,8 @@ carrier its storage holds, which path its last goes along below that first path:
 `nest^.two^.q`, with `nest: ^Nest` and `two: ^Two`, names `q` of what `two`
 points at, not the `p` beside it. A result that is `w^.two^.q` or `w^.other^.p`
 names `q` below `two` and `p` below `other`, and neither `p` below `two` nor `q`
-below `other`.
+below `other`. A record passed by value or `inout` holds the first of these carriers
+itself, so what is read below it keeps which of them that is instead.
 
 At a call, actual argument roots and allocator regions replace the corresponding
 parameters. The contract is transitive, independent of declaration order, and

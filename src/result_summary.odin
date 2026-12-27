@@ -39,7 +39,7 @@ Result_Dependencies :: struct {
 }
 
 // design.md "Procedure result contracts": which paths a result's loads through a
-// parameter go along. `first` is of the parameter's `carrier_pointee_shape`. `last`
+// parameter go along. `first` is of the parameter's `param_load_shape`. `last`
 // has a row per path of that shape, the paths of its `last_load_shape` the last
 // load may go along below it, so `nest^.two^.q` names `q` and not `two^.p`, and a
 // result that is `w^.two^.q` or `w^.other^.p` names neither `two^.p` nor `other^.q`.
@@ -103,10 +103,11 @@ Load_Route :: struct {
 	first, last: []Proj_Step,
 }
 
-// The routes of `depth` loads through parameter `index`, whose pointee has the
-// carrier paths `pointee`, as the summary's `Load_Paths` say.
+// The routes of `depth` loads through parameter `index`, whose loads start along the
+// carrier paths `pointee`, `held` below them (`param_load_shape`), as the summary's
+// `Load_Paths` say.
 result_load_routes :: proc(
-	c: ^Compiler, dependencies: Result_Dependencies, index, depth: int, pointee: []Carrier_Path, allocator: mem.Allocator,
+	c: ^Compiler, dependencies: Result_Dependencies, index, depth: int, pointee: []Carrier_Path, held: int, allocator: mem.Allocator,
 ) -> []Load_Route {
 	paths := result_load_paths(dependencies, index, depth)
 	out := make([dynamic]Load_Route, 0, 2, allocator)
@@ -120,7 +121,7 @@ result_load_routes :: proc(
 			continue
 		}
 		first := whole ? nil : along.steps
-		shape := last_load_shape(c, along, depth)
+		shape := last_load_shape(c, along, depth + held)
 		row := position < len(paths.last) ? paths.last[position] : nil
 		if len(row) == 0 || len(row) != len(shape) {
 			append(&out, Load_Route{first, nil})

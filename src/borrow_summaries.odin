@@ -964,8 +964,8 @@ merge_param_paths :: proc(
 	return changed
 }
 
-// Narrows a load dependency to the pointee path the loan's first load goes
-// along, and below it to the path its last goes along where the loan says
+// Narrows a load dependency to the path the loan's loads start along
+// (`param_load_shape`), and below it to the path its last goes along where the loan says
 // (`Prov_Loan.last`), so a caller loads only through those fields. Nil means every
 // path. Runs before the load's bit is set, which is how a first narrowing tells
 // itself apart from a dependency already widened to the whole pointee.
@@ -983,9 +983,13 @@ merge_param_load_paths :: proc(
 	c := state.k.c
 	fresh := into.param_loads[index] & (u8(1) << u8(loan.depth - 1)) == 0
 	sym := symbol_of(c, root.symbol)
-	pointee := sym == nil ? nil : carrier_pointee_shape(c, sym.type)
+	pointee: []Carrier_Path
+	held := 0
+	if sym != nil {
+		pointee, held = param_load_shape(c, sym.type)
+	}
 	paths := load_paths_at(into, index, loan.depth, c.semantic_allocator)
-	// The pointee path the first load goes along: the loan's, or the one there is.
+	// The path the loads start along: the loan's, or the one there is.
 	along := -1
 	switch {
 	case loan.pointee > 0 && loan.pointee <= len(pointee):
@@ -1007,7 +1011,7 @@ merge_param_load_paths :: proc(
 	if paths.last == nil {
 		paths.last = make([][]bool, len(pointee), c.semantic_allocator)
 	}
-	count := len(last_load_shape(c, pointee[along], loan.depth))
+	count := len(last_load_shape(c, pointee[along], loan.depth + held))
 	return narrow_path_row(&paths.last[along], loan.last, count, !seen, c.semantic_allocator) || changed
 }
 

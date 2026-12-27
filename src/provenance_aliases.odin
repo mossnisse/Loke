@@ -50,13 +50,10 @@ prov_written_targets :: proc(graph: ^Flow_Graph, destination: Value_Id, as_place
 		}
 	}
 	out := make([dynamic]Written_Alias, 0, 2, graph.alloc)
-	collect: for alias in prov_place_aliases(graph, carrier, unresolved = false) {
+	for alias in prov_place_aliases(graph, carrier, unresolved = false) {
 		alias := alias
 		if !held { alias.path = nil }
-		for &seen in out {
-			if prov_merge_written_alias(&seen, alias) { continue collect }
-		}
-		append(&out, alias)
+		prov_add_aliases(&out, {alias})
 	}
 	return out[:]
 }
@@ -211,42 +208,54 @@ prov_dependency_aliases :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, argume
 		if dependencies.params[index] {
 			append(&out, ..prov_result_taken_aliases(graph, form, dependencies, index, held))
 		}
-		append(&out, ..prov_result_loaded_aliases(graph, form, dependencies, index, held))
+		append(&out, ..prov_result_loaded_aliases(graph, form, dependencies, index, held, lent))
 	}
 	for &alias in out { alias.path = nil }
 	return out[:]
 }
 
-// What the result may hold of what is read through argument `index`, whose first
-// load goes along the summary's paths of the pointee and the rest below them, as
-// `prov_substitute_result` reads loans.
+// What the result may hold of what is read through argument `index`, whose loads start
+// along the summary's paths and go on below them, as `prov_substitute_result` reads
+// loans. `held` is the argument's place where it is `lent`, and otherwise what it points
+// at, which for a record is what its own carriers do.
 @(private = "file")
-prov_result_loaded_aliases :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, dependencies: Result_Dependencies, index: int, held: []Written_Alias) -> []Written_Alias {
+prov_result_loaded_aliases :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, dependencies: Result_Dependencies, index: int, held: []Written_Alias, lent: bool) -> []Written_Alias {
 	loads := dependencies.param_loads[index]
 	if loads == 0 {
 		return nil
 	}
 	out := make([dynamic]Written_Alias, graph.alloc)
-	shape := prov_parameter_pointee_shape(graph, form.call, index)
-	follow := proc(graph: ^Flow_Graph, held: []Written_Alias, route: Load_Route, depth: int, out: ^[dynamic]Written_Alias) {
-		loaded := prov_load_aliases(graph, held, route.first, unknown = true)
-		for at in 2 ..= depth {
-			loaded = prov_load_aliases(graph, loaded, at == depth ? route.last : nil, unknown = true)
-		}
-		append(out, ..loaded)
-		// A summary keeps `CARRIER_DEPTH` loads; its last stands for every depth
-		// from its own on, as the content loan it records does (`deeper_content_loan`),
-		// so a result read through more loads may hold what any load below reaches.
-		if depth >= CARRIER_DEPTH {
-			append(out, ..prov_load_aliases_below(graph, loaded))
-		}
-	}
+	shape, below := prov_parameter_load_shape(graph, form.call, index)
 	for depth in next_load_depth(&loads) {
-		for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, graph.alloc) {
-			follow(graph, held, route, depth, &out)
+		for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, below, graph.alloc) {
+			loaded := held
+			for at in (below > 0 && !lent ? 2 : 1) ..= depth + below {
+				// An element of a dynamic array stands for any, as in the region facts.
+				path := prov_region_path(graph, at == 1 ? route.first : at == depth + below ? route.last : nil)
+				loaded = prov_load_aliases(graph, loaded, path, unknown = true)
+			}
+			prov_add_aliases(&out, loaded)
+			// A summary keeps `CARRIER_DEPTH` loads; its last stands for every depth
+			// from its own on, as the content loan it records does (`deeper_content_loan`),
+			// so a result read through more loads may hold what any load below reaches.
+			if depth >= CARRIER_DEPTH {
+				prov_add_aliases(&out, prov_load_aliases_below(graph, loaded))
+			}
 		}
 	}
 	return out[:]
+}
+
+// Adds each of `aliases` to `out` once, as routes over the elements of one container lead
+// to the same places.
+@(private = "file")
+prov_add_aliases :: proc(out: ^[dynamic]Written_Alias, aliases: []Written_Alias) {
+	add: for alias in aliases {
+		for &known in out {
+			if prov_merge_written_alias(&known, alias) { continue add }
+		}
+		append(out, alias)
+	}
 }
 
 // What loads through `targets` reach at every depth below them, each place once.

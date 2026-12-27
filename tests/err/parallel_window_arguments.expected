@@ -1,92 +1,92 @@
 L0731
-@52:6
-`by_view` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
-reached here
-L0731
 @53:6
 `by_view` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @54:6
-`by_task` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+`by_view` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @55:6
-`by_call` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+`by_task` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @56:6
-`by_result` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+`by_call` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @57:6
-`by_place` is given what `held` stores, and reaches through it while tasks it started may be running: `held` holds `[]mut int`, through which another thread may write as well
+`by_result` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @58:6
-`by_pack` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+`by_place` is given what `held` stores, and reaches through it while tasks it started may be running: `held` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @59:6
-`by_default` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+`by_pack` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @60:6
-`by_type([]mut int)` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+`by_default` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @61:6
+`by_type([]mut int)` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+reached here
+L0731
+@62:6
 `through` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 passed on to `by_view` here
 L0731
-@62:6
+@63:6
 `by_view` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
-L0731
-@64:6
-`by_view` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
-reached here
 L0731
 @65:6
-`go` is given what `held` stores, and reaches through it while tasks it started may be running: `held` holds `[]mut int`, through which another thread may write as well
+`by_view` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
 @66:6
+`go` is given what `held` stores, and reaches through it while tasks it started may be running: `held` holds `[]mut int`, through which another thread may write as well
+reached here
+L0731
+@67:6
 `run` is given what `held` stores, and reaches through it while tasks it started may be running: `held` holds `[]mut int`, through which another thread may write as well
 passed on to `go` here
 L0731
-@67:6
+@68:6
 `plus` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
-@71:35
+@72:35
 `by_state` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
-@72:35
+@73:35
 `two_down` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 passed on to `by_state` here
 L0731
-@73:42
+@74:42
 `by_owner` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 reached here
 L0731
-@74:4
+@75:4
 `done` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
-L0731
-@77:7
-`call` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
-reached here
 L0731
 @78:7
 `call` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+reached here
 L0731
-@81:6
+@79:7
+`call` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
+L0731
+@82:6
 `swapped` is given what `values` stores, and reaches through it while tasks it started may be running: `values` holds `[]mut int`, through which another thread may write as well
 passed on to `swapped` here
 L0731
-@88:27
+@89:27
 this reaches through `values` while this `parallel` block's tasks may be running: `values` holds `[]mut int`, through which another thread may write as well
 a task runs from its `spawn` until this block ends
 L0731
-@90:13
+@91:13
 this task is given what `values` stores, which every task and the parent share: `values` holds `[]mut int`, through which another thread may write as well

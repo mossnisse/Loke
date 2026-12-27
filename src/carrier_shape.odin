@@ -410,6 +410,16 @@ carrier_pointee_shape :: proc(c: ^Compiler, type: Type_Id) -> []Carrier_Path {
 	return carrier_shape(c, info.element)
 }
 
+// The carrier paths a load through a parameter of `type` may start along: those of what
+// a pointer or slice reads first, and a record's own, which holds the first carriers
+// itself, so its loads start at `held` 1 below them.
+param_load_shape :: proc(c: ^Compiler, type: Type_Id) -> (shape: []Carrier_Path, held: int) {
+	if type_is_carrier(c, type) {
+		return carrier_pointee_shape(c, type), 0
+	}
+	return carrier_shape(c, type), 1
+}
+
 // Every place inside a value of this type that can hold a borrow.
 carrier_shape :: proc(c: ^Compiler, type: Type_Id) -> []Carrier_Path {
 	if type == INVALID_TYPE {

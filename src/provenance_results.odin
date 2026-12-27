@@ -493,14 +493,21 @@ prov_substitute_result :: proc(
 			through, held = operands.spreads, split ? operands.elements : through
 			held_type = slice_element(graph.k.c, held_type)
 		}
-		shape := prov_parameter_pointee_shape(graph, v, index)
+		shape, below := prov_parameter_load_shape(graph, v, index)
+		// A record holds the carriers its loads start along, whatever lent it.
+		if below > 0 {
+			through, held = nil, through
+			if stored, found := prov_inout_stored(graph, v, index); found {
+				held = stored
+			}
+		}
 		remaining := depths
 		for depth in next_load_depth(&remaining) {
 			// A load narrowed to some of the pointee's paths goes along only
 			// those, and so do the loads below it, the last along its own.
 			loaded: []int
-			for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, graph.alloc) {
-				loaded = prov_join(graph, loaded, prov_load_held(graph, held, held_type, depth, route, type, v.span))
+			for route in result_load_routes(graph.k.c, dependencies, index, depth, shape, below, graph.alloc) {
+				loaded = prov_join(graph, loaded, prov_load_held(graph, held, held_type, depth + below, route, type, v.span))
 				loaded = prov_join(graph, loaded, prov_load_deep(graph, through, v.span, depth, route, prov_held_by_value(graph.k.c, type)))
 			}
 			named := prov_types_named(graph, v, index, depth)
@@ -625,15 +632,15 @@ prov_load_held :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, depth: in
 	return prov_load_deep(graph, selected, span, depth - 1, Load_Route{last = route.last}, prov_held_by_value(graph.k.c, copied))
 }
 
-// The carrier paths of what one load through parameter `index` reads. A
-// `self: ^` receiver's signature type is the pointee itself.
+// `param_load_shape` of parameter `index`. A `self: ^` receiver's signature type is the
+// pointee itself.
 @(private)
-prov_parameter_pointee_shape :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int) -> []Carrier_Path {
+prov_parameter_load_shape :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int) -> (shape: []Carrier_Path, held: int) {
 	type := prov_parameter_type(graph, v, index)
 	if input := prov_input_call(graph, v); index == 0 && input.has_receiver && input.receiver == .Borrow {
-		return carrier_shape(graph.k.c, type)
+		return carrier_shape(graph.k.c, type), 0
 	}
-	return carrier_pointee_shape(graph.k.c, type)
+	return param_load_shape(graph.k.c, type)
 }
 
 @(private)

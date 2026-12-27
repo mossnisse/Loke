@@ -788,6 +788,11 @@ checklist.
   `spawn add(&mut state)` with `state.view = values`. It is `L0731`. Upgrade by passing a borrow of the
   storage itself, by taking what the block needs before the first `spawn`, or by using the parameter
   after the join.
+- The inferred contract of a callback that reads two or more loads below a record it is given by value or
+  `inout` says which fields those loads go along ([Procedure result
+  contracts](docs/design.md#procedure-result-contracts)). With `F :: type_of(first)`, where `first`
+  returns `p.lexer.a`, `f: F = second;` was accepted where `second` returns `p.lexer.b`. It is `L0645`.
+  Upgrade by writing the procedure type out, or by taking `type_of` a procedure that may return either.
 
 ### Added
 
@@ -1966,6 +1971,11 @@ checklist.
 - A type that an expression computes has all of its members ([`type` and
   `typeid`](docs/design.md#type-and-typeid)): `field.type.from_int(1)`, `field.type.values()`, and a
   procedure group or generic procedure of `(A if WIDE else B)` were `L0408`, `L0396`, and `L0431`.
+- What a procedure reads two or more loads below a record it is given by value or `inout` no longer
+  counts as borrowing what is stored beside it ([Procedure result
+  contracts](docs/design.md#procedure-result-contracts)). With `Parser` holding a `^mut Lexer`, and the
+  lexer its text and a mutable error list, `a := word(parser); b := word(parser);` was `L0641` where
+  `word` returns `parser.lexer.source`, though not where it takes a pointer.
 
 ## [0.11.0] - 2026-12-06
 

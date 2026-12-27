@@ -121,9 +121,9 @@ Prov_Root :: struct {
 	// standing for what that many loads through it read. The last stands for
 	// every depth from its own on.
 	content_loans: []Loan_Id,
-	// A carrier `Param` whose pointee has carrier paths: per path of
-	// `carrier_pointee_shape`, and per load depth as `content_loans`, the
-	// `content` loan standing for what that many loads read when the first goes
+	// A `Param` whose loads may start along several carrier paths: per path of
+	// `param_load_shape`, and per load depth as `content_loans`, the
+	// `content` loan standing for what that many loads read when they start
 	// along that path, so a result read out of one field does not name its
 	// siblings (design.md "Procedure result contracts").
 	pointee_loans: [][]Loan_Id,
@@ -204,8 +204,9 @@ Prov_Loan :: struct {
 	content: bool,
 	// A `content_loans` entry: how many loads below the parameter it stands for.
 	depth: int,
-	// A `pointee_loans` entry: the position in `carrier_pointee_shape` of the
-	// path its first load goes along, plus one; zero for every other loan.
+	// A `pointee_loans` entry, or the loan of a carrier a record parameter holds: the
+	// position in `param_load_shape` of the path its loads start along, plus one; zero
+	// for every other loan.
 	pointee: int,
 	// A loan of one of the carriers in the storage a chain of loads leads to, each
 	// load between reading one carrier (`prov_caller_slots`): its position in that
@@ -2449,7 +2450,11 @@ load_pointee_paths :: proc(state: ^Prov_Solve, root: Prov_Root, path: []Proj_Ste
 		return false
 	}
 	graph := state.graph
+	// A record parameter holds what its paths name in slots of its own.
 	shape := carrier_pointee_shape(graph.k.c, symbol_of(graph.k.c, root.symbol).type)
+	if len(shape) == 0 {
+		return false
+	}
 	marked := false
 	for loans, position in root.pointee_loans {
 		if paths_overlap(shape[position].steps, path) {

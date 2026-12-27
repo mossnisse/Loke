@@ -33,6 +33,7 @@ by_owner :: proc(ps: move [dynamic][]mut int) -> int { r: int; parallel { spawn 
 by_state :: proc(s: ^State) -> int { r: int; parallel { spawn r = work(); s^.view[0] += 1; } return r; }
 through :: proc(p: []mut int) -> int { return by_view(p); }
 two_down :: proc(d: Deep) -> int { return by_state(d.state); }
+beside_down :: proc(d: Deep) -> int { return beside(d.state); }
 swapped :: proc(p, q: []mut int, n: int) -> int {
 	r: int;
 	if (n > 0) { return swapped(q, p, n - 1); }
@@ -104,6 +105,7 @@ accepted :: proc() {
 	_ = reads(values);
 	{ s := State{values, mine[mut :], 0}; _ = beside(&mut s); }
 	{ s := State{values, mine[mut :], 0}; _ = beside_value(s); }
+	{ s := State{values, mine[mut :], 0}; _ = beside_down(Deep{state = &mut s}); }
 	{ s := State{view = values}; d := Deep{&mut s, mine[mut :]}; _ = beside_deep(&d); }
 }
 

@@ -1,0 +1,78 @@
+// design.md "Procedure result contracts": a record a parameter holds, passed by value or
+// `inout`, holds the first carriers itself, and a load below it keeps which of them it
+// starts along and which path its last load goes along, as one through a pointer does.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+Items :: [dynamic]int;
+Lexer :: struct { source: string_view, log: ^mut Items, seen: []int }
+One :: struct { lexer: ^mut Lexer }
+Parser :: struct { lexer: ^mut Lexer, name: string_view, other: ^mut Lexer }
+Outer :: struct { parser: Parser }
+Node :: struct { items: ^mut Items, next: ^mut Node }
+Cursor :: struct { at: ^mut Node }
+
+word :: proc(p: One) -> string_view { return p.lexer.source; }
+word_in :: proc(p: inout One) -> string_view { return p.lexer.source; }
+word_down :: proc(o: Outer) -> string_view { return o.parser.lexer.source; }
+seen :: proc(p: One) -> []int { return p.lexer.seen; }
+seen_in :: proc(p: inout One) -> []int { return p.lexer.seen; }
+logged :: proc(p: One) -> []int { return p.lexer.log^[:]; }
+others :: proc(p: Parser) -> []int { return p.other.log^[:]; }
+others_in :: proc(p: inout Parser) -> []int { return p.other.log^[:]; }
+others_log :: proc(p: inout Parser) -> ^mut Items { return p.other.log; }
+swapped :: proc(p: inout Parser) -> []int { p.lexer, p.other = p.other, p.lexer; return p.lexer.log^[:]; }
+last_of :: proc(c: Cursor) -> []int { return c.at.next.next.next.next.next.items^[:]; }
+exchange_logs :: proc(p: Parser) { p.lexer.log, p.other.log = p.other.log, p.lexer.log; }
+
+logged_cleared :: proc(p: One) { view := logged(p); p.lexer.log^.clear(); fmt.println(view); }
+others_cleared :: proc(p: Parser) { view := others(p); p.other.log^.clear(); fmt.println(view); }
+others_cleared_in :: proc(p: inout Parser) { view := others_in(inout p); p.other.log^.clear(); fmt.println(view); }
+swapped_cleared :: proc(p: inout Parser) { view := swapped(inout p); p.lexer.log^.clear(); fmt.println(view); }
+deep_cleared :: proc(c: Cursor) { view := last_of(c); c.at.next.next.next.next.next.items^.clear(); fmt.println(view); }
+exchanged :: proc(p: Parser) { view := p.lexer.log^[:]; exchange_logs(p); fmt.println(view); }
+
+seen_dropped :: proc() {
+	log := Items{1};
+	tokens := Items{2};
+	lexer := Lexer{"", &mut log, tokens[:]};
+	parser := One{&mut lexer};
+	view := seen_in(inout parser);
+	tokens.clear();
+	fmt.println(view);
+}
+
+region_left :: proc() {
+	first := Items{};
+	second := Items{};
+	one := Lexer{"", &mut first, {}};
+	two := Lexer{"", &mut second, {}};
+	parser := Parser{&mut one, "", &mut two};
+	{
+		arena := mem.Arena.init();
+		log := others_log(inout parser);
+		log^ = make(Items, 1, arena.allocator());
+	}
+	fmt.println(second[0]);
+}
+
+// What is stored beside is no part of the result.
+twice :: proc(p: One) { a := word(p); b := word(p); fmt.println(a, b); }
+twice_in :: proc(p: inout One) { a := word_in(inout p); b := word_in(inout p); fmt.println(a, b); }
+twice_down :: proc(o: Outer) { a := word_down(o); b := word_down(o); fmt.println(a, b); }
+twice_through :: proc(p: One) { read := word; a := read(p); b := read(p); fmt.println(a, b); }
+beside :: proc(p: Parser) { view := others(p); p.lexer.log^.clear(); fmt.println(view); }
+beside_in :: proc(p: inout Parser) { view := others_in(inout p); p.lexer.log^.clear(); fmt.println(view); }
+seen_beside :: proc() {
+	log := Items{1};
+	tokens := Items{2};
+	lexer := Lexer{"", &mut log, tokens[:]};
+	parser := One{&mut lexer};
+	view := seen(parser);
+	log.clear();
+	fmt.println(view);
+}
+
+main :: proc() {}
