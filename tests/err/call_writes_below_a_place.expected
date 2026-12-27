@@ -1,0 +1,36 @@
+L0641
+@33:79
+`node` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@34:79
+`node` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@35:79
+this value cannot be used here: a read-only reborrow of it is still in use
+L0641
+@36:82
+`pair` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@37:87
+`table` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@40:47
+`node` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@41:58
+`node` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@42:53
+`node` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@43:61
+`source` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@52:77
+`leaf` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@53:55
+`leaf` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@54:78
+`all` cannot be used here: a read-only reborrow of it is still in use

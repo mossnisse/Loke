@@ -594,7 +594,7 @@ prov_use_reached :: proc(graph: ^Flow_Graph, slots: []int, parameter: Type_Id, s
 	if !prov_carrier_reaches_mutable(c, parameter) {
 		return -1
 	}
-	return prov_load_reached(graph, prov_leading_to_mutable(graph, slots), span, reads_only = copy && !carrier_is_mutable(c, parameter))
+	return prov_load_reached(graph, slots, span, reads_only = copy && !carrier_is_mutable(c, parameter))
 }
 
 // A write through each mutable carrier that the load into `reached` read, and through no
@@ -613,15 +613,26 @@ prov_carrier_reaches_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	return type_is_carrier(c, type) && !type_is_region_provider(c, type) && type_leads_to_mutable(c, type)
 }
 
-// One load of all that the carriers in `slots` reach, into a slot of its own.
+// design.md "Weakening and reborrows": code given `slots` uses every mutable carrier they
+// lead to, at any depth and whatever way it was given them, so a live reborrow of any of it
+// is a conflict. One load of them all, into a slot of its own, or -1 when they lead to none.
+// A carrier whose type leads to none is left out: the storage it names may be of another
+// type that does, as a view split out of a view borrows that view. The code is still given
+// it, so a reborrow it holds is no conflict (`Prov_Event.beside`).
 @(private = "file")
-prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_only: bool, repeats_inner := false) -> int {
-	if len(slots) == 0 {
+prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_only := false, repeats_inner := false, beside: []int = nil) -> int {
+	c := graph.k.c
+	into := make([dynamic]int, 0, len(slots), graph.alloc)
+	for slot in slots {
+		type := prov_held_in(graph, slot).type
+		if !type_is_carrier(c, type) || type_leads_to_mutable(c, type) { append(&into, slot) }
+	}
+	if len(into) == 0 {
 		return -1
 	}
 	graph.has_content_load = true
 	slot := prov_temp_slot(graph)
-	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = slots, load = .Deep, span = span, reads_only = reads_only, repeats_inner = repeats_inner})
+	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = into[:], load = .Deep, span = span, reads_only = reads_only, repeats_inner = repeats_inner, beside = prov_join(graph, slots, beside)})
 	return slot
 }
 
@@ -650,15 +661,11 @@ prov_use_reached_in_record :: proc(
 	for slot in held {
 		// One standing for every carrier below its path may point at anything.
 		holds := prov_held_in(graph, slot)
-		if graph.prov_slots[slot].borrow != nil || !holds.carrier || holds.type != INVALID_TYPE && !prov_carrier_reaches_mutable(c, holds.type) {
-			continue
+		if graph.prov_slots[slot].borrow == nil && holds.carrier && !type_is_region_provider(c, holds.type) {
+			append(&carriers, slot)
 		}
-		append(&carriers, slot)
 	}
-	if len(carriers) > 0 {
-		graph.has_content_load = true
-		reached := prov_temp_slot(graph)
-		prov_emit(graph, Prov_Event{kind = .Load, slot = reached, into = carriers[:], load = .Deep, span = span, repeats_inner = true})
+	if reached := prov_load_reached(graph, carriers[:], span, repeats_inner = true); reached >= 0 {
 		prov_write_reached(graph, reached, span, "mutable argument")
 	}
 }
@@ -705,16 +712,13 @@ prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][
 	into := borrowed
 	for argument, index in v.bound {
 		parameter := prov_parameter_type(graph, v, index)
-		info := underlying_info(c, parameter)
-		held := parameter
-		if info != nil && type_is_carrier(c, parameter) {
-			held = info.element
-		} else if argument != nil {
+		is_carrier := type_is_carrier(c, parameter)
+		if !is_carrier && argument != nil {
 			// A record passed by value hands over the carriers its place holds.
 			into = prov_join(graph, into, prov_carrier_slots(graph, argument))
 		}
-		reaches ||= type_carries_borrow(c, held).mutable ||
-		            type_leads_to_mutable(c, held) && !(call_packs(v, index) && !prov_pack_may_write(graph, v))
+		reaches ||= !is_carrier && type_carries_borrow(c, parameter).mutable ||
+		            type_leads_to_mutable(c, parameter) && !(call_packs(v, index) && !prov_pack_may_write(graph, v))
 	}
 	if !reaches {
 		return
@@ -738,9 +742,23 @@ prov_use_reached_in_place :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: []
 		            index == 0 && prov_dispatches_on_view(c, v) || call_packs(v, index) && prov_pack_may_write(graph, v)
 		mutable := type_holds_or_leads_to_mutable(c, type)
 		if by_place && mutable {
-			prov_write_held(graph, actuals[index], place_root_symbol(argument), v.span, "mutable argument")
+			span := argument == nil ? v.span : expr_span(argument)
+			held := call_packs(v, index) ? actuals[index] : prov_of_place(graph, actuals[index])
+			prov_write_held(graph, held, place_root_symbol(argument), span, "mutable argument", beside = actuals[index])
 		}
 	}
+}
+
+// Of what an argument lends, the borrow of its place where it was reached through a
+// carrier: that leads to all the rest, which the place holds, and says which place it is.
+@(private = "file")
+prov_of_place :: proc(graph: ^Flow_Graph, lent: []int) -> []int {
+	#reverse for slot, index in lent {
+		if slot in graph.place_loan_of {
+			return lent[index:][:1]
+		}
+	}
+	return lent
 }
 
 // Whether a callee may write through what the variadic pack of `v` holds: not where it only
@@ -784,15 +802,17 @@ prov_leading_to_mutable :: proc(graph: ^Flow_Graph, slots: []int) -> []int {
 	return others
 }
 
-// Code given the value of `id`, which holds `held` or is the place `held` lends, may write
-// through each mutable carrier there and below.
+// Code given the value of `id`, which holds `held` or is the place `held` lends, uses each
+// mutable carrier there and below, and may write through it. `beside` is what else the
+// code is given, read out of the place `held` lends.
 @(private)
-prov_write_held :: proc(graph: ^Flow_Graph, held: []int, id: Symbol_Id, span: Span, verb: string) {
+prov_write_held :: proc(graph: ^Flow_Graph, held: []int, id: Symbol_Id, span: Span, verb: string, beside: []int = nil) {
 	others, _ := prov_split_read_only(graph, held)
 	into := prov_leading_to_mutable(graph, held)
 	if len(into) == 0 {
 		return
 	}
+	prov_load_reached(graph, held, span, repeats_inner = true, beside = beside)
 	graph.has_content_load = true
 	reached := prov_temp_slot(graph)
 	if sym := symbol_of(graph.k.c, id); sym != nil {
@@ -820,9 +840,8 @@ prov_use_reached_beside :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]
 	#reverse for _, step in v.bound {
 		index := call_slot_at(v, step)
 		type := prov_parameter_type(graph, v, index)
-		pointer := param_mode_is_pointer(prov_input_call(graph, v).arguments[index].mode)
-		if reborrows && (prov_carrier_reaches_mutable(c, type) || pointer && type_carries_borrow(c, type).mutable) {
-			prov_load_reached(graph, actuals[index], v.span, reads_only = false, repeats_inner = true)
+		if reborrows && prov_carrier_reaches_mutable(c, type) {
+			prov_load_reached(graph, actuals[index], v.span, repeats_inner = true)
 		}
 		reborrows ||= type_carries_borrow(c, type).any
 	}

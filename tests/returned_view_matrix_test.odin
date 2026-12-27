@@ -200,3 +200,231 @@ returned_program :: proc(family: Returned_Family, form: Returned_Form) -> (strin
 	strings.write_string(&b, "main :: proc() {}\n")
 	return strings.to_string(b), cases[:]
 }
+
+// What a body calls a procedure on: how it got the value, and how it writes the value's
+// place, a pointer to it, a mutable one, and an `inout` or moved argument. An empty one is
+// what the body cannot write. `first` and `last` are written around the rest of the body.
+@(private = "file")
+Written_Caller :: struct {
+	name, parameter, first, last:        string,
+	place, pointer, mutable, lent, moved: string,
+	view:                                string, // a `dyn` view of it
+}
+
+@(private = "file")
+WRITTEN_CALLERS :: []Written_Caller{
+	{name = "pointer", parameter = "s: ^TYPE", place = "s^", pointer = "s"},
+	{name = "mutable_pointer", parameter = "s: ^mut TYPE", place = "s^", pointer = "s", mutable = "s", lent = "inout s^"},
+	{name = "value", parameter = "s: TYPE", place = "s", pointer = "&s"},
+	{name = "inout", parameter = "s: inout TYPE", place = "s", pointer = "&s", mutable = "&mut s", lent = "inout s"},
+	{name = "local", parameter = "x: TYPE", first = "s := x; ", place = "s", pointer = "&s", mutable = "&mut s", lent = "inout s", moved = "move(s)"},
+	{name = "field", parameter = "h: ^mut Holder", place = "h.held", pointer = "&h.held", mutable = "&mut h.held", lent = "inout h.held"},
+	{name = "loop", parameter = "l: ^mut [2]TYPE", first = "foreach (&mut s in l^) { ", last = " }", place = "s", pointer = "&s", mutable = "&mut s", lent = "inout s"},
+	{name = "read_only_loop", parameter = "l: ^[2]TYPE", first = "foreach (s in l^) { ", last = " }", place = "s", pointer = "&s"},
+	{name = "slice_loop", parameter = "l: []mut TYPE", first = "foreach (&mut s in l) { ", last = " }", place = "s", pointer = "&s", mutable = "&mut s", lent = "inout s"},
+	{name = "view", parameter = "s: dyn Lent", view = "s"},
+	{name = "local_view", parameter = "x: dyn Lent", first = "s := x; ", view = "s"},
+}
+
+// A way to take the view, or to write what it is of. Each word in capitals is what the
+// caller writes there, and `BELOW` leads from the value to the `Items`.
+@(private = "file")
+Written_Way :: struct {
+	name, text: string,
+	lends:      bool, // whether the caller must be able to lend the place `inout`
+}
+
+@(private = "file")
+WRITTEN_VIEWS :: []Written_Way{
+	{name = "in_place", text = "PLACE.BELOW^[:]"},
+	{name = "pointer", text = "view_pointer(POINTER)"},
+	{name = "mutable_pointer", text = "view_mutable(MUTABLE)"},
+	{name = "value", text = "view_value(PLACE)"},
+	{name = "inout", text = "view_inout(LENT)"},
+	{name = "self", text = "PLACE.view()"},
+	{name = "self_pointer", text = "PLACE.view_lent()"},
+	{name = "self_inout", text = "PLACE.view_inout()", lends = true},
+	{name = "generic", text = "view_generic(POINTER)"},
+	{name = "dyn", text = "view_dyn((dyn Lent)(POINTER))"},
+	{name = "slot", text = "VIEW.view()"},
+	{name = "slot_pointer", text = "VIEW.view_lent()"},
+	{name = "dyn_passed", text = "view_dyn(VIEW)"},
+}
+
+@(private = "file")
+WRITTEN_WRITES :: []Written_Way{
+	{name = "in_place", text = "PLACE.BELOW^.clear();"},
+	{name = "pointer", text = "clear_pointer(POINTER);"},
+	{name = "mutable_pointer", text = "clear_mutable(MUTABLE);"},
+	{name = "value", text = "clear_value(PLACE);"},
+	{name = "inout", text = "clear_inout(LENT);"},
+	{name = "move", text = "clear_moved(MOVED);"},
+	{name = "self", text = "PLACE.clear();"},
+	{name = "self_pointer", text = "PLACE.clear_lent();"},
+	{name = "self_inout", text = "PLACE.clear_inout();", lends = true},
+	{name = "generic", text = "clear_generic(POINTER);"},
+	{name = "generic_value", text = "clear_generic_value(PLACE);"},
+	{name = "dyn", text = "clear_dyn((dyn Lent)(POINTER));"},
+	{name = "dyn_mut", text = "clear_dyn_mut((dyn mut Written)(MUTABLE));"},
+	{name = "pack", text = "clear_pack(POINTER);"},
+	{name = "procedure_pointer", text = "q: proc(k: ^TYPE) = clear_pointer; q(POINTER);"},
+	{name = "procedure_value", text = "q: proc(k: TYPE) = clear_value; q(PLACE);"},
+	{name = "procedure_inout", text = "q: proc(k: inout TYPE) = clear_inout; q(LENT);"},
+	{name = "closure", text = "q := proc() capture(c = POINTER) { c.BELOW^.clear(); }; q();"},
+	{name = "closure_mutable", text = "q := proc() capture(c = MUTABLE) { c.BELOW^.clear(); }; q();"},
+	{name = "closure_passed", text = "q := proc() capture(c = POINTER) { c.BELOW^.clear(); }; run(q);"},
+	{name = "slot", text = "VIEW.clear();"},
+	{name = "slot_pointer", text = "VIEW.clear_lent();"},
+	{name = "dyn_passed", text = "clear_dyn(VIEW);"},
+}
+
+@(private = "file")
+WRITTEN_PRELUDE :: `package main;
+Items :: [dynamic]int;
+S1 :: struct { log: ^mut Items }
+S2 :: struct { n: ^mut S1 }
+S3 :: struct { n: ^mut S2 }
+S4 :: struct { n: ^mut S3 }
+S5 :: struct { n: ^mut S4 }
+Holder :: struct { held: TYPE, count: int }
+Lent :: interface($Self: type) {
+	slot view: proc(self) -> []int;
+	slot view_lent: proc(self: ^) -> []int;
+	slot clear: proc(self);
+	slot clear_lent: proc(self: ^);
+}
+Written :: interface($Self: type) { slot clear_inout: proc(self: inout); }
+impl TYPE {
+	view :: proc(self) -> []int { return self.BELOW^[:]; }
+	view_lent :: proc(self: ^) -> []int { return self.BELOW^[:]; }
+	view_inout :: proc(self: inout) -> []int { return self.BELOW^[:]; }
+	clear :: proc(self) { self.BELOW^.clear(); }
+	clear_lent :: proc(self: ^) { self.BELOW^.clear(); }
+	clear_inout :: proc(self: inout) { self.BELOW^.clear(); }
+}
+view_pointer :: proc(k: ^TYPE) -> []int { return k.BELOW^[:]; }
+view_mutable :: proc(k: ^mut TYPE) -> []int { return k.BELOW^[:]; }
+view_value :: proc(k: TYPE) -> []int { return k.BELOW^[:]; }
+view_inout :: proc(k: inout TYPE) -> []int { return k.BELOW^[:]; }
+view_generic :: proc(k: ^$G) -> []int { return k.view_lent(); }
+view_dyn :: proc(k: dyn Lent) -> []int { return k.view(); }
+clear_pointer :: proc(k: ^TYPE) { k.BELOW^.clear(); }
+clear_mutable :: proc(k: ^mut TYPE) { k.BELOW^.clear(); }
+clear_value :: proc(k: TYPE) { k.BELOW^.clear(); }
+clear_inout :: proc(k: inout TYPE) { k.BELOW^.clear(); }
+clear_moved :: proc(k: move TYPE) { k.BELOW^.clear(); }
+clear_generic :: proc(k: ^$G) { k.clear_lent(); }
+clear_generic_value :: proc(k: $G) { k.clear_lent(); }
+clear_dyn :: proc(k: dyn Lent) { k.clear_lent(); }
+clear_dyn_mut :: proc(k: dyn mut Written) { k.clear_inout(); }
+clear_pack :: proc(ks: ..^TYPE) { foreach (k in ks) { k.BELOW^.clear(); } }
+run :: proc(q: dyn proc()) { q(); }
+`
+
+// design.md "Weakening and reborrows": a call uses every mutable carrier it can reach
+// through an argument, at any depth and however the argument is passed. So each way to
+// write what a view is of, after each way to take it, is refused while the view is in use
+// and accepted once it is not.
+@(test)
+written_by_call_matrix :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	os.make_directory(RETURNED_DIR)
+	Case :: struct {
+		name:          string,
+		line:          int, // with the view used after the write; the next has it used before
+	}
+	jobs := make([]Exec, 5, context.temp_allocator)
+	cases := make([][dynamic]Case, len(jobs), context.temp_allocator)
+	for &job, index in jobs {
+		type, below := fmt.tprintf("S%d", index + 1), strings.repeat("n.", index, context.temp_allocator)
+		below = fmt.tprintf("%slog", below)
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, written_fill(WRITTEN_PRELUDE, {}, type, below))
+		line := strings.count(WRITTEN_PRELUDE, "\n")
+		cases[index] = make([dynamic]Case, context.temp_allocator)
+		for caller in WRITTEN_CALLERS {
+			for view in WRITTEN_VIEWS {
+				if !written_applies(view, caller) {
+					continue
+				}
+				for write in WRITTEN_WRITES {
+					if !written_applies(write, caller) || view.name == "in_place" && write.name == "in_place" {
+						continue
+					}
+					name := fmt.tprintf("%s_%s_%s", caller.name, view.name, write.name)
+					append(&cases[index], Case{name, line + 1})
+					uses := "_ = v[0];"
+					for order, which in ([2][2]string{{write.text, uses}, {uses, write.text}}) {
+						text := fmt.tprintf(
+							"case_%s_%d :: proc(%s) {{ %sv := %s; %s %s%s }}\n",
+							name, which, caller.parameter, caller.first, view.text, order[0], order[1], caller.last,
+						)
+						strings.write_string(&b, written_fill(text, caller, type, below))
+						line += 1
+					}
+				}
+			}
+		}
+		// What makes `TYPE` a type a `dyn Lent` may view.
+		fmt.sbprintf(&b, "main :: proc() {{}}\nviewed :: proc(k: ^%s) {{ _ = view_dyn((dyn Lent)(k)); }}\n", type)
+		path := fmt.tprintf("%s/written_%s.loke", RETURNED_DIR, type)
+		if !testing.expectf(t, os.write_entire_file(path, b.buf[:]) == nil, "%s: cannot write", path) {
+			return
+		}
+		job.command = make([]string, 6, context.temp_allocator)
+		copy(job.command, []string{compiler_path(), path, "-emit-ll", "-copy-cost=off", "-o", fmt.tprintf("%s/written_%s.ll", RETURNED_DIR, type)})
+	}
+	exec_all(jobs)
+	for job, index in jobs {
+		depth := index + 1
+		errors := matrix_errors(string(job.stderr))
+		if !testing.expectf(t, job.err == nil && matrix_exit_matches_diagnostics(job.state, errors), "depth %d: cannot compile: %v", depth, job.err) {
+			continue
+		}
+		refused := make(map[int]bool, context.temp_allocator)
+		first := cases[index][0].line
+		for error in errors {
+			owned := error.code == "L0511" || error.code == "L0512" || error.code == "L0641"
+			testing.expectf(t, owned && error.line >= first, "depth %d:%d: unexpected %s", depth, error.line, error.code)
+			refused[error.line] = true
+		}
+		for entry in cases[index] {
+			testing.expectf(t, refused[entry.line], "depth %d:%d: %s: accepted while the view is in use", depth, entry.line, entry.name)
+			testing.expectf(t, !refused[entry.line + 1], "depth %d:%d: %s: refused once the view is done with", depth, entry.line + 1, entry.name)
+		}
+	}
+}
+
+// The words of a `Written_Way` a caller fills in.
+@(private = "file")
+written_words :: proc(caller: Written_Caller) -> [6][2]string {
+	return {
+		{"PLACE", caller.place}, {"POINTER", caller.pointer}, {"MUTABLE", caller.mutable}, {"LENT", caller.lent},
+		{"MOVED", caller.moved}, {"VIEW", caller.view},
+	}
+}
+
+@(private = "file")
+written_applies :: proc(way: Written_Way, caller: Written_Caller) -> bool {
+	if way.lends && caller.lent == "" {
+		return false
+	}
+	for word in written_words(caller) {
+		if word[1] == "" && strings.contains(way.text, word[0]) {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+written_fill :: proc(text: string, caller: Written_Caller, type, below: string) -> string {
+	out, _ := strings.replace_all(text, "TYPE", type, context.temp_allocator)
+	out, _ = strings.replace_all(out, "BELOW", below, context.temp_allocator)
+	for word in written_words(caller) {
+		if word[1] != "" {
+			out, _ = strings.replace_all(out, word[0], word[1], context.temp_allocator)
+		}
+	}
+	return out
+}

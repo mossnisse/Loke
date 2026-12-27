@@ -1,5 +1,5 @@
 L0641
-@34:2
+@34:14
 `row` cannot be used here: a read-only reborrow of it is still in use
 L0641
 @40:2
@@ -14,10 +14,10 @@ L0641
 @58:2
 `rows` cannot be used here: a read-only reborrow of it is still in use
 L0641
-@64:2
+@64:14
 `row` cannot be used here: a read-only reborrow of it is still in use
 L0641
-@71:3
+@71:15
 `row` cannot be used here: a read-only reborrow of it is still in use
 L0641
 @78:22
@@ -56,5 +56,5 @@ L0641
 @168:21
 `board` cannot be used here: a reserved reborrow of it is still in use
 L0641
-@169:27
+@169:38
 `board` cannot be used here: a mutable reborrow of it is still in use

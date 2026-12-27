@@ -440,6 +440,9 @@ Prov_Event :: struct {
 	// Checks nothing when a diagnostic was reported inside its span: it uses again
 	// what an expression there used, and one report of that is enough.
 	repeats_inner: bool,
+	// `Load`: all that a call's argument holds, where `into` is only the borrow of its place
+	// or leaves out what leads nowhere (`prov_load_reached`).
+	beside: []int,
 	// Nil, or the call whose default this is an event of, which is where it is reported.
 	default_of:    ^Default_Use,
 	// The span of the call whose start runs this event of a reserved loan

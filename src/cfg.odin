@@ -1876,14 +1876,17 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 	// element only when it runs, so the element's own borrows are read on entering the body, not on the way
 	// out: a copy of the last element may outlive the loop.
 	head_reads, step_reads: []int = iterated, nil
-	if !place_loop && len(elements) > 0 {
+	// Of a place reached through a carrier, a step finds what the element it lends holds
+	// (`walk_foreach_binding_provenance`), so what the header read is not held.
+	lends_pointed := (place_loop || s.borrows) && s.kind != .Protocol && len(through) > 0
+	if (!place_loop || lends_pointed) && len(elements) > 0 {
 		outer := make([dynamic]int, 0, len(iterated), graph.alloc)
 		for slot in iterated {
 			if !slice.contains(elements, slot) {
 				append(&outer, slot)
 			}
 		}
-		head_reads, step_reads = outer[:], elements
+		head_reads, step_reads = outer[:], lends_pointed ? nil : elements
 	}
 	if len(head_reads) > 0 {
 		prov_emit(graph, Prov_Event{

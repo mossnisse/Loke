@@ -18,8 +18,12 @@ checklist.
   `Node`, or a receiver, and `view` then read freed memory. So was `items := n.rows[i].items;
   n.rows[0].items^.clear();`, and a write two loads below a `^Node` while a pointer read from there is
   in use, with no call. So was `view := source.view(); source.wipe();` through a `dyn Source` parameter,
-  where the program converts to `dyn Source` a type that holds a mutable pointer. It is `L0641`. Upgrade
-  by ending the use of `view` before the write, by taking it again after, or by returning a copy.
+  where the program converts to `dyn Source` a type that holds a mutable pointer. The write may be a
+  call too, or a `drop` hook: `view := view_of(n); empty(inout n);` and `view := n.view(); n.empty();`
+  were accepted where `empty` is given `n` as `inout`, a receiver, or a `dyn` view. A call is taken to
+  write all it can reach, so `n.size()` ends the use of `view` as well, as it already did with one load
+  below `n` instead of two. It is `L0641`. Upgrade by ending the use of `view` before the write or the
+  call, by taking it again after, by passing the call only the part it needs, or by returning a copy.
 - What a call leaves of an `@(escape=static)` argument in a global it writes is in use where the caller
   later uses that global ([Retaining a borrow](docs/design.md#retaining-a-borrow)). With
   `publish(items)` storing `items^[:]` in the global `shared`, `publish(items); items^.clear();
@@ -1262,6 +1266,10 @@ checklist.
 
 ### Fixed
 
+- A loop over what a pointer points at, as `foreach (&mut row in rows^)`, lets its body pass the element
+  to a call where the element holds a mutable pointer or view ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). `fill(&mut row);` was `L0641` there, though not
+  in a loop over a slice or a local.
 - On Linux a procedure whose frame is larger than a page touches each page of it as it starts, as it
   did on Windows. Near the end of the stack one with a large local could reach past the page the system
   keeps unmapped below, into memory that belongs to something else, instead of [ending the
