@@ -120,6 +120,10 @@ try {
         throw "os.remove_all deletes through the Windows shell; use remove_tree"
     }
 
+    # Tests that run at once make their directories in this one. In a new checkout two
+    # could make it at the same moment, which on Linux fails the one that lost.
+    New-Item -ItemType Directory -Force tests/tmp | Out-Null
+
     # Memory tracking stays on here: the unit tests are where a leak in the
     # compiler shows up, and it costs a fraction of a second. Vet covers the test
     # code too; `-vet-packages` keeps it out of Odin's own `core:testing`.
