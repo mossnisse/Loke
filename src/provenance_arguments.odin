@@ -112,7 +112,7 @@ prov_borrowed_argument :: proc(
 	// design.md "Iteration adapters": a map view borrows the map.
 	what := index == 0 && .Returns_View in CONTAINER_OP_EFFECTS[input.container] ? "view" : "borrow"
 	held := walk_flow_expr(graph, argument)
-	loan := prov_borrow_argument(graph, v, index, argument, what)
+	loan := prov_borrow_argument(graph, v, argument, what)
 	// A `value: T` callee shares the owner's allocations only for the call
 	// (design.md "Parameter semantics and ABI lowering"): the argument stays
 	// borrowed until it returns, but the result cannot derive from it. So with a
@@ -150,25 +150,20 @@ prov_copied_first :: proc(graph: ^Flow_Graph, index: int, operand: Expr, input: 
 @(private = "file")
 prov_hold_copied :: proc(graph: ^Flow_Graph, v: ^Expr_Call, operand: Expr, reserved: ^[dynamic]Prov_Reserved) -> []int {
 	held := walk_flow_expr(graph, operand)
-	hold := prov_borrow_argument(graph, v, -1, operand, "borrow")
+	hold := prov_borrow_argument(graph, v, operand, "borrow")
 	prov_end_reserve(graph, reserved, prov_begin_reserve(graph), -1, hold, nil, nil)
 	return held
 }
 
-// The read-only borrow of `argument`, walked already, that argument `index` of `v`
-// makes; -1 for one of a pack.
+// The read-only borrow that `v` makes of its `argument`, which was walked already.
 @(private = "file")
-prov_borrow_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, argument: Expr, what: string) -> (loan: []int) {
+prov_borrow_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, argument: Expr, what: string) -> (loan: []int) {
 	if root, path, ok := prov_place_of(graph, argument); ok && !expression_converts_storage(argument) {
 		loan = prov_borrow(graph, root, path, false, expr_span(argument), what)
 	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true, again = true); through {
 		// `Type.method(&value)`, or a place behind a pointer, which is borrowed as
 		// `&p^.field` is: for that place only (design.md "Weakening and reborrows").
 		loan = prov_place_loan(graph, carriers, below, false, what, argument, borrows = true)
-	} else if index == 0 && prov_dispatches_on_view(graph.k.c, v) {
-		// design.md "Borrowed dynamic interface values": the slot is given the
-		// viewed value, never the view itself, so a temporary view lends only
-		// what it views, which walking it gave.
 	} else if place, in_result := prov_inout_result_place(graph, argument, expr_span(argument)); in_result {
 		loan = place
 	} else {
@@ -732,15 +727,14 @@ prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][
 
 // design.md "Weakening and reborrows": an argument given by its place, as an `inout` one
 // or a receiver is, lets the callee write through each mutable carrier stored there, as
-// `&mut place` does. So does a capturing procedure value, through what it borrowed, a
-// `dyn` view a slot is called on, and each operand of a variadic pack.
+// `&mut place` does. So does a capturing procedure value, through what it borrowed, and
+// each operand of a variadic pack.
 @(private = "file")
 prov_use_reached_in_place :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) {
 	c := graph.k.c
 	for argument, index in v.bound {
 		type := prov_parameter_type(graph, v, index)
-		by_place := param_mode_is_pointer(prov_input_call(graph, v).arguments[index].mode) || type_is_capture_record(c, type) ||
-		            index == 0 && prov_dispatches_on_view(c, v) || call_packs(v, index) && prov_pack_may_write(graph, v)
+		by_place := param_mode_is_pointer(prov_input_call(graph, v).arguments[index].mode) || type_is_capture_record(c, type) || call_packs(v, index) && prov_pack_may_write(graph, v)
 		mutable := type_holds_or_leads_to_mutable(c, type)
 		if by_place && mutable {
 			span := argument == nil ? v.span : expr_span(argument)

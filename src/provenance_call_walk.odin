@@ -306,6 +306,8 @@ prov_load_deep :: proc(
 		}
 		prov_emit(graph, Prov_Event{
 			kind = .Load, slot = slot, into = through, path = along, load = .Deep if depth == from else .Place, span = span,
+			// Copying a read-only carrier only reads what leads to it.
+			reads_only = copied.carrier && !copied.mutable,
 		})
 		through = prov_one(graph, slot)
 	}

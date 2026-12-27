@@ -5039,7 +5039,20 @@ ends, as `&Circle{r = 2}` alone does.
 A slot call through a view is checked as a call of the slot's signature, with
 its parameter modes, reset effects, escape levels, and thread checks, since
 the method behind the view [asks no more](#interface-bodies) than the slot
-states. A method that marks a parameter `@(cross_thread)` is reached only
+states. The slot is given what the view views, so what it returns may borrow that, never
+the view itself, and may outlive the view:
+
+```loke
+Rows :: interface($Self: type) {
+	slot view: proc(self: ^) -> []int;
+}
+
+rows_of :: proc(source: dyn Rows) -> []int {
+	return source.view();       // of what the caller's view views
+}
+```
+
+A method that marks a parameter `@(cross_thread)` is reached only
 through a slot that marks it too:
 
 ```loke

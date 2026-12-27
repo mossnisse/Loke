@@ -23,19 +23,6 @@ A pointer in the same place is an address in the shared object, and a slice of a
 could be one with a length. For the same reason a pointer to an element of a constant slice,
 `&L[0]` with `L :: []int{1, 2};`, is no constant (`L0341`).
 
-### A borrow from a `self: ^` slot of a `dyn` parameter cannot be returned
-
-design.md "Borrowed dynamic interface values" gives a slot the viewed value, which outlives a procedure
-that received the view. What a `self: ^` slot returns is taken to borrow the parameter holding the view
-instead:
-
-```loke
-Source :: interface($Self: type) { slot view: proc(self: ^) -> []int; }
-of :: proc(source: dyn Source) -> []int { return source.view(); }   // error[L0526]
-```
-
-With the slot written `proc(self)` it is accepted.
-
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union

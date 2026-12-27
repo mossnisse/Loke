@@ -1306,6 +1306,13 @@ checklist.
 - Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
   pointer or a view ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
   `list^.head = list^.head; bump(list);` was `L0641`, though not with `list` an `inout` parameter.
+- What a `self: ^` or `self: inout` slot returns borrows what the `dyn` view it is called on views, and
+  not the variable or parameter holding the view ([Borrowed dynamic interface
+  values](docs/design.md#borrowed-dynamic-interface-values)). `return source.view();` with a `dyn Source`
+  parameter was `L0526`, though not where the slot takes `self`. So was reading through one such
+  result while another is in use, as in `a := items.view(); n := items.count(); print(a[0]);` with a `dyn
+  mut` view, `L0641`, and so was `a := f(items); b := f(items); print(a[0]);` where `f` is a
+  procedure value that returns a read-only view.
 - A loop over what a pointer points at, as `foreach (&mut row in rows^)`, lets its body pass the element
   to a call where the element holds a mutable pointer or view ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). `fill(&mut row);` was `L0641` there, though not
