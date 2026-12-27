@@ -554,6 +554,7 @@ behavioral controls for all of it.
 | What a call leaves in its arguments | `prov_leave_region`, `prov_region_escape_into`, `content_loans`, `prov_mutable_reach`, `prov_load_writable` |
 | `thread_local` borrows, and what a global stores, crossing calls, and callbacks | `Compiler.thread_local_writes`, `Result_Dependencies.contents`, `Callback_Write`, `Callback_Read`, `CALLBACK_RESULT`, `prov_callback_result`, `prov_callback_returned` |
 | Global write and read effects and the callbacks a call passes | `compute_global_writes`, `Body_Summary`, `Called_Parameter`, `Callback_Summary`, `call_parts`, `indirect_call_targets`, `callable_type_targets` in `global_effects.odin`; `prov_copy_effects`, `prov_effect_call` in `provenance_global_effects.odin`; `Expr_Base.copied_as` |
+| What a body reaches of its parameters in a window of its own, and what a call gives it there | `Window_Summary`, `settle_window_summaries`, `window_of_part` in `window_summaries.odin`; `prov_task_arguments`, `prov_hook_task_arguments`, `Prov_Kind.Task_Argument` in `provenance_tasks.odin`; `check_task_argument` in `borrow_tasks.odin` |
 | Thread summaries for `parallel` blocks | `compute_thread_summaries`, `body_global_reach` in `thread_summaries.odin`; `thread_fact_bodies` in `global_effects.odin`; `Body_Summary.reach` and `use`, `Effect_Program.thread_bodies`, `Compiler.thread_facts_pending`, `thread_summaries_wanted` |
 | Bounded merges and the diagnostics that say *may* | `precision.odin`, `Carrier_Path.cut`, `PROV_OFFSET_LIMIT`, `PROV_OFFSET_TOTAL`, `L0641`, `L0646`, `L0647`, `L0730` |
 
@@ -1554,6 +1555,7 @@ be file-private. Paths below are relative to `src/`.
 | `borrow_tasks.odin` | The task window, shared hazards, join retention, task reservations, task globals, and borrows crossing between tasks. |
 | `global_effects.odin` | Whole-program global writes and reads, and the writes' copy-hook and thread-entry diagnostics; each body's settled summaries, and what one call takes in from them. |
 | `provenance_global_effects.odin` | What the walk records of global effects: a body's own static accesses, the procedure values it stores and calls, and, once the effects are settled, the accesses each call, hook, drop, and pooled join makes, and what a `parallel` block's parent does with them while its tasks run. |
+| `window_summaries.odin` | Which parameters a body may reach through while its own tasks run, written as a result contract is, settled after the thread summaries, and only where a global stores a carrier no window may reach through. |
 | `thread_summaries.odin` | The reach and allocator-use effects, from the globals each body reaches, and thread-exit drops, settled over the calls the write effects resolved. |
 | `region.odin` | The `Arena` semantic type, and the region lattice: `Region_Set`, what each parameter's region was read as, and how sets merge and substitute. |
 

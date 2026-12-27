@@ -20,26 +20,18 @@ at: ^int = &C;   // error[L0341]
 
 Assigning the global when the program starts works.
 
-### A block does not see that a parameter is a view stored in a global
+### An implicit call that runs a block is not checked for what its operand holds
 
-design.md "Globals while tasks run" lets neither a task nor its parent reach through a `[]mut T` stored
-in a global while a task runs. A procedure that opens the block and writes through a parameter is
-checked without its callers, and only a borrow of a global itself is checked at the call. Once
-`values = table[mut :]` has run in another procedure, `f(values)` is accepted, though the two race:
+design.md "Globals while tasks run" refuses a call that reaches through what a global stores while tasks
+it started run. A written call, a `drop` or `copy` hook, and an operator are checked, but not what the
+language calls without either: a type's own `==`, `hash`, or `<` where it compares parts, hashes a key, or
+sorts, and an iterator's `next`. Such a procedure would have to open a `parallel` block itself:
 
 ```loke
-table: [2]int;
-values: []mut int;
-work :: proc() -> int { return table[0]; }
-f :: proc(p: []mut int) -> int {
-	r: int;
-	parallel { spawn r = work(); p[0] += 1; }
-	return r;
-}
+S :: struct { v: []mut int }               // `values: []mut int` is a global
+impl S { equal :: operator(==) proc(a, b: S) -> bool { parallel { spawn work(); a.v[0] += 1; } return true; } }
+f :: proc() -> bool { one := [1]S{S{values}}; return one == one; }
 ```
-
-Refusing every such call would refuse one that uses the view only before the block, so it needs a
-summary of which parameters a procedure reaches through while its tasks run.
 
 ### Two arguments may lead to one mutable carrier through read-only pointers
 

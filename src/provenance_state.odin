@@ -125,6 +125,7 @@ Prov_State :: struct {
 	task_index:       int,
 	materialized:     ^Flow_Graph,
 	task_sites:       [dynamic]Task_Site,
+	task_arguments:   [dynamic]Task_Argument,
 	// Per named slot, what each of its definitions may point at, so a borrow
 	// through it takes the places of those reaching it (`prov_reaching_offsets`).
 	offset_reach:   Prov_Reach,
@@ -301,6 +302,9 @@ Prov_Kind :: enum u8 {
 	Task_Join,
 	// A call that may start tasks and join them is given what `sources` hold.
 	Task_Call,
+	// Such a call may reach through what `sources` hold while the tasks run, as the entry
+	// of `task_arguments` that `slot` indexes says (`Window_Summary`).
+	Task_Argument,
 	// The body's own write of the global `symbol`, or with `access` `Read` its
 	// reach through what the global stores, made by a call `name` describes
 	// when it is not empty. Emitted only inside a `parallel` block.

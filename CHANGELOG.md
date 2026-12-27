@@ -780,6 +780,14 @@ checklist.
 - `strings.join` is generic over what its slice holds, so it is no longer a procedure value: `f: Joiner =
   strings.join;` is `L0431`. Calls are as before. Upgrade by writing the call in a literal,
   `proc(parts: []string_view, separator: string_view) -> string { return strings.join(parts, separator); }`.
+- A call may not be given a mutable or erased carrier that a global stores where the call reaches through
+  it while tasks it started run, and a call or a task inside a `parallel` block may not be given storage
+  that leads to one, at any depth ([Globals while tasks
+  run](docs/design.md#globals-while-tasks-run)). With `values` a global `[]mut int` over `table`,
+  `add(values)` was accepted where `add` writes `p[0]` beside a task that reads `table`, and so was
+  `spawn add(&mut state)` with `state.view = values`. It is `L0731`. Upgrade by passing a borrow of the
+  storage itself, by taking what the block needs before the first `spawn`, or by using the parameter
+  after the join.
 
 ### Added
 

@@ -428,6 +428,11 @@ Compiler :: struct {
 	every_thread_summary:    bool,
 	thread_exit_drops:    []Thread_Exit_Drop,
 	thread_facts_pending: bool,
+	// What a body may reach of its parameters while its own tasks run, for those that
+	// may be given a global's carrier (`settle_window_summaries`), and whether it is
+	// being settled.
+	window_summaries:     map[Symbol_Id]^Window_Summary,
+	window_facts_pending: bool,
 	// design.md "Globals while tasks run": the file-scope and `static` variables
 	// some body lends beyond the statement borrowing them, each with the first
 	// place that does, so a task may read one without naming it.

@@ -869,7 +869,7 @@ merge_escape_event :: proc(state: ^Prov_Solve, event: Prov_Event, declaration: S
 	return changed
 }
 
-@(private = "file")
+@(private)
 merge_loan_provenance :: proc(state: ^Prov_Solve, into: ^Result_Dependencies, index: int) -> bool {
 	loan := state.graph.loans[index]
 	root := state.graph.roots[int(loan.root)]

@@ -164,7 +164,7 @@ new_result_dependencies :: proc(param_count: int, allocator: mem.Allocator) -> (
 }
 
 // Gives `into` empty rows for `param_count` parameters, and leaves the rest of it.
-@(private = "file")
+@(private)
 new_parameter_rows :: proc(into: ^Result_Dependencies, param_count: int, allocator: mem.Allocator) {
 	into.params = make([]bool, param_count, allocator)
 	into.param_paths = make([][]bool, param_count, allocator)

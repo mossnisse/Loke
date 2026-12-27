@@ -729,7 +729,7 @@ prov_overwritten_drop_use :: proc(graph: ^Flow_Graph, type: Type_Id, root: Root_
 	if len(held) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span})
 		prov_hook_writes(graph, held, type, root != NO_ROOT ? graph.roots[int(root)].symbol : INVALID_SYMBOL, span)
-		prov_reach(graph, held, span)
+		prov_reach_handed(graph, held, span)
 	}
 }
 
@@ -739,6 +739,7 @@ prov_overwritten_drop_use :: proc(graph: ^Flow_Graph, type: Type_Id, root: Root_
 prov_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
 	if type_drop_runs_hook(graph.k.c, type) && prov_type_hands_over_mutable(graph.k.c, type) {
 		prov_write_held(graph, held, id, span, "drop")
+		prov_hook_task_arguments(graph, type_drop_hooks(graph.k.c, type), held, span)
 	}
 }
 
@@ -747,6 +748,7 @@ prov_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Sym
 prov_copy_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
 	if prov_type_hands_over_mutable(graph.k.c, type) && len(type_copy_hooks(graph.k.c, type)) > 0 {
 		prov_write_held(graph, held, id, span, "copy")
+		prov_hook_task_arguments(graph, type_copy_hooks(graph.k.c, type), held, span)
 	}
 }
 
@@ -791,7 +793,7 @@ prov_drop_use :: proc(graph: ^Flow_Graph, id: Symbol_Id, span: Span, at_scope_ex
 	prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span})
 	// The hook may read or write through what the value holds.
 	prov_hook_writes(graph, held, symbol_of(graph.k.c, id).type, id, span)
-	prov_reach(graph, held, span)
+	prov_reach_handed(graph, held, span)
 	if at_scope_exit {
 		graph.scope_drops[span] = true
 	}

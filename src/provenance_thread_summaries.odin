@@ -18,6 +18,21 @@ prov_reach :: proc(graph: ^Flow_Graph, carriers: []int, span: Span) -> []int {
 	return carriers
 }
 
+// `prov_reach` for a call or hook given `carriers`, which may go on through any carrier
+// stored where they lead (design.md "Values that contain borrows").
+@(private)
+prov_reach_handed :: proc(graph: ^Flow_Graph, carriers: []int, span: Span) {
+	c := graph.k.c
+	if len(carriers) == 0 || !c.thread_facts_pending && graph.parallel_depth == 0 {
+		return
+	}
+	reached := carriers
+	if c.effect_program.stores_hazards {
+		reached = prov_join(graph, carriers, prov_load_deep(graph, carriers, span))
+	}
+	prov_reach(graph, reached, span)
+}
+
 // A callee may read or write through anything it is given, and a call through
 // a view dispatches through it.
 @(private)
@@ -29,7 +44,7 @@ prov_reach_call :: proc(graph: ^Flow_Graph, callee: []int, actuals: [][]int, spa
 	for loans in actuals {
 		reached = prov_join(graph, reached, loans)
 	}
-	prov_reach(graph, reached, span)
+	prov_reach_handed(graph, reached, span)
 }
 
 // The allocator-use effect: an operation here may allocate, resize, free,

@@ -88,7 +88,7 @@ window_step :: proc(graph: ^Flow_Graph, mask: []u8, event: Prov_Event) {
 	}
 }
 
-@(private = "file")
+@(private)
 window_is_open :: proc(mask: []u8) -> bool {
 	for byte in mask {
 		if byte != 0 {
@@ -131,6 +131,8 @@ check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, 
 	#partial switch event.kind {
 	case .Task_Call:
 		check_lent_writers(state, event, shared, slots_loans(state, event.sources), "a task this call starts")
+	case .Task_Argument:
+		check_task_argument(state, event, shared)
 	case .Task_Start:
 		check_lent_writers(state, event, shared, live_loans(state, live), "this task")
 		check_task_globals(state, event, shared)
@@ -166,21 +168,26 @@ check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, 
 // what it reaches. A read-only `dyn` view reaches what each type converted to
 // it reaches. An allocator's operations are reserved instead
 // (design.md "Allocators and tasks").
-@(private = "file")
+@(private)
 Shared_Hazard :: struct {
 	type:   Type_Id,
 	erased: bool,
 	via:    Transfer_Via,
 }
 
-@(private = "file")
+@(private)
 shared_carrier_hazard :: proc(c: ^Compiler, global: Symbol_Id) -> Shared_Hazard {
 	sym := symbol_of(c, global)
 	if sym == nil || sym.synchronized || type_is_allocator(c, sym.type) ||
 	   type_is_region_provider(c, sym.type) {
 		return {}
 	}
-	facts := transfer_facts(c, sym.type, through_views = true)
+	return type_shared_hazard(c, sym.type)
+}
+
+@(private)
+type_shared_hazard :: proc(c: ^Compiler, type: Type_Id) -> Shared_Hazard {
+	facts := transfer_facts(c, type, through_views = true)
 	if facts.mutable != INVALID_TYPE {
 		return {type = facts.mutable}
 	}
@@ -884,6 +891,36 @@ check_thread_exit_drops :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^
 			add_notef(c, owner.span, "`%s` is declared here", identifier_text(c, owner.name))
 			add_precision_notes(c, block, reached.source.precision)
 		}
+	}
+}
+
+// design.md "Globals while tasks run": a call given a carrier a global stores reaches
+// through it in the window of a block it runs, as the body that has the block would by
+// name.
+@(private = "file")
+check_task_argument :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^Shared_Reports) {
+	c := state.k.c
+	argument := state.graph.task_arguments[event.slot]
+	given := effect_list_make(state.graph.alloc)
+	for slot in event.sources {
+		note_reached_globals(state, slot, event.span, &given)
+	}
+	for reached in given.list {
+		hazard := shared_carrier_hazard(c, reached.global)
+		if hazard.type == INVALID_TYPE || !first_report(shared, event.span, reached.global) {
+			continue
+		}
+		errorf(
+			c, event.span, "L0731",
+			"`%s` is given what `%s` stores, and %s it while tasks it started may be running: %s",
+			identifier_text(c, symbol_of(c, argument.callee).name), identifier_text(c, symbol_of(c, reached.global).name), reach_verb(reached.source.precision),
+			shared_hazard_text(c, reached.global, hazard),
+		)
+		if source := argument.source; source.span != (Span{}) {
+			via := symbol_of(c, source.via)
+			add_notef(c, source.span, "%s", "reached here" if via == nil else fmt.tprintf("passed on to `%s` here", identifier_text(c, via.name)))
+		}
+		add_precision_notes(c, event.span, reached.source.precision)
 	}
 }
 

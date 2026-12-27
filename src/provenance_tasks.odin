@@ -42,11 +42,24 @@ prov_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 	runs := spawn_runs(graph, s)
 	graph.has_window_event = true
 	name := spawn_callee_name(graph.k.c, call)
+	// The task may read what the storage it is lent holds, at any depth, for as
+	// long as it runs, so those borrows last until the join too. They are held
+	// apart from the arguments' own: the task waits on none of them, so the join
+	// check passes over them (design.md "Releasing before the join"). The load
+	// uses again what the call used, which is reported there, and comes before
+	// the task's own reborrows suspend what it reads through.
+	content, held_apart := graph.task_content[task.scope]
+	reached: []int
+	if held_apart && len(held) > 0 {
+		reached = prov_one(graph, prov_temp_slot(graph))
+		graph.has_content_load = true
+		prov_emit(graph, Prov_Event{kind = .Load, slot = reached[0], into = held, load = .Deep, span = s.span, repeats_inner = true})
+	}
 	append(&graph.task_sites, Task_Site {
 		block = prov_window_bit(graph, task.scope), reserve = graph.task_reserve, span = s.span, call = call, runs = runs, name = name,
 	})
 	prov_emit(graph, Prov_Event{
-		kind = .Task_Start, slot = len(graph.task_sites) - 1, symbol = runs, sources = held, span = s.span,
+		kind = .Task_Start, slot = len(graph.task_sites) - 1, symbol = runs, sources = prov_join(graph, held, reached), span = s.span,
 		name = name,
 	})
 	slot, found := graph.task_slots[task.scope]
@@ -58,23 +71,10 @@ prov_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 	if scope := symbol_of(graph.k.c, task.scope); scope != nil {
 		join = scope.span
 	}
-	// The task may read what the storage it is lent holds, at any depth, for as
-	// long as it runs, so those borrows last until the join too. They are held
-	// apart from the arguments' own: the task waits on none of them, so the join
-	// check passes over them (design.md "Releasing before the join"). The load
-	// uses again what the call used, which is reported there, and comes before
-	// the task's own reborrows suspend what it reads through.
-	content, held_apart := graph.task_content[task.scope]
-	reached := -1
-	if held_apart && len(held) > 0 {
-		reached = prov_temp_slot(graph)
-		graph.has_content_load = true
-		prov_emit(graph, Prov_Event{kind = .Load, slot = reached, into = held, load = .Deep, span = s.span, repeats_inner = true})
-	}
 	prov_hold_until_join(graph, slot, held, s.span, join)
 	prov_spawn_reborrows(graph, hold, held, s.span, join)
-	if reached >= 0 {
-		prov_hold_until_join(graph, content, prov_one(graph, reached), s.span, join)
+	if len(reached) > 0 {
+		prov_hold_until_join(graph, content, reached, s.span, join)
 	}
 }
 
@@ -102,6 +102,7 @@ prov_lend_to_tasks :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, act
 		return
 	}
 	target, known := call_effect(c, v)
+	target.span = v.span
 	if !known || !effect_call_spawns(c, graph.literal.symbol, target) {
 		return
 	}
@@ -110,6 +111,86 @@ prov_lend_to_tasks :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, act
 	} else {
 		prov_emit(graph, Prov_Event{kind = .Task_Call, sources = prov_join(graph, lent, prov_load_deep(graph, lent, v.span)), span = v.span})
 	}
+}
+
+// design.md "Globals while tasks run": what a call that may start tasks reaches of its
+// arguments while they run, by its callee's `Window_Summary`. A callback the callee runs
+// is given arguments of the callee's own, and what a called value captured is apart from
+// its arguments, so either may reach through anything the call is handed.
+@(private)
+prov_task_arguments :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, actuals: [][]int) {
+	c := graph.k.c
+	target, known := call_effect(c, v)
+	target.span = v.span
+	if !known || !prov_checks_task_arguments(graph, target) {
+		return
+	}
+	for part in call_parts(c, graph.literal.symbol, target, open = !c.window_facts_pending) {
+		summary, unplaced := window_of_part(c, part)
+		if summary == nil {
+			continue
+		}
+		if unplaced || len(callee) > 0 || len(summary.at) != len(actuals) {
+			given := callee
+			for actual in actuals {
+				given = prov_join(graph, given, actual)
+			}
+			prov_task_argument(graph, part, {}, prov_join(graph, given, prov_load_deep(graph, given, v.span)), v.span)
+			continue
+		}
+		synthetic := [3]Root_Id{NO_ROOT, NO_ROOT, NO_ROOT}
+		for source, index in summary.at {
+			if result_uses_param(summary.through, index) {
+				through := parameter_dependencies(summary.through, index, graph.alloc)
+				prov_task_argument(graph, part, source, prov_substitute_result(graph, v, actuals, through, INVALID_TYPE, &synthetic), v.span)
+			}
+		}
+	}
+}
+
+// `prov_task_arguments` for the lifecycle hooks `hooks`, each a call given a value that
+// holds `held`.
+@(private)
+prov_hook_task_arguments :: proc(graph: ^Flow_Graph, hooks: []Symbol_Id, held: []int, span: Span) {
+	c := graph.k.c
+	for hook in hooks {
+		target := Effect_Call{callee = hook}
+		if !prov_checks_task_arguments(graph, target) {
+			continue
+		}
+		for part in call_parts(c, graph.literal.symbol, target, open = true) {
+			if summary, _ := window_of_part(c, part); summary != nil {
+				prov_task_argument(graph, part, {}, prov_join(graph, held, prov_load_deep(graph, held, span)), span)
+			}
+		}
+	}
+}
+
+// Whether this walk records what `target` reaches while tasks it starts run: a
+// diagnosing one, or one settling the window summaries. Any other summary walk of a call
+// that may start tasks marks that a diagnosing one would.
+@(private = "file")
+prov_checks_task_arguments :: proc(graph: ^Flow_Graph, target: Effect_Call) -> bool {
+	c := graph.k.c
+	if !c.global_writes_ready || c.thread_facts_pending || !c.thread_summaries_wanted ||
+	   !effect_call_spawns(c, graph.literal.symbol, target) {
+		return false
+	}
+	if graph.mode == .Prov_Summary && !c.window_facts_pending {
+		graph.summary_only = true
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+prov_task_argument :: proc(graph: ^Flow_Graph, part: Call_Part, source: Effect_Source, given: []int, span: Span) {
+	if len(given) == 0 {
+		return
+	}
+	graph.has_window_event = true
+	append(&graph.task_arguments, Task_Argument{graph.k.c.effect_program.bodies[part.body].symbol, source})
+	prov_emit(graph, Prov_Event{kind = .Task_Argument, slot = len(graph.task_arguments) - 1, sources = given, span = span})
 }
 
 // The procedure a spawn's task runs: its `run` wrapper, or the declared

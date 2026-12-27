@@ -1,0 +1,116 @@
+// design.md "Globals while tasks run": what a call may reach of its arguments while tasks
+// it started run is reached in their window, so none of it may be what a global stores.
+package main;
+
+table: [2]int;
+values: []mut int;                         // `setup` keeps a borrow of `table` here
+
+State :: struct { view: []mut int, own: []mut int, n: int }
+Deep :: struct { state: ^mut State, own: []mut int }
+Held :: struct { view: []mut int }
+held: Held;
+@(move_only) Guard :: struct { view: []mut int }
+Runner :: interface($Self: type) { slot go: proc(self: ^) -> int; }
+Op :: proc(p: []mut int) -> int;
+
+setup :: proc() { values = table[mut :]; }
+stored :: proc() -> []mut int { return values; }
+work :: proc() -> int { return table[0]; }
+idle :: proc() {}
+bump :: proc(p: []mut int) -> int { p[0] += 1; return 0; }
+poke :: proc(s: ^State) { s^.view[0] += 1; }
+poke_state :: proc(s: ^mut State) { s^.view[0] += 1; }
+
+by_view :: proc(p: []mut int) -> int { r: int; parallel { spawn r = work(); p[0] += 1; } return r; }
+by_task :: proc(p: []mut int) -> int { r: int; parallel { spawn r = bump(p); } return r; }
+by_call :: proc(p: []mut int) -> int { r: int; parallel { spawn r = work(); bump(p); } return r; }
+by_result :: proc(p: []mut int) -> []mut int { parallel { spawn idle(); return p; } }
+by_place :: proc(s: inout Held) -> int { r: int; parallel { spawn r = work(); s.view[0] += 1; } return r; }
+by_pack :: proc(ps: ..[]mut int) -> int { r: int; parallel { spawn r = work(); ps[0][0] += 1; } return r; }
+by_default :: proc(p: []mut int = values) -> int { r: int; parallel { spawn r = work(); p[0] += 1; } return r; }
+by_type :: proc(p: $T) -> int { r: int; parallel { spawn r = work(); p[0] += 1; } return r; }
+by_owner :: proc(ps: move [dynamic][]mut int) -> int { r: int; parallel { spawn r = work(); ps[0][0] += 1; } return r; }
+by_state :: proc(s: ^State) -> int { r: int; parallel { spawn r = work(); s^.view[0] += 1; } return r; }
+through :: proc(p: []mut int) -> int { return by_view(p); }
+two_down :: proc(d: Deep) -> int { return by_state(d.state); }
+swapped :: proc(p, q: []mut int, n: int) -> int {
+	r: int;
+	if (n > 0) { return swapped(q, p, n - 1); }
+	parallel { spawn r = work(); p[0] += 1; }
+	return r;
+}
+apply :: proc(op: Op, p: []mut int) -> int { return op(p); }
+view_call :: proc(op: dyn proc(n: int) -> int) -> int { return op(1); }
+run :: proc(runner: dyn Runner) -> int { return runner.go(); }
+impl Held {
+	go :: proc(self: ^) -> int { r: int; parallel { spawn r = work(); self.view[0] += 1; } return r; }
+	plus :: operator(+) proc(a: Held, p: []mut int) -> Held { parallel { spawn idle(); p[0] += 1; } return a; }
+}
+impl Guard { done :: hook(drop) proc(self: inout) { parallel { spawn idle(); self.view[0] += 1; } } }
+
+refused :: proc() {
+	_ = by_view(values);
+	_ = by_view(stored());
+	_ = by_task(values);
+	_ = by_call(values);
+	_ = by_result(values);
+	_ = by_place(inout held);
+	_ = by_pack(values);
+	_ = by_default();
+	_ = by_type(values);
+	_ = through(values);
+	_ = apply(by_view, values);
+	op: Op = by_view;
+	_ = op(values);
+	_ = held.go();
+	_ = run((dyn Runner)(&held));
+	_ = Held{} + values;
+}
+
+refused_holding :: proc() {
+	{ s := State{view = values}; _ = by_state(&s); }
+	{ s := State{view = values}; _ = two_down(Deep{state = &mut s}); }
+	{ ps := [dynamic][]mut int{values}; _ = by_owner(move(ps)); }
+	{ guard := Guard{values}; }
+	{
+		add := proc(n: int) -> int capture(v = values) { parallel { spawn idle(); v[0] += n; } return n; };
+		_ = add(1);
+		_ = view_call(add);
+	}
+	mine := [2]int{};
+	_ = swapped(mine[mut :], values, 1);
+}
+
+// The body's own window: what is handed to a call or a task there may be reached through
+// at any depth.
+refused_inside :: proc() {
+	s := State{view = values};
+	parallel { spawn idle(); poke(&s); }
+	t := State{view = values};
+	parallel { spawn poke_state(&mut t); }
+}
+
+outside :: proc(p: []mut int) -> int { r: int; p[0] = 1; parallel { spawn r = work(); } p[1] = r; return r; }
+beside :: proc(s: ^mut State) -> int { r: int; parallel { spawn r = work(); s^.own[0] += 1; s^.n += 1; } return r; }
+beside_value :: proc(s: State) -> int { r: int; parallel { spawn r = work(); s.own[0] += 1; } return r; }
+beside_deep :: proc(d: ^Deep) -> int { r: int; parallel { spawn r = work(); d^.own[0] += 1; } return r; }
+reads :: proc(p: []int) -> int { r: int; parallel { spawn r = work(); _ = p[0]; } return r; }
+
+accepted :: proc() {
+	mine := [2]int{};
+	_ = by_view(mine[mut :]);
+	_ = outside(values);
+	_ = apply(outside, values);
+	_ = reads(values);
+	{ s := State{values, mine[mut :], 0}; _ = beside(&mut s); }
+	{ s := State{values, mine[mut :], 0}; _ = beside_value(s); }
+	{ s := State{view = values}; d := Deep{&mut s, mine[mut :]}; _ = beside_deep(&d); }
+}
+
+main :: proc() {
+	setup();
+	refused();
+	refused_holding();
+	refused_inside();
+	accepted();
+}

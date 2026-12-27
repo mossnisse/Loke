@@ -460,7 +460,7 @@ prov_receiver_is_shared_handle :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> boo
 }
 
 // Substitutes one result path's dependencies, matching parameter paths by shape.
-@(private = "file")
+@(private)
 prov_substitute_result :: proc(
 	graph: ^Flow_Graph,
 	v: ^Expr_Call,

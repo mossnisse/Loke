@@ -122,6 +122,9 @@ Effect_Program :: struct {
 	// direct call of one records what it runs itself.
 	supplied:      []Supplied_Body,
 	supplied_of:   map[Symbol_Id]int,
+	// Whether a global stores a carrier no window may reach through
+	// (`shared_carrier_hazard`), found with them.
+	stores_hazards: bool,
 	// What every thread's exit runs (`thread_exit_hooks`), found with them.
 	exit_hooks:    []Thread_Exit_Hook,
 	// The clean bodies by their index in `checked_bodies` (`bodies_callees_first`).
@@ -748,8 +751,9 @@ compute_global_writes :: proc(k: ^Checker) -> bool {
 		}
 	}
 	c.global_writes_ready = true
-	program.thread_bodies, program.exit_hooks = nil, nil
+	program.thread_bodies, program.exit_hooks, program.stores_hazards = nil, nil, false
 	if c.thread_summaries_wanted {
+		program.stores_hazards = globals_store_hazard(c)
 		program.exit_hooks = thread_exit_hooks(c)
 		program.thread_bodies = thread_fact_bodies(c, bodies)
 	}

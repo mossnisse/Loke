@@ -45,7 +45,7 @@ analyze_program_provenance :: proc(k: ^Checker) -> bool {
 	}
 	check_proc_contracts(k)
 	if k.c.thread_summaries_wanted {
-		if !compute_thread_summaries(k) {
+		if !compute_thread_summaries(k) || !settle_window_summaries(k) {
 			for &report in reports { drop_body_report(k.c, &report) }
 			return false
 		}

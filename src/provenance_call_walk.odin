@@ -438,6 +438,9 @@ prov_unbound_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, spaw
 		prov_task_effects_scope(graph, spawned)
 		prov_call_effects(graph, v)
 	}
+	if !spawned {
+		prov_task_arguments(graph, v, callee, nil)
+	}
 	if len(borrowed) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = borrowed, span = v.span, hands_on = true})
 	}
@@ -655,6 +658,7 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	}
 	if !spawned {
 		prov_lend_to_tasks(graph, v, callee, actuals)
+		prov_task_arguments(graph, v, callee, actuals)
 	}
 	prov_use_reached_at_once(graph, v, actuals, borrowed)
 	if CONTAINER_OP_EFFECTS[input.container] & {.Drops_Contents, .Drops_Element} != {} {

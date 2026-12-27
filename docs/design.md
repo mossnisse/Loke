@@ -8985,7 +8985,7 @@ annotation; an effect is not part of a procedure's type.
 | --- | --- | --- |
 | [write](#global-write-effects) | file-scope, `static`, and `thread_local` storage it may write, invalidate, or borrow mutably | a borrow live across a call, the race warning, and [a task's window](#globals-while-tasks-run) |
 | [read](#global-write-effects) | the same storage it may read, or borrow read-only, by name | a mutable borrow live across a call, and what [a task reserves](#globals-while-tasks-run) |
-| [reach](#globals-while-tasks-run) | the globals whose stored carriers it goes through | a task's window |
+| [reach](#globals-while-tasks-run) | the globals whose stored carriers it goes through, and the parameters it goes through in a window of its own | a task's window, and a call given what a global stores |
 | [allocator use](#allocators-and-tasks) | the regions it may operate on, per parameter and captured region | a task's reservation |
 | [pooled join](#parallel-blocks) | the `thread_local` storage tasks spawned in pooled blocks below it may write | a borrow held across the join |
 
@@ -11287,6 +11287,26 @@ view = values[mut :];
 parallel {
 	spawn increment();                    // ERROR: access through a global mutable carrier
 }
+```
+
+A call or a task given such a carrier, or storage that leads to one, reaches through it,
+whatever its body does with it. A procedure with a window of its own may reach through a
+parameter there, and only its caller knows where the argument came from. So its reach
+effect also says which of its parameters, along which paths, it reaches through in the
+window of a block it runs, itself or in what it calls, and a call that gives it what a
+global stores there is an error. A parameter it uses only outside its windows, or for
+another field, is not among them:
+
+```loke
+first_up :: proc(p: []mut int) {
+	p[0] += 1;                            // before the window
+	parallel { spawn work(); }
+}
+both_up :: proc(p: []mut int) {
+	parallel { spawn work(); p[0] += 1; }
+}
+first_up(view);                           // OK
+both_up(view);                            // ERROR: `both_up` reaches through `view` in its window
 ```
 
 An atomic operation, and the declaring package's access to a `@(synchronized)`
