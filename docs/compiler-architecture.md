@@ -1214,7 +1214,9 @@ directly and records the reason in `runtime/prebuilt/last-failure.txt`.
 An optimized build links the runtime as bitcode when `lld-link.exe` sits
 beside the clang it uses (`links_runtime_bitcode`). The cached set is then
 compiled with `-flto`, and the link passes `-flto -fuse-ld=lld`, so the module
-and the runtime are optimized together. `cpu.c` stays machine code, compiled by
+and the runtime are optimized together. The linker writes their machine code in
+eight parts at once (`LTO_PARTITIONS`), a fixed number so that one source gives
+one executable on every machine. `cpu.c` stays machine code, compiled by
 a second command into the same set, so that nothing compiled for the level is
 inlined into the startup check. A `-runtime=<dir>` build, a build whose cache
 failed, an `-opt=none` build, and a machine without lld-link link machine code

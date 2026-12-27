@@ -1147,6 +1147,8 @@ checklist.
   of one package of a large game, which were half cleanup, take Clang a third of the processor time
   and are a quarter of the size, and the game itself is a quarter smaller. Dropping a container of
   strings, or of anything without a `drop` hook, registers nothing for a panic.
+- An optimized build that links the runtime as bitcode writes its machine code in eight parts at once,
+  which shortens the link of a large program by a third or more.
 
 ### Fixed
 
