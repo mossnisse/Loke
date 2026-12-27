@@ -927,6 +927,9 @@ checklist.
 
 ### Changed
 
+- The errors of [`core:encoding/json`](docs/standard-library.md#documents-and-values) print as a line
+  to show: `Unexpected_End at offset 5`, and `Wrong_Kind at offset 0 (expected Array, found Object)`,
+  where they printed as their fields.
 - Comparing a union that is not comparable with a variant that carries nothing, as `items == .none`
   with an `Option([dynamic]int)`, names the two ways to ask which variant it holds: `if (case .none =
   items)`, and `items.as(.none) != .none` where a `bool` is needed. A case that binds a payload to
@@ -1028,8 +1031,8 @@ checklist.
   86 ms, from 660 ms. A call that fails has written a leading part of its text, possibly none of
   it: one that does not fit an `io.Slice_Writer` leaves that sink as it was.
 - Reading a [`core:encoding/json`](docs/standard-library.md#documents-and-values) string that
-  had an escape, or a key that had one, validates that string's bytes, where it validated all
-  the decoded text of the document. A `foreach` over a document's strings and `json.stringify`
+  had an escape, or a key that had one, takes constant time, where it validated all the decoded
+  text of the document. A `foreach` over a document's strings and `json.stringify`
   were quadratic in the number of escaped strings: 20,000 objects with three each take 0.07 s
   to parse, read, and write, from 9 s.
 - A [`core:math/dense`](docs/standard-library.md#coremathdense) product of `f32` or `f64`

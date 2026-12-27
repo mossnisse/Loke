@@ -2065,6 +2065,11 @@ points at the value's first byte; a missing key at the opening brace of the
 object searched; a duplicate at the opening quote of the second matching key.
 No error borrows a key or allocates a path.
 
+Each error of this package prints as its code and what a reader needs beside it:
+`Unexpected_End at offset 5` for a `Parse_Error`, `Wrong_Kind at offset 0
+(expected Array, found Object)` for an `Access_Error`, and for a `Write_Error`
+the code alone, or the output's `io.Error` where the code is `Io`.
+
 `offset` is the same zero-based offset of a view's first byte, for a value that
 reads without error: a reader that finds one well formed but wrong, such as a
 name another entry already has, reports it there, and `position` gives its line

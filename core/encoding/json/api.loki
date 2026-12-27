@@ -16,6 +16,7 @@
 */
 package json;
 
+import "core:fmt";
 import "core:io";
 import "core:mem";
 
@@ -333,6 +334,11 @@ Parse_Error :: struct {
 	offset: int,
 }
 
+impl Parse_Error {
+	// Prints the code and where it happened, as `fmt.eprintln("error:", error)` wants.
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
 // Why reading a value failed.
 Access_Code :: enum {
 	// The value is not the kind asked for; `expected` and `actual` say which.
@@ -360,6 +366,11 @@ Access_Error :: struct {
 	actual:   Kind,
 }
 
+impl Access_Error {
+	// As a `Parse_Error` prints, with the two kinds of a `Wrong_Kind` after it.
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
+}
+
 // Why writing failed.
 Write_Code :: enum {
 	/*
@@ -383,6 +394,11 @@ Write_Code :: enum {
 Write_Error :: struct {
 	code: Write_Code,
 	io:   io.Error,
+}
+
+impl Write_Error {
+	// Prints the code, or for `Io` the output stream's own error.
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) ---;
 }
 
 /*
