@@ -1,0 +1,27 @@
+L0392
+@6:22
+no overload of `counted` applies to these arguments
+L0436
+@6:22
+`counted(2)` is being instantiated in terms of itself
+L0392
+@7:29
+no overload of `defaulted` applies to these arguments
+L0392
+@8:19
+no overload of `pong` applies to these arguments
+L0392
+@9:19
+no overload of `ping` applies to these arguments
+L0436
+@9:19
+`ping(2)` is being instantiated in terms of itself
+L0324
+@10:21
+the type of `$N` depends on itself
+L0324
+@11:32
+the type of `$V` depends on itself
+L0436
+@15:31
+`returned(1)` is being instantiated in terms of itself

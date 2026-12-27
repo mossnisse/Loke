@@ -1,0 +1,25 @@
+package main;
+
+// design.md "Generics": every instance needs all of its signature, so a parameter's
+// type or a `$` default that calls its own procedure, or applies its own type, has no
+// answer. The first four overflowed the compiler's stack, and `Sized` never finished.
+counted :: proc($A: [counted(2)]int) -> int { return 1; }
+defaulted :: proc($N: int = defaulted()) -> int { return N; }
+ping :: proc($A: [pong(2)]int) -> int { return 1; }
+pong :: proc($A: [ping(2)]int) -> int { return 1; }
+Sized :: struct($N: [size_of(Sized(2))]int) { x: int }
+Record :: struct($T: type, $V: Record(T, 0)) { item: T }
+
+// Found while a rejection of `returned(2)` was being worked out, so what was wrong
+// had been forgotten: it was reported as a compiler defect.
+returned :: proc($N: int) -> [returned(1)]int { return {}; }
+
+// Its default gives the argument it needs, so it is no cycle.
+supplied :: proc($N: int = supplied(3)) -> int { return N; }
+FOUR :: supplied(4) + supplied() - 3;
+
+main :: proc() {
+	_ = returned(2);
+	x: Sized(3) = {};
+	_ = size_of(Record(int, 0));
+}

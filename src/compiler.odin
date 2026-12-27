@@ -208,6 +208,9 @@ Compiler :: struct {
 	instantiation_stack:   [dynamic]Instantiation_Frame,
 	instantiation_count:   int,
 	instantiation_limit_hit: bool,
+	// The written parameter types and `$` defaults of generic signatures being
+	// resolved for a call or an application (`open_signature_part`).
+	open_signature_parts:  [dynamic]Expr,
 	// How often something half made was asked about (`note_unfinished`).
 	unfinished_answers:    int,
 	// The diagnostic that already carries the instantiation stack, so unwinding

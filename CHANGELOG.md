@@ -2070,6 +2070,15 @@ checklist.
   `string.from_utf8`, `string.from_runes`, `string_view.from_utf8`, `string_view.from_utf8_prefix`,
   `cstring_view.from_bytes`, and with them `strings.copy`, `strings.to_upper`, and
   `strings.to_lower`. Each was `L0341`.
+- A generic procedure whose `$` parameter's type, or that parameter's default, calls the procedure, as
+  `f :: proc($A: [f(2)]int)`, is an error, and so is a generic type whose parameter's type applies it
+  ([Generics](docs/design.md#generics)). The compiler overflowed its stack, or did not finish. One
+  that needs itself through another instance is `L0436`, where it could be `L0350`, "a compiler
+  defect".
+- Each application of an interface reads its slots' types, and its own parameters' types, with its own
+  constants ([Interface bodies](docs/design.md#interface-bodies)). With `slot slide: proc(self: ^, by:
+  [N]int);`, a program that used `Window(3)` and `Window(5)` had a `[3]int` for both, and refused what
+  met the second.
 
 ## [0.11.0] - 2026-12-06
 

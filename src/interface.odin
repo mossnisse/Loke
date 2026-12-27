@@ -245,7 +245,7 @@ interface_arguments_for :: proc(
 
 	for arg, index in written {
 		parameter := info.params[first + index]
-		wanted := interface_parameter_type(k, info, bindings, parameter, out[:index], arg.span, code, report)
+		wanted := interface_parameter_type(k, bindings, parameter, code, report)
 		if wanted == INVALID_TYPE {
 			return nil, false
 		}
@@ -270,37 +270,16 @@ interface_arguments_for :: proc(
 }
 
 // The type of `parameter`, resolved in `bindings`, which binds the parameters
-// before it to `earlier`.
+// before it.
 @(private = "file")
 interface_parameter_type :: proc(
-	k: ^Checker,
-	info: ^Interface_Info,
-	bindings: ^Scope,
-	parameter: Generic_Param_Decl,
-	earlier: []Generic_Arg,
-	at: Span,
-	code: string,
-	report: bool,
+	k: ^Checker, bindings: ^Scope, parameter: Generic_Param_Decl, code: string, report: bool,
 ) -> Type_Id {
-	// As for a record's: `$F: dyn Scaled(T, 0)` applies this interface again.
-	_, names_type := parameter.type_syntax.(^Type_Type)
-	if !names_type {
-		named := make([]Generic_Binding, len(earlier), context.temp_allocator)
-		for &binding, index in named {
-			binding.arg = earlier[index]
-		}
-		if !push_application_frame(k, at, info.symbol, named, report) {
-			return INVALID_TYPE
-		}
-	}
 	use_scope := k.scope
 	k.scope = bindings
 	errors := k.c.error_count
-	wanted := resolve_type_syntax(k, parameter.type_syntax)
+	wanted := resolve_parameter_type(k, parameter, report)
 	k.scope = use_scope
-	if !names_type {
-		pop(&k.c.instantiation_stack)
-	}
 	if wanted == INVALID_TYPE && report && k.c.error_count == errors {
 		errorf(k.c, parameter.span, code, "this interface parameter's type does not resolve")
 	}
@@ -1061,7 +1040,8 @@ collect_slot_members :: proc(k: ^Checker, members: []Symbol_Id, name: Identifier
 // parameters are checked as a procedure type's are (design.md "Variadic
 // parameters"), so it states their attributes, and as a generic signature's,
 // since one slot serves every subject. Nothing is reported: an application whose
-// slot does not resolve is false.
+// slot does not resolve is false. Each type is read from a copy, so `[N]int` names
+// this application's `N` and not a cached earlier one's.
 slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> (type: Type_Id, problem: string) {
 	unresolved :: proc(k: ^Checker, mark: int, type: Expr = nil) -> (Type_Id, string) {
 		// A requirement says which type; an intrinsic's declaration says what the
@@ -1084,7 +1064,7 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 		thread_checks = make([dynamic]Thread_Check, 0, len(signature.params), context.temp_allocator),
 	}
 	for parameter, position in signature.params {
-		written := parameter_is_bare_self(parameter, position) ? subject : resolve_type_syntax(k, parameter.type)
+		written := parameter_is_bare_self(parameter, position) ? subject : resolve_type_syntax(k, clone_expr(k.c, parameter.type))
 		if written == INVALID_TYPE {
 			return unresolved(k, mark, parameter.type)
 		}
@@ -1099,7 +1079,7 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 	result_inout := false
 	// `-> !` returns nothing; only an intrinsic procedure's signature has one.
 	if result := signature.result; result != nil && !result.diverges {
-		result_type = resolve_type_syntax(k, result.type)
+		result_type = resolve_type_syntax(k, clone_expr(k.c, result.type))
 		if result_type == INVALID_TYPE {
 			return unresolved(k, mark, result.type)
 		}

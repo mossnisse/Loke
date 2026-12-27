@@ -1,0 +1,29 @@
+// design.md "Interface bodies": each application of an interface reads its slots'
+// types, and the types of its own parameters, with its own arguments. The first
+// application's lengths stood for every other's.
+package main;
+
+import "core:fmt";
+
+Window :: interface($Self: type, $N: int) {
+	slot slide: proc(self: ^, by: [N + 1]int) -> [N]int;
+}
+Weighted :: interface($Self: type, $N: int, $Weights: [N]int) where Weights[N - 1] == N {
+	Self -> type;
+}
+
+Three :: struct { base: int }
+impl Three { slide :: proc(self: ^, by: [4]int) -> [3]int { return {self.base, by[0], by[3]}; } }
+Five :: struct { base: int }
+impl Five { slide :: proc(self: ^, by: [6]int) -> [5]int { return {self.base, by[0], 0, 0, by[5]}; } }
+
+slide_three :: proc(window: dyn Window(3)) -> [3]int { return window.slide({1, 2, 3, 4}); }
+slide_five :: proc(window: dyn Window(5)) -> [5]int { return window.slide({1, 2, 3, 4, 5, 6}); }
+slides :: proc(window: $T, $N: int) -> bool { return Window(T, N); }
+
+main :: proc() {
+	three, five := Three{30}, Five{50};
+	fmt.println(slide_three((dyn Window(3))(&three)), slide_five((dyn Window(5))(&five)));
+	fmt.println(slides(three, 3), slides(three, 5), slides(five, 3), slides(five, 5));
+	fmt.println(Weighted(int, 1, {1}), Weighted(int, 2, {1, 2}), Weighted(int, 3, {1, 2, 2}));
+}
