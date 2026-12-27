@@ -1236,6 +1236,10 @@ checklist.
 
 ### Fixed
 
+- A loop over what a pointer points at, as `foreach (&mut row in rows^)`, lets its body pass the element
+  to a call where the element holds a mutable pointer or view ([Weakening and
+  reborrows](docs/design.md#weakening-and-reborrows)). `fill(&mut row);` was `L0641` there, though not
+  in a loop over a slice or a local.
 - On Linux a procedure whose frame is larger than a page touches each page of it as it starts, as it
   did on Windows. Near the end of the stack one with a large local could reach past the page the system
   keeps unmapped below, into memory that belongs to something else, instead of [ending the

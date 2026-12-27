@@ -753,6 +753,9 @@ Keep these contracts:
   come before its writes, so a later read of a target finds the old value too. A `&mut`
   traversal's binding is the element, so what its read of the elements took
   (`Prov_Reborrow.names_element`) does not go on with a carrier moved through it.
+  Over a carrier, or a place reached through one as `values^`, a step loads what the
+  element it lends holds (`walk_foreach_binding_provenance`), and the loop keeps no copy
+  from an earlier step in use.
 - **Storing a carrier back links nothing.** Storing what a place holds into that
   place leaves it as it is, and one read from below it, as `list.next^.next` for
   `list.next` (`prov_reads_below`), replaces the carrier it was read through, so

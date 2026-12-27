@@ -1767,10 +1767,13 @@ walk_foreach_binding_provenance :: proc(
 		// element is what `values[i]` would load through the carrier, so a copy
 		// of it keeps only the element's own borrows; reading the binding still
 		// uses the carrier through the view below.
-		if lent && carrier {
+		// The element of a place reached through a carrier, as `values^`, is loaded so too.
+		pointed := lent && s.kind != .Protocol && len(through) > 0
+		if lent && (carrier || pointed) {
 			first := prov_next_event(graph)
 			loans = prov_load_content(
-				graph, elements, at, sym.type, expr_span(s.iterable),
+				graph, pointed ? through : elements, pointed ? prov_concat_path(graph, prov_extend(graph, nil, proj_wild()), at) : at,
+				sym.type, expr_span(s.iterable),
 				reads_only = prov_read_is_reads_only(graph.k.c, sym.type),
 			)
 			for index in first ..< prov_next_event(graph) {
@@ -1809,7 +1812,7 @@ walk_foreach_binding_provenance :: proc(
 				slots = prov_one(graph, slot)
 			}
 			for slot in slots { graph.lent_steps[slot] = expr_span(s.iterable) }
-			if carrier && len(slots) > 0 {
+			if (carrier || pointed) && len(slots) > 0 {
 				for loaded in loans { graph.lent_loads[loaded] = slots[0] + 1 }
 			}
 		}

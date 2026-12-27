@@ -203,10 +203,10 @@ returned_program :: proc(family: Returned_Family, form: Returned_Form) -> (strin
 
 // What a body calls a procedure on: how it got the value, and how it writes the value's
 // place, a pointer to it, a mutable one, and an `inout` or moved argument. An empty one is
-// what the body cannot write.
+// what the body cannot write. `first` and `last` are written around the rest of the body.
 @(private = "file")
 Written_Caller :: struct {
-	name, parameter, first:              string,
+	name, parameter, first, last:        string,
 	place, pointer, mutable, lent, moved: string,
 	view:                                string, // a `dyn` view of it
 }
@@ -219,6 +219,9 @@ WRITTEN_CALLERS :: []Written_Caller{
 	{name = "inout", parameter = "s: inout TYPE", place = "s", pointer = "&s", mutable = "&mut s", lent = "inout s"},
 	{name = "local", parameter = "x: TYPE", first = "s := x; ", place = "s", pointer = "&s", mutable = "&mut s", lent = "inout s", moved = "move(s)"},
 	{name = "field", parameter = "h: ^mut Holder", place = "h.held", pointer = "&h.held", mutable = "&mut h.held", lent = "inout h.held"},
+	{name = "loop", parameter = "l: ^mut [2]TYPE", first = "foreach (&mut s in l^) { ", last = " }", place = "s", pointer = "&s", mutable = "&mut s", lent = "inout s"},
+	{name = "read_only_loop", parameter = "l: ^[2]TYPE", first = "foreach (s in l^) { ", last = " }", place = "s", pointer = "&s"},
+	{name = "slice_loop", parameter = "l: []mut TYPE", first = "foreach (&mut s in l) { ", last = " }", place = "s", pointer = "&s", mutable = "&mut s", lent = "inout s"},
 	{name = "view", parameter = "s: dyn Lent", view = "s"},
 	{name = "local_view", parameter = "x: dyn Lent", first = "s := x; ", view = "s"},
 }
@@ -353,8 +356,8 @@ written_by_call_matrix :: proc(t: ^testing.T) {
 					uses := "_ = v[0];"
 					for order, which in ([2][2]string{{write.text, uses}, {uses, write.text}}) {
 						text := fmt.tprintf(
-							"case_%s_%d :: proc(%s) {{ %sv := %s; %s %s }}\n",
-							name, which, caller.parameter, caller.first, view.text, order[0], order[1],
+							"case_%s_%d :: proc(%s) {{ %sv := %s; %s %s%s }}\n",
+							name, which, caller.parameter, caller.first, view.text, order[0], order[1], caller.last,
 						)
 						strings.write_string(&b, written_fill(text, caller, type, below))
 						line += 1
