@@ -659,6 +659,12 @@ most 1% for the game and 3% for the others. Before, the global effects took abou
 the game's time, the thread facts 10%, and the diagnosing builds 12%; settling the
 result summaries, which stays on one thread, takes 18%.
 
+The language server, built with `-o:speed`, from an edit to the report on it, at
+`268524ef` and with this and the three commits after it: 9.7 / 6.6 seconds in the game's
+root package, 3.5 / 2.4 in the saved games' package, and 0.29 / 0.28 in
+`bench/workspace`. Names are answered as soon as before, in 3.4, 1.2, and 0.23
+seconds, since the analyses come after them.
+
 One other change was measured and not kept. On Windows `core:os` opens each entry
 of a directory it lists, for a file ID the compiler does not read. A listing by
 `FindFirstFileW` alone looked like a quarter of a cold run in a profile, but the time
