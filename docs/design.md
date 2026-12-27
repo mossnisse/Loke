@@ -8435,8 +8435,8 @@ tally_first :: proc(xs: []mut Counter, i: int) {
 }
 ```
 
-Storing a carrier into itself, as `xs = xs[1:]` or `list^.head = list^.head`, suspends nothing. Storing a
-carrier copied out through another carrier back into that one, as
+Storing a carrier into itself, as `xs = xs[1:]` or `list^.head = list^.head`,
+suspends nothing. Storing a carrier copied out through another carrier back into that one, as
 `cur = cur^.next`, makes the copy that carrier's value: reading through it again,
 as the next `cur^.next`, or through what is loaded below it on every path, is no
 use of the place it was copied from. It is still a copy of that place, so after
@@ -9146,8 +9146,9 @@ counts as a call there. So does every other `hook(drop)` a statement runs withou
 naming it: of a temporary, where it ends, and of an element or payload a `try_`
 operation may be left with when it runs out of memory.
 
-What a call leaves of a global in an argument, or hands back, borrows that global as the same borrow
-written here would, whichever procedure a call through a value may run:
+What a call leaves of a global in an argument, or hands back, borrows that global as
+the same borrow written in the caller would, whichever procedure a call through a value
+may run:
 
 ```loke
 rows_into :: proc(out: ^mut []int) { out^ = cache[:]; }
@@ -9299,8 +9300,8 @@ refresh :: proc() {
 ```
 
 - Released is the managed storage that an assignment, or an operation that adds or
-  removes elements, may give back, with everything below it. Writing an element, sorting, and exchanging elements release nothing the elements do
-  not own.
+  removes elements, may give back, with everything below it. Writing an element, sorting,
+  and exchanging elements release nothing the elements do not own.
 - A use is one by name, or one a called procedure makes. Assigning the whole global,
   on every path, ends what it held.
 - A procedure that releases the storage and leaves the borrow in place is accepted, and
