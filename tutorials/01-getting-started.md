@@ -199,6 +199,10 @@ The levels are `none` (the default), `minimal`, `size`, `speed`, and
 `aggressive`. The program means the same at every level; only its speed and
 size change.
 
+Optimizing takes longer the larger the program is, so build at the default level
+while you work. [Build times](../docs/compiler-guide.md#build-times) has more on
+keeping builds quick.
+
 `lokec -h` lists every option.
 
 Next: [Values and control flow](02-values-and-control-flow.md).
