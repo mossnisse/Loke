@@ -13,6 +13,13 @@ symbol_is_owned_here :: proc(sym: ^Symbol) -> bool {
 		 (sym.kind == .Parameter && sym.mode == .Move))
 }
 
+// `move(name)` around a local or `move` parameter, which alone may be moved whole.
+fix_moved :: proc(c: ^Compiler, value: Expr) {
+	if ident, is_ident := value.(^Expr_Ident); is_ident && symbol_is_owned_here(symbol_of(c, ident.symbol)) {
+		fix_wrapped(c, value, "move(", ")")
+	}
+}
+
 // A returned borrowed place is copied, and a managed one cloned; owned values
 // transfer.
 classify_return_value :: proc(k: ^Checker, value: ^Return_Value, result: Type_Id) {
@@ -443,6 +450,7 @@ classify_copy :: proc(k: ^Checker, value: Expr, destination: Type_Id, site: Copy
 			type_name(k.c, type),
 			COPY_SITE_TEXT[site],
 		)
+		fix_moved(k.c, value)
 		return false
 	}
 	contribute_lifecycle_members(k, type)
@@ -588,6 +596,7 @@ classify_destructure :: proc(k: ^Checker, plan: ^Destructure, operand: Expr, sit
 				"field `%s` is `%s`, which is move-only, so this destructure cannot copy it; write `move(...)` to transfer ownership instead",
 				identifier_text(k.c, field.name), type_name(k.c, field.type),
 			)
+			fix_moved(k.c, operand)
 			continue
 		}
 		contribute_lifecycle_members(k, field.type)
@@ -784,6 +793,9 @@ report_inline_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 	if whole && symbol_is_owned_here(root) && held.site != .Return {
 		name := identifier_text(k.c, root.name)
 		add_notef(k.c, NO_SPAN, "write `move(%s)` if `%s` is no longer needed", name, name)
+		if !held.in_loop {
+			fix_moved(k.c, held.source)
+		}
 	}
 	if !note_payload_lent(k, held) {
 		add_notef(k.c, NO_SPAN, "take a pointer or `Shared(T)` if the two names should share one value")
@@ -833,6 +845,12 @@ report_allocating_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 		)
 	}
 	add_notef(k.c, NO_SPAN, "%s", hint)
+	if held.site != .Adapter && held.field == INVALID_IDENTIFIER {
+		if whole && held.returned && held.source.(^Expr_Ident).returned_last {
+			fix_moved(k.c, held.source)
+		}
+		fix_followed(k.c, held.source, ".clone()")
+	}
 }
 
 // The form that reads what `or_else` or `or_return` copies out of a union where it is

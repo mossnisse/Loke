@@ -945,6 +945,13 @@ that produced the diagnostics:
 - **Workspace symbols** finds the declarations outside procedures whose names
   contain the text given, in any case, in every program the server checks but
   not in the bundled library: at most 100, exact names first.
+- **Quick fixes** make the edit that a diagnostic asks for, where the compiler knows it:
+  import a package, write the declared name a misspelled one is near to, qualify a
+  member, write a conversion, `inout`, `move(...)`, or `.some(...)` around a value, add a switch's
+  missing cases, make a declaration public in its own file, or write in Loke what
+  another language writes, such as `x := 1;` for `var x = 1;`. After one the program no longer gets that
+  diagnostic; it may show the next one. A diagnostic without a quick fix still says in its
+  notes what to do.
 - **Rename** changes the binding's declaration and every use, in every program
   the server checks, including a named argument for a parameter and a
   record literal's field name. It refuses rather than guess, and says why:

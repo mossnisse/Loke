@@ -991,6 +991,9 @@ checklist.
   `iter_mut_reverse()`, as `Deque` does
   ([`core:container`](docs/standard-library.md#corecontainer)). The left operand of `in` names
   its type, `Direction.North in walls`, or is a variable: `.North in walls` is `L0385`.
+- The language server offers quick fixes ([Language server](docs/compiler-guide.md#language-server)): the
+  edit that an error's message describes, such as an import, the name a misspelled one is near to, a
+  conversion, `inout`, a switch's missing cases, or `@(public)` on a declaration in another package.
 - The language server takes `roots` in its `initializationOptions`, inputs it keeps checked whether or
   not a file of theirs is open ([Language server](docs/compiler-guide.md#language-server)), so that
   references into a library find the uses in every program of a project. It also answers
@@ -1319,6 +1322,8 @@ checklist.
     `reversed().indexed()`, and `core:math`.
 - A type mismatch names the value and then where it goes: "cannot pass `f64` as `f32`", "cannot assign
   `string_view` to `string`" (`L0310`).
+- An `if` or `for` on a `^T` no longer says to compare it with `nil`, which is no value of it: the note
+  says that a `^T` always points at something.
 - A refused rename in the language server gives the place that the compiler could not resolve by line
   and column, and the longer form to write where it is a capture's short form ([Language
   server](docs/compiler-guide.md#language-server)).

@@ -57,6 +57,7 @@ Query_Diagnostic :: struct {
 	code, message, label: string,
 	location: Query_Location,
 	notes: []Query_Note,
+	fixes: []Fix,
 }
 // `type_value` is set when the node denotes `type` itself, as `Color` in
 // `Color.Red`, rather than a value of it.
@@ -709,7 +710,7 @@ build_query_diagnostics :: proc(s: ^Compilation_Session) {
 	for diagnostic, index in c.diagnostics {
 		view := Query_Diagnostic{
 			diagnostic.severity, diagnostic.code, diagnostic.message, diagnostic.label,
-			Query_Location{s.snapshot, diagnostic.span}, make([]Query_Note, len(diagnostic.notes)),
+			Query_Location{s.snapshot, diagnostic.span}, make([]Query_Note, len(diagnostic.notes)), diagnostic.fixes[:],
 		}
 		for note, slot in diagnostic.notes { view.notes[slot] = Query_Note{Query_Location{s.snapshot, note.span}, note.message} }
 		q.diagnostics[index] = view

@@ -21,7 +21,7 @@ HOVER_LINES :: 24
 Request_Kind :: enum {
 	Hover, Definition, Document_Symbol, Completion, Signature_Help,
 	References, Prepare_Rename, Rename, Documentation, Workspace_Symbol,
-	Implementation, Prepare_Calls, Incoming_Calls, Outgoing_Calls,
+	Implementation, Prepare_Calls, Incoming_Calls, Outgoing_Calls, Code_Action,
 }
 
 Pending_Request :: struct {
@@ -30,6 +30,7 @@ Pending_Request :: struct {
 	key:      string,     // the document's path key; empty for a request that names none
 	revision: int,        // the document's text when the request arrived
 	position: Position,
+	end:      Position,   // of a code action's range, which starts at `position`
 	include_declaration: bool,   // for references
 	// Rename's new name, the workspace symbol query, or the path of the file a
 	// call hierarchy item is in; owned.
@@ -66,7 +67,14 @@ queue_document_request :: proc(s: ^Server, id: json.Value, kind: Request_Kind, d
 	new_name, _ := member_string(params, "newName")
 	request := new_request(id, kind, new_name)
 	request.key, request.revision = strings.clone(doc.key), doc.revision
-	if kind != .Document_Symbol && kind != .Documentation { request.position = json_position(member(params, "position")) }
+	#partial switch kind {
+	case .Document_Symbol, .Documentation:
+	case .Code_Action:
+		range := member(params, "range")
+		request.position, request.end = json_position(member(range, "start")), json_position(member(range, "end"))
+	case:
+		request.position = json_position(member(params, "position"))
+	}
 	request.include_declaration = member_bool(member(params, "context"), "includeDeclaration")
 	append(&s.pending, request)
 }
@@ -226,6 +234,8 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 		result = implementations(s, session, snapshot, file, doc.text, request.position)
 	case .Prepare_Calls:
 		result = prepare_calls(s, session, snapshot, file, doc.text, request.position)
+	case .Code_Action:
+		result = code_actions(s, doc.root, doc, Range{request.position, request.end})
 	case .Prepare_Rename, .Rename:
 		failure: string
 		if request.kind == .Rename {

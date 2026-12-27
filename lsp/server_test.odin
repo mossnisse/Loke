@@ -1890,6 +1890,73 @@ apply_edits :: proc(text: string, edits: json.Array) -> string {
 	return out
 }
 
+// The titles of the quick fixes at `needle`, joined by ` | `, and the answer.
+@(private = "file")
+quick_fixes :: proc(h: ^Harness, relative, text, needle: string, extra := "") -> (titles: string, actions: json.Array) {
+	at := position_of(h.t, text, needle)
+	reply := ask(h, "textDocument/codeAction", relative, at, fmt.tprintf(
+		`,"range":{{"start":{{"line":%d,"character":%d}},"end":{{"line":%d,"character":%d}}}},"context":{{"diagnostics":[]%s}}`,
+		at.line, at.character, at.line, at.character, extra,
+	))
+	actions = member_array(reply, "result")
+	b := strings.builder_make(context.temp_allocator)
+	for action, index in actions {
+		if index > 0 { strings.write_string(&b, " | ") }
+		title, _ := member_string(action, "title")
+		strings.write_string(&b, title)
+	}
+	return strings.to_string(b), actions
+}
+
+// The corrections the compiler attached to the diagnostics at a position come back as
+// quick fixes, whose edits may be in other files, but never in the bundled library.
+@(test)
+corrections_are_quick_fixes :: proc(t: ^testing.T) {
+	h: Harness
+	capabilities := `{"textDocument":{"codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix"]}}}}}`
+	if !start(&h, t, "quick-fixes", fmt.tprintf(`{{"capabilities":%s}}`, capabilities)) { finish(&h); return }
+	defer finish(&h)
+	shapes := "package shapes;\n\narea :: proc(n: int) -> int { return n; }\n"
+	write_file(&h, "shapes/shapes.loke", shapes)
+	app := "package main;\n\nmain :: proc() {\n\tcount := 1;\n\tfmt.println(1);\n\tcopied := kept(1) + kept(u8(2)) + coutn;\n}\n\nkept :: proc(x: $T) -> int { y: T = 1.5; return 1; }\n"
+	write_file(&h, "app/main.loke", app)
+	open(&h, "app/main.loke", app)
+	app_uri := uri_of(&h, "app/main.loke")
+
+	titles, actions := quick_fixes(&h, "app/main.loke", app, "coutn")
+	testing.expect_value(t, titles, "Write `count`")
+	if len(actions) == 1 {
+		testing.expect(t, member_bool(actions[0], "isPreferred"))
+		testing.expect_value(t, codes(member_array(actions[0], "diagnostics")), "L0315")
+		edited := apply_edits(app, member_array(member(member(actions[0], "edit"), "changes"), app_uri))
+		testing.expect(t, strings.contains(edited, "+ count;"))
+	}
+	titles, actions = quick_fixes(&h, "app/main.loke", app, "fmt.")
+	testing.expect_value(t, titles, "Import `core:fmt`")
+	imported := "package main;\n\nimport \"core:fmt\";\n\nmain"
+	if len(actions) == 1 {
+		testing.expect(t, strings.has_prefix(apply_edits(app, member_array(member(member(actions[0], "edit"), "changes"), app_uri)), imported))
+	}
+	// Two copies of one body that ask for different corrections get none.
+	titles, _ = quick_fixes(&h, "app/main.loke", app, "1.5")
+	testing.expect_value(t, titles, "")
+	// Nothing is wrong there, or other kinds are asked for.
+	titles, _ = quick_fixes(&h, "app/main.loke", app, "count := 1")
+	testing.expect_value(t, titles, "")
+	titles, _ = quick_fixes(&h, "app/main.loke", app, "coutn", `,"only":["refactor"]`)
+	testing.expect_value(t, titles, "")
+
+	// An edit to another package's file.
+	app = "package main;\n\nimport \"../shapes\";\n\nmain :: proc() { _ = shapes.area(2); }\n"
+	change(&h, "app/main.loke", app, 2)
+	titles, actions = quick_fixes(&h, "app/main.loke", app, "area")
+	testing.expect_value(t, titles, "Make `area` public")
+	if len(actions) == 1 {
+		edited := apply_edits(shapes, member_array(member(member(actions[0], "edit"), "changes"), uri_of(&h, "shapes/shapes.loke")))
+		testing.expect(t, strings.contains(edited, "\n@(public) area :: proc"))
+	}
+}
+
 // Formatting answers at once with edits that turn the unsaved text into what
 // `lokec -fmt` writes, and nothing once applied; it refuses text `-fmt` refuses.
 @(test)

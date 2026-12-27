@@ -201,7 +201,6 @@ expect_no_diagnostics :: proc(t: ^testing.T, c: ^Compiler, path: string) {
 	)
 }
 
-@(private = "file")
 corpus :: proc(t: ^testing.T, pattern: string) -> []string {
 	paths, _ := filepath.glob(pattern)
 	testing.expectf(
@@ -213,7 +212,6 @@ corpus :: proc(t: ^testing.T, pattern: string) -> []string {
 	return paths
 }
 
-@(private = "file")
 delete_corpus :: proc(paths: []string) {
 	for path in paths {
 		delete(path)

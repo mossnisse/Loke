@@ -1661,8 +1661,12 @@ check_condition :: proc(k: ^Checker, cond: Expr) -> bool {
 		#partial switch underlying_kind(k.c, type) {
 		case .Int, .Float:
 			add_notef(k.c, NO_SPAN, "a number is compared, as in `value != 0`")
-		case .Pointer, .C_Pointer, .Raw_Pointer:
+			fix_followed(k.c, cond, " != 0")
+		case .Pointer:
+			add_notef(k.c, NO_SPAN, "a `%s` always points at something; one that may not is an `Option`", type_name(k.c, type))
+		case .C_Pointer, .Raw_Pointer:
 			add_notef(k.c, NO_SPAN, "a pointer is compared, as in `value != nil`")
+			fix_followed(k.c, cond, " != nil")
 		case .Union:
 			if shape, fallible := fallible_of(k.c, type); fallible {
 				add_notef(k.c, NO_SPAN, "a union is tested by its variant, as in `if (case .%s = value)`", union_variant_name(k.c, type, shape.success))

@@ -112,12 +112,12 @@ member_may_be_rejected :: proc(c: ^Compiler, type: Type_Id) -> bool {
 
 // `subject` has no variant `name`. The declaration's own error is enough where a
 // rejected variant may be the one meant.
-report_no_variant :: proc(k: ^Checker, span: Span, code: string, subject: Type_Id, name: string) {
+report_no_variant :: proc(k: ^Checker, span: Span, code: string, subject: Type_Id, name: Name) {
 	if member_may_be_rejected(k.c, subject) {
 		return
 	}
-	errorf(k.c, span, code, "`%s` has no variant `%s`", type_name(k.c, subject), name)
-	note_near_field(k, subject, name)
+	errorf(k.c, span, code, "`%s` has no variant `%s`", type_name(k.c, subject), name.text)
+	note_near_field(k, subject, name.text, name.span)
 }
 
 // The first variant only, so that tag 0 plus a zero payload stays all-zero.
@@ -648,7 +648,7 @@ check_union_as :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, subject:
 		return
 	}
 	if !check_union_variant_selector(k, variant, subject, false) {
-		report_no_variant(k, variant.span, "L0425", subject, variant.name.text)
+		report_no_variant(k, variant.span, "L0425", subject, variant.name)
 		return
 	}
 	index := variant.variant_index

@@ -7,6 +7,7 @@
 //     that duplicates `(` is a stack overflow otherwise.
 package lokec
 
+import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
 import "core:slice"
@@ -296,6 +297,14 @@ parse_note :: proc(p: ^Parser, span: Span, format: string, args: ..any) {
 	}
 }
 
+// Attaches a correction to it.
+@(private = "file")
+parse_fix :: proc(p: ^Parser, title: string, edits: ..Text_Edit) {
+	if !p.unreported {
+		add_fix(p.c, title, ..edits)
+	}
+}
+
 // grammar.md "Keywords": a reserved word is a member name wherever one is
 // written, and is retagged as the name it is read as.
 @(private = "file")
@@ -383,6 +392,11 @@ expect :: proc(p: ^Parser, kind: Token_Kind, code: string, what: string) -> (Tok
 	t := current(p)
 	parse_error(p, span_of(p, t), code, fmt_found(p, t), "expected %s", what)
 	note_other_spelling(p, t)
+	// A line that ends without its `;`.
+	if last := span_of(p, p.last); kind == .Semicolon && last.hi <= t.lo && token_spelling(p, t) == "" &&
+	   strings.contains_rune(p.c.sources[p.file].text[last.hi:t.lo], '\n') {
+		parse_fix(p, "Write the missing `;`", Text_Edit{end_of(last), ";"})
+	}
 	return t, false // NOT consumed: never use this token to end a span
 }
 
@@ -391,6 +405,49 @@ expect :: proc(p: ^Parser, kind: Token_Kind, code: string, what: string) -> (Tok
 note_other_spelling :: proc(p: ^Parser, t: Token) {
 	if hint := token_spelling(p, t); hint != "" {
 		parse_note(p, NO_SPAN, "%s", hint)
+		fix_other_spelling(p, t)
+	}
+}
+
+// The edits that `token_spelling` describes, where they are few and need no value the
+// source does not hold.
+@(private = "file")
+fix_other_spelling :: proc(p: ^Parser, t: Token) {
+	at := span_of(p, t)
+	next, second := peek_token(p, 1), peek_token(p, 2)
+	#partial switch t.kind {
+	case .Arrow:
+		if last := p.tokens[max(p.index - 1, 0)]; last.kind == .Ident && last.hi == t.lo && next.lo == t.hi && next.kind == .Ident {
+			parse_fix(p, "Write `.`", Text_Edit{at, "."})
+		}
+	case .Semicolon, .Rparen:
+		first := p.tokens[p.index - 2]
+		parse_fix(p, first.kind == .Plus ? "Write `+= 1`" : "Write `-= 1`", Text_Edit{Span{p.file, first.lo, t.lo}, first.kind == .Plus ? " += 1" : " -= 1"})
+	case .Ident:
+		word := text_of(p, t)
+		if exact := exact_spelling(word); exact != "" {
+			parse_fix(p, fmt.tprintf("Write `%s`", exact), Text_Edit{at, exact})
+			return
+		}
+		switch word {
+		case "var", "let", "auto":
+			if next.kind != .Ident { return }
+			dropped := Text_Edit{Span{p.file, t.lo, next.lo}, ""}
+			#partial switch second.kind {
+			case .Assign: parse_fix(p, fmt.tprintf("Write `%s := ...`", text_of(p, next)), dropped, Text_Edit{span_of(p, second), ":="})
+			case .Colon:  parse_fix(p, fmt.tprintf("Remove `%s`", word), dropped)
+			}
+		case "const":
+			if next.kind == .Ident && second.kind == .Assign {
+				parse_fix(p, fmt.tprintf("Write `%s :: ...`", text_of(p, next)), Text_Edit{Span{p.file, t.lo, next.lo}, ""}, Text_Edit{span_of(p, second), "::"})
+			}
+		case "while":
+			if next.kind == .Lparen { parse_fix(p, "Write `for`", Text_Edit{at, "for"}) }
+		case "loop":
+			if next.kind == .Lbrace { parse_fix(p, "Write `for (;;)`", Text_Edit{at, "for (;;)"}) }
+		case "elif", "elsif", "elseif":
+			if next.kind == .Lparen { parse_fix(p, "Write `else if`", Text_Edit{at, "else if"}) }
+		}
 	}
 }
 
@@ -1770,6 +1827,9 @@ expr_of_simple :: proc(p: ^Parser, s: Stmt) -> Expr {
 	)
 	if assign, is_assign := s.(^Stmt_Assign); is_assign && assign.op == .Assign {
 		parse_note(p, assign.op_span, "`=` assigns; two values are compared with `==`")
+		if len(assign.lhs) == 1 && len(assign.rhs) == 1 {
+			parse_fix(p, "Compare with `==`", Text_Edit{assign.op_span, "=="})
+		}
 	}
 	return error_expr(p, stmt_span(s))
 }
@@ -2084,6 +2144,7 @@ parse_bare_in :: proc(p: ^Parser, start: Token, opened: bool, test: ^Expr_Binary
 		"iterate with `foreach (%s in ...)`; the membership loop is `for ((%s in ...))`",
 		name.name, name.name,
 	)
+	parse_fix(p, "Write `foreach`", Text_Edit{span_of(p, start), "foreach"})
 	close_header(p, opened, "`)` to close the `for` header")
 
 	bindings := make([]Foreach_Binding, 1, p.allocator)
@@ -2683,6 +2744,10 @@ parse_binary :: proc(p: ^Parser, min_level: int) -> Expr {
 				p, span_of(p, negated), "L0256", "`not` is no operator",
 				"a negated membership test is written `!(%s in %s)`", key, values,
 			)
+			if key != "key" {
+				whole := span_to_here(p, Token{lo = lo})
+				parse_fix(p, "Write `!( in )`", Text_Edit{start_of(whole), "!("}, Text_Edit{Span{p.file, negated.lo, op.lo}, ""}, Text_Edit{end_of(whole), ")"})
+			}
 		}
 		lhs = e
 
@@ -2913,21 +2978,23 @@ earlier_mutable_slice :: proc(p: ^Parser, s: ^Expr_Slice, amp, keyword: Token) {
 	if p.suppress {
 		return
 	}
+	written := Earlier_Slice{span_of(p, amp), span_of(p, keyword), p.slice_open}
 	if !p.accept_earlier_spellings {
 		parse_error(
 			p, Span{file = p.file, lo = amp.lo, hi = keyword.hi}, "L0750", "write `mut` inside the brackets",
 			"a mutable slice is written `a[mut lo:hi]`",
 		)
 		parse_note(p, NO_SPAN, "`lokec -migrate` rewrites this")
+		parse_fix(p, "Write `mut` inside the brackets", ..mutable_slice_edits(p.c.sources[p.file].text, written))
 		return
 	}
 	// A probe the parser rolled back wrote the same slice again.
-	for written in p.earlier_slices {
-		if written.amp.lo == amp.lo {
+	for earlier in p.earlier_slices {
+		if earlier.amp.lo == amp.lo {
 			return
 		}
 	}
-	append(&p.earlier_slices, Earlier_Slice{span_of(p, amp), span_of(p, keyword), p.slice_open})
+	append(&p.earlier_slices, written)
 }
 
 @(private = "file")

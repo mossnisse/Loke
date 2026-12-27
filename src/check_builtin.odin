@@ -608,7 +608,7 @@ check_layout_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kin
 				return
 			}
 			errorf(k.c, name.span, "L0363", "`%s` has no field `%s`", type_name(k.c, operand), name.name)
-			note_near_field(k, operand, name.name)
+			note_near_field(k, operand, name.name, name.span)
 			return
 		}
 		if !require_visible_field(k, name.span, operand, field, "L0472", "measured with `offset_of`") {

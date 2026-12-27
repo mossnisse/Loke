@@ -65,6 +65,7 @@ Diagnostic :: struct {
 	message:  string,
 	label:    string, // short text printed after the caret; may be empty
 	notes:    [dynamic]Note,
+	fixes:    [dynamic]Fix, // what an editor may offer (fixes.odin)
 }
 
 // Loads a file and registers it, reporting the failure itself.
@@ -329,6 +330,14 @@ destroy_diagnostic :: proc(c: ^Compiler, d: ^Diagnostic) {
 		delete(note.message)
 	}
 	delete(d.notes)
+	for fix in d.fixes {
+		delete(fix.title)
+		for edit in fix.edits {
+			delete(edit.text)
+		}
+		delete(fix.edits)
+	}
+	delete(d.fixes)
 	d^ = {}
 }
 

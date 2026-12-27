@@ -67,11 +67,9 @@ first_sighting :: proc(seen: ^map[string]bool, key: string, lo: u32) -> bool {
 }
 
 @(private = "file")
-sort_locations :: proc(locations: []Found_Location) {
-	slice.sort_by(locations, proc(a, b: Found_Location) -> bool {
-		if a.key != b.key { return a.key < b.key }
-		return a.lo < b.lo
-	})
+location_less :: proc(a, b: Found_Location) -> bool {
+	if a.key != b.key { return a.key < b.key }
+	return a.lo < b.lo
 }
 
 // "path:line:column", one-based as in a diagnostic, for a refusal.
@@ -108,7 +106,7 @@ add_location :: proc(s: ^Server, locations: ^[dynamic]Found_Location, seen: ^map
 
 // `Location[]`, in order.
 location_list :: proc(s: ^Server, locations: []Found_Location) -> string {
-	sort_locations(locations)
+	slice.sort_by(locations, location_less)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '[')
 	for location, index in locations {
@@ -205,13 +203,17 @@ rename :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.
 	for _, root in s.roots {
 		if failure = rename_in_root(&r, root); failure != "" { return }
 	}
-	sort_locations(r.edits[:])
-	return workspace_edit(s, r.edits[:], new_name), ""
+	edits := make([]File_Edit, len(r.edits), context.temp_allocator)
+	for at, index in r.edits { edits[index] = File_Edit{at, new_name} }
+	return workspace_edit(s, edits), ""
 }
 
-// `{"changes":{uri:[edit,...],...}}`, with `edits` sorted by file.
-@(private = "file")
-workspace_edit :: proc(s: ^Server, edits: []Found_Location, new_name: string) -> string {
+// Text to write over a range of a file.
+File_Edit :: struct { using at: Found_Location, text: string }
+
+// `{"changes":{uri:[edit,...],...}}`, in order of place, and as given at one place.
+workspace_edit :: proc(s: ^Server, edits: []File_Edit) -> string {
+	slice.stable_sort_by(edits, proc(a, b: File_Edit) -> bool { return location_less(a.at, b.at) })
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"changes":{`)
 	for edit, index in edits {
@@ -225,7 +227,7 @@ workspace_edit :: proc(s: ^Server, edits: []Found_Location, new_name: string) ->
 		strings.write_string(&b, `{"range":`)
 		write_range(&b, edit.range)
 		strings.write_string(&b, `,"newText":`)
-		write_json_string(&b, new_name)
+		write_json_string(&b, edit.text)
 		strings.write_byte(&b, '}')
 	}
 	if len(edits) > 0 { strings.write_byte(&b, ']') }

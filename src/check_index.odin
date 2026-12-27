@@ -113,19 +113,20 @@ report_not_indexable :: proc(k: ^Checker, v: ^Expr_Index, operand: Type_Id, info
 	case:
 		errorf(k.c, v.span, "L0362", "`%s` cannot be indexed", type_name(k.c, operand))
 		// One hop is implicit, and a box behind a pointer is the second.
-		note_sequence_behind(k, v.span, info, "index")
+		note_sequence_behind(k, v.operand, v.span, info, "index")
 	}
 }
 
 // Names the `^` that reaches a sequence behind the pointer or box `info`.
 @(private = "file")
-note_sequence_behind :: proc(k: ^Checker, span: Span, info: ^Type_Info, action: string) {
+note_sequence_behind :: proc(k: ^Checker, operand: Expr, span: Span, info: ^Type_Info, action: string) {
 	if info == nil || (info.kind != .Pointer && info.kind != .Box) {
 		return
 	}
 	#partial switch type_kind(k.c, info.element) {
 	case .Array, .Slice, .Dynamic_Array, .Map, .Simd:
 		add_notef(k.c, span, "write `p^[...]` to %s the `%s` it leads to", action, type_name(k.c, info.element))
+		fix_followed(k.c, operand, "^")
 	}
 }
 
@@ -332,6 +333,7 @@ check_map_key :: proc(k: ^Checker, e: Expr, key: Type_Id, borrows: bool) -> bool
 		}
 		errorf(k.c, expr_span(e), "L0310", "an inserted key must be an owned `string`, found `string_view`")
 		add_notef(k.c, NO_SPAN, "`.copy()` makes a `string` from a `string_view`")
+		fix_followed(k.c, e, ".copy()")
 		return false
 	}
 	return materialize_value_expr(k, e, key, .Look_Up)
@@ -468,7 +470,7 @@ check_slice :: proc(k: ^Checker, v: ^Expr_Slice, expected: Type_Id) {
 			"`%s` cannot be sliced; a user type needs an `operator([:])` overload",
 			type_name(k.c, operand),
 		)
-		note_sequence_behind(k, v.span, type_of(k.c, operand), "slice")
+		note_sequence_behind(k, v.operand, v.span, type_of(k.c, operand), "slice")
 		return
 	}
 	slicers := select_slicers(k, all, v.mutable)

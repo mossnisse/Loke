@@ -183,7 +183,7 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 		if !optional {
 			note_missing_package(c, canonical)
 			errorf(c, at, "L0327", "cannot find package `%s`", written == "" ? dir : written)
-			note_missing_import(c, written)
+			note_missing_import(c, written, at)
 		}
 		return INVALID_PACKAGE, false
 	}
@@ -442,6 +442,10 @@ note_unnamed_import :: proc(c: ^Compiler, name: string, span: Span) -> bool {
 		if !entry.reported && entry.file == span.file && entry.name == name {
 			entry.reported = committing(c)
 			add_notef(c, entry.span, "%s gives this import no name; write one, as in `import %s %s;`", entry.path, name, entry.path)
+			if quote := strings.index_byte(span_text(c, entry.span), '"'); quote >= 0 {
+				lo := entry.span.lo + u32(quote)
+				add_fix(c, fmt.tprintf("Name this import `%s`", name), Text_Edit{Span{entry.span.file, lo, lo}, fmt.tprintf("%s ", name)})
+			}
 			return true
 		}
 	}

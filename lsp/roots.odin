@@ -43,11 +43,15 @@ Lsp_Diagnostic :: struct {
 	severity: lokec.Severity,
 	code, message: string,
 	related:  []Related,
+	fixes:    []Client_Fix,
 	// Found by the whole-program analysis, not the check before it.
 	analyzed: bool,
 }
 
 Related :: struct { path: string, range: Range, message: string }
+
+// A correction the compiler gave a diagnostic, as edits to the client's files.
+Client_Fix :: struct { title: string, edits: []File_Edit }
 
 // Work left for `run_pending_work`.
 has_pending_work :: proc(s: ^Server) -> bool {
@@ -441,6 +445,7 @@ collect_results :: proc(s: ^Server, root: ^Root, analyzed := false) {
 		if seen[identity] { continue }
 		seen[identity] = true
 		out := client_diagnostic(s, &root.session, snapshot, d, allocator)
+		out.fixes = client_fixes(s, &root.session, snapshot, d.fixes, allocator)
 		out.analyzed = analyzed && !before[identity]
 		if !out.analyzed { root.checked[strings.clone(identity, allocator)] = true }
 		path, range, placed := place(s, &root.session, snapshot, d.location, allocator)
@@ -481,6 +486,23 @@ client_diagnostic :: proc(s: ^Server, session: ^lokec.Compilation_Session, snaps
 		severity = d.severity, code = strings.clone(d.code, allocator),
 		message = strings.clone(message, allocator), related = related[:],
 	}
+}
+
+// The corrections that edit nothing of the bundled library.
+@(private = "file")
+client_fixes :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, fixes: []lokec.Fix, allocator := context.allocator) -> []Client_Fix {
+	out := make([dynamic]Client_Fix, 0, len(fixes), allocator)
+	next: for fix in fixes {
+		edits := make([]File_Edit, len(fix.edits), allocator)
+		for edit, index in fix.edits {
+			source := lokec.query_source(session, snapshot, edit.span.file) or_continue next
+			if source.bundled { continue next }
+			path, range := place(s, session, snapshot, lokec.Query_Location{snapshot.id, edit.span}, allocator) or_continue next
+			edits[index] = File_Edit{Found_Location{lokec.dir_key(path, allocator), path, edit.span.lo, range}, strings.clone(edit.text, allocator)}
+		}
+		append(&out, Client_Fix{strings.clone(fix.title, allocator), edits})
+	}
+	return out[:]
 }
 
 // Sends each file whose diagnostics differ from what the client last received,
@@ -587,7 +609,6 @@ want_diagnostic :: proc(wanted: ^map[string]Wanted_File, seen: ^map[string]bool,
 }
 
 // What makes a published diagnostic distinct, its related locations included.
-@(private = "file")
 diagnostic_identity :: proc(key: string, d: ^Lsp_Diagnostic) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(
@@ -630,28 +651,33 @@ diagnostics_params :: proc(s: ^Server, uri: string, doc: ^Document, diagnostics:
 	strings.write_string(&b, `,"diagnostics":[`)
 	for d, index in diagnostics {
 		if index > 0 { strings.write_byte(&b, ',') }
-		strings.write_string(&b, `{"range":`)
-		write_range(&b, d.range)
-		fmt.sbprintf(&b, `,"severity":%d,"code":`, d.severity == .Error ? 1 : 2)
-		write_json_string(&b, d.code)
-		strings.write_string(&b, `,"source":"lokec","message":`)
-		write_json_string(&b, d.message)
-		if len(d.related) > 0 {
-			strings.write_string(&b, `,"relatedInformation":[`)
-			for note, slot in d.related {
-				if slot > 0 { strings.write_byte(&b, ',') }
-				strings.write_string(&b, `{"location":{"uri":`)
-				write_json_string(&b, uri_for(s, lokec.dir_key(note.path), note.path))
-				strings.write_string(&b, `,"range":`)
-				write_range(&b, note.range)
-				strings.write_string(&b, `},"message":`)
-				write_json_string(&b, note.message)
-				strings.write_byte(&b, '}')
-			}
-			strings.write_byte(&b, ']')
-		}
-		strings.write_byte(&b, '}')
+		write_diagnostic(s, &b, d)
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)
+}
+
+// One `Diagnostic`.
+write_diagnostic :: proc(s: ^Server, b: ^strings.Builder, d: ^Lsp_Diagnostic) {
+	strings.write_string(b, `{"range":`)
+	write_range(b, d.range)
+	fmt.sbprintf(b, `,"severity":%d,"code":`, d.severity == .Error ? 1 : 2)
+	write_json_string(b, d.code)
+	strings.write_string(b, `,"source":"lokec","message":`)
+	write_json_string(b, d.message)
+	if len(d.related) > 0 {
+		strings.write_string(b, `,"relatedInformation":[`)
+		for note, slot in d.related {
+			if slot > 0 { strings.write_byte(b, ',') }
+			strings.write_string(b, `{"location":{"uri":`)
+			write_json_string(b, uri_for(s, lokec.dir_key(note.path), note.path))
+			strings.write_string(b, `,"range":`)
+			write_range(b, note.range)
+			strings.write_string(b, `},"message":`)
+			write_json_string(b, note.message)
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
+	}
+	strings.write_byte(b, '}')
 }

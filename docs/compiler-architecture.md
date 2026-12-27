@@ -86,6 +86,26 @@ diagnostic first met there can stay unreported until the syntax error is fixed.
 Types and expressions share `Expr`, since syntax alone cannot distinguish all
 generic applications and calls.
 
+### Corrections
+
+A diagnostic that knows the edit that answers it carries the edit as data, a `Fix`
+of a title and `Text_Edit`s ([fixes.odin](../src/fixes.odin)), beside the message that
+describes it. The report attaches it where it has the syntax at hand, with `add_fix`
+or a helper over it; nothing reads one back from a message. `lokec` prints none, and
+the [language server](#language-server) offers them as quick fixes. `-migrate` makes
+its rewrites of the same edits.
+
+Attach one only where the edited program no longer gets the diagnostic, and leave out
+what the source does not hold: `value` in a message's example, a condition the writer
+must choose. A type is named only where its name reaches it from there
+(`type_spelling_here`). `every_correction_corrects` applies each one offered in the error
+corpora, checks the result, and fails where its diagnostic is still there. To read what
+each leads to:
+
+```powershell
+odin test src -define:ODIN_TEST_NAMES=lokec.every_correction_corrects -define:LOKE_SHOW_CORRECTIONS=true
+```
+
 ### Stable semantic state
 
 `Compiler` owns compilation-wide state. AST annotations use `Identifier_Id`,
@@ -1556,6 +1576,7 @@ be file-private. Paths below are relative to `src/`.
 | `install.odin`, `packages.odin`, `paths.odin`, `paths_windows.odin`, `paths_linux.odin`, `project.odin`, `select.odin` | Installation-relative roots, `-collection` entries and `loke.project` dependencies, package loading/import graph, dependency order, path utilities, and `when` selection. |
 | `compiler.odin` | The `Compiler` record and the `Compilation_Settings` it shares with a session's configuration; destruction lives in `semantic.odin`. |
 | `source.odin` | Sources, spans, and diagnostics. |
+| `fixes.odin` | [Corrections](#corrections): the edits a diagnostic carries, the helpers that write common ones, and their application. |
 | `lexer.odin` | Tokens, lexical scanning, and decoding a string or rune literal's spelling. |
 | `parser.odin`, `ast.odin`, `ast_dump.odin` | Recursive-descent parsing, syntax node definitions and their child walk (`expr_children`), error recovery, and deterministic syntax dumps. |
 | `formatter.odin` | Token-preserving `-fmt` and `-fmt-check` for parseable source. |
@@ -2358,6 +2379,7 @@ The server never duplicates the front end: every result comes from the
 | `calls.odin` | Call hierarchy and go to implementation, across roots. |
 | `rename.odin` | References and rename across roots, and rename's refusals. |
 | `tools.odin` | Formatting and the documentation command, through `-fmt` and `-api`. |
+| `actions.odin` | Quick fixes, from the [corrections](#corrections) of the root's diagnostics. |
 | `paths.odin` | `file:` URIs, path keys, UTF-8/UTF-16 positions, and a snapshot location as a protocol location and range. |
 
 A reader thread frames stdin into an inbox. The main thread runs checks, so it
@@ -2457,6 +2479,11 @@ package-level declarations with their fields and enum members as children. Kinds
 after `Array` are sent only to a client that lists them in
 `symbolKind.valueSet`; others get `Class` for a struct and `Constant` for an
 enum member.
+
+Quick fixes come from the results `collect_results` kept, whose corrections have client
+positions already; one that would edit the bundled library is left out there. A
+generic body is reported once for each of its copies, and what corrects one, such as a
+conversion to its `T`, may not suit the next, so copies that disagree get none.
 
 Completion and signature help lex the document with the compiler's lexer to find
 the cursor's context, then ask the snapshot. Neither answers inside a comment or
