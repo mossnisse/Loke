@@ -6,7 +6,7 @@ L0237
 expected a parameter name
 L0240
 @7:17
-expected `$` before a generic parameter name
+a generic parameter is written `$T: type`
 L0244
 @10:14
 expected a procedure name

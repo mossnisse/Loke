@@ -311,6 +311,7 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: Valu
 		note_named_callable(k, e, final, target)
 		note_written_procedure_conversion(k, e, final, target)
 		note_written_conversion(k, e, final, target)
+		note_borrowing(k, e, final, target)
 		return false
 	}
 	return true
@@ -325,6 +326,39 @@ note_written_conversion :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
 			add_notef(k.c, NO_SPAN, "a conversion is written: `%s(value)`", type_name(k.c, target))
 			fix_converted(k, e, target)
 		}
+	}
+}
+
+// design.md "Pointers": a borrow is written, and so is reading what a pointer leads to.
+@(private = "file")
+note_borrowing :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
+	info, given := type_of(k.c, target), type_of(k.c, found)
+	borrow, is_borrow := e.(^Expr_Unary)
+	is_borrow &&= borrow.op == .Amp
+	switch {
+	case info == nil || given == nil:
+	case info.kind == .Pointer && info.element == found:
+		base := expr_base(e)
+		if !base.addressable || info.mutable && !base.assignable {
+			return
+		}
+		sign := info.mutable ? "&mut " : "&"
+		add_notef(k.c, NO_SPAN, "a pointer to it is written `%s%s`", sign, source_excerpt(k.c, e))
+		fix_wrapped(k.c, e, sign, "")
+	case given.kind == .Pointer && given.element == target && is_borrow:
+		add_notef(k.c, NO_SPAN, "`&` makes a pointer to the value, `%s`", source_excerpt(k.c, borrow.operand))
+		add_fix(k.c, "Remove `&`", Text_Edit{Span{borrow.span.file, borrow.span.lo, expr_span(borrow.operand).lo}, ""})
+	case given.kind == .Pointer && given.element == target:
+		add_notef(k.c, NO_SPAN, "what the pointer leads to is read by `^`, as in `p^`")
+		fix_followed(k.c, e, "^")
+	case info.kind == .Pointer && info.mutable && given.kind == .Pointer && given.element == info.element:
+		if is_borrow && expr_base(borrow.operand).assignable {
+			add_notef(k.c, NO_SPAN, "`&` borrows read-only, and `&mut` borrows for writing")
+			add_fix(k.c, "Borrow with `&mut`", Text_Edit{end_of(borrow.op_span), "mut "})
+		}
+	case slice_is_mutable(k.c, target) && (given.kind == .Array || given.kind == .Dynamic_Array) && given.element == slice_element(k.c, target):
+		add_notef(k.c, NO_SPAN, "a slice whose elements may be written is asked for: `%s[mut :]`", source_excerpt(k.c, e))
+		fix_followed(k.c, e, "[mut :]")
 	}
 }
 

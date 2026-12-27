@@ -1038,6 +1038,16 @@ checklist.
 
 ### Changed
 
+- More of what other languages write is one error that says what Loke writes, and is read as what it
+  means, so that no errors follow from it: `let mut x = 1;`, `for x in xs`, `for (k, v in map)`, an `if`
+  without its parentheses or a body without its braces, `impl Shape for Circle`, `struct<T>`,
+  `proc<T>(...)`, `pub f :: proc()`, `T{x: 1}`, a field's default value, a method in a `struct`, `x ^ 2`,
+  `new T(...)`, `T?`, `assert!(...)`, `++x`, `break` in a `switch`, and `or_else { ... }` with statements.
+- An error about a pointer given for a value, or a value for a pointer, says which sign to write or
+  drop, and one about a member no package or type has names those that share a word with it, another
+  bundled package that has it, and the `api.loki` that lists them. An import of a package beside the
+  program's names its path.
+- "`f` does not apply" counts a method's arguments as the call writes them, without the receiver.
 - The errors of [`core:encoding/json`](docs/standard-library.md#documents-and-values) print as a line
   to show: `Unexpected_End at offset 5`, and `Wrong_Kind at offset 0 (expected Array, found Object)`,
   where they printed as their fields.

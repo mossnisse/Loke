@@ -3,4 +3,4 @@ L0444
 `proc(Parse_Error) -> App_Error [result contract: borrowing]` does not convert to `proc(move Parse_Error) -> App_Error`
 L0392
 @23:7
-`map_error` does not apply: it takes 2 arguments, found 3
+`map_error` does not apply: it takes 1 argument, found 2

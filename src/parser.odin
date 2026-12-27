@@ -70,6 +70,11 @@ Parser :: struct {
 	earlier_slices: [dynamic]Earlier_Slice,
 	// Just past the `[` of the slice parsed last, where `-migrate` writes `mut`.
 	slice_open:     u32,
+	unopened:       Unopened_Header, // the last header without its `(`
+	// `T` of a `proc<T>`, which its first mention in the parameters then binds.
+	unbound:        []Token,
+	bound:          [dynamic]Text_Edit, // where that is
+	unbound_mark:   int,
 	accept_earlier_spellings: bool, // `-migrate`, which rewrites them
 	allocator:      mem.Allocator,
 }
@@ -305,6 +310,20 @@ parse_fix :: proc(p: ^Parser, title: string, edits: ..Text_Edit) {
 	}
 }
 
+// For a correction whose edits are known only further on: the error just reported, and
+// the correction, unless something was wrong on the way there.
+@(private = "file")
+report_mark :: proc(p: ^Parser) -> int {
+	return p.unreported ? -1 : len(p.c.diagnostics)
+}
+
+@(private = "file")
+fix_marked :: proc(p: ^Parser, mark: int, title: string, edits: ..Text_Edit) {
+	if mark == len(p.c.diagnostics) {
+		add_fix(p.c, title, ..edits)
+	}
+}
+
 // grammar.md "Keywords": a reserved word is a member name wherever one is
 // written, and is retagged as the name it is read as.
 @(private = "file")
@@ -391,11 +410,18 @@ expect :: proc(p: ^Parser, kind: Token_Kind, code: string, what: string) -> (Tok
 	}
 	t := current(p)
 	parse_error(p, span_of(p, t), code, fmt_found(p, t), "expected %s", what)
-	note_other_spelling(p, t)
-	// A line that ends without its `;`.
-	if last := span_of(p, p.last); kind == .Semicolon && last.hi <= t.lo && token_spelling(p, t) == "" &&
-	   strings.contains_rune(p.c.sources[p.file].text[last.hi:t.lo], '\n') {
-		parse_fix(p, "Write the missing `;`", Text_Edit{end_of(last), ";"})
+	switch {
+	case token_spelling(p, t) != "":
+		note_other_spelling(p, t)
+	case line_ends_between(p, p.last, t):
+		if kind == .Semicolon {
+			parse_fix(p, "Write the missing `;`", Text_Edit{end_of(span_of(p, p.last)), ";"})
+		}
+	case p.last.kind == .Ident && t.kind == .Ident:
+		// `new Account(...)` stops at the name after the word that is not Loke's.
+		if hint := other_spelling(text_of(p, p.last)); hint != "" {
+			parse_note(p, NO_SPAN, "%s", hint)
+		}
 	}
 	return t, false // NOT consumed: never use this token to end a span
 }
@@ -420,6 +446,8 @@ fix_other_spelling :: proc(p: ^Parser, t: Token) {
 		if last := p.tokens[max(p.index - 1, 0)]; last.kind == .Ident && last.hi == t.lo && next.lo == t.hi && next.kind == .Ident {
 			parse_fix(p, "Write `.`", Text_Edit{at, "."})
 		}
+	case .Not:
+		parse_fix(p, "Remove `!`", Text_Edit{at, ""})
 	case .Semicolon, .Rparen:
 		first := p.tokens[p.index - 2]
 		parse_fix(p, first.kind == .Plus ? "Write `+= 1`" : "Write `-= 1`", Text_Edit{Span{p.file, first.lo, t.lo}, first.kind == .Plus ? " += 1" : " -= 1"})
@@ -431,12 +459,15 @@ fix_other_spelling :: proc(p: ^Parser, t: Token) {
 		}
 		switch word {
 		case "var", "let", "auto":
+			if text_of(p, next) == "mut" { next, second = second, peek_token(p, 3) }
 			if next.kind != .Ident { return }
 			dropped := Text_Edit{Span{p.file, t.lo, next.lo}, ""}
 			#partial switch second.kind {
 			case .Assign: parse_fix(p, fmt.tprintf("Write `%s := ...`", text_of(p, next)), dropped, Text_Edit{span_of(p, second), ":="})
 			case .Colon:  parse_fix(p, fmt.tprintf("Remove `%s`", word), dropped)
 			}
+		case "public", "pub", "export":
+			if next.kind == .Ident && second.kind == .Colon { parse_fix(p, "Write `@(public)`", Text_Edit{at, "@(public)"}) }
 		case "const":
 			if next.kind == .Ident && second.kind == .Assign {
 				parse_fix(p, fmt.tprintf("Write `%s :: ...`", text_of(p, next)), Text_Edit{Span{p.file, t.lo, next.lo}, ""}, Text_Edit{span_of(p, second), "::"})
@@ -460,6 +491,17 @@ token_spelling :: proc(p: ^Parser, t: Token) -> (hint: string) {
 		hint = "a type is declared `Name :: struct { ... }`, and so with `union`, `enum`, and `interface`"
 	case .Proc:
 		hint = "a procedure is declared `name :: proc(...) { ... }`"
+	case .Question:
+		hint = "a value that may be absent has the type `Option(T)`"
+	case .Not:
+		// `assert!(x)`, which names a macro.
+		if p.last.kind == .Ident && p.last.hi == t.lo && peek_token(p, 1).kind == .Lparen {
+			hint = "a call is the procedure's name and its arguments, `name(value)`"
+		}
+	case .Lt:
+		if p.last.kind == .Proc || p.last.kind == .Struct {
+			hint = "a generic parameter is marked by `$` where it is first named: `proc(values: []$T) -> T`, or `struct($T: type) { ... }`"
+		}
 	case .Star, .Caret:
 		hint = "a pointer type is written `^T`, and what `p` points to is `p^`"
 	case .Arrow:
@@ -606,6 +648,7 @@ next_element :: proc(p: ^Parser, malformed: bool, what: string, bad: ^bool) -> b
 			"expected %s",
 			what,
 		)
+		note_other_spelling(p, current(p))
 	}
 	bad^ = true
 	return resync_list(p)
@@ -639,6 +682,7 @@ next_body_entry :: proc(p: ^Parser, malformed: bool, what: string, bad: ^bool) -
 	if !malformed {
 		t := current(p)
 		parse_error(p, span_of(p, t), "L0253", fmt_found(p, t), "expected %s", what)
+		note_other_spelling(p, t)
 	}
 	bad^ = true
 	allow(p, .Semicolon)
@@ -954,6 +998,18 @@ parse_foreign :: proc(p: ^Parser, attributes: []Attribute, start: Token) -> Item
 	return item
 }
 
+// `impl Shape for Circle {`, which Rust writes. The block is kept as `Circle`'s.
+@(private = "file")
+parse_impl_for :: proc(p: ^Parser, item: ^Item_Impl) {
+	keyword, named := current(p), expr_span(item.type)
+	parse_error(p, span_of(p, keyword), "L0252", fmt_found(p, keyword), "an `impl` block names one type")
+	advance(p)
+	first := current(p)
+	item.type = parse_signature_type(p)
+	parse_note(p, NO_SPAN, "a type satisfies an interface by having the members it asks for: write `impl %s {{ ... }}`", source_excerpt(p.c, item.type))
+	parse_fix(p, fmt.tprintf("Write `impl %s`", source_excerpt(p.c, item.type)), Text_Edit{Span{p.file, named.lo, first.lo}, ""})
+}
+
 // The checker derives inherent versus extension from the subject package.
 @(private = "file")
 parse_impl :: proc(p: ^Parser, attributes: []Attribute, start: Token) -> ^Item_Impl {
@@ -967,6 +1023,9 @@ parse_impl :: proc(p: ^Parser, attributes: []Attribute, start: Token) -> ^Item_I
 	if !at(p, .Lbrace) && expr_has_error(item.type) {
 		item.span = span_to_here(p, start)
 		return item
+	}
+	if at(p, .For) {
+		parse_impl_for(p, item)
 	}
 	_, opened := expect(p, .Lbrace, "L0252", "`{` to open the block")
 	item.members = parse_member_list(p, .Impl)
@@ -1598,6 +1657,31 @@ ends_with_brace :: proc(e: Expr) -> bool {
 	return false
 }
 
+// The body of a control-flow statement, which braces hold even where it is one
+// statement; that statement is kept as the body.
+@(private = "file")
+parse_body :: proc(p: ^Parser) -> ^Block {
+	if at(p, .Lbrace) || at(p, .At) || at(p, .Semicolon) || at(p, .Rbrace) || at(p, .EOF) || p.suppress {
+		return parse_block(p)
+	}
+	start := current(p)
+	parse_error(p, span_of(p, start), "L0213", fmt_found(p, start), "expected `{{` to open a block")
+	parse_note(p, NO_SPAN, "a body is written in braces even where it is one statement: `{{ ... }}`")
+	reported := report_mark(p)
+	worded := is_contextual(p, "do") || is_contextual(p, "then")
+	if worded {
+		advance(p)
+	}
+	first := current(p)
+	b := ast_new(p, Block)
+	if s, got := parse_statement(p); got {
+		b.stmts = one(p, s)
+		fix_marked(p, reported, "Put the body in braces", Text_Edit{Span{p.file, start.lo, first.lo}, "{ "}, Text_Edit{end_of(stmt_span(s)), " }"})
+	}
+	b.span = span_to_here(p, start)
+	return b
+}
+
 // Nil when no `{` opened it, which has been reported.
 @(private = "file")
 parse_block :: proc(p: ^Parser) -> ^Block {
@@ -1718,7 +1802,13 @@ parse_statement :: proc(p: ^Parser) -> (Stmt, bool) {
 	if starts_foreign_statement(p) {
 		parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a statement")
 		note_other_spelling(p, t)
+		if reads_as_declaration(p) {
+			return parse_declaration(p, attributes, current(p)), true
+		}
 		sync_to_statement(p, true)
+		if text_of(p, t) == "do" && at(p, .Ident) && text_of(p, current(p)) == "while" {
+			sync_to_statement(p)
+		}
 		for at(p, .Else) {
 			sync_to_statement(p, true)
 		}
@@ -1739,7 +1829,14 @@ parse_statement :: proc(p: ^Parser) -> (Stmt, bool) {
 	_, terminated := expect(p, .Semicolon, "L0216", "`;` after the statement")
 	stmt_base(simple).span = span_to_here(p, start)
 	if !terminated {
+		// What reads as a statement here is only how its line began.
+		unread := !line_ends_between(p, p.last, current(p)) && !at(p, .Rbrace)
 		skip_unread_line(p)
+		if unread {
+			recovered := error_stmt(p, stmt_span(simple))
+			recovered.(^Stmt_Error).partial = simple
+			return recovered, true
+		}
 	}
 	return with_attributes(simple, attributes), true
 }
@@ -1889,13 +1986,20 @@ parse_init_and_expr :: proc(p: ^Parser) -> (init: Stmt, subject: Expr) {
 	return first, parse_expr(p)
 }
 
+// Where a header that lacks its `(` starts, and how many diagnostics there were once
+// that was reported.
+@(private = "file")
+Unopened_Header :: struct { lo: u32, reported: int }
+
 // Without `(`, prevent the body brace from becoming a composite literal.
 @(private = "file")
 open_header :: proc(p: ^Parser, message: string) -> bool {
+	open := current(p)
 	if _, ok := expect(p, .Lparen, "L0245", message); ok {
 		return true
 	}
 	p.no_composite = true
+	p.unopened = Unopened_Header{open.lo, report_mark(p)}
 	return false
 }
 
@@ -1914,6 +2018,10 @@ close_body :: proc(p: ^Parser, opened: bool, code: string, message: string) -> b
 close_header :: proc(p: ^Parser, opened: bool, message: string) {
 	p.no_composite = false
 	if !opened {
+		if at(p, .Lbrace) {
+			at := Span{p.file, p.unopened.lo, p.unopened.lo}
+			fix_marked(p, p.unopened.reported, "Put the header in parentheses", Text_Edit{at, "("}, Text_Edit{end_of(span_of(p, p.last)), ")"})
+		}
 		return
 	}
 	if _, closed := expect(p, .Rparen, "L0245", message); closed {
@@ -1952,7 +2060,7 @@ parse_else :: proc(p: ^Parser, keyword: Token_Kind, chain: proc(p: ^Parser) -> S
 	if at(p, keyword) {
 		return with_attributes(chain(p), attributes)
 	}
-	if block := parse_block(p); block != nil {
+	if block := parse_body(p); block != nil {
 		return with_attributes(block, attributes)
 	}
 	return nil
@@ -1978,7 +2086,7 @@ parse_if :: proc(p: ^Parser) -> Stmt {
 	}
 	close_header(p, opened, "`)` to close the `if` header")
 
-	then := parse_block(p)
+	then := parse_body(p)
 	otherwise := parse_else(p, .If, parse_if)
 
 	if pattern != nil {
@@ -2043,7 +2151,7 @@ parse_when :: proc(p: ^Parser) -> Stmt {
 	cond := parse_expr(p)
 	close_header(p, opened, "`)` to close the `when` header")
 
-	then := parse_block(p)
+	then := parse_body(p)
 	otherwise := parse_else(p, .When, parse_when)
 
 	s := new_stmt(p, Stmt_When, start)
@@ -2057,6 +2165,9 @@ parse_when :: proc(p: ^Parser) -> Stmt {
 @(private = "file")
 parse_for :: proc(p: ^Parser) -> Stmt {
 	start := advance(p) // `for`
+	if starts_iteration(p) {
+		return parse_iterating_for(p, start)
+	}
 	opened := open_header(p, "`(` to open the `for` header")
 
 	if at(p, .Case) {
@@ -2102,7 +2213,7 @@ parse_for :: proc(p: ^Parser) -> Stmt {
 	}
 	close_header(p, opened, "`)` to close the `for` header")
 
-	body := parse_block(p)
+	body := parse_body(p)
 
 	s := new_stmt(p, Stmt_For, start)
 	s.init = init
@@ -2118,7 +2229,7 @@ parse_for :: proc(p: ^Parser) -> Stmt {
 parse_for_case :: proc(p: ^Parser, start: Token, opened: bool) -> Stmt {
 	pattern, subject := parse_case_header(p)
 	close_header(p, opened, "`)` to close the `for` header")
-	body := parse_block(p)
+	body := parse_body(p)
 	stop := new_stmt(p, Stmt_Branch, start)
 	stop.kind = .Break
 	stop.span = expr_span(pattern)
@@ -2127,6 +2238,50 @@ parse_for_case :: proc(p: ^Parser, start: Token, opened: bool) -> Stmt {
 	loop_body.stmts = one(p, Stmt(step))
 	s := new_stmt(p, Stmt_For, start)
 	s.body = loop_body
+	return s
+}
+
+// Whether a `for` header names what it iterates as no membership test can: with several
+// names, or without its parentheses.
+@(private = "file")
+starts_iteration :: proc(p: ^Parser) -> bool {
+	first := at(p, .Lparen) ? 1 : 0
+	offset := first
+	for peek_token(p, offset).kind == .Ident && peek_token(p, offset + 1).kind == .Comma {
+		offset += 2
+	}
+	return peek_token(p, offset).kind == .Ident && peek_token(p, offset + 1).kind == .In && (offset > first || first == 0)
+}
+
+// `for (key, value in xs)` and `for x in xs`, which other languages write for a
+// `foreach`, and which is kept as one.
+@(private = "file")
+parse_iterating_for :: proc(p: ^Parser, start: Token) -> Stmt {
+	parse_error(p, span_of(p, start), "L0245", "takes a condition", "a loop over a container or a range is a `foreach`: `foreach (value in values) {{ ... }}`")
+	reported := report_mark(p)
+	open := current(p)
+	opened := allow(p, .Lparen)
+	p.no_composite = !opened
+	bindings := parse_binding_list(p)
+	expect(p, .In, "L0247", "`in` and the iterable")
+	iterable := parse_expr(p)
+	close_header(p, opened, "`)` to close the `for` header")
+	written := Text_Edit{span_of(p, start), "foreach"}
+	if opened {
+		fix_marked(p, reported, "Write `foreach`", written)
+	} else {
+		fix_marked(p, reported, "Write `foreach (...)`", written, Text_Edit{start_of(span_of(p, open)), "("}, Text_Edit{end_of(span_of(p, p.last)), ")"})
+	}
+	return foreach_stmt(p, start, bindings, iterable)
+}
+
+@(private = "file")
+foreach_stmt :: proc(p: ^Parser, start: Token, bindings: []Foreach_Binding, iterable: Expr) -> Stmt {
+	body := parse_body(p)
+	s := new_stmt(p, Stmt_Foreach, start)
+	s.bindings = bindings
+	s.iterable = iterable
+	s.body = body
 	return s
 }
 
@@ -2149,12 +2304,7 @@ parse_bare_in :: proc(p: ^Parser, start: Token, opened: bool, test: ^Expr_Binary
 
 	bindings := make([]Foreach_Binding, 1, p.allocator)
 	bindings[0].name = Name{text = name.name, span = name.span, id = name.name_id}
-	body := parse_block(p)
-	s := new_stmt(p, Stmt_Foreach, start)
-	s.bindings = bindings
-	s.iterable = test.rhs
-	s.body = body
-	return s
+	return foreach_stmt(p, start, bindings, test.rhs)
 }
 
 // A binding is a leaf or a parenthesized group; `$` and `&` apply to leaves.
@@ -2214,14 +2364,7 @@ parse_foreach :: proc(p: ^Parser) -> Stmt {
 	expect(p, .In, "L0247", "`in` and the iterable")
 	iterable := parse_expr(p)
 	close_header(p, opened, "`)` to close the `foreach` header")
-
-	body := parse_block(p)
-
-	s := new_stmt(p, Stmt_Foreach, start)
-	s.bindings = bindings
-	s.iterable = iterable
-	s.body = body
-	return s
+	return foreach_stmt(p, start, bindings, iterable)
 }
 
 @(private = "file")
@@ -2271,7 +2414,7 @@ starts_foreign_statement :: proc(p: ^Parser) -> bool {
 	}
 	next := 1
 	#partial switch peek_token(p, next).kind {
-	case .Ident:
+	case .Ident, .Mut, .String, .Raw_String:
 		return true
 	case .Lparen:
 		next = matching_offset(p, next) + 1
@@ -2283,6 +2426,36 @@ starts_foreign_statement :: proc(p: ^Parser) -> bool {
 	case .Period, .Lbracket:
 		return false
 	}
+	return true
+}
+
+// Whether `var x = v;`, `let mut x: T = v;`, or `const X = v;` stands here, which is
+// then retagged as the declaration it was meant as, so that the uses of the name find it.
+@(private = "file")
+reads_as_declaration :: proc(p: ^Parser) -> bool {
+	constant := false
+	switch text_of(p, current(p)) {
+	case "var", "let", "auto":
+	case "const": constant = true
+	case: return false
+	}
+	name := peek_token(p, 1).kind == .Mut ? 2 : 1
+	if peek_token(p, name).kind != .Ident {
+		return false
+	}
+	#partial switch follows := peek_token(p, name + 1); follows.kind {
+	case .Colon:
+	case .Assign:
+		// The name moves up one token, to leave its own for the `:`.
+		tokens := p.tokens[p.index + name - 1:]
+		tokens[0] = tokens[1]
+		tokens[1] = Token{kind = .Colon, lo = tokens[0].hi, hi = tokens[0].hi}
+		if constant { tokens[2].kind = .Colon }
+		name -= 1
+	case:
+		return false
+	}
+	p.index += name
 	return true
 }
 
@@ -2574,6 +2747,11 @@ parse_expr :: proc(p: ^Parser) -> Expr {
 		#partial switch current(p).kind {
 		case .Break, .Continue, .Return:
 			exit = parse_or_else_exit(p)
+		case .Lbrace:
+			fallback = or_else_block(p)
+			if fallback == nil {
+				fallback = parse_expr(p)
+			}
 		case:
 			fallback = parse_expr(p)
 		}
@@ -2621,6 +2799,36 @@ parse_expr :: proc(p: ^Parser) -> Expr {
 		return error_expr(p, span_of(p, p.last))
 	}
 	return lhs
+}
+
+// `x or_else { report(); return; }`, a block other languages take there. It is skipped
+// whole, and nil when the braces hold no statement and so are a literal.
+@(private = "file")
+or_else_block :: proc(p: ^Parser) -> Expr {
+	close := matching_offset(p, 0)
+	depth := 0
+	for offset in 1 ..< close {
+		#partial switch peek_token(p, offset).kind {
+		case .Lparen, .Lbracket, .Lbrace: depth += 1
+		case .Rparen, .Rbracket, .Rbrace: depth -= 1
+		case .Semicolon:
+			if depth > 0 {
+				continue
+			}
+			open := span_of(p, current(p))
+			parse_error(p, open, "L0220", "opens a block", "`or_else` takes a value, or the one statement that leaves")
+			parse_note(p, NO_SPAN, "leave by `or_else return value`, or `break`, `continue`, and `panic(...)`; to do more first, use a `switch` on the cases")
+			p.index += close
+			if peek_token(p, 1).kind == .Semicolon {
+				advance(p)
+			} else {
+				// The statement ends here, where a block needs no `;`.
+				p.tokens[p.index].kind = .Semicolon
+			}
+			return error_expr(p, open)
+		}
+	}
+	return nil
 }
 
 // Ranges are non-associative and bind tighter than comparison, so
@@ -2890,6 +3098,13 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 
 		case .Caret, .Or_Return:
 			advance(p)
+			if next := current(p); t.kind == .Caret && !line_ends_between(p, t, next) && (next.kind == .Ident || next.kind == .Int || next.kind == .Float) {
+				parse_error(p, span_of(p, t), "L0220", "reads what a pointer leads to", "`^` joins no two values")
+				parse_note(p, NO_SPAN, "exclusive or is `a ~ b`, and a power is `x * x` or `pow(x, y)` of `core:math`")
+				parse_postfix(p)
+				e = error_expr(p, Span{p.file, lo, p.last.hi})
+				continue
+			}
 			// grammar.md "Expressions": a token that begins a primary
 			// expression begins the failure operand, so `f() or_return + 1`
 			// keeps its binary operator.
@@ -3084,7 +3299,9 @@ parse_composite_body :: proc(p: ^Parser, type_expr: Expr, lo: u32) -> Expr {
 	advance(p) // `{`
 
 	elements := make([dynamic]Element, 0, 0, p.allocator)
-	malformed, colon_reported := false, false
+	malformed := false
+	colons := make([dynamic]Text_Edit, context.temp_allocator) // one report covers them
+	mark := -1
 	for !at(p, .Rbrace) && !at(p, .EOF) {
 		start := current(p)
 		el: Element
@@ -3097,10 +3314,11 @@ parse_composite_body :: proc(p: ^Parser, type_expr: Expr, lo: u32) -> Expr {
 			first = parse_expr(p)
 		}
 		if at(p, .Colon) && !expr_has_error(first) {
-			if !colon_reported {
+			if len(colons) == 0 {
 				parse_error(p, span_of(p, current(p)), "L0227", "written `=`", "an element's key is followed by `=`: `key = value`")
+				mark = report_mark(p)
 			}
-			colon_reported = true
+			append(&colons, Text_Edit{Span{p.file, p.last.hi, current(p).hi}, " ="})
 			p.tokens[p.index].kind = .Assign
 		}
 		if allow(p, .Assign) {
@@ -3116,6 +3334,9 @@ parse_composite_body :: proc(p: ^Parser, type_expr: Expr, lo: u32) -> Expr {
 		if !next_element(p, bad, "`,` or `}` after the composite element", &malformed) {
 			break
 		}
+	}
+	if at(p, .Rbrace) {
+		fix_marked(p, mark, "Write `=`", ..colons[:])
 	}
 	_, closed := expect(p, .Rbrace, "L0227", "`}` to close the composite literal")
 
@@ -3390,6 +3611,13 @@ parse_type_or_literal :: proc(p: ^Parser) -> Expr {
 
 	t := current(p)
 	lo := t.lo
+	if index := unbound_index(p, t); index >= 0 {
+		p.unbound[index].kind = .Error
+		append(&p.bound, Text_Edit{start_of(span_of(p, t)), "$"})
+		n := new_expr(p, Type_Poly, lo)
+		n.name = name_of(p, advance(p))
+		return n
+	}
 	#partial switch t.kind {
 	case .Caret:
 		advance(p)
@@ -3846,7 +4074,17 @@ parse_proc :: proc(p: ^Parser) -> Expr {
 		}
 	}
 
+	angled := current(p)
+	if angled.kind == .Lt {
+		parse_angled_names(p)
+	}
 	params, params_ok := parse_parameter_list(p)
+	if len(p.unbound) > 0 {
+		if len(p.bound) == len(p.unbound) + 1 {
+			fix_marked(p, p.unbound_mark, "Write `$` where the parameter is first named", ..p.bound[:])
+		}
+		p.unbound = nil
+	}
 	result, result_ok := parse_results(p)
 	bad := !params_ok || !result_ok
 
@@ -4028,6 +4266,35 @@ parse_capture_entry :: proc(p: ^Parser) -> (Capture_Entry, bool) {
 	return entry, true
 }
 
+// `<T, U>` before a parameter list, where other languages name what is generic.
+@(private = "file")
+parse_angled_names :: proc(p: ^Parser) {
+	open := current(p)
+	names := make([dynamic]Token, context.temp_allocator)
+	offset := 1
+	for peek_token(p, offset).kind == .Ident {
+		append(&names, peek_token(p, offset))
+		offset += peek_token(p, offset + 1).kind == .Comma ? 2 : 1
+	}
+	if close := peek_token(p, offset); close.kind == .Gt && peek_token(p, offset + 1).kind == .Lparen {
+		parse_error(p, span_of(p, open), "L0211", fmt_found(p, open), "a procedure lists no generic parameters")
+		note_other_spelling(p, open)
+		p.unbound_mark = report_mark(p)
+		p.unbound = names[:]
+		p.bound = make([dynamic]Text_Edit, context.temp_allocator)
+		append(&p.bound, Text_Edit{Span{p.file, open.lo, close.hi}, ""})
+		p.index += offset + 1
+	}
+}
+
+@(private = "file")
+unbound_index :: proc(p: ^Parser, t: Token) -> int {
+	for name, index in p.unbound {
+		if t.kind == .Ident && name.kind == .Ident && text_of(p, name) == text_of(p, t) { return index }
+	}
+	return -1
+}
+
 @(private = "file")
 parse_proc_group :: proc(p: ^Parser, lo: u32) -> Expr {
 	advance(p) // `{`
@@ -4202,9 +4469,16 @@ parse_where_clause :: proc(p: ^Parser) -> []Expr {
 parse_generic_params :: proc(
 	p: ^Parser, none := "generic parameters name at least one parameter; a type with none takes no `()`",
 ) -> ([]Generic_Param, bool) {
-	if !allow(p, .Lparen) {
+	// The edits that mark what `struct(T)` or `struct<T>` names.
+	marks := make([dynamic]Text_Edit, context.temp_allocator)
+	if at(p, .Lt) && peek_token(p, 1).kind == .Ident {
+		append(&marks, Text_Edit{span_of(p, current(p)), "("})
+		take_as(p, .Lparen)
+	} else if !allow(p, .Lparen) {
 		return nil, true
 	}
+	angled := len(marks) > 0
+	mark := -1
 
 	params := make([dynamic]Generic_Param, 0, 0, p.allocator)
 	bad := false
@@ -4212,11 +4486,17 @@ parse_generic_params :: proc(
 		start := current(p)
 		group: Generic_Param
 
-		named := true
+		named, unmarked := true, false
 		names := make([dynamic]Name, 0, 0, p.allocator)
 		for {
-			_, has_dollar := expect(p, .Dollar, "L0240", "`$` before a generic parameter name")
-			if !has_dollar {
+			if t := current(p); t.kind == .Ident {
+				if len(marks) == (angled ? 1 : 0) {
+					parse_error(p, span_of(p, t), "L0240", fmt_found(p, t), "a generic parameter is written `$%s: type`", text_of(p, t))
+					mark = report_mark(p)
+				}
+				append(&marks, Text_Edit{start_of(span_of(p, t)), "$"})
+				unmarked = true
+			} else if _, has_dollar := expect(p, .Dollar, "L0240", "`$` before a generic parameter name"); !has_dollar {
 				named = false
 				break
 			}
@@ -4238,11 +4518,21 @@ parse_generic_params :: proc(
 			continue
 		}
 		group.names = names[:]
-		_, typed := expect(p, .Colon, "L0240", "`:` and the generic parameter's type")
-		group.type = parse_type(p)
+		typed := true
+		if unmarked && !at(p, .Colon) {
+			append(&marks, Text_Edit{end_of(span_of(p, p.last)), ": type"})
+			group.type = new_expr(p, Type_Type, p.last.hi)
+		} else {
+			_, typed = expect(p, .Colon, "L0240", "`:` and the generic parameter's type")
+			group.type = parse_type(p)
+		}
 		group.span = span_to_here(p, start)
 		append(&params, group)
 
+		if angled && at(p, .Gt) {
+			append(&marks, Text_Edit{span_of(p, current(p)), ")"})
+			p.tokens[p.index].kind = .Rparen
+		}
 		malformed := !typed || expr_has_error(group.type)
 		if !next_element(p, malformed, "`,` or `)` after the generic parameter", &bad) {
 			break
@@ -4252,6 +4542,9 @@ parse_generic_params :: proc(
 	if len(params) == 0 && !bad && at(p, .Rparen) {
 		parse_error(p, span_of(p, current(p)), "L0240", "found `)`", none)
 		bad = true
+	}
+	if at(p, .Rparen) {
+		fix_marked(p, mark, "Write `($T: type)`", ..marks[:])
 	}
 	_, closed := expect(p, .Rparen, "L0240", "`)` to close the generic parameters")
 	return params[:], closed && !bad
@@ -4362,10 +4655,28 @@ parse_field_list :: proc(p: ^Parser) -> ([]Field, bool) {
 		} else {
 			field.names, _ = parse_name_list(p, "L0241", "a field name", true)
 			_, typed = expect(p, .Colon, "L0241", "`:` and the field's type")
+			if typed && at(p, .Colon) {
+				t := current(p)
+				parse_error(p, span_of(p, t), "L0241", "a constant or a procedure", "the body of a `struct` holds only its fields")
+				parse_note(p, NO_SPAN, "methods and constants go in an `impl` block of the type: `impl Name {{ ... }}`")
+				bad = true
+				advance(p)
+				parse_constant_value(p)
+				if !allow(p, .Comma) { allow(p, .Semicolon) }
+				continue
+			}
 			field.type = parse_type(p)
 		}
 		field.span = span_to_here(p, start)
 		append(&fields, field)
+		if typed && at(p, .Assign) && !expr_has_error(field.type) {
+			t := current(p)
+			parse_error(p, span_of(p, t), "L0253", "a value", "a field has no default value")
+			parse_note(p, NO_SPAN, "a literal that leaves the field out gives it its type's zero value; for another, declare a procedure in the type's `impl` that returns the literal")
+			bad = true
+			advance(p)
+			parse_expr(p)
+		}
 
 		malformed := !typed || expr_has_error(field.type)
 		if !next_body_entry(p, malformed, "`,` or `}` after the field", &bad) {
@@ -4479,6 +4790,9 @@ parse_requirement :: proc(p: ^Parser) -> (Requirement, bool) {
 		}
 	}
 	_, terminated := expect(p, .Semicolon, "L0242", "`;` after the requirement")
+	if named, is_name := requirement.expr.(^Expr_Ident); !terminated && is_name && at(p, .Colon) {
+		parse_note(p, NO_SPAN, "a method that a `dyn` view calls is written `slot %s: proc(self) -> Result;`", named.name)
+	}
 	if !terminated {
 		sync_to_statement(p) // to the next `;`, or the body's `}`
 	}

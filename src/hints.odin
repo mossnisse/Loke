@@ -64,6 +64,8 @@ other_spelling :: proc(word: string) -> string {
 		return "adding an element is a member, `values.append(value)`"
 	case "new", "malloc":
 		return "a value in an allocation of its own is made by `box(value)`"
+	case "public", "pub", "private", "export":
+		return "a declaration is private to its package unless `@(public)` is written before it"
 	case "delete", "free":
 		return "an owned value is released where its scope ends, or before that by `drop(value)`"
 	case "sizeof":
@@ -426,6 +428,36 @@ note_near_field :: proc(k: ^Checker, type: Type_Id, name: string, span: Span) {
 	note_near_name(k.c, near, span)
 }
 
+// `impl Stack(T)`, whose subject is a pattern that binds `T`.
+note_unmarked_subject :: proc(k: ^Checker, call: ^Expr_Call) {
+	edits := make([dynamic]Text_Edit, context.temp_allocator)
+	for arg in call.args {
+		if name, is_name := arg.value.(^Expr_Ident); is_name && lookup_symbol(k.scope, name.name_id) == INVALID_SYMBOL {
+			append(&edits, Text_Edit{start_of(name.span), "$"})
+		}
+	}
+	if len(edits) > 0 {
+		add_notef(k.c, NO_SPAN, "a block for every instance of a generic type binds its parameters: `impl Name($T)`")
+		add_fix(k.c, "Bind it with `$`", ..edits[:])
+	}
+}
+
+// `++x;`, which is a sign written twice.
+note_prefix_step :: proc(c: ^Compiler, e: Expr) {
+	outer, signed := e.(^Expr_Unary)
+	if !signed || outer.op != .Plus && outer.op != .Minus {
+		return
+	}
+	inner, twice := outer.operand.(^Expr_Unary)
+	if !twice || inner.op != outer.op {
+		return
+	}
+	step := outer.op == .Plus ? " += 1" : " -= 1"
+	place := expr_span(inner.operand)
+	add_notef(c, NO_SPAN, outer.op == .Plus ? "one is added by `x += 1`" : "one is subtracted by `x -= 1`")
+	add_fix(c, fmt.tprintf("Write `%s`", step[1:]), Text_Edit{Span{place.file, outer.span.lo, place.lo}, ""}, Text_Edit{end_of(place), step})
+}
+
 // The nearest name `pkg` exports.
 note_near_export :: proc(k: ^Checker, pkg: ^Package, name: string, span: Span) {
 	switch name {
@@ -439,12 +471,53 @@ note_near_export :: proc(k: ^Checker, pkg: ^Package, name: string, span: Span) {
 		}
 	}
 	near := near_name(name)
+	related := make([dynamic]string, context.temp_allocator)
 	for id, symbol in pkg.scope.names {
-		if sym := symbol_of(k.c, symbol); sym != nil && sym.public {
-			consider_name(&near, identifier_text(k.c, id))
+		if sym := symbol_of(k.c, symbol); sym != nil && sym.public && !symbol_is_test(sym) {
+			exported := identifier_text(k.c, id)
+			consider_name(&near, exported)
+			if share_a_word(name, exported) {
+				append(&related, exported)
+			}
 		}
 	}
-	note_near_name(k.c, near, span)
+	if near.best != "" {
+		note_near_name(k.c, near, span)
+		return
+	}
+	if len(related) > 0 && len(related) <= RELATED_NAMES {
+		slice.sort(related[:])
+		add_notef(k.c, NO_SPAN, "`%s` declares `%s`", pkg.key, strings.join(related[:], "`, `", context.temp_allocator))
+	}
+	listed := false
+	for bundled in bundled_packages(k.c) {
+		listed ||= bundled.path == pkg.key
+		// A procedure named by one plain word, `create`, is no sign of its package.
+		if len(related) == 0 && declares(bundled, name) && (strings.contains_rune(name, '_') || !declares_procedure(bundled, name)) {
+			add_notef(k.c, NO_SPAN, "`%s` declares a `%s`", bundled.path, name)
+		}
+	}
+	if listed {
+		dir, _ := strings.replace(pkg.key, ":", "/", 1, context.temp_allocator)
+		add_notef(k.c, NO_SPAN, "`%s/%s`, beside the compiler, lists what it declares", dir, INTERFACE_FILE)
+	}
+}
+
+// A report names at most this many declarations that share a word with the unknown one.
+@(private = "file")
+RELATED_NAMES :: 6
+
+// Whether two names have one of their `_`-separated words in common.
+@(private = "file")
+share_a_word :: proc(a, b: string) -> bool {
+	rest := a
+	for word in strings.split_iterator(&rest, "_") {
+		others := b
+		for other in strings.split_iterator(&others, "_") {
+			if strings.equal_fold(word, other) { return true }
+		}
+	}
+	return false
 }
 
 // The nearest parameter of the procedure a call named.
@@ -478,7 +551,8 @@ consider_fields :: proc(k: ^Checker, near: ^Near_Name, type: Type_Id) {
 @(private = "file")
 consider_members :: proc(k: ^Checker, near: ^Near_Name, members: []Symbol_Id) {
 	for id in members {
-		if sym := symbol_of(k.c, id); member_is_visible(k, sym) && sym.hook == .None {
+		// An enum's members have no visibility of their own.
+		if sym := symbol_of(k.c, id); sym != nil && (sym.kind == .Enum_Member || member_is_visible(k, sym)) && sym.hook == .None {
 			consider_name(near, identifier_text(k.c, sym.name))
 		}
 	}
@@ -632,14 +706,39 @@ edit_distance :: proc(a, b: string, limit: int) -> int {
 	return min(rows[len(a) % 3][len(b)], limit + 1)
 }
 
+// `path` from one of the directories above the importing file's, where a package is.
+@(private = "file")
+package_nearby :: proc(c: ^Compiler, path: string, at: Span) -> string {
+	source := span_source(c, at)
+	if source == nil {
+		return ""
+	}
+	dir, tail := path_dir(source.path, context.temp_allocator), path
+	for strings.has_prefix(tail, "../") { tail = tail[3:] }
+	tail = strings.trim_prefix(tail, "./")
+	for above in ([]string{"./", "../", "../../"}) {
+		candidate := strings.concatenate({above, tail}, context.temp_allocator)
+		if found := join_path({dir, candidate}, context.temp_allocator); is_source_directory(c, found) && len(package_sources(c, found)) > 0 {
+			return candidate
+		}
+	}
+	return ""
+}
+
 // The bundled package an import of the missing `path` may have meant: one with its
 // last name, or with a name spelled nearly alike.
 note_missing_import :: proc(c: ^Compiler, path: string, at: Span) {
-	if strings.has_prefix(path, ".") || strings.contains(path, ":") && !strings.has_prefix(path, "core:") {
+	if strings.contains(path, ":") && !strings.has_prefix(path, "core:") {
 		return
 	}
 	name := last_path_name(path)
-	meant := bundled_package_named(c, name)
+	meant := strings.contains(path, ":") ? "" : package_nearby(c, path, at)
+	if meant == "" && strings.has_prefix(path, ".") {
+		return
+	}
+	if meant == "" {
+		meant = bundled_package_named(c, name)
+	}
 	if meant == "" {
 		near := near_name(name)
 		for bundled in bundled_packages(c) {

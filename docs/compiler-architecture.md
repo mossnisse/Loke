@@ -97,7 +97,8 @@ its rewrites of the same edits.
 
 Attach one only where the edited program no longer gets the diagnostic, and leave out
 what the source does not hold: `value` in a message's example, a condition the writer
-must choose. A type is named only where its name reaches it from there
+must choose. In the parser, `fix_marked` attaches one whose last edit is known only
+further on, unless something else was wrong on the way there. A type is named only where its name reaches it from there
 (`type_spelling_here`). `every_correction_corrects` applies each one offered in the error
 corpora, checks the result, and fails where its diagnostic is still there. To read what
 each leads to:

@@ -2001,6 +2001,7 @@ destructure_plan :: proc(k: ^Checker, value: Expr, retained: []bool, code, actio
 	record := expr_base(value).type
 	fields, ok := destructure_fields(k, record, len(retained), expr_span(value), code, action)
 	if !ok {
+		note_optional_replacement(k, value)
 		return {}, false
 	}
 	return plan_destructure(k, value, record, fields, retained), true

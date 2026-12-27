@@ -242,8 +242,9 @@ check_stmt :: proc(k: ^Checker, stmt: Stmt) -> Flow_Info {
 	case ^Stmt_Expr:
 		for expr in s.exprs {
 			check_expr(k, expr)
-			if expr != nil && !expression_statement_has_effect(k.c, expr) {
+			if expr != nil && !expr_has_error(expr) && !expression_statement_has_effect(k.c, expr) {
 				errorf(k.c, expr_span(expr), "L0313", "this expression statement has no effect")
+				note_prefix_step(k.c, expr)
 			}
 			report_discarded_required_results(k, expr)
 		}
@@ -1854,6 +1855,10 @@ check_branch :: proc(k: ^Checker, s: ^Stmt_Branch) -> Flow_Info {
 			report_expansion_branch(k, s)
 		} else {
 			errorf(k.c, s.span, "L0368", "`%s` is only valid inside a loop", s.kind == .Break ? "break" : "continue")
+			if s.kind == .Break {
+				add_notef(k.c, NO_SPAN, "a `case` ends where the next one begins, so a `switch` needs none")
+				add_fix(k.c, "Remove `break`", Text_Edit{s.span, ""})
+			}
 		}
 		return FLOWS
 	}

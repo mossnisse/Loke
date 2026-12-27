@@ -36,7 +36,7 @@ Rejection :: union {
 }
 
 Rejected_Arity :: struct {
-	count, supplied: int,
+	count: int,
 }
 
 // A named argument the candidate has no parameter for, or one given `twice`.
@@ -525,8 +525,16 @@ variadic_lend_rank :: proc(k: ^Checker, arg: Arg_Info, element, want: Type_Id) -
 
 // ----------------------------------------------------------------- candidates --
 
-arity_reason :: proc(count: int, supplied: int) -> string {
-	return fmt.tprintf("it takes %d argument%s, found %d", count, count == 1 ? "" : "s", supplied)
+// The arguments a method call writes, or that a procedure takes from it: its receiver is
+// not one to count.
+@(private = "file")
+receivers :: proc(args: []Arg_Info) -> int {
+	return len(args) > 0 && args[0].is_receiver ? 1 : 0
+}
+
+arity_reason :: proc(count: int, args: []Arg_Info) -> string {
+	taken := count - receivers(args)
+	return fmt.tprintf("it takes %d argument%s, found %d", taken, taken == 1 ? "" : "s", len(args) - receivers(args))
 }
 
 // design.md "`@(c_vararg)`": why an argument past the fixed parameters cannot be
@@ -604,14 +612,14 @@ rejection_text :: proc(k: ^Checker, cand: Candidate) -> string {
 	case string:
 		return why
 	case Rejected_Arity:
-		return arity_reason(why.count, why.supplied)
+		return arity_reason(why.count, cand.args)
 	case Rejected_Argument:
-		return rejection_reason(k, cand.args[why.index], why.index, why.want, why.mode)
+		return rejection_reason(k, cand.args[why.index], why.index - receivers(cand.args), why.want, why.mode)
 	case Rejected_Name:
 		format := why.twice ? "`%s` is given twice" : "it has no parameter named `%s`"
 		return fmt.tprintf(format, identifier_text(k.c, why.name))
 	case Rejected_C_Vararg:
-		return fmt.tprintf("argument %d: %s", why.index + 1, why.why)
+		return fmt.tprintf("argument %d: %s", why.index - receivers(cand.args) + 1, why.why)
 	}
 	return "it is not viable here"
 }
@@ -687,7 +695,7 @@ build_candidate :: proc(k: ^Checker, symbol_id: Symbol_Id, args: []Arg_Info, sit
 			cand.ranks[index] = RANK_BUILTIN
 			continue
 		} else if slot >= count {
-			cand.reason = Rejected_Arity{count, len(args)}
+			cand.reason = Rejected_Arity{count}
 			return cand
 		}
 		cand.filled[slot] = true
@@ -732,7 +740,7 @@ build_candidate :: proc(k: ^Checker, symbol_id: Symbol_Id, args: []Arg_Info, sit
 			continue
 		}
 		if slot >= len(sym.param_defaults) || sym.param_defaults[slot] == nil {
-			cand.reason = Rejected_Arity{count, len(args)}
+			cand.reason = Rejected_Arity{count}
 			return cand
 		}
 		cand.omitted += 1
@@ -810,7 +818,7 @@ build_generic_candidate :: proc(k: ^Checker, template: ^Generic_Template, args: 
 				rank := argument_rank(k, arg, inference.compile_targets[index], .Value)
 				if rank == RANK_NONE {
 					cand.viable = false
-					cand.reason = argument_mismatch_reason(k.c, index, arg.type, inference.compile_targets[index])
+					cand.reason = argument_mismatch_reason(k.c, index - receivers(args), arg.type, inference.compile_targets[index])
 					break
 				}
 				ordering[index] = rank
@@ -1077,6 +1085,9 @@ report_no_match :: proc(
 		)
 		if why, rejected := cand.reason.(Rejected_Argument); rejected {
 			note_types_named_alike(k.c, cand.args[why.index].type, why.want)
+		}
+		if _, counted := cand.reason.(Rejected_Arity); counted && len(cand.args) == 2 && sym.container_op == .Sort {
+			add_notef(k.c, NO_SPAN, "`core:slice` sorts by an order of your own: `slice.sort_by(values[mut :], less)`")
 		}
 	}
 	note_mutable_slice_arguments(k, span, args, members)

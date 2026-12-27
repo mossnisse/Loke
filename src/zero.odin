@@ -63,6 +63,11 @@ require_type_has_zero :: proc(k: ^Checker, type: Type_Id, span: Span, what: stri
 		"`%s` has no zero value, so it cannot be produced by %s",
 		type_name(k.c, type), what,
 	)
+	#partial switch type_kind(k.c, type) {
+	case .Pointer, .Box:
+		add_notef(k.c, span, "a `%s` always leads to a value; one that may be absent is an `Option(%s)`, whose zero value is `.none`", type_name(k.c, type), type_name(k.c, type))
+		return false
+	}
 	add_notef(k.c, span, "construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)")
 	return false
 }
