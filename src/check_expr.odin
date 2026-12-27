@@ -1718,6 +1718,7 @@ check_comparison :: proc(k: ^Checker, v: ^Expr_Binary, operand_type: Type_Id) {
 	}
 	if !ordered && !type_is_comparable(k.c, operand_type) {
 		errorf(k.c, v.op_span, "L0355", "`%s` is not comparable", type_name(k.c, operand_type))
+		note_tag_test(k, v, operand_type)
 		return
 	}
 	// A hidden inherent `==` must not be replaced by field-wise equality: one
@@ -1766,6 +1767,25 @@ check_comparison :: proc(k: ^Checker, v: ^Expr_Binary, operand_type: Type_Id) {
 		}
 	}
 	v.type = TYPE_BOOL
+}
+
+// design.md "Inspecting a union": which variant a union holds is asked of the
+// union, comparable or not. The note is for a comparison with a variant that
+// carries nothing, which asks no more than that.
+@(private = "file")
+note_tag_test :: proc(k: ^Checker, v: ^Expr_Binary, compared: Type_Id) {
+	for operands in ([][2]Expr{{v.lhs, v.rhs}, {v.rhs, v.lhs}}) {
+		variant, is_selector := operands[1].(^Expr_Selector)
+		if !is_selector || variant.variant_union != compared {
+			continue
+		}
+		add_notef(
+			k.c, NO_SPAN, "ask which variant it holds by `if (case .%s = %s)`, or where a `bool` is needed by `%s.as(.%s) %s .none`",
+			variant.name.text, source_excerpt(k.c, operands[0]), source_excerpt(k.c, operands[0]), variant.name.text,
+			v.op == .Eq_Eq ? "!=" : "==",
+		)
+		return
+	}
 }
 
 // Settles how a value of `compared` is compared part by part, listing the parts with

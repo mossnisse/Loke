@@ -32,4 +32,19 @@
   (var names=["selected"]
     (binary Plus (binary Plus (selector (ident "token") "map") (selector (ident "Kind") "union")) (selector (call (selector (ident "set") "union") (ident "other")) "bits"))
   )
+  (const names=["size_of_shape"]
+    (proc (proc-type (param ["shape"] (ident "Shape")) (result (ident "int")))
+      (block
+        (switch
+          (subject (ident "shape"))
+          (case (call (selector _ "struct") (ident "size"))
+            (return (ident "size"))
+          )
+          (case (selector _ "default")
+            (return (int "0"))
+          )
+        )
+      )
+    )
+  )
 )

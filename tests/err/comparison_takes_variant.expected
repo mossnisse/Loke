@@ -34,3 +34,9 @@ L0355
 L0315
 @31:6
 unknown name `missing`
+L0355
+@36:12
+ask which variant it holds by `if (case .none = items)`, or where a `bool` is needed by `items.as(.none) != .none`
+L0355
+@37:12
+or where a `bool` is needed by `items.as(.none) == .none`

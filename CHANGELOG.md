@@ -918,6 +918,10 @@ checklist.
 
 ### Changed
 
+- Comparing a union that is not comparable with a variant that carries nothing, as `items == .none`
+  with an `Option([dynamic]int)`, names the two ways to ask which variant it holds: `if (case .none =
+  items)`, and `items.as(.none) != .none` where a `bool` is needed. A case that binds a payload to
+  `type`, as `.some(type)`, is told that this is a keyword, and not that a case cannot test its payload.
 - Large locals and temporaries, those over 128 bytes, share their place in the frame at
   `-opt=minimal` and above where their blocks or statements never run at once. With the changes
   below, a game's largest frame went from 654 KB to 317.

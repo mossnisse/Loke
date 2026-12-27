@@ -626,7 +626,7 @@ Case_Value   = Expression
 // (design.md "Switch ownership"). `$` begins an expanded case, one copy per
 // remaining variant, with at most one payload binding (design.md "Per-variant
 // switch cases").
-Branch_Pattern = "." Identifier "(" Binding_Leaf ("," Binding_Leaf)* ")"
+Branch_Pattern = "." Member_Name "(" Binding_Leaf ("," Binding_Leaf)* ")"
                | "$" Identifier ("(" Binding_Leaf ")")?
 Binding_Leaf   = ("&" "mut")? Identifier
 ```
