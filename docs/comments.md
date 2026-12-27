@@ -7473,6 +7473,31 @@ reading only "a read-only copy does not suspend a read". Checking whether the ca
 settled it. Two tables written from the same wrong reading were corrected with it, and the
 rule now says so in the specification. A copy that runs nothing still only reads what it reaches.
 
+### A read-only pointer given twice is checked in the callee
+
+`both(&p, &p)` is legal, as `slice.equal(xs, xs)` is, and what `p` points at keeps its
+capability. So a callee with `a, b: ^ ^mut Items` may hold a view through `a^^` while it clears
+`b^^`, and both are one array. Three rules would close that:
+
+- *In the callee*, which is the one chosen. Mutable pointers read through two read-only
+  parameters may be one, as those read through two elements of one view already may. The body
+  refused is one like `both`, or one that keeps a view of what one record leads to over a call
+  given another, since a call may write what it reaches.
+- *At the call*, by what the callee writes through each parameter. It would leave `both` legal
+  until someone calls it with one pointer, and a change to a body could then refuse its callers.
+  It would also need to count a returned pointer as a write, and says nothing of two fields of one
+  argument.
+- *In the type*, with everything read through a read-only pointer read-only, as Rust's `& &mut T`
+  is. It is the simplest, and refuses every read-only record holding a mutable pointer to write
+  through, which is how a context is passed.
+
+The compiler does not join the two pointers as "may be either". That was tried first, and refused
+255 of the controls in `lent_twice_matrix`, whose borrow is done with, because what is known of
+where a pointer points is lost in the join. Checking the body again as the caller that gives one
+pointer runs it needs no rule of its own: the second parameter is a copy of the first, and copies
+are known. Its price is one more solve for each way two pointers may be one, in the bodies that
+have two.
+
 ### A pointer into an element stays in that element
 
 `p := &mut s[0]` names one element, and what the solve knows of it is that it holds the place

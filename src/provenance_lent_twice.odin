@@ -1,0 +1,385 @@
+// design.md "Weakening and reborrows": a caller may give one read-only pointer or view
+// twice, as `both(&p, &p)` does, and what it leads to keeps its capability. So in a body
+// given two that may lead to one mutable carrier, a use through either is one through both.
+//
+// Such a body is checked again for each way its parameters may do so, as a caller that
+// gives them that way runs it: it begins with one pointing at what the other lends
+// (`prov_lend_twice`), and every rule then sees two copies of one pointer. What the body
+// hands back and stores is of each apart, so its summary, its escape levels, and the first
+// check take no part in this.
+package lokec
+
+import "core:fmt"
+import "core:mem"
+import "core:slice"
+
+// What the read-only pointers and views in a value of `type` point at, and those any
+// number of loads below them, where that holds or leads to a mutable carrier.
+@(private = "file")
+type_lent_storage :: proc(c: ^Compiler, type: Type_Id) -> []Type_Id {
+	if cached, found := c.lent_storage[type]; found {
+		return cached
+	}
+	lent := make([dynamic]Type_Id, 0, 2, c.semantic_allocator)
+	reached := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
+	append(&reached, type)
+	for index := 0; index < len(reached); index += 1 {
+		for leaf in type_carrier_leaves(c, reached[index], context.temp_allocator) {
+			for below in carrier_views(c, leaf, context.temp_allocator) {
+				append_unique(&reached, below)
+				if !carrier_is_mutable(c, leaf) && type_holds_or_leads_to_mutable(c, below) {
+					append_unique(&lent, below)
+				}
+			}
+		}
+	}
+	c.lent_storage[type] = lent[:]
+	return lent[:]
+}
+
+// The types of what a carrier of `type` views: one for a pointer or a slice, and for a
+// `dyn` view each that the program converts to it. Printing makes its views of every type,
+// and can write only through one whose `format` a program wrote.
+@(private = "file")
+carrier_views :: proc(c: ^Compiler, type: Type_Id, allocator: mem.Allocator) -> []Type_Id {
+	out := make([dynamic]Type_Id, 0, 2, allocator)
+	info := underlying_info(c, type)
+	switch {
+	case info == nil:
+	case info.kind == .Pointer, info.kind == .Slice:
+		append(&out, info.element)
+	case info.kind == .Dyn:
+		for witness in view_witness_types(c, info) { append_unique(&out, witness) }
+		if interface_is_printing(c, info.dyn_interface) {
+			for index in 1 ..< len(c.types) {
+				if printed := Type_Id(index); type_leads_to_mutable(c, printed) && type_prints_through_method(c, printed) {
+					append_unique(&out, printed)
+				}
+			}
+		}
+	case info.is_view && info.key != INVALID_TYPE:
+		append(&out, info.key)
+	}
+	return out[:]
+}
+
+// A place of a parameter, or of what it leads to, that holds a read-only pointer or view,
+// or may hold several: what it lends is of one of the types `views`.
+@(private = "file")
+Lent_Cell :: struct {
+	slot:  int,
+	views: []Type_Id,
+	// `slot` stands for every carrier below some place, so where in what it lends another
+	// points is not known.
+	merged: bool,
+	parameter: Symbol_Id,
+	// The slots of the carriers a read through this one reaches, any number of loads on.
+	below: []int,
+}
+
+// The cells of the parameters bound in `graph`, in the order of their slots.
+@(private = "file")
+prov_lent_cells :: proc(graph: ^Flow_Graph) -> []Lent_Cell {
+	c := graph.k.c
+	cells := make([dynamic]Lent_Cell, graph.alloc)
+	seen := make([dynamic]int, context.temp_allocator)
+	for entry in graph.entry_defs {
+		loan := graph.loans[int(entry.loan)]
+		root := graph.roots[int(loan.root)]
+		// Where each path of what it lends has loans of its own, no load reads one of all.
+		unused := loan.content && loan.pointee == 0 && len(root.pointee_loans) > 0
+		if root.kind != .Param || unused || slice.contains(seen[:], entry.slot) {
+			continue
+		}
+		append(&seen, entry.slot)
+		held := prov_held_in(graph, entry.slot)
+		if held.type == INVALID_TYPE {
+			type := symbol_of(c, root.symbol).type
+			views := type_lent_storage(c, type)
+			if graph.prov_slots[entry.slot].kind == .Caller {
+				views = prov_lent_below(graph, entry.slot, type)
+			}
+			if len(views) > 0 {
+				append(&cells, Lent_Cell{entry.slot, views, true, root.symbol, prov_slots_below(graph, entry.slot)})
+			}
+		} else if !held.mutable {
+			views := make([dynamic]Type_Id, 0, 1, graph.alloc)
+			for view in carrier_views(c, held.type, context.temp_allocator) {
+				if type_holds_or_leads_to_mutable(c, view) { append(&views, view) }
+			}
+			if len(views) > 0 {
+				append(&cells, Lent_Cell{entry.slot, views[:], false, root.symbol, prov_slots_below(graph, entry.slot)})
+			}
+		}
+	}
+	return cells[:]
+}
+
+@(private = "file")
+prov_slots_below :: proc(graph: ^Flow_Graph, slot: int) -> []int {
+	below := make([dynamic]int, graph.alloc)
+	add_below :: proc(graph: ^Flow_Graph, slot: int, below: ^[dynamic]int) {
+		for entry in graph.entry_defs {
+			if entry.slot != slot { continue }
+			for stored in graph.caller_slots[entry.loan] or_else nil { append_unique(below, stored) }
+		}
+	}
+	add_below(graph, slot, &below)
+	for index := 0; index < len(below); index += 1 { add_below(graph, below[index], &below) }
+	return below[:]
+}
+
+// The types of what the carriers held in the caller storage `slot` stands for may lend,
+// where their own type is not known: those stored any number of loads below what `type`,
+// the parameter's, points at, from as many as lead to that storage on.
+@(private = "file")
+prov_lent_below :: proc(graph: ^Flow_Graph, slot: int, type: Type_Id) -> []Type_Id {
+	c := graph.k.c
+	loads := CARRIER_DEPTH
+	for loan, index in graph.loans {
+		if slots, found := graph.caller_slots[Loan_Id(index)]; found && slice.contains(slots[:], slot) {
+			if loan.typed && len(loan.holds) == 0 {
+				return nil // as what a `string_view` names
+			}
+			loads = min(loads, loan.depth)
+		}
+	}
+	stored := []Type_Id{type}
+	for _ in 0 ..= loads {
+		below := make([dynamic]Type_Id, 0, 2, context.temp_allocator)
+		for holder in stored {
+			for leaf in type_carrier_leaves(c, holder, context.temp_allocator) {
+				for view in carrier_views(c, leaf, context.temp_allocator) { append_unique(&below, view) }
+			}
+		}
+		stored = below[:]
+	}
+	lent := make([dynamic]Type_Id, 0, 2, graph.alloc)
+	for holder in stored {
+		for view in type_lent_storage(c, holder) { append_unique(&lent, view) }
+	}
+	return lent[:]
+}
+
+// One way two cells may lead to the same storage: `into` points at `path` in what `from`
+// lends, or at some place in it that is not known when `merged`.
+@(private = "file")
+Lent_Pair :: struct {
+	from, into: int,
+	path:       []Proj_Step,
+	merged:     bool,
+}
+
+@(private = "file")
+prov_lent_pairs :: proc(graph: ^Flow_Graph, cells: []Lent_Cell) -> []Lent_Pair {
+	pairs := make([dynamic]Lent_Pair, graph.alloc)
+	// The places in what `outer` lends that `inner` may point at.
+	within :: proc(graph: ^Flow_Graph, cells: []Lent_Cell, outer, inner: int, pairs: ^[dynamic]Lent_Pair) -> bool {
+		found := false
+		for view in cells[outer].views {
+			for other in cells[inner].views {
+				places := type_places_within(graph.k.c, view, other)
+				for path in places.paths {
+					append(pairs, Lent_Pair{outer, inner, path, places.merged})
+					found = true
+				}
+			}
+		}
+		return found
+	}
+	for index in 0 ..< len(cells) {
+		for earlier in 0 ..= index {
+			// Of one that stands for every node of a linked structure, two at different depths
+			// are found apart.
+			if earlier == index && (!cells[index].merged || lends_what_leads_back(graph.k.c, cells[index].views)) { continue }
+			first := len(pairs)
+			// One reached through the other points where that does, as a read through the other
+			// would otherwise start below both.
+			outer, inner := earlier, index
+			if slice.contains(cells[index].below, cells[earlier].slot) { outer, inner = index, earlier }
+			if !within(graph, cells, outer, inner, &pairs) && !within(graph, cells, inner, outer, &pairs) {
+				continue
+			}
+			// One that stands for many carriers may be either of the two.
+			if cells[index].merged || cells[earlier].merged {
+				resize(&pairs, first)
+				from, into := earlier, index
+				if !cells[index].merged { from, into = index, earlier }
+				append(&pairs, Lent_Pair{from, into, nil, true})
+			}
+		}
+	}
+	return pairs[:]
+}
+
+// Whether one of `views` leads to another of its type, as a node of a linked structure does.
+@(private = "file")
+lends_what_leads_back :: proc(c: ^Compiler, views: []Type_Id) -> bool {
+	for view in views {
+		if slice.contains(type_lent_storage(c, view), view) { return true }
+	}
+	return false
+}
+
+// A body whose parameters may be lent in more ways is given all that are left at once,
+// each possibly so, which may refuse what no one of them does.
+@(private = "file")
+LENT_ROUNDS :: 16
+
+// Starts the body as a caller does that gives its parameters read-only carriers leading to
+// the same storage, in the ways that `round` is for: as many of `prov_lent_pairs` as hold
+// at once and no earlier round was for. Their slots are left in `Flow_Graph.lent_twice`,
+// empty when no way is left.
+@(private)
+prov_lend_twice :: proc(graph: ^Flow_Graph, round: int) {
+	// Where a cell points: at a place in what another lends, or in its own.
+	At :: struct {
+		cell: int,
+		path: []Proj_Step,
+	}
+	// Whether a pair settled before this one says of other storage than it would once
+	// `into` points elsewhere, or this one than it would by itself: what is reached through
+	// a cell is what it points at.
+	apart :: proc(cells: []Lent_Cell, at: []At, settled: []bool, pair: Lent_Pair) -> bool {
+		for cell, other in cells {
+			if !settled[other] { continue }
+			moved := at[other].cell != other
+			if other != pair.from && slice.contains(cells[pair.into].below, cell.slot) ||
+			   moved && (slice.contains(cell.below, cells[pair.into].slot) || slice.contains(cell.below, cells[pair.from].slot)) {
+				return true
+			}
+		}
+		return false
+	}
+	cells := prov_lent_cells(graph)
+	pairs := prov_lent_pairs(graph, cells)
+	at := make([]At, len(cells), context.temp_allocator)
+	settled := make([]bool, len(cells), context.temp_allocator)
+	taken := make([]bool, len(pairs), context.temp_allocator)
+	for current in 0 ..= round {
+		if slice.all_of(taken, true) {
+			return
+		}
+		for &place, index in at {
+			place, settled[index] = {index, nil}, false
+		}
+		for pair, index in pairs {
+			if taken[index] || settled[pair.into] || cells[pair.into].merged || current == LENT_ROUNDS || apart(cells, at, settled, pair) {
+				continue
+			}
+			taken[index] = true
+			settled[pair.from], settled[pair.into] = true, true
+			at[pair.into] = {at[pair.from].cell, prov_concat_path(graph, at[pair.from].path, pair.path)}
+			if current == round {
+				prov_lend_pair(graph, cells[pair.from], cells[pair.into], pair, false)
+			}
+		}
+		// What stands for many carriers may be any, and gains what each now points at.
+		for pair, index in pairs {
+			if cells[pair.into].merged || !taken[index] && current == LENT_ROUNDS {
+				taken[index] = true
+				if current == round {
+					prov_lend_pair(graph, cells[pair.from], cells[pair.into], pair, true)
+				}
+			}
+		}
+		for pair, index in pairs {
+			from, into := at[pair.from], at[pair.into]
+			taken[index] ||= from.cell == into.cell && prov_same_path(prov_concat_path(graph, from.path, pair.path), into.path)
+		}
+	}
+}
+
+// Has `into` point where `pair` says in what `from` lends, or possibly so where it `gains`
+// that beside what it holds.
+@(private = "file")
+prov_lend_pair :: proc(graph: ^Flow_Graph, from, into: Lent_Cell, pair: Lent_Pair, gains: bool) {
+	append_unique(&graph.lent_twice, from.slot)
+	append_unique(&graph.lent_twice, into.slot)
+	paths := make([][]Proj_Step, 1, graph.alloc)
+	paths[0] = pair.path
+	sources := prov_one(graph, prov_pointing_at(graph, from.slot, paths, pair.merged, false, prov_cell_parameter(graph, from.slot).span))
+	if gains {
+		sources = prov_join(graph, prov_one(graph, into.slot), sources)
+	}
+	prov_emit(graph, Prov_Event{kind = .Def, slot = into.slot, loan = NO_LOAN, sources = sources, span = prov_cell_parameter(graph, into.slot).span})
+}
+
+// The root of the parameter that `slot` is a place of, or below.
+@(private = "file")
+prov_cell_parameter :: proc(graph: ^Flow_Graph, slot: int) -> Prov_Root {
+	for entry in graph.entry_defs {
+		if entry.slot == slot {
+			return graph.roots[int(graph.loans[int(entry.loan)].root)]
+		}
+	}
+	unreachable()
+}
+
+// Whether the parameters of `literal` may be lent twice in the ways `round` is for, as few
+// bodies' can at all.
+@(private = "file")
+body_lends_twice :: proc(k: ^Checker, literal: ^Expr_Proc, round: int) -> bool {
+	sym := symbol_of(k.c, literal.symbol)
+	lends := false
+	if sym != nil {
+		for id in sym.param_symbols {
+			param := symbol_of(k.c, id)
+			lends ||= param != nil && len(type_lent_storage(k.c, param.type)) > 0
+		}
+	}
+	if !lends {
+		return false
+	}
+	defer free_all(k.c.analysis_allocator)
+	graph := new_flow_graph(k, literal, k.c.analysis_allocator, .Prov_Lent_Twice)
+	if graph == nil {
+		return false
+	}
+	prov_bind_parameters(graph, literal)
+	prov_lend_twice(graph, round)
+	return len(graph.lent_twice) > 0
+}
+
+// The conflicts of a body whose parameters lead to one mutable carrier twice, beside what
+// it reports by itself, which is `reported`.
+@(private)
+check_lent_twice :: proc(k: ^Checker, literal: ^Expr_Proc, reported: []Diagnostic) {
+	conflicts := len(k.c.diagnostics)
+	for round := 0; body_lends_twice(k, literal, round); round += 1 {
+		defer free_all(k.c.analysis_allocator)
+		first := len(k.c.diagnostics)
+		graph := build_flow_graph(k, literal, .Prov_Lent_Twice, lent_round = round)
+		solve_provenance(k, graph)
+		found := take_diagnostics(k.c, first, context.temp_allocator)
+		for &d in found {
+			conflict := d.code == "L0641" || d.code == "L0511" || d.code == "L0512"
+			for list in ([2][]Diagnostic{reported, k.c.diagnostics[conflicts:]}) {
+				for other in list { conflict &&= other.span != d.span }
+			}
+			if !conflict {
+				destroy_diagnostic(k.c, &d)
+				continue
+			}
+			restore_diagnostics(k.c, {d})
+			note_lent_twice(graph)
+		}
+	}
+}
+
+// Says of the last diagnostic which parameters it takes to lead to one mutable carrier.
+@(private = "file")
+note_lent_twice :: proc(graph: ^Flow_Graph) {
+	first := prov_cell_parameter(graph, graph.lent_twice[0])
+	for slot in graph.lent_twice {
+		if other := prov_cell_parameter(graph, slot); other.symbol != first.symbol {
+			add_notef(graph.k.c, other.span, "a caller may give `%s` and `%s` read-only pointers that lead to one mutable pointer", first.name, other.name)
+			return
+		}
+	}
+	holder := fmt.tprintf("`%s` holds or leads to", first.name)
+	if sym := symbol_of(graph.k.c, first.symbol); sym != nil && type_is_capture_record(graph.k.c, sym.type) {
+		holder = "this procedure captured"
+	}
+	add_notef(graph.k.c, first.span, "two read-only pointers that %s may lead to one mutable pointer", holder)
+}

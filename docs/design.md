@@ -8463,6 +8463,32 @@ A value given by its place, `inout` or as a receiver, hands over the carriers it
 way, as does a procedure value what it captured. Dropping a value whose `drop` hook runs is a call
 given that value, and so is a copy that runs a written `hook(copy)`.
 
+A caller may give one read-only pointer or view twice, and what it leads to keeps
+its capability, so two may lead to one mutable carrier. A body therefore takes a
+mutable carrier read through one read-only carrier it was given to be possibly
+the one read through another, where the types they point at allow it: another
+parameter, another field of one, another found where either leads, or another it
+captured. What it borrows through one is then in use where it reaches the carrier through the
+other. This is checked in the body, so a caller may give one twice to any
+procedure:
+
+```loke
+total_of :: proc(a: ^List, b: ^List) -> int {
+	return a^.head^.value + b^.head^.value;  // OK: both are read
+}
+
+move_value :: proc(a: ^List, b: ^List) {
+	value := &mut a^.head^.value;
+	b^.head^.value = 0;    // ERROR: may be what `value` borrows
+	value^ += 1;
+}
+
+both :: proc(list: ^List) -> int { return total_of(list, list); }
+```
+
+Parameters that are themselves mutable carriers never lead to one carrier, as a
+call given one twice is rejected where it is written.
+
 A call may also store what an argument holds elsewhere in the storage that
 argument reaches, which its signature does not say. What the call may run
 decides, as a call through a procedure value may run any body of its type. After

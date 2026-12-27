@@ -239,6 +239,17 @@ run_position_event :: proc(state: ^Prov_Solve, event: Prov_Event, site: Prov_Eve
 				value.at = position_below(positions, at, path, event.load != .Place)
 			}
 		}
+		// Where a pointer the caller gave twice was read does not say where it points, which
+		// is where the other does (`prov_lend_twice`).
+		if event.kind == .Def && slice.contains(graph.lent_twice[:], event.slot) {
+			value = {}
+		} else if event.kind == .Load && len(event.sources) == 1 && slice.contains(graph.lent_twice[:], event.sources[0]) {
+			value.at = value.at == NOWHERE ? NOWHERE : position_root(positions, {2, event.sources[0], 0}, fixed = true)
+		} else if event.kind == .Load && len(graph.lent_twice) > 0 {
+			for slot in event.sources {
+				if slice.contains(graph.lent_twice[:], slot) { value = {} }
+			}
+		}
 		if !holds_one_value(graph.prov_slots[event.slot]) {
 			value = {}
 		} else if value.at == NOWHERE {

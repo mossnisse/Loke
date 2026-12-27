@@ -71,18 +71,25 @@ analyze_program_provenance :: proc(k: ^Checker) -> bool {
 	return true
 }
 
-// Fills in the report of each clean body its last summary did not solve for.
+// Fills in the report of each clean body its last summary did not solve for, and adds what
+// a body reports where its parameters lead to one mutable carrier twice.
 @(private = "file")
 diagnose_bodies :: proc(k: ^Checker, reports: []Body_Report) -> (finished: bool) {
 	reports := reports
 	return run_body_pass(k, len(reports), &reports, proc(k: ^Checker, reports: ^[]Body_Report, index: int, results: mem.Allocator) {
 		body := k.c.checked_bodies[index]
-		if !body.clean || reports[index].diagnosed {
+		if !body.clean {
 			return
 		}
 		reported := len(k.c.diagnostics)
-		analyze_provenance(k, body.literal)
-		reports[index] = {take_diagnostics(k.c, reported, results), true}
+		if !reports[index].diagnosed {
+			analyze_provenance(k, body.literal)
+			reports[index] = {take_diagnostics(k.c, reported, results), true}
+		}
+		check_lent_twice(k, body.literal, reports[index].diagnostics)
+		if again := take_diagnostics(k.c, reported, context.temp_allocator); len(again) > 0 {
+			reports[index].diagnostics = slice.concatenate([][]Diagnostic{reports[index].diagnostics, again}, results)
+		}
 	})
 }
 
@@ -198,6 +205,7 @@ recheck_body_report :: proc(k: ^Checker, literal: ^Expr_Proc, report: Body_Repor
 	c := k.c
 	first := len(c.diagnostics)
 	analyze_provenance(k, literal)
+	check_lent_twice(k, literal, slice.clone(c.diagnostics[first:], context.temp_allocator))
 	again := c.diagnostics[first:]
 	same := len(again) == len(report.diagnostics)
 	for index := 0; same && index < len(again); index += 1 {

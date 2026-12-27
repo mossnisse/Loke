@@ -1,0 +1,104 @@
+package main;
+
+// design.md "Weakening and reborrows": a caller may give one read-only pointer or view
+// twice, as `f` does, so what a body takes through one of two is in use where the other
+// leads to it as well. tests/run/pointer_given_twice.loke holds what stays legal.
+
+import "core:fmt";
+
+Items :: [dynamic]int;
+
+Row :: struct { items: ^mut Items, name: string }
+Page :: struct { top, bottom: Row, count: int }
+Both :: struct { view: []int, items: ^mut Items }
+Two :: struct { left, right: ^Row }
+
+both :: proc(a: ^ ^mut Items, b: ^ ^mut Items) {
+	view := a^^[:];
+	b^^.clear();
+	fmt.println(view[0]);
+}
+
+f :: proc() { items := Items{1}; p := &mut items; both(&p, &p); }
+
+in_views :: proc(a: []^mut Items, b: []^mut Items) {
+	view := a[0]^[:];
+	b[1]^.clear();
+	fmt.println(view[0]);
+}
+
+in_a_record :: proc(two: Two) {
+	view := two.left.items^[:];
+	two.right.items^.clear();
+	fmt.println(view[0]);
+}
+
+// One may point into what the other lends.
+whole_and_part :: proc(page: ^Page, row: ^Row) {
+	view := row.items^[:];
+	page.bottom.items^.clear();
+	fmt.println(view[0]);
+}
+
+// Nothing is written here, but the caller may write through what it is handed.
+handed_back :: proc(a: ^Row, b: ^Row) -> Both { return Both{a.items^[:], b.items}; }
+
+@(private) kept :: proc(@(escape=stored) a: ^Row, @(escape=stored) b: ^Row, out: ^mut Both) {
+	out^ = Both{a.items^[:], b.items};
+}
+
+two_mutable :: proc(a: ^Row, b: ^Row) {
+	first := a.items;
+	second := b.items;
+	first^.append(1);
+	second^.append(2);
+}
+
+in_a_closure :: proc(a: ^Row, b: ^Row) {
+	run := proc() capture(a, b) {
+		view := a.items^[:];
+		b.items^.clear();
+		fmt.println(view[0]);
+	};
+	run();
+}
+
+Source :: interface($Self: type) { slot rows: proc(self) -> []int; slot wipe: proc(self); }
+impl Row {
+	rows :: proc(self) -> []int { return self.items^[:]; }
+	wipe :: proc(self) { self.items^.clear(); }
+	copy_from :: proc(self: ^, other: ^Row) {
+		view := other.items^[:];
+		self.wipe();
+		foreach (value in view) { self.items^.append(value); }
+	}
+}
+
+through_views :: proc(a: dyn Source, b: dyn Source) {
+	rows := a.rows();
+	b.wipe();
+	fmt.println(rows[0]);
+}
+
+generic :: proc(a: ^$T, b: ^T) {
+	rows := a.rows();
+	b.wipe();
+	fmt.println(rows[0]);
+}
+
+// A view of what one leads to while a call is given the other, which may write it.
+view_across_a_call :: proc(a: ^Row, b: ^Row) {
+	view := a.items^[:];
+	show(b);
+	fmt.println(view[0]);
+}
+show :: proc(row: ^Row) { fmt.println(row.name); }
+
+main :: proc() {
+	f();
+	items := Items{1};
+	row := Row{&mut items, "a"};
+	through_views((dyn Source)(&row), (dyn Source)(&row));
+	generic(&row, &row);
+	row.copy_from(&row);
+}

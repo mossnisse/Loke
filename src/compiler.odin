@@ -108,6 +108,7 @@ Type_Caches :: struct {
 	reaches_destination: map[Type_Id]bool,
 	reaches_mutable:    map[Type_Id]bool,
 	leads_to_mutable:   map[Type_Id]bool,
+	lent_storage:       map[Type_Id][]Type_Id, // `type_lent_storage`
 	provider_carriers:  map[Type_Id]bool,
 	// The recursive region predicates of `src/provenance_regions.odin`.
 	has_region:         map[Type_Id]bool,

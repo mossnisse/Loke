@@ -345,6 +345,15 @@ carrier_leaves :: proc(c: ^Compiler, type: Type_Id, out: ^[dynamic]Type_Id, walk
 	}
 }
 
+// `carrier_leaves` of one type.
+@(private)
+type_carrier_leaves :: proc(c: ^Compiler, type: Type_Id, allocator: mem.Allocator) -> []Type_Id {
+	leaves := make([dynamic]Type_Id, 0, 4, allocator)
+	walking := make(map[Type_Id]bool, context.temp_allocator)
+	carrier_leaves(c, type, &leaves, &walking)
+	return leaves[:]
+}
+
 @(private = "file")
 carrier_reach_walk :: proc(c: ^Compiler, type: Type_Id, visiting: ^map[Type_Id]bool) -> Carrier_Reach {
 	if type == INVALID_TYPE {

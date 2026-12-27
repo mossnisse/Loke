@@ -36,30 +36,6 @@ impl S { equal :: operator(==) proc(a, b: S) -> bool { parallel { spawn work(); 
 f :: proc() -> bool { one := [1]S{S{values}}; return one == one; }
 ```
 
-### Two arguments may lead to one mutable carrier through read-only pointers
-
-design.md "Weakening and reborrows" has a call use every mutable carrier it reaches through its
-arguments, and the callee is checked as if no two arguments led to one. A caller that gives it one twice
-behind read-only pointers or views, where nothing copies the carrier, is accepted:
-
-```loke
-Items :: [dynamic]int;
-both :: proc(a: ^ ^mut Items, b: ^ ^mut Items) {
-	view := a^^[:];
-	b^^.clear();
-	print(view[0]);                              // reads freed memory
-}
-f :: proc() { items := Items{1}; p := &mut items; both(&p, &p); }
-```
-
-`p[:]` twice, `&r` twice for a record holding the pointer, and one record `Pair{&p, &p}` do the same, and
-so does a callee that writes nothing and returns `Both{a^^[:], b^}`. What is refused already: `both` with
-`^mut Items` parameters, at the call; the elements of one view or pack, in the callee; and a task given
-such a pointer. A refusal by what each argument reaches would also refuse `compare(&r, &r)`, which writes
-nothing, and calls with two nodes of one linked structure, whose carriers the checker does not tell apart.
-[Compositional loan construction](open-questions.md#compositional-loan-construction) compares the rules
-that would close it.
-
 ### A view of a global kept in another global is not followed between procedures
 
 design.md "What is not checked" lists what is left to the programmer, and this is not on the list. A

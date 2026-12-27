@@ -528,6 +528,11 @@ check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Us
 		if event.access == .Read && !loan.mutable {
 			continue
 		}
+		// What one expression borrows and reaches is by one path, which is not known by its
+		// place where a pointer the caller gave twice led there. The first check asks it.
+		if len(state.graph.lent_twice) > 0 && loan.span == event.span {
+			continue
+		}
 		if !gathered {
 			carrying, gathered = live_place_bits(state, live, event.access == .Read), true
 		}

@@ -10,7 +10,7 @@ Held :: struct { to: ^mut Items, count: int }
 keep :: proc(out: inout [dynamic]^mut Items, @(escape=stored) from: ^ ^mut Items) { out.append(from^); }
 keep_two :: proc(out: inout [dynamic]^mut Items, @(escape=stored) a: ^ ^mut Items, @(escape=stored) b: ^ ^mut Items) {
 	out.append(a^);
-	out.append(b^);
+	out.append(b^); // `a` and `b` may be one pointer
 }
 keep_field :: proc(out: inout [dynamic]^mut Items, @(escape=stored) from: ^mut Held) { out.append(from^.to); }
 keep_element :: proc(out: []mut ^mut Items, @(escape=stored) from: []^mut Items) { out[0] = from[0]; }

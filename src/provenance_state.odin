@@ -62,6 +62,8 @@ Prov_State :: struct {
 	// The slots standing for what the caller storage each parameter loan names
 	// holds (`prov_caller_slots`).
 	caller_slots:   map[Loan_Id][dynamic]int,
+	// The slots `prov_lend_twice` found to lend what another of them does.
+	lent_twice:     [dynamic]int,
 	// Per view parameter's own loan and constant index, the caller slots
 	// standing for that one element (`prov_view_element`).
 	view_elements:  map[Prov_View_Element][]int,

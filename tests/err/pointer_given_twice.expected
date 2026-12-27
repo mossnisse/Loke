@@ -1,0 +1,36 @@
+L0641
+@18:2
+`b` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@26:2
+`b` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@32:2
+`two` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@39:2
+`page` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@44:74
+`b` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@47:27
+`b` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@52:12
+`a` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@60:3
+`self$capture` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@73:29
+`self` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@79:2
+`a` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@85:2
+`a` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@92:7
+this value cannot be used here: a read-only reborrow of it is still in use
