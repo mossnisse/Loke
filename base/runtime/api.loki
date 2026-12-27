@@ -140,6 +140,12 @@ impl Result($T, $E) {
 }
 
 impl Option($T) {
+	// Lends the value where it is stored, so reading it copies nothing.
+	find :: proc(self: ^) -> Option(^T) ---;
+
+	// `find` for a value to be changed in place.
+	find_mut :: proc(self: inout) -> Option(^mut T) ---;
+
 	ok_or :: proc(self: move, error: move $E) -> Result(T, E) ---;
 }
 

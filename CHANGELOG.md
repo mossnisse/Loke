@@ -772,6 +772,16 @@ checklist.
 
 ### Added
 
+- `Option.find()` and `find_mut()` lend what an `Option` holds as an `Option(^T)` or an
+  `Option(^mut T)` ([Operator ownership](docs/design.md#operator-ownership)). With `h.big` an
+  `Option` of a large record, `(h.big.find() or_else panic("none")).items[0]` copies nothing, where
+  `h.big or_else panic("none")` copies the record, and a pointer to it took a `switch`.
+- A method of a generic `impl` may name a larger instance of the block's type, as `-> Option(^T)` in
+  `impl Option($T)` ([Generics](docs/design.md#generics)). It was `L0436`, whether or not anything
+  called it.
+- The copy-cost warning `L0507` names the form that makes no copy: `find()` for an `Option` that
+  `or_else` or `or_return` copies out of, and `exchange(inout local.field, {})` for a field selected
+  from a temporary.
 - [`@(stack_size = N)`](docs/design.md#stack_sizen) on the root package clause sets the bytes of stack
   that a Windows executable's threads get, the main one and those of `core:thread`, instead of the
   linker's 1 MiB. `N` is a constant integer from 64 KiB to 1 GiB (`L0759`), written once across the

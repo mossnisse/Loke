@@ -773,7 +773,9 @@ report_inline_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 		name := identifier_text(k.c, root.name)
 		add_notef(k.c, NO_SPAN, "write `move(%s)` if `%s` is no longer needed", name, name)
 	}
-	add_notef(k.c, NO_SPAN, "take a pointer or `Shared(T)` if the two names should share one value")
+	if !note_option_lends(k, held) {
+		add_notef(k.c, NO_SPAN, "take a pointer or `Shared(T)` if the two names should share one value")
+	}
 }
 
 @(private = "file")
@@ -807,7 +809,42 @@ report_allocating_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 	if held.in_loop {
 		add_notef(k.c, NO_SPAN, "this runs on every iteration of the enclosing loop")
 	}
+	note_option_lends(k, held)
+	// comments.md "Taking one field from a temporary"
+	selected, is_field := held.source.(^Expr_Selector)
+	if is_field && field_of_temporary(k.c, selected) && type_has_zero(k.c, selected.type) {
+		add_notef(
+			k.c, NO_SPAN, "to take `%s` without a copy, bind the whole value to a local and write `exchange(inout local.%s, {{}})`",
+			selected.name.text, selected.name.text,
+		)
+	}
 	add_notef(k.c, NO_SPAN, "%s", hint)
+}
+
+// An unwrapped `Option` can lend what the copy duplicates.
+@(private = "file")
+note_option_lends :: proc(k: ^Checker, held: Held_Copy_Report) -> bool {
+	info := type_of(k.c, expr_base(held.source).type)
+	if held.site != .Or_Else && held.site != .Or_Return || info == nil || info.instance_of != k.c.option_symbol {
+		return false
+	}
+	add_notef(k.c, NO_SPAN, "`find()` on the `Option` lends what it holds without a copy")
+	return true
+}
+
+// Whether `e` is a field, at any depth, of a value no place holds.
+@(private = "file")
+field_of_temporary :: proc(c: ^Compiler, e: Expr) -> bool {
+	at := e
+	for {
+		if _, is_field := at.(^Expr_Selector); !is_field {
+			return false
+		}
+		at = part_held_in(c, at)
+		if at == nil || !expression_is_borrowed_place(at) {
+			return at != nil
+		}
+	}
 }
 
 // Whether the copy a held report names is still made, now the body is checked.

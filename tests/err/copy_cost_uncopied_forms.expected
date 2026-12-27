@@ -1,0 +1,18 @@
+L0502
+@13:44
+`Only` is move-only, so a borrowed value of it cannot be returned by value
+warning[L0507]: this `or_else` copies 800 bytes from `row`
+@17:7
+`find()` on the `Option` lends what it holds without a copy
+warning[L0507]: this `or_else` clones part of `row`, which may allocate
+@18:7
+`find()` on the `Option` lends what it holds without a copy
+warning[L0507]: this `or_else` clones a value that may allocate
+@19:7
+write `exchange(inout local.list, {})`
+warning[L0507]: this binding clones a value that may allocate
+@20:7
+write `exchange(inout local.names, {})`
+warning[L0507]: this binding clones a value that may allocate
+@21:7
+!write `exchange(inout local.tags, {})`

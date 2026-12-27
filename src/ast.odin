@@ -637,6 +637,9 @@ Expr_Proc :: struct {
 	bodiless:      bool,
 	// The body holds a syntax error, so what was parsed of it is not run.
 	body_failed:   bool,
+	// A method of a generic block whose signature needs a larger instance of the
+	// block's type, so it waits for a call (`mark_growing_methods`).
+	grows:         bool,
 	// Enrolled for emission, its body checked for the program: a literal is not
 	// checked twice, and a second copy of it would be a redefinition.
 	hoisted:       bool,

@@ -1,0 +1,28 @@
+package main;
+
+// design.md "Operator ownership": what `Option.find` lends borrows the `Option`.
+escapes :: proc() -> ^int {
+	o: Option(int) = .some(1);
+	return o.find() or_else panic("none");
+}
+
+replaced :: proc() -> int {
+	o: Option([dynamic]int) = .some([dynamic]int{1});
+	list := o.find() or_else panic("none");
+	o = .none;
+	return list.len();
+}
+
+read_only :: proc(o: ^Option(int)) { _ = o.find_mut(); }
+
+// design.md "Generics": a method naming a larger instance is no value and fills no slot.
+Finds :: interface($Self: type) { slot find: proc(self: ^) -> Option(^int); }
+static_assert(!Finds(Option(int)));
+value :: Option(int).find;
+
+main :: proc() {
+	_ = escapes();
+	_ = replaced();
+	o: Option(int) = .none;
+	read_only(&o);
+}

@@ -95,6 +95,7 @@ register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id
 	block.alias = alias
 	block.args_from = item.applies_from
 	register_generic_extension_groups(k, block)
+	mark_growing_methods(k, block)
 	append(&k.c.generic_impls[template], block)
 	item.declared = true
 	// A late block still applies to instances that already exist. An instance
@@ -111,6 +112,65 @@ register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id
 		}
 		install_generic_impl_blocks(k, pairs[:])
 	}
+}
+
+// Marks each method of the block whose signature applies the block's type to more
+// than the instance's own arguments, as `-> Option(^T)` in `impl Option($T)`: every
+// instance would need the next one's signatures. Such a method is a template, whose
+// signature is resolved for the calls that find it (design.md "Generics").
+@(private = "file")
+mark_growing_methods :: proc(k: ^Checker, block: ^Generic_Impl) {
+	for member in block.item.members {
+		d, is_decl := member.(^Decl)
+		literal := is_decl ? decl_proc_literal(d) : nil
+		if literal == nil || literal.signature == nil || decl_hook_kind(d) != .None {
+			continue
+		}
+		result := literal.signature.result
+		literal.grows = result != nil && type_grows(k, block, result.type)
+		for parameter in literal.signature.params {
+			literal.grows ||= type_grows(k, block, parameter.type)
+		}
+	}
+}
+
+// Whether `e` applies the block's type with a type built around one of the block's
+// bare `$` names in that name's own place. Any other argument may be a smaller type.
+@(private = "file")
+type_grows :: proc(k: ^Checker, block: ^Generic_Impl, e: Expr) -> bool {
+	if call, is_call := e.(^Expr_Call); is_call && len(call.args) == len(block.args) &&
+	   named_callee_symbol(k, call.callee) == block.template {
+		for written, index in block.args {
+			poly, bare := written.(^Type_Poly)
+			if bare && type_wraps_name(k, call.args[index].value, poly.name.text) {
+				return true
+			}
+		}
+	}
+	for part in type_pattern_parts(e) {
+		if type_grows(k, block, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether `e` is built around the type `name`, at any depth: by a built-in type
+// constructor or a generic record. A compile-time call may compute any type.
+@(private = "file")
+type_wraps_name :: proc(k: ^Checker, e: Expr, name: string) -> bool {
+	if call, is_call := e.(^Expr_Call); is_call && !predeclared_callee(k, call.callee, "Box") {
+		sym := symbol_of(k.c, named_callee_symbol(k, call.callee))
+		if sym == nil || declaration_generic_kind(sym.decl) != .Record {
+			return false
+		}
+	}
+	for part in type_pattern_parts(e) {
+		if ident, is_ident := part.(^Expr_Ident); is_ident && ident.name == name || type_wraps_name(k, part, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // A generic `impl` subject with the wrong argument count, or a written argument

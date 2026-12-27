@@ -1,0 +1,24 @@
+package main;
+
+// compiler-guide.md "Copy-cost diagnostics": the form that makes no copy is named
+// where there is one.
+Big :: struct { items: [100]int }
+Row :: struct { big: Option(Big), list: Option([dynamic]int), inner: (names, tags: [dynamic]string) }
+
+make_row :: proc() -> Row { return {}; }
+lent :: proc(row: ^Row) -> ^Row { return row; }
+
+// The corpus wants an error.
+@(move_only) Only :: struct { id: int }
+error :: proc(only: Only) -> Only { return only; }
+
+main :: proc() {
+	row := make_row();
+	a := row.big or_else panic("none");
+	b := row.list or_else panic("none");
+	c := make_row().list or_else panic("none");
+	d := make_row().inner.names;
+	e := lent(&row).inner.tags;   // a field of a place, which the temporary pointer leads to
+	list := exchange(inout row.list, {}) or_else panic("none");
+	_ = row;
+}

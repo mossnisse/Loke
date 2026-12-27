@@ -468,6 +468,12 @@ lookup; caller-local extensions cannot change a specialization. Human-readable
 arguments and bounded diagnostic names are separate from `const_key_text`
 cache encodings.
 
+A method whose signature applies the block's type to an argument built around one of
+its bare `$` names would make every instance need the next one. When a block is
+registered, `mark_growing_methods` sets `Expr_Proc.grows` on each, from the written
+syntax, and `proc_signature_is_generic` then makes the method a template with
+no parameters to infer, instantiated by the calls that select it.
+
 ### Ownership, lifecycle, and provenance
 
 `hooks.odin` classifies managed types and lifecycle operations. Checking selects

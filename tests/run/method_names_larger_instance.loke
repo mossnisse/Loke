@@ -1,0 +1,39 @@
+package main;
+
+// design.md "Generics": a method whose signature applies its block's type to a
+// larger argument is resolved by the calls that find it, so instances do not
+// each need the next one.
+
+import "core:fmt";
+
+Wrap :: struct($T: type) { v: T }
+Leaf :: struct($T: type) { w: T }
+Pair :: struct($A, $B: type) { a: A, b: B }
+
+impl Wrap($T) {
+	ref :: proc(self: ^) -> Wrap(^T) { return {&self.v}; }
+	same :: proc(self: ^, other: Wrap(^T)) -> bool { return &self.v == other.v; }
+	boxed :: proc(self) -> Wrap(Box(T)) where is_copyable(T) { return {box(self.v)}; }
+	leaf :: proc(self) -> Wrap(Leaf(T)) { return {Leaf(T){self.v}}; }
+	twice :: proc(self) -> Option(Wrap(Wrap(T))) { return .some({self}); }
+}
+
+impl Pair($A, $B) {
+	inner :: proc(self) -> Pair(A, [2]B) { return {self.a, {self.b, self.b}}; }
+	swap :: proc(self) -> Pair(B, A) { return {self.b, self.a}; }
+}
+
+Refs :: interface($S: type) { (value: ^S) value.ref() -> Wrap(^int); }
+Swaps :: interface($Self: type) { slot swap: proc(self) -> Pair(bool, int); }
+static_assert(Refs(Wrap(int)) && !Refs(Wrap(bool)));
+// A method that names no larger instance is an ordinary one still.
+static_assert(Swaps(Pair(int, bool)));
+
+main :: proc() {
+	w := Wrap(int){3};
+	r := w.ref();
+	fmt.println(r.v^, r.ref().v^^, w.same(r), w.boxed().v^, w.leaf().v.w);
+	fmt.println((w.twice() or_else panic("none")).v.v);
+	p := Pair(int, bool){1, true};
+	fmt.println(p.inner().inner().b[1][0], p.swap().b);
+}

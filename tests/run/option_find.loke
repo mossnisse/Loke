@@ -1,0 +1,54 @@
+package main;
+
+// design.md "Operator ownership": `Option.find` and `find_mut` lend the payload
+// where it is stored, so a large or move-only one is read and changed in place.
+
+import "core:fmt";
+
+@(move_only) Key :: struct { id: int }
+impl Key { release :: hook(drop) proc(self: inout Key) { fmt.println("drop", self.id); } }
+
+Big :: struct { items: [100]int }
+Holder :: struct { big: Option(Big), list: Option([dynamic]int), key: Option(Key) }
+
+make_holder :: proc() -> Holder {
+	return {.some(Big{[100]int{0 ..< 100 = 9}}), .some([dynamic]int{1, 2}), .some(Key{7})};
+}
+
+big_of :: proc(h: ^Holder) -> ^Big { return h.big.find() or_else panic("none"); }
+
+lend :: proc(o: ^Option($T)) -> Option(^T) { return o.find(); }
+
+second :: proc() -> int {
+	o := Option([2]int).some({3, 4});
+	(o.find_mut() or_else panic("none"))[0] = 5;
+	at := o.find() or_else panic("none");
+	return at[0]*10 + at[1];
+}
+static_assert(second() == 54);
+
+main :: proc() {
+	h := make_holder();
+	(h.big.find_mut() or_else panic("none")).items[0] = 5;
+	fmt.println(big_of(&h).items[0], big_of(&h).items[1]);
+	(h.list.find_mut() or_else panic("none")).append(3);
+	fmt.println((h.list.find() or_else panic("none")).len());
+	fmt.println((h.key.find() or_else panic("none")).id);
+
+	// A temporary lends for its full expression.
+	fmt.println((make_holder().key.find() or_else panic("none")).id);
+
+	switch (h.key.find_mut()) {
+	case .some(key): key^ = Key{8};
+	case .none:
+	}
+	h.list = .none;
+	fmt.println(h.list.find() == .none);
+
+	// A payload that is itself a pointer or an `Option`.
+	x := 4;
+	pointer := Option(^int).some(&x);
+	fmt.println((lend(&pointer) or_else panic("none"))^^);
+	nested := Option(Option(int)).some(.some(2));
+	fmt.println(((nested.find() or_else panic("none")).find() or_else panic("none"))^);
+}

@@ -1,0 +1,11 @@
+L0526
+@6:9
+this borrow cannot be returned: `o` ends when this procedure returns
+L0512
+@12:2
+`o` cannot be assigned here: a read-only borrow of it is still in use
+L0640
+@16:42
+L0431
+@21:10
+`find` is generic

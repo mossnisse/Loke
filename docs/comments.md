@@ -1580,6 +1580,22 @@ error such as an enum value. An expensive error belongs after `or_return` or in
 a switch. A lazy `ok_or_else` taking a callable was not added, since a switch
 already writes that case plainly.
 
+### Lending what an `Option` holds
+
+`or_else` on a place copies the payload, and a pointer to it took a `switch` in a
+procedure of its own. `Option.find` and `find_mut` do that switch, under the names
+a map uses for the same question. Reading only a field of `h.big or_else
+panic("none")` could have been made free instead, but whether a copy is made
+would then depend on what surrounds the operator. An `&` that reaches through
+`or_else` would have needed a rule for the fallback, which is no part of the
+`Option`. `Result` has no `find`: a stored `Result` is rare, and a lookup that
+answers `.none` would drop the error unseen.
+
+The signature `-> Option(^T)` inside `impl Option($T)` was rejected before, since
+the methods of each instance were resolved with it and so asked for the next
+instance, without end. Such a method now [waits for a
+call](design.md#generics), which any generic type may use.
+
 ### `Status(E)`
 
 A procedure that only fails returned `Result(Unit, E)`, so the empty type
@@ -1737,6 +1753,26 @@ Each big-integer division operator needed only one half of a result. Writing
 quotient, _ := divide(a, b);
 return quotient;
 ```
+
+A record of a dozen fields is awkward to take apart by position. Bind it, and
+take the field out by name with [`exchange`](design.md#exchange), which leaves a
+zero value for the record to drop:
+
+```loke
+shown := preview(game);
+charm := exchange(inout shown.charm, .none);
+```
+
+Where the field is only read, neither is needed: a borrow of it, such as
+[`Option.find`](design.md#operator-ownership) takes, copies nothing.
+The copy-cost warning names both forms.
+
+Making the selection itself a transfer was considered and rejected on
+2026-12-27. Whether an expression copies or transfers follows from whether it is
+a place, and a field is one, whatever holds it. A field that is a place to
+borrow from and a value to take would need its own answer at every
+site that copies, in the checker, the borrow and region analyses, compile-time
+evaluation, and the backend, to save one line.
 
 Keep the choice explicit. [Last-use transfer](design.md#last-use-transfer)
 hands over a whole local. Taking a record apart also decides who drops the

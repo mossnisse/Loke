@@ -796,23 +796,6 @@ adopting the change.
   `found: Option([dynamic]int)`, constructing the right type still leaves
   the operands incomparable.
 
-### A field taken out of a temporary
-
-Both big-integer division operators drew [`L0507`](compiler-guide.md#copy-cost-diagnostics)
-on a return like `return divide(a, b).quotient;`. The note suggests
-`.clone()`, which keeps the cost. Keep [field selection and transfer
-distinct](comments.md#taking-one-field-from-a-temporary). Can the warning
-show the cheaper spelling when it is legal?
-
-**Recommendation.** Start with a direct return of one field of a temporary
-record. Show `quotient, _ := divide(a, b);` followed by `return quotient;`
-only when [consuming destructuring](design.md#destructuring) is available
-and the transferred field can escape. Use the actual field position and
-a fresh binding. A single binding takes the whole record, a private sibling
-can rule out destructuring, and either a custom copy or a custom drop hook
-on the record rules out taking it apart. Keep the clone advice when a move
-would return storage from a [local arena](known-gaps.md#returning-a-cloned-field-keeps-the-temporarys-region).
-
 ### Messages that name the wrong thing or no way out
 
 #### Propagating a failure

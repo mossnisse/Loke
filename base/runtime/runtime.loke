@@ -175,6 +175,22 @@ impl Result($T, $E) {
 // names the one it becomes. `error` is an ordinary argument, built before the
 // call whether or not it is used.
 impl Option($T) {
+	/// Lends the value where it is stored, so reading it copies nothing.
+	find :: proc(self: ^) -> Option(^T) {
+		switch (self^) {
+		case .some(value): return .some(&value);
+		case .none: return .none;
+		}
+	}
+
+	/// `find` for a value to be changed in place.
+	find_mut :: proc(self: inout) -> Option(^mut T) {
+		switch (self) {
+		case .some(&mut value): return .some(&mut value);
+		case .none: return .none;
+		}
+	}
+
 	ok_or :: proc(self: move, error: move $E) -> Result(T, E) {
 		switch (move(self)) {
 		case .some(payload): return .ok(move(payload));

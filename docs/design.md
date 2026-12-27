@@ -7655,6 +7655,18 @@ procedure or type has no runtime representation before instantiation. It cannot
 have `@(export)`, use a foreign [calling convention](#calling-conventions),
 occur in a `foreign` block, or be stored in a procedure value.
 
+A method of a generic `impl` whose signature applies the block's type to an
+argument built around one of its own is generic too, since otherwise every
+instance would need the next one. `find` below is such a method, so it is
+instantiated by the calls that find it, is not a procedure value, and fills no
+[slot](#interface-bodies):
+
+```loke
+impl Option($T) {
+	find :: proc(self: ^) -> Option(^T) { ... }   // `Option(^T)` is larger than `Option(T)`
+}
+```
+
 Each concrete instantiation follows the normal ABI rules. To expose generic
 behavior to foreign code, wrap a concrete instantiation in a
 [foreign-ABI-safe](#foreign-abi-safe-types) procedure.
@@ -9978,6 +9990,21 @@ rule](#value-semantics-and-the-ownership-rule) applied to a fallible operand:
 A place operand therefore requires a copyable payload: a move-only one must be
 written `move(x)`. `or_else` never copies the error, and neither does an
 `or_return` [replacement](#the-failure-operand).
+
+`Option.find` lends the payload instead. It returns an `Option(^T)` that borrows
+the `Option`, as a map's [`find`](#maps) borrows the map, so a large or move-only
+payload is read where it is stored. `find_mut` returns an `Option(^mut T)`, to
+change the payload in place:
+
+```loke
+Player :: struct { name: string, items: [100]int }
+Save :: struct { player: Option(Player) }
+
+first_item :: proc(save: ^Save) -> int {
+	player := save.player.find() or_else return 0;   // a `^Player`: nothing is copied
+	return player.items[0];
+}
+```
 
 ### or_else expression
 
@@ -12722,6 +12749,7 @@ language definition.
 | `Small_Array(T, N)`, `Bit_Set(Enum)`, `Enum_Array(Enum, T)` | `core:container` | [fixed-capacity arrays](standard-library.md#fixed-capacity-arrays), [enum iteration](#iterating-an-enumeration) |
 | Standard interfaces | `base:interfaces` | [interface catalogue](standard-library.md#standard-interface-catalogue) |
 | `meta.Field`, `meta.Enum_Value`, `meta.Variant` | `base:meta` | [compile-time reflection](#compile-time-reflection) |
+| `Option.find`, `Option.find_mut` | `base:runtime` | [operator ownership](#operator-ownership) |
 | `Result.map_error`, `Option.ok_or` | `base:runtime` | [changing error domains](#changing-error-domains) |
 | `Uninit(T)` | `base:runtime` | [uninitialized capacity](#uninitialized-capacity) |
 | `Allocator_Error`, `Allocator`, `mem.Arena` | `base:runtime`, `core:mem` | [allocators](#allocators) |

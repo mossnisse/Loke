@@ -450,6 +450,9 @@ proc_signature_is_generic :: proc(literal: ^Expr_Proc) -> bool {
 	if literal == nil || literal.signature == nil {
 		return false
 	}
+	if literal.grows {
+		return true
+	}
 	for parameter in literal.signature.params {
 		if parameter_is_poly(parameter) || type_syntax_has_poly(parameter.type) {
 			return true
