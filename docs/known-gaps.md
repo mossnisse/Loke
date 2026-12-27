@@ -23,6 +23,29 @@ A pointer in the same place is an address in the shared object, and a slice of a
 could be one with a length. For the same reason a pointer to an element of a constant slice,
 `&L[0]` with `L :: []int{1, 2};`, is no constant (`L0341`).
 
+### A read-only pointer to a global hides that both lead to one mutable pointer
+
+A procedure given a read-only pointer to a global, or to a copy of what it holds, may go through a
+mutable pointer there and through the same one by the global's name. Two parameters that lead to one
+mutable pointer are checked in the callee (design.md "Weakening and reborrows"), and a parameter and
+a global are not:
+
+```loke
+Row :: struct { items: ^mut [dynamic]int }
+kept: Option(Row) = .none;
+show :: proc(row: ^Option(Row)) {
+	if (case .some(mine) = row^) {
+		view := mine.items^[:];
+		if (case .some(other) = kept) { other.items^.clear(); other.items^.shrink(); }
+		fmt.println(view[0]);   // reads freed memory after `show(&kept)`
+	}
+}
+```
+
+The write is through a pointer stored in a global, which no write effect counts, so the call `show(&kept)`
+is accepted too. `prov_lent_pairs` could pair a parameter with each global the body names whose type
+holds a carrier the parameter leads to.
+
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union
