@@ -1334,6 +1334,9 @@ checklist.
 
 ### Fixed
 
+- `box(same(math.wrap(u8, n)))`, `size_of(...)` of such a call, and a `foreach` over one compile, where
+  `same` is generic and the argument calls a built-in of another package. It was `L0316`, or called a
+  procedure of this package that has the built-in's name.
 - A program that makes, drops, or moves a container without ever copying one or putting an element in it
   builds ([Lifecycle hooks and resource types](docs/design.md#lifecycle-hooks-and-resource-types)). With
   `Row` holding a `[dynamic]int`, `rows: Option([dynamic]Row) = .none;`, a union with a `map[string]Row`
