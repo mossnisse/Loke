@@ -107,6 +107,14 @@ analysis_abandoned :: proc(c: ^Compiler) -> bool {
 	return c.analysis_poll != nil && c.analysis_poll(c.analysis_poll_data)
 }
 
+// The same for the check of the bodies, whose passes cannot stop part way: once it is
+// true, what is left of them does nothing, and the program holds no result.
+@(private)
+check_abandoned :: proc(c: ^Compiler) -> bool {
+	c.check_abandoned ||= analysis_abandoned(c)
+	return c.check_abandoned
+}
+
 // Bodies are visited callees first, so that most read only settled summaries: a
 // body that takes a whole program's state costs much of the analysis to visit once,
 // and one visited early is visited again for each growth of what it calls.

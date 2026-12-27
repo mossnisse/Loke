@@ -2184,7 +2184,7 @@ session arenas, and optional package checkpoints. CLI presentation stays in
 | `init_session(&s, config)` | Initialize a zeroed session; copy configuration strings/arrays. Defaults to `DEFAULT_COMPILATION_CONFIG`. Invalid configuration returns false with diagnostics; a live session cannot be reinitialized. |
 | `check_session(&s, input)` | Replace the compilation, reload inputs, check, validate entry/exports, and finalize. Return false with diagnostics on errors. The input path is copied. |
 | `check_session(&s, input, documentation = true)` | Check for `-doc` and `-api`, without executable-entry validation or emission finalization. Cannot emit. |
-| `check_session_incremental(&s, input, documentation = false, defer_analysis = false)` | Reuse an eligible dependency prefix; otherwise perform a full check. Documentation checks reuse their own checkpoints. See [Incremental checking](#incremental-checking). With `defer_analysis`, stop once every body is checked, leaving the rest to `analyze_session`. |
+| `check_session_incremental(&s, input, documentation = false, defer_analysis = false, poll, poll_data)` | Reuse an eligible dependency prefix; otherwise perform a full check. Documentation checks reuse their own checkpoints. See [Incremental checking](#incremental-checking). With `defer_analysis`, stop once every body is checked, leaving the rest to `analyze_session`. `poll` runs between bodies, may query nothing of the session, and abandons the check by returning true: `s.compiler.check_abandoned` is set and there is no snapshot, but the packages it finished are reused by the next check. |
 | `analyze_session(&s, poll, poll_data)` | Finish a check that deferred its whole-program analysis: provenance, providers, entry/exports, finalization. The snapshot stays valid and gains the new diagnostics. `poll` runs between bodies and may query the snapshot; returning true abandons the analysis, and the program must be checked again. |
 | `settle_interface(&s, poll, poll_data)` | Settle ahead what `interface_of_source` reads of the program on every target, where `interface_owed(&s)` says that is still to do. `poll` is as for `analyze_session`, except that a program it abandons stays checked. |
 | `session_check_stats(&s)` | Rechecked/reused package IDs and semantic/checkpoint byte counts. ID slices expire on the next check or destruction. |
@@ -2296,9 +2296,11 @@ sufficient.
 
 The CLI uses batch checking and allocates no package cache. The opt-in
 incremental API reuses only static graphs without selected providers. A graph is
-static when no `import` sits inside a file-scope `when`; then each package
-settles its own `when` selection, which reads only that package and what it
-imports, after preparing its declarations and before any dependent is prepared.
+static when no `import` sits inside a file-scope `when` that is still to be
+settled; then each package settles its own `when` selection, which reads only that
+package and what it imports, after preparing its declarations and before any
+dependent is prepared. A `when` that holds an import and asks only which build this
+is, as `LOKE_OS == .Linux`, settles as its file is loaded (`activate_loaded_items`).
 Batch checks take the same path, and the bundled library's platform `when`
 blocks no longer force a full check. Whole-program provenance/provider analysis,
 entry/export validation, and finalization still run; LLVM emission remains
@@ -2335,7 +2337,9 @@ Full-check fallbacks are:
   batch, documentation, and executable checking.
 - Added/removed files or packages; changed manifests, collection roots, package
   clauses, file attributes, or import paths/aliases.
-- An `import` inside a file-scope `when`, or selected providers.
+- An `import` inside a file-scope `when` whose condition names a declaration, or
+  selected providers.
+- An edit to a file with an `import` inside any file-scope `when`.
 - Source read, UTF-8, or BOM failures; unavailable checkpoints.
 - Syntax errors in an edited file when the restored boundary holds warnings. A
   batch reports syntax errors while loading, before any checking, so they
@@ -2346,7 +2350,10 @@ Semantic errors and syntax errors in an edited file may retain an unaffected
 prefix and are retried after repair. A full check whose sources have syntax
 errors keeps no checkpoints, so the check after the repair is full as well.
 Fallbacks rebuild eligible checkpoints. Images have a 64 MiB payload limit;
-oldest boundaries are evicted first and oversized images are not cached.
+oldest boundaries are evicted first and oversized images are not cached. The
+exception is the boundary before the earliest package the last edit changed, which
+may take 1 GiB and is kept over later ones: a program past some 40,000 lines
+has no smaller one, as its whole syntax is loaded before the first package is checked.
 `session_check_stats` reports package reuse, semantic-arena usage, and image
 payload, excluding metadata, other arenas, and OS overhead. These are accounting
 counters, not working-set measurements.
@@ -2359,6 +2366,11 @@ provenance analysis, about 43 ms, which runs over every checked body,
 including the bundled library's. The checkpoint images took about 57 MiB, and
 the first check about 45 ms longer to capture them. Equivalence and cost
 evaluation continues in [Compiler services](future-plans.md#compiler-services).
+
+On a program of 130,000 lines, an edit to its last package is checked again in 0.5
+seconds instead of 2.2, and one to a package in the middle in 1.7 (2026-12-28). The
+image takes 0.9 GiB for the first and 0.4 for the second, and the snapshot after it
+0.5 seconds.
 
 ## Language server
 
@@ -2433,7 +2445,8 @@ back. An unsaved document stays an overlay.
 
 `check_root` defers the whole-program analyses, which take most of a check: on a
 program of 130,000 lines, 9 of 11 seconds (2026-12-22), so an edit there is
-answered in 3 to 5 seconds instead of 13. When nothing else is left to do,
+answered in 3 to 5 seconds instead of 13. An edit that arrives meanwhile abandons
+the check (`poll_edits`), as its answers would be superseded. When nothing else is left to do,
 `analyze_root` runs them. Between bodies it handles arrived messages through
 `Server.poll` and answers requests from the snapshot `check_root` left; an edit
 to the root, or a request that needs another root checked, abandons the

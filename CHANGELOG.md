@@ -1038,6 +1038,11 @@ checklist.
 
 ### Changed
 
+- The language server answers sooner after an edit to a large program. On 130,000 lines, a hover after an
+  edit to the program's last package takes 1.2 seconds instead of 4.4, and one in a program of 30 packages
+  0.5 instead of 0.9. A program that imports `core:time` reuses the packages before an edit again,
+  which an import inside the library's `when (LOKE_OS == ...)` prevented; a large one reuses them at all, for up
+  to 1 GiB of memory; and an edit that arrives during a check starts the next one at once.
 - More of what other languages write is one error that says what Loke writes, and is read as what it
   means, so that no errors follow from it: `let mut x = 1;`, `for x in xs`, `for (k, v in map)`, an `if`
   without its parentheses or a body without its braces, `impl Shape for Circle`, `struct<T>`,

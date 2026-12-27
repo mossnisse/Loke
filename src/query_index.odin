@@ -6,7 +6,7 @@ package lokec
 Query_Index :: struct {
 	c:         ^Compiler,
 	q:         ^Snapshot_Queries,
-	visited:   map[rawptr]bool,
+	visited:   Node_Marks,
 	// Syntax that opens a lexical scope.
 	regions:   [dynamic]Span,
 	// Each `foreach` among them, to its body, and the pattern of an `if (case ...)`.
@@ -27,7 +27,7 @@ Query_Index :: struct {
 @(private)
 index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> (regions: []Span, loops, generics: map[Span]Span) {
 	index := Query_Index {
-		c = c, q = q, visited = make(map[rawptr]bool, allocator = context.temp_allocator),
+		c = c, q = q, visited = {pages = make(map[uintptr]^Node_Mark_Page, allocator = context.temp_allocator)},
 		regions = make([dynamic]Span, context.temp_allocator), loops = make(map[Span]Span, allocator = context.temp_allocator),
 		generics = make(map[Span]Span, allocator = context.temp_allocator),
 		captures = make(map[Symbol_Id]Symbol_Id, allocator = context.temp_allocator),
@@ -64,9 +64,39 @@ written_query_binding :: proc(c: ^Compiler, symbol: ^Symbol) -> bool {
 
 @(private = "file")
 query_index_enter :: proc(index: ^Query_Index, node: rawptr) -> bool {
-	if node == nil || index.visited[node] { return false }
-	index.visited[node] = true
-	return true
+	return node != nil && mark_node(&index.visited, node)
+}
+
+// A set of syntax nodes, by address: a bit for each eight bytes of the pages that hold
+// any. The walk stays on one page for long, as nodes are allocated in source order, so
+// this costs a fraction of a map entry for each node.
+@(private = "file")
+Node_Marks :: struct {
+	pages:   map[uintptr]^Node_Mark_Page,
+	address: uintptr, // of `page`, the last one asked for
+	page:    ^Node_Mark_Page,
+}
+
+@(private = "file")
+Node_Mark_Page :: [128]u64
+
+// False when the node was marked before.
+@(private = "file")
+mark_node :: proc(marks: ^Node_Marks, node: rawptr) -> bool {
+	slot := uintptr(node) / 8
+	bits :: size_of(Node_Mark_Page) * 8
+	if address := slot / bits; marks.page == nil || address != marks.address {
+		page := marks.pages[address]
+		if page == nil {
+			page = new(Node_Mark_Page, context.temp_allocator)
+			marks.pages[address] = page
+		}
+		marks.address, marks.page = address, page
+	}
+	word, bit := &marks.page[slot % bits / 64], u64(1) << (slot % 64)
+	marked := word^ & bit != 0
+	word^ |= bit
+	return !marked
 }
 
 // Records a name the source wrote at `span`; false when it wrote none there.

@@ -297,21 +297,27 @@ next_dirty_root :: proc(s: ^Server) -> ^Root {
 // <root>` would, reusing the packages that come before the first changed one
 // (compiler-architecture.md "Incremental checking"). The first check of a
 // root whose name `names_library` got wrong checks again in the right mode. The
-// whole-program analyses are left to `analyze_root`.
+// whole-program analyses are left to `analyze_root`. A root stays dirty while it is
+// checked, so requests wait, and an edit that arrives abandons the check, which would
+// only hold up the one after it.
 @(private = "file")
 check_root :: proc(s: ^Server, root: ^Root) {
-	root.dirty = false
 	s.publish_due = true
 	// What the program loads decides which documents join this root.
 	s.layout_dirty = true
-	if root.unconfigured { return }
+	if root.unconfigured { root.dirty = false; return }
 	started := time.now()
+	data := Analysis_Poll{s, root, context}
+	s.analyzing = root
+	defer s.analyzing = nil
 	apply_overlays(s, &root.session)
-	lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true)
-	if name, known := root_package_name(root); known && (name == "main") == root.library {
+	lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true, poll = poll_edits, poll_data = &data)
+	if name, known := root_package_name(root); known && (name == "main") == root.library && !root.session.compiler.check_abandoned {
 		root.library = !root.library
-		lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true)
+		lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true, poll = poll_edits, poll_data = &data)
 	}
+	if root.session.compiler.check_abandoned { root.unanalyzed = false; return }
+	root.dirty = false
 	root.unanalyzed = root.session.analysis_owed
 	collect_results(s, root)
 	if !s.watch_files { root.dirty = watch_root(s, root, started) }
@@ -348,6 +354,18 @@ settle_root_interface :: proc(s: ^Server, root: ^Root) {
 		poll := (^Analysis_Poll)(data)
 		return poll_messages(data) || !awaits_interface(poll.s, poll.root)
 	}, &data)
+}
+
+// Handles the messages that arrived while a root is checked. True when one of them
+// outdates the check.
+@(private = "file")
+poll_edits :: proc(data: rawptr) -> bool {
+	data := (^Analysis_Poll)(data)
+	context = data.ctx
+	s := data.s
+	edited := s.last_edit
+	if s.poll == nil || !s.poll(s) { return false }
+	return s.exited || s.phase != .Running || s.last_edit != edited
 }
 
 @(private = "file")

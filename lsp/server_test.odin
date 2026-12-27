@@ -2190,6 +2190,35 @@ requests_are_answered_before_the_analysis :: proc(t: ^testing.T) {
 }
 
 @(test)
+an_edit_abandons_the_check :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "abandoned-check") { finish(&h); return }
+	defer finish(&h)
+	open(&h, "main.loke", "package main;\nmain :: proc() { missing(); }\n")
+	@(static) harness: ^Harness
+	harness = &h
+	h.s.poll = proc(s: ^Server) -> bool {
+		s.poll = nil
+		change(harness, "main.loke", "package main;\nmain :: proc() {}\n", 2)
+		request(harness, "3", "textDocument/documentSymbol", fmt.tprintf(`{{"textDocument":{{"uri":%s}}}}`, quoted(uri_of(harness, "main.loke"))))
+		return true
+	}
+	testing.expect(t, run_pending_work(&h.s))
+	root := only_root(&h)
+	testing.expect(t, root != nil && root.dirty, "the check of the old text was finished")
+	testing.expect_value(t, len(publications(take(&h))), 0)
+	settle(&h)
+	sent := take(&h)
+	for p in publications(sent) { testing.expect_value(t, len(p.diagnostics), 0) }
+	answered := false
+	for message in sent {
+		id, _ := member_int(message, "id")
+		answered ||= id == 3 && len(member_array(message, "result")) == 1
+	}
+	testing.expect(t, answered, "the request that came with the edit was lost")
+}
+
+@(test)
 an_edit_abandons_the_analysis :: proc(t: ^testing.T) {
 	h: Harness
 	if !start(&h, t, "abandoned") { finish(&h); return }

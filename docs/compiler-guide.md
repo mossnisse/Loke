@@ -1038,7 +1038,8 @@ root rechecks from the first package an edit reached and reuses the packages
 before it, the bundled library among them. Adding or removing files, or
 changing imports, manifests, or file attributes, checks the whole program
 again. Reuse costs memory: up to 64 MiB per root, about 57 MiB for a program
-of five packages. Errors found in files that are not open, such as an imported
+of five packages, and for a large program as much again as the check takes, up to
+1 GiB, from the first edit on. Errors found in files that are not open, such as an imported
 package, are published for those files too.
 
 The nearest [`loke.project`](#projects) is read as `lokec` reads it. Changes

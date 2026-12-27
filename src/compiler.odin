@@ -148,6 +148,7 @@ Compiler :: struct {
 	using settings: Compilation_Settings,
 	// Opt-in session package checkpoints; nil for ordinary batch compilations.
 	package_cache: ^Package_Check_Cache,
+	static_graph: bool, // `static_package_graph`, once discovery asked
 	sources:     [dynamic]Source,
 	// The session's overlays; read through `compiler_overlays`. A pointer, not a
 	// copy of the map, so an overlay edit cannot leave a stale map header. Loaded
@@ -392,10 +393,12 @@ Compiler :: struct {
 	unbound_imports:  [dynamic]Unbound_Import,
 	// What `core:` holds, for the notes that name a package (hints.odin).
 	bundled_packages: []Bundled_Package,
-	// Asked between bodies while the program is analyzed: true abandons the
-	// analysis (`analyze_session`).
+	// Asked between bodies while the program is checked and analyzed: true abandons
+	// that (`check_session_incremental`, `analyze_session`), and sets
+	// `check_abandoned` where it was the check.
 	analysis_poll: proc(data: rawptr) -> bool,
 	analysis_poll_data: rawptr,
+	check_abandoned: bool,
 	// Allocating binding and assignment copies of the body being analysed,
 	// reported once last-use transfer has settled which stay copies.
 	held_copy_reports: [dynamic]Held_Copy_Report,

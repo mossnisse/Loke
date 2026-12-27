@@ -89,7 +89,6 @@ collect_pending_whens :: proc(item: Item, out: ^[dynamic]^Item_When) {
 }
 
 // The pending file-scope `when`s of one file.
-@(private = "file")
 file_pending_whens :: proc(file: ^File) -> []^Item_When {
 	pending := make([dynamic]^Item_When, 0, 4, context.temp_allocator)
 	for item in file.items {
@@ -363,6 +362,61 @@ activate_when_items :: proc(k: ^Checker, pkg: ^Package) -> bool {
 	k.c.impls_declaring += 1
 	defer k.c.impls_declaring -= 1
 	return visit_pending_whens(k, pkg, resolve_item_when)
+}
+
+// The active items of a package just loaded or parsed again. A `when` that holds an
+// import and asks only which build this is, as `LOKE_OS == .Linux`, settles at once, so
+// the package graph is known before any package is prepared (`static_package_graph`).
+activate_loaded_items :: proc(c: ^Compiler, pkg: ^Package) {
+	rebuild_active_items(c, pkg)
+	if !package_when_holds_dependency(pkg) {
+		return
+	}
+	// What the package itself calls `LOKE_OS` is not the build's.
+	declared: Package
+	{
+		context.allocator = context.temp_allocator
+		for file in pkg.files {
+			for item in file.items {
+				note_branch_names(c, item, &declared)
+			}
+		}
+	}
+	k := Checker{c = c}
+	universe := build_universe(c)
+	for {
+		settled := false
+		for file in pkg.files {
+			k.location = Checker_Location{file = file.file, file_node = file, pkg = pkg.id, lookup_pkg = pkg.id, scope = universe}
+			for item in file_pending_whens(file) {
+				if names_only_the_build(c, item.cond, &declared) {
+					settled |= resolve_item_when(&k, item)
+				}
+			}
+		}
+		if !settled {
+			return
+		}
+		rebuild_active_items(c, pkg)
+	}
+}
+
+// Whether a condition is made of build constants, their members, and literals.
+@(private = "file")
+names_only_the_build :: proc(c: ^Compiler, e: Expr, declared: ^Package) -> bool {
+	#partial switch v in e {
+	case ^Expr_Literal, ^Expr_Unary, ^Expr_Binary:
+	case ^Expr_Ident:
+		return strings.has_prefix(v.name, "LOKE_") && identifier_of(c, v) not_in declared.pending_when_names
+	case ^Expr_Selector:
+		return v.operand == nil
+	case:
+		return false
+	}
+	return !expr_children(e, &[2]rawptr{c, declared}, proc(data: rawptr, child: Expr) -> bool {
+		data := (^[2]rawptr)(data)
+		return !names_only_the_build((^Compiler)(data[0]), child, (^Package)(data[1]))
+	})
 }
 
 @(private = "file")

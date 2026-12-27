@@ -25,7 +25,10 @@ session_check_stats :: proc(s: ^Compilation_Session) -> Compilation_Check_Stats 
 Package_Check_Cache :: struct {
 	allocator: mem.Allocator,
 	entries: [dynamic]Package_Checkpoint,
-	order: []Package_Id,
+	order: []Package_Id, // none for a program that cannot be checked incrementally
+	// The position in `order` of the earliest package the last edit changed, or -1. The
+	// next edit is likely there too, so the checkpoint before it is worth the most.
+	edited: int,
 	input, cwd: string,
 	directory_root, documentation: bool,
 	bytes: u64,
@@ -45,11 +48,16 @@ Arena_Block_Image :: struct {
 	bytes: []u8,
 }
 
-// ponytail: bounded arena images preserve all cross-package IDs and mutations;
+// ponytail: arena images preserve all cross-package IDs and mutations;
 // package-owned semantic stores can replace prefix replay if its measured cost
 // warrants that larger refactor. No cache persists beyond this live session.
 @(private)
 MAX_PACKAGE_CACHE_BYTES :: 64 * 1024 * 1024
+
+// What the checkpoint before the edited package may take instead, as a large program
+// has no boundary under the limit above: its whole syntax precedes the first.
+@(private)
+MAX_EDITED_CACHE_BYTES :: 1024 * 1024 * 1024
 
 @(private)
 cache_package_checkpoint :: proc(c: ^Compiler, index: int) {
@@ -58,14 +66,18 @@ cache_package_checkpoint :: proc(c: ^Compiler, index: int) {
 	// A rewind keeps its pre-edit boundary: recapturing after reparsing would accumulate obsolete syntax.
 	// Entries ascend, and a rewind truncates them after the boundary it restores.
 	if len(cache.entries) > 0 && slice.last(cache.entries[:]).index >= index { return }
-	if u64(c.semantic_arena.total_used) > MAX_PACKAGE_CACHE_BYTES { return }
+	limit := u64(MAX_EDITED_CACHE_BYTES if index == cache.edited else MAX_PACKAGE_CACHE_BYTES)
+	used := u64(c.semantic_arena.total_used)
+	if used > limit { return }
 	// Keep the latest boundaries under pressure: ordinary edits near the root
 	// should not lose their checkpoint to rarely used dependency boundaries.
-	for cache.bytes + u64(c.semantic_arena.total_used) > MAX_PACKAGE_CACHE_BYTES {
+	for cache.bytes + used > limit {
+		if cache.entries[0].index == cache.edited { return }
 		discard_checkpoint(cache, &cache.entries[0])
 		ordered_remove(&cache.entries, 0)
 	}
 	checkpoint := Package_Checkpoint{index = index, state = c^}
+	checkpoint.state.analysis_poll, checkpoint.state.analysis_poll_data = nil, nil
 	checkpoint.mark = virtual.arena_temp_begin(&c.semantic_arena)
 	for block := c.semantic_arena.curr_block; block != nil; block = block.prev {
 		bytes := make([]u8, int(block.used))
@@ -244,7 +256,7 @@ reparse_edited_files :: proc(c: ^Compiler, order: []Package_Id, texts: []string)
 	for &parsed in c.parsed_files {
 		if replacement, found := replaced[parsed]; found { parsed = replacement }
 	}
-	for pkg in edited { rebuild_active_items(c, pkg) }
+	for pkg in edited { activate_loaded_items(c, pkg) }
 }
 
 // Unchanged files in an edited multi-file package also bind again.
@@ -261,7 +273,8 @@ unbind_package :: proc(pkg: ^Package) {
 try_incremental_check :: proc(s: ^Compilation_Session, input: string, documentation: bool) -> bool {
 	context.allocator = s.allocator
 	cache, c := &s.package_cache, &s.compiler
-	if len(cache.entries) == 0 { return false }
+	cache.edited = -1
+	if len(cache.order) == 0 { return false }
 	// Probe every discovery and source input before modifying the cached state.
 	probe: Compilation_Session
 	defer destroy_session(&probe)
@@ -270,6 +283,7 @@ try_incremental_check :: proc(s: ^Compilation_Session, input: string, documentat
 	probe.compiler.source_overlays = &s.overlays
 	if !same_discovery(s, &probe.compiler, input, documentation) { return false }
 	texts, first, syntax_errors := compare_sources(c, &probe.compiler, cache.order) or_return
+	cache.edited = first
 	// Checkpoints stop at errors, so an edit after one restarts there.
 	checkpoint_index := -1
 	#reverse for entry, index in cache.entries { if entry.index <= first { checkpoint_index = index; break } }
@@ -278,7 +292,9 @@ try_incremental_check :: proc(s: ^Compilation_Session, input: string, documentat
 	// A batch reports syntax errors before any warning (compiler-architecture.md "Incremental checking").
 	if syntax_errors && len(cache.entries[checkpoint_index].state.diagnostics) > 0 { return false }
 
+	poll, poll_data := c.analysis_poll, c.analysis_poll_data
 	restore_checkpoint(s, checkpoint_index)
+	c.analysis_poll, c.analysis_poll_data = poll, poll_data
 	context.temp_allocator = virtual.arena_allocator(&s.scratch_arena)
 	reparse_edited_files(c, cache.order[first:], texts)
 	k := Checker{c = c}

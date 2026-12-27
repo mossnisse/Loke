@@ -339,6 +339,9 @@ check_package_bodies :: proc(k: ^Checker, package_id: Package_Id) {
 
 	// Type checking and constant folding.
 	for_each_package_item(k, pkg, proc(k: ^Checker, item: Item) {
+		if check_abandoned(k.c) {
+			return
+		}
 		#partial switch v in item {
 		case ^Decl:
 			check_decl(k, v)
@@ -351,6 +354,10 @@ check_package_bodies :: proc(k: ^Checker, package_id: Package_Id) {
 			unsupported_construct(k, item_span(item))
 		}
 	})
+
+	if k.c.check_abandoned {
+		return
+	}
 
 	// Every inherent hook is validated, so each record's copy decision can be read
 	// (design.md "Lifecycle hooks and resource types").

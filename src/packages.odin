@@ -11,7 +11,7 @@ import "core:strings"
 import "core:unicode/utf8"
 
 // Loads, discovers, and checks one program in dependency order. True when every
-// body was checked, which leaves the program to `finish_program_analysis`.
+// body was checked, and no poll abandoned that, which leaves the program to `finish_program_analysis`.
 compile_program :: proc(c: ^Compiler, input: string) -> bool {
 	init_semantic_stores(c)
 	// Runtime types must exist before user signatures are resolved.
@@ -32,9 +32,10 @@ compile_program :: proc(c: ^Compiler, input: string) -> bool {
 	// with no references back into a later package.
 	_ = discover_imports(c)
 	order := package_order(c) or_return
-	if static_package_graph(c) {
+	c.static_graph = static_package_graph(c)
+	if c.static_graph {
 		check_static_packages(&k, order, 0)
-		return true
+		return !c.check_abandoned
 	}
 	for {
 		for id in order {
@@ -64,6 +65,9 @@ compile_program :: proc(c: ^Compiler, input: string) -> bool {
 	// Bodies wait until selections and imports are stable.
 	for id in order {
 		check_package_bodies(&k, id)
+		if c.check_abandoned {
+			return false
+		}
 		check_pending_impl_instances(&k)
 	}
 	return true
@@ -77,22 +81,27 @@ static_package_graph :: proc(c: ^Compiler) -> bool {
 	if any_provider_selected(c) {
 		return false
 	}
-	for file in c.parsed_files {
-		if when_holds_dependency(file) {
+	for pkg in c.packages[1:] {
+		if pkg.has_pending_whens && package_when_holds_dependency(pkg) {
 			return false
 		}
 	}
 	return true
 }
 
-// Whether a file-scope `when` holds an `import` or an implied dependency.
+package_when_holds_dependency :: proc(pkg: ^Package) -> bool {
+	for file in pkg.files {
+		if when_holds_dependency(file) {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether a file-scope `when` not settled yet holds an `import` or an implied dependency.
 @(private)
 when_holds_dependency :: proc(file: ^File) -> bool {
-	for item in file.items {
-		v, is_when := item.(^Item_When)
-		if !is_when {
-			continue
-		}
+	for v in file_pending_whens(file) {
 		for offsets in file.implied {
 			if _, holds := first_offset_within(offsets, v.span); holds {
 				return true
@@ -110,6 +119,9 @@ when_holds_dependency :: proc(file: ^File) -> bool {
 @(private)
 check_static_packages :: proc(k: ^Checker, order: []Package_Id, start: int) {
 	for index in start ..< len(order) {
+		if check_abandoned(k.c) {
+			return
+		}
 		if k.c.package_cache != nil && k.c.error_count == 0 {
 			cache_package_checkpoint(k.c, index)
 		}
@@ -123,6 +135,9 @@ check_static_packages :: proc(k: ^Checker, order: []Package_Id, start: int) {
 		}
 		report_stalled_whens(k, {package_of(k.c, id)})
 		check_package_bodies(k, id)
+		if k.c.check_abandoned {
+			return
+		}
 		check_pending_impl_instances(k)
 		// A checkpoint holds the list, not what is out of it.
 		release_held_diagnostics(k.c)
@@ -165,7 +180,7 @@ load_root_package :: proc(c: ^Compiler, input: string) -> (Package_Id, bool) {
 	}
 	id := new_package(c, file.package_name, "")
 	add_package_file(c, id, file)
-	rebuild_active_items(c, package_of(c, id))
+	activate_loaded_items(c, package_of(c, id))
 	// A sibling importing `.` must reuse this package.
 	c.package_by_dir[dir_key(c.root_dir, c.semantic_allocator)] = id
 	return id, true
@@ -242,7 +257,7 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 		append(&pkg.files, file)
 	}
 	// Let the current discovery pass see this package's imports.
-	rebuild_active_items(c, pkg)
+	activate_loaded_items(c, pkg)
 	return id, true
 }
 

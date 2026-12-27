@@ -47,8 +47,8 @@ Server :: struct {
 	completion_kinds: bit_set[0 ..< 64], // `CompletionItemKind` values it shows
 	markdown_completion, label_offsets, prepare_rename: bool,
 	// Handles the messages that have arrived, without waiting, and returns whether
-	// there were any; called between bodies while `analyzing` is analyzed or its
-	// interface settled.
+	// there were any; called between bodies while `analyzing` is checked or analyzed,
+	// or its interface settled.
 	poll:         proc(s: ^Server) -> bool,
 	poll_data:    rawptr,
 	analyzing:    ^Root,
@@ -479,6 +479,7 @@ mark_reread :: proc(s: ^Server, path, text: string, exists := true) {
 	disk, err := os.read_entire_file(path, context.temp_allocator)
 	on_disk := exists && err == nil && string(disk) == text
 	for _, root in s.roots {
+		if root.dirty { continue }
 		read, loaded := root_text(root, path)
 		root.dirty ||= loaded ? !exists || read != text : !on_disk
 	}
