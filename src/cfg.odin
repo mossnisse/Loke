@@ -1960,11 +1960,6 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 @(private = "file")
 foreach_reborrow_through_carrier :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, place_loop: bool) -> []int {
 	source := s.iterable
-	// A slice of the source taken in the header, as `p^^[:]`, is a view of
-	// the same storage, which the loop keeps reading at each step.
-	if view, is_slice := source.(^Expr_Slice); is_slice && view.resolution.kind != .User_Operator {
-		source = view.operand
-	}
 	if type_is_carrier(graph.k.c, prov_type(graph, source)) {
 		return nil
 	}

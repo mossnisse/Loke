@@ -1,0 +1,34 @@
+// `exchange` of, and a mutable loop over, what a pointer in a record or a capture
+// points at (design.md "Exchange", "By-reference iteration").
+package main;
+
+import "core:fmt";
+
+Slot :: struct { text: ^mut Option(string), counts: ^mut [3]int }
+
+impl Slot {
+	take :: proc(self) -> Option(string) { return exchange(inout self.text^, .none); }
+	reset :: proc(self: ^, at: int) -> int { return exchange(inout self.counts^[at], 0); }
+	raise :: proc(self) {
+		foreach (&mut n in self.counts^[mut 1:]) { n += 10; }
+		foreach (&mut n, i in self.counts^[mut :].indexed()) { n += i; }
+		foreach (&mut n in self.counts^[mut :].reversed()) { n *= 2; }
+	}
+}
+
+main :: proc() {
+	text: Option(string) = .some("held");
+	counts := [3]int{1, 2, 3};
+	slot := Slot{&mut text, &mut counts};
+	slot.raise();
+	fmt.println(slot.take(), slot.take(), slot.reset(1));
+	fmt.println(text, counts);
+
+	total := 4;
+	swap := proc(next: int) -> int capture(&mut total, &mut counts) {
+		foreach (&mut n, i in counts[mut :].indexed()) { n += i; }
+		return exchange(inout total, next);
+	};
+	fmt.println(swap(5), swap(6));
+	fmt.println(total, counts);
+}

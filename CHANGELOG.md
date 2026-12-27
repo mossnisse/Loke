@@ -1334,6 +1334,11 @@ checklist.
 
 ### Fixed
 
+- `exchange` takes, and a mutable loop walks, what a pointer held in a record or a `&mut` capture points at
+  ([Exchange](docs/design.md#exchange), [By-reference iteration](docs/design.md#by-reference-iteration)):
+  `exchange(inout self.slot^, .none)`, `exchange(inout count, 0)` in the body of a literal that captured
+  `&mut count`, and `foreach (&mut n in self.cells^[mut :])`. Each read the pointer a second time, which
+  its own borrow forbade, `L0641`.
 - A `move` parameter can be assigned what it, or another `move` parameter, held, as in `a = P{a.n,
   a.name};` or `a = move(b);` ([Parameters](docs/design.md#parameters)). It was `L0536`, as for storage
   the caller owns.

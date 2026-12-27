@@ -397,12 +397,19 @@ prov_move_out :: proc(graph: ^Flow_Graph, slots: []int, first: int) {
 }
 
 // What the value `place` holds borrows, read out for good: no copy of it stays in the
-// place (`prov_move_out`).
+// place (`prov_move_out`). A `destination` prepared through carriers is read through
+// those, as reading them again would suspend them.
 @(private)
-prov_moved_content :: proc(graph: ^Flow_Graph, place: Expr, span: Span) -> []int {
+prov_moved_content :: proc(graph: ^Flow_Graph, place: Expr, span: Span, destination: Prov_Destination = {}) -> []int {
 	type := prov_type(graph, place)
 	first := len(graph.reborrows)
-	read := walk_flow_expr(graph, place)
+	read: []int
+	if destination.reached {
+		only := prov_read_is_reads_only(graph.k.c, type)
+		read = prov_load_content(graph, destination.through, destination.below, type, expr_span(place), only, place = place)
+	} else {
+		read = walk_flow_expr(graph, place)
+	}
 	out := prov_project_content(graph, read, type, nil, type, span)
 	prov_move_out(graph, read, first)
 	prov_move_out(graph, out, first)
@@ -454,7 +461,7 @@ prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: s
 	}
 	prov_end_hold(graph, hold, later)
 	if takes_old && !destination.walked {
-		old = prov_moved_content(graph, place, span)
+		old = prov_moved_content(graph, place, span, destination)
 	}
 	if named {
 		prov_access(graph, root, path, .Invalidate, span, verb)
