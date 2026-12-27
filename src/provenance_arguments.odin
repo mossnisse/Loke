@@ -617,7 +617,8 @@ prov_carrier_reaches_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 // lead to, at any depth and whatever way it was given them, so a live reborrow of any of it
 // is a conflict. One load of them all, into a slot of its own, or -1 when they lead to none.
 // A carrier whose type leads to none is left out: the storage it names may be of another
-// type that does, as a view split out of a view borrows that view.
+// type that does, as a view split out of a view borrows that view. The code is still given
+// it, so a reborrow it holds is no conflict (`Prov_Event.beside`).
 @(private = "file")
 prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_only := false, repeats_inner := false, beside: []int = nil) -> int {
 	c := graph.k.c
@@ -631,7 +632,7 @@ prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_on
 	}
 	graph.has_content_load = true
 	slot := prov_temp_slot(graph)
-	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = into[:], load = .Deep, span = span, reads_only = reads_only, repeats_inner = repeats_inner, beside = beside})
+	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = into[:], load = .Deep, span = span, reads_only = reads_only, repeats_inner = repeats_inner, beside = prov_join(graph, slots, beside)})
 	return slot
 }
 
