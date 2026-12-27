@@ -1874,6 +1874,15 @@ checklist.
   offers the enum members or variants of the type expected there.
 - `lokec -fmt` puts a space after a comma that a `.Name` or a `{` follows, and after an operator that a
   `{` follows: `f(a,.B)` and `f(a,{1, 2})` stayed as they were.
+- On Windows, a package in a directory whose path nears 260 characters keeps every source file
+  ([Inputs and output paths](docs/compiler-guide.md#inputs-and-output-paths)). A file whose own path
+  was longer was left out of the build without a word, and a longer directory was reported as empty
+  or unreadable. `lokec` and `loke-lsp` now read and write such paths.
+- A source file that cannot be opened to see what it is, as one another process holds on Windows, is
+  `L0001`, where the build left it out. A directory that cannot be listed is `L0001` too, where it was
+  reported to hold no `.loke` files, and passed `-fmt-check`.
+- A directory's 8.3 short name and its long name are one package also below a directory that cannot
+  be listed.
 
 ## [0.11.0] - 2026-12-06
 

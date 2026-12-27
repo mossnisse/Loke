@@ -61,6 +61,11 @@ artifact or like a file the build writes beside it, such as `hello.exe` or
 destination directory first if it does not exist, and quote paths containing
 spaces. Output files at the selected path can be overwritten.
 
+A `.loke` file of the directory that cannot be read, or a directory that cannot
+be listed, is an error, and no build leaves it out. On Windows a path may be longer
+than the 260 characters of `MAX_PATH`, whatever the system's `LongPathsEnabled`
+setting; the programs a build runs, such as clang, have limits of their own.
+
 Compile examples individually: `examples/` contains separate programs, not one
 multi-file package. [Examples](../examples/README.md) describes each one.
 `greeting.loke` writes `greetings.txt` in the working directory; `keys.loke`

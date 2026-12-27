@@ -187,8 +187,9 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 		}
 		return INVALID_PACKAGE, false
 	}
+	mark, errors := len(c.diagnostics), c.error_count
 	paths := package_sources(c, canonical)
-	if len(paths) == 0 {
+	if len(paths) == 0 && c.error_count == errors {
 		if !optional {
 			note_missing_package(c, canonical)
 			errorf(c, at, "L0327", "package `%s` holds no `.loke` files", written == "" ? dir : written)
@@ -196,7 +197,6 @@ load_package_dir :: proc(c: ^Compiler, dir: string, written: string, at: Span, o
 		return INVALID_PACKAGE, false
 	}
 
-	mark := len(c.diagnostics)
 	files := make([dynamic]^File, 0, len(paths), context.temp_allocator)
 	for path in paths {
 		file, ok := parse_file(c, path)
@@ -263,18 +263,21 @@ input_sources :: proc(c: ^Compiler, input: string) -> []string {
 	return paths
 }
 
-// Whether a directory entry is a source file a package directory loads.
+// Whether a directory entry is a source file a package directory loads. One Windows
+// would not open, to say what it is, counts: reading it reports why, where passing it
+// over would build the package without it.
 is_source_file :: proc(entry: os.File_Info) -> bool {
-	return entry.type == .Regular && strings.equal_fold(filepath.ext(entry.name), ".loke")
+	return (entry.type == .Regular || entry.type == .Undetermined) && strings.equal_fold(filepath.ext(entry.name), ".loke")
 }
 
-// Direct regular `.loke` files, sorted for deterministic package order.
+// Direct `.loke` files, sorted for deterministic package order. Reports a directory
+// that is there and cannot be listed.
 @(private)
 package_sources :: proc(c: ^Compiler, dir: string) -> []string {
 	overlays := compiler_overlays(c)
 	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-	if err != nil && len(overlays) == 0 {
-		return nil
+	if err != nil && os.exists(dir) {
+		errorf(c, NO_SPAN, "L0001", "cannot read directory `%s`: %s", dir, os.error_string(err))
 	}
 	paths := make([dynamic]string, 0, len(entries), c.semantic_allocator)
 	// An overlay of a listed file replaces its text; it adds no second path.

@@ -6123,7 +6123,7 @@ Keep the two directories distinct, including their types and state. To
 share one instance, point both [collections](compiler-guide.md#import-collections)
 at the same directory or use two [import names](design.md#import-statement).
 An 8.3 short name for a directory preserves its parent, so the same argument
-does not apply to [short names](known-gaps.md#an-83-name-can-load-a-windows-package-twice).
+does not apply to short names, and each is read as the name it stands for.
 
 ### Projects name dependencies, not versions
 
