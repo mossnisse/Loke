@@ -164,18 +164,6 @@ a demonstrably smaller set of semantic rules.
   debugger should show the borrowed value. With `capture(cap = limit)`
   it should find `cap`. Check [nested captures](design.md#capture-literals)
   before hiding the generated receiver.
-- **Which occurrence stopped rename?** The [server](../lsp/rename.odin)
-  can resolve the selected declaration yet find the same spelling with
-  no binding elsewhere. Keep the refusal. Report the blocking file, line
-  and column, for example “Cannot rename `twice`. The compiler could not
-  resolve `twice` at `lib.loke:4:48`.” Name a cause only if the compiler
-  recorded it. For a confirmed shorthand capture, suggest
-  `capture(limit = limit)` so the two names can change independently.
-  The [rename tests](../lsp/server_test.odin) accept the phrase “a capture
-  named after its local” even when it comes from the generic list. Check
-  that an inactive `when` and an unused generic get no capture advice.
-  Put two occurrences on one line and check that the location picks the
-  unresolved one. A refusal in any root must leave every file untouched.
 - **Simplifications found in review (2026-12-25), not made.** `prov_declare` and
   `prov_declare_region` build one field path twice; `prov_call_moved_owner` looks redundant with
   `prov_call_written_regions`, apart from its `.Static` event; `prov_link_retained` runs two
@@ -776,6 +764,4 @@ block would have to leave the expression, with ordinary scope cleanup.
 | Written | Reported | It should say |
 | --- | --- | --- |
 | `send.send(names_of(files))`, whose result shares strings of the parameter `files` | `L0726`: backed by a region this procedure received, build it with the default allocator | the parameter's name, and that `@(concurrent_regions)` on it or a copy of the strings answers it; the result is built with the default allocator already |
-| `f(x)` with an `f64` for an `f32`, or `text = view` | `L0310` names the destination first in “cannot pass `f32` with `f64`” | “cannot pass `f64` as `f32`” and “cannot assign `string_view` to `string`”. Check parallel assignment too. Preserve conversion and overload notes. |
 | `return box(n);` with an owned local `n` | `L0507` suggests `n.clone()` | Also suggest `return box(move(n));` when transfer is legal. Check for a deferred read, a live borrow or a region that ends on return |
-| `x: Place` in `impl Cache($K, $V)`, which declares `Place :: Handle(Link(K, V));` | `L0306`: unknown type `Place` | a type's own members are reached through it; a [parametric alias](design.md#parametric-aliases) beside the `impl`, `Place :: Handle(Link($K, $V));`, is written `Place(K, V)` |

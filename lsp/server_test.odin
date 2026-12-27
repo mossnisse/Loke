@@ -1400,7 +1400,7 @@ rename_changes_every_use_or_refuses :: proc(t: ^testing.T) {
 	inactive := "package lib;\n@(public) twice :: proc(n: int) -> int { return n * 2; }\n@(public) thrice :: proc(n: int) -> int { lib := n * 3; return lib; }\nwhen (false) { extra :: proc() -> int { return twice(2); } }\n"
 	change(&h, "lib/lib.loke", inactive, 2)
 	got := rename_to(&h, "app1/main.loke", app, "twice(1)", "double")
-	testing.expectf(t, strings.has_prefix(got, "`twice` at ") && strings.contains(got, "has no binding the compiler recorded"), "%s", got)
+	testing.expectf(t, strings.has_prefix(got, "Cannot rename `twice`. The compiler could not resolve `twice` at ") && strings.has_suffix(got, "lib.loke:4:48."), "%s", got)
 	change(&h, "lib/lib.loke", lib_text, 3)
 	// Every program that reads the binding must check first.
 	broken := "package main;\nimport lib \"lib:\";\nmain :: proc() { _ = lib.twice(\"text\"); }\n"
@@ -1436,7 +1436,7 @@ rename_follows_lookup_rules_from_review :: proc(t: ^testing.T) {
 		// A selector in a generic is checked in each instance.
 		{"generic", "package main;\nInner :: struct { old: int }\nread :: proc(value: $T) -> int { return value.old; }\nmain :: proc() { _ = read(Inner{1}); }\n", "old: int", "renamed", "main.loke:2"},
 		{"generic-agree", "package main;\nInner :: struct { old: int }\nread :: proc(value: $T, extra: $U) -> int { return value.old; }\nmain :: proc() { _ = read(Inner{1}, 1); _ = read(Inner{2}, true); }\n", "old: int", "renamed", "main.loke:2"},
-		{"generic-differ", "package main;\nInner :: struct { old: int }\nOther :: struct { old: int }\nread :: proc(value: $T) -> int { return value.old; }\nmain :: proc() { _ = read(Inner{1}); _ = read(Other{2}); }\n", "old: int", "renamed", "rename cannot"},
+		{"generic-differ", "package main;\nInner :: struct { old: int }\nOther :: struct { old: int }\nread :: proc(value: $T) -> int { return value.old; }\nmain :: proc() { _ = read(Inner{1}); _ = read(Other{2}); }\n", "old: int", "renamed", "could not resolve `old` at "},
 		// A pointer's own method is found before its referent's.
 		{"pointer-method", "package main;\nItem :: struct { n: int }\nimpl Item { old :: proc(self) -> int { return self.n; } }\nimpl ^Item { other :: proc(self) -> int { return self.n + 10; } }\nmain :: proc() { item := Item{1}; p := &item; assert(p.old() == 1); _ = p.other(); }\n", "old ::", "other", "would select the existing member `other`"},
 		{"pointer-method-free", "package main;\nItem :: struct { n: int }\nimpl Item { old :: proc(self) -> int { return self.n; } }\nimpl ^Item { other :: proc(self) -> int { return self.n + 10; } }\nmain :: proc() { item := Item{1}; p := &item; assert(p.old() == 1); _ = p.other(); }\n", "old ::", "fresh", "main.loke:2"},
@@ -1466,10 +1466,18 @@ rename_follows_lookup_rules_from_review :: proc(t: ^testing.T) {
 		{"keyword-local", "package main;\nmain :: proc() { old := 1; _ = old; }\n", "old := 1", "map", "`map` is not a name."},
 		// A use rename cannot see stops it, whether or not the member's name
 		// is a reserved word.
-		{"keyword-generic", "package main;\nKind :: enum { default, other }\nunused :: proc(value: $T) { _ = Kind.default; }\nmain :: proc() { _ = Kind.default; }\n", "default, other", "plain", "has no binding the compiler recorded"},
-		{"keyword-when", "package main;\nKind :: enum { default, other }\nmain :: proc() { when (false) { _ = Kind.default; } _ = Kind.default; }\n", "default, other", "plain", "has no binding the compiler recorded"},
+		{"keyword-generic", "package main;\nKind :: enum { default, other }\nunused :: proc(value: $T) { _ = Kind.default; }\nmain :: proc() { _ = Kind.default; }\n", "default, other", "plain", "Cannot rename `default`. The compiler could not resolve `default` at "},
+		{"keyword-when", "package main;\nKind :: enum { default, other }\nmain :: proc() { when (false) { _ = Kind.default; } _ = Kind.default; }\n", "default, other", "plain", "Cannot rename `default`. The compiler could not resolve `default` at "},
 		// A capture named after its local is one name for two bindings.
-		{"capture-shorthand", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "a capture named after its local"},
+		{"capture-shorthand", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "main.loke:2:55. It names the capture and the local both; write `capture(old = old)` to rename either."},
+		{"capture-borrowed", "package main;\nmain :: proc() { old := 1; f := proc() capture(&mut old) { old += 1; }; f(); }\n", "old := 1", "fresh", "write `capture(&mut old = old)`"},
+		{"capture-moved", "package main;\nmain :: proc() { a := 1; old := box(1); f := proc() -> int capture(a, move(old)) { return old^ + a; }; _ = f(); }\n", "old := box", "fresh", "write `capture(old = move(old))`"},
+		// The first occurrence without a binding is named, and a cause only where the
+		// compiler recorded one: neither of these is checked at all.
+		{"unresolved-column", "package main;\nold :: 1;\nmain :: proc() { _ = old; when (false) { _ = old; } _ = old; }\n", "old ::", "fresh", "Cannot rename `old`. The compiler could not resolve `old` at "},
+		{"unresolved-column-place", "package main;\nold :: 1;\nmain :: proc() { _ = old; when (false) { _ = old; } _ = old; }\n", "old ::", "fresh", "main.loke:3:46."},
+		{"capture-inactive", "package main;\nold :: 1;\nmain :: proc() { when (false) { f := proc() -> int capture(old) { return old; }; _ = f(); } _ = old; }\n", "old ::", "fresh", "main.loke:3:60."},
+		{"capture-in-unused-generic", "package main;\nold :: 1;\nunused :: proc(value: $T) { f := proc() -> int capture(old) { return old; }; _ = f(); }\nmain :: proc() { _ = old; }\n", "old ::", "fresh", "main.loke:3:56."},
 		{"capture-named", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old = old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "main.loke:2"},
 		// Names bound outside a procedure's own blocks, and names
 		// a generic's use, a default, or a view resolves as a whole.

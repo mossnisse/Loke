@@ -74,10 +74,11 @@ sort_locations :: proc(locations: []Found_Location) {
 	})
 }
 
-// "path:line", one-based, for a refusal.
+// "path:line:column", one-based as in a diagnostic, for a refusal.
 @(private = "file")
 written_at :: proc(source: lokec.Query_Source, offset: u32) -> string {
-	return fmt.tprintf("%s:%d", source.path, offset_to_position(source.text, source.line_starts, offset, true).line + 1)
+	position := offset_to_position(source.text, source.line_starts, offset, true)
+	return fmt.tprintf("%s:%d:%d", source.path, position.line + 1, position.character + 1)
 }
 
 // Every recorded use of the binding, in every root, once each and in order.
@@ -315,11 +316,11 @@ rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot:
 	target, old, new_name, member := r.target, r.old, r.new_name, r.member
 	key := lokec.path_key(source.path, context.temp_allocator)
 	tokens := parsed_source(r, key, source.text)
-	open := make([dynamic]lokec.Token_Kind, context.temp_allocator)
+	open := make([dynamic]int, context.temp_allocator) // the brackets around the token, by index
 	edited := make([dynamic]u32, context.temp_allocator)
 	for token, index in tokens {
 		#partial switch token.kind {
-		case .Lparen, .Lbracket, .Lbrace: append(&open, token.kind)
+		case .Lparen, .Lbracket, .Lbrace: append(&open, index)
 		case .Rparen, .Rbracket, .Rbrace: if len(open) > 0 { pop(&open) }
 		}
 		if token.kind != .Ident { continue }
@@ -336,13 +337,20 @@ rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot:
 		where_written := written_at(source, token.lo)
 		if word == old {
 			if !resolved {
-				return fmt.tprintf("`%s` at %s has no binding the compiler recorded, as in an inactive `when` branch, a generic that is never instantiated, an interface slot, or a capture named after its local, so rename cannot tell what it names.", old, where_written)
+				failure := fmt.tprintf("Cannot rename `%s`. The compiler could not resolve `%s` at %s.", old, old, where_written)
+				// What an inactive branch or an unused generic holds has no type either.
+				if recorded && at.location.span.lo == token.lo && at.location.span.hi == token.hi {
+					if named := named_capture(source.text, tokens, open[:], index); named != "" {
+						return fmt.tprintf("%s It names the capture and the local both; write `capture(%s)` to rename either.", failure, named)
+					}
+				}
+				return failure
 			}
 			if !same_binding(rs, at.symbol, target) { continue }
 			// `f(old = value)` names the callee's parameter, which the caller's
 			// scope cannot capture.
 			label := target.symbol.kind == .Parameter && index > 0 && index + 1 < len(tokens) && tokens[index + 1].kind == .Assign &&
-				(tokens[index - 1].kind == .Lparen || tokens[index - 1].kind == .Comma) && len(open) > 0 && open[len(open) - 1] == .Lparen
+				(tokens[index - 1].kind == .Lparen || tokens[index - 1].kind == .Comma) && len(open) > 0 && tokens[open[len(open) - 1]].kind == .Lparen
 			// Through a package, a selector reads that package's declarations,
 			// not this scope. A public extension is also one of its package's
 			// names.
@@ -371,6 +379,27 @@ rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot:
 		return fmt.tprintf("At %s, `%s` would be read as a keyword there, not as the renamed name.", written_at(source, at), new_name)
 	}
 	return ""
+}
+
+// The named form of the capture that the token at `index` is the short form of
+// (design.md "Capture literals"), or "" for any other token.
+@(private = "file")
+named_capture :: proc(text: string, tokens: []lokec.Token, open: []int, index: int) -> string {
+	if len(open) == 0 || index + 1 >= len(tokens) { return "" }
+	name := text[tokens[index].lo:tokens[index].hi]
+	group, first, last := open[len(open) - 1], index, index
+	form := fmt.tprintf("%s = %s", name, name)
+	if group > 0 && tokens[group - 1].kind == .Move && len(open) > 1 {
+		group, first, last = open[len(open) - 2], group - 1, index + 1
+		form = fmt.tprintf("%s = move(%s)", name, name)
+	} else {
+		for tokens[first - 1].kind == .Mut || tokens[first - 1].kind == .Amp { first -= 1 }
+		form = strings.concatenate({text[tokens[first].lo:tokens[index].lo], form}, context.temp_allocator)
+	}
+	if group < 1 || text[tokens[group - 1].lo:tokens[group - 1].hi] != "capture" { return "" }
+	if tokens[first - 1].kind != .Comma && first - 1 != group || last + 1 >= len(tokens) { return "" }
+	after := tokens[last + 1].kind
+	return form if after == .Comma || after == .Rparen else ""
 }
 
 // Why `.new_name` would select something else from the operand of the selector

@@ -1159,6 +1159,9 @@ checklist.
     `reversed().indexed()`, and `core:math`.
 - A type mismatch names the value and then where it goes: "cannot pass `f64` as `f32`", "cannot assign
   `string_view` to `string`" (`L0310`).
+- A refused rename in the language server gives the place that the compiler could not resolve by line
+  and column, and the longer form to write where it is a capture's short form ([Language
+  server](docs/compiler-guide.md#language-server)).
 
 ### Fixed
 
