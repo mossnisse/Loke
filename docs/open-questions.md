@@ -771,31 +771,6 @@ identifier](grammar.md#keywords). Reconsider a block with a loop example
 and a spelling that preserves both expressions. Every path through the
 block would have to leave the expression, with ordinary scope cleanup.
 
-### Comparing with one variant
-
-An interpreter wanted `found == .some(3)` for a number test. With
-`found: Option(int)`, `found == .none` works, but `.some(3)` gets `L0385`
-asking for an enum type. Writing `found == Option(int).some(3)` works.
-The question is where the [variant construction](design.md#constructing-a-variant)
-gets its type. [Testing a tag alone](comments.md#testing-a-union-tag) is a
-separate operation.
-
-**Recommendation.** For `==` and `!=`, let a direct `.name(payload)` on
-either side take its union type from the independently typed operand, as
-a bare `.name` does. Check the payload against the selected variant. Then
-apply ordinary [comparison](design.md#comparison-operators) and
-[overload](design.md#operator-declarations) rules. Try these cases before
-adopting the change.
-
-- `found == .some(3)` and `.some(3) != found` behave like the qualified
-  constructions, including left-to-right evaluation when both sides call
-  procedures. Inferring from the right must never run it first.
-- `.some(3) == .none` has no source for the union type. Ask for a qualified
-  variant on one side. For `Option(int)`, a bare `.some` still needs its payload.
-- With `found: Option(u8)`, reject `.some(256)` at the argument. With
-  `found: Option([dynamic]int)`, constructing the right type still leaves
-  the operands incomparable.
-
 ### Messages that name the wrong thing or no way out
 
 #### Propagating a failure

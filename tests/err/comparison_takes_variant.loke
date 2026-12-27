@@ -1,0 +1,32 @@
+package main;
+
+// design.md "Comparison operators": one operand gives the other its type, and changes
+// nothing else about the comparison.
+
+Colour :: enum { Red }
+
+main :: proc() {
+	found: Option(int) = .none;
+	small: Option(u8) = .none;
+	items: Option([dynamic]int) = .none;
+
+	// Nothing says which union, or which enum.
+	_ = .some(3) == .none;
+	_ = .Red == .Red;
+	_ = 3 == .some(3);
+	_ = Colour.Red == .some(3);
+
+	// The payload is checked as in the qualified form.
+	_ = found == .some;
+	_ = small == .some(256);
+	_ = .some("x") != found;
+	_ = found == .none(3);
+	_ = found == .sum(3);
+
+	// Having a type does not make it comparable, or ordered.
+	_ = items == .some([dynamic]int{});
+	_ = found < .some(3);
+
+	// The other operand's error is the only one.
+	_ = missing == .some(3);
+}

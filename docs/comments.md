@@ -1199,8 +1199,8 @@ argument does](#arguments-typed-after-inference). The container already gives
 the tested value its type when it is a map or a range, so a declared set would
 otherwise be the one container that did not. The container alone then selects
 the operator, for the reason a waiting argument does not take part. Other
-operators do not do this: a comparison's selector takes the other operand's
-type, and an arithmetic operand's the destination's, and a third source would
+operators do not do this: a comparison's operand [takes the other
+one's](#comparing-with-one-variant), and an arithmetic operand's the destination's, and a third source would
 make `x: A = .Member + b` ambiguous between the destination and the overloads
 of `+` that take `b`.
 
@@ -3844,6 +3844,27 @@ if (case .some = queue.pop()) { panic("expected an empty queue"); }
 
 Where a Boolean is needed, `queue.pop().as(.none) != .none` compares an
 [`Option(Unit)`](design.md#inspecting-a-union).
+
+### Comparing with one variant
+
+`found == .some(3)` takes the union from `found`
+([Comparison operators](design.md#comparison-operators)), as `found == .none` and
+`LOKE_OS == .Windows` do. Asking for `Option(int).some(3)` there only repeated a
+type that the other side had already given.
+
+The type is all that crosses over. The payload is checked against the variant as
+in the qualified form, so `.some(256)` is an error beside an `Option(u8)`. The
+comparison is the ordinary one too: two `Option([dynamic]int)` stay incomparable,
+and a declared `==` is called. Checking the right operand first, to type the left,
+does not make it run first.
+
+Two operands that both wait have nothing to take a type from. Searching the
+program for a union with a `some` and a `none` would let a new declaration
+change what a comparison means, so one side is written in full. The rule stops at
+an operand that is itself a variant or a selector. One nested in a conditional,
+`found == (.some(3) if c else .none)`, would need the rule of
+[arguments](#arguments-typed-after-inference), and has a plainer spelling in two
+comparisons.
 
 ### `in` is a comparison, not an additive operator
 

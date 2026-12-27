@@ -897,6 +897,10 @@ checklist.
   joined as it is. It took only `[]string_view`.
 - `slice.copy(destination, source)` assigns a copy of each element of one slice to another of the same
   length.
+- A variant with a payload takes its union from the other side of a comparison, as a bare `.name` did:
+  `found == .some(3)` and `.some(3) != found` ([Comparison
+  operators](docs/design.md#comparison-operators)). It was `L0385`, and asked for
+  `Option(int).some(3)`.
 
 ### Changed
 
@@ -1886,13 +1890,13 @@ checklist.
 - Every diagnostic in the body of a static `foreach`, of an expanded case, and of a generic procedure
   names the element, the variant, or the instantiation it was checked for ([Static `foreach`
   expansion](docs/design.md#static-foreach-expansion)). Only the last one of the body did.
+- A type that an expression computes has all of its members ([`type` and
+  `typeid`](docs/design.md#type-and-typeid)): `field.type.from_int(1)`, `field.type.values()`, and a
+  procedure group or generic procedure of `(A if WIDE else B)` were `L0408`, `L0396`, and `L0431`.
 
 ## [0.11.0] - 2026-12-06
 
 ### Breaking changes
-- A type that an expression computes has all of its members ([`type` and
-  `typeid`](docs/design.md#type-and-typeid)): `field.type.from_int(1)`, `field.type.values()`, and a
-  procedure group or generic procedure of `(A if WIDE else B)` were `L0408`, `L0396`, and `L0431`.
 
 - An import path separates its elements with `/` on every host, and one that holds a `\` is
   `L0329` ([Import statement](docs/design.md#import-statement)). On Windows `import "sub\\dep";`

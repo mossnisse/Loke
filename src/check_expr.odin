@@ -668,7 +668,7 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 				type_name(k.c, wanted.result), v.name.text,
 			)
 		} else {
-			errorf(k.c, v.span, "L0385", "`.%s` needs an expected enum type here", v.name.text)
+			errorf(k.c, v.span, "L0385", "`.%s` needs an expected %s type here", v.name.text, callee ? "union" : "enum")
 		}
 		return
 	}
@@ -1392,6 +1392,14 @@ is_implicit_selector :: proc(e: Expr) -> bool {
 	return ok && sel.operand == nil
 }
 
+// An operand of a comparison that takes the other one's type: a bare `.Member`, or a
+// `.name(payload)` (design.md "Comparison operators").
+@(private = "file")
+is_contextual_operand :: proc(e: Expr) -> bool {
+	call, is_call := e.(^Expr_Call)
+	return is_implicit_selector(is_call ? call.callee : e)
+}
+
 @(private = "file")
 check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 	v.resolution.kind = .Builtin_Operator
@@ -1415,12 +1423,18 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 
 	hint := is_comparison ? INVALID_TYPE : expected
 	lhs, rhs: Type_Id
-	// `LOKE_OS == .Windows`: a bare `.Member` takes the other operand's type, and
-	// is no error of its own where that has none.
-	if is_comparison && is_implicit_selector(v.rhs) && !is_implicit_selector(v.lhs) {
+	// `LOKE_OS == .Windows`, `found == .some(3)`: a contextual operand takes the
+	// other one's type, and is no error of its own where that has none. Only its
+	// check waits: the operands are evaluated in written order.
+	left_waits := is_comparison && is_contextual_operand(v.lhs)
+	right_waits := is_comparison && is_contextual_operand(v.rhs)
+	if left_waits && right_waits {
+		errorf(k.c, v.span, "L0385", "neither side of this comparison has a type of its own; name the type on one side, as in `Colour.Red` or `Option(int).some(3)`")
+		return
+	} else if right_waits {
 		lhs = check_single_expr(k, v.lhs)
 		rhs = lhs == INVALID_TYPE ? INVALID_TYPE : check_single_expr(k, v.rhs, lhs)
-	} else if is_comparison && is_implicit_selector(v.lhs) && !is_implicit_selector(v.rhs) {
+	} else if left_waits {
 		rhs = check_single_expr(k, v.rhs)
 		lhs = rhs == INVALID_TYPE ? INVALID_TYPE : check_single_expr(k, v.lhs, rhs)
 	} else {

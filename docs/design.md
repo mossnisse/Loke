@@ -2853,7 +2853,8 @@ parameter written `Option(T)` has no type until `T` is inferred, so an
 implicit selector filling it is typed after the other arguments have inferred
 `T` ([Arguments typed after inference](#arguments-typed-after-inference)).
 The tested value of an [`in`](#operator-declarations) takes its type from the
-container.
+container, and an operand of a [comparison](#comparison-operators) from the other
+operand.
 
 #### Iterating an enumeration
 
@@ -5878,6 +5879,19 @@ h := 1 << k;      // panics: negative shift count
 
 In any comparison, the first operand must be assignable to the type of the
 second, or vice versa.
+
+An operand written `.name` or `.name(payload)`, an [implicit
+selector](#implicit-selector-expression) or a [variant](#constructing-a-variant),
+takes its type from the other operand, whichever side it is on. The other operand
+must have a type of its own. The operands are evaluated in written order all the
+same, and the comparison is the one of the qualified form:
+
+```loke
+found: Option(int) = .some(3);
+a := found == .some(3);         // Option(int).some(3)
+b := .none != found;
+c := .some(3) == .none;         // error: neither side has a type
+```
 
 An unfixed integer constant compared with an unfixed floating constant is
 compared with its exact value, not first rounded to a floating-point type:

@@ -1,0 +1,36 @@
+L0385
+@14:6
+neither side of this comparison has a type of its own
+L0385
+@15:6
+neither side of this comparison has a type of its own
+L0385
+@16:11
+`.some` needs an expected union type here
+L0363
+@17:20
+`Colour` has no member `some`
+L0425
+@20:15
+`Option(int).some` carries a payload
+L0352
+@21:21
+256 is not representable by `u8`
+L0310
+@22:12
+this constant is not a value of `int`
+L0425
+@23:15
+`Option(int).none` carries no payload
+L0425
+@24:15
+`Option(int)` has no variant `sum`
+L0355
+@27:12
+is not comparable
+L0355
+@28:12
+`<` does not order `Option(int)`
+L0315
+@31:6
+unknown name `missing`

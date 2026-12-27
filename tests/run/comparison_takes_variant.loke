@@ -1,0 +1,53 @@
+package main;
+import "core:fmt";
+
+// design.md "Comparison operators": a `.name(payload)` takes its union from the other
+// operand, and the comparison is that of the qualified form.
+
+Shape :: union { circle: f64, square: f64, corner: (x: int, name: string), empty }
+
+// A declared `==` decides, as it does for `Same.a(1) == Same.b(2)`.
+Same :: union { a: int, b: int }
+impl Same {
+	equal :: operator(==) proc(x, y: Same) -> bool { return true; }
+}
+
+order: [dynamic]string_view;
+find :: proc(@(escape=static) name: string_view, found: Option(int)) -> Option(int) {
+	order.append(name);
+	return found;
+}
+number :: proc(@(escape=static) name: string_view, n: int) -> int {
+	order.append(name);
+	return n;
+}
+
+text :: proc() -> Option(string) { return .some(string("ab")); }
+constant :: Option(u8).some(4) == .some(4);
+static_assert(constant && .some(5) != Option(u8).some(4));
+
+main :: proc() {
+	found: Option(int) = .some(3);
+	fmt.println(found == .some(3), found != .some(3), .some(3) != found, .some(4) == found);
+
+	// Whichever side the type comes from, the left operand runs first.
+	fmt.println(find("left", .some(1)) == .some(number("right", 1)));
+	fmt.println(.some(number("left", 1)) != find("right", .some(2)));
+	fmt.println(order);
+
+	// An owned payload, one transferred, and a record.
+	word := string("ab");
+	fmt.println(text() == .some("ab"), text() == .some(word), text() == .some(move(word)));
+	corner := Shape.corner({1, "a"});
+	fmt.println(corner == .corner({1, "a"}), corner == .corner({2, "a"}), corner == .circle(1), corner == .empty);
+
+	// A payload that is itself one, a `Unit` payload, and an anonymous union.
+	nested: Option(Option(int)) = .some(.some(3));
+	fmt.println(nested == .some(.some(3)), nested == .some(.none));
+	status: Status(int) = .ok;
+	fmt.println(status == .ok, status == .ok(Unit{}), status == .err(1));
+	either: (n: int | s: string) = .n(4);
+	fmt.println(either == .n(4), either == .s("4"));
+
+	fmt.println(Same.a(1) == .b(2), .a(1) != Same.b(2));
+}
