@@ -3210,6 +3210,36 @@ generic_errors_keep_unique_instantiation_contexts :: proc(t: ^testing.T) {
 	}
 }
 
+// comments.md "Which static expansions failed": the inner elements of an error come before
+// the outer element they were expanded for, so its notes say which pairs failed.
+@(test)
+static_expansion_notes_keep_their_pairs :: proc(t: ^testing.T) {
+	state, _, stderr, err := exec(
+		os.Process_Desc{command = []string{compiler_path(), "tests/err/static_foreach_element_notes.loke", "-doc"}},
+		context.allocator,
+	)
+	if !testing.expect(t, err == nil && state.exit_code == 1, "the static expansion errors were not reported") { return }
+	// The loop and the element of each note.
+	expect_notes :: proc(t: ^testing.T, stderr, at: string, pairs: []string) {
+		_, _, found := strings.partition(stderr, at)
+		found, _, _ = strings.partition(found, "\n\n")
+		notes := make([dynamic]string, context.temp_allocator)
+		for line in strings.split_lines_iterator(&found) {
+			if note := strings.index(line, "static_foreach_element_notes.loke:"); note >= 0 {
+				append(&notes, line[note + len("static_foreach_element_notes.loke:"):])
+			}
+		}
+		if !testing.expectf(t, len(notes) == len(pairs), "%s: expected %d notes, got %v", at, len(pairs), notes[:]) { return }
+		for pair, index in pairs {
+			loop, _, element := strings.partition(pair, " ")
+			testing.expectf(t, strings.has_prefix(notes[index], loop) && strings.contains(notes[index], fmt.tprintf("expansion %s,", element)),
+				"%s: note %d is `%s`, not `%s`", at, index, notes[index], pair)
+		}
+	}
+	expect_notes(t, string(stderr), ":35:33\n", {"34 0", "33 0", "34 1", "33 1"})
+	expect_notes(t, string(stderr), ":36:17\n", {"34 0", "34 1", "33 0", "34 0", "34 1", "33 1"})
+}
+
 // Syntax errors are reported by the parser, so these run in `-dump-ast` mode:
 // the dump is printed before the diagnostics are, which is what lets the test
 // assert the file's trailing sentinel survived recovery.

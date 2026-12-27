@@ -25,4 +25,15 @@ main :: proc() {
 	foreach ($text in [1]string{"quoted"}) {
 		sixth: int = "string";
 	}
+	// Every diagnostic of a body has them, not only its last.
+	foreach ($i in 1 ..= 2) {
+		seventh: int = "first";
+		eighth: int = "last";
+	}
+	foreach ($i in 0 ..< 2) {
+		foreach ($j in 0 ..< 2) {
+			when (i == j) { ninth: int = "diagonal"; }
+			tenth: int = "all";
+		}
+	}
 }

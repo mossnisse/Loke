@@ -1,0 +1,25 @@
+package main;
+
+// design.md "Per-variant switch cases": a diagnostic in a copy names its variant, and one
+// in a generic body its instantiation, whichever of the body's diagnostics it is.
+
+Value :: union { count: int, ratio: f32 }
+
+show :: proc(v: Value) {
+	switch (v) {
+	case $variant(payload):
+		first: int = "a";
+		second: int = "b";
+	}
+}
+
+twice :: proc(x: $T) {
+	first: int = "a";
+	second: int = "b";
+}
+
+main :: proc() {
+	show(.count(1));
+	twice(1);
+	twice('a');
+}

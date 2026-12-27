@@ -4439,12 +4439,13 @@ for (0, 0) and (1, 1). Under `when (i != j)` it fails for (0, 1) and
 (1, 0). Even listing every value of each binding separately gives the
 same two sets in both cases.
 
-The [diagnostic renderer](../src/source.odin) already prints a repeated
-error at one location once. If the notes need shortening, group complete
-paths through the generic calls and loops. Share a common prefix only
-when the reader can still recover every failing combination. The
-[missing element notes](known-gaps.md#only-the-last-error-in-a-static-foreach-body-gets-the-element-notes)
-need fixing before trying a shorter rendering.
+The [diagnostic renderer](../src/source.odin) prints a repeated error at one
+location once, followed by each path through the loops and generic calls that
+reached it, innermost first. Consecutive paths share their outer part, which
+is printed after the last of them. Two loops that fail for every pair read as
+the inner elements of the first outer one, that outer element, and so on. The
+pairs (0, 0) and (1, 1) read as four notes that cannot be taken for the other
+two pairs.
 
 ### Keywords as member names, and contextual keywords
 

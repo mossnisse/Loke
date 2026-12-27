@@ -2574,13 +2574,13 @@ note_instantiation_stack :: proc(k: ^Checker, from := -1) {
 				if depth == skipped {
 					append(&diagnostic.notes, Note{span = NO_SPAN, message = fmt.aprintf(
 						"and %d more instantiation%s", skipped, skipped == 1 ? "" : "s",
-					)})
+					), is_context = true})
 				}
 				continue
 			}
 			append(&diagnostic.notes, Note{span = frame.span, message = fmt.aprintf(
 				"while instantiating `%s`", short_instantiation_name(k.c, generic_instance_name(k.c, frame.symbol, frame.bindings)),
-			)})
+			), is_context = true})
 		}
 	}
 }
@@ -3064,7 +3064,7 @@ promote_generic_instance :: proc(k: ^Checker, instance: ^Instance, span: Span) {
 	}
 	instance.decl.check_failed = errors_since(k.c, before)
 	if len(k.c.diagnostics) > before {
-		note_instantiation_stack(k)
+		note_instantiation_stack(k, before)
 	}
 
 	if pkg := package_of(k.c, template.pkg); pkg != nil {

@@ -1,0 +1,16 @@
+L0310
+@11:16
+in the expanded case for `.count`
+in the expanded case for `.ratio`
+L0310
+@12:17
+in the expanded case for `.count`
+in the expanded case for `.ratio`
+L0310
+@17:15
+while instantiating `twice(int)`
+while instantiating `twice(rune)`
+L0310
+@18:16
+while instantiating `twice(int)`
+while instantiating `twice(rune)`

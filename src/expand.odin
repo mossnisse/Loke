@@ -73,8 +73,9 @@ expand_one_element :: proc(
 	flow := check_block(k, copy_block)
 	k.loop_depth, k.expanded_in_loops, k.defer_loop_depth = outer_loop, outer_expanded, outer_defer
 	if len(k.c.diagnostics) > before {
-		add_notef(
+		add_context_notef(
 			k.c,
+			before,
 			s.span,
 			"in static expansion %d, for `%s`",
 			index,
@@ -547,12 +548,12 @@ bind_expanded_case :: proc(k: ^Checker, entry: ^Switch_Case, payload: Type_Id) {
 	entry.binding_ref = false
 }
 
-// Reported after a copy's body, so a diagnostic says which variant it was
+// Reported after a copy's body, so each diagnostic says which variant it was
 // checked for, as one in a static expansion names its element.
 note_expanded_case :: proc(k: ^Checker, entry: Switch_Case, before: int) {
 	if entry.descriptor.aggregate != nil && len(k.c.diagnostics) > before {
-		add_notef(
-			k.c, entry.values[0].(^Expr_Selector).span, "%s `.%s`",
+		add_context_notef(
+			k.c, before, entry.values[0].(^Expr_Selector).span, "%s `.%s`",
 			entry.arm != nil ? "in the union argument expansion for" : "in the expanded case for",
 			entry.descriptor.aggregate.elements[META_NAME].text,
 		)

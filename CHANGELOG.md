@@ -1883,6 +1883,9 @@ checklist.
   reported to hold no `.loke` files, and passed `-fmt-check`.
 - A directory's 8.3 short name and its long name are one package also below a directory that cannot
   be listed.
+- Every diagnostic in the body of a static `foreach`, of an expanded case, and of a generic procedure
+  names the element, the variant, or the instantiation it was checked for ([Static `foreach`
+  expansion](docs/design.md#static-foreach-expansion)). Only the last one of the body did.
 
 ## [0.11.0] - 2026-12-06
 

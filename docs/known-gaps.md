@@ -7,34 +7,6 @@ to match a bug, unless the rewording is the intended fix.
 
 ## Gaps
 
-### Only the last error in a static foreach body gets the element notes
-
-[Static expansion](design.md#static-foreach-expansion) requires each
-diagnostic to identify the element and its source descriptor or index.
-Run `lokec main.loke -doc` on this file.
-
-```loke
-package main;
-main :: proc() {
-	foreach ($i in 1 ..= 2) {
-		_ = first_missing;
-		_ = second_missing;
-	}
-}
-```
-
-Both names get L0315. Only `second_missing` gets the notes for index 0
-(value 1) and index 1 (value 2). Swapping the statements changes which
-name gets the notes.
-
-[`expand_one_element`](../src/expand.odin) remembers the diagnostic count
-before checking the body, but [`add_notef`](../src/source.odin) appends
-only to the latest report. Attach the element to each diagnostic since
-that mark. For a nested test, put the first error under `when (i == j)`
-in a second static loop over the same range. Only the second error
-should occur for all four pairs. Keep the
-[expansion contexts](comments.md#which-static-expansions-failed) together.
-
 ### Fallible insertion copies an owned element
 
 [Container insertion](design.md#container-insertion) transfers a temporary

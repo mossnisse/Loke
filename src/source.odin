@@ -53,6 +53,9 @@ Severity :: enum {
 Note :: struct {
 	span:    Span, // NO_FILE for a note with no location
 	message: string,
+	// One of the copies or instantiations the diagnostic was reported in. These come
+	// last in its notes, innermost first, and mean nothing apart (`render_group_notes`).
+	is_context: bool,
 }
 
 Diagnostic :: struct {
@@ -299,6 +302,16 @@ add_notef :: proc(c: ^Compiler, span: Span, format: string, args: ..any) {
 	append(&diagnostic.notes, Note{span = span, message = fmt.aprintf(format, ..args)})
 }
 
+// Names the copy of a body that every diagnostic since `mark`, a length of the list, was
+// reported in.
+add_context_notef :: proc(c: ^Compiler, mark: int, span: Span, format: string, args: ..any) {
+	context.allocator = diagnostic_allocator(c)
+	since := diagnostics_since(c, mark)
+	for &diagnostic in since {
+		append(&diagnostic.notes, Note{span = span, message = fmt.aprintf(format, ..args), is_context = true})
+	}
+}
+
 // Resizing the list alone would lose the owned strings and note arrays past the
 // new length, so a dropped diagnostic is freed through here.
 destroy_diagnostic :: proc(c: ^Compiler, d: ^Diagnostic) {
@@ -377,29 +390,55 @@ diagnostic_order :: proc(a, b: Diagnostic) -> slice.Ordering {
 report :: proc(c: ^Compiler) {
 	release_held_diagnostics(c)
 	slice.stable_sort_by_cmp(c.diagnostics[:], diagnostic_order)
-	previous: ^Diagnostic
-	reported_notes: [dynamic]Note
-	defer delete(reported_notes)
-	for &d in c.diagnostics {
+	rest := c.diagnostics[:]
+	for len(rest) > 0 {
 		// One mistake reported twice is one diagnostic: two blocks left open by the
 		// same missing brace both run out of input at the same span. A repeated
-		// generic error contributes its new context without repeating the cause.
-		if previous != nil && diagnostic_order(previous^, d) == .Equal {
-			for note in d.notes {
-				if !slice.contains(reported_notes[:], note) {
-					render_note(c, note)
-					append(&reported_notes, note)
-				}
-			}
-			continue
-		}
-		if previous != nil { fmt.eprintln() }
-		render(c, &d)
-		previous = &d
-		clear(&reported_notes)
-		append(&reported_notes, ..d.notes[:])
+		// error of a body checked several times contributes its new context without
+		// repeating the cause.
+		count := 1
+		for count < len(rest) && diagnostic_order(rest[0], rest[count]) == .Equal { count += 1 }
+		render(c, &rest[0])
+		render_group_notes(c, rest[:count])
+		fmt.eprintln()
+		rest = rest[count:]
 	}
-	if previous != nil { fmt.eprintln() }
+}
+
+// The notes of `group`, reports of one mistake. Each set of notes is shown once, and
+// what one shares with the next is left to that one: its cause is not repeated, and
+// contexts are closed by the outer ones they have in common, so that a mistake in the
+// inner of two loops reads as the inner elements of each outer one. No combination is
+// lost (comments.md "Which static expansions failed").
+@(private = "file")
+render_group_notes :: proc(c: ^Compiler, group: []Diagnostic) {
+	shown := make([dynamic][]Note, 0, len(group), context.temp_allocator)
+	next: for d in group {
+		for notes in shown {
+			if slice.equal(notes, d.notes[:]) { continue next }
+		}
+		append(&shown, d.notes[:])
+	}
+	contexts_from :: proc(notes: []Note) -> int {
+		return slice.linear_search_proc(notes, proc(note: Note) -> bool { return note.is_context }) or_else len(notes)
+	}
+	last_cause: []Note
+	for notes, index in shown {
+		from, end := contexts_from(notes), len(notes)
+		if cause := notes[:from]; index == 0 || !slice.equal(cause, last_cause) {
+			for note in cause { render_note(c, note) }
+			last_cause = cause
+		}
+		if index + 1 < len(shown) {
+			following := shown[index + 1]
+			following = following[contexts_from(following):]
+			for end > from && len(following) > 0 && notes[end - 1] == following[len(following) - 1] {
+				end -= 1
+				following = following[:len(following) - 1]
+			}
+		}
+		for note in notes[from:end] { render_note(c, note) }
+	}
 }
 
 // A snippet shows at most this many bytes of its line. Generated code may be one
@@ -421,6 +460,7 @@ snippet_window :: proc(text: string, at: int) -> (lo, hi: int) {
 	return
 }
 
+// Everything of `d` but its notes.
 @(private = "file")
 render :: proc(c: ^Compiler, d: ^Diagnostic) {
 	severity := d.severity == .Error ? "error" : "warning"
@@ -460,10 +500,6 @@ render :: proc(c: ^Compiler, d: ^Diagnostic) {
 			fmt.eprintf(" %s", d.label)
 		}
 		fmt.eprintln()
-	}
-
-	for note in d.notes {
-		render_note(c, note)
 	}
 }
 
