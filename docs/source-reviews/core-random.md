@@ -6,7 +6,7 @@ matched the `.expected` files unless a finding says the values change.
 
 ## Findings
 
-### P2. Three hand-written little-endian loops where `core:endian` has `load` and `store`; `fill` is 2.5 times faster by words
+### P2. Three hand-written little-endian loops where `core:endian` has `load` and `store`; `fill` is 2.5 times faster by words — fixed
 
 [`fill`](../../core/random/random.loke#L120) writes one byte per iteration of an
 inner loop with two conditions, a shift, and a bounds-checked store.
@@ -43,7 +43,7 @@ of `lib_random.loke`. Filling 16 MiB from a `Xoshiro256`, best of five: 91.6 ms
 to 42.6 ms at `-opt=none`, and 7.2 ms to 2.9 ms at `-opt=speed`. The cost is
 that `core:random` then imports `core:endian`, which imports `core:fmt`.
 
-### P2. `choose` puts a warning in the caller's build when the element type has a copy hook
+### P2. `choose` puts a warning in the caller's build when the element type has a copy hook — fixed
 
 [`choose`](../../core/random/random.loke#L153) returns `values[...]` into an
 `Option(T)`. For a `T` with a hand-written `hook(copy)`, every program that
@@ -61,7 +61,7 @@ The warning goes away and the result is unchanged, for plain and hooked element
 types alike. `slice.min` and `slice.max` have the same line; see
 [core-slice.md](core-slice.md).
 
-### P3. `stirling_error` reaches `log(n!)` through a general `log_gamma` that is four ulps off; the exact factorial is shorter. Changes values.
+### P3. `stirling_error` reaches `log(n!)` through a general `log_gamma` that is four ulps off; the exact factorial is shorter. Changes values. — fixed
 
 [`log_gamma`](../../core/random/continuous.loke#L154) and its ten-term
 [`LOG_GAMMA_SERIES`](../../core/random/continuous.loke#L173) have one caller,
@@ -94,7 +94,7 @@ other way. No recorded stream is likely to contain one, but the contract makes
 it a `SEQUENCE_VERSION` change. Do it with the next change that increments the
 version; until then, move `log_gamma` beside its caller and correct the comment.
 
-### P3. `Weighted` keeps two arrays that `pick` always reads together
+### P3. `Weighted` keeps two arrays that `pick` always reads together — fixed
 
 [`Weighted`](../../core/random/sampling.loke#L22) holds `keep` and `alias` as
 separate dynamic arrays, and [`pick`](../../core/random/sampling.loke#L64)
@@ -106,7 +106,7 @@ Four million picks at `-opt=speed`, best of three, two runs: no difference at
 1,000 weights; 96–144 ms to 88–99 ms at 1,000,000; 145–174 ms to 110–119 ms at
 8,000,000. The picks are identical.
 
-### P3. `build_alias` pops the heavy index and pushes it straight back
+### P3. `build_alias` pops the heavy index and pushes it straight back — fixed
 
 In the [pairing loop](../../core/random/sampling.loke#L109), `large += 1`
 removes `heavy` from its list, and the `else` branch then does `large -= 1;
@@ -128,7 +128,7 @@ if (keep[heavy] < 1.0) {
 
 Four lines fewer, and the same table.
 
-### P3. `binomial` spells out four cases of one decision
+### P3. `binomial` spells out four cases of one decision — fixed
 
 [`binomial`](../../core/random/discrete.loke#L141) repeats the threshold test
 and both sampler calls once for `probability` and once for its complement.
@@ -146,7 +146,7 @@ Same draws and values. In [`binomial_btpe`](../../core/random/discrete.loke#L181
 again as `nrq` at line 200; name the parameter `r`, or use `p`, and define `nrq`
 before `p1`.
 
-### P3. Both `split` methods carry the same four-draw loop
+### P3. Both `split` methods carry the same four-draw loop — fixed
 
 [`Xoshiro256.split`](../../core/random/xoshiro.loke#L102) and
 [`Pcg64.split`](../../core/random/pcg.loke#L112) fill `words` identically. A
@@ -169,7 +169,7 @@ The methods become `return {split_words(inout self)};` and
 build `position` are one expression:
 `(increment +% initial) *% u128(PCG_CHEAP_MULTIPLIER) +% increment`.
 
-### P3. Four comments describe code that is elsewhere or give a reason that does not hold
+### P3. Four comments describe code that is elsewhere or give a reason that does not hold — fixed
 
 - [ziggurat.loke:16](../../core/random/ziggurat.loke#L16) says the tables are
   literal "so the common path calls no `exp` or `log`". A constant evaluated
@@ -185,7 +185,7 @@ build `position` are one expression:
 - [discrete.loke:97](../../core/random/discrete.loke#L97): "`log_gamma` below",
   as in the finding above.
 
-### P3. Six loops write `for (; condition; )` where the package elsewhere writes `for (condition)`
+### P3. Six loops write `for (; condition; )` where the package elsewhere writes `for (condition)` — fixed
 
 [random.loke:90](../../core/random/random.loke#L90) and
 [122](../../core/random/random.loke#L122),

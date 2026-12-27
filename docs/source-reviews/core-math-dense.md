@@ -9,7 +9,7 @@ the seven `tests/run/lib_dense*.loke` tests and printed the bit patterns of
 
 ## Findings
 
-### P1. Every `f32` or `f64` product zeroes 80 KB of stack before it starts
+### P1. Every `f32` or `f64` product zeroes 80 KB of stack before it starts — fixed
 
 [`fast_product`](../../core/math/dense/kernel.loke#L130) declares its two pack
 buffers as `[TERMS*2*W]F = {}` and `[TERMS*COLUMNS]F = {}`, 16 KB and 64 KB for
@@ -34,7 +34,7 @@ that sends small products to the scalar kernel, which gives the same bits. The
 and [`trailing_update`](../../core/math/dense/factor.loke#L620) are zeroed the
 same way and then fully written by the copy loop that follows.
 
-### P2. A product with fewer than four columns, or fewer than `2W` rows, takes the fast path's slowest loop
+### P2. A product with fewer than four columns, or fewer than `2W` rows, takes the fast path's slowest loop — fixed
 
 `fast_product` forms tiles of `2W x 4` outputs and leaves the rest to
 [`single`](../../core/math/dense/kernel.loke#L86), one element at a time, each
@@ -51,7 +51,7 @@ a row stride of 2): 0.36 ms against 0.10 ms at 512, 7.7 against 3.7 at 2048,
 Return false from `fast_path` when `out.column_count < 4` or
 `out.row_count < 2*W`; one line, and each element keeps its order.
 
-### P2. Three copies of the Householder application
+### P2. Three copies of the Householder application — fixed
 
 [`reflect_columns`](../../core/math/dense/qr.loke#L172) (vector and targets in
 one raw storage), [`reflect_column`](../../core/math/dense/qr.loke#L219) (its
@@ -77,7 +77,7 @@ their bits, and `Qr 1024` in `bench/dense.loke` is unchanged (58 ms against
 60 ms). For a complex `T` the raw callers gain a test of a `false` flag per
 element, as `reflect` already has.
 
-### P2. `left_looking`'s panel step is `trailing_update`
+### P2. `left_looking`'s panel step is `trailing_update` — fixed
 
 The body of [`left_looking`](../../core/math/dense/factor.loke#L560) under
 `if (j0 > 0)`, 17 lines with four `fast_product` calls, is
@@ -95,7 +95,7 @@ if (j0 > 0) {
 
 *Verified*: same bits, with `whole := a` as `right_looking` has it.
 
-### P2. The element-wise loops walk columns whatever the view's layout
+### P2. The element-wise loops walk columns whatever the view's layout — fixed
 
 [`fill`](../../core/math/dense/view.loke#L294),
 [`copy_from`](../../core/math/dense/view.loke#L302),
@@ -117,7 +117,7 @@ the same operation on the transposes. One helper or three lines in each. It
 changes no value. `dot` and `norm_frobenius` document their order and must stay
 as they are.
 
-### P2. A triangular solve with a transposed factor walks rows of the factor
+### P2. A triangular solve with a transposed factor walks rows of the factor — fixed
 
 [`lower_solve`](../../core/math/dense/operations.loke#L441) and
 [`upper_solve`](../../core/math/dense/operations.loke#L462) subtract a multiple
@@ -146,7 +146,7 @@ if (u.column_stride < u.row_stride) {
 *Verified* for `upper_solve`: same bits, 108 ms to 10.5 ms at 4096 and 1.04 ms
 to 0.60 ms at 1024. `lower_solve` takes the mirror image with `c` increasing.
 
-### P2. `tridiagonalize` forms `A v` with a branch per element and a row walk
+### P2. `tridiagonalize` forms `A v` with a branch per element and a row walk — fixed
 
 [The loop](../../core/math/dense/eigen.loke#L159) computes `work[i]` as a sum
 over `j` of [`hermitian_element`](../../core/math/dense/eigen.loke#L190), which
@@ -175,7 +175,7 @@ foreach (i in k + 1 ..< n) { work[i] = scale*work[i]; }
 `symmetric_eigen` goes from 939 ms to 836 ms at `n = 768` and from 21 ms to
 19 ms at 256, and `hermitian_element` is deleted.
 
-### P2. `inverse` and a solve with many right-hand sides run at scalar speed beside a blocked `lu`
+### P2. `inverse` and a solve with many right-hand sides run at scalar speed beside a blocked `lu` — fixed
 
 `lu` is blocked around `fast_product`, but
 [`Lu.solve_into`](../../core/math/dense/factor.loke#L260) is two passes of the
@@ -194,7 +194,7 @@ subtracts in decreasing `k`, which `fast_product` cannot do today; it would
 need its packing loops to take the terms in reverse. I did not write or measure
 either; the measurement above is the size of the gap.
 
-### P3. The right reflectors of `bidiagonalize` walk rows
+### P3. The right reflectors of `bidiagonalize` walk rows — fixed
 
 [`reflect_columns(x, cs, rs, ...)`](../../core/math/dense/svd.loke#L333) applies
 a row reflector by exchanging the strides, so its "columns" are rows of the
@@ -207,7 +207,7 @@ of the inner loop. It needs an `m`-element scratch, which `golub_reinsch` can
 allocate beside `e`. Not written or measured: the reason is the stride, and the
 size of the gain is an expectation.
 
-### P3. Four copies of the pivot row swap, two of them checked and row by row
+### P3. Four copies of the pivot row swap, two of them checked and row by row — fixed
 
 [`Lu.solve_into`](../../core/math/dense/factor.loke#L264) and
 [`Lu.solve_adjoint_into`](../../core/math/dense/factor.loke#L402) swap rows
@@ -219,7 +219,7 @@ column is read once". One private `swap_rows(m, rs, cs, columns, swaps, base,
 reversed)` in the column order would serve all four and take the checks and
 the row walk out of `inverse`, whose `b` has `n` columns.
 
-### P3. The lane count is passed at twelve call sites in six `when` pairs
+### P3. The lane count is passed at twelve call sites in six `when` pairs — fixed
 
 Every call of `fast_product` is written twice, under `when (T == f64)` with
 `4` and under `when (T == f32)` with `8`:
@@ -231,7 +231,7 @@ function of the element: drop the `$W` parameter and open `fast_product` with
 `W :: 32/size_of(F);`. Each pair becomes one call under
 `when (T == f64 || T == f32)`. *Verified*: compiles, same bits for both types.
 
-### P3. The reductions index through the checked operator
+### P3. The reductions index through the checked operator — fixed
 
 [`dot`](../../core/math/dense/operations.loke#L208),
 [`equal`](../../core/math/dense/operations.loke#L236),
@@ -254,7 +254,7 @@ With the accessor, the finite scans at the end of
 [`lu_in_place`](../../core/math/dense/factor.loke#L53) and
 [`qr_in_place`](../../core/math/dense/qr.loke#L83) can be `view_finite`.
 
-### P3. Two helpers that allocate filled storage, and results written two or three times
+### P3. Two helpers that allocate filled storage, and results written two or three times — fixed
 
 [`zeros_of`](../../core/math/dense/scalar.loke#L172) is
 [`storage`](../../core/math/dense/dense.loke#L87) with `T(0)`, without its
@@ -271,7 +271,7 @@ in `storage` when the value's bits are zero, or a private form that leaves the
 `copy_from` and then a `scale_by` where one loop storing `a[r, c]*s` gives the
 same values.
 
-### P3. `norm_infinity` walks rows of column-major storage
+### P3. `norm_infinity` walks rows of column-major storage — fixed
 
 [`norm_infinity`](../../core/math/dense/operations.loke#L374) is
 `largest_line_sum(a.transpose())`, which is short and right, and for a
@@ -281,7 +281,7 @@ stack array, sweeping columns, keep each sum's order and need no allocator.
 Worth doing only if the norm matters to someone; the transpose trick is the
 simpler code.
 
-### P3. Shared real-number helpers live in the file of their first caller
+### P3. Shared real-number helpers live in the file of their first caller — fixed
 
 `scalar.loke` is headed as the home of the arithmetic the algorithms share, but
 [`hypot`](../../core/math/dense/qr.loke#L235) is in `qr.loke` and used by
@@ -295,7 +295,7 @@ included ([`max`](../../core/math/math.loke#L196)), at the cost of an import.
 invariant nothing reads: `conjugate_if` already ignores the flag for a real
 `T`, so `adjoint` can store `!self.conjugated`.
 
-### P3. The sign normalization is written twice
+### P3. The sign normalization is written twice — fixed
 
 The tails of [`symmetric_eigen`](../../core/math/dense/eigen.loke#L116) and
 [`svd`](../../core/math/dense/svd.loke#L98) are the same three steps:
@@ -306,7 +306,7 @@ private to it. `golub_reinsch` also fills a view with the identity twice
 ([here](../../core/math/dense/svd.loke#L207)) and
 [`Qr.q`](../../core/math/dense/qr.loke#L289) once more.
 
-### P3. `reciprocal_condition` says one scratch vector and allocates two
+### P3. `reciprocal_condition` says one scratch vector and allocates two — fixed
 
 [`inverse_norm_estimate`](../../core/math/dense/factor.loke#L345) allocates `x`
 and `signs`; the doc comment of `reciprocal_condition` and the spec say "its

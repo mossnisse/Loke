@@ -5,7 +5,7 @@ Timings below are from one run each on a shared machine, built with
 
 ## Findings
 
-### P2. `trim` tests every rune of the text against the cutset
+### P2. `trim` tests every rune of the text against the cutset — fixed
 
 [`trim`](../../core/strings/strings.loke#L203) walks the whole text with `rune_offsets()` and calls `index_rune(cutset, codepoint)` for each rune, remembering the first and the last rune that is not in the cutset. Only the two ends can be trimmed, so everything between them is searched for nothing. Twenty calls of `strings.trim(text, " \n")` on 1.3 MB of ordinary lines took 150 ms; a version that stops at the first kept rune from each side took about 1 µs for the same twenty calls.
 
@@ -42,7 +42,7 @@ trim :: proc(text: string_view, cutset: string_view) -> string_view {
 
 The empty-cutset early return is no longer needed, and [`rune_size`](../../core/strings/strings.loke#L220), whose only caller was the old loop, goes away with its second copy of the UTF-8 width thresholds that [`encode_rune`](../../core/strings/builder.loke#L166) also holds. The sketch gave the same result as the present `trim` on 84 combinations of ASCII and multi-byte texts and cutsets, the empty ones included.
 
-### P2. `index` steps one byte at a time where `memchr` could find the candidates
+### P2. `index` steps one byte at a time where `memchr` could find the candidates — fixed
 
 [`index`](../../core/strings/strings.loke#L91) calls [`matches_at`](../../core/strings/strings.loke#L78) at every offset. Its comment defers a better search "when a measurement asks for one" and already sends a one-byte needle to `memchr`. The same call serves every other needle: let `memchr` find the next occurrence of the needle's first byte and confirm only there. Twenty passes of `strings.count` over 1.24 MB:
 
@@ -72,13 +72,13 @@ index :: proc(text: string_view, needle: string_view) -> Option(int) {
 
 The one-byte special case can stay as a shortcut or go, since the loop covers it. `count`, `replace`, `cut`, `split`, and `contains` all gain through `index`. Confirming with `memcmp` instead of `matches_at` was no faster for short needles and three times faster for an 81-byte needle whose first 60 bytes matched on every line; that is a second step to take only if long needles matter, because it adds a third foreign binding. The worst case stays quadratic, as the comment says; the comment should lose the sentence about waiting for a measurement.
 
-### P2. Every `view`, `finish`, and `copy_string` validates the whole buffer again
+### P2. Every `view`, `finish`, and `copy_string` validates the whole buffer again — fixed
 
 [`view`](../../core/strings/builder.loke#L129) builds its result with `string_view.from_utf8(self.data[:])`, which checks all of the bytes, although the builder accepts only text, runes, and ASCII bytes and so holds valid UTF-8 by construction, as the comment in `view` says. [`copy_string`](../../core/strings/builder.loke#L136) and [`try_copy_string`](../../core/strings/builder.loke#L140) go through `view`, and [`finish`](../../core/strings/builder.loke#L104) and [`try_finish`](../../core/strings/builder.loke#L114) through them, so each one is a validation pass followed by the copy. On a 1.24 MB ASCII builder `view()` took 49 µs of the 388 µs `copy_string` took; on 1.42 MB of Swedish text it took 471 µs of 844 µs, more than the copy itself. `join`, `repeat`, `replace`, `to_upper`, `to_lower`, `utf16.decode`, and every other builder user pay it once per result, and a caller that reads `builder.view()` inside a loop pays it per iteration, which the specification's "borrows the text written so far without allocating" does not suggest.
 
 The library cannot avoid this today: `unsafe.string_view` validates as well. The package already receives one private compiler primitive, `allocate_string`, for a thing a library cannot express. A second one that views known-valid bytes without checking, or an `allocate_string` that takes the builder's bytes, would make `view` constant time and `finish` one copy. Until then, the doc comment of `view` and [the specification](../standard-library.md#string_builder) should say that it costs a pass over the text.
 
-### P3. `String_Builder` stores an allocator its buffer already records
+### P3. `String_Builder` stores an allocator its buffer already records — fixed
 
 The [`allocator` field](../../core/strings/builder.loke#L28) is read only by `finish` and `try_finish`. A dynamic array records its allocator, and `x.allocator()` answers it, or `mem.default_allocator()` while the array is unbound ([Dynamic arrays](../design.md#dynamic-arrays)); `core:container`'s `Deque` relies on exactly that instead of keeping a copy. Drop the field, pass `self.data.allocator()` in the two finishers, and [`init`](../../core/strings/builder.loke#L32) becomes one line:
 
@@ -90,7 +90,7 @@ init :: proc(allocator: Allocator = mem.default_allocator()) -> String_Builder {
 
 A probe confirmed that `make` with zero capacity binds the supplied allocator, that `allocator()` then answers it, and that the literal takes the temporary without `move`. The struct shrinks by one `Allocator`, and the buffer and the finished string can no longer be told to come from different places.
 
-### P3. `join` grows its buffer step by step although the total is known
+### P3. `join` grows its buffer step by step although the total is known — fixed
 
 [`join`](../../core/strings/strings.loke#L307) starts from an empty builder and lets `append` grow it, while [`repeat`](../../core/strings/strings.loke#L320) and [`flip_ascii_case`](../../core/strings/strings.loke#L392) reserve first. The comment above the group promises "one growing buffer becomes one string". Summing the lengths and reserving costs one extra pass over `parts`:
 
@@ -103,11 +103,11 @@ builder.reserve(total);
 
 Joining 3 short parts went from about 345 ns to 175 ns, and 24 parts from 790 ns to 470 ns; a join of 12,000 parts was unchanged. With an arena allocator the abandoned growth steps also stay in the arena until it is reset, so the reservation saves space there too.
 
-### P3. `prefix_runes` checks its argument with `assert`, the rest of the package with `panic`
+### P3. `prefix_runes` checks its argument with `assert`, the rest of the package with `panic` — fixed
 
 [`prefix_runes`](../../core/strings/strings.loke#L282) uses `assert(limit >= 0, ...)`, which `-no-assert` removes; a negative limit then returns the whole text. [`repeat`](../../core/strings/strings.loke#L323), [`wanted_capacity`](../../core/strings/builder.loke#L157), `append_byte_ascii`, and `encode_rune` use an unconditional `panic`, and the specification says ["negative counts and other programmer mistakes panic"](../standard-library.md#allocating-transformations). Use the `if (...) { panic(...); }` form here as well, with a message in the same shape as the others ("prefix_runes limit is negative").
 
-### P3. Contracts written as `//` comments never reach `api.loki`
+### P3. Contracts written as `//` comments never reach `api.loki` — fixed
 
 Several rules a caller needs sit in ordinary comments, which interface generation drops, so [`api.loki`](../../core/strings/api.loki) shows bare signatures for them:
 
@@ -117,7 +117,7 @@ Several rules a caller needs sit in ordinary comments, which interface generatio
 
 Move each rule into a `///` comment on the procedure it describes. The interface file is what [AGENTS.md](../../AGENTS.md) tells a user of the package to read.
 
-### P3. Comments that cite the wrong document or repeat their neighbour
+### P3. Comments that cite the wrong document or repeat their neighbour — fixed
 
 - [`is_space`](../../core/strings/strings.loke#L165) says "design.md's rule for this package". `design.md` has no rule for white space; the rule is [standard-library.md "Non-allocating queries"](../standard-library.md#non-allocating-queries). Its doc comment and that section also speak of "the ASCII five", but the test accepts six ASCII characters: U+0009 to U+000D and the space.
 - [`String_Builder`'s comment](../../core/strings/builder.loke#L20) attributes the `builder: String_Builder = {};` example to `design.md`; it is in [standard-library.md "`String_Builder`"](../standard-library.md#string_builder). The same comment then repeats the doc comment's sentence about the missing arbitrary byte append.
