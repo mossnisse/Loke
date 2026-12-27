@@ -392,7 +392,10 @@ live_reborrow_of :: proc(state: ^Prov_Solve, source: int, live: []Slot_Use, use:
 			// holding a reborrow of the elements a call reads through it, or `cur^.next`
 			// once `cur = cur^.next` has stepped; nor is one only through what was loaded
 			// below it, as `cur^.next^.next`.
-			if use.kind == .Load && !at_once && (slice.contains(use.into, slot) || loads_below(state, use.into, slot)) {
+			// So is a load through a borrow of a place one through what else was read of it
+			// for the same argument.
+			if use.kind == .Load && !at_once &&
+			   (slice.contains(use.into, slot) || slice.contains(use.beside, slot) || loads_below(state, use.into, slot)) {
 				continue
 			}
 			// A load defines its slot afresh, as a loop's `list^.head` loads its temporary

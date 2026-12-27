@@ -788,6 +788,11 @@ Keep these contracts:
   (`prov_project_content`, `prov_reborrow_loaded`). A distinct pointer may have a
   `format` that writes through it, and one whose pointee holds borrows lets what
   prints it write through those, so both stay lent.
+- **A call uses what each argument leads to.** However an argument is passed, one deep
+  `Load` of it reads every mutable carrier it leads to (`prov_load_reached`), so a live
+  reborrow of any of them is a conflict: for a carrier or a record where the argument is
+  evaluated, and for a place, a view, a closure, or what a hook is given where the code
+  runs (`prov_write_held`). A new way to hand code a value needs one of the two.
 - **A call uses at once what its arguments reach.** After its arguments, a call that
   may run a program's code emits one deep `Load` of all of them
   (`prov_use_reached_at_once`, `Prov_Load_Kind.At_Once`), and one handed a record by
@@ -1812,7 +1817,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `checker_fuzz_test.odin` | Deterministic source mutation; failures reduced and saved under `tests/tmp/fuzz/`. |
 | `borrow_matrix_test.odin` | Generated programs crossing place forms with mutable copies, payload bindings, borrows, slices, and traversals, and the uses beside them in straight-line code, branches, and loops, judged against `matrix_expected`, a model of the reborrow rules written apart from the compiler. |
 | `carrier_store_matrix_test.odin` | Carriers stored through carriers, copied or reordered, as fields or in records, with a temporary or in a statement, through each place form, against verdicts worked out by hand. |
-| `returned_view_matrix_test.odin` | Views, pointers, and records and options holding a view, taken one to five loads below an argument by a call and in place, over recursive, indexed, and branching types, each way to pass the argument, and results, `inout` arguments, and globals. Whatever write is refused beside the borrow taken in place is refused beside the call's. |
+| `returned_view_matrix_test.odin` | Two matrices. Views, pointers, and records and options holding a view, taken one to five loads below an argument by a call and in place, over recursive, indexed, and branching types, each way to pass the argument, and results, `inout` arguments, and globals. Whatever write is refused beside the borrow taken in place is refused beside the call's. And each way a call can take a view, against each way another can write what it is of, by each kind of parameter, receiver, `dyn` view, generic, procedure value, pack, and closure: refused while the view is in use, and accepted once it is not. |
 | `region_matrix_test.odin` | Generated programs building an owner in a local, received, or default allocator region through an inline value, generic calls, a generic operator, a method, a delegated operator, conversions, moved or written arguments, and a copy a container makes, then resetting the region, letting the owner leave it, or handing it to a task, judged against `region_expected`, a model of the region rules written apart from the compiler. |
 | `overload_matrix_test.odin` | Generated procedure groups of two or three members in either order, crossing conversions, parameter modes, variadic and defaulted parameters, bounds, and specialization, called with each of a list of arguments. `overload_expected`, a model of the ranking rules written apart from the compiler, names the member each call selects, and each member's own result type makes any other selection a compile error. |
 | `index_sum_test.odin` | One generated program indexing a fixed array, a slice, and a dynamic array with `a + b` and `a - b` in four index types, run once for each pair of boundary operands, unoptimized and optimized. `index_sum_expected`, exact arithmetic written apart from the compiler, names the element each run prints or the panic that ends it. |

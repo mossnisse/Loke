@@ -1,0 +1,68 @@
+package main;
+
+// design.md "Weakening and reborrows": a call uses every mutable pointer it can reach
+// through an argument, at any depth and however the argument is passed. What one call took
+// from there is no longer in use once another call is given a way to it.
+
+Items :: [dynamic]int;
+
+Leaf :: struct { items: ^mut Items }
+Node :: struct { leaf: ^mut Leaf }
+Pair :: struct { left, right: Node }
+Table :: struct { leaves: [dynamic]^mut Leaf }
+
+Source :: interface($Self: type) {
+	slot view: proc(self: ^) -> []int;
+	slot empty: proc(self: ^);
+}
+
+impl Node {
+	view :: proc(self: ^) -> []int { return self.leaf.items^[:]; }
+	empty :: proc(self: ^) { self.leaf.items^.clear(); }
+	reset :: proc(self: inout) { self.leaf.items^.clear(); }
+}
+
+view_of :: proc(node: ^Node) -> []int { return node.leaf.items^[:]; }
+clear_node :: proc(node: inout Node) { node.leaf.items^.clear(); }
+clear_leaf :: proc(leaf: inout Leaf) { leaf.items^.clear(); }
+clear_left :: proc(pair: inout Pair) { pair.left.leaf.items^.clear(); }
+first_row :: proc(table: ^Table) -> []int { return table.leaves[0].items^[:]; }
+clear_table :: proc(table: inout Table) { foreach (leaf in table.leaves) { leaf.items^.clear(); } }
+
+// `inout`, from an `inout` and from a pointer.
+given_inout :: proc(node: inout Node) { v := view_of(&node); clear_node(inout node); _ = v[0]; }
+given_a_place :: proc(node: ^mut Node) { v := view_of(node); clear_node(inout node^); _ = v[0]; }
+given_a_leaf :: proc(leaf: ^mut Leaf) { v := leaf.items^[:]; clear_leaf(inout leaf^); _ = v[0]; }
+given_more :: proc(pair: ^mut Pair) { v := view_of(&pair.left); clear_left(inout pair^); _ = v[0]; }
+given_a_table :: proc(table: inout Table) { v := first_row(&table); clear_table(inout table); _ = v[0]; }
+
+// Receivers.
+lent :: proc(node: ^Node) { v := node.view(); node.empty(); _ = v[0]; }
+lent_inout :: proc(node: inout Node) { v := node.view(); node.reset(); _ = v[0]; }
+lent_generic :: proc(node: ^$T) { v := node.view(); node.empty(); _ = v[0]; }
+lent_view :: proc(source: dyn Source) { v := source.view(); source.empty(); _ = v[0]; }
+
+// A hook is given the value that is dropped.
+@(move_only) Owned :: struct { leaf: ^mut Leaf }
+impl Owned {
+	finish :: hook(drop) proc(self: inout) { self.leaf.items^.clear(); }
+	view :: proc(self: ^) -> []int { return self.leaf.items^[:]; }
+}
+
+dropped :: proc(leaf: ^mut Leaf) { owned := Owned{leaf}; v := owned.view(); drop(owned); _ = v[0]; }
+dropped_on_return :: proc(leaf: ^mut Leaf) -> []int { owned := Owned{leaf}; return owned.view(); }
+dropped_in_an_array :: proc(all: ^mut [dynamic]Owned) { v := all^[0].view(); all^.clear(); _ = v[0]; }
+dropped_after :: proc(leaf: ^mut Leaf) -> int { owned := Owned{leaf}; v := owned.view(); return v[0]; }
+
+// Done with first, and storage apart.
+done_first :: proc(node: inout Node) { v := view_of(&node); _ = v[0]; clear_node(inout node); node.reset(); }
+fields_apart :: proc(pair: ^mut Pair) { v := pair.left.view(); pair.right.reset(); pair.right.empty(); _ = v[0]; }
+nodes_apart :: proc(a: inout Node, b: ^mut Node) { v := view_of(&a); clear_node(inout b^); _ = v[0]; }
+
+main :: proc() {
+	items := Items{1};
+	leaf := Leaf{&mut items};
+	node := Node{&mut leaf};
+	lent_generic(&node);
+	lent_view((dyn Source)(&node));
+}
