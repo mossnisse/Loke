@@ -1,0 +1,49 @@
+// design.md "Compile-time procedure evaluation": the same procedure has the same
+// value as a constant and at run time. An array literal viewed as a slice keeps the
+// length and the indices it was written with, and a `..^T` pack lends its elements.
+package main;
+
+import "core:fmt";
+
+Named :: struct { id: int, text: string }
+FIFTH :: Named{5, "n"};
+
+weigh :: proc(xs: []int) -> int {
+	total := xs.len() * 1000;
+	foreach (x, i in xs.indexed()) { total += x * (i + 1); }
+	return total;
+}
+digits :: proc(xs: ..^int) -> int {
+	total := 0;
+	foreach (x in xs) { total = total * 10 + x^; }
+	return total;
+}
+ids :: proc(xs: ..^Named) -> int {
+	total := 0;
+	foreach (x in xs) { total = total * 10 + x.id; }
+	return total;
+}
+same :: proc(n: int) -> int { return n; }
+
+indexed :: proc() -> int { return weigh([5]int{same(1), 3 = same(2)}); }
+partial :: proc() -> int { return weigh([3]int{same(4)}); }
+ranged :: proc() -> int { return weigh([4]int{1 ..= 2 = same(4)}); }
+values :: proc() -> int { a, b := 3, 4; return digits(a, b, 5, a + b); }
+through :: proc() -> int { a := 3; p := &a; return digits(p, a, p^); }
+spread :: proc() -> int { a := [3]int{1, 2, 3}; return digits(..a[:]); }
+records :: proc() -> int { a := Named{1, "x"}; return ids(a, Named{2, "y"}, FIFTH); }
+mixed :: proc() -> int { a := [dynamic]Named{{1, "x"}, {2, "z"}}; return ids(..a, a[1]); }
+
+INDEXED :: indexed();
+PARTIAL :: partial();
+RANGED :: ranged();
+VALUES :: values();
+THROUGH :: through();
+SPREAD :: spread();
+RECORDS :: records();
+MIXED :: mixed();
+
+main :: proc() {
+	fmt.println(INDEXED, PARTIAL, RANGED, VALUES, THROUGH, SPREAD, RECORDS, MIXED);
+	fmt.println(indexed(), partial(), ranged(), values(), through(), spread(), records(), mixed());
+}

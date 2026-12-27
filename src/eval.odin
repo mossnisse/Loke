@@ -769,11 +769,8 @@ eval_expr :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
 			dyn_proc_signature(ev.k.c, base.type) != INVALID_TYPE ? "dyn proc" : "dyn",
 		)
 	}
-	// design.md "Owned values": a box lent as the `^T` of its payload.
-	if base.view_from != INVALID_TYPE && underlying_kind(ev.k.c, base.view_from) == .Box &&
-	   underlying_kind(ev.k.c, base.type) == .Pointer {
-		payload := eval_box_payload(ev, e, expr_span(e)) or_return
-		return Eval_Value{kind = .Nil, type = base.type, target = payload}, true
+	if base.view_from != INVALID_TYPE {
+		return eval_viewed(ev, e, base.view_from, base.type)
 	}
 	// design.md "Widening by label": the same payload under the wider tag.
 	if base.widened_from != INVALID_TYPE {
@@ -785,6 +782,32 @@ eval_expr :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
 		return eval_simd_splat(ev, value, base.type)
 	}
 	return eval_value_unviewed(ev, e)
+}
+
+// The `from` that `e` gives, lent as the `into` its node's implicit view makes of it.
+@(private = "file")
+eval_viewed :: proc(ev: ^Evaluator, e: Expr, from, into: Type_Id) -> (out: Eval_Value, success: bool) {
+	if pointee, lends := variadic_lent_pointee(ev.k.c, into); lends {
+		target: ^Eval_Value
+		switch {
+		case pointee != from:
+			// design.md "Owned values": a box, as the `^T` of its payload.
+			target = eval_box_payload(ev, e, expr_span(e)) or_return
+		// design.md "Variadic parameters": a value a `..^T` pack lends, where it is or
+		// in a temporary.
+		case eval_borrows_storage(ev, e):
+			target = eval_place(ev, e) or_return
+		case:
+			value := eval_value_unviewed(ev, e) or_return
+			value = copy_value(ev, value) or_return
+			target = eval_slot(ev, value) or_return
+		}
+		return Eval_Value{kind = .Nil, type = into, target = target}, true
+	}
+	// Text or a sequence, whose view has the same bytes or elements.
+	out = eval_value_unviewed(ev, e) or_return
+	out.type = into
+	return out, true
 }
 
 @(private)
@@ -821,9 +844,9 @@ eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, succes
 	if base_is_const(base) {
 		// A folded record literal is made here as well.
 		if base.const_value.kind == .Aggregate {
-			eval_constant_hooks_supported(ev, base.const_value, base.type, expr_span(e)) or_return
+			eval_constant_hooks_supported(ev, base.const_value, unconverted_type(e), expr_span(e)) or_return
 		}
-		return value_from_const(ev, base.const_value, base.type)
+		return value_from_const(ev, base.const_value, unconverted_type(e))
 	}
 
 	switch v in e {
@@ -870,7 +893,7 @@ eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, succes
 		return eval_range(ev, v)
 
 	case ^Expr_Proc:
-		return Eval_Value{constant = procedure_const(v.symbol), type = v.type}, true
+		return Eval_Value{constant = procedure_const(v.symbol), type = unconverted_type(v)}, true
 
 	case ^Expr_Or_Else:
 		return eval_or_else(ev, v)
@@ -894,7 +917,7 @@ eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, succes
 eval_selector :: proc(ev: ^Evaluator, v: ^Expr_Selector) -> (out: Eval_Value, success: bool) {
 	// `Type.method` or `U.name` naming a procedure, as a value.
 	if sym := symbol_of(ev.k.c, v.resolution.symbol); v.resolution.kind == .Value && sym != nil && sym.kind == .Proc {
-		return Eval_Value{constant = procedure_const(v.resolution.symbol), type = v.type}, true
+		return Eval_Value{constant = procedure_const(v.resolution.symbol), type = unconverted_type(v)}, true
 	}
 	if table := eval_folded_table(ev, v.operand); table != nil {
 		at := eval_field_index(ev, v, len(table.elements)) or_return
@@ -1021,7 +1044,7 @@ eval_range :: proc(ev: ^Evaluator, v: ^Expr_Range) -> (out: Eval_Value, success:
 	elements[RANGE_CLOSED] = Eval_Value{
 		kind = .Boolean, type = TYPE_BOOL, boolean = v.op == .Range_Incl,
 	}
-	return Eval_Value{kind = .Aggregate, type = v.type, elements = elements}, true
+	return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}, true
 }
 
 // The value leaves its place, which is left inert as at run time.
@@ -1050,12 +1073,12 @@ eval_ident :: proc(ev: ^Evaluator, v: ^Expr_Ident) -> (Eval_Value, bool) {
 	}
 	#partial switch symbol.kind {
 	case .Const, .Enum_Member:
-		return value_from_const(ev, symbol.const_value, v.type)
+		return value_from_const(ev, symbol.const_value, unconverted_type(v))
 	case .Proc:
 		if !ensure_proc_typed_for_eval(ev.k, v.symbol) {
 			return {}, eval_fail(ev, v.span, "L0344", "`%s` cannot be evaluated: its declaration is still being checked", v.name)
 		}
-		return Eval_Value{constant = procedure_const(v.symbol), type = v.type}, true
+		return Eval_Value{constant = procedure_const(v.symbol), type = unconverted_type(v)}, true
 	case .Var:
 		return {}, eval_fail(ev, v.span, "L0341", "`%s` is a mutable variable and cannot be read at compile time", v.name)
 	}
@@ -1071,14 +1094,14 @@ eval_unary :: proc(ev: ^Evaluator, v: ^Expr_Unary) -> (out: Eval_Value, success:
 	}
 	if v.op == .Amp {
 		slot := eval_place(ev, v.operand) or_return
-		return Eval_Value{kind = .Nil, type = v.type, target = slot}, true
+		return Eval_Value{kind = .Nil, type = unconverted_type(v), target = slot}, true
 	}
 	operand := eval_expr(ev, v.operand) or_return
 	// design.md "SIMD vectors": lane-wise.
-	if type_is_simd(ev.k.c, v.type) {
-		return eval_simd_unary(ev, v.op, v.op_span, v.type, operand)
+	if type_is_simd(ev.k.c, unconverted_type(v)) {
+		return eval_simd_unary(ev, v.op, v.op_span, unconverted_type(v), operand)
 	}
-	return eval_unary_value(ev, v.op, v.op_span, operand.constant, v.type)
+	return eval_unary_value(ev, v.op, v.op_span, operand.constant, unconverted_type(v))
 }
 
 // A scalar unary operation on a folded operand of `type`; a delegated operator
@@ -1105,7 +1128,7 @@ eval_binary :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, succes
 		if !v.negated {
 			return result, true
 		}
-		return scalar(bool_const(!result.boolean), v.type), true
+		return scalar(bool_const(!result.boolean), unconverted_type(v)), true
 	}
 	#partial switch v.op {
 	case .In:
@@ -1113,10 +1136,10 @@ eval_binary :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, succes
 	case .And_And, .Or_Or:
 		left := eval_expr(ev, v.lhs) or_return
 		if (v.op == .And_And) != left.boolean {
-			return scalar(bool_const(v.op == .Or_Or), v.type), true
+			return scalar(bool_const(v.op == .Or_Or), unconverted_type(v)), true
 		}
 		right := eval_expr(ev, v.rhs) or_return
-		return scalar(bool_const(right.boolean), v.type), true
+		return scalar(bool_const(right.boolean), unconverted_type(v)), true
 	}
 
 	operands: [2]Eval_Value
@@ -1125,9 +1148,7 @@ eval_binary :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, succes
 	eval_operands(ev, {written[first], written[second]}, operands[:]) or_return
 	left, right := operands[first], operands[second]
 
-	// A scalar that `eval_expr` then splats has the vector's type already, and folds
-	// in its own.
-	type := v.splat_from != INVALID_TYPE ? v.splat_from : v.type
+	type := unconverted_type(v)
 	// design.md "SIMD vectors": lane-wise, since `constant` carries no lanes.
 	if type_is_simd(ev.k.c, type) {
 		return eval_simd_binary_values(ev, v.op, v.op_span, type, left, right)
@@ -1240,7 +1261,7 @@ eval_simd_reduce :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, suc
 			}
 		}
 	}
-	result.type = v.type
+	result.type = unconverted_type(v)
 	return result, true
 }
 
@@ -1402,25 +1423,25 @@ eval_compare_at :: proc(ev: ^Evaluator, op: Token_Kind, a, b: Eval_Value, span: 
 @(private = "file")
 eval_composite :: proc(ev: ^Evaluator, v: ^Expr_Composite) -> (out: Eval_Value, success: bool) {
 	// design.md "Slice literals": a slice's constant is its elements in order.
-	if type_is_container(ev.k.c, v.type) || type_is_slice(ev.k.c, v.type) {
+	if type_is_container(ev.k.c, unconverted_type(v)) || type_is_slice(ev.k.c, unconverted_type(v)) {
 		return eval_container_literal(ev, v)
 	}
-	info := underlying_info(ev.k.c, v.type)
+	info := underlying_info(ev.k.c, unconverted_type(v))
 	if info == nil {
 		return Eval_Value{}, false
 	}
 	if len(v.elements) == 0 {
-		eval_hooks_supported(ev, v.type, v.span) or_return
-		value := zero_value(ev, v.type) or_return
+		eval_hooks_supported(ev, unconverted_type(v), v.span) or_return
+		value := zero_value(ev, unconverted_type(v)) or_return
 		if value.kind != .Aggregate {
 			return {}, eval_fail(ev, v.span, "L0341", "this literal has no compile-time value")
 		}
 		return value, true
 	}
 	if info.kind == .Struct {
-		eval_record_hooks_supported(ev, v.type, v.span) or_return
+		eval_record_hooks_supported(ev, unconverted_type(v), v.span) or_return
 	}
-	value := Eval_Value{kind = .Aggregate, type = v.type}
+	value := Eval_Value{kind = .Aggregate, type = unconverted_type(v)}
 	value.elements = eval_elements(ev, info.kind == .Struct ? len(info.fields) : int(info.count)) or_return
 	filled := make([]bool, len(value.elements), ev.alloc)
 	defer delete(filled, ev.alloc)
@@ -1444,7 +1465,7 @@ eval_composite :: proc(ev: ^Evaluator, v: ^Expr_Composite) -> (out: Eval_Value, 
 	// Only what the literal leaves out is a zero.
 	for &part, index in value.elements {
 		if !filled[index] {
-			type := element_type_at(ev.k.c, v.type, index, 0)
+			type := element_type_at(ev.k.c, unconverted_type(v), index, 0)
 			eval_hooks_supported(ev, type, v.span) or_return
 			part = zero_value(ev, type) or_return
 		}
@@ -1465,7 +1486,7 @@ eval_place :: proc(ev: ^Evaluator, e: Expr) -> (out: ^Eval_Value, success: bool)
 	}
 	eval_step(ev, expr_span(e)) or_return
 	if key, named := materialized_key_of(ev.k.c, e); named {
-		return eval_constant_storage(ev, key, expr_base(e).type, expr_span(e))
+		return eval_constant_storage(ev, key, unconverted_type(e), expr_span(e))
 	}
 	#partial switch v in e {
 	case ^Expr_Ident:
@@ -1615,9 +1636,9 @@ eval_slice :: proc(ev: ^Evaluator, v: ^Expr_Slice) -> (out: Eval_Value, success:
 		if split || !utf8.valid_string(text) {
 			return {}, eval_fail(ev, v.span, "L0343", "string slice bounds split a code point")
 		}
-		return Eval_Value{kind = .String, type = v.type, text = text}, true
+		return Eval_Value{kind = .String, type = unconverted_type(v), text = text}, true
 	}
-	return Eval_Value{kind = .Aggregate, type = v.type, elements = operand.elements[low:high]}, true
+	return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = operand.elements[low:high]}, true
 }
 
 @(private = "file")
@@ -1857,13 +1878,13 @@ eval_call :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: b
 		value := eval_expr(ev, v.bound[0]) or_return
 		candidate := Const_Value{kind = .Integer, integer = value.integer}
 		value.type = operation.type
-		return eval_option(ev, v.type, value, enum_member_by_value(ev.k.c, operation.type, candidate) != INVALID_SYMBOL)
+		return eval_option(ev, unconverted_type(v), value, enum_member_by_value(ev.k.c, operation.type, candidate) != INVALID_SYMBOL)
 	case Call_Box_Unbox:
 		return eval_unbox(ev, v.bound[0], v.span)
 	case Call_Union_As:
 		value := eval_expr(ev, v.bound[0]) or_return
 		if value.variant != operation.index {
-			return eval_option(ev, v.type, Eval_Value{}, false)
+			return eval_option(ev, unconverted_type(v), Eval_Value{}, false)
 		}
 		payload: Eval_Value
 		if union_variant_payload(ev.k.c, expr_base(v.bound[0]).type, operation.index) == TYPE_VOID {
@@ -1871,20 +1892,22 @@ eval_call :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: b
 		} else {
 			payload = copy_value(ev, value.elements[0]) or_return
 		}
-		return eval_option(ev, v.type, payload, true)
+		return eval_option(ev, unconverted_type(v), payload, true)
 	case Call_Conversion, Call_Dyn_Conversion:
 		return eval_conversion(ev, v)
 	case Call_Union_Construct:
 		if len(v.bound) != 1 || v.bound[0] == nil {
 			return {}, eval_fail(ev, v.span, "L0341", "a union construction needs its payload")
 		}
-		return eval_union_of(ev, v.type, operation.index, v.bound[0])
+		return eval_union_of(ev, unconverted_type(v), operation.index, v.bound[0])
 	case Call_Text:
 		return eval_text_op(ev, v)
+	case Call_Text_Conversion:
+		return eval_text_conversion(ev, v)
 	case Call_Reflect:
 		field := eval_reflected_field(ev, v) or_return
 		if operation.op == .Field_Pointer {
-			return Eval_Value{kind = .Nil, type = v.type, target = field}, true
+			return Eval_Value{kind = .Nil, type = unconverted_type(v), target = field}, true
 		}
 		return field^, true
 	case Call_Builtin, Call_Atomic, Call_Allocation, Call_Simd_Reduce:
@@ -1932,44 +1955,6 @@ eval_call :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: b
 		return eval_void(), true
 	}
 	return result, true
-}
-
-// design.md "String iteration": the views copy nothing.
-@(private = "file")
-eval_text_op :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: bool) {
-	if len(v.bound) == 0 || v.bound[0] == nil {
-		return {}, eval_fail(ev, v.span, "L0341", "this expression has no compile-time meaning")
-	}
-	subject := eval_expr(ev, v.bound[0]) or_return
-	#partial switch v.operation.(Call_Text).op {
-	case .Byte_Len:
-		return eval_count_value(ev, len(subject.text)), true
-
-	case .Rune_Count:
-		eval_bulk_step(ev, v.span, len(subject.text), EVAL_TEXT_PER_STEP) or_return
-		return eval_count_value(ev, utf8.rune_count_in_string(subject.text)), true
-
-	case .Bytes:
-		elements := eval_elements(ev, len(subject.text)) or_return
-		for byte_value, index in transmute([]u8)subject.text {
-			elements[index] = Eval_Value{
-				kind    = .Integer,
-				type    = TYPE_U8,
-				integer = bi_from_i64(ev.alloc, i64(byte_value)),
-			}
-		}
-		return Eval_Value{kind = .Aggregate, type = v.type, elements = elements}, true
-
-	case .Runes:
-		return Eval_Value{kind = .String, type = v.type, text = subject.text}, true
-
-	case .Rune_Offsets:
-		// The view holds the text it walks.
-		elements := eval_elements(ev, 1) or_return
-		elements[VIEW_SOURCE] = Eval_Value{kind = .String, type = TYPE_STRING_VIEW, text = subject.text}
-		return Eval_Value{kind = .Aggregate, type = v.type, elements = elements}, true
-	}
-	return {}, eval_fail(ev, v.span, "L0341", "this expression has no compile-time meaning")
 }
 
 @(private = "file")
@@ -2232,7 +2217,7 @@ eval_bind_default_parameters :: proc(ev: ^Evaluator, frame: ^Eval_Frame, symbol:
 // The slice a call's variadic pack makes.
 @(private = "file")
 eval_pack_slot :: proc(ev: ^Evaluator, call: ^Expr_Call, pack: Type_Id) -> (out: ^Eval_Value, success: bool) {
-	elements := eval_appended(ev, call) or_return
+	elements := eval_appended(ev, call, pack) or_return
 	return eval_slot(ev, Eval_Value{kind = .Aggregate, type = pack, elements = elements})
 }
 
@@ -2355,19 +2340,19 @@ eval_conversion :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, succ
 	source := eval_expr(ev, v.bound[0]) or_return
 	c := ev.k.c
 	// A distinct type and what it wraps share a representation.
-	if type_underlying(c, expr_base(v.bound[0]).type) == type_underlying(c, v.type) {
+	if type_underlying(c, expr_base(v.bound[0]).type) == type_underlying(c, unconverted_type(v)) {
 		retyped := source
-		retyped.type = v.type
+		retyped.type = unconverted_type(v)
 		return retyped, true
 	}
-	if from := expr_base(v.bound[0]).type; union_widens_to(c, from, v.type) {
-		return widen_eval_value(c, source, from, v.type), true
+	if from := expr_base(v.bound[0]).type; union_widens_to(c, from, unconverted_type(v)) {
+		return widen_eval_value(c, source, from, unconverted_type(v)), true
 	}
 	if source.target != nil || source.kind == .Procedure {
-		if type_is_pointer(c, v.type) {
+		if type_is_pointer(c, unconverted_type(v)) {
 
 			retyped := source
-			retyped.type = v.type
+			retyped.type = unconverted_type(v)
 			return retyped, true
 		}
 		return {}, eval_fail(ev, v.span, "L0341", "a pointer's address cannot be observed at compile time")
@@ -2379,29 +2364,29 @@ eval_conversion :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, succ
 		operand = frozen
 	}
 	typed := !type_is_untyped(c, expr_base(v.bound[0]).type)
-	converted, fits := convert_const(c, operand, v.type, true, ev.alloc, typed)
+	converted, fits := convert_const(c, operand, unconverted_type(v), true, ev.alloc, typed)
 	// A vector's lanes are scalars that the result copies out, so both tables
 	// are scratch once it is made, as `unsafe.transmute`'s are.
-	defer if operand.kind == .Aggregate && type_is_simd(c, v.type) {
+	defer if operand.kind == .Aggregate && type_is_simd(c, unconverted_type(v)) {
 		eval_release_tables(ev, operand)
 		if converted.aggregate != operand.aggregate {
 			eval_release_tables(ev, converted)
 		}
 	}
-	if !fits && (operand.kind == .Integer || operand.kind == .Rune) && (type_is_integer(c, v.type) || type_is_rune(c, v.type)) {
+	if !fits && (operand.kind == .Integer || operand.kind == .Rune) && (type_is_integer(c, unconverted_type(v)) || type_is_rune(c, unconverted_type(v))) {
 		// design.md "Type conversion": where a run would panic.
 		return {}, eval_fail(
 			ev, v.span, "L0712", "the value %s does not fit `%s`; `math.wrap` keeps its low bits",
-			bi_text(ev.alloc, operand.integer), type_name(c, v.type),
+			bi_text(ev.alloc, operand.integer), type_name(c, unconverted_type(v)),
 		)
 	}
 	if !fits {
 		return {}, eval_fail(ev, v.span, "L0341", "this conversion has no compile-time value")
 	}
 	if converted.kind == .Aggregate {
-		return value_from_const(ev, converted, v.type)
+		return value_from_const(ev, converted, unconverted_type(v))
 	}
-	return scalar(converted, v.type), true
+	return scalar(converted, unconverted_type(v)), true
 }
 
 @(private = "file")
@@ -2453,9 +2438,15 @@ eval_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (out: Ev
 		checked := v.operation.(Call_Allocation)
 		boxed := Eval_Value{kind = .Aggregate, type = box_of(ev.k.c, checked.type), elements = elements}
 		if checked.fallible {
-			return eval_named_union(ev, v.type, "ok", boxed)
+			return eval_named_union(ev, unconverted_type(v), "ok", boxed)
 		}
 		return boxed, true
+
+	case .Strings_Allocate:
+		operands: [2]Eval_Value
+		eval_operands(ev, v.bound, operands[:]) or_return
+		copied := Eval_Value{kind = .String, type = TYPE_STRING, text = operands[0].text}
+		return eval_named_union(ev, unconverted_type(v), "ok", copied)
 
 	case .Unsafe_Take, .Unsafe_Write, .Unsafe_Forget, .Unsafe_Transmute:
 		return eval_unsafe_builtin(ev, v, symbol)
@@ -2498,38 +2489,38 @@ eval_unsafe_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (
 	// `.Unsafe_Transmute`. A vector and its array have the same lanes in the same
 	// order (standard-library.md "`core:simd`"), so the value is only retyped.
 	source := expr_base(v.bound[0]).type
-	if vector_and_its_array(ev.k.c, source, v.type) {
+	if vector_and_its_array(ev.k.c, source, unconverted_type(v)) {
 		out = eval_copied(ev, v.bound[0]) or_return
-		out.type = v.type
+		out.type = unconverted_type(v)
 		return out, true
 	}
 	// Otherwise the checker's fold, for an operand that is a local.
 	operand := eval_expr(ev, v.bound[0]) or_return
 	frozen := freeze(ev, operand, ev.alloc) or_return
-	result, status := transmute_const(ev.k.c, frozen, source, v.type, ev.alloc)
+	result, status := transmute_const(ev.k.c, frozen, source, unconverted_type(v), ev.alloc)
 	defer {
 		eval_release_tables(ev, frozen)
 		eval_release_tables(ev, result)
 	}
 	switch status {
 	case .Folded:
-		return value_from_const(ev, result, v.type)
+		return value_from_const(ev, result, unconverted_type(v))
 	case .Invalid:
 		eval_fail(
 			ev, v.span, "L0688",
-			"this bit pattern is not a valid `%s`", type_name(ev.k.c, v.type),
+			"this bit pattern is not a valid `%s`", type_name(ev.k.c, unconverted_type(v)),
 		)
 	case .Padding:
 		eval_fail(
 			ev, v.span, "L0688",
 			"`unsafe.transmute` reads the padding of `%s` into `%s`, and padding has no compile-time value",
-			type_name(ev.k.c, source), type_name(ev.k.c, v.type),
+			type_name(ev.k.c, source), type_name(ev.k.c, unconverted_type(v)),
 		)
 	case .Unfoldable:
 		eval_fail(
 			ev, v.span, "L0688",
 			"`unsafe.transmute` has no compile-time meaning from `%s` to `%s`",
-			type_name(ev.k.c, source), type_name(ev.k.c, v.type),
+			type_name(ev.k.c, source), type_name(ev.k.c, unconverted_type(v)),
 		)
 	}
 	return Eval_Value{}, false
@@ -2541,22 +2532,22 @@ eval_math_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 	case .Math_Wrap:
 		operand := eval_expr(ev, v.bound[0]) or_return
 		// design.md "Type conversion": a vector wraps lane by lane.
-		if info := underlying_info(ev.k.c, v.type); info != nil && info.kind == .Simd {
+		if info := underlying_info(ev.k.c, unconverted_type(v)); info != nil && info.kind == .Simd {
 			elements := eval_elements(ev, int(info.count)) or_return
 			for index in 0 ..< int(info.count) {
 				lane := eval_simd_lane(operand, index).constant
 				lane.integer = wrap_to_type(ev.k.c, lane.integer, info.element, ev.alloc)
 				elements[index] = scalar(lane, info.element)
 			}
-			return Eval_Value{kind = .Aggregate, type = v.type, elements = elements}, true
+			return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}, true
 		}
 		if operand.kind != .Integer && operand.kind != .Rune {
 			return {}, eval_fail(ev, v.span, "L0341", "this conversion has no compile-time value")
 		}
 		wrapped := operand.constant
-		wrapped.kind = type_is_rune(ev.k.c, v.type) ? .Rune : .Integer
-		wrapped.integer = wrap_to_type(ev.k.c, wrapped.integer, v.type, ev.alloc)
-		return scalar(wrapped, v.type), true
+		wrapped.kind = type_is_rune(ev.k.c, unconverted_type(v)) ? .Rune : .Integer
+		wrapped.integer = wrap_to_type(ev.k.c, wrapped.integer, unconverted_type(v), ev.alloc)
+		return scalar(wrapped, unconverted_type(v)), true
 
 	// A compile-time value is the build's: no copy of a procedure for another
 	// level is evaluated (design.md "@(cpu_dispatch=<string>)").
@@ -2570,20 +2561,20 @@ eval_math_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		eval_operands(ev, v.bound, operands[:]) or_return
 		bits := operands[0].float_bits
 		fused := exact_fma(ev.alloc, operands[0].float, operands[1].float, operands[2].float, bits)
-		return scalar(float_const(fused, bits), v.type), true
+		return scalar(float_const(fused, bits), unconverted_type(v)), true
 
 	case .Math_Sqrt_Instruction:
 		operand := eval_expr(ev, v.bound[0]) or_return
-		return scalar(exact_sqrt(operand.constant), v.type), true
+		return scalar(exact_sqrt(operand.constant), unconverted_type(v)), true
 
 	case .Math_Floor_Instruction, .Math_Ceil_Instruction, .Math_Trunc_Instruction, .Math_Round_Instruction:
 		operand := eval_expr(ev, v.bound[0]) or_return
-		return scalar(exact_integral(operand.constant, symbol.builtin), v.type), true
+		return scalar(exact_integral(operand.constant, symbol.builtin), unconverted_type(v)), true
 
 	case .Math_Mod_Instruction:
 		operands: [2]Eval_Value
 		eval_operands(ev, v.bound, operands[:]) or_return
-		return scalar(exact_mod(operands[0].constant, operands[1].constant), v.type), true
+		return scalar(exact_mod(operands[0].constant, operands[1].constant), unconverted_type(v)), true
 
 	case .Math_Rotate_Left, .Math_Rotate_Right, .Math_Count_Ones, .Math_Leading_Zeros, .Math_Trailing_Zeros,
 	     .Math_Bit_Width, .Math_Reverse_Bits:
@@ -2597,14 +2588,14 @@ eval_math_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 	source := expr_base(v.bound[0]).type
 	if symbol.builtin == .Math_Checked_Next_Power_Of_Two {
 		power, fits := power_of_two_const(ev.k.c, operand.integer, source, .Math_Next_Power_Of_Two, ev.alloc)
-		return eval_option(ev, v.type, scalar(power, source), fits)
+		return eval_option(ev, unconverted_type(v), scalar(power, source), fits)
 	}
 	errors := ev.k.c.error_count
 	result, fits := power_of_two_const(ev.k.c, operand.integer, source, symbol.builtin, ev.alloc)
 	if !fits {
 		report_integer_overflow(ev.k.c, v.span, result.integer, source, ev.alloc)
 	}
-	return eval_folded(ev, result, fits, v.type, errors)
+	return eval_folded(ev, result, fits, unconverted_type(v), errors)
 }
 
 // standard-library.md "Integer bit operations": the operations that read a bit
@@ -2617,7 +2608,7 @@ eval_bit_pattern :: proc(ev: ^Evaluator, v: ^Expr_Call, kind: Builtin_Kind) -> (
 	info := underlying_info(ev.k.c, source)
 	if info.kind != .Simd {
 		value := bit_pattern_const(ev.k.c, kind, operands[0].integer, operands[1].integer, source, ev.alloc)
-		return scalar(integer_const(value), v.type), true
+		return scalar(integer_const(value), unconverted_type(v)), true
 	}
 	elements := eval_elements(ev, int(info.count)) or_return
 	for &element, index in elements {
@@ -2625,7 +2616,7 @@ eval_bit_pattern :: proc(ev: ^Evaluator, v: ^Expr_Call, kind: Builtin_Kind) -> (
 		lane := bit_pattern_const(ev.k.c, kind, value.integer, count.integer, info.element, ev.alloc)
 		element = scalar(integer_const(lane), info.element)
 	}
-	return Eval_Value{kind = .Aggregate, type = v.type, elements = elements}, true
+	return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}, true
 }
 
 @(private = "file")
@@ -2634,13 +2625,13 @@ eval_simd_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 	case .Simd_Select:
 		operands: [3]Eval_Value
 		eval_operands(ev, v.bound, operands[:]) or_return
-		count := int(underlying_info(ev.k.c, v.type).count)
+		count := int(underlying_info(ev.k.c, unconverted_type(v)).count)
 		elements := eval_elements(ev, count) or_return
 		for index in 0 ..< count {
 			chosen := operands[1] if eval_simd_lane(operands[0], index).boolean else operands[2]
 			elements[index] = eval_simd_lane(chosen, index)
 		}
-		return Eval_Value{kind = .Aggregate, type = v.type, elements = elements}, true
+		return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}, true
 	}
 	return eval_simd_reduce(ev, v)
 }

@@ -851,6 +851,13 @@ conversion_source :: proc(base: ^Expr_Base) -> Type_Id {
 	return INVALID_TYPE
 }
 
+// The type `e` has itself, ahead of an implicit conversion recorded on its node.
+unconverted_type :: proc(e: Expr) -> Type_Id {
+	base := expr_base(e)
+	source := conversion_source(base)
+	return source != INVALID_TYPE ? source : base.type
+}
+
 expression_converts_storage :: proc(value: Expr) -> bool {
 	base := expr_base(value)
 	return base != nil && conversion_source(base) != INVALID_TYPE

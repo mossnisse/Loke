@@ -12,7 +12,7 @@ MAP_ENTRY_VALUE :: 1
 
 @(private)
 eval_container_literal :: proc(ev: ^Evaluator, v: ^Expr_Composite) -> (out: Eval_Value, success: bool) {
-	is_map := type_is_map(ev.k.c, v.type)
+	is_map := type_is_map(ev.k.c, unconverted_type(v))
 	elements := eval_elements(ev, len(v.elements) * (is_map ? 2 : 1)) or_return
 	// A map entry's key is evaluated before its value (design.md "Evaluation
 	// order"), and each is copied before later elements can change its source.
@@ -24,7 +24,7 @@ eval_container_literal :: proc(ev: ^Evaluator, v: ^Expr_Composite) -> (out: Eval
 		elements[2 * index + MAP_ENTRY_KEY] = eval_copied(ev, element.key) or_return
 		elements[2 * index + MAP_ENTRY_VALUE] = eval_copied(ev, element.value) or_return
 	}
-	literal := Eval_Value{kind = .Aggregate, type = v.type, elements = elements}
+	literal := Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}
 	if is_map {
 		return map_deduplicate(ev, literal)
 	}
@@ -173,7 +173,7 @@ eval_make :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success: b
 		}
 	}
 	if checked.fallible {
-		return eval_named_union(ev, v.type, "ok", made)
+		return eval_named_union(ev, unconverted_type(v), "ok", made)
 	}
 	return made, true
 }
@@ -382,18 +382,19 @@ eval_count :: proc(ev: ^Evaluator, value: Eval_Value, span: Span) -> (out: int, 
 	return int(number), true
 }
 
-// What `append` adds, or a call packs, in written order; a spread adds a copy of
-// each element it views (design.md "Variadic parameters").
+// What `append` adds, or a call packs as `pack`, in written order; a spread adds a
+// copy of each element it views, or its address where a `..^T` pack lends it
+// (design.md "Variadic parameters").
 @(private)
-eval_appended :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: []Eval_Value, success: bool) {
+eval_appended :: proc(ev: ^Evaluator, v: ^Expr_Call, pack := INVALID_TYPE) -> (out: []Eval_Value, success: bool) {
 	added := make([dynamic]Eval_Value, 0, len(v.variadic_pack), ev.alloc)
 	if v.variadic_forwards {
-		eval_append_spread(ev, &added, v.bound[v.variadic_slot]) or_return
+		eval_append_spread(ev, &added, v.bound[v.variadic_slot], pack) or_return
 		return added[:], true
 	}
 	for operand in v.variadic_pack {
 		if operand.spread {
-			eval_append_spread(ev, &added, operand.value) or_return
+			eval_append_spread(ev, &added, operand.value, pack) or_return
 			continue
 		}
 		copied := eval_copied(ev, operand.value) or_return
@@ -403,9 +404,14 @@ eval_appended :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: []Eval_Value, succ
 }
 
 @(private = "file")
-eval_append_spread :: proc(ev: ^Evaluator, added: ^[dynamic]Eval_Value, spread: Expr) -> bool {
+eval_append_spread :: proc(ev: ^Evaluator, added: ^[dynamic]Eval_Value, spread: Expr, pack: Type_Id) -> bool {
 	viewed := eval_expr(ev, spread) or_return
-	for element in viewed.elements {
+	_, lends := checked_spread_lends(ev.k.c, expr_base(spread).type, pack)
+	for &element in viewed.elements {
+		if lends {
+			append(added, Eval_Value{kind = .Nil, type = slice_element(ev.k.c, pack), target = &element})
+			continue
+		}
 		copied := copy_value(ev, element) or_return
 		append(added, copied)
 	}

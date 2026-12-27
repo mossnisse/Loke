@@ -2059,6 +2059,17 @@ checklist.
   (found) { break; } else { at += 1; continue; } }`, compiles where the procedure wrote a parameter
   before the loop ([Branch statements](docs/design.md#branch-statements)). The compiler stopped on
   an internal assertion, since 0.10.0.
+- An array literal given as a slice has the same value at compile time as at run time ([Compile-time
+  procedure evaluation](docs/design.md#compile-time-procedure-evaluation)). `[5]int{one(), 3 = two()}`
+  given to a `[]int` parameter had two elements where a constant was made from the call.
+- A constant can be made by a call that gives a `..^T` pack its elements ([Compile-time procedure
+  evaluation](docs/design.md#compile-time-procedure-evaluation)). `SUM :: sum(1, 2);` was `L0343`,
+  "this dereferences a nil pointer".
+- Compile-time evaluation copies text and makes it from bytes and runes ([string type
+  conversions](docs/design.md#string-type-conversions)): `copy`, `to_runes`, `to_c_view`,
+  `string.from_utf8`, `string.from_runes`, `string_view.from_utf8`, `string_view.from_utf8_prefix`,
+  `cstring_view.from_bytes`, and with them `strings.copy`, `strings.to_upper`, and
+  `strings.to_lower`. Each was `L0341`.
 
 ## [0.11.0] - 2026-12-06
 
