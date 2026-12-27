@@ -8460,8 +8460,29 @@ relink :: proc(list: ^mut List) {
 ```
 
 A value given by its place, `inout` or as a receiver, hands over the carriers it holds in the same
-way, as does a procedure value what it captured. Dropping a value whose `drop` hook runs is a call
-given that value, and so is a copy that runs a written `hook(copy)`.
+way, as does a procedure value what it captured.
+
+Some calls are made by the language and not written. Each is a call given the value it is made for:
+
+- the `drop` hook that dropping a value runs, and the `hook(copy)` that copying one runs;
+- a type's own `==` or `hash` where a value it is part of is compared or hashed, and where it is part of
+  a map's key that an operation looks up or stores, given the key and those in the map;
+- a type's own `<` where a sort compares elements;
+- the `iter` and `next` of a `foreach`, and those an adapter in its header wraps, where `next` is
+  given what the iterator holds at each step.
+
+So a borrow through what the value holds is not in use across one that may write through it:
+
+```loke
+Key :: struct { items: ^mut [dynamic]int }     // its own `==` clears `items^`
+Row :: struct { key: Key }
+
+same :: proc(a, b: Row) {
+	view := a.key.items^[:];
+	equal := a == b;     // ERROR: calls `==` of `Key`, which may write `items^`
+	fmt.println(view[0], equal);
+}
+```
 
 A caller may give one read-only pointer or view twice, and what it leads to keeps
 its capability, so two may lead to one mutable carrier. A body therefore takes a
@@ -11414,7 +11435,9 @@ parallel {
 ```
 
 A call or a task given such a carrier, or storage that leads to one, reaches through it,
-whatever its body does with it. A procedure with a window of its own may reach through a
+whatever its body does with it. That holds of the [calls the language makes
+itself](#weakening-and-reborrows) too, and of the `format` that prints an argument of `assert` or
+`panic` or a failure `main` returns. A procedure with a window of its own may reach through a
 parameter there, and only its caller knows where the argument came from. So its reach
 effect also says which of its parameters, along which paths, it reaches through in the
 window of a block it runs, itself or in what it calls, and a call that gives it what a

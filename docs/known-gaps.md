@@ -23,19 +23,6 @@ A pointer in the same place is an address in the shared object, and a slice of a
 could be one with a length. For the same reason a pointer to an element of a constant slice,
 `&L[0]` with `L :: []int{1, 2};`, is no constant (`L0341`).
 
-### An implicit call that runs a block is not checked for what its operand holds
-
-design.md "Globals while tasks run" refuses a call that reaches through what a global stores while tasks
-it started run. A written call, a `drop` or `copy` hook, and an operator are checked, but not what the
-language calls without either: a type's own `==`, `hash`, or `<` where it compares parts, hashes a key, or
-sorts, and an iterator's `next`. Such a procedure would have to open a `parallel` block itself:
-
-```loke
-S :: struct { v: []mut int }               // `values: []mut int` is a global
-impl S { equal :: operator(==) proc(a, b: S) -> bool { parallel { spawn work(); a.v[0] += 1; } return true; } }
-f :: proc() -> bool { one := [1]S{S{values}}; return one == one; }
-```
-
 ### A borrow from a `self: ^` slot of a `dyn` parameter cannot be returned
 
 design.md "Borrowed dynamic interface values" gives a slot the viewed value, which outlives a procedure
@@ -129,6 +116,8 @@ f :: proc() { x := E{}; q := container.Small_Array(^mut E, 2){}; q.append(&mut x
   that a program's iterator lends each element once.
 - `Priority_Queue` gives its order two elements by value, `less(values[at], values[parent])`, and
   nothing tells the checker that `at` and `parent` differ.
+- A sort is refused for the same reason: `core:slice` compares `less(values[a], values[b])` for
+  such an element, so `xs.sort()` is ten errors there.
 - `Ordered_Map` gets about 60 errors. Its nodes are deeper than the checker tells places apart, so
   moving one entry is held to touch the others.
 

@@ -1238,7 +1238,7 @@ walk_flow_return :: proc(graph: ^Flow_Graph, s: ^Stmt_Return) {
 	}
 	emit_cleanups(graph, 0, s, returning = returning, failing = failing)
 	graph.returning = outer
-	prov_entry_report_effects(graph, s.span)
+	prov_entry_report_effects(graph, held, s.span)
 	if len(held) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = expr_span(value.expr)})
 	}
@@ -1857,7 +1857,7 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 		if s.kind == .Protocol {
 			// The iterator was given the place, and an element may be anything it was given.
 			iterated = prov_join(graph, iterated, through)
-			prov_iteration_call_effects(graph, s.iter_symbol, expr_span(s.iterable), prov_drop_region(graph, s.iterable))
+			prov_iteration_call_effects(graph, s.iter_symbol, iterated, expr_span(s.iterable), prov_drop_region(graph, s.iterable))
 		}
 	}
 	if graph.mode != .Lifecycle {
@@ -1913,7 +1913,7 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 	}
 	// design.md "Iteration protocol": each step of a protocol loop calls `next`.
 	if graph.mode != .Lifecycle && s.kind == .Protocol {
-		prov_iteration_call_effects(graph, s.next_symbol, expr_span(s.iterable), prov_drop_region(graph, s.iterable))
+		prov_iteration_call_effects(graph, s.next_symbol, iterated, expr_span(s.iterable), prov_drop_region(graph, s.iterable))
 	}
 
 	body := new_flow_block(graph)
@@ -1933,7 +1933,7 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 		// A step of a built-in traversal that does not lend its element clones it
 		// out of the source. A protocol's `next` hands back what it hands back.
 		if s.kind != .Protocol && !s.borrows && !place_loop && s.element_type != INVALID_TYPE {
-			prov_copy_effects(graph, s.element_type, expr_span(s.iterable))
+			prov_copy_of_held_effects(graph, s.element_type, elements, expr_span(s.iterable))
 		}
 		prov_bind_foreach(graph, s, iterated, elements, through)
 	}
@@ -2098,14 +2098,14 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 		!expression_is_borrowed_place(s.subject)
 	held := len(graph.held)
 	defer resize(&graph.held, held)
-	subject, tested: []int
+	subject, tested, tested_held: []int
 	if graph.mode != .Lifecycle && s.kind == .Value {
 		// Each test reads the subject once its value is evaluated.
 		values_write := false
 		for c in s.cases {
 			values_write ||= prov_indices_may_write(graph.k.c, c.values)
 		}
-		tested = prov_walk_operand(graph, s.subject, values_write)
+		tested, tested_held = prov_walk_operand(graph, s.subject, values_write)
 	} else if graph.mode == .Lifecycle && s.kind != .Value && !consumes {
 		append(&graph.held, ..walk_flow_reads(graph, s.subject))
 	} else {
@@ -2133,9 +2133,9 @@ walk_flow_switch :: proc(graph: ^Flow_Graph, s: ^Stmt_Switch) -> []int {
 			}
 			for value in c.values {
 				test := begin_full_expression(graph)
-				walk_flow_expr(graph, value)
+				held := walk_flow_expr(graph, value)
 				if graph.mode != .Lifecycle && s.subject != nil {
-					prov_equality_effects(graph, expr_base(s.subject).type, expr_span(value))
+					prov_equality_effects(graph, expr_base(s.subject).type, prov_join(graph, tested_held, held), expr_span(value))
 					prov_release_hold(graph, tested, expr_span(value))
 				}
 				end_full_expression(graph, test, value)
@@ -2348,9 +2348,9 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 			link(graph, graph.current, merge)
 			graph.current = merge
 		} else if prov {
-			hold := prov_walk_operand(graph, first, prov_expr_may_write(graph.k.c, second))
-			walk_flow_expr(graph, second)
-			prov_operator_effects(graph, v)
+			hold, held := prov_walk_operand(graph, first, prov_expr_may_write(graph.k.c, second))
+			held = prov_join(graph, held, walk_flow_expr(graph, second))
+			prov_operator_effects(graph, v, held)
 			prov_note_fresh_owner(graph, v)
 			prov_release_hold(graph, hold, v.span)
 		} else {
@@ -2467,7 +2467,7 @@ walk_flow_composite :: proc(graph: ^Flow_Graph, v: ^Expr_Composite) -> []int {
 			prov_hold_owner(graph, element.value)
 			prov_repeated_element_effects(graph, v, prov_type(graph, v), index, loans)
 			// Each entry is inserted once its value is evaluated.
-			if is_map { prov_key_effects(graph, prov_type(graph, v), v.span) }
+			if is_map { prov_key_effects(graph, prov_type(graph, v), nil, v.span) }
 		}
 	}
 	return nil
@@ -2594,7 +2594,7 @@ walk_flow_or_return :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix, operand_loans:
 		held := prov_or_return_escape(graph, v, operand_loans)
 		emit_cleanups(graph, 0, v, failing = true)
 		graph.returning = outer
-		prov_entry_report_effects(graph, v.span)
+		prov_entry_report_effects(graph, held, v.span)
 		if len(held) > 0 {
 			prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = v.span})
 		}

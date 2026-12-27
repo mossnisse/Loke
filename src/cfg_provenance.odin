@@ -71,6 +71,12 @@ prov_join :: proc(graph: ^Flow_Graph, a, b: []int) -> []int {
 }
 
 @(private)
+prov_join_all :: proc(graph: ^Flow_Graph, sets: [][]int) -> (all: []int) {
+	for set in sets { all = prov_join(graph, all, set) }
+	return
+}
+
+@(private)
 prov_new_root :: proc(graph: ^Flow_Graph, kind: Root_Kind, span: Span, name: string) -> Root_Id {
 	append(&graph.roots, Prov_Root{kind = kind, span = span, name = name, param_index = -1, content = -1})
 	return Root_Id(len(graph.roots) - 1)
@@ -186,6 +192,7 @@ prov_composite_content :: proc(graph: ^Flow_Graph, v: ^Expr_Composite, content: 
 	held := make([dynamic]int, 0, len(v.elements), graph.alloc)
 	// A borrow an element takes, which lasts until the literal is built.
 	borrows := make([dynamic]int, 0, len(v.elements), graph.alloc)
+	keys := make([dynamic]int, graph.alloc) // what the keys hold
 	last_write := -1
 	for element, index in v.elements {
 		if prov_expr_may_write(graph.k.c, element.key) || prov_expr_may_write(graph.k.c, element.value) {
@@ -194,10 +201,11 @@ prov_composite_content :: proc(graph: ^Flow_Graph, v: ^Expr_Composite, content: 
 	}
 	for element, index in v.elements {
 		key_lent: []int
-		// Each entry is inserted once its value is evaluated (`prov_key_effects`).
+		// Each entry is inserted once its value is evaluated (`prov_key_effects`), beside
+		// the keys of those before it.
 		defer if is_map {
 			prov_use_lent_place(graph, key_lent, v.span)
-			prov_key_effects(graph, literal_type, v.span)
+			prov_key_effects(graph, literal_type, keys[:], v.span)
 		}
 		if is_map {
 			loans := walk_flow_expr(graph, element.key)
@@ -208,6 +216,7 @@ prov_composite_content :: proc(graph: ^Flow_Graph, v: ^Expr_Composite, content: 
 			if len(loans) > 0 && (prov_expr_may_write(graph.k.c, element.value) || index < last_write) {
 				loans = prov_capture(graph, loans, expr_span(element.key))
 			}
+			append(&keys, ..loans)
 			entry := prov_extend(graph, nil, prov_map_entry_step(graph, literal_type, element.key))
 			key_type := prov_type(graph, element.key)
 			append(&parts, Part{loans, prov_extend(graph, entry, proj_field(PROJ_MAP_KEY)), key_type, true})
@@ -739,19 +748,13 @@ prov_overwritten_drop_use :: proc(graph: ^Flow_Graph, type: Type_Id, root: Root_
 // `held`, so it may write through each mutable carrier there.
 @(private)
 prov_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
-	if type_drop_runs_hook(graph.k.c, type) && type_holds_or_leads_to_mutable(graph.k.c, type) {
-		prov_write_held(graph, held, id, span, "drop")
-		prov_hook_task_arguments(graph, type_drop_hooks(graph.k.c, type), held, span)
-	}
+	prov_give_implicitly(graph, type_drop_hooks(graph.k.c, type), held, span, "drop", id)
 }
 
 // `prov_hook_writes` for a `hook(copy)`, given the value a copy is made of.
 @(private)
 prov_copy_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
-	if type_holds_or_leads_to_mutable(graph.k.c, type) && len(type_copy_hooks(graph.k.c, type)) > 0 {
-		prov_write_held(graph, held, id, span, "copy")
-		prov_hook_task_arguments(graph, type_copy_hooks(graph.k.c, type), held, span)
-	}
+	prov_give_implicitly(graph, type_copy_hooks(graph.k.c, type), held, span, "copy", id)
 }
 
 @(private)
@@ -1617,6 +1620,9 @@ prov_read_index :: proc(graph: ^Flow_Graph, v: ^Expr_Index) -> []int {
 	prov_hold_owner(graph, v.operand)
 	for index in v.indices {
 		loans = prov_join(graph, loans, walk_flow_expr(graph, index))
+	}
+	if type := prov_type(graph, v.operand); underlying_kind(graph.k.c, type) == .Map {
+		prov_key_effects(graph, type, loans, v.span)
 	}
 	// The operand was found before its indices and is read after them.
 	if prov_indices_may_write(graph.k.c, v.indices) {

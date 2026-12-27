@@ -85,10 +85,7 @@ prov_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 @(private)
 prov_lend_to_tasks :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, actuals: [][]int) {
 	c := graph.k.c
-	if !c.global_writes_ready || c.thread_facts_pending || !c.thread_summaries_wanted {
-		return
-	}
-	if graph.mode == .Prov_Diagnose && len(c.lent_globals) == 0 && len(c.thread_exit_drops) == 0 {
+	if !prov_checks_lent_to_tasks(graph) {
 		return
 	}
 	input := prov_input_call(graph, v)
@@ -103,13 +100,28 @@ prov_lend_to_tasks :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, act
 	}
 	target, known := call_effect(c, v)
 	target.span = v.span
-	if !known || !effect_call_spawns(c, graph.literal.symbol, target) {
+	if known {
+		prov_lend_to_tasks_of(graph, target, lent, v.span)
+	}
+}
+
+@(private = "file")
+prov_checks_lent_to_tasks :: proc(graph: ^Flow_Graph) -> bool {
+	c := graph.k.c
+	return c.global_writes_ready && !c.thread_facts_pending && c.thread_summaries_wanted &&
+	       (graph.mode != .Prov_Diagnose || len(c.lent_globals) > 0 || len(c.thread_exit_drops) > 0)
+}
+
+// `prov_lend_to_tasks` for a call of `target` given what holds `lent`.
+@(private = "file")
+prov_lend_to_tasks_of :: proc(graph: ^Flow_Graph, target: Effect_Call, lent: []int, span: Span) {
+	if !effect_call_spawns(graph.k.c, graph.literal.symbol, target) {
 		return
 	}
 	if graph.mode != .Prov_Diagnose {
 		graph.summary_only = true
 	} else {
-		prov_emit(graph, Prov_Event{kind = .Task_Call, sources = prov_join(graph, lent, prov_load_deep(graph, lent, v.span)), span = v.span})
+		prov_emit(graph, Prov_Event{kind = .Task_Call, sources = prov_join(graph, lent, prov_load_deep(graph, lent, span)), span = span})
 	}
 }
 
@@ -148,20 +160,47 @@ prov_task_arguments :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, ac
 	}
 }
 
-// `prov_task_arguments` for the lifecycle hooks `hooks`, each a call given a value that
-// holds `held`.
+// The language calls each of `callees` itself, as a lifecycle hook, an `==`, or an iterator's
+// `next`, and gives it a value that holds `held`. As for a written call, what the value holds
+// is in use, the callee may write through the mutable carriers its parameter has, and it may
+// reach through them while tasks run, its own or this body's. `id` is what holds the value,
+// if it has a name.
 @(private)
-prov_hook_task_arguments :: proc(graph: ^Flow_Graph, hooks: []Symbol_Id, held: []int, span: Span) {
+prov_give_implicitly :: proc(graph: ^Flow_Graph, callees: []Symbol_Id, held: []int, span: Span, verb: string, id := INVALID_SYMBOL) {
 	c := graph.k.c
-	for hook in hooks {
-		target := Effect_Call{callee = hook}
-		if !prov_checks_task_arguments(graph, target) {
-			continue
+	if len(callees) == 0 || len(held) == 0 {
+		return
+	}
+	prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span})
+	for callee in callees {
+		if type_holds_or_leads_to_mutable(c, symbol_of(c, callee).params[0]) {
+			prov_write_held(graph, held, id, span, verb)
+			break
 		}
-		for part in call_parts(c, graph.literal.symbol, target, open = true) {
-			if summary, _ := window_of_part(c, part); summary != nil {
-				prov_task_argument(graph, part, {}, prov_join(graph, held, prov_load_deep(graph, held, span)), span)
-			}
+	}
+	for callee in callees {
+		prov_give_beside_tasks(graph, {callee = callee}, held, span)
+	}
+}
+
+// What a call of `target`, given a value that holds `held`, may reach through it while
+// tasks run, the call's own or this body's.
+@(private)
+prov_give_beside_tasks :: proc(graph: ^Flow_Graph, target: Effect_Call, held: []int, span: Span) {
+	if len(held) == 0 {
+		return
+	}
+	c := graph.k.c
+	prov_reach_handed(graph, held, span)
+	if prov_checks_lent_to_tasks(graph) {
+		prov_lend_to_tasks_of(graph, target, held, span)
+	}
+	if !prov_checks_task_arguments(graph, target) {
+		return
+	}
+	for part in call_parts(c, graph.literal.symbol, target, open = true) {
+		if summary, _ := window_of_part(c, part); summary != nil {
+			prov_task_argument(graph, part, {}, prov_join(graph, held, prov_load_deep(graph, held, span)), span)
 		}
 	}
 }

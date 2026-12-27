@@ -436,7 +436,7 @@ prov_unbound_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, spaw
 	prov_call_resets(graph, v)
 	{
 		prov_task_effects_scope(graph, spawned)
-		prov_call_effects(graph, v)
+		prov_call_effects(graph, v, nil)
 	}
 	if !spawned {
 		prov_task_arguments(graph, v, callee, nil)
@@ -653,7 +653,7 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	prov_call_thread_checks(graph, v)
 	{
 		prov_task_effects_scope(graph, spawned)
-		prov_call_effects(graph, v)
+		prov_call_effects(graph, v, actuals)
 		prov_argument_drop_effects(graph, v)
 	}
 	if !spawned {

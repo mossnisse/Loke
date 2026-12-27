@@ -1,0 +1,59 @@
+// design.md "Weakening and reborrows", "Globals while tasks run", "Global write effects": what a
+// call the language makes itself does with the value it is given, and to a global.
+// `implicit_call_matrix` crosses these with every kind of place.
+package main;
+
+import "core:fmt";
+
+Key :: struct { items: ^mut [dynamic]int }
+impl Key {
+	equal :: operator(==) proc(a, b: Key) -> bool { b.items^.clear(); return true; }
+	hash :: proc(self, seed: uint) -> uint { return seed; }
+}
+Row :: struct { key: Key }
+
+compared :: proc(a, b: Row) {
+	view := a.key.items^[:];
+	equal := a == b; // ERROR
+	fmt.println(view[0], equal);
+}
+looked_up :: proc(rows: ^map[Key]int, key: Key) {
+	view := key.items^[:];
+	fmt.println(rows^[key]); // ERROR
+	fmt.println(view[0]);
+}
+
+Steps :: struct { items: ^mut [dynamic]int }
+impl Steps { next :: proc(self: inout) -> Option(int) { return self.items^.pop(); } }
+Popping :: struct { items: ^mut [dynamic]int }
+impl Popping { Element :: int; iter :: proc(self) -> Steps { return {self.items}; } }
+
+stepped :: proc(all: Popping) {
+	view := all.items^[:];
+	foreach (n in all) { fmt.println(n, view[0]); } // ERROR
+}
+
+// Each runs a block, and reaches through what the global stores while its task runs.
+values: [1]int;
+stored: []mut int;
+work :: proc() {}
+Shared_Key :: struct { v: []mut int }
+impl Shared_Key {
+	equal :: operator(==) proc(a, b: Shared_Key) -> bool { parallel { spawn work(); a.v[0] += 1; } return true; }
+}
+windowed :: proc() -> bool { one := [1]Shared_Key{Shared_Key{stored}}; return one == one; } // ERROR
+
+// A key's own `hash` counts wherever the map is found.
+log: [dynamic]int;
+Logged :: struct { n: int }
+impl Logged {
+	equal :: operator(==) proc(a, b: Logged) -> bool { return a.n == b.n; }
+	hash :: proc(self, seed: uint) -> uint { log.clear(); return seed; }
+}
+Table :: struct { rows: map[Logged]int }
+pointed :: proc(rows: ^map[Logged]int) { view := log[:]; n := rows^[Logged{1}]; fmt.println(view[0], n); } // ERROR
+viewed :: proc(tables: []Table) { view := log[:]; n := tables[0].rows[Logged{1}]; fmt.println(view[0], n); } // ERROR
+made :: proc() -> map[Logged]int { return {}; }
+returned :: proc() { view := log[:]; n := made()[Logged{1}]; fmt.println(view[0], n); } // ERROR
+
+main :: proc() {}

@@ -821,11 +821,11 @@ prov_write_held :: proc(graph: ^Flow_Graph, held: []int, id: Symbol_Id, span: Sp
 	}
 	prov_emit(graph, Prov_Event{kind = .Load, slot = reached, into = into, load = .At_Once, span = span, repeats_inner = true})
 	prov_write_reached(graph, reached, span, verb)
-	// The load reads the carriers of a named place, and not those of a value.
+	// The load reads what the slots lead to, and not a carrier that a slot is itself.
 	for slot in others {
 		as := prov_held_in(graph, slot)
 		mutable := as.carrier && as.mutable || prov_slot_is_reborrow(graph, slot, mutable_only = true)
-		if mutable && !prov_slot_is_stored(graph.prov_slots[slot]) {
+		if mutable {
 			prov_write_through(graph, prov_one(graph, slot), nil, span, verb)
 		}
 	}

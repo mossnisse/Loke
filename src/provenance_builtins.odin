@@ -86,7 +86,7 @@ prov_builtin_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> (result: []int, 
 				prov_hold_owner(graph, argument)
 			}
 			for argument in reports {
-				prov_report_effects(graph, prov_type(graph, argument), expr_span(argument))
+				prov_report_effects(graph, prov_type(graph, argument), prov_join(graph, reported, reach), expr_span(argument))
 			}
 			prov_read_printed_reach(graph, reach, v.span)
 			if len(reported) > 0 {

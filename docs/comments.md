@@ -7498,6 +7498,20 @@ pointer runs it needs no rule of its own: the second parameter is a copy of the 
 are known. Its price is one more solve for each way two pointers may be one, in the bodies that
 have two.
 
+### A call the language makes is checked as one that is written
+
+`a == b` compares two arrays by calling the element's own `==`, and `foreach` calls `next`. Each may
+write through what it is given, and may run a `parallel` block, so a check that sees only written
+calls accepts `view := row.items^[:]; rows == others; print(view[0]);` where that `==` clears
+`items^`. The alternative was a rule against the bodies: an `==` or a `hash` that writes
+through its operands, or runs a block, would be an error where it is declared. It suits those two, which
+nobody means to write so, but not `next`, `iter`, or `drop`, whose purpose is often to change what the
+value leads to, so the check at the call is needed whatever the bodies may do, and
+one rule for them all is less to know.
+
+Such a call is judged by its parameter's type, as a written one is, and not by what its body does.
+A type whose operators and hooks are given no mutable pointer or view loses nothing by it.
+
 ### A borrow kept in a global protects only its storage
 
 `shared = table[:];` in one procedure and `table.clear();` in another are each legal, and

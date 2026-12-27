@@ -1,0 +1,21 @@
+L0641
+@17:11
+`a` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@22:14
+`key` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@33:16
+`all` cannot be used here: a read-only reborrow of it is still in use
+L0731
+@44:79
+`equal` is given what `stored` stores, and reaches through it while tasks it started may be running: `stored` holds `[]mut int`, through which another thread may write as well
+L0512
+@54:63
+`log` cannot be modified by `hash` here: a read-only slice of it is still in use
+L0512
+@55:56
+`log` cannot be modified by `hash` here: a read-only slice of it is still in use
+L0512
+@57:43
+`log` cannot be modified by `hash` here: a read-only slice of it is still in use

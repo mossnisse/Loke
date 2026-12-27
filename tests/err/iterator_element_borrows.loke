@@ -140,7 +140,7 @@ mutable_twice :: proc() {
 	list := [1]^mut int{&mut a};
 	links := Links{list[:]};
 	first := &mut b;
-	foreach (x in links) { first = x; }
+	foreach (x in links) { first = x; } // the next step's `next` may use it
 	foreach (x in links) { x^ = 1; }
 	first^ = 2;
 }

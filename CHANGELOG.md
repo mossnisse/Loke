@@ -34,6 +34,20 @@ checklist.
   `L0512`. Writing elements of the table, sorting it, and reading both stay legal. Upgrade by assigning
   the view (`shared = {};`, or a new one) after the release and before it is read, or by
   keeping an index in place of the view.
+- A call that the language makes itself uses what the value it is given holds, as a written call does
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)): a type's own `==` or `hash`
+  where a record, an array, or a map's key it is part of is compared or hashed, its `<` in a sort, and an iterator's
+  `iter` and `next`. With `view := row.key.items^[:]`, `rows == others` and `foreach (x in row)` were accepted
+  where the `==` or `next` clears `items^`, and `view` then read freed memory. It is `L0641`. One that
+  runs a `parallel` block and is given what a global stores is `L0731`, and one given a mutable
+  borrow of a global its tasks may read is `L0511`. Upgrade by ending the use of `view` before
+  the comparison, the lookup, or the loop. A mutable pointer that a loop copies out of an element may not
+  be used after the next step, as it already could not with `next` called by name.
+- A map index reached through a pointer or a view, `rows^[key]` or `tables[0].rows[key]`, or made of a
+  map a call returned, counts what the key's own `hash` and `==` do, as `rows[key]` did ([Global write
+  effects](docs/design.md#global-write-effects)). With a `hash` that clears the global `log`, `view := log[:];
+  rows^[key]; print(view[0]);` was accepted, and read freed memory. It is `L0512`, and in a task,
+  a write of a global there is `L0731`. Upgrade by indexing before the view is taken or after its last use.
 - A pointer or view that a call takes from two or more loads below its argument is of the place it was
   read from, whichever way the caller then writes that place ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). With `view_of` returning `n.row.items^[:]`,
