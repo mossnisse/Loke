@@ -103,42 +103,6 @@ on failure, as needed for an unsaved file. Test failed expansion of a readable
 directory separately from a missing file and a
 [junction](comments.md#relative-imports-through-a-junction).
 
-### Fallible insertion copies an owned element
-
-[Container insertion](design.md#container-insertion) transfers a temporary
-or `move(x)` in both forms. Here the array has spare capacity. The first
-insertion succeeds, but the second tries to copy `x` and returns `.err`,
-so the program panics.
-
-```loke
-package main;
-
-Item :: struct { n: int }
-impl Item {
-	copy_item :: hook(copy) proc(self, allocator: Allocator) -> Result(Item, Allocator_Error) {
-		return .err({});
-	}
-}
-
-main :: proc() {
-	xs := [dynamic]Item{};
-	xs.reserve(2);
-	xs.insert(0, Item{1});
-	x := Item{2};
-	xs.try_insert(0, move(x)) or_else panic("unexpected copy");
-	assert(xs.len() == 2);
-}
-```
-
-The same hook makes `xs.try_append(Item{3})` fail. On an empty
-`map[int]Item`, both `m.try_insert(1, Item{4})` and
-`m.try_find_or_insert(2, Item{5})` fail too.
-[`consumed_element_slot`](../src/emit_llvm_calls.odin) treats copyable
-elements specially for fallible calls. The [ownership test](../tests/run/container_insert_ownership.loke)
-currently [expects a copy](../tests/run/container_insert_ownership.expected)
-for a temporary passed to the map's `try_insert`. Test with a refusing
-hook as well, since here the extra copy changes the result of the call.
-
 ### A container keeps the source region of an element it cloned
 
 [Region tracking](design.md#region-tracking) checks what the copy keeps.

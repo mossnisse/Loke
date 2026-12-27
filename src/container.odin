@@ -209,9 +209,8 @@ call_container_op :: proc(c: ^Compiler, v: ^Expr_Call) -> Container_Op {
 // Whether a member is a `try_` spelling, read from its signature: it answers
 // the allocation's status, or `try_find_or_insert` a `Result` holding the slot,
 // where the panicking spelling answers nothing or the slot itself. design.md
-// "Container insertion": a `try_` form takes a copyable element by copy, so a
-// failure leaves the caller's argument untouched, and drops a move-only one it
-// was handed.
+// "Container insertion": a failure leaves a borrowed place as it was, and drops
+// an element that was handed over.
 container_member_is_fallible :: proc(c: ^Compiler, symbol: ^Symbol) -> bool {
 	return symbol.result != INVALID_TYPE &&
 		(symbol.result == c.alloc_result_type || symbol.container_op == .Map_Find_Or_Insert && type_is_union(c, symbol.result))

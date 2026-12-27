@@ -1145,6 +1145,10 @@ checklist.
 
 ### Fixed
 
+- `try_append`, `try_insert`, and `try_find_or_insert` take over a temporary or a `move(x)` as the forms
+  that panic do, instead of copying it and dropping the original ([Container
+  insertion](docs/design.md#container-insertion)). A copy hook that refuses made them fail with room to
+  spare.
 - A call given a record or a closure that holds a read-only borrow beside a mutable one only reads
   through the read-only one ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). `each(&list^.items, f)`, with `f` a closure

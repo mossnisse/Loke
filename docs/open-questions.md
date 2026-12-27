@@ -224,8 +224,7 @@ value := m[1].try_clone(m.allocator()) or_return;
 m.try_insert(2, move(value)) or_return;
 ```
 
-The second form can currently [copy the moved value again](known-gaps.md#fallible-insertion-copies-an-owned-element).
-Fix that before comparing costs. Also check that an independent copy
+Before comparing costs, check that an independent copy
 [loses the old backing region](known-gaps.md#a-container-keeps-the-source-region-of-an-element-it-cloned).
 
 **Recommendation.** Investigate direct built-in insertions first. The

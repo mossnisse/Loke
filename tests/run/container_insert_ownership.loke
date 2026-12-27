@@ -6,9 +6,9 @@ import "core:sync";
 // design.md "Container insertion": a temporary or `move(x)` transfers into the
 // container. A borrowed place would be copied, and copying a `Copied` may
 // allocate, so the copy is written `.clone()` and is then a temporary; a spread
-// would copy every element, so its elements are cloned one by one. A `try_`
-// form copies in on success itself, so it takes the place as it is. The drop
-// count closes the books: 21 values written here plus 12 clones.
+// would copy every element, so its elements are cloned one by one. `try_insert`
+// is given a place as it is, to copy it itself. The drop count closes the books:
+// 21 values written here plus 11 clones.
 
 clones: sync.Atomic(int);
 drops: static int = 0;

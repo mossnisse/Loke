@@ -649,7 +649,8 @@ emit_refusable_pack_copy :: proc(
 
 // The container insertion slot whose element the callee consumes, or -1.
 // design.md "Container insertion": a move-only element is always handed over,
-// and so is an owned one of any type, through the member's consuming body.
+// and so is an owned one of any type, through the member's consuming body. A
+// `try_` form that fails drops what it was handed.
 @(private = "file")
 consumed_element_slot :: proc(e: ^Emitter, symbol: ^Symbol, call_node: ^Expr_Call) -> (slot: int, consuming_body: bool) {
 	if symbol == nil || len(symbol.params) == 0 {
@@ -660,21 +661,8 @@ consumed_element_slot :: proc(e: ^Emitter, symbol: ^Symbol, call_node: ^Expr_Cal
 		return -1, false
 	}
 	lifecycle := emit_lifecycle(e, container_element(e.c, symbol.params[0]))
-	// A move-only element is handed over by every form; a failed `try_` form
-	// drops it.
 	if lifecycle.clone_disabled {
 		return slot, false
-	}
-	// A copyable element goes to a `try_` form by copy, so a failure leaves the
-	// argument with the caller. A built pack still goes to the lending body,
-	// which copies each element itself and so reports a failed copy; the caller
-	// keeps and drops the pack.
-	if container_member_is_fallible(e.c, symbol) {
-		if symbol.container_op != .Append || !lifecycle.managed || call_node == nil ||
-		   !call_node.is_variadic || call_node.variadic_forwards {
-			return -1, false
-		}
-		return -1, true
 	}
 	if !lifecycle.managed || call_node == nil || slot >= len(call_node.bound) {
 		return -1, false
@@ -796,8 +784,7 @@ emit_call_operands :: proc(
 				out.refused_pack = packed
 			}
 			if lends {
-				// Nothing owned crosses into a `try_` form: it copies every element.
-				out.owned_flags = consumed == pack && packed.cleanup.kind == .Array ? packed.cleanup.array_flags : "null"
+				out.owned_flags = packed.cleanup.kind == .Array ? packed.cleanup.array_flags : "null"
 			}
 			operands[index] = packed.value
 			out.pack_cleanup = packed.cleanup
