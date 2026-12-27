@@ -146,6 +146,7 @@ still walks the AST directly.
 | `Prov_Summary` | Provenance events while cross-procedure summaries settle. |
 | `Prov_Diagnose` | Provenance events for checking each body's borrows and regions. |
 | `Prov_Lent_Twice` | As `Prov_Diagnose`, with two read-only parameters leading to one mutable carrier. |
+| `Prov_Standing` | As `Prov_Diagnose`, with each global holding what any body may leave there of another. |
 
 Each body/mode/summary round gets a fresh graph. Provenance construction
 preserves settled lifecycle annotations and makes no lasting compiler mutations;
@@ -208,6 +209,19 @@ from the positions, which would tell the two apart. Only borrow conflicts that
 the first check did not report are kept, so a body's summaries, escape levels,
 and what its callers see do not depend on this. Few bodies have two such
 pointers; the others are found by their parameters' types (`type_lent_storage`).
+
+Once every body is reported, `check_standing_borrows`
+([provenance_standing.odin](../src/provenance_standing.odin)) checks the borrows that one global
+holds of what another owns, between bodies (design.md "Borrows between globals"). Each
+body's last solve has listed what it leaves in a global (`note_standing_borrows`). Where none of
+these is of storage something can release, which is so in most programs, there is nothing
+more to do. Otherwise the bodies that name such a global, and those that call one of them, are solved in
+`Prov_Standing`, callees first and again when a summary they read grew
+(`Standing_Summary`). In that mode a global's slots begin with the borrows, a call is one
+event that uses what its callee uses and releases what it releases, and only a
+release is a conflict. An access says whether it leaves the storage in place
+(`Prov_Event.keeps_storage`), and a container operation's effects say so for it
+(`container_op_releases`). The check runs on one thread, as each body reads the others' summaries.
 
 ### Passes over the bodies
 
@@ -590,6 +604,7 @@ behavioral controls for all of it.
 | Where a value may point once solved, and the place loans it came through | `Row_Bits`, `Prov_Pointing`, `settle_pointing`, `came_through` in `borrow.odin`; `accessed_apart` in `borrow_report.odin`; `prov_add_pointing` in `provenance_offsets.odin` |
 | What a block keeps of the solver's tables, in pages shared with its neighbors, and each row of reaching loans or reborrows once | `block_table_take`, `reach_row_written`, `reach_settle`, `reach_load`, `Interned_Rows` in `borrow_tables.odin` |
 | Where in what a parameter reaches a value was loaded from, past the loads its loans tell apart | `Positions`, `lent_where_accessed`, `copied_where_read` in `borrow_positions.odin`; `lent_to_a_holder`, `shared_depth_precision` in `borrow_report.odin`; `prov_paths_below` in `provenance_parameters.odin` |
+| What one global holds of another's storage between bodies | `check_standing_borrows`, `Standing_Borrow`, `Standing_Summary`, `Standing_Event` in `provenance_standing.odin`; `prov_standing_call` in `provenance_global_effects.odin`; `prov_standing_content` |
 | Two read-only pointers a caller gave that lead to one mutable carrier | `prov_lent_cells`, `prov_lent_pairs`, `prov_lend_twice`, `check_lent_twice` in `provenance_lent_twice.odin`; `Flow_Graph.lent_twice` |
 | What a load reads below the storage its carriers name, where one points below the whole of it | `prov_load_places`, `Prov_Event.load_places`, `load_pointee_content` |
 | Publication: a store through carriers, or what a call leaves of a `stored` argument | `publish_into_loan`, `publish_into_caller`, `read_caller_slots`, `resolve_content_reads`, `link_landed_stores` in `borrow.odin`; `prov_link_landed` in `provenance_reborrow.odin`; `prov_link_retained` in `provenance_retention.odin` |
@@ -603,7 +618,7 @@ behavioral controls for all of it.
 | Written aliases: what a local's carriers may reach | `Written_Alias`, `written_aliases`, `prov_written_targets`, `prov_call_written_aliases`, `WRITTEN_ALIAS_DEPTH` |
 | Which paths a result's loads through a parameter go along: the first load's, and below each of those the last's where each load between reads one carrier, and the routes a caller loads along | `param_load_shape` in `carrier_shape.odin`; `Load_Paths`, `carrier_below`, `last_load_shape`, `result_load_routes` in `result_summary.odin`; `Prov_Loan.last`, `merge_param_load_paths` |
 | What a call leaves in its arguments | `prov_leave_region`, `prov_region_escape_into`, `content_loans`, `prov_mutable_reach`, `prov_load_writable` |
-| `thread_local` borrows, and what a global stores, crossing calls, and callbacks | `Compiler.thread_local_writes`, `Result_Dependencies.contents`, `Callback_Write`, `Callback_Read`, `CALLBACK_RESULT`, `prov_callback_result`, `prov_callback_returned` |
+| What a body leaves of a global in an argument or another global, and what a global stores, crossing calls, and callbacks | `Compiler.global_borrow_writes`, `Lent_Global`, `call_borrows_left`, `Result_Dependencies.contents`, `Callback_Write`, `Callback_Read`, `CALLBACK_RESULT`, `prov_callback_result`, `prov_callback_returned` |
 | Global write and read effects and the callbacks a call passes | `compute_global_writes`, `Body_Summary`, `Called_Parameter`, `Callback_Summary`, `call_parts`, `indirect_call_targets`, `callable_type_targets` in `global_effects.odin`; `prov_copy_effects`, `prov_effect_call` in `provenance_global_effects.odin`; `Expr_Base.copied_as` |
 | What a body reaches of its parameters in a window of its own, and what a call gives it there | `Window_Summary`, `settle_window_summaries`, `window_of_part` in `window_summaries.odin`; `prov_task_arguments`, `prov_hook_task_arguments`, `Prov_Kind.Task_Argument` in `provenance_tasks.odin`; `check_task_argument` in `borrow_tasks.odin` |
 | Thread summaries for `parallel` blocks | `compute_thread_summaries`, `body_global_reach` in `thread_summaries.odin`; `thread_fact_bodies` in `global_effects.odin`; `Body_Summary.reach` and `use`, `Effect_Program.thread_bodies`, `Compiler.thread_facts_pending`, `thread_summaries_wanted` |
@@ -1598,6 +1613,7 @@ be file-private. Paths below are relative to `src/`.
 | `provenance_arguments.odin`, `provenance_reserve.odin`, `provenance_builtins.odin`, `provenance_containers.odin`, `provenance_retention.odin`, `provenance_results.odin`, `provenance_tasks.odin` | Call effects: what an argument lends, the mutable loans a call reserves until it starts, builtins, container operations and text, what a call may leave behind, its result, and what a task holds until its join. |
 | `provenance_offsets.odin`, `provenance_aliases.odin` | Where a carrier may point below its storage, merged past the limits, with the definitions reaching a block; written aliases, what a local's carriers and a value with no transfer may reach. |
 | `provenance_lent_twice.odin` | The check of a body whose read-only parameters lead to one mutable carrier. |
+| `provenance_standing.odin` | The check of what one global holds of another's storage from one body to the next. |
 | `provider_end.odin` | Where a provider's region ends, which both walks ask at the same `Reset_Key`. |
 | `panic_free.odin` | Which statements cannot panic where they start, so they need no unwind path. |
 | `provenance_input.odin`, `provenance_form.odin`, `provenance_transfer.odin`, `provenance_transfer_facts.odin`, `provenance_call.odin` | Normalized provenance input: storage, values, places, value forms, transfers, and call inputs ([Normalized provenance input](#normalized-provenance-input)). |
@@ -1876,6 +1892,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `borrow_matrix_test.odin` | Generated programs crossing place forms with mutable copies, payload bindings, borrows, slices, and traversals, and the uses beside them in straight-line code, branches, and loops, judged against `matrix_expected`, a model of the reborrow rules written apart from the compiler. |
 | `carrier_store_matrix_test.odin` | Carriers stored through carriers, copied or reordered, as fields or in records, with a temporary or in a statement, through each place form, against verdicts worked out by hand. |
 | `returned_view_matrix_test.odin` | Matrices of borrows that cross a call. Views, pointers, and records and options holding a view, taken one to five loads below an argument by a call and in place, over recursive, indexed, and branching types, each way to pass the argument, and results, `inout` arguments, and globals. Whatever write is refused beside the borrow taken in place is refused beside the call's. And each way a call can take a view, against each way another can write what it is of, by each kind of parameter, receiver, `dyn` view, generic, procedure value, pack, and closure: refused while the view is in use, and accepted once it is not. The same is asked of two read-only parameters, fields, and views that may lead to one value, and of two places below one parameter in linked and branching types. |
+| `global_view_matrix_test.odin` | Generated procedures where one global holds a view of what another owns: each owner, holder, and way to set it, against each way to release the storage and to use the view, refused where the use comes last, and accepted where it comes first, the view is taken again, or nothing is released. |
 | `region_matrix_test.odin` | Generated programs building an owner in a local, received, or default allocator region through an inline value, generic calls, a generic operator, a method, a delegated operator, conversions, moved or written arguments, and a copy a container makes, then resetting the region, letting the owner leave it, or handing it to a task, judged against `region_expected`, a model of the region rules written apart from the compiler. |
 | `overload_matrix_test.odin` | Generated procedure groups of two or three members in either order, crossing conversions, parameter modes, variadic and defaulted parameters, bounds, and specialization, called with each of a list of arguments. `overload_expected`, a model of the ranking rules written apart from the compiler, names the member each call selects, and each member's own result type makes any other selection a compile error. |
 | `index_sum_test.odin` | One generated program indexing a fixed array, a slice, and a dynamic array with `a + b` and `a - b` in four index types, run once for each pair of boundary operands, unoptimized and optimized. `index_sum_expected`, exact arithmetic written apart from the compiler, names the element each run prints or the panic that ends it. |

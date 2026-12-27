@@ -23,6 +23,8 @@ Flow_Mode :: enum u8 {
 	// As `Prov_Diagnose`, of a body whose parameters may lead to one mutable carrier twice
 	// (`check_lent_twice`).
 	Prov_Lent_Twice,
+	// Whether what one global holds of another's storage lasts (`check_standing_borrows`).
+	Prov_Standing,
 }
 
 Flow_Event_Kind :: enum {
@@ -379,6 +381,7 @@ build_flow_pass :: proc(
 	leave_flow_scope(graph)
 
 	if mode != .Lifecycle {
+		prov_standing_end(graph)
 		prov_end_overwrites(graph)
 		return graph
 	}
@@ -1239,6 +1242,7 @@ walk_flow_return :: proc(graph: ^Flow_Graph, s: ^Stmt_Return) {
 	if len(held) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = expr_span(value.expr)})
 	}
+	prov_standing_end(graph)
 	graph.current = NO_BLOCK
 }
 

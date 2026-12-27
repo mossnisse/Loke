@@ -1,0 +1,36 @@
+L0512
+@17:29
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use
+L0512
+@21:27
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use
+L0512
+@22:27
+`table` cannot be assigned here: a read-only slice of it is still in use
+L0512
+@23:22
+`table` cannot be modified here: a read-only slice of it is still in use
+L0512
+@26:24
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use
+L0512
+@29:31
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use
+L0512
+@32:20
+`names` cannot be modified here: a read-only string view of it is still in use
+L0512
+@35:32
+`table` cannot be modified by `run` here: a read-only slice of it is still in use
+L0512
+@36:36
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use
+L0512
+@42:3
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use
+L0512
+@47:30
+`table` cannot be modified here: a read-only slice of it is still in use
+L0512
+@50:18
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use

@@ -25,7 +25,8 @@ prov_inout_receiver :: proc(
 		prov_walk_subscripts(graph, argument)
 		hold = prov_reserve_place(graph, root, path, .Invalidate, v.span, "modified", expr_span(argument), "borrow")
 		mark, reserving = prov_begin_reserve(graph), true
-		prov_access(graph, root, path, .Invalidate, v.span, "modified")
+		block, at := prov_access(graph, root, path, .Invalidate, v.span, "modified")
+		if input.container != .None && !container_op_releases(input.container) { prov_keeps_storage(graph, block, at) }
 	case prov_place_reservable(graph, argument):
 		// The receiver's value is read, as `prov_invalidate` walks it, which uses
 		// the carriers it holds: only read while it is reserved.

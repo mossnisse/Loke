@@ -64,6 +64,12 @@ Prov_State :: struct {
 	caller_slots:   map[Loan_Id][dynamic]int,
 	// The slots `prov_lend_twice` found to lend what another of them does.
 	lent_twice:     [dynamic]int,
+	// The slots of global storage, and the borrows of other globals' storage this body leaves
+	// there (`note_standing_borrows`).
+	standing_slots: [dynamic]Standing_Slot,
+	standing_left:  [dynamic]Standing_Borrow,
+	// In `Prov_Standing`: the loan of each of `Standing_Program.borrows` used here.
+	standing_loans: map[int]Loan_Id,
 	// Per view parameter's own loan and constant index, the caller slots
 	// standing for that one element (`prov_view_element`).
 	view_elements:  map[Prov_View_Element][]int,
@@ -289,6 +295,9 @@ Prov_Kind :: enum u8 {
 	// Checked against the loans of places reached through carriers
 	// (`prov_place_loan`).
 	Through,
+	// What a call, or the end of the body, does with what globals hold of each other
+	// (`Standing_Event`), in `Prov_Standing` only.
+	Standing,
 	// A `chunks_mut` traversal binds its next chunk, so every value in the chunk
 	// bound until now is in an earlier one (`Prov_Division`).
 	Chunk_Step,
@@ -390,6 +399,9 @@ Prov_Event :: struct {
 	// access when it starts (`prov_reserve_place`). A conflict with the read is
 	// reported as one with that access. `Read` reserves nothing.
 	starts:  Access_Kind,
+	// `Access`: it writes only elements, as a traversal and a sort do, and so releases no
+	// storage (`check_standing`).
+	keeps_storage: bool,
 	// `Access`: a call's write of a `@(synchronized)` variable, which conflicts
 	// only with a loan of storage the variable owns (`loan_borrows_owned_storage`).
 	owned_only: bool,
@@ -467,6 +479,7 @@ Prov_Event :: struct {
 	views:         bool,
 	// `Def`: one more than the index of the `Prov_Pointing` the value was given, or 0.
 	pointing:      int,
+	standing:      ^Standing_Event,
 	// `Def`: one more than the mark of the part the slot's value is made in
 	// (`Prov_Division`), or 0. `Chunk_Step`: one more than the first mark of the
 	// traversal stepping.

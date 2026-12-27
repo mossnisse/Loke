@@ -30,14 +30,21 @@ in_static :: proc() {
 	fmt.println(view[0]);
 }
 
-// Reading one set elsewhere is not reported, nor is a view last used before
-// the storage it borrows changes, and either may be kept in static storage.
+// A view last used before the storage it borrows changes is not reported, and may be
+// kept in static storage. One that a call reads after is, as if it were read here.
 get :: proc() -> []int { return g_view; }
+
+read_by_call :: proc() {
+	g_view = g_arr[:];
+	g_arr.append(3); // ERROR
+	fmt.println(get().len());
+}
 
 settled :: proc() {
 	g_view = g_arr[:];
 	fmt.println(g_view.len());
 	g_arr.append(3);
+	g_view = {};
 	g_holder.v = get();
 	g_copy = g_holder;
 	fmt.println(get().len(), g_copy.v.len());
@@ -46,5 +53,6 @@ settled :: proc() {
 main :: proc() {
 	bare();
 	in_static();
+	read_by_call();
 	settled();
 }

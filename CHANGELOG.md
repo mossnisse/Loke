@@ -21,6 +21,19 @@ checklist.
   what it reaches. The error is in the procedure; giving one pointer twice stays legal. It is `L0641`.
   Upgrade by ending the use of the view first, by copying what is read later, or by taking one of the two
   as `^mut`, which no caller can give twice.
+- What a call leaves of a global in an argument borrows that global, as does what a call through a
+  procedure value or a `dyn` view returns of one ([Global write
+  effects](docs/design.md#global-write-effects)). With `rows_into(&mut rows)` storing `table[:]` in the
+  local `rows`, `table.clear(); print(rows[0]);` was accepted, and read freed memory. It is `L0511` or
+  `L0512`. Upgrade by ending the use of `rows` before the write. To fill it again after, write
+  `rows = {};` first, as a call given `&mut rows` may read what it still holds.
+- A pointer or view of what one global owns, kept in another global, may not be used after a procedure may
+  have released that storage ([Borrows between globals](docs/design.md#borrows-between-globals)). With
+  `publish` storing `table[:]` in `shared`, `publish(); wipe(); print(shared[0]);` was accepted where `wipe`
+  clears `table`, and read freed memory; so was `wipe(); show();` where `show` reads `shared`. It is
+  `L0512`. Writing elements of the table, sorting it, and reading both stay legal. Upgrade by assigning
+  the view (`shared = {};`, or a new one) after the release and before it is read, or by
+  keeping an index in place of the view.
 - A pointer or view that a call takes from two or more loads below its argument is of the place it was
   read from, whichever way the caller then writes that place ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). With `view_of` returning `n.row.items^[:]`,

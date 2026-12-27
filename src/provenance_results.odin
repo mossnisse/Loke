@@ -295,9 +295,8 @@ prov_callback_result :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: Symbol_I
 	return prov_callback_loans(graph, v, reads, consulted[:], result_type)
 }
 
-// design.md "Borrows crossing between tasks": a call through a value may
-// return a borrow of the `thread_local` storage of the thread that runs it,
-// which an unknown root does not show: what each procedure the value may be
+// design.md "Global write effects", "Borrows crossing between tasks": a call through a
+// value may return a borrow of a global, which an unknown root does not show: what each procedure the value may be
 // returns, or while a body is summarized and the value is a callback that body
 // received, the one its caller passes (`call_callback_returns`).
 @(private = "file")
@@ -308,7 +307,7 @@ prov_callback_returned :: proc(graph: ^Flow_Graph, v: ^Expr_Call, result_type: T
 }
 
 @(private = "file")
-prov_callback_loans :: proc(graph: ^Flow_Graph, v: ^Expr_Call, lefts: []Thread_Local_Left, consulted: []Symbol_Id, result_type: Type_Id) -> []int {
+prov_callback_loans :: proc(graph: ^Flow_Graph, v: ^Expr_Call, lefts: []Borrow_Left, consulted: []Symbol_Id, result_type: Type_Id) -> []int {
 	prov_note_summary_dependencies(graph, consulted)
 	out: []int
 	for left in lefts {
@@ -316,9 +315,10 @@ prov_callback_loans :: proc(graph: ^Flow_Graph, v: ^Expr_Call, lefts: []Thread_L
 		if left.callback != INVALID_SYMBOL {
 			root = prov_forwarded_root(graph, left.callback, left.argument, v.span)
 		} else {
-			root = prov_left_root(graph, left.global)
+			root = prov_lent_root(graph, left.lent)
 		}
 		out = prov_join(graph, out, prov_root_borrow(graph, root, result_type, v.span))
+		if left.contents { out = prov_join(graph, out, prov_standing_content(graph, left.global, v.span)) }
 	}
 	return out
 }
@@ -334,10 +334,9 @@ prov_stored_content_root :: proc(graph: ^Flow_Graph, global: Symbol_Id) -> Root_
 	return root
 }
 
-// The root a `Thread_Local_Left` of `global` names.
 @(private)
-prov_left_root :: proc(graph: ^Flow_Graph, global: Symbol_Id) -> Root_Id {
-	return global_is_thread_local(graph.k.c, global) ? prov_root_for_symbol(graph, global) : prov_stored_content_root(graph, global)
+prov_lent_root :: proc(graph: ^Flow_Graph, lent: Lent_Global) -> Root_Id {
+	return lent.contents ? prov_stored_content_root(graph, lent.global) : prov_root_for_symbol(graph, lent.global)
 }
 
 // A borrow of all of `root`, at `type`'s capability and noun.
@@ -602,6 +601,7 @@ prov_summary_roots :: proc(
 	}
 	for global in dependencies.contents {
 		out = prov_join(graph, out, prov_borrow(graph, prov_stored_content_root(graph, global), nil, mutable, v.span, what))
+		out = prov_join(graph, out, prov_standing_content(graph, global, v.span))
 	}
 	kinds := [3]Root_Kind{.Static, .Thread_Local, .Unknown}
 	wanted := [3]bool{dependencies.static, dependencies.thread, dependencies.unknown || dependencies.local}

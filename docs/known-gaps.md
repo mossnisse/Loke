@@ -36,24 +36,6 @@ impl S { equal :: operator(==) proc(a, b: S) -> bool { parallel { spawn work(); 
 f :: proc() -> bool { one := [1]S{S{values}}; return one == one; }
 ```
 
-### A view of a global kept in another global is not followed between procedures
-
-design.md "What is not checked" lists what is left to the programmer, and this is not on the list. A
-body checks what it leaves in a global itself, and what a call may leave there of an argument, but not
-what a call leaves there of another global, nor what an earlier call left there before this body ran:
-
-```loke
-table: [dynamic]int = {};
-shared: []int = {};
-publish :: proc() { shared = table[:]; }
-wipe :: proc() { table.clear(); table.shrink(); }
-f :: proc() { publish(); wipe(); print(shared[0]); }   // reads freed memory
-```
-
-With `shared = table[:];` written in `f`, or `publish(&table)` with an `@(escape=static)` parameter,
-`wipe()` is `L0512`. Closing this takes a summary of which globals each body leaves in which others, and
-a rule for a body that starts with one global borrowing another.
-
 ### A borrow from a `self: ^` slot of a `dyn` parameter cannot be returned
 
 design.md "Borrowed dynamic interface values" gives a slot the viewed value, which outlives a procedure

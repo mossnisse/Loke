@@ -150,6 +150,7 @@ prov_slot_for_symbol :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> (int, bool) {
 			carrier_is_mutable(graph.k.c, sym.type), sym.span, carrier_noun(graph.k.c, sym.type),
 		)
 		append(&graph.entry_defs, Prov_Entry_Def{slot = slot, loan = loan})
+		prov_enter_global_slot(graph, id, slot, 0)
 	}
 	return slot, true
 }
@@ -424,6 +425,7 @@ prov_content_slots :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> []int {
 		if unknown_root != NO_ROOT {
 			loan := prov_new_loan(graph, unknown_root, nil, path.mutable, sym.span, carrier_path_noun(graph.k.c, path))
 			append(&graph.entry_defs, Prov_Entry_Def{slot = slots[index], loan = loan})
+			prov_enter_global_slot(graph, id, slots[index], index)
 		}
 	}
 	graph.own_slots[id] = slots
@@ -1518,6 +1520,12 @@ prov_access :: proc(
 	return graph.current, len(graph.blocks[graph.current].prov) - 1
 }
 
+// Marks the access at `block` and `index`, which `prov_access` returned.
+@(private)
+prov_keeps_storage :: proc(graph: ^Flow_Graph, block: Block_Id, index: int) {
+	if block != NO_BLOCK { graph.blocks[block].prov[index].keeps_storage = true }
+}
+
 @(private)
 prov_extend :: proc(graph: ^Flow_Graph, path: []Proj_Step, step: Proj_Step) -> []Proj_Step {
 	return path_extend(path, step, graph.alloc)
@@ -2287,7 +2295,7 @@ prov_iterate :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, iterated: []int) -> [
 		}
 		return iterated
 	}
-	prov_access(graph, root, path, mutable ? .Write : .Read, span)
+	prov_keeps_storage(graph, prov_access(graph, root, path, mutable ? .Write : .Read, span))
 	return prov_join(graph, iterated, prov_borrow(graph, root, path, mutable, span, "iterator"))
 }
 

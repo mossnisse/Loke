@@ -600,6 +600,23 @@ prov_own_part_effects :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span, own
 	}
 }
 
+// Whether a process of this build starts at `sym`: `main`, or a test, each of which has a
+// process of its own. The entry point is validated after the bodies are analyzed, so it is
+// found as `validate_executable` finds it: what package `main` binds `main` to, which a
+// member of that name is not.
+@(private)
+starts_program :: proc(c: ^Compiler, sym: ^Symbol) -> bool {
+	switch c.build_mode {
+	case .Exe:
+		pkg := package_of(c, sym.pkg)
+		return pkg != nil && identifier_text(c, pkg.name) == "main" && identifier_text(c, sym.name) == "main" && symbol_of(c, pkg.scope.names[sym.name]) == sym
+	case .Test:
+		return symbol_is_test(sym) && sym.pkg == c.root_package
+	case .Obj:
+	}
+	return false
+}
+
 // design.md "Program entry and exit": a fallible `main`'s failure is printed
 // after its cleanup, while what the result borrows is still in use, so each
 // return from it reaches every `format` printing does. design.md "Test
@@ -607,28 +624,13 @@ prov_own_part_effects :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span, own
 prov_entry_report_effects :: proc(graph: ^Flow_Graph, span: Span) {
 	c := graph.k.c
 	sym := symbol_of(c, graph.literal.symbol)
-	described := "printing a failure `main` returns"
-	switch c.build_mode {
-	case .Exe:
-		// The entry point is validated after this pass, so it is found as
-		// `validate_executable` finds it: what package `main` binds `main` to, which
-		// a member of that name is not.
-		pkg := package_of(c, sym.pkg)
-		if pkg == nil || identifier_text(c, pkg.name) != "main" || identifier_text(c, sym.name) != "main" ||
-		   pkg.scope.names[sym.name] != graph.literal.symbol {
-			return
-		}
-	case .Test:
-		if !symbol_is_test(sym) || sym.pkg != c.root_package {
-			return
-		}
-		described = "printing a failure a test returns"
-	case .Obj:
+	if !starts_program(c, sym) {
 		return
 	}
 	if _, fallible := entry_failure_type(c, sym.result); !fallible {
 		return
 	}
+	described := c.build_mode == .Test ? "printing a failure a test returns" : "printing a failure `main` returns"
 	if view := format_view_type(c); view != INVALID_TYPE {
 		prov_effect_call(graph, Effect_Call{dyn_view = view}, span, described = described)
 	}
@@ -909,6 +911,10 @@ prov_effect_call :: proc(
 		prov_event(graph, use)
 	} else {
 		prov_window_effect_use(graph, target, span)
+	}
+	if graph.mode == .Prov_Standing {
+		prov_standing_call(graph, target, span, effect_call_description(c, target, "modified", dropped, described, unnamed))
+		return
 	}
 	writes := effect_call_writes(c, graph.literal.symbol, target)
 	reads := effect_call_reads(c, graph.literal.symbol, target)

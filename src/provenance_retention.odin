@@ -118,7 +118,7 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 		return
 	}
 	prov_call_written_regions(graph, prov_input_value(graph, v))
-	prov_call_thread_local_writes(graph, v, actuals)
+	prov_call_borrows_left(graph, v, actuals)
 	// What a container operation keeps lands in its place (`prov_container_content`).
 	if call_container_op(graph.k.c, v) != .None {
 		return
@@ -283,7 +283,7 @@ prov_may_point_at_place :: proc(c: ^Compiler, destination, variable: Type_Id) ->
 report_thread_local_writes :: proc(c: ^Compiler, call: ^Expr_Call, body: Symbol_Id) {
 	consulted := make([dynamic]Symbol_Id, 0, 4, context.temp_allocator)
 	reported := make([]bool, len(call.bound), context.temp_allocator)
-	for left in call_thread_local_left(c, call, body, false, &consulted) {
+	for left in call_borrows_left(c, call, body, false, &consulted) {
 		if !global_is_thread_local(c, left.global) || left.at >= len(call.bound) || reported[left.at] {
 			continue
 		}
@@ -316,15 +316,15 @@ prov_argument_span :: proc(call: ^Expr_Call, index: int) -> (Span, bool) {
 	return expr_span(call.variadic_pack[0].value), true
 }
 
-// design.md "Borrows crossing between tasks": a callee that may leave a borrow
-// of a `thread_local` global in an argument leaves it in the caller's storage,
-// so a task's call that does is seen to hand it to the parent. While a body is
+// design.md "Global write effects", "Borrows crossing between tasks": a callee that may
+// leave a borrow of a global in an argument leaves it in the caller's storage, so what
+// writes the global later is seen to conflict, and a task's call that does is seen to hand it to the parent. While a body is
 // summarized, a callback it received leaves its stand-in instead.
 @(private)
-prov_call_thread_local_writes :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) {
+prov_call_borrows_left :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) {
 	c := graph.k.c
 	consulted := make([dynamic]Symbol_Id, 0, 4, graph.alloc)
-	lefts := call_thread_local_left(c, v, graph.literal.symbol, graph.mode == .Prov_Summary, &consulted)
+	lefts := call_borrows_left(c, v, graph.literal.symbol, graph.mode == .Prov_Summary, &consulted)
 	prov_note_summary_dependencies(graph, consulted[:])
 	spawned := v == graph.spawning
 	for left in lefts {
@@ -338,9 +338,10 @@ prov_call_thread_local_writes :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals
 		}
 		if left.global != INVALID_SYMBOL {
 			first := len(graph.loans)
-			sources := prov_borrow(graph, prov_left_root(graph, left.global), nil, false, v.span, spawned ? "written-back borrow" : "borrow")
+			sources := prov_borrow(graph, prov_lent_root(graph, left.lent), nil, left.mutable, v.span, spawned ? "written-back borrow" : "borrow")
 			// The spawn reports it from the summary, so the crossing check passes over it.
 			for &loan in graph.loans[first:] { loan.written_back = spawned }
+			if left.contents { sources = prov_join(graph, sources, prov_standing_content(graph, left.global, v.span)) }
 			prov_retain_into_argument(graph, v, left.at, actuals[left.at], sources)
 		}
 	}

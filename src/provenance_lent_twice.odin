@@ -40,7 +40,7 @@ type_lent_storage :: proc(c: ^Compiler, type: Type_Id) -> []Type_Id {
 // The types of what a carrier of `type` views: one for a pointer or a slice, and for a
 // `dyn` view each that the program converts to it. Printing makes its views of every type,
 // and can write only through one whose `format` a program wrote.
-@(private = "file")
+@(private)
 carrier_views :: proc(c: ^Compiler, type: Type_Id, allocator: mem.Allocator) -> []Type_Id {
 	out := make([dynamic]Type_Id, 0, 2, allocator)
 	info := underlying_info(c, type)

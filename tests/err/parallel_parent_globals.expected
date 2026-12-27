@@ -16,6 +16,9 @@ L0731
 @81:3
 `sent` is written while this `parallel` block's tasks may be running, and a task may read it through a borrow the program keeps
 a borrow of `sent` outlasts its statement here, so a task may reach it without naming `sent`
+L0511
+@90:3
+this write of `filled` is not compatible with the read-only borrow of it that is still in use
 L0731
 @90:3
 `filled` is written while this `parallel` block's tasks may be running, and a task may read it through a borrow the program keeps

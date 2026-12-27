@@ -9043,6 +9043,7 @@ annotation; an effect is not part of a procedure's type.
 | --- | --- | --- |
 | [write](#global-write-effects) | file-scope, `static`, and `thread_local` storage it may write, invalidate, or borrow mutably | a borrow live across a call, the race warning, and [a task's window](#globals-while-tasks-run) |
 | [read](#global-write-effects) | the same storage it may read, or borrow read-only, by name | a mutable borrow live across a call, and what [a task reserves](#globals-while-tasks-run) |
+| [release](#borrows-between-globals) | the storage of a global it may release while another global holds a borrow of it, and the globals whose borrows it may use | a borrow one global holds of another's storage |
 | [reach](#globals-while-tasks-run) | the globals whose stored carriers it goes through, and the parameters it goes through in a window of its own | a task's window, and a call given what a global stores |
 | [allocator use](#allocators-and-tasks) | the regions it may operate on, per parameter and captured region | a task's reservation |
 | [pooled join](#parallel-blocks) | the `thread_local` storage tasks spawned in pooled blocks below it may write | a borrow held across the join |
@@ -9110,6 +9111,18 @@ A `foreach` over the [iteration protocol](#iteration-protocol) calls `iter` once
 counts as a call there. So does every other `hook(drop)` a statement runs without
 naming it: of a temporary, where it ends, and of an element or payload a `try_`
 operation may be left with when it runs out of memory.
+
+What a call leaves of a global in an argument, or hands back, borrows that global as the same borrow
+written here would, whichever procedure a call through a value may run:
+
+```loke
+rows_into :: proc(out: ^mut []int) { out^ = cache[:]; }
+
+rows: []int = {};
+rows_into(&mut rows);
+reset();                        // ERROR: `rows` still views `cache`
+fmt.println(rows[0]);
+```
 
 The effect covers a value parameter, whose managed storage is shared with the
 caller for the call, as much as a view. Since no variable is [public](#public), a
@@ -9218,6 +9231,57 @@ through pointers or views. In a `parallel` block, a task's shared global
 writes are errors, as is the parent's write of a global a running task
 reserves, and access through stored pointers and views is also checked; see
 [Globals while tasks run](#globals-while-tasks-run).
+
+#### Borrows between globals
+
+One procedure may leave a borrow of what a global owns in another global, for later
+ones to use. No statement of those shows the borrow, so each procedure is
+checked as though every global held, when it begins, whatever any procedure of the
+program may leave there of another global's storage.
+
+Such a **standing borrow** says only that its storage lasts. While what the global
+held may still be used, that storage may not be released, by the procedure or by a
+call it makes, and it may be read and written in every other way:
+
+```loke
+table: [dynamic]int;
+shown: []int;
+
+set_up :: proc() { table.append(1); shown = table[:]; }
+wipe :: proc() { table.clear(); table.shrink(); }
+total :: proc() -> int { return table[0] + shown[0]; }
+
+draw :: proc() {
+	table[0] += 1;              // allowed: no storage is released
+	wipe();                     // ERROR: `shown` may still view what `table` owned
+	fmt.println(total());
+}
+
+refresh :: proc() {
+	wipe();                     // allowed: `shown` is assigned before it is used
+	set_up();
+	fmt.println(total());
+}
+```
+
+- Released is the managed storage that an assignment, or an operation that adds or
+  removes elements, may give back, with everything below it. Writing an element, sorting, and exchanging elements release nothing the elements do
+  not own.
+- A use is one by name, or one a called procedure makes. Assigning the whole global,
+  on every path, ends what it held.
+- A procedure that releases the storage and leaves the borrow in place is accepted, and
+  what calls it may not use that global until it is assigned.
+- Code outside the program may call a procedure with a foreign [calling
+  convention](#calling-conventions), so when one returns, no global may hold a borrow
+  of what it released.
+- Nothing ran before the program's `main`, or before a [test](#test-procedures),
+  unless another procedure calls it. There every global holds what it was declared
+  with.
+- Every procedure counts, whether or not the program calls it, and in whatever order. A
+  borrow is of the place it was taken from, so one of `a.items` does not keep `b.items`.
+
+What a procedure does with a borrow it takes itself is checked in full, as in every
+other place.
 
 ### What is not checked
 

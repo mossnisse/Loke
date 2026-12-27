@@ -29,6 +29,10 @@ Body_Report :: struct {
 	diagnostics: []Diagnostic,
 	// Whether that solve stands for the body's diagnosing one.
 	diagnosed:   bool,
+	// What the body leaves in globals of others' storage, and what it reports of that
+	// (`check_standing_borrows`).
+	leaves:      []Standing_Borrow,
+	standing:    []Diagnostic,
 }
 
 // The whole program's provenance, after every body is checked. Summaries settle
@@ -51,7 +55,7 @@ analyze_program_provenance :: proc(k: ^Checker) -> bool {
 			return false
 		}
 	}
-	if !diagnose_bodies(k, reports) {
+	if !diagnose_bodies(k, reports) || !check_standing_borrows(k, reports) {
 		for &report in reports { drop_body_report(k.c, &report) }
 		return false
 	}
@@ -64,6 +68,7 @@ analyze_program_provenance :: proc(k: ^Checker) -> bool {
 				recheck_body_report(k, body.literal, reports[index])
 			}
 			restore_diagnostics(k.c, reports[index].diagnostics)
+			restore_diagnostics(k.c, reports[index].standing)
 			check_declared_escape(k, body.literal)
 			note_instance_sites(k, body.literal, first)
 		}
@@ -83,8 +88,8 @@ diagnose_bodies :: proc(k: ^Checker, reports: []Body_Report) -> (finished: bool)
 		}
 		reported := len(k.c.diagnostics)
 		if !reports[index].diagnosed {
-			analyze_provenance(k, body.literal)
-			reports[index] = {take_diagnostics(k.c, reported, results), true}
+			leaves := analyze_provenance(k, body.literal, results)
+			reports[index] = {diagnostics = take_diagnostics(k.c, reported, results), diagnosed = true, leaves = leaves}
 		}
 		check_lent_twice(k, body.literal, reports[index].diagnostics)
 		if again := take_diagnostics(k.c, reported, context.temp_allocator); len(again) > 0 {
@@ -234,8 +239,8 @@ recheck_panic :: proc(c: ^Compiler, symbol: Symbol_Id, what: string) -> ! {
 
 @(private = "file")
 drop_body_report :: proc(c: ^Compiler, report: ^Body_Report) {
-	for &diagnostic in report.diagnostics {
-		destroy_diagnostic(c, &diagnostic)
+	for list in ([2][]Diagnostic{report.diagnostics, report.standing}) {
+		for &diagnostic in list { destroy_diagnostic(c, &diagnostic) }
 	}
 	report^ = {}
 }
@@ -313,8 +318,8 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 	changed := writes && collect_written_regions(k.c, graph, literal.symbol, sym)
 	record_summary_dependencies(k.c, literal.symbol, graph.summary_callees[:])
 	// What a body stores in caller storage needs solving only when it borrows
-	// `thread_local` storage at all, or may store what an argument held.
-	stores_thread_local := stores_borrows && graph_borrows_thread_local(graph)
+	// a global at all, or may store what an argument held.
+	leaves_borrows := stores_borrows && graph_borrows_globals(graph)
 	moves_carriers := stores_borrows && graph_may_move_carriers(graph)
 	summary: ^Result_Provenance
 	if returns {
@@ -325,13 +330,13 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 			k.c.result_summaries[literal.symbol] = summary
 		}
 	}
-	summarizes := returns || stores_thread_local || moves_carriers || graph_leaves_regions(graph)
+	summarizes := returns || leaves_borrows || moves_carriers || graph_leaves_regions(graph)
 	diagnoses := report != nil && !graph.summary_only
 	state := Prov_Solve{graph = graph, k = k}
 	if (summarizes || diagnoses) && prepare_state(&state) {
 		solve_reaching(&state)
 		if summarizes {
-			changed = collect_body_summaries(&state, literal.symbol, summary, stores_thread_local, moves_carriers) || changed
+			changed = collect_body_summaries(&state, literal.symbol, summary, leaves_borrows, moves_carriers) || changed
 		}
 		if diagnoses {
 			report_solved(&state)
@@ -339,19 +344,23 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 	}
 	if diagnoses {
 		drop_body_report(k.c, report)
-		report^ = {take_diagnostics(k.c, reported, context.temp_allocator), true}
+		report^ = {
+			diagnostics = take_diagnostics(k.c, reported, context.temp_allocator), diagnosed = true,
+			leaves = clone_standing_borrows(graph.standing_left[:], context.temp_allocator),
+		}
 	}
 	return changed
 }
 
 // One concrete body's root and region diagnostics.
-analyze_provenance :: proc(k: ^Checker, literal: ^Expr_Proc) {
+analyze_provenance :: proc(k: ^Checker, literal: ^Expr_Proc, results := context.temp_allocator) -> (leaves: []Standing_Borrow) {
 	defer free_all(k.c.analysis_allocator)
 	graph := build_flow_graph(k, literal, .Prov_Diagnose)
 	if graph == nil {
-		return
+		return nil
 	}
 	solve_provenance(k, graph)
+	return clone_standing_borrows(graph.standing_left[:], results)
 }
 
 // An error in a generic instance's body, or about its declared escape, names the

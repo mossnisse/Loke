@@ -1,0 +1,61 @@
+package main;
+
+// design.md "Global write effects": what a call leaves in an argument, or a call through a
+// value hands back, of a global is a borrow of that global. The end of `main` holds
+// what stays legal.
+
+import "core:fmt";
+
+Level :: struct { hp: int }
+Shown :: struct { rows: []int }
+
+table: [dynamic]int = {};
+levels: [dynamic]Level = {};
+
+view_into :: proc(out: ^mut []int) { out^ = table[:]; }
+view_inout :: proc(out: inout []int) { out = table[:]; }
+view_field :: proc(out: ^mut Shown) { out.rows = table[:]; }
+pick_level :: proc(out: ^mut Option(^mut Level)) { out^ = .some(&mut levels[0]); }
+through_another :: proc(out: ^mut []int) { view_into(out); }
+rows :: proc() -> []int { return table[:]; }
+fill :: proc(with: proc(out: ^mut []int), out: ^mut []int) { with(out); }
+
+Lender :: interface($Self: type) { slot lend: proc(self: ^, out: ^mut []int); }
+Table :: struct { count: int }
+impl Table { lend :: proc(self: ^, out: ^mut []int) { out^ = table[:]; } }
+
+wipe :: proc() { table.clear(); table.shrink(); }
+
+by_pointer :: proc() { x: []int = {}; view_into(&mut x); wipe(); fmt.println(x[0]); }
+by_inout :: proc() { x: []int = {}; view_inout(inout x); wipe(); fmt.println(x[0]); }
+in_a_field :: proc() { x: Shown = {}; view_field(&mut x); wipe(); fmt.println(x.rows[0]); }
+deeper :: proc() { x: []int = {}; through_another(&mut x); wipe(); fmt.println(x[0]); }
+by_value :: proc() { x: []int = {}; lend: proc(out: ^mut []int) = view_into; lend(&mut x); wipe(); fmt.println(x[0]); }
+by_callback :: proc(lend: proc(out: ^mut []int)) { x: []int = {}; lend(&mut x); wipe(); fmt.println(x[0]); }
+passed_on :: proc() { x: []int = {}; fill(view_into, &mut x); wipe(); fmt.println(x[0]); }
+by_slot :: proc(lender: dyn Lender) { x: []int = {}; lender.lend(&mut x); wipe(); fmt.println(x[0]); }
+returned_by_value :: proc() { get: proc() -> []int = rows; x := get(); wipe(); fmt.println(x[0]); }
+returned_by_callback :: proc(get: proc() -> []int) { x := get(); wipe(); fmt.println(x[0]); }
+written :: proc() { x: []int = {}; view_into(&mut x); table[0] = 1; fmt.println(x[0]); }
+
+mutable :: proc() {
+	x: Option(^mut Level) = .none;
+	pick_level(&mut x);
+	levels.append(Level{1});
+	if (case .some(level) = x) { level.hp += 1; }
+}
+
+main :: proc() {
+	t := Table{};
+	by_slot((dyn Lender)(&t));
+	by_callback(view_into);
+	returned_by_callback(rows);
+
+	x: []int = {};
+	view_into(&mut x);
+	fmt.println(x[0] + table[1]);
+	wipe();                       // OK: `x` is read no more
+	x = {};                       // else the next call is handed the old view
+	view_into(&mut x);
+	fmt.println(x[0]);
+}

@@ -1,0 +1,51 @@
+package main;
+
+// design.md "Borrows between globals": a view of what one global owns, kept in another by one
+// procedure, may not be used after another procedure may have released that storage.
+import "core:fmt";
+
+table: [dynamic]int = {};
+shared: []int = {};
+Shown :: struct { rows: []int }
+screen: Shown = {};
+own: thread_local []int = {};
+names: map[int]string = {};
+name: string_view = "";
+
+publish :: proc() { shared = table[:]; }
+wipe :: proc() { table.clear(); table.shrink(); }
+both :: proc() { publish(); wipe(); fmt.println(shared[0]); }            // ERROR
+
+// Neither the view nor the release is in the body that reads.
+read :: proc() { fmt.println(shared[0]); }
+through_calls :: proc() { wipe(); read(); }                              // ERROR
+released_here :: proc() { table = {}; read(); }                          // ERROR
+appended :: proc() { table.append(1); fmt.println(shared.len(), shared[0]); } // ERROR
+
+show :: proc() { screen.rows = table[:]; }
+in_a_field :: proc() { wipe(); fmt.println(screen.rows[0]); }            // ERROR
+
+keep :: proc() { own = table[:]; }
+thread_local_view :: proc() { wipe(); fmt.println(own[0]); }             // ERROR
+
+pick :: proc() { name = names[1][:]; }
+forget :: proc() { names.remove(1); fmt.println(name); }                 // ERROR
+
+run :: proc(f: proc()) { f(); }
+through_a_callback :: proc() { run(wipe); fmt.println(shared[0]); }      // ERROR
+copied :: proc() { view := shared; wipe(); fmt.println(view[0]); }       // ERROR
+
+// A loop comes back to the use.
+looped :: proc() {
+	for (i := 0; i < 2; i += 1) {
+		read();
+		wipe();                                                          // ERROR
+	}
+}
+
+// Code outside the program may call this between any two statements.
+called_back :: proc "c" () { table.clear(); }                            // ERROR
+
+// `main` begins with nothing left in a global, unless something calls it.
+main :: proc() { wipe(); fmt.println(shared.len()); }                    // ERROR
+again :: proc() { publish(); main(); }

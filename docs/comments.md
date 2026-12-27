@@ -6629,7 +6629,7 @@ for `mark_released` and `ended` was made with the 2026-11-27 review
 2.8 ms: skipping the loaded-below rows of a body with no cursor anchor,
 caching `at_once_reaches` per source, a visited row in `with_held_content`,
 one backing allocation per block table, enumerating set bits in
-`merge_escape_event`, and per-body scratch in `stored_thread_facts`. None is
+`merge_escape_event`, and per-body scratch in `stored_global_borrows`. None is
 made. A profile of a program whose solve is a larger share can bring one
 back.
 
@@ -7497,6 +7497,32 @@ where a pointer points is lost in the join. Checking the body again as the calle
 pointer runs it needs no rule of its own: the second parameter is a copy of the first, and copies
 are known. Its price is one more solve for each way two pointers may be one, in the bodies that
 have two.
+
+### A borrow kept in a global protects only its storage
+
+`shared = table[:];` in one procedure and `table.clear();` in another are each legal, and
+together free what `shared` views. Three rules would close that:
+
+- *Say what the storage must do*, which is the one chosen. A borrow that another
+  procedure left in a global forbids releasing the storage while it may still be used, and
+  nothing else ([Borrows between globals](design.md#borrows-between-globals)).
+- *Apply the one rule to it*, as to a borrow taken in the same body. A program that sets up a
+  view of a table once would then have that table read-only everywhere the view is used after,
+  and a `^mut` to a record in a global would stop every read of the record, in
+  procedures that name no borrow. Such a write is well defined: the view sees the new
+  element. Only a release leaves it dangling.
+- *Forbid the store.* It is the simplest, and refuses an index over a table and a pointer to
+  the current one of several, which hold as long as the table is not resized.
+
+What a body begins with is what any body may leave, in no order: `set_up` counts for a
+procedure that only runs before it. An order between procedures would need the
+program's whole call sequence. The program's `main` is the one body where the answer is
+known, and it begins with the globals as declared. A callback that a foreign library calls
+runs between two statements the program shows nothing of, so it may not return with a borrow of
+what it released.
+
+The errors are at the release, since that is the statement to move, and the note names the
+global. The usual rewrite assigns the holder on the same path, or keeps an index.
 
 ### A pointer into an element stays in that element
 
