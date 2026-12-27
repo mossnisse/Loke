@@ -428,7 +428,7 @@ main :: proc() {}`)
 }
 
 @(test)
-union_alternatives_join_under_one_wildcard :: proc(t: ^testing.T) {
+union_alternatives_have_paths_of_their_own :: proc(t: ^testing.T) {
 	p: Checked
 	defer destroy_checked(&p)
 	check_source(&p, `package main;
@@ -439,8 +439,8 @@ main :: proc() { }`)
 
 	shape := carrier_shape(&p.c, named_type(t, &p, "Choice"))
 	testing.expectf(t, len(shape) == 2, "expected one path per carrying alternative, got %d", len(shape))
-	for path in shape {
-		testing.expect(t, len(path.steps) > 0 && path.steps[0].kind == .Wild, "an alternative is not behind a wildcard")
+	for path, index in shape {
+		testing.expect(t, len(path.steps) > 0 && same_step(path.steps[0], proj_field(index)), "an alternative is not at its own step")
 	}
 }
 

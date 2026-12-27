@@ -3,7 +3,7 @@
 // "Region tracking", "Allocators and tasks"). Each program builds one kind of
 // owner with an allocator of one kind of region, through one of several routes
 // (inline, a generic call, a generic operator, a method, a delegated operator,
-// a conversion, a moved or written argument), and then resets the region,
+// a conversion, a moved or written argument, a copy a container makes), and then resets the region,
 // lets the owner leave it, or hands the owner to a task. Whether that is legal
 // comes from `region_expected`, a model of the rules written apart from the
 // compiler, never from its output, so a route the compiler handles differently
@@ -83,6 +83,9 @@ REGION_ROUTES := [?]Region_Route {
 	{"delegated", "wrapped := Wrapped{$A, 1}; held := wrapped[0];", false},
 	{"converted", "maker := Maker(int){$A, 1}; wrapped := Wrapped(maker); held := wrapped[0];", false},
 	{"converted_back", "wrapped := Wrapped{$A, 1}; held := get(Maker(int)(wrapped), 0);", false},
+	{"copied_in", "source: $R = $D; rows: [dynamic]$R via $A = {}; rows.append(source); held := exchange(inout rows[0], $D); drop(rows);", false},
+	{"copied_literal", "source: $R = $D; rows: [dynamic]$R via $A = {source, source}; held := exchange(inout rows[0], $D); drop(rows);", false},
+	{"copied_out", "source: $R = $V; rows: [dynamic]$R = {}; rows.append(source); held := exchange(inout rows[0], $D); drop(source);", true},
 }
 
 // The rule a flow tests, which decides its verdict from what backs the owner

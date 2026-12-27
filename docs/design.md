@@ -8433,7 +8433,7 @@ relink :: proc(list: ^mut List) {
 
 A value given by its place, `inout` or as a receiver, hands over the carriers it holds in the same
 way, as does a procedure value what it captured. Dropping a value whose `drop` hook runs is a call
-given that value.
+given that value, and so is a copy that runs a written `hook(copy)`.
 
 A call may also store what an argument holds elsewhere in the storage that
 argument reaches, which its signature does not say. What the call may run
@@ -12649,10 +12649,9 @@ field's dependencies, an allocator handle's region included. Unboxing
 transfers the payload's dependencies without retaining the allocation released
 by `unbox`. The same separation applies to a shared control block and its
 payload: payload owners constrain its lifetime, but a payload's allocator handle
-does not itself own an allocation in that region. Inserting a map key through
-indexing retains its region just as inserting it through a method does; a map
-literal's regions include its keys as well as its values, including when
-returned directly.
+does not itself own an allocation in that region. A map copies its keys, so one
+inserted through indexing, through a method, or by a map literal keeps the regions
+its copy shares, including when the literal is returned directly.
 
 ### Overlap at a join
 

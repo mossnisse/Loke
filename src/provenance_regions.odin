@@ -92,7 +92,7 @@ prov_root_is_parameter :: proc(graph: ^Flow_Graph, root: Root_Id) -> bool {
 }
 
 @(private)
-prov_widened_region_path :: proc(graph: ^Flow_Graph, from, to: Type_Id, path: []Proj_Step) -> ([]Proj_Step, bool) {
+prov_widened_path :: proc(graph: ^Flow_Graph, from, to: Type_Id, path: []Proj_Step) -> ([]Proj_Step, bool) {
 	if len(path) == 0 { return path, true }
 	if path[0].kind != .Field { return path, true }
 	for _, index in type_of(graph.k.c, from).variants {
@@ -127,7 +127,7 @@ prov_error_region_at :: proc(graph: ^Flow_Graph, error: Prov_Form_Error, path: [
 	from := shape.failure_type
 	path := path
 	if union_widens_to(graph.k.c, from, target) {
-		mapped, possible := prov_widened_region_path(graph, from, target, path)
+		mapped, possible := prov_widened_path(graph, from, target, path)
 		if !possible { return Region_Set{} }
 		path = mapped
 	}
@@ -174,10 +174,10 @@ region_field_is_allocator :: proc(c: ^Compiler, type: Type_Id, field: Prov_Regio
 }
 
 @(private)
-prov_reset_value_region :: proc(graph: ^Flow_Graph, id: Value_Id) -> Region_Set {
+prov_reset_value_region :: proc(graph: ^Flow_Graph, id: Value_Id, copies := false) -> Region_Set {
 	if id == 0 { return Region_Set{} }
 	type := prov_value(graph, id).type
-	return prov_reset_fields_region(graph, type, prov_result_region_fields(graph, id, type))
+	return prov_reset_fields_region(graph, type, prov_result_region_fields(graph, id, type, copies = copies))
 }
 
 // As `prov_reset_value_region` for a live owner named by its symbol: a plain
@@ -514,7 +514,7 @@ prov_take_self_sources :: proc(graph: ^Flow_Graph, reads: ^Prov_Self_Reads, regi
 
 // A stored copy allocates in its destination's allocator before widening
 // remaps the payload tag (design.md "Widening by label").
-@(private = "file")
+@(private)
 prov_stored_region_at :: proc(graph: ^Flow_Graph, value: Value_Id, path: []Proj_Step, query: Region_Query, copies: bool, allocator: Region_Set, as_type := INVALID_TYPE, copy_from: []Proj_Step = nil) -> Region_Set {
 	if !copies { return prov_result_region_at(graph, value, path, query, as_type) }
 	component := prov_input_stored_copy(graph, value, path, copy_from)
@@ -1364,6 +1364,7 @@ prov_bind_traversal_aliases :: proc(graph: ^Flow_Graph, id: Symbol_Id, iterable:
 // `result`; its region is read where a deferred reset needs it.
 Prov_Returning :: struct {
 	value:      Value_Id,
+	copies:     bool, // the return hands back a copy of `value`, a borrowed place
 	propagated: Maybe(Prov_Form_Error),
 	result:     Type_Id,
 	span:       Span,

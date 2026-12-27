@@ -1,0 +1,107 @@
+// design.md "Region tracking": a copy that a container makes of an element or a key is in
+// the container's own region, and keeps what a logical copy shares with its source. A
+// container literal allocates its storage, and those copies, with its destination's `via`.
+package main;
+
+import "core:mem";
+import "core:fmt";
+
+Rows :: [dynamic][dynamic]int;
+
+appended :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	rows := make(Rows, 0, arena.allocator());
+	row := [dynamic]int{1};
+	rows.append(row);
+	return exchange(inout rows[0], {});
+}
+
+spread :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	rows := make(Rows, 0, arena.allocator());
+	several := [1][dynamic]int{[dynamic]int{1}};
+	rows.append(..several[:]);
+	return exchange(inout rows[0], {});
+}
+
+inserted :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	table := make(map[int][dynamic]int, 0, arena.allocator());
+	row := [dynamic]int{1};
+	_ = table.try_insert(1, row);
+	return exchange(inout table[1], {});
+}
+
+add :: proc(rows: inout Rows, row: [dynamic]int) { rows.append(row); }
+
+called :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	rows := make(Rows, 0, arena.allocator());
+	add(inout rows, [dynamic]int{1});
+	return exchange(inout rows[0], {});
+}
+
+literal_storage :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	xs: [dynamic]int via arena.allocator() = {1};
+	return xs;
+}
+
+literal_table :: proc() -> map[int]int {
+	arena := mem.Arena.init();
+	table: map[int]int via arena.allocator() = {1 = 2};
+	return table;
+}
+
+literal_element :: proc() -> [dynamic]int {
+	arena := mem.Arena.init();
+	row := [dynamic]int{1};
+	rows: Rows via arena.allocator() = {row};
+	fmt.println(row);
+	return exchange(inout rows[0], {});
+}
+
+// What the copy shares keeps its region.
+shared_text :: proc() -> [dynamic][dynamic]string {
+	arena := mem.Arena.init();
+	row := [dynamic]string{fmt.to_string(arena.allocator(), 42)};
+	rows := [dynamic][dynamic]string{};
+	rows.append(row);
+	return rows;
+}
+
+shared_spread :: proc() -> [dynamic]string {
+	arena := mem.Arena.init();
+	several := [1]string{fmt.to_string(arena.allocator(), 42)};
+	texts := [dynamic]string{};
+	texts.append(..several[:]);
+	return texts;
+}
+
+shared_through :: proc() -> [dynamic]string {
+	arena := mem.Arena.init();
+	row := [dynamic]string{fmt.to_string(arena.allocator(), 42)};
+	out := [dynamic]string{};
+	at := &mut out;
+	at^ = row;
+	fmt.println(row);
+	return out;
+}
+
+kept: [dynamic][dynamic]string = {};
+shared_global :: proc() {
+	arena := mem.Arena.init();
+	row := [dynamic]string{fmt.to_string(arena.allocator(), 42)};
+	kept.append(row);
+}
+
+// A moved element keeps its own storage.
+moved :: proc() -> Rows {
+	arena := mem.Arena.init();
+	row := make([dynamic]int, 1, arena.allocator());
+	rows := Rows{};
+	rows.append(move(row));
+	return rows;
+}
+
+main :: proc() {}

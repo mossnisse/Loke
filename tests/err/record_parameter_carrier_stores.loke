@@ -3,6 +3,7 @@
 // carrier at that field leads to.
 package main;
 
+import "core:fmt";
 import "core:mem";
 
 Pair :: struct { first: ^mut [dynamic]int, second: ^mut [dynamic]int }
@@ -13,14 +14,14 @@ Chain :: struct { head: ^mut Node, other: ^mut Node }
 Holder :: struct { allocator: mem.Allocator }
 Handles :: struct { first: ^mut Holder, second: ^mut Holder }
 Reader :: struct { holder: ^Holder }
-Owned :: struct { items: [dynamic]int, out: ^mut [dynamic]int }
+Owned :: struct { text: string, out: ^mut string }
 
 store_second :: proc(pair: Pair, allocator: mem.Allocator) { pair.second^ = make([dynamic]int, 1, allocator); }
 forward :: proc(pair: Pair, allocator: mem.Allocator) { store_second(pair, allocator); }
 cross_field :: proc(handles: Handles) { handles.first^.allocator = handles.second^.allocator; }
 cross_whole :: proc(handles: Handles) { handles.first^ = handles.second^; }
 make_through :: proc(reader: Reader) -> [dynamic]int { return make([dynamic]int, 1, reader.holder^.allocator); }
-leave_items :: proc(owned: Owned) { owned.out^ = owned.items; }
+leave_text :: proc(owned: Owned) { owned.out^ = owned.text; }
 field_below :: proc(carriers: Carriers, allocator: mem.Allocator) {
 	carriers.second^.values = make([dynamic]int, 1, allocator);
 }
@@ -93,10 +94,10 @@ result_through_record :: proc(@(allocator_reset) allocator: mem.Allocator) -> in
 owned_left :: proc(@(allocator_reset) allocator: mem.Allocator) -> int {
 	buffer := [64]u8{};
 	kept := mem.Arena.from_buffer(buffer[mut :]);
-	a := make([dynamic]int, 1, kept.allocator());
-	leave_items(Owned{make([dynamic]int, 1, allocator), &mut a});
+	a := fmt.to_string(kept.allocator(), 1);
+	leave_text(Owned{fmt.to_string(allocator, 42), &mut a});
 	free_all(allocator);
-	return a[0];
+	return a.byte_len();
 }
 
 field_of_target :: proc(@(allocator_reset) allocator: mem.Allocator) -> int {

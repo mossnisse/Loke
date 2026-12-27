@@ -1,0 +1,67 @@
+// design.md "Values that contain borrows": each alternative of a union has carrier
+// paths of its own, so one borrows nothing that only another holds.
+package main;
+import "core:fmt";
+
+View :: struct { bytes: []u8 }
+Pair :: union { a: []u8, b: []u8 }
+Narrow :: (a: []u8 | b: []u8);
+Wide :: (z: int | b: []u8 | a: []u8);
+
+open :: proc(bytes: []u8) -> Result(View, string_view) {
+	if (bytes.len() == 0) { return .err("empty"); }
+	return .ok(View{bytes});
+}
+
+// The failure is a literal, whatever the success borrows.
+size :: proc(count: int) -> Result(int, string_view) {
+	local: [dynamic]u8 = {};
+	local.resize(count);
+	view := open(local[:]) or_return;
+	return .ok(view.bytes.len());
+}
+size_in_cases :: proc(count: int) -> Result(int, string_view) {
+	local: [dynamic]u8 = {};
+	local.resize(count);
+	switch (open(local[:])) {
+	case .err(error): return .err(error);
+	case .ok(view):   return .ok(view.bytes.len());
+	}
+}
+
+read_a :: proc(pair: ^Pair) -> []u8 { return pair^.as(.a) or_else {}; }
+
+// A widened value keeps each payload with its label.
+pick :: proc(a, b: []u8) -> Narrow {
+	if (a.len() > 1) { return .a(a); }
+	return .b(b);
+}
+wider :: proc(a, b: []u8) -> Wide { return pick(a, b); }
+wider_written :: proc(a, b: []u8) -> Wide { return Wide(pick(a, b)); }
+
+only_b :: proc(kept: []u8) -> []u8 {
+	local := [1]u8{9};
+	switch (wider(local[:], kept)) {
+	case .b(view):  return view;
+	case .a, .z:    return {};
+	}
+}
+only_b_written :: proc(kept: []u8) -> []u8 {
+	local := [1]u8{9};
+	switch (wider_written(local[:], kept)) {
+	case .b(view):  return view;
+	case .a, .z:    return {};
+	}
+}
+other_alternative :: proc() -> []u8 {
+	local := [1]u8{9};
+	pair: Pair = .b(local[:]);
+	return read_a(&pair);
+}
+
+main :: proc() {
+	fmt.println(size(3) or_else -1, size(0).as(.err) or_else "none");
+	fmt.println(size_in_cases(2) or_else -1, size_in_cases(0).as(.err) or_else "none");
+	kept := [2]u8{4, 5};
+	fmt.println(only_b(kept[:]), only_b_written(kept[:]), other_alternative());
+}

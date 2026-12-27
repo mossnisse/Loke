@@ -4,7 +4,7 @@ Reviewed at `a88166a4`. Verified the examples with the workspace `lokec.exe -emi
 
 ## Confirmed specification gaps
 
-### P2. A copy hook can take ownership of or mutate its allocator parameter
+### P2. A copy hook can take ownership of or mutate its allocator parameter — fixed
 
 `require_hook_shape` checks the allocator's type but omits its parameter mode. Both `inout Allocator` and `move Allocator` are accepted, although the fixed signature requires an ordinary value parameter. Require value mode for the allocator parameter before binding the hook. Generated `try_clone` uses that fixed signature when forwarding the allocator. [Shape check](../../src/hook_validation.odin#L174), [generated call](../../src/emit_llvm_lifecycle.odin#L143), [lifecycle signatures](../design.md#lifecycle-hooks-and-resource-types).
 
@@ -22,7 +22,7 @@ main :: proc() { r := R{}; _ = r.try_clone(); }
 
 The example emits IR. Replacing `inout` with `move` also emits IR. Both forms should fail the fixed signature check.
 
-### P3. A generic file-scope lifecycle hook evades the placement check
+### P3. A generic file-scope lifecycle hook evades the placement check — fixed
 
 Generic procedure signatures return after template registration. `mark_template_hook` only checks placement for `hook(convert)`, so file-scope generic lifecycle hooks skip the inherent-member diagnostic. Check placement for every declared role before selectively marking conversion candidates for lookup. `decl_hook_kind` already recognizes the constant wrapper. [Generic signature dispatch](../../src/check.odin#L710), [template hook](../../src/hook_validation.odin#L26), [wrapper helper](../../src/ast.odin#L1348), [hook placement](../design.md#hooks).
 
@@ -34,7 +34,7 @@ main :: proc() {}
 
 The example emits IR. Replacing `$T` with `int` reports `L0488` because the hook is outside an inherent implementation block.
 
-### P3. An uninstantiated record can hide a generic copy hook
+### P3. An uninstantiated record can hide a generic copy hook — fixed
 
 The generic-block precheck rejects a malformed written drop signature. It leaves a copy hook entirely to instance validation, even when the procedure has its own compile-time parameter and is forbidden for every instance. Reject lifecycle procedures that have their own generic parameters when checking the block. Resolve instance-dependent parameter and result types later. [Block precheck](../../src/hook_validation.odin#L218), [instance check](../../src/hook_validation.odin#L241), [generic hook restriction](../design.md#conversion-hooks).
 

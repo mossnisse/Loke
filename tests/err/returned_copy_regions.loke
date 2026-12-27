@@ -1,0 +1,77 @@
+// design.md "Region tracking": a copy that a `return`, a conditional, or an `or_else` makes
+// keeps what a logical copy shares with its source, and what a `return` moves keeps its own
+// storage. A written copy hook's result decides for a type that has one.
+package main;
+
+import "core:mem";
+import "core:fmt";
+
+Items :: [dynamic]int;
+Texts :: [dynamic]string;
+Page :: struct { items: Items, lines: Texts, title: Option(Texts) }
+
+page :: proc(allocator: Allocator) -> Page {
+	lines := make(Texts, 1);
+	lines[0] = fmt.to_string(allocator, 42);
+	return Page{make(Items, 1, allocator), lines, .some(lines)};
+}
+
+shared_text :: proc() -> Texts {
+	arena := mem.Arena.init();
+	local := page(arena.allocator());
+	return local.lines;
+}
+
+lines_of :: proc(page: ^Page) -> Texts { return page.lines; }
+
+through_call :: proc() -> Texts {
+	arena := mem.Arena.init();
+	local := page(arena.allocator());
+	return lines_of(&local);
+}
+
+conditional :: proc(first: bool) -> Texts {
+	arena := mem.Arena.init();
+	local := page(arena.allocator());
+	return local.lines if first else Texts{};
+}
+
+unwrapped :: proc() -> Texts {
+	arena := mem.Arena.init();
+	local := page(arena.allocator());
+	return local.title or_else Texts{};
+}
+
+moved :: proc() -> Items {
+	arena := mem.Arena.init();
+	items := make(Items, 1, arena.allocator());
+	return items;
+}
+
+moved_payload :: proc() -> Items {
+	arena := mem.Arena.init();
+	items := Option(Items).some(make(Items, 1, arena.allocator()));
+	return move(items) or_else Items{};
+}
+
+Pinned :: struct { items: Items, home: Allocator }
+impl Pinned {
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Pinned, Allocator_Error) {
+		return .ok(Pinned{self.items.try_clone(self.home) or_return, self.home});
+	}
+}
+Holder :: struct { pinned: Pinned }
+
+hooked :: proc() -> Pinned {
+	arena := mem.Arena.init();
+	holder := Holder{Pinned{make(Items, 1, arena.allocator()), arena.allocator()}};
+	return holder.pinned;
+}
+
+before_reset :: proc(@(allocator_reset) allocator: Allocator) -> Texts {
+	local := page(allocator);
+	defer { drop(local); free_all(allocator); }
+	return local.lines;
+}
+
+main :: proc() {}

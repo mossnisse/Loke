@@ -660,6 +660,9 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	if CONTAINER_OP_EFFECTS[input.container] & {.Drops_Contents, .Drops_Element} != {} {
 		prov_hook_writes(graph, actuals[0], input.arguments[0].type, place_root_symbol(v.bound[0]), v.span)
 	}
+	if prov_call_copies_receiver(graph, v, input.container) {
+		prov_copy_hook_writes(graph, actuals[0], input.arguments[0].type, place_root_symbol(v.bound[0]), v.span)
+	}
 	if len(borrowed) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = borrowed, span = v.span, hands_on = true})
 	}
@@ -677,6 +680,17 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		}
 	}
 	return prov_store_call_results(graph, v, actuals)
+}
+
+// Whether a call is of a supplied member that hands back a copy of its receiver, or of
+// an element of it.
+@(private = "file")
+prov_call_copies_receiver :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container: Container_Op) -> bool {
+	if container == .Map_Lookup_Value {
+		return true
+	}
+	callee := symbol_of(graph.k.c, call_contract_declaration(graph.k.c, v))
+	return callee != nil && (callee.synth == .Clone || callee.synth == .Try_Clone)
 }
 
 // Until the end of the enclosing scope, what is recorded is the effect of a

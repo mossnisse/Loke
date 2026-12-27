@@ -816,14 +816,20 @@ main :: proc() {}`) { return }
 	testing.expect(t, allocator(t, &p, graph, "plain") == 0, "make took a count for its allocator")
 }
 
-// design.md "Carrier tracking": however a place is copied, a copy holding a
-// mutable carrier keeps an unresolved target beside its source's.
+// design.md "Carrier tracking": however a place is copied, a copy whose written hook may
+// have given it another mutable carrier keeps an unresolved target beside its source's.
 @(test)
 normalization_every_copy_keeps_uncertainty_contract :: proc(t: ^testing.T) {
 	p: Checked
 	defer destroy_checked(&p)
 	if !normalization_checked(t, &p, `package main;
 Held :: struct { values: [dynamic]int, target: ^mut int }
+impl Held {
+    copy_held :: hook(copy) proc(self, allocator: Allocator) -> Result(Held, Allocator_Error) {
+        return .ok(Held{self.values.try_clone(allocator) or_return, self.target});
+    }
+}
+Plain :: struct { values: [dynamic]int, target: ^mut int }
 Wrap :: struct { held: Held }
 Small :: (held: Held | none:);
 Wide :: (none: | held: Held | other: int);
@@ -836,6 +842,8 @@ copies :: proc(small: Small) {
     element := Wrap{held = source};
     converted := Wide(small);
     keep(source, small);
+    plain := Plain{make([dynamic]int), &mut number};
+    generated := plain.clone();
 }
 main :: proc() {}`) { return }
 	k: Checker
@@ -847,6 +855,11 @@ main :: proc() {}`) { return }
 		unknown := false
 		for alias in prov_value_aliases(graph, prov_input_value(graph, decl.values[0])) { unknown ||= alias.target == 0 }
 		testing.expectf(t, unknown, "the copy %s claimed to know every target it holds", name)
+	}
+	if decl := normalization_decl(t, &p, graph.literal, "generated"); decl != nil {
+		for alias in prov_value_aliases(graph, prov_input_value(graph, decl.values[0])) {
+			testing.expect(t, alias.target != 0, "a generated copy holds a target its source does not")
+		}
 	}
 }
 
@@ -1185,15 +1198,19 @@ main :: proc() {}`) { return }
 	owners, table := normalization_symbol(t, &p, "owners"), normalization_symbol(t, &p, "table")
 	copied, keyed := false, false
 	for site in program.operations {
-		define := site.operation.(Prov_Effect_Define) or_continue
-		destination := prov_storage(graph, define.storage).key.symbol
-		if destination == owners && define.copies {
-			copied = true
-			testing.expect_value(t, define.allocated_by, owners)
-		}
-		if destination == table {
-			keyed = true
-			testing.expect_value(t, define.allocated_by, INVALID_SYMBOL)
+		#partial switch store in site.operation {
+		case Prov_Effect_Define:
+			if prov_storage(graph, store.storage).key.symbol == owners && store.copies {
+				copied = true
+				testing.expect_value(t, store.allocated_by, owners)
+			}
+		case Prov_Effect_Copy_In:
+			// A map copies its key with its own allocator.
+			storage, named := prov_value(graph, store.destination).place.base.(Storage_Id)
+			if named && prov_storage(graph, storage).key.symbol == table {
+				keyed = true
+				testing.expect(t, store.allocated_by == nil, "the map key insertion took another allocator than the map's")
+			}
 		}
 	}
 	testing.expect(t, copied && keyed, "the copy and the map key insertion must each record a store")

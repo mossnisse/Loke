@@ -1,0 +1,53 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Container insertion": the `try_` forms follow the ownership rules of the
+// ordinary ones, so a temporary and a `move(x)` go in without a copy, which the hook of
+// `Item` refuses. A borrowed place is copied, so it is refused and left as it was, and an
+// element handed to a form that fails is dropped. The drop count closes the books.
+
+drops: static int = 0;
+
+Item :: struct { n: int }
+impl Item {
+	copy_item :: hook(copy) proc(self, allocator: Allocator) -> Result(Item, Allocator_Error) {
+		return .err({});
+	}
+	release :: hook(drop) proc(self: inout Item) { if (self.n != 0) { drops += 1; } }
+}
+
+arrays :: proc() {
+	xs := [dynamic]Item{};
+	x := Item{2};
+	kept := Item{9};
+	row := [1]Item{Item{8}};
+	fmt.println("append", xs.try_append(Item{1}, move(x)) == .ok, xs.len());
+	fmt.println("insert", xs.try_insert(0, Item{3}) == .ok, xs.len(), xs[0].n);
+	fmt.println("insert place", xs.try_insert(0, kept) == .ok, xs.len(), kept.n);
+	// `Item{4}` was taken before the copy of `kept` failed.
+	before := drops;
+	fmt.println("append mixed", xs.try_append(Item{4}, kept, Item{5}) == .ok, xs.len(), drops - before);
+	before = drops;
+	fmt.println("append spread", xs.try_append(Item{6}, ..row[:]) == .ok, xs.len(), drops - before);
+}
+
+maps :: proc() {
+	m := map[int]Item{};
+	x := Item{2};
+	kept := Item{9};
+	fmt.println("map insert", m.try_insert(1, Item{1}) == .ok, m.try_insert(2, move(x)) == .ok, m.len());
+	fmt.println("map place", m.try_insert(3, kept) == .ok, m.len(), kept.n);
+	if (case .ok(slot) = m.try_find_or_insert(4, Item{4})) { fmt.println("map find_or_insert", slot^.n); }
+	// The key is present, so the element is dropped.
+	before := drops;
+	if (case .ok(slot) = m.try_find_or_insert(4, Item{5})) { fmt.println("map found", slot^.n, drops - before); }
+	if (case .err = m.try_find_or_insert(5, kept)) { fmt.println("map refused", m.len()); }
+}
+
+main :: proc() {
+	arrays();
+	fmt.println("dropped", drops);
+	maps();
+	fmt.println("dropped", drops);
+}

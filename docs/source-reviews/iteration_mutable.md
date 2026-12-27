@@ -4,7 +4,7 @@ Reviewed at `a88166a4`. The focused probes used the workspace `lokec.exe -emit-l
 
 ## Confirmed specification gap
 
-### P2. Reversed mutable traversal can pass an immutable value to an `inout` receiver
+### P2. Reversed mutable traversal can pass an immutable value to an `inout` receiver — fixed
 
 `check_mutable_protocol_foreach` checks assignability against the forward `iter_mut` receiver. It then selects `iter_mut_reverse` and discards the receiver mode returned by validation. Lowering uses the selected method's actual mode, so an `inout` reverse method can receive a place the checker considers immutable. Check assignability against the selected method after selecting the direction. Stored `reversed()` views also need attention because their construction discards the reverse receiver mode before creating a non-`inout` forwarding member. A mutable adapter borrowing a source cannot supply an exclusive receiver from an immutable place. [Loop checking](../../src/iteration_mutable.odin#L56), [adapter checking](../../src/iteration_adapters.odin#L184), [selected call lowering](../../src/emit_llvm_iteration.odin#L549), [receiver forms](../design.md#receiver-forms), [by-reference iteration](../design.md#by-reference-iteration).
 

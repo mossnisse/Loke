@@ -1,6 +1,6 @@
 # Follow-up review of `src/panic_free.odin`
 
-## A call inside an if branch creates an unwind edge before the condition
+## A call inside an if branch creates an unwind edge before the condition — fixed
 
 The checker rejects the deferred read below with L0500 and points to the entire `if`. On the true branch the only call that can panic runs after `dst` has a value. The comparison and both assignments use plain integers. Both normal exits also initialize `dst`.
 
@@ -18,7 +18,7 @@ main :: proc() { test(1); }
 
 The classifier recursively includes the whole branch when answering whether the enclosing statement can panic. CFG construction uses that answer to add an unwind edge at the start of the `if`, at which point `dst` is uninitialized. Model the condition at its evaluation point and use the nested statements' own unwind edges for their effects. Include a negative control where the call precedes the assignment on one branch. [Classifier](../../src/panic_free.odin#L71), [statement entry](../../src/cfg.odin#L699), [branch walk](../../src/cfg.odin#L1432), [defer rule](../design.md#defer-statement).
 
-## A compile-time when adds an unwind edge even for a scalar assignment
+## A compile-time when adds an unwind edge even for a scalar assignment — fixed
 
 In the same program, replace the entire `if` with `when (true) { dst = value; }`. This also produces L0500. Replacing it with `dst = value; fmt.println(dst);` compiles. The classifier unconditionally returns false for `Stmt_When`, while the CFG walks just the selected statements. The selection itself has no runtime operation. Let those statements supply their own unwind edges, including any calls that can panic. [Classification](../../src/panic_free.odin#L101), [selected statement walk](../../src/cfg.odin#L1004), [when statement](../design.md#when-statement).
 

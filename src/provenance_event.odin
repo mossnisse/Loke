@@ -45,14 +45,6 @@ Prov_Event_Static_Escape :: struct {
 	owner: string,
 }
 
-// A map key inserted by assigning through `symbol`'s map.
-Prov_Event_Key_Escape :: struct {
-	key:    Value_Id,
-	span:   Span,
-	symbol: Symbol_Id,
-	owner:  string,
-}
-
 // A region read where it is used: fixed by the walk, a value's
 // (`prov_region_of`), or a local's (`prov_region_for_symbol`).
 Prov_Use_Region :: union { Region_Set, Value_Id, Symbol_Id }
@@ -108,7 +100,7 @@ Prov_Event_View_Publish :: struct {
 }
 
 Prov_Event_Operation :: union {
-	Prov_Event_Reset, Prov_Event_Escape, Prov_Event_Region_Escape, Prov_Event_Static_Escape, Prov_Event_Key_Escape,
+	Prov_Event_Reset, Prov_Event_Escape, Prov_Event_Region_Escape, Prov_Event_Static_Escape,
 	Prov_Event_Allocator_Use, Prov_Event_Call_Allocator_Use, Prov_Event_Effect_Use, Prov_Event_Thread_Regions,
 	Prov_Event_View_Publish,
 }
@@ -222,8 +214,6 @@ prov_materialize_event :: proc(graph: ^Flow_Graph, operation: Prov_Event_Operati
 	case Prov_Event_Region_Escape:
 		owned := prov_copied_owner_region(graph, op.value, op.source, op.copies, prov_destination_allocator(graph, op.destination))
 		prov_region_escape_set(graph, op.target, owned, prov_owner_name(graph, prov_value(graph, op.value).origin))
-	case Prov_Event_Key_Escape:
-		prov_region_escape_into(graph, op.span, op.symbol, prov_result_region_at(graph, op.key, nil, .Owners), op.owner)
 	case Prov_Event_Allocator_Use:
 		prov_note_allocator_use(graph, prov_use_region(graph, op.region), op.span, op.owned)
 	case Prov_Event_Call_Allocator_Use:
@@ -299,8 +289,10 @@ prov_materialize_escape :: proc(graph: ^Flow_Graph, op: Prov_Event_Escape) {
 		region = prov_error_region_at(graph, propagated, nil, .All)
 		fields = prov_error_region_fields(graph, propagated, op.result)
 	} else {
-		region = prov_escape_region(graph, op.value)
-		fields = prov_result_region_fields(graph, op.value, op.result)
+		// design.md "Region tracking": a returned copy allocates from the default
+		// provider, whatever its source was in.
+		region = op.copies ? prov_stored_region_at(graph, op.value, nil, .All, true, {default = true}) : prov_escape_region(graph, op.value)
+		fields = prov_result_region_fields(graph, op.value, op.result, copies = op.copies)
 	}
 	prov_emit(graph, Prov_Event {
 		kind = .Escape, sources = op.sources, into = op.into, span = op.span,

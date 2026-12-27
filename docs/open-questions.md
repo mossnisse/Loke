@@ -212,10 +212,6 @@ value := m[1].try_clone(m.allocator()) or_return;
 m.try_insert(2, move(value)) or_return;
 ```
 
-The second form can currently [copy the moved value again](known-gaps.md#fallible-insertion-copies-an-owned-element).
-Fix that before comparing costs. Also check that an independent copy
-[loses the old backing region](known-gaps.md#a-container-keeps-the-source-region-of-an-element-it-cloned).
-
 **Recommendation.** Investigate direct built-in insertions first. The
 [array runtime](../runtime/container.c) already fills the last slot
 before shifting elements, and [`try_insert`](../src/emit_llvm_containers.odin)
@@ -679,10 +675,9 @@ Open:
   through a `rawptr`, a C pointer, or a pointer of unknown provenance gets no
   metadata.
 - Keep any experiment opt-in. The checker still accepts
-  [two paths to the same mutable carrier](known-gaps.md#two-arguments-may-lead-to-one-mutable-carrier-through-read-only-pointers)
-  and [a copy hook that invalidates a live view](known-gaps.md#a-written-copy-hook-may-write-through-a-mutable-borrow-while-a-view-of-it-is-in-use).
-  For each proposed fact, show which accesses it covers and why neither
-  case can receive a false alias guarantee. Leave accesses without that
+  [two paths to the same mutable carrier](known-gaps.md#two-arguments-may-lead-to-one-mutable-carrier-through-read-only-pointers).
+  For each proposed fact, show which accesses it covers and why that
+  case cannot receive a false alias guarantee. Leave accesses without that
   proof unannotated.
 
 ## Anonymous unions and their follow-ups (2026-10-18)

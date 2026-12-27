@@ -19,10 +19,9 @@ Prov_Effect_Case :: struct { symbol: Symbol_Id, value: Value_Id, variants: []int
 Prov_Effect_Targets :: struct { storage: Storage_Id, value: Value_Id, path, source: []Proj_Step }
 Prov_Effect_Call :: struct { value: Value_Id, kind: enum { Result, Write, Invalidate } }
 Prov_Effect_Store :: struct { destination, value: Value_Id, element: bool }
-Prov_Effect_Spread :: struct { destination, value: Value_Id }
+Prov_Effect_Copy_In :: struct { destination, value: Value_Id, at, source: []Proj_Step, allocated_by: Maybe(Symbol_Id) }
 Prov_Effect_Insert :: struct { into, value: Value_Id, element: []Proj_Step, spread: bool }
 Prov_Effect_Permute :: struct { receiver: Value_Id }
-Prov_Effect_Map_Key :: struct { destination, value: Value_Id }
 Prov_Effect_Define :: struct { storage: Storage_Id, path: []Proj_Step, value: Value_Id, source: []Proj_Step, copies: bool, allocated_by: Symbol_Id }
 Prov_Effect_Merge_Value :: struct { symbol: Symbol_Id, value: Value_Id, source: []Proj_Step, storage, provider: bool }
 Prov_Effect_Move_Provider :: struct { symbol: Symbol_Id, value: Value_Id, path: []Proj_Step }
@@ -31,7 +30,7 @@ Prov_Effect_Borrow_Owner :: struct { value: Value_Id }
 Prov_Fact_Operation :: union {
 	Prov_Effect_Declare, Prov_Effect_Element, Prov_Effect_Case,
 	Prov_Effect_Targets, Prov_Effect_Call, Prov_Effect_Store,
-	Prov_Effect_Spread, Prov_Effect_Insert, Prov_Effect_Permute, Prov_Effect_Map_Key, Prov_Effect_Define,
+	Prov_Effect_Copy_In, Prov_Effect_Insert, Prov_Effect_Permute, Prov_Effect_Define,
 	Prov_Effect_Merge_Value, Prov_Effect_Move_Provider,
 	Prov_Effect_Forget_Binding, Prov_Effect_Borrow_Owner,
 }
@@ -338,14 +337,12 @@ prov_replay_fact_operation :: proc(graph: ^Flow_Graph, op: Prov_Fact_Operation) 
 		}
 	case Prov_Effect_Store:
 		prov_store_region(graph, operation.destination, operation.value, operation.element)
-	case Prov_Effect_Spread:
-		prov_store_spread_region(graph, operation.destination, operation.value)
+	case Prov_Effect_Copy_In:
+		prov_store_copied_region(graph, operation.destination, operation.value, operation.at, operation.source, operation.allocated_by)
 	case Prov_Effect_Insert:
 		prov_note_inserted_alias(graph, operation.into, operation.value, operation.element, operation.spread)
 	case Prov_Effect_Permute:
 		prov_store_permuted_region(graph, operation.receiver)
-	case Prov_Effect_Map_Key:
-		prov_store_map_key_region(graph, operation.destination, operation.value)
 	case Prov_Effect_Define:
 		root := prov_root_for_storage(graph, operation.storage)
 		prov_define_value_regions(graph, root, operation.path, operation.value, operation.source, operation.copies, operation.allocated_by)

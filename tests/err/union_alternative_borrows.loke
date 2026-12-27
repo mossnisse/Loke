@@ -1,0 +1,78 @@
+// design.md "Values that contain borrows": the alternative that holds a borrow keeps
+// it through a copy, a widening, a call and a store.
+package main;
+
+Pair :: union { a: []u8, b: []u8 }
+Narrow :: (a: []u8 | b: []u8);
+Wide :: (z: int | b: []u8 | a: []u8);
+
+fail :: proc(text: string_view) -> Result(int, string_view) { return .err(text); }
+propagated :: proc() -> Result(int, string_view) {
+	text := string("gone");
+	value := fail(text) or_return;
+	return .ok(value);
+}
+in_a_case :: proc() -> Result(int, string_view) {
+	text := string("gone");
+	switch (fail(text)) {
+	case .err(error): return .err(error);
+	case .ok(value):  return .ok(value);
+	}
+}
+extracted :: proc() -> []u8 {
+	local := [1]u8{9};
+	pair: Pair = .b(local[:]);
+	return pair.as(.b) or_else {};
+}
+
+pick :: proc(a, b: []u8) -> Narrow {
+	if (a.len() > 1) { return .a(a); }
+	return .b(b);
+}
+wider :: proc(a, b: []u8) -> Wide { return pick(a, b); }
+wider_written :: proc(a, b: []u8) -> Wide { return Wide(pick(a, b)); }
+widened :: proc(kept: []u8) -> []u8 {
+	local := [1]u8{9};
+	switch (wider(local[:], kept)) {
+	case .a(view): return view;
+	case .b, .z:   return {};
+	}
+}
+widened_written :: proc(kept: []u8) -> []u8 {
+	local := [1]u8{9};
+	switch (wider_written(local[:], kept)) {
+	case .a(view): return view;
+	case .b, .z:   return {};
+	}
+}
+widened_local :: proc() -> []u8 {
+	local := [1]u8{9};
+	narrow: Narrow = .b(local[:]);
+	wide: Wide = narrow;
+	switch (wide) {
+	case .b(view): return view;
+	case .a, .z:   return {};
+	}
+}
+
+stored_in_payload :: proc() -> []u8 {
+	pair: Pair = .b({});
+	local := [1]u8{9};
+	switch (pair) {
+	case .b(&mut view): view = local[:];
+	case .a:
+	}
+	switch (pair) {
+	case .b(view): return view;
+	case .a:       return {};
+	}
+}
+store :: proc(into: ^mut Pair, @(escape=stored) view: []u8) { into^ = .b(view); }
+stored_by_call :: proc() -> []u8 {
+	pair: Pair = .a({});
+	local := [1]u8{9};
+	store(&mut pair, local[:]);
+	return pair.as(.b) or_else {};
+}
+
+main :: proc() {}

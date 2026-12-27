@@ -249,22 +249,18 @@ prov_call_argument :: proc(
 		return nil
 	case .Lookup_Receiver:
 		// `lookup_value` copies the payload, carrying its stored dependencies.
-		result_type := prov_type(graph, v)
-		entry_step := prov_map_call_step(graph, v)
+		map_type := prov_type(graph, argument)
+		value_type := underlying_info(c, map_type).element
+		value := []Proj_Step{prov_map_call_step(graph, v), proj_field(PROJ_MAP_VALUE)}
 		if root, path, ok := prov_place_of(graph, argument); ok {
 			prov_walk_subscripts(graph, argument)
 			prov_access(graph, root, path, .Read, expr_span(argument))
-			entry := prov_extend(graph, path, entry_step)
-			value := prov_extend(graph, entry, proj_field(PROJ_MAP_VALUE))
-			actual = prov_read_content(graph, root, value, result_type, v.span)
+			actual = prov_read_content(graph, root, prov_concat_path(graph, path, value), value_type, v.span)
 		} else {
 			receiver := walk_flow_expr(graph, argument)
-			entry := prov_extend(graph, nil, entry_step)
-			value := prov_extend(graph, entry, proj_field(PROJ_MAP_VALUE))
-			actual = prov_project_content(
-				graph, receiver, prov_type(graph, argument), value, result_type, v.span,
-			)
+			actual = prov_project_content(graph, receiver, map_type, value, value_type, v.span)
 		}
+		actual = prov_wrapped_content(graph, v, actual, value_type, 1)
 	case .Only_Read_Slice:
 		ident, _ := prov_plain_slice_local(graph, argument)
 		prov_read_ident(graph, ident, reads_only = true)

@@ -1,36 +1,33 @@
-warning[L0507]
-@23:50
-this assignment clones part of `owned`, which may allocate
 L0537
-@35:2
+@36:2
 this reset would end the region backing `b`, which is still live here
 L0537
-@46:2
+@47:2
 this reset would end the region backing `b`, which is still live here
 L0537
-@56:2
+@57:2
 this reset would end the region backing `b`, which is still live here
 L0537
-@69:2
+@70:2
 this reset would end the region backing `d`, which is still live here
 L0537
-@80:2
+@81:2
 this reset would end the region backing `d`, which is still live here
 L0537
-@87:2
+@88:2
 this reset would end the region backing `d`, which is still live here
 L0537
-@98:2
+@99:2
 this reset would end the region backing `a`, which is still live here
 L0537
-@108:2
+@109:2
 this reset would end the region backing `b`, which is still live here
 L0537
-@121:2
+@122:2
 this reset would end the region backing `d`, which is still live here
 L0537
-@135:2
+@136:2
 this reset would end the region backing `b`, which is still live here
 L0537
-@146:2
+@147:2
 this reset would end the region backing `b`, which is still live here

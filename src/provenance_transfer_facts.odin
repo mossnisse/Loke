@@ -3,17 +3,6 @@ package lokec
 
 import "core:slice"
 
-@(private = "file")
-prov_alias_projection :: proc(graph: ^Flow_Graph, type: Type_Id, path: []Proj_Step) -> []Proj_Step {
-	out := slice.clone(path, graph.alloc)
-	type := type
-	for step, index in path {
-		if underlying_kind(graph.k.c, type) == .Union { out[index] = proj_wild() }
-		type = prov_type_at(graph.k.c, type, {step})
-	}
-	return out
-}
-
 prov_value_aliases :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_Alias {
 	transfer := prov_value_transfer(graph, id)
 	if transfer == nil {
@@ -32,23 +21,21 @@ prov_value_aliases :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Written_Alias 
 		for &alias in out { alias.path = nil }
 		return out
 	}
-	value := prov_value(graph, id)
 	out := make([dynamic]Written_Alias, graph.alloc)
 	for part in transfer.(Prov_Transfer_Parts).components {
 		aliases := prov_value_aliases(graph, part.source)
-		// The bounded target analysis cannot prove a copied payload has only its
-		// source's targets. This is a transfer policy, not an alias set.
-		uncertain := part.copy_type != INVALID_TYPE && prov_type_reaches_mutable(graph.k.c, part.copy_type)
+		// A written `hook(copy)` may give the copy targets its source does not have.
+		// This is a transfer policy, not an alias set.
+		uncertain := part.copy_type != INVALID_TYPE && len(type_copy_hooks(graph.k.c, part.copy_type)) > 0 &&
+		             prov_type_reaches_mutable(graph.k.c, part.copy_type)
 		if len(aliases) == 0 && !uncertain { continue }
-		from := prov_alias_projection(graph, prov_value(graph, part.source).type, part.from)
-		to := prov_alias_projection(graph, value.type, part.to)
 		for alias in aliases {
-			if !paths_overlap(alias.path, from) { continue }
-			rest := alias.path[min(len(from), len(alias.path)):]
-			append(&out, Written_Alias{target = alias.target, at = alias.at, path = prov_concat_path(graph, to, rest), loaded = alias.loaded, precision = alias.precision})
+			if !paths_overlap(alias.path, part.from) { continue }
+			rest := alias.path[min(len(part.from), len(alias.path)):]
+			append(&out, Written_Alias{target = alias.target, at = alias.at, path = prov_concat_path(graph, part.to, rest), loaded = alias.loaded, precision = alias.precision})
 		}
 		if uncertain {
-			append(&out, Written_Alias{path = to})
+			append(&out, Written_Alias{path = part.to})
 		}
 	}
 	return out[:]

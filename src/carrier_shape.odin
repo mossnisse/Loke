@@ -486,8 +486,8 @@ carrier_shape_walk :: proc(
 			carrier_shape_walk(c, sym.type, carrier_extend(c, prefix, step), depth + 1, out, elements)
 		}
 	case .Union:
-		for variant in info.variants {
-			carrier_shape_walk(c, variant, carrier_extend(c, prefix, proj_wild()), depth + 1, out, elements)
+		for variant, index in info.variants {
+			carrier_shape_walk(c, variant, carrier_extend(c, prefix, proj_field(index)), depth + 1, out, elements)
 		}
 	case .Array:
 		if info.count > 0 && info.count <= CARRIER_ARRAY_ELEMENTS {
@@ -593,7 +593,11 @@ type_places_walk :: proc(
 				merged |= type_places_walk(c, sym.type, inner, carrier_extend(c, prefix, proj_field(int(sym.index))), paths, holds)
 			}
 		}
-	case .Union, .Array, .Dynamic_Array, .Box:
+	case .Union:
+		for variant, index in info.variants {
+			merged |= type_places_walk(c, variant, inner, carrier_extend(c, prefix, proj_field(index)), paths, holds)
+		}
+	case .Array, .Dynamic_Array, .Box:
 		step := proj_wild()
 		step.shifts = info.kind == .Dynamic_Array
 		for part in type_parts(c, info) {

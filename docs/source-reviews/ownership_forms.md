@@ -4,7 +4,7 @@ Reviewed at `9a928d60`. Source inspection and focused `lokec.exe -emit-ll` probe
 
 ## Confirmed specification gaps
 
-### P2. `exchange` and the capacity builtins select indexed reads for writable places
+### P2. `exchange` and the capacity builtins select indexed reads for writable places — fixed
 
 Both checkers validate the destination with the default value position. When a type has both indexing overloads, the checker selects the value result and rejects it with `L0359`. Use `.Place` for the first argument so the writable overload is selected. This also preserves lookup-only behavior for a map index, since only `.Insert` permits inserting an entry. [Exchange destination](../../src/ownership_forms.odin#L142), [capacity destination](../../src/ownership_forms.odin#L191), [normal `inout` argument binding](../../src/check_calls.odin#L663), [indexing and slicing](../design.md#indexing-and-slicing), [uninitialized capacity](../design.md#uninitialized-capacity).
 
@@ -24,7 +24,7 @@ main :: proc() {
 
 `lokec.exe probe.loke -emit-ll` reports `L0359` on `grid[0]`. To reproduce the two capacity diagnostics, change the field and overload result types to `Uninit(int)`, initialize `grid: Grid = {};`, and replace the exchange and assert with `unsafe.write(grid[0], 3);` and `assert(unsafe.take(grid[0]) == 3);`. Import `core:unsafe`. Both calls report `L0359` at `grid[0]`.
 
-### P3. `exchange` accepts a packed field as an `inout` destination
+### P3. `exchange` accepts a packed field as an `inout` destination — fixed
 
 The destination check tests writability alone. The specification requires an addressable place, and individual packed fields are nonaddressable. A local `@(packed) Packed :: struct { tag: u8, value: int }` initialized with `item := Packed{1, 2}` accepts `old := exchange(inout item.value, 3)`. The probe emitted alignment-1 accesses. Reuse the existing `inout` place validator so an exchange rejects packed projections with the same diagnostic as other `inout` operations. [Exchange validation](../../src/ownership_forms.odin#L142), [`inout` place validator](../../src/check_calls.odin#L605), [exchange](../design.md#exchange), [packed fields](../design.md#packed).
 

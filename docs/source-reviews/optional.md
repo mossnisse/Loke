@@ -4,7 +4,7 @@ Reviewed at `9a928d60`. The focused probes used `lokec -version` output `0.10.0 
 
 ## Confirmed specification gaps
 
-### P1. Bare `or_return` can return a value through an `inout` result
+### P1. Bare `or_return` can return a value through an `inout` result — fixed
 
 `or_return_target` validates the result's underlying union but omits `k.result_inout`. The explicit failure-operand path passes its synthesized `return` through the usual result-mode check. The bare path bypasses that check and writes a union value into the result slot reserved for an address. Reject `inout` in the shared target check and test bare propagation from a procedure returning an `inout` union. [Target check](../../src/optional.odin#L275), [ordinary return check](../../src/check_stmt.odin#L1493), [LLVM failure return](../../src/emit_llvm_expr.odin#L935), [inout results](../design.md#inout-results).
 
@@ -19,7 +19,7 @@ main :: proc() { dst: Option(int) = .some(7); _ = failed(.none, inout dst); }
 
 The probe exits zero. The result slot is `alloca ptr`, but the failure block copies a 16-byte `Option(int)` into it before loading the slot as a pointer. The checker should diagnose the value return.
 
-### P2. Bare `or_return` emits ill-typed IR for an assignable SIMD failure payload
+### P2. Bare `or_return` emits ill-typed IR for an assignable SIMD failure payload — fixed
 
 The checker uses `assignable`, which allows a scalar to fill a SIMD vector. Bare propagation has a private conversion path in LLVM and a separate one in compile-time evaluation. The IR path passes the scalar directly to the vector store. The compile-time path changes the payload's type and leaves its scalar representation intact. Reuse typed return conversion in both backends and cover scalar splatting during propagation. [Assignability check](../../src/optional.odin#L298), [LLVM conversion](../../src/emit_llvm_expr.odin#L804), [compile-time propagation](../../src/eval.odin#L1439), [SIMD vectors](../design.md#simd-vectors), [or_return operator](../design.md#or_return-operator).
 
@@ -35,7 +35,7 @@ main :: proc() { _ = widen(); }
 
 The probe exits zero and defines `%t12` with `load i32` before emitting `store <4 x i32> %t12`. A control returning `.err(n)` with a typed `i32` emits `insertelement` and `shufflevector` before the store. The compile-time path was inspected in source.
 
-### P2. A named procedure assignable to a distinct failure type is misclassified as a mapper
+### P2. A named procedure assignable to a distinct failure type is misclassified as a mapper — fixed
 
 The replacement probe uses type-only `assignable`. Named procedures can convert to a compatible distinct procedure type through the expression-aware predicate, as an explicit `.err(answer)` does. Use `expr_assignable` on the checked clone and preserve the existing mapper fallback for ordinary procedure values that require an explicit conversion. [Replacement probe](../../src/optional.odin#L256), [expression-aware conversion](../../src/conversions.odin#L96), [implicit conversions](../design.md#implicit-type-conversions), [failure operand](../design.md#the-failure-operand).
 

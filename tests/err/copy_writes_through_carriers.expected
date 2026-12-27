@@ -1,0 +1,45 @@
+L0641
+@22:6
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@28:6
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@34:6
+`rows` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@40:6
+`rows` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@46:10
+`row` cannot be used here: a read-only reborrow of it is still in use
+warning[L0507]
+@46:10
+this box clones `row`, which may allocate
+L0641
+@52:40
+`row` cannot be used here: a read-only reborrow of it is still in use
+warning[L0507]
+@52:40
+this variadic argument clones `row`, which may allocate
+L0641
+@59:6
+`row` cannot be used here: a read-only reborrow of it is still in use
+warning[L0507]
+@59:6
+this `or_else` clones `row`, which may allocate
+L0641
+@66:6
+`kept` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@72:14
+`pair` cannot be used here: a read-only reborrow of it is still in use
+warning[L0507]
+@72:14
+this binding clones `pair.row`, which may allocate
+L0641
+@79:9
+`row` cannot be used here: a read-only reborrow of it is still in use
+warning[L0507]
+@79:9
+this return clones `row`, which may allocate

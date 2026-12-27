@@ -577,8 +577,8 @@ emit_synth_append :: proc(e: ^Emitter, body: Container_Body) -> string {
 	data, count := ptr_len_parts(e, llvm_type(e, body.symbol.params[1]), "%arg1")
 	helper, flags, owned_count := "dyn_append", "", count
 	if body.masked {
-		// The helper clears a flag as it takes the element. A `try_` form passes
-		// no flags: it owns nothing, and its caller drops the pack.
+		// The helper clears a flag as it takes the element. A pack that owns
+		// nothing has no flags.
 		helper, flags = "dyn_append_owned", "%owned"
 		owned_count = emit_value(e, "select i1 %s, i64 0, i64 %s", is_null(e, flags), count)
 	}

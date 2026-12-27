@@ -11,6 +11,17 @@ checklist.
 
 ### Breaking changes
 
+- A copy that runs a written `hook(copy)` uses the mutable pointers and views in the value it copies
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). After `view := row.items^[:];`,
+  `row.clone()`, a copy of `row` given to a container, to `box`, or to an `or_else`, and
+  `rows.lookup_value(k)` were accepted where the hook clears `row.items^`, and `view` then read freed
+  memory. It is `L0641`. Upgrade by copying before the view is taken or after its last use.
+- What a container literal allocates is in the region of its destination's `via`, and an element a
+  container copies in is in the container's own ([Region tracking](docs/design.md#region-tracking)).
+  After `xs: [dynamic]int via arena.allocator() = {1};`, `return xs` was accepted, and so was
+  `return exchange(inout rows[0], {})` after `rows.append(row)` with `rows` made in an arena; both
+  returned freed memory. It is `L0592`, `L0536`, or `L0537`. Upgrade by returning a copy, or by
+  building the value with an allocator that lives as long.
 - A call uses the mutable pointers and views in a value it is given `inout`, as a receiver, by a
   read-only pointer, as a `dyn` view, or in what a closure captured, and those any number of loads
   below an argument ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With
@@ -1172,6 +1183,26 @@ checklist.
 
 ### Fixed
 
+- A call that keeps one `@(escape=stored)` pointer in the record another points at no longer
+  counts as handing on what the other holds, where the record has two pointer fields ([Weakening
+  and reborrows](docs/design.md#weakening-and-reborrows)). Linking `b` to `c` and then `a` to `b` in
+  a procedure made each call of it `L0641`.
+- An alternative of a union borrows only what was put in it, not what another alternative holds
+  ([Values that contain borrows](docs/design.md#values-that-contain-borrows)). An error that is a
+  literal, or any that borrows nothing of a local, now leaves a procedure through `or_return` or
+  `case .err(error)` also where the success borrows a local. It was `L0526`.
+- What a `return` copies out of a field, a parameter, or a payload has storage from the default
+  allocator, and so has what a conditional, an `or_else`, or an `or_return` copies out of a place
+  ([Region tracking](docs/design.md#region-tracking)). `return page.items`, with `page` built in a
+  local arena, was `L0592`, and so was returning the result of a method that returned a field.
+- An element, a spread's elements, or a key that a container copies in no longer keeps the allocator
+  region its source was in, and neither does a copy stored through a pointer ([Region
+  tracking](docs/design.md#region-tracking)). With `row` made in a local arena, `rows.append(row);
+  return rows;` was `L0592`. What the copy shares with its source, as a `string`, is still checked.
+- `try_append`, `try_insert`, and `try_find_or_insert` take over a temporary or a `move(x)` as the forms
+  that panic do, instead of copying it and dropping the original ([Container
+  insertion](docs/design.md#container-insertion)). A copy hook that refuses made them fail with room to
+  spare.
 - A call given a record or a closure that holds a read-only borrow beside a mutable one only reads
   through the read-only one ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). `each(&list^.items, f)`, with `f` a closure

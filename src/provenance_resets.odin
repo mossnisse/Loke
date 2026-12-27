@@ -122,7 +122,7 @@ prov_returning_region :: proc(graph: ^Flow_Graph, returning: Prov_Returning) -> 
 	if propagated, known := returning.propagated.?; known {
 		return prov_reset_fields_region(graph, returning.result, prov_error_region_fields(graph, propagated, returning.result))
 	}
-	return prov_reset_value_region(graph, returning.value)
+	return prov_reset_value_region(graph, returning.value, returning.copies)
 }
 
 // design.md "Temporaries and procedure boundaries": a converted view still

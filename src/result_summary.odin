@@ -202,7 +202,7 @@ new_result_provenance :: proc(c: ^Compiler, param_count: int, type: Type_Id, all
 // region provenance"). A managed record also keeps its own dependency: a
 // moved parameter's escape contract applies even with only scalar fields.
 // Containers and shared handles separate their allocation from their payload.
-// Union field steps name variant indices; root borrow paths remain unchanged.
+// Union field steps name variant indices, as in a carrier shape.
 // A shape wider than `REGION_SHAPE_WIDTH` collapses to one whole-value entry.
 // The shape is kept per type, and each caller gets its own copy to fill in.
 @(private)
@@ -286,8 +286,10 @@ widen_summary_map_path :: proc(c: ^Compiler, type: Type_Id, path: []Proj_Step) {
 			}
 		}
 	case .Union:
-		for variant in info.variants {
-			widen_summary_map_path(c, variant, path[1:])
+		for variant, index in info.variants {
+			if steps_overlap(proj_field(index), path[0]) {
+				widen_summary_map_path(c, variant, path[1:])
+			}
 		}
 	case .Array, .Dynamic_Array, .Box:
 		widen_summary_map_path(c, info.element, path[1:])

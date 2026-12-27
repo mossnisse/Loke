@@ -71,6 +71,10 @@ prov_value_transfer :: proc(graph: ^Flow_Graph, id: Value_Id) -> Prov_Transfer {
 prov_describe_transfer :: proc(graph: ^Flow_Graph, id: Value_Id) -> Prov_Transfer {
 	c := graph.k.c
 	value := prov_value(graph, id)
+	// What an operand is copied out of its place as, when that `clones` it.
+	copied_as :: proc(c: ^Compiler, clones: bool, type: Type_Id) -> Type_Id {
+		return type if clones && type_is_managed(c, type) else INVALID_TYPE
+	}
 	e := value.origin
 	// The zero allocator denotes the default provider; its literal fields do
 	// not describe an aggregate with no region dependencies.
@@ -99,17 +103,24 @@ prov_describe_transfer :: proc(graph: ^Flow_Graph, id: Value_Id) -> Prov_Transfe
 	case ^Expr_Move:
 		return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.value)))
 	case ^Expr_Cond:
-		return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.then)), prov_component(graph, prov_operand_value(graph, v.otherwise)))
+		return prov_parts(
+			graph, prov_component(graph, prov_operand_value(graph, v.then), copy_type = copied_as(c, v.then_clone, value.type)),
+			prov_component(graph, prov_operand_value(graph, v.otherwise), copy_type = copied_as(c, v.else_clone, value.type)),
+		)
 	case ^Expr_Or_Else:
 		parts := make([dynamic]Prov_Component, graph.alloc)
 		if success := prov_success_path(graph, expr_base(v.value).type); success != nil {
-			append(&parts, prov_component(graph, prov_operand_value(graph, v.value), success))
+			// design.md "Operator ownership": the payload of a place is copied out.
+			append(&parts, prov_component(graph, prov_operand_value(graph, v.value), success, copy_type = copied_as(c, v.borrows, value.type)))
 		}
-		if v.fallback != nil { append(&parts, prov_component(graph, prov_operand_value(graph, v.fallback))) }
+		if v.fallback != nil {
+			append(&parts, prov_component(graph, prov_operand_value(graph, v.fallback), copy_type = copied_as(c, v.fallback_clone, value.type)))
+		}
 		return Prov_Transfer_Parts{components = parts[:]}
 	case ^Expr_Postfix:
 		if v.op == .Or_Return {
-			return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.operand), prov_success_path(graph, expr_base(v.operand).type)))
+			return prov_parts(graph, prov_component(graph, prov_operand_value(graph, v.operand), prov_success_path(graph, expr_base(v.operand).type),
+			                                        copy_type = copied_as(c, v.borrows, value.type)))
 		}
 	case ^Expr_Unary:
 		if v.op == .Amp { return Prov_Transfer_Address{prov_operand_value(graph, v.operand), true} }
@@ -149,19 +160,28 @@ prov_composite_transfer :: proc(graph: ^Flow_Graph, id: Value_Id, v: ^Expr_Compo
 	}
 	parts := make([dynamic]Prov_Component, graph.alloc)
 	kind := underlying_kind(graph.k.c, value.type)
+	// A container literal allocates its storage, and the copies it makes of its
+	// elements, with its destination's `via`. An empty one allocates nothing.
+	backing: []Prov_Backing
+	if len(v.elements) > 0 && type_is_container(graph.k.c, value.type) {
+		allocator := v.via == nil ? 0 : prov_operand_value(graph, v.via)
+		backing = slice.clone([]Prov_Backing{{allocator = allocator}}, graph.alloc)
+	}
 	for element, index in v.elements {
 		if kind == .Map && element.key != nil {
+			// The map stores a copy of every key.
 			entry := prov_map_entry_step(graph, value.type, element.key)
-			append(&parts, prov_component(graph, prov_operand_value(graph, element.key), nil, {entry, proj_field(PROJ_MAP_KEY)}))
+			append(&parts, prov_component(graph, prov_operand_value(graph, element.key), nil, {entry, proj_field(PROJ_MAP_KEY)},
+			                              copy_type = expr_base(element.key).type, allocator = v.via))
 		}
 		if element.value == nil { continue }
 		path, known := prov_element_prefix(graph, v, value.type, index)
 		if !known { continue }
 		clones := index < len(v.element_clones) && v.element_clones[index]
 		append(&parts, prov_component(graph, prov_operand_value(graph, element.value), nil, path,
-		                              copy_type = clones ? prov_element_type(graph, v, value.type, index) : INVALID_TYPE))
+		                              copy_type = clones ? prov_element_type(graph, v, value.type, index) : INVALID_TYPE, allocator = v.via))
 	}
-	return Prov_Transfer_Parts{components = parts[:]}
+	return Prov_Transfer_Parts{parts[:], backing}
 }
 
 @(private = "file")
@@ -240,7 +260,7 @@ prov_input_stored_copy :: proc(graph: ^Flow_Graph, id: Value_Id, path, copy_from
 		defer graph.expansion = expansion
 		graph.expansion = value.expansion
 		source, type = prov_value_beneath(graph, id, .Widening), value.widened_from
-		mapped, possible := prov_widened_region_path(graph, type, value.type, path)
+		mapped, possible := prov_widened_path(graph, type, value.type, path)
 		if !possible { return Prov_Component{} }
 		selected = mapped
 	}

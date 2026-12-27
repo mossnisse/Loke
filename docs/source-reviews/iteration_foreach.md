@@ -4,7 +4,7 @@ Reviewed at `a88166a4`.
 
 ## Confirmed specification gap
 
-### P2. A moved mutable view can be traversed with `&mut`
+### P2. A moved mutable view can be traversed with `&mut` — fixed
 
 The runtime checker sends mutable patterns to place or protocol checking without checking whether the iterable is a `move(...)` expression. The slice path checks only the type's `mut` capability, so a moved mutable slice passes. The specification explicitly forbids combining `&mut` and `move(...)` in a `foreach` header. Validate the resolved source before choosing built-in or protocol traversal, preserving direct traversal of a mutable view and read traversal of a moved source. Recognize adapters through their resolved symbols so user methods retain ordinary call semantics. [Header dispatch](../../src/iteration_foreach.odin#L18), [mutable slice check](../../src/iteration_foreach.odin#L133), [adapter peeling](../../src/iteration_adapters.odin#L8), [Traversal modes](../design.md#traversal-modes).
 

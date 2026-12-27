@@ -44,7 +44,7 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 		spreads := type_is_managed(c, info.element)
 		add_spread :: proc(graph: ^Flow_Graph, into, value: Value_Id, spreads: bool) {
 			if spreads {
-				prov_store_spread_region(graph, into, value)
+				prov_store_copied_region(graph, into, value, {proj_wild()}, {proj_wild()})
 			}
 			prov_note_inserted_alias(graph, into, value, {proj_wild()}, spread = true)
 		}
@@ -56,17 +56,14 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 			if operand.spread {
 				add_spread(graph, into, value, spreads)
 			} else {
-				prov_store_region(graph, into, value, element = true)
-				prov_note_inserted_alias(graph, into, value, {proj_wild()})
+				prov_store_inserted(graph, into, operand.value, {proj_wild()})
 			}
 		}
 	} else if first > 0 {
 		for argument, index in v.bound[min(first, len(v.bound)):] {
-			value := prov_input_value(graph, argument)
-			prov_store_region(graph, into, value, element = true)
 			// A map's key is stored first, and then its value.
 			entry := []Proj_Step{proj_wild(), proj_field(index == 0 ? PROJ_MAP_KEY : PROJ_MAP_VALUE)}
-			prov_note_inserted_alias(graph, into, value, entry if map_op else entry[:1])
+			prov_store_inserted(graph, into, argument, entry if map_op else entry[:1], is_key = map_op && index == 0)
 		}
 	}
 	if .Empties in effects {
@@ -133,6 +130,19 @@ prov_container_content :: proc(graph: ^Flow_Graph, v: ^Expr_Call, op: Container_
 			prov_define_content(graph, content, part.actual, v.span, written, part.type, map_op)
 		}
 	}
+}
+
+// The regions and targets of `argument`, stored at `at` in `into`: moved in, or copied
+// in where it is a borrowed place. A map copies any key.
+@(private = "file")
+prov_store_inserted :: proc(graph: ^Flow_Graph, into: Value_Id, argument: Expr, at: []Proj_Step, is_key := false) {
+	value := prov_input_value(graph, argument)
+	if is_key || type_is_managed(graph.k.c, prov_type(graph, argument)) && expression_is_borrowed_place(argument) {
+		prov_store_copied_region(graph, into, value, at)
+	} else {
+		prov_store_region(graph, into, value, element = true)
+	}
+	prov_note_inserted_alias(graph, into, value, at)
 }
 
 // What the elements that `append` copies in hold, of an argument whose loans are `actual`:

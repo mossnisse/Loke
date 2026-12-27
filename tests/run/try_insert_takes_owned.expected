@@ -1,0 +1,12 @@
+append true 2
+insert true 3 3
+insert place false 3 9
+append mixed false 3 2
+append spread false 3 1
+dropped 8
+map insert true true 2
+map place false 2 9
+map find_or_insert 4
+map found 4 1
+map refused 3
+dropped 13

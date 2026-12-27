@@ -4,7 +4,7 @@ Reviewed at `9a928d60`. The focused probes used `lokec.exe probe.loke -emit-ll -
 
 ## Confirmed specification gaps
 
-### P1. An overloaded unary operator can skip the unwind check
+### P1. An overloaded unary operator can skip the unwind check — fixed
 
 `expr_cannot_panic` accepts unary negation on a floating-point scalar without inspecting operator resolution. A distinct floating-point type can resolve `-` to a user procedure that panics. The same predicate supplies both the statement-level and operation-level answers, so the latter also misses this call when it follows a move. Check `.User_Operator` before applying unary built-in rules. Built-in unary expressions and `&` do not require a `.Builtin_Operator` resolution tag. [Unary classification](../../src/panic_free.odin#L178), [operator checking](../../src/check_expr.odin#L1147), [call lowering](../../src/emit_llvm_expr.odin#L408), [defer statement](../design.md#defer-statement).
 
@@ -26,7 +26,7 @@ main :: proc() { probe(Meters(1)); }
 
 The probe emits LLVM IR with a call to `Meters.negate` before the store to `dst`. Replacing `-value` with the equivalent direct call `Meters.negate(value)` reports `L0500` because `dst` has no value when the defer runs.
 
-### P1. An implicit array-element copy can panic after a move the unwind check misses
+### P1. An implicit array-element copy can panic after a move the unwind check misses — fixed
 
 The statement-level classifier retains the unwind path at the start of the return. The operation classifier treats fixed-array construction as unable to panic after its operands. LLVM clones a designated range's repeated elements immediately after evaluating the element, so the unwind can reach a pending `errdefer` with an earlier move already complete. Link the unwind at the implicit copy site in the lifecycle walk, after evaluating the element and before the next one. Use the same element copy condition and type as lowering, including allocating clones. [Composite classification](../../src/panic_free.odin#L146), [composite CFG walk](../../src/cfg.odin#L2003), [range copy lowering](../../src/emit_llvm_expr.odin#L361), [fixed arrays](../design.md#fixed-arrays), [defer statement](../design.md#defer-statement).
 
@@ -51,7 +51,7 @@ main :: proc() { _ = probe(); }
 
 The probe emits the call to `Tagged.duplicate` and accepts the deferred read of `items`. Replacing the range with `Tagged{move(items)}, Tagged{}` also compiles and emits no call to the copy hook. In that case the move is followed by a successful return and the `errdefer` is discarded.
 
-### P3. Signed division and remainder with safe constant divisors get unwind edges
+### P3. Signed division and remainder with safe constant divisors get unwind edges — fixed
 
 The unsigned check rules out every signed integer divisor, including `2` for division and `-1` for remainder. A signed quotient can overflow with a divisor of `-1`. Integer remainder with a nonzero constant cannot overflow. Accept a nonzero constant for remainder and a nonzero constant other than signed `-1` for division. [Divisor classification](../../src/panic_free.odin#L205), [integer operators](../design.md#integer-operators), [defer statement](../design.md#defer-statement).
 

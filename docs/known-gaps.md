@@ -7,120 +7,6 @@ to match a bug, unless the rewording is the intended fix.
 
 ## Gaps
 
-### Fallible insertion copies an owned element
-
-[Container insertion](design.md#container-insertion) transfers a temporary
-or `move(x)` in both forms. Here the array has spare capacity. The first
-insertion succeeds, but the second tries to copy `x` and returns `.err`,
-so the program panics.
-
-```loke
-package main;
-
-Item :: struct { n: int }
-impl Item {
-	copy_item :: hook(copy) proc(self, allocator: Allocator) -> Result(Item, Allocator_Error) {
-		return .err({});
-	}
-}
-
-main :: proc() {
-	xs := [dynamic]Item{};
-	xs.reserve(2);
-	xs.insert(0, Item{1});
-	x := Item{2};
-	xs.try_insert(0, move(x)) or_else panic("unexpected copy");
-	assert(xs.len() == 2);
-}
-```
-
-The same hook makes `xs.try_append(Item{3})` fail. On an empty
-`map[int]Item`, both `m.try_insert(1, Item{4})` and
-`m.try_find_or_insert(2, Item{5})` fail too.
-[`consumed_element_slot`](../src/emit_llvm_calls.odin) treats copyable
-elements specially for fallible calls. The [ownership test](../tests/run/container_insert_ownership.loke)
-currently [expects a copy](../tests/run/container_insert_ownership.expected)
-for a temporary passed to the map's `try_insert`. Test with a refusing
-hook as well, since here the extra copy changes the result of the call.
-
-### A container keeps the source region of an element it cloned
-
-[Region tracking](design.md#region-tracking) checks what the copy keeps.
-The inner array below holds only integers. Its copy gets new backing
-storage from the outer array's allocator, yet `L0592` says the result depends on
-`arena`.
-
-```loke
-package main;
-import "core:mem";
-
-rows :: proc() -> [dynamic][dynamic]int {
-	arena := mem.Arena.init();
-	xs := [dynamic][dynamic]int{};
-	row := make([dynamic]int, 1, arena.allocator());
-	xs.append(row);
-	return xs;
-}
-
-main :: proc() { assert(rows()[0].len() == 1); }
-```
-
-`xs.append(row.clone(xs.allocator()))` works. Transferring `move(row)`
-would keep the original backing storage and should still fail.
-
-The same happens with a [map key](design.md#maps) whose only field is a
-[box](design.md#owned-values). The map copies the box into a new allocation.
-Using the same imports, the following also gets `L0592`.
-
-```loke
-Key :: struct { id: Box(int) }
-impl Key {
-	hash :: proc(self, seed: uint) -> uint { return self.id^.hash(seed); }
-	equal :: operator(==) proc(a, b: Key) -> bool { return a.id^ == b.id^; }
-}
-
-table :: proc() -> map[Key]int {
-	arena := mem.Arena.init();
-	m := map[Key]int{};
-	k := Key{box(1, arena.allocator())};
-	m[k] = 7;
-	return m;
-}
-
-main :: proc() { assert(table()[Key{box(1)}] == 7); }
-```
-
-Indexing, a map literal, `try_insert` and `find_or_insert` all retain the
-source region in this example. `m[k.clone(m.allocator())] = 7;` works but
-copies twice. Preserve the [string key check](../tests/err/region_payload_transfers.loke)
-when fixing this, since copying a string shares the original allocation.
-
-### Returning a cloned field keeps the temporary's region
-
-[Region tracking](design.md#region-tracking) replaces a dynamic array's
-backing allocation on a generated copy. Here the elements are integers, so
-nothing in the copy depends on the arena. `L0507` reports the clone, yet
-`L0592` rejects the return as if the array had moved.
-
-```loke
-package main;
-import "core:mem";
-
-parts :: proc(a: Allocator) -> (items: [dynamic]int, count: int) {
-	return {make([dynamic]int, 1, a), 1};
-}
-
-read :: proc() -> [dynamic]int {
-	arena := mem.Arena.init();
-	return parts(arena.allocator()).items;
-}
-
-main :: proc() { assert(read().len() == 1); }
-```
-
-Writing `.items.clone()` works. Writing `items, _ := parts(arena.allocator());`
-followed by `return items;` transfers the array, so `L0592` is correct there.
-
 ### A borrow of a constant is no evaluated result
 
 design.md "Materialization" lets a borrow of a materialized constant be stored in
@@ -175,30 +61,6 @@ f :: proc() { items := Items{1}; p := &mut items; both(&p, &p); }
 `both` with `^mut Items` parameters is refused at the call. A refusal by what each argument reaches
 would also refuse `compare(&r, &r)`, which writes nothing, and calls with two nodes of one linked
 structure, whose carriers the checker does not tell apart.
-
-### A written copy hook may write through a mutable borrow while a view of it is in use
-
-design.md "Weakening and reborrows" has a call use the mutable carriers it reaches. A copy that runs a
-written `hook(copy)` is such a call, but the checker does not use what the copied value holds:
-
-```loke
-Items :: [dynamic]int;
-Row :: struct { items: ^mut Items }
-impl Row {
-	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Row, Allocator_Error) {
-		self.items^.clear();
-		return .ok(Row{self.items});
-	}
-}
-f :: proc(row: inout Row) {
-	view := row.items^[:];
-	other := row.clone();
-	print(view[0]);                              // reads freed memory
-}
-```
-
-A `clone()` of an array of such values does the same. An implicit copy, `other := row`, is refused,
-since `other` then holds a reborrow of the pointer. `prov_hook_writes` does this for `drop` hooks.
 
 ### Nested union argument expansions take exponential time to compile
 
@@ -267,29 +129,6 @@ twice :: proc(parser: Parser) {
 Without `log` it is accepted, and so it is with `parser: ^mut Parser`, or where `word` takes the lexer
 itself. A parser that hands out text of its source through a lexer that also keeps an error list meets
 it at its second token.
-
-### A failure is held to borrow what only the success does
-
-design.md "Values that contain borrows" gives a union's alternatives carrier paths of their own. A
-call's `Result` is held to borrow, in both alternatives, what either one does, so an error that can hold
-a borrow cannot leave a procedure once the success borrows a local, though the error here is a literal:
-
-```loke
-View :: struct { bytes: []u8 }
-open :: proc(bytes: []u8) -> Result(View, string_view) {
-	if (bytes.len() == 0) { return .err("empty"); }
-	return .ok(View{bytes});
-}
-size :: proc() -> Result(int, string_view) {
-	local: [dynamic]u8 = {};
-	view := open(local[:]) or_return;         // error[L0526]: ... `local` ends when this procedure returns
-	return .ok(view.bytes.len());
-}
-```
-
-`return .err(error)` from a `case .err(error)` is refused in the same way. An error that owns its text,
-or a failure operand that borrows nothing, as in `or_return "empty"`, avoids it. A parser that hands
-out views and errors with a `string_view` in them meets this at every caller that owns the input.
 
 ### A pointer into a box bound by a pattern is unknown storage at a call
 

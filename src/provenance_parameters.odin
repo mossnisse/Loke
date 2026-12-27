@@ -138,6 +138,8 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 	shape := carrier_shape(c, type)
 	reaches_mutable := type_carries_borrow(c, type).mutable
 	last := len(graph.loans)
+	// The loans made here for one carrier in a storage, by the loan each stands beside.
+	beside := make([dynamic][2]Loan_Id, graph.alloc)
 	for index in first ..< last {
 		loan := graph.loans[index]
 		if !loan.content && len(pointee) > 0 {
@@ -209,7 +211,7 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 			// Each carrier in one storage holds a loan of its own, as each
 			// pointee path's does, so what `p^^.head` and `p^^.tail` point at
 			// are told apart, and a result's contract says which it holds. Loads
-			// below it read what `held` stands for.
+			// and stores below it reach what those of `held` do.
 			own := held
 			if one {
 				own = prov_new_content_loan(
@@ -219,9 +221,13 @@ prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: s
 				if names_last {
 					graph.loans[int(own)].last = position + 1
 				}
+				append(&beside, [2]Loan_Id{own, held})
 			}
 			prov_caller_slot(graph, Loan_Id(index), path, own, name, path.mutable, one)
 		}
+	}
+	for pair in beside {
+		graph.caller_slots[pair[0]] = graph.caller_slots[pair[1]]
 	}
 }
 

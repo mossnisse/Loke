@@ -1,0 +1,48 @@
+warning[L0507]
+@16:41
+this aggregate literal clones `lines`, which may allocate
+warning[L0507]
+@16:54
+this variant construction clones `lines`, which may allocate
+L0592
+@22:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+warning[L0507]
+@22:9
+this return clones part of `local`, which may allocate
+warning[L0507]
+@25:49
+this return clones part of `page`, which may allocate
+L0592
+@30:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+warning[L0507]
+@36:9
+this conditional expression clones part of `local`, which may allocate
+L0592
+@36:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+warning[L0507]
+@42:9
+this `or_else` clones part of `local`, which may allocate
+L0592
+@42:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@48:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@54:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+L0592
+@68:9
+this result is backed by `arena`, an allocator region that ends when this procedure returns
+warning[L0507]
+@68:9
+this return clones part of `holder`, which may allocate
+L0537
+@73:23
+this reset would end the region backing the returned value, which the caller already holds when deferred statements run
+warning[L0507]
+@74:9
+this return clones part of `local`, which may allocate
