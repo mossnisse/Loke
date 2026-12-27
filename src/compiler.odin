@@ -32,6 +32,17 @@ Compilation_Settings :: struct {
 	log_level:           Log_Level,
 }
 
+// What the write effects answered of indirect calls, by their targets. Each is a pure
+// function of the settled effects, so a pass over the bodies keeps its own.
+Effect_Caches :: struct {
+	// The bodies an indirect call may run, nil until there are bodies to choose from.
+	effect_unions:   map[Effect_Key][]int,
+	// design.md "Global write effects": the globals such a call may write or read;
+	// each body's are in its `Effect_Program` summary.
+	indirect_writes: map[Effect_Key][]Symbol_Id,
+	indirect_reads:  map[Effect_Key][]Symbol_Id,
+}
+
 // What the whole-program analyses settle over the checked bodies, apart from
 // their diagnostics: a body's contract, its effects, and what they depend on.
 Program_Summaries :: struct {
@@ -66,21 +77,62 @@ Program_Summaries :: struct {
 	// Direct summary dependencies, discovered while building each body's first
 	// provenance graph. The solver schedules only callers of a changed callee.
 	result_summary_dependencies: map[Symbol_Id][]Symbol_Id,
-	// design.md "Global write effects": the globals an indirect call may write
-	// or read, settled before provenance runs; each body's are in its
-	// `Effect_Program` summary.
-	indirect_writes:     map[Effect_Key][]Symbol_Id,
-	indirect_reads:      map[Effect_Key][]Symbol_Id,
 	// Per body that calls a procedure value it received, its summaries apart
-	// from that value, which each call substitutes; and the bodies an indirect
-	// call may run, nil until there are bodies to choose from.
+	// from that value, which each call substitutes.
 	callback_summaries:  map[Symbol_Id]^Callback_Summary,
-	effect_unions:       map[Effect_Key][]int,
+	using effect_caches: Effect_Caches,
 	global_writes_ready: bool,
 	thread_spawns:       [dynamic]Thread_Spawn,
 	// The bodies the write effects settled over, with each one's summaries, for
 	// the summaries after them.
 	effect_program:      Effect_Program,
+}
+
+// What has been asked about types, answered from the checked program alone and kept.
+// Provenance analysis fills most of it after every body is checked, from several
+// threads, each with a copy (`run_body_pass`).
+Type_Caches :: struct {
+	// The members of a long record or enum by name (`field_named`).
+	field_names: map[Type_Id]map[Identifier_Id]Symbol_Id,
+	// Lifecycle classification (`src/hooks.odin`), cached per nominal type.
+	lifecycles: map[Type_Id]^Lifecycle,
+	// Entries a hook may still change, dropped once the outermost `lifecycle_of` of
+	// `lifecycle_depth` returns.
+	open_lifecycles: [dynamic]Type_Id,
+	lifecycle_depth: int,
+	// By lifecycle, kept once it is `.Finite`, when what it owns has its hooks for good.
+	hook_lists: map[Hook_List_Key][]Symbol_Id,
+	// Carrier shapes (`src/carrier_shape.odin`), asked during provenance analysis after
+	// every body is checked. Both are pure functions of the type graph.
+	carrier_reach:      map[Type_Id]Carrier_Reach,
+	reaches_destination: map[Type_Id]bool,
+	reaches_mutable:    map[Type_Id]bool,
+	leads_to_mutable:   map[Type_Id]bool,
+	provider_carriers:  map[Type_Id]bool,
+	// The recursive region predicates of `src/provenance_regions.odin`.
+	has_region:         map[Type_Id]bool,
+	holds_allocator:    map[Type_Id]bool,
+	lends_synchronized: map[Type_Id]bool, // `value_lends_synchronized`
+	lends_owning_synchronized: map[Type_Id]bool,
+	owns_allocator:     map[Type_Id]bool,
+	leads_to_allocator: map[Type_Id]bool,
+	view_reaches_provider: map[Type_Id]bool,
+	carrier_shapes:     map[Type_Id][]Carrier_Path,
+	// `type_places_within`, by the outer and the inner underlying type.
+	type_places:        map[[2]Type_Id]Type_Places,
+	// `type_may_hold_address`, asked of each literal element's type during emission.
+	may_hold_address:   map[Type_Id]bool,
+	// Per type, `region_field_shape` with every region empty.
+	region_shapes:      map[Type_Id][]Prov_Region_Content,
+	// Whether a map type's shape gives constant keys entries of their own; the
+	// maps still being decided, outermost first; and the lowest of those a walk
+	// reached again (`map_shape_is_keyed`).
+	map_keyed:          map[Type_Id]bool,
+	map_keying:         [dynamic]Type_Id,
+	map_keying_cycle:   Maybe(int),
+	// `transfer_facts` by type and whether views are followed, asked only by the
+	// provenance walks, once the witnesses a view may hold are known.
+	transfer_facts_of:  map[Transfer_Key]Transfer_Facts,
 }
 
 // Compiler-wide state.
@@ -154,8 +206,6 @@ Compiler :: struct {
 	// same key, so an alias names one type however often it is applied.
 	alias_expansions:      map[string]Type_Id,
 	instantiation_stack:   [dynamic]Instantiation_Frame,
-	// The members of a long record or enum by name (`field_named`).
-	field_names:           map[Type_Id]map[Identifier_Id]Symbol_Id,
 	instantiation_count:   int,
 	instantiation_limit_hit: bool,
 	// How often something half made was asked about (`note_unfinished`).
@@ -271,37 +321,6 @@ Compiler :: struct {
 	// The names a capture literal reserves in its lowering scope, each with the
 	// field it stands for and the `call` whose body may read it.
 	capture_placeholders: map[Symbol_Id]Capture_Placeholder,
-	// Carrier shapes (`src/carrier_shape.odin`), asked during provenance analysis after
-	// every body is checked. Both are pure functions of the type graph.
-	carrier_reach:      map[Type_Id]Carrier_Reach,
-	reaches_destination: map[Type_Id]bool,
-	reaches_mutable:    map[Type_Id]bool,
-	leads_to_mutable:   map[Type_Id]bool,
-	provider_carriers:  map[Type_Id]bool,
-	// The recursive region predicates of `src/provenance_regions.odin`.
-	has_region:         map[Type_Id]bool,
-	holds_allocator:    map[Type_Id]bool,
-	lends_synchronized: map[Type_Id]bool, // `value_lends_synchronized`
-	lends_owning_synchronized: map[Type_Id]bool,
-	owns_allocator:     map[Type_Id]bool,
-	leads_to_allocator: map[Type_Id]bool,
-	view_reaches_provider: map[Type_Id]bool,
-	carrier_shapes:     map[Type_Id][]Carrier_Path,
-	// `type_places_within`, by the outer and the inner underlying type.
-	type_places:        map[[2]Type_Id]Type_Places,
-	// `type_may_hold_address`, asked of each literal element's type during emission.
-	may_hold_address:   map[Type_Id]bool,
-	// Per type, `region_field_shape` with every region empty.
-	region_shapes:      map[Type_Id][]Prov_Region_Content,
-	// Whether a map type's shape gives constant keys entries of their own; the
-	// maps still being decided, outermost first; and the lowest of those a walk
-	// reached again (`map_shape_is_keyed`).
-	map_keyed:          map[Type_Id]bool,
-	map_keying:         [dynamic]Type_Id,
-	map_keying_cycle:   Maybe(int),
-	// `transfer_facts` by type and whether views are followed, asked only by the
-	// provenance walks, once the witnesses a view may hold are known.
-	transfer_facts_of:  map[Transfer_Key]Transfer_Facts,
 	synth_procs:        [dynamic]Symbol_Id,
 	// One constructor procedure per union variant used as a value.
 	variant_constructors: map[Variant_Key]Symbol_Id,
@@ -336,12 +355,6 @@ Compiler :: struct {
 	// Each committed task's call on its worker, the one `run` makes.
 	spawn_calls: map[^Expr_Call]^Spawn_Task,
 
-	// Lifecycle classification (`src/hooks.odin`), cached per nominal type.
-	lifecycles: map[Type_Id]^Lifecycle,
-	// Entries a hook may still change, dropped once the outermost `lifecycle_of` of
-	// `lifecycle_depth` returns.
-	open_lifecycles: [dynamic]Type_Id,
-	lifecycle_depth: int,
 	// Above zero while `prepare_package` or `activate_when_items` runs: a file-scope
 	// `impl` block may not be declared yet, so `lifecycle_of` and `interface_check`
 	// keep no answer.
@@ -403,6 +416,7 @@ Compiler :: struct {
 	// The procedures in `checked_bodies`, including inherent members whose
 	// symbols have neither a literal nor a declaration.
 	checked_body_symbols: map[Symbol_Id]bool,
+	using type_caches: Type_Caches,
 	// What the analyses settled of those bodies, for this target.
 	using summaries: Program_Summaries,
 	// What they settle of a package on every target, once an interface file asks

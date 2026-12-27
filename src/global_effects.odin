@@ -1,6 +1,7 @@
 package lokec
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 
 // design.md "Global write effects": a call writes whatever static-duration
@@ -790,61 +791,130 @@ bodies_callees_first :: proc(c: ^Compiler, bodies: []Body_Effects) -> []int {
 	return order[:]
 }
 
+// What one body's walk finds, for `collect_body_effects` to take up in the bodies' order.
+@(private = "file")
+Walked_Body :: struct {
+	using effects: Body_Effects,
+	thread_spawns: []Thread_Spawn,
+	// The procedures it uses as values, and what those it calls through, or passes,
+	// may be, by site.
+	used_as_value: []Symbol_Id,
+	called:        []Site_Values,
+	passed:        []Site_Values,
+}
+
+@(private = "file")
+Site_Values :: struct {
+	site:   Call_Site,
+	values: []Effect_Arg,
+}
+
 // Builds each clean body's graph and keeps what it writes, reads, and calls.
 @(private = "file")
 collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool) {
 	c := k.c
+	intern_plain_procedure_types(c)
+	Pass :: struct {
+		walked:    []Walked_Body,
+		allocator: mem.Allocator,
+	}
+	pass := Pass{make([]Walked_Body, len(c.checked_bodies), context.temp_allocator), context.temp_allocator}
+	run_body_pass(k, len(pass.walked), &pass, proc(k: ^Checker, pass: ^Pass, index: int) {
+		if body := k.c.checked_bodies[index]; body.clean {
+			walk_body_effects(k, body.literal, index, &pass.walked[index], pass.allocator)
+		}
+	}) or_return
+
 	used_as_value := make(map[Symbol_Id]bool, 16, c.semantic_allocator)
 	bodies := make([dynamic]Body_Effects, 0, len(c.checked_bodies), context.temp_allocator)
 	for body, index in c.checked_bodies {
-		if analysis_abandoned(c) {
-			return nil, false
-		}
 		if !body.clean {
 			continue
 		}
-		// Every list read here is filled by the construction walk, and none by
-		// the facts a full build goes on to settle.
-		graph, _ := build_provenance_replay(k, body.literal, .Prov_Summary, walk_only = true)
-		effects := Body_Effects {
-			symbol     = body.literal.symbol,
-			checked    = index,
-			type       = symbol_of(c, body.literal.symbol).proc_type,
-			own        = {list = slice.clone_to_dynamic(graph.effect_writes[:], context.temp_allocator)},
-			writes     = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
-			own_reads  = {list = slice.clone_to_dynamic(graph.effect_reads[:], context.temp_allocator)},
-			reads      = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
-			calls      = slice.clone(graph.effect_calls[:], context.temp_allocator),
-			own_spawns     = graph.has_parallel,
-			has_parallel   = graph.has_parallel,
-			names_lendable = c.thread_summaries_wanted && graph_names_lendable_global(graph),
+		walked := &pass.walked[index]
+		for call in walked.called {
+			note_site_values(c, &c.called_values, call.site, call.values)
 		}
-		// The graph's storage is reset below; what each call's values may be is
-		// kept by site. A task's call on its worker is resolved at its `spawn`.
-		for &call in effects.calls {
-			site := Call_Site{body = body.literal.symbol, span = call.span, call = call.call}
-			if call.variable != INVALID_SYMBOL && call.values_from == INVALID_SYMBOL {
-				note_site_values(c, &c.called_values, site, effect_variable_values(graph, call.variable))
-			}
-			// A call with no node may share its site with one that has values.
-			if len(call.args) > 0 || call.call == nil && call.callee != INVALID_SYMBOL {
-				note_site_values(c, &c.argument_values, site, effect_resolved_args(graph, call.args))
-			}
-			call.args = nil
+		for call in walked.passed {
+			note_site_values(c, &c.argument_values, call.site, call.values)
 		}
-		for id in graph.effect_values {
+		for id in walked.used_as_value {
 			used_as_value[id] = true
 		}
-		append(&c.thread_spawns, ..graph.thread_spawns[:])
-		append(&bodies, effects)
-		free_all(c.analysis_allocator)
+		append(&c.thread_spawns, ..walked.thread_spawns)
+		append(&bodies, walked.effects)
 	}
 	for id in c.constant_procedures {
 		used_as_value[id] = true
 	}
 	c.effect_program.used_as_value = used_as_value
+	intern_value_types(c)
 	collect_supplied_bodies(k, &bodies)
 	return bodies[:], true
+}
+
+// Everything kept is in `allocator`.
+@(private = "file")
+walk_body_effects :: proc(k: ^Checker, literal: ^Expr_Proc, index: int, out: ^Walked_Body, allocator: mem.Allocator) {
+	c := k.c
+	defer free_all(c.analysis_allocator)
+	// Every list read here is filled by the construction walk, and none by
+	// the facts a full build goes on to settle.
+	graph, _ := build_provenance_replay(k, literal, .Prov_Summary, walk_only = true)
+	out.effects = {
+		symbol         = literal.symbol,
+		checked        = index,
+		type           = symbol_of(c, literal.symbol).proc_type,
+		own            = {list = slice.clone_to_dynamic(graph.effect_writes[:], allocator)},
+		writes         = {list = make([dynamic]Symbol_Id, allocator)},
+		own_reads      = {list = slice.clone_to_dynamic(graph.effect_reads[:], allocator)},
+		reads          = {list = make([dynamic]Symbol_Id, allocator)},
+		calls          = slice.clone(graph.effect_calls[:], allocator),
+		own_spawns     = graph.has_parallel,
+		has_parallel   = graph.has_parallel,
+		names_lendable = c.thread_summaries_wanted && graph_names_lendable_global(graph),
+	}
+	// The graph's storage is reset on return; what each call's values may be is
+	// kept by site. A task's call on its worker is resolved at its `spawn`.
+	called, passed := make([dynamic]Site_Values, allocator), make([dynamic]Site_Values, allocator)
+	for &call in out.calls {
+		site := Call_Site{body = literal.symbol, span = call.span, call = call.call}
+		if call.variable != INVALID_SYMBOL && call.values_from == INVALID_SYMBOL {
+			append(&called, Site_Values{site, slice.clone(effect_variable_values(graph, call.variable), allocator)})
+		}
+		// A call with no node may share its site with one that has values.
+		if len(call.args) > 0 || call.call == nil && call.callee != INVALID_SYMBOL {
+			append(&passed, Site_Values{site, slice.clone(effect_resolved_args(graph, call.args), allocator)})
+		}
+		call.args, call.regions = nil, nil
+	}
+	out.called, out.passed = called[:], passed[:]
+	out.thread_spawns = slice.clone(graph.thread_spawns[:], allocator)
+	out.used_as_value = make([]Symbol_Id, len(graph.effect_values), allocator)
+	for id, at in graph.effect_values {
+		out.used_as_value[at] = id
+	}
+}
+
+// A pass over the bodies adds no type (`run_body_pass`), so those that finding what a
+// call may run compares are interned ahead: each procedure type without its contract
+// (`indirect_call_targets`), and that of each procedure used as a value.
+@(private = "file")
+intern_plain_procedure_types :: proc(c: ^Compiler) {
+	for index in 1 ..< len(c.types) {
+		_ = erase_proc_contract(c, Type_Id(index))
+	}
+}
+
+@(private = "file")
+intern_value_types :: proc(c: ^Compiler) {
+	ids, _ := slice.map_keys(c.effect_program.used_as_value, context.temp_allocator)
+	slice.sort(ids) // a type's number does not follow the map's order
+	for id in ids {
+		if sym := symbol_of(c, id); sym != nil {
+			_ = procedure_value_type(c, sym)
+		}
+	}
 }
 
 // Keeps what a call at `site` resolved to. Two calls sharing one hold what

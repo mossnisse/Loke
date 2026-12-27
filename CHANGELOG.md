@@ -955,6 +955,9 @@ checklist.
 - Checking a program whose procedures pass its whole state on, as a game's tests that each run its
   frame do, is faster: one such package checks in 9 seconds rather than 33, and the game itself, with
   its LLVM IR written, takes 12 rather than 23. The errors and the generated code are the same.
+- Checking a program uses several processors. A game of 130,000 lines, with its LLVM IR written,
+  takes 6.9 seconds rather than 9.8, for 8% more processor time, and `examples/corpus_runner.loke`
+  0.20 rather than 0.23. The errors do not depend on the number of processors.
 - `int count = 1;`, `proc(int count)`, and `struct { int count; }` are one error, "a name comes
   before its type: `count: int`", and declare what they mean, so that uses of the name add none.
   Where a `;` is missing and more follows on the line, the rest of the line is read as nothing.

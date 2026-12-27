@@ -1,9 +1,10 @@
 // The whole program's provenance: the result summaries settled over a worklist of
 // direct callers, each body's declared escape checked against its own, and then each
-// body's diagnostics, one graph at a time. The solver itself is in `borrow.odin`.
+// body's diagnostics, one graph at a time on each thread. The solver itself is in `borrow.odin`.
 package lokec
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 
 // Built with `-define:LOKE_RECHECK_PROVENANCE=true`, the compiler also builds
@@ -33,7 +34,7 @@ Body_Report :: struct {
 // The whole program's provenance, after every body is checked. Summaries settle
 // first, over a worklist of direct callers, then each body's diagnostics are
 // reported: those its last summary solved for, or else those of a graph built
-// for them. One graph is built and released at a time.
+// for them. Each thread builds and releases one graph at a time.
 // False when `analysis_poll` abandoned it, which leaves its summaries and
 // diagnostics partial: only another check of the program can follow.
 analyze_program_provenance :: proc(k: ^Checker) -> bool {
@@ -50,28 +51,43 @@ analyze_program_provenance :: proc(k: ^Checker) -> bool {
 			return false
 		}
 	}
+	if !diagnose_bodies(k, reports) {
+		for &report in reports { drop_body_report(k.c, &report) }
+		return false
+	}
 	// Summaries are settled, so a body's declared escape is checked with it;
 	// `report` sorts diagnostics by position.
 	for body, index in k.c.checked_bodies {
-		if analysis_abandoned(k.c) {
-			for &report in reports[index:] { drop_body_report(k.c, &report) }
-			return false
-		}
 		if body.clean {
 			first := len(k.c.diagnostics)
-			if reports[index].diagnosed {
-				when LOKE_RECHECK_PROVENANCE {
-					recheck_body_report(k, body.literal, reports[index])
-				}
-				restore_diagnostics(k.c, reports[index].diagnostics)
-			} else {
-				analyze_provenance(k, body.literal)
+			when LOKE_RECHECK_PROVENANCE {
+				recheck_body_report(k, body.literal, reports[index])
 			}
+			restore_diagnostics(k.c, reports[index].diagnostics)
 			check_declared_escape(k, body.literal)
 			note_instance_sites(k, body.literal, first)
 		}
 	}
 	return true
+}
+
+// Fills in the report of each clean body its last summary did not solve for.
+@(private = "file")
+diagnose_bodies :: proc(k: ^Checker, reports: []Body_Report) -> (finished: bool) {
+	Pass :: struct {
+		reports:   []Body_Report,
+		allocator: mem.Allocator,
+	}
+	pass := Pass{reports, context.temp_allocator}
+	return run_body_pass(k, len(reports), &pass, proc(k: ^Checker, pass: ^Pass, index: int) {
+		body := k.c.checked_bodies[index]
+		if !body.clean || pass.reports[index].diagnosed {
+			return
+		}
+		reported := len(k.c.diagnostics)
+		analyze_provenance(k, body.literal)
+		pass.reports[index] = {take_diagnostics(k.c, reported, pass.allocator), true}
+	})
 }
 
 // Asked before each body by every pass that builds the whole program's graphs, so

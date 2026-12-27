@@ -13,6 +13,16 @@ Prov_Replay_Statistics :: struct {
 	peak_build_bytes: uint,
 }
 
+@(private)
+add_replay_statistics :: proc(total: ^Prov_Replay_Statistics, part: Prov_Replay_Statistics) {
+	total.body_builds += part.body_builds
+	total.replay_passes += part.replay_passes
+	total.normalization_time += part.normalization_time
+	total.replay_time += part.replay_time
+	total.materialization_time += part.materialization_time
+	total.peak_build_bytes = max(total.peak_build_bytes, part.peak_build_bytes)
+}
+
 Prov_Effect_Declare :: struct { symbol: Symbol_Id, value: Value_Id, projected: int, copies: bool }
 Prov_Effect_Element :: struct { symbol: Symbol_Id, value: Value_Id, element: []Proj_Step, traversed: bool, next: Symbol_Id }
 Prov_Effect_Case :: struct { symbol: Symbol_Id, value: Value_Id, variants: []int, slot: int }

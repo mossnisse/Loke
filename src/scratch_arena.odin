@@ -1,7 +1,7 @@
 // The per-body scratch arenas (compiler-architecture.md "Allocation domains"):
 // one reserved range each, pages committed as first used and kept committed
-// across resets. Only the thread checking a compilation allocates in its
-// arenas, so unlike Odin's virtual arena this one takes no lock per
+// across resets. One thread allocates in each (`run_body_pass` gives every
+// thread its own), so unlike Odin's virtual arena these take no lock per
 // allocation, which cost about a tenth of each provenance graph build.
 //
 // A body that outgrows the range chains another, as Odin's growing virtual
@@ -75,7 +75,8 @@ new_bound :: proc($T: typeid, allocator: mem.Allocator) -> ^T {
 	return value
 }
 
-@(private = "file")
+// Points every map and dynamic array that `data` holds inline at `allocator`.
+@(private)
 set_container_allocators :: proc(data: rawptr, info: ^runtime.Type_Info, allocator: mem.Allocator) {
 	#partial switch v in runtime.type_info_base(info).variant {
 	case runtime.Type_Info_Map:

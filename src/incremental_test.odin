@@ -89,7 +89,10 @@ main :: proc() {
 		if edit < 2 {
 			semantic[variant], cached[variant] = stats.semantic_bytes, stats.cache_bytes
 		} else {
-			testing.expect_value(t, stats.semantic_bytes, semantic[variant])
+			// Which thread of a pass over the bodies caches what is by chance.
+			if LOKE_ANALYSIS_THREADS <= 1 {
+				testing.expect_value(t, stats.semantic_bytes, semantic[variant])
+			}
 			testing.expect_value(t, stats.cache_bytes, cached[variant])
 		}
 	}

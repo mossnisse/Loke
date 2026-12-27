@@ -27,11 +27,12 @@ Lifecycle :: struct {
 	state:            Size_State,
 	// The entry is complete, but for a hook that may still be declared.
 	open:             bool,
-	// The hand-written hooks a drop or a copy of the type may run (`type_hooks`),
-	// kept by role once the entry is `.Finite`, when what it owns has its hooks for good.
-	drop_hooks:       []Symbol_Id,
-	copy_hooks:       []Symbol_Id,
-	hooks_listed:     bit_set[Hook_Kind],
+}
+
+// The hand-written hooks a drop or a copy of a type may run (`type_hooks`).
+Hook_List_Key :: struct {
+	of:   ^Lifecycle,
+	role: Hook_Kind,
 }
 
 // Emission reads a finalized value snapshot, not the checker's lazy cache.
@@ -289,16 +290,15 @@ type_hooks :: proc(c: ^Compiler, type: Type_Id, role: Hook_Kind) -> []Symbol_Id 
 	if entry == nil {
 		return nil
 	}
-	kept := role == .Drop ? &entry.drop_hooks : &entry.copy_hooks
-	if role in entry.hooks_listed {
-		return kept^
+	key := Hook_List_Key{entry, role}
+	if kept, listed := c.hook_lists[key]; listed {
+		return kept
 	}
 	hooks := make([dynamic]Symbol_Id, 0, 2, context.temp_allocator)
 	visiting := make(map[Type_Id]bool, 8, context.temp_allocator)
 	type_hooks_walk(c, type, entry, role, &visiting, &hooks)
 	if entry.state == .Finite {
-		kept^ = slice.clone(hooks[:], c.semantic_allocator)
-		entry.hooks_listed += {role}
+		c.hook_lists[key] = slice.clone(hooks[:], c.semantic_allocator)
 	}
 	return hooks[:]
 }
