@@ -1145,6 +1145,10 @@ checklist.
 
 ### Fixed
 
+- On Linux a procedure whose frame is larger than a page touches each page of it as it starts, as it
+  did on Windows. Near the end of the stack one with a large local could reach past the page the system
+  keeps unmapped below, into memory that belongs to something else, instead of [ending the
+  program](docs/design.md#stack_sizen).
 - A call given a record or a closure that holds a read-only borrow beside a mutable one only reads
   through the read-only one ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). `each(&list^.items, f)`, with `f` a closure

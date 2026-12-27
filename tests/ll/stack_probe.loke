@@ -1,0 +1,13 @@
+package main;
+
+// design.md "@(stack_size=N)": running out of stack faults on the page below it,
+// which a frame larger than a page could step over. On Linux LLVM touches each page
+// of a frame as it opens only for a function marked so.
+
+touch :: proc(i: int) -> u8 {
+	large: [262144]u8 = {};
+	large[i] = 1;
+	return large[i / 2];
+}
+
+main :: proc() { _ = touch(4); }

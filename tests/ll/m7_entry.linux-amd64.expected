@@ -1,4 +1,4 @@
-define i32 @main(i32 %argc, ptr %argv) uwtable {
+define i32 @main(i32 %argc, ptr %argv) uwtable
 call void @loke_rt_v1_args_init(i32 %argc, ptr %argv)
 call void @loke_rt_v1_enable_stack_report()
 call void @loke_rt_v1_thread_attach()

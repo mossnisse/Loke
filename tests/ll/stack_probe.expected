@@ -1,0 +1,1 @@
+define internal i8 @loke.p.touch(i64 %arg0) uwtable "probe-stack"="inline-asm" {

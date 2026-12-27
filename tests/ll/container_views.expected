@@ -1,10 +1,10 @@
-@loke.i.map$5bint$5dint.values(ptr %arg0) uwtable {
+@loke.i.map$5bint$5dint.values(ptr %arg0) uwtable
 @loke.i.Map_Values.map$5bint$5dint.iter(
-@loke.i.Map_Values_Iterator.map$5bint$5dint.next(ptr %arg0) uwtable {
+@loke.i.Map_Values_Iterator.map$5bint$5dint.next(ptr %arg0) uwtable
 = type { %loke.string_view }
 @loke.i.Rune_Offsets.iter(
-@loke.i.Rune_Offset_Iterator.next(ptr %arg0) uwtable {
-@loke.i.string_view.iter(ptr %arg0) uwtable {
-@loke.i.Text_Iterator.next(ptr %arg0) uwtable {
+@loke.i.Rune_Offset_Iterator.next(ptr %arg0) uwtable
+@loke.i.string_view.iter(ptr %arg0) uwtable
+@loke.i.Text_Iterator.next(ptr %arg0) uwtable
 call i64 @loke_rt_v1_map_scan(
 call i64 @loke_rt_v1_rune_at(

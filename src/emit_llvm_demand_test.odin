@@ -52,7 +52,7 @@ main :: proc() {
 	}
 	at := 0
 	for name in ([]string{"first", "second", "third", "main"}) {
-		define := strings.concatenate({"@loke.p.", name, "() uwtable {"})
+		define := strings.concatenate({"@loke.p.", name, "() uwtable"})
 		testing.expectf(t, strings.count(module, define) == 1, "`%s` is written %d times", name, strings.count(module, define))
 		found := strings.index(module, define)
 		testing.expectf(t, found > at, "`%s` is out of order", name)

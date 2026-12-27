@@ -1,7 +1,7 @@
 insertvalue %struct.dyn.dyn$20Formattable.* %t*, ptr @loke.w.Formattable.int, 1
 insertvalue %struct.dyn.dyn$20Formattable.* %t*, ptr @loke.w.Formattable.Point, 1
 insertvalue %struct.dyn.dyn$20Formattable.* %t*, ptr @loke.w.Formattable.Money, 1
-define private void @loke.f.*(ptr %data, ptr %w, ptr %o) uwtable {
+define private void @loke.f.*(ptr %data, ptr %w, ptr %o) uwtable
 call void @loke.p.Money.format(%struct.Money.* %t
 define private void @loke.w.Formattable.int.thunk.0(ptr %arg0,
 define private void @loke.w.Formattable.Point.thunk.0(ptr %arg0,

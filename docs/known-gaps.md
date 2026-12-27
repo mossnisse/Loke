@@ -435,22 +435,6 @@ foreach ($field in fields_of(Record)) {
 A constant avoids it: `Value :: field.type;`, then `Value.from_int(1)`. `receiver_denoted_type` in
 `src/check_calls.odin` asks only whether the receiver is written as a type.
 
-### A large frame may step over the guard page on Linux
-
-[Running out of stack](design.md#stack_sizen) ends the program, by a fault in the page the system
-keeps unmapped below each stack. On Windows LLVM touches every page of a frame larger than one. On
-Linux it does so only for a function marked `"probe-stack"="inline-asm"`, which Loke's are not, so
-near the end of the stack a procedure with a large local may reach past the guard page, 4 KiB below a
-`core:thread` thread's stack, into memory that belongs to something else:
-
-```loke
-f :: proc(i: int) -> u8 { large: [262144]u8 = {}; large[i] = 1; return large[i / 2]; }
-```
-
-Clang's own `-fstack-clash-protection` sets that attribute. `HEADER_END` in `src/emit_llvm.odin`,
-which ends the header of every function, is where the Linux target would add it. This was read from
-the code LLVM generates for the target, and not run there.
-
 ### Most `core:container` types take no element that holds a mutable borrow
 
 `[dynamic]^mut T`, `Slot_Map(^mut T)`, and `Enum_Array(E, ^mut T)` hold mutable pointers, and a
