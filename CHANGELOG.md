@@ -1357,6 +1357,8 @@ checklist.
 
 ### Fixed
 
+- The language server shows an error in a body that is checked several times, as a static `foreach` over
+  the fields of a record is, once with a note for each time, as `lokec` prints it, and not once for each.
 - Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
   pointer or a view ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
   `list^.head = list^.head; bump(list);` was `L0641`, though not with `list` an `inout` parameter.

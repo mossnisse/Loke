@@ -2189,6 +2189,21 @@ requests_are_answered_before_the_analysis :: proc(t: ^testing.T) {
 	}
 }
 
+// `lokec` prints an error in a body checked several times once, with a note for each.
+@(test)
+a_repeated_error_is_published_once :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "repeated", `{"capabilities":{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}}`) { finish(&h); return }
+	defer finish(&h)
+	open(&h, "main.loke", "package main;\nP :: struct { x, y: int }\nmain :: proc() { foreach ($field in fields_of(P)) { missing(field.name); } }\n")
+	settle(&h)
+	published := publications(take(&h))
+	if testing.expect_value(t, len(published), 1) && testing.expect_value(t, len(published[0].diagnostics), 1) {
+		related := member_array(published[0].diagnostics[0], "relatedInformation")
+		testing.expect_value(t, len(related), 2)
+	}
+}
+
 @(test)
 an_edit_abandons_the_check :: proc(t: ^testing.T) {
 	h: Harness

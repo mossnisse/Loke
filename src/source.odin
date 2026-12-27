@@ -400,34 +400,44 @@ diagnostic_order :: proc(a, b: Diagnostic) -> slice.Ordering {
 	return slice.cmp(a.label, b.label)
 }
 
-// Renders every accumulated diagnostic to stderr. The two provenance analyses
-// run after the whole program is checked, so their diagnostics arrive last; a
-// stable sort restores one reading order.
+// Puts diagnostics in reading order. The two provenance analyses run after the whole
+// program is checked, so theirs arrive last.
+@(private)
+sort_diagnostics :: proc(diagnostics: []Diagnostic) {
+	slice.stable_sort_by_cmp(diagnostics, diagnostic_order)
+}
+
+// The reports of one mistake that sorted diagnostics begin with, and the rest: two
+// blocks left open by the same missing brace both run out of input at the same span,
+// and a body checked several times repeats its errors.
+@(private)
+split_repeats :: proc(diagnostics: []Diagnostic) -> (group, rest: []Diagnostic) {
+	count := 1
+	for count < len(diagnostics) && diagnostic_order(diagnostics[0], diagnostics[count]) == .Equal { count += 1 }
+	return diagnostics[:count], diagnostics[count:]
+}
+
+// Renders every accumulated diagnostic to stderr.
 report :: proc(c: ^Compiler) {
 	release_held_diagnostics(c)
-	slice.stable_sort_by_cmp(c.diagnostics[:], diagnostic_order)
-	rest := c.diagnostics[:]
+	sort_diagnostics(c.diagnostics[:])
+	rest, group := c.diagnostics[:], []Diagnostic{}
 	for len(rest) > 0 {
-		// One mistake reported twice is one diagnostic: two blocks left open by the
-		// same missing brace both run out of input at the same span. A repeated
-		// error of a body checked several times contributes its new context without
-		// repeating the cause.
-		count := 1
-		for count < len(rest) && diagnostic_order(rest[0], rest[count]) == .Equal { count += 1 }
-		render(c, &rest[0])
-		render_group_notes(c, rest[:count])
+		group, rest = split_repeats(rest)
+		render(c, &group[0])
+		for note in merged_notes(group, context.temp_allocator) { render_note(c, note) }
 		fmt.eprintln()
-		rest = rest[count:]
 	}
 }
 
-// The notes of `group`, reports of one mistake. Each set of notes is shown once, and
+// The notes of `group`, reports of one mistake, as those of one report. Each set of notes is shown once, and
 // what one shares with the next is left to that one: its cause is not repeated, and
 // contexts are closed by the outer ones they have in common, so that a mistake in the
 // inner of two loops reads as the inner elements of each outer one. No combination is
 // lost (comments.md "Which static expansions failed").
-@(private = "file")
-render_group_notes :: proc(c: ^Compiler, group: []Diagnostic) {
+@(private)
+merged_notes :: proc(group: []Diagnostic, allocator := context.allocator) -> []Note {
+	merged := make([dynamic]Note, allocator)
 	shown := make([dynamic][]Note, 0, len(group), context.temp_allocator)
 	next: for d in group {
 		for notes in shown {
@@ -442,7 +452,7 @@ render_group_notes :: proc(c: ^Compiler, group: []Diagnostic) {
 	for notes, index in shown {
 		from, end := contexts_from(notes), len(notes)
 		if cause := notes[:from]; index == 0 || !slice.equal(cause, last_cause) {
-			for note in cause { render_note(c, note) }
+			append(&merged, ..cause)
 			last_cause = cause
 		}
 		if index + 1 < len(shown) {
@@ -453,8 +463,9 @@ render_group_notes :: proc(c: ^Compiler, group: []Diagnostic) {
 				following = following[:len(following) - 1]
 			}
 		}
-		for note in notes[from:end] { render_note(c, note) }
+		append(&merged, ..notes[from:end])
 	}
+	return merged[:]
 }
 
 // A snippet shows at most this many bytes of its line. Generated code may be one

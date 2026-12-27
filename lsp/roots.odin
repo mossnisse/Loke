@@ -430,8 +430,7 @@ root_package_name :: proc(root: ^Root) -> (string, bool) {
 }
 
 // Copies the checked diagnostics out of the snapshot, positioned for the
-// client. A diagnostic `lokec` would print once is kept once. With `analyzed`,
-// the analysis has added to what the last call collected.
+// client. With `analyzed`, the analysis has added to what the last call collected.
 @(private = "file")
 collect_results :: proc(s: ^Server, root: ^Root, analyzed := false) {
 	before := make(map[string]bool, context.temp_allocator)
@@ -451,17 +450,12 @@ collect_results :: proc(s: ^Server, root: ^Root, analyzed := false) {
 		root.packages[lokec.path_key(lokec.path_dir(source.path, context.temp_allocator), allocator)] = true
 	}
 	diagnostics, _ := lokec.query_diagnostics(&root.session, snapshot)
-	seen := make(map[string]bool, context.temp_allocator)
 	for d in diagnostics {
 		span := d.location.span
-		// Notes are part of a diagnostic: two checks can report one error with
-		// different declarations behind it.
 		b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&b, "%v|%d:%d:%d|%s|%s|%s", d.severity, span.file, span.lo, span.hi, d.code, d.message, d.label)
 		for note in d.notes { fmt.sbprintf(&b, "|%d:%d:%d|%s", note.location.span.file, note.location.span.lo, note.location.span.hi, note.message) }
 		identity := strings.to_string(b)
-		if seen[identity] { continue }
-		seen[identity] = true
 		out := client_diagnostic(s, &root.session, snapshot, d, allocator)
 		out.fixes = client_fixes(s, &root.session, snapshot, d.fixes, allocator)
 		out.analyzed = analyzed && !before[identity]

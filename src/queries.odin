@@ -123,6 +123,7 @@ query_file :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, path
 	return file, found
 }
 
+// In the order `lokec` prints them, each mistake once, with the notes of its repeats.
 query_diagnostics :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot) -> ([]Query_Diagnostic, bool) {
 	if !valid_snapshot(s, snapshot.id) { return nil, false }
 	return s.queries.diagnostics, true
@@ -706,15 +707,20 @@ build_query_signatures :: proc(s: ^Compilation_Session) {
 @(private = "file")
 build_query_diagnostics :: proc(s: ^Compilation_Session) {
 	c, q := &s.compiler, &s.queries
-	q.diagnostics = make([]Query_Diagnostic, len(c.diagnostics))
-	for diagnostic, index in c.diagnostics {
-		view := Query_Diagnostic{
+	rest, group := slice.clone(c.diagnostics[:], context.temp_allocator), []Diagnostic{}
+	sort_diagnostics(rest)
+	diagnostics := make([dynamic]Query_Diagnostic, 0, len(rest))
+	for len(rest) > 0 {
+		group, rest = split_repeats(rest)
+		diagnostic, merged := group[0], merged_notes(group, context.temp_allocator)
+		notes := make([]Query_Note, len(merged))
+		for note, slot in merged { notes[slot] = Query_Note{Query_Location{s.snapshot, note.span}, note.message} }
+		append(&diagnostics, Query_Diagnostic{
 			diagnostic.severity, diagnostic.code, diagnostic.message, diagnostic.label,
-			Query_Location{s.snapshot, diagnostic.span}, make([]Query_Note, len(diagnostic.notes)), diagnostic.fixes[:],
-		}
-		for note, slot in diagnostic.notes { view.notes[slot] = Query_Note{Query_Location{s.snapshot, note.span}, note.message} }
-		q.diagnostics[index] = view
+			Query_Location{s.snapshot, diagnostic.span}, notes, diagnostic.fixes[:],
+		})
 	}
+	q.diagnostics = diagnostics[:]
 }
 
 // Walks the checked syntax, then places each written binding by what it found.
