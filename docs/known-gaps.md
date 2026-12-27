@@ -49,10 +49,13 @@ both :: proc(a: ^ ^mut Items, b: ^ ^mut Items) {
 f :: proc() { items := Items{1}; p := &mut items; both(&p, &p); }
 ```
 
-`p[:]` twice, `&r` twice for a record holding the pointer, and a variadic pack `(&p, &p)` do the same;
-`both` with `^mut Items` parameters is refused at the call. A refusal by what each argument reaches
-would also refuse `compare(&r, &r)`, which writes nothing, and calls with two nodes of one linked
-structure, whose carriers the checker does not tell apart.
+`p[:]` twice, `&r` twice for a record holding the pointer, and one record `Pair{&p, &p}` do the same, and
+so does a callee that writes nothing and returns `Both{a^^[:], b^}`. What is refused already: `both` with
+`^mut Items` parameters, at the call; the elements of one view or pack, in the callee; and a task given
+such a pointer. A refusal by what each argument reaches would also refuse `compare(&r, &r)`, which writes
+nothing, and calls with two nodes of one linked structure, whose carriers the checker does not tell apart.
+[Compositional loan construction](open-questions.md#compositional-loan-construction) compares the rules
+that would close it.
 
 ### Nested union argument expansions take exponential time to compile
 

@@ -110,6 +110,32 @@ against a model written apart from the compiler. Still open:
   [taken as anything](comments.md#an-index-that-calls-may-write-the-carrier-it-indexes)
   today. Decide it together with [written public borrow
   contracts](design-review-2026-10-31.md#public-borrow-contracts-should-stand-on-their-own).
+- **One mutable carrier behind two read-only pointers.** [`both(&p,
+  &p)`](known-gaps.md#two-arguments-may-lead-to-one-mutable-carrier-through-read-only-pointers)
+  reads freed memory. As a mutable carrier excludes any other path to its
+  target, two arguments lead to one target only where the same storage is lent
+  to both, or one's storage holds the other's. Three rules would refuse it:
+  - *In the callee.* Mutable carriers that a body reads through two of its
+    read-only parameters, or through two fields of one, may be the same where
+    their types allow it, as those read through two elements of one view already
+    are: with a borrow through `a^^` in use, writing through `b^^` is an error.
+    Callers are untouched, `compare(&r, &r)` included. The body refused is one
+    like `both`, or one that keeps a view of what one node leads to while it
+    calls a procedure given another. None of the 15206 bodies of DerpMiner and
+    the library it uses has two such parameters (2026-12-27). The caller
+    storage slots (`prov_caller_slots`) must then conflict without sharing
+    their loans: a loan in common would make a result or a store of `b^` need
+    the escape level of `a`. This looks the best of the three.
+  - *At the call*, from a summary of what the callee writes through each
+    parameter. It must count a mutable carrier returned or stored as a write,
+    take what a callee's own calls write from their summaries, since a call
+    counts as writing whatever it reaches, and still misses two fields of one
+    argument. A caller then depends on the callee's body.
+  - *In the type.* What is read through a read-only pointer is read-only, so
+    `b^^.clear()` is an error everywhere, as through Rust's `& &mut T`. It is
+    the simplest rule, and also the reason behind the errors for a task or a
+    global that shares such a pointer, but it breaks every read-only context
+    record that holds a mutable pointer to write through.
 - **Caller storage contents.** A store through a parameter's loan lands in the
   caller slots for the storage it names (`publish_into_caller`), and a later
   load reads them. The remaining imprecision: caller slots of different loans
