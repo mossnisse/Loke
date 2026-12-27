@@ -9629,7 +9629,16 @@ executable takes at most one argument, the name of a test:
 
 A [panic](#panics-and-unwinding) cannot be caught, so a runner that reports
 every test runs each in a process of its own; `lokec -test` does, as [Running
-tests](compiler-guide.md#running-tests) describes.
+tests](compiler-guide.md#running-tests) describes. A runner may run several tests
+at once and in any order, so a test may not count on what another leaves, in
+a file say. One that shares something outside its process with another test, or
+that needs the machine to itself, is marked `@(test=alone)`: no other test of the
+package runs while it does.
+
+```loke
+@(test=alone)
+the_settings_file_is_made_at_the_first_start :: proc() { ... }
+```
 
 ### Import statement
 
@@ -11851,7 +11860,7 @@ written to its right.
 | `@(cold)` | procedure declarations with a body | [rarely called, and never inlined](#cold) |
 | `@(cpu_dispatch=<string>)` | file-scope procedure declarations | [also emits a copy for a higher CPU level, which runs where the processor has it](#cpu_dispatchstring) |
 | `@(require_results)` | procedure declarations, procedure groups, foreign blocks, and type declarations | [results must be used or discarded](#require_results) |
-| `@(test)` | file-scope procedure declarations | [a test, which only a test build calls](#test) |
+| `@(test)`, `@(test=alone)` | file-scope procedure declarations | [a test, which only a test build calls](#test) |
 | `@(intrinsic)` | file-scope procedure and type declarations, and members of an `impl` block, in a bundled package | [describes a name the compiler supplies](#intrinsic) |
 | `@(default_calling_convention=<string>)` | foreign blocks | [the block's default calling convention](#default_calling_conventionstring) |
 | `@(default_allocator=<string>)`, `@(default_logger=<string>)` | the root package clause | [select the program's providers](#default_allocatorstring-and-default_loggerstring) |
@@ -12126,7 +12135,9 @@ main :: proc() {
 #### `@(test)`
 
 Marks a file-scope procedure as a test, which a test build runs and no code may
-name. It takes no value. See [Test procedures](#test-procedures).
+name. `@(test=alone)` also keeps a runner from running another test of the
+package beside it; the attribute takes no other value. See [Test
+procedures](#test-procedures).
 
 #### `@(zero=<variant>)` and `@(failure=<variant>)`
 

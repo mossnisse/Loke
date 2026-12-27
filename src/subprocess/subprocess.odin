@@ -17,12 +17,17 @@ import "core:time"
 // child finishes in time are left alone, since some tools, like the MSVC linker's PDB server, are
 // meant to outlive the process that started them.
 //
+// With `ends_with_caller`, a child still running when this process ends, however it
+// ends, is ended too: on Windows with what it started, and on Linux, which always ends
+// the child, what it started is in this process's group unless there is a `deadline`.
+//
 // Any other `err` from a child that did start, `allocator` running out among
 // them, also leaves the output read so far, and the child is ended.
 run :: proc(
 	desc: os.Process_Desc,
 	allocator: runtime.Allocator,
 	deadline: time.Duration = 0,
+	ends_with_caller := false,
 ) -> (
 	state: os.Process_State,
 	stdout, stderr: []byte,
@@ -47,7 +52,7 @@ run :: proc(
 		defer os.close(stdout_w)
 		streams[1].pipe, stderr_w = os.pipe() or_return
 		defer os.close(stderr_w)
-		process, tree = start(desc, stdout_w, stderr_w, ends_tree = deadline > 0) or_return
+		process, tree = start(desc, stdout_w, stderr_w, ends_tree = deadline > 0, ends_with_caller = ends_with_caller) or_return
 	}
 	defer release(tree)
 

@@ -49,6 +49,18 @@ symbol_is_test :: proc(symbol: ^Symbol) -> bool {
 	return symbol.kind == .Proc && symbol.decl != nil && has_attribute(symbol.decl.attributes, "test")
 }
 
+// design.md "Test procedures": `@(test=alone)`, which the runner keeps from running
+// beside another test.
+test_runs_alone :: proc(symbol: ^Symbol) -> bool {
+	attribute, _ := find_attribute(symbol.decl.attributes, "test")
+	return test_attribute_is_alone(attribute)
+}
+
+test_attribute_is_alone :: proc(attribute: Attribute) -> bool {
+	ident, is_ident := attribute.value.(^Expr_Ident)
+	return is_ident && ident.name == "alone"
+}
+
 // The root package's tests, in file-name order and then source order, which
 // the test entry runs and the runner names. A fallible test's failure is
 // printed by its type, as a failing `main`'s is.

@@ -1512,7 +1512,7 @@ be file-private. Paths below are relative to `src/`.
 | Files | Responsibility |
 | --- | --- |
 | `main.odin`, `session.odin`, `build_config.odin`, `providers.odin`, `subsystem.odin` | CLI presentation, session orchestration, build configuration including `-define`, provider selection, and how the executable is linked: its Windows subsystem and stack size. |
-| `test_runner.odin` | The `-test` driver, which runs a built test executable once per test, and the tree driver, which checks, builds and tests each package of a `/...` input. |
+| `test_runner.odin` | The `-test` driver, which runs a built test executable once per test, several at once on worker threads while the main one reports in order, and the tree driver, which checks, builds and tests each package of a `/...` input. |
 | `tree.odin` | The packages a `/...` input names, and `-fmt`, `-migrate`, and `-api` over each. |
 | `overlays.odin`, `queries.odin`, `query_index.odin` | Unsaved sources, snapshot APIs, and the read-only query index. |
 | `incremental.odin` | Bounded package checkpoints, input validation, dependency-prefix replay, reclamation, and checking statistics. |
@@ -1876,7 +1876,10 @@ deadline, `DEADLINE` in
 `tests/corpus_test.odin` (five minutes): a launch still running then is ended
 with every process it started, and its case fails with `Timeout` rather than
 hanging the gate. What `lokec` starts has no deadline of its own and stays in
-`lokec`'s Linux process group, so the harness's deadline reaches it too.
+`lokec`'s Linux process group, so the harness's deadline reaches it too. The
+tests `lokec -test` starts also end with it however it ends: on Windows the
+kernel ends their job when `lokec`'s handle to it closes, and on Linux a child is
+ended with the thread that started it.
 
 The interactive LSP and Windows debugger harnesses also enforce a deadline for
 the whole child process: five minutes for LSP and one minute for the debugger.

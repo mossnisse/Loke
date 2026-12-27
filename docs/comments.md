@@ -4263,10 +4263,41 @@ so one process cannot report several failing tests. The executable runs one
 test when it is given that test's name, and `lokec -test` starts it once per
 test. This isolates the tests' globals as well as their panics, and keeps the
 runner out of the language runtime. With no name, the executable runs every
-test until the first failure, which is still useful under a debugger. Tests run
-one after another, in declaration order, so their output is deterministic.
-Running them in parallel is something the runner can add later without
-changing the executable.
+test until the first failure, one after another in declaration order, which is
+still useful under a debugger.
+
+**Tests run at once.** A process per test already keeps tests apart in everything
+but the machine: its files, ports, and time. So the runner starts one for each
+logical processor and prints the results in source order, which keeps the report
+deterministic. Building and running the 166 tests of a world generator went
+from 166 seconds to 48 on six processors, 26 of them the build.
+
+A default of one would have broken nothing, and was the main alternative. But
+the packages it leaves slow are those whose authors have not read about the
+option, and what the new default breaks was fragile already: tests of one
+package that write the same file fail each other when two runs overlap, and pass
+by the order they stand in. DerpMiner's 149 save tests, written for a runner of
+one, make a directory each, and two of them had picked the same name. The whole
+suite passed at once by luck, since the two stand far apart in their file: started
+together, one of them failed 20 times out of 20. Cargo and Odin run tests at once by
+default. Go, whose tests share one process and so their globals, asks each test
+to opt in.
+
+**`@(test=alone)`** is for the pair that must share. The fact belongs to the test,
+so it is written there, where an option would have to be repeated by every script
+that runs the package and would slow all of its tests. Named groups, of which
+one test runs at a time, would keep more processors busy, but a name that is spelled
+two ways excludes nothing, and a test that measures time needs the machine rather
+than a group. Tests that run alone go first, since each one standing in its place
+would have the processors idle until the tests before it end.
+
+The limit counts processes, not memory. The largest test of that game takes
+175 MB, less than the compiler that built it, and a run held back by the memory
+that happens to be free would be slow without saying why.
+
+A tree's packages stay in turn, so one limit covers a whole run. Building
+them at once is another matter, since a compile takes over a gigabyte for a
+large package.
 
 Only the root package's tests run. A package's test build is a statement about
 that package. Running the tests of everything it imports, `core` included,
@@ -4291,8 +4322,8 @@ aside by its project, as Go's tools set it aside: packages meant not to compile,
 such as diagnostic cases, can live there without keeping the project from
 running its whole tree. A name is enough for that; an attribute on the package
 clause would have to be parsed before the walk could skip the directory, and a
-list in `loke.project` would serve only a tree that has one. Packages run one after another, like
-tests, so the report is deterministic.
+list in `loke.project` would serve only a tree that has one. Packages run one after another, so
+the report is deterministic.
 
 `-fmt`, `-migrate`, and `-api` take a tree as `-test` does: whether a project
 is formatted, and whether its interface files are current, are questions about

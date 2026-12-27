@@ -11,6 +11,13 @@ checklist.
 
 ### Breaking changes
 
+- `lokec -test` runs several tests of a package at once, one for each logical processor
+  ([Running tests at once](docs/compiler-guide.md#running-tests-at-once)). Results are still reported
+  whole and in source order. Tests that write the same file or directory, or use the same port,
+  may now fail each other. Upgrade by giving each a name of its own for what it writes, by marking those
+  that must share `@(test=alone)`, or by passing `-test-jobs=1`, which runs them as before. A script
+  that starts several `lokec -test` at once should give each its share of the processors with
+  `-test-jobs=N`.
 - A pointer or view that a call takes from two or more loads below its argument is of the place it was
   read from, whichever way the caller then writes that place ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). With `view_of` returning `n.row.items^[:]`,
@@ -825,6 +832,12 @@ checklist.
 
 ### Added
 
+- `-test-jobs=N` sets how many tests `lokec -test` runs at once, and `@(test=alone)` marks a test that
+  no other test of its package may run beside ([Running tests at
+  once](docs/compiler-guide.md#running-tests-at-once)). Building and running the 166 tests of
+  DerpMiner's generator took 166 seconds, and takes 48 on six processors.
+- Ending `lokec` on Windows, as from Task Manager or a build script, ends the tests it was running and
+  what they started, as it did on Linux.
 - A constant and a file-scope initializer may hold a pointer to a named constant, or to a field or
   element of one ([Materialization](docs/design.md#materialization)): `at: ^int = &LIMIT;`, or a table
   whose rows point to other tables. It was `L0341`, and had to be assigned when the program started.

@@ -51,6 +51,7 @@ start :: proc(
 	desc: os.Process_Desc,
 	stdout, stderr: ^os.File,
 	ends_tree: bool,
+	ends_with_caller: bool,
 ) -> (
 	process: os.Process,
 	tree: Tree,

@@ -114,6 +114,7 @@ These actions take a tree, and every other takes a file or one directory:
 | --- | --- |
 | `-o <path>` | Set the executable or object output path. Defaults to the input path with the [target's](#targets) extension: `.exe`, `.obj`, or, for a test build, `.test.exe` on Windows, and none, `.o`, or `.test` on Linux, where a directory's executable, which would otherwise be the directory itself, is `<directory>.out`. With a tree input, it names a directory; see [Testing a tree](#testing-a-tree). |
 | `-test` | Build the root package's tests and run each in its own process, or do so for each package of a tree; see [Running tests](#running-tests). |
+| `-test-jobs=N` | With `-test`, run up to `N` tests at once. Default: one for each logical processor; see [Running tests at once](#running-tests-at-once). |
 | `-opt=<mode>` | Set optimization: `none` (default), `minimal`, `size`, `speed`, or `aggressive`. These map to Clang `-O0`, `-O1`, `-Os`, `-O2`, and `-O3`; `speed` also unswitches loops, as `-O3` does, so that a checked index whose test does not vary in a loop does not hold the loop back. Above `none`, when the LLVM linker is installed beside Clang, `lld-link.exe` as Windows' LLVM installer does or `ld.lld` from Linux's lld package, the runtime is linked as bitcode and optimized with the program; `-print-toolchain` reports this as `lto=yes`. |
 | `-target=<name>` | Name the platform to build for: `windows-amd64` or `linux-amd64`. Default: the host's own, the only one supported; see [Targets](#targets). |
 | `-cpu=<level>` | Set the instruction set the build may use: `x86-64` (default), `x86-64-v2`, or `x86-64-v3`; see [CPU levels](#cpu-levels). |
@@ -522,6 +523,28 @@ and stays there. Run it with a test's name to repeat that test alone, under a
 debugger or with `-g` for a panic's call stack, or with no argument to run every
 test until the first failure. `-build-mode=test` builds it without running it.
 
+### Running tests at once
+
+The tests of a package run several at once, one for each logical processor.
+`-test-jobs=N` sets another limit, and `-test-jobs=1` runs one test after another,
+in order. The report is the same at any setting: each test is reported whole, in
+the order of the package's file names and then source order, as soon as it and
+every test before it has ended. If a run stands still, the first test
+that is not listed yet is the one it is waiting for.
+
+The tests of a package share its files. Two that write the same one, or that use the same
+directory or port, may fail when they run at once, and seldom do so twice in the same
+way. Give each test a name of its own for what it writes. Where that cannot be done,
+mark each of those that share something [`@(test=alone)`](design.md#test), which
+runs before the others and beside none, or pass `-test-jobs=1` for the whole package.
+A test that fails only sometimes, and passes with `-test-jobs=1`, points to such a
+pair.
+
+The limit is that of one `lokec`. A script that starts several gives each its share
+of the processors.
+
+Ending `lokec`, with Ctrl+C or in any other way, ends the tests it is running.
+
 ### Testing a tree
 
 `-test` takes each package of a [tree](#trees) in turn as the root of a
@@ -555,6 +578,7 @@ last line counts it, as `30 packages, 2 with tests, 1 not built`. "With tests"
 counts the packages that were built, so a package whose tests do not compile
 is counted only as not built. The run goes on to the next package either way,
 and past a directory that cannot be read, which is reported on standard error.
+Packages are built and tested in turn, so `-test-jobs` limits the whole tree.
 `lokec` exits 2 when an executable cannot be built or run, otherwise 1 when a
 package does not compile, a directory cannot be read, or a test fails, and 0
 when none does; a tree with no package at all is an error.

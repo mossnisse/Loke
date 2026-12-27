@@ -35,6 +35,8 @@ options:
     -test         build the root package's @(test) procedures into a test
                   executable, run each in its own process, and report them;
                   with a tree, do so for each package that declares a test
+    -test-jobs=N  with -test, run up to N tests at once (default: one for
+                  each logical processor)
     -emit-ll      write the LLVM IR next to the output and stop
     -keep-temps   keep the generated .ll, and any object assembled from a .asm
                   import, after linking
@@ -146,6 +148,8 @@ Options :: struct {
 	tree:        string,
 	// `-test` on a build, which runs the tests it builds.
 	run_tests:   bool,
+	// How many of them run at once: every processor's worth when not written.
+	test_jobs:   int,
 	defines:     [dynamic]string,
 	collections: [dynamic]string,
 	config:      Compilation_Config,
@@ -222,7 +226,7 @@ run :: proc() -> int {
 		case .Api, .Api_Check:
 			return write_tree_interfaces(opts.tree, opts.config, opts.action == .Api_Check)
 		}
-		return test_tree(opts.tree, opts.config, opts.emission, opts.run_tests)
+		return test_tree(opts.tree, opts.config, opts.emission, opts.run_tests, opts.test_jobs)
 	}
 	s: Compilation_Session
 	defer destroy_session(&s)
@@ -234,7 +238,7 @@ run :: proc() -> int {
 	code := run_action(&s, &opts)
 	report(c)
 	if code == 0 && opts.run_tests {
-		code, _, _ = run_tests(c, opts.emission.output)
+		code, _, _ = run_tests(c, opts.emission.output, opts.test_jobs)
 	}
 	return code
 }
@@ -372,6 +376,13 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 			opts.emission.output = args[i]
 		case arg == "-keep-temps":  opts.emission.keep_temps = true
 		case arg == "-test":        opts.run_tests = true
+		case strings.has_prefix(arg, "-test-jobs="):
+			jobs, parsed := strconv.parse_uint(arg[len("-test-jobs="):], 10)
+			if !parsed || jobs == 0 || jobs > uint(max(i32)) {
+				fmt.eprintln("error: -test-jobs needs a count of at least 1")
+				return opts, false
+			}
+			opts.test_jobs = int(jobs)
 		case arg == "-g":           opts.config.debug_info = true
 		case arg == "-debug":       opts.config.debug = true
 		case arg == "-collection":
@@ -432,6 +443,12 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 		}
 	}
 
+	if opts.test_jobs == 0 {
+		opts.test_jobs = max(os.get_processor_core_count(), 1)
+	} else if !opts.run_tests {
+		fmt.eprintln("error: -test-jobs is for a run of tests, so it needs -test")
+		return opts, false
+	}
 	if opts.run_tests {
 		if build_mode_written && opts.config.build_mode != .Test {
 			fmt.eprintln("error: -test builds a test executable, so it takes no other -build-mode")

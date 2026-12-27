@@ -1,0 +1,9 @@
+ok   waits_for_the_last_test
+FAIL fails_at_once (tests/test/together.loke:34:1)
+     one line
+     another line
+     one error
+ok   runs_alone
+ok   runs_alone_too
+ok   waits_for_the_first_test
+4 passed, 1 failed

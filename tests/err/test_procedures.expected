@@ -11,7 +11,7 @@ L0615
 a test procedure cannot be generic
 L0608
 @22:3
-`@(test)` takes no value
+`@(test)` takes no value but `alone`
 L0615
 @26:1
 a test procedure is an ordinary `loke` procedure

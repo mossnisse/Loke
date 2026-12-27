@@ -460,6 +460,18 @@ driver_rejects_invalid_modes :: proc(t: ^testing.T) {
 		"missing build-mode conflict diagnostic",
 	)
 
+	// compiler-guide.md "Running tests at once".
+	for pair in ([][2]string{
+		{"-test-jobs=0", "needs a count"}, {"-test-jobs=", "needs a count"}, {"-test-jobs=-1", "needs a count"},
+		{"-test-jobs=2", "needs -test"},
+	}) {
+		state, _, stderr, err := exec(
+			os.Process_Desc{command = []string{compiler_path(), "examples/hello.loke", pair[0]}}, context.allocator,
+		)
+		testing.expectf(t, err == nil && state.exit_code == 2, "%s exited with %d (%v)", pair[0], state.exit_code, err)
+		testing.expectf(t, strings.contains(string(stderr), pair[1]), "%s was not rejected", pair[0])
+	}
+
 	// compiler-guide.md "CPU levels": a level spelled any other way, or one
 	// not offered yet, is a usage error rather than a guess.
 	for cpu in ([]string{"-cpu=x86-64-v4", "-cpu=native", "-cpu=", "-cpu=X86-64-V3"}) {
@@ -1409,6 +1421,98 @@ a_test_executable_runs_one_test_by_name :: proc(t: ^testing.T) {
 			testing.expectf(t, normalise(string(stderr)) == run.stderr, "%s %v: stderr %q", fixture.root, run.args, string(stderr))
 		}
 	}
+}
+
+// compiler-guide.md "Running tests at once": the report is the same whether the
+// tests run beside each other or not.
+@(test)
+a_test_run_reports_alike_at_any_setting :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	jobs: [3]Exec
+	for flag, i in ([3]string{"-test-jobs=1", "-test-jobs=2", "-test-jobs=64"}) {
+		command := make([dynamic]string, context.temp_allocator)
+		append(&command, compiler_path(), "tests/test/outcomes.loke", "-test", flag)
+		append(&command, "-o", fmt.tprintf("%s/test-alike-%d.test.exe", TMP, i))
+		jobs[i].command = command[:]
+	}
+	exec_all(jobs[:])
+	expected, _ := os.read_entire_file("tests/test/outcomes.expected", context.temp_allocator)
+	for job in jobs {
+		testing.expectf(t, job.err == nil && job.state.exit_code == 1, "%v exited with %d (%v)", job.command, job.state.exit_code, job.err)
+		testing.expectf(
+			t, normalise(string(job.stdout)) == normalise(string(expected)),
+			"%v: got\n%s%s", job.command, string(job.stdout), string(job.stderr),
+		)
+	}
+}
+
+// compiler-guide.md "Running tests at once": ending `lokec`, here at once and
+// with no chance to clean up, ends the tests it is running. Each writes to a file
+// of its own without end, so a file that no longer grows is a test that is gone.
+@(test)
+ending_a_test_run_ends_its_tests :: proc(t: ^testing.T) {
+	SOURCE :: `package beats;
+
+import "core:fs";
+import "core:time";
+
+beat :: proc(file: string_view) {
+	for (beats := 0; beats < 6000; beats += 1) {
+		_ = fs.append_text(file, "x") or_else panic("cannot write");
+		time.sleep(10 * time.MILLISECOND);
+	}
+}
+
+@(test)
+one :: proc() { beat("DIR/one"); }
+
+@(test)
+other :: proc() { beat("DIR/other"); }
+`
+	dir := fmt.tprintf("%s/beats", TMP)
+	remove_tree(dir)
+	os.make_directory(TMP)
+	os.make_directory(dir)
+	source := fmt.tprintf("%s/beats.loke", dir)
+	program, _ := strings.replace_all(SOURCE, "DIR", dir, context.temp_allocator)
+	if !testing.expect(t, os.write_entire_file(source, program) == nil, "cannot write the program") {
+		return
+	}
+	process, start_err := os.process_start(
+		os.Process_Desc{command = {compiler_path(), source, "-test", "-test-jobs=2", "-o", fmt.tprintf("%s/beats.test.exe", dir)}},
+	)
+	if !testing.expectf(t, start_err == nil, "cannot run %s: %v", compiler_path(), start_err) {
+		return
+	}
+	files := [2]string{fmt.tprintf("%s/one", dir), fmt.tprintf("%s/other", dir)}
+	started := time.tick_now()
+	for !(os.exists(files[0]) && os.exists(files[1])) {
+		_, wait_err := os.process_wait(process, 20 * time.Millisecond)
+		if !testing.expect(t, wait_err == os.General_Error.Timeout, "`lokec` ended before both tests had begun") {
+			return
+		}
+		if !testing.expect(t, time.tick_since(started) < DEADLINE, "the tests did not run at once") {
+			break
+		}
+	}
+	_ = os.process_kill(process)
+	_, _ = os.process_wait(process)
+
+	size_of_beats :: proc(files: [2]string) -> (total: i64) {
+		for file in files {
+			info, _ := os.stat(file, context.temp_allocator)
+			total += info.size
+		}
+		return
+	}
+	// The system may take a moment to end them, but nowhere near their minute.
+	ended := false
+	for tries := 0; tries < 10 && !ended; tries += 1 {
+		before := size_of_beats(files)
+		time.sleep(500 * time.Millisecond)
+		ended = size_of_beats(files) == before
+	}
+	testing.expect(t, ended, "the tests outlived the `lokec` that ran them")
 }
 
 // A bundled package's own tests reach its private declarations, which a

@@ -13,6 +13,7 @@ foreign import kernel32 "system:Kernel32.lib"
 foreign kernel32 {
 	CreateJobObjectW :: proc(attributes: ^win.SECURITY_ATTRIBUTES, name: win.LPCWSTR) -> win.HANDLE ---
 	AssignProcessToJobObject :: proc(job: win.HANDLE, process: win.HANDLE) -> win.BOOL ---
+	SetInformationJobObject :: proc(job: win.HANDLE, class: win.DWORD, info: rawptr, length: win.DWORD) -> win.BOOL ---
 	TerminateJobObject :: proc(job: win.HANDLE, exit_code: win.UINT) -> win.BOOL ---
 	InitializeProcThreadAttributeList :: proc(list: rawptr, count: win.DWORD, flags: win.DWORD, size: ^win.SIZE_T) -> win.BOOL ---
 	UpdateProcThreadAttribute :: proc(
@@ -32,6 +33,34 @@ Startup_Info_Ex :: struct {
 	attributes: rawptr,
 }
 
+@(private = "file")
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION :: win.DWORD(9)
+
+@(private = "file")
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE :: win.DWORD(0x2000)
+
+// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`.
+@(private = "file")
+Job_Limits :: struct {
+	process_time, job_time:           i64,
+	flags:                            win.DWORD,
+	least_working_set, most_working_set: win.SIZE_T,
+	active_processes:                 win.DWORD,
+	affinity:                         win.SIZE_T,
+	priority_class, scheduling_class: win.DWORD,
+	io_counters:                      [6]u64,
+	process_memory, job_memory:       win.SIZE_T,
+	peak_process_memory, peak_job_memory: win.SIZE_T,
+}
+
+// Whether what runs in `job` ends when its last handle closes, as when this
+// process ends.
+@(private = "file")
+set_ends_on_close :: proc(job: win.HANDLE, on: bool) {
+	limits := Job_Limits{flags = on ? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : 0}
+	SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, &limits, size_of(limits))
+}
+
 // The job a child runs in, or nil when it could not be given one.
 @(private)
 Tree :: win.HANDLE
@@ -39,6 +68,8 @@ Tree :: win.HANDLE
 @(private)
 release :: proc(job: Tree) {
 	if job != nil {
+		// What outlives a child that finished is left alone.
+		set_ends_on_close(job, false)
 		win.CloseHandle(job)
 	}
 }
@@ -74,6 +105,7 @@ start :: proc(
 	desc: os.Process_Desc,
 	stdout, stderr: ^os.File,
 	ends_tree: bool,
+	ends_with_caller: bool,
 ) -> (
 	process: os.Process,
 	job: win.HANDLE,
@@ -150,6 +182,9 @@ start :: proc(
 	if job != nil && !AssignProcessToJobObject(job, info.hProcess) {
 		win.CloseHandle(job)
 		job = nil
+	}
+	if job != nil && ends_with_caller {
+		set_ends_on_close(job, true)
 	}
 	if win.ResumeThread(info.hThread) == max(win.DWORD) {
 		err = os.Platform_Error(win.GetLastError())

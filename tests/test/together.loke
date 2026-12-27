@@ -1,0 +1,57 @@
+// compiler-guide.md "Running tests at once": the tests run beside each other, but
+// for those marked `@(test=alone)`, and each is reported whole, in source order.
+package together;
+
+import "core:fmt";
+import "core:fs";
+import "core:os";
+import "core:path";
+import "core:time";
+
+// A file beside the test executable, by which the tests see one another.
+mark :: proc(name: string_view) -> string {
+	exe := os.executable_path() or_else panic("no executable path");
+	return path.join([]string_view{path.directory(exe), name});
+}
+
+is_there :: proc(name: string_view) -> bool { return fs.exists(mark(name)) or_else false; }
+
+// Leaves its own mark and waits for the other's, which no runner of one test at a
+// time would let come.
+meet :: proc(own, other: string_view) {
+	assert(!is_there("together.alone"), "a test ran beside one that runs alone");
+	_ = fs.write_text(mark(own), "") or_else panic("cannot leave a mark");
+	for (waited := 0; !is_there(other); waited += 1) {
+		if (waited == 3000) { panic("the other test never ran"); }
+		time.sleep(10 * time.MILLISECOND);
+	}
+}
+
+@(test)
+waits_for_the_last_test :: proc() { meet("together.first", "together.last"); }
+
+@(test)
+fails_at_once :: proc() {
+	fmt.println("one line");
+	fmt.eprintln("one error");
+	fmt.println("another line");
+	os.exit(3);
+}
+
+alone :: proc() {
+	assert(!is_there("together.alone"), "two tests that run alone ran at once");
+	_ = fs.write_text(mark("together.alone"), "") or_else panic("cannot leave a mark");
+	time.sleep(200 * time.MILLISECOND);
+	foreach (name in []string_view{"together.first", "together.last", "together.alone"}) {
+		if (is_there(name)) { _ = fs.remove(mark(name)) or_else panic("cannot remove a mark"); }
+	}
+}
+
+@(test=alone)
+runs_alone :: proc() { alone(); }
+
+@(test=alone)
+runs_alone_too :: proc() { alone(); }
+
+@(test)
+waits_for_the_first_test :: proc() { meet("together.last", "together.first"); }

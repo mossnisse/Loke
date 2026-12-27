@@ -79,7 +79,7 @@ attribute_spec :: proc(name: string) -> (Attr_Spec, bool) {
 	case "test":
 		// design.md "Test procedures": declared at file scope. Its other rules are
 		// `check_test_procedure`'s.
-		return {{.Proc_Decl}, .None, {.Local, .Foreign, .Member}}, true
+		return {{.Proc_Decl}, .Deferred, {.Local, .Foreign, .Member}}, true
 	case "export":
 		// design.md "@(export)": a foreign declaration has no definition to emit.
 		return {{.Proc_Decl, .Var_Decl}, .None, {.Local, .Foreign}}, true
@@ -242,6 +242,9 @@ validate_attribute_list :: proc(
 		case .Deferred:
 			if _, _, valid := attribute_escape_level(attributes[index:index + 1]); !valid {
 				errorf(k.c, attribute.span, "L0648", "`@(escape=...)` takes one of `none`, `result`, `stored`, or `static`")
+			}
+			if name == "test" && attribute.value != nil && !test_attribute_is_alone(attribute) {
+				errorf(k.c, attribute.span, "L0608", "`@(test)` takes no value but `alone`: `@(test=alone)`")
 			}
 		}
 		if name == "synchronized" && pos == .Var_Decl {
