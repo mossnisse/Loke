@@ -4,7 +4,7 @@ Reviewed at `a88166a4`. Verification used focused `lokec.exe -emit-ll` probes an
 
 ## Confirmed specification gap
 
-### P2. An unsafe initializer can suppress a read-after-drop error
+### P2. An unsafe initializer can suppress a read-after-drop error — fixed
 
 `report_events` skips the liveness check on every use of a local declared with `---`. This also bypasses the check after a full assignment followed by an explicit `drop` or `move`. The unsafe marker permits use of storage whose initialization the compiler cannot see. An explicit lifecycle action still ends the value's lifetime. Preserve that distinction in the transfer state for marked locals. At a join, retain a possible explicit kill until a full assignment revives the local. [Use and kill checks](../../src/lifecycle.odin#L136), [liveness transfer](../../src/lifecycle.odin#L113), [built-in values](../design.md#built-in-values), [owners and `drop`](../design.md#owners-and-drop).
 

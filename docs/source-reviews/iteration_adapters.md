@@ -4,7 +4,7 @@ Reviewed at `a88166a4`. Verification used focused `lokec.exe -emit-ll` probes an
 
 ## Confirmed specification gaps
 
-### P2. Repeating an adapter in a direct loop can clone its source
+### P2. Repeating an adapter in a direct loop can clone its source — fixed
 
 `peel_resolved_adapter` returns before marking any calls when it sees two reversals or two indexings. The loop then builds ordinary adapter values, including the copies that storing those values requires. The specification exempts `foreach` written directly over a copy-holding adapter. Handle reversal parity for chains whose forward and backward walk can both be recovered, while preserving the original traversal and capability checks. Repeated indexing still needs one element wrapper per written index. A fallback for such chains needs to preserve the direct loop's no-copy rule. [Peeling](../../src/iteration_adapters.odin#L8), [copy reporting](../../src/copy_sites.odin#L828), [adapter construction](../../src/emit_llvm_iteration.odin#L889), [Iteration adapters](../design.md#iteration-adapters).
 
@@ -42,7 +42,7 @@ main :: proc() {
 
 The probe reports two `L0507` warnings and emits the source and adapter clone calls, even though no element is yielded. A single `source.reversed()` compiles without either warning or clone call.
 
-### P2. A wrapper iterator offers a copying `iter` for a move-only cursor
+### P2. A wrapper iterator offers a copying `iter` for a move-only cursor — fixed
 
 `new_wrapping_iterator` always adds a borrowed `.Iterator_Copy` member. The wrapper owns the cursor, so a move-only cursor makes the wrapper move-only too. Calling the generated member still type-checks and reaches LLVM's fallback abort for a supposedly unreachable copy. Contribute the self-iteration members only when the wrapper can be copied. Keep `next` available because the outer adapter can traverse the cursor it just acquired without copying it. The same constructor serves `copied()` and `indexed()`. [Wrapper members](../../src/iteration_adapters.odin#L148), [copy lowering](../../src/emit_llvm_iteration.odin#L909), [fallback abort](../../src/emit_llvm_runtime.odin#L465), [lifecycle rules](../design.md#lifecycle-hooks-and-resource-types).
 

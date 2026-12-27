@@ -2,7 +2,7 @@
 
 ## Findings
 
-### P2. Borrowing an element through a temporary slice loses the owner
+### P2. Borrowing an element through a temporary slice loses the owner — fixed
 
 The address expression enters `mark_borrowed_temporary`, which walks from the element to the slice and stops. It never follows the slice into the temporary dynamic array. The specification allows `&`, element projections, and slicing on one extending path, so the owner should live until the block ends. The same issue occurs with `&(([]int)([dynamic]int{7}))[0]`, where the path stops at the explicit view conversion. Use the existing slice and conversion rules when walking a borrow through a projection. Keep those rules separate from the storage relationships that callers of `part_of` need. [Address handling](../../src/extended_temporaries.odin#L65), [projection walk](../../src/extended_temporaries.odin#L106), [lifetime rule](../design.md#temporaries-and-procedure-boundaries).
 

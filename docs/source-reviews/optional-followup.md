@@ -2,7 +2,7 @@
 
 Reviewed the complete file at `9a928d60`, including fallible shape lookup, ownership checks, failure mapping, implicit success construction and fallback exits.
 
-## P3. The repair suggested for `return nil` can itself fail
+## P3. The repair suggested for `return nil` can itself fail — fixed
 
 `report_returned_nil` prints a bare failure selector for every fallible result. For a failure variant carrying an integer, that selector needs an argument. Running the following file through `lokec.exe probe.loke -emit-ll` produced L0310 recommending `.err` in the first procedure and L0425 requiring `.err(value)` in the second. Both inputs should still be rejected. Choose the suggested spelling using the failure variant’s payload, retaining the bare form for payloadless and Unit cases. The existing negative tests exercise `Option`, where the bare suggestion is correct. [Diagnostic](../../src/optional.odin#L482), [variant construction](../design.md#constructing-a-variant), [existing coverage](../../tests/err/success_returns.loke#L27).
 

@@ -2,7 +2,7 @@
 
 ## Confirmed specification gaps
 
-### P2. A generic instance can hide a conflicting associated type
+### P2. A generic instance can hide a conflicting associated type — fixed
 
 Ordinary implementation blocks call `ensure_derived_members` after checking their declarations. Generic installation resolves and installs the members, but comparison with the derived type waits for a member lookup. A concrete instance can therefore have a conflicting `Item` without a diagnostic. Check written associated types once the instance's visible methods and groups have settled, using the implementation package's lookup rules. Keep on-demand synthesis for associated types that were omitted. [Associated-type comparison](../../src/iteration_yield.odin#L208), [ordinary impl validation](../../src/impl.odin#L763), [generic installation](../../src/generic_impl.odin#L230), [iteration protocol](../design.md#iteration-protocol).
 
@@ -18,7 +18,7 @@ main :: proc() { c := Cursor(int){}; _ = c; }
 
 The workspace compiler emits IR. Adding `static_assert(Cursor(int).Item == bool);` reports `L0694` on `Item`. Instantiating the block should already report that disagreement.
 
-### P3. A wrong-mode method can synthesize an associated type
+### P3. A wrong-mode method can synthesize an associated type — fixed
 
 `derive_member` verifies a receiver and an argument count, then reads the result to derive `Item`, `Iterator`, or `Mut_Iterator`. It omits the receiver mode that distinguishes `next` from an ordinary read method and checks neither the convention nor the result mode before publishing the association. Derive only from a method usable by that protocol. Reuse its signature predicate once the result and expected receiver mode are known. [Derivation](../../src/iteration_yield.odin#L191), [signature predicate](../../src/iterate.odin#L445), [iteration protocol](../design.md#iteration-protocol).
 
