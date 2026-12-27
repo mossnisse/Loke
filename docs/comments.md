@@ -4134,6 +4134,20 @@ the value on allocation failure can reserve capacity before moving it.
 where an out-of-memory container is not; a bounded queue, if one is added,
 meets the ring's case and should reconsider the rule for itself.
 
+`xs.insert(0, xs[1])` was an error for elements that own storage, though
+`xs.append(xs[0])` and the same call over `int` elements were not: the element was
+borrowed while the receiver needed exclusive access. A copy that the operation makes
+first needs no such borrow, and every one of these operations makes it first anyway,
+so that a failed copy leaves the container as it was. The borrow therefore ends when
+the call starts. It does last until then. `append` once ended it where the element
+was evaluated, and `xs.append(ys[0], replace(inout ys))` copied storage that
+`replace` had freed.
+
+`find_or_insert` keeps the borrow for the whole operation. It copies the element only
+when the key is absent, so that a hit allocates nothing and cannot fail, and by then
+it has called the key type's own `hash` and `==`, which may write the global that the
+element is in. A map's key is used by those calls too.
+
 ### `reserve` takes its capacity exactly
 
 `x.reserve(n)` on an array that must grow gives it a capacity of `n`, as Odin's

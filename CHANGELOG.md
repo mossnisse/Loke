@@ -793,6 +793,10 @@ checklist.
   contracts](docs/design.md#procedure-result-contracts)). With `F :: type_of(first)`, where `first`
   returns `p.lexer.a`, `f: F = second;` was accepted where `second` returns `p.lexer.b`. It is `L0645`.
   Upgrade by writing the procedure type out, or by taking `type_of` a procedure that may return either.
+- An element given to `append` or `try_append` as a place stays borrowed until the call starts
+  ([Container insertion](docs/design.md#container-insertion)). `xs.append(ys[0], replace(inout ys))`,
+  where `replace` empties `ys`, was accepted and copied freed storage. It is `L0511`, or `L0512` where the
+  later argument moves or drops `ys`. Upgrade by copying the element first, as `ys[0].clone()`.
 
 ### Added
 
@@ -1990,6 +1994,9 @@ checklist.
   contracts](docs/design.md#procedure-result-contracts)). Storing `leaf(p)` with `p` marked
   `@(escape=stored)` was `L0647`, "borrows unknown storage", where `leaf` finds its result with
   `if (case .some(at) = p.held)`, as a walk along a list linked by boxes does.
+- `insert`, `try_insert` on an array, and `try_insert` on a map take a copy of an element of the container
+  itself ([Container insertion](docs/design.md#container-insertion)). `xs.insert(0, xs[1])` and
+  `m.try_insert(2, m[1])` were `L0512` where the element owns storage, though `xs.append(xs[0])` was not.
 
 ## [0.11.0] - 2026-12-06
 

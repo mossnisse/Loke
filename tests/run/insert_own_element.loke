@@ -1,0 +1,128 @@
+// design.md "Container insertion": `append`, `insert`, and `try_insert` copy a place
+// before they change the container, so the place may be in the container itself:
+// where the array grows, where the entry copied is the one replaced, and where the
+// element copied holds the array it goes into. A failure leaves the container as it was.
+package main;
+
+import "core:fmt";
+
+// One element is 2^59 bytes, which no heap has.
+Huge :: struct { pad: [576460752303423488]u8 }
+
+dropped := 0;
+
+Item :: struct { id: int, data: [dynamic]int }
+
+impl Item {
+	release :: hook(drop) proc(self: inout Item) { dropped += 1; }
+	// Fails for an `id` of 99, once it has copied the data.
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Item, Allocator_Error) {
+		data := self.data.try_clone(allocator) or_return;
+		if (self.id == 99) { _ = try_make([dynamic]Huge, 0, 1, allocator) or_return; }
+		return .ok(Item{self.id, data});
+	}
+}
+
+Node :: struct { id: int, kids: [dynamic]Node }
+
+View :: struct { of: []int, own: [dynamic]int }
+
+count :: proc(node: Node) -> int {
+	total := 1;
+	foreach (kid in node.kids) { total += count(kid); }
+	return total;
+}
+
+item :: proc(id, n: int) -> Item {
+	return Item{id, {n}};
+}
+
+ids :: proc(items: []Item) {
+	seen := [dynamic]int{};
+	foreach (item in items) { seen.append(item.id * 100 + item.data[0]); }
+	fmt.println(seen);
+}
+
+// Every size from an empty array on, so that some of the insertions grow it.
+grown :: proc() {
+	xs := [dynamic][dynamic]int{{1}, {2, 3}};
+	for (i := 0; i < 20; i += 1) {
+		xs.insert(i % 3, xs[xs.len() - 1]);
+		xs.insert(xs.len(), xs[0]);
+		xs.append(xs[1], xs[0]);
+	}
+	total := 0;
+	foreach (x in xs) { foreach (n in x) { total += n; } }
+	fmt.println(xs.len(), total);
+	xs.shrink();
+	xs.try_insert(0, xs[1]) or_else panic("no memory");
+	xs.shrink();
+	xs.try_append(xs[xs.len() - 1]) or_else panic("no memory");
+	xs[0][0] = 77;                               // a copy of its own
+	fmt.println(xs[0], xs[2], xs.len());
+}
+
+replaced :: proc() {
+	m := map[int][dynamic]int{1 = {1, 2, 3}, 2 = {4}};
+	m.try_insert(1, m[1]) or_else panic("no memory");
+	for (i := 3; i < 40; i += 1) { m.try_insert(i, m[i - 1]) or_else panic("no memory"); }
+	m.try_insert(2, m[1]) or_else panic("no memory");
+	m[1][0] = 9;
+	fmt.println(m[1], m[2], m[39], m.len());
+
+	named := map[string]string{"a" = "first"};
+	named.try_insert("b", named["a"]) or_else panic("no memory");
+	named.try_insert("a", named["b"]) or_else panic("no memory");
+	fmt.println(named["a"], named["b"]);
+}
+
+nested :: proc() {
+	root := Node{1, {}};
+	root.kids.append(Node{2, {}});
+	root.kids.insert(0, root);                   // a copy of the tree as it was
+	root.kids.shrink();
+	root.kids.insert(1, root);
+	root.kids[0].kids.insert(0, root.kids[1]);
+	fmt.println(count(root), root.kids.len(), root.kids[1].kids.len());
+}
+
+failed :: proc(outcome: Status(Allocator_Error)) -> bool {
+	switch (outcome) {
+	case .ok: return false;
+	case .err(_): return true;
+	}
+}
+
+failing :: proc() {
+	items := [dynamic]Item{};
+	items.append(item(1, 1), item(99, 2), item(3, 3));
+	items.shrink();
+	inserted := items.try_insert(0, items[1]);
+	appended := items.try_append(items[0], items[1]);
+	fmt.println(failed(inserted), failed(appended), items.len(), items.cap());
+	ids(items[:]);
+
+	entries := map[int]Item{};
+	entries[1] = item(99, 4);
+	fmt.println(failed(entries.try_insert(2, entries[1])), failed(entries.try_insert(1, entries[1])), entries.len());
+	fmt.println(entries[1].data[0]);
+}
+
+borrowing :: proc() {
+	storage := [3]int{5, 6, 7};
+	views := [dynamic]View{};
+	views.append(View{storage[:2], {1}});
+	views.insert(0, views[0]);
+	storage_seen := views[1].of;
+	fmt.println(views.len(), views[0].of[1], storage_seen[0], views[0].own[0]);
+}
+
+main :: proc() {
+	grown();
+	replaced();
+	nested();
+	failing();
+	// The four made, and the copy a failed `try_append` took back.
+	fmt.println(dropped);
+	borrowing();
+}

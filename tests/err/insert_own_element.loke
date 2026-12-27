@@ -1,0 +1,74 @@
+// design.md "Container insertion": `append`, `insert`, and `try_insert` borrow a place
+// they copy only until the call starts, so it may be in the container itself. Until
+// then no later argument may change it; what the copy borrows stays borrowed; and a
+// spread, a key, the element of `find_or_insert`, and what an insertion called through a
+// value takes are borrowed for as long as the operation lasts.
+package main;
+
+import "core:mem";
+
+Texts :: [dynamic][dynamic]int;
+View :: struct { of: []int, own: [dynamic]int }
+
+shared: Texts = {};
+
+wipe :: proc(xs: inout Texts) -> [dynamic]int { xs.clear(); xs.shrink(); return {}; }
+wiped :: proc(xs: inout Texts) -> int { xs.clear(); return 0; }
+wipe_through :: proc(xs: ^mut Texts) -> int { xs^.clear(); return 0; }
+wipe_shared :: proc() -> [dynamic]int { shared.clear(); return {}; }
+taken :: proc(xs: move Texts) -> [dynamic]int { return {xs.len()}; }
+
+accepted :: proc(xs: inout Texts, p: ^mut Texts, m: inout map[int][dynamic]int) {
+	xs.insert(0, xs[1]);
+	xs.try_insert(0, xs[1]) or_else panic("");
+	xs[0].insert(0, 1);
+	p^.insert(0, p^[1]);
+	p^.append(p^[0], p^[1]);
+	m.try_insert(2, m[1]) or_else panic("");
+	shared.insert(0, shared[1]);
+	([dynamic][dynamic]int).insert(inout xs, 0, xs[1]);
+	xs.insert(elem = xs[1], index = xs.len());
+}
+
+changed_by_a_later_argument :: proc(ys: inout Texts, p: ^mut Texts) {
+	xs := Texts{};
+	xs.append(ys[0], wipe(inout ys));
+	xs.append(shared[0], wipe_shared());
+	xs.insert(elem = ys[0], index = wiped(inout ys));
+	xs.insert(elem = p^[0], index = wipe_through(p));
+	xs.insert(elem = xs[0], index = wiped(inout xs));
+	view := ys[:];
+	xs.append(view[0], wipe(inout ys));
+	xs.append({1}, xs[0], wipe(inout xs));
+	local := Texts{};
+	xs.append(local[0], taken(move(local)));
+}
+
+in_an_arena :: proc() {
+	arena := mem.Arena.init();
+	ys: Texts via arena.allocator() = {};
+	xs := Texts{};
+	xs.append(ys[0], reset(arena.allocator()));
+}
+
+reset :: proc(@(allocator_reset) allocator: Allocator) -> [dynamic]int { free_all(allocator); return {}; }
+
+borrowed_by_the_copy :: proc() {
+	numbers := [dynamic]int{1};
+	views := [dynamic]View{{numbers[:], {}}};
+	kept := [dynamic]View{};
+	kept.insert(0, views[0]);
+	kept.insert(0, kept[0]);
+	numbers.append(2);
+	_ = kept[0].of.len();
+}
+
+borrowed_throughout :: proc(xs: inout Texts, m: inout map[string][dynamic]int, keys: inout map[string]string) {
+	xs.append(..xs[:]);
+	m.find_or_insert("b", m["a"]);
+	keys.try_insert(keys["a"], "b") or_else panic("");
+	by_value := ([dynamic][dynamic]int).insert;
+	by_value(inout xs, 0, xs[1]);
+}
+
+main :: proc() {}

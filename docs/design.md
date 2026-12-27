@@ -1351,6 +1351,24 @@ present it does not store its element and drops it, so every element is dropped
 exactly once. A `..` spread lends its elements, so spreading a move-only slice
 into `append` is rejected.
 
+`append`, `insert`, `try_append`, and `try_insert` copy a place they are given before they
+change anything, so it may be in the container itself. The place is borrowed from where it is
+evaluated until the call starts, and what the copy itself borrows stays borrowed:
+
+```loke
+xs: [dynamic][dynamic]int = {{1}, {2, 3}};
+xs.insert(0, xs[1]);                            // OK: a copy of `{2, 3}`
+m.try_insert(2, m[1]) or_return;                // OK
+xs.append(xs[0], replace(inout xs));            // ERROR: `xs[0]` is not copied yet
+xs.append(..xs[:]);                             // ERROR: a spread is read as it is appended
+m.find_or_insert(2, m[1]);                      // ERROR: copied only when the key is absent
+m.find_or_insert(2, m[1].clone());              // OK
+```
+
+A spread, a map's key, and the element of `find_or_insert` and `try_find_or_insert` are
+borrowed for the whole operation, as a parameter of managed type is in any other call. So is
+what a call through a procedure value takes.
+
 Of these operations, one called through a procedure value or a slot goes by its type
 alone, which has no way to take over an element or to say what a pack's element leaves
 behind. So an insertion into a container of move-only elements, or an `append` or

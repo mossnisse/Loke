@@ -188,44 +188,6 @@ a demonstrably smaller set of semantic rules.
   [Key checking](../src/hash.odin) reports a bad key type once, so a later
   use cannot supply a missing note. A direct `map[f64]int` needs no extra note.
 
-### Inserting an element back into its container
-
-With `[dynamic]int` elements, these operations all ask for a
-[copy](design.md#container-insertion). With `int` elements all are accepted.
-
-| Operation | With a managed array as the element |
-| --- | --- |
-| `xs.append(xs[0])`, `xs.try_append(xs[0])` | Accepted |
-| `xs.insert(0, xs[1])`, `xs.try_insert(0, xs[1])` | `L0512` |
-| `m[3] = m[1]` | Accepted |
-| `m.try_insert(2, m[1])`, `m.find_or_insert(2, m[1])`, `m.try_find_or_insert(2, m[1])` | `L0512` |
-
-The rejected calls keep a [borrow](design.md#weakening-and-reborrows)
-of the source slot while the receiver needs exclusive access. An explicit
-copy ends that borrow. Use the container's allocator and keep allocation
-failure recoverable in the fallible form.
-
-```loke
-xs.insert(0, xs[1].clone(xs.allocator()));
-
-value := m[1].try_clone(m.allocator()) or_return;
-m.try_insert(2, move(value)) or_return;
-```
-
-**Recommendation.** Investigate direct built-in insertions first. The
-[array runtime](../runtime/container.c) already fills the last slot
-before shifting elements, and [`try_insert`](../src/emit_llvm_containers.odin)
-prepares the value before changing the map. Can the checker end just the
-source slot's borrow at that copy? Keep checking any borrows *inside* the
-copy, and keep rejecting [a spread of the receiver](../tests/err/reserved_call_loans.loke).
-Test growth, overwriting the source entry, a failing copy hook and a
-failed allocation. Failure must leave the container unchanged.
-
-Treat `find_or_insert` separately. Counting hooks on a borrowed value
-showed one clone on a miss and none on a hit. A moved value on a hit
-dropped once. Eagerly cloning the borrowed value could make a hit fail
-for lack of memory. Preserve that distinction.
-
 ## Package and import versioning
 
 Keep versions out of [imports](design.md#import-statement). The

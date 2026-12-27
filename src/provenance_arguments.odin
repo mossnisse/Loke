@@ -99,32 +99,19 @@ prov_inout_receiver :: proc(
 // design.md "Receiver forms": a read-only borrow of the caller's value, plus
 // whatever borrows the receiver itself carries.
 @(private = "file")
-prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, input: Prov_Call_Input, borrowed: ^[]int) -> []int {
+prov_borrowed_argument :: proc(
+	graph: ^Flow_Graph, v: ^Expr_Call, index: int, input: Prov_Call_Input, borrowed: ^[]int, reserved: ^[dynamic]Prov_Reserved,
+) -> []int {
 	c := graph.k.c
 	argument := v.bound[index]
 	is_receiver := index == 0 && input.has_receiver
+	if prov_copied_first(graph, index, argument, input) {
+		return prov_hold_copied(graph, v, argument, reserved)
+	}
 	// design.md "Iteration adapters": a map view borrows the map.
 	what := index == 0 && .Returns_View in CONTAINER_OP_EFFECTS[input.container] ? "view" : "borrow"
 	held := walk_flow_expr(graph, argument)
-	loan: []int
-	// Walking the argument above already read the place.
-	if root, path, ok := prov_place_of(graph, argument); ok && !expression_converts_storage(argument) {
-		loan = prov_borrow(graph, root, path, false, expr_span(argument), what)
-	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true, again = true); through {
-		// `Type.method(&value)`, or a place behind a pointer, which is borrowed as
-		// `&p^.field` is: for that place only (design.md "Weakening and reborrows").
-		loan = prov_place_loan(graph, carriers, below, false, what, argument, borrows = true)
-	} else if index == 0 && prov_dispatches_on_view(c, v) {
-		// design.md "Borrowed dynamic interface values": the slot is given the
-		// viewed value, never the view itself, so a temporary view lends only
-		// what it views, which walking it gave.
-	} else if place, in_result := prov_inout_result_place(graph, argument, expr_span(argument)); in_result {
-		loan = place
-	} else {
-		temporary := prov_temp_root(graph, expr_span(argument))
-		graph.roots[int(temporary)].task_owned = v == graph.spawning
-		loan = prov_borrow(graph, temporary, nil, false, v.span, what)
-	}
+	loan := prov_borrow_argument(graph, v, index, argument, what)
 	// A `value: T` callee shares the owner's allocations only for the call
 	// (design.md "Parameter semantics and ABI lowering"): the argument stays
 	// borrowed until it returns, but the result cannot derive from it. So with a
@@ -138,6 +125,57 @@ prov_borrowed_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, in
 		graph.receiver_content[v] = held
 	}
 	return prov_join(graph, held, loan)
+}
+
+// Whether argument `index` of `v`, or `operand` of its pack, is a place that an insertion
+// copies before it does anything else (design.md "Container insertion"). `find_or_insert`
+// is not one: it copies only once it has looked for the key.
+@(private = "file")
+prov_copied_first :: proc(graph: ^Flow_Graph, index: int, operand: Expr, input: Prov_Call_Input) -> bool {
+	#partial switch input.container {
+	case .Append:
+		if index != 1 { return false }
+	case .Insert, .Map_Try_Insert:
+		if index != container_inserted_slot(input.container) { return false }
+	case:
+		return false
+	}
+	return type_is_managed(graph.k.c, prov_type(graph, operand)) && expression_is_borrowed_place(operand)
+}
+
+// What `operand` (`prov_copied_first`) holds. Its place is borrowed until the call
+// starts, when it is copied: it is evaluated by its address, which the arguments after
+// it must leave valid.
+@(private = "file")
+prov_hold_copied :: proc(graph: ^Flow_Graph, v: ^Expr_Call, operand: Expr, reserved: ^[dynamic]Prov_Reserved) -> []int {
+	held := walk_flow_expr(graph, operand)
+	hold := prov_borrow_argument(graph, v, -1, operand, "borrow")
+	prov_end_reserve(graph, reserved, prov_begin_reserve(graph), -1, hold, nil, nil)
+	return held
+}
+
+// The read-only borrow of `argument`, walked already, that argument `index` of `v`
+// makes; -1 for one of a pack.
+@(private = "file")
+prov_borrow_argument :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, argument: Expr, what: string) -> (loan: []int) {
+	if root, path, ok := prov_place_of(graph, argument); ok && !expression_converts_storage(argument) {
+		loan = prov_borrow(graph, root, path, false, expr_span(argument), what)
+	} else if carriers, below, through := prov_read_through_carrier(graph, argument, reads_only = true, again = true); through {
+		// `Type.method(&value)`, or a place behind a pointer, which is borrowed as
+		// `&p^.field` is: for that place only (design.md "Weakening and reborrows").
+		loan = prov_place_loan(graph, carriers, below, false, what, argument, borrows = true)
+	} else if index == 0 && prov_dispatches_on_view(graph.k.c, v) {
+		// design.md "Borrowed dynamic interface values": the slot is given the
+		// viewed value, never the view itself, so a temporary view lends only
+		// what it views, which walking it gave.
+	} else if place, in_result := prov_inout_result_place(graph, argument, expr_span(argument)); in_result {
+		loan = place
+	} else {
+		temporary := prov_temp_root(graph, expr_span(argument))
+		graph.roots[int(temporary)].task_owned = v == graph.spawning
+		loan = prov_borrow(graph, temporary, nil, false, v.span, what)
+	}
+	return loan
 }
 
 // One argument of `v`, in slot `index`: what it lends to the call. Loans that
@@ -181,7 +219,9 @@ prov_call_argument :: proc(
 				lent = prov_lend_argument(graph, carried, type, borrowed^, expr_span(operand))
 				prov_end_reserve(graph, reserved, mark, -1, reserving.hold, nil, lent, reserving.watched)
 			} else {
-				lent = prov_lend_argument(graph, walk_flow_expr(graph, operand), type, borrowed^, expr_span(operand))
+				copied := !packed.spread && prov_copied_first(graph, index, operand, input)
+				carried := copied ? prov_hold_copied(graph, v, operand, reserved) : walk_flow_expr(graph, operand)
+				lent = prov_lend_argument(graph, carried, type, borrowed^, expr_span(operand))
 				borrowed^ = prov_join(graph, borrowed^, lent)
 			}
 			append(&lends, ..lent)
@@ -285,7 +325,7 @@ prov_call_argument :: proc(
 		prov_emit(graph, Prov_Event{kind = .Live, keeps_live = kept, span = expr_span(argument)})
 		return actual
 	case .Borrowed:
-		actual = prov_borrowed_argument(graph, v, index, input, borrowed)
+		actual = prov_borrowed_argument(graph, v, index, input, borrowed, reserved)
 	case .Read_Only:
 		// Weakened to a read-only parameter, the carrier is only read, all of
 		// what it points to, while what is stored there keeps its capability.
