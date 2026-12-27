@@ -595,9 +595,14 @@ borrow_matrix :: proc(t: ^testing.T) {
 // method of the `List`, as an `inout` argument, as a mutable pointer to it,
 // which is `&mut place` or an existing carrier as the place form has it
 // (`Matrix_Place.pointer`), as an `inout` argument written after the other
-// arguments, or as the receiver of `append` on its `items` alone.
+// arguments, or as the receiver of `append` on its `items` alone. The last three insert
+// a row of its `rows`, which owns storage: into `rows` by `append` and by `insert`, and
+// into an array of the case's own, which lends nothing of the place.
 @(private = "file")
-Reserved_Lend :: enum { Receiver, Inout, Pointer, Inout_Last, Items_Receiver }
+Reserved_Lend :: enum { Receiver, Inout, Pointer, Inout_Last, Items_Receiver, Rows_Append, Rows_Insert, Own_Append }
+
+@(private = "file")
+ROWS_LENDS :: bit_set[Reserved_Lend]{.Rows_Append, .Rows_Insert, .Own_Append}
 
 // What an argument evaluated after the lending one does. `count` is the `int`
 // the call is given and `seen` the `^int`, which stays borrowed through the
@@ -624,6 +629,17 @@ RESERVED_LATERS := [?]Reserved_Later {
 	{"spread_items", "..$B.items[:]", ""},
 }
 
+// What is evaluated after the row an insertion copies: `count` is an `int`.
+@(private = "file")
+ROWS_LATERS := [?]Reserved_Later {
+	{"nothing", "0", ""},
+	{"read_rows", "$B.rows.len()", ""},
+	{"write_count", "bump_get(&mut $B.count)", ""},
+	{"write_rows", "wipe_get(&mut $B.rows)", ""},
+	{"write_whole", "touch_get($P)", ""},
+	{"spread_rows", "..$B.rows[:]", ""},
+}
+
 // The rules, for a mutable loan an argument takes for its call (design.md
 // "Weakening and reborrows"): it is reserved while the arguments after it are
 // evaluated, when its place may be read but not written or borrowed mutably,
@@ -634,6 +650,9 @@ RESERVED_LATERS := [?]Reserved_Later {
 // through the call. A write beside the place is legal: `count` is beside
 // `items`. A loan taken by the last argument reserves nothing, so only a
 // borrow handed to the call conflicts with it.
+// An insertion copies the row it is given when the call starts (design.md "Container
+// insertion"), so until then the row's place is only read, wherever it is inserted, and
+// from then on it is no longer borrowed, so it may be in the receiver.
 // The code the rejection is reported with, or "" when the case is legal: of a
 // local, a write while it is reserved is an access that conflicts with its
 // loan, and a receiver's start invalidates what is borrowed of it, where an
@@ -644,15 +663,17 @@ reserved_expected :: proc(place: Matrix_Place, lend: Reserved_Lend, later: Reser
 	local := place.name == "local"
 	at_start := "L0641"
 	if local {
-		at_start = lend == .Receiver || lend == .Items_Receiver ? "L0512" : "L0511"
+		at_start = lend in (bit_set[Reserved_Lend]{.Receiver, .Items_Receiver, .Rows_Append}) ? "L0512" : "L0511"
 	}
 	while_reserved := local ? "L0511" : "L0641"
 	switch later.name {
 	case "hand_count", "spread_items":
 		return at_start
+	case "spread_rows":
+		return lend == .Own_Append ? "" : at_start
 	case "write_count":
-		return lend == .Inout_Last || lend == .Items_Receiver ? "" : while_reserved
-	case "write_items", "write_whole":
+		return lend == .Inout_Last || lend == .Items_Receiver || lend in ROWS_LENDS ? "" : while_reserved
+	case "write_items", "write_whole", "write_rows":
 		return lend == .Inout_Last ? "" : while_reserved
 	}
 	return ""
@@ -668,6 +689,8 @@ reserved_applies :: proc(place: Matrix_Place, lend: Reserved_Lend, later: Reserv
 	switch later.name {
 	case "spread_items":
 		return lend == .Items_Receiver
+	case "spread_rows":
+		return lend != .Rows_Insert
 	case "hand_count":
 		return lend != .Items_Receiver
 	case "read_other":
@@ -698,7 +721,7 @@ reserved_program :: proc(place: Matrix_Place, lend: Reserved_Lend, cases: ^[dyna
 	}
 	line(&b, &lines, "package main;")
 	line(&b, &lines, "Node :: struct { value: int, next: Option(^mut Node) }")
-	line(&b, &lines, "List :: struct { head: ^mut Node, tail: ^mut Node, count: int, first: Option(^mut Node), cells: [2]int, items: [dynamic]int }")
+	line(&b, &lines, "List :: struct { head: ^mut Node, tail: ^mut Node, count: int, first: Option(^mut Node), cells: [2]int, items: [dynamic]int, rows: [dynamic][dynamic]int }")
 	line(&b, &lines, "impl List { add_count :: proc(self: inout, n: int, seen: ^int) { self.count += n + seen^; } }")
 	line(&b, &lines, "cond :: proc() -> bool { return true; }")
 	line(&b, &lines, "at :: proc() -> int { return 0; }")
@@ -709,9 +732,11 @@ reserved_program :: proc(place: Matrix_Place, lend: Reserved_Lend, cases: ^[dyna
 	line(&b, &lines, "bump_get :: proc(n: ^mut int) -> int { n^ += 1; return n^; }")
 	line(&b, &lines, "touch_get :: proc(list: ^mut List) -> int { list^.count += 1; return list^.count; }")
 	line(&b, &lines, "grow_get :: proc(items: ^mut [dynamic]int) -> int { items^.append(1); return items^.len(); }")
+	line(&b, &lines, "wipe_get :: proc(rows: ^mut [dynamic][dynamic]int) -> int { rows^.clear(); return 0; }")
+	line(&b, &lines, "row_of :: proc(n: int) -> [dynamic]int { return {n}; }")
 	line(&b, &lines, "main :: proc() {}")
 
-	for later in RESERVED_LATERS {
+	for later in (lend in ROWS_LENDS ? ROWS_LATERS[:] : RESERVED_LATERS[:]) {
 		if !reserved_applies(place, lend, later) {
 			continue
 		}
@@ -724,6 +749,14 @@ reserved_program :: proc(place: Matrix_Place, lend: Reserved_Lend, cases: ^[dyna
 		case .Pointer:        call = fmt.tprintf("poke_count(%s, %s, %s);", place.pointer, count, seen)
 		case .Inout_Last:     call = fmt.tprintf("count_last(%s, %s, inout %s);", count, seen, place.base)
 		case .Items_Receiver: call = fmt.tprintf("%s.items.append(%s);", place.base, count)
+		case .Rows_Insert:    call = fmt.tprintf("%s.rows.insert(elem = %s.rows[0], index = %s);", place.base, place.base, count)
+		case .Rows_Append, .Own_Append:
+			into := lend == .Own_Append ? "own" : fmt.tprintf("%s.rows", place.base)
+			if later.name == "spread_rows" {
+				call = fmt.tprintf("%s.append(%s);", into, count)
+			} else {
+				call = fmt.tprintf("%s.append(%s.rows[0], row_of(%s));", into, place.base, count)
+			}
 		}
 		for looped in ([2]bool{false, true}) {
 			entry := Reserved_Case{later = later, looped = looped, first_line = lines + 1}
@@ -732,6 +765,9 @@ reserved_program :: proc(place: Matrix_Place, lend: Reserved_Lend, cases: ^[dyna
 				line(&b, &lines, fmt.tprintf("\t%s", place.setup))
 			}
 			line(&b, &lines, "\tspare := 0;")
+			if lend == .Own_Append {
+				line(&b, &lines, "\town: [dynamic][dynamic]int = {};")
+			}
 			if looped {
 				line(&b, &lines, fmt.tprintf("\tfor (round := 0; round < 2; round += 1) {{ %s }}", call))
 			} else {
