@@ -814,14 +814,10 @@ Site_Values :: struct {
 collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool) {
 	c := k.c
 	intern_plain_procedure_types(c)
-	Pass :: struct {
-		walked:    []Walked_Body,
-		allocator: mem.Allocator,
-	}
-	pass := Pass{make([]Walked_Body, len(c.checked_bodies), context.temp_allocator), context.temp_allocator}
-	run_body_pass(k, len(pass.walked), &pass, proc(k: ^Checker, pass: ^Pass, index: int) {
+	bodies_walked := make([]Walked_Body, len(c.checked_bodies), context.temp_allocator)
+	run_body_pass(k, len(bodies_walked), &bodies_walked, proc(k: ^Checker, walked: ^[]Walked_Body, index: int, results: mem.Allocator) {
 		if body := k.c.checked_bodies[index]; body.clean {
-			walk_body_effects(k, body.literal, index, &pass.walked[index], pass.allocator)
+			walk_body_effects(k, body.literal, index, &walked[index], results)
 		}
 	}) or_return
 
@@ -831,7 +827,7 @@ collect_body_effects :: proc(k: ^Checker) -> (effects: []Body_Effects, ok: bool)
 		if !body.clean {
 			continue
 		}
-		walked := &pass.walked[index]
+		walked := &bodies_walked[index]
 		for call in walked.called {
 			note_site_values(c, &c.called_values, call.site, call.values)
 		}

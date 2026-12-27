@@ -74,19 +74,15 @@ analyze_program_provenance :: proc(k: ^Checker) -> bool {
 // Fills in the report of each clean body its last summary did not solve for.
 @(private = "file")
 diagnose_bodies :: proc(k: ^Checker, reports: []Body_Report) -> (finished: bool) {
-	Pass :: struct {
-		reports:   []Body_Report,
-		allocator: mem.Allocator,
-	}
-	pass := Pass{reports, context.temp_allocator}
-	return run_body_pass(k, len(reports), &pass, proc(k: ^Checker, pass: ^Pass, index: int) {
+	reports := reports
+	return run_body_pass(k, len(reports), &reports, proc(k: ^Checker, reports: ^[]Body_Report, index: int, results: mem.Allocator) {
 		body := k.c.checked_bodies[index]
-		if !body.clean || pass.reports[index].diagnosed {
+		if !body.clean || reports[index].diagnosed {
 			return
 		}
 		reported := len(k.c.diagnostics)
 		analyze_provenance(k, body.literal)
-		pass.reports[index] = {take_diagnostics(k.c, reported, pass.allocator), true}
+		reports[index] = {take_diagnostics(k.c, reported, results), true}
 	})
 }
 

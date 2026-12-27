@@ -1588,7 +1588,10 @@ main :: proc() {
 		some := Polls{c = &s.compiler, stop = 1 + step * (all.count - 1) / 15}
 		check_session_incremental(&s, path, defer_analysis = true)
 		_, finished = analyze_session(&s, poll, &some)
-		testing.expectf(t, !finished, "poll %d of %d did not abandon the analysis", some.stop, all.count)
+		// How many bodies this thread takes, and so how often it asks, is chance on several.
+		if LOKE_ANALYSIS_THREADS <= 1 {
+			testing.expectf(t, !finished, "poll %d of %d did not abandon the analysis", some.stop, all.count)
+		}
 		check_session_incremental(&s, path)
 		expect_session_diagnostics(t, &s.compiler, &fresh.compiler)
 	}

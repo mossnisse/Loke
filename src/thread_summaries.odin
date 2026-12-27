@@ -177,16 +177,15 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Bo
 	c.thread_facts_pending = true
 	defer c.thread_facts_pending = false
 	Pass :: struct {
-		facts:     []Thread_Body,
-		wanted:    []bool,
-		allocator: mem.Allocator,
+		facts:  []Thread_Body,
+		wanted: []bool,
 	}
-	pass := Pass{facts, wanted, context.temp_allocator}
-	ok = run_body_pass(k, len(c.checked_bodies), &pass, proc(k: ^Checker, pass: ^Pass, position: int) {
+	pass := Pass{facts, wanted}
+	ok = run_body_pass(k, len(c.checked_bodies), &pass, proc(k: ^Checker, pass: ^Pass, position: int, results: mem.Allocator) {
 		body := k.c.checked_bodies[position]
 		index, found := k.c.effect_program.index_of[body.literal.symbol]
 		if body.clean && found && (pass.wanted == nil || pass.wanted[index]) {
-			collect_body_facts(k, body.literal, &pass.facts[index], pass.allocator)
+			collect_body_facts(k, body.literal, &pass.facts[index], results)
 		}
 	})
 	if !ok {

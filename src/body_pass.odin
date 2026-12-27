@@ -5,6 +5,7 @@ package lokec
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:mem/virtual"
 import "core:os"
 import "core:sync"
 import "core:thread"
@@ -20,21 +21,22 @@ BODIES_PER_THREAD :: 100
 @(private = "file")
 MAX_THREADS :: 8
 
-// `analyze(k, data, index)` for each index below `count`, on this thread and on
-// others. False when `analysis_poll`, which only this thread asks, abandoned it.
+// `analyze(k, data, index, results)` for each index below `count`, on this thread and
+// on others. False when `analysis_poll`, which only this thread asks, abandoned it.
 //
 // The checked program is read and never changed while a pass runs, and each thread
 // reads it through a `Compiler` of its own: a copy, with its own caches of what is
 // asked about types, diagnostics, and scratch arenas. So `analyze` may use all of
 // `k` that a body's graph needs, its temporary storage is released after each body,
-// and what it finds goes into `data`, by index and in storage of an allocator the
-// caller chose there, for the caller to take up in order. What it reports it must
+// and what it finds goes into `data`, by index and in storage of `results`, the
+// caller's temporary allocator, for the caller to take up in order. What it reports it must
 // take out of the list likewise (`take_diagnostics`).
-run_body_pass :: proc(k: ^Checker, count: int, data: ^$T, analyze: proc(k: ^Checker, data: ^T, index: int)) -> (finished: bool) {
+run_body_pass :: proc(k: ^Checker, count: int, data: ^$T, analyze: proc(k: ^Checker, data: ^T, index: int, results: mem.Allocator)) -> (finished: bool) {
 	pass := Body_Pass {
 		c       = k.c,
 		count   = count,
 		data    = data,
+		results = context.temp_allocator,
 		analyze = auto_cast analyze,
 	}
 	return take_body_pass(k, &pass)
@@ -45,7 +47,8 @@ Body_Pass :: struct {
 	c:       ^Compiler,
 	count:   int,
 	data:    rawptr,
-	analyze: proc(k: ^Checker, data: rawptr, index: int),
+	analyze: proc(k: ^Checker, data: rawptr, index: int, results: mem.Allocator),
+	results: mem.Allocator,
 	next:    int, // the first index no thread has taken
 	stopped: bool,
 	copied:  sync.Wait_Group, // the threads still copying the caches of `c`
@@ -67,7 +70,7 @@ take_body_pass :: proc(k: ^Checker, pass: ^Body_Pass) -> bool {
 		_ = size_is_finite(c, Type_Id(index))
 	}
 	before := c^
-	workers := make([]Pass_Worker, pass_threads(pass.count) - 1)
+	workers := make([]Pass_Worker, pass_threads(c, pass.count) - 1)
 	defer delete(workers)
 	started := 0
 	for &worker in workers {
@@ -119,8 +122,26 @@ assert_program_unchanged :: proc(c, before: ^Compiler) {
 	}
 }
 
+// Whether each allocator the threads of a pass share takes a lock. One that is not
+// known to, as Odin's default temporary allocator does not, keeps the pass on one
+// thread, so no caller can race by its choice of allocator.
 @(private = "file")
-pass_threads :: proc(count: int) -> int {
+allocators_take_locks :: proc(c: ^Compiler) -> bool {
+	for allocator in ([]mem.Allocator{context.allocator, context.temp_allocator, c.semantic_allocator, diagnostic_allocator(c)}) {
+		switch allocator.procedure {
+		case virtual.arena_allocator_proc, mem.tracking_allocator_proc, os.heap_allocator_proc, runtime.heap_allocator_proc:
+		case:
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+pass_threads :: proc(c: ^Compiler, count: int) -> int {
+	if !allocators_take_locks(c) {
+		return 1
+	}
 	if LOKE_ANALYSIS_THREADS > 0 {
 		return LOKE_ANALYSIS_THREADS
 	}
@@ -165,7 +186,7 @@ take_bodies :: proc(k: ^Checker, pass: ^Body_Pass, polled: bool) {
 			return
 		}
 		context.temp_allocator = scratch_allocator(&temporary)
-		pass.analyze(k, pass.data, index)
+		pass.analyze(k, pass.data, index, pass.results)
 		scratch_arena_reset(&temporary)
 	}
 }

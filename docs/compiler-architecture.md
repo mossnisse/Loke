@@ -224,8 +224,10 @@ number of threads:
   took a body.
 
 The caller's thread takes bodies too, and it alone asks `analysis_poll`. Findings,
-cache entries, and diagnostics go to allocators the threads share, so a session's
-allocator must serve several threads; its arenas take a lock. The temporary storage
+cache entries, and diagnostics go to allocators the threads share: the context's two,
+the semantic arena's, and the diagnostics'. A pass starts threads only where each is
+one it knows to take a lock (`allocators_take_locks`), as a session's arenas, the
+process heap, and `mem.Tracking_Allocator` do. The temporary storage
 of `analyze` is the thread's own and is released after each body. Small programs run
 on one thread. Build with `-define:LOKE_ANALYSIS_THREADS=4` to have every program take
 that many, and with `-define:LOKE_RECHECK_PROVENANCE=true` to have the first rule
@@ -2111,8 +2113,9 @@ session arenas, and optional package checkpoints. CLI presentation stays in
 | `destroy_session(&s)` | Release all owned storage. Safe on zeroed sessions, after failures, and repeatedly. |
 
 Do not copy a live session or `Compiler`: allocator pointers refer into them.
-The allocator captured at initialization must outlive the session and serve several
-threads at once ([Passes over the bodies](#passes-over-the-bodies)). Configuration
+The allocator captured at initialization must outlive the session. One the compiler
+does not know to take a lock keeps a check on one thread
+([Passes over the bodies](#passes-over-the-bodies)). Configuration
 is fixed; create a new session to change it. Operations require exclusive access
 except for the concurrent queries described below.
 
