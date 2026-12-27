@@ -370,7 +370,6 @@ note_float_remainder :: proc(k: ^Checker, lhs, rhs: Type_Id) {
 	add_notef(k.c, NO_SPAN, "`core:math` has the remainder of an `%s` division: `%s.%s(a, b)`", type_name(k.c, type), alias, name)
 }
 
-@(private = "file")
 note_held_value :: proc(c: ^Compiler, type: Type_Id) {
 	add_notef(
 		c, NO_SPAN, "`or_else` or `or_return` takes out what the `%s` holds, and a `switch` tells its cases apart",

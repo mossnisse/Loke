@@ -855,7 +855,9 @@ dyn_interface :: proc(k: ^Checker, v: ^Type_Dyn, callee: Expr) -> ^Interface_Inf
 	named := named_callee_symbol(k, callee)
 	info := interface_info_for(k, named)
 	if info == nil {
-		errorf(k.c, expr_span(v.interface_expr), "L0463", "`dyn` needs an interface")
+		if named != INVALID_SYMBOL || resolve_type_reporting(k, callee) != INVALID_TYPE {
+			errorf(k.c, expr_span(v.interface_expr), "L0463", "`dyn` needs an interface")
+		}
 		return nil
 	}
 	// For the language server, which reads what each written name was resolved to.

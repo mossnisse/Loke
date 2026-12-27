@@ -1,74 +1,89 @@
+L0306
+@16:25
+unknown type `Drawabel`
+did you mean `Drawable`?
 L0206
-@16:2
+@20:2
 expected a statement
 a variable is declared `name := value;` or `name: Type = value;`
 L0206
-@17:2
+@21:2
 expected a statement
 a constant is declared `NAME :: value;`
 L0206
-@18:2
+@22:2
 expected a statement
 a variable is declared `name := value;` or `name: Type = value;`
 L0310
-@21:8
+@25:8
 cannot pass `Entry` as `^mut Entry`
 a pointer to it is written `&mut entry`
 L0310
-@22:8
+@26:8
 cannot pass `^Entry` as `^mut Entry`
 `&` borrows read-only, and `&mut` borrows for writing
 L0310
-@23:7
+@27:7
 cannot pass `Entry` as `^Entry`
 a pointer to it is written `&entry`
 L0310
-@24:17
+@28:17
 cannot initialise `Entry` with `^Entry`
 `&` makes a pointer to the value, `entry`
 L0310
-@26:10
+@30:10
 cannot assign `^Entry` to `Entry`
 what the pointer leads to is read by `^`, as in `p^`
 L0308
-@28:2
+@32:2
 2 names but 1 initialiser
 `m[key]` reads one value; `m.lookup_value(key)` yields `Option(V)`
+L0308
+@33:2
+2 names but 1 initialiser
+`or_else` or `or_return` takes out what the `Result(int, string)` holds, and a `switch` tells its cases apart
+L0360
+@34:2
+2 destinations but 1 value
+`or_else` or `or_return` takes out what the `Result(int, string)` holds, and a `switch` tells its cases apart
+L0315
+@35:16
+unknown name `missing`
 L0479
-@29:12
+@36:12
 a slice literal must be written with its type, as in `[]int{ ... }`
 L0392
-@31:2
+@38:2
 no overload of method `sort` applies to these arguments
 `sort` does not apply: it takes 0 arguments, found 1
 `core:slice` sorts by an order of your own: `slice.sort_by(values[mut :], less)`
 L0368
-@35:3
+@42:3
 `break` is only valid inside a loop
 a `case` ends where the next one begins, so a `switch` needs none
 L0313
-@38:2
+@45:2
 this expression statement has no effect
 one is added by `x += 1`
 L0220
-@39:34
+@46:34
 expected an expression
 one is added by `x += 1`
 L0408
-@40:11
+@47:11
 `Level` has no member `low`
 did you mean `Low`?
 L0335
-@41:2
+@48:2
 package `slice` has no declaration `sort_with`
 `core:slice` declares `reverse_sort`, `sort`, `sort_by`
 `core/slice/api.loki`, beside the compiler, lists what it declares
 L0335
-@42:6
+@49:6
 package `slice` has no declaration `create`
 `core/slice/api.loki`, beside the compiler, lists what it declares
 L0335
-@43:6
+@50:6
 package `fmt` has no declaration `Duration`
 `core:time` declares a `Duration`
 `core/fmt/api.loki`, beside the compiler, lists what it declares

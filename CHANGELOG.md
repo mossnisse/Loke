@@ -1047,6 +1047,9 @@ checklist.
   drop, and one about a member no package or type has names those that share a word with it, another
   bundled package that has it, and the `api.loki` that lists them. An import of a package beside the
   program's names its path.
+- `value, err := f();` where `f` returns an `Option` or a `Result` says how such a value is taken apart, and
+  `dyn Missing` names a type that is unknown. An unknown name in a statement or in `a, b := f();` no longer
+  adds that the statement has no effect or that two names have one initializer.
 - "`f` does not apply" counts a method's arguments as the call writes them, without the receiver.
 - The errors of [`core:encoding/json`](docs/standard-library.md#documents-and-values) print as a line
   to show: `Unexpected_End at offset 5`, and `Wrong_Kind at offset 0 (expected Array, found Object)`,

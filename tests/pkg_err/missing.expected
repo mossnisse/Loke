@@ -4,3 +4,7 @@ cannot find package `nowhere`
 L0329
 @4:1
 no collection is registered for `vendor:widgets`
+L0327
+@5:1
+cannot find package `import_unbound`
+did you mean `import "../import_unbound";`?

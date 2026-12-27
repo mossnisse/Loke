@@ -12,6 +12,10 @@ raise :: proc(entry: ^mut Entry) { entry.count += 1; }
 show :: proc(entry: ^Entry) { fmt.println(entry.name); }
 total :: proc(counts: []int) -> int { return counts.len(); }
 
+parse :: proc(text: string_view) -> Result(int, string) { return .ok(text.len()); }
+draw :: proc(shape: dyn Drawabel) { }
+Drawable :: interface($Self: type) { slot draw: proc(self); }
+
 main :: proc() {
 	var first = 1;
 	const SECOND = 2;
@@ -26,6 +30,9 @@ main :: proc() {
 	plain = head;
 	counts: map[string]int = {};
 	count, found := counts["a"];
+	number, error := parse("1");
+	number, error = parse("1");
+	gone, lost := missing;
 	_ = total({1, 2});
 	entries := [dynamic]Entry{entry.clone()};
 	entries.sort(proc(a, b: Entry) -> bool { return a.count < b.count; });

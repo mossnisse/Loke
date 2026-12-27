@@ -241,8 +241,9 @@ check_stmt :: proc(k: ^Checker, stmt: Stmt) -> Flow_Info {
 
 	case ^Stmt_Expr:
 		for expr in s.exprs {
+			errors := k.c.error_count
 			check_expr(k, expr)
-			if expr != nil && !expr_has_error(expr) && !expression_statement_has_effect(k.c, expr) {
+			if expr != nil && !expr_has_error(expr) && k.c.error_count == errors && !expression_statement_has_effect(k.c, expr) {
 				errorf(k.c, expr_span(expr), "L0313", "this expression statement has no effect")
 				note_prefix_step(k.c, expr)
 			}

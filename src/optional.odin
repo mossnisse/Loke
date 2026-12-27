@@ -50,7 +50,12 @@ note_anonymous_union_is_data :: proc(k: ^Checker, type: Type_Id, span: Span) {
 	}
 }
 
+// What takes the place of a second result that says whether there is a first.
 note_optional_replacement :: proc(k: ^Checker, e: Expr) {
+	if info := underlying_info(k.c, expr_base(e).type); info != nil && info.failure_designated {
+		note_held_value(k.c, expr_base(e).type)
+		return
+	}
 	if index, is_index := e.(^Expr_Index); is_index && index.operand != nil && index.resolution.kind != .User_Operator &&
 	   type_is_map(k.c, expr_base(index.operand).type) && !index.map_inserts {
 		add_notef(k.c, expr_span(e), "`m[key]` reads one value; `m.lookup_value(key)` yields `Option(V)`")

@@ -2,6 +2,7 @@ package main; import "core:fmt";
 
 import "nowhere";
 import "vendor:widgets";
+import "import_unbound";
 
 main :: proc() {
 	fmt.println(1);
