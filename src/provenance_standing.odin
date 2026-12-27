@@ -368,7 +368,8 @@ prov_standing_call :: proc(graph: ^Flow_Graph, target: Effect_Call, span: Span, 
 prov_standing_end :: proc(graph: ^Flow_Graph) {
 	if graph.mode == .Prov_Standing {
 		if graph.k.c.standing.open {
-			for global in graph.k.c.standing.of { _ = prov_global_slots(graph, global) }
+			// In the order of the borrows, so the one a conflict names is always the same.
+			for borrow in graph.k.c.standing.borrows { _ = prov_global_slots(graph, borrow.holder) }
 		}
 		event := new(Standing_Event, graph.alloc)
 		event.left = &graph.standing_slots
