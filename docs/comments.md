@@ -3998,6 +3998,27 @@ The pair was kept on 2026-11-27, for three reasons.
 What it costs is what it always did: two entries for each operation in a
 container's API.
 
+### A library hands its allocation failures to the allocator
+
+A package with the same pair of operations needs one of them written over the other,
+or every body is written twice. `mem.allocation_failed(error, allocator)` ([The
+package](standard-library.md#coremem)) is that step, and was private to the bundled
+packages until 2026-12-27. A plain `panic` in its place lost the size of the refused
+request and turned a `.Trap` allocator's abort into an unwind. Writing the compressors'
+operations and a third-party encoder over it took nothing else, and removed a second
+copy of the zlib stream's framing.
+
+- **It takes the allocator, always.** An `Allocator_Error` holds the size and nothing
+  of who refused it, so an argument left out could only mean the default allocator,
+  and an operation given another would silently report the wrong one.
+- **It does not catch the wrong allocator.** Putting the allocator in the error would,
+  but every `try_` operation returns the error, now one word, and a caller that
+  handles the failure has no use for it. The documentation says what an operation with
+  two allocators does.
+- **The zero error diverges too.** It means no failure, so there is nothing to report,
+  and returning would let a procedure fall out of the switch that has no value to
+  return. It reads as an error with no size, which a `try_clone` hook may also give.
+
 ### `clone` and `try_clone` stay a pair
 
 The compiler-generated

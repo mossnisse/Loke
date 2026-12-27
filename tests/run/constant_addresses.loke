@@ -1,0 +1,71 @@
+package main;
+
+import "core:fmt";
+import "core:sync";
+
+// design.md "Materialization": a constant and a global's initializer may hold the
+// address of a named constant, or of a part of one. It is the storage every `&` of
+// that constant names, so all of them compare equal.
+
+FOUR :: 4;
+FOUR_AT :: &FOUR;
+WIDE: ^f64 = &FOUR;
+at: ^int = &FOUR;
+
+Grid :: struct { tag: u8, cells: [2][3]int }
+GRID: Grid : {7, {{1, 2, 3}, {4, 5, 6}}};
+cell: ^int = &GRID.cells[1][2];
+CELL :: &GRID.cells[1][2];
+
+// A table whose rows lead to other constants, as a driver's or a parser's is.
+Option_Row :: struct { name: ^string_view, code: u8, fallback: Option(^Option_Row) }
+VERBOSE: string_view : "verbose";
+QUIET: string_view : "quiet";
+BASE: Option_Row : {&VERBOSE, 1, .none};
+ROWS :: [2]Option_Row{{&QUIET, 2, .some(&BASE)}, BASE};
+rows: []Option_Row = ROWS[:];
+
+// A union's payload and a packed field are written as bytes around the address.
+Source :: union { none, number: ^int, text: string_view }
+source: Source = .number(&FOUR);
+@(packed, align=8) Packed :: struct { tag: u8, at: ^int }
+packed: Packed = {1, &GRID.cells[0][1]};
+
+// What a call returns, a value of a pointer constant, and a generic's own constant.
+larger :: proc(row: int) -> ^int {
+	return &GRID.cells[row][0] if GRID.cells[row][0] > GRID.cells[1 - row][0] else &GRID.cells[1 - row][0];
+}
+LARGER :: larger(0);
+SUM :: LARGER^ + CELL^;
+SAME :: CELL == &GRID.cells[1][2];
+APART :: LARGER == CELL;
+
+Scaled :: struct($N: int) {}
+impl Scaled($N) { FACTOR: int : N * 10; }
+factor: ^int = &Scaled(3).FACTOR;
+
+Keyed :: struct($key: ^int) {}
+read :: proc(keyed: Keyed($key)) -> int { return key^; }
+
+local: thread_local ^int = &FOUR;
+
+main :: proc() {
+	fmt.println(at^, FOUR_AT^, WIDE^, at == &FOUR, at == FOUR_AT);
+	fmt.println(cell^, CELL^, cell == CELL, cell == &GRID.cells[1][2]);
+	foreach (row in rows) {
+		fallback: string_view = "-";
+		if (case .some(next) = row.fallback) { fallback = next.name^; }
+		fmt.println(row.name^, row.code, fallback);
+	}
+	if (case .number(p) = source) { fmt.println(p^, p == at); }
+	inner := packed.at;
+	fmt.println(inner^, inner == &GRID.cells[0][1]);
+	fmt.println(LARGER^, SUM, SAME, APART);
+	fmt.println(factor^, factor == &Scaled(3).FACTOR);
+	fmt.println(read(Keyed(CELL){}), read(Keyed(&FOUR){}));
+	kept: static ^int = &FOUR;
+	fmt.println(kept == at, local == at);
+	flag: sync.Atomic(Option(^int)) = {};
+	flag.store(.some(CELL));
+	fmt.println(flag.load() == .some(cell));
+}

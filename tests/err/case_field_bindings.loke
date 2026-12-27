@@ -80,3 +80,12 @@ writes_subject :: proc() {
 }
 
 main :: proc() {}
+
+// A keyword names no binding, though it is a value of its own.
+keyword :: proc(v: Value) {
+	switch (v) {
+	case .pair(a, type): fmt.println();
+	case .number(type): fmt.println();
+	default:
+	}
+}

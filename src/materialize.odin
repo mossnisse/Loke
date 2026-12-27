@@ -63,6 +63,11 @@ materialized_key :: proc(c: ^Compiler, symbol: Symbol_Id, e: Expr) -> Materializ
 	return key
 }
 
+// What the storage of `key` holds.
+materialized_type :: proc(c: ^Compiler, key: Materialized_Key) -> Type_Id {
+	return key.type != INVALID_TYPE ? key.type : symbol_of(c, key.symbol).type
+}
+
 // Registers the shared global for a place rooted in a named constant.
 request_materialization :: proc(k: ^Checker, e: Expr) -> bool {
 	root, symbol := constant_root_of(k.c, e)

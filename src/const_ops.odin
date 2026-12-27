@@ -21,6 +21,7 @@ Const_Kind :: enum u8 {
 	Nil,
 	Type,
 	Procedure,
+	Address,
 	Aggregate,
 }
 
@@ -32,6 +33,13 @@ Const_Aggregate :: struct {
 	// For a union constant: the variant held, with `elements[0]` its payload (an
 	// `Invalid` value when the variant is payloadless).
 	variant:  int,
+}
+
+// design.md "Materialization": where a named constant is stored, or the part of it
+// that `path` reaches, by the index of each field or element on the way in.
+Const_Address :: struct {
+	constant: Materialized_Key,
+	path:     []int,
 }
 
 // Text is source/compilation backed; `integer` is arena-owned and immutable
@@ -54,6 +62,7 @@ Const_Value :: struct {
 	text:       string, // a String's
 	aggregate:  ^Const_Aggregate,
 	procedure:  Symbol_Id, // a Procedure's
+	address:    ^Const_Address, // an Address's
 }
 
 procedure_const :: proc(procedure: Symbol_Id) -> Const_Value {
@@ -548,6 +557,13 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 			return false, false
 		}
 		return (a.procedure == b.procedure) == (op == .Eq_Eq), true
+	case a.kind == .Address && b.kind == .Address:
+		// Two spellings may reach one address, as a record and its first field do,
+		// so only the same one is known here.
+		same := a.address.constant == b.address.constant && slice.equal(a.address.path, b.address.path)
+		return op == .Eq_Eq, same && (op == .Eq_Eq || op == .Not_Eq)
+	case a.kind == .Address && b.kind == .Nil, a.kind == .Nil && b.kind == .Address:
+		return op == .Not_Eq, op == .Eq_Eq || op == .Not_Eq
 	case a.kind == .Type && b.kind == .Type:
 		if op != .Eq_Eq && op != .Not_Eq {
 			return false, false
@@ -880,6 +896,9 @@ convert_const :: proc(
 	// Whether one procedure type converts to another is the caller's to check.
 	case .Proc:
 		return value, value.kind == .Procedure
+	// And here whether one pointer type does.
+	case .Pointer, .C_Pointer, .Raw_Pointer:
+		return value, value.kind == .Address
 	case .Untyped_Bool, .Bool:
 		if value.kind == .Boolean {
 			return value, true
@@ -1069,8 +1088,30 @@ const_display_text :: proc(c: ^Compiler, value: Const_Value) -> string {
 		return type_name(c, value.type_value)
 	case .Procedure:
 		return identifier_text(c, symbol_of(c, value.procedure).name)
+	case .Address:
+		return const_address_text(c, value.address^)
 	case .Float:
 		return fmt.aprintf("%v", value.float, allocator = c.semantic_allocator)
 	}
 	return "<value>"
+}
+
+// `&C`, or `&C.field[2]` for a part of it.
+@(private = "file")
+const_address_text :: proc(c: ^Compiler, address: Const_Address) -> string {
+	b := strings.builder_make(c.semantic_allocator)
+	fmt.sbprintf(&b, "&%s", identifier_text(c, symbol_of(c, address.constant.symbol).name))
+	type := materialized_type(c, address.constant)
+	for index in address.path {
+		info := underlying_info(c, type)
+		if info.kind == .Struct {
+			field := symbol_of(c, info.fields[index])
+			fmt.sbprintf(&b, ".%s", identifier_text(c, field.name))
+			type = field.type
+		} else {
+			fmt.sbprintf(&b, "[%d]", index)
+			type = info.element
+		}
+	}
+	return strings.to_string(b)
 }

@@ -1,0 +1,18 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// standard-library.md "`core:mem`": the zero `Allocator_Error` means no failure, but
+// `mem.allocation_failed` was told there was one, so it never returns all the same.
+// It has no size to report, nor does it take that of the failure handled before it.
+main :: proc() {
+	defer fmt.println("unwound");
+	buffer: [128]u8 = {};
+	arena := mem.Arena.from_buffer(buffer[mut :]);
+	switch (try_make([dynamic]u8, 0, 4096, arena.allocator())) {
+	case .ok: fmt.println("allocated");
+	case .err: fmt.println("handled");
+	}
+	mem.allocation_failed({}, mem.default_allocator());
+}

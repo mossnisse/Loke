@@ -44,8 +44,8 @@ REPEATED :: repeated();
 made :: proc() -> int { xs := make([dynamic]int, 3, 2); return xs.len(); }
 MADE :: made();
 
-FOUR :: 4;
-AT :: &FOUR;
+// A named constant has an address the program can hold; an evaluated value has not.
+AT :: &Pair{};
 
 // design.md "Materialization": nothing writes a constant's storage.
 WRITABLE :: []mut int{1, 2, 3};

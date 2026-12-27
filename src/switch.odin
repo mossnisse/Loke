@@ -548,6 +548,12 @@ report_nested_pattern :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> boo
 		errorf(k.c, call.args[0].span, "L0426", "the payloadless variant `.%s` has nothing to bind", name)
 		return true
 	}
+	for arg in call.args {
+		if _, is_keyword := arg.value.(^Type_Type); is_keyword {
+			errorf(k.c, arg.span, "L0426", "`type` is a keyword, so no binding can have that name")
+			return true
+		}
+	}
 	errorf(k.c, call.args[0].span, "L0426", "a union case binds the payload of `.%s` to a name, and cannot test it", name)
 	if len(call.args) > 1 {
 		return true

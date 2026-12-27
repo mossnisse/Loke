@@ -11,3 +11,4 @@ impl Set { union :: proc(self: Set, other: Set) -> Set { return other; } }
 Named :: interface($S: type) { slot proc: proc(self: S); }
 keyed := Token{type = .default, in = 1, map = 2};
 selected := token.map + Kind.union + set.union(other).bits;
+size_of_shape :: proc(shape: Shape) -> int { switch (shape) { case .struct(size): return size; case .default: return 0; } }

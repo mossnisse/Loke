@@ -48,7 +48,7 @@ Parser :: struct {
 	// The next `{` opens a body, not a composite literal: a `where` declaration's,
 	// or a header's that lost its `(`.
 	no_composite:   bool,
-	// Lets the first written type be a constant value; `parse_postfix` consumes it.
+	// Lets a written type be the whole of a value; `parse_postfix` consumes it.
 	type_value:     bool,
 	// Silences diagnostics while frames unwind from the depth limit.
 	suppress:       bool,
@@ -1941,7 +1941,7 @@ parse_case_header :: proc(p: ^Parser) -> (pattern: Expr, subject: Expr) {
 	// design.md "Per-variant switch cases": an expanded case covers every
 	// variant, so it means nothing as the one case of a header.
 	expanded := at(p, .Dollar)
-	p.type_value = true
+	p.type_value = expanded
 	pattern = parse_expr(p)
 	p.type_value = false
 	if expanded && !expr_has_error(pattern) {
@@ -2717,6 +2717,7 @@ parse_unary :: proc(p: ^Parser) -> Expr {
 			return depth_exceeded(p)
 		}
 		advance(p)
+		p.type_value = false
 		mutable := t.kind == .Amp && allow(p, .Mut)
 		keyword := p.last
 		operand := parse_unary(p)
@@ -2742,7 +2743,8 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 	lo := current(p).lo
 	// The tree drops the parentheses, and grammar.md `Composite_Type` has none.
 	parenthesized := at(p, .Lparen)
-	started_as_type := starts_type(current(p).kind) && !p.type_value
+	started_as_type := starts_type(current(p).kind)
+	type_allowed := p.type_value
 	p.type_value = false
 	e, height := measure_height(p, parse_primary)
 	direct_type_is_expression := is_proc_literal(e)
@@ -2849,17 +2851,36 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 		}
 	}
 
-	if started_as_type && !direct_type_is_expression && !expr_has_error(e) {
+	is_operand := !type_allowed || spine > height && !is_expanded_case(e) || operator_follows(p)
+	if started_as_type && is_operand && !direct_type_is_expression && !expr_has_error(e) {
 		parse_error(
 			p,
 			expr_span(e),
 			"L0220",
 			"a type is not an expression",
-			"parenthesise a type used as a conversion, or pass it as an argument",
+			"parenthesise a type used as a conversion or an operand, or pass it as an argument",
 		)
 		expr_base(e).has_error = true
 	}
 	return e
+}
+
+// `$variant(payload)`, a case's pattern and no call.
+@(private = "file")
+is_expanded_case :: proc(e: Expr) -> bool {
+	call, is_call := e.(^Expr_Call)
+	if !is_call {
+		return false
+	}
+	_, is_expanded := call.callee.(^Type_Poly)
+	return is_expanded
+}
+
+// Whether the expression just parsed is the left operand of what comes next.
+@(private = "file")
+operator_follows :: proc(p: ^Parser) -> bool {
+	kind := current(p).kind
+	return binary_level(kind) > 0 || is_range_op(kind) || kind == .Or_Else || kind == .If
 }
 
 @(private = "file")

@@ -5667,7 +5667,17 @@ returned, stored in a global, or sent to another thread.
 A constant cannot contain a managed owner, a pointer to non-static storage, a
 `[]mut T` that has elements, or another value that needs lifecycle operations. It
 may contain a [procedure value](#procedure-type), whose code pointer is known when
-the program is built, so a table of procedures is a constant.
+the program is built, so a table of procedures is a constant. It may also contain
+a pointer to a named constant or to a field or element of one, which is where that
+constant is materialized:
+
+```loke
+Command :: struct { name: ^string_view, code: int }
+HELP: string_view : "help";
+QUIT: string_view : "quit";
+COMMANDS :: [2]Command{{&HELP, 1}, {&QUIT, 2}};
+selected: ^Command = &COMMANDS[0];
+```
 
 ### Compile-time phases
 
@@ -10645,7 +10655,9 @@ The `try_` forms of allocating operations, `try_box`, `try_make`, and
 invoke the allocator policy. An `Allocator_Error` holds the size of the request
 that was refused, or all bits set when the failure requested nothing, and its
 zero is no failure. Handing the error on, as `or_return` does, keeps the size
-for the report of a policy that is reached later. `drop` and `unsafe.free`
+for the report of a policy that is reached later, as
+[`mem.allocation_failed`](standard-library.md#coremem) reaches it for a package that
+writes the other form of an operation over its `try_` form. `drop` and `unsafe.free`
 return no status. Passing `unsafe.free` the wrong allocation or allocator is a
 programmer error.
 

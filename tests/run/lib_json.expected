@@ -198,6 +198,12 @@ ok ok ok Invalid_State Invalid_State true
 ok ok Non_Finite Non_Finite [1
 Non_Finite 0
 ok ok Limit_Exceeded ok ok [[1]] ok Limit_Exceeded
+-- printed errors
+error: Unexpected_End at offset 5
+error: Wrong_Kind at offset 0 (expected Array, found Object)
+error: Missing_Key at offset 0
+error: Non_Finite
+error: Write failed: Already_Exists
 -- round trip
 {"b":[1,-0,1.5E+3,12345678901234567890123],"a":{"x":"é\n\"","x":null},"e":[],"o":{}}
 {

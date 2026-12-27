@@ -54,7 +54,7 @@ import "core:unsafe";
 copy :: proc(text: string_view, allocator: Allocator = mem.default_allocator()) -> string {
 	switch (allocate_string(text, allocator)) {
 	case .ok(copied): return copied;
-	case .err(error): allocation_failed(error, allocator);
+	case .err(error): mem.allocation_failed(error, allocator);
 	}
 }
 

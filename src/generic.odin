@@ -1177,6 +1177,9 @@ const_key_text :: proc(c: ^Compiler, value: Const_Value) -> string {
 		return "nil"
 	case .Procedure:
 		return fmt.aprintf("p%d", u32(value.procedure), allocator = context.temp_allocator)
+	case .Address:
+		constant := value.address.constant
+		return fmt.aprintf("a%d:%d%v", u32(constant.symbol), u32(constant.type), value.address.path, allocator = context.temp_allocator)
 	case .Aggregate:
 		if value.aggregate == nil {
 			return "{}"
@@ -1297,7 +1300,7 @@ generic_value_text :: proc(c: ^Compiler, value: Const_Value, depth := 0) -> stri
 		return strings.to_string(b)
 	case .Invalid:
 		return "<invalid value>"
-	case .Integer, .Boolean, .Type, .Procedure:
+	case .Integer, .Boolean, .Type, .Procedure, .Address:
 		return const_display_text(c, value)
 	}
 	return "<value>"
@@ -2933,7 +2936,7 @@ bind_record_argument :: proc(
 convert_generic_value :: proc(k: ^Checker, value: Const_Value, value_type, wanted: Type_Id) -> (Const_Value, string) {
 	// An untyped constant is no enum's variant.
 	is_enum := type_is_enum(k.c, wanted)
-	nominal := is_enum || value.kind == .Procedure || type_kind(k.c, wanted) == .Distinct || type_kind(k.c, value_type) == .Distinct
+	nominal := is_enum || value.kind == .Procedure || value.kind == .Address || type_kind(k.c, wanted) == .Distinct || type_kind(k.c, value_type) == .Distinct
 	untyped := type_is_untyped(k.c, value_type) && !is_enum
 	if nominal && !untyped && !assignable(k.c, value_type, wanted) {
 		if is_enum {

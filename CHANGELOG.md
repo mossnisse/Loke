@@ -27,6 +27,11 @@ checklist.
   publishes, writes the items, and publishes again before it reads `shared` is refused as well, since a
   call may leave the global alone. Upgrade by reading the global before the write, or by assigning it
   (`shared = {};`) after the write and before it is published again.
+- A type that no other expression begins like, such as `[]int` or `^T`, is the whole of a constant's
+  value, a parenthesized group, or a conditional pattern, and no operand in one ([Primary
+  expressions](docs/grammar.md#primary-expressions)). `SAME :: []int == T;` was accepted, though the
+  same comparison was an error as an argument, and with its sides exchanged. It is `L0220`. Upgrade by
+  putting the type in parentheses: `SAME :: ([]int) == T;`.
 - A copy that runs a written `hook(copy)` uses the mutable pointers and views in the value it copies
   ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). After `view := row.items^[:];`,
   `row.clone()`, a copy of `row` given to a container, to `box`, or to an `or_else`, and
@@ -816,6 +821,16 @@ checklist.
 
 ### Added
 
+- A constant and a file-scope initializer may hold a pointer to a named constant, or to a field or
+  element of one ([Materialization](docs/design.md#materialization)): `at: ^int = &LIMIT;`, or a table
+  whose rows point to other tables. It was `L0341`, and had to be assigned when the program started.
+- [`mem.allocation_failed(error, allocator)`](docs/standard-library.md#coremem) applies an allocator's
+  failure policy to the `Allocator_Error` a `try_` operation returned, and never returns. A package
+  outside `core:` can write its other operation over the `try_` one and still report the refused size,
+  unwind under `.Panic`, and abort under `.Trap`.
+- [`examples/parser`](examples/README.md) is the compiler's parser written in Loke, a program of
+  several files. It accepts what `lokec` does and prints the tree `lokec -dump-ast` prints. The lexer
+  it shares with `examples/lexer.loke` is now a package, `examples/lexer`.
 - `Option.find()` and `find_mut()` lend what an `Option` holds as an `Option(^T)` or an
   `Option(^mut T)` ([Operator ownership](docs/design.md#operator-ownership)). With `h.big` an
   `Option` of a large record, `(h.big.find() or_else panic("none")).items[0]` copies nothing, where
@@ -948,6 +963,13 @@ checklist.
 
 ### Changed
 
+- The errors of [`core:encoding/json`](docs/standard-library.md#documents-and-values) print as a line
+  to show: `Unexpected_End at offset 5`, and `Wrong_Kind at offset 0 (expected Array, found Object)`,
+  where they printed as their fields.
+- Comparing a union that is not comparable with a variant that carries nothing, as `items == .none`
+  with an `Option([dynamic]int)`, names the two ways to ask which variant it holds: `if (case .none =
+  items)`, and `items.as(.none) != .none` where a `bool` is needed. A case that binds a payload to
+  `type`, as `.some(type)`, is told that this is a keyword, and not that a case cannot test its payload.
 - Large locals and temporaries, those over 128 bytes, share their place in the frame at
   `-opt=minimal` and above where their blocks or statements never run at once. With the changes
   below, a game's largest frame went from 654 KB to 317.
@@ -1045,8 +1067,8 @@ checklist.
   86 ms, from 660 ms. A call that fails has written a leading part of its text, possibly none of
   it: one that does not fit an `io.Slice_Writer` leaves that sink as it was.
 - Reading a [`core:encoding/json`](docs/standard-library.md#documents-and-values) string that
-  had an escape, or a key that had one, validates that string's bytes, where it validated all
-  the decoded text of the document. A `foreach` over a document's strings and `json.stringify`
+  had an escape, or a key that had one, takes constant time, where it validated all the decoded
+  text of the document. A `foreach` over a document's strings and `json.stringify`
   were quadratic in the number of escaped strings: 20,000 objects with three each take 0.07 s
   to parse, read, and write, from 9 s.
 - A [`core:math/dense`](docs/standard-library.md#coremathdense) product of `f32` or `f64`

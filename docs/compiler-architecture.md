@@ -1171,8 +1171,9 @@ so no other pass sees it. A new public contribution needs such a declaration,
 or every program importing the package reports `L0737`.
 
 Package-private `allocate_string` bridges `core:strings` and `core:fmt` to the
-runtime, returning `Result(string, Allocator_Error)`. `allocation_failed`
-applies allocator policy, including non-unwinding `.Trap` failure.
+runtime, returning `Result(string, Allocator_Error)`. `mem.allocation_failed`
+applies allocator policy, including non-unwinding `.Trap` failure; `base:runtime`
+and `core:fmt`, which do not import `core:mem`, have it under a private name.
 `view_of_valid`, private to `core:strings`, is `string_view.from_utf8` without
 its check: `String_Builder.view` calls it over bytes that every append already
 knew to be valid, so a view takes constant time.

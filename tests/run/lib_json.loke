@@ -718,6 +718,27 @@ states :: proc() {
 
 // A document written out reads back as the same document, member order,
 // repeated keys, and number spellings included.
+// Each error prints as a line to show, not as its fields.
+printed_errors :: proc() {
+	fmt.println("-- printed errors");
+	switch (json.parse_text("[1, 2")) {
+	case .ok: fmt.println("parsed");
+	case .err(error): fmt.println("error:", error);
+	}
+	document := json.parse_text(`{"a": 1}`) or_else panic("parse failed");
+	root := root_of(&document);
+	switch (root.array()) {
+	case .ok: fmt.println("an array");
+	case .err(error): fmt.println("error:", error);
+	}
+	switch ((root.object() or_else panic("not an object")).require("b")) {
+	case .ok: fmt.println("found");
+	case .err(error): fmt.println("error:", error);
+	}
+	fmt.println("error:", json.Write_Error{code = .Non_Finite});
+	fmt.println("error:", json.Write_Error{code = .Io, io = io.make_error(.Already_Exists, .Write)});
+}
+
 round_trip :: proc() {
 	fmt.println("-- round trip");
 	text: string_view = `{"b": [1, -0, 1.5E+3, 12345678901234567890123], "a": {"x": "é\n\"", "x": null}, "e": [], "o": {}}`;
@@ -797,6 +818,7 @@ main :: proc() {
 	allocation();
 	writing();
 	states();
+	printed_errors();
 	round_trip();
 	saving();
 }

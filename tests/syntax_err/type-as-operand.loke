@@ -1,0 +1,20 @@
+// grammar.md "Primary expressions": a type that no other expression begins like is
+// the whole of a constant's value, of an argument, or of a group. An operand of an
+// operator is written in parentheses.
+package main;
+
+T :: []int;
+compared :: []int == T;
+grouped :: ([]int == T);
+chosen :: ^int if true else T;
+negated :: -[]int;
+fallback :: map[int]int or_else T;
+
+matched :: proc(value: int) {
+	if (case []int = value) { }
+}
+
+whole :: []int;
+in_a_group :: ([]int) == T;
+a_literal :: []int{1, 2}[0];
+sentinel :: proc() { }

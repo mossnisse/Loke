@@ -97,6 +97,7 @@ contribute_standard_members :: proc(k: ^Checker, pkg: ^Package) {
 		// public copy operation's generated default argument names, so an omitted
 		// allocator and a written call are one call through one provider.
 		contribute_symbol(c, pkg, c.default_allocator_symbol)
+		contribute_builtin(c, pkg, "allocation_failed", .Allocation_Failed)
 		// Compiler-owned because the region lattice has to recognise them, not
 		// merely call them.
 		contribute_provider_types(k, pkg)
@@ -133,14 +134,13 @@ contribute_standard_members :: proc(k: ^Checker, pkg: ^Package) {
 		// `fmt.to_string(allocator, ...)` needs the same primitive `core:strings`
 		// gets below. Contributed again rather than imported: `core:fmt` is in almost
 		// every program, and importing `core:strings` would emit that whole package.
+		// `mem.allocation_failed` likewise: this package does not import `core:mem`.
 		contribute_builtin(c, pkg, "allocate_string", .Strings_Allocate, public = false)
 		contribute_builtin(c, pkg, "allocation_failed", .Allocation_Failed, public = false)
 	case STD_DECIMAL:
 		// A float's encoding. Contributed privately rather than imported: `core:fmt`
 		// imports this package, so almost every program would load `core:unsafe`.
 		contribute_builtin(c, pkg, "transmute", .Unsafe_Transmute, public = false)
-	case STD_SLICE, STD_DEFLATE, STD_PNG:
-		contribute_builtin(c, pkg, "allocation_failed", .Allocation_Failed, public = false)
 	case STD_STRINGS:
 		// Copies known-valid UTF-8 from a supplied allocator, reporting failure;
 		// `core:strings` wraps it in `copy`/`try_copy`.
@@ -148,7 +148,6 @@ contribute_standard_members :: proc(k: ^Checker, pkg: ^Package) {
 		// Views a builder's bytes, which only valid UTF-8 is ever appended to,
 		// without reading them again. It checks nothing, so no other package has it.
 		contribute_builtin(c, pkg, "view_of_valid", .Strings_View_Of_Valid, public = false)
-		contribute_builtin(c, pkg, "allocation_failed", .Allocation_Failed, public = false)
 	case STD_SYNC:
 		// design.md "Concurrency and the memory model": the ordering enum is
 		// ordinary `base:runtime` source, and this *binds* that identity rather than

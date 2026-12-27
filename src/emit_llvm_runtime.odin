@@ -403,10 +403,13 @@ emit_materialized_constants :: proc(e: ^Emitter) {
 	if len(e.c.materialized_order) == 0 {
 		return
 	}
-	// Claimed after the link names are reserved, so an export cannot take one.
+	// Claimed after the link names are reserved, so an export cannot take one, and
+	// before any is written, as one constant may hold the address of another.
 	for entry, index in e.c.materialized_order {
-		name := claim_name(e, fmt.aprintf("@.const.%s.%d", identifier_text(e.c, symbol_of(e.c, entry.key.symbol).name), index))
-		e.materialized_names[entry] = name
+		e.materialized_names[entry] = claim_name(e, fmt.aprintf("@.const.%s.%d", identifier_text(e.c, symbol_of(e.c, entry.key.symbol).name), index))
+	}
+	for entry in e.c.materialized_order {
+		name := e.materialized_names[entry]
 		value_type, value, align := global_initializer(e, entry.value, entry.type)
 		fmt.sbprintfln(&e.b, "%s = private constant %s %s%s", name, value_type, value, align)
 	}

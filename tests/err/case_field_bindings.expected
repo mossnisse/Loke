@@ -25,3 +25,9 @@ this expression cannot be switched with a mutable payload binding
 L0512
 @77:25
 `v` cannot be assigned here: a mutable payload of it is still in use
+L0426
+@87:16
+`type` is a keyword, so no binding can have that name
+L0426
+@88:15
+`type` is a keyword, so no binding can have that name

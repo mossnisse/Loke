@@ -28,7 +28,7 @@ encode :: proc(
 ) -> [dynamic]u8 {
 	switch (try_encode(source, allocator, level)) {
 	case .ok(file): return move(file);
-	case .err(error): allocation_failed(error, allocator);
+	case .err(error): mem.allocation_failed(error, allocator);
 	}
 }
 

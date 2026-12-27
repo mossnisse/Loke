@@ -40,6 +40,29 @@ Allocator_Error :: ---;
 default_allocator :: proc() -> Allocator ---;
 
 /*
+	Applies the failure policy of `allocator` to `error`, as the operations that
+	report nothing do, and never returns. It is what lets a package write its
+	`try_` operation once and the other over it:
+
+	    encode :: proc(source: []u8, allocator := mem.default_allocator()) -> [dynamic]u8 {
+	        switch (try_encode(source, allocator)) {
+	        case .ok(bytes): return bytes;
+	        case .err(error): mem.allocation_failed(error, allocator);
+	        }
+	    }
+
+	`.Panic` reports the size `error` holds and unwinds as any panic does; `.Trap`
+	reports it and ends the process. An error that names no request, the zero one
+	included, is reported without a size.
+
+	`allocator` must be the one that refused. The error does not name it, so an
+	operation that allocates from two applies the policy where the request was
+	made, or keeps the allocator beside the error.
+*/
+@(intrinsic)
+allocation_failed :: proc(error: Allocator_Error, allocator: Allocator) -> ! ---;
+
+/*
 	What a region does when one of its own allocations fails: `.Panic` reports
 	it, `.Trap` aborts without unwinding. Every constructor below takes one as
 	its last argument, `.Panic` unless written.

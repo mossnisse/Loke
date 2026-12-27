@@ -185,6 +185,13 @@ write_value_key :: proc(c: ^Compiler, b: ^strings.Builder, value: Const_Value, k
 		}
 	case .Procedure:
 		write_symbol_identity(c, b, value.procedure, keys)
+	case .Address:
+		constant := value.address.constant
+		write_symbol_identity(c, b, constant.symbol, keys)
+		if constant.type != INVALID_TYPE {
+			fmt.sbprintf(b, ":%s", typeid_sort_key_walk(c, constant.type, keys))
+		}
+		fmt.sbprint(b, value.address.path)
 	case .Aggregate:
 		strings.write_string(b, "{")
 		if value.aggregate != nil {

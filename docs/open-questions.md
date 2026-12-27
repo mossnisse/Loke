@@ -399,50 +399,6 @@ provider through copied handles and owners. Keep reset separate. Concurrent
 allocation and freeing say nothing about whether [`free_all`](design.md#allocator-regions-and-region-provenance)
 can invalidate every outstanding allocation while a worker is running.
 
-## Following an allocator's failure policy from a library
-
-A library with [paired operations](standard-library.md#errors-are-values)
-can write `try_encode` once if `encode` can hand the error to the allocator's
-[failure policy](design.md#allocation-failure). Today [the compiler](../src/stdlib.odin)
-gives a private `allocation_failed` to `base:runtime` and five core packages.
-A third-party library cannot do the same. A plain `panic` loses both the
-requested size in the standard report and the distinction between `.Panic`
-and `.Trap`.
-
-**Recommendation.** Expose `mem.allocation_failed(error, allocator)` as a
-[diverging](design.md#diverging-procedures) operation in
-[`core:mem`](standard-library.md#coremem). Keep the existing argument
-order. Require the allocator even when it is the default.
-
-```text
-encode :: proc(input: []u8, a: Allocator) -> [dynamic]u8 {
-	switch (try_encode(input, a)) {
-	case .ok(bytes): return bytes;
-	case .err(e):    mem.allocation_failed(e, a);
-	}
-}
-```
-
-The [switch consumes the result](design.md#switch-ownership), so success
-transfers the buffer. On failure the error supplies the request size and
-`a` supplies the policy. An [`_into` wrapper](../core/compress/zlib/api.loki)
-can get the destination's allocator from [`out.allocator()`](design.md#dynamic-arrays).
-
-The unresolved risk is blaming the wrong allocator. An `Allocator_Error`
-has no provider identity. A wrapper with separate scratch and output
-allocators must keep the failing handle alongside the error or handle it
-at the failing step. Once both paths have returned the same error type,
-the wrapper cannot recover the handle. A generic `must(result)` has the
-[same limitation](comments.md#a-container-keeps-its-optry_op-pair).
-
-Before adoption, try converting the compression wrappers and a package
-outside `core`. Check the [reported size and unwind](../tests/trap/strings_copy_panic_policy.loke),
-[immediate termination under `.Trap`](../tests/trap/shared_trap_policy.loke)
-and [a failure with no request](../tests/trap/allocation_report_unrequested.loke).
-Decide explicitly whether a zero error, which ordinarily means no failure,
-should follow the [runtime's existing unsized path](../runtime/alloc.c).
-The call must diverge in either case.
-
 ## A reporter for panics
 
 Should a program be able to keep a copy of its panic report? The report goes to

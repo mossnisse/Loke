@@ -13,7 +13,7 @@ changed.
 
 ## Findings
 
-### P2. `Deque` names a temporary for arguments the borrow checker does not need named
+### P2. `Deque` names a temporary for arguments the borrow checker does not need named — fixed
 
 Seventeen call sites compute an argument into a local on one line and pass it on
 the next:
@@ -50,7 +50,7 @@ the tests pass. The locals that must stay are the `at := self.wrap(...)` before 
 live, and the direct form is `L0511`. Removing the unneeded ones makes the needed
 ones stand out as the borrow rule they are.
 
-### P2. The hand-written `format` methods do not print as an array does
+### P2. The hand-written `format` methods do not print as an array does — fixed
 
 [`Small_Array.format`](../../core/container/small_array.loke#L311),
 [`Deque.format`](../../core/container/deque.loke#L442), and
@@ -90,7 +90,7 @@ quoting cannot be fixed inside this package. That gap belongs in
 `open-questions.md` or as a `core:fmt` addition. The index sets and `Bit_Set`
 print indices and enum members, where neither point shows.
 
-### P2. Every `Index_Set(N)` operator copies its whole operands
+### P2. Every `Index_Set(N)` operator copies its whole operands — fixed
 
 The operators take `left, right: Index_Set(N)` by value, and `lokec` passes a
 trivially copyable value operand as a copy. In the IR emitted for a probe with
@@ -122,7 +122,10 @@ cost. Three things follow:
   bit is the case for not doing so. This is the same cost
   [`Small_Array.len`](../../core/container/small_array.loke#L71) avoids by hand.
 
-### P3. `Small_Array` checks a span twice, and its insertions use three shapes
+The compound operators write in place, and `lokec` warns (`L0507`) at each operand it copies,
+which names the member that takes the set by pointer. An operand is still passed as a copy.
+
+### P3. `Small_Array` checks a span twice, and its insertions use three shapes — fixed
 
 - [`span`](../../core/container/small_array.loke#L102) and
   [`span_mut`](../../core/container/small_array.loke#L109) call
@@ -146,7 +149,7 @@ cost. Three things follow:
   `try_room :: proc(self: ^, extra: int) -> Status(Capacity_Error)` used as
   `self.try_room(1) or_return;` states the error once.
 
-### P3. `Priority_Queue.retain` is `slice.partition` written out
+### P3. `Priority_Queue.retain` is `slice.partition` written out — fixed
 
 [`retain`](../../core/container/priority_queue.loke#L185) walks the array with
 `remove_unordered` and a saved count. `slice.partition` already moves the kept
@@ -163,7 +166,7 @@ slice.make_heap(self.items[mut :], self.less);
 Four lines for nine. The order in which rejected elements drop changes, which
 nothing specifies.
 
-### P3. `Deque.init` builds an empty deque and then re-houses it
+### P3. `Deque.init` builds an empty deque and then re-houses it — fixed
 
 [`init`](../../core/container/deque.loke#L60) and
 [`try_init`](../../core/container/deque.loke#L67) make a zero-capacity array and
@@ -176,7 +179,7 @@ cannot exceed its capacity`, which is what `Priority_Queue.init(-1)` prints
 today and is itself a poor message for a negative capacity) instead of
 `Deque capacity is negative`.
 
-### P3. `Small_Array.try_append(x)` clones one borrowed value twice
+### P3. `Small_Array.try_append(x)` clones one borrowed value twice — fixed
 
 `append` and both `Deque` groups have a private one-element copying member so a
 single borrowed value is not copied into a `..T` pack and again out of it.
@@ -192,7 +195,7 @@ I tried `..^T` for `Small_Array.append_copied` and `try_append_copied`: it
 halves the copies and lets `append_one_copied` go, but it is not usable, see the
 next finding.
 
-### P3. A lent pack rejects temporaries that carry a borrow, so `Deque.try_append` accepts less than `append`
+### P3. A lent pack rejects temporaries that carry a borrow, so `Deque.try_append` accepts less than `append` — fixed
 
 ```loke
 names: container.Deque(string_view) = {};
@@ -208,7 +211,7 @@ returnable); the precision loss is the compiler's and is not in `known-gaps.md`.
 It is also why `..^T` cannot replace `..T` in the non-`try_` members:
 `lib_small_array` fails on `names.append("ada", "grace")` with it.
 
-### P3. Whole-set loops mask every word, though only the last can need it
+### P3. Whole-set loops mask every word, though only the last can need it — fixed
 
 [`count_members`](../../core/container/index_set.loke#L524), `no_members`,
 `subset_of`, `overlaps`, [`combine`](../../core/container/index_set.loke#L617),
@@ -222,7 +225,7 @@ handling the one partial word after the loop removes it. Measured at
 against 229 ms for the same two loops over plain `[]u64`. Worth doing only if
 the tail handling stays as short as `retain_below` is.
 
-### P3. Receivers by value beside receivers by pointer
+### P3. Receivers by value beside receivers by pointer — fixed
 
 [`Enum_Array.len`, `cap`](../../core/container/enum_array.loke#L44), and
 [`format`](../../core/container/enum_array.loke#L87) take plain `self`, while
@@ -235,7 +238,7 @@ copyable slots the first three copy the array to return a constant.
 copied, but `self: ^` throughout would be one rule. I confirmed the copy for
 value operands (previous P2), not separately for a method receiver.
 
-### P3. Index sets check with `assert` what the spec says panics
+### P3. Index sets check with `assert` what the spec says panics — fixed
 
 `small_array.loke` and `deque.loke` write `if (...) { panic("Deque index is out of range"); }`.
 `index_set.loke` writes
@@ -249,7 +252,7 @@ owners' word-wise `==` rests on. Use `panic` in the ten checks, or state in
 `standard-library.md` that these are assertions. The message style differs
 between the files as well.
 
-### P3. Small gaps between sibling types
+### P3. Small gaps between sibling types — fixed
 
 - `Deque` has `iter_mut_reverse`, which
   [`reversed()`](../design.md#iteration-adapters) needs for a mutable reverse

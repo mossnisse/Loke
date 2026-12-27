@@ -30,3 +30,9 @@ main :: proc() {
 	// The other operand's error is the only one.
 	_ = missing == .some(3);
 }
+
+// Which variant it holds is asked of the union, for a type nothing compares.
+tags :: proc(items: Option([dynamic]int)) {
+	_ = items == .none;
+	_ = .none != items;
+}
