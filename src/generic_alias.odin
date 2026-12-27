@@ -222,8 +222,7 @@ parameter_type_in :: proc(k: ^Checker, applied: Applied_Parameters, at: int, inn
 		return alias_dependent_type(k, applied.alias, parameter, inner, report)
 	}
 	k.scope = inner
-	// A copy, so `[N]int` names this application's `N` and not a cached earlier one.
-	return resolve_type_syntax(k, clone_expr(k.c, parameter.type_syntax))
+	return resolve_parameter_type(k, parameter, report)
 }
 
 // design.md "Parametric aliases": the rules an alias declaration must meet

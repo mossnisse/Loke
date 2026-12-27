@@ -1674,8 +1674,50 @@ generic_parameter_context_type :: proc(
 	}
 	saved := enter_instance(k, template, new_instance_scope(k, template))
 	defer k.location = saved
-	type = resolve_type_syntax(k, clone_expr(k.c, written))
+	type, _ = resolve_written_type(k, written)
 	return variadic ? pack_element_context(k.c, type) : type, true
+}
+
+// The type of a generic type's, an alias's, or an interface's parameter, for the
+// application whose earlier arguments `k.scope` binds. INVALID_TYPE where it does not
+// resolve; `report` reports one that depends on itself.
+resolve_parameter_type :: proc(k: ^Checker, parameter: Generic_Param_Decl, report: bool) -> Type_Id {
+	type, finite := resolve_written_type(k, parameter.type_syntax)
+	if !finite && report {
+		errorf(
+			k.c, expr_span(parameter.type_syntax), "L0324",
+			"the type of `$%s` depends on itself", identifier_text(k.c, parameter.name),
+		)
+	}
+	return type
+}
+
+// The type a generic signature writes for a parameter, for one call or application:
+// from a copy, so `[N]int` names this one's `N` and not a cached earlier one's.
+// `finite` is false, and nothing is reported, where resolving it has come back to
+// it, as for `$A: [f(1)]int` in `f`.
+@(private = "file")
+resolve_written_type :: proc(k: ^Checker, written: Expr) -> (type: Type_Id, finite: bool) {
+	if !open_signature_part(k.c, written) {
+		return INVALID_TYPE, false
+	}
+	defer pop(&k.c.open_signature_parts)
+	return resolve_type_syntax(k, clone_expr(k.c, written)), true
+}
+
+// Starts on a part of a generic signature, which the caller pops when done. False
+// where it is already being resolved, before any instance exists to say so: every
+// instance needs all of its signature, so none it asks for could be finished.
+@(private = "file")
+open_signature_part :: proc(c: ^Compiler, written: Expr) -> bool {
+	for part in c.open_signature_parts {
+		if expr_base(part) == expr_base(written) {
+			note_unfinished(c)
+			return false
+		}
+	}
+	append(&c.open_signature_parts, written)
+	return true
 }
 
 // design.md "Arguments typed after inference": whether an argument that needs
@@ -2174,8 +2216,7 @@ unbound_wait_reason :: proc(
 }
 
 // The type a `$` parameter's argument takes. A declared type of `$I` binds the
-// argument's own type. A copy, so `[N]int` names this call's `N` and not a cached
-// earlier one. Why not, or empty.
+// argument's own type. Why not, or empty.
 @(private = "file")
 poly_parameter_type :: proc(
 	k: ^Checker, declared: Expr, arg_type: Type_Id, scope: ^Scope, out: ^[dynamic]Generic_Binding,
@@ -2189,7 +2230,11 @@ poly_parameter_type :: proc(
 			return INVALID_TYPE, "its generic parameter types do not agree"
 		}
 	}
-	return resolve_type_syntax(k, clone_expr(k.c, declared)), ""
+	finite: bool
+	if wanted, finite = resolve_written_type(k, declared); !finite {
+		return INVALID_TYPE, "the type of a `$` parameter depends on itself"
+	}
+	return wanted, ""
 }
 
 // design.md "Generic argument identity": an instance is its declaration and its
@@ -2262,7 +2307,11 @@ claim_argument :: proc(
 bind_default_compile_time_argument :: proc(
 	k: ^Checker, name: Name, default, declared: Expr, walk: ^Inference_Walk,
 ) -> string {
-	context_type := resolve_type_syntax(k, clone_expr(k.c, declared))
+	context_type, _ := resolve_written_type(k, declared)
+	if !open_signature_part(k.c, default) {
+		return "its omitted `$` argument's default depends on itself"
+	}
+	defer pop(&k.c.open_signature_parts)
 	// Checked per call on a copy, as `twice(size_of(T))` resolves per `T`. A failure
 	// only makes the candidate inapplicable, so this is a speculation.
 	per_call := clone_expr(k.c, default)
@@ -2416,6 +2465,7 @@ instantiate_generic :: proc(
 	// A silent request is a probe: it must not fail the compilation over a
 	// signature that does not resolve, so a rejection rolls its diagnostics back
 	// and keeps the head one for a later request that reports.
+	reported := len(k.c.diagnostics)
 	probe: Probe
 	if !report {
 		probe = begin_probe(k.c)
@@ -2428,16 +2478,17 @@ instantiate_generic :: proc(
 	case .Alias, .None:
 		// An alias application denotes its body's type (`resolve_alias_application`).
 	}
-	if !report {
-		if !instance.signature_ok {
-			instance.rejection = instance_rejection_since(k.c, probe.diagnostics)
-			// A rejection that asked about something half made holds only until that
-			// is finished, so a later request asks again. A record past its bounds
-			// may already be named by what its fields reached, and keeps its entry.
-			if instance.provisional && k.c.unfinished_answers != unfinished {
-				delete_key(&k.c.instances, key)
-			}
+	// A request that reports may itself be under a probe, which rolls the reason back.
+	if !instance.signature_ok && diagnostics_provisional(k) {
+		instance.rejection = instance_rejection_since(k.c, reported)
+		// A rejection that asked about something half made holds only until that
+		// is finished, so a later request asks again. A record past its bounds
+		// may already be named by what its fields reached, and keeps its entry.
+		if instance.provisional && k.c.unfinished_answers != unfinished {
+			delete_key(&k.c.instances, key)
 		}
+	}
+	if !report {
 		end_probe(k.c, probe, keep = instance.signature_ok)
 	}
 	return instance, instance.signature_ok
@@ -2769,15 +2820,8 @@ bind_application :: proc(
 	for parameter, index in template.params {
 		wanted := written_parameter_kind(parameter)
 		if wanted == INVALID_TYPE {
-			// Resolving a parameter's type can apply this template again, as
-			// `$V: Record(T, 0)` does, before any instance is pushed, so the limit
-			// counts it.
-			if !push_application_frame(k, v.span, template.symbol, bindings[:], report) {
-				return nil, scope, false
-			}
 			wanted = parameter_type_in(k, applied, index, scope, report)
 			k.scope = saved_scope
-			pop(&k.c.instantiation_stack)
 			// Reported there, or by the earlier argument it names; this one has no
 			// type to be read by.
 			if wanted == INVALID_TYPE {

@@ -1,0 +1,14 @@
+// design.md "Statements": an expression statement is a call, and applying a generic
+// type or an alias to its arguments calls nothing. It reached the backend, which has
+// no form for a type.
+package main;
+
+Pair :: struct($T: type) { a, b: T }
+Row :: [$N]int;
+
+main :: proc() {
+	Option(int);
+	Pair(int);
+	Row(3);
+	Simd(f32, 4);
+}

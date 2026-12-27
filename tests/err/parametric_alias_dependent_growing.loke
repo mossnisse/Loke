@@ -1,4 +1,4 @@
-// design.md "Parametric aliases": as tests/err/parametric_alias_dependent_limit.loke,
+// design.md "Parametric aliases": as tests/err/parametric_alias_dependent_cycle.loke,
 // with new arguments each time, through a second alias and record.
 package main;
 

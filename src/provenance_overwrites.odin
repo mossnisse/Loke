@@ -115,8 +115,8 @@ prov_add_overwrite :: proc(graph: ^Flow_Graph, overwrite: Prov_Overwrite) {
 	written.wrote[graph.current] = wrote
 }
 
-// The edge the walk links from `from` to `to` carries what `from` wrote on every path
-// through it. Every predecessor of a block but a loop's back edge is linked before
+// The edge the walk links from `from` to `to`, which some path takes, carries what `from`
+// wrote on every path through it. Every predecessor of a block but a loop's back edge is linked before
 // the walk enters the block, and a back edge comes from a block the head reaches,
 // which wrote all the head was entered with, so a block's entry is final once the
 // walk reads in it or links it onward.
@@ -129,7 +129,7 @@ prov_link_overwrites :: proc(graph: ^Flow_Graph, from, to: Block_Id) {
 	}
 	block := graph.blocks[int(to)]
 	exit := prov_exit_overwrites(graph, from)
-	if len(block.preds) == 1 {
+	if !block.reached {
 		written.entry[to] = exit
 		return
 	}

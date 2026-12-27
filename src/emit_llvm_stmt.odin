@@ -71,8 +71,7 @@ emit_stmt :: proc(e: ^Emitter, stmt: Stmt) {
 					continue
 				}
 			}
-			value := emit_expr(e, expr)
-			emit_discarded_temporary(e, expr, value)
+			emit_discarded(e, expr)
 		}
 
 	case ^Stmt_Assign:
@@ -279,7 +278,7 @@ emit_local_decl :: proc(e: ^Emitter, d: ^Decl) {
 		if sym == nil {
 			// `_ := value` evaluates its value and drops it, as `_ = value` does.
 			if i < len(d.values) && d.values[i] != nil {
-				emit_discarded_temporary(e, d.values[i], emit_expr(e, d.values[i]))
+				emit_discarded(e, d.values[i])
 			}
 			continue
 		}
@@ -439,6 +438,21 @@ declare_local :: proc(e: ^Emitter, symbol_id: Symbol_Id) -> string {
 	return name
 }
 
+// Evaluates `expr` and drops what it owns.
+@(private = "file")
+emit_discarded :: proc(e: ^Emitter, expr: Expr) {
+	if !exists_only_while_compiling(e, expr) {
+		emit_discarded_temporary(e, expr, emit_expr(e, expr))
+	}
+}
+
+// Whether `expr` is a `type` or holds one, which the compiler has evaluated and no
+// program has a form for (design.md "`type` and `typeid`").
+@(private)
+exists_only_while_compiling :: proc(e: ^Emitter, expr: Expr) -> bool {
+	return compile_time_only_component(e.c, expr_base(expr).type) != INVALID_TYPE
+}
+
 // design.md "Assignment statements": every value, then every destination
 // address, then the writes. A setter destination's call is its write, and
 // reads its value then; the checker left nothing there to order.
@@ -469,7 +483,7 @@ emit_assign :: proc(e: ^Emitter, s: ^Stmt_Assign) {
 	         !expr_cannot_panic(e.c, s.lhs[0]) || expr_can_exit(s.lhs[0])
 	for value, index in s.rhs {
 		target := s.lhs[index]
-		if assign_setter(s, index) != nil {
+		if assign_setter(s, index) != nil || is_discard(target) && exists_only_while_compiling(e, value) {
 			continue
 		}
 		type := expr_base(target).type

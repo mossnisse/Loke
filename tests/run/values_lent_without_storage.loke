@@ -1,0 +1,45 @@
+// design.md "Variadic parameters" and "Receiver forms": a `..^T` pack and a
+// `self: ^` receiver borrow a value that has no storage of its own from a
+// temporary holding it. The name of a procedure, of a variant that carries
+// nothing, and of a variant's constructor are such values.
+package main;
+
+import "core:fmt";
+
+@(move_only) Held :: struct { id: int }
+impl Held { release :: hook(drop) proc(self: inout Held) { fmt.println("drop", self.id); } }
+
+Step :: union { stop, by: int, holding: Held }
+impl Step {
+	size :: proc(self: ^) -> int {
+		switch (self^) {
+		case .stop:       return 0;
+		case .by(n):      return n;
+		case .holding(h): return h.id;
+		}
+	}
+}
+
+nine :: proc() -> int { return 9; }
+Counter :: struct {}
+impl Counter { four :: proc() -> int { return 4; } }
+impl proc() -> int { doubled :: proc(self: ^) -> int { return self^() * 2; } }
+
+sizes :: proc(steps: ..^Step) -> int {
+	total := 0;
+	foreach (step in steps) { total = total * 10 + step.size(); }
+	return total;
+}
+called :: proc(actions: ..^proc() -> int) -> int {
+	total := 0;
+	foreach (action in actions) { total = total * 10 + action^(); }
+	return total;
+}
+made :: proc(makers: ..^proc(payload: move int) -> Step) -> int { return makers[0]^(3).size(); }
+
+main :: proc() {
+	fmt.println(sizes(Step.stop), sizes(.by(5), .stop, .by(7)), Step.stop.size());
+	fmt.println(sizes(.stop, .holding(Held{8})));
+	fmt.println(called(nine), called(Counter.four, nine), nine.doubled(), Counter.four.doubled());
+	fmt.println(made(Step.by), Option(int).none.find() == .none);
+}

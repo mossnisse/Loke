@@ -347,7 +347,9 @@ check_when_stmt :: proc(k: ^Checker, s: ^Stmt_When) -> Flow_Info {
 expression_statement_has_effect :: proc(c: ^Compiler, e: Expr) -> bool {
 	#partial switch v in e {
 	case ^Expr_Call:
-		return true
+		// `Option(int)` applies a type and calls nothing.
+		callee := symbol_of(c, v.resolution.symbol)
+		return v.denoted_type == INVALID_TYPE || callee != nil && (callee.kind == .Proc || callee.kind == .Builtin)
 	case ^Expr_Postfix:
 		return v.op == .Or_Return
 	case ^Expr_Or_Else:

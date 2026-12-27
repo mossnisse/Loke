@@ -1,0 +1,21 @@
+// design.md "Statements": `_ = value;` evaluates a value and discards it, which leaves
+// nothing to run for a `type`, as it does for a call that computes one.
+package main;
+
+import "core:fmt";
+
+Index_Type :: proc($Count: int) -> type { return u8 if Count <= 256 else u32; }
+
+unused :: proc(value: $T) -> int {
+	_ = T;
+	_ = [2]type{T, int};
+	defer _ = (T if size_of(T) > 1 else u8);
+	Index_Type(size_of(T));
+	return size_of(Index_Type(size_of(T) * 1000));
+}
+
+main :: proc() {
+	size := 0;
+	_, size = Index_Type(3), 7;
+	fmt.println(size, unused(u8(0)), unused("text"));
+}

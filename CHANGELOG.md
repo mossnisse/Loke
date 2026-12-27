@@ -2114,6 +2114,41 @@ checklist.
 - `insert`, `try_insert` on an array, and `try_insert` on a map take a copy of an element of the container
   itself ([Container insertion](docs/design.md#container-insertion)). `xs.insert(0, xs[1])` and
   `m.try_insert(2, m[1])` were `L0512` where the element owns storage, though `xs.append(xs[0])` was not.
+- A `self: ^` receiver and a `..^T` pack ([Variadic parameters](docs/design.md#variadic-parameters))
+  borrow a union's bare variant and a procedure's name, as `U.none.size()` and `call_all(first,
+  second)`. The compiler crashed on the variant. A procedure's name was invalid LLVM IR, or a
+  program that crashed where the procedure was used elsewhere too.
+- A loop whose body ends in branches that all leave it or go on to its next pass, as `for (...) { if
+  (found) { break; } else { at += 1; continue; } }`, compiles where the procedure wrote a parameter
+  before the loop ([Branch statements](docs/design.md#branch-statements)). The compiler stopped on
+  an internal assertion, since 0.10.0.
+- An array literal given as a slice has the same value at compile time as at run time ([Compile-time
+  procedure evaluation](docs/design.md#compile-time-procedure-evaluation)). `[5]int{one(), 3 = two()}`
+  given to a `[]int` parameter had two elements where a constant was made from the call.
+- A constant can be made by a call that gives a `..^T` pack its elements ([Compile-time procedure
+  evaluation](docs/design.md#compile-time-procedure-evaluation)). `SUM :: sum(1, 2);` was `L0343`,
+  "this dereferences a nil pointer".
+- Compile-time evaluation copies text and makes it from bytes and runes ([string type
+  conversions](docs/design.md#string-type-conversions)): `copy`, `to_runes`, `to_c_view`,
+  `string.from_utf8`, `string.from_runes`, `string_view.from_utf8`, `string_view.from_utf8_prefix`,
+  `cstring_view.from_bytes`, and with them `strings.copy`, `strings.to_upper`, and
+  `strings.to_lower`. Each was `L0341`.
+- A generic procedure whose `$` parameter's type, or that parameter's default, calls the procedure, as
+  `f :: proc($A: [f(2)]int)`, is an error, and so is a generic type whose parameter's type applies it
+  ([Generics](docs/design.md#generics)). The compiler overflowed its stack, or did not finish. One
+  that needs itself through another instance is `L0436`, where it could be `L0350`, "a compiler
+  defect".
+- Each application of an interface reads its slots' types, and its own parameters' types, with its own
+  constants ([Interface bodies](docs/design.md#interface-bodies)). With `slot slide: proc(self: ^, by:
+  [N]int);`, a program that used `Window(3)` and `Window(5)` had a `[3]int` for both, and refused what
+  met the second.
+- `_ = T;` with `T` a type, and a call that computes a type written as a statement, compile and leave
+  nothing to run ([Statements](docs/design.md#statements)). `Option(int);`, which calls nothing, is
+  `L0313`. Each was the internal error `L0405`.
+- A field descriptor's name has its length, as `field.name.len()` in a static `foreach`, and can be
+  given to a `self: ^` receiver or a `..^T` pack ([Compile-time
+  reflection](docs/design.md#compile-time-reflection)). So has an array or slice of types, as
+  `WIDTHS.len()`. Each was the internal error `L0405`.
 
 ## [0.11.0] - 2026-12-06
 

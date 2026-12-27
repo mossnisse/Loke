@@ -75,7 +75,9 @@ request_materialization :: proc(k: ^Checker, e: Expr) -> bool {
 		return false
 	}
 	base := expr_base(root)
-	if base.type == TYPE_UNTYPED_NIL {
+	// design.md "`type` and `typeid`": what holds a `type` has no storage to share, so
+	// a part of it that has a runtime value, as a field descriptor's `name`, is a value.
+	if base.type == TYPE_UNTYPED_NIL || compile_time_only_component(k.c, base.type) != INVALID_TYPE {
 		return false
 	}
 	if !committing(k.c) {

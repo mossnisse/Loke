@@ -1,4 +1,4 @@
-// As tests/err/generic_parameter_type_limit.loke, for an interface's constant
+// As tests/err/generic_signature_cycles.loke, for an interface's constant
 // parameter, whose application makes no instance at all.
 package main;
 

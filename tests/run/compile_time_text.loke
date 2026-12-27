@@ -1,0 +1,55 @@
+// design.md "Compile-time procedure evaluation": copying text, and making it from
+// bytes and runes, has a compile-time value, the one it has at run time.
+package main;
+
+import "core:fmt";
+import "core:strings";
+
+LETTERS :: "abcdefghij";
+
+copied :: proc(n: int) -> string { part := LETTERS[n:n + 2]; return part.copy(); }
+runes :: proc() -> int {
+	all := "aåb".to_runes();
+	all.append('x');
+	return all.len() * 1000 + int(all[1]);
+}
+from_runes :: proc() -> string { return string.from_runes([]rune{'å', 'b'}) or_else "bad"; }
+from_bytes :: proc() -> string {
+	b := [4]u8{104, 0, 106, 0xFF};
+	view := string_view.from_utf8(b[:3]) or_else "";
+	owned := string.from_utf8(b[:1]) or_else "";
+	return view + owned;
+}
+prefix :: proc() -> int { return string_view.from_utf8_prefix([]u8{65, 0xC3, 0xA5, 0xFF, 65}).len(); }
+from_c :: proc() -> string {
+	b := [3]u8{72, 105, 0};
+	return string.from_utf8(cstring_view.from_bytes(b[:]) or_else "none") or_else "bad";
+}
+to_c :: proc() -> string {
+	text: string = "q";
+	text += "r";
+	return string.from_utf8(text.to_c_view()) or_else "bad";
+}
+refused :: proc() -> bool {
+	b := [2]u8{0xC3, 65};
+	return string.from_utf8(b[:]) == .none && string_view.from_utf8(b[:]) == .none
+		&& cstring_view.from_bytes(b[:]).find() == .none
+		&& string.from_runes([]rune{rune(0xD800)}) == .none;
+}
+upper :: proc() -> string { return strings.to_upper("Hej du"); }
+
+COPIED :: copied(1);
+RUNES :: runes();
+FROM_RUNES :: from_runes();
+FROM_BYTES :: from_bytes();
+PREFIX :: prefix();
+FROM_C :: from_c();
+TO_C :: to_c();
+REFUSED :: refused();
+UPPER :: upper();
+
+main :: proc() {
+	fmt.println(COPIED, RUNES, FROM_RUNES, FROM_BYTES.len(), PREFIX, FROM_C, TO_C, REFUSED, UPPER);
+	fmt.println(copied(1), runes(), from_runes(), from_bytes().len(), prefix(), from_c(), to_c(), refused(), upper());
+	fmt.println(FROM_BYTES == from_bytes());
+}
