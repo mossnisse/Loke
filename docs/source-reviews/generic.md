@@ -2,7 +2,7 @@
 
 ## Confirmed specification gaps
 
-### P2. An unrelated compile-time parameter can freeze an inferred type too early
+### P2. An unrelated compile-time parameter can freeze an inferred type too early — fixed
 
 Before binding any explicit `$` parameter, `infer_parameter_argument` commits all held unfixed constants. In the example, `$flag: bool` commits `T = int` even though its type does not depend on `T`. The later `f64` argument then fails to match the repeated `$T`. The typed argument should determine `T` in either order. Commit held defaults when a dependent compile-time type or default actually needs them, preserving the documented left-to-right dependency rule. [Held constants](../../src/generic.odin#L1676), [explicit parameter binding](../../src/generic.odin#L1809), [inferred generic parameters](../design.md#procedures-with-inferred-generic-parameters).
 
@@ -18,7 +18,7 @@ main :: proc() {
 
 `lokec.exe -emit-ll` reports `L0392` with a note that `f64` fails to match parameter 3. Swapping the typed and unfixed arguments compiles.
 
-### P2. A `nil` argument blocks inference even when another argument supplies its type
+### P2. A `nil` argument blocks inference even when another argument supplies its type — fixed
 
 `hold_unfixed_constant` excludes `nil`, so a bare `$T` parameter enters `match_type_pattern` and immediately fails when `default_type` returns no type. A `nil` argument should bind nothing and still convert when another argument binds `T` to a type that accepts `nil`. Keep the targeted diagnostic when no other argument supplies `T`. [Constant holding](../../src/generic.odin#L1676), [type pattern match](../../src/generic.odin#L1302), [inferred generic parameters](../design.md#procedures-with-inferred-generic-parameters).
 
@@ -34,7 +34,7 @@ main :: proc() {
 
 Both argument orders report `L0392`. The control with `proc(a: $T, b: T)` compiles as written, and a concrete `proc(a, b: rawptr)` also accepts the call. The single-argument rejection remains covered by the existing error test. [Untyped `nil` error test](../../tests/err/generic_nil_argument.loke#L6).
 
-### P3. A compile-time parameter silently consumes a spread
+### P3. A compile-time parameter silently consumes a spread — fixed
 
 `claim_argument` can claim a spread for a fixed parameter of a nonvariadic procedure. The compile-time binder reads its constant and removes the argument before the normal call binder sees the spread. `..` needs a variadic parameter. Reject it before removing a compile-time argument, keeping the existing rule that a spread starts the pack in a variadic signature. [Argument selection](../../src/generic.odin#L2008), [constant argument binding](../../src/generic.odin#L2089), [variadic parameters](../design.md#variadic-parameters).
 

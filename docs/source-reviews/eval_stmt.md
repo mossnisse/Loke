@@ -2,7 +2,7 @@
 
 ## Confirmed specification gaps
 
-### P2. Switch bindings over dynamic-array and map elements lose payload identity
+### P2. Switch bindings over dynamic-array and map elements lose payload identity — fixed
 
 `eval_frame_place` rejects every index whose operand is not a fixed array. A read-only pattern switch over such an index then takes the value path, and `eval_bind_case_payload` copies the payload into fresh storage. Switch bindings over places must name the stored payload during compile-time evaluation. Extend the evaluator's place selection to recognize addressable dynamic-array and map elements, handling their storage through the existing `eval_place` lookup. The place test also serves borrowed `foreach` and union argument expansion, so check both when changing it. [Switch selection](../../src/eval_stmt.odin#L633), [payload binding](../../src/eval_stmt.odin#L705), [place test](../../src/eval_stmt.odin#L754), [index lookup](../../src/eval.odin#L1178), [Switch ownership](../design.md#switch-ownership).
 
@@ -27,7 +27,7 @@ main :: proc() { static_assert(RESULT); }
 
 The static assertion should pass. It fails with `L0387` for the dynamic array and for `map[int]Value{0 = .num(1)}`. The fixed-array control `[1]Value{.num(1)}` passes.
 
-### P2. Deterministic user iterators are rejected during compile-time execution
+### P2. Deterministic user iterators are rejected during compile-time execution — fixed
 
 The `.Protocol` branch rejects the loop without running its checked `iter` or `next`. The same procedure emits runtime IR when `RESULT` is removed. Compile-time procedures allow ordinary control flow and calls on their executed path. This iterator uses only evaluator-owned locals and integer arithmetic. Reuse the checked protocol selection and the evaluator's ordinary call machinery, charging each iteration to the existing step budget. Preserve the rejection of map iteration, whose order is unspecified. [Compile-time dispatch](../../src/eval_stmt.odin#L426), [runtime protocol loop](../../src/emit_llvm_iteration.odin#L549), [Iteration protocol](../design.md#iteration-protocol), [Compile-time procedure evaluation](../design.md#compile-time-procedure-evaluation).
 

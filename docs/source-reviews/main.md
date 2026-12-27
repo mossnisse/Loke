@@ -2,11 +2,11 @@
 
 ## Findings
 
-### P2. The default output guard misses the derived LLVM file
+### P2. The default output guard misses the derived LLVM file — fixed
 
 `run_action` checks the default executable or object path against the input, then the backend derives a different path for the LLVM module. The standalone file loader accepts source regardless of its suffix. For a source path ending in `.ll`, the default `.exe` path passes the guard and the derived `.ll` path names the source again. This applies to `-emit-ll` and builds that use the IR as a temporary. Validate the paths the action will actually write before emission. Use `same_spelling` for the final artifact comparison too, since an input ending in `.EXE` and a default ending in `.exe` name the same file on Windows. The path findings follow from source inspection. No overwrite probe was run. [Default selection](../../src/main.odin#L265), [output guard](../../src/main.odin#L457), [file loading](../../src/packages.odin#L157), [LLVM output](../../src/emit_llvm_toolchain.odin#L36), [host path comparison](../../src/paths.odin#L103), [documented output rule](../compiler-guide.md#inputs-and-output-paths).
 
-### P3. `-emit-ll` is silently ignored alongside an inspection action
+### P3. `-emit-ll` is silently ignored alongside an inspection action — fixed
 
 `-emit-ll` sets an emission flag outside the action conflict check. A syntax action then returns before emission. The guide requires a usage error when two inspection actions are specified. The following invocation returned status 0 and performed only parsing. Replacing `-emit-ll` with `-fmt-check` returned status 2. Make `-emit-ll` participate in inspection-action validation while preserving build settings and test-module selection for a standalone IR request. [Action validation](../../src/main.odin#L339), [IR flag](../../src/main.odin#L365), [early return](../../src/main.odin#L243), [inspection options](../compiler-guide.md#inspecting-a-compilation).
 

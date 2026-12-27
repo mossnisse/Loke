@@ -2,7 +2,7 @@
 
 ## Confirmed specification gaps
 
-### P2. Alias tracking can hoist a lifecycle hook onto the wrong record
+### P2. Alias tracking can hoist a lifecycle hook onto the wrong record — fixed
 
 The hoister carries one mutable list of aliases into every later statement. It appends aliases inside a nested block and leaves them in the list after that block ends. A sibling block may validly reuse the same name for a different record, so a hook found there can be attached to the first record. Restore the alias list on exit from each lexical scope, including each switch case, and let selected `when` branches keep the surrounding scope's aliases. [Alias traversal](../../src/impl.odin#L626), [nested statement walk](../../src/impl.odin#L660), [hook declaration](../../src/impl.odin#L406), [lifecycle hooks](../design.md#lifecycle-hooks-and-resource-types).
 
@@ -24,7 +24,7 @@ main :: proc() {
 
 `lokec.exe -emit-ll` reports `L0747`, claiming `H` declares `hook(drop)`. Renaming only the first `Alias` makes the program compile. Only `G` owns the hook.
 
-### P2. A type-qualified call does not consider a visible extension overload
+### P2. A type-qualified call does not consider a visible extension overload — fixed
 
 The receiver-call path uses `member_candidates` to collect both inherent and local extension methods. Type-qualified lookup returns the first visible inherent member and never reaches the extension of the same name. The specification makes `v.m(x)` equivalent to `T.m(v, x)` and says both forms name the local extension. Share candidate collection for the two call forms while preserving single-member lookup for associated constants and ordinary selectors. [Candidate collection](../../src/impl.odin#L794), [type-qualified lookup](../../src/impl.odin#L907), [method call checker](../../src/check_calls.odin#L396), [methods and implementation blocks](../design.md#methods-and-implementation-blocks).
 

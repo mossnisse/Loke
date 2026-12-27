@@ -4,7 +4,7 @@ Reviewed at `9a928d60`. Focused Windows probes exercised import spelling and spe
 
 ## Confirmed correctness gaps
 
-### P2. Implied dependencies skip packages present only in overlays
+### P2. Implied dependencies skip packages present only in overlays — fixed
 
 Explicit imports use the overlay-aware directory predicate in `load_package_dir`. `bind_implied_edge` first uses `os.is_dir`, so it never attempts to load an unsaved-only `core:slice` or `core:thread`. Use the same overlay-aware predicate for both paths and preserve the deferred diagnostic for an unavailable implied package. [Implied dependency](../../src/packages.odin#L415), [explicit loader](../../src/packages.odin#L176), [directory predicate](../../src/overlays.odin#L67), [sorting members](../standard-library.md#sorting-slices), [session overlays](../compiler-architecture.md#snapshots-and-queries).
 
@@ -24,7 +24,7 @@ main :: proc() { a: [2]int = {2, 1}; a[mut :].sort(); }
 
 The probe returned false and emitted `L0329` stating that no collection provides `core:slice`. Adding `import "core:slice";` succeeded with the same overlay and no disk directory. The thread path shares the disk-only guard and was inspected in source.
 
-### P3. A speculative sort dependency can reject an unrelated method
+### P3. A speculative sort dependency can reject an unrelated method — fixed
 
 The parser records any `.sort` or `.reverse_sort` selection as a possible use of `core:slice`. If the registered collection has a `slice` directory with no `.loke` files, discovery raises a package loading error before resolving the member. The absent directory already defers the error to the actual sorting call. Give speculative discovery an unavailable-package result for an empty directory as well, while explicit imports still report `L0327`. Confirmed only for an empty directory. Deciding when to report parse errors or cycles from a speculative edge calls for recognizing the member during checking. [Parser marker](../../src/parser.odin#L2463), [implied binding](../../src/packages.odin#L415), [empty-package diagnostic](../../src/packages.odin#L185), [actual sorting check](../../src/container.odin#L483).
 
@@ -37,7 +37,7 @@ main :: proc() { r := R{}; r.sort(); }
 
 Compile with `-emit-ll -collection core=<probe>/custom-core`. With an empty `<probe>/custom-core/slice`, the compiler reports `L0327`. With that directory removed, it emits IR.
 
-### P3. Windows backslash imports lose the default alias
+### P3. Windows backslash imports lose the default alias — fixed
 
 Resolution normalizes the decoded Windows separators, but `path_tail` only splits `/`. An import can resolve and still bind a name containing a backslash, which is invalid as a source identifier. Derive the default name using the same accepted path separators as resolution, including for conditional-import name collection and API output. If import paths are to use `/` exclusively, enforce that at resolution and document the rule. [Path resolution](../../src/packages.odin#L457), [default binding](../../src/packages.odin#L430), [stored paths](../../src/paths.odin#L82), [import aliases](../design.md#import-statement).
 

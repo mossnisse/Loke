@@ -2,7 +2,7 @@
 
 ## Confirmed specification gaps
 
-### P2. A bare bound grants private overloads that never satisfied its slot
+### P2. A bare bound grants private overloads that never satisfied its slot — fixed
 
 `bound_slot_candidates` resolves which flattened slot grants the name, then returns every same-name candidate from that slot's declaring package. The ordinary overload engine can select a private extension whose signature could never meet the slot. The grant should carry the selected method. Resolve the flattened slot's instantiated signature and use the same matcher that satisfaction and witnesses use. Apply the corresponding signature check in the composed `Callable` branch. [Bound grants](../../src/interface.odin#L1387), [slot selection](../../src/interface.odin#L1055), [overload lookup](../../src/impl.odin#L794), [interface bodies](../design.md#interface-bodies).
 
@@ -38,7 +38,7 @@ main :: proc() { assert(read(widget.Item{}) == 41); }
 
 `lokec.exe -emit-ll` accepts the call to the one-argument private overload. Removing the bound reports `L0363`, confirming that ordinary lookup cannot reach it. The bound grants the zero-argument `read` only.
 
-### P2. Distinct compositions of one interface bypass slot name uniqueness
+### P2. Distinct compositions of one interface bypass slot name uniqueness — fixed
 
 Declaration checking remembers visited interface symbols and maps each slot name to its declaring symbol. Two applications of that declaration with different arguments pass this check. Flattening then emits both slots, and dynamic lookup picks the first signature. Detect collisions once the composed arguments are bound, using normalized application identity to deduplicate the same slot along a diamond. Keep the early declaration check for collisions between different slot declarations. [Declaration checks](../../src/interface.odin#L150), [slot flattening](../../src/interface.odin#L1095), [dynamic lookup](../../src/erased.odin#L716), [interface bodies](../design.md#interface-bodies), [diamond control](../../tests/err/interface_slot_checks.loke#L3).
 

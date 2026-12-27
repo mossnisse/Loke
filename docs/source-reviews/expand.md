@@ -2,7 +2,7 @@
 
 ## Confirmed specification gaps
 
-### P2. Static `foreach` rejects a named compile-time range
+### P2. Static `foreach` rejects a named compile-time range — fixed
 
 `fold_checked_iterable` reaches the range fold only for a written `Expr_Range`. A constant `Range(int)` supplied by name falls through to the array and slice type check and reports `L0454`. Ranges are first-class values and qualify for static expansion when compile-time known. Evaluate checked range values to obtain their bounds and closed flag, then use the same integer expansion and limit for both forms. [Iterable and range folding](../../src/expand.odin#L287), [static `foreach` expansion](../design.md#static-foreach-expansion), [ranges](../design.md#ranges).
 
@@ -17,7 +17,7 @@ main :: proc() {
 
 The workspace compiler reports `L0454`. Substituting `2 ..< 4` for `R` compiles.
 
-### P2. Static `foreach` reports a branch in discarded `when` source
+### P2. Static `foreach` reports a branch in discarded `when` source — fixed
 
 The written-body traversal reports `break` and `continue` in both arms of `Stmt_When` before any element is bound or condition selected. This causes a diagnostic in source the `when` rule discards. Check branches in the selected copies and deduplicate by source location across copies. Retain the once-per-source check for direct branches and account for the existing empty-expansion test, which expects a diagnostic under `when (true)`. [Written-body traversal](../../src/expand.odin#L17), [`Stmt_When` handling](../../src/expand.odin#L234), [`when` statement](../design.md#when-statement), [empty iteration test](../../tests/err/static_foreach_when_branch.loke).
 
@@ -34,7 +34,7 @@ main :: proc() {
 
 The workspace compiler reports `L0455` on the discarded `break`. The same `when (false) { break; }` outside a static expansion compiles.
 
-### P3. An empty static iterable bypasses destructuring validation
+### P3. An empty static iterable bypasses destructuring validation — fixed
 
 The header precheck validates names and static binding modes. Record shape is validated only when binding an actual element, so a statically typed empty `int` array accepts a two-binding header. `foreach` applies record arity and visibility rules to the element type. Validate the pattern shape against the folded iterable's element type once, then use that shape to project each value. The body still needs no check when the iterable is empty. [Header check](../../src/expand.odin#L89), [element binding](../../src/expand.odin#L128), [destructuring](../design.md#destructuring), [element bindings](../design.md#element-bindings).
 

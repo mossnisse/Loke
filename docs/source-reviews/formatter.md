@@ -2,7 +2,7 @@
 
 ## Confirmed formatting gaps
 
-### P2. Formatting can make a valid statement unparsable
+### P2. Formatting can make a valid statement unparsable — fixed
 
 The spacing rule removes the gap between a closing brace and a following `(`. After a `parallel` block, that gap separates two statements. The parser rejects an immediately adjacent `(` with `L0261`. The post-format lexer check accepts the result because the token spellings match. Preserve the separator at this boundary and check that the formatted output still parses before returning it to the CLI or editor. [Spacing](../../src/formatter.odin#L483), [token check](../../src/formatter.odin#L70), [parallel parsing](../../src/parser.odin#L1970), [formatting contract](../comments.md#formatting).
 
@@ -14,7 +14,7 @@ main :: proc() { parallel {} (f)(); }
 
 Running `lokec -fmt` succeeds and writes `parallel {}(f)();`. Running `lokec -fmt-check` on that output reports `L0261`.
 
-### P3. Flat `when` layout depends on the first token of the line
+### P3. Flat `when` layout depends on the first token of the line — fixed
 
 `flat_when` recognizes a file-scope `when` or its `else` by whether the line started with `when` or `}`. A flat `else` written on its own line gains a tab on every declaration. Conversely, when `} R :: struct {` follows a file-scope procedure, a column-zero field stays there because the line starts with `}`. Keep the exception tied to the actual `when` branch or its `else`. [Flat layout test](../../src/formatter.odin#L353), [indentation rules](../comments.md#formatting).
 

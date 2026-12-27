@@ -2,7 +2,7 @@
 
 ## Confirmed specification gaps
 
-### P2. A failed specialized method bound hides a viable general method
+### P2. A failed specialized method bound hides a viable general method — fixed
 
 Installation ranks the matching blocks and admits their members before it checks method bounds. The specialized declaration causes the general declaration to be discarded. When the specialized method's `where` clause fails, neither method remains visible. A failed bound excludes that method from the instantiation, leaving the general declaration available. Preserve potential fallbacks until member bounds are settled. Keep the existing hook-before-ordinary-method order so a bound can still query the instance's lifecycle. [Installation phases](../../src/generic_impl.odin#L230), [candidate admission](../../src/generic_impl.odin#L502), [bound exclusion](../../src/generic_impl.odin#L411), [where clauses](../design.md#where-clauses), [generic types](../design.md#generic-types).
 
@@ -23,7 +23,7 @@ main :: proc() {
 
 `lokec.exe -emit-ll` reports `L0363` with a note about the specialized method's failed bound. Changing the receiver to `Cell(int, bool)` compiles. Changing the bound to `size_of(T) > 0` and asserting `9` also compiles.
 
-### P2. A package-qualified extension group admits instances of only one template
+### P2. A package-qualified extension group admits instances of only one template — fixed
 
 The first public generic extension reserves a package-scope procedure group bearing its template ID. A second public extension of the same name on another generic template gets no separate group, and its instances cannot join the existing one. The exported name should include every instance of both extensions. Recognize package groups created for generic extensions independently of their first template, preserving the precedence of other package-owned declarations. [Group registration](../../src/generic_impl.odin#L163), [instance enrollment](../../src/generic_impl.odin#L591), [public extension lookup](../design.md#methods-and-implementation-blocks), [existing package-name precedence test](../../tests/pkg/generic_extension_name_order/main.loke#L6).
 

@@ -4,7 +4,7 @@ Reviewed at `a88166a4`. Verification used focused `lokec.exe -emit-ll` probes an
 
 ## Confirmed specification gaps
 
-### P2. Operator groups reject valid inferred-generic members
+### P2. Operator groups reject valid inferred-generic members — fixed
 
 `resolve_operator_declaration` validates every group member by counting its resolved parameters. An inferred-generic procedure is still a template with no resolved parameters, so the group reports `L0416` with a count of zero. Direct generic operator declarations already check written arity and reject written compile-time parameters before inference. Use that written check for generic group members too. Validate the selected instance's operator signature against the group's symbol, since the member may also serve as an ordinary procedure outside the group. [Group validation](../../src/operators.odin#L43), [template validation](../../src/operators.odin#L76), [resolved arity](../../src/operators.odin#L161), [operator declarations](../design.md#operator-declarations), [overload groups](../design.md#explicit-procedure-overloading).
 
@@ -22,7 +22,7 @@ main :: proc() {
 
 The compiler reports `L0416` on the group declaration. Marking `plus` itself `operator(+)` and omitting the group compiles, as does a group whose member has concrete parameter types.
 
-### P2. A generic declaration can bypass the delegation redeclaration check
+### P2. A generic declaration can bypass the delegation redeclaration check — fixed
 
 `delegate_one` checks whether the distinct type already declares the operator, but `delegation_neighbours` discards every generic candidate first. An operator template owned by the same implementation block is still a written declaration. Check the owning declaration before filtering to concrete overloads for signature comparisons. Use the resulting diagnostic at the delegate site, including when neither overload is called. [Redeclaration check](../../src/operators.odin#L915), [candidate filter](../../src/operators.odin#L943), [delegating operators](../design.md#delegating-operators).
 
@@ -38,7 +38,7 @@ main :: proc() {}
 
 The compiler emits IR. Replacing `$T` with `W` diagnoses the redeclaration with `L0420`. Adding a call `W(1) + W(2)` to the generic version instead reports an ambiguity between two generated delegates.
 
-### P3. Membership overloads can return a distinct boolean type
+### P3. Membership overloads can return a distinct boolean type — fixed
 
 `validate_operator_signature` uses `type_is_boolean`, which accepts any distinct type whose underlying kind is `bool`. The resulting membership expression keeps that distinct type. The specification gives `in` the result type `bool`; validate that exact signature for `operator(in)`. The same check should enforce the comparison operator result shape already stated in the diagnostic. [Result validation](../../src/operators.odin#L178), [boolean classification](../../src/types.odin#L105), [operator precedence](../design.md#operator-precedence).
 
