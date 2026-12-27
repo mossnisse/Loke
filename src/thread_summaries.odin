@@ -51,9 +51,16 @@ Thread_Exit_Drop :: struct {
 	use:      Region_Set,
 }
 
+// A global a body lends (`note_lent_global`), and the first place that does.
+@(private = "file")
+Lent_Global :: struct {
+	global: Symbol_Id,
+	span:   Span,
+}
+
 // One body's thread facts: its own part, apart from the callbacks it calls,
 // then all of it; per called parameter, the regions of what it passes there;
-// and what each of its calls takes in.
+// what each of its calls takes in; and the globals it lends.
 @(private = "file")
 Thread_Body :: struct {
 	reach:       Effect_List,
@@ -63,6 +70,7 @@ Thread_Body :: struct {
 	regions:     []Region_Set,
 	calls:       []Effect_Call,
 	parts:       [][]Call_Part,
+	lends:       [dynamic]Lent_Global,
 }
 
 // design.md "Shared ownership": the runtime's handle operations reach their
@@ -168,36 +176,29 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Bo
 	}
 	c.thread_facts_pending = true
 	defer c.thread_facts_pending = false
+	Pass :: struct {
+		facts:  []Thread_Body,
+		wanted: []bool,
+	}
+	pass := Pass{facts, wanted}
+	ok = run_body_pass(k, len(c.checked_bodies), &pass, proc(k: ^Checker, pass: ^Pass, position: int, results: mem.Allocator) {
+		body := k.c.checked_bodies[position]
+		index, found := k.c.effect_program.index_of[body.literal.symbol]
+		if body.clean && found && (pass.wanted == nil || pass.wanted[index]) {
+			collect_body_facts(k, body.literal, &pass.facts[index], results)
+		}
+	})
+	if !ok {
+		return nil, false
+	}
 	for body in c.checked_bodies {
-		if analysis_abandoned(c) {
-			return nil, false
-		}
-		index, found := program.index_of[body.literal.symbol]
-		if !body.clean || !found || (wanted != nil && !wanted[index]) {
-			continue
-		}
-		graph := build_flow_graph(k, body.literal, .Prov_Summary)
-		own := &facts[index]
-		handle := runtime_handle_operation(c, body.literal.symbol)
-		own.use = graph.allocator_use
-		if handle {
-			unknown_as_receiver(&own.use)
-		}
-		own.calls = make([]Effect_Call, len(graph.effect_calls), context.temp_allocator)
-		own.parts = make([][]Call_Part, len(graph.effect_calls), context.temp_allocator)
-		for call, position in graph.effect_calls {
-			kept := call
-			kept.args = nil
-			kept.regions = clone_regions(call.regions, context.temp_allocator)
-			if handle {
-				handle_call_regions(c, &kept)
+		if index, found := program.index_of[body.literal.symbol]; found {
+			for lent in facts[index].lends {
+				if lent.global not_in c.lent_globals {
+					c.lent_globals[lent.global] = lent.span
+				}
 			}
-			own.calls[position] = kept
-			own.parts[position] = call_parts(c, body.literal.symbol, kept, open = false)
 		}
-		// Solved last: the solve's storage is the graph's.
-		body_global_reach(k, graph, &own.reach)
-		free_all(c.analysis_allocator)
 	}
 	for member, position in program.supplied {
 		index := len(program.bodies) - len(program.supplied) + position
@@ -214,6 +215,34 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Bo
 	return facts, true
 }
 
+// One body's own facts, in `allocator`.
+@(private = "file")
+collect_body_facts :: proc(k: ^Checker, literal: ^Expr_Proc, own: ^Thread_Body, allocator: mem.Allocator) {
+	c := k.c
+	defer free_all(c.analysis_allocator)
+	graph := build_flow_graph(k, literal, .Prov_Summary)
+	handle := runtime_handle_operation(c, literal.symbol)
+	own.use = graph.allocator_use
+	if handle {
+		unknown_as_receiver(&own.use)
+	}
+	own.calls = make([]Effect_Call, len(graph.effect_calls), allocator)
+	own.parts = make([][]Call_Part, len(graph.effect_calls), allocator)
+	for call, position in graph.effect_calls {
+		kept := call
+		kept.args = nil
+		kept.regions = clone_regions(call.regions, allocator)
+		if handle {
+			handle_call_regions(c, &kept, allocator)
+		}
+		own.calls[position] = kept
+		own.parts[position] = slice.clone(call_parts(c, literal.symbol, kept, open = false), allocator)
+	}
+	// Solved last: the solve's storage is the graph's.
+	own.lends = make([dynamic]Lent_Global, allocator)
+	body_global_reach(k, graph, own)
+}
+
 // design.md "Globals while tasks run": the globals whose
 // stored carriers the body itself reaches, from each `Reach` event and from
 // what it returns or stores where another body may reach through it. A
@@ -221,7 +250,7 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Bo
 // global's own storage when that holds carriers, or the global's own slot,
 // which another call may have refilled. A `@(synchronized)` variable's package
 // vouches for every access through it.
-body_global_reach :: proc(k: ^Checker, graph: ^Flow_Graph, out: ^Effect_List) {
+body_global_reach :: proc(k: ^Checker, graph: ^Flow_Graph, own: ^Thread_Body) {
 	state := Prov_Solve{graph = graph, k = k}
 	if !prepare_state(&state) {
 		return
@@ -235,7 +264,7 @@ body_global_reach :: proc(k: ^Checker, graph: ^Flow_Graph, out: ^Effect_List) {
 			#partial switch event.kind {
 			case .Reach, .Escape, .Retain, .Publish:
 				for slot in event.sources {
-					note_reached_globals(&state, slot, event.span, out, lends = event.kind != .Reach)
+					note_reached_globals(&state, slot, event.span, &own.reach, event.kind == .Reach ? nil : &own.lends)
 				}
 			}
 			run_prov_event(&state, event, state.reach, state.ended)
@@ -250,12 +279,12 @@ body_global_reach :: proc(k: ^Checker, graph: ^Flow_Graph, out: ^Effect_List) {
 // effect does not vouch for such a global. A borrow that stays in its body is
 // a loan there, which a spawn holds until the join when the task is given it.
 @(private = "file")
-note_lent_global :: proc(c: ^Compiler, global: Symbol_Id, span: Span) {
-	if global == INVALID_SYMBOL || global in c.lent_globals {
-		return
+note_lent_global :: proc(c: ^Compiler, lends: ^[dynamic]Lent_Global, global: Symbol_Id, span: Span) {
+	for lent in lends {
+		if lent.global == global { return }
 	}
 	if global_is_lendable(c, global) {
-		c.lent_globals[global] = span
+		append(lends, Lent_Global{global, span})
 	}
 }
 
@@ -271,7 +300,7 @@ global_is_lendable :: proc(c: ^Compiler, global: Symbol_Id) -> bool {
 // leave the statement, also each global whose own storage they borrow
 // (`note_lent_global`).
 @(private)
-note_reached_globals :: proc(state: ^Prov_Solve, slot: int, span: Span, out: ^Effect_List, lends := false) {
+note_reached_globals :: proc(state: ^Prov_Solve, slot: int, span: Span, out: ^Effect_List, lends: ^[dynamic]Lent_Global = nil) {
 	graph := state.graph
 	c := state.k.c
 	source := Effect_Source{span = span, precision = state.precision[slot]}
@@ -285,8 +314,8 @@ note_reached_globals :: proc(state: ^Prov_Solve, slot: int, span: Span, out: ^Ef
 		} else if root.kind == .Static || root.kind == .Thread_Local {
 			add_reached_global(c, out, root.symbol, source)
 		}
-		if lends && root.kind == .Static {
-			note_lent_global(c, root.symbol, span)
+		if lends != nil && root.kind == .Static {
+			note_lent_global(c, lends, root.symbol, span)
 		}
 	}
 }
@@ -304,13 +333,13 @@ add_reached_global :: proc(c: ^Compiler, out: ^Effect_List, global: Symbol_Id, s
 // A call in a runtime handle operation: where no argument can carry a region,
 // which reads as unknown, what the callee reaches through one is in the block.
 @(private = "file")
-handle_call_regions :: proc(c: ^Compiler, call: ^Effect_Call) {
+handle_call_regions :: proc(c: ^Compiler, call: ^Effect_Call, allocator: mem.Allocator) {
 	if call.regions == nil {
 		count := 1
 		if callee := symbol_of(c, call.callee); callee != nil {
 			count = max(len(callee.param_symbols), 1)
 		}
-		call.regions = make([]Region_Set, count, context.temp_allocator)
+		call.regions = make([]Region_Set, count, allocator)
 		for &set in call.regions {
 			set = Region_Set{unknown = true}
 		}

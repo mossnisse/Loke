@@ -634,3 +634,40 @@ The [profiling probe](../provenance_profile/main.odin), before / after:
 | `bench/geometry.loke` | 220.3 / 194.0 | 3935 / 2813 | 81.6 / 60.7 |
 | `bench/workspace` | 106.2 / 99.6 | 1551 / 1168 | 37.8 / 30.8 |
 | `bench/dense.loke` | 259.8 / 260.6 | 4164 / 4164 | 109.0 / 107.8 |
+
+## Passes over the bodies on several threads
+
+Measured on 2026-12-27 on the same machine, for the analyses that take the
+bodies on several threads
+([Passes over the bodies](../../docs/compiler-architecture.md#passes-over-the-bodies)),
+against commit `268524ef`. The program is a game of 130,000 lines that is not in
+this repository, with the tests of two of its packages. `lokec -emit-ll` with
+the two compilers taken in turn, fastest of each in seconds:
+
+| Workload | Before | After | Processor time |
+| --- | ---: | ---: | ---: |
+| The game, 15,206 bodies | 9.75 | 6.89 | 9.6 / 10.4 |
+| Tests of its simulation | 4.65 | 3.55 | 4.6 / 5.1 |
+| Tests of its saved games | 3.72 | 2.77 | 3.7 / 4.0 |
+| `examples/corpus_runner.loke` | 0.232 | 0.204 | |
+| `bench/workspace` | 0.142 | 0.119 | |
+| `bench/geometry.loke` | 0.283 | 0.241 | |
+| `bench/dense.loke` | 0.320 | 0.252 | |
+
+The last four take 0% to 9% more processor cycles. Peak working set grows by at
+most 1% for the game and 3% for the others. Before, the global effects took about 10% of
+the game's time, the thread facts 10%, and the diagnosing builds 12%; settling the
+result summaries, which stays on one thread, takes 18%.
+
+The language server, built with `-o:speed`, from an edit to the report on it, at
+`268524ef` and with this and the three commits after it: 9.7 / 6.6 seconds in the game's
+root package, 3.5 / 2.4 in the saved games' package, and 0.29 / 0.28 in
+`bench/workspace`. Names are answered as soon as before, in 3.4, 1.2, and 0.23
+seconds, since the analyses come after them.
+
+One other change was measured and not kept. On Windows `core:os` opens each entry
+of a directory it lists, for a file ID the compiler does not read. A listing by
+`FindFirstFileW` alone looked like a quarter of a cold run in a profile, but the time
+was the virus scanner's at each file's first opening, which reading the file then
+pays: the game's front end and the language server on `bench/workspace` each got
+1% to 3% faster.

@@ -117,10 +117,9 @@ dyn_has_format_slot :: proc(c: ^Compiler, view: Type_Id) -> bool {
 	if writer == INVALID_TYPE || options == INVALID_TYPE {
 		return false
 	}
-	wanted := intern_identifier(c, "format")
 	for member in type_of(c, view).members {
 		sym := symbol_of(c, member)
-		if sym != nil && sym.synth == .Dyn_Forward && sym.name == wanted &&
+		if sym != nil && sym.synth == .Dyn_Forward && identifier_text(c, sym.name) == "format" &&
 		   formatter_signature_ok(c, sym, view, writer, options) {
 			return true
 		}
@@ -134,10 +133,9 @@ written_format_member :: proc(c: ^Compiler, type: Type_Id) -> ^Symbol {
 	if info == nil {
 		return nil
 	}
-	wanted := intern_identifier(c, "format")
 	for member in info.members {
 		sym := symbol_of(c, member)
-		if sym != nil && sym.synth == .None && !sym.bound_excluded && sym.name == wanted {
+		if sym != nil && sym.synth == .None && !sym.bound_excluded && identifier_text(c, sym.name) == "format" {
 			return sym
 		}
 	}

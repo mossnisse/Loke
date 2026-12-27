@@ -110,8 +110,8 @@ require_const :: proc(k: ^Checker, e: Expr, what: string, code := "L0340") -> (o
 // escapes evaluation. The result is the caller's to reorder. A constant is
 // already frozen, and reading its parts runs nothing.
 evaluate_static_elements :: proc(k: ^Checker, e: Expr, what: string) -> (out: []Const_Value, success: bool) {
-	if base := expr_base(e); base.const_value.aggregate != nil {
-		out = slice.clone(base.const_value.aggregate.elements, k.c.semantic_allocator)
+	if aggregate := const_aggregate(expr_base(e).const_value); aggregate != nil {
+		out = slice.clone(aggregate.elements, k.c.semantic_allocator)
 		return out, true
 	}
 	ev := Evaluator{k = k, origin = expr_span(e), what = what}
@@ -624,7 +624,9 @@ eval_release_tables :: proc(ev: ^Evaluator, value: Const_Value) {
 @(private = "file")
 scalar :: proc(cv: Const_Value, type: Type_Id) -> Eval_Value {
 	value := Eval_Value{constant = cv, type = type}
-	value.aggregate = nil
+	if value.kind == .Aggregate {
+		value.aggregate = nil
+	}
 	return value
 }
 
@@ -2058,7 +2060,9 @@ eval_hash :: proc(ev: ^Evaluator, value: Eval_Value, type: Type_Id, seed: u64, s
 			return eval_hash(ev, value.elements[0], payload, tagged, span)
 		}
 	}
-	eval_bulk_step(ev, span, len(value.text), EVAL_TEXT_PER_STEP) or_return
+	if value.kind == .String {
+		eval_bulk_step(ev, span, len(value.text), EVAL_TEXT_PER_STEP) or_return
+	}
 	frozen := freeze(ev, value, ev.alloc) or_return
 	// design.md "`type` and `typeid`": a `typeid_of(T)` has no number yet.
 	if underlying_kind(c, type) == .Typeid {

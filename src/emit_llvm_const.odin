@@ -145,17 +145,18 @@ const_is_zero :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> bool {
 		return value.aggregate.variant == 0 &&
 			(len(value.aggregate.elements) == 0 || const_is_zero(e, value.aggregate.elements[0], info.variants[0]))
 	case .Array, .Simd:
-		if value.aggregate == nil {
+		aggregate := const_aggregate(value)
+		if aggregate == nil {
 			return true
 		}
-		for element in value.aggregate.elements {
+		for element in aggregate.elements {
 			if !const_is_zero(e, element, info.element) {
 				return false
 			}
 		}
 		return true
 	case .Struct:
-		if value.aggregate == nil {
+		if const_aggregate(value) == nil {
 			return true
 		}
 		for field, index in info.fields {
@@ -328,8 +329,8 @@ sequence_constant :: proc(e: ^Emitter, value: Const_Value, count: int, element: 
 // An element of `value`; a missing one is the inert all-zero constant.
 @(private = "file")
 const_element :: proc(value: Const_Value, index: int) -> Const_Value {
-	if value.aggregate != nil && index < len(value.aggregate.elements) {
-		return value.aggregate.elements[index]
+	if aggregate := const_aggregate(value); aggregate != nil && index < len(aggregate.elements) {
+		return aggregate.elements[index]
 	}
 	return {}
 }
@@ -604,7 +605,7 @@ const_operand :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string 
 	if !large && !const_needs_image(e, value, type) {
 		return llvm_const(e, value, type)
 	}
-	key := Spelled_Constant{value.aggregate, type, false}
+	key := Spelled_Constant{const_aggregate(value), type, false}
 	name, known := e.spelled[key]
 	if !known {
 		mutable := e.mutable_literals
@@ -705,7 +706,8 @@ f32_pattern_as_f64 :: proc(pattern: u32) -> u64 {
 @(private = "file")
 carrier_is_zero :: proc(value: Const_Value, info: ^Type_Info) -> bool {
 	if info.kind == .Slice {
-		return value.aggregate == nil || len(value.aggregate.elements) == 0
+		aggregate := const_aggregate(value)
+		return aggregate == nil || len(aggregate.elements) == 0
 	}
 	return value.kind != .String || (value.text == "" && info.kind != .CString_View)
 }

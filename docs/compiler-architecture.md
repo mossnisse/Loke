@@ -196,6 +196,43 @@ do: every read of a settling summary records its callee
 `-define:LOKE_RECHECK_PROVENANCE=true` also builds the diagnosing graph of each
 body reported from its summary round, and stops where the two reports differ.
 
+### Passes over the bodies
+
+Three of the whole-program analyses look at each checked body by itself: the one
+collecting global effects (`collect_body_effects`), the thread facts
+(`collect_thread_facts`), and the diagnosing builds (`diagnose_bodies`).
+`run_body_pass` in [body_pass.odin](../src/body_pass.odin) gives their bodies to
+several threads, one for each hundred bodies up to the machine's processors and
+eight. Settling result summaries is not one of them, since a body reads what the
+bodies visited before it left. The rules that make the outcome the same on any
+number of threads:
+
+- **The checked program is read only.** Each thread has a `Compiler` of its own, a
+  copy that shares the program's tables, so nothing may be added to one: a pass
+  interns no type or identifier and settles no declaration. The types a pass would
+  otherwise intern on demand are interned ahead (`intern_plain_procedure_types`,
+  `intern_value_types`). `assert_program_unchanged` compares every table's extent
+  after the pass and stops the compiler, naming the field, when one grew.
+- **Answers worked out on demand are cached per thread.** `Type_Caches` holds those
+  about types, and `Effect_Caches` those about indirect calls. A thread starts with a
+  copy of them. An entry is complete before it is stored and is not written again, so
+  what it points to is shared. A new lazily filled cache belongs in one of them; one kept in a
+  type, symbol, or syntax node would be written by two threads at once, as
+  `Type_Info.size_state` would be were it not settled before the pass begins.
+- **Findings are stored by body and taken up in the bodies' order** by the calling
+  thread, diagnostics included (`take_diagnostics`). Nothing depends on which thread
+  took a body.
+
+The caller's thread takes bodies too, and it alone asks `analysis_poll`. Findings,
+cache entries, and diagnostics go to allocators the threads share: the context's two,
+the semantic arena's, and the diagnostics'. A pass starts threads only where each is
+one it knows to take a lock (`allocators_take_locks`), as a session's arenas, the
+process heap, and `mem.Tracking_Allocator` do. The temporary storage
+of `analyze` is the thread's own and is released after each body. Small programs run
+on one thread. Build with `-define:LOKE_ANALYSIS_THREADS=4` to have every program take
+that many, and with `-define:LOKE_RECHECK_PROVENANCE=true` to have the first rule
+checked on one thread as well.
+
 ### Normalized provenance input
 
 The construction walk (`walk_flow_expr` and the provenance helpers it calls) is
@@ -323,7 +360,7 @@ records.
 | --- | --- |
 | Batch inputs | Process-owned source buffers and diagnostics; one syntax arena per parsed file. |
 | Semantic arena | Stores, interned data, specializations, cloned syntax, and frozen constants. Incremental inputs, syntax, and diagnostics also live here for checkpointing. |
-| Analysis arena | Disposable ownership/provenance graphs, reclaimed after analysis. It and the two provenance replay arenas beside it are `Scratch_Arena`s ([scratch_arena.odin](../src/scratch_arena.odin)): each reserves one large range, so the reset after each body keeps its pages instead of returning them to the system, chains further ranges for a body that outgrows it and releases them at the next reset, and takes no lock, since only the thread checking the compilation allocates there. |
+| Analysis arena | Disposable ownership/provenance graphs, reclaimed after analysis. It and the two provenance replay arenas beside it are `Scratch_Arena`s ([scratch_arena.odin](../src/scratch_arena.odin)): each reserves one large range, so the reset after each body keeps its pages instead of returning them to the system, chains further ranges for a body that outgrows it and releases them at the next reset, and takes no lock, since one thread allocates there: each thread of a [pass over the bodies](#passes-over-the-bodies) has its own. |
 | CTFE scratch | Bounded frames and mutable values; escaping constants are frozen into semantic storage. |
 | Emission arena | LLVM text, temporary maps, layout probes, and toolchain scratch; released with the compilation. |
 | Session arenas | Copied configuration, scratch, queries, and statistics; see [sessions](#reusable-batch-sessions). |
@@ -1545,6 +1582,8 @@ be file-private. Paths below are relative to `src/`.
 | `proc_contracts.odin` | Inferred callback result contracts and checked substitution bounds. |
 | `precision.odin` | Why a provenance path was merged, for diagnostics; a flagged step also no longer names one place. |
 | `prov_paths.odin` | Projection paths, the steps from a root's storage to a place in it, and how two paths compare. |
+| `body_pass.odin` | A pass that looks at each checked body by itself, on several threads ([Passes over the bodies](#passes-over-the-bodies)). |
+| `fact_index.odin` | Finds the entry of a storage's facts that another merges into, by hash where the list is long. |
 | `borrow_program.odin` | The whole program's provenance: result summaries settled over a worklist of callers, declared escape contracts, then each body's diagnostics, from its last summary round or a graph of their own. |
 | `borrow.odin` | The provenance solver: roots, loans, and slots; reaching loans, links, publication, and liveness in one body. |
 | `borrow_tables.odin` | What the solver keeps at block boundaries, in pages shared between neighbors and interned rows, and the bit-row primitives and joins over them. |
@@ -2081,7 +2120,9 @@ session arenas, and optional package checkpoints. CLI presentation stays in
 | `destroy_session(&s)` | Release all owned storage. Safe on zeroed sessions, after failures, and repeatedly. |
 
 Do not copy a live session or `Compiler`: allocator pointers refer into them.
-The allocator captured at initialization must outlive the session. Configuration
+The allocator captured at initialization must outlive the session. One the compiler
+does not know to take a lock keeps a check on one thread
+([Passes over the bodies](#passes-over-the-bodies)). Configuration
 is fixed; create a new session to change it. Operations require exclusive access
 except for the concurrent queries described below.
 

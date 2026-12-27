@@ -604,13 +604,18 @@ prov_add_region_content :: proc(graph: ^Flow_Graph, storage: Storage_Id, entry: 
 	if inserted {
 		content^ = make([dynamic]Prov_Region_Content, 0, 2, graph.alloc)
 	}
-	for &known in content {
-		if prov_region_content_covers(known, entry) {
-			region_merge(&known.region, region)
-			return
-		}
+	at := find_fact(&graph.region_index, storage, content[:], entry, hash_region_content, prov_region_content_covers)
+	if at < len(content) {
+		region_merge(&content[at].region, region)
+	} else {
+		append(content, prov_clone_region_content(entry, region, graph.alloc))
 	}
-	append(content, prov_clone_region_content(entry, region, graph.alloc))
+}
+
+// Of what `prov_region_content_covers` needs alike; what a copy is from it does not.
+@(private)
+hash_region_content :: proc(entry: Prov_Region_Content) -> u64 {
+	return hash_path(u64(entry.handle) | u64(entry.own) << 1, entry.path)
 }
 
 // Whether `entry` merges into `known` and adds only its region: both record the

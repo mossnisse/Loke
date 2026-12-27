@@ -174,15 +174,16 @@ bind_static :: proc(k: ^Checker, name: Name, value: Const_Value, type: Type_Id) 
 @(private = "file")
 static_element_text :: proc(c: ^Compiler, value: Const_Value, type: Type_Id) -> string {
 	info := underlying_info(c, type)
-	if value.aggregate != nil && info != nil && info.kind == .Struct && len(info.fields) == 2 {
+	aggregate := const_aggregate(value)
+	if aggregate != nil && info != nil && info.kind == .Struct && len(info.fields) == 2 {
 		element := symbol_of(c, info.fields[ELEMENT_FIRST]).type
 		if type == indexed_element_type(c, element) {
-			return static_element_text(c, value.aggregate.elements[ELEMENT_FIRST], element)
+			return static_element_text(c, aggregate.elements[ELEMENT_FIRST], element)
 		}
 	}
 	// Every descriptor puts its name first.
-	if type_is_descriptor(c, type) && value.aggregate != nil && len(value.aggregate.elements) > META_NAME {
-		return value.aggregate.elements[META_NAME].text
+	if type_is_descriptor(c, type) && aggregate != nil && len(aggregate.elements) > META_NAME {
+		return aggregate.elements[META_NAME].text
 	}
 	if member := symbol_of(c, enum_member_by_value(c, type, value)); member != nil {
 		return identifier_text(c, member.name)
