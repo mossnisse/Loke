@@ -730,10 +730,22 @@ prov_overwritten_drop_use :: proc(graph: ^Flow_Graph, type: Type_Id, root: Root_
 // `held`, so it may write through each mutable carrier there.
 @(private)
 prov_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
-	c := graph.k.c
-	if type_drop_runs_hook(c, type) && (type_carries_borrow(c, type).mutable || type_leads_to_mutable(c, type)) {
+	if type_drop_runs_hook(graph.k.c, type) && prov_type_hands_over_mutable(graph.k.c, type) {
 		prov_write_held(graph, held, id, span, "drop")
 	}
+}
+
+// `prov_hook_writes` for a `hook(copy)`, given the value a copy is made of.
+@(private)
+prov_copy_hook_writes :: proc(graph: ^Flow_Graph, held: []int, type: Type_Id, id: Symbol_Id, span: Span) {
+	if prov_type_hands_over_mutable(graph.k.c, type) && len(type_copy_hooks(graph.k.c, type)) > 0 {
+		prov_write_held(graph, held, id, span, "copy")
+	}
+}
+
+@(private = "file")
+prov_type_hands_over_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return type_carries_borrow(c, type).mutable || type_leads_to_mutable(c, type)
 }
 
 @(private)

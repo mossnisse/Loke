@@ -657,6 +657,7 @@ COPY_HOOK_REGIONS := [2]Region_Set{}
 prov_copy_of_held_effects :: proc(graph: ^Flow_Graph, type: Type_Id, loans: []int, span: Span) {
 	if prov_copy_effects(graph, type, span) && len(loans) > 0 {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = loans, span = span})
+		prov_copy_hook_writes(graph, loans, type, INVALID_SYMBOL, span)
 	}
 }
 
@@ -672,11 +673,14 @@ prov_repeated_element_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Composite, li
 }
 
 // design.md "Destructuring": a place destructure copies each retained field and
-// never calls the containing record's hook, so each cloned field counts alone.
-prov_destructure_copy_effects :: proc(graph: ^Flow_Graph, plan: ^Destructure, operand: Expr) {
+// never calls the containing record's hook, so each cloned field counts alone. The
+// operand holds `loans`.
+prov_destructure_copy_effects :: proc(graph: ^Flow_Graph, plan: ^Destructure, operand: Expr, loans: []int) {
+	span := expr_span(operand)
 	for cloned, index in plan.clones {
 		if field := symbol_of(graph.k.c, plan.fields[index]); cloned && field != nil {
-			prov_copy_effects(graph, field.type, expr_span(operand))
+			held := prov_project_content(graph, loans, plan.record, {proj_field(int(field.index))}, field.type, span)
+			prov_copy_of_held_effects(graph, field.type, held, span)
 		}
 	}
 }

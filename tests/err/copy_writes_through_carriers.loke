@@ -1,0 +1,94 @@
+// design.md "Weakening and reborrows": a copy that runs a written `hook(copy)` is a call given
+// the value, so it may write through each mutable carrier the value holds, whether the copy is
+// written, implicit, or of a part, and a view of what one points to may not be in use across it.
+package main;
+
+Items :: [dynamic]int;
+Row :: struct { items: ^mut Items }
+impl Row {
+	copied :: hook(copy) proc(self, allocator: Allocator) -> Result(Row, Allocator_Error) {
+		self.items^.clear();
+		return .ok(Row{self.items});
+	}
+}
+Plain :: struct { items: ^mut Items, text: string }
+Pair :: struct { row: Row, count: int }
+Kept :: union { row: Row, count: int }
+
+read :: proc(view: []int) { assert(view[0] == 1); }
+
+written :: proc(row: inout Row) {
+	view := row.items^[:];
+	_ = row.clone();
+	read(view);
+}
+
+fallible :: proc(row: inout Row) {
+	view := row.items^[:];
+	_ = row.try_clone();
+	read(view);
+}
+
+container :: proc(rows: inout [dynamic]Row) {
+	view := rows[0].items^[:];
+	_ = rows.clone();
+	read(view);
+}
+
+looked_up :: proc(rows: inout map[int]Row) {
+	view := rows[0].items^[:];
+	_ = rows.lookup_value(0);
+	read(view);
+}
+
+boxed :: proc(row: inout Row) {
+	view := row.items^[:];
+	_ = box(row);
+	read(view);
+}
+
+inserted :: proc(row: inout Row) {
+	view := row.items^[:];
+	{ rows := [dynamic]Row{}; rows.append(row); }
+	read(view);
+}
+
+unwrapped :: proc(row: inout Option(Row)) {
+	view: []int = {};
+	if (case .some(held) = row) { view = held.items^[:]; }
+	_ = row or_else panic("none");
+	read(view);
+}
+
+extracted :: proc(kept: inout Kept) {
+	view: []int = {};
+	if (case .row(held) = kept) { view = held.items^[:]; }
+	_ = kept.as(.row);
+	read(view);
+}
+
+destructured :: proc(pair: inout Pair) {
+	view := pair.row.items^[:];
+	{ row, _ := pair; }
+	read(view);
+}
+
+returned :: proc(row: inout Row) -> Row {
+	view := row.items^[:];
+	defer read(view);
+	return row;
+}
+
+// A generated copy writes nothing, and one made before the view or after its last use is
+// no conflict.
+legal :: proc(plain: inout Plain, row: inout Row) {
+	view := plain.items^[:];
+	_ = plain.clone();
+	read(view);
+	_ = row.clone();
+	after := row.items^[:];
+	read(after);
+	_ = row.clone();
+}
+
+main :: proc() {}

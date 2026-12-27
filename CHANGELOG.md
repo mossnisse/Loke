@@ -11,6 +11,11 @@ checklist.
 
 ### Breaking changes
 
+- A copy that runs a written `hook(copy)` uses the mutable pointers and views in the value it copies
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). After `view := row.items^[:];`,
+  `row.clone()`, a copy of `row` given to a container, to `box`, or to an `or_else`, and
+  `rows.lookup_value(k)` were accepted where the hook clears `row.items^`, and `view` then read freed
+  memory. It is `L0641`. Upgrade by copying before the view is taken or after its last use.
 - What a container literal allocates is in the region of its destination's `via`, and an element a
   container copies in is in the container's own ([Region tracking](docs/design.md#region-tracking)).
   After `xs: [dynamic]int via arena.allocator() = {1};`, `return xs` was accepted, and so was

@@ -1341,7 +1341,7 @@ walk_flow_decl_provenance :: proc(graph: ^Flow_Graph, d: ^Decl) {
 	walk_declared_vias(graph, d)
 	prov_note_declared_procs(graph, d)
 	if d.destructure.active {
-		prov_destructure_copy_effects(graph, &d.destructure, d.values[0])
+		prov_destructure_copy_effects(graph, &d.destructure, d.values[0], value_loans[0])
 	}
 	prov_declare(graph, d, value_loans)
 }
@@ -1536,7 +1536,7 @@ walk_flow_assign_provenance :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) {
 	prov_end_hold(graph, hold, s.rhs)
 	prov_use_earlier_values(graph, s.rhs, value_loans, stored)
 	if s.destructure.active {
-		prov_destructure_copy_effects(graph, &s.destructure, s.rhs[0])
+		prov_destructure_copy_effects(graph, &s.destructure, s.rhs[0], value_loans[0])
 	}
 	prov_assign(graph, s, value_loans)
 	prov_note_overwrites(graph, s)
@@ -2615,8 +2615,9 @@ walk_flow_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 		}
 		// It clones the payload out, of a temporary that ends with the statement.
 		prov_note_temporary(graph, v.bound[0])
-		prov_copy_effects(graph, union_variant_payload(graph.k.c, prov_type(graph, v.bound[0]), operation.index), v.span)
-		return prov_project_content(graph, loans, prov_type(graph, v.bound[0]), nil, prov_type(graph, v), v.span)
+		from, payload := prov_type(graph, v.bound[0]), union_variant_payload(graph.k.c, prov_type(graph, v.bound[0]), operation.index)
+		prov_copy_of_held_effects(graph, payload, prov_project_content(graph, loans, from, {proj_wild()}, payload, v.span), v.span)
+		return prov_project_content(graph, loans, from, nil, prov_type(graph, v), v.span)
 	case Call_Union_Construct:
 		loans: []int
 		if len(v.bound) == 1 {
