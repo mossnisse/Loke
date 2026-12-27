@@ -1334,6 +1334,9 @@ checklist.
 
 ### Fixed
 
+- A `move` parameter can be assigned what it, or another `move` parameter, held, as in `a = P{a.n,
+  a.name};` or `a = move(b);` ([Parameters](docs/design.md#parameters)). It was `L0536`, as for storage
+  the caller owns.
 - `box(same(math.wrap(u8, n)))`, `size_of(...)` of such a call, and a `foreach` over one compile, where
   `same` is generic and the argument calls a built-in of another package. It was `L0316`, or called a
   procedure of this package that has the built-in's name.
