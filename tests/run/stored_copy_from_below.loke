@@ -30,6 +30,18 @@ chain :: proc(@(escape=stored) a: ^mut Node, @(escape=stored) b: ^mut Node, @(es
 	if (case .some(next) = a^.next) { fmt.println(a^.value, next^.value); }
 }
 
+// The same where the pointers are fields: what a call stores below one parameter is not
+// held by the parameter itself, which is stored next.
+Ring :: struct { value: int, next: ^mut Ring, prev: ^mut Ring }
+join :: proc(from: ^mut Ring, @(escape=stored) to: ^mut Ring) { from^.next = to; }
+join_both :: proc(@(escape=stored) a: ^mut Ring, @(escape=stored) b: ^mut Ring, @(escape=stored) c: ^mut Ring) {
+	join(b, c);
+	a^.next = b;
+}
+ring :: proc(@(escape=stored) a: ^mut Ring, @(escape=stored) b: ^mut Ring, @(escape=stored) c: ^mut Ring) {
+	join_both(a, b, c);
+}
+
 main :: proc() {
 	third, second, first := Node{value = 3}, Node{value = 2}, Node{value = 1};
 	chain(&mut first, &mut second, &mut third);

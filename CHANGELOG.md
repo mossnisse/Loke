@@ -1156,6 +1156,10 @@ checklist.
 
 ### Fixed
 
+- A call that keeps one `@(escape=stored)` pointer in the record another points at no longer
+  counts as handing on what the other holds, where the record has two pointer fields ([Weakening
+  and reborrows](docs/design.md#weakening-and-reborrows)). Linking `b` to `c` and then `a` to `b` in
+  a procedure made each call of it `L0641`.
 - What a `return` copies out of a field, a parameter, or a payload has storage from the default
   allocator, and so has what a conditional, an `or_else`, or an `or_return` copies out of a place
   ([Region tracking](docs/design.md#region-tracking)). `return page.items`, with `page` built in a
