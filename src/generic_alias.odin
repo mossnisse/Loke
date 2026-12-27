@@ -167,7 +167,7 @@ generic_parameter_kind :: proc(k: ^Checker, applied: Applied_Parameters, at: int
 	saved := k.scope
 	k.scope = applied.scope
 	defer k.scope = saved
-	return resolve_type_reporting(k, clone_expr(k.c, parameter.type_syntax)), false
+	return resolve_type_reporting(k, clone_signature_part(k.c, parameter.type_syntax)), false
 }
 
 // design.md "Parametric aliases": the type of an alias's constant parameter that
@@ -471,7 +471,7 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 
 	scope = alias_body_scope(k, template, bindings, scope)
 	saved := enter_instance(k, template, scope)
-	body := clone_expr(k.c, template.decl.values[0])
+	body := clone_signature_part(k.c, template.decl.values[0])
 	before := k.c.error_count
 	type := resolve_type_syntax(k, body)
 	if type == INVALID_TYPE && report && k.c.error_count == before {

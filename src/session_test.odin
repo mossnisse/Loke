@@ -613,6 +613,81 @@ main :: proc() {
 	testing.expect_value(t, subject.symbol, snapshot_test_symbol(t, &s, snapshot, file, "Cell"))
 }
 
+// What a generic signature, an interface, or an alias names is checked in a copy for
+// each call or application, and is one use of the name however many there are
+// (design.md "Generics", "Interface bodies", "Parametric aliases"). `Never` is applied
+// nowhere, and `$P`'s type is its declaration's all the same.
+@(test)
+session_queries_reach_the_parts_of_signatures :: proc(t: ^testing.T) {
+	root := session_fixture(t, "signatures")
+	if root == "" { return }
+	defer remove_tree(root)
+	path := join_path({root, "unsaved", "main.loke"}, context.temp_allocator)
+	text := `package main;
+Only :: struct { x: int }
+LIMIT :: 2;
+Window :: interface($Self: type, $NN: int, $P: Only, $A: [NN]int) {
+    slot slide: proc(self: ^, by: Only, at: [LIMIT]int) -> [NN]Only;
+}
+Never :: interface($Self: type, $P: Only, $A: [LIMIT]int) { Self -> type; }
+Taker :: interface($Self: type) where size_of(Only) > LIMIT { (a: Self, b: Only) a.take(b, LIMIT) -> Only; }
+Cell :: struct($TT: type, $P: Only, $A: [LIMIT]TT) { value: TT }
+Either :: union($TT: type, $P: Only) { one: TT, other: Only }
+Fixed :: Cell($T, Only{LIMIT}, $A);
+Row :: [$N]Only;
+picked :: proc($P: Only, $A: [LIMIT]int) -> int { return P.x + A[0]; }
+sized :: proc($UU: type, $N: int = size_of(UU) + LIMIT, $S: Only = Only{LIMIT}) -> int { return N + S.x; }
+taken :: proc(x: $T) -> int where Taker(T) { return 1; }
+Tape :: struct {}
+impl Tape {
+    slide :: proc(self: ^, by: Only, at: [LIMIT]int) -> [2]Only { return {}; }
+    take :: proc(self: ^, o: Only, n: int) -> Only { return o; }
+}
+main :: proc() {
+    tape := Tape{};
+    two := (dyn Window(2, {1}, {1, 2}))(&tape);
+    _ = two.slide({}, {});
+    _ = size_of(dyn Window(3, {1}, {1, 2, 3}));
+    cell: Cell(int, {1}, {1, 2}) = {};
+    small: Cell(u8, {1}, {1, 2}) = {};
+    either: Either(int, {1}) = .one(cell.value + int(small.value));
+    _ = either;
+    fixed: Fixed(int, {1, 2}) = {};
+    row: Row(3) = {};
+    _ = picked({1}, {1, 2}) + sized(int) + sized(u8) + taken(tape) + fixed.value + row[0].x;
+}`
+	s: Compilation_Session
+	defer destroy_session(&s)
+	if !testing.expect(t, init_session(&s, session_test_config())) { return }
+	testing.expect(t, set_session_overlay(&s, path, text))
+	if !testing.expect(t, check_session(&s, path_dir(path, context.temp_allocator))) { report(&s.compiler); return }
+	snapshot, captured := session_snapshot(&s)
+	if !testing.expect(t, captured) { return }
+	file, found := query_file(&s, snapshot, path)
+	if !testing.expect(t, found) { return }
+	for name in ([]string{"Only", "LIMIT", "NN", "TT", "UU"}) {
+		between := strings.split(text, name, context.temp_allocator)
+		testing.expect(t, len(between) > 2)
+		at := 0
+		for before in between[:len(between) - 1] {
+			at += len(before)
+			defer at += len(name)
+			// Two declarations bind `TT`, so each use is asked for its own binding, which
+			// must then list it.
+			position, bound := query_at(&s, snapshot, file, u32(at))
+			testing.expectf(t, bound && position.symbol.id != INVALID_SYMBOL, "nothing is recorded for the `%s` at %d", name, at)
+			references, _ := query_references(&s, position.symbol, include_definition = true)
+			defer delete(references)
+			times := 0
+			for reference in references { times += int(reference.span.lo) == at ? 1 : 0 }
+			testing.expectf(t, times == 1, "the `%s` at %d is listed %d times", name, at, times)
+		}
+	}
+	// Applications that disagree on a constant have no one type to show.
+	_, agreed := query_at(&s, snapshot, file, u32(strings.index(text, "[NN]Only")))
+	testing.expect(t, !agreed)
+}
+
 // A path names one thing: what is on disk, then an unsaved file at it. Unsaved
 // files under a file's path do not make it a directory, an unsaved file at a
 // directory's path is no source of the package holding that directory, and a

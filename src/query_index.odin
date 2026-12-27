@@ -22,7 +22,7 @@ Query_Index :: struct {
 }
 
 // Written syntax first, then the clones and generated declarations only symbols
-// reach. Returns the regions, each `foreach` region's body, and the scopes of generic
+// reach, and the copies of signatures. Returns the regions, each `foreach` region's body, and the scopes of generic
 // parameters, in the temporary allocator like the rest of what only the walk reads.
 @(private)
 index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> (regions: []Span, loops, generics: map[Span]Span) {
@@ -37,6 +37,7 @@ index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> (regions: []Sp
 		if symbol.decl != nil { index_query_decl(&index, symbol.decl) }
 		if symbol.proc_literal != nil { index_query_expr(&index, symbol.proc_literal) }
 	}
+	for copy in c.signature_copies { index_query_expr(&index, copy) }
 	return index.regions[:], index.loops, index.generics
 }
 
@@ -430,6 +431,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 	case ^Type_Interface:
 		index_query_generics(index, v.span, v.generic_params, v.where_clauses)
 		for requirement in v.requirements {
+			index_query_region(index, requirement.span)
 			for binding in requirement.bindings { index_query_expr(index, binding.type) }
 			index_query_expr(index, requirement.expr)
 			index_query_expr(index, requirement.result)

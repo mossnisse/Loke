@@ -70,6 +70,15 @@ clone_expr :: proc(c: ^Compiler, e: Expr, rewrite := Clone_Rewrite{}) -> Expr {
 	return clone_expr_with(&cloner, e)
 }
 
+// A copy of `e`, a part of a generic signature, an interface, or an alias, to check
+// for one call or application. What it finds each name to be stays on the copy, which
+// no symbol leads to, so it is kept for the query index to read.
+clone_signature_part :: proc(c: ^Compiler, e: Expr) -> Expr {
+	copy := clone_expr(c, e)
+	append(&c.signature_copies, copy)
+	return copy
+}
+
 clone_block :: proc(c: ^Compiler, b: ^Block, rewrite := Clone_Rewrite{}) -> ^Block {
 	cloner := Cloner{c, rewrite}
 	return clone_block_with(&cloner, b)
@@ -97,9 +106,14 @@ clone_call_arguments :: proc(c: ^Compiler, list, out: []Argument) {
 	clone_arguments_into(&cloner, list, out)
 }
 
+// A requirement to check for one application, kept as `clone_signature_part` keeps its
+// copies. A slot's type is resolved from another.
 clone_requirement :: proc(c: ^Compiler, requirement: Requirement) -> Requirement {
 	cloner := Cloner{compiler = c}
-	return clone_requirement_with(&cloner, requirement)
+	copy := clone_requirement_with(&cloner, requirement)
+	for group in copy.bindings { append(&c.signature_copies, group.type) }
+	append(&c.signature_copies, copy.expr, copy.result)
+	return copy
 }
 
 // ------------------------------------------------------------------ helpers --

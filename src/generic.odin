@@ -327,7 +327,7 @@ reject_generic_parameter_type :: proc(k: ^Checker, stand_ins: ^Scope, name: Name
 	if _, reached := check_against_stand_ins(k, stand_ins, type_syntax, as_type = true); reached {
 		return false
 	}
-	type := resolve_type_syntax(k, clone_expr(k.c, type_syntax))
+	type := resolve_type_syntax(k, clone_signature_part(k.c, type_syntax))
 	if type == INVALID_TYPE {
 		if k.c.error_count == reported {
 			report_unresolved_type(k, type_syntax)
@@ -1702,7 +1702,7 @@ resolve_written_type :: proc(k: ^Checker, written: Expr) -> (type: Type_Id, fini
 		return INVALID_TYPE, false
 	}
 	defer pop(&k.c.open_signature_parts)
-	return resolve_type_syntax(k, clone_expr(k.c, written)), true
+	return resolve_type_syntax(k, clone_signature_part(k.c, written)), true
 }
 
 // Starts on a part of a generic signature, which the caller pops when done. False
@@ -2314,7 +2314,7 @@ bind_default_compile_time_argument :: proc(
 	defer pop(&k.c.open_signature_parts)
 	// Checked per call on a copy, as `twice(size_of(T))` resolves per `T`. A failure
 	// only makes the candidate inapplicable, so this is a speculation.
-	per_call := clone_expr(k.c, default)
+	per_call := clone_signature_part(k.c, default)
 	outer_caller := k.body.caller
 	k.body.caller = walk.caller
 	probe := begin_probe(k.c)

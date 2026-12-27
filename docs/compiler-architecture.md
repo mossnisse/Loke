@@ -111,7 +111,9 @@ Consumers must use these facts rather than reconstructing them.
 Generic specialization and static `foreach` clone syntax through
 `ast_clone.odin`, clear semantic annotations, then check each clone in its
 definition-site scope. An annotated template cannot serve as a fresh
-specialization.
+specialization. A part of a signature, such as a `$` parameter's type, an
+interface's slot, or an alias's body, is checked from a copy that belongs to no
+declaration: `clone_signature_part` makes it and keeps it for the query index.
 
 A parametric alias is a `Generic_Template` of kind `.Alias` that is never
 instantiated. `resolve_alias_application` binds the arguments as a record
@@ -2181,8 +2183,8 @@ results.
 ## Snapshots and queries
 
 `overlays.odin` supplies unsaved sources; `queries.odin` exposes recorded
-checking results; `query_index.odin` indexes checked syntax and committed
-generic/static-loop clones. The query arena and formatted type names are built
+checking results; `query_index.odin` indexes checked syntax, committed
+generic/static-loop clones, and the copies signatures were checked from. The query arena and formatted type names are built
 lazily on the first snapshot. Queries never resolve names, check bodies,
 instantiate generics, or enroll artifacts.
 
@@ -2471,8 +2473,8 @@ root whose snapshot has the same binding at that place contributes its recorded
 uses. Rename refuses rather than guesses: every root that loads the binding's
 file must check without errors, since references from a failed check are
 partial, and every occurrence of the old name in those roots' non-bundled
-sources must have a recorded binding, so an inactive `when` branch or an
-interface slot stops it. The new name may not capture or be captured, as
+sources must have a recorded binding, so an inactive `when` branch, a
+generic declaration nothing uses, or an interface slot's name stops it. The new name may not capture or be captured, as
 `query_visible` and each binding's `scope` show, and a field or member rename
 is checked at every selector against the members `query_selector_operand`
 records. [rename.odin](../lsp/rename.odin) states each
