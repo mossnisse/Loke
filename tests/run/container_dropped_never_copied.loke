@@ -1,0 +1,31 @@
+// A program that only ever drops a container of owners, without a copy or an
+// insertion anywhere, builds (design.md "Lifecycle hooks and resource types").
+package main;
+
+import "core:fmt";
+
+Row :: struct { cells: [dynamic]int, name: string }
+Named :: struct { name: string }
+Tree :: struct { kids: [dynamic]Tree, name: string }
+Load_Error :: union { rows: [dynamic]Row, gone }
+
+none :: proc() -> Option([dynamic]Row) { return .none; }
+count :: proc(rows: Option(map[string]Row)) -> int { return 1 if rows.find() == .none else 2; }
+take :: proc(rows: move Option([dynamic][dynamic]Row)) -> bool { return rows.find() == .none; }
+check :: proc(fails: bool) -> Status(Load_Error) {
+	if (fails) { return .err(.gone); }
+}
+load :: proc(fails: bool) -> Result(int, Load_Error) {
+	check(fails) or_return;
+	return 3;
+}
+
+main :: proc() {
+	names: Option([dynamic]Named) = .none;
+	boxed: Option([dynamic]Box(Tree)) = .none;
+	trees: Option([dynamic]Tree) = .none;
+	fixed: Option([dynamic][2]Row) = .none;
+	fmt.println(none().find() == .none, count(.none), take(.none));
+	fmt.println(names.find() == .none, boxed.find() == .none, trees.find() == .none, fixed.find() == .none);
+	fmt.println(load(false) or_else -1, load(true) or_else -1);
+}

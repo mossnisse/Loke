@@ -1334,6 +1334,10 @@ checklist.
 
 ### Fixed
 
+- A program that makes, drops, or moves a container without ever copying one or putting an element in it
+  builds ([Lifecycle hooks and resource types](docs/design.md#lifecycle-hooks-and-resource-types)). With
+  `Row` holding a `[dynamic]int`, `rows: Option([dynamic]Row) = .none;`, a union with a `map[string]Row`
+  payload, or a `Status(E)` whose error holds one was `L0405`, an internal error.
 - Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
   pointer or a view ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
   `list^.head = list^.head; bump(list);` was `L0641`, though not with `list` an `inout` parameter.
