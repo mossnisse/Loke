@@ -60,6 +60,10 @@ L0206
 @29:2
 expected a statement
 a variable is declared `name := value;` or `name: Type = value;`
+L0206
+@29:17
+expected a statement
+a local may always be assigned again, so it is declared `name := value;`
 L0216
 @30:8
 expected `;` after the statement

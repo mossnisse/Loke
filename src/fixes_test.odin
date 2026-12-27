@@ -44,6 +44,7 @@ corrections_edit_the_source :: proc(t: ^testing.T) {
 		{"Compare with `==`", "main :: proc() { a := 1; if (a = 2) { } }", "main :: proc() { a := 1; if (a == 2) { } }"},
 		{"Write `!( in )`", "main :: proc() { if (a not in b) { } }", "main :: proc() { if (!(a in b)) { } }"},
 		{"Write `x := ...`", "main :: proc() { let mut x = 1; }", "main :: proc() { x := 1; }"},
+		{"Remove `mut`", "main :: proc() { mut x := 1; }", "main :: proc() { x := 1; }"},
 		{"Write `foreach (...)`", "main :: proc() { for i in 0..<3 { } }", "main :: proc() { foreach (i in 0..<3) { } }"},
 		{"Write `foreach`", "main :: proc() { m: map[int]int = {}; for (k, v in m) { } }", "main :: proc() { m: map[int]int = {}; foreach (k, v in m) { } }"},
 		{"Put the header in parentheses", "main :: proc() { a := 1; if a == 2 { } }", "main :: proc() { a := 1; if (a == 2) { } }"},

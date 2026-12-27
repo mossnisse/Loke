@@ -49,6 +49,7 @@ Parser :: struct {
 	// The next `{` opens a body, not a composite literal: a `where` declaration's,
 	// or a header's that lost its `(`.
 	no_composite:   bool,
+	statement_at:   u32, // where the statement after a `.` that ends its line begins, once one does
 	// Lets a written type be the whole of a value; `parse_postfix` consumes it.
 	type_value:     bool,
 	// Silences diagnostics while frames unwind from the depth limit.
@@ -328,10 +329,68 @@ fix_marked :: proc(p: ^Parser, mark: int, title: string, edits: ..Text_Edit) {
 // written, and is retagged as the name it is read as.
 @(private = "file")
 expect_member_name :: proc(p: ^Parser, code: string, what: string) -> (Token, bool) {
+	if next_statement_follows(p) {
+		p.statement_at = current(p).lo
+		parse_error(p, span_of(p, current(p)), code, fmt_found(p, current(p)), "expected %s", what)
+		return current(p), false
+	}
 	if reserved_keyword(current(p).kind) {
 		return take_as(p, .Ident), true
 	}
 	return expect(p, .Ident, code, what)
+}
+
+// Whether the statement that cut an expression off at a `.` begins here.
+@(private = "file")
+at_cutting_statement :: proc(p: ^Parser) -> bool {
+	return p.statement_at > 0 && current(p).lo == p.statement_at
+}
+
+// Whether what stands here, on a line after the `.` it follows, begins the next statement,
+// as after a half-typed `if (r.`. Only where the program has an error either way: no `:=`,
+// name, literal, or block follows a member.
+@(private = "file")
+next_statement_follows :: proc(p: ^Parser) -> bool {
+	t, next := current(p), peek_token(p, 1)
+	if p.last.kind != .Period || !line_ends_between(p, p.last, t) {
+		return false
+	}
+	#partial switch t.kind {
+	case .Ident:
+		after := peek_token(p, 2)
+		return next.kind == .Colon && (after.kind == .Assign || after.kind == .Colon) && next.hi == after.lo
+	case .Return, .Defer, .Errdefer, .Mut, .Case, .Static, .Thread_Local:
+		#partial switch next.kind {
+		case .Int, .Float, .String, .Raw_String, .Rune:
+			return true
+		case .Ident:
+			word := text_of(p, next)
+			return word != "where" && word != "via"
+		}
+	case .If, .For, .Foreach, .Switch, .When:
+		// `T.map(int){1}` is a literal, which holds no statement.
+		body := next.kind == .Lparen ? matching_offset(p, 1) + 1 : 0
+		if body == 0 || peek_token(p, body).kind != .Lbrace {
+			return false
+		}
+		depth := 0
+		for at := body; ; at += 1 {
+			#partial switch kind := peek_token(p, at).kind; kind {
+			case .Lparen, .Lbracket, .Lbrace:
+				depth += 1
+			case .Rparen, .Rbracket, .Rbrace:
+				depth -= 1
+				if depth == 0 { return false }
+			case .Semicolon:
+				if depth == 1 { return true }
+			case .If, .For, .Foreach, .Switch, .When:
+				if at == body + 1 && peek_token(p, at + 1).kind == .Lparen { return true }
+			case .EOF:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 @(private = "file")
@@ -442,6 +501,8 @@ fix_other_spelling :: proc(p: ^Parser, t: Token) {
 	at := span_of(p, t)
 	next, second := peek_token(p, 1), peek_token(p, 2)
 	#partial switch t.kind {
+	case .Mut:
+		fix_declaring_word(p, t)
 	case .Arrow:
 		if last := p.tokens[max(p.index - 1, 0)]; last.kind == .Ident && last.hi == t.lo && next.lo == t.hi && next.kind == .Ident {
 			parse_fix(p, "Write `.`", Text_Edit{at, "."})
@@ -459,13 +520,7 @@ fix_other_spelling :: proc(p: ^Parser, t: Token) {
 		}
 		switch word {
 		case "var", "let", "auto":
-			if text_of(p, next) == "mut" { next, second = second, peek_token(p, 3) }
-			if next.kind != .Ident { return }
-			dropped := Text_Edit{Span{p.file, t.lo, next.lo}, ""}
-			#partial switch second.kind {
-			case .Assign: parse_fix(p, fmt.tprintf("Write `%s := ...`", text_of(p, next)), dropped, Text_Edit{span_of(p, second), ":="})
-			case .Colon:  parse_fix(p, fmt.tprintf("Remove `%s`", word), dropped)
-			}
+			fix_declaring_word(p, t)
 		case "public", "pub", "export":
 			if next.kind == .Ident && second.kind == .Colon { parse_fix(p, "Write `@(public)`", Text_Edit{at, "@(public)"}) }
 		case "const":
@@ -482,11 +537,36 @@ fix_other_spelling :: proc(p: ^Parser, t: Token) {
 	}
 }
 
+// `var x = 1`, `let mut x: T = 1`, and `mut x := 1` without the words before the name.
+@(private = "file")
+fix_declaring_word :: proc(p: ^Parser, t: Token) {
+	name, follows := peek_token(p, 1), peek_token(p, 2)
+	if name.kind == .Mut { name, follows = follows, peek_token(p, 3) }
+	if name.kind != .Ident { return }
+	dropped := Text_Edit{Span{p.file, t.lo, name.lo}, ""}
+	#partial switch follows.kind {
+	case .Assign: parse_fix(p, fmt.tprintf("Write `%s := ...`", text_of(p, name)), dropped, Text_Edit{span_of(p, follows), ":="})
+	case .Colon:  parse_fix(p, fmt.tprintf("Remove `%s`", text_of(p, t)), dropped)
+	}
+}
+
+// Whether `mut x := 1;` or `mut x = 1;` stands here, where a statement may.
+@(private = "file")
+declares_mut :: proc(p: ^Parser) -> bool {
+	follows := peek_token(p, 2).kind
+	return at(p, .Mut) && peek_token(p, 1).kind == .Ident && (follows == .Colon || follows == .Assign) &&
+		(p.last.kind == .Semicolon || p.last.kind == .Lbrace || p.last.kind == .Rbrace)
+}
+
 @(private = "file")
 token_spelling :: proc(p: ^Parser, t: Token) -> (hint: string) {
 	#partial switch t.kind {
 	case .Ident:
 		hint = other_spelling(text_of(p, t))
+	case .Mut:
+		if declares_mut(p) {
+			hint = "a local may always be assigned again, so it is declared `name := value;`"
+		}
 	case .Struct, .Union, .Enum, .Interface:
 		hint = "a type is declared `Name :: struct { ... }`, and so with `union`, `enum`, and `interface`"
 	case .Proc:
@@ -589,6 +669,9 @@ sync_to_item :: proc(p: ^Parser) {
 @(private = "file")
 resync_list :: proc(p: ^Parser) -> bool {
 	paren, bracket, brace := 0, 0, 0
+	if at_cutting_statement(p) {
+		return false
+	}
 	for !at(p, .EOF) {
 		kind := current(p).kind
 		if paren == 0 && bracket == 0 && brace == 0 {
@@ -714,6 +797,9 @@ at_construct_start :: proc(p: ^Parser) -> bool {
 
 @(private = "file")
 sync_to_statement :: proc(p: ^Parser, stop_after_brace := false) {
+	if at_cutting_statement(p) {
+		return
+	}
 	sync_to_boundary(p, .Statement, stop_after_brace)
 }
 
@@ -2409,6 +2495,9 @@ starts_parallel :: proc(p: ^Parser) -> bool {
 // literal of a type so named goes on after its `}`.
 @(private = "file")
 starts_foreign_statement :: proc(p: ^Parser) -> bool {
+	if declares_mut(p) {
+		return true
+	}
 	if !at(p, .Ident) || other_spelling(text_of(p, current(p))) == "" {
 		return false
 	}
@@ -2435,7 +2524,7 @@ starts_foreign_statement :: proc(p: ^Parser) -> bool {
 reads_as_declaration :: proc(p: ^Parser) -> bool {
 	constant := false
 	switch text_of(p, current(p)) {
-	case "var", "let", "auto":
+	case "var", "let", "auto", "mut":
 	case "const": constant = true
 	case: return false
 	}
@@ -2762,6 +2851,9 @@ parse_expr :: proc(p: ^Parser) -> Expr {
 		e.has_error = expr_has_error(lhs) || stmt_has_error(exit) || expr_has_error(fallback)
 		return e
 	case .If:
+		if at_cutting_statement(p) {
+			return lhs
+		}
 		advance(p)
 		cond := parse_binary(p, 2)
 		_, has_else := expect(p, .Else, "L0221", "`else` to complete the conditional expression")

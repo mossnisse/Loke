@@ -1035,6 +1035,24 @@ completion_offers_members_and_names_in_scope :: proc(t: ^testing.T) {
 
 // A package's enum is a type whose members have no visibility of their own, and
 // a record containing itself gets an answer.
+// A `.` just typed at the end of its line, with whole statements after it.
+@(test)
+completion_before_the_next_statement :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "completion-line-end") { finish(&h); return }
+	defer finish(&h)
+	version := 0
+	for typed in ([]string{"if (p.", "_ = p.", "use(1, p.", "x := (p.", "if (p.x > 0 && p.", "foreach (i in 0 ..< p."}) {
+		for next in ([]string{"foreach (n in ns) { use(n, n); }", "if (ns.len() > 0) { return; }", "all := true;", "return p.x;", "use(1, 2);"}) {
+			text := fmt.tprintf("package main;\nPoint :: struct {{ x, y: int }}\nuse :: proc(a, b: int) {{}}\nread :: proc(p: Point, ns: []int) {{\n\t%s\n\t%s\n\t_ = p.x;\n}}\n", typed, next)
+			version += 1
+			if version == 1 { open(&h, "main.loke", text) } else { change(&h, "main.loke", text, version) }
+			reply := ask(&h, "textDocument/completion", "main.loke", position_of(t, text, fmt.tprintf("%s\n", typed), len(typed)))
+			testing.expectf(t, completion_labels(reply) == "x y", "%s then %s: %s", typed, next, completion_labels(reply))
+		}
+	}
+}
+
 @(test)
 completion_follows_selector_lookup :: proc(t: ^testing.T) {
 	h: Harness
@@ -1534,6 +1552,11 @@ rename_follows_lookup_rules_from_review :: proc(t: ^testing.T) {
 		{"capture-inactive", "package main;\nold :: 1;\nmain :: proc() { when (false) { f := proc() -> int capture(old) { return old; }; _ = f(); } _ = old; }\n", "old ::", "fresh", "main.loke:3:60."},
 		{"capture-in-unused-generic", "package main;\nold :: 1;\nunused :: proc(value: $T) { f := proc() -> int capture(old) { return old; }; _ = f(); }\nmain :: proc() { _ = old; }\n", "old ::", "fresh", "main.loke:3:56."},
 		{"capture-named", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old = old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "main.loke:2"},
+		// A local's name matters only where its scope reaches, and a parameter's also as a label.
+		{"local-elsewhere", "package main;\npair :: proc() -> (old: int, held: bool) { return 1, true; }\nf :: proc(old: int) -> int { return old; }\nunused :: proc(value: $T) { old := 1; _ = old; _ = value.old; }\nmain :: proc() { _ = pair(); _ = f(1); }\n", "old: int) -> int", "fresh", "main.loke:2"},
+		{"local-inactive", "package main;\nmain :: proc() { old := 1; when (false) { _ = old; } _ = old; }\n", "old := 1", "fresh", "main.loke:2:47."},
+		{"label-inactive", "package main;\nf :: proc(old: int) {}\nmain :: proc() { f(old = 1); when (false) { f(old = 2); } }\n", "old: int", "fresh", "main.loke:3:47."},
+		{"local-captured-inactive", "package main;\nmain :: proc() { old := 1; when (false) { f := proc() -> int capture(old) { return old; }; _ = f(); } _ = old; }\n", "old := 1", "fresh", "main.loke:2:70."},
 		// Names bound outside a procedure's own blocks, and names
 		// a generic's use, a default, or a view resolves as a whole.
 		{"if-case", "package main;\nLIMIT :: 5;\npick :: proc(found: Option(int)) -> int { if (case .some(value) = found) { return value * 10 + LIMIT; } return LIMIT; }\nmain :: proc() { _ = pick(.some(1)); }\n", "LIMIT ::", "value", "`value` already names"},

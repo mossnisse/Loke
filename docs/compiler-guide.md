@@ -967,7 +967,9 @@ that produced the diagnostics:
   - when the old name appears where the compiler recorded no binding for it,
     such as an inactive `when` branch, a generic that is never instantiated,
     an interface slot, a named result, or a capture named after its local,
-    `capture(limit)`, which renames once it is written `capture(limit = limit)`;
+    `capture(limit)`, which renames once it is written `capture(limit = limit)`.
+    For a local or a parameter this is so only where it is in scope, or where a
+    parameter's name labels an argument;
   - when the new name is a contextual keyword that would be read as the
     keyword at a renamed use, as `[n]int` renamed to `[dynamic]int`;
   - when the binding is predeclared, or belongs to or is used by the bundled

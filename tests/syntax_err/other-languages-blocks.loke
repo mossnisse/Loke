@@ -26,7 +26,7 @@ bodies :: proc(x: int, xs: []int) {
 	if x == 1 do return;
 	for i in 0..<3 { use(i); }
 	for (index, value in xs) { use(index, value); }
-	let mut y = 1;
+	let mut y = 1; mut w := 2;
 	assert!(y == 1);
 	z := x ^ 2;
 	++y;

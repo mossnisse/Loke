@@ -316,6 +316,7 @@ parsed_source :: proc(r: ^Renaming, key, text: string) -> []lokec.Token {
 @(private = "file")
 rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, source_file: u32, source: lokec.Query_Source, handle: lokec.Symbol_Handle, same: bool) -> string {
 	target, old, new_name, member := r.target, r.old, r.new_name, r.member
+	local := !member && target.symbol.scope.span.file != lokec.NO_FILE
 	key := lokec.path_key(source.path, context.temp_allocator)
 	tokens := parsed_source(r, key, source.text)
 	open := make([dynamic]int, context.temp_allocator) // the brackets around the token, by index
@@ -338,7 +339,13 @@ rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot:
 		resolved := recorded && at.symbol.id != lokec.INVALID_SYMBOL
 		where_written := written_at(source, token.lo)
 		if word == old {
+			// `f(old = value)` names the callee's parameter, which the caller's
+			// scope cannot capture.
+			label := target.symbol.kind == .Parameter && index > 0 && index + 1 < len(tokens) && tokens[index + 1].kind == .Assign &&
+				(tokens[index - 1].kind == .Lparen || tokens[index - 1].kind == .Comma) && len(open) > 0 && tokens[open[len(open) - 1]].kind == .Lparen
 			if !resolved {
+				// A local's name can mean nothing where its scope does not reach.
+				if local && !label && (qualified || !reaches(rs, snapshot, source_file, token.lo, target)) { continue }
 				failure := fmt.tprintf("Cannot rename `%s`. The compiler could not resolve `%s` at %s.", old, old, where_written)
 				// What an inactive branch or an unused generic holds has no type either.
 				if recorded && at.location.span.lo == token.lo && at.location.span.hi == token.hi {
@@ -349,10 +356,6 @@ rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot:
 				return failure
 			}
 			if !same_binding(rs, at.symbol, target) { continue }
-			// `f(old = value)` names the callee's parameter, which the caller's
-			// scope cannot capture.
-			label := target.symbol.kind == .Parameter && index > 0 && index + 1 < len(tokens) && tokens[index + 1].kind == .Assign &&
-				(tokens[index - 1].kind == .Lparen || tokens[index - 1].kind == .Comma) && len(open) > 0 && tokens[open[len(open) - 1]].kind == .Lparen
 			// Through a package, a selector reads that package's declarations,
 			// not this scope. A public extension is also one of its package's
 			// names.

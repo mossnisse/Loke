@@ -1361,6 +1361,12 @@ checklist.
 
 ### Fixed
 
+- Completion after a `.` that ends its line lists the members where the next line begins a statement: after
+  `if (r.` with a `foreach`, an `if`, a `return x;`, or an `all := true;` below it, there were
+  none, as that word was read as the member and the statement was lost. `lokec` gives one error there, and reads
+  what follows. `mut x := 1;` at the start of a statement is told how a local is declared.
+- Rename no longer refuses a local or a parameter for the same name written where that local cannot be
+  meant, such as a named result of another procedure.
 - The language server shows an error in a body that is checked several times, as a static `foreach` over
   the fields of a record is, once with a note for each time, as `lokec` prints it, and not once for each.
 - Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
