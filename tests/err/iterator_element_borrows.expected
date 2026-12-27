@@ -26,5 +26,8 @@ L0511
 @135:2
 this write of `numbers` is not compatible with the read-only slice of it that is still in use
 L0641
+@143:16
+`list` cannot be used here: a mutable reborrow of it is still in use
+L0641
 @144:16
 `list` cannot be used here: a mutable reborrow of it is still in use

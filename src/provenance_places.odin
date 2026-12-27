@@ -385,12 +385,29 @@ prov_walk_segment :: proc(graph: ^Flow_Graph, from, to: Expr, carriers: []int) {
 		prov_walk_segment(graph, v.operand, to, carriers)
 	case ^Expr_Index:
 		prov_walk_segment(graph, v.operand, to, carriers)
-		hold := prov_hold_place(graph, v.operand, v.indices, carriers)
-		for index in v.indices {
-			walk_flow_expr(graph, index)
-		}
-		prov_end_hold(graph, hold, v.indices)
+		prov_walk_indices(graph, v, carriers)
 	}
+}
+
+// Evaluates the indices of `v`, whose operand was found through `carriers`, and returns
+// what the first holds. A map index hashes its key and compares it with the stored ones.
+@(private = "file")
+prov_walk_indices :: proc(graph: ^Flow_Graph, v: ^Expr_Index, carriers: []int) -> (first: []int) {
+	hold := prov_hold_place(graph, v.operand, v.indices, carriers)
+	for index, position in v.indices {
+		loans := walk_flow_expr(graph, index)
+		if position == 0 { first = loans }
+	}
+	prov_end_hold(graph, hold, v.indices)
+	if type := prov_type(graph, v.operand); len(v.bound) == 0 && underlying_kind(graph.k.c, type) == .Map {
+		held := first
+		if map_keys_run_own_equality(graph.k.c, type) {
+			_, _, named := prov_place_of(graph, v.operand)
+			held = prov_join(graph, held, (named ? prov_reread_carrier : prov_reread_through)(graph, v.operand, true))
+		}
+		prov_key_effects(graph, type, held, v.span)
+	}
+	return
 }
 
 // A carrier loaded through another, as `p^` for `p^^.count`, is named in
@@ -520,24 +537,12 @@ prov_walk_subscripts :: proc(graph: ^Flow_Graph, e: Expr, publish_map_key := fal
 		}
 	case ^Expr_Index:
 		prov_walk_subscripts(graph, v.operand, through = through)
-		hold := prov_hold_place(graph, v.operand, v.indices, through)
-		key_sources: []int
-		for index, position in v.indices {
-			loans := walk_flow_expr(graph, index)
-			if position == 0 {
-				key_sources = loans
-			}
-		}
-		prov_end_hold(graph, hold, v.indices)
+		key_sources := prov_walk_indices(graph, v, through)
 		if prov_indices_may_write(graph.k.c, v.indices) {
 			prov_keep_found(graph, through, v.span)
 		}
-		if len(v.bound) == 0 && underlying_kind(graph.k.c, prov_type(graph, v.operand)) == .Map {
-			// A map index hashes its key and compares it with the stored ones.
-			prov_key_effects(graph, prov_type(graph, v.operand), v.span)
-			if publish_map_key && len(v.indices) == 1 {
-				prov_publish_map_key(graph, v, key_sources, through)
-			}
+		if publish_map_key && len(v.bound) == 0 && len(v.indices) == 1 && underlying_kind(graph.k.c, prov_type(graph, v.operand)) == .Map {
+			prov_publish_map_key(graph, v, key_sources, through)
 		}
 	}
 }
@@ -604,37 +609,47 @@ prov_release_hold :: proc(graph: ^Flow_Graph, hold: []int, span: Span) {
 
 // design.md "Evaluation order": a built-in operation that reads what an operand
 // names, as text `+`, a comparison, a map's `in`, and a `switch` test do, reads
-// it once its last operand is evaluated. Walks `operand` and returns what it
-// borrows until then, which `prov_release_hold` ends: none unless an operand
-// after it runs a program's code (`later_writes`), since nothing else writes.
+// it once its last operand is evaluated. Walks `operand` and returns what its value
+// holds, and what it borrows until then, which `prov_release_hold` ends: none unless an
+// operand after it runs a program's code (`later_writes`), since nothing else writes.
 @(private)
-prov_walk_operand :: proc(graph: ^Flow_Graph, operand: Expr, later_writes: bool) -> []int {
+prov_walk_operand :: proc(graph: ^Flow_Graph, operand: Expr, later_writes: bool) -> (hold, held: []int) {
 	c := graph.k.c
 	if !later_writes || operand == nil || is_const_expr(operand) {
-		walk_flow_expr(graph, operand)
-		return nil
+		return nil, walk_flow_expr(graph, operand)
 	}
 	// `a + b + c` is one operation, so `a` is borrowed while `c` is evaluated.
 	if concat, is_binary := operand.(^Expr_Binary); is_binary && is_builtin_text_concat(c, concat) {
-		first := prov_walk_operand(graph, concat.lhs, true)
-		return prov_join(graph, first, prov_walk_operand(graph, concat.rhs, true))
+		first, _ := prov_walk_operand(graph, concat.lhs, true)
+		second, _ := prov_walk_operand(graph, concat.rhs, true)
+		return prov_join(graph, first, second), nil
 	}
 	type, span, repr := prov_type(graph, operand), expr_span(operand), prov_repr(graph, operand)
 	converted := repr.view_from != INVALID_TYPE || repr.erased_from != INVALID_TYPE
 	reads_views := converted || comparison_reads_view(c, type)
+	// A type's own `==` is given what the operand holds, and may write through it.
+	given := comparison_runs_own_equality(c, type)
 	if converted || !type_is_managed(c, type) || !expression_is_borrowed_place(operand) {
-		loans := walk_flow_expr(graph, operand)
-		return reads_views ? prov_capture(graph, loans, span, mutable = false) : nil
+		held = walk_flow_expr(graph, operand)
+		if reads_views {
+			hold = prov_capture(graph, held, span, mutable = given)
+			if given { held = hold }
+		}
+		return
 	}
 	// A managed value is read where it is, so its place is borrowed, as an argument
 	// a view parameter takes is, along with what any view in it borrows.
-	hold := prov_borrow_place(graph, operand, false, span, "borrow")
-	if reads_views {
+	hold = prov_borrow_place(graph, operand, false, span, "borrow")
+	if reads_views || given {
 		_, _, named := prov_place_of(graph, operand)
-		held := named ? prov_reread_carrier(graph, operand, reads_only = true) : prov_reread_through(graph, operand, reads_only = true)
-		hold = prov_join(graph, hold, prov_capture(graph, held, span, mutable = false))
+		held = named ? prov_reread_carrier(graph, operand, reads_only = true) : prov_reread_through(graph, operand, reads_only = true)
 	}
-	return hold
+	if reads_views {
+		captured := prov_capture(graph, held, span, mutable = given)
+		if given { held = captured }
+		hold = prov_join(graph, hold, captured)
+	}
+	return
 }
 
 // Whether `e` is a destination whose subscripts were walked when it was

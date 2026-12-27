@@ -5039,7 +5039,20 @@ ends, as `&Circle{r = 2}` alone does.
 A slot call through a view is checked as a call of the slot's signature, with
 its parameter modes, reset effects, escape levels, and thread checks, since
 the method behind the view [asks no more](#interface-bodies) than the slot
-states. A method that marks a parameter `@(cross_thread)` is reached only
+states. The slot is given what the view views, so what it returns may borrow that, never
+the view itself, and may outlive the view:
+
+```loke
+Rows :: interface($Self: type) {
+	slot view: proc(self: ^) -> []int;
+}
+
+rows_of :: proc(source: dyn Rows) -> []int {
+	return source.view();       // of what the caller's view views
+}
+```
+
+A method that marks a parameter `@(cross_thread)` is reached only
 through a slot that marks it too:
 
 ```loke
@@ -8422,8 +8435,8 @@ tally_first :: proc(xs: []mut Counter, i: int) {
 }
 ```
 
-Storing a carrier into itself, as `xs = xs[1:]`, suspends nothing. Storing a
-carrier copied out through another carrier back into that one, as
+Storing a carrier into itself, as `xs = xs[1:]` or `list^.head = list^.head`,
+suspends nothing. Storing a carrier copied out through another carrier back into that one, as
 `cur = cur^.next`, makes the copy that carrier's value: reading through it again,
 as the next `cur^.next`, or through what is loaded below it on every path, is no
 use of the place it was copied from. It is still a copy of that place, so after
@@ -8460,8 +8473,55 @@ relink :: proc(list: ^mut List) {
 ```
 
 A value given by its place, `inout` or as a receiver, hands over the carriers it holds in the same
-way, as does a procedure value what it captured. Dropping a value whose `drop` hook runs is a call
-given that value, and so is a copy that runs a written `hook(copy)`.
+way, as does a procedure value what it captured.
+
+Some calls are made by the language and not written. Each is a call given the value it is made for:
+
+- the `drop` hook that dropping a value runs, and the `hook(copy)` that copying one runs;
+- a type's own `==` or `hash` where a value it is part of is compared or hashed, and where it is part of
+  a map's key that an operation looks up or stores, given the key and those in the map;
+- a type's own `<` where a sort compares elements;
+- the `iter` and `next` of a `foreach`, and those an adapter in its header wraps, where `next` is
+  given what the iterator holds at each step.
+
+So a borrow through what the value holds is not in use across one that may write through it:
+
+```loke
+Key :: struct { items: ^mut [dynamic]int }     // its own `==` clears `items^`
+Row :: struct { key: Key }
+
+same :: proc(a, b: Row) {
+	view := a.key.items^[:];
+	equal := a == b;     // ERROR: calls `==` of `Key`, which may write `items^`
+	fmt.println(view[0], equal);
+}
+```
+
+A caller may give one read-only pointer or view twice, and what it leads to keeps
+its capability, so two may lead to one mutable carrier. A body therefore takes a
+mutable carrier read through one read-only carrier it was given to be possibly
+the one read through another, where the types they point at allow it: another
+parameter, another field of one, another found where either leads, or another it
+captured. What it borrows through one is then in use where it reaches the carrier through the
+other. This is checked in the body, so a caller may give one twice to any
+procedure:
+
+```loke
+total_of :: proc(a: ^List, b: ^List) -> int {
+	return a^.head^.value + b^.head^.value;  // OK: both are read
+}
+
+move_value :: proc(a: ^List, b: ^List) {
+	value := &mut a^.head^.value;
+	b^.head^.value = 0;    // ERROR: may be what `value` borrows
+	value^ += 1;
+}
+
+both :: proc(list: ^List) -> int { return total_of(list, list); }
+```
+
+Parameters that are themselves mutable carriers never lead to one carrier, as a
+call given one twice is rejected where it is written.
 
 A call may also store what an argument holds elsewhere in the storage that
 argument reaches, which its signature does not say. What the call may run
@@ -9017,6 +9077,7 @@ annotation; an effect is not part of a procedure's type.
 | --- | --- | --- |
 | [write](#global-write-effects) | file-scope, `static`, and `thread_local` storage it may write, invalidate, or borrow mutably | a borrow live across a call, the race warning, and [a task's window](#globals-while-tasks-run) |
 | [read](#global-write-effects) | the same storage it may read, or borrow read-only, by name | a mutable borrow live across a call, and what [a task reserves](#globals-while-tasks-run) |
+| [release](#borrows-between-globals) | the storage of a global it may release while another global holds a borrow of it, and the globals whose borrows it may use | a borrow one global holds of another's storage |
 | [reach](#globals-while-tasks-run) | the globals whose stored carriers it goes through, and the parameters it goes through in a window of its own | a task's window, and a call given what a global stores |
 | [allocator use](#allocators-and-tasks) | the regions it may operate on, per parameter and captured region | a task's reservation |
 | [pooled join](#parallel-blocks) | the `thread_local` storage tasks spawned in pooled blocks below it may write | a borrow held across the join |
@@ -9084,6 +9145,19 @@ A `foreach` over the [iteration protocol](#iteration-protocol) calls `iter` once
 counts as a call there. So does every other `hook(drop)` a statement runs without
 naming it: of a temporary, where it ends, and of an element or payload a `try_`
 operation may be left with when it runs out of memory.
+
+What a call leaves of a global in an argument, or hands back, borrows that global as
+the same borrow written in the caller would, whichever procedure a call through a value
+may run:
+
+```loke
+rows_into :: proc(out: ^mut []int) { out^ = cache[:]; }
+
+rows: []int = {};
+rows_into(&mut rows);
+reset();                        // ERROR: `rows` still views `cache`
+fmt.println(rows[0]);
+```
 
 The effect covers a value parameter, whose managed storage is shared with the
 caller for the call, as much as a view. Since no variable is [public](#public), a
@@ -9192,6 +9266,57 @@ through pointers or views. In a `parallel` block, a task's shared global
 writes are errors, as is the parent's write of a global a running task
 reserves, and access through stored pointers and views is also checked; see
 [Globals while tasks run](#globals-while-tasks-run).
+
+#### Borrows between globals
+
+One procedure may leave a borrow of what a global owns in another global, for later
+ones to use. No statement of those shows the borrow, so each procedure is
+checked as though every global held, when it begins, whatever any procedure of the
+program may leave there of another global's storage.
+
+Such a **standing borrow** says only that its storage lasts. While what the global
+held may still be used, that storage may not be released, by the procedure or by a
+call it makes, and it may be read and written in every other way:
+
+```loke
+table: [dynamic]int;
+shown: []int;
+
+set_up :: proc() { table.append(1); shown = table[:]; }
+wipe :: proc() { table.clear(); table.shrink(); }
+total :: proc() -> int { return table[0] + shown[0]; }
+
+draw :: proc() {
+	table[0] += 1;              // allowed: no storage is released
+	wipe();                     // ERROR: `shown` may still view what `table` owned
+	fmt.println(total());
+}
+
+refresh :: proc() {
+	wipe();                     // allowed: `shown` is assigned before it is used
+	set_up();
+	fmt.println(total());
+}
+```
+
+- Released is the managed storage that an assignment, or an operation that adds or
+  removes elements, may give back, with everything below it. Writing an element, sorting,
+  and exchanging elements release nothing the elements do not own.
+- A use is one by name, or one a called procedure makes. Assigning the whole global,
+  on every path, ends what it held.
+- A procedure that releases the storage and leaves the borrow in place is accepted, and
+  what calls it may not use that global until it is assigned.
+- Code outside the program may call a procedure with a foreign [calling
+  convention](#calling-conventions), so when one returns, no global may hold a borrow
+  of what it released.
+- Nothing ran before the program's `main`, or before a [test](#test-procedures),
+  unless another procedure calls it. There every global holds what it was declared
+  with.
+- Every procedure counts, whether or not the program calls it, and in whatever order. A
+  borrow is of the place it was taken from, so one of `a.items` does not keep `b.items`.
+
+What a procedure does with a borrow it takes itself is checked in full, as in every
+other place.
 
 ### What is not checked
 
@@ -11333,7 +11458,9 @@ parallel {
 ```
 
 A call or a task given such a carrier, or storage that leads to one, reaches through it,
-whatever its body does with it. A procedure with a window of its own may reach through a
+whatever its body does with it. That holds of the [calls the language makes
+itself](#weakening-and-reborrows) too, and of the `format` that prints an argument of `assert` or
+`panic` or a failure `main` returns. A procedure with a window of its own may reach through a
 parameter there, and only its caller knows where the argument came from. So its reach
 effect also says which of its parameters, along which paths, it reaches through in the
 window of a block it runs, itself or in what it calls, and a call that gives it what a

@@ -46,6 +46,8 @@ Effect_Caches :: struct {
 // What the whole-program analyses settle over the checked bodies, apart from
 // their diagnostics: a body's contract, its effects, and what they depend on.
 Program_Summaries :: struct {
+	// While `check_standing_borrows` runs, what globals hold of each other.
+	standing: ^Standing_Program,
 	// Settled without what a `when` selects (`interface_summaries`); nil when
 	// settled for this target.
 	unselected: ^Selected_Code,
@@ -60,12 +62,12 @@ Program_Summaries :: struct {
 	// out of what that same argument held (design.md "Values that contain
 	// borrows").
 	carrier_moves: map[Symbol_Id][]Carrier_Move,
-	// Each `thread_local` global whose borrow a body may leave in the storage
-	// an argument names, by parameter (`Thread_Local_Write`).
-	thread_local_writes: map[Symbol_Id][]Thread_Local_Write,
+	// Each global whose borrow a body may leave in the storage an argument names, by
+	// parameter (`Global_Borrow_Write`).
+	global_borrow_writes: map[Symbol_Id][]Global_Borrow_Write,
 	// What a body may leave in caller storage from its calls through the
 	// callbacks it received, substituted at each call (`Callback_Write`).
-	callback_thread_local_writes: map[Symbol_Id][]Callback_Write,
+	callback_writes: map[Symbol_Id][]Callback_Write,
 	// What a body's result may hold that a callback it received leaves in an
 	// argument, substituted at each call (`Callback_Read`).
 	callback_result_reads: map[Symbol_Id][]Callback_Read,
@@ -108,6 +110,8 @@ Type_Caches :: struct {
 	reaches_destination: map[Type_Id]bool,
 	reaches_mutable:    map[Type_Id]bool,
 	leads_to_mutable:   map[Type_Id]bool,
+	lent_storage:       map[Type_Id][]Type_Id, // `type_lent_storage`
+	dyn_viewed:         map[Type_Id][]Type_Id, // `carrier_views` of a `dyn` view
 	provider_carriers:  map[Type_Id]bool,
 	// The recursive region predicates of `src/provenance_regions.odin`.
 	has_region:         map[Type_Id]bool,

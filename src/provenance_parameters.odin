@@ -3,6 +3,8 @@
 // parameter.
 package lokec
 
+import "core:slice"
+
 // A parameter that keeps its argument's region names it by its position. One that is or
 // holds view carriers and no allocator handle stands for what those carriers view, which
 // only a read through them says the read of (`Region_Read`).
@@ -462,6 +464,10 @@ prov_view_parameter_loan :: proc(graph: ^Flow_Graph, view: Symbol_Id) -> (Root_I
 	}
 	sym := symbol_of(graph.k.c, view)
 	if sym == nil || sym.kind != .Parameter || !sym.immutable {
+		return NO_ROOT, NO_LOAN
+	}
+	// One that may view what another parameter does names no element by its index alone.
+	if slot, is_carrier := prov_slot_for_symbol(graph, view); is_carrier && slice.contains(graph.lent_twice[:], slot) {
 		return NO_ROOT, NO_LOAN
 	}
 	root := NO_ROOT

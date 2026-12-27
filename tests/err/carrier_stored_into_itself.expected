@@ -1,0 +1,15 @@
+L0641
+@14:2
+`list` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@19:15
+`list` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@20:7
+`list` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@26:7
+this value cannot be used here: a read-only reborrow of it is still in use
+L0641
+@32:7
+`list` cannot be used here: a mutable reborrow of it is still in use

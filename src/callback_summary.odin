@@ -1,4 +1,4 @@
-// What a call may leave in its arguments or return of `thread_local` storage,
+// What a call may leave in its arguments or return of the globals' storage,
 // with each callback its callee calls substituted by the one the call passes, and
 // what it may move among or leave in the storage its arguments name, read from its
 // callee's summaries (`borrow_summaries.odin`). It reads the summaries through
@@ -12,7 +12,7 @@ import "core:slice"
 // design.md "Borrows crossing between tasks": a body that calls a callback it
 // received may leave in its parameter `into` what that callback leaves in its
 // own argument `argument`, counted among the callback's parameters. Each call
-// of the body substitutes the callback it passes (`call_thread_local_left`).
+// of the body substitutes the callback it passes (`call_borrows_left`).
 Callback_Write :: struct {
 	callback, argument, into: int,
 }
@@ -33,25 +33,31 @@ Callback_Read :: struct {
 	callback, argument: int,
 }
 
-// design.md "Borrows crossing between tasks": a body may leave a borrow of the
-// `thread_local` global `global` in the caller storage its parameter `param`
-// names. A call leaves each in its argument (`call_thread_local_left`). A `global` that is
-// not `thread_local` is one whose stored carriers the body may leave there, which design.md
-// "Globals while tasks run" asks about.
-Thread_Local_Write :: struct {
-	param:  int,
-	global: Symbol_Id,
+// A borrow of `global`, or with `contents`, of what the carriers stored in it view, which
+// design.md "Globals while tasks run" asks about.
+Lent_Global :: struct {
+	global:   Symbol_Id,
+	contents: bool,
+	mutable:  bool,
+}
+
+// design.md "Global write effects", "Borrows crossing between tasks": a body may leave the
+// borrow in the caller storage its parameter `param` names. A call leaves each in its
+// argument (`call_borrows_left`).
+Global_Borrow_Write :: struct {
+	param:      int,
+	using lent: Lent_Global,
 }
 
 // What a call may leave in its argument `at`, by its position in the call's
-// bound arguments: a borrow of `global`, or while a body is summarized, what
+// bound arguments: a borrow of a global, or while a body is summarized, what
 // the callback that body received in parameter `callback` leaves in its own
 // argument `argument`.
-Thread_Local_Left :: struct {
-	at:       int,
-	global:   Symbol_Id,
-	callback: Symbol_Id,
-	argument: int,
+Borrow_Left :: struct {
+	at:         int,
+	using lent: Lent_Global,
+	callback:   Symbol_Id,
+	argument:   int,
 }
 
 // What a call may leave in its arguments. A direct call substitutes the
@@ -61,14 +67,14 @@ Thread_Local_Left :: struct {
 // whose record the view hides. With `forward`, a callback the calling `body`
 // received itself stays its own caller's to name. `consulted` gathers each
 // summary read.
-call_thread_local_left :: proc(
+call_borrows_left :: proc(
 	c: ^Compiler, call: ^Expr_Call, body: Symbol_Id, forward: bool, consulted: ^[dynamic]Symbol_Id,
-) -> []Thread_Local_Left {
+) -> []Borrow_Left {
 	if !call_writes_caller(c, call) {
 		return nil
 	}
 	count := len(call.bound)
-	out := make([dynamic]Thread_Local_Left, 0, 2, context.temp_allocator)
+	out := make([dynamic]Borrow_Left, 0, 2, context.temp_allocator)
 	seen := make(map[[2]int]bool, context.temp_allocator)
 	targets, stand_ins := call_summary_targets(c, call, body, forward)
 	info := underlying_info(c, call_proc_type(c, call))
@@ -84,7 +90,7 @@ call_thread_local_left :: proc(
 			}
 			// Only a type some procedure of which may leave one needs a stand-in.
 			if type_may_leave(c, type, position, consulted, &seen) {
-				append(&out, Thread_Local_Left{at = index, global = INVALID_SYMBOL, callback = callback, argument = position})
+				append(&out, Borrow_Left{at = index, lent = {global = INVALID_SYMBOL}, callback = callback, argument = position})
 			}
 		}
 	}
@@ -95,12 +101,12 @@ call_thread_local_left :: proc(
 			continue
 		}
 		shift := count - len(sym.param_symbols)
-		for write in c.thread_local_writes[target] {
+		for write in c.global_borrow_writes[target] {
 			if at := write.param + shift; at >= 0 && at < count {
-				append(&out, Thread_Local_Left{at = at, global = write.global, callback = INVALID_SYMBOL})
+				append(&out, Borrow_Left{at = at, lent = write.lent, callback = INVALID_SYMBOL})
 			}
 		}
-		for write in c.callback_thread_local_writes[target] {
+		for write in c.callback_writes[target] {
 			at, passed := write.into + shift, write.callback + shift
 			if at < 0 || at >= count {
 				continue
@@ -244,7 +250,7 @@ body_receives_callback :: proc(c: ^Compiler, body: Symbol_Id) -> bool {
 // original's, past the view.
 call_callback_reads :: proc(
 	c: ^Compiler, call: ^Expr_Call, declaration, body: Symbol_Id, forward: bool, consulted: ^[dynamic]Symbol_Id,
-) -> []Thread_Local_Left {
+) -> []Borrow_Left {
 	if declaration == INVALID_SYMBOL {
 		return nil
 	}
@@ -252,7 +258,7 @@ call_callback_reads :: proc(
 	if original, shifted := c.receiver_contract_of[declaration]; shifted {
 		contract = original
 	}
-	out := make([dynamic]Thread_Local_Left, 0, 2, context.temp_allocator)
+	out := make([dynamic]Borrow_Left, 0, 2, context.temp_allocator)
 	seen := make(map[[2]int]bool, context.temp_allocator)
 	for member in contract_members(c, contract) {
 		append(consulted, member)
@@ -320,47 +326,47 @@ callable_arity :: proc(c: ^Compiler, type: Type_Id) -> int {
 @(private = "file")
 value_left :: proc(
 	c: ^Compiler, value: Effect_Arg, type: Type_Id, argument, at: int, body: Symbol_Id, forward: bool,
-	consulted: ^[dynamic]Symbol_Id, seen: ^map[[2]int]bool, out: ^[dynamic]Thread_Local_Left,
+	consulted: ^[dynamic]Symbol_Id, seen: ^map[[2]int]bool, out: ^[dynamic]Borrow_Left,
 ) {
 	clear(seen)
-	globals := make([dynamic]Symbol_Id, context.temp_allocator)
+	globals := make([dynamic]Lent_Global, context.temp_allocator)
 	#partial switch value.kind {
 	case .Nil:
 		return
 	case .Procedure:
 		if prov_has_direct_body(c, value.symbol) {
 			procedure_left_at(c, value.symbol, callable_arity(c, type), argument, consulted, seen, &globals)
-			append_globals_left(out, at, globals[:])
+			append_borrows_left(out, at, globals[:])
 			return
 		}
 	case .Parameter:
 		callback := body_parameter(c, body, value.parameter)
 		if forward && callback != INVALID_SYMBOL && callable_arity(c, symbol_of(c, callback).type) == callable_arity(c, type) {
 			if type_may_leave(c, type, argument, consulted, seen) {
-				append(out, Thread_Local_Left{at = at, global = INVALID_SYMBOL, callback = callback, argument = argument})
+				append(out, Borrow_Left{at = at, lent = {global = INVALID_SYMBOL}, callback = callback, argument = argument})
 			}
 			return
 		}
 	}
 	type_left_at(c, type, argument, consulted, seen, &globals)
-	append_globals_left(out, at, globals[:])
+	append_borrows_left(out, at, globals[:])
 }
 
 @(private = "file")
-append_globals_left :: proc(out: ^[dynamic]Thread_Local_Left, at: int, globals: []Symbol_Id) {
+append_borrows_left :: proc(out: ^[dynamic]Borrow_Left, at: int, globals: []Lent_Global) {
 	for global in globals {
-		append(out, Thread_Local_Left{at = at, global = global, callback = INVALID_SYMBOL})
+		append(out, Borrow_Left{at = at, lent = global, callback = INVALID_SYMBOL})
 	}
 }
 
-// Adds to `globals` each `thread_local` global that procedure `id`, standing
+// Adds to `globals` each global that procedure `id`, standing
 // for a callback whose signature has `arity` parameters, may leave in that
 // signature's argument `argument`. A callback it calls in turn may be any
 // procedure of its type.
 @(private = "file")
 procedure_left_at :: proc(
 	c: ^Compiler, id: Symbol_Id, arity, argument: int, consulted: ^[dynamic]Symbol_Id, seen: ^map[[2]int]bool,
-	globals: ^[dynamic]Symbol_Id,
+	globals: ^[dynamic]Lent_Global,
 ) {
 	sym := symbol_of(c, id)
 	if sym == nil || arity < 0 {
@@ -385,34 +391,31 @@ procedure_left_at :: proc(
 	seen[key] = true
 	append(consulted, id)
 	if index == CALLBACK_RESULT {
-		returned_thread_locals(c, id, consulted, seen, globals)
+		returned_globals(c, id, consulted, seen, globals)
 		return
 	}
-	for write in c.thread_local_writes[id] {
+	for write in c.global_borrow_writes[id] {
 		if write.param == index {
-			append_unique(globals, write.global)
+			append_unique(globals, write.lent)
 		}
 	}
-	for write in c.callback_thread_local_writes[id] {
+	for write in c.callback_writes[id] {
 		if write.into == index {
 			type_left_at(c, symbol_of(c, sym.param_symbols[write.callback]).type, write.argument, consulted, seen, globals)
 		}
 	}
 }
 
-// Adds to `globals` each `thread_local` global procedure `id` may return a
+// Adds to `globals` each global procedure `id` may return a
 // borrow of: those its result summary names, and what a callback it calls may
 // leave for its result.
 @(private = "file")
-returned_thread_locals :: proc(
-	c: ^Compiler, id: Symbol_Id, consulted: ^[dynamic]Symbol_Id, seen: ^map[[2]int]bool, globals: ^[dynamic]Symbol_Id,
+returned_globals :: proc(
+	c: ^Compiler, id: Symbol_Id, consulted: ^[dynamic]Symbol_Id, seen: ^map[[2]int]bool, globals: ^[dynamic]Lent_Global,
 ) {
 	if summary, found := result_summary(c, id); found {
-		for global in summary.globals {
-			if global_sym := symbol_of(c, global); global_sym != nil && global_sym.duration == .Thread_Local {
-				append_unique(globals, global)
-			}
-		}
+		for global in summary.globals { append_unique(globals, Lent_Global{global = global}) }
+		for global in summary.contents { append_unique(globals, Lent_Global{global = global, contents = true}) }
 	}
 	sym := symbol_of(c, id)
 	for read in c.callback_result_reads[id] {
@@ -420,15 +423,14 @@ returned_thread_locals :: proc(
 	}
 }
 
-// What a call through a value or a `dyn` slot may return of a callback's
-// `thread_local` storage, which a call with no summary does not show: for each
+// What a call through a value or a `dyn` slot may return of a global's storage, which a call with no summary does not show: for each
 // value it may go through (`callee_values`), as `value_left` resolves it, or
 // with none resolved, what any body the global-write effects found for the
 // call may return (`indirect_call_targets`), as for a write-back. `at` is
 // unused.
 call_callback_returns :: proc(
 	c: ^Compiler, call: ^Expr_Call, body: Symbol_Id, forward: bool, consulted: ^[dynamic]Symbol_Id,
-) -> []Thread_Local_Left {
+) -> []Borrow_Left {
 	type := INVALID_TYPE
 	if base := expr_base(callable_view_operand(c, call.callee)); base != nil {
 		type = base.type
@@ -436,16 +438,16 @@ call_callback_returns :: proc(
 	if callable_arity(c, type) < 0 {
 		return nil
 	}
-	out := make([dynamic]Thread_Local_Left, 0, 2, context.temp_allocator)
+	out := make([dynamic]Borrow_Left, 0, 2, context.temp_allocator)
 	seen := make(map[[2]int]bool, context.temp_allocator)
 	values, through := callee_values(c, call, body)
 	if !through {
 		targets, _ := indirect_call_targets(c, call)
-		globals := make([dynamic]Symbol_Id, context.temp_allocator)
+		globals := make([dynamic]Lent_Global, context.temp_allocator)
 		for target in targets {
 			procedure_left_at(c, target, callable_arity(c, type), CALLBACK_RESULT, consulted, &seen, &globals)
 		}
-		append_globals_left(&out, 0, globals[:])
+		append_borrows_left(&out, 0, globals[:])
 		return out[:]
 	}
 	for value in values {
@@ -459,7 +461,7 @@ call_callback_returns :: proc(
 @(private = "file")
 type_left_at :: proc(
 	c: ^Compiler, type: Type_Id, argument: int, consulted: ^[dynamic]Symbol_Id, seen: ^map[[2]int]bool,
-	globals: ^[dynamic]Symbol_Id,
+	globals: ^[dynamic]Lent_Global,
 ) {
 	arity := callable_arity(c, type)
 	for target in callable_type_targets(c, type) {
@@ -467,14 +469,14 @@ type_left_at :: proc(
 	}
 }
 
-// Whether any procedure a value of the callable `type` may hold leaves a
-// `thread_local` global in its argument `argument`; it starts `seen` afresh.
+// Whether any procedure a value of the callable `type` may hold leaves a borrow of a
+// global in its argument `argument`; it starts `seen` afresh.
 @(private = "file")
 type_may_leave :: proc(
 	c: ^Compiler, type: Type_Id, argument: int, consulted: ^[dynamic]Symbol_Id, seen: ^map[[2]int]bool,
 ) -> bool {
 	clear(seen)
-	globals := make([dynamic]Symbol_Id, context.temp_allocator)
+	globals := make([dynamic]Lent_Global, context.temp_allocator)
 	type_left_at(c, type, argument, consulted, seen, &globals)
 	return len(globals) > 0
 }

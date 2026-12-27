@@ -1,0 +1,35 @@
+package main;
+
+// design.md "Weakening and reborrows": storing a carrier into itself leaves what was borrowed
+// through it before, and what is after, as it is. tests/run/carrier_stored_into_itself.loke holds
+// what is accepted.
+Node :: struct { value: int, items: ^mut [dynamic]int }
+List :: struct { head: ^mut Node, other: ^mut Node }
+bump :: proc(list: ^mut List) { list^.head^.value += 1; }
+use :: proc(view: []int) {}
+
+borrowed_before :: proc(list: ^mut List) {
+	view := list^.head^.items^[:];
+	list^.head = list^.head;
+	list^.head^.items^.clear(); // ERROR
+	use(view);
+}
+copied_before :: proc(list: ^mut List) {
+	node := list^.head;
+	list^.head = list^.head; // ERROR: reads what `node` suspends
+	bump(list); // ERROR
+	node^.value = 2;
+}
+borrowed_after :: proc(list: ^mut List) {
+	list^.head = list^.head;
+	view := list^.head^.items^[:];
+	bump(list); // ERROR
+	use(view);
+}
+// Another field is another place.
+stored_beside :: proc(list: ^mut List) {
+	list^.other = list^.head;
+	bump(list); // ERROR
+}
+
+main :: proc() {}

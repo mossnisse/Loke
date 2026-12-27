@@ -34,7 +34,7 @@ this write of `s` is not compatible with the read-only pointer of it that is sti
 
 L0511
 @113:29
-this write of `s` is not compatible with the mutable pointer of it that is still in use
+this read of `s` is not compatible with the mutable pointer of it that is still in use
 
 L0732
 @125:3

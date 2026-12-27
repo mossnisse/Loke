@@ -192,12 +192,12 @@ converted_view_call :: proc(c: ^Compiler, view: Expr, slot: int) -> (Effect_Call
 // Records the call while the effects settle; once they have, the callee's
 // writes and reads become accesses at the call, after its arguments' loans are
 // taken.
-prov_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
+prov_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) {
 	c := graph.k.c
-	prov_implicit_call_effects(graph, v)
+	prov_implicit_call_effects(graph, v, actuals)
 	target, ok := call_effect(c, v)
 	if !ok {
-		prov_builtin_operator_effects(graph, v)
+		prov_builtin_operator_effects(graph, v, actuals)
 		return
 	}
 	if !c.global_writes_ready {
@@ -213,12 +213,12 @@ prov_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 // design.md "Delegating operators": an `==` or `!=` delegated to the built-in one
 // compares the operands' parts.
 @(private = "file")
-prov_builtin_operator_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
+prov_builtin_operator_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) {
 	c := graph.k.c
 	operator := v.resolution.chosen_overload
 	if sym := symbol_of(c, operator); sym != nil && sym.delegated && sym.result == TYPE_BOOL && len(v.bound) == 2 {
 		if _, builtin := operator_delegate_end(c, operator); builtin {
-			prov_equality_effects(graph, type_underlying(c, prov_type(graph, v.bound[0])), v.span)
+			prov_equality_effects(graph, type_underlying(c, prov_type(graph, v.bound[0])), prov_join(graph, actuals[0], actuals[1]), v.span)
 		}
 	}
 }
@@ -445,13 +445,14 @@ Supplied_Call :: struct {
 	forwards:      bool, // a lone spread lent to the pack
 	lends:         bool, // the inserted element is a place, copied once there is room
 	region, given: Maybe(Prov_Use_Region),
+	actuals:       [][]int, // what each argument lends, where a body makes the call
 }
 
 @(private = "file")
-prov_implicit_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
+prov_implicit_call_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int) {
 	sym := symbol_of(graph.k.c, v.resolution.chosen_overload)
 	if sym != nil && len(v.bound) > 0 && v.bound[0] != nil {
-		prov_supplied_call_effects(graph, {sym = sym, subject = expr_base(v.bound[0]).type, span = v.span, forwards = v.variadic_forwards})
+		prov_supplied_call_effects(graph, {sym = sym, subject = expr_base(v.bound[0]).type, span = v.span, forwards = v.variadic_forwards, actuals = actuals})
 	}
 }
 
@@ -519,13 +520,13 @@ prov_supplied_call_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
 		// A view holding its source by value keeps a copy of it.
 		if type_of(c, sym.result).adapter_by_value { prov_copy_effects(graph, subject, span) }
 	case .Adapter_Iter, .Iterator_Copy, .Indexed_Next, .Copied_Next, .Array_Next:
-		prov_iteration_member_effects(graph, sym, span)
+		prov_iteration_member_effects(graph, sym, prov_join_all(graph, call.actuals), span)
 	case .Standard_Hash:
-		prov_hash_effects(graph, subject, span)
+		prov_hash_effects(graph, subject, prov_join_all(graph, call.actuals), span)
 	case .Container_Op:
 		effects := CONTAINER_OP_EFFECTS[sym.container_op]
 		if .Hashes_Key in effects {
-			prov_key_effects(graph, subject, span)
+			prov_key_effects(graph, subject, prov_join_all(graph, call.actuals), span)
 		}
 		// An `append` keeps a copy of what a lone spread lends it, and a lookup
 		// hands back a copy of what it finds.
@@ -539,6 +540,7 @@ prov_supplied_call_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
 		if .Compares_Elements in effects {
 			if sorter := sort_instance(c, container_element(c, subject), sym.container_op); sorter != INVALID_SYMBOL {
 				prov_effect_call(graph, Effect_Call{callee = sorter}, span)
+				prov_give_implicitly(graph, []Symbol_Id{sorter}, prov_join_all(graph, call.actuals), span, "<")
 			}
 		}
 	}
@@ -546,11 +548,14 @@ prov_supplied_call_effects :: proc(graph: ^Flow_Graph, call: Supplied_Call) {
 
 // design.md "Global write effects": a `foreach` calls a protocol's `iter` once and
 // its `next` each step, and each counts as a call there. Both are handed what the
-// iterable holds, so `region` is its region, as `prov_drop_effects` takes a value's.
-prov_iteration_call_effects :: proc(graph: ^Flow_Graph, member: Symbol_Id, span: Span, region: Maybe(Prov_Use_Region) = nil) {
+// iterable holds, `held`, so `region` is its region, as `prov_drop_effects` takes a value's.
+prov_iteration_call_effects :: proc(graph: ^Flow_Graph, member: Symbol_Id, held: []int, span: Span, region: Maybe(Prov_Use_Region) = nil) {
 	if sym := symbol_of(graph.k.c, member); sym != nil {
 		prov_effect_call(graph, Effect_Call{callee = member}, span, dropped_region = region)
-		prov_iteration_member_effects(graph, sym, span, region)
+		if sym.synth == .None {
+			prov_give_implicitly(graph, []Symbol_Id{member}, held, span, identifier_text(graph.k.c, sym.name))
+		}
+		prov_iteration_member_effects(graph, sym, held, span, region)
 	}
 }
 
@@ -559,78 +564,86 @@ prov_iteration_call_effects :: proc(graph: ^Flow_Graph, member: Symbol_Id, span:
 // over a `next` that hands back its element by value makes none, as there is nothing
 // lent to copy out of.
 @(private = "file")
-prov_iteration_member_effects :: proc(graph: ^Flow_Graph, sym: ^Symbol, span: Span, region: Maybe(Prov_Use_Region) = nil) {
+prov_iteration_member_effects :: proc(graph: ^Flow_Graph, sym: ^Symbol, held: []int, span: Span, region: Maybe(Prov_Use_Region) = nil) {
 	c := graph.k.c
 	wrapped := symbol_of(c, sym.iteration_target)
 	#partial switch sym.synth {
 	case .Iterator_Copy, .Array_Next:
-		prov_copy_effects(graph, sym.result, span)
+		prov_copy_of_held_effects(graph, sym.result, held, span)
 	case .Copied_Next:
 		if wrapped != nil && wrapped.result != sym.result {
-			prov_copy_effects(graph, sym.result, span)
+			prov_copy_of_held_effects(graph, sym.result, held, span)
 		}
 	}
 	if wrapped != nil {
-		prov_iteration_call_effects(graph, sym.iteration_target, span, region)
+		prov_iteration_call_effects(graph, sym.iteration_target, held, span, region)
 	}
 }
 
 // design.md "Global write effects": the language calls a type's own `hash` and
-// `==` where it hashes or compares one, and each counts as a call there. A
-// generated `hash` calls each part's own `hash`.
-prov_hash_effects :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span) {
-	prov_own_part_effects(graph, type, span, part_own_hash)
+// `==` where it hashes or compares one, and each counts as a call there, given what
+// the value holds, which is `held`. A generated `hash` calls each part's own `hash`.
+prov_hash_effects :: proc(graph: ^Flow_Graph, type: Type_Id, held: []int, span: Span) {
+	prov_own_part_effects(graph, type, held, span, "hash", part_own_hash)
 }
 
-// A structural `==` calls each part's own `==`.
-prov_equality_effects :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span) {
-	prov_own_part_effects(graph, type, span, type_own_equality)
+// A structural `==` calls each part's own `==`. The values compared hold `held`.
+prov_equality_effects :: proc(graph: ^Flow_Graph, type: Type_Id, held: []int, span: Span) {
+	prov_own_part_effects(graph, type, held, span, "==", type_own_equality)
 }
 
 @(private = "file")
-prov_own_part_effects :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span, own_of: proc(c: ^Compiler, part: Type_Id) -> Symbol_Id) {
+prov_own_part_effects :: proc(
+	graph: ^Flow_Graph, type: Type_Id, held: []int, span: Span, verb: string, own_of: proc(c: ^Compiler, part: Type_Id) -> Symbol_Id,
+) {
 	c := graph.k.c
 	parts: [dynamic]Type_Id
 	defer delete(parts)
 	own_equalities_called(c, type, &parts)
+	called := make([dynamic]Symbol_Id, 0, len(parts), graph.alloc)
 	for part in parts {
 		if own := own_of(c, part); own != INVALID_SYMBOL {
 			prov_effect_call(graph, Effect_Call{callee = own}, span)
+			append(&called, own)
 		}
 	}
+	prov_give_implicitly(graph, called[:], held, span, verb)
+}
+
+// Whether a process of this build starts at `sym`: `main`, or a test, each of which has a
+// process of its own. The entry point is validated after the bodies are analyzed, so it is
+// found as `validate_executable` finds it: what package `main` binds `main` to, which a
+// member of that name is not.
+@(private)
+starts_program :: proc(c: ^Compiler, sym: ^Symbol) -> bool {
+	switch c.build_mode {
+	case .Exe:
+		pkg := package_of(c, sym.pkg)
+		return pkg != nil && identifier_text(c, pkg.name) == "main" && identifier_text(c, sym.name) == "main" && symbol_of(c, pkg.scope.names[sym.name]) == sym
+	case .Test:
+		return symbol_is_test(sym) && sym.pkg == c.root_package
+	case .Obj:
+	}
+	return false
 }
 
 // design.md "Program entry and exit": a fallible `main`'s failure is printed
 // after its cleanup, while what the result borrows is still in use, so each
 // return from it reaches every `format` printing does. design.md "Test
 // procedures": so does a test build's from a fallible test.
-prov_entry_report_effects :: proc(graph: ^Flow_Graph, span: Span) {
+prov_entry_report_effects :: proc(graph: ^Flow_Graph, held: []int, span: Span) {
 	c := graph.k.c
 	sym := symbol_of(c, graph.literal.symbol)
-	described := "printing a failure `main` returns"
-	switch c.build_mode {
-	case .Exe:
-		// The entry point is validated after this pass, so it is found as
-		// `validate_executable` finds it: what package `main` binds `main` to, which
-		// a member of that name is not.
-		pkg := package_of(c, sym.pkg)
-		if pkg == nil || identifier_text(c, pkg.name) != "main" || identifier_text(c, sym.name) != "main" ||
-		   pkg.scope.names[sym.name] != graph.literal.symbol {
-			return
-		}
-	case .Test:
-		if !symbol_is_test(sym) || sym.pkg != c.root_package {
-			return
-		}
-		described = "printing a failure a test returns"
-	case .Obj:
+	if !starts_program(c, sym) {
 		return
 	}
 	if _, fallible := entry_failure_type(c, sym.result); !fallible {
 		return
 	}
+	described := c.build_mode == .Test ? "printing a failure a test returns" : "printing a failure `main` returns"
 	if view := format_view_type(c); view != INVALID_TYPE {
 		prov_effect_call(graph, Effect_Call{dyn_view = view}, span, described = described)
+		prov_give_beside_tasks(graph, {dyn_view = view}, held, span)
 	}
 }
 
@@ -701,37 +714,40 @@ prov_destructure_discard_effects :: proc(graph: ^Flow_Graph, plan: ^Destructure,
 // design.md "Built-in procedures": an `assert` or `panic` report prints `type`
 // through its `format` methods and any `format` slot of a `dyn` view in it. As for
 // a failure `main` returns, the slot may reach any `format` method. A value printed
-// with no method runs nothing, and that is most of them.
-prov_report_effects :: proc(graph: ^Flow_Graph, type: Type_Id, span: Span) {
+// with no method runs nothing, and that is most of them. The path ends there, so nothing
+// held is used after a method wrote through it.
+prov_report_effects :: proc(graph: ^Flow_Graph, type: Type_Id, held: []int, span: Span) {
 	c := graph.k.c
 	view := format_view_type(c)
 	if view == INVALID_TYPE || !type_prints_through_method(c, type) {
 		return
 	}
 	prov_effect_call(graph, Effect_Call{dyn_view = view}, span, described = "printing an argument of this report")
+	prov_give_beside_tasks(graph, {dyn_view = view}, held, span)
 }
 
 // A built-in `==` or `!=` compares structurally, and `in` looks a key up in a
-// map.
-prov_operator_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Binary) {
+// map. The operands hold `held`.
+prov_operator_effects :: proc(graph: ^Flow_Graph, v: ^Expr_Binary, held: []int) {
 	#partial switch v.op {
 	case .Eq_Eq, .Not_Eq:
-		prov_equality_effects(graph, expr_base(v.lhs).type, v.span)
+		prov_equality_effects(graph, expr_base(v.lhs).type, held, v.span)
 	case .In:
 		if container := expr_base(v.rhs).type; underlying_kind(graph.k.c, container) == .Map {
-			prov_key_effects(graph, container, v.span)
+			prov_key_effects(graph, container, held, v.span)
 		}
 	}
 }
 
-// A map operation on a key hashes it and compares it with the keys stored.
-prov_key_effects :: proc(graph: ^Flow_Graph, map_type: Type_Id, span: Span) {
+// A map operation on a key hashes it and compares it with the keys stored. The key and
+// the map hold `held`.
+prov_key_effects :: proc(graph: ^Flow_Graph, map_type: Type_Id, held: []int, span: Span) {
 	key := container_key(graph.k.c, map_type)
 	if key == INVALID_TYPE {
 		return
 	}
-	prov_hash_effects(graph, key, span)
-	prov_equality_effects(graph, key, span)
+	prov_hash_effects(graph, key, held, span)
+	prov_equality_effects(graph, key, held, span)
 }
 
 // Dropping a value runs its `hook(drop)`s, which write what a call of each
@@ -909,6 +925,10 @@ prov_effect_call :: proc(
 		prov_event(graph, use)
 	} else {
 		prov_window_effect_use(graph, target, span)
+	}
+	if graph.mode == .Prov_Standing {
+		prov_standing_call(graph, target, span, effect_call_description(c, target, "modified", dropped, described, unnamed))
+		return
 	}
 	writes := effect_call_writes(c, graph.literal.symbol, target)
 	reads := effect_call_reads(c, graph.literal.symbol, target)

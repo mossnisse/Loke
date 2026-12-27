@@ -95,13 +95,13 @@ Noted_Move :: struct {
 }
 
 // What one replay of a solved body leaves for its callers' summaries: with
-// `stores_thread_local`, the `thread_local` storage it writes
-// (`note_thread_local_write`); with a `summary`, what its result may borrow
+// `leaves_borrows`, the borrows of globals it leaves in caller storage
+// (`note_borrow_left`); with a `summary`, what its result may borrow
 // (`merge_escape_event`); and with `moves_carriers`, the carriers it moves
 // (`settle_carrier_moves`). Returns whether any of them grew.
 @(private)
 collect_body_summaries :: proc(
-	state: ^Prov_Solve, declaration: Symbol_Id, summary: ^Result_Provenance, stores_thread_local, moves_carriers: bool,
+	state: ^Prov_Solve, declaration: Symbol_Id, summary: ^Result_Provenance, leaves_borrows, moves_carriers: bool,
 ) -> bool {
 	graph := state.graph
 	moves := make([dynamic]Noted_Move, graph.alloc)
@@ -116,8 +116,8 @@ collect_body_summaries :: proc(
 		for event in block.prov {
 			#partial switch event.kind {
 			case .Retain:
-				if stores_thread_local {
-					changed = note_thread_local_write(state, event, declaration) || changed
+				if leaves_borrows {
+					changed = note_borrow_left(state, event, declaration) || changed
 				}
 			case .Escape:
 				if summary != nil {
@@ -594,28 +594,27 @@ record_summary_dependencies :: proc(c: ^Compiler, declaration: Symbol_Id, callee
 }
 
 @(private)
-graph_borrows_thread_local :: proc(graph: ^Flow_Graph) -> bool {
+graph_borrows_globals :: proc(graph: ^Flow_Graph) -> bool {
 	for root in graph.roots {
-		if root.kind == .Thread_Local || root.forwarded || root.kind == .Static && root.origin != INVALID_SYMBOL {
+		if root.kind == .Thread_Local || root.forwarded || root.kind == .Static && (root.symbol != INVALID_SYMBOL || root.origin != INVALID_SYMBOL) {
 			return true
 		}
 	}
 	return false
 }
 
-// design.md "Borrows crossing between tasks", "Globals while tasks run": each
-// `thread_local` global a stored value borrows, or other global whose stored carriers it
-// holds (`Thread_Local_Write`), and each callback's stand-in it
-// holds (`Callback_Write`), recorded for each parameter whose caller storage
-// receives it: the stored place's root, or the roots of the carrier it was
+// design.md "Global write effects", "Borrows crossing between tasks": each global a
+// stored value borrows, or whose stored carriers it holds (`Global_Borrow_Write`), and
+// each callback's stand-in it holds (`Callback_Write`), recorded for each parameter whose
+// caller storage receives it: the stored place's root, or the roots of the carrier it was
 // written through. A call leaves the same borrows in its argument
-// (`prov_call_thread_local_writes`), so a task's call that hands one back to
+// (`prov_call_borrows_left`), and a task's call that hands a `thread_local` one back to
 // its parent is seen at the spawn.
 @(private = "file")
-note_thread_local_write :: proc(state: ^Prov_Solve, event: Prov_Event, declaration: Symbol_Id) -> bool {
+note_borrow_left :: proc(state: ^Prov_Solve, event: Prov_Event, declaration: Symbol_Id) -> bool {
 	graph := state.graph
 	c := state.k.c
-	globals, forwarded := stored_thread_facts(state, event.sources)
+	globals, forwarded := stored_global_borrows(state, event.sources)
 	if len(globals) == 0 && len(forwarded) == 0 {
 		return false
 	}
@@ -635,12 +634,12 @@ note_thread_local_write :: proc(state: ^Prov_Solve, event: Prov_Event, declarati
 			continue
 		}
 		for global in globals {
-			write := Thread_Local_Write{param = root.param_index, global = global}
-			changed = add_unique(c, &c.thread_local_writes, declaration, write) || changed
+			write := Global_Borrow_Write{param = root.param_index, lent = global}
+			changed = add_unique(c, &c.global_borrow_writes, declaration, write) || changed
 		}
 		for stand_in in forwarded {
 			write := Callback_Write{callback = stand_in.param_index, argument = stand_in.argument, into = root.param_index}
-			changed = add_unique(c, &c.callback_thread_local_writes, declaration, write) || changed
+			changed = add_unique(c, &c.callback_writes, declaration, write) || changed
 		}
 	}
 	return changed
@@ -657,26 +656,24 @@ add_unique :: proc(c: ^Compiler, table: ^map[Symbol_Id][]$T, declaration: Symbol
 	return true
 }
 
-// What a store's sources hold that a task's write-back cares about: each
-// `thread_local` global they borrow, and each callback's stand-in.
+// The globals that what a store's sources hold borrows, and each callback's stand-in.
 @(private = "file")
-stored_thread_facts :: proc(state: ^Prov_Solve, sources: []int) -> (globals: []Symbol_Id, forwarded: []Prov_Root) {
+stored_global_borrows :: proc(state: ^Prov_Solve, sources: []int) -> (globals: []Lent_Global, forwarded: []Prov_Root) {
 	graph := state.graph
-	found := make([dynamic]Symbol_Id, 0, 2, context.temp_allocator)
+	found := make([dynamic]Lent_Global, 0, 2, context.temp_allocator)
 	out := make([dynamic]Prov_Root, 0, 2, context.temp_allocator)
 	it := slots_loans(state, sources)
 	for _, index in next_live_loan(&it) {
-		root := graph.roots[int(graph.loans[index].root)]
+		loan := graph.loans[index]
+		root := graph.roots[int(loan.root)]
 		switch {
 		case root.forwarded:
 			append(&out, root)
-		case root.kind == .Static && root.origin != INVALID_SYMBOL:
-			append_unique(&found, root.origin)
-		case root.kind != .Thread_Local:
+		case root.kind != .Static && root.kind != .Thread_Local:
 		case root.symbol != INVALID_SYMBOL:
-			append_unique(&found, root.symbol)
-		case:
-			append_unique(&found, root.origin)
+			append_unique(&found, Lent_Global{global = root.symbol, mutable = loan.mutable})
+		case root.origin != INVALID_SYMBOL:
+			append_unique(&found, Lent_Global{global = root.origin, contents = root.kind == .Static, mutable = loan.mutable})
 		}
 	}
 	return found[:], out[:]

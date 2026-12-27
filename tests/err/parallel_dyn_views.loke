@@ -109,7 +109,7 @@ both_mutable :: proc() {
 	a: int;
 	b: int;
 	parallel {
-		spawn a = (dyn mut Shape)(&mut s).area(1);
+		spawn a = (dyn mut Shape)(&mut s).grow(1);
 		spawn b = (dyn mut Shape)(&mut s).area(2);
 	}
 }

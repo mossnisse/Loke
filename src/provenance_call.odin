@@ -188,6 +188,11 @@ prov_input_call :: proc(graph: ^Flow_Graph, call: ^Expr_Call) -> Prov_Call_Input
 		input.receiver, input.has_receiver = member.receiver, true
 		if member.synth == .Container_Op { input.container = member.container_op }
 	}
+	// design.md "Borrowed dynamic interface values": a slot is given what the view it is
+	// called on views, and never the view itself, so the view is an argument by value, and
+	// a read-only one where the slot changes nothing.
+	dispatches := prov_dispatches_on_view(c, call)
+	if dispatches { input.receiver = .Value }
 	info := underlying_info(c, call_proc_type(c, call))
 	if info != nil { input.result_inout = info.result_inout }
 	if call_through_value(c, call) { input.callee = prov_input_value(graph, call.callee) }
@@ -201,6 +206,10 @@ prov_input_call :: proc(graph: ^Flow_Graph, call: ^Expr_Call) -> Prov_Call_Input
 		}
 		if info != nil && index < len(info.parameters) { part.type = info.parameters[index] }
 		part.mode = param_mode_at(info, index)
+		if index == 0 && dispatches {
+			if view := type_of(c, part.type); part.mode != .Inout && view != nil && view.dyn_read_only != INVALID_TYPE { part.type = view.dyn_read_only }
+			part.mode = .Value
+		}
 		part.place = part.mode == .Inout
 		if index == 0 && input.has_receiver { part.place = input.receiver == .Inout }
 		if part.type != INVALID_TYPE {

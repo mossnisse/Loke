@@ -454,7 +454,7 @@ prov_point_below :: proc(graph: ^Flow_Graph, sources: []int, below: []Proj_Step,
 
 // `slot`, pointing at each of `paths` below what it points at (`Prov_Offset.fitted`),
 // which are taken whole when `merged`.
-@(private = "file")
+@(private)
 prov_pointing_at :: proc(graph: ^Flow_Graph, slot: int, paths: [][]Proj_Step, merged, fitted: bool, span: Span) -> int {
 	if prov_slot_is_through(graph, slot) || graph.current == NO_BLOCK {
 		return slot

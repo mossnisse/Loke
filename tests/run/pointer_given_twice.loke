@@ -1,0 +1,83 @@
+// design.md "Weakening and reborrows": one read-only pointer or view may be given to a call
+// twice. What the body reads through both, one after the other, or at places no one
+// pointer leads to stays legal. tests/err/pointer_given_twice.loke holds what does not.
+package main;
+
+import "core:fmt";
+
+Items :: [dynamic]int;
+
+Row :: struct { items: ^mut Items, name: string }
+Page :: struct { top, bottom: Row, count: int }
+Shown :: struct { rows: []int, name: string }
+
+compare :: proc(a: ^Row, b: ^Row) -> bool {
+	if (a.items^.len() != b.items^.len()) { return false; }
+	foreach (i in 0..<a.items^.len()) {
+		if (a.items^[i] != b.items^[i]) { return false; }
+	}
+	return true;
+}
+
+same_items :: proc(a: ^ ^mut Items, b: ^ ^mut Items) -> int {
+	left := a^^[:];
+	right := b^^[:];
+	return left[0] + right[0];
+}
+
+one_then_the_other :: proc(a: ^Row, b: ^Row) {
+	view := a.items^[:];
+	first := view[0];
+	b.items^.append(first);
+	a.items^.append(first);
+}
+
+// Two fields of one record are two pointers, whichever way the record was given.
+two_fields :: proc(page: ^Page) -> int {
+	view := page.top.items^[:];
+	page.bottom.items^.append(1);
+	return view[0];
+}
+
+whole_and_part :: proc(page: ^Page, row: ^Row) -> int {
+	row.items^.append(3);
+	view := page.top.items^[:];
+	return view[0] + row.items^.len();
+}
+
+// What was read is a copy, and a name leads to no pointer.
+names :: proc(a: ^Row, b: ^Row) -> Shown {
+	name := a.name;
+	b.items^.append(name.len());
+	return Shown{b.items^[:], name};
+}
+
+// Given by `^mut`, two are never one.
+apart :: proc(a: ^mut Row, b: ^mut Row) -> int {
+	view := a.items^[:];
+	b.items^.clear();
+	return view[0];
+}
+
+sum :: proc(rows: []^Row) -> int {
+	total := 0;
+	foreach (row in rows) { total += row.items^[0]; }
+	return total;
+}
+
+main :: proc() {
+	items := Items{4, 5};
+	row := Row{&mut items, "row"};
+	fmt.println(compare(&row, &row), same_items(&row.items, &row.items));
+	one_then_the_other(&row, &row);
+	fmt.println(items.len());
+
+	left := Items{1}; right := Items{2};
+	page := Page{Row{&mut left, "left"}, Row{&mut right, "right"}, 0};
+	fmt.println(two_fields(&page), whole_and_part(&page, &page.top));
+	fmt.println(names(&page.top, &page.bottom).name, right.len());
+	fmt.println(sum([]^Row{&page.top, &page.top}));
+	other := Items{9}; mine := Items{8};
+	a := Row{&mut mine, "a"}; b := Row{&mut other, "b"};
+	fmt.println(apart(&mut a, &mut b), other.len());
+}

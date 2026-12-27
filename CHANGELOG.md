@@ -18,6 +18,43 @@ checklist.
   that must share `@(test=alone)`, or by passing `-test-jobs=1`, which runs them as before. A script
   that starts several `lokec -test` at once should give each its share of the processors with
   `-test-jobs=N`.
+- A procedure given two read-only pointers or views may not use what it borrows through one of them after
+  it writes or passes on what it reaches through the other, where both may lead to one mutable pointer
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With `row.items` a
+  `^mut [dynamic]int`, `view := a.items^[:]; b.items^.clear(); print(view[0]);` was accepted for `a: ^Row,
+  b: ^Row`, and read freed memory after the legal call `f(&row, &row)`. So it was for two fields of one
+  record, two slices, two `dyn` views, two pointers a closure captured, and a procedure that returns or
+  stores both `a.items^[:]` and `b.items`. A call given `b` ends the use of `view` as well, as it may write
+  what it reaches. The error is in the procedure; giving one pointer twice stays legal. It is `L0641`.
+  Upgrade by ending the use of the view first, by copying what is read later, or by taking one of the two
+  as `^mut`, which no caller can give twice.
+- What a call leaves of a global in an argument borrows that global, as does what a call through a
+  procedure value or a `dyn` view returns of one ([Global write
+  effects](docs/design.md#global-write-effects)). With `rows_into(&mut rows)` storing `table[:]` in the
+  local `rows`, `table.clear(); print(rows[0]);` was accepted, and read freed memory. It is `L0511` or
+  `L0512`. Upgrade by ending the use of `rows` before the write. To fill it again after, write
+  `rows = {};` first, as a call given `&mut rows` may read what it still holds.
+- A pointer or view of what one global owns, kept in another global, may not be used after a procedure may
+  have released that storage ([Borrows between globals](docs/design.md#borrows-between-globals)). With
+  `publish` storing `table[:]` in `shared`, `publish(); wipe(); print(shared[0]);` was accepted where `wipe`
+  clears `table`, and read freed memory; so was `wipe(); show();` where `show` reads `shared`. It is
+  `L0512`. Writing elements of the table, sorting it, and reading both stay legal. Upgrade by assigning
+  the view (`shared = {};`, or a new one) after the release and before it is read, or by
+  keeping an index in place of the view.
+- A call that the language makes itself uses what the value it is given holds, as a written call does
+  ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)): a type's own `==` or `hash`
+  where a record, an array, or a map's key it is part of is compared or hashed, its `<` in a sort, and an iterator's
+  `iter` and `next`. With `view := row.key.items^[:]`, `rows == others` and `foreach (x in row)` were accepted
+  where the `==` or `next` clears `items^`, and `view` then read freed memory. It is `L0641`. One that
+  runs a `parallel` block and is given what a global stores is `L0731`, and one given a mutable
+  borrow of a global its tasks may read is `L0511`. Upgrade by ending the use of `view` before
+  the comparison, the lookup, or the loop. A mutable pointer that a loop copies out of an element may not
+  be used after the next step, as it already could not with `next` called by name.
+- A map index reached through a pointer or a view, `rows^[key]` or `tables[0].rows[key]`, or made of a
+  map a call returned, counts what the key's own `hash` and `==` do, as `rows[key]` did ([Global write
+  effects](docs/design.md#global-write-effects)). With a `hash` that clears the global `log`, `view := log[:];
+  rows^[key]; print(view[0]);` was accepted, and read freed memory. It is `L0512`, and in a task,
+  a write of a global there is `L0731`. Upgrade by indexing before the view is taken or after its last use.
 - A pointer or view that a call takes from two or more loads below its argument is of the place it was
   read from, whichever way the caller then writes that place ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). With `view_of` returning `n.row.items^[:]`,
@@ -1282,6 +1319,16 @@ checklist.
 
 ### Fixed
 
+- Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
+  pointer or a view ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
+  `list^.head = list^.head; bump(list);` was `L0641`, though not with `list` an `inout` parameter.
+- What a `self: ^` or `self: inout` slot returns borrows what the `dyn` view it is called on views, and
+  not the variable or parameter holding the view ([Borrowed dynamic interface
+  values](docs/design.md#borrowed-dynamic-interface-values)). `return source.view();` with a `dyn Source`
+  parameter was `L0526`, though not where the slot takes `self`. So was reading through one such
+  result while another is in use, as in `a := items.view(); n := items.count(); print(a[0]);` with a `dyn
+  mut` view, `L0641`, and so was `a := f(items); b := f(items); print(a[0]);` where `f` is a
+  procedure value that returns a read-only view.
 - A loop over what a pointer points at, as `foreach (&mut row in rows^)`, lets its body pass the element
   to a call where the element holds a mutable pointer or view ([Weakening and
   reborrows](docs/design.md#weakening-and-reborrows)). `fill(&mut row);` was `L0641` there, though not

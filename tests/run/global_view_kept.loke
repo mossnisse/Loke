@@ -1,0 +1,54 @@
+package main;
+
+// design.md "Borrows between globals": a view of a table that is set up once and then only
+// read is accepted, as is everything that releases nothing the view is of.
+import "core:fmt";
+import "core:slice";
+
+table: [dynamic]int = {};
+shared: []int = {};
+spare: [dynamic]int = {};
+
+set_up :: proc() {
+	foreach (i in 0 ..< 4) { table.append(4 - i); }
+	shared = table[:];
+}
+
+total :: proc() -> int {
+	sum := 0;
+	foreach (n in shared) { sum += n; }
+	foreach (n in table) { sum += n; }
+	return sum;
+}
+
+change :: proc() {
+	table[0] = 9;
+	foreach (&mut n in table) { n += 1; }
+	slice.sort(table[mut :]);
+	spare.append(1);
+	spare.clear();
+}
+
+// The view is not used after the release, or is taken again first.
+refill :: proc() {
+	fmt.println(shared[0]);
+	table.clear();
+	table.append(7);
+	shared = table[:];
+	fmt.println(shared[0]);
+}
+
+wipe_table :: proc() { table.clear(); }
+wipe :: proc() { shared = {}; table = {}; }
+
+main :: proc() {
+	wipe_table();             // nothing ran before `main`, so `shared` still views nothing
+	fmt.println(shared.len());
+	set_up();
+	fmt.println(total());
+	change();
+	fmt.println(shared, total());
+	refill();
+	wipe();
+	fmt.println(shared.len());
+}

@@ -77,6 +77,7 @@ report_provenance :: proc(state: ^Prov_Solve) {
 			report_at_call(state.k.c, before, event)
 			window_step(graph, window, event)
 			run_prov_event(state, event, state.reach, state.ended)
+			if graph.mode == .Prov_Summary || graph.mode == .Prov_Diagnose { note_standing_borrows(state, event) }
 			run_links_held_event(state, event, state.links_held)
 		}
 	}
@@ -187,6 +188,10 @@ event_root_loans :: proc(state: ^Prov_Solve, event: Prov_Event) -> Loan_Mask {
 @(private = "file")
 check_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use, uses: []Span) {
 	graph := state.graph
+	if graph.mode == .Prov_Standing {
+		check_standing(state, event, live, uses)
+		return
+	}
 	before := len(state.k.c.diagnostics)
 	state.diagnostic_precision = path_precision(event.path)
 	for source in event.sources { state.diagnostic_precision |= state.precision[source] }
@@ -526,6 +531,11 @@ check_place_loans :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Us
 	}
 	for loan, index in state.graph.place_loans {
 		if event.access == .Read && !loan.mutable {
+			continue
+		}
+		// What one expression borrows and reaches is by one path, which is not known by its
+		// place where a pointer the caller gave twice led there. The first check asks it.
+		if len(state.graph.lent_twice) > 0 && loan.span == event.span {
 			continue
 		}
 		if !gathered {
@@ -880,7 +890,7 @@ check_region_reset :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_U
 	}
 }
 
-@(private = "file")
+@(private)
 report_borrow_conflict :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov_Loan, later: Span) {
 	k := state.k
 	root := state.graph.roots[int(loan.root)]

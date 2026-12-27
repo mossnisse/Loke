@@ -306,6 +306,8 @@ prov_load_deep :: proc(
 		}
 		prov_emit(graph, Prov_Event{
 			kind = .Load, slot = slot, into = through, path = along, load = .Deep if depth == from else .Place, span = span,
+			// Copying a read-only carrier only reads what leads to it.
+			reads_only = copied.carrier && !copied.mutable,
 		})
 		through = prov_one(graph, slot)
 	}
@@ -436,7 +438,7 @@ prov_unbound_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call, callee: []int, spaw
 	prov_call_resets(graph, v)
 	{
 		prov_task_effects_scope(graph, spawned)
-		prov_call_effects(graph, v)
+		prov_call_effects(graph, v, nil)
 	}
 	if !spawned {
 		prov_task_arguments(graph, v, callee, nil)
@@ -653,7 +655,7 @@ prov_call :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []int {
 	prov_call_thread_checks(graph, v)
 	{
 		prov_task_effects_scope(graph, spawned)
-		prov_call_effects(graph, v)
+		prov_call_effects(graph, v, actuals)
 		prov_argument_drop_effects(graph, v)
 	}
 	if !spawned {

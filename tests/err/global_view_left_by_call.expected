@@ -1,0 +1,36 @@
+L0512
+@29:58
+`table` cannot be modified by `wipe` here: a read-only borrow of it is still in use
+L0512
+@30:58
+`table` cannot be modified by `wipe` here: a read-only borrow of it is still in use
+L0512
+@31:59
+`table` cannot be modified by `wipe` here: a read-only borrow of it is still in use
+L0512
+@32:60
+`table` cannot be modified by `wipe` here: a read-only borrow of it is still in use
+L0512
+@33:92
+`table` cannot be modified by `wipe` here: a read-only borrow of it is still in use
+L0512
+@34:81
+`table` cannot be modified by `wipe` here: a read-only borrow of it is still in use
+L0512
+@35:63
+`table` cannot be modified by `wipe` here: a read-only borrow of it is still in use
+L0512
+@36:75
+`table` cannot be modified by `wipe` here: a read-only borrow of it is still in use
+L0512
+@37:72
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use
+L0512
+@38:66
+`table` cannot be modified by `wipe` here: a read-only slice of it is still in use
+L0511
+@39:55
+this write of `table` is not compatible with the read-only borrow of it that is still in use
+L0512
+@44:2
+`levels` cannot be modified here: a mutable borrow of it is still in use

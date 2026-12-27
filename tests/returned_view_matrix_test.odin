@@ -226,6 +226,34 @@ WRITTEN_CALLERS :: []Written_Caller{
 	{name = "local_view", parameter = "x: dyn Lent", first = "s := x; ", view = "s"},
 }
 
+// Two read-only ways to one value that a body is given apart: it takes the view through the
+// first, `caller`, and writes through `other`.
+@(private = "file")
+Lent_Pair :: struct {
+	using caller: Written_Caller,
+	other:        Written_Caller,
+}
+
+@(private = "file")
+LENT_PAIRS :: []Lent_Pair{
+	{{name = "pointers", parameter = "a: ^TYPE, b: ^TYPE", place = "a^", pointer = "a"}, {place = "b^", pointer = "b"}},
+	{{name = "whole_then_part", parameter = "a: ^Outer, b: ^TYPE", place = "a.left", pointer = "&a.left"}, {place = "b^", pointer = "b"}},
+	{{name = "part_then_whole", parameter = "a: ^TYPE, b: ^Outer", place = "a^", pointer = "a"}, {place = "b.right", pointer = "&b.right"}},
+	{{name = "slices", parameter = "a: []TYPE, b: []TYPE", place = "a[0]", pointer = "&a[0]"}, {place = "b[1]", pointer = "&b[1]"}},
+	{{name = "slice_and_pointer", parameter = "a: []TYPE, b: ^TYPE", place = "a[0]", pointer = "&a[0]"}, {place = "b^", pointer = "b"}},
+	{{name = "record", parameter = "r: Refs", place = "r.one^", pointer = "r.one"}, {place = "r.two^", pointer = "r.two"}},
+	{{name = "record_pointer", parameter = "r: ^Refs", place = "r.one^", pointer = "r.one"}, {place = "r.two^", pointer = "r.two"}},
+	{{name = "record_and_pointer", parameter = "r: ^Refs, b: ^TYPE", place = "r.two^", pointer = "r.two"}, {place = "b^", pointer = "b"}},
+	{{name = "array", parameter = "r: [2]^TYPE", place = "r[0]^", pointer = "r[0]"}, {place = "r[1]^", pointer = "r[1]"}},
+	{{name = "mutable_pointers", parameter = "a: ^mut ^TYPE, b: ^mut ^TYPE", place = "a^^", pointer = "a^"}, {place = "b^^", pointer = "b^"}},
+	{{name = "mixed", parameter = "a: ^mut Refs, b: ^TYPE", place = "a.one^", pointer = "a.one"}, {place = "b^", pointer = "b"}},
+	{{name = "copied", parameter = "x: ^TYPE, y: ^TYPE", first = "a := x; b := y; ", place = "a^", pointer = "a"}, {place = "b^", pointer = "b"}},
+	{{name = "captured", parameter = "a: ^TYPE, b: ^TYPE", first = "both := proc() capture(a, b) { ", last = " }; both();", place = "a^", pointer = "a"}, {place = "b^", pointer = "b"}},
+	{{name = "views", parameter = "a: dyn Lent, b: dyn Lent", view = "a"}, {view = "b"}},
+	{{name = "view_and_pointer", parameter = "a: dyn Lent, b: ^TYPE", view = "a"}, {place = "b^", pointer = "b"}},
+	{{name = "pointer_and_view", parameter = "a: ^TYPE, b: dyn Lent", place = "a^", pointer = "a"}, {view = "b"}},
+}
+
 // A way to take the view, or to write what it is of. Each word in capitals is what the
 // caller writes there, and `BELOW` leads from the value to the `Items`.
 @(private = "file")
@@ -287,6 +315,8 @@ S3 :: struct { n: ^mut S2 }
 S4 :: struct { n: ^mut S3 }
 S5 :: struct { n: ^mut S4 }
 Holder :: struct { held: TYPE, count: int }
+Outer :: struct { left, right: TYPE }
+Refs :: struct { one, two: ^TYPE }
 Lent :: interface($Self: type) {
 	slot view: proc(self) -> []int;
 	slot view_lent: proc(self: ^) -> []int;
@@ -327,6 +357,106 @@ run :: proc(q: dyn proc()) { q(); }
 // and accepted once it is not.
 @(test)
 written_by_call_matrix :: proc(t: ^testing.T) {
+	pairs := make([]Lent_Pair, len(WRITTEN_CALLERS), context.temp_allocator)
+	for caller, index in WRITTEN_CALLERS {
+		pairs[index] = {caller, caller}
+	}
+	check_written_matrix(t, "written", pairs)
+}
+
+// design.md "Weakening and reborrows": a caller may give one read-only pointer or view
+// twice, so what is taken through one of two is in use where the other leads to it too.
+@(test)
+lent_twice_matrix :: proc(t: ^testing.T) {
+	check_written_matrix(t, "lent_twice", LENT_PAIRS)
+}
+
+// A type that leads to more of its `Items` by read-only pointers and views, through either
+// of `steps`.
+@(private = "file")
+Linked_Family :: struct {
+	type, declared: string,
+	steps:          [2]string,
+	paths:          int, // how many are tried, the shortest first
+	linked:         bool, // whether a step leads back to the type itself
+}
+
+@(private = "file")
+LINKED_FAMILIES :: []Linked_Family{
+	{"L0", "L0 :: struct { l, r: ^L1 } L1 :: struct { l, r: ^L2 } L2 :: struct { l, r: ^L3 } L3 :: struct { log: ^mut Items }", {".l", ".r"}, 15, false},
+	{"Tree", "Tree :: struct { l, r: ^Tree, log: ^mut Items }", {".l", ".r"}, 7, true},
+	{"Views", "Views :: struct { l, r: []Views, log: ^mut Items }", {".l[0]", ".r[0]"}, 7, true},
+	{"Node", "Nodes :: struct { items: []Node } Node :: struct { l, r: ^Nodes, log: ^mut Items }", {".l.items[0]", ".r.items[1]"}, 7, true},
+}
+
+// As `lent_twice_matrix`, of two places below one parameter, which leads to the value by up
+// to three more loads.
+@(test)
+linked_twice_matrix :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	os.make_directory(RETURNED_DIR)
+	lines := make([dynamic]string, context.temp_allocator)
+	append(&lines, "package main;", "Items :: [dynamic]int;", "main :: proc() {}")
+	Case :: struct {
+		line:   int, // with the view used after the write
+		unused: bool, // it is used before instead
+	}
+	cases := make([dynamic]Case, context.temp_allocator)
+	for family in LINKED_FAMILIES {
+		append(&lines, family.declared)
+		paths := make([dynamic]string, context.temp_allocator)
+		append(&paths, "")
+		for at := 0; len(paths) < family.paths; at += 1 {
+			append(&paths, fmt.tprint(paths[at], family.steps[0], sep = ""), fmt.tprint(paths[at], family.steps[1], sep = ""))
+		}
+		type, place := family.type, "p"
+		for above in 0 ..= 3 {
+			for one, first in paths {
+				for other, second in paths {
+					// Without a link back, only places as far down have one type.
+					ends := family.linked || first >= family.paths / 2 && second >= family.paths / 2
+					if first == second || !ends {
+						continue
+					}
+					write := fmt.tprintf("%s%s.log^.clear();", place, other)
+					for unused in ([2]bool{false, true}) {
+						append(&lines, fmt.tprintf(
+							"case_%d :: proc(p: ^%s) {{ v := %s%s.log^[:]; %s _ = v[0]; %s }}",
+							len(cases), type, place, one, unused ? "" : write, unused ? write : "",
+						))
+						append(&cases, Case{len(lines), unused})
+					}
+				}
+			}
+			wrapped := fmt.tprintf("%s_%d", family.type, above)
+			append(&lines, fmt.tprintf("%s :: struct {{ to: ^%s }}", wrapped, type))
+			type, place = wrapped, fmt.tprint(place, ".to", sep = "")
+		}
+	}
+	path := RETURNED_DIR + "/linked_twice.loke"
+	source := strings.join(lines[:], "\n", context.temp_allocator)
+	if !testing.expect(t, os.write_entire_file(path, transmute([]byte)source) == nil, "cannot write") {
+		return
+	}
+	jobs := []Exec{{command = {compiler_path(), path, "-emit-ll", "-copy-cost=off", "-o", RETURNED_DIR + "/linked_twice.ll"}}}
+	exec_all(jobs)
+	errors := matrix_errors(string(jobs[0].stderr))
+	if !testing.expect(t, jobs[0].err == nil && matrix_exit_matches_diagnostics(jobs[0].state, errors), "cannot compile") {
+		return
+	}
+	refused := make(map[int]bool, context.temp_allocator)
+	for error in errors {
+		testing.expectf(t, error.code == "L0641", "%d: unexpected %s", error.line, error.code)
+		refused[error.line] = true
+	}
+	for entry in cases {
+		text := lines[entry.line - 1]
+		testing.expectf(t, refused[entry.line] != entry.unused, "%d: %s: %s", entry.line, entry.unused ? "refused" : "accepted", text)
+	}
+}
+
+@(private = "file")
+check_written_matrix :: proc(t: ^testing.T, prefix: string, callers: []Lent_Pair) {
 	os.make_directory(TMP)
 	os.make_directory(RETURNED_DIR)
 	Case :: struct {
@@ -342,19 +472,21 @@ written_by_call_matrix :: proc(t: ^testing.T) {
 		strings.write_string(&b, written_fill(WRITTEN_PRELUDE, {}, type, below))
 		line := strings.count(WRITTEN_PRELUDE, "\n")
 		cases[index] = make([dynamic]Case, context.temp_allocator)
-		for caller in WRITTEN_CALLERS {
+		for pair in callers {
+			caller := pair.caller
 			for view in WRITTEN_VIEWS {
 				if !written_applies(view, caller) {
 					continue
 				}
 				for write in WRITTEN_WRITES {
-					if !written_applies(write, caller) || view.name == "in_place" && write.name == "in_place" {
+					if !written_applies(write, pair.other) || view.name == "in_place" && write.name == "in_place" && caller.place == pair.other.place {
 						continue
 					}
-					name := fmt.tprintf("%s_%s_%s", caller.name, view.name, write.name)
+					name := fmt.tprintf("%s__%s__%s", caller.name, view.name, write.name)
 					append(&cases[index], Case{name, line + 1})
 					uses := "_ = v[0];"
-					for order, which in ([2][2]string{{write.text, uses}, {uses, write.text}}) {
+					written := written_fill(write.text, pair.other, type, below)
+					for order, which in ([2][2]string{{written, uses}, {uses, written}}) {
 						text := fmt.tprintf(
 							"case_%s_%d :: proc(%s) {{ %sv := %s; %s %s%s }}\n",
 							name, which, caller.parameter, caller.first, view.text, order[0], order[1], caller.last,
@@ -367,12 +499,12 @@ written_by_call_matrix :: proc(t: ^testing.T) {
 		}
 		// What makes `TYPE` a type a `dyn Lent` may view.
 		fmt.sbprintf(&b, "main :: proc() {{}}\nviewed :: proc(k: ^%s) {{ _ = view_dyn((dyn Lent)(k)); }}\n", type)
-		path := fmt.tprintf("%s/written_%s.loke", RETURNED_DIR, type)
+		path := fmt.tprintf("%s/%s_%s.loke", RETURNED_DIR, prefix, type)
 		if !testing.expectf(t, os.write_entire_file(path, b.buf[:]) == nil, "%s: cannot write", path) {
 			return
 		}
 		job.command = make([]string, 6, context.temp_allocator)
-		copy(job.command, []string{compiler_path(), path, "-emit-ll", "-copy-cost=off", "-o", fmt.tprintf("%s/written_%s.ll", RETURNED_DIR, type)})
+		copy(job.command, []string{compiler_path(), path, "-emit-ll", "-copy-cost=off", "-o", fmt.tprintf("%s/%s_%s.ll", RETURNED_DIR, prefix, type)})
 	}
 	exec_all(jobs)
 	for job, index in jobs {

@@ -200,6 +200,11 @@ CONTAINER_OP_EFFECTS := [Container_Op]bit_set[Container_Op_Effect] {
 	.Allocator          = {},
 }
 
+// Whether `op` may release storage its receiver owns, as reordering and looking up do not.
+container_op_releases :: proc(op: Container_Op) -> bool {
+	return CONTAINER_OP_EFFECTS[op] & {.Allocates, .Drops_Contents, .Drops_Element, .Removes_Element} != {}
+}
+
 // The contributed container operation a call reaches, or `.None`.
 call_container_op :: proc(c: ^Compiler, v: ^Expr_Call) -> Container_Op {
 	sym := symbol_of(c, v.resolution.chosen_overload)

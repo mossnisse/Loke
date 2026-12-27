@@ -227,8 +227,13 @@ Prov_Loan :: struct {
 // a use of a view of its storage (`Prov_Event.keeps_live`): what it borrows must
 // last, but nothing reads it, so it suspends nothing it reborrows
 // (`live_reborrow_of`).
+//
+// The two between are of the check of standing borrows alone: what the body leaves in a
+// global when it ends, and what a callback it was given may use of one.
 Slot_Use :: enum u8 {
 	None,
+	Left,
+	Callback,
 	Kept,
 	Used,
 }
@@ -931,7 +936,7 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	graph := state.graph
 	state.slots = len(graph.prov_slots)
 	state.loans = len(graph.loans)
-	if state.loans == 0 && !graph.has_region_event && !graph.has_window_event {
+	if state.loans == 0 && !graph.has_region_event && !graph.has_window_event && graph.mode != .Prov_Standing {
 		return false
 	}
 	// A row holds each loan's bit, whether it was invalidated, and then `Row_Bits`.
@@ -2874,6 +2879,14 @@ run_live_event :: proc(event: Prov_Event, live: []Slot_Use, uses: []Span, change
 		set(live, uses, changes, event.slot, .None, uses[event.slot])
 		for source in event.sources {
 			set(live, uses, changes, source, .Used, event.span)
+		}
+	case .Standing:
+		for slot in event.standing.callback_uses {
+			if live[slot] < .Callback { set(live, uses, changes, slot, .Callback, event.span) }
+		}
+		for slot in event.standing.uses { set(live, uses, changes, slot, .Used, event.span) }
+		if event.standing.left != nil {
+			for entry in event.standing.left { set(live, uses, changes, entry.slot, .Left, event.span) }
 		}
 	case .Live, .Escape:
 		for source in event.sources {
