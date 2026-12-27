@@ -75,4 +75,22 @@ stored_by_call :: proc() -> []u8 {
 	return pair.as(.b) or_else {};
 }
 
+// A callee that hands each alternative back as the other is followed, call by call.
+swapped :: proc(pair: Pair) -> Pair {
+	switch (pair) {
+	case .a(view): return .b(view);
+	case .b(view): return .a(view);
+	}
+}
+swapped_once :: proc() -> []u8 {
+	local := [1]u8{9};
+	return swapped(.a(local[:])).as(.b) or_else {};
+}
+swapped_in_a_loop :: proc(times: int) -> []u8 {
+	local := [1]u8{9};
+	pair: Pair = .a(local[:]);
+	foreach (_ in 0 ..< times) { pair = swapped(pair); }
+	return pair.as(.b) or_else {};
+}
+
 main :: proc() {}

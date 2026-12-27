@@ -22,3 +22,9 @@ this slice cannot be returned: `local` ends when this procedure returns
 L0526
 @75:9
 this slice cannot be returned: `local` ends when this procedure returns
+L0526
+@87:9
+this slice cannot be returned: `local` ends when this procedure returns
+L0526
+@93:9
+this slice cannot be returned: `local` ends when this procedure returns
