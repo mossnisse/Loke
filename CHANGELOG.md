@@ -2051,6 +2051,10 @@ checklist.
 - `insert`, `try_insert` on an array, and `try_insert` on a map take a copy of an element of the container
   itself ([Container insertion](docs/design.md#container-insertion)). `xs.insert(0, xs[1])` and
   `m.try_insert(2, m[1])` were `L0512` where the element owns storage, though `xs.append(xs[0])` was not.
+- A `self: ^` receiver and a `..^T` pack ([Variadic parameters](docs/design.md#variadic-parameters))
+  borrow a union's bare variant and a procedure's name, as `U.none.size()` and `call_all(first,
+  second)`. The compiler crashed on the variant. A procedure's name was invalid LLVM IR, or a
+  program that crashed where the procedure was used elsewhere too.
 
 ## [0.11.0] - 2026-12-06
 

@@ -489,7 +489,10 @@ emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := fa
 	}
 	#partial switch v in expr {
 	case ^Expr_Ident:
-		return symbol_place(e, v.symbol)
+		// A procedure's name is a value, materialised below like any other.
+		if symbol_of(e.c, v.symbol).kind != .Proc {
+			return symbol_place(e, v.symbol)
+		}
 
 	case ^Expr_Postfix:
 		// `x or_return` is a value, materialised below like any other.
@@ -504,11 +507,16 @@ emit_address_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id, lending := fa
 		}
 
 	case ^Expr_Selector:
+		// Nor is a procedure, a variant's constructor, or a variant that carries
+		// nothing, which has no symbol, a place.
+		symbol := symbol_of(e.c, v.resolution.symbol)
+		if symbol == nil || symbol.kind == .Proc {
+			break
+		}
 		// `pkg.name` is another package's global, not a field of the alias.
 		if v.resolution.kind == .Value {
 			return symbol_place(e, v.resolution.symbol)
 		}
-		symbol := symbol_of(e.c, v.resolution.symbol)
 		base_type, base_address := emit_base_address(e, v.operand)
 		return element_address(e, base_type, base_address, int(symbol.index))
 
