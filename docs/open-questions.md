@@ -753,9 +753,3 @@ already have a meaning. `x or_else {}` supplies a composite literal, and
 identifier](grammar.md#keywords). Reconsider a block with a loop example
 and a spelling that preserves both expressions. Every path through the
 block would have to leave the expression, with ordinary scope cleanup.
-
-### Messages that name the wrong thing or no way out
-
-| Written | Reported | It should say |
-| --- | --- | --- |
-| `return box(n);` with an owned local `n` | `L0507` suggests `n.clone()` | Also suggest `return box(move(n));` when transfer is legal. Check for a deferred read, a live borrow or a region that ends on return |

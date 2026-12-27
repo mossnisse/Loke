@@ -1205,6 +1205,10 @@ checklist.
   Where the owner holds strings it says to `copy()` them, since a copied string shares its source's
   allocation: `send.send(names_of(files))` was told to build a list with the default allocator that
   was built with it already. `L0758` names the parameter to mark too.
+- `L0507` suggests `return box(move(list));` where `return box(list);` clones an owned local that
+  nothing uses afterwards ([Copy-cost diagnostics](docs/compiler-guide.md#copy-cost-diagnostics)). It
+  does not where a deferred statement reads the local, something may still borrow it, or an allocator of
+  the procedure's own may back it, as the `move` is an error there.
 
 ### Fixed
 

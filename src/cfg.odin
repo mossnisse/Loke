@@ -278,6 +278,8 @@ Flow_Graph :: struct {
 	lent:      map[int]bool,
 	last_uses: [dynamic]Last_Use,
 	operands:  [dynamic]Operand_Site,
+	// The copies of a local that a returned value names once.
+	returned_copies: [dynamic]Returned_Copy,
 	// design.md "@(require_results)": the writes of a required result, each
 	// checked for a read before the next write or the scope's end.
 	required:  [dynamic]Required_Write,
@@ -288,6 +290,12 @@ Required_Write :: struct {
 	event:  int,
 	// The declaration requiring it, or "" when the result type does.
 	source: string,
+}
+
+Returned_Copy :: struct {
+	block: Block_Id,
+	event: int,
+	ident: ^Expr_Ident,
 }
 
 // A clone of a local that may allocate, and the `Use` event that reads it: the
@@ -2273,6 +2281,9 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 				if len(graph.operands) > 0 {
 					note_operand_use(graph, v, slot)
 				}
+				if v.return_uses == .Once && v.copied_as != INVALID_TYPE && graph.current != NO_BLOCK && !slice.contains(graph.held[:], slot) {
+					append(&graph.returned_copies, Returned_Copy{graph.current, len(graph.blocks[graph.current].events) - 1, v})
+				}
 			}
 			return nil
 		}
@@ -2782,6 +2793,37 @@ settle_last_uses :: proc(graph: ^Flow_Graph) {
 	}
 	if len(graph.last_uses) > 0 {
 		transfer_last_uses(graph)
+	}
+	if len(graph.returned_copies) > 0 {
+		note_returned_copies(graph)
+	}
+}
+
+// compiler-guide.md "Copy-cost diagnostics": the copies a returned value makes, as
+// `return box(list);` does, that a written `move` would replace: nothing reads the
+// local afterwards, as a deferred statement may, or may still borrow it. A body
+// with a provider of its own may have the local in a region that ends here.
+@(private = "file")
+note_returned_copies :: proc(graph: ^Flow_Graph) {
+	for local in graph.tracked {
+		if sym := symbol_of(graph.k.c, local.symbol); sym != nil && type_carries_provider(graph.k.c, sym.type) {
+			return
+		}
+	}
+	rows := solve_reads(graph, through_unwind = false)
+	reads := make([]u64, rows.words, graph.alloc)
+	// A panic later in the statement runs what an `errdefer` reads too. The copy is no
+	// kill, so no edge says so, and a read on any unwind path counts.
+	unwound := make([]u64, rows.words, graph.alloc)
+	for block, index in graph.blocks {
+		if !block.unwind { continue }
+		for word, at in read_row(rows, Block_Id(index)) {
+			unwound[at] |= word
+		}
+	}
+	for copied in graph.returned_copies {
+		slot := graph.by_symbol[copied.ident.symbol]
+		copied.ident.returned_last = !reads_get(unwound, slot) && !read_after(graph, rows, copied.block, copied.event, reads)
 	}
 }
 

@@ -621,6 +621,13 @@ Copy_Site :: enum {
 	Adapter,
 }
 
+// The sites whose operand may be a `move(x)`, other than those that transfer by
+// themselves.
+@(private = "file")
+MOVABLE_SITES :: bit_set[Copy_Site]{
+	.Argument, .Literal, .Insertion, .Variadic, .Variant, .Or_Else_Fallback, .Conditional, .Box, .Unsafe_Allocation,
+}
+
 @(private = "file", rodata)
 COPY_SITE_TEXT := [Copy_Site]string {
 	.Argument          = "argument",
@@ -646,7 +653,8 @@ COPY_SITE_TEXT := [Copy_Site]string {
 // A copy by a binding or assignment, or of a construction's operand, whose report
 // waits for last-use transfer: the copy it names may yet become a move
 // (design.md "Last-use transfer"), or an adapter's copy of its source, which
-// `foreach` may yet peel and not make (design.md "Iteration adapters"). A copy
+// `foreach` may yet peel and not make (design.md "Iteration adapters"), or for
+// what a returned value's last use says of a `move`. A copy
 // that may allocate waits either way; one costed by its bytes waits only for an
 // adapter, as last-use transfer moves only what clones, or for a returned
 // operand that `settle_returned_value` may transfer.
@@ -657,6 +665,8 @@ Held_Copy_Report :: struct {
 	// The literal, variant construction, or conditional copying its operand `index`.
 	operand_of: Expr,
 	index:   int,
+	// An owned local the returned value names once, where a `move` may stand.
+	returned: bool,
 	site:    Copy_Site,
 	span:    Span,
 	source:  Expr,
@@ -705,7 +715,9 @@ warn_copy_cost :: proc(
 	// managed operand's copy a transfer, whatever the copy costs.
 	ident, is_ident := source.(^Expr_Ident)
 	settles := held.operand_of != nil && is_ident && ident.return_uses == .Once_Or_Key && type_is_managed(k.c, type)
-	waits := held.adapter != nil || settles || allocates && (held.decl != nil || held.assign != nil || held.operand_of != nil)
+	held.returned = is_ident && ident.return_uses == .Once && site in MOVABLE_SITES && committing(k.c) && symbol_is_owned_here(symbol_of(k.c, ident.symbol))
+	waits := held.adapter != nil || settles ||
+		allocates && (held.returned || held.decl != nil || held.assign != nil || held.operand_of != nil)
 	if !waits {
 		report_copy(k, held)
 		return
@@ -799,6 +811,9 @@ report_allocating_copy :: proc(k: ^Checker, held: Held_Copy_Report) {
 	if whole {
 		object = fmt.tprintf("`%s`, which may allocate", copied)
 		hint = fmt.tprintf("write `%s.clone()` if the copy is intended", copied)
+		if held.returned && held.source.(^Expr_Ident).returned_last {
+			hint = fmt.tprintf("write `move(%s)`, as nothing uses it after this, or `%s.clone()` if the copy is intended", copied, copied)
+		}
 	} else if root != nil {
 		object = fmt.tprintf("part of `%s`, which may allocate", copied)
 	}
@@ -863,6 +878,9 @@ held_copy_is_made :: proc(held: Held_Copy_Report) -> bool {
 		operation, constructs := parent.operation.(Call_Union_Construct)
 		return constructs && operation.clone
 	case:
+		if held.decl == nil && held.assign == nil {
+			return true
+		}
 		clones = held.decl != nil ? held.decl.value_clones : held.assign.rhs_clones
 	}
 	return held.index < len(clones) && clones[held.index]

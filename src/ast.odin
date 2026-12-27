@@ -117,6 +117,9 @@ Expr_Ident :: struct {
 	// How often the value a `return` returns writes this name
 	// (`mark_returned_value`).
 	return_uses: Return_Uses,
+	// The returned value copies the local, and nothing uses it afterwards
+	// (`note_returned_copies`).
+	returned_last: bool,
 }
 
 Return_Uses :: enum u8 {

@@ -207,6 +207,12 @@ copy, and a written `clone()` is not reported either, since it states that the
 copy is intended. So does an [index range](design.md#fixed-arrays) of several
 slots in an array literal, which is written to copy its value into each.
 
+A warning about an owned local that an argument in a returned value copies, as
+`return box(list);` does, suggests `box(move(list))` where that is legal: nothing
+reads the local afterwards, a [deferred statement](design.md#defer-statement)
+included, nothing may still borrow it, and the procedure has no allocator of its
+own that may back it.
+
 Converting an operand to a destination type is not itself a copy:
 `fmt.print(count)` views an `int` as a borrowing `dyn fmt.Formattable`,
 duplicating nothing. Ordinary `value: T` parameters borrow managed owners for

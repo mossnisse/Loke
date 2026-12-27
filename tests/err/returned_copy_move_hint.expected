@@ -1,0 +1,24 @@
+warning[L0507]: this box clones `last`, which may allocate
+write `move(last)`, as nothing uses it after this, or `last.clone()` if the copy is intended
+warning[L0507]: this aggregate literal clones `inner`, which may allocate
+write `move(inner)`, as nothing uses it after this, or `inner.clone()` if the copy is intended
+warning[L0507]: this box clones `logged`, which may allocate
+write `logged.clone()` if the copy is intended
+!write `move(logged)`
+warning[L0507]: this box clones `rolled`, which may allocate
+write `rolled.clone()` if the copy is intended
+!write `move(rolled)`
+warning[L0507]: this box clones `viewed`, which may allocate
+write `viewed.clone()` if the copy is intended
+!write `move(viewed)`
+warning[L0507]: this box clones `backed`, which may allocate
+write `backed.clone()` if the copy is intended
+!write `move(backed)`
+warning[L0507]: this box clones `walked`, which may allocate
+write `walked.clone()` if the copy is intended
+!write `move(walked)`
+warning[L0507]: this box clones `given`, which may allocate
+write `given.clone()` if the copy is intended
+!write `move(given)`
+L0310
+@57:33

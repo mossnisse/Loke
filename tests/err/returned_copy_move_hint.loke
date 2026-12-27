@@ -1,0 +1,57 @@
+// compiler-guide.md "Copy-cost diagnostics": the copy an argument of a returned
+// value makes of an owned local suggests a `move`, but only where one is legal: no
+// deferred statement reads the local afterwards, nothing may still borrow it, and
+// no region of this procedure's own may back it.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+Pair :: struct { list: [dynamic]int, count: int }
+View :: struct { view: []int }
+
+boxed :: proc() -> Box([dynamic]int) {
+	last := [dynamic]int{1};
+	last.append(2);
+	return box(last);
+}
+
+nested :: proc(inner: move [dynamic]int) -> Option(Box(Pair)) {
+	return .some(box(Pair{inner, 1}));
+}
+
+deferred :: proc() -> Box([dynamic]int) {
+	logged := [dynamic]int{1};
+	defer fmt.println(logged.len());
+	return box(logged);
+}
+
+// The box may panic, and the `errdefer` then reads the local.
+unwound :: proc() -> Result(Box([dynamic]int), int) {
+	rolled := [dynamic]int{1};
+	errdefer fmt.println(rolled.len());
+	return .ok(box(rolled));
+}
+
+lent :: proc() -> Box([dynamic]int) {
+	viewed := [dynamic]int{1};
+	view := View{viewed[:]};
+	defer fmt.println(view.view.len());
+	return box(viewed);
+}
+
+regional :: proc() -> Box([dynamic]int) {
+	arena := mem.Arena.init();
+	backed: [dynamic]int via arena.allocator() = {};
+	return box(backed);
+}
+
+iterated :: proc() -> Box([dynamic]int) {
+	walked := [dynamic]int{1};
+	foreach (x in walked) { if (x == 1) { return box(walked); } }
+	return box({});
+}
+
+borrowed :: proc(given: [dynamic]int) -> Box([dynamic]int) { return box(given); }
+
+main :: proc() { missing: int = "not an int"; }
