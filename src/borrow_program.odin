@@ -32,6 +32,8 @@ Body_Report :: struct {
 	// What the body leaves in globals of others' storage, and what it reports of that
 	// (`check_standing_borrows`).
 	leaves:      []Standing_Borrow,
+	// The globals it may find a mutable carrier through (`check_lent_twice`).
+	globals:     []Symbol_Id,
 	standing:    []Diagnostic,
 }
 
@@ -88,10 +90,10 @@ diagnose_bodies :: proc(k: ^Checker, reports: []Body_Report) -> (finished: bool)
 		}
 		reported := len(k.c.diagnostics)
 		if !reports[index].diagnosed {
-			leaves := analyze_provenance(k, body.literal, results)
-			reports[index] = {diagnostics = take_diagnostics(k.c, reported, results), diagnosed = true, leaves = leaves}
+			leaves, globals := analyze_provenance(k, body.literal, results)
+			reports[index] = {diagnostics = take_diagnostics(k.c, reported, results), diagnosed = true, leaves = leaves, globals = globals}
 		}
-		check_lent_twice(k, body.literal, reports[index].diagnostics)
+		check_lent_twice(k, body.literal, reports[index].globals, reports[index].diagnostics)
 		if again := take_diagnostics(k.c, reported, context.temp_allocator); len(again) > 0 {
 			reports[index].diagnostics = slice.concatenate([][]Diagnostic{reports[index].diagnostics, again}, results)
 		}
@@ -209,8 +211,8 @@ settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> (reports: []Body
 recheck_body_report :: proc(k: ^Checker, literal: ^Expr_Proc, report: Body_Report) {
 	c := k.c
 	first := len(c.diagnostics)
-	analyze_provenance(k, literal)
-	check_lent_twice(k, literal, slice.clone(c.diagnostics[first:], context.temp_allocator))
+	_, globals := analyze_provenance(k, literal)
+	check_lent_twice(k, literal, globals, slice.clone(c.diagnostics[first:], context.temp_allocator))
 	again := c.diagnostics[first:]
 	same := len(again) == len(report.diagnostics)
 	for index := 0; same && index < len(again); index += 1 {
@@ -347,20 +349,21 @@ summarize_body :: proc(k: ^Checker, literal: ^Expr_Proc, report: ^Body_Report = 
 		report^ = {
 			diagnostics = take_diagnostics(k.c, reported, context.temp_allocator), diagnosed = true,
 			leaves = clone_standing_borrows(graph.standing_left[:], context.temp_allocator),
+			globals = lending_globals(graph, context.temp_allocator),
 		}
 	}
 	return changed
 }
 
 // One concrete body's root and region diagnostics.
-analyze_provenance :: proc(k: ^Checker, literal: ^Expr_Proc, results := context.temp_allocator) -> (leaves: []Standing_Borrow) {
+analyze_provenance :: proc(k: ^Checker, literal: ^Expr_Proc, results := context.temp_allocator) -> (leaves: []Standing_Borrow, globals: []Symbol_Id) {
 	defer free_all(k.c.analysis_allocator)
 	graph := build_flow_graph(k, literal, .Prov_Diagnose)
 	if graph == nil {
-		return nil
+		return nil, nil
 	}
 	solve_provenance(k, graph)
-	return clone_standing_borrows(graph.standing_left[:], results)
+	return clone_standing_borrows(graph.standing_left[:], results), lending_globals(graph, results)
 }
 
 // An error in a generic instance's body, or about its declared escape, names the

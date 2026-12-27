@@ -1,0 +1,90 @@
+// design.md "Weakening and reborrows": a pointer the body was given may lead to what a
+// global holds. Reading through both, using one after the other, and writing places that
+// no one pointer leads to stay legal. tests/err/global_pointer_given_twice.loke holds what
+// does not.
+package main;
+
+import "core:fmt";
+
+Items :: [dynamic]int;
+
+Row :: struct { items: ^mut Items, name: string }
+World :: struct { hp: int, items: Items }
+
+the_world: World = {};
+first: Items = {};
+second: Items = {};
+rows: [dynamic]Row = {};
+world: Option(^mut World) = .none;
+
+current :: proc() -> ^mut World { return world or_else panic("no world"); }
+hp :: proc(w: ^World) -> int { return w.hp; }
+hurt :: proc(w: ^mut World, by: int) { w.hp -= by; }
+first_items :: proc() -> []int { return rows[0].items^[:]; }
+
+// The usual way a program keeps its state: each call borrows it anew.
+tick :: proc() {
+	current().hp += 10;
+	hurt(current(), 2);
+	seen := hp(current());
+	seen += hp(current());
+	current().items.append(seen);
+}
+
+through_one_name :: proc() {
+	if (case .some(w) = world) {
+		w.hp += 1;
+		w.items.append(w.hp);
+		hurt(w, 1);
+	}
+}
+
+both_read :: proc(row: ^Row) -> int {
+	mine := row.items^[:];
+	kept := rows[0].items^[:];
+	return mine[0] + kept[0] + first_items()[0];
+}
+
+one_then_the_other :: proc(row: ^Row) {
+	view := row.items^[:];
+	seen := view[0];
+	rows[0].items^.append(seen);
+	row.items^.append(seen);
+}
+
+every_row :: proc(row: ^Row) -> bool {
+	foreach (kept in rows) {
+		if (kept.items^.len() != row.items^.len()) { return false; }
+	}
+	return true;
+}
+
+// Two elements of one global are two pointers, as two of one parameter are.
+two_elements :: proc() -> int {
+	view := rows[0].items^[:];
+	rows[1].items^.clear();
+	return view[0];
+}
+
+// A name leads to no pointer, and the count of a world is no part of the rows.
+names :: proc(row: ^Row) -> string {
+	view := row.items^[:];
+	the_world.hp += view[0];
+	return row.name;
+}
+
+main :: proc() {
+	first.append(4);
+	second.append(5);
+	rows.append(Row{&mut first, "first"});
+	rows.append(Row{&mut second, "second"});
+	world = .some(&mut the_world);
+	tick();
+	through_one_name();
+	fmt.println(current().hp, current().items);
+	fmt.println(both_read(&rows[0]), every_row(&rows[0]));
+	one_then_the_other(&rows[0]);
+	fmt.println(rows[0].items^, every_row(&rows[1]));
+	fmt.println(two_elements(), rows[1].items^.len());
+	fmt.println(names(&rows[0]), current().hp);
+}

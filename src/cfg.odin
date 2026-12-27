@@ -20,8 +20,8 @@ Flow_Mode :: enum u8 {
 	Lifecycle,
 	Prov_Summary,
 	Prov_Diagnose,
-	// As `Prov_Diagnose`, of a body whose parameters may lead to one mutable carrier twice
-	// (`check_lent_twice`).
+	// As `Prov_Diagnose`, of a body that may reach one mutable carrier through two of its
+	// parameters and globals (`check_lent_twice`).
 	Prov_Lent_Twice,
 	// Whether what one global holds of another's storage lasts (`check_standing_borrows`).
 	Prov_Standing,
@@ -321,11 +321,11 @@ NO_BLOCK :: Block_Id(-1)
 
 // Built in the analysis arena, which the caller frees. Lifecycle mode returns
 // nil for a body with nothing to track; a provenance mode always builds one.
-build_flow_graph :: proc(k: ^Checker, literal: ^Expr_Proc, mode := Flow_Mode.Lifecycle, lent_round := 0) -> ^Flow_Graph {
+build_flow_graph :: proc(k: ^Checker, literal: ^Expr_Proc, mode := Flow_Mode.Lifecycle, lent := Lent_Round{}) -> ^Flow_Graph {
 	if mode == .Lifecycle || literal == nil || literal.body == nil {
 		return build_flow_pass(k, literal, k.c.analysis_allocator, mode)
 	}
-	graph, _ := build_provenance_replay(k, literal, mode, lent_round = lent_round)
+	graph, _ := build_provenance_replay(k, literal, mode, lent = lent)
 	return graph
 }
 
@@ -364,7 +364,7 @@ build_flow_pass :: proc(
 	allocator: mem.Allocator,
 	mode: Flow_Mode,
 	program: ^Prov_Effect_Program = nil,
-	lent_round := 0,
+	lent := Lent_Round{},
 ) -> ^Flow_Graph {
 	graph := new_flow_graph(k, literal, allocator, mode)
 	if graph == nil { return nil }
@@ -378,7 +378,7 @@ build_flow_pass :: proc(
 	} else {
 		prov_bind_parameters(graph, literal)
 		if mode == .Prov_Lent_Twice {
-			prov_lend_twice(graph, lent_round)
+			prov_lend_twice(graph, lent)
 		}
 	}
 	walk_flow_block(graph, literal.body)

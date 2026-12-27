@@ -28,6 +28,17 @@ checklist.
   what it reaches. The error is in the procedure; giving one pointer twice stays legal. It is `L0641`.
   Upgrade by ending the use of the view first, by copying what is read later, or by taking one of the two
   as `^mut`, which no caller can give twice.
+- A global that holds or leads to a mutable pointer counts there as one more read-only pointer that the
+  procedure was given ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With `kept` a
+  `[dynamic]Row`, `view := row.items^[:]; kept[0].items^.clear(); print(view[0]);` was accepted for `row:
+  ^Row`, and read freed memory after the legal call `show(&kept[0])`. So it was for two globals that lead
+  to one value, and with one global, where `view` came from a call: `view := view_of(refs[0]);
+  refs[0].items^.clear();`, or `view := first_items();` where `first_items` returns `kept[0].items^[:]`.
+  A call that is given a mutable pointer read from a global while another from there is in use is refused as well, so
+  `current().items.append(hp(current()))`, where `current` returns the pointer in a global, is refused as it
+  is where `current` returns `&mut world`. It is `L0641`. Upgrade by ending the use of the view first, by
+  copying what is read later, or by reading the argument into a local before the call: `seen :=
+  hp(current()); current().items.append(seen);`.
 - What a call leaves of a global in an argument borrows that global, as does what a call through a
   procedure value or a `dyn` view returns of one ([Global write
   effects](docs/design.md#global-write-effects)). With `rows_into(&mut rows)` storing `table[:]` in the

@@ -1,0 +1,128 @@
+package main;
+
+// design.md "Weakening and reborrows": what a global holds or leads to may be what a
+// read-only pointer the body was given leads to, or another global, so what is borrowed through
+// one is in use where the other leads to it as well. tests/run/global_pointer_given_twice.loke
+// holds what stays legal.
+
+import "core:fmt";
+
+Items :: [dynamic]int;
+
+Row :: struct { items: ^mut Items, name: string }
+Page :: struct { top, bottom: Row }
+Holder :: struct { row: ^mut Row }
+Node :: struct { next: Option(^Node), items: ^mut Items }
+Tree :: struct { kids: [dynamic]Tree, items: ^mut Items }
+
+kept: Option(Row) = .none;
+rows: [dynamic]Row = {};
+pages: [dynamic]Page = {};
+holders: [dynamic]Holder = {};
+refs: []^Row = {};
+head: Option(^Node) = .none;
+trees: [dynamic]Tree = {};
+
+// `show(&kept)` gives both names of one pointer.
+show :: proc(row: ^Option(Row)) {
+	if (case .some(mine) = row^) {
+		view := mine.items^[:];
+		if (case .some(other) = kept) { other.items^.clear(); }
+		fmt.println(view[0]);
+	}
+}
+
+global_first :: proc(row: ^Row) {
+	view := rows[0].items^[:];
+	row.items^.clear();
+	fmt.println(view[0]);
+}
+
+in_a_part :: proc(row: ^Row) {
+	view := row.items^[:];
+	pages[0].bottom.items^.clear();
+	fmt.println(view[0]);
+}
+
+through_a_reference :: proc(row: ^Row) {
+	view := row.items^[:];
+	refs[0].items^.clear();
+	fmt.println(view[0]);
+}
+
+in_a_list :: proc(node: ^Node) {
+	view := node.items^[:];
+	if (case .some(first) = head) { first.items^.clear(); }
+	fmt.println(view[0]);
+}
+
+in_a_tree :: proc(tree: ^Tree) {
+	view := tree.items^[:];
+	trees[0].kids[1].items^.clear();
+	fmt.println(view[0]);
+}
+
+two_globals :: proc() {
+	view := refs[0].items^[:];
+	rows[0].items^.clear();
+	fmt.println(view[0]);
+}
+
+// What a call takes through a pointer that a global holds.
+view_of :: proc(row: ^Row) -> []int { return row.items^[:]; }
+wipe :: proc(row: ^Row) { row.items^.clear(); }
+
+by_reference :: proc() {
+	view := view_of(refs[0]);
+	refs[0].items^.clear();
+	fmt.println(view[0]);
+}
+
+by_mutable_pointer :: proc() {
+	view := view_of(holders[0].row);
+	wipe(holders[0].row);
+	fmt.println(view[0]);
+}
+
+// What a call hands back, or leaves in an argument, of what a global leads to.
+first_items :: proc() -> []int { return rows[0].items^[:]; }
+first_reference :: proc() -> ^Row { return refs[0]; }
+first_into :: proc(out: ^mut []int) { out^ = rows[0].items^[:]; }
+
+handed_back :: proc() {
+	view := first_items();
+	rows[0].items^.clear();
+	fmt.println(view[0]);
+}
+
+handed_back_by_value :: proc() {
+	get: proc() -> []int = first_items;
+	view := get();
+	rows[0].items^.clear();
+	fmt.println(view[0]);
+}
+
+handed_back_reference :: proc() {
+	view := first_reference().items^[:];
+	refs[0].items^.clear();
+	fmt.println(view[0]);
+}
+
+left_in_an_argument :: proc() {
+	view: []int = {};
+	first_into(&mut view);
+	rows[0].items^.clear();
+	fmt.println(view[0]);
+}
+
+handed_back_and_given :: proc(row: ^Row) {
+	view := first_items();
+	row.items^.clear();
+	fmt.println(view[0]);
+}
+
+main :: proc() {
+	items := Items{1};
+	row := Row{&mut items, "a"};
+	wipe(&row);
+}

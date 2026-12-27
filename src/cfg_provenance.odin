@@ -151,14 +151,30 @@ prov_slot_for_symbol :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> (int, bool) {
 	graph.slot_by_symbol[id] = slot
 	graph.own_slots[id] = prov_one(graph, slot)
 	if symbol_outlives_bodies(sym) {
-		loan := prov_new_loan(
-			graph, prov_existing_content_root(graph, id, sym), nil,
-			carrier_is_mutable(graph.k.c, sym.type), sym.span, carrier_noun(graph.k.c, sym.type),
-		)
-		append(&graph.entry_defs, Prov_Entry_Def{slot = slot, loan = loan})
-		prov_enter_global_slot(graph, id, slot, 0)
+		prov_enter_global(graph, id, sym, prov_one(graph, slot))
 	}
 	return slot, true
+}
+
+// Another body may have filled the carriers in `slots`, those of the global `id`. Where they
+// lead to a mutable one, what it reaches is told apart as what a parameter reaches is
+// (`prov_bind_lent`): only a write through one conflicts with a borrow of storage that no
+// body names.
+@(private = "file")
+prov_enter_global :: proc(graph: ^Flow_Graph, id: Symbol_Id, sym: ^Symbol, slots: []int) {
+	c := graph.k.c
+	root := prov_existing_content_root(graph, id, sym)
+	if type_holds_or_leads_to_mutable(c, sym.type) {
+		prov_bind_lent(graph, root, sym, slots, flow_symbol_name(graph, sym))
+	} else if type_is_carrier(c, sym.type) {
+		append(&graph.entry_defs, Prov_Entry_Def{slot = slots[0], loan = prov_new_loan(graph, root, nil, false, sym.span, carrier_noun(c, sym.type))})
+	} else {
+		for path, index in carrier_shape(c, sym.type) {
+			loan := prov_new_loan(graph, root, nil, path.mutable, sym.span, carrier_path_noun(c, path))
+			append(&graph.entry_defs, Prov_Entry_Def{slot = slots[index], loan = loan})
+		}
+	}
+	for slot, index in slots { prov_enter_global_slot(graph, id, slot, index) }
 }
 
 // Another body may have filled static storage, with borrows that outlive the
@@ -421,23 +437,17 @@ prov_content_slots :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> []int {
 	if len(shape) == 0 {
 		return nil // an all-scalar value initializes no payload facts
 	}
-	unknown_root := NO_ROOT
-	if symbol_outlives_bodies(sym) {
-		unknown_root = prov_existing_content_root(graph, id, sym)
-	}
 	slots := make([]int, len(shape), graph.alloc)
 	for path, index in shape {
 		entry := prov_content_entry(id, path, sym.type)
 		entry.name = flow_symbol_name(graph, sym)
 		entry.span = sym.span
 		slots[index] = prov_add_slot(graph, entry)
-		if unknown_root != NO_ROOT {
-			loan := prov_new_loan(graph, unknown_root, nil, path.mutable, sym.span, carrier_path_noun(graph.k.c, path))
-			append(&graph.entry_defs, Prov_Entry_Def{slot = slots[index], loan = loan})
-			prov_enter_global_slot(graph, id, slots[index], index)
-		}
 	}
 	graph.own_slots[id] = slots
+	if symbol_outlives_bodies(sym) {
+		prov_enter_global(graph, id, sym, slots)
+	}
 	return slots
 }
 

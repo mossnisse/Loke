@@ -311,14 +311,13 @@ prov_callback_loans :: proc(graph: ^Flow_Graph, v: ^Expr_Call, lefts: []Borrow_L
 	prov_note_summary_dependencies(graph, consulted)
 	out: []int
 	for left in lefts {
-		root := NO_ROOT
 		if left.callback != INVALID_SYMBOL {
-			root = prov_forwarded_root(graph, left.callback, left.argument, v.span)
-		} else {
-			root = prov_lent_root(graph, left.lent)
+			root := prov_forwarded_root(graph, left.callback, left.argument, v.span)
+			out = prov_join(graph, out, prov_root_borrow(graph, root, result_type, v.span))
+			continue
 		}
-		out = prov_join(graph, out, prov_root_borrow(graph, root, result_type, v.span))
-		if left.contents { out = prov_join(graph, out, prov_standing_content(graph, left.global, v.span)) }
+		mutable := type_carries_borrow(graph.k.c, result_type).mutable
+		out = prov_join(graph, out, prov_lent_borrow(graph, left.lent, mutable, v.span, carrier_noun(graph.k.c, result_type)))
 	}
 	return out
 }
@@ -334,9 +333,21 @@ prov_stored_content_root :: proc(graph: ^Flow_Graph, global: Symbol_Id) -> Root_
 	return root
 }
 
+// What a call hands on that borrows `lent`: the global, or with `contents`, what the
+// carriers stored in it lead to, at any depth, or a copy of one of them.
 @(private)
-prov_lent_root :: proc(graph: ^Flow_Graph, lent: Lent_Global) -> Root_Id {
-	return lent.contents ? prov_stored_content_root(graph, lent.global) : prov_root_for_symbol(graph, lent.global)
+prov_lent_borrow :: proc(graph: ^Flow_Graph, lent: Lent_Global, mutable: bool, span: Span, what: string) -> []int {
+	if !lent.contents {
+		return prov_borrow(graph, prov_root_for_symbol(graph, lent.global), nil, mutable, span, what)
+	}
+	out := prov_borrow(graph, prov_stored_content_root(graph, lent.global), nil, mutable, span, what)
+	out = prov_join(graph, out, prov_standing_content(graph, lent.global, span))
+	if type_holds_or_leads_to_mutable(graph.k.c, symbol_of(graph.k.c, lent.global).type) {
+		stored := prov_global_slots(graph, lent.global)
+		out = prov_join(graph, out, stored)
+		out = prov_join(graph, out, prov_load_deep(graph, stored, span, copied = {INVALID_TYPE, true, mutable}))
+	}
+	return out
 }
 
 // A borrow of all of `root`, at `type`'s capability and noun.
@@ -600,8 +611,7 @@ prov_summary_roots :: proc(
 		out = prov_join(graph, out, prov_point_within(graph, borrow, named, pointee, v.span))
 	}
 	for global in dependencies.contents {
-		out = prov_join(graph, out, prov_borrow(graph, prov_stored_content_root(graph, global), nil, mutable, v.span, what))
-		out = prov_join(graph, out, prov_standing_content(graph, global, v.span))
+		out = prov_join(graph, out, prov_lent_borrow(graph, {global = global, contents = true}, mutable, v.span, what))
 	}
 	kinds := [3]Root_Kind{.Static, .Thread_Local, .Unknown}
 	wanted := [3]bool{dependencies.static, dependencies.thread, dependencies.unknown || dependencies.local}

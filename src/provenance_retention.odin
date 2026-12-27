@@ -337,12 +337,13 @@ prov_call_borrows_left :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]i
 			prov_retain_into_argument(graph, v, left.at, actuals[left.at], sources)
 		}
 		if left.global != INVALID_SYMBOL {
+			// Made first, as what the global held before is not written back.
+			if left.contents { _ = prov_global_slots(graph, left.global) }
 			first := len(graph.loans)
-			sources := prov_borrow(graph, prov_lent_root(graph, left.lent), nil, left.mutable, v.span, spawned ? "written-back borrow" : "borrow")
+			sources := prov_lent_borrow(graph, left.lent, left.mutable, v.span, spawned ? "written-back borrow" : "borrow")
 			// The spawn reports it from the summary, so the crossing check passes over it.
 			for &loan in graph.loans[first:] { loan.written_back = spawned }
-			if left.contents { sources = prov_join(graph, sources, prov_standing_content(graph, left.global, v.span)) }
-			prov_retain_into_argument(graph, v, left.at, actuals[left.at], sources)
+			prov_retain_into_argument(graph, v, left.at, actuals[left.at], sources, left.contents, left.contents && left.mutable)
 		}
 	}
 }

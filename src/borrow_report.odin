@@ -160,7 +160,7 @@ loan_borrows_owned_storage :: proc(graph: ^Flow_Graph, loan: Prov_Loan) -> bool 
 
 @(private = "file")
 access_conflicts :: proc(graph: ^Flow_Graph, loan: Prov_Loan, event: Prov_Event) -> bool {
-	return access_reaches(graph, loan, event) && (event.access != .Read || loan.mutable)
+	return access_reaches(graph, loan, event) && (event.access != .Read || loan.mutable) && !loan.assumed
 }
 
 // The still-valid loans of `event`'s root that the event ends or, as an access, conflicts

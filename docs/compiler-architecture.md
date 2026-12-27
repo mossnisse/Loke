@@ -147,7 +147,7 @@ still walks the AST directly.
 | `Lifecycle` | Initialization, moves, drops, cleanup, and lifecycle diagnostics. |
 | `Prov_Summary` | Provenance events while cross-procedure summaries settle. |
 | `Prov_Diagnose` | Provenance events for checking each body's borrows and regions. |
-| `Prov_Lent_Twice` | As `Prov_Diagnose`, with two read-only parameters leading to one mutable carrier. |
+| `Prov_Lent_Twice` | As `Prov_Diagnose`, with two read-only parameters, or one and a global, leading to one mutable carrier. |
 | `Prov_Standing` | As `Prov_Diagnose`, with each global holding what any body may leave there of another. |
 
 Each body/mode/summary round gets a fresh graph. Provenance construction
@@ -207,10 +207,13 @@ way they may do so (`Lent_Pair`), several at once where they do not depend on
 each other. The parameters start as a caller leaves them that gives one pointer
 for both: `prov_lend_twice` defines one of the two slots as pointing at what the
 other lends, and the rest of the walk and the solver know nothing of it, apart
-from the positions, which would tell the two apart. Only borrow conflicts that
+from the positions, which would tell the two apart. The globals that the first check found
+a carrier in (`lending_globals`) take part as parameters do. A global's carriers begin with
+the loans and caller slots a parameter's do (`prov_bind_lent`), and its own storage is one more
+thing to point at (`Lent_Cell.storage`). Only borrow conflicts that
 the first check did not report are kept, so a body's summaries, escape levels,
 and what its callers see do not depend on this. Few bodies have two such
-pointers; the others are found by their parameters' types (`type_lent_storage`).
+pointers; the others are found by the types of their parameters and globals (`type_lent_storage`).
 
 Once every body is reported, `check_standing_borrows`
 ([provenance_standing.odin](../src/provenance_standing.odin)) checks the borrows that one global
@@ -599,7 +602,7 @@ behavioral controls for all of it.
 
 | Concept | Owner |
 | --- | --- |
-| Access through carriers: the hops to a place, the caller slots a parameter's loan stands for, the reborrow a loaded copy takes, and whether an index may write what it indexes | `prov_read_through_carrier`, `prov_place_hops` in `provenance_places.odin`; `prov_caller_slots`, `prov_view_element` in `provenance_parameters.odin`; `prov_expr_may_write` in `cfg_provenance.odin`; `prov_reborrow_loaded` in `provenance_reborrow.odin` |
+| Access through carriers: the hops to a place, the caller slots a loan of a parameter, or of what a global leads to, stands for, the reborrow a loaded copy takes, and whether an index may write what it indexes | `prov_read_through_carrier`, `prov_place_hops` in `provenance_places.odin`; `prov_bind_lent`, `prov_caller_slots`, `prov_view_element` in `provenance_parameters.odin`; `prov_enter_global`, `prov_expr_may_write` in `cfg_provenance.odin`; `prov_reborrow_loaded` in `provenance_reborrow.odin` |
 | Place loans, taken by a borrow, slice, traversal, switch, or `inout` receiver of a place reached through carriers, and the constant view element one is in | `Prov_Place_Loan`, `place_bit`, `Prov_View_At`, `view_elements_apart` in `borrow.odin`; `check_place_loans` in `borrow_report.odin`; `prov_place_loan`, `prov_view_at` in `provenance_places.odin` |
 | Divisions: the chunks of a `chunks_mut` traversal and the halves of a `split_at_mut`, the marks saying which part a value is in, and the place loans that are apart for being in different parts | `Prov_Division`, `division_bit`, `Prov_Kind.Chunk_Step` in `borrow.odin`; `in_another_part` in `borrow_report.odin`; `prov_bind_chunk` in `cfg_provenance.odin`; `prov_divide_halves` in `provenance_results.odin`; `prov_parts_reached_through` in `provenance_places.odin` |
 | Access events, the places a slot's definitions may point at, those reaching a borrow, and their merging | `prov_access_through`, `Prov_Slot.offsets`, `prov_note_offset`, `Prov_Reach`, `prov_reaching_offsets`, `prov_union_offsets` |
@@ -607,7 +610,8 @@ behavioral controls for all of it.
 | What a block keeps of the solver's tables, in pages shared with its neighbors, and each row of reaching loans or reborrows once | `block_table_take`, `reach_row_written`, `reach_settle`, `reach_load`, `Interned_Rows` in `borrow_tables.odin` |
 | Where in what a parameter reaches a value was loaded from, past the loads its loans tell apart | `Positions`, `lent_where_accessed`, `copied_where_read` in `borrow_positions.odin`; `lent_to_a_holder`, `shared_depth_precision` in `borrow_report.odin`; `prov_paths_below` in `provenance_parameters.odin` |
 | What one global holds of another's storage between bodies | `check_standing_borrows`, `Standing_Borrow`, `Standing_Summary`, `Standing_Event` in `provenance_standing.odin`; `prov_standing_call` in `provenance_global_effects.odin`; `prov_standing_content` |
-| Two read-only pointers a caller gave that lead to one mutable carrier | `prov_lent_cells`, `prov_lent_pairs`, `prov_lend_twice`, `check_lent_twice` in `provenance_lent_twice.odin`; `Flow_Graph.lent_twice` |
+| Two read-only pointers a caller gave, or a global holds, that lead to one mutable carrier | `prov_lent_cells`, `prov_lent_pairs`, `prov_lend_twice`, `lending_globals`, `check_lent_twice` in `provenance_lent_twice.odin`; `Flow_Graph.lent_twice` |
+| What a call hands back or stores of what a global leads to | `Lent_Global`, `prov_lent_borrow` in `provenance_results.odin` |
 | What a load reads below the storage its carriers name, where one points below the whole of it | `prov_load_places`, `Prov_Event.load_places`, `load_pointee_content` |
 | Publication: a store through carriers, or what a call leaves of a `stored` argument | `publish_into_loan`, `publish_into_caller`, `read_caller_slots`, `resolve_content_reads`, `link_landed_stores` in `borrow.odin`; `prov_link_landed` in `provenance_reborrow.odin`; `prov_link_retained` in `provenance_retention.odin` |
 | What a slot holds of a carrier stored into it: its type's capability, or, for a slot standing for every carrier below a path and for the temporary holding a result whose contract merged paths, the most any carrier there may have | `Prov_Held`, `prov_held_as`, `prov_held_below`, `prov_held_in`, `prov_slot_takes` in `provenance_reborrow.odin`; `slot_carrier_type` in `borrow.odin` |
@@ -1615,7 +1619,7 @@ be file-private. Paths below are relative to `src/`.
 | `provenance_overwrites.odin` | The parameter places assigned on every path to each read, from the walk's control flow, so a read there is not in what the caller supplied unless a write may have put that back. |
 | `provenance_arguments.odin`, `provenance_reserve.odin`, `provenance_builtins.odin`, `provenance_containers.odin`, `provenance_retention.odin`, `provenance_results.odin`, `provenance_tasks.odin` | Call effects: what an argument lends, the mutable loans a call reserves until it starts, builtins, container operations and text, what a call may leave behind, its result, and what a task holds until its join. |
 | `provenance_offsets.odin`, `provenance_aliases.odin` | Where a carrier may point below its storage, merged past the limits, with the definitions reaching a block; written aliases, what a local's carriers and a value with no transfer may reach. |
-| `provenance_lent_twice.odin` | The check of a body whose read-only parameters lead to one mutable carrier. |
+| `provenance_lent_twice.odin` | The check of a body whose read-only parameters and globals lead to one mutable carrier. |
 | `provenance_standing.odin` | The check of what one global holds of another's storage from one body to the next. |
 | `provider_end.odin` | Where a provider's region ends, which both walks ask at the same `Reset_Key`. |
 | `panic_free.odin` | Which statements cannot panic where they start, so they need no unwind path. |
@@ -1894,7 +1898,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `checker_fuzz_test.odin` | Deterministic source mutation; failures reduced and saved under `tests/tmp/fuzz/`. |
 | `borrow_matrix_test.odin` | Generated programs crossing place forms with mutable copies, payload bindings, borrows, slices, and traversals, and the uses beside them in straight-line code, branches, and loops, judged against `matrix_expected`, a model of the reborrow rules written apart from the compiler. |
 | `carrier_store_matrix_test.odin` | Carriers stored through carriers, copied or reordered, as fields or in records, with a temporary or in a statement, through each place form, against verdicts worked out by hand. |
-| `returned_view_matrix_test.odin` | Matrices of borrows that cross a call. Views, pointers, and records and options holding a view, taken one to five loads below an argument by a call and in place, over recursive, indexed, and branching types, each way to pass the argument, and results, `inout` arguments, and globals. Whatever write is refused beside the borrow taken in place is refused beside the call's. And each way a call can take a view, against each way another can write what it is of, by each kind of parameter, receiver, `dyn` view, generic, procedure value, pack, and closure: refused while the view is in use, and accepted once it is not. The same is asked of two read-only parameters, fields, and views that may lead to one value, and of two places below one parameter in linked and branching types. |
+| `returned_view_matrix_test.odin` | Matrices of borrows that cross a call. Views, pointers, and records and options holding a view, taken one to five loads below an argument by a call and in place, over recursive, indexed, and branching types, each way to pass the argument, and results, `inout` arguments, and globals. Whatever write is refused beside the borrow taken in place is refused beside the call's. And each way a call can take a view, against each way another can write what it is of, by each kind of parameter, receiver, `dyn` view, generic, procedure value, pack, and closure: refused while the view is in use, and accepted once it is not. The same is asked of two read-only parameters, fields, and views that may lead to one value, of a parameter and a global or two globals that may, and of two places below one parameter in linked and branching types. |
 | `global_view_matrix_test.odin` | Generated procedures where one global holds a view of what another owns: each owner, holder, and way to set it, against each way to release the storage and to use the view, refused where the use comes last, and accepted where it comes first, the view is taken again, or nothing is released. |
 | `dyn_slot_matrix_test.odin` | Generated procedures holding what a slot returned, for each kind of result and each place a `dyn mut` view may be, beside each way to change or read what it views, and returning it. |
 | `implicit_call_matrix_test.odin` | Generated procedures around each call the language makes itself, of `==`, `hash`, `<`, `iter`, `next`, a copy hook, and `format`: given a value in each kind of place, whose carrier is one to five loads down, beside a view of what the call may write; and given what a global stores, where the call runs a block or the caller has one open. |

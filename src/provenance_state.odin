@@ -64,6 +64,8 @@ Prov_State :: struct {
 	caller_slots:   map[Loan_Id][dynamic]int,
 	// The slots `prov_lend_twice` found to lend what another of them does.
 	lent_twice:     [dynamic]int,
+	// What holds each two of them, a parameter or a global.
+	lent_holders:   [dynamic][2]Symbol_Id,
 	// The slots of global storage, and the borrows of other globals' storage this body leaves
 	// there (`note_standing_borrows`).
 	standing_slots: [dynamic]Standing_Slot,

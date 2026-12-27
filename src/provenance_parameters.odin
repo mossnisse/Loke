@@ -95,36 +95,40 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 			// parameter as a place. It is registered in neither map, so
 			// `prov_view_parameter_loan` finds it as the symbol's first `.Param` root.
 			root := prov_new_root(graph, .Param, sym.span, name)
-			first_loan := len(graph.loans)
 			graph.roots[int(root)].symbol = id
 			graph.roots[int(root)].storage = prov_storage_id(graph, Written_Storage{symbol = id})
 			graph.roots[int(root)].param_index = index
-			// What the caller storage it reaches holds, which loads through it yield. A
-			// `..^T` pack's lent values have a loan apart from what they hold, which a
-			// call may keep, even where they hold no borrow (design.md "Variadic
-			// parameters").
-			lending, _ := param_symbol_pack_lending(graph.k.c, sym)
-			least := lending.depth + 1
-			depths := make([]Loan_Id, max(least, load_depth(graph.k.c, sym.type)), graph.alloc)
-			// What is stored behind a read-only carrier keeps its capability (design.md
-			// "Values that contain borrows"), so a loan standing for all of it may write.
-			mutable := type_holds_or_leads_to_mutable(graph.k.c, sym.type)
-			for &loan, depth in depths {
-				loan = prov_new_content_loan(graph, root, nil, mutable, sym.span, carrier_noun(graph.k.c, sym.type), depth + 1)
-			}
-			graph.roots[int(root)].content_loans = depths
-			if !is_carrier {
-				prov_bind_shape_loans(graph, root, sym, content)
-				prov_bind_pointee_loans(graph, root, sym, depths)
-				prov_caller_slots(graph, root, first_loan, name)
-				continue
-			}
-			loan := prov_new_loan(graph, root, nil, carrier_is_mutable(graph.k.c, sym.type), sym.span, carrier_noun(graph.k.c, sym.type))
-			append(&graph.entry_defs, Prov_Entry_Def{slot = slot, loan = loan})
-			prov_bind_pointee_loans(graph, root, sym, depths)
-			prov_caller_slots(graph, root, first_loan, name)
+			prov_bind_lent(graph, root, sym, is_carrier ? prov_one(graph, slot) : content, name)
 		}
 	}
+}
+
+// What the storage that `sym`'s carriers reach holds, which loads through them yield: of
+// `sym`, a parameter or a global that holds what others gave it, the carriers in `slots`
+// begin with loans of `root`.
+@(private)
+prov_bind_lent :: proc(graph: ^Flow_Graph, root: Root_Id, sym: ^Symbol, slots: []int, name: string) {
+	c := graph.k.c
+	first_loan := len(graph.loans)
+	// A `..^T` pack's lent values have a loan apart from what they hold, which a call may
+	// keep, even where they hold no borrow (design.md "Variadic parameters").
+	lending, _ := param_symbol_pack_lending(c, sym)
+	depths := make([]Loan_Id, max(lending.depth + 1, load_depth(c, sym.type)), graph.alloc)
+	// What is stored behind a read-only carrier keeps its capability (design.md
+	// "Values that contain borrows"), so a loan standing for all of it may write.
+	mutable := type_holds_or_leads_to_mutable(c, sym.type)
+	for &loan, depth in depths {
+		loan = prov_new_content_loan(graph, root, nil, mutable, sym.span, carrier_noun(c, sym.type), depth + 1)
+	}
+	graph.roots[int(root)].content_loans = depths
+	if type_is_carrier(c, sym.type) {
+		loan := prov_new_loan(graph, root, nil, carrier_is_mutable(c, sym.type), sym.span, carrier_noun(c, sym.type))
+		append(&graph.entry_defs, Prov_Entry_Def{slot = slots[0], loan = loan})
+	} else {
+		prov_bind_shape_loans(graph, root, sym, slots)
+	}
+	prov_bind_pointee_loans(graph, root, sym, depths)
+	prov_caller_slots(graph, root, first_loan, name)
 }
 
 // design.md "Weakening and reborrows": the caller storage a parameter's loan
@@ -136,7 +140,7 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 prov_caller_slots :: proc(graph: ^Flow_Graph, root: Root_Id, first: int, name: string) {
 	c := graph.k.c
 	descriptor := graph.roots[int(root)]
-	type := symbol_of(c, descriptor.symbol).type
+	type := root_lender(graph, descriptor).type
 	starts, below := param_load_shape(c, type)
 	apart := len(descriptor.pointee_loans) > 0
 	reaches_mutable := type_carries_borrow(c, type).mutable

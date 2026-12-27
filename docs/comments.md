@@ -7530,6 +7530,19 @@ pointer runs it needs no rule of its own: the second parameter is a copy of the 
 are known. Its price is one more solve for each way two pointers may be one, in the bodies that
 have two.
 
+A global is treated as one more pointer the body was given. `show(&kept)` is as legal as `both(&p, &p)`,
+and the body that names `kept` beside its parameter is where the two meet. The call cannot be what is
+refused, as the write goes through a pointer stored in `kept`, which no [write
+effect](design.md#global-write-effects) counts. The same body may borrow through what a call hands
+back of `kept`, so what a call returns or stores is what the global leads to, and not only
+something some global does.
+
+What is left is a write in a *called* procedure, through a pointer it reads from a global itself:
+`view := kept[0].items^[:]; wipe(); print(view[0]);`. Counting it needs an effect that says which
+globals a procedure writes *through*, beside those it writes, and any program that keeps its state
+behind a pointer in a global would have it on nearly every procedure. That is a rule of its own, so
+design.md lists it under [What is not checked](design.md#what-is-not-checked).
+
 ### A call the language makes is checked as one that is written
 
 `a == b` compares two arrays by calling the element's own `==`, and `foreach` calls `next`. Each may

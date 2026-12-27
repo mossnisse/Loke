@@ -117,7 +117,8 @@ Prov_Root :: struct {
 	// What another body may have stored in a global: that global, so the reach
 	// effect can tell whose stored carriers a borrow came from.
 	origin: Symbol_Id,
-	// A `Param` that reaches caller storage: per load depth, the `content` loan
+	// A `Param` that reaches caller storage, or what carriers stored in a global reach
+	// (`prov_bind_lent`): per load depth, the `content` loan
 	// standing for what that many loads through it read. The last stands for
 	// every depth from its own on.
 	content_loans: []Loan_Id,
@@ -152,6 +153,12 @@ Prov_Root :: struct {
 	// borrows. The task's frame holds it, so the task may use it until the join
 	// (design.md "Spawn statements"), though nothing the parent keeps may.
 	task_owned: bool,
+}
+
+// The parameter whose caller storage `root` is, or the global whose stored carriers lead
+// to it.
+root_lender :: proc(graph: ^Flow_Graph, root: Prov_Root) -> ^Symbol {
+	return symbol_of(graph.k.c, root.origin if root.origin != INVALID_SYMBOL else root.symbol)
 }
 
 // The slots holding what a root's own storage holds, a local's or a slice
@@ -221,6 +228,8 @@ Prov_Loan :: struct {
 	// spawn reports from the summary. One left by any other call crosses no
 	// further than a borrow taken directly.
 	written_back: bool,
+	// A caller may have taken this one of a global before the call (`prov_lend_pair`).
+	assumed: bool,
 }
 
 // What a later event wants of a slot's value. A `Kept` value is only held on to by
@@ -2384,7 +2393,7 @@ load_through_loan :: proc(
 	}
 	loss^ |= path_precision(loan.path)
 	if !read_caller_slots(state, loan_index, path, reach, loss, reads, elements) && !elsewhere &&
-	   !(root.kind == .Param && !loan.content && load_pointee_paths(state, root, path)) {
+	   !(!loan.content && load_pointee_paths(state, root, path)) {
 		deeper := deeper_content_loan(root, loan, loan_index)
 		mark_direct_loan(state, deeper)
 		bit_mark(state.load_followed, deeper)
@@ -2456,7 +2465,7 @@ load_pointee_paths :: proc(state: ^Prov_Solve, root: Prov_Root, path: []Proj_Ste
 	}
 	graph := state.graph
 	// A record parameter holds what its paths name in slots of its own.
-	shape := carrier_pointee_shape(graph.k.c, symbol_of(graph.k.c, root.symbol).type)
+	shape := carrier_pointee_shape(graph.k.c, root_lender(graph, root).type)
 	if len(shape) == 0 {
 		return false
 	}

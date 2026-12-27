@@ -108,12 +108,13 @@ note_standing_borrows :: proc(state: ^Prov_Solve, event: Prov_Event) {
 			if root.kind != .Static && root.kind != .Thread_Local || from == INVALID_SYMBOL || contents && from == entry.global {
 				continue
 			}
+			path := contents ? nil : loan.path
 			known := false
 			for left in graph.standing_left {
-				known ||= left.holder == entry.global && left.slot == entry.index && left.root == from && left.contents == contents && same_path(left.path, loan.path)
+				known ||= left.holder == entry.global && left.slot == entry.index && left.root == from && left.contents == contents && same_path(left.path, path)
 			}
 			if !known {
-				append(&graph.standing_left, Standing_Borrow{entry.global, entry.index, from, contents, loan.path, loan.mutable, loan.what, loan.span})
+				append(&graph.standing_left, Standing_Borrow{entry.global, entry.index, from, contents, path, loan.mutable, loan.what, loan.span})
 			}
 		}
 	}
@@ -273,7 +274,7 @@ write_releases :: proc(c: ^Compiler, type: Type_Id, written, path: []Proj_Step, 
 // ------------------------------------------------------------------- the events --
 
 // The slots of the global `id` in `graph`, one for each carrier it holds.
-@(private = "file")
+@(private)
 prov_global_slots :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> []int {
 	if slot, is_carrier := prov_slot_for_symbol(graph, id); is_carrier {
 		return prov_one(graph, slot)

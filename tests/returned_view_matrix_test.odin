@@ -254,6 +254,39 @@ LENT_PAIRS :: []Lent_Pair{
 	{{name = "pointer_and_view", parameter = "a: ^TYPE, b: dyn Lent", place = "a^", pointer = "a"}, {view = "b"}},
 }
 
+// A parameter and a global, or two globals, that may lead to one value, and one global alone.
+@(private = "file")
+GLOBAL_PAIRS :: []Lent_Pair{
+	{{name = "in_storage", parameter = "a: ^TYPE", place = "a^", pointer = "a"}, KEPT},
+	{KEPT, {place = "b^", pointer = "b"}},
+	{{name = "in_a_map", parameter = "a: ^TYPE", place = "a^", pointer = "a"}, {place = "kept_held[2].held", pointer = "&kept_held[2].held"}},
+	{{name = "by_reference", parameter = "a: ^TYPE", place = "a^", pointer = "a"}, {place = "kept_refs[0]^", pointer = "kept_refs[0]"}},
+	{{name = "from_reference", parameter = "b: ^TYPE", place = "kept_refs[0]^", pointer = "kept_refs[0]"}, {place = "b^", pointer = "b"}},
+	{{name = "by_mutable", parameter = "a: ^TYPE", place = "a^", pointer = "a"}, {place = "kept_mutable[0]^", pointer = "kept_mutable[0]", mutable = "kept_mutable[0]", lent = "inout kept_mutable[0]^"}},
+	{{name = "deeper", parameter = "a: ^TYPE", place = "a^", pointer = "a"}, {place = "kept_deep[0]^^", pointer = "kept_deep[0]^"}},
+	{{name = "slice", parameter = "a: []TYPE", place = "a[0]", pointer = "&a[0]"}, KEPT},
+	{{name = "record", parameter = "r: ^Refs", place = "r.two^", pointer = "r.two"}, KEPT},
+	{{name = "holder", parameter = "h: ^Holder", place = "h.held", pointer = "&h.held"}, {place = "kept_held[1].held", pointer = "&kept_held[1].held"}},
+	{{name = "view", parameter = "a: dyn Lent", view = "a"}, KEPT},
+	{{name = "two_globals", place = "kept_refs[0]^", pointer = "kept_refs[0]"}, KEPT},
+	{KEPT_ALONE, KEPT_ALONE},
+	{KEPT_REFERENCE, KEPT_REFERENCE},
+	{KEPT_MUTABLE, KEPT_MUTABLE},
+	{KEPT_DEEP, KEPT_DEEP},
+}
+
+@(private = "file")
+KEPT :: Written_Caller{name = "kept", parameter = "b: ^TYPE", place = "kept[0]", pointer = "&kept[0]", mutable = "&mut kept[0]", lent = "inout kept[0]"}
+
+@(private = "file")
+KEPT_ALONE :: Written_Caller{name = "alone", place = "kept[0]", pointer = "&kept[0]", mutable = "&mut kept[0]", lent = "inout kept[0]"}
+@(private = "file")
+KEPT_REFERENCE :: Written_Caller{name = "reference", place = "kept_refs[0]^", pointer = "kept_refs[0]"}
+@(private = "file")
+KEPT_MUTABLE :: Written_Caller{name = "mutable", place = "kept_mutable[0]^", pointer = "kept_mutable[0]", mutable = "kept_mutable[0]", lent = "inout kept_mutable[0]^"}
+@(private = "file")
+KEPT_DEEP :: Written_Caller{name = "deep", place = "kept_deep[0]^^", pointer = "kept_deep[0]^"}
+
 // A way to take the view, or to write what it is of. Each word in capitals is what the
 // caller writes there, and `BELOW` leads from the value to the `Items`.
 @(private = "file")
@@ -317,6 +350,11 @@ S5 :: struct { n: ^mut S4 }
 Holder :: struct { held: TYPE, count: int }
 Outer :: struct { left, right: TYPE }
 Refs :: struct { one, two: ^TYPE }
+kept: [dynamic]TYPE = {};
+kept_held: map[int]Holder = {};
+kept_refs: []^TYPE = {};
+kept_mutable: [dynamic]^mut TYPE = {};
+kept_deep: [] ^ ^TYPE = {};
 Lent :: interface($Self: type) {
 	slot view: proc(self) -> []int;
 	slot view_lent: proc(self: ^) -> []int;
@@ -369,6 +407,13 @@ written_by_call_matrix :: proc(t: ^testing.T) {
 @(test)
 lent_twice_matrix :: proc(t: ^testing.T) {
 	check_written_matrix(t, "lent_twice", LENT_PAIRS)
+}
+
+// The same of a parameter and a global the body names, as a caller may give it a pointer to
+// what the global holds.
+@(test)
+global_twice_matrix :: proc(t: ^testing.T) {
+	check_written_matrix(t, "global_twice", GLOBAL_PAIRS)
 }
 
 // A type that leads to more of its `Items` by read-only pointers and views, through either

@@ -67,7 +67,7 @@ Prov_Effect_Program :: struct {
 // facts before producing the graph consumed by the borrow and region solvers.
 // `walk_only` stops after the construction walk, for a caller that reads only
 // what the walk itself records (`collect_body_effects`).
-build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mode, walk_only := false, lent_round := 0) -> (^Flow_Graph, ^Prov_Effect_Program) {
+build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mode, walk_only := false, lent := Lent_Round{}) -> (^Flow_Graph, ^Prov_Effect_Program) {
 	stats := &k.c.provenance_stats
 	stats.body_builds += 1
 	allocator := k.c.analysis_allocator
@@ -75,7 +75,7 @@ build_provenance_replay :: proc(k: ^Checker, literal: ^Expr_Proc, mode: Flow_Mod
 	initial_bytes := scratch_arena_used(&k.c.analysis_arena)
 	program := new_bound(Prov_Effect_Program, allocator)
 	reported := len(k.c.diagnostics)
-	initial := build_flow_pass(k, literal, allocator, mode, program, lent_round)
+	initial := build_flow_pass(k, literal, allocator, mode, program, lent)
 	initial.effect_program = nil
 	program.input, program.construction = initial.input, initial
 	// A caller asking for the walk alone reads no fact, so none is weighed.

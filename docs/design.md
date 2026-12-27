@@ -8503,8 +8503,9 @@ mutable carrier read through one read-only carrier it was given to be possibly
 the one read through another, where the types they point at allow it: another
 parameter, another field of one, another found where either leads, or another it
 captured. What it borrows through one is then in use where it reaches the carrier through the
-other. This is checked in the body, so a caller may give one twice to any
-procedure:
+other. A global the body names is one more such place, as a caller may give a pointer to it, or
+one that leads where the global does, and two globals may lead to one carrier. This is checked in
+the body, so a caller may give one twice to any procedure:
 
 ```loke
 total_of :: proc(a: ^List, b: ^List) -> int {
@@ -8518,6 +8519,14 @@ move_value :: proc(a: ^List, b: ^List) {
 }
 
 both :: proc(list: ^List) -> int { return total_of(list, list); }
+
+lists: [dynamic]List = {};
+
+follow :: proc(list: ^List) {
+	value := &list^.head^.value;
+	lists[0].head^.value = 0;    // ERROR: may be what `value` borrows, as in `follow(&lists[0])`
+	fmt.println(value^);
+}
 ```
 
 Parameters that are themselves mutable carriers never lead to one carrier, as a
@@ -9357,7 +9366,11 @@ responsibility:
   allocator;
 - everything [`unsafe.free`](#the-unsafe-package) releases.
 - a global written or read through a pointer or view to it that was itself
-  stored in a global, or by foreign code, while a borrow of it is live.
+  stored in a global, or by foreign code, while a borrow of it is live;
+- what a called procedure writes through a pointer or view that it reads from a
+  global, and was not given, while a borrow of what that leads to is live. A
+  write through one in the body that holds the borrow [is
+  checked](#weakening-and-reborrows).
 - the validity of bits an unchecked route hands back as a value, and whether
   storage declared with `---` has been written before it is read; see [Invalid
   representations](#invalid-representations).

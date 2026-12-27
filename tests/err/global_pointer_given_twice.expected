@@ -1,0 +1,44 @@
+L0641
+@30:35
+`kept` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@37:2
+`row` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@43:2
+`pages` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@49:2
+`refs` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@55:34
+`first` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@61:2
+`trees` cannot be used here: a read-only reborrow of it that may cover this place is still in use
+L0641
+@67:2
+`rows` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@77:2
+`refs` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@83:7
+`holders` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@94:2
+`rows` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@101:2
+`rows` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@107:2
+`refs` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@114:2
+`rows` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@120:2
+`rows` cannot be used here: a read-only reborrow of it is still in use
+a caller may give `row` a read-only pointer to what the global `kept` holds or leads to
+the globals `rows` and `refs` may lead to one mutable pointer
