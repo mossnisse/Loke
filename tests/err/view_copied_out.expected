@@ -3,7 +3,7 @@ L0641
 `h` cannot be used here: a read-only reborrow of it is still in use
 L0310
 @14:95
-cannot assign `string` with `string_view`
+cannot assign `string_view` to `string`
 L0641
 @15:74
 `h` cannot be used here: a read-only reborrow of it is still in use

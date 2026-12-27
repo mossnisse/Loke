@@ -1,0 +1,23 @@
+package main;
+
+// grammar.md "Expressions": `not` is a name, and parentheses hold no record value.
+
+Settings :: (op: int = 1, power: int);
+
+main :: proc() {
+	table := map[bool]int{true = 1, false = 2};
+	key := 3;
+	// One error each: what was meant is known.
+	if (key not in table) {}
+	missing := key + 1 not in table && true;
+	unlikely := true == key not in table;
+	not := true;
+	if (not in table) {}
+	if (!(not in table)) {}
+	settings := read() or_else (op = 1, power = 2);
+	apply((op = 1, power = 2), 3);
+	long := (op = 1,
+		power = 2);
+}
+
+sentinel :: 1;

@@ -3,10 +3,10 @@ L0310
 cannot initialise `^int` with `[^]int`
 L0310
 @9:16
-cannot pass `^int` with `[^]int`
+cannot pass `[^]int` as `^int`
 L0310
 @15:22
 cannot initialise `[^]int` with `^int`
 L0310
 @16:18
-cannot pass `[^]int` with `^int`
+cannot pass `^int` as `[^]int`

@@ -539,7 +539,7 @@ check_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 			check_expr(k, s.rhs[index])
 			continue
 		}
-		check_value_expr(k, s.rhs[index], type, "assign")
+		check_value_expr(k, s.rhs[index], type, .Assign)
 	}
 	reject_replaced_destinations(k, s)
 }
@@ -1373,6 +1373,9 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 				)
 			} else {
 				errorf(k.c, s.op_span, "L0318", "`%s` does not apply to `%s`", operator_text(op), type_name(k.c, type))
+				if op == .Percent {
+					note_float_remainder(k, type, type)
+				}
 			}
 		}
 		return
@@ -1388,7 +1391,7 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 		if !simd_operand_is_builtin(k.c, type, rhs_type) && check_user_compound(k, s, op, type, rhs_type) != .Absent {
 			return
 		}
-		if materialize_value_expr(k, s.rhs[0], type, "assign") {
+		if materialize_value_expr(k, s.rhs[0], type, .Assign) {
 			reject_constant_right(k, op, s.op_span, s.rhs[0], type)
 		}
 		return
@@ -1397,7 +1400,7 @@ check_compound_assign :: proc(k: ^Checker, s: ^Stmt_Assign) {
 		if !check_shift_count(k, s.rhs[0]) {
 			return
 		}
-	} else if !check_value_expr(k, s.rhs[0], type, "assign") {
+	} else if !check_value_expr(k, s.rhs[0], type, .Assign) {
 		return
 	}
 	reject_constant_right(k, op, s.op_span, s.rhs[0], type)
@@ -1551,14 +1554,7 @@ check_assign_target :: proc(k: ^Checker, target: Expr, from: Type_Id, inserts :=
 		return INVALID_TYPE
 	}
 	if from != INVALID_TYPE && !assignable(k.c, from, type) {
-		errorf(
-			k.c,
-			expr_span(target),
-			"L0310",
-			"cannot assign `%s` with `%s`",
-			type_name(k.c, type),
-			type_name(k.c, from),
-		)
+		errorf(k.c, expr_span(target), "L0310", VALUE_MISMATCH[.Assign], type_name(k.c, type), type_name(k.c, from))
 		return INVALID_TYPE
 	}
 	if from != INVALID_TYPE { record_proc_contract_check(k.c, from, type, expr_span(target)) }

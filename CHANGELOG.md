@@ -1146,6 +1146,19 @@ checklist.
 - Exits from one procedure or loop share the code that cleans up what they all owe, so a procedure
   with many managed locals and an exit after each compiles far faster: with 500 of them, 7 seconds
   rather than 426 at `-opt=speed`, and an executable a fourteenth of the size.
+- Errors say what the likely intent is written as:
+  - `or_return` between a failure that carries an error and one that carries nothing (`L0429`) names
+    both, and how the error is discarded or supplied. It spoke of a payload `()`.
+  - `key not in m` is one `L0256`, which gives `!(key in m)`.
+  - A case that tests a payload, as `case .some(.Put):`, is told to bind it and test the name
+    (`L0426`).
+  - `(op = 1, power = 2)` where a value is expected is told to use braces (`L0254`).
+  - `x: field.type` names the type to declare first (`L0306`), and a member of an `impl` written
+    bare names the type it is reached through (`L0306`, `L0315`).
+  - `text.as_bytes()`, `items.indexed().reversed()`, and `%` on `f64` or `f32` point to `bytes()`,
+    `reversed().indexed()`, and `core:math`.
+- A type mismatch names the value and then where it goes: "cannot pass `f64` as `f32`", "cannot assign
+  `string_view` to `string`" (`L0310`).
 
 ### Fixed
 

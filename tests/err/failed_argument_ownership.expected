@@ -1,9 +1,9 @@
 L0310
 @13:9
-cannot pass `string` with `int`
+cannot pass `int` as `string`
 L0310
 @14:11
-cannot pass `string` with `int`
+cannot pass `int` as `string`
 L0501
 @16:9
 `text` is a `move` parameter

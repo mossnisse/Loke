@@ -1,10 +1,10 @@
 L0310
 @13:53
-cannot return `Op` with `proc(int) -> int`
+cannot return `proc(int) -> int` as `Op`
 
 L0310
 @15:59
-cannot return `Other` with `proc(int) -> int`
+cannot return `proc(int) -> int` as `Other`
 a procedure value converts where it is written: `Other(value)`
 
 L0310
@@ -19,11 +19,11 @@ cannot initialise `proc(int) -> int` with `Op`
 
 L0310
 @22:8
-cannot pass `proc(int) -> int` with `Op`
+cannot pass `Op` as `proc(int) -> int`
 
 L0310
 @23:10
-cannot pass `Op` with `proc(int) -> int`
+cannot pass `proc(int) -> int` as `Op`
 
 L0310
 @24:13
@@ -41,4 +41,4 @@ mismatched operand types `Op` and `proc(int) -> int`
 
 L0310
 @31:9
-cannot assign `Op` with `proc(int) -> int`
+cannot assign `proc(int) -> int` to `Op`

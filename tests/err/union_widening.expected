@@ -1,23 +1,23 @@
 L0310
 @21:9
-cannot return `(io: Io_Error | net: int)` with `(io: Io_Error | parse: Parse_Error)`
+cannot return `(io: Io_Error | parse: Parse_Error)` as `(io: Io_Error | net: int)`
 `(io: Io_Error | net: int)` has no alternative `parse`
 L0310
 @25:9
-cannot return `(io: int | parse: Parse_Error | net: int)` with `(io: Io_Error | parse: Parse_Error)`
+cannot return `(io: Io_Error | parse: Parse_Error)` as `(io: int | parse: Parse_Error | net: int)`
 `io` here carries `Io_Error`, but in `(io: int | parse: Parse_Error | net: int)` it carries `int`
 L0310
 @29:9
-cannot return `Named` with `(io: Io_Error | parse: Parse_Error)`
+cannot return `(io: Io_Error | parse: Parse_Error)` as `Named`
 L0310
 @33:9
-cannot return `(io: Io_Error | parse: Parse_Error | net: int)` with `Named`
+cannot return `Named` as `(io: Io_Error | parse: Parse_Error | net: int)`
 L0503
 @37:13
 `(conn: Connection | none:)` is move-only, so this binding cannot copy it; write `move(...)` to transfer ownership instead
 L0310
 @42:9
-cannot return `[dynamic](io: Io_Error | parse: Parse_Error | net: int)` with `[dynamic](io: Io_Error | parse: Parse_Error)`
+cannot return `[dynamic](io: Io_Error | parse: Parse_Error)` as `[dynamic](io: Io_Error | parse: Parse_Error | net: int)`
 L0310
 @46:9
 cannot return `Option((io: Io_Error | parse: Parse_Error))` from a procedure that returns `Option((io: Io_Error | parse: Parse_Error | net: int))`: it is neither the result nor its `.some` payload `(io: Io_Error | parse: Parse_Error | net: int)`

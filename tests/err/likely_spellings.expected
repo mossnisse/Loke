@@ -1,0 +1,94 @@
+L0426
+@16:17
+a union case binds the payload of `.some` to a name, and cannot test it
+write `.some(value)`, and test `value == .Put` inside
+L0426
+@18:15
+a union case binds the payload of `.number` to a name, and cannot test it
+write `.number(value)`, and test `value == 3` inside
+L0426
+@21:14
+the payloadless variant `.empty` has nothing to bind
+L0426
+@24:13
+a union case binds the payload of `.some` to a name, and cannot test it
+write `.some(value)`, and `switch (value)` inside
+L0426
+@28:7
+`Pair` has no variant `nmber`
+did you mean `number`?
+L0306
+@36:10
+`field.type` computes a type, and only a written type may stand here
+name the type first, as in `T :: field.type;`, and write `T` here
+in static expansion 0, for `op`
+in static expansion 1, for `power`
+L0306
+@40:9
+unknown type `field.type`: `field` is not an imported package
+did you mean `fields`?
+L0363
+@44:7
+`string` has no field or member `as_bytes`
+a text's bytes are borrowed, read-only, by `bytes()`
+L0363
+@45:7
+`untyped string` has no field or member `as_bytes`
+a text's bytes are borrowed, read-only, by `bytes()`
+L0363
+@46:7
+`untyped int` has no field or member `as_bytes`
+L0363
+@48:19
+`Indexed([dynamic]int)` has no field or member `reversed`
+an indexed view only goes forward, as reversing it would need the last index first
+`reversed().indexed()` goes backward, and numbers the last element 0
+L0363
+@51:20
+`Indexed(map[int]int)` has no field or member `reversed`
+an indexed view only goes forward, as reversing it would need the last index first
+L0318
+@55:12
+`%` does not apply to `f64` and `untyped float`
+`core:math` has the remainder of an `f64` division: `maths.mod(a, b)`
+L0318
+@56:9
+`%` does not apply to `untyped int` and `f32`
+`core:math` has the remainder of an `f32` division: `maths.mod_f32(a, b)`
+L0318
+@57:12
+`%` does not apply to `f16` and `untyped float`
+L0318
+@58:11
+`%` does not apply to `untyped float` and `untyped float`
+L0354
+@59:12
+mismatched operand types `f64` and `f32`
+L0318
+@61:12
+`%` does not apply to `f64`
+`core:math` has the remainder of an `f64` division: `maths.mod(a, b)`
+L0306
+@70:10
+unknown type `Place`
+`Place` is a member of `Cache(...)`, which cannot be selected from here; declare it beside the `impl`, with a `$` before each parameter, and write `Place(...)`
+L0315
+@71:10
+unknown name `LIMIT`
+a member of `Cache(...)` is reached through it: `Cache(...).LIMIT`
+L0315
+@71:18
+unknown name `size`
+a member of `Cache(...)` is reached through it: `Cache(...).size`
+L0315
+@71:27
+unknown name `key`
+did you mean `self.key`?
+L0306
+@76:27
+unknown type `Unit_Type`
+a member of `Settings` is reached through it: `Settings.Unit_Type`
+L0315
+@77:38
+unknown name `doubled`
+did you mean `self.doubled`?

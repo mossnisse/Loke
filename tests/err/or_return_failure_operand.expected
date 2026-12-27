@@ -4,24 +4,55 @@ L0429
 L0429
 @20:25
 `Option(int).none` carries nothing, so this `or_return` takes no failure operand
+to discard the error, write `parse() or_else return .none`
 L0429
 @25:24
 `.parse` wraps `Parse_Error`, but this failure carries nothing
 L0385
 @30:23
-to reach the success payload, write `(text() or_return).len()`
+`.len` needs an expected union type here
+after `or_return`, `.len()` is its failure operand; to reach the success payload, write `(text() or_return).len()`
 L0352
 @35:25
 42 is not representable by `App_Error`
+L0429
+@43:54
+this failure carries `Parse_Error`, and `Option(int).none` carries nothing
+to discard the error, write `parse() or_else return .none`
+L0429
+@44:61
+this failure carries `Parse_Error`, and `Option(int).none` carries nothing
+to discard the error, write `(parse() or_else return .none)`
+L0429
+@45:75
+`Option(int).none` carries nothing, so this `or_return` takes no failure operand
+to discard the error, write `parse() or_else return .none`
+L0429
+@48:15
+this failure carries `Parse_Error`, and `Lookup.missing` carries nothing
+to discard the error, write `parse() or_else return .missing`
+L0429
+@51:65
+`Option(int).none` carries nothing, so this `or_return` takes no failure operand
+this failure carries nothing either: write `find() or_return`
+L0429
+@52:66
+this failure, `.none`, carries nothing, and `Result(int, Parse_Error).err` needs `Parse_Error`
+write the `Parse_Error` to return after `or_return`
+L0429
+@53:58
+this failure, `.none`, carries nothing, and `Result(int, Unit).err` needs `Unit`
+write the `Unit` to return after `or_return`
 L0315
-@44:24
+@58:24
 unknown name `undefined_name`
 L0310
-@51:24
-`Option(int).none` carries no error to map
+@65:24
+cannot supply `proc(int) -> Parse_Error` as `Parse_Error`
+`Option(int).none` carries no error to map; write the failure to return instead
 L0370
-@61:25
+@75:25
 this parameter is `inout`; write `inout` at the call site
 L0310
-@66:25
-cannot pass `^Parse_Error` with `Parse_Error`
+@80:25
+cannot pass `Parse_Error` as `^Parse_Error`

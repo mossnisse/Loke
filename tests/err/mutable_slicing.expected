@@ -1,6 +1,6 @@
 L0310
 @21:7
-cannot pass `[]mut int` with `[]int`
+cannot pass `[]int` as `[]mut int`
 write `a[mut lo:hi]` for a mutable slice
 L0392
 @22:2

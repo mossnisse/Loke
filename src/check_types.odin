@@ -856,6 +856,16 @@ gate_type :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
 	return require_nested_map_key_policies(k, type, span)
 }
 
+// Whether `e`, which is no type syntax, is a constant expression that names a type all
+// the same, as a field descriptor's `type` is (design.md "`type` and `typeid`").
+@(private = "file")
+computes_type :: proc(k: ^Checker, e: Expr) -> bool {
+	probe := begin_probe(k.c)
+	defer end_probe(k.c, probe)
+	type, _ := resolve_type_expression(k, clone_expr(k.c, e))
+	return type != INVALID_TYPE
+}
+
 // Says why a written type did not resolve, for the paths where
 // `resolve_type_syntax` reported nothing itself.
 report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
@@ -882,6 +892,12 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 		errorf(k.c, value.span, "L0437", "`$%s` is not bound here", value.name.text)
 
 	case ^Expr_Selector:
+		if computes_type(k, value) {
+			written := source_text(k.c, value)
+			errorf(k.c, value.span, "L0306", "`%s` computes a type, and only a written type may stand here", written)
+			add_notef(k.c, NO_SPAN, "name the type first, as in `T :: %s;`, and write `T` here", written)
+			return
+		}
 		// `x.Name` where `x` is not an imported package; a package reports its own.
 		operand, operand_is_ident := value.operand.(^Expr_Ident)
 		if operand_is_ident && resolve_type_syntax(k, operand) == INVALID_TYPE {

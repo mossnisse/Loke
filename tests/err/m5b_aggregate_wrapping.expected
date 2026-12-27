@@ -3,7 +3,7 @@ L0526
 this slice cannot be returned: `local` ends when this procedure returns
 L0310
 @27:9
-cannot return `Choice` with `Holder`
+cannot return `Holder` as `Choice`
 L0511
 @36:2
 this write of `numbers` is not compatible with the read-only slice of it that is still in use

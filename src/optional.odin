@@ -2,6 +2,7 @@
 package lokec
 
 import "core:fmt"
+import "core:strings"
 
 // ----------------------------------------------------- failure operators --
 
@@ -93,7 +94,7 @@ check_or_else :: proc(k: ^Checker, v: ^Expr_Or_Else) {
 			return
 		}
 	} else {
-		if !check_value_expr(k, v.fallback, payload, "supply") {
+		if !check_value_expr(k, v.fallback, payload, .Supply) {
 			return
 		}
 		v.fallback_clone = classify_costed_copy(k, v.fallback, payload, .Or_Else_Fallback)
@@ -188,6 +189,11 @@ check_or_return_failure :: proc(k: ^Checker, v: ^Expr_Postfix, shape, target: Fa
 			"`%s.%s` carries nothing, so this `or_return` takes no failure operand",
 			type_name(k.c, k.result_type), union_variant_name(k.c, k.result_type, target.failure),
 		)
+		if shape.failure_type == TYPE_VOID {
+			add_notef(k.c, v.op_span, "this failure carries nothing either: write `%s or_return`", source_excerpt(k.c, v.operand))
+		} else {
+			note_discarded_error(k, v, target)
+		}
 		return false
 	}
 	from := shape.failure_type
@@ -229,13 +235,29 @@ check_or_return_failure :: proc(k: ^Checker, v: ^Expr_Postfix, shape, target: Fa
 	}
 	// `f() or_return.len()` reads `.len()` as the operand.
 	if operand := expr_span(v.operand); span.lo == v.op_span.hi && operand.file == span.file {
-		text := k.c.sources[span.file].text
+		written := source_excerpt(k.c, v.failure)
 		add_notef(
 			k.c, span, "after `or_return`, `%s` is its failure operand; to reach the success payload, write `(%s or_return)%s`",
-			text[span.lo:span.hi], text[operand.lo:operand.hi], text[span.lo:span.hi],
+			written, source_excerpt(k.c, v.operand), written,
 		)
 	}
 	return false
+}
+
+// Says how `v`'s error is dropped on the way into a result whose failure carries none:
+// a bare `or_return` never does (design.md "The failure operand").
+@(private = "file")
+note_discarded_error :: proc(k: ^Checker, v: ^Expr_Postfix, target: Fallible) {
+	// `return` takes the rest of a larger expression as its value.
+	rest := strings.trim_left_space(k.c.sources[v.span.file].text[v.span.hi:])
+	open, close := "", ""
+	if rest != "" && strings.index_byte(";,)]}", rest[0]) < 0 {
+		open, close = "(", ")"
+	}
+	add_notef(
+		k.c, v.op_span, "to discard the error, write `%s%s or_else return .%s%s`",
+		open, source_excerpt(k.c, v.operand), union_variant_name(k.c, target.union_type, target.failure), close,
+	)
 }
 
 // `return .failure(value);`, for the caller to check as the `return` it is.
@@ -316,18 +338,33 @@ or_return_target :: proc(k: ^Checker, v: ^Expr_Postfix) -> (Fallible, bool) {
 check_propagated_payload :: proc(k: ^Checker, v: ^Expr_Postfix, shape, target: Fallible) -> bool {
 	from := shape.failure_type
 	into := target.failure_type
-	if from != into && !(from != TYPE_VOID && into != TYPE_VOID && assignable(k.c, from, into)) {
+	returned := union_variant_name(k.c, target.union_type, target.failure)
+	if from != TYPE_VOID && into == TYPE_VOID {
+		errorf(
+			k.c, v.op_span, "L0429", "this failure carries `%s`, and `%s.%s` carries nothing",
+			type_name(k.c, from), type_name(k.c, target.union_type), returned,
+		)
+		note_discarded_error(k, v, target)
+		return false
+	}
+	if from == TYPE_VOID && into != TYPE_VOID {
+		errorf(
+			k.c, v.op_span, "L0429", "this failure, `.%s`, carries nothing, and `%s.%s` needs `%s`",
+			union_variant_name(k.c, shape.union_type, shape.failure), type_name(k.c, target.union_type), returned, type_name(k.c, into),
+		)
+		add_notef(k.c, v.op_span, "write the `%s` to return after `or_return`", type_name(k.c, into))
+		return false
+	}
+	if from != into && !assignable(k.c, from, into) {
 		errorf(
 			k.c,
 			v.op_span,
 			"L0429",
 			"the failure payload `%s` cannot be returned as `%s`",
-			from == TYPE_VOID ? "()" : type_name(k.c, from),
-			into == TYPE_VOID ? "()" : type_name(k.c, into),
+			type_name(k.c, from),
+			type_name(k.c, into),
 		)
-		if from != TYPE_VOID && into != TYPE_VOID {
-			note_union_widening(k, v.op_span, from, into)
-		}
+		note_union_widening(k, v.op_span, from, into)
 		return false
 	}
 	// No expression names the payload for `materialize` to convert, so what it
@@ -459,7 +496,7 @@ check_returned_value :: proc(k: ^Checker, value: ^Return_Value) -> (ok: bool) {
 	}
 	if !wraps || target == .Result {
 		errors := k.c.error_count
-		if check_value_expr(k, e, result, "return") {
+		if check_value_expr(k, e, result, .Return) {
 			return true
 		}
 		if fallible && k.c.error_count > errors {
@@ -476,10 +513,10 @@ check_returned_value :: proc(k: ^Checker, value: ^Return_Value) -> (ok: bool) {
 	// A call that never returns stands in for any value, the result included.
 	if call_diverges(k.c, e) {
 		expr_base(e).type = result
-		return materialize_value_expr(k, e, result, "return")
+		return materialize_value_expr(k, e, result, .Return)
 	}
 	if target == .Either && !untyped && assignable(k.c, type, result) {
-		return materialize_value_expr(k, e, result, "return")
+		return materialize_value_expr(k, e, result, .Return)
 	}
 	success := union_variant_name(k.c, result, shape.success)
 	if type == TYPE_UNTYPED_NIL {
@@ -495,7 +532,7 @@ check_returned_value :: proc(k: ^Checker, value: ^Return_Value) -> (ok: bool) {
 		note_success_return(k, e, shape, target, wraps)
 		return false
 	}
-	if !materialize_value_expr(k, e, payload, "return") {
+	if !materialize_value_expr(k, e, payload, .Return) {
 		return false
 	}
 	e = transfer_sole_returned_name(k, e, payload)

@@ -128,8 +128,8 @@ Case_Values :: struct {
 @(private = "file")
 check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Case_Values) -> (named: bool) {
 	if range, is_range := value.(^Expr_Range); is_range {
-		check_value_expr(k, range.lo, subject, "compare")
-		check_value_expr(k, range.hi, subject, "compare")
+		check_value_expr(k, range.lo, subject, .Compare)
+		check_value_expr(k, range.hi, subject, .Compare)
 		range.type = subject
 		if !type_is_ordered(k.c, subject) {
 			errorf(k.c, range.op_span, "L0355", "`%s` is not ordered, so a range case is not meaningful", type_name(k.c, subject))
@@ -148,7 +148,7 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 			return false
 		}
 	}
-	if !check_value_expr(k, value, subject, "compare") {
+	if !check_value_expr(k, value, subject, .Compare) {
 		return false
 	}
 	base := expr_base(value)
@@ -512,7 +512,9 @@ case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 		return -1
 	}
 	if !is_selector || sel.operand != nil {
-		errorf(k.c, expr_span(value), "L0426", "a union case names a variant: `case .name:`")
+		if !report_nested_pattern(k, subject, value) {
+			errorf(k.c, expr_span(value), "L0426", "a union case names a variant: `case .name:`")
+		}
 		return -1
 	}
 	index := union_variant_index(k.c, subject, intern_identifier(k.c, sel.name.text))
@@ -525,6 +527,37 @@ case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 	sel.variant_index = index
 	sel.resolution = Resolution{kind = .Builtin_Operator}
 	return index
+}
+
+// design.md "Inspecting a union": patterns do not nest, so `.some(.Put)` and
+// `.number(3)`, which the parser leaves as calls, test what a case only binds.
+@(private = "file")
+report_nested_pattern :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> bool {
+	call, is_call := value.(^Expr_Call)
+	if !is_call || !is_implicit_selector(call.callee) || len(call.args) == 0 {
+		return false
+	}
+	name := call.callee.(^Expr_Selector).name.text
+	index := union_variant_index(k.c, subject, intern_identifier(k.c, name))
+	if index < 0 {
+		report_no_variant(k, call.span, "L0426", subject, name)
+		return true
+	}
+	payload := union_variant_payload(k.c, subject, index)
+	if payload == TYPE_VOID {
+		errorf(k.c, call.args[0].span, "L0426", "the payloadless variant `.%s` has nothing to bind", name)
+		return true
+	}
+	errorf(k.c, call.args[0].span, "L0426", "a union case binds the payload of `.%s` to a name, and cannot test it", name)
+	if len(call.args) > 1 {
+		return true
+	}
+	if type_is_union(k.c, payload) {
+		add_notef(k.c, NO_SPAN, "write `.%s(value)`, and `switch (value)` inside", name)
+	} else if type_is_comparable(k.c, payload) {
+		add_notef(k.c, NO_SPAN, "write `.%s(value)`, and test `value == %s` inside", name, source_excerpt(k.c, call.args[0].value))
+	}
+	return true
 }
 
 @(private = "file")

@@ -1,0 +1,83 @@
+package main;
+
+// A report says what a likely spelling should have been, and says nothing where the
+// same advice would mislead.
+
+import maths "core:math";
+
+Op :: enum { Put, Get }
+Pair :: union { both: (x: int, y: int), number: int, empty }
+Settings :: struct { op: int, power: int }
+
+settings :: proc() -> Option(Settings) { return .none; }
+
+patterns :: proc(op: Option(Op), pair: Pair, nested: Option(Option(int))) {
+	// design.md "Inspecting a union": a pattern binds, and does not nest.
+	if (case .some(.Put) = op) {}
+	switch (pair) {
+	case .number(3):
+	case .both(x, y):
+		assert(x == y);
+	case .empty(1):
+	}
+	switch (nested) {
+	case .some(.some(3)):
+	case .none:
+	}
+	switch (pair) {
+	case .nmber(3):
+	default:
+	}
+}
+
+// design.md "`type` and `typeid`": a declaration takes a written type.
+fields :: proc() {
+	foreach ($field in fields_of(Settings)) {
+		first: field.type = 1;
+		Name :: field.type;
+		second: Name = 1;
+	}
+	third: field.type = 1;
+}
+
+members :: proc(text: string, table: map[int]int) {
+	a := text.as_bytes();
+	b := "literal".as_bytes();
+	c := (3).as_bytes();
+	items := [dynamic]int{1};
+	foreach (item in items.indexed().reversed()) {}
+	foreach (item in items.reversed().indexed()) {}
+	// A map walks one way, so no other order is offered.
+	foreach (entry in table.indexed().reversed()) {}
+}
+
+remainders :: proc(wide: f64, narrow: f32, half: f16) {
+	a := wide % 2.0;
+	b := 2 % narrow;
+	c := half % 2.0;
+	d := 5.5 % 2.0;
+	e := wide % narrow;
+	wide_copy := wide;
+	wide_copy %= 2.0;
+}
+
+Cache :: struct($K, $V: type) { key: K, value: V }
+impl Cache($K, $V) {
+	Place :: Option(V);
+	LIMIT :: 4;
+	size :: proc() -> int { return Cache(K, V).LIMIT; }
+	room :: proc(self: ^) -> int {
+		place: Place;
+		return LIMIT + size() + key;
+	}
+}
+impl Settings {
+	Unit_Type :: int;
+	doubled :: proc(self, n: Unit_Type) -> int { return n * 2; }
+	twice :: proc(self) -> int { return doubled(1); }
+}
+
+main :: proc() {
+	cache := Cache(int, int){1, 2};
+	_ = cache.room();
+}

@@ -1,15 +1,15 @@
 L0310
 @21:13
-cannot pass `Other` with `Handle`
+cannot pass `Handle` as `Other`
 L0310
 @22:13
-cannot pass `[]int` with `Handle`
+cannot pass `Handle` as `[]int`
 L0310
 @26:14
-cannot pass `Reader` with `Cursor`
+cannot pass `Cursor` as `Reader`
 L0310
 @27:11
-cannot pass `^int` with `Cursor`
+cannot pass `Cursor` as `^int`
 L0362
 @34:6
 `Handle` cannot be indexed

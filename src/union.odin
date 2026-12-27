@@ -551,7 +551,7 @@ check_union_construct :: proc(k: ^Checker, v: ^Expr_Call, subject: Type_Id, inde
 	if v.returned {
 		mark_returned(arg.value)
 	}
-	if !check_value_expr(k, arg.value, payload, "supply") {
+	if !check_value_expr(k, arg.value, payload, .Supply) {
 		return
 	}
 	value := transfer_returned_operand(k, &v.base, arg.value, payload)

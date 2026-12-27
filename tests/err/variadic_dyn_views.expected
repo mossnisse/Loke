@@ -9,10 +9,10 @@ L0310
 cannot initialise `dyn Show` with `Point`
 L0310
 @26:10
-cannot pass `dyn Show` with `Point`
+cannot pass `Point` as `dyn Show`
 L0310
 @27:16
-cannot pass `dyn mut Show` with `Point`
+cannot pass `Point` as `dyn mut Show`
 L0378
 @28:12
 L0310

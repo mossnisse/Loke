@@ -208,6 +208,13 @@ source_text :: proc(c: ^Compiler, e: Expr) -> string {
 	return span_text(c, expr_span(e))
 }
 
+// The source of `e` for a message that shows a correction made with it: `...` where it
+// spans lines, or is so long that it would hide what the message says.
+source_excerpt :: proc(c: ^Compiler, e: Expr) -> string {
+	text := source_text(c, e)
+	return "..." if len(text) > 60 || strings.contains_rune(text, '\n') else text
+}
+
 @(private = "file")
 line_text :: proc(src: ^Source, line: int) -> string {
 	start := src.line_starts[line - 1]

@@ -1145,7 +1145,7 @@ written_arguments :: proc(c: ^Compiler, args: []Arg_Info) -> []Argument {
 }
 
 materialize_argument :: proc(k: ^Checker, e: Expr, target: Type_Id) -> bool {
-	return materialize_value_expr(k, e, target, "pass")
+	return materialize_value_expr(k, e, target, .Pass)
 }
 
 // `T(value)` is conversion only. Built-in source/target pairs are reserved;

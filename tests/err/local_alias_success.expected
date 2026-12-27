@@ -11,7 +11,7 @@ L0326
 @36:44
 L0310
 @44:42
-cannot return `Result(int, int)` with `int`
+cannot return `int` as `Result(int, int)`
 L0310
 @50:67
-cannot return `Result([4]int, int)` with `[4]int`
+cannot return `[4]int` as `Result([4]int, int)`

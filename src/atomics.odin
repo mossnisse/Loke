@@ -98,7 +98,7 @@ check_atomic_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kin
 	}
 	for index in 1 ..< operands {
 		bound[index] = v.args[index].value
-		ok = check_value_expr(k, bound[index], element, "pass") && ok
+		ok = check_value_expr(k, bound[index], element, .Pass) && ok
 	}
 
 	order, order_ok := check_atomic_order(k, v.args[operands].value, order_type, kind, false)
@@ -201,7 +201,7 @@ check_atomic_order :: proc(
 	kind: Builtin_Kind,
 	failure: bool,
 ) -> (Memory_Order, bool) {
-	if !check_value_expr(k, argument, order_type, "pass") {
+	if !check_value_expr(k, argument, order_type, .Pass) {
 		return .Relaxed, false
 	}
 	if !is_const_expr(argument) {

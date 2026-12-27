@@ -5,7 +5,7 @@ the arguments select `integer`, which returns `int`; a destination type does not
 `real` returns `f64`; call it by name, or pass arguments that select it
 L0310
 @21:24
-cannot pass `f64` with `int`
+cannot pass `int` as `f64`
 L0391
 @26:11
 `parse` is ambiguous here

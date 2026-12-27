@@ -204,9 +204,44 @@ settle_single_value :: proc(k: ^Checker, e: Expr, type: Type_Id, expected: Type_
 	return type
 }
 
+// What a value is given to a destination for.
+Value_Use :: enum {
+	Initialise,
+	Assign,
+	Pass,
+	Supply,
+	Return,
+	Convert,
+	Compare,
+	Range,
+	Look_Up,
+	Key,
+	Exchange,
+	Splat,
+	Write,
+}
+
+// L0310, with the destination's type and then the value's.
+@(rodata)
+VALUE_MISMATCH := [Value_Use]string {
+	.Initialise = "cannot initialise `%[0]s` with `%[1]s`",
+	.Assign     = "cannot assign `%[1]s` to `%[0]s`",
+	.Pass       = "cannot pass `%[1]s` as `%[0]s`",
+	.Supply     = "cannot supply `%[1]s` as `%[0]s`",
+	.Return     = "cannot return `%[1]s` as `%[0]s`",
+	.Compare    = "cannot compare `%[0]s` with `%[1]s`",
+	.Convert    = "cannot convert `%[1]s` to `%[0]s`",
+	.Range      = "cannot test `%[1]s` against a range of `%[0]s`",
+	.Look_Up    = "cannot look up `%[1]s` among keys of type `%[0]s`",
+	.Key        = "cannot use `%[1]s` as a key of type `%[0]s`",
+	.Exchange   = "cannot exchange `%[1]s` into `%[0]s`",
+	.Splat      = "cannot splat `%[1]s` to `%[0]s`",
+	.Write      = "cannot write `%[1]s` into `%[0]s`",
+}
+
 // Checks an expression against a destination type and materialises it there:
 // the seam every assignment, argument, initialiser, and return value uses.
-check_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: string) -> bool {
+check_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: Value_Use) -> bool {
 	type := check_single_expr(k, e, target)
 	if type == INVALID_TYPE || target == INVALID_TYPE {
 		return false
@@ -246,7 +281,7 @@ note_overload_selection :: proc(k: ^Checker, e: Expr, target: Type_Id) {
 
 // `check_value_expr` for an expression already checked, as overload selection
 // needs; checking it twice would repeat diagnostics.
-materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: string) -> bool {
+materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: Value_Use) -> bool {
 	given, mark := expr_base(e).type, len(k.c.diagnostics)
 	if !materialize(k, e, target) {
 		if errors_since(k.c, mark) {
@@ -259,15 +294,7 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: stri
 		if part_was_rejected(k.c, target) || part_was_rejected(k.c, final) {
 			return false // the part that did not resolve is reported where it is written
 		}
-		errorf(
-			k.c,
-			expr_span(e),
-			"L0310",
-			"cannot %s `%s` with `%s`",
-			what,
-			type_name(k.c, target),
-			type_name(k.c, final),
-		)
+		errorf(k.c, expr_span(e), "L0310", VALUE_MISMATCH[what], type_name(k.c, target), type_name(k.c, final))
 		note_wrapped_value(k, final, target)
 		note_types_named_alike(k.c, final, target)
 		note_overload_selection(k, e, target)
@@ -2008,7 +2035,7 @@ materialize :: proc(k: ^Checker, e: Expr, target: Type_Id) -> bool {
 	if type_kind(k.c, target) == .Simd && !type_is_simd(k.c, base.type) && (!base_is_const(base) || !type_is_untyped(k.c, base.type)) {
 		element := underlying_info(k.c, target).element
 		// The scalar must be a valid lane before it becomes the vector.
-		if base.type != element && !materialize_value_expr(k, e, element, "splat") {
+		if base.type != element && !materialize_value_expr(k, e, element, .Splat) {
 			return false
 		}
 		if !base_is_const(base) {
@@ -2291,6 +2318,9 @@ operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Ty
 		type_name(k.c, lhs),
 		type_name(k.c, rhs),
 	)
+	if op == .Percent {
+		note_float_remainder(k, lhs, rhs)
+	}
 }
 
 @(private = "file")

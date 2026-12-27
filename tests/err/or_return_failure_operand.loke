@@ -38,6 +38,20 @@ bad_mapper :: proc() -> Result(int, App_Error) {
 
 main :: proc() {}
 
+// A failure that carries nothing and one that carries an error do not meet by
+// themselves, `Unit` being an error like any other.
+drop_error :: proc() -> Option(int) { return parse() or_return; }
+drop_error_in_sum :: proc() -> Option(int) { return parse() or_return * 2; }
+drop_error_as_operand :: proc() -> Option(int) { return parse() or_return .none; }
+@(failure=missing) Lookup :: union { found: int, missing }
+drop_error_by_name :: proc() -> Lookup {
+	v := parse() or_return;
+	return .found(v);
+}
+both_nothing :: proc() -> Option(int) { return find() or_return .none; }
+make_error :: proc() -> Result(int, Parse_Error) { return find() or_return; }
+make_unit :: proc() -> Result(int, Unit) { return find() or_return; }
+
 // A failure that carries nothing takes only a replacement, so the operand is
 // checked as one: an undefined name reports itself, and a mapper does not fit.
 undefined_replacement :: proc() -> Result(int, Parse_Error) {

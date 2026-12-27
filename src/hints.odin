@@ -117,7 +117,7 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 			return
 		}
 	}
-	if note_member_in_reach(k, name) {
+	if note_member_in_reach(k, name, types_only) {
 		return
 	}
 	near := near_name(name)
@@ -141,17 +141,21 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 // `name` as a member of `self`, or of an enum declared here, which is reached only
 // through it.
 @(private = "file")
-note_member_in_reach :: proc(k: ^Checker, name: string) -> bool {
+note_member_in_reach :: proc(k: ^Checker, name: string, types_only: bool) -> bool {
 	id := intern_identifier(k.c, name)
 	if self := symbol_of(k.c, lookup_symbol(k.scope, intern_identifier(k.c, "self"))); self != nil && self.kind == .Parameter {
 		type := self.type
 		if info := underlying_info(k.c, type); info != nil && info.kind == .Pointer {
 			type = info.element
 		}
-		if struct_field_named(k.c, type, id) != INVALID_SYMBOL || find_member(k, type, id) != INVALID_SYMBOL {
+		member := symbol_of(k.c, find_member(k, type, id))
+		if struct_field_named(k.c, type, id) != INVALID_SYMBOL || member != nil && member.has_receiver {
 			add_notef(k.c, NO_SPAN, "did you mean `self.%s`?", name)
 			return true
 		}
+	}
+	if note_associated_member(k, id, types_only) {
+		return true
 	}
 	owner := ""
 	for scope := k.scope; scope != nil; scope = scope.parent {
@@ -169,6 +173,30 @@ note_member_in_reach :: proc(k: ^Checker, name: string) -> bool {
 		add_notef(k.c, NO_SPAN, "a member of `%s` is `%s.%s`, or `.%s` where the type is known", owner, owner, name, name)
 	}
 	return owner != ""
+}
+
+// `id` as what the enclosing `impl` associates with its type, which even its own
+// procedures reach only through the type. A type position cannot select from a generic
+// one, so its alias is declared beside the `impl` (design.md "Parametric aliases").
+@(private = "file")
+note_associated_member :: proc(k: ^Checker, id: Identifier_Id, types_only: bool) -> bool {
+	// A local declaration is resolved where it stands, which is in no block.
+	subject := k.impl_type != INVALID_TYPE ? k.impl_type : k.body.subject
+	member := symbol_of(k.c, find_member(k, subject, id))
+	if member == nil || member.has_receiver {
+		return false
+	}
+	name, owner := identifier_text(k.c, id), type_name(k.c, subject)
+	template := symbol_of(k.c, type_of(k.c, subject).instance_of)
+	if template != nil {
+		owner = strings.concatenate({identifier_text(k.c, template.name), "(...)"}, context.temp_allocator)
+	}
+	if template != nil && types_only {
+		add_notef(k.c, NO_SPAN, "`%s` is a member of `%s`, which cannot be selected from here; declare it beside the `impl`, with a `$` before each parameter, and write `%s(...)`", name, owner, name)
+	} else {
+		add_notef(k.c, NO_SPAN, "a member of `%s` is reached through it: `%s.%s`", owner, owner, name)
+	}
+	return true
 }
 
 // Number to text and back, which no conversion does.
@@ -224,6 +252,10 @@ symbol_names_type :: proc(k: ^Checker, id: Symbol_Id) -> bool {
 // The nearest of what `type` holds by name: its fields, variants or members, and
 // what the visible `impl` and `extend` blocks give it.
 note_near_member :: proc(k: ^Checker, type: Type_Id, name: string) {
+	if info := type_of(k.c, type); info != nil && info.adapter_kind == .Indexed && name == ITERATION_ADAPTER_NAMES[.Reversed] {
+		note_indexed_reversal(k, info.key)
+		return
+	}
 	near := near_name(name)
 	pkg := lookup_package(k)
 	consider_members(k, &near, impl_member_table(k, .Impl, type, pkg))
@@ -256,6 +288,35 @@ note_near_member :: proc(k: ^Checker, type: Type_Id, name: string) {
 	}
 }
 
+// design.md "Iteration adapters": why `source.indexed()` has no `reversed()`, and the
+// other order where the source has one. Its indices are those of the traversal, so it is
+// offered with what it does (comments.md "Reversing and numbering a traversal").
+@(private = "file")
+note_indexed_reversal :: proc(k: ^Checker, source: Type_Id) {
+	add_notef(k.c, NO_SPAN, "an indexed view only goes forward, as reversing it would need the last index first")
+	if iteration_adapter_member(k, source, intern_identifier(k.c, ITERATION_ADAPTER_NAMES[.Reversed])) != INVALID_SYMBOL {
+		add_notef(k.c, NO_SPAN, "`reversed().indexed()` goes backward, and numbers the last element 0")
+	}
+}
+
+// Names the procedure of `core:math` that `%` on `lhs` and `rhs` asks for, by the name
+// this file imports the package under. An unfixed constant takes the other operand's
+// type, and two of them settle nothing.
+note_float_remainder :: proc(k: ^Checker, lhs, rhs: Type_Id) {
+	type := type_is_untyped(k.c, lhs) ? rhs : lhs
+	name := type == TYPE_F64 ? "mod" : type == TYPE_F32 ? "mod_f32" : ""
+	if name == "" {
+		return
+	}
+	alias := "math"
+	for imported in package_of(k.c, k.pkg).imports {
+		if imported.span.file == k.file && imported.alias != "" && package_of(k.c, imported.target).key == "core:math" {
+			alias = imported.alias
+		}
+	}
+	add_notef(k.c, NO_SPAN, "`core:math` has the remainder of an `%s` division: `%s.%s(a, b)`", type_name(k.c, type), alias, name)
+}
+
 @(private = "file")
 note_held_value :: proc(c: ^Compiler, type: Type_Id) {
 	add_notef(
@@ -280,6 +341,11 @@ container_spelling :: proc(kind: Type_Kind, name: string) -> string {
 		return "a container is empty when `len() == 0`"
 	}
 	#partial switch kind {
+	case .String, .String_View, .Untyped_String:
+		switch name {
+		case "as_bytes", "to_bytes", "data":
+			return "a text's bytes are borrowed, read-only, by `bytes()`"
+		}
 	case .Dynamic_Array:
 		switch name {
 		case "push", "push_back", "add":

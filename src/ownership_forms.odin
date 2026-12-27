@@ -153,7 +153,7 @@ check_exchange_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
 		return
 	}
 	replacement := v.args[1].value
-	if !check_value_expr(k, replacement, destination, "exchange into") {
+	if !check_value_expr(k, replacement, destination, .Exchange) {
 		return
 	}
 	// design.md "Exchange": the replacement's bits are stored, and a place would
@@ -220,7 +220,7 @@ check_capacity_builtin :: proc(k: ^Checker, v: ^Expr_Call, kind: Builtin_Kind) {
 		contribute_lifecycle_members(k, place)
 		return
 	}
-	if !check_value_expr(k, v.args[1].value, place, "write into") {
+	if !check_value_expr(k, v.args[1].value, place, .Write) {
 		return
 	}
 	classify_costed_copy(k, v.args[1].value, place, .Write)

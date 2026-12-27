@@ -115,7 +115,7 @@ check_composite_element :: proc(k: ^Checker, v: ^Expr_Composite, index: int, typ
 	if returned {
 		mark_returned(value)
 	}
-	checked := v.capture != nil ? materialize_value_expr(k, value, type, "initialise") : check_value_expr(k, value, type, "initialise")
+	checked := v.capture != nil ? materialize_value_expr(k, value, type, .Initialise) : check_value_expr(k, value, type, .Initialise)
 	if checked {
 		if returned {
 			v.elements[index].value = transfer_returned_operand(k, &v.base, value, type)
@@ -531,7 +531,7 @@ check_map_literal :: proc(k: ^Checker, v: ^Expr_Composite, target: Type_Id, info
 			)
 			continue
 		}
-		if check_value_expr(k, element_key(v, index), info.key, "use as a key") {
+		if check_value_expr(k, element_key(v, index), info.key, .Key) {
 			check_composite_element(k, v, index, info.element)
 		}
 	}

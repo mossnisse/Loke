@@ -312,7 +312,7 @@ user_in_applies :: proc(k: ^Checker, v: ^Expr_Binary, container, tested: Type_Id
 @(private = "file")
 check_range_membership :: proc(k: ^Checker, v: ^Expr_Binary, range: Type_Id) {
 	element := type_of(k.c, range).element
-	if !materialize_value_expr(k, v.lhs, element, "test a range of") {
+	if !materialize_value_expr(k, v.lhs, element, .Range) {
 		return
 	}
 	v.type = TYPE_BOOL
@@ -334,7 +334,7 @@ check_map_key :: proc(k: ^Checker, e: Expr, key: Type_Id, borrows: bool) -> bool
 		add_notef(k.c, NO_SPAN, "`.copy()` makes a `string` from a `string_view`")
 		return false
 	}
-	return materialize_value_expr(k, e, key, "look up")
+	return materialize_value_expr(k, e, key, .Look_Up)
 }
 
 // design.md "Maps": only `m[key] = elem` creates an entry. Every other position

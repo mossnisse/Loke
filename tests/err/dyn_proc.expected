@@ -12,10 +12,10 @@ L0464
 a procedure converts to `dyn proc(int) -> int` by value
 L0310
 @32:13
-cannot pass `dyn proc(int) -> int` with `proc(n: int) -> bool capture(m = 1)`
+cannot pass `proc(n: int) -> bool capture(m = 1)` as `dyn proc(int) -> int`
 L0310
 @39:10
-cannot pass `dyn proc(^int, inout Kept)`
+as `dyn proc(^int, inout Kept)`
 L0512
 @54:2
 `n` cannot be assigned here

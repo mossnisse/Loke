@@ -1472,7 +1472,7 @@ check_param_defaults :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symbol
 				install_symbols(k.scope, k.c, parameter.symbols[:1])
 			}
 			append(&k.c.pending_defaults, parameter.default)
-			check_value_expr(k, parameter.default, resolve_type_syntax(k, parameter.type), "pass")
+			check_value_expr(k, parameter.default, resolve_type_syntax(k, parameter.type), .Pass)
 			pop(&k.c.pending_defaults)
 		}
 		install_symbols(k.scope, k.c, parameter.symbols)
@@ -1928,7 +1928,7 @@ check_decl_value :: proc(k: ^Checker, d: ^Decl, value: Expr, declared: Type_Id, 
 
 	final := declared
 	if declared != INVALID_TYPE {
-		materialize_value_expr(k, value, declared, "initialise")
+		materialize_value_expr(k, value, declared, .Initialise)
 	} else if d.kind == .Const && type_is_untyped(k.c, type) {
 		// An untyped constant stays untyped (design.md "Unfixed constants").
 		final = type

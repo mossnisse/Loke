@@ -773,51 +773,6 @@ block would have to leave the expression, with ordinary scope cleanup.
 
 ### Messages that name the wrong thing or no way out
 
-#### Propagating a failure
-
-For a bare `or_return`, `L0429` describes a missing payload as a conversion
-to or from `()`. With an explicit operand it says the result takes none.
-Use the two [failure variants](design.md#the-failure-operand) to suggest
-a valid way to return.
-
-| Source and enclosing result | Suggested note |
-| --- | --- |
-| `parse() or_return` or `parse() or_return .none` from `Result(int, E)` into `Option(int)` | `.none` carries no error. To discard the error, write `parse() or_else return .none`. |
-| `found() or_return .none` from one `Option` into another | Both failures carry nothing. Write `found() or_return`. |
-| `found() or_return` from `Option(int)` into `Result(int, E)` | `.none` supplies no error. Give `or_return` a replacement of type `E`. |
-
-Use the declared failure name, such as `.missing` in a user union.
-`Result(int, Unit)` still carries an error. When both sides carry errors,
-keep the existing type and missing-label notes. For a larger expression,
-show `(parse() or_else return .none) + 1`. Without the parentheses
-[`return` takes the addition](design.md#or_else-expression).
-
-#### Recognizing a likely spelling
-
-These inputs were rejected correctly. Try the hints below alongside the
-cases where the same advice would mislead.
-
-| Input | Suggested diagnostic and cases to check |
-| --- | --- |
-| `if (key not in m)` | At `not`, give `L0245` with `if (!(key in m))`. Suppress the `L0355` from checking an integer `key` alone. Keep `if (not in m)` valid when `not` names a key. |
-| `case .some(.Put):` | Have `L0426` explain that [union cases](design.md#inspecting-a-union) cannot nest. For an enum payload, show `case .some(op):` and test `op == .Put` inside. Keep valid record bindings such as `.pair(x, y)`. |
-| `x or_else (op = 1, power = 2)` | Give one `L0254` pointing to `{op = 1, power = 2}` in this value position. Keep the existing default-value error in an [anonymous record type](design.md#anonymous-records) such as `(op: int = 1, power: int = 2)`. |
-| `x: field.type = 1;` | If `field` is a [`meta.Field`](design.md#compile-time-reflection), suggest `F :: field.type;` then `x: F = 1;` where the initializer fits. Keep the `L0306` import hint for an unresolved package. |
-| `s.as_bytes()` | For text, have `L0363` suggest [`s.bytes()`](design.md#string-type) and say it borrows read-only bytes. Include string literals. |
-| `items.indexed().reversed()` | Have `L0363` explain why the indexed view is forward-only. Offer [numbering from the other end](comments.md#reversing-and-numbering-a-traversal) only if the underlying source can reverse. |
-
-Test the membership hint with a map containing both Boolean keys.
-`!(key in m)` is false for either key, while `!key in m`
-[tests the opposite key](design.md#operator-precedence) and is true for both.
-
-For `a % 2.0`, `L0318` can name [`core:math`](standard-library.md#coremath)
-when the operand types select a procedure. Use `mod` for `f64` and
-`mod_f32` for `f32`, respecting any import alias. Neither signature takes
-`f16`. Avoid guessing a precision for two untyped constants. Mixed
-`f32` and `f64` already get the more specific `L0354`.
-
-#### Other messages
-
 | Written | Reported | It should say |
 | --- | --- | --- |
 | `send.send(names_of(files))`, whose result shares strings of the parameter `files` | `L0726`: backed by a region this procedure received, build it with the default allocator | the parameter's name, and that `@(concurrent_regions)` on it or a copy of the strings answers it; the result is built with the default allocator already |

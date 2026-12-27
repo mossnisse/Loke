@@ -415,7 +415,7 @@ check_poly_default :: proc(k: ^Checker, default: Expr, wanted: Type_Id) {
 	if wanted == INVALID_TYPE {
 		checked = check_single_expr(k, default) != INVALID_TYPE
 	} else {
-		checked = check_value_expr(k, default, wanted, "pass")
+		checked = check_value_expr(k, default, wanted, .Pass)
 	}
 	if checked {
 		require_const(k, default, "a `$` parameter's default", "L0432")

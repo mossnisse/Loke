@@ -1,0 +1,21 @@
+L0254
+@5:24
+a record type field has no default value
+L0256
+@11:10
+a negated membership test is written `!(key in table)`
+L0256
+@12:21
+a negated membership test is written `!(key + 1 in table)`
+L0256
+@13:26
+a negated membership test is written `!(key in values)`
+L0254
+@17:29
+a record value is written in braces: `{op = 1, power = 2}`
+L0254
+@18:8
+a record value is written in braces: `{op = 1, power = 2}`
+L0254
+@19:10
+a record value is written in braces: `{...}`

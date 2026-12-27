@@ -1215,7 +1215,7 @@ default_for_call :: proc(k: ^Checker, callee: ^Symbol, index: int, bound: []Expr
 	k.body.caller = &caller
 	clone := clone_expr(k.c, written, {share_literals = true, pointed = pointed[:]})
 	mark := len(k.c.diagnostics)
-	check_value_expr(k, clone, declared.params[index], "pass")
+	check_value_expr(k, clone, declared.params[index], .Pass)
 	if !keep_call_diagnostics(k.c, mark, declared, index, at) {
 		return default
 	}

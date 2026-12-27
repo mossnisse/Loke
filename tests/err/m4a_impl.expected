@@ -15,7 +15,7 @@ L0488
 `hook(convert)` is a type role and must be declared as an inherent `impl` member
 L0310
 @42:28
-cannot pass `Complex` with `f64`
+cannot pass `f64` as `Complex`
 L0412
 @46:12
 `from_scalar` implements `hook(convert)` and is not directly accessible; use `T(value)`

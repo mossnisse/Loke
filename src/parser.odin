@@ -2639,7 +2639,12 @@ parse_binary :: proc(p: ^Parser, min_level: int) -> Expr {
 	chain_reported := false
 
 	for {
-		level := binary_level(current(p).kind)
+		// `key not in m` is read as the membership test it asks for the negation of.
+		negated := current(p)
+		if negated.kind != .Ident || text_of(p, negated) != "not" || peek_token(p, 1).kind != .In {
+			negated = {}
+		}
+		level := binary_level(negated == {} ? current(p).kind : .In)
 		if level < min_level {
 			return lhs
 		}
@@ -2652,6 +2657,7 @@ parse_binary :: proc(p: ^Parser, min_level: int) -> Expr {
 		spine += 1
 		deepen(p, 1)
 
+		if negated != {} { advance(p) }
 		op := advance(p)
 		// level+1 on the right is what makes these left-associative.
 		rhs := parse_binary(p, level + 1)
@@ -2661,6 +2667,16 @@ parse_binary :: proc(p: ^Parser, min_level: int) -> Expr {
 		e.lhs = lhs
 		e.rhs = rhs
 		e.has_error = expr_has_error(lhs) || expr_has_error(rhs)
+		if negated != {} {
+			key, values := "key", "values"
+			if compared, is_binary := lhs.(^Expr_Binary); !e.has_error && !(is_binary && binary_level(compared.op) == 4) {
+				key, values = source_excerpt(p.c, lhs), source_excerpt(p.c, rhs)
+			}
+			parse_error(
+				p, span_of(p, negated), "L0256", "`not` is no operator",
+				"a negated membership test is written `!(%s in %s)`", key, values,
+			)
+		}
 		lhs = e
 
 		// `a == b == c` reads as a chain and is not one. Recovery groups it
@@ -3169,6 +3185,9 @@ parse_primary :: proc(p: ^Parser) -> Expr {
 	case .Lparen:
 		// A labelled group is an anonymous record type.
 		if starts_anon_record_type(p) {
+			if member_name_at(p, 1) && peek_token(p, 2).kind == .Assign {
+				return parenthesized_record_value(p)
+			}
 			return parse_type(p)
 		}
 		advance(p)
@@ -3374,6 +3393,22 @@ parse_type_or_literal :: proc(p: ^Parser) -> Expr {
 	parse_error(p, span_of(p, t), "L0210", fmt_found(p, t), "expected a type")
 	note_other_spelling(p, t)
 	return error_expr(p, span_of(p, t))
+}
+
+// `(x = 1, y = 2)`, an argument list with nothing to call, where a value is expected.
+@(private = "file")
+parenthesized_record_value :: proc(p: ^Parser) -> Expr {
+	open := current(p)
+	_, complete := parse_argument_list(p)
+	e := error_expr(p, span_to_here(p, open))
+	if complete {
+		written := source_excerpt(p.c, e)
+		parse_error(
+			p, expr_span(e), "L0254", "in parentheses", "a record value is written in braces: `{{%s}}`",
+			strings.trim_suffix(strings.trim_prefix(written, "("), ")"),
+		)
+	}
+	return e
 }
 
 // Anonymous record fields deliberately exclude parameter-only syntax. Whether

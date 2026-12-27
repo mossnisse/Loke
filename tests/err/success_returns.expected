@@ -18,10 +18,10 @@ L0310
 `nil` is not a value of `^int`, the `.some` payload: write `.none` for the failure
 L0310
 @36:9
-cannot return `Result(int, int)` with `int`
+cannot return `int` as `Result(int, int)`
 L0310
 @40:9
-cannot return `Result(int, string)` with `int`
+cannot return `int` as `Result(int, string)`
 L0326
 @44:2
 this procedure returns `Result(Unit, Parse_Error)`, so `return` needs a value; a result is anonymous and has no local to fill
@@ -30,10 +30,10 @@ L0310
 cannot return `Parse_Error` from a procedure that returns `Result(Unit, Parse_Error)`: it is neither the result nor its `.ok` payload `Unit`
 L0310
 @53:9
-cannot return `Result([2]int, [2]int)` with `[2]int`
+cannot return `[2]int` as `Result([2]int, [2]int)`
 L0310
 @58:9
-cannot return `Result(int, int)` with `int`
+cannot return `int` as `Result(int, int)`
 L0502
 @63:9
 `Connection` is move-only, so a borrowed value of it cannot be returned by value; return a `move` parameter or a local instead

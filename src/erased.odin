@@ -922,7 +922,7 @@ check_dyn_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 	if signature := dyn_proc_signature(k.c, target); signature != INVALID_TYPE {
 		if pointer == nil || pointer.kind != .Pointer {
 			v.operation = Call_Conversion{}
-			if materialize_value_expr(k, v.args[0].value, target, "convert") {
+			if materialize_value_expr(k, v.args[0].value, target, .Convert) {
 				v.type = target
 			}
 			return
@@ -940,7 +940,7 @@ check_dyn_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 	// read-only capability and to a composed base interface, as it does unwritten.
 	if type_is_dyn(k.c, source) && assignable(k.c, source, target) {
 		v.operation = Call_Conversion{}
-		if materialize_value_expr(k, v.args[0].value, target, "convert") {
+		if materialize_value_expr(k, v.args[0].value, target, .Convert) {
 			v.type = target
 		}
 		return
