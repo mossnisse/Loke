@@ -11,6 +11,11 @@ checklist.
 
 ### Breaking changes
 
+- A type that no other expression begins like, such as `[]int` or `^T`, is the whole of a constant's
+  value, a parenthesized group, or a conditional pattern, and no operand in one ([Primary
+  expressions](docs/grammar.md#primary-expressions)). `SAME :: []int == T;` was accepted, though the
+  same comparison was an error as an argument, and with its sides exchanged. It is `L0220`. Upgrade by
+  putting the type in parentheses: `SAME :: ([]int) == T;`.
 - A copy that runs a written `hook(copy)` uses the mutable pointers and views in the value it copies
   ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). After `view := row.items^[:];`,
   `row.clone()`, a copy of `row` given to a container, to `box`, or to an `or_else`, and

@@ -879,7 +879,7 @@ impl Parser {
 	// "Conditional patterns"). `otherwise` runs where nothing matches.
 	case_header :: proc(self: inout) -> Parsed((pattern, subject: Expr)) {
 		self.expect(.Case) or_return;
-		pattern := self.expression(types_allowed = true) or_return;
+		pattern := self.expression() or_return;
 		self.expect(.Assign) or_return;
 		return {pattern, self.expression() or_return};
 	}
