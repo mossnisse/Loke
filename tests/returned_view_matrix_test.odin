@@ -69,6 +69,7 @@ RETURNED_BORROWS :: []Returned_Borrow{
 	{name = "record", type = "Kept", taken = "Kept{LOG^[:]}", used = "_ = v.view[0];"},
 	{name = "option", type = "Option([]int)", taken = ".some(LOG^[:])", used = "if (case .some(x) = v) { _ = x[0]; }"},
 	{name = "stored", taken = "LOG^[:]", used = "_ = keep.view[0];", left_in = "keep.view", escape = "@(escape=stored) "},
+	{name = "global", taken = "LOG^[:]", used = "_ = shared[0];", left_in = "shared", escape = "@(escape=static) "},
 }
 
 @(private = "file")

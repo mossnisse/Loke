@@ -50,4 +50,24 @@ index_then_first :: proc(n: ^mut Row, i: int) { l := n.logs[i].log; n.logs[0].lo
 first_then_index :: proc(n: ^mut Row, i: int) { l := n.kids[0].log; n.kids[i].log^.clear(); l^.append(1); }
 elements_apart :: proc(n: ^mut Row) { l := n.logs[1].log; n.logs[0].log^.clear(); l^.append(1); }
 
+// Left in a global, which this body then reads.
+shared: []int = {};
+other: []int = {};
+rows: [dynamic][]int = {};
+table: Items = {};
+
+publish :: proc(@(escape=static) items: ^Items) { shared = items^[:]; }
+publish_below :: proc(@(escape=static) n: ^One) { shared = n.log^[:]; }
+publish_two :: proc(@(escape=static) n: ^Two, @(escape=static) m: ^Two) { shared = n.one.log^[:]; other = m.one.log^[:]; }
+add_row :: proc(@(escape=static) items: ^mut Items) { rows.append(items^[:]); }
+
+global_read_after :: proc(@(escape=static) items: ^mut Items) { publish(items); items^.clear(); _ = shared[0]; }
+global_below :: proc(@(escape=static) n: ^One) { publish_below(n); n.log^.clear(); _ = shared[0]; }
+global_in_container :: proc(@(escape=static) items: ^mut Items) { add_row(items); items^.clear(); _ = rows[0][0]; }
+global_of_a_global :: proc() { publish(&table); table.clear(); _ = shared[0]; }
+global_not_read :: proc(@(escape=static) items: ^mut Items) { publish(items); items^.clear(); }
+global_replaced :: proc(@(escape=static) items: ^mut Items) { publish(items); items^.clear(); shared = {}; _ = shared.len(); }
+global_read_only :: proc(@(escape=static) n: ^Two) { publish_two(n, n); _ = shared[0] + other[0]; }
+other_global_read :: proc(@(escape=static) items: ^mut Items) { publish(items); items^.clear(); _ = other.len(); }
+
 main :: proc() {}

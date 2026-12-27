@@ -40,3 +40,15 @@ L0641
 L0641
 @50:69
 `n` cannot be used here: a mutable reborrow of it is still in use
+L0641
+@64:81
+`items` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@65:68
+`n` cannot be used here: a read-only reborrow of it is still in use
+L0641
+@66:83
+`items` cannot be used here: a read-only reborrow of it is still in use
+L0512
+@67:49
+`table` cannot be modified here: a read-only pointer of it is still in use

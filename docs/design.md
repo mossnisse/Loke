@@ -8932,7 +8932,10 @@ checks the actual argument's lifetime.
 At a call, `stored` or `static` means the callee may write the argument's
 borrows into any compatible mutable destination it receives. Each destination
 then applies the same lifetime rule as direct assignment. Static and
-thread-local destinations require a source that outlives them:
+thread-local destinations require a source that outlives them. A `static`
+argument may also be left in each global the call [may
+write](#global-write-effects), so the caller's later use of such a global, before
+it assigns the global again, uses the argument's borrows:
 
 ```loke
 keep :: proc(destination: inout Holder, @(escape=stored) values: []int) {

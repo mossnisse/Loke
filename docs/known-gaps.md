@@ -57,6 +57,24 @@ nothing, and calls with two nodes of one linked structure, whose carriers the ch
 [Compositional loan construction](open-questions.md#compositional-loan-construction) compares the rules
 that would close it.
 
+### A view of a global kept in another global is not followed between procedures
+
+design.md "What is not checked" lists what is left to the programmer, and this is not on the list. A
+body checks what it leaves in a global itself, and what a call may leave there of an argument, but not
+what a call leaves there of another global, nor what an earlier call left there before this body ran:
+
+```loke
+table: [dynamic]int = {};
+shared: []int = {};
+publish :: proc() { shared = table[:]; }
+wipe :: proc() { table.clear(); table.shrink(); }
+f :: proc() { publish(); wipe(); print(shared[0]); }   // reads freed memory
+```
+
+With `shared = table[:];` written in `f`, or `publish(&table)` with an `@(escape=static)` parameter,
+`wipe()` is `L0512`. Closing this takes a summary of which globals each body leaves in which others, and
+a rule for a body that starts with one global borrowing another.
+
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union

@@ -176,6 +176,58 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 			}
 		}
 	}
+	prov_retain_into_globals(graph, v, proc_type, actuals)
+}
+
+// What a call may keep of its `static` arguments in the globals it may write: until this
+// body writes one again, a later use of it is a use of what the call left there. No summary
+// says which mutable carriers it leaves in one, so each an argument reaches counts. All is
+// read before any of it is left, and after the arguments are left in one another, since
+// either is a use that would end what a global already held.
+@(private = "file")
+prov_retain_into_globals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, proc_type: Type_Id, actuals: [][]int) {
+	c := graph.k.c
+	target, known := call_effect(c, v)
+	if !known || !c.global_writes_ready {
+		return
+	}
+	Left :: struct {
+		slot:    int,
+		sources: []int,
+		mutable: bool,
+	}
+	kept := make([dynamic]Left, graph.alloc)
+	for held, index in actuals {
+		if len(held) == 0 || proc_param_escape(c, proc_type, index) != .Static {
+			continue
+		}
+		type := prov_parameter_type(graph, v, index)
+		reaches_mutable := prov_leads_to_mutable(graph, v, index)
+		for global in effect_call_writes(c, graph.literal.symbol, target) {
+			if v == graph.spawning && global_is_thread_local(c, global) {
+				continue // the worker's own
+			}
+			slots := prov_content_slots(graph, global)
+			if slot, is_carrier := prov_slot_for_symbol(graph, global); is_carrier {
+				slots = prov_one(graph, slot)
+			}
+			for slot in slots {
+				pointee := prov_pointee_type(c, slot_carrier_type(graph, slot))
+				if !type_may_lead_to(c, type, pointee) {
+					continue
+				}
+				copied := Prov_Held{carrier = reaches_mutable, mutable = prov_held_in(graph, slot).mutable}
+				sources := make([dynamic]int, graph.alloc)
+				for source in prov_argument_kept(graph, v, proc_type, index, held, copied) {
+					if prov_slot_leads_to(graph, source, pointee) { append(&sources, source) }
+				}
+				append(&kept, Left{slot, sources[:], type_holds_or_leads_to_mutable(c, type)})
+			}
+		}
+	}
+	for left in kept {
+		prov_retain_into_slots(graph, prov_one(graph, left.slot), left.sources, v.span, true, left.mutable)
+	}
 }
 
 // `Carrier_Move.handed_on` of argument `index` of `count`.
@@ -516,14 +568,20 @@ prov_retain_into_argument :: proc(
 		}
 		slots = prov_one(graph, slot)
 	}
-	// What a call leaves of a `stored` argument is linked to where it may land
-	// from what the call lent it from (`prov_link_retained`), since the
-	// carrier it lends the argument through ends with the call.
+	prov_retain_into_slots(graph, slots, sources, v.span, retained, retained_mutable)
+}
+
+// Joins what a call may leave in `slots`, a named place's, to what they hold. What it
+// leaves of a `stored` argument is linked to where it may land from what the call lent
+// it from (`prov_link_retained`), since the carrier it lends the argument through ends
+// with the call.
+@(private = "file")
+prov_retain_into_slots :: proc(graph: ^Flow_Graph, slots, sources: []int, span: Span, retained, retained_mutable: bool) {
 	for slot in slots {
-		prov_define_one_content(graph, slot, prov_join(graph, prov_one(graph, slot), sources), v.span, reborrows = !retained)
+		prov_define_one_content(graph, slot, prov_join(graph, prov_one(graph, slot), sources), span, reborrows = !retained)
 	}
 	if retained {
-		prov_link_retained_places(graph, sources, slots, retained_mutable, v.span)
+		prov_link_retained_places(graph, sources, slots, retained_mutable, span)
 	}
 }
 

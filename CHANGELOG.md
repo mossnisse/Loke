@@ -20,6 +20,13 @@ checklist.
   in use, with no call. So was `view := source.view(); source.wipe();` through a `dyn Source` parameter,
   where the program converts to `dyn Source` a type that holds a mutable pointer. It is `L0641`. Upgrade
   by ending the use of `view` before the write, by taking it again after, or by returning a copy.
+- What a call leaves of an `@(escape=static)` argument in a global it writes is in use where the caller
+  later uses that global ([Retaining a borrow](docs/design.md#retaining-a-borrow)). With
+  `publish(items)` storing `items^[:]` in the global `shared`, `publish(items); items^.clear();
+  print(shared[0]);` was accepted and read freed memory. It is `L0511`, `L0512`, or `L0641`. A body that
+  publishes, writes the items, and publishes again before it reads `shared` is refused as well, since a
+  call may leave the global alone. Upgrade by reading the global before the write, or by assigning it
+  (`shared = {};`) after the write and before it is published again.
 - A copy that runs a written `hook(copy)` uses the mutable pointers and views in the value it copies
   ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). After `view := row.items^[:];`,
   `row.clone()`, a copy of `row` given to a container, to `box`, or to an `or_else`, and

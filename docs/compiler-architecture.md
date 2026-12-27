@@ -725,7 +725,8 @@ Keep these contracts:
   any such slot where the source's mutable carriers lead. What a call leaves of a `stored` argument publishes
   the same way, linked by the solve to the slots it lands in
   (`prov_link_retained`); as for a copy, a named read-only reborrow
-  linked there is extended rather than suspended (`Prov_Reborrow.passes_on`).
+  linked there is extended rather than suspended (`Prov_Reborrow.passes_on`). A `static`
+  argument is left in the globals the call writes as well (`prov_retain_into_globals`).
   Publishing into a parameter's own storage what it already holds retains
   nothing, so `summarize_body` records it instead: `Compiler.carrier_moves` says
   per parameter which carrier types may move there, each with the type of the carrier
