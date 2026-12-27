@@ -41,8 +41,7 @@ Lifecycle_Operations :: struct {
 	clone:          Symbol_Id,
 	try_clone:      Symbol_Id,
 	clone_fallible: bool,
-	// Whether dropping one can run a user hook, and so panic. A container's
-	// element hooks run inside the runtime, so one with managed parts counts.
+	// Whether dropping one can run a user hook, and so panic.
 	drop_may_panic: bool,
 }
 
@@ -80,23 +79,11 @@ finalize_type_lifecycle :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	}
 	operations.state = .Checking
 	operations.clone_fallible = copy_itself_allocates(facts)
-	if facts.boxed {
-		operations.drop_may_panic = lifecycle_of(c, box_element(c, under)).managed
-	} else if facts.container {
-		operations.drop_may_panic = lifecycle_of(c, container_element(c, under)).managed
-		if type_is_map(c, under) {
-			operations.drop_may_panic ||= lifecycle_of(c, container_key(c, under)).managed
-		}
-	} else if !facts.intrinsic {
-		operations.drop_may_panic = facts.custom_drop != INVALID_SYMBOL
-	}
+	operations.drop_may_panic = len(type_drop_hooks(c, under)) > 0
 	c.lifecycle_operations[under] = operations
 	for part in lifecycle_parts(c, under) {
 		if !finalize_type_lifecycle(c, part) { return false }
 		operations.clone_fallible ||= c.lifecycle_operations[type_underlying(c, part)].clone_fallible
-		if !facts.intrinsic {
-			operations.drop_may_panic ||= c.lifecycle_operations[type_underlying(c, part)].drop_may_panic
-		}
 	}
 	operations.state = .Finite
 	c.lifecycle_operations[under] = operations

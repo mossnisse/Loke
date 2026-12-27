@@ -1142,6 +1142,11 @@ checklist.
 - Exits from one procedure or loop share the code that cleans up what they all owe, so a procedure
   with many managed locals and an exit after each compiles far faster: with 500 of them, 7 seconds
   rather than 426 at `-opt=speed`, and an executable a fourteenth of the size.
+- Programs whose records and unions own several things build faster, at every `-opt` level, and are
+  smaller. A type's drop is written once rather than at every exit and again for a panic. The tests
+  of one package of a large game, which were half cleanup, take Clang a third of the processor time
+  and are a quarter of the size, and the game itself is a quarter smaller. Dropping a container of
+  strings, or of anything without a `drop` hook, registers nothing for a panic.
 
 ### Fixed
 

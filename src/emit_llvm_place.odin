@@ -338,7 +338,7 @@ write_without_unused_loads :: proc(out: ^strings.Builder, body: string, copied: 
 	strings.write_string(out, body[kept:])
 }
 
-@(private = "file")
+@(private)
 place_align_of :: proc(e: ^Emitter, address: string, type: Type_Id) -> u64 {
 	if a, ok := e.place_align[address]; ok {
 		return a

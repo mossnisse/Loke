@@ -73,6 +73,15 @@ void loke_rt_v1_frame_pop(loke_rt_frame_v1 *frame) {
 	}
 }
 
+void loke_rt_v1_replay_drops(uint8_t *live, void *const *env, const loke_rt_replay_v1 *drops, int64_t count) {
+	while (count-- > 0) {
+		if (live[count]) {
+			live[count] = 0;
+			drops[count].drop(env[drops[count].env]);
+		}
+	}
+}
+
 void loke_rt_v1_panic(const char *message) {
 	loke_rt_v1_panic_begin(message);
 	loke_rt_v1_panic_end();

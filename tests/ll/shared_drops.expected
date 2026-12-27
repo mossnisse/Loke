@@ -1,0 +1,6 @@
+define internal i64 @loke.p.pick(
+call void @loke.cdrop.*(ptr %other.
+call void @loke.cdrop.*(ptr %held.
+not call void @loke_rt_v1_string_release(i64 %held
+not call void @loke.cdrop.*(ptr %only.
+call void @loke_rt_v1_dyn_drop(ptr %only.

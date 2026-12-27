@@ -130,6 +130,7 @@ RUNTIME_DECLARATIONS := [?]Runtime_Declaration {
 	{"i64", "loke_rt_v1_test_select", "ptr, i64", ""},
 	{"void", "loke_rt_v1_frame_push", "ptr, ptr, ptr", ""},
 	{"void", "loke_rt_v1_frame_pop", "ptr", ""},
+	{"void", "loke_rt_v1_replay_drops", "ptr, ptr, ptr, i64", "cold"},
 	{"void", "llvm.memset.p0.i64", "ptr, i8, i64, i1", ""},
 	{"void", "llvm.memcpy.p0.p0.i64", "ptr, ptr, i64, i1", ""},
 	{"ptr", "llvm.stacksave.p0", "", ""},
