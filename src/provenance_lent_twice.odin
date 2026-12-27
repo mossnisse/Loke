@@ -49,17 +49,28 @@ carrier_views :: proc(c: ^Compiler, type: Type_Id, allocator: mem.Allocator) -> 
 	case info.kind == .Pointer, info.kind == .Slice:
 		append(&out, info.element)
 	case info.kind == .Dyn:
-		for witness in view_witness_types(c, info) { append_unique(&out, witness) }
-		if interface_is_printing(c, info.dyn_interface) {
-			for index in 1 ..< len(c.types) {
-				if printed := Type_Id(index); type_leads_to_mutable(c, printed) && type_prints_through_method(c, printed) {
-					append_unique(&out, printed)
-				}
-			}
-		}
+		return dyn_carrier_views(c, type, info)
 	case info.is_view && info.key != INVALID_TYPE:
 		append(&out, info.key)
 	}
+	return out[:]
+}
+
+@(private = "file")
+dyn_carrier_views :: proc(c: ^Compiler, type: Type_Id, info: ^Type_Info) -> []Type_Id {
+	if cached, found := c.dyn_viewed[type]; found {
+		return cached
+	}
+	out := make([dynamic]Type_Id, 0, 2, c.semantic_allocator)
+	for witness in view_witness_types(c, info) { append_unique(&out, witness) }
+	if interface_is_printing(c, info.dyn_interface) {
+		for index in 1 ..< len(c.types) {
+			if printed := Type_Id(index); type_leads_to_mutable(c, printed) && type_prints_through_method(c, printed) {
+				append_unique(&out, printed)
+			}
+		}
+	}
+	c.dyn_viewed[type] = out[:]
 	return out[:]
 }
 
