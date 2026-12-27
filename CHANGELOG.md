@@ -994,6 +994,10 @@ checklist.
 - The language server offers quick fixes ([Language server](docs/compiler-guide.md#language-server)): the
   edit that an error's message describes, such as an import, the name a misspelled one is near to, a
   conversion, `inout`, a switch's missing cases, or `@(public)` on a declaration in another package.
+- The language server describes what no Loke source declares: a hover over `assert`, `box`, or `make` and
+  over `text.copy()` or `value.as(.some)` shows how it is called, and signature help follows the arguments of a
+  built-in. A built-in named through its package, as `unsafe.raw_data` and `math.wrap`, has a hover, a
+  definition, and references, and so has `xs.indexed()` in the header of a `foreach`.
 - The language server takes `roots` in its `initializationOptions`, inputs it keeps checked whether or
   not a file of theirs is open ([Language server](docs/compiler-guide.md#language-server)), so that
   references into a library find the uses in every program of a project. It also answers

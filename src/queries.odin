@@ -4,6 +4,7 @@ package lokec
 
 import "core:mem/virtual"
 import "core:slice"
+import "core:strings"
 import "core:sync"
 
 Snapshot_Id :: distinct u64
@@ -220,6 +221,7 @@ query_implementations :: proc(s: ^Compilation_Session, handle: Symbol_Handle, al
 // it. The caller owns the text. False when there are none.
 query_documentation :: proc(s: ^Compilation_Session, handle: Symbol_Handle, allocator := context.allocator) -> (string, bool) {
 	symbol, found := query_symbol(s, handle)
+	if builtin := predeclared_builtin(&s.compiler, handle.id); found && builtin.about != "" { return strings.clone(builtin.about, allocator), true }
 	if !found || !symbol.documentable { return "", false }
 	context.allocator = allocator
 	text := doc_comment(&s.compiler, symbol.extent.span)
@@ -659,17 +661,55 @@ build_query_types :: proc(s: ^Compilation_Session) {
 	}
 }
 
+// The predeclared built-in a symbol is, or nothing.
+@(private = "file")
+predeclared_builtin :: proc(c: ^Compiler, id: Symbol_Id) -> (builtin: Predeclared_Builtin) {
+	if symbol := symbol_of(c, id); symbol != nil && symbol.kind == .Builtin && symbol.span == NO_SPAN {
+		for entry in PREDECLARED_BUILTINS { if entry.kind == symbol.builtin { return entry } }
+	}
+	return
+}
+
+// The names in a signature that groups none of its parameters: the first in each.
+@(private = "file")
+parameter_names :: proc(signature: string) -> []string {
+	names := make([dynamic]string)
+	tokens := lex_text(signature)
+	defer delete(tokens)
+	depth, named := 0, false
+	for token in tokens {
+		#partial switch token.kind {
+		case .Lparen, .Lbracket, .Lbrace: depth += 1
+		case .Rparen, .Rbracket, .Rbrace: depth -= 1; if depth == 0 { return names[:] }
+		case .Comma: if depth == 1 { named = false }
+		case .Ident:
+			if depth == 1 && !named { append(&names, signature[token.lo:token.hi]); named = true }
+		}
+	}
+	return names[:]
+}
+
 // Reads the types' names.
 @(private = "file")
 build_query_signatures :: proc(s: ^Compilation_Session) {
 	c, q := &s.compiler, &s.queries
 	q.signatures = make([][]Query_Signature, len(c.symbols))
+	described := make(map[Symbol_Id]^Decl, allocator = context.temp_allocator)
+	for pkg in c.packages { for entry in pkg.intrinsics { described[entry.symbol] = entry.decl } }
 	for symbol, index in c.symbols {
-		if index == 0 || symbol.kind != .Proc || symbol.signature_error { continue }
+		if index == 0 { continue }
+		if builtin := predeclared_builtin(c, Symbol_Id(index)); builtin.signature != "" {
+			signature := make([]Query_Signature, 1)
+			signature[0] = Query_Signature{Symbol_Handle{s.snapshot, Symbol_Id(index)}, builtin.signature, parameter_names(builtin.signature)}
+			q.signatures[index] = signature
+			continue
+		}
+		if symbol.kind != .Proc && symbol.kind != .Builtin || symbol.signature_error { continue }
 		if symbol.proc_type == INVALID_TYPE && !symbol.generic { continue }
 		text := ""
 		literal := symbol.proc_literal
-		if literal == nil && symbol.decl != nil { literal = decl_proc_literal(symbol.decl) }
+		decl := symbol.kind == .Builtin ? described[Symbol_Id(index)] : symbol.decl
+		if literal == nil && decl != nil { literal = decl_proc_literal(decl) }
 		if literal != nil && literal.signature != nil {
 			span := literal.signature.span
 			if valid_query_span(c, span) {
@@ -678,8 +718,9 @@ build_query_signatures :: proc(s: ^Compilation_Session) {
 		}
 		if text == "" && symbol.proc_type != INVALID_TYPE { text = q.types[symbol.proc_type].name }
 		parameters := make([dynamic]string, 0, len(symbol.params))
-		if symbol.generic && literal != nil && literal.signature != nil {
-			// A template's parameters are only written, each group's names in turn.
+		if (symbol.generic || symbol.kind == .Builtin) && literal != nil && literal.signature != nil {
+			// A template's and a built-in's parameters are only written, each group's
+			// names in turn.
 			for group in literal.signature.params {
 				if len(group.names) == 0 { append(&parameters, "") }
 				for written in group.names { append(&parameters, written.name.text) }

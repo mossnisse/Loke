@@ -138,6 +138,7 @@ check_compile_time_callee :: proc(k: ^Checker, v: ^Expr_Call, expected: Type_Id)
 			ident = qualify_builtin_callee(k, v)
 		}
 		check_builtin_call(k, v, ident, callee_symbol, expected)
+		if v.qualified != nil { v.qualified.resolution = ident.resolution }
 		return true
 	}
 
@@ -438,7 +439,7 @@ required_result_of_call :: proc(k: ^Checker, value: Expr) -> (name: string, requ
 qualify_builtin_callee :: proc(k: ^Checker, v: ^Expr_Call) -> ^Expr_Ident {
 	selector := v.callee.(^Expr_Selector)
 	ident := synth_ident(k.c, selector.name.text, selector.span)
-	v.callee = ident
+	v.callee, v.qualified = ident, selector
 	return ident
 }
 

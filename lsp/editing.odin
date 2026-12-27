@@ -241,7 +241,7 @@ signature_help :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot
 	callee, found := lokec.query_at(session, snapshot, file, tokens[paren - 1].lo)
 	if !found { return "null" }
 	symbol, known := lokec.query_symbol(session, callee.symbol)
-	if !known || (symbol.kind != .Proc && symbol.kind != .Proc_Group) { return "null" }
+	if !known || (symbol.kind != .Proc && symbol.kind != .Proc_Group && symbol.kind != .Builtin) { return "null" }
 	signatures, signed := lokec.query_signatures(session, callee.symbol)
 	if !signed { return "null" }
 

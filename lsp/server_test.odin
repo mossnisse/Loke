@@ -1213,6 +1213,39 @@ completion_follows_a_pointer_whose_method_is_called :: proc(t: ^testing.T) {
 	}
 }
 
+// A name no Loke source declares, one a bundled package only describes, and members the
+// compiler checks itself.
+@(test)
+built_ins_are_described :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "built-ins") { finish(&h); return }
+	defer finish(&h)
+	text := "package main;\nimport raw \"core:unsafe\";\nmain :: proc() {\n\txs := [2]int{1, 2};\n\tp := raw.raw_data(xs[:]);\n\tassert(p != nil, \"none\");\n\tn := \"a\".copy();\n\tforeach (x, i in xs.indexed()) { }\n\to: Option(int) = .some(1);\n\t_ = o.as(.some);\n}\n"
+	open(&h, "main.loke", text)
+	hovers := []struct { at, begins: string } {
+		{"raw_data(", "raw_data :: proc(data: []$E) -> [^]E\n\nThe address of the first element"},
+		{"raw.", "package raw"},
+		{"assert(", "assert :: proc(condition: bool, message: string = \"assertion failed\", args: ..dyn Formattable)\n\nPanics unless"},
+		{"copy(", "copy :: proc(self) -> string"},
+		{"indexed(", "indexed :: proc(^[2]int) -> Indexed([2]int)"},
+		{"as(", "as :: proc(self, variant) -> Option(P)"},
+	}
+	for entry in hovers {
+		got := hover_value(ask(&h, "textDocument/hover", "main.loke", position_of(t, text, entry.at)))
+		testing.expectf(t, strings.has_prefix(got, entry.begins), "%s: %s", entry.at, got)
+	}
+	uri, _ := member_string(member(ask(&h, "textDocument/definition", "main.loke", position_of(t, text, "raw_data(")), "result"), "uri")
+	testing.expect(t, strings.has_suffix(uri, "core/unsafe/unsafe.loke"))
+	help := member(ask(&h, "textDocument/signatureHelp", "main.loke", position_of(t, text, "\"none\"")), "result")
+	active, _ := member_int(help, "activeParameter")
+	testing.expect_value(t, active, 1)
+	// The name of the package is written in a call the checker rewrites.
+	renamed := ask(&h, "textDocument/rename", "main.loke", position_of(t, text, "raw.raw_data"), `,"newName":"unsafe"`)
+	changes := member(member(renamed, "result"), "changes").(json.Object)
+	for _, edits in changes { testing.expect_value(t, len(edits.(json.Array)), 2) }
+	testing.expect_value(t, len(changes), 1)
+}
+
 @(test)
 signature_help_follows_the_argument_being_written :: proc(t: ^testing.T) {
 	text := "package main;\nPoint :: struct { x, y: int }\nimpl Point {\n\tscale :: proc(self, factor: int) -> Point { return {self.x * factor, self.y * factor}; }\n}\n/// Adds two numbers.\nadd :: proc(a, b: int) -> int { return a + b; }\nplain :: proc(value: int) -> int { return value; }\nfloating :: proc(value: f64) -> f64 { return value; }\npick :: proc{plain, floating};\nmain :: proc() {\n\tp := Point{1, 2};\n\t_ = p.scale(2);\n\t_ = pick(1);\n\t_ = add(plain(1), 2);\n\t_ = add(b = 2, a = 1);\n\tif (add(1, 2) > 0) {}\n\tadd(1, \n}\n"

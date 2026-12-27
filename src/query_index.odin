@@ -270,6 +270,7 @@ index_query_stmt :: proc(index: ^Query_Index, stmt: Stmt) {
 	case ^Stmt_Foreach:
 		index_query_region(index, v.span)
 		if v.body != nil { index.loops[v.span] = v.body.span }
+		index_query_expr(index, v.adapted)
 		index_query_expr(index, v.iterable)
 		if v.kind == .Static { for body in v.expansion { index_query_stmt(index, body) } } else { index_query_stmt(index, v.body) }
 	case ^Stmt_When:
@@ -345,7 +346,7 @@ is_implicit_deref :: proc(expr: Expr) -> bool {
 // parameter of the procedure the call chose.
 @(private = "file")
 index_query_call :: proc(index: ^Query_Index, call: ^Expr_Call, args: []Argument) {
-	index_query_expr(index, call.callee)
+	if call.qualified != nil { index_query_expr(index, call.qualified) } else { index_query_expr(index, call.callee) }
 	callee := symbol_of(index.c, expr_base(call.callee).resolution.symbol)
 	// The application of a generic type or an interface resolves as a whole.
 	if applied := call.resolution; callee == nil && (applied.kind == .Type || applied.kind == .Call) {
