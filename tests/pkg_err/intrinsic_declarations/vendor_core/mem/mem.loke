@@ -41,3 +41,6 @@ when (true) {
 	@(intrinsic)
 	try_arena :: proc(parent: Allocator = default_allocator(), policy: Failure_Policy = .Panic) -> Result(Arena, Allocator_Error) ---;
 }
+
+@(intrinsic)
+allocation_failed :: proc(error: Allocator_Error, allocator: Allocator) -> ! ---;

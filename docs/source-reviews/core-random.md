@@ -210,11 +210,9 @@ in the same file, and all of `core/slice` use the condition-only form that
   in the wedge test. That trades 4 KiB of constants for two more correctly
   rounded `exp` calls on the 1% path, which is the slow one already. Not
   recommended.
-- `from_weights` and `try_from_weights` repeat a body because `core:random` has
-  no `allocation_failed`: writing the first as `slice.clone` is written over
-  `try_clone` fails with `L0315`. The `make`/`try_make` pair is what
-  `Priority_Queue.init` does too. `build_alias` and `weight_total` already hold
-  everything that can be shared.
+- `from_weights` and `try_from_weights` repeated a body because `core:random` had
+  no `allocation_failed`. Fixed: the first is written over the second with
+  `mem.allocation_failed`.
 - `uniform` and `uniform_f32` are the same twelve lines at two widths. One
   generic body would need `math.is_finite` and `unit` chosen by `when`, since
   `core:math` has `is_finite` and `is_finite_f32` rather than one generic; the

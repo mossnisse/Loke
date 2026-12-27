@@ -1,0 +1,32 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// standard-library.md "`core:mem`": a package outside `core:` writes its `try_`
+// operation once, and `mem.allocation_failed` answers for the other as the
+// allocator would. `.Panic` reports the refused size and follows the program's
+// strategy, so the `defer` runs. Nothing after the call is needed or reached: the
+// switch covers both variants and the call never returns.
+encode :: proc(source: []u8, allocator := mem.default_allocator()) -> [dynamic]u8 {
+	switch (try_encode(source, allocator)) {
+	case .ok(bytes): return bytes;
+	case .err(error): mem.allocation_failed(error, allocator);
+	}
+}
+
+try_encode :: proc(source: []u8, allocator := mem.default_allocator()) -> Result([dynamic]u8, mem.Allocator_Error) {
+	out := try_make([dynamic]u8, 0, 2 * source.len(), allocator) or_return;
+	foreach (byte in source) { out.append(byte, 1); }
+	return out;
+}
+
+main :: proc() {
+	defer fmt.println("unwound");
+	source: [1000]u8 = {};
+	fmt.println(encode(source).len());
+	buffer: [512]u8 = {};
+	arena := mem.Arena.from_buffer(buffer[mut :]);
+	fmt.println(encode(source[:100], arena.allocator()).len());
+	fmt.println(encode(source, arena.allocator()).len());
+}

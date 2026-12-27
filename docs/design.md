@@ -10623,7 +10623,9 @@ The `try_` forms of allocating operations, `try_box`, `try_make`, and
 invoke the allocator policy. An `Allocator_Error` holds the size of the request
 that was refused, or all bits set when the failure requested nothing, and its
 zero is no failure. Handing the error on, as `or_return` does, keeps the size
-for the report of a policy that is reached later. `drop` and `unsafe.free`
+for the report of a policy that is reached later, as
+[`mem.allocation_failed`](standard-library.md#coremem) reaches it for a package that
+writes the other form of an operation over its `try_` form. `drop` and `unsafe.free`
 return no status. Passing `unsafe.free` the wrong allocation or allocator is a
 programmer error.
 

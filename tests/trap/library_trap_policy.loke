@@ -1,0 +1,29 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// standard-library.md "`core:mem`": `mem.allocation_failed` under `.Trap` ends the
+// process at once, so the `defer` never runs. An operation that appends finds the
+// allocator in the array it was given.
+encode_into :: proc(source: []u8, out: inout [dynamic]u8) {
+	switch (try_encode_into(source, inout out)) {
+	case .ok:
+	case .err(error): mem.allocation_failed(error, out.allocator());
+	}
+}
+
+try_encode_into :: proc(source: []u8, out: inout [dynamic]u8) -> Status(mem.Allocator_Error) {
+	out.try_reserve(out.len() + 2 * source.len()) or_return;
+	foreach (byte in source) { out.append(byte, 1); }
+}
+
+main :: proc() {
+	defer fmt.println("unwound");
+	buffer: [512]u8 = {};
+	arena := mem.Arena.from_buffer(buffer[mut :], policy = .Trap);
+	source: [1000]u8 = {};
+	out: [dynamic]u8 via arena.allocator() = {};
+	encode_into(source, inout out);
+	fmt.println(out.len());
+}

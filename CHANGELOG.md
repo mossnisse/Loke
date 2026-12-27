@@ -788,6 +788,10 @@ checklist.
 
 ### Added
 
+- [`mem.allocation_failed(error, allocator)`](docs/standard-library.md#coremem) applies an allocator's
+  failure policy to the `Allocator_Error` a `try_` operation returned, and never returns. A package
+  outside `core:` can write its other operation over the `try_` one and still report the refused size,
+  unwind under `.Panic`, and abort under `.Trap`.
 - [`examples/parser`](examples/README.md) is the compiler's parser written in Loke, a program of
   several files. It accepts what `lokec` does and prints the tree `lokec -dump-ast` prints. The lexer
   it shares with `examples/lexer.loke` is now a package, `examples/lexer`.

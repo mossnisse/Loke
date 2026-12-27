@@ -98,6 +98,10 @@ leaves the value unchanged on failure. It returns a
   such as `Capacity_Error`.
 - A success with nothing to return uses `Status(E)`.
 
+A package of its own writes the `try_` operation, and the ordinary one over it with
+[`mem.allocation_failed`](#coremem), which applies the allocator's policy to the
+error.
+
 ### Streaming a fallible source
 
 A fallible source returns `Result(Option(T), E)` at each step, distinguishing a
@@ -659,6 +663,31 @@ embedded := mem.Arena.from_buffer(buffer[mut :], policy = .Trap);
 
 `mem.Failure_Policy` is `enum { Panic, Trap }`, and `init`, `from_buffer`,
 and `try_arena` each take it.
+
+`mem.allocation_failed(error, allocator)` applies `allocator`'s [failure
+policy](design.md#allocation-failure) to an `Allocator_Error`, and [never
+returns](design.md#diverging-procedures). It lets a package write its `try_`
+operation once and the other over it, with the report and the policy that the
+language's own allocations have:
+
+```loke
+encode :: proc(source: []u8, allocator := mem.default_allocator()) -> [dynamic]u8 {
+	switch (try_encode(source, allocator)) {
+	case .ok(bytes): return bytes;
+	case .err(error): mem.allocation_failed(error, allocator);
+	}
+}
+```
+
+- An operation that appends to a caller's array passes the array's own allocator,
+  `mem.allocation_failed(error, out.allocator())`.
+- `allocator` must be the one that refused the request. The error does not name it,
+  so the wrong one gives the wrong name in the report and, where one is `.Trap` and
+  the other `.Panic`, the wrong policy. An operation that takes scratch storage from
+  one allocator and its result from another applies the policy where each request is
+  made, or keeps the allocator beside the error.
+- An error that names no request is reported without a size. So is the zero error:
+  the call was told that something failed, and does not return.
 
 Additional declarations are in the package's `api.loki`.
 

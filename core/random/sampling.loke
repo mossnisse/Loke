@@ -35,12 +35,10 @@ impl Weighted {
 		from `allocator` and follows its failure policy.
 	*/
 	from_weights :: proc(weights: []f64, allocator: Allocator = mem.default_allocator()) -> Weighted {
-		total := weight_total(weights);
-		count := weights.len();
-		columns := make([dynamic]Column, count, count, allocator);
-		work := make([dynamic]int, count, count, allocator);
-		build_alias(weights, total, columns[mut :], work[mut :]);
-		return Weighted{move(columns)};
+		switch (Weighted.try_from_weights(weights, allocator)) {
+		case .ok(table): return table;
+		case .err(error): mem.allocation_failed(error, allocator);
+		}
 	}
 
 	/// `from_weights`, reporting an allocation failure instead.
