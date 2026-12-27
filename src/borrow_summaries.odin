@@ -799,7 +799,8 @@ merge_written_content :: proc(c: ^Compiler, row: ^[]Prov_Region_Content, from: [
 	changed := false
 	// A new entry goes to `grown`, made once with room for all of `from`.
 	grown: [dynamic]Prov_Region_Content
-	next: for entry in from {
+	index := make(Fact_Index, c.analysis_allocator)
+	for entry in from {
 		entry := entry
 		if len(entry.path) > WRITTEN_ALIAS_DEPTH {
 			entry.path, entry.own = entry.path[:WRITTEN_ALIAS_DEPTH], false
@@ -808,11 +809,9 @@ merge_written_content :: proc(c: ^Compiler, row: ^[]Prov_Region_Content, from: [
 			entry.from = Prov_Region_Source{from.path[:WRITTEN_ALIAS_DEPTH], .All}
 		}
 		rows := grown != nil ? grown[:] : row^
-		for &existing in rows {
-			if prov_region_content_covers(existing, entry) {
-				changed = region_merge(&existing.region, entry.region) || changed
-				continue next
-			}
+		if at := find_fact(&index, 0, rows, entry, hash_region_content, prov_region_content_covers); at < len(rows) {
+			changed = region_merge(&rows[at].region, entry.region) || changed
+			continue
 		}
 		if grown == nil {
 			grown = make([dynamic]Prov_Region_Content, 0, len(row^) + len(from), c.semantic_allocator)

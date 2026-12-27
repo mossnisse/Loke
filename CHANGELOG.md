@@ -958,6 +958,9 @@ checklist.
 - Checking a program uses several processors. A game of 130,000 lines, with its LLVM IR written,
   takes 6.9 seconds rather than 9.8, for 8% more processor time, and `examples/corpus_runner.loke`
   0.20 rather than 0.23. The errors do not depend on the number of processors.
+- Checking procedures that call each other and build a recursive type, as a parser's do, is faster: a
+  parser of 2300 lines checks in 0.7 seconds rather than 1.3. So is a procedure that leaves owners at
+  thousands of places in one parameter: 6000 take 0.4 seconds rather than 2.
 - `int count = 1;`, `proc(int count)`, and `struct { int count; }` are one error, "a name comes
   before its type: `count: int`", and declare what they mean, so that uses of the name add none.
   Where a `;` is missing and more follows on the line, the rest of the line is read as nothing.

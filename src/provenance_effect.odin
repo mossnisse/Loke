@@ -172,6 +172,7 @@ prov_seed_regions :: proc(graph: ^Flow_Graph, seed: ^Prov_Facts) {
 			prov_add_written_alias(graph, id, alias)
 		}
 	}
+	clear(&graph.region_index) // the lists replaced here are not those it knows
 	for id, content in seed.region_content {
 		graph.region_content[id] = prov_clone_region_contents(content[:], graph.alloc)
 	}

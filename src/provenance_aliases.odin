@@ -62,12 +62,23 @@ prov_written_targets :: proc(graph: ^Flow_Graph, destination: Value_Id, as_place
 }
 
 // Whether `alias` names the target `known` does, at the same place of it and held at
-// the same place. `known` then says what either does, whichever was met first: reached
-// by a load once, it is one a load reaches, and found without a budget once, it is not
-// merged in.
+// the same place.
+@(private = "file")
+prov_same_alias :: proc(known, alias: Written_Alias) -> bool {
+	return known.target == alias.target && prov_same_path(known.at, alias.at) && prov_same_path(known.path, alias.path)
+}
+
+@(private = "file")
+hash_written_alias :: proc(alias: Written_Alias) -> u64 {
+	return hash_path(hash_path(u64(alias.target), alias.at), alias.path)
+}
+
+// Whether `alias` is the same as `known`, which then says what either does, whichever
+// was met first: reached by a load once, it is one a load reaches, and found without a
+// budget once, it is not merged in.
 @(private)
 prov_merge_written_alias :: proc(known: ^Written_Alias, alias: Written_Alias) -> bool {
-	if known.target != alias.target || !prov_same_path(known.at, alias.at) || !prov_same_path(known.path, alias.path) {
+	if !prov_same_alias(known^, alias) {
 		return false
 	}
 	known.loaded ||= alias.loaded
@@ -572,14 +583,13 @@ prov_add_written_alias :: proc(graph: ^Flow_Graph, local: Storage_Id, alias: Wri
 		existing^ = make([dynamic]Written_Alias, 0, 2, graph.alloc)
 	}
 	// What one storage holds is often added to another in turn, and found there in turn.
-	for offset in 0 ..< len(existing) {
-		at := (graph.next_alias + offset) % len(existing)
-		if prov_merge_written_alias(&existing[at], alias) {
-			graph.next_alias = at + 1
-			return
-		}
+	at := find_fact(&graph.alias_index, local, existing[:], alias, hash_written_alias, prov_same_alias, graph.next_alias)
+	graph.next_alias = at + 1
+	if at < len(existing) {
+		prov_merge_written_alias(&existing[at], alias)
+	} else {
+		append(existing, prov_clone_written_alias(alias, graph.alloc))
 	}
-	append(existing, prov_clone_written_alias(alias, graph.alloc))
 }
 
 // `alias` with its paths in `allocator`.

@@ -83,11 +83,11 @@ it. That is more than the problem is worth until a program nests more than a few
 
 ### Rotating many pointers in one assignment takes superlinear time to check
 
-`p0, p1, ... = p1, p2, ...` over n mutable pointers takes 0.1 seconds at 60, 0.7 at 120, and 5 at
+`p0, p1, ... = p1, p2, ...` over n mutable pointers takes 0.2 seconds at 120 and 1.4 at
 240. Which storage a pointer may reach is one fact for the whole body, and each pass over the
 statement brings what one pointer reaches to the next one only, so n passes go over n sets of n
 places. Splitting the statement does not help. With the pointers in an array, `p[0], p[1], ... =
-p[1], p[2], ...`, 120 take 6 seconds.
+p[1], p[2], ...`, 120 take 0.7 seconds.
 
 ### Many reborrows kept lent in one loop take superlinear time to check
 

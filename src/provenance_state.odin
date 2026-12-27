@@ -6,6 +6,9 @@ import "core:mem"
 
 // The state only the provenance modes build.
 Prov_State :: struct {
+	// Where `prov_add_written_alias` and `prov_add_region_content` find an entry again.
+	alias_index:     Fact_Index,
+	region_index:    Fact_Index,
 	// Past the alias `prov_add_written_alias` found last, where it looks first.
 	next_alias:      int,
 	input: ^Prov_Input,

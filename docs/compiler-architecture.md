@@ -1576,6 +1576,7 @@ be file-private. Paths below are relative to `src/`.
 | `precision.odin` | Why a provenance path was merged, for diagnostics; a flagged step also no longer names one place. |
 | `prov_paths.odin` | Projection paths, the steps from a root's storage to a place in it, and how two paths compare. |
 | `body_pass.odin` | A pass that looks at each checked body by itself, on several threads ([Passes over the bodies](#passes-over-the-bodies)). |
+| `fact_index.odin` | Finds the entry of a storage's facts that another merges into, by hash where the list is long. |
 | `borrow_program.odin` | The whole program's provenance: result summaries settled over a worklist of callers, declared escape contracts, then each body's diagnostics, from its last summary round or a graph of their own. |
 | `borrow.odin` | The provenance solver: roots, loans, and slots; reaching loans, links, publication, and liveness in one body. |
 | `borrow_tables.odin` | What the solver keeps at block boundaries, in pages shared between neighbors and interned rows, and the bit-row primitives and joins over them. |

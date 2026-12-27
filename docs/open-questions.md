@@ -81,13 +81,6 @@ decisions remain open:
   global writes have settled, or in reporting diagnostics; sharing one would
   need the walk's output to stop depending on them. Whether either reduction
   pays for its complexity is open.
-- **Region facts are searched one by one.** Storing a region at a path compares
-  it with every path its storage already has (`prov_add_region_content`), so the
-  work is quadratic in the paths a call leaves. In a game that passes its whole
-  state to most calls this is 4% of the check; in a generated program whose calls
-  leave 1500 paths in one parameter, it is 80% of 3 seconds (2026-12-26). An
-  index by path would fix it, and must keep the entries' order and that an entry
-  copied from deeper is covered (`prov_region_content_covers`).
 
 ## Compositional loan construction
 
