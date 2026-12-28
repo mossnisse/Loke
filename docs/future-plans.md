@@ -453,6 +453,8 @@ Implementation order:
    the packages that import the edited one is checked, about 2.7 s where the
    package itself takes 0.5 s. Checking the document's package before those
    that import it, and answering a completion from there, would close the gap.
+   Deleting the middle member of `a.b.c` leaves `a..c`, a range, so completion between
+   the two periods does not list the members of `a`.
 
 **Completion check:** the server handles a multi-package workspace and unsaved,
 temporarily invalid code; diagnostics and name resolution agree with a fresh

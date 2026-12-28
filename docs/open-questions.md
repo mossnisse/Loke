@@ -175,6 +175,10 @@ a demonstrably smaller set of semantic rules.
   members called n times take 4 seconds and 1 GB at 2000 (2026-12-28), in `form_candidates`,
   `build_candidate`, and `declaration_generic_kind`. Candidates kept by member would leave each call
   its own arguments.
+- **An `impl` block of a type that does not resolve sets off more errors.** `impl Stack(T) { ... }`, which
+  lacks its `$`, is one error with a note and a correction, and then each use of a method the block
+  declares is an `L0363` of its own (2026-12-28). A block whose written type names a known generic
+  could leave its members' names with it, so that a use of one stays silent.
 - **Simplifications found in the review of `provenance_call_walk` (2026-12-25), not made.** One helper could borrow the place an expression names, for
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
   `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since

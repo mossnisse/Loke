@@ -95,3 +95,25 @@ Leaving the copying members out for such an element, as `where is_copyable(T)` l
 move-only one, would take a predicate that tells whether a type holds a mutable borrow.
 
 An element that is a `dyn` view is refused in a `Deque`: `Deque(dyn I)` is `L0646` in `adopt`.
+
+### A record handed back by a call mixes the regions of its fields
+
+A record of strings that a procedure takes by `move` and returns is taken to be backed, in each
+field, by all that backed the whole of it. Sending a field that took nothing from the caller is then
+refused, though it is accepted with `Pair{near = w.names.clone()}` written in place:
+
+```loke
+import "core:thread";
+same :: proc(x: move Pair) -> Pair { return x; }
+Pair :: struct { near: [dynamic]string, far: [dynamic]string }
+Writer :: struct { names: [dynamic]string }
+serve :: proc(out: move thread.Sender([dynamic]string), w: move Writer) {
+	r := same(Pair{near = w.names.clone()});
+	switch (out.send(r.far.clone())) {   // error[L0726]: backed by a region received through `w`
+	case .ok:
+	case .err(_):
+	}
+}
+```
+
+With `[dynamic]int` for the fields it is accepted. Nothing unsafe is accepted.
