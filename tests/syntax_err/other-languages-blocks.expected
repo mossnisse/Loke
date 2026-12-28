@@ -87,3 +87,13 @@ L0209
 @40:12
 expected `;` after the declaration
 a value that may be absent has the type `Option(T)`
+L0245
+@41:5
+expected `(` to open the `if` header
+L0213
+@41:9
+expected `{` to open a block
+a body is written in braces even where it is one statement: `{ ... }`
+L0256
+@42:10
+a negated membership test is written `!(at^ in xs)`

@@ -38,6 +38,8 @@ bodies :: proc(x: int, xs: []int) {
 	}
 	config.use();
 	maybe: int? = 1;
+	if at^ do return;
+	if (at^ not in xs) { return; }
 }
 
 sentinel :: proc() { }

@@ -267,6 +267,21 @@ is_contextual :: proc(p: ^Parser, word: string) -> bool {
 	return at(p, .Ident) && text_of(p, current(p)) == word
 }
 
+// Whether a value follows `t` on its line, and not a word that other languages write
+// after one, as in `p^ not in xs` and `if p^ do`.
+@(private = "file")
+value_follows :: proc(p: ^Parser, t: Token) -> bool {
+	next := current(p)
+	if line_ends_between(p, t, next) {
+		return false
+	}
+	#partial switch next.kind {
+	case .Int, .Float: return true
+	case .Ident:       return !(is_contextual(p, "not") || is_contextual(p, "do") || is_contextual(p, "then"))
+	}
+	return false
+}
+
 @(private = "file")
 append_implied :: proc(p: ^Parser, kind: Implied_Dependency, offset: u32) {
 	append(&p.implied[kind], offset)
@@ -3190,7 +3205,7 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 
 		case .Caret, .Or_Return:
 			advance(p)
-			if next := current(p); t.kind == .Caret && !line_ends_between(p, t, next) && (next.kind == .Ident || next.kind == .Int || next.kind == .Float) {
+			if t.kind == .Caret && value_follows(p, t) {
 				parse_error(p, span_of(p, t), "L0220", "reads what a pointer leads to", "`^` joins no two values")
 				parse_note(p, NO_SPAN, "exclusive or is `a ~ b`, and a power is `x * x` or `pow(x, y)` of `core:math`")
 				parse_postfix(p)
