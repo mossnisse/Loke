@@ -1334,6 +1334,10 @@ checklist.
 
 ### Fixed
 
+- An alias of a generic record, declared after an `impl` block on another generic's application to it,
+  names its type ([Generic types](docs/design.md#generic-types)): with `Row :: Pair(int);` below
+  `Row_Slot :: Slot(Row); impl Row_Slot { ... }`, an earlier use of `Slot` made each use of `Row` an
+  unknown type, `L0306`, or an internal error, `L0405`.
 - An allocator region moved into a call and handed back is no longer taken to back itself
   ([Allocator regions](docs/design.md#allocator-regions-and-region-provenance)): after
   `arena := configured(mem.Arena.init());`, with `configured` taking its arena by `move` and returning
