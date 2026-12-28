@@ -1135,9 +1135,10 @@ prov_reached_regions :: proc(graph: ^Flow_Graph, argument: Value_Id, read: Regio
 // design.md "Allocator regions and region provenance": the regions of the allocator
 // handles and providers that `argument` holds or leads to at any load, one of which a
 // call the checker cannot follow may build an owner with. Where what the argument
-// points at is not known, all that it views.
+// points at is not known, all that it views. A provider that is not `lent` moves
+// into the callee, whose own region it then provides.
 @(private)
-prov_argument_handles :: proc(graph: ^Flow_Graph, argument: Value_Id) -> Region_Set {
+prov_argument_handles :: proc(graph: ^Flow_Graph, argument: Value_Id, lent := true) -> Region_Set {
 	out: Region_Set
 	if argument == 0 || !prov_type_leads_to_allocator(graph.k.c, prov_value(graph, argument).type) { return out }
 	c := graph.k.c
@@ -1156,7 +1157,7 @@ prov_argument_handles :: proc(graph: ^Flow_Graph, argument: Value_Id) -> Region_
 			region_merge(&out, prov_result_region_at(graph, argument, field.path, .All))
 		}
 	}
-	if type_carries_provider(c, type) {
+	if lent && type_carries_provider(c, type) {
 		region_merge(&out, prov_provided_region(graph, argument))
 	}
 	region_merge(&out, prov_provider_viewed_by(graph, argument))
@@ -1522,8 +1523,8 @@ prov_call_region :: proc(graph: ^Flow_Graph, id: Value_Id, result_type: Type_Id)
 	// One that may be any procedure may build its result with a handle its arguments
 	// lead to, a `dyn` call's subject included.
 	if !known && (type_is_managed(c, result_type) || prov_holds_allocator(c, result_type)) {
-		for argument in bound {
-			region_merge(&out, prov_argument_handles(graph, argument))
+		for argument, index in bound {
+			region_merge(&out, prov_argument_handles(graph, argument, param_mode_at(info, index) != .Move))
 		}
 	}
 	// A record of views alone is in what they view, which is no allocation of the call's.
@@ -1702,7 +1703,7 @@ prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary
 	// (`region_read_through`): `read_text(r)` reading `r.holder^.text`, or
 	// `read_text(holder)` reading `holder^.text`, reads owners alone through the
 	// carrier this body was handed, and the handles beside them back none of it.
-	merge_argument :: proc(graph: ^Flow_Graph, out: ^Region_Set, argument: Value_Id, named: Region_Read, below: Maybe(Region_Read)) {
+	merge_argument :: proc(graph: ^Flow_Graph, out: ^Region_Set, argument: Value_Id, lent: bool, named: Region_Read, below: Maybe(Region_Read)) {
 		if argument == 0 { return }
 		if named == .Handles_Alone {
 			region_merge(out, prov_argument_handles(graph, argument))
@@ -1717,8 +1718,9 @@ prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary
 			part = prov_storage_region(graph, argument)
 		}
 		// A provider lent to the callee stands for the region it provides as well
-		// as the one backing it, as `arena.allocator()` there names it.
-		if type_carries_provider(graph.k.c, prov_value(graph, argument).type) {
+		// as the one backing it, as `arena.allocator()` there names it. One moved into
+		// the callee provides that body's region, which a summary leaves out.
+		if lent && type_carries_provider(graph.k.c, prov_value(graph, argument).type) {
 			region_merge(&part, prov_provided_region(graph, argument))
 		}
 		region_merge(&part, prov_provider_viewed_by(graph, argument))
@@ -1746,10 +1748,11 @@ prov_substitute_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, summary
 		region: Region_Set
 		if call_packs(form.call, index) {
 			for element in form.pack {
-				merge_argument(graph, &region, element, named, below)
+				merge_argument(graph, &region, element, true, named, below)
 			}
 		} else if index < len(bound) {
-			merge_argument(graph, &region, bound[index], named, below)
+			lent := proc_parameter_mode(graph.k.c, call_proc_type(graph.k.c, form.call), index) != .Move
+			merge_argument(graph, &region, bound[index], lent, named, below)
 		}
 		if taken != nil { taken[read] = region }
 		region_merge(out, region)

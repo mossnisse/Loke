@@ -1334,6 +1334,10 @@ checklist.
 
 ### Fixed
 
+- An allocator region moved into a call and handed back is no longer taken to back itself
+  ([Allocator regions](docs/design.md#allocator-regions-and-region-provenance)): after
+  `arena := configured(mem.Arena.init());`, with `configured` taking its arena by `move` and returning
+  it, `free_all(arena.allocator())` was `L0537`.
 - A method that borrows its receiver can be called on `move(value)`, as it can on any temporary
   ([Receiver forms](docs/design.md#receiver-forms)): `move(list).len()` leaves `list` dead. It
   was `L0392`. A text operation, as in `move(text).bytes()`, reported its own receiver as already moved,

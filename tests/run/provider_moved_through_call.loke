@@ -1,0 +1,38 @@
+// A provider moved into a call and back out is in the regions it was built from, not
+// in the one it provides (design.md "Allocator regions and region provenance").
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+Scratch :: struct { arena: mem.Arena, name: string }
+
+same   :: proc(value: move $T) -> T { return value; }
+wrap   :: proc(arena: move mem.Arena) -> Scratch { return Scratch{arena, "scratch"}; }
+boxed  :: proc(arena: move mem.Arena) -> Box(mem.Arena) { return box(move(arena)); }
+picked :: proc(first, second: move mem.Arena) -> mem.Arena { return first; }
+
+main :: proc() {
+	arena := same(mem.Arena.init());
+	values := make([dynamic]int, 2, arena.allocator());
+	fmt.println(values);
+	drop(values);
+	free_all(arena.allocator());
+
+	scratch := same(wrap(same(mem.Arena.init())));
+	free_all(scratch.arena.allocator());
+	held := boxed(mem.Arena.init());
+	free_all(held^.allocator());
+
+	inner := same(mem.Arena.init(arena.allocator()));
+	free_all(inner.allocator());
+	either := picked(move(inner), mem.Arena.init());
+	free_all(either.allocator());
+
+	limit := 3;
+	count := proc(value: move mem.Arena) -> mem.Arena capture(limit) { return value; };
+	view: dyn proc(value: move mem.Arena) -> mem.Arena = count;
+	counted := view(mem.Arena.init());
+	free_all(counted.allocator());
+	fmt.println(scratch.name);
+}
