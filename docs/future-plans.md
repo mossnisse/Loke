@@ -441,6 +441,18 @@ Implementation order:
    unsaved imports, a library rechecked after edits, and a program `lokec`
    would reject for its missing `main`. See
    [Debugging and developer tools](#debugging-and-developer-tools).
+6. **Quick fixes, document highlight, and variants — shipped.** The compiler
+   attaches the correction a diagnostic describes, which the server offers as a
+   code action. Not planned without a user who misses them: semantic tokens, as
+   the extension's grammar already colours all but the difference between a
+   type and a value; folding ranges, which editors take from the
+   indentation `-fmt` writes; and inlay hints, as a hover gives the
+   type and they move the text being read.
+
+   Open: an edit under a root of 130,000 lines is answered after every body in
+   the packages that import the edited one is checked, about 2.7 s where the
+   package itself takes 0.5 s. Checking the document's package before those
+   that import it, and answering a completion from there, would close the gap.
 
 **Completion check:** the server handles a multi-package workspace and unsaved,
 temporarily invalid code; diagnostics and name resolution agree with a fresh
