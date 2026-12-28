@@ -3401,7 +3401,9 @@ written `move(value).method()`, which leaves the source dead. A temporary
 already owns its value and needs no marker, as in
 `parse(text).map_error(to_app)`. An owned receiver, a temporary or
 `move(value)`, prefers a consuming overload over a borrowing one, by
-[tie-breaker 1](#operator-lookup-and-overload-resolution).
+[tie-breaker 1](#operator-lookup-and-overload-resolution). A borrowing method
+takes `move(value)` as it takes any temporary, and leaves the source dead; a
+`self: inout` receiver takes neither.
 
 A consuming method cannot be called on file-scope, `static`, or `thread_local`
 storage, since it would leave that storage dead; use `exchange` to install a

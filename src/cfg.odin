@@ -2043,11 +2043,6 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 @(private = "file")
 foreach_reborrow_through_carrier :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, place_loop: bool) -> []int {
 	source := s.iterable
-	// A slice of the source taken in the header, as `p^^[:]`, is a view of
-	// the same storage, which the loop keeps reading at each step.
-	if view, is_slice := source.(^Expr_Slice); is_slice && view.resolution.kind != .User_Operator {
-		source = view.operand
-	}
 	if type_is_carrier(graph.k.c, prov_type(graph, source)) {
 		return nil
 	}
@@ -2706,14 +2701,16 @@ walk_flow_operand :: proc(graph: ^Flow_Graph, operand: Expr, kind: Flow_Event_Ki
 	walk_flow_expr(graph, operand)
 }
 
-// design.md "Evaluation order": a method or `dyn` slot receiver is evaluated
-// once, as `bound[0]`, though it is also the callee's operand. A walk takes it
-// as the argument alone, so `move(value).method()` kills its source once.
+// design.md "Evaluation order": the receiver of a method, a text operation, or a
+// `dyn` slot is evaluated once, as `bound[0]`, though it is also the callee's
+// operand. A walk takes it as the argument alone, so `move(value).method()` kills
+// its source once.
 call_receiver_is_bound :: proc(c: ^Compiler, v: ^Expr_Call) -> bool {
 	if len(v.bound) == 0 {
 		return false
 	}
-	if _, slot := v.operation.(Call_Dyn_Slot); slot {
+	#partial switch _ in v.operation {
+	case Call_Dyn_Slot, Call_Text:
 		return true
 	}
 	sym := symbol_of(c, v.resolution.chosen_overload)

@@ -16,6 +16,11 @@ emit_try_clone_into :: proc(e: ^Emitter, type: Type_Id, out, src, allocator: str
 		return emit_box_try_clone_into(e, type, out, src, allocator)
 	}
 	if operations.container {
+		if operations.try_clone == INVALID_SYMBOL {
+			// `container_clone_thunk` relies on it for the elements.
+			backend_fail(e, fmt.aprintf("a copy of `%s` was not enrolled", type_name(e.c, type)))
+			return "false"
+		}
 		helper := type_is_map(e.c, type) ? "loke_rt_v1_map_clone" : "loke_rt_v1_dyn_clone"
 		// design.md "What the unwind runs, and what it does not": the elements copied
 		// so far are the unwind's while a later one's hook runs.

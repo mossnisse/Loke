@@ -184,7 +184,7 @@ prov_region_escape_into :: proc(graph: ^Flow_Graph, span: Span, id: Symbol_Id, r
 		return false
 	}
 	storage := ""
-	param := sym.kind == .Parameter
+	param := sym.kind == .Parameter && sym.mode != .Move // that one's storage is a local's
 	switch {
 	case symbol_outlives_bodies(sym): storage = storage_phrase(sym.duration)
 	case param:                       storage = "storage the caller owns"

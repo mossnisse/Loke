@@ -9,8 +9,9 @@ import "core:slice"
 check_builtin_call :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, symbol_id: Symbol_Id, expected: Type_Id) {
 	sym := symbol_of(k.c, symbol_id)
 	ident.symbol = symbol_id
-	ident.resolution = Resolution{kind = .Value, symbol = symbol_id}
-	ident.type = sym.proc_type
+	callee := expr_base(v.callee)
+	callee.resolution = Resolution{kind = .Value, symbol = symbol_id}
+	callee.type = sym.proc_type
 	v.resolution = Resolution{kind = .Call, symbol = symbol_id, chosen_overload = symbol_id}
 	v.operation = Call_Builtin{}
 

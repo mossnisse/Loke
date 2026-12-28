@@ -449,8 +449,6 @@ argument_rank :: proc(k: ^Checker, arg: Arg_Info, param: Type_Id, mode: Param_Mo
 			if !expression_is_owned_argument(arg.expr) {
 				return RANK_NONE
 			}
-		} else if _, moved := arg.expr.(^Expr_Move); moved {
-			return RANK_NONE
 		} else if mode == .Inout && !is_inout_place(k, arg.expr) {
 			// design.md "Receiver forms": `self: inout` borrows the caller's variable.
 			return RANK_NONE
@@ -580,9 +578,6 @@ rejection_reason :: proc(k: ^Checker, arg: Arg_Info, index: int, want: Type_Id, 
 			format = arg.waiting ? "it takes argument %d by `inout`, which needs a place" : "it takes argument %d by `inout`; write `inout` at the call site"
 		}
 		return fmt.tprintf(format, index + 1)
-	}
-	if _, moved := arg.expr.(^Expr_Move); moved && arg.is_receiver && mode != .Move {
-		return "it borrows its receiver, so `move(...)` gives away more than it takes"
 	}
 	if arg.is_receiver && mode == .Inout && !is_inout_place(k, arg.expr) {
 		return "it takes its receiver by `inout`, and this receiver is not a place the call may write"
@@ -1045,10 +1040,8 @@ report_no_match :: proc(
 	if len(all) == 1 {
 		if why, rejected := all[0].reason.(Rejected_Argument); rejected {
 			arg := all[0].args[why.index]
-			// A receiver that is no place to write is reported as that, too, unless
-			// it is `move(...)`, which a borrowing member refuses for being one.
-			_, moved := arg.expr.(^Expr_Move)
-			if why.mode == .Inout && (arg.mode == .Inout || arg.is_receiver && !moved && !is_inout_place(k, arg.expr)) {
+			// A receiver that is no place to write is reported as that, too.
+			if why.mode == .Inout && (arg.mode == .Inout || arg.is_receiver && !is_inout_place(k, arg.expr)) {
 				check_bound_argument_mode(k, arg.expr, why.want, .Inout, "an `inout` argument")
 				return
 			}

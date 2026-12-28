@@ -102,8 +102,23 @@ container_drop_thunk :: proc(e: ^Emitter, part: Type_Id) -> string {
 // NULL means the part's clone is its bytes, so the C helper memcpys the run.
 @(private = "file")
 container_clone_thunk :: proc(e: ^Emitter, part: Type_Id) -> string {
-	if !emit_lifecycle(e, part).managed {
+	operations := emit_lifecycle(e, part)
+	if !operations.managed {
 		return "null"
+	}
+	if operations.try_clone == INVALID_SYMBOL {
+		// A copy of the container enrolls the part's own (`emit_try_clone_into`), so
+		// the program only moves and drops these.
+		return memo_thunk(
+			e, generated_name(e, "@loke.cclone.never"), INVALID_TYPE, "i32", "ptr %out, ptr %src, ptr %a",
+			proc(e: ^Emitter, _: Type_Id) {
+				fmt.sbprintfln(
+					&e.b, "  call void @loke_rt_v1_abort(ptr %s)",
+					text_literal_global(e, "a value that the program never copies was copied"),
+				)
+				emit_unreachable(e)
+			},
+		)
 	}
 	return memo_thunk(
 		e, generated_name(e, fmt.aprintf("@loke.cclone.%d", int(type_underlying(e.c, part)))), part,

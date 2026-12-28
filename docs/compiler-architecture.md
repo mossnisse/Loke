@@ -1390,7 +1390,8 @@ its parts for the unwind alone (`guard_built_element`, `guard_record_part`).
 
 Every container operation is a call into `runtime/container.c` with the
 container's operation table, a `private constant` holding the element's size
-and its clone, drop, `hash`, and `==` thunks (`container_ops_global`). Once a
+and its clone, drop, `hash`, and `==` thunks (`container_ops_global`). The clone
+of an element type that nothing in the program copies is one that aborts. Once a
 runtime function is inlined into the module, those loads fold: the copy has a
 constant size, and the thunks are direct calls the optimizer can inline in
 turn. So the specialization is LLVM's, from the one C implementation, and the

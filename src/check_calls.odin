@@ -135,10 +135,12 @@ check_compile_time_callee :: proc(k: ^Checker, v: ^Expr_Call, expected: Type_Id)
 	if sym != nil && sym.kind == .Builtin {
 		ident, is_ident := v.callee.(^Expr_Ident)
 		if !is_ident {
-			ident = qualify_builtin_callee(k, v)
+			// Only its name and span are read. The call keeps the callee as written, so
+			// checking it again, as after a type lookup, finds the same built-in.
+			selector := v.callee.(^Expr_Selector)
+			ident = synth_ident(k.c, selector.name.text, selector.span)
 		}
 		check_builtin_call(k, v, ident, callee_symbol, expected)
-		if v.qualified != nil { v.qualified.resolution = ident.resolution }
 		return true
 	}
 
@@ -432,15 +434,6 @@ required_result_of_call :: proc(k: ^Checker, value: Expr) -> (name: string, requ
 		}
 	}
 	return "", type_requires_results(k.c, base.type)
-}
-
-// Rewrites `pkg.builtin(...)` to the identifier form, keeping the written span.
-@(private = "file")
-qualify_builtin_callee :: proc(k: ^Checker, v: ^Expr_Call) -> ^Expr_Ident {
-	selector := v.callee.(^Expr_Selector)
-	ident := synth_ident(k.c, selector.name.text, selector.span)
-	v.callee, v.qualified = ident, selector
-	return ident
 }
 
 // `Type.method(...)` or `pkg.Type.method(...)`, which ranks every member

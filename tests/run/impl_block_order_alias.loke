@@ -1,0 +1,24 @@
+// A block on an application whose argument is an alias declared further on: comparing
+// the block with an earlier instance of the generic resolves the alias, which makes
+// what the alias applies (design.md "Methods and implementation blocks").
+package main;
+
+import "core:fmt";
+
+First :: struct { slot: Slot(bool) }
+
+Slot :: struct($T: type) { value: T }
+
+Row_Slot :: Slot(Row);
+impl Row_Slot {
+	total :: proc(self: ^) -> int { return self.value.x + self.value.y; }
+}
+
+Row :: Pair(int);
+Pair :: struct($T: type) { x, y: T }
+
+main :: proc() {
+	row: Row = {3, 4};
+	slot := Row_Slot{row};
+	fmt.println(slot.total(), slot, First{});
+}

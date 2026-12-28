@@ -94,10 +94,12 @@ end_commit :: proc(c: ^Compiler, saved: int) {
 
 // A declaration is settled once, and the check that settles it is never run again,
 // so whichever check asks first, it is settled for the program: a probe that led to
-// it rolls back what the probe found, not what the declaration did.
+// it rolls back what the probe found, not what the declaration did. Nor does it only
+// look for instances where the check that led to it does
+// (`Compiler.finding_instances`): what its value applies is made.
 Settling :: struct {
-	speculation, mark: int,
-	in_probe:          bool,
+	speculation, mark, finding: int,
+	at_file_scope, in_probe:    bool,
 }
 
 begin_settling :: proc(c: ^Compiler, d: ^Decl) -> Settling {
@@ -107,16 +109,20 @@ begin_settling :: proc(c: ^Compiler, d: ^Decl) -> Settling {
 // For what is declared at file scope but is not a `top_level` declaration, such as a
 // member of a block.
 begin_settling_file_scope :: proc(c: ^Compiler) -> Settling {
-	if committing(c) {
-		return {}
+	settling := Settling{at_file_scope = true, finding = pause_finding_instances(c)}
+	if !committing(c) {
+		settling.speculation, settling.mark, settling.in_probe = begin_commit(c), len(c.diagnostics), true
 	}
-	return {speculation = begin_commit(c), mark = len(c.diagnostics), in_probe = true}
+	return settling
 }
 
 end_settling :: proc(c: ^Compiler, settling: Settling) {
 	if settling.in_probe {
 		hold_diagnostics(c, settling.mark)
 		end_commit(c, settling.speculation)
+	}
+	if settling.at_file_scope {
+		c.finding_instances = settling.finding
 	}
 }
 

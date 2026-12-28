@@ -1,0 +1,18 @@
+// A generic call written where a type could stand is checked for one and then as a
+// value. A built-in of another package in it, as `math.wrap`, is that built-in both
+// times, also beside a declaration of its name here.
+package main;
+
+import "core:fmt";
+import "core:math";
+
+same :: proc(value: $T) -> T { return value; }
+wrap :: proc($T: type, value: i128) -> T { return 77; }
+
+main :: proc() {
+	wide := i128(258);
+	boxed := box(same(math.wrap(u8, wide)));
+	fmt.println(boxed^, size_of(same(math.wrap(u8, wide))));
+	foreach (n in same([2]u8{math.wrap(u8, wide), 3})) { fmt.println(n); }
+	fmt.println(same(wrap(u8, wide)), math.wrap(u8, wide));
+}

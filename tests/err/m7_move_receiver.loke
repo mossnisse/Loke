@@ -23,13 +23,7 @@ bare_receiver_cannot_consume :: proc() {
 	fmt.println(r.consume());
 }
 
-// And the marker is not decoration: `move(...)` selects only a consuming
-// overload, so it cannot reach the borrowing ones.
-moved_receiver_cannot_borrow :: proc() {
-	r := Res.init(2);
-	fmt.println(move(r).peek());
-}
-
+// What `move(...)` yields is a temporary, which a mutating member cannot borrow.
 moved_receiver_cannot_mutate :: proc() {
 	r := Res.init(3);
 	move(r).bump();
@@ -44,7 +38,6 @@ consumed_source_is_dead :: proc() {
 
 main :: proc() {
 	bare_receiver_cannot_consume();
-	moved_receiver_cannot_borrow();
 	moved_receiver_cannot_mutate();
 	consumed_source_is_dead();
 }

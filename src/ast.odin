@@ -299,8 +299,6 @@ Call_Box_Unbox :: struct {}
 Expr_Call :: struct {
 	using base: Expr_Base,
 	callee:     Expr,
-	// The `pkg.name` that `callee`, a built-in's bare name, was rewritten from.
-	qualified:  ^Expr_Selector,
 	args:       []Argument,
 	// Arguments in parameter order, with defaults; `args` stays as written.
 	bound:      []Expr,

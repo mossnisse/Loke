@@ -1,0 +1,28 @@
+// A `move` parameter is the procedure's own, so it may be assigned what another
+// `move` parameter, or it itself, held (design.md "Parameters").
+package main;
+
+import "core:fmt";
+
+Item :: struct { count: int, name: Option(string), cells: [dynamic]int }
+
+bump :: proc(item: move Item) -> Item {
+	item = Item{item.count + 1, item.name, item.cells};
+	return item;
+}
+turn :: proc(pair: move [2]string) -> string {
+	pair = {pair[1], pair[0]};
+	return pair[0] + pair[1];
+}
+later :: proc(a, b: move Item) -> Item {
+	if (a.count < b.count) { a = move(b); }
+	return a;
+}
+
+main :: proc() {
+	first := bump(Item{1, .some("one"), {1, 2}});
+	fmt.println(first.count, first.name, first.cells);
+	fmt.println(turn({"a", "b"}));
+	last := later(move(first), Item{9, .none, {3}});
+	fmt.println(last.count, last.name, last.cells);
+}

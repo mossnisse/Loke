@@ -1385,6 +1385,38 @@ checklist.
   type, or, for a local or a parameter, anywhere out of its scope.
 - The language server shows an error in a body that is checked several times, as a static `foreach` over
   the fields of a record is, once with a note for each time, as `lokec` prints it, and not once for each.
+- An alias of a generic record, declared after an `impl` block on another generic's application to it,
+  names its type ([Generic types](docs/design.md#generic-types)): with `Row :: Pair(int);` below
+  `Row_Slot :: Slot(Row); impl Row_Slot { ... }`, an earlier use of `Slot` made each use of `Row` an
+  unknown type, `L0306`, or an internal error, `L0405`.
+- An allocator region moved into a call and handed back is no longer taken to back itself
+  ([Allocator regions](docs/design.md#allocator-regions-and-region-provenance)): after
+  `arena := configured(mem.Arena.init());`, with `configured` taking its arena by `move` and returning
+  it, `free_all(arena.allocator())` was `L0537`.
+- A method that borrows its receiver can be called on `move(value)`, as it can on any temporary
+  ([Receiver forms](docs/design.md#receiver-forms)): `move(list).len()` leaves `list` dead. It
+  was `L0392`. A text operation, as in `move(text).bytes()`, reported its own receiver as already moved,
+  `L0500`.
+- An assignment to several places reached through one pointer or view of a record or a `&mut` capture is
+  accepted, as `self.cells[i], self.cells[j] = self.cells[j], self.cells[i];`
+  ([Evaluation order](docs/design.md#evaluation-order)), and so is an [`exchange`](docs/design.md#exchange)
+  whose replacement reads such a destination, as `exchange(inout count, count + 1)` in a literal that
+  captured `&mut count`. Each was `L0641`.
+- `exchange` takes, and a mutable loop walks, what a pointer held in a record or a `&mut` capture points at
+  ([Exchange](docs/design.md#exchange), [By-reference iteration](docs/design.md#by-reference-iteration)):
+  `exchange(inout self.slot^, .none)`, `exchange(inout count, 0)` in the body of a literal that captured
+  `&mut count`, and `foreach (&mut n in self.cells^[mut :])`. Each read the pointer a second time, which
+  its own borrow forbade, `L0641`.
+- A `move` parameter can be assigned what it, or another `move` parameter, held, as in `a = P{a.n,
+  a.name};` or `a = move(b);` ([Parameters](docs/design.md#parameters)). It was `L0536`, as for storage
+  the caller owns.
+- `box(same(math.wrap(u8, n)))`, `size_of(...)` of such a call, and a `foreach` over one compile, where
+  `same` is generic and the argument calls a built-in of another package. It was `L0316`, or called a
+  procedure of this package that has the built-in's name.
+- A program that makes, drops, or moves a container without ever copying one or putting an element in it
+  builds ([Lifecycle hooks and resource types](docs/design.md#lifecycle-hooks-and-resource-types)). With
+  `Row` holding a `[dynamic]int`, `rows: Option([dynamic]Row) = .none;`, a union with a `map[string]Row`
+  payload, or a `Status(E)` whose error holds one was `L0405`, an internal error.
 - Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
   pointer or a view ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
   `list^.head = list^.head; bump(list);` was `L0641`, though not with `list` an `inout` parameter.
