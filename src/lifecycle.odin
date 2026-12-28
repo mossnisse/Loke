@@ -85,7 +85,7 @@ solve_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, owners: []int) {
 
 	queue := block_queue_from_entry(graph)
 	state := make([]Path_States, tracked, graph.alloc)
-	for id in worklist_pop(&queue) {
+	for id in block_queue_pop(&queue) {
 		block := graph.blocks[id]
 		if id == 0 {
 			// An ordinary parameter is a borrow and a local is dead until its
@@ -118,7 +118,7 @@ solve_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, owners: []int) {
 		}
 		copy(block.exit_state, state)
 		block.visited = true
-		worklist_wake_all(&queue, block.succs[:])
+		block_queue_wake_all(&queue, block.succs[:])
 	}
 
 	// A second walk with the fixed point in hand: this is where the events that

@@ -398,9 +398,9 @@ solve_positions :: proc(state: ^Prov_Solve) {
 	queue := block_queue_from_entry(graph)
 	for {
 		positions.moved = false
-		for id in worklist_pop(&queue) {
+		for id in block_queue_pop(&queue) {
 			block := graph.blocks[id]
-			join_positions(state, block, id, visited[id], visited)
+			join_positions(state, block, int(id), visited[id], visited)
 			copy(positions.entry[id], positions.held)
 			copy(positions.entry_ran[id], positions.ran)
 			for event, index in block.prov {
@@ -412,13 +412,13 @@ solve_positions :: proc(state: ^Prov_Solve) {
 			visited[id] += 1
 			copy(positions.exit[id], positions.held)
 			copy(positions.exit_ran[id], positions.ran)
-			worklist_wake_all(&queue, block.succs[:])
+			block_queue_wake_all(&queue, block.succs[:])
 		}
 		if !positions.moved {
 			break
 		}
 		for count, id in visited {
-			if count > 0 { worklist_wake(&queue, id) }
+			if count > 0 { block_queue_wake(&queue, Block_Id(id)) }
 		}
 	}
 	positions.cursor.block = NO_BLOCK

@@ -1040,6 +1040,7 @@ solve_reaching :: proc(state: ^Prov_Solve) {
 	graph := state.graph
 	queue := block_queue_from_entry(graph)
 	visits := make([]int, len(graph.blocks), graph.alloc)
+	state.k.c.provenance_stats.solved_blocks += len(graph.blocks)
 	for {
 		reach_blocks(state, &queue, visits)
 		if !state.pointings_grew {
@@ -1048,7 +1049,7 @@ solve_reaching :: proc(state: ^Prov_Solve) {
 		// What a borrow points at has grown, which every block may read.
 		state.pointings_grew = false
 		for block, id in graph.blocks {
-			if block.prov_visited { worklist_wake(&queue, id) }
+			if block.prov_visited { block_queue_wake(&queue, Block_Id(id)) }
 		}
 	}
 }
@@ -1060,9 +1061,9 @@ solve_reaching :: proc(state: ^Prov_Solve) {
 REACH_VISITS_UNJOINED :: 16
 
 @(private = "file")
-reach_blocks :: proc(state: ^Prov_Solve, queue: ^Worklist, visits: []int) {
+reach_blocks :: proc(state: ^Prov_Solve, queue: ^Block_Queue, visits: []int) {
 	graph := state.graph
-	for id in worklist_pop(queue) {
+	for id in block_queue_pop(queue) {
 		block := graph.blocks[id]
 		first := join_block_entry(state, block, id)
 		reach_settle(state)
@@ -1089,14 +1090,14 @@ reach_blocks :: proc(state: ^Prov_Solve, queue: ^Worklist, visits: []int) {
 		block_table_take(&block.precision_exit, state.precision, block.precision_entry, graph.alloc)
 		block_table_take(&block.ended_exit, state.ended, block.ended_entry, graph.alloc)
 		block.prov_visited = true
-		worklist_wake_all(queue, block.succs[:])
+		block_queue_wake_all(queue, block.succs[:])
 	}
 }
 
 // Makes the flat tables what reaches `block`, and returns the first predecessor they were
 // taken from. A predecessor not visited yet stays out of the meet.
 @(private = "file")
-join_block_entry :: proc(state: ^Prov_Solve, block: ^Flow_Block, id: int) -> ^Flow_Block {
+join_block_entry :: proc(state: ^Prov_Solve, block: ^Flow_Block, id: Block_Id) -> ^Flow_Block {
 	graph := state.graph
 	if id == 0 {
 		enter_block_tables(state, nil, nil, nil)
@@ -1115,6 +1116,7 @@ join_block_entry :: proc(state: ^Prov_Solve, block: ^Flow_Block, id: int) -> ^Fl
 		if !source.prov_visited {
 			continue
 		}
+		state.k.c.provenance_stats.block_joins += 1
 		if first == nil {
 			first = source
 			enter_block_tables(state, source.reach_exit, source.precision_exit, source.ended_exit)
@@ -1164,7 +1166,7 @@ solve_links_held :: proc(state: ^Prov_Solve) {
 	loaded_below_make(state)
 	visited := make([]bool, len(graph.blocks), graph.alloc)
 	queue := block_queue_from_entry(graph)
-	for id in worklist_pop(&queue) {
+	for id in block_queue_pop(&queue) {
 		block := graph.blocks[id]
 		mem.zero_slice(state.links_held)
 		first, first_below: [][]u32
@@ -1192,7 +1194,7 @@ solve_links_held :: proc(state: ^Prov_Solve) {
 		visited[id] = true
 		block_table_take(&block.links_exit, state.links_held, block.links_entry, graph.alloc)
 		block_table_take(&block.below_exit, state.below.held, block.below_entry, graph.alloc)
-		worklist_wake_all(&queue, block.succs[:])
+		block_queue_wake_all(&queue, block.succs[:])
 	}
 }
 
@@ -2670,7 +2672,7 @@ solve_loan_liveness :: proc(state: ^Prov_Solve) {
 	// What the many blocks nothing follows leave with, as each unwind's last.
 	none := block_table_uniform(Slot_Use.None, state.slots, graph.alloc)
 	nowhere := block_table_uniform(NO_SPAN, state.slots, graph.alloc)
-	for id in worklist_pop(&queue) {
+	for id in block_queue_pop(&queue) {
 		block := graph.blocks[id]
 		live_like, use_like := none, nowhere
 		mem.zero_slice(state.live)
@@ -2701,7 +2703,7 @@ solve_loan_liveness :: proc(state: ^Prov_Solve) {
 		}
 		block_table_take(&block.live_entry, state.live, block.live_exit, graph.alloc)
 		block_table_take(&block.use_entry, state.uses, block.use_exit, graph.alloc)
-		worklist_wake_all(&queue, block.preds[:])
+		block_queue_wake_all(&queue, block.preds[:])
 	}
 }
 

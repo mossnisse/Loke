@@ -326,7 +326,7 @@ solve_forward_union :: proc(
 	visited = make([]bool, len(graph.blocks), graph.alloc)
 	row := make([]u8, width, graph.alloc)
 	queue := block_queue_from_entry(graph)
-	for id in worklist_pop(&queue) {
+	for id in block_queue_pop(&queue) {
 		block := graph.blocks[id]
 		mem.zero_slice(row)
 		// A block not visited yet has an empty exit, so adds nothing.
@@ -345,7 +345,7 @@ solve_forward_union :: proc(
 		}
 		visited[id] = true
 		copy(exit[id], row)
-		worklist_wake_all(&queue, block.succs[:])
+		block_queue_wake_all(&queue, block.succs[:])
 	}
 	return
 }

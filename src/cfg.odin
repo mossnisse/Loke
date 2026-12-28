@@ -425,23 +425,102 @@ link :: proc(graph: ^Flow_Graph, from, to: Block_Id) {
 	append(&graph.blocks[from].succs, to)
 }
 
-// A block fixed point visits blocks in the order they were woken. A forward
-// problem starts where the procedure does.
+// The blocks a fixed point has yet to visit. It takes them along the flow, each after the
+// blocks leading to it but for a loop's back edge, or against it, so a block many paths meet
+// in is visited once for all of them. In the order they were woken it was visited, and joined
+// all of them, once for each.
 @(private)
-block_queue_from_entry :: proc(graph: ^Flow_Graph) -> Worklist {
-	queue := worklist_make(len(graph.blocks), graph.alloc)
-	worklist_wake(&queue, 0)
+Block_Queue :: struct {
+	order:   []Block_Id,
+	rank:    []int, // each block's place in `order`
+	waiting: []u8,  // a bit for each place
+	at:      int,   // no place before this one waits
+}
+
+// A forward problem starts where the procedure does.
+@(private)
+block_queue_from_entry :: proc(graph: ^Flow_Graph) -> Block_Queue {
+	queue := block_queue_make(graph, block_order(graph))
+	block_queue_wake(&queue, 0)
 	return queue
 }
 
 // A backward problem starts from every block, since any may hold a use.
 @(private)
-block_queue_last_first :: proc(graph: ^Flow_Graph) -> Worklist {
-	queue := worklist_make(len(graph.blocks), graph.alloc)
-	for index := len(graph.blocks) - 1; index >= 0; index -= 1 {
-		worklist_wake(&queue, index)
+block_queue_last_first :: proc(graph: ^Flow_Graph) -> Block_Queue {
+	order := block_order(graph)
+	slice.reverse(order)
+	queue := block_queue_make(graph, order)
+	for index in 0 ..< len(order) {
+		bit_mark(queue.waiting, index)
 	}
 	return queue
+}
+
+@(private = "file")
+block_queue_make :: proc(graph: ^Flow_Graph, order: []Block_Id) -> Block_Queue {
+	queue := Block_Queue{order = order, rank = make([]int, len(order), graph.alloc)}
+	for id, index in order {
+		queue.rank[id] = index
+	}
+	queue.waiting = make([]u8, (len(order) + 7) / 8, graph.alloc)
+	return queue
+}
+
+@(private)
+block_queue_wake :: proc(queue: ^Block_Queue, id: Block_Id) {
+	bit_mark(queue.waiting, queue.rank[id])
+	queue.at = min(queue.at, queue.rank[id])
+}
+
+@(private)
+block_queue_wake_all :: proc(queue: ^Block_Queue, ids: []Block_Id) {
+	for id in ids {
+		block_queue_wake(queue, id)
+	}
+}
+
+@(private)
+block_queue_pop :: proc(queue: ^Block_Queue) -> (id: Block_Id, ok: bool) {
+	waiting := Set_Bits{row = queue.waiting, at = queue.at, count = len(queue.order)}
+	queue.at = next_set_bit(&waiting) or_return
+	bit_clear(queue.waiting, queue.at)
+	return queue.order[queue.at], true
+}
+
+// Every block, each before the blocks it leads to but for a loop's back edge: the reverse of
+// the order a depth-first walk from the entry leaves them in.
+@(private = "file")
+block_order :: proc(graph: ^Flow_Graph) -> []Block_Id {
+	order := make([]Block_Id, len(graph.blocks), graph.alloc)
+	met := make([]bool, len(graph.blocks), graph.alloc)
+	Open :: struct { block: Block_Id, next: int }
+	path := make([dynamic]Open, 0, 16, graph.alloc)
+	free := len(order)
+	for root in 0 ..< len(graph.blocks) {
+		if met[root] {
+			continue
+		}
+		met[root] = true
+		append(&path, Open{block = Block_Id(root)})
+		for len(path) > 0 {
+			open := &path[len(path) - 1]
+			succs := graph.blocks[open.block].succs[:]
+			if open.next < len(succs) {
+				next := succs[open.next]
+				open.next += 1
+				if !met[next] {
+					met[next] = true
+					append(&path, Open{block = next})
+				}
+				continue
+			}
+			free -= 1
+			order[free] = open.block
+			pop(&path)
+		}
+	}
+	return order
 }
 
 @(private)
@@ -2945,24 +3024,19 @@ read_after :: proc(graph: ^Flow_Graph, rows: Read_Rows, block: Block_Id, event: 
 }
 
 // Backward to a fixed point: reads only grow, so this stops. A block whose
-// reads change wakes its predecessors; the latest woken runs first, so the
-// first pass visits the blocks last to first.
+// reads change wakes its predecessors.
 @(private = "file")
 solve_reads :: proc(graph: ^Flow_Graph, through_unwind: bool) -> Read_Rows {
 	rows := Read_Rows{words = (len(graph.tracked) + 63) / 64, through_unwind = through_unwind}
 	rows.bits = make([]u64, rows.words * len(graph.blocks), graph.alloc)
 	reads := make([]u64, rows.words, graph.alloc)
-	list := worklist_make(len(graph.blocks), graph.alloc, latest_first = true)
-	for index in 0 ..< len(graph.blocks) {
-		worklist_wake(&list, index)
-	}
-	for index in worklist_pop(&list) {
-		block := Block_Id(index)
+	queue := block_queue_last_first(graph)
+	for block in block_queue_pop(&queue) {
 		reads_at_exit(graph, rows, block, reads)
-		reads_before(graph.blocks[index].events[:], 0, reads)
+		reads_before(graph.blocks[block].events[:], 0, reads)
 		if row := read_row(rows, block); !slice.equal(reads, row) {
 			copy(row, reads)
-			worklist_wake_all(&list, graph.blocks[index].preds[:])
+			block_queue_wake_all(&queue, graph.blocks[block].preds[:])
 		}
 	}
 	return rows

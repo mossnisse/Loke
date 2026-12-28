@@ -620,6 +620,7 @@ behavioral controls for all of it.
 | Region shapes and queries of a value's fields | `region_field_shape`, `Region_Query`, `prov_result_region_at`, `prov_result_region_fields` |
 | Copies and clones | `Prov_Region_Copy`, `prov_copied_region_at`, `prov_clone_region_at`, `prov_define_value_regions` |
 | Implicit failure returns | `prov_error_region_fields`, `Expr_Propagated_Error` |
+| The order a fixed point visits blocks in: along the flow, or against it, so that a block many paths meet in is visited once for them | `Block_Queue`, `block_order` in `cfg.odin` |
 | The loans of a deferred statement, the same ones whichever exit runs it | `loan_of_deferred`, `prov_new_loan` in `cfg_provenance.odin` |
 | Temporaries, resets, and the cleanup walk | `Flow_Graph.temp_roots`, `Flow_Graph.held_owners`, `end_temp_roots`, `emit_cleanups` in `cfg.odin` |
 | Written aliases: what a local's carriers may reach | `Written_Alias`, `written_aliases`, `prov_written_targets`, `prov_call_written_aliases`, `WRITTEN_ALIAS_DEPTH` |

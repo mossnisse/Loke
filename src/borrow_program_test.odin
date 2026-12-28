@@ -1,5 +1,7 @@
 package lokec
 
+import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 // Checks `source` and runs the whole program's provenance; answers how many
@@ -14,6 +16,28 @@ provenance_builds :: proc(t: ^testing.T, p: ^Checked, source: string, loc := #ca
 	k := Checker{c = &p.c}
 	analyze_program_provenance(&k)
 	return p.c.provenance_stats.body_builds
+}
+
+// A hundred breaks meet after one loop. Solved in the order they were woken, the block
+// they meet in was visited, and joined all of them, once for each.
+@(test)
+paths_that_meet_are_joined_once :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	b := strings.builder_make()
+	strings.write_string(&b, "package main;\nrun :: proc(at: int) -> int {\n\ttotal := 0;\n\tfor (true) {\n")
+	for index in 0 ..< 100 {
+		fmt.sbprintfln(&b, "\t\ts%d := [dynamic]int{{}}; if (at == %d) {{ break; }} total += s%d[:].len();", index, index, index)
+	}
+	strings.write_string(&b, "\t}\n\treturn total;\n}\nmain :: proc() {}\n")
+	p: Checked
+	defer destroy_checked(&p)
+	provenance_builds(t, &p, strings.to_string(b))
+	stats := p.c.provenance_stats
+	testing.expect_value(t, len(p.c.diagnostics), 0)
+	testing.expectf(
+		t, stats.solved_blocks > 200 && stats.block_joins <= 4 * stats.solved_blocks,
+		"%d blocks took %d joins", stats.solved_blocks, stats.block_joins,
+	)
 }
 
 // A compiler that rechecks builds the bodies these tests count once more.

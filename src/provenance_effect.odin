@@ -9,6 +9,9 @@ import "core:time"
 
 Prov_Replay_Statistics :: struct {
 	body_builds, replay_passes: int,
+	// The blocks whose reaching loans were solved, and how often what left one was joined
+	// into another for that.
+	solved_blocks, block_joins: int,
 	normalization_time, replay_time, materialization_time: time.Duration,
 	peak_build_bytes: uint,
 }
@@ -17,6 +20,8 @@ Prov_Replay_Statistics :: struct {
 add_replay_statistics :: proc(total: ^Prov_Replay_Statistics, part: Prov_Replay_Statistics) {
 	total.body_builds += part.body_builds
 	total.replay_passes += part.replay_passes
+	total.solved_blocks += part.solved_blocks
+	total.block_joins += part.block_joins
 	total.normalization_time += part.normalization_time
 	total.replay_time += part.replay_time
 	total.materialization_time += part.materialization_time
