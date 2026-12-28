@@ -211,7 +211,11 @@ check_generic_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) {
 	if template_rejected(k, applies) || !generic_application_fits(k, call.args, expr_span(item.type), applies, true) {
 		return
 	}
+	errors := k.c.error_count
 	check_subject_parts(k, call, names)
+	if k.c.error_count > errors {
+		note_unmarked_subject(k, call)
+	}
 }
 
 // Each part of a pattern in a block's subject, against what it is bound by. `names`

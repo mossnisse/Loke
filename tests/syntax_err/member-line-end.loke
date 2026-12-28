@@ -1,0 +1,35 @@
+// A `.` that ends its line, as in half-typed code, does not take the next statement's
+// first word as the member it lacks, so what follows is still read.
+package main;
+
+Row :: struct { station: int }
+
+in_header :: proc(r: Row, rows: []int) {
+	if (r.
+	foreach (row in rows) { use(row); }
+	if (r.station > 0 && r.
+	all := true;
+	use(all);
+}
+
+in_statement :: proc(r: Row, rows: []int) -> int {
+	total := 0;
+	use(r.
+	static calls: int = 0;
+	total = r.
+	if (total > 0) { if (total > 1) { use(total); } }
+	total = 1 2;
+	total += r.
+	return total;
+}
+
+// A reserved word is still a member on the next line.
+Kind :: struct { return: int, map: int }
+
+whole :: proc(k: Kind) -> int {
+	return k.
+		return + k.
+		map;
+}
+
+sentinel :: proc() { }

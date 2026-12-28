@@ -133,6 +133,7 @@ listed_members :: proc(session: ^lokec.Compilation_Session, operand: lokec.Query
 		}
 		item := Completion_Item{label = member.name, kind = .Enum_Member}
 		if member.variant {
+			item.symbol = member.symbol
 			if type, typed := lokec.query_type(session, member.type); typed { item.detail = type.name }
 		} else if member.signature != "" {
 			item.kind, item.detail = .Method, member.signature
@@ -241,7 +242,7 @@ signature_help :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot
 	callee, found := lokec.query_at(session, snapshot, file, tokens[paren - 1].lo)
 	if !found { return "null" }
 	symbol, known := lokec.query_symbol(session, callee.symbol)
-	if !known || (symbol.kind != .Proc && symbol.kind != .Proc_Group) { return "null" }
+	if !known || (symbol.kind != .Proc && symbol.kind != .Proc_Group && symbol.kind != .Builtin) { return "null" }
 	signatures, signed := lokec.query_signatures(session, callee.symbol)
 	if !signed { return "null" }
 

@@ -50,7 +50,12 @@ note_anonymous_union_is_data :: proc(k: ^Checker, type: Type_Id, span: Span) {
 	}
 }
 
+// What takes the place of a second result that says whether there is a first.
 note_optional_replacement :: proc(k: ^Checker, e: Expr) {
+	if info := underlying_info(k.c, expr_base(e).type); info != nil && info.failure_designated {
+		note_held_value(k.c, expr_base(e).type)
+		return
+	}
 	if index, is_index := e.(^Expr_Index); is_index && index.operand != nil && index.resolution.kind != .User_Operator &&
 	   type_is_map(k.c, expr_base(index.operand).type) && !index.map_inserts {
 		add_notef(k.c, expr_span(e), "`m[key]` reads one value; `m.lookup_value(key)` yields `Option(V)`")
@@ -83,6 +88,7 @@ check_or_else :: proc(k: ^Checker, v: ^Expr_Or_Else) {
 			"`%s` is move-only, so `or_else` cannot copy it out of a place; write `move(...)`",
 			type_name(k.c, payload),
 		)
+		fix_moved(k.c, v.value)
 		return
 	}
 	if v.borrows {
@@ -168,6 +174,7 @@ check_or_return :: proc(k: ^Checker, v: ^Expr_Postfix) {
 					"`%s` is move-only, so `or_return` cannot copy it out of a place; write `move(...)`",
 					type_name(k.c, candidate),
 				)
+				fix_moved(k.c, v.operand)
 				return
 			}
 			contribute_lifecycle_members(k, candidate)
@@ -569,6 +576,9 @@ report_returned_nil :: proc(k: ^Checker, e: Expr, shape: Fallible) {
 			"`nil` is not a value of `%s`, the `.%s` payload: write `.%s` for the failure",
 			type_name(k.c, payload), success, failed,
 		)
+		if shape.failure_type == TYPE_VOID {
+			fix_with(k.c, expr_span(e), fmt.tprintf(".%s", failed))
+		}
 	}
 }
 
@@ -600,8 +610,10 @@ note_success_return :: proc(k: ^Checker, e: Expr, shape: Fallible, target: Retur
 		switch {
 		case type_has_member(k.c, failure_payload, id):
 			add_notef(k.c, selector.span, "`.%s` belongs to the `.%s` payload: write `.%s(.%s)`", selector.name.text, failure, failure, selector.name.text)
+			fix_wrapped(k.c, e, fmt.tprintf(".%s(", failure), ")")
 		case type_has_member(k.c, payload, id):
 			add_notef(k.c, selector.span, "`.%s` belongs to the `.%s` payload: write `.%s(.%s)`", selector.name.text, success, success, selector.name.text)
+			fix_wrapped(k.c, e, fmt.tprintf(".%s(", success), ")")
 		}
 		return
 	}
@@ -622,6 +634,7 @@ note_success_return :: proc(k: ^Checker, e: Expr, shape: Fallible, target: Retur
 		} else {
 			add_notef(k.c, expr_span(e), "a returned value builds only `.%s`; write `.%s(value)` to fail", success, failure)
 		}
+		fix_wrapped(k.c, e, fmt.tprintf(".%s(", failure), ")")
 	}
 }
 

@@ -18,7 +18,7 @@ a number is compared, as in `value != 0`
 L0355
 @15:6
 a condition must be `bool`, found `^int`
-a pointer is compared, as in `value != nil`
+a `^int` always points at something; one that may not is an `Option`
 L0310
 @17:15
 cannot initialise `int` with `f64`

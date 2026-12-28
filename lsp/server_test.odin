@@ -1035,6 +1035,24 @@ completion_offers_members_and_names_in_scope :: proc(t: ^testing.T) {
 
 // A package's enum is a type whose members have no visibility of their own, and
 // a record containing itself gets an answer.
+// A `.` just typed at the end of its line, with whole statements after it.
+@(test)
+completion_before_the_next_statement :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "completion-line-end") { finish(&h); return }
+	defer finish(&h)
+	version := 0
+	for typed in ([]string{"if (p.", "_ = p.", "use(1, p.", "x := (p.", "if (p.x > 0 && p.", "foreach (i in 0 ..< p."}) {
+		for next in ([]string{"foreach (n in ns) { use(n, n); }", "if (ns.len() > 0) { return; }", "all := true;", "return p.x;", "use(1, 2);"}) {
+			text := fmt.tprintf("package main;\nPoint :: struct {{ x, y: int }}\nuse :: proc(a, b: int) {{}}\nread :: proc(p: Point, ns: []int) {{\n\t%s\n\t%s\n\t_ = p.x;\n}}\n", typed, next)
+			version += 1
+			if version == 1 { open(&h, "main.loke", text) } else { change(&h, "main.loke", text, version) }
+			reply := ask(&h, "textDocument/completion", "main.loke", position_of(t, text, fmt.tprintf("%s\n", typed), len(typed)))
+			testing.expectf(t, completion_labels(reply) == "x y", "%s then %s: %s", typed, next, completion_labels(reply))
+		}
+	}
+}
+
 @(test)
 completion_follows_selector_lookup :: proc(t: ^testing.T) {
 	h: Harness
@@ -1211,6 +1229,81 @@ completion_follows_a_pointer_whose_method_is_called :: proc(t: ^testing.T) {
 		wanted := c.needle == "b.size" ? "clone grow size try_clone unbox x" : "clone grow size try_clone x"
 		testing.expectf(t, labels == wanted, "at %q: %q", c.needle, labels)
 	}
+}
+
+// A name no Loke source declares, one a bundled package only describes, and members the
+// compiler checks itself.
+@(test)
+built_ins_are_described :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "built-ins") { finish(&h); return }
+	defer finish(&h)
+	text := "package main;\nimport raw \"core:unsafe\";\nmain :: proc() {\n\txs := [2]int{1, 2};\n\tp := raw.raw_data(xs[:]);\n\tassert(p != nil, \"none\");\n\tn := \"a\".copy();\n\tforeach (x, i in xs.indexed()) { }\n\to: Option(int) = .some(1);\n\t_ = o.as(.some);\n}\n"
+	open(&h, "main.loke", text)
+	hovers := []struct { at, begins: string } {
+		{"raw_data(", "raw_data :: proc(data: []$E) -> [^]E\n\nThe address of the first element"},
+		{"raw.", "package raw"},
+		{"assert(", "assert :: proc(condition: bool, message: string = \"assertion failed\", args: ..dyn Formattable)\n\nPanics unless"},
+		{"copy(", "copy :: proc(self) -> string"},
+		{"indexed(", "indexed :: proc(^[2]int) -> Indexed([2]int)"},
+		{"as(", "as :: proc(self, variant) -> Option(P)"},
+	}
+	for entry in hovers {
+		got := hover_value(ask(&h, "textDocument/hover", "main.loke", position_of(t, text, entry.at)))
+		testing.expectf(t, strings.has_prefix(got, entry.begins), "%s: %s", entry.at, got)
+	}
+	uri, _ := member_string(member(ask(&h, "textDocument/definition", "main.loke", position_of(t, text, "raw_data(")), "result"), "uri")
+	testing.expect(t, strings.has_suffix(uri, "core/unsafe/unsafe.loke"))
+	help := member(ask(&h, "textDocument/signatureHelp", "main.loke", position_of(t, text, "\"none\"")), "result")
+	active, _ := member_int(help, "activeParameter")
+	testing.expect_value(t, active, 1)
+	// The name of the package is written in a call the checker rewrites.
+	renamed := ask(&h, "textDocument/rename", "main.loke", position_of(t, text, "raw.raw_data"), `,"newName":"unsafe"`)
+	changes := member(member(renamed, "result"), "changes").(json.Object)
+	for _, edits in changes { testing.expect_value(t, len(edits.(json.Array)), 2) }
+	testing.expect_value(t, len(changes), 1)
+}
+
+// design.md "Unions": a variant is declared by its union, and named by constructors,
+// patterns, comparisons, `as`, and the union's own attributes.
+@(test)
+variants_are_bindings :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "variants", `{"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}`) { finish(&h); return }
+	defer finish(&h)
+	text := "package main;\n@(zero=empty) Shape :: union { empty, circle: f64, square: int }\nMaybe :: union($T: type) { just: T, nothing }\narea :: proc(shape: Shape) -> f64 {\n\tswitch (shape) {\n\tcase .empty: return 0;\n\tcase .circle(r): return r * r;\n\tcase .square: return 1;\n\t}\n}\nmain :: proc() {\n\ts: Shape = .circle(2);\n\t_ = area(Shape.circle(1)) + area(.empty);\n\tif (case .circle(r) = s) { _ = r; }\n\t_ = s.as(.circle);\n\t_ = s == .empty;\n\ta: Maybe(int) = .just(1);\n\tb: Maybe(string) = .just(\"b\");\n\t_, _ = a, b;\n\to: Option(int) = .some(1);\n\t_ = o;\n}\n"
+	open(&h, "main.loke", text)
+	for entry in ([]struct { at, says: string } {
+		{"empty, circle", "Shape.empty"}, {"circle: f64", "Shape.circle(f64)"}, {"circle(r): return", "Shape.circle(f64)"},
+		{"circle);", "Shape.circle(f64)"}, {"just: T", "Maybe.just(T)"}, {"just(1)", "Maybe.just(int)"}, {"just(\"b", "Maybe.just(string)"},
+		{"some(1)", "Option.some(int)"},
+	}) {
+		testing.expect_value(t, hover_value(ask(&h, "textDocument/hover", "main.loke", position_of(t, text, entry.at))), entry.says)
+	}
+	definition := member(ask(&h, "textDocument/definition", "main.loke", position_of(t, text, "circle(2)")), "result")
+	testing.expect(t, start_of(definition) == position_of(t, text, "circle: f64"))
+	uri, _ := member_string(member(ask(&h, "textDocument/definition", "main.loke", position_of(t, text, "some(1)")), "result"), "uri")
+	testing.expectf(t, strings.contains(uri, "/base/"), "%s", uri)
+	for entry in ([]struct { at: string, uses: int } {{"circle: f64", 6}, {"empty, circle", 5}, {"just: T", 3}}) {
+		uses := member_array(ask(&h, "textDocument/references", "main.loke", position_of(t, text, entry.at), `,"context":{"includeDeclaration":true}`), "result")
+		testing.expectf(t, len(uses) == entry.uses, "%s: %d uses", entry.at, len(uses))
+	}
+	for name in ([]string{"empty, circle", "circle: f64", "just: T"}) {
+		reply := ask(&h, "textDocument/rename", "main.loke", position_of(t, text, name), `,"newName":"renamed"`)
+		if testing.expectf(t, member(reply, "result") != nil, "%s: %s", name, describe_rename(&h, reply)) {
+			renamed_uses_bind_to_declaration(&h, "main.loke", text, name, reply)
+		}
+		change(&h, "main.loke", text, 90)
+	}
+	marked := member_array(ask(&h, "textDocument/documentHighlight", "main.loke", position_of(t, text, "circle(2)")), "result")
+	testing.expect_value(t, len(marked), 6)
+	// Another binding of the same name is not marked, and a literal is none.
+	marked = member_array(ask(&h, "textDocument/documentHighlight", "main.loke", position_of(t, text, "r) = s")), "result")
+	testing.expect_value(t, len(marked), 2)
+	marked = member_array(ask(&h, "textDocument/documentHighlight", "main.loke", position_of(t, text, "1)) + area")), "result")
+	testing.expect_value(t, len(marked), 0)
+	refused := ask(&h, "textDocument/rename", "main.loke", position_of(t, text, "circle(2)"), `,"newName":"square"`)
+	testing.expect(t, strings.contains(describe_rename(&h, refused), "`Shape` already has a member `square`"))
 }
 
 @(test)
@@ -1501,6 +1594,13 @@ rename_follows_lookup_rules_from_review :: proc(t: ^testing.T) {
 		{"capture-inactive", "package main;\nold :: 1;\nmain :: proc() { when (false) { f := proc() -> int capture(old) { return old; }; _ = f(); } _ = old; }\n", "old ::", "fresh", "main.loke:3:60."},
 		{"capture-in-unused-generic", "package main;\nold :: 1;\nunused :: proc(value: $T) { f := proc() -> int capture(old) { return old; }; _ = f(); }\nmain :: proc() { _ = old; }\n", "old ::", "fresh", "main.loke:3:56."},
 		{"capture-named", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old = old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "main.loke:2"},
+		// A name that declares something without a binding of its own is no use of the renamed one.
+		{"labels", "package main;\nRow :: struct { old: int }\npair :: proc() -> (old: int, held: bool) { return {1, true}; }\neach :: proc(x: $T) -> (old: T, held: bool) { return {x, true}; }\nCall :: proc(old: int) -> int;\nSized :: interface($T: type) { slot old: proc(self: ^) -> int; }\nMade :: union { old: int, none }\nmain :: proc() { r := Row{1}; _ = r.old + pair().old + each(2).old; m: Made = .old(3); _ = m; }\n", "old: int }", "fresh", "main.loke:2"},
+		// A local's name matters only where its scope reaches, and a parameter's also as a label.
+		{"local-elsewhere", "package main;\npair :: proc() -> (old: int, held: bool) { return 1, true; }\nf :: proc(old: int) -> int { return old; }\nunused :: proc(value: $T) { old := 1; _ = old; _ = value.old; }\nmain :: proc() { _ = pair(); _ = f(1); }\n", "old: int) -> int", "fresh", "main.loke:2"},
+		{"local-inactive", "package main;\nmain :: proc() { old := 1; when (false) { _ = old; } _ = old; }\n", "old := 1", "fresh", "main.loke:2:47."},
+		{"label-inactive", "package main;\nf :: proc(old: int) {}\nmain :: proc() { f(old = 1); when (false) { f(old = 2); } }\n", "old: int", "fresh", "main.loke:3:47."},
+		{"local-captured-inactive", "package main;\nmain :: proc() { old := 1; when (false) { f := proc() -> int capture(old) { return old; }; _ = f(); } _ = old; }\n", "old := 1", "fresh", "main.loke:2:70."},
 		// Names bound outside a procedure's own blocks, and names
 		// a generic's use, a default, or a view resolves as a whole.
 		{"if-case", "package main;\nLIMIT :: 5;\npick :: proc(found: Option(int)) -> int { if (case .some(value) = found) { return value * 10 + LIMIT; } return LIMIT; }\nmain :: proc() { _ = pick(.some(1)); }\n", "LIMIT ::", "value", "`value` already names"},
@@ -1890,6 +1990,73 @@ apply_edits :: proc(text: string, edits: json.Array) -> string {
 	return out
 }
 
+// The titles of the quick fixes at `needle`, joined by ` | `, and the answer.
+@(private = "file")
+quick_fixes :: proc(h: ^Harness, relative, text, needle: string, extra := "") -> (titles: string, actions: json.Array) {
+	at := position_of(h.t, text, needle)
+	reply := ask(h, "textDocument/codeAction", relative, at, fmt.tprintf(
+		`,"range":{{"start":{{"line":%d,"character":%d}},"end":{{"line":%d,"character":%d}}}},"context":{{"diagnostics":[]%s}}`,
+		at.line, at.character, at.line, at.character, extra,
+	))
+	actions = member_array(reply, "result")
+	b := strings.builder_make(context.temp_allocator)
+	for action, index in actions {
+		if index > 0 { strings.write_string(&b, " | ") }
+		title, _ := member_string(action, "title")
+		strings.write_string(&b, title)
+	}
+	return strings.to_string(b), actions
+}
+
+// The corrections the compiler attached to the diagnostics at a position come back as
+// quick fixes, whose edits may be in other files, but never in the bundled library.
+@(test)
+corrections_are_quick_fixes :: proc(t: ^testing.T) {
+	h: Harness
+	capabilities := `{"textDocument":{"codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix"]}}}}}`
+	if !start(&h, t, "quick-fixes", fmt.tprintf(`{{"capabilities":%s}}`, capabilities)) { finish(&h); return }
+	defer finish(&h)
+	shapes := "package shapes;\n\narea :: proc(n: int) -> int { return n; }\n"
+	write_file(&h, "shapes/shapes.loke", shapes)
+	app := "package main;\n\nmain :: proc() {\n\tcount := 1;\n\tfmt.println(1);\n\tcopied := kept(1) + kept(u8(2)) + coutn;\n}\n\nkept :: proc(x: $T) -> int { y: T = 1.5; return 1; }\n"
+	write_file(&h, "app/main.loke", app)
+	open(&h, "app/main.loke", app)
+	app_uri := uri_of(&h, "app/main.loke")
+
+	titles, actions := quick_fixes(&h, "app/main.loke", app, "coutn")
+	testing.expect_value(t, titles, "Write `count`")
+	if len(actions) == 1 {
+		testing.expect(t, member_bool(actions[0], "isPreferred"))
+		testing.expect_value(t, codes(member_array(actions[0], "diagnostics")), "L0315")
+		edited := apply_edits(app, member_array(member(member(actions[0], "edit"), "changes"), app_uri))
+		testing.expect(t, strings.contains(edited, "+ count;"))
+	}
+	titles, actions = quick_fixes(&h, "app/main.loke", app, "fmt.")
+	testing.expect_value(t, titles, "Import `core:fmt`")
+	imported := "package main;\n\nimport \"core:fmt\";\n\nmain"
+	if len(actions) == 1 {
+		testing.expect(t, strings.has_prefix(apply_edits(app, member_array(member(member(actions[0], "edit"), "changes"), app_uri)), imported))
+	}
+	// Two copies of one body that ask for different corrections get none.
+	titles, _ = quick_fixes(&h, "app/main.loke", app, "1.5")
+	testing.expect_value(t, titles, "")
+	// Nothing is wrong there, or other kinds are asked for.
+	titles, _ = quick_fixes(&h, "app/main.loke", app, "count := 1")
+	testing.expect_value(t, titles, "")
+	titles, _ = quick_fixes(&h, "app/main.loke", app, "coutn", `,"only":["refactor"]`)
+	testing.expect_value(t, titles, "")
+
+	// An edit to another package's file.
+	app = "package main;\n\nimport \"../shapes\";\n\nmain :: proc() { _ = shapes.area(2); }\n"
+	change(&h, "app/main.loke", app, 2)
+	titles, actions = quick_fixes(&h, "app/main.loke", app, "area")
+	testing.expect_value(t, titles, "Make `area` public")
+	if len(actions) == 1 {
+		edited := apply_edits(shapes, member_array(member(member(actions[0], "edit"), "changes"), uri_of(&h, "shapes/shapes.loke")))
+		testing.expect(t, strings.contains(edited, "\n@(public) area :: proc"))
+	}
+}
+
 // Formatting answers at once with edits that turn the unsaved text into what
 // `lokec -fmt` writes, and nothing once applied; it refuses text `-fmt` refuses.
 @(test)
@@ -2120,6 +2287,50 @@ requests_are_answered_before_the_analysis :: proc(t: ^testing.T) {
 		testing.expect(t, len(published[0].diagnostics) > 0)
 		agrees_with_lokec(t, h.root, "main.loke", BORROWING, codes(published[0].diagnostics))
 	}
+}
+
+// `lokec` prints an error in a body checked several times once, with a note for each.
+@(test)
+a_repeated_error_is_published_once :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "repeated", `{"capabilities":{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}}`) { finish(&h); return }
+	defer finish(&h)
+	open(&h, "main.loke", "package main;\nP :: struct { x, y: int }\nmain :: proc() { foreach ($field in fields_of(P)) { missing(field.name); } }\n")
+	settle(&h)
+	published := publications(take(&h))
+	if testing.expect_value(t, len(published), 1) && testing.expect_value(t, len(published[0].diagnostics), 1) {
+		related := member_array(published[0].diagnostics[0], "relatedInformation")
+		testing.expect_value(t, len(related), 2)
+	}
+}
+
+@(test)
+an_edit_abandons_the_check :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "abandoned-check") { finish(&h); return }
+	defer finish(&h)
+	open(&h, "main.loke", "package main;\nmain :: proc() { missing(); }\n")
+	@(static) harness: ^Harness
+	harness = &h
+	h.s.poll = proc(s: ^Server) -> bool {
+		s.poll = nil
+		change(harness, "main.loke", "package main;\nmain :: proc() {}\n", 2)
+		request(harness, "3", "textDocument/documentSymbol", fmt.tprintf(`{{"textDocument":{{"uri":%s}}}}`, quoted(uri_of(harness, "main.loke"))))
+		return true
+	}
+	testing.expect(t, run_pending_work(&h.s))
+	root := only_root(&h)
+	testing.expect(t, root != nil && root.dirty, "the check of the old text was finished")
+	testing.expect_value(t, len(publications(take(&h))), 0)
+	settle(&h)
+	sent := take(&h)
+	for p in publications(sent) { testing.expect_value(t, len(p.diagnostics), 0) }
+	answered := false
+	for message in sent {
+		id, _ := member_int(message, "id")
+		answered ||= id == 3 && len(member_array(message, "result")) == 1
+	}
+	testing.expect(t, answered, "the request that came with the edit was lost")
 }
 
 @(test)

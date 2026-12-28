@@ -133,6 +133,9 @@ check_slice_literal :: proc(k: ^Checker, v: ^Expr_Composite, target: Type_Id, in
 	if v.type_expr == nil {
 		// The braces are not in the format string, where `{` is a directive.
 		errorf(k.c, v.span, "L0479", "a slice literal must be written with its type, as in `%s`", concat(k.c, type_name(k.c, target), "{ ... }"))
+		if type_spelling_here(k, info.element) != "" {
+			add_fix(k.c, "Write its type", Text_Edit{start_of(v.span), type_name(k.c, target)})
+		}
 		v.type = INVALID_TYPE
 		return
 	}
@@ -218,7 +221,7 @@ struct_literal_field :: proc(
 		case field == INVALID_SYMBOL && member_may_be_rejected(k.c, target):
 		case field == INVALID_SYMBOL:
 			errorf(k.c, element.span, "L0363", "`%s` has no field `%s`", type_name(k.c, target), key.name)
-			note_near_field(k, target, key.name)
+			note_near_field(k, target, key.name, key.span)
 		case !require_visible_field(k, element.span, target, field, "L0473", "initialised"):
 		case seen[symbol_of(k.c, field).index]:
 			errorf(k.c, element.span, "L0376", "field `%s` is set twice", key.name)

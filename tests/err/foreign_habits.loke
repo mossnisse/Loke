@@ -1,0 +1,51 @@
+// What a program written with another language's habits is told: one error for each,
+// which says what Loke writes, and none for what follows from it.
+package main;
+
+import "core:fmt";
+import "core:slice";
+
+Entry :: struct { name: string, count: int }
+Level :: enum { Low, High }
+
+raise :: proc(entry: ^mut Entry) { entry.count += 1; }
+show :: proc(entry: ^Entry) { fmt.println(entry.name); }
+total :: proc(counts: []int) -> int { return counts.len(); }
+
+parse :: proc(text: string_view) -> Result(int, string) { return .ok(text.len()); }
+draw :: proc(shape: dyn Drawabel) { }
+Drawable :: interface($Self: type) { slot draw: proc(self); }
+
+main :: proc() {
+	var first = 1;
+	const SECOND = 2;
+	let mut third: int = first + SECOND;
+	third = first;
+	entry := Entry{"a", 1};
+	raise(entry);
+	raise(&entry);
+	show(entry);
+	plain: Entry = &entry;
+	head := &entry;
+	plain = head;
+	counts: map[string]int = {};
+	count, found := counts["a"];
+	number, error := parse("1");
+	number, error = parse("1");
+	gone, lost := missing;
+	_ = total({1, 2});
+	entries := [dynamic]Entry{entry.clone()};
+	entries.sort(proc(a, b: Entry) -> bool { return a.count < b.count; });
+	switch (entry.count) {
+	case 1:
+		first = 2;
+		break;
+	default:
+	}
+	++first;
+	for (step := 0; step < 3; step++) { first = step; }
+	level := Level.low;
+	slice.sort_with(entries[mut :]);
+	_ = slice.create(entries[mut :]);
+	_ = fmt.Duration;
+}

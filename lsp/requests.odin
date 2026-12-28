@@ -19,9 +19,9 @@ import lokec "../src"
 HOVER_LINES :: 24
 
 Request_Kind :: enum {
-	Hover, Definition, Document_Symbol, Completion, Signature_Help,
+	Hover, Definition, Highlight, Document_Symbol, Completion, Signature_Help,
 	References, Prepare_Rename, Rename, Documentation, Workspace_Symbol,
-	Implementation, Prepare_Calls, Incoming_Calls, Outgoing_Calls,
+	Implementation, Prepare_Calls, Incoming_Calls, Outgoing_Calls, Code_Action,
 }
 
 Pending_Request :: struct {
@@ -30,6 +30,7 @@ Pending_Request :: struct {
 	key:      string,     // the document's path key; empty for a request that names none
 	revision: int,        // the document's text when the request arrived
 	position: Position,
+	end:      Position,   // of a code action's range, which starts at `position`
 	include_declaration: bool,   // for references
 	// Rename's new name, the workspace symbol query, or the path of the file a
 	// call hierarchy item is in; owned.
@@ -66,7 +67,14 @@ queue_document_request :: proc(s: ^Server, id: json.Value, kind: Request_Kind, d
 	new_name, _ := member_string(params, "newName")
 	request := new_request(id, kind, new_name)
 	request.key, request.revision = strings.clone(doc.key), doc.revision
-	if kind != .Document_Symbol && kind != .Documentation { request.position = json_position(member(params, "position")) }
+	#partial switch kind {
+	case .Document_Symbol, .Documentation:
+	case .Code_Action:
+		range := member(params, "range")
+		request.position, request.end = json_position(member(range, "start")), json_position(member(range, "end"))
+	case:
+		request.position = json_position(member(params, "position"))
+	}
 	request.include_declaration = member_bool(member(params, "context"), "includeDeclaration")
 	append(&s.pending, request)
 }
@@ -201,6 +209,8 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 	case .Hover:
 		if at, ok := symbol_at(s, session, snapshot, file, doc.text, request.position); ok {
 			result = hover(s, session, at)
+		} else {
+			result = hover_operation(s, session, snapshot, file, doc.text, request.position)
 		}
 	case .Definition:
 		if at, ok := symbol_at(s, session, snapshot, file, doc.text, request.position); ok {
@@ -214,6 +224,8 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 				}
 			}
 		}
+	case .Highlight:
+		result = highlights(s, session, snapshot, file, doc.text, request.position)
 	case .Document_Symbol:
 		result = document_symbols(s, session, snapshot, file, doc)
 	case .Completion:
@@ -226,6 +238,8 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 		result = implementations(s, session, snapshot, file, doc.text, request.position)
 	case .Prepare_Calls:
 		result = prepare_calls(s, session, snapshot, file, doc.text, request.position)
+	case .Code_Action:
+		result = code_actions(s, doc.root, doc, Range{request.position, request.end})
 	case .Prepare_Rename, .Rename:
 		failure: string
 		if request.kind == .Rename {
@@ -263,16 +277,40 @@ symbol_at :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lok
 hover :: proc(s: ^Server, session: ^lokec.Compilation_Session, at: lokec.Query_Position) -> string {
 	symbol, found := lokec.query_symbol(session, at.symbol)
 	if !found { return "null" }
-	text := declaration_text(session, symbol)
-	documentation, documented := lokec.query_documentation(session, at.symbol, context.temp_allocator)
-	value := s.markdown_hover ? fmt.tprintf("```loke\n%s\n```", text) : text
-	if documented { value = fmt.tprintf("%s\n\n%s", value, documentation) }
+	documentation, _ := lokec.query_documentation(session, at.symbol, context.temp_allocator)
+	return hover_text(s, session, at.location, declaration_text(session, symbol), documentation)
+}
+
+// A member no symbol stands for, as `text.bytes()` or `value.as(.some)`: what
+// completion shows of it.
+@(private = "file")
+hover_operation :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
+	offset := position_to_offset(text, position, s.utf8_positions)
+	lo, hi := offset, offset
+	for lo > 0 && lokec.is_ident_part(text[lo - 1]) { lo -= 1 }
+	for hi < len(text) && lokec.is_ident_part(text[hi]) { hi += 1 }
+	operand, selected := lokec.query_selector_operand(session, snapshot, file, u32(lo))
+	if !selected { return "null" }
+	members, _ := lokec.query_members(session, operand, file, context.temp_allocator)
+	for member in members {
+		if member.name == text[lo:hi] && member.signature != "" {
+			location := lokec.Query_Location{snapshot.id, lokec.Span{file, u32(lo), u32(hi)}}
+			return hover_text(s, session, location, fmt.tprintf("%s :: %s", member.name, member.signature), "")
+		}
+	}
+	return "null"
+}
+
+// `code`, then its documentation.
+@(private = "file")
+hover_text :: proc(s: ^Server, session: ^lokec.Compilation_Session, at: lokec.Query_Location, code, documentation: string) -> string {
+	value := s.markdown_hover ? fmt.tprintf("```loke\n%s\n```", code) : code
+	if documentation != "" { value = fmt.tprintf("%s\n\n%s", value, documentation) }
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"contents":{{"kind":"%s","value":`, s.markdown_hover ? "markdown" : "plaintext")
 	write_json_string(&b, value)
 	strings.write_string(&b, "}")
-	snapshot := lokec.Compilation_Snapshot{at.location.snapshot}
-	if _, range, placed := place(s, session, snapshot, at.location, context.temp_allocator); placed {
+	if _, range, placed := place(s, session, lokec.Compilation_Snapshot{at.snapshot}, at, context.temp_allocator); placed {
 		strings.write_string(&b, `,"range":`)
 		write_range(&b, range)
 	}
@@ -286,7 +324,7 @@ hover :: proc(s: ^Server, session: ^lokec.Compilation_Session, at: lokec.Query_P
 @(private = "file")
 declaration_text :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Symbol) -> string {
 	#partial switch symbol.kind {
-	case .Proc, .Proc_Group:
+	case .Proc, .Proc_Group, .Builtin:
 		signatures, _ := lokec.query_signatures(session, symbol.handle)
 		lines := make([dynamic]string, context.temp_allocator)
 		for signature in signatures {
@@ -309,6 +347,16 @@ declaration_text :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Quer
 		}
 	case .Package_Alias:
 		return fmt.tprintf("package %s", symbol.name)
+	case .Variant:
+		// As it is constructed: `Shape.circle(f64)`, `Option.none`.
+		parent, _ := lokec.query_symbol(session, symbol.parent)
+		payload, _ := lokec.query_type(session, symbol.type)
+		text := payload.name
+		if written, found := written_text(session, symbol.extent); found && text == "" {
+			// A generic union's own payload is only written.
+			if colon := strings.index_byte(written, ':'); colon >= 0 { text = strings.trim_space(written[colon + 1:]) }
+		}
+		return fmt.tprintf(text == "" ? "%s.%s%s" : "%s.%s(%s)", parent.name, symbol.name, text)
 	}
 	if type, found := lokec.query_type(session, symbol.type); found && type.name != "" && symbol.kind != .Type {
 		return fmt.tprintf("%s: %s", symbol.name, type.name)
@@ -480,7 +528,7 @@ outline_kind :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Sy
 	case .Var:               return .Variable, true
 	case .Const:             return .Constant, true
 	case .Field:             return .Field, true
-	case .Enum_Member:       return .Enum_Member, true
+	case .Enum_Member, .Variant: return .Enum_Member, true
 	case .Type:
 		type, _ := lokec.query_type(session, symbol.type)
 		#partial switch type.kind {

@@ -2,6 +2,7 @@
 // whose cases name variants and bind their payloads.
 package lokec
 
+import "core:fmt"
 import "core:slice"
 import "core:strings"
 
@@ -113,6 +114,35 @@ report_uncovered :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id, code: s
 	listed := strings.join(missing[:min(len(missing), 3)], ", ", k.c.semantic_allocator)
 	more := len(missing) > 3 ? ", ..." : ""
 	errorf(k.c, s.span, code, "this switch over `%s` does not cover %s%s", type_name(k.c, subject), listed, more)
+	fix_uncovered(k.c, s, missing)
+}
+
+// An empty case for each of `missing`, on a line of its own before the `}` that ends the
+// switch, as far in as the last case written so, or else as the `}`.
+@(private = "file")
+fix_uncovered :: proc(c: ^Compiler, s: ^Stmt_Switch, missing: []string) {
+	text := span_text(c, s.span)
+	if len(s.cases) == 0 || !strings.has_suffix(text, "}") {
+		return
+	}
+	line_of :: proc(text: string, at: int) -> (indent: string, starts: bool) {
+		line := text[strings.last_index_byte(text[:at], '\n') + 1:at]
+		return line, strings.trim_space(line) == ""
+	}
+	source := c.sources[s.span.file].text
+	brace := int(s.span.hi) - 1
+	closing, alone := line_of(source, brace)
+	indent, _ := line_of(source, int(s.cases[len(s.cases) - 1].span.lo))
+	if !alone || strings.trim_space(indent) != "" {
+		return
+	}
+	line := strings.contains(text, "\r\n") ? "\r\n" : "\n"
+	b := strings.builder_make(context.temp_allocator)
+	for name in missing {
+		fmt.sbprintf(&b, "%scase %s%s:%s", indent, strings.has_prefix(name, ".") ? "" : ".", name, line)
+	}
+	at := u32(brace - len(closing))
+	add_fix(c, len(missing) == 1 ? "Add the missing case" : "Add the missing cases", Text_Edit{Span{s.span.file, at, at}, strings.to_string(b)})
 }
 
 // What a value switch's cases have named. A generated switch can have thousands,
@@ -519,7 +549,7 @@ case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 	}
 	index := union_variant_index(k.c, subject, intern_identifier(k.c, sel.name.text))
 	if index < 0 {
-		report_no_variant(k, expr_span(value), "L0426", subject, sel.name.text)
+		report_no_variant(k, expr_span(value), "L0426", subject, sel.name)
 		return -1
 	}
 	sel.type = subject
@@ -540,7 +570,7 @@ report_nested_pattern :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> boo
 	name := call.callee.(^Expr_Selector).name.text
 	index := union_variant_index(k.c, subject, intern_identifier(k.c, name))
 	if index < 0 {
-		report_no_variant(k, call.span, "L0426", subject, name)
+		report_no_variant(k, call.span, "L0426", subject, call.callee.(^Expr_Selector).name)
 		return true
 	}
 	payload := union_variant_payload(k.c, subject, index)

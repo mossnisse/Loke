@@ -1,6 +1,6 @@
-L0315
-L0313
-@6:20
+warning[L0611]
+L0612
+@8:20
 while instantiating `f(int)`
 while instantiating `f(f64)`
 while instantiating `f(bool)`

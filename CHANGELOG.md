@@ -884,6 +884,14 @@ checklist.
 
 ### Added
 
+- The language server knows a union's variants: hover, go to definition, find references, and rename work on one
+  where it is declared, constructed, matched, or compared, and document symbols list them. Document
+  highlight marks the uses of the binding under the cursor, not each equal word
+  ([Language server](docs/compiler-guide.md#language-server)). A field of an anonymous record has a hover
+  where its type is written.
+- `lokec -check` reports the errors and warnings of a program or a library and stops, with nothing
+  built and no Clang needed ([Common options](docs/compiler-guide.md#common-options)). Building a package
+  that is not named `main` names it, and no longer adds that `main` has no `main` procedure.
 - `-test-jobs=N` sets how many tests `lokec -test` runs at once, and `@(test=alone)` marks a test that
   no other test of its package may run beside ([Running tests at
   once](docs/compiler-guide.md#running-tests-at-once)). Building and running the 166 tests of
@@ -991,6 +999,13 @@ checklist.
   `iter_mut_reverse()`, as `Deque` does
   ([`core:container`](docs/standard-library.md#corecontainer)). The left operand of `in` names
   its type, `Direction.North in walls`, or is a variable: `.North in walls` is `L0385`.
+- The language server offers quick fixes ([Language server](docs/compiler-guide.md#language-server)): the
+  edit that an error's message describes, such as an import, the name a misspelled one is near to, a
+  conversion, `inout`, a switch's missing cases, or `@(public)` on a declaration in another package.
+- The language server describes what no Loke source declares: a hover over `assert`, `box`, or `make` and
+  over `text.copy()` or `value.as(.some)` shows how it is called, and signature help follows the arguments of a
+  built-in. A built-in named through its package, as `unsafe.raw_data` and `math.wrap`, has a hover, a
+  definition, and references, and so has `xs.indexed()` in the header of a `foreach`.
 - The language server takes `roots` in its `initializationOptions`, inputs it keeps checked whether or
   not a file of theirs is open ([Language server](docs/compiler-guide.md#language-server)), so that
   references into a library find the uses in every program of a project. It also answers
@@ -1035,6 +1050,26 @@ checklist.
 
 ### Changed
 
+- An option `lokec` does not know, or one given a value it does not take, is one error and a line that
+  names `-help`. The whole list of options followed it, and put the error out of sight.
+- The language server answers sooner after an edit to a large program. On 130,000 lines, a hover after an
+  edit to the program's last package takes 1.2 seconds instead of 4.4, and one in a program of 30 packages
+  0.5 instead of 0.9. A program that imports `core:time` reuses the packages before an edit again,
+  which an import inside the library's `when (LOKE_OS == ...)` prevented; a large one reuses them at all, for up
+  to 1 GiB of memory; and an edit that arrives during a check starts the next one at once.
+- More of what other languages write is one error that says what Loke writes, and is read as what it
+  means, so that no errors follow from it: `let mut x = 1;`, `for x in xs`, `for (k, v in map)`, an `if`
+  without its parentheses or a body without its braces, `impl Shape for Circle`, `struct<T>`,
+  `proc<T>(...)`, `pub f :: proc()`, `T{x: 1}`, a field's default value, a method in a `struct`, `x ^ 2`,
+  `new T(...)`, `T?`, `assert!(...)`, `++x`, `break` in a `switch`, and `or_else { ... }` with statements.
+- An error about a pointer given for a value, or a value for a pointer, says which sign to write or
+  drop, and one about a member no package or type has names those that share a word with it, another
+  bundled package that has it, and the `api.loki` that lists them. An import of a package beside the
+  program's names its path.
+- `value, err := f();` where `f` returns an `Option` or a `Result` says how such a value is taken apart, and
+  `dyn Missing` names a type that is unknown. An unknown name in a statement or in `a, b := f();` no longer
+  adds that the statement has no effect or that two names have one initializer.
+- "`f` does not apply" counts a method's arguments as the call writes them, without the receiver.
 - The errors of [`core:encoding/json`](docs/standard-library.md#documents-and-values) print as a line
   to show: `Unexpected_End at offset 5`, and `Wrong_Kind at offset 0 (expected Array, found Object)`,
   where they printed as their fields.
@@ -1324,6 +1359,8 @@ checklist.
     `reversed().indexed()`, and `core:math`.
 - A type mismatch names the value and then where it goes: "cannot pass `f64` as `f32`", "cannot assign
   `string_view` to `string`" (`L0310`).
+- An `if` or `for` on a `^T` no longer says to compare it with `nil`, which is no value of it: the note
+  says that a `^T` always points at something.
 - A refused rename in the language server gives the place that the compiler could not resolve by line
   and column, and the longer form to write where it is a capture's short form ([Language
   server](docs/compiler-guide.md#language-server)).
@@ -1339,6 +1376,15 @@ checklist.
 
 ### Fixed
 
+- Completion after a `.` that ends its line lists the members where the next line begins a statement: after
+  `if (r.` with a `foreach`, an `if`, a `return x;`, or an `all := true;` below it, there were
+  none, as that word was read as the member and the statement was lost. `lokec` gives one error there, and reads
+  what follows. `mut x := 1;` at the start of a statement is told how a local is declared.
+- Rename no longer refuses because the old name is also written where it cannot be meant: a field of an
+  anonymous record such as `-> (size: int)`, a union's variant, an interface's slot, a parameter of a procedure
+  type, or, for a local or a parameter, anywhere out of its scope.
+- The language server shows an error in a body that is checked several times, as a static `foreach` over
+  the fields of a record is, once with a note for each time, as `lokec` prints it, and not once for each.
 - Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
   pointer or a view ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)).
   `list^.head = list^.head; bump(list);` was `L0641`, though not with `list` an `inout` parameter.

@@ -43,11 +43,15 @@ Lsp_Diagnostic :: struct {
 	severity: lokec.Severity,
 	code, message: string,
 	related:  []Related,
+	fixes:    []Client_Fix,
 	// Found by the whole-program analysis, not the check before it.
 	analyzed: bool,
 }
 
 Related :: struct { path: string, range: Range, message: string }
+
+// A correction the compiler gave a diagnostic, as edits to the client's files.
+Client_Fix :: struct { title: string, edits: []File_Edit }
 
 // Work left for `run_pending_work`.
 has_pending_work :: proc(s: ^Server) -> bool {
@@ -293,21 +297,27 @@ next_dirty_root :: proc(s: ^Server) -> ^Root {
 // <root>` would, reusing the packages that come before the first changed one
 // (compiler-architecture.md "Incremental checking"). The first check of a
 // root whose name `names_library` got wrong checks again in the right mode. The
-// whole-program analyses are left to `analyze_root`.
+// whole-program analyses are left to `analyze_root`. A root stays dirty while it is
+// checked, so requests wait, and an edit that arrives abandons the check, which would
+// only hold up the one after it.
 @(private = "file")
 check_root :: proc(s: ^Server, root: ^Root) {
-	root.dirty = false
 	s.publish_due = true
 	// What the program loads decides which documents join this root.
 	s.layout_dirty = true
-	if root.unconfigured { return }
+	if root.unconfigured { root.dirty = false; return }
 	started := time.now()
+	data := Analysis_Poll{s, root, context}
+	s.analyzing = root
+	defer s.analyzing = nil
 	apply_overlays(s, &root.session)
-	lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true)
-	if name, known := root_package_name(root); known && (name == "main") == root.library {
+	lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true, poll = poll_edits, poll_data = &data)
+	if name, known := root_package_name(root); known && (name == "main") == root.library && !root.session.compiler.check_abandoned {
 		root.library = !root.library
-		lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true)
+		lokec.check_session_incremental(&root.session, root.path, documentation = root.library, defer_analysis = true, poll = poll_edits, poll_data = &data)
 	}
+	if root.session.compiler.check_abandoned { root.unanalyzed = false; return }
+	root.dirty = false
 	root.unanalyzed = root.session.analysis_owed
 	collect_results(s, root)
 	if !s.watch_files { root.dirty = watch_root(s, root, started) }
@@ -344,6 +354,18 @@ settle_root_interface :: proc(s: ^Server, root: ^Root) {
 		poll := (^Analysis_Poll)(data)
 		return poll_messages(data) || !awaits_interface(poll.s, poll.root)
 	}, &data)
+}
+
+// Handles the messages that arrived while a root is checked. True when one of them
+// outdates the check.
+@(private = "file")
+poll_edits :: proc(data: rawptr) -> bool {
+	data := (^Analysis_Poll)(data)
+	context = data.ctx
+	s := data.s
+	edited := s.last_edit
+	if s.poll == nil || !s.poll(s) { return false }
+	return s.exited || s.phase != .Running || s.last_edit != edited
 }
 
 @(private = "file")
@@ -408,8 +430,7 @@ root_package_name :: proc(root: ^Root) -> (string, bool) {
 }
 
 // Copies the checked diagnostics out of the snapshot, positioned for the
-// client. A diagnostic `lokec` would print once is kept once. With `analyzed`,
-// the analysis has added to what the last call collected.
+// client. With `analyzed`, the analysis has added to what the last call collected.
 @(private = "file")
 collect_results :: proc(s: ^Server, root: ^Root, analyzed := false) {
 	before := make(map[string]bool, context.temp_allocator)
@@ -429,18 +450,14 @@ collect_results :: proc(s: ^Server, root: ^Root, analyzed := false) {
 		root.packages[lokec.path_key(lokec.path_dir(source.path, context.temp_allocator), allocator)] = true
 	}
 	diagnostics, _ := lokec.query_diagnostics(&root.session, snapshot)
-	seen := make(map[string]bool, context.temp_allocator)
 	for d in diagnostics {
 		span := d.location.span
-		// Notes are part of a diagnostic: two checks can report one error with
-		// different declarations behind it.
 		b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&b, "%v|%d:%d:%d|%s|%s|%s", d.severity, span.file, span.lo, span.hi, d.code, d.message, d.label)
 		for note in d.notes { fmt.sbprintf(&b, "|%d:%d:%d|%s", note.location.span.file, note.location.span.lo, note.location.span.hi, note.message) }
 		identity := strings.to_string(b)
-		if seen[identity] { continue }
-		seen[identity] = true
 		out := client_diagnostic(s, &root.session, snapshot, d, allocator)
+		out.fixes = client_fixes(s, &root.session, snapshot, d.fixes, allocator)
 		out.analyzed = analyzed && !before[identity]
 		if !out.analyzed { root.checked[strings.clone(identity, allocator)] = true }
 		path, range, placed := place(s, &root.session, snapshot, d.location, allocator)
@@ -481,6 +498,23 @@ client_diagnostic :: proc(s: ^Server, session: ^lokec.Compilation_Session, snaps
 		severity = d.severity, code = strings.clone(d.code, allocator),
 		message = strings.clone(message, allocator), related = related[:],
 	}
+}
+
+// The corrections that edit nothing of the bundled library.
+@(private = "file")
+client_fixes :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, fixes: []lokec.Fix, allocator := context.allocator) -> []Client_Fix {
+	out := make([dynamic]Client_Fix, 0, len(fixes), allocator)
+	next: for fix in fixes {
+		edits := make([]File_Edit, len(fix.edits), allocator)
+		for edit, index in fix.edits {
+			source := lokec.query_source(session, snapshot, edit.span.file) or_continue next
+			if source.bundled { continue next }
+			path, range := place(s, session, snapshot, lokec.Query_Location{snapshot.id, edit.span}, allocator) or_continue next
+			edits[index] = File_Edit{Found_Location{lokec.dir_key(path, allocator), path, edit.span.lo, range}, strings.clone(edit.text, allocator)}
+		}
+		append(&out, Client_Fix{strings.clone(fix.title, allocator), edits})
+	}
+	return out[:]
 }
 
 // Sends each file whose diagnostics differ from what the client last received,
@@ -587,7 +621,6 @@ want_diagnostic :: proc(wanted: ^map[string]Wanted_File, seen: ^map[string]bool,
 }
 
 // What makes a published diagnostic distinct, its related locations included.
-@(private = "file")
 diagnostic_identity :: proc(key: string, d: ^Lsp_Diagnostic) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(
@@ -630,28 +663,33 @@ diagnostics_params :: proc(s: ^Server, uri: string, doc: ^Document, diagnostics:
 	strings.write_string(&b, `,"diagnostics":[`)
 	for d, index in diagnostics {
 		if index > 0 { strings.write_byte(&b, ',') }
-		strings.write_string(&b, `{"range":`)
-		write_range(&b, d.range)
-		fmt.sbprintf(&b, `,"severity":%d,"code":`, d.severity == .Error ? 1 : 2)
-		write_json_string(&b, d.code)
-		strings.write_string(&b, `,"source":"lokec","message":`)
-		write_json_string(&b, d.message)
-		if len(d.related) > 0 {
-			strings.write_string(&b, `,"relatedInformation":[`)
-			for note, slot in d.related {
-				if slot > 0 { strings.write_byte(&b, ',') }
-				strings.write_string(&b, `{"location":{"uri":`)
-				write_json_string(&b, uri_for(s, lokec.dir_key(note.path), note.path))
-				strings.write_string(&b, `,"range":`)
-				write_range(&b, note.range)
-				strings.write_string(&b, `},"message":`)
-				write_json_string(&b, note.message)
-				strings.write_byte(&b, '}')
-			}
-			strings.write_byte(&b, ']')
-		}
-		strings.write_byte(&b, '}')
+		write_diagnostic(s, &b, d)
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)
+}
+
+// One `Diagnostic`.
+write_diagnostic :: proc(s: ^Server, b: ^strings.Builder, d: ^Lsp_Diagnostic) {
+	strings.write_string(b, `{"range":`)
+	write_range(b, d.range)
+	fmt.sbprintf(b, `,"severity":%d,"code":`, d.severity == .Error ? 1 : 2)
+	write_json_string(b, d.code)
+	strings.write_string(b, `,"source":"lokec","message":`)
+	write_json_string(b, d.message)
+	if len(d.related) > 0 {
+		strings.write_string(b, `,"relatedInformation":[`)
+		for note, slot in d.related {
+			if slot > 0 { strings.write_byte(b, ',') }
+			strings.write_string(b, `{"location":{"uri":`)
+			write_json_string(b, uri_for(s, lokec.dir_key(note.path), note.path))
+			strings.write_string(b, `,"range":`)
+			write_range(b, note.range)
+			strings.write_string(b, `},"message":`)
+			write_json_string(b, note.message)
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
+	}
+	strings.write_byte(b, '}')
 }

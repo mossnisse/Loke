@@ -47,8 +47,8 @@ Server :: struct {
 	completion_kinds: bit_set[0 ..< 64], // `CompletionItemKind` values it shows
 	markdown_completion, label_offsets, prepare_rename: bool,
 	// Handles the messages that have arrived, without waiting, and returns whether
-	// there were any; called between bodies while `analyzing` is analyzed or its
-	// interface settled.
+	// there were any; called between bodies while `analyzing` is checked or analyzed,
+	// or its interface settled.
 	poll:         proc(s: ^Server) -> bool,
 	poll_data:    rawptr,
 	analyzing:    ^Root,
@@ -205,6 +205,8 @@ handle_request :: proc(s: ^Server, id: json.Value, method: string, params: json.
 		queue_request(s, id, .Completion, params)
 	case method == "textDocument/signatureHelp":
 		queue_request(s, id, .Signature_Help, params)
+	case method == "textDocument/documentHighlight":
+		queue_request(s, id, .Highlight, params)
 	case method == "textDocument/references":
 		queue_request(s, id, .References, params)
 	case method == "textDocument/implementation":
@@ -221,6 +223,9 @@ handle_request :: proc(s: ^Server, id: json.Value, method: string, params: json.
 		queue_request(s, id, .Rename, params)
 	case method == "workspace/symbol":
 		queue_workspace_symbol(s, id, params)
+	case method == "textDocument/codeAction":
+		if excludes_quick_fixes(params) { send_result(s, id, "[]"); return }
+		queue_request(s, id, .Code_Action, params)
 	case method == "textDocument/formatting":
 		format_document(s, id, params)
 	case method == "workspace/executeCommand":
@@ -308,16 +313,17 @@ initialize :: proc(s: ^Server, id: json.Value, params: json.Value) {
 	configure(s, member(params, "initializationOptions"), folder)
 	s.phase = .Running
 
+	// A client without these literals would take commands only.
+	code_actions := member(member(document, "codeAction"), "codeActionLiteralSupport") == nil ? "" : `"codeActionProvider":{"codeActionKinds":["` + QUICK_FIX + `"]},`
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(
-		&b, `{{"capabilities":{{"positionEncoding":"%s","textDocumentSync":{{"openClose":true,"change":%d,"save":{{"includeText":false}}}},"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":["."]}},"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"referencesProvider":true,"implementationProvider":true,"callHierarchyProvider":true,"workspaceSymbolProvider":true,"renameProvider":%s,"documentFormattingProvider":true,"executeCommandProvider":{{"commands":["%s"]}}}},"serverInfo":{{"name":"%s","version":"%s"}}}}`,
-		s.utf8_positions ? "utf-8" : "utf-16", SYNC_FULL, s.prepare_rename ? `{"prepareProvider":true}` : "true", DOCUMENTATION_COMMAND, SERVER_NAME, lokec.VERSION_WITH_REVISION,
+		&b, `{{"capabilities":{{"positionEncoding":"%s","textDocumentSync":{{"openClose":true,"change":%d,"save":{{"includeText":false}}}},"hoverProvider":true,"definitionProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":["."]}},"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"referencesProvider":true,"implementationProvider":true,"callHierarchyProvider":true,"workspaceSymbolProvider":true,"renameProvider":%s,"documentFormattingProvider":true,%s"executeCommandProvider":{{"commands":["%s"]}}}},"serverInfo":{{"name":"%s","version":"%s"}}}}`,
+		s.utf8_positions ? "utf-8" : "utf-16", SYNC_FULL, s.prepare_rename ? `{"prepareProvider":true}` : "true", code_actions, DOCUMENTATION_COMMAND, SERVER_NAME, lokec.VERSION_WITH_REVISION,
 	)
 	send_result(s, id, strings.to_string(b))
 }
 
-// Whether a capability's list of strings holds `wanted`.
-@(private = "file")
+// Whether a list of strings holds `wanted`.
 lists :: proc(list: json.Array, wanted: string) -> bool {
 	for entry in list {
 		if text, ok := entry.(json.String); ok && text == wanted { return true }
@@ -475,6 +481,7 @@ mark_reread :: proc(s: ^Server, path, text: string, exists := true) {
 	disk, err := os.read_entire_file(path, context.temp_allocator)
 	on_disk := exists && err == nil && string(disk) == text
 	for _, root in s.roots {
+		if root.dirty { continue }
 		read, loaded := root_text(root, path)
 		root.dirty ||= loaded ? !exists || read != text : !on_disk
 	}

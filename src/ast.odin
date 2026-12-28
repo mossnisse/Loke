@@ -299,6 +299,8 @@ Call_Box_Unbox :: struct {}
 Expr_Call :: struct {
 	using base: Expr_Base,
 	callee:     Expr,
+	// The `pkg.name` that `callee`, a built-in's bare name, was rewritten from.
+	qualified:  ^Expr_Selector,
 	args:       []Argument,
 	// Arguments in parameter order, with defaults; `args` stays as written.
 	bound:      []Expr,
@@ -1110,6 +1112,8 @@ Stmt_Foreach :: struct {
 	bindings:   []Foreach_Binding,
 	iterable:   Expr,
 	body:       ^Block,
+	// `iterable` as the source wrote it, around the header adapters taken off it.
+	adapted:    Expr,
 	// Written by the checker, read by the backend.
 	kind:          Foreach_Kind,
 	// The header adapters, which traverse the same iterable differently:

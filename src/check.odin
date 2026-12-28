@@ -339,6 +339,9 @@ check_package_bodies :: proc(k: ^Checker, package_id: Package_Id) {
 
 	// Type checking and constant folding.
 	for_each_package_item(k, pkg, proc(k: ^Checker, item: Item) {
+		if check_abandoned(k.c) {
+			return
+		}
 		#partial switch v in item {
 		case ^Decl:
 			check_decl(k, v)
@@ -351,6 +354,10 @@ check_package_bodies :: proc(k: ^Checker, package_id: Package_Id) {
 			unsupported_construct(k, item_span(item))
 		}
 	})
+
+	if k.c.check_abandoned {
+		return
+	}
 
 	// Every inherent hook is validated, so each record's copy decision can be read
 	// (design.md "Lifecycle hooks and resource types").
@@ -488,6 +495,8 @@ validate_executable :: proc(c: ^Compiler, package_id: Package_Id) {
 	name := identifier_text(c, pkg.name)
 	if name != "" && name != "main" {
 		errorf(c, first.package_span, "L0301", "an executable is built from a package named `main`, found `%s`", name)
+		add_notef(c, NO_SPAN, "`-check` reports a library's errors, and `-test` builds and runs its tests")
+		return
 	}
 	entry := lookup_symbol(pkg.scope, intern_identifier(c, "main"))
 	if entry == INVALID_SYMBOL {
@@ -1819,8 +1828,8 @@ check_definition_type :: proc(k: ^Checker, d: ^Decl, id: Symbol_Id) {
 
 @(private = "file")
 report_decl_arity :: proc(k: ^Checker, d: ^Decl) {
-	if d.has_error {
-		return // an initialiser did not parse
+	if d.has_error || len(d.values) == 1 && expr_base(d.values[0]).type == INVALID_TYPE {
+		return // an initialiser did not parse, or the only one has no type, and said so
 	}
 	errorf(
 		k.c, d.span, "L0308", "%d name%s but %d initialiser%s",
@@ -2001,6 +2010,7 @@ destructure_plan :: proc(k: ^Checker, value: Expr, retained: []bool, code, actio
 	record := expr_base(value).type
 	fields, ok := destructure_fields(k, record, len(retained), expr_span(value), code, action)
 	if !ok {
+		note_optional_replacement(k, value)
 		return {}, false
 	}
 	return plan_destructure(k, value, record, fields, retained), true

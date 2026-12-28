@@ -3,10 +3,10 @@ L0310
 an inserted key must be an owned `string`, found `string_view`
 L0392
 @11:2
-`find_or_insert` does not apply: argument 2 is `string_view` where `string` is wanted
+`find_or_insert` does not apply: argument 1 is `string_view` where `string` is wanted
 L0392
 @12:6
-`try_insert` does not apply: argument 2 is `string_view` where `string` is wanted
+`try_insert` does not apply: argument 1 is `string_view` where `string` is wanted
 L0392
 @15:6
-`find` does not apply: argument 2 is `string_view` where `int` is wanted
+`find` does not apply: argument 1 is `string_view` where `int` is wanted

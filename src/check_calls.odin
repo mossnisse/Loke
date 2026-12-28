@@ -138,6 +138,7 @@ check_compile_time_callee :: proc(k: ^Checker, v: ^Expr_Call, expected: Type_Id)
 			ident = qualify_builtin_callee(k, v)
 		}
 		check_builtin_call(k, v, ident, callee_symbol, expected)
+		if v.qualified != nil { v.qualified.resolution = ident.resolution }
 		return true
 	}
 
@@ -192,6 +193,7 @@ report_not_callable :: proc(k: ^Checker, v: ^Expr_Call, callee_type: Type_Id) {
 			"`%s.%s` carries no payload: write it without a call",
 			type_name(k.c, sel.variant_union), sel.name.text,
 		)
+		fix_with(k.c, v.span, source_text(k.c, v.callee))
 		return
 	}
 	errorf(k.c, expr_span(v.callee), "L0320", "`%s` is not callable", type_name(k.c, callee_type))
@@ -383,6 +385,9 @@ report_discarded_required_results :: proc(k: ^Checker, expr: Expr, spawned := fa
 	} else {
 		errorf(k.c, call.span, "L0612", "this call produces `%s`, which must be %s", type_name(k.c, call.type), remedy)
 	}
+	if !spawned {
+		add_fix(k.c, "Discard the result with `_ =`", Text_Edit{start_of(call.span), "_ = "})
+	}
 	return true
 }
 
@@ -434,7 +439,7 @@ required_result_of_call :: proc(k: ^Checker, value: Expr) -> (name: string, requ
 qualify_builtin_callee :: proc(k: ^Checker, v: ^Expr_Call) -> ^Expr_Ident {
 	selector := v.callee.(^Expr_Selector)
 	ident := synth_ident(k.c, selector.name.text, selector.span)
-	v.callee = ident
+	v.callee, v.qualified = ident, selector
 	return ident
 }
 
@@ -757,6 +762,9 @@ bind_written_argument :: proc(
 	if (expected == .Inout) != (arg.mode == .Inout) {
 		if expected == .Inout {
 			errorf(k.c, arg.span, "L0370", "this parameter is `inout`; write `inout` at the call site")
+			if arg.mode == .Value && written_as_place(arg.value) {
+				fix_wrapped(k.c, arg.value, "inout ", "")
+			}
 		} else {
 			errorf(k.c, arg.span, "L0370", "this parameter is not `inout`")
 		}
@@ -824,7 +832,7 @@ named_argument_slot :: proc(k: ^Checker, arg: Argument, declared: ^Symbol, bound
 	slot := parameter_slot_named(k.c, declared, name_identifier(k.c, arg.name), limit)
 	if slot < 0 {
 		errorf(k.c, arg.span, "L0371", "no parameter named `%s`", arg.name.text)
-		note_near_parameter(k, declared.param_symbols, arg.name.text)
+		note_near_parameter(k, declared.param_symbols, arg.name.text, arg.name.span)
 		return -1
 	}
 	if bound[slot] != nil {

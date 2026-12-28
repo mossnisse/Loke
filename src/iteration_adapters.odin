@@ -43,6 +43,7 @@ peel_resolved_adapter :: proc(k: ^Checker, s: ^Stmt_Foreach) {
 		call.adapter_peeled = true
 		at = call.bound[0]
 	}
+	s.adapted = s.iterable
 	s.iterable, s.indexings, s.reversed = source, indexings, reversals % 2 == 1
 }
 

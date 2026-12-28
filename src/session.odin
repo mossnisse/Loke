@@ -35,6 +35,9 @@ Compilation_Session :: struct {
 	// Every body is checked, and the program waits for `analyze_session`, which
 	// finishes the check in the mode it began in.
 	analysis_owed, documentation: bool,
+	// `-check`: with `documentation`, a root `package main` is still a program, and needs
+	// its entry point.
+	main_is_program: bool,
 	// The analyzed program has no error a documentation check would report, so
 	// its interfaces can be written, though one may keep it from being built.
 	documentable: bool,
@@ -87,7 +90,7 @@ configure_session :: proc(s: ^Compilation_Session) {
 // A session whose initialization failed starts no check, so its configuration
 // diagnostics stay queryable (compiler-architecture.md "Invalidation rules").
 check_session :: proc(s: ^Compilation_Session, input: string, documentation := false) -> bool {
-	return check_session_impl(s, input, documentation, false)
+	return check_session_impl(s, input, documentation, false, {})
 }
 
 // Reuse a dependency prefix when source edits preserve the static package graph.
@@ -97,8 +100,12 @@ check_session :: proc(s: ^Compilation_Session, input: string, documentation := f
 // With `defer_analysis` it stops once every body is checked, without errors when
 // it returns true: names, types, and their diagnostics are settled, and
 // `analyze_session` adds what the whole-program analyses report.
-check_session_incremental :: proc(s: ^Compilation_Session, input: string, documentation := false, defer_analysis := false) -> bool {
-	return check_session_impl(s, input, documentation, true, defer_analysis)
+//
+// `poll` is asked between bodies, and may query nothing of this session. When it
+// returns true the check is abandoned: `s.compiler.check_abandoned` is set, and there is
+// no snapshot. The next check reuses what this one finished.
+check_session_incremental :: proc(s: ^Compilation_Session, input: string, documentation := false, defer_analysis := false, poll: proc(data: rawptr) -> bool = nil, poll_data: rawptr = nil) -> bool {
+	return check_session_impl(s, input, documentation, true, {poll, poll_data}, defer_analysis)
 }
 
 // Finishes a check that deferred its analysis, and returns what the check would
@@ -144,7 +151,10 @@ settle_interface :: proc(s: ^Compilation_Session, poll: proc(data: rawptr) -> bo
 }
 
 @(private = "file")
-check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation, incremental: bool, defer_analysis := false) -> bool {
+Check_Poll :: struct { ask: proc(data: rawptr) -> bool, data: rawptr }
+
+@(private = "file")
+check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation, incremental: bool, poll: Check_Poll, defer_analysis := false) -> bool {
 	if !s.configured { return false }
 	context.allocator = s.allocator
 	context.temp_allocator = virtual.arena_allocator(&s.scratch_arena)
@@ -156,17 +166,21 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 	virtual.arena_destroy(&s.stats_arena)
 	s.check_stats = {}
 	s.documentation, s.documentable = documentation, false
+	c := &s.compiler
+	defer c.analysis_poll, c.analysis_poll_data = nil, nil
+	c.analysis_poll, c.analysis_poll_data = poll.ask, poll.data
 	if incremental && s.started && try_incremental_check(s, input_copy, documentation) {
 		return finish_checked_bodies(s, defer_analysis)
 	}
+	edited := incremental && s.started ? s.package_cache.edited : -1
 	if s.started {
 		release_program(s)
 		configure_session(s)
 	}
 	s.started = true
-	c := &s.compiler
+	c.analysis_poll, c.analysis_poll_data = poll.ask, poll.data
 	if incremental {
-		s.package_cache.allocator = s.allocator
+		s.package_cache.allocator, s.package_cache.edited = s.allocator, edited
 		c.package_cache = &s.package_cache
 		// Checkpoint images cover sources, syntax and diagnostics only in the semantic arena.
 		c.sources.allocator, c.parsed_files.allocator = c.semantic_allocator, c.semantic_allocator
@@ -177,7 +191,7 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 	s.analysis_owed = false
 	if !register_project(c, path) { return false }
 	checked := compile_program(c, path)
-	if incremental && len(s.package_cache.entries) > 0 {
+	if incremental && c.static_graph {
 		remember_incremental_inputs(s, input_copy, documentation)
 	}
 	// A package discovery loaded is rechecked once it is prepared, which a missing
@@ -187,11 +201,15 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 		if c.packages[index].scope != nil { append(&rechecked, Package_Id(index)) }
 	}
 	s.check_stats.rechecked_packages = rechecked[:]
-	return finish_checked_bodies(s, defer_analysis) if checked else finish_session_check(s)
+	return finish_checked_bodies(s, defer_analysis) if checked || c.check_abandoned else finish_session_check(s)
 }
 
 @(private = "file")
 finish_checked_bodies :: proc(s: ^Compilation_Session, defer_analysis: bool) -> bool {
+	if s.compiler.check_abandoned {
+		invalidate_session_snapshot(s)
+		return false
+	}
 	s.analysis_owed = true
 	if defer_analysis { return s.compiler.error_count == 0 }
 	ok, _ := analyze_session(s)
@@ -213,7 +231,9 @@ finish_session_check :: proc(s: ^Compilation_Session) -> bool {
 	if c.error_count > 0 { return false }
 	entry_export := check_exports(c)
 	s.documentable = c.error_count == 0
-	if documentation { return s.documentable }
+	if documentation && !(s.main_is_program && identifier_text(c, package_of(c, c.root_package).name) == "main") {
+		return s.documentable
+	}
 	if c.build_mode == .Exe { validate_executable(c, c.root_package) }
 	if c.build_mode == .Test { collect_tests(c, c.root_package) }
 	if c.build_mode != .Obj { reject_entry_export(c, entry_export) }

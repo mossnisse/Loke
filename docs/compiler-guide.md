@@ -113,6 +113,7 @@ These actions take a tree, and every other takes a file or one directory:
 | Option | Purpose and default |
 | --- | --- |
 | `-o <path>` | Set the executable or object output path. Defaults to the input path with the [target's](#targets) extension: `.exe`, `.obj`, or, for a test build, `.test.exe` on Windows, and none, `.o`, or `.test` on Linux, where a directory's executable, which would otherwise be the directory itself, is `<directory>.out`. With a tree input, it names a directory; see [Testing a tree](#testing-a-tree). |
+| `-check` | Report the program's errors and warnings and stop, with nothing built and no toolchain needed. A `package main` needs its `main`; any other package is checked as the library it is. With `-test`, the program is checked as its test build. |
 | `-test` | Build the root package's tests and run each in its own process, or do so for each package of a tree; see [Running tests](#running-tests). |
 | `-test-jobs=N` | With `-test`, run up to `N` tests at once. Default: one for each logical processor; see [Running tests at once](#running-tests-at-once). |
 | `-opt=<mode>` | Set optimization: `none` (default), `minimal`, `size`, `speed`, or `aggressive`. These map to Clang `-O0`, `-O1`, `-Os`, `-O2`, and `-O3`; `speed` also unswitches loops, as `-O3` does, so that a checked index whose test does not vary in a loop does not hold the loop back. Above `none`, when the LLVM linker is installed beside Clang, `lld-link.exe` as Windows' LLVM installer does or `ld.lld` from Linux's lld package, the runtime is linked as bitcode and optimized with the program; `-print-toolchain` reports this as `lto=yes`. |
@@ -914,12 +915,14 @@ that produced the diagnostics:
   of its interface file and what else holds on the target being checked, once
   the whole-program analysis has found them, a type
   or constant its declaration, and a
-  variable, parameter, or field its type.
+  variable, parameter, or field its type. A union's variant shows its payload, as
+  `Option.some(int)`.
 - **Go to definition** jumps to where the name is declared, including in an
   imported package or the bundled library, and from a package's name to its
   import.
 - **Document symbols** list the file's package-level declarations, with the
-  fields of each record and the members of each enum inside it.
+  fields of each record, the members of each enum, and the variants of each
+  union inside it.
 - **Completion** after `value.` offers the fields and methods of `value`'s
   type, also those the compiler supplies, such as `text.bytes`, `items.append`,
   and `items.indexed`, the members of an enum or union named before the `.`, or
@@ -933,6 +936,8 @@ that produced the diagnostics:
 - **Find references** lists every use of the binding under the cursor, in every
   program the server checks. A local of the same name in another scope is a
   different binding.
+- **Document highlight** marks the uses of the binding under the cursor in its
+  file, and not another binding of the same name.
 - **Call hierarchy** lists who calls a procedure and what it calls, in every
   program the server checks, with the places. A declaration that passes the
   procedure on as a value is among its callers. A call through a procedure group
@@ -945,6 +950,13 @@ that produced the diagnostics:
 - **Workspace symbols** finds the declarations outside procedures whose names
   contain the text given, in any case, in every program the server checks but
   not in the bundled library: at most 100, exact names first.
+- **Quick fixes** make the edit that a diagnostic asks for, where the compiler knows it:
+  import a package, write the declared name a misspelled one is near to, qualify a
+  member, write a conversion, `inout`, `move(...)`, or `.some(...)` around a value, add a switch's
+  missing cases, make a declaration public in its own file, or write in Loke what
+  another language writes, such as `x := 1;` for `var x = 1;`. After one the program no longer gets that
+  diagnostic; it may show the next one. A diagnostic without a quick fix still says in its
+  notes what to do.
 - **Rename** changes the binding's declaration and every use, in every program
   the server checks, including a named argument for a parameter and a
   record literal's field name. It refuses rather than guess, and says why:
@@ -959,8 +971,10 @@ that produced the diagnostics:
     renamed to or from `self`;
   - when the old name appears where the compiler recorded no binding for it,
     such as an inactive `when` branch, a generic that is never instantiated,
-    an interface slot, a named result, or a capture named after its local,
-    `capture(limit)`, which renames once it is written `capture(limit = limit)`;
+    or a capture named after its local,
+    `capture(limit)`, which renames once it is written `capture(limit = limit)`.
+    For a local or a parameter this is so only where it is in scope, or where a
+    parameter's name labels an argument;
   - when the new name is a contextual keyword that would be read as the
     keyword at a renamed use, as `[n]int` renamed to `[dynamic]int`;
   - when the binding is predeclared, or belongs to or is used by the bundled
@@ -1021,9 +1035,8 @@ given:
 - If two or more files in that directory declare `main` outside any brackets,
   the directory holds separate programs, as `examples/` does, so each file is
   its own root. A `main` in a comment or a string does not count.
-- A root package named `main` is checked as `lokec <root>` checks it. Any other
-  package is checked as `lokec -doc <root>` checks it, without requiring an
-  entry point.
+- The root is checked as `lokec <root> -check` checks it: only a package named
+  `main` needs an entry point.
 
 Unsaved text in any open document is used by every root, so an edit to an
 imported package updates its importers' diagnostics. After its first check, a
@@ -1031,7 +1044,8 @@ root rechecks from the first package an edit reached and reuses the packages
 before it, the bundled library among them. Adding or removing files, or
 changing imports, manifests, or file attributes, checks the whole program
 again. Reuse costs memory: up to 64 MiB per root, about 57 MiB for a program
-of five packages. Errors found in files that are not open, such as an imported
+of five packages, and for a large program as much again as the check takes, up to
+1 GiB, from the first edit on. Errors found in files that are not open, such as an imported
 package, are published for those files too.
 
 The nearest [`loke.project`](#projects) is read as `lokec` reads it. Changes

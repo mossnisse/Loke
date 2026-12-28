@@ -10,6 +10,7 @@
 // `nil` can each take their meaning from where they are used.
 package lokec
 
+import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:unicode/utf8"
@@ -292,7 +293,7 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: Valu
 	given, mark := expr_base(e).type, len(k.c.diagnostics)
 	if !materialize(k, e, target) {
 		if errors_since(k.c, mark) {
-			note_wrapped_value(k, given, target)
+			note_wrapped_value(k, given, target, e)
 		}
 		return false
 	}
@@ -302,14 +303,15 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: Valu
 			return false // the part that did not resolve is reported where it is written
 		}
 		errorf(k.c, expr_span(e), "L0310", VALUE_MISMATCH[what], type_name(k.c, target), type_name(k.c, final))
-		note_wrapped_value(k, final, target)
+		note_wrapped_value(k, final, target, e)
 		note_types_named_alike(k.c, final, target)
 		note_overload_selection(k, e, target)
 		note_union_widening(k, expr_span(e), final, target)
 		note_mutable_slicing(k, e, final, target)
 		note_named_callable(k, e, final, target)
 		note_written_procedure_conversion(k, e, final, target)
-		note_written_conversion(k, final, target)
+		note_written_conversion(k, e, final, target)
+		note_borrowing(k, e, final, target)
 		return false
 	}
 	return true
@@ -317,12 +319,46 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: Valu
 
 // A value of one number type, or text, that another takes only through a conversion.
 @(private = "file")
-note_written_conversion :: proc(k: ^Checker, found, target: Type_Id) {
+note_written_conversion :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
 	#partial switch underlying_kind(k.c, target) {
 	case .Int, .Float, .Rune, .String:
 		if convertible(k.c, found, target) {
 			add_notef(k.c, NO_SPAN, "a conversion is written: `%s(value)`", type_name(k.c, target))
+			fix_converted(k, e, target)
 		}
+	}
+}
+
+// design.md "Pointers": a borrow is written, and so is reading what a pointer leads to.
+@(private = "file")
+note_borrowing :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
+	info, given := type_of(k.c, target), type_of(k.c, found)
+	borrow, is_borrow := e.(^Expr_Unary)
+	is_borrow &&= borrow.op == .Amp
+	switch {
+	case info == nil || given == nil:
+	case info.kind == .Pointer && info.element == found:
+		base := expr_base(e)
+		if !base.addressable || info.mutable && !base.assignable {
+			return
+		}
+		sign := info.mutable ? "&mut " : "&"
+		add_notef(k.c, NO_SPAN, "a pointer to it is written `%s%s`", sign, source_excerpt(k.c, e))
+		fix_wrapped(k.c, e, sign, "")
+	case given.kind == .Pointer && given.element == target && is_borrow:
+		add_notef(k.c, NO_SPAN, "`&` makes a pointer to the value, `%s`", source_excerpt(k.c, borrow.operand))
+		add_fix(k.c, "Remove `&`", Text_Edit{Span{borrow.span.file, borrow.span.lo, expr_span(borrow.operand).lo}, ""})
+	case given.kind == .Pointer && given.element == target:
+		add_notef(k.c, NO_SPAN, "what the pointer leads to is read by `^`, as in `p^`")
+		fix_followed(k.c, e, "^")
+	case info.kind == .Pointer && info.mutable && given.kind == .Pointer && given.element == info.element:
+		if is_borrow && expr_base(borrow.operand).assignable {
+			add_notef(k.c, NO_SPAN, "`&` borrows read-only, and `&mut` borrows for writing")
+			add_fix(k.c, "Borrow with `&mut`", Text_Edit{end_of(borrow.op_span), "mut "})
+		}
+	case slice_is_mutable(k.c, target) && (given.kind == .Array || given.kind == .Dynamic_Array) && given.element == slice_element(k.c, target):
+		add_notef(k.c, NO_SPAN, "a slice whose elements may be written is asked for: `%s[mut :]`", source_excerpt(k.c, e))
+		fix_followed(k.c, e, "[mut :]")
 	}
 }
 
@@ -372,6 +408,11 @@ note_mutable_slicing :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
 	if is_slice && !slice.mutable && slice_is_mutable(k.c, target) && !slice_is_mutable(k.c, found) &&
 	   type_kind(k.c, found) == .Slice {
 		add_notef(k.c, slice.span, "`a[lo:hi]` is read-only; write `a[mut lo:hi]` for a mutable slice")
+		text := k.c.sources[slice.span.file].text
+		at := expr_span(slice.operand).hi
+		if skipped := strings.index_byte(text[at:slice.span.hi], '['); written_as_place(slice.operand) && skipped >= 0 {
+			add_fix(k.c, "Slice with `mut`", inserted_mut(text, end_of(Span{slice.span.file, at, at + u32(skipped) + 1})))
+		}
 	}
 }
 
@@ -624,7 +665,7 @@ annotate_symbol_use :: proc(k: ^Checker, v: ^Expr_Base, symbol_id: Symbol_Id, na
 		v.resolution = Resolution{kind = .Error, symbol = symbol_id}
 		errorf(k.c, v.span, "L0396", "`%s` is a procedure group and can only be called", name)
 
-	case .Invalid:
+	case .Invalid, .Variant:
 		unsupported_construct(k, v.span)
 	}
 }
@@ -693,7 +734,7 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 	if !type_is_enum(k.c, enum_type) {
 		wanted := underlying_info(k.c, expected)
 		if type_is_union(k.c, expected) {
-			report_no_variant(k, v.span, "L0425", expected, v.name.text)
+			report_no_variant(k, v.span, "L0425", expected, v.name)
 		} else if wanted != nil && wanted.kind == .Proc && type_is_union(k.c, wanted.result) &&
 		          union_variant_index(k.c, wanted.result, v.name.id) >= 0 {
 			// A constructor value names its union: the destination never picks one.
@@ -701,6 +742,9 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 				k.c, v.span, "L0425", "a variant used as a procedure names its union: write `%s.%s`",
 				type_name(k.c, wanted.result), v.name.text,
 			)
+			if owner := type_spelling_here(k, wanted.result); owner != "" {
+				fix_with(k.c, v.span, fmt.tprintf("%s.%s", owner, v.name.text))
+			}
 		} else {
 			errorf(k.c, v.span, "L0385", "`.%s` needs an expected %s type here", v.name.text, callee ? "union" : "enum")
 		}
@@ -709,7 +753,7 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 	member := field_named(k.c, enum_type, v.name.id)
 	if member == INVALID_SYMBOL {
 		errorf(k.c, v.span, "L0363", "`%s` has no member `%s`", type_name(k.c, expected), v.name.text)
-		note_near_field(k, expected, v.name.text)
+		note_near_field(k, expected, v.name.text, v.name.span)
 		return
 	}
 	select_enum_member(k, v, member, expected)
@@ -759,7 +803,7 @@ check_type_selector :: proc(k: ^Checker, v: ^Expr_Selector, subject: Type_Id, ca
 	}
 	errorf(k.c, v.span, "L0408", "`%s` has no member `%s`", type_name(k.c, subject), v.name.text)
 	note_excluded_member(k, subject, v.name.text)
-	note_near_member(k, subject, v.name.text)
+	note_near_member(k, subject, v.name.text, v.name.span)
 	note_missing_callable_result(k, subject, v.name.text)
 }
 
@@ -842,7 +886,7 @@ check_value_selector :: proc(k: ^Checker, v: ^Expr_Selector, checked: Type_Id, c
 	}
 	errorf(k.c, v.span, "L0363", "`%s` has no field or member `%s`", type_name(k.c, operand), v.name.text)
 	note_excluded_member(k, operand, v.name.text)
-	note_near_member(k, operand, v.name.text)
+	note_near_member(k, operand, v.name.text, v.name.span)
 }
 
 // design.md "Calling a value": the `call` method `x(args)` calls, found as
@@ -1171,7 +1215,7 @@ check_package_selector :: proc(k: ^Checker, v: ^Expr_Selector, ident: ^Expr_Iden
 	symbol_id, found := target.scope.names[v.name.id]
 	if !found {
 		errorf(k.c, v.span, "L0335", "package `%s` has no declaration `%s`", ident.name, v.name.text)
-		note_near_export(k, target, v.name.text)
+		note_near_export(k, target, v.name.text, v.name.span)
 		return
 	}
 	symbol := symbol_of(k.c, symbol_id)
@@ -1181,6 +1225,9 @@ check_package_selector :: proc(k: ^Checker, v: ^Expr_Selector, ident: ^Expr_Iden
 			add_notef(k.c, symbol.span, "declared here; a variable is never public, so export a procedure that reads it")
 		} else if symbol != nil {
 			add_notef(k.c, symbol.span, "declared here; add `@(public)` to export it")
+			if symbol.decl != nil {
+				add_fix(k.c, fmt.tprintf("Make `%s` public", v.name.text), attribute_edit(symbol.decl, "public"))
+			}
 		}
 		return
 	}
@@ -2186,6 +2233,7 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 		if base.const_value.kind == .Rune && type_is_utf8_text(k.c, target) {
 			errorf(k.c, base.span, "L0352", "a rune is not a `%s`", type_name(k.c, target))
 			add_notef(k.c, NO_SPAN, "text is written in double quotes")
+			fix_quotes(k.c, base.span, "\"")
 			return
 		}
 		// design.md "Implicit type conversions": a rune constant converts to
@@ -2195,6 +2243,7 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 				k.c, base.span, "L0353", "a rune does not convert implicitly to `%s`; write `%s(...)` to convert it",
 				type_name(k.c, target), type_name(k.c, target),
 			)
+			fix_constant_converted(k, base.span, target)
 			return
 		}
 		errorf(
@@ -2207,6 +2256,7 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 				k.c, base.span, "L0353", "a float does not convert implicitly to `%s`; an explicit `%s(...)` truncates it",
 				type_name(k.c, target), type_name(k.c, target),
 			)
+			fix_constant_converted(k, base.span, target)
 			return
 		}
 		if base.const_value.exact != nil && math.is_inf(base.const_value.float) {
@@ -2220,10 +2270,13 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 		// The braces are not in the format string, where `{` is a directive.
 		if type_is_slice(k.c, target) || underlying_kind(k.c, target) == .String_View {
 			add_notef(k.c, base.span, "the empty `%s` is written %s, and emptiness is `.len() == 0`", type_name(k.c, target), "`{}`")
+			fix_zero_value(k.c, base.span)
 		} else if union_variant_index(k.c, target, intern_identifier(k.c, "none")) >= 0 {
 			add_notef(k.c, base.span, "an absent value is `.none`")
+			fix_with(k.c, base.span, ".none")
 		} else if type_has_zero(k.c, target) {
 			add_notef(k.c, base.span, "the zero value of `%s` is written %s", type_name(k.c, target), "`{}`")
+			fix_zero_value(k.c, base.span)
 		} else {
 			name := type_name(k.c, target)
 			add_notef(k.c, base.span, "a `%s` always has a value; one that may be absent is an `Option(%s)`", name, name)
@@ -2238,7 +2291,36 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 		errorf(k.c, base.span, "L0310", "this constant is not a value of `%s`", type_name(k.c, target))
 		if base.const_value.kind == .String && type_is_rune(k.c, target) && utf8.rune_count_in_string(base.const_value.text) == 1 {
 			add_notef(k.c, NO_SPAN, "a rune is written in single quotes")
+			fix_quotes(k.c, base.span, "'")
 		}
+	}
+}
+
+// A literal's text between other quotes, where none inside it needs a `\`.
+@(private = "file")
+fix_quotes :: proc(c: ^Compiler, span: Span, quote: string) {
+	written := span_text(c, span)
+	if len(written) > 2 && strings.index_any(written[:1], "'\"") == 0 && strings.index_any(written[1:len(written) - 1], "'\"") < 0 {
+		fix_with(c, span, strings.concatenate({quote, written[1:len(written) - 1], quote}, context.temp_allocator))
+	}
+}
+
+// `{}` for the value at `span`, where it initialises, is assigned, or is returned: only
+// a destination gives a bare `{}` its type.
+@(private = "file")
+fix_zero_value :: proc(c: ^Compiler, span: Span) {
+	ahead := strings.trim_right_space(c.sources[span.file].text[:span.lo])
+	last := len(ahead) - 1
+	assigned := last > 0 && ahead[last] == '=' && strings.index_byte("=!<>", ahead[last - 1]) < 0
+	if assigned || strings.has_suffix(ahead, "return") {
+		fix_with(c, span, "{}")
+	}
+}
+
+@(private = "file")
+fix_constant_converted :: proc(k: ^Checker, span: Span, target: Type_Id) {
+	if name := type_spelling_here(k, target); name != "" {
+		fix_with(k.c, span, fmt.tprintf("%s(%s)", name, span_text(k.c, span)))
 	}
 }
 

@@ -6,7 +6,7 @@ package lokec
 Query_Index :: struct {
 	c:         ^Compiler,
 	q:         ^Snapshot_Queries,
-	visited:   map[rawptr]bool,
+	visited:   Node_Marks,
 	// Syntax that opens a lexical scope.
 	regions:   [dynamic]Span,
 	// Each `foreach` among them, to its body, and the pattern of an `if (case ...)`.
@@ -27,7 +27,7 @@ Query_Index :: struct {
 @(private)
 index_query_syntax :: proc(c: ^Compiler, q: ^Snapshot_Queries) -> (regions: []Span, loops, generics: map[Span]Span) {
 	index := Query_Index {
-		c = c, q = q, visited = make(map[rawptr]bool, allocator = context.temp_allocator),
+		c = c, q = q, visited = {pages = make(map[uintptr]^Node_Mark_Page, allocator = context.temp_allocator)},
 		regions = make([dynamic]Span, context.temp_allocator), loops = make(map[Span]Span, allocator = context.temp_allocator),
 		generics = make(map[Span]Span, allocator = context.temp_allocator),
 		captures = make(map[Symbol_Id]Symbol_Id, allocator = context.temp_allocator),
@@ -64,17 +64,55 @@ written_query_binding :: proc(c: ^Compiler, symbol: ^Symbol) -> bool {
 
 @(private = "file")
 query_index_enter :: proc(index: ^Query_Index, node: rawptr) -> bool {
-	if node == nil || index.visited[node] { return false }
-	index.visited[node] = true
-	return true
+	return node != nil && mark_node(&index.visited, node)
+}
+
+// A set of syntax nodes, by address: a bit for each eight bytes of the pages that hold
+// any. The walk stays on one page for long, as nodes are allocated in source order, so
+// this costs a fraction of a map entry for each node.
+@(private = "file")
+Node_Marks :: struct {
+	pages:   map[uintptr]^Node_Mark_Page,
+	address: uintptr, // of `page`, the last one asked for
+	page:    ^Node_Mark_Page,
+}
+
+@(private = "file")
+Node_Mark_Page :: [128]u64
+
+// False when the node was marked before.
+@(private = "file")
+mark_node :: proc(marks: ^Node_Marks, node: rawptr) -> bool {
+	slot := uintptr(node) / 8
+	bits :: size_of(Node_Mark_Page) * 8
+	if address := slot / bits; marks.page == nil || address != marks.address {
+		page := marks.pages[address]
+		if page == nil {
+			page = new(Node_Mark_Page, context.temp_allocator)
+			marks.pages[address] = page
+		}
+		marks.address, marks.page = address, page
+	}
+	word, bit := &marks.page[slot % bits / 64], u64(1) << (slot % 64)
+	marked := word^ & bit != 0
+	word^ |= bit
+	return !marked
 }
 
 // Records a name the source wrote at `span`; false when it wrote none there.
 @(private = "file")
 index_query_name :: proc(index: ^Query_Index, span: Span, name: string, symbol: Symbol_Id, type: Type_Id, type_value := false) -> bool {
 	if !query_span_spells(index.c, span, name) || !identifier_spelling(name) { return false }
-	append(&index.q.occurrences[span.file], Query_Occurrence{span, symbol, type, symbol != INVALID_SYMBOL, type_value})
+	append(&index.q.occurrences[span.file], Query_Occurrence{span, symbol, type, symbol != INVALID_SYMBOL, type_value, false})
 	return true
+}
+
+// A name declared where no symbol is made for it.
+@(private = "file")
+index_query_label :: proc(index: ^Query_Index, name: Name) {
+	if query_span_spells(index.c, name.span, name.text) {
+		append(&index.q.occurrences[name.span.file], Query_Occurrence{span = name.span, label = true})
+	}
 }
 
 // A node's type at its span. An unresolved one is recorded too, so that no
@@ -143,6 +181,15 @@ index_query_decl :: proc(index: ^Query_Index, decl: ^Decl) {
 	if !query_index_enter(index, decl) { return }
 	index_query_attributes(index, decl.attributes)
 	for symbol in decl.symbols { index_query_binding(index, symbol, decl.span) }
+	if _, is_union := decl_union(decl); is_union && len(decl.symbols) == 1 && decl.symbols[0] != INVALID_SYMBOL {
+		// `@(zero=name)` and `@(failure=name)`.
+		for attribute in decl.attributes {
+			if name, named := attribute.value.(^Expr_Ident); named {
+				variant := index.q.variants[Query_Variant_Key{declared_by = index.q.canonical[decl.symbols[0]], name = name.name_id}]
+				if variant != INVALID_SYMBOL { index_query_name(index, name.span, name.name, variant, INVALID_TYPE) }
+			}
+		}
+	}
 	index_query_expr(index, decl.declared_type)
 	index_query_expr(index, decl.via)
 	for value in decl.values {
@@ -240,6 +287,7 @@ index_query_stmt :: proc(index: ^Query_Index, stmt: Stmt) {
 	case ^Stmt_Foreach:
 		index_query_region(index, v.span)
 		if v.body != nil { index.loops[v.span] = v.body.span }
+		index_query_expr(index, v.adapted)
 		index_query_expr(index, v.iterable)
 		if v.kind == .Static { for body in v.expansion { index_query_stmt(index, body) } } else { index_query_stmt(index, v.body) }
 	case ^Stmt_When:
@@ -291,7 +339,12 @@ index_query_operand :: proc(index: ^Query_Index, selector: ^Expr_Selector) {
 	if base == nil { return }
 	symbol := base.resolution.symbol
 	if ident, named := operand.(^Expr_Ident); named && symbol == INVALID_SYMBOL { symbol = ident.symbol }
-	append(&index.q.operands[span.file], Query_Occurrence{span, symbol, query_node_type(base), false, base.denoted_type != INVALID_TYPE})
+	append(&index.q.operands[span.file], Query_Occurrence{span, symbol, query_node_type(base), false, base.denoted_type != INVALID_TYPE, false})
+}
+
+@(private = "file")
+query_variant :: proc(index: ^Query_Index, type: Type_Id, name: Name) -> Symbol_Id {
+	return index.q.variants[Query_Variant_Key{type = type_underlying(index.c, type), name = name.id}]
 }
 
 // The type a node denotes, or its value's. A package has neither.
@@ -315,7 +368,7 @@ is_implicit_deref :: proc(expr: Expr) -> bool {
 // parameter of the procedure the call chose.
 @(private = "file")
 index_query_call :: proc(index: ^Query_Index, call: ^Expr_Call, args: []Argument) {
-	index_query_expr(index, call.callee)
+	if call.qualified != nil { index_query_expr(index, call.qualified) } else { index_query_expr(index, call.callee) }
 	callee := symbol_of(index.c, expr_base(call.callee).resolution.symbol)
 	// The application of a generic type or an interface resolves as a whole.
 	if applied := call.resolution; callee == nil && (applied.kind == .Type || applied.kind == .Call) {
@@ -359,7 +412,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 	// Forms whose children are all that hold names.
 	case ^Expr_Index, ^Expr_Slice, ^Expr_Postfix, ^Expr_Unary, ^Expr_Binary, ^Expr_Range, ^Expr_Or_Else, ^Expr_Cond,
 	     ^Expr_Move, ^Expr_Operator, ^Type_Pointer, ^Type_C_Pointer, ^Type_Slice, ^Type_Dynamic_Array, ^Type_Distinct,
-	     ^Type_Array, ^Type_Map, ^Type_Dyn, ^Type_Anon_Union:
+	     ^Type_Array, ^Type_Map, ^Type_Dyn:
 		expr_children(expr, index, proc(data: rawptr, child: Expr) -> bool {
 			index_query_expr((^Query_Index)(data), child)
 			return false
@@ -368,7 +421,9 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		symbol := v.resolution.symbol != INVALID_SYMBOL ? v.resolution.symbol : v.symbol
 		if !index_query_name(index, v.span, v.name, symbol, type, v.denoted_type != INVALID_TYPE) { index_query_typed(index, expr, type) }
 	case ^Expr_Selector:
-		index_query_name(index, v.name.span, v.name.text, v.resolution.symbol, type, v.denoted_type != INVALID_TYPE)
+		symbol := v.resolution.symbol
+		if v.variant_union != INVALID_TYPE { symbol = query_variant(index, v.variant_union, v.name) }
+		index_query_name(index, v.name.span, v.name.text, symbol, type, v.denoted_type != INVALID_TYPE)
 		index_query_operand(index, v)
 		index_query_expr(index, v.operand)
 	case ^Expr_Call:
@@ -412,6 +467,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 	case ^Type_Proc:
 		for parameter in v.params {
 			for symbol in parameter.symbols { index_query_binding(index, symbol, parameter.span) }
+			if len(parameter.symbols) == 0 { for written in parameter.names { index_query_label(index, written.name) } }
 			index_query_attributes(index, parameter.attributes)
 			index_query_expr(index, parameter.type)
 			index_query_expr(index, parameter.default)
@@ -421,7 +477,22 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		index_query_generics(index, v.span, v.generic_params, v.where_clauses)
 		index_query_fields(index, v.fields)
 		for variant in v.variants { index_query_expr(index, variant.type) }
-	case ^Type_Anon_Record: index_query_fields(index, v.fields)
+	case ^Type_Anon_Record:
+		index_query_fields(index, v.fields)
+		info, slot := type_of(index.c, type), 0
+		for field in v.fields {
+			for name in field.names {
+				index_query_label(index, name)
+				if info != nil && slot < len(info.fields) { index_query_name(index, name.span, name.text, info.fields[slot], symbol_of(index.c, info.fields[slot]).type) }
+				slot += 1
+			}
+		}
+	case ^Type_Anon_Union:
+		for variant in v.variants {
+			index_query_label(index, variant.name)
+			index_query_name(index, variant.name.span, variant.name.text, query_variant(index, type, variant.name), INVALID_TYPE)
+			index_query_expr(index, variant.type)
+		}
 	case ^Type_Enum:
 		index_query_expr(index, v.backing)
 		for field in v.fields {
@@ -432,6 +503,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		index_query_generics(index, v.span, v.generic_params, v.where_clauses)
 		for requirement in v.requirements {
 			index_query_region(index, requirement.span)
+			index_query_label(index, requirement.name)
 			for binding in requirement.bindings { index_query_expr(index, binding.type) }
 			index_query_expr(index, requirement.expr)
 			index_query_expr(index, requirement.result)

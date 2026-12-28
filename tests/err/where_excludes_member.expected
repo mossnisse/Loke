@@ -1,7 +1,7 @@
 L0392
 @18:2
 no overload of method `append` applies to these arguments
-`append_moved` does not apply: it takes argument 2 by `move`, which is written `move(...)`
+`append_moved` does not apply: it takes argument 1 by `move`, which is written `move(...)`
 L0456
 @22:19
 needs `next :: proc(self: inout Copies_Cursor(Token)) -> Option(Token)`

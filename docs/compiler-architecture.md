@@ -86,6 +86,27 @@ diagnostic first met there can stay unreported until the syntax error is fixed.
 Types and expressions share `Expr`, since syntax alone cannot distinguish all
 generic applications and calls.
 
+### Corrections
+
+A diagnostic that knows the edit that answers it carries the edit as data, a `Fix`
+of a title and `Text_Edit`s ([fixes.odin](../src/fixes.odin)), beside the message that
+describes it. The report attaches it where it has the syntax at hand, with `add_fix`
+or a helper over it; nothing reads one back from a message. `lokec` prints none, and
+the [language server](#language-server) offers them as quick fixes. `-migrate` makes
+its rewrites of the same edits.
+
+Attach one only where the edited program no longer gets the diagnostic, and leave out
+what the source does not hold: `value` in a message's example, a condition the writer
+must choose. In the parser, `fix_marked` attaches one whose last edit is known only
+further on, unless something else was wrong on the way there. A type is named only where its name reaches it from there
+(`type_spelling_here`). `every_correction_corrects` applies each one offered in the error
+corpora, checks the result, and fails where its diagnostic is still there. To read what
+each leads to:
+
+```powershell
+odin test src -define:ODIN_TEST_NAMES=lokec.every_correction_corrects -define:LOKE_SHOW_CORRECTIONS=true
+```
+
 ### Stable semantic state
 
 `Compiler` owns compilation-wide state. AST annotations use `Identifier_Id`,
@@ -1558,6 +1579,7 @@ be file-private. Paths below are relative to `src/`.
 | `install.odin`, `packages.odin`, `paths.odin`, `paths_windows.odin`, `paths_linux.odin`, `project.odin`, `select.odin` | Installation-relative roots, `-collection` entries and `loke.project` dependencies, package loading/import graph, dependency order, path utilities, and `when` selection. |
 | `compiler.odin` | The `Compiler` record and the `Compilation_Settings` it shares with a session's configuration; destruction lives in `semantic.odin`. |
 | `source.odin` | Sources, spans, and diagnostics. |
+| `fixes.odin` | [Corrections](#corrections): the edits a diagnostic carries, the helpers that write common ones, and their application. |
 | `lexer.odin` | Tokens, lexical scanning, and decoding a string or rune literal's spelling. |
 | `parser.odin`, `ast.odin`, `ast_dump.odin` | Recursive-descent parsing, syntax node definitions and their child walk (`expr_children`), error recovery, and deterministic syntax dumps. |
 | `formatter.odin` | Token-preserving `-fmt` and `-fmt-check` for parseable source. |
@@ -2164,7 +2186,7 @@ session arenas, and optional package checkpoints. CLI presentation stays in
 | `init_session(&s, config)` | Initialize a zeroed session; copy configuration strings/arrays. Defaults to `DEFAULT_COMPILATION_CONFIG`. Invalid configuration returns false with diagnostics; a live session cannot be reinitialized. |
 | `check_session(&s, input)` | Replace the compilation, reload inputs, check, validate entry/exports, and finalize. Return false with diagnostics on errors. The input path is copied. |
 | `check_session(&s, input, documentation = true)` | Check for `-doc` and `-api`, without executable-entry validation or emission finalization. Cannot emit. |
-| `check_session_incremental(&s, input, documentation = false, defer_analysis = false)` | Reuse an eligible dependency prefix; otherwise perform a full check. Documentation checks reuse their own checkpoints. See [Incremental checking](#incremental-checking). With `defer_analysis`, stop once every body is checked, leaving the rest to `analyze_session`. |
+| `check_session_incremental(&s, input, documentation = false, defer_analysis = false, poll, poll_data)` | Reuse an eligible dependency prefix; otherwise perform a full check. Documentation checks reuse their own checkpoints. See [Incremental checking](#incremental-checking). With `defer_analysis`, stop once every body is checked, leaving the rest to `analyze_session`. `poll` runs between bodies, may query nothing of the session, and abandons the check by returning true: `s.compiler.check_abandoned` is set and there is no snapshot, but the packages it finished are reused by the next check. |
 | `analyze_session(&s, poll, poll_data)` | Finish a check that deferred its whole-program analysis: provenance, providers, entry/exports, finalization. The snapshot stays valid and gains the new diagnostics. `poll` runs between bodies and may query the snapshot; returning true abandons the analysis, and the program must be checked again. |
 | `settle_interface(&s, poll, poll_data)` | Settle ahead what `interface_of_source` reads of the program on every target, where `interface_owed(&s)` says that is still to do. `poll` is as for `analyze_session`, except that a program it abandons stays checked. |
 | `session_check_stats(&s)` | Rechecked/reused package IDs and semantic/checkpoint byte counts. ID slices expire on the next check or destruction. |
@@ -2204,9 +2226,9 @@ including after destroying and reinitializing a session.
 | `remove_session_overlay(&s, path)` | Restore disk loading or remove an unsaved-only file. An absent overlay returns false without invalidation. |
 | `session_snapshot(&s)` | Capture current views, even after failed initialization/checking. False for zeroed/destroyed sessions or after invalidation until a check runs. |
 | `query_file` / `query_source` | Loaded file ID or path, source text, and line-start byte offsets, including loaded manifests. `bundled` marks a file of the `base:` or `core:` library shipped with the compiler. |
-| `query_symbols` / `query_symbol` | Written bindings and their names, kinds, types, and definitions, including locals, parameters, fields, and enum members. Each also has its whole written declaration (`extent`, from its first attribute; the name alone for a binding with no declaration, such as a loop binding) and `parent`, the innermost other written binding whose extent contains its own: a field's record, a member's enum, a parameter's, local's, or loop binding's procedure. A written binding is spelled as an identifier, so generated declarations named after their syntax, such as a capture literal's record, are omitted. `owner` is the type of an `impl` or `extend` member. `scope` is where a local, parameter, or loop binding can be named: the innermost block, statement, switch case, or procedure holding its name, and for a `foreach` binding the loop's body, since the iterable is checked before the loop binds, or for an `if (case ...)` binding the matched block. A generic parameter's is the whole record, interface, or `impl` block; a selected `when` branch is not one, since its braces open no scope. |
-| `query_documentation` | A binding's doc comment, as `-doc` reads it; caller-owned. False when there are none. |
-| `query_at` | Narrowest written node at a half-open byte offset; available symbol/type independently, including selected overloads or generic instances. `type_value` marks a node that denotes its type rather than a value of it. |
+| `query_symbols` / `query_symbol` | Written bindings and their names, kinds, types, and definitions, including locals, parameters, fields, enum members, and union variants. The checker has no symbol for a variant, so a snapshot adds one for each declared variant and one for each union type's (`add_query_variants`). Each also has its whole written declaration (`extent`, from its first attribute; the name alone for a binding with no declaration, such as a loop binding) and `parent`, the innermost other written binding whose extent contains its own: a field's record, a member's enum, a parameter's, local's, or loop binding's procedure. A written binding is spelled as an identifier, so generated declarations named after their syntax, such as a capture literal's record, are omitted. `owner` is the type of an `impl` or `extend` member. `scope` is where a local, parameter, or loop binding can be named: the innermost block, statement, switch case, or procedure holding its name, and for a `foreach` binding the loop's body, since the iterable is checked before the loop binds, or for an `if (case ...)` binding the matched block. A generic parameter's is the whole record, interface, or `impl` block; a selected `when` branch is not one, since its braces open no scope. |
+| `query_documentation` | A binding's doc comment, as `-doc` reads it, or what `PREDECLARED_BUILTINS` says of a predeclared procedure; caller-owned. False when there are none. |
+| `query_at` | Narrowest written node at a half-open byte offset; available symbol/type independently, including selected overloads or generic instances. `type_value` marks a node that denotes its type rather than a value of it, and `label` a name that declares something with no symbol, such as a parameter of a procedure type or an interface's slot, so it is no use of another binding. |
 | `query_selector_operand` | The written operand of the selector whose name holds an offset, described as `query_at` describes a node. Parentheses are not part of an operand's span, so `(outer).x` gives `outer`. An implicit dereference is skipped: `p.m()` through a pointer gives `p`, whose own members come first. Instances merge as in `query_at`: an unchecked generic template adds nothing, and only instances that disagree hide a part. |
 | `query_visible` | Bindings an unqualified name can reach at an offset, innermost first: locals whose `scope` holds the offset and whose name ends before it, then the file's package scope with its imports, then the predeclared names. Shadowed names are omitted. With `named`, only what that name reaches. Caller-owned. |
 | `query_implicit_names` | Member names reached by name where no use spells them: those the compiler looks up itself (`call`, iteration and its associated types, `format`, `hash`, `len`) and the slot names and selected members of every interface the program uses, wherever a requirement spells them. |
@@ -2215,7 +2237,7 @@ including after destroying and reinitializing a session.
 | `query_definition` | Snapshot-scoped written location; false for builtins/synthetic bindings without definitions. |
 | `query_references` | Exact-binding named uses, deduplicated across generic/static-loop clones; excludes implicit operations. A captured name read in its capture literal's body is a use of the capture, not of the record field lowering reads. `include_definition` defaults to false. Caller owns the array and must `delete` it with the query allocator. |
 | `query_implementations` | The declared types the program needed to satisfy an interface, each written type once, in no order. Caller owns the array. |
-| `query_signatures` | Procedure/group signatures: the written text and parameter names. A generic template's are both its written syntax's. |
+| `query_signatures` | Procedure/group signatures: the written text and parameter names. A generic template's are both its written syntax's, a bundled package's built-in's its `@(intrinsic)` declaration's, and a predeclared one's from `PREDECLARED_BUILTINS`. |
 | `query_diagnostics` | Captured severity, code, message, labels, locations, and notes. Snapshot before emission to capture checking diagnostics; later emission cannot alter that view. |
 
 See [queries.odin](../src/queries.odin) for full signatures. Except for reference
@@ -2276,9 +2298,11 @@ sufficient.
 
 The CLI uses batch checking and allocates no package cache. The opt-in
 incremental API reuses only static graphs without selected providers. A graph is
-static when no `import` sits inside a file-scope `when`; then each package
-settles its own `when` selection, which reads only that package and what it
-imports, after preparing its declarations and before any dependent is prepared.
+static when no `import` sits inside a file-scope `when` that is still to be
+settled; then each package settles its own `when` selection, which reads only that
+package and what it imports, after preparing its declarations and before any
+dependent is prepared. A `when` that holds an import and asks only which build this
+is, as `LOKE_OS == .Linux`, settles as its file is loaded (`activate_loaded_items`).
 Batch checks take the same path, and the bundled library's platform `when`
 blocks no longer force a full check. Whole-program provenance/provider analysis,
 entry/export validation, and finalization still run; LLVM emission remains
@@ -2315,7 +2339,9 @@ Full-check fallbacks are:
   batch, documentation, and executable checking.
 - Added/removed files or packages; changed manifests, collection roots, package
   clauses, file attributes, or import paths/aliases.
-- An `import` inside a file-scope `when`, or selected providers.
+- An `import` inside a file-scope `when` whose condition names a declaration, or
+  selected providers.
+- An edit to a file with an `import` inside any file-scope `when`.
 - Source read, UTF-8, or BOM failures; unavailable checkpoints.
 - Syntax errors in an edited file when the restored boundary holds warnings. A
   batch reports syntax errors while loading, before any checking, so they
@@ -2326,7 +2352,10 @@ Semantic errors and syntax errors in an edited file may retain an unaffected
 prefix and are retried after repair. A full check whose sources have syntax
 errors keeps no checkpoints, so the check after the repair is full as well.
 Fallbacks rebuild eligible checkpoints. Images have a 64 MiB payload limit;
-oldest boundaries are evicted first and oversized images are not cached.
+oldest boundaries are evicted first and oversized images are not cached. The
+exception is the boundary before the earliest package the last edit changed, which
+may take 1 GiB and is kept over later ones: a program past some 40,000 lines
+has no smaller one, as its whole syntax is loaded before the first package is checked.
 `session_check_stats` reports package reuse, semantic-arena usage, and image
 payload, excluding metadata, other arenas, and OS overhead. These are accounting
 counters, not working-set measurements.
@@ -2339,6 +2368,11 @@ provenance analysis, about 43 ms, which runs over every checked body,
 including the bundled library's. The checkpoint images took about 57 MiB, and
 the first check about 45 ms longer to capture them. Equivalence and cost
 evaluation continues in [Compiler services](future-plans.md#compiler-services).
+
+On a program of 130,000 lines, an edit to its last package is checked again in 0.5
+seconds instead of 2.2, and one to a package in the middle in 1.7 (2026-12-28). The
+image takes 0.9 GiB for the first and 0.4 for the second, and the snapshot after it
+0.5 seconds.
 
 ## Language server
 
@@ -2360,6 +2394,7 @@ The server never duplicates the front end: every result comes from the
 | `calls.odin` | Call hierarchy and go to implementation, across roots. |
 | `rename.odin` | References and rename across roots, and rename's refusals. |
 | `tools.odin` | Formatting and the documentation command, through `-fmt` and `-api`. |
+| `actions.odin` | Quick fixes, from the [corrections](#corrections) of the root's diagnostics. |
 | `paths.odin` | `file:` URIs, path keys, UTF-8/UTF-16 positions, and a snapshot location as a protocol location and range. |
 
 A reader thread frames stdin into an inbox. The main thread runs checks, so it
@@ -2412,7 +2447,8 @@ back. An unsaved document stays an overlay.
 
 `check_root` defers the whole-program analyses, which take most of a check: on a
 program of 130,000 lines, 9 of 11 seconds (2026-12-22), so an edit there is
-answered in 3 to 5 seconds instead of 13. When nothing else is left to do,
+answered in 3 to 5 seconds instead of 13. An edit that arrives meanwhile abandons
+the check (`poll_edits`), as its answers would be superseded. When nothing else is left to do,
 `analyze_root` runs them. Between bodies it handles arrived messages through
 `Server.poll` and answers requests from the snapshot `check_root` left; an edit
 to the root, or a request that needs another root checked, abandons the
@@ -2459,6 +2495,11 @@ package-level declarations with their fields and enum members as children. Kinds
 after `Array` are sent only to a client that lists them in
 `symbolKind.valueSet`; others get `Class` for a struct and `Constant` for an
 enum member.
+
+Quick fixes come from the results `collect_results` kept, whose corrections have client
+positions already; one that would edit the bundled library is left out there. A
+generic body is reported once for each of its copies, and what corrects one, such as a
+conversion to its `T`, may not suit the next, so copies that disagree get none.
 
 Completion and signature help lex the document with the compiler's lexer to find
 the cursor's context, then ask the snapshot. Neither answers inside a comment or

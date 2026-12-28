@@ -9,8 +9,6 @@
 // (comments.md "Formatting").
 package lokec
 
-import "core:fmt"
-import "core:slice"
 import "core:strings"
 
 // The exit status is `rewrite_files`', where a file also fails by not being
@@ -36,27 +34,21 @@ migrate_source :: proc(c: ^Compiler, file: u32) -> (string, bool) {
 		return strings.clone(text), true
 	}
 
-	edits := make([dynamic]Migrate_Edit, context.temp_allocator)
+	edits := make([dynamic]Text_Edit, context.temp_allocator)
 	for spelling in ast.earlier_spellings {
 		migrate_spelling(c, file, spelling, &edits)
 	}
 	for written in ast.earlier_slices {
-		// `&mut` goes as one word unless a comment sits inside it.
-		if strings.trim_space(text[written.amp.hi:written.keyword.lo]) == "" {
-			append(&edits, removal(text, Span{lo = written.amp.lo, hi = written.keyword.hi}))
-		} else {
-			append(&edits, removal(text, written.amp), removal(text, written.keyword))
-		}
-		// `a[ lo:hi]`, or a bound on the next line, already has the separator
-		// `mut` needs after it.
-		spaced := strings.index_byte(" \t\r\n", text[written.open]) >= 0
-		append(&edits, Migrate_Edit{written.open, written.open, spaced ? "mut" : "mut "})
+		append(&edits, ..mutable_slice_edits(text, written))
 	}
 	if c.error_count > errors {
 		return "", false
 	}
-	migrated, applied := apply_edits(c, file, edits[:])
+	// Two edits overlap only where an earlier spelling is written inside a record's
+	// attributes, which moving them would carry along unrewritten.
+	migrated, overlapping, applied := apply_edits(text, edits[:])
 	if !applied {
+		errorf(c, overlapping, "L0752", "`-migrate` cannot move a record's attributes while an earlier spelling is written inside them; move the outer ones by hand")
 		return "", false
 	}
 
@@ -81,38 +73,29 @@ migrate_source :: proc(c: ^Compiler, file: u32) -> (string, bool) {
 	return migrated, true
 }
 
-// Replaces `text[lo:hi]`; an insertion has `lo == hi`.
-@(private = "file")
-Migrate_Edit :: struct {
-	lo, hi: u32,
-	text:   string,
-}
-
-// Two edits overlap only where an earlier spelling is written inside a record's
-// attributes, which moving them would carry along unrewritten.
-@(private = "file")
-apply_edits :: proc(c: ^Compiler, file: u32, edits: []Migrate_Edit) -> (string, bool) {
-	text := c.sources[file].text
-	// An insertion comes before a removal that starts where it is.
-	slice.sort_by(edits, proc(a, b: Migrate_Edit) -> bool { return a.lo < b.lo || a.lo == b.lo && a.hi < b.hi })
-	out := strings.builder_make()
-	at: u32 = 0
-	for edit in edits {
-		if edit.lo < at {
-			strings.builder_destroy(&out)
-			errorf(c, Span{file = file, lo = edit.lo, hi = edit.hi}, "L0752", "`-migrate` cannot move a record's attributes while an earlier spelling is written inside them; move the outer ones by hand")
-			return "", false
-		}
-		strings.write_string(&out, text[at:edit.lo])
-		strings.write_string(&out, edit.text)
-		at = edit.hi
+// `&mut a[lo:hi]` into `a[mut lo:hi]`, in temporary memory.
+@(private)
+mutable_slice_edits :: proc(text: string, written: Earlier_Slice) -> []Text_Edit {
+	edits := make([dynamic]Text_Edit, context.temp_allocator)
+	// `&mut` goes as one word unless a comment sits inside it.
+	if strings.trim_space(text[written.amp.hi:written.keyword.lo]) == "" {
+		append(&edits, removal(text, Span{written.amp.file, written.amp.lo, written.keyword.hi}))
+	} else {
+		append(&edits, removal(text, written.amp), removal(text, written.keyword))
 	}
-	strings.write_string(&out, text[at:])
-	return strings.to_string(out), true
+	append(&edits, inserted_mut(text, Span{written.amp.file, written.open, written.open}))
+	return edits[:]
+}
+
+// `mut` where a slice's `[` ends. `a[ lo:hi]`, or a bound on the next line, already has
+// the separator it needs after it.
+@(private)
+inserted_mut :: proc(text: string, at: Span) -> Text_Edit {
+	return Text_Edit{at, strings.index_byte(" \t\r\n", text[at.lo]) >= 0 ? "mut" : "mut "}
 }
 
 @(private = "file")
-migrate_spelling :: proc(c: ^Compiler, file: u32, spelling: Earlier_Spelling, edits: ^[dynamic]Migrate_Edit) {
+migrate_spelling :: proc(c: ^Compiler, file: u32, spelling: Earlier_Spelling, edits: ^[dynamic]Text_Edit) {
 	text := c.sources[file].text
 	has_keyword := spelling.keyword.hi > spelling.keyword.lo
 	has_groups := spelling.groups.hi > spelling.groups.lo
@@ -127,13 +110,9 @@ migrate_spelling :: proc(c: ^Compiler, file: u32, spelling: Earlier_Spelling, ed
 	}
 
 	// The tree holds what is written on the declaration, then what moves.
-	name := d.names[0].span.lo
 	moved := make([dynamic]string, context.temp_allocator)
-	last_written: Maybe(u32)
 	for attribute in d.attributes {
-		if attribute.span.lo < name {
-			last_written = attribute.span.hi
-		} else {
+		if attribute.span.lo > d.names[0].span.lo {
 			append(&moved, text[attribute.span.lo:attribute.span.hi])
 		}
 	}
@@ -160,13 +139,7 @@ migrate_spelling :: proc(c: ^Compiler, file: u32, spelling: Earlier_Spelling, ed
 	}
 	list := strings.join(moved[:], ", ", context.temp_allocator)
 
-	// Into the declaration's last group, or a group of their own.
-	if at, written := last_written.?; written {
-		append(edits, Migrate_Edit{at, at, fmt.tprintf(", %s", list)})
-	} else {
-		append(edits, Migrate_Edit{name, name, fmt.tprintf("@(%s) ", list)})
-	}
-
+	append(edits, attribute_edit(d, list))
 	if has_keyword {
 		append(edits, removal(text, spelling.keyword))
 	}
@@ -180,7 +153,7 @@ migrate_spelling :: proc(c: ^Compiler, file: u32, spelling: Earlier_Spelling, ed
 // parse puts a token after `span` and `package` before it, so no scan here runs
 // off the text, and the lexer makes every `\r` begin a `\r\n`.
 @(private = "file")
-removal :: proc(text: string, span: Span) -> Migrate_Edit {
+removal :: proc(text: string, span: Span) -> Text_Edit {
 	is_space :: proc(b: u8) -> bool { return b == ' ' || b == '\t' }
 	is_word :: proc(b: u8) -> bool { return b == '_' || b >= 0x80 || (b >= '0' && b <= '9') || (b | 0x20 >= 'a' && b | 0x20 <= 'z') }
 	lo, after := span.lo, span.hi
@@ -189,7 +162,7 @@ removal :: proc(text: string, span: Span) -> Migrate_Edit {
 	}
 	if text[after] != '\n' && text[after] != '\r' {
 		// `union@(zero=a)where` must not become one word.
-		return Migrate_Edit{lo, after, is_word(text[lo - 1]) && is_word(text[after]) ? " " : ""}
+		return Text_Edit{Span{span.file, lo, after}, is_word(text[lo - 1]) && is_word(text[after]) ? " " : ""}
 	}
 	for is_space(text[lo - 1]) {
 		lo -= 1
@@ -197,5 +170,5 @@ removal :: proc(text: string, span: Span) -> Migrate_Edit {
 	if text[lo - 1] == '\n' {
 		after += text[after] == '\r' ? 2 : 1
 	}
-	return Migrate_Edit{lo, after, ""}
+	return Text_Edit{Span{span.file, lo, after}, ""}
 }

@@ -4,6 +4,7 @@
 // without them, and none is made for a name that resolves.
 package lokec
 
+import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -63,6 +64,8 @@ other_spelling :: proc(word: string) -> string {
 		return "adding an element is a member, `values.append(value)`"
 	case "new", "malloc":
 		return "a value in an allocation of its own is made by `box(value)`"
+	case "public", "pub", "private", "export":
+		return "a declaration is private to its package unless `@(public)` is written before it"
 	case "delete", "free":
 		return "an owned value is released where its scope ends, or before that by `drop(value)`"
 	case "sizeof":
@@ -95,6 +98,31 @@ other_spelling :: proc(word: string) -> string {
 	return ""
 }
 
+// The one word that says in Loke what `word` says in another language, or "".
+exact_spelling :: proc(word: string) -> string {
+	switch word {
+	case "True":                 return "true"
+	case "False":                return "false"
+	case "this":                 return "self"
+	case "boolean":              return "bool"
+	case "float32":              return "f32"
+	case "float64", "double":    return "f64"
+	case "int8":                 return "i8"
+	case "int16":                return "i16"
+	case "int32":                return "i32"
+	case "int64":                return "i64"
+	case "uint8":                return "u8"
+	case "uint16":               return "u16"
+	case "uint32":               return "u32"
+	case "uint64":               return "u64"
+	case "isize":                return "int"
+	case "usize", "size_t":      return "uint"
+	case "sizeof":               return "size_of"
+	case "typeof":               return "type_of"
+	}
+	return ""
+}
+
 // The notes of an unknown name just reported at `span`. `types_only` says that
 // only a type could stand there.
 note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := false) {
@@ -103,6 +131,9 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 	}
 	if hint := other_spelling(name); hint != "" {
 		add_notef(k.c, NO_SPAN, "%s", hint)
+		if exact := exact_spelling(name); exact != "" {
+			fix_with(k.c, span, exact)
+		}
 		return
 	}
 	text := k.c.sources[span.file].text
@@ -111,13 +142,14 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 	if next == '.' {
 		if path := bundled_package_named(k.c, name); path != "" {
 			add_notef(k.c, NO_SPAN, "a bundled package has that name: `import \"%s\";`", path)
+			fix_import(k.c, span.file, path)
 			if committing(k.c) {
 				add_unbound_import(k.c, Unbound_Import{file = span.file, name = name, reported = true})
 			}
 			return
 		}
 	}
-	if note_member_in_reach(k, name, types_only) {
+	if note_member_in_reach(k, name, span, types_only) {
 		return
 	}
 	near := near_name(name)
@@ -130,18 +162,29 @@ note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := f
 	}
 	// A type or a procedure is likelier to be a bundled package's than a slip.
 	slip := near.best != "" && !types_only && next != '('
-	if slip || !note_bundled_declaration(k, name) {
-		note_near_name(k.c, near)
+	if slip || !note_bundled_declaration(k, name, span) {
+		note_near_name(k.c, near, span)
 		if after := strings.trim_left_space(text[span.hi:]); near.best == "" && !types_only && len(after) > 1 && after[0] == '=' && after[1] != '=' {
 			add_notef(k.c, NO_SPAN, "a variable is declared by `%s := value;`", name)
+			if starts_line(text, span.lo) {
+				equals := span.hi + u32(strings.index_byte(text[span.hi:], '='))
+				add_fix(k.c, fmt.tprintf("Declare `%s`", name), Text_Edit{Span{span.file, equals, equals + 1}, ":="})
+			}
 		}
 	}
+}
+
+// Whether only blanks stand before the byte `at` on its line.
+@(private = "file")
+starts_line :: proc(text: string, at: u32) -> bool {
+	line := strings.last_index_byte(text[:at], '\n') + 1
+	return strings.trim_space(text[line:at]) == ""
 }
 
 // `name` as a member of `self`, or of an enum declared here, which is reached only
 // through it.
 @(private = "file")
-note_member_in_reach :: proc(k: ^Checker, name: string, types_only: bool) -> bool {
+note_member_in_reach :: proc(k: ^Checker, name: string, span: Span, types_only: bool) -> bool {
 	id := intern_identifier(k.c, name)
 	if self := symbol_of(k.c, lookup_symbol(k.scope, intern_identifier(k.c, "self"))); self != nil && self.kind == .Parameter {
 		type := self.type
@@ -151,10 +194,11 @@ note_member_in_reach :: proc(k: ^Checker, name: string, types_only: bool) -> boo
 		member := symbol_of(k.c, find_member(k, type, id))
 		if struct_field_named(k.c, type, id) != INVALID_SYMBOL || member != nil && member.has_receiver {
 			add_notef(k.c, NO_SPAN, "did you mean `self.%s`?", name)
+			add_fix(k.c, fmt.tprintf("Write `self.%s`", name), Text_Edit{start_of(span), "self."})
 			return true
 		}
 	}
-	if note_associated_member(k, id, types_only) {
+	if note_associated_member(k, id, span, types_only) {
 		return true
 	}
 	owner := ""
@@ -171,6 +215,7 @@ note_member_in_reach :: proc(k: ^Checker, name: string, types_only: bool) -> boo
 	}
 	if owner != "" {
 		add_notef(k.c, NO_SPAN, "a member of `%s` is `%s.%s`, or `.%s` where the type is known", owner, owner, name, name)
+		add_fix(k.c, fmt.tprintf("Write `%s.%s`", owner, name), Text_Edit{start_of(span), strings.concatenate({owner, "."}, context.temp_allocator)})
 	}
 	return owner != ""
 }
@@ -179,7 +224,7 @@ note_member_in_reach :: proc(k: ^Checker, name: string, types_only: bool) -> boo
 // procedures reach only through the type. A type position cannot select from a generic
 // one, so its alias is declared beside the `impl` (design.md "Parametric aliases").
 @(private = "file")
-note_associated_member :: proc(k: ^Checker, id: Identifier_Id, types_only: bool) -> bool {
+note_associated_member :: proc(k: ^Checker, id: Identifier_Id, span: Span, types_only: bool) -> bool {
 	// A local declaration is resolved where it stands, which is in no block.
 	subject := k.impl_type != INVALID_TYPE ? k.impl_type : k.body.subject
 	member := symbol_of(k.c, find_member(k, subject, id))
@@ -195,6 +240,9 @@ note_associated_member :: proc(k: ^Checker, id: Identifier_Id, types_only: bool)
 		add_notef(k.c, NO_SPAN, "`%s` is a member of `%s`, which cannot be selected from here; declare it beside the `impl`, with a `$` before each parameter, and write `%s(...)`", name, owner, name)
 	} else {
 		add_notef(k.c, NO_SPAN, "a member of `%s` is reached through it: `%s.%s`", owner, owner, name)
+		if type_spelling_here(k, subject) != "" {
+			add_fix(k.c, fmt.tprintf("Write `%s.%s`", owner, name), Text_Edit{start_of(span), strings.concatenate({owner, "."}, context.temp_allocator)})
+		}
 	}
 	return true
 }
@@ -217,7 +265,7 @@ note_text_conversion :: proc(k: ^Checker, found, target: Type_Id) {
 // The bundled packages that declare `name`, which another package reaches only
 // through an import.
 @(private = "file")
-note_bundled_declaration :: proc(k: ^Checker, name: string) -> bool {
+note_bundled_declaration :: proc(k: ^Checker, name: string, span: Span) -> bool {
 	named := make([dynamic]string, context.temp_allocator)
 	for bundled in bundled_packages(k.c) {
 		if !declares(bundled, name) {
@@ -226,6 +274,7 @@ note_bundled_declaration :: proc(k: ^Checker, name: string) -> bool {
 		binding := last_path_name(bundled.path)
 		if sym := symbol_of(k.c, lookup_symbol(k.scope, intern_identifier(k.c, binding))); sym != nil && sym.kind == .Package_Alias {
 			add_notef(k.c, NO_SPAN, "did you mean `%s.%s`?", binding, name)
+			add_fix(k.c, fmt.tprintf("Write `%s.%s`", binding, name), Text_Edit{start_of(span), strings.concatenate({binding, "."}, context.temp_allocator)})
 			return true
 		}
 		append(&named, bundled.path)
@@ -238,6 +287,10 @@ note_bundled_declaration :: proc(k: ^Checker, name: string) -> bool {
 		named[0], len(named) == 1 ? " declares it" : strings.concatenate({" and `", named[1], "` declare it"}, context.temp_allocator),
 		named[0], last_path_name(named[0]), name,
 	)
+	for path in named {
+		qualifier := strings.concatenate({last_path_name(path), "."}, context.temp_allocator)
+		fix_import(k.c, span.file, path, Text_Edit{start_of(span), qualifier})
+	}
 	return true
 }
 
@@ -251,7 +304,7 @@ symbol_names_type :: proc(k: ^Checker, id: Symbol_Id) -> bool {
 
 // The nearest of what `type` holds by name: its fields, variants or members, and
 // what the visible `impl` and `extend` blocks give it.
-note_near_member :: proc(k: ^Checker, type: Type_Id, name: string) {
+note_near_member :: proc(k: ^Checker, type: Type_Id, name: string, span: Span) {
 	if info := type_of(k.c, type); info != nil && info.adapter_kind == .Indexed && name == ITERATION_ADAPTER_NAMES[.Reversed] {
 		note_indexed_reversal(k, info.key)
 		return
@@ -262,7 +315,7 @@ note_near_member :: proc(k: ^Checker, type: Type_Id, name: string) {
 	consider_members(k, &near, impl_member_table(k, .Extend, type, pkg))
 	consider_fields(k, &near, type)
 	if near.best != "" {
-		note_near_name(k.c, near)
+		note_near_name(k.c, near, span)
 		return
 	}
 	kind := type_kind(k.c, type_underlying(k.c, type))
@@ -317,7 +370,6 @@ note_float_remainder :: proc(k: ^Checker, lhs, rhs: Type_Id) {
 	add_notef(k.c, NO_SPAN, "`core:math` has the remainder of an `%s` division: `%s.%s(a, b)`", type_name(k.c, type), alias, name)
 }
 
-@(private = "file")
 note_held_value :: proc(c: ^Compiler, type: Type_Id) {
 	add_notef(
 		c, NO_SPAN, "`or_else` or `or_return` takes out what the `%s` holds, and a `switch` tells its cases apart",
@@ -369,14 +421,44 @@ container_spelling :: proc(kind: Type_Kind, name: string) -> string {
 }
 
 // As `note_near_member`, where only a field, enum member, or variant can stand.
-note_near_field :: proc(k: ^Checker, type: Type_Id, name: string) {
+note_near_field :: proc(k: ^Checker, type: Type_Id, name: string, span: Span) {
 	near := near_name(name)
 	consider_fields(k, &near, type)
-	note_near_name(k.c, near)
+	note_near_name(k.c, near, span)
+}
+
+// `impl Stack(T)`, whose subject is a pattern that binds `T`.
+note_unmarked_subject :: proc(k: ^Checker, call: ^Expr_Call) {
+	edits := make([dynamic]Text_Edit, context.temp_allocator)
+	for arg in call.args {
+		if name, is_name := arg.value.(^Expr_Ident); is_name && lookup_symbol(k.scope, name.name_id) == INVALID_SYMBOL {
+			append(&edits, Text_Edit{start_of(name.span), "$"})
+		}
+	}
+	if len(edits) > 0 {
+		add_notef(k.c, NO_SPAN, "a block for every instance of a generic type binds its parameters: `impl Name($T)`")
+		add_fix(k.c, "Bind it with `$`", ..edits[:])
+	}
+}
+
+// `++x;`, which is a sign written twice.
+note_prefix_step :: proc(c: ^Compiler, e: Expr) {
+	outer, signed := e.(^Expr_Unary)
+	if !signed || outer.op != .Plus && outer.op != .Minus {
+		return
+	}
+	inner, twice := outer.operand.(^Expr_Unary)
+	if !twice || inner.op != outer.op {
+		return
+	}
+	step := outer.op == .Plus ? " += 1" : " -= 1"
+	place := expr_span(inner.operand)
+	add_notef(c, NO_SPAN, outer.op == .Plus ? "one is added by `x += 1`" : "one is subtracted by `x -= 1`")
+	add_fix(c, fmt.tprintf("Write `%s`", step[1:]), Text_Edit{Span{place.file, outer.span.lo, place.lo}, ""}, Text_Edit{end_of(place), step})
 }
 
 // The nearest name `pkg` exports.
-note_near_export :: proc(k: ^Checker, pkg: ^Package, name: string) {
+note_near_export :: proc(k: ^Checker, pkg: ^Package, name: string, span: Span) {
 	switch name {
 	case "printf", "fprintf", "sprintf", "sprint", "format":
 		if pkg.key == "core:fmt" {
@@ -388,23 +470,64 @@ note_near_export :: proc(k: ^Checker, pkg: ^Package, name: string) {
 		}
 	}
 	near := near_name(name)
+	related := make([dynamic]string, context.temp_allocator)
 	for id, symbol in pkg.scope.names {
-		if sym := symbol_of(k.c, symbol); sym != nil && sym.public {
-			consider_name(&near, identifier_text(k.c, id))
+		if sym := symbol_of(k.c, symbol); sym != nil && sym.public && !symbol_is_test(sym) {
+			exported := identifier_text(k.c, id)
+			consider_name(&near, exported)
+			if share_a_word(name, exported) {
+				append(&related, exported)
+			}
 		}
 	}
-	note_near_name(k.c, near)
+	if near.best != "" {
+		note_near_name(k.c, near, span)
+		return
+	}
+	if len(related) > 0 && len(related) <= RELATED_NAMES {
+		slice.sort(related[:])
+		add_notef(k.c, NO_SPAN, "`%s` declares `%s`", pkg.key, strings.join(related[:], "`, `", context.temp_allocator))
+	}
+	listed := false
+	for bundled in bundled_packages(k.c) {
+		listed ||= bundled.path == pkg.key
+		// A procedure named by one plain word, `create`, is no sign of its package.
+		if len(related) == 0 && declares(bundled, name) && (strings.contains_rune(name, '_') || !declares_procedure(bundled, name)) {
+			add_notef(k.c, NO_SPAN, "`%s` declares a `%s`", bundled.path, name)
+		}
+	}
+	if listed {
+		dir, _ := strings.replace(pkg.key, ":", "/", 1, context.temp_allocator)
+		add_notef(k.c, NO_SPAN, "`%s/%s`, beside the compiler, lists what it declares", dir, INTERFACE_FILE)
+	}
+}
+
+// A report names at most this many declarations that share a word with the unknown one.
+@(private = "file")
+RELATED_NAMES :: 6
+
+// Whether two names have one of their `_`-separated words in common.
+@(private = "file")
+share_a_word :: proc(a, b: string) -> bool {
+	rest := a
+	for word in strings.split_iterator(&rest, "_") {
+		others := b
+		for other in strings.split_iterator(&others, "_") {
+			if strings.equal_fold(word, other) { return true }
+		}
+	}
+	return false
 }
 
 // The nearest parameter of the procedure a call named.
-note_near_parameter :: proc(k: ^Checker, parameters: []Symbol_Id, name: string) {
+note_near_parameter :: proc(k: ^Checker, parameters: []Symbol_Id, name: string, span: Span) {
 	near := near_name(name)
 	for id in parameters {
 		if sym := symbol_of(k.c, id); sym != nil {
 			consider_name(&near, identifier_text(k.c, sym.name))
 		}
 	}
-	note_near_name(k.c, near)
+	note_near_name(k.c, near, span)
 }
 
 @(private = "file")
@@ -427,15 +550,16 @@ consider_fields :: proc(k: ^Checker, near: ^Near_Name, type: Type_Id) {
 @(private = "file")
 consider_members :: proc(k: ^Checker, near: ^Near_Name, members: []Symbol_Id) {
 	for id in members {
-		if sym := symbol_of(k.c, id); member_is_visible(k, sym) && sym.hook == .None {
+		// An enum's members have no visibility of their own.
+		if sym := symbol_of(k.c, id); sym != nil && (sym.kind == .Enum_Member || member_is_visible(k, sym)) && sym.hook == .None {
 			consider_name(near, identifier_text(k.c, sym.name))
 		}
 	}
 }
 
 // Where a value of type `given` cannot stand as `target`: how a union takes it, or
-// how what a failable result holds is taken out.
-note_wrapped_value :: proc(k: ^Checker, given, target: Type_Id) {
+// how what a failable result holds is taken out. `e` is the value, where one is written.
+note_wrapped_value :: proc(k: ^Checker, given, target: Type_Id, e: Expr = nil) {
 	if type_is_union(k.c, target) {
 		info := underlying_info(k.c, target)
 		found := -1
@@ -451,6 +575,9 @@ note_wrapped_value :: proc(k: ^Checker, given, target: Type_Id) {
 		if found >= 0 {
 			name := union_variant_name(k.c, target, found)
 			add_notef(k.c, NO_SPAN, "`%s` holds it as `.%s(value)`", type_name(k.c, target), name)
+			if e != nil {
+				fix_wrapped(k.c, e, fmt.tprintf(".%s(", name), ")")
+			}
 		}
 		return
 	}
@@ -545,9 +672,10 @@ consider_name :: proc(near: ^Near_Name, candidate: string) {
 }
 
 @(private = "file")
-note_near_name :: proc(c: ^Compiler, near: Near_Name) {
+note_near_name :: proc(c: ^Compiler, near: Near_Name, span: Span) {
 	if near.best != "" {
 		add_notef(c, NO_SPAN, "did you mean `%s`?", near.best)
+		fix_with(c, span, near.best)
 	}
 }
 
@@ -577,14 +705,39 @@ edit_distance :: proc(a, b: string, limit: int) -> int {
 	return min(rows[len(a) % 3][len(b)], limit + 1)
 }
 
+// `path` from one of the directories above the importing file's, where a package is.
+@(private = "file")
+package_nearby :: proc(c: ^Compiler, path: string, at: Span) -> string {
+	source := span_source(c, at)
+	if source == nil {
+		return ""
+	}
+	dir, tail := path_dir(source.path, context.temp_allocator), path
+	for strings.has_prefix(tail, "../") { tail = tail[3:] }
+	tail = strings.trim_prefix(tail, "./")
+	for above in ([]string{"./", "../", "../../"}) {
+		candidate := strings.concatenate({above, tail}, context.temp_allocator)
+		if found := join_path({dir, candidate}, context.temp_allocator); is_source_directory(c, found) && len(package_sources(c, found)) > 0 {
+			return candidate
+		}
+	}
+	return ""
+}
+
 // The bundled package an import of the missing `path` may have meant: one with its
 // last name, or with a name spelled nearly alike.
-note_missing_import :: proc(c: ^Compiler, path: string) {
-	if strings.has_prefix(path, ".") || strings.contains(path, ":") && !strings.has_prefix(path, "core:") {
+note_missing_import :: proc(c: ^Compiler, path: string, at: Span) {
+	if strings.contains(path, ":") && !strings.has_prefix(path, "core:") {
 		return
 	}
 	name := last_path_name(path)
-	meant := bundled_package_named(c, name)
+	meant := strings.contains(path, ":") ? "" : package_nearby(c, path, at)
+	if meant == "" && strings.has_prefix(path, ".") {
+		return
+	}
+	if meant == "" {
+		meant = bundled_package_named(c, name)
+	}
 	if meant == "" {
 		near := near_name(name)
 		for bundled in bundled_packages(c) {
@@ -597,6 +750,10 @@ note_missing_import :: proc(c: ^Compiler, path: string) {
 	}
 	if meant != "" {
 		add_notef(c, NO_SPAN, "did you mean `import \"%s\";`?", meant)
+		if quote := strings.index_byte(span_text(c, at), '"'); quote >= 0 {
+			lo := at.lo + u32(quote)
+			fix_with(c, Span{at.file, lo, lo + u32(len(path)) + 2}, fmt.tprintf("\"%s\"", meant))
+		}
 	}
 }
 

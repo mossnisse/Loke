@@ -230,7 +230,7 @@ session_incremental_discovery_changes_use_full_checks :: proc(t: ^testing.T) {
 
 @(test)
 session_incremental_cache_limit_evicts_old_boundaries :: proc(t: ^testing.T) {
-	cache := Package_Check_Cache{allocator = context.allocator}
+	cache := Package_Check_Cache{allocator = context.allocator, edited = -1}
 	c := Compiler{package_cache = &cache}
 	defer destroy_compilation(&c)
 	defer destroy_package_cache(&cache)
@@ -243,6 +243,16 @@ session_incremental_cache_limit_evicts_old_boundaries :: proc(t: ^testing.T) {
 	testing.expect_value(t, cache.entries[0].index, 2)
 	testing.expect(t, cache.bytes <= MAX_PACKAGE_CACHE_BYTES)
 	testing.expect(t, len(cache.entries[0].blocks) > 1)
+	// Past the limit only the boundary before the edited package is kept, and it is not
+	// given up for a later one.
+	_ = make([]u8, MAX_PACKAGE_CACHE_BYTES, c.semantic_allocator)
+	cache.edited = 6
+	for index in 5 ..< 8 { cache_package_checkpoint(&c, index) }
+	testing.expect_value(t, slice.last(cache.entries[:]).index, 6)
+	cache.edited = 7
+	cache_package_checkpoint(&c, 7)
+	testing.expect_value(t, slice.last(cache.entries[:]).index, 7)
+	testing.expect(t, cache.bytes <= MAX_EDITED_CACHE_BYTES)
 	destroy_package_cache(&cache)
 	virtual.arena_check_temp(&c.semantic_arena)
 	testing.expect(t, len(cache.entries) == 0 && cache.bytes == 0)
@@ -431,6 +441,80 @@ two :: proc() -> int { parallel { } return d.WIDTH; }`
 		if edit != 0 && !write_session_source(t, second, strings.concatenate({second_text, "\nother :: 2;"}, context.temp_allocator)) { return }
 		expect_session_matches_fresh(t, &s, path, config, true)
 		testing.expectf(t, slice.contains(session_check_stats(&s).reused_packages, dep), "edit %d did not reuse the dependency", edit)
+	}
+}
+
+// An import under a condition on the build alone is known before any package is
+// prepared, so it costs a program none of its reuse; what the program calls
+// `LOKE_OS` itself, or any other name, is not.
+@(test)
+a_when_on_the_build_settles_with_its_package :: proc(t: ^testing.T) {
+	Case :: struct { source: string, static, checks: bool }
+	cases := []Case {
+		{`when (LOKE_OS == .Windows) { import "core:math"; } else { import "core:math"; } x := math.PI;`, true, true},
+		{`when (!LOKE_DEBUG && LOKE_ARCH != .Arm64) { import "core:math"; } else when (LOKE_ENDIAN == .Big) { import "core:math"; }`, true, true},
+		{`when (LOKE_ENDIAN == .Little) { when (LOKE_VENDOR == .Loke) { import "core:math"; x := math.PI; } }`, true, true},
+		{`when (LOKE_ENDIAN == .Little) { when (WIDE) { import "core:math"; } } WIDE :: true;`, false, true},
+		{`when (LOKE_ENDIAN == .Little) { X :: 1; } else { import "core:math"; WIDE :: true; } when (X == 1) { Y :: 2; }`, true, true},
+		{`LOKE_OS :: 3; when (LOKE_OS == 3) { import "core:math"; } x := math.PI;`, false, true},
+		{`when (LOKE_OS == .Nowhere) { import "core:math"; }`, true, false},
+		{`when (LOKE_NOTHING == 1) { import "core:math"; }`, false, false},
+		// The library's own platform code.
+		{`import "core:fs"; import "core:process"; import "core:term"; import "core:thread"; import "core:time"; import "core:random";`, true, true},
+	}
+	root := session_fixture(t, "build-whens")
+	if root == "" { return }
+	defer remove_tree(root)
+	path := join_path({root, "main.loke"}, context.temp_allocator)
+	for entry in cases {
+		if !write_session_source(t, path, strings.concatenate({"package main;\n", entry.source, "\nmain :: proc() {}\n"}, context.temp_allocator)) { return }
+		s: Compilation_Session
+		defer destroy_session(&s)
+		testing.expect(t, init_session(&s, session_test_config()))
+		testing.expectf(t, check_session(&s, path) == entry.checks, "%s", entry.source)
+		testing.expectf(t, entry.checks || s.compiler.error_count == 1, "%s: %d errors", entry.source, s.compiler.error_count)
+		testing.expectf(t, s.compiler.static_graph == entry.static, "%s", entry.source)
+	}
+}
+
+// Whenever a check is abandoned, the next one finds what a fresh one finds, and reuses
+// the packages that were finished.
+@(test)
+session_incremental_check_can_be_abandoned :: proc(t: ^testing.T) {
+	root := session_fixture(t, "abandoned-check")
+	if root == "" { return }
+	defer remove_tree(root)
+	if !testing.expect(t, os.make_directory_all(join_path({root, "lib"}, context.temp_allocator)) == nil) { return }
+	path := join_path({root, "main.loke"}, context.temp_allocator)
+	main_text := `package main; import "core:fmt"; import "lib"; first :: proc() {} second :: proc() {} main :: proc() { fmt.println(lib.size()); }`
+	if !write_session_source(t, join_path({root, "lib", "lib.loke"}, context.temp_allocator), "@(public) package lib; size :: proc() -> int { return 3; }") { return }
+	Polls :: struct { count, stop: int }
+	poll :: proc(data: rawptr) -> bool {
+		polls := (^Polls)(data)
+		polls.count += 1
+		return polls.count == polls.stop
+	}
+	config := session_test_config()
+	s: Compilation_Session
+	defer destroy_session(&s)
+	testing.expect(t, init_session(&s, config))
+	if !write_session_source(t, path, main_text) { return }
+	all: Polls
+	testing.expect(t, check_session_incremental(&s, path, poll = poll, poll_data = &all))
+	testing.expect(t, all.count > 10)
+	destroy_session(&s)
+	testing.expect(t, init_session(&s, config))
+	for step in 0 ..= 12 {
+		text := step % 2 == 0 ? main_text : strings.concatenate({main_text, " extra :: proc() {}"}, context.temp_allocator)
+		if !write_session_source(t, path, text) { return }
+		// The first one stops a full check, and the others one that reuses packages.
+		some := Polls{stop = step == 0 ? all.count - 1 : 1 + step % 4}
+		testing.expect(t, !check_session_incremental(&s, path, defer_analysis = true, poll = poll, poll_data = &some))
+		_, captured := session_snapshot(&s)
+		testing.expect(t, s.compiler.check_abandoned && !captured, "an abandoned check has a result")
+		if step % 3 == 0 { continue }
+		expect_session_matches_fresh(t, &s, path, config, true)
+		testing.expect_value(t, len(session_check_stats(&s).rechecked_packages), 1)
 	}
 }
 

@@ -241,9 +241,11 @@ check_stmt :: proc(k: ^Checker, stmt: Stmt) -> Flow_Info {
 
 	case ^Stmt_Expr:
 		for expr in s.exprs {
+			errors := k.c.error_count
 			check_expr(k, expr)
-			if expr != nil && !expression_statement_has_effect(k.c, expr) {
+			if expr != nil && !expr_has_error(expr) && k.c.error_count == errors && !expression_statement_has_effect(k.c, expr) {
 				errorf(k.c, expr_span(expr), "L0313", "this expression statement has no effect")
+				note_prefix_step(k.c, expr)
 			}
 			report_discarded_required_results(k, expr)
 		}
@@ -1661,8 +1663,12 @@ check_condition :: proc(k: ^Checker, cond: Expr) -> bool {
 		#partial switch underlying_kind(k.c, type) {
 		case .Int, .Float:
 			add_notef(k.c, NO_SPAN, "a number is compared, as in `value != 0`")
-		case .Pointer, .C_Pointer, .Raw_Pointer:
+			fix_followed(k.c, cond, " != 0")
+		case .Pointer:
+			add_notef(k.c, NO_SPAN, "a `%s` always points at something; one that may not is an `Option`", type_name(k.c, type))
+		case .C_Pointer, .Raw_Pointer:
 			add_notef(k.c, NO_SPAN, "a pointer is compared, as in `value != nil`")
+			fix_followed(k.c, cond, " != nil")
 		case .Union:
 			if shape, fallible := fallible_of(k.c, type); fallible {
 				add_notef(k.c, NO_SPAN, "a union is tested by its variant, as in `if (case .%s = value)`", union_variant_name(k.c, type, shape.success))
@@ -1850,6 +1856,10 @@ check_branch :: proc(k: ^Checker, s: ^Stmt_Branch) -> Flow_Info {
 			report_expansion_branch(k, s)
 		} else {
 			errorf(k.c, s.span, "L0368", "`%s` is only valid inside a loop", s.kind == .Break ? "break" : "continue")
+			if s.kind == .Break {
+				add_notef(k.c, NO_SPAN, "a `case` ends where the next one begins, so a `switch` needs none")
+				add_fix(k.c, "Remove `break`", Text_Edit{s.span, ""})
+			}
 		}
 		return FLOWS
 	}

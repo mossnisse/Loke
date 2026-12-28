@@ -4,6 +4,7 @@ package lokec
 
 import "core:mem/virtual"
 import "core:slice"
+import "core:strings"
 import "core:sync"
 
 Snapshot_Id :: distinct u64
@@ -57,13 +58,16 @@ Query_Diagnostic :: struct {
 	code, message, label: string,
 	location: Query_Location,
 	notes: []Query_Note,
+	fixes: []Fix,
 }
 // `type_value` is set when the node denotes `type` itself, as `Color` in
-// `Color.Red`, rather than a value of it.
-Query_Position :: struct { location: Query_Location, symbol: Symbol_Handle, type: Type_Handle, type_value: bool }
-// One name that may follow `operand.`. A union variant has no symbol; its type
-// is its payload's, or zero when it has none. Nor has an operation the compiler
-// checks itself, such as `text.copy()`: `signature` says what it is.
+// `Color.Red`, rather than a value of it. `label` is set at a name that declares
+// something with no symbol, a parameter of a procedure type for one, so that it
+// is no use of another binding.
+Query_Position :: struct { location: Query_Location, symbol: Symbol_Handle, type: Type_Handle, type_value, label: bool }
+// One name that may follow `operand.`. A union variant's type is its payload's, or
+// zero when it has none. An operation the compiler checks itself, such as
+// `text.copy()`, has no symbol: `signature` says what it is.
 Query_Member :: struct { name: string, symbol: Symbol_Handle, type: Type_Handle, variant: bool, signature: string }
 
 @(private = "file")
@@ -122,6 +126,7 @@ query_file :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, path
 	return file, found
 }
 
+// In the order `lokec` prints them, each mistake once, with the notes of its repeats.
 query_diagnostics :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot) -> ([]Query_Diagnostic, bool) {
 	if !valid_snapshot(s, snapshot.id) { return nil, false }
 	return s.queries.diagnostics, true
@@ -218,6 +223,7 @@ query_implementations :: proc(s: ^Compilation_Session, handle: Symbol_Handle, al
 // it. The caller owns the text. False when there are none.
 query_documentation :: proc(s: ^Compilation_Session, handle: Symbol_Handle, allocator := context.allocator) -> (string, bool) {
 	symbol, found := query_symbol(s, handle)
+	if builtin := predeclared_builtin(&s.compiler, handle.id); found && builtin.about != "" { return strings.clone(builtin.about, allocator), true }
 	if !found || !symbol.documentable { return "", false }
 	context.allocator = allocator
 	text := doc_comment(&s.compiler, symbol.extent.span)
@@ -265,10 +271,10 @@ occurrence_at :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, l
 	for occurrence in occurrences[first + 1:at + 1] {
 		merge_occurrence(s, &best, occurrence, &symbol_conflict, &type_conflict)
 	}
-	if best.span.file == NO_FILE || (best.symbol == INVALID_SYMBOL && best.type == INVALID_TYPE) { return {}, false }
+	if best.span.file == NO_FILE || (best.symbol == INVALID_SYMBOL && best.type == INVALID_TYPE && !best.label) { return {}, false }
 	return Query_Position{
 		Query_Location{s.snapshot, best.span}, Symbol_Handle{s.snapshot, best.symbol}, Type_Handle{s.snapshot, best.type},
-		best.type_value && best.type != INVALID_TYPE,
+		best.type_value && best.type != INVALID_TYPE, best.label,
 	}, true
 }
 
@@ -278,6 +284,7 @@ occurrence_at :: proc(s: ^Compilation_Session, snapshot: Compilation_Snapshot, l
 @(private = "file")
 merge_occurrence :: proc(s: ^Compilation_Session, best: ^Query_Occurrence, occurrence: Query_Occurrence, symbol_conflict, type_conflict: ^bool) {
 	best.type_value ||= occurrence.type_value
+	best.label ||= occurrence.label
 	if occurrence.type != INVALID_TYPE && !type_conflict^ {
 		if best.type == INVALID_TYPE { best.type = occurrence.type }
 		else if occurrence.type != best.type { best.type, type_conflict^ = INVALID_TYPE, true }
@@ -384,7 +391,7 @@ query_members :: proc(s: ^Compilation_Session, operand: Query_Position, file: u3
 		if info := underlying_info(c, subject); info != nil {
 			#partial switch info.kind {
 			case .Enum: for member in info.fields { list_member(&m, member, false) }
-			case .Union: list_variants(&m, info)
+			case .Union: list_variants(&m, type_underlying(c, subject))
 			}
 		}
 		list_type_members(&m, subject, false)
@@ -464,10 +471,12 @@ add_operation :: proc(m: ^Member_List, name, signature: string) {
 }
 
 @(private = "file")
-list_variants :: proc(m: ^Member_List, info: ^Type_Info) {
+list_variants :: proc(m: ^Member_List, type: Type_Id) {
+	info := type_of(&m.s.compiler, type)
 	for name, index in info.variant_names {
 		payload := info.variants[index]
-		add_member(m, identifier_text(&m.s.compiler, name), INVALID_SYMBOL, payload == TYPE_VOID ? INVALID_TYPE : payload, variant = true)
+		symbol := m.s.queries.variants[Query_Variant_Key{type = type, name = name}]
+		add_member(m, identifier_text(&m.s.compiler, name), symbol, payload == TYPE_VOID ? INVALID_TYPE : payload, variant = true)
 	}
 }
 
@@ -537,12 +546,18 @@ query_implicit_names :: proc(s: ^Compilation_Session, snapshot: Compilation_Snap
 }
 
 @(private)
-Query_Occurrence :: struct { span: Span, symbol: Symbol_Id, type: Type_Id, reference, type_value: bool }
+Query_Occurrence :: struct { span: Span, symbol: Symbol_Id, type: Type_Id, reference, type_value, label: bool }
+// A variant of a union type, or of a union's declaration, which a generic one's
+// instances share.
+@(private)
+Query_Variant_Key :: struct { type: Type_Id, declared_by: Symbol_Id, name: Identifier_Id }
 @(private)
 Snapshot_Queries :: struct {
+	// The compiler's symbols by their IDs, then the variants.
 	symbols: []Query_Symbol,
 	types: []Query_Type,
 	canonical: []Symbol_Id,
+	variants: map[Query_Variant_Key]Symbol_Id,
 	documents: [][dynamic]Symbol_Handle,
 	signatures: [][]Query_Signature,
 	diagnostics: []Query_Diagnostic,
@@ -640,6 +655,72 @@ build_query_symbols :: proc(s: ^Compilation_Session) {
 	for id, index in q.canonical {
 		if index > 0 && int(id) != index && c.symbols[index].kind != .Invalid && q.symbols[id].type.id != q.symbols[index].type.id { q.symbols[id].type.id = INVALID_TYPE }
 	}
+	add_query_variants(s)
+}
+
+// The checker knows a variant by its union and its index, so its symbols are made here:
+// one for each union declaration's, and one for each union type's, whose written binding is
+// the declaration's. A variant of an anonymous union has none, as a field of an anonymous
+// record has none.
+@(private = "file")
+add_query_variants :: proc(s: ^Compilation_Session) {
+	c, q := &s.compiler, &s.queries
+	symbols, canonical := slice.to_dynamic(q.symbols), slice.to_dynamic(q.canonical)
+	no_type := Type_Handle{s.snapshot, INVALID_TYPE}
+	no_place := Query_Location{s.snapshot, NO_SPAN}
+	for symbol, index in c.symbols {
+		if index == 0 || symbol.kind != .Type || symbol.decl == nil || int(q.canonical[index]) != index { continue }
+		record := decl_union(symbol.decl) or_continue
+		for variant in record.variants {
+			if !valid_query_span(c, variant.name.span) { continue }
+			id := Symbol_Id(len(symbols))
+			q.variants[Query_Variant_Key{declared_by = Symbol_Id(index), name = variant.name.id}] = id
+			handle := Symbol_Handle{s.snapshot, id}
+			append(&canonical, id)
+			append(&symbols, Query_Symbol{
+				handle = handle, name = variant.name.text, kind = .Variant, type = no_type,
+				definition = Query_Location{s.snapshot, variant.name.span}, extent = Query_Location{s.snapshot, variant.span},
+				parent = Symbol_Handle{s.snapshot, INVALID_SYMBOL}, owner = no_type, scope = no_place,
+			})
+			append(&q.documents[variant.name.span.file], handle)
+			append(&q.occurrences[variant.name.span.file], Query_Occurrence{span = variant.name.span, symbol = id})
+		}
+	}
+	typed := make(map[Symbol_Id]bool, allocator = context.temp_allocator)
+	for info, index in c.types {
+		if index == 0 || info.kind != .Union { continue }
+		declared_by := info.symbol == INVALID_SYMBOL ? INVALID_SYMBOL : q.canonical[info.symbol]
+		for name, slot in info.variant_names {
+			payload := info.variants[slot]
+			if payload == TYPE_VOID { payload = INVALID_TYPE }
+			id := Symbol_Id(len(symbols))
+			q.variants[Query_Variant_Key{type = Type_Id(index), name = name}] = id
+			variant := Query_Symbol{
+				name = identifier_text(c, name), kind = .Variant, definition = no_place, extent = no_place,
+				parent = Symbol_Handle{s.snapshot, INVALID_SYMBOL}, owner = no_type, scope = no_place,
+			}
+			binding := id
+			if declared, written := q.variants[Query_Variant_Key{declared_by = declared_by, name = name}]; written {
+				// Instances that disagree about the payload leave the declaration without one.
+				shared := &symbols[declared]
+				shared.type.id = typed[declared] && shared.type.id != payload ? INVALID_TYPE : payload
+				typed[declared] = true
+				binding, variant = declared, shared^
+			}
+			variant.handle, variant.type = Symbol_Handle{s.snapshot, id}, Type_Handle{s.snapshot, payload}
+			append(&symbols, variant)
+			append(&canonical, binding)
+		}
+	}
+	q.symbols, q.canonical = symbols[:], canonical[:]
+}
+
+// The union a declaration declares, if it declares one.
+@(private)
+decl_union :: proc(decl: ^Decl) -> (^Type_Record, bool) {
+	if len(decl.values) != 1 { return nil, false }
+	record, found := decl.values[0].(^Type_Record)
+	return record, found && record.kind == .Union
 }
 
 @(private = "file")
@@ -657,17 +738,55 @@ build_query_types :: proc(s: ^Compilation_Session) {
 	}
 }
 
+// The predeclared built-in a symbol is, or nothing.
+@(private = "file")
+predeclared_builtin :: proc(c: ^Compiler, id: Symbol_Id) -> (builtin: Predeclared_Builtin) {
+	if symbol := symbol_of(c, id); symbol != nil && symbol.kind == .Builtin && symbol.span == NO_SPAN {
+		for entry in PREDECLARED_BUILTINS { if entry.kind == symbol.builtin { return entry } }
+	}
+	return
+}
+
+// The names in a signature that groups none of its parameters: the first in each.
+@(private = "file")
+parameter_names :: proc(signature: string) -> []string {
+	names := make([dynamic]string)
+	tokens := lex_text(signature)
+	defer delete(tokens)
+	depth, named := 0, false
+	for token in tokens {
+		#partial switch token.kind {
+		case .Lparen, .Lbracket, .Lbrace: depth += 1
+		case .Rparen, .Rbracket, .Rbrace: depth -= 1; if depth == 0 { return names[:] }
+		case .Comma: if depth == 1 { named = false }
+		case .Ident:
+			if depth == 1 && !named { append(&names, signature[token.lo:token.hi]); named = true }
+		}
+	}
+	return names[:]
+}
+
 // Reads the types' names.
 @(private = "file")
 build_query_signatures :: proc(s: ^Compilation_Session) {
 	c, q := &s.compiler, &s.queries
-	q.signatures = make([][]Query_Signature, len(c.symbols))
+	q.signatures = make([][]Query_Signature, len(q.symbols))
+	described := make(map[Symbol_Id]^Decl, allocator = context.temp_allocator)
+	for pkg in c.packages { for entry in pkg.intrinsics { described[entry.symbol] = entry.decl } }
 	for symbol, index in c.symbols {
-		if index == 0 || symbol.kind != .Proc || symbol.signature_error { continue }
+		if index == 0 { continue }
+		if builtin := predeclared_builtin(c, Symbol_Id(index)); builtin.signature != "" {
+			signature := make([]Query_Signature, 1)
+			signature[0] = Query_Signature{Symbol_Handle{s.snapshot, Symbol_Id(index)}, builtin.signature, parameter_names(builtin.signature)}
+			q.signatures[index] = signature
+			continue
+		}
+		if symbol.kind != .Proc && symbol.kind != .Builtin || symbol.signature_error { continue }
 		if symbol.proc_type == INVALID_TYPE && !symbol.generic { continue }
 		text := ""
 		literal := symbol.proc_literal
-		if literal == nil && symbol.decl != nil { literal = decl_proc_literal(symbol.decl) }
+		decl := symbol.kind == .Builtin ? described[Symbol_Id(index)] : symbol.decl
+		if literal == nil && decl != nil { literal = decl_proc_literal(decl) }
 		if literal != nil && literal.signature != nil {
 			span := literal.signature.span
 			if valid_query_span(c, span) {
@@ -676,8 +795,9 @@ build_query_signatures :: proc(s: ^Compilation_Session) {
 		}
 		if text == "" && symbol.proc_type != INVALID_TYPE { text = q.types[symbol.proc_type].name }
 		parameters := make([dynamic]string, 0, len(symbol.params))
-		if symbol.generic && literal != nil && literal.signature != nil {
-			// A template's parameters are only written, each group's names in turn.
+		if (symbol.generic || symbol.kind == .Builtin) && literal != nil && literal.signature != nil {
+			// A template's and a built-in's parameters are only written, each group's
+			// names in turn.
 			for group in literal.signature.params {
 				if len(group.names) == 0 { append(&parameters, "") }
 				for written in group.names { append(&parameters, written.name.text) }
@@ -705,15 +825,20 @@ build_query_signatures :: proc(s: ^Compilation_Session) {
 @(private = "file")
 build_query_diagnostics :: proc(s: ^Compilation_Session) {
 	c, q := &s.compiler, &s.queries
-	q.diagnostics = make([]Query_Diagnostic, len(c.diagnostics))
-	for diagnostic, index in c.diagnostics {
-		view := Query_Diagnostic{
+	rest, group := slice.clone(c.diagnostics[:], context.temp_allocator), []Diagnostic{}
+	sort_diagnostics(rest)
+	diagnostics := make([dynamic]Query_Diagnostic, 0, len(rest))
+	for len(rest) > 0 {
+		group, rest = split_repeats(rest)
+		diagnostic, merged := group[0], merged_notes(group, context.temp_allocator)
+		notes := make([]Query_Note, len(merged))
+		for note, slot in merged { notes[slot] = Query_Note{Query_Location{s.snapshot, note.span}, note.message} }
+		append(&diagnostics, Query_Diagnostic{
 			diagnostic.severity, diagnostic.code, diagnostic.message, diagnostic.label,
-			Query_Location{s.snapshot, diagnostic.span}, make([]Query_Note, len(diagnostic.notes)),
-		}
-		for note, slot in diagnostic.notes { view.notes[slot] = Query_Note{Query_Location{s.snapshot, note.span}, note.message} }
-		q.diagnostics[index] = view
+			Query_Location{s.snapshot, diagnostic.span}, notes, diagnostic.fixes[:],
+		})
 	}
+	q.diagnostics = diagnostics[:]
 }
 
 // Walks the checked syntax, then places each written binding by what it found.
@@ -786,7 +911,7 @@ scope_query_locals :: proc(q: ^Snapshot_Queries, handles: []Symbol_Handle, file:
 			continue
 		}
 		#partial switch symbol.kind {
-		case .Field, .Enum_Member, .Package_Alias, .Builtin, .Invalid: continue
+		case .Field, .Enum_Member, .Variant, .Package_Alias, .Builtin, .Invalid: continue
 		}
 		if parent := symbol.parent.id; parent != INVALID_SYMBOL && q.symbols[parent].kind == .Type { continue }
 		append(&bindings, Binding{symbol.definition.span.lo, handle.id})

@@ -1,0 +1,43 @@
+// A block, a header, or a list that another language writes otherwise is one error, and
+// is read as what it means, so what follows it still parses.
+package main;
+
+impl Shape for Circle {
+	area :: proc(self) -> f64 { return self.radius; }
+}
+
+struct_parameter :: struct(T) { value: T }
+angled_parameters :: struct<K, V> { key: K, value: V }
+angled_procedure :: proc<T>(values: []T, value: T) -> T { return value; }
+
+pub exported :: proc() { }
+
+Point :: struct {
+	x: int = 1,
+	y: int,
+	length :: proc(self) -> int { return 0; },
+}
+
+bodies :: proc(x: int, xs: []int) {
+	if (x == 1) return;
+	if (x == 1) x = 2; else x = 3;
+	for (x < 3) x += 1;
+	if x == 1 { return; }
+	if x == 1 do return;
+	for i in 0..<3 { use(i); }
+	for (index, value in xs) { use(index, value); }
+	let mut y = 1; mut w := 2;
+	assert!(y == 1);
+	z := x ^ 2;
+	++y;
+	account := new Account(1);
+	point := Point{x: 1, y: 2};
+	config := load() or_else {
+		report("no configuration");
+		return;
+	}
+	config.use();
+	maybe: int? = 1;
+}
+
+sentinel :: proc() { }

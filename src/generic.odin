@@ -2156,7 +2156,7 @@ infer_variadic_pack :: proc(k: ^Checker, walk: ^Inference_Walk, element: Expr, l
 unclaimed_argument_reason :: proc(k: ^Checker, literal: ^Expr_Proc, args: []Arg_Info, index, count: int) -> string {
 	name := args[index].name
 	if name == INVALID_IDENTIFIER {
-		return arity_reason(count, len(args))
+		return arity_reason(count, args)
 	}
 	return fmt.aprintf(
 		parameter_position_named(literal, name) > 0 ? "`%s` is given twice" : "no parameter named `%s`",

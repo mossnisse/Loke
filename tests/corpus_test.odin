@@ -425,6 +425,23 @@ front_end_modes :: proc(t: ^testing.T) {
 	)
 }
 
+// compiler-guide.md "Common options": `-check` answers for a program and for a library,
+// and builds neither.
+@(test)
+check_reports_without_building :: proc(t: ^testing.T) {
+	Case :: struct { input: string, exit: int, says: string }
+	for c in ([]Case{
+		{"examples/hello.loke", 0, ""}, {"tests/pkg/diamond/geom", 0, ""},
+		{"tests/err/no_main.loke", 1, "L0302"}, {"tests/err/root_package_name.loke", 0, ""}, {"tests/err/unknown_name.loke", 1, "error["},
+	}) {
+		testing.expectf(t, os.exists(c.input), "no %s", c.input)
+		state, stdout, stderr, err := exec(os.Process_Desc{command = []string{compiler_path(), c.input, "-check"}}, context.allocator)
+		testing.expectf(t, err == nil && state.exit_code == c.exit && len(stdout) == 0, "%s exited with %d: %s", c.input, state.exit_code, stderr)
+		testing.expectf(t, c.says == "" ? len(stderr) == 0 : strings.contains(string(stderr), c.says), "%s: %s", c.input, stderr)
+	}
+	testing.expect(t, !os.exists("examples/hello.exe") && !os.exists("examples/hello"), "-check built the program")
+}
+
 @(test)
 driver_rejects_invalid_modes :: proc(t: ^testing.T) {
 	toolchain, toolchain_stdout, toolchain_stderr, toolchain_err := exec(
@@ -433,7 +450,7 @@ driver_rejects_invalid_modes :: proc(t: ^testing.T) {
 	)
 	testing.expect(t, toolchain_err == nil, "cannot run malformed toolchain command")
 	testing.expect(t, toolchain.exit_code == 2, "malformed toolchain command did not exit 2")
-	testing.expect(t, strings.contains(string(toolchain_stderr), "unknown option"), "missing option diagnostic")
+	testing.expect_value(t, normalise(string(toolchain_stderr)), "error: unknown option `-unknown`\n`lokec -help` lists the options")
 	testing.expect(t, !strings.contains(string(toolchain_stdout), "clang="), "toolchain probe still ran")
 
 	directory, _, directory_stderr, directory_err := exec(

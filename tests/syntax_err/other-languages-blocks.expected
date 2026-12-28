@@ -1,0 +1,89 @@
+L0252
+@5:12
+an `impl` block names one type
+a type satisfies an interface by having the members it asks for: write `impl Circle { ... }`
+L0240
+@9:28
+a generic parameter is written `$T: type`
+L0240
+@10:29
+a generic parameter is written `$K: type`
+L0211
+@11:25
+a procedure lists no generic parameters
+a generic parameter is marked by `$` where it is first named: `proc(values: []$T) -> T`, or `struct($T: type) { ... }`
+L0206
+@13:1
+expected a declaration
+a declaration is private to its package unless `@(public)` is written before it
+L0253
+@16:9
+a field has no default value
+a literal that leaves the field out gives it its type's zero value; for another, declare a procedure in the type's `impl` that returns the literal
+L0241
+@18:10
+the body of a `struct` holds only its fields
+methods and constants go in an `impl` block of the type: `impl Name { ... }`
+L0213
+@22:14
+expected `{` to open a block
+a body is written in braces even where it is one statement: `{ ... }`
+L0213
+@23:14
+expected `{` to open a block
+a body is written in braces even where it is one statement: `{ ... }`
+L0213
+@23:26
+expected `{` to open a block
+a body is written in braces even where it is one statement: `{ ... }`
+L0213
+@24:14
+expected `{` to open a block
+a body is written in braces even where it is one statement: `{ ... }`
+L0245
+@25:5
+expected `(` to open the `if` header
+L0245
+@26:5
+expected `(` to open the `if` header
+L0213
+@26:12
+expected `{` to open a block
+a body is written in braces even where it is one statement: `{ ... }`
+L0245
+@27:2
+a loop over a container or a range is a `foreach`: `foreach (value in values) { ... }`
+L0245
+@28:2
+a loop over a container or a range is a `foreach`: `foreach (value in values) { ... }`
+L0206
+@29:2
+expected a statement
+a variable is declared `name := value;` or `name: Type = value;`
+L0206
+@29:17
+expected a statement
+a local may always be assigned again, so it is declared `name := value;`
+L0216
+@30:8
+expected `;` after the statement
+a call is the procedure's name and its arguments, `name(value)`
+L0220
+@31:9
+`^` joins no two values
+exclusive or is `a ~ b`, and a power is `x * x` or `pow(x, y)` of `core:math`
+L0209
+@33:17
+expected `;` after the declaration
+a value in an allocation of its own is made by `box(value)`
+L0227
+@34:18
+an element's key is followed by `=`: `key = value`
+L0220
+@35:27
+`or_else` takes a value, or the one statement that leaves
+leave by `or_else return value`, or `break`, `continue`, and `panic(...)`; to do more first, use a `switch` on the cases
+L0209
+@40:12
+expected `;` after the declaration
+a value that may be absent has the type `Option(T)`
