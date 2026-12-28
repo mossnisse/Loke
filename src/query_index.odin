@@ -103,8 +103,16 @@ mark_node :: proc(marks: ^Node_Marks, node: rawptr) -> bool {
 @(private = "file")
 index_query_name :: proc(index: ^Query_Index, span: Span, name: string, symbol: Symbol_Id, type: Type_Id, type_value := false) -> bool {
 	if !query_span_spells(index.c, span, name) || !identifier_spelling(name) { return false }
-	append(&index.q.occurrences[span.file], Query_Occurrence{span, symbol, type, symbol != INVALID_SYMBOL, type_value})
+	append(&index.q.occurrences[span.file], Query_Occurrence{span, symbol, type, symbol != INVALID_SYMBOL, type_value, false})
 	return true
+}
+
+// A name declared where no symbol is made for it.
+@(private = "file")
+index_query_label :: proc(index: ^Query_Index, name: Name) {
+	if query_span_spells(index.c, name.span, name.text) {
+		append(&index.q.occurrences[name.span.file], Query_Occurrence{span = name.span, label = true})
+	}
 }
 
 // A node's type at its span. An unresolved one is recorded too, so that no
@@ -173,6 +181,15 @@ index_query_decl :: proc(index: ^Query_Index, decl: ^Decl) {
 	if !query_index_enter(index, decl) { return }
 	index_query_attributes(index, decl.attributes)
 	for symbol in decl.symbols { index_query_binding(index, symbol, decl.span) }
+	if _, is_union := decl_union(decl); is_union && len(decl.symbols) == 1 && decl.symbols[0] != INVALID_SYMBOL {
+		// `@(zero=name)` and `@(failure=name)`.
+		for attribute in decl.attributes {
+			if name, named := attribute.value.(^Expr_Ident); named {
+				variant := index.q.variants[Query_Variant_Key{declared_by = index.q.canonical[decl.symbols[0]], name = name.name_id}]
+				if variant != INVALID_SYMBOL { index_query_name(index, name.span, name.name, variant, INVALID_TYPE) }
+			}
+		}
+	}
 	index_query_expr(index, decl.declared_type)
 	index_query_expr(index, decl.via)
 	for value in decl.values {
@@ -322,7 +339,12 @@ index_query_operand :: proc(index: ^Query_Index, selector: ^Expr_Selector) {
 	if base == nil { return }
 	symbol := base.resolution.symbol
 	if ident, named := operand.(^Expr_Ident); named && symbol == INVALID_SYMBOL { symbol = ident.symbol }
-	append(&index.q.operands[span.file], Query_Occurrence{span, symbol, query_node_type(base), false, base.denoted_type != INVALID_TYPE})
+	append(&index.q.operands[span.file], Query_Occurrence{span, symbol, query_node_type(base), false, base.denoted_type != INVALID_TYPE, false})
+}
+
+@(private = "file")
+query_variant :: proc(index: ^Query_Index, type: Type_Id, name: Name) -> Symbol_Id {
+	return index.q.variants[Query_Variant_Key{type = type_underlying(index.c, type), name = name.id}]
 }
 
 // The type a node denotes, or its value's. A package has neither.
@@ -390,7 +412,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 	// Forms whose children are all that hold names.
 	case ^Expr_Index, ^Expr_Slice, ^Expr_Postfix, ^Expr_Unary, ^Expr_Binary, ^Expr_Range, ^Expr_Or_Else, ^Expr_Cond,
 	     ^Expr_Move, ^Expr_Operator, ^Type_Pointer, ^Type_C_Pointer, ^Type_Slice, ^Type_Dynamic_Array, ^Type_Distinct,
-	     ^Type_Array, ^Type_Map, ^Type_Dyn, ^Type_Anon_Union:
+	     ^Type_Array, ^Type_Map, ^Type_Dyn:
 		expr_children(expr, index, proc(data: rawptr, child: Expr) -> bool {
 			index_query_expr((^Query_Index)(data), child)
 			return false
@@ -399,7 +421,9 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		symbol := v.resolution.symbol != INVALID_SYMBOL ? v.resolution.symbol : v.symbol
 		if !index_query_name(index, v.span, v.name, symbol, type, v.denoted_type != INVALID_TYPE) { index_query_typed(index, expr, type) }
 	case ^Expr_Selector:
-		index_query_name(index, v.name.span, v.name.text, v.resolution.symbol, type, v.denoted_type != INVALID_TYPE)
+		symbol := v.resolution.symbol
+		if v.variant_union != INVALID_TYPE { symbol = query_variant(index, v.variant_union, v.name) }
+		index_query_name(index, v.name.span, v.name.text, symbol, type, v.denoted_type != INVALID_TYPE)
 		index_query_operand(index, v)
 		index_query_expr(index, v.operand)
 	case ^Expr_Call:
@@ -443,6 +467,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 	case ^Type_Proc:
 		for parameter in v.params {
 			for symbol in parameter.symbols { index_query_binding(index, symbol, parameter.span) }
+			if len(parameter.symbols) == 0 { for written in parameter.names { index_query_label(index, written.name) } }
 			index_query_attributes(index, parameter.attributes)
 			index_query_expr(index, parameter.type)
 			index_query_expr(index, parameter.default)
@@ -452,7 +477,22 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		index_query_generics(index, v.span, v.generic_params, v.where_clauses)
 		index_query_fields(index, v.fields)
 		for variant in v.variants { index_query_expr(index, variant.type) }
-	case ^Type_Anon_Record: index_query_fields(index, v.fields)
+	case ^Type_Anon_Record:
+		index_query_fields(index, v.fields)
+		info, slot := type_of(index.c, type), 0
+		for field in v.fields {
+			for name in field.names {
+				index_query_label(index, name)
+				if info != nil && slot < len(info.fields) { index_query_name(index, name.span, name.text, info.fields[slot], symbol_of(index.c, info.fields[slot]).type) }
+				slot += 1
+			}
+		}
+	case ^Type_Anon_Union:
+		for variant in v.variants {
+			index_query_label(index, variant.name)
+			index_query_name(index, variant.name.span, variant.name.text, query_variant(index, type, variant.name), INVALID_TYPE)
+			index_query_expr(index, variant.type)
+		}
 	case ^Type_Enum:
 		index_query_expr(index, v.backing)
 		for field in v.fields {
@@ -463,6 +503,7 @@ index_query_expr :: proc(index: ^Query_Index, expr: Expr) {
 		index_query_generics(index, v.span, v.generic_params, v.where_clauses)
 		for requirement in v.requirements {
 			index_query_region(index, requirement.span)
+			index_query_label(index, requirement.name)
 			for binding in requirement.bindings { index_query_expr(index, binding.type) }
 			index_query_expr(index, requirement.expr)
 			index_query_expr(index, requirement.result)

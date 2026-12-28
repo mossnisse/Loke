@@ -1264,6 +1264,48 @@ built_ins_are_described :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(changes), 1)
 }
 
+// design.md "Unions": a variant is declared by its union, and named by constructors,
+// patterns, comparisons, `as`, and the union's own attributes.
+@(test)
+variants_are_bindings :: proc(t: ^testing.T) {
+	h: Harness
+	if !start(&h, t, "variants", `{"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}`) { finish(&h); return }
+	defer finish(&h)
+	text := "package main;\n@(zero=empty) Shape :: union { empty, circle: f64, square: int }\nMaybe :: union($T: type) { just: T, nothing }\narea :: proc(shape: Shape) -> f64 {\n\tswitch (shape) {\n\tcase .empty: return 0;\n\tcase .circle(r): return r * r;\n\tcase .square: return 1;\n\t}\n}\nmain :: proc() {\n\ts: Shape = .circle(2);\n\t_ = area(Shape.circle(1)) + area(.empty);\n\tif (case .circle(r) = s) { _ = r; }\n\t_ = s.as(.circle);\n\t_ = s == .empty;\n\ta: Maybe(int) = .just(1);\n\tb: Maybe(string) = .just(\"b\");\n\t_, _ = a, b;\n\to: Option(int) = .some(1);\n\t_ = o;\n}\n"
+	open(&h, "main.loke", text)
+	for entry in ([]struct { at, says: string } {
+		{"empty, circle", "Shape.empty"}, {"circle: f64", "Shape.circle(f64)"}, {"circle(r): return", "Shape.circle(f64)"},
+		{"circle);", "Shape.circle(f64)"}, {"just: T", "Maybe.just(T)"}, {"just(1)", "Maybe.just(int)"}, {"just(\"b", "Maybe.just(string)"},
+		{"some(1)", "Option.some(int)"},
+	}) {
+		testing.expect_value(t, hover_value(ask(&h, "textDocument/hover", "main.loke", position_of(t, text, entry.at))), entry.says)
+	}
+	definition := member(ask(&h, "textDocument/definition", "main.loke", position_of(t, text, "circle(2)")), "result")
+	testing.expect(t, start_of(definition) == position_of(t, text, "circle: f64"))
+	uri, _ := member_string(member(ask(&h, "textDocument/definition", "main.loke", position_of(t, text, "some(1)")), "result"), "uri")
+	testing.expectf(t, strings.contains(uri, "/base/"), "%s", uri)
+	for entry in ([]struct { at: string, uses: int } {{"circle: f64", 6}, {"empty, circle", 5}, {"just: T", 3}}) {
+		uses := member_array(ask(&h, "textDocument/references", "main.loke", position_of(t, text, entry.at), `,"context":{"includeDeclaration":true}`), "result")
+		testing.expectf(t, len(uses) == entry.uses, "%s: %d uses", entry.at, len(uses))
+	}
+	for name in ([]string{"empty, circle", "circle: f64", "just: T"}) {
+		reply := ask(&h, "textDocument/rename", "main.loke", position_of(t, text, name), `,"newName":"renamed"`)
+		if testing.expectf(t, member(reply, "result") != nil, "%s: %s", name, describe_rename(&h, reply)) {
+			renamed_uses_bind_to_declaration(&h, "main.loke", text, name, reply)
+		}
+		change(&h, "main.loke", text, 90)
+	}
+	marked := member_array(ask(&h, "textDocument/documentHighlight", "main.loke", position_of(t, text, "circle(2)")), "result")
+	testing.expect_value(t, len(marked), 6)
+	// Another binding of the same name is not marked, and a literal is none.
+	marked = member_array(ask(&h, "textDocument/documentHighlight", "main.loke", position_of(t, text, "r) = s")), "result")
+	testing.expect_value(t, len(marked), 2)
+	marked = member_array(ask(&h, "textDocument/documentHighlight", "main.loke", position_of(t, text, "1)) + area")), "result")
+	testing.expect_value(t, len(marked), 0)
+	refused := ask(&h, "textDocument/rename", "main.loke", position_of(t, text, "circle(2)"), `,"newName":"square"`)
+	testing.expect(t, strings.contains(describe_rename(&h, refused), "`Shape` already has a member `square`"))
+}
+
 @(test)
 signature_help_follows_the_argument_being_written :: proc(t: ^testing.T) {
 	text := "package main;\nPoint :: struct { x, y: int }\nimpl Point {\n\tscale :: proc(self, factor: int) -> Point { return {self.x * factor, self.y * factor}; }\n}\n/// Adds two numbers.\nadd :: proc(a, b: int) -> int { return a + b; }\nplain :: proc(value: int) -> int { return value; }\nfloating :: proc(value: f64) -> f64 { return value; }\npick :: proc{plain, floating};\nmain :: proc() {\n\tp := Point{1, 2};\n\t_ = p.scale(2);\n\t_ = pick(1);\n\t_ = add(plain(1), 2);\n\t_ = add(b = 2, a = 1);\n\tif (add(1, 2) > 0) {}\n\tadd(1, \n}\n"
@@ -1552,6 +1594,8 @@ rename_follows_lookup_rules_from_review :: proc(t: ^testing.T) {
 		{"capture-inactive", "package main;\nold :: 1;\nmain :: proc() { when (false) { f := proc() -> int capture(old) { return old; }; _ = f(); } _ = old; }\n", "old ::", "fresh", "main.loke:3:60."},
 		{"capture-in-unused-generic", "package main;\nold :: 1;\nunused :: proc(value: $T) { f := proc() -> int capture(old) { return old; }; _ = f(); }\nmain :: proc() { _ = old; }\n", "old ::", "fresh", "main.loke:3:56."},
 		{"capture-named", "package main;\nmain :: proc() { old := 1; f := proc() -> int capture(old = old) { return old; }; _ = f(); }\n", "old := 1", "fresh", "main.loke:2"},
+		// A name that declares something without a binding of its own is no use of the renamed one.
+		{"labels", "package main;\nRow :: struct { old: int }\npair :: proc() -> (old: int, held: bool) { return {1, true}; }\neach :: proc(x: $T) -> (old: T, held: bool) { return {x, true}; }\nCall :: proc(old: int) -> int;\nSized :: interface($T: type) { slot old: proc(self: ^) -> int; }\nMade :: union { old: int, none }\nmain :: proc() { r := Row{1}; _ = r.old + pair().old + each(2).old; m: Made = .old(3); _ = m; }\n", "old: int }", "fresh", "main.loke:2"},
 		// A local's name matters only where its scope reaches, and a parameter's also as a label.
 		{"local-elsewhere", "package main;\npair :: proc() -> (old: int, held: bool) { return 1, true; }\nf :: proc(old: int) -> int { return old; }\nunused :: proc(value: $T) { old := 1; _ = old; _ = value.old; }\nmain :: proc() { _ = pair(); _ = f(1); }\n", "old: int) -> int", "fresh", "main.loke:2"},
 		{"local-inactive", "package main;\nmain :: proc() { old := 1; when (false) { _ = old; } _ = old; }\n", "old := 1", "fresh", "main.loke:2:47."},

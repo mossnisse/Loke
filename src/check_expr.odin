@@ -665,7 +665,7 @@ annotate_symbol_use :: proc(k: ^Checker, v: ^Expr_Base, symbol_id: Symbol_Id, na
 		v.resolution = Resolution{kind = .Error, symbol = symbol_id}
 		errorf(k.c, v.span, "L0396", "`%s` is a procedure group and can only be called", name)
 
-	case .Invalid:
+	case .Invalid, .Variant:
 		unsupported_construct(k, v.span)
 	}
 }

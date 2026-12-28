@@ -406,6 +406,9 @@ Symbol_Kind :: enum u8 {
 	Field,
 	Enum_Member,
 	Builtin,
+	// A union's variant, which only a snapshot's queries have a symbol for
+	// (`add_query_variants`).
+	Variant,
 }
 
 // Which built-in a `Symbol_Kind.Builtin` symbol is.

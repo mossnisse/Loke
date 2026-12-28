@@ -19,7 +19,7 @@ import lokec "../src"
 HOVER_LINES :: 24
 
 Request_Kind :: enum {
-	Hover, Definition, Document_Symbol, Completion, Signature_Help,
+	Hover, Definition, Highlight, Document_Symbol, Completion, Signature_Help,
 	References, Prepare_Rename, Rename, Documentation, Workspace_Symbol,
 	Implementation, Prepare_Calls, Incoming_Calls, Outgoing_Calls, Code_Action,
 }
@@ -224,6 +224,8 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 				}
 			}
 		}
+	case .Highlight:
+		result = highlights(s, session, snapshot, file, doc.text, request.position)
 	case .Document_Symbol:
 		result = document_symbols(s, session, snapshot, file, doc)
 	case .Completion:
@@ -345,6 +347,16 @@ declaration_text :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Quer
 		}
 	case .Package_Alias:
 		return fmt.tprintf("package %s", symbol.name)
+	case .Variant:
+		// As it is constructed: `Shape.circle(f64)`, `Option.none`.
+		parent, _ := lokec.query_symbol(session, symbol.parent)
+		payload, _ := lokec.query_type(session, symbol.type)
+		text := payload.name
+		if written, found := written_text(session, symbol.extent); found && text == "" {
+			// A generic union's own payload is only written.
+			if colon := strings.index_byte(written, ':'); colon >= 0 { text = strings.trim_space(written[colon + 1:]) }
+		}
+		return fmt.tprintf(text == "" ? "%s.%s%s" : "%s.%s(%s)", parent.name, symbol.name, text)
 	}
 	if type, found := lokec.query_type(session, symbol.type); found && type.name != "" && symbol.kind != .Type {
 		return fmt.tprintf("%s: %s", symbol.name, type.name)
@@ -516,7 +528,7 @@ outline_kind :: proc(session: ^lokec.Compilation_Session, symbol: lokec.Query_Sy
 	case .Var:               return .Variable, true
 	case .Const:             return .Constant, true
 	case .Field:             return .Field, true
-	case .Enum_Member:       return .Enum_Member, true
+	case .Enum_Member, .Variant: return .Enum_Member, true
 	case .Type:
 		type, _ := lokec.query_type(session, symbol.type)
 		#partial switch type.kind {

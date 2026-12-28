@@ -96,6 +96,26 @@ references :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lo
 	return location_list(s, locations[:])
 }
 
+// `DocumentHighlight[]`: where the document itself writes the binding, as its own root's
+// program has it. A client marks every equal word where there is no binding.
+highlights :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
+	at, bound := symbol_at(s, session, snapshot, file, text, position)
+	if !bound { return "null" }
+	uses, _ := lokec.query_references(session, at.symbol, include_definition = true)
+	defer delete(uses)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '[')
+	for use in uses {
+		if use.span.file != file { continue }
+		_, range := place(s, session, snapshot, use, context.temp_allocator) or_continue
+		strings.write_string(&b, len(b.buf) > 1 ? `,{"range":` : `{"range":`)
+		write_range(&b, range)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_byte(&b, ']')
+	return strings.to_string(b)
+}
+
 // Adds a location the list does not have.
 add_location :: proc(s: ^Server, locations: ^[dynamic]Found_Location, seen: ^map[string]bool, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, at: lokec.Query_Location) {
 	path, range, placed := place(s, session, snapshot, at, context.temp_allocator)
@@ -160,7 +180,7 @@ Renaming :: struct {
 	s:             ^Server,
 	target:        Target,
 	old, new_name: string,
-	// Fields, enum members, and `impl` or `extend` members are reached through
+	// Fields, enum members, variants, and `impl` or `extend` members are reached through
 	// a value or type, so scope cannot capture them; their type's other
 	// members can.
 	member:        bool,
@@ -181,7 +201,7 @@ rename :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.
 	if !found { return "", "There is no binding at this position to rename." }
 	if failure = renameable(s, target); failure != "" { return }
 	old := target.symbol.name
-	member := target.symbol.kind == .Field || target.symbol.kind == .Enum_Member || target.symbol.owner.id != lokec.INVALID_TYPE
+	member := part_of_type(target.symbol) || target.symbol.owner.id != lokec.INVALID_TYPE
 	// grammar.md "Keywords": a reserved word is a member name too.
 	kind, single := single_token(new_name)
 	if !single || (kind != .Ident && !(member && lokec.reserved_keyword(kind))) {
@@ -287,8 +307,8 @@ binding_refusal :: proc(r: ^Renaming, session: ^lokec.Compilation_Session, snaps
 	if conflict := member_conflict(session, snapshot, handle, r.new_name); conflict != "" { return conflict }
 	// A method or associated type the compiler or an interface reaches by name
 	// has uses no reference records, such as `value()` for `call`. No such
-	// lookup finds a field or an enum member.
-	if r.target.symbol.kind == .Field || r.target.symbol.kind == .Enum_Member { return "" }
+	// lookup finds a field, an enum member, or a variant.
+	if part_of_type(r.target.symbol) { return "" }
 	implicit, _ := lokec.query_implicit_names(session, snapshot, context.temp_allocator)
 	for name in implicit {
 		if name == r.old || name == r.new_name {
@@ -337,6 +357,7 @@ rename_in_source :: proc(r: ^Renaming, rs: ^lokec.Compilation_Session, snapshot:
 		if index > 0 && tokens[index - 1].kind == .Import && target.symbol.kind != .Package_Alias { continue }
 		at, recorded := lokec.query_at(rs, snapshot, source_file, token.lo)
 		resolved := recorded && at.symbol.id != lokec.INVALID_SYMBOL
+		if !resolved && at.label { continue }
 		where_written := written_at(source, token.lo)
 		if word == old {
 			// `f(old = value)` names the callee's parameter, which the caller's
@@ -506,6 +527,12 @@ reaches :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Compilation
 	return visible && same_binding(session, symbol.handle, target) && (!package_only || symbol.scope.span.file == lokec.NO_FILE)
 }
 
+// Whether the binding is written in its type's own body.
+@(private = "file")
+part_of_type :: proc(symbol: lokec.Query_Symbol) -> bool {
+	return symbol.kind == .Field || symbol.kind == .Enum_Member || symbol.kind == .Variant
+}
+
 // Whether the member's type already has a member spelled `new_name`, as its
 // declaration writes them or as the type is seen from where it is declared.
 @(private = "file")
@@ -513,7 +540,7 @@ member_conflict :: proc(session: ^lokec.Compilation_Session, snapshot: lokec.Com
 	symbol, _ := lokec.query_symbol(session, handle)
 	owner := symbol.owner
 	file := symbol.definition.span.file
-	if symbol.parent.id != lokec.INVALID_SYMBOL && (symbol.kind == .Field || symbol.kind == .Enum_Member) {
+	if symbol.parent.id != lokec.INVALID_SYMBOL && part_of_type(symbol) {
 		parent, _ := lokec.query_symbol(session, symbol.parent)
 		owner = parent.type
 		siblings, _ := lokec.query_symbols(session, snapshot, file)

@@ -205,6 +205,8 @@ handle_request :: proc(s: ^Server, id: json.Value, method: string, params: json.
 		queue_request(s, id, .Completion, params)
 	case method == "textDocument/signatureHelp":
 		queue_request(s, id, .Signature_Help, params)
+	case method == "textDocument/documentHighlight":
+		queue_request(s, id, .Highlight, params)
 	case method == "textDocument/references":
 		queue_request(s, id, .References, params)
 	case method == "textDocument/implementation":
@@ -315,7 +317,7 @@ initialize :: proc(s: ^Server, id: json.Value, params: json.Value) {
 	code_actions := member(member(document, "codeAction"), "codeActionLiteralSupport") == nil ? "" : `"codeActionProvider":{"codeActionKinds":["` + QUICK_FIX + `"]},`
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(
-		&b, `{{"capabilities":{{"positionEncoding":"%s","textDocumentSync":{{"openClose":true,"change":%d,"save":{{"includeText":false}}}},"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":["."]}},"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"referencesProvider":true,"implementationProvider":true,"callHierarchyProvider":true,"workspaceSymbolProvider":true,"renameProvider":%s,"documentFormattingProvider":true,%s"executeCommandProvider":{{"commands":["%s"]}}}},"serverInfo":{{"name":"%s","version":"%s"}}}}`,
+		&b, `{{"capabilities":{{"positionEncoding":"%s","textDocumentSync":{{"openClose":true,"change":%d,"save":{{"includeText":false}}}},"hoverProvider":true,"definitionProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":["."]}},"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"referencesProvider":true,"implementationProvider":true,"callHierarchyProvider":true,"workspaceSymbolProvider":true,"renameProvider":%s,"documentFormattingProvider":true,%s"executeCommandProvider":{{"commands":["%s"]}}}},"serverInfo":{{"name":"%s","version":"%s"}}}}`,
 		s.utf8_positions ? "utf-8" : "utf-16", SYNC_FULL, s.prepare_rename ? `{"prepareProvider":true}` : "true", code_actions, DOCUMENTATION_COMMAND, SERVER_NAME, lokec.VERSION_WITH_REVISION,
 	)
 	send_result(s, id, strings.to_string(b))

@@ -915,12 +915,14 @@ that produced the diagnostics:
   of its interface file and what else holds on the target being checked, once
   the whole-program analysis has found them, a type
   or constant its declaration, and a
-  variable, parameter, or field its type.
+  variable, parameter, or field its type. A union's variant shows its payload, as
+  `Option.some(int)`.
 - **Go to definition** jumps to where the name is declared, including in an
   imported package or the bundled library, and from a package's name to its
   import.
 - **Document symbols** list the file's package-level declarations, with the
-  fields of each record and the members of each enum inside it.
+  fields of each record, the members of each enum, and the variants of each
+  union inside it.
 - **Completion** after `value.` offers the fields and methods of `value`'s
   type, also those the compiler supplies, such as `text.bytes`, `items.append`,
   and `items.indexed`, the members of an enum or union named before the `.`, or
@@ -934,6 +936,8 @@ that produced the diagnostics:
 - **Find references** lists every use of the binding under the cursor, in every
   program the server checks. A local of the same name in another scope is a
   different binding.
+- **Document highlight** marks the uses of the binding under the cursor in its
+  file, and not another binding of the same name.
 - **Call hierarchy** lists who calls a procedure and what it calls, in every
   program the server checks, with the places. A declaration that passes the
   procedure on as a value is among its callers. A call through a procedure group
@@ -967,7 +971,7 @@ that produced the diagnostics:
     renamed to or from `self`;
   - when the old name appears where the compiler recorded no binding for it,
     such as an inactive `when` branch, a generic that is never instantiated,
-    an interface slot, a named result, or a capture named after its local,
+    or a capture named after its local,
     `capture(limit)`, which renames once it is written `capture(limit = limit)`.
     For a local or a parameter this is so only where it is in scope, or where a
     parameter's name labels an argument;

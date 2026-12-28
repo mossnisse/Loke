@@ -940,7 +940,7 @@ helper :: proc() { }`
 	c, pkg_id := &p.c, p.pkg
 	testing.expect(t, c.error_count == 0, "library package was treated as an executable")
 	validate_executable(c, pkg_id)
-	testing.expect(t, c.error_count == 2, "executable validation did not enforce package name and entry point")
+	testing.expect(t, c.error_count == 1 && c.diagnostics[0].code == "L0301", "executable validation did not enforce the package name")
 	testing.expect(t, c.entry_point == INVALID_SYMBOL, "failed validation recorded an entry point")
 }
 

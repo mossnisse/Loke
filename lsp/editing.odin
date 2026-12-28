@@ -133,6 +133,7 @@ listed_members :: proc(session: ^lokec.Compilation_Session, operand: lokec.Query
 		}
 		item := Completion_Item{label = member.name, kind = .Enum_Member}
 		if member.variant {
+			item.symbol = member.symbol
 			if type, typed := lokec.query_type(session, member.type); typed { item.detail = type.name }
 		} else if member.signature != "" {
 			item.kind, item.detail = .Method, member.signature

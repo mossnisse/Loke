@@ -884,6 +884,11 @@ checklist.
 
 ### Added
 
+- The language server knows a union's variants: hover, go to definition, find references, and rename work on one
+  where it is declared, constructed, matched, or compared, and document symbols list them. Document
+  highlight marks the uses of the binding under the cursor, not each equal word
+  ([Language server](docs/compiler-guide.md#language-server)). A field of an anonymous record has a hover
+  where its type is written.
 - `lokec -check` reports the errors and warnings of a program or a library and stops, with nothing
   built and no Clang needed ([Common options](docs/compiler-guide.md#common-options)). Building a package
   that is not named `main` names it, and no longer adds that `main` has no `main` procedure.
@@ -1370,8 +1375,9 @@ checklist.
   `if (r.` with a `foreach`, an `if`, a `return x;`, or an `all := true;` below it, there were
   none, as that word was read as the member and the statement was lost. `lokec` gives one error there, and reads
   what follows. `mut x := 1;` at the start of a statement is told how a local is declared.
-- Rename no longer refuses a local or a parameter for the same name written where that local cannot be
-  meant, such as a named result of another procedure.
+- Rename no longer refuses because the old name is also written where it cannot be meant: a field of an
+  anonymous record such as `-> (size: int)`, a union's variant, an interface's slot, a parameter of a procedure
+  type, or, for a local or a parameter, anywhere out of its scope.
 - The language server shows an error in a body that is checked several times, as a static `foreach` over
   the fields of a record is, once with a note for each time, as `lokec` prints it, and not once for each.
 - Storing a mutable pointer or view into itself suspends nothing where its place is reached through a
