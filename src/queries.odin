@@ -691,7 +691,8 @@ add_query_variants :: proc(s: ^Compilation_Session) {
 		if index == 0 || info.kind != .Union { continue }
 		declared_by := info.symbol == INVALID_SYMBOL ? INVALID_SYMBOL : q.canonical[info.symbol]
 		for name, slot in info.variant_names {
-			payload := info.variants[slot] == TYPE_VOID ? INVALID_TYPE : info.variants[slot]
+			payload := info.variants[slot]
+			if payload == TYPE_VOID { payload = INVALID_TYPE }
 			id := Symbol_Id(len(symbols))
 			q.variants[Query_Variant_Key{type = Type_Id(index), name = name}] = id
 			variant := Query_Symbol{
@@ -700,11 +701,13 @@ add_query_variants :: proc(s: ^Compilation_Session) {
 			}
 			binding := id
 			if declared, written := q.variants[Query_Variant_Key{declared_by = declared_by, name = name}]; written {
-				binding, variant = declared, symbols[declared]
-				if typed[declared] && variant.type.id != payload { payload = INVALID_TYPE }
-				typed[declared], symbols[declared].type.id = true, payload
+				// Instances that disagree about the payload leave the declaration without one.
+				shared := &symbols[declared]
+				shared.type.id = typed[declared] && shared.type.id != payload ? INVALID_TYPE : payload
+				typed[declared] = true
+				binding, variant = declared, shared^
 			}
-			variant.handle, variant.type = Symbol_Handle{s.snapshot, id}, Type_Handle{s.snapshot, info.variants[slot] == TYPE_VOID ? INVALID_TYPE : info.variants[slot]}
+			variant.handle, variant.type = Symbol_Handle{s.snapshot, id}, Type_Handle{s.snapshot, payload}
 			append(&symbols, variant)
 			append(&canonical, binding)
 		}
