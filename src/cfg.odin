@@ -267,8 +267,9 @@ Flow_Graph :: struct {
 	// exit can run a scope's cleanups without ending it.
 	in_scope:       [dynamic]Flow_Cleanup,
 	scopes:         [dynamic]int,
-	// The `defer` body being walked, if any.
+	// The `defer` body being walked, if any, and how many loans it has made so far.
 	expansion:      Defer_Expansion,
+	deferred_loans: int,
 	// Where an abrupt exit of the innermost loop lands, and how far down
 	// `in_scope` and `temp_roots` it unwinds.
 	break_block:    Block_Id,
@@ -901,6 +902,9 @@ emit_drop_unwind :: proc(graph: ^Flow_Graph, id: Symbol_Id, down_to: int, failin
 emit_deferred :: proc(graph: ^Flow_Graph, action: Flow_Cleanup, exit: rawptr) {
 	outer := graph.expansion
 	graph.expansion = {action.deferred, exit, outer.unwinding}
+	outer_loans := graph.deferred_loans
+	graph.deferred_loans = 0
+	defer graph.deferred_loans = outer_loans
 	stmts := [1]Stmt{action.deferred.stmt}
 	enter_flow_scope(graph)
 	walk_flow_stmts(graph, stmts[:], lends = false)

@@ -1,5 +1,6 @@
 package lokec
 
+import "core:fmt"
 import "core:mem"
 import "core:slice"
 import "core:strings"
@@ -572,6 +573,31 @@ main :: proc() {}`) { return }
 		testing.expect(t, entry.key.expansion == (Defer_Expansion{}), "a named local keeps one identity across exits")
 	}
 	testing.expect_value(t, count, 1)
+}
+
+// Each exit walks the deferred statements pending there, and again for a panic in each, but a
+// deferred statement is one place that lends, as a loop's body is, or a body's loans would grow
+// as its exits times its deferred statements.
+@(test)
+normalization_deferred_statement_lends_once :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	loans: [2]int
+	for &found, at in loans {
+		b := strings.builder_make()
+		strings.write_string(&b, "package main;\nnote :: proc(p: ^mut int) { p^ += 1; }\nexits :: proc(at: int) {\n\tv := 0;\n")
+		for index in 0 ..< 6 * (at + 1) {
+			fmt.sbprintfln(&b, "\tif (at == %d) {{ return; }}\n\tdefer note(&mut v);", index)
+		}
+		strings.write_string(&b, "}\nmain :: proc() {}\n")
+		p: Checked
+		defer destroy_checked(&p)
+		if !normalization_checked(t, &p, strings.to_string(b)) { return }
+		k: Checker
+		graph := normalization_graph(t, &k, &p, "exits")
+		if graph == nil { return }
+		found = len(graph.loans)
+	}
+	testing.expectf(t, loans[1] <= 2 * loans[0], "6 deferred statements made %d loans, and 12 made %d", loans[0], loans[1])
 }
 
 // standard-library.md "Splitting a mutable slice": captures describe evaluated values;

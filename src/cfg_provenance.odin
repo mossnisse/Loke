@@ -1402,8 +1402,30 @@ prov_new_loan :: proc(
 	} else {
 		prov_note_static_read(graph, root)
 	}
-	append(&graph.loans, Prov_Loan{root = root, path = path, mutable = mutable, span = span, what = what})
-	return Loan_Id(len(graph.loans) - 1)
+	loan := Prov_Loan{root = root, path = path, mutable = mutable, span = span, what = what}
+	if graph.expansion.deferred == nil {
+		append(&graph.loans, loan)
+		return Loan_Id(len(graph.loans) - 1)
+	}
+	// Each exit walks a deferred statement again, which makes the loans it made before: like
+	// the body of a loop, it is one place that lends, whichever way control came to it.
+	graph.deferred_loans += 1
+	_, made, first, _ := map_entry(&graph.loan_of_deferred, Prov_Deferred_Loan{graph.expansion.deferred, graph.deferred_loans})
+	if !first {
+		if known := &graph.loans[int(made^)]; known.root == root && known.span == span && known.what == what && prov_same_path(known.path, path) {
+			known^ = loan
+			return made^
+		}
+	}
+	append(&graph.loans, loan)
+	made^ = Loan_Id(len(graph.loans) - 1)
+	return made^
+}
+
+// A loan of an expansion of a deferred statement, by how many it had made with it.
+Prov_Deferred_Loan :: struct {
+	deferred: ^Stmt_Defer,
+	count:    int,
 }
 
 // A loan standing for what caller storage holds, `depth` loads down, of the

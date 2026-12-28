@@ -16,6 +16,8 @@ Prov_State :: struct {
 	converting: [dynamic]Prov_Converting,
 	roots:          [dynamic]Prov_Root,
 	loans:          [dynamic]Prov_Loan,
+	// The loans deferred statements made, which another exit's walk of one makes again.
+	loan_of_deferred: map[Prov_Deferred_Loan]Loan_Id,
 	prov_slots:     [dynamic]Prov_Slot,
 	// Made only by `prov_add_reborrow`, which keeps `reborrow_chains`.
 	reborrows:      [dynamic]Prov_Reborrow,

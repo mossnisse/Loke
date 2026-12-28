@@ -1090,6 +1090,8 @@ checklist.
 - Checking procedures that call each other and build a recursive type, as a parser's do, is faster: a
   parser of 2300 lines checks in 0.7 seconds rather than 1.3. So is a procedure that leaves owners at
   thousands of places in one parameter: 6000 take 0.4 seconds rather than 2.
+- Checking a procedure with many exits past pending `defer`s is faster: 60 exits, with a
+  `defer fmt.println` pending before each, take 1.1 seconds rather than 13.
 - `int count = 1;`, `proc(int count)`, and `struct { int count; }` are one error, "a name comes
   before its type: `count: int`", and declare what they mean, so that uses of the name add none.
   Where a `;` is missing and more follows on the line, the rest of the line is read as nothing.
