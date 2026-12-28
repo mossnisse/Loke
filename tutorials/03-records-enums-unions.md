@@ -68,7 +68,7 @@ error[L0424]: `^int` has no zero value, so it cannot be produced by the omitted 
   |
 6 | 	reading := Reading{};  // error: `value` has no zero value
   | 	           ^^^^^^^^^
-  = note: required_field.loke:6:13: construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+  = note: required_field.loke:6:13: a `^int` always leads to a value; one that may be absent is an `Option(^int)`, whose zero value is `.none`
 ```
 
 Supply the pointer explicitly. If absence is part of the type's meaning, use
