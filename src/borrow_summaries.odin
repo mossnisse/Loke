@@ -113,7 +113,7 @@ collect_body_summaries :: proc(
 		if !solve_enter_block(state, block) {
 			continue
 		}
-		for event in block.prov {
+		for &event in block.prov {
 			#partial switch event.kind {
 			case .Retain:
 				if leaves_borrows {
@@ -134,7 +134,7 @@ collect_body_summaries :: proc(
 					changed = note_region_left(state, event, declaration) || changed
 				}
 			}
-			run_prov_event(state, event, state.reach, state.ended)
+			run_prov_event(state, event)
 		}
 	}
 	// Last, as whether a copy outlasts the body takes solving the links, which settles
@@ -213,13 +213,13 @@ copies_outlast_body :: proc(state: ^Prov_Solve, root: Root_Id) -> bool {
 		reach_load(state, block.reach_exit)
 		for from, index in lenders {
 			for holds, slot in storage {
-				if holds && bit_get(reach_row(state, state.reach, slot), place_bit(state, index)) && lender_holds_too(state, from, slot) {
+				if holds && bit_get(reach_row(state, slot), place_bit(state, index)) && lender_holds_too(state, from, slot) {
 					return true
 				}
 			}
 		}
-		block_table_put(block.links_exit, state.links_held)
-		for held, slot in state.links_held {
+		table_load(&state.links_held, block.links_exit)
+		for held, slot in state.links_held.now {
 			if held == 0 || !storage[slot] {
 				continue
 			}
@@ -272,9 +272,9 @@ lender_holds_too :: proc(state: ^Prov_Solve, lenders: []int, slot: int) -> bool 
 		if lender == slot {
 			continue
 		}
-		loans := set_bits(reach_row(state, state.reach, slot), state.loans)
+		loans := set_bits(reach_row(state, slot), state.loans)
 		for index in next_set_bit(&loans) {
-			if bit_get(reach_row(state, state.reach, lender), index) {
+			if bit_get(reach_row(state, lender), index) {
 				return true
 			}
 		}
@@ -408,7 +408,7 @@ note_carrier_move :: proc(
 		if source == except {
 			continue
 		}
-		row := reach_row(state, state.reach, source)
+		row := reach_row(state, source)
 		held := make([dynamic]Type_Id, 0, 2, context.temp_allocator)
 		copied := false
 		for loan, index in graph.loans {
@@ -837,13 +837,13 @@ merge_escape_event :: proc(state: ^Prov_Solve, event: Prov_Event, declaration: S
 	}
 	for source in event.sources {
 		slot := graph.prov_slots[source]
-		changed = merge_precision(&into.precision, state.precision[source]) || changed
-		row := reach_row(state, state.reach, source)
+		changed = merge_precision(&into.precision, state.precision.now[source]) || changed
+		row := reach_row(state, source)
 		for &content in into.content {
 			if slot.content_shape == into.content_type && !paths_overlap(slot.path, content.path.steps) {
 				continue
 			}
-			changed = merge_precision(&content.dependencies.precision, state.precision[source]) || changed
+			changed = merge_precision(&content.dependencies.precision, state.precision.now[source]) || changed
 			loans := set_bits(row, state.loans)
 			for index in next_set_bit(&loans) {
 				if !graph.roots[int(graph.loans[index].root)].forwarded {

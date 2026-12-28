@@ -134,7 +134,7 @@ check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, 
 	case .Task_Argument:
 		check_task_argument(state, event, shared)
 	case .Task_Start:
-		check_lent_writers(state, event, shared, live_loans(state, live), "this task")
+		check_lent_writers(state, event, shared, live_loans(state), "this task")
 		check_task_globals(state, event, shared)
 		check_thread_exit_drops(state, event, shared)
 		check_task_reservation(state, event, window)
@@ -237,8 +237,11 @@ check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot
 	reported := make(map[Symbol_Id]bool, graph.alloc)
 	wakers := make(map[Symbol_Id]Type_Id, graph.alloc)
 	reached := make(map[Type_Id]Reached_Storage, graph.alloc)
-	for slot in 0 ..< state.slots {
-		info := graph.prov_slots[slot]
+	for handle, slot in state.reach_handles.now {
+		info := &graph.prov_slots[slot]
+		if handle == 0 || info.symbol == INVALID_SYMBOL {
+			continue // it borrows nothing, or is of one expression
+		}
 		sym := symbol_of(c, info.symbol)
 		if sym == nil || is_task_slot[slot] || reported[info.symbol] {
 			continue

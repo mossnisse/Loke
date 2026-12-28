@@ -665,7 +665,7 @@ check_standing_body :: proc(k: ^Checker, literal: ^Expr_Proc, at: int, consulted
 	summary := &program.summary
 	for entry in graph.standing_slots {
 		if block := graph.blocks[0]; block.live_entry != nil {
-			#partial switch block_table_at(block.live_entry, entry.slot) {
+			#partial switch kept_at(block.live_entry, entry.slot) {
 			case .Used, .Kept: append_unique(&summary.uses, entry.global)
 			case .Callback: append_unique(&summary.callback_uses, entry.global)
 			}

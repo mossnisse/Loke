@@ -134,7 +134,7 @@ summarize_window :: proc(k: ^Checker, literal: ^Expr_Proc) -> bool {
 					grew |= merge_window_loans(&state, slot, source, summary)
 				}
 			}
-			run_prov_event(&state, event, state.reach, state.ended)
+			run_prov_event(&state, event)
 			window_step(graph, mask, event)
 		}
 	}
@@ -145,7 +145,7 @@ summarize_window :: proc(k: ^Checker, literal: ^Expr_Proc) -> bool {
 merge_window_loans :: proc(state: ^Prov_Solve, slot: int, source: Effect_Source, into: ^Window_Summary) -> bool {
 	graph := state.graph
 	grew := false
-	loans := set_bits(reach_row(state, state.reach, slot), state.loans)
+	loans := set_bits(reach_row(state, slot), state.loans)
 	for index in next_set_bit(&loans) {
 		root := graph.roots[int(graph.loans[index].root)]
 		if root.kind != .Param || root.param_index < 0 || root.param_index >= len(into.at) {
@@ -154,7 +154,7 @@ merge_window_loans :: proc(state: ^Prov_Solve, slot: int, source: Effect_Source,
 		if merge_loan_provenance(state, &into.through, index) {
 			grew = true
 		}
-		merge_precision(&into.through.precision, state.precision[slot])
+		merge_precision(&into.through.precision, state.precision.now[slot])
 		if at := &into.at[root.param_index]; at.span == (Span{}) {
 			at^ = source
 		}

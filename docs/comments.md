@@ -6665,6 +6665,15 @@ one backing allocation per block table, enumerating set bits in
 made. A profile of a program whose solve is a larger share can bring one
 back.
 
+Long generated bodies did so on 2026-12-28. With many calls on one local, most of
+the time went to marking released loans in every slot, which nothing read any
+more, so it is gone with `event_loans`. Block tables that know which pages changed
+replaced the ones that compared all of them, and blocks are visited along the flow.
+An index of the slots that hold each loan was built for the marking and went with
+it: conflicts ask the live slots. Moving the region and publication fields of
+`Prov_Event` behind a pointer was not tried, as a profile put what it could save
+at about 1% of the time, though it would save memory.
+
 ### Compiler source audit proposals not taken (2026-11-28)
 
 The per-file source reviews of 2026-11-19 left performance hypotheses to

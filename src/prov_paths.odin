@@ -170,7 +170,7 @@ joined_has_prefix :: proc(path, below, prefix: []Proj_Step) -> bool {
 	if len(prefix) <= len(path) {
 		return path_has_prefix(path, prefix)
 	}
-	return path_has_prefix(prefix, path) && path_has_prefix(below, prefix[len(path):])
+	return len(path) + len(below) >= len(prefix) && path_has_prefix(prefix, path) && path_has_prefix(below, prefix[len(path):])
 }
 
 // Whether one of two paths starts with the steps of the other.

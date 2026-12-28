@@ -607,40 +607,39 @@ Prov_Solve :: struct {
 	// The slots a `Publish` being run lands in (`link_landed_stores`).
 	landed: ^[dynamic]int,
 	// Why a diagnostic may be imprecise; never consulted by the rules.
-	precision:            []Precision_Loss,
+	precision:            Flat_Table(Precision_Loss),
 	merged_precision:     Precision_Loss,
 	diagnostic_precision: Precision_Loss,
 	graph:   ^Flow_Graph,
 	k:       ^Checker,
 	slots:   int,
 	loans:   int,
-	// Bytes per slot row, two bits per loan. Bytes measured faster than 64-bit
-	// words and than unpacked rows on the corpus. Bit `i` says the slot may hold
-	// loan `i`; bit `loans + i` says it may hold it on a path that already ended
-	// it, so `free` may release it twice. Kept per slot, a pointer reassigned
-	// after its release is not confused with the released one, and the stale
-	// bits travel with every copy of the row.
+	// Bytes per slot row, whose bit `i` says the slot may hold loan `i`, with `Row_Bits`
+	// after the loans'. Bytes measured faster than 64-bit words and than unpacked rows on
+	// the corpus.
 	row_bytes: int,
-	reach:   []u8,
-	// Each row `reach` holds, by handle, and which rows have changed since
-	// (`src/borrow_tables.odin`).
+	// A slot's row is the interned one of its handle, or a copy of its own once written
+	// (`reach_row_written`).
+	reach:         [][]u8,
 	reach_rows:    Interned_Rows,
-	reach_handles: []u32,
+	reach_handles: Flat_Table(u32),
+	// The slots written since `reach_settle`, and rows for the next.
 	reach_written: [dynamic]int,
+	reach_spare:   [dynamic][]u8,
 	// A loan ended on every path to here. Checks skip only these, so an
 	// invalidation that reaches its own loop head still meets the loan it ends.
-	ended:   []bool,
-	// The loans of each root, by index in `graph.loans`, and scratch for a row
-	// of their bits (`Rebind`, `mark_released`).
-	loans_of_root: [][dynamic]int,
-	root_mask:     []u8,
+	ended:   Flat_Table(bool),
+	// The loans of each root, by index in `graph.loans`, and those of them that are mutable,
+	// which alone a read conflicts with.
+	loans_of_root:         [][dynamic]int,
+	mutable_loans_of_root: [][dynamic]int,
 	// What a stored slot's value is a copy of (`find_copied_types`).
 	copied_types: []Type_Id,
 	// The slots the last `Rearrange` reached.
 	rearranged: [dynamic]int,
 	// Per slot, which links its value may have come through, as a handle of
 	// `link_rows` (`solve_links_held`).
-	links_held: []u32,
+	links_held: Flat_Table(u32),
 	// Per slot, which carriers its value was loaded below (`Loaded_Below`).
 	below: Loaded_Below,
 	// Where in what the parameters reach each slot's value was loaded from, once a
@@ -666,15 +665,9 @@ Prov_Solve :: struct {
 	// Whether a definition of a reborrow's derived slot names its source. One that none
 	// does, as a capture's copy of what its source derives from, is made by each of them.
 	link_is_named:  []bool,
-	// Scratch: the loans one event ends or re-establishes (`event_loans`), and
-	// one flag per loan, all false between events, to name each once.
-	released: []bool,
-	released_indices: [dynamic]int,
 	// Scratch: the slots `live_place_bits` gathered, and the live slots holding a
 	// link (`live_reborrow_of`).
 	live_slots:   [dynamic]int,
-	// Scratch: a mask of loans of one root (`event_root_loans`).
-	met_loans:    []u8,
 	link_holders: [dynamic]int,
 	// Scratch: the loans a load has gone on through, those a `.Writable` one has yet to,
 	// and those any other may, which are the ones in what it read that lead to a carrier.
@@ -696,18 +689,15 @@ Prov_Solve :: struct {
 	// What a row holds besides loans (`Row_Bits`), and scratch for a row of them.
 	bits:          Row_Bits,
 	origin:        []u8,
-	live:    []Slot_Use,
-	uses:    []Span,
+	live:    Flat_Table(Slot_Use),
+	// A bit for each slot `live` has a use of.
+	live_bits: []u8,
+	uses:    Flat_Table(Span),
 	merged:  []u8,
 	// The spawns whose tasks may be running on entry to each block (`task_window`).
 	window_entry: [][]u8,
 	// Where `report_provenance` has reported a borrow diagnostic, by file and start.
 	reported: map[[2]u32]bool,
-}
-
-@(private)
-reach_row :: proc(state: ^Prov_Solve, buffer: []u8, slot: int) -> []u8 {
-	return buffer[slot * state.row_bytes:(slot + 1) * state.row_bytes]
 }
 
 // Where the bits of a row that name no loan begin. Rows are joined and copied whole, and
@@ -738,7 +728,7 @@ Row_Bits :: struct {
 @(private = "file")
 make_row_bits :: proc(graph: ^Flow_Graph, loans: int) -> (bits: Row_Bits) {
 	places := len(graph.place_loans)
-	bits.place = 2 * loans
+	bits.place = loans
 	bits.division = bits.place + places
 	bits.count = bits.division + 2 * len(graph.divisions)
 	if places > 0 || len(graph.pointings) > 0 {
@@ -813,16 +803,16 @@ place_loan_use :: proc(state: ^Prov_Solve, place_loan: int, live: []Slot_Use, us
 		return {}, false
 	}
 	for slot in carrying.slots {
-		if bit_get(reach_row(state, state.reach, slot), bit) {
+		if bit_get(reach_row(state, slot), bit) {
 			return uses[slot], true
 		}
 	}
 	return {}, false
 }
 
-// The slots an event's place loans may be kept lent by, and every bit they hold.
-// A read conflicts with no slot holding only a read-only view
-// (`Prov_Slot.read_only_hold`).
+// The slots an event's place loans may be kept lent by, and every bit they hold, with the
+// `lent_bit` of each place loan whose snapshot is live. A read conflicts with no slot holding
+// only a read-only view (`Prov_Slot.read_only_hold`).
 @(private)
 Live_Place_Bits :: struct {
 	slots: []int,
@@ -830,13 +820,21 @@ Live_Place_Bits :: struct {
 }
 
 @(private)
-live_place_bits :: proc(state: ^Prov_Solve, live: []Slot_Use, read: bool) -> Live_Place_Bits {
+live_place_bits :: proc(state: ^Prov_Solve, read: bool) -> Live_Place_Bits {
 	clear(&state.live_slots)
 	mem.zero_slice(state.merged)
-	for use, slot in live {
-		if use != .None && !(read && state.graph.prov_slots[slot].read_only_hold) {
+	live := set_bits(state.live_bits, state.slots)
+	for slot in next_set_bit(&live) {
+		// Most of a loop's temporaries hold nothing yet where another's part of it runs.
+		if state.reach_handles.now[slot] == 0 {
+			continue
+		}
+		if place_loan, is_snapshot := state.graph.place_loan_of[slot]; is_snapshot {
+			bit_mark(state.merged, lent_bit(state, place_loan))
+		}
+		if !(read && state.graph.prov_slots[slot].read_only_hold) {
 			append(&state.live_slots, slot)
-			bytes_or(state.merged, reach_row(state, state.reach, slot))
+			bytes_or(state.merged, reach_row(state, slot))
 		}
 	}
 	return {state.live_slots[:], state.merged}
@@ -848,60 +846,36 @@ live_place_bits :: proc(state: ^Prov_Solve, live: []Slot_Use, read: bool) -> Liv
 Live_Loans :: struct {
 	state: ^Prov_Solve,
 	slots: []int,
-	every: bool, // every slot in `state`, rather than `slots`
-	live:  []Slot_Use,
-	at:    int,
+	live:  Set_Bits, // or these
 	slot:  int,
 	loans: Set_Bits, // those of `slot` not visited yet
 }
 
 @(private)
-live_loans :: proc(state: ^Prov_Solve, live: []Slot_Use) -> Live_Loans {
-	return Live_Loans{state = state, live = live, every = true, at = -1}
+live_loans :: proc(state: ^Prov_Solve) -> Live_Loans {
+	return Live_Loans{state = state, live = set_bits(state.live_bits, state.slots)}
 }
 
 @(private)
 slots_loans :: proc(state: ^Prov_Solve, slots: []int) -> Live_Loans {
-	return Live_Loans{state = state, slots = slots, at = -1}
+	return Live_Loans{state = state, slots = slots}
 }
 
 @(private)
 next_live_loan :: proc(it: ^Live_Loans) -> (slot: int, index: int, ok: bool) {
-	count := it.every ? it.state.slots : len(it.slots)
 	for {
 		for loan in next_set_bit(&it.loans) {
-			if !it.state.ended[loan] {
+			if !it.state.ended.now[loan] {
 				return it.slot, loan, true
 			}
 		}
-		it.at += 1
-		if it.at >= count {
-			return 0, 0, false
+		if len(it.slots) > 0 {
+			it.slot, it.slots = it.slots[0], it.slots[1:]
+		} else {
+			it.slot = next_set_bit(&it.live) or_return
 		}
-		it.slot = it.every ? it.at : it.slots[it.at]
-		if it.live == nil || it.live[it.slot] != .None {
-			it.loans = set_bits(reach_row(it.state, it.state.reach, it.slot), it.state.loans)
-		}
+		it.loans = set_bits(reach_row(it.state, it.slot), it.state.loans)
 	}
-}
-
-// A few loans, as the bytes of a row from `first` on that name them.
-@(private)
-Loan_Mask :: struct {
-	bytes: []u8,
-	first: int,
-}
-
-// The first loan of `loans` that `slot` holds.
-@(private)
-held_loan :: proc(state: ^Prov_Solve, slot: int, loans: Loan_Mask) -> (index: int, held: bool) {
-	row := reach_row(state, state.reach, slot)[loans.first:]
-	for mask, at in loans.bytes {
-		if both := mask & row[at]; both != 0 {
-			return (loans.first + at) * 8 + int(intrinsics.count_trailing_zeros(both)), true
-		}
-	}
-	return
 }
 
 // Sets up `state` as a walk reaches `block`; false for a block no path reaches.
@@ -912,10 +886,10 @@ solve_enter_block :: proc(state: ^Prov_Solve, block: ^Flow_Block) -> bool {
 }
 
 @(private = "file")
-enter_block_tables :: proc(state: ^Prov_Solve, reach: [][]u32, precision: [][]Precision_Loss, ended: [][]bool) {
-	reach_load(state, reach)
-	block_table_put(precision, state.precision)
-	block_table_put(ended, state.ended)
+enter_block_tables :: proc(state: ^Prov_Solve, rows: [][]u32, precision: [][]Precision_Loss, ended: [][]bool) {
+	reach_load(state, rows)
+	table_load(&state.precision, precision)
+	table_load(&state.ended, ended)
 }
 
 @(private)
@@ -948,7 +922,7 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	if state.loans == 0 && !graph.has_region_event && !graph.has_window_event && graph.mode != .Prov_Standing {
 		return false
 	}
-	// A row holds each loan's bit, whether it was invalidated, and then `Row_Bits`.
+	// A row holds each loan's bit, and then `Row_Bits`.
 	state.bits = make_row_bits(graph, state.loans)
 	state.row_bytes = (state.bits.count + 7) / 8
 	make_bit_masks(state)
@@ -957,15 +931,14 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	for block in graph.blocks {
 		block.prov_visited = false
 	}
-	state.reach = make([]u8, max(state.slots * state.row_bytes, 1), graph.alloc)
 	state.reach_rows = interned_rows_make(state.row_bytes, graph.alloc)
-	state.reach_handles = make([]u32, state.slots, graph.alloc)
+	state.reach = make([][]u8, state.slots, graph.alloc)
+	slice.fill(state.reach, state.reach_rows.rows[0])
+	state.reach_handles = table_make(state.slots, graph.alloc, u32(0))
 	state.reach_written = make([dynamic]int, 0, 16, graph.alloc)
-	state.precision = make([]Precision_Loss, state.slots, graph.alloc)
-	state.released = make([]bool, state.loans, graph.alloc)
-	state.released_indices = make([dynamic]int, graph.alloc)
+	state.reach_spare = make([dynamic][]u8, graph.alloc)
+	state.precision = table_make(state.slots, graph.alloc, Precision_Loss{})
 	state.live_slots = make([dynamic]int, graph.alloc)
-	state.met_loans = make([]u8, state.row_bytes, graph.alloc)
 	state.link_holders = make([dynamic]int, graph.alloc)
 	state.load_expanded = make([]bool, state.loans, graph.alloc)
 	state.load_pending = make([]u8, state.row_bytes, graph.alloc)
@@ -973,21 +946,24 @@ prepare_state :: proc(state: ^Prov_Solve) -> bool {
 	state.carried = make([dynamic]Carried_Place, graph.alloc)
 	state.carried_slots = make([dynamic]int, graph.alloc)
 	state.landings = make([dynamic]Carried_Landing, graph.alloc)
-	state.ended = make([]bool, state.loans, graph.alloc)
+	state.ended = table_make(state.loans, graph.alloc, false)
 	state.rearranged = make([dynamic]int, graph.alloc)
-	state.live = make([]Slot_Use, state.slots, graph.alloc)
-	state.uses = make([]Span, state.slots, graph.alloc)
+	state.live_bits = make([]u8, (state.slots + 7) / 8, graph.alloc)
+	state.live = table_make(state.slots, graph.alloc, Slot_Use.None)
+	state.uses = table_make(state.slots, graph.alloc, NO_SPAN)
 	state.merged = make([]u8, state.row_bytes, graph.alloc)
 	state.loans_of_root = make([][dynamic]int, len(graph.roots), graph.alloc)
+	state.mutable_loans_of_root = make([][dynamic]int, len(graph.roots), graph.alloc)
+	context.allocator = graph.alloc
 	for loan, index in graph.loans {
-		if loan.root != NO_ROOT {
-			if state.loans_of_root[int(loan.root)] == nil {
-				state.loans_of_root[int(loan.root)] = make([dynamic]int, graph.alloc)
-			}
-			append(&state.loans_of_root[int(loan.root)], index)
+		if loan.root == NO_ROOT {
+			continue
+		}
+		append(&state.loans_of_root[int(loan.root)], index)
+		if loan.mutable {
+			append(&state.mutable_loans_of_root[int(loan.root)], index)
 		}
 	}
-	state.root_mask = make([]u8, state.row_bytes, graph.alloc)
 	settle_pool_joins(state)
 	solve_view_defs(graph)
 	return true
@@ -1009,12 +985,12 @@ link_landed_stores :: proc(state: ^Prov_Solve) {
 			retained, is_retained := event.store.(Prov_Store_Retained)
 			copies := event.kind == .Rearrange && event.rearranged.copied
 			if !copies && (event.kind != .Publish || !event.links_copies && !is_retained) {
-				run_prov_event(state, event, state.reach, state.ended)
+				run_prov_event(state, event)
 				continue
 			}
 			landed := make([dynamic]int, 0, 4, graph.alloc)
 			state.landed = &landed
-			run_prov_event(state, event, state.reach, state.ended)
+			run_prov_event(state, event)
 			state.landed = nil
 			stores += 1
 			event.store_id = stores
@@ -1065,71 +1041,67 @@ reach_blocks :: proc(state: ^Prov_Solve, queue: ^Block_Queue, visits: []int) {
 	graph := state.graph
 	for id in block_queue_pop(queue) {
 		block := graph.blocks[id]
-		first := join_block_entry(state, block, id)
+		join_block_entry(state, block, id)
 		reach_settle(state)
-		block_table_take(&block.reach_entry, state.reach_handles, first == nil ? nil : first.reach_exit, graph.alloc)
-		block_table_take(&block.precision_entry, state.precision, first == nil ? nil : first.precision_exit, graph.alloc)
-		block_table_take(&block.ended_entry, state.ended, first == nil ? nil : first.ended_exit, graph.alloc)
-		for event in block.prov {
-			run_prov_event(state, event, state.reach, state.ended)
+		block.reach_entry, _ = table_keep(&state.reach_handles, block.reach_entry)
+		block.precision_entry, _ = table_keep(&state.precision, block.precision_entry)
+		block.ended_entry, _ = table_keep(&state.ended, block.ended_entry)
+		for &event in block.prov {
+			run_prov_event(state, event)
 		}
 		visits[id] += 1
 		if visits[id] > REACH_VISITS_UNJOINED {
 			reach_join(state, block.reach_exit)
-			block_table_or(block.precision_exit, state.precision)
-			block_table_and(block.ended_exit, state.ended)
+			table_or(&state.precision, block.precision_exit)
+			table_and(&state.ended, block.ended_exit)
 		}
 		reach_settle(state)
-		if block.prov_visited &&
-		   block_table_equal(block.precision_exit, state.precision) &&
-		   block_table_equal(block.reach_exit, state.reach_handles) &&
-		   block_table_equal(block.ended_exit, state.ended) {
-			continue
+		same_reach, same_precision, same_ended: bool
+		block.reach_exit, same_reach = table_keep(&state.reach_handles, block.reach_exit)
+		block.precision_exit, same_precision = table_keep(&state.precision, block.precision_exit)
+		block.ended_exit, same_ended = table_keep(&state.ended, block.ended_exit)
+		if !(block.prov_visited && same_reach && same_precision && same_ended) {
+			block.prov_visited = true
+			block_queue_wake_all(queue, block.succs[:])
 		}
-		block_table_take(&block.reach_exit, state.reach_handles, block.reach_entry, graph.alloc)
-		block_table_take(&block.precision_exit, state.precision, block.precision_entry, graph.alloc)
-		block_table_take(&block.ended_exit, state.ended, block.ended_entry, graph.alloc)
-		block.prov_visited = true
-		block_queue_wake_all(queue, block.succs[:])
 	}
 }
 
-// Makes the flat tables what reaches `block`, and returns the first predecessor they were
-// taken from. A predecessor not visited yet stays out of the meet.
+// Makes the flat tables what reaches `block`. A predecessor not visited yet stays out of the
+// meet.
 @(private = "file")
-join_block_entry :: proc(state: ^Prov_Solve, block: ^Flow_Block, id: Block_Id) -> ^Flow_Block {
+join_block_entry :: proc(state: ^Prov_Solve, block: ^Flow_Block, id: Block_Id) {
 	graph := state.graph
 	if id == 0 {
 		enter_block_tables(state, nil, nil, nil)
 		// A borrowed parameter arrives already holding the caller's root.
 		for entry in graph.entry_defs {
-			row := reach_row_written(state, state.reach, entry.slot)
-			bit_mark(row, int(entry.loan))
-			bytes_or(row, state.bits.direct_mask)
-			state.precision[entry.slot] |= graph.prov_slots[entry.slot].precision
+			mem.zero_slice(state.merged)
+			mark_direct_loan(state, int(entry.loan))
+			bytes_or(reach_row_written(state, entry.slot), state.merged)
+			lose_precision(state, entry.slot, graph.prov_slots[entry.slot].precision)
 		}
-		return nil
+		return
 	}
-	first: ^Flow_Block
+	joined := false
 	for predecessor in block.preds {
 		source := graph.blocks[predecessor]
 		if !source.prov_visited {
 			continue
 		}
 		state.k.c.provenance_stats.block_joins += 1
-		if first == nil {
-			first = source
+		if !joined {
+			joined = true
 			enter_block_tables(state, source.reach_exit, source.precision_exit, source.ended_exit)
 			continue
 		}
 		reach_join(state, source.reach_exit)
-		block_table_or(source.precision_exit, state.precision)
-		block_table_and(source.ended_exit, state.ended)
+		table_or(&state.precision, source.precision_exit)
+		table_and(&state.ended, source.ended_exit)
 	}
-	if first == nil {
+	if !joined {
 		enter_block_tables(state, nil, nil, nil)
 	}
-	return first
 }
 
 // The links, once reach is solved: links depend on reach, and what each slot
@@ -1157,7 +1129,7 @@ solve_links_held :: proc(state: ^Prov_Solve) {
 		return
 	}
 	state.link_row_bytes = (links + 7) / 8
-	state.links_held = make([]u32, state.slots, graph.alloc)
+	state.links_held = table_make(state.slots, graph.alloc, u32(0))
 	state.link_row_value = make([]u8, state.link_row_bytes, graph.alloc)
 	state.link_row_edit = make([]u8, state.link_row_bytes, graph.alloc)
 	state.slot_links = make([dynamic]int, graph.alloc)
@@ -1168,34 +1140,43 @@ solve_links_held :: proc(state: ^Prov_Solve) {
 	queue := block_queue_from_entry(graph)
 	for id in block_queue_pop(&queue) {
 		block := graph.blocks[id]
-		mem.zero_slice(state.links_held)
-		first, first_below: [][]u32
 		joined := false
 		for predecessor in block.preds {
-			if visited[int(predecessor)] {
-				from := graph.blocks[predecessor]
-				interned_join(&state.link_rows, state.links_held, from.links_exit, state.link_row_edit, every = false)
-				join_loaded_below(state, from.below_exit, !joined)
-				if !joined { first, first_below = from.links_exit, from.below_exit }
+			if !visited[int(predecessor)] {
+				continue
+			}
+			from := graph.blocks[predecessor]
+			if joined {
+				interned_join(&state.link_rows, &state.links_held, from.links_exit, state.link_row_edit, every = false)
+				// A must-fact: a block's entry holds what every predecessor's exit does.
+				interned_join(&state.below.rows, &state.below.held, from.below_exit, state.below.edit, every = true)
+			} else {
+				enter_link_tables(state, from.links_exit, from.below_exit)
 				joined = true
 			}
 		}
 		if !joined {
-			mem.zero_slice(state.below.held)
+			enter_link_tables(state, nil, nil)
 		}
-		block_table_take(&block.links_entry, state.links_held, first, graph.alloc)
-		block_table_take(&block.below_entry, state.below.held, first_below, graph.alloc)
-		for event in block.prov {
-			run_links_held_event(state, event, state.links_held)
+		block.links_entry, _ = table_keep(&state.links_held, block.links_entry)
+		block.below_entry, _ = table_keep(&state.below.held, block.below_entry)
+		for &event in block.prov {
+			run_links_held_event(state, event)
 		}
-		if visited[id] && block_table_equal(block.links_exit, state.links_held) && block_table_equal(block.below_exit, state.below.held) {
-			continue
+		same_links, same_below: bool
+		block.links_exit, same_links = table_keep(&state.links_held, block.links_exit)
+		block.below_exit, same_below = table_keep(&state.below.held, block.below_exit)
+		if !(visited[id] && same_links && same_below) {
+			visited[id] = true
+			block_queue_wake_all(&queue, block.succs[:])
 		}
-		visited[id] = true
-		block_table_take(&block.links_exit, state.links_held, block.links_entry, graph.alloc)
-		block_table_take(&block.below_exit, state.below.held, block.below_entry, graph.alloc)
-		block_queue_wake_all(&queue, block.succs[:])
 	}
+}
+
+@(private)
+enter_link_tables :: proc(state: ^Prov_Solve, links, below: [][]u32) {
+	table_load(&state.links_held, links)
+	table_load(&state.below.held, below)
 }
 
 // The reborrows made by each store, and which reborrows a definition of the
@@ -1220,7 +1201,7 @@ index_links :: proc(state: ^Prov_Solve) {
 		}
 	}
 	for block in graph.blocks {
-		for event in block.prov {
+		for &event in block.prov {
 			if event.kind != .Def && event.kind != .Load {
 				continue
 			}
@@ -1237,7 +1218,7 @@ index_links :: proc(state: ^Prov_Solve) {
 // A new value in `slot` ends what was taken from its old one, unless it came from there,
 // as then the old value goes on being held, as `cur = copy_of_cur` does.
 @(private)
-end_links_of_value :: proc(state: ^Prov_Solve, held: []u32, slot: int, value: []u8) {
+end_links_of_value :: proc(state: ^Prov_Solve, slot: int, value: []u8) {
 	graph := state.graph
 	// Gathered once, as every row below may ask about all of them.
 	links := &state.slot_links
@@ -1255,7 +1236,7 @@ end_links_of_value :: proc(state: ^Prov_Solve, held: []u32, slot: int, value: []
 	// A row holding none of them stays as it is, so this asks each row only about these
 	// links: a row may be as wide as the body has reborrows.
 	edit := state.link_row_edit
-	for &row in held {
+	for row, holder in state.links_held.now {
 		if row == 0 || !row_holds_reborrow_of(state, row, slot, links[:]) {
 			continue
 		}
@@ -1263,7 +1244,7 @@ end_links_of_value :: proc(state: ^Prov_Solve, held: []u32, slot: int, value: []
 		for index in links {
 			bit_clear(edit, index)
 		}
-		row = intern_row(&state.link_rows, edit)
+		table_set(&state.links_held, holder, intern_row(&state.link_rows, edit))
 	}
 }
 
@@ -1306,8 +1287,9 @@ row_holds_reborrow_of :: proc(state: ^Prov_Solve, row: u32, slot: int, links: []
 }
 
 @(private)
-run_links_held_event :: proc(state: ^Prov_Solve, event: Prov_Event, held: []u32) {
-	graph := state.graph
+run_links_held_event :: proc(state: ^Prov_Solve, event: Prov_Event) {
+	graph, links_held := state.graph, &state.links_held
+	held := links_held.now
 	if state.link_row_bytes == 0 {
 		return
 	}
@@ -1340,9 +1322,9 @@ run_links_held_event :: proc(state: ^Prov_Solve, event: Prov_Event, held: []u32)
 			bit_mark(value, index)
 		}
 		if !joins {
-			end_links_of_value(state, held, slot, value)
+			end_links_of_value(state, slot, value)
 		}
-		held[slot] = intern_row(&state.link_rows, value)
+		table_set(links_held, slot, intern_row(&state.link_rows, value))
 	case .Publish, .Rearrange:
 		// A store or a call starts what it links, and a store ends what was taken from a
 		// slot it replaces, which holds another carrier now.
@@ -1356,7 +1338,7 @@ run_links_held_event :: proc(state: ^Prov_Solve, event: Prov_Event, held: []u32)
 			links = !lands_on_nothing_held(state, event.store_id, held)
 		}
 		for slot in event.replaces {
-			held[slot] = 0
+			table_set(links_held, slot, 0)
 		}
 		if links {
 			// A call's links run both ways through a hub, so this goes until they settle.
@@ -1369,7 +1351,7 @@ run_links_held_event :: proc(state: ^Prov_Solve, event: Prov_Event, held: []u32)
 					bytes_or(state.link_row_edit, state.link_rows.rows[held[link.source]])
 					row := intern_row(&state.link_rows, state.link_row_edit)
 					if row != held[link.derived] {
-						held[link.derived] = row
+						table_set(links_held, link.derived, row)
 						changed = true
 					}
 				}
@@ -1378,7 +1360,7 @@ run_links_held_event :: proc(state: ^Prov_Solve, event: Prov_Event, held: []u32)
 		for slot in event.replaces {
 			// A record stored whole leaves each place the carriers of its own field, which
 			// is what the store's links made that place hold.
-			end_links_of_value(state, held, slot, links ? state.link_rows.rows[held[slot]] : stored)
+			end_links_of_value(state, slot, links ? state.link_rows.rows[held[slot]] : stored)
 		}
 	}
 }
@@ -1408,34 +1390,20 @@ holds_a_copy :: proc(state: ^Prov_Solve, row: u32) -> bool {
 }
 
 @(private)
-run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended: []bool) {
-	graph := state.graph
-	// `ended` holds the loans ended on every path. A loop head re-establishes
-	// its loans, so an end inside the body does not reach its entry through the
-	// back edge, and a creation site that runs again starts a new, valid
-	// instance.
-	changed := event_loans(state, event, reach)
-	revived := event.kind == .Live
-	mark_released(state, changed, revived, reach)
-	for index in changed {
-		ended[index] = !revived
-	}
-	if event.kind == .Def && event.loan != NO_LOAN {
-		ended[int(event.loan)] = false
-	}
+run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event) {
+	graph, ended := state.graph, state.ended.now
+	settle_ended(state, event)
 	#partial switch event.kind {
 	case .Def:
 		loss := graph.prov_slots[event.slot].precision | path_precision(event.path) | event.precision
-		loss |= merge_sources(state, reach, event.sources)
+		loss |= merge_sources(state, event.sources)
 		if event.loan != NO_LOAN {
-			// A creation site that runs again starts a new, valid instance.
 			loss |= path_precision(graph.loans[int(event.loan)].path)
 			if event.views {
 				bit_mark(state.merged, int(event.loan))
 			} else {
 				mark_direct_loan(state, int(event.loan))
 			}
-			bit_clear(state.merged, state.loans + int(event.loan))
 		}
 		if event.pointing > 0 {
 			settle_pointing(state, event.pointing - 1, state.merged)
@@ -1453,76 +1421,72 @@ run_prov_event :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended
 		if event.division_mark > 0 {
 			bit_mark(state.merged, division_bit(state, event.division_mark - 1))
 		}
-		copy(reach_row_written(state, reach, event.slot), state.merged)
-		state.precision[event.slot] = loss
+		copy(reach_row_written(state, event.slot), state.merged)
+		table_set(&state.precision, event.slot, loss)
 	case .Chunk_Step:
 		// Every value in the chunk bound until now is in an earlier one.
 		current := division_bit(state, event.division_mark - 1)
 		earlier := current + 1
 		for slot in 0 ..< state.slots {
-			if bit_get(reach_row(state, reach, slot), current) {
-				row := reach_row_written(state, reach, slot)
+			if bit_get(reach_row(state, slot), current) {
+				row := reach_row_written(state, slot)
 				bit_clear(row, current)
 				bit_mark(row, earlier)
 			}
 		}
 	case .Load:
-		load_pointee_content(state, event, reach)
+		load_pointee_content(state, event)
 	case .Rearrange:
-		rearrange_carriers(state, event, reach)
+		rearrange_carriers(state, event)
 	case .Rebind:
-		// Every slot drops the root's loans, with whether they ended.
-		loans := root_loans(state, event.root)
-		if len(loans) == 0 {
-			break
-		}
-		mask := state.root_mask
-		mem.zero_slice(mask)
-		for index in loans {
-			bit_mark(mask, index)
-			bit_mark(mask, state.loans + index)
-		}
-		next_slot: for slot in 0 ..< state.slots {
-			row := reach_row(state, reach, slot)
-			for value, at in mask {
-				if row[at] & value != 0 {
-					row = reach_row_written(state, reach, slot)
-					for bits, clear_at in mask { row[clear_at] &~= bits }
-					continue next_slot
+		// Every slot drops the root's loans, few as a binding's are.
+		if loans := root_loans(state, event.root); len(loans) > 0 {
+			for handle, slot in state.reach_handles.now {
+				if handle == 0 {
+					continue
+				}
+				for index in loans {
+					if bit_get(reach_row(state, slot), index) { bit_clear(reach_row_written(state, slot), index) }
 				}
 			}
 		}
 	case .Publish:
 		// Joins into every root the carrier may name.
-		settled := publish_settled(state, event, reach)
-		state.merged_precision = path_precision(settled.path) | merge_sources(state, reach, event.sources)
-		one := publish_one_loan(state, settled, reach, ended)
+		settled := publish_settled(state, event)
+		state.merged_precision = path_precision(settled.path) | merge_sources(state, event.sources)
+		one := publish_one_loan(state, settled)
 		for slot in event.into {
-			loans := set_bits(reach_row(state, reach, slot), state.loans)
+			loans := set_bits(reach_row(state, slot), state.loans)
 			for index in next_set_bit(&loans) {
 				if !ended[index] {
-					publish_into_loan(state, reach, index, settled, index == one, state.precision[slot])
+					publish_into_loan(state, index, settled, index == one, state.precision.now[slot])
+					loans.row = reach_row(state, slot) // it may have landed in the carrier too
 				}
 			}
 		}
 		for landing in state.landings {
 			if !ended[landing.loan] {
 				settled.path = prov_concat_path(state.graph, landing.at.path, landing.at.below)
-				publish_into_loan(state, reach, landing.loan, settled, false, state.precision[landing.carrier])
+				publish_into_loan(state, landing.loan, settled, false, state.precision.now[landing.carrier])
 			}
 		}
 	}
 }
 
+@(private = "file")
+lose_precision :: proc(state: ^Prov_Solve, slot: int, loss: Precision_Loss) {
+	table_set(&state.precision, slot, state.precision.now[slot] | loss)
+}
+
 // Makes `state.merged` what the slots of `sources` hold, leaving out the slot
 // `except`, and returns the precision they lost.
 @(private)
-merge_sources :: proc(state: ^Prov_Solve, reach: []u8, sources: []int, except := -1) -> (loss: Precision_Loss) {
+merge_sources :: proc(state: ^Prov_Solve, sources: []int, except := -1) -> (loss: Precision_Loss) {
 	mem.zero_slice(state.merged)
 	for source in sources {
 		if source != except {
-			loss |= state.precision[source]
-			bytes_or(state.merged, reach_row(state, reach, source))
+			loss |= state.precision.now[source]
+			bytes_or(state.merged, reach_row(state, source))
 		}
 	}
 	return
@@ -1536,10 +1500,10 @@ merge_sources :: proc(state: ^Prov_Solve, reach: []u8, sources: []int, except :=
 // (`prov_may_point_at_element`), and one it had not uses all of `s`, and so conflicts with
 // what is left in it. Given `loan_held`, only the carriers holding that loan count.
 @(private)
-carriers_element :: proc(state: ^Prov_Solve, carriers: []int, reach: []u8, loan_held := -1) -> Prov_Element_Slots {
+carriers_element :: proc(state: ^Prov_Solve, carriers: []int, loan_held := -1) -> Prov_Element_Slots {
 	found: Prov_Element_Slots
 	for slot in carriers {
-		row := reach_row(state, reach, slot)
+		row := reach_row(state, slot)
 		if loan_held >= 0 && !bit_get(row, loan_held) {
 			continue
 		}
@@ -1600,7 +1564,7 @@ walked_places :: proc(event: Prov_Event, whole: ^[1][]Proj_Step) -> [][]Proj_Ste
 // a pointer, nor of a definition over a loop's back edge. What a value's row says of where
 // it points does in each case (`Row_Bits.at`).
 @(private = "file")
-gather_carried_places :: proc(state: ^Prov_Solve, event: Prov_Event, walked: [][]Proj_Step, reach: []u8) {
+gather_carried_places :: proc(state: ^Prov_Solve, event: Prov_Event, walked: [][]Proj_Step) {
 	clear(&state.carried)
 	for place in walked {
 		if len(place) == 0 {
@@ -1609,7 +1573,7 @@ gather_carried_places :: proc(state: ^Prov_Solve, event: Prov_Event, walked: [][
 	}
 	below := event_path_below(event)
 	for slot in event.into {
-		add_places_pointed_at(state, reach_row(state, reach, slot), walked, below)
+		add_places_pointed_at(state, reach_row(state, slot), walked, below)
 	}
 }
 
@@ -1805,10 +1769,10 @@ find_carried_slots :: proc(state: ^Prov_Solve, walked: [][]Proj_Step, loan_index
 // landings the walk missed in `state.landings` (`gather_carried_places`), which leave it
 // more than one place.
 @(private)
-publish_settled :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) -> Prov_Event {
+publish_settled :: proc(state: ^Prov_Solve, event: Prov_Event) -> Prov_Event {
 	settled := event
 	if event.through_element && event.store == nil {
-		if element := carriers_element(state, event.into, reach); len(element.slots) > 0 {
+		if element := carriers_element(state, event.into); len(element.slots) > 0 {
 			settled.store = element
 		}
 	}
@@ -1818,9 +1782,9 @@ publish_settled :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) -> P
 	if len(event.path) == 0 {
 		return settled
 	}
-	gather_carried_places(state, event, walked, reach)
+	gather_carried_places(state, event, walked)
 	for slot in event.into {
-		loans := set_bits(reach_row(state, reach, slot), state.loans)
+		loans := set_bits(reach_row(state, slot), state.loans)
 		for index in next_set_bit(&loans) {
 			if at := find_carried_slots(state, walked, index); len(state.carried_slots) > 0 {
 				append(&state.landings, Carried_Landing{index, slot, at})
@@ -1837,15 +1801,15 @@ publish_settled :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) -> P
 // is unchecked, whose use is the program's responsibility (design.md "What is not
 // checked").
 @(private = "file")
-publish_one_loan :: proc(state: ^Prov_Solve, settled: Prov_Event, reach: []u8, ended: []bool) -> int {
+publish_one_loan :: proc(state: ^Prov_Solve, settled: Prov_Event) -> int {
 	if !settled.one_place {
 		return -1
 	}
 	one := -1
 	for slot in settled.into {
-		loans := set_bits(reach_row(state, reach, slot), state.loans)
+		loans := set_bits(reach_row(state, slot), state.loans)
 		for index in next_set_bit(&loans) {
-			if ended[index] || index == one {
+			if state.ended.now[index] || index == one {
 				continue
 			}
 			if one >= 0 {
@@ -1857,132 +1821,88 @@ publish_one_loan :: proc(state: ^Prov_Solve, settled: Prov_Event, reach: []u8, e
 	return one
 }
 
-// The loans an event ends, or those a loop head re-establishes, in
-// `state.released_indices`. Most events name none: a read invalidates nothing.
+// Notes which loans `event` ends, or a loop head re-establishes, in `ended`. Most events do
+// neither: a read invalidates nothing.
 @(private = "file")
-event_loans :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) -> []int {
+settle_ended :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	graph := state.graph
-	clear(&state.released_indices)
-	#partial switch event.kind {
-	case .Live:
-		if !event.revives {
-			break
+	end_loans :: proc(state: ^Prov_Solve, event: Prov_Event, root: Root_Id) {
+		for index in root_loans(state, root) {
+			if !state.ended.now[index] && (event.kind != .Access || access_reaches(state.graph, state.graph.loans[index], event)) {
+				table_set(&state.ended, index, true)
+			}
 		}
-		// Several sources may hold one loan; `state.released` is all false between
-		// events.
-		for source in event.sources {
-			loans := set_bits(reach_row(state, reach, source), state.loans)
-			for index in next_set_bit(&loans) {
-				if !state.released[index] {
-					state.released[index] = true
-					append(&state.released_indices, index)
+	}
+	#partial switch event.kind {
+	case .Def:
+		// A creation site that runs again starts a new, valid instance.
+		if event.loan != NO_LOAN {
+			table_set(&state.ended, int(event.loan), false)
+		}
+	case .Live:
+		// A loop head re-establishes its loans, so an end inside the body does not reach
+		// its entry through the back edge.
+		if event.revives {
+			for source in event.sources {
+				loans := set_bits(reach_row(state, source), state.loans)
+				for index in next_set_bit(&loans) {
+					table_set(&state.ended, index, false)
 				}
 			}
 		}
-		for index in state.released_indices {
-			state.released[index] = false
-		}
 	case .Access:
-		if event.access != .Invalidate {
-			break
-		}
-		for index in root_loans(state, event.root) {
-			if access_reaches(graph, graph.loans[index], event) {
-				append(&state.released_indices, index)
-			}
+		if event.access == .Invalidate {
+			end_loans(state, event, event.root)
 		}
 	case .Root_End:
-		append(&state.released_indices, ..root_loans(state, event.root))
+		end_loans(state, event, event.root)
 	case .Reset:
-		// A loan has one root, so no loan is named twice.
 		for root, at in graph.roots {
 			if reset_ends_root(root, event) {
-				append(&state.released_indices, ..root_loans(state, Root_Id(at)))
-			}
-		}
-	}
-	return state.released_indices[:]
-}
-
-// Marks the loans an event ends as released in every slot that may hold them,
-// and clears the mark where a loop head re-establishes them. Rows change only
-// at those loans; this beat looping loans outside slots on bench/dense.loke. An
-// event may end a root's hundreds of loans, of which a slot holds few, so what
-// it holds of them is found a byte of its row at a time.
-@(private = "file")
-mark_released :: proc(state: ^Prov_Solve, loans: []int, revived: bool, reach: []u8) {
-	if len(loans) == 0 {
-		return
-	}
-	first, last := loans[0], loans[0]
-	mem.zero_slice(state.root_mask)
-	for index in loans {
-		bit_mark(state.root_mask, index)
-		first, last = min(first, index), max(last, index)
-	}
-	first /= 8
-	ended := state.root_mask[first:last / 8 + 1]
-	for handle, slot in state.reach_handles {
-		if handle == 0 {
-			continue // an empty row, as most are where a block's own temporaries end
-		}
-		row := reach_row(state, reach, slot)
-		if revived {
-			for index in loans {
-				stale := state.loans + index
-				if bit_get(row, stale) { bit_clear(reach_row_written(state, reach, slot), stale) }
-			}
-			continue
-		}
-		for byte, at in row[first:][:len(ended)] {
-			held := byte & ended[at]
-			for held != 0 {
-				stale := state.loans + (first + at) * 8 + int(intrinsics.count_trailing_zeros(held))
-				held &= held - 1
-				if !bit_get(row, stale) { bit_mark(reach_row_written(state, reach, slot), stale) }
+				end_loans(state, event, Root_Id(at))
 			}
 		}
 	}
 }
 
-// The loans of `root`, by index in `graph.loans`.
+// The loans of `root`, or its `mutable` ones, by index in `graph.loans`.
 @(private)
-root_loans :: proc(state: ^Prov_Solve, root: Root_Id) -> []int {
+root_loans :: proc(state: ^Prov_Solve, root: Root_Id, mutable := false) -> []int {
 	if root == NO_ROOT || int(root) >= len(state.loans_of_root) {
 		return nil
 	}
-	return state.loans_of_root[int(root)][:]
+	return state.mutable_loans_of_root[int(root)][:] if mutable else state.loans_of_root[int(root)][:]
 }
 
 // A load reads the slots at the pointee path through the addressing loans and
 // copies their dependencies. Storage with no local content keeps the loan. A
 // deep load goes on through what it read until nothing new turns up.
 @(private)
-load_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, reads: ^[dynamic]int = nil) {
-	land_load(state, event, reach, read_pointee_content(state, event, reach, reads))
+load_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reads: ^[dynamic]int = nil) {
+	land_load(state, event, read_pointee_content(state, event, reads))
 }
 
 // What a load reads, left in `state.merged` without landing in its slot, and the
 // precision that loses.
 @(private)
-read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, reads: ^[dynamic]int = nil) -> Precision_Loss {
+read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reads: ^[dynamic]int = nil) -> Precision_Loss {
 	graph := state.graph
 	state.carried_read = false
 	if event.load == .Writable {
-		return read_writable_content(state, event, reach, reads)
+		return read_writable_content(state, event, reads)
 	}
 	mem.zero_slice(state.merged)
 	mem.zero_slice(state.load_followed)
 	loss := graph.prov_slots[event.slot].precision | path_precision(event.path)
 	named := event.load_element
 	if event.through_element {
-		named = carriers_element(state, event.into, reach)
+		named = carriers_element(state, event.into)
 	}
 	whole: [1][]Proj_Step
 	places := walked_places(event, &whole)
-	gather_carried_places(state, event, places, reach)
+	gather_carried_places(state, event, places)
 	for carrier in event.into {
-		loans := set_bits(reach_row(state, reach, carrier), state.loans)
+		loans := set_bits(reach_row(state, carrier), state.loans)
 		for index in next_set_bit(&loans) {
 			elements := named.slots if Loan_Id(index) == named.loan else nil
 			// Out of a local view, the one element the load names, where it is
@@ -1993,13 +1913,13 @@ read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 			}
 			find_carried_slots(state, places, index)
 			for slot in state.carried_slots {
-				read_slot(state, slot, reach, &loss, reads)
+				read_slot(state, slot, &loss, reads)
 			}
 			elsewhere := len(state.carried_slots) > 0
 			state.carried_read ||= elsewhere
 			for place in places {
-				if !load_through_loan(state, index, place, reach, &loss, reads, elements, lent, elsewhere) {
-					loss |= state.precision[carrier]
+				if !load_through_loan(state, index, place, &loss, reads, elements, lent, elsewhere) {
+					loss |= state.precision.now[carrier]
 				}
 			}
 		}
@@ -2014,7 +1934,7 @@ read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 				if !expanded[index] {
 					expanded[index] = true
 					grew = true
-					load_through_loan(state, index, nil, reach, &loss, reads)
+					load_through_loan(state, index, nil, &loss, reads)
 				}
 			}
 		}
@@ -2026,19 +1946,19 @@ read_pointee_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8,
 // what it was read through. It came through a place loan where what was stored did, or
 // each carrier did.
 @(private)
-land_load :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, loss: Precision_Loss) {
+land_load :: proc(state: ^Prov_Solve, event: Prov_Event, loss: Precision_Loss) {
 	if state.bits.whole > 0 {
 		mem.zero_slice(state.origin)
 		for carrier in event.into {
-			bytes_or(state.origin, reach_row(state, reach, carrier))
+			bytes_or(state.origin, reach_row(state, carrier))
 		}
 		for mask, at in state.bits.apart_mask {
 			state.merged[at] &= ~mask | state.origin[at]
 		}
 	}
-	carry_place_bits(state, event, reach)
-	copy(reach_row_written(state, reach, event.slot), state.merged)
-	state.precision[event.slot] = loss
+	carry_place_bits(state, event)
+	copy(reach_row_written(state, event.slot), state.merged)
+	table_set(&state.precision, event.slot, loss)
 }
 
 // What is loaded through a carrier holding a place loan's bit is read out
@@ -2047,10 +1967,10 @@ land_load :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, loss: Prec
 // binding, or what a call given it reaches. A read-only view read out is a copy of the
 // one stored there, and keeps no place lent (design.md "Weakening and reborrows").
 @(private = "file")
-carry_place_bits :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
+carry_place_bits :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	copies := prov_slot_is_loaded_read_only(state.graph, event.slot)
 	for carrier in event.into {
-		row := reach_row(state, reach, carrier)
+		row := reach_row(state, carrier)
 		for index in 0 ..< len(state.graph.place_loans) {
 			if bit := place_bit(state, index); bit_get(row, bit) {
 				bit_mark(state.merged, bit)
@@ -2067,14 +1987,14 @@ carry_place_bits :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 // pointee reaches a destination (`prov_load_writable`). What `into` names is
 // only read through, as `prov_mutable_reach` already kept the mutable ones.
 @(private)
-read_writable_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, reads: ^[dynamic]int) -> Precision_Loss {
+read_writable_content :: proc(state: ^Prov_Solve, event: Prov_Event, reads: ^[dynamic]int) -> Precision_Loss {
 	graph := state.graph
 	mem.zero_slice(state.merged)
 	loss := graph.prov_slots[event.slot].precision
 	pending := state.load_pending
 	mem.zero_slice(pending)
 	for carrier in event.into {
-		bytes_or(pending, reach_row(state, reach, carrier))
+		bytes_or(pending, reach_row(state, carrier))
 	}
 	expanded := state.load_expanded
 	mem.zero_slice(expanded)
@@ -2085,7 +2005,7 @@ read_writable_content :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8
 			if !expanded[index] {
 				expanded[index] = true
 				grew = true
-				load_writable_through(state, index, reach, &loss, reads, pending)
+				load_writable_through(state, index, &loss, reads, pending)
 			}
 		}
 	}
@@ -2129,11 +2049,11 @@ slot_carrier_type :: proc(graph: ^Flow_Graph, index: int) -> Type_Id {
 // storage its argument's mutable carriers lead to, so each there of a type the
 // call moves may now hold what any there of the type it came from held.
 @(private)
-rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
+rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	clear(&state.rearranged)
-	land_load(state, event, reach, read_writable_content(state, event, reach, &state.rearranged))
+	land_load(state, event, read_writable_content(state, event, &state.rearranged))
 	reads := state.rearranged
-	join :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, reads: []int, moved: Moved_Carrier, every: bool) {
+	join :: proc(state: ^Prov_Solve, event: Prov_Event, reads: []int, moved: Moved_Carrier, every: bool) {
 		graph := state.graph
 		mem.zero_slice(state.merged)
 		loss: Precision_Loss
@@ -2143,8 +2063,8 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 					continue
 				}
 				if every || carrier_may_land_in(graph.k.c, moved.from, slot_carrier_type(graph, index)) {
-					bytes_or(state.merged, reach_row(state, reach, index))
-					loss |= state.precision[index]
+					bytes_or(state.merged, reach_row(state, index))
+					loss |= state.precision.now[index]
 				}
 			}
 		}
@@ -2154,18 +2074,18 @@ rearrange_carriers :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8) {
 					continue
 				}
 				if every || slot_carrier_type(graph, index) == moved.into || slot_carrier_type(graph, index) == INVALID_TYPE {
-					bytes_or(reach_row_written(state, reach, index), state.merged)
-					state.precision[index] |= loss
+					bytes_or(reach_row_written(state, index), state.merged)
+					lose_precision(state, index, loss)
 				}
 			}
 		}
 	}
 	if event.rearranged.any {
-		join(state, event, reach, reads[:], {}, true)
+		join(state, event, reads[:], {}, true)
 		return
 	}
 	for moved in event.rearranged.types {
-		join(state, event, reach, reads[:], moved, false)
+		join(state, event, reads[:], moved, false)
 	}
 }
 
@@ -2201,17 +2121,17 @@ slot_is_shared_by_value :: proc(graph: ^Flow_Graph, slot: int) -> bool {
 held_destinations :: proc(state: ^Prov_Solve, event: Prov_Event) -> ([]int, Precision_Loss) {
 	graph := state.graph
 	clear(&state.rearranged)
-	loss := read_writable_content(state, event, state.reach, &state.rearranged)
+	loss := read_writable_content(state, event, &state.rearranged)
 	for slot in event.into {
 		if names_own_carrier(graph, slot) {
 			append_unique(&state.rearranged, slot)
-			bytes_or(state.merged, reach_row(state, state.reach, slot))
+			bytes_or(state.merged, reach_row(state, slot))
 		}
 	}
 	out := make([dynamic]int, context.temp_allocator)
 	loans := set_bits(state.merged, state.loans)
 	for index in next_set_bit(&loans) {
-		if !state.ended[index] && loan_may_be_stored_in(state.k.c, graph, index) {
+		if !state.ended.now[index] && loan_may_be_stored_in(state.k.c, graph, index) {
 			append(&out, index)
 		}
 	}
@@ -2276,7 +2196,6 @@ loan_may_be_stored_in :: proc(c: ^Compiler, graph: ^Flow_Graph, index: int) -> b
 load_writable_through :: proc(
 	state: ^Prov_Solve,
 	loan_index: int,
-	reach: []u8,
 	loss: ^Precision_Loss,
 	reads: ^[dynamic]int,
 	pending: []u8,
@@ -2293,7 +2212,7 @@ load_writable_through :: proc(
 			continue
 		}
 		found = true
-		loss^ |= state.precision[index]
+		loss^ |= state.precision.now[index]
 		note_read(reads, index)
 		// A truncated or unshaped slot stands for every carrier below it.
 		destination, follow := true, true
@@ -2310,7 +2229,7 @@ load_writable_through :: proc(
 			}
 			follow = destination || prov_type_reaches_destination(c, pointee)
 		}
-		row := reach_row(state, reach, index)
+		row := reach_row(state, index)
 		if destination {
 			bytes_or(state.merged, row)
 		}
@@ -2322,14 +2241,14 @@ load_writable_through :: proc(
 		return
 	}
 	loss^ |= path_precision(loan.path)
-	if !read_caller_slots(state, loan_index, nil, reach, loss, reads) {
+	if !read_caller_slots(state, loan_index, nil, loss, reads) {
 		mark_direct_loan(state, deeper_content_loan(root, loan, loan_index))
 		return
 	}
 	// A carrier stored there from elsewhere is followed as one in a local's
 	// storage is; what the parameter reached already stands for every depth.
 	for slot in state.graph.caller_slots[Loan_Id(loan_index)] {
-		loans := set_bits(reach_row(state, reach, slot), state.loans)
+		loans := set_bits(reach_row(state, slot), state.loans)
 		for held in next_set_bit(&loans) {
 			if graph.loans[held].root != loan.root {
 				bit_mark(pending, held)
@@ -2364,7 +2283,6 @@ load_through_loan :: proc(
 	state: ^Prov_Solve,
 	loan_index: int,
 	path: []Proj_Step,
-	reach: []u8,
 	loss: ^Precision_Loss,
 	reads: ^[dynamic]int,
 	elements: []int = nil,
@@ -2388,13 +2306,13 @@ load_through_loan :: proc(
 			continue
 		}
 		found = true
-		read_slot(state, index, reach, loss, reads)
+		read_slot(state, index, loss, reads)
 	}
 	if found {
 		return true
 	}
 	loss^ |= path_precision(loan.path)
-	if !read_caller_slots(state, loan_index, path, reach, loss, reads, elements) && !elsewhere &&
+	if !read_caller_slots(state, loan_index, path, loss, reads, elements) && !elsewhere &&
 	   !(!loan.content && load_pointee_paths(state, root, path)) {
 		deeper := deeper_content_loan(root, loan, loan_index)
 		mark_direct_loan(state, deeper)
@@ -2405,9 +2323,9 @@ load_through_loan :: proc(
 
 // Joins what `slot` holds into `state.merged`.
 @(private = "file")
-read_slot :: proc(state: ^Prov_Solve, slot: int, reach: []u8, loss: ^Precision_Loss, reads: ^[dynamic]int) {
-	loss^ |= state.precision[slot]
-	row := reach_row(state, reach, slot)
+read_slot :: proc(state: ^Prov_Solve, slot: int, loss: ^Precision_Loss, reads: ^[dynamic]int) {
+	loss^ |= state.precision.now[slot]
+	row := reach_row(state, slot)
 	bytes_or(state.merged, row)
 	// What points at storage that holds no carrier leads no further.
 	pointee := prov_pointee_type(state.graph.k.c, slot_carrier_type(state.graph, slot))
@@ -2435,7 +2353,6 @@ read_caller_slots :: proc(
 	state: ^Prov_Solve,
 	loan_index: int,
 	path: []Proj_Step,
-	reach: []u8,
 	loss: ^Precision_Loss,
 	reads: ^[dynamic]int,
 	elements: []int = nil,
@@ -2452,7 +2369,7 @@ read_caller_slots :: proc(
 			continue
 		}
 		read = true
-		read_slot(state, slot, reach, loss, reads)
+		read_slot(state, slot, loss, reads)
 	}
 	return read
 }
@@ -2501,7 +2418,7 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 		for &event in block.prov {
 			if event.kind == .Load {
 				reads := make([dynamic]int, 0, 4, state.graph.alloc)
-				load_pointee_content(state, event, state.reach, &reads)
+				load_pointee_content(state, event, &reads)
 				if event.load == .At_Once {
 					// A record or array passed by value is no carrier to read through.
 					for slot in event.into {
@@ -2521,7 +2438,7 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 				prov_reborrow_loaded(state.graph, event)
 			} else {
 				if event.kind == .Publish {
-					event.replaces = publish_replaced_slots(state, event, state.reach, state.ended)
+					event.replaces = publish_replaced_slots(state, event)
 					event.several_places = len(state.landings) > 0
 				}
 				if mutable, narrowed := mutable_reads[event.reached - 1]; narrowed {
@@ -2530,7 +2447,7 @@ resolve_content_reads :: proc(state: ^Prov_Solve) {
 				if event.kind == .Live {
 					event.keeps_live = with_held_content(state, event.hands_on ? event.sources : event.keeps_live, content_loans[:])
 				}
-				run_prov_event(state, event, state.reach, state.ended)
+				run_prov_event(state, event)
 			}
 		}
 	}
@@ -2578,7 +2495,7 @@ with_held_content :: proc(state: ^Prov_Solve, sources, content_loans: []int) -> 
 	out := make([dynamic]int, 0, len(sources) + 2, graph.alloc)
 	append(&out, ..sources)
 	for at := 0; at < len(out); at += 1 {
-		row := reach_row(state, state.reach, out[at])
+		row := reach_row(state, out[at])
 		for index in content_loans {
 			if !bit_get(row, index) {
 				continue
@@ -2610,12 +2527,12 @@ view_elements_apart :: proc(state: ^Prov_Solve, a: Prov_View_At, a_slot: int, b:
 	if a.slot == 0 || b.slot == 0 {
 		return false
 	}
-	first := reach_row(state, state.reach, a_slot)
-	second := reach_row(state, state.reach, b_slot)
+	first := reach_row(state, a_slot)
+	second := reach_row(state, b_slot)
 	shared := false
 	loans := set_bits(first, state.loans)
 	for index in next_set_bit(&loans) {
-		if state.ended[index] || !bit_get(second, index) {
+		if state.ended.now[index] || !bit_get(second, index) {
 			continue
 		}
 		left, left_known := view_element_in(state.graph, a, index)
@@ -2630,9 +2547,9 @@ view_elements_apart :: proc(state: ^Prov_Solve, a: Prov_View_At, a_slot: int, b:
 
 // The slots a store through carriers replaces (`publish_into_loan`).
 @(private = "file")
-publish_replaced_slots :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u8, ended: []bool) -> []int {
-	settled := publish_settled(state, event, reach)
-	one := publish_one_loan(state, settled, reach, ended)
+publish_replaced_slots :: proc(state: ^Prov_Solve, event: Prov_Event) -> []int {
+	settled := publish_settled(state, event)
+	one := publish_one_loan(state, settled)
 	if one < 0 {
 		return nil
 	}
@@ -2669,41 +2586,43 @@ publish_replaced_slots :: proc(state: ^Prov_Solve, event: Prov_Event, reach: []u
 solve_loan_liveness :: proc(state: ^Prov_Solve) {
 	graph := state.graph
 	queue := block_queue_last_first(graph)
-	// What the many blocks nothing follows leave with, as each unwind's last.
-	none := block_table_uniform(Slot_Use.None, state.slots, graph.alloc)
-	nowhere := block_table_uniform(NO_SPAN, state.slots, graph.alloc)
 	for id in block_queue_pop(&queue) {
 		block := graph.blocks[id]
-		live_like, use_like := none, nowhere
-		mem.zero_slice(state.live)
-		slice.fill(state.uses, NO_SPAN)
+		joined := false
 		for successor in block.succs {
 			target := graph.blocks[successor]
 			if target.live_entry == nil {
 				continue
 			}
-			if raw_data(live_like) == raw_data(none) { live_like, use_like = target.live_entry, target.use_entry }
+			if !joined {
+				joined = true
+				load_live(state, target.live_entry, target.use_entry)
+				continue
+			}
 			for page, at in target.live_entry {
+				if table_holds_page(&state.live, at, page) { continue }
 				for value, offset in page {
-					index := at * BLOCK_TABLE_PAGE + offset
-					if value > state.live[index] {
-						state.live[index] = value
-						state.uses[index] = block_table_at(target.use_entry, index)
+					index := at * state.live.page + offset
+					if value > state.live.now[index] {
+						set_live(state, index, value, kept_at(target.use_entry, index))
 					}
 				}
 			}
 		}
-		block_table_take(&block.live_exit, state.live, live_like, graph.alloc)
-		block_table_take(&block.use_exit, state.uses, use_like, graph.alloc)
+		if !joined {
+			load_live(state, nil, nil)
+		}
+		block.live_exit, _ = table_keep(&state.live, block.live_exit)
+		block.use_exit, _ = table_keep(&state.uses, block.use_exit)
 		for index := len(block.prov) - 1; index >= 0; index -= 1 {
-			run_live_event(block.prov[index], state.live, state.uses)
+			run_live_event(state, block.prov[index])
 		}
-		if block_table_equal(block.live_entry, state.live) {
-			continue
+		same: bool
+		block.live_entry, same = table_keep(&state.live, block.live_entry)
+		if !same {
+			block.use_entry, _ = table_keep(&state.uses, block.use_entry)
+			block_queue_wake_all(&queue, block.preds[:])
 		}
-		block_table_take(&block.live_entry, state.live, block.live_exit, graph.alloc)
-		block_table_take(&block.use_entry, state.uses, block.use_exit, graph.alloc)
-		block_queue_wake_all(&queue, block.preds[:])
 	}
 }
 
@@ -2713,7 +2632,7 @@ solve_loan_liveness :: proc(state: ^Prov_Solve) {
 // well. When `one`, the store's carriers name only this loan, so a slot holding
 // exactly that place is replaced instead (`publish_replaces`).
 @(private)
-publish_into_loan :: proc(state: ^Prov_Solve, reach: []u8, loan_index: int, event: Prov_Event, one: bool, carrier_loss: Precision_Loss) {
+publish_into_loan :: proc(state: ^Prov_Solve, loan_index: int, event: Prov_Event, one: bool, carrier_loss: Precision_Loss) {
 	graph := state.graph
 	loan := publish_view_loan(graph, event, loan_index) if one else graph.loans[loan_index]
 	stored := event.carried if one else INVALID_TYPE
@@ -2725,7 +2644,7 @@ publish_into_loan :: proc(state: ^Prov_Solve, reach: []u8, loan_index: int, even
 	// it copied from.
 	slots, caller := graph.caller_slots[Loan_Id(loan_index)]
 	if caller && graph.prov_slots[slots[0]].caller_one {
-		if publish_into_caller(state, reach, slots[:], loan, event.path, stored, carrier_loss, linked, by_type) || retained {
+		if publish_into_caller(state, slots[:], loan, event.path, stored, carrier_loss, linked, by_type) || retained {
 			return
 		}
 	} else if retained {
@@ -2735,19 +2654,19 @@ publish_into_loan :: proc(state: ^Prov_Solve, reach: []u8, loan_index: int, even
 		if caller {
 			landing := slots[:]
 			if event.through_element {
-				if at := carriers_element(state, event.into, reach, loan_index); len(at.slots) > 0 && Loan_Id(loan_index) == at.loan {
+				if at := carriers_element(state, event.into, loan_index); len(at.slots) > 0 && Loan_Id(loan_index) == at.loan {
 					landing = at.slots
 				}
 			}
-			publish_into_caller(state, reach, landing, loan, event.path, INVALID_TYPE, carrier_loss, INVALID_TYPE, by_type)
+			publish_into_caller(state, landing, loan, event.path, INVALID_TYPE, carrier_loss, INVALID_TYPE, by_type)
 			return
 		}
 	} else if element, names_element := event.store.(Prov_Element_Slots); names_element && one && Loan_Id(loan_index) == element.loan {
-		if publish_into_caller(state, reach, element.slots, loan, event.path, stored, carrier_loss, linked, by_type) {
+		if publish_into_caller(state, element.slots, loan, event.path, stored, carrier_loss, linked, by_type) {
 			return
 		}
 	} else if caller && event.linked &&
-	   publish_into_caller(state, reach, slots[:], loan, event.path, INVALID_TYPE, carrier_loss, linked, by_type) {
+	   publish_into_caller(state, slots[:], loan, event.path, INVALID_TYPE, carrier_loss, linked, by_type) {
 		// It names no one element or place of what the loan's slots stand for,
 		// so it replaces none of them, and its copy is linked to each.
 		return
@@ -2755,23 +2674,23 @@ publish_into_loan :: proc(state: ^Prov_Solve, reach: []u8, loan_index: int, even
 	for index in root_own_slots(graph, graph.roots[int(loan.root)]) {
 		slot := graph.prov_slots[index]
 		if carrier_may_land_in(graph.k.c, slot_carrier_type(graph, index), by_type) && paths_overlap_joined(slot.path, loan.path, event.path) {
-			land_in_slot(state, reach, index, publish_replaces(graph, index, loan, event.path, stored), loan.path, carrier_loss)
+			land_in_slot(state, index, publish_replaces(graph, index, loan, event.path, stored), loan.path, carrier_loss)
 		}
 	}
 }
 
 // Replaces or joins `state.merged` into a slot a store lands in.
 @(private = "file")
-land_in_slot :: proc(state: ^Prov_Solve, reach: []u8, index: int, replaces: bool, loan_path: []Proj_Step, carrier_loss: Precision_Loss) {
+land_in_slot :: proc(state: ^Prov_Solve, index: int, replaces: bool, loan_path: []Proj_Step, carrier_loss: Precision_Loss) {
 	loss := state.merged_precision | carrier_loss | state.graph.prov_slots[index].precision
 	if state.landed != nil { append(state.landed, index) }
 	if replaces {
-		copy(reach_row_written(state, reach, index), state.merged)
-		state.precision[index] = loss
+		copy(reach_row_written(state, index), state.merged)
+		table_set(&state.precision, index, loss)
 		return
 	}
-	bytes_or(reach_row_written(state, reach, index), state.merged)
-	state.precision[index] |= loss | path_precision(loan_path)
+	bytes_or(reach_row_written(state, index), state.merged)
+	lose_precision(state, index, loss | path_precision(loan_path))
 }
 
 // design.md "Values that contain borrows": a store through a parameter's
@@ -2782,7 +2701,7 @@ land_in_slot :: proc(state: ^Prov_Solve, reach: []u8, index: int, replaces: bool
 // to, so the parameter itself need not hold it.
 @(private)
 publish_into_caller :: proc(
-	state: ^Prov_Solve, reach: []u8, slots: []int, loan: Prov_Loan, path: []Proj_Step, stored: Type_Id,
+	state: ^Prov_Solve, slots: []int, loan: Prov_Loan, path: []Proj_Step, stored: Type_Id,
 	carrier_loss: Precision_Loss, linked: Type_Id, by_type: Type_Id,
 ) -> bool {
 	c := state.graph.k.c
@@ -2796,7 +2715,7 @@ publish_into_caller :: proc(
 		}
 		found = true
 		landed = landed && (carrier || slot.content_type != INVALID_TYPE && prov_slot_holds_stored(c, slot, linked))
-		land_in_slot(state, reach, index, caller_replaces(c, slot, path, stored), loan.path, carrier_loss)
+		land_in_slot(state, index, caller_replaces(c, slot, path, stored), loan.path, carrier_loss)
 	}
 	return landed && found
 }
@@ -2865,48 +2784,71 @@ Live_Change :: struct {
 	use:  Span,
 }
 
+@(private)
+set_live :: proc(state: ^Prov_Solve, slot: int, value: Slot_Use, use: Span) {
+	table_set(&state.live, slot, value)
+	table_set(&state.uses, slot, use)
+	if value == .None { bit_clear(state.live_bits, slot) } else { bit_mark(state.live_bits, slot) }
+}
+
+@(private)
+load_live :: proc(state: ^Prov_Solve, live: [][]Slot_Use, uses: [][]Span) {
+	for page, at in (state.live.empty if live == nil else live) {
+		if table_holds_page(&state.live, at, page) {
+			continue
+		}
+		for use, offset in page {
+			slot := at * state.live.page + offset
+			if use == .None { bit_clear(state.live_bits, slot) } else { bit_mark(state.live_bits, slot) }
+		}
+	}
+	table_load(&state.live, live)
+	table_load(&state.uses, uses)
+}
+
 // A backward step of liveness. `changes`, when given, gathers what it overwrites.
 @(private)
-run_live_event :: proc(event: Prov_Event, live: []Slot_Use, uses: []Span, changes: ^[dynamic]Live_Change = nil) {
-	set :: proc(live: []Slot_Use, uses: []Span, changes: ^[dynamic]Live_Change, slot: int, value: Slot_Use, use: Span) {
+run_live_event :: proc(state: ^Prov_Solve, event: Prov_Event, changes: ^[dynamic]Live_Change = nil) {
+	set :: proc(state: ^Prov_Solve, changes: ^[dynamic]Live_Change, slot: int, value: Slot_Use, use: Span) {
 		if changes != nil {
-			append(changes, Live_Change{slot, live[slot], uses[slot]})
+			append(changes, Live_Change{slot, state.live.now[slot], state.uses.now[slot]})
 		}
-		live[slot], uses[slot] = value, use
+		set_live(state, slot, value, use)
 	}
+	live, uses := state.live.now, state.uses.now
 	#partial switch event.kind {
 	case .Def:
 		// A definition joining the slot's own value, as a store that may have
 		// left what the slot held does, does not end that value (design.md
 		// "Places and overlap").
 		if !slice.contains(event.sources, event.slot) {
-			set(live, uses, changes, event.slot, .None, uses[event.slot])
+			set(state, changes, event.slot, .None, uses[event.slot])
 		}
 	case .Publish:
 		for slot in event.replaces {
-			set(live, uses, changes, slot, .None, uses[slot])
+			set(state, changes, slot, .None, uses[slot])
 		}
 	case .Load:
-		set(live, uses, changes, event.slot, .None, uses[event.slot])
+		set(state, changes, event.slot, .None, uses[event.slot])
 		for source in event.sources {
-			set(live, uses, changes, source, .Used, event.span)
+			set(state, changes, source, .Used, event.span)
 		}
 	case .Standing:
 		for slot in event.standing.callback_uses {
-			if live[slot] < .Callback { set(live, uses, changes, slot, .Callback, event.span) }
+			if live[slot] < .Callback { set(state, changes, slot, .Callback, event.span) }
 		}
-		for slot in event.standing.uses { set(live, uses, changes, slot, .Used, event.span) }
+		for slot in event.standing.uses { set(state, changes, slot, .Used, event.span) }
 		if event.standing.left != nil {
-			for entry in event.standing.left { set(live, uses, changes, entry.slot, .Left, event.span) }
+			for entry in event.standing.left { set(state, changes, entry.slot, .Left, event.span) }
 		}
 	case .Live, .Escape:
 		for source in event.sources {
-			set(live, uses, changes, source, .Used, event.span)
+			set(state, changes, source, .Used, event.span)
 		}
 		for kept in ([2][]int{event.holds, event.keeps_live}) {
 			for slot in kept {
 				if live[slot] != .Used {
-					set(live, uses, changes, slot, .Kept, event.span)
+					set(state, changes, slot, .Kept, event.span)
 				}
 			}
 		}

@@ -15,7 +15,7 @@ import "core:slice"
 @(private)
 Loaded_Below :: struct {
 	// Per slot, a handle of `rows`, whose bits are anchors.
-	held:      []u32,
+	held:      Flat_Table(u32),
 	rows:      Interned_Rows,
 	row_bytes: int,
 	// Each slot's anchor bit, or -1. Only a slot holding a reborrow is asked about, as the
@@ -49,7 +49,7 @@ loaded_below_make :: proc(state: ^Prov_Solve) {
 		}
 	}
 	below.row_bytes = (anchors + 7) / 8
-	below.held = make([]u32, state.slots, graph.alloc)
+	below.held = table_make(state.slots, graph.alloc, u32(0))
 	below.rows = interned_rows_make(below.row_bytes, graph.alloc)
 	below.used = make([]u8, below.row_bytes, graph.alloc)
 	below.value = make([]u8, below.row_bytes, graph.alloc)
@@ -61,7 +61,7 @@ loaded_below_make :: proc(state: ^Prov_Solve) {
 	}
 	explored := make([dynamic]Type_Id, graph.alloc)
 	for block in graph.blocks {
-		for event in block.prov {
+		for &event in block.prov {
 			if event.kind != .Load {
 				continue
 			}
@@ -134,23 +134,7 @@ holds_one_value :: proc(slot: Prov_Slot) -> bool {
 loaded_below :: proc(state: ^Prov_Solve, slot, anchor: int) -> bool {
 	below := &state.below
 	bit := below.anchor[anchor]
-	return bit >= 0 && bit_get(below.rows.rows[below.held[slot]], bit)
-}
-
-// A must-fact: a block's entry holds what every predecessor's exit does. `first` takes
-// the first visited predecessor's as it is.
-@(private)
-join_loaded_below :: proc(state: ^Prov_Solve, from: [][]u32, first: bool) {
-	below := &state.below
-	if first {
-		block_table_put(from, below.held)
-		return
-	}
-	if from == nil {
-		mem.zero_slice(below.held)
-		return
-	}
-	interned_join(&below.rows, below.held, from, below.edit, every = true)
+	return bit >= 0 && bit_get(below.rows.rows[below.held.now[slot]], bit)
 }
 
 @(private)
@@ -168,7 +152,7 @@ run_loaded_below_event :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		mem.zero_slice(value)
 		for carrier, index in carriers {
 			row := index == 0 ? value : below.edit
-			copy(row, below.rows.rows[below.held[carrier]])
+			copy(row, below.rows.rows[below.held.now[carrier]])
 			if bit := below.anchor[carrier]; bit >= 0 {
 				bit_mark(row, bit)
 			}
@@ -182,18 +166,18 @@ run_loaded_below_event :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		if bit := below.anchor[event.slot]; bit >= 0 {
 			bit_clear(value, bit)
 		}
-		below.held[event.slot] = intern_row(&below.rows, value)
+		table_set(&below.held, event.slot, intern_row(&below.rows, value))
 		bytes_or(below.used, value)
 	case .Publish, .Rearrange:
 		// A publication of nothing stores no carrier, so it relinks nothing.
 		if event.kind == .Rearrange || len(event.sources) > 0 && store_may_relink(state, event.carried) {
-			mem.zero_slice(below.held)
+			table_load(&below.held, nil)
 			return
 		}
 		// The slots it replaces still take new values.
 		for slot in event.replaces {
 			end_loaded_below(state, slot)
-			below.held[slot] = 0
+			table_set(&below.held, slot, 0)
 		}
 	}
 }
@@ -206,19 +190,18 @@ end_loaded_below :: proc(state: ^Prov_Solve, slot: int) {
 	if bit < 0 || !bit_get(below.used, bit) {
 		return
 	}
-	for &row in below.held {
+	for row, holder in below.held.now {
 		if row == 0 || !bit_get(below.rows.rows[row], bit) {
 			continue
 		}
 		key := u64(row) << 32 | u64(bit)
-		if cleared, found := below.cleared[key]; found {
-			row = cleared
-			continue
+		cleared, found := below.cleared[key]
+		if !found {
+			copy(below.edit, below.rows.rows[row])
+			bit_clear(below.edit, bit)
+			cleared = intern_row(&below.rows, below.edit)
+			below.cleared[key] = cleared
 		}
-		copy(below.edit, below.rows.rows[row])
-		bit_clear(below.edit, bit)
-		cleared := intern_row(&below.rows, below.edit)
-		below.cleared[key] = cleared
-		row = cleared
+		table_set(&below.held, holder, cleared)
 	}
 }

@@ -26,7 +26,7 @@ is written apart from the compiler, is the oracle for it.
   of its root and path; one through carriers is a `Prov_Place_Loan`, a
   snapshot slot with a bit of its own, because which storage the carriers name
   is known only to the solve. So there are two conflict checks,
-  `access_conflicts` on `.Access` and `check_place_loans` on `.Through`, two
+  `conflicting_holder` on `.Access` and `check_place_loans` on `.Through`, two
   kinds of liveness bit, the marker slots of `prov_through_marker`, and two
   kinds of `Prov_Slot.borrow` that let `prov_reborrow` weaken each separately. The
   [rationale](comments.md#local-borrow-checking) kept them apart to spare every
@@ -162,15 +162,19 @@ a demonstrably smaller set of semantic rules.
   `prov_call_written_regions`, apart from its `.Static` event; `prov_link_retained` runs two
   identical loops through an inner procedure, where one over both lists would do; and the `pointing`
   loop in `prov_load_places` looks redundant.
-- **Many managed locals in one procedure are slow to check.** n blocks
-  `{ defer t += 1; s := string("a"); t += s.len(); }` take 0.9 seconds at 2000 and 2.8 at 4000 with
-  `-doc`. Each block makes a slot and four blocks of the flow graph, and the provenance solver
-  copies its tables of all slots in and out of every one. A table that knows which of its pages
-  still hold what a block keeps would copy only the rest.
-  Exits past pending `defer`s are worse, since each exit repeats every pending statement, with slots
-  for its temporaries: n of `if (x == 1) { return; } defer fmt.println(x);` take 0.9 seconds at 20,
-  6.8 at 40, and 26 at 60 with `-emit-ll`. Deferred statements shared by the exits that run them, or
-  a slot reused once its temporary has ended, would keep the slots to one set.
+- **Exits past many pending `defer`s are slow to check.** n of
+  `if (x == 1) { return; } defer fmt.println(x);` take 0.2 seconds at 40, 0.7 and 520 MB at 60, and
+  1.5 and 1.2 GB at 80 with `-emit-ll` (2026-12-28). The flow graph holds every pending statement
+  once for each exit, and after each of those once more the rest of them, for a panic in it: about
+  n³/6 walks. Exits that shared one unwind path from a deferred statement would leave n². That path
+  would then start from what holds at any of them, so an error in it could name another exit, and
+  whether each owner is still live there (`cleanup_reset_dead`) would be joined over them.
+  Without `defer`, n managed locals with an exit after each still make n²/2 cleanup events, which
+  take 0.7 seconds and 530 MB at 1000. A `Prov_Event` is 664 bytes, most of them empty in a cleanup.
+- **A large overload group is slow to call.** Each call checks every member of its group again, so n
+  members called n times take 4 seconds and 1 GB at 2000 (2026-12-28), in `form_candidates`,
+  `build_candidate`, and `declaration_generic_kind`. Candidates kept by member would leave each call
+  its own arguments.
 - **Simplifications found in the review of `provenance_call_walk` (2026-12-25), not made.** One helper could borrow the place an expression names, for
   `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
   `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since

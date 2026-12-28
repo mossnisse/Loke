@@ -267,7 +267,7 @@ body_global_reach :: proc(k: ^Checker, graph: ^Flow_Graph, own: ^Thread_Body) {
 					note_reached_globals(&state, slot, event.span, &own.reach, event.kind == .Reach ? nil : &own.lends)
 				}
 			}
-			run_prov_event(&state, event, state.reach, state.ended)
+			run_prov_event(&state, event)
 		}
 	}
 }
@@ -303,9 +303,9 @@ global_is_lendable :: proc(c: ^Compiler, global: Symbol_Id) -> bool {
 note_reached_globals :: proc(state: ^Prov_Solve, slot: int, span: Span, out: ^Effect_List, lends: ^[dynamic]Lent_Global = nil) {
 	graph := state.graph
 	c := state.k.c
-	source := Effect_Source{span = span, precision = state.precision[slot]}
+	source := Effect_Source{span = span, precision = state.precision.now[slot]}
 	add_reached_global(c, out, graph.prov_slots[slot].symbol, source)
-	row := reach_row(state, state.reach, slot)
+	row := reach_row(state, slot)
 	bits := set_bits(row, state.loans)
 	for index in next_set_bit(&bits) {
 		root := graph.roots[int(graph.loans[index].root)]

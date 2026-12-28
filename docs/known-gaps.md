@@ -44,16 +44,17 @@ it. That is more than the problem is worth until a program nests more than a few
 
 ### Rotating many pointers in one assignment takes superlinear time to check
 
-`p0, p1, ... = p1, p2, ...` over n mutable pointers takes 0.2 seconds at 120 and 1.4 at
+`p0, p1, ... = p1, p2, ...` over n mutable pointers takes 0.3 seconds at 120 and 1.8 at
 240. Which storage a pointer may reach is one fact for the whole body, and each pass over the
 statement brings what one pointer reaches to the next one only, so n passes go over n sets of n
 places. Splitting the statement does not help. With the pointers in an array, `p[0], p[1], ... =
-p[1], p[2], ...`, 120 take 0.7 seconds.
+p[1], p[2], ...`, 120 take 0.7 seconds and 240 take 10.
 
 ### Many reborrows kept lent in one loop take superlinear time to check
 
-Repeating the loop's line n times takes 0.8 seconds at 50 and 4 at 100, as each `u` may point
-at all the places those before it do, each two steps longer than the last:
+Repeating the loop's line n times takes 0.1 seconds at 50, 0.6 at 100, 1.3 at 200, and 4 at
+400, as each `u` may point at all the places those before it do, each two steps longer than the
+last:
 
 ```loke
 N :: struct { n: int, kids: [dynamic]N }
@@ -64,10 +65,6 @@ f :: proc(root: ^mut N, c: bool) {
 	}
 }
 ```
-
-With `p` a pointer lent throughout, 1000 blocks `{ u := &mut p^.x; u^ = 1; }` in a loop take 3.5
-seconds. Pointers that may each name two storages are slow too: 1000 of
-`{ p := &mut h^.a; if (c) { p = &mut g^.a; } p^ = 1; }` take 10.
 
 ### Most `core:container` types take no element that holds a mutable borrow
 

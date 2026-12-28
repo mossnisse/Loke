@@ -1,11 +1,12 @@
 // What the provenance solver keeps at each block's boundaries. A walk works on one flat
 // table per fact, and a block keeps what that table held on entering it and on leaving
 // it. Most of a body's slots are the same at the two ends of a block and at the two ends
-// of an edge, so a block shares pages of its tables with its neighbors, and a row of
+// of an edge, so a table's pages are shared by the blocks that agree on them, and a row of
 // reaching loans, wider than everything else in the body, is kept once however many slots
-// and blocks hold it. A body's tables then grow with what changes between blocks, not with
-// blocks times slots times loans. The bit-row primitives every solver pass uses are
-// here too.
+// and blocks hold it. A flat table knows which pages it was loaded from and which it has
+// changed since, so a body's tables, and the time it takes to load, join, and keep them,
+// grow with what changes between blocks, not with blocks times slots times loans. The
+// bit-row primitives every solver pass uses are here too.
 package lokec
 
 import "base:intrinsics"
@@ -13,10 +14,46 @@ import "base:runtime"
 import "core:mem"
 import "core:slice"
 
-// Elements per page. A byte table's page is the size of a cache line, and a table of
-// handles or spans is small enough that one changed slot copies little.
+// One fact for each slot or loan as a walk has it now.
 @(private)
-BLOCK_TABLE_PAGE :: 64
+Flat_Table :: struct($T: typeid) {
+	// Read freely, written only by `table_set`.
+	now:       []T,
+	// The kept pages that `now` holds, but for those listed in `changed`.
+	kept:      [][]T,
+	changed:   [dynamic]int,
+	is_changed: []bool,
+	// What a block nothing was kept for holds.
+	empty:     [][]T,
+	page:      int,
+	allocator: mem.Allocator,
+}
+
+// A page is at first the size of a cache line of bytes, and then grows as the root of the
+// table, so that neither the pages nor the list of them is most of what a changed slot copies.
+@(private)
+table_make :: proc(count: int, allocator: mem.Allocator, empty: $T) -> (table: Flat_Table(T)) {
+	table.page = 64
+	for table.page * table.page < count { table.page *= 2 }
+	table.allocator = allocator
+	table.now = make([]T, count, allocator)
+	slice.fill(table.now, empty)
+	shared := slice.clone(table.now[:min(count, table.page)], allocator)
+	table.empty = make([][]T, (count + table.page - 1) / table.page, allocator)
+	for &page, index in table.empty {
+		page = shared[:len(table_page(&table, index))]
+	}
+	table.kept = table.empty
+	table.changed = make([dynamic]int, allocator)
+	table.is_changed = make([]bool, len(table.empty), allocator)
+	return
+}
+
+@(private = "file")
+table_page :: #force_inline proc(table: ^Flat_Table($T), index: int) -> []T {
+	low := index * table.page
+	return table.now[low:min(low + table.page, len(table.now))]
+}
 
 // The bytes of the element at `index` are the page's, in order: comparing them is what
 // `slice.equal` would do, and a page compared with itself costs nothing.
@@ -28,96 +65,91 @@ same_page :: #force_inline proc(a, b: []$T) -> bool {
 	return runtime.memory_compare(raw_data(a), raw_data(b), len(a) * size_of(T)) == 0
 }
 
-// The page of `flat` holding table page `index`.
-@(private = "file")
-flat_page :: #force_inline proc(flat: []$T, index: int) -> []T {
-	low := index * BLOCK_TABLE_PAGE
-	return flat[low:min(low + BLOCK_TABLE_PAGE, len(flat))]
-}
-
-// Keeps `flat` in `table`: a page it already holds stays, one the same as `like`'s, a
-// neighboring block's, is shared with that, and only a page neither has is copied.
 @(private)
-block_table_take :: proc(table: ^[][]$T, flat: []T, like: [][]T, allocator: mem.Allocator) {
-	if table^ == nil {
-		table^ = make([][]T, (len(flat) + BLOCK_TABLE_PAGE - 1) / BLOCK_TABLE_PAGE, allocator)
-	}
-	for &page, index in table^ {
-		value := flat_page(flat, index)
-		if page != nil && same_page(page, value) {
-			continue
-		}
-		if like != nil && same_page(like[index], value) {
-			page = like[index]
-			continue
-		}
-		page = slice.clone(value, allocator)
-	}
-}
-
-// A table of `count` elements that are all `value`, in one page.
-@(private)
-block_table_uniform :: proc(value: $T, count: int, allocator: mem.Allocator) -> [][]T {
-	table := make([][]T, (count + BLOCK_TABLE_PAGE - 1) / BLOCK_TABLE_PAGE, allocator)
-	shared := make([]T, min(count, BLOCK_TABLE_PAGE), allocator)
-	slice.fill(shared, value)
-	for &page, index in table {
-		page = shared[:min(BLOCK_TABLE_PAGE, count - index * BLOCK_TABLE_PAGE)]
-	}
-	return table
-}
-
-// A table nothing has been kept in holds zeros.
-@(private)
-block_table_put :: proc(table: [][]$T, flat: []T) {
-	if table == nil {
-		mem.zero_slice(flat)
+table_set :: #force_inline proc(table: ^Flat_Table($T), index: int, value: T) {
+	if table.now[index] == value {
 		return
 	}
-	for page, index in table {
-		copy(flat[index * BLOCK_TABLE_PAGE:], page)
+	table.now[index] = value
+	if at := index / table.page; !table.is_changed[at] {
+		table.is_changed[at] = true
+		append(&table.changed, at)
 	}
 }
 
+// Whether page `index` of `table` is known to hold what the kept page `other` does.
 @(private)
-block_table_equal :: proc(table: [][]$T, flat: []T) -> bool {
-	if table == nil {
-		for byte in slice.reinterpret([]u8, flat) {
-			if byte != 0 {
-				return false
-			}
+table_holds_page :: #force_inline proc(table: ^Flat_Table($T), index: int, other: []T) -> bool {
+	return !table.is_changed[index] && raw_data(table.kept[index]) == raw_data(other)
+}
+
+// Makes `table` hold what a block kept, or with nil, what a block nothing was kept for holds.
+@(private)
+table_load :: proc(table: ^Flat_Table($T), kept: [][]T) {
+	from := table.empty if kept == nil else kept
+	for page, index in from {
+		if !table_holds_page(table, index, page) { copy(table_page(table, index), page) }
+	}
+	for index in table.changed { table.is_changed[index] = false }
+	clear(&table.changed)
+	table.kept = from
+}
+
+// What `table` holds, for a block to keep, and whether that is what the block kept `before`.
+@(private)
+table_keep :: proc(table: ^Flat_Table($T), before: [][]T) -> (kept: [][]T, same: bool) {
+	copied := false
+	for index in table.changed {
+		table.is_changed[index] = false
+		page := table_page(table, index)
+		if same_page(page, table.kept[index]) {
+			continue
 		}
-		return true
+		if !copied {
+			copied = true
+			table.kept = slice.clone(table.kept, table.allocator)
+		}
+		again := before != nil && same_page(page, before[index])
+		table.kept[index] = before[index] if again else slice.clone(page, table.allocator)
 	}
-	for page, index in table {
-		if !same_page(page, flat_page(flat, index)) {
-			return false
+	clear(&table.changed)
+	if before == nil {
+		return table.kept, len(table.now) == 0
+	}
+	if raw_data(before) != raw_data(table.kept) {
+		for page, index in table.kept {
+			if !same_page(page, before[index]) { return table.kept, false }
+		}
+		table.kept = before
+	}
+	return before, true
+}
+
+@(private)
+kept_at :: #force_inline proc(kept: [][]$T, index: int) -> T {
+	return kept[index / len(kept[0])][index % len(kept[0])]
+}
+
+// Joins what a block kept into `table` element by element: a union of bits, as of
+// precision lost.
+@(private)
+table_or :: proc(table: ^Flat_Table($T), kept: [][]T) {
+	for page, at in kept {
+		if table_holds_page(table, at, page) { continue }
+		for value, offset in page {
+			index := at * table.page + offset
+			table_set(table, index, table.now[index] | value)
 		}
 	}
-	return true
 }
 
+// Joins what a block kept into `table` element by element: what holds on every path.
 @(private)
-block_table_at :: #force_inline proc(table: [][]$T, index: int) -> T {
-	return table[index / BLOCK_TABLE_PAGE][index % BLOCK_TABLE_PAGE]
-}
-
-// Joins `table` into `flat` element by element: a union of bits, as of precision lost.
-@(private)
-block_table_or :: proc(table: [][]$T, flat: []T) {
-	for page, at in table {
-		for value, index in page {
-			flat[at * BLOCK_TABLE_PAGE + index] |= value
-		}
-	}
-}
-
-// Joins `table` into `flat` element by element: what holds on every path.
-@(private)
-block_table_and :: proc(table: [][]bool, flat: []bool) {
-	for page, at in table {
-		for value, index in page {
-			flat[at * BLOCK_TABLE_PAGE + index] &&= value
+table_and :: proc(table: ^Flat_Table(bool), kept: [][]bool) {
+	for page, at in kept {
+		if table_holds_page(table, at, page) { continue }
+		for value, offset in page {
+			if !value { table_set(table, at * table.page + offset, false) }
 		}
 	}
 }
@@ -127,14 +159,15 @@ block_table_and :: proc(table: [][]bool, flat: []bool) {
 @(private)
 Interned_Rows :: struct {
 	rows: [dynamic][]u8,
-	ids:  map[string]u32,
+	// By `row_hash`, or for a row whose place another has, the next free number.
+	ids:  map[u64]u32,
 }
 
 @(private)
 interned_rows_make :: proc(row_bytes: int, allocator: mem.Allocator) -> Interned_Rows {
 	interned := Interned_Rows{
 		rows = make([dynamic][]u8, 0, 16, allocator),
-		ids  = make(map[string]u32, allocator),
+		ids  = make(map[u64]u32, allocator),
 	}
 	intern_row(&interned, make([]u8, row_bytes, allocator))
 	return interned
@@ -142,64 +175,98 @@ interned_rows_make :: proc(row_bytes: int, allocator: mem.Allocator) -> Interned
 
 @(private)
 intern_row :: proc(interned: ^Interned_Rows, row: []u8) -> u32 {
-	if id, found := interned.ids[string(row)]; found {
-		return id
+	hash := row_hash(row)
+	for {
+		id := interned.ids[hash] or_break
+		if same_page(interned.rows[id], row) { return id }
+		hash += 1
 	}
-	allocator := interned.rows.allocator
-	kept := slice.clone(row, allocator)
 	id := u32(len(interned.rows))
-	append(&interned.rows, kept)
-	interned.ids[string(kept)] = id
+	append(&interned.rows, slice.clone(row, interned.rows.allocator))
+	interned.ids[hash] = id
 	return id
 }
 
-// Joins the rows of `table` into the handles `held`, slot by slot: their union, or with
+// A row may be as wide as the body has loans, so it is hashed a word at a time.
+@(private = "file")
+row_hash :: proc(row: []u8) -> (hash: u64) {
+	mix :: proc(hash, word: u64) -> u64 {
+		mixed := (hash ~ word) * 0x9e3779b97f4a7c15
+		return mixed ~ (mixed >> 32)
+	}
+	words := len(row) / 8
+	for at in 0 ..< words {
+		hash = mix(hash, row_word(row, at))
+	}
+	for byte in row[8 * words:] {
+		hash = mix(hash, u64(byte))
+	}
+	return
+}
+
+@(private = "file")
+row_word :: #force_inline proc(row: []u8, at: int) -> u64 {
+	return intrinsics.unaligned_load(cast(^u64)raw_data(row[8 * at:][:8]))
+}
+
+// Joins the rows a block kept into the handles `held`, slot by slot: their union, or with
 // `every`, their intersection, a must-fact's join. `edit` is scratch of a row's width.
 @(private)
-interned_join :: proc(rows: ^Interned_Rows, held: []u32, table: [][]u32, edit: []u8, every: bool) {
-	for page, at in table {
-		mine := flat_page(held, at)
-		if same_page(page, mine) {
+interned_join :: proc(rows: ^Interned_Rows, held: ^Flat_Table(u32), kept: [][]u32, edit: []u8, every: bool) {
+	for page, at in kept {
+		if table_holds_page(held, at, page) {
 			continue
 		}
-		for row, index in page {
-			if row == mine[index] {
+		for row, offset in page {
+			index := at * held.page + offset
+			mine := held.now[index]
+			if row == mine {
 				continue
 			}
 			// The empty row is the union's identity and the intersection's zero.
-			if row == 0 || mine[index] == 0 {
-				mine[index] = 0 if every else row | mine[index]
+			if row == 0 || mine == 0 {
+				table_set(held, index, 0 if every else row | mine)
 				continue
 			}
-			copy(edit, rows.rows[mine[index]])
+			copy(edit, rows.rows[mine])
 			other := rows.rows[row]
 			if every {
-				for &byte, offset in edit {
-					byte &= other[offset]
+				for &byte, place in edit {
+					byte &= other[place]
 				}
 			} else {
 				bytes_or(edit, other)
 			}
 			// A join that changed nothing keeps its handle without hashing the row again.
-			if !same_page(edit, rows.rows[mine[index]]) {
-				mine[index] = intern_row(rows, edit)
+			if !same_page(edit, rows.rows[mine]) {
+				table_set(held, index, intern_row(rows, edit))
 			}
 		}
 	}
 }
 
-// `reach_handles[slot]` of a row written since it was last interned.
+// The handle of a row written since it was last interned.
 @(private = "file")
 ROW_WRITTEN :: max(u32)
 
-// `reach_row` for a row about to change.
+// What `slot` holds, to be read only.
 @(private)
-reach_row_written :: proc(state: ^Prov_Solve, reach: []u8, slot: int) -> []u8 {
-	if state.reach_handles[slot] != ROW_WRITTEN {
-		state.reach_handles[slot] = ROW_WRITTEN
+reach_row :: #force_inline proc(state: ^Prov_Solve, slot: int) -> []u8 {
+	return state.reach[slot]
+}
+
+// `slot`'s row, to be changed: a copy of its own of the one it shares.
+@(private)
+reach_row_written :: proc(state: ^Prov_Solve, slot: int) -> []u8 {
+	if state.reach_handles.now[slot] != ROW_WRITTEN {
+		row, spare := pop_safe(&state.reach_spare)
+		if !spare { row = make([]u8, state.row_bytes, state.graph.alloc) }
+		copy(row, state.reach[slot])
+		state.reach[slot] = row
+		table_set(&state.reach_handles, slot, ROW_WRITTEN)
 		append(&state.reach_written, slot)
 	}
-	return reach_row(state, reach, slot)
+	return state.reach[slot]
 }
 
 // Gives every row written since the last call its handle again, so `reach_handles` says
@@ -207,50 +274,47 @@ reach_row_written :: proc(state: ^Prov_Solve, reach: []u8, slot: int) -> []u8 {
 @(private)
 reach_settle :: proc(state: ^Prov_Solve) {
 	for slot in state.reach_written {
-		state.reach_handles[slot] = intern_row(&state.reach_rows, reach_row(state, state.reach, slot))
+		append(&state.reach_spare, state.reach[slot])
+		handle := intern_row(&state.reach_rows, state.reach[slot])
+		table_set(&state.reach_handles, slot, handle)
+		state.reach[slot] = state.reach_rows.rows[handle]
 	}
 	clear(&state.reach_written)
 }
 
-// Makes `reach` hold `table`, touching only the rows that differ. A row written since it
-// was last interned differs from every handle, so a walk's changes are undone here too.
+// Makes `reach` hold what a block kept, touching only the rows that differ. A row written
+// since it was last interned differs from every handle, so a walk's changes are undone too.
 @(private)
-reach_load :: proc(state: ^Prov_Solve, table: [][]u32) {
-	clear(&state.reach_written)
-	if table == nil {
-		for &handle, slot in state.reach_handles {
-			if handle != 0 {
-				mem.zero_slice(reach_row(state, state.reach, slot))
-				handle = 0
-			}
-		}
-		return
+reach_load :: proc(state: ^Prov_Solve, kept: [][]u32) {
+	for slot in state.reach_written {
+		append(&state.reach_spare, state.reach[slot])
 	}
-	for page, index in table {
-		held := flat_page(state.reach_handles, index)
-		if same_page(page, held) {
+	clear(&state.reach_written)
+	handles := &state.reach_handles
+	for page, at in (handles.empty if kept == nil else kept) {
+		if table_holds_page(handles, at, page) {
 			continue
 		}
-		for handle, at in page {
-			if held[at] != handle {
-				copy(reach_row(state, state.reach, index * BLOCK_TABLE_PAGE + at), state.reach_rows.rows[handle])
-				held[at] = handle
-			}
+		for handle, offset in page {
+			slot := at * handles.page + offset
+			if handles.now[slot] != handle { state.reach[slot] = state.reach_rows.rows[handle] }
 		}
 	}
+	table_load(handles, kept)
 }
 
-// Joins `table` into `reach`, writing only the rows that differ.
+// Joins what a block kept into `reach`, writing only the rows that differ.
 @(private)
-reach_join :: proc(state: ^Prov_Solve, table: [][]u32) {
-	for page, index in table {
-		held := flat_page(state.reach_handles, index)
-		if same_page(page, held) {
+reach_join :: proc(state: ^Prov_Solve, kept: [][]u32) {
+	handles := &state.reach_handles
+	for page, at in kept {
+		if table_holds_page(handles, at, page) {
 			continue
 		}
-		for handle, at in page {
-			if handle != 0 && held[at] != handle {
-				bytes_or(reach_row_written(state, state.reach, index * BLOCK_TABLE_PAGE + at), state.reach_rows.rows[handle])
+		for handle, offset in page {
+			slot := at * handles.page + offset
+			if handle != 0 && handles.now[slot] != handle {
+				bytes_or(reach_row_written(state, slot), state.reach_rows.rows[handle])
 			}
 		}
 	}
@@ -272,7 +336,7 @@ bit_clear :: proc(row: []u8, index: int) {
 	row[index >> 3] &~= 1 << u8(index & 7)
 }
 
-// The set bits of a row below `count`, lowest first, passing a zero byte whole:
+// The set bits of a row below `count`, lowest first, passing zero words and bytes whole:
 // `for index in next_set_bit(&bits)` walks them. A bit set or cleared ahead of
 // the walk is seen.
 @(private)
@@ -293,6 +357,9 @@ next_set_bit :: proc(bits: ^Set_Bits) -> (index: int, ok: bool) {
 		rest := bits.row[bits.at >> 3] >> u8(bits.at & 7)
 		if rest == 0 {
 			bits.at = (bits.at | 7) + 1
+			for bits.at & 63 == 0 && bits.at + 64 <= bits.count && row_word(bits.row, bits.at / 64) == 0 {
+				bits.at += 64
+			}
 			continue
 		}
 		index = bits.at + int(intrinsics.count_trailing_zeros(rest))
@@ -337,7 +404,7 @@ solve_forward_union :: proc(
 			bytes_or(row, seed)
 		}
 		copy(entry[id], row)
-		for event in block.prov {
+		for &event in block.prov {
 			step(data, row, event)
 		}
 		if visited[id] && slice.equal(row, exit[id]) {

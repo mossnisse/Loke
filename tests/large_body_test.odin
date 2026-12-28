@@ -38,6 +38,15 @@ large_bodies_compile :: proc(t: ^testing.T) {
 			}
 			strings.write_string(b, "}\n")
 		}},
+		// Each call ends the loan every call before it took of `xs`, which was once marked in
+		// each of their slots again: cubic, minutes at this size.
+		{"calls_on_one_local", proc(b: ^strings.Builder) {
+			strings.write_string(b, "run :: proc() {\n\txs := [dynamic]int{};\n")
+			for index in 0 ..< 6000 {
+				fmt.sbprintfln(b, "\txs.append(%d);", index)
+			}
+			strings.write_string(b, "}\n")
+		}},
 		// Each new value of `p` ends what every copy took from the old one, which once
 		// asked each slot's row about every copy again: cubic, minutes at this size.
 		{"redefined_after_copies", proc(b: ^strings.Builder) {

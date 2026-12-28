@@ -2,6 +2,27 @@ package lokec
 
 import "core:testing"
 
+// A block that changes one slot of many keeps that slot's page and shares the rest, and one
+// that changes nothing, or changes it back, shares all of them.
+@(test)
+a_kept_table_shares_what_did_not_change :: proc(t: ^testing.T) {
+	table := table_make(1000, context.temp_allocator, u32(0))
+	entry, _ := table_keep(&table, nil)
+	table_set(&table, 700, 5)
+	table_set(&table, 10, 6)
+	table_set(&table, 10, 0)
+	exit, same := table_keep(&table, nil)
+	testing.expect(t, !same && kept_at(exit, 700) == 5 && kept_at(entry, 700) == 0)
+	for page, index in exit {
+		testing.expect_value(t, raw_data(page) == raw_data(entry[index]), index != 700 / table.page)
+	}
+	table_load(&table, entry)
+	testing.expect_value(t, table.now[700], 0)
+	table_set(&table, 700, 5)
+	again, kept := table_keep(&table, exit)
+	testing.expect(t, kept && raw_data(again) == raw_data(exit), "a second walk to the same table kept another")
+}
+
 @(test)
 a_forward_block_queue_takes_a_meeting_after_its_paths :: proc(t: ^testing.T) {
 	// 0 goes to 2 and 3, which meet in 1, and 1 loops back to 0.
