@@ -59,7 +59,7 @@ prebuilt_runtime_objects :: proc(
 	bitcode: bool,
 ) -> []string {
 	commands := runtime_compile_commands(clang, runtime_dir, sources, toolchain, target, opt_mode, bitcode)
-	manifest, identified := runtime_build_manifest(clang, runtime_dir, target, commands)
+	manifest, identified := runtime_build_manifest(clang, runtime_dir, commands)
 	if !identified {
 		return runtime_cache_failed(runtime_dir, "cannot read the runtime sources in `%s`", runtime_dir)
 	}
@@ -129,7 +129,7 @@ runtime_cache_failed :: proc(runtime_dir: string, format: string, args: ..any) -
 // Contents are hashed because an edit can keep both size and modification time;
 // a reinstall changes clang's modification time.
 @(private = "file")
-runtime_build_manifest :: proc(clang, runtime_dir: string, target: Target_Info, commands: [][]string) -> (manifest: string, ok: bool) {
+runtime_build_manifest :: proc(clang, runtime_dir: string, commands: [][]string) -> (manifest: string, ok: bool) {
 	b := strings.builder_make()
 	for command, index in commands {
 		if index > 0 {
