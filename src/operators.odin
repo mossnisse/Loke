@@ -493,11 +493,8 @@ builtin_binary_defined :: proc(k: ^Checker, op: Token_Kind, lhs, rhs: Type_Id) -
 	if !ok {
 		return false
 	}
-	#partial switch op {
-	case .Eq_Eq, .Not_Eq:
-		return type_is_comparable(k.c, unified)
-	case .Lt, .Lt_Eq, .Gt, .Gt_Eq:
-		return type_is_ordered(k.c, unified)
+	if comparison_operator(op) {
+		return has_default_comparison(k.c, op, unified)
 	}
 	return builtin_operator_applies(k.c, op, unified)
 }
