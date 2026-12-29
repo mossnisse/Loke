@@ -626,8 +626,6 @@ spill_foreach_iterable_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> 
 
 @(private)
 emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	source := llvm_type(e, symbol.params[0])
 	iterator := llvm_type(e, symbol.result)
 	reversed := symbol.synth == .Range_Iter_Reverse ||
@@ -692,7 +690,6 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		out = insert(e, iterator, step3, "i1", reversed ? "true" : "false", ITER_RANGE_REVERSED)
 	}
 	fmt.sbprintfln(&e.b, "  ret %s %s", iterator, out)
-	fmt.sbprintln(&e.b, "}")
 }
 
 // The end of a synthesized `next`: exhaustion is `.none`, `Option`'s all-zero
@@ -701,13 +698,10 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 close_synth_next :: proc(e: ^Emitter, option: Type_Id, stop_label: string) {
 	place_label(e, stop_label)
 	emit_ret(e, option, "zeroinitializer")
-	fmt.sbprintln(&e.b, "}")
 }
 
 @(private)
 emit_synth_range_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	step := option_payload(e.c, option)
 	element := llvm_type(e, step)
@@ -762,8 +756,6 @@ emit_synth_range_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // cursor: the element's address.
 @(private)
 emit_synth_slice_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	element := llvm_type(e, type_of(e.c, option_payload(e.c, option)).element)
 	iterator := llvm_type(e, symbol.params[0])
@@ -798,8 +790,6 @@ emit_synth_slice_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // direct `foreach` walks.
 @(private)
 emit_synth_map_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	yielded := option_payload(e.c, option)
 	element := llvm_type(e, yielded)
@@ -836,8 +826,6 @@ emit_synth_map_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // One decoded code point per step; `rune_offsets()` also yields its byte offset.
 @(private)
 emit_synth_text_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	yielded := option_payload(e.c, option)
 	iterator := llvm_type(e, symbol.params[0])
@@ -872,8 +860,6 @@ emit_synth_text_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // construction and `iter`, and the `next` of the iterators `indexed()` and
 // `copied()` wrap. design.md "Iteration adapters".
 emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	source := symbol.params[0]
 	info := type_of(e.c, source)
 	open_synth_receiver(e, name, symbol.result)
@@ -926,7 +912,6 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		place_label(e, stopped)
 		emit_ret(e, symbol.result, "zeroinitializer")
 	}
-	fmt.sbprintln(&e.b, "}")
 }
 
 // What `own_yielded` still has to do: the copies left that may panic, and the

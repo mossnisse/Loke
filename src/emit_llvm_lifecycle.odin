@@ -161,8 +161,6 @@ emit_clone_call :: proc(
 // (design.md "Lifecycle hooks and resource types").
 @(private)
 emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	subject := symbol.params[0]
 	operations := emit_lifecycle(e, subject)
 	value_type := llvm_type(e, subject)
@@ -196,7 +194,6 @@ emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	} else {
 		emit_fieldwise_try_clone_body(e, subject, info, result, value_type, subject_value)
 	}
-	fmt.sbprintln(&e.b, "}")
 }
 
 // Both sides live in memory: a failure path drops what the destination holds,
@@ -451,13 +448,10 @@ emit_part_clone :: proc(e: ^Emitter, part: Type_Id, source: string) -> (cloned, 
 
 @(private)
 emit_synth_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	subject := symbol.params[0]
 	open_synth_function(e, symbol, name)
 	cloned := emit_clone_with_policy(e, subject, synth_receiver_value(e, symbol), "%arg1")
 	emit_ret(e, subject, cloned)
-	fmt.sbprintln(&e.b, "}")
 }
 
 // An implicit copy has nowhere to return an error, so the runtime applies the

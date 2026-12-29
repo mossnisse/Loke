@@ -630,8 +630,6 @@ load_pair :: proc(e: ^Emitter, storage, address: string, first, second: int) -> 
 
 @(private)
 emit_synth_format :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	w, o := llvm_type(e, symbol.params[1]), llvm_type(e, symbol.params[2])
 	open_function(e, "define %svoid %s(ptr %%data, %s %%writer, %s %%options)", llvm_linkage(name), name, w, o)
 	fmt.sbprintfln(&e.b, "  %%w = alloca %s", w)
@@ -640,5 +638,4 @@ emit_synth_format :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	store(e, symbol.params[2], "%options", "%o")
 	emit_format_body(e, symbol.owner_type, "%data")
 	fmt.sbprintln(&e.b, "  ret void")
-	fmt.sbprintln(&e.b, "}")
 }

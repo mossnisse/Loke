@@ -516,7 +516,8 @@ alloc_failed_if :: proc(e: ^Emitter, cond: string, provider: string, prefix: str
 
 // A compiler-provided member of a built-in type, or with `consuming` the body
 // of an insertion member that takes its element owned, which only a container
-// operation has (`consuming_op_name`).
+// operation has (`consuming_op_name`). Each body writes its own header; the
+// function around it begins and ends here.
 @(private)
 emit_synth_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, consuming: bool) {
 	symbol := symbol_of(e.c, symbol_id)
@@ -526,8 +527,9 @@ emit_synth_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, consuming: bool) {
 	if len(symbol.params) > 0 && type_is_compile_time_only(e.c, symbol.params[0]) { return }
 	e.synth_bodies = true
 	defer e.synth_bodies = false
-	e.terminated = false
 	name := symbol_name(e, symbol_id)
+	function := begin_function_emission(e)
+	defer finish_function_emission(e, function)
 	switch symbol.synth {
 	case .Adapter_View, .Adapter_Iter, .Indexed_Next, .Copied_Next, .Iterator_Copy:
 		emit_synth_adapter(e, symbol, name)
@@ -567,6 +569,7 @@ emit_synth_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, consuming: bool) {
 	case .None, .Array_Next:
 		// `.Array_Next`'s iterator is compile-time-only, so it was skipped above.
 	}
+	fmt.sbprintln(&e.b, "}")
 	fmt.sbprintln(&e.b, "")
 }
 
@@ -574,19 +577,14 @@ emit_synth_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, consuming: bool) {
 // as it is, with nothing cloned and nothing left to drop.
 @(private = "file")
 emit_synth_variant_construct :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	open_synth_function(e, symbol, name)
 	index := union_variant_index(e.c, symbol.result, symbol.name)
 	variant := emit_union_value(e, symbol.result, index, synth_receiver_value(e, symbol))
 	emit_ret(e, symbol.result, variant)
-	fmt.sbprintln(&e.b, "}")
 }
 
 @(private = "file")
 emit_synth_standard_customization :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	result := llvm_type(e, symbol.result)
 	open_synth_function(e, symbol, name)
 
@@ -615,5 +613,4 @@ emit_synth_standard_customization :: proc(e: ^Emitter, symbol: ^Symbol, name: st
 		mixed := emit_hash_value(e, symbol.params[0], synth_receiver_value(e, symbol), "%arg1")
 		fmt.sbprintfln(&e.b, "  ret %s %s", result, mixed)
 	}
-	fmt.sbprintln(&e.b, "}")
 }

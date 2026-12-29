@@ -9,8 +9,6 @@ import "core:fmt"
 // address-stable control block.
 @(private)
 emit_synth_provider_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	// `try_arena` returns `Result(Arena, Allocator_Error)`; the provider is `.ok`.
 	produced := symbol.result
 	if symbol.provider_op == .Try_Open {
@@ -51,5 +49,4 @@ emit_synth_provider_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		handle := emit_value(e, "call ptr @loke_rt_v1_arena_allocator(ptr %s)", control)
 		fmt.sbprintfln(&e.b, "  ret ptr %s", handle)
 	}
-	fmt.sbprintln(&e.b, "}")
 }

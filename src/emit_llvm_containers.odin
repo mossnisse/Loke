@@ -392,8 +392,6 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 		emit_synth_chunks(e, symbol, name)
 		return
 	}
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	op := symbol.container_op
 	container := symbol.params[0]
 	element := container_element(e.c, container)
@@ -523,7 +521,6 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 			fmt.sbprintln(&e.b, "  ret void")
 		}
 	}
-	fmt.sbprintln(&e.b, "}")
 }
 
 // What the parts of one contributed container body share.
@@ -759,11 +756,8 @@ emit_borrowed_map :: proc(e: ^Emitter, operand: Expr) -> string {
 // design.md "Dynamic arrays", "Maps": `x.allocator()`, which reads the header only.
 @(private = "file")
 emit_synth_allocator :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	open_synth_function(e, symbol, name)
 	emit_ret(e, TYPE_ALLOCATOR, emit_container_allocator(e, receiver_header(e, symbol)))
-	fmt.sbprintln(&e.b, "}")
 }
 
 // The container's own provider, or the build-selected default when it is unbound.
