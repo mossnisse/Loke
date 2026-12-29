@@ -50,39 +50,30 @@ emit_text_parts :: proc(e: ^Emitter, operand: Expr) -> (data: string, length: st
 
 @(private)
 emit_text_operation :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
-	out := "0"
+	data, length := emit_text_parts(e, v.bound[0])
 	switch v.operation.(Call_Text).op {
-	case .None:
-		backend_fail(e, "a text call has no operation")
-
 	case .Byte_Len:
-		_, length := emit_text_parts(e, v.bound[0])
-		out = length
+		return length
 
 	case .Rune_Count:
-		data, length := emit_text_parts(e, v.bound[0])
-		out = emit_value(e, "call i64 @loke_rt_v1_rune_count(ptr %s, i64 %s)", data, length)
+		return emit_value(e, "call i64 @loke_rt_v1_rune_count(ptr %s, i64 %s)", data, length)
 
 	case .Bytes:
 		// A read-only `[]u8` over the same storage.
-		data, length := emit_text_parts(e, v.bound[0])
-		out = emit_slice_value(e, as_type, data, length)
+		return emit_slice_value(e, as_type, data, length)
 
 	case .Runes:
 		// The same borrow as `bytes()`, viewed as text (design.md "String iteration").
-		data, length := emit_text_parts(e, v.bound[0])
-		out = emit_ptr_len(e, STRING_VIEW_TYPE, data, length)
+		return emit_ptr_len(e, STRING_VIEW_TYPE, data, length)
 
 	case .Rune_Offsets:
 		// The view holds the bytes; the cursor belongs to its iterator.
-		data, length := emit_text_parts(e, v.bound[0])
 		view := emit_ptr_len(e, STRING_VIEW_TYPE, data, length)
-		out = insert(e, llvm_type(e, as_type), "undef", STRING_VIEW_TYPE, view, VIEW_SOURCE)
+		return insert(e, llvm_type(e, as_type), "undef", STRING_VIEW_TYPE, view, VIEW_SOURCE)
 
 	case .Copy:
-		data, length := emit_text_parts(e, v.bound[0])
 		provider := emit_default_allocator(e)
-		out = emit_text_allocating_call(
+		return emit_text_allocating_call(
 			e, "loke_rt_v1_string_clone",
 			fmt.aprintf("ptr %s, i64 %s, ptr %s", data, length, provider),
 			provider,
@@ -92,13 +83,11 @@ emit_text_operation :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> str
 		// design.md "C string views": every `string` buffer and literal carries a
 		// terminator, so the view is the string's own data, borrowed like `bytes()`.
 		// The empty string has no buffer, and C needs a pointer to read.
-		data, _ := emit_text_parts(e, v.bound[0])
 		missing := is_null(e, data)
-		out = emit_value(e, "select i1 %s, ptr %s, ptr %s", missing, text_literal_global(e, ""), data)
+		return emit_value(e, "select i1 %s, ptr %s, ptr %s", missing, text_literal_global(e, ""), data)
 
 	case .To_Runes:
 		// The helper releases its partial buffer before the policy applies.
-		data, length := emit_text_parts(e, v.bound[0])
 		ops := container_ops_global(e, as_type)
 		slot := alloca(e, CONTAINER_TYPE)
 		provider := emit_default_allocator(e)
@@ -107,10 +96,12 @@ emit_text_operation :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> str
 			slot, ops, data, length, provider,
 		)
 		emit_alloc_check(e, ok, provider)
-		out = load(e, CONTAINER_TYPE, slot)
+		return load(e, CONTAINER_TYPE, slot)
 
+	case .None:
 	}
-	return out
+	backend_fail(e, "a text call has no operation")
+	return "0"
 }
 
 // An implicit allocation has nowhere to report failure, so a zero `status`
@@ -137,10 +128,12 @@ emit_text_allocating_call :: proc(e: ^Emitter, callee, arguments, provider: stri
 	return load(e, STRING_TYPE, slot)
 }
 
-// On failure the runtime has already published the zero value into the slot.
+// `Option(string)` from `callee` over `length` units at `data`, allocated by the
+// default provider. On failure the runtime has already published the zero value
+// into the slot.
 @(private = "file")
-emit_text_optional_ok :: proc(e: ^Emitter, option: Type_Id, callee, arguments: string) -> string {
-	slot, ok := emit_text_call_slot(e, callee, arguments)
+emit_text_optional_ok :: proc(e: ^Emitter, option: Type_Id, callee, data, length: string) -> string {
+	slot, ok := emit_text_call_slot(e, callee, fmt.aprintf("ptr %s, i64 %s, ptr %s", data, length, emit_default_allocator(e)))
 	value := load(e, STRING_TYPE, slot)
 	return emit_option_value(e, option, icmp_zero(e, "i32", ok, equal = false), value)
 }
@@ -173,40 +166,37 @@ emit_strings_allocate :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> s
 	return emit_alloc_result(e, as_type, icmp_zero(e, "i32", ok), copied)
 }
 
-@(private = "file")
-emit_string_from_bytes :: proc(e: ^Emitter, option: Type_Id, data, length: string) -> string {
-	return emit_text_optional_ok(
-		e, option, "loke_rt_v1_string_from_bytes",
-		fmt.aprintf("ptr %s, i64 %s, ptr %s", data, length, emit_default_allocator(e)),
-	)
-}
-
 // design.md "string type conversions": each validates and returns `Option(T)`.
 @(private)
 emit_text_conversion :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
-	switch v.operation.(Call_Text_Conversion).op {
-	case .String_From_Bytes:
-		data, length := emit_slice_parts(e, v.bound[0])
-		return emit_string_from_bytes(e, as_type, data, length)
+	op := v.operation.(Call_Text_Conversion).op
+	data, length: string
+	if op == .String_From_C_View {
+		data, length = emit_text_parts(e, v.bound[0])
+	} else {
+		data, length = emit_slice_parts(e, v.bound[0])
+	}
+	switch op {
+	case .String_From_Bytes, .String_From_C_View:
+		return emit_text_optional_ok(e, as_type, "loke_rt_v1_string_from_bytes", data, length)
+
+	case .String_From_Runes:
+		return emit_text_optional_ok(e, as_type, "loke_rt_v1_string_from_runes", data, length)
 
 	case .View_From_Bytes:
 		// A borrow of the slice's root, which `src/borrow.odin` keeps alive.
-		data, length := emit_slice_parts(e, v.bound[0])
 		return emit_checked_view(e, as_type, data, length)
 
 	case .View_Of_Valid:
-		data, length := emit_slice_parts(e, v.bound[0])
 		return emit_ptr_len(e, STRING_VIEW_TYPE, data, length)
 
 	case .Prefix_From_Bytes:
 		// The same borrow, of the bytes that are valid.
-		data, length := emit_slice_parts(e, v.bound[0])
 		return emit_ptr_len(e, STRING_VIEW_TYPE, data, emit_utf8_prefix(e, data, length))
 
 	case .C_View_From_Bytes:
 		// Also a borrow of the slice's root. C reads to the first zero, so a
 		// zero last byte keeps every read inside the slice.
-		data, length := emit_slice_parts(e, v.bound[0])
 		terminated := alloca(e, "i1")
 		store_scalar(e, "i1", "false", terminated)
 		nonempty := emit_value(e, "icmp sgt i64 %s, 0", length)
@@ -217,17 +207,6 @@ emit_text_conversion :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> st
 		place_label(e, done)
 		ok := load(e, "i1", terminated)
 		return emit_option_value(e, as_type, ok, emit_value(e, "select i1 %s, ptr %s, ptr null", ok, data))
-
-	case .String_From_C_View:
-		data, length := emit_text_parts(e, v.bound[0])
-		return emit_string_from_bytes(e, as_type, data, length)
-
-	case .String_From_Runes:
-		data, count := emit_slice_parts(e, v.bound[0])
-		return emit_text_optional_ok(
-			e, as_type, "loke_rt_v1_string_from_runes",
-			fmt.aprintf("ptr %s, i64 %s, ptr %s", data, count, emit_default_allocator(e)),
-		)
 	}
 	backend_fail(e, "an unclassified text conversion reached emission")
 	return "zeroinitializer"
