@@ -3152,9 +3152,8 @@ check_where_clauses :: proc(
 ) -> bool {
 	// design.md "Interface bodies": each bound has the grant of the others, and a
 	// member's of its block's subject's.
-	outer_bounds, outer_set, outer_subject := k.body.bounds, k.body.bounds_set, k.body.subject
-	k.body.bounds, k.body.bounds_set, k.body.subject = clauses, true, k.impl_type
-	defer k.body.bounds, k.body.bounds_set, k.body.subject = outer_bounds, outer_set, outer_subject
+	outer := enter_own_bounds(k, clauses)
+	defer k.body.grants = outer
 	for clause in clauses {
 		if unknown_name_reported(k.c, clause) {
 			return false

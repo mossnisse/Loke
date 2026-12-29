@@ -408,7 +408,7 @@ enter_interface :: proc(k: ^Checker, info: ^Interface_Info, args: []Generic_Arg)
 	if info.file_node != nil {
 		k.file, k.file_node = info.file, info.file_node
 	}
-	k.body = {requiring = info, requiring_args = args, bounds = info.node.where_clauses, bounds_set = true}
+	k.body = {grants = {requiring = info, requiring_args = args, bounds = info.node.where_clauses, bounds_set = true}}
 }
 
 // The call an expression is, and the interface it applies if any.
@@ -1463,6 +1463,14 @@ granting_bounds :: proc(k: ^Checker) -> []Expr {
 		return nil
 	}
 	return literal.where_clauses
+}
+
+// Puts a declaration's signature or `where` clauses under the grant of its own
+// bounds and of its block's subject's. The caller restores the grants returned.
+enter_own_bounds :: proc(k: ^Checker, clauses: []Expr) -> (outer: Grants) {
+	outer = k.body.grants
+	k.body.bounds, k.body.bounds_set, k.body.subject = clauses, true, k.impl_type
+	return
 }
 
 // Whether the code being checked is in the scopes of `k.proc_literal`'s body.

@@ -53,21 +53,7 @@ Checker_Location :: struct {
 Body_Context :: struct {
 	// The procedure being checked, and so the frame a name may come from.
 	proc_literal:      ^Expr_Proc,
-	// design.md "Interface bodies": the `where` clauses whose bare bounds grant
-	// what satisfied them to the code being checked when it is a signature, a
-	// `where` clause, a record's fields, or an interface's requirements; set,
-	// they replace `proc_literal`'s.
-	bounds:            []Expr,
-	bounds_set:        bool,
-	// The subject of the `impl` block the signature, `where` clause, or body
-	// being checked is a member of, whose bare bounds grant it the same when it
-	// is a generic record's instance (`enter_subject_bounds`). `impl_type` cannot
-	// say: a local declaration in the body clears it for its whole statement.
-	subject:           Type_Id,
-	// The interface application whose requirements are being checked, which
-	// reach the associated constants it requires as a bound's body does.
-	requiring:         ^Interface_Info,
-	requiring_args:    []Generic_Arg,
+	using grants:      Grants,
 	// Whether what is being checked is a slot's signature, which also reaches the
 	// associated constants a slot would find (design.md "Interface bodies").
 	in_slot:           bool,
@@ -122,6 +108,25 @@ Body_Context :: struct {
 	// The call a default is checked again for, whose site `caller_location()`
 	// names (`default_for_call`).
 	caller:            ^Caller_Site,
+}
+
+// design.md "Interface bodies": what reaches the code being checked beyond what
+// its scopes declare.
+Grants :: struct {
+	// The `where` clauses whose bare bounds grant what satisfied them to the code
+	// being checked when it is a signature, a `where` clause, a record's fields,
+	// or an interface's requirements; set, they replace `proc_literal`'s.
+	bounds:         []Expr,
+	bounds_set:     bool,
+	// The subject of the `impl` block the signature, `where` clause, or body
+	// being checked is a member of, whose bare bounds grant it the same when it
+	// is a generic record's instance (`enter_subject_bounds`). `impl_type` cannot
+	// say: a local declaration in the body clears it for its whole statement.
+	subject:        Type_Id,
+	// The interface application whose requirements are being checked, which
+	// reach the associated constants it requires as a bound's body does.
+	requiring:      ^Interface_Info,
+	requiring_args: []Generic_Arg,
 }
 
 Caller_Site :: struct {
@@ -725,8 +730,7 @@ const_type_value :: proc(k: ^Checker, id: Symbol_Id, subject := INVALID_TYPE) ->
 // confined to that body's scopes (`granting_bounds`).
 @(private = "file")
 leave_grants :: proc(k: ^Checker) {
-	k.body.bounds, k.body.bounds_set, k.body.subject = nil, false, INVALID_TYPE
-	k.body.requiring, k.body.requiring_args = nil, nil
+	k.body.grants = {}
 }
 
 resolve_declaration_signature :: proc(k: ^Checker, d: ^Decl) {
@@ -1289,9 +1293,8 @@ resolve_proc_signature :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symb
 	validate_param_attributes(k, literal.signature.params, symbol.is_foreign ? .Foreign : .Global)
 	// design.md "Interface bodies": the signature has the grant of its own bounds,
 	// and of its block's subject's.
-	outer_bounds, outer_set, outer_subject := k.body.bounds, k.body.bounds_set, k.body.subject
-	k.body.bounds, k.body.bounds_set, k.body.subject = literal.where_clauses, true, k.impl_type
-	defer k.body.bounds, k.body.bounds_set, k.body.subject = outer_bounds, outer_set, outer_subject
+	outer := enter_own_bounds(k, literal.where_clauses)
+	defer k.body.grants = outer
 
 	reported := k.c.error_count
 	// `intern_proc_type` keeps its own copies; the symbol keeps these three.
