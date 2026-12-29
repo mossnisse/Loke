@@ -1061,13 +1061,7 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 	k.in_slot = k.requiring != nil
 	defer k.in_slot = outer
 	mark := len(k.c.diagnostics)
-	builder := Signature_Builder {
-		params        = make([dynamic]Type_Id, 0, len(signature.params), context.temp_allocator),
-		modes         = make([dynamic]Param_Mode, 0, len(signature.params), context.temp_allocator),
-		resets        = make([dynamic]bool, 0, len(signature.params), context.temp_allocator),
-		escapes       = make([dynamic]Escape_Level, 0, len(signature.params), context.temp_allocator),
-		thread_checks = make([dynamic]Thread_Check, 0, len(signature.params), context.temp_allocator),
-	}
+	builder := procedure_type_builder(len(signature.params))
 	for parameter, position in signature.params {
 		written := parameter_is_bare_self(parameter, position) ? subject : resolve_type_syntax(k, clone_signature_part(k.c, parameter.type))
 		if written == INVALID_TYPE {
@@ -1093,11 +1087,7 @@ slot_signature :: proc(k: ^Checker, signature: ^Type_Proc, subject: Type_Id) -> 
 	if errors_since(k.c, mark) {
 		return unresolved(k, mark)
 	}
-	return intern_proc_type(
-		k.c, builder.params[:], builder.modes[:], result_type, result_inout, signature.convention, builder.resets[:],
-		param_escapes = builder.escapes[:],
-		param_thread_checks = builder.thread_checks[:],
-	), ""
+	return intern_built_proc_type(k.c, &builder, result_type, result_inout, signature.convention), ""
 }
 
 // One candidate against a slot's procedure type (design.md "Interface bodies"),

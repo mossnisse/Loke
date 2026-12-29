@@ -1260,8 +1260,8 @@ allocator_reset_ok :: proc(k: ^Checker, marked: bool, type: Type_Id, span: Span)
 }
 
 // What `resolve_proc_signature` flattens a written parameter list into, one entry
-// per parameter name: `proc(a, b: int)` has two. `resolve_proc_type` fills only
-// what `append_signature_parameter` appends.
+// per parameter name: `proc(a, b: int)` has two. A procedure type fills
+// only what `append_signature_parameter` appends.
 Signature_Builder :: struct {
 	params:        [dynamic]Type_Id,
 	modes:         [dynamic]Param_Mode,
@@ -1275,6 +1275,27 @@ Signature_Builder :: struct {
 	has_receiver:  bool,
 	receiver_mode: Param_Mode,
 	is_foreign:    bool,
+}
+
+// A builder for a procedure type of about `count` parameters, in temporary memory.
+procedure_type_builder :: proc(count: int) -> Signature_Builder {
+	return {
+		params        = make([dynamic]Type_Id, 0, count, context.temp_allocator),
+		modes         = make([dynamic]Param_Mode, 0, count, context.temp_allocator),
+		resets        = make([dynamic]bool, 0, count, context.temp_allocator),
+		escapes       = make([dynamic]Escape_Level, 0, count, context.temp_allocator),
+		thread_checks = make([dynamic]Thread_Check, 0, count, context.temp_allocator),
+	}
+}
+
+intern_built_proc_type :: proc(
+	c: ^Compiler, builder: ^Signature_Builder, result: Type_Id, result_inout: bool, convention: string,
+) -> Type_Id {
+	return intern_proc_type(
+		c, builder.params[:], builder.modes[:], result, result_inout, convention, builder.resets[:],
+		param_escapes = builder.escapes[:],
+		param_thread_checks = builder.thread_checks[:],
+	)
 }
 
 // The parts of a checked name a procedure type keeps, in a declaration's
