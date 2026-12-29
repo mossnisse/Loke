@@ -25,8 +25,6 @@ STD_SYNC :: "core:sync"
 STD_THREAD :: "core:thread"
 // `format.odin` also finds the float spellings by this key.
 STD_DECIMAL :: "core:strconv/decimal"
-STD_DEFLATE :: "core:compress/deflate"
-STD_PNG :: "core:image/png"
 STD_SIMD :: "core:simd"
 STD_LOG :: "core:log"
 STD_META :: "base:meta"
