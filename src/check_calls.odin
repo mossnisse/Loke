@@ -1385,7 +1385,6 @@ bind_variadic_arguments :: proc(
 	receiver: Expr = nil,
 ) -> bool {
 	pack := variadic_parameter_index(info)
-	element := slice_element(k.c, info.parameters[pack])
 	bound := make([]Expr, pack + 1, k.c.semantic_allocator)
 	declared := symbol_of(k.c, declaration)
 	ok := true
@@ -1443,33 +1442,44 @@ bind_variadic_arguments :: proc(
 	keep_evaluation_order(k.c, v, slot_order[:])
 
 	rest := args[fixed + named:]
+	packed: bool
 	if len(rest) == 1 && rest[0].mode == .Spread {
-		spread, passed := check_spread_argument(k, rest[0], info.parameters[pack], prechecked)
-		v.is_variadic = true
-		v.variadic_slot = pack
-		v.bound = bound
+		spread: Expr
+		spread, packed = check_spread_argument(k, rest[0], info.parameters[pack], prechecked)
 		// A spread whose elements a `..^T` pack lends is no `[]^T` to forward: its
 		// pack is built, as one spread among other operands is.
 		if _, lends := variadic_spread_type(k.c, expr_base(spread).type, info.parameters[pack]); lends {
 			v.variadic_pack = make([]Pack_Operand, 1, k.c.semantic_allocator)
 			v.variadic_pack[0] = {spread, true}
-			return ok && passed
+		} else {
+			bound[pack] = spread
+			v.variadic_forwards = true
 		}
-		bound[pack] = spread
-		v.variadic_forwards = true
-		return ok && passed
+	} else {
+		v.variadic_pack, packed = check_pack_operands(k, rest, info.parameters[pack], prechecked)
 	}
+	v.is_variadic = true
+	v.variadic_slot = pack
+	v.bound = bound
+	return ok && packed
+}
 
-	operands := make([dynamic]Pack_Operand, 0, len(rest), k.c.semantic_allocator)
+// The operands of a pack built from `args` for a variadic parameter of type
+// `pack_type`, each checked against its element.
+@(private = "file")
+check_pack_operands :: proc(k: ^Checker, args: []Argument, pack_type: Type_Id, prechecked: bool) -> (built: []Pack_Operand, ok: bool) {
+	element := slice_element(k.c, pack_type)
+	operands := make([dynamic]Pack_Operand, 0, len(args), k.c.semantic_allocator)
 	needs_element_clone := false
-	for arg in rest {
+	ok = true
+	for arg in args {
 		if arg.name.text != "" {
 			errorf(k.c, arg.span, "L0371", "a variadic argument cannot be named")
 			ok = false
 			continue
 		}
 		if arg.mode == .Spread {
-			spread, passed := check_spread_argument(k, arg, info.parameters[pack], prechecked)
+			spread, passed := check_spread_argument(k, arg, pack_type, prechecked)
 			append(&operands, Pack_Operand{spread, true})
 			needs_element_clone = true
 			ok = ok && passed
@@ -1516,11 +1526,7 @@ bind_variadic_arguments :: proc(
 			}
 		}
 	}
-	v.is_variadic = true
-	v.variadic_slot = pack
-	v.variadic_pack = operands[:]
-	v.bound = bound
-	return ok
+	return operands[:], ok
 }
 
 // Whether bound argument `index` of a call is a variadic pack built from
