@@ -27,8 +27,6 @@ synth_sequence_storage :: proc(e: ^Emitter, symbol: ^Symbol) -> (data: string, c
 // on the elements (standard-library.md "Sorting slices").
 @(private)
 emit_synth_sort :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	element := container_element(e.c, symbol.params[0])
 
 	open_synth_function(e, symbol, name)
@@ -45,15 +43,12 @@ emit_synth_sort :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	store(e, values, emit_ptr_len(e, llvm_type(e, values), data, count), slot)
 	fmt.sbprintfln(&e.b, "  call void %s(%s)", symbol_name(e, sorter), hook_argument(e, sorter, 0, values, slot))
 	fmt.sbprintln(&e.b, "  ret void")
-	fmt.sbprintln(&e.b, "}")
 }
 
 // standard-library.md "Swapping elements": two elements change place, so no copy or drop
 // hook runs. Both loads precede either store, so equal indices are a no-op.
 @(private)
 emit_synth_swap :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	element := container_element(e.c, symbol.params[0])
 	element_llvm := llvm_type(e, element)
 
@@ -71,15 +66,12 @@ emit_synth_swap :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	store(e, element, held_right, left)
 	store(e, element, held_left, right)
 	fmt.sbprintln(&e.b, "  ret void")
-	fmt.sbprintln(&e.b, "}")
 }
 
 // standard-library.md "Splitting a mutable slice": one bounds check and two headers over
 // the receiver's elements.
 @(private)
 emit_synth_split :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	header := llvm_type(e, symbol.params[0])
 	element_llvm := llvm_type(e, slice_element(e.c, symbol.params[0]))
 	halves := llvm_type(e, symbol.result)
@@ -94,18 +86,13 @@ emit_synth_split :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	rest_count := emit_value(e, "sub i64 %s, %%arg1", count)
 	left := emit_ptr_len(e, header, data, "%arg1")
 	right := emit_ptr_len(e, header, rest, rest_count)
-	value := insert(e, halves, "undef", header, left, 0)
-	value = insert(e, halves, value, header, right, 1)
-	emit_ret(e, symbol.result, value)
-	fmt.sbprintln(&e.b, "}")
+	emit_ret(e, symbol.result, build_aggregate(e, halves, {0, header, left}, {1, header, right}))
 }
 
 // standard-library.md "Chunks of a mutable slice": the view over the receiver, after the
 // chunk length is checked.
 @(private)
 emit_synth_chunks :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	header := llvm_type(e, symbol.params[0])
 	chunks := llvm_type(e, symbol.result)
 
@@ -113,18 +100,14 @@ emit_synth_chunks :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 
 	not_positive := emit_value(e, "icmp slt i64 %%arg1, 1")
 	panic_if(e, not_positive, "bounds", "chunk length must be positive")
-	value := insert(e, chunks, "undef", header, synth_receiver_value(e, symbol), CHUNKS_REST)
-	value = insert(e, chunks, value, "i64", "%arg1", CHUNKS_SIZE)
-	emit_ret(e, symbol.result, value)
-	fmt.sbprintln(&e.b, "}")
+	rest := synth_receiver_value(e, symbol)
+	emit_ret(e, symbol.result, build_aggregate(e, chunks, {CHUNKS_REST, header, rest}, {CHUNKS_SIZE, "i64", "%arg1"}))
 }
 
 // `next` for `chunks_mut`: the next `size` elements of what is left, or all of
 // it when fewer remain, and what is left past them.
 @(private)
 emit_synth_chunks_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	slice := option_payload(e.c, option)
 	header := llvm_type(e, slice)

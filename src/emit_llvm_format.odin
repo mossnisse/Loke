@@ -85,10 +85,7 @@ emit_entry_failure_report :: proc(e: ^Emitter, entry: string, result, failure: T
 	failed := emit_union_failed(e, under, value)
 	status := alloca(e, "i32")
 	store_scalar(e, "i32", "0", status)
-	report, done := new_label(e, "main.failed"), new_label(e, "main.done")
-	branch_if(e, failed, report, done)
-
-	place_label(e, report)
+	done := enter_if(e, failed, "main.failed", "main.done")
 	// What the program printed comes first, even when both streams are redirected.
 	fmt.sbprintln(&e.b, "  call void @loke_rt_v1_flush_stdout()")
 	writer := emit_stderr_writer(e)
@@ -455,9 +452,7 @@ emit_format_sequence :: proc(e: ^Emitter, element: Type_Id, base, count: string)
 @(private = "file")
 emit_format_separator :: proc(e: ^Emitter, index: string) {
 	first := icmp_zero(e, "i64", index)
-	separator, element := new_label(e, "fmt.sep"), new_label(e, "fmt.element")
-	branch_if(e, first, element, separator)
-	place_label(e, separator)
+	element := enter_unless(e, first, "fmt.sep", "fmt.element")
 	emit_format_literal(e, ", ")
 	place_label(e, element)
 }
@@ -630,8 +625,6 @@ load_pair :: proc(e: ^Emitter, storage, address: string, first, second: int) -> 
 
 @(private)
 emit_synth_format :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	w, o := llvm_type(e, symbol.params[1]), llvm_type(e, symbol.params[2])
 	open_function(e, "define %svoid %s(ptr %%data, %s %%writer, %s %%options)", llvm_linkage(name), name, w, o)
 	fmt.sbprintfln(&e.b, "  %%w = alloca %s", w)
@@ -640,5 +633,4 @@ emit_synth_format :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	store(e, symbol.params[2], "%options", "%o")
 	emit_format_body(e, symbol.owner_type, "%data")
 	fmt.sbprintln(&e.b, "  ret void")
-	fmt.sbprintln(&e.b, "}")
 }

@@ -74,9 +74,7 @@ emit_call :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 	switch kind := call_builtin_kind(e, v); kind {
 	case .Assert:
 		cond := emit_expr(e, v.bound[0])
-		fail, ok := new_label(e, "assert.failed"), new_label(e, "ok")
-		branch_if(e, cond, ok, fail)
-		place_label(e, fail)
+		ok := enter_unless(e, cond, "assert.failed", "ok")
 		emit_formatted_panic(e, v, 1, "assertion failed")
 		place_label(e, ok)
 		return "0"
@@ -287,11 +285,8 @@ emit_make_container :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> str
 	helper := is_map ? "loke_rt_v1_map_reserve" : "loke_rt_v1_dyn_reserve"
 	status := emit_value(e, "call i32 @%s(ptr %s, ptr %s, i64 %s)", helper, header, container_ops_global(e, checked.type), capacity)
 	failed := icmp_zero(e, "i32", status)
-	fill_label, done_label := new_label(e, "make.fill"), new_label(e, "make.done")
-	branch_if(e, failed, done_label, fill_label)
-
+	done_label := enter_unless(e, failed, "make.fill", "make.done")
 	// Dynamic-array zero values are all-zero bits.
-	place_label(e, fill_label)
 	if !is_map {
 		element := container_element(e.c, checked.type)
 		data := load(e, "ptr", header)
@@ -454,7 +449,7 @@ emit_pack_operands :: proc(
 	}
 	if managed && static_count > 0 {
 		flags, count := alloca(e, fmt.aprintf("[%d x i8]", static_count)), alloca(e, "i64")
-		fmt.sbprintfln(&e.b, "  call void @llvm.memset.p0.i64(ptr %s, i8 0, i64 %d, i1 false)", flags, static_count)
+		zero_bytes(e, flags, u64(static_count))
 		fmt.sbprintfln(&e.b, "  store i64 %d, ptr %s", static_count, count)
 		out.cleanup = register_array_cleanup(e, element, out.staging, flags, count)
 		// An exit from a later operand drops the elements staged so far.
@@ -818,7 +813,7 @@ emit_call_operands :: proc(
 			// Keep a move handoff live until the call begins.
 			parameter := callee_type.parameters[index]
 			entry := hold_temporary_value(e, parameter, operands[index])
-			if entry.place != "" { append(&handoff_cleanups, entry) }
+			append(&handoff_cleanups, entry)
 			// The callee binds a large one where it arrives (`bind_parameters`), so
 			// it is passed storage nothing else names: the handoff's, or a copy.
 			if is_large_value(e, parameter) {
@@ -955,7 +950,7 @@ emit_after_call :: proc(e: ^Emitter, call: ^Bound_Operands, callee_type: ^Type_I
 	#reverse for entry in call.argument_cleanups {
 		drop_temporary_value(e, entry)
 	}
-	if guard.place != "" { finish_temporary_drop(e, guard) }
+	finish_temporary_drop(e, guard)
 }
 
 // Binds operands left to right and emits one call. A non-empty `receiver` is
@@ -1094,9 +1089,9 @@ emit_ret :: proc(e: ^Emitter, result: Type_Id, value: string) {
 	fmt.sbprintfln(&e.b, "  ret %s %s", llvm_type(e, result), value)
 }
 
-// `emit_ret` of a large result the body has already written to `%sret`.
+// Returns no value, or a large result the body has already written to `%sret`.
 @(private)
-emit_ret_sret :: proc(e: ^Emitter) {
+emit_ret_void :: proc(e: ^Emitter) {
 	emit_unwind_pop(e)
 	e.terminated = true
 	fmt.sbprintln(&e.b, "  ret void")

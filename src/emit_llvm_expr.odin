@@ -52,10 +52,7 @@ emit_copy_source :: proc(e: ^Emitter, expr: Expr, type: Type_Id) -> (value: stri
 // A copy of `value`, a `from`, as a `type`, cloned through `allocator`.
 @(private)
 emit_copy_of :: proc(e: ^Emitter, value: string, from, type: Type_Id, allocator := "") -> string {
-	copied := value
-	if emit_lifecycle(e, from).managed {
-		copied = emit_clone_value(e, from, value, allocator)
-	}
+	copied := emit_clone_value(e, from, value, allocator)
 	return from == type ? copied : emit_union_widen(e, copied, from, type)
 }
 
@@ -795,14 +792,8 @@ emit_short_circuit :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
 	branch(e, done_label)
 
 	place_label(e, done_label)
-	out := temp(e)
 	short := v.op == .And_And ? "false" : "true"
-	fmt.sbprintfln(
-		&e.b,
-		"  %s = phi i1 [ %s, %%%s ], [ %s, %%%s ]",
-		out, short, entry_label, rhs, rhs_exit,
-	)
-	return out
+	return emit_value(e, "phi i1 [ %s, %%%s ], [ %s, %%%s ]", short, entry_label, rhs, rhs_exit)
 }
 
 // One arm of a conditional, and, when the arms meet in a phi, the block it ends
@@ -907,7 +898,7 @@ emit_or_else :: proc(e: ^Emitter, v: ^Expr_Or_Else) -> string {
 	if !unit {
 		taken = load_temporary(e, payload_type, slot)
 	}
-	if v.borrows && emit_lifecycle(e, payload_type).managed {
+	if v.borrows {
 		taken = emit_clone_value(e, payload_type, taken)
 	}
 	store(e, payload_type, taken, joined)
@@ -917,7 +908,7 @@ emit_or_else :: proc(e: ^Emitter, v: ^Expr_Or_Else) -> string {
 	// design.md: `or_else` never copies the error, so a managed failure payload of
 	// a *temporary* is dropped here, before the fallback runs, since the operand's
 	// value is discarded on this path. A place still owns its own.
-	if !v.borrows && emit_lifecycle(e, shape.failure_type).managed {
+	if !v.borrows {
 		emit_drop_place(e, shape.failure_type, slot)
 	}
 	// design.md "or_else expression": an exit leaves here, and only the success
@@ -953,11 +944,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 	slot := value_address(e, operand_type, value)
 	failed := emit_union_failed(e, operand_type, value)
 
-	fail_label := new_label(e, "orreturn.fail")
-	ok_label := new_label(e, "orreturn.ok")
-	branch_if(e, failed, fail_label, ok_label)
-
-	place_label(e, fail_label)
+	ok_label := enter_if(e, failed, "orreturn.fail", "orreturn.ok")
 	if v.failure_exit != nil {
 		// design.md "or_return operator": the failure operand runs only here. A
 		// mapper takes the error, copied out of a place; a replacement leaves a
@@ -966,13 +953,13 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 		failure_type := shape.failure_type
 		if v.failure_maps {
 			error := load_place(e, failure_type, slot)
-			if v.borrows && emit_lifecycle(e, failure_type).managed {
+			if v.borrows {
 				error = emit_clone_value(e, failure_type, error)
 			}
 			// Held until the mapper takes it, so an exit or a panic while the
 			// mapper is selected still drops it.
 			e.propagated_errors[v] = {error, hold_temporary_value(e, failure_type, error)}
-		} else if !v.borrows && failure_type != TYPE_VOID && emit_lifecycle(e, failure_type).managed {
+		} else if !v.borrows {
 			emit_drop_place(e, failure_type, slot)
 		}
 		emit_conditional_exit(e, v.failure_exit)
@@ -982,8 +969,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 		if failure_type := shape.failure_type; failure_type != TYPE_VOID {
 			error = load_place(e, failure_type, slot)
 			failure_into := target.failure_type
-			if v.borrows && emit_lifecycle(e, failure_type).managed &&
-			   !failure_assignment_borrows(e.c, failure_type, failure_into) {
+			if v.borrows && !failure_assignment_borrows(e.c, failure_type, failure_into) {
 				error = emit_clone_value(e, failure_type, error)
 			}
 			error = emit_failure_conversion(e, error, v.borrows ? operand_address : slot, failure_type, failure_into)
@@ -998,7 +984,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 		return "zeroinitializer"
 	}
 	out := load_temporary(e, shape.success_type, slot)
-	if v.borrows && emit_lifecycle(e, shape.success_type).managed {
+	if v.borrows {
 		out = emit_clone_value(e, shape.success_type, out)
 	}
 	return out

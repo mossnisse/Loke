@@ -5,7 +5,6 @@
 package lokec
 
 import "core:fmt"
-import "core:strings"
 
 // One header serves both containers; `runtime/container.c` owns the storage.
 CONTAINER_TYPE :: "%loke.container"
@@ -147,7 +146,7 @@ container_hash_thunk :: proc(e: ^Emitter, key: Type_Id) -> string {
 			} else {
 				out = emit_hash_value(e, key, load_temporary(e, key, "%p"), "%seed")
 			}
-			fmt.sbprintfln(&e.b, "  ret i64 %s", out)
+			emit_ret(e, TYPE_U64, out)
 		},
 	)
 }
@@ -316,18 +315,17 @@ make_map_entry_slots :: proc(e: ^Emitter, element: Type_Id, value := "") -> Map_
 	return slots
 }
 
-// The entry `emit_map_entry` found, and the value to store there, kept in `slots`
+// Keeps the entry `emit_map_entry` found, and the value to store there, in `slots`
 // across the check for a failed insertion: a value that crossed the branch would take
 // a stack slot of its own at `-opt=none`, one per entry of a long literal. What a
 // guard holds is not always the value, as a destructured union widens after it.
 @(private = "file")
-park_map_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, place, value: string) -> string {
+park_map_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, place, value: string) {
 	store_scalar(e, "ptr", place, slots.place)
 	store(e, element, value, slots.value)
-	return slots.value
 }
 
-// Stores the value at `value_place` into the map entry `park_map_entry` kept,
+// Stores the value waiting in `slots` into the map entry `park_map_entry` kept,
 // which then owns it in place of `guard`. A new entry holds inert bytes; an
 // existing one's old value is moved out and dropped only once the entry holds the
 // new one, so a panicking drop hook leaves the map no value to drop again
@@ -335,21 +333,19 @@ park_map_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, pl
 // bytes harms nothing, so only the drop branches, and nothing this block computes
 // is used after it.
 @(private = "file")
-emit_store_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, value_place: string, guard: Deferred) {
+emit_store_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, guard: Deferred) {
 	place := load(e, "ptr", slots.place)
 	managed := emit_lifecycle(e, element).managed
 	if managed {
 		store(e, element, load_temporary(e, element, place), slots.old)
 	}
-	store(e, element, load_temporary(e, element, value_place), place)
+	store(e, element, load_temporary(e, element, slots.value), place)
 	finish_temporary_drop(e, guard)
 	if !managed {
 		return
 	}
 	is_new := icmp_zero(e, "i32", load(e, "i32", slots.inserted), equal = false)
-	replaced_label, done_label := new_label(e, "mentry.replaced"), new_label(e, "mentry.stored")
-	branch_if(e, is_new, done_label, replaced_label)
-	place_label(e, replaced_label)
+	done_label := enter_unless(e, is_new, "mentry.replaced", "mentry.stored")
 	emit_drop_place(e, element, slots.old)
 	place_label(e, done_label)
 }
@@ -393,8 +389,6 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 		emit_synth_chunks(e, symbol, name)
 		return
 	}
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	op := symbol.container_op
 	container := symbol.params[0]
 	element := container_element(e.c, container)
@@ -414,7 +408,6 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 		lifecycle    = lifecycle,
 		element_llvm = element_llvm,
 		ops          = ops,
-		result       = llvm_result_type(e, symbol.result, symbol.result_inout),
 		moves        = moves,
 		masked       = masked,
 		fallible     = container_member_is_fallible(e.c, symbol),
@@ -424,12 +417,8 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 	// design.md "Container insertion": a value this body owns stays registered
 	// until the container holds it, since a helper or a key hook can panic first.
 	framed := op == .Map_Find_Or_Insert || op == .Map_Try_Insert || (op == .Insert || op == .Append) && moves
-	frame_header: strings.Builder
 	if framed {
-		frame_header = begin_generated_frame(e, name)
-	}
-	defer if framed {
-		end_generated_frame(e, frame_header)
+		begin_generated_frame(e, name)
 	}
 
 	status := ""
@@ -496,8 +485,7 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 	case .Map_Entries, .Map_Keys, .Map_Values:
 		// design.md "Iteration adapters": a view is just the table pointer.
 		table := extract(e, llvm_type(e, container), synth_receiver_value(e, symbol), CONTAINER_STORAGE)
-		view := insert(e, body.result, "undef", "ptr", table, VIEW_SOURCE)
-		fmt.sbprintfln(&e.b, "  ret %s %s", body.result, view)
+		emit_ret(e, symbol.result, insert(e, llvm_type(e, symbol.result), "undef", "ptr", table, VIEW_SOURCE))
 
 	case .Map_Remove:
 		key_slot := key_probe_slot(e, symbol, container)
@@ -524,11 +512,9 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 			emit_ret(e, symbol.result, emit_alloc_result(e, symbol.result, icmp_zero(e, "i32", status)))
 		} else {
 			emit_container_policy_failure(e, "%arg0", status)
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret void")
+			emit_ret_void(e)
 		}
 	}
-	fmt.sbprintln(&e.b, "}")
 }
 
 // What the parts of one contributed container body share.
@@ -537,7 +523,7 @@ Container_Body :: struct {
 	symbol: ^Symbol,
 	container, element: Type_Id,
 	lifecycle: Lifecycle_Operations,
-	element_llvm, ops, result: string,
+	element_llvm, ops: string,
 	moves, masked, fallible: bool,
 }
 
@@ -614,14 +600,8 @@ emit_synth_map_lookup_value :: proc(e: ^Emitter, body: Container_Body) {
 	present := not_null(e, found)
 
 	out := alloca(e, body.element_llvm)
-	hit_label, done_label := new_label(e, "mlookup.hit"), new_label(e, "mlookup.done")
-	branch_if(e, present, hit_label, done_label)
-	place_label(e, hit_label)
-	stored := load_temporary(e, element, found)
-	if body.lifecycle.managed {
-		stored = emit_clone_value(e, element, stored)
-	}
-	store(e, element, stored, out)
+	done_label := enter_if(e, present, "mlookup.hit", "mlookup.done")
+	store(e, element, emit_clone_value(e, element, load_temporary(e, element, found)), out)
 	place_label(e, done_label)
 
 	value := load_temporary(e, element, out)
@@ -716,7 +696,7 @@ emit_synth_map_try_insert :: proc(e: ^Emitter, body: Container_Body) {
 	emit_ret(e, symbol.result, emit_alloc_result(e, symbol.result, "true"))
 
 	place_label(e, ok_label)
-	emit_store_entry(e, element, slots, staged, guard)
+	emit_store_entry(e, element, slots, guard)
 	emit_ret(e, symbol.result, emit_alloc_result(e, symbol.result, "false"))
 }
 
@@ -724,11 +704,7 @@ emit_synth_map_try_insert :: proc(e: ^Emitter, body: Container_Body) {
 // that failed to enter the container, and answers the label that closes it.
 @(private = "file")
 branch_on_failure :: proc(e: ^Emitter, status: string) -> string {
-	failed := icmp_zero(e, "i32", status)
-	drop_label, kept_label := new_label(e, "cop.failed"), new_label(e, "cop.kept")
-	branch_if(e, failed, drop_label, kept_label)
-	place_label(e, drop_label)
-	return kept_label
+	return enter_if(e, icmp_zero(e, "i32", status), "cop.failed", "cop.kept")
 }
 
 // `key in m`: one probe, no insertion and no value. The key is evaluated, and
@@ -764,11 +740,8 @@ emit_borrowed_map :: proc(e: ^Emitter, operand: Expr) -> string {
 // design.md "Dynamic arrays", "Maps": `x.allocator()`, which reads the header only.
 @(private = "file")
 emit_synth_allocator :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	open_synth_function(e, symbol, name)
 	emit_ret(e, TYPE_ALLOCATOR, emit_container_allocator(e, receiver_header(e, symbol)))
-	fmt.sbprintln(&e.b, "}")
 }
 
 // The container's own provider, or the build-selected default when it is unbound.
@@ -835,15 +808,13 @@ emit_map_insert_store :: proc(e: ^Emitter, destination: Map_Assignment_Destinati
 	element := container_element(e.c, container)
 	ops := container_ops_global(e, container)
 	place := emit_map_entry(e, ops, header, key_slot, destination.slots.inserted)
-	value_place := park_map_entry(e, element, destination.slots, place, value)
+	park_map_entry(e, element, destination.slots, place, value)
 	missing := is_null(e, place)
-	fail_label, store_label := new_label(e, "mset.fail"), new_label(e, "mset.store")
-	branch_if(e, missing, fail_label, store_label)
-	place_label(e, fail_label)
+	store_label := enter_if(e, missing, "mset.fail", "mset.store")
 	emit_alloc_failure(e, header)
 	place_label(e, store_label)
 	// The map owns the value before a user key destructor can panic.
-	emit_store_entry(e, element, destination.slots, value_place, guard)
+	emit_store_entry(e, element, destination.slots, guard)
 	drop_temporary_value(e, destination.key_cleanup)
 }
 

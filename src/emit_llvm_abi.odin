@@ -509,9 +509,7 @@ emit_foreign_environment_check :: proc(e: ^Emitter, symbol: ^Symbol) {
 	value := emit_value(e, "load i32, ptr %s, align 4", slot)
 	control := emit_value(e, "and i32 %s, %d", value, MXCSR_CONTROL)
 	kept := emit_value(e, "icmp eq i32 %s, %d", control, MXCSR_LOKE)
-	changed, after := new_label(e, "fenv.changed"), new_label(e, "fenv.kept")
-	branch_if(e, kept, after, changed)
-	place_label(e, changed)
+	after := enter_unless(e, kept, "fenv.changed", "fenv.kept")
 	flags := emit_value(e, "and i32 %s, %d", value, MXCSR_FLAGS)
 	restored := emit_value(e, "or i32 %s, %d", flags, MXCSR_LOKE)
 	fmt.sbprintfln(&e.b, "  store i32 %s, ptr %s, align 4", restored, slot)
@@ -617,22 +615,13 @@ emit_foreign_param_slot :: proc(e: ^Emitter, parameter: Type_Id, index: int) -> 
 	return slot
 }
 
-// The classified `ret` of a foreign-convention procedure: an aggregate in
+// The classified `ret` of a foreign-convention procedure's value: an aggregate in
 // registers is read back byte-exact as the type it crosses as, one in memory
 // has already been written through `sret`.
 @(private)
 emit_foreign_return :: proc(e: ^Emitter) {
-	if e.result_type == INVALID_TYPE {
-		fmt.sbprintln(&e.b, "  ret void")
-		return
-	}
 	result := e.result_type
 	slot := e.result_slot
-	if e.result_inout {
-		v := load(e, "ptr", slot)
-		fmt.sbprintfln(&e.b, "  ret ptr %s", v)
-		return
-	}
 	abi := e.abi.result
 	switch abi.pass {
 	case .Indirect, .Memory:

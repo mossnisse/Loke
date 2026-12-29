@@ -306,22 +306,13 @@ write_without_unused_loads :: proc(out: ^strings.Builder, body: string, copied: 
 	for value in copied {
 		loads[value] = {}
 	}
-	for at := 0; at < len(body); {
-		lo := strings.index_byte(body[at:], '%')
-		if lo < 0 {
-			break
-		}
-		lo += at
-		at = lo + 1
-		for at < len(body) && unquoted_name_byte(body[at]) {
-			at += 1
-		}
-		load, copied_one := &loads[body[lo:at]]
+	for name, at := next_local_name(body, 0); name != ""; name, at = next_local_name(body, at) {
+		load, copied_one := &loads[name]
 		if !copied_one {
 			continue
 		}
 		if strings.has_prefix(body[at:], " = ") {
-			load.lo = lo - len("  ")
+			load.lo = at - len(name) - len("  ")
 			load.hi = at + strings.index_byte(body[at:], '\n') + 1
 		} else {
 			load.used = true
@@ -834,9 +825,7 @@ emit_text_subrange :: proc(e: ^Emitter, v: ^Expr_Slice) -> string {
 @(private = "file")
 emit_code_point_bound_check :: proc(e: ^Emitter, data, bound, length: string) {
 	inside := emit_value(e, "icmp ult i64 %s, %s", bound, length)
-	lead_label, checked_label := new_label(e, "slice.lead"), new_label(e, "slice.checked")
-	branch_if(e, inside, lead_label, checked_label)
-	place_label(e, lead_label)
+	checked_label := enter_if(e, inside, "slice.lead", "slice.checked")
 	lead := load(e, "i8", gep_at(e, "i8", data, bound))
 	masked := emit_value(e, "and i8 %s, -64", lead)
 	continuation := emit_value(e, "icmp eq i8 %s, -128", masked)

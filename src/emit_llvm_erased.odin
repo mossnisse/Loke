@@ -23,8 +23,7 @@ emit_dyn_value :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 // A view's two words, built in fresh storage.
 @(private)
 dyn_view_value :: proc(e: ^Emitter, storage, data, second: string) -> string {
-	first := insert(e, storage, "undef", "ptr", data, DYN_DATA)
-	return insert(e, storage, first, "ptr", second, DYN_WITNESS)
+	return build_aggregate(e, storage, {DYN_DATA, "ptr", data}, {DYN_WITNESS, "ptr", second})
 }
 
 // design.md "Variadic parameters": the view a `..dyn I` pack holds of a value,
@@ -158,6 +157,7 @@ emit_witness_thunk :: proc(e: ^Emitter, witness: ^Witness, slot: Witness_Slot, i
 		receiver = passed_operand(e, target.params[0], load_place(e, target.params[0], "%arg0"))
 	}
 	emit_forwarding_call(e, target, signature, symbol_name(e, slot.target), receiver_type, receiver)
+	fmt.sbprintln(&e.b, "}")
 	fmt.sbprintln(&e.b, "")
 }
 
@@ -165,8 +165,6 @@ emit_witness_thunk :: proc(e: ^Emitter, witness: ^Witness, slot: Witness_Slot, i
 // the data pointer.
 @(private)
 emit_dyn_forwarding_slot :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	signature := type_of(e.c, symbol.proc_type)
 	view_type := llvm_type(e, symbol.params[0])
 	receiver_by_ptr := param_mode_is_pointer(param_mode_at(signature, 0))
@@ -185,8 +183,6 @@ emit_dyn_forwarding_slot :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // procedure. The data word is the procedure, called with everything after it.
 @(private)
 emit_dyn_proc_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	signature := type_of(e.c, symbol.proc_type)
 	open_forwarding_function(e, llvm_linkage(name), name, symbol, signature, "ptr")
 	emit_forwarding_call(e, symbol, signature, "%arg0", "", "")
@@ -208,8 +204,8 @@ open_forwarding_function :: proc(
 	open_function(e, ")")
 }
 
-// Calls `callee` with the receiver, if any, and the forwarded parameters,
-// returns its result, and closes the function.
+// Calls `callee` with the receiver, if any, and the forwarded parameters, and
+// returns its result.
 @(private = "file")
 emit_forwarding_call :: proc(
 	e: ^Emitter, symbol: ^Symbol, signature: ^Type_Info, callee, receiver_type, receiver: string,
@@ -226,5 +222,4 @@ emit_forwarding_call :: proc(
 	}
 	joined := strings.join(args[:], ", ", context.temp_allocator)
 	emit_forward_ret(e, "call", llvm_result_type(e, symbol.result, signature.result_inout), callee, joined)
-	fmt.sbprintln(&e.b, "}")
 }

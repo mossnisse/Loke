@@ -198,6 +198,9 @@ Function_Emission :: struct {
 Function_State :: struct {
 	// Whether the current block already ends in a terminator.
 	terminated: bool,
+	// What is written ahead of the function's frame, while its body is written
+	// aside (`begin_generated_frame`).
+	frame_header: Maybe(strings.Builder),
 	// The current block's label, which a phi names for the edge leaving it. Only
 	// `place_label` keeps it current, so a label written by hand belongs in a body
 	// of fixed text, which names no block through `current_block`.
@@ -378,23 +381,29 @@ begin_function_emission :: proc(e: ^Emitter) -> Function_Emission {
 // Writes the finished function into the enclosing one's buffer.
 @(private)
 finish_function_emission :: proc(e: ^Emitter, state: Function_Emission) {
-	text, entry, prologue, copied := end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:]
-	written := e.b
-	use_builder(e, state.parent)
+	parent := state.parent
+	close_function(e, &parent)
+	use_builder(e, parent)
 	e.fn = state.saved
-	write_function(e, &e.b, text, entry, prologue, copied)
-	give_back_buffer(e, written)
 }
 
 // A thunk made mid-body waits for the end of the module.
 @(private)
 finish_pending_thunk :: proc(e: ^Emitter, state: Function_Emission) {
-	out := strings.builder_make()
-	write_function(e, &out, end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:])
-	give_back_buffer(e, e.b)
+	thunk := strings.builder_make()
+	close_function(e, &thunk)
 	use_builder(e, state.parent)
 	e.fn = state.saved
-	append(&e.pending_thunks, strings.to_string(out))
+	append(&e.pending_thunks, strings.to_string(thunk))
+}
+
+// The function in `e.b`, closing brace and all, written to `out` with its frame if
+// it began one. Gives its buffer back.
+@(private = "file")
+close_function :: proc(e: ^Emitter, out: ^strings.Builder) {
+	end_generated_frame(e)
+	write_function(e, out, end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:])
+	give_back_buffer(e, e.b)
 }
 
 // A function's `text` with the `prologue` allocas opening its entry block, which
@@ -501,7 +510,7 @@ emit_proc_definition :: proc(
 	}
 	debug_mark_proc(e, symbol_id)
 	open_entry_block(e)
-	header := begin_generated_frame(e, llvm_name)
+	begin_generated_frame(e, llvm_name)
 
 	bind_parameters(e, symbol)
 	open_result_slot(e, symbol)
@@ -522,7 +531,6 @@ emit_proc_definition :: proc(
 	}
 	fmt.sbprintln(&e.b, "}")
 	fmt.sbprintln(&e.b, "")
-	end_generated_frame(e, header)
 }
 
 @(private)
@@ -550,31 +558,26 @@ bind_parameters :: proc(e: ^Emitter, symbol: ^Symbol) {
 		if binding == INVALID_SYMBOL {
 			continue
 		}
-		mode := symbol_param_mode(e.c, symbol, index)
-		if !e.abi_foreign && (mode == .Value || mode == .Move) && passes_by_address(e, parameter) {
-			bind_local(e, binding, fmt.aprintf("%%arg%d", index))
-			continue
-		}
-		if param_mode_is_pointer(mode) {
+		by_pointer := param_mode_is_pointer(symbol_param_mode(e.c, symbol, index))
+		bound := symbol_of(e.c, binding)
+		place := fmt.aprintf("%%arg%d", index)
+		switch {
+		case by_pointer && bound != nil && bound.type != parameter:
 			// `self: ^Self` binds the address itself, which needs a slot.
-			if bound := symbol_of(e.c, binding); bound != nil && bound.type != parameter {
-				slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
-				alloca_named(e, slot, "ptr")
-				fmt.sbprintfln(&e.b, "  store ptr %%arg%d, ptr %s", index, slot)
-				bind_local(e, binding, slot)
-				continue
-			}
-			bind_local(e, binding, fmt.aprintf("%%arg%d", index))
-			continue
+			slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
+			alloca_named(e, slot, "ptr")
+			store_scalar(e, "ptr", place, slot)
+			place = slot
+		case by_pointer:
+		case e.abi_foreign:
+			place = emit_foreign_param_slot(e, parameter, index)
+		case !passes_by_address(e, parameter):
+			slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
+			alloca_named(e, slot, llvm_type(e, parameter))
+			store(e, parameter, place, slot)
+			place = slot
 		}
-		if e.abi_foreign {
-			bind_local(e, binding, emit_foreign_param_slot(e, parameter, index))
-			continue
-		}
-		slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
-		alloca_named(e, slot, llvm_type(e, parameter))
-		store(e, parameter, fmt.aprintf("%%arg%d", index), slot)
-		bind_local(e, binding, slot)
+		bind_local(e, binding, place)
 	}
 }
 
@@ -739,6 +742,23 @@ insert :: proc(e: ^Emitter, aggregate, into, field_type, value: string, index: i
 	return emit_value(
 		e, "insertvalue %s %s, %s %s, %d", aggregate, into, stored_llvm(field_type), to_stored(e, field_type, value), index,
 	)
+}
+
+// A member of an aggregate: its index, its first-class type, and its value.
+@(private)
+Aggregate_Member :: struct {
+	index:       int,
+	type, value: string,
+}
+
+// A value of the LLVM struct type `aggregate`, from all its members.
+@(private)
+build_aggregate :: proc(e: ^Emitter, aggregate: string, members: ..Aggregate_Member) -> string {
+	built := "undef"
+	for member in members {
+		built = insert(e, aggregate, built, member.type, member.value, member.index)
+	}
+	return built
 }
 
 // Makes `b` the builder lines are written to, forgetting the newest `load`:
@@ -953,6 +973,25 @@ branch_if_unlikely :: proc(e: ^Emitter, cond: string, then_label, else_label: st
 	e.terminated = true
 }
 
+// Opens the block that runs only where the `i1` `cond` holds. Answers the label of
+// what comes after it, which the caller places.
+@(private)
+enter_if :: proc(e: ^Emitter, cond, body, after: string) -> string {
+	body_label, after_label := new_label(e, body), new_label(e, after)
+	branch_if(e, cond, body_label, after_label)
+	place_label(e, body_label)
+	return after_label
+}
+
+// `enter_if` where `cond` does not hold.
+@(private)
+enter_unless :: proc(e: ^Emitter, cond, body, after: string) -> string {
+	body_label, after_label := new_label(e, body), new_label(e, after)
+	branch_if(e, cond, after_label, body_label)
+	place_label(e, body_label)
+	return after_label
+}
+
 // A memoised private function being written, between `begin_thunk` and `end_thunk`.
 @(private)
 Thunk_Emission :: struct {
@@ -998,15 +1037,11 @@ memo_thunk :: proc(
 		return name
 	}
 	open_function(e, "define private %s %s(%s)", result, name, params)
-	header: strings.Builder
 	if framed {
-		header = begin_generated_frame(e, name)
+		begin_generated_frame(e, name)
 	}
 	body(e, part)
 	fmt.sbprintln(&e.b, "}")
-	if framed {
-		end_generated_frame(e, header)
-	}
 	end_thunk(e, thunk)
 	return name
 }

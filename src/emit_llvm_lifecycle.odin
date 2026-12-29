@@ -82,9 +82,7 @@ try_clone_value :: proc(e: ^Emitter, type: Type_Id, source, allocator: string, z
 		// The call's own result holds the copy.
 		refused, error: string
 		cloned, refused, error = emit_clone_call(e, hook, type, clone_operand(e, type, source), allocator)
-		fail_label, done_label := new_label(e, "clone.refused"), new_label(e, "clone.done")
-		branch_if(e, refused, fail_label, done_label)
-		place_label(e, fail_label)
+		done_label := enter_if(e, refused, "clone.refused", "clone.done")
 		emit_restore_refusal(e, allocator, error)
 		place_label(e, done_label)
 		return cloned, not_i1(e, refused)
@@ -99,10 +97,14 @@ try_clone_value :: proc(e: ^Emitter, type: Type_Id, source, allocator: string, z
 
 // An implicit copy goes through `clone`, which calls `try_clone` once and
 // applies the allocator's failure policy (design.md "Allocation failure"). An
-// empty `allocator` means the build-selected default.
+// empty `allocator` means the build-selected default. An unmanaged value is its
+// own copy.
 @(private)
 emit_clone_value :: proc(e: ^Emitter, type: Type_Id, value: string, allocator := "") -> string {
 	entry := emit_lifecycle(e, type)
+	if !entry.managed {
+		return value
+	}
 	// A string copy retains a shared handle; only `.copy()` allocates.
 	if entry.intrinsic && !entry.container {
 		owner := extract(e, STRING_TYPE, value, STRING_OWNER)
@@ -112,9 +114,7 @@ emit_clone_value :: proc(e: ^Emitter, type: Type_Id, value: string, allocator :=
 	provider := allocator == "" ? emit_default_allocator(e) : allocator
 	if entry.container || entry.boxed {
 		cloned, ok := try_clone_value(e, type, spill(e, type, value), provider)
-		fail_label, done_label := new_label(e, "cclone.fail"), new_label(e, "cclone.done")
-		branch_if(e, ok, done_label, fail_label)
-		place_label(e, fail_label)
+		done_label := enter_unless(e, ok, "cclone.fail", "cclone.done")
 		emit_alloc_failed(e, provider)
 		place_label(e, done_label)
 		return cloned
@@ -161,14 +161,11 @@ emit_clone_call :: proc(
 // (design.md "Lifecycle hooks and resource types").
 @(private)
 emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	subject := symbol.params[0]
 	operations := emit_lifecycle(e, subject)
-	value_type := llvm_type(e, subject)
 	result := symbol.result
 	open_synth_function(e, symbol, name)
-	header := begin_generated_frame(e, name)
+	begin_generated_frame(e, name)
 	subject_value := synth_receiver_value(e, symbol)
 	info := underlying_info(e.c, subject)
 
@@ -187,17 +184,15 @@ emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		// managed: it still needs a retain.)
 		emit_ret_alloc_result(e, result, "false", subject_value)
 	} else if info != nil && info.kind == .Union {
-		emit_union_try_clone_body(e, subject, info, result, value_type, subject_value)
+		emit_union_try_clone_body(e, subject, info, result, subject_value)
 	} else if operations.intrinsic || operations.boxed {
 		// `string`, `[dynamic]T`, `map[K]V` and `Box(T)` carry a `try_clone` whose
 		// body is the same intrinsic copy the implicit paths use.
 		value, ok := try_clone_value(e, subject, spill(e, subject, subject_value), "%arg1", zeroed = true)
 		emit_ret(e, result, emit_alloc_result(e, result, not_i1(e, ok), value))
 	} else {
-		emit_fieldwise_try_clone_body(e, subject, info, result, value_type, subject_value)
+		emit_fieldwise_try_clone_body(e, subject, info, result, subject_value)
 	}
-	fmt.sbprintln(&e.b, "}")
-	end_generated_frame(e, header)
 }
 
 // Both sides live in memory: a failure path drops what the destination holds,
@@ -206,23 +201,20 @@ emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // incomplete result, whose own drop hook must not run. A large copy is built in
 // the caller's result, which holds its payload at its start.
 @(private = "file")
-emit_fieldwise_try_clone_body :: proc(
-	e: ^Emitter, subject: Type_Id, info: ^Type_Info, result: Type_Id, value_type: string,
-	subject_value: string,
-) {
+emit_fieldwise_try_clone_body :: proc(e: ^Emitter, subject: Type_Id, info: ^Type_Info, result: Type_Id, subject_value: string) {
 	self := value_address(e, subject, subject_value)
 	in_place := returns_sret(e, result, false)
-	out := in_place ? "%sret" : alloca(e, value_type)
+	out := in_place ? "%sret" : alloca(e, llvm_type(e, subject))
 	store(e, in_place ? result : subject, "zeroinitializer", out)
 	if info != nil && info.kind == .Array {
-		guard := emit_clone_elements(e, info.element, self, out, fmt.aprintf("%d", info.count), subject, out, nil, result)
+		guard := emit_clone_elements(e, info.element, self, out, fmt.aprintf("%d", info.count), result)
 		finish_temporary_drop(e, guard)
 	} else {
 		emit_clone_record_parts(e, subject, self, out, result)
 	}
 	if in_place {
 		emit_union_store_tag(e, result, out, union_index_of(e.c, result, "ok"))
-		emit_ret_sret(e)
+		emit_ret_void(e)
 		return
 	}
 	emit_ret(e, result, emit_alloc_result(e, result, "false", load_place(e, subject, out)))
@@ -240,7 +232,7 @@ emit_ret_alloc_result :: proc(e: ^Emitter, result: Type_Id, failed: string, valu
 	payload := !refused ? value : error != "" ? error : emit_take_refusal(e)
 	store(e, result, "zeroinitializer", "%sret")
 	emit_union_write_variant(e, result, "%sret", union_index_of(e.c, result, refused ? "err" : "ok"), payload)
-	emit_ret_sret(e)
+	emit_ret_void(e)
 }
 
 // Clones a record's parts in order into `out`, leaving each completed one to the
@@ -258,11 +250,8 @@ emit_clone_record_parts :: proc(e: ^Emitter, subject: Type_Id, self, out: string
 		}
 		cloned, failed, error := emit_part_clone(e, part, source)
 		if failed != "" {
-			unwind, ok := new_label(e, "clone.unwind"), new_label(e, "clone.ok")
-			branch_if(e, failed, unwind, ok)
-
+			ok := enter_if(e, failed, "clone.unwind", "clone.ok")
 			// Drop the parts already built, in reverse; later ones are still zero.
-			place_label(e, unwind)
 			drop_built_parts(e, subject, out, guards[:index])
 			emit_ret_alloc_result(e, result, "true", error = error)
 			// Only a successful part is published, so a hook that returns a live value
@@ -398,13 +387,9 @@ emit_drop_record_part :: proc(e: ^Emitter, record: Type_Id, base: string, index:
 // Clones the first `total` elements from `source` in one runtime loop. A cursor
 // counts the completed elements, and so is also their registration, which the
 // caller clears once what holds them is complete. A failure drops exactly the
-// progress the cursor holds, then `built_parts`, the parts of `record` at `out`
-// finished before these, and returns the error.
+// progress the cursor holds, and returns the error.
 @(private = "file")
-emit_clone_elements :: proc(
-	e: ^Emitter, element: Type_Id, source, destination, total: string,
-	record: Type_Id, out: string, built_parts: []Deferred, result: Type_Id,
-) -> Deferred {
+emit_clone_elements :: proc(e: ^Emitter, element: Type_Id, source, destination, total: string, result: Type_Id) -> Deferred {
 	element_llvm := llvm_type(e, element)
 	cursor := new_counter(e)
 	guard := register_array_cleanup(e, element, destination, "", cursor)
@@ -414,12 +399,9 @@ emit_clone_elements :: proc(
 	into := gep_at(e, element_llvm, destination, loop.index)
 	cloned, failed, error := emit_part_clone(e, element, from)
 	if failed != "" {
-		fail, ok := new_label(e, "elements.clone.fail"), new_label(e, "elements.clone.ok")
-		branch_if(e, failed, fail, ok)
-		place_label(e, fail)
+		ok := enter_if(e, failed, "elements.clone.fail", "elements.clone.ok")
 		finish_temporary_drop(e, guard)
 		emit_drop_elements_reversed(e, element, destination, loop.index)
-		drop_built_parts(e, record, out, built_parts)
 		emit_ret_alloc_result(e, result, "true", error = error)
 		place_label(e, ok)
 	}
@@ -452,13 +434,10 @@ emit_part_clone :: proc(e: ^Emitter, part: Type_Id, source: string) -> (cloned, 
 
 @(private)
 emit_synth_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	subject := symbol.params[0]
 	open_synth_function(e, symbol, name)
 	cloned := emit_clone_with_policy(e, subject, synth_receiver_value(e, symbol), "%arg1")
 	emit_ret(e, subject, cloned)
-	fmt.sbprintln(&e.b, "}")
 }
 
 // An implicit copy has nowhere to return an error, so the runtime applies the
@@ -471,9 +450,7 @@ emit_clone_with_policy :: proc(e: ^Emitter, subject: Type_Id, value, allocator: 
 		return "0"
 	}
 	cloned, failed, error := emit_clone_call(e, hook, subject, value, allocator)
-	fail, ok := new_label(e, "clone.failed"), new_label(e, "ok")
-	branch_if(e, failed, fail, ok)
-	place_label(e, fail)
+	ok := enter_if(e, failed, "clone.failed", "ok")
 	emit_restore_refusal(e, allocator, error)
 	emit_alloc_failed(e, allocator)
 	place_label(e, ok)
@@ -538,8 +515,7 @@ drop_thunk :: proc(e: ^Emitter, type: Type_Id) -> string {
 		"void", "ptr %p",
 		proc(e: ^Emitter, type: Type_Id) {
 			emit_drop_steps(e, type, "%p")
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret void")
+			emit_ret_void(e)
 		},
 		framed = true,
 	)
@@ -636,10 +612,7 @@ emit_union_drop :: proc(e: ^Emitter, type: Type_Id, info: ^Type_Info, address: s
 // Each managed variant clones its one payload and rebuilds the union; there is
 // no partial result to unwind.
 @(private = "file")
-emit_union_try_clone_body :: proc(
-	e: ^Emitter, subject: Type_Id, info: ^Type_Info, result: Type_Id, value_type: string,
-	subject_value: string,
-) {
+emit_union_try_clone_body :: proc(e: ^Emitter, subject: Type_Id, info: ^Type_Info, result: Type_Id, subject_value: string) {
 	self := value_address(e, subject, subject_value)
 	tag := emit_union_tag(e, subject, subject_value)
 	copied := new_label(e, "unionclone.copied")
@@ -651,12 +624,10 @@ emit_union_try_clone_body :: proc(
 			continue
 		}
 		place_label(e, hits[index])
-		source := gep_field(e, value_type, self, 0)
+		source := gep_field(e, llvm_type(e, subject), self, 0)
 		cloned, failed, error := emit_part_clone(e, variant, source)
 		if failed != "" {
-			broke, ok := new_label(e, "unionclone.failed"), new_label(e, "unionclone.ok")
-			branch_if(e, failed, broke, ok)
-			place_label(e, broke)
+			ok := enter_if(e, failed, "unionclone.failed", "unionclone.ok")
 			emit_ret_alloc_result(e, result, "true", error = error)
 			place_label(e, ok)
 		}

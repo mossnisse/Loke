@@ -177,18 +177,13 @@ emit_union_as :: proc(e: ^Emitter, v: ^Expr_Call, index: int, as_type: Type_Id) 
 
 	slot := zeroed_slot(e, as_type)
 	emit_union_write_variant(e, as_type, slot, union_index_of(e.c, as_type, "none"), "")
-	then_label, done_label := new_label(e, "unionas.match"), new_label(e, "unionas.done")
-	branch_if(e, matched, then_label, done_label)
-	place_label(e, then_label)
+	done_label := enter_if(e, matched, "unionas.match", "unionas.done")
 	payload := ""
 	if union_variant_payload(e.c, subject, index) != TYPE_VOID {
 		// The payload is read in place: it is stored or cloned before anything
 		// else runs.
 		payload_type := option_payload(e.c, as_type)
-		payload = load_temporary(e, payload_type, value_address(e, subject, value))
-		if emit_lifecycle(e, payload_type).managed {
-			payload = emit_clone_value(e, payload_type, payload)
-		}
+		payload = emit_clone_value(e, payload_type, load_temporary(e, payload_type, value_address(e, subject, value)))
 	}
 	emit_union_write_variant(e, as_type, slot, union_index_of(e.c, as_type, "some"), payload)
 	branch(e, done_label)

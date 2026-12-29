@@ -124,6 +124,22 @@ next_global_name :: proc(text: string, from: int) -> (name: string, after: int) 
 	return "", len(text)
 }
 
+// The next `%name` in a function's `text` from `from` on, with its `%`, and
+// where it ends; "" when there is none.
+@(private)
+next_local_name :: proc(text: string, from: int) -> (name: string, after: int) {
+	found := strings.index_byte(text[from:], '%')
+	if found < 0 {
+		return "", len(text)
+	}
+	lo := from + found
+	hi := lo + 1
+	for hi < len(text) && unquoted_name_byte(text[hi]) {
+		hi += 1
+	}
+	return text[lo:hi], hi
+}
+
 // The quote that closes the one at `open`. LLVM writes a quote inside a string
 // as `\22`, so the next one closes it.
 @(private = "file")
@@ -133,7 +149,7 @@ closing_quote :: proc(text: string, open: int) -> int {
 }
 
 // A byte of a name LLVM reads without quotes.
-@(private)
+@(private = "file")
 unquoted_name_byte :: proc(ch: u8) -> bool {
 	switch ch {
 	case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', '.', '$', '-':

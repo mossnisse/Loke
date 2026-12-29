@@ -12,10 +12,16 @@ emit_range_value :: proc(e: ^Emitter, v: ^Expr_Range, as_type: Type_Id) -> strin
 	low := emit_expr(e, v.lo)
 	high := emit_expr(e, v.hi)
 	closed := v.op == .Range_Incl ? "true" : "false"
-	storage := llvm_type(e, as_type)
-	step1 := insert(e, storage, "undef", element, low, RANGE_LOW)
-	step2 := insert(e, storage, step1, element, high, RANGE_HIGH)
-	return insert(e, storage, step2, "i1", closed, RANGE_CLOSED)
+	return build_aggregate(
+		e, llvm_type(e, as_type), {RANGE_LOW, element, low}, {RANGE_HIGH, element, high}, {RANGE_CLOSED, "i1", closed},
+	)
+}
+
+// The parts of `value`, a stored range of `type`.
+@(private = "file")
+range_parts :: proc(e: ^Emitter, type: Type_Id, value: string) -> (low, high, closed: string) {
+	storage := llvm_type(e, type)
+	return extract(e, storage, value, RANGE_LOW), extract(e, storage, value, RANGE_HIGH), extract(e, storage, value, RANGE_CLOSED, "i1")
 }
 
 // design.md "Ranges": evaluates x, then r, once each.
@@ -24,11 +30,7 @@ emit_range_membership :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
 	range := expr_base(v.rhs).type
 	element := type_of(e.c, range).element
 	x := emit_expr(e, v.lhs)
-	value := emit_expr(e, v.rhs)
-	storage := llvm_type(e, range)
-	low := extract(e, storage, value, RANGE_LOW)
-	high := extract(e, storage, value, RANGE_HIGH)
-	closed := extract(e, storage, value, RANGE_CLOSED, "i1")
+	low, high, closed := range_parts(e, range, emit_expr(e, v.rhs))
 	above := emit_compare(e, .Lt_Eq, element, low, x)
 	below := emit_compare(e, .Lt, element, x, high)
 	at := emit_compare(e, .Eq_Eq, element, x, high)
@@ -401,11 +403,7 @@ emit_range_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 		high = emit_expr(e, written.hi)
 		closed = written.op == .Range_Incl ? "true" : "false"
 	} else {
-		range_type := llvm_type(e, expr_base(s.iterable).type)
-		value := emit_expr(e, s.iterable)
-		low = extract(e, range_type, value, RANGE_LOW)
-		high = extract(e, range_type, value, RANGE_HIGH)
-		closed = extract(e, range_type, value, RANGE_CLOSED, "i1")
+		low, high, closed = range_parts(e, expr_base(s.iterable).type, emit_expr(e, s.iterable))
 	}
 	// A nonempty open range has `high > low`, so `high - 1` does not wrap.
 	open_last := emit_value(e, "sub %s %s, 1", element, high)
@@ -626,17 +624,12 @@ spill_foreach_iterable_at :: proc(e: ^Emitter, expr: Expr, as_type: Type_Id) -> 
 
 @(private)
 emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	source := llvm_type(e, symbol.params[0])
 	iterator := llvm_type(e, symbol.result)
 	reversed := symbol.synth == .Range_Iter_Reverse ||
 	            symbol.synth == .Array_Iter_Reverse ||
 	            symbol.synth == .Dynamic_Iter_Reverse
-	open_function(
-		e, "define %s%s %s(%s %%arg0)",
-		llvm_linkage(name), iterator, name, synth_param_llvm(e, symbol, 0),
-	)
+	open_synth_function(e, symbol, name)
 	self := synth_receiver_value(e, symbol)
 	out := ""
 	#partial switch symbol.synth {
@@ -658,16 +651,17 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		case:
 			index = extract(e, source, self, SLICE_LEN)
 		}
-		first := insert(e, iterator, "undef", view_type, view, ITER_ARRAY_DATA)
-		second := insert(e, iterator, first, "i64", reversed ? index : "0", ITER_ARRAY_INDEX)
-		out = insert(e, iterator, second, "i1", reversed ? "true" : "false", ITER_ARRAY_REVERSED)
+		out = build_aggregate(
+			e, iterator, {ITER_ARRAY_DATA, view_type, view}, {ITER_ARRAY_INDEX, "i64", reversed ? index : "0"},
+			{ITER_ARRAY_REVERSED, "i1", reversed ? "true" : "false"},
+		)
 
 	case .Map_Iter, .Map_View_Iter:
 		// `{ table, 0 }`. A view already is the table pointer; a null table is the
 		// empty map, which the runtime's scan finishes at once.
 		field := symbol.synth == .Map_View_Iter ? VIEW_SOURCE : CONTAINER_STORAGE
-		first := insert(e, iterator, "undef", "ptr", extract(e, source, self, field), ITER_MAP_TABLE)
-		out = insert(e, iterator, first, "i64", "0", ITER_MAP_CURSOR)
+		table := extract(e, source, self, field)
+		out = build_aggregate(e, iterator, {ITER_MAP_TABLE, "ptr", table}, {ITER_MAP_CURSOR, "i64", "0"})
 
 	case .Text_Iter:
 		// A `string`, a `string_view` and the rune-offset view all hold `{ data, len }`.
@@ -677,22 +671,17 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		} else {
 			view = string_as_view(e, source, self)
 		}
-		first := insert(e, iterator, "undef", STRING_VIEW_TYPE, view, ITER_TEXT_VIEW)
-		out = insert(e, iterator, first, "i64", "0", ITER_TEXT_OFFSET)
+		out = build_aggregate(e, iterator, {ITER_TEXT_VIEW, STRING_VIEW_TYPE, view}, {ITER_TEXT_OFFSET, "i64", "0"})
 
 	case:
 		element := llvm_type(e, type_of(e.c, symbol.params[0]).element)
-		low := extract(e, source, self, RANGE_LOW)
-		high := extract(e, source, self, RANGE_HIGH)
-		closed := extract(e, source, self, RANGE_CLOSED, "i1")
-		current, bound := reversed ? high : low, reversed ? low : high
-		step1 := insert(e, iterator, "undef", element, current, ITER_RANGE_CURRENT)
-		step2 := insert(e, iterator, step1, element, bound, ITER_RANGE_HIGH)
-		step3 := insert(e, iterator, step2, "i1", closed, ITER_RANGE_CLOSED)
-		out = insert(e, iterator, step3, "i1", reversed ? "true" : "false", ITER_RANGE_REVERSED)
+		low, high, closed := range_parts(e, symbol.params[0], self)
+		out = build_aggregate(
+			e, iterator, {ITER_RANGE_CURRENT, element, reversed ? high : low}, {ITER_RANGE_HIGH, element, reversed ? low : high},
+			{ITER_RANGE_CLOSED, "i1", closed}, {ITER_RANGE_REVERSED, "i1", reversed ? "true" : "false"},
+		)
 	}
-	fmt.sbprintfln(&e.b, "  ret %s %s", iterator, out)
-	fmt.sbprintln(&e.b, "}")
+	emit_ret(e, symbol.result, out)
 }
 
 // The end of a synthesized `next`: exhaustion is `.none`, `Option`'s all-zero
@@ -701,13 +690,10 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 close_synth_next :: proc(e: ^Emitter, option: Type_Id, stop_label: string) {
 	place_label(e, stop_label)
 	emit_ret(e, option, "zeroinitializer")
-	fmt.sbprintln(&e.b, "}")
 }
 
 @(private)
 emit_synth_range_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	step := option_payload(e.c, option)
 	element := llvm_type(e, step)
@@ -762,8 +748,6 @@ emit_synth_range_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // cursor: the element's address.
 @(private)
 emit_synth_slice_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	element := llvm_type(e, type_of(e.c, option_payload(e.c, option)).element)
 	iterator := llvm_type(e, symbol.params[0])
@@ -778,10 +762,7 @@ emit_synth_slice_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	forward_live := emit_value(e, "icmp slt i64 %s, %s", index, bound)
 	reverse_live := emit_value(e, "icmp sgt i64 %s, 0", index)
 	live := emit_value(e, "select i1 %s, i1 %s, i1 %s", reversed, reverse_live, forward_live)
-	yield_label, stop_label := new_label(e, "next.yield"), new_label(e, "next.stop")
-	branch_if(e, live, yield_label, stop_label)
-
-	place_label(e, yield_label)
+	stop_label := enter_if(e, live, "next.yield", "next.stop")
 	base := extract(e, stored, slice, SLICE_DATA)
 	previous := emit_value(e, "sub i64 %s, 1", index)
 	at := emit_value(e, "select i1 %s, i64 %s, i64 %s", reversed, previous, index)
@@ -798,8 +779,6 @@ emit_synth_slice_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // direct `foreach` walks.
 @(private)
 emit_synth_map_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	yielded := option_payload(e.c, option)
 	element := llvm_type(e, yielded)
@@ -813,10 +792,7 @@ emit_synth_map_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	cursor_ptr := gep_field(e, iterator, "%arg0", ITER_MAP_CURSOR)
 	cursor := load(e, "i64", cursor_ptr)
 	finished, key_out, value_out := map_scan_step(e, table, ops, cursor, cursor_ptr)
-	yield_label, stop_label := new_label(e, "next.yield"), new_label(e, "next.stop")
-	branch_if(e, finished, stop_label, yield_label)
-
-	place_label(e, yield_label)
+	stop_label := enter_unless(e, finished, "next.yield", "next.stop")
 	out := ""
 	#partial switch symbol.synth {
 	case .Map_Keys_Next:
@@ -836,8 +812,6 @@ emit_synth_map_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // One decoded code point per step; `rune_offsets()` also yields its byte offset.
 @(private)
 emit_synth_text_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	option := symbol.result
 	yielded := option_payload(e.c, option)
 	iterator := llvm_type(e, symbol.params[0])
@@ -848,18 +822,14 @@ emit_synth_text_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	offset_ptr := gep_field(e, iterator, "%arg0", ITER_TEXT_OFFSET)
 	offset := load(e, "i64", offset_ptr)
 	at_end := text_at_end(e, offset, length)
-	yield_label, stop_label := new_label(e, "next.yield"), new_label(e, "next.stop")
-	branch_if(e, at_end, stop_label, yield_label)
-
-	place_label(e, yield_label)
+	stop_label := enter_unless(e, at_end, "next.yield", "next.stop")
 	decoded := alloca(e, "i32")
 	used := emit_decode_rune(e, data, length, offset, decoded)
 	advance_text(e, offset_ptr, offset, used)
 	value := load(e, "i32", decoded)
 	if symbol.synth == .Rune_Offsets_Next {
 		record := llvm_type(e, yielded)
-		built := insert(e, record, "undef", "i32", value, ELEMENT_FIRST)
-		value = insert(e, record, built, "i64", offset, ELEMENT_SECOND)
+		value = build_aggregate(e, record, {ELEMENT_FIRST, "i32", value}, {ELEMENT_SECOND, "i64", offset})
 	}
 	emit_ret(e, option, emit_option_some(e, option, value))
 
@@ -872,18 +842,15 @@ emit_synth_text_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // construction and `iter`, and the `next` of the iterators `indexed()` and
 // `copied()` wrap. design.md "Iteration adapters".
 emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	source := symbol.params[0]
 	info := type_of(e.c, source)
 	open_synth_receiver(e, name, symbol.result)
-	header := begin_generated_frame(e, name)
+	begin_generated_frame(e, name)
 	#partial switch symbol.synth {
 	case .Adapter_View:
 		held := "%arg0"
 		if type_of(e.c, symbol.result).adapter_by_value {
-			held = load_place(e, source, "%arg0")
-			if emit_lifecycle(e, source).managed { held = emit_clone_value(e, source, held) }
+			held = emit_clone_value(e, source, load_place(e, source, "%arg0"))
 		}
 		emit_ret(e, symbol.result, build_record(e, symbol.result, held))
 	case .Adapter_Iter:
@@ -901,15 +868,11 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		}
 		emit_ret(e, symbol.result, value)
 	case .Iterator_Copy:
-		value := load_place(e, symbol.result, "%arg0")
-		if emit_lifecycle(e, source).managed { value = emit_clone_value(e, source, value) }
-		emit_ret(e, symbol.result, value)
+		emit_ret(e, symbol.result, emit_clone_value(e, source, load_place(e, symbol.result, "%arg0")))
 	case .Indexed_Next, .Copied_Next:
 		iterator := gep_field(e, llvm_type(e, source), "%arg0", ITER_ADAPTER_INNER)
 		inner_option, ok, slot := emit_next_call(e, symbol.iteration_target, iterator)
-		yielded, stopped := new_label(e, "adapter.yield"), new_label(e, "adapter.stop")
-		branch_if(e, ok, yielded, stopped)
-		place_label(e, yielded)
+		stopped := enter_if(e, ok, "adapter.yield", "adapter.stop")
 		handed := option_payload(e.c, inner_option)
 		payload := load_place(e, handed, slot)
 		item := option_payload(e.c, symbol.result)
@@ -926,8 +889,6 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		place_label(e, stopped)
 		emit_ret(e, symbol.result, "zeroinitializer")
 	}
-	fmt.sbprintln(&e.b, "}")
-	end_generated_frame(e, header)
 }
 
 // What `own_yielded` still has to do: the copies left that may panic, and the
@@ -972,9 +933,7 @@ fallible_yield_copies :: proc(e: ^Emitter, handed, wanted: Type_Id) -> (count: i
 hold_owned_leaves :: proc(e: ^Emitter, payload: string, handed, wanted: Type_Id, copies: ^Yield_Copies) {
 	switch {
 	case handed == wanted:
-		if emit_lifecycle(e, wanted).managed {
-			append(&copies.guards, hold_temporary_value(e, wanted, payload))
-		}
+		append(&copies.guards, hold_temporary_value(e, wanted, payload))
 	case type_is_pointer(e.c, handed):
 	case:
 		for _, index in underlying_info(e.c, wanted).fields {
@@ -990,13 +949,8 @@ copy_borrowed_leaves :: proc(e: ^Emitter, payload: string, handed, wanted: Type_
 		return payload
 	}
 	if type_is_pointer(e.c, handed) {
-		value := load_place(e, wanted, payload)
-		lifecycle := emit_lifecycle(e, wanted)
-		if !lifecycle.managed {
-			return value
-		}
-		value = emit_clone_value(e, wanted, value)
-		copies.fallible -= int(lifecycle.clone_fallible)
+		value := emit_clone_value(e, wanted, load_place(e, wanted, payload))
+		copies.fallible -= int(emit_lifecycle(e, wanted).clone_fallible)
 		if copies.fallible > 0 {
 			append(&copies.guards, hold_temporary_value(e, wanted, value))
 		}

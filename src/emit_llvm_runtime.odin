@@ -504,10 +504,7 @@ panic_if :: proc(e: ^Emitter, cond: string, prefix: string, message: string) {
 
 @(private)
 alloc_failed_if :: proc(e: ^Emitter, cond: string, provider: string, prefix: string) {
-	fail := new_label(e, prefix)
-	ok := new_label(e, "ok")
-	branch_if(e, cond, fail, ok)
-	place_label(e, fail)
+	ok := enter_if(e, cond, prefix, "ok")
 	emit_alloc_failed(e, provider)
 	place_label(e, ok)
 }
@@ -516,7 +513,8 @@ alloc_failed_if :: proc(e: ^Emitter, cond: string, provider: string, prefix: str
 
 // A compiler-provided member of a built-in type, or with `consuming` the body
 // of an insertion member that takes its element owned, which only a container
-// operation has (`consuming_op_name`).
+// operation has (`consuming_op_name`). Each body writes its own header; the
+// function around it begins and ends here.
 @(private)
 emit_synth_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, consuming: bool) {
 	symbol := symbol_of(e.c, symbol_id)
@@ -526,8 +524,9 @@ emit_synth_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, consuming: bool) {
 	if len(symbol.params) > 0 && type_is_compile_time_only(e.c, symbol.params[0]) { return }
 	e.synth_bodies = true
 	defer e.synth_bodies = false
-	e.terminated = false
 	name := symbol_name(e, symbol_id)
+	function := begin_function_emission(e)
+	defer finish_function_emission(e, function)
 	switch symbol.synth {
 	case .Adapter_View, .Adapter_Iter, .Indexed_Next, .Copied_Next, .Iterator_Copy:
 		emit_synth_adapter(e, symbol, name)
@@ -567,6 +566,7 @@ emit_synth_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, consuming: bool) {
 	case .None, .Array_Next:
 		// `.Array_Next`'s iterator is compile-time-only, so it was skipped above.
 	}
+	fmt.sbprintln(&e.b, "}")
 	fmt.sbprintln(&e.b, "")
 }
 
@@ -574,27 +574,22 @@ emit_synth_proc :: proc(e: ^Emitter, symbol_id: Symbol_Id, consuming: bool) {
 // as it is, with nothing cloned and nothing left to drop.
 @(private = "file")
 emit_synth_variant_construct :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
 	open_synth_function(e, symbol, name)
 	index := union_variant_index(e.c, symbol.result, symbol.name)
 	variant := emit_union_value(e, symbol.result, index, synth_receiver_value(e, symbol))
 	emit_ret(e, symbol.result, variant)
-	fmt.sbprintln(&e.b, "}")
 }
 
 @(private = "file")
 emit_synth_standard_customization :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
-	result := llvm_type(e, symbol.result)
 	open_synth_function(e, symbol, name)
 
+	result: string
 	#partial switch symbol.synth {
 	case .Standard_Len:
 		info := underlying_info(e.c, symbol.params[0])
 		if info.kind == .Array || info.kind == .Simd {
-			fmt.sbprintfln(&e.b, "  ret %s %d", result, info.count)
+			result = fmt.aprintf("%d", info.count)
 		} else {
 			field := SLICE_LEN
 			#partial switch info.kind {
@@ -603,17 +598,14 @@ emit_synth_standard_customization :: proc(e: ^Emitter, symbol: ^Symbol, name: st
 			case .String, .String_View:
 				field = STRING_LEN
 			}
-			length := extract(e, llvm_type(e, symbol.params[0]), synth_receiver_value(e, symbol), field)
-			fmt.sbprintfln(&e.b, "  ret %s %s", result, length)
+			result = extract(e, llvm_type(e, symbol.params[0]), synth_receiver_value(e, symbol), field)
 		}
 
 	case .Standard_Cap:
-		capacity := extract(e, llvm_type(e, symbol.params[0]), synth_receiver_value(e, symbol), CONTAINER_CAP)
-		fmt.sbprintfln(&e.b, "  ret %s %s", result, capacity)
+		result = extract(e, llvm_type(e, symbol.params[0]), synth_receiver_value(e, symbol), CONTAINER_CAP)
 
 	case .Standard_Hash:
-		mixed := emit_hash_value(e, symbol.params[0], synth_receiver_value(e, symbol), "%arg1")
-		fmt.sbprintfln(&e.b, "  ret %s %s", result, mixed)
+		result = emit_hash_value(e, symbol.params[0], synth_receiver_value(e, symbol), "%arg1")
 	}
-	fmt.sbprintln(&e.b, "}")
+	emit_ret(e, symbol.result, result)
 }

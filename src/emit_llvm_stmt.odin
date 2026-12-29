@@ -211,7 +211,7 @@ emit_spawn_arguments :: proc(
 		field := spawn_field_address(e, task.frame, frame, spawn_argument_field(task, index))
 		if call_packs(call, index) {
 			pack := symbol_of(e.c, type_of(e.c, task.frame).fields[spawn_argument_field(task, index)]).type
-			emit_spawn_pack(e, task, call, type, pack, field, &owned)
+			emit_spawn_pack(e, call, type, pack, field, &owned)
 			continue
 		}
 		bound: string
@@ -244,7 +244,7 @@ emit_spawn_arguments :: proc(
 // argument; a spread stores the `[]T` it views.
 @(private = "file")
 emit_spawn_pack :: proc(
-	e: ^Emitter, task: ^Spawn_Task, call: ^Expr_Call, slice, pack: Type_Id, record: string, owned: ^[dynamic]Deferred,
+	e: ^Emitter, call: ^Expr_Call, slice, pack: Type_Id, record: string, owned: ^[dynamic]Deferred,
 ) {
 	element := slice_element(e.c, slice)
 	managed := emit_lifecycle(e, element).managed
@@ -612,15 +612,11 @@ drop_displaced :: proc(e: ^Emitter, displaced: Displaced) {
 	if displaced.aside == "" {
 		return
 	}
-	if displaced.live == "" {
-		emit_drop_place(e, displaced.type, displaced.aside)
-		return
-	}
-	run, skip := new_label(e, "replace.drop"), new_label(e, "replace.done")
-	branch_if(e, displaced.live, run, skip)
-	place_label(e, run)
+	skip := displaced.live != "" ? enter_if(e, displaced.live, "replace.drop", "replace.done") : ""
 	emit_drop_place(e, displaced.type, displaced.aside)
-	place_label(e, skip)
+	if skip != "" {
+		place_label(e, skip)
+	}
 }
 
 @(private = "file")
@@ -1138,15 +1134,16 @@ emit_epilogue :: proc(e: ^Emitter) {
 		return
 	}
 	emit_unwind_pop(e)
-	if e.abi_foreign {
-		emit_foreign_return(e)
-		return
-	}
-	if e.result_type == INVALID_TYPE || returns_sret(e, e.result_type, e.result_inout) {
+	switch {
+	case e.result_type == INVALID_TYPE:
 		fmt.sbprintln(&e.b, "  ret void")
-		return
+	case e.abi_foreign && !e.result_inout:
+		emit_foreign_return(e)
+	case returns_sret(e, e.result_type, e.result_inout):
+		fmt.sbprintln(&e.b, "  ret void")
+	case:
+		slot_type := e.result_inout ? "ptr" : llvm_type(e, e.result_type)
+		value := load(e, slot_type, e.result_slot)
+		fmt.sbprintfln(&e.b, "  ret %s %s", slot_type, value)
 	}
-	slot_type := e.result_inout ? "ptr" : llvm_type(e, e.result_type)
-	value := load(e, slot_type, e.result_slot)
-	fmt.sbprintfln(&e.b, "  ret %s %s", slot_type, value)
 }

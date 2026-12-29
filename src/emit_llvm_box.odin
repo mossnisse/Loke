@@ -85,9 +85,7 @@ emit_box_new :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 		// destination does.
 		if checked.fallible && operations.clone_fallible {
 			cloned, broke, error := emit_clone_call(e, operations.try_clone, copied, value, allocator)
-			refused_label, cloned_label := new_label(e, "box.refused"), new_label(e, "box.cloned")
-			branch_if(e, broke, refused_label, cloned_label)
-			place_label(e, refused_label)
+			cloned_label := enter_if(e, broke, "box.refused", "box.cloned")
 			emit_restore_refusal(e, allocator, error)
 			branch(e, done_label)
 			place_label(e, cloned_label)
@@ -102,10 +100,7 @@ emit_box_new :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 	}
 
 	block, no_memory := emit_rt_alloc(e, allocator, size, align)
-	release_label, publish_label := new_label(e, "box.release"), new_label(e, "box.publish")
-	branch_if(e, no_memory, release_label, publish_label)
-
-	place_label(e, release_label)
+	publish_label := enter_if(e, no_memory, "box.release", "box.publish")
 	if guard.place != "" {
 		// The drop may allocate, which would replace the refusal just noted.
 		refused := emit_take_refusal(e)
@@ -180,9 +175,7 @@ box_drop_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 			payload := box_element(e.c, box_type)
 			block := emit_value(e, "load ptr, ptr %%p, align %d", HANDLE_SLOT_ALIGN)
 			empty := is_null(e, block)
-			release_label, done_label := new_label(e, "boxdrop.release"), new_label(e, "boxdrop.done")
-			branch_if(e, empty, done_label, release_label)
-			place_label(e, release_label)
+			done_label := enter_unless(e, empty, "boxdrop.release", "boxdrop.done")
 			// Inert first: a payload drop hook that panics leaves nothing to drop twice.
 			fmt.sbprintfln(&e.b, "  store ptr null, ptr %%p, align %d", HANDLE_SLOT_ALIGN)
 			// design.md "What the unwind runs, and what it does not": the payload's
@@ -193,8 +186,7 @@ box_drop_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 			finish_temporary_drop(e, release)
 			emit_box_release(e, payload, block)
 			place_label(e, done_label)
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret void")
+			emit_ret_void(e)
 		},
 		framed = true,
 	)
@@ -229,32 +221,25 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 				cloned_label, refused_label := new_label(e, "boxclone.cloned"), new_label(e, "boxclone.refused")
 				branch_if(e, ok, cloned_label, refused_label)
 				place_label(e, refused_label)
-				emit_unwind_pop(e)
-				fmt.sbprintln(&e.b, "  ret i1 false")
-				e.terminated = true
+				emit_ret(e, TYPE_BOOL, "false")
 				place_label(e, cloned_label)
 			} else {
 				value = load_place(e, payload, origin)
 			}
 			block, no_memory := emit_rt_alloc(e, allocator, box_block_size(e.c, payload), box_block_align(e.c, payload))
-			undo_label, publish_label := new_label(e, "boxclone.undo"), new_label(e, "boxclone.publish")
-			branch_if(e, no_memory, undo_label, publish_label)
-			place_label(e, undo_label)
+			publish_label := enter_if(e, no_memory, "boxclone.undo", "boxclone.publish")
 			if managed {
 				// The drop may allocate, which would replace the refusal just noted.
 				refused := emit_take_refusal(e)
 				emit_drop_place(e, payload, owned_place(e, payload, value))
 				emit_restore_refusal(e, allocator, refused)
 			}
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret i1 false")
-			e.terminated = true
+			emit_ret(e, TYPE_BOOL, "false")
 			place_label(e, publish_label)
 			store_scalar(e, "ptr", allocator, block)
 			store(e, payload, value, box_payload_at(e, payload, block))
 			fmt.sbprintfln(&e.b, "  store ptr %s, ptr %%out, align %d", block, HANDLE_SLOT_ALIGN)
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret i1 true")
+			emit_ret(e, TYPE_BOOL, "true")
 		},
 		framed = true,
 	)
