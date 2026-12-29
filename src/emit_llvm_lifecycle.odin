@@ -99,10 +99,14 @@ try_clone_value :: proc(e: ^Emitter, type: Type_Id, source, allocator: string, z
 
 // An implicit copy goes through `clone`, which calls `try_clone` once and
 // applies the allocator's failure policy (design.md "Allocation failure"). An
-// empty `allocator` means the build-selected default.
+// empty `allocator` means the build-selected default. An unmanaged value is its
+// own copy.
 @(private)
 emit_clone_value :: proc(e: ^Emitter, type: Type_Id, value: string, allocator := "") -> string {
 	entry := emit_lifecycle(e, type)
+	if !entry.managed {
+		return value
+	}
 	// A string copy retains a shared handle; only `.copy()` allocates.
 	if entry.intrinsic && !entry.container {
 		owner := extract(e, STRING_TYPE, value, STRING_OWNER)

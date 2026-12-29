@@ -606,11 +606,7 @@ emit_synth_map_lookup_value :: proc(e: ^Emitter, body: Container_Body) {
 	hit_label, done_label := new_label(e, "mlookup.hit"), new_label(e, "mlookup.done")
 	branch_if(e, present, hit_label, done_label)
 	place_label(e, hit_label)
-	stored := load_temporary(e, element, found)
-	if body.lifecycle.managed {
-		stored = emit_clone_value(e, element, stored)
-	}
-	store(e, element, stored, out)
+	store(e, element, emit_clone_value(e, element, load_temporary(e, element, found)), out)
 	place_label(e, done_label)
 
 	value := load_temporary(e, element, out)

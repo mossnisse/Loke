@@ -185,10 +185,7 @@ emit_union_as :: proc(e: ^Emitter, v: ^Expr_Call, index: int, as_type: Type_Id) 
 		// The payload is read in place: it is stored or cloned before anything
 		// else runs.
 		payload_type := option_payload(e.c, as_type)
-		payload = load_temporary(e, payload_type, value_address(e, subject, value))
-		if emit_lifecycle(e, payload_type).managed {
-			payload = emit_clone_value(e, payload_type, payload)
-		}
+		payload = emit_clone_value(e, payload_type, load_temporary(e, payload_type, value_address(e, subject, value)))
 	}
 	emit_union_write_variant(e, as_type, slot, union_index_of(e.c, as_type, "some"), payload)
 	branch(e, done_label)

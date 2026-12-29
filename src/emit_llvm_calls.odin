@@ -818,7 +818,7 @@ emit_call_operands :: proc(
 			// Keep a move handoff live until the call begins.
 			parameter := callee_type.parameters[index]
 			entry := hold_temporary_value(e, parameter, operands[index])
-			if entry.place != "" { append(&handoff_cleanups, entry) }
+			append(&handoff_cleanups, entry)
 			// The callee binds a large one where it arrives (`bind_parameters`), so
 			// it is passed storage nothing else names: the handoff's, or a copy.
 			if is_large_value(e, parameter) {
@@ -955,7 +955,7 @@ emit_after_call :: proc(e: ^Emitter, call: ^Bound_Operands, callee_type: ^Type_I
 	#reverse for entry in call.argument_cleanups {
 		drop_temporary_value(e, entry)
 	}
-	if guard.place != "" { finish_temporary_drop(e, guard) }
+	finish_temporary_drop(e, guard)
 }
 
 // Binds operands left to right and emits one call. A non-empty `receiver` is

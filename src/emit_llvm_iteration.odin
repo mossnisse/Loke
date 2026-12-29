@@ -859,8 +859,7 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	case .Adapter_View:
 		held := "%arg0"
 		if type_of(e.c, symbol.result).adapter_by_value {
-			held = load_place(e, source, "%arg0")
-			if emit_lifecycle(e, source).managed { held = emit_clone_value(e, source, held) }
+			held = emit_clone_value(e, source, load_place(e, source, "%arg0"))
 		}
 		emit_ret(e, symbol.result, build_record(e, symbol.result, held))
 	case .Adapter_Iter:
@@ -878,9 +877,7 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		}
 		emit_ret(e, symbol.result, value)
 	case .Iterator_Copy:
-		value := load_place(e, symbol.result, "%arg0")
-		if emit_lifecycle(e, source).managed { value = emit_clone_value(e, source, value) }
-		emit_ret(e, symbol.result, value)
+		emit_ret(e, symbol.result, emit_clone_value(e, source, load_place(e, symbol.result, "%arg0")))
 	case .Indexed_Next, .Copied_Next:
 		iterator := gep_field(e, llvm_type(e, source), "%arg0", ITER_ADAPTER_INNER)
 		inner_option, ok, slot := emit_next_call(e, symbol.iteration_target, iterator)
@@ -947,9 +944,7 @@ fallible_yield_copies :: proc(e: ^Emitter, handed, wanted: Type_Id) -> (count: i
 hold_owned_leaves :: proc(e: ^Emitter, payload: string, handed, wanted: Type_Id, copies: ^Yield_Copies) {
 	switch {
 	case handed == wanted:
-		if emit_lifecycle(e, wanted).managed {
-			append(&copies.guards, hold_temporary_value(e, wanted, payload))
-		}
+		append(&copies.guards, hold_temporary_value(e, wanted, payload))
 	case type_is_pointer(e.c, handed):
 	case:
 		for _, index in underlying_info(e.c, wanted).fields {
@@ -965,13 +960,8 @@ copy_borrowed_leaves :: proc(e: ^Emitter, payload: string, handed, wanted: Type_
 		return payload
 	}
 	if type_is_pointer(e.c, handed) {
-		value := load_place(e, wanted, payload)
-		lifecycle := emit_lifecycle(e, wanted)
-		if !lifecycle.managed {
-			return value
-		}
-		value = emit_clone_value(e, wanted, value)
-		copies.fallible -= int(lifecycle.clone_fallible)
+		value := emit_clone_value(e, wanted, load_place(e, wanted, payload))
+		copies.fallible -= int(emit_lifecycle(e, wanted).clone_fallible)
 		if copies.fallible > 0 {
 			append(&copies.guards, hold_temporary_value(e, wanted, value))
 		}

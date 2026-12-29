@@ -52,10 +52,7 @@ emit_copy_source :: proc(e: ^Emitter, expr: Expr, type: Type_Id) -> (value: stri
 // A copy of `value`, a `from`, as a `type`, cloned through `allocator`.
 @(private)
 emit_copy_of :: proc(e: ^Emitter, value: string, from, type: Type_Id, allocator := "") -> string {
-	copied := value
-	if emit_lifecycle(e, from).managed {
-		copied = emit_clone_value(e, from, value, allocator)
-	}
+	copied := emit_clone_value(e, from, value, allocator)
 	return from == type ? copied : emit_union_widen(e, copied, from, type)
 }
 
@@ -907,7 +904,7 @@ emit_or_else :: proc(e: ^Emitter, v: ^Expr_Or_Else) -> string {
 	if !unit {
 		taken = load_temporary(e, payload_type, slot)
 	}
-	if v.borrows && emit_lifecycle(e, payload_type).managed {
+	if v.borrows {
 		taken = emit_clone_value(e, payload_type, taken)
 	}
 	store(e, payload_type, taken, joined)
@@ -917,7 +914,7 @@ emit_or_else :: proc(e: ^Emitter, v: ^Expr_Or_Else) -> string {
 	// design.md: `or_else` never copies the error, so a managed failure payload of
 	// a *temporary* is dropped here, before the fallback runs, since the operand's
 	// value is discarded on this path. A place still owns its own.
-	if !v.borrows && emit_lifecycle(e, shape.failure_type).managed {
+	if !v.borrows {
 		emit_drop_place(e, shape.failure_type, slot)
 	}
 	// design.md "or_else expression": an exit leaves here, and only the success
@@ -966,13 +963,13 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 		failure_type := shape.failure_type
 		if v.failure_maps {
 			error := load_place(e, failure_type, slot)
-			if v.borrows && emit_lifecycle(e, failure_type).managed {
+			if v.borrows {
 				error = emit_clone_value(e, failure_type, error)
 			}
 			// Held until the mapper takes it, so an exit or a panic while the
 			// mapper is selected still drops it.
 			e.propagated_errors[v] = {error, hold_temporary_value(e, failure_type, error)}
-		} else if !v.borrows && failure_type != TYPE_VOID && emit_lifecycle(e, failure_type).managed {
+		} else if !v.borrows {
 			emit_drop_place(e, failure_type, slot)
 		}
 		emit_conditional_exit(e, v.failure_exit)
@@ -982,8 +979,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 		if failure_type := shape.failure_type; failure_type != TYPE_VOID {
 			error = load_place(e, failure_type, slot)
 			failure_into := target.failure_type
-			if v.borrows && emit_lifecycle(e, failure_type).managed &&
-			   !failure_assignment_borrows(e.c, failure_type, failure_into) {
+			if v.borrows && !failure_assignment_borrows(e.c, failure_type, failure_into) {
 				error = emit_clone_value(e, failure_type, error)
 			}
 			error = emit_failure_conversion(e, error, v.borrows ? operand_address : slot, failure_type, failure_into)
@@ -998,7 +994,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 		return "zeroinitializer"
 	}
 	out := load_temporary(e, shape.success_type, slot)
-	if v.borrows && emit_lifecycle(e, shape.success_type).managed {
+	if v.borrows {
 		out = emit_clone_value(e, shape.success_type, out)
 	}
 	return out
