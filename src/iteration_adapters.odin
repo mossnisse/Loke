@@ -117,7 +117,7 @@ iteration_adapter_member :: proc(k: ^Checker, source: Type_Id, name: Identifier_
 		element, item = indexed_element_type(c, element), indexed_element_type(c, item)
 	}
 	if kind != .Reversed {
-		result_iterator = new_wrapping_iterator(k, kind, source, iterator, element, item, next, view)
+		result_iterator = new_wrapping_iterator(k, iterator, element, item, next, view)
 	}
 	iter_member := synth_self_member(k.c, "iter", .Adapter_Iter, view, .Borrow, result_iterator, forward)
 	add_members(c, view, []Symbol_Id{
@@ -140,12 +140,13 @@ iteration_adapter_member :: proc(k: ^Checker, source: Type_Id, name: Identifier_
 // The iterator `indexed()` or `copied()` wraps around its source's, named for the
 // view it serves. `indexed()` adds the counter.
 @(private = "file")
-new_adapter_iterator :: proc(k: ^Checker, kind: Adapter_Kind, source, iterator, element, view: Type_Id) -> Type_Id {
+new_adapter_iterator :: proc(k: ^Checker, iterator, element, view: Type_Id) -> Type_Id {
+	serves := type_of(k.c, view)
+	indexed := serves.adapter_kind == .Indexed
 	fields := []Owned_Field{ITER_ADAPTER_INNER = {"iterator", iterator, false}, ITER_ADAPTER_INDEX = {"index", TYPE_INT, false}}
-	return new_owned_record(k.c, kind == .Indexed ? "Indexed_Iterator" : "Copied_Iterator", iterator, fields[:kind == .Indexed ? 2 : 1], {
-		key = iterator, element = element, adapter_kind = kind,
-		descriptor = type_is_compile_time_only(k.c, source), contributed = {.Iteration},
-		site = type_of(k.c, view).site,
+	return new_owned_record(k.c, indexed ? "Indexed_Iterator" : "Copied_Iterator", iterator, fields[:indexed ? 2 : 1], {
+		key = iterator, element = element, adapter_kind = serves.adapter_kind,
+		descriptor = serves.descriptor, contributed = {.Iteration}, site = serves.site,
 	})
 }
 
@@ -153,10 +154,10 @@ new_adapter_iterator :: proc(k: ^Checker, kind: Adapter_Kind, source, iterator, 
 // its `Element`, and an `indexed()` what `item` says. It is iterable itself, by
 // a copy of it, unless that copy is disabled.
 @(private = "file")
-new_wrapping_iterator :: proc(k: ^Checker, kind: Adapter_Kind, source, iterator, element, item: Type_Id, next: Symbol_Id, view: Type_Id) -> Type_Id {
+new_wrapping_iterator :: proc(k: ^Checker, iterator, element, item: Type_Id, next: Symbol_Id, view: Type_Id) -> Type_Id {
 	c := k.c
-	indexed := kind == .Indexed
-	wrapper := new_adapter_iterator(k, kind, source, iterator, element, view)
+	indexed := type_of(c, view).adapter_kind == .Indexed
+	wrapper := new_adapter_iterator(k, iterator, element, view)
 	yielded := indexed ? item : element
 	add_members(c, wrapper, []Symbol_Id{
 		synth_self_member(k.c, "next", indexed ? .Indexed_Next : .Copied_Next, wrapper, .Inout, option_type(k, yielded), next),
@@ -222,7 +223,7 @@ add_mutable_adapter_members :: proc(k: ^Checker, view, source: Type_Id, kind: Ad
 		type_of(c, view).mutable = true
 		return
 	}
-	walker := new_adapter_iterator(k, .Indexed, source, iterator, indexed_element_type(c, element), view)
+	walker := new_adapter_iterator(k, iterator, indexed_element_type(c, element), view)
 	add_members(c, walker, []Symbol_Id{
 		synth_self_member(k.c, "next", .Indexed_Next, walker, .Inout, option_type(k, indexed_element_type(c, item)), next),
 	})
