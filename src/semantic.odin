@@ -1354,7 +1354,6 @@ equal_padded :: proc(a, b: []$T, default: T) -> bool {
 
 // `values[index]`, or `default` past its end: a slice that stops early records
 // the default for the rest.
-@(private = "file")
 padded_at :: proc(values: []$T, index: int, default: T) -> T {
 	return index < len(values) ? values[index] : default
 }
@@ -1479,15 +1478,12 @@ proc_param_escape :: proc(c: ^Compiler, proc_type: Type_Id, index: int) -> Escap
 	// A distinct procedure type has its own nominal identity, but its calling
 	// contract lives on the procedure representation it wraps.
 	info := underlying_info(c, proc_type)
-	if info == nil || index >= len(info.param_escapes) {
-		return .Result
-	}
-	return info.param_escapes[index]
+	return info == nil ? .Result : padded_at(info.param_escapes, index, Escape_Level.Result)
 }
 
 // A parameter's mode, by value when the type records none for it.
 param_mode_at :: proc(info: ^Type_Info, index: int) -> Param_Mode {
-	return info != nil && index < len(info.param_modes) ? info.param_modes[index] : Param_Mode.Value
+	return info == nil ? .Value : padded_at(info.param_modes, index, Param_Mode.Value)
 }
 
 // design.md "Receiver forms": inout and borrowed receivers cross as pointers.
@@ -1605,7 +1601,7 @@ proc_param_crosses_thread :: proc(c: ^Compiler, proc_type: Type_Id, index: int) 
 
 proc_param_resets :: proc(c: ^Compiler, proc_type: Type_Id, index: int) -> bool {
 	info := underlying_info(c, proc_type)
-	return info != nil && index < len(info.param_resets) && info.param_resets[index]
+	return info != nil && padded_at(info.param_resets, index, false)
 }
 
 // The identity of a type made here is its key: everything else in its

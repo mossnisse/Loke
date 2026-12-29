@@ -406,9 +406,9 @@ write_shape_key :: proc(c: ^Compiler, b: ^strings.Builder, info: ^Type_Info, key
 	}
 	for parameter, index in info.parameters {
 		mode := int(param_mode_at(info, index))
-		reset := index < len(info.param_resets) && info.param_resets[index]
-		by_ptr := index < len(info.param_by_ptr) && info.param_by_ptr[index]
-		escape := index < len(info.param_escapes) ? info.param_escapes[index] : Escape_Level.Result
+		reset := padded_at(info.param_resets, index, false)
+		by_ptr := padded_at(info.param_by_ptr, index, false)
+		escape := padded_at(info.param_escapes, index, Escape_Level.Result)
 		// Spelled as the flag this was while `@(cross_thread)` was the only check.
 		thread := [Thread_Check]string{.None = "false", .Regions = "regions", .Crosses = "true"}
 		fmt.sbprintf(

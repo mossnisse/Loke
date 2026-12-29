@@ -314,7 +314,7 @@ install_dyn_call_slot :: proc(k: ^Checker, dyn, signature: Type_Id) {
 	for parameter, index in wanted.parameters {
 		params[index + 1] = parameter
 		modes[index + 1] = proc_parameter_mode(k.c, signature, index)
-		resets[index + 1] = index < len(wanted.param_resets) && wanted.param_resets[index]
+		resets[index + 1] = proc_param_resets(k.c, signature, index)
 		escapes[index + 1] = proc_param_escape(k.c, signature, index)
 		thread_checks[index + 1] = proc_param_thread_check(wanted, index)
 	}
