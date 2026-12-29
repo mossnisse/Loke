@@ -405,10 +405,7 @@ reject_member_attributes :: proc(k: ^Checker, member: ^Decl, subject: Expr) {
 @(private = "file")
 check_poly_default :: proc(k: ^Checker, default: Expr, wanted: Type_Id) {
 	if wanted == TYPE_TYPE {
-		errors := k.c.error_count
-		if resolve_type_syntax(k, default) == INVALID_TYPE && k.c.error_count == errors {
-			report_unresolved_type(k, default)
-		}
+		resolve_type_reporting(k, default)
 		return
 	}
 	checked := false

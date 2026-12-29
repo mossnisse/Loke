@@ -472,11 +472,7 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 	scope = alias_body_scope(k, template, bindings, scope)
 	saved := enter_instance(k, template, scope)
 	body := clone_signature_part(k.c, template.decl.values[0])
-	before := k.c.error_count
-	type := resolve_type_syntax(k, body)
-	if type == INVALID_TYPE && k.c.error_count == before {
-		report_unresolved_type(k, body)
-	}
+	type := resolve_type_reporting(k, body)
 	k.location = saved
 	if type == INVALID_TYPE {
 		return INVALID_TYPE
