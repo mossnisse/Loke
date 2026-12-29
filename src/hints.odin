@@ -181,6 +181,12 @@ starts_line :: proc(text: string, at: u32) -> bool {
 	return strings.trim_space(text[line:at]) == ""
 }
 
+// Offers `owner.name` for the `name` written at `span`.
+@(private = "file")
+fix_unqualified :: proc(c: ^Compiler, owner, name: string, span: Span) {
+	add_fix(c, fmt.tprintf("Write `%s.%s`", owner, name), Text_Edit{start_of(span), strings.concatenate({owner, "."}, context.temp_allocator)})
+}
+
 // `name` as a member of `self`, or of an enum declared here, which is reached only
 // through it.
 @(private = "file")
@@ -194,7 +200,7 @@ note_member_in_reach :: proc(k: ^Checker, name: string, span: Span, types_only: 
 		member := symbol_of(k.c, find_member(k, type, id))
 		if struct_field_named(k.c, type, id) != INVALID_SYMBOL || member != nil && member.has_receiver {
 			add_notef(k.c, NO_SPAN, "did you mean `self.%s`?", name)
-			add_fix(k.c, fmt.tprintf("Write `self.%s`", name), Text_Edit{start_of(span), "self."})
+			fix_unqualified(k.c, "self", name, span)
 			return true
 		}
 	}
@@ -215,7 +221,7 @@ note_member_in_reach :: proc(k: ^Checker, name: string, span: Span, types_only: 
 	}
 	if owner != "" {
 		add_notef(k.c, NO_SPAN, "a member of `%s` is `%s.%s`, or `.%s` where the type is known", owner, owner, name, name)
-		add_fix(k.c, fmt.tprintf("Write `%s.%s`", owner, name), Text_Edit{start_of(span), strings.concatenate({owner, "."}, context.temp_allocator)})
+		fix_unqualified(k.c, owner, name, span)
 	}
 	return owner != ""
 }
@@ -241,7 +247,7 @@ note_associated_member :: proc(k: ^Checker, id: Identifier_Id, span: Span, types
 	} else {
 		add_notef(k.c, NO_SPAN, "a member of `%s` is reached through it: `%s.%s`", owner, owner, name)
 		if type_spelling_here(k, subject) != "" {
-			add_fix(k.c, fmt.tprintf("Write `%s.%s`", owner, name), Text_Edit{start_of(span), strings.concatenate({owner, "."}, context.temp_allocator)})
+			fix_unqualified(k.c, owner, name, span)
 		}
 	}
 	return true
@@ -274,7 +280,7 @@ note_bundled_declaration :: proc(k: ^Checker, name: string, span: Span) -> bool 
 		binding := last_path_name(bundled.path)
 		if sym := symbol_of(k.c, lookup_symbol(k.scope, intern_identifier(k.c, binding))); sym != nil && sym.kind == .Package_Alias {
 			add_notef(k.c, NO_SPAN, "did you mean `%s.%s`?", binding, name)
-			add_fix(k.c, fmt.tprintf("Write `%s.%s`", binding, name), Text_Edit{start_of(span), strings.concatenate({binding, "."}, context.temp_allocator)})
+			fix_unqualified(k.c, binding, name, span)
 			return true
 		}
 		append(&named, bundled.path)
