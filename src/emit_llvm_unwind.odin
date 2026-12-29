@@ -339,10 +339,7 @@ emit_unwind_prologue :: proc(e: ^Emitter) {
 	// the push fills in all of it.
 	alloca_named(e, u.frame, "{ ptr, ptr, ptr }")
 	alloca_named(e, u.live, fmt.aprintf("[%d x i8]", len(u.actions)))
-	fmt.sbprintfln(
-		&e.b, "  call void @llvm.memset.p0.i64(ptr %s, i8 0, i64 %d, i1 false)",
-		u.live, len(u.actions),
-	)
+	zero_bytes(e, u.live, u64(len(u.actions)))
 	alloca_named(e, u.env, fmt.aprintf("[%d x ptr]", max(u.env_count, 1)))
 	for binding in u.env_bindings {
 		if binding.read {

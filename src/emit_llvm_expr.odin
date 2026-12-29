@@ -792,14 +792,8 @@ emit_short_circuit :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
 	branch(e, done_label)
 
 	place_label(e, done_label)
-	out := temp(e)
 	short := v.op == .And_And ? "false" : "true"
-	fmt.sbprintfln(
-		&e.b,
-		"  %s = phi i1 [ %s, %%%s ], [ %s, %%%s ]",
-		out, short, entry_label, rhs, rhs_exit,
-	)
-	return out
+	return emit_value(e, "phi i1 [ %s, %%%s ], [ %s, %%%s ]", short, entry_label, rhs, rhs_exit)
 }
 
 // One arm of a conditional, and, when the arms meet in a phi, the block it ends
