@@ -306,10 +306,7 @@ prov_caller_slot :: proc(
 	entry.caller_mutable = mutable
 	entry.caller_one = one
 	slot := prov_add_slot(graph, entry)
-	if loan not_in graph.caller_slots {
-		graph.caller_slots[loan] = make([dynamic]int, 0, 4, graph.alloc)
-	}
-	append(&graph.caller_slots[loan], slot)
+	append_to_list(&graph.caller_slots, loan, slot, graph.alloc)
 	append(&graph.entry_defs, Prov_Entry_Def{slot = slot, loan = held})
 }
 

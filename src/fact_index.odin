@@ -55,6 +55,6 @@ hash_path :: proc(hash: u64, path: []Proj_Step) -> u64 {
 
 // `hash` with one more word, by FNV-1a's step and a shift that brings the high bits down.
 hash_word :: proc(hash, word: u64) -> u64 {
-	mixed := (hash ~ word) * 0x100000001b3
+	mixed := hash_mix(hash, word)
 	return mixed ~ (mixed >> 32)
 }

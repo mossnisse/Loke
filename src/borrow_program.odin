@@ -189,10 +189,7 @@ visit_summary :: proc(k: ^Checker, rounds: ^Summary_Rounds, index: int) -> (grew
 	if made { rounds.made_at[body] = rounds.clock }
 	dependencies := c.result_summary_dependencies[body]
 	for callee in dependencies[rounds.registered[body]:] {
-		if callee not_in rounds.callers {
-			rounds.callers[callee] = make([dynamic]int, 0, 4, context.temp_allocator)
-		}
-		append(&rounds.callers[callee], index)
+		append_to_list(&rounds.callers, callee, index, context.temp_allocator)
 	}
 	rounds.registered[body] = len(dependencies)
 	return

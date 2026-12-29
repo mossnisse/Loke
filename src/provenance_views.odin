@@ -598,10 +598,7 @@ prov_note_view :: proc(graph: ^Flow_Graph, event: Prov_Event) -> int {
 	case fresh != NO_LOAN:
 		def = Prov_View_Def{loan = fresh}
 	}
-	if event.slot not_in graph.view_defs {
-		graph.view_defs[event.slot] = make([dynamic]Prov_View_Def, 0, 1, graph.alloc)
-	}
-	append(&graph.view_defs[event.slot], def)
+	append_to_list(&graph.view_defs, event.slot, def, graph.alloc)
 	return len(graph.view_defs[event.slot])
 }
 

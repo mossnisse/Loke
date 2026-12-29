@@ -164,10 +164,7 @@ standing_program :: proc(c: ^Compiler, left: [][]Standing_Borrow, allocator: mem
 		   !storage_is_owned(c, symbol_of(c, borrow.root).type, borrow.path, standing_views(c, borrow)) {
 			continue
 		}
-		if borrow.holder not_in program.of {
-			program.of[borrow.holder] = make([dynamic]int, allocator)
-		}
-		append(&program.of[borrow.holder], len(kept))
+		append_to_list(&program.of, borrow.holder, len(kept), allocator)
 		program.roots[borrow.root] = true
 		append(&kept, borrow)
 	}
