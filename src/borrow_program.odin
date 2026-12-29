@@ -123,88 +123,89 @@ check_abandoned :: proc(c: ^Compiler) -> bool {
 // making an empty one is no growth to visit the caller again for.
 @(private)
 settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> (reports: []Body_Report, settled: bool) {
-	reports = make([]Body_Report, len(k.c.checked_bodies), context.temp_allocator)
-	clock := 0
-	grew_at := make([]int, len(k.c.symbols), context.temp_allocator)
-	made_at := make([]int, len(k.c.symbols), context.temp_allocator)
-	visited_at := make([]int, len(k.c.symbols), context.temp_allocator)
+	c := k.c
+	reports = make([]Body_Report, len(c.checked_bodies), context.temp_allocator)
+	rounds := Summary_Rounds {
+		reports    = reports if diagnose else nil,
+		grew_at    = make([]int, len(c.symbols), context.temp_allocator),
+		made_at    = make([]int, len(c.symbols), context.temp_allocator),
+		visited_at = make([]int, len(c.symbols), context.temp_allocator),
+		callers    = make(map[Symbol_Id][dynamic]int, context.temp_allocator),
+		registered = make([]int, len(c.symbols), context.temp_allocator),
+	}
+	for index in c.effect_program.callees_first {
+		if analysis_abandoned(c) { return reports, false }
+		_ = visit_summary(k, &rounds, index)
+	}
+	// Bodies by their index in `checked_bodies`.
+	queue := worklist_make(len(c.checked_bodies), context.temp_allocator)
+	for index in c.effect_program.callees_first {
+		if summary_is_stale(c, &rounds, rounds.grew_at, index) { worklist_wake(&queue, index) }
+	}
+	for index in worklist_pop(&queue) {
+		if analysis_abandoned(c) { return reports, false }
+		if summary_is_stale(c, &rounds, rounds.grew_at, index) && visit_summary(k, &rounds, index) {
+			// Bound to a local first: iterating the map index directly miscompiles.
+			affected := rounds.callers[c.checked_bodies[index].literal.symbol]
+			worklist_wake_all(&queue, affected[:])
+		}
+	}
+	for &report, index in reports {
+		if report.diagnosed && summary_is_stale(c, &rounds, rounds.made_at, index) { drop_body_report(c, &report) }
+	}
+	return reports, true
+}
+
+// Where the visits of `settle_result_summaries` have come to.
+@(private = "file")
+Summary_Rounds :: struct {
+	// Where each visit leaves what it found to report, nil for a caller that wants none.
+	reports: []Body_Report,
+	clock:   int,
+	// `clock` as each body's summary last grew or was made, and at the body's last visit.
+	grew_at, made_at, visited_at: []int,
+	// The bodies that read each summary, by their index in `checked_bodies`, and how many
+	// of each body's dependencies are in it: a resolved callback adds more on a later
+	// round, appended after them.
+	callers:    map[Symbol_Id][dynamic]int,
+	registered: []int,
+}
+
+// Visits the body `index` of `checked_bodies`; returns whether its summary grew.
+@(private = "file")
+visit_summary :: proc(k: ^Checker, rounds: ^Summary_Rounds, index: int) -> (grew: bool) {
+	c := k.c
 	summarized :: proc(c: ^Compiler, body: Symbol_Id) -> bool {
 		return body in c.result_summaries || body in c.written_summaries
 	}
-	visit :: proc(k: ^Checker, clock: ^int, grew_at, made_at, visited_at: []int, literal: ^Expr_Proc, report: ^Body_Report) -> bool {
-		body := literal.symbol
-		visited_at[int(body)] = clock^
-		had := summarized(k.c, body)
-		grew := summarize_body(k, literal, report)
-		made := !had && summarized(k.c, body)
-		if grew || made {
-			clock^ += 1
+	literal := c.checked_bodies[index].literal
+	body := literal.symbol
+	rounds.visited_at[body] = rounds.clock
+	had := summarized(c, body)
+	grew = summarize_body(k, literal, &rounds.reports[index] if rounds.reports != nil else nil)
+	made := !had && summarized(c, body)
+	if grew || made { rounds.clock += 1 }
+	if grew { rounds.grew_at[body] = rounds.clock }
+	if made { rounds.made_at[body] = rounds.clock }
+	dependencies := c.result_summary_dependencies[body]
+	for callee in dependencies[rounds.registered[body]:] {
+		if callee not_in rounds.callers {
+			rounds.callers[callee] = make([dynamic]int, 0, 4, context.temp_allocator)
 		}
-		if grew {
-			grew_at[int(body)] = clock^
-		}
-		if made {
-			made_at[int(body)] = clock^
-		}
-		return grew
+		append(&rounds.callers[callee], index)
 	}
-	// Whether a summary the body read changed, by `changed_at`, since its last visit.
-	stale :: proc(c: ^Compiler, changed_at, visited_at: []int, literal: ^Expr_Proc) -> bool {
-		for callee in c.result_summary_dependencies[literal.symbol] {
-			if changed_at[int(callee)] > visited_at[int(literal.symbol)] { return true }
-		}
-		return false
+	rounds.registered[body] = len(dependencies)
+	return
+}
+
+// Whether a summary the body `index` read changed, by `changed_at`, since its last visit.
+@(private = "file")
+summary_is_stale :: proc(c: ^Compiler, rounds: ^Summary_Rounds, changed_at: []int, index: int) -> bool {
+	body := c.checked_bodies[index].literal.symbol
+	for callee in c.result_summary_dependencies[body] {
+		if changed_at[callee] > rounds.visited_at[body] { return true }
 	}
-	for index in k.c.effect_program.callees_first {
-		if analysis_abandoned(k.c) { return reports, false }
-		_ = visit(k, &clock, grew_at, made_at, visited_at, k.c.checked_bodies[index].literal, diagnose ? &reports[index] : nil)
-	}
-	// Bodies by their index in `checked_bodies`.
-	queue := worklist_make(len(k.c.checked_bodies), context.temp_allocator)
-	callers := make(map[Symbol_Id][dynamic]int, context.temp_allocator)
-	// How many of each body's dependencies `callers` has: a resolved callback
-	// adds more on a later round, appended after them.
-	registered := make([]int, len(k.c.symbols), context.temp_allocator)
-	register :: proc(c: ^Compiler, callers: ^map[Symbol_Id][dynamic]int, registered: []int, literal: ^Expr_Proc, body: int) {
-		dependencies := c.result_summary_dependencies[literal.symbol]
-		for callee in dependencies[registered[int(literal.symbol)]:] {
-			if callee not_in callers^ {
-				callers^[callee] = make([dynamic]int, 0, 4, context.temp_allocator)
-			}
-			append(&callers^[callee], body)
-		}
-		registered[int(literal.symbol)] = len(dependencies)
-	}
-	for index in k.c.effect_program.callees_first {
-		literal := k.c.checked_bodies[index].literal
-		register(k.c, &callers, registered, literal, index)
-		if stale(k.c, grew_at, visited_at, literal) {
-			worklist_wake(&queue, index)
-		}
-	}
-	for index in worklist_pop(&queue) {
-		if analysis_abandoned(k.c) { return reports, false }
-		literal := k.c.checked_bodies[index].literal
-		if !stale(k.c, grew_at, visited_at, literal) {
-			continue
-		}
-		grew := visit(k, &clock, grew_at, made_at, visited_at, literal, diagnose ? &reports[index] : nil)
-		register(k.c, &callers, registered, literal, index)
-		if !grew {
-			continue
-		}
-		// Bound to a local first: iterating the map index directly miscompiles.
-		affected := callers[literal.symbol]
-		for caller in affected {
-			worklist_wake(&queue, caller)
-		}
-	}
-	for body, index in k.c.checked_bodies {
-		if reports[index].diagnosed && stale(k.c, made_at, visited_at, body.literal) {
-			drop_body_report(k.c, &reports[index])
-		}
-	}
-	return reports, true
+	return false
 }
 
 // `LOKE_RECHECK_PROVENANCE`: what `analyze_provenance` reports for the body is
