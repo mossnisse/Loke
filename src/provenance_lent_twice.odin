@@ -111,7 +111,7 @@ prov_lent_cells :: proc(graph: ^Flow_Graph, globals: []Symbol_Id) -> []Lent_Cell
 	cells := make([dynamic]Lent_Cell, graph.alloc)
 	seen := make([dynamic]int, context.temp_allocator)
 	for global in globals {
-		_ = prov_global_slots(graph, global)
+		_ = prov_symbol_slots(graph, global)
 		storage := make([]Type_Id, 1, graph.alloc)
 		storage[0] = symbol_of(c, global).type
 		append(&cells, Lent_Cell{slot = -1, views = storage, holder = global, fixed = true, storage = true})

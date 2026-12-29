@@ -109,13 +109,7 @@ note_standing_borrows :: proc(state: ^Prov_Solve, event: Prov_Event) {
 				continue
 			}
 			path := contents ? nil : loan.path
-			known := false
-			for left in graph.standing_left {
-				known ||= left.holder == entry.global && left.slot == entry.index && left.root == from && left.contents == contents && same_path(left.path, path)
-			}
-			if !known {
-				append(&graph.standing_left, Standing_Borrow{entry.global, entry.index, from, contents, path, loan.mutable, loan.what, loan.span})
-			}
+			add_standing_borrow(&graph.standing_left, Standing_Borrow{entry.global, entry.index, from, contents, path, loan.mutable, loan.what, loan.span})
 		}
 	}
 }
@@ -127,9 +121,18 @@ clone_standing_borrows :: proc(borrows: []Standing_Borrow, allocator: mem.Alloca
 	return out
 }
 
+// Adds `borrow` unless one of the same storage is known in the same place; returns whether
+// it did.
 @(private = "file")
-same_path :: proc(a, b: []Proj_Step) -> bool {
-	return len(a) == len(b) && slice.equal(a, b)
+add_standing_borrow :: proc(all: ^[dynamic]Standing_Borrow, borrow: Standing_Borrow) -> bool {
+	for known in all {
+		if known.holder == borrow.holder && known.slot == borrow.slot && known.root == borrow.root &&
+		   known.contents == borrow.contents && slice.equal(known.path, borrow.path) {
+			return false
+		}
+	}
+	append(all, borrow)
+	return true
 }
 
 // The borrows that stand between bodies: those the bodies of `left` leave, what each global
@@ -137,17 +140,8 @@ same_path :: proc(a, b: []Proj_Step) -> bool {
 @(private = "file")
 standing_program :: proc(c: ^Compiler, left: [][]Standing_Borrow, allocator: mem.Allocator) -> ^Standing_Program {
 	all := make([dynamic]Standing_Borrow, allocator)
-	add :: proc(all: ^[dynamic]Standing_Borrow, borrow: Standing_Borrow) {
-		for known in all {
-			if known.holder == borrow.holder && known.slot == borrow.slot && known.root == borrow.root &&
-			   known.contents == borrow.contents && same_path(known.path, borrow.path) {
-				return
-			}
-		}
-		append(all, borrow)
-	}
 	for borrows in left {
-		for borrow in borrows { add(&all, borrow) }
+		for borrow in borrows { add_standing_borrow(&all, borrow) }
 	}
 	for index := 0; index < len(all); index += 1 {
 		borrow := all[index]
@@ -157,11 +151,8 @@ standing_program :: proc(c: ^Compiler, left: [][]Standing_Borrow, allocator: mem
 			held := all[from]
 			if held.holder != borrow.root || held.contents { continue }
 			held.holder, held.slot = borrow.holder, borrow.slot
-			before := len(all)
-			add(&all, held)
-			if len(all) > before { index = -1 }
+			if add_standing_borrow(&all, held) { index = -1 }
 		}
-		if index < 0 { continue }
 	}
 	program := new(Standing_Program, allocator)
 	program.allocator = allocator
@@ -273,15 +264,6 @@ write_releases :: proc(c: ^Compiler, type: Type_Id, written, path: []Proj_Step, 
 
 // ------------------------------------------------------------------- the events --
 
-// The slots of the global `id` in `graph`, one for each carrier it holds.
-@(private)
-prov_global_slots :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> []int {
-	if slot, is_carrier := prov_slot_for_symbol(graph, id); is_carrier {
-		return prov_one(graph, slot)
-	}
-	return prov_content_slots(graph, id)
-}
-
 // Notes that `slot` is of the global `id`, its `index`th carrier, and in the check of
 // standing borrows, that it begins with those that bodies leave there.
 @(private)
@@ -340,7 +322,7 @@ prov_standing_call :: proc(graph: ^Flow_Graph, target: Effect_Call, span: Span, 
 	summary, passed := standing_call_summary(c, graph.literal.symbol, target)
 	slots_of :: proc(graph: ^Flow_Graph, globals: []Symbol_Id) -> []int {
 		out: []int
-		for global in globals { out = prov_join(graph, out, prov_global_slots(graph, global)) }
+		for global in globals { out = prov_join(graph, out, prov_symbol_slots(graph, global)) }
 		return out
 	}
 	// A callback may run after all that the callee does itself.
@@ -354,7 +336,7 @@ prov_standing_call :: proc(graph: ^Flow_Graph, target: Effect_Call, span: Span, 
 	}
 	for global in effect_call_writes(c, graph.literal.symbol, target) {
 		if global not_in program.of { continue }
-		for slot, index in prov_global_slots(graph, global) {
+		for slot, index in prov_symbol_slots(graph, global) {
 			sources := prov_standing_content(graph, global, span, index)
 			if !slice.contains(summary.replaced[:], global) {
 				sources = prov_join(graph, prov_one(graph, slot), sources)
@@ -370,7 +352,7 @@ prov_standing_end :: proc(graph: ^Flow_Graph) {
 	if graph.mode == .Prov_Standing {
 		if graph.k.c.standing.open {
 			// In the order of the borrows, so the one a conflict names is always the same.
-			for borrow in graph.k.c.standing.borrows { _ = prov_global_slots(graph, borrow.holder) }
+			for borrow in graph.k.c.standing.borrows { _ = prov_symbol_slots(graph, borrow.holder) }
 		}
 		event := new(Standing_Event, graph.alloc)
 		event.left = &graph.standing_slots
@@ -466,7 +448,7 @@ join_standing :: proc(into: ^Standing_Summary, from: Standing_Summary, whole, re
 @(private = "file")
 add_standing_release :: proc(into: ^Standing_Summary, release: Standing_Release, allocator: mem.Allocator) -> bool {
 	for &known in into.releases {
-		if known.root != release.root || known.callback != release.callback || !same_path(known.path, release.path) { continue }
+		if known.root != release.root || known.callback != release.callback || !slice.equal(known.path, release.path) { continue }
 		both := make([dynamic]Symbol_Id, allocator)
 		for global in known.replaced {
 			if slice.contains(release.replaced, global) { append(&both, global) }

@@ -59,16 +59,17 @@ prov_use_written :: proc(graph: ^Flow_Graph, sources: []int, value: Expr, severa
 			prov_emit(graph, Prov_Event{kind = .Live, sources = stored, span = expr_span(value), reads_only = reads_only})
 		}
 	}
-	prov_hold_moved(graph, sources, span)
+	prov_keep_held(graph, sources, span)
 }
 
-// What a value holds stays borrowed while it goes from one place to another: an end of
-// what it borrows on the way, as of the place it left or of the value it replaces,
-// conflicts.
+// What `held` borrows is still there at `span`: a value has gone from one place to another
+// by then, or an index that may write has run since `held` was read. An end of it on the
+// way, as of the place the value left or of the one it replaces, conflicts. This uses no
+// variable a carrier was read from, which may hold another by now (`Slot_Use.Kept`).
 @(private)
-prov_hold_moved :: proc(graph: ^Flow_Graph, sources: []int, span: Span) {
-	if len(sources) > 0 {
-		prov_emit(graph, Prov_Event{kind = .Live, holds = sources, span = span})
+prov_keep_held :: proc(graph: ^Flow_Graph, held: []int, span: Span) {
+	if len(held) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, holds = held, span = span})
 	}
 }
 
@@ -93,14 +94,12 @@ prov_declare :: proc(graph: ^Flow_Graph, d: ^Decl, value_loans: [][]int) {
 		} else if symbol_index < len(d.values) {
 			initializer = d.values[symbol_index]
 		}
-		projected := -1
 		source: []Proj_Step
 		if d.destructure.active {
-			projected = prov_destructure_index(graph.k.c, &d.destructure, symbol_index)
-			source = prov_extend(graph, nil, proj_field(projected))
+			source = prov_extend(graph, nil, proj_field(prov_destructure_index(graph.k.c, &d.destructure, symbol_index)))
 		}
 		clones := d.destructure.active ? d.destructure.clones : d.value_clones
-		prov_declare_region(graph, id, sym, prov_input_value(graph, initializer), projected, symbol_index < len(clones) && clones[symbol_index])
+		prov_declare_region(graph, id, sym, prov_input_value(graph, initializer), source, symbol_index < len(clones) && clones[symbol_index])
 		prov_note_written_alias(graph, id, initializer, source = source)
 		slot, is_carrier := prov_slot_for_symbol(graph, id)
 		content := prov_content_slots(graph, id)
@@ -142,25 +141,21 @@ prov_declare :: proc(graph: ^Flow_Graph, d: ^Decl, value_loans: [][]int) {
 }
 
 // An allocator binding takes its initializer's region; a managed owner takes
-// its constructing call's.
+// its constructing call's. A destructured one takes that of its field, `source`.
 @(private)
 prov_declare_region :: proc(
 	graph: ^Flow_Graph,
 	id: Symbol_Id,
 	sym: ^Symbol,
 	value: Value_Id,
-	projected: int,
+	source: []Proj_Step,
 	copies: bool,
 ) {
 	prov_effect_scope(
 		graph, prov_effect_active(graph) && prov_effect_symbol_relevant(graph, id),
-		Prov_Effect_Declare{id, value, projected, copies},
+		Prov_Effect_Declare{id, value, prov_effect_copy(graph, source), copies},
 	)
 	initializer := prov_value(graph, value).origin
-	source: []Proj_Step
-	if projected >= 0 {
-		source = prov_extend(graph, nil, proj_field(projected))
-	}
 	initializer_region := Region_Set{}
 	if initializer != nil && type_is_carrier(graph.k.c, sym.type) && !type_is_region_provider(graph.k.c, sym.type) {
 		initializer_region = prov_storage_region(graph, value)
@@ -168,7 +163,7 @@ prov_declare_region :: proc(
 		initializer_region = prov_result_region_at(graph, value, source)
 	}
 	// A provider moved in keeps its region, and so its token.
-	if initializer != nil && sym.duration == .None && projected < 0 {
+	if initializer != nil && sym.duration == .None && len(source) == 0 {
 		prov_declare_moved_providers(graph, id, value)
 	}
 	if type_is_region_provider(graph.k.c, sym.type) && sym.duration == .None {
@@ -471,7 +466,7 @@ prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: s
 	}
 	if named {
 		prov_access(graph, root, path, .Invalidate, span, verb)
-		prov_hold_moved(graph, sources, span)
+		prov_keep_held(graph, sources, span)
 		prov_store_value(graph, place, value, root, path, sources, span)
 		return old
 	}
@@ -581,11 +576,7 @@ prov_assign_redefines :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) -> []int {
 			continue
 		}
 		if ident, is_ident := target.(^Expr_Ident); is_ident {
-			if slot, is_carrier := prov_slot_for_symbol(graph, ident.symbol); is_carrier {
-				append(&written, slot)
-			} else {
-				append(&written, ..prov_content_slots(graph, ident.symbol))
-			}
+			append(&written, ..prov_symbol_slots(graph, ident.symbol))
 		} else if root, path, place_ok := prov_place_of(graph, target); place_ok {
 			append(&written, ..prov_content_at(graph, root, path))
 		}
@@ -832,7 +823,6 @@ prov_publish_store :: proc(graph: ^Flow_Graph, targets: []Expr, target: Expr, so
 		if !replaces_read {
 			prov_use_stored(graph, sources, target_type, expr_span(target))
 		}
-		graph.has_linked_store = true
 	}
 	publish := Prov_Event {
 		kind = .Publish, span = expr_span(target), sources = sources, into = through,
@@ -863,7 +853,6 @@ prov_publish_store :: proc(graph: ^Flow_Graph, targets: []Expr, target: Expr, so
 	if len(paths) == 1 && !offsets[0].fitted && prov_offsets_agree(graph, through, offsets) && path_is_exact(paths[0]) {
 		if path_is_exact(below) {
 			publish.path, publish.one_place, publish.place_path = prov_concat_path(graph, paths[0], below), true, paths[0]
-			graph.has_replacing_store = true
 		} else if lands == nil && publish.linked {
 			// It lands only in the slots along the place it names, whose
 			// copy is linked to them.

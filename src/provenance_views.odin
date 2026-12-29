@@ -421,7 +421,6 @@ prov_read_printed_reach :: proc(graph: ^Flow_Graph, printed: []int, span: Span) 
 	if len(printed) == 0 {
 		return
 	}
-	graph.has_content_load = true
 	prov_emit(graph, Prov_Event{kind = .Load, slot = prov_temp_slot(graph), into = printed, load = .Deep, span = span, reads_only = true})
 }
 

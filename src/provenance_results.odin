@@ -343,7 +343,7 @@ prov_lent_borrow :: proc(graph: ^Flow_Graph, lent: Lent_Global, mutable: bool, s
 	out := prov_borrow(graph, prov_stored_content_root(graph, lent.global), nil, mutable, span, what)
 	out = prov_join(graph, out, prov_standing_content(graph, lent.global, span))
 	if type_holds_or_leads_to_mutable(graph.k.c, symbol_of(graph.k.c, lent.global).type) {
-		stored := prov_global_slots(graph, lent.global)
+		stored := prov_symbol_slots(graph, lent.global)
 		out = prov_join(graph, out, stored)
 		out = prov_join(graph, out, prov_load_deep(graph, stored, span, copied = {INVALID_TYPE, true, mutable}))
 	}
@@ -364,7 +364,6 @@ prov_inout_value :: proc(graph: ^Flow_Graph, place: []int, type: Type_Id, span: 
 		return nil
 	}
 	content := prov_temp_content(graph, type)
-	graph.has_content_load ||= len(content) > 0
 	for slot in content {
 		graph.prov_slots[slot].loaded = true
 		prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = place, path = graph.prov_slots[slot].path, span = span})
@@ -671,12 +670,7 @@ prov_note_summary_dependency :: proc(graph: ^Flow_Graph, callee: Symbol_Id) {
 		}
 		return
 	}
-	for existing in graph.summary_callees {
-		if existing == callee {
-			return
-		}
-	}
-	append(&graph.summary_callees, callee)
+	append_unique(&graph.summary_callees, callee)
 }
 
 @(private = "file")

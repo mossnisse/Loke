@@ -52,7 +52,6 @@ prov_spawn :: proc(graph: ^Flow_Graph, s: ^Stmt_Spawn) {
 	reached: []int
 	if held_apart && len(held) > 0 {
 		reached = prov_one(graph, prov_temp_slot(graph))
-		graph.has_content_load = true
 		prov_emit(graph, Prov_Event{kind = .Load, slot = reached[0], into = held, load = .Deep, span = s.span, repeats_inner = true})
 	}
 	append(&graph.task_sites, Task_Site {

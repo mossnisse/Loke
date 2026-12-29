@@ -1902,56 +1902,11 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 	// The iteration borrows what it reads until the loop ends.
 	held := len(graph.held)
 	defer resize(&graph.held, held)
-	iterated: []int
+	iterated, elements, through: []int
 	if graph.mode == .Lifecycle {
 		append(&graph.held, ..walk_flow_reads(graph, iterable))
-	} else if ident, plain := prov_plain_slice_local(graph, iterable); plain && !place_loop {
-		iterated = prov_read_ident(graph, ident, reads_only = true) // traversed by value
 	} else {
-		iterated = walk_flow_expr(graph, iterable)
-	}
-	if graph.mode != .Lifecycle {
-		// design.md "Borrowing iteration": the traversal keeps the source its header
-		// computed, which the body may write the variables of. A place is read again
-		// at each step.
-		if !prov_reads_as_place(graph, iterable) {
-			iterated = prov_capture(graph, iterated, expr_span(iterable), mutable = place_loop, keep_fresh = true)
-		}
-		first_read := len(graph.reborrows)
-		iterated = prov_reborrow_traversal(graph, iterated, expr_span(s.iterable), place_loop)
-		for &reborrow in graph.reborrows[first_read:] {
-			reborrow.names_element = place_loop
-		}
-	}
-	// A copied element keeps its own borrows without borrowing the container.
-	elements := iterated
-	// A diagnostic about what a step reads names what the loop traverses.
-	// Lifecycle graphs track no provenance slots, so `elements` is empty there.
-	if graph.mode != .Lifecycle {
-		traversed := span_text(graph.k.c, expr_span(iterable))
-		for slot in elements {
-			if entry := &graph.prov_slots[slot]; entry.name == "" {
-				entry.name = traversed
-			}
-		}
-	}
-	through: []int
-	if graph.mode != .Lifecycle {
-		if s.kind != .Protocol && type_is_carrier(graph.k.c, prov_type(graph, iterable)) && type_carries_borrow(graph.k.c, s.element_type).mutable {
-			// The loop as a whole uses the carriers its elements hold, which its steps then
-			// lend one after another (`lent_again`).
-			_ = prov_load_content(graph, elements, nil, s.element_type, expr_span(iterable))
-		}
-		iterated = prov_iterate(graph, s, iterated)
-		through = foreach_reborrow_through_carrier(graph, s, place_loop)
-		if s.kind == .Protocol {
-			// The iterator was given the place, and an element may be anything it was given.
-			iterated = prov_join(graph, iterated, through)
-			prov_iteration_call_effects(graph, s.iter_symbol, iterated, expr_span(s.iterable), prov_drop_region(graph, s.iterable))
-		}
-	}
-	if graph.mode != .Lifecycle {
-		prov_note_temporary(graph, iterable)
+		iterated, elements, through = walk_foreach_source(graph, s, place_loop)
 	}
 	graph.statement_temps = len(graph.temp_roots)
 	// The loop owns a protocol's iterator, dropped however the loop ends.
@@ -2032,6 +1987,54 @@ walk_flow_foreach :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach) {
 	walk_flow_loop_body(graph, s.body, head, done, s.bindings, place_loop || !s.borrows, s.kind == .Protocol && !s.borrows ? s.element_type : INVALID_TYPE)
 	link(graph, graph.current, head)
 	graph.current = done
+}
+
+// Evaluates what `s` traverses, in the header, for the provenance walk: `iterated` is
+// what the loop holds until it ends, `elements` what the traversal of the source alone
+// reads, and `through` the place loan of a source reached through a carrier.
+@(private = "file")
+walk_foreach_source :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, place_loop: bool) -> (iterated, elements, through: []int) {
+	iterable := s.iterable
+	span := expr_span(iterable)
+	if ident, plain := prov_plain_slice_local(graph, iterable); plain && !place_loop {
+		iterated = prov_read_ident(graph, ident, reads_only = true) // traversed by value
+	} else {
+		iterated = walk_flow_expr(graph, iterable)
+	}
+	// design.md "Borrowing iteration": the traversal keeps the source its header
+	// computed, which the body may write the variables of. A place is read again
+	// at each step.
+	if !prov_reads_as_place(graph, iterable) {
+		iterated = prov_capture(graph, iterated, span, mutable = place_loop, keep_fresh = true)
+	}
+	first_read := len(graph.reborrows)
+	iterated = prov_reborrow_traversal(graph, iterated, span, place_loop)
+	for &reborrow in graph.reborrows[first_read:] {
+		reborrow.names_element = place_loop
+	}
+	// A copied element keeps its own borrows without borrowing the container.
+	elements = iterated
+	// A diagnostic about what a step reads names what the loop traverses.
+	traversed := span_text(graph.k.c, span)
+	for slot in elements {
+		if entry := &graph.prov_slots[slot]; entry.name == "" {
+			entry.name = traversed
+		}
+	}
+	if s.kind != .Protocol && type_is_carrier(graph.k.c, prov_type(graph, iterable)) && type_carries_borrow(graph.k.c, s.element_type).mutable {
+		// The loop as a whole uses the carriers its elements hold, which its steps then
+		// lend one after another (`lent_again`).
+		_ = prov_load_content(graph, elements, nil, s.element_type, span)
+	}
+	iterated = prov_iterate(graph, s, iterated)
+	through = foreach_reborrow_through_carrier(graph, s, place_loop)
+	if s.kind == .Protocol {
+		// The iterator was given the place, and an element may be anything it was given.
+		iterated = prov_join(graph, iterated, through)
+		prov_iteration_call_effects(graph, s.iter_symbol, iterated, span, prov_drop_region(graph, iterable))
+	}
+	prov_note_temporary(graph, iterable)
+	return
 }
 
 // design.md "Borrowing iteration": the source cannot change while the

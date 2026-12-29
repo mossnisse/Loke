@@ -84,9 +84,8 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 					register_cleanup(graph, {kind = .Prov_Root, root = prov_root_for_symbol(graph, id), span = sym.span})
 				}
 			}
-			slot, is_carrier := prov_slot_for_symbol(graph, id)
-			content := prov_content_slots(graph, id)
-			if !is_carrier && len(content) == 0 {
+			slots := prov_symbol_slots(graph, id)
+			if len(slots) == 0 {
 				continue
 			}
 			name := identifier_text(graph.k.c, sym.name)
@@ -98,7 +97,7 @@ prov_bind_parameters :: proc(graph: ^Flow_Graph, literal: ^Expr_Proc) {
 			graph.roots[int(root)].symbol = id
 			graph.roots[int(root)].storage = prov_storage_id(graph, Written_Storage{symbol = id})
 			graph.roots[int(root)].param_index = index
-			prov_bind_lent(graph, root, sym, is_carrier ? prov_one(graph, slot) : content, name)
+			prov_bind_lent(graph, root, sym, slots, name)
 		}
 	}
 }

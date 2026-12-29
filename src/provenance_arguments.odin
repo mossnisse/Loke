@@ -72,21 +72,12 @@ prov_inout_receiver :: proc(
 		lent = actual
 	case through && removes:
 		// The same as above, read through what it is behind.
-		element := underlying_info(c, prov_type(graph, argument)).element
-		actual = prov_load_content(graph, carriers, prov_element_path(graph, v, below, input.container), element, v.span)
-		for slot in actual {
-			graph.prov_slots[slot].moved_out = true
-		}
+		actual = prov_remove_through(graph, v, input.container, carriers, below)
 		lent = actual
 	case through:
 		// design.md "Weakening and reborrows": a receiver behind a carrier is
 		// borrowed as `&mut p^` is, for that place only.
 		actual = prov_place_loan(graph, carriers, below, true, "borrow", argument, borrows = true)
-		lent = actual
-	case !removes:
-		// design.md "`inout` results": a part of one, as `get(inout x).items`, which
-		// the walk above evaluated.
-		actual, _ = prov_inout_result_place(graph, argument, expr_span(argument))
 		lent = actual
 	}
 	if reserving {
@@ -95,6 +86,18 @@ prov_inout_receiver :: proc(
 	}
 	borrowed^ = prov_join(graph, borrowed^, lent)
 	return actual
+}
+
+// What the removal `v` returns, from its receiver `below` what `carriers` point at: what
+// the element held, which the container keeps nothing of (`Prov_Slot.moved_out`).
+@(private = "file")
+prov_remove_through :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container: Container_Op, carriers: []int, below: []Proj_Step) -> []int {
+	element := underlying_info(graph.k.c, prov_type(graph, v.bound[0])).element
+	removed := prov_load_content(graph, carriers, prov_element_path(graph, v, below, container), element, v.span)
+	for slot in removed {
+		graph.prov_slots[slot].moved_out = true
+	}
+	return removed
 }
 
 // design.md "Receiver forms": a read-only borrow of the caller's value, plus
@@ -238,11 +241,7 @@ prov_call_argument :: proc(
 		actual, _ = prov_inout_result_place(graph, argument, expr_span(argument))
 		borrowed^ = prov_join(graph, borrowed^, actual)
 		if index == 0 && .Removes_Element in CONTAINER_OP_EFFECTS[input.container] {
-			element := underlying_info(c, prov_type(graph, argument)).element
-			actual = prov_load_content(graph, actual, prov_element_path(graph, v, nil, input.container), element, v.span)
-			for slot in actual {
-				graph.prov_slots[slot].moved_out = true
-			}
+			actual = prov_remove_through(graph, v, input.container, actual, nil)
 		}
 		return actual
 	case .Inout_Receiver:
@@ -626,7 +625,6 @@ prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_on
 	if len(into) == 0 {
 		return -1
 	}
-	graph.has_content_load = true
 	slot := prov_temp_slot(graph)
 	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = into[:], load = .Deep, span = span, reads_only = reads_only, repeats_inner = repeats_inner, beside = prov_join(graph, slots, beside)})
 	return slot
@@ -721,7 +719,6 @@ prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][
 	}
 	prov_use_reached_beside(graph, v, actuals)
 	prov_use_reached_in_place(graph, v, actuals)
-	graph.has_content_load = true
 	prov_emit(graph, Prov_Event{kind = .Load, slot = prov_temp_slot(graph), into = into, load = .At_Once, span = v.span, repeats_inner = true})
 }
 
@@ -808,7 +805,6 @@ prov_write_held :: proc(graph: ^Flow_Graph, held: []int, id: Symbol_Id, span: Sp
 		return
 	}
 	prov_load_reached(graph, held, span, repeats_inner = true, beside = beside)
-	graph.has_content_load = true
 	reached := prov_temp_slot(graph)
 	if sym := symbol_of(graph.k.c, id); sym != nil {
 		graph.prov_slots[reached].name = identifier_text(graph.k.c, sym.name)

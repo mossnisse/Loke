@@ -28,7 +28,7 @@ add_replay_statistics :: proc(total: ^Prov_Replay_Statistics, part: Prov_Replay_
 	total.peak_build_bytes = max(total.peak_build_bytes, part.peak_build_bytes)
 }
 
-Prov_Effect_Declare :: struct { symbol: Symbol_Id, value: Value_Id, projected: int, copies: bool }
+Prov_Effect_Declare :: struct { symbol: Symbol_Id, value: Value_Id, source: []Proj_Step, copies: bool }
 Prov_Effect_Element :: struct { symbol: Symbol_Id, value: Value_Id, element: []Proj_Step, traversed: bool, next: Symbol_Id }
 Prov_Effect_Case :: struct { symbol: Symbol_Id, value: Value_Id, variants: []int, slot: int }
 Prov_Effect_Targets :: struct { storage: Storage_Id, value: Value_Id, path, source: []Proj_Step }
@@ -336,7 +336,7 @@ prov_replay_fact_operations :: proc(graph: ^Flow_Graph, program: ^Prov_Effect_Pr
 prov_replay_fact_operation :: proc(graph: ^Flow_Graph, op: Prov_Fact_Operation) {
 	switch operation in op {
 	case Prov_Effect_Declare:
-		prov_declare_region(graph, operation.symbol, symbol_of(graph.k.c, operation.symbol), operation.value, operation.projected, operation.copies)
+		prov_declare_region(graph, operation.symbol, symbol_of(graph.k.c, operation.symbol), operation.value, operation.source, operation.copies)
 	case Prov_Effect_Element:
 		prov_bind_element_region(graph, operation.symbol, operation.value, operation.element, operation.traversed, operation.next)
 	case Prov_Effect_Case:
