@@ -58,19 +58,23 @@ Lent_Global :: struct {
 	span:   Span,
 }
 
+// What a body, or its own part, reaches, and the regions it uses.
+@(private = "file")
+Thread_Effects :: struct {
+	reach: Effect_List,
+	use:   Region_Set,
+}
+
 // One body's thread facts: its own part, apart from the callbacks it calls,
 // then all of it; per called parameter, the regions of what it passes there;
 // what each of its calls takes in; and the globals it lends.
 @(private = "file")
 Thread_Body :: struct {
-	reach:       Effect_List,
-	use:         Region_Set,
-	whole_reach: Effect_List,
-	whole_use:   Region_Set,
-	regions:     []Region_Set,
-	calls:       []Effect_Call,
-	parts:       [][]Call_Part,
-	lends:       [dynamic]Lent_Global,
+	own, whole: Thread_Effects,
+	regions:    []Region_Set,
+	calls:      []Effect_Call,
+	parts:      [][]Call_Part,
+	lends:      [dynamic]Lent_Global,
 }
 
 // design.md "Shared ownership": the runtime's handle operations reach their
@@ -116,12 +120,12 @@ compute_thread_summaries :: proc(k: ^Checker) -> bool {
 			continue
 		}
 		whole, own := &program.whole[index], &program.own[index]
-		whole.reach = slice.clone(body.whole_reach.list[:], c.semantic_allocator)
-		whole.use = body.whole_use
+		whole.reach = slice.clone(body.whole.reach.list[:], c.semantic_allocator)
+		whole.use = body.whole.use
 		own.reach, own.use = whole.reach, whole.use
 		if summary := c.callback_summaries[program.bodies[index].symbol]; summary != nil {
-			own.reach = slice.clone(body.reach.list[:], c.semantic_allocator)
-			own.use = body.use
+			own.reach = slice.clone(body.own.reach.list[:], c.semantic_allocator)
+			own.use = body.own.use
 			summary.regions = clone_regions(body.regions, c.semantic_allocator)
 		}
 	}
@@ -143,16 +147,15 @@ recheck_thread_facts :: proc(k: ^Checker, chosen: []Thread_Body) {
 		return
 	}
 	settle_thread_facts(c, every, nil)
-	same_reach :: proc(a, b: Effect_List) -> bool {
-		return slice.equal(a.list[:], b.list[:])
+	same :: proc(a, b: Thread_Effects) -> bool {
+		return slice.equal(a.reach.list[:], b.reach.list[:]) && a.use == b.use
 	}
 	for body, index in chosen {
 		if !c.effect_program.thread_bodies[index] {
 			continue
 		}
 		all := every[index]
-		if !same_reach(body.reach, all.reach) || !same_reach(body.whole_reach, all.whole_reach) ||
-		   body.use != all.use || body.whole_use != all.whole_use || !slice.equal(body.regions, all.regions) {
+		if !same(body.own, all.own) || !same(body.whole, all.whole) || !slice.equal(body.regions, all.regions) {
 			recheck_panic(c, c.effect_program.bodies[index].symbol, "has other thread summaries when every body is built")
 		}
 	}
@@ -171,8 +174,8 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Bo
 	program := &c.effect_program
 	facts = make([]Thread_Body, len(program.bodies), context.temp_allocator)
 	for &body in facts {
-		body.reach = effect_list_make(context.temp_allocator)
-		body.whole_reach = effect_list_make(context.temp_allocator)
+		body.own.reach = effect_list_make(context.temp_allocator)
+		body.whole.reach = effect_list_make(context.temp_allocator)
 	}
 	c.thread_facts_pending = true
 	defer c.thread_facts_pending = false
@@ -205,11 +208,11 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Bo
 		if wanted != nil && !wanted[index] {
 			continue
 		}
-		own := &facts[index]
-		own.use, own.calls = member.use, member.calls
-		own.parts = make([][]Call_Part, len(member.calls), context.temp_allocator)
+		body := &facts[index]
+		body.own.use, body.calls = member.use, member.calls
+		body.parts = make([][]Call_Part, len(member.calls), context.temp_allocator)
 		for call, at in member.calls {
-			own.parts[at] = call_parts(c, program.bodies[index].symbol, call, open = false)
+			body.parts[at] = call_parts(c, program.bodies[index].symbol, call, open = false)
 		}
 	}
 	return facts, true
@@ -217,17 +220,17 @@ collect_thread_facts :: proc(k: ^Checker, wanted: []bool) -> (facts: []Thread_Bo
 
 // One body's own facts, in `allocator`.
 @(private = "file")
-collect_body_facts :: proc(k: ^Checker, literal: ^Expr_Proc, own: ^Thread_Body, allocator: mem.Allocator) {
+collect_body_facts :: proc(k: ^Checker, literal: ^Expr_Proc, body: ^Thread_Body, allocator: mem.Allocator) {
 	c := k.c
 	defer free_all(c.analysis_allocator)
 	graph := build_flow_graph(k, literal, .Prov_Summary)
 	handle := runtime_handle_operation(c, literal.symbol)
-	own.use = graph.allocator_use
+	body.own.use = graph.allocator_use
 	if handle {
-		unknown_as_receiver(&own.use)
+		unknown_as_receiver(&body.own.use)
 	}
-	own.calls = make([]Effect_Call, len(graph.effect_calls), allocator)
-	own.parts = make([][]Call_Part, len(graph.effect_calls), allocator)
+	body.calls = make([]Effect_Call, len(graph.effect_calls), allocator)
+	body.parts = make([][]Call_Part, len(graph.effect_calls), allocator)
 	for call, position in graph.effect_calls {
 		kept := call
 		kept.args = nil
@@ -235,12 +238,12 @@ collect_body_facts :: proc(k: ^Checker, literal: ^Expr_Proc, own: ^Thread_Body, 
 		if handle {
 			handle_call_regions(c, &kept, allocator)
 		}
-		own.calls[position] = kept
-		own.parts[position] = slice.clone(call_parts(c, literal.symbol, kept, open = false), allocator)
+		body.calls[position] = kept
+		body.parts[position] = slice.clone(call_parts(c, literal.symbol, kept, open = false), allocator)
 	}
 	// Solved last: the solve's storage is the graph's.
-	own.lends = make([dynamic]Lent_Global, allocator)
-	body_global_reach(k, graph, own)
+	body.lends = make([dynamic]Lent_Global, allocator)
+	body_global_reach(k, graph, body)
 }
 
 // design.md "Globals while tasks run": the globals whose
@@ -250,7 +253,7 @@ collect_body_facts :: proc(k: ^Checker, literal: ^Expr_Proc, own: ^Thread_Body, 
 // global's own storage when that holds carriers, or the global's own slot,
 // which another call may have refilled. A `@(synchronized)` variable's package
 // vouches for every access through it.
-body_global_reach :: proc(k: ^Checker, graph: ^Flow_Graph, own: ^Thread_Body) {
+body_global_reach :: proc(k: ^Checker, graph: ^Flow_Graph, body: ^Thread_Body) {
 	state := Prov_Solve{graph = graph, k = k}
 	if !prepare_state(&state) {
 		return
@@ -264,7 +267,7 @@ body_global_reach :: proc(k: ^Checker, graph: ^Flow_Graph, own: ^Thread_Body) {
 			#partial switch event.kind {
 			case .Reach, .Escape, .Retain, .Publish:
 				for slot in event.sources {
-					note_reached_globals(&state, slot, event.span, &own.reach, event.kind == .Reach ? nil : &own.lends)
+					note_reached_globals(&state, slot, event.span, &body.own.reach, event.kind == .Reach ? nil : &body.lends)
 				}
 			}
 			run_prov_event(&state, event)
@@ -383,41 +386,44 @@ settle_thread_facts :: proc(c: ^Compiler, facts: []Thread_Body, built: []bool) {
 		grew := false
 		for call, position in body.calls {
 			for part in body.parts[position] {
-				reached := &facts[part.body]
-				via := program.bodies[part.body].symbol
-				for effect in (reached.whole_reach.list if part.whole else reached.reach.list) {
-					source := Effect_Source{via = via, span = call.span, precision = effect.source.precision}
-					grew |= add_global_effect(&body.reach, effect.global, source)
-				}
-				use := reached.whole_use if part.whole else reached.use
+				reached := &facts[part.body].whole if part.whole else &facts[part.body].own
+				grew |= join_reach_via(&body.own.reach, reached.reach, program.bodies[part.body].symbol, call.span)
+				use: Region_Set
 				if part.callback >= 0 {
-					use = callback_allocator_use(use, facts[part.via].regions[part.callback], call.regions)
+					use = callback_allocator_use(reached.use, facts[part.via].regions[part.callback], call.regions)
 				} else {
-					use = substituted_region(use, call.regions, direct = !part.whole)
+					use = substituted_region(reached.use, call.regions, direct = !part.whole)
 				}
-				grew |= merge_allocator_use(&body.use, use)
+				grew |= merge_allocator_use(&body.own.use, use)
 			}
 			grew |= note_callback_regions(c, facts, index, call)
 		}
-		for reached in body.reach.list {
-			grew |= add_global_effect(&body.whole_reach, reached.global, reached.source)
+		for reached in body.own.reach.list {
+			grew |= add_global_effect(&body.whole.reach, reached.global, reached.source)
 		}
-		grew |= merge_allocator_use(&body.whole_use, body.use)
+		grew |= merge_allocator_use(&body.whole.use, body.own.use)
 		summary := c.callback_summaries[program.bodies[index].symbol]
 		for part in settle.closing[index] {
-			via := program.bodies[part.body].symbol
-			span := summary.called[part.callback].span
-			for reached in facts[part.body].whole_reach.list {
-				source := Effect_Source{via = via, span = span, precision = reached.source.precision}
-				grew |= add_global_effect(&body.whole_reach, reached.global, source)
-			}
+			reached := &facts[part.body].whole
+			grew |= join_reach_via(&body.whole.reach, reached.reach, program.bodies[part.body].symbol, summary.called[part.callback].span)
 			given := []Region_Set{body.regions[part.callback]}
-			grew |= merge_allocator_use(&body.whole_use, substituted_region(facts[part.body].whole_use, given, direct = false))
+			grew |= merge_allocator_use(&body.whole.use, substituted_region(reached.use, given, direct = false))
 		}
 		if grew {
 			part_fixpoint_grew(&settle, index)
 		}
 	}
+}
+
+// Adds what `from`, the reach of the body `via`, reaches to that of a body that runs it at
+// `span`; returns whether that grew.
+@(private = "file")
+join_reach_via :: proc(into: ^Effect_List, from: Effect_List, via: Symbol_Id, span: Span) -> bool {
+	grew := false
+	for reached in from.list {
+		grew |= add_global_effect(into, reached.global, {via, span, reached.source.precision})
+	}
+	return grew
 }
 
 // What one call passes the callbacks the body received: a call through one
