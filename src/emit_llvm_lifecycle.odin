@@ -167,7 +167,6 @@ emit_clone_call :: proc(
 emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	subject := symbol.params[0]
 	operations := emit_lifecycle(e, subject)
-	value_type := llvm_type(e, subject)
 	result := symbol.result
 	open_synth_function(e, symbol, name)
 	begin_generated_frame(e, name)
@@ -189,14 +188,14 @@ emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		// managed: it still needs a retain.)
 		emit_ret_alloc_result(e, result, "false", subject_value)
 	} else if info != nil && info.kind == .Union {
-		emit_union_try_clone_body(e, subject, info, result, value_type, subject_value)
+		emit_union_try_clone_body(e, subject, info, result, subject_value)
 	} else if operations.intrinsic || operations.boxed {
 		// `string`, `[dynamic]T`, `map[K]V` and `Box(T)` carry a `try_clone` whose
 		// body is the same intrinsic copy the implicit paths use.
 		value, ok := try_clone_value(e, subject, spill(e, subject, subject_value), "%arg1", zeroed = true)
 		emit_ret(e, result, emit_alloc_result(e, result, not_i1(e, ok), value))
 	} else {
-		emit_fieldwise_try_clone_body(e, subject, info, result, value_type, subject_value)
+		emit_fieldwise_try_clone_body(e, subject, info, result, subject_value)
 	}
 }
 
@@ -206,16 +205,13 @@ emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 // incomplete result, whose own drop hook must not run. A large copy is built in
 // the caller's result, which holds its payload at its start.
 @(private = "file")
-emit_fieldwise_try_clone_body :: proc(
-	e: ^Emitter, subject: Type_Id, info: ^Type_Info, result: Type_Id, value_type: string,
-	subject_value: string,
-) {
+emit_fieldwise_try_clone_body :: proc(e: ^Emitter, subject: Type_Id, info: ^Type_Info, result: Type_Id, subject_value: string) {
 	self := value_address(e, subject, subject_value)
 	in_place := returns_sret(e, result, false)
-	out := in_place ? "%sret" : alloca(e, value_type)
+	out := in_place ? "%sret" : alloca(e, llvm_type(e, subject))
 	store(e, in_place ? result : subject, "zeroinitializer", out)
 	if info != nil && info.kind == .Array {
-		guard := emit_clone_elements(e, info.element, self, out, fmt.aprintf("%d", info.count), subject, out, nil, result)
+		guard := emit_clone_elements(e, info.element, self, out, fmt.aprintf("%d", info.count), result)
 		finish_temporary_drop(e, guard)
 	} else {
 		emit_clone_record_parts(e, subject, self, out, result)
@@ -398,13 +394,9 @@ emit_drop_record_part :: proc(e: ^Emitter, record: Type_Id, base: string, index:
 // Clones the first `total` elements from `source` in one runtime loop. A cursor
 // counts the completed elements, and so is also their registration, which the
 // caller clears once what holds them is complete. A failure drops exactly the
-// progress the cursor holds, then `built_parts`, the parts of `record` at `out`
-// finished before these, and returns the error.
+// progress the cursor holds, and returns the error.
 @(private = "file")
-emit_clone_elements :: proc(
-	e: ^Emitter, element: Type_Id, source, destination, total: string,
-	record: Type_Id, out: string, built_parts: []Deferred, result: Type_Id,
-) -> Deferred {
+emit_clone_elements :: proc(e: ^Emitter, element: Type_Id, source, destination, total: string, result: Type_Id) -> Deferred {
 	element_llvm := llvm_type(e, element)
 	cursor := new_counter(e)
 	guard := register_array_cleanup(e, element, destination, "", cursor)
@@ -419,7 +411,6 @@ emit_clone_elements :: proc(
 		place_label(e, fail)
 		finish_temporary_drop(e, guard)
 		emit_drop_elements_reversed(e, element, destination, loop.index)
-		drop_built_parts(e, record, out, built_parts)
 		emit_ret_alloc_result(e, result, "true", error = error)
 		place_label(e, ok)
 	}
@@ -632,10 +623,7 @@ emit_union_drop :: proc(e: ^Emitter, type: Type_Id, info: ^Type_Info, address: s
 // Each managed variant clones its one payload and rebuilds the union; there is
 // no partial result to unwind.
 @(private = "file")
-emit_union_try_clone_body :: proc(
-	e: ^Emitter, subject: Type_Id, info: ^Type_Info, result: Type_Id, value_type: string,
-	subject_value: string,
-) {
+emit_union_try_clone_body :: proc(e: ^Emitter, subject: Type_Id, info: ^Type_Info, result: Type_Id, subject_value: string) {
 	self := value_address(e, subject, subject_value)
 	tag := emit_union_tag(e, subject, subject_value)
 	copied := new_label(e, "unionclone.copied")
@@ -647,7 +635,7 @@ emit_union_try_clone_body :: proc(
 			continue
 		}
 		place_label(e, hits[index])
-		source := gep_field(e, value_type, self, 0)
+		source := gep_field(e, llvm_type(e, subject), self, 0)
 		cloned, failed, error := emit_part_clone(e, variant, source)
 		if failed != "" {
 			broke, ok := new_label(e, "unionclone.failed"), new_label(e, "unionclone.ok")

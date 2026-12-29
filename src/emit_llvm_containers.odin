@@ -315,18 +315,17 @@ make_map_entry_slots :: proc(e: ^Emitter, element: Type_Id, value := "") -> Map_
 	return slots
 }
 
-// The entry `emit_map_entry` found, and the value to store there, kept in `slots`
+// Keeps the entry `emit_map_entry` found, and the value to store there, in `slots`
 // across the check for a failed insertion: a value that crossed the branch would take
 // a stack slot of its own at `-opt=none`, one per entry of a long literal. What a
 // guard holds is not always the value, as a destructured union widens after it.
 @(private = "file")
-park_map_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, place, value: string) -> string {
+park_map_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, place, value: string) {
 	store_scalar(e, "ptr", place, slots.place)
 	store(e, element, value, slots.value)
-	return slots.value
 }
 
-// Stores the value at `value_place` into the map entry `park_map_entry` kept,
+// Stores the value waiting in `slots` into the map entry `park_map_entry` kept,
 // which then owns it in place of `guard`. A new entry holds inert bytes; an
 // existing one's old value is moved out and dropped only once the entry holds the
 // new one, so a panicking drop hook leaves the map no value to drop again
@@ -334,13 +333,13 @@ park_map_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, pl
 // bytes harms nothing, so only the drop branches, and nothing this block computes
 // is used after it.
 @(private = "file")
-emit_store_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, value_place: string, guard: Deferred) {
+emit_store_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, guard: Deferred) {
 	place := load(e, "ptr", slots.place)
 	managed := emit_lifecycle(e, element).managed
 	if managed {
 		store(e, element, load_temporary(e, element, place), slots.old)
 	}
-	store(e, element, load_temporary(e, element, value_place), place)
+	store(e, element, load_temporary(e, element, slots.value), place)
 	finish_temporary_drop(e, guard)
 	if !managed {
 		return
@@ -701,7 +700,7 @@ emit_synth_map_try_insert :: proc(e: ^Emitter, body: Container_Body) {
 	emit_ret(e, symbol.result, emit_alloc_result(e, symbol.result, "true"))
 
 	place_label(e, ok_label)
-	emit_store_entry(e, element, slots, staged, guard)
+	emit_store_entry(e, element, slots, guard)
 	emit_ret(e, symbol.result, emit_alloc_result(e, symbol.result, "false"))
 }
 
@@ -817,7 +816,7 @@ emit_map_insert_store :: proc(e: ^Emitter, destination: Map_Assignment_Destinati
 	element := container_element(e.c, container)
 	ops := container_ops_global(e, container)
 	place := emit_map_entry(e, ops, header, key_slot, destination.slots.inserted)
-	value_place := park_map_entry(e, element, destination.slots, place, value)
+	park_map_entry(e, element, destination.slots, place, value)
 	missing := is_null(e, place)
 	fail_label, store_label := new_label(e, "mset.fail"), new_label(e, "mset.store")
 	branch_if(e, missing, fail_label, store_label)
@@ -825,7 +824,7 @@ emit_map_insert_store :: proc(e: ^Emitter, destination: Map_Assignment_Destinati
 	emit_alloc_failure(e, header)
 	place_label(e, store_label)
 	// The map owns the value before a user key destructor can panic.
-	emit_store_entry(e, element, destination.slots, value_place, guard)
+	emit_store_entry(e, element, destination.slots, guard)
 	drop_temporary_value(e, destination.key_cleanup)
 }
 

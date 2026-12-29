@@ -14,10 +14,6 @@ emit_simd_splat :: proc(e: ^Emitter, value: string, vector: Type_Id) -> string {
 	return emit_value(e, "shufflevector %s %s, %s poison, <%d x i32> zeroinitializer", llvm, one, llvm, info.count)
 }
 
-simd_is_mask :: proc(e: ^Emitter, info: ^Type_Info) -> bool {
-	return type_is_boolean(e.c, info.element)
-}
-
 emit_simd_binary :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
 	left := emit_expr(e, v.lhs)
 	right := emit_expr(e, v.rhs)
