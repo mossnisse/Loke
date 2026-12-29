@@ -322,18 +322,24 @@ carrier_leaves :: proc(c: ^Compiler, type: Type_Id, out: ^[dynamic]Type_Id, walk
 		append(out, type)
 		return
 	}
-	info := underlying_info(c, type)
-	if info == nil || !type_carries_borrow(c, type).any {
+	if !type_carries_borrow(c, type).any {
 		return
 	}
 	walking[type] = true
-	if payload := shared_payload_type(c, type); payload != INVALID_TYPE {
-		carrier_leaves(c, payload, out, walking)
-		return
-	}
-	for part in type_owned_parts(c, info) {
+	for part in types_held(c, type) {
 		carrier_leaves(c, part, out, walking)
 	}
+}
+
+// The types of what a value of `type` holds: its parts, or the payload of a shared
+// handle, which it reaches through a pointer its type does not show.
+@(private = "file")
+types_held :: proc(c: ^Compiler, type: Type_Id) -> []Type_Id {
+	if payload := shared_payload_type(c, type); payload != INVALID_TYPE {
+		return slice.clone([]Type_Id{payload}, context.temp_allocator)
+	}
+	info := underlying_info(c, type)
+	return type_owned_parts(c, info) if info != nil else nil
 }
 
 // `carrier_leaves` of one type.
@@ -359,25 +365,14 @@ carrier_reach_walk :: proc(c: ^Compiler, type: Type_Id, visiting: ^map[Type_Id]b
 	if type_is_carrier(c, type) {
 		return Carrier_Reach{any = true, mutable = carrier_is_mutable(c, type)}
 	}
-	info := underlying_info(c, type)
-	if info == nil {
-		return {}
-	}
 	visiting[type] = true
 	out: Carrier_Reach
-	if payload := shared_payload_type(c, type); payload != INVALID_TYPE {
-		return carrier_reach_walk(c, payload, visiting)
-	}
-	for part in type_owned_parts(c, info) {
-		carrier_reach_join(&out, carrier_reach_walk(c, part, visiting))
+	for part in types_held(c, type) {
+		reach := carrier_reach_walk(c, part, visiting)
+		out.any ||= reach.any
+		out.mutable ||= reach.mutable
 	}
 	return out
-}
-
-@(private = "file")
-carrier_reach_join :: proc(into: ^Carrier_Reach, from: Carrier_Reach) {
-	into.any ||= from.any
-	into.mutable ||= from.mutable
 }
 
 // How many loads through a value of this type can still read a borrow: 1 for
@@ -636,13 +631,7 @@ type_holds :: proc(c: ^Compiler, type, inner: Type_Id, holds: ^map[[2]Type_Id]bo
 		if type_is_carrier(c, reached[index]) {
 			continue
 		}
-		parts: []Type_Id
-		if payload := shared_payload_type(c, reached[index]); payload != INVALID_TYPE {
-			parts = slice.clone([]Type_Id{payload}, context.temp_allocator)
-		} else if info := type_of(c, reached[index]); info != nil {
-			parts = type_owned_parts(c, info)
-		}
-		for part in parts {
+		for part in types_held(c, reached[index]) {
 			under := type_underlying(c, part)
 			if under == inner {
 				found = true
@@ -682,10 +671,7 @@ type_may_lead_to :: proc(c: ^Compiler, type, inner: Type_Id) -> bool {
 		if info == nil {
 			return true
 		}
-		parts := type_owned_parts(c, info)
-		if payload := shared_payload_type(c, reached[index]); payload != INVALID_TYPE {
-			parts = slice.clone([]Type_Id{payload}, context.temp_allocator)
-		}
+		parts := types_held(c, reached[index])
 		#partial switch info.kind {
 		case .Raw_Pointer, .C_Pointer, .Proc, .Dyn, .Allocator:
 			return true
