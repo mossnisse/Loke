@@ -8,9 +8,7 @@ import "core:fmt"
 
 @(private)
 emit_ptr_len :: proc(e: ^Emitter, storage, data, length: string) -> string {
-	first := insert(e, storage, "undef", "ptr", data, SLICE_DATA)
-	out := insert(e, storage, first, "i64", length, SLICE_LEN)
-	return out
+	return build_aggregate(e, storage, {SLICE_DATA, "ptr", data}, {SLICE_LEN, "i64", length})
 }
 
 // A `string` borrowed as a `string_view`: the owning word is dropped.

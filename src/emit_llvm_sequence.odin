@@ -86,9 +86,7 @@ emit_synth_split :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	rest_count := emit_value(e, "sub i64 %s, %%arg1", count)
 	left := emit_ptr_len(e, header, data, "%arg1")
 	right := emit_ptr_len(e, header, rest, rest_count)
-	value := insert(e, halves, "undef", header, left, 0)
-	value = insert(e, halves, value, header, right, 1)
-	emit_ret(e, symbol.result, value)
+	emit_ret(e, symbol.result, build_aggregate(e, halves, {0, header, left}, {1, header, right}))
 }
 
 // standard-library.md "Chunks of a mutable slice": the view over the receiver, after the
@@ -102,9 +100,8 @@ emit_synth_chunks :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 
 	not_positive := emit_value(e, "icmp slt i64 %%arg1, 1")
 	panic_if(e, not_positive, "bounds", "chunk length must be positive")
-	value := insert(e, chunks, "undef", header, synth_receiver_value(e, symbol), CHUNKS_REST)
-	value = insert(e, chunks, value, "i64", "%arg1", CHUNKS_SIZE)
-	emit_ret(e, symbol.result, value)
+	rest := synth_receiver_value(e, symbol)
+	emit_ret(e, symbol.result, build_aggregate(e, chunks, {CHUNKS_REST, header, rest}, {CHUNKS_SIZE, "i64", "%arg1"}))
 }
 
 // `next` for `chunks_mut`: the next `size` elements of what is left, or all of

@@ -23,8 +23,7 @@ emit_dyn_value :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 // A view's two words, built in fresh storage.
 @(private)
 dyn_view_value :: proc(e: ^Emitter, storage, data, second: string) -> string {
-	first := insert(e, storage, "undef", "ptr", data, DYN_DATA)
-	return insert(e, storage, first, "ptr", second, DYN_WITNESS)
+	return build_aggregate(e, storage, {DYN_DATA, "ptr", data}, {DYN_WITNESS, "ptr", second})
 }
 
 // design.md "Variadic parameters": the view a `..dyn I` pack holds of a value,

@@ -12,10 +12,16 @@ emit_range_value :: proc(e: ^Emitter, v: ^Expr_Range, as_type: Type_Id) -> strin
 	low := emit_expr(e, v.lo)
 	high := emit_expr(e, v.hi)
 	closed := v.op == .Range_Incl ? "true" : "false"
-	storage := llvm_type(e, as_type)
-	step1 := insert(e, storage, "undef", element, low, RANGE_LOW)
-	step2 := insert(e, storage, step1, element, high, RANGE_HIGH)
-	return insert(e, storage, step2, "i1", closed, RANGE_CLOSED)
+	return build_aggregate(
+		e, llvm_type(e, as_type), {RANGE_LOW, element, low}, {RANGE_HIGH, element, high}, {RANGE_CLOSED, "i1", closed},
+	)
+}
+
+// The parts of `value`, a stored range of `type`.
+@(private = "file")
+range_parts :: proc(e: ^Emitter, type: Type_Id, value: string) -> (low, high, closed: string) {
+	storage := llvm_type(e, type)
+	return extract(e, storage, value, RANGE_LOW), extract(e, storage, value, RANGE_HIGH), extract(e, storage, value, RANGE_CLOSED, "i1")
 }
 
 // design.md "Ranges": evaluates x, then r, once each.
@@ -24,11 +30,7 @@ emit_range_membership :: proc(e: ^Emitter, v: ^Expr_Binary) -> string {
 	range := expr_base(v.rhs).type
 	element := type_of(e.c, range).element
 	x := emit_expr(e, v.lhs)
-	value := emit_expr(e, v.rhs)
-	storage := llvm_type(e, range)
-	low := extract(e, storage, value, RANGE_LOW)
-	high := extract(e, storage, value, RANGE_HIGH)
-	closed := extract(e, storage, value, RANGE_CLOSED, "i1")
+	low, high, closed := range_parts(e, range, emit_expr(e, v.rhs))
 	above := emit_compare(e, .Lt_Eq, element, low, x)
 	below := emit_compare(e, .Lt, element, x, high)
 	at := emit_compare(e, .Eq_Eq, element, x, high)
@@ -401,11 +403,7 @@ emit_range_foreach :: proc(e: ^Emitter, s: ^Stmt_Foreach) {
 		high = emit_expr(e, written.hi)
 		closed = written.op == .Range_Incl ? "true" : "false"
 	} else {
-		range_type := llvm_type(e, expr_base(s.iterable).type)
-		value := emit_expr(e, s.iterable)
-		low = extract(e, range_type, value, RANGE_LOW)
-		high = extract(e, range_type, value, RANGE_HIGH)
-		closed = extract(e, range_type, value, RANGE_CLOSED, "i1")
+		low, high, closed = range_parts(e, expr_base(s.iterable).type, emit_expr(e, s.iterable))
 	}
 	// A nonempty open range has `high > low`, so `high - 1` does not wrap.
 	open_last := emit_value(e, "sub %s %s, 1", element, high)
@@ -653,16 +651,17 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		case:
 			index = extract(e, source, self, SLICE_LEN)
 		}
-		first := insert(e, iterator, "undef", view_type, view, ITER_ARRAY_DATA)
-		second := insert(e, iterator, first, "i64", reversed ? index : "0", ITER_ARRAY_INDEX)
-		out = insert(e, iterator, second, "i1", reversed ? "true" : "false", ITER_ARRAY_REVERSED)
+		out = build_aggregate(
+			e, iterator, {ITER_ARRAY_DATA, view_type, view}, {ITER_ARRAY_INDEX, "i64", reversed ? index : "0"},
+			{ITER_ARRAY_REVERSED, "i1", reversed ? "true" : "false"},
+		)
 
 	case .Map_Iter, .Map_View_Iter:
 		// `{ table, 0 }`. A view already is the table pointer; a null table is the
 		// empty map, which the runtime's scan finishes at once.
 		field := symbol.synth == .Map_View_Iter ? VIEW_SOURCE : CONTAINER_STORAGE
-		first := insert(e, iterator, "undef", "ptr", extract(e, source, self, field), ITER_MAP_TABLE)
-		out = insert(e, iterator, first, "i64", "0", ITER_MAP_CURSOR)
+		table := extract(e, source, self, field)
+		out = build_aggregate(e, iterator, {ITER_MAP_TABLE, "ptr", table}, {ITER_MAP_CURSOR, "i64", "0"})
 
 	case .Text_Iter:
 		// A `string`, a `string_view` and the rune-offset view all hold `{ data, len }`.
@@ -672,19 +671,15 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		} else {
 			view = string_as_view(e, source, self)
 		}
-		first := insert(e, iterator, "undef", STRING_VIEW_TYPE, view, ITER_TEXT_VIEW)
-		out = insert(e, iterator, first, "i64", "0", ITER_TEXT_OFFSET)
+		out = build_aggregate(e, iterator, {ITER_TEXT_VIEW, STRING_VIEW_TYPE, view}, {ITER_TEXT_OFFSET, "i64", "0"})
 
 	case:
 		element := llvm_type(e, type_of(e.c, symbol.params[0]).element)
-		low := extract(e, source, self, RANGE_LOW)
-		high := extract(e, source, self, RANGE_HIGH)
-		closed := extract(e, source, self, RANGE_CLOSED, "i1")
-		current, bound := reversed ? high : low, reversed ? low : high
-		step1 := insert(e, iterator, "undef", element, current, ITER_RANGE_CURRENT)
-		step2 := insert(e, iterator, step1, element, bound, ITER_RANGE_HIGH)
-		step3 := insert(e, iterator, step2, "i1", closed, ITER_RANGE_CLOSED)
-		out = insert(e, iterator, step3, "i1", reversed ? "true" : "false", ITER_RANGE_REVERSED)
+		low, high, closed := range_parts(e, symbol.params[0], self)
+		out = build_aggregate(
+			e, iterator, {ITER_RANGE_CURRENT, element, reversed ? high : low}, {ITER_RANGE_HIGH, element, reversed ? low : high},
+			{ITER_RANGE_CLOSED, "i1", closed}, {ITER_RANGE_REVERSED, "i1", reversed ? "true" : "false"},
+		)
 	}
 	emit_ret(e, symbol.result, out)
 }
@@ -843,8 +838,7 @@ emit_synth_text_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	value := load(e, "i32", decoded)
 	if symbol.synth == .Rune_Offsets_Next {
 		record := llvm_type(e, yielded)
-		built := insert(e, record, "undef", "i32", value, ELEMENT_FIRST)
-		value = insert(e, record, built, "i64", offset, ELEMENT_SECOND)
+		value = build_aggregate(e, record, {ELEMENT_FIRST, "i32", value}, {ELEMENT_SECOND, "i64", offset})
 	}
 	emit_ret(e, option, emit_option_some(e, option, value))
 

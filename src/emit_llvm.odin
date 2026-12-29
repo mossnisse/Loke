@@ -749,6 +749,23 @@ insert :: proc(e: ^Emitter, aggregate, into, field_type, value: string, index: i
 	)
 }
 
+// A member of an aggregate: its index, its first-class type, and its value.
+@(private)
+Aggregate_Member :: struct {
+	index:       int,
+	type, value: string,
+}
+
+// A value of the LLVM struct type `aggregate`, from all its members.
+@(private)
+build_aggregate :: proc(e: ^Emitter, aggregate: string, members: ..Aggregate_Member) -> string {
+	built := "undef"
+	for member in members {
+		built = insert(e, aggregate, built, member.type, member.value, member.index)
+	}
+	return built
+}
+
 // Makes `b` the builder lines are written to, forgetting the newest `load`:
 // `Loaded_Value.end` is an offset into the builder `b` replaces.
 @(private)
