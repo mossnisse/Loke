@@ -762,10 +762,7 @@ emit_synth_slice_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	forward_live := emit_value(e, "icmp slt i64 %s, %s", index, bound)
 	reverse_live := emit_value(e, "icmp sgt i64 %s, 0", index)
 	live := emit_value(e, "select i1 %s, i1 %s, i1 %s", reversed, reverse_live, forward_live)
-	yield_label, stop_label := new_label(e, "next.yield"), new_label(e, "next.stop")
-	branch_if(e, live, yield_label, stop_label)
-
-	place_label(e, yield_label)
+	stop_label := enter_if(e, live, "next.yield", "next.stop")
 	base := extract(e, stored, slice, SLICE_DATA)
 	previous := emit_value(e, "sub i64 %s, 1", index)
 	at := emit_value(e, "select i1 %s, i64 %s, i64 %s", reversed, previous, index)
@@ -795,10 +792,7 @@ emit_synth_map_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	cursor_ptr := gep_field(e, iterator, "%arg0", ITER_MAP_CURSOR)
 	cursor := load(e, "i64", cursor_ptr)
 	finished, key_out, value_out := map_scan_step(e, table, ops, cursor, cursor_ptr)
-	yield_label, stop_label := new_label(e, "next.yield"), new_label(e, "next.stop")
-	branch_if(e, finished, stop_label, yield_label)
-
-	place_label(e, yield_label)
+	stop_label := enter_unless(e, finished, "next.yield", "next.stop")
 	out := ""
 	#partial switch symbol.synth {
 	case .Map_Keys_Next:
@@ -828,10 +822,7 @@ emit_synth_text_next :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	offset_ptr := gep_field(e, iterator, "%arg0", ITER_TEXT_OFFSET)
 	offset := load(e, "i64", offset_ptr)
 	at_end := text_at_end(e, offset, length)
-	yield_label, stop_label := new_label(e, "next.yield"), new_label(e, "next.stop")
-	branch_if(e, at_end, stop_label, yield_label)
-
-	place_label(e, yield_label)
+	stop_label := enter_unless(e, at_end, "next.yield", "next.stop")
 	decoded := alloca(e, "i32")
 	used := emit_decode_rune(e, data, length, offset, decoded)
 	advance_text(e, offset_ptr, offset, used)
@@ -881,9 +872,7 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	case .Indexed_Next, .Copied_Next:
 		iterator := gep_field(e, llvm_type(e, source), "%arg0", ITER_ADAPTER_INNER)
 		inner_option, ok, slot := emit_next_call(e, symbol.iteration_target, iterator)
-		yielded, stopped := new_label(e, "adapter.yield"), new_label(e, "adapter.stop")
-		branch_if(e, ok, yielded, stopped)
-		place_label(e, yielded)
+		stopped := enter_if(e, ok, "adapter.yield", "adapter.stop")
 		handed := option_payload(e.c, inner_option)
 		payload := load_place(e, handed, slot)
 		item := option_payload(e.c, symbol.result)

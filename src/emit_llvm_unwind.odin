@@ -449,9 +449,7 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 		}
 		address := unwind_live_address(e, index)
 		flag := load(e, "i1", address)
-		run, skip := new_label(e, "unwind.run"), new_label(e, "unwind.skip")
-		branch_if(e, flag, run, skip)
-		place_label(e, run)
+		skip := enter_if(e, flag, "unwind.run", "unwind.skip")
 		store_scalar(e, "i1", "false", address)
 		emit_replay_action(e, u.actions[index], env)
 		place_label(e, skip)

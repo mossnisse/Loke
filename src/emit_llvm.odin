@@ -978,6 +978,25 @@ branch_if_unlikely :: proc(e: ^Emitter, cond: string, then_label, else_label: st
 	e.terminated = true
 }
 
+// Opens the block that runs only where the `i1` `cond` holds. Answers the label of
+// what comes after it, which the caller places.
+@(private)
+enter_if :: proc(e: ^Emitter, cond, body, after: string) -> string {
+	body_label, after_label := new_label(e, body), new_label(e, after)
+	branch_if(e, cond, body_label, after_label)
+	place_label(e, body_label)
+	return after_label
+}
+
+// `enter_if` where `cond` does not hold.
+@(private)
+enter_unless :: proc(e: ^Emitter, cond, body, after: string) -> string {
+	body_label, after_label := new_label(e, body), new_label(e, after)
+	branch_if(e, cond, after_label, body_label)
+	place_label(e, body_label)
+	return after_label
+}
+
 // A memoised private function being written, between `begin_thunk` and `end_thunk`.
 @(private)
 Thunk_Emission :: struct {

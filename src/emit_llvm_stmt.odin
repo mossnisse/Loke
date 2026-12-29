@@ -211,7 +211,7 @@ emit_spawn_arguments :: proc(
 		field := spawn_field_address(e, task.frame, frame, spawn_argument_field(task, index))
 		if call_packs(call, index) {
 			pack := symbol_of(e.c, type_of(e.c, task.frame).fields[spawn_argument_field(task, index)]).type
-			emit_spawn_pack(e, task, call, type, pack, field, &owned)
+			emit_spawn_pack(e, call, type, pack, field, &owned)
 			continue
 		}
 		bound: string
@@ -244,7 +244,7 @@ emit_spawn_arguments :: proc(
 // argument; a spread stores the `[]T` it views.
 @(private = "file")
 emit_spawn_pack :: proc(
-	e: ^Emitter, task: ^Spawn_Task, call: ^Expr_Call, slice, pack: Type_Id, record: string, owned: ^[dynamic]Deferred,
+	e: ^Emitter, call: ^Expr_Call, slice, pack: Type_Id, record: string, owned: ^[dynamic]Deferred,
 ) {
 	element := slice_element(e.c, slice)
 	managed := emit_lifecycle(e, element).managed
@@ -612,15 +612,11 @@ drop_displaced :: proc(e: ^Emitter, displaced: Displaced) {
 	if displaced.aside == "" {
 		return
 	}
-	if displaced.live == "" {
-		emit_drop_place(e, displaced.type, displaced.aside)
-		return
-	}
-	run, skip := new_label(e, "replace.drop"), new_label(e, "replace.done")
-	branch_if(e, displaced.live, run, skip)
-	place_label(e, run)
+	skip := displaced.live != "" ? enter_if(e, displaced.live, "replace.drop", "replace.done") : ""
 	emit_drop_place(e, displaced.type, displaced.aside)
-	place_label(e, skip)
+	if skip != "" {
+		place_label(e, skip)
+	}
 }
 
 @(private = "file")

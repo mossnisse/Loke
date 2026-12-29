@@ -85,10 +85,7 @@ emit_entry_failure_report :: proc(e: ^Emitter, entry: string, result, failure: T
 	failed := emit_union_failed(e, under, value)
 	status := alloca(e, "i32")
 	store_scalar(e, "i32", "0", status)
-	report, done := new_label(e, "main.failed"), new_label(e, "main.done")
-	branch_if(e, failed, report, done)
-
-	place_label(e, report)
+	done := enter_if(e, failed, "main.failed", "main.done")
 	// What the program printed comes first, even when both streams are redirected.
 	fmt.sbprintln(&e.b, "  call void @loke_rt_v1_flush_stdout()")
 	writer := emit_stderr_writer(e)
@@ -455,9 +452,7 @@ emit_format_sequence :: proc(e: ^Emitter, element: Type_Id, base, count: string)
 @(private = "file")
 emit_format_separator :: proc(e: ^Emitter, index: string) {
 	first := icmp_zero(e, "i64", index)
-	separator, element := new_label(e, "fmt.sep"), new_label(e, "fmt.element")
-	branch_if(e, first, element, separator)
-	place_label(e, separator)
+	element := enter_unless(e, first, "fmt.sep", "fmt.element")
 	emit_format_literal(e, ", ")
 	place_label(e, element)
 }

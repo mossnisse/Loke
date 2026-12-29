@@ -834,9 +834,7 @@ emit_text_subrange :: proc(e: ^Emitter, v: ^Expr_Slice) -> string {
 @(private = "file")
 emit_code_point_bound_check :: proc(e: ^Emitter, data, bound, length: string) {
 	inside := emit_value(e, "icmp ult i64 %s, %s", bound, length)
-	lead_label, checked_label := new_label(e, "slice.lead"), new_label(e, "slice.checked")
-	branch_if(e, inside, lead_label, checked_label)
-	place_label(e, lead_label)
+	checked_label := enter_if(e, inside, "slice.lead", "slice.checked")
 	lead := load(e, "i8", gep_at(e, "i8", data, bound))
 	masked := emit_value(e, "and i8 %s, -64", lead)
 	continuation := emit_value(e, "icmp eq i8 %s, -128", masked)

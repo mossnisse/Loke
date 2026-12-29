@@ -950,11 +950,7 @@ emit_or_return :: proc(e: ^Emitter, v: ^Expr_Postfix) -> string {
 	slot := value_address(e, operand_type, value)
 	failed := emit_union_failed(e, operand_type, value)
 
-	fail_label := new_label(e, "orreturn.fail")
-	ok_label := new_label(e, "orreturn.ok")
-	branch_if(e, failed, fail_label, ok_label)
-
-	place_label(e, fail_label)
+	ok_label := enter_if(e, failed, "orreturn.fail", "orreturn.ok")
 	if v.failure_exit != nil {
 		// design.md "or_return operator": the failure operand runs only here. A
 		// mapper takes the error, copied out of a place; a replacement leaves a

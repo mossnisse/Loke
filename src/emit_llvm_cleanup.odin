@@ -121,9 +121,7 @@ begin_pack_release :: proc(e: ^Emitter, element: Type_Id, record: string) -> Def
 emit_pack_release :: proc(e: ^Emitter, element: Type_Id, record: string) {
 	block := load(e, "ptr", gep_field(e, PACK_RELEASE_TYPE, record, 1))
 	taken := not_null(e, block)
-	release, done := new_label(e, "pack.release"), new_label(e, "pack.done")
-	branch_if(e, taken, release, done)
-	place_label(e, release)
+	done := enter_if(e, taken, "pack.release", "pack.done")
 	allocator := load(e, "ptr", gep_field(e, PACK_RELEASE_TYPE, record, 0))
 	bytes := load(e, "i64", gep_field(e, PACK_RELEASE_TYPE, record, 2))
 	emit_rt_free_sized(e, allocator, block, bytes, type_align(e.c, element))
@@ -337,9 +335,7 @@ restore_stack :: proc(e: ^Emitter, saved: string) {
 	}
 	pointer := load(e, "ptr", saved)
 	taken := not_null(e, pointer)
-	restore, done := new_label(e, "stack.restore"), new_label(e, "stack.done")
-	branch_if(e, taken, restore, done)
-	place_label(e, restore)
+	done := enter_if(e, taken, "stack.restore", "stack.done")
 	fmt.sbprintfln(&e.b, "  call void @llvm.stackrestore.p0(ptr %s)", pointer)
 	store_scalar(e, "ptr", "null", saved)
 	place_label(e, done)
@@ -741,10 +737,7 @@ run_cleanups :: proc(e: ^Emitter, entries: []Deferred, failed := "") {
 		} else {
 			condition = load(e, "i1", entry.flag)
 		}
-		run := new_label(e, "defer.run")
-		skip := new_label(e, "defer.skip")
-		branch_if(e, condition, run, skip)
-		place_label(e, run)
+		skip := enter_if(e, condition, "defer.run", "defer.skip")
 		if entry.flag != "" {
 			// A conditional temporary's flag is set again only if it is made again.
 			store_scalar(e, "i1", "false", entry.flag)

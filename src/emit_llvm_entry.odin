@@ -153,9 +153,7 @@ emit_test_entry :: proc(e: ^Emitter) {
 	for runner, index in runners {
 		picked := emit_value(e, "icmp eq i64 %s, %d", selected, index)
 		run := combine_or(e, every, picked)
-		body, next := new_label(e, "test.run"), new_label(e, "test.next")
-		branch_if(e, run, body, next)
-		place_label(e, body)
+		next := enter_if(e, run, "test.run", "test.next")
 		if !runner.fallible {
 			fmt.sbprintfln(&e.b, "  call void %s()%s", runner.name, TEST_CALL_ATTRIBUTES)
 			branch(e, next)
@@ -214,9 +212,7 @@ emit_program_init_body :: proc(e: ^Emitter, name: string) {
 	open_function(e, "define internal void %s() noinline", name)
 	go := emit_value(e, "call i32 @loke_rt_v1_provider_init_begin()")
 	run := icmp_zero(e, "i32", go, equal = false)
-	body, done := new_label(e, "init.run"), new_label(e, "init.done")
-	branch_if(e, run, body, done)
-	place_label(e, body)
+	done := enter_if(e, run, "init.run", "init.done")
 
 	if allocator := e.c.providers[.Allocator].factory; allocator != INVALID_SYMBOL {
 		handle := emit_value(e, "call ptr %s()", symbol_name(e, allocator))

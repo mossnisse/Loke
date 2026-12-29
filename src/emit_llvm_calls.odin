@@ -74,9 +74,7 @@ emit_call :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> string {
 	switch kind := call_builtin_kind(e, v); kind {
 	case .Assert:
 		cond := emit_expr(e, v.bound[0])
-		fail, ok := new_label(e, "assert.failed"), new_label(e, "ok")
-		branch_if(e, cond, ok, fail)
-		place_label(e, fail)
+		ok := enter_unless(e, cond, "assert.failed", "ok")
 		emit_formatted_panic(e, v, 1, "assertion failed")
 		place_label(e, ok)
 		return "0"
@@ -287,11 +285,8 @@ emit_make_container :: proc(e: ^Emitter, v: ^Expr_Call, as_type: Type_Id) -> str
 	helper := is_map ? "loke_rt_v1_map_reserve" : "loke_rt_v1_dyn_reserve"
 	status := emit_value(e, "call i32 @%s(ptr %s, ptr %s, i64 %s)", helper, header, container_ops_global(e, checked.type), capacity)
 	failed := icmp_zero(e, "i32", status)
-	fill_label, done_label := new_label(e, "make.fill"), new_label(e, "make.done")
-	branch_if(e, failed, done_label, fill_label)
-
+	done_label := enter_unless(e, failed, "make.fill", "make.done")
 	// Dynamic-array zero values are all-zero bits.
-	place_label(e, fill_label)
 	if !is_map {
 		element := container_element(e.c, checked.type)
 		data := load(e, "ptr", header)

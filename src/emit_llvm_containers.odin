@@ -345,9 +345,7 @@ emit_store_entry :: proc(e: ^Emitter, element: Type_Id, slots: Map_Entry_Slots, 
 		return
 	}
 	is_new := icmp_zero(e, "i32", load(e, "i32", slots.inserted), equal = false)
-	replaced_label, done_label := new_label(e, "mentry.replaced"), new_label(e, "mentry.stored")
-	branch_if(e, is_new, done_label, replaced_label)
-	place_label(e, replaced_label)
+	done_label := enter_unless(e, is_new, "mentry.replaced", "mentry.stored")
 	emit_drop_place(e, element, slots.old)
 	place_label(e, done_label)
 }
@@ -602,9 +600,7 @@ emit_synth_map_lookup_value :: proc(e: ^Emitter, body: Container_Body) {
 	present := not_null(e, found)
 
 	out := alloca(e, body.element_llvm)
-	hit_label, done_label := new_label(e, "mlookup.hit"), new_label(e, "mlookup.done")
-	branch_if(e, present, hit_label, done_label)
-	place_label(e, hit_label)
+	done_label := enter_if(e, present, "mlookup.hit", "mlookup.done")
 	store(e, element, emit_clone_value(e, element, load_temporary(e, element, found)), out)
 	place_label(e, done_label)
 
@@ -708,11 +704,7 @@ emit_synth_map_try_insert :: proc(e: ^Emitter, body: Container_Body) {
 // that failed to enter the container, and answers the label that closes it.
 @(private = "file")
 branch_on_failure :: proc(e: ^Emitter, status: string) -> string {
-	failed := icmp_zero(e, "i32", status)
-	drop_label, kept_label := new_label(e, "cop.failed"), new_label(e, "cop.kept")
-	branch_if(e, failed, drop_label, kept_label)
-	place_label(e, drop_label)
-	return kept_label
+	return enter_if(e, icmp_zero(e, "i32", status), "cop.failed", "cop.kept")
 }
 
 // `key in m`: one probe, no insertion and no value. The key is evaluated, and
@@ -818,9 +810,7 @@ emit_map_insert_store :: proc(e: ^Emitter, destination: Map_Assignment_Destinati
 	place := emit_map_entry(e, ops, header, key_slot, destination.slots.inserted)
 	park_map_entry(e, element, destination.slots, place, value)
 	missing := is_null(e, place)
-	fail_label, store_label := new_label(e, "mset.fail"), new_label(e, "mset.store")
-	branch_if(e, missing, fail_label, store_label)
-	place_label(e, fail_label)
+	store_label := enter_if(e, missing, "mset.fail", "mset.store")
 	emit_alloc_failure(e, header)
 	place_label(e, store_label)
 	// The map owns the value before a user key destructor can panic.

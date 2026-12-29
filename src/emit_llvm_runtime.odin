@@ -504,10 +504,7 @@ panic_if :: proc(e: ^Emitter, cond: string, prefix: string, message: string) {
 
 @(private)
 alloc_failed_if :: proc(e: ^Emitter, cond: string, provider: string, prefix: string) {
-	fail := new_label(e, prefix)
-	ok := new_label(e, "ok")
-	branch_if(e, cond, fail, ok)
-	place_label(e, fail)
+	ok := enter_if(e, cond, prefix, "ok")
 	emit_alloc_failed(e, provider)
 	place_label(e, ok)
 }
