@@ -1266,27 +1266,15 @@ type_is_comparable_walk :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> 
 	// `typeid` is an ordinary runtime scalar. Neither has an ordering.
 	case .Type, .Typeid:
 		return true
-	case .Array:
-		return type_is_comparable_walk(c, info.element, seen)
-	case .Struct:
+	case .Array, .Struct, .Union:
 		// design.md "Capture literals": a callable is called, not compared.
 		// design.md "Uninitialized capacity": storage that holds no value has
 		// nothing to compare.
 		if type_is_capture_record(c, under) || type_info_is_uninit(c, info) {
 			return false
 		}
-		for field in info.fields {
-			symbol := symbol_of(c, field)
-			if symbol == nil || !type_is_comparable_walk(c, symbol.type, seen) {
-				return false
-			}
-		}
-		return true
-	case .Union:
-		// Comparable against another value of the same union when every variant is
-		// itself comparable.
-		for variant in info.variants {
-			if !type_is_comparable_walk(c, variant, seen) {
+		for part in type_owned_parts(c, info) {
+			if !type_is_comparable_walk(c, part, seen) {
 				return false
 			}
 		}
@@ -1383,17 +1371,9 @@ comparison_reads_view :: proc(c: ^Compiler, type: Type_Id) -> bool {
 		#partial switch info.kind {
 		case .String_View:
 			return true
-		case .Array:
-			return walk(c, info.element, seen)
-		case .Struct:
-			for field in info.fields {
-				if symbol := symbol_of(c, field); symbol != nil && walk(c, symbol.type, seen) {
-					return true
-				}
-			}
-		case .Union:
-			for variant in info.variants {
-				if walk(c, variant, seen) {
+		case .Array, .Struct, .Union:
+			for part in type_owned_parts(c, info) {
+				if walk(c, part, seen) {
 					return true
 				}
 			}
@@ -1426,20 +1406,12 @@ own_equalities_walk :: proc(c: ^Compiler, type: Type_Id, out: ^[dynamic]Type_Id,
 	}
 	found := false
 	#partial switch info.kind {
-	case .Array:
-		found = (!called || info.count > 0) && own_equalities_walk(c, info.element, out, seen, called)
-	case .Struct:
-		for field in info.fields {
-			if sym := symbol_of(c, field); sym != nil && own_equalities_walk(c, sym.type, out, seen, called) {
-				found = true
-				if out == nil {
-					break
-				}
-			}
+	case .Array, .Struct, .Union:
+		if called && info.kind == .Array && info.count == 0 {
+			return false
 		}
-	case .Union:
-		for variant in info.variants {
-			if own_equalities_walk(c, variant, out, seen, called) {
+		for part in type_owned_parts(c, info) {
+			if own_equalities_walk(c, part, out, seen, called) {
 				found = true
 				if out == nil {
 					break
