@@ -115,8 +115,6 @@ type_is_enum :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	return underlying_kind(c, id) == .Enum
 }
 
-// The field of a record, or the member of an enum, named `name`. Fields share
-// the namespace members are declared into, so `impl` blocks ask this too.
 // A record or enum of this many members is searched through an index by name,
 // built at its first lookup; a shorter one costs less to scan than to index, and
 // most are. A `switch` naming each of an enum's 40,000 members scanned them
@@ -124,6 +122,8 @@ type_is_enum :: proc(c: ^Compiler, id: Type_Id) -> bool {
 @(private = "file")
 INDEXED_FIELDS :: 32
 
+// The field of a record, or the member of an enum, named `name`. Fields share
+// the namespace members are declared into, so `impl` blocks ask this too.
 field_named :: proc(c: ^Compiler, type: Type_Id, name: Identifier_Id) -> Symbol_Id {
 	underlying := type_underlying(c, type)
 	info := type_of(c, underlying)
