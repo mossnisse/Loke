@@ -741,7 +741,7 @@ write_proc_type_name :: proc(w: ^Type_Name_Writer, info: ^Type_Info) {
 		if index > 0 {
 			type_name_text(w, ", ")
 		}
-		if index < len(info.param_resets) && info.param_resets[index] {
+		if padded_at(info.param_resets, index, false) {
 			type_name_text(w, "@(allocator_reset) ")
 		}
 		switch proc_param_thread_check(info, index) {
@@ -749,12 +749,12 @@ write_proc_type_name :: proc(w: ^Type_Name_Writer, info: ^Type_Info) {
 		case .Regions: type_name_text(w, "@(concurrent_regions) ")
 		case .Crosses: type_name_text(w, "@(cross_thread) ")
 		}
-		if index < len(info.param_escapes) && info.param_escapes[index] != .Result {
+		if escape := padded_at(info.param_escapes, index, Escape_Level.Result); escape != .Result {
 			type_name_text(w, "@(escape=")
-			type_name_text(w, escape_level_name(info.param_escapes[index]))
+			type_name_text(w, escape_level_name(escape))
 			type_name_text(w, ") ")
 		}
-		if index < len(info.param_by_ptr) && info.param_by_ptr[index] {
+		if padded_at(info.param_by_ptr, index, false) {
 			type_name_text(w, "@(by_ptr) ")
 		}
 		#partial switch param_mode_at(info, index) {

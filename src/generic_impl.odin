@@ -63,9 +63,6 @@ Impl_Conflict :: struct {
 // exists to install it on. `alias` is the subject of a block written through a
 // parametric alias, whose view `args` are.
 register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id, args: []Argument, alias: ^Expr_Call = nil) {
-	if template not_in k.c.generic_impls {
-		k.c.generic_impls[template] = make([dynamic]^Generic_Impl, 0, 2, k.c.semantic_allocator)
-	}
 	// Inherent in the template's own package, an extension elsewhere.
 	owner := symbol_of(k.c, template)
 	item.kind = owner != nil && owner.pkg == k.pkg ? .Impl : .Extend
@@ -96,7 +93,7 @@ register_generic_impl :: proc(k: ^Checker, item: ^Item_Impl, template: Symbol_Id
 	block.args_from = item.applies_from
 	register_generic_extension_groups(k, block)
 	mark_growing_methods(k, block)
-	append(&k.c.generic_impls[template], block)
+	append_to_list(&k.c.generic_impls, template, block, k.c.semantic_allocator)
 	item.declared = true
 	// A late block still applies to instances that already exist. An instance
 	// made while it is installed gets it with the other blocks.
@@ -1290,7 +1287,7 @@ enroll_impl_members :: proc(k: ^Checker, pending: Pending_Impl) {
 		// A method whose bound did not hold, or that a more specialized block
 		// replaced, is not part of this instantiation: its body was never
 		// checked, so there is no body to emit.
-		if sym != nil && (sym.bound_excluded || sym.superseded) {
+		if sym != nil && member_left_out(sym) {
 			continue
 		}
 		append(&pkg.instances, Instance_Decl{symbol = d.symbols[0], decl = d})

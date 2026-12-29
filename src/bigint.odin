@@ -561,9 +561,9 @@ integer_set_add :: proc(c: Value_Storage, set: ^Integer_Set, value: Big_Int) -> 
 // integers hash alike.
 @(private = "file")
 bi_hash :: proc(v: Big_Int) -> u64 {
-	hash := u64(0xcbf29ce484222325) ~ u64(v.sign)
+	hash := HASH_OFFSET_BASIS ~ u64(v.sign)
 	for digit in v.digit[:v.used] {
-		hash = (hash ~ u64(digit)) * 0x100000001b3
+		hash = hash_mix(hash, u64(digit))
 	}
 	return hash
 }

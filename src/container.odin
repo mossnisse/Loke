@@ -603,12 +603,10 @@ check_container_value :: proc(k: ^Checker, span: Span, chosen: ^Symbol) {
 	add_notef(k.c, NO_SPAN, "a procedure of your own that calls `%s` can be", name)
 }
 
-// What a container operation requires of its element type, whichever way it is called. A
-// call gives `resize`'s bound `count`.
+// What a container operation requires of its element type, whichever way it is
+// called. A call gives `resize`'s bound `count`.
+@(private = "file")
 check_container_element :: proc(k: ^Checker, span: Span, chosen: ^Symbol, count: Expr = nil) {
-	if chosen.container_op == .None {
-		return
-	}
 	element := container_element(k.c, chosen.params[0])
 	#partial switch chosen.container_op {
 	case .Resize:

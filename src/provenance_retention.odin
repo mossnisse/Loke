@@ -462,7 +462,7 @@ prov_writable_arguments :: proc(graph: ^Flow_Graph, v: ^Expr_Call, proc_type: Ty
 prov_receiver_is_synchronized :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> bool {
 	input := prov_input_call(graph, v)
 	return input.has_receiver && input.receiver == .Borrow && len(v.bound) > 0 && v.bound[0] != nil &&
-	       synchronized_field_within(graph.k.c, prov_type(graph, v.bound[0]), borrowing = true) != nil
+	       synchronized_field_within(graph.k.c, prov_type(graph, v.bound[0]), .Borrow) != nil
 }
 
 // design.md "Retaining a borrow": whether an argument is passed by value and owns

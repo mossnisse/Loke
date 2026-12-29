@@ -2163,7 +2163,7 @@ check_proc :: proc(k: ^Checker, d: ^Decl, literal: ^Expr_Proc) {
 	if symbol == nil {
 		return
 	}
-	if symbol.bound_excluded || symbol.superseded {
+	if member_left_out(symbol) {
 		// Its `where` bound excluded it from this instantiation, or a more
 		// specialized block replaced it.
 		return

@@ -270,7 +270,7 @@ path_names_destination :: proc(c: ^Compiler, path: Carrier_Path) -> bool {
 @(private)
 carrier_names_synchronized :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	info := underlying_info(c, type)
-	return info != nil && (dyn_keeps_arguments(c, info) || synchronized_field_within(c, info.element, borrowing = true) != nil)
+	return info != nil && (dyn_keeps_arguments(c, info) || synchronized_field_within(c, info.element, .Borrow) != nil)
 }
 
 // design.md "Retaining a borrow": whether `info` is a `dyn` view with a slot
@@ -305,7 +305,7 @@ dyn_keeps_arguments :: proc(c: ^Compiler, info: ^Type_Info) -> bool {
 // read-only carrier, or a destination reached further down.
 @(private = "file")
 pointee_reaches_destination :: proc(c: ^Compiler, pointee: Type_Id, visited: ^map[Type_Id]bool, owners: bool) -> bool {
-	if synchronized_field_within(c, pointee, borrowing = !owners, owning = owners) != nil {
+	if synchronized_field_within(c, pointee, owners ? .Owner : .Borrow) != nil {
 		return true
 	}
 	return type_reaches_destination(c, pointee, visited, owners)

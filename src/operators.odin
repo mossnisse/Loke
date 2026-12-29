@@ -782,12 +782,7 @@ settle_pending_operators :: proc(k: ^Checker) {
 defer_delegates :: proc(k: ^Checker, item: ^Item_Impl) {
 	for member in item.members {
 		if _, is_delegate := member.(^Item_Delegate); is_delegate {
-			pending, found := &k.c.pending_delegates[item.subject]
-			if !found {
-				_, pending, _, _ = map_entry(&k.c.pending_delegates, item.subject)
-				pending^ = make([dynamic]Pending_Block, 0, 1, k.c.semantic_allocator)
-			}
-			append(pending, Pending_Block{item, k.location})
+			append_to_list(&k.c.pending_delegates, item.subject, Pending_Block{item, k.location}, k.c.semantic_allocator)
 			return
 		}
 	}

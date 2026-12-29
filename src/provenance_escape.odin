@@ -613,7 +613,7 @@ prov_leave_region :: proc(graph: ^Flow_Graph, argument: Value_Id, region, owned:
 	c := graph.k.c
 	value := prov_value(graph, argument)
 	if address, ok := value.form.(Prov_Form_Unary); ok && address.op == .Amp &&
-	   (carrier_is_mutable(c, value.type) || synchronized_field_within(c, prov_value(graph, address.operand).type, owning = true) != nil) {
+	   (carrier_is_mutable(c, value.type) || synchronized_field_within(c, prov_value(graph, address.operand).type, .Owner) != nil) {
 		prov_leave_in_place(graph, address.operand, region, owned, contents)
 		return
 	}

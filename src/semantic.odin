@@ -1088,6 +1088,17 @@ new_field :: proc(c: ^Compiler, name: string, type: Type_Id, index: int, public 
 	})
 }
 
+// The declaration `info` is of: for an instance, its template's.
+declaring_symbol :: proc(c: ^Compiler, info: ^Type_Info) -> ^Symbol {
+	return symbol_of(c, info.instance_of != INVALID_SYMBOL ? info.instance_of : info.symbol)
+}
+
+// Whether an instantiated generic `impl` member is no member after all: its
+// bound does not hold, or a more specialized block replaced it.
+member_left_out :: proc(sym: ^Symbol) -> bool {
+	return sym.bound_excluded || sym.superseded
+}
+
 add_members :: proc(c: ^Compiler, type: Type_Id, added: []Symbol_Id) {
 	info := type_of(c, type)
 	if info == nil || len(added) == 0 {
@@ -1354,9 +1365,18 @@ equal_padded :: proc(a, b: []$T, default: T) -> bool {
 
 // `values[index]`, or `default` past its end: a slice that stops early records
 // the default for the rest.
-@(private = "file")
 padded_at :: proc(values: []$T, index: int, default: T) -> T {
 	return index < len(values) ? values[index] : default
+}
+
+// Appends `item` to the list at `key`, starting one in `allocator` if there is none.
+@(private)
+append_to_list :: proc(lists: ^map[$K][dynamic]$T, key: K, item: T, allocator: mem.Allocator) {
+	_, list, started, _ := map_entry(lists, key)
+	if started {
+		list^ = make([dynamic]T, 0, 2, allocator)
+	}
+	append(list, item)
 }
 
 // Appends `item` unless `list` holds it already; whether it did.
@@ -1469,15 +1489,12 @@ proc_param_escape :: proc(c: ^Compiler, proc_type: Type_Id, index: int) -> Escap
 	// A distinct procedure type has its own nominal identity, but its calling
 	// contract lives on the procedure representation it wraps.
 	info := underlying_info(c, proc_type)
-	if info == nil || index >= len(info.param_escapes) {
-		return .Result
-	}
-	return info.param_escapes[index]
+	return info == nil ? .Result : padded_at(info.param_escapes, index, Escape_Level.Result)
 }
 
 // A parameter's mode, by value when the type records none for it.
 param_mode_at :: proc(info: ^Type_Info, index: int) -> Param_Mode {
-	return info != nil && index < len(info.param_modes) ? info.param_modes[index] : Param_Mode.Value
+	return info == nil ? .Value : padded_at(info.param_modes, index, Param_Mode.Value)
 }
 
 // design.md "Receiver forms": inout and borrowed receivers cross as pointers.
@@ -1595,7 +1612,7 @@ proc_param_crosses_thread :: proc(c: ^Compiler, proc_type: Type_Id, index: int) 
 
 proc_param_resets :: proc(c: ^Compiler, proc_type: Type_Id, index: int) -> bool {
 	info := underlying_info(c, proc_type)
-	return info != nil && index < len(info.param_resets) && info.param_resets[index]
+	return info != nil && padded_at(info.param_resets, index, false)
 }
 
 // The identity of a type made here is its key: everything else in its

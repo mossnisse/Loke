@@ -321,9 +321,10 @@ Compiler :: struct {
 	typeid_values:        map[Type_Id]u64,
 	typeid_frozen:        bool,
 
-	// Iteration (`src/iterate.odin`). Range and iterator types are interned per
-	// element type; contributed procedures are emitted once for the whole
-	// compilation, not per package.
+	// Iteration (`src/iterate.odin`). Range types are interned per element type,
+	// and `iterator_types` holds the iterators that two iterables share: a map's
+	// with its `entries()`, and one for every text type. Contributed procedures are
+	// emitted once for the whole compilation, not per package.
 	range_types:        map[Type_Id]Type_Id,
 	iterator_types:     map[Type_Id]Type_Id,
 	// The container views `entries()`, `keys()`, `values()`, and

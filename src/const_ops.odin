@@ -551,14 +551,8 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 		}
 	case const_is_integral(a) && const_is_integral(b):
 		order = bi_cmp(a.integer, b.integer)
-	case a.kind == .Boolean:
-		if b.kind != .Boolean {
-			return false, false
-		}
-		if op != .Eq_Eq && op != .Not_Eq {
-			return false, false
-		}
-		return (a.boolean == b.boolean) == (op == .Eq_Eq), true
+	case a.kind == .Boolean && b.kind == .Boolean:
+		return equality_answer(op, a.boolean == b.boolean, true)
 	case a.kind == .Nil && b.kind == .Nil:
 		// design.md "Comparison operators": two null addresses are both zero, so
 		// equal, and ordered as equal values are.
@@ -568,29 +562,21 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 		// here, and a refused size is never zero (`const_from_storage`).
 		order = a.kind == .Nil ? -1 : 1
 	case a.kind == .Procedure && b.kind == .Procedure:
-		if op != .Eq_Eq && op != .Not_Eq {
-			return false, false
-		}
-		return (a.procedure == b.procedure) == (op == .Eq_Eq), true
+		return equality_answer(op, a.procedure == b.procedure, true)
 	case a.kind == .Address && b.kind == .Address:
 		// Two spellings may reach one address, as a record and its first field do,
 		// so only the same one is known here.
 		same := a.address.constant == b.address.constant && slice.equal(a.address.path, b.address.path)
-		return op == .Eq_Eq, same && (op == .Eq_Eq || op == .Not_Eq)
+		return equality_answer(op, true, same)
 	case a.kind == .Address && b.kind == .Nil, a.kind == .Nil && b.kind == .Address:
-		return op == .Not_Eq, op == .Eq_Eq || op == .Not_Eq
+		return equality_answer(op, false, true)
 	case a.kind == .Type && b.kind == .Type:
-		if op != .Eq_Eq && op != .Not_Eq {
-			return false, false
-		}
-		equal, known := type_consts_equal(storage, a, b)
-		return equal == (op == .Eq_Eq), known
+		return equality_answer(op, type_consts_equal(storage, a, b))
 	case a.kind == .Aggregate && b.kind == .Aggregate:
 		if op != .Eq_Eq && op != .Not_Eq {
 			return aggregate_order(c, op, a.aggregate, b.aggregate, storage)
 		}
-		equal, known := aggregate_equal(c, a.aggregate, b.aggregate, storage)
-		return equal == (op == .Eq_Eq), known
+		return equality_answer(op, aggregate_equal(c, a.aggregate, b.aggregate, storage))
 	case:
 		return false, false
 	}
@@ -610,6 +596,13 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 		return order >= 0, true
 	}
 	return false, false
+}
+
+// What `op` answers for operands that only `==` and `!=` compare, and whether it
+// is known: they have no order.
+@(private = "file")
+equality_answer :: proc(op: Token_Kind, equal, known: bool) -> (result: bool, ok: bool) {
+	return equal == (op == .Eq_Eq), known && (op == .Eq_Eq || op == .Not_Eq)
 }
 
 // Two floats that are not NaN; two unfixed finite ones by their exact values,
@@ -854,9 +847,8 @@ const_from_storage :: proc(c: ^Compiler, storage: mem.Allocator, bytes: []u8, wr
 			return {}, .Unfoldable
 		}
 		count := info.kind == .Struct ? len(info.fields) : int(info.count)
-		elements, refused := make([]Const_Value, count, storage)
-		aggregate, unavailable := new(Const_Aggregate, storage)
-		if refused != nil || unavailable != nil {
+		aggregate, allocated := new_const_aggregate(storage, type, count)
+		if !allocated {
 			return {}, .Unfoldable
 		}
 		for index in 0 ..< count {
@@ -868,13 +860,23 @@ const_from_storage :: proc(c: ^Compiler, storage: mem.Allocator, bytes: []u8, wr
 			if status != .Folded {
 				return {}, status
 			}
-			elements[index] = element
+			aggregate.elements[index] = element
 		}
-		aggregate.type = type
-		aggregate.elements = elements
 		return Const_Value{kind = .Aggregate, aggregate = aggregate}, .Folded
 	}
 	return {}, .Unfoldable
+}
+
+// An aggregate of `count` zero elements, or false when `storage` refuses it.
+@(private = "file")
+new_const_aggregate :: proc(storage: mem.Allocator, type: Type_Id, count: int) -> (^Const_Aggregate, bool) {
+	elements, refused := make([]Const_Value, count, storage)
+	aggregate, unavailable := new(Const_Aggregate, storage)
+	if refused != nil || unavailable != nil {
+		return nil, false
+	}
+	aggregate^ = Const_Aggregate{type = type, elements = elements}
+	return aggregate, true
 }
 
 // Converts a constant to a target type. Only an `explicit` `T(v)` turns a float
@@ -995,9 +997,8 @@ convert_const :: proc(
 			}
 		}
 		// A refused allocation fails the conversion; the evaluator reports its limit.
-		elements, refused := make([]Const_Value, info.count, storage)
-		aggregate, unavailable := new(Const_Aggregate, storage)
-		if refused != nil || unavailable != nil {
+		aggregate, allocated := new_const_aggregate(storage, target, int(info.count))
+		if !allocated {
 			return value, false
 		}
 		if value.kind == .Aggregate {
@@ -1006,16 +1007,15 @@ convert_const :: proc(
 				if !fits {
 					return value, false
 				}
-				elements[index] = converted
+				aggregate.elements[index] = converted
 			}
 		} else {
 			splat, fits := convert_const(c, value, info.element, explicit, allocator, typed)
 			if !fits {
 				return value, false
 			}
-			slice.fill(elements, splat)
+			slice.fill(aggregate.elements, splat)
 		}
-		aggregate^ = Const_Aggregate{type = target, elements = elements}
 		return Const_Value{kind = .Aggregate, aggregate = aggregate}, true
 	case .Struct, .Array, .Slice, .Union, .Dynamic_Array, .Map:
 		return retype_aggregate(c, value, target, explicit, storage)

@@ -193,8 +193,9 @@ static_element_text :: proc(c: ^Compiler, value: Const_Value, type: Type_Id) -> 
 
 // design.md "Static `foreach` expansion": the branches of a body no copy is
 // checked from. Loops in the body own their branches, so they are not walked,
-// apart from an expansion, which is no loop, and neither is a procedure literal, which has its own. Nor is a `when`: a
-// copy decides which branch it keeps, and there is none.
+// apart from an expansion, which is no loop. Neither is a procedure literal,
+// which has its own, nor a `when`: a copy decides which branch it keeps, and
+// there is none.
 @(private = "file")
 report_block_branches :: proc(k: ^Checker, block: ^Block) {
 	if block != nil {

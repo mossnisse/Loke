@@ -639,13 +639,19 @@ install_impl_members :: proc(k: ^Checker, kind: Impl_Kind, subject: Type_Id, add
 	if len(added) == 0 {
 		return
 	}
-	if kind == .Impl {
-		add_members(k.c, subject, added)
-		return
-	}
 	previous := impl_member_table(k, kind, subject, in_pkg)
-	if pkg := package_of(k.c, in_pkg); pkg != nil {
-		pkg.extensions[subject] = slice.concatenate([][]Symbol_Id{previous, added}, k.c.semantic_allocator)
+	set_impl_member_table(k, kind, subject, in_pkg, slice.concatenate([][]Symbol_Id{previous, added}, k.c.semantic_allocator))
+}
+
+// Replaces the table `impl_member_table` reads.
+@(private = "file")
+set_impl_member_table :: proc(k: ^Checker, kind: Impl_Kind, subject: Type_Id, in_pkg: Package_Id, members: []Symbol_Id) {
+	if kind == .Impl {
+		if info := type_of(k.c, subject); info != nil {
+			info.members = members
+		}
+	} else if pkg := package_of(k.c, in_pkg); pkg != nil {
+		pkg.extensions[subject] = members
 	}
 }
 
@@ -659,13 +665,7 @@ withdraw_impl_member :: proc(k: ^Checker, kind: Impl_Kind, subject: Type_Id, in_
 			append(&kept, entry)
 		}
 	}
-	if kind == .Impl {
-		if info := type_of(k.c, subject); info != nil {
-			info.members = kept[:]
-		}
-	} else if pkg := package_of(k.c, in_pkg); pkg != nil {
-		pkg.extensions[subject] = kept[:]
-	}
+	set_impl_member_table(k, kind, subject, in_pkg, kept[:])
 }
 
 // Puts `entry` where `previous` is in the table `impl_member_table` reads.
@@ -1016,7 +1016,7 @@ reached_generically :: proc(k: ^Checker, sym: ^Symbol) -> bool {
 	if owner == nil || type_is_exported(k.c, sym.owner_type) {
 		return false
 	}
-	declared := symbol_of(k.c, owner.instance_of != INVALID_SYMBOL ? owner.instance_of : owner.symbol)
+	declared := declaring_symbol(k.c, owner)
 	return declared != nil && declared.pkg == sym.pkg
 }
 

@@ -990,7 +990,7 @@ type_is_exported :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	if info == nil {
 		return false
 	}
-	sym := symbol_of(c, info.instance_of != INVALID_SYMBOL ? info.instance_of : info.symbol)
+	sym := declaring_symbol(c, info)
 	if sym == nil || !sym.public {
 		return false
 	}

@@ -314,7 +314,7 @@ install_dyn_call_slot :: proc(k: ^Checker, dyn, signature: Type_Id) {
 	for parameter, index in wanted.parameters {
 		params[index + 1] = parameter
 		modes[index + 1] = proc_parameter_mode(k.c, signature, index)
-		resets[index + 1] = index < len(wanted.param_resets) && wanted.param_resets[index]
+		resets[index + 1] = proc_param_resets(k.c, signature, index)
 		escapes[index + 1] = proc_param_escape(k.c, signature, index)
 		thread_checks[index + 1] = proc_param_thread_check(wanted, index)
 	}
@@ -516,15 +516,10 @@ dyn_converts_to_base :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
 request_dyn_base :: proc(k: ^Checker, from, to: Type_Id) {
 	view := carrier_abi_type(k.c, from)
 	base := dyn_base_index(k.c, from, to)
-	wanted := k.c.dyn_bases_used[view]
-	if !committing(k.c) || slice.contains(wanted[:], base) {
+	if !committing(k.c) || slice.contains(k.c.dyn_bases_used[view][:], base) {
 		return
 	}
-	if wanted == nil {
-		wanted = make([dynamic]int, 0, 2, k.c.semantic_allocator)
-	}
-	append(&wanted, base)
-	k.c.dyn_bases_used[view] = wanted
+	append_to_list(&k.c.dyn_bases_used, view, base, k.c.semantic_allocator)
 	info := type_of(k.c, view)
 	// By index, since a base's own request may be of this interface and grow the list.
 	for index := 0; index < len(k.c.interface_witnesses[info.dyn_interface]); index += 1 {
@@ -733,12 +728,7 @@ request_witness :: proc(k: ^Checker, info: ^Interface_Info, concrete: Type_Id, a
 	if committing(k.c) {
 		k.c.witnesses[strings.clone(key, k.c.semantic_allocator)] = witness
 		append(&k.c.witness_order, witness)
-		same_interface, indexed := k.c.interface_witnesses[info.symbol]
-		if !indexed {
-			same_interface = make([dynamic]^Witness, 0, 2, k.c.semantic_allocator)
-		}
-		append(&same_interface, witness)
-		k.c.interface_witnesses[info.symbol] = same_interface
+		append_to_list(&k.c.interface_witnesses, info.symbol, witness, k.c.semantic_allocator)
 		for slot in witness.slots {
 			enroll_synth(k.c, slot.target)
 			if target := symbol_of(k.c, slot.target); target != nil {
@@ -919,35 +909,28 @@ check_dyn_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 	v.resolution = {}
 
 	pointer := underlying_info(k.c, source)
-	// design.md "Borrowed callable views": a procedure or a capture literal is
-	// the implicit conversion written out.
-	if signature := dyn_proc_signature(k.c, target); signature != INVALID_TYPE {
-		if pointer == nil || pointer.kind != .Pointer {
-			v.operation = Call_Conversion{}
-			if materialize_value_expr(k, v.args[0].value, target, .Convert) {
-				v.type = target
-			}
-			return
-		}
-		if underlying_kind(k.c, pointer.element) == .Proc {
-			errorf(
-				k.c, expr_span(v.args[0].value), "L0464",
-				"a procedure converts to `%s` by value, so it takes `%s`, not a pointer to one",
-				type_name(k.c, target), type_name(k.c, pointer.element),
-			)
-			return
-		}
+	is_pointer := pointer != nil && pointer.kind == .Pointer
+	callable := dyn_proc_signature(k.c, target) != INVALID_TYPE
+	if callable && is_pointer && underlying_kind(k.c, pointer.element) == .Proc {
+		errorf(
+			k.c, expr_span(v.args[0].value), "L0464",
+			"a procedure converts to `%s` by value, so it takes `%s`, not a pointer to one",
+			type_name(k.c, target), type_name(k.c, pointer.element),
+		)
+		return
 	}
-	// design.md "Borrowed dynamic interface values": a view converts to its
-	// read-only capability and to a composed base interface, as it does unwritten.
-	if type_is_dyn(k.c, source) && assignable(k.c, source, target) {
+	// The implicit conversions written out: a procedure or a capture literal to a
+	// callable view (design.md "Borrowed callable views"), and a view to its
+	// read-only capability or a composed base interface ("Borrowed dynamic
+	// interface values").
+	if callable && !is_pointer || type_is_dyn(k.c, source) && assignable(k.c, source, target) {
 		v.operation = Call_Conversion{}
 		if materialize_value_expr(k, v.args[0].value, target, .Convert) {
 			v.type = target
 		}
 		return
 	}
-	if pointer == nil || pointer.kind != .Pointer {
+	if !is_pointer {
 		errorf(
 			k.c,
 			expr_span(v.args[0].value),
