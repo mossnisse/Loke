@@ -48,29 +48,27 @@ settle_interface_summaries :: proc(c: ^Compiler) -> bool {
 		c:         ^Compiler,
 		summaries: Program_Summaries,
 		bodies:    [dynamic]Checked_Body,
-		poll:      proc(data: rawptr) -> bool,
-		poll_data: rawptr,
+		using polling: Analysis_Polling,
 	}
 	exchange :: proc(other: ^Program) {
 		c := other.c
 		c.summaries, other.summaries = other.summaries, c.summaries
 		c.checked_bodies, other.bodies = other.bodies, c.checked_bodies
 	}
-	other := Program{c, c.summaries, c.checked_bodies, c.analysis_poll, c.analysis_poll_data}
+	other := Program{c, c.summaries, c.checked_bodies, c.polling}
 	reported := len(c.diagnostics)
 	defer {
 		exchange(&other)
-		c.analysis_poll, c.analysis_poll_data = other.poll, other.poll_data
+		c.polling = other.polling
 		truncate_diagnostics(c, reported) // reported when the program was analyzed
 	}
-	if other.poll != nil {
-		c.analysis_poll_data = &other
-		c.analysis_poll = proc(data: rawptr) -> bool {
+	if c.analysis_poll != nil {
+		c.polling = {proc(data: rawptr) -> bool {
 			other := (^Program)(data)
 			exchange(other)
 			defer exchange(other)
-			return other.poll(other.poll_data)
-		}
+			return other.analysis_poll(other.analysis_poll_data)
+		}, &other}
 	}
 
 	c.summaries = new_program_summaries(c)

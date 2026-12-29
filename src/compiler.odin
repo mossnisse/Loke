@@ -139,6 +139,13 @@ Type_Caches :: struct {
 	transfer_facts_of:  map[Transfer_Key]Transfer_Facts,
 }
 
+// What the program-wide passes ask between bodies: true abandons them
+// (`check_session_incremental`, `analyze_session`).
+Analysis_Polling :: struct {
+	analysis_poll:      proc(data: rawptr) -> bool,
+	analysis_poll_data: rawptr,
+}
+
 // Compiler-wide state.
 //
 // Batch source buffers and diagnostics use the process allocator and each File
@@ -393,11 +400,8 @@ Compiler :: struct {
 	unbound_imports:  [dynamic]Unbound_Import,
 	// What `core:` holds, for the notes that name a package (hints.odin).
 	bundled_packages: []Bundled_Package,
-	// Asked between bodies while the program is checked and analyzed: true abandons
-	// that (`check_session_incremental`, `analyze_session`), and sets
-	// `check_abandoned` where it was the check.
-	analysis_poll: proc(data: rawptr) -> bool,
-	analysis_poll_data: rawptr,
+	using polling: Analysis_Polling,
+	// Whether the check was what a poll abandoned.
 	check_abandoned: bool,
 	// Allocating binding and assignment copies of the body being analysed,
 	// reported once last-use transfer has settled which stay copies.

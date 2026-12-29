@@ -77,7 +77,7 @@ cache_package_checkpoint :: proc(c: ^Compiler, index: int) {
 		ordered_remove(&cache.entries, 0)
 	}
 	checkpoint := Package_Checkpoint{index = index, state = c^}
-	checkpoint.state.analysis_poll, checkpoint.state.analysis_poll_data = nil, nil
+	checkpoint.state.polling = {}
 	checkpoint.mark = virtual.arena_temp_begin(&c.semantic_arena)
 	for block := c.semantic_arena.curr_block; block != nil; block = block.prev {
 		bytes := make([]u8, int(block.used))
@@ -292,9 +292,9 @@ try_incremental_check :: proc(s: ^Compilation_Session, input: string, documentat
 	// A batch reports syntax errors before any warning (compiler-architecture.md "Incremental checking").
 	if syntax_errors && len(cache.entries[checkpoint_index].state.diagnostics) > 0 { return false }
 
-	poll, poll_data := c.analysis_poll, c.analysis_poll_data
+	polling := c.polling
 	restore_checkpoint(s, checkpoint_index)
-	c.analysis_poll, c.analysis_poll_data = poll, poll_data
+	c.polling = polling
 	context.temp_allocator = virtual.arena_allocator(&s.scratch_arena)
 	reparse_edited_files(c, cache.order[first:], texts)
 	k := Checker{c = c}

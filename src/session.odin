@@ -120,10 +120,10 @@ analyze_session :: proc(s: ^Compilation_Session, poll: proc(data: rawptr) -> boo
 	context.temp_allocator = virtual.arena_allocator(&s.scratch_arena)
 	c := &s.compiler
 	s.analysis_owed = false
-	c.analysis_poll, c.analysis_poll_data = poll, poll_data
+	c.polling = {poll, poll_data}
 	k := Checker{c = c}
 	finished = finish_program_analysis(&k)
-	c.analysis_poll, c.analysis_poll_data = nil, nil
+	c.polling = {}
 	if !finished { return false, false }
 	ok = finish_session_check(s)
 	refresh_snapshot_diagnostics(s)
@@ -145,16 +145,13 @@ settle_interface :: proc(s: ^Compilation_Session, poll: proc(data: rawptr) -> bo
 	scratch := virtual.arena_temp_begin(&s.scratch_arena)
 	defer virtual.arena_temp_end(scratch)
 	c := &s.compiler
-	c.analysis_poll, c.analysis_poll_data = poll, poll_data
-	defer c.analysis_poll, c.analysis_poll_data = nil, nil
+	c.polling = {poll, poll_data}
+	defer c.polling = {}
 	return settle_interface_summaries(c)
 }
 
 @(private = "file")
-Check_Poll :: struct { ask: proc(data: rawptr) -> bool, data: rawptr }
-
-@(private = "file")
-check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation, incremental: bool, poll: Check_Poll, defer_analysis := false) -> bool {
+check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation, incremental: bool, polling: Analysis_Polling, defer_analysis := false) -> bool {
 	if !s.configured { return false }
 	context.allocator = s.allocator
 	context.temp_allocator = virtual.arena_allocator(&s.scratch_arena)
@@ -167,8 +164,8 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 	s.check_stats = {}
 	s.documentation, s.documentable = documentation, false
 	c := &s.compiler
-	defer c.analysis_poll, c.analysis_poll_data = nil, nil
-	c.analysis_poll, c.analysis_poll_data = poll.ask, poll.data
+	defer c.polling = {}
+	c.polling = polling
 	if incremental && s.started && try_incremental_check(s, input_copy, documentation) {
 		return finish_checked_bodies(s, defer_analysis)
 	}
@@ -178,7 +175,7 @@ check_session_impl :: proc(s: ^Compilation_Session, input: string, documentation
 		configure_session(s)
 	}
 	s.started = true
-	c.analysis_poll, c.analysis_poll_data = poll.ask, poll.data
+	c.polling = polling
 	if incremental {
 		s.package_cache.allocator, s.package_cache.edited = s.allocator, edited
 		c.package_cache = &s.package_cache
