@@ -127,7 +127,7 @@ Shared_Reports :: struct {
 }
 
 @(private)
-check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, shared: ^Shared_Reports, live: []Slot_Use) {
+check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, shared: ^Shared_Reports) {
 	#partial switch event.kind {
 	case .Task_Call:
 		check_lent_writers(state, event, shared, slots_loans(state, event.sources), "a task this call starts")
@@ -153,14 +153,20 @@ check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, 
 		if !window_is_open(window) {
 			return
 		}
-		reached := effect_list_make(state.graph.alloc)
-		for slot in event.sources {
-			note_reached_globals(state, slot, event.span, &reached)
-		}
-		for global in reached.list {
+		for global in globals_reached_by(state, event) {
 			report_shared_reach(state, global.global, event.span, window, shared, precision = global.source.precision)
 		}
 	}
+}
+
+// The globals whose stored carriers `event` hands on or reaches through.
+@(private = "file")
+globals_reached_by :: proc(state: ^Prov_Solve, event: Prov_Event) -> []Global_Effect {
+	reached := effect_list_make(state.graph.alloc)
+	for slot in event.sources {
+		note_reached_globals(state, slot, event.span, &reached)
+	}
+	return reached.list[:]
 }
 
 // What a global stores that a task sharing it could race on: a mutable
@@ -216,7 +222,7 @@ shared_hazard_text :: proc(c: ^Compiler, global: Symbol_Id, hazard: Shared_Hazar
 // later, and every parameter, which the caller holds past the join. This does
 // not prove the task waits on that storage: it is conservative.
 @(private)
-check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use) {
+check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	graph := state.graph
 	c := state.k.c
 	scope := graph.parallel_scopes[event.slot]
@@ -246,7 +252,7 @@ check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot
 		if sym == nil || is_task_slot[slot] || reported[info.symbol] {
 			continue
 		}
-		if live[slot] == .None && !kept_by_caller(sym) {
+		if state.live.now[slot] == .None && !kept_by_caller(sym) {
 			continue
 		}
 		waker, cached := wakers[info.symbol]
@@ -521,56 +527,50 @@ task_reservation :: proc(c: ^Compiler, site: Task_Site) -> Region_Set {
 	return reserve
 }
 
+// The first running task that reserves a region `used` may name, and that region as a
+// diagnostic names it.
+@(private = "file")
+conflicting_reservation :: proc(state: ^Prov_Solve, used: Region_Set, window: []u8) -> (site: int, region: string, found: bool) {
+	cursor := 0
+	for running in next_running_site(state.graph, window, &cursor) {
+		reserved := task_reservation(state.k.c, state.graph.task_sites[running])
+		if reservations_conflict(used, reserved) {
+			return running, shared_region_text(state, used, reserved), true
+		}
+	}
+	return
+}
+
 // A task reserves the regions it may use until the join, so no other task
 // that may be running uses them, nor another from the same spawn in a loop.
 @(private = "file")
 check_task_reservation :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8) {
 	graph := state.graph
 	c := state.k.c
-	site := graph.task_sites[event.slot]
-	reserve := task_reservation(c, site)
-	cursor := 0
-	for other in next_running_site(graph, window, &cursor) {
-		reserved := graph.task_sites[other]
-		running := task_reservation(c, reserved)
-		if !reservations_conflict(reserve, running) {
-			continue
-		}
-		region := shared_region_text(state, reserve, running)
-		if other == event.slot {
-			errorf(
-				c, event.span, "L0732",
-				"this task may use %s, which the task this `spawn` started on an earlier iteration reserves until the join",
-				region,
-			)
-			add_notef(c, event.span, "an allocator that is not the default provider serves one task at a time; give each task its own")
-		} else {
-			errorf(c, event.span, "L0732", "this task may use %s, which a task started earlier reserves until the join", region)
-			add_notef(c, reserved.span, "that task is started here")
-		}
+	other, region, found := conflicting_reservation(state, task_reservation(c, graph.task_sites[event.slot]), window)
+	if !found {
 		return
+	}
+	if other == event.slot {
+		errorf(
+			c, event.span, "L0732",
+			"this task may use %s, which the task this `spawn` started on an earlier iteration reserves until the join",
+			region,
+		)
+		add_notef(c, event.span, "an allocator that is not the default provider serves one task at a time; give each task its own")
+	} else {
+		errorf(c, event.span, "L0732", "this task may use %s, which a task started earlier reserves until the join", region)
+		add_notef(c, graph.task_sites[other].span, "that task is started here")
 	}
 }
 
 // The parent may not use a region a running task reserves, cleanup included.
 @(private = "file")
 check_parent_allocator_use :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8) {
-	graph := state.graph
 	c := state.k.c
-	cursor := 0
-	for other in next_running_site(graph, window, &cursor) {
-		reserved := graph.task_sites[other]
-		running := task_reservation(c, reserved)
-		if !reservations_conflict(event.region, running) {
-			continue
-		}
-		errorf(
-			c, event.span, "L0732",
-			"this uses %s, which a running task reserves until this `parallel` block joins",
-			shared_region_text(state, event.region, running),
-		)
-		add_notef(c, reserved.span, "that task is started here")
-		return
+	if site, region, found := conflicting_reservation(state, event.region, window); found {
+		errorf(c, event.span, "L0732", "this uses %s, which a running task reserves until this `parallel` block joins", region)
+		add_notef(c, state.graph.task_sites[site].span, "that task is started here")
 	}
 }
 
@@ -582,6 +582,17 @@ first_report :: proc(shared: ^Shared_Reports, span: Span, global: Symbol_Id) -> 
 	}
 	shared.seen[key] = true
 	return true
+}
+
+// What `global` stores that a task could race on, as a diagnostic says it, the first time
+// it is asked at `span`; false where it stores nothing such.
+@(private = "file")
+first_hazard :: proc(c: ^Compiler, shared: ^Shared_Reports, span: Span, global: Symbol_Id) -> (text: string, found: bool) {
+	hazard := shared_carrier_hazard(c, global)
+	if hazard.type == INVALID_TYPE || !first_report(shared, span, global) {
+		return
+	}
+	return shared_hazard_text(c, global, hazard), true
 }
 
 // What reserves a global against the parent's write: a running task's site, a
@@ -729,15 +740,18 @@ report_shared_reach :: proc(
 	state: ^Prov_Solve, global: Symbol_Id, span: Span, window: []u8, shared: ^Shared_Reports, callee := "", precision: Precision_Loss = {},
 ) {
 	c := state.k.c
-	hazard := shared_carrier_hazard(c, global)
-	if hazard.type == INVALID_TYPE || reach_reported_within(shared, span, global) || !first_report(shared, span, global) {
+	if reach_reported_within(shared, span, global) {
+		return
+	}
+	hazard, found := first_hazard(c, shared, span, global)
+	if !found {
 		return
 	}
 	who := "this" if callee == "" else callee
 	errorf(
 		c, span, "L0731",
 		"%s %s `%s` while this `parallel` block's tasks may be running: %s",
-		who, reach_verb(precision), identifier_text(c, symbol_of(c, global).name), shared_hazard_text(c, global, hazard),
+		who, reach_verb(precision), identifier_text(c, symbol_of(c, global).name), hazard,
 	)
 	add_notef(c, window_block_span(state, window), "a task runs from its `spawn` until this block ends")
 	add_precision_notes(c, span, precision)
@@ -810,34 +824,23 @@ check_task_globals :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^Share
 		note_value_targets(state, call, global, true)
 	}
 	for reached in summary.reach {
-		hazard := shared_carrier_hazard(c, reached.global)
-		if hazard.type == INVALID_TYPE || !first_report(shared, event.span, reached.global) {
-			continue
-		}
+		hazard := first_hazard(c, shared, event.span, reached.global) or_continue
 		errorf(
 			c, event.span, "L0731",
 			"`%s` %s `%s`, which every task and the parent share: %s",
-			event.name, reach_verb(reached.source.precision), identifier_text(c, symbol_of(c, reached.global).name),
-			shared_hazard_text(c, reached.global, hazard),
+			event.name, reach_verb(reached.source.precision), identifier_text(c, symbol_of(c, reached.global).name), hazard,
 		)
 		note_reach_chain(c, reached)
 		note_value_targets(state, call, reached.global, false)
 		add_precision_notes(c, event.span, reached.source.precision)
 	}
-	given := effect_list_make(state.graph.alloc)
-	for slot in event.sources {
-		note_reached_globals(state, slot, event.span, &given)
-	}
-	for reached in given.list {
-		hazard := shared_carrier_hazard(c, reached.global)
-		if hazard.type == INVALID_TYPE || !first_report(shared, event.span, reached.global) {
-			continue
-		}
+	for reached in globals_reached_by(state, event) {
+		hazard := first_hazard(c, shared, event.span, reached.global) or_continue
 		errorf(
 			c, event.span, "L0731",
 			"this task %s what `%s` stores, which every task and the parent share: %s",
 			reached.source.precision != {} ? "may be given" : "is given",
-			identifier_text(c, symbol_of(c, reached.global).name), shared_hazard_text(c, reached.global, hazard),
+			identifier_text(c, symbol_of(c, reached.global).name), hazard,
 		)
 		add_precision_notes(c, event.span, reached.source.precision)
 	}
@@ -897,20 +900,13 @@ check_thread_exit_drops :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^
 check_task_argument :: proc(state: ^Prov_Solve, event: Prov_Event, shared: ^Shared_Reports) {
 	c := state.k.c
 	argument := state.graph.task_arguments[event.slot]
-	given := effect_list_make(state.graph.alloc)
-	for slot in event.sources {
-		note_reached_globals(state, slot, event.span, &given)
-	}
-	for reached in given.list {
-		hazard := shared_carrier_hazard(c, reached.global)
-		if hazard.type == INVALID_TYPE || !first_report(shared, event.span, reached.global) {
-			continue
-		}
+	for reached in globals_reached_by(state, event) {
+		hazard := first_hazard(c, shared, event.span, reached.global) or_continue
 		errorf(
 			c, event.span, "L0731",
 			"`%s` is given what `%s` stores, and %s it while tasks it started may be running: %s",
 			identifier_text(c, symbol_of(c, argument.callee).name), identifier_text(c, symbol_of(c, reached.global).name), reach_verb(reached.source.precision),
-			shared_hazard_text(c, reached.global, hazard),
+			hazard,
 		)
 		if source := argument.source; source.span != (Span{}) {
 			via := symbol_of(c, source.via)

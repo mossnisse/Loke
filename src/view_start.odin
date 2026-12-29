@@ -39,11 +39,11 @@ view_element_in :: proc(graph: ^Flow_Graph, at: Prov_View_At, loan: int) -> (i64
 	case:
 		return 0, false
 	}
-	offset, length, present, known := view_start_of(graph, at.slot - 1, at.reaching, loan, range)
-	if !present || !known || at.index >= length {
+	start := view_start_of(graph, at.slot - 1, at.reaching, loan, range)
+	if !start.known || at.index >= start.length {
 		return 0, false
 	}
-	return offset + at.index, true
+	return start.offset + at.index, true
 }
 
 // The `range` of a loan whose last step is a wildcard (`view_element_in`):
@@ -124,15 +124,15 @@ Prov_View_Walk :: struct {
 // in a loop keeps the start, and `s = s[mut 1:]` does not, as what it makes
 // disagrees with what it read on the next round.
 @(private = "file")
-view_start_of :: proc(graph: ^Flow_Graph, slot: int, reaching: []int, loan: int, range: i64) -> (offset, length: i64, present, known: bool) {
+view_start_of :: proc(graph: ^Flow_Graph, slot: int, reaching: []int, loan: int, range: i64) -> Prov_View_Start {
 	// Every walk asks again, and the answer is settled once `solve_view_defs` ran.
 	query := Prov_View_Query{slot, loan, range, raw_data(reaching), len(reaching)}
 	if answer, found := graph.view_answers[query]; found {
-		return answer.offset, answer.length, answer.present, answer.known
+		return answer
 	}
 	if !view_start_readable(graph, slot, reaching) {
 		graph.view_answers[query] = Prov_View_Start{present = true}
-		return 0, 0, true, false
+		return {present = true}
 	}
 	order, cyclic := view_start_order(graph, slot, reaching)
 	view_start_lengths(graph, order, cyclic, loan, range)
@@ -155,7 +155,7 @@ view_start_of :: proc(graph: ^Flow_Graph, slot: int, reaching: []int, loan: int,
 	}
 	view := view_start_join(graph, starts, slot, reaching)
 	graph.view_answers[query] = view
-	return view.offset, view.length, view.present, view.known
+	return view
 }
 
 // The most elements the source of each reslice among the definitions `order`

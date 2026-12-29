@@ -215,6 +215,19 @@ Global_Set :: struct {
 	row:  []u8,
 }
 
+// The globals a body, or its own part, may write and read, and whether it may run a
+// `parallel` block.
+@(private = "file")
+Effect_Sets :: struct {
+	writes, reads: Global_Set,
+	spawns:        bool,
+}
+
+@(private = "file")
+effect_sets_make :: proc(writes, reads: []Symbol_Id, spawns: bool, allocator: mem.Allocator) -> Effect_Sets {
+	return {{list = slice.clone_to_dynamic(writes, allocator)}, {list = slice.clone_to_dynamic(reads, allocator)}, spawns}
+}
+
 // One body's own writes and calls, before the fixed point.
 @(private = "file")
 Body_Effects :: struct {
@@ -222,14 +235,8 @@ Body_Effects :: struct {
 	type:    Type_Id,
 	checked: int, // its index in `checked_bodies`; -1 for a supplied body
 	// Its own part, apart from the callbacks it calls, then all of it.
-	own:       Global_Set,
-	writes:    Global_Set,
-	own_reads: Global_Set,
-	reads:     Global_Set,
-	calls:     []Effect_Call,
-	// Whether its own part, then all of it, may run a `parallel` block.
-	own_spawns: bool,
-	spawns:     bool,
+	own, whole: Effect_Sets,
+	calls:      []Effect_Call,
 	// For `thread_fact_bodies`: it has a `parallel` statement, and it names a
 	// global whose own storage it could lend.
 	has_parallel:   bool,
@@ -245,7 +252,7 @@ warn_thread_races :: proc(c: ^Compiler, bodies: []Body_Effects) {
 		if !found {
 			continue
 		}
-		for global in bodies[index].own.list {
+		for global in bodies[index].own.writes.list {
 			sym := symbol_of(c, global)
 			if sym == nil || sym.duration == .Thread_Local || sym.synchronized {
 				continue
@@ -739,16 +746,18 @@ compute_global_writes :: proc(k: ^Checker) -> bool {
 	settle_body_effects(c, bodies)
 	program.whole = make([]Body_Summary, len(bodies), c.semantic_allocator)
 	program.own = make([]Body_Summary, len(bodies), c.semantic_allocator)
+	summarized :: proc(c: ^Compiler, sets: Effect_Sets) -> Body_Summary {
+		return {
+			writes = slice.clone(sets.writes.list[:], c.semantic_allocator),
+			reads  = slice.clone(sets.reads.list[:], c.semantic_allocator),
+			spawns = sets.spawns,
+		}
+	}
 	for body, index in bodies {
-		whole := &program.whole[index]
-		whole.writes = slice.clone(body.writes.list[:], c.semantic_allocator)
-		whole.reads = slice.clone(body.reads.list[:], c.semantic_allocator)
-		whole.spawns = body.spawns
-		program.own[index] = whole^
-		program.own[index].spawns = body.own_spawns
+		program.whole[index] = summarized(c, body.whole)
+		program.own[index] = program.whole[index]
 		if c.callback_summaries[body.symbol] != nil {
-			program.own[index].writes = slice.clone(body.own.list[:], c.semantic_allocator)
-			program.own[index].reads = slice.clone(body.own_reads.list[:], c.semantic_allocator)
+			program.own[index] = summarized(c, body.own)
 		}
 	}
 	c.global_writes_ready = true
@@ -865,12 +874,9 @@ walk_body_effects :: proc(k: ^Checker, literal: ^Expr_Proc, index: int, out: ^Wa
 		symbol         = literal.symbol,
 		checked        = index,
 		type           = symbol_of(c, literal.symbol).proc_type,
-		own            = {list = slice.clone_to_dynamic(graph.effect_writes[:], allocator)},
-		writes         = {list = make([dynamic]Symbol_Id, allocator)},
-		own_reads      = {list = slice.clone_to_dynamic(graph.effect_reads[:], allocator)},
-		reads          = {list = make([dynamic]Symbol_Id, allocator)},
+		own            = effect_sets_make(graph.effect_writes[:], graph.effect_reads[:], graph.has_parallel, allocator),
+		whole          = effect_sets_make(nil, nil, false, allocator),
 		calls          = slice.clone(graph.effect_calls[:], allocator),
-		own_spawns     = graph.has_parallel,
 		has_parallel   = graph.has_parallel,
 		names_lendable = c.thread_summaries_wanted && graph_names_lendable_global(graph),
 	}
@@ -981,14 +987,12 @@ collect_supplied_bodies :: proc(k: ^Checker, bodies: ^[dynamic]Body_Effects) {
 		}
 		supplied[index] = {calls, graph.allocator_use}
 		append(bodies, Body_Effects {
-			symbol     = id,
-			checked    = -1,
-			type       = symbol_of(c, id).proc_type,
-			own        = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
-			writes     = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
-			own_reads  = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
-			reads      = {list = make([dynamic]Symbol_Id, context.temp_allocator)},
-			calls      = calls,
+			symbol  = id,
+			checked = -1,
+			type    = symbol_of(c, id).proc_type,
+			own     = effect_sets_make(nil, nil, false, context.temp_allocator),
+			whole   = effect_sets_make(nil, nil, false, context.temp_allocator),
+			calls   = calls,
 		})
 		free_all(c.analysis_allocator)
 	}
@@ -1094,17 +1098,11 @@ settle_body_effects :: proc(c: ^Compiler, bodies: []Body_Effects) {
 		grew := false
 		for part in parts[index] {
 			reached := &bodies[part.body]
-			grew |= add_part_to_set(c, numbers, &body.own, reached.writes if part.whole else reached.own, part)
-			grew |= add_part_to_set(c, numbers, &body.own_reads, reached.reads if part.whole else reached.own_reads, part)
-			grew |= set_flag(&body.own_spawns, reached.spawns if part.whole else reached.own_spawns)
+			grew |= join_effect_sets(c, numbers, &body.own, reached.whole if part.whole else reached.own, part.elsewhere)
 		}
-		grew |= add_part_to_set(c, numbers, &body.writes, body.own, {})
-		grew |= add_part_to_set(c, numbers, &body.reads, body.own_reads, {})
-		grew |= set_flag(&body.spawns, body.own_spawns)
+		grew |= join_effect_sets(c, numbers, &body.whole, body.own, false)
 		for part in settle.closing[index] {
-			grew |= add_part_to_set(c, numbers, &body.writes, bodies[part.body].writes, part)
-			grew |= add_part_to_set(c, numbers, &body.reads, bodies[part.body].reads, part)
-			grew |= set_flag(&body.spawns, bodies[part.body].spawns)
+			grew |= join_effect_sets(c, numbers, &body.whole, bodies[part.body].whole, part.elsewhere)
 		}
 		if grew {
 			part_fixpoint_grew(&settle, index)
@@ -1112,14 +1110,15 @@ settle_body_effects :: proc(c: ^Compiler, bodies: []Body_Effects) {
 	}
 }
 
-// Whether setting `flag` where `value` is set changed it.
+// Joins `from` into `into`, but for the `thread_local` globals of what runs `elsewhere`
+// (`Effect_Call.elsewhere`); returns whether `into` grew.
 @(private = "file")
-set_flag :: proc(flag: ^bool, value: bool) -> bool {
-	if flag^ || !value {
-		return false
-	}
-	flag^ = true
-	return true
+join_effect_sets :: proc(c: ^Compiler, numbers: []int, into: ^Effect_Sets, from: Effect_Sets, elsewhere: bool) -> bool {
+	grew := from.spawns && !into.spawns
+	into.spawns ||= from.spawns
+	grew |= join_globals(c, numbers, &into.writes, from.writes, elsewhere)
+	grew |= join_globals(c, numbers, &into.reads, from.reads, elsewhere)
+	return grew
 }
 
 // Numbers, by symbol, every global a body names itself, the only ones its sets can
@@ -1129,7 +1128,7 @@ number_body_globals :: proc(c: ^Compiler, bodies: []Body_Effects) -> []int {
 	numbers := make([]int, len(c.symbols), context.temp_allocator)
 	count := 0
 	for body in bodies {
-		for list in ([2][dynamic]Symbol_Id{body.own.list, body.own_reads.list}) {
+		for list in ([2][dynamic]Symbol_Id{body.own.writes.list, body.own.reads.list}) {
 			for global in list {
 				if numbers[global] == 0 {
 					count += 1
@@ -1139,7 +1138,7 @@ number_body_globals :: proc(c: ^Compiler, bodies: []Body_Effects) -> []int {
 		}
 	}
 	for &body in bodies {
-		for set in ([4]^Global_Set{&body.own, &body.writes, &body.own_reads, &body.reads}) {
+		for set in ([4]^Global_Set{&body.own.writes, &body.whole.writes, &body.own.reads, &body.whole.reads}) {
 			set.row = make([]u8, count / 8 + 1, context.temp_allocator)
 			for global in set.list {
 				bit_mark(set.row, numbers[global])
@@ -1150,10 +1149,10 @@ number_body_globals :: proc(c: ^Compiler, bodies: []Body_Effects) -> []int {
 }
 
 @(private = "file")
-add_part_to_set :: proc(c: ^Compiler, numbers: []int, into: ^Global_Set, from: Global_Set, part: Call_Part) -> bool {
+join_globals :: proc(c: ^Compiler, numbers: []int, into: ^Global_Set, from: Global_Set, elsewhere: bool) -> bool {
 	grew := false
 	for global in from.list {
-		if !bit_get(into.row, numbers[global]) && (!part.elsewhere || !global_is_thread_local(c, global)) {
+		if !bit_get(into.row, numbers[global]) && (!elsewhere || !global_is_thread_local(c, global)) {
 			bit_mark(into.row, numbers[global])
 			append(&into.list, global)
 			grew = true
@@ -1383,9 +1382,7 @@ call_effect_origins :: proc(c: ^Compiler, body: Symbol_Id, call: ^Expr_Call, glo
 			origin.callee = bodies[part.via].symbol
 			origin.parameter = c.callback_summaries[origin.callee].called[part.callback].parameter
 		}
-		if !slice.contains(out[:], origin) {
-			append(&out, origin)
-		}
+		append_unique(&out, origin)
 	}
 	return out[:]
 }

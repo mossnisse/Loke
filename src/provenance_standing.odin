@@ -193,7 +193,7 @@ standing_views :: proc(c: ^Compiler, borrow: Standing_Borrow) -> []Type_Id {
 
 // How far down `path` in a value of `type` lies inside it, its fields, variants, and fixed
 // array elements, and the type there.
-@(private = "file")
+@(private)
 inline_part :: proc(c: ^Compiler, type: Type_Id, path: []Proj_Step) -> (length: int, at: Type_Id) {
 	at = type
 	for step, index in path {
@@ -468,16 +468,16 @@ add_standing_release :: proc(into: ^Standing_Summary, release: Standing_Release,
 // A write that may release storage a standing borrow is of, and the end of a body. What a
 // global still holds then is its caller's to judge, unless no body here calls this one.
 @(private)
-check_standing :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use, uses: []Span) {
+check_standing :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	graph := state.graph
 	#partial switch event.kind {
 	case .Access:
 		root := graph.roots[int(event.root)].symbol
 		if event.access == .Read || event.keeps_storage || root not_in state.k.c.standing.roots { return }
-		check_standing_release(state, event, {root = root, path = event.path}, live, uses)
+		check_standing_release(state, event, {root = root, path = event.path})
 	case .Standing:
 		for release in event.standing.releases {
-			if check_standing_release(state, event, release, live, uses) { return }
+			if check_standing_release(state, event, release) { return }
 		}
 		if event.standing.left != nil {
 			note_standing_end(state)
@@ -486,7 +486,7 @@ check_standing :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use, 
 }
 
 @(private = "file")
-check_standing_release :: proc(state: ^Prov_Solve, event: Prov_Event, release: Standing_Release, live: []Slot_Use, uses: []Span) -> (reported: bool) {
+check_standing_release :: proc(state: ^Prov_Solve, event: Prov_Event, release: Standing_Release) -> (reported: bool) {
 	graph := state.graph
 	c := state.k.c
 	type := symbol_of(c, release.root).type
@@ -496,11 +496,11 @@ check_standing_release :: proc(state: ^Prov_Solve, event: Prov_Event, release: S
 	replaced := make([dynamic]Symbol_Id, context.temp_allocator)
 	append(&replaced, ..release.replaced)
 	for entry in graph.standing_slots {
-		if !global_survives(state, entry.global, live) { append_unique(&replaced, entry.global) }
+		if !global_survives(state, entry.global) { append_unique(&replaced, entry.global) }
 	}
 	program := c.standing
 	add_standing_release(&program.summary, {release.root, release.path, replaced[:], release.callback}, program.allocator)
-	for use, slot in live {
+	for use, slot in state.live.now {
 		held := graph.prov_slots[slot]
 		if use == .None || slice.contains(release.replaced, held.symbol) || use == .Left && !program.open {
 			continue
@@ -521,7 +521,7 @@ check_standing_release :: proc(state: ^Prov_Solve, event: Prov_Event, release: S
 			released := event
 			released.access, released.root = .Invalidate, loan.root
 			append(&program.conflicts, event.span)
-			report_borrow_conflict(state, released, loan, use == .Left ? NO_SPAN : uses[slot])
+			report_borrow_conflict(state, released, loan, use == .Left ? NO_SPAN : state.uses.now[slot])
 			if use == .Left {
 				add_notef(c, held.span, "`%s` still holds it when this procedure ends, and what calls this one next may use it", held.name)
 			} else if held.symbol in c.standing.of {
@@ -536,9 +536,9 @@ check_standing_release :: proc(state: ^Prov_Solve, event: Prov_Event, release: S
 // Whether the global `id` may still hold, at the end of the body, what it holds here and
 // held when the body began.
 @(private = "file")
-global_survives :: proc(state: ^Prov_Solve, id: Symbol_Id, live: []Slot_Use) -> bool {
+global_survives :: proc(state: ^Prov_Solve, id: Symbol_Id) -> bool {
 	for entry in state.graph.standing_slots {
-		if entry.global == id && live[entry.slot] != .None && holds_what_it_began_with(state, entry) { return true }
+		if entry.global == id && state.live.now[entry.slot] != .None && holds_what_it_began_with(state, entry) { return true }
 	}
 	return false
 }
