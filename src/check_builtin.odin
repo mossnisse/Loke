@@ -882,7 +882,7 @@ check_wrap_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
 	}
 	v.bound = bound_exprs(k, v.args[1].value)
 	v.type = target
-	if base := expr_base(v.args[1].value); base.const_value.kind == .Integer || base.const_value.kind == .Rune {
+	if base := expr_base(v.args[1].value); const_is_integral(base.const_value) {
 		v.const_value = base.const_value
 		v.const_value.kind = type_is_rune(k.c, target) ? .Rune : .Integer
 		v.const_value.integer = wrap_to_type(k.c, base.const_value.integer, target)

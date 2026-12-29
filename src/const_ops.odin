@@ -310,7 +310,6 @@ fold_unary :: proc(
 	return folded, true
 }
 
-@(private = "file")
 const_is_integral :: proc(value: Const_Value) -> bool {
 	return value.kind == .Integer || value.kind == .Rune
 }
@@ -898,7 +897,7 @@ convert_const :: proc(
 	}
 	#partial switch info.kind {
 	case .Untyped_Int, .Untyped_Rune:
-		if value.kind == .Integer || value.kind == .Rune {
+		if const_is_integral(value) {
 			return Const_Value{kind = info.kind == .Untyped_Rune ? .Rune : .Integer, integer = value.integer}, true
 		}
 	case .Untyped_Float:

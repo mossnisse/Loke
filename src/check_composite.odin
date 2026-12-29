@@ -459,7 +459,7 @@ array_key_slots :: proc(k: ^Checker, key: Expr) -> (lo, hi: int, ok: bool) {
 			return 0, false
 		}
 		base := expr_base(e)
-		if base.const_value.kind != .Integer && base.const_value.kind != .Rune {
+		if !const_is_integral(base.const_value) {
 			errorf(k.c, expr_span(e), "L0372", "an array element index must be a constant integer")
 			return 0, false
 		}

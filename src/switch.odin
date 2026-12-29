@@ -199,7 +199,7 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 
 @(private = "file")
 case_value_repeats :: proc(c: ^Compiler, cases: ^Case_Values, value: Const_Value) -> bool {
-	if value.kind == .Integer || value.kind == .Rune {
+	if const_is_integral(value) {
 		return !integer_set_add(c, &cases.integers, value.integer)
 	}
 	for previous in cases.others {

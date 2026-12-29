@@ -1607,7 +1607,7 @@ reject_constant_right :: proc(k: ^Checker, op: Token_Kind, op_span: Span, right:
 	case .Shl, .Shr:
 		return reject_negative_count(k, right)
 	case .Slash, .Percent:
-		if (value.kind == .Integer || value.kind == .Rune) && bi_is_zero(value.integer) {
+		if const_is_integral(value) && bi_is_zero(value.integer) {
 			errorf(k.c, op_span, "L0319", "division by zero")
 			return true
 		}
@@ -1620,7 +1620,7 @@ reject_constant_right :: proc(k: ^Checker, op: Token_Kind, op_span: Span, right:
 @(private = "file")
 reject_negative_count :: proc(k: ^Checker, count: Expr) -> bool {
 	value := expr_base(count).const_value
-	if (value.kind != .Integer && value.kind != .Rune) || bi_sign(value.integer) >= 0 {
+	if !const_is_integral(value) || bi_sign(value.integer) >= 0 {
 		return false
 	}
 	errorf(k.c, expr_span(count), "L0356", "a shift count cannot be negative, found %s", bi_text(k.c, value.integer))
@@ -1721,7 +1721,7 @@ validate_shift_count :: proc(k: ^Checker, e: Expr, checked: Type_Id) -> bool {
 	}
 	type := base.type
 	if type_is_untyped(k.c, type) {
-		if base.const_value.kind == .Integer || base.const_value.kind == .Rune {
+		if const_is_integral(base.const_value) {
 			return !reject_negative_count(k, e) && materialize(k, e, TYPE_UINT)
 		}
 	} else if type_is_integer(k.c, type) {

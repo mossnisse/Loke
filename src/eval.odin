@@ -576,7 +576,7 @@ freeze :: proc(ev: ^Evaluator, v: Eval_Value, allocator: mem.Allocator = {}) -> 
 	}
 	cv := v.constant
 	// A bit-cast `typeid` keeps its number there too (`typeid_number_const`).
-	if v.kind == .Integer || v.kind == .Rune || (v.kind == .Type && !bi_is_zero(v.integer)) {
+	if const_is_integral(v) || (v.kind == .Type && !bi_is_zero(v.integer)) {
 		cv.integer = bi_clone(storage, v.integer)
 	} else if v.kind == .String {
 		if kept {
@@ -2373,7 +2373,7 @@ eval_conversion :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, succ
 			eval_release_tables(ev, converted)
 		}
 	}
-	if !fits && (operand.kind == .Integer || operand.kind == .Rune) && (type_is_integer(c, unconverted_type(v)) || type_is_rune(c, unconverted_type(v))) {
+	if !fits && const_is_integral(operand) && (type_is_integer(c, unconverted_type(v)) || type_is_rune(c, unconverted_type(v))) {
 		// design.md "Type conversion": where a run would panic.
 		return {}, eval_fail(
 			ev, v.span, "L0712", "the value %s does not fit `%s`; `math.wrap` keeps its low bits",
@@ -2541,7 +2541,7 @@ eval_math_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 			}
 			return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}, true
 		}
-		if operand.kind != .Integer && operand.kind != .Rune {
+		if !const_is_integral(operand) {
 			return {}, eval_fail(ev, v.span, "L0341", "this conversion has no compile-time value")
 		}
 		wrapped := operand.constant

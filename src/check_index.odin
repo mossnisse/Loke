@@ -189,7 +189,7 @@ check_array_index :: proc(
 		v.assignable = false
 		v.immutable = .Read_Only
 	}
-	if index.const_value.kind != .Integer && index.const_value.kind != .Rune {
+	if !const_is_integral(index.const_value) {
 		return
 	}
 	value, ok := bi_to_i64(k.c, index.const_value.integer)

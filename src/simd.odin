@@ -188,7 +188,7 @@ reject_constant_lanes :: proc(k: ^Checker, op: Token_Kind, op_span: Span, right:
 	info := underlying_info(k.c, vector)
 	for index in 0 ..< int(info.count) {
 		lane, known := constant_lane(k, right, info.element, index)
-		if !known || (lane.kind != .Integer && lane.kind != .Rune) {
+		if !known || !const_is_integral(lane) {
 			continue
 		}
 		if shift && bi_sign(lane.integer) < 0 {

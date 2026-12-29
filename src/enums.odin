@@ -80,7 +80,7 @@ enum_member_value :: proc(k: ^Checker, value: Expr, backing: Type_Id) -> (Big_In
 	if !evaluated {
 		return {}, false
 	}
-	if folded.kind != .Integer && folded.kind != .Rune {
+	if !const_is_integral(folded) {
 		errorf(k.c, expr_span(value), "L0380", "an enum member's value must be a constant integer")
 		return {}, false
 	}

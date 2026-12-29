@@ -474,7 +474,7 @@ eval_range_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 		hi = stored.elements[RANGE_HIGH]
 		closed = stored.elements[RANGE_CLOSED].boolean
 	}
-	if lo.kind != .Integer && lo.kind != .Rune {
+	if !const_is_integral(lo) {
 		eval_fail(ev, expr_span(s.iterable), "L0341", "this range has no compile-time meaning")
 		return .Fail
 	}
