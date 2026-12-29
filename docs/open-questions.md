@@ -362,15 +362,15 @@ can invalidate every outstanding allocation while a worker is running.
 
 ## A reporter for panics
 
-Should a program be able to keep a copy of its panic report? The report goes to
-standard error alone. A [windowed program](compiler-guide.md#windowed-programs)
-started from Explorer has none, so the report of a crash on a user's machine is
-lost unless a debugger is attached. A `defer` in `main` cannot stand in: it does
-not know that a panic is under way or what it said, and it does not run when
-another thread panics or under `-panic=abort`.
+Should a program be able to keep a copy of its panic report? The runtime writes
+the report to standard error. A [windowed program](compiler-guide.md#windowed-programs)
+started from Explorer has none, so the report goes to an attached debugger or
+is lost. A `defer` in `main` cannot tell whether a panic is under way or what
+it said. It does not run when another thread panics or under `-panic=abort`.
 
-**Recommendation:** let the root package name a reporter, as it names its
-[providers](design.md#selecting-a-provider):
+**Recommendation.** Let the root package of an executable select one procedure
+to receive a best-effort copy of the panic report. Returning from the reporter
+lets the panic continue. It never [resumes the program](comments.md#recoverable-panics).
 
 ```loke
 @(panic_reporter = "./diagnostics:on_panic")
@@ -381,114 +381,121 @@ package main;
 package diagnostics;
 
 import "core:fs";
-import "core:io";
 
 @(public)
-on_panic :: proc(report: string_view) {
-	switch (fs.append("crash.log")) {
-	case .ok(file):
-		out := move(file);
-		_ = io.write_all(inout out, report.bytes());
-	case .err:
-	}
+on_panic :: proc(report: []u8) {
+	_ = fs.append_bytes("crash.log", report);
 }
 ```
 
-- **Selection.** The attribute takes a public, non-generic
-  `proc(report: string_view)`, at most once, on the root package clause only, so
-  an import cannot install one. It is not called a hook, since `hook(...)`
-  already declares lifecycle and conversion hooks.
-- **When it runs.** On the panicking thread, after the report has reached
-  standard error and before anything unwinds, under both
-  [strategies](design.md#panic-strategy). A reporter that fails has then lost
-  nothing that is written today. After the unwind would be too late: `abort` has
-  none, and a cleanup that panics or never returns would take the report with it.
-- **What it cannot do.** Resume. When it returns, the panic goes on as it does
-  now, so the reasons against [recoverable
-  panics](comments.md#recoverable-panics) stand. A panic inside it aborts, as
-  one [during unwinding](design.md#panic-during-unwinding) does.
-- **What it is given.** The text standard error got: the message, the values
-  after it, and the stack trace of a `-g` build. The runtime collects it in a
-  static buffer of fixed size, since the panic may be a failed allocation. A long
-  message is cut before the trace is, and the cut is marked.
-- **Once.** The first thread to panic runs it. Another thread that panics
-  meanwhile writes its own report to standard error and waits for the reporter
-  to return before it unwinds, or its exit would cut the reporter off. `main`
-  returning on another thread still ends the process, as it now ends an unwind.
+As with [providers](design.md#selecting-a-provider), only the root package
+may select a reporter, at most once across all its files. Resolve the path
+like an import in that file. The named package becomes a dependency, and the
+target must be a public, non-generic Loke procedure with the signature above.
+[Test and object builds](design.md#build-modes) ignore the selection, leaving
+reporting to the [runner](compiler-guide.md#running-tests) or host. A test can
+call the procedure directly.
+
+### When the reporter runs
+
+With no reporter selected, nothing changes. Otherwise, even during startup,
+the runtime follows these steps.
+
+1. Before formatting any values, each panicking thread makes one atomic
+   attempt to claim the report buffer and [stack trace](../runtime/trace.c)
+   together. The first thread to succeed keeps both for the life of the process.
+2. That thread writes the usual diagnostic and collects a copy as it goes.
+   After attempting the write and flush, even if there is no standard error,
+   it calls the reporter on the same thread, before any panic cleanup.
+3. When the reporter returns, the selected [panic strategy](design.md#panic-strategy)
+   continues. Under `unwind` the thread runs its pending cleanup. Under `abort`
+   the process terminates without unwinding. A second panic on the same thread
+   while formatting, reporting or [unwinding](design.md#panic-during-unwinding)
+   aborts immediately. A formatter that panics leaves no complete report to
+   deliver.
+
+Other threads that panic still print their own messages and follow the selected
+strategy. They never use the buffer, call the reporter or wait for it. If the
+reporter joined a worker that panicked, making the worker wait for the reporter
+would deadlock. A concurrent exit can therefore cut reporting short, even
+before the call. The runtime calls the reporter **at most once** per process.
+
+### What the report contains
+
+The slice borrows the buffer for the call. It contains the `loke: panic: `
+prefix, message, formatted arguments, newline and any trace available with
+`-g`, in that order. Copy the bytes sent to the panic writer, before any
+[debugger conversion](../runtime/fail.c). A [formatter](standard-library.md#printed-forms)
+can write a lone `0xff` or an embedded zero. A [`string_view`](design.md#string-views)
+would require valid UTF-8. [`fs.append_bytes`](standard-library.md#whole-file-convenience)
+can keep either byte unchanged.
+
+A formatter's separate call to `fmt.eprintln`, another thread's output and the
+final `loke: panicked` line fall outside the report. The last line is written
+after cleanup. Format each value once, since a formatter can have side effects.
+
+Cap the copy at 16 KiB in static storage so capture needs no allocation. Leave
+the ordinary diagnostic intact. If the copy overflows, keep the first 1 KiB of
+the message and arguments (or all if shorter), then as many whole trace lines
+as fit, newest first. Spend any space left on more of the message. Count the
+prefix, newlines and a `[truncated]` marker at each cut against the limit.
+Keep the original order in the delivered slice. A cut may split a UTF-8 sequence.
 
 ### What a reporter may touch
 
-A panic may stop a write half-way, and a mutable borrow of a global may be in use
-where it strikes. A reporter that read the global would see what the checker
-promises no one sees, and counting the reporter's effects at every operation that
-can panic would reject ordinary programs. So the reporter gives them up instead:
+Require empty [read, write and reach effects](design.md#inferred-effects)
+on file-scope, `static` and `thread_local` variables, including
+[`@(synchronized)`](design.md#synchronized) ones. Check the reporter once,
+including indirect calls and implicit hooks. This rules out access through
+stored pointers and views too. The reporter can use its argument,
+locals and constants, including a path chosen with
+[`build_config`](design.md#build-configuration).
 
-- neither its [write effect nor its read
-  effect](design.md#global-write-effects) may name a file-scope, `static`, or
-  `thread_local` variable;
-- it may not reach through a carrier stored in one, as a
-  [task](design.md#globals-while-tasks-run) may not where the carrier reaches
-  mutable state.
+A panic can interrupt a write or a mutable borrow. Even a synchronized array
+can have a live pointer `p := &items[0]` that a pending `defer` will read.
+A reporter that clears and shrinks the array could free the element before
+cleanup. An [ordinary call](design.md#global-write-effects) there is rejected.
+Checking the reporter avoids adding a possible call at every panic site.
 
-The first rule is stricter than a task's, which may read a global that nothing
-writes meanwhile. `core:fs` has no variables of its own, so the example passes.
-Both effects leave out [`@(synchronized)`](design.md#synchronized) variables,
-which is how a reporter gets at a path or a session number chosen at startup.
-
-That exemption also admits `log.error`, whose variables are synchronized, and no
-rule here makes it safe. A panic raised inside a sink leaves the sink's lock held
-by the panicking thread, and [locking a mutex the thread already
-holds](standard-library.md#corethread) never returns: the program would hang
-where it now ends. A selected allocator that locks has the same trap. The checker
-cannot see which locks are held, so this would be an obligation the reporter's
-documentation states: take no lock the program's other code may hold. For the
-same reason a panic should not go to the selected logger by itself.
+These checks cannot guarantee progress. Keep the reporter independent of
+application locks, worker threads, the selected logger and any allocator that
+may already be busy. A panic can happen inside any of them, even during
+[provider initialization](design.md#provider-initialization). File I/O can
+block or fail. The example deliberately ignores a failed append.
+[Foreign and unchecked code](design.md#what-is-not-checked) must uphold the
+same restrictions.
 
 ### What it would not report
 
-- **A crash that is no panic**: an access violation in foreign or unchecked code,
-  a stack overflow, or an allocator whose policy is
-  [`.Trap`](design.md#allocation-failure), which ends the program at once by
-  design. A parent that runs the program through
-  [`core:process`](standard-library.md#coreprocess) sees the exit status of all of
-  these, and standard error if it pipes it.
-- **A failure `main` returns.** It is a value, which `main` can log before it
-  returns it.
-- **Where the panic was, without `-g`.** The report of an index out of range is
-  then `loke: panic: index out of range` and nothing else. `-g` adds the trace at
-  every `-opt` level, but on Windows the names come from the PDB, which must be
-  shipped beside the program. Whether a build without `-g` should name the source
-  line is a question of its own, which a reporter would make more pressing.
+- An access violation, stack overflow or allocator
+  [`.Trap`](design.md#allocation-failure) bypasses panic reporting.
+- A failure returned by `main` is a value the program can log itself.
+  A [compile-time panic](design.md#panics-and-unwinding) is a compiler diagnostic.
+- Without `-g` there is no trace. Even with it, symbolization can fail, for
+  instance when the Windows PDB is missing.
 
 ### Alternatives
 
-- **A procedure installed at run time.** Any import could replace the program's,
-  the last one to run would win, and a panic before the call would be missed. The
-  [providers](design.md#build-selected-providers) are fixed for the build for the
-  same reasons.
-- **An attribute naming a file.** `@(panic_log = "crash.log")` would need no
-  Loke code to run in a panic, and so none of the rules above. It cannot choose a
-  folder the user may write to, add the program's version, or show a dialog. It
-  is the fallback if the restriction on globals proves too costly.
-- **Nothing.** A parent process already covers more kinds of crash, at the price
-  of a second process and of code in every program that wants a report.
+- **Install a procedure at run time.** An import could replace the program's
+  choice, and a panic during startup could precede installation.
+- **Name a file in the attribute.** A runtime append would avoid running
+  application code during a panic. It would also fix the destination and
+  leave no place to add a build identifier or show a dialog.
+- **Run a parent process.** A parent using
+  [`core:process`](standard-library.md#coreprocess) can pipe standard error
+  and observe the exit status even for crashes outside the panic path.
 
 ### Still to settle
 
-- **Test builds.** Recommended: ignore the attribute, as
-  [`@(subsystem)`](design.md#subsystemstring) is ignored. The
-  [runner](compiler-guide.md#running-tests) reports a failed test, and a test of the
-  reporter can call it.
-- **A formatter that panics while the report is written.** It aborts today.
-  Recommended: still abort, without calling the reporter, which would otherwise
-  run while a value is half printed.
-- **The buffer's size.** 16 KiB holds a trace of roughly 300 frames.
+Would programs need a directory or session identifier chosen at startup?
+If so, consider a bounded copy of that information owned by the runtime.
+The reporter should never borrow live application state to get it.
 
-Taking it up changes [Panics and unwinding](design.md#panics-and-unwinding),
-which says that Loke code cannot observe a panic, and adds the attribute beside
-the provider selections. In the compiler it is a third name read by
-`src/providers.odin`, an effect check on one procedure, and a copy of the report
-kept by [runtime/panic.c](../runtime/panic.c).
+Adoption would change [Panics and unwinding](design.md#panics-and-unwinding),
+which currently rules out observing a panic, and add the attribute beside
+the provider selections. The compiler would [resolve the name](../src/providers.odin),
+check effects and send [formatted arguments](../src/emit_llvm_format.odin)
+through the [runtime's panic writer](../runtime/panic.c).
 
 ## Alias facts for the optimizer
 
