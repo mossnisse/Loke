@@ -666,3 +666,29 @@ already have a meaning. `x or_else {}` supplies a composite literal, and
 identifier](grammar.md#keywords). Reconsider a block with a loop example
 and a spelling that preserves both expressions. Every path through the
 block would have to leave the expression, with ordinary scope cleanup.
+
+## LokeScript and the host API
+
+The [LokeScript proposal](LokeScript.md#goal) starts with ordinary Loke
+packages and a host that checks each decision. The
+[native trial](LokeScript.md#what-the-native-trial-showed) covered one
+stateless choice. These questions remain open.
+
+- **Audience.** Can a new author change the ship tactic, keep a history
+  and diagnose a rejected order using only the supplied package and
+  examples? Compare the same work in Lua. Which difficulties come from
+  ownership, which from the API and which from the edit cycle?
+- **Interaction.** In the [two-launch example](LokeScript.md#when-a-mod-changes-the-world),
+  how often must a mod see the result of one order before issuing the
+  next? When would a bounded query be simpler or cheaper than another
+  snapshot? What can a failed call leave behind?
+- **State.** Can a [state record](LokeScript.md#state-and-reloading)
+  cover realistic mods, or do they need a persistent heap? Who migrates a
+  saved record when either the host API or the mod changes? What happens
+  when several mods choose the same resource in one tick?
+- **Lockstep.** If peers run the same mod, how do they agree on input
+  order, randomness, numerical results and budget exhaustion?
+  [WebAssembly](future-plans.md#more-platforms) leaves some NaN bits to
+  the engine. A wall-clock timeout can also give peers different answers.
+  Compare replaying validated orders from one authority with running
+  every mod independently on every peer.

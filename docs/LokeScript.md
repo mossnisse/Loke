@@ -1,254 +1,233 @@
 # LokeScript
 
-**Status: brainstorm.** Nothing here is decided or scheduled, and nothing here
-is normative. It records the goal, the alternatives considered, and a suggested
-direction, so the discussion can continue from a written starting point.
+**Status: proposal.** The ship example below has run as ordinary native
+Loke. The sandbox, WebAssembly target and reload support are proposed work.
+Nothing here changes the language or commits the project to a schedule.
 
 ## Goal
 
-A safe way to write mods and plugins for programs written in Loke, in the role
-Lua plays for C and C++ programs.
+Let a player install a mod from a stranger and let the mod author write
+ordinary Loke against a package supplied by the game. The game decides
+what the mod can see and what it can change. If a mod fails, the host should
+be able to keep running the game and the other mods.
 
-- **Safety.** A distributed script can do only what the host program's API
-  allows. It cannot read or write files on the user's computer directly, and it
-  cannot access memory in an unsafe way.
-- **API compatibility with Loke.** The host describes its scripting API as an
-  ordinary Loke package, and a script calls it with ordinary Loke types.
+Start with a small unit of work. The host asks for a decision, supplies
+the data needed to make it and checks the answer before acting. A mod
+can choose which ship to chase without ever getting access to the game
+world. An editor could ask for a set of edits to a document the same way.
 
-## Summary
+**Share the API as source.** Compile the same Loke package into the host
+and the mod. Each gets its own values and can use the package's methods,
+generics and helpers locally. The cost is that the host has to describe
+each decision and move data across the sandbox. A mod cannot borrow the
+host's live `^mut World`.
 
-1. LokeScript should be a restricted **profile** of Loke, not a second
-   language: every script is a valid Loke program with the same meaning.
-2. Compiling mods to native DLLs on the user's machine is the weakest route. It
-   needs the most work and gives the least safety.
-3. Scripts from untrusted authors need a **runtime sandbox**. WebAssembly is
-   the nearest one; an interpreter shipped as a Loke package becomes cheap once
-   the compiler is self-hosted.
-4. Which route matters first depends on the threat model: mods from strangers
-   need the sandbox, while plugins from known developers need only the profile.
+Try [WebAssembly](#webassembly) first for untrusted mods. Keep direct
+access to host storage for extensions the host trusts as much as its
+own code. Defer a [language profile](#a-language-profile) until we know
+where authors need help.
 
-## What safety has to cover
+## A ship chooses a target
 
-Memory safety is one part of it. A host that loads code it did not write also
-needs:
+In [entities.loke](../examples/entities.loke), each arriving ship chases
+the nearest ship already present. To let a mod choose a different tactic,
+the game keeps a list of eligible ship handles. It sends just the distance
+to each ship, in the same order.
 
-- **No ambient authority.** The script reaches files, the network, the clock,
-  and the process only through what the host hands it.
-- **Fault containment.** A script's failure ends the script, not the host.
-  Today a panic [terminates the whole program](design.md#threads) and Loke code
-  cannot observe one ([Panics and unwinding](design.md#panics-and-unwinding)),
-  so an out-of-range index in a mod would take the host down with it.
-- **Resource limits.** The host bounds a script's running time, memory, and
-  stack depth, and can stop a script that loops forever.
-- **No data races.** A data race is undefined behavior
-  ([What is not checked](design.md#what-is-not-checked)), so a script cannot be
-  given threads.
-- **Determinism**, where the host needs it, as a multiplayer game does for
-  lockstep simulation.
+The game supplies this package.
 
-Static checking by the compiler can deliver the first and the fourth. The
-others need either support from the execution engine or new language concepts.
+```loke
+@(public)
+package game;
 
-## The profile
+Target :: struct { distance: int }
+```
 
-The profile is "Loke minus": a mode of `lokec` and the language server, selected
-by a flag or a package attribute, that rejects what a script may not use. It is
-a small compiler change and is useful on every route below.
+The author writes a sibling package for the original tactic.
 
-Most of its definition already exists. [Compile-time procedure
-evaluation](design.md#compile-time-procedure-evaluation) is hermetic: it bans
-foreign calls, threads, clocks, random numbers, the file system, the network,
-process operations, observing an address, and runtime allocators. LokeScript is
-roughly what compile-time evaluation may run, plus calls into the host API and
-state that persists between calls.
+```loke
+package tactics;
 
-### Removed for safety
+import "../game";
 
-- `import "core:unsafe"`, and with it the four syntax forms that import gates,
-  including `x: T = ---` ([The `unsafe` package](design.md#the-unsafe-package)).
-- Foreign declarations, `rawptr`, C pointers, and C strings
-  ([Foreign system](design.md#foreign-system)).
-- Threads, `parallel` blocks, atomics, and `thread_local` storage
-  ([Structured concurrency](design.md#structured-concurrency)).
-- Provider selection and custom allocators
-  ([Build-selected providers](design.md#build-selected-providers),
-  [Allocators](design.md#allocators)). A script allocates from one allocator the
-  host supplies, which is also where a memory limit is enforced.
-- Linking, export, layout, and ABI attributes.
-- Every import outside an allowlist: the pure `core:` packages (strings, math,
-  sorting, containers, formatting to a string, JSON) and the host's API package.
-  The memory, I/O, and OS packages are not on it.
+@(public)
+choose :: proc(targets: []game.Target) -> Option(int) {
+	if (targets.len() == 0) { return .none; }
+	best := 0;
+	foreach (target, i in targets.indexed()) {
+		if (target.distance < targets[best].distance) { best = i; }
+	}
+	return .some(best);
+}
+```
 
-The trust boundary is the collection. `core:` packages use `core:unsafe`
-internally and are trusted; the script's own packages are checked against the
-profile.
+With distances `[6, 2, 2]`, the mod returns `.some(1)`. The host looks up
+the second ship in its own list. That index means something only for this
+call. The mod can keep a copy of the number, but the number gives it no
+right to a particular ship in a later call.
 
-### Removed for simplicity
+The author uses a borrowed slice, a loop and an optional result. The slice
+borrows storage in the mod. The author has no allocator to select, handle
+to release or lifetime to coordinate with the host.
 
-Nothing, as a starting position.
+### What the native trial showed
 
-- The host API will use generics, `Option` and `Result`, methods, and
-  interfaces, so the checker must understand them whether or not a script may
-  declare them.
-- Each removed feature means a second specification to maintain, and breaks the
-  rule that a script is also a valid Loke program, which is what lets tooling
-  work unchanged and lets a script be promoted to compiled code.
-- Removing a feature saves implementation work only where there is a second
-  implementation, such as an interpreter. That choice should drive any removal,
-  not the other way around.
+A temporary version of the example called `tactics.choose` in place of
+the search in `World.nearest`. With the game, tactic and host compiled
+together as separate packages, all 26 lines over six ticks matched the
+original. Additional checks covered an empty list, a tie, no choice, a
+valid index, a negative index and an index equal to the list length.
 
-One point is unresolved here: ownership and borrow checking are the hardest
-part of Loke for the audience Lua serves, and the profile does not make them
-easier. See [Open questions](#open-questions).
-
-## Ways to run a script
-
-| Route | Sandbox | Work | API fit | Speed |
-| --- | --- | --- | --- | --- |
-| [Profile, native DLL](#profile-compiled-to-a-native-dll) | Weak | Very high or heavy to ship | Best | Native |
-| [Profile, WebAssembly](#webassembly) | Strong | Medium | Generated bindings | Good with a JIT, moderate interpreted |
-| [Interpreter package](#an-interpreter-as-a-loke-package) | Strong | High now, small after self-hosting | Good | Slow |
-| [Separate process](#a-separate-process) | Strong | Medium | Poor for hot paths | Native plus IPC |
-| [Embedded Lua](#embedded-lua) | Proven | Low | A different language | Good |
-
-### Profile compiled to a native DLL
-
-The host ships a compiler, compiles a mod to a DLL the first time it is opened,
-caches it, and loads it. This was the first idea. Its advantage is real: the
-script and the host share types and layout, so the host can lend a `^mut World`
-for the length of a call at no cost, and the borrow checker proves the script
-does not keep it.
-
-Its problems:
-
-- **The checker becomes the security boundary.** Native code in the host's
-  process can do anything, so safety rests on the profile, the borrow checker,
-  and code generation all being sound. Every unsound acceptance, including any
-  recorded in [known-gaps.md](known-gaps.md), is a sandbox escape. Rust, the
-  closest comparison, does not offer its safe subset as a defense against
-  malicious code.
-- **No fault containment.** A panic in the script ends the host. Containing it
-  needs a new language concept: a boundary where a panic becomes an error.
-- **No resource limits.** In-process native code that loops forever, overflows
-  the stack, or exhausts memory cannot be stopped.
-- **Heavy to ship.** A build invokes Clang and a linker, so either every user
-  installs a toolchain or the project gains its own x64 back end, object
-  writer, and loader. A second back end doubles the code-generation surface,
-  and each of its bugs is again a sandbox escape.
-- **Deployment friction.** Freshly generated unsigned DLLs are flagged by
-  antivirus software, the DLL cache is itself something an attacker can write
-  to, and consoles and phones forbid loading generated native code.
-
-The profile alone, without the compile-on-the-user's-machine step, is still
-useful: a plugin author compiles with `lokec` against the profile and ships an
-object or DLL ([Building an object for a C
-host](compiler-guide.md#building-an-object-for-a-c-host)). That protects a host
-from honest mistakes by known authors. It is not a sandbox.
-
-### WebAssembly
-
-The mod author compiles with the ordinary `lokec` to a `.wasm` module; the host
-embeds a WebAssembly engine and runs it. A WebAssembly target is already named
-under [More platforms](future-plans.md#more-platforms).
-
-- **Safe by construction.** The module can touch only its own linear memory and
-  call only the functions the host imports into it. The compiler does not have
-  to be sound for the host to be safe, so nothing must be removed from the
-  language for safety: a mod could even use `core:unsafe` and harm only itself.
-  The profile still decides which packages exist on that target.
-- **Faults and limits come with the engine.** A panic is a trap the host
-  receives as an error, and engines meter running time and memory.
-- **Users need no compiler.** Mods are distributed compiled.
-- **The engine.** Bind an existing one through the foreign system first. A
-  WebAssembly interpreter written in Loke is a few thousand lines, far smaller
-  than a Loke compiler, if the project wants no dependency.
-- **The cost is the boundary.** Pointers do not cross it, so a borrow becomes a
-  copy or a handle, and the zero-cost lending of the native route is lost.
-  `int` may differ in size between host and guest
-  ([Basic types](design.md#basic-types) ties it to the register size). The
-  bindings on both sides should be generated from the host package's `api.loki`
-  ([Interface files](compiler-guide.md#interface-files)).
-- **Determinism** needs care: baseline WebAssembly leaves NaN bits to the
-  engine, as the WebAssembly paragraph of
-  [More platforms](future-plans.md#more-platforms) records.
-
-### An interpreter as a Loke package
-
-The host imports a package that parses, checks, and runs script source. This is
-"distribute the compiler as a Loke package" without a native back end.
-
-- **The pieces exist, in Odin.** The compile-time evaluator is a bounded
-  typed-AST interpreter with a memory limit
-  ([compiler-architecture.md](compiler-architecture.md)); it already enforces
-  the hermetic rules the profile needs.
-- **It falls out of self-hosting.** [Self-hosting](future-plans.md#self-hosting)
-  ports the front end, the checker, and compile-time evaluation to Loke before
-  LLVM emission. Once those exist, a script engine is that front end plus the
-  evaluator, extended with host calls and persistent state. Before then it
-  would mean writing most of a second compiler.
-- **Good fit for modding.** Mods ship as source, reload while the host runs,
-  and get fuel, memory, and depth limits from the interpreter.
-- **Slow.** A tree-walking interpreter is one to two orders of magnitude slower
-  than native code: fine for event handlers, not for a loop over every entity
-  each frame. A bytecode compiler can follow if that matters.
-- **Subsetting pays here.** This is the one route where dropping a feature that
-  is expensive to interpret saves work.
-
-### A separate process
-
-The plugin is native code in its own process, confined by the operating system,
-and talks to the host over IPC, as language servers do. It is strong and needs
-no language work, but every call crosses a process boundary, which rules it out
-for per-frame game logic. It suits editor-style plugins.
-
-### Embedded Lua
-
-Binding Lua through the foreign system is the baseline to beat: little work,
-well understood, fast enough. What LokeScript offers over it is one language
-for host and script, static checking, shared types, and an API described once
-in `api.loki`. If those are not worth the work, this is the answer.
+Trying to export the same procedure with the C calling convention drew
+`L0619` twice. Neither a slice nor `Option(int)` is
+[foreign-ABI-safe](design.md#foreign-abi-safe-types). Even a native plugin
+using [today's exports](design.md#export) would need an adapter for this
+signature. The trial tested the source API. It tells us nothing yet about
+isolation or the cost of copying a large list.
 
 ## The host API
 
-Whatever runs the script, the API the host exposes is the other half of the
-sandbox.
+For each event the host defines what it reveals, what answers it accepts
+and what happens on failure. Keep those rules visible beside the Loke
+types. For the ship example, try the following.
 
-- The API must be safe for any arguments in any order. That is the host
-  author's obligation, and no route removes it.
-- The compiler can help: a marker on the API package could reject signatures
-  that carry `rawptr` or C pointers, or procedures whose contract is an unsafe
-  obligation.
-- Authority is granted by what the host passes in, not by what a script can
-  import. A script that may read one directory receives a handle to that
-  directory.
+| Step | Host responsibility |
+| --- | --- |
+| Prepare | Select eligible ships in a defined order. Bound the list and keep the corresponding handles private. |
+| Call | Give the mod a snapshot of the distances and a budget for one decision. |
+| Check | Recognize no choice or an index within the list. Check that the selected ship still exists and is eligible. |
+| Apply | Set the target once. A ship with no choice drifts. On a trap or invalid reply it also drifts, and the host reports the failure. |
+
+### What crosses the boundary
+
+Start with a handwritten adapter. Agree on a maximum list length. Send
+the actual count followed by that many distances, all as little-endian
+`u32` values that fit both sides' [`int`](design.md#basic-types). Return
+one `u32`, reserving its largest value for no choice. A wrapper in the
+mod builds the local `[]game.Target`, calls `choose` and checks any index
+against the list length before converting it to `u32`.
+
+The host checks the answer even if it supplied the wrapper. Anyone can
+supply a module that skips it. The host also checks buffer ranges against
+the module's memory before copying. No Loke pointer, slice header, union
+layout or native `int` representation has to survive the trip.
+
+The package's [`api.loki`](compiler-guide.md#interface-files) lets authors
+read the API. Its signatures alone cannot tell a generator which ships
+are visible, how long an index is valid or what a failed decision means.
+Try generating the repetitive conversions once several events show what
+they have in common.
+
+### When a mod changes the world
+
+Suppose a mod wants to spend fuel to launch two ships. If both launches
+must succeed together, let the mod return both orders. The host checks
+the combined cost and launch sites before committing either. A trap
+halfway through preparing the orders leaves the world untouched.
+
+If the mod must see where the first ship landed before choosing the
+second site, the game can send a second event with the outcome. The
+first launch then stands even if the second call fails. Compare the
+extra call and the code the author has to write with a direct host
+query. A sandbox cannot undo effects a host call has already committed.
+
+## Running mods from strangers
+
+### WebAssembly
+
+Try an existing WebAssembly engine through Loke's
+[foreign system](design.md#foreign-system). The author would build a
+`.wasm` module and players would install it without a compiler. A Loke
+WebAssembly target is still [future work](future-plans.md#more-platforms).
+The host can exercise the proposed format with a small module written
+outside Loke before that target exists.
+
+Assume the host receives arbitrary WebAssembly. The engine provides
+[memory isolation](https://docs.wasmtime.dev/security.html). The host
+still has work to do.
+
+- Give each mod private memory. Start with no system imports, shared
+  memory or threads. A mod gets no files, network, clock or process
+  access through the ship API.
+- Cap module size and budget loading and compilation. Set execution,
+  stack and memory limits before instantiation so they cover startup
+  as well as event handlers.
+- Bound work the host does for the mod, including copying, validating
+  orders and reporting errors. Wasmtime's
+  [execution limits](https://docs.wasmtime.dev/api/wasmtime/struct.Config.html#interaction-with-blocking-host-calls)
+  cannot interrupt a blocking host call, and its
+  [resource limiter](https://docs.wasmtime.dev/api/wasmtime/trait.ResourceLimiter.html)
+  excludes the host's own allocations.
+- Make the guest runtime turn a [panic](design.md#panics-and-unwinding)
+  into a trap the host can handle. On failure, discard the instance and
+  any pending orders. Check that the next mod still runs.
+
+### State and reloading
+
+Start with a fresh instance per call and measure the cost. For a mod
+that needs history, try a bounded, versioned state record. The host
+supplies the last accepted record and saves its replacement only when
+it accepts the decision. A mod that remembers a ship needs a durable
+identity the host can check again. An index from an earlier call can
+refer to a different ship.
+
+During development, a tool could watch the author's source, rebuild the
+module and replace it between events. Keep the last working version if
+the build or state migration fails. Measure the delay from saving a file
+to seeing the changed tactic in play before deciding whether authors
+need an interpreter in the host.
+
+## What this leaves out
+
+### A language profile
+
+Start with ordinary Loke on the chosen target. Add diagnostics in
+`lokec` and the language server when authors repeatedly reach for
+unavailable operations. A profile can help an author catch mistakes.
+A downloaded module can bypass every source check.
+
+A package allowlist alone cannot offer `fmt.to_string` while excluding
+`stdout` from the same [`core:fmt` package](../core/fmt/api.loki).
+[Compile-time evaluation](design.md#compile-time-procedure-evaluation)
+checks the path it executes. A static restriction on runtime behavior
+would have to account for every permitted path.
+
+### Other ways to run extensions
+
+- **Trusted native code.** If the host trusts an extension as much as
+  its own code, it can build both together and lend live objects under
+  ordinary Loke rules. An in-process DLL shares the host's privileges
+  and a [panic can end the program](design.md#panics-and-unwinding).
+  Compiling a stranger's source on the player's machine leaves that risk.
+- **A separate process.** An editor could send a document snapshot to a
+  worker and check the returned edits. Untrusted workers also need OS
+  restrictions on privileges and resources. Measure a batch of edits
+  before ruling out the cost of interprocess communication.
+- **A Loke interpreter.** [Self-hosting](future-plans.md#self-hosting)
+  would make the front end reusable in Loke. The current evaluator
+  rejects user copy and drop hooks and
+  [keeps dropped values](comments.md#the-evaluators-memory-limit-counts-what-it-holds).
+  A long-lived interpreter still needs a storage policy, runtime
+  semantics and limits covering source processing as well as execution.
+- **Embedded Lua.** Compare how much work it takes a new author to write
+  and reload the same two mods in Lua. The case for LokeScript rests on
+  shared packages, static checking and familiar tools being worth the
+  extra work for both authors and hosts.
 
 ## Suggested order
 
-1. **Define the profile.** Specify it in `design.md`, enforce it in `lokec` and
-   the language server. It is small, and every later step uses it.
-2. **WebAssembly for untrusted scripts**, when that target is added: the
-   target, a host runtime package, and bindings generated from `api.loki`.
-3. **Revisit the interpreter after self-hosting**, when it is nearly free and
-   gives source-distributed, hot-reloading mods.
+1. **Test the API in ordinary Loke.** Keep the ship tactic as the small
+   case. Add the two-launch mod and compare one batch with two events.
+   Record what the author has to learn about ownership and failure.
+2. **Test the host independently.** Use an existing engine and modules
+   that return invalid answers, loop, exhaust memory or trap during
+   startup and during a call. Verify the fallback, the world state and
+   the next mod's ability to run.
+3. **Measure a complete Loke mod when the target exists.** Compare the
+   native trial with the sandbox at realistic ship counts. Include
+   instance creation, copying, validation and the edit cycle. Use the
+   results to decide whether to reuse instances, batch more work or
+   expose a narrowly scoped host query.
 
-Not suggested: a native back end of the project's own for compiling mods on the
-user's machine.
-
-## Open questions
-
-- **Threat model.** Are scripts written by strangers, or by known developers?
-  This decides whether step 1 is enough for a first release.
-- **Audience.** Lua's users are often not programmers. Does the profile need an
-  easier ownership story, and can it have one while staying a subset of Loke?
-- **Panic boundary.** Should the language gain a way to turn a panic into an
-  error at a boundary? The native route needs it; hosts of long-running
-  services may want it regardless of scripting.
-- **`int` on WebAssembly.** 32 or 64 bits on a 32-bit address space, and what
-  that means for values crossing the boundary.
-- **Lending across the boundary.** How a borrowed slice or `^mut T` parameter in
-  the host API maps onto a sandbox whose memory is separate: copy in and out,
-  a handle with accessors, or a restriction on API signatures.
-- **Determinism.** Does a script see `core:math/repro` only, and how are
-  resource limits made deterministic across machines?
-- **State and reloading.** What a script may keep between calls, and what
-  happens to it when the script is reloaded or the host saves a game.
+The [remaining design questions](open-questions.md#lokescript-and-the-host-api)
+include the intended audience, persistent state and lockstep simulation.
