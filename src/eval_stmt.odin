@@ -526,7 +526,7 @@ eval_text_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 	if !ok { return .Fail }
 	index := 0
 	for point in subject.text {
-		element := Eval_Value{kind = .Rune, type = TYPE_RUNE, integer = bi_from_i64(ev.alloc, i64(point))}
+		element := eval_rune(ev, point)
 		flow := eval_foreach_step(ev, s, Eval_Yield{owned = element}, index)
 		if flow != .Normal {
 			return flow == .Break ? .Normal : flow
@@ -712,7 +712,7 @@ eval_yield_record :: proc(ev: ^Evaluator, logical, bound: Type_Id, source: Eval_
 		part := eval_yield_part(ev, logical, source, slot, span) or_return
 		switch {
 		case want != have && type_is_pointer(c, want):
-			elements[slot] = Eval_Value{kind = .Nil, type = want, target = part.lent}
+			elements[slot] = eval_pointer(want, part.lent)
 		case want != have || len(part.parts) > 0:
 			elements[slot] = eval_yield_record(ev, have, want, part, span) or_return
 		case part.lent != nil:
@@ -721,7 +721,7 @@ eval_yield_record :: proc(ev: ^Evaluator, logical, bound: Type_Id, source: Eval_
 			elements[slot] = part.owned
 		}
 	}
-	return Eval_Value{kind = .Aggregate, type = bound, elements = elements}, true
+	return eval_aggregate(bound, elements), true
 }
 
 @(private = "file")

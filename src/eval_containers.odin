@@ -24,7 +24,7 @@ eval_container_literal :: proc(ev: ^Evaluator, v: ^Expr_Composite) -> (out: Eval
 		elements[2 * index + MAP_ENTRY_KEY] = eval_copied(ev, element.key) or_return
 		elements[2 * index + MAP_ENTRY_VALUE] = eval_copied(ev, element.value) or_return
 	}
-	literal := Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}
+	literal := eval_aggregate(unconverted_type(v), elements)
 	if is_map {
 		return map_deduplicate(ev, literal)
 	}
@@ -226,7 +226,7 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		if sorter == INVALID_SYMBOL {
 			return {}, eval_fail(ev, v.span, "L0341", "this value cannot be sorted at compile time")
 		}
-		values := Eval_Value{kind = .Aggregate, type = slice_of(ev.k.c, element, mutable = true), elements = self.elements}
+		values := eval_aggregate(slice_of(ev.k.c, element, mutable = true), self.elements)
 		eval_invoke(ev, sorter, nil, v.span, []Eval_Value{values}) or_return
 		return eval_void(), true
 
@@ -260,10 +260,9 @@ eval_container_op :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (ou
 		if mid > len(self.elements) {
 			return {}, eval_fail(ev, v.span, "L0361", "split index %d is out of range for length %d", mid, len(self.elements))
 		}
-		halves := eval_elements(ev, 2) or_return
-		halves[0] = Eval_Value{kind = .Aggregate, type = self.type, elements = self.elements[:mid]}
-		halves[1] = Eval_Value{kind = .Aggregate, type = self.type, elements = self.elements[mid:]}
-		return Eval_Value{kind = .Aggregate, type = symbol.result, elements = halves}, true
+		return eval_record(
+			ev, symbol.result, eval_aggregate(self.type, self.elements[:mid]), eval_aggregate(self.type, self.elements[mid:]),
+		)
 
 	case .Insert:
 		at := eval_count(ev, operands[1], expr_span(v.bound[1])) or_return
@@ -340,12 +339,7 @@ eval_map_op :: proc(ev: ^Evaluator, symbol: ^Symbol, self: ^Eval_Value, key, val
 		entry := &self.elements[at + MAP_ENTRY_VALUE]
 		#partial switch symbol.container_op {
 		case .Map_Find:
-			pointer := Eval_Value {
-				kind   = .Nil,
-				type   = union_variant_payload(ev.k.c, symbol.result, union_index_of(ev.k.c, symbol.result, "some")),
-				target = entry,
-			}
-			return eval_option(ev, symbol.result, pointer, true)
+			return eval_option(ev, symbol.result, eval_pointer(option_payload(ev.k.c, symbol.result), entry), true)
 		case .Map_Remove:
 			taken := entry^
 			eval_splice(ev, self, at, 2) or_return
@@ -409,7 +403,7 @@ eval_append_spread :: proc(ev: ^Evaluator, added: ^[dynamic]Eval_Value, spread: 
 	_, lends := checked_spread_lends(ev.k.c, expr_base(spread).type, pack)
 	for &element in viewed.elements {
 		if lends {
-			append(added, Eval_Value{kind = .Nil, type = slice_element(ev.k.c, pack), target = &element})
+			append(added, eval_pointer(slice_element(ev.k.c, pack), &element))
 			continue
 		}
 		copied := copy_value(ev, element) or_return
@@ -434,9 +428,9 @@ eval_alloc_ok :: proc(ev: ^Evaluator, symbol: ^Symbol) -> (out: Eval_Value, succ
 eval_map_slot :: proc(ev: ^Evaluator, symbol: ^Symbol, slot: ^Eval_Value) -> (Eval_Value, bool) {
 	if container_member_is_fallible(ev.k.c, symbol) {
 		payload := union_variant_payload(ev.k.c, symbol.result, union_index_of(ev.k.c, symbol.result, "ok"))
-		return eval_named_union(ev, symbol.result, "ok", Eval_Value{kind = .Nil, type = payload, target = slot})
+		return eval_named_union(ev, symbol.result, "ok", eval_pointer(payload, slot))
 	}
-	return Eval_Value{kind = .Nil, type = symbol.result, target = slot}, true
+	return eval_pointer(symbol.result, slot), true
 }
 
 // `key in m`, or `x in r` (design.md "Ranges").
@@ -455,7 +449,7 @@ eval_in :: proc(ev: ^Evaluator, v: ^Expr_Binary) -> (out: Eval_Value, success: b
 		at := map_find(ev, &subject, key) or_return
 		present = at >= 0
 	}
-	return Eval_Value{kind = .Boolean, type = TYPE_BOOL, boolean = present}, true
+	return eval_bool(present), true
 }
 
 // Whether `low <= x`, and `x < high`, or `x <= high` when `closed`, for `x in r`

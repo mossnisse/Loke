@@ -31,16 +31,14 @@ eval_text_op :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success
 				integer = bi_from_i64(ev.alloc, i64(byte_value)),
 			}
 		}
-		return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}, true
+		return eval_aggregate(unconverted_type(v), elements), true
 
 	case .Runes:
 		return Eval_Value{kind = .String, type = unconverted_type(v), text = subject.text}, true
 
 	case .Rune_Offsets:
 		// The view holds the text it walks.
-		elements := eval_elements(ev, 1) or_return
-		elements[VIEW_SOURCE] = Eval_Value{kind = .String, type = TYPE_STRING_VIEW, text = subject.text}
-		return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}, true
+		return eval_record(ev, unconverted_type(v), Eval_Value{kind = .String, type = TYPE_STRING_VIEW, text = subject.text})
 
 	case .Copy, .To_C_View:
 		// Text is immutable, so its bytes serve a copy and a borrow alike.
@@ -51,10 +49,10 @@ eval_text_op :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value, success
 		elements := eval_elements(ev, utf8.rune_count_in_string(subject.text)) or_return
 		index := 0
 		for point in subject.text {
-			elements[index] = Eval_Value{kind = .Rune, type = TYPE_RUNE, integer = bi_from_i64(ev.alloc, i64(point))}
+			elements[index] = eval_rune(ev, point)
 			index += 1
 		}
-		return Eval_Value{kind = .Aggregate, type = unconverted_type(v), elements = elements}, true
+		return eval_aggregate(unconverted_type(v), elements), true
 	}
 	return {}, eval_fail(ev, v.span, "L0341", "this expression has no compile-time meaning")
 }
@@ -80,7 +78,7 @@ eval_text_conversion :: proc(ev: ^Evaluator, v: ^Expr_Call) -> (out: Eval_Value,
 	}
 	type := unconverted_type(v)
 	if op != .View_Of_Valid && op != .Prefix_From_Bytes {
-		type = union_variant_payload(ev.k.c, unconverted_type(v), union_index_of(ev.k.c, unconverted_type(v), "some"))
+		type = option_payload(ev.k.c, unconverted_type(v))
 	}
 	prefix := valid_text_prefix(text)
 	#partial switch op {

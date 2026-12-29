@@ -44,7 +44,7 @@ eval_iteration_member :: proc(ev: ^Evaluator, symbol: ^Symbol, self: ^Eval_Value
 
 	case .Adapter_View:
 		// A view holds its source, or points at it.
-		held := Eval_Value{kind = .Nil, type = TYPE_RAWPTR, target = self}
+		held := eval_pointer(TYPE_RAWPTR, self)
 		if type_of(c, symbol.result).adapter_by_value {
 			held = copy_value(ev, self^) or_return
 		}
@@ -129,7 +129,7 @@ eval_iteration_member :: proc(ev: ^Evaluator, symbol: ^Symbol, self: ^Eval_Value
 		index^ = eval_count_value(ev, reversed.boolean ? at : at + 1)
 		// A slice lends the element where it is stored. Only a compile-time-only
 		// element, which has no storage to lend, is handed over by value.
-		yielded := Eval_Value{kind = .Nil, type = option_payload(c, symbol.result), target = &data.elements[at]}
+		yielded := eval_pointer(option_payload(c, symbol.result), &data.elements[at])
 		if symbol.synth == .Array_Next {
 			yielded = copy_value(ev, data.elements[at]) or_return
 		}
@@ -154,7 +154,7 @@ eval_iteration_member :: proc(ev: ^Evaluator, symbol: ^Symbol, self: ^Eval_Value
 		}
 		point, used := utf8.decode_rune_in_string(view.text[at:])
 		offset^ = eval_count_value(ev, at + used)
-		yielded := Eval_Value{kind = .Rune, type = TYPE_RUNE, integer = bi_from_i64(ev.alloc, i64(point))}
+		yielded := eval_rune(ev, point)
 		if symbol.synth == .Rune_Offsets_Next {
 			yielded = eval_record(ev, option_payload(c, symbol.result), yielded, eval_count_value(ev, at)) or_return
 		}
@@ -220,20 +220,7 @@ eval_own_yielded :: proc(ev: ^Evaluator, value: Eval_Value, handed, wanted: Type
 			ev, value.elements[index], symbol_of(c, held.fields[index]).type, symbol_of(c, field).type, site,
 		) or_return
 	}
-	return Eval_Value{kind = .Aggregate, type = wanted, elements = elements}, true
-}
-
-// A record of `type` holding `fields` in order.
-@(private = "file")
-eval_record :: proc(ev: ^Evaluator, type: Type_Id, fields: ..Eval_Value) -> (out: Eval_Value, success: bool) {
-	elements := eval_elements(ev, len(fields)) or_return
-	copy(elements, fields)
-	return Eval_Value{kind = .Aggregate, type = type, elements = elements}, true
-}
-
-@(private = "file")
-eval_bool :: proc(value: bool) -> Eval_Value {
-	return Eval_Value{kind = .Boolean, type = TYPE_BOOL, boolean = value}
+	return eval_aggregate(wanted, elements), true
 }
 
 // Field `index` of the view or iterator at `record`. One that evaluation did not
