@@ -909,35 +909,28 @@ check_dyn_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 	v.resolution = {}
 
 	pointer := underlying_info(k.c, source)
-	// design.md "Borrowed callable views": a procedure or a capture literal is
-	// the implicit conversion written out.
-	if signature := dyn_proc_signature(k.c, target); signature != INVALID_TYPE {
-		if pointer == nil || pointer.kind != .Pointer {
-			v.operation = Call_Conversion{}
-			if materialize_value_expr(k, v.args[0].value, target, .Convert) {
-				v.type = target
-			}
-			return
-		}
-		if underlying_kind(k.c, pointer.element) == .Proc {
-			errorf(
-				k.c, expr_span(v.args[0].value), "L0464",
-				"a procedure converts to `%s` by value, so it takes `%s`, not a pointer to one",
-				type_name(k.c, target), type_name(k.c, pointer.element),
-			)
-			return
-		}
+	is_pointer := pointer != nil && pointer.kind == .Pointer
+	callable := dyn_proc_signature(k.c, target) != INVALID_TYPE
+	if callable && is_pointer && underlying_kind(k.c, pointer.element) == .Proc {
+		errorf(
+			k.c, expr_span(v.args[0].value), "L0464",
+			"a procedure converts to `%s` by value, so it takes `%s`, not a pointer to one",
+			type_name(k.c, target), type_name(k.c, pointer.element),
+		)
+		return
 	}
-	// design.md "Borrowed dynamic interface values": a view converts to its
-	// read-only capability and to a composed base interface, as it does unwritten.
-	if type_is_dyn(k.c, source) && assignable(k.c, source, target) {
+	// The implicit conversions written out: a procedure or a capture literal to a
+	// callable view (design.md "Borrowed callable views"), and a view to its
+	// read-only capability or a composed base interface ("Borrowed dynamic
+	// interface values").
+	if callable && !is_pointer || type_is_dyn(k.c, source) && assignable(k.c, source, target) {
 		v.operation = Call_Conversion{}
 		if materialize_value_expr(k, v.args[0].value, target, .Convert) {
 			v.type = target
 		}
 		return
 	}
-	if pointer == nil || pointer.kind != .Pointer {
+	if !is_pointer {
 		errorf(
 			k.c,
 			expr_span(v.args[0].value),
