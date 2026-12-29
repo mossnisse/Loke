@@ -735,7 +735,7 @@ resolve_call_type :: proc(k: ^Checker, value: ^Expr_Call) -> Type_Id {
 	}
 	// design.md "Parametric aliases": `Status(int)` denotes its body's type.
 	if alias := generic_template_of_callee(k, value.callee, {.Alias}); alias != nil {
-		return resolve_alias_application(k, value, alias, report = true)
+		return resolve_alias_application(k, value, alias)
 	}
 	// `Table(string, int)`: a generic application in type position.
 	template := generic_template_of_callee(k, value.callee, {.Record})
@@ -745,7 +745,7 @@ resolve_call_type :: proc(k: ^Checker, value: ^Expr_Call) -> Type_Id {
 	if value.denoted_type != INVALID_TYPE {
 		return value.denoted_type
 	}
-	return instantiate_record_application(k, value, template, report = true)
+	return instantiate_record_application(k, value, template)
 }
 
 // What a call in type position calls: a name, plain or package-qualified, or

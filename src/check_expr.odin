@@ -85,7 +85,7 @@ check_expr :: proc(
 		check_index(k, v, position)
 
 	case ^Expr_Slice:
-		check_slice(k, v, expected)
+		check_slice(k, v)
 
 	case ^Expr_Or_Else:
 		check_or_else(k, v)

@@ -337,7 +337,7 @@ operator_candidates_for_receiver :: proc(k: ^Checker, symbol: string, receiver: 
 @(private = "file")
 template_overload_for_receiver :: proc(k: ^Checker, id: Symbol_Id, receiver: Type_Id) -> Symbol_Id {
 	template := generic_template_for(k, id)
-	inference := infer_generic_arguments(k, template, template_arguments(k, template, receiver, 0), NO_SPAN)
+	inference := infer_generic_arguments(k, template, template_arguments(template, receiver, 0), NO_SPAN)
 	if inference.unbound_wait {
 		// Nothing was inferred from a receiver whose type names no `$` parameter.
 		sym := symbol_of(k.c, id)
@@ -357,7 +357,7 @@ template_overload_for_receiver :: proc(k: ^Checker, id: Symbol_Id, receiver: Typ
 // Arguments for inference over a template: `type` at `position`, or at every
 // position when that is negative, and the rest waiting for what those bind.
 @(private = "file")
-template_arguments :: proc(k: ^Checker, template: ^Generic_Template, type: Type_Id, position: int) -> []Arg_Info {
+template_arguments :: proc(template: ^Generic_Template, type: Type_Id, position: int) -> []Arg_Info {
 	args := make([]Arg_Info, template_parameter_count(decl_proc_literal(template.decl)), context.temp_allocator)
 	for &arg, index in args {
 		arg.name = INVALID_IDENTIFIER
@@ -1051,7 +1051,7 @@ template_instance_over :: proc(d: Delegation, id: Symbol_Id) -> Symbol_Id {
 @(private = "file")
 template_instance_at :: proc(d: Delegation, template: ^Generic_Template, position: int) -> Symbol_Id {
 	k := d.k
-	inference := infer_generic_arguments(k, template, template_arguments(k, template, d.underlying, position), NO_SPAN)
+	inference := infer_generic_arguments(k, template, template_arguments(template, d.underlying, position), NO_SPAN)
 	if !inference.ok {
 		return INVALID_SYMBOL
 	}

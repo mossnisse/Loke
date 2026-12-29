@@ -455,7 +455,7 @@ select_leading_elsewhere :: proc(k: ^Checker, all: []Symbol_Id) -> []Symbol_Id {
 }
 
 // `x[lo:hi]`: built in for a carrier, `operator([:])` for anything else.
-check_slice :: proc(k: ^Checker, v: ^Expr_Slice, expected: Type_Id) {
+check_slice :: proc(k: ^Checker, v: ^Expr_Slice) {
 	operand := check_carrier_expr(k, v.operand, v.mutable ? .Sliced_Mutably : .Value)
 	if operand == INVALID_TYPE {
 		return

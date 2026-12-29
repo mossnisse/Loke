@@ -452,8 +452,8 @@ alias_refers_to :: proc(k: ^Checker, body: Expr, scope: ^Scope, target: Symbol_I
 // design.md "Parametric aliases": `Status(int)` is the type its body denotes
 // with `$E` bound to `int`, and has no identity of its own. The body resolves
 // where the alias is declared; the arguments, where they are written.
-resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool) -> Type_Id {
-	bindings, scope, bound := bind_application(k, v, template, report)
+resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic_Template) -> Type_Id {
+	bindings, scope, bound := bind_application(k, v, template, report = true)
 	if !bound {
 		return INVALID_TYPE
 	}
@@ -464,7 +464,7 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 	}
 	// No cycle check: an alias reaches itself only through a record (L0745), whose
 	// instance already exists. New arguments each time hit this limit.
-	if !push_application_frame(k, v.span, template.symbol, bindings, report) {
+	if !push_application_frame(k, v.span, template.symbol, bindings, report = true) {
 		return INVALID_TYPE
 	}
 	defer pop(&k.c.instantiation_stack)
@@ -474,7 +474,7 @@ resolve_alias_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic
 	body := clone_signature_part(k.c, template.decl.values[0])
 	before := k.c.error_count
 	type := resolve_type_syntax(k, body)
-	if type == INVALID_TYPE && report && k.c.error_count == before {
+	if type == INVALID_TYPE && k.c.error_count == before {
 		report_unresolved_type(k, body)
 	}
 	k.location = saved

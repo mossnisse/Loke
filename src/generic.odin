@@ -2780,12 +2780,12 @@ generic_args_of :: proc(c: ^Compiler, bindings: []Generic_Binding) -> []Generic_
 }
 
 // A generic type applied in type position: `Table(string, int)`.
-instantiate_record_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic_Template, report: bool) -> Type_Id {
-	bindings, scope, bound := bind_application(k, v, template, report)
+instantiate_record_application :: proc(k: ^Checker, v: ^Expr_Call, template: ^Generic_Template) -> Type_Id {
+	bindings, scope, bound := bind_application(k, v, template, report = true)
 	if !bound {
 		return INVALID_TYPE
 	}
-	instance, made := instantiate_generic(k, template, bindings, scope, v.span, report)
+	instance, made := instantiate_generic(k, template, bindings, scope, v.span, report = true)
 	if !made {
 		return INVALID_TYPE
 	}
