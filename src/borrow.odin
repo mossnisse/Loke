@@ -2635,42 +2635,39 @@ solve_loan_liveness :: proc(state: ^Prov_Solve) {
 publish_into_loan :: proc(state: ^Prov_Solve, loan_index: int, event: Prov_Event, one: bool, carrier_loss: Precision_Loss) {
 	graph := state.graph
 	loan := publish_view_loan(graph, event, loan_index) if one else graph.loans[loan_index]
-	stored := event.carried if one else INVALID_TYPE
-	linked := event.carried if event.linked else INVALID_TYPE
-	by_type := event.carried if event.lands_by_type else INVALID_TYPE
 	_, retained := event.store.(Prov_Store_Retained)
-	// A store whose copies no reborrow links to where it lands is still seen
-	// by every later load through the parameter, which then reborrows what
-	// it copied from.
+	element, names_element := event.store.(Prov_Element_Slots)
 	slots, caller := graph.caller_slots[Loan_Id(loan_index)]
-	if caller && graph.prov_slots[slots[0]].caller_one {
-		if publish_into_caller(state, slots[:], loan, event.path, stored, carrier_loss, linked, by_type) || retained {
-			return
-		}
-	} else if retained {
+	// The slots of the caller's storage it lands in, and whether it may replace them.
+	landing, may_replace, in_caller := slots[:], one, true
+	switch {
+	case caller && graph.prov_slots[slots[0]].caller_one:
+	case caller && retained:
 		// What a call leaves in a view may be in any element, each of which
 		// these slots stand for, and which `prov_link_retained` links, unless
 		// all it was given of that view is a pointer to one.
-		if caller {
-			landing := slots[:]
-			if event.through_element {
-				if at := carriers_element(state, event.into, loan_index); len(at.slots) > 0 && Loan_Id(loan_index) == at.loan {
-					landing = at.slots
-				}
+		if event.through_element {
+			if at := carriers_element(state, event.into, loan_index); len(at.slots) > 0 && Loan_Id(loan_index) == at.loan {
+				landing = at.slots
 			}
-			publish_into_caller(state, landing, loan, event.path, INVALID_TYPE, carrier_loss, INVALID_TYPE, by_type)
-			return
 		}
-	} else if element, names_element := event.store.(Prov_Element_Slots); names_element && one && Loan_Id(loan_index) == element.loan {
-		if publish_into_caller(state, element.slots, loan, event.path, stored, carrier_loss, linked, by_type) {
-			return
-		}
-	} else if caller && event.linked &&
-	   publish_into_caller(state, slots[:], loan, event.path, INVALID_TYPE, carrier_loss, linked, by_type) {
+	case names_element && one && Loan_Id(loan_index) == element.loan:
+		landing = element.slots
+	case caller && event.linked:
 		// It names no one element or place of what the loan's slots stand for,
 		// so it replaces none of them, and its copy is linked to each.
+		may_replace = false
+	case:
+		in_caller = false
+	}
+	// A store whose copies no reborrow links to where it lands is still seen
+	// by every later load through the parameter, which then reborrows what
+	// it copied from.
+	if in_caller && (publish_into_caller(state, landing, loan, event, may_replace, carrier_loss) || retained) {
 		return
 	}
+	stored := event.carried if one else INVALID_TYPE
+	by_type := event.carried if event.lands_by_type else INVALID_TYPE
 	for index in root_own_slots(graph, graph.roots[int(loan.root)]) {
 		slot := graph.prov_slots[index]
 		if carrier_may_land_in(graph.k.c, slot_carrier_type(graph, index), by_type) && paths_overlap_joined(slot.path, loan.path, event.path) {
@@ -2694,28 +2691,30 @@ land_in_slot :: proc(state: ^Prov_Solve, index: int, replaces: bool, loan_path: 
 }
 
 // design.md "Values that contain borrows": a store through a parameter's
-// loan lands in the slots standing for the caller storage it names, at
-// `path`, which a later load through the loan reads (`read_caller_slots`).
-// Only a slot of one place is replaced (`caller_replaces`). True when the
-// store is `linked` and each slot it lands in is one its copies are linked
-// to, so the parameter itself need not hold it.
-@(private)
+// loan lands in the slots standing for the caller storage it names, at the
+// event's path, which a later load through the loan reads (`read_caller_slots`).
+// Only a slot of one place is replaced (`caller_replaces`), and none but with
+// `may_replace`. True when the store is `linked` and each slot it lands in is one
+// its copies are linked to, so the parameter itself need not hold it.
+@(private = "file")
 publish_into_caller :: proc(
-	state: ^Prov_Solve, slots: []int, loan: Prov_Loan, path: []Proj_Step, stored: Type_Id,
-	carrier_loss: Precision_Loss, linked: Type_Id, by_type: Type_Id,
+	state: ^Prov_Solve, slots: []int, loan: Prov_Loan, event: Prov_Event, may_replace: bool, carrier_loss: Precision_Loss,
 ) -> bool {
 	c := state.graph.k.c
+	stored := event.carried if may_replace else INVALID_TYPE
+	by_type := event.carried if event.lands_by_type else INVALID_TYPE
+	landed := event.linked && event.carried != INVALID_TYPE
 	// A value holding carriers is linked only where it lands in a slot.
-	carrier := linked != INVALID_TYPE && type_is_carrier(c, linked)
-	landed, found := linked != INVALID_TYPE, carrier
+	carrier := landed && type_is_carrier(c, event.carried)
+	found := carrier
 	for index in slots {
 		slot := state.graph.prov_slots[index]
-		if !paths_overlap(slot.path, path) || !carrier_may_land_in(c, slot_carrier_type(state.graph, index), by_type) {
+		if !paths_overlap(slot.path, event.path) || !carrier_may_land_in(c, slot_carrier_type(state.graph, index), by_type) {
 			continue
 		}
 		found = true
-		landed = landed && (carrier || slot.content_type != INVALID_TYPE && prov_slot_holds_stored(c, slot, linked))
-		land_in_slot(state, index, caller_replaces(c, slot, path, stored), loan.path, carrier_loss)
+		landed = landed && (carrier || slot.content_type != INVALID_TYPE && prov_slot_holds_stored(c, slot, event.carried))
+		land_in_slot(state, index, caller_replaces(c, slot, event.path, stored), loan.path, carrier_loss)
 	}
 	return landed && found
 }
