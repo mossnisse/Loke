@@ -1287,7 +1287,7 @@ enroll_impl_members :: proc(k: ^Checker, pending: Pending_Impl) {
 		// A method whose bound did not hold, or that a more specialized block
 		// replaced, is not part of this instantiation: its body was never
 		// checked, so there is no body to emit.
-		if sym != nil && (sym.bound_excluded || sym.superseded) {
+		if sym != nil && member_left_out(sym) {
 			continue
 		}
 		append(&pkg.instances, Instance_Decl{symbol = d.symbols[0], decl = d})

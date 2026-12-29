@@ -422,7 +422,7 @@ Member_List :: struct { s: ^Compilation_Session, observer: Package_Id, out: [dyn
 list_member :: proc(m: ^Member_List, id: Symbol_Id, methods: bool) {
 	c := &m.s.compiler
 	symbol := symbol_of(c, id)
-	if symbol == nil || symbol.bound_excluded || symbol.superseded || (methods && !callable_on_value(c, symbol)) { return }
+	if symbol == nil || member_left_out(symbol) || (methods && !callable_on_value(c, symbol)) { return }
 	if symbol.kind != .Enum_Member && symbol.pkg != m.observer && !symbol.public { return }
 	if standard_format_hidden(c, symbol, m.observer) { return }
 	add_member(m, identifier_text(c, symbol.name), id, symbol_value_type(symbol))

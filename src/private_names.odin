@@ -330,10 +330,7 @@ subject_type_is_public :: proc(c: ^Compiler, v: ^Item_Impl) -> bool {
 	if info == nil {
 		return false
 	}
-	declared := symbol_of(c, info.instance_of)
-	if declared == nil {
-		declared = symbol_of(c, info.symbol)
-	}
+	declared := declaring_symbol(c, info)
 	return declared != nil && declared.public
 }
 
@@ -1072,7 +1069,7 @@ check_instance_private_names :: proc(k: ^Checker, pending: Pending_Impl) {
 @(private = "file")
 instance_declaration_unread :: proc(c: ^Compiler, d: ^Decl, settle := false) -> bool {
 	symbol := decl_symbol(c, d)
-	if symbol == nil || symbol.bound_excluded || symbol.superseded {
+	if symbol == nil || member_left_out(symbol) {
 		return false
 	}
 	read_as := d.names[0].span

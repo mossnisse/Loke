@@ -1016,7 +1016,7 @@ reached_generically :: proc(k: ^Checker, sym: ^Symbol) -> bool {
 	if owner == nil || type_is_exported(k.c, sym.owner_type) {
 		return false
 	}
-	declared := symbol_of(k.c, owner.instance_of != INVALID_SYMBOL ? owner.instance_of : owner.symbol)
+	declared := declaring_symbol(k.c, owner)
 	return declared != nil && declared.pkg == sym.pkg
 }
 

@@ -1088,6 +1088,17 @@ new_field :: proc(c: ^Compiler, name: string, type: Type_Id, index: int, public 
 	})
 }
 
+// The declaration `info` is of: for an instance, its template's.
+declaring_symbol :: proc(c: ^Compiler, info: ^Type_Info) -> ^Symbol {
+	return symbol_of(c, info.instance_of != INVALID_SYMBOL ? info.instance_of : info.symbol)
+}
+
+// Whether an instantiated generic `impl` member is no member after all: its
+// bound does not hold, or a more specialized block replaced it.
+member_left_out :: proc(sym: ^Symbol) -> bool {
+	return sym.bound_excluded || sym.superseded
+}
+
 add_members :: proc(c: ^Compiler, type: Type_Id, added: []Symbol_Id) {
 	info := type_of(c, type)
 	if info == nil || len(added) == 0 {

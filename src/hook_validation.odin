@@ -110,7 +110,7 @@ report_duplicate_hook :: proc(k: ^Checker, sym: ^Symbol, symbol_id: Symbol_Id, s
 			continue
 		}
 		other := symbol_of(k.c, other_id)
-		if other == nil || other.synth != .None || other.hook != sym.hook || other.bound_excluded || other.superseded {
+		if other == nil || other.synth != .None || other.hook != sym.hook || member_left_out(other) {
 			continue
 		}
 		conflict := sym.hook != .Convert || (len(sym.params) == 1 && len(other.params) == 1 && sym.params[0] == other.params[0])
@@ -257,7 +257,7 @@ validate_instance_hooks :: proc(k: ^Checker, item: ^Item_Impl) {
 		}
 		for symbol_id in d.symbols {
 			sym := symbol_of(k.c, symbol_id)
-			if sym == nil || sym.bound_excluded || sym.superseded {
+			if sym == nil || member_left_out(sym) {
 				continue
 			}
 			// A lifecycle hook with `$` parameters of its own resolves as a generic
