@@ -245,11 +245,13 @@ waits_on_branch :: proc(k: ^Checker, pkg: ^Package, subject: Expr, exprs: ..Expr
 	}
 	w := make_when_walk(k)
 	bind_poly_names(&w.bound, subject)
-	missing := unresolved_in(&w, ..exprs)
-	if missing == "" || w.wait != .Name {
-		return missing != ""
+	if all_settled(&w, ..exprs) {
+		return false
 	}
-	name := missing[strings.last_index_byte(missing, '.') + 1:]
+	if w.wait != .Name {
+		return true
+	}
+	name := w.missing[strings.last_index_byte(w.missing, '.') + 1:]
 	return closure_any(k.c, pkg.id, proc(pkg: ^Package, name: Identifier_Id) -> bool {
 		return name in pkg.pending_when_names
 	}, intern_identifier(k.c, name))
@@ -582,9 +584,8 @@ When_Walk :: struct {
 	// The `impl` subject a procedure group written as the member being read takes
 	// its members from; none inside a body, where a group names what is in scope.
 	group_owner: Type_Id,
-	// The answer of the child that ended a walk of `expr_children`.
+	// What ended the walk, once it is not settled (`waits_for`).
 	missing:   string,
-	// What ended the walk.
 	wait:      When_Wait,
 	// Inside a body the condition runs, whose copies and drops are decided when it is
 	// checked, and it is checked once.
@@ -641,8 +642,10 @@ first_unresolved_name :: proc(k: ^Checker, e: Expr) -> string {
 @(private = "file")
 first_unresolved :: proc(k: ^Checker, e: Expr) -> (string, When_Wait) {
 	w := make_when_walk(k)
-	missing := unresolved_in(&w, e)
-	return missing, w.wait
+	if all_settled(&w, e) {
+		return "", .Name
+	}
+	return w.missing, w.wait
 }
 
 @(private = "file")
@@ -656,56 +659,59 @@ make_when_walk :: proc(k: ^Checker) -> When_Walk {
 	}
 }
 
+// Ends the walk at what the condition waits for, which is not settled.
 @(private = "file")
-unresolved_in :: proc(w: ^When_Walk, exprs: ..Expr) -> string {
+waits_for :: proc(w: ^When_Walk, wait: When_Wait, missing: string) -> bool {
+	w.wait, w.missing = wait, missing
+	return false
+}
+
+// Whether every name `exprs` depend on is settled, as `first_unresolved_name` says. The
+// procedures below ask the same of one part each, and `waits_for` keeps the first that
+// is not.
+@(private = "file")
+all_settled :: proc(w: ^When_Walk, exprs: ..Expr) -> bool {
 	for e in exprs {
-		if missing := unresolved_name(w, e); missing != "" {
-			return missing
-		}
+		settled(w, e) or_return
 	}
-	return ""
+	return true
 }
 
 @(private = "file")
-unresolved_name :: proc(w: ^When_Walk, e: Expr) -> string {
+settled :: proc(w: ^When_Walk, e: Expr) -> bool {
 	k := w.k
 	#partial switch v in e {
 	case ^Type_Proc:
 		bound := len(w.bound)
 		defer resize(&w.bound, bound)
-		return unresolved_in_signature(w, v)
+		return settled_in_signature(w, v)
 	case ^Expr_Composite:
-		return unresolved_in_literal(w, v, {})
+		return settled_in_literal(w, v, {})
 	case ^Expr_Ident:
-		return unresolved_in_bare_name(w, v.name, identifier_of(k.c, v))
+		return settled_in_bare_name(w, v.name, identifier_of(k.c, v))
 	case ^Expr_Proc_Group:
-		return unresolved_in_group(w, v)
+		return settled_in_group(w, v)
 	case ^Expr_Selector:
 		if ident, alias, is_alias := selector_package_alias(k, v); is_alias && !is_bound(w, ident.name) {
-			return unresolved_in_package(w, package_of(k.c, symbol_of(k.c, alias).pkg), ident, v)
+			return settled_in_package(w, package_of(k.c, symbol_of(k.c, alias).pkg), ident, v)
 		}
-		if missing := unresolved_name(w, v.operand); missing != "" {
-			return missing
-		}
+		settled(w, v.operand) or_return
 		if v.operand != nil && (v.name.text == "sort" || v.name.text == "reverse_sort") {
-			if missing := unresolved_in_operation(w, {"<"}, v.operand); missing != "" {
-				return missing
-			}
+			settled_in_operation(w, {"<"}, v.operand) or_return
 		}
-		return unresolved_in_member(w, v)
+		return settled_in_member(w, v)
 	case ^Expr_Call:
 		// A copy the answer counts may run a hook a pending block declares.
 		builtin := callee_builtin(w, v.callee)
 		if builtin == .Is_Copyable && pending_block_holds_hook(k.c, w.origin) {
-			w.wait = .Hook
-			return "is_copyable"
+			return waits_for(w, .Hook, "is_copyable")
 		}
-		if missing := unresolved_name(w, v.callee); missing != "" {
+		if !settled(w, v.callee) {
 			// `Simd`, `Range`, and `Box` are predeclared type constructors recognized
 			// by name, with no universe binding to find (design.md "Predeclared names").
 			predeclared := predeclared_callee(k, v.callee, "Simd", "Range", "Box")
-			if !predeclared || when_branch_may_declare(k, intern_identifier(k.c, missing)) {
-				return missing
+			if !predeclared || when_branch_may_declare(k, intern_identifier(k.c, w.missing)) {
+				return false
 			}
 		}
 		// `build_config(NAME, default)` names a configuration key and
@@ -715,37 +721,33 @@ unresolved_name :: proc(w: ^When_Walk, e: Expr) -> string {
 			if index == skip {
 				continue
 			}
-			if missing := unresolved_name(w, argument.value); missing != "" {
-				return missing
-			}
+			settled(w, argument.value) or_return
 		}
-		return builtin == .None ? unresolved_in_conversion(w, v) : ""
+		return builtin == .None ? settled_in_conversion(w, v) : true
 	case ^Type_Poly:
 		append(&w.bound, v.name.text)
 	case ^Expr_Proc, ^Type_Record, ^Type_Enum, ^Type_Interface:
-		return unresolved_in_own_scope(w, e)
+		return settled_in_own_scope(w, e)
 	}
-	found := expr_children(e, w, proc(data: rawptr, child: Expr) -> bool {
-		w := (^When_Walk)(data)
-		w.missing = unresolved_name(w, child)
-		return w.missing != ""
+	waiting := expr_children(e, w, proc(data: rawptr, child: Expr) -> bool {
+		return !settled((^When_Walk)(data), child)
 	})
-	if found {
-		return w.missing
+	if waiting {
+		return false
 	}
 	#partial switch v in e {
 	case ^Expr_Binary:
-		return unresolved_in_binary(w, v.op, v.lhs, v.rhs)
+		return settled_in_binary(w, v.op, v.lhs, v.rhs)
 	case ^Expr_Unary:
 		if v.op != .Amp {
-			return unresolved_in_operation(w, {operator_text(v.op)}, v.operand)
+			return settled_in_operation(w, {operator_text(v.op)}, v.operand)
 		}
 	case ^Expr_Index:
-		return unresolved_in_operation(w, {"[]"}, v.operand)
+		return settled_in_operation(w, {"[]"}, v.operand)
 	case ^Expr_Slice:
-		return unresolved_in_operation(w, {"[:]"}, v.operand)
+		return settled_in_operation(w, {"[:]"}, v.operand)
 	}
-	return ""
+	return true
 }
 
 // ------------------------------------------------------------- operators --
@@ -756,7 +758,7 @@ unresolved_name :: proc(w: ^When_Walk, e: Expr) -> string {
 // may declare that symbol, and what the declared ones for the operands read is
 // read. `symbols` is the operator and what may stand in for it.
 @(private = "file")
-unresolved_in_operation :: proc(w: ^When_Walk, symbols: []string, operands: ..Expr) -> string {
+settled_in_operation :: proc(w: ^When_Walk, symbols: []string, operands: ..Expr) -> bool {
 	k := w.k
 	types := make([dynamic]Type_Id, 0, len(operands), context.temp_allocator)
 	declared := false
@@ -768,16 +770,13 @@ unresolved_in_operation :: proc(w: ^When_Walk, symbols: []string, operands: ..Ex
 		declared ||= operand.kind == .Unknown || operand.kind == .Container && symbols[0][0] != '['
 	}
 	if !declared {
-		return ""
+		return true
 	}
 	for symbol in symbols {
 		if pending_operator_may_exist(k.c, w.origin, symbol) {
-			w.wait = .Operator
-			return concat(k.c, "operator(", symbol, ")")
+			return waits_for(w, .Operator, concat(k.c, "operator(", symbol, ")"))
 		}
-		if missing := unresolved_in_operators(w, operator_candidates(k, symbol, types[:])); missing != "" {
-			return missing
-		}
+		settled_in_operators(w, operator_candidates(k, symbol, types[:])) or_return
 		if symbol != "==" {
 			continue
 		}
@@ -787,59 +786,52 @@ unresolved_in_operation :: proc(w: ^When_Walk, symbols: []string, operands: ..Ex
 			own_equalities_within(k.c, type, &parts)
 		}
 		for part in parts {
-			if missing := unresolved_in_operators(w, {type_own_equality(k.c, part)}); missing != "" {
-				return missing
-			}
+			settled_in_operators(w, {type_own_equality(k.c, part)}) or_return
 		}
 	}
-	return ""
+	return true
 }
 
 @(private = "file")
-unresolved_in_operators :: proc(w: ^When_Walk, operators: []Symbol_Id) -> string {
+settled_in_operators :: proc(w: ^When_Walk, operators: []Symbol_Id) -> bool {
 	for operator in operators {
 		end, _ := operator_delegate_end(w.k.c, operator)
-		if missing := unresolved_in_symbol(w, end); missing != "" {
-			return missing
-		}
+		settled_in_symbol(w, end) or_return
 	}
-	return ""
+	return true
 }
 
 @(private = "file")
-unresolved_in_binary :: proc(w: ^When_Walk, op: Token_Kind, lhs, rhs: Expr) -> string {
+settled_in_binary :: proc(w: ^When_Walk, op: Token_Kind, lhs, rhs: Expr) -> bool {
 	#partial switch op {
 	case .And_And, .Or_Or:
-		return ""
+		return true
 	case .In:
-		if missing := unresolved_in_operation(w, {"in"}, lhs, rhs); missing != "" {
-			return missing
-		}
+		settled_in_operation(w, {"in"}, lhs, rhs) or_return
 		// A map compares the key with its own, and a range orders it.
-		return unresolved_in_operation(w, {"==", "<"}, lhs)
+		return settled_in_operation(w, {"==", "<"}, lhs)
 	}
 	fallback, found := operator_fallback(op)
 	symbols := [2]string{operator_text(op), fallback.symbol}
-	return unresolved_in_operation(w, symbols[:found ? 2 : 1], lhs, rhs)
+	return settled_in_operation(w, symbols[:found ? 2 : 1], lhs, rhs)
 }
 
 // `T(x)` calls the `hook(convert)` of `T` that takes `x`.
 @(private = "file")
-unresolved_in_conversion :: proc(w: ^When_Walk, v: ^Expr_Call) -> string {
+settled_in_conversion :: proc(w: ^When_Walk, v: ^Expr_Call) -> bool {
 	k := w.k
 	if len(v.args) != 1 {
-		return ""
+		return true
 	}
 	target, is_value, typed := callee_type(w, v.callee)
 	if typed ? is_value || operand_is_builtin(k, target) :
 	   !names_bound_type(w, v.callee) || operand_of(w, v.args[0].value).kind == .Scalar {
-		return ""
+		return true
 	}
 	if pending_operator_may_exist(k.c, w.origin, CONVERT_HOOK) {
-		w.wait = .Operator
-		return CONVERT_HOOK
+		return waits_for(w, .Operator, CONVERT_HOOK)
 	}
-	return unresolved_in_operators(w, conversion_hooks(k, target)) if typed else ""
+	return settled_in_operators(w, conversion_hooks(k, target)) if typed else true
 }
 
 // Whether `callee` may be a type only an instance knows, as `T`, `T.Element`, or
@@ -863,11 +855,11 @@ names_bound_type :: proc(w: ^When_Walk, callee: Expr) -> bool {
 // design.md "Iteration protocol": a loop over a value that is no built-in sequence
 // calls its `iter` and the iterator's `next`.
 @(private = "file")
-unresolved_in_iteration :: proc(w: ^When_Walk, iterable: Expr) -> string {
+settled_in_iteration :: proc(w: ^When_Walk, iterable: Expr) -> bool {
 	k := w.k
 	operand := operand_of(w, iterable)
 	if operand.kind != .Unknown || operand.type != INVALID_TYPE && operand_is_builtin(k, operand.type) {
-		return ""
+		return true
 	}
 	walked := operand.type
 	for name in ([3]string{"iter", "Iterator", "next"}) {
@@ -875,22 +867,19 @@ unresolved_in_iteration :: proc(w: ^When_Walk, iterable: Expr) -> string {
 			walked = associated_type_of(k, walked, "Iterator")
 		}
 		member := walked == INVALID_TYPE ? INVALID_SYMBOL : find_member(k, walked, intern_identifier(k.c, name))
-		if missing := unresolved_in_symbol(w, member); missing != "" {
-			return missing
-		}
+		settled_in_symbol(w, member) or_return
 		if member == INVALID_SYMBOL {
 			break
 		} else if name == "next" {
-			return ""
+			return true
 		}
 	}
 	for name in ([2]string{"iter", "next"}) {
 		if pending_block_may_declare(k.c, w.origin, intern_identifier(k.c, name)) {
-			w.wait = .Member
-			return concat(k.c, source_text(k.c, iterable), ".", name)
+			return waits_for(w, .Member, concat(k.c, source_text(k.c, iterable), ".", name))
 		}
 	}
-	return ""
+	return true
 }
 
 // What `e`, which has settled, is as an operand. Only what reads no name the walk
@@ -1009,20 +998,20 @@ is_bound :: proc(w: ^When_Walk, name: string) -> bool {
 
 // A name written bare: what it declares at package scope, read there.
 @(private = "file")
-unresolved_in_bare_name :: proc(w: ^When_Walk, text: string, name: Identifier_Id) -> string {
+settled_in_bare_name :: proc(w: ^When_Walk, text: string, name: Identifier_Id) -> bool {
 	k := w.k
 	if is_bound(w, text) {
-		return ""
+		return true
 	}
 	symbol, found_in := lookup_symbol_with_scope(k.scope, name)
 	if found_in != nil && found_in.kind != .Universe {
-		return found_in.kind == .Package ? unresolved_in_symbol(w, symbol) : ""
+		return found_in.kind == .Package ? settled_in_symbol(w, symbol) : true
 	}
 	if when_branch_may_declare(k, name) || (symbol == INVALID_SYMBOL && !w.following) {
-		return text
+		return waits_for(w, .Name, text)
 	}
 	// What a predeclared name declares, as `Ordered` does the `<` it asks for.
-	return unresolved_in_symbol(w, symbol)
+	return settled_in_symbol(w, symbol)
 }
 
 // design.md "Explicit procedure overloading": a call through a group runs one of
@@ -1031,57 +1020,46 @@ unresolved_in_bare_name :: proc(w: ^When_Walk, text: string, name: Identifier_Id
 // `resolve_group_members` looks it up: among the subject's members for a group
 // written as an `impl` member, and in scope for any other.
 @(private = "file")
-unresolved_in_group :: proc(w: ^When_Walk, v: ^Expr_Proc_Group) -> string {
+settled_in_group :: proc(w: ^When_Walk, v: ^Expr_Proc_Group) -> bool {
 	k := w.k
 	for name in v.names {
 		id := name_identifier(k.c, name)
-		missing := ""
 		if w.group_owner == INVALID_TYPE {
-			missing = unresolved_in_bare_name(w, name.text, id)
+			settled_in_bare_name(w, name.text, id) or_return
 		} else if member := find_member(k, w.group_owner, id); member != INVALID_SYMBOL {
-			missing = unresolved_in_symbol(w, member)
+			settled_in_symbol(w, member) or_return
 		} else if pending_block_may_declare(k.c, w.origin, id) {
-			w.wait = .Member
-			missing = concat(k.c, type_name(k.c, w.group_owner), ".", name.text)
-		}
-		if missing != "" {
-			return missing
+			return waits_for(w, .Member, concat(k.c, type_name(k.c, w.group_owner), ".", name.text))
 		}
 	}
-	return ""
+	return true
 }
 
 // A literal, whose type is the one it writes or else the one its context gives.
 @(private = "file")
-unresolved_in_literal :: proc(w: ^When_Walk, v: ^Expr_Composite, context_type: Written_Type) -> string {
+settled_in_literal :: proc(w: ^When_Walk, v: ^Expr_Composite, context_type: Written_Type) -> bool {
 	if v.capture != nil {
-		return unresolved_in_capture(w, v.capture)
+		return settled_in_capture(w, v.capture)
 	}
-	if missing := unresolved_in(w, v.type_expr, v.via); missing != "" {
-		return missing
-	}
+	all_settled(w, v.type_expr, v.via) or_return
 	type := v.type_expr == nil ? context_type : Written_Type{v.type_expr, w.k.location}
 	keys_are_values, element_type := literal_shape(w, type, probe = v.type_expr != nil)
 	for element in v.elements {
 		if keys_are_values || !key_names_field(v, element.key) {
-			if missing := unresolved_name(w, element.key); missing != "" {
-				return missing
-			}
+			settled(w, element.key) or_return
 		}
-		if missing := unresolved_in_value(w, element.value, element_type); missing != "" {
-			return missing
-		}
+		settled_in_value(w, element.value, element_type) or_return
 	}
-	return ""
+	return true
 }
 
 // A value whose context gives `type`, which a literal written without one takes.
 @(private = "file")
-unresolved_in_value :: proc(w: ^When_Walk, e: Expr, type: Written_Type) -> string {
+settled_in_value :: proc(w: ^When_Walk, e: Expr, type: Written_Type) -> bool {
 	if literal, is_literal := e.(^Expr_Composite); is_literal && literal.type_expr == nil {
-		return unresolved_in_literal(w, literal, type)
+		return settled_in_literal(w, literal, type)
 	}
-	return unresolved_name(w, e)
+	return settled(w, e)
 }
 
 // `x.member`, once `x` is settled: what the member declares, read as a called
@@ -1089,25 +1067,24 @@ unresolved_in_value :: proc(w: ^When_Walk, e: Expr, type: Written_Type) -> strin
 // `when` may declare one of that name, which may be the block that supplies it;
 // so does one whose receiver the walk cannot type, as a local of a body it reads.
 @(private = "file")
-unresolved_in_member :: proc(w: ^When_Walk, v: ^Expr_Selector) -> string {
+settled_in_member :: proc(w: ^When_Walk, v: ^Expr_Selector) -> bool {
 	k := w.k
 	if v.operand == nil || v.name.text == "" {
-		return ""
+		return true
 	}
 	name := intern_identifier(k.c, v.name.text)
 	if receiver, is_value, typed := receiver_type(w, v.operand); typed {
 		if is_value && selects_field(k, receiver, name) {
-			return ""
+			return true
 		}
 		if member := receiver_member(k, receiver, name, is_value); member != INVALID_SYMBOL {
-			return unresolved_in_symbol(w, member)
+			return settled_in_symbol(w, member)
 		}
 	}
 	if pending_block_may_declare(k.c, w.origin, name) {
-		w.wait = .Member
-		return concat(k.c, source_text(k.c, v.operand), ".", v.name.text)
+		return waits_for(w, .Member, concat(k.c, source_text(k.c, v.operand), ".", v.name.text))
 	}
-	return ""
+	return true
 }
 
 // What `operand` is as a selector's operand: the type it denotes, or the type of
@@ -1172,18 +1149,18 @@ receiver_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id, is_valu
 
 // `name` selected from an imported package.
 @(private = "file")
-unresolved_in_package :: proc(w: ^When_Walk, target: ^Package, ident: ^Expr_Ident, v: ^Expr_Selector) -> string {
+settled_in_package :: proc(w: ^When_Walk, target: ^Package, ident: ^Expr_Ident, v: ^Expr_Selector) -> bool {
 	k := w.k
 	name := intern_identifier(k.c, v.name.text)
 	if target != nil && target.scope != nil {
 		if symbol, found := target.scope.names[name]; found {
-			return unresolved_in_symbol(w, symbol)
+			return settled_in_symbol(w, symbol)
 		}
 		if w.following && name not_in target.pending_when_names {
-			return ""
+			return true
 		}
 	}
-	return concat(k.c, ident.name, ".", v.name.text)
+	return waits_for(w, .Name, concat(k.c, ident.name, ".", v.name.text))
 }
 
 // What a package-scope name declares, read where it was declared. It sees nothing
@@ -1191,18 +1168,17 @@ unresolved_in_package :: proc(w: ^When_Walk, target: ^Package, ident: ^Expr_Iden
 // what it binds itself, its own name included, ends with it, so a receiver read
 // later is not taken for a local (`receiver_type`).
 @(private = "file")
-unresolved_in_symbol :: proc(w: ^When_Walk, id: Symbol_Id) -> string {
+settled_in_symbol :: proc(w: ^When_Walk, id: Symbol_Id) -> bool {
 	k := w.k
 	symbol := symbol_of(k.c, id)
 	if symbol == nil || symbol.decl == nil {
-		return ""
+		return true
 	}
 	if w.in_body && decl_may_have_hook(symbol.decl) && pending_block_holds_hook(k.c, w.origin) {
-		w.wait = .Hook
-		return identifier_text(k.c, symbol.name)
+		return waits_for(w, .Hook, identifier_text(k.c, symbol.name))
 	}
 	if id in w.seen {
-		return ""
+		return true
 	}
 	w.seen[id] = true
 	saved, following, bound, visible, group_owner := k.location, w.following, len(w.bound), w.visible, w.group_owner
@@ -1217,7 +1193,7 @@ unresolved_in_symbol :: proc(w: ^When_Walk, id: Symbol_Id) -> string {
 	w.following = true
 	w.visible = bound
 	w.group_owner = symbol.owner_type
-	return unresolved_in_stmt(w, symbol.decl)
+	return settled_in_stmt(w, symbol.decl)
 }
 
 // Whether `d` declares a type a lifecycle hook can belong to: a record, a union that may
@@ -1233,7 +1209,7 @@ decl_may_have_hook :: proc(d: ^Decl) -> bool {
 
 // A form that binds names of its own, which end with it.
 @(private = "file")
-unresolved_in_own_scope :: proc(w: ^When_Walk, e: Expr) -> string {
+settled_in_own_scope :: proc(w: ^When_Walk, e: Expr) -> bool {
 	following, bound, group_owner := w.following, len(w.bound), w.group_owner
 	defer {
 		w.following = following
@@ -1244,91 +1220,66 @@ unresolved_in_own_scope :: proc(w: ^When_Walk, e: Expr) -> string {
 	w.group_owner = INVALID_TYPE
 	#partial switch v in e {
 	case ^Expr_Proc:
-		if missing := unresolved_in_signature(w, v.signature); missing != "" {
-			return missing
-		}
-		if missing := unresolved_in(w, ..v.where_clauses); missing != "" {
-			return missing
-		}
+		settled_in_signature(w, v.signature) or_return
+		all_settled(w, ..v.where_clauses) or_return
 		in_body := w.in_body
 		defer w.in_body = in_body
 		w.in_body = true
-		return unresolved_in_stmt(w, v.body)
+		return settled_in_stmt(w, v.body)
 	case ^Type_Record:
-		if missing := unresolved_in_generics(w, v.generic_params); missing != "" {
-			return missing
-		}
+		settled_in_generics(w, v.generic_params) or_return
 		for attribute in v.attributes {
-			if missing := unresolved_name(w, attribute.value); missing != "" {
-				return missing
-			}
+			settled(w, attribute.value) or_return
 		}
-		if missing := unresolved_in(w, ..v.where_clauses); missing != "" {
-			return missing
-		}
-		if missing := unresolved_in_fields(w, v.fields); missing != "" {
-			return missing
-		}
-		return unresolved_in_variants(w, v.variants)
-	case ^Type_Enum:
-		if missing := unresolved_name(w, v.backing); missing != "" {
-			return missing
-		}
+		all_settled(w, ..v.where_clauses) or_return
 		for field in v.fields {
-			if missing := unresolved_name(w, field.value); missing != "" {
-				return missing
-			}
+			settled(w, field.type) or_return
+		}
+		for variant in v.variants {
+			settled(w, variant.type) or_return
+		}
+	case ^Type_Enum:
+		settled(w, v.backing) or_return
+		for field in v.fields {
+			settled(w, field.value) or_return
 		}
 	case ^Type_Interface:
-		if missing := unresolved_in_generics(w, v.generic_params); missing != "" {
-			return missing
-		}
-		if missing := unresolved_in(w, ..v.where_clauses); missing != "" {
-			return missing
-		}
+		settled_in_generics(w, v.generic_params) or_return
+		all_settled(w, ..v.where_clauses) or_return
 		for requirement in v.requirements {
 			// The compiler supplies these two to what a hook leaves copyable.
 			if slot := requirement.name.text; (slot == "try_clone" || slot == "clone") && pending_block_holds_hook(w.k.c, w.origin) {
-				w.wait = .Hook
-				return slot
+				return waits_for(w, .Hook, slot)
 			}
 			// A requirement's bindings are its own, and name values only in its expression.
 			requirement_bound := len(w.bound)
 			for group in requirement.bindings {
-				if missing := unresolved_name(w, group.type); missing != "" {
-					return missing
-				}
+				settled(w, group.type) or_return
 			}
-			if missing := unresolved_in(w, requirement.result, requirement.slot_type); missing != "" {
-				return missing
-			}
+			all_settled(w, requirement.result, requirement.slot_type) or_return
 			for group in requirement.bindings {
 				bind_names(w, group.names)
 			}
-			if missing := unresolved_name(w, requirement.expr); missing != "" {
-				return missing
-			}
+			settled(w, requirement.expr) or_return
 			resize(&w.bound, requirement_bound)
 		}
 	}
-	return ""
+	return true
 }
 
 // design.md "Capture literals": each entry's value is read where the literal is
 // written, and the body reads the captures by the names the clause gives them.
 @(private = "file")
-unresolved_in_capture :: proc(w: ^When_Walk, capture: ^Capture_Literal) -> string {
+settled_in_capture :: proc(w: ^When_Walk, capture: ^Capture_Literal) -> bool {
 	for entry in capture.entries {
-		if missing := unresolved_name(w, entry.value); missing != "" {
-			return missing
-		}
+		settled(w, entry.value) or_return
 	}
 	bound := len(w.bound)
 	defer resize(&w.bound, bound)
 	for entry in capture.entries {
 		append(&w.bound, entry.name.text)
 	}
-	return unresolved_name(w, capture.procedure)
+	return settled(w, capture.procedure)
 }
 
 @(private = "file")
@@ -1341,17 +1292,13 @@ bind_names :: proc(w: ^When_Walk, names: []Name) {
 // The `$` names first, as one may appear in an earlier type; a plain parameter's
 // name is in no type's scope, only in a default and the body.
 @(private = "file")
-unresolved_in_signature :: proc(w: ^When_Walk, v: ^Type_Proc) -> string {
+settled_in_signature :: proc(w: ^When_Walk, v: ^Type_Proc) -> bool {
 	bind_signature(&w.bound, v)
 	for parameter in v.params {
-		if missing := unresolved_name(w, parameter.type); missing != "" {
-			return missing
-		}
+		settled(w, parameter.type) or_return
 	}
 	if v.result != nil {
-		if missing := unresolved_name(w, v.result.type); missing != "" {
-			return missing
-		}
+		settled(w, v.result.type) or_return
 	}
 	for parameter in v.params {
 		operand := operand_of_type(w, parameter.type)
@@ -1363,42 +1310,18 @@ unresolved_in_signature :: proc(w: ^When_Walk, v: ^Type_Proc) -> string {
 		}
 	}
 	for parameter in v.params {
-		if missing := unresolved_name(w, parameter.default); missing != "" {
-			return missing
-		}
+		settled(w, parameter.default) or_return
 	}
-	return ""
+	return true
 }
 
 @(private = "file")
-unresolved_in_generics :: proc(w: ^When_Walk, params: []Generic_Param) -> string {
+settled_in_generics :: proc(w: ^When_Walk, params: []Generic_Param) -> bool {
 	bind_generic_params(&w.bound, params)
 	for param in params {
-		if missing := unresolved_name(w, param.type); missing != "" {
-			return missing
-		}
+		settled(w, param.type) or_return
 	}
-	return ""
-}
-
-@(private = "file")
-unresolved_in_fields :: proc(w: ^When_Walk, fields: []Field) -> string {
-	for field in fields {
-		if missing := unresolved_name(w, field.type); missing != "" {
-			return missing
-		}
-	}
-	return ""
-}
-
-@(private = "file")
-unresolved_in_variants :: proc(w: ^When_Walk, variants: []Variant) -> string {
-	for variant in variants {
-		if missing := unresolved_name(w, variant.type); missing != "" {
-			return missing
-		}
-	}
-	return ""
+	return true
 }
 
 @(private = "file")
@@ -1410,53 +1333,39 @@ bind_foreach :: proc(w: ^When_Walk, bindings: []Foreach_Binding) {
 }
 
 @(private = "file")
-unresolved_in_stmts :: proc(w: ^When_Walk, stmts: ..Stmt) -> string {
+settled_in_stmts :: proc(w: ^When_Walk, stmts: ..Stmt) -> bool {
 	for stmt in stmts {
-		if missing := unresolved_in_stmt(w, stmt); missing != "" {
-			return missing
-		}
+		settled_in_stmt(w, stmt) or_return
 	}
-	return ""
-}
-
-@(private = "file")
-unresolved_in_header :: proc(w: ^When_Walk, init: Stmt, cond: Expr) -> string {
-	if missing := unresolved_in_stmt(w, init); missing != "" {
-		return missing
-	}
-	return unresolved_name(w, cond)
+	return true
 }
 
 // What a statement binds ends with it: a block's locals, a header's, a loop's
 // elements. Only a declaration's names last, to the end of the block holding it,
 // and those of a `when`, whose selected branch stands in its place.
 @(private = "file")
-unresolved_in_stmt :: proc(w: ^When_Walk, stmt: Stmt) -> string {
+settled_in_stmt :: proc(w: ^When_Walk, stmt: Stmt) -> bool {
 	bound := len(w.bound)
-	missing := unresolved_in_form(w, stmt)
+	is_settled := settled_in_form(w, stmt)
 	#partial switch _ in stmt {
 	case ^Decl, ^Stmt_Error, ^Stmt_When:
 	case:
 		resize(&w.bound, bound)
 	}
-	return missing
+	return is_settled
 }
 
 @(private = "file")
-unresolved_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> string {
+settled_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> bool {
 	switch v in stmt {
 	case ^Decl:
 		first := len(w.bound)
 		bind_names(w, v.names)
-		if missing := unresolved_in(w, v.declared_type, v.via); missing != "" {
-			return missing
-		}
+		all_settled(w, v.declared_type, v.via) or_return
 		// A literal written without a type takes the declared one.
 		declared := Written_Type{v.declared_type, w.k.location}
 		for value in v.values {
-			if missing := unresolved_in_value(w, value, declared); missing != "" {
-				return missing
-			}
+			settled_in_value(w, value, declared) or_return
 		}
 		if v.kind == .Var {
 			// In a scope of its own, `x := x` reads the outer `x`, but the names are
@@ -1469,57 +1378,44 @@ unresolved_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> string {
 				w.values[first + index] = {name.text, operand}
 			}
 		}
-		return ""
+		return true
 	case ^Stmt_Error:
-		return unresolved_in_stmt(w, v.partial)
+		return settled_in_stmt(w, v.partial)
 	case ^Stmt_Expr:
-		return unresolved_in(w, ..v.exprs)
+		return all_settled(w, ..v.exprs)
 	case ^Stmt_Assign:
-		if missing := unresolved_in(w, ..v.lhs); missing != "" {
-			return missing
-		}
-		if missing := unresolved_in(w, ..v.rhs); missing != "" {
-			return missing
-		}
+		all_settled(w, ..v.lhs) or_return
+		all_settled(w, ..v.rhs) or_return
 		for target in v.lhs {
 			if index, is_index := target.(^Expr_Index); is_index {
-				if missing := unresolved_in_operation(w, {"[]="}, index.operand); missing != "" {
-					return missing
-				}
+				settled_in_operation(w, {"[]="}, index.operand) or_return
 			}
 		}
 		if v.op != .Assign && len(v.lhs) == 1 && len(v.rhs) == 1 {
 			symbols := [2]string{operator_text(v.op), operator_text(compound_operator(v.op))}
-			return unresolved_in_operation(w, symbols[:], v.lhs[0], v.rhs[0])
+			return settled_in_operation(w, symbols[:], v.lhs[0], v.rhs[0])
 		}
-		return ""
+		return true
 	case ^Stmt_If:
-		if missing := unresolved_in_header(w, v.init, v.cond); missing != "" {
-			return missing
-		}
-		return unresolved_in_stmts(w, v.then, v.otherwise)
+		settled_in_stmt(w, v.init) or_return
+		settled(w, v.cond) or_return
+		return settled_in_stmts(w, v.then, v.otherwise)
 	case ^Stmt_For:
-		if missing := unresolved_in_header(w, v.init, v.cond); missing != "" {
-			return missing
-		}
-		return unresolved_in_stmts(w, v.post, v.body)
+		settled_in_stmt(w, v.init) or_return
+		settled(w, v.cond) or_return
+		return settled_in_stmts(w, v.post, v.body)
 	case ^Stmt_Foreach:
 		// As `check_foreach` reads it: the iterable where the loop is written, and
 		// the bindings in the body alone.
-		if missing := unresolved_name(w, v.iterable); missing != "" {
-			return missing
-		}
-		if missing := unresolved_in_iteration(w, v.iterable); missing != "" {
-			return missing
-		}
+		settled(w, v.iterable) or_return
+		settled_in_iteration(w, v.iterable) or_return
 		bind_foreach(w, v.bindings)
-		return unresolved_in_stmt(w, v.body)
+		return settled_in_stmt(w, v.body)
 	case ^Stmt_When:
-		return unresolved_in_when(w, v)
+		return settled_in_when(w, v)
 	case ^Stmt_Switch:
-		if missing := unresolved_in_header(w, v.init, v.subject); missing != "" {
-			return missing
-		}
+		settled_in_stmt(w, v.init) or_return
+		settled(w, v.subject) or_return
 		for entry in v.cases {
 			case_bound := len(w.bound)
 			defer resize(&w.bound, case_bound)
@@ -1528,33 +1424,25 @@ unresolved_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> string {
 			for field in entry.fields {
 				append(&w.bound, field.name.text)
 			}
-			if missing := unresolved_in(w, ..entry.values); missing != "" {
-				return missing
-			}
+			all_settled(w, ..entry.values) or_return
 			if v.kind == .Value && v.subject != nil {
 				for value in entry.values {
-					if missing := unresolved_in_operation(w, {"==", "<"}, v.subject, value); missing != "" {
-						return missing
-					}
+					settled_in_operation(w, {"==", "<"}, v.subject, value) or_return
 				}
 			}
-			if missing := unresolved_in_stmts(w, ..entry.stmts); missing != "" {
-				return missing
-			}
+			settled_in_stmts(w, ..entry.stmts) or_return
 		}
 	case ^Stmt_Defer:
-		return unresolved_in_stmt(w, v.stmt)
+		return settled_in_stmt(w, v.stmt)
 	case ^Stmt_Return:
-		return v.value == nil ? "" : unresolved_name(w, v.value.expr)
+		return v.value == nil ? true : settled(w, v.value.expr)
 	case ^Stmt_Parallel:
-		if missing := unresolved_name(w, v.executor); missing != "" {
-			return missing
-		}
-		return unresolved_in_stmt(w, v.body)
+		settled(w, v.executor) or_return
+		return settled_in_stmt(w, v.body)
 	case ^Stmt_Spawn:
-		return unresolved_name(w, v.call)
+		return settled(w, v.call)
 	case ^Block:
-		return v == nil ? "" : unresolved_in_stmts(w, ..v.stmts)
+		return v == nil ? true : settled_in_stmts(w, ..v.stmts)
 	case ^Item_Impl:
 		// A member's name is reached through the type, so it hides nothing.
 		for member in v.members {
@@ -1563,15 +1451,12 @@ unresolved_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> string {
 				continue
 			}
 			member_bound := len(w.bound)
-			missing := unresolved_in_form(w, d)
-			resize(&w.bound, member_bound)
-			if missing != "" {
-				return missing
-			}
+			defer resize(&w.bound, member_bound)
+			settled_in_form(w, d) or_return
 		}
 	case ^Stmt_Branch:
 	}
-	return ""
+	return true
 }
 
 // design.md "when statement": a procedure-scope `when` checks its selected branch
@@ -1580,36 +1465,32 @@ unresolved_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> string {
 // scope after it. A condition that cannot leaves either branch possible, and both
 // are read, each apart from the other and from what follows.
 @(private = "file")
-unresolved_in_when :: proc(w: ^When_Walk, v: ^Stmt_When) -> string {
+settled_in_when :: proc(w: ^When_Walk, v: ^Stmt_When) -> bool {
 	if v.resolved {
-		return v.selected == nil ? "" : unresolved_in_stmts(w, ..v.selected.stmts)
+		return v.selected == nil ? true : settled_in_stmts(w, ..v.selected.stmts)
 	}
-	if missing := unresolved_name(w, v.cond); missing != "" {
-		return missing
-	}
+	settled(w, v.cond) or_return
 	value, known := known_condition(w, v.cond)
 	bound := len(w.bound)
 	defer if !known {
 		resize(&w.bound, bound)
 	}
 	if v.then != nil && (value || !known) {
-		if missing := unresolved_in_stmts(w, ..v.then.stmts); missing != "" {
-			return missing
-		}
+		settled_in_stmts(w, ..v.then.stmts) or_return
 		if !known {
 			resize(&w.bound, bound)
 		}
 	}
 	if value && known {
-		return ""
+		return true
 	}
 	#partial switch otherwise in v.otherwise {
 	case ^Stmt_When:
-		return unresolved_in_when(w, otherwise)
+		return settled_in_when(w, otherwise)
 	case ^Block:
-		return unresolved_in_stmts(w, ..otherwise.stmts)
+		return settled_in_stmts(w, ..otherwise.stmts)
 	}
-	return ""
+	return true
 }
 
 // The answer of a reached `when` condition, once nothing it reads can change. It
