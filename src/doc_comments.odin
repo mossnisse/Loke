@@ -2,6 +2,7 @@
 // "Doc comments").
 package lokec
 
+import "core:slice"
 import "core:strings"
 
 // design.md "Doc comments": the text of the doc comments in the block directly
@@ -78,16 +79,10 @@ block_doc_lines :: proc(lines: ^[dynamic]string, written: string) {
 // The index in `source.comments`, which are in source order, of the first
 // comment ending after `lo`.
 first_comment_after :: proc(source: ^Source, lo: u32) -> int {
-	low, high := 0, len(source.comments)
-	for low < high {
-		middle := (low + high) / 2
-		if source.comments[middle].hi > lo {
-			high = middle
-		} else {
-			low = middle + 1
-		}
-	}
-	return low
+	index, _ := slice.binary_search_by(source.comments[:], lo, proc(comment: Span, lo: u32) -> slice.Ordering {
+		return .Greater if comment.hi > lo else .Less
+	})
+	return index
 }
 
 // The comments directly above `lo`, as a range of `source.comments`: each on a

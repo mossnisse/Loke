@@ -935,13 +935,19 @@ item_shown :: proc(a: ^Api_Package, item: ^Api_Item) -> bool {
 		if hidden {
 			return false
 		}
-		for &member in item.members {
-			if item_shown(a, &member) {
-				return true
-			}
-		}
+		return any_shown(a, item.members[:])
 	case .When:
 		return shown_branches(a, item) > 0
+	}
+	return false
+}
+
+@(private = "file")
+any_shown :: proc(a: ^Api_Package, items: []Api_Item) -> bool {
+	for &item in items {
+		if item_shown(a, &item) {
+			return true
+		}
 	}
 	return false
 }
@@ -950,16 +956,12 @@ item_shown :: proc(a: ^Api_Package, item: ^Api_Item) -> bool {
 // nothing changes nothing an importer reads.
 @(private = "file")
 shown_branches :: proc(a: ^Api_Package, item: ^Api_Item) -> int {
-	count := 0
-	for &branch, index in item.branches {
-		for &member in branch.items {
-			if item_shown(a, &member) {
-				count = index + 1
-				break
-			}
+	#reverse for &branch, index in item.branches {
+		if any_shown(a, branch.items[:]) {
+			return index + 1
 		}
 	}
-	return count
+	return 0
 }
 
 @(private = "file")
