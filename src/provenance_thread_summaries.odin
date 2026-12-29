@@ -56,7 +56,7 @@ prov_note_allocator_use :: proc(graph: ^Flow_Graph, set: Region_Set, span: Span,
 		return
 	}
 	if !graph.k.c.thread_facts_pending {
-		prov_note_window_allocator_use(graph, prov_region_closure(graph, set), span)
+		prov_note_window_allocator_use(graph, prov_visible_region(graph, set), span)
 		return
 	}
 	visible := prov_caller_region(graph, set)
@@ -97,12 +97,14 @@ prov_note_window_allocator_use :: proc(graph: ^Flow_Graph, set: Region_Set, span
 	prov_emit(graph, Prov_Event{kind = .Region_Use, region = used, span = span})
 }
 
-// `set` with every local provider's parent added, as `prov_caller_region`
-// finds them, but keeping the locals: two arenas over one unsynchronized
-// parent share that parent's state.
+// `set` with every local provider's parent added, but keeping the locals: two
+// arenas over one unsynchronized parent share that parent's state. `unparented`
+// is what a caller can name of the providers with no parent recorded: the default
+// provider for one, as `mem.Arena.init()` has, and an unknown region for a temporary
+// provider, whose parent is not tracked.
 @(private)
-prov_region_closure :: proc(graph: ^Flow_Graph, set: Region_Set) -> Region_Set {
-	out := set
+prov_region_closure :: proc(graph: ^Flow_Graph, set: Region_Set) -> (out, unparented: Region_Set) {
+	out = set
 	pending, seen := set.locals, u64(0)
 	for pending & ~seen != 0 {
 		position := bits.count_trailing_zeros(pending & ~seen)
@@ -111,43 +113,25 @@ prov_region_closure :: proc(graph: ^Flow_Graph, set: Region_Set) -> Region_Set {
 			out.unknown = true
 			continue
 		}
-		if parent, found := graph.provider_parents[graph.provider_symbols[position]]; found {
+		provider := graph.provider_symbols[position]
+		unparented.unknown ||= provider == INVALID_SYMBOL
+		if parent, found := graph.provider_parents[provider]; found {
 			region_merge(&out, parent)
 			pending |= parent.locals
+		} else if provider != INVALID_SYMBOL {
+			unparented.default = true
 		}
 	}
-	return out
+	return
 }
 
 // What a caller can name of `set`. A region this body created stands for the
-// parent its provider draws blocks from: one with no parent recorded, as
-// `mem.Arena.init()` has, for the default provider, and a temporary
-// provider's, whose parent is not tracked, for an unknown region.
+// parent its provider draws blocks from (`prov_region_closure`).
 @(private)
 prov_caller_region :: proc(graph: ^Flow_Graph, set: Region_Set) -> Region_Set {
-	out := set
-	out.unknown ||= set.crowded
-	pending, seen := set.locals, u64(0)
-	for pending & ~seen != 0 {
-		position := bits.count_trailing_zeros(pending & ~seen)
-		seen |= u64(1) << position
-		provider := INVALID_SYMBOL
-		if int(position) < len(graph.provider_symbols) {
-			provider = graph.provider_symbols[position]
-		}
-		if provider == INVALID_SYMBOL {
-			out.unknown = true
-			continue
-		}
-		parent, found := graph.provider_parents[provider]
-		if !found {
-			out.default = true
-			continue
-		}
-		region_merge(&out, parent)
-		out.unknown ||= parent.crowded
-		pending |= parent.locals
-	}
+	out, unparented := prov_region_closure(graph, set)
+	region_merge(&out, unparented)
+	out.unknown ||= out.crowded
 	out.locals, out.crowded = 0, false
 	return out
 }
@@ -156,7 +140,11 @@ prov_caller_region :: proc(graph: ^Flow_Graph, set: Region_Set) -> Region_Set {
 // thread summaries collect, and with its providers' parents once they settle.
 @(private)
 prov_visible_region :: proc(graph: ^Flow_Graph, set: Region_Set) -> Region_Set {
-	return prov_caller_region(graph, set) if graph.k.c.thread_facts_pending else prov_region_closure(graph, set)
+	if graph.k.c.thread_facts_pending {
+		return prov_caller_region(graph, set)
+	}
+	closure, _ := prov_region_closure(graph, set)
+	return closure
 }
 
 // The region an operation given `id` may use: an allocator the analysis cannot
