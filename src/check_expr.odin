@@ -1736,64 +1736,13 @@ validate_shift_count :: proc(k: ^Checker, e: Expr, checked: Type_Id) -> bool {
 
 @(private = "file")
 check_comparison :: proc(k: ^Checker, v: ^Expr_Binary, operand_type: Type_Id) {
-	ordered := v.op != .Eq_Eq && v.op != .Not_Eq
-	both := []Type_Id{operand_type, operand_type}
-	if ordered {
-		// A hidden `<` would also have stood in for the others (design.md
-		// "Operator declarations"). It is an error even where the type is
-		// ordered without it, as a distinct type is by its underlying type's
-		// order: one type has one order, as it has one equality (design.md
-		// "Distinct types"). Said in the message, not a note: an interface
-		// requirement keeps only the message.
-		hidden := ""
-		if hidden_inherent_operator(k, operator_text(v.op), both) {
-			hidden = operator_text(v.op)
-		} else if hidden_inherent_operator(k, "<", both) {
-			hidden = "<"
-		}
-		if hidden != "" {
-			errorf(
-				k.c, v.op_span, "L0355",
-				"`%s` does not order `%s` here: its inherent `%s` is not `@(public)`",
-				operator_text(v.op), type_name(k.c, operand_type), hidden,
-			)
-			return
-		}
-	}
-	if ordered && !type_is_ordered(k.c, operand_type) {
-		errorf(k.c, v.op_span, "L0355", "`%s` does not order `%s`", operator_text(v.op), type_name(k.c, operand_type))
-		if blocker := record_order_blocker(k.c, operand_type); blocker != "" {
-			add_notef(k.c, v.op_span, "an anonymous record is ordered when every field is; %s", blocker)
-		}
-		return
-	}
-	if !ordered && !type_is_comparable(k.c, operand_type) {
-		errorf(k.c, v.op_span, "L0355", "`%s` is not comparable", type_name(k.c, operand_type))
-		note_tag_test(k, v, operand_type)
-		return
-	}
-	// A hidden inherent `==` must not be replaced by field-wise equality: one
-	// type has one equality (design.md "Maps"). `!=` falls back to `==`.
-	if !ordered &&
-	   (hidden_inherent_operator(k, "==", both) ||
-	    (v.op == .Not_Eq && hidden_inherent_operator(k, "!=", both))) {
-		errorf(
-			k.c, v.op_span, "L0355",
-			"`%s` has an inherent `%s` that is not `@(public)`, so this package cannot compare it",
-			type_name(k.c, operand_type), v.op == .Not_Eq ? "!=" : "==",
-		)
-		add_notef(
-			k.c, v.op_span,
-			"comparing field-wise here would be a second equality for one type; export the operator instead",
-		)
-		return
-	}
-
 	owned := make([dynamic]Type_Id, context.temp_allocator)
-	if !ordered {
-		if !require_part_equalities(k, operand_type, v.op_span, &owned) {
+	if v.op == .Eq_Eq || v.op == .Not_Eq {
+		if !require_equality(k, v, operand_type) || !require_part_equalities(k, operand_type, v.op_span, &owned) {
 			return
 		}
+	} else if !require_order(k, v, operand_type) {
+		return
 	}
 
 	left, right := expr_base(v.lhs), expr_base(v.rhs)
@@ -1818,6 +1767,62 @@ check_comparison :: proc(k: ^Checker, v: ^Expr_Binary, operand_type: Type_Id) {
 		}
 	}
 	v.type = TYPE_BOOL
+}
+
+// Whether the operands of `<`, `<=`, `>` or `>=`, both of type `type`, are
+// ordered here, reported when not.
+@(private = "file")
+require_order :: proc(k: ^Checker, v: ^Expr_Binary, type: Type_Id) -> bool {
+	// A hidden `<` would also have stood in for the others (design.md "Operator
+	// declarations"). It is an error even where the type is ordered without it,
+	// as a distinct type is by its underlying type's order: one type has one
+	// order, as it has one equality (design.md "Distinct types"). Said in the
+	// message, not a note: an interface requirement keeps only the message.
+	for symbol in ([]string{operator_text(v.op), "<"}) {
+		if hidden_inherent_operator(k, symbol, {type, type}) {
+			errorf(
+				k.c, v.op_span, "L0355",
+				"`%s` does not order `%s` here: its inherent `%s` is not `@(public)`",
+				operator_text(v.op), type_name(k.c, type), symbol,
+			)
+			return false
+		}
+	}
+	if type_is_ordered(k.c, type) {
+		return true
+	}
+	errorf(k.c, v.op_span, "L0355", "`%s` does not order `%s`", operator_text(v.op), type_name(k.c, type))
+	if blocker := record_order_blocker(k.c, type); blocker != "" {
+		add_notef(k.c, v.op_span, "an anonymous record is ordered when every field is; %s", blocker)
+	}
+	return false
+}
+
+// Whether the operands of `==` or `!=`, both of type `type`, may be compared
+// here, reported when not.
+@(private = "file")
+require_equality :: proc(k: ^Checker, v: ^Expr_Binary, type: Type_Id) -> bool {
+	if !type_is_comparable(k.c, type) {
+		errorf(k.c, v.op_span, "L0355", "`%s` is not comparable", type_name(k.c, type))
+		note_tag_test(k, v, type)
+		return false
+	}
+	// A hidden inherent `==` must not be replaced by field-wise equality: one
+	// type has one equality (design.md "Maps"). `!=` falls back to `==`.
+	both := []Type_Id{type, type}
+	if !hidden_inherent_operator(k, "==", both) && !(v.op == .Not_Eq && hidden_inherent_operator(k, "!=", both)) {
+		return true
+	}
+	errorf(
+		k.c, v.op_span, "L0355",
+		"`%s` has an inherent `%s` that is not `@(public)`, so this package cannot compare it",
+		type_name(k.c, type), v.op == .Not_Eq ? "!=" : "==",
+	)
+	add_notef(
+		k.c, v.op_span,
+		"comparing field-wise here would be a second equality for one type; export the operator instead",
+	)
+	return false
 }
 
 // design.md "Inspecting a union": which variant a union holds is asked of the
