@@ -576,11 +576,7 @@ prov_assign_redefines :: proc(graph: ^Flow_Graph, s: ^Stmt_Assign) -> []int {
 			continue
 		}
 		if ident, is_ident := target.(^Expr_Ident); is_ident {
-			if slot, is_carrier := prov_slot_for_symbol(graph, ident.symbol); is_carrier {
-				append(&written, slot)
-			} else {
-				append(&written, ..prov_content_slots(graph, ident.symbol))
-			}
+			append(&written, ..prov_symbol_slots(graph, ident.symbol))
 		} else if root, path, place_ok := prov_place_of(graph, target); place_ok {
 			append(&written, ..prov_content_at(graph, root, path))
 		}

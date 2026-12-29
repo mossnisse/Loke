@@ -451,6 +451,15 @@ prov_content_slots :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> []int {
 	return slots
 }
 
+// The slots of every carrier that `id` holds: its own when it is one, or its content.
+@(private)
+prov_symbol_slots :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> []int {
+	if slot, is_carrier := prov_slot_for_symbol(graph, id); is_carrier {
+		return prov_one(graph, slot)
+	}
+	return prov_content_slots(graph, id)
+}
+
 // The content slots whose shape path overlaps the place's projection.
 @(private)
 prov_content_at :: proc(graph: ^Flow_Graph, root: Root_Id, path: []Proj_Step) -> []int {
@@ -1853,10 +1862,7 @@ walk_foreach_binding_provenance :: proc(
 		}
 		prov_bind_value(graph, binding.symbol, loans, expr_span(s.iterable), copies = !lent, source_type = source, at = element)
 		if lent {
-			slots := prov_content_slots(graph, binding.symbol)
-			if slot, bare := prov_slot_for_symbol(graph, binding.symbol); bare {
-				slots = prov_one(graph, slot)
-			}
+			slots := prov_symbol_slots(graph, binding.symbol)
 			for slot in slots { graph.lent_steps[slot] = expr_span(s.iterable) }
 			if (carrier || pointed) && len(slots) > 0 {
 				for loaded in loans { graph.lent_loads[loaded] = slots[0] + 1 }
@@ -1996,18 +2002,11 @@ prov_read_ident :: proc(graph: ^Flow_Graph, v: ^Expr_Ident, reads_only := false)
 	if root := prov_root_for_symbol(graph, v.symbol); root != NO_ROOT {
 		prov_access(graph, root, nil, .Read, v.span, reads_only = reads_only)
 	}
-	if slot, is_carrier := prov_slot_for_symbol(graph, v.symbol); is_carrier {
-		sources := prov_one(graph, slot)
-		prov_emit(graph, Prov_Event {
-			kind = .Live, sources = sources, span = v.span, reads_only = reads_only,
-		})
-		return sources
+	slots := prov_symbol_slots(graph, v.symbol)
+	if len(slots) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, sources = slots, span = v.span, reads_only = reads_only})
 	}
-	if content := prov_content_slots(graph, v.symbol); len(content) > 0 {
-		prov_emit(graph, Prov_Event{kind = .Live, sources = content, span = v.span, reads_only = reads_only})
-		return content
-	}
-	return nil
+	return slots
 }
 
 @(private)

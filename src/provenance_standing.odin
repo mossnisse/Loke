@@ -273,15 +273,6 @@ write_releases :: proc(c: ^Compiler, type: Type_Id, written, path: []Proj_Step, 
 
 // ------------------------------------------------------------------- the events --
 
-// The slots of the global `id` in `graph`, one for each carrier it holds.
-@(private)
-prov_global_slots :: proc(graph: ^Flow_Graph, id: Symbol_Id) -> []int {
-	if slot, is_carrier := prov_slot_for_symbol(graph, id); is_carrier {
-		return prov_one(graph, slot)
-	}
-	return prov_content_slots(graph, id)
-}
-
 // Notes that `slot` is of the global `id`, its `index`th carrier, and in the check of
 // standing borrows, that it begins with those that bodies leave there.
 @(private)
@@ -340,7 +331,7 @@ prov_standing_call :: proc(graph: ^Flow_Graph, target: Effect_Call, span: Span, 
 	summary, passed := standing_call_summary(c, graph.literal.symbol, target)
 	slots_of :: proc(graph: ^Flow_Graph, globals: []Symbol_Id) -> []int {
 		out: []int
-		for global in globals { out = prov_join(graph, out, prov_global_slots(graph, global)) }
+		for global in globals { out = prov_join(graph, out, prov_symbol_slots(graph, global)) }
 		return out
 	}
 	// A callback may run after all that the callee does itself.
@@ -354,7 +345,7 @@ prov_standing_call :: proc(graph: ^Flow_Graph, target: Effect_Call, span: Span, 
 	}
 	for global in effect_call_writes(c, graph.literal.symbol, target) {
 		if global not_in program.of { continue }
-		for slot, index in prov_global_slots(graph, global) {
+		for slot, index in prov_symbol_slots(graph, global) {
 			sources := prov_standing_content(graph, global, span, index)
 			if !slice.contains(summary.replaced[:], global) {
 				sources = prov_join(graph, prov_one(graph, slot), sources)
@@ -370,7 +361,7 @@ prov_standing_end :: proc(graph: ^Flow_Graph) {
 	if graph.mode == .Prov_Standing {
 		if graph.k.c.standing.open {
 			// In the order of the borrows, so the one a conflict names is always the same.
-			for borrow in graph.k.c.standing.borrows { _ = prov_global_slots(graph, borrow.holder) }
+			for borrow in graph.k.c.standing.borrows { _ = prov_symbol_slots(graph, borrow.holder) }
 		}
 		event := new(Standing_Event, graph.alloc)
 		event.left = &graph.standing_slots

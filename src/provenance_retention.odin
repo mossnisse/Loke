@@ -207,11 +207,7 @@ prov_retain_into_globals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, proc_type: T
 			if v == graph.spawning && global_is_thread_local(c, global) {
 				continue // the worker's own
 			}
-			slots := prov_content_slots(graph, global)
-			if slot, is_carrier := prov_slot_for_symbol(graph, global); is_carrier {
-				slots = prov_one(graph, slot)
-			}
-			for slot in slots {
+			for slot in prov_symbol_slots(graph, global) {
 				pointee := prov_pointee_type(c, slot_carrier_type(graph, slot))
 				if !type_may_lead_to(c, type, pointee) {
 					continue
@@ -338,7 +334,7 @@ prov_call_borrows_left :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]i
 		}
 		if left.global != INVALID_SYMBOL {
 			// Made first, as what the global held before is not written back.
-			if left.contents { _ = prov_global_slots(graph, left.global) }
+			if left.contents { _ = prov_symbol_slots(graph, left.global) }
 			first := len(graph.loans)
 			sources := prov_lent_borrow(graph, left.lent, left.mutable, v.span, spawned ? "written-back borrow" : "borrow")
 			// The spawn reports it from the summary, so the crossing check passes over it.
@@ -561,19 +557,7 @@ prov_retain_into_argument :: proc(
 		prov_retain_through(graph, prov_carrier_slots(graph, argument), prov_type(graph, argument), sources, v.span, lands)
 	}
 	prov_retain_root(graph, root, sources, v.span, path)
-	slots := prov_content_at(graph, root, path)
-	if len(slots) == 0 {
-		ident, is_ident := argument.(^Expr_Ident)
-		if !is_ident {
-			return
-		}
-		slot, is_carrier := prov_slot_for_symbol(graph, ident.symbol)
-		if !is_carrier {
-			return
-		}
-		slots = prov_one(graph, slot)
-	}
-	prov_retain_into_slots(graph, slots, sources, v.span, lands)
+	prov_retain_into_slots(graph, prov_carrier_slots(graph, argument), sources, v.span, lands)
 }
 
 // Joins what a call may leave in `slots`, a named place's, to what they hold. What it

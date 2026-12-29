@@ -343,7 +343,7 @@ prov_lent_borrow :: proc(graph: ^Flow_Graph, lent: Lent_Global, mutable: bool, s
 	out := prov_borrow(graph, prov_stored_content_root(graph, lent.global), nil, mutable, span, what)
 	out = prov_join(graph, out, prov_standing_content(graph, lent.global, span))
 	if type_holds_or_leads_to_mutable(graph.k.c, symbol_of(graph.k.c, lent.global).type) {
-		stored := prov_global_slots(graph, lent.global)
+		stored := prov_symbol_slots(graph, lent.global)
 		out = prov_join(graph, out, stored)
 		out = prov_join(graph, out, prov_load_deep(graph, stored, span, copied = {INVALID_TYPE, true, mutable}))
 	}
