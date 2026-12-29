@@ -693,33 +693,28 @@ prov_link_retained :: proc(graph: ^Flow_Graph, event: Prov_Event, retained: Prov
 		// suspended by what the call leaves of it: that only extends it.
 		passes_on := !mutable_source && (prov_slot_is_stored(entry) || prov_slot_is_loaded_read_only(graph, source))
 		settles_later := !mutable_source && !prov_slot_is_reborrow(graph, source)
-		link := proc(graph: ^Flow_Graph, source, into: int, mutable, passes_on, pending: bool, span: Span) {
-			c := graph.k.c
-			if into == source {
-				return
-			}
-			candidate := graph.prov_slots[into]
-			held := prov_held_in(graph, into)
-			if candidate.symbol != INVALID_SYMBOL {
-				if symbol_of(c, candidate.symbol) == nil || slot_is_read_only_binding(graph, into) || !held.carrier {
-					return
+		for part in ([2][]int{landed, retained.places}) {
+			for into in part {
+				if into == source {
+					continue
 				}
-			} else if candidate.kind == .Temporary {
-				return
+				candidate := graph.prov_slots[into]
+				held := prov_held_in(graph, into)
+				if candidate.symbol != INVALID_SYMBOL {
+					if symbol_of(c, candidate.symbol) == nil || slot_is_read_only_binding(graph, into) || !held.carrier {
+						continue
+					}
+				} else if candidate.kind == .Temporary {
+					continue
+				}
+				if type_is_region_provider(c, held.type) {
+					continue
+				}
+				prov_add_reborrow(graph, Prov_Reborrow {
+					source = source, derived = into, span = event.span, mutable = retained.mutable && (held.mutable || candidate.caller_mutable),
+					passes_on = passes_on, pending = settles_later,
+				})
 			}
-			if type_is_region_provider(c, held.type) {
-				return
-			}
-			prov_add_reborrow(graph, Prov_Reborrow {
-				source = source, derived = into, span = span, mutable = mutable && (held.mutable || candidate.caller_mutable),
-				passes_on = passes_on, pending = pending,
-			})
-		}
-		for into in landed {
-			link(graph, source, into, retained.mutable, passes_on, settles_later, event.span)
-		}
-		for into in retained.places {
-			link(graph, source, into, retained.mutable, passes_on, settles_later, event.span)
 		}
 	}
 }
