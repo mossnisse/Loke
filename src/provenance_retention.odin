@@ -170,7 +170,7 @@ prov_call_retention :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]int)
 				left, names_place = stored, false
 			}
 			if target != index {
-				prov_retain_into_argument(graph, v, target, actuals[target], left, retained = true, retained_mutable = mutable)
+				prov_retain_into_argument(graph, v, target, actuals[target], left, Prov_Store_Retained{mutable = mutable})
 			} else if names_place {
 				prov_retain_into_self(graph, v, index, left, mutable)
 			}
@@ -226,7 +226,7 @@ prov_retain_into_globals :: proc(graph: ^Flow_Graph, v: ^Expr_Call, proc_type: T
 		}
 	}
 	for left in kept {
-		prov_retain_into_slots(graph, prov_one(graph, left.slot), left.sources, v.span, true, left.mutable)
+		prov_retain_into_slots(graph, prov_one(graph, left.slot), left.sources, v.span, Prov_Store_Retained{mutable = left.mutable})
 	}
 }
 
@@ -343,7 +343,9 @@ prov_call_borrows_left :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][]i
 			sources := prov_lent_borrow(graph, left.lent, left.mutable, v.span, spawned ? "written-back borrow" : "borrow")
 			// The spawn reports it from the summary, so the crossing check passes over it.
 			for &loan in graph.loans[first:] { loan.written_back = spawned }
-			prov_retain_into_argument(graph, v, left.at, actuals[left.at], sources, left.contents, left.contents && left.mutable)
+			lands: Prov_Store_Target
+			if left.contents { lands = Prov_Store_Retained{mutable = left.mutable} }
+			prov_retain_into_argument(graph, v, left.at, actuals[left.at], sources, lands)
 		}
 	}
 }
@@ -502,7 +504,9 @@ prov_shared_places :: proc(graph: ^Flow_Graph, argument: Expr) -> []int {
 // One argument receiving what another may leave in it, joined since the callee
 // may leave it alone. An `inout` argument is the place, as is a borrowed receiver an
 // atomic operation stores in, or a by-value argument whose storage it does, when a
-// root names it; a `^mut`/`[]mut` one goes through its `carrier` loans.
+// root names it; a `^mut`/`[]mut` one goes through its `carrier` loans. What
+// it keeps of a `stored` argument `lands` as a `Prov_Store_Retained`, and what it writes back
+// as nil.
 @(private = "file")
 prov_retain_into_argument :: proc(
 	graph: ^Flow_Graph,
@@ -510,8 +514,7 @@ prov_retain_into_argument :: proc(
 	index: int,
 	carrier: []int,
 	sources: []int,
-	retained := false,
-	retained_mutable := false,
+	lands: Prov_Store_Target = nil,
 ) {
 	argument := v.bound[index]
 	// A variadic pack is a slice over its operands, which no place names.
@@ -525,17 +528,17 @@ prov_retain_into_argument :: proc(
 		_, _, place = prov_place_of(graph, argument)
 	}
 	if synchronized && !place {
-		prov_retain_into_receiver(graph, v, carrier, sources, retained, retained_mutable)
+		prov_retain_into_receiver(graph, v, carrier, sources, lands)
 		return
 	}
 	if !place && !packed && prov_argument_lends_synchronized(graph, v, index) {
 		_, _, place = prov_place_of(graph, argument)
 		if holders, _, through := prov_read_through_carrier(graph, argument, reads_only = true, reads = false, again = true); through {
-			prov_retain_through(graph, holders, INVALID_TYPE, sources, v.span, retained, retained_mutable, names_place = true)
+			prov_retain_through(graph, holders, INVALID_TYPE, sources, v.span, lands, names_place = true)
 		}
 	}
 	if !place {
-		prov_retain_through(graph, carrier, prov_parameter_type(graph, v, index), sources, v.span, retained, retained_mutable)
+		prov_retain_through(graph, carrier, prov_parameter_type(graph, v, index), sources, v.span, lands)
 		return
 	}
 	root, path, rooted := prov_place_of(graph, argument)
@@ -545,17 +548,17 @@ prov_retain_into_argument :: proc(
 		// rooted place below, what the place holds leads on only where its own
 		// carriers do, not what is beside it there, as `other` is beside `first`
 		// in `inout p.first`.
-		prov_retain_through(graph, carrier, INVALID_TYPE, sources, v.span, retained, retained_mutable, names_place = true)
+		prov_retain_through(graph, carrier, INVALID_TYPE, sources, v.span, lands, names_place = true)
 		type := prov_type(graph, argument)
 		if hops := prov_place_hops(graph, argument); len(hops) > 0 && prov_type_reaches_destination(graph.k.c, type) {
 			held := prov_load_content(graph, carrier, hops[0].path, type, v.span, reads_only = true)
-			prov_retain_through(graph, held, type, sources, v.span, retained, retained_mutable)
+			prov_retain_through(graph, held, type, sources, v.span, lands)
 		}
 		return
 	}
 	// `inout p` with `p: ^mut T`: through `p` as well as into it.
 	if prov_type_reaches_destination(graph.k.c, prov_type(graph, argument)) {
-		prov_retain_through(graph, prov_carrier_slots(graph, argument), prov_type(graph, argument), sources, v.span, retained, retained_mutable)
+		prov_retain_through(graph, prov_carrier_slots(graph, argument), prov_type(graph, argument), sources, v.span, lands)
 	}
 	prov_retain_root(graph, root, sources, v.span, path)
 	slots := prov_content_at(graph, root, path)
@@ -570,7 +573,7 @@ prov_retain_into_argument :: proc(
 		}
 		slots = prov_one(graph, slot)
 	}
-	prov_retain_into_slots(graph, slots, sources, v.span, retained, retained_mutable)
+	prov_retain_into_slots(graph, slots, sources, v.span, lands)
 }
 
 // Joins what a call may leave in `slots`, a named place's, to what they hold. What it
@@ -578,12 +581,13 @@ prov_retain_into_argument :: proc(
 // it from (`prov_link_retained`), since the carrier it lends the argument through ends
 // with the call.
 @(private = "file")
-prov_retain_into_slots :: proc(graph: ^Flow_Graph, slots, sources: []int, span: Span, retained, retained_mutable: bool) {
+prov_retain_into_slots :: proc(graph: ^Flow_Graph, slots, sources: []int, span: Span, lands: Prov_Store_Target) {
+	retained, is_retained := lands.(Prov_Store_Retained)
 	for slot in slots {
-		prov_define_one_content(graph, slot, prov_join(graph, prov_one(graph, slot), sources), span, reborrows = !retained)
+		prov_define_one_content(graph, slot, prov_join(graph, prov_one(graph, slot), sources), span, reborrows = !is_retained)
 	}
-	if retained {
-		prov_link_retained_places(graph, sources, slots, retained_mutable, span)
+	if is_retained {
+		prov_link_retained_places(graph, sources, slots, retained.mutable, span)
 	}
 }
 
@@ -594,7 +598,7 @@ prov_retain_into_slots :: proc(graph: ^Flow_Graph, slots, sources: []int, span: 
 // atomic holds rather than writing through it, but a `^mut` field beside the
 // atomic is written through.
 @(private = "file")
-prov_retain_into_receiver :: proc(graph: ^Flow_Graph, v: ^Expr_Call, carrier, sources: []int, retained, retained_mutable: bool) {
+prov_retain_into_receiver :: proc(graph: ^Flow_Graph, v: ^Expr_Call, carrier, sources: []int, lands: Prov_Store_Target) {
 	held := graph.receiver_content[v]
 	is_held := make(map[int]struct{}, graph.alloc)
 	for slot in held { is_held[slot] = {} }
@@ -604,8 +608,8 @@ prov_retain_into_receiver :: proc(graph: ^Flow_Graph, v: ^Expr_Call, carrier, so
 			append(&place, slot)
 		}
 	}
-	prov_retain_through(graph, place[:], INVALID_TYPE, sources, v.span, retained, retained_mutable, names_place = true)
-	prov_retain_through(graph, held, prov_type(graph, v.bound[0]), sources, v.span, retained, retained_mutable)
+	prov_retain_through(graph, place[:], INVALID_TYPE, sources, v.span, lands, names_place = true)
+	prov_retain_through(graph, held, prov_type(graph, v.bound[0]), sources, v.span, lands)
 }
 
 // What a call leaves of a `stored` argument in slots the walk can name, for the solve
@@ -630,8 +634,9 @@ prov_link_retained_places :: proc(graph: ^Flow_Graph, sources, places: []int, mu
 // view lands in the subject the view hides, or where that leads.
 @(private = "file")
 prov_retain_through :: proc(
-	graph: ^Flow_Graph, held: []int, type: Type_Id, sources: []int, span: Span, retained, retained_mutable: bool, names_place := false,
+	graph: ^Flow_Graph, held: []int, type: Type_Id, sources: []int, span: Span, lands: Prov_Store_Target, names_place := false,
 ) {
+	_, retained := lands.(Prov_Store_Retained)
 	carriers := names_place ? held : prov_mutable_reach(graph, held, type, span)
 	if !names_place && !retained {
 		for path in carrier_shape(graph.k.c, type) {
@@ -646,11 +651,7 @@ prov_retain_through :: proc(
 		return
 	}
 	prov_emit(graph, Prov_Event{kind = .Retain, span = span, sources = sources, root = NO_ROOT, into = carriers})
-	lands: Prov_Store_Target
-	if retained {
-		lands = Prov_Store_Retained{mutable = retained_mutable}
-		graph.has_linked_store = true
-	}
+	graph.has_linked_store ||= retained
 	through_element := false
 	for slot in carriers {
 		through_element ||= retained && prov_may_point_at_element(graph, prov_one(graph, slot))
@@ -739,7 +740,7 @@ prov_retain_into_self :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, car
 		if through, _, reached := prov_read_through_carrier(graph, place, reads = false, again = true); named && reached {
 			sources = through
 		}
-		prov_retain_into_argument(graph, v, index, carrier, sources, retained = true, retained_mutable = mutable)
+		prov_retain_into_argument(graph, v, index, carrier, sources, Prov_Store_Retained{mutable = mutable})
 		return
 	}
 	prov_retain_root(graph, root, prov_borrow(graph, root, path, true, v.span, "pointer"), v.span, path)
@@ -764,7 +765,7 @@ prov_retain_into_self :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, car
 	// place itself where a carrier reached there can name it.
 	if type := prov_type(graph, place); prov_type_reaches_destination(graph.k.c, type) {
 		held := prov_carrier_slots(graph, place)
-		prov_retain_through(graph, held, type, prov_carriers_may_name(graph.k.c, type) ? carrier : held, v.span, true, mutable)
+		prov_retain_through(graph, held, type, prov_carriers_may_name(graph.k.c, type) ? carrier : held, v.span, Prov_Store_Retained{mutable = mutable})
 	}
 }
 
