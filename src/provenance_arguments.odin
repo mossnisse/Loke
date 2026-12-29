@@ -83,11 +83,6 @@ prov_inout_receiver :: proc(
 		// borrowed as `&mut p^` is, for that place only.
 		actual = prov_place_loan(graph, carriers, below, true, "borrow", argument, borrows = true)
 		lent = actual
-	case !removes:
-		// design.md "`inout` results": a part of one, as `get(inout x).items`, which
-		// the walk above evaluated.
-		actual, _ = prov_inout_result_place(graph, argument, expr_span(argument))
-		lent = actual
 	}
 	if reserving {
 		prov_end_reserve(graph, reserved, mark, index, hold, actual, lent, watched)
