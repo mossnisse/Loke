@@ -72,11 +72,7 @@ prov_inout_receiver :: proc(
 		lent = actual
 	case through && removes:
 		// The same as above, read through what it is behind.
-		element := underlying_info(c, prov_type(graph, argument)).element
-		actual = prov_load_content(graph, carriers, prov_element_path(graph, v, below, input.container), element, v.span)
-		for slot in actual {
-			graph.prov_slots[slot].moved_out = true
-		}
+		actual = prov_remove_through(graph, v, input.container, carriers, below)
 		lent = actual
 	case through:
 		// design.md "Weakening and reborrows": a receiver behind a carrier is
@@ -90,6 +86,18 @@ prov_inout_receiver :: proc(
 	}
 	borrowed^ = prov_join(graph, borrowed^, lent)
 	return actual
+}
+
+// What the removal `v` returns, from its receiver `below` what `carriers` point at: what
+// the element held, which the container keeps nothing of (`Prov_Slot.moved_out`).
+@(private = "file")
+prov_remove_through :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container: Container_Op, carriers: []int, below: []Proj_Step) -> []int {
+	element := underlying_info(graph.k.c, prov_type(graph, v.bound[0])).element
+	removed := prov_load_content(graph, carriers, prov_element_path(graph, v, below, container), element, v.span)
+	for slot in removed {
+		graph.prov_slots[slot].moved_out = true
+	}
+	return removed
 }
 
 // design.md "Receiver forms": a read-only borrow of the caller's value, plus
@@ -233,11 +241,7 @@ prov_call_argument :: proc(
 		actual, _ = prov_inout_result_place(graph, argument, expr_span(argument))
 		borrowed^ = prov_join(graph, borrowed^, actual)
 		if index == 0 && .Removes_Element in CONTAINER_OP_EFFECTS[input.container] {
-			element := underlying_info(c, prov_type(graph, argument)).element
-			actual = prov_load_content(graph, actual, prov_element_path(graph, v, nil, input.container), element, v.span)
-			for slot in actual {
-				graph.prov_slots[slot].moved_out = true
-			}
+			actual = prov_remove_through(graph, v, input.container, actual, nil)
 		}
 		return actual
 	case .Inout_Receiver:
