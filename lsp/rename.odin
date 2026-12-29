@@ -21,12 +21,12 @@ Target :: struct {
 }
 
 // The binding at the position in the document's own root.
-find_target :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> (target: Target, found: bool) {
-	at := symbol_at(s, session, snapshot, file, text, position) or_return
-	target.symbol = lokec.query_symbol(session, at.symbol) or_return
-	definition, defined := lokec.query_definition(session, at.symbol)
+find_target :: proc(q: Question) -> (target: Target, found: bool) {
+	at := symbol_at(q) or_return
+	target.symbol = lokec.query_symbol(q.session, at.symbol) or_return
+	definition, defined := lokec.query_definition(q.session, at.symbol)
 	if !defined { return target, true }
-	source := lokec.query_source(session, snapshot, definition.span.file) or_return
+	source := lokec.query_source(q.session, q.snapshot, definition.span.file) or_return
 	target.path, target.lo, target.hi, target.defined = source.path, definition.span.lo, definition.span.hi, true
 	// An instance of a generic is named with its arguments.
 	target.symbol.name = source.text[target.lo:target.hi]
@@ -80,34 +80,34 @@ written_at :: proc(source: lokec.Query_Source, offset: u32) -> string {
 }
 
 // Every recorded use of the binding, in every root, once each and in order.
-references :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position, include_declaration: bool) -> string {
-	target, found := find_target(s, session, snapshot, file, text, position)
+references :: proc(q: Question, include_declaration: bool) -> string {
+	target, found := find_target(q)
 	if !found || !target.defined { return "null" }
 	locations := make([dynamic]Found_Location, context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
-	for _, root in s.roots {
+	for _, root in q.s.roots {
 		root_snapshot, handle, _, same := binding_in(root, target)
 		if !same { continue }
 		uses, listed := lokec.query_references(&root.session, handle, include_declaration)
 		if !listed { continue }
 		defer delete(uses)
-		for use in uses { add_location(s, &locations, &seen, &root.session, root_snapshot, use) }
+		for use in uses { add_location(q.s, &locations, &seen, &root.session, root_snapshot, use) }
 	}
-	return location_list(s, locations[:])
+	return location_list(q.s, locations[:])
 }
 
 // `DocumentHighlight[]`: where the document itself writes the binding, as its own root's
 // program has it. A client marks every equal word where there is no binding.
-highlights :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
-	at, bound := symbol_at(s, session, snapshot, file, text, position)
+highlights :: proc(q: Question) -> string {
+	at, bound := symbol_at(q)
 	if !bound { return "null" }
-	uses, _ := lokec.query_references(session, at.symbol, include_definition = true)
+	uses, _ := lokec.query_references(q.session, at.symbol, include_definition = true)
 	defer delete(uses)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '[')
 	for use in uses {
-		if use.span.file != file { continue }
-		_, range := place(s, session, snapshot, use, context.temp_allocator) or_continue
+		if use.span.file != q.file { continue }
+		_, range := place(q.s, q.session, q.snapshot, use, context.temp_allocator) or_continue
 		strings.write_string(&b, len(b.buf) > 1 ? `,{"range":` : `{"range":`)
 		write_range(&b, range)
 		strings.write_byte(&b, '}')
@@ -138,12 +138,12 @@ location_list :: proc(s: ^Server, locations: []Found_Location) -> string {
 }
 
 // The name's range and spelling, when a rename could start here.
-prepare_rename :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> (result, failure: string) {
-	target, found := find_target(s, session, snapshot, file, text, position)
+prepare_rename :: proc(q: Question) -> (result, failure: string) {
+	target, found := find_target(q)
 	if !found { return "null", "" }
-	if failure = renameable(s, target); failure != "" { return }
-	at, _ := symbol_at(s, session, snapshot, file, text, position)
-	_, range, _ := place(s, session, snapshot, at.location, context.temp_allocator)
+	if failure = renameable(q.s, target); failure != "" { return }
+	at, _ := symbol_at(q)
+	_, range, _ := place(q.s, q.session, q.snapshot, at.location, context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"range":`)
 	write_range(&b, range)
@@ -196,10 +196,10 @@ Parsed_Source :: struct { text: string, tokens: []lokec.Token }
 
 // A workspace edit that renames every use of the binding in every program the
 // server checks, or why it would be unsafe.
-rename :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position, new_name: string) -> (result, failure: string) {
-	target, found := find_target(s, session, snapshot, file, text, position)
+rename :: proc(q: Question, new_name: string) -> (result, failure: string) {
+	target, found := find_target(q)
 	if !found { return "", "There is no binding at this position to rename." }
-	if failure = renameable(s, target); failure != "" { return }
+	if failure = renameable(q.s, target); failure != "" { return }
 	old := target.symbol.name
 	member := part_of_type(target.symbol) || target.symbol.owner.id != lokec.INVALID_TYPE
 	// grammar.md "Keywords": a reserved word is a member name too.
@@ -214,18 +214,18 @@ rename :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.
 		return "", "`self` marks a method's receiver, so a parameter cannot be renamed to or from it."
 	}
 	r := Renaming {
-		s = s, target = target, old = old, new_name = new_name, member = member,
+		s = q.s, target = target, old = old, new_name = new_name, member = member,
 		edits = make([dynamic]Found_Location, context.temp_allocator),
 		seen = make(map[string]bool, context.temp_allocator),
 		parsed = make(map[string]Parsed_Source, context.temp_allocator),
 	}
 	defer for _, parsed in r.parsed { delete(parsed.tokens) }
-	for _, root in s.roots {
+	for _, root in q.s.roots {
 		if failure = rename_in_root(&r, root); failure != "" { return }
 	}
 	edits := make([]File_Edit, len(r.edits), context.temp_allocator)
 	for at, index in r.edits { edits[index] = File_Edit{at, new_name} }
-	return workspace_edit(s, edits), ""
+	return workspace_edit(q.s, edits), ""
 }
 
 // Text to write over a range of a file.

@@ -45,12 +45,12 @@ queue_item_request :: proc(s: ^Server, id: json.Value, kind: Request_Kind, param
 }
 
 // The procedure at the position, as the one item the calls are asked of.
-prepare_calls :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
-	at, found := symbol_at(s, session, snapshot, file, text, position)
+prepare_calls :: proc(q: Question) -> string {
+	at, found := symbol_at(q)
 	if !found { return "null" }
-	symbol, known := lokec.query_symbol(session, at.symbol)
+	symbol, known := lokec.query_symbol(q.session, at.symbol)
 	if !known || !is_procedure(symbol) { return "null" }
-	_, item, written := call_item(s, session, snapshot, at.symbol)
+	_, item, written := call_item(q.s, q.session, q.snapshot, at.symbol)
 	return fmt.tprintf("[%s]", item) if written else "null"
 }
 
@@ -104,21 +104,21 @@ outgoing_calls :: proc(s: ^Server, path: string, position: Position) -> string {
 // `Location[]`: the declared types some program needed to satisfy the interface
 // at the position, for a bound, an assertion, or a `dyn` conversion. Satisfaction
 // is structural, so a type nothing uses as the interface is not listed.
-implementations :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
-	target, found := find_target(s, session, snapshot, file, text, position)
+implementations :: proc(q: Question) -> string {
+	target, found := find_target(q)
 	if !found || !target.defined { return "null" }
-	if type, typed := lokec.query_type(session, target.symbol.type); !typed || type.kind != .Interface { return "null" }
+	if type, typed := lokec.query_type(q.session, target.symbol.type); !typed || type.kind != .Interface { return "null" }
 	locations := make([dynamic]Found_Location, context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
-	for _, root in s.roots {
+	for _, root in q.s.roots {
 		root_snapshot, handle, _, same := binding_in(root, target)
 		if !same { continue }
 		for type in lokec.query_implementations(&root.session, handle, context.temp_allocator) {
 			definition := lokec.query_definition(&root.session, type) or_continue
-			add_location(s, &locations, &seen, &root.session, root_snapshot, definition)
+			add_location(q.s, &locations, &seen, &root.session, root_snapshot, definition)
 		}
 	}
-	return location_list(s, locations[:])
+	return location_list(q.s, locations[:])
 }
 
 @(private = "file")
@@ -134,7 +134,7 @@ item_target :: proc(s: ^Server, path: string, position: Position) -> (target: Ta
 		snapshot := lokec.session_snapshot(&root.session) or_continue
 		file := lokec.query_file(&root.session, snapshot, path) or_continue
 		source := lokec.query_source(&root.session, snapshot, file) or_continue
-		target = find_target(s, &root.session, snapshot, file, source.text, position) or_continue
+		target = find_target({s, &root.session, snapshot, file, source.text, position}) or_continue
 		if target.defined && is_procedure(target.symbol) { return target, true }
 	}
 	return {}, false

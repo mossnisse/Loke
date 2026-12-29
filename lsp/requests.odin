@@ -178,6 +178,17 @@ any_root_dirty :: proc(s: ^Server) -> bool {
 	return false
 }
 
+// What a request about a position asks: the place, and the program that read its
+// document.
+Question :: struct {
+	s:        ^Server,
+	session:  ^lokec.Compilation_Session,
+	snapshot: lokec.Compilation_Snapshot,
+	file:     u32,
+	text:     string,
+	position: Position,
+}
+
 @(private = "file")
 answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 	#partial switch request.kind {
@@ -204,48 +215,35 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 		send_result(s, request.id, "null")
 		return
 	}
+	question := Question{s, session, snapshot, file, doc.text, request.position}
 	result := "null"
 	switch request.kind {
 	case .Hover:
-		if at, ok := symbol_at(s, session, snapshot, file, doc.text, request.position); ok {
-			result = hover(s, session, at)
-		} else {
-			result = hover_operation(s, session, snapshot, file, doc.text, request.position)
-		}
+		result = hover(question)
 	case .Definition:
-		if at, ok := symbol_at(s, session, snapshot, file, doc.text, request.position); ok {
-			location, defined := lokec.query_definition(session, at.symbol)
-			if !defined { location, defined = lokec.query_import(session, at.symbol) }
-			if defined {
-				if path, range, placed := place(s, session, snapshot, location, context.temp_allocator); placed {
-					b := strings.builder_make(context.temp_allocator)
-					write_location(s, &b, path, range)
-					result = strings.to_string(b)
-				}
-			}
-		}
+		result = definition(question)
 	case .Highlight:
-		result = highlights(s, session, snapshot, file, doc.text, request.position)
+		result = highlights(question)
 	case .Document_Symbol:
 		result = document_symbols(s, session, snapshot, file, doc)
 	case .Completion:
-		result = completion(s, session, snapshot, file, doc.text, request.position)
+		result = completion(question)
 	case .Signature_Help:
-		result = signature_help(s, session, snapshot, file, doc.text, request.position)
+		result = signature_help(question)
 	case .References:
-		result = references(s, session, snapshot, file, doc.text, request.position, request.include_declaration)
+		result = references(question, request.include_declaration)
 	case .Implementation:
-		result = implementations(s, session, snapshot, file, doc.text, request.position)
+		result = implementations(question)
 	case .Prepare_Calls:
-		result = prepare_calls(s, session, snapshot, file, doc.text, request.position)
+		result = prepare_calls(question)
 	case .Code_Action:
 		result = code_actions(s, doc.root, doc, Range{request.position, request.end})
 	case .Prepare_Rename, .Rename:
 		failure: string
 		if request.kind == .Rename {
-			result, failure = rename(s, session, snapshot, file, doc.text, request.position, request.text)
+			result, failure = rename(question, request.text)
 		} else {
-			result, failure = prepare_rename(s, session, snapshot, file, doc.text, request.position)
+			result, failure = prepare_rename(question)
 		}
 		if failure != "" {
 			send_error(s, request.id, REQUEST_FAILED, failure)
@@ -259,43 +257,60 @@ answer :: proc(s: ^Server, request: Pending_Request, doc: ^Document) {
 
 // The binding written at `position`, or just before it: a cursor placed at the
 // end of a name still means that name.
-symbol_at :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> (lokec.Query_Position, bool) {
-	offset := position_to_offset(text, position, s.utf8_positions)
-	if at, found := lokec.query_at(session, snapshot, file, u32(offset)); found && at.symbol.id != lokec.INVALID_SYMBOL {
+symbol_at :: proc(q: Question) -> (lokec.Query_Position, bool) {
+	offset := position_to_offset(q.text, q.position, q.s.utf8_positions)
+	if at, found := lokec.query_at(q.session, q.snapshot, q.file, u32(offset)); found && at.symbol.id != lokec.INVALID_SYMBOL {
 		return at, true
 	}
-	if offset > 0 && lokec.is_ident_part(text[offset - 1]) {
-		if at, found := lokec.query_at(session, snapshot, file, u32(offset - 1)); found && at.symbol.id != lokec.INVALID_SYMBOL {
+	if offset > 0 && lokec.is_ident_part(q.text[offset - 1]) {
+		if at, found := lokec.query_at(q.session, q.snapshot, q.file, u32(offset - 1)); found && at.symbol.id != lokec.INVALID_SYMBOL {
 			return at, true
 		}
 	}
 	return {}, false
 }
 
+// Where the binding, or the package an import names, is declared.
+@(private = "file")
+definition :: proc(q: Question) -> string {
+	at, bound := symbol_at(q)
+	if !bound { return "null" }
+	location, defined := lokec.query_definition(q.session, at.symbol)
+	if !defined { location, defined = lokec.query_import(q.session, at.symbol) }
+	if !defined { return "null" }
+	path, range, placed := place(q.s, q.session, q.snapshot, location, context.temp_allocator)
+	if !placed { return "null" }
+	b := strings.builder_make(context.temp_allocator)
+	write_location(q.s, &b, path, range)
+	return strings.to_string(b)
+}
+
 // The binding's declaration as code, then the comments written above it.
 @(private = "file")
-hover :: proc(s: ^Server, session: ^lokec.Compilation_Session, at: lokec.Query_Position) -> string {
-	symbol, found := lokec.query_symbol(session, at.symbol)
+hover :: proc(q: Question) -> string {
+	at, bound := symbol_at(q)
+	if !bound { return hover_operation(q) }
+	symbol, found := lokec.query_symbol(q.session, at.symbol)
 	if !found { return "null" }
-	documentation, _ := lokec.query_documentation(session, at.symbol, context.temp_allocator)
-	return hover_text(s, session, at.location, declaration_text(session, symbol), documentation)
+	documentation, _ := lokec.query_documentation(q.session, at.symbol, context.temp_allocator)
+	return hover_text(q.s, q.session, at.location, declaration_text(q.session, symbol), documentation)
 }
 
 // A member no symbol stands for, as `text.bytes()` or `value.as(.some)`: what
 // completion shows of it.
 @(private = "file")
-hover_operation :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
-	offset := position_to_offset(text, position, s.utf8_positions)
+hover_operation :: proc(q: Question) -> string {
+	offset := position_to_offset(q.text, q.position, q.s.utf8_positions)
 	lo, hi := offset, offset
-	for lo > 0 && lokec.is_ident_part(text[lo - 1]) { lo -= 1 }
-	for hi < len(text) && lokec.is_ident_part(text[hi]) { hi += 1 }
-	operand, selected := lokec.query_selector_operand(session, snapshot, file, u32(lo))
+	for lo > 0 && lokec.is_ident_part(q.text[lo - 1]) { lo -= 1 }
+	for hi < len(q.text) && lokec.is_ident_part(q.text[hi]) { hi += 1 }
+	operand, selected := lokec.query_selector_operand(q.session, q.snapshot, q.file, u32(lo))
 	if !selected { return "null" }
-	members, _ := lokec.query_members(session, operand, file, context.temp_allocator)
+	members, _ := lokec.query_members(q.session, operand, q.file, context.temp_allocator)
 	for member in members {
-		if member.name == text[lo:hi] && member.signature != "" {
-			location := lokec.Query_Location{snapshot.id, lokec.Span{file, u32(lo), u32(hi)}}
-			return hover_text(s, session, location, fmt.tprintf("%s :: %s", member.name, member.signature), "")
+		if member.name == q.text[lo:hi] && member.signature != "" {
+			location := lokec.Query_Location{q.snapshot.id, lokec.Span{q.file, u32(lo), u32(hi)}}
+			return hover_text(q.s, q.session, location, fmt.tprintf("%s :: %s", member.name, member.signature), "")
 		}
 	}
 	return "null"

@@ -43,14 +43,14 @@ EMPTY_COMPLETION :: `{"isIncomplete":false,"items":[]}`
 // Elsewhere, every binding an unqualified name could reach there, innermost
 // first, then the keywords. Nothing inside a comment or literal, and nothing
 // after a `.` whose operand, or the type its place expects, is unknown.
-completion :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
-	offset := u32(position_to_offset(text, position, s.utf8_positions))
+completion :: proc(q: Question) -> string {
+	offset := u32(position_to_offset(q.text, q.position, q.s.utf8_positions))
 	comments := make([dynamic]lokec.Span, context.temp_allocator)
-	tokens := lokec.lex_text(text, &comments)
+	tokens := lokec.lex_text(q.text, &comments)
 	defer delete(tokens)
-	if inside_comment_or_literal(text, tokens, comments[:], offset) { return EMPTY_COMPLETION }
+	if inside_comment_or_literal(q.text, tokens, comments[:], offset) { return EMPTY_COMPLETION }
 	start := offset
-	for start > 0 && lokec.is_ident_part(text[start - 1]) { start -= 1 }
+	for start > 0 && lokec.is_ident_part(q.text[start - 1]) { start -= 1 }
 	before := -1
 	for token, index in tokens {
 		if token.hi > start { break }
@@ -60,12 +60,12 @@ completion :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lo
 	found: bool
 	if before >= 0 && tokens[before].kind == .Period {
 		if before > 0 && ends_operand(tokens[before - 1].kind) {
-			items, found = member_items(session, snapshot, file, text, tokens[before - 1])
+			items, found = member_items(q.session, q.snapshot, q.file, q.text, tokens[before - 1])
 		} else {
-			items, found = bare_member_items(session, snapshot, file, tokens[before])
+			items, found = bare_member_items(q.session, q.snapshot, q.file, tokens[before])
 		}
 	} else {
-		items, found = scope_items(session, snapshot, file, start)
+		items, found = scope_items(q.session, q.snapshot, q.file, start)
 	}
 	if !found { return EMPTY_COMPLETION }
 	b := strings.builder_make(context.temp_allocator)
@@ -74,13 +74,13 @@ completion :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lo
 		if index > 0 { strings.write_byte(&b, ',') }
 		strings.write_string(&b, `{"label":`)
 		write_json_string(&b, item.label)
-		fmt.sbprintf(&b, `,"kind":%d,"sortText":"%05d"`, completion_client_kind(s, item.kind), index)
+		fmt.sbprintf(&b, `,"kind":%d,"sortText":"%05d"`, completion_client_kind(q.s, item.kind), index)
 		if item.detail != "" {
 			strings.write_string(&b, `,"detail":`)
 			write_json_string(&b, item.detail)
 		}
-		if documentation, documented := lokec.query_documentation(session, item.symbol, context.temp_allocator); documented {
-			if s.markdown_completion {
+		if documentation, documented := lokec.query_documentation(q.session, item.symbol, context.temp_allocator); documented {
+			if q.s.markdown_completion {
 				strings.write_string(&b, `,"documentation":{"kind":"markdown","value":`)
 				write_json_string(&b, documentation)
 				strings.write_byte(&b, '}')
@@ -231,19 +231,19 @@ one_line :: proc(text: string) -> string {
 // before it must be a procedure or group the snapshot recorded. The active
 // parameter counts the commas written so far, or follows a named argument; a
 // method call's receiver is not one of them.
-signature_help :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot: lokec.Compilation_Snapshot, file: u32, text: string, position: Position) -> string {
-	offset := u32(position_to_offset(text, position, s.utf8_positions))
+signature_help :: proc(q: Question) -> string {
+	offset := u32(position_to_offset(q.text, q.position, q.s.utf8_positions))
 	comments := make([dynamic]lokec.Span, context.temp_allocator)
-	tokens := lokec.lex_text(text, &comments)
+	tokens := lokec.lex_text(q.text, &comments)
 	defer delete(tokens)
-	if inside_comment_or_literal(text, tokens, comments[:], offset) { return "null" }
+	if inside_comment_or_literal(q.text, tokens, comments[:], offset) { return "null" }
 	paren, in_call := open_call(tokens, offset)
 	if !in_call || paren == 0 || tokens[paren - 1].kind != .Ident { return "null" }
-	callee, found := lokec.query_at(session, snapshot, file, tokens[paren - 1].lo)
+	callee, found := lokec.query_at(q.session, q.snapshot, q.file, tokens[paren - 1].lo)
 	if !found { return "null" }
-	symbol, known := lokec.query_symbol(session, callee.symbol)
+	symbol, known := lokec.query_symbol(q.session, callee.symbol)
 	if !known || (symbol.kind != .Proc && symbol.kind != .Proc_Group && symbol.kind != .Builtin) { return "null" }
-	signatures, signed := lokec.query_signatures(session, callee.symbol)
+	signatures, signed := lokec.query_signatures(q.session, callee.symbol)
 	if !signed { return "null" }
 
 	// The commas at the call's own depth before the cursor, and where the
@@ -261,13 +261,13 @@ signature_help :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot
 	}
 	named := ""
 	if argument + 1 < len(tokens) && tokens[argument].kind == .Ident && tokens[argument + 1].kind == .Assign && tokens[argument + 1].lo < offset {
-		named = text[tokens[argument].lo:tokens[argument].hi]
+		named = q.text[tokens[argument].lo:tokens[argument].hi]
 	}
 	// `value.method(` supplies `self` before the parentheses.
 	receiver := false
 	if paren >= 3 && tokens[paren - 2].kind == .Period && ends_operand(tokens[paren - 3].kind) {
-		if operand, typed := lokec.query_at(session, snapshot, file, tokens[paren - 3].hi - 1); typed && !operand.type_value {
-			alias, _ := lokec.query_symbol(session, operand.symbol)
+		if operand, typed := lokec.query_at(q.session, q.snapshot, q.file, tokens[paren - 3].hi - 1); typed && !operand.type_value {
+			alias, _ := lokec.query_symbol(q.session, operand.symbol)
 			receiver = alias.kind != .Package_Alias
 		}
 	}
@@ -277,7 +277,7 @@ signature_help :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot
 	chosen, chosen_parameter := -1, 0
 	for signature, index in signatures {
 		name := symbol.name
-		if member, member_found := lokec.query_symbol(session, signature.symbol); member_found { name = member.name }
+		if member, member_found := lokec.query_symbol(q.session, signature.symbol); member_found { name = member.name }
 		label := fmt.tprintf("%s :: %s", name, signature.text)
 		parameter := active
 		if receiver && len(signature.parameters) > 0 && signature.parameters[0] == "self" { parameter += 1 }
@@ -289,12 +289,12 @@ signature_help :: proc(s: ^Server, session: ^lokec.Compilation_Session, snapshot
 		if index > 0 { strings.write_byte(&b, ',') }
 		strings.write_string(&b, `{"label":`)
 		write_json_string(&b, label)
-		if documentation, documented := lokec.query_documentation(session, signature.symbol, context.temp_allocator); documented {
+		if documentation, documented := lokec.query_documentation(q.session, signature.symbol, context.temp_allocator); documented {
 			strings.write_string(&b, `,"documentation":`)
 			write_json_string(&b, documentation)
 		}
 		strings.write_string(&b, `,"parameters":[`)
-		write_parameter_labels(s, &b, label, signature.parameters)
+		write_parameter_labels(q.s, &b, label, signature.parameters)
 		fmt.sbprintf(&b, `],"activeParameter":%d}}`, max(parameter, 0))
 	}
 	fmt.sbprintf(&b, `],"activeSignature":%d,"activeParameter":%d}}`, max(chosen, 0), chosen_parameter)
