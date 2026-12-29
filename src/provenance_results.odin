@@ -671,12 +671,7 @@ prov_note_summary_dependency :: proc(graph: ^Flow_Graph, callee: Symbol_Id) {
 		}
 		return
 	}
-	for existing in graph.summary_callees {
-		if existing == callee {
-			return
-		}
-	}
-	append(&graph.summary_callees, callee)
+	append_unique(&graph.summary_callees, callee)
 }
 
 @(private = "file")
