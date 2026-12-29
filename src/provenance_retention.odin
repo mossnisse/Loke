@@ -50,7 +50,6 @@ prov_call_carrier_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call, container_op:
 		}
 		slot := prov_temp_slot(graph)
 		prov_emit(graph, Prov_Event{kind = .Rearrange, slot = slot, into = into, span = v.span, rearranged = move})
-		graph.has_linked_store ||= move.copied
 	}
 }
 
@@ -406,7 +405,6 @@ prov_mutable_reach :: proc(graph: ^Flow_Graph, carriers: []int, type: Type_Id, s
 		for slot in pointee {
 			prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = selected, path = graph.prov_slots[slot].path, span = span})
 		}
-		graph.has_content_load ||= len(pointee) > 0
 		walked[info.element] = true
 		out = prov_join(graph, out, prov_mutable_reach(graph, pointee, info.element, span, walked))
 	}
@@ -603,7 +601,6 @@ prov_link_retained_places :: proc(graph: ^Flow_Graph, sources, places: []int, mu
 	if len(places) == 0 {
 		return
 	}
-	graph.has_linked_store = true
 	prov_emit(graph, Prov_Event{kind = .Publish, span = span, sources = sources, store = Prov_Store_Retained{mutable = mutable, places = places}})
 }
 
@@ -635,7 +632,6 @@ prov_retain_through :: proc(
 		return
 	}
 	prov_emit(graph, Prov_Event{kind = .Retain, span = span, sources = sources, root = NO_ROOT, into = carriers})
-	graph.has_linked_store ||= retained
 	through_element := false
 	for slot in carriers {
 		through_element ||= retained && prov_may_point_at_element(graph, prov_one(graph, slot))

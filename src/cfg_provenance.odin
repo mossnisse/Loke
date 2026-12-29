@@ -18,6 +18,17 @@ import "core:slice"
 
 @(private)
 prov_emit :: proc(graph: ^Flow_Graph, event: Prov_Event) {
+	// What the solve has to settle, even of code nothing reaches.
+	#partial switch event.kind {
+	case .Load:
+		graph.has_content_load = true
+	case .Publish:
+		_, retained := event.store.(Prov_Store_Retained)
+		graph.has_linked_store ||= event.links_copies || retained
+		graph.has_replacing_store ||= event.one_place
+	case .Rearrange:
+		graph.has_linked_store ||= event.rearranged.copied
+	}
 	if graph.current == NO_BLOCK {
 		return // unreachable code borrows nothing observable
 	}
@@ -601,7 +612,6 @@ prov_load_content :: proc(
 	}
 	prov_reach(graph, carriers, span)
 	content := prov_temp_content(graph, type)
-	graph.has_content_load ||= len(content) > 0
 	// One element of a view parameter is read alone (`prov_view_element`),
 	// and so is one of a local view where the solve knows where it starts
 	// (`Prov_Event.element`).
@@ -1085,7 +1095,6 @@ prov_publish_traversal :: proc(
 				prov_reborrow(graph, stored[:], type, span = span, copies = true)
 			}
 			publish.links_copies = true
-			graph.has_linked_store = true
 		}
 	}
 	prov_emit(graph, publish)
@@ -1541,7 +1550,6 @@ prov_access :: proc(
 		prov_emit(graph, event)
 	}
 	if found && use.load {
-		graph.has_content_load = true
 		prov_emit(graph, Prov_Event {
 			kind = .Load, slot = prov_temp_slot(graph), into = use.slots, path = use.path, span = span,
 			name = name, reads_only = reads_only,
@@ -2206,7 +2214,6 @@ prov_use_held :: proc(graph: ^Flow_Graph, carriers: []int, path: []Proj_Step, ty
 	if len(carriers) == 0 || !type_carries_borrow(graph.k.c, type).mutable {
 		return
 	}
-	graph.has_content_load = true
 	prov_emit(graph, Prov_Event{kind = .Load, slot = prov_temp_slot(graph), into = carriers, path = path, span = span, reads_only = reads_only})
 }
 

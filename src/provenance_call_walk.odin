@@ -293,7 +293,6 @@ prov_load_deep :: proc(
 	if len(carriers) == 0 {
 		return nil
 	}
-	graph.has_content_load = true
 	through := carriers
 	for depth in 1 ..= from {
 		slot := prov_temp_slot(graph)
@@ -328,7 +327,6 @@ prov_load_writable :: proc(graph: ^Flow_Graph, carriers: []int, span: Span) -> [
 	if len(carriers) == 0 {
 		return nil
 	}
-	graph.has_content_load = true
 	slot := prov_temp_slot(graph)
 	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = carriers, load = .Writable, span = span})
 	return prov_one(graph, slot)

@@ -170,7 +170,6 @@ prov_publish_contained :: proc(graph: ^Flow_Graph, through, sources: []int, type
 		return
 	}
 	prov_use_stored(graph, sources, type, span)
-	graph.has_linked_store = true
 	prov_emit(graph, Prov_Event {
 		kind = .Publish, span = span, sources = sources, into = through,
 		linked = prov_store_linked(graph.k.c, type), carried = type, links_copies = true,

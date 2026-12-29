@@ -625,7 +625,6 @@ prov_load_reached :: proc(graph: ^Flow_Graph, slots: []int, span: Span, reads_on
 	if len(into) == 0 {
 		return -1
 	}
-	graph.has_content_load = true
 	slot := prov_temp_slot(graph)
 	prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = into[:], load = .Deep, span = span, reads_only = reads_only, repeats_inner = repeats_inner, beside = prov_join(graph, slots, beside)})
 	return slot
@@ -720,7 +719,6 @@ prov_use_reached_at_once :: proc(graph: ^Flow_Graph, v: ^Expr_Call, actuals: [][
 	}
 	prov_use_reached_beside(graph, v, actuals)
 	prov_use_reached_in_place(graph, v, actuals)
-	graph.has_content_load = true
 	prov_emit(graph, Prov_Event{kind = .Load, slot = prov_temp_slot(graph), into = into, load = .At_Once, span = v.span, repeats_inner = true})
 }
 
@@ -807,7 +805,6 @@ prov_write_held :: proc(graph: ^Flow_Graph, held: []int, id: Symbol_Id, span: Sp
 		return
 	}
 	prov_load_reached(graph, held, span, repeats_inner = true, beside = beside)
-	graph.has_content_load = true
 	reached := prov_temp_slot(graph)
 	if sym := symbol_of(graph.k.c, id); sym != nil {
 		graph.prov_slots[reached].name = identifier_text(graph.k.c, sym.name)

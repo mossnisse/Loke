@@ -823,7 +823,6 @@ prov_publish_store :: proc(graph: ^Flow_Graph, targets: []Expr, target: Expr, so
 		if !replaces_read {
 			prov_use_stored(graph, sources, target_type, expr_span(target))
 		}
-		graph.has_linked_store = true
 	}
 	publish := Prov_Event {
 		kind = .Publish, span = expr_span(target), sources = sources, into = through,
@@ -854,7 +853,6 @@ prov_publish_store :: proc(graph: ^Flow_Graph, targets: []Expr, target: Expr, so
 	if len(paths) == 1 && !offsets[0].fitted && prov_offsets_agree(graph, through, offsets) && path_is_exact(paths[0]) {
 		if path_is_exact(below) {
 			publish.path, publish.one_place, publish.place_path = prov_concat_path(graph, paths[0], below), true, paths[0]
-			graph.has_replacing_store = true
 		} else if lands == nil && publish.linked {
 			// It lands only in the slots along the place it names, whose
 			// copy is linked to them.

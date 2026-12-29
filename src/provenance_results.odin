@@ -364,7 +364,6 @@ prov_inout_value :: proc(graph: ^Flow_Graph, place: []int, type: Type_Id, span: 
 		return nil
 	}
 	content := prov_temp_content(graph, type)
-	graph.has_content_load ||= len(content) > 0
 	for slot in content {
 		graph.prov_slots[slot].loaded = true
 		prov_emit(graph, Prov_Event{kind = .Load, slot = slot, into = place, path = graph.prov_slots[slot].path, span = span})
