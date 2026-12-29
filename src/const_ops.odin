@@ -847,9 +847,8 @@ const_from_storage :: proc(c: ^Compiler, storage: mem.Allocator, bytes: []u8, wr
 			return {}, .Unfoldable
 		}
 		count := info.kind == .Struct ? len(info.fields) : int(info.count)
-		elements, refused := make([]Const_Value, count, storage)
-		aggregate, unavailable := new(Const_Aggregate, storage)
-		if refused != nil || unavailable != nil {
+		aggregate, allocated := new_const_aggregate(storage, type, count)
+		if !allocated {
 			return {}, .Unfoldable
 		}
 		for index in 0 ..< count {
@@ -861,13 +860,23 @@ const_from_storage :: proc(c: ^Compiler, storage: mem.Allocator, bytes: []u8, wr
 			if status != .Folded {
 				return {}, status
 			}
-			elements[index] = element
+			aggregate.elements[index] = element
 		}
-		aggregate.type = type
-		aggregate.elements = elements
 		return Const_Value{kind = .Aggregate, aggregate = aggregate}, .Folded
 	}
 	return {}, .Unfoldable
+}
+
+// An aggregate of `count` zero elements, or false when `storage` refuses it.
+@(private = "file")
+new_const_aggregate :: proc(storage: mem.Allocator, type: Type_Id, count: int) -> (^Const_Aggregate, bool) {
+	elements, refused := make([]Const_Value, count, storage)
+	aggregate, unavailable := new(Const_Aggregate, storage)
+	if refused != nil || unavailable != nil {
+		return nil, false
+	}
+	aggregate^ = Const_Aggregate{type = type, elements = elements}
+	return aggregate, true
 }
 
 // Converts a constant to a target type. Only an `explicit` `T(v)` turns a float
@@ -988,9 +997,8 @@ convert_const :: proc(
 			}
 		}
 		// A refused allocation fails the conversion; the evaluator reports its limit.
-		elements, refused := make([]Const_Value, info.count, storage)
-		aggregate, unavailable := new(Const_Aggregate, storage)
-		if refused != nil || unavailable != nil {
+		aggregate, allocated := new_const_aggregate(storage, target, int(info.count))
+		if !allocated {
 			return value, false
 		}
 		if value.kind == .Aggregate {
@@ -999,16 +1007,15 @@ convert_const :: proc(
 				if !fits {
 					return value, false
 				}
-				elements[index] = converted
+				aggregate.elements[index] = converted
 			}
 		} else {
 			splat, fits := convert_const(c, value, info.element, explicit, allocator, typed)
 			if !fits {
 				return value, false
 			}
-			slice.fill(elements, splat)
+			slice.fill(aggregate.elements, splat)
 		}
-		aggregate^ = Const_Aggregate{type = target, elements = elements}
 		return Const_Value{kind = .Aggregate, aggregate = aggregate}, true
 	case .Struct, .Array, .Slice, .Union, .Dynamic_Array, .Map:
 		return retype_aggregate(c, value, target, explicit, storage)
