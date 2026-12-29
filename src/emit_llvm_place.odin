@@ -306,22 +306,13 @@ write_without_unused_loads :: proc(out: ^strings.Builder, body: string, copied: 
 	for value in copied {
 		loads[value] = {}
 	}
-	for at := 0; at < len(body); {
-		lo := strings.index_byte(body[at:], '%')
-		if lo < 0 {
-			break
-		}
-		lo += at
-		at = lo + 1
-		for at < len(body) && unquoted_name_byte(body[at]) {
-			at += 1
-		}
-		load, copied_one := &loads[body[lo:at]]
+	for name, at := next_local_name(body, 0); name != ""; name, at = next_local_name(body, at) {
+		load, copied_one := &loads[name]
 		if !copied_one {
 			continue
 		}
 		if strings.has_prefix(body[at:], " = ") {
-			load.lo = lo - len("  ")
+			load.lo = at - len(name) - len("  ")
 			load.hi = at + strings.index_byte(body[at:], '\n') + 1
 		} else {
 			load.used = true

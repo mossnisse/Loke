@@ -564,19 +564,9 @@ mark_replay_reads :: proc(u: ^Unwind_State, replay: string, values: []string) {
 	for value, index in values {
 		reads[value] = index
 	}
-	for at := 0; at < len(replay); {
-		found := strings.index_byte(replay[at:], '%')
-		if found < 0 {
-			break
-		}
-		start := at + found
-		end := start + 1
-		for end < len(replay) && unquoted_name_byte(replay[end]) {
-			end += 1
-		}
-		if index, bound := reads[replay[start:end]]; bound {
+	for name, at := next_local_name(replay, 0); name != ""; name, at = next_local_name(replay, at) {
+		if index, bound := reads[name]; bound {
 			u.env_bindings[index].read = true
 		}
-		at = end
 	}
 }
