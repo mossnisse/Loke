@@ -141,19 +141,8 @@ loan_borrows_owned_storage :: proc(graph: ^Flow_Graph, loan: Prov_Loan) -> bool 
 	if sym == nil {
 		return true
 	}
-	current := sym.type
-	for step in loan.path {
-		kind := underlying_kind(c, current)
-		if kind != .Struct && kind != .Union && kind != .Array || shared_payload_type(c, current) != INVALID_TYPE {
-			break
-		}
-		next, named := prov_type_along(c, current, {step})
-		if named == 0 {
-			break
-		}
-		current = next
-	}
-	return type_is_managed(c, current)
+	_, at := inline_part(c, sym.type, loan.path)
+	return type_is_managed(c, at)
 }
 
 // The first slot with a later use that holds a still-valid loan the event ends or, as an

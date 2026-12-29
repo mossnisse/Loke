@@ -193,7 +193,7 @@ standing_views :: proc(c: ^Compiler, borrow: Standing_Borrow) -> []Type_Id {
 
 // How far down `path` in a value of `type` lies inside it, its fields, variants, and fixed
 // array elements, and the type there.
-@(private = "file")
+@(private)
 inline_part :: proc(c: ^Compiler, type: Type_Id, path: []Proj_Step) -> (length: int, at: Type_Id) {
 	at = type
 	for step, index in path {
