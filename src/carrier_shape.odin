@@ -171,10 +171,7 @@ prov_type_leads_to_allocator :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	reached := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
 	append(&reached, type)
 	search: for index := 0; index < len(reached); index += 1 {
-		leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
-		walking := make(map[Type_Id]bool, context.temp_allocator)
-		carrier_leaves(c, reached[index], &leaves, &walking)
-		for leaf in leaves {
+		for leaf in type_carrier_leaves(c, reached[index], context.temp_allocator) {
 			info := underlying_info(c, leaf)
 			if type_is_allocator(c, leaf) || info.provider || info.is_view || info.kind == .Dyn {
 				leads = true
@@ -241,10 +238,7 @@ truncated_reaches_destination :: proc(c: ^Compiler, path: Carrier_Path, visited:
 	if path.mutable {
 		return true
 	}
-	leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
-	walking := make(map[Type_Id]bool, context.temp_allocator)
-	carrier_leaves(c, path.cut, &leaves, &walking)
-	for leaf in leaves {
+	for leaf in type_carrier_leaves(c, path.cut, context.temp_allocator) {
 		if carrier_reaches_destination(c, leaf, false, visited, owners) {
 			return true
 		}
@@ -261,10 +255,7 @@ path_names_destination :: proc(c: ^Compiler, path: Carrier_Path) -> bool {
 	if path.mutable || !path.truncated {
 		return path.mutable || carrier_names_synchronized(c, path.type)
 	}
-	leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
-	walking := make(map[Type_Id]bool, context.temp_allocator)
-	carrier_leaves(c, path.cut, &leaves, &walking)
-	for leaf in leaves {
+	for leaf in type_carrier_leaves(c, path.cut, context.temp_allocator) {
 		if carrier_names_synchronized(c, leaf) {
 			return true
 		}
@@ -720,10 +711,7 @@ type_leads_to_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	append(&reached, type)
 	for index := 0; index < len(reached) && !leads; index += 1 {
 		leads = index > 0 && type_carries_borrow(c, reached[index]).mutable
-		leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
-		walking := make(map[Type_Id]bool, context.temp_allocator)
-		carrier_leaves(c, reached[index], &leaves, &walking)
-		for leaf in leaves {
+		for leaf in type_carrier_leaves(c, reached[index], context.temp_allocator) {
 			info := underlying_info(c, leaf)
 			if info.kind == .Dyn {
 				leads ||= interface_is_printing(c, info.dyn_interface)
@@ -748,15 +736,12 @@ type_holds_or_leads_to_mutable :: proc(c: ^Compiler, type: Type_Id) -> bool {
 // of one of them points at. Any other carrier says nothing of what it views.
 @(private)
 types_pointed_at :: proc(c: ^Compiler, types: []Type_Id, allocator: mem.Allocator) -> []Type_Id {
-	leaves := make([dynamic]Type_Id, 0, 4, context.temp_allocator)
+	out := make([dynamic]Type_Id, 0, 2, allocator)
 	for type in types {
-		walking := make(map[Type_Id]bool, context.temp_allocator)
-		carrier_leaves(c, type, &leaves, &walking)
-	}
-	out := make([dynamic]Type_Id, 0, len(leaves), allocator)
-	for leaf in leaves {
-		if info := underlying_info(c, leaf); info.kind == .Pointer || info.kind == .Slice {
-			append_unique(&out, info.element)
+		for leaf in type_carrier_leaves(c, type, context.temp_allocator) {
+			if info := underlying_info(c, leaf); info.kind == .Pointer || info.kind == .Slice {
+				append_unique(&out, info.element)
+			}
 		}
 	}
 	return out[:]
