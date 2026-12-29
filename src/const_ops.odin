@@ -551,14 +551,8 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 		}
 	case const_is_integral(a) && const_is_integral(b):
 		order = bi_cmp(a.integer, b.integer)
-	case a.kind == .Boolean:
-		if b.kind != .Boolean {
-			return false, false
-		}
-		if op != .Eq_Eq && op != .Not_Eq {
-			return false, false
-		}
-		return (a.boolean == b.boolean) == (op == .Eq_Eq), true
+	case a.kind == .Boolean && b.kind == .Boolean:
+		return equality_answer(op, a.boolean == b.boolean, true)
 	case a.kind == .Nil && b.kind == .Nil:
 		// design.md "Comparison operators": two null addresses are both zero, so
 		// equal, and ordered as equal values are.
@@ -568,29 +562,21 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 		// here, and a refused size is never zero (`const_from_storage`).
 		order = a.kind == .Nil ? -1 : 1
 	case a.kind == .Procedure && b.kind == .Procedure:
-		if op != .Eq_Eq && op != .Not_Eq {
-			return false, false
-		}
-		return (a.procedure == b.procedure) == (op == .Eq_Eq), true
+		return equality_answer(op, a.procedure == b.procedure, true)
 	case a.kind == .Address && b.kind == .Address:
 		// Two spellings may reach one address, as a record and its first field do,
 		// so only the same one is known here.
 		same := a.address.constant == b.address.constant && slice.equal(a.address.path, b.address.path)
-		return op == .Eq_Eq, same && (op == .Eq_Eq || op == .Not_Eq)
+		return equality_answer(op, true, same)
 	case a.kind == .Address && b.kind == .Nil, a.kind == .Nil && b.kind == .Address:
-		return op == .Not_Eq, op == .Eq_Eq || op == .Not_Eq
+		return equality_answer(op, false, true)
 	case a.kind == .Type && b.kind == .Type:
-		if op != .Eq_Eq && op != .Not_Eq {
-			return false, false
-		}
-		equal, known := type_consts_equal(storage, a, b)
-		return equal == (op == .Eq_Eq), known
+		return equality_answer(op, type_consts_equal(storage, a, b))
 	case a.kind == .Aggregate && b.kind == .Aggregate:
 		if op != .Eq_Eq && op != .Not_Eq {
 			return aggregate_order(c, op, a.aggregate, b.aggregate, storage)
 		}
-		equal, known := aggregate_equal(c, a.aggregate, b.aggregate, storage)
-		return equal == (op == .Eq_Eq), known
+		return equality_answer(op, aggregate_equal(c, a.aggregate, b.aggregate, storage))
 	case:
 		return false, false
 	}
@@ -610,6 +596,13 @@ fold_comparison :: proc(c: ^Compiler, op: Token_Kind, a, b: Const_Value, allocat
 		return order >= 0, true
 	}
 	return false, false
+}
+
+// What `op` answers for operands that only `==` and `!=` compare, and whether it
+// is known: they have no order.
+@(private = "file")
+equality_answer :: proc(op: Token_Kind, equal, known: bool) -> (result: bool, ok: bool) {
+	return equal == (op == .Eq_Eq), known && (op == .Eq_Eq || op == .Not_Eq)
 }
 
 // Two floats that are not NaN; two unfixed finite ones by their exact values,
