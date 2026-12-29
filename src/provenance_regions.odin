@@ -715,11 +715,11 @@ prov_owns_allocator :: proc(c: ^Compiler, type: Type_Id) -> bool {
 value_lends_synchronized :: proc(c: ^Compiler, type: Type_Id, owners := false) -> bool {
 	if owners {
 		return prov_record_holds(c, &c.lends_owning_synchronized, type, proc(c: ^Compiler, type: Type_Id) -> bool {
-			return type_owns_elements(c, type) && synchronized_field_within(c, type, owning = true) != nil
+			return type_owns_elements(c, type) && synchronized_field_within(c, type, .Owner) != nil
 		})
 	}
 	return prov_record_holds(c, &c.lends_synchronized, type, proc(c: ^Compiler, type: Type_Id) -> bool {
-		return type_owns_elements(c, type) && synchronized_field_within(c, type, borrowing = true) != nil
+		return type_owns_elements(c, type) && synchronized_field_within(c, type, .Borrow) != nil
 	})
 }
 
@@ -739,7 +739,7 @@ value_shares_synchronized_at :: proc(c: ^Compiler, type: Type_Id, path: []Proj_S
 		}
 	}
 	held := prov_type_at(c, type, path)
-	return owned ? synchronized_field_within(c, held, borrowing = true) != nil : value_lends_synchronized(c, held)
+	return owned ? synchronized_field_within(c, held, .Borrow) != nil : value_lends_synchronized(c, held)
 }
 
 // Whether `type` is a box, a container, or a shared handle, whose value owns the storage

@@ -2185,7 +2185,7 @@ loan_may_be_stored_in :: proc(c: ^Compiler, graph: ^Flow_Graph, index: int) -> b
 		return true
 	}
 	sym := symbol_of(c, graph.roots[int(loan.root)].symbol)
-	return sym != nil && !loan.content && synchronized_field_within(c, prov_type_at(c, sym.type, loan.path), borrowing = true) != nil
+	return sym != nil && !loan.content && synchronized_field_within(c, prov_type_at(c, sym.type, loan.path), .Borrow) != nil
 }
 
 // The carriers in the storage one loan names, as `load_through_loan` finds
