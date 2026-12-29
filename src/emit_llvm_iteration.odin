@@ -877,7 +877,7 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	source := symbol.params[0]
 	info := type_of(e.c, source)
 	open_synth_receiver(e, name, symbol.result)
-	header := begin_generated_frame(e, name)
+	begin_generated_frame(e, name)
 	#partial switch symbol.synth {
 	case .Adapter_View:
 		held := "%arg0"
@@ -927,7 +927,6 @@ emit_synth_adapter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		emit_ret(e, symbol.result, "zeroinitializer")
 	}
 	fmt.sbprintln(&e.b, "}")
-	end_generated_frame(e, header)
 }
 
 // What `own_yielded` still has to do: the copies left that may panic, and the

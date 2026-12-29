@@ -5,7 +5,6 @@
 package lokec
 
 import "core:fmt"
-import "core:strings"
 
 // One header serves both containers; `runtime/container.c` owns the storage.
 CONTAINER_TYPE :: "%loke.container"
@@ -424,12 +423,8 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 	// design.md "Container insertion": a value this body owns stays registered
 	// until the container holds it, since a helper or a key hook can panic first.
 	framed := op == .Map_Find_Or_Insert || op == .Map_Try_Insert || (op == .Insert || op == .Append) && moves
-	frame_header: strings.Builder
 	if framed {
-		frame_header = begin_generated_frame(e, name)
-	}
-	defer if framed {
-		end_generated_frame(e, frame_header)
+		begin_generated_frame(e, name)
 	}
 
 	status := ""

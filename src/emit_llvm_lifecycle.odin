@@ -168,7 +168,7 @@ emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	value_type := llvm_type(e, subject)
 	result := symbol.result
 	open_synth_function(e, symbol, name)
-	header := begin_generated_frame(e, name)
+	begin_generated_frame(e, name)
 	subject_value := synth_receiver_value(e, symbol)
 	info := underlying_info(e.c, subject)
 
@@ -197,7 +197,6 @@ emit_synth_try_clone :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		emit_fieldwise_try_clone_body(e, subject, info, result, value_type, subject_value)
 	}
 	fmt.sbprintln(&e.b, "}")
-	end_generated_frame(e, header)
 }
 
 // Both sides live in memory: a failure path drops what the destination holds,

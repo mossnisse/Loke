@@ -378,18 +378,22 @@ emit_unwind_pop :: proc(e: ^Emitter) {
 // holds owners registers them as a procedure does, and a procedure's starts here
 // too. It starts the frame while still in its entry block; what it emits next is
 // written aside, since the prologue depends on all of it. `emit_ret` pops the
-// frame.
+// frame, and finishing the function ends it.
 @(private)
-begin_generated_frame :: proc(e: ^Emitter, name: string) -> strings.Builder {
+begin_generated_frame :: proc(e: ^Emitter, name: string) {
 	begin_unwind_frame(e, name)
-	header := e.b
+	e.frame_header = e.b
 	use_builder(e, take_buffer(e))
-	return header
 }
 
-// Called once the body's closing brace is written.
+// Joins the finished body to what is ahead of it, with the prologue between
+// them, if the function began a frame.
 @(private)
-end_generated_frame :: proc(e: ^Emitter, header: strings.Builder) {
+end_generated_frame :: proc(e: ^Emitter) {
+	header, framed := e.frame_header.?
+	if !framed {
+		return
+	}
 	// The thunk first: the locals it reads are the ones the body publishes.
 	emit_unwind_thunk(e)
 	body, written := unwind_finished_body(e), e.b
@@ -408,14 +412,10 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 		return
 	}
 	// A function state of its own, which keeps only the parent's actions and the
-	// CPU copy being written, with its output empty. Runs after the parent's body
-	// and before its prologue.
-	parent, parent_body := e.fn, e.b
-	use_builder(e, take_buffer(e))
-	e.fn = Function_State {
-		unwind   = parent.unwind,
-		copy_cpu = parent.copy_cpu,
-	}
+	// CPU copy being written. Runs after the parent's body and before its prologue.
+	function := begin_function_emission(e)
+	defer finish_pending_thunk(e, function)
+	e.unwind, e.copy_cpu = function.saved.unwind, function.saved.copy_cpu
 	u.replaying = true
 
 	open_function(e, "define private void %s(ptr %%ctx)%s", u.thunk, copy_attributes(e))
@@ -436,7 +436,7 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 	// The drop flags are parent allocas the thunk cannot reach. Each gets a local
 	// stand-in seeded `true`: an action only runs where its live byte already says
 	// so.
-	open_drop_flags(e, len(parent.drop_flags), "%udropflag")
+	open_drop_flags(e, len(function.saved.drop_flags), "%udropflag")
 	for flag in e.drop_flags {
 		store_scalar(e, "i1", "true", flag)
 	}
@@ -460,8 +460,7 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 	fmt.sbprintln(&e.b, "}")
 	fmt.sbprintln(&e.b, "")
 
-	replay := strings.to_string(e.b)
-	mark_replay_reads(u, replay[loads_at:], values[:])
+	mark_replay_reads(u, string(e.b.buf[loads_at:]), values[:])
 	loads := strings.builder_make()
 	// A local the replay binds again, as one declared in a deferred block, has
 	// a name of the replay's own by now, so the values are the ones chosen above.
@@ -472,10 +471,7 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 			fmt.sbprintfln(&loads, "  %s = load ptr, ptr %s", values[index], address)
 		}
 	}
-	text := strings.builder_make()
-	replay = strings.concatenate({replay[:loads_at], strings.to_string(loads), replay[loads_at:]})
-	write_function(e, &text, end_lifetimes_at_returns(e, replay), e.entry, e.prologue[:], e.copied[:])
-	append(&e.pending_thunks, strings.to_string(text))
+	inject_at(&e.b.buf, loads_at, strings.to_string(loads))
 
 	#reverse for shadowed in u.shadowed {
 		if shadowed.bound {
@@ -484,9 +480,6 @@ emit_unwind_thunk :: proc(e: ^Emitter) {
 			delete_key(&e.names, shadowed.symbol)
 		}
 	}
-	give_back_buffer(e, e.b)
-	use_builder(e, parent_body)
-	e.fn = parent
 }
 
 // The env slot holding the address of what an action drops, where a drop is all

@@ -198,6 +198,9 @@ Function_Emission :: struct {
 Function_State :: struct {
 	// Whether the current block already ends in a terminator.
 	terminated: bool,
+	// What is written ahead of the function's frame, while its body is written
+	// aside (`begin_generated_frame`).
+	frame_header: Maybe(strings.Builder),
 	// The current block's label, which a phi names for the edge leaving it. Only
 	// `place_label` keeps it current, so a label written by hand belongs in a body
 	// of fixed text, which names no block through `current_block`.
@@ -378,23 +381,29 @@ begin_function_emission :: proc(e: ^Emitter) -> Function_Emission {
 // Writes the finished function into the enclosing one's buffer.
 @(private)
 finish_function_emission :: proc(e: ^Emitter, state: Function_Emission) {
-	text, entry, prologue, copied := end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:]
-	written := e.b
-	use_builder(e, state.parent)
+	parent := state.parent
+	close_function(e, &parent)
+	use_builder(e, parent)
 	e.fn = state.saved
-	write_function(e, &e.b, text, entry, prologue, copied)
-	give_back_buffer(e, written)
 }
 
 // A thunk made mid-body waits for the end of the module.
 @(private)
 finish_pending_thunk :: proc(e: ^Emitter, state: Function_Emission) {
-	out := strings.builder_make()
-	write_function(e, &out, end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:])
-	give_back_buffer(e, e.b)
+	thunk := strings.builder_make()
+	close_function(e, &thunk)
 	use_builder(e, state.parent)
 	e.fn = state.saved
-	append(&e.pending_thunks, strings.to_string(out))
+	append(&e.pending_thunks, strings.to_string(thunk))
+}
+
+// The function in `e.b`, closing brace and all, written to `out` with its frame if
+// it began one. Gives its buffer back.
+@(private = "file")
+close_function :: proc(e: ^Emitter, out: ^strings.Builder) {
+	end_generated_frame(e)
+	write_function(e, out, end_lifetimes_at_returns(e, strings.to_string(e.b)), e.entry, e.prologue[:], e.copied[:])
+	give_back_buffer(e, e.b)
 }
 
 // A function's `text` with the `prologue` allocas opening its entry block, which
@@ -501,7 +510,7 @@ emit_proc_definition :: proc(
 	}
 	debug_mark_proc(e, symbol_id)
 	open_entry_block(e)
-	header := begin_generated_frame(e, llvm_name)
+	begin_generated_frame(e, llvm_name)
 
 	bind_parameters(e, symbol)
 	open_result_slot(e, symbol)
@@ -522,7 +531,6 @@ emit_proc_definition :: proc(
 	}
 	fmt.sbprintln(&e.b, "}")
 	fmt.sbprintln(&e.b, "")
-	end_generated_frame(e, header)
 }
 
 @(private)
@@ -998,15 +1006,11 @@ memo_thunk :: proc(
 		return name
 	}
 	open_function(e, "define private %s %s(%s)", result, name, params)
-	header: strings.Builder
 	if framed {
-		header = begin_generated_frame(e, name)
+		begin_generated_frame(e, name)
 	}
 	body(e, part)
 	fmt.sbprintln(&e.b, "}")
-	if framed {
-		end_generated_frame(e, header)
-	}
 	end_thunk(e, thunk)
 	return name
 }
