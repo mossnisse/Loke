@@ -252,9 +252,13 @@ waits_on_branch :: proc(k: ^Checker, pkg: ^Package, subject: Expr, exprs: ..Expr
 		return true
 	}
 	name := w.missing[strings.last_index_byte(w.missing, '.') + 1:]
-	return closure_any(k.c, pkg.id, proc(pkg: ^Package, name: Identifier_Id) -> bool {
-		return name in pkg.pending_when_names
-	}, intern_identifier(k.c, name))
+	id := intern_identifier(k.c, name)
+	for reached in package_closure(k.c, pkg.id) {
+		if id in reached.pending_when_names {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether a `when` of the package being walked may yet declare this name.
@@ -269,75 +273,69 @@ when_branch_may_declare :: proc(k: ^Checker, name: Identifier_Id) -> bool {
 // declaration there has stopped changing shape is not a question one package
 // answers alone.
 package_closure_has_pending_whens :: proc(c: ^Compiler, id: Package_Id) -> bool {
-	return closure_any(c, id, proc(pkg: ^Package, _: Identifier_Id) -> bool {
-		return pkg.has_pending_whens
-	})
+	for pkg in package_closure(c, id) {
+		if pkg.has_pending_whens {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether an `impl` block inside a `when` still pending in this package or in
 // anything it imports may declare a member named `name`.
 @(private = "file")
 pending_block_may_declare :: proc(c: ^Compiler, id: Package_Id, name: Identifier_Id) -> bool {
-	return closure_any(c, id, proc(pkg: ^Package, name: Identifier_Id) -> bool {
-		return name in pkg.pending_block_members
-	}, name)
+	for pkg in package_closure(c, id) {
+		if name in pkg.pending_block_members {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether an `impl` block inside a `when` still pending in this package or in
 // anything it imports holds a lifecycle hook.
 @(private = "file")
 pending_block_holds_hook :: proc(c: ^Compiler, id: Package_Id) -> bool {
-	return closure_any(c, id, proc(pkg: ^Package, _: Identifier_Id) -> bool {
-		return pkg.pending_block_hooks
-	})
+	for pkg in package_closure(c, id) {
+		if pkg.pending_block_hooks {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether an operator, by its symbol or `CONVERT_HOOK`, may still be declared in
 // this package or in anything it imports.
 @(private = "file")
 pending_operator_may_exist :: proc(c: ^Compiler, id: Package_Id, symbol: string) -> bool {
-	seen := make([]bool, len(c.packages), context.temp_allocator)
-	walk :: proc(c: ^Compiler, id: Package_Id, symbol: string, seen: []bool) -> bool {
-		if id == INVALID_PACKAGE || seen[id] {
-			return false
-		}
-		seen[id] = true
-		pkg := package_of(c, id)
+	for pkg in package_closure(c, id) {
 		if symbol in pkg.pending_operators {
 			return true
 		}
-		for edge in pkg.imports {
-			if walk(c, edge.target, symbol, seen) {
-				return true
-			}
-		}
-		return false
 	}
-	return walk(c, id, symbol, seen)
+	return false
 }
 
-// Whether `holds` is true of this package or of anything it imports.
+// This package and everything it imports, in temporary storage.
 @(private = "file")
-closure_any :: proc(
-	c: ^Compiler, id: Package_Id, holds: proc(pkg: ^Package, name: Identifier_Id) -> bool, name := INVALID_IDENTIFIER,
-) -> bool {
-	walk :: proc(c: ^Compiler, id: Package_Id, seen: []bool, holds: proc(pkg: ^Package, name: Identifier_Id) -> bool, name: Identifier_Id) -> bool {
-		if id == INVALID_PACKAGE || seen[id] {
-			return false
-		}
-		seen[id] = true
-		pkg := package_of(c, id)
-		if holds(pkg, name) {
-			return true
-		}
-		for edge in pkg.imports {
-			if walk(c, edge.target, seen, holds, name) {
-				return true
+package_closure :: proc(c: ^Compiler, id: Package_Id) -> []^Package {
+	if id == INVALID_PACKAGE {
+		return nil
+	}
+	reached := make([dynamic]^Package, 0, len(c.packages), context.temp_allocator)
+	seen := make([]bool, len(c.packages), context.temp_allocator)
+	seen[INVALID_PACKAGE], seen[id] = true, true
+	append(&reached, package_of(c, id))
+	for next := 0; next < len(reached); next += 1 {
+		for edge in reached[next].imports {
+			if !seen[edge.target] {
+				seen[edge.target] = true
+				append(&reached, package_of(c, edge.target))
 			}
 		}
-		return false
 	}
-	return walk(c, id, make([]bool, len(c.packages), context.temp_allocator), holds, name)
+	return reached[:]
 }
 
 // Calls `visit` on each pending `when` of the package, from its own location, and
