@@ -1,0 +1,33 @@
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// design.md "Escape levels": what `@(escape=stored)` permits on a
+// `move` parameter holds for a caller whatever the body does. This one drops
+// `v`, but it may put it in `dst`, so `dst` takes the region `v` is in.
+
+may_keep :: proc(dst: inout [dynamic][dynamic]int, @(escape=stored) v: move [dynamic]int) {}
+
+resets_the_region :: proc() {
+	arena := mem.Arena.init();
+	kept: [dynamic][dynamic]int = {};
+	owner := make([dynamic]int, 4, arena.allocator());
+	may_keep(inout kept, move(owner));
+	free_all(arena.allocator());
+	fmt.println(kept.len());
+}
+
+// Done with before the reset.
+resets_afterwards :: proc() {
+	arena := mem.Arena.init();
+	{
+		kept: [dynamic][dynamic]int = {};
+		owner := make([dynamic]int, 4, arena.allocator());
+		may_keep(inout kept, move(owner));
+		fmt.println(kept.len());
+	}
+	free_all(arena.allocator());
+}
+
+main :: proc() {}
