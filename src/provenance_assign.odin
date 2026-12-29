@@ -59,16 +59,17 @@ prov_use_written :: proc(graph: ^Flow_Graph, sources: []int, value: Expr, severa
 			prov_emit(graph, Prov_Event{kind = .Live, sources = stored, span = expr_span(value), reads_only = reads_only})
 		}
 	}
-	prov_hold_moved(graph, sources, span)
+	prov_keep_held(graph, sources, span)
 }
 
-// What a value holds stays borrowed while it goes from one place to another: an end of
-// what it borrows on the way, as of the place it left or of the value it replaces,
-// conflicts.
+// What `held` borrows is still there at `span`: a value has gone from one place to another
+// by then, or an index that may write has run since `held` was read. An end of it on the
+// way, as of the place the value left or of the one it replaces, conflicts. This uses no
+// variable a carrier was read from, which may hold another by now (`Slot_Use.Kept`).
 @(private)
-prov_hold_moved :: proc(graph: ^Flow_Graph, sources: []int, span: Span) {
-	if len(sources) > 0 {
-		prov_emit(graph, Prov_Event{kind = .Live, holds = sources, span = span})
+prov_keep_held :: proc(graph: ^Flow_Graph, held: []int, span: Span) {
+	if len(held) > 0 {
+		prov_emit(graph, Prov_Event{kind = .Live, holds = held, span = span})
 	}
 }
 
@@ -465,7 +466,7 @@ prov_replace :: proc(graph: ^Flow_Graph, place, value: Expr, span: Span, verb: s
 	}
 	if named {
 		prov_access(graph, root, path, .Invalidate, span, verb)
-		prov_hold_moved(graph, sources, span)
+		prov_keep_held(graph, sources, span)
 		prov_store_value(graph, place, value, root, path, sources, span)
 		return old
 	}

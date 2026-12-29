@@ -353,20 +353,11 @@ prov_reach_hop :: proc(
 		}
 		prov_walk_segment(graph, inner, carrier, slots)
 		if writes {
-			prov_keep_found(graph, slots, expr_span(inner))
+			// The index may give the variable a carrier was read from another one.
+			prov_keep_held(graph, slots, expr_span(inner))
 		}
 	}
 	return prov_reach(graph, slots, expr_span(inner))
-}
-
-// What `carriers`, read before an index that may write, lead to is still there at
-// `span`, where that index is done. The index may give the variable a carrier was read
-// from another one, so this is no use of that (`Slot_Use.Kept`).
-@(private = "file")
-prov_keep_found :: proc(graph: ^Flow_Graph, carriers: []int, span: Span) {
-	if len(carriers) > 0 {
-		prov_emit(graph, Prov_Event{kind = .Live, holds = carriers, span = span})
-	}
 }
 
 // Walks the index expressions from `from` down to the carrier `to`, in the
@@ -539,7 +530,7 @@ prov_walk_subscripts :: proc(graph: ^Flow_Graph, e: Expr, publish_map_key := fal
 		prov_walk_subscripts(graph, v.operand, through = through)
 		key_sources := prov_walk_indices(graph, v, through)
 		if prov_indices_may_write(graph.k.c, v.indices) {
-			prov_keep_found(graph, through, v.span)
+			prov_keep_held(graph, through, v.span)
 		}
 		if publish_map_key && len(v.bound) == 0 && len(v.indices) == 1 && underlying_kind(graph.k.c, prov_type(graph, v.operand)) == .Map {
 			prov_publish_map_key(graph, v, key_sources, through)

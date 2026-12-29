@@ -719,7 +719,7 @@ prov_consume :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: string) 
 		prov_clear_content(graph, ident.symbol, span)
 	}
 	prov_invalidate(graph, source, span, verb)
-	prov_hold_moved(graph, consumed, span)
+	prov_keep_held(graph, consumed, span)
 	return consumed
 }
 
