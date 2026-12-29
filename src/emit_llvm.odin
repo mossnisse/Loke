@@ -558,31 +558,26 @@ bind_parameters :: proc(e: ^Emitter, symbol: ^Symbol) {
 		if binding == INVALID_SYMBOL {
 			continue
 		}
-		mode := symbol_param_mode(e.c, symbol, index)
-		if !e.abi_foreign && (mode == .Value || mode == .Move) && passes_by_address(e, parameter) {
-			bind_local(e, binding, fmt.aprintf("%%arg%d", index))
-			continue
-		}
-		if param_mode_is_pointer(mode) {
+		by_pointer := param_mode_is_pointer(symbol_param_mode(e.c, symbol, index))
+		bound := symbol_of(e.c, binding)
+		place := fmt.aprintf("%%arg%d", index)
+		switch {
+		case by_pointer && bound != nil && bound.type != parameter:
 			// `self: ^Self` binds the address itself, which needs a slot.
-			if bound := symbol_of(e.c, binding); bound != nil && bound.type != parameter {
-				slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
-				alloca_named(e, slot, "ptr")
-				fmt.sbprintfln(&e.b, "  store ptr %%arg%d, ptr %s", index, slot)
-				bind_local(e, binding, slot)
-				continue
-			}
-			bind_local(e, binding, fmt.aprintf("%%arg%d", index))
-			continue
+			slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
+			alloca_named(e, slot, "ptr")
+			store_scalar(e, "ptr", place, slot)
+			place = slot
+		case by_pointer:
+		case e.abi_foreign:
+			place = emit_foreign_param_slot(e, parameter, index)
+		case !passes_by_address(e, parameter):
+			slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
+			alloca_named(e, slot, llvm_type(e, parameter))
+			store(e, parameter, place, slot)
+			place = slot
 		}
-		if e.abi_foreign {
-			bind_local(e, binding, emit_foreign_param_slot(e, parameter, index))
-			continue
-		}
-		slot := fmt.aprintf("%%p%d.%d", index, next_id(e))
-		alloca_named(e, slot, llvm_type(e, parameter))
-		store(e, parameter, fmt.aprintf("%%arg%d", index), slot)
-		bind_local(e, binding, slot)
+		bind_local(e, binding, place)
 	}
 }
 
