@@ -109,13 +109,7 @@ note_standing_borrows :: proc(state: ^Prov_Solve, event: Prov_Event) {
 				continue
 			}
 			path := contents ? nil : loan.path
-			known := false
-			for left in graph.standing_left {
-				known ||= left.holder == entry.global && left.slot == entry.index && left.root == from && left.contents == contents && same_path(left.path, path)
-			}
-			if !known {
-				append(&graph.standing_left, Standing_Borrow{entry.global, entry.index, from, contents, path, loan.mutable, loan.what, loan.span})
-			}
+			add_standing_borrow(&graph.standing_left, Standing_Borrow{entry.global, entry.index, from, contents, path, loan.mutable, loan.what, loan.span})
 		}
 	}
 }
@@ -127,9 +121,18 @@ clone_standing_borrows :: proc(borrows: []Standing_Borrow, allocator: mem.Alloca
 	return out
 }
 
+// Adds `borrow` unless one of the same storage is known in the same place; returns whether
+// it did.
 @(private = "file")
-same_path :: proc(a, b: []Proj_Step) -> bool {
-	return len(a) == len(b) && slice.equal(a, b)
+add_standing_borrow :: proc(all: ^[dynamic]Standing_Borrow, borrow: Standing_Borrow) -> bool {
+	for known in all {
+		if known.holder == borrow.holder && known.slot == borrow.slot && known.root == borrow.root &&
+		   known.contents == borrow.contents && slice.equal(known.path, borrow.path) {
+			return false
+		}
+	}
+	append(all, borrow)
+	return true
 }
 
 // The borrows that stand between bodies: those the bodies of `left` leave, what each global
@@ -137,17 +140,8 @@ same_path :: proc(a, b: []Proj_Step) -> bool {
 @(private = "file")
 standing_program :: proc(c: ^Compiler, left: [][]Standing_Borrow, allocator: mem.Allocator) -> ^Standing_Program {
 	all := make([dynamic]Standing_Borrow, allocator)
-	add :: proc(all: ^[dynamic]Standing_Borrow, borrow: Standing_Borrow) {
-		for known in all {
-			if known.holder == borrow.holder && known.slot == borrow.slot && known.root == borrow.root &&
-			   known.contents == borrow.contents && same_path(known.path, borrow.path) {
-				return
-			}
-		}
-		append(all, borrow)
-	}
 	for borrows in left {
-		for borrow in borrows { add(&all, borrow) }
+		for borrow in borrows { add_standing_borrow(&all, borrow) }
 	}
 	for index := 0; index < len(all); index += 1 {
 		borrow := all[index]
@@ -157,11 +151,8 @@ standing_program :: proc(c: ^Compiler, left: [][]Standing_Borrow, allocator: mem
 			held := all[from]
 			if held.holder != borrow.root || held.contents { continue }
 			held.holder, held.slot = borrow.holder, borrow.slot
-			before := len(all)
-			add(&all, held)
-			if len(all) > before { index = -1 }
+			if add_standing_borrow(&all, held) { index = -1 }
 		}
-		if index < 0 { continue }
 	}
 	program := new(Standing_Program, allocator)
 	program.allocator = allocator
@@ -457,7 +448,7 @@ join_standing :: proc(into: ^Standing_Summary, from: Standing_Summary, whole, re
 @(private = "file")
 add_standing_release :: proc(into: ^Standing_Summary, release: Standing_Release, allocator: mem.Allocator) -> bool {
 	for &known in into.releases {
-		if known.root != release.root || known.callback != release.callback || !same_path(known.path, release.path) { continue }
+		if known.root != release.root || known.callback != release.callback || !slice.equal(known.path, release.path) { continue }
 		both := make([dynamic]Symbol_Id, allocator)
 		for global in known.replaced {
 			if slice.contains(release.replaced, global) { append(&both, global) }
