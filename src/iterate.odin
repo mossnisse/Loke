@@ -231,18 +231,13 @@ new_owned_record :: proc(c: ^Compiler, label: string, over: Type_Id, fields: []O
 
 @(private = "file")
 range_iterator_type :: proc(c: ^Compiler, range: Type_Id) -> Type_Id {
-	if existing, found := c.iterator_types[range]; found {
-		return existing
-	}
 	element := type_of(c, range).element
-	type := new_owned_record(c, "Range_Iterator", element, {
+	return new_owned_record(c, "Range_Iterator", element, {
 		ITER_RANGE_CURRENT = {"current", element, false},
 		ITER_RANGE_HIGH = {"high", element, false},
 		ITER_RANGE_CLOSED = {"closed", TYPE_BOOL, false},
 		ITER_RANGE_REVERSED = {"reversed", TYPE_BOOL, false},
 	}, {element = element})
-	c.iterator_types[range] = type
-	return type
 }
 
 // The iterator of a sequence `subject`, holding `data` under the name `data_name`.
@@ -255,18 +250,13 @@ array_iterator_record :: proc(c: ^Compiler, label: string, subject, data: Type_I
 }
 
 // `holds` is what the iterator stores: a slice for runtime arrays, otherwise
-// the iterable itself. The cache key stays the iterable.
+// the iterable itself.
 @(private = "file")
 array_iterator_type :: proc(c: ^Compiler, array, holds: Type_Id) -> Type_Id {
-	if existing, found := c.iterator_types[array]; found {
-		return existing
-	}
 	element := type_of(c, array).element
-	type := array_iterator_record(c, "Array_Iterator", array, holds, "data", {
+	return array_iterator_record(c, "Array_Iterator", array, holds, "data", {
 		element = element, descriptor = type_is_compile_time_only(c, element),
 	})
-	c.iterator_types[array] = type
-	return type
 }
 
 // A slot walk over a raw table pointer: the iterator borrows the map, so there
@@ -316,18 +306,6 @@ container_view_type :: proc(c: ^Compiler, source: Type_Id, kind: View_Kind) -> T
 		element = element, is_view = true, view_kind = kind, key = over,
 	})
 	c.view_types[key] = type
-	return type
-}
-
-// `{ table, cursor }` again, for a traversal that yields one half of the slot.
-@(private = "file")
-map_view_iterator_type :: proc(c: ^Compiler, view: Type_Id, label: string) -> Type_Id {
-	if existing, found := c.iterator_types[view]; found {
-		return existing
-	}
-	info := type_of(c, view)
-	type := new_map_cursor_type(c, info.key, info.element, label)
-	c.iterator_types[view] = type
 	return type
 }
 
@@ -456,10 +434,10 @@ builtin_traversal :: proc(c: ^Compiler, under: Type_Id, info: ^Type_Info) -> (t:
 		t.iterator = map_iterator_type(c, info.key)
 		t.iter, t.next = .Map_View_Iter, .Map_Next
 	case info.view_kind == .Keys:
-		t.iterator = map_view_iterator_type(c, under, "Map_Keys_Iterator")
+		t.iterator = new_map_cursor_type(c, info.key, info.element, "Map_Keys_Iterator")
 		t.iter, t.next = .Map_View_Iter, .Map_Keys_Next
 	case info.view_kind == .Values:
-		t.iterator = map_view_iterator_type(c, under, "Map_Values_Iterator")
+		t.iterator = new_map_cursor_type(c, info.key, info.element, "Map_Values_Iterator")
 		t.iter, t.next = .Map_View_Iter, .Map_Values_Next
 	case:
 		return t, false
