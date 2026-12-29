@@ -127,7 +127,7 @@ Shared_Reports :: struct {
 }
 
 @(private)
-check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, shared: ^Shared_Reports, live: []Slot_Use) {
+check_shared_event :: proc(state: ^Prov_Solve, event: Prov_Event, window: []u8, shared: ^Shared_Reports) {
 	#partial switch event.kind {
 	case .Task_Call:
 		check_lent_writers(state, event, shared, slots_loans(state, event.sources), "a task this call starts")
@@ -216,7 +216,7 @@ shared_hazard_text :: proc(c: ^Compiler, global: Symbol_Id, hazard: Shared_Hazar
 // later, and every parameter, which the caller holds past the join. This does
 // not prove the task waits on that storage: it is conservative.
 @(private)
-check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot_Use) {
+check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event) {
 	graph := state.graph
 	c := state.k.c
 	scope := graph.parallel_scopes[event.slot]
@@ -246,7 +246,7 @@ check_join_retention :: proc(state: ^Prov_Solve, event: Prov_Event, live: []Slot
 		if sym == nil || is_task_slot[slot] || reported[info.symbol] {
 			continue
 		}
-		if live[slot] == .None && !kept_by_caller(sym) {
+		if state.live.now[slot] == .None && !kept_by_caller(sym) {
 			continue
 		}
 		waker, cached := wakers[info.symbol]

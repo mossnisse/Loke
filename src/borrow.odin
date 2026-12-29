@@ -793,10 +793,10 @@ mark_direct_loan :: proc(state: ^Prov_Solve, loan: int) {
 // slot carrying its bit. False when nothing live carries it. `carrying` is what
 // `live_place_bits` gathered for this event.
 @(private)
-place_loan_use :: proc(state: ^Prov_Solve, place_loan: int, live: []Slot_Use, uses: []Span, carrying: Live_Place_Bits) -> (Span, bool) {
+place_loan_use :: proc(state: ^Prov_Solve, place_loan: int, carrying: Live_Place_Bits) -> (Span, bool) {
 	snapshot := state.graph.place_loans[place_loan].slot
-	if live[snapshot] != .None {
-		return uses[snapshot], true
+	if state.live.now[snapshot] != .None {
+		return state.uses.now[snapshot], true
 	}
 	bit := lent_bit(state, place_loan)
 	if !bit_get(carrying.row, bit) {
@@ -804,7 +804,7 @@ place_loan_use :: proc(state: ^Prov_Solve, place_loan: int, live: []Slot_Use, us
 	}
 	for slot in carrying.slots {
 		if bit_get(reach_row(state, slot), bit) {
-			return uses[slot], true
+			return state.uses.now[slot], true
 		}
 	}
 	return {}, false
