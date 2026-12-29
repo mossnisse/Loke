@@ -1359,6 +1359,16 @@ padded_at :: proc(values: []$T, index: int, default: T) -> T {
 	return index < len(values) ? values[index] : default
 }
 
+// Appends `item` to the list at `key`, starting one in `allocator` if there is none.
+@(private)
+append_to_list :: proc(lists: ^map[$K][dynamic]$T, key: K, item: T, allocator: mem.Allocator) {
+	_, list, started, _ := map_entry(lists, key)
+	if started {
+		list^ = make([dynamic]T, 0, 2, allocator)
+	}
+	append(list, item)
+}
+
 // Appends `item` unless `list` holds it already; whether it did.
 @(private)
 append_unique :: proc(list: ^[dynamic]$T, item: T) -> bool {

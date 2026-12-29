@@ -516,15 +516,10 @@ dyn_converts_to_base :: proc(c: ^Compiler, from, to: Type_Id) -> bool {
 request_dyn_base :: proc(k: ^Checker, from, to: Type_Id) {
 	view := carrier_abi_type(k.c, from)
 	base := dyn_base_index(k.c, from, to)
-	wanted := k.c.dyn_bases_used[view]
-	if !committing(k.c) || slice.contains(wanted[:], base) {
+	if !committing(k.c) || slice.contains(k.c.dyn_bases_used[view][:], base) {
 		return
 	}
-	if wanted == nil {
-		wanted = make([dynamic]int, 0, 2, k.c.semantic_allocator)
-	}
-	append(&wanted, base)
-	k.c.dyn_bases_used[view] = wanted
+	append_to_list(&k.c.dyn_bases_used, view, base, k.c.semantic_allocator)
 	info := type_of(k.c, view)
 	// By index, since a base's own request may be of this interface and grow the list.
 	for index := 0; index < len(k.c.interface_witnesses[info.dyn_interface]); index += 1 {
@@ -733,12 +728,7 @@ request_witness :: proc(k: ^Checker, info: ^Interface_Info, concrete: Type_Id, a
 	if committing(k.c) {
 		k.c.witnesses[strings.clone(key, k.c.semantic_allocator)] = witness
 		append(&k.c.witness_order, witness)
-		same_interface, indexed := k.c.interface_witnesses[info.symbol]
-		if !indexed {
-			same_interface = make([dynamic]^Witness, 0, 2, k.c.semantic_allocator)
-		}
-		append(&same_interface, witness)
-		k.c.interface_witnesses[info.symbol] = same_interface
+		append_to_list(&k.c.interface_witnesses, info.symbol, witness, k.c.semantic_allocator)
 		for slot in witness.slots {
 			enroll_synth(k.c, slot.target)
 			if target := symbol_of(k.c, slot.target); target != nil {
