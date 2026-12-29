@@ -631,10 +631,7 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 	reversed := symbol.synth == .Range_Iter_Reverse ||
 	            symbol.synth == .Array_Iter_Reverse ||
 	            symbol.synth == .Dynamic_Iter_Reverse
-	open_function(
-		e, "define %s%s %s(%s %%arg0)",
-		llvm_linkage(name), iterator, name, synth_param_llvm(e, symbol, 0),
-	)
+	open_synth_function(e, symbol, name)
 	self := synth_receiver_value(e, symbol)
 	out := ""
 	#partial switch symbol.synth {
@@ -689,7 +686,7 @@ emit_synth_iter :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		step3 := insert(e, iterator, step2, "i1", closed, ITER_RANGE_CLOSED)
 		out = insert(e, iterator, step3, "i1", reversed ? "true" : "false", ITER_RANGE_REVERSED)
 	}
-	fmt.sbprintfln(&e.b, "  ret %s %s", iterator, out)
+	emit_ret(e, symbol.result, out)
 }
 
 // The end of a synthesized `next`: exhaustion is `.none`, `Option`'s all-zero

@@ -218,7 +218,7 @@ emit_fieldwise_try_clone_body :: proc(
 	}
 	if in_place {
 		emit_union_store_tag(e, result, out, union_index_of(e.c, result, "ok"))
-		emit_ret_sret(e)
+		emit_ret_void(e)
 		return
 	}
 	emit_ret(e, result, emit_alloc_result(e, result, "false", load_place(e, subject, out)))
@@ -236,7 +236,7 @@ emit_ret_alloc_result :: proc(e: ^Emitter, result: Type_Id, failed: string, valu
 	payload := !refused ? value : error != "" ? error : emit_take_refusal(e)
 	store(e, result, "zeroinitializer", "%sret")
 	emit_union_write_variant(e, result, "%sret", union_index_of(e.c, result, refused ? "err" : "ok"), payload)
-	emit_ret_sret(e)
+	emit_ret_void(e)
 }
 
 // Clones a record's parts in order into `out`, leaving each completed one to the
@@ -531,8 +531,7 @@ drop_thunk :: proc(e: ^Emitter, type: Type_Id) -> string {
 		"void", "ptr %p",
 		proc(e: ^Emitter, type: Type_Id) {
 			emit_drop_steps(e, type, "%p")
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret void")
+			emit_ret_void(e)
 		},
 		framed = true,
 	)

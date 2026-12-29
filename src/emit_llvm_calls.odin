@@ -1094,9 +1094,9 @@ emit_ret :: proc(e: ^Emitter, result: Type_Id, value: string) {
 	fmt.sbprintfln(&e.b, "  ret %s %s", llvm_type(e, result), value)
 }
 
-// `emit_ret` of a large result the body has already written to `%sret`.
+// Returns no value, or a large result the body has already written to `%sret`.
 @(private)
-emit_ret_sret :: proc(e: ^Emitter) {
+emit_ret_void :: proc(e: ^Emitter) {
 	emit_unwind_pop(e)
 	e.terminated = true
 	fmt.sbprintln(&e.b, "  ret void")

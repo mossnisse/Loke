@@ -193,8 +193,7 @@ box_drop_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 			finish_temporary_drop(e, release)
 			emit_box_release(e, payload, block)
 			place_label(e, done_label)
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret void")
+			emit_ret_void(e)
 		},
 		framed = true,
 	)
@@ -229,9 +228,7 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 				cloned_label, refused_label := new_label(e, "boxclone.cloned"), new_label(e, "boxclone.refused")
 				branch_if(e, ok, cloned_label, refused_label)
 				place_label(e, refused_label)
-				emit_unwind_pop(e)
-				fmt.sbprintln(&e.b, "  ret i1 false")
-				e.terminated = true
+				emit_ret(e, TYPE_BOOL, "false")
 				place_label(e, cloned_label)
 			} else {
 				value = load_place(e, payload, origin)
@@ -246,15 +243,12 @@ box_clone_thunk :: proc(e: ^Emitter, box_type: Type_Id) -> string {
 				emit_drop_place(e, payload, owned_place(e, payload, value))
 				emit_restore_refusal(e, allocator, refused)
 			}
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret i1 false")
-			e.terminated = true
+			emit_ret(e, TYPE_BOOL, "false")
 			place_label(e, publish_label)
 			store_scalar(e, "ptr", allocator, block)
 			store(e, payload, value, box_payload_at(e, payload, block))
 			fmt.sbprintfln(&e.b, "  store ptr %s, ptr %%out, align %d", block, HANDLE_SLOT_ALIGN)
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret i1 true")
+			emit_ret(e, TYPE_BOOL, "true")
 		},
 		framed = true,
 	)

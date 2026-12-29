@@ -191,8 +191,7 @@ emit_failure_reporter :: proc(e: ^Emitter, base, callee: string, result, failure
 	open_function(e, "define private i32 %s()", name)
 	begin_generated_frame(e, name)
 	status := emit_entry_failure_report(e, callee, result, failure, entry_call_attributes(e))
-	emit_unwind_pop(e)
-	fmt.sbprintfln(&e.b, "  ret i32 %s", status)
+	emit_ret(e, TYPE_I32, status)
 	fmt.sbprintln(&e.b, "}")
 	return name
 }

@@ -585,14 +585,14 @@ emit_synth_variant_construct :: proc(e: ^Emitter, symbol: ^Symbol, name: string)
 
 @(private = "file")
 emit_synth_standard_customization :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
-	result := llvm_type(e, symbol.result)
 	open_synth_function(e, symbol, name)
 
+	result: string
 	#partial switch symbol.synth {
 	case .Standard_Len:
 		info := underlying_info(e.c, symbol.params[0])
 		if info.kind == .Array || info.kind == .Simd {
-			fmt.sbprintfln(&e.b, "  ret %s %d", result, info.count)
+			result = fmt.aprintf("%d", info.count)
 		} else {
 			field := SLICE_LEN
 			#partial switch info.kind {
@@ -601,16 +601,14 @@ emit_synth_standard_customization :: proc(e: ^Emitter, symbol: ^Symbol, name: st
 			case .String, .String_View:
 				field = STRING_LEN
 			}
-			length := extract(e, llvm_type(e, symbol.params[0]), synth_receiver_value(e, symbol), field)
-			fmt.sbprintfln(&e.b, "  ret %s %s", result, length)
+			result = extract(e, llvm_type(e, symbol.params[0]), synth_receiver_value(e, symbol), field)
 		}
 
 	case .Standard_Cap:
-		capacity := extract(e, llvm_type(e, symbol.params[0]), synth_receiver_value(e, symbol), CONTAINER_CAP)
-		fmt.sbprintfln(&e.b, "  ret %s %s", result, capacity)
+		result = extract(e, llvm_type(e, symbol.params[0]), synth_receiver_value(e, symbol), CONTAINER_CAP)
 
 	case .Standard_Hash:
-		mixed := emit_hash_value(e, symbol.params[0], synth_receiver_value(e, symbol), "%arg1")
-		fmt.sbprintfln(&e.b, "  ret %s %s", result, mixed)
+		result = emit_hash_value(e, symbol.params[0], synth_receiver_value(e, symbol), "%arg1")
 	}
+	emit_ret(e, symbol.result, result)
 }

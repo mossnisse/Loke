@@ -3,8 +3,6 @@
 // Part of the textual LLVM backend; see compiler-architecture.md.
 package lokec
 
-import "core:fmt"
-
 // One contributed `mem.Arena` operation. The value is one pointer to an
 // address-stable control block.
 @(private)
@@ -15,7 +13,6 @@ emit_synth_provider_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		produced = union_variant_payload(e.c, produced, union_index_of(e.c, produced, "ok"))
 	}
 	provider := llvm_type(e, produced == TYPE_ALLOCATOR ? symbol.params[0] : produced)
-	result := llvm_result_type(e, symbol.result, symbol.result_inout)
 	open_synth_function(e, symbol, name)
 
 	switch symbol.provider_op {
@@ -26,12 +23,10 @@ emit_synth_provider_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		value := insert(e, provider, "undef", "ptr", opened, PROVIDER_CONTROL)
 		failed := is_null(e, opened)
 		if symbol.provider_op == .Try_Open {
-			fmt.sbprintfln(
-				&e.b, "  ret %s %s", result, emit_alloc_result(e, symbol.result, failed, value),
-			)
+			emit_ret(e, symbol.result, emit_alloc_result(e, symbol.result, failed, value))
 		} else {
 			alloc_failed_if(e, failed, "%arg0", "arena.failed")
-			fmt.sbprintfln(&e.b, "  ret %s %s", provider, value)
+			emit_ret(e, symbol.result, value)
 		}
 
 	case .Open_Fixed:
@@ -41,12 +36,10 @@ emit_synth_provider_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string) {
 		opened := emit_value(
 			e, "call ptr @loke_rt_v1_arena_open_fixed(ptr %s, i64 %s, i64 %%arg1)", data, length,
 		)
-		out := insert(e, provider, "undef", "ptr", opened, PROVIDER_CONTROL)
-		fmt.sbprintfln(&e.b, "  ret %s %s", provider, out)
+		emit_ret(e, symbol.result, insert(e, provider, "undef", "ptr", opened, PROVIDER_CONTROL))
 
 	case .Handle:
 		control := extract(e, provider, "%arg0", PROVIDER_CONTROL)
-		handle := emit_value(e, "call ptr @loke_rt_v1_arena_allocator(ptr %s)", control)
-		fmt.sbprintfln(&e.b, "  ret ptr %s", handle)
+		emit_ret(e, symbol.result, emit_value(e, "call ptr @loke_rt_v1_arena_allocator(ptr %s)", control))
 	}
 }

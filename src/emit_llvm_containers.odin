@@ -146,7 +146,7 @@ container_hash_thunk :: proc(e: ^Emitter, key: Type_Id) -> string {
 			} else {
 				out = emit_hash_value(e, key, load_temporary(e, key, "%p"), "%seed")
 			}
-			fmt.sbprintfln(&e.b, "  ret i64 %s", out)
+			emit_ret(e, TYPE_U64, out)
 		},
 	)
 }
@@ -411,7 +411,6 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 		lifecycle    = lifecycle,
 		element_llvm = element_llvm,
 		ops          = ops,
-		result       = llvm_result_type(e, symbol.result, symbol.result_inout),
 		moves        = moves,
 		masked       = masked,
 		fallible     = container_member_is_fallible(e.c, symbol),
@@ -489,8 +488,7 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 	case .Map_Entries, .Map_Keys, .Map_Values:
 		// design.md "Iteration adapters": a view is just the table pointer.
 		table := extract(e, llvm_type(e, container), synth_receiver_value(e, symbol), CONTAINER_STORAGE)
-		view := insert(e, body.result, "undef", "ptr", table, VIEW_SOURCE)
-		fmt.sbprintfln(&e.b, "  ret %s %s", body.result, view)
+		emit_ret(e, symbol.result, insert(e, llvm_type(e, symbol.result), "undef", "ptr", table, VIEW_SOURCE))
 
 	case .Map_Remove:
 		key_slot := key_probe_slot(e, symbol, container)
@@ -517,8 +515,7 @@ emit_synth_container_op :: proc(e: ^Emitter, symbol: ^Symbol, name: string, cons
 			emit_ret(e, symbol.result, emit_alloc_result(e, symbol.result, icmp_zero(e, "i32", status)))
 		} else {
 			emit_container_policy_failure(e, "%arg0", status)
-			emit_unwind_pop(e)
-			fmt.sbprintln(&e.b, "  ret void")
+			emit_ret_void(e)
 		}
 	}
 }
@@ -529,7 +526,7 @@ Container_Body :: struct {
 	symbol: ^Symbol,
 	container, element: Type_Id,
 	lifecycle: Lifecycle_Operations,
-	element_llvm, ops, result: string,
+	element_llvm, ops: string,
 	moves, masked, fallible: bool,
 }
 
