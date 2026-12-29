@@ -1583,11 +1583,18 @@ check_binary :: proc(k: ^Checker, v: ^Expr_Binary, expected: Type_Id) {
 		v.type = INVALID_TYPE
 		return
 	}
+	fold_constant_operands(k, v, operand_type)
+}
+
+// Folds `v` when both operands, of type `type`, are constant. One that does not
+// fold is reported and has no type.
+@(private = "file")
+fold_constant_operands :: proc(k: ^Checker, v: ^Expr_Binary, type: Type_Id) {
 	left, right := expr_base(v.lhs), expr_base(v.rhs)
 	if !base_is_const(left) || !base_is_const(right) {
 		return
 	}
-	folded, ok := fold_arithmetic(k.c, v.op, v.op_span, left.const_value, right.const_value, operand_type)
+	folded, ok := fold_arithmetic(k.c, v.op, v.op_span, left.const_value, right.const_value, type)
 	if !ok {
 		v.type = INVALID_TYPE
 		return
@@ -1680,18 +1687,8 @@ check_shift :: proc(k: ^Checker, v: ^Expr_Binary, lhs, rhs: Type_Id) {
 	if !validate_shift_count(k, v.rhs, rhs) {
 		return
 	}
-	left, right := expr_base(v.lhs), expr_base(v.rhs)
 	v.type = lhs
-	if !base_is_const(left) || !base_is_const(right) {
-		return
-	}
-
-	folded, ok := fold_arithmetic(k.c, v.op, v.op_span, left.const_value, right.const_value, v.type)
-	if !ok {
-		v.type = INVALID_TYPE
-		return
-	}
-	v.const_value = folded
+	fold_constant_operands(k, v, lhs)
 }
 
 // What a built-in shift shifts. Nominal, as a `distinct` type's shift is its own.
