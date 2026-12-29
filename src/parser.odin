@@ -310,6 +310,12 @@ parse_error :: proc(
 	}
 }
 
+// An error at a token that is not what belongs there, labelled with what it is.
+@(private = "file")
+found_error :: proc(p: ^Parser, t: Token, code: string, format: string, args: ..any) {
+	parse_error(p, span_of(p, t), code, fmt_found(p, t), format, ..args)
+}
+
 // Adds to what the `parse_error` just before reported.
 @(private = "file")
 parse_note :: proc(p: ^Parser, span: Span, format: string, args: ..any) {
@@ -346,7 +352,7 @@ fix_marked :: proc(p: ^Parser, mark: int, title: string, edits: ..Text_Edit) {
 expect_member_name :: proc(p: ^Parser, code: string, what: string) -> (Token, bool) {
 	if next_statement_follows(p) {
 		p.statement_at = current(p).lo
-		parse_error(p, span_of(p, current(p)), code, fmt_found(p, current(p)), "expected %s", what)
+		found_error(p, current(p), code, "expected %s", what)
 		return current(p), false
 	}
 	if reserved_keyword(current(p).kind) {
@@ -483,7 +489,7 @@ expect :: proc(p: ^Parser, kind: Token_Kind, code: string, what: string) -> (Tok
 		return advance(p), true
 	}
 	t := current(p)
-	parse_error(p, span_of(p, t), code, fmt_found(p, t), "expected %s", what)
+	found_error(p, t, code, "expected %s", what)
 	switch {
 	case token_spelling(p, t) != "":
 		note_other_spelling(p, t)
@@ -738,14 +744,7 @@ next_element :: proc(p: ^Parser, malformed: bool, what: string, bad: ^bool) -> b
 		return false // the missing close is the useful error, not this token
 	}
 	if !malformed {
-		parse_error(
-			p,
-			span_of(p, current(p)),
-			"L0253",
-			fmt_found(p, current(p)),
-			"expected %s",
-			what,
-		)
+		found_error(p, current(p), "L0253", "expected %s", what)
 		note_other_spelling(p, current(p))
 	}
 	bad^ = true
@@ -779,7 +778,7 @@ next_body_entry :: proc(p: ^Parser, malformed: bool, what: string, bad: ^bool) -
 	}
 	if !malformed {
 		t := current(p)
-		parse_error(p, span_of(p, t), "L0253", fmt_found(p, t), "expected %s", what)
+		found_error(p, t, "L0253", "expected %s", what)
 		note_other_spelling(p, t)
 	}
 	bad^ = true
@@ -997,7 +996,7 @@ parse_top_level_item :: proc(p: ^Parser) -> (Item, bool) {
 		// A `}` too many leaves the rest of a body here, where the first statement
 		// is error enough. Another language's declaration is a mistake of its own.
 		if !p.stray_item || token_spelling(p, t) != "" {
-			parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a declaration")
+			found_error(p, t, "L0206", "expected a declaration")
 			note_other_spelling(p, t)
 		}
 		p.stray_item = true
@@ -1103,7 +1102,7 @@ parse_foreign :: proc(p: ^Parser, attributes: []Attribute, start: Token) -> Item
 @(private = "file")
 parse_impl_for :: proc(p: ^Parser, item: ^Item_Impl) {
 	keyword, named := current(p), expr_span(item.type)
-	parse_error(p, span_of(p, keyword), "L0252", fmt_found(p, keyword), "an `impl` block names one type")
+	found_error(p, keyword, "L0252", "an `impl` block names one type")
 	advance(p)
 	first := current(p)
 	item.type = parse_signature_type(p)
@@ -1169,7 +1168,7 @@ parse_member_list :: proc(p: ^Parser, kind: Member_Context) -> []Item {
 			append(&members, parse_declaration(p, attributes, start))
 		case:
 			t := current(p)
-			parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a declaration")
+			found_error(p, t, "L0206", "expected a declaration")
 			note_other_spelling(p, t)
 			sync_to_statement(p, true)
 			append(&members, error_item(p, span_of(p, t)))
@@ -1766,7 +1765,7 @@ parse_body :: proc(p: ^Parser) -> ^Block {
 		return parse_block(p)
 	}
 	start := current(p)
-	parse_error(p, span_of(p, start), "L0213", fmt_found(p, start), "expected `{{` to open a block")
+	found_error(p, start, "L0213", "expected `{{` to open a block")
 	parse_note(p, NO_SPAN, "a body is written in braces even where it is one statement: `{{ ... }}`")
 	reported := report_mark(p)
 	worded := is_contextual(p, "do") || is_contextual(p, "then")
@@ -1849,7 +1848,7 @@ parse_statement :: proc(p: ^Parser) -> (Stmt, bool) {
 	#partial switch t.kind {
 	case .Semicolon:
 		if len(attributes) > 0 {
-			parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a statement after the attributes")
+			found_error(p, t, "L0206", "expected a statement after the attributes")
 		}
 		advance(p)
 		return nil, false // empty statement
@@ -1901,7 +1900,7 @@ parse_statement :: proc(p: ^Parser) -> (Stmt, bool) {
 	}
 
 	if starts_foreign_statement(p) {
-		parse_error(p, span_of(p, t), "L0206", fmt_found(p, t), "expected a statement")
+		found_error(p, t, "L0206", "expected a statement")
 		note_other_spelling(p, t)
 		if reads_as_declaration(p) {
 			return parse_declaration(p, attributes, current(p)), true
@@ -2284,7 +2283,7 @@ parse_for :: proc(p: ^Parser) -> Stmt {
 	case allow(p, .Semicolon):
 	case at(p, .Rparen):
 		t := current(p)
-		parse_error(p, span_of(p, t), "L0245", fmt_found(p, t), "a `for` header cannot be empty; `for (;;)` loops forever")
+		found_error(p, t, "L0245", "a `for` header cannot be empty; `for (;;)` loops forever")
 		condition_only = true
 	case:
 		name_in := at(p, .Ident) && peek_token(p, 1).kind == .In
@@ -2889,15 +2888,12 @@ parse_expr :: proc(p: ^Parser) -> Expr {
 	case .Question:
 		#partial switch peek_token(p, 1).kind {
 		case .Semicolon, .Comma, .Rparen, .Rbracket, .Rbrace, .Period:
-			parse_error(p, span_of(p, current(p)), "L0221", fmt_found(p, current(p)), "a failure is passed on by `or_return`, as in `f() or_return`")
+			found_error(p, current(p), "L0221", "a failure is passed on by `or_return`, as in `f() or_return`")
 			advance(p)
 			return error_expr(p, span_of(p, p.last))
 		}
 		// Parsed whole, so the rest of it is not reported too.
-		parse_error(
-			p, span_of(p, current(p)), "L0221", fmt_found(p, current(p)),
-			"a conditional expression is written `value if condition else other`",
-		)
+		found_error(p, current(p), "L0221", "a conditional expression is written `value if condition else other`")
 		advance(p)
 		parse_expr(p)
 		if allow(p, .Colon) {
@@ -3600,7 +3596,7 @@ parse_primary :: proc(p: ^Parser) -> Expr {
 	case .Lbrace:
 		// A composite literal whose type comes from context.
 		if p.no_composite {
-			parse_error(p, span_of(p, t), "L0220", fmt_found(p, t), "expected an expression")
+			found_error(p, t, "L0220", "expected an expression")
 			return error_expr(p, span_of(p, t))
 		}
 		return parse_composite_body(p, nil, t.lo)
@@ -3638,7 +3634,7 @@ parse_primary :: proc(p: ^Parser) -> Expr {
 		return error_expr(p, span_of(p, t))
 	}
 
-	parse_error(p, span_of(p, t), "L0220", fmt_found(p, t), "expected an expression")
+	found_error(p, t, "L0220", "expected an expression")
 	note_other_spelling(p, t)
 	if t.kind != .EOF &&
 	   t.kind != .Semicolon &&
@@ -3820,7 +3816,7 @@ parse_type_or_literal :: proc(p: ^Parser) -> Expr {
 		return parse_type_name(p)
 	}
 
-	parse_error(p, span_of(p, t), "L0210", fmt_found(p, t), "expected a type")
+	found_error(p, t, "L0210", "expected a type")
 	note_other_spelling(p, t)
 	return error_expr(p, span_of(p, t))
 }
@@ -3981,7 +3977,7 @@ parse_anon_record_field :: proc(p: ^Parser, labelled: bool) -> (Field, bool) {
 		if labelled {
 			what = "a record field is `name: Type`; every field of a labelled record type is named"
 		}
-		parse_error(p, span_of(p, start), "L0254", fmt_found(p, start), what)
+		found_error(p, start, "L0254", what)
 		skip_to(p, .Comma, .Rparen)
 		field.span = span_to_here(p, start)
 		return field, false
@@ -3992,7 +3988,7 @@ parse_anon_record_field :: proc(p: ^Parser, labelled: bool) -> (Field, bool) {
 	}
 	ok := true
 	if what := anon_record_excluded_spelling(p); what != "" {
-		parse_error(p, span_of(p, current(p)), "L0254", fmt_found(p, current(p)), what)
+		found_error(p, current(p), "L0254", what)
 		advance(p) // the mode marker, so the type after it still parses
 		ok = false
 	}
@@ -4239,13 +4235,7 @@ parse_proc :: proc(p: ^Parser) -> Expr {
 		bodiless = true
 	case len(where_clauses) > 0:
 		t := current(p)
-		parse_error(
-			p,
-			span_of(p, t),
-			"L0236",
-			fmt_found(p, t),
-			"expected a procedure body or `---` after the `where` clause",
-		)
+		found_error(p, t, "L0236", "expected a procedure body or `---` after the `where` clause")
 		return error_expr(p, signature.span)
 	case:
 		reject_diverging_type(p, signature)
@@ -4384,7 +4374,7 @@ parse_angled_names :: proc(p: ^Parser) {
 		offset += peek_token(p, offset + 1).kind == .Comma ? 2 : 1
 	}
 	if close := peek_token(p, offset); close.kind == .Gt && peek_token(p, offset + 1).kind == .Lparen {
-		parse_error(p, span_of(p, open), "L0211", fmt_found(p, open), "a procedure lists no generic parameters")
+		found_error(p, open, "L0211", "a procedure lists no generic parameters")
 		note_other_spelling(p, open)
 		p.unbound_mark = report_mark(p)
 		p.unbound = names[:]
@@ -4598,7 +4588,7 @@ parse_generic_params :: proc(
 		for {
 			if t := current(p); t.kind == .Ident {
 				if len(marks) == (angled ? 1 : 0) {
-					parse_error(p, span_of(p, t), "L0240", fmt_found(p, t), "a generic parameter is written `$%s: type`", text_of(p, t))
+					found_error(p, t, "L0240", "a generic parameter is written `$%s: type`", text_of(p, t))
 					mark = report_mark(p)
 				}
 				append(&marks, Text_Edit{start_of(span_of(p, t)), "$"})
@@ -4841,7 +4831,7 @@ parse_interface :: proc(p: ^Parser) -> Expr {
 	SUBJECT :: "an interface declares its subject as a generic parameter, as in `interface($Self: type)`"
 	if !at(p, .Lparen) {
 		t := current(p)
-		parse_error(p, span_of(p, t), "L0240", fmt_found(p, t), SUBJECT)
+		found_error(p, t, "L0240", SUBJECT)
 	}
 	generics, generics_ok := parse_generic_params(p, SUBJECT)
 	where_clauses := parse_where_clause(p)
@@ -5015,13 +5005,7 @@ parse_operator :: proc(p: ^Parser) -> Expr {
 		}
 	} else {
 		t := current(p)
-		parse_error(
-			p,
-			span_of(p, t),
-			"L0243",
-			fmt_found(p, t),
-			"expected a procedure or procedure group for this operator",
-		)
+		found_error(p, t, "L0243", "expected a procedure or procedure group for this operator")
 		value = error_expr(p, span_of(p, t))
 	}
 
@@ -5091,13 +5075,7 @@ parse_operator_symbol :: proc(p: ^Parser) -> (string, Span) {
 		return text_of(p, symbol), span_of(p, symbol)
 	}
 
-	parse_error(
-		p,
-		span_of(p, start),
-		"L0243",
-		fmt_found(p, start),
-		"expected an operator symbol",
-	)
+	found_error(p, start, "L0243", "expected an operator symbol")
 	return "", span_of(p, start)
 }
 
