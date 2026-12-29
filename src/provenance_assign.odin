@@ -93,14 +93,12 @@ prov_declare :: proc(graph: ^Flow_Graph, d: ^Decl, value_loans: [][]int) {
 		} else if symbol_index < len(d.values) {
 			initializer = d.values[symbol_index]
 		}
-		projected := -1
 		source: []Proj_Step
 		if d.destructure.active {
-			projected = prov_destructure_index(graph.k.c, &d.destructure, symbol_index)
-			source = prov_extend(graph, nil, proj_field(projected))
+			source = prov_extend(graph, nil, proj_field(prov_destructure_index(graph.k.c, &d.destructure, symbol_index)))
 		}
 		clones := d.destructure.active ? d.destructure.clones : d.value_clones
-		prov_declare_region(graph, id, sym, prov_input_value(graph, initializer), projected, symbol_index < len(clones) && clones[symbol_index])
+		prov_declare_region(graph, id, sym, prov_input_value(graph, initializer), source, symbol_index < len(clones) && clones[symbol_index])
 		prov_note_written_alias(graph, id, initializer, source = source)
 		slot, is_carrier := prov_slot_for_symbol(graph, id)
 		content := prov_content_slots(graph, id)
@@ -142,25 +140,21 @@ prov_declare :: proc(graph: ^Flow_Graph, d: ^Decl, value_loans: [][]int) {
 }
 
 // An allocator binding takes its initializer's region; a managed owner takes
-// its constructing call's.
+// its constructing call's. A destructured one takes that of its field, `source`.
 @(private)
 prov_declare_region :: proc(
 	graph: ^Flow_Graph,
 	id: Symbol_Id,
 	sym: ^Symbol,
 	value: Value_Id,
-	projected: int,
+	source: []Proj_Step,
 	copies: bool,
 ) {
 	prov_effect_scope(
 		graph, prov_effect_active(graph) && prov_effect_symbol_relevant(graph, id),
-		Prov_Effect_Declare{id, value, projected, copies},
+		Prov_Effect_Declare{id, value, prov_effect_copy(graph, source), copies},
 	)
 	initializer := prov_value(graph, value).origin
-	source: []Proj_Step
-	if projected >= 0 {
-		source = prov_extend(graph, nil, proj_field(projected))
-	}
 	initializer_region := Region_Set{}
 	if initializer != nil && type_is_carrier(graph.k.c, sym.type) && !type_is_region_provider(graph.k.c, sym.type) {
 		initializer_region = prov_storage_region(graph, value)
@@ -168,7 +162,7 @@ prov_declare_region :: proc(
 		initializer_region = prov_result_region_at(graph, value, source)
 	}
 	// A provider moved in keeps its region, and so its token.
-	if initializer != nil && sym.duration == .None && projected < 0 {
+	if initializer != nil && sym.duration == .None && len(source) == 0 {
 		prov_declare_moved_providers(graph, id, value)
 	}
 	if type_is_region_provider(graph.k.c, sym.type) && sym.duration == .None {
