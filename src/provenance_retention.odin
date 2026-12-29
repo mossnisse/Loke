@@ -958,7 +958,8 @@ prov_targets_left :: proc(graph: ^Flow_Graph, form: Prov_Form_Call, targets: []S
 }
 
 // The caller's half: a moved owner the call may keep takes its region into each
-// argument it may be written to, or into static storage.
+// argument it may be written to, or into static storage. That is what the escape
+// level permits, whatever the body does, where `prov_call_written_regions` follows the body.
 @(private)
 prov_call_moved_owner :: proc(graph: ^Flow_Graph, v: ^Expr_Call, index: int, level: Escape_Level) {
 	value := v.bound[index]

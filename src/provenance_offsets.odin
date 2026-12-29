@@ -349,6 +349,8 @@ prov_slot_offsets :: proc(graph: ^Flow_Graph, slot: int) -> []Prov_Offset {
 // the whole of that storage.
 @(private)
 prov_load_places :: proc(graph: ^Flow_Graph, carriers: []int, path: []Proj_Step) -> [][]Proj_Step {
+	// Asked before the offsets are gathered: more carriers than `PROV_OFFSET_TOTAL` that all
+	// point at the whole would merge there, and the load would read all of it, not `path`.
 	pointing := false
 	for carrier in carriers {
 		pointing ||= graph.prov_slots[carrier].offsets != nil

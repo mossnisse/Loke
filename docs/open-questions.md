@@ -157,11 +157,6 @@ a demonstrably smaller set of semantic rules.
   debugger should show the borrowed value. With `capture(cap = limit)`
   it should find `cap`. Check [nested captures](design.md#capture-literals)
   before hiding the generated receiver.
-- **Simplifications found in review (2026-12-25), not made.** `prov_declare` and
-  `prov_declare_region` build one field path twice; `prov_call_moved_owner` looks redundant with
-  `prov_call_written_regions`, apart from its `.Static` event; `prov_link_retained` runs two
-  identical loops through an inner procedure, where one over both lists would do; and the `pointing`
-  loop in `prov_load_places` looks redundant.
 - **Exits past many pending `defer`s are slow to check.** n of
   `if (x == 1) { return; } defer fmt.println(x);` take 0.2 seconds at 40, 0.7 and 520 MB at 60, and
   1.5 and 1.2 GB at 80 with `-emit-ll` (2026-12-28). The flow graph holds every pending statement
@@ -179,10 +174,6 @@ a demonstrably smaller set of semantic rules.
   lacks its `$`, is one error with a note and a correction, and then each use of a method the block
   declares is an `L0363` of its own (2026-12-28). A block whose written type names a known generic
   could leave its members' names with it, so that a use of one stays silent.
-- **Simplifications found in the review of `provenance_call_walk` (2026-12-25), not made.** One helper could borrow the place an expression names, for
-  `prov_borrow_evaluated`, `prov_lend_copied_place`, `prov_handle_call`, `prov_hold_found`, and
-  `prov_borrowed_argument`. The `case !removes` of `prov_inout_receiver` is reached by no test, since
-  `prov_argument_kind` answers `.Inout_Result` first.
 
 ## Package and import versioning
 
