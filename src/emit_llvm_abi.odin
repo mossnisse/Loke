@@ -615,22 +615,13 @@ emit_foreign_param_slot :: proc(e: ^Emitter, parameter: Type_Id, index: int) -> 
 	return slot
 }
 
-// The classified `ret` of a foreign-convention procedure: an aggregate in
+// The classified `ret` of a foreign-convention procedure's value: an aggregate in
 // registers is read back byte-exact as the type it crosses as, one in memory
 // has already been written through `sret`.
 @(private)
 emit_foreign_return :: proc(e: ^Emitter) {
-	if e.result_type == INVALID_TYPE {
-		fmt.sbprintln(&e.b, "  ret void")
-		return
-	}
 	result := e.result_type
 	slot := e.result_slot
-	if e.result_inout {
-		v := load(e, "ptr", slot)
-		fmt.sbprintfln(&e.b, "  ret ptr %s", v)
-		return
-	}
 	abi := e.abi.result
 	switch abi.pass {
 	case .Indirect, .Memory:

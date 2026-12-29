@@ -1134,15 +1134,16 @@ emit_epilogue :: proc(e: ^Emitter) {
 		return
 	}
 	emit_unwind_pop(e)
-	if e.abi_foreign {
-		emit_foreign_return(e)
-		return
-	}
-	if e.result_type == INVALID_TYPE || returns_sret(e, e.result_type, e.result_inout) {
+	switch {
+	case e.result_type == INVALID_TYPE:
 		fmt.sbprintln(&e.b, "  ret void")
-		return
+	case e.abi_foreign && !e.result_inout:
+		emit_foreign_return(e)
+	case returns_sret(e, e.result_type, e.result_inout):
+		fmt.sbprintln(&e.b, "  ret void")
+	case:
+		slot_type := e.result_inout ? "ptr" : llvm_type(e, e.result_type)
+		value := load(e, slot_type, e.result_slot)
+		fmt.sbprintfln(&e.b, "  ret %s %s", slot_type, value)
 	}
-	slot_type := e.result_inout ? "ptr" : llvm_type(e, e.result_type)
-	value := load(e, slot_type, e.result_slot)
-	fmt.sbprintfln(&e.b, "  ret %s %s", slot_type, value)
 }
