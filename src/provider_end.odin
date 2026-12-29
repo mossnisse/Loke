@@ -218,16 +218,22 @@ provider_container_moves :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 	if .Stores_Provider not_in effects || fallible || provider_place_root(graph, v.bound[0]) == INVALID_SYMBOL {
 		return
 	}
+	for operand in container_operands(graph, v) {
+		mark_aliased_moves(graph, operand)
+	}
+}
+
+// What a call gives the container it operates on, but for a spread pack, which is a view.
+@(private = "file")
+container_operands :: proc(graph: ^Flow_Graph, v: ^Expr_Call) -> []Expr {
+	out := make([dynamic]Expr, 0, len(v.bound) + len(v.variadic_pack), graph.alloc)
 	for argument in v.bound[1:] {
-		if argument != nil {
-			mark_aliased_moves(graph, argument)
-		}
+		if argument != nil { append(&out, argument) }
 	}
 	for operand in v.variadic_pack {
-		if !operand.spread {
-			mark_aliased_moves(graph, operand.value)
-		}
+		if !operand.spread { append(&out, operand.value) }
 	}
+	return out[:]
 }
 
 @(private)
@@ -246,15 +252,8 @@ provider_container_end :: proc(graph: ^Flow_Graph, v: ^Expr_Call) {
 		// no field the element's providers sit at is one of the local's.
 		_, container, _ := prov_place_of(graph, v.bound[0])
 		element := prov_extend(graph, container, proj_wild())
-		for argument in v.bound[1:] {
-			if argument != nil {
-				prov_merge_moved_providers(graph, root, prov_input_value(graph, argument), element)
-			}
-		}
-		for operand in v.variadic_pack {
-			if !operand.spread {
-				prov_merge_moved_providers(graph, root, prov_input_value(graph, operand.value), element)
-			}
+		for operand in container_operands(graph, v) {
+			prov_merge_moved_providers(graph, root, prov_input_value(graph, operand), element)
 		}
 	}
 }
