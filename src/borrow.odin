@@ -1258,14 +1258,14 @@ ROW_HOLDS_KEPT_PAST :: 8
 // every copy again, and took cubic time.
 @(private = "file")
 row_holds_reborrow_of :: proc(state: ^Prov_Solve, row: u32, slot: int, links: []int) -> bool {
-	kept := state.link_rows.rows[row]
-	if len(links) <= ROW_HOLDS_KEPT_PAST {
+	holds_any :: proc(row: []u8, links: []int) -> bool {
 		for index in links {
-			if bit_get(kept, index) {
-				return true
-			}
+			if bit_get(row, index) { return true }
 		}
 		return false
+	}
+	if len(links) <= ROW_HOLDS_KEPT_PAST {
+		return holds_any(state.link_rows.rows[row], links)
 	}
 	if reborrows := len(state.graph.reborrows); state.row_holds == nil || state.row_holds_indexed != reborrows {
 		state.row_holds = make(map[u64]bool, 64, state.graph.alloc)
@@ -1275,13 +1275,7 @@ row_holds_reborrow_of :: proc(state: ^Prov_Solve, row: u32, slot: int, links: []
 	if holds, found := state.row_holds[key]; found {
 		return holds
 	}
-	holds := false
-	for index in links {
-		if bit_get(kept, index) {
-			holds = true
-			break
-		}
-	}
+	holds := holds_any(state.link_rows.rows[row], links)
 	state.row_holds[key] = holds
 	return holds
 }
@@ -2502,9 +2496,7 @@ with_held_content :: proc(state: ^Prov_Solve, sources, content_loans: []int) -> 
 			}
 			loan := graph.loans[index]
 			for slot in loan_own_slots(graph, loan, graph.roots[int(loan.root)]) {
-				if paths_overlap(graph.prov_slots[slot].path, loan.path) && !slice.contains(out[:], slot) {
-					append(&out, slot)
-				}
+				if paths_overlap(graph.prov_slots[slot].path, loan.path) { append_unique(&out, slot) }
 			}
 		}
 	}

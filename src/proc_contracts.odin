@@ -108,10 +108,7 @@ receiver_contract :: proc(c: ^Compiler, contract: Symbol_Id) -> Symbol_Id {
 
 @(private = "file")
 add_contract_check :: proc(c: ^Compiler, from, to: Type_Id, span: Span) {
-	check := Proc_Contract_Check{from, to, span}
-	if !slice.contains(c.proc_contract_checks[:], check) {
-		append(&c.proc_contract_checks, check)
-	}
+	append_unique(&c.proc_contract_checks, Proc_Contract_Check{from, to, span})
 }
 
 record_proc_contract_check :: proc(c: ^Compiler, from, to: Type_Id, span: Span) {

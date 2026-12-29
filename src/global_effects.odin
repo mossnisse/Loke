@@ -1382,9 +1382,7 @@ call_effect_origins :: proc(c: ^Compiler, body: Symbol_Id, call: ^Expr_Call, glo
 			origin.callee = bodies[part.via].symbol
 			origin.parameter = c.callback_summaries[origin.callee].called[part.callback].parameter
 		}
-		if !slice.contains(out[:], origin) {
-			append(&out, origin)
-		}
+		append_unique(&out, origin)
 	}
 	return out[:]
 }
