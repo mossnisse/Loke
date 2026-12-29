@@ -787,11 +787,7 @@ resolve_declaration_signature :: proc(k: ^Checker, d: ^Decl) {
 	}
 	#partial switch value in d.values[0] {
 	case ^Type_Record:
-		if value.kind == .Struct {
-			resolve_struct_fields(k, symbol.type, value)
-		} else {
-			resolve_union_variants(k, symbol.type, value)
-		}
+		resolve_record_body(k, symbol.type, value)
 		apply_type_metadata(k, d, symbol.type)
 	case ^Type_Enum:
 		resolve_enum_members(k, symbol.type, value)
@@ -914,6 +910,16 @@ resolve_distinct_element :: proc(k: ^Checker, value: ^Type_Distinct) -> Type_Id 
 	return element
 }
 
+// The fields of a written `struct`, or the variants of a written `union`.
+resolve_record_body :: proc(k: ^Checker, type: Type_Id, value: ^Type_Record) {
+	if value.kind == .Struct {
+		resolve_struct_fields(k, type, value)
+	} else {
+		resolve_union_variants(k, type, value)
+	}
+}
+
+@(private = "file")
 resolve_struct_fields :: proc(k: ^Checker, type: Type_Id, value: ^Type_Record) {
 	members := make([dynamic]Symbol_Id, 0, len(value.fields), k.c.semantic_allocator)
 	// The names `members` holds, so a generated record with hundreds of fields

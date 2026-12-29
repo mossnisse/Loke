@@ -2731,11 +2731,7 @@ instantiate_record_body :: proc(
 	// design.md "Interface bodies": the fields have the grant of the record's bounds.
 	k.body.bounds, k.body.bounds_set = record.where_clauses, true
 	k.c.instances_resolving += 1
-	if record.kind == .Struct {
-		resolve_struct_fields(k, type, record)
-	} else {
-		resolve_union_variants(k, type, record)
-	}
+	resolve_record_body(k, type, record)
 	k.body.bounds, k.body.bounds_set = nil, false
 	apply_type_metadata(k, clone, type)
 	clone.sig_state = .Checked

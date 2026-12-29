@@ -627,11 +627,7 @@ reject_in_place_record :: proc(k: ^Checker, value: ^Type_Record) -> Type_Id {
 	)
 	validate_record_attributes(k, value)
 	type := new_type(k.c, Type_Info{kind = is_struct ? Type_Kind.Struct : Type_Kind.Union, move_only = value.move_only})
-	if is_struct {
-		resolve_struct_fields(k, type, value)
-	} else {
-		resolve_union_variants(k, type, value)
-	}
+	resolve_record_body(k, type, value)
 	return type
 }
 
