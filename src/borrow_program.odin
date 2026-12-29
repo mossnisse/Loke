@@ -43,24 +43,18 @@ Body_Report :: struct {
 // for them. Each thread builds and releases one graph at a time.
 // False when `analysis_poll` abandoned it, which leaves its summaries and
 // diagnostics partial: only another check of the program can follow.
-analyze_program_provenance :: proc(k: ^Checker) -> bool {
+analyze_program_provenance :: proc(k: ^Checker) -> (finished: bool) {
 	if !compute_global_writes(k) { return false }
 	reports, settled := settle_result_summaries(k, diagnose = true)
-	if !settled {
+	defer if !finished {
 		for &report in reports { drop_body_report(k.c, &report) }
-		return false
 	}
+	if !settled { return false }
 	check_proc_contracts(k)
-	if k.c.thread_summaries_wanted {
-		if !compute_thread_summaries(k) || !settle_window_summaries(k) {
-			for &report in reports { drop_body_report(k.c, &report) }
-			return false
-		}
-	}
-	if !diagnose_bodies(k, reports) || !check_standing_borrows(k, reports) {
-		for &report in reports { drop_body_report(k.c, &report) }
+	if k.c.thread_summaries_wanted && !(compute_thread_summaries(k) && settle_window_summaries(k)) {
 		return false
 	}
+	if !diagnose_bodies(k, reports) || !check_standing_borrows(k, reports) { return false }
 	// Summaries are settled, so a body's declared escape is checked with it;
 	// `report` sorts diagnostics by position.
 	for body, index in k.c.checked_bodies {
