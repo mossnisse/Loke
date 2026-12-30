@@ -864,8 +864,9 @@ A procedure that recurses as deep as its input asks, such as a parser, asks at
 each level and reports an error in time, where an overflow would end the program
 ([Stack size](compiler-guide.md#stack-size)). It needs a margin, 64 KiB or more:
 the calls between two checks take room, and the system keeps the last pages for
-itself. Where a Linux system cannot say how large the main thread's stack is,
-as without `/proc`, 4 MiB is assumed left at the first call.
+itself. Where a Linux system cannot say where the main thread's stack ends, as
+without `/proc` or a free descriptor, half of the soft limit is assumed left at the
+first call, and at most 4 MiB.
 
 The compiler warns when a spawned entry writes file-scope or `static` storage
 (design.md "Global write effects"). Storage behind a `Mutex`, a `Monitor`, or an `Atomic`,
@@ -4222,7 +4223,8 @@ The name is consumed before the next step, and `or_return` propagates errors.
 
 `canonicalize` answers the one absolute path of the file or directory `path`
 names, so two paths that name one entry are found out by comparing the results.
-The entry must exist. On Windows each element is the name the entry is stored
+The entry must exist, and be a directory or lead to one where a separator ends
+`path`. On Windows each element is the name the entry is stored
 under, whatever case `path` writes it in and where it gives the short 8.3 form, the
 separator is `\`, and a drive letter is upper case; the server and share of a
 network path stay as written with `.Keep`. The `\\?\` prefix is left out unless
@@ -4232,7 +4234,12 @@ case tells two names apart.
 `Links :: enum {Follow, Keep}` says what becomes of a link on the way, or at the
 end. `.Follow` replaces it by what it leads to. `.Keep` leaves it, so a directory
 and a link to it stay two; a `..` after a link then takes the link's name away,
-on Linux too, where every other operation looks the link's target up first.
+on Linux too, where every other operation looks the link's target up first. On
+Linux an element before a `.` or `..` must still be a directory or a link to one,
+so `file/..` and `missing/..` fail. The target of a link at the end is not
+looked at. On Windows `.Keep` opens every directory on the way to learn its stored
+name and whether it is a link, so one the program may go through but not open
+is `Permission_Denied`, where `.Follow` opens only the entry itself.
 
 `rename` replaces an existing file at the new path. It refuses a move across
 volumes rather than copying, so a rename that succeeds is atomic, and on `.ok`
@@ -4703,9 +4710,9 @@ did not ask for:
 - **What the child starts.** `kill` ends the child alone, and what it started
   runs on, unless the command set `kills_tree`: then `kill` ends those processes
   too, and those they started. The child runs in a job object on Windows, and on
-  Linux leads a process group of its own, so there a process that leaves for
-  another group escapes, and an interrupt typed at the terminal reaches neither
-  the child nor what it started. After `wait` has returned the child's status,
+  Linux leads a process group of its own, so there a process it started escapes by
+  leaving for another group, though the child itself does not, and an interrupt
+  typed at the terminal reaches neither the child nor what it started. After `wait` has returned the child's status,
   `kill` does nothing, and what the child left running stays. Dropping the
   `Child` ends none of them.
 

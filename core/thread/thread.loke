@@ -164,14 +164,26 @@ processors :: proc() -> int {
 @(private)
 known_stack_low: thread_local uintptr;
 
+@(private) SYS_PRLIMIT64 :: 302;
+@(private) RLIMIT_STACK :: 3;
+@(private) USUAL_STACK :: u64(8 * 1024 * 1024);
+
 // What is assumed left where the C library cannot answer, as for the main thread
-// without `/proc`: half of the usual limit.
-@(private) ASSUMED_STACK :: 4 * 1024 * 1024;
+// without `/proc` or a free descriptor: half of the soft limit, or of the usual
+// one if that is less. The other half is for the calls already made. A binding of
+// `getrlimit` here would clash with a program's own, whose struct is another type.
+@(private)
+assumed_stack :: proc() -> uintptr {
+	soft_and_hard := [2]u64{USUAL_STACK, 0};
+	_ = rt_syscall(SYS_PRLIMIT64, 0, RLIMIT_STACK, rawptr(nil), rawptr(&mut soft_and_hard));
+	soft := soft_and_hard[0];
+	return uintptr((soft if soft < USUAL_STACK else USUAL_STACK) / 2);
+}
 
 @(private)
 stack_low :: proc(here: uintptr) -> uintptr {
 	if (known_stack_low == 0) {
-		known_stack_low = here - ASSUMED_STACK;
+		known_stack_low = here - assumed_stack();
 		// `pthread_attr_t`: 56 bytes.
 		attributes: [7]u64 = {};
 		low := uintptr(0);

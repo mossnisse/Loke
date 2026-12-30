@@ -380,6 +380,8 @@ main :: proc() {
 		case .ok:  fmt.println(false);
 		case .err(absent): fmt.println(io.code_of(absent), io.operation_of(absent));
 		}
+		// A separator after a file asks for a directory.
+		fmt.println(fs.canonicalize(strings.join([]string_view{saved, "/"}, ""), links) or_else "refused");
 	}
 	fmt.println(succeeded(fs.remove_directory(through)));
 	// `rename` moves the junction itself, and its target stays where it was.

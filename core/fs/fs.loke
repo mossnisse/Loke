@@ -584,7 +584,8 @@ Links :: enum {Follow, Keep}
 
 	`.Follow` replaces each link by what it leads to. `.Keep` leaves links as
 	they are, so a directory and a link to it stay two: an element `..` then
-	takes away the name before it, even that of a link.
+	takes away the name before it, even that of a link. On Windows it opens each
+	directory on the way, and one that may only be gone through fails it.
 */
 // standard-library.md "Filesystem operations".
 canonicalize :: proc(path: string_view, links: Links = .Follow) -> Result(string, io.Error) {
@@ -1347,7 +1348,8 @@ canonicalize_native :: proc(path: string_view, links: Links) -> Result(string, i
 		return without_prefix(final_path(path, 0) or_return);
 	}
 	// Each element is asked for its own name, with every link in front of it
-	// gone through, and one it is itself left alone.
+	// gone through, and one it is itself left alone. So each is opened: the last
+	// one's path alone does not say which names in front of it are links.
 	oom := io.from_allocator_error(.Canonicalize);
 	full := walk_path_native(path, .Canonicalize) or_return;
 	bytes := full.bytes();
@@ -1373,10 +1375,9 @@ canonicalize_native :: proc(path: string_view, links: Links) -> Result(string, i
 		named = true;
 		at = end;
 	}
-	if (!named) {
-		_ = final_path(full, 0) or_return;
-		answer.try_append("\\") or_return oom;
-	}
+	// Only a directory may be named with a separator after it.
+	if (!named || bytes[bytes.len() - 1] == WALK_SEPARATOR) { _ = final_path(full, 0) or_return; }
+	if (!named) { answer.try_append("\\") or_return oom; }
 	return without_prefix(answer.try_finish() or_return oom);
 }
 
@@ -1993,22 +1994,34 @@ canonicalize_native :: proc(path: string_view, links: Links) -> Result(string, i
 		absolute.try_append("/") or_return oom;
 	}
 	absolute.try_append(path) or_return oom;
-	// Each element after the `/` in front of it, and `..` takes one away.
+	// Each element after the `/` in front of it, and `..` takes one away. What
+	// is kept is looked up, not `path`, where a `..` after a link steps elsewhere.
 	kept: [dynamic]u8 = {};
 	foreach (element in strings.split(absolute.view(), "/")) {
-		if (element == "..") {
-			for ((kept.pop() or_else u8('/')) != u8('/')) {}
-		} else if (element.len() > 0 && element != ".") {
+		if (element.len() > 0 && element != "." && element != "..") {
 			kept.try_append(u8('/')) or_return oom;
 			kept.try_append(..element.bytes()) or_return oom;
+			continue;
 		}
+		// `name/`, `name/.`, and `name/..` need a directory there, or a link to one,
+		// which the separator asks for.
+		kept.try_append(u8('/')) or_return oom;
+		_ = present(kept[:]) or_return;
+		_ = kept.pop();
+		if (element == "..") { for ((kept.pop() or_else u8('/')) != u8('/')) {} }
 	}
 	if (kept.len() == 0) { kept.try_append(u8('/')) or_return oom; }
-	text := string_view.from_utf8(kept[:]) or_return io.make_error(.Invalid_Data, .Canonicalize);
-	cleaned := strings.try_copy(text) or_return oom;
-	// Asked of the cleaned path: a `..` after a link steps elsewhere in `path`.
-	_ = metadata_at(AT_FDCWD, (c_path(cleaned, .Canonicalize) or_return).view(), .Canonicalize) or_return;
-	return cleaned;
+	return present(kept[:]);
+}
+
+// `path`, if an entry is there. A link at its end is one, whatever it leads to.
+@(private)
+present :: proc(path: []u8) -> Result(string, io.Error) {
+	text := string_view.from_utf8(path) or_return io.make_error(.Invalid_Data, .Canonicalize);
+	encoded := c_path(text, .Canonicalize) or_return;
+	data: Statx = {};
+	check(rt_statx(AT_FDCWD, encoded.view(), AT_SYMLINK_NOFOLLOW, STATX_TYPE, &mut data) == 0, .Canonicalize) or_return;
+	return strings.try_copy(text) or_return io.from_allocator_error(.Canonicalize);
 }
 
 @(private)

@@ -34,10 +34,25 @@ true
 ok
 false true
 true
+/file.txt/ 20 20
+/file.txt/. 20 20
+/file.txt/.. 20 20
+/file.txt/../made 20 20
+/missing/.. 2 2
+/dangling 2 ./dangling
+/dangling/ 2 2
+/dangling/.. 2 2
+/made/. ./made ./made
+/made//.. . .
+/local/link/ ./target/child ./local/link
+/local/link/../marker.txt ./target/marker.txt ./local/marker.txt
+/../.. above above
+true
 true
 true
 Permission_Denied Metadata
 Permission_Denied Read_Directory
+13 ./secret
 true
 0
 true

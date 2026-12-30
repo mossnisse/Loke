@@ -1,5 +1,6 @@
 signal: .ok(-15)
 waits: .ok(7) .ok(7) .ok
+left: true .ok .ok(-9)
 searched: .ok(7)
 empty entry: Not_Found
 relative: true .ok(0)

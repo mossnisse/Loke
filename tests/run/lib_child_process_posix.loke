@@ -14,6 +14,7 @@ import "core:path";
 import "core:process";
 import "core:strings";
 import "core:term";
+import "core:time";
 
 foreign import libc "system:c";
 
@@ -24,6 +25,12 @@ foreign libc {
 	rt_close :: proc "c" (descriptor: i32) -> i32 ---;
 	@(link_name="raise")
 	rt_raise :: proc "c" (number: i32) -> i32 ---;
+	@(link_name="setpgid")
+	rt_setpgid :: proc "c" (process: i32, group: i32) -> i32 ---;
+	@(link_name="getpgid")
+	rt_getpgid :: proc "c" (process: i32) -> i32 ---;
+	@(link_name="getppid")
+	rt_getppid :: proc "c" () -> i32 ---;
 	@(link_name="chmod")
 	rt_chmod :: proc "c" (path: cstring_view, mode: u32) -> i32 ---;
 	@(link_name="mkfifo")
@@ -58,6 +65,10 @@ child :: proc(mode: string_view) {
 		case .ok(directory): fmt.println(directory == os.args[2]);
 		case .err: fmt.println("cwd failed");
 		}
+	} else if (mode == "leave") {
+		// Joins its parent's group, says so, and exits by itself in the end.
+		fmt.eprint("left" if rt_setpgid(0, rt_getpgid(rt_getppid())) == 0 else "fail");
+		time.sleep(20 * time.SECOND);
 	} else if (mode == "echo") {
 		input := term.stdin();
 		switch (io.read_to_end(inout input)) {
@@ -78,6 +89,17 @@ parent :: proc(exe: string_view) {
 	{
 		finished := process.spawn(command(exe, []string_view{"exit"})) or_else panic("spawn failed");
 		fmt.println("waits:", finished.wait(), finished.wait(), finished.kill());
+	}
+
+	// `kills_tree` ends the child itself also once it has left its group.
+	{
+		leaving := command(exe, []string_view{"leave"});
+		leaving.kills_tree = true;
+		leaving.stderr = process.Stdio.Pipe;
+		left := process.spawn(leaving) or_else panic("spawn failed");
+		said: [4]u8 = {};
+		_ = io.read_exact(inout left.stderr, said[mut :]);
+		fmt.println("left:", said[0] == 'l', left.kill(), left.wait());
 	}
 
 	// `PATH` is split at `:`, an empty entry is not the working directory, and

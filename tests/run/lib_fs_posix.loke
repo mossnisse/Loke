@@ -120,13 +120,25 @@ kind_failure :: proc(directory: string_view, name: string_view) -> string {
 	}
 }
 
+// What `canonicalize` answers for `ending` after `directory`, less that
+// directory's own canonical path, or the code that refused it.
+canonical :: proc(directory: string_view, ending: string_view, links: fs.Links) -> string {
+	base := fs.canonicalize(directory) or_else panic("the test's directory has no canonical path");
+	switch (fs.canonicalize(spelled([]string_view{base, ending}), links)) {
+	case .ok(found):
+		if (!strings.starts_with(found, base)) { return strings.copy("above"); }
+		return spelled([]string_view{".", found[base.len():]});
+	case .err(error): return fmt.to_string(mem.default_allocator(), io.native_code_of(error));
+	}
+}
+
 clean_up :: proc(directory: string_view) {
 	foreach (name in []string_view{
 		"local/link", "local/marker.txt", "target/child/inside.txt", "target/child",
 		"target/marker.txt", "target/made", "target", "local",
 		"made", "skipped", "file.txt", "relative/made", "relative/skipped", "relative",
 		"trailing", "back\\slash", "moved/inside.txt", "moved", "empty", "renamed",
-		"secret", "private/directory", "private",
+		"dangling", "secret", "private/directory", "private",
 	}) {
 		full := in_root(directory, name);
 		if (!succeeded(fs.remove(full))) { _ = fs.remove_directory(full); }
@@ -206,6 +218,16 @@ main :: proc() {
 	report(fs.rename(from, spelled([]string_view{from, "/../renamed"})));
 	fmt.println(exists(directory, "from"), exists(directory, "renamed"));
 
+	// `canonicalize` looks up each element too, and with `.Keep` as well, where a
+	// `..` after a link takes the link's name away.
+	fmt.println(link(in_root(directory, "dangling"), in_root(directory, "nowhere")));
+	foreach (ending in []string_view{
+		"/file.txt/", "/file.txt/.", "/file.txt/..", "/file.txt/../made", "/missing/..", "/dangling", "/dangling/",
+		"/dangling/..", "/made/.", "/made//..", "/local/link/", "/local/link/../marker.txt", "/../..",
+	}) {
+		fmt.println(ending, canonical(directory, ending, .Follow), canonical(directory, ending, .Keep));
+	}
+
 	// A link whose target is behind a directory this program may not search
 	// is neither kind as far as anyone can tell, so asking is an error.
 	private := in_root(directory, "private");
@@ -216,12 +238,15 @@ main :: proc() {
 		// Root searches every directory, so the case has nothing to show.
 		fmt.println("Permission_Denied Metadata");
 		fmt.println("Permission_Denied Read_Directory");
+		fmt.println("13 ./secret");
 	} else {
 		switch (fs.metadata(in_root(directory, "secret"))) {
 		case .ok(info): fmt.println(info.kind);
 		case .err(error): fmt.println(io.code_of(error), io.operation_of(error));
 		}
 		fmt.println(kind_failure(directory, "secret"));
+		// Its own path takes no look at the target.
+		fmt.println(canonical(directory, "/secret", .Follow), canonical(directory, "/secret", .Keep));
 	}
 	fmt.println(change_mode(private, 0o755));
 

@@ -41,7 +41,8 @@ Command :: struct {
 	/**
 		Whether `Child.kill` also ends every process the child has started, and
 		those they started. On Linux the child then leads a process group of its
-		own, so an interrupt typed at the terminal does not reach it.
+		own, so an interrupt typed at the terminal does not reach it, and what it
+		starts escapes by leaving for another group.
 	*/
 	kills_tree:  bool,
 }
@@ -1179,13 +1180,20 @@ wait_native :: proc(handle: Handle) -> Result(i32, io.Error) {
 	return -ending;
 }
 
+// The child is killed by its own id, since it may have left the group it was
+// started in, and first, so it starts nothing more.
+@(private)
+kill_native :: proc(handle: Handle, tree: Handle) -> Status(io.Error) {
+	child := kill_id(handle);
+	if (tree != NO_HANDLE) { kill_id(tree) or_return; }
+	return child;
+}
+
 // A child that has exited but not been waited for still has its id, so only
 // one reaped elsewhere is missing, and it has exited too.
 @(private)
-kill_native :: proc(handle: Handle, tree: Handle) -> Status(io.Error) {
-	if (rt_kill(i32(tree if tree != NO_HANDLE else handle), SIGKILL) != 0 && rt_errno()^ != ESRCH) {
-		return .err(from_last_error(.Kill));
-	}
+kill_id :: proc(id: Handle) -> Status(io.Error) {
+	if (rt_kill(i32(id), SIGKILL) != 0 && rt_errno()^ != ESRCH) { return .err(from_last_error(.Kill)); }
 }
 
 // An id holds nothing to release.

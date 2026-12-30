@@ -1,0 +1,42 @@
+// standard-library "`core:thread`" on Linux: where the C library cannot say
+// where the main thread's stack ends, here for want of a descriptor to read
+// `/proc` with, `stack_remaining` assumes no more than half of the soft limit.
+package main;
+
+import "core:fmt";
+import "core:thread";
+
+foreign import libc "system:c";
+
+foreign libc {
+	@(link_name="getrlimit")
+	rt_getrlimit :: proc "c" (resource: i32, limit: ^mut [2]u64) -> i32 ---;
+	@(link_name="setrlimit")
+	rt_setrlimit :: proc "c" (resource: i32, limit: ^mut [2]u64) -> i32 ---;
+}
+
+RLIMIT_STACK :: i32(3);
+RLIMIT_NOFILE :: i32(7);
+
+// Lowers the soft limit, which leaves the hard one.
+lower :: proc(resource: i32, soft: u64) -> bool {
+	limit: [2]u64 = {};
+	if (rt_getrlimit(resource, &mut limit) != 0) { return false; }
+	limit[0] = soft;
+	return rt_setrlimit(resource, &mut limit) == 0;
+}
+
+// How deep a call that keeps the recommended margin gets.
+descend :: proc(depth: int) -> int {
+	filler: [64]int = {};
+	filler[depth % 64] = depth;
+	if (thread.stack_remaining() < 64 * 1024) { return depth; }
+	return descend(depth + 1) + filler[(depth + 1) % 64];
+}
+
+main :: proc() {
+	fmt.println(lower(RLIMIT_STACK, 512 * 1024), lower(RLIMIT_NOFILE, 3));
+	left := thread.stack_remaining();
+	fmt.println(left > 200 * 1024, left <= 256 * 1024);
+	fmt.println(descend(0) > 50);
+}

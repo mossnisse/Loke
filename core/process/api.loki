@@ -33,7 +33,8 @@ Command :: struct {
 	/*
 		Whether `Child.kill` also ends every process the child has started, and
 		those they started. On Linux the child then leads a process group of its
-		own, so an interrupt typed at the terminal does not reach it.
+		own, so an interrupt typed at the terminal does not reach it, and what it
+		starts escapes by leaving for another group.
 	*/
 	kills_tree:  bool,
 }

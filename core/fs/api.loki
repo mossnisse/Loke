@@ -285,7 +285,8 @@ Links :: enum {Follow, Keep}
 
 	`.Follow` replaces each link by what it leads to. `.Keep` leaves links as
 	they are, so a directory and a link to it stay two: an element `..` then
-	takes away the name before it, even that of a link.
+	takes away the name before it, even that of a link. On Windows it opens each
+	directory on the way, and one that may only be gone through fails it.
 */
 canonicalize :: proc(path: string_view, links: Links = .Follow) -> Result(string, io.Error) ---;
 
